@@ -77,6 +77,7 @@ partial def markE : Expr → Expr
 
 partial def markN : ExprNode → ExprNode
   | .paren e => .paren (markE e)
+  | .sizeofExpr o v => .sizeofExpr o (markE v)
   | n@(.var _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst _ _) | n@(.stringLit _)
   | n@(.atomicFence _) | n@(.atomicSignalFence _) | n@(.sizeofType ..) | n@(.alignofType ..) => n
   | .conv k e c fe => .conv k (markE e) c fe
@@ -178,6 +179,7 @@ partial def exprM {m : Type → Type} [Monad m] (g : Array Stmt → m (Array Stm
 where
   nodeM (g : Array Stmt → m (Array Stmt)) (ob : String → m Unit) : ExprNode → m ExprNode
     | .paren e => return .paren (← exprM g ob e)
+    | .sizeofExpr o v => return .sizeofExpr o (← exprM g ob v)
     | n@(.var _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst _ _) | n@(.stringLit _)
     | n@(.atomicFence _) | n@(.atomicSignalFence _) | n@(.sizeofType ..) | n@(.alignofType ..) => pure n
     | .conv k e c fa => return .conv k (← exprM g ob e) c fa

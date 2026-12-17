@@ -22,7 +22,7 @@ mutual
 def Expr.namesLocal (P : String → Bool) : Expr → Bool
   | .mk n _ _ _ _ => ExprNode.namesLocal P n
 def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
-  | .paren e => Expr.namesLocal P e
+  | .paren e | .sizeofExpr _ e => Expr.namesLocal P e
   | .var (.local n) => P n
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => false
@@ -81,7 +81,7 @@ compound literals included). -/
 def Expr.namesGlobal (P : String → Bool) : Expr → Bool
   | .mk n _ _ _ _ => ExprNode.namesGlobal P n
 def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
-  | .paren e => Expr.namesGlobal P e
+  | .paren e | .sizeofExpr _ e => Expr.namesGlobal P e
   | .var (.global n _) => P n
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => false
@@ -142,7 +142,7 @@ partial def foldE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) 
   let acc := f acc e
   let r := foldE f g
   match e.node with
-  | .paren x => r acc x
+  | .paren x | .sizeofExpr _ x => r acc x
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => acc
   | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
@@ -193,5 +193,7 @@ partial def foldS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) 
   | .asm _ outs ins => ins.foldl e (outs.foldl e acc)
   | _ => acc
 end
+
+
 
 end LeanCFrontend.TypedSource

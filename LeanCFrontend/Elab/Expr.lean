@@ -251,7 +251,7 @@ def OrderArg.expr (o : OrderArg) (pos : SrcPos) : AExpr :=
   | .runtime e => e
 
 /-- The plain rvalue read of an lvalue of non-atomic type. -/
-def readLvalue (x : AExpr) : AExpr := mkE (.conv .lvalue x false false) (x.ty.unqual.withWritten x.ty.written) .rvalue x.loc
+def readLvalue (x : AExpr) : AExpr := mkE (.conv .lvalue x false false) (x.ty.unqual.withWritten x.ty.written) .rvalue x.loc x.span
 
 /-- Lvalue conversion and decay (C11 6.3.2.1). The lvalue conversion of
 an atomic object is an atomic load, sequentially consistent (6.3.2.1p2,
@@ -263,9 +263,9 @@ of the value type. -/
 def lvalueConv (e : AExpr) : ElabM AExpr := do
   match e.ty.ty with
   | .array elem _ =>
-    return mkE (.conv .arrayDecay e false false) (.ofType (.pointer elem)) .rvalue e.loc
+    return mkE (.conv .arrayDecay e false false) (.ofType (.pointer elem)) .rvalue e.loc e.span
   | .function _ =>
-    return mkE (.conv .functionDecay e false false) (.ofType (.pointer e.ty.unqual)) .rvalue e.loc
+    return mkE (.conv .functionDecay e false false) (.ofType (.pointer e.ty.unqual)) .rvalue e.loc e.span
   | .atomic base _ _ =>
     if e.cat != .lvalue then return e
     let some lay ← layoutOf? e.ty.ty
@@ -275,7 +275,7 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
     let vt := e.ty.valueType
     if lockFreeObj (← get) e then
       return mkE (.atomicLoad e .seqCst false) vt .rvalue e.loc
-    if !(← tempsAvailable e.loc) then return mkE (.conv .lvalue e false false) vt .rvalue e.loc
+    if !(← tempsAvailable e.loc) then return mkE (.conv .lvalue e false false) vt .rvalue e.loc e.span
     let tmp ← atomicTemp vt e.loc
     let c ← libatomicCall "__atomic_load"
       #[← sizeArg size e.loc, voidAddr e, voidAddr tmp, orderArg .seqCst e.loc] e.loc
@@ -318,7 +318,7 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
           | _ => none
         if let some n := n? then
           return mkE n vt .rvalue e.loc
-      return mkE (.conv .lvalue e false false) vt .rvalue e.loc
+      return mkE (.conv .lvalue e false false) vt .rvalue e.loc e.span
     else return e
 
 /-- Store the rvalue `v` (of `x`'s value type) into the atomic object `x`,

@@ -54,6 +54,7 @@ inductive ExprNode where
   /-- Parentheses as written, `( e )`: the node has the type, category and
   position of `e`, and lowering drops it. -/
   | paren (e : Expr)
+  | sizeofExpr (operand value : Expr)
   | var (v : VarRef)
   | intConst (value : Int)
   | floatConst (v : FloatBits)
@@ -156,9 +157,11 @@ def cat : Expr → ValueCat | .mk _ _ c _ _ => c
 def loc : Expr → SrcPos | .mk _ _ _ l _ => l
 def span : Expr → Span | .mk _ _ _ _ s => s
 
-/-- The expression inside any parentheses. -/
+/-- The expression inside any parentheses, and the value of a `sizeof`
+expression: what the elaborator sees (`node`). -/
 def unparen : Expr → Expr
   | .mk (.paren x) _ _ _ _ => x.unparen
+  | .mk (.sizeofExpr _ v) _ _ _ _ => v.unparen
   | e => e
 
 /-- The node inside any parentheses: what the expression is, for the

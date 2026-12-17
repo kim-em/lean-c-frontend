@@ -21,12 +21,14 @@ mutual
 /-- The AST expression of a typed expression. -/
 def Expr.toAst : Expr → Ast.Expr
   | .mk (.paren x) _ _ _ _ => x.toAst
+  | .mk (.sizeofExpr _ v) _ _ _ _ => v.toAst
   | .mk n ty cat loc _ => .mk n.toAst ty cat loc
 
 /-- The AST node of a typed node (other than `paren`, which `Expr.toAst`
 removes: here, the node of the expression inside it). -/
 def ExprNode.toAst : ExprNode → Ast.ExprNode
   | .paren x => x.toAst.node
+  | .sizeofExpr _ v => v.toAst.node
   | .var v => .var v
   | .intConst value => .intConst value
   | .floatConst v => .floatConst v

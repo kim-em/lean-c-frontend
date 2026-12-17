@@ -128,6 +128,108 @@ def withBounds (x : ElabM α) : ElabM (α × Array (String × AExpr × SrcPos)) 
     throw e
 
 mutual
+/-- `e` with the span `sp` if it has none (it was made by the elaborator,
+not written: an implicit conversion, an expansion's temporary), and so
+the expressions in it, through its statements: every expression has the
+span of the source expression it comes from (`elabRaw`). An expression
+written in the source has its own span already, and so do those in it. -/
+partial def fillE (sp : TypedSource.Span) (e : AExpr) : AExpr :=
+  if e.span != {} then e else
+  match e with
+  | .mk n t c l _ => .mk (fillN sp n) t c l sp
+
+partial def fillN (sp : TypedSource.Span) : ExprNode → ExprNode
+  | .paren e => .paren (fillE sp e)
+  | .sizeofExpr o v => .sizeofExpr (fillE sp o) (fillE sp v)
+  | n@(.var _) | n@(.stringLit _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst ..)
+  | n@(.sizeofType ..) | n@(.alignofType ..) => n
+  | .conv k e c fa => .conv k (fillE sp e) c fa
+  | .vlaSizeof t e => .vlaSizeof t (fillE sp e)
+  | .unary op k e => .unary op k (fillE sp e)
+  | .logNot e => .logNot (fillE sp e)
+  | .arith op k a b fa => .arith op k (fillE sp a) (fillE sp b) fa
+  | .cmp op k a b fa => .cmp op k (fillE sp a) (fillE sp b) fa
+  | .ptrAdd p i sz sub => .ptrAdd (fillE sp p) (fillE sp i) sz sub
+  | .ptrDiff a b sz => .ptrDiff (fillE sp a) (fillE sp b) sz
+  | .vmPtrAdd p i sz sub => .vmPtrAdd (fillE sp p) (fillE sp i) (fillE sp sz) sub
+  | .vmPtrDiff a b sz => .vmPtrDiff (fillE sp a) (fillE sp b) (fillE sp sz)
+  | .logAnd a b => .logAnd (fillE sp a) (fillE sp b)
+  | .logOr a b => .logOr (fillE sp a) (fillE sp b)
+  | .cond c a b => .cond (fillE sp c) (fillE sp a) (fillE sp b)
+  | .comma a b => .comma (fillE sp a) (fillE sp b)
+  | .deref e sb => .deref (fillE sp e) sb
+  | .addrOf e => .addrOf (fillE sp e)
+  | .member e c i => .member (fillE sp e) c i
+  | .bitField e c i => .bitField (fillE sp e) c i
+  | .complexPart im e => .complexPart im (fillE sp e)
+  | .assign a b => .assign (fillE sp a) (fillE sp b)
+  | .compoundAssign op k a b ct ck bk fa => .compoundAssign op k (fillE sp a) (fillE sp b) ct ck bk fa
+  | .ptrCompoundAssign a i sz sub => .ptrCompoundAssign (fillE sp a) (fillE sp i) sz sub
+  | .intPtrAddAssign a p sz fc => .intPtrAddAssign (fillE sp a) (fillE sp p) sz fc
+  | .incDec pre inc e k ct fa => .incDec pre inc (fillE sp e) k ct fa
+  | .ptrIncDec pre inc e sz => .ptrIncDec pre inc (fillE sp e) sz
+  | .vmPtrCompoundAssign a i sz sub => .vmPtrCompoundAssign (fillE sp a) (fillE sp i) (fillE sp sz) sub
+  | .vmPtrIncDec pre inc e sz => .vmPtrIncDec pre inc (fillE sp e) (fillE sp sz)
+  | .vlaBoundExpr b x r => .vlaBoundExpr b (fillE sp x) (fillE sp r)
+  | .call fn args ft => .call (fillE sp fn) (args.map (fillE sp)) ft
+  | .builtin b args n fa => .builtin b (args.map (fillE sp)) n fa
+  | .vaArg e => .vaArg (fillE sp e)
+  | .compoundLit n steps => .compoundLit n (steps.map (fillI sp))
+  | .stmtExpr ls body v => .stmtExpr ls (body.map (fillS sp)) (v.map (fillE sp))
+  | .atomicLoad o m bf => .atomicLoad (fillE sp o) m bf
+  | .atomicStore o v m bf => .atomicStore (fillE sp o) (fillE sp v) m bf
+  | .atomicExchange o v m bf => .atomicExchange (fillE sp o) (fillE sp v) m bf
+  | .atomicRMW op o v old m => .atomicRMW op (fillE sp o) (fillE sp v) old m
+  | .atomicCompareExchange o e d w s fl bf wb =>
+    .atomicCompareExchange (fillE sp o) (fillE sp e) (fillE sp d) w s fl bf wb
+  | n@(.atomicFence _) | n@(.atomicSignalFence _) => n
+
+partial def fillI (sp : TypedSource.Span) : TypedSource.InitStep → TypedSource.InitStep
+  | .store p v => .store p (fillE sp v)
+  | s => s
+
+partial def fillS (sp : TypedSource.Span) : TypedSource.Stmt → TypedSource.Stmt
+  | .expr e => .expr (fillE sp e)
+  | .init n steps => .init n (steps.map (fillI sp))
+  | .block ls body => .block ls (body.map (fillS sp))
+  | .ite c t e => .ite (fillE sp c) (fillS sp t) (fillS sp e)
+  | .while c b => .while (fillE sp c) (fillS sp b)
+  | .doWhile b c => .doWhile (fillS sp b) (fillE sp c)
+  | .for c s b i => .for (c.map (fillE sp)) (s.map (fillE sp)) (fillS sp b) i
+  | .switch e b => .switch (fillE sp e) (fillS sp b)
+  | .case lo hi s => .case lo hi (fillS sp s)
+  | .default s => .default (fillS sp s)
+  | .label n s => .label n (fillS sp s)
+  | .ret e => .ret (e.map (fillE sp))
+  | .vlaBound b e => .vlaBound b (fillE sp e)
+  | .vlaAlloc n e al => .vlaAlloc n (fillE sp e) al
+  | .vlaExit ns j => .vlaExit ns (fillS sp j)
+  | .asm a outs ins => .asm a (outs.map (fillE sp)) (ins.map (fillE sp))
+  | s => s
+end
+
+/-- The span of the tokens of `l`. -/
+def spanOf (l : Syntax.Loc) : TypedSource.Span := { first := l.first, last := l.last }
+
+/-- `fillE`, on the expressions directly in the statement `s` (not in the
+statements in it, which are filled from their own source statements):
+for an expression a statement or declaration makes that is not written in
+it (a variable length array's size, the value of an `asm` immediate). -/
+def fillTop (sp : TypedSource.Span) : TypedSource.Stmt → TypedSource.Stmt
+  | .expr e => .expr (fillE sp e)
+  | .init n steps => .init n (steps.map (fillI sp))
+  | .ite c t e => .ite (fillE sp c) t e
+  | .while c b => .while (fillE sp c) b
+  | .doWhile b c => .doWhile b (fillE sp c)
+  | .for c s b i => .for (c.map (fillE sp)) (s.map (fillE sp)) b i
+  | .switch e b => .switch (fillE sp e) b
+  | .ret e => .ret (e.map (fillE sp))
+  | .vlaBound b e => .vlaBound b (fillE sp e)
+  | .vlaAlloc n e al => .vlaAlloc n (fillE sp e) al
+  | .asm a outs ins => .asm a (outs.map (fillE sp)) (ins.map (fillE sp))
+  | s => s
+
+mutual
 /-- A `sizeof` operand of variable length array type that is not evaluated
 (`docs/AST.md`): a named object, or reached from a named pointer by `*` and
 subscripts by zero (`*p`, `(*p)[0]`), whose evaluation would only read the
@@ -183,7 +285,7 @@ def boundStmts (bs : Array (String × AExpr × SrcPos)) (pos : SrcPos) : ElabM (
   bs.mapM fun (b, e, p) => do
     -- An operand of `typeof` evaluated for its effects.
     if b.isEmpty then
-      return .expr (mkE (.conv .toVoid (← lvalueConv e) false false) (.ofType .void) .rvalue p)
+      return .expr (mkE (.conv .toVoid (← lvalueConv e) false false) (.ofType .void) .rvalue p e.span)
     if proto then
       modify fun s => { s with protoLocals := s.protoLocals.push { name := b, type := st, align := al, loc := p } }
     else
@@ -415,12 +517,12 @@ which only group: `(e)` is `e`, as a value, an lvalue, a function
 designator and a null pointer constant (`TypedSource.Expr.node` looks
 through them). -/
 partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
-  let l := e.loc
-  let sp : TypedSource.Span := { first := l.first, last := l.last }
+  let sp := spanOf e.loc
   match e with
   | .paren _ x => return (← elabRaw x).paren sp
   | .extension _ x => elabRaw x
-  | _ => return (← elabRawNode e).withSpan sp
+  | _ => match ← elabRawNode e with
+    | .mk n t c l _ => return .mk (fillN sp n) t c l sp
 
 /-- `elabRaw`, but for parentheses and `__extension__`. -/
 partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
@@ -490,22 +592,10 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
   | .unary l op x => unary l.pos op x
   | .sizeofExpr l x =>
     let x ← elabRaw x
-    if isBitField x then fail l.pos "expr.sizeof-bitfield" "sizeof applied to a bit-field"
-    bitFieldTypeCheck l.pos x "the operand of sizeof"
-    -- The operand of variable length array type is evaluated (6.5.3.4p2):
-    -- its value is not needed, but its evaluation may have side effects or
-    -- be undefined (`sizeof a[3]`). Evaluating a named array does nothing;
-    -- nor, but for reading the pointer, does `*p`, which is not evaluated
-    -- unless the pointer is volatile, for the idiom `int (*p)[n] = malloc(sizeof *p)` (and the dimensions
-    -- --emit=c prints, `sizeof (*p)[0]`).
-    if let some sz ← vmSizeOf? x.ty l.pos then
-      let sz := mkE (.vlaSizeof x.ty sz) sz.ty .rvalue l.pos
-      if trivialSizeofOperand x then return sz
-      let v := mkE (.conv .toVoid (← lvalueConv x) false false) (.ofType .void) .rvalue l.pos
-      return mkE (.comma v sz) sz.ty .rvalue l.pos
-    let xt ← operandType x
-    let n ← sizeOfType xt l.pos "sizeof"
-    return ← sizeConstE .sizeofType xt n l.pos
+    -- The operand is kept as written, with the value `sizeof` gives
+    -- (`TypedSource.ExprNode.sizeofExpr`), which is what lowering keeps.
+    let r ← sizeofValue l x
+    return mkE (.sizeofExpr x r) r.ty r.cat r.loc
   | .sizeofType l tn =>
     let (t, bs) ← withBounds (vmTypeName (elabTypeName (hooks ()) tn))
     -- The size expressions of a variable length array type name are
@@ -585,6 +675,26 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     return intConstE (if r then 1 else 0) .int l.pos
   | .extension _ x => elabRaw x
   | .realImag l imag x => complexPart l.pos imag x
+
+/-- The value of `sizeof x` for an elaborated operand `x`
+(`elabRawNode`). -/
+partial def sizeofValue (l : Syntax.Loc) (x : AExpr) : ElabM AExpr := do
+  if isBitField x then fail l.pos "expr.sizeof-bitfield" "sizeof applied to a bit-field"
+  bitFieldTypeCheck l.pos x "the operand of sizeof"
+  -- The operand of variable length array type is evaluated (6.5.3.4p2):
+  -- its value is not needed, but its evaluation may have side effects or
+  -- be undefined (`sizeof a[3]`). Evaluating a named array does nothing;
+  -- nor, but for reading the pointer, does `*p`, which is not evaluated
+  -- unless the pointer is volatile, for the idiom `int (*p)[n] = malloc(sizeof *p)` (and the dimensions
+  -- --emit=c prints, `sizeof (*p)[0]`).
+  if let some sz ← vmSizeOf? x.ty l.pos then
+    let sz := mkE (.vlaSizeof x.ty sz) sz.ty .rvalue l.pos
+    if trivialSizeofOperand x then return sz
+    let v := mkE (.conv .toVoid (← lvalueConv x) false false) (.ofType .void) .rvalue l.pos x.span
+    return mkE (.comma v sz) sz.ty .rvalue l.pos
+  let xt ← operandType x
+  let n ← sizeOfType xt l.pos "sizeof"
+  sizeConstE .sizeofType xt n l.pos
 
 /-- GNU `__real__ x` and `__imag__ x` (`docs/AST.md`, *Complex
 arithmetic*). -/
@@ -2941,7 +3051,7 @@ partial def hoistSelfReads (name : String) (steps : Array TypedSource.InitStep) 
     addLocal { name := tmp, type := ty, align, loc := v.loc }
     let lv := mkE (.var (.local tmp)) ty .lvalue v.loc
     pre := pre.push (.init tmp #[.store #[] v])
-    out := out.set! i (.store p (mkE (.conv .lvalue lv false false) ty .rvalue v.loc))
+    out := out.set! i (.store p (mkE (.conv .lvalue lv false false) ty .rvalue v.loc v.span))
   return (pre, out)
 
 /-- Initialise the subobject at `p` from one list element; an expression
@@ -3571,7 +3681,7 @@ partial def blockItems (items : Array BlockItem) (leading : Bool := true) : Elab
       out := (out ++ (← takePragmasSince n).map TypedSource.Stmt.pragma).push st
     | .decl d =>
       leading := false
-      let ss ← recovering (elabDeclaration d) (pure #[])
+      let ss := (← recovering (elabDeclaration d) (pure #[])).map (fillTop (spanOf d.loc))
       out := out ++ (← takePragmasSince n).map .pragma ++ ss
   return out
 
@@ -3602,7 +3712,7 @@ partial def condition (c : Syntax.Expr) : ElabM AExpr := do
   return v
 
 partial def elabStmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt :=
-  recovering (stmt st) (pure .null)
+  recovering (return fillTop (spanOf st.loc) (← stmt st)) (pure .null)
 
 partial def loopBody (body : Syntax.Stmt) : ElabM TypedSource.Stmt := do
   modifyFn fun c => { c with loopDepth := c.loopDepth + 1, breakDepth := c.breakDepth + 1,
@@ -3724,7 +3834,7 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
                 if specs.any (fun | .storage _ sc => sc != .auto && sc != .register | _ => false) then
                   error l.pos "stmt.for-decl" "declaration of a non-automatic object in a 'for' loop initial declaration"
               let n := (← get).pragmas.size
-              let ss ← recovering (elabDeclaration d) (pure #[])
+              let ss := (← recovering (elabDeclaration d) (pure #[])).map (fillTop (spanOf d.loc))
               -- Pragmas among the members of a structure the declaration
               -- defines are statements before its own.
               let ss := (← takePragmasSince n).map .pragma ++ ss

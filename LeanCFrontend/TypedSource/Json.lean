@@ -50,7 +50,7 @@ def decSpan (j : Json) : DecM Span := do
 
 /-- The constructor name of a node. -/
 def nodeKind : ExprNode → String
-  | .paren .. => "paren" | .var .. => "var" | .intConst .. => "intConst" | .floatConst .. => "floatConst"
+  | .paren .. => "paren" | .sizeofExpr .. => "sizeofExpr" | .var .. => "var" | .intConst .. => "intConst" | .floatConst .. => "floatConst"
   | .complexConst .. => "complexConst" | .complexPart .. => "complexPart"
   | .stringLit .. => "stringLit" | .sizeofType .. => "sizeofType"
   | .alignofType .. => "alignofType" | .vlaSizeof .. => "vlaSizeof" | .conv .. => "conv" | .unary .. => "unary"
@@ -91,6 +91,7 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   let buffer (v : Bool) : EncM Unit := if v then bool "buffer" true else pure ()
   match n with
   | .paren x => e "e" x
+  | .sizeofExpr o v => do e "operand" o; e "value" v
   | .var v => do key "v"; wVarRef v
   | .intConst v => do key "value"; wInt v
   | .floatConst b => do key "bits"; wFloatBits b
@@ -270,6 +271,7 @@ partial def decExpr (j : Json) : DecM Expr := do
   let ks (extra : Array String) := #["kind", "type", "cat", "loc", "span"] ++ extra
   let fs ← match k with
     | "paren" => fields j "an expression" (ks #["e"])
+    | "sizeofExpr" => fields j "an expression" (ks #["operand", "value"])
     | "var" => fields j "an expression" (ks #["v"])
     | "intConst" => fields j "an expression" (ks #["value"])
     | "floatConst" => fields j "an expression" (ks #["bits"])
@@ -333,6 +335,7 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
   let ord (key : String) : DecM MemOrder := fld fs key (decEnum "memory order")
   match k with
   | "paren" => return .paren (← e "e")
+  | "sizeofExpr" => return .sizeofExpr (← e "operand") (← e "value")
   | "var" => return .var (← fld fs "v" decVarRef)
   | "intConst" => return .intConst (← fld fs "value" decInt)
   | "floatConst" => return .floatConst (← fld fs "bits" (decFloatBits ty))

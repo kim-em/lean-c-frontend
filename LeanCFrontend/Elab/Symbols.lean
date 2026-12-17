@@ -132,6 +132,7 @@ partial def expr (f : Renaming) : TypedSource.Expr → TypedSource.Expr
 
 partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
   | .paren e => .paren (expr f e)
+  | .sizeofExpr o v => .sizeofExpr (expr f o) (expr f v)
   | .var (.global s n) => .var (.global (f.sym s) n)
   | .stringLit s => .stringLit (f.sym s)
   | n@(.var (.local _)) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst ..)

@@ -75,7 +75,7 @@ expression. -/
 partial def hasSideEffects (e : AExpr) : Bool :=
   e.ty.quals.volatile ||
   match e.node with
-  | .paren x => hasSideEffects x
+  | .paren x | .sizeofExpr _ x => hasSideEffects x
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => false
   -- Taking the address of a volatile object (or its decay) does not
