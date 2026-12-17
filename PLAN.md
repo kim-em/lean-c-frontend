@@ -1220,11 +1220,12 @@ bug.
   tag's template where one is available (a static helper in an
   ordinary function), and use the in-place template only where no
   helper may be referenced (an external-linkage inline-only
-  definition). The printer strengthens sequencing in two places only:
-  that one, and an unflagged `bare` bound moved into an ordinary
-  function's body, which has no GCC spelling there, so it is printed
-  as the helper call and reads back as `call`, a refinement the
-  normalization equates.
+  definition). The printer strengthens sequencing only there and
+  wherever GCC output needs the helper: an unflagged `bare` builtin has
+  no GCC spelling, so in an ordinary function's body (a moved bound
+  included, or `return __builtin_elementwise_minimum(x, y);`) it is
+  printed as the helper call and reads back as `call`, a refinement
+  the normalization equates.
   - Conversions become explicit casts, and layouts are enforced with
     static asserts on `sizeof` and `offsetof` (and bit probes for
     bit-fields, see Testing).
@@ -1925,7 +1926,7 @@ requests.
 | `lean-verified-c-compiler` 9 (VLAs, TLS, atomics, inline asm) | `lean-c-frontend` 9, 10 and 13, and `lean-verified-asm` 10 and 11 |
 | `lean-verified-c-compiler` 14, first exit (the C-level part) | nothing from another repository; obtaining occurrence roles from preprocessed source, and exercising mixed-role header intake, wait on `lean-c-frontend` 16 |
 | `lean-verified-c-compiler` 14, slices that do not consume the frozen-AST API (memory-aware contracts, contract libraries, foreign storage announcements, the source FOLLOWUP-7 step, and compiler-side `toImage` with its loaded-call fixture over post-intake units) | nothing from another repository |
-| `lean-verified-c-compiler` 14, the rest | `lean-c-frontend` 16; for the emitted-C exit (and milestone 12's bootstrap), also elaboration of GNU static flexible-array initialisers (`.m_data = "hello"` in a `lean_string_object`, which this frontend rejects today as `unsupported.flexible-init`), a separate deliverable not part of milestone 16, requested in #214, which those gates need in the compiler's pinned revision (with a follow-up repin if it lands after the CFrontend repin); and, for those fixtures with the elementwise builtins disabled, the compiler driver's pinned built-in-preprocessing mode (kim-em/lean-verified-c-compiler#215), since ordinary host-preprocessed `lean-cc -c` cannot select the virtual `math.h` overlay; and the compiler's lvcc CFrontend repin PR (to be opened), since #253 keeps its `CFrontend` pin at `82abe900`, without the milestone 16 API; that repin also migrates the compiler to the renamed `LeanCFrontend` package, modules and AST namespace (#221: a milestone 16 frozen AST has type `LeanCFrontend.Ast.Program`) (not a gate on this repository's publication or the compiler's first exit) |
+| `lean-verified-c-compiler` 14, the rest | `lean-c-frontend` 16; for the emitted-C exit (and milestone 12's bootstrap), also elaboration of GNU static flexible-array initialisers (`.m_data = "hello"` in a `lean_string_object`, which this frontend rejects today as `unsupported.flexible-init`), a separate deliverable not part of milestone 16, requested in #214, which those gates need in the compiler's pinned revision (with a follow-up repin if it lands after the CFrontend repin); and the compiler driver's pinned built-in-preprocessing mode (kim-em/lean-verified-c-compiler#215), for the frozen-AST versus source parity exit in any case (the host-preprocessed path cannot supply expansion-site occurrence roles) and for the emitted-C fixtures with the elementwise builtins disabled, since ordinary host-preprocessed `lean-cc -c` cannot select the virtual `math.h` overlay; and the compiler's lvcc CFrontend repin PR (to be opened), since #253 keeps its `CFrontend` pin at `82abe900`, without the milestone 16 API; that repin also migrates the compiler to the renamed `LeanCFrontend` package, modules and AST namespace (#221: a milestone 16 frozen AST has type `LeanCFrontend.Ast.Program`) (not a gate on this repository's publication or the compiler's first exit) |
 
 `lean-verified-c-compiler` milestone 1 unblocks `lean-verified-asm`'s
 integration gate, so it goes first. End-to-end tests of
