@@ -45,24 +45,30 @@ preprocessor, and their range is that of what they were made from instead:
   `__x86_64__`, `-DN=1`), the range of the macro's name where it was
   invoked;
 * `embedded`: by `#embed`, from the bytes of a resource, the range of the
-  directive name. -/
+  directive name;
+* `pragma`: by `_Pragma`, a pragma, the range of `_Pragma ( ... )` (a
+  `#pragma` directive is `spelled`: its range is the directive's, from
+  the `#` to its last token). -/
 inductive SpellKind where
   | spelled
   | pasted
   | stringised
   | predefined
   | embedded
+  | pragma
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 def SpellKind.name : SpellKind → String
   | .spelled => "spelled" | .pasted => "pasted" | .stringised => "stringised"
-  | .predefined => "predefined" | .embedded => "embedded"
+  | .predefined => "predefined" | .embedded => "embedded" | .pragma => "pragma"
 
 def SpellKind.code : SpellKind → Nat
   | .spelled => 0 | .pasted => 1 | .stringised => 2 | .predefined => 3 | .embedded => 4
+  | .pragma => 5
 
 def SpellKind.ofCode : Nat → SpellKind
-  | 1 => .pasted | 2 => .stringised | 3 => .predefined | 4 => .embedded | _ => .spelled
+  | 1 => .pasted | 2 => .stringised | 3 => .predefined | 4 => .embedded | 5 => .pragma
+  | _ => .spelled
 
 
 instance : ToString SrcPos :=

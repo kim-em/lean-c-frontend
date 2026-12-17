@@ -175,10 +175,10 @@ def lookup (env : Env) (path : String) : Option FileEntry :=
     else none
 
 /-- The built-in preprocessor's configuration. -/
-def config (env : Env) (track collect : Bool) (limits : InternalCpp.Limits := {}) :
-    InternalCpp.Config :=
+def config (env : Env) (track collect : Bool) (limits : InternalCpp.Limits := {})
+    (history := false) : InternalCpp.Config :=
   { dialect := env.dialect, target := env.target, dirs := env.searchDirs, date := env.date,
-    time := env.time, collect, track, noLibcBuiltins := env.profile.rejects .libcBuiltin,
+    time := env.time, collect, track, history := track && history, noLibcBuiltins := env.profile.rejects .libcBuiltin,
     limits := { limits with maxOutputBytes := env.maxPreprocessedBytes } }
 
 /-- The host that reads `lookup` and nothing else. Its actions use no

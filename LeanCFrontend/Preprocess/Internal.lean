@@ -57,6 +57,16 @@ structure OutToken where
   chain : Array (String × SrcPos × Bool)
   deriving Inhabited, Repr
 
+/-- What the reconstruction test needs to preprocess a node's source text
+as at the node (`Config.history`): the configuration, each change of the
+macro table with the number of output entries before it, and the contents
+of the files read, by name (the main file's included). -/
+structure History where
+  cfg : Config
+  macroLog : Array (Nat × String × Option Macro) := #[]
+  sources : HashMap String ByteArray := {}
+  deriving Inhabited
+
 /-- What the frontend needs to know about the output tokens to give
 exact columns and expansion notes after the text is lexed again
 (`Frontend.lexPreprocessed`): for the `k`-th token of the text (pragma lines
@@ -87,9 +97,18 @@ structure Provenance where
   then each file read through the host, once per path; each with its name
   and its bytes (none for the standard input). -/
   sources : Array (String × Option ByteArray) := #[]
+  /-- The entries whose invocation is not in their expansion record: a
+  computed token (`__LINE__`) or a pragma made by `_Pragma` outside every
+  macro invocation, with the record of that invocation (`Tok.brec`), in
+  order. -/
+  direct : Array (Nat × Nat) := #[]
+  /-- Where each directive starts (`packDir`), in the order read. -/
+  dirs : Array Nat := #[]
   records : Array ExpRec
   /-- The names of the presumed and physical files, by id. -/
   names : Array String
+  /-- With `Config.history`. -/
+  history : Option History := none
   deriving Inhabited
 
 /-- A spelling range: bytes `start` to `stop` (exclusive) of the file read
@@ -305,8 +324,9 @@ def runCore {ω : Type} (host : Host ω) (cfg : Config) (predefined : List Macro
     -- after the user's `-D` and `-U` (below), as the external preprocessor's
     -- features header does (`Headers.features`, the first `-include`).
     let late (b : Builtin) := b == .hasBuiltin || b == .hasFeature || b == .hasExtension
-    let install (n : String) (b : Builtin) : PPM ω Unit :=
+    let install (n : String) (b : Builtin) : PPM ω Unit := do
       modify fun st => { st with macros := st.macros.insert n { name := n, builtin := b, file := builtinFid } }
+      logMacro n (some { name := n, builtin := b, file := builtinFid })
     for (n, b) in builtinMacros cfg do
       if !late b then install n b
     for m in predefined do
@@ -383,11 +403,22 @@ def runCore {ω : Type} (host : Host ω) (cfg : Config) (predefined : List Macro
     else st
   let ok := st.errors == 0 && !st.stopped
   let tokens := if cfg.collect then st.outToks.map (outToken st) else #[]
+  let history := if cfg.history then
+      let sources := st.contents.fold (init := {}) fun m p b? =>
+        match b? with
+        | some b => m.insert p b
+        | none => m
+      let sources := match main with
+        | some b => sources.insert (if file == "-" then "<stdin>" else file) b
+        | none => sources
+      some { cfg, macroLog := st.macroLog, sources }
+    else none
   let provenance := if cfg.track && ok then
       some { cols := st.trackCols, exps := st.trackExps, spellFiles := st.trackSpellFiles,
              spellBegs := st.trackSpellBegs, spellEnds := st.trackSpellEnds,
              outs := st.trackOuts, sites := st.trackSites, sources := st.trackSources,
-             records := st.exps, names := st.names }
+             direct := st.trackDirect, dirs := st.trackDirs,
+             records := st.exps, names := st.names, history }
     else none
   return ({ text := if ok then text else "", diagnostics := st.diags, ok, tokens, provenance }, st)
 where
@@ -398,6 +429,29 @@ where
     let sp : SrcPos := { file := name t.sfile, line := t.sline, col := t.col }
     return { kind := t.kind, text := t.text, spelling := sp, file := name t.pfile,
              line := t.pline, sysHeader := t.sys, chain }
+
+/-- Preprocess the source text of a syntax tree node, `bytes`, as at the
+node: with the configuration `cfg` and the macro table `macros` (replayed
+from `History.macroLog`), reading no file. The text is named `name`. `none`
+when preprocessing fails. For the reconstruction test (PLAN.md, *Source
+fidelity*). -/
+def preprocessFragment (cfg : Config) (macros : HashMap String Macro) (name : String)
+    (bytes : ByteArray) : Option String :=
+  let cfg := { cfg with track := false, history := false, collect := false }
+  let go {ω : Type} : EST IO.Error ω (Option String) := do
+    let st0 : St ω := { cfg, host := default, macros, baseFile := name }
+    let body : PPM ω Unit := do
+      let fid ← internName name
+      let f : FileState := { src := Src.ofBytes bytes cfg.trigraphs, lp := { pos := 0, line := 1 },
+                             fid, ofid := fid, path := "", key := name, kind := .main }
+      modify fun st => { st with files := #[f], w := st.w.marker st.names fid 1 false }
+      mainLoop
+    let (_, st) ← (try body catch e =>
+        if e.toString == abortMessage then pure () else throw e).run st0
+    return if st.errors == 0 && !st.stopped then some st.w.finish else none
+  match runEST fun _ => go with
+  | .ok r => r
+  | .error _ => none
 
 /-- `__TIMESTAMP__`: the time the file was last modified, in local time,
 as GCC writes it (`"Sun Sep 16 01:03:52 1973"`). -/
@@ -523,8 +577,8 @@ environment `env`, reading nothing but `env.lookup`. This is pure. With
 `track`, the result has the provenance of the output tokens; with
 `collect`, the output tokens. -/
 def runPure (env : Env) (file : String) (source : ByteArray) (track := false) (collect := false)
-    (limits : Limits := {}) : Result :=
-  let cfg := env.config track collect limits
+    (limits : Limits := {}) (history := false) : Result :=
+  let cfg := env.config track collect limits history
   match runEST fun _ => (·.1) <$> runCore env.host cfg env.predefined env.macros env.preIncludes
       file (some source) with
   | .ok r => r
@@ -537,16 +591,18 @@ is `main` (as read by `readMain`). With `record`, the files read from the
 disk are added to it. -/
 def runEnvIO (env : Env) (file : String) (main : Option ByteArray) (track := false)
     (collect := false) (limits : Limits := {}) (queries : QueryMode := .frontend)
-    (record : Option (IO.Ref Recorded) := none) : IO Result := do
-  let cfg := env.config track collect limits
+    (record : Option (IO.Ref Recorded) := none) (history := false) : IO Result := do
+  let cfg := env.config track collect limits history
   return (← runCore (ioHost env.lookup record queries) cfg env.predefined env.macros env.preIncludes
     file main).1
 
 /-- Preprocess `file` with the built-in preprocessor. With `track`, the
-result has the provenance of the output tokens. -/
+result has the provenance of the output tokens, and with `history` too,
+its `History`. -/
 def run (env : ExternalCpp.CppEnv) (opts : Options) (file : String) (limits : Limits := {})
-    (track := false) : IO Result := do
+    (track := false) (history := false) : IO Result := do
   runEnvIO (← envOf env opts) file (← readMain file) (track := track) (limits := limits)
+    (history := history)
 
 /-- Preprocess `file` and also return the output tokens, with their exact
 locations and expansion chains. -/

@@ -352,8 +352,8 @@ structure LexState where
 def asciiUnits : Array StrElem := (Array.range 128).map StrElem.unit
 
 /-- Lex `src`. `file` is the initial presumed file name. With `cols` and
-`outs`, the text is the built-in preprocessor's, whose `k`-th output token
-(pragma lines apart) is at column `cols[k]` (0: its column in the text) and
+`outs`, the text is the built-in preprocessor's, whose `k`-th output entry
+(a token, or a `#pragma` line) is at column `cols[k]` (0: its column in the text) and
 at the place `outs[k]` in the text (`InternalCpp.packOut`). A token lexed
 at exactly that place (the same offset and length) is that output token: it
 gets its column and `Token.pp` `k + 1`. Any other token, such as one the
@@ -697,7 +697,7 @@ where
     let mut k := 0
     for i in [0:toks.size] do
       let t := toks[i]!
-      if t.kind matches .pragma _ | .eof then continue
+      if t.kind matches .eof then continue
       let here := 16777216 * t.pos.offset
       while k < outs.size && outs[k]! < here do k := k + 1
       if k < outs.size && outs[k]! == here + min (t.stop - t.pos.offset) 16777215 then

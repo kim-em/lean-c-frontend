@@ -175,6 +175,9 @@ structure Config where
   collect : Bool := false
   /-- Also return the provenance of the output tokens (`Provenance`). -/
   track : Bool := false
+  /-- With `track`, also return the history of the macro table and the
+  files read (`History`), for the reconstruction test. -/
+  history : Bool := false
   /-- The elaboration profile rejects the libc builtins
   (`--reject=libc-builtin`), so `__has_builtin` is 0 for them, as in the
   external preprocessor's features header. -/
@@ -274,7 +277,7 @@ structure St (ω : Type) where
   lookahead : Nat := 0
   /-- Directive lines written while looking ahead, to be written after the
   next token (they follow it in the source). -/
-  deferred : Array (String × Tok) := #[]
+  deferred : Array (String × Tok × Option Tok) := #[]
   /-- The number of directive lines processed so far. -/
   directives : Nat := 0
   /-- Reading stops at the end of a file when no more than this many files
@@ -313,6 +316,16 @@ structure St (ω : Type) where
   trackSources : Array (String × Option ByteArray) := #[]
   /-- The index in `trackSources` of each path read through the host. -/
   trackSourceIds : HashMap String Nat := {}
+  /-- With `Config.track`: the output tokens whose invocation is not in
+  their `exp` (`Tok.brec`), with that record: the index of the output
+  token and the record. -/
+  trackDirect : Array (Nat × Nat) := #[]
+  /-- With `Config.track`: where each directive starts, its `#`, in the
+  order read (`packDir`). -/
+  trackDirs : Array Nat := #[]
+  /-- With `Config.history`: each change of the macro table, with the
+  number of output entries (`trackOuts`) before it. -/
+  macroLog : Array (Nat × String × Option Macro) := #[]
   once : HashSet String := {}
   guards : HashMap String String := {}
   contents : HashMap String (Option ByteArray) := {}

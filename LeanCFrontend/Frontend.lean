@@ -66,12 +66,35 @@ def isEmptyTranslationUnit (text : String) : Bool := Id.run do
     if !blank && !(line.startsWith "# " && isLineMarker line.toString) then return false
   return true
 
-/-- Where the tokens of the lexed text came from: for each token produced
-by macro replacement, by its offset in the text, its index among the
-built-in preprocessor's output tokens. -/
+/-- Where the tokens of the lexed text came from: the built-in
+preprocessor's provenance, and for each token produced by macro
+replacement (pragma tokens apart), by its offset in the text, its index
+among the preprocessor's output entries, for the diagnostics' expansion
+notes. The records of the invocations that are not in a token's
+expansion record (`InternalCpp.Provenance.direct`) and the directives of
+each file are indexed when first needed. -/
 structure TokenOrigins where
   prov : InternalCpp.Provenance
   byOffset : Std.HashMap Nat Nat := {}
+  /-- The output entry of each `InternalCpp.Provenance.direct` record. -/
+  direct : Thunk (Std.HashMap Nat Nat) := Thunk.mk fun _ => {}
+  /-- For each physical file (`InternalCpp.Tok.ofile`), where its directives
+  start, sorted. -/
+  dirs : Thunk (Std.HashMap Nat (Array Nat)) := Thunk.mk fun _ => {}
+
+instance : Inhabited TokenOrigins := ⟨{ prov := default }⟩
+
+/-- The origins of the tokens lexed with the provenance `prov`, with the
+indices built when first needed. -/
+def TokenOrigins.ofProvenance (prov : InternalCpp.Provenance) (byOffset : Std.HashMap Nat Nat) :
+    TokenOrigins :=
+  { prov, byOffset,
+    direct := Thunk.mk fun _ => prov.direct.foldl (init := {}) fun m (k, r) => m.insert k r,
+    dirs := Thunk.mk fun _ =>
+      let m : Std.HashMap Nat (Array Nat) := prov.dirs.foldl (init := {}) fun m d =>
+        let f := d % 16777216
+        m.insert f ((m.getD f #[]).push (d / 16777216))
+      m.fold (init := {}) fun acc f offs => acc.insert f (offs.qsort (· < ·)) }
 
 /-- The outcome of running the frontend on a file. -/
 structure FrontendResult where
@@ -94,16 +117,18 @@ def displayName (file : String) : String := if file == "-" then "<stdin>" else f
 with the built-in preprocessor it comes with the provenance of its tokens
 (their exact columns and expansion chains). The environment comes from
 `ExternalCpp.probeChecked`, for the target of `opts`. Without `track` the
-built-in preprocessor records no provenance (none is returned). -/
+built-in preprocessor records no provenance (none is returned); with
+`history` the provenance has its `InternalCpp.History`, for the
+reconstruction test. -/
 def preprocessFull (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String)
-    (track : Bool := true) :
+    (track : Bool := true) (history := false) :
     IO (Array Diagnostic × Option (String × Option InternalCpp.Provenance)) := do
   if opts.cpp == .internal then
     -- The same guard as `ExternalCpp.run`: the search list was probed and
     -- checked for the target record, the host compiler and the dialect of
     -- the options.
     if let some d := env.mismatch? opts then return (#[d], none)
-    let r ← InternalCpp.run env.env opts file (track := track)
+    let r ← InternalCpp.run env.env opts file (track := track) (history := history)
     return (r.diagnostics, if r.ok then some (r.text, r.provenance) else none)
   let r ← ExternalCpp.run env opts file
   return (r.diagnostics, if r.ok then some (r.text, none) else none)
@@ -143,8 +168,10 @@ def lexPreprocessed (d : Dialect) (name text : String) (prov? : Option InternalC
   let (toks, lexDiags) := Syntax.lex d name text prov.cols prov.outs
   let mut byOffset : Std.HashMap Nat Nat := {}
   for t in toks do
-    if t.pp != 0 && prov.exps[t.pp - 1]! != 0 then byOffset := byOffset.insert t.pos.offset (t.pp - 1)
-  return (toks, lexDiags, some { prov, byOffset })
+    -- A pragma token gets no expansion notes, as before it had a provenance.
+    if t.pp != 0 && prov.exps[t.pp - 1]! != 0 && !(t.kind matches .pragma _) then
+      byOffset := byOffset.insert t.pos.offset (t.pp - 1)
+  return (toks, lexDiags, some (TokenOrigins.ofProvenance prov byOffset))
 
 /-- A token's spelling range (`InternalCpp.Provenance.spelling?`). -/
 def TokenOrigins.spelling? (o : TokenOrigins) (t : Syntax.Token) : Option InternalCpp.SpellRange :=
@@ -231,6 +258,242 @@ def annotateProvenance (toks : Array Syntax.Token) (o? : Option TokenOrigins) (p
       return { f with declLocs := ← annotate f.declLocs }
     return { p with globals, functions, sharedGlobals, sharedFunctions }
   go.run' {} |>.run
+/-- A macro invocation where it is used (PLAN.md, *Source fidelity*): the
+macro's name, and the bytes `start` to `stop` of the file `file` (whose
+physical file id is `fileId`, as `InternalCpp.Tok.ofile`), from the name
+through the closing `)` of its arguments when both are spelled there
+(`InternalCpp.ExpRec.ofile`). `record` is its expansion record. -/
+structure Invocation where
+  «macro» : String
+  file : String
+  fileId : Nat
+  start : Nat
+  stop : Nat
+  record : Nat
+  deriving Inhabited, Repr, BEq
+
+/-- The invocation of the expansion record `r`: for an argument record,
+that of the invocation whose argument it is. `none` for a record without
+a physical range (an invocation from the text of a predefined or
+command-line macro). -/
+def TokenOrigins.invocationOf? (o : TokenOrigins) (r : Nat) : Option Invocation := do
+  let x ← o.prov.records[r]?
+  let (r, x) ← if x.arg && x.inv != 0 then (do pure (x.inv, ← o.prov.records[x.inv]?)) else pure (r, x)
+  if x.ofile == 0 then none
+  return { «macro» := x.name, file := o.prov.names[x.ofile - 1]?.getD "", fileId := x.ofile,
+           start := x.obeg, stop := x.oend, record := r }
+
+/-- The expansion record of the innermost invocation that made a token
+(0: none): its expansion record (`TokenOrigins.exp`), or, for a token
+computed by a predefined macro (`__LINE__`) or a pragma made by `_Pragma`
+outside every macro invocation, the record of that invocation, which the
+diagnostics do not see. -/
+def TokenOrigins.record (o : TokenOrigins) (t : Syntax.Token) : Nat :=
+  if t.pp == 0 then 0 else
+  let e := o.prov.exps[t.pp - 1]?.getD 0
+  if e != 0 then e else o.direct.get.getD (t.pp - 1) 0
+
+/-- The records of the chain from `e`, as `InternalCpp.chainFrom`. -/
+private def chainIdx (exps : Array InternalCpp.ExpRec) : Nat → Nat → Nat → Array Nat → Array Nat
+  | 0, _, _, acc => acc
+  | fuel + 1, e, stop, acc =>
+    if e == 0 || e == stop || acc.size ≥ 256 then acc else
+    match exps[e]? with
+    | none => acc
+    | some r =>
+      let acc := if r.arg && r.inner != 0 then chainIdx exps fuel r.inner r.parent acc else acc
+      chainIdx exps fuel r.parent stop (acc.push e)
+
+/-- The macro invocations that produced a token, innermost first, each
+with its range where it was used: the chain of its expansion record
+(`InternalCpp.expansionChain`, the chain that the diagnostics' notes give),
+or of `TokenOrigins.record`. -/
+def TokenOrigins.invocations (o : TokenOrigins) (t : Syntax.Token) : Array Invocation :=
+  let e := o.record t
+  if e == 0 then #[] else (chainIdx o.prov.records 1024 e 0 #[]).filterMap o.invocationOf?
+
+/-- The outermost macro invocation that produced a token, if any. -/
+def TokenOrigins.outermost? (o : TokenOrigins) (t : Syntax.Token) : Option Invocation :=
+  let e := o.record t
+  if e == 0 then none else o.invocationOf? (InternalCpp.outermostRec o.prov.records e)
+
+/-- What a piece of a node's source text is (PLAN.md, *Source fidelity*). -/
+inductive PieceKind where
+  /-- A run of tokens spelled consecutively in the file, outside every macro
+  invocation. -/
+  | spelled
+  /-- An outermost macro invocation, with its record. -/
+  | invocation («macro» : String) (record : Nat)
+  /-- The tokens of an `#embed` directive (the range of its name). -/
+  | embed
+  deriving Inhabited, Repr, BEq
+
+/-- A piece of the source text of a node: bytes `start` to `stop` of the
+file `file` (physical file id `fileId`). -/
+structure SourcePiece where
+  file : String
+  fileId : Nat
+  start : Nat
+  stop : Nat
+  kind : PieceKind
+  deriving Inhabited, Repr, BEq
+
+/-- The piece of source text that a token belongs to on its own: its
+outermost invocation, or its spelling range. `none` for a token without
+provenance, or with a spelling range of a kind that is not in a file. -/
+def TokenOrigins.unit? (o : TokenOrigins) (t : Syntax.Token) : Option SourcePiece := do
+  if t.pp == 0 then none
+  let e := o.record t
+  if e != 0 then
+    let i ← o.invocationOf? (InternalCpp.outermostRec o.prov.records e)
+    return { file := i.file, fileId := i.fileId, start := i.start, stop := i.stop,
+             kind := .invocation i.macro i.record }
+  let k := t.pp - 1
+  let (f, origin) := InternalCpp.unpackSpell (← o.prov.spellFiles[k]?)
+  if f == 0 then none
+  let kind ← match origin with
+    | .spelled => some PieceKind.spelled
+    | .embedded => some .embed
+    | _ => none
+  return { file := o.prov.names[f - 1]?.getD "", fileId := f, start := ← o.prov.spellBegs[k]?,
+           stop := ← o.prov.spellEnds[k]?, kind }
+
+/-- The source text of the tokens `first` to `last` of `toks` (a node's
+tokens, `Syntax.Loc`), as pieces in order (PLAN.md, *Source fidelity*): a
+byte range of one file for each maximal run of the tokens spelled
+consecutively in that file outside every macro invocation, and the range
+of each outermost macro invocation among them (and of each `#embed`).
+`none` when a token has no provenance (it is lexed differently from the
+preprocessor's token). -/
+def TokenOrigins.pieces (o : TokenOrigins) (toks : Array Syntax.Token) (first last : Nat) :
+    Option (Array SourcePiece) := do
+  let mut out := #[]
+  let mut cur : Option SourcePiece := none
+  for i in [first:last + 1] do
+    let t ← toks[i]?
+    if t.kind == .eof then continue
+    let u ← o.unit? t
+    match cur with
+    | none => cur := some u
+    | some c =>
+      if c.kind == .spelled && u.kind == .spelled && c.fileId == u.fileId && c.stop ≤ u.start then
+        cur := some { c with stop := u.stop }
+      else if c.kind != .spelled && c.kind == u.kind && c.fileId == u.fileId && c.start == u.start &&
+          c.stop == u.stop then
+        pure ()
+      else
+        out := out.push c
+        cur := some u
+  if let some c := cur then out := out.push c
+  return out
+
+/-- Whether a directive of the physical file `fileId` starts at or after
+`start` and before `stop`. -/
+def TokenOrigins.hasDirective (o : TokenOrigins) (fileId start stop : Nat) : Bool := Id.run do
+  let some offs := o.dirs.get.get? fileId | return false
+  -- The first directive at or after `start`.
+  let mut lo := 0
+  let mut hi := offs.size
+  while lo < hi do
+    let mid := (lo + hi) / 2
+    if offs[mid]! < start then lo := mid + 1 else hi := mid
+  return lo < offs.size && offs[lo]! < stop
+
+/-- The source text of a node when it is *exact* (PLAN.md, *Source
+fidelity*): one range of one file, the tokens spelled consecutively there
+outside every macro invocation, with no directive inside it. -/
+def TokenOrigins.exact? (o : TokenOrigins) (toks : Array Syntax.Token) (first last : Nat) :
+    Option SourcePiece := do
+  let ps ← o.pieces toks first last
+  let p ← if ps.size == 1 then ps[0]? else none
+  if p.kind != .spelled || o.hasDirective p.fileId p.start p.stop then none
+  return p
+
+/-- Whether the token whose own piece is `u` continues the piece of the
+token before it, whose own piece is `prev` (`TokenOrigins.pieces`). -/
+def SourcePiece.continues (prev u : SourcePiece) : Bool :=
+  if prev.kind == .spelled && u.kind == .spelled then prev.fileId == u.fileId && prev.stop ≤ u.start
+  else prev.kind != .spelled && prev.kind == u.kind && prev.fileId == u.fileId &&
+    prev.start == u.start && prev.stop == u.stop
+
+/-- The source pieces of the token stream `toks`, indexed once so that the
+pieces of any interval of it, `SourceIndex.pieces`, cost the number of
+pieces (times a logarithm), not the number of tokens. It gives what
+`TokenOrigins.pieces` gives: a piece ends where a token does not continue
+the previous token's (`SourcePiece.continues`). -/
+structure SourceIndex where
+  origins : TokenOrigins
+  toks : Array Syntax.Token
+  /-- Each token's own piece (`TokenOrigins.unit?`; none for the end of
+  file). -/
+  units : Array (Option SourcePiece)
+  /-- The tokens that start a piece (do not continue the previous token's),
+  in order. -/
+  breaks : Array Nat
+  /-- For each `i`, the number of tokens before it that have no piece of
+  their own, the end of file apart. -/
+  missing : Array Nat
+
+/-- Index the pieces of `toks`. -/
+def TokenOrigins.index (o : TokenOrigins) (toks : Array Syntax.Token) : SourceIndex := Id.run do
+  let units := toks.map fun t => if t.kind == .eof then none else o.unit? t
+  let mut breaks := #[]
+  let mut missing := Array.mkEmpty (toks.size + 1)
+  let mut nm := 0
+  let mut prev : Option SourcePiece := none
+  for i in [0:toks.size] do
+    missing := missing.push nm
+    if toks[i]!.kind == .eof then continue
+    match units[i]! with
+    | none => nm := nm + 1; prev := none; breaks := breaks.push i
+    | some u =>
+      if !(prev.any (·.continues u)) then breaks := breaks.push i
+      prev := some u
+  missing := missing.push nm
+  return { origins := o, toks, units, breaks, missing }
+
+/-- The index of the first element of the sorted array `a` that is greater
+than `x`. -/
+private def firstAbove (a : Array Nat) (x : Nat) : Nat := Id.run do
+  let mut lo := 0
+  let mut hi := a.size
+  while lo < hi do
+    let mid := (lo + hi) / 2
+    if a[mid]! ≤ x then lo := mid + 1 else hi := mid
+  return lo
+
+/-- The pieces of the tokens `first` to `last` (`TokenOrigins.pieces`). -/
+def SourceIndex.pieces (x : SourceIndex) (first last : Nat) : Option (Array SourcePiece) := do
+  if last < first || last + 1 ≥ x.missing.size then none
+  if x.missing[last + 1]! != x.missing[first]! then none
+  -- The tokens other than the end of file.
+  let real (i : Nat) : Bool := (x.toks[i]?.map (·.kind != .eof)).getD false
+  let piece (a b : Nat) : Option SourcePiece := do
+    let b := if real b || b == a then b else b - 1
+    let ua ← x.units[a]?.join
+    let ub ← x.units[b]?.join
+    return if ua.kind == .spelled then { ua with stop := ub.stop } else ua
+  let mut out := #[]
+  let mut a := first
+  if !real a then
+    if a == last then return #[]
+    a := a + 1
+  let mut k := firstAbove x.breaks a
+  while h : k < x.breaks.size do
+    let b := x.breaks[k]
+    if b > last then break
+    out := out.push (← piece a (b - 1))
+    a := b
+    k := k + 1
+  out := out.push (← piece a last)
+  return out
+
+/-- The node's text when it is exact (`TokenOrigins.exact?`). -/
+def SourceIndex.exact? (x : SourceIndex) (first last : Nat) : Option SourcePiece := do
+  let ps ← x.pieces first last
+  let p ← if ps.size == 1 then ps[0]? else none
+  if p.kind != .spelled || x.origins.hasDirective p.fileId p.start p.stop then none
+  return p
 
 /-- Give each diagnostic located at a token produced by macro replacement
 the notes "in expansion of macro M" of that token's expansion chain, and
