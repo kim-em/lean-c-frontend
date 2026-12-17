@@ -1,0 +1,327 @@
+Tests will run with seed=1F31B5DE546347745641F4E91DE127A6B9CB72E5C00375CA6E8597817333D3CDC8EFBAA8AEAEBFF7743157B0DC6A0B6B71816ED2F487056944506DB00F4789D6
+[[34mSTART[0m] - test_aof.c
+[[32mok[0m] - test_aof.c:test_aofRewriteSelectWriteErrorReleasesIteratorOnce
+[[34mEND[0m] - test_aof.c: 1 tests, 1 passed, 0 failed
+[[34mSTART[0m] - test_bitops.c
+[[32mok[0m] - test_bitops.c:test_popcount
+[[34mEND[0m] - test_bitops.c: 1 tests, 1 passed, 0 failed
+[[34mSTART[0m] - test_cluster_module.c
+[[32mok[0m] - test_cluster_module.c:test_clusterModuleValidatesFullAllocationLength
+[[32mok[0m] - test_cluster_module.c:test_clusterModuleNormalHeaderLimitAlsoProtectsLightHeaders
+[[32mok[0m] - test_cluster_module.c:test_clusterModuleRejectsOversizedMessageBeforeSending
+[[34mEND[0m] - test_cluster_module.c: 3 tests, 3 passed, 0 failed
+[[34mSTART[0m] - test_cluster_slot_stats.c
+[[32mok[0m] - test_cluster_slot_stats.c:test_slotStatForSortAscCmpSmallValues
+[[32mok[0m] - test_cluster_slot_stats.c:test_slotStatForSortDescCmpSmallValues
+[[32mok[0m] - test_cluster_slot_stats.c:test_slotStatForSortAscCmpDiffExceedsIntMax
+[[32mok[0m] - test_cluster_slot_stats.c:test_slotStatForSortAscCmpLargeGreaterThanSmall
+[[32mok[0m] - test_cluster_slot_stats.c:test_slotStatForSortDescCmpDiffExceedsIntMax
+[[32mok[0m] - test_cluster_slot_stats.c:test_slotStatForSortDescCmpLargeGreaterThanSmall
+[[32mok[0m] - test_cluster_slot_stats.c:test_slotStatForSortAscCmpExactly2Pow32
+[[32mok[0m] - test_cluster_slot_stats.c:test_slotStatForSortDescCmpExactly2Pow32
+[[32mok[0m] - test_cluster_slot_stats.c:test_slotStatForSortAscCmpTieBreakBySlot
+[[32mok[0m] - test_cluster_slot_stats.c:test_slotStatForSortDescCmpTieBreakBySlot
+[[32mok[0m] - test_cluster_slot_stats.c:test_slotStatForSortAscCmpEqual
+[[32mok[0m] - test_cluster_slot_stats.c:test_slotStatForSortDescCmpEqual
+[[34mEND[0m] - test_cluster_slot_stats.c: 12 tests, 12 passed, 0 failed
+[[34mSTART[0m] - test_crc64.c
+[[32mok[0m] - test_crc64.c:test_crc64
+[[34mEND[0m] - test_crc64.c: 1 tests, 1 passed, 0 failed
+[[34mSTART[0m] - test_crc64combine.c
+[[32mok[0m] - test_crc64combine.c:test_crc64combine
+[[34mEND[0m] - test_crc64combine.c: 1 tests, 1 passed, 0 failed
+[[34mSTART[0m] - test_dict.c
+[[32mok[0m] - test_dict.c:test_dictCreate
+[[32mok[0m] - test_dict.c:test_dictAdd16Keys
+[[32mok[0m] - test_dict.c:test_dictDisableResize
+[[32mok[0m] - test_dict.c:test_dictAddOneKeyTriggerResize
+[[32mok[0m] - test_dict.c:test_dictDeleteKeys
+[[32mok[0m] - test_dict.c:test_dictDeleteOneKeyTriggerResize
+[[32mok[0m] - test_dict.c:test_dictEmptyDirAdd128Keys
+[[32mok[0m] - test_dict.c:test_dictDisableResizeReduceTo3
+[[32mok[0m] - test_dict.c:test_dictDeleteOneKeyTriggerResizeAgain
+[[32mok[0m] - test_dict.c:test_dictBenchmark
+[[34mEND[0m] - test_dict.c: 10 tests, 10 passed, 0 failed
+[[34mSTART[0m] - test_endianconv.c
+[[32mok[0m] - test_endianconv.c:test_endianconv
+[[34mEND[0m] - test_endianconv.c: 1 tests, 1 passed, 0 failed
+[[34mSTART[0m] - test_hashtable.c
+[[32mok[0m] - test_hashtable.c:test_cursor
+[[32mok[0m] - test_hashtable.c:test_set_hash_function_seed
+[[32mok[0m] - test_hashtable.c:test_add_find_delete
+[[32mok[0m] - test_hashtable.c:test_add_find_delete_avoid_resize
+[[32mok[0m] - test_hashtable.c:test_instant_rehashing
+[[32mok[0m] - test_hashtable.c:test_sample_entries_finishes_shrink
+[[32mok[0m] - test_hashtable.c:test_bucket_chain_length
+[[32mok[0m] - test_hashtable.c:test_two_phase_insert_and_pop
+[[32mok[0m] - test_hashtable.c:test_replace_reallocated_entry
+[[32mok[0m] - test_hashtable.c:test_incremental_find
+[[32mok[0m] - test_hashtable.c:test_scan
+[[32mok[0m] - test_hashtable.c:test_iterator
+[[31mtest_safe_iterator - unit/test_hashtable.c:659[0m] Failed assertion: hashtableAdd(ht, entry + count)
+[[31mfail[0m] - test_hashtable.c:test_safe_iterator
+[[31mtest_compact_bucket_chain - unit/test_hashtable.c:737[0m] Failed assertion: zmalloc_used_memory() == 0
+[[31mfail[0m] - test_hashtable.c:test_compact_bucket_chain
+[[32mok[0m] - test_hashtable.c:test_random_entry
+[[32mok[0m] - test_hashtable.c:test_random_entry_with_long_chain
+[[32mok[0m] - test_hashtable.c:test_random_entry_sparse_table
+[[31mtest_all_memory_freed - unit/test_hashtable.c:999[0m] Failed assertion: zmalloc_used_memory() == 0
+[[31mfail[0m] - test_hashtable.c:test_all_memory_freed
+[[31mtest_hashtable.c[0m] Memory leak detected of 25888 bytes
+[[34mEND[0m] - test_hashtable.c: 18 tests, 14 passed, 4 failed
+[[34mSTART[0m] - test_intset.c
+[[32mok[0m] - test_intset.c:test_intsetValueEncodings
+[[32mok[0m] - test_intset.c:test_intsetBasicAdding
+[[32mok[0m] - test_intset.c:test_intsetLargeNumberRandomAdd
+[[32mok[0m] - test_intset.c:test_intsetUpgradeFromint16Toint32
+[[32mok[0m] - test_intset.c:test_intsetUpgradeFromint16Toint64
+[[32mok[0m] - test_intset.c:test_intsetUpgradeFromint32Toint64
+[[32mok[0m] - test_intset.c:test_intsetStressLookups
+[[32mok[0m] - test_intset.c:test_intsetStressAddDelete
+[[31mtest_intset.c[0m] Memory leak detected of 25888 bytes
+[[34mEND[0m] - test_intset.c: 8 tests, 7 passed, 1 failed
+[[34mSTART[0m] - test_kvstore.c
+[[32mok[0m] - test_kvstore.c:test_kvstoreAdd16Keys
+[[32mok[0m] - test_kvstore.c:test_kvstoreIteratorRemoveAllKeysNoDeleteEmptyHashtable
+[[32mok[0m] - test_kvstore.c:test_kvstoreIteratorRemoveAllKeysDeleteEmptyHashtable
+[[32mok[0m] - test_kvstore.c:test_kvstoreHashtableIteratorRemoveAllKeysNoDeleteEmptyHashtable
+[[32mok[0m] - test_kvstore.c:test_kvstoreHashtableIteratorRemoveAllKeysDeleteEmptyHashtable
+[[32mok[0m] - test_kvstore.c:test_kvstoreHashtableExpand
+[[31mtest_kvstore.c[0m] Memory leak detected of 25888 bytes
+[[34mEND[0m] - test_kvstore.c: 6 tests, 5 passed, 1 failed
+[[34mSTART[0m] - test_listpack.c
+[[32mok[0m] - test_listpack.c:test_listpackCreateIntList
+[[32mok[0m] - test_listpack.c:test_listpackCreateList
+[[32mok[0m] - test_listpack.c:test_listpackLpPrepend
+[[32mok[0m] - test_listpack.c:test_listpackLpPrependInteger
+[[32mok[0m] - test_listpack.c:test_listpackGetElementAtIndex
+[[32mok[0m] - test_listpack.c:test_listpackPop
+[[32mok[0m] - test_listpack.c:test_listpackGetElementAtIndex2
+[[32mok[0m] - test_listpack.c:test_listpackIterate0toEnd
+[[32mok[0m] - test_listpack.c:test_listpackIterate1toEnd
+[[32mok[0m] - test_listpack.c:test_listpackIterate2toEnd
+[[32mok[0m] - test_listpack.c:test_listpackIterateBackToFront
+[[32mok[0m] - test_listpack.c:test_listpackIterateBackToFrontWithDelete
+[[32mok[0m] - test_listpack.c:test_listpackDeleteWhenNumIsMinusOne
+[[32mok[0m] - test_listpack.c:test_listpackDeleteWithNegativeIndex
+[[32mok[0m] - test_listpack.c:test_listpackDeleteInclusiveRange0_0
+[[32mok[0m] - test_listpack.c:test_listpackDeleteInclusiveRange0_1
+[[32mok[0m] - test_listpack.c:test_listpackDeleteInclusiveRange1_2
+[[32mok[0m] - test_listpack.c:test_listpackDeleteWitStartIndexOutOfRange
+[[32mok[0m] - test_listpack.c:test_listpackDeleteWitNumOverflow
+[[32mok[0m] - test_listpack.c:test_listpackBatchDelete
+[[32mok[0m] - test_listpack.c:test_listpackDeleteFooWhileIterating
+[[32mok[0m] - test_listpack.c:test_listpackReplaceWithSameSize
+[[32mok[0m] - test_listpack.c:test_listpackReplaceWithDifferentSize
+[[32mok[0m] - test_listpack.c:test_listpackRegressionGt255Bytes
+[[32mok[0m] - test_listpack.c:test_listpackCreateLongListAndCheckIndices
+[[32mok[0m] - test_listpack.c:test_listpackCompareStrsWithLpEntries
+[[32mok[0m] - test_listpack.c:test_listpackLpMergeEmptyLps
+[[32mok[0m] - test_listpack.c:test_listpackLpMergeLp1Larger
+[[32mok[0m] - test_listpack.c:test_listpackLpMergeLp2Larger
+[[32mok[0m] - test_listpack.c:test_listpackLpNextRandom
+[[32mok[0m] - test_listpack.c:test_listpackLpNextRandomCC
+[[32mok[0m] - test_listpack.c:test_listpackRandomPairWithOneElement
+[[32mok[0m] - test_listpack.c:test_listpackRandomPairWithManyElements
+[[32mok[0m] - test_listpack.c:test_listpackRandomPairsWithOneElement
+[[32mok[0m] - test_listpack.c:test_listpackRandomPairsWithManyElements
+[[32mok[0m] - test_listpack.c:test_listpackRandomPairsUniqueWithOneElement
+[[32mok[0m] - test_listpack.c:test_listpackRandomPairsUniqueWithManyElements
+[[32mok[0m] - test_listpack.c:test_listpackPushVariousEncodings
+[[32mok[0m] - test_listpack.c:test_listpackLpFind
+[[32mok[0m] - test_listpack.c:test_listpackLpValidateIntegrity
+[[32mok[0m] - test_listpack.c:test_listpackNumberOfElementsExceedsLP_HDR_NUMELE_UNKNOWN
+[[32mok[0m] - test_listpack.c:test_listpackStressWithRandom
+[[32mok[0m] - test_listpack.c:test_listpackSTressWithVariableSize
+[[32mok[0m] - test_listpack.c:test_listpackBenchmarkInit
+[[32mok[0m] - test_listpack.c:test_listpackBenchmarkLpAppend
+[[32mok[0m] - test_listpack.c:test_listpackBenchmarkLpFindString
+[[32mok[0m] - test_listpack.c:test_listpackBenchmarkLpFindNumber
+[[32mok[0m] - test_listpack.c:test_listpackBenchmarkLpSeek
+[[32mok[0m] - test_listpack.c:test_listpackBenchmarkLpValidateIntegrity
+[[32mok[0m] - test_listpack.c:test_listpackBenchmarkLpCompareWithString
+[[32mok[0m] - test_listpack.c:test_listpackBenchmarkLpCompareWithNumber
+[[32mok[0m] - test_listpack.c:test_listpackBenchmarkFree
+[[31mtest_listpack.c[0m] Memory leak detected of 25888 bytes
+[[34mEND[0m] - test_listpack.c: 52 tests, 51 passed, 1 failed
+[[34mSTART[0m] - test_networking.c
+[[32mok[0m] - test_networking.c:test_writeToReplica
+[[32mok[0m] - test_networking.c:test_postWriteToReplica
+[[32mok[0m] - test_networking.c:test_backupAndUpdateClientArgv
+[[32mok[0m] - test_networking.c:test_rewriteClientCommandArgument
+[[32mok[0m] - test_networking.c:test_trackingSweeperRemovesDeadIdsAndEmptyKeys
+[[32mok[0m] - test_networking.c:test_trackingSweepStepReportsRemovedAndFullSweepDrains
+[[32mok[0m] - test_networking.c:test_trackingSweepSchedulerAdaptsPeriodUnderFakeClock
+[[32mok[0m] - test_networking.c:test_trackingSweeperIsIncrementalAndResumesAcrossCalls
+[[32mok[0m] - test_networking.c:test_trackingSweeperBoundsWorkWithinOneHugeKey
+[[32mok[0m] - test_networking.c:test_trackingSweeperPreservesLiveIdsInHugeKey
+[[32mok[0m] - test_networking.c:test_trackingSweeperStopsOnLiveIdAndResumesPastIt
+[[32mok[0m] - test_networking.c:test_trackingSweeperReclaimsKeyEmptiedExactlyAtDeadline
+[[32mok[0m] - test_networking.c:test_trackingSweeperToleratesCursorKeyRemovalBetweenCalls
+[[32mok[0m] - test_networking.c:test_trackingSweeperReclaimsKeyInsertedBehindCursorOnNextPass
+[[32mok[0m] - test_networking.c:test_trackingSweeperPreservesLiveIds
+[[31mtest_networking.c[0m] Memory leak detected of 25888 bytes
+[[34mEND[0m] - test_networking.c: 15 tests, 14 passed, 1 failed
+[[34mSTART[0m] - test_object.c
+[[32mok[0m] - test_object.c:test_object_with_key
+[[31mtest_object.c[0m] Memory leak detected of 25888 bytes
+[[34mEND[0m] - test_object.c: 1 tests, 0 passed, 1 failed
+[[34mSTART[0m] - test_quicklist.c
+[[32mok[0m] - test_quicklist.c:test_quicklistCreateList
+[[32mok[0m] - test_quicklist.c:test_quicklistAddToTailOfEmptyList
+[[32mok[0m] - test_quicklist.c:test_quicklistAddToHeadOfEmptyList
+[[32mok[0m] - test_quicklist.c:test_quicklistAddToTail5xAtCompress
+[[32mok[0m] - test_quicklist.c:test_quicklistAddToHead5xAtCompress
+[[32mok[0m] - test_quicklist.c:test_quicklistAddToTail500xAtCompress
+[[32mok[0m] - test_quicklist.c:test_quicklistAddToHead500xAtCompress
+[[32mok[0m] - test_quicklist.c:test_quicklistRotateEmpty
+[[32mok[0m] - test_quicklist.c:test_quicklistComprassionPlainNode
+[[32mok[0m] - test_quicklist.c:test_quicklistNextPlainNode
+[[32mok[0m] - test_quicklist.c:test_quicklistRotatePlainNode
+[[32mok[0m] - test_quicklist.c:test_quicklistRotateOneValOnce
+[[32mok[0m] - test_quicklist.c:test_quicklistRotate500Val5000TimesAtCompress
+[[32mok[0m] - test_quicklist.c:test_quicklistPopEmpty
+[[32mok[0m] - test_quicklist.c:test_quicklistPop1StringFrom1
+[[32mok[0m] - test_quicklist.c:test_quicklistPopHead1NumberFrom1
+[[32mok[0m] - test_quicklist.c:test_quicklistPopHead500From500
+[[32mok[0m] - test_quicklist.c:test_quicklistPopHead5000From500
+[[32mok[0m] - test_quicklist.c:test_quicklistIterateForwardOver500List
+[[32mok[0m] - test_quicklist.c:test_quicklistIterateReverseOver500List
+[[32mok[0m] - test_quicklist.c:test_quicklistInsertAfter1Element
+[[32mok[0m] - test_quicklist.c:test_quicklistInsertBefore1Element
+[[32mok[0m] - test_quicklist.c:test_quicklistInsertHeadWhileHeadNodeIsFull
+[[32mok[0m] - test_quicklist.c:test_quicklistInsertTailWhileTailNodeIsFull
+[[32mok[0m] - test_quicklist.c:test_quicklistInsertOnceInElementsWhileIteratingAtCompress
+[[32mok[0m] - test_quicklist.c:test_quicklistInsertBefore250NewInMiddleOf500ElementsAtCompress
+[[32mok[0m] - test_quicklist.c:test_quicklistInsertAfter250NewInMiddleOf500ElementsAtCompress
+[[32mok[0m] - test_quicklist.c:test_quicklistDuplicateEmptyList
+[[32mok[0m] - test_quicklist.c:test_quicklistDuplicateListOf1Element
+[[32mok[0m] - test_quicklist.c:test_quicklistDuplicateListOf500
+[[32mok[0m] - test_quicklist.c:test_quicklistIndex1200From500ListAtFill
+[[32mok[0m] - test_quicklist.c:test_quicklistIndex12From500ListAtFill
+[[32mok[0m] - test_quicklist.c:test_quicklistIndex100From500ListAtFill
+[[32mok[0m] - test_quicklist.c:test_quicklistIndexTooBig1From50ListAtFill
+[[32mok[0m] - test_quicklist.c:test_quicklistDeleteRangeEmptyList
+[[32mok[0m] - test_quicklist.c:test_quicklistDeleteRangeOfEntireNodeInListOfOneNode
+[[32mok[0m] - test_quicklist.c:test_quicklistDeleteRangeOfEntireNodeWithOverflowCounts
+[[32mok[0m] - test_quicklist.c:test_quicklistDeleteMiddle100Of500List
+[[32mok[0m] - test_quicklist.c:test_quicklistDeleteLessThanFillButAcrossNodes
+[[32mok[0m] - test_quicklist.c:test_quicklistDeleteNegative1From500List
+[[32mok[0m] - test_quicklist.c:test_quicklistDeleteNegative1From500ListWithOverflowCounts
+[[32mok[0m] - test_quicklist.c:test_quicklistDeleteNegative100From500List
+[[32mok[0m] - test_quicklist.c:test_quicklistDelete10Count5From50List
+[[32mok[0m] - test_quicklist.c:test_quicklistNumbersOnlyListRead
+[[32mok[0m] - test_quicklist.c:test_quicklistNumbersLargerListRead
+[[32mok[0m] - test_quicklist.c:test_quicklistNumbersLargerListReadB
+[[32mok[0m] - test_quicklist.c:test_quicklistLremTestAtCompress
+[[32mok[0m] - test_quicklist.c:test_quicklistIterateReverseDeleteAtCompress
+[[32mok[0m] - test_quicklist.c:test_quicklistIteratorAtIndexTestAtCompress
+[[32mok[0m] - test_quicklist.c:test_quicklistLtrimTestAAtCompress
+[[32mok[0m] - test_quicklist.c:test_quicklistLtrimTestBAtCompress
+[[32mok[0m] - test_quicklist.c:test_quicklistLtrimTestCAtCompress
+[[32mok[0m] - test_quicklist.c:test_quicklistLtrimTestDAtCompress
+[[32mok[0m] - test_quicklist.c:test_quicklistVerifySpecificCompressionOfInteriorNodes
+[[32mok[0m] - test_quicklist.c:test_quicklistBookmarkGetUpdatedToNextItem
+[[32mok[0m] - test_quicklist.c:test_quicklistBookmarkLimit
+[[32mok[0m] - test_quicklist.c:test_quicklistCompressAndDecompressQuicklistListpackNode
+[[32mok[0m] - test_quicklist.c:test_quicklistCompressAndDecomressQuicklistPlainNodeLargeThanUINT32MAX
+[[32mok[0m] - test_quicklist.c:test_quicklistMergeSizeOverflowRejected
+[[31mtest_quicklist.c[0m] Memory leak detected of 25888 bytes
+[[34mEND[0m] - test_quicklist.c: 59 tests, 58 passed, 1 failed
+[[34mSTART[0m] - test_rax.c
+[[31mtest_raxRandomWalk - unit/test_rax.c:548[0m] Failed assertion: raxAllocSize(t) == zmalloc_used_memory()
+[[31mfail[0m] - test_rax.c:test_raxRandomWalk
+[[31mtest_raxIteratorUnitTests - unit/test_rax.c:595[0m] Failed assertion: raxAllocSize(t) == zmalloc_used_memory()
+[[31mfail[0m] - test_rax.c:test_raxIteratorUnitTests
+[[32mok[0m] - test_rax.c:test_raxTryInsertUnitTests
+[[32mok[0m] - test_rax.c:test_raxRegressionTest1
+[[32mok[0m] - test_rax.c:test_raxRegressionTest2
+[[32mok[0m] - test_rax.c:test_raxRegressionTest3
+[[32mok[0m] - test_rax.c:test_raxRegressionTest4
+[[32mok[0m] - test_rax.c:test_raxRegressionTest5
+[[32mok[0m] - test_rax.c:test_raxRegressionTest6
+[[32mok[0m] - test_rax.c:test_raxBenchmark
+[[32mok[0m] - test_rax.c:test_raxHugeKey
+[[32mok[0m] - test_rax.c:test_raxFuzz
+[[32mok[0m] - test_rax.c:test_raxRecompressHugeKey
+[[31mtest_rax.c[0m] Memory leak detected of 26064 bytes
+[[34mEND[0m] - test_rax.c: 13 tests, 10 passed, 3 failed
+[[34mSTART[0m] - test_sds.c
+[[32mok[0m] - test_sds.c:test_sds
+[[32mok[0m] - test_sds.c:test_typesAndAllocSize
+[[32mok[0m] - test_sds.c:test_sdsHeaderSizes
+[[32mok[0m] - test_sds.c:test_sdssplitargs
+[[31mtest_sds.c[0m] Memory leak detected of 26064 bytes
+[[34mEND[0m] - test_sds.c: 4 tests, 3 passed, 1 failed
+[[34mSTART[0m] - test_sha1.c
+[[32mok[0m] - test_sha1.c:test_sha1
+[[31mtest_sha1.c[0m] Memory leak detected of 26064 bytes
+[[34mEND[0m] - test_sha1.c: 1 tests, 0 passed, 1 failed
+[[34mSTART[0m] - test_util.c
+[[32mok[0m] - test_util.c:test_string2ll
+[[32mok[0m] - test_util.c:test_string2l
+[[32mok[0m] - test_util.c:test_ll2string
+[[32mok[0m] - test_util.c:test_ld2string
+[[32mok[0m] - test_util.c:test_fixedpoint_d2string
+[[32mok[0m] - test_util.c:test_version2num
+[[32mok[0m] - test_util.c:test_reclaimFilePageCache
+[[31mtest_util.c[0m] Memory leak detected of 26064 bytes
+[[34mEND[0m] - test_util.c: 7 tests, 6 passed, 1 failed
+[[34mSTART[0m] - test_valkey_strtod.c
+[[32mok[0m] - test_valkey_strtod.c:test_valkey_strtod
+[[31mtest_valkey_strtod.c[0m] Memory leak detected of 26064 bytes
+[[34mEND[0m] - test_valkey_strtod.c: 1 tests, 0 passed, 1 failed
+[[34mSTART[0m] - test_ziplist.c
+[[32mok[0m] - test_ziplist.c:test_ziplistCreateIntList
+[[32mok[0m] - test_ziplist.c:test_ziplistPop
+[[32mok[0m] - test_ziplist.c:test_ziplistGetElementAtIndex3
+[[32mok[0m] - test_ziplist.c:test_ziplistGetElementOutOfRange
+[[32mok[0m] - test_ziplist.c:test_ziplistGetLastElement
+[[32mok[0m] - test_ziplist.c:test_ziplistGetFirstElement
+[[32mok[0m] - test_ziplist.c:test_ziplistGetElementOutOfRangeReverse
+[[32mok[0m] - test_ziplist.c:test_ziplistIterateThroughFullList
+[[32mok[0m] - test_ziplist.c:test_ziplistIterateThroughListFrom1ToEnd
+[[32mok[0m] - test_ziplist.c:test_ziplistIterateThroughListFrom2ToEnd
+[[32mok[0m] - test_ziplist.c:test_ziplistIterateThroughStartOutOfRange
+[[32mok[0m] - test_ziplist.c:test_ziplistIterateBackToFront
+[[32mok[0m] - test_ziplist.c:test_ziplistIterateBackToFrontDeletingAllItems
+[[32mok[0m] - test_ziplist.c:test_ziplistDeleteInclusiveRange0To0
+[[32mok[0m] - test_ziplist.c:test_ziplistDeleteInclusiveRange0To1
+[[32mok[0m] - test_ziplist.c:test_ziplistDeleteInclusiveRange1To2
+[[32mok[0m] - test_ziplist.c:test_ziplistDeleteWithStartIndexOutOfRange
+[[32mok[0m] - test_ziplist.c:test_ziplistDeleteWithNumOverflow
+[[32mok[0m] - test_ziplist.c:test_ziplistDeleteFooWhileIterating
+[[32mok[0m] - test_ziplist.c:test_ziplistReplaceWithSameSize
+[[32mok[0m] - test_ziplist.c:test_ziplistReplaceWithDifferentSize
+[[32mok[0m] - test_ziplist.c:test_ziplistRegressionTestForOver255ByteStrings
+[[32mok[0m] - test_ziplist.c:test_ziplistRegressionTestDeleteNextToLastEntries
+[[32mok[0m] - test_ziplist.c:test_ziplistCreateLongListAndCheckIndices
+[[32mok[0m] - test_ziplist.c:test_ziplistCompareStringWithZiplistEntries
+[[32mok[0m] - test_ziplist.c:test_ziplistMergeTest
+[[32mok[0m] - test_ziplist.c:test_ziplistStressWithRandomPayloadsOfDifferentEncoding
+[[32mok[0m] - test_ziplist.c:test_ziplistCascadeUpdateEdgeCases
+[[32mok[0m] - test_ziplist.c:test_ziplistInsertEdgeCase
+[[32mok[0m] - test_ziplist.c:test_ziplistStressWithVariableSize
+[[32mok[0m] - test_ziplist.c:test_BenchmarkziplistFind
+[[32mok[0m] - test_ziplist.c:test_BenchmarkziplistIndex
+[[32mok[0m] - test_ziplist.c:test_BenchmarkziplistValidateIntegrity
+[[32mok[0m] - test_ziplist.c:test_BenchmarkziplistCompareWithString
+[[32mok[0m] - test_ziplist.c:test_BenchmarkziplistCompareWithNumber
+[[32mok[0m] - test_ziplist.c:test_ziplistStress__ziplistCascadeUpdate
+[[31mtest_ziplist.c[0m] Memory leak detected of 26064 bytes
+[[34mEND[0m] - test_ziplist.c: 36 tests, 35 passed, 1 failed
+[[34mSTART[0m] - test_zipmap.c
+[[32mok[0m] - test_zipmap.c:test_zipmapIterateWithLargeKey
+[[32mok[0m] - test_zipmap.c:test_zipmapIterateThroughElements
+[[31mtest_zipmap.c[0m] Memory leak detected of 26064 bytes
+[[34mEND[0m] - test_zipmap.c: 2 tests, 1 passed, 1 failed
+[[34mSTART[0m] - test_zmalloc.c
+[[31mtest_zmallocInitialUsedMemory - unit/test_zmalloc.c:11[0m] Failed assertion: zmalloc_used_memory() == 0
+[[31mfail[0m] - test_zmalloc.c:test_zmallocInitialUsedMemory
+[[31mtest_zmallocAllocReallocCallocAndFree - unit/test_zmalloc.c:36[0m] Failed assertion: zmalloc_used_memory() == 0
+[[31mfail[0m] - test_zmalloc.c:test_zmallocAllocReallocCallocAndFree
+[[31mtest_zmallocAllocZeroByteAndFree - unit/test_zmalloc.c:52[0m] Failed assertion: zmalloc_used_memory() == 0
+[[31mfail[0m] - test_zmalloc.c:test_zmallocAllocZeroByteAndFree
+[[31mtest_zmalloc.c[0m] Memory leak detected of 26064 bytes
+[[34mEND[0m] - test_zmalloc.c: 3 tests, -1 passed, 4 failed
+23 test suites executed, 8 passed, 15 failed
