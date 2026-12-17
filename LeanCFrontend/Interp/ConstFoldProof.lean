@@ -1229,8 +1229,7 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
             rcases hk6 with rfl | rfl | rfl | rfl | rfl | rfl <;>
               simp only [combinerKids?, Expr.node, Expr.ty, hTf, Bool.and_false, Bool.false_eq_true,
                 ↓reduceIte]
-          let cv : Value → M Value := fun v =>
-            if runtimeFloatConv x T.ty then convertE fe x.ty.ty T.ty v loc else convert x.ty.ty T.ty v loc
+          let cv : Value → M Value := fun v => convValue k fc fe x T.ty v loc
           have hred : ∀ d (s : IState), s.fuel ≠ 0 → Fuel.evalRV (d + 1) (.mk (.conv k x fc fe) T cat loc) s =
               (Fuel.evalRV d x >>= cv) { s with fuel := s.fuel - 1 } := by
             intro d s hs0
@@ -1249,11 +1248,15 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
               split at h
               · rename_i fk hXty
                 refine ⟨.float b, evals_float Γ b X c l, planOK_float Γ b X c l, fun s hpr htg => ?_⟩
-                simp only [cv, hrt, Bool.false_eq_true, ↓reduceIte, Expr.ty]; rw [hXty]
+                have hm : (Value.float b == Value.missing) = false := rfl
+                simp only [cv, convValue, hm, Bool.false_and, hrt, Bool.false_eq_true, ↓reduceIte,
+                  Expr.ty]; rw [hXty]
                 exact convert_float fk T.ty kt b v loc s (by rw [hpr]; exact hkt) (by rw [htg]; exact h)
               · rename_i fk hXty
                 refine ⟨.float b, evals_float Γ b X c l, planOK_float Γ b X c l, fun s hpr htg => ?_⟩
-                simp only [cv, hrt, Bool.false_eq_true, ↓reduceIte, Expr.ty]; rw [hXty]
+                have hm : (Value.float b == Value.missing) = false := rfl
+                simp only [cv, convValue, hm, Bool.false_and, hrt, Bool.false_eq_true, ↓reduceIte,
+                  Expr.ty]; rw [hXty]
                 exact convert_float fk T.ty kt b v loc s (by rw [hpr]; exact hkt) (by rw [htg]; exact h)
               · simp at h
             · split at h
@@ -1265,7 +1268,8 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
                   simp at h; subst h
                   obtain ⟨hex, hpx⟩ := ih x v' hxn hx hv'
                   refine ⟨.int v', hex, hpx, fun s hpr htg => ?_⟩
-                  simp only [cv, hrt, Bool.false_eq_true, ↓reduceIte]
+                  have hm : (Value.int v' == Value.missing) = false := rfl
+                  simp only [cv, convValue, hm, Bool.false_and, hrt, Bool.false_eq_true, ↓reduceIte]
                   rw [convert_int _ _ kt _ _ s (by rw [hpr]; exact hkt) (by rw [htg]; exact width_pos _ ht _),
                     htg]
                 · simp at h

@@ -732,6 +732,17 @@ def toTransparent (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
   let n := sizeOf s.ctx.prog s.ctx.target dst
   return .agg (bs ++ Array.replicate (n - bs.size) MByte.undef)
 
+/-- Whether the implicit conversion `k` (not a cast) carries the missing
+value of a call that returned without one (`Value.missing`) through, to be
+undefined where it is used rather than here: an operand conversion, which
+is either followed by the operation that uses it (arithmetic, a comparison,
+a unary operator, each of which rejects it) or converts an arm of a
+conditional operator to the result's type, a value that is used only if
+the conditional's is (C11 6.9.1p12: discarded, or cast to `void`, it is
+not). -/
+def carriesMissing (k : ConvKind) (fromCast : Bool) : Bool :=
+  !fromCast && (k matches .intPromotion | .usualArith | .pointerToPointer)
+
 /-- Convert `v` from type `src` to type `dst` (C11 6.3). A floating
 conversion is recorded if its result is free (`noteFloat`). -/
 def convert (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
@@ -1224,6 +1235,16 @@ def convertE (fe : Bool) (src dst : CType) (v : Value) (loc : SrcPos) : M Value 
     | _ => pure ()
     return out
 
+/-- The value of the conversion node `.conv k x fromCast fe` to `dst`, its
+operand's value being `v`: a missing value passes through the conversions
+that carry it (`carriesMissing`); other conversions are `convertE` when
+they are floating at run time (`runtimeFloatConv`), else `convert`. -/
+def convValue (k : ConvKind) (fromCast fe : Bool) (x : Expr) (dst : CType) (v : Value)
+    (loc : SrcPos) : M Value :=
+  if v == .missing && carriesMissing k fromCast then pure .missing
+  else if runtimeFloatConv x dst then convertE fe x.ty.ty dst v loc
+  else convert x.ty.ty dst v loc
+
 /-- `convert`, or `convertE` for a conversion from or to a floating type. -/
 def convertF (fe : Bool) (src dst : CType) (v : Value) (loc : SrcPos) : M Value :=
   if Ast.Fenv.floatingTy src || Ast.Fenv.floatingTy dst then convertE fe src dst v loc
@@ -1588,9 +1609,7 @@ def combine (e : Expr) (vs : Array Value) : M Value := do
   | .unary op kind _ => unaryOp op kind vs[0]! loc
   | .logNot x => return .int (if (← truthOfE x.ty.ty vs[0]! loc) then 0 else 1)
   | .conv .toTransparentUnion x _ _ => toTransparent x.ty.ty e.ty.ty vs[0]! loc
-  | .conv _ x _ fe =>
-    if runtimeFloatConv x e.ty.ty then convertE fe x.ty.ty e.ty.ty vs[0]! loc
-    else convert x.ty.ty e.ty.ty vs[0]! loc
+  | .conv k x fc fe => convValue k fc fe x e.ty.ty vs[0]! loc
   | _ => internal loc "combining the operands of a node that is not a value combinator"
 
 
@@ -1774,6 +1793,8 @@ termination_by structural dn
 def materialize (dn : Nat) (e : Expr) : M LVal := do
   let dn + 1 := dn | outOfDepth
   let v ← evalRV dn e
+  if v == .missing then
+    ub "no-return-value" e.loc "use of the value of a function that returned without one"
   let .agg bs := v | internal e.loc "an lvalue was expected"
   let n ← typeSize e.ty.ty
   let id ← newAlloc "a temporary" .temp n (← typeAlign e.ty.ty) bs (some e.ty.ty)
@@ -1880,7 +1901,7 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
       return .float (if imag then im else re)
   | .var _ | .stringLit _ | .deref .. | .member .. | .bitField .. | .compoundLit .. =>
     lvalueConv dn e
-  | .conv k x _ fe =>
+  | .conv k x fc fe =>
     match k with
     | .lvalue => lvalueConv dn x
     | .arrayDecay | .functionDecay =>
@@ -1892,9 +1913,7 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     | .nullToPointer => let _ ← evalRV dn x; return .ptr .null
     | .toTransparentUnion => toTransparent x.ty.ty e.ty.ty (← evalRV dn x) loc
     | _ =>
-      let v ← evalRV dn x
-      if runtimeFloatConv x e.ty.ty then convertE fe x.ty.ty e.ty.ty v loc
-      else convert x.ty.ty e.ty.ty v loc
+      convValue k fc fe x e.ty.ty (← evalRV dn x) loc
   | .unary op kind x => unaryOp op kind (← evalRV dn x) loc
   | .logNot x => return .int (if (← truthOfE x.ty.ty (← evalRV dn x) loc) then 0 else 1)
   | .arith op kind a b fe =>
@@ -2669,7 +2688,14 @@ def exec (dn : Nat) (st : Stmt) : M Flow := do
   | .break => return .brk
   | .continue => return .cont
   | .ret none => return .ret .void
-  | .ret (some e) => return .ret (← fullExpr dn e)
+  | .ret (some e) =>
+    let v ← fullExpr dn e
+    -- Returning the value of a call that reached its callee's `}` uses
+    -- it (C11 6.9.1p12, 6.8.6.4p3), whatever this function's caller then
+    -- does with the result.
+    if v == .missing then
+      ub "no-return-value" e.loc "use of the value of a function that returned without one"
+    return .ret v
   | .null | .pragma _ => return .normal
   | .vlaBound b e =>
     -- C11 6.7.6.2p5: the size must be greater than zero.
