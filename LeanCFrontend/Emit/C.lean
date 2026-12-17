@@ -1803,12 +1803,19 @@ partial def peNode (e : Expr) : M (String × Bool) := do
       -- GCC evaluates the operand of a `__typeof__` of variably modified
       -- type), and `desired` before `expected` is read, as the node
       -- evaluates its operands before the operation.
-      return (pfx ++ "({ __auto_type __lcf_cas_p = " ++ (← addrE obj) ++
-        "; __auto_type __lcf_cas_e = " ++ (← addrE ex) ++
-        "; __auto_type __lcf_cas_d = " ++ (← argE d) ++
-        "; __auto_type __lcf_cas_o = *__lcf_cas_e; __auto_type __lcf_cas_r = " ++
-        "__sync_val_compare_and_swap(__lcf_cas_p, __lcf_cas_o, __lcf_cas_d" ++
-        "); *__lcf_cas_e = __lcf_cas_r; (_Bool)(__lcf_cas_r == __lcf_cas_o); })", false)
+      -- (The temporaries' names are fresh: no name of the program, which
+      -- an operand may read, is hidden.)
+      let tp ← freshGlobal "__lcf_cas_p"
+      let te ← freshGlobal "__lcf_cas_e"
+      let td ← freshGlobal "__lcf_cas_d"
+      let to ← freshGlobal "__lcf_cas_o"
+      let tr ← freshGlobal "__lcf_cas_r"
+      return (pfx ++ "({ __auto_type " ++ tp ++ " = " ++ (← addrE obj) ++
+        "; __auto_type " ++ te ++ " = " ++ (← addrE ex) ++
+        "; __auto_type " ++ td ++ " = " ++ (← argE d) ++
+        "; __auto_type " ++ to ++ " = *" ++ te ++ "; __auto_type " ++ tr ++ " = " ++
+        "__sync_val_compare_and_swap(" ++ tp ++ ", " ++ to ++ ", " ++ td ++
+        "); *" ++ te ++ " = " ++ tr ++ "; (_Bool)(" ++ tr ++ " == " ++ to ++ "); })", false)
     let w := if w then "1" else "0"
     if nForm d.ty.ty && !(bf && isBufferOperand d) then
       return ← atomicCall "__atomic_compare_exchange_n"

@@ -363,6 +363,21 @@ def writeBackEmitVM : TestCase :=
       if !ds.isEmpty then some s!"diagnostics: {ds.toList.map (·.message)}"
       else emitAgrees (rewriteIn unpattern p "f") "exit 11" }
 
+/-- The write-back fallback's own names do not hide the program's: here
+`desired` reads a local named `__lcf_cas_p`, 3, which is stored. -/
+def writeBackEmitNames : TestCase :=
+  { name := "--emit=c's write-back compare-exchange does not hide the program's names",
+    run := pure <|
+      let boolT := ty (.int .bool)
+      let yL := local_ "y" intT
+      let xL := local_ "x" intT
+      let pL := local_ "__lcf_cas_p" intT
+      let set (l : Expr) (v : Expr) : Stmt := .expr (e (.assign l v) intT)
+      let cas := e (.atomicCompareExchange yL xL (rd pL) false .seqCst .seqCst false true) boolT
+      emitAgrees (prog #[fn "main" (.mk intT [] false true) #[] #[var "y" intT, var "x" intT, var "__lcf_cas_p" intT]
+        (some (.block #["y", "x", "__lcf_cas_p"] #[set yL (ic 5), set xL (ic 5), set pL (ic 3),
+          .expr (e (.conv .toVoid cas false false) (ty .void)), .ret (some (rd yL))]))]) "exit 3" }
+
 /-- A write-back compare-exchange outside the pattern of
 `__sync_val_compare_and_swap` (decoded JSON could hold one): `--emit=c`
 prints it as a statement expression around that builtin, which writes the
@@ -536,6 +551,7 @@ def elabTests : List TestCase :=
    scaledFetchEmit,
    writeBackEmit,
    writeBackEmitOrder,
+   writeBackEmitNames,
    writeBackEmitVM,
    shape "__c11_atomic_fetch_add on an atomic pointer scales by the pointee's size"
      "int arr[4]; _Atomic(int *) ap = arr; int *f(void) { return __c11_atomic_fetch_add(&ap, 1, 5); }" "f"
