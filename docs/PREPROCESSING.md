@@ -1168,13 +1168,16 @@ and elaborator diagnostic located at a token produced by macro replacement
 gets that token's expansion chain as notes. The file and line are the
 presumed ones, as with the external preprocessor. For declaration
 provenance (docs/AST.md, *Declaration provenance*) it also records, for
-each output token, its expansion site: the file being read when the token
-was written (`FileState.ofid`, the path it was read from, whatever `#line`
-says) and whether that file is a system header by its include context
-(`FileState.sys`: found through a system directory, a quoted sibling of
-a system header, or after `#pragma GCC system_header` or a line marker
-with flag 3), and keeps the bytes of every file read but the standard
-input (`Provenance.sites`, `Provenance.bytes`).
+each output token, its expansion site (`Tok.site`, taken when the
+token's line is read, and for a token produced by macro replacement from
+the outermost invocation's name): the source of bytes it was read from,
+whatever `#line` says, and whether that file was then a system header by
+its include context (`FileState.sys`: found through a system directory, a
+quoted sibling of a system header, or after `#pragma GCC system_header` or
+a line marker with flag 3). It keeps those sources: the main file's buffer
+(no bytes for the standard input), apart from any file of the same name,
+and each file read through the host, once per path (`Provenance.sites`,
+`Provenance.sources`).
 
 ### Limits
 

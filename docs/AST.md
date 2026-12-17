@@ -862,19 +862,24 @@ and line are those of `loc`. It records:
   a file found through a system directory of the search list, a file
   included with quotes from a system header and found in its directory (a
   sibling, which inherits its context), and the rest of a file after
-  `#pragma GCC system_header` or after a line marker with flag 3 in it; a
-  header found through `-I` is not one otherwise. With the external
-  preprocessor, which leaves only line markers, it is true when a marker
-  with flag 3 entered or returned to the presumed file, or when the last
-  marker before the identifier has flag 3 (as GCC writes after `#pragma
-  GCC system_header`); the markers cannot tell an expansion site from a
+  `#pragma GCC system_header` or after a line marker with flag 3 in it, as
+  it was when the identifier's line (or the outermost invocation's name)
+  was read, before any lookahead past it; a header found through `-I` is
+  not one otherwise. With the external
+  preprocessor, which leaves only line markers, it is the flag 3 of the
+  marker that governs the identifier, the last one before it, whatever an
+  earlier marker said of the same file (so after `# 1 "h.h" 1 3` and then
+  `# 10 "h.h"`, a declaration is not in system-header context); GCC writes
+  such a marker after `#pragma GCC system_header`. The markers cannot tell an expansion site from a
   spelling, so this route can differ from the built-in one for an
   identifier spelled in a macro of the other kind of file;
 - `origin`, how `system` was decided: `include` (the built-in
   preprocessor's include context) or `marker` (line markers);
 - `sha256`, the SHA-256 of the bytes of the physical file read at the
-  expansion site, as 64 lower-case hexadecimal digits: the file the
-  preprocessor opened, whatever `#line` or a line marker in it says the
+  expansion site, as 64 lower-case hexadecimal digits: the bytes the
+  preprocessor read there (the buffer given for the main file, even when
+  a file of the same name is also read, or the file read through its
+  host), whatever `#line` or a line marker in it says the
   presumed file is, and its raw bytes, before trigraphs and line splices
   are removed. It is none when the preprocessing route has no bytes for
   that file: with the external preprocessor, and for the standard input.

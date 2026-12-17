@@ -104,8 +104,7 @@ structure DeclProvenance where
   search list, a quoted include of a sibling of a system header, or after
   `#pragma GCC system_header` or a line marker with flag 3 in it; a header
   found through `-I` is not one otherwise. With the external one (`origin`
-  `marker`), a line marker with flag 3 entered or returned to the presumed
-  file, or the last line marker before the identifier has flag 3. This is
+  `marker`), the last line marker before the identifier has flag 3. This is
   not the token's own system-header flag, which follows its spelling: an
   identifier spelled in a system header's macro and expanded in a program's
   file is not in system-header context on the built-in route. -/

@@ -117,8 +117,36 @@ def builtIn : List TestCase :=
      | some t => if t.sysHeader then none else some "the token is not flagged"
      | none => some "no token",
    onBytes "the standard input has no hash" env "int x;\n" "-" fun p =>
-     if declsOf p "x" |>.all (·.provenance == some { system := false, origin := .include })
+     if (declsOf p "x").toList.map (·.provenance) == [some { system := false, origin := .include }]
      then none else some s!"{repr ((declsOf p "x").map (·.provenance))}",
+   -- A file named `<stdin>`, included from the standard input, has its own
+   -- bytes; the standard input has none.
+   onBytes "a file named like the standard input has its own hash"
+     (env.addTextFile "<stdin>" "int y;\n") "int x;\n#include \"<stdin>\"\n" "-" fun p =>
+       if (declsOf p "x").toList.map (·.provenance) != [some { system := false, origin := .include }] then
+         some s!"x: {repr ((declsOf p "x").map (·.provenance))}"
+       else expectAll p [("y", false, "int y;\n")],
+   -- The main file's buffer is not a file of the same name.
+   onBytes "the main buffer and a file of its name have their own hashes"
+     (env.addTextFile "main.c" "int z;\n") "int x;\n#include \"main.c\"\n" "main.c" fun p =>
+       expectAll p [("x", false, "int x;\n#include \"main.c\"\n"), ("z", false, "int z;\n")],
+   -- A function-like macro's name not followed by `(`: the lookahead reads
+   -- past it, here into a header or past a pragma, before it is written.
+   onBytes "the site is taken before the lookahead past a function-like macro's name"
+     (env.addTextFile "/inc/semi.h" ";\n" |>.addTextFile "/inc/la.h"
+       "#define nm(x) x\nint nm\n#pragma GCC system_header\n;\nint later;\n")
+     "#define name(x) x\nint name\n#include \"semi.h\"\n#include \"la.h\"\n" "main.c" fun p =>
+       expectAll p [("name", false, "#define name(x) x\nint name\n#include \"semi.h\"\n#include \"la.h\"\n"),
+         ("nm", false, "#define nm(x) x\nint nm\n#pragma GCC system_header\n;\nint later;\n"),
+         ("later", true, "#define nm(x) x\nint nm\n#pragma GCC system_header\n;\nint later;\n")],
+   -- The declarations of names that share a symbol through `__asm__`.
+   onBytes "the names that share a symbol have provenance" env
+     "int g(void) __asm__(\"f\");\nint f(void) { return 1; }\nextern int a __asm__(\"b\");\nint b;\n"
+     "main.c" fun p =>
+       let ds := p.sharedGlobals.flatMap (·.declLocs) ++ p.sharedFunctions.flatMap (·.declLocs)
+       if p.sharedGlobals.isEmpty || p.sharedFunctions.isEmpty then some "nothing shares a symbol"
+       else if ds.all (·.provenance.isSome) && !ds.isEmpty then none
+       else some "a shared name's declaration without provenance",
    onBytes "every declaration has a provenance, an implicit one too"
      { env with permissive := true }
      "int g(void);\nint g(void) { return h(); }\nstatic int s;\nextern int s;\n" "main.c" fun p =>
@@ -128,6 +156,22 @@ def builtIn : List TestCase :=
        else some "a declaration without provenance",
    onBytes "an identifier spelled with a line splice keeps its file" env "int sp\\\nlit;\n" "main.c" fun p =>
      expectAll p [("split", false, "int sp\\\nlit;\n")]]
+
+/-! ## Line markers -/
+
+/-- The provenance of `n`'s declarations in preprocessed `text`, lexed
+without the built-in preprocessor's record (as the external route's). -/
+def markerProvenance (text n : String) : List (Option DeclProvenance) :=
+  let (toks, _) := Syntax.lex Dialect.default "m.c" text
+  let (tu, _) := Syntax.parse Dialect.default toks
+  let (p, _) := Elab.elaborate {} (Syntax.systemFiles toks) tu
+  (declsOf (annotateProvenance toks none p) n).toList.map (·.provenance)
+
+def markers : List TestCase :=
+  let text := "# 1 \"m.c\"\n# 1 \"same.h\" 1 3\nint a;\n# 10 \"same.h\"\nint b;\n# 20 \"same.h\" 3\nint c;\n"
+  let pv (sys : Bool) : List (Option DeclProvenance) := [some { system := sys, origin := .marker }]
+  [checkEq "the governing line marker's flag" (["a", "b", "c"].map (markerProvenance text))
+     [pv true, pv false, pv true]]
 
 /-! ## JSON -/
 
@@ -207,6 +251,6 @@ def bothRoutes : TestCase :=
       return none }
 
 def suites : List (String × List TestCase) :=
-  [("declaration provenance", knownAnswers ++ builtIn ++ jsonTests ++ [bothRoutes])]
+  [("declaration provenance", knownAnswers ++ builtIn ++ markers ++ jsonTests ++ [bothRoutes])]
 
 end LeanCFrontendTests.ProvenanceTests

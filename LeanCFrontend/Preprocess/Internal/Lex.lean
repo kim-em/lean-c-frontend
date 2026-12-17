@@ -50,6 +50,8 @@ structure LexCfg where
   /-- The physical file given to the tokens' spelling ranges (`Tok.ofile`):
   0 for a text that is not a file's. -/
   ofile : Nat := 0
+  /-- `Tok.site` of the tokens lexed. -/
+  site : Nat := 0
 
 /-- A position in a file's buffer (`Src.buf`) and the physical line
 (1-based) of that position. -/
@@ -417,7 +419,8 @@ partial def blockCommentEnd (bs : ByteArray) (i : Nat) : Option Nat :=
     (l pres col : Nat) : Tok :=
   { kind := k, text := s.spell i stop, ws, sys := cfg.sys,
     sfile := cfg.sfile, sline := pres, col, pfile := cfg.sfile, pline := pres, pcol := col,
-    ofile := cfg.ofile, obeg := s.origStarts[l]! + col - 1, oend := s.origEnd l stop }
+    ofile := cfg.ofile, obeg := s.origStarts[l]! + col - 1, oend := s.origEnd l stop,
+    site := cfg.site }
 
 /-- The state of `lexLine` between tokens. -/
 structure LexAcc where

@@ -822,8 +822,8 @@ requirement `hardwarefloat`).
   built-in route. `sha256` is the SHA-256 of the raw bytes of the file the
   preprocessor read there, whatever `#line` says; none with
   `--cpp=external` and for the standard input. The built-in
-  preprocessor's `Provenance` has two new fields, `sites` and `bytes`
-  (`Provenance.site?`). `LeanCFrontend.Sha256` is about four times faster,
+  preprocessor's `Provenance` has two new fields, `sites` and `sources`
+  (`Provenance.site?`), and its `Tok` one, `site`. `LeanCFrontend.Sha256` is about four times faster,
   with the same digests (now tested against known answers).
 - **Typedef names are a stable field** (#193; in place in version 1, from
   the commit that fixes #193). `QualType.written` is no longer "used only

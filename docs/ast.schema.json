@@ -260,28 +260,49 @@
           "additionalProperties": false
         },
         "provenance": {
-          "description": "Where this declaration comes from (#194; docs/AST.md, Objects, Declaration provenance), for the expansion site of its identifier (the identifier's own position, loc, or for one produced by macro replacement that of the outermost invocation): system, whether it is in system-header context; origin, how that was decided: include, by the built-in preprocessor, from the include context of the file being read there (a file found through a system directory, a quoted include of a sibling of a system header, or after #pragma GCC system_header or a line marker with flag 3 in it), or marker, from the line markers of the external preprocessor's output (a marker with flag 3 entered or returned to the presumed file, or the last marker before the identifier has flag 3); and sha256, the SHA-256 of the bytes of the physical file read there, whatever #line says, as 64 lower-case hexadecimal digits, absent when the route has no bytes for that file (always with origin marker, and for the standard input). Absent when no token gave it; the frontend's outputs always have it.",
-          "type": "object",
-          "properties": {
-            "system": {
-              "type": "boolean"
+          "description": "Where this declaration comes from (#194; docs/AST.md, Objects, Declaration provenance), for the expansion site of its identifier (the identifier's own position, loc, or for one produced by macro replacement that of the outermost invocation): system, whether it is in system-header context; origin, how that was decided: include, by the built-in preprocessor, from the include context of the file being read there (a file found through a system directory, a quoted include of a sibling of a system header, or after #pragma GCC system_header or a line marker with flag 3 in it), or marker, from the line markers of the external preprocessor's output (the flag 3 of the last marker before the identifier); and sha256, the SHA-256 of the bytes of the physical file read there, whatever #line says, as 64 lower-case hexadecimal digits, absent when the route has no bytes for that file (always with origin marker, which has no sha256, and for the standard input). Absent when no token gave it; the frontend's outputs always have it.",
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "system": {
+                  "type": "boolean"
+                },
+                "origin": {
+                  "enum": [
+                    "include"
+                  ]
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              },
+              "required": [
+                "system",
+                "origin"
+              ],
+              "additionalProperties": false
             },
-            "origin": {
-              "enum": [
-                "include",
-                "marker"
-              ]
-            },
-            "sha256": {
-              "type": "string",
-              "pattern": "^[0-9a-f]{64}$"
+            {
+              "type": "object",
+              "properties": {
+                "system": {
+                  "type": "boolean"
+                },
+                "origin": {
+                  "enum": [
+                    "marker"
+                  ]
+                }
+              },
+              "required": [
+                "system",
+                "origin"
+              ],
+              "additionalProperties": false
             }
-          },
-          "required": [
-            "system",
-            "origin"
-          ],
-          "additionalProperties": false
+          ]
         }
       },
       "required": [
