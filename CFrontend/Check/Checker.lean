@@ -1361,6 +1361,9 @@ def checkExpr (C : Ctx) : Expr → Check
         !constTyB C.consts l.ty)
       loc (C.fnMsg "pointer increment/decrement: not a modifiable lvalue or wrong element size (6.5.2.4)")
     checkExpr C l
+  | .mk (.vmPtrCompoundAssign ..) _ _ loc | .mk (.vmPtrIncDec ..) _ _ loc
+  | .mk (.vlaBoundExpr ..) _ _ loc =>
+    failAt loc (C.fnMsg "a node the WellTyped judgement has no rule for")
   | .mk (.call fn ⟨args⟩ ft) T cat loc => do
     common C T cat loc
     req (decide (CallOK C.env fn ⟨args⟩ ft T cat)) loc

@@ -35,8 +35,10 @@ partial def exprNodes (e : Expr) : Array Expr :=
   | .bitField x _ _ | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ => exprNodes x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _
-  | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ => exprNodes a ++ exprNodes b
-  | .cond c a b => exprNodes c ++ exprNodes a ++ exprNodes b
+  | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ | .vmPtrIncDec _ _ a b
+  | .vlaBoundExpr _ a b => exprNodes a ++ exprNodes b
+  | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b | .vmPtrCompoundAssign c a b _ =>
+    exprNodes c ++ exprNodes a ++ exprNodes b
   | .call f args _ => exprNodes f ++ args.flatMap exprNodes
   | .builtin _ args _ _ => args.flatMap exprNodes
   | .compoundLit _ steps => steps.flatMap stepNodes
@@ -478,11 +480,13 @@ where
     | .sizeofType t v => (.mk (.sizeofType t (v + 1)) e.ty e.cat e.loc)
     | _ => e) q
   /-- The program with `g` applied to the value of each `return` (and to
-  the operand of a conversion there, or the right operand of a comma). -/
+  the operand of a conversion there, the right operand of a comma, or the
+  operand of the bounds a type name sets). -/
   mapRet (g : Expr → Expr) (q : Program) : Program :=
-    let atV (e : Expr) : Expr := match e.node with
-      | .conv k x c _ => (.mk (.conv k (g x) c false) e.ty e.cat e.loc)
-      | .comma x y => (.mk (.comma x (g y)) e.ty e.cat e.loc)
+    let rec atV (e : Expr) : Expr := match e with
+      | .mk (.conv k x c _) ty cat loc => .mk (.conv k (g x) c false) ty cat loc
+      | .mk (.comma x y) ty cat loc => .mk (.comma x (g y)) ty cat loc
+      | .mk (.vlaBoundExpr b x r) ty cat loc => .mk (.vlaBoundExpr b x (atV r)) ty cat loc
       | _ => g e
     let rec go : Stmt → Stmt
       | .block ls ss => .block ls (ss.map go)

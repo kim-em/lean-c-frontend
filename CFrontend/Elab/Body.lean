@@ -198,11 +198,15 @@ def declBounds (bs : Array (String × AExpr × SrcPos)) (pos : SrcPos) : ElabM (
     if !b.isEmpty then pushLive b false
   return out
 
-/-- An expression evaluating `x` after the statements `pre` that set the
-bounds of a type name in it: `(({ pre }), x)`. -/
+/-- An expression evaluating `x` after the statements `pre` (`boundStmts`)
+that set the bounds of a type name in it, in order: a `vlaBoundExpr` for
+each bound, whose size expression stays a subexpression of the enclosing
+expression (C11 6.5p2, p3; `docs/AST.md`, *Variably modified types*), and
+for the evaluation of a `typeof` operand, `(({ (void) y; })), rest`. -/
 def afterBounds (pre : Array Ast.Stmt) (x : AExpr) (pos : SrcPos) : AExpr :=
-  if pre.isEmpty then x
-  else mkE (.comma (mkE (.stmtExpr #[] pre none) (.ofType .void) .rvalue pos) x) x.ty .rvalue pos
+  pre.foldr (init := x) fun s rest => match s with
+    | .vlaBound b e => mkE (.vlaBoundExpr b e rest) rest.ty .rvalue pos
+    | s => mkE (.comma (mkE (.stmtExpr #[] #[s] none) (.ofType .void) .rvalue pos) rest) rest.ty .rvalue pos
 
 /-- The variable length arrays allocated since `vmLive` was `saved`
 (innermost first), for the `vlaFree` ending a block. -/
@@ -317,6 +321,20 @@ partial def initArrayLength (elem : QualType) (init : Initializer) : ElabM (Opti
   | some (.arr es) => return if ok then some ((es.back?.map (·.2.1 + 1)).getD 0) else none
   | some .none | some (.empty _) => return if ok then some 0 else none
   | _ => return none
+
+/-- An assignment `__vla_bound_N = e` to a `size_t` object of that name (in
+the reserved name space: the --emit=c output's hidden bounds) of an integer
+`e`, which sets that bound: the bound and the promoted size. -/
+partial def reservedBoundAssign? (e : Syntax.Expr) : ElabM (Option (String × AExpr)) := do
+  let .assign _ none (.ident _ nm) rhs := e | return none
+  if !nm.startsWith "__vla_bound" then return none
+  let some (.local u ut) ← lookupOrdinary nm | return none
+  if ut.ty != (← sizeTType).ty || ut.quals != Quals.none then return none
+  let r ← elabRValue rhs
+  if !r.ty.ty.isInteger then return none
+  -- A bound of a variable length array, without its declarator.
+  profileCheck (exprPos e) .vla
+  return some (u, ← promote r)
 
 partial def elabRValue (e : Syntax.Expr) : ElabM AExpr := do
   lvalueConv (← elabRaw e)
@@ -448,6 +466,11 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
   | .cond l c a b => conditional l.pos c a b
   | .assign l op a b => assignment l.pos op a b
   | .comma l a b =>
+    -- `(__vla_bound_N = e), rest` (a `__vla_bound` object, in the
+    -- reserved name space, of the --emit=c output) sets a bound.
+    if let some (u, r) ← reservedBoundAssign? a then
+      let rest ← elabRValue b
+      return mkE (.vlaBoundExpr u r rest) rest.ty .rvalue l.pos
     let a ← elabRValue a
     let b ← elabRValue b
     return mkE (.comma a b) b.ty .rvalue l.pos
@@ -735,7 +758,8 @@ partial def incDec (pos : SrcPos) (pre inc : Bool) (x : Syntax.Expr) : ElabM AEx
   if lhs.ty.ty.isAtomic then return ← atomicIncDec pos pre inc lhs
   match lhs.ty.ty with
   | .pointer q =>
-    if q.ty.isVLA then return ← vmPtrUpdate pos lhs (intConstE 1 .int pos) (!inc) (!pre)
+    if q.ty.isVLA then
+      return mkE (.vmPtrIncDec pre inc lhs (← vmPtrElemSize pos lhs)) lhs.ty.unqual .rvalue pos
     let sz ← pointeeSize lhs.ty.ty pos
     return mkE (.ptrIncDec pre inc lhs sz) lhs.ty.unqual .rvalue pos
   | t =>
@@ -750,23 +774,13 @@ partial def incDec (pos : SrcPos) (pre inc : Bool) (x : Syntax.Expr) : ElabM AEx
     let k ← arithKind ct pos
     return mkE (.incDec pre inc lhs k (.ofType ct) false) lhs.ty.unqual .rvalue pos
 
-/-- `p += n`, `p -= n`, `++` and `--` on a pointer to a variable length
-array, which the AST has no node for: `p = p ± n`, and for the postfix
-forms the old value, `(p = p ± 1) ∓ 1` (the pointer is read once and
-written once). An lvalue other than a named object is evaluated once, into
-a temporary: `((void)(T **){&lv}, *t = *t ± n)`. -/
-partial def vmPtrUpdate (pos : SrcPos) (lhs n : AExpr) (sub post : Bool) : ElabM AExpr := do
-  let (pre, lv) ← if lhs.node matches .var _ then pure (none, lhs) else do
-    let addr := mkE (.addrOf lhs) (.ofType (.pointer lhs.ty)) .rvalue pos
-    let (lit, ref) ← valueTemp addr pos
-    pure (some (mkE (.conv .toVoid (readLvalue lit) false false) (.ofType .void) .rvalue pos),
-      mkE (.deref (readLvalue ref) false) lhs.ty .lvalue pos)
-  let new ← ptrAddE (readLvalue lv) n sub pos
-  let asg := mkE (.assign lv new) lhs.ty.unqual .rvalue pos
-  let r ← if post then ptrAddE asg (intConstE 1 .int pos) (!sub) pos else pure asg
-  match pre with
-  | some p => return mkE (.comma p r) r.ty .rvalue pos
-  | none => return r
+/-- The element size of `++`, `--`, `+=` and `-=` on the pointer lvalue
+`lhs` to a variable length array (`vmPtrIncDec`, `vmPtrCompoundAssign`):
+the canonical size expression of the pointee. -/
+partial def vmPtrElemSize (pos : SrcPos) (lhs : AExpr) : ElabM AExpr := do
+  let .pointer q := lhs.ty.ty | fail pos "internal.vla" "expected a pointer"
+  let some sz ← vmSizeOf? q pos | fail pos "internal.vla" "no size for a variable length array"
+  return sz
 
 /-- `++` and `--` on an atomic object: an atomic read-modify-write, as
 `x += 1` (6.5.2.4p2, 6.5.3.1p2), whose value is the old value for the
@@ -1222,7 +1236,8 @@ partial def assignment (pos : SrcPos) (op : AssignOp) (a b : Syntax.Expr) : Elab
       if let .pointer q := lt then
         if q.ty.isVLA then
           if atomic then return ← vmAtomicPtrAdd pos lhs rhs (o == .sub) false
-          return ← vmPtrUpdate pos lhs rhs (o == .sub) false
+          return mkE (.vmPtrCompoundAssign lhs (← promote rhs) (← vmPtrElemSize pos lhs) (o == .sub))
+            lhs.ty.unqual .rvalue pos
       let sz ← pointeeSize lt pos
       if atomic then return ← atomicRMWOn pos lhs (.ptrAdd sz (o == .sub)) (← promote rhs) false
       return mkE (.ptrCompoundAssign lhs (← promote rhs) sz (o == .sub)) lhs.ty.unqual .rvalue pos
@@ -3271,16 +3286,9 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
   | .expr _ _ (some e) =>
     -- Setting a `__vla_bound` object (in the reserved name space) of the
     -- --emit=c output sets a bound.
-    if let .assign _ none (.ident _ nm) rhs := e then
-      if nm.startsWith "__vla_bound" then
-        if let some (.local u ut) ← lookupOrdinary nm then
-          if ut.ty == (← sizeTType).ty && ut.quals == Quals.none then
-            let r ← elabRValue rhs
-            if r.ty.ty.isInteger then
-              -- A bound of a variable length array, without its declarator.
-              profileCheck (exprPos e) .vla
-              pushLive u false
-              return .vlaBound u (← promote r)
+    if let some (u, r) ← reservedBoundAssign? e then
+      pushLive u false
+      return .vlaBound u r
     return .expr (← elabRValue e)
   | .if _ cnd t e =>
     asBlock do

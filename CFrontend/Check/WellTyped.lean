@@ -720,8 +720,11 @@ def bindersN (acc : List String × List String) : ExprNode → List String × Li
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
   | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
     bindersE (bindersE acc a) b
-  | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c
+  | .vmPtrCompoundAssign a b c _ =>
     bindersE (bindersE (bindersE acc a) b) c
+  | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
+    bindersE (bindersE acc a) b
   | .atomicFence _ | .atomicSignalFence _ => acc
   | .call f ⟨args⟩ _ => bindersEs (bindersE acc f) args
   | .builtin _ ⟨args⟩ _ _ => bindersEs acc args
@@ -777,8 +780,11 @@ def vmStaticsN (acc : List String) : ExprNode → List String
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
   | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
     vmStaticsE (vmStaticsE acc a) b
-  | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c
+  | .vmPtrCompoundAssign a b c _ =>
     vmStaticsE (vmStaticsE (vmStaticsE acc a) b) c
+  | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
+    vmStaticsE (vmStaticsE acc a) b
   | .atomicFence _ | .atomicSignalFence _ => acc
   | .call f ⟨args⟩ _ => vmStaticsEs (vmStaticsE acc f) args
   | .builtin _ ⟨args⟩ _ _ => vmStaticsEs acc args
@@ -886,8 +892,11 @@ def forInitsN : ExprNode → Bool
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
   | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
     forInitsE a && forInitsE b
-  | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c
+  | .vmPtrCompoundAssign a b c _ =>
     forInitsE a && forInitsE b && forInitsE c
+  | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
+    forInitsE a && forInitsE b
   | .atomicFence _ | .atomicSignalFence _ => true
   | .call f ⟨args⟩ _ => forInitsE f && forInitsEs args
   | .builtin _ ⟨args⟩ _ _ => forInitsEs args

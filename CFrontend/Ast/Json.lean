@@ -883,7 +883,9 @@ def nodeKind : ExprNode → String
   | .bitField .. => "bitField" | .assign .. => "assign" | .compoundAssign .. => "compoundAssign"
   | .ptrCompoundAssign .. => "ptrCompoundAssign" | .intPtrAddAssign .. => "intPtrAddAssign"
   | .incDec .. => "incDec"
-  | .ptrIncDec .. => "ptrIncDec" | .call .. => "call" | .builtin .. => "builtin"
+  | .ptrIncDec .. => "ptrIncDec" | .vmPtrCompoundAssign .. => "vmPtrCompoundAssign"
+  | .vmPtrIncDec .. => "vmPtrIncDec" | .vlaBoundExpr .. => "vlaBoundExpr"
+  | .call .. => "call" | .builtin .. => "builtin"
   | .vaArg .. => "vaArg" | .compoundLit .. => "compoundLit" | .stmtExpr .. => "stmtExpr"
   | .atomicLoad .. => "atomicLoad" | .atomicStore .. => "atomicStore"
   | .atomicExchange .. => "atomicExchange" | .atomicRMW .. => "atomicRMW"
@@ -971,6 +973,9 @@ partial def wNode (n : ExprNode) : EncM Unit := do
     bool "pre" pre; bool "inc" inc; e "lhs" a; key "arithKind"; wArithKind k
     key "computeType"; typeRef ct; fenv fe
   | .ptrIncDec pre inc a sz => do bool "pre" pre; bool "inc" inc; e "lhs" a; nat "elemSize" sz
+  | .vmPtrCompoundAssign a i sz sub => do e "lhs" a; e "idx" i; e "elemSize" sz; bool "subtract" sub
+  | .vmPtrIncDec pre inc a sz => do bool "pre" pre; bool "inc" inc; e "lhs" a; e "elemSize" sz
+  | .vlaBoundExpr b x r => do key "bound"; wStr b; e "size" x; e "rest" r
   | .call f args ft => do e "fn" f; key "args"; wArr args wExpr; key "fnType"; funType ft
   | .builtin b args n fe => do key "b"; wBuiltin b; key "args"; wArr args wExpr; key "name"; wStr n; fenv fe
   | .vaArg ap => e "ap" ap
@@ -1697,6 +1702,9 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "intPtrAddAssign" => fields j "an expression" (ks #["lhs", "ptr", "elemSize", "fromCompute"])
     | "incDec" => fieldsOpt j "an expression" (ks #["pre", "inc", "lhs", "arithKind", "computeType"]) #["fenvAccess"]
     | "ptrIncDec" => fields j "an expression" (ks #["pre", "inc", "lhs", "elemSize"])
+    | "vmPtrCompoundAssign" => fields j "an expression" (ks #["lhs", "idx", "elemSize", "subtract"])
+    | "vmPtrIncDec" => fields j "an expression" (ks #["pre", "inc", "lhs", "elemSize"])
+    | "vlaBoundExpr" => fields j "an expression" (ks #["bound", "size", "rest"])
     | "call" => fields j "an expression" (ks #["fn", "args", "fnType"])
     | "builtin" => fieldsOpt j "an expression" (ks #["b", "args"]) #["name", "fenvAccess"]
     | "vaArg" => fields j "an expression" (ks #["ap"])
@@ -1784,6 +1792,19 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
     let lhs ← e "lhs"
     return .incDec pre inc lhs (← ak) (← fld fs "computeType" decTypeRef) (← fenv)
   | "ptrIncDec" => return .ptrIncDec (← bool "pre") (← bool "inc") (← e "lhs") (← nat "elemSize")
+  | "vmPtrCompoundAssign" =>
+    let lhs ← e "lhs"
+    let i ← e "idx"
+    return .vmPtrCompoundAssign lhs i (← e "elemSize") (← bool "subtract")
+  | "vmPtrIncDec" =>
+    let pre ← bool "pre"
+    let inc ← bool "inc"
+    let lhs ← e "lhs"
+    return .vmPtrIncDec pre inc lhs (← e "elemSize")
+  | "vlaBoundExpr" =>
+    let b ← fld fs "bound" decStr
+    let x ← e "size"
+    return .vlaBoundExpr b x (← e "rest")
   | "call" =>
     let f ← e "fn"
     let args ← fld fs "args" (decArrayOf decExpr)

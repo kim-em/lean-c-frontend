@@ -573,6 +573,8 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
       Bool.not_eq_true'] at h
     obtain ⟨hc, ⟨hok, hcw⟩, hl⟩ := h
     exact .ptrIncDec hc hok (not_constWithin hC.consts hcw) (checkExpr_sound C hC l hl)
+  | _, _, .mk (.vmPtrCompoundAssign ..) _ _ _, h | _, _, .mk (.vmPtrIncDec ..) _ _ _, h
+  | _, _, .mk (.vlaBoundExpr ..) _ _ _, h => by simp [checkExpr, failAt] at h
   | C, hC, .mk (.call fn ⟨args⟩ ft) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
     exact .call h.1 h.2.1 (checkExpr_sound C hC fn h.2.2.1) (checkArgs_sound C hC args h.2.2.2)

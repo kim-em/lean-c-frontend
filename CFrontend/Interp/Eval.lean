@@ -147,8 +147,9 @@ def mayCall (pure : Std.HashSet String) (ex : Expr) : Bool :=
     mayCall pure x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _
-  | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ => mayCall pure a || mayCall pure b
-  | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b =>
+  | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ | .vlaBoundExpr _ a b
+  | .vmPtrIncDec _ _ a b => mayCall pure a || mayCall pure b
+  | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b | .vmPtrCompoundAssign c a b _ =>
     mayCall pure c || mayCall pure a || mayCall pure b
   | .compoundLit _ steps => steps.attach.any fun ⟨st, _⟩ => stepMayCall pure st
   | .atomicLoad x _ => mayCall pure x
@@ -208,8 +209,9 @@ partial def exprPure (pure : Std.HashSet String) (e : Expr) : Bool :=
   | .bitField x _ _ | .complexPart _ x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ => exprPure pure x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _
-  | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ => exprPure pure a && exprPure pure b
-  | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b =>
+  | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ | .vlaBoundExpr _ a b
+  | .vmPtrIncDec _ _ a b => exprPure pure a && exprPure pure b
+  | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b | .vmPtrCompoundAssign c a b _ =>
     exprPure pure c && exprPure pure a && exprPure pure b
   | .compoundLit _ steps => steps.all (stepPure pure)
   | .stmtExpr _ body v => body.all (stmtPure pure) && (v.map (exprPure pure)).getD true
@@ -267,8 +269,10 @@ partial def exprsOfExpr (e : Expr) (acc : Array Expr) : Array Expr :=
     exprsOfExpr x acc
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _
-  | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ => exprsOfExpr b (exprsOfExpr a acc)
-  | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b => exprsOfExpr b (exprsOfExpr a (exprsOfExpr c acc))
+  | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ | .vlaBoundExpr _ a b
+  | .vmPtrIncDec _ _ a b => exprsOfExpr b (exprsOfExpr a acc)
+  | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b | .vmPtrCompoundAssign c a b _ =>
+    exprsOfExpr b (exprsOfExpr a (exprsOfExpr c acc))
   | .call f args _ => args.foldl (fun acc x => exprsOfExpr x acc) (exprsOfExpr f acc)
   | .builtin _ args _ _ => args.foldl (fun acc x => exprsOfExpr x acc) acc
   | .compoundLit _ steps => steps.foldl (fun acc s => exprsOfStep s acc) acc
@@ -367,7 +371,7 @@ with an effect. -/
 partial def hasEffect (ro : Std.HashSet String) (e : Expr) : Bool :=
   match e.node with
   | .assign .. | .compoundAssign .. | .ptrCompoundAssign .. | .intPtrAddAssign .. | .incDec .. | .ptrIncDec ..
-  | .vaArg _ | .stmtExpr .. => true
+  | .vmPtrCompoundAssign .. | .vmPtrIncDec .. | .vlaBoundExpr .. | .vaArg _ | .stmtExpr .. => true
   | .call fn args _ =>
     (match directCallee? fn with
       | some s => !ro.contains s
@@ -416,6 +420,10 @@ partial def exprReadOnly (pure ro : Std.HashSet String) (e : Expr) : Bool :=
   | .assign l r | .compoundAssign _ _ l r _ _ _ _ | .ptrCompoundAssign l r _ _ | .intPtrAddAssign l r _ _ =>
     localPath pure l && ex r
   | .incDec _ _ l _ _ _ | .ptrIncDec _ _ l _ => localPath pure l
+  | .vmPtrCompoundAssign l r sz _ => localPath pure l && ex r && ex sz
+  | .vmPtrIncDec _ _ l sz => localPath pure l && ex sz
+  -- The store to the hidden bound, an automatic object of the function.
+  | .vlaBoundExpr _ x r => ex x && ex r
   | .vaArg _ => false
   | .call fn args _ =>
     (match directCallee? fn with
@@ -1947,6 +1955,43 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     let q ← asPtr old loc
     let new ← store lv (.ptr (← ptrAddBytes q (if inc then sz else -(sz : Int)) loc)) (a, b) loc
     return if pre then new else old
+  | .vmPtrCompoundAssign lhs ie se sub =>
+    -- One read-modify-write of `lhs`, as `ptrCompoundAssign`, scaled by
+    -- the run-time element size, unsequenced with the operands.
+    let (rs, a, b) ← unseq loc #[lhs, ie, se] #[do
+        let lv ← evalLV dn lhs
+        return { lv := lv, v := ← readLV lv loc }, do return { v := ← evalRV dn ie },
+        do return { v := ← evalRV dn se }] (readsFirst := true)
+    let some lv := rs[0]!.lv | internal loc "compound assignment"
+    let q ← asPtr rs[0]!.v loc
+    let i ← forceInt rs[1]!.v none loc
+    let sz ← forceInt rs[2]!.v none loc
+    store lv (.ptr (← ptrAddBytes q ((if sub then -i else i) * sz) loc)) (a, b) loc
+  | .vmPtrIncDec pre inc lhs se =>
+    let (rs, a, b) ← unseq loc #[lhs, se] #[do
+        let lv ← evalLV dn lhs
+        return { lv := lv, v := ← readLV lv loc }, do return { v := ← evalRV dn se }]
+        (readsFirst := true)
+    let some lv := rs[0]!.lv | internal loc "increment"
+    let old := rs[0]!.v
+    let q ← asPtr old loc
+    let sz ← forceInt rs[1]!.v none loc
+    let new ← store lv (.ptr (← ptrAddBytes q (if inc then sz else -sz) loc)) (a, b) loc
+    return if pre then new else old
+  | .vlaBoundExpr bd se rest =>
+    -- The bound of a type name (C11 6.7.6.2p5), sequenced before `rest`
+    -- as the left operand of a comma is.
+    let t ← tgt
+    let st := (← get).log.size
+    let n ← forceInt (← evalRV dn se) none se.loc
+    if n ≤ 0 then
+      ub "vla-size" se.loc s!"variable length array bound {n} is not positive"
+    if n > t.intMax t.sizeT then
+      ub "vla-size" se.loc s!"variable length array bound {n} is too large"
+    let lv ← localLV bd se.loc
+    let _ ← writeLV lv (.int n) se.loc (init := true)
+    settle st
+    evalRV dn rest
   | .call fn args fnType =>
     -- `__builtin_va_arg_pack()` as the last argument: the variadic
     -- arguments of the enclosing function's call are passed in its place.

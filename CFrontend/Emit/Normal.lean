@@ -709,6 +709,11 @@ partial def px (e : Expr) : B String := do
   | .intPtrAddAssign l q _ _ => return s!"(int+=ptr {← px l} {← px q})"
   | .incDec pre inc l k ct fe => return s!"({if pre then "pre" else "post"}{if inc then "++" else "--"}.{arithKindStr k}{fenvStr fe} {← tyB ct} {← px l})"
   | .ptrIncDec pre inc l _ => return s!"(ptr{if pre then "pre" else "post"}{if inc then "++" else "--"} {← px l})"
+  | .vmPtrCompoundAssign l i n sub =>
+    return s!"(vmptr{if sub then "-=" else "+="} {← px l} {← px i} {← px n})"
+  | .vmPtrIncDec pre inc l n =>
+    return s!"(vmptr{if pre then "pre" else "post"}{if inc then "++" else "--"} {← px l} {← px n})"
+  | .vlaBoundExpr b x r => return s!"(vla-bound {← localName b} {← px x} {← px r})"
   | .call f args ft =>
     let args := callArgs c.p f args ft
     let f' := match f.node with

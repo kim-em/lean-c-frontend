@@ -942,11 +942,30 @@ left:
   element size exceeds the target's limits. Every variably modified
   declaration has its bounds set by such statements just before it: an
   object, a typedef (whose size is fixed when its declaration is reached,
-  not when the typedef name is used), a type name in `sizeof`, a cast or a
-  compound literal's type (as a `stmtExpr` with these statements in a
-  comma before the operand), and a parameter (on entry to the body: the
-  leading statements of the body block). The order of the bounds of one
-  declarator is GCC's: innermost dimension first.
+  not when the typedef name is used), and a parameter (on entry to the
+  body: the leading statements of the body block). A type name inside an
+  expression has its bounds set by `vlaBoundExpr` nodes instead (below).
+  The order of the bounds of one declarator is GCC's: innermost dimension
+  first.
+- `vlaBoundExpr b size rest`: the bound `b` of a variable length array in
+  a type name inside an expression (that of a `sizeof`, a cast, a compound
+  literal or a `va_arg`; GCC evaluates it with the expression, before the
+  operand, which C leaves unspecified, 6.7.6.2p5). It evaluates `size` and
+  stores it in `b` as `vlaBound` does (with the same undefined behaviour
+  for a value that is not positive), then evaluates `rest`, the expression
+  that uses the type, whose value, type and category (an rvalue) are the
+  node's: `sizeof (int[e])` is `vlaBoundExpr b e (vlaSizeof (int[b])
+  size)`, `(int (*)[e])p` is `vlaBoundExpr b e (conv … p)`, and a compound
+  literal `*(vlaBoundExpr b e &lit)`. The bounds of one type name are
+  nested, the first set outermost. The evaluation of `size` and the store
+  are sequenced before `rest`, as the left operand of a `comma` is (as at
+  the end of a full declarator, C11 6.7.6p3); with respect to the rest of
+  the enclosing expression, the node is an ordinary subexpression (6.5p2,
+  p3), not a statement expression: in `sizeof (int[i++]) + i` the
+  increment and the read of `i` are unsequenced, and in `sizeof
+  (int[f() + g()]) + h()` the call of `h` may come between those of `f` and
+  `g`. A `typeof` operand of variably modified type in such a type name,
+  which is evaluated (below), is `(({ (void) y; })), rest`.
 - `vlaAlloc x size align`: allocates the variable length array object `x`
   (a `locals` entry not bound by any block) of `size` bytes and alignment
   `align`, where its declaration is reached (6.2.4p7). `size` is the
@@ -983,11 +1002,14 @@ left:
   may be variably modified (6.7.6.2p2 constrains identifiers only).
 - `vmPtrAdd ptr idx elemSize subtract` and `vmPtrDiff lhs rhs elemSize`
   are pointer arithmetic on pointers to a variable length array, scaled by
-  the canonical size expression of the pointee (6.5.6p8, p9). `p++`,
-  `p--`, `p += n` and `p -= n` on such a pointer `p` are assignments of
-  `vmPtrAdd`s; for an lvalue other than a named object, through a
-  pointer to it evaluated once into a compound literal,
-  `((void)(T **){&lv}, *t = *t + n)`. On an atomic pointer they are an
+  the canonical size expression of the pointee (6.5.6p8, p9). `p += n` and
+  `p -= n` on such a pointer lvalue `p` are `vmPtrCompoundAssign p n
+  elemSize subtract`, and `++` and `--` `vmPtrIncDec pre inc p elemSize`:
+  as `ptrCompoundAssign` and `ptrIncDec`, one read-modify-write of `p`
+  (evaluated once), a single evaluation with respect to an indeterminately
+  sequenced call (6.5.2.4p2, 6.5.16.2p3), scaled by `elemSize`, the
+  canonical size expression of the pointee, which is unsequenced with the
+  operands. On an atomic pointer they are an
   `atomicRMW` with `ptrAdd 1 subtract` (pointer arithmetic) of the byte
   offset `n * elemSize` computed at run time and converted to
   `ptrdiff_t`; `__atomic_fetch_add` and friends on a pointer to a
@@ -1669,7 +1691,8 @@ and such a conversion without a cast, are `unsupported.transparent-union`
 - `assign lhs rhs` (`rhs` converted to the unqualified type of `lhs`; the
   value is the stored value), `compoundAssign op kind lhs rhs computeType
   toCompute fromCompute`, `ptrCompoundAssign`, `incDec pre inc lhs kind
-  computeType`, `ptrIncDec`.
+  computeType`, `ptrIncDec`, and on pointers to variable length arrays
+  `vmPtrCompoundAssign` and `vmPtrIncDec` (*Variably modified types*).
 - `intPtrAddAssign lhs ptr elemSize fromCompute`: `x += p` for an integer
   lvalue `x` and a pointer `p`, which C11 6.5.16.2p1 does not allow and
   GCC accepts (here with `-fpermissive`, #91). One read-modify-write of
@@ -2360,21 +2383,26 @@ The sequencing of operand evaluations is fixed per node kind:
 
 - **Sequenced**: the left operand of `logAnd`, `logOr`, `cond` and `comma`
   before the rest (and only one of the second and third operands of `cond`
-  is evaluated); the function designator and all arguments of a `call`
-  before the call itself; the statements of a `stmtExpr` in order, then
-  its value.
+  is evaluated); the `size` of a `vlaBoundExpr`, and its store to the
+  bound, before `rest`; the function designator and all arguments of a
+  `call` before the call itself; the statements of a `stmtExpr` in order,
+  then its value.
 - **Unsequenced**: the two operands of `arith`, `cmp`, `ptrAdd`, `ptrDiff`,
-  `assign`, `compoundAssign` and `ptrCompoundAssign`, and the arguments of
-  a `call` with respect to each other and to the function designator.
+  `assign`, `compoundAssign` and `ptrCompoundAssign`, the operands of
+  `vmPtrAdd`, `vmPtrDiff`, `vmPtrCompoundAssign` and `vmPtrIncDec` with
+  their `elemSize`, and the arguments of a `call` with respect to each
+  other and to the function designator.
 - **Indeterminately sequenced**: a function call with respect to every
   evaluation in the calling expression that is not otherwise sequenced
   with it (C11 6.5.2.2p10); the value expressions of an initialiser list
   (6.7.9p23), that is the `store` values of one `init` statement or
   `compoundLit`.
-- The store of `assign`, `compoundAssign`, `ptrCompoundAssign`, `incDec`
-  and `ptrIncDec` is sequenced after the value computations of both
-  operands (6.5.16p3); for postfix `++`/`--` the value is that before the
-  store (6.5.2.4p2).
+- The store of `assign`, `compoundAssign`, `ptrCompoundAssign`, `incDec`,
+  `ptrIncDec`, `vmPtrCompoundAssign` and `vmPtrIncDec` is sequenced after
+  the value computations of the operands (6.5.16p3); for postfix `++`/`--`
+  the value is that before the store (6.5.2.4p2). The read and the store
+  of a compound assignment or `++`/`--` are a single evaluation with
+  respect to an indeterminately sequenced call (6.5.2.4p2, 6.5.16.2p3).
 - The operands of the atomic nodes are unsequenced with respect to each
   other; the atomic operation (a single indivisible access, or for
   `atomicCompareExchange` the access to the object and then, on failure,
@@ -3030,13 +3058,19 @@ the layouts are those of the original.
   and another variably modified object at its `vmDecl` (C fixes the type
   when the declaration is reached).
   `vlaFree` prints nothing and `vlaExit` its jump: C frees the arrays
-  itself. `vmPtrAdd` and `vmPtrDiff` are `p + i` and `p - q` (C scales
-  them). A cast to a parameter type with `[*]` (an argument conversion) is
-  not printed, since a cast cannot spell `[*]`. Identifiers starting with
-  `__vla_bound` are reserved, and the elaborator reads them back as
+  itself. `vmPtrAdd` and `vmPtrDiff` are `p + i` and `p - q`, and
+  `vmPtrCompoundAssign` and `vmPtrIncDec` `p += n`, `p -= n`, `++` and
+  `--` (C scales them). `vlaBoundExpr b e rest` is the comma
+  `((__vla_bound_N = e), rest)`, its type name with the bound read back
+  (`sizeof (int[e])` prints as `((__vla_bound_N = e), (__vla_bound_N *
+  4UL))`). A cast to a parameter type with `[*]` (an argument conversion)
+  is not printed, since a cast cannot spell `[*]`. Identifiers starting
+  with `__vla_bound` are reserved, and the elaborator reads them back as
   bounds: an expression statement `__vla_bound_N = e;` (with a `size_t`
-  local of that name) is a `vlaBound`, and an array size that reads such a
-  local is `variable` of it, so the output elaborates to the same AST.
+  local of that name and an integer `e`) is a `vlaBound`, a comma whose
+  left operand is such an assignment, `(__vla_bound_N = e), rest`, is a
+  `vlaBoundExpr`, and an array size that reads such a local is `variable`
+  of it, so the output elaborates to the same AST.
 - A definition's parameter with a `staticMin` is printed as the array
   declarator it was adjusted from, with the pointer's qualifiers in the
   brackets: `int a[const static 3]`.
@@ -3564,6 +3598,7 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 | `stringLit` | `symbol`: S |
 | `sizeofType`, `alignofType` | `operand`: T; `value`: N |
 | `vlaSizeof` | `operand`: T; `size`: E |
+| `vlaBoundExpr` | `bound`: S; `size`: E; `rest`: E |
 | `conv` | `convKind`: conversion kind; `e`: E; `fromCast`: B, written only when true (a missing member is false); `fenvAccess`: B, likewise |
 | `unary` | `op`: `"neg"` or `"bitNot"`; `arithKind`; `e` |
 | `logNot` | `e` |
@@ -3581,9 +3616,11 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 | `complexPart` | `imag`: B; `e` |
 | `compoundAssign` | `op`; `arithKind`; `lhs`; `rhs`; `computeType`: T; `toCompute`, `fromCompute`: conversion kinds; `fenvAccess` |
 | `ptrCompoundAssign` | `lhs`; `idx`; `elemSize`; `subtract` |
+| `vmPtrCompoundAssign` | `lhs`; `idx`; `elemSize`: E; `subtract` |
 | `intPtrAddAssign` | `lhs`; `ptr`; `elemSize`; `fromCompute`: conversion kind |
 | `incDec` | `pre`: B; `inc`: B; `lhs`; `arithKind`; `computeType`: T; `fenvAccess` |
 | `ptrIncDec` | `pre`; `inc`; `lhs`; `elemSize` |
+| `vmPtrIncDec` | `pre`; `inc`; `lhs`; `elemSize`: E |
 | `call` | `fn`: E; `args`: [E...]; `fnType`: function type |
 | `builtin` | `b`: builtin; `args`: [E...]; `name`: S, the callee's spelling (always written; optional on reading, where its absence means the builtin's usual spelling, `__builtin_clz` for `clz w`); `fenvAccess` |
 | `vaArg` | `ap`: E |
