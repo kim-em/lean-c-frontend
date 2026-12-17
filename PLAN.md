@@ -711,7 +711,9 @@ GNU extensions required for glibc and common code:
     and a discarded flagged call both in an
     ordinary function and in an inline-only definition, the latter also
     under `--reject=stmt-expr` (the wrapper and the in-place template
-    together), and a near-miss of each template, which is rejected. The generic rule that a signalling-NaN
+    together), a near-miss of each statement-expression template, which
+    is rejected under `--reject=stmt-expr`, and a near-miss of the direct
+    helper call, which stays an ordinary call, not reconstructed. The generic rule that a signalling-NaN
     operand frees the result (docs/INTERP.md) does not apply to these four
     operations: their results are IEEE 754-2019's, for example
     `minimumNumber` of a signalling NaN and a number returns the number.
@@ -1384,9 +1386,11 @@ output, whatever the scheduling of parallel elaboration.
   built on its own and as a dependency selects the same file; `f.c` is
   relative to the manifest's source root; and the expected record is
   `M.records/f.c.json`. The elaborator, the update command and
-  Lake's check all use that one mapping, and one machine-local binding
-  file per package, so two embedded files in one module are each checked
-  against their own record.
+  Lake's check all use that one mapping, and the published
+  manifest-local binding file (`M.local.json`, `docs/INTERFACE.md`), so
+  two manifests in one package can bind the same root name to different
+  trees, and two embedded files in one module are each checked against
+  their own record.
 - **The expected record** is checked in next to the manifest. It is
   written only by an explicit update command, never as a side effect of
   a build. The update command uses `elaboratePinned`'s observation path
@@ -1592,9 +1596,11 @@ output, whatever the scheduling of parallel elaboration.
   expected record and every recorded file inputs of the module that uses
   `include_c`. Lake must know every embedding of a module before an
   artifact-cache hit skips elaboration, so the pattern declares the
-  module's complete list of `include_c` inputs, and elaboration checks
-  that list against the module's actual `include_c` calls, failing on
-  any one missing from it; the cache-hit fixture changes only the second
+  module's complete list of `include_c` inputs, the declared operand
+  pairs themselves being inputs of the module's trace (so removing a
+  call from the list changes the trace even when two calls share one
+  manifest), and elaboration checks that list against the module's
+  actual `include_c` calls, failing on any one missing from it; the cache-hit fixture changes only the second
   of two embeddings' inputs, by making a newly present earlier lookup
   candidate for it (as in the shadowing case), so that only the replay
   catches it. It also makes a check that replays every recorded lookup,
@@ -1604,9 +1610,10 @@ output, whatever the scheduling of parallel elaboration.
   artifact cache. So a header that
   shadows another, added after a build, is reported by the next
   incremental `lake build`, even though no previously read file changed.
-  The check also resolves the primary C file again from `include_c`'s
-  original module-relative operand under the current source-root
-  binding and compares its identity and bytes with the recorded primary
+  The check also resolves the primary C file again with the same
+  mapping as fresh elaboration (the manifest operand module-relative,
+  the primary operand relative to the manifest's source root) under the
+  current source-root binding and compares its identity and bytes with the recorded primary
   source, so that a root rebound to a byte-identical tree cannot pass
   while the operand resolves outside it (a `[from verified_extern]`
   request). This check is the public revalidation (*The freeze*).
@@ -1681,7 +1688,10 @@ for this repository go under `tests/` (Apache-2.0).
      verified_extern]` request). The emission profile is an explicit
      input of the library printer, not only a CLI choice: a checked
      AST-to-C operation, which takes an AST (never source), returns the
-     printer's two refusals as errors rather than a plain `String`, and
+     printer's two refusals, and the Clang profile's refusal of
+     elementwise builtin nodes, as errors rather than a plain `String`
+     (that profile's fixture expects the error, not compilation or
+     readback), and
      is shared by `--emit=c` and the facet that calls it on a frozen AST;
      the fixture uses that entry point. It also reads back that same
      Clang-profile text and checks the normalized AST (Testing 6), since
@@ -1950,7 +1960,7 @@ requests.
 | `lean-verified-c-compiler` 9 (VLAs, TLS, atomics, inline asm) | `lean-c-frontend` 9, 10 and 13, and `lean-verified-asm` 10 and 11 |
 | `lean-verified-c-compiler` 14, first exit (the C-level part) | nothing from another repository (it tests the mixed-role rejection with supplied occurrence lists); obtaining occurrence roles from real preprocessing, and testing origin-aware pruning, wait on `lean-c-frontend` 16 |
 | `lean-verified-c-compiler` 14, slices that do not consume the frozen-AST API (memory-aware contracts, contract libraries, foreign storage announcements, the source FOLLOWUP-7 step, and compiler-side `toImage` with its loaded-call fixture over post-intake units) | nothing from another repository |
-| `lean-verified-c-compiler` 14, the rest | `lean-c-frontend` 16; for the emitted-C exit (and milestone 12's bootstrap), also elaboration of GNU static flexible-array initialisers (`.m_data = "hello"` in a `lean_string_object`, which this frontend rejects today as `unsupported.flexible-init`), a separate deliverable not part of milestone 16, requested in #214, which those gates need in the compiler's pinned revision (with a follow-up repin if it lands after the CFrontend repin); and two compiler driver steps: the switch to built-in preprocessing (kim-em/lean-verified-c-compiler#215), and the pinned-environment mode built on it and on `elaboratePinned` (manifest and expected-record handling, #236's own deliverable), for the frozen-AST versus source parity exit in any case (the host-preprocessed path cannot supply expansion-site occurrence roles) and for the emitted-C fixtures and milestone 12's bootstrap with the elementwise builtins disabled (ordinary host-preprocessed `lean-cc -c` cannot select the virtual `math.h` overlay, and only the pinned mode selects and replays it); and the compiler's lvcc CFrontend repin PR (to be opened), since #253 (merged) kept its `CFrontend` pin at `82abe900`, without the milestone 16 API; that repin also migrates the compiler to the renamed `LeanCFrontend` package, modules and AST namespace (#221: a milestone 16 frozen AST has type `LeanCFrontend.Ast.Program`) (not a gate on this repository's publication or the compiler's first exit) |
+| `lean-verified-c-compiler` 14, the rest | `lean-c-frontend` 16; for the emitted-C exit (and milestone 12's bootstrap), also elaboration of GNU static flexible-array initialisers (`.m_data = "hello"` in a `lean_string_object`, which this frontend rejects today as `unsupported.flexible-init`), a separate deliverable not part of milestone 16, requested in #214, which those gates need in the compiler's pinned revision (with a follow-up repin if it lands after the CFrontend repin); and the compiler-side prerequisites that kim-em/lean-verified-c-compiler#236 owns (milestone 14, *Prerequisites*): its driver's built-in preprocessing (#215) and pinned-environment modes, for the frozen-AST versus source parity exit and for the builtins-off emitted-C fixtures and bootstrap, and the lvcc CFrontend repin PR (to be opened) (not a gate on this repository's publication or the compiler's first exit) |
 
 `lean-verified-c-compiler` milestone 1 unblocks `lean-verified-asm`'s
 integration gate, so it goes first. End-to-end tests of
@@ -2045,20 +2055,17 @@ work in other repositories, so they take priority within its plan.
     AST field; declaration provenance with file hashes; optionally the
     elementwise builtins. Adoption prerequisite (not a release gate:
     the milestone publishes on `main`'s toolchain, and the shared-toolchain
-    rule above applies when the packages are built together): `main` has moved to
-    `v4.38.0-rc1` while the compiler and `asm_extern` stay on `v4.37.0`,
-    and the two toolchains ship different `lean.h` bytes, so a record
-    generated against one fails against the other, and the compiler's
-    `hardwarefloat` pin lacks `X87.arithReg`, which this frontend calls
-    (Lake resolves one revision per package). Adoption is per package
-    loaded: a build that loads the compiler with this milestone needs
-    the compiler's move to v4.38.0-rc1
-    (kim-em/lean-verified-c-compiler#253, merged, which moved the compiler's
-    `hardwarefloat` pin to this repository's `main`'s) and its lvcc
-    CFrontend repin PR (to be opened), which also migrates it to the
-    renamed `LeanCFrontend` package, modules and namespace (#221), and
-    whose acceptance includes the same resolved `hardwarefloat`
-    revision as the frontend revision it consumes. A build that loads `asm_extern` with
+    rule above applies when the packages are built together): `main` is
+    on `v4.38.0-rc1`, and the compiler followed
+    (kim-em/lean-verified-c-compiler#253, merged, which also aligned its
+    `hardwarefloat` with this repository's, so that step is done), while
+    `asm_extern` stays on `v4.37.0`; two toolchains ship different
+    `lean.h` bytes, so a record generated against one fails against the
+    other, and Lake resolves one revision per package. Adoption is per
+    package loaded: a build that loads the compiler with this milestone
+    still needs the lvcc CFrontend repin PR (to be opened), whose scope
+    kim-em/lean-verified-c-compiler#236 owns (milestone 14,
+    *Prerequisites*). A build that loads `asm_extern` with
     this milestone, with or without the compiler, needs `asm_extern`'s
     move (kim-em/asm_extern#121) and a `hardwarefloat` with
     `X87.arithReg`: #121 leaves `asm_extern` on a `hardwarefloat`
