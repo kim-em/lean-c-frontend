@@ -398,10 +398,17 @@ GNU extensions required for glibc and common code:
     `__builtin_elementwise_{minimum,maximum,minimumnum,maximumnum}` on
     `float` and `double` scalars: IEEE 754-2019 `minimum`, `maximum`,
     `minimumNumber` and `maximumNumber`, through `lean-hardware-float`.
-    `__has_builtin` gives the same answer for them in both preprocessors
-    (the built-in table and `__lean_cfront_features.h`): 1 when the
-    option is on, 0 when it is off. `--emit=c` prints each as a
-    GCC-accepted expression, so the round trip still compiles with GCC;
+    The option is a serialized setting of the elaboration options and of
+    `Env`, shared by the CLI, both preprocessors and the elaborator, and
+    part of `include_c`'s manifest and record. `__has_builtin` gives the
+    same answer for them in both preprocessors (the built-in table and
+    `__lean_cfront_features.h`): 1 when the option is on, 0 when it is
+    off. `--emit=c` prints each as a call to a GCC-accepted helper that
+    it also prints, and the AST normalization (`docs/AST.md`, Testing 6)
+    equates that call with the builtin, so both round trips hold.
+    Programs that call these builtins use the Clang bundled with the
+    pinned Lean toolchain, not GCC, as the original-source reference in
+    Testing items 2–4; GCC still compiles the emitted C;
 - from milestone 13, GNU extended `asm` statements (see *Statements*);
 - GNU-style `case lo ... hi:` ranges.
 
@@ -473,10 +480,12 @@ the Lean code. The meaning of every node is defined by the interpreter (see
   and declared objects. It is never part of a type's identity.
   - A parameter keeps the name written before adjustment
     (`typedef int A[4]; void f(A a);` records `A` on `a`).
-  - When compatible declarations are merged, each declaration's
-    `DeclLoc` keeps the names it was written with, and the merged
-    declaration's are those of its definition, or of its first
-    declaration if there is no definition.
+  - When compatible declarations within a translation unit are merged,
+    each declaration's `DeclLoc` keeps the names it was written with, and
+    the merged declaration's are those of its definition, or of its first
+    declaration if there is no definition. Linking is unchanged, and
+    keeps the declaration positions of the selected unit, so lints that
+    compare declarations across units read the unlinked units.
 - Every integer type records its *standard kind*: `char`, `signed char`,
   `unsigned char`, `short`, `int`, `long`, `long long` (each signed or
   unsigned), `_Bool`, an enum, or the C23 fixed-underlying-type enums.
@@ -518,8 +527,12 @@ the Lean code. The meaning of every node is defined by the interpreter (see
     that a declaration in a system header and a definition in a user file
     are both identified. Provenance is:
     - the presumed file and line of the declaration's identifier;
-    - whether its physical file is a system header (a header found
-      through `-I` is not one);
+    - whether the identifier's expansion site is in system-header
+      context. On the built-in route this comes from the include
+      context: a file found through a system root, or after `#pragma GCC
+      system_header`; a header found through `-I` is not one otherwise.
+      On the external route it is the line marker's flag, and the AST
+      records that it came from a marker;
     - the SHA-256 of the physical file's bytes, that is the file the
       identifier's expansion position was read from, whatever `#line`
       says. The hash is absent when the preprocessing route has no bytes
@@ -909,12 +922,18 @@ output, whatever the scheduling of parallel elaboration.
     or a system directory;
   - fixed values for `__DATE__`, `__TIME__` and every `__TIMESTAMP__`.
 
+  The primary source belongs to a named source root, given in the
+  manifest. A quoted include searches the including file's directory
+  first, which is in a root, so every file found has a root-relative
+  name. In pinned mode, an absolute name, or a lookup whose normalized
+  path leaves every root (through `..` or a symbolic link), is an error.
+
   The external preprocessor is never used. Elaboration sees logical paths
   only: a root's name and a relative path. These appear in source
   locations, `__FILE__`, `__BASE_FILE__` and the canonical names that
   `#pragma once` compares. Disk paths are used only for lookup, so the
   literal does not depend on where a checkout is. Headers outside the toolchain, such as the
-  host's glibc headers that `<stdlib.h>` reaches, are not vendored: the
+  host's glibc `<math.h>` that `lean.h` reaches, are not vendored: the
   record hashes them like any other file, so on a host whose headers
   differ, re-elaboration fails with an error naming the file.
 - **The record.** Every file read, as its root and relative path with the
@@ -923,7 +942,10 @@ output, whatever the scheduling of parallel elaboration.
   shared lookup layer, so every route is covered: `#include`,
   `#include_next`, `#import`, `#embed`, `__has_include`,
   `__has_include_next` and `__has_embed`, including queries that only
-  test existence.
+  test existence. Each file's canonical identity, which `#pragma once`
+  and `#import` compare, is recorded as the root and relative path of its
+  real path, and replay compares those too. So retargeting a symbolic
+  link to a byte-identical copy is reported.
 - **The expected record** is checked in next to the manifest. It is
   written only by an explicit update command, never as a side effect of
   a build. `include_c` without an expected record is an error. Otherwise
@@ -1326,8 +1348,13 @@ work in other repositories, so they take priority within its plan.
       function redeclared with different spellings;
     - with the elementwise builtins, each is differentially tested
       against the Clang bundled with the pinned Lean toolchain (the
-      reference for programs that use them), including signed zeros and
-      NaNs, and the `--emit=c` round trip runs under GCC.
+      reference for programs that use them), and the `--emit=c` round
+      trip runs under GCC, with the AST round trip of Testing 6. Signed
+      zeros and NaNs are asserted against `lean-hardware-float`'s IEEE
+      results and flags directly. Where that Clang departs from IEEE
+      (it can return a signaling NaN unquieted, and raise invalid for a
+      quiet NaN), the test follows IEEE and `docs/` records the
+      discrepancy.
 
 ## Definition of done
 
