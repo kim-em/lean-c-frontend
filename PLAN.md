@@ -1731,7 +1731,7 @@ for this repository go under `tests/` (Apache-2.0).
      features it supports (not a gate on this repository's milestones);
    - the interpreter: the elaborated AST run by `Interp`;
    - the round trip: `lean-cfront --emit=c` followed by `gcc -O0`
-     (except for the two cases that `--emit=c` refuses, *Outputs*,
+     (except for the cases that `--emit=c` refuses, the list in *Outputs*,
      whose fixtures expect that refusal), and, for the profile that
      `verified_extern`'s `clang` level uses, also followed by the
      Clang bundled with the pinned Lean toolchain at that level's pinned
@@ -1827,8 +1827,8 @@ for this repository go under `tests/` (Apache-2.0).
      (file hashes and system-header context) and per-declaration typedef
      spellings, which the printer expands. JSON and frozen literals keep
      exact equality of all of them. The printer has
-     no special mode for this test. The two cases that `--emit=c`
-     refuses (*Outputs*) are exempt from the emitted-C checks here; their
+     no special mode for this test. The cases that `--emit=c`
+     refuses (the list in *Outputs*) are exempt from the emitted-C checks here; their
      fixtures assert the diagnostic, and JSON still round-trips.
    - `decode (encode p) = p` on every corpus program.
    - The `--emit=c` output always re-parses without diagnostics under
