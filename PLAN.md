@@ -460,13 +460,21 @@ GNU extensions required for glibc and common code:
     signalling NaN there still raises `FE_INVALID`.
     A template matches only if no operand refers to the template's own
     locals (an argument assigning to `__lcf_fenv_rN`, say), since the
-    reconstructed builtin call would lose that binding, and only if its
-    operands have no side effects: a statement-expression boundary
-    sequences a side effect in an operand against the enclosing
-    expression indeterminately (`docs/INTERP.md`), and a bare builtin
-    call would make the same accesses unsequenced. Near-miss fixtures
-    check both. (How the printer's own output for a side-effecting
-    operand round-trips is open for #195.) The flag a template's marker or helper name
+    reconstructed builtin call would lose that binding. A
+    statement-expression boundary sequences the operands' reads and
+    writes against the enclosing expression indeterminately
+    (`docs/INTERP.md`), while a bare builtin call's operands are
+    unsequenced with siblings (`TEMPLATE(x, y) + (x = 2.0f)` is defined,
+    the bare call is not). So the reconstructed builtin node carries a
+    `sequenced` flag that gives its operand evaluation the template's
+    sequencing, which the interpreter and the compiler honour, and the
+    printer prints a flagged node as the template. Any operand, with or
+    without side effects, then round-trips, conditional evaluation
+    included (`c && __builtin_elementwise_minimum(x++, y)`), with no
+    further refusal. Printing an unflagged call as the template only
+    makes it more sequenced, a refinement, so the normalization equates
+    the flag on these nodes. Near-miss fixtures cover a reference to a
+    template local, and the sibling-write case with its returned flag. The flag a template's marker or helper name
     encodes must agree with the `FENV_ACCESS` scope it appears in, since
     the printer restores `FENV_ACCESS` at scope level and a disagreeing
     flag would change the surrounding arithmetic on read-back; a
@@ -1221,7 +1229,14 @@ output, whatever the scheduling of parallel elaboration.
   of the unit, not only the kept ones. This frontend only
   records, in the frozen AST, the source facts each check needs: that a
   case range was written, a member's written alignment specifier, a
-  designator list's written order, a folded remainder and so on. The
+  designator list's written order, a folded or discarded remainder and
+  so on. Facts that belong to no definition are translation-unit facts
+  (a remainder in a file-scope `_Static_assert`, which leaves no AST
+  node), and the outcome of the strict pass, re-elaboration without
+  system-header leniency, is a fact too: pass, or fail with its
+  diagnostic, since the source path refuses a unit whose strict pass
+  fails even with no overflow (`sizeof(void)` in a system header under
+  `-std=c17`). The
   exact list of facts and their encoding are agreed with the compiler
   before they are published, as the producer-first rule requires. `include_c` is built on it, and so is
   `lean-verified-c-compiler`'s pinned-environment `lean-cc -c` mode
@@ -1231,8 +1246,16 @@ output, whatever the scheduling of parallel elaboration.
   record, and that two files with identical bytes at different
   root-relative paths give different `__FILE__` values.
 - **The freeze.** The literal is a `ToExpr` image of `Elaborated`
-  together with the `systemFiles` set that pinned elaboration returned,
-  and decoding it gives back the identical value. Elaborating the same input
+  together with what pinned elaboration returned besides: the
+  `systemFiles` set, the freshly observed record (which
+  `elaboratePinned` returns as well as checking it against the expected
+  one, so the fixture compares what each path observed), and the
+  sidecar locator (the owning module and `include_c`'s original
+  module-relative operand), readable from an imported `.olean`; the
+  sidecar resolver that maps a locator to its manifest and expected
+  record is a public operation, so that an independent checker such as
+  `verified_extern`'s can reopen them (a `[from verified_extern]`
+  request). Decoding the literal gives back the identical value. Elaborating the same input
   with the same record gives a byte-identical literal.
 - **Rebuilds.** A documented lakefile pattern makes the manifest, the
   expected record and every recorded file inputs of the module that uses
@@ -1683,10 +1706,6 @@ work in other repositories, so they take priority within its plan.
         declarator bound (not only inside the wrapper), and the bound
         fixture asserts the returned AST's flag and the textual fixed
         point;
-      - #195: how the printer's in-place form for an operand with side
-        effects reads back, given that recognition excludes such
-        operands (hoisting into an earlier statement, or another
-        refusal);
       - #192 (`include_c` and the freeze): the C normalization of
         Testing 6 drops the source-only intake facts, which JSON and the
         frozen literal keep exactly;
