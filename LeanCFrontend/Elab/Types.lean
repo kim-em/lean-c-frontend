@@ -349,6 +349,7 @@ def strOfExpr? : Syntax.Expr → Option String
     some (String.ofList (lit.elems.toList.filterMap fun (x : StrElem) => match x with
       | .unit u => some (Char.ofNat u)
       | .codePoint c => some (Char.ofNat c)))
+  | .paren _ e => strOfExpr? e
   | _ => none
 
 def isPow2 (n : Nat) : Bool := n > 0 && n &&& (n - 1) == 0
@@ -416,7 +417,10 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
     if site != .decl && site != .member && site != .param then
       fail pos "unsupported.attribute" "attribute 'mode' is not supported here"
     let m ← match args with
-      | .exprs #[.ident _ m] => pure (normAttrName m)
+      | .exprs #[e] =>
+        match e.unparen with
+        | .ident _ m => pure (normAttrName m)
+        | _ => fail pos "attr.bad-argument" "attribute 'mode' needs a machine mode"
       | _ => fail pos "attr.bad-argument" "attribute 'mode' needs a machine mode"
     let t ← target
     let mm ← match m with
@@ -724,7 +728,7 @@ structure Declared where
 so a derivation applied to it is the outermost one. -/
 partial def isDirectName : DirectDecl → Bool
   | .name .. | .abstract => true
-  | .paren _ (.mk ptrs d) => ptrs.isEmpty && isDirectName d
+  | .paren _ _ (.mk ptrs d) => ptrs.isEmpty && isDirectName d
   | _ => false
 
 /-- Adjust a parameter type (C11 6.7.6.3p7–8). -/
@@ -1482,7 +1486,7 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
     let ai ← processAttrs H site attrs
     return { name := some (n, l.pos), type := t, attrs := ai }
   | .abstract => return { name := none, type := t }
-  | .paren attrs d =>
+  | .paren _ attrs d =>
     let ai ← processAttrs H site attrs
     let r ← declarator H t d site
     return { r with attrs := r.attrs.merge ai }

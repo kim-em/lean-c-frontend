@@ -239,6 +239,16 @@ structure Token where
   GNU syntax is allowed where the token is consumed, under `__extension__`
   or in a system header. The lexer cannot tell, so the parser reports it. -/
   gnuOnly : Option (String × String) := none
+  /-- The byte offset just after the token in the text the lexer read
+  (`pos.offset` is where it starts): with `--cpp=external`, the token's
+  range in the preprocessed text. 0 for the end-of-file token. -/
+  stop : Nat := 0
+  /-- With the built-in preprocessor: 1 + the index of the preprocessor's
+  output token that this token is, in the tables of its provenance
+  (`InternalCpp.Provenance`), which give its spelling range
+  (`Provenance.spelling?`, see `SpellKind`) and its macro-expansion record;
+  0 with `--cpp=external`, and for a `#pragma` line. -/
+  pp : Nat := 0
   deriving Repr, Inhabited, BEq
 
 /-- The system headers of a lexed translation unit: the presumed files of

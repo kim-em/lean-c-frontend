@@ -25,7 +25,8 @@ GNU spellings outside the GNU dialects (binary constants before C23, the
 `\e` escape) are lexed and tagged (`Token.gnuOnly`): whether they are
 allowed depends on `__extension__`, which only the parser sees.
 
-Columns are 1-based byte columns in the preprocessed text.
+Columns are 1-based byte columns in the preprocessed text, and each token
+has its byte range in it (`SrcPos.offset` and `Token.stop`).
 -/
 
 namespace LeanCFrontend.Syntax
@@ -350,8 +351,17 @@ structure LexState where
 /-- The literal elements for the bytes below 0x80, built once. -/
 def asciiUnits : Array StrElem := (Array.range 128).map StrElem.unit
 
-/-- Lex `src`. `file` is the initial presumed file name. -/
-def lex (d : Dialect) (file : String) (src : String) : Array Token × Array LexDiag := Id.run do
+/-- Lex `src`. `file` is the initial presumed file name. With `cols` and
+`outs`, the text is the built-in preprocessor's, whose `k`-th output token
+(pragma lines apart) is at column `cols[k]` (0: its column in the text) and
+at the place `outs[k]` in the text (`InternalCpp.packOut`). A token lexed
+at exactly that place (the same offset and length) is that output token: it
+gets its column and `Token.pp` `k + 1`. Any other token, such as one the
+lexer reads differently from the preprocessor (`1é`, a pp-number that is no
+constant), keeps its column in the text and has no provenance; see
+`Frontend.lexPreprocessed`. -/
+def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #[]) :
+    Array Token × Array LexDiag := Id.run do
   let bs := src.toUTF8
   let n := bs.size
   let kws := keywordTable d
@@ -366,8 +376,8 @@ def lex (d : Dialect) (file : String) (src : String) : Array Token × Array LexD
     let b := get i
     let pos : SrcPos :=
       { file := st.file, line := max st.line 1, col := i - st.lineStart + 1, offset := i }
-    let push (st : LexState) (k : TokKind) : LexState :=
-      { st with tokens := st.tokens.push { kind := k, pos, sysHeader := st.sysHeader, sysFile := st.sysFile } }
+    let push (st : LexState) (k : TokKind) (stop : Nat) : LexState :=
+      { st with tokens := st.tokens.push { kind := k, pos, stop, sysHeader := st.sysHeader, sysFile := st.sysFile } }
     let err (st : LexState) (id msg : String) : LexState :=
       { st with diags := st.diags.push { pos, id, message := msg } }
     if b == 10 then
@@ -452,7 +462,7 @@ def lex (d : Dialect) (file : String) (src : String) : Array Token × Array LexD
         continue
       else if word == "pragma" then
         let text := (String.fromUTF8? (bs.extract k e) |>.getD "").trimAscii.toString
-        st := push st (.pragma text)
+        st := push st (.pragma text) e
         i := e
         continue
       else if word == "ident" || word == "sccs" then
@@ -550,8 +560,8 @@ def lex (d : Dialect) (file : String) (src : String) : Array Token × Array LexD
           -- `__extension__` and in a system header (see `Token.gnuOnly`).
           let g := some ("dialect.c11-keyword",
             s!"'{s}' is a C11 keyword: ISO C99 does not support it (it requires -std=c11, a GNU dialect or '__extension__')")
-          st := { st with tokens := st.tokens.push { kind, pos, sysHeader := st.sysHeader, sysFile := st.sysFile, gnuOnly := g } }
-        else st := push st kind
+          st := { st with tokens := st.tokens.push { kind, pos, stop := j, sysHeader := st.sysHeader, sysFile := st.sysFile, gnuOnly := g } }
+        else st := push st kind j
         i := j
       continue
     -- Character constants and string literals without a prefix.
@@ -584,20 +594,20 @@ def lex (d : Dialect) (file : String) (src : String) : Array Token × Array LexD
         | .ok k =>
           match k with
           | .int { base := .binary, .. } =>
-            if d.gnu || d.std == .c23 then st := push st k
+            if d.gnu || d.std == .c23 then st := push st k j
             else
               let g := some ("lex.binary-constant",
                 s!"binary constant '{s}' requires C23, a GNU dialect or '__extension__'")
-              let t : Token := { kind := k, pos, sysHeader := st.sysHeader, sysFile := st.sysFile, gnuOnly := g }
+              let t : Token := { kind := k, pos, stop := j, sysHeader := st.sysHeader, sysFile := st.sysFile, gnuOnly := g }
               st := { st with tokens := st.tokens.push t }
           | .float { imaginary := true, .. } =>
-            if d.gnu then st := push st k
+            if d.gnu then st := push st k j
             else
               let g := some ("lex.imaginary-constant",
                 s!"imaginary constant '{s}' requires a GNU dialect or '__extension__'")
-              let t : Token := { kind := k, pos, sysHeader := st.sysHeader, sysFile := st.sysFile, gnuOnly := g }
+              let t : Token := { kind := k, pos, stop := j, sysHeader := st.sysHeader, sysFile := st.sysFile, gnuOnly := g }
               st := { st with tokens := st.tokens.push t }
-          | _ => st := push st k
+          | _ => st := push st k j
         | .error (id, msg) => st := err st id msg
       i := j
       continue
@@ -612,12 +622,12 @@ def lex (d : Dialect) (file : String) (src : String) : Array Token × Array LexD
       else none
     -- `%:%:` is the digraph for `##`.
     if b == 37 && c1 == 58 && c2 == 37 && c3 == 58 then
-      st := push st (.punct .hashhash)
+      st := push st (.punct .hashhash) (i + 4)
       i := i + 4
       continue
     match p3? with
     | some p =>
-      st := push st (.punct p)
+      st := push st (.punct p) (i + 3)
       i := i + 3
       continue
     | none => pure ()
@@ -652,7 +662,7 @@ def lex (d : Dialect) (file : String) (src : String) : Array Token × Array LexD
       | _, _ => none
     match p2? with
     | some p =>
-      st := push st (.punct p)
+      st := push st (.punct p) (i + 2)
       i := i + 2
       continue
     | none => pure ()
@@ -668,16 +678,35 @@ def lex (d : Dialect) (file : String) (src : String) : Array Token × Array LexD
       | _ => none
     match p1? with
     | some p =>
-      st := push st (.punct p)
+      st := push st (.punct p) (i + 1)
       i := i + 1
     | none =>
       let shown := if b ≥ 32 && b < 127 then s!"'{Char.ofNat b.toNat}'" else s!"byte 0x{String.ofList (Nat.toDigits 16 b.toNat)}"
       st := err st "lex.stray-character" s!"stray {shown} in program"
       i := i + 1
+  if !outs.isEmpty then st := { st with tokens := withCols cols outs st.tokens }
   let eofPos : SrcPos := { file := st.file, line := max st.line 1, col := i - st.lineStart + 1 }
   let toks := st.tokens.push { kind := .eof, pos := eofPos, sysHeader := st.sysHeader, sysFile := st.sysFile }
   return (toks, st.diags)
 where
+  /-- Join the tokens to the preprocessor's output tokens by their place in
+  the text (both are in text order): correct the column of each token that
+  is an output token, and set its `Token.pp`. -/
+  withCols (cols outs : Array Nat) (toks : Array Token) : Array Token := Id.run do
+    let mut toks := toks
+    let mut k := 0
+    for i in [0:toks.size] do
+      let t := toks[i]!
+      if t.kind matches .pragma _ | .eof then continue
+      let here := 16777216 * t.pos.offset
+      while k < outs.size && outs[k]! < here do k := k + 1
+      if k < outs.size && outs[k]! == here + min (t.stop - t.pos.offset) 16777215 then
+        toks := toks.set! i default
+        let col := cols[k]?.getD 0
+        let t := if col != 0 && col != t.pos.col then { t with pos := { t.pos with col } } else t
+        toks := toks.set! i { t with pp := k + 1 }
+        k := k + 1
+    return toks
   /-- The element for a source byte below 0x80, shared rather than allocated
   for each occurrence. -/
   asciiUnit (c : UInt8) : StrElem := asciiUnits[c.toNat]!
@@ -794,7 +823,7 @@ where
     let gnuOnly := if gnuEscape then
         some ("lex.bad-escape", "the escape sequence '\\e' requires a GNU dialect or '__extension__'")
       else none
-    st := { st with tokens := st.tokens.push { kind, pos, sysHeader := st.sysHeader, sysFile := st.sysFile, gnuOnly } }
+    st := { st with tokens := st.tokens.push { kind, pos, stop := j, sysHeader := st.sysHeader, sysFile := st.sysFile, gnuOnly } }
     return (st, j)
 
 end LeanCFrontend.Syntax

@@ -111,19 +111,20 @@ def linkName (name : String) (b : OrdBinding) : ElabM Unit :=
 /-- The number of elements an initialiser gives an array of unknown size. -/
 partial def initializerLength (H : Hooks) (elem : QualType) (init : Initializer) : ElabM (Option Nat) := do
   match init with
-  | .expr (.string l lit) =>
+  | .expr e =>
+    let .string l lit := e.unparen | return none
     if elem.ty.isInteger then
       let (units, _) ← stringUnits l.pos lit
       return some units.size
     return some 1
-  | .expr _ => return none
   | .list _ items =>
     -- A braced string literal initialises a character array.
     if h : items.size = 1 then
-      if let .mk #[] (.expr (.string l lit)) := items[0] then
-        if elem.ty.isInteger then
-          let (units, _) ← stringUnits l.pos lit
-          return some units.size
+      if let .mk #[] (.expr e) := items[0] then
+        if let .string l lit := e.unparen then
+          if elem.ty.isInteger then
+            let (units, _) ← stringUnits l.pos lit
+            return some units.size
     if let some n ← H.arrayLength elem init then return some n
     let mut next : Nat := 0
     let mut len : Nat := 0

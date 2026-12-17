@@ -730,6 +730,34 @@ requirement `hardwarefloat`).
   and changes of meaning, is now made in place in version 1, and is
   listed here with the commit it starts at. Regenerate JSON documents
   with the commit you pin (docs/AST.md, *Versioning*).
+- **Tokens and CST nodes carry source spans** (milestone 17, first slice;
+  the CST and `Syntax.Token` are not stable interfaces, but the changes
+  are listed here). The AST and its JSON are unchanged: `--emit=json`,
+  diagnostics and every other output are byte-identical on the corpus.
+  `Syntax.Token` has `stop`, the end offset of its text (`pos.offset` is
+  the start), and `pp`, 1 + its index in the built-in preprocessor's
+  provenance (0 with `--cpp=external`, for pragma tokens, and for a token
+  that the lexer reads differently from the preprocessor, such as the `1`
+  and `\u00e9` of the pp-number `1\u00e9`: the provenance is joined by the
+  token's offset and length in the text).
+  `FrontendResult.tokens` and `origins` (`Frontend.parseFileWithOrigins`)
+  give the stream; `TokenOrigins.spelling?` gives a token's range in the
+  original file (`SpellRange`: file, start, stop, and a `SpellKind`:
+  `spelled`, or for tokens without a spelling `pasted` (the `a ## b`
+  operation), `stringised` (`# x`), `predefined` (the macro name's
+  range) or `embedded`), and `TokenOrigins.exp` its expansion record.
+  With `--cpp=external` the only ranges are those in the preprocessed
+  text. In `LeanCFrontend.Syntax`, `Loc` has `first` and `last`, the indices
+  of a node's first and last token in `parseFull`'s token array (the
+  stream as given, lifted pragmas in place), and every node has `.loc`
+  (`.loc?` for declarators and `ForInit`); a declaration or member after
+  `__extension__` starts at it. `DirectDecl.suffix?`, `arrayStar?` and
+  `ellipsis?` give the brackets of an array size or parameter list, the
+  `*` of `[*]` and the `...` of a variadic list. Parentheses are kept: the new
+  `Expr.paren loc e`, and `DirectDecl.paren` takes a `Loc` first;
+  `Expr.unparen` removes them, and `TranslationUnit.eraseParens` (in
+  `RoundTrip`) removes them throughout, as the structural round trip
+  does.
 - **Initialisation steps are in initialiser-list order** (#166; a change
   of meaning in place in version 1, from the commit that fixes #166; no
   new constructor or member). The steps of a `Stmt.init` and of a

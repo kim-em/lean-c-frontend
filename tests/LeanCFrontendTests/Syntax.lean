@@ -231,7 +231,7 @@ def parserTests : List TestCase :=
      -- `n` shadows the typedef: `sizeof (n)` is of the parameter, not the type.
      (match parse1 "typedef int n; void f(int n, int a[sizeof (n)]);" with
       | some (.decl (.mk _ _ #[.mk _ _ (.mk #[] (.func _ _ (.prototype #[_,
-          .mk _ _ (.mk #[] (.array _ _ _ _ (.expr (.sizeofExpr _ (.ident _ "n"))) _)) _] _) _)) _ _ _])) => true
+          .mk _ _ (.mk #[] (.array _ _ _ _ (.expr (.sizeofExpr _ (.paren _ (.ident _ "n")))) _)) _] _) _)) _ _ _])) => true
       | _ => false),
    checkEq "recovery continues" ((parseText Dialect.default "t.c"
        "int a = ; int b; int c = (; int d;").1.decls.size) 2,
@@ -480,9 +480,9 @@ def reviewTests : List TestCase :=
      (roundTrips ("int a; void f(void) { " ++ rep "a = " 600 ++ "1; }")),
    check "a long conditional chain round-trips"
      (roundTrips ("int a; int x = " ++ rep "a ? 1 : " 600 ++ "2;")),
-   checkEq "printing keeps the needed parentheses"
+   checkEq "printing adds the needed parentheses (with the source's erased)"
      ((parse1 "int a, b, c; void f(void) { a = (b, c) * -(-a) - (b - c) + (a = b); }").map fun
-        | .func fd => Print.stmt 0 fd.body
+        | .func fd => Print.stmt 0 (Erase.eStmt fd.body)
         | _ => "")
      (some "{\n  a = (b, c) * - -a - (b - c) + (a = b);\n}"),
    checkEq "too deep: nested binary chains"
@@ -508,7 +508,7 @@ def reviewTests : List TestCase :=
      (match parse1 "int f(int p __attribute__((unused)), int (*)(int) __attribute__((a, b)) __attribute__((c)));" with
       | some (.decl (.mk _ _ #[.mk _ _ (.mk #[] (.func _ _ (.prototype #[
           .mk _ _ (.mk #[] (.name _ "p" #[])) #[_],
-          .mk _ _ (.mk #[] (.func _ (.paren #[] (.mk #[_] .abstract)) _ #[])) #[_, _, _]] false) _)) _ _ _])) => true
+          .mk _ _ (.mk #[] (.func _ (.paren _ #[] (.mk #[_] .abstract)) _ #[])) #[_, _, _]] false) _)) _ _ _])) => true
       | _ => false),
    check "GNU attributes after a parameter's declarator in a definition"
      (roundTrips "int g(int p __attribute__((unused)), int q[2] __attribute__((unused))) { return p; }"),
