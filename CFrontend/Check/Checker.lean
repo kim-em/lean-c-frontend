@@ -1078,6 +1078,11 @@ def pointeeSizeB (Γ : Env) (sz : Expr) : CType → Bool
   | .pointer q => vlaSizeB Γ.target Γ.prog q.ty sz
   | _ => false
 
+/-- Decide `VMPointeeSize`. -/
+def vmPointeeSizeB (Γ : Env) (sz : Expr) : CType → Bool
+  | .pointer q => isVLATy q.ty && vlaSizeB Γ.target Γ.prog q.ty sz
+  | _ => false
+
 /-! ## Contexts -/
 
 /-- The arrays of a last statement that frees them. -/
@@ -1367,7 +1372,7 @@ def checkExpr (C : Ctx) : Expr → Check
     req (decide (cat = .rvalue ∧ LvalueShapeOK C.env l ∧ idx.cat = .rvalue ∧
           NoPendingPromotion C.env idx ∧ isIntegerTy C.env.prog idx.ty.ty ∧
           isPromotedArith C.env.target idx.ty.ty ∧ T.quals = {} ∧ T.ty.erase = l.ty.ty.erase) &&
-        pointeeSizeB C.env sz l.ty.ty && !constTyB C.consts l.ty)
+        vmPointeeSizeB C.env sz l.ty.ty && !constTyB C.consts l.ty)
       loc (C.fnMsg "pointer compound assignment on a variable length array pointee: operands or size expression wrong (6.5.16.2)")
     checkExpr C l
     checkExpr C idx
@@ -1375,7 +1380,7 @@ def checkExpr (C : Ctx) : Expr → Check
   | .mk (.vmPtrIncDec _ _ l sz) T cat loc => do
     common C T cat loc
     req (decide (cat = .rvalue ∧ LvalueShapeOK C.env l ∧ T.quals = {} ∧ T.ty.erase = l.ty.ty.erase) &&
-        pointeeSizeB C.env sz l.ty.ty && !constTyB C.consts l.ty)
+        vmPointeeSizeB C.env sz l.ty.ty && !constTyB C.consts l.ty)
       loc (C.fnMsg "pointer increment/decrement on a variable length array pointee: not a modifiable lvalue or wrong size expression (6.5.2.4)")
     checkExpr C l
     checkExpr C sz

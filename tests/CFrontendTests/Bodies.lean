@@ -398,7 +398,8 @@ def fileAsmTests : List TestCase :=
 
 /-- `++`, `--`, `+=` and `-=` on pointers to variable length arrays keep
 their dedicated nodes (#142; the program of
-`tests/interp/progs/vla_ptr_single_eval.c`). -/
+`tests/interp/progs/vla_ptr_single_eval.c`), and the checker requires a
+variable length array pointee for them. -/
 def vmPtrUpdateTests : List TestCase :=
   let ok (q : Program) : Bool := (Check.checkWellTyped Target.x86_64_linux q).isOk
   let (p, ds) := elabC "static int n = 4;
@@ -412,11 +413,32 @@ def vmPtrUpdateTests : List TestCase :=
       return r;
     }"
   let ns := nodesOf p "main"
+  -- `p++` on `int (*)[4]`, retyped as a `vmPtrIncDec` scaled by the
+  -- constant product `4 * 4`, which `vlaSizeB` also computes for `int[4]`.
+  let (f, _) := elabC "long f(int (*p)[4]) { return (long)p++; }"
+  let st : QualType := .ofType (.int Target.x86_64_linux.sizeT)
+  let c (k : Int) : Expr := .mk (.intConst k) st .rvalue default
+  let sz : Expr := .mk (.arith .mul (.unsigned 64) (c 4) (c 4) false) st .rvalue default
+  let asVM (e : Expr) : Expr := match e.node with
+    | .ptrIncDec pre inc l _ => .mk (.vmPtrIncDec pre inc l sz) e.ty e.cat e.loc
+    | _ => e
   [checkEq "no errors" (errorIds ds) [],
    check "the checker accepts it" (ok p),
    checkEq "p++ is one vmPtrIncDec" (count ns (·.node matches .vmPtrIncDec ..)) 1,
    checkEq "s += 1 is one vmPtrCompoundAssign" (count ns (·.node matches .vmPtrCompoundAssign ..)) 1,
-   check "neither is an assignment" (count ns (·.node matches .assign ..) == 0)]
+   check "neither is an assignment" (count ns (·.node matches .assign ..) == 0),
+   check "a fixed array pointee is rejected (must fail)"
+     (ok f && !ok (mapRet asVM f) && mapRet asVM f != f) "the checker accepts it"]
+where
+  mapRet (g : Expr → Expr) (q : Program) : Program :=
+    let atV (e : Expr) : Expr := match e with
+      | .mk (.conv k x c fe) ty cat loc => .mk (.conv k (g x) c fe) ty cat loc
+      | _ => g e
+    let rec go : Stmt → Stmt
+      | .block ls ss => .block ls (ss.map go)
+      | .ret (some e) => .ret (some (atV e))
+      | s => s
+    { q with functions := q.functions.map fun f => { f with body := f.body.map fun b => { b with body := go b.body } } }
 
 /-- The operand types of `sizeof` and `_Alignof`, VLA `sizeof`, and casts
 that need no conversion (#44). -/

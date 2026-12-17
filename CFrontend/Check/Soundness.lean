@@ -268,6 +268,11 @@ theorem pointeeSizeB_sound {Γ : Env} {sz : Expr} {ty : CType} (h : pointeeSizeB
   cases ty <;> simp [pointeeSizeB] at h
   exact ⟨_, rfl, h⟩
 
+theorem vmPointeeSizeB_sound {Γ : Env} {sz : Expr} {ty : CType} (h : vmPointeeSizeB Γ sz ty = true) :
+    VMPointeeSize Γ ty sz := by
+  cases ty <;> simp [vmPointeeSizeB] at h
+  exact ⟨_, rfl, h.1, h.2⟩
+
 theorem compatB_sound_aux (t : Target) (p : Program) : ∀ (n : Nat),
     (∀ (a b : CType), sizeOf a < n → compatB t p a b = true → Compatible t p a b) ∧
     (∀ (ps qs : List QualType), sizeOf ps < n → compatParamsB t p ps qs = true →
@@ -577,14 +582,14 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
     simp only [checkExpr, common, bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq,
       Bool.not_eq_true'] at h
     obtain ⟨hc, ⟨⟨⟨h1, h2, h3, h4, h5, h6, h7, h8⟩, hsz⟩, hcw⟩, hl, hi, hs⟩ := h
-    exact .vmPtrCompoundAssign hc ⟨h1, h2, h3, h4, h5, h6, h7, h8, pointeeSizeB_sound hsz⟩
+    exact .vmPtrCompoundAssign hc ⟨h1, h2, h3, h4, h5, h6, h7, h8, vmPointeeSizeB_sound hsz⟩
       (not_constWithin hC.consts hcw) (checkExpr_sound C hC l hl) (checkExpr_sound C hC idx hi)
       (checkExpr_sound C hC sz hs)
   | C, hC, .mk (.vmPtrIncDec pre inc l sz) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq,
       Bool.not_eq_true'] at h
     obtain ⟨hc, ⟨⟨⟨h1, h2, h3, h4⟩, hsz⟩, hcw⟩, hl, hs⟩ := h
-    exact .vmPtrIncDec hc ⟨h1, h2, h3, h4, pointeeSizeB_sound hsz⟩ (not_constWithin hC.consts hcw)
+    exact .vmPtrIncDec hc ⟨h1, h2, h3, h4, vmPointeeSizeB_sound hsz⟩ (not_constWithin hC.consts hcw)
       (checkExpr_sound C hC l hl) (checkExpr_sound C hC sz hs)
   | C, hC, .mk (.vlaBoundExpr b e rest) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h

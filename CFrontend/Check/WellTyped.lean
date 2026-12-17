@@ -1949,9 +1949,10 @@ def PtrIncDecOK (l : Expr) (sz : Nat) (T : QualType) (cat : ValueCat) : Prop :=
     T.quals = {} ∧ T.ty.erase = l.ty.ty.erase
 
 /-- A pointer type to a variable length array type whose size `elemSize`
-computes (its canonical expression, `vlaSizeB`). -/
+computes (its canonical expression, `vlaSizeB`, which a fixed array also
+has: the pointee must be a variable length array type). -/
 def VMPointeeSize (ty : CType) (elemSize : Expr) : Prop :=
-  ∃ q, ty = .pointer q ∧ vlaSizeB Γ.target Γ.prog q.ty elemSize = true
+  ∃ q, ty = .pointer q ∧ isVLATy q.ty = true ∧ vlaSizeB Γ.target Γ.prog q.ty elemSize = true
 
 /-- `lhs += n` or `lhs -= n` on a pointer lvalue to a variable length array
 type (6.5.16.2p1, p3; `vmPtrCompoundAssign`): as `PtrCompoundAssignOK`,
