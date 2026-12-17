@@ -1252,7 +1252,13 @@ bug.
   tag's template in every function kind: an `inPlace` bound (from
   readback, for example) keeps the in-place template even where a
   static helper could be referenced, since a helper would leave its
-  operands unsequenced. The linkage only decides when the printer may
+  operands unsequenced. Moving a bound must not reorder it with a later
+  parameter's bound that stays in the declarator: when the moved bound
+  has side effects or reads state a later declarator bound depends on
+  (a `FENV_ACCESS ON` outer bound that sets `g`, before `int (*b)[g]`),
+  the printer moves the later bounds into the body too, in parameter
+  order, where it can, and otherwise refuses the definition (an
+  emitted-C refusal). The linkage only decides when the printer may
   strengthen a tag: in an ordinary function a `bare` bound uses the
   direct helper and a `wrapped` bound keeps the wrapper (a direct helper
   would read back as `bare`), and the in-place template is used for
@@ -1417,7 +1423,14 @@ output, whatever the scheduling of parallel elaboration.
   their own record.
 - **The expected record** is checked in next to the manifest. It is
   written only by an explicit update command, never as a side effect of
-  a build. The update command uses `elaboratePinned`'s observation path
+  a build. Generated C (Lake's `c` facet output, the bootstrap's
+  generated sources) has no checked-in source to record, so for a
+  generated unit the consuming build runs the update command as an
+  explicit step right after generation, writing the record as a build
+  output that is not checked in, and compiles against it; the unit
+  record hashes it, so a change between generation and compilation is
+  still reported (kim-em/lean-verified-c-compiler#236's emitted-C and
+  bootstrap gates do this). The update command uses `elaboratePinned`'s observation path
   without the comparison, so it can create a first record or replace a
   stale one; `include_c` and the compiler always require a matching
   expected record. `include_c` without an expected record is an error. Otherwise
@@ -1577,8 +1590,10 @@ output, whatever the scheduling of parallel elaboration.
   pinned-environment mode with the same manifest; ordinary unpinned
   `lean-cc -c` stays outside the comparison, since agreement on roles
   alone does not give parity (unpinned and pinned runs can differ in
-  `__FILE__` or in the headers they resolve). It is a milestone 16 deliverable,
-  with a test that `include_c` and a direct call agree on the AST and
+  `__FILE__` or in the headers they resolve). That object parity is the
+  compiler's downstream exit (#236), not a gate on this milestone; the
+  milestone 16 deliverable is `elaboratePinned` itself, with a
+  frontend-only test that `include_c` and a direct call agree on the AST and
   record, and that two files with identical bytes at different
   root-relative paths give different `__FILE__` values.
 - **The freeze.** The literal is a `ToExpr` image of `Elaborated`
