@@ -51,7 +51,8 @@ __LDBL_IS_IEC_60559__ "
 # __STDC_VERSION__ is checked against the standard's value in every dialect
 # (below). In C23 dialects it is also exempt from the host comparison when
 # the host does not accept -std=c23 (GCC 11 and 13 do not), and so is run with
-# -std=c2x, for which it uses 202000L.
+# -std=c2x, for which it uses 202000L, or accepts it and still uses 202000L
+# (GCC 14): the frontend implements final C23, 202311L.
 
 # Macros that must be present in the frontend's output in every dialect:
 # key target and feature macros, and (by dialect) the macros that the
@@ -166,6 +167,11 @@ for std in c99 c11 c17 c23 gnu99 gnu11 gnu17 gnu23; do
     echo "FAIL [$std] __STDC_VERSION__ is '$got', not $want"; fail=1; stdfail=1
   fi
   skip=""; [ "$hoststd" != "$std" ] && skip=1
+  # GCC 14 accepts -std=c23 but gives the pre-standard 202000L; the
+  # frontend implements final C23 (202311L, checked above).
+  case $std in *23)
+    [ "$(awk -F'\t' '$1=="__STDC_VERSION__" { print $2 }' "$WORK/host.tsv")" = 202000L ] && skip=1;;
+  esac
   compare "$WORK/ours.tsv" "$WORK/host.tsv" "$skip" > "$WORK/diff.tsv"
   while IFS=$'\t' read -r name body hostbody; do
     echo "FAIL [$std] $name: ours '$body', host '$hostbody'"; fail=1; stdfail=1
