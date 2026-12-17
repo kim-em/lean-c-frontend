@@ -435,8 +435,13 @@ GNU extensions required for glibc and common code:
     is an ordinary statement expression and is rejected there. So is
     the `__lcf_fenv_r` wrapper that the printer writes around a flagged
     operation whose result is discarded or might be folded away
-    (`docs/AST.md`): its exact template with an elementwise call or
-    template inside is the same alternate syntax, for the flagged call.
+    (`docs/AST.md`): its exact template with an elementwise call, an in-place template, or a call
+    of a generated helper inside is the same alternate syntax, for the
+    flagged call. A helper call qualifies only if the helper is defined
+    in the same unit by the exact documented helper template for that
+    builtin (reserved name, signature and body); the elaborator checks
+    that, and recognises the call, before the profile check, so the
+    ordinary-function case passes `--reject=stmt-expr` too.
     The wrapper keeps the builtin's value, and its parent decides whether
     the value is used, as in `return __builtin_elementwise_minimum(a, b)
     && f();` under `FENV_ACCESS ON`, where the result decides whether
@@ -464,7 +469,9 @@ GNU extensions required for glibc and common code:
     except in a K&R definition, whose bounds the printer evaluates in the
     body, where the in-place template applies. So
     an elementwise builtin in a parameter bound that must be printed in
-    the declarator of an external-linkage
+    the declarator (not one the printer moves into the body, such as an
+    adjusted array parameter's outermost bound; the exit fixtures cover
+    both cases) of an external-linkage
     inline-only definition has no valid lowering (no helper, no
     statement expression), and `--emit=c` refuses it with a diagnostic
     naming the bound; a fixture checks that refusal, separately from the
@@ -478,7 +485,9 @@ GNU extensions required for glibc and common code:
     reading the emitted C back recovers it on both paths, and re-emission
     keeps the `FENV_ACCESS` pragma, even when the flagged call's result is
     discarded. The round-trip fixtures cover an inline-only caller under
-    `--reject=stmt-expr`, a value-producing wrapped call (the `&&`
+    `--reject=stmt-expr`, a discarded flagged call in an ordinary
+    function (a wrapped helper call) under `--reject=stmt-expr`, a
+    value-producing wrapped call (the `&&`
     example) under `--reject=stmt-expr`, the templates under `-std=c17`,
     and a discarded flagged call both in an
     ordinary function and in an inline-only definition, the latter also
@@ -986,9 +995,13 @@ bug.
   program passes the checker.
 - `--emit=c`: prints the elaborated AST as C that GCC accepts with
   `-std=gnu17` (`-std=gnu2x` for C23 input). One exception: an
-  elementwise builtin in a variably modified parameter bound of an
-  external-linkage inline-only definition has no valid lowering, and
-  `--emit=c` refuses it (milestone 16).
+  elementwise builtin in a variably modified parameter bound that is
+  printed in the declarator of an external-linkage inline-only
+  definition has no valid lowering, and `--emit=c` refuses it
+  (milestone 16). The lowering follows the bound's actual printing
+  location: bounds the printer moves into the body (a K&R definition's,
+  or an adjusted array parameter's outermost bound, `docs/AST.md`) use
+  the in-place template instead.
   - Conversions become explicit casts, and layouts are enforced with
     static asserts on `sizeof` and `offsetof` (and bit probes for
     bit-fields, see Testing).
@@ -1037,6 +1050,9 @@ output, whatever the scheduling of parallel elaboration.
   - fixed values for `__DATE__`, `__TIME__` and every `__TIMESTAMP__`.
 
   The manifest names the roots and their roles, not their disk paths.
+  A root's role (user or system) and whether it is on the search list
+  are separate attributes, independent of search order, so a root off
+  the search list still has a role.
   Each build binds the names to directories locally: the toolchain's
   roots from the toolchain in use, and the others from a machine-local
   binding that is never checked in or compared. So another user's
@@ -1086,8 +1102,12 @@ output, whatever the scheduling of parallel elaboration.
   wrapper again). A forced file whose root is not on the search list
   has no slot: its `#include_next` searches the whole list, as for any
   file not found through it (`docs/PREPROCESSING.md`), and its
-  system-header role is its root's. A fixture forces
-  `frontend/stddef.h` and checks the `#include_next` target. Each file's canonical identity, which `#pragma once`
+  system-header role is its root's. The `Env` that pinned elaboration
+  returns for replay keeps each forced include's resolved context (its
+  root, its slot or none, and its role), not just the bare path that
+  `Env.preIncludes` holds today, so pure replay recovers it. A fixture
+  forces `frontend/stddef.h` and checks the `#include_next` target, and
+  another forces a file from a system root off the search list. Each file's canonical identity, which `#pragma once`
   and `#import` compare, is recorded as the root and relative path of its
   real path, and replay compares those too. Roots may overlap, so the
   identity uses the first root that contains the real path, in the
@@ -1133,16 +1153,31 @@ output, whatever the scheduling of parallel elaboration.
   buffer, so a caller that passes different bytes for the same path is
   caught even when no file on disk changed (tested). It returns, with
   the AST, the exact set of files the preprocessor classed as system
-  headers (`systemFiles`, by logical path, by the same rule as
-  `Syntax.systemFiles`: token include context, with
-  `#pragma GCC system_header` treated as there), since the compiler's
-  intake prunes by that set (`lean-verified-c-compiler` milestone 14)
-  and per-declaration expansion-site bits are not a substitute. The
-  pinned profile also makes a rejection of each construct whose
-  compiler intake check needs source text rather than the AST, as the
-  compiler's milestone 14 lists them (GNU case ranges first, since
-  elaboration can erase an empty range); those rejections run during
-  pinned elaboration, and the record names the profile. `include_c` is built on it, and so is
+  headers (`systemFiles`), since the compiler's intake prunes by that
+  set (`lean-verified-c-compiler` milestone 14) and per-declaration
+  expansion-site bits are not a substitute. The set and the AST use one
+  file identity: the root and root-relative path of the file a
+  declaration was read from, the identity each `DeclLoc`'s digest
+  already names, not the presumed name, which `#line` can change. The
+  classification is by token include context, with
+  `#pragma GCC system_header` treated as `Syntax.systemFiles` treats it,
+  and the compiler prunes by that identity rather than by the
+  presumed `loc.file` (a change it makes for frozen units); a fixture
+  with `#line` in a system header and a user file of the same presumed
+  name checks it. The pinned profile also rejects each construct whose
+  compiler intake check needs preprocessed text rather than the AST.
+  Today's inventory, from the compiler's driver: GNU case ranges
+  (elaboration can erase an empty range); the C17 6.8.5p3 check on
+  function declarators; the constant-expression overflow check made
+  again without system-header leniency; remainders folded in constant
+  expressions; pointers converted to `_Bool` in static initialisers;
+  and designators in initialisers of automatic objects with a volatile
+  part. Each is applied, as in the driver, to the unit after pruning
+  where the driver does so (the volatile-designator check, so that an
+  unused system-header helper does not reject the build). The exact
+  list, inputs and any intended differences are agreed with the
+  compiler before this profile is published, as the producer-first
+  rule requires, and the record names the profile. `include_c` is built on it, and so is
   `lean-verified-c-compiler`'s pinned-environment `lean-cc -c` mode
   (its milestone 14), so the driver does not duplicate these rules,
   which its equivalence test checks. It is a milestone 16 deliverable,
@@ -1557,7 +1592,9 @@ work in other repositories, so they take priority within its plan.
       build and on a second incremental `lake build`;
     - a missing expected record is an error, and only the update command
       writes one;
-    - the decoded literal equals `elaborateBytes` on the same input;
+    - the decoded literal's AST equals `elaborateBytes` on the same
+      input, and its `systemFiles` set equals the classifier's result on
+      that input;
     - for each drift case (a header's line endings changed, an earlier
       lookup candidate added), start from a clean tree with no local
       module output and a populated Lake artifact cache, and observe
