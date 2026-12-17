@@ -1443,7 +1443,12 @@ for this repository go under `tests/` (Apache-2.0).
      is pinned and this suite includes post-intake fixtures (an AST
      with unused system-header definitions pruned); the end-to-end check
      through the facet stays downstream in `verified_extern`, so this
-     repository gains no reverse dependency.
+     repository gains no reverse dependency. For that profile the printer's output
+     must be Clang-compatible: today it emits GNU `__atomic_fetch_sub` on
+     an `_Atomic(int) *` for `lean_inc`'s relaxed subtract, which the
+     pinned Clang rejects, so the atomic emission changes for that profile,
+     with a round-trip fixture of `lean.h`'s retained RC code (a `[from
+     verified_extern]` request).
 
    The observations (stdout and exit code) must be permitted by the
    interpreter's set, and must agree among GCC, the core (where it runs)
