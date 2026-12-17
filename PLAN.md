@@ -623,8 +623,8 @@ AST permits, and the interpreter can detect unsequenced conflicts (see
   must work, with offsets computed: `&x`, `&a[3]`, `&s.f`, function
   designators and string literals.
 - **Automatic-storage initialisers** become an explicit, designator-free
-  sequence of member and element initialisations in layout order, with
-  zero-filling made explicit. The sequencing of the initialiser
+  sequence of member and element initialisations in initialiser-list
+  order (C11 6.7.9p19), with zero-filling made explicit. The sequencing of the initialiser
   expressions follows C11 6.7.9p23.
 - **Overridden initialisers.** When a designated initialiser overrides an
   earlier one for the same subobject, C11 6.7.9p19 allows the overridden
