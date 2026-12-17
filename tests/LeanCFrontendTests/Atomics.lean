@@ -471,7 +471,28 @@ def knrIncoming (name src f : String) (want : List CType) : TestCase :=
             if got == want then none else some s!"incoming types {repr got}"
           | none => some "no body" }
 
+/-- `__sync_val_compare_and_swap` on an object that is not lock-free
+(`syncValCasLoop`) evaluates its operands before the loop's statement
+expression, in the enclosing expression's scope (#163 review): a compound
+literal operand lives on after the call, also in the `--emit=c` output,
+and an operand's side effect is unsequenced with a sibling's read. -/
+def syncValCasScope : List TestCase :=
+  [{ name := "a compound literal operand of __sync_val_compare_and_swap on a packed member outlives the call",
+     run := do
+      let (p, ds) := elabSrc ("struct __attribute__((packed)) s { char c; const int *v; } s;\n" ++
+        "int main(void) { __sync_val_compare_and_swap(&s.v, 0, &(const int){42}); return *s.v; }")
+      if !ds.isEmpty then return some s!"diagnostics: {ds.toList.map (·.message)}"
+      return emitAgrees p "exit 42" },
+   { name := "an operand's side effect in __sync_val_compare_and_swap on a packed member is unsequenced with a sibling read",
+     run := do
+      let (p, ds) := elabSrc ("struct __attribute__((packed)) s { char c; long l; } s;\n" ++
+        "int main(void) { long old = 0; return (int)(__sync_val_compare_and_swap(&s.l, old++, 1) + old); }")
+      if !ds.isEmpty then return some s!"diagnostics: {ds.toList.map (·.message)}"
+      let r := runOne p
+      return if r.startsWith "ub unsequenced" then none else some s!"the program gives {r}" }]
+
 def elabTests : List TestCase :=
+  syncValCasScope ++
   [shape "__atomic_fetch_or on a packed int computes new |= val in unsigned int, converting as if by assignment"
      "struct __attribute__((packed)) p { char c; int i; } s; void f(unsigned v) { __atomic_fetch_or(&s.i, v, 5); }" "f"
      (· matches .compoundAssign ..)

@@ -965,16 +965,15 @@ the operation is never evaluated (`sizeof`, `typeof`) or is not constant,
 it stays the node. -/
 partial def atomicRMWOrLoop (pos : SrcPos) (op : Ast.AtomicRMWOp) (obj v : AExpr) (fetchOld : Bool)
     (o : OrderArg) (lf? : Option Bool := none) : ElabM AExpr := do
-  let inFn := (← getFn).isSome
   -- (Whether the object is lock-free depends on how it is designated: a
   -- member of a packed structure may not be; `lf?` is the answer for the
   -- object before its address was bound, `unseqRMW`.)
   let lf := lf?.getD (lockFreeObj (← get) obj)
-  if lf || !inFn then
-    let o := match o with
+  let node := mkE (.atomicRMW op obj v fetchOld (match o with
       | .const o => o
-      | .runtime _ => .seqCst
-    return mkE (.atomicRMW op obj v fetchOld o) obj.ty.valueType .rvalue pos
+      | .runtime _ => .seqCst)) obj.ty.valueType .rvalue pos
+  if lf then return node
+  if !(← tempsAvailable pos) then return node
   casLoop pos op obj v fetchOld o
 
 /-- The update of a read-modify-write on the non-atomic lvalue `new`, a
@@ -1084,6 +1083,53 @@ partial def casLoop (pos : SrcPos) (op : Ast.AtomicRMWOp) (obj v : AExpr) (fetch
   let cond := mkE (.logNot cas) (intType .int) .rvalue pos
   let body : Array Ast.Stmt := #[.expr load, .doWhile (.block #[] #[.expr copy, .expr upd]) cond]
   return mkE (.stmtExpr #[] body (some (readLvalue (if fetchOld then old else new)))) vt .rvalue pos
+
+/-- `__sync_val_compare_and_swap (p, o, d)` on an object that is not
+lock-free: a load, then a compare-exchange loop through the generic
+`libatomic` functions, so that the result is the value read from the
+object, also when the exchange happens, with that value's own provenance
+(#163; `writeBack` does this for a lock-free object). The operands are
+each evaluated once, unsequenced with each other (`bindUnseq`), into the
+temporaries `p`, `e` and `d` (`__atomic_tmp.N`; a constant operand is not
+bound, and a constant `d` is then stored into its temporary), and `v` is
+the value read:
+
+```c
+(void)(((void)(p = &obj), 0) + ((void)(e = o), 0) + ((void)(d = d0), 0)),
+({ __atomic_load (n, (void *)p, &v, 5);
+   while (v == e && !__atomic_compare_exchange (n, (void *)p, &v, &d, 5, 5));
+   v; })
+```
+
+The load reads the value; if it differs from `e`, that is the result,
+read atomically, as a failing compare-exchange would read it. Otherwise
+the compare-exchange stores `d` if the object still holds `v`'s bytes (so
+that `v` is then the value replaced), and if it does not, it stores the
+object's value into `v`, and the loop compares again. -/
+partial def syncValCasLoop (pos : SrcPos) (obj old new : AExpr) (size : Nat) : ElabM AExpr := do
+  let vt := obj.ty.valueType
+  let intT := intType .int
+  let n ← sizeArg size pos
+  let (pre, refs) ← bindUnseq pos #[(objPointer obj, true), (old, true), (new, true)]
+  let addr := voidPtr refs[0]!
+  let (setD, d) ← match refs[2]!.node with
+    | .conv .lvalue x@(.mk (.var (.local _)) ..) _ _ => pure (#[], x)
+    | _ => do
+      let dt ← atomicTemp vt pos
+      pure (#[Ast.Stmt.expr (mkE (.assign dt refs[2]!) vt .rvalue pos)], dt)
+  let v ← atomicTemp vt pos
+  let seqCst := orderArg .seqCst pos
+  let load ← libatomicCall "__atomic_load" #[n, addr, voidAddr v, seqCst] pos
+  let cas ← libatomicCall "__atomic_compare_exchange"
+    #[n, addr, voidAddr v, voidAddr d, seqCst, seqCst] pos
+  let eq ← comparison .eq (readLvalue v) refs[1]! pos
+  let cond := mkE (.logAnd eq (mkE (.logNot cas) intT .rvalue pos)) intT .rvalue pos
+  let body : Array Ast.Stmt := setD ++ #[.expr load, .while cond .null]
+  -- The operands' evaluation is sequenced before the loop, outside it, so
+  -- that it is in the enclosing expression's scope (a compound literal
+  -- operand lives as long as it would) and unsequenced with its siblings
+  -- as the builtin's operands are.
+  return mkE (.comma pre (mkE (.stmtExpr #[] body (some (readLvalue v))) vt .rvalue pos)) vt .rvalue pos
 
 /-- Member access in an atomic structure or union is undefined (C11
 6.5.2.3p5); GCC accepts it with a warning. -/
@@ -1828,7 +1874,7 @@ effects `pre`: when there is one, bound unsequenced with each other
 partial def unseqCas (pos : SrcPos) (pre : Option AExpr) (p obj e d : AExpr) (s f : OrderArg) :
     ElabM (Option AExpr × AExpr × AExpr × AExpr × AExpr × OrderArg × OrderArg) := do
   let some w := pre | return (none, p, obj, e, d, s, f)
-  if (← getFn).isNone then return (some (conv .toVoid w (.ofType .void)), p, obj, e, d, s, f)
+  if !(← tempsAvailable pos) then return (some (conv .toVoid w (.ofType .void)), p, obj, e, d, s, f)
   let ord (o : OrderArg) : Array (AExpr × Bool) := match o with
     | .runtime x => #[(x, true)]
     | .const _ => #[]
@@ -1877,24 +1923,44 @@ partial def typedBuf (b : AExpr) (vt : QualType) : Bool :=
   | .pointer q => q.ty.same vt.ty && !q.quals.volatile
   | _ => false
 
+/-- The object that the pointer `p` points to, for `genLoad` and the others
+outside a function.
+
+At file scope (outside a function and a parameter declarator, where
+such an operation is not supported, `tempsAvailable`), an operation is
+either not evaluated (an operand of
+`sizeof`, `typeof` or `__alignof__`, or a `_Generic` controlling
+expression), or part of an initializer or a constant expression, which
+must be constant. There the operations of an object that is not
+lock-free, which need temporaries, are the nodes of a lock-free object
+instead, sequentially consistent, as `lvalueConv` does for a load: in an
+unevaluated operand only their type counts, and constant evaluation
+rejects them (`init.not-constant`), as it does the same operations on a
+lock-free object (#62). -/
+partial def fileScopeObj (p : AExpr) : AExpr :=
+  match p.ty.ty with
+  | .pointer pt => mkE (.deref p false) pt .lvalue p.loc
+  | _ => mkE (.deref p false) p.ty .lvalue p.loc
+
 /-- `(__atomic_load (n, p, &tmp, order), tmp)`. -/
 partial def genLoad (p : AExpr) (vt : QualType) (size : Nat) (o : OrderArg) (pos : SrcPos) :
     ElabM AExpr := do
-  if (← getFn).isNone then fail pos "expr.not-constant" "an atomic load outside a function"
+  if !(← tempsAvailable pos) then return mkE (.atomicLoad (fileScopeObj p) .seqCst false) vt .rvalue pos
   let tmp ← atomicTemp vt pos
   let c ← libatomicCall "__atomic_load" #[← sizeArg size pos, voidPtr p, voidAddr tmp, o.expr pos] pos
   return mkE (.comma c (readLvalue tmp)) vt .rvalue pos
 
 /-- `__atomic_store (n, p, &(T){v}, order)`. -/
 partial def genStore (p v : AExpr) (size : Nat) (o : OrderArg) (pos : SrcPos) : ElabM AExpr := do
-  if (← getFn).isNone then fail pos "expr.not-constant" "an atomic store outside a function"
+  if !(← tempsAvailable pos) then
+    return mkE (.atomicStore (fileScopeObj p) v .seqCst false) (.ofType .void) .rvalue pos
   let (lit, _) ← valueTemp v pos
   libatomicCall "__atomic_store" #[← sizeArg size pos, voidPtr p, voidAddr lit, o.expr pos] pos
 
 /-- `(__atomic_exchange (n, p, &(T){v}, &tmp, order), tmp)`. -/
 partial def genExchange (p v : AExpr) (vt : QualType) (size : Nat) (o : OrderArg) (pos : SrcPos) :
     ElabM AExpr := do
-  if (← getFn).isNone then fail pos "expr.not-constant" "an atomic exchange outside a function"
+  if !(← tempsAvailable pos) then return mkE (.atomicExchange (fileScopeObj p) v .seqCst false) vt .rvalue pos
   let (lit, _) ← valueTemp v pos
   let tmp ← atomicTemp vt pos
   let c ← libatomicCall "__atomic_exchange"
@@ -1905,7 +1971,10 @@ partial def genExchange (p v : AExpr) (vt : QualType) (size : Nat) (o : OrderArg
 the pointer `e` to the expected value. A weak compare-exchange is done as
 a strong one, which refines it. -/
 partial def genCas (p e d : AExpr) (size : Nat) (s f : OrderArg) (pos : SrcPos) : ElabM AExpr := do
-  if (← getFn).isNone then fail pos "expr.not-constant" "an atomic compare-exchange outside a function"
+  if !(← tempsAvailable pos) then
+    let obj := fileScopeObj p
+    return mkE (.atomicCompareExchange obj (derefAs e obj.ty.valueType) d false .seqCst .seqCst false false)
+      (intType .bool) .rvalue pos
   let (lit, _) ← valueTemp d pos
   libatomicCall "__atomic_compare_exchange"
     #[← sizeArg size pos, voidPtr p, voidPtr e, voidAddr lit, s.expr pos, f.expr pos] pos
@@ -1978,7 +2047,7 @@ is evaluated, reads included, even where the operation takes it as
 partial def unseqRMW (pos : SrcPos) (obj v : AExpr) (o : OrderArg) :
     ElabM (Option AExpr × AExpr × AExpr × OrderArg) := do
   let .runtime e := o | return (none, obj, v, o)
-  if (← getFn).isNone then return (none, obj, v, o)
+  if !(← tempsAvailable pos) then return (none, obj, v, o)
   let (pre, refs) ← bindUnseq pos #[(objPointer obj, true), (v, true), (e, true)]
   return (some pre, mkE (.deref refs[0]! false) obj.ty .lvalue obj.loc, refs[1]!, .runtime refs[2]!)
 
@@ -2099,8 +2168,6 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
   let ucharT := intType .uchar
   let mk (node : ExprNode) (ty : QualType) : AExpr := mkE node ty .rvalue pos
   let toVoid (e : AExpr) : AExpr := conv .toVoid e voidT
-  let needFn : ElabM Unit := do
-    if (← getFn).isNone then fail pos "expr.not-constant" s!"'{n}' outside a function"
   let fetchOps := ["add", "sub", "and", "or", "xor", "nand"]
   let fetchForm (pre post : String) : Option String :=
     fetchOps.find? fun op => n == pre ++ op ++ post
@@ -2228,7 +2295,7 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     -- (`bindUnseq`).
     let (pre, p) ← match pre with
       | some e =>
-        if (← getFn).isNone then pure (some (conv .toVoid e voidT), p) else do
+        if !(← tempsAvailable pos) then pure (some (conv .toVoid e voidT), p) else do
           let (pre, refs) ← bindUnseq pos #[(p, true), (e, false)]
           pure (some pre, refs[0]!)
       | none => pure (none, p)
@@ -2289,18 +2356,28 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
       return some (← libatomicCall "__atomic_is_lock_free" #[e, voidPtr p] pos)
   | "__sync_bool_compare_and_swap" | "__sync_val_compare_and_swap" =>
     syncArgs 3
-    needFn
     let (p, obj, vt, size, lf) ← atomicObjArg n args 0 1 true
     let old ← atomicValArg args 1 vt
     let new ← atomicValArg args 2 vt
+    let wb := n == "__sync_val_compare_and_swap"
+    -- Outside a function, the node of a lock-free object without the
+    -- literal, `*(T *)0` in its place (as `fileScopeObj`, #62).
+    if !(← tempsAvailable pos) then
+      let e := derefAs (← castTo pos (.ofType (.pointer vt)) (intConstE 0 .int pos)) vt
+      let cas := mk (.atomicCompareExchange obj e new false .seqCst .seqCst false wb) boolT
+      if n == "__sync_bool_compare_and_swap" then return some cas
+      return some (mk (.comma cas (readLvalue e)) vt)
     -- `expected` is a compound literal initialised with `old` (an operand,
     -- unsequenced with the others); afterwards it holds the value the
     -- object had. For `__sync_val_compare_and_swap` it is written on
     -- success too (`writeBack`), so that its value is the one read from
     -- the object, as GCC returns it, not `old`, which may be a pointer
     -- with the same address but another provenance (#163).
+    -- On an object that is not lock-free, the generic compare-exchange
+    -- does not write the expected value on success, so the value form is a
+    -- loop that reads the object (`syncValCasLoop`).
+    if wb && !lf then return some (← syncValCasLoop pos obj old new size)
     let (lit, tmp) ← valueTemp old pos
-    let wb := n == "__sync_val_compare_and_swap"
     let cas ← if lf then pure (mk (.atomicCompareExchange obj lit new false .seqCst .seqCst false wb) boolT)
       else genCas p (mkE (.addrOf lit) (.ofType (.pointer vt)) .rvalue pos) new size (.const .seqCst) (.const .seqCst) pos
     if n == "__sync_bool_compare_and_swap" then return some cas
@@ -2851,7 +2928,9 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
         let some ct := childType s st i | fail pos "init.designator" "invalid initializer position"
         path := path.push (i, i)
         st := ct
-    fail pos "init.too-deep" "initializer nested too deeply"
+    -- GCC has no such limit, so this is an implementation limit (#64).
+    fail pos "unsupported.init-depth"
+      "brace elision through more than 4096 levels of subobjects is not supported"
 
 /-- The initialiser of an object with static or thread storage: both forms. -/
 partial def elabStaticInit (t : QualType) (init : Initializer) (pre : Option AExpr := none) :
@@ -2948,6 +3027,9 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
       fail tp "unsupported.attribute" "attribute 'transparent_union' is only supported on a union definition or a typedef (GCC ignores it here)"
   if s.storage == some .typedef then
     if init.isSome then fail pos "decl.typedef-init" s!"typedef '{name}' is initialized"
+    -- GCC: "section attribute not allowed for" a typedef (#140).
+    if a.sectionName.isSome then
+      error pos "attr.section-not-allowed" s!"section attribute not allowed for '{name}'"
     if s.isInline || s.noreturn then
       error pos "decl.typedef-specifier" "function specifier in a typedef"
     if s.alignas.isSome then error pos "decl.typedef-alignas" "_Alignas in a typedef"
@@ -4089,6 +4171,7 @@ partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (Stri
           let la ← processAttrs H .param lead { s.attrs.merge dd.attrs with modes := #[] }
           let ta ← processAttrs H .param attrs { la with modes := #[] }
           rejectSection ta dd.name
+          warnIgnoredParamAttrs ta dd.type ((dd.name.map (·.2)).getD il.pos)
           let dd := { dd with type := ← applyMode dd.type (declModes s.attrs dd.attrs ta la) }
           let some (n, p) := dd.name | error il.pos "decl.no-name" "parameter declaration without a name"; continue
           if init.isSome then error p "decl.param-init" s!"parameter '{n}' is initialized"

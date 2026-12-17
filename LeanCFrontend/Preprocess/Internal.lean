@@ -306,6 +306,14 @@ def runCore {ω : Type} (host : Host ω) (cfg : Config) (predefined : List Macro
         undefDirective #[t] { t with text := "undef" }
     for (n, b) in builtinMacros cfg do
       if late b then install n b
+    -- Clang's `__building_module(X)`, which Clang's own headers test in
+    -- `#if` (#213): 0, the frontend building no modules. The same
+    -- function-like macro as the external preprocessor's features header
+    -- defines, also after `-D` and `-U`, so that both preprocessors treat
+    -- every use alike (a bare name, a wrong number of arguments).
+    let bm : Tok := { kind := .ident, text := "__building_module", sfile := builtinFid, sline := 1 }
+    undefDirective #[bm] { bm with text := "undef" }
+    defineText "__building_module(X) 0" builtinFid
     let name := if file == "-" then "<stdin>" else file
     let some bytes := main |
       fatal "cpp.file-not-found" s!"{name}: No such file or directory" none

@@ -545,7 +545,11 @@ GNU extensions accepted in GNU dialects, in system headers, and inside
 every dialect:
 
 - zero-length arrays;
-- empty structures and unions, of size 0;
+- empty structures and unions, of size 0, and structures and unions with
+  no named member, only unnamed bit-fields (C11 6.7.2.1p8 leaves them
+  undefined; `decl.no-named-members` outside these, where GCC's
+  `-pedantic` diagnoses them too; an anonymous structure or union member
+  counts as named, as in GCC);
 - a structure with a flexible array member (or a union containing one) as
   a member of another structure, or as an array element;
 - enumeration values outside `int`, and forward references to enum tags;
@@ -753,8 +757,10 @@ Each `GlobalVar` records:
   when the type needs more (`int k __attribute__((aligned(2)))` has
   `align` 4 and `explicitAlign` 2);
 - its `section`, `alias`, `weak`, `visibility` and `used` attributes
-  (`section` on a parameter or a member is an error,
-  `attr.section-not-allowed`, as in GCC). A
+  (`section` on a parameter, a member, a typedef or an automatic object
+  is an error, `attr.section-not-allowed`, as in GCC; a C23
+  `[[gnu::section]]` after the type specifiers appertains to the type and
+  is ignored with a warning, `attr.ignored`, as GCC ignores it). A
   `section` or assembler name that conflicts with one an earlier
   declaration gave is ignored with a warning (`attr.section-conflict`,
   `decl.asm-label-conflict`): the first is kept, as GCC keeps it. An alias
@@ -2278,6 +2284,23 @@ lock-free sizes are 1, 2, 4 and 8, so `__int128` and structures of other
 sizes are not lock-free; neither is an object reached through a member of
 a packed structure, which may be less aligned than its type.
 
+At file scope there is nowhere to put the temporaries, and an
+operation there is either not evaluated (an operand of `sizeof`, `typeof`
+or `__alignof__`, or a `_Generic` controlling expression, of which only
+the type is kept) or part of an initializer or constant expression, which
+it would make not constant. So there an operation on an object that is
+not lock-free is elaborated as the node of a lock-free object (`x = v` as
+`atomicStore`, a read as `conv lvalue`, and so on), which never reaches
+the output: `sizeof(a = b)` with a large `_Atomic` structure `a` is
+accepted, as in GCC, and `struct big c = (a = b);` is rejected as not
+constant (`init.not-constant`), as GCC rejects it. In a parameter
+declarator, whose size expressions a definition evaluates on entry
+before its function exists, an operation that needs a temporary (a
+`libatomic` call, an order with side effects, a `__sync`
+compare-and-swap) is not supported (`unsupported.atomic-param-bound`):
+`int f(int b[__atomic_load_n(&a, o--)])`. The lock-free nodes, which need
+none, are.
+
 **Builtins.** GCC's `__atomic_*` and `__sync_*` builtins, Clang's
 `__c11_atomic_*` builtins, and so the `<stdatomic.h>` generic functions
 (which GCC's header defines with the first and Clang's with the second)
@@ -2301,7 +2324,7 @@ become these nodes:
 | `__atomic_is_lock_free(n, p)` | when always lock-free, the constant 1, or `((void)p, 1)`, not a constant, where GCC evaluates `p` (below) and it has side effects; else a call of `__atomic_is_lock_free` |
 | `__sync_fetch_and_OP(p, v)`, `__sync_OP_and_fetch(p, v)` | `atomicRMW`, `seqCst` |
 | `__sync_bool_compare_and_swap(p, o, n)` | `atomicCompareExchange (*p) lit n false seqCst seqCst`, with `lit` a compound literal (`__atomic_val.N`) initialised with `o` (an operand, unsequenced with the others) |
-| `__sync_val_compare_and_swap(p, o, n)` | the same with `writeBack`, then `lit`'s value: the object's old value, also on success (with that value's provenance, not `o`'s) |
+| `__sync_val_compare_and_swap(p, o, n)` | the same with `writeBack`, then `lit`'s value: the object's old value, also on success (with that value's provenance, not `o`'s). On an object that is not lock-free, where the generic compare-exchange writes nothing on success, a load and then a compare-exchange loop that reads the object: `(void)(((void)(p' = p), 0) + ((void)(e = o), 0) + ((void)(d = n), 0)), ({ __atomic_load(size, p', &v, 5); while (v == e && !__atomic_compare_exchange(size, p', &v, &d, 5, 5)); v; })` (the operands are evaluated before the statement expression, in the enclosing expression's scope), with the temporaries `__atomic_tmp.N` (a constant operand is not bound; a constant `n` is stored into `d`), so that the result is the value read from the object |
 | `__sync_lock_test_and_set(p, v)` | `atomicExchange (*p) v acquire` |
 | `__sync_lock_release(p)` | `atomicStore (*p) 0 release` |
 | `__sync_synchronize()` | `atomicFence seqCst` |
@@ -2341,7 +2364,9 @@ the nodes above when the object is lock-free, the orders are constants and
 every buffer points to the object's non-atomic type itself (not
 `volatile`), with `buffer` set, so that they copy bytes as the builtins do
 (a `_Bool` object's included); otherwise they are calls of the `libatomic`
-function of the same name, which copies the buffers' bytes. The other
+function of the same name, which copies the buffers' bytes (a program
+whose own object takes that function's name, through an asm label, is not
+supported: `unsupported.libatomic-name`). The other
 forms (`_n`, `__sync`, `__c11` and the operators) leave `buffer` unset.
 The `_n` and `__sync`
 compare-exchange, exchange and store forms on an object that is not
@@ -2706,7 +2731,9 @@ stores read it. If every element of the range is overridden, the
 expression is not evaluated.
 
 An initialised array has at most 2^24 elements (`unsupported.init-size`
-beyond), since both forms list every element.
+beyond), since both forms list every element. Brace elision descends through at most
+4096 levels of subobjects for one initializer (`unsupported.init-depth`
+beyond; GCC has no such limit).
 
 ### Static and thread storage
 
@@ -2857,7 +2884,11 @@ composite whose size need not be a multiple of its alignment.) In
 gives `B` the natural alignment, `A`'s type has the alignment and the
 composite keeps its own, and so does an aligned typedef of an earlier
 typedef's untagged structure (`typedef S AS __attribute__((aligned(16)));`),
-which leaves `S`, and an earlier `_Alignof (S)`, unchanged. Any other
+which leaves `S`, and an earlier `_Alignof (S)`, unchanged. On a
+parameter, `weak`, `alias`, `visibility`, `used`, `tls_model`,
+`always_inline`, `noinline`, `gnu_inline`, and `noreturn` unless the
+parameter is a function pointer, are ignored with a warning
+(`attr.ignored`), as GCC ignores them. Any other
 attribute is ignored with a warning (`attr.ignored`). C23 standard
 attributes are accepted without one. Warnings from system headers are not
 reported.

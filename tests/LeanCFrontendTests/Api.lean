@@ -460,19 +460,30 @@ def boundsOnly (body : Array Stmt) (v : Option Expr) : Bool :=
 
 /-- A `stmtExpr` that is the compare-exchange loop of a read-modify-write
 of an atomic object that is not lock-free (a `libatomic` call, then
-`do ... while (!call)`, `Elab/Body.lean`, `casLoop`) is part of the
-lowering of atomics, not a statement expression of the source. -/
+`do ... while (!call)`, `Elab/Body.lean`, `casLoop`), or of a
+`__sync_val_compare_and_swap` on one (perhaps a store of a constant, a
+`libatomic` call, then `while (v == e && !call);`, `syncValCasLoop`), is
+part of the lowering of atomics, not a statement expression of the
+source. -/
 def casLoopOnly (body : Array Stmt) : Bool :=
   let callOf (g : String) (x : Expr) : Bool := match x.node with
     | .call (.mk (.conv .functionDecay (.mk (.var (.global f _)) _ _ _) _ _) _ _ _) _ _ => f == g
     | _ => false
-  body.size == 2 &&
-    (match body[0]! with
-     | .expr x => callOf "__atomic_load" x
-     | _ => false) &&
+  let loadAt (i : Nat) : Bool := match body[i]? with
+    | some (.expr x) => callOf "__atomic_load" x
+    | _ => false
+  let rmw := body.size == 2 && loadAt 0 &&
     (match body[1]! with
      | .doWhile _ (.mk (.logNot x) _ _ _) => callOf "__atomic_compare_exchange" x
      | _ => false)
+  let syncVal := (body.size == 2 || body.size == 3) &&
+    (body.size == 2 || body[0]! matches .expr (.mk (.assign ..) _ _ _)) &&
+    loadAt (body.size - 2) &&
+    (match body[body.size - 1]! with
+     | .while (.mk (.logAnd (.mk (.cmp .eq ..) _ _ _) (.mk (.logNot x) _ _ _)) _ _ _) .null =>
+       callOf "__atomic_compare_exchange" x
+     | _ => false)
+  rmw || syncVal
 
 mutual
 partial def exprF (x : Expr) : List ProfileFeature :=

@@ -29,6 +29,10 @@ preprocessor's answers describe the host; see `docs/PREPROCESSING.md`).
   `--reject=libc-builtin`), and the other two are 0, as the frontend
   claims no extension or feature through them. As there, the operand is
   not macro-replaced.
+
+Clang's `__building_module(X)` is not a query here: both preprocessors
+define it as the function-like macro `__building_module(X) 0` (#213;
+`runCore` in `Preprocess/Internal.lean`, and `Headers.features`).
 -/
 
 namespace LeanCFrontend.InternalCpp

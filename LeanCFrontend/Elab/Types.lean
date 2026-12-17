@@ -549,6 +549,22 @@ def rejectSection (a : AttrInfo) (name : Option (String × SrcPos)) : ElabM Unit
     let what := match name with | some (n, _) => s!"'{n}'" | none => "an unnamed declaration"
     fail pos "attr.section-not-allowed" s!"section attribute not allowed for {what}"
 
+/-- GCC ignores these attributes on a parameter, with a warning (#140):
+`weak`, `alias`, `visibility`, `used`, `tls_model`, `always_inline`,
+`noinline` and `gnu_inline`, and `noreturn` unless the parameter is a
+function (pointer), which `noreturn` may describe. `a` holds every
+attribute of the parameter `t`, at `pos`. -/
+def warnIgnoredParamAttrs (a : AttrInfo) (t : QualType) (pos : SrcPos) : ElabM Unit := do
+  let fn := match t.ty with
+    | .pointer q => (q.ty matches .function _)
+    | .function _ => true
+    | _ => false
+  let ignored := [("weak", a.weak), ("alias", a.aliasOf.isSome), ("visibility", a.visibility.isSome),
+    ("used", a.used), ("tls_model", a.tlsModel.isSome), ("noreturn", a.noreturn && !fn),
+    ("always_inline", a.alwaysInline), ("noinline", a.noinline), ("gnu_inline", a.gnuInline)]
+  for (n, b) in ignored do
+    if b then warn pos "attr.ignored" s!"'{n}' attribute ignored on a parameter"
+
 /-! ## Qualifiers -/
 
 /-- Qualifiers, and whether `_Atomic` is among them. -/
@@ -910,6 +926,16 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
   for h : k in [0:runStarts.size] do
     let stop := runStarts[k + 1]?.getD attrList.size
     let ai ← processAttrs H site (attrList.extract runStarts[k] stop)
+    -- A C23 `section` attribute after the type specifiers appertains to the
+    -- type, which it does not apply to: GCC ignores it with a warning, on a
+    -- typedef as on an object (#140 review).
+    let ai ← match ai.sectionPos with
+      | some sp =>
+        if typeAttrs.contains sp then
+          warn sp "attr.ignored" "'section' attribute does not apply to types"
+          pure { ai with sectionName := none, sectionPos := none }
+        else pure ai
+      | none => pure ai
     if firstAligned.isNone then firstAligned := ai.lastAligned
     modes := ai.modes ++ modes
     attrs0 := attrs0.merge ai
@@ -1102,6 +1128,13 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
     let ai ← processAttrs H .composite trailing ai
     if mems.isEmpty && !(← gnuOk pos) then
       error pos "decl.empty-struct" s!"{kw} has no members"
+    -- Only unnamed bit-fields: no named member, which is undefined (C11
+    -- 6.7.2.1p8), and which GCC diagnoses as it does an empty member list
+    -- (`-pedantic`). As in GCC, an anonymous structure or union member
+    -- counts as a named one (its own definition is diagnosed instead).
+    else if !mems.isEmpty && !(mems.any fun (n, _, isBit, _) => n.isSome || !isBit) &&
+        !(← gnuOk pos) then
+      error pos "decl.no-named-members" s!"{kw} has no named members"
     -- A bit-field whose type has the alignment of an aligned typedef
     -- (`Quals.align`) starts at a multiple of it, as with `aligned` on the
     -- bit-field, unless it is packed; a zero-width one moves the next
@@ -1659,6 +1692,7 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
         rejectSection ta d.name
         let d := { d with attrs := { ta with modes := declModes s.attrs d.attrs ta } }
         let dpos := (d.name.map (·.2)).getD l.pos
+        warnIgnoredParamAttrs ta d.type dpos
         if d.type.ty.isVoid then
           if n == 1 && d.name.isNone && !variadic && d.type.quals.isNone && d.type.written.isNone then
             return (.mk ret [] false true, #[], none, (#[], #[]))

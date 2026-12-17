@@ -687,7 +687,10 @@ def features : String :=
      accepts (Builtins in header macros), and 0 for any other name;
    - __has_extension(X) is 1 for c_atomic (_Atomic and the __c11_atomic
      builtins, milestone 9) and 0 for any other name;
-   - __has_feature(X) is 0: the frontend claims no feature through it.
+   - __has_feature(X) is 0: the frontend claims no feature through it;
+   - __building_module(X) is 0: Clang's operator (1 only while Clang
+     builds module X), which Clang's own headers test in #if; the
+     frontend builds no modules.
 
    It is a system header, so that the host does not warn about the
    redefinitions. */
@@ -700,6 +703,8 @@ def features : String :=
 #define __lean_cfront_has_extension_c_atomic 1
 #undef __has_feature
 #define __has_feature(X) 0
+#undef __building_module
+#define __building_module(X) 0
 " ++ String.join (acceptedBuiltins.filter (!libcBuiltins.contains ·) |>.map fun b =>
     s!"#define __lean_cfront_has_builtin_{b} 1\n") ++
   "/* The libc string and memory builtins, unless the profile rejects them
