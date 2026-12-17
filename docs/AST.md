@@ -3495,7 +3495,14 @@ the layouts are those of the original.
   (`__typeof__ (p[m (sizeof (int[n]))]) *q`, `__typeof__ (*(int
   (*)[m (n)]) p) *q`, #207) is the declarator's; of a split parameter
   (below), the body sets those of its type from the incoming one's type,
-  where the operand was. An operand that sets the outermost bound of a
+  where the operand was. Such an operand stays in the body (as one that
+  is not a simple case) when an outermost bound after it does, when it
+  sets a bound of elements of size 0 (which a split parameter's body
+  could not recompute), or when a conversion in it to a variably modified
+  type is not a cast that sets every bound of its type (an implicit
+  conversion of another operand to a cast's type has no name for the
+  bound in a declarator; the same holds for an outermost bound's size).
+  An operand that sets the outermost bound of a
   parameter declared with its type, `__typeof__ (*(int (*)[n++]) p) a`
   (whose pointer is not qualified and not `static`), is printed so, as
   that parameter's declarator (#227). When the body refers to

@@ -2965,6 +2965,23 @@ partial def declTypeNameKeeps (e : Expr) : Bool :=
     | _ => []
   (chainBounds e).all inType.contains
 
+/-- Whether every conversion to a variably modified type in `e` (other
+than lvalue conversions and decays) is the rest of a chain of
+`vlaBoundExpr`s that sets every bound of its type, so that a declarator
+prints it as a type name with the bounds' expressions: an implicit
+conversion of another operand to such a type, `(int (*)[m (1)]) p != (int
+(*)[m (2)]) p`, has no names for the bounds in a declarator. -/
+def vmConvsCovered (e : Expr) : Bool :=
+  let covered := foldE (fun (acc : Array Expr) y => match y.node with
+      | .vlaBoundExpr .. =>
+        let x := chainRest y
+        if (Elab.vmBounds x.ty.ty).all (chainBounds y).contains then acc.push x else acc
+      | _ => acc) (fun acc _ => acc) #[] e
+  !foldE (fun acc y => acc || match y.node with
+      | .conv .lvalue _ _ _ | .conv .arrayDecay _ _ _ | .conv .functionDecay _ _ _ => false
+      | .conv _ _ _ _ => y.ty.ty.isVM && !covered.contains y
+      | _ => false) (fun acc _ => acc) false e
+
 /-- Whether a parameter's size expression can be printed in its
 declarator with every evaluation it makes (`functionDef`): no statement
 expression, compound literal or conversion to a variably modified type
@@ -2985,7 +3002,7 @@ def declaratorSafe (s : Stmt) (e : Expr) : Bool :=
       | .vlaBoundExpr .. => !(declTypeNameKeeps x)
       | .conv .lvalue _ _ _ | .conv .arrayDecay _ _ _ | .conv .functionDecay _ _ _ => false
       | .conv _ _ _ _ => x.ty.ty.isVM && !(Elab.vmBounds x.ty.ty).all own.contains
-      | _ => false) (fun acc _ => acc) false e
+      | _ => false) (fun acc _ => acc) false e && vmConvsCovered e
 
 /-- The printed name of the bound `outerBound` links to parameter `k`:
 `__vla_bound_paramK`, or `__vla_bound_paramK_static`, which the elaborator
@@ -3156,6 +3173,9 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
   -- would set new ones). From the first evaluation that is not such a
   -- case on, the evaluations stay in the body, as before, so that their
   -- order is kept.
+  let outerBounds : Std.HashSet String := b.params.foldl (fun acc p => match p.outerBound with
+      | some { len := .variable bn, .. } => acc.insert bn
+      | _ => acc) {}
   let typeofEvals : Std.HashMap Nat (Nat × Expr × CType × Quals) := Id.run do
     let np := order.size
     -- Per position in `order`: the first and last entry statement setting
@@ -3224,8 +3244,14 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
           | .conv .lvalue _ _ _ | .conv .arrayDecay _ _ _ | .conv .functionDecay _ _ _ => false
           | .conv _ _ _ _ => y.ty.ty.isVM && !(Elab.vmBounds y.ty.ty).all ownBounds.contains
           | .vlaBoundExpr .. => !(declTypeNameKeeps y)
-          | _ => false) (fun acc _ => acc) false x
+          | _ => false) (fun acc _ => acc) false x || !vmConvsCovered x
       if !x.ty.ty.isVM || bad || Elab.Fenv.anyFlagged #[st] then break
+      -- (An operand that sets bounds of its own stays in the body when an
+      -- outermost bound after it does, so that their order is kept: the
+      -- operand would be evaluated in a declarator before it.)
+      if !ownBounds.isEmpty && (topBody.extract (i + 1) topBody.size).any (fun st => match st with
+          | .vlaBound bn _ => outerBounds.contains bn && !hoisted.contains bn
+          | _ => false) then break
       while h : pa < byMax.size do
         if byMax[pa].1 ≤ i then pa := pa + 1 else break
       while h : pc < byMin.size do
@@ -3251,7 +3277,20 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
             bn == bn' && pq.cvr == Quals.none && e.ty.same e'.ty && e.quals.cvr == e'.quals.cvr &&
               (Elab.VLA.boundsIn #[.expr x]).contains bn
           | _, _, _ => false
-        if outerSite then site := some (q, j, x.ty.ty, Quals.none)
+        -- (Nor one setting a bound of the parameter's type whose dimension
+        -- has elements of size 0, which a split parameter's body could not
+        -- recompute; nor, for the outermost bound, one the rest of the body
+        -- refers to, which it would no longer declare.)
+        let zero := (Elab.vmBounds p.var.type.ty).any fun bn => ownBounds.contains bn && zeroDim c p.var.type.ty bn
+        let elsewhere := (Elab.vmBounds x.ty.ty).any fun bn =>
+          (List.range topBody.size).any fun i' => i' != i && (topBody[i']?.any fun st =>
+            foldS (fun acc y => acc || (match y.node with
+              | .var (.local n) => n == bn
+              | _ => (Elab.vmBounds y.ty.ty).contains bn)) (fun acc _ => acc) false st)
+        if zero then pure ()
+        else if outerSite then
+          if !elsewhere && !(b.locals.any fun v => (Elab.vmBounds v.type.ty).any (Elab.vmBounds x.ty.ty).contains) then
+            site := some (q, j, x.ty.ty, Quals.none)
         else if declLater p && refs.all (· < q) then
           if let some (t, qs, d) := typeofSite p.var.type.ty x.ty.ty then
             -- (No `__typeof__` of a shared bound outside it, nor behind a
