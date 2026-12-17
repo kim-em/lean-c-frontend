@@ -434,9 +434,16 @@ GNU extensions required for glibc and common code:
     names it as an exception. Anything that deviates from the template
     is an ordinary statement expression and is rejected there. So is
     the `__lcf_fenv_r` wrapper that the printer writes around a flagged
-    operation whose result is discarded (`docs/AST.md`): its exact
-    template with an elementwise call or template inside is the same
-    alternate syntax, for the flagged call with its result discarded.
+    operation whose result is discarded or might be folded away
+    (`docs/AST.md`): its exact template with an elementwise call or
+    template inside is the same alternate syntax, for the flagged call.
+    The wrapper keeps the builtin's value, and its parent decides whether
+    the value is used, as in `return __builtin_elementwise_minimum(a, b)
+    && f();` under `FENV_ACCESS ON`, where the result decides whether
+    `f()` runs. The templates are GNU syntax, so the printer writes
+    `__extension__` before each, and strict ISO modes (`-std=c17`)
+    accept them through that, as for any GNU syntax (`docs/DIALECTS.md`);
+    without `__extension__` a strict mode rejects them.
     The elaborator recognises these templates and
     reconstructs the builtin call before returning the AST, so the
     profile's guarantee (`docs/INTERFACE.md`: no `stmtExpr` node except
@@ -450,14 +457,18 @@ GNU extensions required for glibc and common code:
     statement expression), and `--emit=c` refuses it with a diagnostic
     naming the bound; a fixture checks that refusal, separately from the
     builtin in the body. That case is the one exception to *Outputs*'
-    promise of C for every elaborated AST and to Testing 2's round trip:
+    promise of C for every elaborated AST, to Testing 2's round trip and
+    to the emitted-C checks of Testing 6 and of the milestone's exit (it
+    keeps the JSON round trip):
     both state it, and the fixture expects the emission error instead of
     entering the GCC round-trip suite. The call's `fenvAccess` flag is encoded in
     the helper's name, or in the marker's name for the in-place form. So
     reading the emitted C back recovers it on both paths, and re-emission
     keeps the `FENV_ACCESS` pragma, even when the flagged call's result is
     discarded. The round-trip fixtures cover an inline-only caller under
-    `--reject=stmt-expr`, and a discarded flagged call both in an
+    `--reject=stmt-expr`, a value-producing wrapped call (the `&&`
+    example) under `--reject=stmt-expr`, the templates under `-std=c17`,
+    and a discarded flagged call both in an
     ordinary function and in an inline-only definition, the latter also
     under `--reject=stmt-expr` (the wrapper and the in-place template
     together), and a near-miss of each template, which is rejected. The generic rule that a signalling-NaN
@@ -541,9 +552,14 @@ the Lean code. The meaning of every node is defined by the interpreter (see
   stable, documented field of the AST and its JSON (`docs/AST.md`): the
   outermost typedef name as written, kept on parameters, results, members
   and declared objects. It is never part of a type's identity. Stable
-  means: the Lean field and the JSON member keep this meaning across
-  producer commits within JSON v1, and a change to either is a schema
-  version change, not an in-place one. This milestone updates
+  means: from the producer commit that completes milestone 16, named in
+  `docs/AST.md`, the Lean field and the JSON member keep this meaning
+  within JSON v1, and a later change to either is a format version
+  change, not an in-place one. Records from earlier producers (which,
+  for example, drop an adjusted array parameter's typedef spelling)
+  carry no such promise. The versioning policy in `docs/AST.md`, which
+  today lets v1 field meanings change by commit, gains this exception
+  for the frozen members. This milestone updates
   `docs/AST.md`, which today calls the field diagnostic-only, and the
   JSON schema documentation to say so.
   - A parameter keeps the name written before adjustment
@@ -602,8 +618,13 @@ the Lean code. The meaning of every node is defined by the interpreter (see
       of the expansion site: a file found through a system root, a file
       after `#pragma GCC system_header`, or a quoted sibling include of a
       system header, which inherits its context; a header found through
-      `-I` is not one otherwise. On the external route it is the line
-      marker's flag, and the AST records that it came from a marker;
+      `-I` is not one otherwise. On the external route the line
+      marker's flag follows the token's spelling, not the expansion site
+      (GCC gives flag 3 to a declaration produced by a system-header
+      macro expanded in user code), so it cannot give this bit. The
+      external route records the value as unknown, marker-derived, and
+      never as an expansion-site bit; consumers that need the bit use the
+      built-in route, and the provenance fixture runs on it;
     - the SHA-256 of the bytes actually elaborated for the file that the
       identifier's expansion position was read from, whatever `#line`
       says. For a header, those are the bytes read. For a primary source
@@ -1086,19 +1107,22 @@ output, whatever the scheduling of parallel elaboration.
     them, and returns the environment with their bytes added.
 
   `include_c` uses `elaborateBytesIO`, and the equivalence check runs
-  `elaborateBytes` on the environment it returned.
+  `elaborateBytes` on the environment it returned. So a source with a
+  non-UTF-8 byte in a comment hashes and elaborates the same way on both
+  paths.
 - **Pinned elaboration as a public operation.** `elaboratePinned` takes
-  a manifest, its expected record, the machine-local bindings and the
-  source bytes. It resolves the bindings, assigns logical paths, builds
+  a manifest, its expected record, the machine-local bindings, the
+  primary source's identity (its root and root-relative path, which
+  give `__FILE__` and the start of quoted-include search; two files with
+  identical bytes differ in it) and the source bytes. It resolves the bindings, assigns logical paths, builds
   the `Env`, elaborates with `elaborateBytesIO` and checks the record,
   with the errors above. `include_c` is built on it, and so is
   `lean-verified-c-compiler`'s pinned-environment `lean-cc -c` mode
   (its milestone 14), so the driver does not duplicate these rules,
   which its equivalence test checks. It is a milestone 16 deliverable,
   with a test that `include_c` and a direct call agree on the AST and
-  record. So a source with a
-  non-UTF-8 byte in a comment hashes and elaborates the same way on both
-  paths.
+  record, and that two files with identical bytes at different
+  root-relative paths give different `__FILE__` values.
 - **The freeze.** The literal is a `ToExpr` image of `Elaborated`, and
   decoding it gives back the identical value. Elaborating the same input
   with the same record gives a byte-identical literal.
@@ -1224,7 +1248,9 @@ for this repository go under `tests/` (Apache-2.0).
      (file hashes and system-header context) and per-declaration typedef
      spellings, which the printer expands. JSON and frozen literals keep
      exact equality of all of them. The printer has
-     no special mode for this test.
+     no special mode for this test. The parameter-bound case that
+     `--emit=c` refuses (*Outputs*) is exempt from the emitted-C checks
+     here; its fixture asserts the diagnostic, and JSON still round-trips.
    - `decode (encode p) = p` on every corpus program.
    - The `--emit=c` output always re-parses without diagnostics.
 7. **Robustness.**
@@ -1523,8 +1549,9 @@ work in other repositories, so they take priority within its plan.
     - with the elementwise builtins, each is differentially tested
       against the Clang bundled with the pinned Lean toolchain (the
       reference for programs that use them), and the `--emit=c` round
-      trip runs under GCC, with the AST round trip of Testing 6 and the
-      textual fixed point (emitting the emitted C again gives identical
+      trip runs under GCC (except the refused parameter-bound case,
+      which asserts its diagnostic and round-trips through JSON), with
+      the AST round trip of Testing 6 and the textual fixed point (emitting the emitted C again gives identical
       text, helpers included, with either preprocessor). Signed
       zeros and NaNs are asserted against `lean-hardware-float`'s IEEE
       results and flags directly. Where that Clang departs from IEEE
