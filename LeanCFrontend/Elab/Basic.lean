@@ -287,8 +287,14 @@ structure State where
   pointee's unqualified type (`adjustedKey`), for the typedefs declared at
   any scope and `__builtin_va_list` when it is an array: diagnostics print
   such a pointer as a pointer (`showQualType`), and a pointer typedef of
-  the same name but another pointee by its name. -/
-  adjustedNames : Std.HashSet (String × CType) := {}
+  the same name but another pointee by its name. By name, each with the
+  pointees recorded for it, unhashed and in no particular order: a record
+  takes constant time whatever the pointee's depth or arity (sibling
+  scopes may each redeclare the name with a pointee of their own), and a
+  lookup compares the pointees by address first (`sameCType`). `shownName`
+  looks here only when the typedef in scope does not decide (issue
+  #234). -/
+  adjustedNames : Std.HashMap String (Array CType) := {}
   fresh : Nat := 0
   /-- The next key of an initialiser (`ITree.expr`): keys increase in the
   order initialisers are elaborated, which is initialiser-list order. -/
@@ -1380,11 +1386,28 @@ def adjustedKey (name : String) (t : QualType) : Option (String × CType) :=
   | _ => none
 
 /-- `adjustedKey`, recorded. -/
-def withAdjusted (m : Std.HashSet (String × CType)) (name : String) (t : QualType) :
-    Std.HashSet (String × CType) :=
+def withAdjusted (m : Std.HashMap String (Array CType)) (name : String) (t : QualType) :
+    Std.HashMap String (Array CType) :=
   match adjustedKey name t with
-  | some k => m.insert k
+  | some (n, c) =>
+    -- Erased before the insertion, so that the array is not copied.
+    let cs := m.getD n #[]
+    (m.erase n).insert n (cs.push c)
   | none => m
+
+/-- Equality of types: by address first (the pointee of an adjusted
+parameter is the typedef's own, as is the type of a use of a typedef),
+then `TypeMemo.typeEqDag`, which takes time linear in the nodes of the two
+types in memory. -/
+def sameCType (a b : CType) : Bool :=
+  withPtrEq a b (fun _ => TypeMemo.typeEqDag (.ofType a) (.ofType b))
+    (fun h => h ▸ TypeMemo.typeEqDag_refl _)
+
+/-- Whether `adjustedNames` records the typedef `name` with the pointee `c`. -/
+def adjustedHas (m : Std.HashMap String (Array CType)) (name : String) (c : CType) : Bool :=
+  match m.get? name with
+  | some cs => cs.any (sameCType · c)
+  | none => false
 
 /-- A type in C syntax, as an abstract declarator wrapped around `inner`
 (a declarator, or empty). -/
@@ -1405,17 +1428,19 @@ where
   shownName (q : QualType) : Option String :=
     match q.written, q.ty with
     | some n, .pointer p =>
-      let adjusted := s.adjustedNames.contains (n, p.ty)
+      let adjusted (_ : Unit) := adjustedHas s.adjustedNames n p.ty
       -- The typedef `n` in scope, if any, decides: a pointer typedef of
       -- this type is printed by name, and an array or function typedef
       -- this pointer is the adjustment of as a pointer; only one out of
       -- scope, or of another type, leaves it to `adjustedNames`.
       match s.ordinary.find? n with
       | some (.typedef t) =>
-        if t.ty == q.ty then some n
-        else if adjustedKey n t == some (n, p.ty) then none
-        else if adjusted then none else some n
-      | _ => if adjusted then none else some n
+        if sameCType t.ty q.ty then some n
+        else if (match adjustedKey n t with
+            | some (_, c) => sameCType c p.ty
+            | none => false) then none
+        else if adjusted () then none else some n
+      | _ => if adjusted () then none else some n
     | w, _ => w
   withInner (base inner : String) : String :=
     if inner.isEmpty then base else base ++ " " ++ inner
