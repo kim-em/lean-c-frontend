@@ -151,11 +151,12 @@ def logical (bs : ByteArray) (a b : Nat) (trigraphs : Bool) : ByteArray := Id.ru
     out := out.push c; j := j + 1
   return out
 
-/-- Whether `xs` (logical text, `logical`) from `p` is a parenthesized
-argument list that ends exactly at its end, or that a macro written last
-closes (`_Pragma("..." R)` with `#define R )`): white space, comments and
-directive lines (a `#pragma` between the arguments) skipped, string and
-character literals read whole. -/
+/-- Whether `xs` (logical text, `logical`) from `p` is parenthesized
+argument lists that end exactly at its end (more than one when the
+expansion names a macro that takes the next, `CAT(A, B)(x)`), or that a
+macro written last closes (`_Pragma("..." R)` with `#define R )`): white
+space, comments and directive lines (a `#pragma` between the arguments)
+skipped, string and character literals read whole. -/
 def argsToEnd (xs : ByteArray) (p : Nat) : Bool := Id.run do
   let n := xs.size
   let isWs (c : UInt8) : Bool := c == 32 || c == 9 || c == 10 || c == 13 || c == 11 || c == 12
@@ -165,6 +166,7 @@ def argsToEnd (xs : ByteArray) (p : Nat) : Bool := Id.run do
   let mut depth := 0
   let mut lineStart := false
   let mut lastSig : UInt8 := 0
+  let mut groups := 0
   while i < n do
     let c := xs[i]!
     if c == 10 then lineStart := true; i := i + 1; continue
@@ -189,14 +191,10 @@ def argsToEnd (xs : ByteArray) (p : Nat) : Bool := Id.run do
     if c == 40 then depth := depth + 1
     if c == 41 then
       depth := depth - 1
-      if depth == 0 then
-        i := i + 1
-        -- Only white space may follow (none, as the range ends there).
-        while i < n && isWs xs[i]! do i := i + 1
-        return i == n
+      if depth == 0 then groups := groups + 1
     lastSig := c
     i := i + 1
-  return depth > 0 && isIdent lastSig
+  return (depth == 0 && groups > 0) || (depth > 0 && isIdent lastSig)
 
 /-- The bytes `a` to `b` of a file, as text for messages. -/
 def shown (bs : ByteArray) (a b : Nat) : String :=

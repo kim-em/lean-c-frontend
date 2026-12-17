@@ -581,6 +581,8 @@ def reviewTests : List TestCase :=
        let rs := rs.mapIdx fun i r => if i > 0 && r.name == "F" then { r with oend := r.obeg + 1 } else r
        let o := { q.origins with prov := { q.origins.prov with records := rs } }
        decide ((Reconstruct.checkBuiltin Dialect.default q.tu q.toks q.log o).failures > 0)) (some true),
+   checkEq "a pasted macro name invoked with the arguments after: the range is through them"
+     (recon "#define CAT(a, b) a ## b\n#define AB(x) x\nint q = CAT(A,B)(7);\n" (minReparsed := 0)) none,
    checkEq "a chain of 4098 macros: its piece is the invocation"
      (recon (macroChain 4098) (minReparsed := 0)) none,
    checkEq "a _Pragma closed by a macro: its range is through that macro"
