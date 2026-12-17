@@ -54,6 +54,10 @@ for f in "$ROOT"/tests/layout/*.c "$ROOT"/tests/parse/ok/*.c "$ROOT"/tests/elab/
   if [ $oracle_enums = 0 ] && grep -q '^/\* needs: gcc13 \*/$' "$f"; then
     echo "FAIL ${f#$ROOT/}: the oracle is older than GCC 13 (see above), not a frontend failure"; fail=1; continue
   fi
+  since=$(head -1 "$f" | sed -n 's|.*gcc-since: \([0-9]*\).*|\1|p')
+  if [ -n "$since" ] && [ "$("$GCC" -dumpversion | cut -d. -f1)" -lt "$since" ]; then
+    echo "skip ${f#$ROOT/} (the oracle is older than GCC $since, which it needs)"; continue
+  fi
   for std in $(dialects_of "$f"); do
     # Programs written in C23 syntax run only in C23 modes.
     case "$(basename "$f")" in c23.c) case $std in c23|gnu23) ;; *) continue ;; esac ;; esac
