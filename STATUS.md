@@ -1117,6 +1117,33 @@ requirement `hardwarefloat`).
   `--emit=reconstruct --time-phases` reports `preprocess`, `lex`, `parse`
   and `reconstruct` (the perf shapes `reconstruct-*`; `scaling.py
   --shape=NAME` measures one shape).
+- **Staged elaboration: the typed source tree, `typeSource` and `lower`**
+  (milestone 18, in progress; PLAN.md, *Staged elaboration*; docs/AST.md,
+  *The typed source tree*; docs/INTERFACE.md, *Staged elaboration*). The
+  AST, its JSON, diagnostics and every other output are unchanged, byte for
+  byte, on the corpus and real code; `Elaborated`, `elaborate` and its
+  forms keep their signatures. New public API: `TypedSource.Program`
+  (with `Expr`, `ExprNode`, `InitStep`, `Stmt`, `Span`, `FunctionBody`,
+  `FunctionDecl`), `TypedSource.lower` and `LowerError`, `Typed`,
+  `typeSource`, `typeSourceBytes`, `typeSourceIO`, `typeSourceBytesIO`,
+  `typeSourceBytesWith`, `typePreprocessed` and `finishTyped`, with the
+  theorems `elaborate_lower`, `elaborateBytes_lower`,
+  `elaboratePreprocessed_lower` and `elaborateOpts_lower` (each
+  elaboration's program is `lower` of its typing's tree, with its
+  diagnostics) and the defining equations `elaborate_eq` and the rest.
+  `TypedSource.JsonCodec` and `--emit=typed-json` (`--emit=typed-json-roundtrip`)
+  write the tree in the format `cfrontend/typed-source`
+  (docs/typed-source.schema.json). New diagnostics: `internal.lower` and
+  `internal.typed-json-roundtrip` (frontend bugs). The tree keeps
+  parentheses (`paren`), spans and `sizeof` operands (`sizeofExpr`),
+  besides the typedef names, compound assignments and statement
+  expressions that the AST already kept; designated initialisers,
+  variably modified declarators, `typeof` operands and atomic builtin
+  calls are still in their lowered forms in it, and will change. Inside
+  the library, `Elab.elaborateFull` is now `Elab.typeFull` then
+  `Elab.lowerOrReport`; `Elab.AExpr` is `TypedSource.Expr` (the
+  elaborator's state holds typed bodies), and the `elaborate` phase of
+  `--time-phases` covers typing and lowering.
 - **Initialisation steps are in initialiser-list order** (#166; a change
   of meaning in place in version 1, from the commit that fixes #166; no
   new constructor or member). The steps of a `Stmt.init` and of a

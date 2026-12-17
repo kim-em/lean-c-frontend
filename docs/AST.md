@@ -4426,3 +4426,94 @@ rather than write a document the decoder cannot read, and
 the target the file names, unless `--no-check` is given (PLAN.md,
 Outputs). A program that decodes but is not well typed is refused with
 the diagnostic `json.check`, and nothing is written.
+
+## The typed source tree
+
+From milestone 18 elaboration is two stages (PLAN.md, *Staged
+elaboration*): *typing*, which gives the typed source tree
+(`LeanCFrontend.TypedSource.Program`, `LeanCFrontend/TypedSource/`), and
+*lowering*, `TypedSource.lower : Program → Except LowerError Ast.Program`,
+which gives the elaborated AST this document describes. `typeSource`,
+`typeSourceBytes`, `typePreprocessed` and the IO forms
+(`docs/INTERFACE.md`) return the tree; `lean-cfront --emit=typed-json`
+prints it. The elaborated AST, its JSON and every other output are the
+same as before the split, byte for byte.
+
+### Shape
+
+The tree is the AST with typed bodies: `Program` has the AST's tables,
+objects (`Ast.GlobalVar`, with their static initialisers evaluated),
+strings, typedefs, file-scope `asm`, builtins, pragmas and shared
+declarations, the full `Target` (with its layout facts and lock-free
+sizes), `earlyAtomics` (lowering then applies `Link.fixAtomics`, as
+`elaborate` always did for such a unit) and `functions`, each an
+`Ast.FunctionDecl` whose body's statements are `TypedSource.Stmt`.
+`TypedSource.Expr`, `ExprNode`, `InitStep` and `Stmt` have the AST's
+constructors, with the same fields and meaning, and in addition:
+
+- every expression has a **span**, `Span` (`first`, `last`): the indices
+  of its first and last token in the translation unit's token stream
+  (`Syntax.Loc.first` and `last`; `FrontendResult.tokens`, and
+  `TokenOrigins.pieces` for the source text). An expression the
+  elaborator makes rather than reads (an implicit conversion, a
+  temporary of an atomic or builtin expansion, a variable length array's
+  size, an `asm` immediate) has the span of the source expression, or
+  failing that the statement or declaration, it comes from. The only
+  expression with no source is the `return 0` that ends `main`, whose
+  span is `[0, 0]` (no expression is the first token of a translation
+  unit alone);
+- `paren (e)`: parentheses as written, with the span from `(` to `)`.
+  Its type, category and position are `e`'s;
+- `sizeofExpr (operand value)`: `sizeof` of an expression, with the
+  operand as written (typed, not evaluated) and `value`, the AST
+  expression `sizeof` gives (`sizeofType`, or `vlaSizeof` with the
+  operand's evaluation where 6.5.3.4p2 needs it), whose type, category and
+  position the node has.
+
+Typedef names are kept as the AST keeps them (`QualType.written`,
+*Typedef names*). Compound assignments, increments and decrements and
+statement expressions are the AST's nodes, as written.
+
+`__extension__` is not a node: its expression is the operand's, with the
+operand's span.
+
+### Lowering
+
+`lower` is total and structural (`TypedSource.Expr.toAst` and the
+functions beside it): each node becomes the AST node of the same name; a
+`paren` node becomes its operand and a `sizeofExpr` node its `value`.
+`lower` reports no diagnostic about the program: every error and warning
+comes from typing, and `LowerError` (`internal.lower`, a frontend bug) is
+reserved for a tree that typing did not make. In this commit lowering
+never fails.
+
+The typed source tree still holds the lowered forms of designated
+initialisers (initialisation steps), variably modified declarators (the
+bound statements, hidden locals and `vlaAlloc`), `typeof` operands (in
+types) and the atomic builtin calls (their expansions, `__atomic_tmp`,
+`__atomic_val` and `libatomic` calls). Moving each to lowering is the
+rest of milestone 18 (`STATUS.md`).
+
+### JSON
+
+`--emit=typed-json` writes the tree in the encoding of *JSON encoding*,
+with these differences, which `docs/typed-source.schema.json` describes
+(derived from `docs/ast.schema.json` by `tests/json/typed_schema.py`,
+which `tests/json/run.sh` checks is up to date):
+
+- `format` is `"cfrontend/typed-source"` (version 1, not frozen, as the
+  AST's), and an AST decoder refuses the document, as the typed decoder
+  refuses an AST document (`json.format`);
+- every expression has `span`, `[first, last]`, after `loc`;
+- the kinds `paren` (member `e`) and `sizeofExpr` (members `operand` and
+  `value`);
+- `target` is the target's name (`Target.byName?`), as in the AST's;
+- `earlyAtomics: true` as the last member when it is set, absent otherwise.
+
+`TypedSource.JsonCodec.encodeString`, `encodeChecked`, `decodeString`
+and `roundTrip` (`TypedSource/Json.lean`) are the codec;
+`--emit=typed-json-roundtrip` checks that decoding the encoding and
+encoding again gives the same text (`internal.typed-json-roundtrip`
+otherwise; a `Target` has no `BEq`, so the comparison is of the
+encodings). Typing with `--emit=typed-json` runs neither lowering nor
+the checker.
