@@ -192,4 +192,22 @@ def dimQuotient (e : Expr) : Option String :=
   | .arith .div _ x d _ => size none x d
   | _ => none
 
+/-- An lvalue designated through a null pointer constant only: `*(0 ? x :
+0)` and, from it, `(D)[0]` and `*(0 ? D : 0)` (`x` and `D` in the branch
+that is not evaluated). Evaluating it reads nothing; `--emit=c` prints
+`__typeof__` of such a designator for a bound that a later parameter
+shares with an earlier one. -/
+partial def nullDesignator (e : Expr) : Bool :=
+  match e.node with
+  | .deref p _ => nullPtr p
+  | _ => false
+where
+  nullPtr (p : Expr) : Bool :=
+    match p.node with
+    | .conv .arrayDecay x _ _ => nullDesignator x
+    | .ptrAdd a i _ _ | .vmPtrAdd a i _ _ => (i.node matches .intConst 0) && nullPtr a
+    | .cond c _ z =>
+      (c.node matches .intConst 0) && (z.node matches .conv .nullToPointer (.mk (.intConst 0) _ _ _) _ _)
+    | _ => false
+
 end CFrontend.Elab.VLA

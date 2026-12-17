@@ -749,19 +749,17 @@ requirement `hardwarefloat`).
   clause, one of the `ForInit.decl` objects), so that performing the steps
   one by one, each value at its store, gives the results of evaluating
   all the values before the stores.
-- **A parameter's size that recomputes an earlier parameter's bound
-  shares it** (#164; in place in version 1, from the commit that fixes
-  #164; no new constructor or member). In a parameter declarator, an
-  array size `sizeof (D) / sizeof (D)[0]` that computes a bound of an
-  earlier parameter of the same list from that parameter's type (`D` the
-  dimension it bounds: `*p`, `(*p)[0]`, `*(0 ? (*p) : 0)`) is now that
-  bound, `variable b` of the earlier parameter's `b`, with no hidden bound
-  or entry `vlaBound` of its own; before, it had a fresh bound set on
-  entry to the quotient. The value is the same, and the expression
-  evaluates nothing. It is how `--emit=c` prints a bound that a later
-  parameter shares with an earlier one (`__typeof__ (*p) *q`), which it
-  used to print as the earlier size expression again (evaluating `n++`
-  twice in `int (*p)[n++], __typeof__ (*p) *q`).
+- **A `typeof` operand designated through null pointers is not
+  evaluated** (#164; in place in version 1, from the commit that fixes
+  #164's review; no new constructor or member). An operand of
+  `__typeof__` of variably modified type that designates an lvalue
+  through null pointer constants only, `*(0 ? p : 0)`, `(*(0 ? p :
+  0))[0]` (`VLA.nullDesignator`), no longer gives a `(void)` statement
+  evaluating it: like the same operand of `sizeof`, it reads nothing. It
+  is how `--emit=c` prints a bound that a later parameter shares with an
+  earlier one (`__typeof__ (*p) *q`), which it used to print as the
+  earlier size expression again (evaluating `n++` twice in `int
+  (*p)[n++], __typeof__ (*p) *q`).
 - **The other names of a symbol are kept** (#153, decision 39; in place in
   version 1): when `__asm__` labels make several C identifiers share a
   symbol, `globals` and `functions` still have one entry per symbol (the

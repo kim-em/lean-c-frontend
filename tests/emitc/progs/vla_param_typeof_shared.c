@@ -1,6 +1,6 @@
 /* Later parameters whose types share an earlier variably modified
    parameter's bounds (`__typeof__ (*p) *q`): the output prints the shared
-   bound as the earlier parameter's dimension, which elaborates back to the
+   type as `__typeof__ ((*(0 ? p : 0)))`, which elaborates back to the
    same bound, and does not evaluate the earlier size expression again
    (`n++`, #164). */
 #include <stdio.h>
