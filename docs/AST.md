@@ -1068,7 +1068,11 @@ left:
   object, or `*p` or `(*p)[0]` for a named pointer `p` that is not
   volatile (whose evaluation would only read `p`: `int (*p)[n] =
   malloc(sizeof *p)` is the common idiom; reading a volatile `p` is a side
-  effect, which GCC performs too). An operand
+  effect, which GCC performs too), or `*(0 ? x : 0)`, `(*(0 ? x : 0))[0]`
+  and so on, a null pointer constant a conditional with a constant
+  condition selects, whose evaluation reads nothing (the `--emit=c`
+  output's form of a dimension behind a pointer a parameter points to,
+  *The C output*). An operand
   of `typeof` of variably modified type is evaluated the same way, with the
   declaration's bounds (C23 6.7.2.5p2). `_Alignof` and `_Alignas` of a type
   name are constant and evaluate nothing; at file scope, such a type name,
@@ -3212,7 +3216,11 @@ the layouts are those of the original.
   its bounds, the declarator names the incoming parameter `a_in`, and the
   body sets each bound from the incoming type, `__vla_bound_N = sizeof
   (*a_in) / sizeof (*a_in)[0];` (C evaluated the expression once, on
-  entry), then declares `T a = a_in;`. Printing that output again
+  entry), then declares `T a = a_in;`. A dimension behind a pointer that
+  the parameter points to is reached through a null pointer of that
+  pointer's type, `sizeof (*(0 ? (*a_in) : 0)) / ...` for `int
+  (**a)[n]`, so that the body does not read `*a_in`, which C did not
+  either (and which need not be valid). Printing that output again
   recognises such bounds and prints them the same way, so the output is a
   fixed point. The incoming parameter is not `volatile` (so that `sizeof
   (*a_in)` does not read it), and the parameter declared in the body has

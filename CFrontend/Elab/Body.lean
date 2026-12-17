@@ -132,7 +132,10 @@ mutual
 /-- A `sizeof` operand of variable length array type that is not evaluated
 (`docs/AST.md`): a named object, or reached from a named pointer by `*` and
 subscripts by zero (`*p`, `(*p)[0]`), whose evaluation would only read the
-pointer. -/
+pointer, or from a null pointer constant that a conditional with a
+constant condition selects (`*(0 ? *p : 0)`, which `--emit=c` prints for
+a dimension behind a pointer the parameter points to, #182), whose
+evaluation reads nothing. -/
 partial def trivialSizeofOperand (e : AExpr) : Bool :=
   match e.node with
   | .var _ => true
@@ -145,6 +148,9 @@ partial def trivialSizeofPointer (p : AExpr) : Bool :=
   | .conv .lvalue x _ _ => (x.node matches .var _) && !x.ty.quals.volatile
   | .conv .arrayDecay x _ _ => trivialSizeofOperand x
   | .ptrAdd a i _ _ | .vmPtrAdd a i _ _ => (i.node matches .intConst 0) && trivialSizeofPointer a
+  | .conv .nullToPointer z _ _ => (z.node matches .intConst 0)
+  | .cond c t e =>
+    if let .intConst v := c.node then trivialSizeofPointer (if v == 0 then e else t) else false
   | _ => false
 end
 

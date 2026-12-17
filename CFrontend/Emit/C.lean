@@ -2609,13 +2609,19 @@ it from `x`'s type: `sizeof (D) / sizeof ((D)[0])` for the dimension `D`
 partial def dimOf (t : CType) (b : String) (x : String) : Option String :=
   (dimDesignator t b x).map fun d => s!"sizeof {d} / sizeof {d}[0]"
 where
-  /-- The dimension (`*x`, `(*x)[0]`, ...) bound `b` is the length of. -/
-  dimDesignator (t : CType) (b : String) (x : String) : Option String :=
+  /-- The dimension (`*x`, `(*x)[0]`, ...) bound `b` is the length of.
+  Its evaluation (the operand of `sizeof` is evaluated) reads at most `x`:
+  a pointer that `x` points to, which may not be valid, is not read, but
+  replaced by a null pointer of its type, `(0 ? *x : 0)`, so that `**x`
+  is `*(0 ? *x : 0)` (the elaborator does not evaluate either form,
+  `Elab.trivialSizeofOperand`; #182). -/
+  dimDesignator (t : CType) (b : String) (x : String) (named : Bool := true) : Option String :=
     match t with
-    | .pointer q => dimDesignator q.ty b ("(*" ++ x ++ ")")
+    | .pointer q =>
+      dimDesignator q.ty b ("(*" ++ (if named then x else "(0 ? " ++ x ++ " : 0)") ++ ")") false
     | .array e n =>
       if n == .variable b then some x
-      else dimDesignator e.ty b (x ++ "[0]")
+      else dimDesignator e.ty b (x ++ "[0]") false
     | _ => none
 
 def isMainReturn (f : FunctionDecl) (s : Stmt) : Bool :=
