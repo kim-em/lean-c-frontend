@@ -1108,11 +1108,13 @@ def binClass : ExprNode → Option Nat
   | _ => none
 
 /-- The function type a declaration is printed with: for a K&R or `()`
-definition, the prototype of its incoming parameter types. -/
+definition, the prototype of its incoming parameter types, unless the
+function has a prototype (`Elab.knrKeepsPrototype`), which is kept. -/
 def printedFunType (f : FunctionDecl) : FunType :=
   match f.body with
   | some b =>
-    if b.knr || !f.type.prototyped then .mk f.type.ret (b.params.toList.map Elab.knrIncoming) false true
+    if Elab.knrKeepsPrototype f.type b then f.type
+    else if b.knr || !f.type.prototyped then .mk f.type.ret (b.params.toList.map Elab.knrIncoming) false true
     else f.type
   | none => f.type
 

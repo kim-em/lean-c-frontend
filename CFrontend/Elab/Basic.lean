@@ -813,6 +813,14 @@ partial def staticVMType? : CType → Option CType
   | .atomic b sz al => (staticVMType? b).map (.atomic · sz al)
   | t => if t.isVM then none else some t
 
+/-- Whether a K&R definition's function type, which has a prototype (one
+visible at the definition, or a later one), is printed as it is: when no
+incoming parameter is variably modified. Its parameter types are then
+compatible with the promoted ones, and the calls made under the prototype
+converted their arguments to them. -/
+def knrKeepsPrototype (ft : FunType) (b : FunctionBody) : Bool :=
+  b.knr && ft.prototyped && ft.params.length == b.params.size && !b.params.any (·.incoming.ty.isVM)
+
 /-- The printed incoming type of a K&R parameter (`--emit=c`, and the
 prototype `--emit=decls` lists): for a variably modified one, its variable
 length arrays incomplete (`staticVMType?`), as the body sets the bounds. -/

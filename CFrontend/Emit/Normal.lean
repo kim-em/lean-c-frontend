@@ -270,7 +270,7 @@ def tlsName : TlsModel → String
 def listedType (f : FunctionDecl) : FunType :=
   match f.body with
   | some b =>
-    if f.type.prototyped && !b.knr then f.type
+    if f.type.prototyped && !b.knr || Elab.knrKeepsPrototype f.type b then f.type
     else .mk f.type.ret (b.params.toList.map fun p => (Elab.knrIncoming p).withQuals {}) f.type.variadic true
   | none => f.type
 

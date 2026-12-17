@@ -490,12 +490,14 @@ def defaultPromote (ty : CType) : CType :=
 default argument promotion, and for an atomic type the atomic version of
 its base's promotion, with the size and the alignment the target gives it,
 as GCC promotes it (`_Atomic short` to `_Atomic int`); an atomic type whose
-base the promotions leave unchanged stays as it is. -/
+base the promotions leave unchanged, or change only from an enumerated type
+to its compatible integer type, stays as it is (`_Atomic enum E`, as in GCC,
+for which `_Atomic enum E` and `_Atomic unsigned int` are different). -/
 def knrPromote (ty : CType) : CType :=
   match ty with
   | .atomic b _ _ =>
     let b' := defaultPromote t p b
-    if b' == b then ty else
+    if b' == b || (intKindOf p b).any (fun k => b' == .int k) then ty else
     match sizeOfTy t p b', alignOfTy t p b' with
     | some sz, some al => .atomic b' sz (t.atomicAlign sz al)
     | _, _ => ty

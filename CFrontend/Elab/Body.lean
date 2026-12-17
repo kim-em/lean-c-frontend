@@ -4168,7 +4168,10 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
         | _, none => none
       let incoming : QualType := match ty.ty with
         | .atomic b _ _ => match promote b with
-          | some b' => if b' == b then ty.unqual else ((atomicOf? st b').map .ofType).getD ty.unqual
+          -- An atomic enumerated type whose compatible type does not
+          -- promote stays as it is, as in GCC (`_Atomic enum E`).
+          | some b' => if b' == b || (intKindOf? st b).any (fun k => b' == .int k) then ty.unqual
+            else ((atomicOf? st b').map .ofType).getD ty.unqual
           | none => ty.unqual
         | t' => ((promote t').map .ofType).getD ty.unqual
       let un ← uniqueLocal n

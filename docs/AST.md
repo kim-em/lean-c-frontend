@@ -877,7 +877,8 @@ A defined function's `FunctionBody` has:
   (6.5.2.2p6: `float` becomes `double`, small integers `int`; an atomic
   type, the atomic version of its base's promotion, as GCC promotes it:
   `_Atomic short` becomes `_Atomic int`, and the caller passes an `int`
-  value); on entry the
+  value, while `_Atomic enum E`, whose compatible type does not promote,
+  stays as it is, GCC not treating it as `_Atomic unsigned int`); on entry the
   incoming value is converted to the declared type as if by assignment,
   a floating-point operation in the scope of `#pragma STDC FENV_ACCESS ON`
   when the parameter's `fenvAccess` is set (*The floating-point
@@ -3425,9 +3426,10 @@ normalisation:
   with all-zero static data has no initialiser (a tentative definition at
   file scope);
 - K&R definitions and unprototyped declarations of functions defined with
-  `()` become prototyped; calls to them gain the argument conversions of
-  the prototype, and a pointer to such a function a conversion to the
-  pointer type it had;
+  `()` become prototyped (with the function's prototype, when it has one,
+  and otherwise the promoted parameter types); calls to them gain the
+  argument conversions of the prototype, and a pointer to such a function
+  a conversion to the pointer type it had;
 - a variably modified parameter whose bounds the body uses is split into
   an incoming parameter and a local initialised from it after its bounds
   are recomputed from the incoming parameter's type (*Variably modified
