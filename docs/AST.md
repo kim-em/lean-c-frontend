@@ -3484,11 +3484,15 @@ the layouts are those of the original.
   refers only to earlier parameters, matches a `typeof` of the
   parameter's declarator not enclosed by a bound of another parameter's
   that the declarator prints, and comes after the statements of the
-  operands before it; the first operand that is not such a case, and
+  operands before it, and has no floating-point operation in the scope of
+  `FENV_ACCESS`; the first operand that is not such a case, and
   every one after it, stays in the body, as does one after every bound
   (which may then be evaluated after the bounds of later parameters,
   unlike in the original). A bound of a type name in a moved operand
-  (`__typeof__ (p[m (sizeof (int[n]))]) *q`) is the declarator's. When the body refers to
+  (`__typeof__ (p[m (sizeof (int[n]))]) *q`, `__typeof__ (*(int
+  (*)[m (n)]) p) *q`, #207) is the declarator's; of a split parameter
+  (below), the body sets those of its type from the incoming one's type,
+  where the operand was. When the body refers to
   its bounds, the declarator names the incoming parameter `a_in`, and the
   body sets each bound from the incoming type, `__vla_bound_N = sizeof
   (*a_in) / sizeof (*a_in)[0];` (C evaluated the expression once, on
@@ -3533,7 +3537,9 @@ the layouts are those of the original.
   compile. Elaborating the output gives the definition's type again
   (6.2.7p3). A type name
   with bounds inside a parameter declarator's size expression is printed
-  in the declarator by its size, `sizeof (char[(n)][4])`, or, in a cast or
+  in the declarator by its size, `sizeof (char[(n)][4])` (as itself,
+  `sizeof (int (*[(n)])[(m)])`, when a bound is behind a pointer, which the
+  size does not have, #207), or, in a cast or
   `typeof`, with its own size expressions in place of the bounds; the
   size of a `typeof` type name whose operand is evaluated as `sizeof
   (__typeof__ (x))` (or `sizeof (__typeof__ (x)[3])`); and a `sizeof` of

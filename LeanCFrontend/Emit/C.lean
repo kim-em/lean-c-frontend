@@ -1313,6 +1313,18 @@ partial def sizeDims? (e : Expr) : Option (List (Sum String Nat) × Nat) :=
     | _, _ => none
   | _ => none
 
+/-- The bounds a chain of `vlaBoundExpr`s starting at `e` sets. -/
+partial def chainBounds (e : Expr) : List String :=
+  match e.node with
+  | .vlaBoundExpr bn _ r => bn :: chainBounds r
+  | _ => []
+
+/-- The rest of a chain of `vlaBoundExpr`s starting at `e`. -/
+partial def chainRest (e : Expr) : Expr :=
+  match e.node with
+  | .vlaBoundExpr _ _ r => chainRest r
+  | _ => e
+
 /-- The dimensions `sizeDims?` gives for the canonical size expression of
 the variable length array type `t`: each bound or constant length of `t`
 and its elements while they are variable length arrays. -/
@@ -1918,7 +1930,14 @@ partial def declTypeName (a : Expr) (b? : Option Expr) : M (Option (String × Bo
         x := r
       | _ => break
     if let some (ds, k) := sizeDims? x then
-      if let some t := dimsText m ds k then return some (t, false)
+      -- (Unless a bound is not among the dimensions, behind a pointer,
+      -- `sizeof (int (*[n++])[m++])`: the type name itself, #207.)
+      let bs := ds.filterMap fun d => match d with | .inl b => some b | .inr _ => none
+      if chainBounds a |>.all bs.contains then
+        if let some t := dimsText m ds k then return some (t, false)
+      else if let .vlaSizeof t _ := x.node then
+        if chainBounds a |>.all (Elab.vmBounds t.ty).contains then
+          return some ("sizeof (" ++ typeName { c with locals := m } t ++ ")", false)
     return some (← withReader (fun c => { c with locals := m }) (pe x))
   match a.node with
   -- `sizeof (__typeof__ (y))` for a `typeof` operand `y` of variably
@@ -2917,6 +2936,17 @@ def entryInit (v : LocalVar) (e : Expr) : M (Array String) := do
   let (d, ls) ← entryInitParts v e
   return d ++ ls
 
+/-- Whether `declTypeName` prints the type name whose bounds a chain of
+`vlaBoundExpr`s starting at `e` sets with every one of them: a cast to a
+type with all of them, or a size whose dimensions have all of them. -/
+partial def declTypeNameKeeps (e : Expr) : Bool :=
+  let x := chainRest e
+  let inType : List String := match x.node with
+    | .conv _ _ _ _ => Elab.vmBounds x.ty.ty
+    | .vlaSizeof t _ => Elab.vmBounds t.ty
+    | _ => []
+  (chainBounds e).all inType.contains
+
 /-- Whether a parameter's size expression can be printed in its
 declarator with every evaluation it makes (`functionDef`): no bound of a
 type name in it (`vlaBoundExpr`), statement expression, compound literal or
@@ -3157,11 +3187,16 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       -- (As `declaratorSafe`, but the operand's own reads of variably
       -- modified objects, lvalue conversions and decays, are fine, and so
       -- are type names with bounds, which the declarator prints with their
-      -- size expressions, `sizeof (int[(n)])`.)
+      -- size expressions, `sizeof (int[(n)])`, and so the casts to them,
+      -- `(int (*)[(m (n))]) p`, when the operand sets every bound of the
+      -- cast's type (#207): a cast to a type with another bound, which
+      -- would be printed by its size expression, would set a new one.)
+      let ownBounds := Elab.VLA.boundsIn #[.expr x]
       let bad := foldE (fun acc y => acc || match y.node with
           | .stmtExpr .. | .compoundLit .. | .vaArg _ => true
           | .conv .lvalue _ _ _ | .conv .arrayDecay _ _ _ | .conv .functionDecay _ _ _ => false
-          | .conv _ _ _ _ => y.ty.ty.isVM
+          | .conv _ _ _ _ => y.ty.ty.isVM && !(Elab.vmBounds y.ty.ty).all ownBounds.contains
+          | .vlaBoundExpr .. => !(declTypeNameKeeps y)
           | _ => false) (fun acc _ => acc) false x
       if !x.ty.ty.isVM || bad || Elab.Fenv.anyFlagged #[st] then break
       while h : pa < byMax.size do
@@ -3323,6 +3358,8 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
     let mut dropped : Std.HashSet Nat := {}
     let mut droppedBounds : Std.HashSet String := {}
     let mut replace : Std.HashMap String String := {}
+    -- The statements printed in place of a dropped one (`typeofEvals`).
+    let mut recompute : Std.HashMap Nat (Array Stmt) := {}
     for k in order do
       let some p := b.params[k]? | continue
       if !declLater p then continue
@@ -3355,14 +3392,19 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       -- (The `typeof` operands this declarator evaluates, #207, which
       -- take precedence.)
       let mut evalTypeofs : List (CType × String) := []
+      let mut evalBounds : Std.HashMap String Nat := {}
       for (i, x, t, qs) in (typeofEvals[k]?).toList do
+        for nb in Elab.VLA.boundsIn #[.expr x] do evalBounds := evalBounds.insert nb i
         let xs ← withReader (fun c => { c with locals := subst, sizeOfBound := sizes, inDecl := true }) (top x)
         let qw := " ".intercalate (qualWords qs)
         evalTypeofs := evalTypeofs ++ [(t, (if qw.isEmpty then "" else qw ++ " ") ++ s!"__typeof__ ({xs})")]
         dropped := dropped.insert i
         -- (The bounds of type names in it, which the declarator prints as
-        -- those type names.)
-        for nb in Elab.VLA.boundsIn #[.expr x] do droppedBounds := droppedBounds.insert nb
+        -- those type names; but not, for a split parameter, those of its
+        -- type, which the body sets from the incoming one's, below.)
+        let keep := if split k then Elab.vmBounds p.var.type.ty else []
+        for nb in Elab.VLA.boundsIn #[.expr x] do
+          if !keep.contains nb then droppedBounds := droppedBounds.insert nb
       let inTyQuals := if split k then { p.var.type.quals with volatile := false } else p.var.type.quals
       for bn in Elab.vmBounds p.var.type.ty do
         let some k' := owner[bn]? | continue
@@ -3420,6 +3462,14 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
           else
             dropped := dropped.insert i
             droppedBounds := droppedBounds.insert bn
+        else if split k && replace.contains bn then
+          -- A bound that a `typeof` operand its declarator prints sets
+          -- (`__typeof__ (*(int (*)[(m (n))]) p) *q`, #207): the body sets
+          -- it from the incoming parameter's type (`replace`), as for the
+          -- others, where the operand was evaluated.
+          if let some i := evalBounds[bn]? then
+            recompute := recompute.insert i ((recompute.getD i #[]).push (.vlaBound bn (mkE (.intConst 0) (.ofType (.int .ulong)) .rvalue)))
+            lastEntry := max lastEntry (i + 1)
         -- The bounds of type names in the size expression, which the
         -- declarator prints as those type names.
         if let some (_, e) := entry[bn]? then
@@ -3468,6 +3518,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
     let mut keptTo : Array Nat := #[]
     for h : i in [0:body.size] do
       if !dropped.contains i then body' := body'.push body[i]
+      else body' := body' ++ recompute.getD i #[]
       keptTo := keptTo.push body'.size
       if i < lastEntry then lastKept := body'.size
     lastEntry := lastKept
