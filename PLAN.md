@@ -547,7 +547,13 @@ GNU extensions required for glibc and common code:
     wrapper's `--reject=stmt-expr` exemption and its round-trip fixtures
     apply only to profiles that reconstruct it, and under the verified
     profile with `--reject=stmt-expr` the wrapper is rejected as a
-    statement expression (a fixture checks that rejection). The same
+    statement expression (a fixture checks that rejection). Which policy
+    applies is a serialized setting of the elaboration options and of
+    `Env` (the reconstruction policy, separate from `Profile`'s list of
+    rejected classes, since `--reject=stmt-expr` is used both with and
+    without reconstruction), part of `include_c`'s manifest and record,
+    so direct elaboration, saved-`Env` replay and `include_c` decide
+    alike. The same
     restriction applies to a direct call of the flagged helper, whose
     body also stores and reads a `volatile` local: under the verified
     profile it stays an ordinary call. A helper call qualifies only if the helper is defined
@@ -1662,7 +1668,10 @@ for this repository go under `tests/` (Apache-2.0).
      AST-to-C operation, which takes an AST (never source), returns the
      printer's two refusals as errors rather than a plain `String`, and
      is shared by `--emit=c` and the facet that calls it on a frozen AST;
-     the fixture uses that entry point. This repository's prerequisite
+     the fixture uses that entry point. It also reads back that same
+     Clang-profile text and checks the normalized AST (Testing 6), since
+     a single-threaded run would pass even if the new atomic spelling
+     changed `relaxed` to `seq_cst`. This repository's prerequisite
      for these fixtures is only the agreed flag profile; `verified_extern`
      switching its facet to the printed post-intake AST
      (kim-em/verified_extern#5) is downstream parity, which this
@@ -2118,8 +2127,8 @@ work in other repositories, so they take priority within its plan.
         order;
       - #195 (round 21, scoped in round 22): in a definition that may
         reference a static helper, a moved flagged bound whose result
-        could be folded uses the `volatile`-result helper, keeping the
-        `bare` tag, not the wrapper; the inline-only case keeps the
+        could be folded uses the `volatile`-result helper, not the
+        wrapper, and reads back as `call`, keeping the call's sequencing; the inline-only case keeps the
         in-place lowering, and its fixture checks the flag survives;
       - #195 (round 22): the Testing 6 readback keeps dialect, target and
         feature settings but not forced includes and other preprocessing
@@ -2136,7 +2145,7 @@ work in other repositories, so they take priority within its plan.
         only when every reference to them was reconstructed; a helper also
         called through a function pointer stays;
       - #195 (round 23): an ordinary body's discarded bare flagged call
-        uses the `volatile`-result helper, keeping the `bare` tag, or the
+        uses the `volatile`-result helper, reading back as `call`, or the
         plan states why it takes the wrapper;
       - #195 (round 21): the Testing 6 round-trip options where emission
         loses a profile exemption (a system-header asm label under
