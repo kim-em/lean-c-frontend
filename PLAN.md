@@ -267,9 +267,14 @@ between them.
   frontend bug.
 
 The elaborated AST, its JSON, `elaborate` and `WellTyped` are unchanged by
-the split. A new library entry point, `typeSource`, returns the typed
-source tree, with the environment and diagnostics `elaborate` would give,
-and `--emit=typed-json` prints its JSON. The lowering's correctness is
+the split. The typed source tree is a public Lean data type
+(`TypedSource.Program`, with its `paren` nodes kept). A new library entry
+point, `typeSource`, returns it, with the environment and diagnostics
+`elaborate` would give, and `--emit=typed-json` prints its JSON. Lowering
+is a public, pure Lean function, `lower : TypedSource.Program → Except
+LowerError Ast.Program`, and `elaborate` is defined as `typeSource`
+followed by `lower`, so a proof about a program as written can state
+`p = lower t` and reason about `lower`. The lowering's correctness is
 tested, not proved: unit tests per rewrite, and the corpus check below
 comparing the split pipeline with the elaborator it replaces. A semantics
 for the typed source tree, and a proof against it, are future work.
@@ -1534,7 +1539,9 @@ work in other repositories, so they take priority within its plan.
     rejected or warning fixture gives the same diagnostic IDs, severities
     and locations; lowering reports no source diagnostics; and the typed
     source tree's JSON round-trips and keeps typedef names, spans and the
-    constructs as written.
+    constructs as written; `TypedSource.Program` and `lower` are public
+    Lean API, and `elaborate` unfolds to `typeSource` followed by `lower`
+    (a theorem, not only a test).
 
 ## Definition of done
 
