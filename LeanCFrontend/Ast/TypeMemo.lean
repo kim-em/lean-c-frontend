@@ -419,28 +419,47 @@ every pair of function types, which may reach a node along several paths,
 and one in 8 of the pointer, array and atomic types (`sampled`: a pointer
 chain named by a typedef that every parameter of a function uses is
 reached along as many paths as there are parameters), these with one slot
-per node of the first type (`memoEq`). Only equal pairs are
-remembered: a comparison stops at the first difference. The memo is passed
+per node of the first type (`memoEq`). A comparison stops at the first
+difference; the equal pairs are remembered, and so are the different pairs
+of sampled nodes, in the same slots (two equally deep chains that differ
+only at their ends are then walked down once, not once per level compared). The memo is passed
 on linearly, and may be kept from one comparison to the next (`eqQM`, as
 the JSON encoder does); `typeEqDag` starts from an empty one. Small types
 are compared directly within a budget of nodes (`budQ`), which costs less
 than the memo. -/
 
 /-- Pairs of unqualified types found equal, by the pair of their addresses
-(`key`; one pair of nodes per key). -/
+(`key`; one pair of nodes per key); and pairs of sampled pointer, array or
+atomic types found different (`ne`, one slot per node of the first, by its
+address, see `memoEq`). -/
 structure EqMemo where
   m : Std.HashMap (UInt64 × UInt64) (CType × CType)
   ok : ∀ (k : UInt64 × UInt64) (e : CType × CType), m[k]? = some e → e.1 = e.2
+  ne : Std.HashMap UInt64 (CType × CType) := {}
+  neOk : ∀ (k : UInt64) (e : CType × CType), ne[k]? = some e → e.1 ≠ e.2 := by
+    intro k e he; simp at he
 
-def EqMemo.empty : EqMemo := ⟨{}, fun k e he => by simp at he⟩
+def EqMemo.empty : EqMemo := ⟨{}, fun k e he => by simp at he, {}, fun k e he => by simp at he⟩
 
 /-- Record that `a` and `b`, at addresses `k`, are equal. -/
 def EqMemo.set (M : EqMemo) (k : UInt64 × UInt64) (a b : CType) (h : a = b) : EqMemo :=
-  ⟨M.m.insert k (a, b), fun k' e he => by
-    simp only [Std.HashMap.getElem?_insert] at he
-    split at he
-    next => simp only [Option.some.injEq] at he; rw [← he]; exact h
-    next => exact M.ok k' e he⟩
+  { M with
+    m := M.m.insert k (a, b)
+    ok := fun k' e he => by
+      simp only [Std.HashMap.getElem?_insert] at he
+      split at he
+      next => simp only [Option.some.injEq] at he; rw [← he]; exact h
+      next => exact M.ok k' e he }
+
+/-- Record that `a`, at address `k`, and `b` are different. -/
+def EqMemo.setNe (M : EqMemo) (k : UInt64) (a b : CType) (h : a ≠ b) : EqMemo :=
+  { M with
+    ne := M.ne.insert k (a, b)
+    neOk := fun k' e he => by
+      simp only [Std.HashMap.getElem?_insert] at he
+      split at he
+      next => simp only [Option.some.injEq] at he; rw [← he]; exact h
+      next => exact M.neOk k' e he }
 
 /-- Whether `M` records `a` and `b` as equal under key `k`. The entry
 there is checked to be `a` and `b` with the pointer-equality shortcut,
@@ -661,7 +680,32 @@ shortcut of `typeEqC`, not a structural comparison. -/
             if h : r.1.1 = true then
               Squash.lift r.1.2 fun Mr =>
                 ⟨(true, Squash.mk (Mr.set key c d (r.2.1 h))), by simp [r.2.1 h]⟩
-            else r
+            else if always then r
+            else
+              -- A sampled node's slot keeps a difference too (issue #259's
+              -- review: two chains that differ only at their ends, each
+              -- level of one compared with the other's, walked down to the
+              -- difference each time).
+              Squash.lift r.1.2 fun Mr =>
+                have hne : c ≠ d := fun he => h (r.2.2 he)
+                ⟨(false, Squash.mk (Mr.setNe key.1 c d hne)), by simp [hne]⟩
+          -- A difference recorded in the slot of a sampled node.
+          let neHit : Unit → EqRes c d := fun _ =>
+            if always then miss () else
+            match hn : Mm.ne[key.1]? with
+            | some e =>
+              withPtrAddr e.1 (fun u1 => withPtrAddr e.2 (fun u2 =>
+                if u1 = uc ∧ u2 = ud then
+                  if hm : (TypeIntern.typeEqC e.1 c && TypeIntern.typeEqC e.2 d) = true then
+                    ⟨(false, Squash.mk Mm), by
+                      simp only [Bool.and_eq_true, TypeIntern.typeEqC_iff] at hm
+                      have := Mm.neOk key.1 e hn
+                      rw [hm.1, hm.2] at this
+                      simp [this]⟩
+                  else miss ()
+                else miss ())
+                (fun _ _ => Subsingleton.elim _ _)) (fun _ _ => Subsingleton.elim _ _)
+            | none => miss ()
           match he : Mm.m[key]? with
           | some e =>
             withPtrAddr e.1 (fun u1 => withPtrAddr e.2 (fun u2 =>
@@ -670,10 +714,10 @@ shortcut of `typeEqC`, not a structural comparison. -/
                   ⟨(true, Squash.mk Mm), by
                     simp only [Bool.and_eq_true, TypeIntern.typeEqC_iff] at hm
                     simp only [true_iff]; rw [← hm.1, ← hm.2]; exact Mm.ok key e he⟩
-                else miss ()
-              else miss ())
+                else neHit ()
+              else neHit ())
               (fun _ _ => Subsingleton.elim _ _)) (fun _ _ => Subsingleton.elim _ _)
-          | none => miss ())
+          | none => neHit ())
           (fun _ _ => Subsingleton.elim _ _)
       else k (Squash.mk Mm)) (fun _ _ => Subsingleton.elim _ _)
 
@@ -847,12 +891,17 @@ again costs one step, not one per level. -/
 array types: the type below its fixed-length arrays (`leaf`), the product
 of their lengths, up to `chainMultCap` (`mult`), and the largest alignment
 of their element types (`align`), and the first element type, through
-arrays of any length, with `restrict` (`restrictElem`). -/
+arrays of any length, with `restrict` (`restrictElem`); and, for
+`Elab.qualifyShared`, the qualifiers of the element type below every array
+(`elemQuals`) and whether an element type along the chain that is itself
+an array type has a C qualifier (`innerQuals`). -/
 structure ChainInfo where
   leaf : CType
   mult : Nat
   align : Nat
   restrictElem : Option QualType
+  elemQuals : Quals
+  innerQuals : Bool
 
 /-- The bound at which `ChainInfo.mult` stops growing. The product of the
 lengths of a chain whose leaf has a nonzero size is at most the target's
@@ -871,12 +920,14 @@ def chainMultCap : Nat := 2 ^ 128
   { leaf := if len matches .fixed _ then i.leaf else c
     mult := match len with | .fixed n => min (n * i.mult) chainMultCap | _ => 1
     align := if len matches .fixed _ then max e.quals.align i.align else 0
-    restrictElem := if e.quals.restrict then some e else i.restrictElem }
+    restrictElem := if e.quals.restrict then some e else i.restrictElem
+    elemQuals := if e.ty matches .array .. then i.elemQuals else e.quals
+    innerQuals := e.ty matches .array .. && (!e.quals.isNone || i.innerQuals) }
 
 /-- The `ChainInfo` of a type, walking it. -/
 def chainInfo : CType → ChainInfo
   | .array (.mk t q w) len => ChainInfo.step (.array (.mk t q w) len) (.mk t q w) len (chainInfo t)
-  | c => { leaf := c, mult := 1, align := 0, restrictElem := none }
+  | c => { leaf := c, mult := 1, align := 0, restrictElem := none, elemQuals := {}, innerQuals := false }
 
 theorem chainInfo_array (e : QualType) (len : ArrayLen) :
     chainInfo (.array e len) = ChainInfo.step (.array e len) e len (chainInfo e.ty) := by

@@ -2171,7 +2171,8 @@ requirement `hardwarefloat`).
   initialiser is evaluated once, through a temporary (`docs/AST.md`,
   *Initialisers*); an initialised array of more than 2^24 elements is
   rejected (`unsupported.init-size`); `--emit=data` gives each object's
-  defined-bit mask; a statement expression that is only an lvalue is an
+  defined-bit mask (an initialised object of more than 2^24 bytes, whose
+  mask it does not build, is refused: `unsupported.data-size`, #262); a statement expression that is only an lvalue is an
   lvalue. A typedef with `aligned` that shares its anonymous structure with
   other declarators is rejected (`unsupported.attribute`; accepted since
   #45).

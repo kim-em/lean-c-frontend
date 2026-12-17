@@ -15,6 +15,16 @@ trap 'rm -rf "$work"' EXIT
 python3 -I -c "import sys; open(sys.argv[1], 'w').write('int a;\n' * 500000)" "$work/many.c"
 echo -n "-E without provenance: "
 python3 -I "$ROOT/tests/perf/budget.py" 10 90 "$BIN" --cpp=internal -E -o /dev/null "$work/many.c"
+# --emit=data's defined-bit mask (one byte per byte of an initialized
+# object, #262): built for an object of 2^24 bytes (a 32 MiB line), refused
+# above (unsupported.data-size).
+printf 'char s[1 << 24] = "abc";\n' > "$work/mask-max.c"
+echo -n "data mask at 2^24 bytes: "
+python3 -I "$ROOT/tests/perf/budget.py" 20 2048 "$BIN" --emit=data -o /dev/null "$work/mask-max.c"
+printf 'char s[(1 << 24) + 1] = "abc";\n' > "$work/mask-over.c"
+if "$BIN" --emit=data -o /dev/null "$work/mask-over.c" 2>&1 | grep -q 'unsupported.data-size'; then
+  echo "data mask above 2^24 bytes: refused"
+else echo "FAIL data mask above 2^24 bytes: not refused"; exit 1; fi
 # A chain of 16000 typedefs of arrays of 2^62 elements over a GNU empty
 # structure: every level has size zero, so the declarator's object-size
 # check never bounds the product of the lengths, which the elaborator's

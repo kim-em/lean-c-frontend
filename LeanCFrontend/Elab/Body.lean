@@ -3416,7 +3416,7 @@ partial def autoTypeOf (s : Specs) (decl : Declarator) (d : Declared) (init : Op
   let base ← match s.autoAtomic with
     | some p => makeAtomic base p
     | none => pure base
-  let ty := qualify base s.autoQuals
+  let ty ← qualifyShared base s.autoQuals
   let ty ← if s.autoAtomic.isSome || !s.autoQuals.isNone then atomicVariant ty true pos else pure ty
   checkRestrict ty pos
   return ({ d with type := ty }, some v)
@@ -3440,7 +3440,7 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
   if t.ty.isVoid then fail pos "decl.void-object" s!"variable '{name}' declared void"
   if hasForbiddenConstexprQual (← get) t then
     fail pos "decl.constexpr-qualifier" s!"invalid qualifiers for constexpr object '{name}'"
-  let t := qualify t { const := true }
+  let t ← qualifyShared t { const := true }
   let some lay ← layoutOf? t.ty
     | fail pos "decl.incomplete-object" s!"storage size of '{name}' isn't known"
   let align ← objectAlign t s a pos

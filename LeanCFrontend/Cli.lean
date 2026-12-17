@@ -600,7 +600,13 @@ def main (args : List String) : IO UInt32 := do
     | .summary => some <$> timedPure cfg "serialise" fun _ =>
         Elab.summary cfg.opts (displayName file) tu.decls.size p
     | .layout => some <$> timedPure cfg "serialise" fun _ => Elab.layout cfg.opts p
-    | .data => some <$> timedPure cfg "serialise" fun _ => Elab.staticData cfg.opts p
+    | .data =>
+      match ← timedPure cfg "serialise" fun _ => Elab.staticData cfg.opts p with
+      | .ok text => pure (some text)
+      | .error (e, loc) =>
+        printDiagnostics cfg (TokenOrigins.annotate origins
+          #[Diagnostic.error "unsupported.data-size" e (some ⟨loc, loc⟩)])
+        return 1
     | .json =>
       match ← timedPure cfg "serialise" fun _ => Ast.JsonCodec.encodeChecked p with
       | .ok text => pure (some text)

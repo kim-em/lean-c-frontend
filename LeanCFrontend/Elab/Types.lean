@@ -587,6 +587,23 @@ partial def qualify (t : QualType) (q : Quals) : QualType :=
     | .array e n => .mk (.array (qualify e q) n) { align := t.quals.align } t.written
     | _ => t.addQuals q
 
+/-- `qualify t q`, but `t` itself when qualifying it changes nothing: an
+array type without qualifiers of its own, nor on the array types along
+its chain, whose element type below them has every qualifier of `q`
+(`TypeMemo.ChainInfo.elemQuals`, `innerQuals`), as in `typedef const A1
+A2[1]` with `typedef const A0 A1[1]`. Decided through the memo of the
+array types formed (`State.chains`), in constant time: so a chain of
+typedefs each qualifying the one before shares its element types rather
+than copying the chain at each level (quadratic in its length, issue
+#260). -/
+def qualifyShared (t : QualType) (q : Quals) : ElabM QualType := do
+  if q.isNone then return t
+  if let .array .. := t.ty then
+    if t.quals.isNone then
+      let i := Ast.TypeMemo.chainOf (← get).chains t.ty
+      if !i.innerQuals && i.elemQuals.includes q then return t
+  return qualify t q
+
 /-- The layout of an atomic structure or union type `t`, as GCC lays it
 out: GCC keeps one variant of the type per qualifier set and typedef name
 (that of the type the qualifiers or `_Atomic` were applied to), laid out
@@ -955,7 +972,7 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
   let base ← match atomicQual with
     | some p => makeAtomic base p
     | none => pure base
-  let ty := qualify base q
+  let ty ← qualifyShared base q
   -- An atomic structure or union formed here (not a typedef name or
   -- `typeof` taken as it is) is the variant GCC keeps for its qualifiers.
   let ty ← if atomicQual.isSome || !q.isNone || other.isEmpty then atomicVariant ty true pos else pure ty
