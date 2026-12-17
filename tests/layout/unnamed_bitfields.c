@@ -15,8 +15,9 @@ struct z7 { char a; long long : 0; };
 struct z8 { char a; int : 0; } __attribute__((aligned(1)));
 struct z9 { struct { char a; int : 0; } s; char b; };
 struct z10 { char c; int : 7; int : 0; short s : 3; };
-struct z11 { int : 0; };
-struct z12 { char : 0; };
+/* Only unnamed bit-fields: no named member, a GNU extension in ISO C. */
+__extension__ struct z11 { int : 0; };
+__extension__ struct z12 { char : 0; };
 /* Explicit alignment on a zero-width bit-field moves the next member. */
 struct a1 { char a; unsigned : 0 __attribute__((aligned(16))); char b; };
 struct a2 { char a; short : 0 __attribute__((aligned(8))); char b; } __attribute__((packed));

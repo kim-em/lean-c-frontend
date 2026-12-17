@@ -545,7 +545,11 @@ GNU extensions accepted in GNU dialects, in system headers, and inside
 every dialect:
 
 - zero-length arrays;
-- empty structures and unions, of size 0;
+- empty structures and unions, of size 0, and structures and unions with
+  no named member, only unnamed bit-fields (C11 6.7.2.1p8 leaves them
+  undefined; `decl.no-named-members` outside these, where GCC's
+  `-pedantic` diagnoses them too; an anonymous structure or union member
+  counts as named, as in GCC);
 - a structure with a flexible array member (or a union containing one) as
   a member of another structure, or as an array element;
 - enumeration values outside `int`, and forward references to enum tags;

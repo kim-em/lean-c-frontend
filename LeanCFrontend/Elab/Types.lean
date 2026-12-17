@@ -1102,6 +1102,13 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
     let ai ← processAttrs H .composite trailing ai
     if mems.isEmpty && !(← gnuOk pos) then
       error pos "decl.empty-struct" s!"{kw} has no members"
+    -- Only unnamed bit-fields: no named member, which is undefined (C11
+    -- 6.7.2.1p8), and which GCC diagnoses as it does an empty member list
+    -- (`-pedantic`). As in GCC, an anonymous structure or union member
+    -- counts as a named one (its own definition is diagnosed instead).
+    else if !mems.isEmpty && !(mems.any fun (n, _, isBit, _) => n.isSome || !isBit) &&
+        !(← gnuOk pos) then
+      error pos "decl.no-named-members" s!"{kw} has no named members"
     -- A bit-field whose type has the alignment of an aligned typedef
     -- (`Quals.align`) starts at a multiple of it, as with `aligned` on the
     -- bit-field, unless it is packed; a zero-width one moves the next

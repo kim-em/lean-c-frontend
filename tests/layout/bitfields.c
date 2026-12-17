@@ -15,7 +15,8 @@ struct b13 { char a : 4; short b : 12; int c : 20; long d : 40; };
 struct b14 { int a : 31; int b : 2; };
 struct b15 { unsigned long long a : 64; };
 struct b16 { signed char a : 1; unsigned char b : 8; };
-struct b17 { int : 3; };
+/* Only unnamed bit-fields: no named member, a GNU extension in ISO C. */
+__extension__ struct b17 { int : 3; };
 struct b18 { char a; int : 3; };
 struct b19 { char x; short : 0; char y; };
 union u1 { int a : 3; char b; long long c : 37; };
