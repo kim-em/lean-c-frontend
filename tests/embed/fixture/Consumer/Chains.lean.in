@@ -1,0 +1,17 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import LeanCFrontendEmbed
+
+/-! The consumer module of tests/embed/run.sh with shared types (`c/src/chains.c`). -/
+
+open Lean Elab Command LeanCFrontend
+
+noncomputable def chains : Embed.Included := include_c "chains.c" using "../c/embed.json"
+
+-- The literal's size as text, which a structural literal would make
+-- exponential in the depth of the chains.
+#eval show CommandElabM Unit from do
+  let some c := (← getEnv).find? `chains | throwError "no literal"
+  logInfo m!"chains-literal-chars {(toString c.value!).length}"

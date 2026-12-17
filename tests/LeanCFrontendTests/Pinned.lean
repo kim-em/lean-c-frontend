@@ -279,6 +279,20 @@ def runs : List TestCase :=
      match ← replay l bad with
      | some d => return if has "__has_embed of 'src/d.bin' limit(1) was 1" [d] then none else some d
      | none => return some "the replay accepts a changed answer",
+   ioCheck "the equivalence check takes linear time on shared types" do
+     -- Two functions each build a chain of 40 typedefs, the last 2^40 nodes
+     -- as a tree, equal but built separately: the derived `BEq` of the two
+     -- programs would not finish.
+     let chain := "  typedef int T0;\n" ++ String.join ((List.range 40).map fun i =>
+       s!"  typedef T{i} (*T{i + 1})(T{i});\n") ++ "  T40 x; (void)x;\n"
+     let src := s!"void f(void) \{\n{chain}}\nvoid g(void) \{\n{chain}}\n"
+     let (ds, e) ← afterChange [("src/main.c", src)] fun _ => pure ()
+     return if e.isSome then none else some s!"{ds}",
+   check "programs are compared exactly, typedef names included"
+     (match elaborate (Env.x86_64LinuxGlibc #[]) "typedef int I; I x;",
+            elaborate (Env.x86_64LinuxGlibc #[]) "typedef int I; int x;" with
+      | .ok a, .ok b => !sameProgram a.program b.program && sameProgram a.program a.program
+      | _, _ => false),
    ioCheck "__has_embed records its resource, and its answer follows its parameters" do
      let files := [("src/main.c",
          "#if __has_embed(\"d.bin\" limit(0)) != 2 || __has_embed(\"d.bin\" limit(1)) != 1 || __has_embed(\"none.bin\") != 0\n#error\n#endif\nint v;\n"),

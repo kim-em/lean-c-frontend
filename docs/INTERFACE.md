@@ -378,18 +378,31 @@ executable's, not the `lean` on the `PATH` or `LEAN_SYSROOT`), with
 `Pinned.checked`, and gives a literal of type `Embed.Included`: `elaborated
 : Elaborated` (the checked program and its warnings) and `record :
 Pinned.Record`. Its errors are the diagnostics above. The literal is the
-`ToExpr` image of the value (`LeanCFrontendEmbed/ToExpr.lean`, derived
-structurally; arrays as balanced appends of literals of at most 32
-elements), and evaluating it gives back the identical value; it has no
-disk path in it, so the same input and record give a byte-identical
-literal, in two runs and in two checkouts at different paths
+freeze of the value (`LeanCFrontendEmbed/Freeze.lean`, `Embed.freezeLit`): a
+`let` for each distinct type, in the order the freeze first meets it, each
+built from earlier ones, around the value's literal, which refers to its
+types through them; the rest is built constructor by constructor
+(`derive_freeze`, or a derived `ToExpr` for the types without types
+inside), and arrays as balanced appends of literals of at most 32
+elements. The types are told apart as the JSON encoder's type table tells
+them apart, exactly (typedef names and alignment included) and in time
+linear in the size of shared types, so a type exponentially larger as a
+tree than in memory (a chain of typedefs of function pointer types) is
+written once per distinct type. Evaluating the literal gives back an
+equal value (with equal types shared); it has no disk path in it, so the
+same input and record give a byte-identical literal, in two runs, at two
+thread counts, and in two checkouts at different paths
 (`tests/embed/run.sh`). Consumers compile and prove that literal; they
-never re-elaborate. Measured on `#include <lean/lean.h>` (with the host's
-glibc headers: 1534 functions, 290 observations; v4.38.0-rc1): the
-literal is 15 MB as text; as a `noncomputable def` the module builds in
-8.7 s with a 6.9 MB `.olean`; as a computable `def` the compiler needs
-`set_option maxRecDepth 100000 in` and the module takes 41 s, with a
-97 MB `.olean`. A toolchain update changes `lean.h`, which the next build
+never re-elaborate. The equivalence check of `Pinned.checked` compares
+the programs by their JSON encodings (`Pinned.sameProgram`), exact and
+linear in shared types too. Measured on `#include <lean/lean.h>` (with
+the host's glibc headers: 1534 functions, 341 observations and queries;
+v4.38.0-rc1): the literal is 8.1 MB as text; as a `noncomputable def`
+the module builds in 10 s (4.2 s of them the pinned run, which hashes
+every file it reads, 2.7 s the equivalence check's second elaboration)
+with a 7.2 MB `.olean`; as a computable `def` the compiler needs `set_option
+maxRecDepth 100000 in` and the module takes 33 s, with a 101 MB `.olean`.
+A toolchain update changes `lean.h`, which the next build
 reports as a drift until the record is updated.
 
 **Rebuilds.** Lake tracks the Lean file, not the C files. The lakefile

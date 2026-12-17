@@ -13,8 +13,9 @@ import LeanCFrontendEmbed.ToExpr
 in the manifest's source root) in the pinned environment of the manifest
 `m.json` (a path relative to the directory of the Lean file), against its
 expected record, and gives the result as a literal of type
-`LeanCFrontend.Embed.Included`: the `ToExpr` image of the elaborated program
-and of the environment's record. Consumers compile and prove that literal;
+`LeanCFrontend.Embed.Included`: the freeze of the elaborated program and of
+the environment's record (`freezeLit`: a `let` for each distinct type,
+around the value). Consumers compile and prove that literal;
 they never re-elaborate. See `docs/INTERFACE.md`, *Embedding C in Lean*.
 -/
 
@@ -28,7 +29,7 @@ structure Included where
   elaborated : Elaborated
   record : Pinned.Record
 
-deriving instance ToExpr for Included
+derive_freeze Included
 
 /-- The toolchain's sysroot, for the toolchain roots: that of the running
 Lean, the directory above the one of its executable (`bin/lean`), not
@@ -62,7 +63,7 @@ syntax (name := includeC) "include_c " str " using " str : term
   let dir := (System.FilePath.mk (← getFileName)).parent.getD "."
   let manifest := (dir / man).toString
   match ← includeIO manifest rel with
-  | .ok v => return toExpr v
+  | .ok v => return freezeLit v
   | .error e => throwError "include_c: {e}"
 
 end LeanCFrontend.Embed

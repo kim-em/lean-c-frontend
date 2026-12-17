@@ -767,6 +767,21 @@ def run (l : Loaded) (rel : String) : IO (Except String Run) := do
   return .ok { file, source, env, record := { manifest := m.digest, main := file, events := st.events },
                errors := st.errors, result }
 
+/-- Whether two programs are equal, in time linear in the size of their
+shared types, where the derived `BEq`, which walks the tree, takes
+exponential time (`Ast.TypeIntern`): by their JSON encodings, which are
+exact (the decoder inverts the encoder: typedef names, spellings and
+positions included), unless one has a floating constant that the encoding
+does not keep exactly (`EncState.badFloat`), which is compared with `BEq`. -/
+def sameProgram (a b : Ast.Program) : Bool :=
+  match Ast.JsonCodec.encodeStringAux a, Ast.JsonCodec.encodeStringAux b with
+  | (s, _, none), (t, _, none) => s == t
+  | _, _ => a == b
+
+/-- Whether two elaborations are equal: `sameProgram` and the diagnostics. -/
+def sameElaborated (a b : Elaborated) : Bool :=
+  a.diagnostics == b.diagnostics && sameProgram a.program b.program
+
 /-- A pinned diagnostic, without a position. -/
 def diag (id msg : String) : Diagnostic := Diagnostic.error id msg
 
@@ -797,7 +812,7 @@ def checked (l : Loaded) (rel : String) (expected : Option Record) :
   | .ok e =>
     match elaborateBytes r.env r.source r.file with
     | .ok e' =>
-      if e'.program == e.program && e'.diagnostics == e.diagnostics then return .ok (e, r)
+      if sameElaborated e' e then return .ok (e, r)
       return .error #[diag "pinned.equivalence"
         s!"internal error: elaborateBytes on the recorded environment of '{r.file}' gives another program; this is a bug in lean-cfront"]
     | .error _ => return .error #[diag "pinned.equivalence"

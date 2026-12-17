@@ -15,7 +15,9 @@
 #     `lean` outside Lake, with no `lean` on the PATH and no LEAN_SYSROOT
 #     (include_c binds the toolchain roots under the running Lean's
 #     sysroot); and the consumer builds as a dependency of another package
-#     (the lakefile's check runs in the consumer's directory);
+#     (the lakefile's check runs in the consumer's directory); a file of
+#     shared types (chains of typedefs 2^40 nodes deep as trees) freezes
+#     to a literal of linear size, each distinct type once;
 #  3. a changed byte of a header, changed line endings, and a file added
 #     earlier in the search list are each reported with that file's name,
 #     on the build after the change and on a second incremental build;
@@ -31,7 +33,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 FIX="$ROOT/tests/embed/fixture"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-fail=0; pass=0; EXPECTED=24
+fail=0; pass=0; EXPECTED=25
 ok() { pass=$((pass+1)); }
 bad() { echo "FAIL $*"; fail=1; }
 
@@ -47,6 +49,7 @@ instantiate() {
   cp -r "$FIX/c" "$1/c"
   mkdir -p "$1/c/inc2" "$1/Consumer"
   cp "$FIX/Consumer/T.lean.in" "$1/Consumer/T.lean"
+  cp "$FIX/Consumer/Chains.lean.in" "$1/Consumer/Chains.lean"
   sed "s|@ROOT@|$ROOT|" "$FIX/lakefile.lean.in" > "$1/lakefile.lean"
   cp "$ROOT/lean-toolchain" "$1/"
 }
@@ -54,6 +57,7 @@ A="$WORK/a/consumer"
 B="$WORK/b/elsewhere/deeper/consumer"
 instantiate "$A"; instantiate "$B"
 REC=c/embed.records/main.c.json
+REC2=c/embed.records/chains.c.json
 
 build() {  # build <dir> <log>: lake build of the consumer module
   (cd "$1" && lake build Consumer.T -v > "$2" 2>&1)
@@ -65,9 +69,9 @@ elif grep -q "pinned.record-missing" "$WORK/a0.log"; then ok
 else bad "a build without an expected record: no pinned.record-missing"; tail -5 "$WORK/a0.log"; fi
 [ -e "$A/$REC" ] && bad "the build wrote an expected record" || ok
 for d in "$A" "$B"; do
-  (cd "$d" && "$EXE" update --sysroot "$SYSROOT" c/embed.json main.c > /dev/null) || bad "update in $d"
+  (cd "$d" && "$EXE" update --sysroot "$SYSROOT" c/embed.json main.c chains.c > /dev/null) || bad "update in $d"
 done
-cmp -s "$A/$REC" "$B/$REC" && ok || bad "the two checkouts' records differ"
+cmp -s "$A/$REC" "$B/$REC" && cmp -s "$A/$REC2" "$B/$REC2" && ok || bad "the two checkouts' records differ"
 if (cd "$A" && "$EXE" check c/embed.json > "$WORK/check.log" 2>&1); then
   bad "check without --sysroot accepts a toolchain root"
 elif grep -q "toolchain root 'lean'" "$WORK/check.log"; then ok
@@ -93,6 +97,11 @@ da=$(digest "$WORK/a2.log")
 grep -q "decoded-equals true" "$WORK/a2.log" && ok || bad "the decoded literal differs from elaborateBytes"
 [ "$(digest "$WORK/b2.log")" = "$da" ] && ok || bad "the literals of the two checkouts differ"
 grep -q "decoded-equals true" "$WORK/b2.log" && ok || bad "the decoded literal differs from elaborateBytes in b"
+# Shared types: each distinct type once in the literal (2 x 40 typedefs of
+# chains 2^40 nodes deep as trees): a few hundred thousand characters.
+(cd "$A" && lake build Consumer.Chains -v > "$WORK/chains.log" 2>&1) || { bad "the build of Consumer.Chains"; tail -5 "$WORK/chains.log"; }
+chars=$(sed -n 's/.*chains-literal-chars \([0-9]*\).*/\1/p' "$WORK/chains.log" | head -1)
+[ -n "$chars" ] && [ "$chars" -lt 1000000 ] && ok || bad "the literal of shared types has ${chars:-no} characters"
 # A plain lean, outside Lake, with no lean on the PATH and no LEAN_SYSROOT,
 # given the module's setup (its imports' files, which the artifact cache
 # may hold outside the build directory).
