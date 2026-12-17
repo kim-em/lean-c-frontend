@@ -1459,10 +1459,11 @@ for this repository go under `tests/` (Apache-2.0).
      AST-to-C operation, which takes an AST (never source), returns the
      printer's two refusals as errors rather than a plain `String`, and
      is shared by `--emit=c` and the facet that calls it on a frozen AST;
-     the fixture uses that entry point. The parity claim for this profile also waits on
-     `verified_extern` publishing the switch of its facet to the printed
-     post-intake AST and the agreed flag profile (kim-em/verified_extern#5),
-     recorded as prerequisites, with no build dependency on it.
+     the fixture uses that entry point. This repository's prerequisite
+     for these fixtures is only the agreed flag profile; `verified_extern`
+     switching its facet to the printed post-intake AST
+     (kim-em/verified_extern#5) is downstream parity, which this
+     milestone's sign-off does not wait for (the producer-first rule).
 
    The observations (stdout and exit code) must be permitted by the
    interpreter's set, and must agree among GCC, the core (where it runs)
@@ -1891,6 +1892,9 @@ work in other repositories, so they take priority within its plan.
       - #192 (round 22): the update command writes a record for any unit
         that preprocesses, even if elaboration fails, so the case-range
         precedence can be exercised;
+      - #195 (round 24): template helpers are dropped by the normalization
+        only when every reference to them was reconstructed; a helper also
+        called through a function pointer stays;
       - #195 (round 23): an ordinary body's discarded bare flagged call
         uses the `volatile`-result helper, keeping the `bare` tag, or the
         plan states why it takes the wrapper;
