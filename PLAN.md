@@ -1114,9 +1114,13 @@ output, whatever the scheduling of parallel elaboration.
   returns for replay keeps each forced include's resolved context (its
   root, its slot or none, and its role), not just the bare path that
   `Env.preIncludes` holds today, so pure replay recovers it. The Env
-  JSON encoding changes with it: each `preIncludes` entry becomes an
-  object with those fields, under a new Env format version (the current
-  decoder rejects unknown fields), and the forced-include fixtures also
+  JSON encoding changes with it, under a new Env format version (the
+  current decoder rejects unknown fields): a `preIncludes` entry has two
+  forms, an unresolved one (the name, searched in the working directory
+  and then the search list, as an ordinary `Env.ofOptions` saved before
+  preprocessing has it) and a pinned-direct one with those fields, so
+  saving and loading an ordinary `Env` does not change which header
+  wins, and the forced-include fixtures also
   run through a save and load of the `Env` before replay. A fixture
   forces `frontend/stddef.h` and checks the `#include_next` target, and
   another forces a file from a system root off the search list. Each file's canonical identity, which `#pragma once`
@@ -1176,7 +1180,13 @@ output, whatever the scheduling of parallel elaboration.
   definition in the frozen AST, synthetic ones included (file-scope
   compound literals, which have no `DeclLoc`), carries a pruning origin:
   the occurrence of the file it was read from (root, root-relative path,
-  inclusion index) and that occurrence's role. The presumed name, which
+  inclusion index) and that occurrence's role. Pinned elaboration's own
+  system-header checks use the same occurrence-aware classification,
+  not the presumed-name set (today `elaboratePreprocessed` passes
+  `Syntax.systemFiles` to elaboration, so a system header that takes a
+  user file's presumed name with `#line` could exempt a user declaration
+  from `--reject=asm-label`); the same-name fixture exercises such an
+  exemption. The presumed name, which
   `#line` can change and two files can share, is not used. `systemFiles`
   is the set of system occurrences. The classification is by token
   include context, with `#pragma GCC system_header` treated as
@@ -1211,7 +1221,12 @@ output, whatever the scheduling of parallel elaboration.
   with the same record gives a byte-identical literal.
 - **Rebuilds.** A documented lakefile pattern makes the manifest, the
   expected record and every recorded file inputs of the module that uses
-  `include_c`. It also makes a check that replays every recorded lookup,
+  `include_c`. Lake must know every embedding of a module before an
+  artifact-cache hit skips elaboration, so the pattern declares the
+  module's complete list of `include_c` inputs, and elaboration checks
+  that list against the module's actual `include_c` calls, failing on
+  any one missing from it; the cache-hit fixture changes only the second
+  of two embeddings' inputs. It also makes a check that replays every recorded lookup,
   misses included, part of Lake's up-to-date decision. That check also
   hashes the raw bytes of every recorded file, with no newline
   normalization, before a module is reused, including on a hit in Lake's
@@ -1643,6 +1658,22 @@ work in other repositories, so they take priority within its plan.
       (it can return a signaling NaN unquieted, and raise invalid for a
       quiet NaN), the test follows IEEE and `docs/` records the
       discrepancy (Testing 2).
+    - **Open for the implementing PRs** (implementation decisions, not
+      design; each is settled in the PR of the issue named):
+      - #195 (builtins): a parameter bound the printer moves into an
+        inline-only body keeps the file-scope `FENV_ACCESS` state, which
+        the body can override; how the emitted entry evaluation keeps its
+        state apart from the user body, with a fixture where they differ;
+      - #195: elaboration reconstructs a bare generated-helper call in a
+        declarator bound (not only inside the wrapper), and the bound
+        fixture asserts the returned AST's flag and the textual fixed
+        point;
+      - #192 (`include_c` and the freeze): the C normalization of
+        Testing 6 drops the source-only intake facts, which JSON and the
+        frozen literal keep exactly;
+      - #192: a fixture with an independent expected result for a
+        construct elaboration erases (an empty GNU case range), checking
+        that its fact survives freezing.
 
 ## Definition of done
 
