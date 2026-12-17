@@ -541,7 +541,7 @@ instance : Decidable (CmpOK Γ op k l r T cat) := by
 instance : Decidable (PtrAddOK Γ p i sz T cat) := by unfold PtrAddOK; infer_instance
 instance : Decidable (LogicOK Γ l r T cat) := by unfold LogicOK; infer_instance
 instance : Decidable (CondOK Γ c a b T cat) := by unfold CondOK; infer_instance
-instance : Decidable (CommaOK r T cat) := by unfold CommaOK; infer_instance
+instance : Decidable (CommaOK l r T cat) := by unfold CommaOK; infer_instance
 instance : Decidable (DerefOK x sub T cat) := by
   unfold DerefOK; repeat' (first | infer_instance | split)
 instance : Decidable (AddrOfOK x T cat) := by unfold AddrOfOK; infer_instance
@@ -564,6 +564,8 @@ instance : Decidable (TransparentArgOK Γ a P) := by
 instance : Decidable (VaArgPackOK Γ ft n pack) := by
   unfold VaArgPackOK; repeat' (first | infer_instance | split)
 instance : Decidable (CallOK Γ fn args ft T cat) := by unfold CallOK; infer_instance
+instance : Decidable (MemcpyConstSizeOK Γ n) := by
+  unfold MemcpyConstSizeOK; repeat' (first | infer_instance | split)
 instance : Decidable (BuiltinOK Γ b args name T cat) := by
   unfold BuiltinOK; repeat' (first | infer_instance | split)
 instance : Decidable (VaArgOK Γ ap T cat) := by unfold VaArgOK; infer_instance
@@ -1299,7 +1301,8 @@ def checkExpr (C : Ctx) : Expr → Check
     checkExpr C b
   | .mk (.comma l r) T cat loc => do
     common C T cat loc
-    req (decide (CommaOK r T cat)) loc (C.fnMsg "comma: result type is not the right operand's (6.5.17)")
+    req (decide (CommaOK l r T cat)) loc
+      (C.fnMsg "comma: an operand is not an rvalue, or the result type is not the right operand's (6.5.17)")
     checkExpr C l
     checkExpr C r
   | .mk (.deref x sub) T cat loc => do
@@ -1482,7 +1485,10 @@ def checkSteps (C : Ctx) (O : CType) (loc : SrcPos) : List InitStep → Check
 /-- Check a statement. `loc` is the position of the nearest enclosing
 expression, for messages. -/
 def checkStmt (C : Ctx) (loc : SrcPos) : Stmt → Check
-  | .expr e => checkExpr C e
+  | .expr e => do
+    req (decide (e.cat = .rvalue)) e.loc
+      (C.fnMsg "expression statement: the expression is not an rvalue (6.8.3, 6.3.2.1p2)")
+    checkExpr C e
   | .init n ⟨steps⟩ =>
     match C.vars[n]? with
     | some v => do
@@ -1551,8 +1557,8 @@ def checkStmt (C : Ctx) (loc : SrcPos) : Stmt → Check
       (C.fnMsg "return without a value in a function not returning void (6.8.6.4)")
     req (leavesB C.env.vmLive [] C.env.frees) loc (C.fnMsg vlaJumpMsg)
   | .ret (some e) => do
-    req (decide (e.cat = .rvalue ∧ e.ty.ty.erase = C.env.ret.ty.nonAtomic.erase)) e.loc
-      (C.fnMsg "return: the value does not have the return type (6.8.6.4)")
+    req (decide (e.cat = .rvalue ∧ e.ty.ty.erase = C.env.ret.ty.nonAtomic.erase ∧ C.env.ret.ty ≠ .void)) e.loc
+      (C.fnMsg "return: the value does not have the return type, or the function returns void (6.8.6.4)")
     req (leavesB C.env.vmLive [] C.env.frees) loc (C.fnMsg vlaJumpMsg)
     checkExpr C e
   | .null => .ok ()

@@ -1,0 +1,7 @@
+composite #1 struct s: size 4, align 4
+  x: unsigned int : 3 at byte 0 (unit 0+4, bit 0)
+object n: const struct s, internal linkage, definition, align 4, read-only
+  data: int1 5 zeros 3
+object big: const i128, internal linkage, definition, align 16, read-only
+  data: int8 7 zeros 8
+function f: void (void *, const void *), external linkage, external definition

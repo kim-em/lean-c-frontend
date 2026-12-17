@@ -842,7 +842,8 @@ A defined function's `FunctionBody` has:
 
 `Stmt` keeps every C statement form:
 
-- `expr e`, `null`;
+- `expr e` (`e` an rvalue: an lvalue there has its lvalue conversion,
+  6.3.2.1p2, as the left operand of `comma` has), `null`;
 - `block locals body`: `locals` are the automatic objects whose lifetime
   the block bounds (6.2.4p6). They begin on entry to the block and end on
   every exit: falling off its end, `break`, `continue`, `return` and

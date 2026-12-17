@@ -935,6 +935,79 @@ def transparentTests : List TestCase :=
      (prog #[] #[] #[tuU true true #[{ name := some "l", type := longT, offset := 0, align := 8 },
                                      { name := some "i", type := intT, offset := 0, align := 4 }]])]
 
+/-! ## Discarded values, `return` and builtin result types (#138) -/
+
+def dCVoidT : QualType := .mk .void { const := true } none
+def dUlongT := ty (.int .ulong)
+def dDoubleT := ty (.float .double)
+def dFloatT := ty (.float .float)
+def dParams : Array Param :=
+  #[param "x" intT, param "y" dUlongT, param "d" (ptr voidT), param "s" (ptr dCVoidT),
+    param "u" uintT, param "dx" dDoubleT, param "fy" dFloatT]
+/-- `R h(int x, unsigned long y, void *d, const void *s, unsigned u, double dx,
+float fy) { body }`. -/
+def dFn (ret : QualType) (body : Array Stmt) : Program :=
+  prog #[fn "h" (.mk ret (dParams.toList.map (·.var.type)) false true) dParams #[] (some (.block #[] body))]
+def dX := local_ "x" intT
+def dVoid (body : Array Stmt) : Program := dFn voidT (body.push (.ret none))
+def dCompound (toC fromC : ConvKind) : Program :=
+  dVoid #[.expr (e (.compoundAssign .add (.signed 32) dX (ic 1) intT toC fromC false) intT)]
+/-- `x |= u` computed in `unsigned int`, `x` converted to it as if by
+assignment: the update `new |= val` of the compare-exchange loop that
+`__atomic_fetch_or(&ps->i, u, o)` on a packed (not lock-free) `int` member
+lowers to (docs/AST.md, *Atomic operations*). -/
+def dFetch (op : ArithOp := .bitOr) (toC : ConvKind := .assign) : Program :=
+  dVoid #[.expr (e (.compoundAssign op (.unsigned 32) dX (rd (local_ "u" uintT)) uintT toC .assign false) intT)]
+/-- `dx *= fy`, computed in `float` with `dx` converted to it as if by
+assignment (C requires `double` arithmetic, 6.5.16.2p3, 6.3.1.8). -/
+def dFloatMul : Program :=
+  dVoid #[.expr (e (.compoundAssign .mul .float (local_ "dx" dDoubleT) (rd (local_ "fy" dFloatT)) dFloatT
+    .assign .assign false) dDoubleT)]
+def dBswap (resT : QualType) : Program :=
+  dVoid #[.expr (e (.builtin (.bswap 64) #[rd (local_ "y" dUlongT)] "__builtin_bswap64" false) resT)]
+def dSize (c : Expr := ic 16) : Expr := e (.conv .assign c false false) dUlongT
+def dMemcpy (resT : QualType) (dst : Expr := rd (local_ "d" (ptr voidT))) (n : Expr := dSize) : Program :=
+  dVoid #[.expr (e (.builtin .memcpy #[dst, rd (local_ "s" (ptr dCVoidT)), n] "__builtin_memcpy" false) resT)]
+
+def discardTests : List TestCase :=
+  [pass "x; with its lvalue conversion" (dVoid #[.expr (rd dX)]),
+   reject "x; as a bare lvalue" (dVoid #[.expr dX]),
+   pass "(x, 1)" (dVoid #[.expr (e (.comma (rd dX) (ic 1)) intT)]),
+   reject "(x, 1) with a bare lvalue on the left" (dVoid #[.expr (e (.comma dX (ic 1)) intT)]),
+   pass "x += 1" (dCompound .usualArith .assign),
+   reject "x += 1 converted to the computation type by a cast" (dCompound .cast .assign),
+   reject "x += 1 converted back by a cast" (dCompound .usualArith .cast),
+   reject "x += 1 converted back by the usual arithmetic conversions" (dCompound .usualArith .usualArith),
+   reject "x += 1 converted to int as if by assignment" (dCompound .assign .assign),
+   pass "x |= u as a lowered __atomic_fetch_or computes it, in unsigned int" (dFetch),
+   pass "x += u as a lowered __atomic_fetch_add computes it, in unsigned int" (dFetch .add),
+   pass "x |= u by the usual arithmetic conversions" (dFetch .bitOr .usualArith),
+   reject "u <<= u with u converted to unsigned int as if by assignment"
+     (dVoid #[.expr (e (.compoundAssign .shl (.unsigned 32) (local_ "u" uintT) (rd (local_ "u" uintT)) uintT
+       .assign .assign false) uintT)]),
+   pass "u <<= u by the integer promotion"
+     (dVoid #[.expr (e (.compoundAssign .shl (.unsigned 32) (local_ "u" uintT) (rd (local_ "u" uintT)) uintT
+       .intPromotion .assign false) uintT)]),
+   reject "double dx; float fy; dx *= fy computed in float" dFloatMul,
+   pass "__builtin_bswap64(y) of type unsigned long" (dBswap dUlongT),
+   reject "__builtin_bswap64(y) of type unsigned long long" (dBswap (ty (.int .ullong))),
+   pass "return; in a void function" (dVoid #[]),
+   reject "return (void)0; in a void function"
+     (dFn voidT #[.ret (some (e (.conv .toVoid (ic 0) false false) voidT))]),
+   pass "__builtin_memcpy(d, s, 16)" (dMemcpy (ptr voidT)),
+   reject "__builtin_memcpy(d, s, 16) of type void * const"
+     (dMemcpy (.mk (.pointer voidT) { const := true } none)),
+   reject "__builtin_memcpy(d, s, 16) of type const void *, d converted to it"
+     (dMemcpy (ptr dCVoidT) (e (.conv .pointerToPointer (rd (local_ "d" (ptr voidT))) false false) (ptr dCVoidT))),
+   pass "__builtin_memcpy with a folded __int128 constant size"
+     (dMemcpy (ptr voidT) (n := dSize (ic 16 (ty (.int .int128))))),
+   pass "__builtin_memcpy with a folded constant of a 3-bit field's type"
+     (dMemcpy (ptr voidT) (n := dSize (ic 5 (ty (.int (.bits false 3)))))),
+   reject "__builtin_memcpy with a nullptr constant size"
+     (dMemcpy (ptr voidT) (n := dSize (ic 0 (ty .nullptr)))),
+   reject "__builtin_memcpy with a const int constant size"
+     (dMemcpy (ptr voidT) (n := dSize (ic 16 (.mk (.int .int) { const := true } none))))]
+
 def suites : List (String × List TestCase) :=
   [("checker: common symbols", commonTests), ("checker: int f(int x)", addOneTests), ("checker: static initialisers", initTests),
    ("checker: bit-fields", bitTests),
@@ -945,6 +1018,7 @@ def suites : List (String × List TestCase) :=
    ("checker: typedefs", typedefTests),
    ("checker: unevaluated operands", unevaluatedTests), ("checker: scale", scaleTests),
    ("checker: nested composites", compositeScaleTests), ("checker: complex arithmetic", complexTests),
-   ("checker: transparent unions", transparentTests)]
+   ("checker: transparent unions", transparentTests),
+   ("checker: discarded values, returns and builtin types", discardTests)]
 
 end CFrontendTests.CheckTests

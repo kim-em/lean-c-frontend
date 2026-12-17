@@ -734,8 +734,8 @@ theorem checkSteps_sound : ∀ (C : Ctx), C.Valid → ∀ (O : CType) (loc : Src
 theorem checkStmt_sound : ∀ (C : Ctx), C.Valid → ∀ (loc : SrcPos) (s : Stmt),
     checkStmt C loc s = .ok () → StmtWT C.env s
   | C, hC, loc, .expr e, h => by
-    simp only [checkStmt] at h
-    exact .expr (checkExpr_sound C hC e h)
+    simp only [checkStmt, bind_ok, req_ok, decide_eq_true_eq] at h
+    exact .expr h.1 (checkExpr_sound C hC e h.2)
   | C, hC, loc, .init n ⟨steps⟩, h => by
     simp only [checkStmt] at h
     split at h
@@ -807,7 +807,7 @@ theorem checkStmt_sound : ∀ (C : Ctx), C.Valid → ∀ (loc : SrcPos) (s : Stm
     exact .retNone h.1 (leavesB_sound h.2)
   | C, hC, loc, .ret (some e), h => by
     simp only [checkStmt, bind_ok, req_ok, decide_eq_true_eq] at h
-    exact .retSome h.1.1 h.1.2 (leavesB_sound h.2.1) (checkExpr_sound C hC e h.2.2)
+    exact .retSome h.1.1 h.1.2.1 h.1.2.2 (leavesB_sound h.2.1) (checkExpr_sound C hC e h.2.2)
   | C, hC, loc, .asm a ⟨outs⟩ ⟨ins⟩, h => by
     simp only [checkStmt, bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true,
       Bool.not_eq_true'] at h
