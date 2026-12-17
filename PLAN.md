@@ -610,7 +610,11 @@ GNU extensions required for glibc and common code:
     `inPlace` (as `wrapped`, with the first operand sequenced before the
     second), which the interpreter and the compiler honour; the
     elaborator gives each template its own tag, and the printer prints
-    each tag as a template with that sequencing. A reconstructed direct
+    each tag as a template with that sequencing. Inside the
+    `__lcf_fenv_r` wrapper, the inner template decides the tag: a
+    wrapped in-place template stays `inPlace` (its separate
+    declarations still order the operands), and a wrapped elementwise
+    call or helper call is `wrapped`. A reconstructed direct
     helper call gets the `call` tag: its operands are unsequenced with
     each other and with sibling expressions, as a call's arguments are
     (`helper(x, 1.0f) + (x = 2.0f)` stays undefined), and a sequence
@@ -1410,9 +1414,11 @@ output, whatever the scheduling of parallel elaboration.
   mixed origin and does not prune a user definition. It also returns
   every occurrence with its role, user ones included, since a set of
   system occurrences cannot show that a header also had a user
-  occurrence that left no AST node; the compiler's first-exit intake
-  rejects a header with both roles from that list (a `[from
-  lean-verified-c-compiler]` request on #236). Pinned elaboration's own
+  occurrence that left no AST node; while per-definition origins are
+  unavailable, the compiler's first-exit intake rejects a header with
+  both roles from that list (a `[from lean-verified-c-compiler]`
+  request on #236), and once it reads this milestone's frozen origins
+  it prunes by origin instead. Pinned elaboration's own
   system-header checks use the same occurrence-aware classification,
   not the presumed-name set (today `elaboratePreprocessed` passes
   `Syntax.systemFiles` to elaboration, so a system header that takes a
@@ -1517,8 +1523,10 @@ output, whatever the scheduling of parallel elaboration.
 - **The freeze.** The literal is a `ToExpr` image of `Elaborated`
   together with what pinned elaboration returned besides: the
   `systemFiles` set, every include occurrence with its role and
-  canonical file identity (so the compiler's mixed-role rejection also
-  works on an imported `.olean`; this repository's fixture checks that
+  canonical file identity (so the compiler's occurrence-aware intake
+  also works on an imported `.olean`: its first-exit fallback, which
+  rejects a mixed-role header while origins are unavailable, and its
+  origin-aware pruning, which uses the frozen origins; this repository's fixture checks that
   both roles, their shared canonical identity and an occurrence with
   no AST node survive import, and the rejection itself is tested in
   the compiler's suite), the freshly observed
@@ -1560,7 +1568,9 @@ output, whatever the scheduling of parallel elaboration.
   module's complete list of `include_c` inputs, and elaboration checks
   that list against the module's actual `include_c` calls, failing on
   any one missing from it; the cache-hit fixture changes only the second
-  of two embeddings' inputs. It also makes a check that replays every recorded lookup,
+  of two embeddings' inputs, by making a newly present earlier lookup
+  candidate for it (as in the shadowing case), so that only the replay
+  catches it. It also makes a check that replays every recorded lookup,
   misses included, part of Lake's up-to-date decision. That check also
   hashes the raw bytes of every recorded file, with no newline
   normalization, before a module is reused, including on a hit in Lake's
@@ -1909,6 +1919,7 @@ requests.
 | `lean-verified-c-compiler` 6 (PIE, PIC) | `lean-verified-asm` 4 and 6 |
 | `lean-verified-c-compiler` 9 (VLAs, TLS, atomics, inline asm) | `lean-c-frontend` 9, 10 and 13, and `lean-verified-asm` 10 and 11 |
 | `lean-verified-c-compiler` 14, first exit (the C-level part) | nothing from another repository; obtaining occurrence roles from preprocessed source, and exercising mixed-role header intake, wait on `lean-c-frontend` 16 |
+| `lean-verified-c-compiler` 14, slices that do not consume the frozen-AST API (memory-aware contracts, contract libraries, foreign storage announcements, the source FOLLOWUP-7 step, and compiler-side `toImage` with its loaded-call fixture over post-intake units) | nothing from another repository |
 | `lean-verified-c-compiler` 14, the rest | `lean-c-frontend` 16; for the emitted-C exit (and milestone 12's bootstrap), also elaboration of GNU static flexible-array initialisers (`.m_data = "hello"` in a `lean_string_object`, which this frontend rejects today as `unsupported.flexible-init`), a separate deliverable not part of milestone 16, requested in #214, which those gates need in the compiler's pinned revision (with a follow-up repin if it lands after the CFrontend repin); and the compiler's lvcc CFrontend repin PR (to be opened), since #253 keeps its `CFrontend` pin at `82abe900`, without the milestone 16 API; that repin also migrates the compiler to the renamed `LeanCFrontend` package, modules and AST namespace (#221: a milestone 16 frozen AST has type `LeanCFrontend.Ast.Program`) (not a gate on this repository's publication or the compiler's first exit) |
 
 `lean-verified-c-compiler` milestone 1 unblocks `lean-verified-asm`'s
@@ -2012,10 +2023,12 @@ work in other repositories, so they take priority within its plan.
     (Lake resolves one revision per package). Adoption is per package
     loaded: a build that loads the compiler with this milestone needs
     the compiler's move to v4.38.0-rc1
-    (kim-em/lean-verified-c-compiler#253, which also aligns
-    `hardwarefloat`) and its lvcc CFrontend repin PR (to be opened),
-    which also migrates it to the renamed `LeanCFrontend` package,
-    modules and namespace (#221). A build that loads `asm_extern` with
+    (kim-em/lean-verified-c-compiler#253, which moves the compiler's
+    `hardwarefloat` pin to this repository's `main`'s) and its lvcc
+    CFrontend repin PR (to be opened), which also migrates it to the
+    renamed `LeanCFrontend` package, modules and namespace (#221), and
+    whose acceptance includes the same resolved `hardwarefloat`
+    revision as the frontend revision it consumes. A build that loads `asm_extern` with
     this milestone, with or without the compiler, needs `asm_extern`'s
     move (kim-em/asm_extern#121) and a `hardwarefloat` with
     `X87.arithReg`: #121 leaves `asm_extern` on a `hardwarefloat`
