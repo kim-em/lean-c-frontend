@@ -3536,7 +3536,10 @@ the layouts are those of the original.
   parameter (`int (*_Atomic *p)[n]`) is declared first without a
   prototype, `int f();`, before C23, when it is not variadic, every
   parameter has a type the default argument promotions leave unchanged,
-  and nothing printed before the definition refers to it
+  the definition alone gives the function's type (no earlier prototype
+  added to it, `int (*)[3]` for the definition's `int (*)[n]`, and the
+  return type has no `[]`), and nothing printed before the definition,
+  its own parameters' declarators included, refers to it
   (`Emit.unprototypedFwd`, #226): GCC 14 drops such an `_Atomic` from the
   composite type of a prototype and the definition (`int (**)[0]`), so
   that later calls with the address of an atomic pointer would not

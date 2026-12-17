@@ -2743,6 +2743,15 @@ partial def hasAtomicVM : CType → Bool
   | .function f => hasAtomicVM f.ret.ty || f.params.any (hasAtomicVM ·.ty)
   | _ => false
 
+/-- Whether a type has an array of unknown length (`[]`), through
+pointers, arrays, function types and atomic types. -/
+partial def hasIncompleteArray : CType → Bool
+  | .array e n => n matches .incomplete || hasIncompleteArray e.ty
+  | .pointer q => hasIncompleteArray q.ty
+  | .function f => hasIncompleteArray f.ret.ty || f.params.any (hasIncompleteArray ·.ty)
+  | .atomic b _ _ => hasIncompleteArray b
+  | _ => false
+
 /-- Whether a parameter type is its own default argument promotion
 (C11 6.5.2.2p6), as a parameter of a function also declared without a
 prototype must be (6.7.6.3p15): conservatively, a pointer, a structure
@@ -2770,8 +2779,17 @@ the function (`emitC`), so that no call is made through the declaration
 without a prototype. -/
 def unprototypedFwd (d : Dialect) (f : FunctionDecl) : Bool :=
   d.std != .c23 && f.type.prototyped && !f.type.variadic &&
-  (f.body.any (!·.knr)) && f.type.params.any (hasAtomicVM ·.ty) &&
-  f.type.params.all (promotionFixed ·.ty)
+  f.type.params.any (hasAtomicVM ·.ty) && f.type.params.all (promotionFixed ·.ty) &&
+  -- (Only when the definition alone gives the function's type: the
+  -- composite type with an earlier prototype may have more, `int (*)[3]`
+  -- for the definition's `int (*)[n]`, or a length for a return type's
+  -- `[]`, which the declaration without a prototype would lose.)
+  !hasIncompleteArray f.type.ret.ty &&
+  match f.body with
+  | some b =>
+    !b.knr && b.params.size == f.type.params.length &&
+      (b.params.toList.zip f.type.params).all fun (p, q) => (Elab.eraseBounds p.var.type).ty.same q.ty
+  | none => false
 
 def functionDeclLine (f : FunctionDecl) (unproto : Bool := false) : M String := do
   let c ← read
@@ -4382,7 +4400,18 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
     let mut out : Std.HashSet Nat := {}
     for i in order do
       let f := p.functions[i]!
-      if unprototypedFwd d f && !seen.contains f.symbol then out := out.insert i
+      -- (Nor its own parameters' declarators, before the definition's
+      -- prototype is in scope: the entry's statements, `n ? f(0, 0) : 2`.)
+      let entryRefs : Std.HashSet String := match f.body with
+        | some b =>
+          let ss := match b.body with | .block _ ss => ss | s => #[s]
+          let lead := ss.toList.takeWhile fun st => match st with
+            | .vlaBound .. | .expr _ => true
+            | _ => false
+          lead.foldl (fun acc st => foldS nodeGlobals (fun acc _ => acc) acc st) {}
+        | none => {}
+      if unprototypedFwd d f && !seen.contains f.symbol && !entryRefs.contains f.symbol then
+        out := out.insert i
       if let some b := f.body then
         seen := foldS nodeGlobals (fun acc _ => acc) seen b.body
     return out
