@@ -54,7 +54,7 @@ Array elements are not named constants, nor are the members of a union
 other than the one initialised (C23 6.6p16). -/
 def namedConstant (s : State) (x : Expr) : Option StaticInit :=
   match _h : x.node with
-  | .var (.global sym) => s.constants[sym]?
+  | .var (.global sym _) => s.constants[sym]?
   | .var (.local n) => s.fn.bind (·.constants[n]?)
   | .member y c i | .bitField y c i =>
     match namedConstant s y with

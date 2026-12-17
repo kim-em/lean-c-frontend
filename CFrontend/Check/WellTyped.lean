@@ -1253,7 +1253,9 @@ def constInit (sym : String) : Option StaticInit :=
 /-- The initialiser of a named constant (C23 6.6p7): a const object with
 a static initialiser, or a member of one. -/
 def namedInit : Expr → Option StaticInit
-  | .mk (.var (.global s)) _ _ _ => constInit p s
+  -- (Through the entry's own name only: the elaborator does not fold a
+  -- read through another name of the symbol.)
+  | .mk (.var (.global s none)) _ _ _ => constInit p s
   | .mk (.member y _ i) _ _ _ =>
     match namedInit y with
     | some (.struct ms) => ms[i]?
@@ -1301,7 +1303,7 @@ mutual
 at offset 0 or the size of the real type. -/
 def lvalAddr (ld : Bool) : Nat → Expr → Option (String × Int)
   | 0, _ => none
-  | n + 1, .mk (.var (.global s)) _ _ _ => some (s, 0)
+  | n + 1, .mk (.var (.global s _)) _ _ _ => some (s, 0)
   | n + 1, .mk (.stringLit s) _ _ _ => some (s, 0)
   | n + 1, .mk (.member x c i) _ _ _ =>
     match lvalAddr ld n x, memberOf p c i with
@@ -2665,17 +2667,30 @@ inductive ExprWT : Env → Expr → Prop
   | varLocal : Common Γ T cat → cat = .lvalue → (n ∈ Γ.scope ∨ (n, true) ∈ Γ.vmLive) →
       v ∈ Γ.vars → v.name = n →
       T.erase = v.type.erase → ExprWT Γ (.mk (.var (.local n)) T cat loc)
-  /-- An object with static or thread storage duration, by symbol. Its
-  type is the one declared where it is referred to, which is compatible
+  /-- An object with static or thread storage duration, by symbol, through
+  the entry's own name (`name` none). Its type is the one declared where it is referred to, which is compatible
   with the object's final (composite) type (6.2.7p2, p4). -/
   | varGlobal : Common Γ T cat → cat = .lvalue → g ∈ Γ.prog.globals.toList → g.symbol = s →
       T.quals = g.type.quals → Compatible Γ.target Γ.prog T.ty g.type.ty →
       ExprWT Γ (.mk (.var (.global s)) T cat loc)
-  /-- A function designator, by symbol (6.5.1p2), of a function type
-  compatible with the function's final (composite) type (6.2.7p2, p4). -/
+  /-- A function designator, by symbol (6.5.1p2), through the entry's own
+  name, of a function type compatible with the function's final (composite) type (6.2.7p2, p4). -/
   | varFunction : Common Γ T cat → cat = .lvalue → f ∈ Γ.prog.functions.toList →
       f.symbol = s → T.quals = {} → Compatible Γ.target Γ.prog T.ty (.function f.type) →
       ExprWT Γ (.mk (.var (.global s)) T cat loc)
+  /-- An object through another C name `n` of its symbol
+  (`Program.sharedGlobals`, decision 39): the symbol is an object's, and
+  the type is compatible with that name's own type. -/
+  | varSharedGlobal : Common Γ T cat → cat = .lvalue → g ∈ Γ.prog.sharedGlobals.toList → g.name = n →
+      g.symbol = s → (∃ o ∈ Γ.prog.globals.toList, o.symbol = s) →
+      T.quals = g.type.quals → Compatible Γ.target Γ.prog T.ty g.type.ty →
+      ExprWT Γ (.mk (.var (.global s (some n))) T cat loc)
+  /-- A function designator through another C name `n` of its symbol
+  (`Program.sharedFunctions`), of a type compatible with that name's. -/
+  | varSharedFunction : Common Γ T cat → cat = .lvalue → f ∈ Γ.prog.sharedFunctions.toList →
+      f.name = n → f.symbol = s → (∃ o ∈ Γ.prog.functions.toList, o.symbol = s) → T.quals = {} →
+      Compatible Γ.target Γ.prog T.ty (.function f.type) →
+      ExprWT Γ (.mk (.var (.global s (some n))) T cat loc)
   | intConst : Common Γ T cat → IntConstOK Γ v T cat → ExprWT Γ (.mk (.intConst v) T cat loc)
   /-- A constant `sizeof` (6.5.3.4p2). -/
   | sizeofType : Common Γ T cat → SizeofOK Γ A v T cat → ExprWT Γ (.mk (.sizeofType A v) T cat loc)
@@ -3495,6 +3510,13 @@ structure WellTyped (t : Target) (p : Program) : Prop where
   strings : ∀ s ∈ p.strings.toList, StringWF t s
   globals : ∀ g ∈ p.globals.toList, GlobalWT t p g
   functions : ∀ f ∈ p.functions.toList, FunctionWT t p f
+  /-- The other C names of the symbols (decision 39): their names are
+  distinct, so a reference through one resolves to one entity, and each is
+  well typed as an entry is (the body of an inline definition among them
+  included). -/
+  sharedNames : (p.sharedGlobals.toList.map (·.name) ++ p.sharedFunctions.toList.map (·.name)).Nodup
+  sharedGlobals : ∀ g ∈ p.sharedGlobals.toList, GlobalWT t p g
+  sharedFunctions : ∀ f ∈ p.sharedFunctions.toList, FunctionWT t p f
   /-- The types of the file-scope typedef names (which tools, and the layout
   output, name types by) refer to existing composites and enums. -/
   typedefs : ∀ td ∈ p.typedefs.toList, tyOK t p td.2.ty = true

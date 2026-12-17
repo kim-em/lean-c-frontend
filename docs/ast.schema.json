@@ -1228,6 +1228,10 @@
             },
             "symbol": {
               "type": "string"
+            },
+            "name": {
+              "description": "The C identifier the reference names, when it is another name of the symbol (sharedGlobals, sharedFunctions; docs/AST.md, Objects); optional, absent for a reference through the entry's own name.",
+              "type": "string"
             }
           },
           "required": [

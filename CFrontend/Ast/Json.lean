@@ -773,7 +773,11 @@ def wCmpKind : CmpKind → EncM Unit
 
 def wVarRef : VarRef → EncM Unit
   | .local n => do kindObj "local"; key "name"; wStr n; close
-  | .global s => do kindObj "global"; key "symbol"; wStr s; close
+  | .global s n => do
+    kindObj "global"; key "symbol"; wStr s
+    -- Optional, omitted for a reference through the entry's own name.
+    if let some n := n then key "name"; wStr n
+    close
 
 def wStep : SubobjectStep → EncM Unit
   | .member c i => do kindObj "member"; key "composite"; wNat c; key "index"; wNat i; close
@@ -1528,7 +1532,9 @@ def decCmpKind (j : Json) : DecM CmpKind := do
 def decVarRef (j : Json) : DecM VarRef := do
   match ← kindOf j "a variable reference" with
   | "local" => let fs ← fields j "a variable reference" #["kind", "name"]; return .local (← fld fs "name" decStr)
-  | "global" => let fs ← fields j "a variable reference" #["kind", "symbol"]; return .global (← fld fs "symbol" decStr)
+  | "global" =>
+    let fs ← fieldsOpt j "a variable reference" #["kind", "symbol"] #["name"]
+    return .global (← fld fs "symbol" decStr) (← fldD fs "name" none (some <$> decStr ·))
   | k => within ".kind" (fail s!"unknown variable reference kind \"{k}\"")
 
 def decStep (j : Json) : DecM SubobjectStep := do

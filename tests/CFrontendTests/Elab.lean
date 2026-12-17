@@ -307,6 +307,32 @@ def asmNames : List TestCase :=
    checkEq "a section of another name does not apply to the definition"
      (objectSymbols gnu17 "extern int sz __asm__(\"z\") __attribute__((section(\"s\"))); int z = 3; int *p = &sz;")
      [("z", "z", none), ("p", "p", none)],
+   check "a call through another name of the symbol records that name"
+     ((((progOf "int g(void) __asm__(\"f\"); inline int f(void) { return 1; } int h(void) { return g() + f(); }").functions.find?
+        (·.name == "h")).bind (·.body)).any fun b =>
+        Stmt.namesGlobal (fun _ => true) b.body &&
+        (foldS (fun acc (e : Ast.Expr) => match e.node with
+          | .var (.global s n) => acc.push (s, n)
+          | _ => acc) (fun acc _ => acc) #[] b.body) == #[("f", some "g"), ("f", none)]),
+   check "the checker accepts a reference through another name, of that name's type"
+     ((Check.checkWellTyped Target.x86_64_linux
+        (progOf "struct A { int a; }; struct B { int b; }; int fa(struct A *) __asm__(\"gb\"); int gb(struct B *p) { return p->b; } int u(struct A *a) { return fa(a); }")).toOption.isSome),
+   check "the checker rejects a reference through a name that is not another name of the symbol"
+     (let p := progOf "int g(void) __asm__(\"f\"); int f(void) { return 1; } int h(void) { return g(); }"
+      let ren : Ast.Expr → Ast.Expr := fun e => match e with
+        | .mk (.var (.global s (some _))) t c l => .mk (.var (.global s (some "zz"))) t c l
+        | e => e
+      let rec rw : Ast.Expr → Ast.Expr
+        | .mk (.conv k x a b) t c l => .mk (.conv k (rw x) a b) t c l
+        | .mk (.call fn args ft) t c l => .mk (.call (rw fn) args ft) t c l
+        | e => ren e
+      let fixS : Ast.Stmt → Ast.Stmt
+        | .block ls ss => .block ls (ss.map fun | .ret (some e) => .ret (some (rw e)) | s => s)
+        | s => s
+      let p' := { p with functions := p.functions.map fun f =>
+        { f with body := f.body.map fun b => { b with body := fixS b.body } } }
+      (Check.checkWellTyped Target.x86_64_linux p).toOption.isSome &&
+        (Check.checkWellTyped Target.x86_64_linux p').toOption.isNone),
    check "the other names survive the JSON round trip"
      ((JsonCodec.roundTrip (progOf "int g(void) __asm__(\"f\") __attribute__((weak)); inline int f(void) { return 1; } int h(void) { return g(); }")).toOption.isSome)]
 

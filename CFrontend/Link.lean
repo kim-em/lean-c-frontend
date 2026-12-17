@@ -112,7 +112,7 @@ partial def mapE (r : Remap) : Expr → Expr
 partial def mapN (r : Remap) (n : ExprNode) : ExprNode :=
   let e := mapE r
   match n with
-  | .var (.global s) => .var (.global (r.sym s))
+  | .var (.global s n) => .var (.global (r.sym s) n)
   | .stringLit s => .stringLit (r.sym s)
   | .sizeofType t v => .sizeofType (mapQT r t) v
   | .alignofType t v => .alignofType (mapQT r t) v

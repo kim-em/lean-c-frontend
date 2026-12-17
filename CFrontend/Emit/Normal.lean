@@ -169,7 +169,7 @@ expression (`Elab.Fenv.pureConst`), or a read of the `__lcf_fenv` object
 `--emit=c` prints for one, is its value. -/
 def fenvOperand (p : Program) (t : Target) (x : Expr) : Expr :=
   let y := match x.node with
-    | .conv .lvalue (.mk (.var (.global s)) _ _ _) _ _ => (fenvConstOf p s).getD x
+    | .conv .lvalue (.mk (.var (.global s _)) _ _ _) _ _ => (fenvConstOf p s).getD x
     | _ => x
   if !Elab.Fenv.pureConst y then x else
   let ty := x.ty.unqual
@@ -404,8 +404,11 @@ def unKwRefs (t : String) : String := Id.run do
 there. -/
 def callArgs (p : Program) (fn : Expr) (args : Array Expr) (ft : FunType) : Array Expr := Id.run do
   if ft.prototyped then return args
-  let .conv .functionDecay (.mk (.var (.global sym)) _ _ _) _ _ := fn.node | return args
-  let some fd := p.functions.find? (·.symbol == sym) | return args
+  let .conv .functionDecay (.mk (.var (.global sym n)) _ _ _) _ _ := fn.node | return args
+  let fd? : Option FunctionDecl := match n with
+    | some n => p.sharedFunctions.find? (·.name == n)
+    | none => p.functions.find? (·.symbol == sym)
+  let some fd := fd? | return args
   let pt := listedType fd
   if !pt.prototyped || pt.variadic || pt.params.length != args.size then return args
   return (args.zip pt.params.toArray).map fun (a, q) =>
@@ -520,7 +523,7 @@ def pathType (p : Program) (t : QualType) (path : Array SubobjectStep) : QualTyp
 def isStringArray (c : BCtx) (x : Expr) : Bool :=
   match x.node with
   | .stringLit _ => true
-  | .var (.global g) => (c.p.globals.find? (·.symbol == g)).any (·.name.startsWith "__str_")
+  | .var (.global g _) => (c.p.globals.find? (·.symbol == g)).any (·.name.startsWith "__str_")
   | _ => false
 
 /-- `*(volatile T *)&v` for a local `v` of variably modified type `T`, a
@@ -669,7 +672,8 @@ partial def px (e : Expr) : B String := do
   let pf (fe : Bool) (x : Expr) : B String := if fe then px (fenvOperand c.p c.t x) else px x
   match e.node with
   | .var (.local n) => localName n
-  | .var (.global s) =>
+  | .var (.global s (some n)) => return "@" ++ target c.ext c.strs s ++ "/" ++ n
+  | .var (.global s none) =>
     match fenvConstOf c.p s with
     | some k => px k
     | none => return "@" ++ target c.ext c.strs s
@@ -728,7 +732,7 @@ partial def px (e : Expr) : B String := do
     let st := Elab.tablesState { target := c.t } c.p
     let size (t : CType) : Option Nat := (Elab.typeLayout st t).map (·.size)
     match pointee? dst, pointee? src, (stripConvs n).node with
-    | some d, some (.mk (.var (.global g)) _ _ _), .intConst k =>
+    | some d, some (.mk (.var (.global g _)) _ _ _), .intConst k =>
       let some gv := c.p.globals.find? (·.symbol == g) | plain
       if k < 0 || size d.ty.ty != some k.toNat then return ← plain
       let gsize := size gv.type.ty

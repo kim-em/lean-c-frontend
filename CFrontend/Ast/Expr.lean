@@ -143,8 +143,12 @@ inductive UnaryArith where
 inductive VarRef where
   /-- A local variable or parameter, by its unique name in the function. -/
   | local (name : String)
-  /-- An object or function with static or thread storage, by symbol. -/
-  | global (symbol : String)
+  /-- An object or function with static or thread storage, by symbol, and
+  the C identifier the reference names when that is another name of the
+  symbol (`Program.sharedGlobals`, `Program.sharedFunctions`); `none` for
+  a reference through the entry's own name (`Program.globals`,
+  `Program.functions`). -/
+  | global (symbol : String) (name : Option String := none)
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 /-- An automatic object or parameter of a function. -/
@@ -1188,7 +1192,7 @@ compound literals included). -/
 def Expr.namesGlobal (P : String → Bool) : Expr → Bool
   | .mk n _ _ _ => ExprNode.namesGlobal P n
 def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
-  | .var (.global n) => P n
+  | .var (.global n _) => P n
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => false
   | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _

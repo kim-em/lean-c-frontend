@@ -775,6 +775,26 @@ requirement `hardwarefloat`).
   declares the other names, with their labels, after the entries, and
   `--emit=summary` lists them as `shared object` and `shared function`
   (and now shows `weak`). `Link.link` drops them.
+- **References record the C name they were made through** (#153,
+  decision 39; in place in version 1; changes the `WellTyped`
+  judgement). `VarRef.global` has a second field, `name : Option String`
+  (default `none`): `none` for a reference through the entry's own name,
+  `some n` through another name `n` of the symbol (`sharedGlobals`,
+  `sharedFunctions`), with the type it was made with, compatible with
+  `n`'s own. Before, such a reference named the entry, through `*(T *)&x`
+  when the types were incompatible; that cast is no longer made. A
+  `match` on `VarRef` needs the field: the pattern `.global s` now means
+  `.global s none` only. JSON: the optional member `"name":S` of a global
+  variable reference. `WellTyped` gains `ExprWT.varSharedGlobal` and
+  `ExprWT.varSharedFunction` (the symbol is an entry's, and the type is
+  compatible with that name's), and requires the other names to be
+  distinct and well typed (`sharedNames`, `sharedGlobals`,
+  `sharedFunctions`); the checker and its soundness proof follow. A call
+  through `g` after `int g(void) __asm__("f");` can now be told from one
+  through `f`, so a consumer can call the external definition of `f` for
+  it even when `f` is an inline definition. `--emit=c` prints such a
+  reference as that name and each entry with its own attributes, so the
+  output elaborates to the same program, `ownAttrs` included.
 
 - **CI has two tiers** (decision 32): per-push CI runs the build, the
   audit and `scripts/test.sh --quick`; the nightly workflow runs the full

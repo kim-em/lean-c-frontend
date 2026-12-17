@@ -112,7 +112,7 @@ def getMember (c : CompositeId) (i : Nat) (loc : SrcPos) : M (Composite × Membe
 def directCallee? (fn : Expr) : Option String :=
   match fn.node with
   | .conv .functionDecay x _ _ => match x.node with
-    | .var (.global s) => some s
+    | .var (.global s _) => some s
     | _ => none
   | _ => none
 
@@ -191,7 +191,7 @@ partial def localPath (pure : Std.HashSet String) (e : Expr) : Bool :=
 objects and calls only functions in `pure`. -/
 partial def exprPure (pure : Std.HashSet String) (e : Expr) : Bool :=
   match e.node with
-  | .var (.global _) => (e.ty.ty matches .function _)
+  | .var (.global _ _) => (e.ty.ty matches .function _)
   | .var (.local _) | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => true
   | .deref p _ => localAddr pure p
   | .call fn args _ =>
@@ -1699,7 +1699,7 @@ def evalLV (dn : Nat) (e : Expr) : M LVal := do
     let s ← get
     let some id := s.frame.locals[n]? | internal loc s!"local object '{n}' is not live"
     return { ptr := .addr id 0, ty := e.ty, align := ← typeAlign e.ty.ty }
-  | .var (.global sym) | .stringLit sym =>
+  | .var (.global sym _) | .stringLit sym =>
     let some id := (← get).symbols[sym]? | internal loc s!"unknown symbol '{sym}'"
     return { ptr := .addr id 0, ty := e.ty, align := ← typeAlign e.ty.ty }
   | .deref x _ =>

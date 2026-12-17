@@ -151,7 +151,7 @@ def funcTests : List TestCase :=
 def symbolTests : List TestCase :=
   let (p, d) := elabC "extern int g; int *p = &g; int f(void); int h(void) { return f() + g; }\nextern int g __asm__(\"renamed\"); int f(void) __asm__(\"ff\");"
   let refs := (nodesOf p "h").filterMap fun e => match e.node with
-    | .var (.global s) => some s
+    | .var (.global s _) => some s
     | _ => none
   let flat := ((p.globals.find? (·.name == "p")).bind (·.init)).map (·.flat)
   let (q, dq) := elabC "int g __asm__(\".str.0\") = 1; char *p = \"x\"; char *r = \"y\"; int h __asm__(\".str.3\") = 2;"

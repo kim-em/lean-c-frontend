@@ -34,21 +34,22 @@ namespace Symbols
 
 /-- How references are renamed: `sym` gives the final symbol of a symbol or
 key, and `retarget` the replacement of a reference (of the given type) to a
-key whose entity is not the symbol's owner, when its type needs one. -/
+key whose entity is not the symbol's owner: one that names the owner's
+symbol and the entity's name. -/
 structure Renaming where
   sym : String → String
   retarget : String → QualType → SrcPos → Option Expr := fun _ _ _ => none
 
 mutual
 partial def expr (f : Renaming) : Expr → Expr
-  | .mk n@(.var (.global s)) ty cat loc =>
+  | .mk n@(.var (.global s none)) ty cat loc =>
     match f.retarget s ty loc with
     | some e => e
     | none => .mk (node f n) ty cat loc
   | .mk n ty cat loc => .mk (node f n) ty cat loc
 
 partial def node (f : Renaming) : ExprNode → ExprNode
-  | .var (.global s) => .var (.global (f.sym s))
+  | .var (.global s n) => .var (.global (f.sym s) n)
   | .stringLit s => .stringLit (f.sym s)
   | n@(.var (.local _)) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst ..)
   | n@(.sizeofType ..) | n@(.alignofType ..) => n
@@ -137,17 +138,6 @@ structure SymGroup where
   isFunction : Bool
   members : Array Nat := #[]
 
-/-- The reference `*(T *)&x` to the owner `x` of a symbol, of type `own`,
-for a reference of type `T` made through another entity of the symbol: the
-owner's object or code, through the type the reference was made with. A
-function designator is decayed rather than having its address taken. -/
-def retargetRef (isFunction : Bool) (sym : String) (own T : QualType) (loc : SrcPos) : Expr :=
-  let x : Expr := .mk (.var (.global sym)) own .lvalue loc
-  let addr : Expr :=
-    if isFunction then .mk (.conv .functionDecay x false false) (.ofType (.pointer own)) .rvalue loc
-    else .mk (.addrOf x) (.ofType (.pointer own)) .rvalue loc
-  .mk (.deref (.mk (.conv .pointerToPointer addr false false) (.ofType (.pointer T)) .rvalue loc) false) T .lvalue loc
-
 /-- The keys (`linkKey`) a program's references name, in its function
 bodies and static initialisers, before `resolveSymbols` replaces them: the
 C names that are referenced, for the symbol attributes (`symbolAttrsOf`).
@@ -205,9 +195,9 @@ symbol, the one that defines it (two definitions are an error), or else the
 first declared, is the program's entry for it (`Program.globals`,
 `Program.functions`), with the symbol's attributes (`symbolAttrsOf`, and
 its own as `ownAttrs` when they differ); the others are in
-`Program.sharedGlobals` and `Program.sharedFunctions`. References through
-the others name the entry, through their own type (`retargetRef`) when that
-is not compatible with its type. -/
+`Program.sharedGlobals` and `Program.sharedFunctions`. A reference through
+one of the others names the entry's symbol and that name
+(`VarRef.global`), with the type it was made with. -/
 def resolveSymbols : ElabM Unit := do
   -- The tables are taken out of the state, and nothing else refers to
   -- them, so that the rewrite below, which renames every reference of the
@@ -248,7 +238,7 @@ def resolveSymbols : ElabM Unit := do
   -- The C names the program refers to, by key.
   let refs := referencedKeys globals functions
   -- Non-owner entity (by key) ↦ its owner's index and type.
-  let mut ownerOf : Std.HashMap String (Nat × QualType) := {}
+  let mut ownerOf : Std.HashMap String (Nat × String) := {}
   let mut dropG : Std.HashSet Nat := {}
   let mut dropF : Std.HashSet Nat := {}
   for sym in order do
@@ -288,12 +278,10 @@ def resolveSymbols : ElabM Unit := do
       let (n, loc) := if isF then (functions[i]!.name, functions[i]!.loc) else (globals[i]!.name, globals[i]!.loc)
       error loc "decl.redefinition" s!"redefinition of the symbol '{sym}' by '{n}' (assembler names make them one symbol)"
     let owner := (emitting[0]? <|> defs[0]?).getD grp.members[0]!
-    let own : QualType :=
-      if isF then (functions[owner]?.map fun fd => QualType.ofType (.function fd.type)).getD default
-      else (globals[owner]?.map (·.type)).getD default
     for i in grp.members do
       if i == owner then continue
-      ownerOf := ownerOf.insert (linkKey isF i) (owner, own)
+      let name := if isF then (functions[i]?.map (·.name)).getD "" else (globals[i]?.map (·.name)).getD ""
+      ownerOf := ownerOf.insert (linkKey isF i) (owner, name)
       if isF then dropF := dropF.insert i else dropG := dropG.insert i
     -- The symbol's attributes, from the names that define or refer to it.
     let ownA (i : Nat) : SymbolAttrs :=
@@ -341,21 +329,12 @@ def resolveSymbols : ElabM Unit := do
   for h : i in [0:functions.size] do keys := keys.insert (linkKey true i) functions[i].symbol
   let sym (s : String) : String :=
     if s.startsWith "\x00" then keys.getD s s else renamed.getD s s
-  -- A reference through a non-owner names the owner, through its own type
-  -- when that is not compatible with the owner's.
+  -- A reference through a non-owner names the owner's symbol and its own
+  -- name, with the type it was made with (compatible with that name's).
   let retarget (s : String) (T : QualType) (loc : SrcPos) : Option Expr := do
-    let (o, own) ← ownerOf[s]?
+    let (o, name) ← ownerOf[s]?
     let isF := s.startsWith "\x00f"
-    let compatible := if isF then
-        match T.ty, own.ty with
-        | .function a, .function b => compatibleFun st a b
-        | _, _ => false
-      -- The reference keeps the object's exact qualifiers (an aligned
-      -- typedef's alignment included).
-      else compatibleQual st T own && T.quals == own.quals
-    let osym := sym (linkKey isF o)
-    if compatible then some (.mk (.var (.global osym)) T .lvalue loc)
-    else some (retargetRef isF osym own T loc)
+    some (.mk (.var (.global (sym (linkKey isF o)) (some name))) T .lvalue loc)
   let f : Symbols.Renaming := { sym, retarget }
   let fixInit (gi : GlobalInit) : GlobalInit :=
     { gi with typed := Symbols.staticInit f gi.typed, flat := gi.flat.map (Symbols.dataItem sym) }

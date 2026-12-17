@@ -5,7 +5,8 @@
    GCC); the program has one entry for the symbol, and the other names
    apart. A name whose type is
    incompatible with that entity's (glibc's stat and stat64 with
-   _FILE_OFFSET_BITS=64) designates its code through its own type.
+   _FILE_OFFSET_BITS=64) designates the symbol through its own name and
+   type.
    References made before a redeclaration completes a type keep the type
    visible where they occur (C11 6.2.7p4). */
 typedef void (*handler)(int);

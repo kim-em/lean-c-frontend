@@ -610,9 +610,13 @@ Each `GlobalVar` records:
   it, or else the first declared. The others are in `sharedGlobals`, each
   with that entry's `symbol` (so a consumer finds the entry by the symbol),
   status `declaration`, no initialiser, and its own `attrs`. A reference
-  through another of the names names the entry, and when its type is not
-  compatible with the entry's it is `*(T *)&x` (for a function, through
-  `x` decayed), where `T` is the type it was made with. Two definitions of
+  records the C identifier it was made through: `var (global s none)`
+  through the entry's own name, and `var (global s (some n))` through the
+  other name `n`, with the type it was made with, compatible with `n`'s
+  own (which need not be compatible with the entry's: glibc declares `stat`
+  with the label `stat64` under `_FILE_OFFSET_BITS=64`). So a call `g()`
+  after `int g(void) __asm__("f");` is a call through `g`, which is not
+  inline, even when `f` is an inline definition. Two definitions of
   one symbol are an error (`decl.redefinition`), and so is a symbol shared
   by an object and a function (`decl.redeclared`).
 
@@ -2840,8 +2844,9 @@ typedef name a type was written with is not used.
   of a symbol (`sharedGlobals`, `sharedFunctions`) are declared after the
   entries, each with its own type, attributes and the label, and an
   inline definition among them is printed as the others are; a reference
-  through one of them is printed as the entry's name (*Objects*), whose
-  attributes the output gives the symbol's.
+  through one of them is printed as that name, and each entry with its own
+  attributes (`ownAttrs` when present), so that elaborating the output
+  gives the symbol's attributes again (*Objects*).
 - Generated names contain a `.`, which no C identifier contains: string
   literals `.str.N`, lifted block-scope statics `x.N`, compound literals
   `__compound_literal.N`, and locals renamed to resolve shadowing, `x.N`. They are
@@ -3351,8 +3356,8 @@ static data, and every function body, under the normalisation above:
   the symbols (`sharedGlobals`, `sharedFunctions`) by name, each after
   `shared NAME` and listed as an entry is (its symbol, own attributes and
   type), the body of one that is an inline definition among the bodies;
-  an entry's `ownAttrs` are not listed (the output gives it the symbol's
-  attributes);
+  a reference through one of them as `@SYMBOL/NAME`; an entry's
+  `ownAttrs` are not listed (its `attrs`, the symbol's, are);
 - bodies one statement per line, expressions as typed prefix terms
   (`(+.s32 v1 2:int)`, the arithmetic kind after the operator). Locals and
   parameters are named `v1`, `v2`, ... in the order of their first use
@@ -3670,7 +3675,7 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 
 | `kind` | members after `type`, `cat`, `loc` |
 |---|---|
-| `var` | `v`: `{"kind":"local","name":S}` or `{"kind":"global","symbol":S}` |
+| `var` | `v`: `{"kind":"local","name":S}` or `{"kind":"global","symbol":S}`, then, for a reference through another name of the symbol (*Objects*), `"name":S` (optional: absent means the entry's own name) |
 | `intConst` | `value`: I |
 | `floatConst` | `bits`: bit pattern |
 | `complexConst` | `re`, `im`: bit patterns of the parts |
