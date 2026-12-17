@@ -6,7 +6,7 @@ testDriver = "tests"
 [[require]]
 name = "hardwarefloat"
 git = "https://github.com/kim-em/lean-hardware-float"
-rev = "150d178c72c937ba2961b05c6188db5c6a010533"
+rev = "030807f8bd929ce34eda7fadeb0fca2bf5cbc990"
 
 [[lean_lib]]
 name = "CFrontend"
