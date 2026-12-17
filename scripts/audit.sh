@@ -59,8 +59,20 @@ lake build CFrontend CFrontendTests lean-cfront tests audit
 out_dir=$(mktemp -d "${TMPDIR:-/tmp}/audit.XXXXXX")
 trap 'rm -rf "$out_dir"' EXIT
 export AUDIT_OUT="$out_dir"
+# With the Lake artifact cache on, some .olean files exist only in the cache;
+# scripts/cached-oleans.py mirrors the build's library directories with them,
+# and the mirrors replace those directories in the search path.
+lean_path=$(lake env printenv LEAN_PATH)
+if [ "${LAKE_ARTIFACT_CACHE:-}" = true ]; then
+  libs=$(printf '%s\n' "$lean_path" | tr ':' '\n' | grep -F "$PWD/.lake/" || true)
+  rest=$(printf '%s\n' "$lean_path" | tr ':' '\n' | grep -vF "$PWD/.lake/" | paste -sd: -)
+  mirrors=$(python3 -I scripts/cached-oleans.py "$out_dir/oleans" \
+    "${LAKE_CACHE_DIR:-$HOME/.cache/lake}" $libs | paste -sd: -)
+  lean_path="$mirrors${rest:+:$rest}"
+fi
+export AUDIT_LEAN_PATH="$lean_path"
 printf '%s\0' "${modules[@]}" | lake env xargs -0 -P "$jobs" -n 1 sh -c '
-  .lake/build/bin/audit "$1" > "$AUDIT_OUT/$1.out" 2>&1; echo $? > "$AUDIT_OUT/$1.rc"' audit
+  LEAN_PATH=$AUDIT_LEAN_PATH .lake/build/bin/audit "$1" > "$AUDIT_OUT/$1.out" 2>&1; echo $? > "$AUDIT_OUT/$1.rc"' audit
 total=0; problems=0; status=0
 for m in "${modules[@]}"; do
   out=$(cat "$out_dir/$m.out" 2> /dev/null || true)
