@@ -294,10 +294,18 @@ environment's search list is the roots' names, the primary file `f.c` is
 so every path the preprocessor forms is logical; these are the names in
 source locations, `__FILE__`, `__BASE_FILE__` and the canonical names that
 `#pragma once` compares. The pinned host (`Pinned.host`) maps a logical
-path to the disk through the binding, after normalizing it (`.` and empty
-components dropped, `..` taken back): an absolute name, a path in no root,
-a path that leaves its root through `..`, and a file whose real path is in
-no root (through a symbolic link) are the error `pinned.path`. The
+path to the disk through the binding (`Pinned.resolve`): an absolute name,
+a path whose first component is no root, a path that leaves every root
+through `..` (lexically: `src/../include/a.h` from `project/src` is in the
+root of `project/include`), a frontend path that leaves the root
+`frontend`, and a file whose real path is in no root (through a symbolic
+link) are the error `pinned.path`, for a query that only asks whether the
+file exists as for one that reads it. Frontend paths are normalized
+(`<./stddef.h>` is the frontend's `stddef.h`). The primary file is checked
+before it is opened: it must be a relative path that stays in the source
+root, and a regular file whose real path is in some root. Only regular
+files are files (by their metadata): a directory, a FIFO or a device is
+never opened. The
 external preprocessor is never used. A `#line` directive's file name is
 source text, kept as written.
 
@@ -306,23 +314,35 @@ source text, kept as written.
 observation once, in the order first made (the primary file's read
 first): every lookup, whether a regular file is at a path a query looked
 at (misses included); every read, with the SHA-256 of the file's raw
-bytes (or that it could not be read); and every file's canonical identity,
-the logical path of its real path in the first root, in manifest order,
-that contains it (roots may overlap; two paths to one file get one
-identity). Every query of every route (`#include`, `#include_next`,
-`#import`, `#embed`, `__has_include`, `__has_include_next`, `__has_embed`,
-existence-only ones included) reaches the disk only through these three
-observations (the preprocessor's `Host`), and its other inputs (the
-header name, `__has_embed`'s parameters) are in the bytes of the file it
-is in, which are hashed: so equal observations give equal answers, and
-replaying the observations recomputes every query's answer
-(`__has_embed("d.bin" limit(0))` and `limit(1)` differ through the
-recorded bytes of `d.bin`). The frontend's own headers are hashed like
-any file. The record also has the manifest's SHA-256 (of its canonical
+bytes (or that it could not be read); and the canonical identity of every
+file found or read, the logical path of its real path in the first root,
+in manifest order, that contains it (roots may overlap; two paths to one
+file get one identity). A file's bytes are read only when the
+preprocessor reads it: one that a query only finds (`__has_include`) is
+in `Run.env` as an existence marker (`readable` false, no contents).
+Every query of every route (`#include`, `#include_next`, `#import`,
+`#embed`, `__has_include`, `__has_include_next`, `__has_embed`, `#pragma
+GCC dependency`, existence-only ones included) reaches the disk only
+through these observations (the preprocessor's `Host`), and the record
+also keeps each effective query once, with its parameters and its answer
+(`InternalCpp.FileQuery`, which the preprocessor reports through
+`Host.onQuery`): a search for a header name (the operation, the name,
+quoted or angled, the including file's directory, the search list entry
+it starts from, and the path found or none), and the availability of a
+resource for `__has_embed` or `#embed` (its `limit` and whether every
+parameter is supported, and the answer). So `__has_embed("d.bin"
+limit(0))` and `limit(1)` are two records, with answers 2 and 1. The
+frontend's own headers are hashed like any file. The record also has the manifest's SHA-256 (of its canonical
 form, `Manifest.toJson`) and the primary file. Its JSON form,
 `{"format":"cfrontend/record","version":1,"manifest":H,"main":P,"events":[E...]}`,
 has one event per line: `{"lookup":P,"found":B}`, `{"read":P,"sha256":H}`
-or `{"read":P,"readable":false}`, and `{"identity":P,"canonical":P}`.
+or `{"read":P,"readable":false}`, `{"identity":P,"canonical":P}`, and the
+queries `{"query":OP,"name":N,"quoted":B,"dir":D,"start":K,"found":P|null}`
+(`dir` omitted when the including file's directory is not searched) and
+`{"query":OP,"path":P,"limit":K,"supported":B,"answer":K|null}` (`limit`
+omitted when there is none; `answer` null when `#embed` cannot read the
+resource), with `OP` the directive or operator (`#include`,
+`__has_embed`).
 `Run.env` is the environment with every file read or found added under
 its logical path, and `elaborateBytes` on it, with `Run.source` and
 `Run.file`, gives `Run.result`.
@@ -389,8 +409,10 @@ lean_lib Consumer where
 ```
 
 `check M.json...` replays every expected record of each manifest, every
-lookup (misses included), every canonical identity, and the raw bytes of
-every recorded file (SHA-256, no newline normalization), and prints a
+lookup (misses included), every canonical identity, the raw bytes of
+every recorded file (SHA-256, no newline normalization) and every query
+(recomputing its answer), with the path errors that gives (a recorded
+miss that has become a symbolic link out of every root), and prints a
 SHA-256 over the manifests' bytes, the records' bytes and the
 observations. Lake mixes a library's `extraDepTargets` traces into each of
 its modules' traces, which key both the build directory and the artifact

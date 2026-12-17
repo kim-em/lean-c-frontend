@@ -21,12 +21,15 @@ on where a checkout is.
 Elaborating in a pinned environment (`Pinned.run`) uses the built-in
 preprocessor only, and records what it observed of the disk (`Record`):
 every lookup with its answer, misses included, every file read with the
-SHA-256 of its bytes, and every file's canonical identity. Each query the
-preprocessor makes, by any route (`#include`, `#include_next`, `#import`,
-`#embed`, `__has_include`, `__has_include_next`, `__has_embed`), reaches
-the disk only through these three observations (the preprocessor's
-`Host`), so equal observations give equal answers to every query: replaying
-the record (`replay`) recomputes them. The record is compared with an
+SHA-256 of its bytes, and the canonical identity of every file found.
+Each query the preprocessor makes, by any route (`#include`,
+`#include_next`, `#import`, `#embed`, `__has_include`,
+`__has_include_next`, `__has_embed`), reaches the disk only through these
+observations (the preprocessor's `Host`), and the record also keeps each
+effective query, with its parameters and its answer
+(`InternalCpp.FileQuery`): replaying the record (`replay`) repeats every
+observation and every query, so it fails when any of them would be
+answered differently. The record is compared with an
 expected one, checked in next to the manifest and written only by an
 explicit update command (`lean-cfront-embed update`); `checked` refuses to
 elaborate without one, and reports the first observation that differs.
@@ -257,8 +260,8 @@ def parseLocalBinding (s : String) : Except String (Array (String × String)) :=
     | (n, .str d) => pure (n, d)
     | (n, _) => throw s!"the directory of the root '{n}' must be a string"
 
-/-- `a/b` with `.` and empty components dropped and `..` taken back, if it
-does not leave the root. -/
+/-- `a/b` with `.` and empty components dropped and `..` taken back: none
+if a `..` has nothing left to take back. -/
 def normalizeRel (parts : List String) : Option (List String) :=
   go [] parts
 where
@@ -270,27 +273,54 @@ where
       | [] => none
     | c :: r => go (c :: acc) r
 
-/-- A logical path: its root and its normalized path in the root. -/
-structure Logical where
-  root : Root
-  rel : String
-  deriving Inhabited
-
-/-- The root and normalized relative path of the logical path `p`, or why
-`p` is not one: an absolute name, a path in no root, or a path that leaves
-its root through `..`. -/
-def resolve (m : Manifest) (p : String) : Except String Logical := do
-  if p.startsWith "/" then throw s!"the absolute name '{p}' is not allowed in a pinned environment"
-  match p.splitOn "/" with
-  | r :: rest =>
-    let some root := m.root? r | throw s!"'{p}' is in no root of the pinned environment"
-    let some parts := normalizeRel rest | throw s!"'{p}' leaves the root '{r}'"
-    return { root, rel := "/".intercalate parts }
-  | [] => throw s!"'{p}' is in no root of the pinned environment"
+/-- The lexical normal form of the absolute path `p`: `.` and empty
+components dropped and `..` taken back (`/a/./b/../c` is `/a/c`; `..` at
+`/` stays there). -/
+def normalizeAbs (p : String) : String :=
+  "/" ++ "/".intercalate (go [] (p.splitOn "/"))
+where
+  go (acc : List String) : List String → List String
+    | [] => acc.reverse
+    | "" :: r | "." :: r => go acc r
+    | ".." :: r => go acc.tail r
+    | c :: r => go (c :: acc) r
 
 /-- `dir/rel`. -/
 def joinDisk (dir rel : String) : String :=
   if rel.isEmpty then dir else if dir.endsWith "/" then dir ++ rel else dir ++ "/" ++ rel
+
+/-- Whether the absolute, normalized path `p` is `d` or inside it. -/
+def within (d p : String) : Bool :=
+  p == d || p.startsWith (if d.endsWith "/" then d else d ++ "/")
+
+/-- Where a logical path is. -/
+inductive Place where
+  /-- The frontend's header of this name (normalized). -/
+  | frontend (name : String)
+  /-- The disk path, which the system resolves (`..` after a symbolic
+  link is the link target's parent). -/
+  | disk (path : String)
+  deriving DecidableEq, Repr
+
+/-- Where the logical path `p` is, with `dirs` the absolute, normalized
+directory of each root but `frontend`: or why `p` is refused. An absolute
+name is refused; so is a path whose first component is no root, a path
+that leaves the root `frontend` through `..`, and one that leaves every
+root through `..` (`src/../inc/a.h` is in the root `inc` if its directory
+is that one). -/
+def resolve (m : Manifest) (dirs : Array (String × String)) (p : String) : Except String Place := do
+  if p.startsWith "/" then throw s!"the absolute name '{p}' is not allowed in a pinned environment"
+  match p.splitOn "/" with
+  | r :: rest =>
+    if (m.root? r).isNone then throw s!"'{p}' is in no root of the pinned environment"
+    if r == frontendRoot then
+      let some parts := normalizeRel rest | throw s!"'{p}' leaves the root '{frontendRoot}'"
+      return .frontend ("/".intercalate parts)
+    let some (_, d) := dirs.find? (·.1 == r) | throw s!"'{p}' is in no root of the pinned environment"
+    let disk := joinDisk d ("/".intercalate rest)
+    if dirs.any fun (_, d) => within d (normalizeAbs disk) then return .disk disk
+    throw s!"'{p}' leaves every root of the pinned environment"
+  | [] => throw s!"'{p}' is in no root of the pinned environment"
 
 /-- Bind each root of `m` but `frontend` to a disk directory: a toolchain
 root under `sysroot`, a package root under `manifestDir`, a machine root
@@ -313,7 +343,8 @@ def bind (m : Manifest) (manifestDir : String) (sysroot : Option String)
 
 /-! ## Records -/
 
-/-- One observation of the disk. -/
+open InternalCpp (FileQuery) in
+/-- One observation of the disk, or one effective query. -/
 inductive Event where
   /-- Whether a regular file is at `path`, which a query looked for. -/
   | lookup (path : String) (found : Bool)
@@ -324,16 +355,35 @@ inductive Event where
   `#import`, include guards): the logical path of its real path, in the
   first root, in manifest order, that contains it. -/
   | identity (path : String) (canonical : String)
+  /-- A query the preprocessor answered, with its parameters and its
+  answer. -/
+  | query (q : FileQuery)
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 namespace Event
 
+/-- The path an event concerns: a query's name, or its resource. -/
 def path : Event → String
   | .lookup p _ | .read p _ | .identity p _ => p
+  | .query (.find _ n ..) => n
+  | .query (.embed _ p ..) => p
 
 /-- What kind of observation it is, for deduplication. -/
 def tag : Event → Nat
-  | .lookup .. => 0 | .read .. => 1 | .identity .. => 2
+  | .lookup .. => 0 | .read .. => 1 | .identity .. => 2 | .query .. => 3
+
+def describeQuery : InternalCpp.FileQuery → String
+  | .find op n q d s f =>
+    let name := if q then s!"\"{n}\"" else s!"<{n}>"
+    let from_ := (match d with | some d => s!" in '{d}', then" | none => "") ++
+      (if n.startsWith "/" then "" else s!" from search directory {s}")
+    s!"{op} {name}{from_} found " ++ (match f with | some f => s!"'{f}'" | none => "nothing")
+  | .embed op p l s a =>
+    let lim := match l with | some l => s!" limit({l})" | none => ""
+    if !s then s!"{op} of '{p}' with a parameter it does not support was 0"
+    else match a with
+      | some a => s!"{op} of '{p}'{lim} was {a}"
+      | none => s!"{op} of '{p}'{lim} could not read it"
 
 def describe : Event → String
   | .lookup p true => s!"the lookup of '{p}' found it"
@@ -341,19 +391,58 @@ def describe : Event → String
   | .read p (some h) => s!"the file '{p}' had SHA-256 {h}"
   | .read p none => s!"the file '{p}' could not be read"
   | .identity p c => s!"the file '{p}' was '{c}'"
+  | .query q => describeQuery q
+
+private def optStr : Option String → Json | some s => .str s | none => .null
+private def optNat : Option Nat → Json | some n => .num n | none => .null
 
 def toJson : Event → Json
   | .lookup p f => .obj #[("lookup", .str p), ("found", .bool f)]
   | .read p (some h) => .obj #[("read", .str p), ("sha256", .str h)]
   | .read p none => .obj #[("read", .str p), ("readable", .bool false)]
   | .identity p c => .obj #[("identity", .str p), ("canonical", .str c)]
+  | .query (.find op n q d s f) =>
+    .obj (#[("query", .str op), ("name", .str n), ("quoted", .bool q)] ++
+      (match d with | some d => #[("dir", .str d)] | none => #[]) ++
+      #[("start", .num s), ("found", optStr f)])
+  | .query (.embed op p l s a) =>
+    .obj (#[("query", .str op), ("path", .str p)] ++
+      (match l with | some l => #[("limit", .num l)] | none => #[]) ++
+      #[("supported", .bool s), ("answer", optNat a)])
 
-def ofJson : Json → Except String Event
+private def natOf? : Json → Option Nat
+  | j => j.int?.bind fun i => if i ≥ 0 then some i.toNat else none
+
+def ofJson (j : Json) : Except String Event :=
+  match j with
   | .obj #[("lookup", .str p), ("found", .bool f)] => pure (.lookup p f)
   | .obj #[("read", .str p), ("sha256", .str h)] => pure (.read p (some h))
   | .obj #[("read", .str p), ("readable", .bool false)] => pure (.read p none)
   | .obj #[("identity", .str p), ("canonical", .str c)] => pure (.identity p c)
-  | j => throw s!"not an event of a record: {j.render}"
+  | .obj #[("query", .str op), ("name", .str n), ("quoted", .bool q), ("start", s), ("found", f)] =>
+    find op n q none s f
+  | .obj #[("query", .str op), ("name", .str n), ("quoted", .bool q), ("dir", .str d), ("start", s), ("found", f)] =>
+    find op n q (some d) s f
+  | .obj #[("query", .str op), ("path", .str p), ("supported", .bool s), ("answer", a)] =>
+    embed op p none s a
+  | .obj #[("query", .str op), ("path", .str p), ("limit", l), ("supported", .bool s), ("answer", a)] =>
+    match natOf? l with
+    | some l => embed op p (some l) s a
+    | none => bad
+  | _ => bad
+where
+  bad : Except String Event := throw s!"not an event of a record: {j.render}"
+  find (op n : String) (q : Bool) (d : Option String) (s f : Json) : Except String Event :=
+    match natOf? s, f with
+    | some s, .str f => pure (.query (.find op n q d s (some f)))
+    | some s, .null => pure (.query (.find op n q d s none))
+    | _, _ => bad
+  embed (op p : String) (l : Option Nat) (s : Bool) (a : Json) : Except String Event :=
+    match a with
+    | .null => pure (.query (.embed op p l s none))
+    | a => match natOf? a with
+      | some a => pure (.query (.embed op p l s (some a)))
+      | none => bad
 
 end Event
 
@@ -408,6 +497,8 @@ def _root_.LeanCFrontend.Pinned.Event.change (was now : Event) : String :=
   | .read p none, .read _ (some _) => s!"{p}: the file can now be read, where the expected record has it unreadable"
   | .identity p c, .identity _ c' =>
     s!"{p}: the file's canonical identity is now '{c'}', where the expected record has '{c}'"
+  | .query q, .query q' =>
+    s!"{was.path}: the query {Event.describeQuery q'} now, where the expected record has that {Event.describeQuery q}"
   | _, _ => s!"{now.path}: {now.describe}, where the expected record has that {was.describe}"
 
 /-- The first difference between the expected record and the actual one,
@@ -450,6 +541,9 @@ structure Loaded where
   /-- The manifest file. -/
   path : String
   binding : Binding
+  /-- The absolute, normalized directory of each root but `frontend`, in
+  manifest order (`resolve`). -/
+  dirs : Array (String × String)
   /-- The real path of each root's directory, in manifest order (none for
   `frontend`). -/
   realDirs : Array (Root × Option String)
@@ -479,6 +573,8 @@ def load (path : String) (sysroot : Option String) : IO (Except String Loaded) :
     | .ok b => pure b
     | .error e => return .error s!"{path}: {e}"
   let mut realDirs := #[]
+  let mut dirs := #[]
+  let cwd := (← IO.currentDir).toString
   for r in m.roots do
     match b.get? r.name with
     | none => realDirs := realDirs.push (r, none)
@@ -486,7 +582,8 @@ def load (path : String) (sysroot : Option String) : IO (Except String Loaded) :
       let rd ← try pure (← IO.FS.realPath d).toString
         catch _ => return .error s!"{path}: the directory '{d}' of the root '{r.name}' does not exist"
       realDirs := realDirs.push (r, some rd)
-  return .ok { manifest := m, path, binding := b, realDirs }
+      dirs := dirs.push (r.name, normalizeAbs (if d.startsWith "/" then d else joinDisk cwd d))
+  return .ok { manifest := m, path, binding := b, dirs, realDirs }
 
 namespace Loaded
 
@@ -496,50 +593,53 @@ def logicalOf (l : Loaded) (real : String) : Option String :=
   l.realDirs.findSome? fun
     | (r, some d) =>
       if real == d then some r.name
-      else if real.startsWith (if d.endsWith "/" then d else d ++ "/") then
+      else if within d real then
         some (r.name ++ "/" ++ (real.drop (if d.endsWith "/" then d.length else d.length + 1)).toString)
       else none
     | _ => none
 
-/-- The frontend's header at the logical path `p`, if it is one. -/
-def frontendFile (p : String) : Option ByteArray :=
-  if p.startsWith (frontendRoot ++ "/") then
-    let n := (p.drop (frontendRoot.length + 1)).toString
-    Headers.headers.findSome? fun (h, text) => if h == n then some text.toUTF8 else none
-  else none
+/-- The frontend's header of the normalized name `n`, if there is one. -/
+def frontendFile (n : String) : Option ByteArray :=
+  Headers.headers.findSome? fun (h, text) => if h == n then some text.toUTF8 else none
 
 end Loaded
 
-/-- The state of a pinned run: the observations, the files read (for the
+/-- The state of a pinned run: the observations, the files found (for the
 environment it returns) and the errors. -/
 structure RunState where
   events : Array Event := #[]
   seen : Std.HashSet (Nat × String) := {}
+  queries : Std.HashSet InternalCpp.FileQuery := {}
   files : FileMap := {}
   errors : Array String := #[]
 
+/-- Record an observation, once for its kind and path; a query, once for
+its parameters and answer. -/
 def RunState.note (st : RunState) (e : Event) : RunState :=
-  if st.seen.contains (e.tag, e.path) then st
-  else { st with events := st.events.push e, seen := st.seen.insert (e.tag, e.path) }
+  match e with
+  | .query q =>
+    if st.queries.contains q then st
+    else { st with events := st.events.push e, queries := st.queries.insert q }
+  | _ =>
+    if st.seen.contains (e.tag, e.path) then st
+    else { st with events := st.events.push e, seen := st.seen.insert (e.tag, e.path) }
 
-/-- The disk path of the logical path `p`, or the error (recorded) that it
-is not one. -/
-def diskOf (l : Loaded) (ref : IO.Ref RunState) (p : String) : IO (Option (Logical × String)) := do
-  match resolve l.manifest p with
+/-- Where the logical path `p` is, or none, with the error recorded, when
+the pinned environment refuses it. -/
+def placeOf (l : Loaded) (ref : IO.Ref RunState) (p : String) : IO (Option Place) := do
+  match resolve l.manifest l.dirs p with
   | .error e => ref.modify fun st => { st with errors := st.errors.push e }; return none
-  | .ok lg =>
-    match l.binding.get? lg.root.name with
-    | some d => return some (lg, joinDisk d lg.rel)
-    | none => return none
+  | .ok pl => return some pl
 
+/-- Whether `p` is a regular file, by its metadata (after symbolic links):
+not a directory, a FIFO or a device, which are never opened. -/
 def isRegularFile (p : String) : IO Bool := do
-  try
-    if ← System.FilePath.isDir p then pure false else System.FilePath.pathExists p
-  catch _ => pure false
+  try return (← System.FilePath.metadata p).type == .file
+  catch _ => return false
 
-/-- The real path of a file found at `disk`, if it stays inside some root:
-otherwise the error, recorded, that `p` leaves every root through a
-symbolic link. -/
+/-- The canonical identity of a file found at `disk`, if its real path is
+inside some root: otherwise the error, recorded, that `p` leaves every
+root through a symbolic link. -/
 def containedReal (l : Loaded) (ref : IO.Ref RunState) (p disk : String) : IO (Option String) := do
   let real ← try pure (← IO.FS.realPath disk).toString catch _ => pure disk
   match l.logicalOf real with
@@ -549,55 +649,80 @@ def containedReal (l : Loaded) (ref : IO.Ref RunState) (p disk : String) : IO (O
     ref.modify fun st => { st with errors := st.errors.push e }
     return none
 
+/-- The canonical identity of the regular file at `disk`, the place of the
+logical path `p`, if there is one inside some root. -/
+def locate (l : Loaded) (ref : IO.Ref RunState) (p disk : String) : IO (Option String) := do
+  if !(← isRegularFile disk) then return none
+  containedReal l ref p disk
+
+/-- The entry of the returned environment for the file `p` with the
+canonical identity `c`: with the bytes read, when `read` is some (none for
+a file that cannot be read); otherwise, for a file only found, the existence
+marker (`readable` false, no contents), which the preprocessor never reads
+since it did not, kept as is once the file is read. -/
+def RunState.entry (st : RunState) (ts p c : String) (read : Option (Option ByteArray)) : RunState :=
+  let set (e? : Option FileEntry) : FileEntry :=
+    let e : FileEntry := e?.getD { readable := false }
+    let e : FileEntry := match read with
+      | some (some b) => { e with contents := b, readable := true }
+      | some none => { e with contents := .empty, readable := false }
+      | none => e
+    { e with realPath := if c == p then none else some c, timestamp := some ts }
+  { st with files := st.files.alter p (some ∘ set) }
+
 /-- The host of a pinned run: logical paths are resolved to the disk
 through the binding, the frontend's headers are served from memory, and
-every observation is recorded in `ref`. -/
+every observation and query is recorded in `ref`. A file's bytes are read
+only when the preprocessor reads the file. -/
 def host (l : Loaded) (ref : IO.Ref RunState) : Host IO.RealWorld :=
+  let ts := l.manifest.timestamp
+  let canonicalFrontend (n : String) := frontendRoot ++ "/" ++ n
   let fileExists (p : String) : IO Bool := do
-    if let some _ := Loaded.frontendFile p then
-      ref.modify (·.note (.lookup p true)); return true
-    if p.startsWith (frontendRoot ++ "/") then
-      ref.modify (·.note (.lookup p false)); return false
-    let some (_, disk) ← diskOf l ref p | return false
-    let found ← isRegularFile disk
-    let found ← if found then pure (← containedReal l ref p disk).isSome else pure false
-    ref.modify (·.note (.lookup p found))
-    -- A file found only by a query is in the returned environment too, so
-    -- that `elaborateBytes` finds it (its bytes are observed only if it
-    -- is read).
-    if found && !(← ref.get).files.contains p then
-      let r ← try some <$> IO.FS.readBinFile disk catch _ => pure none
-      ref.modify fun st => { st with files := st.files.insert p (match r with
-        | some b => { contents := b, timestamp := some l.manifest.timestamp }
-        | none => { readable := false }) }
-    return found
+    match ← placeOf l ref p with
+    | none => return false
+    | some (.frontend n) =>
+      let b := Loaded.frontendFile n
+      ref.modify fun st =>
+        let st := st.note (.lookup p b.isSome)
+        -- Under another name than its own (`frontend/./stddef.h`), it is
+        -- in the environment, with its own name as its identity.
+        match b with
+        | some b => if p == canonicalFrontend n then st else st.entry ts p (canonicalFrontend n) (some (some b))
+        | none => st
+      return b.isSome
+    | some (.disk disk) =>
+      match ← locate l ref p disk with
+      | none => ref.modify (·.note (.lookup p false)); return false
+      | some c =>
+        ref.modify fun st => ((st.note (.lookup p true)).note (.identity p c)).entry ts p c none
+        return true
   let readFile (p : String) : IO (Option ByteArray) := do
-    if let some b := Loaded.frontendFile p then
-      ref.modify (·.note (.read p (some (Sha256.hexDigest b)))); return some b
-    if p.startsWith (frontendRoot ++ "/") then return none
-    let some (_, disk) ← diskOf l ref p | return none
-    if !(← isRegularFile disk) then return none
-    if (← containedReal l ref p disk).isNone then return none
-    let r ← try some <$> IO.FS.readBinFile disk catch _ => pure none
-    ref.modify fun st =>
-      let st := st.note (.read p (r.map Sha256.hexDigest))
-      { st with files := st.files.insert p (match r with
-          | some b => { contents := b, timestamp := some l.manifest.timestamp }
-          | none => { readable := false }) }
-    return r
+    match ← placeOf l ref p with
+    | none => return none
+    | some (.frontend n) =>
+      let some b := Loaded.frontendFile n | return none
+      ref.modify fun st =>
+        let st := st.note (.read p (some (Sha256.hexDigest b)))
+        if p == canonicalFrontend n then st else st.entry ts p (canonicalFrontend n) (some (some b))
+      return some b
+    | some (.disk disk) =>
+      let some c ← locate l ref p disk | return none
+      let r ← try some <$> IO.FS.readBinFile disk catch _ => pure none
+      ref.modify fun st => ((st.note (.read p (r.map Sha256.hexDigest))).note (.identity p c)).entry ts p c (some r)
+      return r
   let realPath (p : String) : IO String := do
-    if (Loaded.frontendFile p).isSome then return p
-    let some (_, disk) ← diskOf l ref p | return p
-    if !(← isRegularFile disk) then return p
-    let some c ← containedReal l ref p disk | return p
-    ref.modify fun st =>
-      let st := st.note (.identity p c)
-      { st with files := st.files.modify p ({ · with realPath := if c == p then none else some c }) }
-    return c
+    match ← placeOf l ref p with
+    | none => return p
+    | some (.frontend n) => return if (Loaded.frontendFile n).isSome then canonicalFrontend n else p
+    | some (.disk disk) =>
+      let some c ← locate l ref p disk | return p
+      ref.modify fun st => (st.note (.identity p c)).entry ts p c none
+      return c
   -- The frontend's headers have none, as in `Env.lookup`.
   let timestamp (p : String) : IO String :=
-    pure (if (Loaded.frontendFile p).isSome then InternalCpp.unknownTimestamp else l.manifest.timestamp)
-  { readFile, fileExists, realPath, timestamp }
+    pure (if p.startsWith (frontendRoot ++ "/") then InternalCpp.unknownTimestamp else ts)
+  let onQuery (q : InternalCpp.FileQuery) : IO Unit := ref.modify (·.note (.query q))
+  { readFile, fileExists, realPath, timestamp, onQuery }
 
 /-- One elaboration in a pinned environment. -/
 structure Run where
@@ -615,20 +740,26 @@ structure Run where
   errors : Array String
   result : Except (Array Diagnostic) Elaborated
 
-/-- Elaborate the primary file `rel` (relative to the source root) in the
+/-- Elaborate the primary file `rel` (a path in the source root) in the
 pinned environment `l`, with the built-in preprocessor, recording what it
-observes. Fails only when the primary file cannot be read. -/
+observes. Fails only when `rel` is not a regular file inside the source
+root, checked before it is opened, or cannot be read. -/
 def run (l : Loaded) (rel : String) : IO (Except String Run) := do
   let m := l.manifest
-  let file := m.source ++ "/" ++ rel
+  if rel.startsWith "/" then
+    return .error s!"the primary file '{rel}' is an absolute name, not a path in the source root '{m.source}'"
+  let some parts := normalizeRel (rel.splitOn "/") |
+    return .error s!"the primary file '{rel}' leaves the source root '{m.source}'"
+  if parts.isEmpty then return .error s!"the primary file '{rel}' names no file in the source root '{m.source}'"
+  let file := m.source ++ "/" ++ "/".intercalate parts
   let ref ← IO.mkRef ({} : RunState)
-  let some (_, disk) ← diskOf l ref file |
-    return .error ((← ref.get).errors[0]?.getD s!"'{file}' is not a file of the pinned environment")
+  let fail (why : String) : IO (Except String Run) := do
+    return .error ((← ref.get).errors[0]?.getD s!"'{file}' {why}")
+  let some (.disk disk) ← placeOf l ref file | fail "is not a file of the pinned environment"
+  let some c ← locate l ref file disk | fail "is not a regular file of the pinned environment"
   let source ← try IO.FS.readBinFile disk
     catch e => return .error s!"{file}: cannot read the primary file: {e}"
-  ref.modify fun st =>
-    let st := st.note (.read file (some (Sha256.hexDigest source)))
-    { st with files := st.files.insert file { contents := source, timestamp := some m.timestamp } }
+  ref.modify fun st => (st.note (.read file (some (Sha256.hexDigest source)))).entry m.timestamp file c (some (some source))
   let env := m.env
   let result ← elaborateBytesWith (host l ref) env source file
   let st ← ref.get
@@ -682,25 +813,46 @@ def readExpected (l : Loaded) (rel : String) : IO (Except String (Option Record)
 
 /-! ## Replay -/
 
-/-- What the disk says now about the observation `e`, as an event of the
-same kind and path: the replay that the rebuild check runs before a module
-that uses the record is reused. The raw bytes of every file are hashed,
-with no newline normalization. -/
-def observe (l : Loaded) (e : Event) : IO Event := do
+/-- The answer the disk gives now to the query `q`, through the host `h`,
+as the preprocessor answers it (`InternalCpp.findInclude`,
+`embedAvailability`, `embedDirective`). -/
+def answer (l : Loaded) (h : Host IO.RealWorld) : InternalCpp.FileQuery → IO InternalCpp.FileQuery
+  | .find op n q d s _ => do
+    let mut found := none
+    for (c, _, _) in InternalCpp.includeCandidates l.manifest.env.searchDirs n (d.map (·, false)) s do
+      if ← h.fileExists c then found := some c; break
+    return .find op n q d s found
+  | .embed op p lim sup _ => do
+    if !sup then return .embed op p lim sup (some 0)
+    let r ← h.readFile p
+    let n := r.map fun b => match lim with | some k => min k b.size | none => b.size
+    let a := if op == "#embed" then n else some (match n with | none => 0 | some 0 => 2 | some _ => 1)
+    return .embed op p lim sup a
+
+/-- What the disk says now about the observation or query `e`, as an
+event of the same kind and path, with the errors of the pinned environment
+it gives (a path that now leaves every root): the replay that the rebuild
+check runs before a module that uses the record is reused. The raw bytes of
+every file are hashed, with no newline normalization. -/
+def observe (l : Loaded) (e : Event) : IO (Event × Array String) := do
   let ref ← IO.mkRef ({} : RunState)
   let h := host l ref
-  match e with
-  | .lookup p _ => return .lookup p (← h.fileExists p)
-  | .read p _ => return .read p ((← h.readFile p).map Sha256.hexDigest)
-  | .identity p _ => return .identity p (← h.realPath p)
+  let now ← match e with
+    | .lookup p _ => pure (.lookup p (← h.fileExists p))
+    | .read p _ => pure (.read p ((← h.readFile p).map Sha256.hexDigest))
+    | .identity p _ => pure (.identity p (← h.realPath p))
+    | .query q => pure (.query (← answer l h q))
+  return (now, (← ref.get).errors)
 
-/-- Replay every observation of a record: the first that differs, if any,
-described as `Record.firstDifference` describes it. -/
+/-- Replay every observation and query of a record: the first that differs
+or that the pinned environment now refuses, if any, described as
+`Record.firstDifference` and `checked` describe it. -/
 def replay (l : Loaded) (r : Record) : IO (Option String) := do
   if r.manifest != l.manifest.digest then
     return some "the manifest differs from the one the expected record was made with"
   for e in r.events do
-    let now ← observe l e
+    let (now, errs) ← observe l e
+    if let some err := errs[0]? then return some s!"{e.path}: {err}"
     if now != e then return some (e.change now)
   return none
 

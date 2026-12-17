@@ -94,12 +94,17 @@ def manifests : List TestCase :=
 
 def paths : List TestCase :=
   let m := (Manifest.parse manifestText).toOption.get!
-  let rel (p : String) := (resolve m p).toOption.map fun l => (l.root.name, l.rel)
-  [checkEq "a logical path" (rel "inc/sys/a.h") (some ("inc", "sys/a.h")),
-   checkEq "normalized" (rel "src/x/./../a.h") (some ("src", "a.h")),
-   checkEq "an absolute name is refused" (rel "/usr/include/stdio.h") none,
-   checkEq "a path leaving its root is refused" (rel "src/../inc/a.h") none,
-   checkEq "a path in no root is refused" (rel "elsewhere/a.h") none]
+  let dirs := #[("src", "/r/c/src"), ("inc2", "/r/c/inc2"), ("inc", "/r/c/inc")]
+  let at_ (p : String) := (resolve m dirs p).toOption
+  [checkEq "a logical path" (at_ "inc/sys/a.h") (some (.disk "/r/c/inc/sys/a.h")),
+   checkEq "a path through . and .. inside its root" (at_ "src/x/./../a.h") (some (.disk "/r/c/src/x/./../a.h")),
+   checkEq "an absolute name is refused" (at_ "/usr/include/stdio.h") none,
+   checkEq "a path leaving its root for another is accepted" (at_ "src/../inc/a.h") (some (.disk "/r/c/src/../inc/a.h")),
+   checkEq "a path leaving every root is refused" (at_ "src/../../etc/passwd") none,
+   checkEq "a path leaving every root for a sibling is refused" (at_ "src/../srcx/a.h") none,
+   checkEq "a path in no root is refused" (at_ "elsewhere/a.h") none,
+   checkEq "a frontend path is normalized" (at_ "frontend/./sub/../stddef.h") (some (.frontend "stddef.h")),
+   checkEq "a path leaving the frontend's root is refused" (at_ "frontend/../x.h") none]
 
 def runs : List TestCase :=
   [ioCheck "logical paths, the record, and the equivalence with elaborateBytes" do
@@ -132,8 +137,35 @@ def runs : List TestCase :=
      let (ds, _) ← afterChange [("src/main.c", "#include \"/etc/passwd\"\n")] fun _ => pure ()
      return expectDiag ds "pinned.path" "the absolute name '/etc/passwd'",
    ioCheck "a path leaving every root through .. is refused" do
-     let (ds, _) ← afterChange [("src/main.c", "#include \"../inc/a.h\"\n"), ("inc/a.h", "")] fun _ => pure ()
-     return expectDiag ds "pinned.path" "'src/../inc/a.h' leaves the root 'src'",
+     let (ds, _) ← afterChange [("src/main.c", "#include \"../../a.h\"\n"), ("inc/a.h", "")] fun _ => pure ()
+     return expectDiag ds "pinned.path" "'src/../../a.h' leaves every root",
+   ioCheck "a path leaving its root for another through .. is accepted" do
+     let (ds, e) ← afterChange [("src/main.c", "#include \"../inc/a.h\"\nint w = A;\n"), ("inc/a.h", "#define A 1\n")]
+       fun _ => pure ()
+     return if e.isSome then none else some s!"{ds}",
+   ioCheck "a frontend header is found through ." do
+     let (ds, e) ← afterChange [("src/main.c", "#include <./__lean_cfront_features.h>\n#include <x/../__lean_cfront_features.h>\nint v;\n")] fun _ => pure ()
+     return if e.isSome then none else some s!"{ds}",
+   ioCheck "a query leaving every root through .. is a path error, not a miss" do
+     let (ds, _) ← afterChange [("src/main.c", "#if __has_include(<../x.h>)\n#endif\nint v;\n")] fun _ => pure ()
+     return expectDiag ds "pinned.path" "'inc2/../x.h' leaves every root",
+   ioCheck "a primary file named absolutely or outside the source root is refused" do
+     let m ← tree mainFiles
+     let l ← loadM m
+     match ← run l "/main.c", ← run l "../src/main.c" with
+     | .error a, .error b =>
+       if has "absolute name" [a] && has "leaves the source root" [b] then return none
+       return some s!"{a}; {b}"
+     | _, _ => return some "accepted",
+   ioCheck "a primary file that is a symbolic link out of every root is refused" do
+     let m ← tree []
+     let dir := (System.FilePath.mk m).parent.get!
+     let outside ← tempDir
+     IO.FS.writeFile (outside / "main.c") "int x;\n"
+     let _ ← IO.Process.output { cmd := "ln", args := #["-s", (outside / "main.c").toString, (dir / "src/main.c").toString] }
+     match ← run (← loadM m) "main.c" with
+     | .ok _ => return some "accepted"
+     | .error e => return if has "leaves every root" [e] then none else some e,
    ioCheck "a path leaving every root through a symbolic link is refused" do
      let m ← tree [("src/main.c", "#include <out.h>\n")]
      let dir := (System.FilePath.mk m).parent.get!
@@ -177,6 +209,76 @@ def runs : List TestCase :=
      | .ok _ => return some "accepted"
      | .error ds =>
        return expectDiag (ds.toList.map fun d => d.id ++ ": " ++ d.message) "pinned.drift" "inc/b.h: the file's canonical identity is now 'inc/copy.h'",
+   ioCheck "a #pragma once header through a symbolic link and its real name is one file" do
+     let m ← tree [("src/main.c", "#include <link.h>\n#include <a.h>\n"),
+                   ("inc/a.h", "#pragma once\nstruct S { int a; };\n")]
+     let dir := (System.FilePath.mk m).parent.get!
+     let _ ← IO.Process.output { cmd := "ln", args := #["-s", "a.h", (dir / "inc/link.h").toString] }
+     let l ← loadM m
+     let some r := (← run l "main.c").toOption | return some "no run"
+     if !(r.result matches .ok _) then return some "not elaborated"
+     match ← checked l "main.c" (some r.record) with
+     | .ok _ => return none
+     | .error ds => return some s!"{ds.toList.map (·.render)}",
+   ioCheck "a recorded miss that becomes a symbolic link out of every root fails the replay" do
+     let m ← tree mainFiles
+     let l ← loadM m
+     let some r := (← run l "main.c").toOption | return some "no run"
+     let outside ← tempDir
+     IO.FS.writeFile (outside / "missing.h") "\n"
+     let dir := (System.FilePath.mk m).parent.get!
+     let _ ← IO.Process.output { cmd := "ln", args := #["-s", (outside / "missing.h").toString, (dir / "inc2/missing.h").toString] }
+     match ← replay l r.record with
+     | some d => return if has "leaves every root" [d] then none else some d
+     | none => return some "the replay accepts it",
+   ioCheck "a symbolic link used only by __has_include, retargeted to a byte-identical copy, is reported" do
+     let files := [("src/main.c", "#if !__has_include(<b.h>)\n#error\n#endif\nint v;\n"),
+                   ("inc/real.h", "\n"), ("inc/copy.h", "\n")]
+     let m ← tree files
+     let dir := (System.FilePath.mk m).parent.get!
+     let ln (t : String) := IO.Process.output { cmd := "ln", args := #["-sfn", t, (dir / "inc/b.h").toString] }
+     let _ ← ln "real.h"
+     let some r := (← run (← loadM m) "main.c").toOption | return some "no run"
+     let _ ← ln "copy.h"
+     match ← checked (← loadM m) "main.c" (some r.record) with
+     | .ok _ => return some "accepted"
+     | .error ds =>
+       return expectDiag (ds.toList.map fun d => d.id ++ ": " ++ d.message) "pinned.drift" "inc/b.h: the file's canonical identity is now 'inc/copy.h'",
+   ioCheck "a file found only by __has_include is not read" do
+     let m ← tree [("src/main.c", "#if !__has_include(<q.h>)\n#error\n#endif\nint v;\n"), ("inc/q.h", "int q;\n")]
+     let some r := (← run (← loadM m) "main.c").toOption | return some "no run"
+     let .ok _ := r.result | return some "not elaborated"
+     if r.record.events.any (· matches .read "inc/q.h" _) then return some "read"
+     match r.env.files.get? "inc/q.h" with
+     | some e => return if !e.readable && e.contents.isEmpty then none else some "its bytes are in the environment"
+     | none => return some "not in the environment",
+   ioCheck "a FIFO is not a file, and is never opened" do
+     let m ← tree [("src/main.c", "#if __has_include(<f.h>)\n#error\n#endif\nint v;\n")]
+     let dir := (System.FilePath.mk m).parent.get!
+     let _ ← IO.Process.output { cmd := "mkfifo", args := #[(dir / "inc/f.h").toString] }
+     let some r := (← run (← loadM m) "main.c").toOption | return some "no run"
+     let .ok _ := r.result | return some "not elaborated"
+     return if r.record.events.contains (.lookup "inc/f.h" false) then none else some s!"{repr r.record.events}",
+   ioCheck "each query is recorded with its parameters and its answer" do
+     let files := [("src/main.c",
+         "#include <a.h>\n#if __has_embed(\"d.bin\" limit(0)) != 2 || __has_embed(\"d.bin\" limit(1)) != 1\n#error\n#endif\nint v;\n"),
+       ("src/d.bin", "xy"), ("inc/a.h", "\n")]
+     let m ← tree files
+     let l ← loadM m
+     let some r := (← run l "main.c").toOption | return some "no run"
+     if !(r.result matches .ok _) then return some "not elaborated"
+     let evs := r.record.events.toList
+     let e0 := Event.query (.embed "__has_embed" "src/d.bin" (some 0) true (some 2))
+     let e1 := Event.query (.embed "__has_embed" "src/d.bin" (some 1) true (some 1))
+     let inc := Event.query (.find "#include" "a.h" false none 0 (some "inc/a.h"))
+     if !(evs.contains e0 && evs.contains e1 && evs.contains inc) then return some s!"{repr evs}"
+     if (Record.parse r.record.render).toOption != some r.record then return some "the record does not round-trip"
+     -- A record whose answer differs fails the replay.
+     let e1' := Event.query (.embed "__has_embed" "src/d.bin" (some 1) true (some 2))
+     let bad := { r.record with events := r.record.events.map fun e => if e == e1 then e1' else e }
+     match ← replay l bad with
+     | some d => return if has "__has_embed of 'src/d.bin' limit(1) was 1" [d] then none else some d
+     | none => return some "the replay accepts a changed answer",
    ioCheck "__has_embed records its resource, and its answer follows its parameters" do
      let files := [("src/main.c",
          "#if __has_embed(\"d.bin\" limit(0)) != 2 || __has_embed(\"d.bin\" limit(1)) != 1 || __has_embed(\"none.bin\") != 0\n#error\n#endif\nint v;\n"),

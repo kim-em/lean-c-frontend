@@ -365,14 +365,26 @@ def dirOf (path : String) : String :=
   | some p => path.extract path.startPos (p.next?.getD p)
   | none => ""
 
-/-- Find an included file. `quoted`: `#include "..."`; `next`:
-`#include_next`. Returns the path, the search directory index and whether it
-is a system header. -/
-def findInclude (name : String) (quoted next : Bool) : PPM ω (Option (String × Option Nat × Bool)) := do
+/-- The paths `name` is looked for at, in order (`FileQuery.find`): itself
+when absolute; otherwise first in `dir` (with whether a file there is a
+system header), then in the search list `dirs` from `start`. Each with
+its search directory index and whether it is a system header. -/
+def includeCandidates (dirs : Array SearchDir) (name : String) (dir : Option (String × Bool))
+    (start : Nat) : Array (String × Option Nat × Bool) := Id.run do
+  if name.startsWith "/" then return #[(name, none, false)]
+  let mut out := #[]
+  if let some (d, sys) := dir then out := out.push (joinPath d name, none, sys)
+  for i in [start:dirs.size] do
+    let d := dirs[i]!
+    out := out.push (joinPath d.path name, some i, d.sys)
+  return out
+
+/-- Find an included file for `op` (`FileQuery.find`). `quoted`: `#include
+"..."`; `next`: `#include_next`. Returns the path, the search directory
+index and whether it is a system header. -/
+def findInclude (op name : String) (quoted next : Bool) :
+    PPM ω (Option (String × Option Nat × Bool)) := do
   let st ← get
-  let dirs := st.cfg.dirs
-  if name.startsWith "/" then
-    return if ← fileExists name then some (name, none, false) else none
   let cur? := st.files.back?
   -- `#include_next` continues after the directory where the current file
   -- was found; for a file not found through the search list, and in the
@@ -383,19 +395,18 @@ def findInclude (name : String) (quoted next : Bool) : PPM ω (Option (String ×
       | none => 0
     else 0
   -- `#include_next` never looks in the current file's directory (GCC: a
-  -- file found there continues with the whole search list).
-  if quoted && !next then
-    if let some cur := cur? then
-      -- The directory of the current file (also for a file given with
-      -- `-include`: only that file itself is looked for in the working
-      -- directory first, `findPreinclude`).
-      let p := joinPath (dirOf cur.path) name
-      if ← fileExists p then return some (p, none, cur.sys)
-  for i in [start:dirs.size] do
-    let d := dirs[i]!
-    let p := joinPath d.path name
-    if ← fileExists p then return some (p, some i, d.sys)
-  return none
+  -- file found there continues with the whole search list). The
+  -- directory of the current file is also that of a file given with
+  -- `-include`: only that file itself is looked for in the working
+  -- directory first (`findPreinclude`).
+  let absolute := name.startsWith "/"
+  let dir := if quoted && !next && !absolute then cur?.map fun cur => (dirOf cur.path, cur.sys) else none
+  let start := if absolute then 0 else start
+  let mut found := none
+  for c in includeCandidates st.cfg.dirs name dir start do
+    if ← fileExists c.1 then found := some c; break
+  st.host.onQuery (.find op name quoted (dir.map (·.1)) start (found.map (·.1)))
+  return found
 
 /-! ## Reading tokens -/
 
@@ -1031,7 +1042,7 @@ partial def builtin (m : Macro) (t : Tok) : PPM ω (Option Tok) := do
     if m.builtin != .hasEmbed && !rest.isEmpty then
       err "cpp.has-operator" s!"missing ')' after \"{t.text}\" operand" (some rest[0]!)
       return some (mkTok .number "0" t)
-    let found ← findInclude name quoted (m.builtin == .hasIncludeNext)
+    let found ← findInclude t.text name quoted (m.builtin == .hasIncludeNext)
     if m.builtin == .hasEmbed then
       let v ← match found with
         | none => pure 0
@@ -1148,7 +1159,7 @@ partial def pragma (ts : Array Tok) (at_ : Tok) : PPM ω Unit := do
     if w1 == "dependency" then
       match ← headerName (ts.extract 2 ts.size) at_ with
       | some (n, q, _) =>
-        if (← findInclude n q false).isNone then
+        if (← findInclude "#pragma GCC dependency" n q false).isNone then
           fatal "cpp.include-not-found" s!"{n}: No such file or directory" (some at_)
       | none => err "cpp.pragma" "invalid #pragma GCC dependency directive" (some at_)
       return
@@ -1161,12 +1172,17 @@ partial def pragma (ts : Array Tok) (at_ : Tok) : PPM ω Unit := do
 /-- The value of `__has_embed` for a found resource (C23 6.10.4.1): 1 if it
 is not empty, 2 if it is, 0 if a parameter is not supported. -/
 partial def embedAvailability (path : String) (params : Array Tok) (at_ : Tok) : PPM ω Nat := do
-  let some ps ← embedParams params at_ (check := true) | return 0
-  let some bytes ← readFileCached path | return 0
+  let onQuery := (← get).host.onQuery
+  let some ps ← embedParams params at_ (check := true) |
+    onQuery (.embed at_.text path none false (some 0)); return 0
+  let some bytes ← readFileCached path |
+    onQuery (.embed at_.text path ps.limit true (some 0)); return 0
   let n := match ps.limit with
     | some l => min l bytes.size
     | none => bytes.size
-  return if n == 0 then 2 else 1
+  let v := if n == 0 then 2 else 1
+  onQuery (.embed at_.text path ps.limit true (some v))
+  return v
 
 /-- Parse the parameters of `#embed` (C23 6.10.4.2 to 6.10.4.5). With
 `check`, an unknown parameter makes the result `none` (for `__has_embed`)
@@ -1638,7 +1654,7 @@ partial def includeDirective (rest : Array Tok) (d : Tok) (next once : Bool) : P
   if next && inMain then
     warn "cpp.include-next-main" "#include_next in primary source file" (some d)
   let next := next && !inMain
-  let some (path, idx, sys) ← findInclude name quoted next |
+  let some (path, idx, sys) ← findInclude ("#" ++ d.text) name quoted next |
     fatal "cpp.include-not-found" s!"{name}: No such file or directory" (some (rest[0]?.getD d))
   if st.files.size > st.cfg.limits.maxIncludeDepth then
     err "cpp.include-depth" s!"#include nested depth {st.files.size} exceeds maximum of {st.cfg.limits.maxIncludeDepth}" (some d)
@@ -1671,13 +1687,16 @@ partial def embedDirective (rest : Array Tok) (d : Tok) : PPM ω Unit := do
   let some (name, quoted, params) ← headerName rest d |
     err "cpp.embed" "#embed expects \"FILENAME\" or <FILENAME>" (some d)
   let some ps ← embedParams params d | return
-  let some (path, _, _) ← findInclude name quoted false |
+  let some (path, _, _) ← findInclude "#embed" name quoted false |
     fatal "cpp.embed-not-found" s!"{name}: No such file or directory" (some d)
+  let onQuery := (← get).host.onQuery
   let some bytes ← readFileCached path |
+    onQuery (.embed "#embed" path ps.limit true none)
     fatal "cpp.embed-not-found" s!"{name}: cannot read the file" (some d)
   let n := match ps.limit with
     | some l => min l bytes.size
     | none => bytes.size
+  onQuery (.embed "#embed" path ps.limit true (some n))
   let at_ := { d with ws := true }
   let place (t : Tok) : Tok :=
     { t with pfile := d.pfile, pline := d.pline, pcol := d.pcol, sys := d.sys }

@@ -16,8 +16,9 @@ in Lean*):
   only thing that writes one.
 * `lean-cfront-embed check MANIFEST...` replays every expected record of
   each manifest against the disk (every lookup, misses included, and the
-  raw bytes of every file read), and prints one line, a SHA-256 over the
-  manifests, the records and what the replay observed. The lakefile
+  raw bytes of every file read, every query with its answer), and prints
+  one line, a SHA-256 over the manifests, the records, what the replay
+  observed and the paths it found that the pinned environment refuses. The lakefile
   pattern makes that line the trace of a target that the modules using
   `include_c` depend on, so a drift (a changed byte, a file added earlier
   in the search list) changes the trace and refuses the module's reuse,
@@ -86,7 +87,11 @@ def check (manifests : List String) : IO UInt32 := do
       if r.manifest != l.manifest.digest then
         IO.eprintln s!"{p}: the manifest differs from the one the expected record was made with"
       for e in r.events do
-        let now ← Pinned.observe l e
+        let (now, errs) ← Pinned.observe l e
+        -- A path the pinned environment now refuses changes the line too.
+        for err in errs do
+          IO.eprintln s!"{p}: {e.path}: {err}"
+          acc := acc ++ s!"error {err}\n"
         if now != e then IO.eprintln s!"{p}: {e.change now}"
         acc := acc ++ (now.toJson.render) ++ "\n"
   IO.println (Sha256.hexDigest acc.toUTF8)
