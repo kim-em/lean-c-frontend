@@ -685,7 +685,7 @@ def memberAccess (obj : AExpr) (path : List (CompositeId × Nat)) (pos : SrcPos)
     let m := c.members[i]!
     -- The member's own alignment (`Quals.align`) stays; the object's is
     -- not the member's.
-    let ty := (qualify m.type e.ty.quals.cvr).withWritten m.type.written
+    let ty := (← qualifyShared m.type e.ty.quals.cvr).withWritten m.type.written
     let node := if m.bitField.isSome then ExprNode.bitField e cid i else .member e cid i
     e := mkE node ty e.cat pos
   return e

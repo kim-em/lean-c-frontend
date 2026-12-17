@@ -301,6 +301,17 @@
     "pointer-arrays [json]": {
       "serialise": 0.8360117862546786
     },
+    "qualified-array-typedefs": {
+      "check": 1.2442719307973829,
+      "elaborate": 2.829810358212266,
+      "lex": 1.1469372666444864,
+      "parse": 1.4806920261727847,
+      "preprocess": 1.7833351816938376,
+      "serialise": 0.24468596355033084
+    },
+    "qualified-array-typedefs [json]": {
+      "serialise": 2.2681421874315424
+    },
     "reconstruct-attributes": {
       "lex": 0.22317146735032423,
       "parse": 0.15599457095460714,
@@ -698,6 +709,17 @@
     "AMD EPYC 9R14": {
       "chain-ends [json]": {
         "serialise": 4.413081891528126
+      },
+      "qualified-array-typedefs": {
+        "check": 1.0461230234528716,
+        "elaborate": 2.72548794324204,
+        "lex": 1.1011432018268248,
+        "parse": 1.417038877479211,
+        "preprocess": 1.6773039968978443,
+        "serialise": 0.2302704332964713
+      },
+      "qualified-array-typedefs [json]": {
+        "serialise": 2.1848942553537385
       },
       "reversed-typedef-pointers [json]": {
         "serialise": 7.120933179294153

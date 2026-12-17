@@ -891,12 +891,17 @@ again costs one step, not one per level. -/
 array types: the type below its fixed-length arrays (`leaf`), the product
 of their lengths, up to `chainMultCap` (`mult`), and the largest alignment
 of their element types (`align`), and the first element type, through
-arrays of any length, with `restrict` (`restrictElem`). -/
+arrays of any length, with `restrict` (`restrictElem`); and, for
+`Elab.qualifyShared`, the qualifiers of the element type below every array
+(`elemQuals`) and whether an element type along the chain that is itself
+an array type has a C qualifier (`innerQuals`). -/
 structure ChainInfo where
   leaf : CType
   mult : Nat
   align : Nat
   restrictElem : Option QualType
+  elemQuals : Quals
+  innerQuals : Bool
 
 /-- The bound at which `ChainInfo.mult` stops growing. The product of the
 lengths of a chain whose leaf has a nonzero size is at most the target's
@@ -915,12 +920,14 @@ def chainMultCap : Nat := 2 ^ 128
   { leaf := if len matches .fixed _ then i.leaf else c
     mult := match len with | .fixed n => min (n * i.mult) chainMultCap | _ => 1
     align := if len matches .fixed _ then max e.quals.align i.align else 0
-    restrictElem := if e.quals.restrict then some e else i.restrictElem }
+    restrictElem := if e.quals.restrict then some e else i.restrictElem
+    elemQuals := if e.ty matches .array .. then i.elemQuals else e.quals
+    innerQuals := e.ty matches .array .. && (!e.quals.isNone || i.innerQuals) }
 
 /-- The `ChainInfo` of a type, walking it. -/
 def chainInfo : CType → ChainInfo
   | .array (.mk t q w) len => ChainInfo.step (.array (.mk t q w) len) (.mk t q w) len (chainInfo t)
-  | c => { leaf := c, mult := 1, align := 0, restrictElem := none }
+  | c => { leaf := c, mult := 1, align := 0, restrictElem := none, elemQuals := {}, innerQuals := false }
 
 theorem chainInfo_array (e : QualType) (len : ArrayLen) :
     chainInfo (.array e len) = ChainInfo.step (.array e len) e len (chainInfo e.ty) := by

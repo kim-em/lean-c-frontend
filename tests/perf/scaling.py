@@ -393,6 +393,20 @@ def gen_array_typedefs(n):
     return "\n".join(out) + "\n"
 
 
+def gen_qualified_array_typedefs(n):
+    """A chain of n typedefs of array types, each an array of the one
+    before qualified (`typedef const A0 A1[1];`), and an object of the last:
+    the qualifier, which applies to the element type below the arrays, is
+    already there, so the elaborator keeps the type as it is
+    (`qualifyShared`) rather than copying the chain at each typedef, and
+    the program's types stay linear in n (quadratic before the fix for
+    issue #260: 0.17, 0.64 and 2.5 s to elaborate at 1000, 2000 and 4000,
+    as long to check, and 1.4 GB at 4000)."""
+    out = ["typedef int A0[1];"] + [f"typedef const A{i - 1} A{i}[1];" for i in range(1, n + 1)]
+    out.append(f"A{n} x;")
+    return "\n".join(out) + "\n"
+
+
 def gen_wide_prototypes(n):
     """One typedef F of a function type with n parameters, and n/16
     prototypes that each take 64 parameters of type F (adjusted to pointers
@@ -834,6 +848,10 @@ SHAPES = [
     # the fix for issue #239, 0.07 s at 2000, 0.32 s at 4000 and 8.4 s at
     # 8000.
     ("array-typedefs", gen_array_typedefs, [8000, 16000, 32000]),
+    # qualified-array-typedefs: its elaboration takes 88, 198 and 427 ms,
+    # its check 28, 88 and 179 ms and its JSON encoding 61, 151 and 297 ms
+    # at 16000, 32000 and 64000 on a loaded AMD EPYC 9R14 host.
+    ("qualified-array-typedefs", gen_qualified_array_typedefs, [16000, 32000, 64000]),
     # wide-prototypes: its check takes 34, 70 and 146 ms at 32000, 64000
     # and 128000 on an AMD EPYC 9R14 host (exactly twice the instructions
     # per doubling: 399M, 794M), its JSON encoding 101, 203 and 406 ms;
@@ -910,6 +928,8 @@ COVERED = {
     "function-typedefs": {"elaborate", "serialise"},
     "sibling-typedefs": {"elaborate"},
     "array-typedefs": {"elaborate"},
+    "qualified-array-typedefs": {"elaborate", "check"},
+    "qualified-array-typedefs [json]": {"serialise"},
     "wide-prototypes": {"check"},
     "wide-prototypes [json]": {"serialise"},
     "typeof-arities [json]": {"serialise"},
