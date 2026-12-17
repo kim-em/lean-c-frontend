@@ -1391,7 +1391,9 @@ output, whatever the scheduling of parallel elaboration.
   identity uses the first root that contains the real path, in the
   manifest's canonical root order. That order lists every root, the
   source root included, and is separate from the include search list:
-  the source root is not added to `#include` or `#include_next` search. Two lookups through different roots that reach the same
+  naming a root as `source` neither adds it to nor removes it from
+  `#include` or `#include_next` search; its own `search` setting
+  (`docs/INTERFACE.md`) decides membership. Two lookups through different roots that reach the same
   file then get the same identity. So retargeting a symbolic
   link to a byte-identical copy is reported.
 - **Which record.** This follows the API published on `main` (#225,
