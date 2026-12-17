@@ -851,15 +851,33 @@ def fenvProgram (p : Program) : Bool :=
   p.functions.any fun f =>
     (f.body.map fun b => Elab.Fenv.anyFlagged #[b.body] || b.params.any (·.fenvAccess)).getD false
 
-/-- Whether a position (an offset, as `SrcPos.offset`) is in the scope of a
-file-scope `#pragma STDC FENV_ROUND FE_TONEAREST` (`pragmas`, in source
-order), not ended by a later `FENV_ROUND FE_DYNAMIC`. -/
-def roundNearestAt (pragmas : Array Pragma) (off : Nat) : Bool :=
-  pragmas.foldl (fun st p => if p.loc.offset ≥ off then st else
-    match Pragma.words p.text with
-    | ["STDC", "FENV_ROUND", "FE_TONEAREST"] => true
-    | ["STDC", "FENV_ROUND", "FE_DYNAMIC"] => false
-    | _ => st) false
+/-- The file-scope `#pragma STDC FENV_ROUND` changes between the default
+(dynamic) mode and `FE_TONEAREST`, by offset (as `SrcPos.offset`), in
+increasing order: whether each starts the scope of `FE_TONEAREST`
+(`roundNearestAt`). Computed once for the program. -/
+def roundTransitions (pragmas : Array Pragma) : Array (Nat × Bool) :=
+  (pragmas.filterMap fun p => match Pragma.words p.text with
+    | ["STDC", "FENV_ROUND", "FE_TONEAREST"] => some (p.loc.offset, true)
+    | ["STDC", "FENV_ROUND", "FE_DYNAMIC"] => some (p.loc.offset, false)
+    | _ => none).qsort (·.1 < ·.1)
+
+/-- Whether a position (an offset) is in the scope of a file-scope
+`#pragma STDC FENV_ROUND FE_TONEAREST`, not ended by a later `FENV_ROUND
+FE_DYNAMIC`: the last of the transitions (`roundTransitions`) before it,
+found by bisection. -/
+def roundNearestAt (ts : Array (Nat × Bool)) (off : Nat) : Bool := Id.run do
+  -- The number of transitions before `off`: `lo`, with `ts[i].1 < off`
+  -- for `i < lo` and not for `i ≥ hi`.
+  let mut lo := 0
+  let mut hi := ts.size
+  for _ in [0:ts.size.log2 + 2] do
+    if lo < hi then
+      let mid := (lo + hi) / 2
+      let before : Bool := match ts[mid]? with
+        | some (o, _) => decide (o < off)
+        | none => false
+      if before then lo := mid + 1 else hi := mid
+  return if lo == 0 then false else (ts[lo - 1]?.map (·.2)).getD false
 
 /-- The number of statements at the start of a block that are `STDC`
 pragmas: the block prints them first (`blockLinesIn`), before its
@@ -3759,6 +3777,7 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
   let fileAsmLine (a : FileAsm) : String := "__asm__ (\"" ++ templateEscape a.template a.bytes false ++ "\");"
   -- With each definition, the objects it creates (`EState.extras`, by
   -- index) and whether it uses the all-zero object.
+  let rounding := roundTransitions p.pragmas
   let (defs, s1) := run (do
       let mut out : Array (Nat × Array String) := #[]
       let mut made : Array (Array Nat × Bool) := #[]
@@ -3766,7 +3785,7 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
         let f := p.functions[i]!
         if let some b := f.body then
           let (e0, z0) := ((← get).extras.size, (← get).zeroUses)
-          let rn := roundNearestAt p.pragmas f.loc.offset
+          let rn := roundNearestAt rounding f.loc.offset
           out := out.push (i, ← withReader ({ · with fileRoundNearest := rn }) (functionDef i f b))
           let (e1, z1) := ((← get).extras.size, (← get).zeroUses)
           made := made.push ((Array.range (e1 - e0)).map (e0 + ·), z0 != z1)
