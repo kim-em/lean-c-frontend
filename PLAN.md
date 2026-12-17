@@ -440,7 +440,11 @@ GNU extensions required for glibc and common code:
     flagged call. The wrapper's `volatile` store and read are observable
     accesses in the compiler's semantics, so under the compiler's
     verified profile the wrapper is not reconstructed: it elaborates as
-    the written statement expression, keeping both accesses. A helper call qualifies only if the helper is defined
+    the written statement expression, keeping both accesses, so the
+    wrapper's `--reject=stmt-expr` exemption and its round-trip fixtures
+    apply only to profiles that reconstruct it, and under the verified
+    profile with `--reject=stmt-expr` the wrapper is rejected as a
+    statement expression (a fixture checks that rejection). A helper call qualifies only if the helper is defined
     in the same unit by the exact documented helper template for that
     builtin (reserved name, signature and body); the elaborator checks
     that, and recognises the call, before the profile check, so the
@@ -1775,7 +1779,7 @@ requests.
 | `lean-verified-c-compiler` 6 (PIE, PIC) | `lean-verified-asm` 4 and 6 |
 | `lean-verified-c-compiler` 9 (VLAs, TLS, atomics, inline asm) | `lean-c-frontend` 9, 10 and 13, and `lean-verified-asm` 10 and 11 |
 | `lean-verified-c-compiler` 14, first exit (the C-level part) | nothing from another repository; obtaining occurrence roles from preprocessed source, and exercising mixed-role header intake, wait on `lean-c-frontend` 16 |
-| `lean-verified-c-compiler` 14, the rest | `lean-c-frontend` 16; for the emitted-C exit (and milestone 12's bootstrap), also elaboration of GNU static flexible-array initialisers (`.m_data = "hello"` in a `lean_string_object`, which this frontend rejects today as `unsupported.flexible-init`), a separate deliverable not part of milestone 16, requested in #214 |
+| `lean-verified-c-compiler` 14, the rest | `lean-c-frontend` 16; for the emitted-C exit (and milestone 12's bootstrap), also elaboration of GNU static flexible-array initialisers (`.m_data = "hello"` in a `lean_string_object`, which this frontend rejects today as `unsupported.flexible-init`), a separate deliverable not part of milestone 16, requested in #214; and the compiler's lvcc CFrontend repin PR (to be opened), since #253 keeps its `CFrontend` pin at `82abe900`, without the milestone 16 API (not a gate on this repository's publication or the compiler's first exit) |
 
 `lean-verified-c-compiler` milestone 1 unblocks `lean-verified-asm`'s
 integration gate, so it goes first. End-to-end tests of
@@ -1868,17 +1872,20 @@ work in other repositories, so they take priority within its plan.
 16. **Embedding C in Lean** (see *Outputs*): `include_c`, the pinned
     environment and its record, and the freeze; typedef names as a stable
     AST field; declaration provenance with file hashes; optionally the
-    elementwise builtins. Publication prerequisite: `main` has moved to
+    elementwise builtins. Adoption prerequisite (not a release gate:
+    the milestone publishes on `main`'s toolchain, and the shared-toolchain
+    rule above applies when the packages are built together): `main` has moved to
     `v4.38.0-rc1` while the compiler and `asm_extern` stay on `v4.37.0`,
     and the two toolchains ship different `lean.h` bytes, so a record
     generated against one fails against the other, and the compiler's
     `hardwarefloat` pin lacks `X87.arithReg`, which this frontend calls
-    (Lake resolves one revision per package). Publication does not wait
-    for these; adoption does, per package loaded: a build that loads the
-    compiler with this milestone needs the compiler's move to
-    v4.38.0-rc1 (kim-em/lean-verified-c-compiler#253, which also aligns
-    `hardwarefloat`), and one that also loads `asm_extern` needs
-    `asm_extern`'s (kim-em/asm_extern#121). Exit criteria:
+    (Lake resolves one revision per package). Adoption is per package
+    loaded: a build that loads the compiler with this milestone needs
+    the compiler's move to v4.38.0-rc1
+    (kim-em/lean-verified-c-compiler#253, which also aligns
+    `hardwarefloat`) and its lvcc CFrontend repin PR (to be opened), and
+    one that also loads `asm_extern` needs `asm_extern`'s
+    (kim-em/asm_extern#121). Exit criteria:
     - a file including headers from two roots, and using `__FILE__`,
       freezes to byte-identical literals in two runs and in two checkouts
       at different paths;
