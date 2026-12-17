@@ -171,6 +171,36 @@ def decoding : List TestCase :=
    refuses "parameters without names are omitted" "typedef int I; void f(I);"
      "\"spelling\":{\"params\":[\"I\"]}" "\"spelling\":{\"params\":[null]}" "omitted when none"]
 
+def modeNoOp : TestCase :=
+  onProg "a mode that gives the type it applies to keeps the typedef name"
+    ("typedef int I;\n" ++
+     "void f(I a __attribute__((mode(SI))), I b __attribute__((mode(DI))));\n" ++
+     "I x __attribute__((mode(SI)));") fun p =>
+    match fn p "f" with
+    | some f => all
+      [expect "parameter names" (paramNames f) [some "I", none],
+       expect "f's spelling" (spellings f.declLocs) [{ params := #[some "I", none] }],
+       expect "x's name" ((obj p "x").map (·.type.written)) (some (some "I"))]
+    | none => some "f missing"
+
+def oldStyle : TestCase :=
+  onProg "an old-style definition records its parameters' typedef names"
+    ("typedef int I; typedef short S;\n" ++
+     "int f(int); int f(x) I x; { return x; }\n" ++
+     "int g(); int g(y) S y; { return y; }\n" ++
+     "int h(int); int h(z) S z; { return z; }") fun p =>
+    match fn p "f", fn p "g", fn p "h" with
+    | some f, some g, some h => all
+      [expect "f's parameter" (paramNames f) [some "I"],
+       expect "f's spellings" (spellings f.declLocs) [{}, { params := #[some "I"] }],
+       expect "g has no prototype" g.type.prototyped false,
+       expect "g's spellings" (spellings g.declLocs) [{}, { params := #[some "S"] }],
+       -- `S z` is promoted to `int`: the prototype's type is not `S`.
+       expect "h's parameter" (paramNames h) [none],
+       expect "h's parameter type" (h.type.params.map (·.ty)) [.int .int],
+       expect "h's spellings" (spellings h.declLocs) [{}, { params := #[some "S"] }]]
+    | _, _, _ => some "f, g or h missing"
+
 /-- The message of the first diagnostic of `src`. -/
 def firstMessage (src : String) : String :=
   match elaborate env src with
@@ -183,10 +213,22 @@ def diagnostics : List TestCase :=
      "incompatible pointer types in argument 1: 'int *' to 'double *'",
    checkEq "a typedef of pointer type is printed by name"
      (firstMessage "typedef int *P; void h(double *); void k(P a) { h(a); }")
-     "incompatible pointer types in argument 1: 'P' to 'double *'"]
+     "incompatible pointer types in argument 1: 'P' to 'double *'",
+   checkEq "an array typedef of a block does not hide a pointer typedef"
+     (firstMessage ("typedef int *P; void h(double *); void k(void) { typedef int P[4]; }\n" ++
+       "void m(P a) { h(a); }"))
+     "incompatible pointer types in argument 1: 'P' to 'double *'",
+   checkEq "an array typedef of a block does not hide a pointer typedef of another type"
+     (firstMessage ("typedef char *P; void h(double *); void k(void) { typedef int P[4]; }\n" ++
+       "void m(P a) { h(a); }"))
+     "incompatible pointer types in argument 1: 'P' to 'double *'",
+   checkEq "a block's array typedef, adjusted, is printed as a pointer"
+     (firstMessage ("typedef int *P; void h(double *);\n" ++
+       "void k(void) { typedef char P[4]; void g(P a); h(g); }"))
+     "incompatible pointer types in argument 1: 'void (*)(char *)' to 'double *'"]
 
 def suites : List (String × List TestCase) :=
   [("typedef names", [distinguishable, arrayAdjusted, redeclared, unprototypedFirst, objects,
-      blockScope, jsonRoundTrip] ++ decoding ++ diagnostics)]
+      blockScope, jsonRoundTrip, modeNoOp, oldStyle] ++ decoding ++ diagnostics)]
 
 end LeanCFrontendTests.TypedefTests

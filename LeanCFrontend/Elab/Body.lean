@@ -3014,8 +3014,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
         fail pos "decl.typedef-redefinition" s!"redefinition of typedef '{name}' of variably modified type"
     | some _ => fail pos "decl.redeclared" s!"'{name}' redeclared as a different kind of symbol"
     | none => bindOrdinary name (.typedef (d.type.withWritten (some name)))
-    if d.type.ty.isArray || d.type.ty.isFunction then
-      modify fun st => { st with adjustedNames := st.adjustedNames.insert name }
+    modify fun st => { st with adjustedNames := withAdjusted st.adjustedNames name d.type }
     -- A variably modified typedef's bounds are evaluated here, once
     -- (6.7.8p3).
     let out ← declBounds db pos
@@ -4224,6 +4223,22 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
       if fd.type.prototyped && !protoMatchesKr st fd.type promoted then
         error f.loc.pos "decl.conflicting-types" s!"old-style definition of '{name}' does not match its prototype"
     modify fun st => { st with krDefs := st.krDefs.insert idx promoted }
+    -- The typedef names the parameters' declarations were written with
+    -- (`docs/AST.md`, *Typedef names*): on this definition's `DeclLoc`, and
+    -- on the parameters of the function's type, composed with a
+    -- prototype, whose type is the one declared (`typedef int I; int
+    -- f(int); int f(x) I x { ... }`), not one the promotion changes.
+    let written := ps.map (·.var.type.written)
+    if written.any (·.isSome) then
+      modify fun st => { st with functions := st.functions.modify idx fun fd =>
+        let locs := fd.declLocs.modify (fd.declLocs.size - 1) fun dl =>
+          { dl with spelling := { dl.spelling with params := written } }
+        let .mk r fps v pr := fd.type
+        let fps := if pr && fps.length == ps.size then
+            (fps.zip ps.toList).map fun (q, p) =>
+              if q.ty == p.var.type.ty then q.withWritten p.var.type.written else q
+          else fps
+        { fd with declLocs := locs, type := .mk r fps v pr } }
   | none =>
     for p in d.params.getD #[] do
       let un ← uniqueLocal (p.name.getD "__param")

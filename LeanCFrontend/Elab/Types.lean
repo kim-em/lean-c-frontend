@@ -535,7 +535,12 @@ def applyMode (t : QualType) (modes : Array (MachineMode × String × SrcPos)) :
   let some (_, name, pos) := modes.back? | return t
   let mut r := t
   for m in modes do r ← modeType r m
-  if r.ty != t.ty && !(← inSystemHeader pos) then profileCheck pos .modeAttr s!"attribute 'mode({name})'"
+  if r.ty == t.ty then
+    -- A mode that gives the type it applies to keeps its typedef name
+    -- (`I a __attribute__((mode(SI)))` with `typedef int I;` is written
+    -- `I`; `docs/AST.md`, *Typedef names*).
+    return t
+  if !(← inSystemHeader pos) then profileCheck pos .modeAttr s!"attribute 'mode({name})'"
   return r
 
 /-- GCC rejects a `section` attribute on a parameter or a member. -/

@@ -190,7 +190,9 @@ F g);`, the parameters' types are `int *` written `A` and `int (*)(int)`
 written `F`, both in the function type and on the definition's
 parameters; a typedef name on a pointer type can therefore name an array
 or function type, and diagnostics print such a pointer as a pointer
-(`int *`), as GCC does. Within a translation unit, each declaration of an
+(`int *`), as GCC does, telling it from a pointer typedef of the same
+name declared in another scope by the typedef in scope and by the
+pointee. Within a translation unit, each declaration of an
 object or function keeps its own names (`DeclLoc.spelling`, *Objects*),
 and the entity's type has those of its definition (the declaration with
 the initialiser or the body, or an alias), or else of its first
@@ -198,7 +200,13 @@ declaration: so after `long f(L a); L f(long a) { ... }` the function's
 type has the result written `L` and the parameter without a name, and
 after `extern int x; extern T x;` the object's type has none. For the
 parameters, a first declaration without a prototype gives way to the
-first one with a prototype. Only the outermost name is the stable field:
+first one with a prototype; an old-style definition gives its names to
+the parameters of the type composed with a prototype whose type is the
+one it declares (after `typedef int I; int f(int); int f(x) I x {...}`,
+`I`), not to one its promotion changes (`short` to `int`). A `mode`
+attribute that gives the type it applies to (`I a
+__attribute__((mode(SI)))`) keeps the name; one that changes the type
+drops it. Only the outermost name is the stable field:
 names deeper in a type (a pointee's, the parameters' of a function
 pointer) are those of the type the entity's type is composed from, the
 earlier declaration's first. Linking (`Link.link`) is unchanged, so a lint
@@ -866,7 +874,9 @@ largest; `alignas` is always none, 6.7.5p2), and `spelling`, the typedef
 names that declaration was written with (*Types*, *Typedef names*): `ret`,
 its result type's outermost one; `params`, each parameter's, written
 before the adjustment, empty when no parameter has one and for a
-declaration without a prototype; and `type`, the typedef name of
+declaration without a prototype, except an old-style definition, whose
+`params` are its parameter declarations' names in the order of its
+identifier list; and `type`, the typedef name of
 function type the declarator is, for `F f;` (whose `ret` and `params` are
 then those `F`'s type was written with). The function's type has the
 definition's names, or else the first declaration's (*Types*); an implicit declaration, which

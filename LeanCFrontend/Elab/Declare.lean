@@ -53,7 +53,7 @@ def initState (opts : Options) (systemFiles : Std.HashSet String) : State :=
   let vaList : QualType := if isArray then .ofType (.array base (.fixed 1)) else base
   { target := opts.target, dialect := opts.dialect, opts, composites := #[c],
     vaList := vaList.withWritten (some "__builtin_va_list"), systemFiles,
-    adjustedNames := if isArray then ({} : Std.HashSet String).insert "__builtin_va_list" else {} }
+    adjustedNames := withAdjusted {} "__builtin_va_list" vaList }
 
 /-! ## Declarations -/
 

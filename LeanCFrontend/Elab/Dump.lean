@@ -21,8 +21,8 @@ def tablesState (opts : Options) (p : Program) : State :=
   { target := opts.target, dialect := opts.dialect, opts, composites := p.composites,
     enums := p.enums,
     adjustedNames := p.typedefs.foldl (init := if opts.target.vaList == .sysvX86_64 then
-        ({} : Std.HashSet String).insert "__builtin_va_list" else {})
-      fun m (n, t) => if t.ty.isArray || t.ty.isFunction then m.insert n else m }
+        withAdjusted {} "__builtin_va_list" (.ofType (.array (.ofType (.composite 0)) (.fixed 1))) else {})
+      fun m (n, t) => withAdjusted m n t }
 
 def intKindSpelling : IntKind → String
   | .bool => "_Bool" | .char => "char" | .schar => "signed char" | .uchar => "unsigned char"

@@ -282,11 +282,13 @@ structure State where
   errors : Nat := 0
   /-- The type `__builtin_va_list`. -/
   vaList : QualType := default
-  /-- The typedef names declared, at any scope, with an array or function
-  type, and `__builtin_va_list` when it is an array: the names an adjusted
-  parameter's pointer type can be written with (`adjustParam`), which
-  diagnostics do not print for it (`showQualType`). -/
-  adjustedNames : Std.HashSet String := {}
+  /-- The pointer types a parameter adjusted from a typedef of array or
+  function type gets (`adjustParam`), by the typedef name and the
+  pointee's unqualified type (`adjustedKey`), for the typedefs declared at
+  any scope and `__builtin_va_list` when it is an array: diagnostics print
+  such a pointer as a pointer (`showQualType`), and a pointer typedef of
+  the same name but another pointee by its name. -/
+  adjustedNames : Std.HashSet (String × CType) := {}
   fresh : Nat := 0
   /-- The next key of an initialiser (`ITree.expr`): keys increase in the
   order initialisers are elaborated, which is initialiser-list order. -/
@@ -1349,6 +1351,23 @@ def protoMatchesKr (s : State) (proto : FunType) (promoted : Array QualType) : B
 
 /-! ## Printing types, for diagnostics -/
 
+/-- The key of the pointer type a parameter declared with the typedef
+`name` of type `t` is adjusted to (`State.adjustedNames`): the name and
+the unqualified type of the pointer's pointee, the array's element or the
+function. None for a typedef of any other type. -/
+def adjustedKey (name : String) (t : QualType) : Option (String × CType) :=
+  match t.ty with
+  | .array e _ => some (name, e.ty)
+  | .function _ => some (name, t.ty)
+  | _ => none
+
+/-- `adjustedKey`, recorded. -/
+def withAdjusted (m : Std.HashSet (String × CType)) (name : String) (t : QualType) :
+    Std.HashSet (String × CType) :=
+  match adjustedKey name t with
+  | some k => m.insert k
+  | none => m
+
 /-- A type in C syntax, as an abstract declarator wrapped around `inner`
 (a declarator, or empty). -/
 partial def showQualType (s : State) (q : QualType) (inner : String := "") : String :=
@@ -1367,7 +1386,18 @@ where
   it. -/
   shownName (q : QualType) : Option String :=
     match q.written, q.ty with
-    | some n, .pointer _ => if s.adjustedNames.contains n then none else some n
+    | some n, .pointer p =>
+      let adjusted := s.adjustedNames.contains (n, p.ty)
+      -- The typedef `n` in scope, if any, decides: a pointer typedef of
+      -- this type is printed by name, and an array or function typedef
+      -- this pointer is the adjustment of as a pointer; only one out of
+      -- scope, or of another type, leaves it to `adjustedNames`.
+      match s.ordinary.find? n with
+      | some (.typedef t) =>
+        if t.ty == q.ty then some n
+        else if adjustedKey n t == some (n, p.ty) then none
+        else if adjusted then none else some n
+      | _ => if adjusted then none else some n
     | w, _ => w
   withInner (base inner : String) : String :=
     if inner.isEmpty then base else base ++ " " ++ inner
