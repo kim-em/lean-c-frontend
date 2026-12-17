@@ -361,6 +361,60 @@ comes from macro expansion is never written in column 1 (GCC and Clang
 write `#define H #` / `H 123 foo` as ` # 123 foo`), so it is never taken
 for a marker.
 
+## Source bytes
+
+Source files are read as bytes, and the preprocessed text must be UTF-8: a
+byte that is not part of a UTF-8 character (a Latin-1 `é`, a stray
+continuation byte, a truncated, overlong or surrogate sequence) in the
+preprocessed text is the error `unsupported.non-utf8` (lean-c-frontend#264).
+This refuses something GCC accepts: GCC keeps the bytes of a string literal
+or character constant (`"\xE9\xFF"` written as raw bytes has `sizeof` 3)
+and rejects them only elsewhere (a stray byte in an identifier); before #264
+they were silently read as U+FFFD, which changed the values. Keeping the
+bytes, as GCC does, may come later if real code needs it. Valid UTF-8
+(extended identifiers, characters in literals) and universal character
+names are unaffected.
+
+**The rule**, which both preprocessors enforce the same way: the
+preprocessed text is checked, not the source. So the error is reported for
+a token that reaches the output (also from a macro expansion, `#` or `##`),
+a `#pragma` or `#ident` line, and a line marker whose file name has such a
+byte (`#line 1 "\xE9.c"`). Such bytes are accepted wherever they do not
+reach the output, in the main file and in headers alike: in `//` and `/* */`
+comments, in skipped groups (`#if 0`, also an `#elif` after a group that
+was taken), in an unused macro definition, in a macro argument that the
+replacement drops (`#define KEEP(x) 42`, `KEEP("\xE9")`), and in the
+message of `#error` and `#warning` (shown with U+FFFD). GCC accepts them in
+all of these.
+
+There is one error for each line of the preprocessed text that has such a
+byte, at the first one, and at most 100 in all (the last has a note saying
+that further lines are not reported). Its line is the line of the
+preprocessed text where the byte is (its presumed file and line, from the
+line markers): the line where the macro is used for a token from a macro
+expansion, and the line of the `#line` directive for a file name. The
+column is the byte's own for a token written in the source with the
+built-in preprocessor, and otherwise the column of the macro name, or with
+the external preprocessor the byte's column in the preprocessed line (as
+for the host's diagnostics).
+
+- The built-in preprocessor marks each token that has such bytes when it
+  reads it (keeping them, `Str.encodeNonUtf8`, so that two such names are
+  different macro names exactly when GCC's are) and checks each token it
+  writes to the output.
+- The external preprocessor's output is checked line by line; a line
+  inside a GNU raw string literal (`R"x(...)x"`, whose line breaks GCC
+  keeps) is not taken for a line marker. Diagnostics of the host that are
+  not UTF-8 are shown with U+FFFD, and the output is still checked.
+
+The only difference: a token that the built-in preprocessor evaluates
+rather than writes is also refused, because its value would not be GCC's,
+while the external preprocessor (the host evaluates it, with the bytes)
+accepts it. These are an operand of `#if` or `#elif` that is evaluated
+(`#if '\xE9' == 0xE9`, after macro replacement), and a header name of
+`#include`, `#embed`, `__has_include` or `__has_embed` (a header with such
+a name cannot be looked up as the host would; this stops preprocessing).
+
 ## Predefined macros
 
 The list is generated from the `Target` record and the dialect; nothing in
@@ -992,8 +1046,9 @@ apply across them), and then the main file.
   (and is continued by a splice). An unterminated `/*` comment is an error
   (`cpp.unterminated-comment`).
 - **Tokens** follow C11 6.4, longest match first, with digraphs.
-  Identifiers may contain `$`, any byte from 0x80 (UTF-8) and universal
-  character names; `\u00E9`, `\U000000E9` and `é` are the same identifier
+  Identifiers may contain `$`, any UTF-8 character from 0x80 and universal
+  character names (a byte that is not UTF-8 is an error where it reaches
+  the output, *Source bytes*); `\u00E9`, `\U000000E9` and `é` are the same identifier
   (for macro names, parameters, `defined` and `#ifdef`), and the spelling
   is kept for `#` and the output. pp-numbers follow 6.4.8, with C23 digit separators
   (`1'000`) in C23 dialects (in `#if`, a separator must be between digits,
@@ -1279,7 +1334,8 @@ token concerned (spelling location, with the expansion chain as notes):
 `cpp.unterminated-conditional`, `cpp.unterminated-comment`,
 `cpp.unterminated-literal`, `cpp.line`, `cpp.ident`, `cpp.pragma`,
 `cpp.pragma-once`, `cpp.pragma-operator`, `cpp.pragma-system-header`,
-`cpp.poisoned` and `unsupported.cpp-assert`. Warnings in system headers
+`cpp.poisoned`, `unsupported.cpp-assert` and `unsupported.non-utf8` (at
+its line of the preprocessed text, *Source bytes*). Warnings in system headers
 are not reported, as in GCC (except `#warning`).
 
 ### Differences from GCC
@@ -1291,6 +1347,9 @@ Where the built-in preprocessor knowingly differs from GCC:
 - `__has_*` queries describe this frontend (above), and `__has_cpp_attribute`
   is always 0.
 - `__building_module` (Clang's, which GCC does not have) is defined, as a function-like macro whose value is 0.
+- A byte that is not UTF-8 in the preprocessed text, or in an evaluated
+  `#if` operand or a header name, is refused (`unsupported.non-utf8`,
+  *Source bytes*); GCC keeps it in a literal.
 - Raw string literals (`R"(...)"`, which GCC accepts in GNU C dialects)
   are not supported; they lex as an identifier and a string.
 - Trigraphs in C23 modes: replaced by GCC 11 (`-std=c2x`), not by GCC 15

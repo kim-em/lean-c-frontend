@@ -129,6 +129,38 @@ def fatal (id msg : String) (t? : Option Tok) : PPM ω α := do
   modify fun st => { st with stopped := true }
   throw (IO.userError abortMessage)
 
+/-- Report `Str.nonUtf8Id` for the token `t`, whose bytes are not UTF-8,
+at the line `line` of the presumed file `file` (an output line, for a
+token that reaches the output): once per line, and at most
+`Str.nonUtf8Limit` times. The column is that of the byte for a token
+spelled in the source, `col` otherwise. -/
+def reportNonUtf8 (t : Tok) (file line col : Nat) : PPM ω Unit := do
+  let st ← get
+  -- The count and the last line come from the diagnostics (they are rare,
+  -- and the state has no fields for them, which every token would copy).
+  let mine := st.diags.filter (·.id == Str.nonUtf8Id)
+  let fname := st.names[file]?.getD ""
+  if mine.size ≥ Str.nonUtf8Limit then return
+  if let some d := mine.back? then
+    if let some r := d.range then
+      if r.start.file == fname && r.start.line == line then return
+  let bs := Str.decodeNonUtf8 t.text
+  let off := (Str.firstNonUtf8 bs 0 bs.size).getD 0
+  let col := if t.exp == 0 && t.origin == .spelled then t.col + off else col
+  let p : SrcPos := { file := fname, line, col }
+  let n := mine.size + 1
+  let notes := expansionNotes st t.exp ++
+    (if n == Str.nonUtf8Limit then [({ message := Str.nonUtf8LimitNote } : DiagNote)] else [])
+  let d : Diagnostic :=
+    { id := Str.nonUtf8Id, severity := .error, range := some ⟨p, p⟩,
+      message := Str.nonUtf8Message bs[off]!, notes,
+      expansion := expansionsOf st.exps st.names t.exp }
+  set { st with diags := st.diags.push d, errors := st.errors + 1 }
+
+/-- `reportNonUtf8` at the token's own presumed line, for a token that is
+evaluated rather than written to the output (`#if`). -/
+def refuseNonUtf8 (t : Tok) : PPM ω Unit := reportNonUtf8 t t.pfile t.pline t.pcol
+
 def lexCfgOf (cfg : Config) (f : FileState) : LexCfg :=
   { trigraphs := cfg.trigraphs, c23 := cfg.c23, unicodePrefixes := cfg.dialect.hasUnicodeLiterals, sfile := f.fid, lineDelta := f.delta, sys := f.sys, ofile := f.ofid + 1,
     site := 2 * (f.source + 1) + (if f.sys then 1 else 0) }
@@ -316,6 +348,11 @@ def emit (t : Tok) : PPM ω Unit := do
                 trackSpellEnds := st.trackSpellEnds.push t.oend,
                 trackOuts := st.trackOuts.push (packOut (w.buf.utf8ByteSize - len) len),
                 trackSites := st.trackSites.push t.site, trackDirect := direct, trackEmbeds := embeds }
+  -- At the output line the token was written on, as the external
+  -- preprocessor's output is checked.
+  if t.nonUtf8 then
+    let w := (← get).w
+    reportNonUtf8 t w.curFile w.curLine t.pcol
   checkOutput (some t)
   flushDeferred
 
@@ -326,7 +363,8 @@ def spell (ts : Array Tok) : String := Id.run do
   for t in ts do
     if t.kind == .placemarker then continue
     if !first && t.ws then s := s.push ' '
-    s := s ++ t.text
+    -- In a message, bytes that are not UTF-8 are shown as U+FFFD.
+    s := s ++ (if t.nonUtf8 then String.fromUTF8Lossy (Str.decodeNonUtf8 t.text) else t.text)
     first := false
   return s
 
@@ -421,7 +459,7 @@ def unescapeFileName (s : String) : String := Id.run do
 /-- A token that the preprocessor computes (`__LINE__`, `__has_include`),
 with the spelling range of `at_`, the name it replaces. -/
 def mkTok (kind : TK) (text : String) (at_ : Tok) : Tok :=
-  { at_ with kind, text, painted := false, ucn := false, origin := .predefined }
+  { at_ with kind, text, painted := false, enc := .plain, origin := .predefined }
 
 /-- A token of the replacement list of a predefined or command-line macro,
 which has no spelling in a file: it takes the range of the macro's name
@@ -850,7 +888,8 @@ partial def paste (l r : Tok) (op : Tok) (rec_ : Nat) : PPM ω (Array Tok) := do
       ts[0]!.kind != .other then
     -- The range of the `##` and its operands in the replacement list, from
     -- the first operand of its chain of pastes (`compileBody`).
-    return #[{ l with kind := ts[0]!.kind, text, painted := false, exp := rec_, ucn := ts[0]!.ucn,
+    return #[{ l with kind := ts[0]!.kind, text, painted := false, exp := rec_,
+                      enc := Tok.encIf (l.nonUtf8 || r.nonUtf8) ts[0]!.enc,
                       ofile := op.ofile, obeg := op.obeg, oend := op.oend, origin := .pasted }]
   err "cpp.invalid-paste"
     s!"pasting \"{l.text}\" and \"{r.text}\" does not give a valid preprocessing token"
@@ -946,6 +985,7 @@ partial def substitute (m : Macro) (name : Tok) (rec_ : Nat) (args : Array (Arra
       -- A stringified token is new: it is in a system header when the macro name is.
       let q := fromBody p
       seq := #[{ q with kind := .string, text := s, sys := name.sys, origin := .stringised,
+                        enc := Tok.encIf (args[i]!.any (·.nonUtf8)) .plain,
                         ws := if first then name.ws else p.ws }]
     | .vaopt its p raw =>
       let pws := if first then name.ws else p.ws
@@ -973,6 +1013,7 @@ partial def substitute (m : Macro) (name : Tok) (rec_ : Nat) (args : Array (Arra
       -- A stringified token is new: it is in a system header when the macro name is.
       let q := fromBody p
       seq := #[{ q with kind := .string, text := s, sys := name.sys, origin := .stringised,
+                        enc := Tok.encIf (r.any (·.nonUtf8)) .plain,
                         ws := if first then name.ws else p.ws }]
     first := false
     if fromArg then
@@ -1100,10 +1141,17 @@ a header-name token, or tokens that macro-replace to a string literal or to
 after it. -/
 partial def headerName (ts : Array Tok) (at_ : Tok) : PPM ω (Option (String × Bool × Array Tok)) := do
   let some h := ts[0]? | return none
+  -- A name that is not UTF-8 cannot be looked up as the host would.
+  let refuse {α : Type} (b : Tok) : PPM ω α := do
+    refuseNonUtf8 b
+    modify fun st => { st with stopped := true }
+    throw (IO.userError abortMessage)
+  if h.kind == .header && h.nonUtf8 then refuse h
   if h.kind == .header then
     return some ((h.text.drop 1).dropEnd 1 |>.toString, h.text.startsWith "\"", ts.extract 1 ts.size)
   let (es, _) ← expandList ts at_
   let some e := es[0]? | return none
+  if e.kind == .string && e.nonUtf8 then refuse e
   if e.kind == .string && e.text.startsWith "\"" then
     return some (stringContents e, true, es.extract 1 es.size)
   if e.isPunct "<" then
@@ -1117,6 +1165,7 @@ partial def headerName (ts : Array Tok) (at_ : Tok) : PPM ω (Option (String × 
         break
       -- White space is kept, also just after `<` (GCC: `< h.h>` names
       -- ` h.h`).
+      if x.nonUtf8 then refuse x
       if x.ws then s := s.push ' '
       s := s ++ x.text
       i := i + 1
@@ -1250,7 +1299,7 @@ partial def pragmaOperator (t : Tok) : PPM ω Unit := do
   let (ts, _, _) := lexText text { trigraphs := false, c23 := st.cfg.c23, unicodePrefixes := st.cfg.dialect.hasUnicodeLiterals, sfile := t.sfile }
   let ts := ts.map fun x =>
     { x with sline := t.sline, col := t.col, pfile := t.pfile, pline := t.pline, pcol := t.pcol,
-             sys := t.sys, exp := t.exp, site := t.site }
+             sys := t.sys, exp := t.exp, site := t.site, enc := Tok.encIf s.nonUtf8 x.enc }
   pragma ts t src
 
 /-- A pragma (the tokens after `pragma`), at the position of `at_`. The
@@ -1326,6 +1375,8 @@ partial def pragma (ts : Array Tok) (at_ : Tok) (src : Tok) : PPM ω Unit := do
       let (es, _) ← expandList (ts.extract 1 ts.size) at_
       pure (#[ts[0]!] ++ es)
     else pure ts
+  -- The pragma line is output text.
+  if let some b := ts.find? (·.nonUtf8) then reportNonUtf8 b at_.pfile at_.pline at_.pcol
   emitLine ("#pragma " ++ spellPragma ts) at_ (some src)
 
 /-- The value of `__has_embed` for a found resource (C23 6.10.4.1): 1 if it
@@ -1500,7 +1551,9 @@ partial def directive (ts : Array Tok) (skipping : Bool) : PPM ω Unit := do
     | "ident" | "sccs" =>
       match rest[0]? with
       | some s =>
-        if s.kind == .string then emitLine ("#ident " ++ s.text) hash
+        if s.kind == .string then
+          if s.nonUtf8 then reportNonUtf8 s hash.pfile hash.pline hash.pcol
+          emitLine ("#ident " ++ s.text) hash
         else err "cpp.ident" s!"invalid #{d.text} directive" (some d)
       | none => err "cpp.ident" s!"invalid #{d.text} directive" (some d)
     | "embed" =>
@@ -1559,6 +1612,11 @@ partial def evalCond (rest : Array Tok) (d : Tok) : PPM ω Bool := do
       pure es
     finally
       modify fun st => { st with inIf := false }
+  -- A condition with a token that is not UTF-8 is not evaluated: its value
+  -- would not be GCC's (`'\xE9'`).
+  if let some b := r.find? (·.nonUtf8) then
+    refuseNonUtf8 b
+    return false
   let st ← get
   match evalIf { dialect := st.cfg.dialect, target := st.cfg.target } r with
   | .ok (v, ws) =>
@@ -1589,6 +1647,11 @@ partial def lineDirective (ts : Array Tok) (marker : Bool) : PPM ω Unit := do
   let mut sys : Option Bool := none
   if let some s := rest[1]? then
     if s.kind == .string && s.text.startsWith "\"" then
+      -- The name is output text, in the line marker below: as the external
+      -- preprocessor's output is checked, at the marker's line.
+      if s.nonUtf8 then
+        let w := (← get).w
+        reportNonUtf8 s w.curFile (if w.atBol then w.curLine else w.curLine + 1) d.pcol
       fname := some (unescapeFileName (stringContents s))
       if marker then
         let flags := (rest.extract 2 rest.size).map (·.text)

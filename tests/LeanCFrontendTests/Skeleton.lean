@@ -389,6 +389,41 @@ def cppTests : List TestCase :=
    checkEq "line marker file with octal escapes"
      (ExternalCpp.lineMarkerFile? "# 1 \"\\344\\270\\255.c\"") (some "中.c"),
    checkEq "not a line marker" (ExternalCpp.lineMarkerFile? " # 1 \"a.c\"") none,
+   -- Bytes that are not UTF-8 (lean-c-frontend#264): the first one, as
+   -- `String.fromUTF8?` decodes (stray, truncated, overlong, surrogate).
+   checkEq "first non-UTF-8 byte"
+     ([[0x61, 0xC3, 0xA9, 0x62], [0x61, 0xE9, 0xFF], [0x80], [0xC3], [0xC0, 0x80],
+       [0xED, 0xA0, 0x80], [0xF4, 0x90, 0x80, 0x80], [0xF0, 0x9F, 0x98, 0x80, 0xBF]].map
+       fun l => Str.firstNonUtf8 ⟨l.toArray⟩ 0 l.length)
+     [none, some 1, some 0, some 0, some 0, some 0, some 0, some 4],
+   checkEq "first non-UTF-8 byte in a range"
+     (Str.firstNonUtf8 ⟨#[0xE9, 0x61, 0xC3, 0xA9]⟩ 1 3) (some 2),
+   checkEq "non-UTF-8 output located by its line markers"
+     ((ExternalCpp.nonUtf8Diagnostics ("# 1 \"a.c\"\nint x;\n# 1 \"h.h\" 1\n\nchar *s = \"".toUTF8
+         ++ ⟨#[0xE9, 0x22, 0xFF, 0x3B, 0x0A]⟩ ++ "# 3 \"a.c\" 2\nint y = 'x".toUTF8 ++ ⟨#[0xFF, 0x27]⟩)).map
+       fun d => (d.id, d.range.map (·.start)))
+     #[("unsupported.non-utf8", some ⟨"h.h", 2, 12, 0⟩),
+       ("unsupported.non-utf8", some ⟨"a.c", 3, 11, 0⟩)],
+   -- A line marker whose file name is not UTF-8 is such a line, where it is.
+   checkEq "non-UTF-8 line marker"
+     ((ExternalCpp.nonUtf8Diagnostics ("# 1 \"a.c\"\nint x;\n# 7 \"".toUTF8 ++ ⟨#[0xE9]⟩ ++
+         ".c\"\nchar c = '".toUTF8 ++ ⟨#[0xFF, 0x27, 0x0A]⟩)).map
+       fun d => (d.id, d.range.map (·.start)))
+     #[("unsupported.non-utf8", some ⟨"a.c", 2, 6, 0⟩),
+       ("unsupported.non-utf8", some ⟨"\uFFFD.c", 7, 11, 0⟩)],
+   -- Lines inside a GNU raw string literal are not line markers.
+   checkEq "non-UTF-8 output in a raw string literal"
+     ((ExternalCpp.nonUtf8Diagnostics ("# 1 \"a.c\"\nconst char *r = R\"x(\n# 123 \"fake.c\"\n".toUTF8
+         ++ ⟨#[0xE9]⟩ ++ ")x\";\n# 9 \"b.c\"\nchar *s = \"R\\\"x(\";\n# 20 \"c.c\"\n".toUTF8
+         ++ ⟨#[0xE9, 0x0A]⟩)).map
+       fun d => (d.id, d.range.map (·.start)))
+     #[("unsupported.non-utf8", some ⟨"a.c", 3, 1, 0⟩),
+       ("unsupported.non-utf8", some ⟨"c.c", 20, 1, 0⟩)],
+   checkEq "at most nonUtf8Limit errors from the external output"
+     (let ds := ExternalCpp.nonUtf8Diagnostics
+        ((List.replicate 150 (ByteArray.mk #[0xE9, 0x0A])).foldl (· ++ ·) .empty)
+      (ds.size, ds.back?.map (·.notes.map (·.message))))
+     (Str.nonUtf8Limit, some [Str.nonUtf8LimitNote]),
    checkEq "line marker files"
      (ExternalCpp.lineMarkerFiles "# 1 \"a.c\"\nint x;\n# 1 \"<built-in>\"\n# 3 \"a.c\" 2\n")
      #["a.c", "<built-in>"],

@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Preprocess.Internal.Token
+import LeanCFrontend.Util.Str
 
 /-!
 # Translation phases 1 to 3
@@ -407,17 +408,23 @@ partial def blockCommentEnd (bs : ByteArray) (i : Nat) : Option Nat :=
     j := j + 1
   return j
 
-/-- The spelling from `i` to `stop`. -/
-@[inline] def Src.spell (s : Src) (i stop : Nat) : String :=
-  match s.str? with
-  | some str => String.Pos.Raw.extract str ⟨i⟩ ⟨stop⟩
-  | none => bytesToString (s.buf.extract i stop)
+/-- The spelling from `i` to `stop` in a file that is not UTF-8 text, and
+whether its bytes are not UTF-8 (the spelling is then `Str.encodeNonUtf8`). -/
+def spellBytes (bs : ByteArray) (i stop : Nat) : String × Bool :=
+  if (Str.firstNonUtf8 bs i stop).isSome then (Str.encodeNonUtf8 bs i stop, true)
+  else (bytesToString (bs.extract i stop), false)
 
 /-- A token spelled from `i` to `stop`, starting on physical line index
-`l` at byte column `col`. -/
+`l` at byte column `col`. In a file that is not UTF-8 text (`Src.str?`), a
+token whose bytes are not UTF-8 is marked (`Tok.nonUtf8`). -/
 @[inline] def tokAt (s : Src) (cfg : LexCfg) (k : TK) (i stop : Nat) (ws : Bool)
     (l pres col : Nat) : Tok :=
-  { kind := k, text := s.spell i stop, ws, sys := cfg.sys,
+  -- No pair is built for a UTF-8 file (this runs for every token).
+  let text := match s.str? with
+    | some str => String.Pos.Raw.extract str ⟨i⟩ ⟨stop⟩
+    | none => (spellBytes s.buf i stop).1
+  let nonUtf8 := s.str?.isNone && (Str.firstNonUtf8 s.buf i stop).isSome
+  { kind := k, text, enc := if nonUtf8 then .nonUtf8 else .plain, ws, sys := cfg.sys,
     sfile := cfg.sfile, sline := pres, col, pfile := cfg.sfile, pline := pres, pcol := col,
     ofile := cfg.ofile, obeg := s.origStarts[l]! + col - 1, oend := s.origEnd l stop,
     site := cfg.site }
@@ -492,7 +499,7 @@ partial def lexLine (s : Src) (cfg : LexCfg) (lp : LexPos) : LineOut :=
         let t := mk .ident d
         -- An identifier with a universal character name (`\` is not
         -- otherwise part of one).
-        let t := if hasBackslash bs i d then { t with ucn := true } else t
+        let t := if hasBackslash bs i d then { t with enc := Tok.encIf t.nonUtf8 .ucn } else t
         go d l false { acc with toks := toks.push t }
       | _, some qi =>
         -- Character constants and string literals (possibly after a prefix).

@@ -654,29 +654,34 @@ def completeness : TestCase :=
       let mut envs : Std.HashMap String Env := {}
       let mut found : List ProfileFeature := []
       let mut problems : Array String := #[]
+      -- Programs are read as bytes: some are not UTF-8 text
+      -- (tests/elab/ok/non-utf8-*.c, with such bytes in comments and in
+      -- tokens that do not reach the output); one of those must be scanned.
+      let mut nonUtf8Found : List ProfileFeature := []
       for f in files do
-        let src ← IO.FS.readFile f
-        let d := (dialectOf src).getD Dialect.default
+        let src ← IO.FS.readBinFile f
+        let d := (dialectOf (String.fromUTF8Lossy src)).getD Dialect.default
         if !envs.contains d.name then
           if let .ok e ← Env.probe { dialect := d } then envs := envs.insert d.name e
         -- A dialect the host compiler lacks is skipped.
         let some env := envs.get? d.name | continue
-        let (r, env') ← elaborateIO env src f.toString
+        let (r, env') ← elaborateBytesIO env src f.toString
         let .ok e := r | continue
         -- The syntax tree, through the built-in preprocessor on the files
         -- elaborateIO read, for the assembler names.
-        let pre := InternalCpp.runPure env' f.toString src.toUTF8
+        let pre := InternalCpp.runPure env' f.toString src
         let (tu, _, sys) := Syntax.parseTextFull env'.dialect f.toString pre.text
         -- A libc builtin counts when its call survives preprocessing under
         -- the profile, where `__has_builtin` is 0 for it (a program may
         -- guard it with a fallback).
         let preL := InternalCpp.runPure { env' with profile := Profile.ofList [.libcBuiltin] }
-          f.toString src.toUTF8
+          f.toString src
         let fs := featuresIn e.program ++ (if asmLabelsIn tu sys then [.asmLabel] else []) ++
           (if preL.ok && libcBuiltinsIn preL.text then [.libcBuiltin] else [])
         found := found ++ fs
+        if (String.fromUTF8? src).isNone then nonUtf8Found := nonUtf8Found ++ fs
         for c in fs do
-          match elaborate { env' with profile := Profile.ofList [c] } src f.toString with
+          match elaborateBytes { env' with profile := Profile.ofList [c] } src f.toString with
           | .ok _ => problems := problems.push s!"{f}: {c} is not rejected"
           | .error ds =>
             if !ds.any (·.id == c.diagId) then
@@ -686,6 +691,8 @@ def completeness : TestCase :=
         .machineConstraint, .libcBuiltin].filter
         (!found.contains ·)
       if !missing.isEmpty then problems := problems.push s!"the corpus has no program with {missing}"
+      if !nonUtf8Found.contains .threadLocal then
+        problems := problems.push "tests/elab/ok/non-utf8-not-output.c (thread-local) was not scanned"
       return if problems.isEmpty then none else some ("; ".intercalate (problems.toList.take 5)) }
 
 /-- Run `x` in a fresh temporary directory (under `TMPDIR`, else the

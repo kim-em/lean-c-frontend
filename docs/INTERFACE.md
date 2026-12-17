@@ -245,11 +245,12 @@ a comment hashes and elaborates the same way on both. An embedder whose
 main file need not be UTF-8 (C11 5.2.1 leaves the source character set to
 the implementation, and older code has Latin-1 comments) passes its bytes
 to `elaborateBytesIO` rather than decoding them for `elaborateIO`: the main
-file's bytes are then read exactly as an included header's are. Outside
-comments and skipped groups, a byte sequence that is not UTF-8 is
-currently decoded as U+FFFD in the preprocessed text, in the main file and
-in headers alike, so a string literal with a raw Latin-1 byte does not
-keep that byte (GCC keeps it). `elaborateBytesWith
+file's bytes are then read exactly as an included header's are. A byte
+that is not UTF-8 where it reaches the preprocessed text (or in an
+evaluated `#if` operand or a header name) is the error
+`unsupported.non-utf8`, in the main file and in headers alike, so a string
+literal with a raw Latin-1 byte is refused rather than given a different
+value (GCC keeps the byte; docs/PREPROCESSING.md, *Source bytes*). `elaborateBytesWith
 host env bytes file` runs the same with the preprocessor reading through
 another `InternalCpp.Host` (the pinned environments' host, below).
 

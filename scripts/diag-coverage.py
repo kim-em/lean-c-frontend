@@ -155,7 +155,9 @@ def tested(ids):
     tests = os.path.join(ROOT, "tests")
     for pattern in CORPORA:
         for path in glob.glob(os.path.join(tests, pattern, "*.c")):
-            with open(path, encoding="utf-8") as h:
+            # A program may have bytes that are not UTF-8 after its first
+            # line (tests/elab/fail/non-utf8-*.c).
+            with open(path, encoding="utf-8", errors="replace") as h:
                 found.update(EXPECT.findall(h.readline()))
     for path in glob.glob(os.path.join(tests, "LeanCFrontendTests", "*.lean")):
         with open(path, encoding="utf-8") as h:
