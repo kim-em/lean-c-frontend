@@ -284,10 +284,28 @@ part of the checkout; and otherwise a directory of the machine, from the
 local binding. The manifest names the roots and their roles, never a disk
 path, so another checkout elsewhere, or another user's machine with the
 same toolchain, gives the same environment. Other members and versions
-are refused. The local binding is the file `M.local.json` next to the
-manifest `M.json`, `{"format":"cfrontend/roots","version":1,"roots":{"usr":"/usr/include"}}`,
-never checked in and never compared; a machine root without a binding is
-an error. The optional member `"elementwiseBuiltins":true` (default false;
+are refused. The local binding of a manifest `M.json` is in its binding
+files, each `{"format":"cfrontend/roots","version":1,"roots":{"usr":"/usr/include"}}`,
+never checked in and never compared: the file `M.local.json` next to the
+manifest (a relative directory in it is relative to the current
+directory), and a roots file `cfrontend-roots.local.json` in the
+manifest's directory or any directory above it (a relative directory in it
+is relative to the file's own directory; roots that the manifest does not
+have are ignored). So the root package of a Lake workspace binds the
+machine roots of its dependencies' manifests, which are below it in
+`.lake/packages`, with a roots file in its own directory, and writes
+nothing into their checkouts; a roots file in a directory above every
+checkout serves the whole machine. (A dependency required by a path
+outside the workspace's directory is bound by a roots file in a directory
+above both, or by its own `M.local.json`.) The binding of a machine root is
+the nearest file's directory, `M.local.json` first and then the roots files
+from the manifest's directory upwards; every binding file that binds it
+must give the same directory (the same real path), or the binding is
+ambiguous, an error that names both files; a machine root that no binding
+file binds is an error that names the files looked for. The binding is not
+part of the manifest or of the record, so the record and its digest do not
+depend on which file binds a root or where the directory is, only on the
+files read through it. The optional member `"elementwiseBuiltins":true` (default false;
 written only when true, so a manifest without it keeps its canonical form
 and digest) sets `Env.elementwiseBuiltins`: Clang's
 `__builtin_elementwise_{minimum,maximum,minimumnum,maximumnum}` on `float`

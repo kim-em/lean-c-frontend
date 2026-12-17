@@ -369,6 +369,82 @@ def provenance : List TestCase :=
      | .ok e' => return if e'.program == e.program then none else some "elaborateBytes differs"
      | .error _ => return some "elaborateBytes fails"]
 
+/-- Machine roots and their binding files (#252): the local binding file
+next to the manifest, a roots file (`rootsFileName`) in a directory above
+it, as the root package of a Lake workspace writes for a dependency's
+manifest, and the refusal of a root bound nowhere or bound to two
+directories. -/
+def usrManifest : String :=
+  manifestText.replace "{\"name\":\"frontend\"}" "{\"name\":\"frontend\"},{\"name\":\"usr\",\"system\":true}"
+
+def rootsDoc (b : List (String × String)) : String :=
+  "{\"format\":\"cfrontend/roots\",\"version\":1,\"roots\":{" ++
+    ",".intercalate (b.map fun (n, d) => s!"\"{n}\":\"{d}\"") ++ "}}"
+
+/-- A tree whose manifest has the machine root `usr`, with `main.c`
+including `<m.h>`, and the directory `machine/inc` (holding `m.h`) and
+`other` beside `c/`: the manifest's path and the tree's directory. -/
+def usrTree : IO (String × String) := do
+  let m ← tree [("src/main.c", "#include <m.h>\nint v = M;\n")] usrManifest
+  let root := ((System.FilePath.mk m).parent.get!.parent.get!).toString
+  IO.FS.createDirAll (root ++ "/machine/inc"); IO.FS.createDirAll (root ++ "/other")
+  IO.FS.writeFile (root ++ "/machine/inc/m.h") "#define M 7\n"
+  return (m, root)
+
+def loadError (m : String) : IO String := do
+  match ← load m none with
+  | .ok _ => return "loaded"
+  | .error e => return e
+
+/-- The record of `main.c`, elaborated, in the manifest `m`'s environment. -/
+def usrRecord (m : String) : IO (Except String String) := do
+  match ← load m none with
+  | .error e => return .error e
+  | .ok l =>
+    let some r := (← run l "main.c").toOption | return .error "no run"
+    let .ok _ := r.result | return .error "not elaborated"
+    unless r.record.events.any (· == .read "usr/m.h" (some (Sha256.hexDigest "#define M 7\n".toUTF8))) do
+      return .error "usr/m.h not read"
+    return .ok r.record.render
+
+def machineRoots : List TestCase :=
+  [ioCheck "a machine root bound nowhere is refused, naming the files looked for" do
+     let (m, _) ← usrTree
+     let e ← loadError m
+     return expectHas "error" [e] "the root 'usr' has no directory in the local binding of this machine" <|>
+       expectHas "error" [e] (localBindingPath m) <|> expectHas "error" [e] rootsFileName,
+   ioCheck "the local binding file binds a machine root; so does a roots file above the manifest, with the same record" do
+     let (m1, r1) ← usrTree
+     IO.FS.writeFile (localBindingPath m1) (rootsDoc [("usr", r1 ++ "/machine/inc")])
+     -- The root package's roots file, two directories up, relative to its own.
+     let (m2, r2) ← usrTree
+     IO.FS.writeFile (r2 ++ "/" ++ rootsFileName) (rootsDoc [("usr", "machine/inc"), ("unused", "/nonexistent")])
+     let .ok a ← usrRecord m1 | return some "the local binding"
+     match ← usrRecord m2 with
+     | .error e => return some s!"the roots file: {e}"
+     | .ok b => return if a == b then none else some "the records differ",
+   ioCheck "binding files that agree on a directory, spelled differently, are accepted" do
+     let (m, r) ← usrTree
+     IO.FS.writeFile (localBindingPath m) (rootsDoc [("usr", r ++ "/other/../machine/inc/")])
+     IO.FS.writeFile (r ++ "/" ++ rootsFileName) (rootsDoc [("usr", "machine/inc")])
+     match ← usrRecord m with
+     | .ok _ => return none
+     | .error e => return some e,
+   ioCheck "binding files that disagree are an ambiguous binding, naming both" do
+     let (m, r) ← usrTree
+     let c := (System.FilePath.mk m).parent.get!.toString
+     IO.FS.writeFile (c ++ "/" ++ rootsFileName) (rootsDoc [("usr", "../machine/inc")])
+     IO.FS.writeFile (r ++ "/" ++ rootsFileName) (rootsDoc [("usr", "other")])
+     let e ← loadError m
+     return expectHas "error" [e] "the binding of the root 'usr' is ambiguous" <|>
+       expectHas "error" [e] s!"{c}/{rootsFileName} binds it to '{c}/../machine/inc'" <|>
+       expectHas "error" [e] s!"{r}/{rootsFileName} to '{r}/other'",
+   ioCheck "a malformed roots file is refused, naming it" do
+     let (m, r) ← usrTree
+     IO.FS.writeFile (r ++ "/" ++ rootsFileName) "{\"format\":\"cfrontend/roots\",\"version\":2,\"roots\":{}}"
+     let e ← loadError m
+     return expectHas "error" [e] s!"{r}/{rootsFileName}: unsupported local binding version"]
+
 def cleanup : TestCase :=
   ioCheck "the temporary directories are removed" do
     for d in ← madeDirs.get do IO.FS.removeDirAll d
@@ -376,6 +452,6 @@ def cleanup : TestCase :=
     return none
 
 def suites : List (String × List TestCase) :=
-  [("pinned environments", manifests ++ paths ++ runs ++ provenance ++ [cleanup])]
+  [("pinned environments", manifests ++ paths ++ runs ++ provenance ++ machineRoots ++ [cleanup])]
 
 end LeanCFrontendTests.PinnedTests
