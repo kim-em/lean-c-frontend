@@ -350,6 +350,10 @@ structure State where
   declaration, type name or parameter list that contains the declarators
   takes them (`Elab/Body.lean`, `takeBounds`). -/
   pendingBounds : Array (String × Ast.Expr × SrcPos) := #[]
+  /-- The positions of the `[*]` array declarators elaborated so far in
+  the parameter being elaborated (`funParams`, `ParamInfo.stars`), which a
+  definition's own parameters may not have anywhere (6.7.6.2p4). -/
+  starUses : Array SrcPos := #[]
   /-- In the type name of a `sizeof` or `_Alignof` at file scope, whose
   variably modified types are allowed when their bounds are not evaluated:
   `sizeof (int (*)[n])` (C11 6.7.6.2p2 constrains identifiers only). -/
@@ -836,6 +840,15 @@ def knrIncoming (p : Param) : QualType :=
         .mk (.pointer (.ofType (.function (.mk (.ofType .void) [] false false)))) p.incoming.quals none
       | _ => .mk (.pointer (.ofType .void)) p.incoming.quals none
   else p.incoming
+
+/-- A K&R parameter declared as an array with qualifiers in its brackets
+(`int a[const static n];`, 6.7.6.3p7), whose type differs from the
+incoming one by those qualifiers only: `--emit=c` declares it in the
+parameter list with them (`int *const a`), not as a local initialised from
+an incoming parameter, so that its outer bound stays on it, and
+`--emit=decls` lists it so (#165). -/
+def knrQualifiedArray (p : Param) : Bool :=
+  p.outerBound.isSome && !p.var.type.ty.isVM && p.incoming.ty.same p.var.type.ty
 
 mutual
 /-- The type with every variable bound replaced by `[*]`: the type of a

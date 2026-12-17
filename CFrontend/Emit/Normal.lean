@@ -1012,7 +1012,13 @@ def splitParams (vars : Std.HashMap String LocalVar) (params : Std.HashSet Strin
               onlyViews prm (fun j st => j == i || match st with
                 | .vlaBound n _ => bounds.any (·.1 == n)
                 | _ => false))
-          if lv.type.ty.isVM && !alias.contains l && recomputed && qualsOK then
+          -- (The output's local has bounds of its own, which it recomputes:
+          -- a local whose type shares all its bounds with a variably
+          -- modified parameter's, such as one declared with `__typeof__
+          -- (P)`, is not the parameter, #196. A K&R parameter's incoming
+          -- one, `void *` or `int (*)[]`, has none.)
+          let shares := pv.type.ty.isVM && bounds.isEmpty
+          if lv.type.ty.isVM && !alias.contains l && !shares && recomputed && qualsOK then
             alias := alias.insert l prm
             dropAt := (dropAt.insert d).insert i
             for (u, w) in bounds do alias := alias.insert u w
@@ -1047,7 +1053,7 @@ def bodyLines (f : FunctionDecl) (b : FunctionBody) : B (Array String) := do
     | some lv => acc.insert prm lv.type.quals
     | none => acc) {}
   for prm in b.params do
-    if b.knr && !(prm.incoming.same prm.var.type) && !prm.var.type.ty.isVM then
+    if b.knr && !(prm.incoming.same prm.var.type) && !prm.var.type.ty.isVM && !Elab.knrQualifiedArray prm then
       let inName := prm.var.name ++ "#in"
       let inc := Elab.knrIncoming prm
       params := params.push s!"{← localName inName} : {← liftN (ty inc)}"
@@ -1063,7 +1069,7 @@ def bodyLines (f : FunctionDecl) (b : FunctionBody) : B (Array String) := do
       entry := entry.push (.init prm.var.name #[.store #[] x])
       entryLocals := entryLocals.push prm.var.name
     else
-      let t := if b.knr then Elab.knrIncoming prm else prm.var.type
+      let t := if b.knr && !Elab.knrQualifiedArray prm then Elab.knrIncoming prm else prm.var.type
       let t := match splitQuals[prm.var.name]?, t with
         | some q, .mk ty _ w => QualType.mk ty q w
         | none, t => t

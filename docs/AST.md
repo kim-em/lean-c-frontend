@@ -1086,8 +1086,11 @@ left:
   condition selects, whose evaluation reads nothing (the `--emit=c`
   output's form of a dimension behind a pointer a parameter points to,
   *The C output*). An operand
-  of `typeof` of variably modified type is evaluated the same way, with the
-  declaration's bounds (C23 6.7.2.5p2). `_Alignof` and `_Alignas` of a type
+  of `typeof` of variably modified type is evaluated (as a `(void)`
+  statement), with the declaration's bounds (C23 6.7.2.5p2), unless it is
+  a named object or such a designator through null pointers only,
+  `*(0 ? x : 0)` (`VLA.nullDesignator`; the `--emit=c` output's form of a
+  bound shared with an earlier parameter). `_Alignof` and `_Alignas` of a type
   name are constant and evaluate nothing; at file scope, such a type name,
   or one in a `sizeof` of a type of constant size (`sizeof (int (*)[n])`),
   may be variably modified (6.7.6.2p2 constrains identifiers only).
@@ -1182,6 +1185,8 @@ Old-style (K&R) definitions may have variably modified parameters
 in declaration order). A parameter declarator's size expression may itself
 contain a variably modified type name (`int (*a)[sizeof (int[n])]`): its
 bounds are hidden locals of the body, set on entry before the parameter's.
+A later parameter's type may share an earlier parameter's bounds
+(`__typeof__ (*p) *q`).
 
 `va_arg` of a variable length array type is an error (`expr.va-arg-type`):
 the type is not the promoted type of any argument, so the call is
@@ -3241,7 +3246,9 @@ the layouts are those of the original.
   stays in the body (other than those setting the bounds of variably
   modified parameters, which their declarators print), and the body does
   not refer to the bound. Otherwise, and for a K&R definition, the
-  parameter is printed in its adjusted form, `int *a`, and the body sets
+  parameter is printed in its adjusted form, `int *a` (`int *const a` for
+  a K&R `int a[const n];`, in the parameter list, not as a local
+  initialised from an incoming parameter), and the body sets
   the bound where the entry did, under a reserved name the elaborator
   reads back as the link: `__vla_bound_paramK = e;` for parameter `K`
   (from 0), `__vla_bound_paramK_static` with `static` (a `__vla_bound`
@@ -3251,7 +3258,17 @@ the layouts are those of the original.
 - A definition's variably modified parameter is printed with its bounds'
   expressions in the declarator, `int (*a)[(n)]`; in them, a bound of an
   earlier parameter is that parameter's dimension, `sizeof (*p) / sizeof
-  (*p)[0]` (or `sizeof *p` for an element size). When the body refers to
+  (*p)[0]` (or `sizeof *p` for an element size). A bound the parameter
+  shares with an earlier one (`__typeof__ (*p) *q`) is not printed by its
+  size expression again: the array type with it is printed as
+  `__typeof__` of a designator of the earlier parameter's dimension
+  through null pointers, `__typeof__ ((*(0 ? p : 0))) *q`, which reads
+  nothing and which the elaborator does not evaluate, so that the type
+  shares the bound again; behind a function type, the earlier parameter's
+  whole type, `__typeof__ (p) q`. Only when neither has the parameter's
+  type is the bound printed as the earlier parameter's dimension, or,
+  where that cannot be computed (elements of size 0, a function type), by
+  its size expression. When the body refers to
   its bounds, the declarator names the incoming parameter `a_in`, and the
   body sets each bound from the incoming type, `__vla_bound_N = sizeof
   (*a_in) / sizeof (*a_in)[0];` (C evaluated the expression once, on
@@ -3515,7 +3532,10 @@ static data, and every function body, under the normalisation above:
   conversions and negations of integer constants are folded, negations of
   floating constants are folded, and `1.0 / 0.0` (without the flag) is the infinity;
 - a K&R parameter whose type changes is listed as an incoming parameter of
-  the promoted type and a local initialised from it on entry, and a call
+  the promoted type and a local initialised from it on entry (but not one
+  declared as an array with qualifiers in its brackets, `int a[const n];`,
+  whose type differs only by those, and which is listed with them, as
+  the output declares it), and a call
   without a prototype to a function the output declares with one gets the
   conversions of its arguments to the parameter types; `main`'s final
   `return 0` is not listed (the output omits it, and elaborating the output
@@ -3527,9 +3547,11 @@ static data, and every function body, under the normalisation above:
   output's pattern: each bound must be set before the initialisation to
   exactly the recomputation `sizeof (*P) / sizeof (*P)[0]`, elaborated as
   `(w * B) / B` with `w` the parameter's bound and `B` the same
-  side-effect-free expression twice. Any other local initialised from a
-  parameter (`int (*q)[(++hits, n)] = p`, or `int (*q)[n] = p`) is listed
-  as written. The local's qualifiers must be the parameter's, except that
+  side-effect-free expression twice, and the local's type must have
+  bounds of its own. Any other local initialised from a
+  parameter (`int (*q)[(++hits, n)] = p`, `int (*q)[n] = p`, or
+  `__typeof__ (p) q = p`, whose type shares the parameter's bounds) is
+  listed as written. The local's qualifiers must be the parameter's, except that
   a volatile local may stand for a parameter that is not (the output's
   incoming parameter of a volatile one) when every other reference to the
   parameter is a volatile view of it, `*(volatile T *)&P`: the parameter is

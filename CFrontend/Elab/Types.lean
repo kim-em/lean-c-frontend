@@ -6,6 +6,7 @@ import CFrontend.Elab.ConstEval
 import CFrontend.Elab.Literals
 import CFrontend.Layout
 import CFrontend.Util.Str
+import CFrontend.Elab.VLA
 
 /-!
 # Elaboration of types
@@ -684,6 +685,10 @@ structure ParamInfo where
   parameter, with their size expressions, which a definition evaluates
   on entry (6.9.1p10). -/
   bounds : Array (String × Ast.Expr × SrcPos) := #[]
+  /-- The `[*]` declarators in the parameter's declaration, also in type
+  names in its sizes (`sizeof (int[*])`), not in those of a nested
+  parameter list. -/
+  stars : Array SrcPos := #[]
   /-- Whether the outermost array derivation has `static`, `[static n]`
   (C11 6.7.6.3p7; `Ast.OuterBound.static`). -/
   outerStatic : Bool := false
@@ -1014,7 +1019,11 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
     -- An operand of variably modified type is evaluated (C23 6.7.2.5p2),
     -- with the bounds of the declaration: a pending bound without a name
     -- (`boundStmts`).
-    if (← isVMM x.ty.ty) && !(x.node matches .var _) then
+    -- An operand that only designates through a null pointer constant,
+    -- `*(0 ? p : 0)` (`VLA.nullDesignator`), which `--emit=c` prints for a
+    -- bound a later parameter shares with an earlier one, evaluates
+    -- nothing (as `sizeof`'s, `trivialSizeofOperand`).
+    if (← isVMM x.ty.ty) && !(x.node matches .var _) && !VLA.nullDesignator x then
       modify fun s => { s with pendingBounds := s.pendingBounds.push ("", x, l.pos) }
     let xt ← operandType x
     return if unqual then unqualDeep xt else xt.withWritten none
@@ -1511,6 +1520,7 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
       | .none => pure ArrayLen.incomplete
       | .star =>
         profileCheck pos .vla "[*]"
+        modify fun s => { s with starUses := s.starUses.push pos }
         -- `[*]` only in a function prototype (6.7.6.2p4).
         if (← currentScopeKind) != .prototype then
           fail pos "decl.vla-star" "'[*]' not allowed in other than function prototype scope"
@@ -1615,9 +1625,10 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
         -- The bounds of the whole parameter declaration: its specifiers
         -- (`typeof`) and its declarator.
         let pending0 := (← get).pendingBounds
-        modify fun s => { s with pendingBounds := #[] }
+        let stars0 := (← get).starUses
+        modify fun s => { s with pendingBounds := #[], starUses := #[] }
         let s ← tryCatch (elabSpecs H specs l.pos false .param) fun e => do
-          modify fun s => { s with pendingBounds := pending0 }
+          modify fun s => { s with pendingBounds := pending0, starUses := stars0 }
           throw e
         if (s.storage.isSome && s.storage != some .register) || s.threadLocal then
           error l.pos "decl.param-storage" "invalid storage class for a parameter"
@@ -1625,10 +1636,11 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
         if s.isInline || s.noreturn || s.alignas.isSome then
           error l.pos "decl.param-specifier" "invalid specifier for a parameter"
         let d ← tryCatch (declarator H s.type decl .param) fun e => do
-          modify fun s => { s with pendingBounds := pending0 }
+          modify fun s => { s with pendingBounds := pending0, starUses := stars0 }
           throw e
         let bounds := (← get).pendingBounds
-        modify fun s => { s with pendingBounds := pending0 }
+        let stars := (← get).starUses
+        modify fun s => { s with pendingBounds := pending0, starUses := stars0 }
         -- The GNU attributes after the declarator, with the parameter's
         -- others, as after a K&R parameter's declarator.
         let ta ← processAttrs H .param attrs { s.attrs.merge d.attrs with modes := #[] }
@@ -1659,7 +1671,7 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
           -- `int a[], int b[sizeof a]`, `sizeof a` is the size of a pointer.
           bindOrdinary nm (.local nm adj)
         infos := infos.push { name := d.name.map (·.1), declared := d.type, adjusted := adj, pos := dpos,
-                              register := s.storage == some .register, bounds,
+                              register := s.storage == some .register, bounds, stars,
                               outerStatic := d.arrayStatic }
       -- A variably modified parameter's type in the function type has
       -- unspecified bounds (6.7.6.3p12): callers do not see the bounds.

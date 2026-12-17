@@ -729,7 +729,12 @@ partial def vmSizeOf? (t : QualType) (pos : SrcPos) : ElabM (Option AExpr) := do
   let len : AExpr ← match n with
     | .variable b => pure (readLvalue (mkE (.var (.local b)) st .lvalue pos))
     | .fixed k => pure (intConstE k tg.sizeT pos)
-    | .unspecified => fail pos "unsupported.vla-unspecified" "use of the size of a variable length array of unspecified size '[*]' is not supported"
+    | .unspecified =>
+      -- Only in function prototype scope (6.7.6.2p4), where a size that
+      -- is not an integer constant expression is treated as `*`
+      -- (6.7.6.2p5) and never evaluated: GCC takes the length as 0 (#63).
+      if (← currentScopeKind) == .prototype then pure (intConstE 0 tg.sizeT pos)
+      else fail pos "unsupported.vla-unspecified" "use of the size of a variable length array of unspecified size '[*]' is not supported"
     | .incomplete => fail pos "expr.sizeof-incomplete" s!"the size of an incomplete type '{← showType t}'"
   let el ← match ← vmSizeOf? e pos with
     | some x => pure x

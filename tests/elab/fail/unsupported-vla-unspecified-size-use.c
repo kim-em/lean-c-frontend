@@ -1,5 +1,5 @@
 /* expect: unsupported.vla-unspecified */
-/* Valid C (C11 6.7.6.2p4-5: a nonconstant bound in a prototype is
-   treated as [*]), and GCC 15 accepts it; the frontend does not
-   support it yet (issue #63). */
-void f(int (*p)[*], int q[p - p]);
+/* The size of a `[*]` array in a statement expression in a later
+   parameter's size: valid GNU C, which GCC accepts, but only a size
+   directly in prototype scope is supported (#63). */
+void g(void) { void h(int (*p)[*], int q[({ sizeof *p; })]); }

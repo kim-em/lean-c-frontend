@@ -4028,13 +4028,15 @@ partial def wrapCase (v : Int) : ElabM Int := do
 is in the scope of the parameters declared before it, so a later one sees
 an earlier one (`int b[sizeof a]`); they bind nothing outside. A parameter
 declared twice, with a storage class other than `register`, or with an
-initialiser is an error. -/
+initialiser is an error. Per parameter: its declared type, whether it is
+`register`, its adjusted type (with the qualifiers in the brackets of an
+array declarator, 6.7.6.3p7) and whether those brackets have `static`. -/
 partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (String × SrcPos)) :
-    ElabM (Std.HashMap String (QualType × Bool) × Array (String × AExpr × SrcPos) ×
+    ElabM (Std.HashMap String (QualType × Bool × QualType × Bool) × Array (String × AExpr × SrcPos) ×
       Std.HashMap String (Array String)) := do
   let H := hooks ()
   withScope .block do
-    let mut out : Std.HashMap String (QualType × Bool) := {}
+    let mut out : Std.HashMap String (QualType × Bool × QualType × Bool) := {}
     -- The bounds of the variably modified parameters, in declaration order.
     let mut bounds : Array (String × AExpr × SrcPos) := #[]
     -- Those each parameter's declaration sets (`ownBounds`).
@@ -4055,7 +4057,9 @@ partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (Stri
           let .mk il lead decl lbl attrs init := idecl
           if lbl.isSome then
             fail il.pos "unsupported.asm-label" "assembler name on a parameter declaration"
-          let (dd, db) ← withBounds (declarator H s.type decl .decl)
+          -- (A parameter's declarator: qualifiers and `static` may be in
+          -- the brackets of its array declarator, 6.7.6.3p7, #165.)
+          let (dd, db) ← withBounds (declarator H s.type decl .param)
           bounds := bounds ++ db
           -- The attributes before and after the declarator, as on a
           -- prototype's parameter: `mode` gives the declared type, before
@@ -4071,8 +4075,12 @@ partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (Stri
           if out.contains n then
             error p "decl.redeclared" s!"redefinition of parameter '{n}'"
           else
-            bindOrdinary n (.local n (adjustParam dd.type {}))
-            out := out.insert n (dd.type, s.storage == some .register)
+            let adj := adjustParam dd.type dd.arrayQuals
+            let adj ← match dd.arrayAtomic with
+              | some p => makeAtomic adj p
+              | none => pure adj
+            bindOrdinary n (.local n adj)
+            out := out.insert n (dd.type, s.storage == some .register, adj, dd.arrayStatic)
             own := own.insert n (ownBounds (sb ++ db))
     return (out, bounds, own)
 
@@ -4102,6 +4110,10 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
     for p in ps do
       if hasUnspecifiedBound p.declared.ty then
         error p.pos "decl.vla-star" "'[*]' not allowed in other than function prototype scope"
+      -- Nor in a type name in its sizes (`int a[sizeof (int[*])]`), whose
+      -- size would be evaluated on entry (#63 review).
+      else if let some sp := p.stars[0]? then
+        error sp "decl.vla-star" "'[*]' not allowed in other than function prototype scope"
       if p.name.isNone then
         if !(← isC23) then error p.pos "decl.param-name" "parameter name omitted"
       if !(← isComplete p.adjusted.ty) then
@@ -4148,14 +4160,13 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
   | some names =>
     knr := true
     let (declared, kb, own) ← krParamTypes f.krDecls names
-    pbounds := #[(kb, (declared.toList.map fun (_, (t, _)) => vmBounds (adjustParam t {}).ty).flatten)]
+    pbounds := #[(kb, (declared.toList.map fun (_, (_, _, t, _)) => vmBounds t.ty).flatten)]
     for (n, p) in names do
       let (ty, reg) ← match declared[n]? with
-        | some d => pure d
+        | some (_, reg, adj, _) => pure (adj, reg)
         | none =>
           permissiveError p "decl.implicit-int" s!"type of '{n}' defaults to 'int'"
           pure (intType .int, false)
-      let ty := adjustParam ty {}
       -- The default argument promotions; an enumerated type promotes as
       -- its compatible integer type. An atomic type promotes as its base,
       -- to the atomic version of the promoted base (as GCC promotes it:
@@ -4179,7 +4190,7 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
       bindOrdinary n (.local un ty)
       if reg then modifyFn fun c => { c with registers := c.registers.insert un }
       let outerBound := match declared[n]? with
-        | some (dt, _) => outerBoundOf dt.ty (own.getD n #[]) false
+        | some (dt, _, _, static) => outerBoundOf dt.ty (own.getD n #[]) static
         | none => none
       ps := ps.push { var := { name := un, source := n, type := ty, align := ← layoutAlign ty, loc := p },
                       incoming, outerBound }
