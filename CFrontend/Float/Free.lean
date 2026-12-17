@@ -51,7 +51,7 @@ theorem isFree_false {exact : Bool} {ops rs : List FloatBits} :
 
 theorem isNaN_of_isQNaN {f : Format} {a : Bits f} (h : a.isQNaN = true) :
     a.isNaN = true := by
-  rw [X86Float.Bits.isQNaN_eq] at h
+  rw [IEEEFloat.Bits.isQNaN_eq] at h
   simp only [Bool.and_eq_true] at h
   exact h.1
 
