@@ -689,6 +689,27 @@ Not yet complete, and what remains for each:
   header; other warnings in system headers are still not reported
   (lean-c-frontend#20).
 
+- Milestone 16 (in part): embedding C in Lean (`docs/INTERFACE.md`,
+  *Embedding C in Lean*). Pinned environments (#191,
+  `LeanCFrontend/Pinned.lean`): manifests with named include roots bound per
+  build (toolchain, package, machine, and the frontend's virtual root),
+  logical paths in locations, `__FILE__`, `__BASE_FILE__` and canonical
+  names, the refusal of absolute names and of paths that leave every
+  root, the record of every lookup (misses included), read (SHA-256 of
+  the raw bytes, a pure Lean implementation, `LeanCFrontend/Util/Sha256.lean`)
+  and canonical identity, the expected record and its replay;
+  `elaborateBytes` and `elaborateBytesIO`. The library `LeanCFrontendEmbed`
+  (#192): `include_c "f.c" using "M.json"`, the `ToExpr` freeze of
+  `Elaborated`, `lake exe lean-cfront-embed update` (the only writer of
+  expected records) and `check` (the replay that the lakefile pattern
+  makes part of Lake's up-to-date decision), tested in a consumer package
+  in two checkouts (`tests/embed/run.sh`: byte-identical literals, drift
+  reports on fresh and incremental builds, cache restore refused after a
+  drift). Typedef names as a stable AST field (#193). Still to come:
+  declaration provenance with header hashes (#194, after the token-span
+  work) and, optionally, the elementwise builtins (#195), with their
+  setting in the manifest.
+
 ## Waiting on
 
 No milestone of this repository waits for another repository
@@ -758,6 +779,15 @@ requirement `hardwarefloat`).
   `Expr.unparen` removes them, and `TranslationUnit.eraseParens` (in
   `RoundTrip`) removes them throughout, as the structural round trip
   does.
+- **New library `LeanCFrontendEmbed` and new entry points** (#191, #192; no
+  AST change): `elaborateBytes` and `elaborateBytesIO` (and
+  `elaborateBytesWith`) take the source as bytes; `elaborate` and
+  `elaborateIO` are now those on the text's UTF-8 bytes, with the same
+  results. `LeanCFrontend.Pinned` (pinned environments) is in `LeanCFrontend`;
+  `LeanCFrontendEmbed` (`include_c`, the `ToExpr` instances of every AST type,
+  in its scope a `ToExpr (Array α)` instance of its own) imports `Lean`,
+  and `LeanCFrontend` still does not. New diagnostics: `pinned.path`,
+  `pinned.record-missing`, `pinned.drift`, `pinned.equivalence`.
 - **Typedef names are a stable field** (#193; in place in version 1, from
   the commit that fixes #193). `QualType.written` is no longer "used only
   in diagnostics": it is the outermost typedef name the type was written

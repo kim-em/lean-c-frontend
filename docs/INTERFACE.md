@@ -46,6 +46,11 @@ def elaborate (env : Env) (source : String) (file : String := "<input>") :
 def elaborateIO (env : Env) (source : String) (file : String := "<input>") :
     IO (Except (Array Diagnostic) Elaborated × Env)
 
+def elaborateBytes (env : Env) (source : ByteArray) (file : String := "<input>") :
+    Except (Array Diagnostic) Elaborated
+def elaborateBytesIO (env : Env) (source : ByteArray) (file : String := "<input>") :
+    IO (Except (Array Diagnostic) Elaborated × Env)
+
 def elaborateOpts (opts : Options) (source : String) : Except (Array Diagnostic) Ast.Program
 def Env.ofOptions (opts : Options) : Env
 
@@ -226,6 +231,175 @@ read the disk.
 preprocessor, as `--cpp=` selects, and not the checker),
 `LeanCFrontend.parseFile`, `LeanCFrontend.preprocessFile`, and
 `InternalCpp.runPure` (the built-in preprocessor alone on an `Env`).
+
+**Bytes.** Files are bytes, and the built-in preprocessor reads them as
+bytes. `elaborateBytes env bytes file` is `elaborate` on a `ByteArray`
+source (`elaborate` is `elaborateBytes` on the text's UTF-8 bytes), and
+`elaborateBytesIO` is its recording form, as `elaborateIO` is for
+`elaborate`: `elaborateBytes` on the environment it returns, with the same
+bytes, gives the same result. So a source with a byte that is not UTF-8 in
+a comment hashes and elaborates the same way on both. `elaborateBytesWith
+host env bytes file` runs the same with the preprocessor reading through
+another `InternalCpp.Host` (the pinned environments' host, below).
+
+## Embedding C in Lean
+
+Milestone 16 (PLAN.md, *Outputs*). Two parts: pinned environments, in
+`LeanCFrontend` (`LeanCFrontend/Pinned.lean`, `import LeanCFrontend`), and `include_c`
+with the freeze, in the separate library `LeanCFrontendEmbed`, which imports
+`Lean` (`LeanCFrontend` does not).
+
+**Manifests.** A pinned environment is an `Env` built from a manifest
+(`Pinned.Manifest`), a JSON file checked in with the C sources:
+
+```json
+{"format":"cfrontend/manifest","version":1,"target":"x86_64-linux","dialect":"gnu17",
+ "reject":["vla"], "macros":[{"define":"NDEBUG"}],
+ "roots":[{"name":"src","package":"src","search":false},
+          {"name":"inc","package":"include"},
+          {"name":"lean","system":true,"toolchain":"include"},
+          {"name":"frontend"},
+          {"name":"usr","system":true}],
+ "source":"src",
+ "date":"\"Jan  1 1970\"","time":"\"00:00:00\"","timestamp":"\"Thu Jan  1 00:00:00 1970\""}
+```
+
+It gives the target, the dialect, the profile (`reject`) and the macros
+(`-D`/`-U`), as `Env` has them; fixed `__DATE__`, `__TIME__` and
+`__TIMESTAMP__` (the last for every file; each optional, defaulting to
+`Env`'s and to the unknown timestamp); the primary files' root,
+`source`; and the roots, in manifest order. A root has a `name` (a path
+component), is a user root or a system root (`system`, default false), is
+on the `#include` search list or not (`search`, default true; the search
+list is the roots that are, in manifest order) and is bound one of four
+ways: `frontend`, the frontend's own headers, served from memory, a system
+root that every manifest has once, where the search list gives it (it
+wraps the compiler's headers, which come after it); `toolchain`, a
+directory of the Lean toolchain in use (its sysroot, `include` for
+`lean/lean.h`); `package`, a directory relative to the manifest's own,
+part of the checkout; and otherwise a directory of the machine, from the
+local binding. The manifest names the roots and their roles, never a disk
+path, so another checkout elsewhere, or another user's machine with the
+same toolchain, gives the same environment. Other members and versions
+are refused. The local binding is the file `M.local.json` next to the
+manifest `M.json`, `{"format":"cfrontend/roots","version":1,"roots":{"usr":"/usr/include"}}`,
+never checked in and never compared; a machine root without a binding is
+an error. Elementwise builtins (PLAN.md, optional in milestone 16) are not
+supported yet, so the manifest has no setting for them.
+
+**Logical paths.** Elaboration in a pinned environment sees logical paths
+only: a root's name, `/`, and a path in the root (`inc/a.h`). The
+environment's search list is the roots' names, the primary file `f.c` is
+`src/f.c`, and a quoted include searches the including file's directory,
+so every path the preprocessor forms is logical; these are the names in
+source locations, `__FILE__`, `__BASE_FILE__` and the canonical names that
+`#pragma once` compares. The pinned host (`Pinned.host`) maps a logical
+path to the disk through the binding, after normalizing it (`.` and empty
+components dropped, `..` taken back): an absolute name, a path in no root,
+a path that leaves its root through `..`, and a file whose real path is in
+no root (through a symbolic link) are the error `pinned.path`. The
+external preprocessor is never used. A `#line` directive's file name is
+source text, kept as written.
+
+**The record.** `Pinned.run` elaborates a primary file and records
+(`Pinned.Record`) what the preprocessor observed of the disk, each
+observation once, in the order first made (the primary file's read
+first): every lookup, whether a regular file is at a path a query looked
+at (misses included); every read, with the SHA-256 of the file's raw
+bytes (or that it could not be read); and every file's canonical identity,
+the logical path of its real path in the first root, in manifest order,
+that contains it (roots may overlap; two paths to one file get one
+identity). Every query of every route (`#include`, `#include_next`,
+`#import`, `#embed`, `__has_include`, `__has_include_next`, `__has_embed`,
+existence-only ones included) reaches the disk only through these three
+observations (the preprocessor's `Host`), and its other inputs (the
+header name, `__has_embed`'s parameters) are in the bytes of the file it
+is in, which are hashed: so equal observations give equal answers, and
+replaying the observations recomputes every query's answer
+(`__has_embed("d.bin" limit(0))` and `limit(1)` differ through the
+recorded bytes of `d.bin`). The frontend's own headers are hashed like
+any file. The record also has the manifest's SHA-256 (of its canonical
+form, `Manifest.toJson`) and the primary file. Its JSON form,
+`{"format":"cfrontend/record","version":1,"manifest":H,"main":P,"events":[E...]}`,
+has one event per line: `{"lookup":P,"found":B}`, `{"read":P,"sha256":H}`
+or `{"read":P,"readable":false}`, and `{"identity":P,"canonical":P}`.
+`Run.env` is the environment with every file read or found added under
+its logical path, and `elaborateBytes` on it, with `Run.source` and
+`Run.file`, gives `Run.result`.
+
+**The expected record** of the primary file `f.c` of manifest `M.json` is
+`M.records/f.c.json`, checked in. Only the update command writes it:
+
+    lake exe lean-cfront-embed update M.json f.c [g.c ...]
+
+`Pinned.checked` elaborates against it: an error, in this order, for a
+path refused (`pinned.path`), no expected record (`pinned.record-missing`,
+naming the update command), and an actual record that differs from it
+(`pinned.drift`, naming the first file or lookup that differs: a file
+whose bytes differ, line endings included; a lookup that now finds a
+file, such as a file added earlier in the search list or a missing
+resource that has appeared; a canonical identity that differs, such as a
+symbolic link retargeted to a byte-identical copy; or the manifest);
+then the program's own diagnostics; then a check that `elaborateBytes` on
+the returned environment gives the same program and diagnostics
+(`pinned.equivalence`, a bug if it fails). Host headers are not vendored:
+on a host whose headers differ, re-elaboration fails naming the file.
+
+**`include_c`.** `import LeanCFrontendEmbed`; then
+
+```lean
+noncomputable def prog : LeanCFrontend.Embed.Included := include_c "f.c" using "c/M.json"
+```
+
+elaborates the primary file `f.c` (in the source root) with the manifest
+`c/M.json` (relative to the directory of the Lean file), the toolchain
+roots bound under the running Lean's sysroot (`Lean.findSysroot`), with
+`Pinned.checked`, and gives a literal of type `Embed.Included`: `elaborated
+: Elaborated` (the checked program and its warnings) and `record :
+Pinned.Record`. Its errors are the diagnostics above. The literal is the
+`ToExpr` image of the value (`LeanCFrontendEmbed/ToExpr.lean`, derived
+structurally; arrays as balanced appends of literals of at most 32
+elements), and evaluating it gives back the identical value; it has no
+disk path in it, so the same input and record give a byte-identical
+literal, in two runs and in two checkouts at different paths
+(`tests/embed/run.sh`). Consumers compile and prove that literal; they
+never re-elaborate. Measured on `#include <lean/lean.h>` (with the host's
+glibc headers: 1534 functions, 290 observations; v4.38.0-rc1): the
+literal is 15 MB as text; as a `noncomputable def` the module builds in
+8.7 s with a 6.9 MB `.olean`; as a computable `def` the compiler needs
+`set_option maxRecDepth 100000 in` and the module takes 41 s, with a
+97 MB `.olean`. A toolchain update changes `lean.h`, which the next build
+reports as a drift until the record is updated.
+
+**Rebuilds.** Lake tracks the Lean file, not the C files. The lakefile
+pattern (a `lakefile.lean`; `tests/embed/fixture/lakefile.lean.in` is a
+working one) adds a target to the library's `extraDepTargets`, whose
+trace is the line `lean-cfront-embed check` prints:
+
+```lean
+target cRecords : Unit := do
+  let some exe ← findLeanExe? `«lean-cfront-embed» | error "lean-cfront-embed not found"
+  let job ← exe.exe.fetch
+  job.mapM fun path => do
+    let out ← captureProc { cmd := path.toString, args := #["check", "c/M.json"] }
+    setTrace (.ofHash (pureHash out) "cfrontend records")
+
+lean_lib Consumer where
+  extraDepTargets := #[`cRecords]
+```
+
+`check M.json...` replays every expected record of each manifest, every
+lookup (misses included), every canonical identity, and the raw bytes of
+every recorded file (SHA-256, no newline normalization), and prints a
+SHA-256 over the manifests' bytes, the records' bytes and the
+observations. Lake mixes a library's `extraDepTargets` traces into each of
+its modules' traces, which key both the build directory and the artifact
+cache: so the manifest, the expected records and every recorded file are
+inputs of the module, and a drift (a header that shadows another, added
+after a build, even though no file read before changed) changes the trace
+on the next incremental `lake build`; the module is rebuilt instead of
+reused or restored from the cache, and `include_c` reports the drift.
+The check also prints each drift it sees on the standard error.
 
 ## Elaboration profiles
 
