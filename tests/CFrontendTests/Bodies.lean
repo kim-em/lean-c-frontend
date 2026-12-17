@@ -1203,34 +1203,97 @@ def vlaFixTests : List TestCase :=
     check "a volatile local initialised from a parameter is not listed as a volatile parameter"
       ((d.splitOn "v2 : volatile").length == 1 && (d.splitOn "volatile").length == 2) d)]
 
-/-- Parameters keep their `[static n]` minimum (#148). -/
-def staticMinTests : List TestCase :=
+/-- Parameters keep their outermost array bound, with `static` (#148,
+decision 37): a constant one directly, a variable one as the hidden bound
+the entry sets. -/
+def outerBoundTests : List TestCase :=
   let ok (q : Program) : Bool := (Check.checkWellTyped Target.x86_64_linux q).isOk
   let rt (q : Program) : Bool := (JsonCodec.roundTrip q).toOption.isSome
-  let (s, sds) := elabC "int g(int n, int a[static 3], int b[const static 2][n], int c[static n], int *d) {
-      return a[0] + b[1][0] + c[0] + *d;
+  let body? (q : Program) (fn : String) : Option FunctionBody :=
+    (q.functions.find? (·.name == fn)).bind (·.body)
+  -- Each parameter's outer bound, with a variable one as `"v"` when the
+  -- entry (the leading statements of the body, `Elab.entrySetBounds`)
+  -- sets it, and `"later"` when only the body after it does.
+  let shape (q : Program) (fn : String) : List String :=
+    match body? q fn with
+    | none => []
+    | some b =>
+      let ss := match b.body with
+        | .block _ ss => ss
+        | s => #[s]
+      let set := Elab.entrySetBounds (b.params.toList.map (·.var.name)) ss
+      let anywhere := Elab.VLA.boundsIn ss
+      b.params.toList.map fun pa => match pa.outerBound with
+        | none => "-"
+        | some ob =>
+          (if ob.static then "static " else "") ++ match ob.len with
+            | .fixed n => toString n
+            | .variable bn => if set.contains bn then "v" else if anywhere.contains bn then "later" else "unset"
+            | _ => "?"
+  let modParam (q : Program) (i : Nat) (f : Param → Param) : Program :=
+    { q with functions := q.functions.map fun fd =>
+      { fd with body := fd.body.map fun b => { b with params := b.params.modify i f } } }
+  -- (The body's first statements, a selection and a variable length
+  -- array, are not the entry.)
+  let src := "int g(int n, int a[static 3], int b[const static 2][n], int c[static n], int *d,
+      int e[n], int f[4], int h[]) {
+      if (n > 9) return 0;
+      int z[n];
+      z[0] = 0;
+      return a[0] + b[1][0] + c[0] + *d + e[0] + f[0] + h[0] + z[0];
     }"
-  let mins : List (Option Nat) := ((s.functions.find? (·.name == "g")).bind (·.body)).map
-    (fun b => b.params.toList.map (·.staticMin)) |>.getD []
-  -- On a parameter that is not a pointer, the checker refuses it.
-  let bad : Program := { s with functions := s.functions.map fun f =>
-    { f with body := f.body.map fun b =>
-      { b with params := b.params.modify 0 ({ · with staticMin := some 1 }) } } }
+  let (s, sds) := elabC src
   let again := (elabC (Emit.emitC Target.x86_64_linux Dialect.default s)).1
-  let mins2 : List (Option Nat) := ((again.functions.find? (·.name == "g")).bind (·.body)).map
-    (fun b => b.params.toList.map (·.staticMin)) |>.getD []
-  [checkEq "[static n] parameters elaborate" (errorIds sds) [],
-   checkEq "their constant minimum is kept" mins [none, some 3, some 2, none, none],
+  let gs := ["-", "static 3", "static 2", "static v", "-", "v", "4", "-"]
+  [checkEq "array parameters elaborate" (errorIds sds) [],
+   checkEq "their outermost bounds are kept, a variable one set on entry" (shape s "g") gs,
+   checkEq "a side-effect-free variable bound is set on entry too (6.7.6.2p5)"
+     (shape (elabC "void f(int n, int a[n]) {}").1 "f") ["-", "v"],
+   checkEq "and an old-style definition's"
+     (shape (elabC "int f(n, a, b) int n; int a[n]; int b[2]; { return 0; }").1 "f") ["-", "v", "2"],
+   checkEq "a typeof operand's own bound is the parameter's; another parameter's is not"
+     (shape (elabC "int f(int n, void *p, __typeof__ (*(int (*)[n++])p) a, int (*q)[n], __typeof__ (*q) b) { return 0; }").1 "f")
+     ["-", "-", "v", "-", "-"],
    check "the checker accepts them" (ok s),
    check "and the JSON round trip keeps them" (rt s),
-   check "a minimum on a parameter that is not a pointer (must fail)" (!ok bad),
+   check "static on a parameter that is not a pointer (must fail)"
+     (!ok (modParam s 0 ({ · with outerBound := some { len := .fixed 1, static := true } }))),
    (let (v, _) := elabC "int h(void *v, int (*fp)(void), int n, int (*r)[n]) { return 0; }"
-    let withMin (i : Nat) : Program := { v with functions := v.functions.map fun f =>
-      { f with body := f.body.map fun b =>
-        { b with params := b.params.modify i ({ · with staticMin := some 1 }) } } }
-    check "a minimum on a pointer to void or to a function (must fail), not on one to a VLA"
+    let withMin (i : Nat) : Program := modParam v i ({ · with outerBound := some { len := .fixed 1, static := true } })
+    check "static on a pointer to void or to a function (must fail), not on one to a VLA"
       (ok v && !ok (withMin 0) && !ok (withMin 1) && ok (withMin 3))),
-   checkEq "--emit=c prints them, and elaborates to them again" mins2 mins]
+   checkEq "--emit=c prints them, and elaborates to them again" (shape again "g") gs,
+   check "which the checker accepts" (ok again),
+   (let src := "int k(int n, int m, void *p, int a[sizeof (__typeof__ (*(int (*)[n++])p)[m++])],
+        __typeof__ (*(int (*)[n++])p) b, int c[n]) { return n; }"
+    let (v, _) := elabC src
+    let w := (elabC (Emit.emitC Target.x86_64_linux Dialect.default v)).1
+    check "outer bounds --emit=c sets in the body are linked again, and checked"
+      (shape v "k" == ["-", "-", "-", "v", "v", "v"] && shape w "k" == shape v "k" && ok v && ok w)),
+   -- The link (decision 37): a variable bound the entry sets.
+   (let withLen (i : Nat) (len : ArrayLen) : Program :=
+      modParam s i (fun pa => { pa with outerBound := pa.outerBound.map ({ · with len }) })
+    check "a variable bound not set at all, or incomplete (must fail)"
+      (!ok (withLen 3 (.variable "__nope")) && !ok (withLen 5 .incomplete) && !ok (withLen 6 .unspecified))),
+   (let (v, _) := elabC "int h(int n, int *a) { if (n > 5) return 0; int b[n]; return a[0] + b[0]; }"
+    -- `b`'s bound, set by the body after its entry (the leading `vlaBound`
+    -- and expression statements, `bodyEntryBounds`).
+    let later : Option String := ((body? v "h").bind fun b => b.locals.find? (·.name.startsWith "__vla_bound")).map (·.name)
+    let withBound (bn : String) := modParam v 1 ({ · with outerBound := some { len := .variable bn } })
+    check "a bound set in the body, not by its entry (must fail), nor on an int (must fail)"
+      (ok v && later.isSome && !ok (withBound (later.getD "")) &&
+        !ok (modParam v 0 ({ · with outerBound := some { len := .fixed 2 } })))),
+   (let (v, _) := elabC "void k(int n, int a[n]) {}"
+    check "the entry's own bound is accepted, another parameter's not set by the entry is not"
+      (ok v && !ok (modParam v 1 (fun pa => { pa with outerBound := pa.outerBound.map ({ · with len := .variable "n" }) })))),
+   (let (v, _) := elabC "int h(int n, int *a) { int m; m = 2; int b[m]; return a[0] + b[0]; }"
+    let bm : Option String := ((body? v "h").bind fun b => b.locals.find? (·.name.startsWith "__vla_bound")).map (·.name)
+    check "a bound set from a body local after the entry (must fail)"
+      (ok v && bm.isSome && !ok (modParam v 1 ({ · with outerBound := some { len := .variable (bm.getD "") } })))),
+   (let (v, _) := elabC "int h(void *v, int (*fp)(void)) { return 0; }"
+    check "an outer bound on a pointer to void or to a function, without static (must fail)"
+      (ok v && !ok (modParam v 0 ({ · with outerBound := some { len := .fixed 1 } })) &&
+        !ok (modParam v 1 ({ · with outerBound := some { len := .fixed 1 } }))))]
 
 /-- A step as `s`, `z` or `t` (store, zero, string) followed by its path,
 member and element indices joined by dots. -/
@@ -1345,6 +1408,6 @@ def suites : List (String × List TestCase) :=
    ("transparent unions", transparentTests), ("#pragma STDC FENV_ACCESS", fenvTests),
    ("source facts", sourceFactTests), ("declaration points", declPointTests),
    ("declaration listing", declListingTests), ("variably modified fixes", vlaFixTests),
-   ("[static n] parameters", staticMinTests)]
+   ("outermost parameter bounds", outerBoundTests)]
 
 end CFrontendTests.BodyTests

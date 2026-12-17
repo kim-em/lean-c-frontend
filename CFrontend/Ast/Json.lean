@@ -1130,8 +1130,11 @@ def wBody (b : FunctionBody) : EncM Unit := do
   wArr b.params fun p => do
     openObj "var"; wLocal p.var; key "incoming"; typeRef p.incoming
     if p.fenvAccess then key "fenvAccess"; wBool true
-    -- Optional, omitted when absent (#148).
-    if let some n := p.staticMin then key "staticMin"; wNat n
+    -- Optional, omitted when absent (#148); `static` omitted when false.
+    if let some ob := p.outerBound then
+      key "outerBound"; openObj "len"; wArrayLen ob.len
+      if ob.static then key "static"; wBool true
+      close
     close
   key "locals"; wArr b.locals wLocal; key "knr"; wBool b.knr; key "body"; wStmt b.body; close
 
@@ -2094,11 +2097,15 @@ def decLocal (j : Json) : DecM LocalVar := do
   checkExplicitAlign v.explicitAlign v.align
   return v
 
+def decOuterBound (j : Json) : DecM OuterBound := do
+  let fs ← fieldsOpt j "an outer bound" #["len"] #["static"]
+  return { len := ← fld fs "len" decArrayLen, static := ← fldD fs "static" false decBool }
+
 def decParam (j : Json) : DecM Param := do
-  let fs ← fieldsOpt j "a parameter" #["var", "incoming"] #["fenvAccess", "staticMin"]
+  let fs ← fieldsOpt j "a parameter" #["var", "incoming"] #["fenvAccess", "outerBound"]
   return { var := ← fld fs "var" decLocal, incoming := ← fld fs "incoming" decTypeRef,
            fenvAccess := ← fldD fs "fenvAccess" false decBool,
-           staticMin := ← fldD fs "staticMin" none (some <$> decNat ·) }
+           outerBound := ← fldD fs "outerBound" none (some <$> decOuterBound ·) }
 
 def decBody (j : Json) : DecM FunctionBody := do
   let fs ← fields j "a function body" #["params", "locals", "knr", "body"]

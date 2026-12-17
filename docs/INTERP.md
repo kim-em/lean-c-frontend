@@ -156,10 +156,11 @@ range, a trap representation), `builtin-zero` (`__builtin_clz`/`ctz` of 0),
 variable length array bound that is not positive, C11 6.7.6.2p5, or one
 greater than `SIZE_MAX`, or a variable length array object larger than
 `PTRDIFF_MAX` bytes), `static-array` (an argument for a parameter
-declared `T a[static n]`, `Param.staticMin`, that is a null pointer or
+declared `T a[static n]`, `OuterBound.static`, that is a null pointer or
 points to fewer than `n` elements of `T` to the end of its object or
-subarray, C11 6.7.6.3p7: checked on entry, once the bounds of a variable
-length array `T` are set; an address without provenance is not checked),
+subarray, C11 6.7.6.3p7: checked on entry, once the entry has set a
+variable `n` and the bounds of a variable length array `T`; an address
+without provenance is not checked),
 `fenv-access-off` (a floating-point operation
 translated with `FENV_ACCESS` off executed in a rounding mode other than to
 nearest, C11 7.6.1p2: *The floating-point environment*).

@@ -1257,7 +1257,7 @@ partial def lenBounds : CType → List String
   | _ => []
 
 /-- A call that passes `v` for a parameter declared `T a[static n]`
-(`Param.staticMin`) is undefined unless `v` points to the first element of
+(`OuterBound.static`) is undefined unless `v` points to the first element of
 an array with at least `n` elements (C11 6.7.6.3p7): here, unless `n`
 elements of `T` fit from `v` to the end of its object (or subarray). An
 address without provenance is not checked. A variable length array
@@ -1677,12 +1677,17 @@ def setBound (b : String) (n : Int) (loc : SrcPos) : M Unit := do
     ub "vla-size" loc s!"variable length array bound {n} is too large"
   let lv ← localLV b loc
   let _ ← writeLV lv (.int n) loc (init := true)
+  -- The `[static n]` preconditions waiting for this bound (a variable
+  -- `n` is this bound's value).
   let pend := (← get).frame.staticChecks
   if !pend.isEmpty then
-    let pend := pend.map fun (nm, k, ty, v, l, bs) => (nm, k, ty, v, l, bs.filter (· != b))
-    modify fun s => { s with frame := { s.frame with staticChecks := pend.filter (!·.2.2.2.2.2.isEmpty) } }
-    for (nm, k, ty, v, l, bs) in pend do
-      if bs.isEmpty then checkStaticMin nm k ty v l
+    let pend := pend.map fun c =>
+      { c with waits := c.waits.filter (· != b),
+               len := if c.len == .variable b then .fixed n.toNat else c.len }
+    modify fun s => { s with frame := { s.frame with staticChecks := pend.filter (!·.waits.isEmpty) } }
+    for c in pend do
+      if c.waits.isEmpty then
+        if let .fixed k := c.len then checkStaticMin c.name k c.elem c.arg c.loc
 
 namespace Fuel
 
@@ -2343,14 +2348,17 @@ def callFunction (dn : Nat) (idx : Nat) (fnType : FunType) (args : Array (QualTy
         let lv : LVal := { ptr := .addr ids 0, ty := prm.var.type, align := ← typeAlign prm.var.type.ty }
         let _ ← writeLV lv v prm.var.loc (init := true)
         if isConstType prm.var.type.ty prm.var.type.quals then markReadOnly lv.ptr
-        -- A `[static n]` parameter: the call's precondition, on entry.
-        if let some n := prm.staticMin then
+        -- A `[static n]` parameter: the call's precondition, on entry,
+        -- once the entry has set the bounds of its length and element.
+        if let some { len, static := true } := prm.outerBound then
           match prm.var.type.ty with
           | .pointer e | .atomic (.pointer e) _ _ =>
-            match lenBounds e.ty with
-            | [] => checkStaticMin prm.var.source n e.ty v loc
-            | bs => modify fun s => { s with frame := { s.frame with
-                staticChecks := s.frame.staticChecks.push (prm.var.source, n, e.ty, v, loc, bs) } }
+            let waits := (match len with | .variable b => [b] | _ => []) ++ lenBounds e.ty
+            match len, waits with
+            | .fixed n, [] => checkStaticMin prm.var.source n e.ty v loc
+            | _, _ => modify fun s => { s with frame := { s.frame with
+                staticChecks := s.frame.staticChecks.push
+                  { name := prm.var.source, len, elem := e.ty, arg := v, loc, waits } } }
           | _ => pure ()
       let r ← exec dn body.body
       let ret ← match r with

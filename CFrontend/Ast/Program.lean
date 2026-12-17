@@ -240,6 +240,24 @@ structure GlobalVar where
   ownAttrs : Option SymbolAttrs := none
   deriving Repr, Inhabited, BEq
 
+/-- The outermost array bound of a definition's parameter declared as an
+array, which the adjustment to a pointer drops (C11 6.7.6.3p7). -/
+structure OuterBound where
+  /-- The length: `fixed n` for an integer constant expression `n`, or
+  `variable b` for any other size expression, whose value the body's entry
+  sets into the hidden bound `b` with a `vlaBound` (so a value that is not
+  positive is undefined, 6.7.6.2p5). Never `incomplete` or `unspecified`
+  (`Check.outerBoundOK`). -/
+  len : ArrayLen
+  /-- Declared `T a[static n]`: a call is undefined unless the argument
+  points to the first element of an array of at least `n` elements
+  (6.7.6.3p7; the interpreter checks it on entry, `ub static-array`). The
+  pointee is then a type that can be an array element
+  (`Check.outerBoundOK`). Without `static`, the length is only the
+  programmer's statement. -/
+  static : Bool := false
+  deriving Repr, Inhabited, BEq
+
 /-- A parameter of a function definition. -/
 structure Param where
   /-- The parameter as an object of the body, with its declared type. -/
@@ -253,13 +271,11 @@ structure Param where
   mode and raises its exceptions (`docs/AST.md`, *The floating-point
   environment*). -/
   fenvAccess : Bool := false
-  /-- The `n` of a parameter declared `T a[static n]` with `n` an integer
-  constant expression (C11 6.7.6.3p7): a call is undefined unless the
-  argument points to the first element of an array of at least `n`
-  elements (`docs/AST.md`, *Function bodies*; the interpreter checks it on
-  entry, `ub static-array`). The parameter's type is a pointer to a type
-  that can be an array element (`Check.staticMinOK`). -/
-  staticMin : Option Nat := none
+  /-- The outermost array bound the adjustment drops, for a parameter
+  declared as an array with a length (`T a[n]`, `T a[static n]`, `T
+  a[3][m]`; C11 6.7.6.3p7): none for `T a[]` and for a parameter not
+  declared as an array (`docs/AST.md`, *Function bodies*). -/
+  outerBound : Option OuterBound := none
   deriving Repr, Inhabited, BEq
 
 /-- The body of a function definition. -/

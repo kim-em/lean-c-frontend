@@ -758,7 +758,7 @@ def paramsOKB (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBody) :
     tyOK t p pa.incoming.ty = true ∧
     pa.incoming.ty.erase =
       (if b.knr then defaultPromote t p pa.var.type.ty else pa.var.type.ty).erase ∧
-    staticMinOK t p pa = true)
+    outerBoundOK t p (bodyEntryBounds (b.params.toList.map (·.var.name)) b.body) pa = true)
 
 /-- Decide `PointeesCompatible`. -/
 def ptrPairCompat (t : Target) (p : Program) : CType → CType → Bool

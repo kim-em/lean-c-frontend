@@ -297,6 +297,57 @@ def labelledValue : Syntax.Stmt → Option (Syntax.Stmt × Syntax.Expr)
 def nextInitKey : ElabM Nat :=
   modifyGet fun s => (s.initKey, { s with initKey := s.initKey + 1 })
 
+/-- The parameter index and `static` of an outermost bound named by the
+`--emit=c` convention, `__vla_bound_paramK` or `__vla_bound_paramK_static`
+(`docs/AST.md`, `--emit=c`). -/
+def outerLinkName (nm : String) : Option (Nat × Bool) :=
+  if !nm.startsWith "__vla_bound_param" then none else
+  let rest := (nm.drop "__vla_bound_param".length).toString
+  let (digits, static) := if rest.endsWith "_static" then ((rest.dropEnd 7).toString, true) else (rest, false)
+  if digits.isEmpty || !digits.all Char.isDigit then none
+  else digits.toNat?.map (·, static)
+
+/-- The bounds that a body's entry sets: its leading `vlaBound`
+statements, `(void)` expression statements, declarations without an
+initialiser (as `--emit=c` declares a bound or a parameter's copy, also
+`vmDecl`) and assignments to the
+objects they declare (`--emit=c`'s copy of a parameter, `a = (T)a_in;`),
+and the bounds they set in statement expressions (`Check.bodyEntryBounds`
+decides it exactly). -/
+def entrySetBounds (params : List String) (ss : Array Ast.Stmt) : Std.HashSet String := Id.run do
+  let mut pre : Array Ast.Stmt := #[]
+  let mut declared : Std.HashSet String := {}
+  for s in ss do
+    match s with
+    | .vlaBound .. => pre := pre.push s
+    | .expr e =>
+      match e.node with
+      | .conv .toVoid .. => pre := pre.push s
+      | .assign (.mk (.var (.local x)) _ _ _)
+          (.mk (.conv _ (.mk (.conv .lvalue (.mk (.var (.local y)) _ _ _) _ _) _ _ _) _ _) _ _ _) =>
+        if declared.contains x && params.contains y then pre := pre.push s else break
+      | _ => break
+    | .init x steps => if steps.isEmpty then declared := declared.insert x else break
+    | .vmDecl x => declared := declared.insert x
+    | _ => break
+  return VLA.boundsIn pre
+
+/-- The bounds a parameter's declaration sets, `bs` (in its declarator and
+specifiers), and those set by statement expressions in their sizes
+(`__typeof__ (*(int (*)[n++])p) a`, whose `a` has the cast's bound). -/
+def ownBounds (bs : Array (String × AExpr × SrcPos)) : Array String :=
+  bs.map (·.1) ++ (VLA.boundsIn (bs.map fun (_, e, _) => Ast.Stmt.expr e)).toArray
+
+/-- The outermost array bound of a parameter declared with the type `t`,
+which the adjustment drops (`Ast.Param.outerBound`): its constant length,
+or its variable bound when the parameter's own declaration sets it (one of
+`own`; not for `__typeof__ (*p) a`, whose bound is `p`'s). -/
+def outerBoundOf (t : CType) (own : Array String) (static : Bool) : Option Ast.OuterBound :=
+  match t with
+  | .array _ (.fixed n) => some { len := .fixed n, static }
+  | .array _ (.variable b) => if own.contains b then some { len := .variable b, static } else none
+  | _ => none
+
 mutual
 
 partial def hooks (_ : Unit) : Hooks := { raw := elabRaw, rvalue := elabRValue, arrayLength := initArrayLength }
@@ -334,6 +385,9 @@ partial def reservedBoundAssign? (e : Syntax.Expr) : ElabM (Option (String × AE
   if !r.ty.ty.isInteger then return none
   -- A bound of a variable length array, without its declarator.
   profileCheck (exprPos e) .vla
+  -- The outermost bound of parameter K (`--emit=c`, `FnCtx.outerLinks`).
+  if let some l := outerLinkName nm then
+    modifyFn fun c => { c with outerLinks := c.outerLinks.push (l.1, l.2, u) }
   return some (u, ← promote r)
 
 partial def elabRValue (e : Syntax.Expr) : ElabM AExpr := do
@@ -3956,12 +4010,15 @@ an earlier one (`int b[sizeof a]`); they bind nothing outside. A parameter
 declared twice, with a storage class other than `register`, or with an
 initialiser is an error. -/
 partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (String × SrcPos)) :
-    ElabM (Std.HashMap String (QualType × Bool) × Array (String × AExpr × SrcPos)) := do
+    ElabM (Std.HashMap String (QualType × Bool) × Array (String × AExpr × SrcPos) ×
+      Std.HashMap String (Array String)) := do
   let H := hooks ()
   withScope .block do
     let mut out : Std.HashMap String (QualType × Bool) := {}
     -- The bounds of the variably modified parameters, in declaration order.
     let mut bounds : Array (String × AExpr × SrcPos) := #[]
+    -- Those each parameter's declaration sets (`ownBounds`).
+    let mut own : Std.HashMap String (Array String) := {}
     for d in decls do
       match d with
       | .staticAssert l _ _ => error l.pos "decl.kr-declarations" "static assertion among parameter declarations"
@@ -3996,7 +4053,8 @@ partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (Stri
           else
             bindOrdinary n (.local n (adjustParam dd.type {}))
             out := out.insert n (dd.type, s.storage == some .register)
-    return (out, bounds)
+            own := own.insert n (ownBounds (sb ++ db))
+    return (out, bounds, own)
 
 /-- A function definition (C11 6.9.1). -/
 partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
@@ -4061,13 +4119,15 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
   let mut knr := false
   -- The bounds of the parameters' declarations, evaluated on entry.
   let mut pbounds : Array (Array (String × AExpr × SrcPos) × List String) := #[]
+  -- The bounds of the outermost array derivations the adjustment drops.
+  let mut outer : List String := []
   -- With the alignment of an aligned typedef (`Quals.align`).
   let layoutAlign (q : QualType) : ElabM Nat := do
     return ((← qualLayoutOf? q).map (·.align)).getD 1
   match d.krNames with
   | some names =>
     knr := true
-    let (declared, kb) ← krParamTypes f.krDecls names
+    let (declared, kb, own) ← krParamTypes f.krDecls names
     pbounds := #[(kb, (declared.toList.map fun (_, (t, _)) => vmBounds (adjustParam t {}).ty).flatten)]
     for (n, p) in names do
       let (ty, reg) ← match declared[n]? with
@@ -4086,7 +4146,11 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
       if (← lookupOrdinaryHere n).isSome then error p "decl.param-duplicate" s!"redefinition of parameter '{n}'"
       bindOrdinary n (.local un ty)
       if reg then modifyFn fun c => { c with registers := c.registers.insert un }
-      ps := ps.push { var := { name := un, source := n, type := ty, align := ← layoutAlign ty, loc := p }, incoming }
+      let outerBound := match declared[n]? with
+        | some (dt, _) => outerBoundOf dt.ty (own.getD n #[]) false
+        | none => none
+      ps := ps.push { var := { name := un, source := n, type := ty, align := ← layoutAlign ty, loc := p },
+                      incoming, outerBound }
     -- The definition must agree with a prototype seen earlier; one seen
     -- later is checked against the recorded promoted types (C11
     -- 6.7.6.3p15).
@@ -4107,7 +4171,8 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
                                align := max (← layoutAlign p.adjusted)
                                  (if p.declared.ty.isArray || p.declared.ty.isFunction then 1
                                   else p.declared.quals.align), loc := p.pos },
-                      incoming := p.adjusted, staticMin := p.staticMin }
+                      incoming := p.adjusted,
+                      outerBound := outerBoundOf p.declared.ty (ownBounds p.bounds) p.outerStatic }
     -- A definition with `()` before C23 is old-style too: it has no
     -- parameters, which a prototype must agree with.
     if !ft.prototyped then
@@ -4119,15 +4184,26 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
   modifyFn fun c => { c with lastParam := ps.back?.map (·.var.name) }
   let .compound _ items := f.body | fail f.loc.pos "internal.body" "function body is not a compound statement"
   -- On entry, the size expressions of the variably modified parameters
-  -- are evaluated (6.9.1p10). Those of an outermost array derivation,
-  -- which the parameter's adjustment drops, are evaluated only for their
-  -- side effects.
+  -- are evaluated (6.9.1p10), and must be positive (6.7.6.2p5: the
+  -- parameters of a definition have block scope, 6.2.1p4). That of an
+  -- outermost array derivation, which the parameter's adjustment drops,
+  -- sets a bound too, which the parameter keeps (`Param.outerBound`).
   let mut entry : Array Ast.Stmt := #[]
   if !knr then
     pbounds := (d.params.getD #[]).map fun p => (p.bounds, vmBounds p.adjusted.ty)
+  -- A bound is the outermost one of one parameter only (`typeof (int[n])
+  -- a, b;` in a K&R declaration sets one bound for both): the first.
+  let mut claimed : Std.HashSet String := {}
+  for k in [0:ps.size] do
+    if let some { len := .variable b, .. } := ps[k]?.bind (·.outerBound) then
+      if claimed.contains b then ps := ps.modify k ({ · with outerBound := none })
+      else claimed := claimed.insert b
+  outer := ps.toList.filterMap fun p => match p.outerBound with
+    | some { len := .variable b, .. } => some b
+    | _ => none
   for (bs, used) in pbounds do
     for (b, e, bp) in bs do
-      if used.contains b || b.isEmpty then entry := entry ++ (← declBounds #[(b, e, bp)] bp)
+      if used.contains b || b.isEmpty || outer.contains b then entry := entry ++ (← declBounds #[(b, e, bp)] bp)
       else if hasSideEffects e then
         entry := entry.push (.expr (mkE (.conv .toVoid e false false) (.ofType .void) .rvalue bp))
   -- The bounds of type names in the parameters' size expressions that the
@@ -4158,6 +4234,16 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
   restore
   let mut stmts := entry ++ items'
   let some c ← getFn | fail f.loc.pos "internal.body" "lost the function context"
+  -- The outermost bounds the `--emit=c` output sets in the body, under
+  -- its naming convention (`FnCtx.outerLinks`), when the entry sets them.
+  if !c.outerLinks.isEmpty then
+    let set := entrySetBounds (ps.toList.map (·.var.name)) stmts
+    for (k, static, u) in c.outerLinks do
+      if let some pa := ps[k]? then
+        if pa.outerBound.isNone && set.contains u && !claimed.contains u &&
+            (pa.var.type.ty matches .pointer _ | .atomic (.pointer _) _ _) then
+          ps := ps.set! k { pa with outerBound := some { len := .variable u, static } }
+          claimed := claimed.insert u
   for h : k in [0:c.gotos.size] do
     let (n, p) := c.gotos[k]
     if !c.labels.contains n then error p "stmt.undefined-label" s!"label '{n}' used but not defined"

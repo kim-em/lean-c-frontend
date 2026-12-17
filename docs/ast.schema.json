@@ -4307,9 +4307,22 @@
                 "type": "boolean",
                 "description": "In the scope of #pragma STDC FENV_ACCESS ON (docs/AST.md, The floating-point environment); written only when true."
               },
-              "staticMin": {
-                "$ref": "#/$defs/nat",
-                "description": "The n of a parameter declared T a[static n] with n an integer constant expression (C11 6.7.6.3p7; docs/AST.md, Function bodies); written only when present."
+              "outerBound": {
+                "type": "object",
+                "description": "The outermost array bound the adjustment drops, of a parameter declared as an array with a length: a constant, or the hidden bound the body's entry sets (docs/AST.md, Function bodies); written only when present.",
+                "properties": {
+                  "len": {
+                    "$ref": "#/$defs/arrayLen"
+                  },
+                  "static": {
+                    "type": "boolean",
+                    "description": "Declared T a[static n] (C11 6.7.6.3p7); written only when true."
+                  }
+                },
+                "required": [
+                  "len"
+                ],
+                "additionalProperties": false
               }
             },
             "required": [

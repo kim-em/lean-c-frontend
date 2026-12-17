@@ -6,7 +6,8 @@ int f(int n) {
   int (*p)[n] = &a;
   return (*p)[0];
 }
-/* A [static n] parameter keeps its minimum, `staticMin` (#148). */
-int g(int n, int a[static 2], int b[const static 3][n]) {
-  return a[1] + b[2][0];
+/* An array parameter keeps its outermost bound, `outerBound` (#148,
+   decision 37): a constant one, or the bound the entry sets. */
+int g(int n, int a[static 2], int b[const static 3][n], int c[n]) {
+  return a[1] + b[2][0] + c[0];
 }

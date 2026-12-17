@@ -869,16 +869,38 @@ A defined function's `FunctionBody` has:
   incoming value is converted to the declared type as if by assignment,
   a floating-point operation in the scope of `#pragma STDC FENV_ACCESS ON`
   when the parameter's `fenvAccess` is set (*The floating-point
-  environment*). A parameter declared `T a[static n]`, with `n` an
-  integer constant expression, records `n` as `staticMin` (optional, none
-  otherwise; its type is a pointer, possibly atomic, to a type that can be
-  an array element: a complete object type or a variable length array
-  type, never `void` or a function type): a call is undefined unless the
+  environment*). A parameter declared as an array with a length, `T
+  a[n]` (and `T a[static n]`, `T a[3][m]`), records the outermost bound,
+  which the adjustment drops, as `outerBound` (optional, none for `T a[]`
+  and for a parameter not declared as an array; its type is then a
+  pointer, possibly atomic): `len` is `fixed n` when `n` is an integer
+  constant expression, and otherwise `variable b`, the hidden bound that
+  the body's entry sets with `vlaBound b n` (*Variably modified types*),
+  so that a value that is not positive is undefined (6.7.6.2p5), or a
+  `vlaBound` in a statement expression of the parameter's own size
+  expressions (`__typeof__ (*(int (*)[n++])p) a` has the cast's bound).
+  The checker requires `b` to be set by the body's entry
+  (`Check.bodyEntryBounds`): its leading statements of the kinds an entry
+  has (a `vlaBound`, a `(void)` expression statement, a declaration point
+  without an initialiser or a `vmDecl`, and an assignment `a = (T)a_in`
+  of a parameter to an object so declared, the last two from `--emit=c`
+  output), at the top, in `vlaBoundExpr`s or in statement expressions,
+  each referring only to parameters, to bounds set before it, to such
+  assigned objects, and to the locals it binds itself. The pointee is a type that can be an
+  array element (a complete object type or a variable length array type,
+  never `void` or a function type). `static`
+  says it was declared `T a[static n]`: a call is undefined unless the
   argument points to the first element of an array of at least `n`
   elements (6.7.6.3p7; the interpreter checks it on entry, `ub
-  static-array`). An array length larger than `PTRDIFF_MAX` is rejected
+  static-array`). Without `static`, the length is only what
+  the programmer states the argument provides (GCC warns about calls that
+  contradict it). An array length larger than `PTRDIFF_MAX` is rejected
   (`decl.array-too-large`, as by GCC) even when the element is a variable
-  length array, so `n` always fits in a `long`;
+  length array, so a constant `n` always fits in a `long`. A parameter
+  whose outermost array type is another declaration's (`__typeof__ (*p)
+  a`, its bound set by `p`'s) has none, and so has the second of two K&R
+  parameters declared with one specifier that sets their outermost bound
+  (`__typeof__ (int[n]) a, b;`): a bound is one parameter's;
 - `locals`: every other automatic object of the function, each with a name
   unique within the function (shadowing is resolved: a second `x` is
   `x.N`), its type and alignment, `explicitAlign` (optional), the
@@ -1128,8 +1150,12 @@ A function type has no bounds: the variably modified parameter types of a
 prototype or definition are recorded in the `FunctionDecl.type` with every
 bound replaced by `unspecified` (`[*]`, 6.7.6.2p4 and 6.7.6.3p12), and the
 body's parameter has the adjusted type with the real bounds, set on entry.
-An outermost dimension that the adjustment drops (`int a[f()]`) is still
-evaluated on entry, as an expression statement, when it has side effects.
+An outermost dimension that the adjustment drops (`int a[n]`) is still
+evaluated on entry, and must be positive (6.7.6.2p5; a definition's
+parameters have block scope, 6.2.1p4, so the rule that treats it as `*`
+in a prototype does not apply): its `vlaBound` sets a hidden bound, which
+the parameter keeps as its `outerBound` (*Function bodies*), whether or
+not the size has side effects.
 Types with `unspecified` lengths are compatible with any length
 (6.7.6.2p6); so are variable lengths, and the program is undefined if the
 lengths differ when evaluated.
@@ -3153,9 +3179,27 @@ the layouts are those of the original.
   left operand is such an assignment, `(__vla_bound_N = e), rest`, is a
   `vlaBoundExpr`, and an array size that reads such a local is `variable`
   of it, so the output elaborates to the same AST.
-- A definition's parameter with a `staticMin` is printed as the array
-  declarator it was adjusted from, with the pointer's qualifiers in the
-  brackets: `int a[const static 3]`.
+- A definition's parameter with an `outerBound` is printed as the array
+  declarator it was adjusted from, with the pointer's qualifiers and
+  `static` in the brackets: `int a[const static 3]`; a variable bound as
+  its size expression, `int a[static (n)]`, whose entry `vlaBound` is not
+  printed (the declarator evaluates it once, on entry, like the bounds of
+  a variably modified parameter, below), so that GCC sees it too. This
+  is done only when the declarator keeps every evaluation of the size and
+  their order: the size has no bound of a type name in it
+  (`vlaBoundExpr`), statement expression, compound literal, conversion to a variably modified type
+  or `va_arg`, no floating-point operation in the scope of
+  `FENV_ACCESS`, and no statement of the entry before its `vlaBound`
+  stays in the body (other than those setting the bounds of variably
+  modified parameters, which their declarators print), and the body does
+  not refer to the bound. Otherwise, and for a K&R definition, the
+  parameter is printed in its adjusted form, `int *a`, and the body sets
+  the bound where the entry did, under a reserved name the elaborator
+  reads back as the link: `__vla_bound_paramK = e;` for parameter `K`
+  (from 0), `__vla_bound_paramK_static` with `static` (a `__vla_bound`
+  assignment of the entry, as a statement or a `vlaBoundExpr`, or in a
+  statement expression in it, so named links parameter `K` when it has no
+  outer bound and is a pointer).
 - A definition's variably modified parameter is printed with its bounds'
   expressions in the declarator, `int (*a)[(n)]`; in them, a bound of an
   earlier parameter is that parameter's dimension, `sizeof (*p) / sizeof
@@ -3847,8 +3891,9 @@ that the indices increase and are indices of `clobbers`).
   `noinline`, `attrs`, `align` (null or N), `body` (null or a
   `FunctionBody`), `loc`.
 - `FunctionBody`: `params` (array of `{"var":L,"incoming":T}`, then
-  `"fenvAccess":true` when the parameter's flag is set and `"staticMin":N`
-  when it has one), `locals`
+  `"fenvAccess":true` when the parameter's flag is set and
+  `"outerBound":{"len":A}` when it has one, with an array length `A` (as a
+  type's `len`) and then `"static":true` when it has `static`), `locals`
   (array of L), `knr`, `body` (a statement). A local variable `L`
   (`LocalVar`) is `{"name":S,"source":S,"type":T,"align":N,"loc":P}`, then
   the optional `"explicitAlign":N` (absent means none; a power of 2, at

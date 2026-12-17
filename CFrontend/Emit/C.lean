@@ -339,17 +339,27 @@ where
 
 def typeName (c : Ctx) (q : QualType) : String := tyDecl c q ""
 
-/-- The declarator of a definition's parameter named `name`: one with a
-`[static n]` minimum (`Param.staticMin`) is printed as the array
-declarator it was adjusted from, with the pointer's qualifiers in the
-brackets, `T name[const static n]`, which elaborates to it again. -/
-def paramDecl (c : Ctx) (p : Param) (t : QualType) (name : String) : String :=
-  let arr (e : QualType) (ws : List String) : String :=
-    tyDecl c e (name ++ "[" ++ String.join (ws.map (· ++ " ")) ++ s!"static {p.staticMin.getD 0}]")
-  match p.staticMin, t.ty with
-  | some _, .pointer e => arr e (qualWords t.quals)
-  | some _, .atomic (.pointer e) _ _ => arr e ("_Atomic" :: qualWords t.quals)
+/-- The declarator of a definition's parameter named `name`: one with an
+outermost bound (`Param.outerBound`) whose size is printed as `len` (the
+constant, or the bound's size expression) is printed as the array
+declarator it was adjusted from, with the pointer's qualifiers and
+`static` in the brackets, `T name[const static n]`, which elaborates to it
+again. -/
+def paramDecl (c : Ctx) (p : Param) (t : QualType) (name : String) (len : Option String) : String :=
+  let st := if p.outerBound.any (·.static) then ["static"] else []
+  let arr (e : QualType) (ws : List String) (n : String) : String :=
+    tyDecl c e (name ++ "[" ++ String.join ((ws ++ st).map (· ++ " ")) ++ n ++ "]")
+  match len, t.ty with
+  | some n, .pointer e => arr e (qualWords t.quals) n
+  | some n, .atomic (.pointer e) _ _ => arr e ("_Atomic" :: qualWords t.quals) n
   | _, _ => tyDecl c t name
+
+/-- The constant outermost length of a parameter (`Param.outerBound`), as
+`paramDecl` prints it. -/
+def fixedOuter (p : Param) : Option String :=
+  match p.outerBound with
+  | some { len := .fixed n, .. } => some (toString n)
+  | _ => none
 
 /-- A type without the alignments of aligned typedefs (`Quals.align`) in
 it that change its layout: those of array elements. The output does not
@@ -2590,9 +2600,34 @@ def entryInit (v : LocalVar) (e : Expr) : M (Array String) := do
   let (d, ls) ← entryInitParts v e
   return d ++ ls
 
+/-- Whether a parameter's size expression can be printed in its
+declarator with every evaluation it makes (`functionDef`): no bound of a
+type name in it (`vlaBoundExpr`), statement expression, compound literal or
+conversion to a variably modified type, and no floating-point operation in
+the scope of `FENV_ACCESS` (which the body's printing keeps, with its
+volatile sinks, and a declarator's does not). -/
+def declaratorSafe (s : Stmt) (e : Expr) : Bool :=
+  !Elab.Fenv.anyFlagged #[s] &&
+  !foldE (fun acc x => acc || match x.node with
+      | .stmtExpr .. | .vlaBoundExpr .. | .compoundLit .. | .vaArg _ => true
+      | .conv _ _ _ _ => x.ty.ty.isVM
+      | _ => false) (fun acc _ => acc) false e
+
+/-- The printed name of the bound `outerBound` links to parameter `k`:
+`__vla_bound_paramK`, or `__vla_bound_paramK_static`, which the elaborator
+reads back as the link (`Elab.outerLinkName`). -/
+def outerLinkName (k : Nat) (static : Bool) : String :=
+  s!"__vla_bound_param{k}" ++ (if static then "_static" else "")
+
 def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array String) := do
   let c ← read
-  let names := c.n.fnLocals[fi]?.getD {}
+  -- The variable outermost bounds of the parameters, which the body sets
+  -- when they are not printed in the declarator, have names that the
+  -- elaborator reads back as the link.
+  let names := (List.range b.params.size).foldl (fun (m : Std.HashMap String String) k =>
+      match (b.params[k]?.bind (·.outerBound) : Option OuterBound) with
+      | some ⟨.variable bn, static⟩ => m.insert bn (outerLinkName k static)
+      | _ => m) (c.n.fnLocals[fi]?.getD {})
   let mut vars : Std.HashMap String LocalVar := {}
   for p in b.params do vars := vars.insert p.var.name p.var
   for v in b.locals do vars := vars.insert v.name v
@@ -2603,13 +2638,56 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
   -- in the body, after them, from an incoming parameter, and the body sets
   -- its bounds from the incoming parameter's type (as C saved them).
   let vmParam (p : Param) : Bool := p.var.type.ty.isVM && !b.knr
+  let topBody := match b.body with
+    | .block _ ss => ss
+    | s => #[s]
+  -- The variable outermost bounds of the parameters (`Param.outerBound`)
+  -- printed in their declarators, `int a[(n)]`, like the bounds of a
+  -- variably modified parameter: those whose size the declarator prints
+  -- with all its evaluations (`declaratorSafe`), and when that keeps the
+  -- order of the entry's evaluations: no statement of the entry before it
+  -- stays in the body (not even a declaration, which the output's own
+  -- bounds have, so that printing the output again keeps them in the
+  -- body). The others stay in the body, `__vla_bound_paramK = e;`, as the
+  -- elaborator set them.
+  let hoisted : Std.HashSet String := Id.run do
+    if b.knr then return {}
+    let mut outers : Std.HashMap String Nat := {}
+    let mut inner : Std.HashSet String := {}
+    for h : k in [0:b.params.size] do
+      let p := b.params[k]
+      if p.var.type.ty.isVM then
+        for bn in Elab.vmBounds p.var.type.ty do inner := inner.insert bn
+      if let some { len := .variable bn, .. } := p.outerBound then outers := outers.insert bn k
+    if outers.isEmpty then return {}
+    -- The bounds the body (or a local's type) refers to.
+    let viaType (acc : Std.HashSet String) (t : CType) := (Elab.vmBounds t).foldl (·.insert ·) acc
+    let refs := foldS (fun acc x => match x.node with
+        | .var (.local n) => acc.insert n
+        | _ => viaType acc x.ty.ty) (fun acc _ => acc)
+      (b.locals.foldl (fun acc v => viaType acc v.type.ty) {}) b.body
+    let mut out : Std.HashSet String := {}
+    for s in topBody do
+      match s with
+      | .vlaBound bn e =>
+        if inner.contains bn then continue
+        if outers.contains bn && !refs.contains bn && declaratorSafe s e then
+          out := out.insert bn
+          continue
+      | _ => pure ()
+      -- A statement before the others stays in the body.
+      break
+    return out
+  let outerVar (p : Param) : Option String := match p.outerBound with
+    | some { len := .variable bn, .. } => if hoisted.contains bn then some bn else none
+    | _ => none
+  let declLater (p : Param) : Bool := vmParam p || (outerVar p).isSome
   let mut owner : Std.HashMap String Nat := {}
   for h : k in [0:b.params.size] do
     if vmParam b.params[k] then
       for bn in Elab.vmBounds b.params[k].var.type.ty do owner := owner.insert bn k
-  let topBody := match b.body with
-    | .block _ ss => ss
-    | s => #[s]
+    if let some bn := outerVar b.params[k] then
+      if !owner.contains bn then owner := owner.insert bn k
   let mut entry : Std.HashMap String (Nat × Expr) := {}
   -- Bounds set from a parameter's dimension (`sizeof (*p) / sizeof
   -- (*p)[0]`, as printed below), by their parameter bound.
@@ -2664,7 +2742,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
         mkE (.conv .cast (mkE (.conv .lvalue (mkE (.var (.local inName)) inc .lvalue) false false) inc.unqual) true
           p.fenvAccess) p.var.type.unqual)
       if p.var.type.ty.isVM then vmConv := vmConv.push x else conv := conv.push x
-    else if vmParam p then
+    else if declLater p then
       ps := ps.push ""
     else if p.var.align > naturalAlign c p.var.type.ty then
       -- A parameter of an aligned type (`Quals.align`): a parameter takes
@@ -2674,7 +2752,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
         s!"{castExt c p.var.type.ty}typedef {tyDecl c (if b.knr then p.incoming else p.var.type) t} __attribute__((aligned({p.var.align})));\n"
       ps := ps.push s!"{t} {cn p.var.name}"
     else
-      ps := ps.push (paramDecl c p (if b.knr then p.incoming else p.var.type) (cn p.var.name))
+      ps := ps.push (paramDecl c p (if b.knr then p.incoming else p.var.type) (cn p.var.name) (fixedOuter p))
   let storage := if f.linkage == .internal then "static " else ""
   let inl := if f.isInline then "inline " else ""
   let cname := f.name
@@ -2742,8 +2820,17 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
     let mut replace : Std.HashMap String String := {}
     for h : k in [0:b.params.size] do
       let p := b.params[k]
-      if !vmParam p then continue
+      if !declLater p then continue
       let bs := Elab.vmBounds p.var.type.ty
+      -- The outermost bound, in the declarator (`hoisted`).
+      let mut len := fixedOuter p
+      if let some bo := outerVar p then
+        if let some (i, e) := entry[bo]? then
+          if owner[bo]? == some k && !referenced.contains bo then
+            len := some ("(" ++ (← withReader (fun c => { c with locals := subst, sizeOfBound := sizes, inDecl := true }) (top e)) ++ ")")
+            dropped := dropped.insert i
+            droppedBounds := droppedBounds.insert bo
+            for nb in Elab.VLA.boundsIn #[.expr e] do droppedBounds := droppedBounds.insert nb
       let mut own := subst
       for bn in bs do
         if let some (_, e) := entry[bn]? then
@@ -2755,7 +2842,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       let inTy := if split k then
           match p.var.type with | .mk t q w => QualType.mk t { q with volatile := false } w
         else p.var.type
-      ps := ps.set! k (paramDecl { c with locals := own } p inTy (printedName k))
+      ps := ps.set! k (paramDecl { c with locals := own } p inTy (printedName k) len)
       for bn in bs do
         if let some d := dimOf.dimDesignator p.var.type.ty bn (printedName k) then
           sizes := sizes.insert bn d
