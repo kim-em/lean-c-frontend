@@ -444,7 +444,10 @@ GNU extensions required for glibc and common code:
     wrapper's `--reject=stmt-expr` exemption and its round-trip fixtures
     apply only to profiles that reconstruct it, and under the verified
     profile with `--reject=stmt-expr` the wrapper is rejected as a
-    statement expression (a fixture checks that rejection). A helper call qualifies only if the helper is defined
+    statement expression (a fixture checks that rejection). The same
+    restriction applies to a direct call of the flagged helper, whose
+    body also stores and reads a `volatile` local: under the verified
+    profile it stays an ordinary call. A helper call qualifies only if the helper is defined
     in the same unit by the exact documented helper template for that
     builtin (reserved name, signature and body); the elaborator checks
     that, and recognises the call, before the profile check, so the
@@ -1779,7 +1782,7 @@ requests.
 | `lean-verified-c-compiler` 6 (PIE, PIC) | `lean-verified-asm` 4 and 6 |
 | `lean-verified-c-compiler` 9 (VLAs, TLS, atomics, inline asm) | `lean-c-frontend` 9, 10 and 13, and `lean-verified-asm` 10 and 11 |
 | `lean-verified-c-compiler` 14, first exit (the C-level part) | nothing from another repository; obtaining occurrence roles from preprocessed source, and exercising mixed-role header intake, wait on `lean-c-frontend` 16 |
-| `lean-verified-c-compiler` 14, the rest | `lean-c-frontend` 16; for the emitted-C exit (and milestone 12's bootstrap), also elaboration of GNU static flexible-array initialisers (`.m_data = "hello"` in a `lean_string_object`, which this frontend rejects today as `unsupported.flexible-init`), a separate deliverable not part of milestone 16, requested in #214; and the compiler's lvcc CFrontend repin PR (to be opened), since #253 keeps its `CFrontend` pin at `82abe900`, without the milestone 16 API (not a gate on this repository's publication or the compiler's first exit) |
+| `lean-verified-c-compiler` 14, the rest | `lean-c-frontend` 16; for the emitted-C exit (and milestone 12's bootstrap), also elaboration of GNU static flexible-array initialisers (`.m_data = "hello"` in a `lean_string_object`, which this frontend rejects today as `unsupported.flexible-init`), a separate deliverable not part of milestone 16, requested in #214, which those gates need in the compiler's pinned revision (with a follow-up repin if it lands after the CFrontend repin); and the compiler's lvcc CFrontend repin PR (to be opened), since #253 keeps its `CFrontend` pin at `82abe900`, without the milestone 16 API (not a gate on this repository's publication or the compiler's first exit) |
 
 `lean-verified-c-compiler` milestone 1 unblocks `lean-verified-asm`'s
 integration gate, so it goes first. End-to-end tests of
@@ -1984,7 +1987,10 @@ work in other repositories, so they take priority within its plan.
       - #195 (round 25): a moved bound that already carries an `inPlace`
         tag keeps the in-place lowering in every function kind; the
         helper-call form applies only where the printer may strengthen a
-        tag, never where it must preserve one;
+        tag, never where it must preserve one; and the tag also constrains
+        placement, so a reconstructed `inPlace` outer bound (from a
+        `__vla_bound_paramK` assignment) stays in the body rather than
+        returning to the declarator (round 34);
       - #195 (round 25): same-option readback of a GNU case range in a
         system header under `-std=c17` either keeps the dialect allowance
         in the output (`__extension__`) or reads back under a GNU dialect,
