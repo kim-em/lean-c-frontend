@@ -2105,17 +2105,26 @@ requirement `hardwarefloat`).
 - The nightly on 2b339c0 (run 49886208051, AMD EPYC 7763) failed two
   baselines, both real regressions, now fixed (output unchanged):
   - `composite-chains [json]` serialise (1.66x): #137's memo kept a
-    sampled pair for every 8 levels of each pointer chain it compared, so
-    each of the shape's 200 conditionals, whose type is equal to a cached
-    one but built separately, added n/8 pairs to the encoder's memo (400k
-    at 16000; 100 MB more memory). Instructions did not grow (1938M at
-    8000, 2018M before #137) but the time did (435 ms against 202 before
-    #137, 2.5 per doubling). `eqDag` now samples pointer, array and
-    atomic pairs only below a function type, where several paths may reach
-    them, and `eqQM` records the pair it is asked about, so that a later
-    lookup of the same two types is one step. 126 ms at 8000 (1527M
-    instructions); every other `[json]` shape is within 0.998 to 1.003
-    times main's encoder instructions.
+    sampled pair for every 8 levels of each pointer chain it compared,
+    under the addresses of both nodes, so each of the shape's 200
+    conditionals, whose type is equal to a cached one but built
+    separately, added n/8 pairs to the encoder's memo that no later lookup
+    found (400k at 16000; 100 MB more memory). Instructions did not grow
+    (1938M at 8000, 2018M before #137) but the time did (435 ms against
+    202 before #137, 2.5 per doubling). A sampled pointer, array or atomic
+    node of the first (cached) type now has one slot in the memo, the pair
+    recorded last (`memoEq`), so the memo is bounded by the cached types'
+    nodes; function pairs are recorded under both addresses as before. A
+    first fix (PR #199) recorded no pairs above a function type, which
+    walked a shared pointer tail again for every lookup reaching it from a
+    new root: the new shape `shared-tails` (`[json]` only; 132, 550 and
+    2211 ms at 2000, 4000 and 8000, 4.0 per doubling; 26, 59 and 134 with
+    #137's memo; 28, 70 and 151 now). `composite-chains [json]` now: 23,
+    46, 92 and 190 ms from 1000 to 8000 (1845M instructions at 8000).
+    Every other `[json]` shape is within 0.997 to 1.000 times #137's
+    encoder instructions. `shared-tails [json]`'s baseline is in
+    "default" only, from a development host (AMD EPYC 9R14), until CI's
+    are added from its logs.
   - `sparse-init` check (1.28x): #122's `GlobalWT.scalarAddrs` check
     built `scalarExprs` of the typed initialiser, which has an element for
     each of the array's 2 million elements, converting every array to a
