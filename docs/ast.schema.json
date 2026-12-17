@@ -1578,6 +1578,27 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "elementwise"
+            },
+            "op": {
+              "enum": [
+                "minimum",
+                "maximum",
+                "minimumNumber",
+                "maximumNumber"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "op"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "objectSize"
             },
             "type": {

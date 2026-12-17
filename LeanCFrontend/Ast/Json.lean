@@ -130,6 +130,12 @@ instance : JsonEnum OverflowOp where
   all := [.add, .sub, .mul]
   name | .add => "add" | .sub => "sub" | .mul => "mul"
 
+instance : JsonEnum MinMaxOp where
+  all := MinMaxOp.all
+  name
+    | .minimum => "minimum" | .maximum => "maximum" | .minimumNumber => "minimumNumber"
+    | .maximumNumber => "maximumNumber"
+
 instance : JsonEnum Linkage where
   all := [.external, .internal, .none]
   name | .external => "external" | .internal => "internal" | .none => "none"
@@ -827,6 +833,7 @@ def wBuiltin : Builtin → EncM Unit
   | .vaArgPack => kindOnly "vaArgPack"
   | .vaArgPackLen => kindOnly "vaArgPackLen"
   | .complex => kindOnly "complex"
+  | .elementwise op => do kindObj "elementwise"; key "op"; wEnum op; close
   | .embedder => kindOnly "embedder"
 
 def wRMWOp : AtomicRMWOp → EncM Unit
@@ -1624,6 +1631,9 @@ def decBuiltin (j : Json) : DecM Builtin := do
     return .objectSize (← fld fs "type" decNat) (← fldD fs "dynamic" false decBool)
   | "vaArgPack" => plain .vaArgPack
   | "vaArgPackLen" => plain .vaArgPackLen
+  | "elementwise" =>
+    let fs ← fields j "a builtin" #["kind", "op"]
+    return .elementwise (← fld fs "op" (decEnum "elementwise operation"))
   | k => within ".kind" (fail s!"unknown builtin \"{k}\"")
 
 def decRMWOp (j : Json) : DecM AtomicRMWOp := do

@@ -7,6 +7,7 @@ import LeanCFrontend.Elab.StaticInit
 import LeanCFrontend.Elab.Fenv
 import LeanCFrontend.Float.CView
 import LeanCFrontend.Interp.Eval
+import LeanCFrontend.Emit.Elementwise
 
 /-!
 # `--emit=decls`: the program's declarations, normalised
@@ -41,6 +42,10 @@ The normalisation:
   the table). Tags and enumerator names are not printed. The structure
   `--emit=c` defines to spell GCC's integer types of bit-field widths
   (`__lcf_bits`, `Emit.bitsTypeName`) is not listed;
+- the helpers `--emit=c` defines for Clang's elementwise builtins
+  (`Emit.Elementwise.isHelper`) are not listed, and a call of one is listed
+  as the builtin; neither is listed with the `fenvAccess` flag, which the
+  call does not carry (the helper raises IEEE's exceptions in every scope);
 - a function with a body has the prototype its body gives (for a K&R or
   `()` definition, of the incoming parameter types);
 - a member name `__lcf_kw_x` is `x` (`--emit=c` renames the strict-C
@@ -731,7 +736,14 @@ partial def px (e : Expr) : B String := do
   | .vmPtrIncDec pre inc l n =>
     return s!"(vmptr{if pre then "pre" else "post"}{if inc then "++" else "--"} {← px l} {← px n})"
   | .vlaBoundExpr b x r => return s!"(vla-bound {← localName b} {← px x} {← px r})"
+  -- An elementwise builtin, and a call of the helper `--emit=c` prints for
+  -- it, without the `fenvAccess` flag, which the call does not carry.
+  | .builtin (.elementwise op) args _ _ =>
+    return s!"(builtin {reprStr (Builtin.elementwise op)} {op.builtinName}{String.join ((← args.toList.mapM px).map (" " ++ ·))})"
   | .call f args ft =>
+    if let some (op, k) := Elementwise.calledHelper? f then
+      if c.p.functions.any fun g => g.symbol == Elementwise.helperName op k && Elementwise.isHelper g then
+        return s!"(builtin {reprStr (Builtin.elementwise op)} {op.builtinName}{String.join ((← args.toList.mapM px).map (" " ++ ·))})"
     let args := callArgs c.p f args ft
     let f' := match f.node with
       | .conv .functionDecay g _ _ => g
@@ -1150,7 +1162,10 @@ def decls (t : Target) (p : Program) : String := Id.run do
   let strs := strings p
   let ext := listedNames (p.globals.filter (!isGenerated ·) |> fun gs => { p with globals := gs })
   let objs := (p.globals.filter (!isGenerated ·)).qsort (fun a b => symName ext a.symbol < symName ext b.symbol)
-  let fns := p.functions.qsort (fun a b => symName ext a.symbol < symName ext b.symbol)
+  -- (Not the helpers `--emit=c` defines for the elementwise builtins,
+  -- whose calls are listed as the builtins.)
+  let fns := (p.functions.filter (!Elementwise.isHelper ·)).qsort
+    (fun a b => symName ext a.symbol < symName ext b.symbol)
   let run : N (Array String) := do
     let mut out := #[]
     for g in objs do out := out ++ (← objectLines ext strs g)

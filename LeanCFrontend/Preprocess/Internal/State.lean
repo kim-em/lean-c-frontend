@@ -184,6 +184,11 @@ structure Config where
   (`--reject=libc-builtin`), so `__has_builtin` is 0 for them, as in the
   external preprocessor's features header. -/
   noLibcBuiltins : Bool := false
+  /-- Clang's elementwise minimum and maximum builtins are accepted
+  (`Env.elementwiseBuiltins`), so `__has_builtin` is 1 for them
+  (`Headers.elementwiseBuiltins`), as in the external preprocessor's
+  features header. -/
+  elementwiseBuiltins : Bool := false
   deriving Inhabited
 
 namespace Config

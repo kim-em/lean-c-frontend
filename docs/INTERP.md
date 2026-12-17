@@ -844,6 +844,32 @@ The other functions of the libc model and the builtins compute as before:
 nothing. Static initialisers are evaluated at translation time, rounding
 to nearest, whatever the scope (F.8.2).
 
+### Clang's elementwise builtins
+
+`__builtin_elementwise_{minimum,maximum,minimumnum,maximumnum}` on `float`
+and `double` (`Builtin.elementwise`, with `--elementwise-builtins`;
+docs/AST.md, *Builtins*) are `lean-hardware-float`'s IEEE 754-2019
+`minimum`, `maximum`, `minimumNumber` and `maximumNumber`
+(`IEEEFloat.Spec.minMax754` and `minMaxNumber754`, at the policy of the
+target, x86-64's or AArch64's, which choose the NaN returned;
+`Float.Fenv.minMax`), which return the result and the exceptions: invalid
+exactly when an operand is a signalling NaN. They are exact, so the mode
+does not matter. With the `fenvAccess` flag the exceptions are raised;
+without it they become unknown when the program observes the environment,
+as for the other operations. Their result is free (*Free floating
+results*) only when it is a NaN: IEEE determines the number that
+`minimumNumber` and `maximumNumber` return for a signalling NaN and a
+number.
+
+The interpreter follows IEEE where the bundled Clang (that of the pinned
+Lean toolchain, at `-O0` with `FENV_ACCESS ON`) departs from it
+(tests/elementwise, `flags.out` against `flags.clang`): Clang raises
+invalid for a quiet NaN operand too, returns a signalling NaN operand of
+`minimum` and `maximum` (and of `minimumNumber` and `maximumNumber` when
+both are NaNs) without quietening it, and removes a call whose result is
+discarded, raising nothing. On numbers and on NaNs outside the scope of
+`FENV_ACCESS` the two agree.
+
 ### Free floating results
 
 C does not always determine the result of a floating operation: when an
@@ -859,7 +885,8 @@ operations, whose NaN results are determined, are the sign operations
 (`-x`, `fabs`, `conj`) and a conversion to the operand's own format. The
 operations counted are those that compute floating results: `+ - * /` of
 real and complex operands, the conversions between the floating and
-complex types, `-x`, `sqrt`, `fabs` and the modelled library calls
+complex types, `-x`, `sqrt`, `fabs`, the elementwise builtins (whose
+results are free only when NaNs, above) and the modelled library calls
 (`conj`). Of a complex operation only the parts it computes count: a
 complex product or quotient counts every part of its operands and result,
 but in the mixed real and complex operations (Annex G) a part copied from

@@ -661,11 +661,27 @@ features header tests `__LDBL_MANT_DIG__`). -/
 def longDoubleBuiltins : List String :=
   ["infl", "huge_vall", "nanl"].map ("__builtin_" ++ ·)
 
+/-- Clang's elementwise minimum and maximum builtins (PLAN.md, *Accepted
+language*), which the frontend accepts only with the option
+`Env.elementwiseBuiltins` (`--elementwise-builtins`): `__has_builtin` is 1
+for them then, and 0 otherwise, in both preprocessors. -/
+def elementwiseBuiltins : List String :=
+  ["minimum", "maximum", "minimumnum", "maximumnum"].map ("__builtin_elementwise_" ++ ·)
+
+/-- The macro the external preprocessor gets, after the user's `-D` and
+`-U`, with the option `Env.elementwiseBuiltins`: the features header then
+includes the elementwise builtins in `__has_builtin`, and undefines it.
+The option decides, whatever the user defines. -/
+def elementwiseBuiltinsMacro : String := "__lean_cfront_elementwise_builtins"
+
 /-- The builtins that the frontend accepts for target `t`, without the libc
-builtins when the profile rejects them (`noLibc`). -/
-def acceptedBuiltinsFor (t : Target) (noLibc : Bool := false) : List String :=
+builtins when the profile rejects them (`noLibc`), and with the elementwise
+builtins when the option accepts them (`elementwise`). -/
+def acceptedBuiltinsFor (t : Target) (noLibc : Bool := false) (elementwise : Bool := false) :
+    List String :=
   let bs := if noLibc then acceptedBuiltins.filter (!libcBuiltins.contains ·) else acceptedBuiltins
-  if t.longDoubleValues then bs ++ longDoubleBuiltins else bs
+  let bs := if t.longDoubleValues then bs ++ longDoubleBuiltins else bs
+  if elementwise then bs ++ elementwiseBuiltins else bs
 
 /-- The name of the file that every preprocessing command includes first
 (`-include`), with `features`. -/
@@ -715,6 +731,15 @@ def features : String :=
 " ++ String.join (libcBuiltins.map fun b => s!"#define __lean_cfront_has_builtin_{b} 1\n") ++
   "#endif
 #undef " ++ noLibcBuiltinsMacro ++ "
+" ++
+  "/* Clang's elementwise minimum and maximum builtins, with the option that
+   accepts them (--elementwise-builtins): the frontend then passes
+   " ++ elementwiseBuiltinsMacro ++ " after the user's -D and -U options,
+   so that the option alone decides, and it is removed here. */
+#ifdef " ++ elementwiseBuiltinsMacro ++ "
+" ++ String.join (elementwiseBuiltins.map fun b => s!"#define __lean_cfront_has_builtin_{b} 1\n") ++
+  "#endif
+#undef " ++ elementwiseBuiltinsMacro ++ "
 " ++
   "/* The long double constants, accepted where long double is binary64
    (x86_64-linux-ldbl64), x87 extended (x86_64-linux) or binary128

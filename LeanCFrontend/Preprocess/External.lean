@@ -526,6 +526,10 @@ def cppArgs (env : CppEnv) (opts : Options) (file : String) : Array String := Id
   -- answers from the profile (`InternalCpp.Config.noLibcBuiltins`).
   if !env.frontendIncludeDir.isEmpty && opts.profile.rejects .libcBuiltin then
     args := args.push ("-D" ++ Headers.noLibcBuiltinsMacro)
+  -- So do the elementwise builtins, from the option alone, in the same way
+  -- (`InternalCpp.Config.elementwiseBuiltins`).
+  if !env.frontendIncludeDir.isEmpty && opts.elementwiseBuiltins then
+    args := args.push ("-D" ++ Headers.elementwiseBuiltinsMacro)
   if !env.frontendIncludeDir.isEmpty then
     args := args ++ #["-include", protectAt (env.frontendIncludeDir ++ "/" ++ Headers.featuresName)]
   for f in opts.preIncludes do

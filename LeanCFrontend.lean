@@ -19,6 +19,7 @@ import LeanCFrontend.Elaborate
 import LeanCFrontend.Pinned
 import LeanCFrontend.Util.Sha256
 import LeanCFrontend.Emit.C
+import LeanCFrontend.Emit.Elementwise
 import LeanCFrontend.Emit.Normal
 import LeanCFrontend.Link
 import LeanCFrontend.Cli

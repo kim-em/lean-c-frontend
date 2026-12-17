@@ -49,8 +49,9 @@ def standardAttributes : List String :=
 
 /-- The builtins for which `__has_builtin` is 1 for target `t`: those of the
 external preprocessor's features header. -/
-def supportedBuiltins (t : Target) (noLibc : Bool := false) : List String :=
-  Headers.acceptedBuiltinsFor t noLibc
+def supportedBuiltins (t : Target) (noLibc : Bool := false) (elementwise : Bool := false) :
+    List String :=
+  Headers.acceptedBuiltinsFor t noLibc elementwise
 
 /-- `__a__` is the same attribute as `a`. -/
 def normaliseAttribute (n : String) : String :=
@@ -69,8 +70,9 @@ def hasCAttribute (name : String) : Nat :=
   | [ns, a] => if ns == "gnu" || ns == "__gnu__" then hasAttribute a else 0
   | _ => 0
 
-def hasBuiltin (t : Target) (name : String) (noLibc : Bool := false) : Nat :=
-  if (supportedBuiltins t noLibc).contains name then 1 else 0
+def hasBuiltin (t : Target) (name : String) (noLibc : Bool := false) (elementwise : Bool := false) :
+    Nat :=
+  if (supportedBuiltins t noLibc elementwise).contains name then 1 else 0
 
 /-- `__has_feature`: 0, as with the external preprocessor (the frontend
 claims no feature through it). -/

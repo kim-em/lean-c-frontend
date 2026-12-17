@@ -61,6 +61,7 @@ derive_freeze VarRef
 derive_freeze LocalVar
 derive_freeze SubobjectStep
 derive_freeze OverflowOp
+derive_freeze MinMaxOp
 derive_freeze Builtin
 derive_freeze BuiltinQuals
 derive_freeze BuiltinType

@@ -16,7 +16,8 @@
 # ignores, and SQLite tests `__has_attribute(fallthrough)`).
 #
 #  1. every .c file under tests/, in its dialect (`-std=` on its first line,
-#     gnu17 otherwise), also elaborating both texts;
+#     gnu17 otherwise), also elaborating both texts, and the programs of
+#     tests/elementwise with --elementwise-builtins;
 #  2. every standard header in every dialect;
 #  3. the real code in the cache of tests/realcode/run.sh and musl.sh (musl,
 #     with its generated headers and flags), if it has been
@@ -139,6 +140,16 @@ for std in c99 c11 c17 c23 gnu11 gnu17 gnu23; do
   agree "$ROOT" --elaborate -std=$std -- "${files[@]}"
 done
 
+# 1b. Clang's elementwise builtins (tests/elementwise), with the option that
+# accepts them, which both preprocessors' __has_builtin answers; a program
+# that includes the pinned Lean toolchain's lean.h only when it is installed.
+ewfiles=(tests/elementwise/progs/*.c); ewflags=()
+LEANP=$(command -v lean > /dev/null && lean --print-prefix 2> /dev/null) || LEANP=""
+if [ -n "$LEANP" ]; then ewflags=(-I "$LEANP/include")
+else mapfile -t ewfiles < <(grep -L '<lean/lean.h>' "${ewfiles[@]}"); fi
+echo -n "elementwise builtins: "
+agree "$ROOT" --elaborate --elementwise-builtins "${ewflags[@]}" -- "${ewfiles[@]}"
+
 # 2. The standard headers, one translation unit each, in every dialect.
 HEADERS="assert.h complex.h ctype.h errno.h fenv.h float.h inttypes.h iso646.h
 limits.h locale.h math.h setjmp.h signal.h stdalign.h stdarg.h stdatomic.h
@@ -249,6 +260,8 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
   echo -n "headers [-std=$std]: "
   same "$WORK/h" -std=$std -- "${hfiles[@]}"
 done
+echo -n "elementwise builtins: "
+same "$ROOT" --elementwise-builtins "${ewflags[@]}" -- "${ewfiles[@]}"
 echo "real code:"
 rcrun same
 

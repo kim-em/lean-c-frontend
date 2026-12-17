@@ -91,6 +91,10 @@ structure Manifest where
   date : String := "\"Jan  1 1970\""
   time : String := "\"00:00:00\""
   timestamp : String := InternalCpp.unknownTimestamp
+  /-- Clang's elementwise minimum and maximum builtins are accepted
+  (`Env.elementwiseBuiltins`): a setting of the environment, so part of
+  the manifest's digest, which the record keeps. -/
+  elementwiseBuiltins : Bool := false
   deriving Inhabited
 
 namespace Manifest
@@ -130,7 +134,8 @@ dates. -/
 def env (m : Manifest) : Env :=
   { target := m.target, dialect := m.dialect, profile := m.profile, macros := m.macros,
     searchDirs := (m.roots.filter (·.search)).map fun r => ({ path := r.name, sys := r.system } : SearchDir),
-    frontendIncludeDir := frontendRoot, date := m.date, time := m.time }
+    frontendIncludeDir := frontendRoot, date := m.date, time := m.time,
+    elementwiseBuiltins := m.elementwiseBuiltins }
 
 /-! ### JSON -/
 
@@ -159,7 +164,8 @@ def toJson (m : Manifest) : Json :=
     #[("roots", .arr (m.roots.map rootToJson)), ("source", .str m.source)] ++
     (if m.date == (default : Manifest).date then #[] else #[("date", .str m.date)]) ++
     (if m.time == (default : Manifest).time then #[] else #[("time", .str m.time)]) ++
-    (if m.timestamp == (default : Manifest).timestamp then #[] else #[("timestamp", .str m.timestamp)]))
+    (if m.timestamp == (default : Manifest).timestamp then #[] else #[("timestamp", .str m.timestamp)]) ++
+    (if m.elementwiseBuiltins then #[("elementwiseBuiltins", .bool true)] else #[]))
 
 /-- The SHA-256 of the canonical form, which the record keeps. -/
 def digest (m : Manifest) : String := Sha256.hexDigest m.toJson.render.toUTF8
@@ -204,7 +210,7 @@ def rootOfJson (j : Json) : Except String Root := do
 Unknown members and other versions are refused. -/
 def ofJson (j : Json) : Except String Manifest := do
   onlyMembers "a manifest" ["format", "version", "target", "dialect", "reject", "macros", "roots",
-    "source", "date", "time", "timestamp"] j
+    "source", "date", "time", "timestamp", "elementwiseBuiltins"] j
   if (← str? j "format") != some jsonFormat then throw s!"not a '{jsonFormat}' document"
   match (j.get? "version").bind Json.int? with
   | some v => if v != jsonVersion then throw s!"unsupported manifest version {v} (expected {jsonVersion})"
@@ -229,7 +235,8 @@ def ofJson (j : Json) : Except String Manifest := do
   let m : Manifest :=
     { target, dialect, profile := Profile.ofList rejected.toList, macros, roots, source,
       date := (← str? j "date").getD d.date, time := (← str? j "time").getD d.time,
-      timestamp := (← str? j "timestamp").getD d.timestamp }
+      timestamp := (← str? j "timestamp").getD d.timestamp,
+      elementwiseBuiltins := (← bool? j "elementwiseBuiltins").getD false }
   m.validate
   return m
 

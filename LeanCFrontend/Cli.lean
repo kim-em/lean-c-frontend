@@ -139,6 +139,9 @@ options:
                           int128, long-double, bitint, memcpy, annex-f, or all)
                           with profile.CLASS errors, and set their macros
                           (docs/INTERFACE.md, Elaboration profiles)
+  --elementwise-builtins  accept Clang's __builtin_elementwise_{minimum,maximum,
+                          minimumnum,maximumnum} on float and double, and say so
+                          through __has_builtin (docs/AST.md, Builtins)
   --print-cpp-command     print the external preprocessor command and exit
   --print-cpp-env         print the probed preprocessing environment and exit
   --version, --help
@@ -236,6 +239,8 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
       | some n => parseArgs rest { cfg with calibrate := some n }
       | none => .error s!"invalid calibration size in '{a}'"
     else if a == "-w" then parseArgs rest (withOpts fun o => { o with noWarnings := true })
+    else if a == "--elementwise-builtins" then
+      parseArgs rest (withOpts fun o => { o with elementwiseBuiltins := true })
     else if a.startsWith "--reject=" then
       match Profile.parseNames (value "--reject=") with
       | .ok fs => parseArgs rest (withOpts fun o => { o with profile := o.profile.add fs })

@@ -77,6 +77,11 @@ structure Remap where
   whether it is a function, and its type (before renumbering), for
   `lowerShared`. -/
   owners : Std.HashMap String (Bool × QualType) := {}
+  /-- A replacement of builtin nodes: the expression that a node of the
+  builtin, with its operands (already mapped), type and location, becomes,
+  or none to keep it (`--emit=c` replaces the elementwise builtins by calls
+  of its helpers, `Emit.Elementwise`). -/
+  builtin : Builtin → Array Expr → QualType → SrcPos → Option Expr := fun _ _ _ _ => none
 
 mutual
 partial def mapCT (r : Remap) : CType → CType
@@ -131,6 +136,12 @@ partial def mapE (r : Remap) : Expr → Expr
     match r.owners[s]? with
     | some (isF, own) => lowerShared isF (r.sym s) (mapQT r own) (mapQT r t) l
     | none => .mk (.var (.global (r.sym s) (some n))) (mapQT r t) c l
+  | .mk (.builtin b args n fa) t c l =>
+    let args := args.map (mapE r)
+    let t := mapQT r t
+    match r.builtin b args t l with
+    | some x => x
+    | none => .mk (.builtin b args n fa) t c l
   | .mk n t c l => .mk (mapN r n) (mapQT r t) c l
 
 partial def mapN (r : Remap) (n : ExprNode) : ExprNode :=

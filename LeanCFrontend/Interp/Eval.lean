@@ -203,7 +203,8 @@ partial def exprPure (pure : Std.HashSet String) (e : Expr) : Bool :=
   | .builtin (.objectSize ..) _ _ _ => true
   | .builtin b args _ _ =>
     (match b with
-      | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex | .overflowP ..
+      | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .elementwise _ | .complex
+      | .overflowP ..
       | .vaArgPackLen => true
       | _ => false) && args.all (exprPure pure)
   | .vaArg _ => false
@@ -381,7 +382,8 @@ partial def hasEffect (ro : Std.HashSet String) (e : Expr) : Bool :=
   | .builtin (.objectSize ..) _ _ _ => false
   | .builtin b args _ _ =>
     (match b with
-      | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex | .overflowP ..
+      | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .elementwise _ | .complex
+      | .overflowP ..
       | .vaArgPackLen => false
       | _ => true) || args.any (hasEffect ro)
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => false
@@ -434,7 +436,8 @@ partial def exprReadOnly (pure ro : Std.HashSet String) (e : Expr) : Bool :=
   | .builtin (.objectSize ..) _ _ _ => true
   | .builtin b args _ _ =>
     (match b with
-      | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex | .overflowP ..
+      | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .elementwise _ | .complex
+      | .overflowP ..
       | .vaArgPackLen => true
       | _ => false) && args.all ex
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => true
@@ -485,7 +488,7 @@ def floatOpNode (e : Expr) : Bool :=
   | .arith _ k _ _ _ | .compoundAssign _ k _ _ _ _ _ _ | .incDec _ _ _ k _ _ => Ast.Fenv.floatingArith k
   | .cmp _ k _ _ _ => Ast.Fenv.floatingCmp k
   | .conv k x _ _ => !(k matches .lvalue | .arrayDecay | .functionDecay | .toVoid) && runtimeFloatConv x e.ty.ty
-  | .builtin b _ _ _ => b == .sqrt
+  | .builtin b _ _ _ => b.floatingOp
   | .atomicRMW (.arith _ k ..) .. => Ast.Fenv.floatingArith k
   | _ => false
 
@@ -2333,6 +2336,20 @@ def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (n : String) (fe : Bool
     noteFloat loc false [x] [r]
     if (← get).ctx.fenvUsed then
       raiseExc false ((Float.Fenv.sqrt a64 .nearestEven x).elim Float.Fenv.all (·.2))
+    return .float r
+  | .elementwise op =>
+    -- IEEE 754-2019's result (a signalling NaN operand does not free it),
+    -- and its exception, which is not observable outside the scope of
+    -- `FENV_ACCESS ON` (docs/INTERP.md, *Clang's elementwise builtins*).
+    -- Nothing rounds.
+    let x ← asFloat vs[0]! loc
+    let y ← asFloat vs[1]! loc
+    let number := op matches .minimumNumber | .maximumNumber
+    let max := op matches .maximum | .maximumNumber
+    let some (r, ex) := Float.Fenv.minMax (← tgt).isAArch64 number max x y
+      | internal loc s!"{n} of operands that are not both float or both double"
+    raiseExc fe ex
+    noteFloat loc false [] [r]
     return .float r
   | .memcpy =>
     isolated (callLibc "memcpy" ((args.map (·.ty)).zip vs) loc)
