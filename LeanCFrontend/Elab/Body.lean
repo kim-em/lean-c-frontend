@@ -1085,6 +1085,49 @@ partial def casLoop (pos : SrcPos) (op : Ast.AtomicRMWOp) (obj v : AExpr) (fetch
   let body : Array Ast.Stmt := #[.expr load, .doWhile (.block #[] #[.expr copy, .expr upd]) cond]
   return mkE (.stmtExpr #[] body (some (readLvalue (if fetchOld then old else new)))) vt .rvalue pos
 
+/-- `__sync_val_compare_and_swap (p, o, d)` on an object that is not
+lock-free: a load, then a compare-exchange loop through the generic
+`libatomic` functions, so that the result is the value read from the
+object, also when the exchange happens, with that value's own provenance
+(#163; `writeBack` does this for a lock-free object). The operands are
+each evaluated once, unsequenced with each other (`bindUnseq`), into the
+temporaries `p`, `e` and `d` (`__atomic_tmp.N`; a constant operand is not
+bound, and a constant `d` is then stored into its temporary), and `v` is
+the value read:
+
+```c
+({ (void)(((void)(p = &obj), 0) + ((void)(e = o), 0) + ((void)(d = d0), 0));
+   __atomic_load (n, (void *)p, &v, 5);
+   while (v == e && !__atomic_compare_exchange (n, (void *)p, &v, &d, 5, 5));
+   v; })
+```
+
+The load reads the value; if it differs from `e`, that is the result,
+read atomically, as a failing compare-exchange would read it. Otherwise
+the compare-exchange stores `d` if the object still holds `v`'s bytes (so
+that `v` is then the value replaced), and if it does not, it stores the
+object's value into `v`, and the loop compares again. -/
+partial def syncValCasLoop (pos : SrcPos) (obj old new : AExpr) (size : Nat) : ElabM AExpr := do
+  let vt := obj.ty.valueType
+  let intT := intType .int
+  let n ← sizeArg size pos
+  let (pre, refs) ← bindUnseq pos #[(objPointer obj, true), (old, true), (new, true)]
+  let addr := voidPtr refs[0]!
+  let (setD, d) ← match refs[2]!.node with
+    | .conv .lvalue x@(.mk (.var (.local _)) ..) _ _ => pure (#[], x)
+    | _ => do
+      let dt ← atomicTemp vt pos
+      pure (#[Ast.Stmt.expr (mkE (.assign dt refs[2]!) vt .rvalue pos)], dt)
+  let v ← atomicTemp vt pos
+  let seqCst := orderArg .seqCst pos
+  let load ← libatomicCall "__atomic_load" #[n, addr, voidAddr v, seqCst] pos
+  let cas ← libatomicCall "__atomic_compare_exchange"
+    #[n, addr, voidAddr v, voidAddr d, seqCst, seqCst] pos
+  let eq ← comparison .eq (readLvalue v) refs[1]! pos
+  let cond := mkE (.logAnd eq (mkE (.logNot cas) intT .rvalue pos)) intT .rvalue pos
+  let body : Array Ast.Stmt := #[.expr pre] ++ setD ++ #[.expr load, .while cond .null]
+  return mkE (.stmtExpr #[] body (some (readLvalue v))) vt .rvalue pos
+
 /-- Member access in an atomic structure or union is undefined (C11
 6.5.2.3p5); GCC accepts it with a warning. -/
 partial def atomicMember {α} (pos : SrcPos) : ElabM α :=
@@ -2325,6 +2368,10 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     -- success too (`writeBack`), so that its value is the one read from
     -- the object, as GCC returns it, not `old`, which may be a pointer
     -- with the same address but another provenance (#163).
+    -- On an object that is not lock-free, the generic compare-exchange
+    -- does not write the expected value on success, so the value form is a
+    -- loop that reads the object (`syncValCasLoop`).
+    if wb && !lf then return some (← syncValCasLoop pos obj old new size)
     let (lit, tmp) ← valueTemp old pos
     let cas ← if lf then pure (mk (.atomicCompareExchange obj lit new false .seqCst .seqCst false wb) boolT)
       else genCas p (mkE (.addrOf lit) (.ofType (.pointer vt)) .rvalue pos) new size (.const .seqCst) (.const .seqCst) pos

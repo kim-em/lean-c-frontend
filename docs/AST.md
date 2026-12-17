@@ -2316,7 +2316,7 @@ become these nodes:
 | `__atomic_is_lock_free(n, p)` | when always lock-free, the constant 1, or `((void)p, 1)`, not a constant, where GCC evaluates `p` (below) and it has side effects; else a call of `__atomic_is_lock_free` |
 | `__sync_fetch_and_OP(p, v)`, `__sync_OP_and_fetch(p, v)` | `atomicRMW`, `seqCst` |
 | `__sync_bool_compare_and_swap(p, o, n)` | `atomicCompareExchange (*p) lit n false seqCst seqCst`, with `lit` a compound literal (`__atomic_val.N`) initialised with `o` (an operand, unsequenced with the others) |
-| `__sync_val_compare_and_swap(p, o, n)` | the same with `writeBack`, then `lit`'s value: the object's old value, also on success (with that value's provenance, not `o`'s) |
+| `__sync_val_compare_and_swap(p, o, n)` | the same with `writeBack`, then `lit`'s value: the object's old value, also on success (with that value's provenance, not `o`'s). On an object that is not lock-free, where the generic compare-exchange writes nothing on success, a load and then a compare-exchange loop that reads the object: `({ (void)(((void)(p' = p), 0) + ((void)(e = o), 0) + ((void)(d = n), 0)); __atomic_load(size, p', &v, 5); while (v == e && !__atomic_compare_exchange(size, p', &v, &d, 5, 5)); v; })`, with the temporaries `__atomic_tmp.N` (a constant operand is not bound; a constant `n` is stored into `d`), so that the result is the value read from the object |
 | `__sync_lock_test_and_set(p, v)` | `atomicExchange (*p) v acquire` |
 | `__sync_lock_release(p)` | `atomicStore (*p) 0 release` |
 | `__sync_synchronize()` | `atomicFence seqCst` |

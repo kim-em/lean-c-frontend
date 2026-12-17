@@ -1058,6 +1058,17 @@ requirement `hardwarefloat`).
   `writeBack` to be on an integer or pointer object, with `seqCst`
   orders, without `buffer`.
   Documents written before have no `writeBack` members: regenerate them.
+- `__sync_val_compare_and_swap` on an object that is not lock-free (#163;
+  no new constructor or member, no `WellTyped` change): such as a pointer
+  member of a packed structure. It was a call of the generic
+  `__atomic_compare_exchange` followed by the value of a compound literal
+  holding the expected operand, which the call does not write on success,
+  so the result was the expected operand. It is now a statement
+  expression: the operands bound to `__atomic_tmp.N` temporaries, a call of
+  `__atomic_load` into a temporary `v`, then `while (v == e &&
+  !__atomic_compare_exchange(n, p, &v, &d, 5, 5));`, with value `v`, the
+  value read from the object, with its own provenance (`docs/AST.md`,
+  *Builtins*). `__sync_bool_compare_and_swap` is unchanged.
 - Volatile `atomic_flag` accesses (#177; no new constructor or member):
   the byte that `__atomic_test_and_set` and `__atomic_clear` access, and
   so `atomic_flag_test_and_set` and `atomic_flag_clear` (and their
