@@ -1066,13 +1066,9 @@ bug.
   bounds the printer moves into the body (a K&R definition's, or an
   adjusted array parameter's outermost bound, `docs/AST.md`) keep their
   tag's template where one is available (a static helper in an
-  ordinary function). A flagged bound whose result could be folded
-  away uses the flagged helper variant that stores its result through
-  a `volatile` local, which keeps the `bare` tag, rather than the
-  `__lcf_fenv_r` wrapper, which would strengthen it. The in-place
-  template is used only where no helper may be referenced (an
-  external-linkage inline-only definition), the one place the printer
-  strengthens sequencing.
+  ordinary function), and use the in-place template only where no
+  helper may be referenced (an external-linkage inline-only
+  definition), the one place the printer strengthens sequencing.
   - Conversions become explicit casts, and layouts are enforced with
     static asserts on `sizeof` and `offsetof` (and bit probes for
     bit-fields, see Testing).
@@ -1160,10 +1156,7 @@ output, whatever the scheduling of parallel elaboration.
   depends on whether the resource it found is readable and nonempty, and
   on its parameters. For a readable, nonempty resource, `limit(0)` gives
   `EMPTY` and `limit(1)` gives `FOUND`. A readable empty resource gives
-  `EMPTY`, and an unreadable one gives `NOT_FOUND`. Unsupported
-  parameters take precedence: they give `NOT_FOUND` whatever the
-  resource's bytes, as `embedAvailability` checks them first, and replay
-  applies the same order. So the record keeps
+  `EMPTY`, and an unreadable one gives `NOT_FOUND`. So the record keeps
   the parameters, the resource's readability and emptiness, and the
   answer. Forced includes (`Env.preIncludes`) are listed in the
   manifest in order, each by root and relative path. In pinned mode
@@ -1269,10 +1262,7 @@ output, whatever the scheduling of parallel elaboration.
   include context: an occurrence's role, used for pruning and for
   profile exemptions, is system when the occurrence was reached
   through a system root (`-isystem`, the built-in system directories),
-  and a quoted include resolved relative to the including file, which
-  has no search-list slot, inherits the including occurrence's role
-  (`docs/PREPROCESSING.md`), the role and not the pragma-sensitive bit.
-  `#pragma GCC system_header` does not change that role, as
+  and `#pragma GCC system_header` does not change that role, as
   `docs/INTERFACE.md` says the pragma alone does not make a header
   eligible for exemptions. The pragma changes only the per-token
   provenance bit of the declarations after it (lenient diagnostics), so
@@ -1288,22 +1278,16 @@ output, whatever the scheduling of parallel elaboration.
   empty; the C17 6.8.5p3 check on function declarators; the
   constant-expression overflow check made again without system-header
   leniency; remainders folded in constant expressions; pointers
-  converted to `_Bool` in static initialisers, where the compiler's
-  check is a conservative token allowlist over the initialiser (it
-  rejects `int x = E;` for an enumerator too), so the facts keep the
-  initialiser's tokens, not only the conversions found; designators in
+  converted to `_Bool` in static initialisers; designators in
   initialisers of automatic objects with a volatile part; and members'
   written alignment specifiers, which the AST's effective alignment
   does not keep; braces inside attribute arguments, as in
   `aligned(_Alignof(struct { int x; }))`, whose hit and location are
   kept). The checks and the pruning policy stay with the
   compiler, which runs each at the same stage as its source path does:
-  the whole-unit ones before pruning, which reach unused system-header
-  definitions too (today GNU case ranges, constant-expression overflow,
-  the for-loop function-declarator check, folded remainders and the
-  static-initialiser check, as `Driver.frontendSlice` runs them before
-  `Slice.prune`), and the others (the volatile-designator check) after
-  it, with their
+  the whole-unit ones (GNU case ranges, constant-expression overflow,
+  which reach unused system-header definitions too) before pruning, and
+  the others (the volatile-designator check) after it, with their
   system-header exceptions. So the facts are kept for every definition
   of the unit, not only the kept ones. This frontend only
   records, in the frozen AST, the source facts each check needs: that a
@@ -1350,11 +1334,9 @@ output, whatever the scheduling of parallel elaboration.
   sidecar locator (the owning module and `include_c`'s original
   module-relative operand), readable from an imported `.olean`; the
   sidecar resolver that maps a locator to its manifest and expected
-  record is a public operation, taking the workspace's module-to-source
-  mapping (each module's source file, which a package's several targets
-  with their own roots, such as the package root, `tests` and
-  `scripts`, make more than one directory per package) as an explicit
-  input, since a checker importing an `.olean` through
+  record is a public operation, taking the workspace's module source
+  mapping (each package's source directory, custom `srcDir` included)
+  as an explicit input, since a checker importing an `.olean` through
   `LEAN_PATH` may know only the artifact directory, and failing with a
   diagnostic when that mapping is unavailable, so that an independent checker such as
   `verified_extern`'s can reopen them (a `[from verified_extern]`
@@ -1527,12 +1509,7 @@ for this repository go under `tests/` (Apache-2.0).
      `__lcf_fenv_r` wrapper (the discarded-division fixture) emits C,
      and reading it back under `--reject=stmt-expr` expects the profile
      diagnostic; its ordinary AST round trip uses the options without
-     that rejection. The same holds wherever emission loses a profile
-     exemption: a renamed declaration from a system header, which
-     `--reject=asm-label` exempts, is printed in the flattened output
-     without its header context, so its round trip uses the options
-     without that rejection. The builtin templates, which promise
-     same-profile read-back, keep same-profile checks.
+     that rejection.
 7. **Robustness.**
    - Grammar-based generation of random, mostly ill-formed programs.
    - Token-level mutation (delete, duplicate, swap) of the corpus.
@@ -1857,6 +1834,27 @@ work in other repositories, so they take priority within its plan.
         declarator bound (not only inside the wrapper), and the bound
         fixture asserts the returned AST's flag and the textual fixed
         point;
+      - #192 (round 21): the sidecar resolver's input is a module-to-source
+        mapping, since a package's targets can have several roots;
+      - #192 (round 21): which intake checks run before pruning (today
+        `Driver.frontendSlice` also runs the for-loop declarator,
+        folded-remainder and static-initialiser checks before
+        `Slice.prune`), agreed with the compiler;
+      - #192 (round 21): the static-initialiser check is a token
+        allowlist (it rejects `int x = E;`), so the facts keep the
+        initialiser's tokens or the policy changes with the compiler;
+      - #192 (round 21): a quoted include resolved beside its includer
+        inherits the includer's role, apart from the pragma's bit;
+      - #192 (round 21): `__has_embed` checks unsupported parameters
+        (`NOT_FOUND`) before the resource's bytes, and replay keeps that
+        order;
+      - #195 (round 21): a moved flagged bound whose result could be
+        folded uses the `volatile`-result helper, keeping the `bare` tag,
+        not the wrapper;
+      - #195 (round 21): the Testing 6 round-trip options where emission
+        loses a profile exemption (a system-header asm label under
+        `--reject=asm-label`), keeping same-profile checks for the
+        builtin templates;
       - #192 (`include_c` and the freeze): the C normalization of
         Testing 6 drops the source-only intake facts, which JSON and the
         frozen literal keep exactly;
