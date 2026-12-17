@@ -1486,6 +1486,9 @@ output, whatever the scheduling of parallel elaboration.
   prunable): an occurrence's role, used for pruning and for
   profile exemptions, is system when the occurrence was reached
   through a system root (`-isystem`, the built-in system directories),
+  except the primary source's own occurrence, which is user whatever
+  the role of the root `source` names (`docs/INTERFACE.md` allows a
+  system root there), so its declarations are never exempt or prunable,
   and `#pragma GCC system_header` does not change that role, as
   `docs/INTERFACE.md` says the pragma alone does not make a header
   eligible for exemptions. The pragma changes only the per-token
@@ -2183,9 +2186,11 @@ work in other repositories, so they take priority within its plan.
         (`NOT_FOUND`) before the resource's bytes, and replay keeps that
         order;
       - #195 (round 21, scoped in round 22): in a definition that may
-        reference a static helper, a moved flagged bound whose result
-        could be folded uses the `volatile`-result helper, not the
-        wrapper, and reads back as `bare`, keeping the call's sequencing; the inline-only case keeps the
+        reference a static helper, a moved flagged bound tagged `bare`
+        whose result could be folded uses the `volatile`-result helper,
+        not the wrapper, and reads back as `bare`, keeping the call's
+        sequencing; a bound already tagged `wrapped` or `inPlace` keeps
+        its own template (Outputs); the inline-only case keeps the
         in-place lowering, and its fixture checks the flag survives;
       - #195 (round 22): the Testing 6 readback keeps dialect, target and
         feature settings but not forced includes and other preprocessing
