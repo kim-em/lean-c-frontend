@@ -3432,7 +3432,13 @@ normalisation:
   an incoming parameter and a local initialised from it after its bounds
   are recomputed from the incoming parameter's type (*Variably modified
   types*);
-- the static assertions are checked and leave nothing in the AST.
+- the static assertions are checked and leave nothing in the AST;
+- an atomic load, store, exchange or compare-exchange with an order on an
+  object of neither integer nor pointer type (`__c11_atomic_store` on an
+  `_Atomic float`) is printed as the generic builtin, a `buffer` form
+  (*Atomic operations*), which copies the bytes of the value the original
+  stores or reads: `--emit=decls` prints `buffer` only for objects of
+  integer or pointer type.
 
 The printer has no special mode for the round trip. `tests/emitc/run.sh`
 compares the program with the elaboration of its output with

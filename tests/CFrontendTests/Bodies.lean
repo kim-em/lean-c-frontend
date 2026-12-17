@@ -1217,7 +1217,14 @@ def declListingTests : List TestCase :=
      (((decls p).splitOn "uninit").length == 2 &&
       ((decls (elabC "int f(void) { int x; x = 1; return x; }").1).splitOn "uninit").length == 1 &&
       ((decls (elabC "int f(int n) { n++; int x; x = n; return x; }").1).splitOn "uninit").length == 1)
-     (decls p)]
+     (decls p),
+   (let p := (elabC "_Atomic float x; float v, e; void f(void) { __c11_atomic_store(&x, v, 0); __c11_atomic_compare_exchange_strong(&x, &e, v, 5, 5); }").1
+    -- (`elabC` does not preprocess: the order macros are spelled out.)
+    let txt := ((Emit.emitC Target.x86_64_linux Dialect.default p).replace "__ATOMIC_RELAXED" "0").replace
+      "__ATOMIC_SEQ_CST" "5"
+    let out := (elabC txt).1
+    check "declaration listing: an _Atomic float store and compare-exchange, printed as generic builtins, list as the original"
+      (decls out == decls p) s!"{decls p}\n{decls out}")]
 
 /-- `sizeof *p` of a volatile pointer `p` to a variable length array reads
 `p` (#141), and the normalised listing of `--emit=c` round trips does not

@@ -181,7 +181,14 @@ def fenvOperand (p : Program) (t : Target) (x : Expr) : Expr :=
 
 /-- The `fenvAccess` flag, printed. -/
 def fenvStr (fe : Bool) : String := if fe then ".fenv" else ""
-def bufStr (b : Bool) : String := if b then ".buffer" else ""
+/-- The `buffer` flag of an atomic node on the object `obj`, compared only
+for an object of integer or pointer type: of another type (`_Atomic
+float`, a structure), the output spells any of these operations with an
+order as a generic builtin, which is a buffer form (docs/AST.md, *Round
+trips*). -/
+def bufStr (b : Bool) (obj : Expr) : String :=
+  let t := obj.ty.ty.nonAtomic
+  if b && (t.isInteger || t.isPointer) then ".buffer" else ""
 
 def strings (p : Program) : Strings := Id.run do
   let mut m : Std.HashMap String (IntKind × Array Nat) := {}
@@ -769,9 +776,9 @@ partial def px (e : Expr) : B String := do
       | none => pure #[]
     let lc ← localsLine locals
     return "({ " ++ "; ".intercalate (ls ++ vs ++ lc).toList ++ " })"
-  | .atomicLoad x o bf => return s!"(atomic-load.{o.name}{bufStr bf} {← px x})"
-  | .atomicStore x v o bf => return s!"(atomic-store.{o.name}{bufStr bf} {← px x} {← px v})"
-  | .atomicExchange x v o bf => return s!"(atomic-xchg.{o.name}{bufStr bf} {← px x} {← px v})"
+  | .atomicLoad x o bf => return s!"(atomic-load.{o.name}{bufStr bf x} {← px x})"
+  | .atomicStore x v o bf => return s!"(atomic-store.{o.name}{bufStr bf x} {← px x} {← px v})"
+  | .atomicExchange x v o bf => return s!"(atomic-xchg.{o.name}{bufStr bf x} {← px x} {← px v})"
   | .atomicRMW op x v old o =>
     let ops ← match op with
       | .arith a k ct _ _ fe => pure s!"{arithOpName a}.{arithKindStr k}{fenvStr fe} {← tyB ct}"
@@ -780,7 +787,7 @@ partial def px (e : Expr) : B String := do
       | .intPtrAdd n _ => pure s!"int+ptr.{n}"
     return s!"(atomic-rmw {ops}{if old then " fetch-old" else ""}.{o.name} {← px x} {← px v})"
   | .atomicCompareExchange x ex d w s f bf =>
-    return s!"(atomic-cas{if w then "-weak" else ""}.{s.name}.{f.name}{bufStr bf} {← px x} {← px ex} {← px d})"
+    return s!"(atomic-cas{if w then "-weak" else ""}.{s.name}.{f.name}{bufStr bf x} {← px x} {← px ex} {← px d})"
   | .atomicFence o => return s!"(fence.{o.name})"
   | .atomicSignalFence o => return s!"(signal-fence.{o.name})"
 
