@@ -10,12 +10,12 @@ searched. This script therefore mirrors each library directory LIBDIR as a
 tree of symbolic links under DEST: every .olean file the build directory
 has, and every one it lacks from the cache. It prints the mirrors, one per
 line, to replace the library directories in LEAN_PATH.
-Arguments: DEST CACHE_DIR LIBDIR...
+Arguments: DEST CACHE_DIR LIBDIR... (CACHE_DIR may be empty: no cache).
 """
 import json, os, sys
 
 dest, cache, libdirs = sys.argv[1], sys.argv[2], sys.argv[3:]
-artifacts = os.path.join(cache, "artifacts")
+artifacts = os.path.join(os.path.abspath(cache), "artifacts") if cache else ""
 for n, lib in enumerate(libdirs):
     out_root = os.path.join(dest, str(n))
     os.makedirs(out_root, exist_ok=True)
@@ -44,7 +44,7 @@ for n, lib in enumerate(libdirs):
                 if not ext.startswith(".olean") or os.path.exists(stem + ext):
                     continue
                 src = os.path.join(artifacts, name)
-                if not os.path.exists(src):
+                if not artifacts or not os.path.exists(src):
                     continue
                 target = os.path.join(out_root, os.path.relpath(stem, lib) + ext)
                 os.makedirs(os.path.dirname(target), exist_ok=True)
