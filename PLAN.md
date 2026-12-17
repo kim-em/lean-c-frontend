@@ -424,11 +424,20 @@ GNU extensions required for glibc and common code:
     external-linkage inline-only definition may not refer to an
     internal identifier. There the printer writes the operation in place,
     as a GNU statement expression, which the normalization also equates
-    with the builtin. That generated form is marked by a local with a
-    reserved `__lean_cfront_` name. The elaborator accepts a marked
-    statement expression even under `--reject=stmt-expr`, so the
-    profile's acceptance is unchanged, while user-written statement
-    expressions stay rejected. It recognises the generated form and
+    with the builtin. A reserved name cannot tell printer output from
+    handwritten C, so the form is not accepted because of a marker.
+    Instead its complete template (the statement expression, its
+    reserved `__lean_cfront_` locals, the operation and nothing else) is
+    documented in `docs/INTERFACE.md` as alternate syntax for the builtin
+    call, accepted wherever the builtin option is enabled, whoever wrote
+    it, and under `--reject=stmt-expr` too, where the profile table
+    names it as an exception. Anything that deviates from the template
+    is an ordinary statement expression and is rejected there. So is
+    the `__lcf_fenv_r` wrapper that the printer writes around a flagged
+    operation whose result is discarded (`docs/AST.md`): its exact
+    template with an elementwise call or template inside is the same
+    alternate syntax, for the flagged call with its result discarded.
+    The elaborator recognises these templates and
     reconstructs the builtin call before returning the AST, so the
     profile's guarantee (`docs/INTERFACE.md`: no `stmtExpr` node except
     the one that sets a variably modified type's bounds) still holds for
@@ -440,22 +449,28 @@ GNU extensions required for glibc and common code:
     inline-only definition has no valid lowering (no helper, no
     statement expression), and `--emit=c` refuses it with a diagnostic
     naming the bound; a fixture checks that refusal, separately from the
-    builtin in the body. The call's `fenvAccess` flag is encoded in
+    builtin in the body. That case is the one exception to *Outputs*'
+    promise of C for every elaborated AST and to Testing 2's round trip:
+    both state it, and the fixture expects the emission error instead of
+    entering the GCC round-trip suite. The call's `fenvAccess` flag is encoded in
     the helper's name, or in the marker's name for the in-place form. So
     reading the emitted C back recovers it on both paths, and re-emission
     keeps the `FENV_ACCESS` pragma, even when the flagged call's result is
     discarded. The round-trip fixtures cover an inline-only caller under
     `--reject=stmt-expr`, and a discarded flagged call both in an
-    ordinary function and in an inline-only definition. The generic rule that a signalling-NaN
+    ordinary function and in an inline-only definition, the latter also
+    under `--reject=stmt-expr` (the wrapper and the in-place template
+    together), and a near-miss of each template, which is rejected. The generic rule that a signalling-NaN
     operand frees the result (docs/INTERP.md) does not apply to these four
     operations: their results are IEEE 754-2019's, for example
     `minimumNumber` of a signalling NaN and a number returns the number.
     Their exception flags follow the existing scope rule: in
     `FENV_ACCESS ON` scopes they raise IEEE's flags (`minimumNumber` of a
     signalling NaN raises invalid), and in `OFF` scopes the existing rule
-    of `docs/INTERP.md` holds unchanged: a would-be exception makes the
-    flag unknown, not clear, so a later `fetestexcept(FE_INVALID)` has no
-    determined answer. `--emit=c` keeps
+    of `docs/INTERP.md` holds unchanged: a would-be exception makes a
+    flag that is not already raised unknown, not clear, so a later
+    `fetestexcept(FE_INVALID)` has no determined answer; a flag already
+    raised stays raised. `--emit=c` keeps
     the call even when its result is discarded;
 - from milestone 13, GNU extended `asm` statements (see *Statements*);
 - GNU-style `case lo ... hi:` ranges.
@@ -937,7 +952,10 @@ bug.
   unknown versions. Decoding gives back the identical AST, and the decoded
   program passes the checker.
 - `--emit=c`: prints the elaborated AST as C that GCC accepts with
-  `-std=gnu17` (`-std=gnu2x` for C23 input).
+  `-std=gnu17` (`-std=gnu2x` for C23 input). One exception: an
+  elementwise builtin in a variably modified parameter bound of an
+  external-linkage inline-only definition has no valid lowering, and
+  `--emit=c` refuses it (milestone 16).
   - Conversions become explicit casts, and layouts are enforced with
     static asserts on `sizeof` and `offsetof` (and bit probes for
     bit-fields, see Testing).
@@ -1068,7 +1086,17 @@ output, whatever the scheduling of parallel elaboration.
     them, and returns the environment with their bytes added.
 
   `include_c` uses `elaborateBytesIO`, and the equivalence check runs
-  `elaborateBytes` on the environment it returned. So a source with a
+  `elaborateBytes` on the environment it returned.
+- **Pinned elaboration as a public operation.** `elaboratePinned` takes
+  a manifest, its expected record, the machine-local bindings and the
+  source bytes. It resolves the bindings, assigns logical paths, builds
+  the `Env`, elaborates with `elaborateBytesIO` and checks the record,
+  with the errors above. `include_c` is built on it, and so is
+  `lean-verified-c-compiler`'s pinned-environment `lean-cc -c` mode
+  (its milestone 14), so the driver does not duplicate these rules,
+  which its equivalence test checks. It is a milestone 16 deliverable,
+  with a test that `include_c` and a direct call agree on the AST and
+  record. So a source with a
   non-UTF-8 byte in a comment hashes and elaborates the same way on both
   paths.
 - **The freeze.** The literal is a `ToExpr` image of `Elaborated`, and
@@ -1133,7 +1161,9 @@ for this repository go under `tests/` (Apache-2.0).
      compiler core, run by `lean-verified-c-compiler`'s tests for the
      features it supports (not a gate on this repository's milestones);
    - the interpreter: the elaborated AST run by `Interp`;
-   - the round trip: `lean-cfront --emit=c` followed by `gcc -O0`.
+   - the round trip: `lean-cfront --emit=c` followed by `gcc -O0`
+     (except for the parameter-bound case that `--emit=c` refuses,
+     *Outputs*, whose fixture expects that refusal).
 
    The observations (stdout and exit code) must be permitted by the
    interpreter's set, and must agree among GCC, the core (where it runs)
