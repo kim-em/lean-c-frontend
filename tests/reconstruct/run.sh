@@ -22,6 +22,10 @@ JOBS="${CFRONTEND_JOBS:-$(n=$(nproc 2>/dev/null || echo 2); [ "$n" -gt 16 ] && n
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 export BIN work
+# The report of a successful run: one line, `reconstruction ok: N nodes (...),
+# E exact, R re-parsed`, with every count a number.
+REPORT='^reconstruction ok: [0-9]+ nodes \([0-9]+ of several pieces, [0-9]+ with a macro invocation, [0-9]+ from several files\), [0-9]+ exact, [0-9]+ re-parsed$'
+export REPORT
 one() {
   local f=$1 std flags=() cpp out
   std=$(head -1 "$f" | grep -o -- '-std=[a-z0-9]*' | head -1 | sed 's/-std=//')
@@ -29,8 +33,16 @@ one() {
   for cpp in internal external; do
     local args=(-std="${std:-gnu17}" "${flags[@]}" --cpp=$cpp -w)
     out=$("$BIN" "${args[@]}" --emit=reconstruct "$f" 2>&1); local rc=$?
-    # (The statistics after `::`, for the totals and fidelity.expected.)
-    if [ $rc = 0 ]; then echo "ok $cpp $f :: $out"; continue; fi
+    # (The report after `::`, for the totals and fidelity.expected.) A run
+    # that exits 0 without exactly one valid report fails.
+    if [ $rc = 0 ]; then
+      if [ "$(printf '%s\n' "$out" | wc -l)" = 1 ] && [[ $out =~ $REPORT ]]; then
+        echo "ok $cpp $f :: $out"
+      else
+        echo "FAIL $cpp $f (exit 0 without a valid report)"; printf '%s\n' "$out" | head -8 | sed 's/^/  /'
+      fi
+      continue
+    fi
     ref=$("$BIN" "${args[@]}" --emit=parse -o /dev/null "$f" 2>&1); local rrc=$?
     if [ $rc = 1 ] && [ $rrc = 1 ] && [ "$out" = "$ref" ] &&
         ! echo "$out" | grep -q 'internal\.reconstruct\|reconstruction failures'; then
@@ -41,9 +53,10 @@ one() {
   done
 }
 export -f one
-# Self-test, first: a crash, and a rejection that parsing does not give,
-# are failures, not rejections; a rejection that parsing gives the same is
-# one.
+# Self-test, first: a crash, a rejection that parsing does not give, and a
+# success without a valid report (no output, a count that is not a number,
+# two reports) are failures, not rejections; a rejection that parsing gives
+# the same is one, and a valid report passes.
 selftest() {
   local f="$work/self.c" fake="$work/fake" res
   echo "int x;" > "$f"
@@ -51,10 +64,16 @@ selftest() {
   printf '#!/bin/sh\nkill -SEGV $$\n' > "$fake/crash"
   printf '#!/bin/sh\ncase "$*" in *reconstruct*) echo "lean-cfront: error: no" >&2; exit 1;; esac\nexit 0\n' > "$fake/only"
   printf '#!/bin/sh\necho "lean-cfront: error: no" >&2; exit 1\n' > "$fake/both"
+  local good='reconstruction ok: 3 nodes (0 of several pieces, 0 with a macro invocation, 0 from several files), 3 exact, 1 re-parsed'
+  printf '#!/bin/sh\nexit 0\n' > "$fake/silent"
+  printf '#!/bin/sh\necho "reconstruction ok:  nodes (0 of several pieces, 0 with a macro invocation, 0 from several files), 3 exact, 1 re-parsed"\n' > "$fake/blank"
+  printf '#!/bin/sh\necho "%s"; echo "%s"\n' "$good" "$good" > "$fake/twice"
+  printf '#!/bin/sh\necho "%s"\n' "$good" > "$fake/good"
   chmod +x "$fake"/*
-  for b in crash only both; do
+  for b in crash only both silent blank twice good; do
     res=$(BIN="$fake/$b" one "$f" | grep -o '^[a-zA-Z]*' | sort -u | tr '\n' ' ')
-    case $b:$res in crash:"FAIL " | only:"FAIL " | both:"rejected ") ;;
+    case $b:$res in crash:"FAIL " | only:"FAIL " | both:"rejected " | silent:"FAIL " | blank:"FAIL " \
+        | twice:"FAIL " | good:"ok ") ;;
       *) echo "FAIL the self-test: a frontend that does '$b' gives: $res"; exit 1 ;; esac
   done
 }
@@ -63,20 +82,24 @@ find "$ROOT/tests" -name '*.c' \
     -not -path '*/aarch64/*' -not -path '*/realcode/*' -not -path '*/robustness/*' | sort \
   | xargs -P "$JOBS" -I{} bash -c 'one "$1"' _ {} > "$work/log" 2>&1
 grep -v '^ok \|^rejected ' "$work/log"
-# The nodes checked and re-parsed, over the runs that passed, by preprocessor:
-# a preprocessor that checks nothing fails.
+# The nodes checked and re-parsed, over the runs that passed (each with a
+# valid report, `one`), by preprocessor: a preprocessor that checks nothing,
+# or totals that are not two numbers, fail.
 totals() {
   grep "^ok $1 " "$work/log" | sed 's/.* :: //' |
-    awk '{ n += $3; r += $(NF-1) } END { print n + 0, r + 0 }'
+    awk '!/^reconstruction ok: / { bad = 1 } { n += $3; r += $(NF-1) } END { if (bad) exit 1; print n + 0, r + 0 }'
 }
-read -r ni ri <<< "$(totals internal)"; read -r ne re <<< "$(totals external)"
 low=0
-if [ "$ni" = 0 ] || [ "$ri" = 0 ] || [ "$ne" = 0 ] || [ "$re" = 0 ]; then
-  echo "FAIL a preprocessor checked no nodes or re-parsed none (--cpp=internal: $ni nodes, $ri re-parsed; --cpp=external: $ne, $re)"
+ti=$(totals internal) || low=1; te=$(totals external) || low=1
+read -r ni ri <<< "$ti"; read -r ne re <<< "$te"
+num() { [[ $1 =~ ^[0-9]+$ ]] && [ "$1" -gt 0 ]; }
+if [ $low = 1 ] || ! num "$ni" || ! num "$ri" || ! num "$ne" || ! num "$re"; then
+  echo "FAIL a preprocessor checked no nodes or re-parsed none, or its totals are not numbers (--cpp=internal: '$ni' nodes, '$ri' re-parsed; --cpp=external: '$ne', '$re')"
   low=1
 fi
+# (The fixture's path is matched as text, not as a pattern.)
 fid=$(for cpp in internal external; do
-  echo "$cpp: $(grep "^ok $cpp $ROOT/tests/reconstruct/fidelity.c :: " "$work/log" | sed 's/.* :: //')"; done)
+  echo "$cpp: $(awk -v p="ok $cpp $ROOT/tests/reconstruct/fidelity.c :: " 'index($0, p) == 1 { print substr($0, length(p) + 1) }' "$work/log")"; done)
 if [ "$fid" != "$(cat "$ROOT/tests/reconstruct/fidelity.expected")" ]; then
   echo "FAIL tests/reconstruct/fidelity.c does not give fidelity.expected:"
   diff <(echo "$fid") "$ROOT/tests/reconstruct/fidelity.expected" | sed 's/^/  /'; low=1

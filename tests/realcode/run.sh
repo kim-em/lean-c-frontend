@@ -164,7 +164,6 @@ else fail=1; fi
 # fetched, never committed). Exclusions, each with its reason:
 #   00144  `p = i ? 0 : (const void *)0;` discards a qualifier, a constraint
 #          violation (C11 6.5.16.1p1) that PLAN.md makes an error;
-#   00204  long double values (PLAN.md, Accepted language);
 #   00210  the `stdcall` attribute changes the ABI (rejected by PLAN.md);
 #   00216  initialises a flexible array member, a GNU extension not
 #          supported.
@@ -173,7 +172,7 @@ if fetch "c-testsuite-$CTS.tar.gz" "https://github.com/c-testsuite/c-testsuite/a
     010008bf4b5671f947ae7e8d693a1c959a4a4d795fa7227c0abb1f95de45f7e7; then
   src=$(unpack "$CACHE/c-testsuite-$CTS.tar.gz") || { echo "FAIL extracting c-testsuite"; fail=1; }
   d="$src/c-testsuite-$CTS/tests/single-exec"
-  units c-testsuite "$d" "$work/cts" gnu17 prog -- $(cd "$d" 2>/dev/null && ls *.c | grep -v -E '^(00144|00204|00210|00216)\.c$')
+  units c-testsuite "$d" "$work/cts" gnu17 prog -- $(cd "$d" 2>/dev/null && ls *.c | grep -v -E '^(00144|00210|00216)\.c$')
   [ $units_ok = 1 ] && echo "ok c-testsuite: every program prints its expected output and exits with 0, built from --emit=c and from the original"
 else fail=1; fi
 

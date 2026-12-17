@@ -160,8 +160,9 @@ Not yet complete, and what remains for each:
   bytes identical, and each build decompressing the other's); Lua's test
   suite in the basic mode (`lua -e"_U=true" all.lua`, the suite pinned by
   hash; final OK); the SQLite shell on `tests/realcode/sqlite-smoke.sql`;
-  and the 216 c-testsuite programs (00162 and 00207, the variable length
-  arrays, included again) print their `.expected` output and exit with 0.
+  and the 217 c-testsuite programs (00162 and 00207, the variable length
+  arrays, included again, and 00204, which computes on `long double`, since
+  milestone 15) print their `.expected` output and exit with 0.
   musl 1.2.5 for x86_64 (`tests/realcode/musl.sh`): of the 1315 C files
   its Makefile selects, 1282 (and `crt/crt1.c`) go through the same checks
   with musl's own flags (`-std=c99 -D_XOPEN_SOURCE=700`, its include path
