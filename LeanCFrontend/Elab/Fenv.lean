@@ -48,7 +48,7 @@ def flagNode (ty : QualType) : ExprNode → ExprNode
   | .cmp op k a b fe => .cmp op k a b (fe || floatingCmp k)
   | .compoundAssign op k a b ct tc fc fe => .compoundAssign op k a b ct tc fc (fe || floatingArith k)
   | .incDec pre inc a k ct fe => .incDec pre inc a k ct (fe || floatingArith k)
-  | .builtin b args n fe => .builtin b args n (fe || b == .sqrt)
+  | .builtin b args n fe => .builtin b args n (fe || b.floatingOp)
   | .atomicRMW (.arith op k ct tc fc fe) o v old mo =>
     .atomicRMW (.arith op k ct tc fc (fe || floatingArith k)) o v old mo
   | n => n
@@ -61,7 +61,7 @@ def floatingOp (ty : QualType) : ExprNode → Bool
   | .arith _ k _ _ _ | .compoundAssign _ k _ _ _ _ _ _ | .incDec _ _ _ k _ _
   | .atomicRMW (.arith _ k _ _ _ _) .. => floatingArith k
   | .cmp _ k _ _ _ => floatingCmp k
-  | .builtin b _ _ _ => b == .sqrt
+  | .builtin b _ _ _ => b.floatingOp
   | _ => false
 
 mutual

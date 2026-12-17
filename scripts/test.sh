@@ -85,6 +85,7 @@ run "static data cross-checks" tests/staticdata/run.sh
 run "64-bit long double (x86_64-linux-ldbl64)" tests/ldbl64/run.sh
 full "binary128 long double (aarch64-linux)" tests/ldbl128/run.sh
 run "JSON interface" tests/json/run.sh
+run "Clang's elementwise builtins" tests/elementwise/run.sh
 full "real code" tests/realcode/run.sh
 full "musl and libc-test" tests/realcode/musl.sh
 full "Valkey" tests/realcode/valkey.sh

@@ -193,6 +193,36 @@ inductive OverflowOp where
   | add | sub | mul
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
+/-- The IEEE 754-2019 minimum and maximum operations (§9.6) of Clang's
+elementwise builtins (`Builtin.elementwise`). -/
+inductive MinMaxOp where
+  /-- `minimum` (`__builtin_elementwise_minimum`): a NaN operand gives a
+  quiet NaN, and `−0 < +0`. -/
+  | minimum
+  /-- `maximum` (`__builtin_elementwise_maximum`). -/
+  | maximum
+  /-- `minimumNumber` (`__builtin_elementwise_minimumnum`): a NaN operand
+  loses to a number, and `−0 < +0`. -/
+  | minimumNumber
+  /-- `maximumNumber` (`__builtin_elementwise_maximumnum`). -/
+  | maximumNumber
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- The ops, in their order. -/
+def MinMaxOp.all : List MinMaxOp := [.minimum, .maximum, .minimumNumber, .maximumNumber]
+
+/-- The suffix of the builtin's name (`__builtin_elementwise_` and this). -/
+def MinMaxOp.suffix : MinMaxOp → String
+  | .minimum => "minimum" | .maximum => "maximum"
+  | .minimumNumber => "minimumnum" | .maximumNumber => "maximumnum"
+
+/-- The builtin's name, `__builtin_elementwise_minimum` and the others. -/
+def MinMaxOp.builtinName (op : MinMaxOp) : String := "__builtin_elementwise_" ++ op.suffix
+
+/-- The operation a builtin's name names. -/
+def MinMaxOp.ofBuiltinName? (n : String) : Option MinMaxOp :=
+  MinMaxOp.all.find? (·.builtinName == n)
+
 /-- Builtin functions that are not ordinary calls. The argument types are
 fixed per builtin and documented in `docs/AST.md`. -/
 inductive Builtin where
@@ -269,6 +299,13 @@ inductive Builtin where
   rvalues of one real floating type `R` (`float` or `double`); the value,
   of type `R _Complex`, has them as its real and imaginary parts. -/
   | complex
+  /-- Clang's `__builtin_elementwise_{minimum,maximum,minimumnum,maximumnum}(a, b)`
+  on scalars, accepted with `Env.elementwiseBuiltins`: two rvalues of one
+  real floating type `R`, `float` or `double` (not converted), and the
+  result, of type `R`, is IEEE 754-2019's `minimum`, `maximum`,
+  `minimumNumber` or `maximumNumber` of them (`op`), with its exception
+  (invalid, for a signalling NaN operand). -/
+  | elementwise (op : MinMaxOp)
   /-- A builtin the embedder declared (`Env.builtins`, `Program.builtins`):
   the declaration of the node's name gives its operands and result
   (`BuiltinDecl`). The frontend does not know what it computes. -/
@@ -292,6 +329,7 @@ def Builtin.defaultName : Builtin → String
   | .objectSize _ false => "__builtin_object_size"
   | .objectSize _ true => "__builtin_dynamic_object_size"
   | .vaArgPack => "__builtin_va_arg_pack" | .vaArgPackLen => "__builtin_va_arg_pack_len"
+  | .elementwise op => op.builtinName
   | .embedder => ""
 
 /-- GCC's typed overflow builtins, `__builtin_{s,u}{add,sub,mul}{,l,ll}_overflow`
@@ -332,6 +370,12 @@ def ctzBits : Nat → Nat → Nat
 /-- The low `w` bits of `x` (a multiple of 8) with their bytes reversed. -/
 def bswapBits (w x : Nat) : Nat :=
   ((List.range (w / 8)).map fun i => x / 2 ^ (8 * i) % 256).foldl (fun acc byte => acc * 256 + byte) 0
+
+/-- Whether the builtin is a floating-point operation, which raises
+exceptions (`fenvAccess`): `sqrt` and the elementwise minimum and maximum. -/
+def floatingOp : Builtin → Bool
+  | .sqrt | .elementwise _ => true
+  | _ => false
 
 /-- The width of the operand of a bit builtin (`bswap`, `clz`, `ctz`,
 `popcount`); none for the other builtins. -/
@@ -890,7 +934,7 @@ inductive ExprNode where
   /-- A builtin, applied to its arguments. `name` is the callee as
   written (`__builtin_clzl` and `__builtin_clzll` are both `clz 64` on
   LP64 targets); for an `embedder` builtin, the name of its declaration.
-  `fenvAccess`, for `sqrt`, as for `arith`. -/
+  `fenvAccess`, for `sqrt` and `elementwise`, as for `arith`. -/
   | builtin (b : Builtin) (args : Array Expr) (name : String) (fenvAccess : Bool)
   /-- `__builtin_va_arg(ap, T)`: `ap` is a pointer to the `va_list`
   structure, as for `Builtin.vaStart`; the node's type is `T`. -/

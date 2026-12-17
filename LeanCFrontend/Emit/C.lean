@@ -10,6 +10,7 @@ import LeanCFrontend.Util.Str
 import LeanCFrontend.Link
 import LeanCFrontend.Elab.VLA
 import LeanCFrontend.Elab.Fenv
+import LeanCFrontend.Emit.Elementwise
 
 /-!
 # `--emit=c`: the elaborated AST printed as C
@@ -219,6 +220,9 @@ structure EState where
   /-- The lifted statics printed in a function that is not an inline
   definition (with file-scope asm), by symbol. -/
   inFunction : Std.HashSet String := {}
+  /-- The helpers of the elementwise builtins that the output calls
+  (`Emit.Elementwise`), each once. -/
+  elementwise : Array Elementwise.Helper := #[]
   /-- Whether an integer `+=` a pointer was printed (`intPtrAddAssign`,
   `AtomicRMWOp.intPtrAdd`), which GCC 14 and later reject without
   `-fpermissive` unless `-Wint-conversion` is disabled. -/
@@ -1767,6 +1771,16 @@ partial def peNode (e : Expr) : M (String × Bool) := do
       | .conv .functionDecay g _ _ => pe g
       | _ => pe f
     wrap (callee.1 ++ "(" ++ ", ".intercalate as ++ ")")
+  -- An elementwise builtin: a call of its helper (`_fenv` with the flag),
+  -- whose definition the output prints (`Emit.Elementwise`).
+  | .builtin (.elementwise op) args _ fe =>
+    match e.ty.ty with
+    | .float k =>
+      let h : Elementwise.Helper := (op, k, fe)
+      modify fun st => if st.elementwise.contains h then st else { st with elementwise := st.elementwise.push h }
+      let as ← args.toList.mapM fun a => return (← pe a).1
+      wrap (Elementwise.helperName h ++ "(" ++ ", ".intercalate as ++ ")")
+    | _ => builtin (.elementwise op) args op.builtinName
   | .builtin b args n _ => builtin b args n
   | .vaArg ap => wrap (castExt c e.ty.ty ++ "__builtin_va_arg(" ++ (← vaOperand ap) ++ ", " ++ typeName c e.ty ++ ")")
   | .compoundLit name steps =>
@@ -2107,6 +2121,8 @@ partial def builtin (b : Builtin) (args : Array Expr) (n : String) : M (String �
   | .overflowP .. => call b.defaultName as
   | .objectSize t _ => call b.defaultName (as ++ [toString t])
   | .vaArgPack | .vaArgPackLen => call b.defaultName []
+  -- (Printed as calls of the helpers, `peNode`.)
+  | .elementwise _ => call b.defaultName as
 
 /-- The expressions that perform one initialisation step. -/
 partial def stepExprs (root : Expr) (st : InitStep) : M (Array Expr) := do
@@ -4148,7 +4164,9 @@ def intConversionPragma : String := "GCC diagnostic ignored \"-Wint-conversion\"
 /-- Print an elaborated program as C (see the module documentation and
 `docs/AST.md`). -/
 def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
-  let p := renameLibatomic p
+  -- (A program elaborated from the output: its helpers' calls as the
+  -- builtins, `Elementwise.raise`.)
+  let p := renameLibatomic (Elementwise.raise p)
   -- The other names of the symbols are declared after the entries, each
   -- with its own type and attributes and the `__asm__` label of the
   -- symbol; an inline definition among them is printed as the others are.
@@ -4306,6 +4324,11 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
   out := out.push (match t.vaList with
     | .sysvX86_64 => s!"typedef __typeof__(((__builtin_va_list *)0)[0][0]) {names.vaTag};"
     | .aapcs64 => s!"typedef __builtin_va_list {names.vaTag};")
+  -- The helpers of the elementwise builtins that the output calls, in
+  -- their order (`Elementwise.helpers`), so that printing the output again
+  -- gives them again.
+  for h in Elementwise.helpers do
+    if s1.elementwise.contains h then out := out ++ Elementwise.helperText fenvGccPragmas h
   if !asmMode then out := out ++ topPragmas
   let afterVa := out.size
   out := out ++ enumDefs ctx

@@ -575,7 +575,8 @@ def envOf (env : ExternalCpp.CppEnv) (opts : Options) : IO Env := do
   return { target := opts.target, dialect := opts.dialect, profile := opts.profile,
            macros := opts.macros, preIncludes := opts.preIncludes, searchDirs := dirs,
            frontendIncludeDir, date, time, permissive := opts.permissive,
-           noWarnings := opts.noWarnings, maxPreprocessedBytes := opts.maxPreprocessedBytes }
+           noWarnings := opts.noWarnings, maxPreprocessedBytes := opts.maxPreprocessedBytes,
+           elementwiseBuiltins := opts.elementwiseBuiltins }
 
 /-- The predefined macros, as for the external preprocessor. -/
 def predefinedFor (opts : Options) : List MacroDef :=

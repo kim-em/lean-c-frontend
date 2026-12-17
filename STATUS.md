@@ -111,6 +111,10 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
   *Available*. `__real__`/`__imag__` and `++`/`--` of an atomic complex
   object stay rejected. Calls and returns of complex values through the
   core are under *Waiting on*)
+- 16 (embedding C in Lean: pinned environments and their records,
+  `include_c` and the freeze, typedef names as a stable field,
+  declaration provenance with file hashes, and the optional elementwise
+  builtins; see *Available*)
 
 Not yet complete, and what remains for each:
 
@@ -689,7 +693,7 @@ Not yet complete, and what remains for each:
   header; other warnings in system headers are still not reported
   (lean-c-frontend#20).
 
-- Milestone 16 (in part): embedding C in Lean (`docs/INTERFACE.md`,
+- Milestone 16: embedding C in Lean (`docs/INTERFACE.md`,
   *Embedding C in Lean*). Pinned environments (#191,
   `LeanCFrontend/Pinned.lean`): manifests with named include roots bound per
   build (toolchain, package, machine, and the frontend's virtual root),
@@ -714,9 +718,30 @@ Not yet complete, and what remains for each:
   context, or from the external one's line markers) and the SHA-256 of the
   physical file read there, kept exactly by the JSON encoding and the
   frozen literal (`tests/LeanCFrontendTests/Provenance.lean`, the pinned
-  and embedding tests). With it every exit criterion of the milestone is
-  met except those of the optional elementwise builtins (#195), still to
-  come, with their setting in the manifest.
+  and embedding tests). Clang's elementwise builtins (#195;
+  docs/AST.md, *Builtins*): with `--elementwise-builtins`
+  (`Env.elementwiseBuiltins`, in the environment's JSON, and the manifest
+  member `"elementwiseBuiltins":true`, so in the record's manifest digest),
+  `__builtin_elementwise_{minimum,maximum,minimumnum,maximumnum}` on `float`
+  and `double` elaborate, `__has_builtin` is 1 for them in both
+  preprocessors (0 without the option), and `lean.h` of the pinned
+  toolchain takes them; the interpreter computes them with
+  `lean-hardware-float`'s IEEE 754-2019 operations and their exceptions;
+  `--emit=c` prints each as a call of an always-inlined helper it defines
+  (`extern inline` with `gnu_inline`, so no symbol, and callable from
+  inline definitions with external linkage; in the scope of `FENV_ACCESS
+  ON` for nodes with the flag, whose exceptions the output keeps, also for
+  discarded results at `-O2`), and the normalisation of the round trip
+  equates the two, flags included. `tests/elementwise/run.sh` checks signed
+  zeros, subnormals, infinities, quiet and signalling NaNs and the
+  exceptions against IEEE, the interpreter with both preprocessors, the
+  GCC-compiled round trip, the fixed point and the normal form, and the
+  bundled Clang (clang 23, the reference for the original source) where it
+  agrees with IEEE; where it does not (it raises invalid for quiet NaN
+  operands, returns signalling NaNs unquietened and removes discarded
+  calls under `FENV_ACCESS ON`), its output is recorded
+  (`flags.clang`; docs/INTERP.md, *Clang's elementwise builtins*). With
+  it every exit criterion of the milestone is met.
 
 ## Waiting on
 
@@ -787,6 +812,26 @@ requirement `hardwarefloat`).
   `Expr.unparen` removes them, and `TranslationUnit.eraseParens` (in
   `RoundTrip`) removes them throughout, as the structural round trip
   does.
+- **Clang's elementwise builtins** (#195; in place in version 1, from the
+  commit that fixes #195; docs/AST.md, *Builtins*). New: the constructor
+  `Builtin.elementwise (op : MinMaxOp)`, with `MinMaxOp` (`minimum`,
+  `maximum`, `minimumNumber`, `maximumNumber`), JSON
+  `{"kind":"elementwise","op":"minimum"|"maximum"|"minimumNumber"|"maximumNumber"}`
+  (the schema has it); its operands are two values of the same type,
+  `float` or `double`, which is its type (`BuiltinOK`), and it has the
+  `fenvAccess` flag in the scope of `FENV_ACCESS ON`
+  (`Builtin.floatingOp`, true of it and `sqrt`). It occurs only in
+  programs elaborated with the new setting `elementwiseBuiltins`
+  (`Options`, `Env` with its JSON member `elementwiseBuiltins`,
+  `Pinned.Manifest`, the CLI's `--elementwise-builtins`, the built-in
+  preprocessor's `Config`; `Headers.acceptedBuiltinsFor`,
+  `InternalCpp.supportedBuiltins` and `InternalCpp.hasBuiltin` take it).
+  `Link.Remap` has a new field, `rewrite` (default: none), which may
+  replace any mapped expression. The external preprocessor's command now
+  always ends its feature macros with `-D` or `-U` of
+  `__lean_cfront_no_libc_builtins` and `__lean_cfront_elementwise_builtins`,
+  so a user's `-D` of either no longer changes `__has_builtin`. No new
+  diagnostics.
 - **New library `LeanCFrontendEmbed` and new entry points** (#191, #192; no
   AST change): `elaborateBytes` and `elaborateBytesIO` (and
   `elaborateBytesWith`) take the source as bytes; `elaborate` and

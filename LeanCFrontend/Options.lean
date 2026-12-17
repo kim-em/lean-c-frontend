@@ -71,6 +71,11 @@ structure Options where
   profile : Profile := {}
   /-- Builtins the embedder declares (`Env.builtins`). -/
   builtins : Array Ast.BuiltinDecl := #[]
+  /-- `--elementwise-builtins`: accept Clang's
+  `__builtin_elementwise_{minimum,maximum,minimumnum,maximumnum}` on
+  `float` and `double` (`Ast.Builtin.elementwise`), for which
+  `__has_builtin` is then 1 in both preprocessors (`Env.elementwiseBuiltins`). -/
+  elementwiseBuiltins : Bool := false
 
 instance : Inhabited Options := ⟨{}⟩
 

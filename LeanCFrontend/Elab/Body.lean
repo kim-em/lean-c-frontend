@@ -1652,6 +1652,27 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     profileCheck pos .complex "__builtin_complex"
     let e := mk .complex #[a, b] (.ofType (.complex k))
     return some (foldComplexIn (← get) e)
+  | "__builtin_elementwise_minimum" | "__builtin_elementwise_maximum"
+  | "__builtin_elementwise_minimumnum" | "__builtin_elementwise_maximumnum" =>
+    -- Clang's, on scalars, with the option (`Options.elementwiseBuiltins`):
+    -- two rvalues of one type, `float` or `double`, not converted. Without
+    -- the option they are unknown builtins, unless the program declares the
+    -- name.
+    let some op := Ast.MinMaxOp.ofBuiltinName? n | return none
+    if !(← get).opts.elementwiseBuiltins then
+      if (← lookupOrdinary n).isSome then return none
+      fail pos "unsupported.builtin"
+        s!"the builtin '{n}' is not supported without --elementwise-builtins"
+    nargs 2
+    let a ← elabRValue args[0]!
+    let b ← elabRValue args[1]!
+    let .float k := a.ty.ty
+      | fail pos "expr.type" s!"{n} operand not of real floating type"
+    if !b.ty.ty.same (.float k) then
+      fail pos "expr.type" s!"{n} operands of different types"
+    if k == .longDouble then
+      fail pos "unsupported.builtin" s!"{n} of long double operands is not supported"
+    return some (mk (.elementwise op) #[a, b] (.ofType (.float k)))
   | "__builtin_fabs" | "__builtin_sqrt" =>
     nargs 1
     let d : QualType := .ofType (.float .double)

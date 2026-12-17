@@ -104,6 +104,7 @@ determines the result:
 | `permissive`, `noWarnings` | `-fpermissive` and `-w` |
 | `maxPreprocessedBytes` | the largest preprocessed text (`cpp.output-limit`) |
 | `builtins` | the embedder's builtins (*Embedder builtins* below) |
+| `elementwiseBuiltins` | `--elementwise-builtins`: Clang's elementwise minimum and maximum builtins are accepted, and `__has_builtin` is 1 for them (docs/AST.md, *Builtins*) |
 
 The predefined macros follow from the target, the dialect and the profile
 (`Env.predefined`: the standard macros, then `predefinedMacros`), as for
@@ -200,13 +201,15 @@ be reproduced elsewhere: `{"format":"cfrontend/env","version":1,
 "preIncludes":[S...],"searchDirs":[{"path":S,"system":B}...],
 "frontendIncludeDir":S,"date":S,"time":S,"permissive":B,"noWarnings":B,
 "maxPreprocessedBytes":N,"files":[{"path":S,("text":S|"hex":S|"readable":false),
-"realPath":S?,"timestamp":S?}...],"builtins":[{"name":S,"params":[P...],"result":R,"variadic":true?}...]}`,
+"realPath":S?,"timestamp":S?}...],"builtins":[{"name":S,"params":[P...],"result":R,"variadic":true?}...],
+"elementwiseBuiltins":B}`,
 where a builtin's parameter `P` is `"scalar"`, `"common"` or `{"type":S}`,
 and its result `R` `"common"` or `{"type":S}`, `S` the type's C spelling
 (`const char * const *`: qualifiers and a base type, then `*`s each
 followed by the qualifiers of the pointer it forms). Every member is
 required except the optional `realPath` and `timestamp` of a file,
-a builtin's `variadic` (absent, false; written only when true) and
+a builtin's `variadic` (absent, false; written only when true),
+`elementwiseBuiltins` (absent, false; it is always written) and
 `builtins` (absent, none; it is always written); unknown members (of the
 environment, of a search directory and of a file), an unknown target,
 dialect or feature class, and another `version` are refused. A file that
@@ -284,8 +287,14 @@ same toolchain, gives the same environment. Other members and versions
 are refused. The local binding is the file `M.local.json` next to the
 manifest `M.json`, `{"format":"cfrontend/roots","version":1,"roots":{"usr":"/usr/include"}}`,
 never checked in and never compared; a machine root without a binding is
-an error. Elementwise builtins (PLAN.md, optional in milestone 16) are not
-supported yet, so the manifest has no setting for them.
+an error. The optional member `"elementwiseBuiltins":true` (default false;
+written only when true, so a manifest without it keeps its canonical form
+and digest) sets `Env.elementwiseBuiltins`: Clang's
+`__builtin_elementwise_{minimum,maximum,minimumnum,maximumnum}` on `float`
+and `double` (docs/AST.md, *Builtins*), which `lean.h` uses when
+`__has_builtin` reports them, are accepted and `__has_builtin` is 1 for
+them, in both preprocessors. It is part of the manifest, so of its digest
+in the record, and turning it on or off changes the record.
 
 **Logical paths.** Elaboration in a pinned environment sees logical paths
 only: a root's name, `/`, and a path in the root (`inc/a.h`). The

@@ -1,0 +1,202 @@
+minimum(s,s): i---- nan signalling
+f minimum(s,s): i---- nan signalling
+minimum(s,q): i---- nan signalling
+f minimum(s,q): i---- nan signalling
+minimum(s,1): i---- nan signalling
+f minimum(s,1): i---- nan signalling
+minimum(s,-0): i---- nan signalling
+f minimum(s,-0): i---- nan signalling
+minimum(s,tiny): i---- nan signalling
+f minimum(s,tiny): i---- nan signalling
+minimum(q,s): i---- nan quiet
+f minimum(q,s): i---- nan quiet
+minimum(q,q): i---- nan quiet
+f minimum(q,q): i---- nan quiet
+minimum(q,1): i---- nan quiet
+f minimum(q,1): i---- nan quiet
+minimum(q,-0): i---- nan quiet
+f minimum(q,-0): i---- nan quiet
+minimum(q,tiny): i---- nan quiet
+f minimum(q,tiny): i---- nan quiet
+minimum(1,s): i---- nan signalling
+f minimum(1,s): i---- nan signalling
+minimum(1,q): i---- nan quiet
+f minimum(1,q): i---- nan quiet
+minimum(1,1): ----- 1
+f minimum(1,1): ----- 1
+minimum(1,-0): ----- -0
+f minimum(1,-0): ----- -0
+minimum(1,tiny): ----- 4.94066e-324
+f minimum(1,tiny): ----- 1.4013e-45
+minimum(-0,s): i---- nan signalling
+f minimum(-0,s): i---- nan signalling
+minimum(-0,q): i---- nan quiet
+f minimum(-0,q): i---- nan quiet
+minimum(-0,1): ----- -0
+f minimum(-0,1): ----- -0
+minimum(-0,-0): ----- -0
+f minimum(-0,-0): ----- -0
+minimum(-0,tiny): ----- -0
+f minimum(-0,tiny): ----- -0
+minimum(tiny,s): i---- nan signalling
+f minimum(tiny,s): i---- nan signalling
+minimum(tiny,q): i---- nan quiet
+f minimum(tiny,q): i---- nan quiet
+minimum(tiny,1): ----- 4.94066e-324
+f minimum(tiny,1): ----- 1.4013e-45
+minimum(tiny,-0): ----- -0
+f minimum(tiny,-0): ----- -0
+minimum(tiny,tiny): ----- 4.94066e-324
+f minimum(tiny,tiny): ----- 1.4013e-45
+maximum(s,s): i---- nan signalling
+f maximum(s,s): i---- nan signalling
+maximum(s,q): i---- nan signalling
+f maximum(s,q): i---- nan signalling
+maximum(s,1): i---- nan signalling
+f maximum(s,1): i---- nan signalling
+maximum(s,-0): i---- nan signalling
+f maximum(s,-0): i---- nan signalling
+maximum(s,tiny): i---- nan signalling
+f maximum(s,tiny): i---- nan signalling
+maximum(q,s): i---- nan quiet
+f maximum(q,s): i---- nan quiet
+maximum(q,q): i---- nan quiet
+f maximum(q,q): i---- nan quiet
+maximum(q,1): i---- nan quiet
+f maximum(q,1): i---- nan quiet
+maximum(q,-0): i---- nan quiet
+f maximum(q,-0): i---- nan quiet
+maximum(q,tiny): i---- nan quiet
+f maximum(q,tiny): i---- nan quiet
+maximum(1,s): i---- nan signalling
+f maximum(1,s): i---- nan signalling
+maximum(1,q): i---- nan quiet
+f maximum(1,q): i---- nan quiet
+maximum(1,1): ----- 1
+f maximum(1,1): ----- 1
+maximum(1,-0): ----- 1
+f maximum(1,-0): ----- 1
+maximum(1,tiny): ----- 1
+f maximum(1,tiny): ----- 1
+maximum(-0,s): i---- nan signalling
+f maximum(-0,s): i---- nan signalling
+maximum(-0,q): i---- nan quiet
+f maximum(-0,q): i---- nan quiet
+maximum(-0,1): ----- 1
+f maximum(-0,1): ----- 1
+maximum(-0,-0): ----- -0
+f maximum(-0,-0): ----- -0
+maximum(-0,tiny): ----- 4.94066e-324
+f maximum(-0,tiny): ----- 1.4013e-45
+maximum(tiny,s): i---- nan signalling
+f maximum(tiny,s): i---- nan signalling
+maximum(tiny,q): i---- nan quiet
+f maximum(tiny,q): i---- nan quiet
+maximum(tiny,1): ----- 1
+f maximum(tiny,1): ----- 1
+maximum(tiny,-0): ----- 4.94066e-324
+f maximum(tiny,-0): ----- 1.4013e-45
+maximum(tiny,tiny): ----- 4.94066e-324
+f maximum(tiny,tiny): ----- 1.4013e-45
+minimumnum(s,s): i---- nan signalling
+f minimumnum(s,s): i---- nan signalling
+minimumnum(s,q): i---- nan signalling
+f minimumnum(s,q): i---- nan signalling
+minimumnum(s,1): i---- 1
+f minimumnum(s,1): i---- 1
+minimumnum(s,-0): i---- -0
+f minimumnum(s,-0): i---- -0
+minimumnum(s,tiny): i---- 4.94066e-324
+f minimumnum(s,tiny): i---- 1.4013e-45
+minimumnum(q,s): i---- nan quiet
+f minimumnum(q,s): i---- nan quiet
+minimumnum(q,q): i---- nan quiet
+f minimumnum(q,q): i---- nan quiet
+minimumnum(q,1): i---- 1
+f minimumnum(q,1): i---- 1
+minimumnum(q,-0): i---- -0
+f minimumnum(q,-0): i---- -0
+minimumnum(q,tiny): i---- 4.94066e-324
+f minimumnum(q,tiny): i---- 1.4013e-45
+minimumnum(1,s): i---- 1
+f minimumnum(1,s): i---- 1
+minimumnum(1,q): i---- 1
+f minimumnum(1,q): i---- 1
+minimumnum(1,1): ----- 1
+f minimumnum(1,1): ----- 1
+minimumnum(1,-0): ----- -0
+f minimumnum(1,-0): ----- -0
+minimumnum(1,tiny): ----- 4.94066e-324
+f minimumnum(1,tiny): ----- 1.4013e-45
+minimumnum(-0,s): i---- -0
+f minimumnum(-0,s): i---- -0
+minimumnum(-0,q): i---- -0
+f minimumnum(-0,q): i---- -0
+minimumnum(-0,1): ----- -0
+f minimumnum(-0,1): ----- -0
+minimumnum(-0,-0): ----- -0
+f minimumnum(-0,-0): ----- -0
+minimumnum(-0,tiny): ----- -0
+f minimumnum(-0,tiny): ----- -0
+minimumnum(tiny,s): i---- 4.94066e-324
+f minimumnum(tiny,s): i---- 1.4013e-45
+minimumnum(tiny,q): i---- 4.94066e-324
+f minimumnum(tiny,q): i---- 1.4013e-45
+minimumnum(tiny,1): ----- 4.94066e-324
+f minimumnum(tiny,1): ----- 1.4013e-45
+minimumnum(tiny,-0): ----- -0
+f minimumnum(tiny,-0): ----- -0
+minimumnum(tiny,tiny): ----- 4.94066e-324
+f minimumnum(tiny,tiny): ----- 1.4013e-45
+maximumnum(s,s): i---- nan signalling
+f maximumnum(s,s): i---- nan signalling
+maximumnum(s,q): i---- nan signalling
+f maximumnum(s,q): i---- nan signalling
+maximumnum(s,1): i---- 1
+f maximumnum(s,1): i---- 1
+maximumnum(s,-0): i---- -0
+f maximumnum(s,-0): i---- -0
+maximumnum(s,tiny): i---- 4.94066e-324
+f maximumnum(s,tiny): i---- 1.4013e-45
+maximumnum(q,s): i---- nan quiet
+f maximumnum(q,s): i---- nan quiet
+maximumnum(q,q): i---- nan quiet
+f maximumnum(q,q): i---- nan quiet
+maximumnum(q,1): i---- 1
+f maximumnum(q,1): i---- 1
+maximumnum(q,-0): i---- -0
+f maximumnum(q,-0): i---- -0
+maximumnum(q,tiny): i---- 4.94066e-324
+f maximumnum(q,tiny): i---- 1.4013e-45
+maximumnum(1,s): i---- 1
+f maximumnum(1,s): i---- 1
+maximumnum(1,q): i---- 1
+f maximumnum(1,q): i---- 1
+maximumnum(1,1): ----- 1
+f maximumnum(1,1): ----- 1
+maximumnum(1,-0): ----- 1
+f maximumnum(1,-0): ----- 1
+maximumnum(1,tiny): ----- 1
+f maximumnum(1,tiny): ----- 1
+maximumnum(-0,s): i---- -0
+f maximumnum(-0,s): i---- -0
+maximumnum(-0,q): i---- -0
+f maximumnum(-0,q): i---- -0
+maximumnum(-0,1): ----- 1
+f maximumnum(-0,1): ----- 1
+maximumnum(-0,-0): ----- -0
+f maximumnum(-0,-0): ----- -0
+maximumnum(-0,tiny): ----- 4.94066e-324
+f maximumnum(-0,tiny): ----- 1.4013e-45
+maximumnum(tiny,s): i---- 4.94066e-324
+f maximumnum(tiny,s): i---- 1.4013e-45
+maximumnum(tiny,q): i---- 4.94066e-324
+f maximumnum(tiny,q): i---- 1.4013e-45
+maximumnum(tiny,1): ----- 1
+f maximumnum(tiny,1): ----- 1
+maximumnum(tiny,-0): ----- 4.94066e-324
+f maximumnum(tiny,-0): ----- 1.4013e-45
+maximumnum(tiny,tiny): ----- 4.94066e-324
+f maximumnum(tiny,tiny): ----- 1.4013e-45
+discarded minimumnum(s,1): -----
+discarded maximum(1,s): -----

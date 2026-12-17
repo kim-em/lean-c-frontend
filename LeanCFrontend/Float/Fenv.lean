@@ -190,6 +190,25 @@ def ofInt (a64 : Bool) (rm : RoundingMode) (fmt : FloatFormat) (n : Int) : Optio
     else if signed then X86Float.F64.ofInt64With rm b else X86Float.F64.ofUInt64With rm b
   | _ => none
 
+/-- IEEE 754-2019's `minimum` and `maximum` (`number = false`) or
+`minimumNumber` and `maximumNumber` (`number = true`) of `x` and `y`, the
+lesser one, or the greater one with `max` (§9.6, `IEEEFloat.Spec.minimum`
+and the others), at the target's policy, with its exceptions: invalid for a
+signalling NaN operand, nothing else (the x86 denormal flag is dropped).
+They do not round, so no mode is given. `float` and `double` only: these
+are Clang's elementwise builtins on scalars (`Ast.Builtin.elementwise`). -/
+def minMax (a64 : Bool) (number max : Bool) : FloatBits → FloatBits → Option (FloatBits × Exc)
+  | binary32 x, binary32 y =>
+    some (r32 (if a64 then op (AArch64Float.aarch64Policy {}) IEEEFloat.Format.binary32 x y
+      else op X86Float.x86Policy IEEEFloat.Format.binary32 x y))
+  | binary64 x, binary64 y =>
+    some (r64 (if a64 then op (AArch64Float.aarch64Policy {}) IEEEFloat.Format.binary64 x y
+      else op X86Float.x86Policy IEEEFloat.Format.binary64 x y))
+  | _, _ => none
+where
+  op (P : IEEEFloat.Policy) (f : IEEEFloat.Format) (a b : IEEEFloat.Bits f) : IEEEFloat.Bits f × Flags :=
+    if number then IEEEFloat.Spec.minMaxNumber754 P f max a b else IEEEFloat.Spec.minMax754 P f max a b
+
 /-- The exceptions of a comparison of `x` and `y` (C11 F.3, F.9.3,
 7.12.14): invalid for a NaN operand when `signalling` (the relational
 operators), else only for a signalling NaN (`==`, `!=`, and a truth test,

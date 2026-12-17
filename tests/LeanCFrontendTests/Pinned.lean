@@ -90,7 +90,21 @@ def manifests : List TestCase :=
      ((Manifest.parse ((manifestText).replace "\"source\":\"src\"" "\"source\":\"nope\"")).toOption.isNone),
    check "a root named twice is refused"
      ((Manifest.parse ((manifestText).replace "\"inc2\"" "\"inc\"")).toOption.isNone),
-   check "an unknown member is refused" ((Manifest.parse (manifestText ",\"sysroot\":\"/x\"")).toOption.isNone)]
+   check "an unknown member is refused" ((Manifest.parse (manifestText ",\"sysroot\":\"/x\"")).toOption.isNone),
+   -- The elementwise builtins' setting (#195): omitted when off, so
+   -- manifests written before it keep their digests; part of the digest
+   -- when on, and of the environment.
+   check "the elementwise builtins' setting is part of the manifest and its digest" (Id.run do
+     let some off := (Manifest.parse manifestText).toOption | return false
+     let some on := (Manifest.parse (manifestText ",\"elementwiseBuiltins\":true")).toOption | return false
+     let some off' := (Manifest.parse (manifestText ",\"elementwiseBuiltins\":false")).toOption | return false
+     let rt := (Manifest.parse on.toJson.render).toOption
+     return !off.elementwiseBuiltins && on.elementwiseBuiltins && off'.digest == off.digest &&
+       on.digest != off.digest && (rt.map (·.digest)) == some on.digest &&
+       on.env.elementwiseBuiltins && !off.env.elementwiseBuiltins &&
+       !((off.toJson.render.splitOn "elementwise").length > 1)),
+   check "a setting that is not a boolean is refused"
+     ((Manifest.parse (manifestText ",\"elementwiseBuiltins\":1")).toOption.isNone)]
 
 def paths : List TestCase :=
   let m := (Manifest.parse manifestText).toOption.get!
@@ -107,7 +121,23 @@ def paths : List TestCase :=
    checkEq "a path leaving the frontend's root is refused" (at_ "frontend/../x.h") none]
 
 def runs : List TestCase :=
-  [ioCheck "logical paths, the record, and the equivalence with elaborateBytes" do
+  [ioCheck "the elementwise builtins in a pinned environment (#195): __has_builtin, elaboration and the record" do
+     let src := "#if !__has_builtin(__builtin_elementwise_minimum)\n#error no\n#endif\n" ++
+       "double f(double a, double b) { return __builtin_elementwise_minimum(a, b); }\n"
+     let files := [("src/main.c", src)]
+     let mOn ← tree files (manifestText ",\"elementwiseBuiltins\":true")
+     let mOff ← tree files
+     let some on := (← run (← loadM mOn) "main.c").toOption | return some "no run"
+     let some off := (← run (← loadM mOff) "main.c").toOption | return some "no run"
+     let .ok e := on.result | return some "not elaborated with the setting"
+     if off.result.toOption.isSome then return some "elaborated without the setting"
+     if on.record.manifest == off.record.manifest then return some "the records' manifests agree"
+     -- The record made with the setting does not match the manifest without it.
+     if (on.record.firstDifference off.record).isNone then return some "the records agree"
+     match elaborateBytes on.env on.source on.file with
+     | .ok e' => return if e'.program == e.program then none else some "elaborateBytes differs"
+     | .error _ => return some "elaborateBytes fails",
+   ioCheck "logical paths, the record, and the equivalence with elaborateBytes" do
      let m ← tree mainFiles
      let l ← loadM m
      let some r := (← run l "main.c").toOption | return some "no run"

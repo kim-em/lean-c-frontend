@@ -7,6 +7,7 @@ import LeanCFrontend.Elab.StaticInit
 import LeanCFrontend.Elab.Fenv
 import LeanCFrontend.Float.CView
 import LeanCFrontend.Interp.Eval
+import LeanCFrontend.Emit.Elementwise
 
 /-!
 # `--emit=decls`: the program's declarations, normalised
@@ -41,6 +42,9 @@ The normalisation:
   the table). Tags and enumerator names are not printed. The structure
   `--emit=c` defines to spell GCC's integer types of bit-field widths
   (`__lcf_bits`, `Emit.bitsTypeName`) is not listed;
+- the helpers `--emit=c` defines for Clang's elementwise builtins are not
+  listed, and a call of one is listed as the builtin, with the
+  `fenvAccess` flag for a `_fenv` helper (`Emit.Elementwise.raise`);
 - a function with a body has the prototype its body gives (for a K&R or
   `()` definition, of the incoming parameter types);
 - a member name `__lcf_kw_x` is `x` (`--emit=c` renames the strict-C
@@ -1147,6 +1151,9 @@ def bodyLines (f : FunctionDecl) (b : FunctionBody) : B (Array String) := do
 
 /-- The normalised listing. -/
 def decls (t : Target) (p : Program) : String := Id.run do
+  -- (A program elaborated from `--emit=c` output: the calls of the
+  -- helpers it defines for the elementwise builtins as those builtins.)
+  let p := Elementwise.raise p
   let strs := strings p
   let ext := listedNames (p.globals.filter (!isGenerated ·) |> fun gs => { p with globals := gs })
   let objs := (p.globals.filter (!isGenerated ·)).qsort (fun a b => symName ext a.symbol < symName ext b.symbol)

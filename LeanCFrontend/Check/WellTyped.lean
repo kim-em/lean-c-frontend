@@ -2236,6 +2236,8 @@ C11 7.16.1 for the `va_` macros), with fixed operand types:
 * `fabs`, `sqrt`: `double` to `double`;
 * `complex(re, im)`: `re` and `im` of the same real floating type `R`,
   `float` or `double` (not converted); the result `R _Complex`;
+* `elementwise op (a, b)`: `a` and `b` of the same real floating type `R`,
+  `float` or `double` (not converted); the result `R`;
 * `memcpy(d, s, n)`: pointers to `void` and a `size_t`; the result is
   `void *`, unqualified (7.24.2.1p1), and `d` is converted to it. An integer
   constant that `n` converts has an unqualified type that is a standard
@@ -2274,6 +2276,10 @@ def BuiltinOK (b : Builtin) (args : Array Expr) (name : String) (T : QualType) (
   | .complex, [re, im] =>
     match re.ty.ty with
     | .float fk => (fk = .float ∨ fk = .double) ∧ im.ty.ty = .float fk ∧ T.ty = .complex fk
+    | _ => False
+  | .elementwise _, [a, b] =>
+    match a.ty.ty with
+    | .float fk => (fk = .float ∨ fk = .double) ∧ b.ty.ty = .float fk ∧ T.ty = .float fk
     | _ => False
   | .memcpy, [d, s, n] =>
     (match d.ty.ty, s.ty.ty with

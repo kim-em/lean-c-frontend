@@ -104,6 +104,11 @@ structure Env where
   them (`Program.builtins`). A frontend builtin of the same name is
   replaced. -/
   builtins : Array Ast.BuiltinDecl := #[]
+  /-- Clang's elementwise minimum and maximum builtins are accepted
+  (`Options.elementwiseBuiltins`): the elaborator elaborates them, and
+  `__has_builtin` is 1 for them in both preprocessors (0 when this is
+  false). -/
+  elementwiseBuiltins : Bool := false
   deriving Inhabited
 
 namespace Env
@@ -133,14 +138,15 @@ def aarch64LinuxGlibc (systemIncludeDirs : Array String) (includeDirs : Array St
 
 /-- The environment of the options `opts` without a host compiler
 (`forTarget` with no system directories): the options' target, dialect,
-profile, macros, `-include` files, `-I` directories, `-fpermissive`, `-w`
-and output limit. `cpp`, `hostCC`, `maxDiagnosticBytes` and `recordFolds`
-are not part of an environment. -/
+profile, macros, `-include` files, `-I` directories, `-fpermissive`, `-w`,
+output limit, embedder builtins and elementwise builtins. `cpp`, `hostCC`,
+`maxDiagnosticBytes` and `recordFolds` are not part of an environment. -/
 def ofOptions (opts : Options) : Env :=
   { forTarget opts.target #[] opts.includeDirs with
     dialect := opts.dialect, profile := opts.profile, macros := opts.macros,
     preIncludes := opts.preIncludes, permissive := opts.permissive, noWarnings := opts.noWarnings,
-    maxPreprocessedBytes := opts.maxPreprocessedBytes, builtins := opts.builtins }
+    maxPreprocessedBytes := opts.maxPreprocessedBytes, builtins := opts.builtins,
+    elementwiseBuiltins := opts.elementwiseBuiltins }
 
 /-- Add (or replace) the file `path`. -/
 def addFile (env : Env) (path : String) (contents : ByteArray) : Env :=
@@ -155,7 +161,8 @@ fields that the preprocessors and the elaborator read are set; `cpp`,
 def toOptions (env : Env) : Options :=
   { target := env.target, dialect := env.dialect, profile := env.profile, macros := env.macros,
     preIncludes := env.preIncludes, permissive := env.permissive, noWarnings := env.noWarnings,
-    maxPreprocessedBytes := env.maxPreprocessedBytes, builtins := env.builtins }
+    maxPreprocessedBytes := env.maxPreprocessedBytes, builtins := env.builtins,
+    elementwiseBuiltins := env.elementwiseBuiltins }
 
 /-- The predefined macros, standard ones first (as both preprocessors
 define them). -/
@@ -179,6 +186,7 @@ def config (env : Env) (track collect : Bool) (limits : InternalCpp.Limits := {}
     (history := false) : InternalCpp.Config :=
   { dialect := env.dialect, target := env.target, dirs := env.searchDirs, date := env.date,
     time := env.time, collect, track, history := track && history, noLibcBuiltins := env.profile.rejects .libcBuiltin,
+    elementwiseBuiltins := env.elementwiseBuiltins,
     limits := { limits with maxOutputBytes := env.maxPreprocessedBytes } }
 
 /-- The host that reads `lookup` and nothing else. Its actions use no
@@ -252,7 +260,8 @@ def toJson (env : Env) : Except String Json := do
     ("date", str env.date), ("time", str env.time),
     ("permissive", .bool env.permissive), ("noWarnings", .bool env.noWarnings),
     ("maxPreprocessedBytes", .num env.maxPreprocessedBytes),
-    ("files", .arr files), ("builtins", .arr (env.builtins.map Ast.JsonCodec.builtinToJson))]
+    ("files", .arr files), ("builtins", .arr (env.builtins.map Ast.JsonCodec.builtinToJson)),
+    ("elementwiseBuiltins", .bool env.elementwiseBuiltins)]
 
 /-- The members of the object `j` are among `known`. -/
 private def onlyMembers (what : String) (known : List String) (j : Json) : Except String Unit := do
@@ -265,7 +274,7 @@ newer form is not misread. -/
 def ofJson (j : Json) : Except String Env := do
   onlyMembers "an environment" ["format", "version", "target", "dialect", "reject", "macros",
     "preIncludes", "searchDirs", "frontendIncludeDir", "date", "time", "permissive", "noWarnings",
-    "maxPreprocessedBytes", "files", "builtins"] j
+    "maxPreprocessedBytes", "files", "builtins", "elementwiseBuiltins"] j
   let get (k : String) : Except String Json := match j.get? k with
     | some v => pure v
     | none => throw s!"missing member '{k}' in an environment"
@@ -338,7 +347,12 @@ def ofJson (j : Json) : Except String Env := do
     | none => pure #[]
     | some (.arr bs) => bs.mapM Ast.JsonCodec.builtinOfJson
     | some _ => throw "member 'builtins' must be an array"
-  return { target, dialect, profile := Profile.ofList rejected.toList, macros, builtins,
+  -- Absent in the documents written before the elementwise builtins.
+  let elementwiseBuiltins ← match j.get? "elementwiseBuiltins" with
+    | none => pure false
+    | some (.bool b) => pure b
+    | some _ => throw "member 'elementwiseBuiltins' must be true or false"
+  return { target, dialect, profile := Profile.ofList rejected.toList, macros, builtins, elementwiseBuiltins,
            preIncludes := ← strs "preIncludes", searchDirs,
            frontendIncludeDir := ← getStr j "frontendIncludeDir", files,
            date := ← getStr j "date", time := ← getStr j "time",

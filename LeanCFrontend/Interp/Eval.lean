@@ -203,7 +203,8 @@ partial def exprPure (pure : Std.HashSet String) (e : Expr) : Bool :=
   | .builtin (.objectSize ..) _ _ _ => true
   | .builtin b args _ _ =>
     (match b with
-      | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex | .overflowP ..
+      | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .elementwise _ | .complex
+      | .overflowP ..
       | .vaArgPackLen => true
       | _ => false) && args.all (exprPure pure)
   | .vaArg _ => false
@@ -381,7 +382,8 @@ partial def hasEffect (ro : Std.HashSet String) (e : Expr) : Bool :=
   | .builtin (.objectSize ..) _ _ _ => false
   | .builtin b args _ _ =>
     (match b with
-      | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex | .overflowP ..
+      | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .elementwise _ | .complex
+      | .overflowP ..
       | .vaArgPackLen => false
       | _ => true) || args.any (hasEffect ro)
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => false
@@ -434,7 +436,8 @@ partial def exprReadOnly (pure ro : Std.HashSet String) (e : Expr) : Bool :=
   | .builtin (.objectSize ..) _ _ _ => true
   | .builtin b args _ _ =>
     (match b with
-      | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex | .overflowP ..
+      | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .elementwise _ | .complex
+      | .overflowP ..
       | .vaArgPackLen => true
       | _ => false) && args.all ex
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => true
@@ -485,7 +488,7 @@ def floatOpNode (e : Expr) : Bool :=
   | .arith _ k _ _ _ | .compoundAssign _ k _ _ _ _ _ _ | .incDec _ _ _ k _ _ => Ast.Fenv.floatingArith k
   | .cmp _ k _ _ _ => Ast.Fenv.floatingCmp k
   | .conv k x _ _ => !(k matches .lvalue | .arrayDecay | .functionDecay | .toVoid) && runtimeFloatConv x e.ty.ty
-  | .builtin b _ _ _ => b == .sqrt
+  | .builtin b _ _ _ => b.floatingOp
   | .atomicRMW (.arith _ k ..) .. => Ast.Fenv.floatingArith k
   | _ => false
 
@@ -1357,6 +1360,8 @@ def combinerKids? (e : Expr) : Option (Array Expr) :=
   | .ptrAdd a b _ _ | .ptrDiff a b _ => some #[a, b]
   | .vmPtrAdd a b c _ | .vmPtrDiff a b c => some #[a, b, c]
   | .unary _ _ x | .logNot x => some #[x]
+  -- (Clang's elementwise builtins combine their two operands' values.)
+  | .builtin (.elementwise _) args _ _ => if args.size = 2 then some args else none
   | .conv k x _ _ =>
     match k with
     | .lvalue | .arrayDecay | .functionDecay | .toVoid | .nullToPointer => none
@@ -1368,12 +1373,14 @@ theorem sizeOf_lt_of_combinerKids {e : Expr} {kids : Array Expr} {k : Expr}
   have hn := Ast.Expr.sizeOf_node_lt e
   unfold combinerKids? at h
   generalize e.node = nd at h hn
-  cases nd <;> simp at h
+  cases nd <;> (try simp at h)
   all_goals first
     | (subst h; simp at hk; simp at hn; (try rcases hk with rfl | rfl | rfl) <;> omega)
     | (rename_i ck _ _ _; cases ck <;> simp at h <;>
         (subst h; simp at hk; simp at hn; subst hk; omega))
     | (obtain ⟨-, rfl⟩ := h; simp at hk; simp at hn; subst hk; omega)
+    | (rename_i b args _ _; cases b <;> simp at h; obtain ⟨-, rfl⟩ := h
+       have := Array.sizeOf_lt_of_mem hk; simp at hn; omega)
 
 /-- Flatten `e`, appending its leaves to `leaves`. -/
 def mkPlan (e : Expr) (leaves : Array Expr) : Plan × Array Expr :=
@@ -1397,7 +1404,7 @@ siblings' leaves, which may change the mode or test the flags, is a
 choice (`evalInterleaved`). -/
 def envEvent (used : Bool) (e : Expr) : Bool :=
   floatOpNode e && (used || match e.node with
-    | .arith _ _ _ _ fe | .cmp _ _ _ _ fe | .conv _ _ _ fe => fe
+    | .arith _ _ _ _ fe | .cmp _ _ _ _ fe | .conv _ _ _ fe | .builtin _ _ _ fe => fe
     | _ => false)
 
 /-- Whether a plan has a node that is an `envEvent`. -/
@@ -1585,6 +1592,24 @@ def markReadOnly (p : Ptr) : M Unit := do
   if let .addr id .. := p then
     modify fun s => { s with mem := s.mem.modify id fun a => { a with readOnly := true } }
 
+/-- Clang's elementwise builtin `op` (`name`) of the values `a` and `b`:
+IEEE 754-2019's result (a signalling NaN operand does not free it), and
+its exception, which is not observable outside the scope of `FENV_ACCESS
+ON` (docs/INTERP.md, *Clang's elementwise builtins*). Nothing rounds, but
+without the flag it is undefined in a mode other than the default one, as
+every floating-point operation is (`offScope`). -/
+def elementwise (op : MinMaxOp) (name : String) (fe : Bool) (a b : Value) (loc : SrcPos) : M Value := do
+  let x ← asFloat a loc
+  let y ← asFloat b loc
+  if !fe then offScope loc
+  let number := op matches .minimumNumber | .maximumNumber
+  let max := op matches .maximum | .maximumNumber
+  let some (r, ex) := Float.Fenv.minMax (← tgt).isAArch64 number max x y
+    | internal loc s!"{name} of operands that are not both float or both double"
+  raiseExc fe ex
+  noteFloat loc false [] [r]
+  return .float r
+
 /-- The value of a node that only combines its operands' values `vs`. -/
 def combine (e : Expr) (vs : Array Value) : M Value := do
   let loc := e.loc
@@ -1605,6 +1630,7 @@ def combine (e : Expr) (vs : Array Value) : M Value := do
     let sz ← forceInt vs[2]! none loc
     return .int (← ptrDiff (← asPtr vs[0]! loc) (← asPtr vs[1]! loc) sz.toNat loc)
   | .unary op kind _ => unaryOp op kind vs[0]! loc
+  | .builtin (.elementwise op) _ n fe => elementwise op n fe vs[0]! vs[1]! loc
   | .logNot x => return .int (if (← truthOfE x.ty.ty vs[0]! loc) then 0 else 1)
   | .conv .toTransparentUnion x _ _ => toTransparent x.ty.ty e.ty.ty vs[0]! loc
   | .conv _ x _ fe =>
@@ -2334,6 +2360,7 @@ def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (n : String) (fe : Bool
     if (← get).ctx.fenvUsed then
       raiseExc false ((Float.Fenv.sqrt a64 .nearestEven x).elim Float.Fenv.all (·.2))
     return .float r
+  | .elementwise op => elementwise op n fe vs[0]! vs[1]! loc
   | .memcpy =>
     isolated (callLibc "memcpy" ((args.map (·.ty)).zip vs) loc)
   | .overflow op =>

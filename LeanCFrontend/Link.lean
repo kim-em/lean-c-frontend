@@ -77,6 +77,11 @@ structure Remap where
   whether it is a function, and its type (before renumbering), for
   `lowerShared`. -/
   owners : Std.HashMap String (Bool × QualType) := {}
+  /-- A rewrite of the mapped expressions: what an expression, with its
+  operands already mapped, becomes, or none to keep it (printing `--emit=c`
+  output again turns the calls of its helpers back into the elementwise
+  builtins, `Emit.Elementwise.raise`). -/
+  rewrite : Option (Expr → Option Expr) := none
 
 mutual
 partial def mapCT (r : Remap) : CType → CType
@@ -131,7 +136,11 @@ partial def mapE (r : Remap) : Expr → Expr
     match r.owners[s]? with
     | some (isF, own) => lowerShared isF (r.sym s) (mapQT r own) (mapQT r t) l
     | none => .mk (.var (.global (r.sym s) (some n))) (mapQT r t) c l
-  | .mk n t c l => .mk (mapN r n) (mapQT r t) c l
+  | .mk n t c l =>
+    let x : Expr := .mk (mapN r n) (mapQT r t) c l
+    match r.rewrite with
+    | some f => (f x).getD x
+    | none => x
 
 partial def mapN (r : Remap) (n : ExprNode) : ExprNode :=
   let e := mapE r

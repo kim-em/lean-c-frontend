@@ -2096,7 +2096,7 @@ compound statement, or in `Program.pragmas`; its effect is in the flags.
   floating or complex, but for a floating constant converted to an integer
   type, which is converted at translation time like an integer constant
   expression (6.6p6, F.8.4);
-- `builtin sqrt`;
+- `builtin sqrt` and `builtin (elementwise op)`;
 - the conversion of a K&R parameter's promoted argument (`double`) to its
   declared type (`float`) at entry (`FunctionBody.knr`): the flag is the
   parameter's `fenvAccess` member (`Param.fenvAccess`), set when the
@@ -2496,6 +2496,7 @@ so that each `stringLit` of its symbol is a use of `__func__`.
 | `clz w`, `ctz w`, `popcount w` | `__builtin_clz` etc., with `l`/`ll` | unsigned of width `w` | `int` |
 | `fabs`, `sqrt` | `__builtin_fabs`, `__builtin_sqrt` | `double` | `double` |
 | `memcpy` | `__builtin_memcpy` | `void *`, `const void *`, `size_t` | `void *` |
+| `elementwise op` | `__builtin_elementwise_{minimum,maximum,minimumnum,maximumnum}(a, b)` (with `--elementwise-builtins`) | both `float` or both `double` | the same |
 | `overflow op` | `__builtin_{add,sub,mul}_overflow(a, b, r)` | promoted integers (including `__int128`), pointer to integer | `_Bool` |
 | `overflow op` | `__builtin_{s,u}{add,sub,mul}{,l,ll}_overflow(a, b, r)` | the fixed type (`int`, `long`, `long long` or unsigned), pointer to it | `_Bool` |
 | `overflowP op signed width` | `__builtin_{add,sub,mul}_overflow_p(a, b, c)` | promoted integers, `c` an integer | `_Bool` |
@@ -2617,6 +2618,34 @@ what a pointer variable points to), and it gives the unknown one where
 `p` has side effects. A consumer may therefore always answer "unknown",
 as the interpreter does. The call is not a constant expression (GCC's is
 not either, in an integer constant expression or a static initialiser).
+
+**`elementwise op`** is one of Clang's
+`__builtin_elementwise_minimum`, `__builtin_elementwise_maximum`,
+`__builtin_elementwise_minimumnum` and `__builtin_elementwise_maximumnum`
+(`MinMaxOp`: `minimum`, `maximum`, `minimumNumber`, `maximumNumber`), which
+the pinned Lean toolchain's `lean.h` uses when `__has_builtin` reports
+them. They are accepted, and `__has_builtin` is 1 for them in both
+preprocessors, only with the setting `elementwiseBuiltins`
+(`--elementwise-builtins`; `Env.elementwiseBuiltins`, docs/INTERFACE.md);
+without it a call is `unsupported.builtin` (or a call of the program's
+function of that name, if it declares one) and `__has_builtin` is 0, as in
+GCC, which has none of them. Clang's types are checked on scalars only:
+exactly two operands (`expr.builtin-args`), lvalue-converted, both of the
+same real floating type, `float` or `double` (`expr.type` otherwise,
+including `int` operands and `float` with `double`; Clang converts
+nothing); `long double` is `unsupported.builtin`. The node's operands are
+the two values and its type is theirs (`BuiltinOK`). The value is IEEE
+754-2019's operation of that name (9.6): `minimum` and `maximum` give a
+quiet NaN if either operand is a NaN, `minimumNumber` and `maximumNumber`
+the other operand when exactly one is a NaN (a signalling one included)
+and a quiet NaN when both are, and all four order `−0` below `+0`. The
+operations are exact, and raise invalid exactly when an operand is a
+signalling NaN; in the scope of `FENV_ACCESS ON` the node has the
+`fenvAccess` flag (*The floating-point environment*). Which NaN is
+returned when the result is a NaN is the target's (the interpreter uses
+`lean-hardware-float`'s x86-64 and AArch64 policies: the first NaN
+operand, quietened, on x86-64). The call is not a constant expression:
+a static initialiser may not use it (`init.not-constant`), as in Clang.
 
 **`vaArgPack`** is `__builtin_va_arg_pack()`, which stands for the
 variadic arguments of the call of the enclosing function: it may only be
@@ -3030,6 +3059,35 @@ written with the suffix `L` (`__builtin_nanl("")` for a NaN).
    bit-field's value to its `bits` type, and the default argument promotion
    of a value of a `bits` type, are implicit, as in the source; a `case`
    value of a `bits` controlling type is a constant of its carrier.
+   When the program has elementwise builtins (`Builtin.elementwise`, which
+   GCC lacks), the definition of a helper for each operation and type it
+   uses, `__lean_cfront_elementwise_minimum_double` and the others
+   (`Emit.Elementwise`), in a fixed order; each node is printed as a call of
+   its helper. A node with the `fenvAccess` flag calls the `_fenv` variant
+   (`__lean_cfront_elementwise_minimum_double_fenv`), whose definition is
+   printed as the output's definitions with the flag are (*The
+   floating-point environment*): in the scope of `#pragma STDC FENV_ACCESS
+   ON`, between the GCC pragmas that compile it without optimisation and
+   with `-frounding-math`; and the call is printed as an operation with the
+   flag is, its constant operands as reads of `volatile` objects and,
+   where its value is discarded, stored to a `volatile` object, so that GCC
+   keeps it and its exceptions at any optimisation level. A helper is `extern __inline__
+   __attribute__((__gnu_inline__, __always_inline__))`: an inline
+   definition only, which GCC inlines at every call (at `-O0` too) and
+   never outputs, so the output defines no symbol for it, and with external
+   linkage, so that an inline definition with external linkage may call it
+   (C11 6.7.4p3). It computes the IEEE operation with C's operations, as
+   GCC compiles them under Annex F: a NaN operand is detected with `!=`
+   (which raises invalid only for a signalling NaN) and propagated with `+`
+   (the first NaN operand, quietened, raising invalid for a signalling
+   one), equal operands are ordered by their sign bits, and others by `<`
+   or `>`; in the `_fenv` variant these operations have the flag, so they
+   raise IEEE's exceptions for the interpreter too. Elaborating the output
+   gives the helpers as functions (the option is not needed) and the nodes
+   as calls; printing that program turns the calls of the helpers it
+   defines back into the builtins (`Emit.Elementwise.raise`, with the flag
+   for the `_fenv` helpers), leaves the helpers' definitions out, and so
+   prints the same text.
 2. The enums, each with `_Static_assert`s on its size and signedness.
 3. A forward declaration of every structure and union, then their
    definitions, each followed by `_Static_assert`s on `sizeof`, `_Alignof`
@@ -3603,6 +3661,12 @@ normalisation:
   promotion of a bit-field's value to a `bits` kind (which the printer
   leaves implicit) is dropped under a conversion to another type;
 - the structure `__lcf_bits` that spells the `bits` kinds is not listed;
+- the definitions of the helpers for the elementwise builtins (*Layout of
+  the output*; `Emit.Elementwise.isHelper`: an `always_inline` inline
+  definition only with external linkage, of a helper's name and type) are
+  not listed, and a direct call of one is the builtin, with the
+  `fenvAccess` flag for a `_fenv` helper (`Emit.Elementwise.raise`), so the
+  flags are compared;
 - the casts the printer adds become `cast`-kind conversions (`pointerToPointer`,
   `nullToPointer`, `toBool` and `toVoid` keep their kind), and integer
   constants of types narrower than `int`, negative constants and floating
@@ -4065,7 +4129,9 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
   `{"kind":"intPtrAdd","elemSize":N,"fromCompute":C}`.
 - Builtins: `{"kind":K}` for `vaStart`, `vaEnd`, `vaCopy`, `unreachable`,
   `trap`, `fabs`, `sqrt`, `memcpy`, `complex`, `vaArgPack`, `vaArgPackLen`
-  and `embedder`; `{"kind":K,"width":N}` for `bswap`,
+  and `embedder`; `{"kind":"elementwise","op":O}` with `O` one of
+  `"minimum"`, `"maximum"`, `"minimumNumber"`, `"maximumNumber"`;
+  `{"kind":K,"width":N}` for `bswap`,
   `clz`, `ctz` and `popcount`; `{"kind":"overflow","op":O}` with `O` one of
   `"add"`, `"sub"`, `"mul"`; `{"kind":"overflowP","op":O,"signed":B,
   "width":N}`; `{"kind":"objectSize","type":N}`, then `"dynamic":true`
