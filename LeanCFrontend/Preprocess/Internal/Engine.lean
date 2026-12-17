@@ -199,13 +199,18 @@ def flushDeferred : PPM ω Unit := do
 
 /-- Write a token to the output. -/
 def emit (t : Tok) : PPM ω Unit := do
-  modify fun st => { st with w := st.w.token st.names t,
-                             outToks := if st.cfg.collect then st.outToks.push t else st.outToks,
-                             trackCols := if st.cfg.track then st.trackCols.push t.pcol else st.trackCols,
-                             trackExps := if st.cfg.track then st.trackExps.push t.exp else st.trackExps,
-                             trackSpellFiles := if st.cfg.track then st.trackSpellFiles.push (packSpell t.ofile t.origin) else st.trackSpellFiles,
-                             trackSpellBegs := if st.cfg.track then st.trackSpellBegs.push t.obeg else st.trackSpellBegs,
-                             trackSpellEnds := if st.cfg.track then st.trackSpellEnds.push t.oend else st.trackSpellEnds }
+  modify fun st =>
+    let w := st.w.token st.names t
+    let st := { st with w, outToks := if st.cfg.collect then st.outToks.push t else st.outToks }
+    if !st.cfg.track then st
+    else
+      -- The token is the end of the text.
+      let len := t.text.utf8ByteSize
+      { st with trackCols := st.trackCols.push t.pcol, trackExps := st.trackExps.push t.exp,
+                trackSpellFiles := st.trackSpellFiles.push (packSpell t.ofile t.origin),
+                trackSpellBegs := st.trackSpellBegs.push t.obeg,
+                trackSpellEnds := st.trackSpellEnds.push t.oend,
+                trackOuts := st.trackOuts.push (packOut (w.buf.utf8ByteSize - len) len) }
   checkOutput (some t)
   flushDeferred
 
@@ -705,11 +710,10 @@ partial def paste (l r : Tok) (op : Tok) (rec_ : Nat) : PPM ω (Array Tok) := do
   let (ts, ds, unterminated) := lexText text { trigraphs := false, c23 := st.cfg.c23, unicodePrefixes := st.cfg.dialect.hasUnicodeLiterals, sfile := l.sfile }
   if ts.size == 1 && ts[0]!.text == text && ds.isEmpty && !unterminated &&
       ts[0]!.kind != .other then
-    -- The range of the `##` and its operands in the replacement list
-    -- (`compileBody`), from the first operand of a chain of pastes.
-    let obeg := if l.origin == .pasted && l.ofile == op.ofile then min l.obeg op.obeg else op.obeg
+    -- The range of the `##` and its operands in the replacement list, from
+    -- the first operand of its chain of pastes (`compileBody`).
     return #[{ l with kind := ts[0]!.kind, text, painted := false, exp := rec_, ucn := ts[0]!.ucn,
-                      ofile := op.ofile, obeg, oend := op.oend, origin := .pasted }]
+                      ofile := op.ofile, obeg := op.obeg, oend := op.oend, origin := .pasted }]
   err "cpp.invalid-paste"
     s!"pasting \"{l.text}\" and \"{r.text}\" does not give a valid preprocessing token"
     (some { l with exp := rec_ })
@@ -759,7 +763,9 @@ partial def substitute (m : Macro) (name : Tok) (rec_ : Nat) (args : Array (Arra
     let mut fromArg := false
     match item with
     | .paste t =>
-      pasteOp := some t
+      -- In a predefined or command-line macro, the range is the macro
+      -- name's.
+      pasteOp := some (fromPredefined t name)
       continue
     | .tok t =>
       seq := #[{ fromBody t with ws := if first then name.ws else t.ws }]
@@ -1535,8 +1541,7 @@ partial def compileBody (body : Array Tok) (params : Array String) (variadic fnL
       if i == 0 || i + 1 == body.size then
         err "cpp.paste-position" "'##' cannot appear at either end of a macro expansion" (some t)
         return none
-      -- The operator's range is that of `x ## y`, for the pasted token.
-      items := items.push (.paste (spanOf body[i-1]! t body[i+1]!))
+      items := items.push (.paste t)
       i := i + 1
       continue
     if t.kind == .ident && t.text == "__VA_ARGS__" && !variadic then
@@ -1544,7 +1549,8 @@ partial def compileBody (body : Array Tok) (params : Array String) (variadic fnL
     if fnLike && variadic && t.isIdent "__VA_OPT__" then
       let some (inner, j) ← vaOpt body (i + 1) t | return none
       let some its ← compileBody inner params variadic fnLike | return none
-      items := items.push (.vaopt its t false)
+      -- Its range is that of `__VA_OPT__ ( ... )`, for an operand of `##`.
+      items := items.push (.vaopt its (spanOf t t body[j-1]!) false)
       i := j
       continue
     if fnLike && t.isHash then
@@ -1572,6 +1578,15 @@ partial def compileBody (body : Array Tok) (params : Array String) (variadic fnL
   let isPaste (j : Nat) : Bool := match items[j]? with
     | some (.paste _) => true
     | _ => false
+  -- The range of each `##` is that of its operands, or for one that
+  -- continues a chain (`x ## y ## z`), from the first operand of the chain:
+  -- the range of the pasted token.
+  for j in [1:items.size - 1] do
+    if let .paste t := items[j]! then
+      let left := match items[j-2]? with
+        | some (.paste p) => if j ≥ 2 then p else itemTok items[j-1]!
+        | _ => itemTok items[j-1]!
+      items := items.set! j (.paste (spanOf left t (itemTok items[j+1]!)))
   let compiled := items.mapIdx fun j it =>
     let raw := (j > 0 && isPaste (j - 1)) || isPaste (j + 1)
     match it with
@@ -1581,6 +1596,9 @@ partial def compileBody (body : Array Tok) (params : Array String) (variadic fnL
   let _ := st
   return some compiled
 where
+  /-- The token that gives an item's range. -/
+  itemTok : BItem → Tok
+    | .tok t | .param _ t _ | .str _ t | .paste t | .vaopt _ t _ | .strVaopt _ t => t
   /-- `op` with the spelling range from `a` to `b`, when they are spelled in
   its file in order. -/
   spanOf (a op b : Tok) : Tok :=

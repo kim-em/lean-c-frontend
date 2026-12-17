@@ -351,11 +351,16 @@ structure LexState where
 /-- The literal elements for the bytes below 0x80, built once. -/
 def asciiUnits : Array StrElem := (Array.range 128).map StrElem.unit
 
-/-- Lex `src`. `file` is the initial presumed file name. With `cols`, the
-text is the built-in preprocessor's, whose `k`-th output token (pragma lines
-apart) is at column `cols[k]` (0: its column in the text) and gets
-`Token.pp` `k + 1`; see `Frontend.lexPreprocessed`. -/
-def lex (d : Dialect) (file : String) (src : String) (cols : Array Nat := #[]) :
+/-- Lex `src`. `file` is the initial presumed file name. With `cols` and
+`outs`, the text is the built-in preprocessor's, whose `k`-th output token
+(pragma lines apart) is at column `cols[k]` (0: its column in the text) and
+at the place `outs[k]` in the text (`InternalCpp.packOut`). A token lexed
+at exactly that place (the same offset and length) is that output token: it
+gets its column and `Token.pp` `k + 1`. Any other token, such as one the
+lexer reads differently from the preprocessor (`1é`, a pp-number that is no
+constant), keeps its column in the text and has no provenance; see
+`Frontend.lexPreprocessed`. -/
+def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #[]) :
     Array Token × Array LexDiag := Id.run do
   let bs := src.toUTF8
   let n := bs.size
@@ -679,21 +684,24 @@ def lex (d : Dialect) (file : String) (src : String) (cols : Array Nat := #[]) :
       let shown := if b ≥ 32 && b < 127 then s!"'{Char.ofNat b.toNat}'" else s!"byte 0x{String.ofList (Nat.toDigits 16 b.toNat)}"
       st := err st "lex.stray-character" s!"stray {shown} in program"
       i := i + 1
-  if !cols.isEmpty then st := { st with tokens := withCols cols st.tokens }
+  if !outs.isEmpty then st := { st with tokens := withCols cols outs st.tokens }
   let eofPos : SrcPos := { file := st.file, line := max st.line 1, col := i - st.lineStart + 1 }
   let toks := st.tokens.push { kind := .eof, pos := eofPos, sysHeader := st.sysHeader, sysFile := st.sysFile }
   return (toks, st.diags)
 where
-  /-- With the preprocessor's columns, correct each token's column and set
-  its `Token.pp`; pragma tokens have no entry in `cols`. -/
-  withCols (cols : Array Nat) (toks : Array Token) : Array Token := Id.run do
+  /-- Join the tokens to the preprocessor's output tokens by their place in
+  the text (both are in text order): correct the column of each token that
+  is an output token, and set its `Token.pp`. -/
+  withCols (cols outs : Array Nat) (toks : Array Token) : Array Token := Id.run do
     let mut toks := toks
     let mut k := 0
     for i in [0:toks.size] do
       let t := toks[i]!
-      toks := toks.set! i default
-      if t.kind matches .pragma _ then toks := toks.set! i t
-      else
+      if t.kind matches .pragma _ | .eof then continue
+      let here := 16777216 * t.pos.offset
+      while k < outs.size && outs[k]! < here do k := k + 1
+      if k < outs.size && outs[k]! == here + min (t.stop - t.pos.offset) 16777215 then
+        toks := toks.set! i default
         let col := cols[k]?.getD 0
         let t := if col != 0 && col != t.pos.col then { t with pos := { t.pos with col } } else t
         toks := toks.set! i { t with pp := k + 1 }

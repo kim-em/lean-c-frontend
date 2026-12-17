@@ -73,6 +73,8 @@ structure Provenance where
   spellFiles : Array Nat := #[]
   spellBegs : Array Nat := #[]
   spellEnds : Array Nat := #[]
+  /-- The place in the preprocessed text (`packOut`). -/
+  outs : Array Nat := #[]
   records : Array ExpRec
   /-- The names of the presumed and physical files, by id. -/
   names : Array String
@@ -351,7 +353,8 @@ def runCore {ω : Type} (host : Host ω) (cfg : Config) (predefined : List Macro
   let tokens := if cfg.collect then st.outToks.map (outToken st) else #[]
   let provenance := if cfg.track && ok then
       some { cols := st.trackCols, exps := st.trackExps, spellFiles := st.trackSpellFiles,
-             spellBegs := st.trackSpellBegs, spellEnds := st.trackSpellEnds, records := st.exps,
+             spellBegs := st.trackSpellBegs, spellEnds := st.trackSpellEnds,
+             outs := st.trackOuts, records := st.exps,
              names := st.names }
     else none
   return ({ text := if ok then text else "", diagnostics := st.diags, ok, tokens, provenance }, st)

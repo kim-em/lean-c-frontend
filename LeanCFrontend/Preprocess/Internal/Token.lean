@@ -114,6 +114,12 @@ def ucnName (s : String) : String := Id.run do
 
 @[inline] def unpackSpell (n : Nat) : Nat × SpellKind := (n / 8, SpellKind.ofCode (n % 8))
 
+/-- An output token's place in the preprocessed text, its byte offset and
+length, as one number: `2^24 * offset + length`, the length capped at
+`2^24 - 1`. The lexer of the text joins a token to the output token at
+its offset and of its length (`Syntax.lex`). -/
+@[inline] def packOut (offset len : Nat) : Nat := 16777216 * offset + min len 16777215
+
 namespace Tok
 
 /-- The identifier a token denotes, for macro names and parameters: its

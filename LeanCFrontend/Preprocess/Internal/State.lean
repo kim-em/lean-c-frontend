@@ -277,6 +277,7 @@ structure St (ω : Type) where
   trackSpellFiles : Array Nat := #[]
   trackSpellBegs : Array Nat := #[]
   trackSpellEnds : Array Nat := #[]
+  trackOuts : Array Nat := #[]
   once : HashSet String := {}
   guards : HashMap String String := {}
   contents : HashMap String (Option ByteArray) := {}
