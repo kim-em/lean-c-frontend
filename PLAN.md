@@ -179,13 +179,99 @@ frontend that feeds an ELF backend has to produce this information.
 ## Pipeline
 
 ```
-file.c --(preprocessor: host cc -E, or the built-in one)--> preprocessed text
-       --(lexer)--> tokens with source positions
-       --(parser)--> concrete syntax tree
-       --(elaborator)--> elaborated AST
+file.c --(preprocessor: host cc -E, or the built-in one)--> preprocessed text,
+                    or (built-in) tokens with spans and expansion chains
+       --(lexer)--> tokens with source spans
+       --(parser)--> concrete syntax tree, with spans
+       --(typing)--> typed source tree
+       --(lowering)--> elaborated AST
        --(checker)--> checked elaborated AST
        --> JSON  |  Lean value  |  C source (printer)  |  interpreter
 ```
+
+The typing and lowering stages are one pass (the elaborator) until
+milestone 18 separates them. Milestone 17 extends the locations and
+expansion chains that *Preprocessing* and milestone 16 already require to
+byte spans on tokens and tree nodes (decision 46).
+
+### Source fidelity
+
+From milestone 17 the built-in preprocessor hands the lexer tokens, not
+text, so each token keeps:
+- its *spelling range*, the bytes of its spelling in a source file, when
+  it has one; a token made by pasting, stringising or a predefined macro
+  such as `__LINE__` has none, and records the operation and the range of
+  its operands or of the macro's name instead;
+- the chain of macro expansions that produced it, each with the range of
+  the macro's invocation at its use, as *Preprocessing* describes.
+
+With `--cpp=external` a token has its byte range in the preprocessed text
+and the presumed file and line from the markers; no original byte range or
+expansion chain can be recovered, and `docs/PREPROCESSING.md` says so.
+
+Every concrete syntax tree node records its first and last token, and
+parentheses around expressions are kept as nodes (`paren e`). The
+structural round trip of `Syntax/RoundTrip.lean` compares trees with
+`paren` nodes and locations erased, so a parenthesis the printer adds,
+as in `(1)[p]`, does not count as a difference.
+
+The *source text* of a node, with the built-in preprocessor, is a list of
+pieces in order: a byte range of one file for each maximal run of its
+tokens that were spelled consecutively in that file outside any macro
+expansion, and, for each outermost macro expansion among its tokens, the
+range of that invocation. A node is *exact* when its text is one range of
+one file, with no directive inside it. So `return ONE + 2;` is two pieces
+around the invocation `ONE` and is not exact, and an initialiser with an
+`#include` inside its braces has pieces from both files.
+
+The reconstruction test, on the corpus and real code, checks for every
+node that its pieces are in source order, do not overlap, and contain
+exactly its tokens' spelling ranges and invocation ranges. For exact
+expression, statement and external-declaration nodes, it also re-parses
+the text in the node's context: the same grammar entry point, with the
+typedef names in scope at the node's position, and with the macros
+expanded as at the node. Equality erases locations, as in the structural
+round trip. Declaration provenance (milestone 16) and diagnostics use the
+same data.
+
+*Considered and rejected for now* (decision 46): a fully lossless tree,
+with whitespace and comments attached to tokens as trivia and the
+preprocessor directives as nodes (a red-green tree as in Roslyn or
+rust-analyzer), from which the original file could be printed byte for
+byte and edited. It would serve source-to-source tools (refactoring,
+formatting), which are not a goal of this project, and C's preprocessor
+makes it awkward: one tree cannot hold both the unexpanded text and its
+expansion. The spans above do not rule it out; it remains possible later.
+
+### Staged elaboration
+
+From milestone 18 the elaborator is two stages with a documented tree
+between them.
+
+- **Typing** resolves scopes, typedef names, tags and linkage, gives every
+  expression its type and value category, makes the implicit conversions
+  explicit, evaluates constant expressions and checks the constraints. Its
+  output, the *typed source tree*, keeps the program's constructs as
+  written: designated initialisers, compound assignments, `sizeof` and
+  `typeof` operands, VLA declarators, atomic builtin calls, statement
+  expressions and parentheses, each with its span and with the typedef
+  names written.
+- **Lowering** produces the elaborated AST from the typed source tree:
+  initialiser steps, VLA bound statements and hidden locals, the atomic
+  and builtin expansions, the `__vla_bound` and `__initv` temporaries, and
+  every other rewrite the AST documents. Every error and warning that
+  elaboration reports about the program comes from typing; lowering
+  reports none. Diagnostics from preprocessing, parsing and the checker
+  are unchanged, and a checker failure on lowered output is still a
+  frontend bug.
+
+The elaborated AST, its JSON, `elaborate` and `WellTyped` are unchanged by
+the split. A new library entry point, `typeSource`, returns the typed
+source tree, with the environment and diagnostics `elaborate` would give,
+and `--emit=typed-json` prints its JSON. The lowering's correctness is
+tested, not proved: unit tests per rewrite, and the corpus check below
+comparing the split pipeline with the elaborator it replaces. A semantics
+for the typed source tree, and a proof against it, are future work.
 
 ### Preprocessing
 
@@ -1428,6 +1514,26 @@ work in other repositories, so they take priority within its plan.
       (it can return a signaling NaN unquieted, and raise invalid for a
       quiet NaN), the test follows IEEE and `docs/` records the
       discrepancy (Testing 2).
+
+17. **Source fidelity** (see *Pipeline*): tokens with spelling ranges
+    and expansion chains from the built-in preprocessor, preprocessed-text
+    ranges and presumed lines from the external one, first and last
+    tokens on every concrete syntax tree node, and `paren` nodes. Exit
+    criteria: the reconstruction test passes on the corpus and real code
+    with both preprocessors (the source-text checks with the built-in one
+    only), including pasted, stringised and `__LINE__` tokens, mixed
+    macro and file pieces, and an `#include` inside an initialiser; the
+    structural round trip still passes; and Testing 11's per-phase time
+    limits and the `sqlite3.c` RAM cap still hold.
+
+18. **Staged elaboration** (see *Pipeline*): typing and lowering as
+    separate stages, `typeSource`, and `--emit=typed-json`. Exit
+    criteria: on the whole corpus and real code, every accepted input
+    gives byte-identical AST JSON before and after the split, and every
+    rejected or warning fixture gives the same diagnostic IDs, severities
+    and locations; lowering reports no source diagnostics; and the typed
+    source tree's JSON round-trips and keeps typedef names, spans and the
+    constructs as written.
 
 ## Definition of done
 
