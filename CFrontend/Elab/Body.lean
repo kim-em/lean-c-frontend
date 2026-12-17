@@ -1155,6 +1155,8 @@ partial def castConv (pos : SrcPos) (t : QualType) (e : AExpr) (explicit : Bool)
   let res := if t.ty.isAtomic then t.unqualNonAtomic else t.unqual.withWritten t.written
   let tt := res.ty
   if tt.isVoid then return conv .toVoid e res
+  if isIncompleteEnum (← get) tt then
+    fail pos "conv.incomplete" s!"conversion to incomplete type '{← showType res}'"
   let same : AExpr := if explicit then conv .cast e res else e
   if !tt.isScalar then
     -- A cast to a structure or union type: of one to its own type (GCC
