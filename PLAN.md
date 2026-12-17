@@ -1570,12 +1570,14 @@ output, whatever the scheduling of parallel elaboration.
   occurrence-aware intake API, tested with supplied occurrence lists,
   and wiring its source path to this list comes after, through the
   compiler driver's built-in preprocessing path
-  (kim-em/lean-verified-c-compiler#215), since ordinary `lean-cc -c` reads
-  host-preprocessed text whose markers cannot recover expansion-site
-  context, and the host-preprocessed path stays outside the comparison;
-  today it passes
-  the marker-derived `systemFiles` set to `Slice.prune`); until then
-  parity holds only where the two classifications agree. It is a milestone 16 deliverable,
+  (kim-em/lean-verified-c-compiler#215, which #236 owns), since ordinary
+  `lean-cc -c` consumes flattened text whose markers cannot recover
+  expansion-site context, and passes the marker-derived `systemFiles`
+  set to `Slice.prune`). The parity exit is scoped to the compiler's
+  pinned-environment mode with the same manifest; ordinary unpinned
+  `lean-cc -c` stays outside the comparison, since agreement on roles
+  alone does not give parity (unpinned and pinned runs can differ in
+  `__FILE__` or in the headers they resolve). It is a milestone 16 deliverable,
   with a test that `include_c` and a direct call agree on the AST and
   record, and that two files with identical bytes at different
   root-relative paths give different `__FILE__` values.
@@ -1996,7 +1998,8 @@ requests.
 | `lean-verified-c-compiler` 6 (PIE, PIC) | `lean-verified-asm` 4 and 6 |
 | `lean-verified-c-compiler` 9 (VLAs, TLS, atomics, inline asm) | `lean-c-frontend` 9, 10 and 13, and `lean-verified-asm` 10 and 11 |
 | `lean-verified-c-compiler` 14, first exit (the C-level part) | nothing from another repository (it tests the mixed-role rejection with supplied occurrence lists); obtaining occurrence roles from real preprocessing, and testing origin-aware pruning, wait on `lean-c-frontend` 16 |
-| `lean-verified-c-compiler` 14, slices that do not consume the frozen-AST API (memory-aware contracts, contract libraries, foreign storage announcements, the source FOLLOWUP-7 step, and compiler-side `toImage` with its loaded-call fixture over post-intake units) | nothing from another repository |
+| `lean-verified-c-compiler` 14, slices that do not consume the frozen-AST API (memory-aware contracts, contract libraries, foreign storage announcements, the source FOLLOWUP-7 step) | nothing from another repository |
+| `lean-verified-c-compiler` 14's image-check part (`toImage`, the frozen-AST compile API, the AST-only image check, the loaded-call fixture; kim-em/lean-verified-c-compiler#293, which owns this row) | this repository's published freeze (#225) through the first CFrontend repin; not #200's outstanding deliverables |
 | `lean-verified-c-compiler` 14, the exits that consume the frozen-AST or pinned-elaboration API (as kim-em/lean-verified-c-compiler#236's Coordination row scopes them; not the inih or ordinary Lake PIE exits) | `lean-c-frontend` 16; for the emitted-C exit (and milestone 12's bootstrap), also elaboration of GNU static flexible-array initialisers (`.m_data = "hello"` in a `lean_string_object`, which this frontend rejects today as `unsupported.flexible-init`), a separate deliverable not part of milestone 16, requested in #214, which those gates need in the compiler's pinned revision (with a follow-up repin if it lands after the CFrontend repin); and the compiler-side prerequisites that kim-em/lean-verified-c-compiler#236 owns (milestone 14, *Prerequisites*): its driver's built-in preprocessing (kim-em/lean-verified-c-compiler#215) and pinned-environment modes, for the frozen-AST versus source parity exit and for the builtins-off emitted-C fixtures and bootstrap, and the lvcc CFrontend repin PR (to be opened, targeting published `main`), then a later repin to the frontend commit that completes milestone 16 (not a gate on this repository's publication or the compiler's first exit) |
 
 `lean-verified-c-compiler` milestone 1 unblocks `lean-verified-asm`'s
