@@ -162,6 +162,28 @@ structure DeclLoc where
   none where no token gave it (an elaborator run on a tree without the
   tokens). -/
   provenance : Option DeclProvenance := none
+  /-- Where its identifier's scope begins (C11 6.2.1p7, #117): the
+  position of the last token of the declarator that declares it (the
+  whole declarator, of an init-declarator or of a function definition);
+  the scope begins just after it, so in `extern int x[sizeof x];` the `x`
+  of `sizeof x` is not in this declaration's scope. None for an implicit
+  declaration (no declarator declares it), and where no token gave it (an
+  elaborator run on a tree without the tokens). -/
+  scopeStart : Option SrcPos := none
+  /-- For a declaration at block scope, where its identifier's scope ends
+  (C11 6.2.1p4, #117): the position of the last token of the innermost
+  block that contains the identifier (6.8.2p2, 6.8.4p3, 6.8.5p5), the `}`
+  of a compound statement, or the last token of a selection or iteration
+  statement or of one of their sub-statements. A reference (an expression)
+  whose `loc.offset` is above `scopeStart.offset` and at most this one's
+  is in the declaration's scope, unless an inner declaration hides it. So
+  a reference after the block to an object that a block-scope `extern`
+  redeclares resolves to another declaration again. Set by the frontend's
+  entry points from the tokens and the syntax tree; always none at file
+  scope and for an implicit declaration of a function, whose binding is at
+  file scope as in GCC (`implicit`; its scope begins at the call), and
+  none where no token gave it. -/
+  scopeEnd : Option SrcPos := none
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 /-- What a translation unit provides for a function (C11 6.7.4). -/

@@ -63,7 +63,7 @@ def elaboratePreprocessed (opts : Options) (name text : String)
   let front := cppDiags ++ TokenOrigins.annotate origins (lexDiags.map (lexDiagnostic opts) ++ parseDiags)
   if front.any (·.severity == .error) then .error (shown front) else
   let (p, ds) := Elab.elaborate opts sys tu
-  let p := annotateProvenance toks origins p known
+  let p := annotateScopes toks tu (annotateProvenance toks origins p known)
   let diags := front ++ TokenOrigins.annotate origins ds
   if diags.any (·.severity == .error) then .error (shown diags) else
   match Check.checkWellTyped opts.target p with

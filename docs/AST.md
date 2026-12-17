@@ -434,8 +434,21 @@ Each entry (`Composite`) has:
 
 Each `Member` has a name (none for unnamed bit-fields and anonymous
 members), a type, a byte offset and an alignment (`align`): the alignment
-it was placed at, which is what GNU `__alignof__` gives for it. A bit-field
-also has a `BitFieldLayout`:
+it was placed at, which is what GNU `__alignof__` gives for it. Apart from
+it, a member records the alignment specifiers its own declaration has
+(#117), as `DeclLoc` does for an object (*Objects*): `alignas`, the largest
+of its `_Alignas` (C23 `alignas`) specifiers, with `_Alignas(type)` giving
+the type's alignment (none without one, for `_Alignas(0)` alone, and always
+for a bit-field, C11 6.7.5p2), and `gnuAligned`, the largest of its GCC
+`aligned` attributes (`aligned` without an argument is the target's largest
+alignment; an aligned typedef in the member's type is not one). Each is
+optional in JSON, omitted when none, and at most `align` (the decoder
+checks both, and that `alignas` is at least the alignment of the member's
+type, C11 6.7.5p4). An anonymous structure or union member has the
+`_Alignas` of its declaration; GNU attributes among its declaration
+specifiers (`__attribute__((aligned(16))) struct { int q; };`) are
+ignored, as GCC ignores them, both here and in the layout (those of the
+structure or union type itself are the type's). A bit-field also has a `BitFieldLayout`:
 
 - `unitOffset` and `unitSize`: the storage unit, in bytes. This is the
   naturally aligned unit of the declared type that contains the field, when
@@ -827,6 +840,26 @@ Each `GlobalVar` records:
   Each also records its `provenance` (#194, *Declaration provenance*
   below), so that a declaration in a system header and a definition in a
   program's file are both identified.
+  Each declaration that a declarator declares also records where the
+  scope of its identifier begins and ends (#117). `scopeStart` is the
+  position of the last token of that declarator (the whole declarator of
+  an init-declarator or of a function definition): the scope begins just
+  after it (C11 6.2.1p7), so in `int x[4]; void f(void) { extern int
+  x[sizeof x / sizeof(int)]; }` the `x` of `sizeof x` is the file-scope
+  declaration's. A block-scope one also records `scopeEnd`, where the
+  scope ends (6.2.1p4): the position of the last token of the innermost
+  block that contains the identifier, the `}` of a compound statement (a
+  function body or a statement expression's included), or the last token
+  of a selection or iteration statement or of one of their sub-statements
+  (6.8.4p3, 6.8.5p5). A reference whose `loc.offset` is above
+  `scopeStart.offset` and (at block scope) at most `scopeEnd.offset` is in
+  the declaration's scope, unless an inner declaration hides it; so after
+  `{ extern _Alignas(8) int x; ... }`, a reference to `x` resolves to the
+  file-scope declarations again. An implicit declaration of a function has
+  neither: no declarator declares it, its binding is at file scope (as in
+  GCC: later calls anywhere resolve to it), and its scope begins at the
+  call. Both are none, as `provenance` is, only in a program elaborated
+  from a syntax tree without its tokens (`Elab.elaborate`).
   The object's `loc` is among them, and so is `outputLoc`,
   except for the one position that is not a declaration of the object: a
   thread-local object (or one with a `section`) first declared at block
@@ -941,7 +974,7 @@ declaration without a prototype, except an old-style definition, whose
 identifier list; and `type`, the typedef name of
 function type the declarator is, for `F f;` (whose `ret` and `params` are
 then those `F`'s type was written with), and `provenance`, as for objects
-(*Declaration provenance*). The function's type has the
+(*Declaration provenance*), and `scopeStart` and `scopeEnd`, as for objects. The function's type has the
 definition's names, or else the first declaration's (*Types*); an implicit declaration, which
 writes none, is a `declaration` with no storage-class specifier and
 `implicit` true, at block scope, or at file scope for a call in a type at
@@ -3331,7 +3364,8 @@ the layouts are those of the original.
   ABI's minimum). The normalisation of *Idempotence* (`--emit=decls`)
   prints alignments, not explicit alignments. The output does not keep
   each declaration's specifiers either (`DeclLoc.alignas`, `gnuAligned`):
-  it spells the object's alignment with the `aligned` attribute only.
+  it spells the object's alignment with the `aligned` attribute only. Nor
+  does it keep a member's own specifiers (`Member.alignas`, `gnuAligned`).
 - An `asm` operand's constraint is printed as resolved (`"d"` for `"Nd"`
   with a variable port), so `AsmOutput.written` and `AsmInput.written` are
   not kept; `--emit=decls` leaves them out.
@@ -4148,7 +4182,13 @@ before it decodes as declarations without typedef names. Then the optional
 `"provenance":{"system":B,"origin":"include"|"marker","sha256":S}` (#194;
 *Declaration provenance*), with `sha256` omitted when it is none; the
 whole is omitted when it is none, and a document written before it decodes
-as declarations without provenance. The decoder rejects a `sha256` that is
+as declarations without provenance. Then the optional `"scopeStart":P` and
+`"scopeEnd":P` (#117; *Objects*), each omitted when none; the decoder
+rejects a line or column 0 in either, either on an implicit declaration, a
+`scopeEnd` at file scope, a `scopeStart` whose offset is below the
+identifier's, and a `scopeEnd` whose offset is not above the identifier's
+and `scopeStart`'s; a document written before them decodes as declarations
+without them. The decoder rejects a `sha256` that is
 not 64 lower-case hexadecimal digits, and one with the origin `marker`. The decoder
 rejects an empty `spelling`, a `params` whose elements are all `null`, and an implicit declaration that is not a
 `declaration` without a storage-class specifier, a tentative definition at

@@ -451,6 +451,21 @@ structure Member where
   alignment alone (1 when there is none). This is what GNU `__alignof__`
   gives for the member. -/
   align : Nat := 1
+  /-- The alignment the member's declaration specifies with `_Alignas`
+  (C11 6.7.5, C23's `alignas` too), the largest of its alignment
+  specifiers, with `_Alignas(type)` giving the type's alignment; none
+  without one, and for `_Alignas(0)` alone, which has no effect. Always
+  none for a bit-field (6.7.5p2). The analogue for members of
+  `DeclLoc.alignas` (#117), kept apart from `align`, the resulting
+  alignment. -/
+  alignas : Option Nat := none
+  /-- The alignment the member's declaration specifies with GCC's `aligned`
+  attribute (`__attribute__((aligned(N)))`, `[[gnu::aligned(N)]]`), the
+  largest of those it has (`aligned` without an argument is the target's
+  largest alignment); none without one. An aligned typedef in the type is
+  not one (`Quals.align`). The analogue for members of `DeclLoc.gnuAligned`
+  (#117). -/
+  gnuAligned : Option Nat := none
   deriving Repr, Inhabited, BEq
 
 /-- An entry of the composite table. -/

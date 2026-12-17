@@ -580,6 +580,7 @@ def main (args : List String) : IO UInt32 := do
   let withProvenance := cfg.emit == .json || cfg.emit == .jsonRoundTrip
   let (p, ds, folds) ← timedPure cfg "elaborate" fun _ =>
     let (p, ds, folds) := Elab.elaborateFull elabOpts sys tu
+    let p := annotateScopes toks tu p
     (if withProvenance then annotateProvenance toks origins p else p, ds, folds)
   let diags := frontDiags ++ TokenOrigins.annotate origins ds
   printDiagnostics cfg diags
