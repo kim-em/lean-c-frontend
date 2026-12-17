@@ -397,8 +397,11 @@ GNU extensions required for glibc and common code:
   - optionally, from milestone 16, Clang's
     `__builtin_elementwise_{minimum,maximum,minimumnum,maximumnum}` on
     `float` and `double` scalars: IEEE 754-2019 `minimum`, `maximum`,
-    `minimumNumber` and `maximumNumber`, through `lean-hardware-float`,
-    and reported by the built-in preprocessor's `__has_builtin`;
+    `minimumNumber` and `maximumNumber`, through `lean-hardware-float`.
+    `__has_builtin` gives the same answer for them in both preprocessors
+    (the built-in table and `__lean_cfront_features.h`): 1 when the
+    option is on, 0 when it is off. `--emit=c` prints each as a
+    GCC-accepted expression, so the round trip still compiles with GCC;
 - from milestone 13, GNU extended `asm` statements (see *Statements*);
 - GNU-style `case lo ... hi:` ranges.
 
@@ -468,6 +471,12 @@ the Lean code. The meaning of every node is defined by the interpreter (see
   stable, documented field of the AST and its JSON (`docs/AST.md`): the
   outermost typedef name as written, kept on parameters, results, members
   and declared objects. It is never part of a type's identity.
+  - A parameter keeps the name written before adjustment
+    (`typedef int A[4]; void f(A a);` records `A` on `a`).
+  - When compatible declarations are merged, each declaration's
+    `DeclLoc` keeps the names it was written with, and the merged
+    declaration's are those of its definition, or of its first
+    declaration if there is no definition.
 - Every integer type records its *standard kind*: `char`, `signed char`,
   `unsigned char`, `short`, `int`, `long`, `long long` (each signed or
   unsigned), `_Bool`, an enum, or the C23 fixed-underlying-type enums.
@@ -505,9 +514,16 @@ the Lean code. The meaning of every node is defined by the interpreter (see
     definition;
   - its symbol name (after any `__asm__` label), section, alias target and
     weak/visibility attributes;
-  - its provenance: the presumed file and line of the declaration, whether
-    that file is a system header, and the SHA-256 of the file's contents.
-    A header found through `-I` is not a system header;
+  - its provenance, on every `DeclLoc` of an object or a function, so
+    that a declaration in a system header and a definition in a user file
+    are both identified. Provenance is:
+    - the presumed file and line of the declaration's identifier;
+    - whether its physical file is a system header (a header found
+      through `-I` is not one);
+    - the SHA-256 of the physical file's bytes, that is the file the
+      identifier's expansion position was read from, whatever `#line`
+      says. The hash is absent when the preprocessing route has no bytes
+      for that file (the external preprocessor, or `<stdin>`);
   - for thread-local objects, the requested TLS model;
   - its alignment.
 - `inline`, `extern inline` and `static inline` follow C11 6.7.4. Each
@@ -885,24 +901,45 @@ output, whatever the scheduling of parallel elaboration.
   built-in preprocessor in a pinned environment, and gives the elaborated
   program as a Lean literal, together with the environment's record.
   Consumers compile and prove that literal; they never re-elaborate.
-- **The pinned environment.** An `Env` built from a manifest: the target,
-  dialect, profile and macros, and an ordered list of include roots (for
-  example a toolchain's header directories and the host's system
-  directories), each a user or a system directory. The external
-  preprocessor is never used. Headers outside the toolchain, such as the
+- **The pinned environment.** An `Env` (`docs/INTERFACE.md`) built from a
+  manifest. The manifest gives:
+  - the target, dialect, profile and macros;
+  - an ordered list of named include roots (for example a toolchain's
+    header directories and the host's system directories), each a user
+    or a system directory;
+  - fixed values for `__DATE__`, `__TIME__` and every `__TIMESTAMP__`.
+
+  The external preprocessor is never used. Elaboration sees logical paths
+  only: a root's name and a relative path. These appear in source
+  locations, `__FILE__`, `__BASE_FILE__` and the canonical names that
+  `#pragma once` compares. Disk paths are used only for lookup, so the
+  literal does not depend on where a checkout is. Headers outside the toolchain, such as the
   host's glibc headers that `<stdlib.h>` reaches, are not vendored: the
   record hashes them like any other file, so on a host whose headers
   differ, re-elaboration fails with an error naming the file.
 - **The record.** Every file read, as its root and relative path with the
-  SHA-256 of its contents, and every lookup (`#include`, `#include_next`,
-  `__has_include`) with its result, including the candidates found
-  absent. A record that no longer matches the disk is an error naming the
-  first file that differs.
+  SHA-256 of its contents, and every lookup with its result, including the
+  candidates found absent. Lookups are recorded at the preprocessor's
+  shared lookup layer, so every route is covered: `#include`,
+  `#include_next`, `#import`, `#embed`, `__has_include`,
+  `__has_include_next` and `__has_embed`, including queries that only
+  test existence.
+- **The expected record** is checked in next to the manifest. It is
+  written only by an explicit update command, never as a side effect of
+  a build. `include_c` without an expected record is an error. Otherwise
+  it elaborates against the disk and compares: a file whose bytes differ,
+  a lookup whose result differs (a file added earlier in the search list,
+  or a missing resource that has appeared) or a manifest that differs is
+  an error naming the first file or lookup that differs.
 - **The freeze.** The literal is a `ToExpr` image of `Elaborated`, and
   decoding it gives back the identical value. Elaborating the same input
   with the same record gives a byte-identical literal.
-- Lake rebuilds a module that uses `include_c` when a recorded file
-  changes, through a documented lakefile pattern.
+- **Rebuilds.** A documented lakefile pattern makes the manifest, the
+  expected record and every recorded file inputs of the module that uses
+  `include_c`. It also makes a check that replays every recorded lookup,
+  misses included, part of Lake's up-to-date decision. So a header that
+  shadows another, added after a build, is reported by the next
+  incremental `lake build`, even though no previously read file changed.
 - Nothing here knows about any particular header. Tests of particular
   headers (for example Lean's `lean.h`) belong to their consumers.
 
@@ -1274,16 +1311,23 @@ work in other repositories, so they take priority within its plan.
     environment and its record, and the freeze; typedef names as a stable
     AST field; declaration provenance with file hashes; optionally the
     elementwise builtins. Exit criteria:
-    - a file including headers from two roots freezes to byte-identical
-      literals in two runs and in two checkouts;
+    - a file including headers from two roots, and using `__FILE__`,
+      freezes to byte-identical literals in two runs and in two checkouts
+      at different paths;
     - changing one byte of a header, or adding a file earlier in the
-      search list, is reported with that file's name;
+      search list, is reported with that file's name, both on a fresh
+      build and on a second incremental `lake build`;
+    - a missing expected record is an error, and only the update command
+      writes one;
     - the decoded literal equals `elaborate` on the same input;
     - JSON round-trips typedef names and provenance, and a parameter
       written with a typedef is distinguishable from one written as its
-      expansion;
+      expansion, including an array typedef adjusted to a pointer and a
+      function redeclared with different spellings;
     - with the elementwise builtins, each is differentially tested
-      against Clang, including signed zeros and NaNs.
+      against the Clang bundled with the pinned Lean toolchain (the
+      reference for programs that use them), including signed zeros and
+      NaNs, and the `--emit=c` round trip runs under GCC.
 
 ## Definition of done
 
