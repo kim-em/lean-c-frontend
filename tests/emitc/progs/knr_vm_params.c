@@ -28,7 +28,7 @@ static int (*get(void))[3] { return &a3; }
 int t(fp, n) int n; int (*(*fp)(void))[n]; { return (int)(sizeof *fp() / sizeof (int)); }
 int main(void) {
   int x[2][3];
-  int y[2][2][3];
+  int y[2][3][3];
   printf("%d %d %d %d\n", f(x, 3), g(x, 2, 3), h(x, 3), k(x, 3));
   printf("%d ", r(y, 'A', x, 3, 1.5f)); show();
   printf("%d ", s(x, 3, x)); show();
