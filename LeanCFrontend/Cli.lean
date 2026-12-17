@@ -543,7 +543,12 @@ def main (args : List String) : IO UInt32 := do
   if frontDiags.any (·.severity == .error) then
     printDiagnostics cfg frontDiags; return 1
   let elabOpts := if cfg.emit == .constfoldCheck then { cfg.opts with recordFolds := true } else cfg.opts
-  let (p, ds, folds) ← timedPure cfg "elaborate" fun _ => Elab.elaborateFull elabOpts sys tu
+  -- Only the JSON outputs show the declarations' provenance, so only they
+  -- pay for hashing the files (`annotateProvenance`).
+  let withProvenance := cfg.emit == .json || cfg.emit == .jsonRoundTrip
+  let (p, ds, folds) ← timedPure cfg "elaborate" fun _ =>
+    let (p, ds, folds) := Elab.elaborateFull elabOpts sys tu
+    (if withProvenance then annotateProvenance toks origins p else p, ds, folds)
   let diags := frontDiags ++ TokenOrigins.annotate origins ds
   printDiagnostics cfg diags
   if diags.any (·.severity == .error) then return 1

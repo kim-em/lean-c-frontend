@@ -233,6 +233,9 @@ structure FileState where
   sys : Bool := false
   /-- Index of the search directory where the file was found. -/
   dirIdx : Option Nat := none
+  /-- With `Config.track`: the index of the file's bytes among the sources
+  read (`St.trackSources`). -/
+  source : Nat := 0
   conds : Array Cond := #[]
   mi : MI := .start
   kind : FileKind := .include
@@ -301,6 +304,15 @@ structure St (ω : Type) where
   trackSpellBegs : Array Nat := #[]
   trackSpellEnds : Array Nat := #[]
   trackOuts : Array Nat := #[]
+  /-- With `Config.track`: for each output token, its expansion site
+  (`Tok.site`), for declaration provenance. -/
+  trackSites : Array Nat := #[]
+  /-- With `Config.track`: the sources of bytes read (`FileState.src`): the
+  main file's buffer first, then each file read through the host, once per
+  path; each with its name and its bytes (none for the standard input). -/
+  trackSources : Array (String × Option ByteArray) := #[]
+  /-- The index in `trackSources` of each path read through the host. -/
+  trackSourceIds : HashMap String Nat := {}
   once : HashSet String := {}
   guards : HashMap String String := {}
   contents : HashMap String (Option ByteArray) := {}

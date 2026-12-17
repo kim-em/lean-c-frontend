@@ -75,6 +75,18 @@ structure Provenance where
   spellEnds : Array Nat := #[]
   /-- The place in the preprocessed text (`packOut`). -/
   outs : Array Nat := #[]
+  /-- The expansion site (`Tok.site`): the file the token was read from
+  (for a token produced by macro replacement, the file of the outermost
+  invocation's name), as its index in `sources`, and whether it was a
+  system header by its include context when the token's line was read
+  (found through a system directory, a quoted include of a sibling of one,
+  or after `#pragma GCC system_header` or a line marker with flag 3):
+  `2 * (1 + index) + sys` (`Provenance.site?`). -/
+  sites : Array Nat := #[]
+  /-- The sources of bytes read: the main file's buffer first (index 0),
+  then each file read through the host, once per path; each with its name
+  and its bytes (none for the standard input). -/
+  sources : Array (String × Option ByteArray) := #[]
   records : Array ExpRec
   /-- The names of the presumed and physical files, by id. -/
   names : Array String
@@ -98,6 +110,14 @@ def Provenance.spelling? (p : Provenance) (k : Nat) : Option SpellRange := do
   if file == 0 then none
   return { file := p.names[file - 1]?.getD "", start := ← p.spellBegs[k]?, stop := ← p.spellEnds[k]?,
            origin }
+
+/-- The expansion site of the `k`-th output token (`Provenance.sites`):
+the index of the source of bytes it was read from (`Provenance.sources`),
+and whether that file was a system header by its include context. -/
+def Provenance.site? (p : Provenance) (k : Nat) : Option (Nat × Bool) := do
+  let s ← p.sites[k]?
+  if s < 2 then none
+  return (s / 2 - 1, s % 2 == 1)
 
 /-- The notes "in expansion of macro M" for the `k`-th output token. -/
 def Provenance.notes (p : Provenance) (k : Nat) : List DiagNote :=
@@ -323,7 +343,11 @@ def runCore {ω : Type} (host : Host ω) (cfg : Config) (predefined : List Macro
     let mainState : FileState :=
       { src := Src.ofBytes bytes cfg.trigraphs, lp := { pos := 0, line := 1 }, fid, ofid := fid, path, key,
         kind := .main }
-    modify fun st => { st with files := #[mainState], w := st.w.marker st.names fid 1 false }
+    -- The main file's buffer is the first source of bytes (none for the
+    -- standard input), apart from any file of the same name.
+    modify fun st => { st with files := #[mainState], w := st.w.marker st.names fid 1 false,
+                               trackSources := if cfg.track then #[(name, if file == "-" then none else some bytes)]
+                                 else #[] }
     -- Each `-include` file is read to its end, as if included by the main
     -- file before its first line, one after the other (so each is at
     -- include level 1, and `#pragma once` or a guard in one is seen by the
@@ -362,8 +386,8 @@ def runCore {ω : Type} (host : Host ω) (cfg : Config) (predefined : List Macro
   let provenance := if cfg.track && ok then
       some { cols := st.trackCols, exps := st.trackExps, spellFiles := st.trackSpellFiles,
              spellBegs := st.trackSpellBegs, spellEnds := st.trackSpellEnds,
-             outs := st.trackOuts, records := st.exps,
-             names := st.names }
+             outs := st.trackOuts, sites := st.trackSites, sources := st.trackSources,
+             records := st.exps, names := st.names }
     else none
   return ({ text := if ok then text else "", diagnostics := st.diags, ok, tokens, provenance }, st)
 where

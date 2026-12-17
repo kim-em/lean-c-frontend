@@ -761,7 +761,17 @@ def run (l : Loaded) (rel : String) : IO (Except String Run) := do
     catch e => return .error s!"{file}: cannot read the primary file: {e}"
   ref.modify fun st => (st.note (.read file (some (Sha256.hexDigest source)))).entry m.timestamp file c (some (some source))
   let env := m.env
-  let result ← elaborateBytesWith (host l ref) env source file
+  -- The declarations' provenance takes the record's digests of the files
+  -- read through the host (#194), which hash the same bytes. The primary
+  -- file's is that of `source`, not of a read of the same path through the
+  -- host, which the record does not note again: it is left out.
+  let digests : IO (String → Option String) := do
+    let reads : Std.HashMap String String := (← ref.get).events.foldl (init := {}) fun m e =>
+      match e with
+      | .read p (some h) => if p == file then m else m.insert p h
+      | _ => m
+    return reads.get?
+  let result ← elaborateBytesWith (host l ref) env source file digests
   let st ← ref.get
   let env := { env with files := st.files }
   return .ok { file, source, env, record := { manifest := m.digest, main := file, events := st.events },

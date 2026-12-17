@@ -11,7 +11,8 @@
 #  2. the file, which includes headers from two roots and uses __FILE__,
 #     freezes to byte-identical literals in two runs at two explicit thread
 #     counts (1 and 8) and in the two checkouts, and the decoded literal
-#     equals elaborateBytes on the same input; so it does with a plain
+#     equals elaborateBytes on the same input, and keeps the provenance
+#     of the declarations (the record's hash of each file); so it does with a plain
 #     `lean` outside Lake, with no `lean` on the PATH and no LEAN_SYSROOT
 #     (include_c binds the toolchain roots under the running Lean's
 #     sysroot); and the consumer builds as a dependency of another package
@@ -33,7 +34,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 FIX="$ROOT/tests/embed/fixture"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-fail=0; pass=0; EXPECTED=25
+fail=0; pass=0; EXPECTED=26
 ok() { pass=$((pass+1)); }
 bad() { echo "FAIL $*"; fail=1; }
 
@@ -95,6 +96,7 @@ run_lean "$B" "$WORK/b2.log"
 da=$(digest "$WORK/a2.log")
 [ -n "$da" ] && [ "$(digest "$WORK/a3.log")" = "$da" ] && ok || bad "the literals of two runs at 1 and 8 threads differ"
 grep -q "decoded-equals true" "$WORK/a2.log" && ok || bad "the decoded literal differs from elaborateBytes"
+grep -q "provenance-frozen true" "$WORK/a2.log" && ok || bad "the literal lacks the declarations' provenance"
 [ "$(digest "$WORK/b2.log")" = "$da" ] && ok || bad "the literals of the two checkouts differ"
 grep -q "decoded-equals true" "$WORK/b2.log" && ok || bad "the decoded literal differs from elaborateBytes in b"
 # Shared types: each distinct type once in the literal (2 x 40 typedefs of

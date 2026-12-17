@@ -23,3 +23,14 @@ def lit : Embed.Included := include_c "main.c" using "../c/embed.json"
   match elaborateBytes r.env r.source r.file with
   | .ok e => logInfo m!"decoded-equals {Pinned.sameElaborated e lit.elaborated && e.program == lit.elaborated.program && r.record == lit.record}"
   | .error _ => logInfo "decoded-equals elaborateBytes-failed"
+
+-- The literal keeps each declaration's provenance (#194): `a`, declared in
+-- the header and defined in the primary file, has the record's hash of
+-- each, and neither is a system header.
+#eval show CommandElabM Unit from do
+  let reads := lit.record.events.toList.filterMap fun | .read p h => some (p, h) | _ => none
+  let ds := ((lit.elaborated.program.functions.find? (·.name == "a")).map (·.declLocs.toList)).getD []
+  let want := ["inc/a.h", "src/main.c"].map fun f =>
+    (f, some ({ system := false, origin := .include, sha256 := (reads.lookup f).join } : Ast.DeclProvenance))
+  let ok := ds.map (fun d => (d.loc.file, d.provenance)) == want && want.all (·.2.any (·.sha256.isSome))
+  logInfo m!"provenance-frozen {ok}"

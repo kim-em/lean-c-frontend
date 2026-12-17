@@ -49,9 +49,12 @@ def withoutWarnings (ds : Array Diagnostic) : Array Diagnostic := Id.run do
   return out
 
 /-- Lex, parse, elaborate and check preprocessed text (`name` is the main
-file's name), after the preprocessor's diagnostics `cppDiags`. -/
+file's name), after the preprocessor's diagnostics `cppDiags`. The
+declarations get their provenance (`annotateProvenance`, with the digests
+`known` of the files read, when the caller has them). -/
 def elaboratePreprocessed (opts : Options) (name text : String)
-    (prov? : Option InternalCpp.Provenance) (cppDiags : Array Diagnostic := #[]) :
+    (prov? : Option InternalCpp.Provenance) (cppDiags : Array Diagnostic := #[])
+    (known : String → Option String := fun _ => none) :
     Except (Array Diagnostic) Elaborated :=
   let shown (ds : Array Diagnostic) := if opts.noWarnings then withoutWarnings ds else ds
   let (toks, lexDiags, origins) := lexPreprocessed opts.dialect name text prov?
@@ -60,6 +63,7 @@ def elaboratePreprocessed (opts : Options) (name text : String)
   let front := cppDiags ++ TokenOrigins.annotate origins (lexDiags.map (lexDiagnostic opts) ++ parseDiags)
   if front.any (·.severity == .error) then .error (shown front) else
   let (p, ds) := Elab.elaborate opts sys tu
+  let p := annotateProvenance toks origins p known
   let diags := front ++ TokenOrigins.annotate origins ds
   if diags.any (·.severity == .error) then .error (shown diags) else
   match Check.checkWellTyped opts.target p with
@@ -88,14 +92,19 @@ def elaborate (env : Env) (source : String) (file : String := "<input>") :
   elaborateBytes env source.toUTF8 file
 
 /-- `elaborateBytes`, but with the preprocessor reading files through
-`host` instead of `env.files` (`env` still gives everything else). -/
+`host` instead of `env.files` (`env` still gives everything else). After
+preprocessing, `digests` may give the SHA-256 of the bytes `host` gave for
+each file name, which the declarations' provenance then uses instead of
+hashing them again (`annotateProvenance`). -/
 def elaborateBytesWith (host : InternalCpp.Host IO.RealWorld) (env : Env) (source : ByteArray)
-    (file : String := "<input>") : IO (Except (Array Diagnostic) Elaborated) := do
+    (file : String := "<input>") (digests : IO (String → Option String) := pure fun _ => none) :
+    IO (Except (Array Diagnostic) Elaborated) := do
   let cfg := env.config (track := true) (collect := false)
   let (r, _) ← InternalCpp.runCore host cfg env.predefined env.macros env.preIncludes file (some source)
   if !r.ok then
     return .error (if env.noWarnings then withoutWarnings r.diagnostics else r.diagnostics)
   return elaboratePreprocessed env.toOptions (displayName file) r.text r.provenance r.diagnostics
+    (← digests)
 
 /-- `elaborateBytes`, but a file that the environment lacks is read from
 the disk (relative names from the working directory) when the

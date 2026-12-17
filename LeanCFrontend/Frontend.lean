@@ -7,6 +7,7 @@ import LeanCFrontend.Preprocess.Internal
 import LeanCFrontend.Syntax.Parser
 import LeanCFrontend.Elab.Decl
 import LeanCFrontend.Util.Str
+import LeanCFrontend.Util.Sha256
 
 /-!
 # The frontend driver
@@ -154,6 +155,83 @@ is `InternalCpp.Provenance.expansions`. -/
 def TokenOrigins.exp (o : TokenOrigins) (t : Syntax.Token) : Nat :=
   if t.pp == 0 then 0 else o.prov.exps[t.pp - 1]?.getD 0
 
+/-- The token of `toks` (in the order of the text, as the lexer gives them)
+that starts at the byte offset `off` of the text, if any. -/
+def tokenAt? (toks : Array Syntax.Token) (off : Nat) : Option Syntax.Token := Id.run do
+  let mut lo := 0
+  let mut hi := toks.size
+  -- Each step halves `hi - lo`.
+  for _ in [0:64] do
+    if lo ≥ hi then break
+    let mid := (lo + hi) / 2
+    let t := toks[mid]!
+    if t.pos.offset == off then return some t
+    if t.pos.offset < off then lo := mid + 1 else hi := mid
+  return none
+
+/-- The provenance of a declaration whose identifier is the token `t`
+(`Ast.DeclProvenance`), with the digests of the physical files computed so
+far, by source of bytes. With the built-in preprocessor's provenance, the system
+context and the file are those of the token's expansion site
+(`InternalCpp.Provenance.site?`); otherwise, and for a token the lexer read
+differently from the preprocessor, they come from the line markers: the
+flag of the one before the token. `known` gives the digests already
+computed of the files read through the host, by name
+(`annotateProvenance`). -/
+def tokenProvenance (o? : Option TokenOrigins) (known : String → Option String)
+    (digests : Std.HashMap Nat (Option String))
+    (t : Syntax.Token) : Ast.DeclProvenance × Std.HashMap Nat (Option String) :=
+  -- The flag of the line marker that governs the token (the last one
+  -- before it), whatever an earlier marker said of the file.
+  let fromMarkers : Ast.DeclProvenance := { system := t.sysHeader, origin := .marker }
+  match o? with
+  | none => (fromMarkers, digests)
+  | some o =>
+    if t.pp == 0 then (fromMarkers, digests) else
+    match o.prov.site? (t.pp - 1) with
+    | none => (fromMarkers, digests)
+    | some (src, sys) =>
+      let (h, digests) := match digests.get? src with
+        | some h => (h, digests)
+        | none =>
+          let h := match o.prov.sources[src]? with
+            | some (name, some b) =>
+              -- `known` names files read through the host, not the main
+              -- file's buffer (source 0), which may share a name with one.
+              match if src == 0 then none else known name with
+              | some h => h
+              | none => Sha256.hexDigest b
+            | _ => none
+          (h, digests.insert src h)
+      ({ system := sys, origin := .include, sha256 := h }, digests)
+
+/-- Give every declaration of an object or function of `p` (those of the
+names that share a symbol, `sharedGlobals` and `sharedFunctions`, included)
+its provenance
+(`Ast.DeclLoc.provenance`), from the token of its identifier among `toks`,
+the lexed text (found by its offset, `SrcPos.offset`), and the built-in
+preprocessor's provenance `o?`. Each source of bytes (the main file's
+buffer, or a file read through the host) is hashed once, and only one with
+a declaration, unless `known` gives the SHA-256 of the bytes the
+preprocessor read through its host under that name (a pinned run's record
+has them, `Pinned.run`). -/
+def annotateProvenance (toks : Array Syntax.Token) (o? : Option TokenOrigins) (p : Ast.Program)
+    (known : String → Option String := fun _ => none) : Ast.Program :=
+  let annotate (ds : Array Ast.DeclLoc) : StateM (Std.HashMap Nat (Option String)) (Array Ast.DeclLoc) :=
+    ds.mapM fun d => do
+      let some t := tokenAt? toks d.loc.offset | return d
+      let (pv, digests) := tokenProvenance o? known (← get) t
+      set digests
+      return { d with provenance := some pv }
+  let go : StateM (Std.HashMap Nat (Option String)) Ast.Program := do
+    let globals ← p.globals.mapM fun g => return { g with declLocs := ← annotate g.declLocs }
+    let functions ← p.functions.mapM fun f => return { f with declLocs := ← annotate f.declLocs }
+    let sharedGlobals ← p.sharedGlobals.mapM fun g => return { g with declLocs := ← annotate g.declLocs }
+    let sharedFunctions ← p.sharedFunctions.mapM fun f =>
+      return { f with declLocs := ← annotate f.declLocs }
+    return { p with globals, functions, sharedGlobals, sharedFunctions }
+  go.run' {} |>.run
+
 /-- Give each diagnostic located at a token produced by macro replacement
 the notes "in expansion of macro M" of that token's expansion chain, and
 that chain as its `expansion`. -/
@@ -200,16 +278,18 @@ where
               systemFiles := sys, tokens := toks, origins }, origins)
 
 /-- Preprocess, parse and elaborate a file. Elaboration runs only when
-parsing produced no errors. -/
+parsing produced no errors. The declarations get their provenance
+(`annotateProvenance`). -/
 def elaborateFile (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String) :
     IO (Array Diagnostic × Option Ast.Program) := do
   let (r, origins) ← parseFile.parseFileWithOrigins env opts file
-  -- The tokens are not needed after parsing: only these fields are kept.
+  -- After parsing, the tokens are needed only for the declarations'
+  -- provenance (`annotateProvenance`).
   let diags := r.diagnostics
   let sys := r.systemFiles
   let some tu := r.tu | return (diags, none)
   if diags.any (·.severity == .error) then return (diags, none)
   let (p, ds) := Elab.elaborate opts sys tu
-  return (diags ++ TokenOrigins.annotate origins ds, some p)
+  return (diags ++ TokenOrigins.annotate origins ds, some (annotateProvenance r.tokens origins p))
 
 end LeanCFrontend

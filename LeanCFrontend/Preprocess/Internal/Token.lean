@@ -78,6 +78,13 @@ structure Tok where
   obeg : Nat := 0
   oend : Nat := 0
   origin : SpellKind := .spelled
+  /-- The expansion site, for declaration provenance: for a token lexed
+  from a file, that file's source of bytes (`FileState.source`) and
+  whether it was a system header by its include context when the token's
+  line was read, as `2 * (1 + source) + sys`; for a token produced by macro
+  replacement, that of the outermost invocation's name; 0 for none (a
+  token lexed from the text of a predefined or command-line macro). -/
+  site : Nat := 0
   deriving Inhabited, Repr
 
 /-- The identifier that a spelling with universal character names denotes

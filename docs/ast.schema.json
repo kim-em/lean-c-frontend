@@ -199,7 +199,7 @@
       "maximum": 9007199254740991
     },
     "declLoc": {
-      "description": "One declaration of an object or function: the position of its identifier, file or block scope, what this declaration alone is (a definition, a tentative definition or a declaration), the storage-class specifier as written, and, true only, whether it is an implicit declaration of a function at a call; then the alignments the declaration itself specifies with _Alignas (or C23 alignas) and with GCC's aligned attribute, each optional and absent without one (#111).",
+      "description": "One declaration of an object or function: the position of its identifier, file or block scope, what this declaration alone is (a definition, a tentative definition or a declaration), the storage-class specifier as written, and, true only, whether it is an implicit declaration of a function at a call; then the alignments the declaration itself specifies with _Alignas (or C23 alignas) and with GCC's aligned attribute, each optional and absent without one (#111); the typedef names it was written with (spelling, #193); and its provenance (#194).",
       "type": "object",
       "properties": {
         "loc": {
@@ -258,6 +258,51 @@
             }
           },
           "additionalProperties": false
+        },
+        "provenance": {
+          "description": "Where this declaration comes from (#194; docs/AST.md, Objects, Declaration provenance), for the expansion site of its identifier (the identifier's own position, loc, or for one produced by macro replacement that of the outermost invocation): system, whether it is in system-header context; origin, how that was decided: include, by the built-in preprocessor, from the include context of the file being read there (a file found through a system directory, a quoted include of a sibling of a system header, or after #pragma GCC system_header or a line marker with flag 3 in it), or marker, from the line markers of the external preprocessor's output (the flag 3 of the last marker before the identifier); and sha256, the SHA-256 of the bytes of the physical file read there, whatever #line says, as 64 lower-case hexadecimal digits, absent when the route has no bytes for that file (always with origin marker, which has no sha256, and for the standard input). Absent when no token gave it; the frontend's outputs always have it.",
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "system": {
+                  "type": "boolean"
+                },
+                "origin": {
+                  "enum": [
+                    "include"
+                  ]
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              },
+              "required": [
+                "system",
+                "origin"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "system": {
+                  "type": "boolean"
+                },
+                "origin": {
+                  "enum": [
+                    "marker"
+                  ]
+                }
+              },
+              "required": [
+                "system",
+                "origin"
+              ],
+              "additionalProperties": false
+            }
+          ]
         }
       },
       "required": [

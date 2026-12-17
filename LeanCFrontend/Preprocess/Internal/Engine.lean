@@ -130,7 +130,8 @@ def fatal (id msg : String) (t? : Option Tok) : PPM ω α := do
   throw (IO.userError abortMessage)
 
 def lexCfgOf (cfg : Config) (f : FileState) : LexCfg :=
-  { trigraphs := cfg.trigraphs, c23 := cfg.c23, unicodePrefixes := cfg.dialect.hasUnicodeLiterals, sfile := f.fid, lineDelta := f.delta, sys := f.sys, ofile := f.ofid + 1 }
+  { trigraphs := cfg.trigraphs, c23 := cfg.c23, unicodePrefixes := cfg.dialect.hasUnicodeLiterals, sfile := f.fid, lineDelta := f.delta, sys := f.sys, ofile := f.ofid + 1,
+    site := 2 * (f.source + 1) + (if f.sys then 1 else 0) }
 
 /-- Count tokens produced by replacement against the limit. -/
 def addWork (n : Nat) (at_ : Tok) : PPM ω Unit := do
@@ -210,7 +211,8 @@ def emit (t : Tok) : PPM ω Unit := do
                 trackSpellFiles := st.trackSpellFiles.push (packSpell t.ofile t.origin),
                 trackSpellBegs := st.trackSpellBegs.push t.obeg,
                 trackSpellEnds := st.trackSpellEnds.push t.oend,
-                trackOuts := st.trackOuts.push (packOut (w.buf.utf8ByteSize - len) len) }
+                trackOuts := st.trackOuts.push (packOut (w.buf.utf8ByteSize - len) len),
+                trackSites := st.trackSites.push t.site }
   checkOutput (some t)
   flushDeferred
 
@@ -664,7 +666,7 @@ partial def collectArgs (m : Macro) (name : Tok) : PPM ω (Option (Array (Array 
   -- sees, as in GCC).
   if name.exp != 0 then
     args := args.map fun a => a.map fun t =>
-      { t with pfile := name.pfile, pline := name.pline, pcol := name.pcol }
+      { t with pfile := name.pfile, pline := name.pline, pcol := name.pcol, site := name.site }
   return some (args, omitted)
 
 /-- Macro-replace tokens on their own. Returns the result and the white
@@ -701,7 +703,7 @@ partial def expandObj (m : Macro) (name : Tok) : PPM ω Unit := do
     let ts := m.body.mapIdx fun i t =>
       let t := fromPredefined t name
       { t with ws := if i == 0 then name.ws else t.ws, pfile := name.pfile, pline := name.pline,
-               pcol := name.pcol, exp := rec_ }
+               pcol := name.pcol, exp := rec_, site := name.site }
     pushExpansion m ts (ts.isEmpty && name.ws) name
 
 /-- Replace a function-like macro. -/
@@ -759,7 +761,7 @@ partial def substitute (m : Macro) (name : Tok) (rec_ : Nat) (args : Array (Arra
   let fromBody (t : Tok) : Tok :=
     let t := fromPredefined t name
     { t with pfile := name.pfile, pline := name.pline, pcol := name.pcol, exp := rec_,
-             painted := t.painted }
+             painted := t.painted, site := name.site }
   -- Argument records, one per expansion record of the argument's tokens.
   let mut argRecs : HashMap Nat Nat := {}
   let mut out : Array Tok := #[]
@@ -887,7 +889,8 @@ where
           let r ← newExp m.name name (arg := true) (inner := t.exp)
           recs := recs.insert t.exp r
           pure r
-      out := out.push { t with pfile := name.pfile, pline := name.pline, pcol := name.pcol, exp := r }
+      out := out.push { t with pfile := name.pfile, pline := name.pline, pcol := name.pcol, exp := r,
+                                site := name.site }
     return (out, recs)
   /-- Append a sequence, pasting its first token to the last one when a
   `##` precedes it. -/
@@ -1092,7 +1095,7 @@ partial def pragmaOperator (t : Tok) : PPM ω Unit := do
   let (ts, _, _) := lexText text { trigraphs := false, c23 := st.cfg.c23, unicodePrefixes := st.cfg.dialect.hasUnicodeLiterals, sfile := t.sfile }
   let ts := ts.map fun x =>
     { x with sline := t.sline, col := t.col, pfile := t.pfile, pline := t.pline, pcol := t.pcol,
-             sys := t.sys, exp := t.exp }
+             sys := t.sys, exp := t.exp, site := t.site }
   pragma ts t
 
 /-- A pragma (the tokens after `pragma`), at the position of `at_`. The
@@ -1673,8 +1676,19 @@ partial def pushFile (path key : String) (bytes : ByteArray) (sys : Bool) (idx :
     (kind : FileKind) : PPM ω Unit := do
   let fid ← internName path
   let src := Src.ofBytes bytes (← get).cfg.trigraphs
+  -- The file's bytes, keyed by the path the host read them from (the
+  -- main file's buffer is apart, `runCore`).
+  let st ← get
+  let (source, st) := if !st.cfg.track then (0, st) else
+    match st.trackSourceIds.get? path with
+    | some i => (i, st)
+    | none =>
+      let i := st.trackSources.size
+      (i, { st with trackSources := st.trackSources.push (path, some bytes),
+                    trackSourceIds := st.trackSourceIds.insert path i })
+  set st
   let f : FileState := { src, lp := { pos := 0, line := 1 }, fid, ofid := fid, path, key, sys,
-                         dirIdx := idx, kind }
+                         dirIdx := idx, kind, source }
   modify fun st => { st with files := st.files.push f, line := #[], lineIdx := 0,
                              w := st.w.enter st.names fid sys }
   checkOutput none
@@ -1699,7 +1713,7 @@ partial def embedDirective (rest : Array Tok) (d : Tok) : PPM ω Unit := do
   onQuery (.embed "#embed" path ps.limit true (some n))
   let at_ := { d with ws := true }
   let place (t : Tok) : Tok :=
-    { t with pfile := d.pfile, pline := d.pline, pcol := d.pcol, sys := d.sys }
+    { t with pfile := d.pfile, pline := d.pline, pcol := d.pcol, sys := d.sys, site := d.site }
   let mut out : Array Tok := #[]
   if n == 0 then
     out := ps.ifEmpty.map place

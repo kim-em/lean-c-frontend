@@ -824,6 +824,9 @@ Each `GlobalVar` records:
   2};` with `typedef int A[];`, completed to `int[2]`), none without one.
   The object's own type has its definition's, or else its first
   declaration's.
+  Each also records its `provenance` (#194, *Declaration provenance*
+  below), so that a declaration in a system header and a definition in a
+  program's file are both identified.
   The object's `loc` is among them, and so is `outputLoc`,
   except for the one position that is not a declaration of the object: a
   thread-local object (or one with a `section`) first declared at block
@@ -839,6 +842,59 @@ conversion and decay (so without qualifiers or atomicity), plus the
 declaration's qualifiers; it needs a single plain declarator and an
 initialiser (`decl.auto-type`). It leaves no trace in the AST beyond the
 object's type. C23's `auto` type inference is not supported.
+
+**Declaration provenance** (#194). Every `DeclLoc` of an object or a
+function has a `provenance` (`DeclProvenance`), which the frontend's entry
+points (`elaborate`, `elaborateBytes`, `elaborateFile`, `include_c`, and
+`lean-cfront --emit=json`) set from the preprocessor's record of the
+identifier's token; it is none only in a program elaborated from a syntax
+tree without its tokens (`Elab.elaborate`). It describes the identifier's
+*expansion site*: the identifier itself, or for one produced by macro
+replacement the outermost invocation that produced it. Its presumed file
+and line are those of `loc`. It records:
+
+- `system`, whether the expansion site is in system-header context. This
+  is not the token's own system-header flag, which follows the token's
+  spelling and is unchanged: with `#define D int d` in a system header,
+  `D;` in a program's file declares `d` outside system-header context,
+  though its tokens are a system header's. With the built-in preprocessor
+  it is the include context of the file being read at the expansion site:
+  a file found through a system directory of the search list, a file
+  included with quotes from a system header and found in its directory (a
+  sibling, which inherits its context), and the rest of a file after
+  `#pragma GCC system_header` or after a line marker with flag 3 in it, as
+  it was when the identifier's line (or the outermost invocation's name)
+  was read, before any lookahead past it; a header found through `-I` is
+  not one otherwise. With the external
+  preprocessor, which leaves only line markers, it is the flag 3 of the
+  marker that governs the identifier, the last one before it, whatever an
+  earlier marker said of the same file (so after `# 1 "h.h" 1 3` and then
+  `# 10 "h.h"`, a declaration is not in system-header context); GCC writes
+  such a marker after `#pragma GCC system_header`. The markers cannot tell an expansion site from a
+  spelling, so this route can differ from the built-in one for an
+  identifier spelled in a macro of the other kind of file;
+- `origin`, how `system` was decided: `include` (the built-in
+  preprocessor's include context) or `marker` (line markers);
+- `sha256`, the SHA-256 of the bytes of the physical file read at the
+  expansion site, as 64 lower-case hexadecimal digits: the bytes the
+  preprocessor read there (the buffer given for the main file, even when
+  a file of the same name is also read, or the file read through its
+  host), whatever `#line` or a line marker in it says the
+  presumed file is, and its raw bytes, before trigraphs and line splices
+  are removed. It is none when the preprocessing route has no bytes for
+  that file: with the external preprocessor, and for the standard input.
+  In a pinned environment it is the record's hash of the file
+  (`LeanCFrontend.Pinned`, *Embedding C in Lean*), so a consumer can tell
+  which declarations came from which pinned header. SHA-256 is a pure Lean
+  implementation (`LeanCFrontend.Sha256`).
+
+So with `-I inc` and `inc/u.h` holding the lines `int a;`, `#pragma GCC
+system_header` and `int b;`, `a` has `system` false and `b` true, both
+with `u.h`'s hash; after
+`#line 50 "other.h"` in `main.c`, a declaration is at `other.h:50` with
+`main.c`'s hash. A program's JSON encoding and its frozen literal keep the
+provenance exactly; `--emit=c` cannot carry it, and its round trip ignores
+it (*Idempotence*).
 
 ### Functions
 
@@ -884,7 +940,8 @@ declaration without a prototype, except an old-style definition, whose
 `params` are its parameter declarations' names in the order of its
 identifier list; and `type`, the typedef name of
 function type the declarator is, for `F f;` (whose `ret` and `params` are
-then those `F`'s type was written with). The function's type has the
+then those `F`'s type was written with), and `provenance`, as for objects
+(*Declaration provenance*). The function's type has the
 definition's names, or else the first declaration's (*Types*); an implicit declaration, which
 writes none, is a `declaration` with no storage-class specifier and
 `implicit` true, at block scope, or at file scope for a call in a type at
@@ -3516,7 +3573,9 @@ the layouts are those of the original.
 Elaborating the output gives back the program, modulo this
 normalisation:
 
-- source locations; fresh and mangled names; the order of the tables
+- source locations, with the declarations' provenance (*Declaration
+  provenance*), which the output cannot carry; fresh and mangled names;
+  the order of the tables
   (composites defined inline get their entries later);
 - string literals become internal-linkage globals `__str_N` (without
   file-scope `asm`), lifted block
@@ -3916,7 +3975,12 @@ written before them decodes as declarations without alignment
 specifiers), and the optional `"spelling":{"type":S,"ret":S,"params":[S|null...]}`
 (#193), each of its members optional (absent means none, or for
 `params` empty), and the whole omitted when it has none; a document written
-before it decodes as declarations without typedef names. The decoder
+before it decodes as declarations without typedef names. Then the optional
+`"provenance":{"system":B,"origin":"include"|"marker","sha256":S}` (#194;
+*Declaration provenance*), with `sha256` omitted when it is none; the
+whole is omitted when it is none, and a document written before it decodes
+as declarations without provenance. The decoder rejects a `sha256` that is
+not 64 lower-case hexadecimal digits, and one with the origin `marker`. The decoder
 rejects an empty `spelling`, a `params` whose elements are all `null`, and an implicit declaration that is not a
 `declaration` without a storage-class specifier, a tentative definition at
 block scope or with `extern`, and facts impossible for the entity: for an

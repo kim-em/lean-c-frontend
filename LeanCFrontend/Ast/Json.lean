@@ -146,6 +146,10 @@ instance : JsonEnum DeclStorage where
   all := [.none, .extern, .static]
   name | .none => "none" | .extern => "extern" | .static => "static"
 
+instance : JsonEnum SysOrigin where
+  all := [.include, .marker]
+  name | .include => "include" | .marker => "marker"
+
 instance : JsonEnum FunctionDef where
   all := [.none, .external, .inlineOnly, .internal]
   name
@@ -1124,6 +1128,13 @@ def wSpelling (sp : Spelling) : EncM Unit := do
     ms[i].2
   close
 
+/-- A declaration's provenance (`DeclLoc.provenance`), its hash omitted
+when absent. -/
+def wDeclProvenance (pv : DeclProvenance) : EncM Unit := do
+  openObj "system"; wBool pv.system; key "origin"; wEnum pv.origin
+  if let some h := pv.sha256 then key "sha256"; wStr h
+  close
+
 def wDeclLoc (d : DeclLoc) : EncM Unit := do
   openObj "loc"; wPos d.loc; key "scope"; wEnum d.scope; key "status"; wEnum d.status
   key "storage"; wEnum d.storage
@@ -1133,6 +1144,8 @@ def wDeclLoc (d : DeclLoc) : EncM Unit := do
   if let some n := d.gnuAligned then key "gnuAligned"; wNat n
   -- Optional, omitted when it has no typedef name (#193).
   if d.spelling != {} then key "spelling"; wSpelling d.spelling
+  -- Optional, omitted when absent (#194).
+  if let some pv := d.provenance then key "provenance"; wDeclProvenance pv
   close
 
 def wGlobal (g : GlobalVar) : EncM Unit := do
@@ -2060,9 +2073,26 @@ def decSpelling (j : Json) : DecM Spelling := do
     fail "the parameters' typedef names (params) are omitted when none has one"
   return sp
 
+/-- A SHA-256 digest: 64 lower-case hexadecimal digits. -/
+def decSha256 (j : Json) : DecM String := do
+  let h ← decStr j
+  unless h.length == 64 && h.all (fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')) do
+    fail "a SHA-256 digest is 64 lower-case hexadecimal digits"
+  return h
+
+/-- A declaration's provenance (`wDeclProvenance`). -/
+def decDeclProvenance (j : Json) : DecM DeclProvenance := do
+  let fs ← fieldsOpt j "a declaration's provenance" #["system", "origin"] #["sha256"]
+  let pv : DeclProvenance :=
+    { system := ← fld fs "system" decBool, origin := ← fld fs "origin" (decEnum "provenance origin"),
+      sha256 := ← fldD fs "sha256" none (some <$> decSha256 ·) }
+  if pv.origin == .marker && pv.sha256.isSome then
+    fail "a declaration whose provenance comes from line markers has no file hash"
+  return pv
+
 def decDeclLoc (j : Json) : DecM DeclLoc := do
   let fs ← fieldsOpt j "a declaration" #["loc", "scope", "status", "storage"]
-    #["implicit", "alignas", "gnuAligned", "spelling"]
+    #["implicit", "alignas", "gnuAligned", "spelling", "provenance"]
   let d : DeclLoc :=
     { loc := ← fld fs "loc" decPos, scope := ← fld fs "scope" (decEnum "declaration scope"),
       status := ← fld fs "status" (decEnum "definition status"),
@@ -2070,7 +2100,8 @@ def decDeclLoc (j : Json) : DecM DeclLoc := do
       implicit := ← fldD fs "implicit" false decBool,
       alignas := ← fldD fs "alignas" none decExplicitAlign,
       gnuAligned := ← fldD fs "gnuAligned" none decExplicitAlign,
-      spelling := ← fldD fs "spelling" {} decSpelling }
+      spelling := ← fldD fs "spelling" {} decSpelling,
+      provenance := ← fldD fs "provenance" none (some <$> decDeclProvenance ·) }
   if d.implicit && (d.status, d.storage) != (.declaration, .none) then
     fail "an implicit declaration is a declaration without a storage-class specifier"
   if d.implicit && (d.alignas.isSome || d.gnuAligned.isSome) then
