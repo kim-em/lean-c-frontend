@@ -666,8 +666,9 @@ GNU extensions required for glibc and common code:
     refinement, but the normalization does not equate the tags: it
     compares them directionally, accepting a read-back tag equal to the
     original, or stronger only on a node where the printer contract
-    permits strengthening (a moved bound in an external-linkage
-    inline-only definition), and rejecting any weakening (`wrapped`
+    permits strengthening (any such node in an external-linkage
+    inline-only definition, a moved bound or a body builtin, which must
+    use the in-place template), and rejecting any weakening (`wrapped`
     read back as `bare`, which can make a defined sibling read and write
     undefined). The printer does not strengthen a node it can print with
     its own tag. Fixtures whose operands have order-dependent observations list
@@ -1248,9 +1249,11 @@ bug.
   readback, for example) keeps the in-place template even where a
   static helper could be referenced, since a helper would leave its
   operands unsequenced. The linkage only decides when the printer may
-  strengthen a tag: a `bare` or `wrapped` bound uses its helper in an
-  ordinary function, and the in-place template only where no helper may
-  be referenced (an external-linkage inline-only definition), the one
+  strengthen a tag: in an ordinary function a `bare` bound uses the
+  direct helper and a `wrapped` bound keeps the wrapper (a direct helper
+  would read back as `bare`), and the in-place template is used for
+  either only where no helper may be referenced (an external-linkage
+  inline-only definition, its body's own builtins included), the one
   place the printer strengthens sequencing. An
   unflagged `bare` builtin has no GCC spelling, so in an ordinary
   function's body (a moved bound included, or
@@ -1985,7 +1988,7 @@ requests.
 | `lean-verified-c-compiler` 9 (VLAs, TLS, atomics, inline asm) | `lean-c-frontend` 9, 10 and 13, and `lean-verified-asm` 10 and 11 |
 | `lean-verified-c-compiler` 14, first exit (the C-level part) | nothing from another repository (it tests the mixed-role rejection with supplied occurrence lists); obtaining occurrence roles from real preprocessing, and testing origin-aware pruning, wait on `lean-c-frontend` 16 |
 | `lean-verified-c-compiler` 14, slices that do not consume the frozen-AST API (memory-aware contracts, contract libraries, foreign storage announcements, the source FOLLOWUP-7 step, and compiler-side `toImage` with its loaded-call fixture over post-intake units) | nothing from another repository |
-| `lean-verified-c-compiler` 14, the rest | `lean-c-frontend` 16; for the emitted-C exit (and milestone 12's bootstrap), also elaboration of GNU static flexible-array initialisers (`.m_data = "hello"` in a `lean_string_object`, which this frontend rejects today as `unsupported.flexible-init`), a separate deliverable not part of milestone 16, requested in #214, which those gates need in the compiler's pinned revision (with a follow-up repin if it lands after the CFrontend repin); and the compiler-side prerequisites that kim-em/lean-verified-c-compiler#236 owns (milestone 14, *Prerequisites*): its driver's built-in preprocessing (kim-em/lean-verified-c-compiler#215) and pinned-environment modes, for the frozen-AST versus source parity exit and for the builtins-off emitted-C fixtures and bootstrap, and the lvcc CFrontend repin PR (to be opened, targeting published `main`), then a later repin to the frontend commit that completes milestone 16 (not a gate on this repository's publication or the compiler's first exit) |
+| `lean-verified-c-compiler` 14, the exits that consume the frozen-AST or pinned-elaboration API (as kim-em/lean-verified-c-compiler#236's Coordination row scopes them; not the inih or ordinary Lake PIE exits) | `lean-c-frontend` 16; for the emitted-C exit (and milestone 12's bootstrap), also elaboration of GNU static flexible-array initialisers (`.m_data = "hello"` in a `lean_string_object`, which this frontend rejects today as `unsupported.flexible-init`), a separate deliverable not part of milestone 16, requested in #214, which those gates need in the compiler's pinned revision (with a follow-up repin if it lands after the CFrontend repin); and the compiler-side prerequisites that kim-em/lean-verified-c-compiler#236 owns (milestone 14, *Prerequisites*): its driver's built-in preprocessing (kim-em/lean-verified-c-compiler#215) and pinned-environment modes, for the frozen-AST versus source parity exit and for the builtins-off emitted-C fixtures and bootstrap, and the lvcc CFrontend repin PR (to be opened, targeting published `main`), then a later repin to the frontend commit that completes milestone 16 (not a gate on this repository's publication or the compiler's first exit) |
 
 `lean-verified-c-compiler` milestone 1 unblocks `lean-verified-asm`'s
 integration gate, so it goes first. End-to-end tests of
