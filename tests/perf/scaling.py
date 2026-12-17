@@ -780,7 +780,14 @@ SHAPES = [
     # development host.
     ("callback-globals", gen_callback_globals, [64000, 128000, 256000]),
     ("array-lengths", gen_array_lengths, [2000, 4000, 8000, 16000]),
-    ("block-deep-chains", gen_block_deep_chains, [500, 1000, 2000]),
+    # block-deep-chains from 4000: below that its JSON encoding is under the
+    # step of the program outgrowing the caches (issue #240: 2.6 to 2.9 per
+    # doubling from 500 to 4000, for exactly twice the instructions, 259M,
+    # 520M, 1041M, 2112M and 4230M from 500 to 8000 on an AMD EPYC 9R14
+    # host, and cache misses growing by 2.0 to 2.6 per doubling, mostly in
+    # the encoder's memo of equal pairs); 2.4 per doubling from 4000 to
+    # 16000 there. 0.9 GB at 8000, 1.9 GB at 16000.
+    ("block-deep-chains", gen_block_deep_chains, [4000, 8000, 16000]),
     ("block-wide-params", gen_block_wide_params, [4000, 8000, 16000]),
     ("block-shared-chain", gen_block_shared_chain, [32000, 64000, 128000]),
     ("shared-tails", gen_shared_tails, [2000, 4000, 8000]),

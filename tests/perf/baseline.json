@@ -42,7 +42,7 @@
       "serialise": 1.968227664672377
     },
     "block-deep-chains [json]": {
-      "serialise": 1.9449830362472702
+      "serialise": 14.823533333827221
     },
     "block-shared-chain [json]": {
       "serialise": 0.848216814448487
@@ -1529,9 +1529,6 @@
       },
       "block-chains [json]": {
         "serialise": 1.4413904716949326
-      },
-      "block-deep-chains [json]": {
-        "serialise": 0.7965158368035492
       },
       "block-shared-chain [json]": {
         "serialise": 0.7134431577670229
