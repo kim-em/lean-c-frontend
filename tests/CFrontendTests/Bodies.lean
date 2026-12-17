@@ -396,6 +396,28 @@ def fileAsmTests : List TestCase :=
    check "bytes that are UTF-8 (must fail)" (!ok (withBytes "# a" #[0x61])) "the checker accepts them",
    check "bytes that are not the template (must fail)" (!ok (withBytes "# a" #[0xff])) "the checker accepts them"]
 
+/-- `++`, `--`, `+=` and `-=` on pointers to variable length arrays keep
+their dedicated nodes (#142; the program of
+`tests/interp/progs/vla_ptr_single_eval.c`). -/
+def vmPtrUpdateTests : List TestCase :=
+  let ok (q : Program) : Bool := (Check.checkWellTyped Target.x86_64_linux q).isOk
+  let (p, ds) := elabC "static int n = 4;
+    static int a[4][4];
+    static void put(int (**q)[4]) { *q = a + 2; }
+    int main(void) {
+      int (*p)[n] = a;
+      int r = (p++, 0) + (put(&p), 0);
+      int (*s)[n] = a;
+      r += (s += 1, 0) + (put(&s), 0);
+      return r;
+    }"
+  let ns := nodesOf p "main"
+  [checkEq "no errors" (errorIds ds) [],
+   check "the checker accepts it" (ok p),
+   checkEq "p++ is one vmPtrIncDec" (count ns (·.node matches .vmPtrIncDec ..)) 1,
+   checkEq "s += 1 is one vmPtrCompoundAssign" (count ns (·.node matches .vmPtrCompoundAssign ..)) 1,
+   check "neither is an assignment" (count ns (·.node matches .assign ..) == 0)]
+
 /-- The operand types of `sizeof` and `_Alignof`, VLA `sizeof`, and casts
 that need no conversion (#44). -/
 def typeQueryTests : List TestCase :=
@@ -1296,7 +1318,7 @@ def suites : List (String × List TestCase) :=
    ("integer types of widths in the checker", bitsCheckTests), ("bit-field promotion", bitFieldTests),
    ("parameter types", paramTests), ("va_list operands", vaListTests),
    ("variably modified statics", vmStaticTests), ("file-scope asm", fileAsmTests),
-   ("type queries and identity casts", typeQueryTests), ("embedder builtins", builtinTests),
+   ("type queries and identity casts", typeQueryTests), ("VLA pointer updates", vmPtrUpdateTests), ("embedder builtins", builtinTests),
    ("cast expressions", castFlagTests), ("variadic embedder builtins", variadicBuiltinTests),
    ("transparent unions", transparentTests), ("#pragma STDC FENV_ACCESS", fenvTests),
    ("source facts", sourceFactTests), ("declaration points", declPointTests),

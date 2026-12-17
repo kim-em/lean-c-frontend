@@ -1411,10 +1411,10 @@ partial def fenvChildSafe (safe : Bool) (n : ExprNode) : Bool :=
   if Elab.Fenv.flagged n then true else
   match n with
   | .assign .. | .compoundAssign .. | .ptrCompoundAssign .. | .intPtrAddAssign .. | .call .. | .builtin ..
-  | .vmPtrCompoundAssign .. | .vmPtrIncDec .. | .vlaBoundExpr .. | .vaArg _ | .compoundLit .. | .atomicLoad .. | .atomicStore .. | .atomicExchange .. | .atomicRMW ..
+  | .vmPtrCompoundAssign .. | .vmPtrIncDec .. | .vaArg _ | .compoundLit .. | .atomicLoad .. | .atomicStore .. | .atomicExchange .. | .atomicRMW ..
   | .atomicCompareExchange .. => true
   | .conv .toVoid _ _ _ => false
-  | .conv .. | .unary .. | .logNot _ | .cond .. | .comma .. | .stmtExpr .. => safe
+  | .conv .. | .unary .. | .logNot _ | .cond .. | .comma .. | .vlaBoundExpr .. | .stmtExpr .. => safe
   | _ => false
 
 /-- In the scope of `#pragma STDC FENV_ACCESS ON`, GCC (even with
@@ -1618,7 +1618,10 @@ partial def peNode (e : Expr) : M (String × Bool) := do
   | .vlaBoundExpr bn x r =>
     if c.inDecl then
       if let some s ← declTypeName e none then return s
-    let asg ← wrap (c.locals.getD bn (mangle bn) ++ " = " ++ (← pe x).1)
+    -- The size is stored, so used; `rest` is used as the node is
+    -- (`fenvChildSafe`), as the right operand of a comma.
+    let sz ← withReader (Ctx.fenv ({ · with fenvSafe := true })) (pe x)
+    let asg ← wrap (c.locals.getD bn (mangle bn) ++ " = " ++ sz.1)
     wrap (asg.1 ++ ", " ++ (← pe r).1)
   | .comma a b =>
     if c.inDecl then
