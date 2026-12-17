@@ -3327,7 +3327,14 @@ the layouts are those of the original.
   whole type, `__typeof__ (p) q`. Only when neither has the parameter's
   type is the bound printed as the earlier parameter's dimension, or,
   where that cannot be computed (elements of size 0, a function type), by
-  its size expression. When the body refers to
+  its size expression. An operand of `typeof` of
+  variably modified type that the entry evaluates between the bounds of
+  the parameters (`__typeof__ (p[i]) *q`, whose `(void) p[i]` comes
+  after `p`'s bounds and before those of later parameters) is printed in
+  the declarator of the parameter with that type, as `__typeof__` of the
+  operand (`const __typeof__ (p[i]) *q` with qualifiers added to the
+  elements), so that it is evaluated where the original evaluated it; one
+  after every bound stays in the body. When the body refers to
   its bounds, the declarator names the incoming parameter `a_in`, and the
   body sets each bound from the incoming type, `__vla_bound_N = sizeof
   (*a_in) / sizeof (*a_in)[0];` (C evaluated the expression once, on

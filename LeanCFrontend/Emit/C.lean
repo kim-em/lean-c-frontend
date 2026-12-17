@@ -2777,6 +2777,37 @@ partial def arrayWithBound (t : CType) (b : String) : Option CType :=
   | .array e n => if n == .variable b then some t else arrayWithBound e.ty b
   | _ => none
 
+/-- The qualifiers of the innermost element type of an array type. -/
+partial def innerElemQuals : CType → Quals
+  | .array e _ => match e.ty with
+    | .array .. => innerElemQuals e.ty
+    | _ => e.quals
+  | _ => {}
+
+/-- The array type `t` with `qs` added to its innermost element type (as
+qualifying `__typeof__` of an array type does, C11 6.7.3p9). -/
+partial def withInnerElemQuals (t : CType) (qs : Quals) : CType :=
+  match t with
+  | .array e n => match e.ty with
+    | .array .. => .array (.mk (withInnerElemQuals e.ty qs) e.quals e.written) n
+    | _ => .array (e.addQuals qs) n
+  | t => t
+
+/-- Where the type `t` of a parameter can be printed with `__typeof__` of
+an operand of the variably modified type `x` (a `typeof` operand that the
+entry evaluates, #207): the type reached through pointers and arrays that
+is `x`, or `x` with qualifiers added to its elements (`const __typeof__
+(*p) *q`), and those qualifiers. -/
+partial def typeofSite (t x : CType) : Option (CType × Quals) :=
+  let qs := innerElemQuals t
+  if t.same x then some (t, {})
+  else if (match t with | .array .. => true | _ => false) && t.same (withInnerElemQuals x qs) then
+    some (t, qs)
+  else match t with
+    | .pointer q => typeofSite q.ty x
+    | .array e _ => typeofSite e.ty x
+    | _ => none
+
 def isMainReturn (f : FunctionDecl) (s : Stmt) : Bool :=
   f.name == "main" && f.type.ret.ty == .int .int &&
     (match s with
@@ -2926,6 +2957,44 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
         if owner.contains pb then
           quotient := quotient.insert bn pb; skip := skip.insert i
     | _ => pure ()
+  -- The evaluations of `typeof` operands of variably modified type among
+  -- the parameters' bounds (`(void) (*p);` for `__typeof__ (*p) *q`), by
+  -- the parameter whose declarator prints them as `__typeof__` of the
+  -- operand, so that it is evaluated where the original evaluated it, after
+  -- the bounds of the earlier parameters and before those of the later
+  -- ones (#207): an evaluation that comes after the last such bound is
+  -- in the right place in the body.
+  let typeofEvals : Std.HashMap Nat (Array (Nat × Expr × CType × Quals)) := Id.run do
+    let mut own : Std.HashMap Nat (Array Nat) := {}
+    for (bn, (i, _)) in entry.toList do
+      if let some k := owner[bn]? then own := own.insert k ((own.getD k #[]).push i)
+    let lastBound := own.fold (fun m _ is => is.foldl max m) 0
+    let mut out : Std.HashMap Nat (Array (Nat × Expr × CType × Quals)) := {}
+    let mut minJ := 0
+    for h : i in [0:topBody.size] do
+      if i ≥ lastBound then break
+      let .expr e := topBody[i] | continue
+      let .conv .toVoid x _ _ := e.node | continue
+      -- (The operand, under its lvalue conversion or decay, `boundStmts`.)
+      let x := match x.node with
+        | .conv .lvalue y _ _ | .conv .arrayDecay y _ _ => y
+        | _ => x
+      if !x.ty.ty.isVM then continue
+      -- (In order, and each declarator prints one operand per type.)
+      let site := (List.range b.params.size).findSome? fun j => Id.run do
+        let some p := b.params[j]? | return none
+        if !declLater p || j < minJ then return none
+        for (k, is) in own.toList do
+          if k < j && is.any (· > i) then return none
+          if k ≥ j && is.any (· < i) then return none
+        let some (t, qs) := typeofSite p.var.type.ty x.ty.ty | return none
+        if (out.getD j #[]).any (·.2.2.1.same t) then return none
+        return some (j, t, qs)
+      if let some (j, t, qs) := site then
+        out := out.insert j ((out.getD j #[]).push (i, x, t, qs))
+        minJ := j
+    return out
+  let evalAt : Std.HashSet Nat := typeofEvals.fold (fun acc _ xs => xs.foldl (·.insert ·.1) acc) {}
   let referenced : Std.HashSet String :=
     if owner.isEmpty then {} else
     let viaType (acc : Std.HashSet String) (t : CType) :=
@@ -2941,7 +3010,9 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       | 0 => acc
       | fuel + 1 =>
         if h : i < topBody.size then
-          go (if skip.contains i then acc else foldS fe (fun acc _ => acc) acc topBody[i]) (i + 1) fuel
+          -- (Not the `typeof` operands the declarators print.)
+          go (if skip.contains i || evalAt.contains i then acc else foldS fe (fun acc _ => acc) acc topBody[i])
+            (i + 1) fuel
         else acc
     go acc 0 topBody.size
   let split (k : Nat) : Bool := match b.params[k]? with
@@ -3080,6 +3151,14 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       -- it has none that can be computed (behind a function type, or of
       -- elements of size 0), as its size expression again.
       let mut typeofs : List (CType × String) := []
+      -- (The `typeof` operands this declarator evaluates, #207, which
+      -- take precedence.)
+      let mut evalTypeofs : List (CType × String) := []
+      for (i, x, t, qs) in typeofEvals.getD k #[] do
+        let xs ← withReader (fun c => { c with locals := subst, sizeOfBound := sizes, inDecl := true }) (top x)
+        let qw := " ".intercalate (qualWords qs)
+        evalTypeofs := evalTypeofs ++ [(t, (if qw.isEmpty then "" else qw ++ " ") ++ s!"__typeof__ ({xs})")]
+        dropped := dropped.insert i
       let inTyQuals := if split k then { p.var.type.quals with volatile := false } else p.var.type.quals
       for bn in Elab.vmBounds p.var.type.ty do
         let some k' := owner[bn]? | continue
@@ -3110,7 +3189,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       let inTy := if split k then
           match p.var.type with | .mk t q w => QualType.mk t { q with volatile := false } w
         else p.var.type
-      ps := ps.set! k (paramDecl { c with locals := own, typeofs } p inTy (printedName k) len)
+      ps := ps.set! k (paramDecl { c with locals := own, typeofs := evalTypeofs ++ typeofs } p inTy (printedName k) len)
       for bn in bs do
         if let some d := dimOf.dimDesignator p.var.type.ty bn (printedName k) then
           sizes := sizes.insert bn d
