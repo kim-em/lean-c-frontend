@@ -186,6 +186,9 @@ structure ExpRec where
   /-- With `Config.track`, for an argument record: the record of the
   invocation whose argument it is. -/
   inv : Nat := 0
+  /-- With `Config.track`: the record of the outermost invocation in its
+  chain (`outermostRec`), kept when the record is made. -/
+  root : Nat := 0
   deriving Inhabited, Repr
 
 end LeanCFrontend.InternalCpp

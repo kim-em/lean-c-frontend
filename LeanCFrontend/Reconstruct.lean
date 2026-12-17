@@ -68,6 +68,7 @@ def Report.fail (r : Report) (msg : String) : Report :=
 def entryOf : NodeRef → Option Entry
   | .expr _ => some .expr
   | .stmt _ => some .stmt
+  | .item _ => some .blockItem
   | .externalDecl _ => some .externalDecl
   | _ => none
 
@@ -75,7 +76,7 @@ def entryOf : NodeRef → Option Entry
 equality). -/
 def same : NodeRef → Reparsed → Bool
   | .expr a, .expr b => a == b
-  | .stmt a, .stmt b => a == b
+  | .stmt a, .stmt b | .item a, .stmt b => a == b
   | .externalDecl a, .externalDecl b => a == b
   | _, _ => false
 
@@ -119,26 +120,117 @@ def MacroReplay.upTo (r : MacroReplay) (log : Array (Nat × String × Option Int
 
 def where_ (l : Loc) (n : NodeRef) : String := s!"{l.pos}: {n.kind} (tokens {l.first} to {l.last})"
 
+/-- The failures of a report as diagnostics, `internal.reconstruct`. -/
+def Report.diagnostics (r : Report) : Array Diagnostic :=
+  r.errors.map fun e => Diagnostic.error "internal.reconstruct" e
+
+/-- The bytes `a` to `b` of a file after translation phases 1 and 2, as
+the preprocessor reads them: trigraphs replaced (with `trigraphs`), then
+line splices removed. -/
+def logical (bs : ByteArray) (a b : Nat) (trigraphs : Bool) : ByteArray := Id.run do
+  let b := min b bs.size
+  let mut t := ByteArray.empty
+  let mut i := a
+  while i < b do
+    let c := bs[i]!
+    if trigraphs && c == 63 && i + 2 < b && bs[i + 1]! == 63 then
+      let m : UInt8 := match bs[i + 2]!.toNat.toUInt8 with
+        | 61 => 35 | 47 => 92 | 39 => 94 | 40 => 91 | 41 => 93 | 33 => 124 | 60 => 123
+        | 62 => 125 | 45 => 126 | _ => 0
+      if m != 0 then
+        t := t.push m; i := i + 3; continue
+    t := t.push c; i := i + 1
+  let mut out := ByteArray.empty
+  let mut j := 0
+  while j < t.size do
+    let c := t[j]!
+    if c == 92 then
+      let k := if j + 1 < t.size && t[j + 1]! == 13 then j + 2 else j + 1
+      if k < t.size && t[k]! == 10 then
+        j := k + 1; continue
+    out := out.push c; j := j + 1
+  return out
+
+/-- Whether `xs` (logical text, `logical`) from `p` is a parenthesized
+argument list that ends exactly at its end, or that a macro written last
+closes (`_Pragma("..." R)` with `#define R )`): white space, comments and
+directive lines (a `#pragma` between the arguments) skipped, string and
+character literals read whole. -/
+def argsToEnd (xs : ByteArray) (p : Nat) : Bool := Id.run do
+  let n := xs.size
+  let isWs (c : UInt8) : Bool := c == 32 || c == 9 || c == 10 || c == 13 || c == 11 || c == 12
+  let isIdent (c : UInt8) : Bool :=
+    (c ≥ 48 && c ≤ 57) || (c ≥ 65 && c ≤ 90) || (c ≥ 97 && c ≤ 122) || c == 95 || c ≥ 128
+  let mut i := p
+  let mut depth := 0
+  let mut lineStart := false
+  let mut lastSig : UInt8 := 0
+  while i < n do
+    let c := xs[i]!
+    if c == 10 then lineStart := true; i := i + 1; continue
+    if isWs c then i := i + 1; continue
+    if c == 47 && i + 1 < n && xs[i + 1]! == 42 then
+      i := i + 2
+      while i + 1 < n && !(xs[i]! == 42 && xs[i + 1]! == 47) do i := i + 1
+      i := i + 2; continue
+    if c == 47 && i + 1 < n && xs[i + 1]! == 47 then
+      while i < n && xs[i]! != 10 do i := i + 1
+      continue
+    if lineStart && c == 35 then
+      while i < n && xs[i]! != 10 do i := i + 1
+      continue
+    lineStart := false
+    if depth == 0 && c != 40 then return false
+    if c == 34 || c == 39 then
+      i := i + 1
+      while i < n && xs[i]! != c do
+        i := i + (if xs[i]! == 92 then 2 else 1)
+      i := i + 1; lastSig := c; continue
+    if c == 40 then depth := depth + 1
+    if c == 41 then
+      depth := depth - 1
+      if depth == 0 then
+        i := i + 1
+        -- Only white space may follow (none, as the range ends there).
+        while i < n && isWs xs[i]! do i := i + 1
+        return i == n
+    lastSig := c
+    i := i + 1
+  return depth > 0 && isIdent lastSig
+
 /-- The bytes `a` to `b` of a file, as text for messages. -/
 def shown (bs : ByteArray) (a b : Nat) : String :=
   let s := String.fromUTF8? (bs.extract a b) |>.getD "<not UTF-8>"
   if s.length > 200 then (s.take 200).toString ++ "..." else s
 
-/-- The nodes of the tree, and for each attribute, the specifier it is
-written in and the parentheses of its arguments (`Attribute.wrapper?`,
-`Attribute.args?`); an attribute without a specifier is a failure. -/
-def nodesWithParts (r : Report) (tu : TranslationUnit) (toks : Array Token) :
+/-- The nodes of the tree, with each attribute specifier that the parser
+read (`ParseLog.specifiers`, also an empty one, each once), and for each
+attribute the parentheses of its arguments (`Attribute.args?`); an
+attribute not inside a specifier is a failure. -/
+def nodesWithParts (r : Report) (tu : TranslationUnit) (toks : Array Token) (plog : ParseLog) :
     Report × Array (Loc × NodeRef) := Id.run do
   let mut r := r
-  let mut out := #[]
+  let specs := plog.specifiers
+  let mut out := specs.map fun w => (w, NodeRef.other "attribute specifier")
   for (l, n) in tu.nodes do
     out := out.push (l, n)
     if let .attribute a := n then
-      match a.wrapper? toks with
-      | some w =>
-        if w.first ≤ l.first && l.last ≤ w.last then out := out.push (w, .other "attribute specifier")
-        else r := r.fail s!"{where_ l n}: its specifier does not contain it"
-      | none => r := r.fail s!"{where_ l n}: no specifier found around it"
+      -- The last specifier that starts at or before it.
+      let mut lo := 0
+      let mut hi := specs.size
+      while lo < hi do
+        let mid := (lo + hi) / 2
+        if specs[mid]!.first ≤ l.first then lo := mid + 1 else hi := mid
+      -- Specifiers do not nest, but one can follow another inside an
+      -- attribute's arguments only through an expression: look back.
+      let mut found := false
+      let mut k := lo
+      while k > 0 && !found do
+        k := k - 1
+        let w := specs[k]!
+        if w.first ≤ l.first && l.last ≤ w.last then found := true
+        else if w.last < l.first then break
+      if !found then r := r.fail s!"{where_ l n}: no specifier found around it"
       match a, a.args? toks with
       | .mk _ _ _ .none _, _ => pure ()
       | _, some p => out := out.push (p, .other "attribute arguments")
@@ -150,7 +242,7 @@ def reparseCheck (d : Dialect) (r : Report) (l : Loc) (n : NodeRef) (e : Entry)
     (toks : Array Token) (top : HashMap String Nat) (ctx : Context) (ext : Bool) (text : String) :
     Report :=
   match reparse d toks e top ctx.scopes ext with
-  | .error msg => r.fail s!"{where_ l n}: its text does not re-parse ({msg}): {text}"
+  | .error dg => r.fail s!"{where_ l n}: its text does not re-parse ({dg.render}): {text}"
   | .ok x =>
     if same n x then { r with stats := { r.stats with reparsed := r.stats.reparsed + 1 } }
     else r.fail s!"{where_ l n}: its text re-parses to another node: {text}"
@@ -158,24 +250,18 @@ def reparseCheck (d : Dialect) (r : Report) (l : Loc) (n : NodeRef) (e : Entry)
 /-- The nodes checked token by token. -/
 def small : Nat := 256
 
-/-- A node's pieces are in order, without overlap, in each inclusion of
-each file. The files of the pieces form a stack: a piece of a file below
-the top returns to it, leaving the files above; a piece of a file not on
-the stack enters it afresh (an X-macro header read twice in one
-initialiser is two inclusions). Two inclusions of one file with no piece of
-the includer between them are taken as one, and fail if the second goes
-back. -/
+/-- A node's pieces are in order, without overlap, in each reading of
+each file (`SourcePiece.inclusion`: an X-macro header read twice in one
+initialiser is two readings). -/
 def checkOrder (r : Report) (l : Loc) (n : NodeRef) (ps : Array SourcePiece) : Report := Id.run do
-  -- (file id, the stop of its last piece)
-  let mut stack : Array (Nat × Nat) := #[]
+  let mut lastStop : HashMap (Nat × Nat) Nat := {}
   for p in ps do
     if p.stop ≤ p.start then return r.fail s!"{where_ l n}: an empty piece {reprStr p}"
-    match stack.findIdx? (·.1 == p.fileId) with
-    | some k =>
-      if p.start < stack[k]!.2 then
+    let key := (p.fileId, p.inclusion)
+    if let some s := lastStop.get? key then
+      if p.start < s then
         return r.fail s!"{where_ l n}: its pieces are not in source order, or overlap: {reprStr ps}"
-      stack := (stack.extract 0 k).push (p.fileId, p.stop)
-    | none => stack := stack.push (p.fileId, p.stop)
+    lastStop := lastStop.insert key p.stop
   return r
 
 /-- The checks of the pieces of one node (see the module doc). `units` are
@@ -187,7 +273,7 @@ def checkPieces (r : Report) (l : Loc) (n : NodeRef) (toks : Array Token)
   -- Each token's own piece is in the next piece, in order, and each piece
   -- is exactly the union of the tokens' pieces in it.
   let inside (p u : SourcePiece) : Bool :=
-    p.fileId == u.fileId && p.start ≤ u.start && u.stop ≤ p.stop &&
+    p.fileId == u.fileId && p.inclusion == u.inclusion && p.start ≤ u.start && u.stop ≤ p.stop &&
       (match p.kind, u.kind with
        | .spelled, .spelled => true
        | a, b => a == b)
@@ -226,15 +312,46 @@ def checkPieces (r : Report) (l : Loc) (n : NodeRef) (toks : Array Token)
     return r.fail s!"{where_ l n}: piece {j} is not its tokens' ranges: {reprStr ps[j]!}"
   return r
 
+/-- Whether a macro reads a parenthesized operand: a function-like macro,
+`_Pragma` and the `__has_*` operators. -/
+def readsOperand (m : InternalCpp.Macro) : Bool :=
+  m.fnLike || match m.builtin with
+    | .pragma | .hasInclude | .hasIncludeNext | .hasEmbed | .hasAttribute | .hasCAttribute
+    | .hasCppAttribute | .hasBuiltin | .hasFeature | .hasExtension => true
+    | _ => false
+
+/-- For each macro name, when it was (re)defined or removed, and whether it
+then read an operand (`readsOperand`; false when removed), in order. -/
+def operandIndex (log : Array (Nat × String × Option InternalCpp.Macro)) :
+    HashMap String (Array (Nat × Bool)) :=
+  log.foldl (init := {}) fun m (k, name, m?) =>
+    let a := (m.get? name).getD #[]
+    let m := m.erase name
+    m.insert name (a.push (k, (m?.map readsOperand).getD false))
+
+/-- Whether the macro `name` read an operand at the output entry `k`. -/
+def readsOperandAt (ix : HashMap String (Array (Nat × Bool))) (name : String) (k : Nat) : Bool := Id.run do
+  let some evs := ix.get? name | return false
+  let mut lo := 0
+  let mut hi := evs.size
+  while lo < hi do
+    let mid := (lo + hi) / 2
+    if evs[mid]!.1 ≤ k then lo := mid + 1 else hi := mid
+  return lo > 0 && evs[lo - 1]!.2
+
 /-- The checks of each token on its own, with the built-in preprocessor:
 every token has a source range; an invocation's range starts with the
-macro's name; a token spelled in an argument at the invocation (whose
-record is an argument record that it reached directly) is inside the
-invocation's range. -/
+macro's name and, independently of the pieces, ends where its operand does:
+for a macro that reads one, at the `)` that closes it (`argsToEnd`), and
+for another, at its name or at a `)`; a token spelled in an argument at the
+invocation (whose record is an argument record that it reached directly)
+is inside the invocation's range. -/
 def checkTokens (r : Report) (o : TokenOrigins) (toks : Array Token)
-    (units : Array (Option SourcePiece)) (sources : HashMap String ByteArray) : Report := Id.run do
+    (units : Array (Option SourcePiece)) (h : InternalCpp.History) : Report := Id.run do
   let mut r := r
   let mut named : HashSet Nat := {}
+  let ops := operandIndex h.macroLog
+  let tri := h.cfg.trigraphs
   for i in [0:toks.size] do
     let t := toks[i]!
     if t.kind == .eof then continue
@@ -244,15 +361,26 @@ def checkTokens (r : Report) (o : TokenOrigins) (toks : Array Token)
     | .invocation m rec_ =>
       if !named.contains rec_ then
         named := named.insert rec_
-        if let some bs := sources.get? u.file then
-          let name := m.toUTF8
-          let at_ := bs.extract u.start (u.start + name.size)
-          -- (A name spelled with a line splice or a universal character
-          -- name is not compared.)
-          let plain := !(bs.extract u.start u.stop).toList.contains 92
-          if plain && at_ != name then
-            r := r.fail s!"{t.pos}: the range of an invocation of {m} starts with '{shown bs u.start (u.start + name.size)}'"
+        if let some bs := h.sources.get? u.file then
           if u.stop > bs.size then r := r.fail s!"{t.pos}: the range of an invocation of {m} ends after its file"
+          let name := m.toUTF8
+          let xs := logical bs u.start u.stop tri
+          -- (A name spelled with a universal character name is not
+          -- compared.)
+          let plain := !xs.toList.contains 92
+          if plain && xs.extract 0 name.size != name then
+            r := r.fail s!"{t.pos}: the range of an invocation of {m} starts with '{shown bs u.start (u.start + name.size)}'"
+          else if plain then
+            let k := t.pp - 1
+            let rest := xs.extract name.size xs.size
+            let ok := if readsOperandAt ops m k then argsToEnd rest 0
+              else
+                let sig := rest.toList.filter fun c => !(c == 32 || c == 9 || c == 10 || c == 13)
+                match sig.getLast? with
+                | none => true
+                | some c => c == 41 || (c ≥ 48 && c ≤ 57) || (c ≥ 65 && c ≤ 90) || (c ≥ 97 && c ≤ 122) || c == 95
+            if !ok then
+              r := r.fail s!"{t.pos}: the range of an invocation of {m} does not end where its operand does: '{shown bs u.start u.stop}'"
       -- A token spelled in an argument, where the macro was invoked.
       let e := o.exp t
       if let some x := o.prov.records[e]? then
@@ -270,9 +398,10 @@ def checkBuiltin (d : Dialect) (tu : TranslationUnit) (toks : Array Token) (plog
     (o : TokenOrigins) : Report := Id.run do
   let x := o.index toks
   let units := x.units
-  let hist := o.prov.history
-  let sources := (hist.map (·.sources)).getD {}
-  let (r0, nodes) := nodesWithParts (checkTokens {} o toks units sources) tu toks
+  let some h := o.prov.history
+    | return ({} : Report).fail "the built-in preprocessor kept no history for the re-parse"
+  let sources := h.sources
+  let (r0, nodes) := nodesWithParts (checkTokens {} o toks units h) tu toks plog
   let mut r := r0
   -- The whole stream, as one node: its pieces (the index's) contain
   -- exactly its tokens' own pieces, in order. Every node's pieces are
@@ -308,7 +437,6 @@ def checkBuiltin (d : Dialect) (tu : TranslationUnit) (toks : Array Token) (plog
     if let some p := x.exact? l.first l.last then
       r := { r with stats := { r.stats with exact := r.stats.exact + 1 } }
       if let some e := entryOf n then cands := cands.push (l, n, e, p)
-  let some h := hist | return r
   cands := cands.qsort fun a b => a.1.first < b.1.first
   let mut names : NameReplay := {}
   let mut macros : MacroReplay := {}
@@ -354,7 +482,7 @@ def checkExternal (d : Dialect) (tu : TranslationUnit) (toks : Array Token) (plo
       r := r.fail s!"{t.pos}: token {i}'s range {t.pos.offset} to {t.stop} is not after the previous token's"
     prev := t.stop
   pragmas := pragmas.push np
-  let (r0, nodes) := nodesWithParts r tu toks
+  let (r0, nodes) := nodesWithParts r tu toks plog
   r := r0
   let mut cands : Array (Loc × NodeRef × Entry) := #[]
   for (l, n) in nodes do
@@ -380,5 +508,16 @@ def checkExternal (d : Dialect) (tu : TranslationUnit) (toks : Array Token) (plo
       r := r.fail s!"{where_ l n}: its text does not lex ({ld.message}): {shown bs a b}"; continue
     r := reparseCheck d r l n e ts names.top ctx (ctx.ext || t.sysHeader) (shown bs a b)
   return r
+
+/-- The reconstruction test of a parsed unit: with the built-in
+preprocessor (`builtin`), from its provenance `origins?`, which it must
+have; with the external one, from the preprocessed text `text`. -/
+def check (d : Dialect) (builtin : Bool) (tu : TranslationUnit) (toks : Array Token)
+    (plog : ParseLog) (origins? : Option TokenOrigins) (text : String) : Report :=
+  if builtin then
+    match origins? with
+    | some o => checkBuiltin d tu toks plog o
+    | none => ({} : Report).fail "the built-in preprocessor gave no provenance"
+  else checkExternal d tu toks plog text
 
 end LeanCFrontend.Reconstruct

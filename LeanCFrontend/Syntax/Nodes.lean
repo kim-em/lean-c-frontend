@@ -20,6 +20,9 @@ namespace LeanCFrontend.Syntax
 inductive NodeRef where
   | expr (e : Expr)
   | stmt (s : Stmt)
+  /-- A statement that is a block item, which the parser reads as one
+  (`Syntax.Entry.blockItem`). -/
+  | item (s : Stmt)
   | externalDecl (d : ExternalDecl)
   | attribute (a : Attribute)
   /-- A node of another kind, by the name of its type. -/
@@ -29,7 +32,7 @@ inductive NodeRef where
 /-- The name of a node's kind, for messages. -/
 def NodeRef.kind : NodeRef → String
   | .expr _ => "expression"
-  | .stmt _ => "statement"
+  | .stmt _ | .item _ => "statement"
   | .externalDecl _ => "external declaration"
   | .attribute _ => "attribute"
   | .other k => k
@@ -73,7 +76,9 @@ partial def cDesignator (acc : Acc) (d : Designator) : Acc :=
   | .index _ e => cExpr acc e
   | .range _ lo hi => cExpr (cExpr acc lo) hi
 
-partial def cInitItem (acc : Acc) : InitItem → Acc
+partial def cInitItem (acc : Acc) (it : InitItem) : Acc :=
+  let acc := acc.push (it.loc, .other "initializer item")
+  match it with
   | .mk ds i => cInitializer (ds.foldl cDesignator acc) i
 
 partial def cInitializer (acc : Acc) : Initializer → Acc
@@ -151,7 +156,11 @@ partial def cEnumerator (acc : Acc) : Enumerator → Acc
 partial def cPointer (acc : Acc) : Pointer → Acc
   | .mk l _ as => as.foldl cAttribute (acc.push (l, .other "pointer"))
 
-partial def cDeclarator (acc : Acc) : Declarator → Acc
+partial def cDeclarator (acc : Acc) (dcl : Declarator) : Acc :=
+  let acc := match dcl.loc? with
+    | some l => acc.push (l, .other "declarator")
+    | none => acc
+  match dcl with
   | .mk ps d => cDirectDecl (ps.foldl cPointer acc) d
 
 partial def cDirectDecl (acc : Acc) (d : DirectDecl) : Acc :=
@@ -209,10 +218,10 @@ partial def cForInit (acc : Acc) : ForInit → Acc
 
 partial def cBlockItem (acc : Acc) : BlockItem → Acc
   | .decl d => cDeclaration acc d
-  | .stmt s => cStmt acc s
+  | .stmt s => cStmt acc s (item := true)
 
-partial def cStmt (acc : Acc) (s : Stmt) : Acc :=
-  let acc := acc.push (s.loc, .stmt s)
+partial def cStmt (acc : Acc) (s : Stmt) (item := false) : Acc :=
+  let acc := acc.push (s.loc, if item then .item s else .stmt s)
   match s with
   | .labeled _ _ as s => cStmt (as.foldl cAttribute acc) s
   | .case _ e s => cStmt (cExpr acc e) s

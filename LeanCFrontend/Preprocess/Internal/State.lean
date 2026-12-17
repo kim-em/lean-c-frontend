@@ -75,6 +75,8 @@ structure Ctx where
   empty expansion keeps the white space before it). -/
   trail : Bool := false
   barrier : Bool := false
+  /-- The tokens of an `#embed` directive (`St.embedAt`). -/
+  embed : Bool := false
   deriving Inhabited
 
 /-- A directory of the `#include` search list. -/
@@ -242,6 +244,8 @@ structure FileState where
   conds : Array Cond := #[]
   mi : MI := .start
   kind : FileKind := .include
+  /-- This reading of the file, a number of its own (`St.trackIncls`). -/
+  inst : Nat := 0
   deriving Inhabited
 
 /-- The parameters of `#embed` (C23 6.10.4.2 to 6.10.4.5). -/
@@ -324,8 +328,29 @@ structure St (ω : Type) where
   order read (`packDir`). -/
   trackDirs : Array Nat := #[]
   /-- With `Config.history`: each change of the macro table, with the
-  number of output entries (`trackOuts`) before it. -/
+  number of output entries (`trackOuts`) before the first token it can
+  affect: while looking for the `(` after a function-like macro's name,
+  the name, written after the change but decided before it, is counted
+  too. -/
   macroLog : Array (Nat × String × Option Macro) := #[]
+  /-- With `Config.track`: each change of the file being read, with the
+  number of output entries before it: the physical file read from then on
+  (`FileState.ofid`) and its reading (`FileState.inst`). -/
+  trackIncls : Array (Nat × Nat × Nat) := #[]
+  /-- The number of the next reading of a file. -/
+  nextInst : Nat := 1
+  /-- With `Config.track`, while the tokens of an `#embed` directive are
+  read: the directive's physical range (file, start, stop). -/
+  embedAt : Option (Nat × Nat × Nat) := none
+  /-- With `Config.track`: the output entries that an `#embed` directive
+  made, `k0` to `k1` (exclusive), with the directive's physical range. -/
+  trackEmbeds : Array (Nat × Nat × Nat × Nat × Nat) := #[]
+  /-- With `Config.track`: the output entries of the `#pragma` lines read
+  while collecting the arguments of an invocation from the file, which
+  are inside its range. -/
+  argLines : Array Nat := #[]
+  /-- The `)` that ended the last operand read (`operand`). -/
+  lastClose : Option Tok := none
   once : HashSet String := {}
   guards : HashMap String String := {}
   contents : HashMap String (Option ByteArray) := {}

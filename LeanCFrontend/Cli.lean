@@ -522,23 +522,24 @@ def main (args : List String) : IO UInt32 := do
       writeOutput cfg t; return 0
     | none => return 1
   if cfg.emit == .reconstruct then
-    let (diags, r?) ← preprocessFull env cfg.opts file (history := true)
+    -- With `--time-phases`: preprocess, lex, parse and reconstruct.
+    let (diags, r?) ← timed cfg "preprocess" (preprocessFull env cfg.opts file (history := true))
     let some (text, prov?) := r? | printDiagnostics cfg diags; return 1
-    let (toks, lexDiags, origins) := lexPreprocessed cfg.opts.dialect (displayName file) text prov?
-    let (tu, pds, toks, plog) := Syntax.parseLogged cfg.opts.dialect toks
+    let (toks, lexDiags, origins) ← timedPure cfg "lex" fun _ =>
+      lexPreprocessed cfg.opts.dialect (displayName file) text prov?
+    let (tu, pds, toks, plog) ← timedPure cfg "parse" fun _ => Syntax.parseLogged cfg.opts.dialect toks
     let ds := diags ++ TokenOrigins.annotate origins (lexDiags.map (lexDiagnostic cfg.opts) ++ pds)
     printDiagnostics cfg ds
     if ds.any (·.severity == .error) then return 1
-    let r := match origins with
-      | some o => Reconstruct.checkBuiltin cfg.opts.dialect tu toks plog o
-      | none => Reconstruct.checkExternal cfg.opts.dialect tu toks plog text
+    let r ← timedPure cfg "reconstruct" fun _ =>
+      Reconstruct.check cfg.opts.dialect (cfg.opts.cpp == .internal) tu toks plog origins text
     let s := r.stats
     if r.failures == 0 then
       writeOutput cfg (s!"reconstruction ok: {s.nodes} nodes ({s.multiPiece} of several pieces, " ++
         s!"{s.withInvocation} with a macro invocation, {s.multiFile} from several files), " ++
         s!"{s.exact} exact, {s.reparsed} re-parsed\n")
       return 0
-    printDiagnostics cfg (r.errors.map fun e => Diagnostic.error "internal.reconstruct" e)
+    printDiagnostics cfg r.diagnostics
     if r.failures > r.errors.size then
       (← IO.getStderr).putStrLn s!"lean-cfront: {r.failures} reconstruction failures in all"
     return 1

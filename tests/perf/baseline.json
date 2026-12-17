@@ -282,6 +282,24 @@
     "pointer-arrays [json]": {
       "serialise": 0.8360117862546786
     },
+    "reconstruct-attributes": {
+      "lex": 0.22317146735032423,
+      "parse": 0.15599457095460714,
+      "preprocess": 0.3761348212939225,
+      "reconstruct": 1.2712411400995325
+    },
+    "reconstruct-declarations": {
+      "lex": 0.40439859426368896,
+      "parse": 0.7925254128405699,
+      "preprocess": 0.7706684805199713,
+      "reconstruct": 7.2424895136605825
+    },
+    "reconstruct-directives": {
+      "lex": 0.0003298326099504501,
+      "parse": 0.0002998478272276819,
+      "preprocess": 3.9415146812992403,
+      "reconstruct": 1.1071955982338961
+    },
     "shared-tails [json]": {
       "serialise": 1.0332292274427703
     },

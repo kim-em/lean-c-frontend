@@ -97,13 +97,22 @@ structure Provenance where
   then each file read through the host, once per path; each with its name
   and its bytes (none for the standard input). -/
   sources : Array (String × Option ByteArray) := #[]
-  /-- The entries whose invocation is not in their expansion record: a
-  computed token (`__LINE__`) or a pragma made by `_Pragma` outside every
-  macro invocation, with the record of that invocation (`Tok.brec`), in
-  order. -/
+  /-- Entries with a record that is not in their expansion chain
+(`Tok.brec`), in order: a computed token (`__LINE__`, also one in a
+replacement list or an argument), with the record of its computation; a
+pragma made by `_Pragma` outside every macro invocation, with the record
+of that invocation; and a `#pragma` line read between the arguments of an
+invocation, with the record of the outermost invocation. -/
   direct : Array (Nat × Nat) := #[]
   /-- Where each directive starts (`packDir`), in the order read. -/
   dirs : Array Nat := #[]
+  /-- Each change of the file being read, in order: the number of entries
+  before it, the physical file (`Tok.ofile`) and its reading (a number of
+  its own for each time a file is read; 0 for the main file). -/
+  incls : Array (Nat × Nat × Nat) := #[]
+  /-- The entries `k0` to `k1` (exclusive) that each `#embed` directive
+  made, with the directive's physical range (file, start, stop). -/
+  embeds : Array (Nat × Nat × Nat × Nat × Nat) := #[]
   records : Array ExpRec
   /-- The names of the presumed and physical files, by id. -/
   names : Array String
@@ -417,7 +426,7 @@ def runCore {ω : Type} (host : Host ω) (cfg : Config) (predefined : List Macro
       some { cols := st.trackCols, exps := st.trackExps, spellFiles := st.trackSpellFiles,
              spellBegs := st.trackSpellBegs, spellEnds := st.trackSpellEnds,
              outs := st.trackOuts, sites := st.trackSites, sources := st.trackSources,
-             direct := st.trackDirect, dirs := st.trackDirs,
+             direct := st.trackDirect, dirs := st.trackDirs, incls := st.trackIncls, embeds := st.trackEmbeds,
              records := st.exps, names := st.names, history }
     else none
   return ({ text := if ok then text else "", diagnostics := st.diags, ok, tokens, provenance }, st)

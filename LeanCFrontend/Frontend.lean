@@ -81,8 +81,21 @@ structure TokenOrigins where
   /-- For each physical file (`InternalCpp.Tok.ofile`), where its directives
   start, sorted. -/
   dirs : Thunk (Std.HashMap Nat (Array Nat)) := Thunk.mk fun _ => {}
+  /-- For each physical file, the changes of its reading
+  (`InternalCpp.Provenance.incls`): the entry from which on, and the
+  reading, in order. -/
+  incls : Thunk (Std.HashMap Nat (Array (Nat × Nat))) := Thunk.mk fun _ => {}
 
 instance : Inhabited TokenOrigins := ⟨{ prov := default }⟩
+
+/-- The elements of `xs` grouped by key, in order. Each group's array is
+taken out of the map before it grows, so that it is not copied. -/
+def groupBy {α β : Type} (xs : Array α) (f : α → Nat × β) : Std.HashMap Nat (Array β) :=
+  xs.foldl (init := {}) fun m x =>
+    let (key, v) := f x
+    let a := (m.get? key).getD #[]
+    let m := m.erase key
+    m.insert key (a.push v)
 
 /-- The origins of the tokens lexed with the provenance `prov`, with the
 indices built when first needed. -/
@@ -90,11 +103,9 @@ def TokenOrigins.ofProvenance (prov : InternalCpp.Provenance) (byOffset : Std.Ha
     TokenOrigins :=
   { prov, byOffset,
     direct := Thunk.mk fun _ => prov.direct.foldl (init := {}) fun m (k, r) => m.insert k r,
-    dirs := Thunk.mk fun _ =>
-      let m : Std.HashMap Nat (Array Nat) := prov.dirs.foldl (init := {}) fun m d =>
-        let f := d % 16777216
-        m.insert f ((m.getD f #[]).push (d / 16777216))
-      m.fold (init := {}) fun acc f offs => acc.insert f (offs.qsort (· < ·)) }
+    dirs := Thunk.mk fun _ => groupBy prov.dirs (fun d => (d % 16777216, d / 16777216))
+      |>.fold (init := {}) fun acc f offs => acc.insert f (offs.qsort (· < ·)),
+    incls := Thunk.mk fun _ => groupBy prov.incls fun (k, f, i) => (f, (k, i)) }
 
 /-- The outcome of running the frontend on a file. -/
 structure FrontendResult where
@@ -307,10 +318,18 @@ private def chainIdx (exps : Array InternalCpp.ExpRec) : Nat → Nat → Nat →
 /-- The macro invocations that produced a token, innermost first, each
 with its range where it was used: the chain of its expansion record
 (`InternalCpp.expansionChain`, the chain that the diagnostics' notes give),
-or of `TokenOrigins.record`. -/
+after, for a computed token (`__LINE__`), its computation's
+(`InternalCpp.Provenance.direct`). -/
 def TokenOrigins.invocations (o : TokenOrigins) (t : Syntax.Token) : Array Invocation :=
-  let e := o.record t
-  if e == 0 then #[] else (chainIdx o.prov.records 1024 e 0 #[]).filterMap o.invocationOf?
+  if t.pp == 0 then #[] else
+  let e := o.exp t
+  let b := o.direct.get.getD (t.pp - 1) 0
+  let rs := o.prov.records
+  -- A computed token in a replacement list or an argument: its
+  -- computation, then the invocations of its expansion record.
+  let c := if b != 0 then chainIdx rs 1024 b 0 #[] else #[]
+  let c := if e != 0 && !c.contains e then c ++ chainIdx rs 1024 e 0 #[] else c
+  c.filterMap o.invocationOf?
 
 /-- The outermost macro invocation that produced a token, if any. -/
 def TokenOrigins.outermost? (o : TokenOrigins) (t : Syntax.Token) : Option Invocation :=
@@ -329,26 +348,58 @@ inductive PieceKind where
   deriving Inhabited, Repr, BEq
 
 /-- A piece of the source text of a node: bytes `start` to `stop` of the
-file `file` (physical file id `fileId`). -/
+file `file` (physical file id `fileId`), in its reading `inclusion` (a
+number of its own for each time a file is read, `#include` by `#include`;
+0 for the main file). -/
 structure SourcePiece where
   file : String
   fileId : Nat
   start : Nat
   stop : Nat
   kind : PieceKind
+  inclusion : Nat := 0
   deriving Inhabited, Repr, BEq
+
+/-- The reading of the physical file `fileId` at the output entry `k`. -/
+def TokenOrigins.inclusion (o : TokenOrigins) (fileId k : Nat) : Nat := Id.run do
+  let some evs := o.incls.get.get? fileId | return 0
+  -- The last change at or before `k`.
+  let mut lo := 0
+  let mut hi := evs.size
+  while lo < hi do
+    let mid := (lo + hi) / 2
+    if evs[mid]!.1 ≤ k then lo := mid + 1 else hi := mid
+  return if lo == 0 then 0 else evs[lo - 1]!.2
+
+/-- The `#embed` directive whose tokens include the output entry `k`
+(`InternalCpp.Provenance.embeds`): its physical range. -/
+def TokenOrigins.embedAt? (o : TokenOrigins) (k : Nat) : Option (Nat × Nat × Nat) := Id.run do
+  let es := o.prov.embeds
+  let mut lo := 0
+  let mut hi := es.size
+  while lo < hi do
+    let mid := (lo + hi) / 2
+    if es[mid]!.1 ≤ k then lo := mid + 1 else hi := mid
+  if lo == 0 then return none
+  let (_, k1, f, b, e) := es[lo - 1]!
+  return if k < k1 then some (f, b, e) else none
 
 /-- The piece of source text that a token belongs to on its own: its
 outermost invocation, or its spelling range. `none` for a token without
 provenance, or with a spelling range of a kind that is not in a file. -/
 def TokenOrigins.unit? (o : TokenOrigins) (t : Syntax.Token) : Option SourcePiece := do
   if t.pp == 0 then none
+  let k := t.pp - 1
+  -- The tokens of an `#embed` directive (its `prefix` and `suffix` too):
+  -- the directive.
+  if let some (f, b, e) := o.embedAt? k then
+    return { file := o.prov.names[f - 1]?.getD "", fileId := f, start := b, stop := e,
+             kind := .embed, inclusion := o.inclusion f k }
   let e := o.record t
   if e != 0 then
     let i ← o.invocationOf? (InternalCpp.outermostRec o.prov.records e)
     return { file := i.file, fileId := i.fileId, start := i.start, stop := i.stop,
-             kind := .invocation i.macro i.record }
-  let k := t.pp - 1
+             kind := .invocation i.macro i.record, inclusion := o.inclusion i.fileId k }
   let (f, origin) := InternalCpp.unpackSpell (← o.prov.spellFiles[k]?)
   if f == 0 then none
   let kind ← match origin with
@@ -356,7 +407,14 @@ def TokenOrigins.unit? (o : TokenOrigins) (t : Syntax.Token) : Option SourcePiec
     | .embedded => some .embed
     | _ => none
   return { file := o.prov.names[f - 1]?.getD "", fileId := f, start := ← o.prov.spellBegs[k]?,
-           stop := ← o.prov.spellEnds[k]?, kind }
+           stop := ← o.prov.spellEnds[k]?, kind, inclusion := o.inclusion f k }
+
+/-- Whether the token whose own piece is `u` continues the piece of the
+token before it, whose own piece is `prev` (`TokenOrigins.pieces`). -/
+def SourcePiece.continues (prev u : SourcePiece) : Bool :=
+  prev.fileId == u.fileId && prev.inclusion == u.inclusion &&
+  if prev.kind == .spelled && u.kind == .spelled then prev.stop ≤ u.start
+  else prev.kind != .spelled && prev.kind == u.kind && prev.start == u.start && prev.stop == u.stop
 
 /-- The source text of the tokens `first` to `last` of `toks` (a node's
 tokens, `Syntax.Loc`), as pieces in order (PLAN.md, *Source fidelity*): a
@@ -376,11 +434,8 @@ def TokenOrigins.pieces (o : TokenOrigins) (toks : Array Syntax.Token) (first la
     match cur with
     | none => cur := some u
     | some c =>
-      if c.kind == .spelled && u.kind == .spelled && c.fileId == u.fileId && c.stop ≤ u.start then
-        cur := some { c with stop := u.stop }
-      else if c.kind != .spelled && c.kind == u.kind && c.fileId == u.fileId && c.start == u.start &&
-          c.stop == u.stop then
-        pure ()
+      if c.continues u then
+        if c.kind == .spelled then cur := some { c with stop := u.stop }
       else
         out := out.push c
         cur := some u
@@ -408,13 +463,6 @@ def TokenOrigins.exact? (o : TokenOrigins) (toks : Array Syntax.Token) (first la
   let p ← if ps.size == 1 then ps[0]? else none
   if p.kind != .spelled || o.hasDirective p.fileId p.start p.stop then none
   return p
-
-/-- Whether the token whose own piece is `u` continues the piece of the
-token before it, whose own piece is `prev` (`TokenOrigins.pieces`). -/
-def SourcePiece.continues (prev u : SourcePiece) : Bool :=
-  if prev.kind == .spelled && u.kind == .spelled then prev.fileId == u.fileId && prev.stop ≤ u.start
-  else prev.kind != .spelled && prev.kind == u.kind && prev.fileId == u.fileId &&
-    prev.start == u.start && prev.stop == u.stop
 
 /-- The source pieces of the token stream `toks`, indexed once so that the
 pieces of any interval of it, `SourceIndex.pieces`, cost the number of

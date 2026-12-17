@@ -875,6 +875,29 @@ requirement `hardwarefloat`).
   and the files read). `Attribute.wrapper?` and `Attribute.args?` give the
   `__attribute__((` ... `))` or `[[` ... `]]` around an attribute and the
   parentheses of its arguments.
+  After the review of this slice: a `SourcePiece` has `inclusion`, the
+  reading of its file (`Provenance.incls`; each `#include` of a file is a
+  reading of its own), so pieces are in order in each reading; an
+  `#embed` directive's tokens, `prefix` and `suffix` too, are one `embed`
+  piece, the directive (`Provenance.embeds`); a `#pragma` line between a
+  macro's arguments is in that invocation's piece; `__has_builtin(x)` and
+  the other operators' ranges are through their `)`, and `_Pragma(... R`
+  with `#define R )` through `R`. `Provenance.direct` (and `Tok.brec`) now
+  also has computed tokens in replacement lists and arguments, so
+  `invocations` of `ID(__LINE__)` is `__LINE__` then `ID`. `ExpRec.root`
+  is the outermost record (`outermostRec`, which no longer stops after
+  4096 links). `History.macroLog` counts a change read while looking for
+  the `(` after a name as after that name. `Syntax.reparse` returns a
+  `Diagnostic` on failure, and `Entry.blockItem` re-parses a statement
+  that is a block item (`NodeRef.item`); `Names.base` holds read-only
+  bindings; `ParseLog.specifiers` lists every attribute specifier, empty
+  ones too; `TranslationUnit.nodes` also has each `declarator` and
+  `initializer item`; `Attribute.args?` and `wrapper?` skip pragmas.
+  `Reconstruct.check` requires the provenance and history with
+  `--cpp=internal`, `Report.diagnostics` gives `internal.reconstruct`, and
+  `--emit=reconstruct --time-phases` reports `preprocess`, `lex`, `parse`
+  and `reconstruct` (the perf shapes `reconstruct-*`; `scaling.py
+  --shape=NAME` measures one shape).
 - **Initialisation steps are in initialiser-list order** (#166; a change
   of meaning in place in version 1, from the commit that fixes #166; no
   new constructor or member). The steps of a `Stmt.init` and of a

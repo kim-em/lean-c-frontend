@@ -410,7 +410,8 @@ def pieceTests : List TestCase :=
   | none => [check "the source preprocesses" false]
   | some q =>
     let ps := piecesOf q incFiles
-    [checkEq "a pasted token's node is the invocation" (ps "foo") [[("CAT", "CAT(fo, o)")]],
+    [checkEq "a pasted token's node is the invocation (the declarator and its direct declarator)"
+       (ps "foo") [[("CAT", "CAT(fo, o)")], [("CAT", "CAT(fo, o)")]],
      checkEq "a stringised token's node is the invocation" (ps "\"hi\"") [[("STR", "STR(hi)")]],
      checkEq "a direct __LINE__ has an invocation of its own" (ps "9") [[("__LINE__", "__LINE__")]],
      checkEq "macro and file pieces: return ONE + 2;" (ps "return 1 + 2 ;")
@@ -508,13 +509,113 @@ def reconTests : List TestCase :=
    checkEq "a #embed in an initialiser" (recon "const unsigned char b[] = {\n#embed \"e.bin\"\n};\n" [("e.bin", "ab")] (minReparsed := 0)
      (d := { std := .c23, gnu := true })) none]
 
+/-! ## The Codex review of the second slice -/
+
+/-- The macro names of the invocations of each token printed `what`
+(`TokenOrigins.invocations`). -/
+def invocationsOf (q : Parsed) (what : String) : List (List String) :=
+  (q.toks.toList.filter fun t => Print.tokKind t.kind == what).map fun t =>
+    (q.origins.invocations t).toList.map (·.macro)
+
+def c17strict : Dialect := { std := .c17, gnu := false }
+def c23gnu : Dialect := { std := .c23, gnu := true }
+
+/-- A chain of `n` object-like macros, the last invoked. -/
+def macroChain (n : Nat) : String :=
+  let defs := (List.range n).map fun i =>
+    if i == 0 then "#define M0 7\n" else s!"#define M{i} M{i - 1}\n"
+  String.join defs ++ s!"int big = M{n - 1};\n"
+
+def reviewTests : List TestCase :=
+  [-- P1: the diagnostics of the test, by identifier.
+   checkEq "a failure of the test is internal.reconstruct"
+     ((Reconstruct.Report.fail {} "x").diagnostics.toList.map (·.id)) ["internal.reconstruct"],
+   checkEq "a text that goes on after the node is parse.reparse"
+     (let (ts, _) := lex Dialect.default "t.c" "1 2"
+      match reparse Dialect.default ts .expr {} 1 false with
+      | .error dg => dg.id
+      | .ok _ => "parsed") "parse.reparse",
+   -- Inclusions, not files: two adjacent readings of a header.
+   checkEq "a header read twice in a row in one initialiser: two readings"
+     (recon "int x[] = {\n#include \"a.h\"\n#include \"a.h\"\n};\n" [("a.h", "1, 2,\n")] (minReparsed := 0)) none,
+   checkEq "two readings of a header, the second going on after the first: two pieces"
+     (recon "int x[] = {\n#include \"b.h\"\n#include \"b.h\"\n};\n"
+       [("b.h", "#ifndef SECOND\n1,\n#define SECOND\n#else\n2,\n#endif\n")] (minReparsed := 0)) none,
+   checkEq "each reading of a header has its own number"
+     ((ppParsed "int x[] = {\n#include \"a.h\"\n#include \"a.h\"\n};\n" [("a.h", "1, 2,\n")]).map fun q =>
+       (q.toks.toList.filterMap fun t => if Print.tokKind t.kind == "1" then
+         (q.origins.unit? t).map (·.inclusion) else none).eraseDups.length) (some 2),
+   -- A `#pragma` between the arguments of an invocation.
+   checkEq "a #pragma between a macro's arguments is in its invocation's piece"
+     (recon "#define F(x) x\nint y = F(\n#pragma test test\n42);\n" (minReparsed := 0)) none,
+   -- `#embed` with `prefix` and `suffix`.
+   checkEq "#embed with prefix and suffix: one piece for the directive"
+     (recon "const unsigned char b[] = {\n#embed \"blob\" prefix(1,) suffix(,2)\n};\n" [("blob", "ab")]
+       (minReparsed := 0) (d := c23gnu)) none,
+   -- The macros as when the expansion was decided.
+   checkEq "a definition read while looking for ( after a name comes after it"
+     (recon "#define F(x) 1\nint g(void) { return F\n#undef F\n#define F 3\n; }\n") none,
+   -- Block items re-parse as block items.
+   checkEq "an attributed label statement re-parses as a block item"
+     (recon "void f(void) { __attribute__((unused)) label: ; }\n") none,
+   -- Pragmas lifted out of attribute specifiers.
+   checkEq "a _Pragma inside an attribute's arguments or its specifier"
+     (recon "int __attribute__((aligned _Pragma(\"foo\") (8))) v;\nint __attribute__( _Pragma(\"foo\") (aligned(8))) w;\n"
+       (minReparsed := 0)) none,
+   checkEq "the spans of an attribute with a pragma inside"
+     ((ppParsed "int __attribute__((aligned _Pragma(\"foo\") (8))) v;\n").map fun q =>
+       (q.tu.nodes.toList.filterMap fun (_, n) => match n with
+         | .attribute a => some ((a.args? q.toks).map (textOf q.toks), (a.wrapper? q.toks).isSome)
+         | _ => none)) (some [(some "( 8 )", true)]),
+   -- Builtins with operands, and computed tokens in invocations.
+   checkEq "the piece of __has_builtin(...) is through its )"
+     ((ppParsed "int h = __has_builtin(__builtin_trap);\n").map fun q => piecesOf q [] "1")
+     (some [[("__has_builtin", "__has_builtin(__builtin_trap)")]]),
+   checkEq "a __LINE__ in an argument, and in a replacement list: its computation is an invocation"
+     ((ppParsed "#define ID(x) x\nint l = ID(__LINE__);\n#define L __LINE__\nint m = L;\n").map fun q =>
+       invocationsOf q "2" ++ invocationsOf q "4") (some [["__LINE__", "ID"], ["__LINE__", "L"]]),
+   -- An invocation's range, checked on its own.
+   checkEq "an invocation's range cut short at its name fails the test"
+     ((ppParsed "#define F(x) 1\nint q = F(42);\n").map fun q =>
+       let rs := q.origins.prov.records
+       let rs := rs.mapIdx fun i r => if i > 0 && r.name == "F" then { r with oend := r.obeg + 1 } else r
+       let o := { q.origins with prov := { q.origins.prov with records := rs } }
+       decide ((Reconstruct.checkBuiltin Dialect.default q.tu q.toks q.log o).failures > 0)) (some true),
+   checkEq "a chain of 4098 macros: its piece is the invocation"
+     (recon (macroChain 4098) (minReparsed := 0)) none,
+   checkEq "a _Pragma closed by a macro: its range is through that macro"
+     (recon "#define R )\n_Pragma(\"GCC diagnostic push\" R\nint z;\n") none,
+   checkEq "a macro name split by ??/ and a new line, in strict C17"
+     (recon "#define F??/\nOO 1\nint t = F??/\nOO;\n" (minReparsed := 0) (d := c17strict)) none,
+   -- Every node with a span, and every specifier.
+   checkEq "initializer items and declarators are nodes"
+     (((parsed "int a[2] = { [0] = 1 }, *p;").1.nodes.toList.filterMap fun (_, n) => match n with
+         | .other k => if k == "initializer item" || k == "declarator" then some k else none
+         | _ => none)) ["declarator", "initializer item", "declarator"],
+   checkEq "empty specifiers are checked"
+     ((ppParsed "[[]] int e1;\n__attribute__(()) int e2;\n" (d := c23gnu)).map fun q =>
+       ((Reconstruct.nodesWithParts {} q.tu q.toks q.log).2.toList.filter fun (_, n) =>
+         n.kind == "attribute specifier").length) (some 2),
+   checkEq "a specifier of several attributes is checked once"
+     ((ppParsed "int __attribute__((unused, unused, unused)) a;\n").map fun q =>
+       ((Reconstruct.nodesWithParts {} q.tu q.toks q.log).2.toList.filter fun (_, n) =>
+         n.kind == "attribute specifier").length) (some 1),
+   -- The built-in preprocessor's evidence is required.
+   checkEq "--cpp=internal without provenance fails"
+     ((ppParsed "int x;\n").map fun q =>
+       (Reconstruct.check Dialect.default true q.tu q.toks q.log none "").failures) (some 1),
+   checkEq "without the history, the test fails"
+     ((ppParsed "int x;\n").map fun q =>
+       let o := { q.origins with prov := { q.origins.prov with history := none } }
+       (Reconstruct.checkBuiltin Dialect.default q.tu q.toks q.log o).failures) (some 1)]
+
 def suites : List (String × List TestCase) :=
   [("fidelity: token ranges",
      textRanges ++ ppRanges ++ argRanges ++ pasteRanges ++ joinRanges ++ noSpellingFromText),
    ("fidelity: node spans",
      spans ++ nestedSpans ++ attrSpans ++ pragmaSpans ++ extensionSpans ++ eofSpan ++ suffixSpans),
    ("fidelity: invocations, pragmas and source pieces",
-     pieceTests ++ pragmaTests ++ lineDiagnostics ++ directiveInside ++ reconTests),
+     pieceTests ++ pragmaTests ++ lineDiagnostics ++ directiveInside ++ reconTests ++ reviewTests),
    ("fidelity: round trip", roundTrip),
    ("fidelity: the elaborator ignores paren", elabIgnoresParen)]
 

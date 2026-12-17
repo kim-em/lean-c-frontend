@@ -170,19 +170,20 @@ def newExp (name : String) (n : Tok) (arg := false) (inner := 0) (close? : Optio
           | none => n.oend
         { r with ofile := n.ofile, obeg := n.obeg, oend }
     let exps := st.exps
+    let k := exps.size
+    let root := if n.exp == 0 then (if arg && r.inv != 0 then r.inv else k)
+      else (exps[n.exp]?.map (·.root)).getD n.exp
+    let r := if st.cfg.track then { r with root } else r
     let st := { st with exps := #[] }
-    (exps.size, { st with exps := exps.push r })
+    (k, { st with exps := exps.push r })
 
 /-- The record of the outermost invocation in the chain of the record `e`
 (not 0): its last ancestor, or, when that is an argument record, the
 record of the invocation whose argument it is. -/
-def outermostRec (exps : Array ExpRec) (e : Nat) : Nat := Id.run do
-  let mut e := e
-  for _ in [0:4096] do
-    let some r := exps[e]? | return e
-    if r.parent == 0 then return if r.arg && r.inv != 0 then r.inv else e
-    e := r.parent
-  return e
+def outermostRec (exps : Array ExpRec) (e : Nat) : Nat :=
+  match exps[e]? with
+  | some r => if r.root != 0 then r.root else e
+  | none => e
 
 /-- The physical range that a token occupies where it is used outside every
 macro invocation: its spelling range, or for a token produced by macro
@@ -213,7 +214,11 @@ def extendOuter (n c : Tok) : PPM ω Unit := modify fun st =>
 /-- With `Config.history`: the macro `name` is now `m?` (`St.macroLog`). -/
 def logMacro (name : String) (m? : Option Macro) : PPM ω Unit := modify fun st =>
   if !st.cfg.history then st
-  else { st with macroLog := st.macroLog.push (st.trackOuts.size, name, m?) }
+  else
+    -- While looking for `(` after a name (`lookParen`), the name is
+    -- written after the change, but its expansion was decided before it.
+    let k := st.trackOuts.size + (if st.lookahead > 0 then 1 else 0)
+    { st with macroLog := st.macroLog.push (k, name, m?) }
 
 def modifyFile (g : FileState → FileState) : PPM ω Unit :=
   modify fun st => { st with files := st.files.modify (st.files.size - 1) g }
@@ -254,14 +259,17 @@ def writeLine (text : String) (at_ : Tok) (src? : Option Tok := none) : PPM ω U
       let len := text.utf8ByteSize
       let k := st.trackOuts.size
       let direct := if src.brec != 0 then st.trackDirect.push (k, src.brec) else st.trackDirect
-      let st := { st with trackDirect := #[] }
+      -- A `#pragma` line between the arguments of an invocation: inside
+      -- its range (`argLines`).
+      let argLines := if st.inArgs > 0 && st.lookahead == 0 then st.argLines.push k else st.argLines
+      let st := { st with trackDirect := #[], argLines := #[] }
       -- The line, and its line break, end the text.
       { st with trackCols := st.trackCols.push 0, trackExps := st.trackExps.push at_.exp,
                 trackSpellFiles := st.trackSpellFiles.push (packSpell src.ofile src.origin),
                 trackSpellBegs := st.trackSpellBegs.push src.obeg,
                 trackSpellEnds := st.trackSpellEnds.push src.oend,
                 trackOuts := st.trackOuts.push (packOut (w.buf.utf8ByteSize - len - 1) len),
-                trackSites := st.trackSites.push at_.site, trackDirect := direct }
+                trackSites := st.trackSites.push at_.site, trackDirect := direct, argLines }
     | none => st
   checkOutput (some at_)
 
@@ -290,15 +298,24 @@ def emit (t : Tok) : PPM ω Unit := do
       -- The token is the end of the text.
       let len := t.text.utf8ByteSize
       let k := st.trackOuts.size
-      let direct := if t.brec != 0 && t.exp == 0 then st.trackDirect.push (k, t.brec)
-        else st.trackDirect
-      let st := { st with trackDirect := #[] }
+      let direct := if t.brec != 0 then st.trackDirect.push (k, t.brec) else st.trackDirect
+      -- The tokens of an `#embed` directive: one region for each.
+      let embeds := match st.embedAt with
+        | none => st.trackEmbeds
+        | some (f, b, e) =>
+          let es := st.trackEmbeds
+          match es.back? with
+          | some (k0, k1, f', b', e') =>
+            if k1 == k && f' == f && b' == b && e' == e then es.set! (es.size - 1) (k0, k + 1, f, b, e)
+            else es.push (k, k + 1, f, b, e)
+          | none => es.push (k, k + 1, f, b, e)
+      let st := { st with trackDirect := #[], trackEmbeds := #[] }
       { st with trackCols := st.trackCols.push t.pcol, trackExps := st.trackExps.push t.exp,
                 trackSpellFiles := st.trackSpellFiles.push (packSpell t.ofile t.origin),
                 trackSpellBegs := st.trackSpellBegs.push t.obeg,
                 trackSpellEnds := st.trackSpellEnds.push t.oend,
                 trackOuts := st.trackOuts.push (packOut (w.buf.utf8ByteSize - len) len),
-                trackSites := st.trackSites.push t.site, trackDirect := direct }
+                trackSites := st.trackSites.push t.site, trackDirect := direct, trackEmbeds := embeds }
   checkOutput (some t)
   flushDeferred
 
@@ -543,7 +560,8 @@ def rawStep (st : St ω) : RawStep × St ω :=
                        pending := false })
   else if top.barrier then (.stop, st)
   else (.again, { st with ctxs := st.ctxs.pop, pending := st.pending || top.trail,
-                          active := deactivate st.active top.macro_ })
+                          active := deactivate st.active top.macro_,
+                          embedAt := if top.embed then none else st.embedAt })
 
 /-- Take the next token of the line buffer. -/
 def lineStep (st : St ω) : Option Tok × St ω :=
@@ -658,6 +676,8 @@ partial def popFile : PPM ω Unit := do
   modify fun st => { st with files := st.files.pop, line := #[], lineIdx := 0 }
   let st ← get
   if let some g := st.files.back? then
+    if st.cfg.track then
+      modify fun st => { st with trackIncls := st.trackIncls.push (st.trackOuts.size, g.ofid + 1, g.inst) }
     let line := (Int.ofNat g.lp.line + g.delta).toNat
     if f.kind != .preinclude || g.kind != .preinclude then
       modify fun st => { st with w := st.w.leave st.names g.fid line g.sys }
@@ -678,11 +698,24 @@ partial def nextExpanded : PPM ω (Option Tok) := do
       | none => continue
     if m.fnLike then
       if !(← lookParen) then return some t
+      modify fun st => { st with argLines := #[] }
       match ← collectArgs m t with
       | some (args, omitted, close) =>
         extendOuter t close
+        let k0 := (← get).exps.size
         expandFn m t args omitted close
-      | none => return some t
+        -- The `#pragma` lines between the arguments are in the range of
+        -- the outermost invocation (as the record `Tok.brec` of a token).
+        let st ← get
+        if st.cfg.track && !st.argLines.isEmpty then
+          let top := outermostRec st.exps k0
+          let lines := st.argLines
+          modify fun st => { st with argLines := #[],
+                                     trackDirect := lines.foldl (init := st.trackDirect)
+                                       fun d k => d.push (k, top) }
+      | none =>
+        modify fun st => { st with argLines := #[] }
+        return some t
     else expandObj m t
   return none
 
@@ -1054,7 +1087,9 @@ partial def operand (t : Tok) : PPM ω (Option (Array Tok)) := do
       err "cpp.has-operator" s!"missing ')' after \"{t.text}\" operand" (some t); return none
     if b.isPunct "(" then depth := depth + 1
     if b.isPunct ")" then
-      if depth == 0 then break
+      if depth == 0 then
+        modify fun st => { st with lastClose := some b }
+        break
       depth := depth - 1
     out := out.push b
   return some out
@@ -1097,15 +1132,16 @@ partial def attrOperand (ts : Array Tok) (at_ : Tok) : PPM ω String := do
 /-- The macros that the preprocessor computes. `none` when the token is
 consumed (`_Pragma`). -/
 partial def builtin (m : Macro) (t : Tok) : PPM ω (Option Tok) := do
+  modify fun st => { st with lastClose := none }
   let r? ← builtinCore m t
-  -- A computed token outside every macro invocation has a record of its
-  -- own for its provenance (`Tok.brec`), not in `exp`: the diagnostics
-  -- give no expansion note for it.
+  -- A computed token has a record of its own for its provenance
+  -- (`Tok.brec`), not in `exp`: the diagnostics give no expansion note for
+  -- it. Its range is through the `)` of its operand, if it has one.
   let st ← get
   match r? with
   | some r =>
-    if !st.cfg.track || t.exp != 0 || st.inIf || m.builtin == .none then return r?
-    return some { r with brec := ← newExp m.name t }
+    if !st.cfg.track || st.inIf || m.builtin == .none then return r?
+    return some { r with brec := ← newExp m.name t (close? := st.lastClose) }
   | none => return none
 
 partial def builtinCore (m : Macro) (t : Tok) : PPM ω (Option Tok) := do
@@ -1199,8 +1235,14 @@ partial def pragmaOperator (t : Tok) : PPM ω Unit := do
   let st ← get
   let src ← if !st.cfg.track then pure t else do
     extendOuter t c
-    let oend := if c.ofile == t.ofile && c.exp == t.exp && t.oend ≤ c.oend then c.oend else t.oend
-    let brec ← if t.exp == 0 then newExp "_Pragma" t (close? := some c) else pure 0
+    -- The `)` may come from a macro invoked where `_Pragma` is (`#define
+    -- R )`): then the range is through that invocation.
+    let exps := (← get).exps
+    let (cf, _, ce) := if c.exp == t.exp then (c.ofile, c.obeg, c.oend)
+      else if t.exp == 0 then outerRange exps c else (0, 0, 0)
+    let oend := if cf == t.ofile && t.oend ≤ ce then ce else t.oend
+    let brec ← if t.exp == 0 then newExp "_Pragma" t (close? := some { c with ofile := t.ofile, oend, exp := t.exp })
+      else pure 0
     pure { t with oend, origin := .pragma, brec }
   -- Remove the encoding prefix and the quotes, and undo the escapes.
   let text := destringise (stringContents s)
@@ -1462,7 +1504,7 @@ partial def directive (ts : Array Tok) (skipping : Bool) : PPM ω Unit := do
         else err "cpp.ident" s!"invalid #{d.text} directive" (some d)
       | none => err "cpp.ident" s!"invalid #{d.text} directive" (some d)
     | "embed" =>
-      if c23d then embedDirective rest d
+      if c23d then embedDirective rest d (ts[0]!.ofile, ts[0]!.obeg, (ts.back?.map (·.oend)).getD d.oend)
       else err "cpp.invalid-directive" "invalid preprocessing directive #embed" (some d)
     | "assert" | "unassert" =>
       err "unsupported.cpp-assert" s!"#{d.text} is not supported" (some d)
@@ -1798,6 +1840,7 @@ partial def pushFile (path key : String) (bytes : ByteArray) (sys : Bool) (idx :
     (kind : FileKind) : PPM ω Unit := do
   let fid ← internName path
   let src := Src.ofBytes bytes (← get).cfg.trigraphs
+  let inst := (← get).nextInst
   -- The file's bytes, keyed by the path the host read them from (the
   -- main file's buffer is apart, `runCore`).
   let st ← get
@@ -1810,16 +1853,18 @@ partial def pushFile (path key : String) (bytes : ByteArray) (sys : Bool) (idx :
                     trackSourceIds := st.trackSourceIds.insert path i })
   set st
   let f : FileState := { src, lp := { pos := 0, line := 1 }, fid, ofid := fid, path, key, sys,
-                         dirIdx := idx, kind, source }
+                         dirIdx := idx, kind, source, inst }
   modify fun st => { st with files := st.files.push f, line := #[], lineIdx := 0,
-                             w := st.w.enter st.names fid sys }
+                             w := st.w.enter st.names fid sys, nextInst := inst + 1,
+                             trackIncls := if st.cfg.track then
+                               st.trackIncls.push (st.trackOuts.size, fid + 1, inst) else st.trackIncls }
   checkOutput none
 
 /-- `#embed` (C23 6.10.4): the bytes of the resource as a comma-separated
 list of integer constants, with the `prefix` and `suffix` tokens, or the
 `if_empty` tokens for an empty resource. The tokens are at the position of
 the directive. -/
-partial def embedDirective (rest : Array Tok) (d : Tok) : PPM ω Unit := do
+partial def embedDirective (rest : Array Tok) (d : Tok) (range : Nat × Nat × Nat) : PPM ω Unit := do
   let some (name, quoted, params) ← headerName rest d |
     err "cpp.embed" "#embed expects \"FILENAME\" or <FILENAME>" (some d)
   let some ps ← embedParams params d | return
@@ -1849,7 +1894,8 @@ partial def embedDirective (rest : Array Tok) (d : Tok) : PPM ω Unit := do
   -- The tokens are read (and macro-replaced) as if they were in the
   -- source.
   if !out.isEmpty then
-    modify fun st => { st with ctxs := st.ctxs.push { toks := out } }
+    modify fun st => { st with ctxs := st.ctxs.push { toks := out, embed := st.cfg.track },
+                               embedAt := if st.cfg.track then some range else st.embedAt }
 
 end
 

@@ -412,14 +412,35 @@ def InitItem.loc : InitItem → Loc
 def Attribute.loc : Attribute → Loc
   | .mk l _ _ _ _ => l
 
+/-- Whether the token `i` of `toks` is a pragma (lifted out of the stream
+by the parser, `Syntax.parseFull`, so not part of the syntax around it). -/
+@[inline] def isPragmaAt (toks : Array Token) (i : Nat) : Bool :=
+  (toks[i]?.map (·.kind matches .pragma _)).getD false
+
+/-- The first token at or after `i` that is not a pragma. -/
+def nextSyntax (toks : Array Token) (i : Nat) : Nat := Id.run do
+  let mut i := i
+  while i < toks.size && isPragmaAt toks i do i := i + 1
+  return i
+
+/-- The last token at or before `i` that is not a pragma (`none`: none). -/
+def prevSyntax? (toks : Array Token) (i : Nat) : Option Nat := Id.run do
+  let mut i := i
+  repeat
+    if !isPragmaAt toks i then return some i
+    if i == 0 then return none
+    i := i - 1
+  return none
+
 /-- The parentheses of an attribute's arguments, from its `(` to its `)`;
 none for an attribute without arguments. `toks` are the tokens that the
-locations index (`Syntax.parseFull`). -/
+locations index (`Syntax.parseFull`); pragmas between them are skipped. -/
 def Attribute.args? (toks : Array Token) : Attribute → Option Loc
   | .mk l ns _ args _ => do
     if args matches .none then none
     -- The name, or `prefix :: name`, then `(`.
-    let o := l.first + (if ns.isSome then 3 else 1)
+    let mut o := nextSyntax toks (l.first + 1)
+    if ns.isSome then o := nextSyntax toks (nextSyntax toks (o + 1) + 1)
     let t ← toks[o]?
     if !(t.kind == .punct .lparen) || !((toks[l.last]?.map (·.kind == .punct .rparen)).getD false) then
       none
@@ -427,7 +448,9 @@ def Attribute.args? (toks : Array Token) : Attribute → Option Loc
 
 /-- The specifier an attribute is written in: `__attribute__ ((` ... `))`
 for a GNU attribute, `[[` ... `]]` for a standard one, from its first
-token to its last (the other attributes of the specifier included). -/
+token to its last (the other attributes of the specifier included).
+Pragmas between them are skipped. It scans the specifier: the parser logs
+every specifier once (`Syntax.ParseLog.specifiers`). -/
 def Attribute.wrapper? (toks : Array Token) : Attribute → Option Loc
   | .mk l _ _ _ std => Id.run do
     let (op, cl) := if std then (Punct.lbracket, Punct.rbracket) else (Punct.lparen, Punct.rparen)
@@ -436,6 +459,7 @@ def Attribute.wrapper? (toks : Array Token) : Attribute → Option Loc
       | .punct .lparen | .punct .lbracket | .punct .lbrace => 1
       | .punct .rparen | .punct .rbracket | .punct .rbrace => -1
       | _ => 0
+    let before (i : Nat) : Option Nat := if i == 0 then none else prevSyntax? toks (i - 1)
     -- Back to the opening delimiter at depth 0.
     let mut i := l.first
     let mut depth : Int := 0
@@ -445,10 +469,14 @@ def Attribute.wrapper? (toks : Array Token) : Attribute → Option Loc
       let some t := toks[i]? | return none
       let d := depthOf t.kind
       if d == 1 && depth == 0 then
-        if !(t.kind == .punct op) || i == 0 || !isP (i - 1) op then return none
-        if std then start? := some (i - 1)
-        else if i ≥ 2 && (toks[i - 2]?.map (·.kind == .kw .attribute)).getD false then start? := some (i - 2)
-        else return none
+        if !(t.kind == .punct op) then return none
+        let some i1 := before i | return none
+        if !isP i1 op then return none
+        if std then start? := some i1
+        else match before i1 with
+          | some i2 => if (toks[i2]?.map (·.kind == .kw .attribute)).getD false then start? := some i2
+                       else return none
+          | none => return none
         break
       depth := depth - d
     let some start := start? | return none
@@ -459,8 +487,9 @@ def Attribute.wrapper? (toks : Array Token) : Attribute → Option Loc
       let k := toks[j]!.kind
       let d := depthOf k
       if d == -1 && depth == 0 then
-        if !(k == .punct cl) || !isP (j + 1) cl then return none
-        return some { pos := toks[start]!.pos, first := start, last := j + 1 }
+        let j1 := nextSyntax toks (j + 1)
+        if !(k == .punct cl) || !isP j1 cl then return none
+        return some { pos := toks[start]!.pos, first := start, last := j1 }
       depth := depth + d
       j := j + 1
     return none
