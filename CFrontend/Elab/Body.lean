@@ -737,15 +737,27 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
   if ft.prototyped then
     if args.size < params.size || (args.size > params.size && !ft.variadic) then
       fail pos "expr.call-args" s!"wrong number of arguments: expected {params.size}, got {args.size}"
+  -- An argument for a parameter of an enumerated type that is still
+  -- incomplete is converted after every argument is elaborated: a later
+  -- argument may complete the type (`g(1, sizeof(enum E { A }))`), as in
+  -- GCC, which applies the prototype's conversions then (#176). If it is
+  -- still incomplete, the conversion is an error (`conv.incomplete`).
+  let mut deferred : Array Nat := #[]
   for h : i in [0:args.size] do
     let a ← elabRValue args[i]
     if ft.prototyped && i < params.size then
-      out := out.push (← convertArgument a params[i]! s!"argument {i + 1}")
+      if isIncompleteEnum (← get) params[i]!.ty then
+        deferred := deferred.push i
+        out := out.push a
+      else
+        out := out.push (← convertArgument a params[i]! s!"argument {i + 1}")
     else
       -- A variadic or unprototyped argument passes a value (6.5.2.2p4).
       if a.ty.ty.isVoid then
         fail (exprPos args[i]) "expr.void-argument" s!"argument {i + 1}: invalid use of a void expression"
       out := out.push (← defaultArgPromote a)
+  for i in deferred do
+    out := out.set! i (← convertArgument out[i]! params[i]! s!"argument {i + 1}")
   requireLongDouble pos ret.ty
   -- The value of a call has the unqualified, non-atomic return type
   -- (6.5.2.2p5, 6.7.6.3p5 as GCC reads it).
@@ -1155,6 +1167,8 @@ partial def castConv (pos : SrcPos) (t : QualType) (e : AExpr) (explicit : Bool)
   let res := if t.ty.isAtomic then t.unqualNonAtomic else t.unqual.withWritten t.written
   let tt := res.ty
   if tt.isVoid then return conv .toVoid e res
+  if isIncompleteEnum (← get) tt then
+    fail pos "conv.incomplete" s!"conversion to incomplete type '{← showType res}'"
   let same : AExpr := if explicit then conv .cast e res else e
   if !tt.isScalar then
     -- A cast to a structure or union type: of one to its own type (GCC

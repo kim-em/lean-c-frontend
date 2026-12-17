@@ -132,7 +132,54 @@ def stmtExprTests : List TestCase :=
   [checkEq "statement expression lvalue" (errorIds d1) [],
    checkEq "statement expression with two statements is an rvalue" (errorIds d2) ["expr.not-lvalue"],
    checkEq "register through a statement expression" (errorIds d3) ["expr.register-address"],
-   checkEq "an array in a statement expression decays" (errorIds d4) ["expr.not-lvalue"]]
+   checkEq "an array in a statement expression decays" (errorIds d4) ["expr.not-lvalue"]] ++
+  -- A void final expression of a statement expression with a VLA is an
+  -- expression statement before the `vlaFree`, with no result temporary
+  -- (#173).
+  let src := "typedef void V; void g(int *p) { p[0] = 7; }\n" ++
+    "int f(int n) { int r = 0; ({ int a[n]; a[0] = 42; (void)(r = a[0]); }); " ++
+    "({ int a[n]; (const void)(r += 1); }); ({ int a[n]; (V)(r += 1); }); " ++
+    "({ int a[n]; g(a); }); ({ int a[n]; r ? (void)0 : (void)1; }); " ++
+    "({ int a[n]; r++, (void)0; }); ({ int a[n]; ({ int b[n]; (void)(r += 1); }); }); " ++
+    "({ int a[n]; L: (void)(r += 1); }); return r; }"
+  let (pv, dv) := elabC src
+  let locals := (((pv.functions.find? (·.name == "f")).bind (·.body)).map (·.locals)).getD #[]
+  let ses := (nodesOf pv "f").filter (·.node matches .stmtExpr ..)
+  [checkEq "void statement expression with a VLA: no errors" (errorIds dv) [],
+   checkEq "void statement expression with a VLA: no void local"
+     (locals.filter (·.type.ty.isVoid) |>.map (·.name)) #[],
+   checkEq "void statement expressions with a VLA: all found" ses.size 9,
+   check "void statement expression with a VLA has no value"
+     (ses.all fun e => match e.node with
+       | .stmtExpr _ body v => v.isNone && (body.back? matches some (.vlaFree _))
+       | _ => false),
+   -- The final expression is kept, as the expression statement just before
+   -- the `vlaFree`, so that it is evaluated while the arrays live: each
+   -- has its effect (an assignment, call or increment), or is the
+   -- conditional.
+   check "void statement expression with a VLA: final expression before the vlaFree"
+     (ses.all fun e => match e.node with
+       | .stmtExpr _ body _ =>
+         body.size ≥ 2 && match body[body.size - 2]! with
+           | .expr x => x.ty.ty.isVoid && (exprNodes x).any fun n => match n.node with
+             | .assign .. | .compoundAssign .. | .call .. | .incDec .. | .cond .. => true
+             | _ => false
+           | _ => false
+       | _ => false)]
+
+/-- A call's argument for a parameter of an enumerated type that a later
+argument completes is converted after it, as in GCC (#176). -/
+def enumArgTests : List TestCase :=
+  let (_, d1) := elabC
+    "int f(void) { enum E; int g(enum E, int); return g(1, sizeof(enum E { A })); }"
+  let (_, d2) := elabC
+    "int f(void) { enum E; int g(int, enum E); return g(sizeof(enum E { A }), A); }"
+  let (_, d3) := elabC
+    "int f(void) { enum E; int g(enum E, int); return g(1, sizeof(enum E *)); }"
+  [checkEq "argument for an enum completed by a later argument" (errorIds d1) [],
+   checkEq "argument for an enum completed by an earlier argument" (errorIds d2) [],
+   checkEq "argument for an enum still incomplete after the arguments" (errorIds d3)
+     ["conv.incomplete"]]
 
 def boundTests : List TestCase :=
   let (p, d) := elabC "void f(void) { int a[][2] = {1, 2, 3, 4}; int b[][2] = {[1][0] = 1, 2, 3}; }"
@@ -1397,6 +1444,7 @@ def suites : List (String × List TestCase) :=
   [("initialiser-list order", initOrderTests),
    ("GNU range initialisers", rangeTests), ("compound assignment", compoundTests),
    ("case ranges", caseRangeTests), ("statement expressions", stmtExprTests),
+   ("enum arguments", enumArgTests),
    ("array bounds from initialisers", boundTests), ("__func__", funcTests),
    ("symbols", symbolTests), ("miscellaneous", miscTests), ("sparse initialisers", sparseTests),
    ("named constants", constexprTests), ("constexpr bit-fields", constexprBitFieldTests),

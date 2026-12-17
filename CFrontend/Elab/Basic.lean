@@ -1098,6 +1098,15 @@ integer type: its compatible type is not known yet. -/
 def enumCompatInt (s : State) (x : EnumId) (k : IntKind) : Bool :=
   (s.enums[x]?.bind fun e => if e.complete then some e.compatible else none) == some k
 
+/-- Whether `t` is an enumerated type that is incomplete at this point:
+declared by a GNU forward declaration (`enum E;`) and not yet defined.
+A conversion to it is an error, as in GCC ("conversion to incomplete
+type"), even when the enum is defined later: its compatible type is not
+known yet (#176). -/
+def isIncompleteEnum (s : State) : CType → Bool
+  | .enum x => !(s.enums[x]?.any (·.complete))
+  | _ => false
+
 /-- Array lengths agree where both are known constants. -/
 def lenCompat : ArrayLen → ArrayLen → Bool
   | .fixed i, .fixed j => i == j

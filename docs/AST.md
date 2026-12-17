@@ -592,7 +592,16 @@ an error. The compatible type of a GNU enum follows GCC (the target's
 `enumRule`, `gcc`), as above. An incomplete enumerated type is compatible
 with no integer type: only once it is complete is it compatible with its
 compatible type (so `void f(enum E *); void f(unsigned *);` conflicts
-before the definition of `enum E`, as in GCC).
+before the definition of `enum E`, as in GCC). A conversion to an
+enumerated type that is incomplete at that point, by a cast or as if by
+assignment (an argument for a parameter of that type), is an error
+(`conv.incomplete`; GCC: "conversion to incomplete type"), also when the
+enum is completed later in the unit: no conversion in the AST is to an
+enumerated type that was incomplete where it occurs, although the enum
+table gives each enum's final state. An argument is converted to its
+parameter's type after all the arguments of the call are evaluated, as
+in GCC, so a later argument may complete the type (`g(1, sizeof(enum E {
+A }))`, where `enum E` and `g` were declared in the same block).
 
 ## Declarations
 

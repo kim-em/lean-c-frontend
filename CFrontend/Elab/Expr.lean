@@ -480,6 +480,10 @@ def convertAssign (e : AExpr) (target : QualType) (what : String) : ElabM AExpr 
   let et := e.ty.ty
   let pos := e.loc
   let t := target.unqual.withWritten target.written
+  -- An argument for a parameter of an enumerated type not yet defined
+  -- (GCC: "type of formal parameter is incomplete", #176).
+  if isIncompleteEnum s tt then
+    fail pos "conv.incomplete" s!"{what} converts to incomplete type '{← showType target}'"
   if tt.isArithmetic && et.isArithmetic then
     requireLongDouble pos tt
     requireLongDouble pos et
