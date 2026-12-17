@@ -3444,9 +3444,12 @@ the layouts are those of the original.
   printed (the declarator evaluates it once, on entry, like the bounds of
   a variably modified parameter, below), so that GCC sees it too. This
   is done only when the declarator keeps every evaluation of the size and
-  their order: the size has no bound of a type name in it
-  (`vlaBoundExpr`), statement expression, compound literal, conversion to a variably modified type
-  or `va_arg`, no floating-point operation in the scope of
+  their order: the size has no statement expression, compound literal,
+  conversion to a variably modified type (other than a cast to a type
+  name whose bounds it sets, `sizeof (*(int (*)[(n++)]) p)`) or
+  `va_arg`, a type name with bounds in it is one the declarator prints
+  with all of them (a cast's type, or a size, `sizeof (int (*[(n++)])[(m++)])`,
+  #227), no floating-point operation in the scope of
   `FENV_ACCESS`, and no statement of the entry before its `vlaBound`
   stays in the body (other than those setting the bounds of variably
   modified parameters, which their declarators print), and the body does
@@ -3484,11 +3487,25 @@ the layouts are those of the original.
   refers only to earlier parameters, matches a `typeof` of the
   parameter's declarator not enclosed by a bound of another parameter's
   that the declarator prints, and comes after the statements of the
-  operands before it; the first operand that is not such a case, and
+  operands before it, and has no floating-point operation in the scope of
+  `FENV_ACCESS`; the first operand that is not such a case, and
   every one after it, stays in the body, as does one after every bound
   (which may then be evaluated after the bounds of later parameters,
   unlike in the original). A bound of a type name in a moved operand
-  (`__typeof__ (p[m (sizeof (int[n]))]) *q`) is the declarator's. When the body refers to
+  (`__typeof__ (p[m (sizeof (int[n]))]) *q`, `__typeof__ (*(int
+  (*)[m (n)]) p) *q`, #207) is the declarator's; of a split parameter
+  (below), the body sets those of its type from the incoming one's type,
+  where the operand was. Such an operand stays in the body (as one that
+  is not a simple case) when an outermost bound after it does, when it
+  sets a bound of elements of size 0 (which a split parameter's body
+  could not recompute), or when a conversion in it to a variably modified
+  type is not a cast that sets every bound of its type (an implicit
+  conversion of another operand to a cast's type has no name for the
+  bound in a declarator; the same holds for an outermost bound's size).
+  An operand that sets the outermost bound of a
+  parameter declared with its type, `__typeof__ (*(int (*)[n++]) p) a`
+  (whose pointer is not qualified and not `static`), is printed so, as
+  that parameter's declarator (#227). When the body refers to
   its bounds, the declarator names the incoming parameter `a_in`, and the
   body sets each bound from the incoming type, `__vla_bound_N = sizeof
   (*a_in) / sizeof (*a_in)[0];` (C evaluated the expression once, on
@@ -3521,9 +3538,24 @@ the layouts are those of the original.
   first has the incoming types with incomplete arrays (`int (*)[]`), or,
   when more than one dimension is variable, with `[*]` bounds (`int
   (*)[*][*]`), which are compatible with the declared ones
-  (`Elab.knrPrototypeParam`; `--emit=decls` lists it). A type name
+  (`Elab.knrPrototypeParam`; `--emit=decls` lists it). A prototyped
+  definition with an atomic type whose base is variably modified in a
+  parameter (`int (*_Atomic *p)[n]`) is declared first without a
+  prototype, `int f();`, before C23, when it is not variadic, every
+  parameter has a type the default argument promotions leave unchanged,
+  the definition alone gives the function's type (no earlier prototype
+  added to it, `int (*)[3]` for the definition's `int (*)[n]`, and the
+  return type has no `[]`), and nothing printed before the definition,
+  its own parameters' declarators included, refers to it
+  (`Emit.unprototypedFwd`, #226): GCC 14 drops such an `_Atomic` from the
+  composite type of a prototype and the definition (`int (**)[0]`), so
+  that later calls with the address of an atomic pointer would not
+  compile. Elaborating the output gives the definition's type again
+  (6.2.7p3). A type name
   with bounds inside a parameter declarator's size expression is printed
-  in the declarator by its size, `sizeof (char[(n)][4])`, or, in a cast or
+  in the declarator by its size, `sizeof (char[(n)][4])` (as itself,
+  `sizeof (int (*[(n)])[(m)])`, when a bound is behind a pointer, which the
+  size does not have, #207), or, in a cast or
   `typeof`, with its own size expressions in place of the bounds; the
   size of a `typeof` type name whose operand is evaluated as `sizeof
   (__typeof__ (x))` (or `sizeof (__typeof__ (x)[3])`); and a `sizeof` of

@@ -766,6 +766,26 @@ def variadicBuiltinTests : List TestCase :=
         | _ => none
       errorIds ds2 == [] && argTys2 == argTys && ok p2)]
 
+/-- `typeof` operands among the parameters that `--emit=c` leaves in the
+body (as before #207), where printing them in a declarator would lose
+the order of the entry's evaluations or a bound the body needs (review of
+#207 and #227). The output is then the one GCC rejects, as before: these
+check that the operand is not moved. -/
+def typeofFallbackTests : List TestCase :=
+  let out (src : String) : String := Emit.emitC Target.x86_64_linux Dialect.default (elabC src).1
+  let has (t s : String) : Bool := (t.splitOn s).length > 1
+  -- An outermost bound after the operand that stays in the body.
+  let o1 := out "int m(int);
+    int g(void *p, __typeof__(*(int (*)[m(1)])p) a[1 + m(2)], int (*r)[m(3)]) { return a != 0; }"
+  -- A bound with elements of size 0, which the split parameter's body
+  -- could not recompute.
+  let o2 := out "struct E {}; int m(int);
+    int f(int n, void *p, __typeof__(*(struct E (*)[m(n)])p) *q, int (*r)[m(n)]) { return (int)sizeof *q; }"
+  [check "an operand before an outermost bound that stays in the body stays there too"
+     (has o1 "(void)(*((__vla_bound_0 = (m(1)))" && !has o1 "__typeof__ (*((int (*)[(m(1))])p))"),
+   check "an operand setting a bound of elements of size 0 stays in the body"
+     (has o2 "(void)(*((__vla_bound_0 = (m(n)))" && !has o2 "__typeof__ (*((struct E (*)[(m(n))])p))")]
+
 /-- The conversions of cast expressions (`fromCast`, #77). -/
 def castFlagTests : List TestCase :=
   let ok (q : Program) : Bool := (Check.checkWellTyped Target.x86_64_linux q).isOk
@@ -1491,7 +1511,7 @@ def suites : List (String × List TestCase) :=
    ("parameter types", paramTests), ("va_list operands", vaListTests),
    ("variably modified statics", vmStaticTests), ("file-scope asm", fileAsmTests),
    ("type queries and identity casts", typeQueryTests), ("VLA pointer updates", vmPtrUpdateTests), ("embedder builtins", builtinTests),
-   ("cast expressions", castFlagTests), ("variadic embedder builtins", variadicBuiltinTests),
+   ("cast expressions", castFlagTests), ("--emit=c typeof fallbacks", typeofFallbackTests), ("variadic embedder builtins", variadicBuiltinTests),
    ("transparent unions", transparentTests), ("#pragma STDC FENV_ACCESS", fenvTests),
    ("source facts", sourceFactTests), ("declaration points", declPointTests),
    ("declaration listing", declListingTests), ("variably modified fixes", vlaFixTests),

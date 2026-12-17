@@ -1313,6 +1313,18 @@ partial def sizeDims? (e : Expr) : Option (List (Sum String Nat) × Nat) :=
     | _, _ => none
   | _ => none
 
+/-- The bounds a chain of `vlaBoundExpr`s starting at `e` sets. -/
+partial def chainBounds (e : Expr) : List String :=
+  match e.node with
+  | .vlaBoundExpr bn _ r => bn :: chainBounds r
+  | _ => []
+
+/-- The rest of a chain of `vlaBoundExpr`s starting at `e`. -/
+partial def chainRest (e : Expr) : Expr :=
+  match e.node with
+  | .vlaBoundExpr _ _ r => chainRest r
+  | _ => e
+
 /-- The dimensions `sizeDims?` gives for the canonical size expression of
 the variable length array type `t`: each bound or constant length of `t`
 and its elements while they are variable length arrays. -/
@@ -1918,7 +1930,14 @@ partial def declTypeName (a : Expr) (b? : Option Expr) : M (Option (String × Bo
         x := r
       | _ => break
     if let some (ds, k) := sizeDims? x then
-      if let some t := dimsText m ds k then return some (t, false)
+      -- (Unless a bound is not among the dimensions, behind a pointer,
+      -- `sizeof (int (*[n++])[m++])`: the type name itself, #207.)
+      let bs := ds.filterMap fun d => match d with | .inl b => some b | .inr _ => none
+      if chainBounds a |>.all bs.contains then
+        if let some t := dimsText m ds k then return some (t, false)
+      else if let .vlaSizeof t _ := x.node then
+        if chainBounds a |>.all (Elab.vmBounds t.ty).contains then
+          return some ("sizeof (" ++ typeName { c with locals := m } t ++ ")", false)
     return some (← withReader (fun c => { c with locals := m }) (pe x))
   match a.node with
   -- `sizeof (__typeof__ (y))` for a `typeof` operand `y` of variably
@@ -2715,7 +2734,64 @@ def knrConverted (p : Param) : Bool :=
   (!p.incoming.same p.var.type || p.var.type.ty.isVM) && !Elab.knrQualifiedArray p
 
 
-def functionDeclLine (f : FunctionDecl) : M String := do
+/-- Whether a type has, through pointers, arrays and function types, an
+atomic type whose base is variably modified (`int (*_Atomic *)[*]`). -/
+partial def hasAtomicVM : CType → Bool
+  | .atomic b _ _ => b.isVM || hasAtomicVM b
+  | .pointer q => hasAtomicVM q.ty
+  | .array e _ => hasAtomicVM e.ty
+  | .function f => hasAtomicVM f.ret.ty || f.params.any (hasAtomicVM ·.ty)
+  | _ => false
+
+/-- Whether a type has an array of unknown length (`[]`), through
+pointers, arrays, function types and atomic types. -/
+partial def hasIncompleteArray : CType → Bool
+  | .array e n => n matches .incomplete || hasIncompleteArray e.ty
+  | .pointer q => hasIncompleteArray q.ty
+  | .function f => hasIncompleteArray f.ret.ty || f.params.any (hasIncompleteArray ·.ty)
+  | .atomic b _ _ => hasIncompleteArray b
+  | _ => false
+
+/-- Whether a parameter type is its own default argument promotion
+(C11 6.5.2.2p6), as a parameter of a function also declared without a
+prototype must be (6.7.6.3p15): conservatively, a pointer, a structure
+or union, `double`, `long double`, or an integer type of at least the rank
+of `int`. -/
+def promotionFixed : CType → Bool
+  | .pointer _ | .composite _ | .float .double | .float .longDouble | .complex .double => true
+  | .complex .longDouble => true
+  | .int .int | .int .uint | .int .long | .int .ulong | .int .llong | .int .ullong => true
+  | .int .int128 | .int .uint128 => true
+  | _ => false
+
+/-- Whether a defined function is declared before its definition without a
+prototype, `int f();`, rather than with its own (#226): GCC 14 drops the
+`_Atomic` of an atomic pointer to a variably modified type in a parameter
+from the composite type of a prototype and the definition (it gives
+`int (**)[0]` for `int (*_Atomic *)[n]`), so that a later call with the
+address of such an atomic pointer does not compile. The composite type of
+a declaration without a prototype and the definition is the definition's
+type (6.2.7p3). It is done when that declaration is compatible
+(6.7.6.3p15: not variadic, every parameter of a type that the default
+argument promotions leave unchanged), before C23 (where `()` is a
+prototype), and only when nothing printed before the definition refers to
+the function (`emitC`), so that no call is made through the declaration
+without a prototype. -/
+def unprototypedFwd (d : Dialect) (f : FunctionDecl) : Bool :=
+  d.std != .c23 && f.type.prototyped && !f.type.variadic &&
+  f.type.params.any (hasAtomicVM ·.ty) && f.type.params.all (promotionFixed ·.ty) &&
+  -- (Only when the definition alone gives the function's type: the
+  -- composite type with an earlier prototype may have more, `int (*)[3]`
+  -- for the definition's `int (*)[n]`, or a length for a return type's
+  -- `[]`, which the declaration without a prototype would lose.)
+  !hasIncompleteArray f.type.ret.ty &&
+  match f.body with
+  | some b =>
+    !b.knr && b.params.size == f.type.params.length &&
+      (b.params.toList.zip f.type.params).all fun (p, q) => (Elab.eraseBounds p.var.type).ty.same q.ty
+  | none => false
+
+def functionDeclLine (f : FunctionDecl) (unproto : Bool := false) : M String := do
   let c ← read
   let cname := f.name
   let storage := if f.linkage == .internal then "static " else ""
@@ -2729,7 +2805,8 @@ def functionDeclLine (f : FunctionDecl) : M String := do
      | some a => [s!"aligned({a})"]
      | none => []) ++ symAttrs f.attrs ++ aliasAttr f.attrs
   let ext := if needsC11Extension c (.function (printedFunType f)) then "__extension__ " else ""
-  return ext ++ storage ++ inl ++ tyDecl c (.ofType (.function (printedFunType f))) cname ++
+  let ft := if unproto then .mk f.type.ret [] false false else printedFunType f
+  return ext ++ storage ++ inl ++ tyDecl c (.ofType (.function ft)) cname ++
     asmLabel f.name f.symbol ++ attrList attrs ++ ";"
 
 /-- The value of bound `b` of the type `t` of object `x`, as C computes
@@ -2877,18 +2954,55 @@ def entryInit (v : LocalVar) (e : Expr) : M (Array String) := do
   let (d, ls) ← entryInitParts v e
   return d ++ ls
 
+/-- Whether `declTypeName` prints the type name whose bounds a chain of
+`vlaBoundExpr`s starting at `e` sets with every one of them: a cast to a
+type with all of them, or a size whose dimensions have all of them. -/
+partial def declTypeNameKeeps (e : Expr) : Bool :=
+  let x := chainRest e
+  let inType : List String := match x.node with
+    | .conv _ _ _ _ => Elab.vmBounds x.ty.ty
+    | .vlaSizeof t _ => Elab.vmBounds t.ty
+    | _ => []
+  (chainBounds e).all inType.contains
+
+/-- Whether every conversion to a variably modified type in `e` (other
+than lvalue conversions and decays) is the rest of a chain of
+`vlaBoundExpr`s that sets every bound of its type, so that a declarator
+prints it as a type name with the bounds' expressions: an implicit
+conversion of another operand to such a type, `(int (*)[m (1)]) p != (int
+(*)[m (2)]) p`, has no names for the bounds in a declarator. -/
+def vmConvsCovered (e : Expr) : Bool :=
+  let covered := foldE (fun (acc : Array Expr) y => match y.node with
+      | .vlaBoundExpr .. =>
+        let x := chainRest y
+        if (Elab.vmBounds x.ty.ty).all (chainBounds y).contains then acc.push x else acc
+      | _ => acc) (fun acc _ => acc) #[] e
+  !foldE (fun acc y => acc || match y.node with
+      | .conv .lvalue _ _ _ | .conv .arrayDecay _ _ _ | .conv .functionDecay _ _ _ => false
+      | .conv _ _ _ _ => y.ty.ty.isVM && !covered.contains y
+      | _ => false) (fun acc _ => acc) false e
+
 /-- Whether a parameter's size expression can be printed in its
-declarator with every evaluation it makes (`functionDef`): no bound of a
-type name in it (`vlaBoundExpr`), statement expression, compound literal or
-conversion to a variably modified type, and no floating-point operation in
-the scope of `FENV_ACCESS` (which the body's printing keeps, with its
-volatile sinks, and a declarator's does not). -/
+declarator with every evaluation it makes (`functionDef`): no statement
+expression, compound literal or conversion to a variably modified type
+other than to a type name whose bounds it sets (`(int (*)[(m (n))]) p`,
+which the declarator prints with the bounds' expressions, as it does the
+type names with bounds, `sizeof (int[(n)])`, #227), and no floating-point
+operation in the scope of `FENV_ACCESS` (which the body's printing keeps,
+with its volatile sinks, and a declarator's does not). -/
 def declaratorSafe (s : Stmt) (e : Expr) : Bool :=
+  let own := Elab.VLA.boundsIn #[.expr e]
   !Elab.Fenv.anyFlagged #[s] &&
   !foldE (fun acc x => acc || match x.node with
-      | .stmtExpr .. | .vlaBoundExpr .. | .compoundLit .. | .vaArg _ => true
-      | .conv _ _ _ _ => x.ty.ty.isVM
-      | _ => false) (fun acc _ => acc) false e
+      | .stmtExpr .. | .compoundLit .. | .vaArg _ => true
+      -- (The bounds of a type name, printed as that type name by
+      -- `declTypeName`: every bound must be in the printed type, a cast's
+      -- or the dimensions of a size, `sizeof (char[(n)][4])`, which has
+      -- no bound behind a pointer, `sizeof (int (*[n++])[m++])`.)
+      | .vlaBoundExpr .. => !(declTypeNameKeeps x)
+      | .conv .lvalue _ _ _ | .conv .arrayDecay _ _ _ | .conv .functionDecay _ _ _ => false
+      | .conv _ _ _ _ => x.ty.ty.isVM && !(Elab.vmBounds x.ty.ty).all own.contains
+      | _ => false) (fun acc _ => acc) false e && vmConvsCovered e
 
 /-- The printed name of the bound `outerBound` links to parameter `k`:
 `__vla_bound_paramK`, or `__vla_bound_paramK_static`, which the elaborator
@@ -3059,6 +3173,9 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
   -- would set new ones). From the first evaluation that is not such a
   -- case on, the evaluations stay in the body, as before, so that their
   -- order is kept.
+  let outerBounds : Std.HashSet String := b.params.foldl (fun acc p => match p.outerBound with
+      | some { len := .variable bn, .. } => acc.insert bn
+      | _ => acc) {}
   let typeofEvals : Std.HashMap Nat (Nat × Expr × CType × Quals) := Id.run do
     let np := order.size
     -- Per position in `order`: the first and last entry statement setting
@@ -3117,13 +3234,24 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       -- (As `declaratorSafe`, but the operand's own reads of variably
       -- modified objects, lvalue conversions and decays, are fine, and so
       -- are type names with bounds, which the declarator prints with their
-      -- size expressions, `sizeof (int[(n)])`.)
+      -- size expressions, `sizeof (int[(n)])`, and so the casts to them,
+      -- `(int (*)[(m (n))]) p`, when the operand sets every bound of the
+      -- cast's type (#207): a cast to a type with another bound, which
+      -- would be printed by its size expression, would set a new one.)
+      let ownBounds := Elab.VLA.boundsIn #[.expr x]
       let bad := foldE (fun acc y => acc || match y.node with
           | .stmtExpr .. | .compoundLit .. | .vaArg _ => true
           | .conv .lvalue _ _ _ | .conv .arrayDecay _ _ _ | .conv .functionDecay _ _ _ => false
-          | .conv _ _ _ _ => y.ty.ty.isVM
-          | _ => false) (fun acc _ => acc) false x
+          | .conv _ _ _ _ => y.ty.ty.isVM && !(Elab.vmBounds y.ty.ty).all ownBounds.contains
+          | .vlaBoundExpr .. => !(declTypeNameKeeps y)
+          | _ => false) (fun acc _ => acc) false x || !vmConvsCovered x
       if !x.ty.ty.isVM || bad || Elab.Fenv.anyFlagged #[st] then break
+      -- (An operand that sets bounds of its own stays in the body when an
+      -- outermost bound after it does, so that their order is kept: the
+      -- operand would be evaluated in a declarator before it.)
+      if !ownBounds.isEmpty && (topBody.extract (i + 1) topBody.size).any (fun st => match st with
+          | .vlaBound bn _ => outerBounds.contains bn && !hoisted.contains bn
+          | _ => false) then break
       while h : pa < byMax.size do
         if byMax[pa].1 ≤ i then pa := pa + 1 else break
       while h : pc < byMin.size do
@@ -3141,7 +3269,29 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       while q ≤ U && q < np do
         let j := order[q]!
         let some p := b.params[j]? | break
-        if declLater p && refs.all (· < q) then
+        -- (A parameter whose outermost bound the operand sets, and whose
+        -- declared type is the operand's, `__typeof__ (*(int (*)[n++]) p)
+        -- a`, #227: printed so, when its pointer is not qualified.)
+        let outerSite := !declLater p && refs.all (· < q) && match p.outerBound, p.var.type, x.ty.ty with
+          | some { len := .variable bn, static := false }, .mk (.pointer e) pq _, .array e' (.variable bn') =>
+            bn == bn' && pq.cvr == Quals.none && e.ty.same e'.ty && e.quals.cvr == e'.quals.cvr &&
+              (Elab.VLA.boundsIn #[.expr x]).contains bn
+          | _, _, _ => false
+        -- (Nor one setting a bound of the parameter's type whose dimension
+        -- has elements of size 0, which a split parameter's body could not
+        -- recompute; nor, for the outermost bound, one the rest of the body
+        -- refers to, which it would no longer declare.)
+        let zero := (Elab.vmBounds p.var.type.ty).any fun bn => ownBounds.contains bn && zeroDim c p.var.type.ty bn
+        let elsewhere := (Elab.vmBounds x.ty.ty).any fun bn =>
+          (List.range topBody.size).any fun i' => i' != i && (topBody[i']?.any fun st =>
+            foldS (fun acc y => acc || (match y.node with
+              | .var (.local n) => n == bn
+              | _ => (Elab.vmBounds y.ty.ty).contains bn)) (fun acc _ => acc) false st)
+        if zero then pure ()
+        else if outerSite then
+          if !elsewhere && !(b.locals.any fun v => (Elab.vmBounds v.type.ty).any (Elab.vmBounds x.ty.ty).contains) then
+            site := some (q, j, x.ty.ty, Quals.none)
+        else if declLater p && refs.all (· < q) then
           if let some (t, qs, d) := typeofSite p.var.type.ty x.ty.ty then
             -- (No `__typeof__` of a shared bound outside it, nor behind a
             -- function type, where the whole type is printed so.)
@@ -3283,9 +3433,19 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
     let mut dropped : Std.HashSet Nat := {}
     let mut droppedBounds : Std.HashSet String := {}
     let mut replace : Std.HashMap String String := {}
+    -- The statements printed in place of a dropped one (`typeofEvals`).
+    let mut recompute : Std.HashMap Nat (Array Stmt) := {}
     for k in order do
       let some p := b.params[k]? | continue
-      if !declLater p then continue
+      -- A parameter whose outermost bound a `typeof` operand sets, printed
+      -- as `__typeof__` of the operand (`typeofEvals`, #227).
+      if !declLater p then
+        if let some (i, x, _, _) := typeofEvals[k]? then
+          let xs ← withReader (fun c => { c with locals := subst, sizeOfBound := sizes, inDecl := true }) (top x)
+          ps := ps.set! k s!"__typeof__ ({xs}) {printedName k}"
+          dropped := dropped.insert i
+          for nb in Elab.VLA.boundsIn #[.expr x] do droppedBounds := droppedBounds.insert nb
+        continue
       -- Its own bounds: those it shares with an earlier parameter are
       -- printed as that parameter's dimension (`subst`), and set by its
       -- declarator.
@@ -3315,14 +3475,19 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       -- (The `typeof` operands this declarator evaluates, #207, which
       -- take precedence.)
       let mut evalTypeofs : List (CType × String) := []
+      let mut evalBounds : Std.HashMap String Nat := {}
       for (i, x, t, qs) in (typeofEvals[k]?).toList do
+        for nb in Elab.VLA.boundsIn #[.expr x] do evalBounds := evalBounds.insert nb i
         let xs ← withReader (fun c => { c with locals := subst, sizeOfBound := sizes, inDecl := true }) (top x)
         let qw := " ".intercalate (qualWords qs)
         evalTypeofs := evalTypeofs ++ [(t, (if qw.isEmpty then "" else qw ++ " ") ++ s!"__typeof__ ({xs})")]
         dropped := dropped.insert i
         -- (The bounds of type names in it, which the declarator prints as
-        -- those type names.)
-        for nb in Elab.VLA.boundsIn #[.expr x] do droppedBounds := droppedBounds.insert nb
+        -- those type names; but not, for a split parameter, those of its
+        -- type, which the body sets from the incoming one's, below.)
+        let keep := if split k then Elab.vmBounds p.var.type.ty else []
+        for nb in Elab.VLA.boundsIn #[.expr x] do
+          if !keep.contains nb then droppedBounds := droppedBounds.insert nb
       let inTyQuals := if split k then { p.var.type.quals with volatile := false } else p.var.type.quals
       for bn in Elab.vmBounds p.var.type.ty do
         let some k' := owner[bn]? | continue
@@ -3380,6 +3545,14 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
           else
             dropped := dropped.insert i
             droppedBounds := droppedBounds.insert bn
+        else if split k && replace.contains bn then
+          -- A bound that a `typeof` operand its declarator prints sets
+          -- (`__typeof__ (*(int (*)[(m (n))]) p) *q`, #207): the body sets
+          -- it from the incoming parameter's type (`replace`), as for the
+          -- others, where the operand was evaluated.
+          if let some i := evalBounds[bn]? then
+            recompute := recompute.insert i ((recompute.getD i #[]).push (.vlaBound bn (mkE (.intConst 0) (.ofType (.int .ulong)) .rvalue)))
+            lastEntry := max lastEntry (i + 1)
         -- The bounds of type names in the size expression, which the
         -- declarator prints as those type names.
         if let some (_, e) := entry[bn]? then
@@ -3428,6 +3601,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
     let mut keptTo : Array Nat := #[]
     for h : i in [0:body.size] do
       if !dropped.contains i then body' := body'.push body[i]
+      else body' := body' ++ recompute.getD i #[]
       keptTo := keptTo.push body'.size
       if i < lastEntry then lastKept := body'.size
     lastEntry := lastKept
@@ -4255,11 +4429,36 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
   -- or function (`fileScopeOrder`): the first declarations have none.
   let asmMode := !p.fileAsms.isEmpty
   let noSection (a : SymbolAttrs) : SymbolAttrs := { a with sectionName := none }
+  -- The defined functions declared without a prototype (`unprototypedFwd`):
+  -- those that nothing printed before their definition refers to, neither
+  -- an object's initialiser (the objects are printed before the
+  -- definitions) nor an earlier definition.
+  let unproto : Std.HashSet Nat := Id.run do
+    if asmMode || !p.functions.any (unprototypedFwd d) then return {}
+    let mut seen : Std.HashSet String := objects.foldl (fun acc g => acc.insertMany (initGlobals g)) {}
+    let mut out : Std.HashSet Nat := {}
+    for i in order do
+      let f := p.functions[i]!
+      -- (Nor its own parameters' declarators, before the definition's
+      -- prototype is in scope: the entry's statements, `n ? f(0, 0) : 2`.)
+      let entryRefs : Std.HashSet String := match f.body with
+        | some b =>
+          let ss := match b.body with | .block _ ss => ss | s => #[s]
+          let lead := ss.toList.takeWhile fun st => match st with
+            | .vlaBound .. | .expr _ => true
+            | _ => false
+          lead.foldl (fun acc st => foldS nodeGlobals (fun acc _ => acc) acc st) {}
+        | none => {}
+      if unprototypedFwd d f && !seen.contains f.symbol && !entryRefs.contains f.symbol then
+        out := out.insert i
+      if let some b := f.body then
+        seen := foldS nodeGlobals (fun acc _ => acc) seen b.body
+    return out
   let ((fdecls, lines, topFwd, fnPlacing), _) := (do
-      let fdecls ← p.functions.mapM fun f =>
+      let fdecls ← p.functions.mapIdxM fun i f =>
         if asmMode && f.body.isSome && f.attrs.sectionName.isSome then
           functionDeclLine { f with attrs := noSection f.attrs }
-        else functionDeclLine f
+        else functionDeclLine f (unproto.contains i)
       let lines ← objects.mapM (globalLines ·)
       let topFwd ← objects.mapM fun g =>
         if asmMode && g.linkage == .external && g.status != .declaration && !g.threadLocal &&
