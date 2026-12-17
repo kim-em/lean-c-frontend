@@ -19,12 +19,12 @@ object g3: int, external linkage, tentative definition, align 64
 object t1: int, external linkage, definition, align 4
   data: int4 1
 object a1: int, external linkage, definition, align 4
-object w1: int, external linkage, tentative definition, align 4
+object w1: int, external linkage, tentative definition, align 4, weak
 object bb: struct B, external linkage, tentative definition, align 8
 function fal: void (void), external linkage, no definition, align 64
 function t2: void (void), external linkage, external definition
 function a2: void (void), external linkage, external definition
-function w2: void (void), external linkage, no definition
+function w2: void (void), external linkage, no definition, weak
 function i1: int (void), external linkage, inline definition only, inline
 function i2: int (void), external linkage, inline definition only, inline
 function i3: int (void), external linkage, inline definition only, inline

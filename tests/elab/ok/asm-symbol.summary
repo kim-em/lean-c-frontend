@@ -15,3 +15,9 @@ function st: int (struct s1 *), external linkage, no definition, symbol st64
 function f: int (int), external linkage, external definition
 function pa: int *(void), external linkage, external definition
 function g: int (void), external linkage, external definition
+shared object y: int, external linkage, declaration, align 4, symbol x
+shared object z: int [3], external linkage, declaration, align 4, symbol w
+shared function signal_: handler (int, handler), external linkage, no definition, symbol sysv_signal_
+shared function tmp64: int (void), external linkage, no definition
+shared function r2: int (void), external linkage, no definition
+shared function st64: int (struct s2 *), external linkage, no definition

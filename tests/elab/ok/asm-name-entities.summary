@@ -1,0 +1,20 @@
+object x: int, external linkage, definition, align 4
+  data: int4 1
+object y: int, external linkage, definition, align 4, weak, own attributes none
+  data: int4 2
+object py: int *, external linkage, definition, align 8
+  data: addr y+0
+object sx: unsigned long, external linkage, definition, align 8
+  data: int8 4
+object z: int, external linkage, definition, align 4
+  data: int4 3
+object pz: int *, external linkage, definition, align 8
+  data: addr z+0
+function f: int (void), external linkage, inline definition only, inline
+function use_g: int (void), external linkage, external definition
+function other: int (void), external linkage, no definition, symbol nr
+shared object wx: int, external linkage, declaration, align 4, symbol x, weak
+shared object wy: int, external linkage, declaration, align 4, symbol y, weak
+shared object sz: int, external linkage, declaration, align 4, symbol z
+shared function g: int (void), external linkage, no definition, symbol f
+shared function nr: void (void), external linkage, no definition, noreturn

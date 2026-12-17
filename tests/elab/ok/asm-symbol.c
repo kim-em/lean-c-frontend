@@ -2,7 +2,8 @@
    declaration of another name whose label is an earlier entity's symbol, in
    either order, or a label on a later declaration that renames an earlier
    one, makes the names share the symbol, each with its own type (as in
-   GCC); the program has one entity for the symbol. A name whose type is
+   GCC); the program has one entry for the symbol, and the other names
+   apart. A name whose type is
    incompatible with that entity's (glibc's stat and stat64 with
    _FILE_OFFSET_BITS=64) designates its code through its own type.
    References made before a redeclaration completes a type keep the type

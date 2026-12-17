@@ -132,6 +132,17 @@ partial def stmtAtomics (acc : Array String) : Stmt → Array String
   | _ => acc
 end
 
+/-- The symbol attributes `--emit=summary` shows, each after `", "`
+(none: `""`, as `" none"` after "own attributes"). -/
+def attrsSummary (a : SymbolAttrs) : String :=
+  let parts := (if a.weak then ["weak"] else []) ++
+    (match a.sectionName with | some n => [s!"section {n}"] | none => []) ++
+    (match a.visibility with
+     | some .hidden => ["hidden"] | some .protectedVis => ["protected"]
+     | some .internalVis => ["internal"] | some .default => ["default visibility"] | none => []) ++
+    (if a.used then ["used"] else [])
+  if parts.isEmpty then " none" else String.join (parts.map (" " ++ ·))
+
 def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : String := Id.run do
   let s := tablesState opts p
   let ty (q : QualType) := showQualType s q
@@ -158,13 +169,17 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
       (if e.complete then s!"compatible type {intKindSpelling e.compatible}" else "incomplete") ++
       (if e.fixedUnderlying then " (fixed)" else "") ++ "\n"
     for (n, v) in e.enumerators do out := out ++ s!"  {n} = {v}\n"
-  for g in p.globals do
-    out := out ++ s!"object {g.name}: {ty g.type}, {linkageName g.linkage} linkage, {statusName g.status}, align {g.align}" ++
+  let objectLine (kw : String) (g : GlobalVar) : String :=
+    s!"{kw} {g.name}: {ty g.type}, {linkageName g.linkage} linkage, {statusName g.status}, align {g.align}" ++
       (if g.symbol != g.name then s!", symbol {g.symbol}" else "") ++
       (if g.readOnly then ", read-only" else "") ++
       (if g.threadLocal then ", thread-local" else "") ++
       (if g.common then ", common" else "") ++
-      (match g.tlsModel with | some m => s!", tls model {tlsModelName m}" | none => "") ++ "\n"
+      (match g.tlsModel with | some m => s!", tls model {tlsModelName m}" | none => "") ++
+      (if g.attrs.weak then ", weak" else "") ++
+      (match g.ownAttrs with | some a => s!", own attributes{attrsSummary a}" | none => "") ++ "\n"
+  for g in p.globals do
+    out := out ++ objectLine "object" g
     if let some gi := g.init then
       out := out ++ "  data:" ++ String.join (gi.flat.toList.map fun
         | .zeros n => s!" zeros {n}"
@@ -177,11 +192,15 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
   for st in p.strings do
     out := out ++ s!"string {st.symbol}: {st.units.size} units of {ty (.ofType (.int st.elem))}" ++
       (if st.func then " (__func__)" else "") ++ "\n"
-  for f in p.functions do
-    out := out ++ s!"function {f.name}: {ty (.ofType (.function f.type))}, {linkageName f.linkage} linkage, {funDefName f.definition}" ++
+  let functionLine (kw : String) (f : FunctionDecl) : String :=
+    s!"{kw} {f.name}: {ty (.ofType (.function f.type))}, {linkageName f.linkage} linkage, {funDefName f.definition}" ++
       (if f.isInline then ", inline" else "") ++ (if f.noreturn then ", noreturn" else "") ++
       (if f.symbol != f.name then s!", symbol {f.symbol}" else "") ++
-      (match f.align with | some a => s!", align {a}" | none => "") ++ "\n"
+      (match f.align with | some a => s!", align {a}" | none => "") ++
+      (if f.attrs.weak then ", weak" else "") ++
+      (match f.ownAttrs with | some a => s!", own attributes{attrsSummary a}" | none => "") ++ "\n"
+  for f in p.functions do
+    out := out ++ functionLine "function" f
     if let some b := f.body then
       let all := stmtAtomics #[] b.body
       let ops := all.filter fun a => !a.startsWith "asm" && !a.startsWith "pragma "
@@ -200,6 +219,8 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
           ", ".intercalate (regs.toList.map fun (v, r) => s!"{v.name}: {ty v.type} in {r}") ++ "\n"
       for a in all.filter fun a => a.startsWith "asm" || a.startsWith "pragma " do
         out := out ++ "  " ++ a ++ "\n"
+  for g in p.sharedGlobals do out := out ++ objectLine "shared object" g
+  for f in p.sharedFunctions do out := out ++ functionLine "shared function" f
   for a in p.fileAsms do out := out ++ s!"file-scope asm {String.quote a.template}\n"
   for pr in p.pragmas do out := out ++ s!"file-scope pragma {String.quote pr.text}\n"
   return out

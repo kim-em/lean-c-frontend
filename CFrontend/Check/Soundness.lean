@@ -1611,7 +1611,7 @@ theorem vmStaticsOK_sound {p : Program} {vms : TypeMemo.Cache TypeMemo.vmDag}
 theorem checkWellTyped_sound {t : Target} {p : Program} (h : checkWellTyped t p = .ok ()) :
     WellTyped t p := by
   simp only [checkWellTyped, bind_ok, req_ok, reqL_ok, decide_eq_true_eq] at h
-  obtain ⟨ht, hs, hc, hac, he, hstr, hg, hf, htd, hvs, hfa⟩ := h
+  obtain ⟨ht, hs, hc, hac, he, hstr, hg, hf, -, -, htd, hvs, hfa⟩ := h
   have hV := global_valid t p
   refine ⟨ht, ?_, fun C hm => ?_, acyclicB_sound hac, fun e hm => ?_, fun s hm => ?_, fun g hm => ?_, fun f hm => ?_,
     fun td hm => ?_, vmStaticsOK_sound hvs, fun a hm => ?_⟩

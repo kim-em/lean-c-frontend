@@ -852,65 +852,9 @@ def declGuard (c : Ctx) : Stmt → String
   | .init n _ => if c.declAtInit.contains n then "; " else ""
   | _ => ""
 
-/-! ### Traversal -/
+/-! ### Traversal
 
-mutual
-/-- Fold `f` over every expression and `g` over every statement in `e`,
-outermost first. -/
-partial def foldE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (e : Expr) : σ :=
-  let acc := f acc e
-  let r := foldE f g
-  match e.node with
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
-  | .alignofType .. => acc
-  | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
-  | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ => r acc x
-  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
-  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
-  | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
-    r (r acc a) b
-  | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b | .vmPtrCompoundAssign x a b _ => r (r (r acc x) a) b
-  | .call fn args _ => args.foldl r (r acc fn)
-  | .builtin _ args _ _ => args.foldl r acc
-  | .compoundLit _ steps => steps.foldl (foldI f g) acc
-  | .stmtExpr _ body v =>
-    let acc := body.foldl (foldS f g) acc
-    match v with
-    | some v => r acc v
-    | none => acc
-  | .atomicFence _ | .atomicSignalFence _ => acc
-  | .atomicLoad x _ => r acc x
-  | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ => r (r acc a) b
-  | .atomicCompareExchange a b d .. => r (r (r acc a) b) d
-
-partial def foldI {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) : InitStep → σ
-  | .store _ v => foldE f g acc v
-  | _ => acc
-
-partial def foldS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (s : Stmt) : σ :=
-  let acc := g acc s
-  let e := foldE f g
-  let st := foldS f g
-  match s with
-  | .expr x => e acc x
-  | .init _ steps => steps.foldl (foldI f g) acc
-  | .block _ body => body.foldl st acc
-  | .ite c t el => st (st (e acc c) t) el
-  | .while c b | .doWhile b c => st (e acc c) b
-  | .for c step b _ =>
-    let acc := match c with
-      | some c => e acc c
-      | none => acc
-    let acc := match step with
-      | some x => e acc x
-      | none => acc
-    st acc b
-  | .switch x b => st (e acc x) b
-  | .case _ _ b | .default b | .label _ b | .vlaExit _ b => st acc b
-  | .ret (some x) | .vlaBound _ x | .vlaAlloc _ x _ => e acc x
-  | .asm _ outs ins => ins.foldl e (outs.foldl e acc)
-  | _ => acc
-end
+`foldE`, `foldI` and `foldS` are in `Ast/Expr.lean`. -/
 
 /-! ### Initialisers of objects with `const` subobjects -/
 
@@ -3469,7 +3413,9 @@ def fileScopeOrder (p : Program) (nStrings nHoisted : Nat) (strSyms : Std.HashMa
     else if f.startsWith "extern " then (f.drop 7).toString
     else f
   let mut idx : Std.HashMap String Nat := {}
-  for h : j in [0:objects.size] do idx := idx.insert objects[j].symbol j
+  -- (The entry of a symbol, before the other names that share it.)
+  for h : j in [0:objects.size] do
+    if !idx.contains objects[j].symbol then idx := idx.insert objects[j].symbol j
   -- The program's symbols of the string literals.
   let mut strIdx : Std.HashMap String Nat := {}
   for h : j in [0:nStrings] do
@@ -3582,6 +3528,13 @@ def intConversionPragma : String := "GCC diagnostic ignored \"-Wint-conversion\"
 `docs/AST.md`). -/
 def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
   let p := renameLibatomic p
+  -- The other names of the symbols are declared after the entries, each
+  -- with its own type and attributes and the `__asm__` label of the
+  -- symbol; an inline definition among them is printed as the others are.
+  -- References name the entries, which come first among the names of a
+  -- symbol (`computeNames`).
+  let p := { p with globals := p.globals ++ p.sharedGlobals, functions := p.functions ++ p.sharedFunctions,
+                    sharedGlobals := #[], sharedFunctions := #[] }
   let names := computeNames t p
   let opts : Options := { target := t, dialect := d }
   let st : Elab.State :=

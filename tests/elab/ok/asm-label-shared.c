@@ -1,5 +1,6 @@
 /* Two declarations relabelled to the same assembler name share its symbol
-   (GNU, as GCC), and the program has one entity for it. glibc's <stdlib.h>
+   (GNU, as GCC); the program has one entry for it, and keeps the other
+   names apart (`sharedFunctions`, `sharedGlobals`). glibc's <stdlib.h>
    in C23 declares strtoq and strtoll, then relabels both as
    __isoc23_strtoll; the same label may also be repeated, and a later
    declaration may be named by the label. */

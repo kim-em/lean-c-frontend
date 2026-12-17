@@ -198,7 +198,8 @@ def elaborateFull (opts : Options) (systemFiles : Std.HashSet String) (tu : Tran
       globals := st.globals, strings := st.strings,
       functions := st.functions,
       typedefs := typedefs.qsort (·.1 < ·.1), fileAsms := st.fileAsms,
-      builtins := st.opts.builtins, pragmas := st.pragmas }
+      builtins := st.opts.builtins, pragmas := st.pragmas,
+      sharedGlobals := st.sharedGlobals, sharedFunctions := st.sharedFunctions }
   -- The atomic types formed while their bases were incomplete get their
   -- layouts (`makeAtomic`).
   (if st.earlyAtomics.isEmpty then p else Link.fixAtomics p,

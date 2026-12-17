@@ -37,7 +37,11 @@ A `Program` (`Ast/Program.lean`) has:
 - `pragmas`: the pragmas outside function bodies (*Pragmas* below), in
   source order. Their positions place them among the declarations as for
   `fileAsms`: by `loc.offset` against the positions of the objects,
-  functions (`loc`, `declLocs`) and composites (`defRange`).
+  functions (`loc`, `declLocs`) and composites (`defRange`);
+- `sharedGlobals` and `sharedFunctions`: the other C identifiers of the
+  objects and functions of `globals` and `functions`, which share their
+  symbols through `__asm__` labels (*Objects*, *Functions*), in the order of
+  their first declarations.
 
 ### Pragmas
 
@@ -600,15 +604,33 @@ Each `GlobalVar` records:
   was given, on this declaration or an earlier one. A label on a later
   declaration renames an earlier unlabelled one, as in GCC, for references
   made before it too. Several C names may share a symbol through labels
-  (glibc's `__REDIRECT`). Each name keeps its own declarations (its type,
-  its label), as in GCC, but the program has one entity per symbol: the
-  one that defines the symbol, or else the first declared, carrying the
-  `weak`, `used`, visibility and section attributes of them all. A
-  reference through another of the names names that entity, and when its
-  type is not compatible with the entity's it is `*(T *)&x` (for a function,
-  through `x` decayed), where `T` is the type it was made with. Two
-  definitions of one symbol are an error (`decl.redefinition`), and so is a
-  symbol shared by an object and a function (`decl.redeclared`);
+  (glibc's `__REDIRECT`). Each C identifier with linkage is one entity,
+  with its own declarations, type, label and attributes, as in GCC (#153,
+  decision 39). `globals` has one entry per symbol: the entity that defines
+  it, or else the first declared. The others are in `sharedGlobals`, each
+  with that entry's `symbol` (so a consumer finds the entry by the symbol),
+  status `declaration`, no initialiser, and its own `attrs`. A reference
+  through another of the names names the entry, and when its type is not
+  compatible with the entry's it is `*(T *)&x` (for a function, through
+  `x` decayed), where `T` is the type it was made with. Two definitions of
+  one symbol are an error (`decl.redefinition`), and so is a symbol shared
+  by an object and a function (`decl.redeclared`).
+
+  The entry's `attrs` are the symbol's (GCC 11, 13 and 15 as a black box).
+  When an entity defines the symbol, they are its own, and `weak` also
+  when another name with `weak` is referenced: `extern int wx
+  __asm__("x") __attribute__((weak)); int x = 1;` is a strong definition
+  of `x`, and a weak one once a function body or static initialiser
+  refers to `wx` (`sizeof wx` does not, nor does the body of an inline
+  definition, which GCC does not output at `-O0`). The `section`,
+  visibility and `used` attributes of the other names have no effect on
+  the definition. When no entity defines the symbol, its attributes are
+  those of the names that are referenced, combined (`weak` and `used`
+  when one has them, the first section and visibility), or the entry's
+  own when none is. GCC also drops a reference in code it removes at
+  `-O0` as unreachable (`if (0) return wx;`), where the frontend counts it.
+  When the symbol's attributes are not the entry's own, those are
+  `ownAttrs` (optional; absent when they are the same);
 - the type: the composite type of all its compatible declarations (C11
   6.2.7). An incomplete array becomes complete from an initialiser or a
   later declaration;
@@ -759,7 +781,23 @@ Each `FunctionDecl` records the name, the symbol, the composite type, the
 linkage, `inline`, `_Noreturn`, `always_inline` and `noinline` (passed on as
 hints), the symbol attributes, and the alignment from an `aligned`
 attribute (`align`, none without one; `_Alignas` cannot apply to a
-function). Its position `loc` is its definition's, or else its first
+function). As for objects, each C identifier is one entity: `functions`
+has one entry per symbol, the entity that defines it (an external or
+internal definition, or else an inline definition), or else the first
+declared, with the symbol's attributes (`attrs`, and its own as
+`ownAttrs` when they differ, *Objects*); the other names of the symbol
+are in `sharedFunctions`, each with its own type, `isInline`, `noreturn`,
+`attrs` and declarations. So in `int main(void) __asm__("foo"); _Noreturn
+int main(void); int foo(void) { return 0; }` the entry is `foo`, and
+`main`, declared `_Noreturn`, is in `sharedFunctions`. The kind of
+definition (below) is that of each name's own declarations: in `int
+g(void) __asm__("f"); inline int f(void) { return 1; }`, `f` (the entry)
+is an inline definition only, and `g` an ordinary declaration, of which
+a call is a call of the external definition of `f` (GCC as a black box).
+An inline definition of one name and an external definition of another,
+of one symbol, keep their bodies: the external definition is the entry,
+and the inline definition, in `sharedFunctions`, is one that a call of its
+name may use (C11 6.7.4p7). Its position `loc` is its definition's, or else its first
 declaration's; `outputLoc`, optional, is where GCC (at `-O0`) outputs a
 defined function among the file-scope `asm` and the objects, when that
 is not `loc`: an earlier declaration with a `section` attribute; and
@@ -2798,7 +2836,12 @@ typedef name a type was written with is not used.
   keyword gets an `__asm__` label, which keeps its symbol.
 - Globals and functions keep their C names. An `__asm__` label is printed
   as `__asm__("symbol")` on each declaration. A control character in a
-  label or attribute string is a three-digit octal escape.
+  label or attribute string is a three-digit octal escape. The other names
+  of a symbol (`sharedGlobals`, `sharedFunctions`) are declared after the
+  entries, each with its own type, attributes and the label, and an
+  inline definition among them is printed as the others are; a reference
+  through one of them is printed as the entry's name (*Objects*), whose
+  attributes the output gives the symbol's.
 - Generated names contain a `.`, which no C identifier contains: string
   literals `.str.N`, lifted block-scope statics `x.N`, compound literals
   `__compound_literal.N`, and locals renamed to resolve shadowing, `x.N`. They are
@@ -3304,7 +3347,12 @@ static data, and every function body, under the normalisation above:
   definitions, all-zero static data (without union selections) as none, no linkage as internal; objects of internal or no linkage
   that share a name are numbered in program order (`x#0`, `x#1`), the
   lifted block-scope statics of variably modified type separately (`x#v0`),
-  since the output declares those in their functions;
+  since the output declares those in their functions; the other names of
+  the symbols (`sharedGlobals`, `sharedFunctions`) by name, each after
+  `shared NAME` and listed as an entry is (its symbol, own attributes and
+  type), the body of one that is an inline definition among the bodies;
+  an entry's `ownAttrs` are not listed (the output gives it the symbol's
+  attributes);
 - bodies one statement per line, expressions as typed prefix terms
   (`(+.s32 v1 2:int)`, the arithmetic kind after the operator). Locals and
   parameters are named `v1`, `v2`, ... in the order of their first use
@@ -3529,6 +3577,8 @@ decoder, may describe a different encoding.
 | `fileAsms` | array of `{"template":S,"loc":P}` (and `"templateHex":S` when the bytes are not UTF-8, as for an `AsmInfo`), the file-scope `asm` statements; optional: absent means none, and the encoder omits it when there are none |
 | `builtins` | array of `{"name":S,"params":[P...],"result":R}` (then `"variadic":true` for a variadic one), the embedder's builtins, in the form of the environment's JSON (`docs/INTERFACE.md`); optional: absent means none, and the encoder omits it when there are none |
 | `pragmas` | array of `{"text":S,"loc":P}`, the pragmas outside function bodies (*Pragmas*); optional: absent means none, and the encoder omits it when there are none |
+| `sharedGlobals` | array of `GlobalVar`, the other C identifiers of the objects' symbols (*Objects*); optional: absent means none, and the encoder omits it when there are none |
+| `sharedFunctions` | array of `FunctionDecl`, the other C identifiers of the functions' symbols (*Functions*); optional, as `sharedGlobals` |
 
 ### Types
 
@@ -3591,8 +3641,9 @@ A `GlobalVar` and a `FunctionDecl` are objects with their fields as named
 in Lean, in order, ending with `loc`, and then the optional members
 `"outputLoc":P` and `"declLocs":[D...]` (*Objects*, *Functions*), and for
 a `GlobalVar` `"explicitAlign":N` (a power of 2, at most `align`) and
-`"common":true`: absent means none (or false), and the encoder omits them
-then. The decoder rejects `"common":false`, and `common` on an object that
+`"common":true`, and for both `"ownAttrs":A` (the symbol attributes, as
+`attrs`; *Objects*): absent means none (or false), and the encoder omits
+them then. The decoder rejects `"common":false`, and `common` on an object that
 is not an external tentative definition or is thread-local. A `DeclLoc` D is
 `{"loc":P,"scope":"file"|"block","status":"definition"|"tentative"|"declaration","storage":"extern"|"static"|"none"}`,
 with `"implicit":true` after them for an implicit declaration (absent

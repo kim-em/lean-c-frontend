@@ -273,11 +273,48 @@ def sameCases : List TestCase :=
    checkEq "same equal parameter lists" (CType.same (f [i, i]) (f [i, i])) true,
    checkEq "same prototyped" (CType.same (f []) (.function (.mk (.ofType .void) [] false false))) false]
 
+/-- The program `text` elaborates to, in GNU C17. -/
+def progOf (text : String) : Program :=
+  let (tu, _) := parseText gnu17 "t.c" text
+  (elaborate { dialect := gnu17 } {} tu).1
+
+/-- Each C identifier is its own entity when `__asm__` labels make several
+share a symbol (#153, decision 39): the entry of the symbol, and the other
+names apart, each with its own `inline`, `_Noreturn` and attributes. -/
+def asmNames : List TestCase :=
+  let fnInfo (p : Program) := (p.functions.toList.map fun f => (f.name, f.symbol, f.isInline, f.noreturn),
+    p.sharedFunctions.toList.map fun f => (f.name, f.symbol, f.isInline, f.noreturn))
+  let weakOf (p : Program) := (p.globals.toList.map fun g => (g.name, g.attrs.weak, g.ownAttrs.map (·.weak)),
+    p.sharedGlobals.toList.map fun g => (g.name, g.attrs.weak))
+  [checkEq "a declaration with another name's symbol keeps its own inline"
+     (fnInfo (progOf "int g(void) __asm__(\"f\"); inline int f(void) { return 1; } int main(void) { return g(); }"))
+     ([("f", "f", true, false), ("main", "main", false, false)], [("g", "f", false, false)]),
+   checkEq "_Noreturn on a name whose symbol another defines is kept"
+     (fnInfo (progOf "int main(void) __asm__(\"foo\"); _Noreturn int main(void); int foo(void) { return 0; }"))
+     ([("foo", "foo", false, false)], [("main", "foo", false, true)]),
+   checkEq "_Noreturn on a name whose symbol another declared first is kept"
+     (fnInfo (progOf "int other(void) __asm__(\"f\"); _Noreturn int f(void);"))
+     ([("other", "f", false, false)], [("f", "f", false, true)]),
+   checkEq "a weak declaration of another name, not referenced, leaves the definition strong"
+     (weakOf (progOf "extern int wx __asm__(\"x\") __attribute__((weak)); int x = 1; unsigned long s = sizeof wx;"))
+     ([("x", false, none), ("s", false, none)], [("wx", true)]),
+   checkEq "a weak declaration of another name, referenced, makes the definition weak"
+     (weakOf (progOf "extern int wx __asm__(\"x\") __attribute__((weak)); int x = 1; int *p = &wx;"))
+     ([("x", true, some false), ("p", false, none)], [("wx", true)]),
+   checkEq "an undefined symbol is weak when a referenced name is"
+     (functionSymbols gnu17 "int g(void) __asm__(\"f\") __attribute__((weak)); int f(void); int h(void) { return f(); }")
+     [("g", "f", false), ("h", "h", false)],
+   checkEq "a section of another name does not apply to the definition"
+     (objectSymbols gnu17 "extern int sz __asm__(\"z\") __attribute__((section(\"s\"))); int z = 3; int *p = &sz;")
+     [("z", "z", none), ("p", "p", none)],
+   check "the other names survive the JSON round trip"
+     ((JsonCodec.roundTrip (progOf "int g(void) __asm__(\"f\") __attribute__((weak)); inline int f(void) { return 1; } int h(void) { return g(); }")).toOption.isSome)]
+
 def suites : List (String × List TestCase) :=
   [("integer constant types", intTyping), ("float literals", floats), ("float literals from source", sourceLiterals),
    ("integer conversions", wrapping),
    ("nullptr comparisons", nullptrs), ("__int128", int128), ("__int128 on aarch64", int128Aarch64),
    ("second review of milestone 3", review2), ("type identity", sameCases),
-   ("scoped bindings", scopedMaps)]
+   ("scoped bindings", scopedMaps), ("names that share a symbol", asmNames)]
 
 end CFrontendTests.ElabTests

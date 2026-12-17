@@ -35,6 +35,9 @@ compiler core links objects itself.
   `SYMBOL@N`, when an alias of its unit targets it. An inline definition
   (`inlineOnly`) is dropped when another unit has an external definition,
   so a call uses the external one (C11 6.7.4p7 lets a call use either).
+- The other names of each unit's symbols (`Program.sharedGlobals`,
+  `Program.sharedFunctions`) are dropped: references name the symbols'
+  entries.
 - The composite and enum tables are merged (`linkTables`). A complete
   structure or union of a later unit is identified with an earlier unit's
   entry when they are compatible (C11 6.2.7p1): the same kind and tag (or
@@ -200,10 +203,12 @@ def mapLocal (r : Remap) (v : LocalVar) : LocalVar := { v with type := mapQT r v
 
 def mapGlobal (r : Remap) (g : GlobalVar) : GlobalVar :=
   { g with symbol := r.sym g.symbol, type := mapQT r g.type, attrs := mapAttrs r g.attrs,
+           ownAttrs := g.ownAttrs.map (mapAttrs r),
            init := g.init.map fun gi => { gi with typed := mapSI r gi.typed, flat := gi.flat.map (mapItem r) } }
 
 def mapFunction (r : Remap) (f : FunctionDecl) : FunctionDecl :=
   { f with symbol := r.sym f.symbol, type := mapFT r f.type, attrs := mapAttrs r f.attrs,
+           ownAttrs := f.ownAttrs.map (mapAttrs r),
            body := f.body.map fun b =>
              { b with params := b.params.map fun p => { var := mapLocal r p.var, incoming := mapQT r p.incoming },
                       locals := b.locals.map (mapLocal r), body := mapS r b.body } }
@@ -226,6 +231,8 @@ def fixAtomics (p : Program) : Program :=
     composites := p.composites.map fun c => { c with members := c.members.map fun m => { m with type := mapQT r m.type } }
     globals := p.globals.map (mapGlobal r)
     functions := p.functions.map (mapFunction r)
+    sharedGlobals := p.sharedGlobals.map (mapGlobal r)
+    sharedFunctions := p.sharedFunctions.map (mapFunction r)
     typedefs := p.typedefs.map fun (n, q) => (n, mapQT r q) }
 
 def qualKey (q : QualType) : String := s!"{q.quals.const}{q.quals.volatile}{q.quals.restrict}"

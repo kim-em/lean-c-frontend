@@ -1069,6 +1069,14 @@ def decls (t : Target) (p : Program) : String := Id.run do
     let mut out := #[]
     for g in objs do out := out ++ (← objectLines ext strs g)
     for f in fns do out := out.push (← functionLine ext f)
+    -- The other names of the symbols, by name, each as its entry is
+    -- listed, after `shared NAME`.
+    let sharedG := p.sharedGlobals.qsort (·.name < ·.name)
+    let sharedF := p.sharedFunctions.qsort (·.name < ·.name)
+    for g in sharedG do
+      let ls ← objectLines ext strs g
+      out := out ++ ls.modify 0 (s!"shared {g.name} " ++ ·)
+    for f in sharedF do out := out.push (s!"shared {f.name} " ++ (← functionLine ext f))
     -- The composites and enums are numbered by their first reference:
     -- from the objects and function types, then from the composites
     -- reached, then from the bodies, and only then, for those never
@@ -1105,12 +1113,14 @@ def decls (t : Target) (p : Program) : String := Id.run do
         k := k + 1
       else if !bodiesDone then
         bodiesDone := true
-        for f in fns do
+        for (sh, f) in fns.map (none, ·) ++ sharedF.map fun f => (some f.name, f) do
           if let some b := f.body then
             let vars := (b.params.map (·.var) ++ b.locals).foldl (fun m v => m.insert v.name v) {}
             let (ls, bs) := ((bodyLines f b).run { p, t, ext, strs, vars }).run { n := ← get }
             set bs.n
-            bodies := bodies ++ ls
+            bodies := bodies ++ (match sh with
+              | some n => ls.modify 0 (s!"shared {n} " ++ ·)
+              | none => ls)
       else if h : r < rest.size then
         let _ ← compRef rest[r]
         r := r + 1

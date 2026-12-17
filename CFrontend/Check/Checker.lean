@@ -1912,6 +1912,11 @@ def checkWellTyped (t : Target) (p : Program) : Except CheckError Unit := do
   let vms := nonVMTypes p
   forAllA (checkGlobal C0 tls tlsSet weak tys vms) p.globals 0
   forAllA (checkFunction C0) p.functions 0
+  -- The other names of the symbols (`Program.sharedGlobals`,
+  -- `Program.sharedFunctions`): their types, and the bodies of inline
+  -- definitions, are checked as the entries' are.
+  forAllA (checkGlobal C0 tls tlsSet weak tys vms) p.sharedGlobals 0
+  forAllA (checkFunction C0) p.sharedFunctions 0
   forAllA (fun td => req (tyOKQ tys td.2) none
     s!"typedef '{td.1}': its type refers to a missing composite or enum") p.typedefs 0
   req (vmStaticsOK p vms) none

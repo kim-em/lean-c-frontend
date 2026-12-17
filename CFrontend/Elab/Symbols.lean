@@ -148,18 +148,66 @@ def retargetRef (isFunction : Bool) (sym : String) (own T : QualType) (loc : Src
     else .mk (.addrOf x) (.ofType (.pointer own)) .rvalue loc
   .mk (.deref (.mk (.conv .pointerToPointer addr false false) (.ofType (.pointer T)) .rvalue loc) false) T .lvalue loc
 
+/-- The keys (`linkKey`) a program's references name, in its function
+bodies and static initialisers, before `resolveSymbols` replaces them: the
+C names that are referenced, for the symbol attributes (`symbolAttrsOf`).
+The body of an inline definition (`inlineOnly`) does not count: GCC (at
+`-O0`) does not output it. -/
+def referencedKeys (globals : Array GlobalVar) (functions : Array FunctionDecl) : Std.HashSet String :=
+  let onExpr (acc : Std.HashSet String) (e : Expr) : Std.HashSet String :=
+    match e.node with
+    | .var (.global s) => if s.startsWith "\x00" then acc.insert s else acc
+    | _ => acc
+  let rec si (acc : Std.HashSet String) : StaticInit → Std.HashSet String
+    | .scalar e => foldE onExpr (fun a _ => a) acc e
+    | .array es | .struct es => es.attach.foldl (fun a ⟨x, _⟩ => si a x) acc
+    | .union _ v => si acc v
+    | _ => acc
+  let acc := globals.foldl (fun acc g => match g.init with
+    | some gi => gi.flat.foldl (fun a it => match it with
+        | .addr s _ => if s.startsWith "\x00" then a.insert s else a
+        | _ => a) (si acc gi.typed)
+    | none => acc) {}
+  functions.foldl (fun acc fd => match fd.body with
+    | some b => if fd.definition == .inlineOnly then acc else foldS onExpr (fun a _ => a) acc b.body
+    | none => acc) acc
+
+/-- The symbol attributes of a symbol that several C names share, from the
+attributes of each (`own`), whether it defines the symbol, and whether it
+is referenced (GCC 11, 13 and 15 as a black box). When one of them defines
+the symbol (`owner`), they are its own, and `weak` also when another name
+with `weak` is referenced: `extern int wx __asm__("x")
+__attribute__((weak)); int x = 1;` is a strong definition of `x`, and
+weak once `wx` is referenced (`sizeof wx` is not a reference); a
+`section`, visibility or `used` of the other names has no effect. When
+none defines it, they are those of the names that are referenced,
+combined (`weak` and `used` when one has it, the first visibility and
+section), or the owner's when none is. -/
+def symbolAttrsOf (owner : Nat) (defined : Bool) (own : Nat → SymbolAttrs) (members : Array Nat)
+    (referenced : Nat → Bool) : SymbolAttrs :=
+  let used := members.filter referenced
+  if defined then
+    { own owner with weak := (own owner).weak || used.any (own · |>.weak) }
+  else if used.isEmpty then own owner
+  else
+    let as := used.map own
+    { sectionName := as.findSome? (·.sectionName), aliasOf := (own owner).aliasOf,
+      weak := as.any (·.weak), visibility := as.findSome? (·.visibility), used := as.any (·.used) }
+
 /-- Replace every `linkKey` by the final symbol, after renaming each
 generated symbol that an assembler name also uses.
 
-Each C name with linkage is its own entity, with its own type and
-declaration history, even when an assembler name makes several share a
+Each C name with linkage is its own entity, with its own type, attributes
+and declaration history, even when an assembler name makes several share a
 symbol (as in GCC, where the assembler joins them; glibc's `__REDIRECT`
-declares `signal` with the label `__sysv_signal`). Here the entities of each
-symbol become one: the one that defines it (two definitions are an error),
-or else the first declared, is kept, with the symbol attributes (`weak`,
-`used`, visibility, section) of all of them; references through the others
-name it, through their own type (`retargetRef`) when that is not
-compatible with its type. -/
+declares `signal` with the label `__sysv_signal`). Of the entities of each
+symbol, the one that defines it (two definitions are an error), or else the
+first declared, is the program's entry for it (`Program.globals`,
+`Program.functions`), with the symbol's attributes (`symbolAttrsOf`, and
+its own as `ownAttrs` when they differ); the others are in
+`Program.sharedGlobals` and `Program.sharedFunctions`. References through
+the others name the entry, through their own type (`retargetRef`) when that
+is not compatible with its type. -/
 def resolveSymbols : ElabM Unit := do
   -- The tables are taken out of the state, and nothing else refers to
   -- them, so that the rewrite below, which renames every reference of the
@@ -197,6 +245,8 @@ def resolveSymbols : ElabM Unit := do
   let emits (fd : FunctionDecl) : Bool := fd.definition == .external || fd.definition == .internal
   let mut globals := globals
   let mut functions := functions
+  -- The C names the program refers to, by key.
+  let refs := referencedKeys globals functions
   -- Non-owner entity (by key) ↦ its owner's index and type.
   let mut ownerOf : Std.HashMap String (Nat × QualType) := {}
   let mut dropG : Std.HashSet Nat := {}
@@ -244,16 +294,16 @@ def resolveSymbols : ElabM Unit := do
     for i in grp.members do
       if i == owner then continue
       ownerOf := ownerOf.insert (linkKey isF i) (owner, own)
-      let merge (a b : SymbolAttrs) : SymbolAttrs :=
-        { a with weak := a.weak || b.weak, used := a.used || b.used,
-                 visibility := a.visibility <|> b.visibility,
-                 sectionName := a.sectionName <|> b.sectionName }
-      if isF then
-        dropF := dropF.insert i
-        functions := functions.modify owner fun o => { o with attrs := merge o.attrs functions[i]!.attrs }
-      else
-        dropG := dropG.insert i
-        globals := globals.modify owner fun o => { o with attrs := merge o.attrs globals[i]!.attrs }
+      if isF then dropF := dropF.insert i else dropG := dropG.insert i
+    -- The symbol's attributes, from the names that define or refer to it.
+    let ownA (i : Nat) : SymbolAttrs :=
+      if isF then (functions[i]?.map (·.attrs)).getD {} else (globals[i]?.map (·.attrs)).getD {}
+    let attrs := symbolAttrsOf owner (!emitting.isEmpty || (!isF && !defs.isEmpty)) ownA grp.members
+      (fun i => refs.contains (linkKey isF i))
+    let mine := ownA owner
+    let ownAttrs := if attrs == mine then none else some mine
+    if isF then functions := functions.modify owner fun o => { o with attrs, ownAttrs }
+    else globals := globals.modify owner fun o => { o with attrs, ownAttrs }
   -- The symbols the program's own declarations define or refer to.
   let mut user : Std.HashSet String := {}
   for g in globals do
@@ -318,11 +368,16 @@ def resolveSymbols : ElabM Unit := do
   -- symbols too.
   let folds := folds.map fun (e, v) => (Symbols.expr f e, v)
   let constants := constants.fold (init := {}) fun m k v => m.insert (sym k) (Symbols.staticInit f v)
-  -- Only the owner of each symbol is an entity of the program.
+  -- The owner of each symbol is the program's entry for it; the other
+  -- names that share it are kept apart.
+  let mut sharedGlobals := #[]
+  let mut sharedFunctions := #[]
   if !dropG.isEmpty then
+    sharedGlobals := (globals.zipIdx.filter fun (_, i) => dropG.contains i).map (·.1)
     globals := (globals.zipIdx.filter fun (_, i) => !dropG.contains i).map (·.1)
   if !dropF.isEmpty then
+    sharedFunctions := (functions.zipIdx.filter fun (_, i) => dropF.contains i).map (·.1)
     functions := (functions.zipIdx.filter fun (_, i) => !dropF.contains i).map (·.1)
-  set { (← get) with globals, functions, strings, fresh, folds, constants }
+  set { (← get) with globals, functions, strings, fresh, folds, constants, sharedGlobals, sharedFunctions }
 
 end CFrontend.Elab

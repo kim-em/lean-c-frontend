@@ -749,6 +749,32 @@ requirement `hardwarefloat`).
   clause, one of the `ForInit.decl` objects), so that performing the steps
   one by one, each value at its store, gives the results of evaluating
   all the values before the stores.
+- **The other names of a symbol are kept** (#153, decision 39; in place in
+  version 1): when `__asm__` labels make several C identifiers share a
+  symbol, `globals` and `functions` still have one entry per symbol (the
+  entity that defines it, else the first declared), but the other names
+  are no longer dropped: they are the new `Program.sharedGlobals` and
+  `Program.sharedFunctions` (optional JSON members, omitted when empty),
+  each a `GlobalVar` or `FunctionDecl` with the entry's `symbol` and its
+  own type, `isInline`, `noreturn`, `attrs`, declarations, and, for an
+  inline definition of one name beside an external definition of another,
+  its body. So `int main(void) __asm__("foo"); _Noreturn int main(void);`
+  keeps `main` and its `_Noreturn`, and `int g(void) __asm__("f");` beside
+  `inline int f(void) { ... }` keeps `g`, not inline. The entry's `attrs`
+  are now the symbol's as GCC gives them (changed meaning): a weak
+  declaration of another name makes the symbol weak only when that name
+  is referenced (`extern int wx __asm__("x") __attribute__((weak)); int x =
+  1;` is a strong definition, as in GCC), and the `section`, visibility
+  and `used` of another name no longer apply to a definition; before, the
+  attributes of all the names were merged. When they differ from the
+  entry's own, those are the new optional member `ownAttrs` (of
+  `GlobalVar` and `FunctionDecl`). The checker checks the shared entries
+  (their types, and the bodies of inline definitions) as it checks the
+  entries. A reference through another name still names the entry
+  (through `*(T *)&x` when the types are incompatible); `--emit=c`
+  declares the other names, with their labels, after the entries, and
+  `--emit=summary` lists them as `shared object` and `shared function`
+  (and now shows `weak`). `Link.link` drops them.
 
 - **CI has two tiers** (decision 32): per-push CI runs the build, the
   audit and `scripts/test.sh --quick`; the nightly workflow runs the full
