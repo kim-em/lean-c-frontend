@@ -4,8 +4,7 @@
    atomic pointer, which the dimension would read. The output prints the
    shared type as `__typeof__` of a designator through null pointers,
    which reads nothing (#164 review). (A body that reads such a bound
-   splits the parameter, whose bounds are then not recomputed behind a
-   function type or an atomic pointer, as before.) */
+   splits the parameter: vla_param_split_fn_atomic.c, #217.) */
 #include <stdio.h>
 static int a3[3];
 static int (*get(void))[3] { return &a3; }

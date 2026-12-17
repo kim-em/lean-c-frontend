@@ -2712,22 +2712,40 @@ def functionDeclLine (f : FunctionDecl) : M String := do
 /-- The value of bound `b` of the type `t` of object `x`, as C computes
 it from `x`'s type: `sizeof (D) / sizeof ((D)[0])` for the dimension `D`
 (`*x`, `(*x)[0]`, ...) it bounds. -/
-partial def dimOf (t : CType) (b : String) (x : String) : Option String :=
-  (dimDesignator t b x).map fun d => s!"sizeof {d} / sizeof {d}[0]"
+partial def dimOf (t : CType) (b : String) (x : String) (arg? : Option (QualType → String) := none) :
+    Option String :=
+  (dimDesignator t b x arg?).map fun d => s!"sizeof {d} / sizeof {d}[0]"
 where
   /-- The dimension (`*x`, `(*x)[0]`, ...) bound `b` is the length of.
   Its evaluation (the operand of `sizeof` is evaluated) reads at most `x`:
   a pointer that `x` points to, which may not be valid, is not read, but
   replaced by a null pointer of its type, `(0 ? *x : 0)`, so that `**x`
   is `*(0 ? *x : 0)` (the elaborator does not evaluate either form,
-  `Elab.trivialSizeofOperand`; #182). -/
-  dimDesignator (t : CType) (b : String) (x : String) (named : Bool := true) : Option String :=
+  `Elab.trivialSizeofOperand`; #182).
+  With `arg?` (which prints an argument of a parameter type that is not a
+  scalar, `(*(struct S *)0)`), the dimension is also found behind an
+  atomic pointer, which is not read either, `*(0 ? x : 0)`, and behind a
+  function type, through a call in the branch that is not evaluated,
+  `*(0 ? (*x)(0) : 0)` (#217). -/
+  dimDesignator (t : CType) (b : String) (x : String) (arg? : Option (QualType → String) := none)
+      (named : Bool := true) : Option String :=
     match t with
     | .pointer q =>
-      dimDesignator q.ty b ("(*" ++ (if named then x else "(0 ? " ++ x ++ " : 0)") ++ ")") false
+      dimDesignator q.ty b ("(*" ++ (if named then x else "(0 ? " ++ x ++ " : 0)") ++ ")") arg? false
+    | .atomic (.pointer q) _ _ =>
+      if arg?.isNone then none
+      else dimDesignator q.ty b ("(*(0 ? " ++ x ++ " : 0))") arg? false
+    | .function (.mk ret ps _ proto) =>
+      match arg? with
+      | none => none
+      | some arg =>
+        let args := if !proto then [] else ps.map fun q => match q.ty with
+          | .pointer _ | .int _ | .enum _ | .float _ | .complex _ | .atomic _ _ _ => "0"
+          | _ => arg q
+        dimDesignator ret.ty b (x ++ "(" ++ ", ".intercalate args ++ ")") arg? false
     | .array e n =>
       if n == .variable b then some x
-      else dimDesignator e.ty b (x ++ "[0]") false
+      else dimDesignator e.ty b (x ++ "[0]") arg? false
     | _ => none
 
 /-- The array type with bound `b` in the type `t` of an object `x`, and
@@ -2929,6 +2947,9 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
   let split (k : Nat) : Bool := match b.params[k]? with
     | some p => vmParam p && (Elab.vmBounds p.var.type.ty).any referenced.contains
     | none => false
+  -- An argument of a call that is not evaluated, in a dimension behind a
+  -- function type (`dimOf`): an lvalue through a null pointer.
+  let nullArg (q : QualType) : String := s!"(*({typeName c (.ofType (.pointer q))})0)"
   let printedName (k : Nat) : String := match b.params[k]? with
     | some p => if split k then cn s!"{p.var.name}#in" else cn p.var.name
     | none => ""
@@ -3095,7 +3116,11 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
           sizes := sizes.insert bn d
         if let some x := dimOf p.var.type.ty bn (printedName k) then
           subst := subst.insert bn ("(" ++ x ++ ")")
-          if split k then replace := replace.insert bn x
+        -- (A split parameter's bounds are recomputed behind a function
+        -- type or an atomic pointer too, #217.)
+        if split k then
+          if let some x := dimOf p.var.type.ty bn (printedName k) (some nullArg) then
+            replace := replace.insert bn x
         if let some (i, _) := entry[bn]? then
           if split k then lastEntry := max lastEntry (i + 1)
           else
@@ -3114,8 +3139,12 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
         subst := subst.insert p.var.name
           (if p.var.type.quals.volatile then s!"(*(__typeof__ ({pin}) volatile *)&{pin})" else pin)
         let inc := mkE (.var (.local s!"{p.var.name}#in")) p.var.type .lvalue
-        inBody := inBody ++ (← entryInit p.var (mkE (.conv .cast (mkE (.conv .lvalue inc false false) p.var.type.unqual) true false)
-          p.var.type.unqual)).map (none, ·)
+        -- (An atomic one is read by an atomic load, and converted to the
+        -- value type, as elaborating the output gives it, #217.)
+        let rd := if p.var.type.ty.isAtomic then mkE (.atomicLoad inc .seqCst false) p.var.type.valueType
+          else mkE (.conv .lvalue inc false false) p.var.type.unqual
+        let tgt := if p.var.type.ty.isAtomic then p.var.type.valueType else p.var.type.unqual
+        inBody := inBody ++ (← entryInit p.var (mkE (.conv .cast rd true false) tgt)).map (none, ·)
     -- K&R parameters of variably modified type: after the statements
     -- setting their bounds, and before those of later parameters' bounds,
     -- which may read them.
@@ -3129,7 +3158,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
     for (bn, pb) in quotient.toList do
       if let some k := owner[pb]? then
         if let some p := b.params[k]? then
-          if let some x := dimOf p.var.type.ty pb (printedName k) then replace := replace.insert bn x
+          if let some x := dimOf p.var.type.ty pb (printedName k) (some nullArg) then replace := replace.insert bn x
     let plist := if ps.isEmpty && !f.type.variadic then "void"
       else ", ".intercalate (ps.toList ++ (if f.type.variadic then ["..."] else []))
     let ext := if needsC11Extension c (.function f.type) then "__extension__ " else ""

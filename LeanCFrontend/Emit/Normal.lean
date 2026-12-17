@@ -919,9 +919,12 @@ partial def stmtLines (s : Stmt) : B (Array String) := do
 end
 
 /-- The pairs of bounds at the same positions of two variably modified
-types. -/
+types (through pointers, arrays, atomic pointers and function return
+types, where `--emit=c` recomputes a split parameter's bounds, #217). -/
 partial def matchBounds : CType → CType → List (String × String)
   | .pointer x, .pointer y => matchBounds x.ty y.ty
+  | .atomic x _ _, .atomic y _ _ => matchBounds x y
+  | .function (.mk x _ _ _), .function (.mk y _ _ _) => matchBounds x.ty y.ty
   | .array x n, .array y m =>
     (match n, m with
      | .variable u, .variable v => if u == v then [] else [(u, v)]
@@ -995,8 +998,13 @@ def splitParams (vars : Std.HashMap String LocalVar) (params : Std.HashSet Strin
       | .init l #[.store #[] v] => some (l, v)
       | .expr (.mk (.assign (.mk (.var (.local l)) _ _ _) v) _ _ _) => some (l, v)
       | _ => none
+    -- (An atomic parameter is read by an atomic load, #217.)
+    let src? (v : Expr) : Option String := match (stripConvs v).node with
+      | .var (.local prm) => some prm
+      | .atomicLoad (.mk (.var (.local prm)) _ _ _) .seqCst false => some prm
+      | _ => none
     if let some (l, v) := init? then
-      if let .var (.local prm) := (stripConvs v).node then
+      if let some prm := src? v then
         if let (true, some d, some lv, some pv) := (params.contains prm, declared[l]?, vars[l]?, vars[prm]?) then
           let bounds := matchBounds lv.type.ty pv.type.ty
           let recomputed := bounds.all fun (u, w) =>

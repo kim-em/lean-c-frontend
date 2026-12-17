@@ -3335,7 +3335,13 @@ the layouts are those of the original.
   the parameter points to is reached through a null pointer of that
   pointer's type, `sizeof (*(0 ? (*a_in) : 0)) / ...` for `int
   (**a)[n]`, so that the body does not read `*a_in`, which C did not
-  either (and which need not be valid). Printing that output again
+  either (and which need not be valid). So is one behind an atomic
+  pointer, `sizeof (*(0 ? a_in : 0)) / ...` (which does not read `a_in`),
+  and one behind a function type, through a call in the branch that is
+  not evaluated, `sizeof (*(0 ? (*a_in)(0) : 0)) / ...` for `int
+  (*(*a)(int))[n]` (an argument of a type that is not a scalar is
+  `(*(T *)0)`); the local is then initialised from an atomic one by an
+  atomic load. Printing that output again
   recognises such bounds and prints them the same way, so the output is a
   fixed point. The incoming parameter is not `volatile` (so that `sizeof
   (*a_in)` does not read it), and the parameter declared in the body has
@@ -3606,8 +3612,10 @@ static data, and every function body, under the normalisation above:
   output's pattern: each bound must be set before the initialisation to
   exactly the recomputation `sizeof (*P) / sizeof (*P)[0]`, elaborated as
   `(w * B) / B` with `w` the parameter's bound and `B` the same
-  side-effect-free expression twice, and the local's type must have
-  bounds of its own. Any other local initialised from a
+  side-effect-free expression twice (the positions are matched through
+  pointers, arrays, atomic types and function return types, and the
+  initialisation from an atomic parameter is an atomic load), and the
+  local's type must have bounds of its own. Any other local initialised from a
   parameter (`int (*q)[(++hits, n)] = p`, `int (*q)[n] = p`, or
   `__typeof__ (p) q = p`, whose type shares the parameter's bounds) is
   listed as written. The local's qualifiers must be the parameter's, except that
