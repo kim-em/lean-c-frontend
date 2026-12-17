@@ -179,6 +179,8 @@ done > "$WORK/builtins.txt"
   for q in 'extension(c_atomic)' 'feature(c_atomic)' 'feature(c_static_assert)' 'extension(c_generic_selections)'; do
     printf '#if __has_%s\nlcf_has %s 1\n#else\nlcf_has %s 0\n#endif\n' "$q" "$q" "$q"
   done
+  # Clang's __building_module, which its own headers test (#213): 0.
+  printf '#if defined __building_module && !__building_module(_Builtin_stddef)\nlcf_has building_module 0\n#endif\n'
 } > "$WORK/has.c"
 { echo "lcf_defined 1"
   sed 's/$/ 1/; s/^/lcf_has /' "$WORK/builtins.txt"
@@ -193,6 +195,7 @@ done > "$WORK/builtins.txt"
   for q in 'feature(c_atomic)' 'feature(c_static_assert)' 'extension(c_generic_selections)'; do
     echo "lcf_has $q 0"
   done
+  echo "lcf_has building_module 0"
 } > "$WORK/has.want"
 
 fail=0

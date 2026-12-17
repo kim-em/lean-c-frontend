@@ -606,6 +606,9 @@ def differences : List TestCase := [
   -- `__has_feature` and `__has_extension`. `__has_feature` is 0, and
   -- `__has_extension` is 1 for `c_atomic` only (milestone 9).
   pp "__has_builtin operand is not replaced" "#define B __builtin_expect\n#if !__has_builtin(B) && __has_builtin(__builtin_expect)\nyes\n#endif" "yes",
+  -- Clang's `__building_module`, which Clang's own headers test in `#if`
+  -- (#213), is defined, and 0; its operand is not macro-replaced.
+  pp "__building_module is 0" "#define _Builtin_stddef 1\n#if !defined(NULL) || !__building_module(_Builtin_stddef)\nyes\n#endif\n#if defined __building_module && !(__has_feature(modules) && !__building_module(_Builtin_stddef))\nyes\n#endif" "yes yes",
   pp "__has_feature is 0, __has_extension is 1 for c_atomic only" "#if defined(__has_feature) && defined(__has_extension) && !__has_feature(c_alignas) && !__has_feature(c_atomic) && __has_extension(c_atomic) && !__has_extension(c_alignas)\nyes\n#endif" "yes",
   custom "__TIMESTAMP__" "__TIMESTAMP__" fun r =>
     match texts r with

@@ -615,9 +615,13 @@ redefines them, as a system header so that the host does not warn:
   builtins), so it is 0 for any other name;
 - `__has_feature(X)` is 0: the frontend claims no feature through it (code
   that tests it takes its portable path).
+- `__building_module(X)` is 0. It is Clang's operator, 1 only while Clang
+  builds module `X`; Clang's own headers (such as those in a Lean
+  toolchain's `include/clang`) test it in `#if`, which GCC would reject,
+  and the frontend builds no modules (#213).
 
-All three stay defined (`#ifdef __has_builtin` holds), as on GCC 14 and
-later and Clang. `tests/headers/limits.sh` checks, with GCC and Clang, that
+All four stay defined (`#ifdef __has_builtin` holds), as on GCC 14 and
+later and Clang (for `__building_module`, Clang only). `tests/headers/limits.sh` checks, with GCC and Clang, that
 `__has_builtin` is 1 for every accepted builtin and 0 for builtins only the
 hosts have (`__builtin_assume`, `__builtin_c23_va_start`,
 `__builtin_isgreater` and others), that `__has_extension` is 1 for
@@ -1043,7 +1047,7 @@ time, as GCC writes it), `__COUNTER__`, `__INCLUDE_LEVEL__`,
 `__BASE_FILE__`, `__FILE_NAME__`, `_Pragma`, `defined`, `__has_include`,
 `__has_include_next`, `__has_embed`, `__has_attribute`,
 `__has_c_attribute`, `__has_cpp_attribute` (always 0), `__has_builtin`,
-`__has_feature` and `__has_extension`.
+`__has_feature`, `__has_extension` and `__building_module`.
 
 ### `__has_*` queries
 
@@ -1060,6 +1064,8 @@ The answers describe this frontend, not the host compiler:
   as the external preprocessor's (*Feature queries*): `__has_builtin` is 1
   exactly for `Headers.acceptedBuiltins`, the other two are 0, and their
   operand is not macro-replaced (the features header pastes it).
+- `__building_module`: 0, as with the external preprocessor (*Feature
+  queries*).
 
 As GCC does, the operand of `__has_attribute` and `__has_c_attribute` is
 macro-replaced first (Clang does not).
@@ -1211,6 +1217,7 @@ Where the built-in preprocessor knowingly differs from GCC:
   `u8` in the pragma; the prefix is deleted here, as C23 6.10.9 specifies.
 - `__has_*` queries describe this frontend (above), and `__has_cpp_attribute`
   is always 0.
+- `__building_module` (Clang's, which GCC does not have) is defined, and 0.
 - Raw string literals (`R"(...)"`, which GCC accepts in GNU C dialects)
   are not supported; they lex as an identifier and a string.
 - Trigraphs in C23 modes: replaced by GCC 11 (`-std=c2x`), not by GCC 15

@@ -927,7 +927,7 @@ partial def definedForIf (n : String) : PPM ω Bool := do
   match st.macros.get? n with
   | some m =>
     if m.builtin != .none && m.builtin != .hasBuiltin && m.builtin != .hasFeature &&
-        m.builtin != .hasExtension then
+        m.builtin != .hasExtension && m.builtin != .buildingModule then
       if st.host.query?.isSome then
         return ((← query s!"defined({n})").getD 1) != 0
     return true
@@ -1050,13 +1050,14 @@ partial def builtin (m : Macro) (t : Tok) : PPM ω (Option Tok) := do
       return some (mkTok .number (toString v) t)
     return some (mkTok .number (if found.isSome then "1" else "0") t)
   | .hasAttribute | .hasCAttribute | .hasCppAttribute | .hasBuiltin | .hasFeature
-  | .hasExtension =>
+  | .hasExtension | .buildingModule =>
     let some ops ← operand t | return some (mkTok .number "0" t)
-    -- `__has_builtin`, `__has_feature` and `__has_extension` are those of
-    -- the frontend's features header for both preprocessors, whose
-    -- operand is pasted, not macro-replaced (`Features.lean`).
+    -- `__has_builtin`, `__has_feature`, `__has_extension` and
+    -- `__building_module` are those of the frontend's features header for
+    -- both preprocessors, whose operand is pasted (or, for
+    -- `__building_module`, dropped), not macro-replaced (`Features.lean`).
     let frontendOnly := m.builtin == .hasBuiltin || m.builtin == .hasFeature ||
-      m.builtin == .hasExtension
+      m.builtin == .hasExtension || m.builtin == .buildingModule
     let a ← if frontendOnly then pure (String.join (ops.toList.map (·.text)))
       else attrOperand ops t
     let local_ : Nat := match m.builtin with
@@ -1065,6 +1066,7 @@ partial def builtin (m : Macro) (t : Tok) : PPM ω (Option Tok) := do
       | .hasBuiltin => hasBuiltin st.cfg.target a st.cfg.noLibcBuiltins
       | .hasFeature => hasFeature a
       | .hasExtension => hasExtension a
+      | .buildingModule => buildingModule a
       | _ => 0
     let v ← match st.host.query? with
       | some _ =>
