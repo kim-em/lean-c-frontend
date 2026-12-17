@@ -154,6 +154,20 @@ def stmtExprTests : List TestCase :=
        | .stmtExpr _ body v => v.isNone && (body.back? matches some (.vlaFree _))
        | _ => false)]
 
+/-- A call's argument for a parameter of an enumerated type that a later
+argument completes is converted after it, as in GCC (#176). -/
+def enumArgTests : List TestCase :=
+  let (_, d1) := elabC
+    "int f(void) { enum E; int g(enum E, int); return g(1, sizeof(enum E { A })); }"
+  let (_, d2) := elabC
+    "int f(void) { enum E; int g(int, enum E); return g(sizeof(enum E { A }), A); }"
+  let (_, d3) := elabC
+    "int f(void) { enum E; int g(enum E, int); return g(1, sizeof(enum E *)); }"
+  [checkEq "argument for an enum completed by a later argument" (errorIds d1) [],
+   checkEq "argument for an enum completed by an earlier argument" (errorIds d2) [],
+   checkEq "argument for an enum still incomplete after the arguments" (errorIds d3)
+     ["conv.incomplete"]]
+
 def boundTests : List TestCase :=
   let (p, d) := elabC "void f(void) { int a[][2] = {1, 2, 3, 4}; int b[][2] = {[1][0] = 1, 2, 3}; }"
   let fb := (p.functions.find? (·.name == "f")).bind (·.body)
@@ -1417,6 +1431,7 @@ def suites : List (String × List TestCase) :=
   [("initialiser-list order", initOrderTests),
    ("GNU range initialisers", rangeTests), ("compound assignment", compoundTests),
    ("case ranges", caseRangeTests), ("statement expressions", stmtExprTests),
+   ("enum arguments", enumArgTests),
    ("array bounds from initialisers", boundTests), ("__func__", funcTests),
    ("symbols", symbolTests), ("miscellaneous", miscTests), ("sparse initialisers", sparseTests),
    ("named constants", constexprTests), ("constexpr bit-fields", constexprBitFieldTests),
