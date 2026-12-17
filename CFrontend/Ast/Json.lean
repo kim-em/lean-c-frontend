@@ -1120,6 +1120,8 @@ def wBody (b : FunctionBody) : EncM Unit := do
   wArr b.params fun p => do
     openObj "var"; wLocal p.var; key "incoming"; typeRef p.incoming
     if p.fenvAccess then key "fenvAccess"; wBool true
+    -- Optional, omitted when absent (#148).
+    if let some n := p.staticMin then key "staticMin"; wNat n
     close
   key "locals"; wArr b.locals wLocal; key "knr"; wBool b.knr; key "body"; wStmt b.body; close
 
@@ -2059,9 +2061,10 @@ def decLocal (j : Json) : DecM LocalVar := do
   return v
 
 def decParam (j : Json) : DecM Param := do
-  let fs ← fieldsOpt j "a parameter" #["var", "incoming"] #["fenvAccess"]
+  let fs ← fieldsOpt j "a parameter" #["var", "incoming"] #["fenvAccess", "staticMin"]
   return { var := ← fld fs "var" decLocal, incoming := ← fld fs "incoming" decTypeRef,
-           fenvAccess := ← fldD fs "fenvAccess" false decBool }
+           fenvAccess := ← fldD fs "fenvAccess" false decBool,
+           staticMin := ← fldD fs "staticMin" none (some <$> decNat ·) }
 
 def decBody (j : Json) : DecM FunctionBody := do
   let fs ← fields j "a function body" #["params", "locals", "knr", "body"]
