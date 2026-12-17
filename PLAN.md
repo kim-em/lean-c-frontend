@@ -530,8 +530,9 @@ GNU extensions required for glibc and common code:
     inline-only definition has no valid lowering (no helper, no
     statement expression), and `--emit=c` refuses it with a diagnostic
     naming the bound; a fixture checks that refusal, separately from the
-    builtin in the body. That case is the one exception to *Outputs*'
-    promise of C for every elaborated AST, to Testing 2's round trip and
+    builtin in the body. That case and the enclosing-block compound
+    literal (above) are the two emitted-C refusals of *Outputs*, the
+    exceptions to its promise of C for every elaborated AST, to Testing 2's round trip and
     to the emitted-C checks of Testing 6 and of the milestone's exit (it
     keeps the JSON round trip):
     both state it, and the fixture expects the emission error instead of
@@ -1058,9 +1059,13 @@ bug.
   (milestone 16); so does an elementwise builtin operand that creates
   a compound literal of the enclosing block, whose lifetime a template
   would shorten (milestone 16). These two are the emitted-C refusals. The lowering follows the bound's actual printing
-  location: bounds the printer moves into the body (a K&R definition's,
-  or an adjusted array parameter's outermost bound, `docs/AST.md`) use
-  the in-place template instead.
+  location, the call's sequencing tag and the definition's linkage:
+  bounds the printer moves into the body (a K&R definition's, or an
+  adjusted array parameter's outermost bound, `docs/AST.md`) keep their
+  tag's template where one is available (a static helper in an
+  ordinary function), and use the in-place template only where no
+  helper may be referenced (an external-linkage inline-only
+  definition), the one place the printer strengthens sequencing.
   - Conversions become explicit casts, and layouts are enforced with
     static asserts on `sizeof` and `offsetof` (and bit probes for
     bit-fields, see Testing).
@@ -1193,7 +1198,10 @@ output, whatever the scheduling of parallel elaboration.
   against their own record.
 - **The expected record** is checked in next to the manifest. It is
   written only by an explicit update command, never as a side effect of
-  a build. `include_c` without an expected record is an error. Otherwise
+  a build. The update command uses `elaboratePinned`'s observation path
+  without the comparison, so it can create a first record or replace a
+  stale one; `include_c` and the compiler always require a matching
+  expected record. `include_c` without an expected record is an error. Otherwise
   it elaborates against the disk and compares: a file whose bytes differ,
   a lookup whose result differs (a file added earlier in the search list,
   or a missing resource that has appeared) or a manifest that differs is
@@ -1248,8 +1256,18 @@ output, whatever the scheduling of parallel elaboration.
   presumed-name set. The presumed name, which
   `#line` can change and two files can share, is not used. `systemFiles`
   is the set of system occurrences. The classification is by token
-  include context, with `#pragma GCC system_header` treated as
-  `Syntax.systemFiles` treats it. Fixtures cover `#line` in a system
+  include context: an occurrence's role, used for pruning and for
+  profile exemptions, is system when the occurrence was reached
+  through a system root (`-isystem`, the built-in system directories),
+  and `#pragma GCC system_header` does not change that role, as
+  `docs/INTERFACE.md` says the pragma alone does not make a header
+  eligible for exemptions. The pragma changes only the per-token
+  provenance bit of the declarations after it (lenient diagnostics), so
+  a header reached through `-I` with declarations on both sides of the
+  pragma keeps a user role; a fixture checks declarations on both sides.
+  The role is not taken from `Syntax.systemFiles`' marker-derived set,
+  which can class a whole file as system after a flagged return from a
+  nested include. Fixtures cover `#line` in a system
   header with a user file of the same presumed name, and one header
   reached through both a user and a system root. Some compiler intake
   checks need preprocessed text rather than the AST (today, from the
@@ -1313,11 +1331,18 @@ output, whatever the scheduling of parallel elaboration.
   sidecar locator (the owning module and `include_c`'s original
   module-relative operand), readable from an imported `.olean`; the
   sidecar resolver that maps a locator to its manifest and expected
-  record is a public operation, so that an independent checker such as
+  record is a public operation, taking the workspace's module source
+  mapping (each package's source directory, custom `srcDir` included)
+  as an explicit input, since a checker importing an `.olean` through
+  `LEAN_PATH` may know only the artifact directory, and failing with a
+  diagnostic when that mapping is unavailable, so that an independent checker such as
   `verified_extern`'s can reopen them (a `[from verified_extern]`
   request). The record revalidation that the Lake hook uses is public
-  too: it first checks the manifest's identity and compares the frozen
-  record with the current expected record (a manifest-only change, such
+  too. Lake runs it before cache selection, when the `.olean` may be
+  absent: it replays the lookups against the checked-in expected
+  record, which is among the module's inputs. A checker that already
+  has an imported literal first checks the manifest's identity and
+  compares the frozen observed record with the current expected record (a manifest-only change, such
   as a `-D` value, changes the AST without changing any file or lookup;
   Lake tracks the manifest as an input, but a checker reopening an
   imported `.olean` does not), then the full replay of every recorded lookup, misses included, with
@@ -1407,7 +1432,10 @@ for this repository go under `tests/` (Apache-2.0).
 
    The observations (stdout and exit code) must be permitted by the
    interpreter's set, and must agree among GCC, the core (where it runs)
-   and the round trip. For programs using milestone 16's elementwise
+   and the round trip, except where valid C permits several evaluation
+   orders with different observations (two operand calls that each
+   print): there each run must produce a permitted observation, and
+   runs that make different valid choices need not match. For programs using milestone 16's elementwise
    builtins, the original-source reference is the bundled Clang. In the
    cases where that Clang departs from IEEE, the reference is instead
    the IEEE expectation, which the interpreter and the GCC-compiled
@@ -1468,7 +1496,13 @@ for this repository go under `tests/` (Apache-2.0).
      refuses (*Outputs*) are exempt from the emitted-C checks here; their
      fixtures assert the diagnostic, and JSON still round-trips.
    - `decode (encode p) = p` on every corpus program.
-   - The `--emit=c` output always re-parses without diagnostics.
+   - The `--emit=c` output always re-parses without diagnostics under
+     the options the AST was elaborated with, except under a rejecting
+     profile: the operand that the printer wraps in its own
+     `__lcf_fenv_r` wrapper (the discarded-division fixture) emits C,
+     and reading it back under `--reject=stmt-expr` expects the profile
+     diagnostic; its ordinary AST round trip uses the options without
+     that rejection.
 7. **Robustness.**
    - Grammar-based generation of random, mostly ill-formed programs.
    - Token-level mutation (delete, duplicate, swap) of the corpus.
