@@ -406,6 +406,24 @@ def gen_def_chain_params(n):
     return "\n".join(out) + "\n"
 
 
+def gen_typeof_params(n):
+    """32 definitions, each with n/32 pairs of parameters, `__typeof__
+    (p[m()]) qI` (an evaluated operand whose type the parameter's, `int
+    *`, does not contain) and `int (*rI)[n]`, printed with --emit=c: the
+    search for the declarator that prints each operand (#207) must not
+    scan every parameter and bound for each (cubic, the review of #207),
+    and a declarator must not share the map of the parameters' dimensions,
+    which each later insertion then copied (quadratic)."""
+    k = n // 32
+    out = ["int m(void);"]
+    for j in range(32):
+        ps = ["int n", "int (*p)[n]"]
+        for i in range(k):
+            ps += [f"__typeof__(p[m()]) q{i}", f"int (*r{i})[n]"]
+        out.append(f"void f{j}(" + ", ".join(ps) + ") {}")
+    return "\n".join(out) + "\n"
+
+
 def gen_global_refs(n):
     """An object of a pointer type n/64 deep at file scope, and a function
     that refers to it n times: the checker must find its type in the memo
@@ -576,7 +594,7 @@ def gen_fenv_constants(n):
 # def-chain-params, which tests the elaborator).
 EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "emit-c-fenv": ["--emit=c"], "block-chain-params": [], "global-refs": [],
-        "block-vla-sizeof": [], "def-chain-params": []}
+        "block-vla-sizeof": [], "def-chain-params": [], "emit-c-typeof-params": ["--emit=c"]}
 
 SHAPES = [
     # name, generator, sizes (doubling)
@@ -655,6 +673,9 @@ SHAPES = [
     # def-chain-params from 32000: its elaboration is under MIN_MS below
     # that (56 ms at 32000 on an AMD EPYC 9R14 host).
     ("def-chain-params", gen_def_chain_params, [32000, 64000, 128000]),
+    # From where --emit=c's phase is past MIN_MS (89 ms at its first size
+    # on an AMD EPYC 9R14 host).
+    ("emit-c-typeof-params", gen_typeof_params, [6400, 12800, 25600]),
 ]
 # Shapes measured with --emit=json only: they test the JSON encoder.
 JSON_ONLY = {"array-lengths", "block-deep-chains", "block-wide-params", "block-shared-chain",
@@ -673,6 +694,7 @@ COVERED = {
     "global-refs": {"check"},
     "block-vla-sizeof": {"check"},
     "def-chain-params": {"elaborate"},
+    "emit-c-typeof-params": {"serialise"},
     "block-deep-chains [json]": {"serialise"},
     "block-wide-params [json]": {"serialise"},
     "block-shared-chain [json]": {"serialise"},

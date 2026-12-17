@@ -2319,6 +2319,14 @@ requirement `hardwarefloat`).
     ms at 32000, 64000 and 128000 before (3.76 per doubling), and the
     summary's serialise 129, 499 and 2130; 56, 119 and 249, and 17, 36
     and 81, now.
+  - `--emit=c` of definitions with many parameters (review of #207):
+    the search for the parameter whose declarator prints a `typeof`
+    operand of the entry was cubic in the parameters, and each declarator
+    shared the map of the bounds' texts, so that each later insertion
+    copied it. New shape `emit-c-typeof-params` (32 definitions, each
+    with n/32 pairs `__typeof__ (p[m ()]) q, int (*r)[n]`), summary only,
+    COVERED serialise: 94, 196 and 431 ms at 6400, 12800 and 25600 (762
+    and 5649 ms at 3200 and 6400 before).
   The new shapes' baselines are in "default" only, from a development
   host (AMD EPYC 9R14), until CI's are added from its logs; taking
   "default" again (`--update`, `--from-logs`) keeps a shape no machine's
