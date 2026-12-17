@@ -403,20 +403,21 @@ and `long long` are distinct (as ISO C says).
 - A call of a non-void function that reaches its closing `}` has a
   missing value (`Value.missing`), and using it is `ub no-return-value`
   (6.9.1p12): as an operand of an operator (arithmetic, comparison, unary,
-  shift, member access of a structure result), a condition, an argument,
-  the value stored by an assignment or initialisation, an explicit cast to
-  a non-void type, or the operand of a `return` (the function returning it
-  uses it, even if its own caller discards the result). It is not used in
-  a discarded expression statement, a cast to `void`, the left operand of
-  a comma, the first and third clauses of a `for`, or as an arm of a
-  conditional whose result is itself discarded or cast to `void`; the
-  implicit conversions that bring the arms to the result's type, and
-  operand conversions in general (`intPromotion`, `usualArith`, and
-  pointer conversions the frontend inserts), carry the missing value to
-  where it is used instead of being uses themselves
-  (`Interp.carriesMissing`). Reaching the `}` of `main` returns 0
-  (5.1.2.2.3; the elaborator appends `return 0;` to a `main` returning
-  `int`).
+  including unary plus, which is its integer promotion; shift; member
+  access of a structure result), a condition, an argument (also a
+  variadic one the callee never reads), the value stored by an assignment
+  or initialisation, the desired value of a compare-exchange (whether or
+  not it is stored), a conversion, or the operand of a `return` (the
+  function returning it uses it, even if its own caller discards the
+  result). It is not used in a discarded expression statement, a cast to
+  `void`, the left operand of a comma, the first and third clauses of a
+  `for`, or as an arm of a conditional whose result is itself discarded or
+  cast to `void`: the implicit conversion of an arm to the result's type
+  (an integer promotion, a usual arithmetic conversion or a pointer
+  conversion, not a cast) carries the missing value to the result
+  (`Interp.carriesMissing`, `Interp.Fuel.condConv`). Reaching the `}` of
+  `main` returns 0 (5.1.2.2.3; the elaborator appends `return 0;` to a
+  `main` returning `int`).
 - `va_arg` is undefined with no argument left or with a type incompatible
   with the argument's (7.16.1.1p2): compatible types, a signed and the
   corresponding unsigned type with a value representable in both, and a
@@ -487,7 +488,9 @@ expressions of one initialisation (6.7.9p23) — the order is a *choice*.
   before both (`p += step(&p)`).
 - For unsequenced operands, a choice is made only where the order can
   matter: when, among the non-trivial leaves, one calls a function that
-  is not *pure*, and it or another one has an *effect*. The non-trivial
+  is not *pure* (or `__builtin_trap`, which ends the run where a pure
+  function's undefined behaviour may end it first), and it or another one
+  has an *effect*. The non-trivial
   leaves are then permuted; trivial ones keep their place.
 - The value expressions of one initialisation are indeterminately
   sequenced, never unsequenced, so any effect among them makes their

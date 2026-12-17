@@ -138,7 +138,9 @@ def mayCall (pure : Std.HashSet String) (ex : Expr) : Bool :=
   | .stmtExpr .. => true
   -- The operand of `objectSize` is not evaluated, nor an operand of
   -- `overflowP` without side effects (`Fuel.builtin`).
-  | .builtin b args _ _ => b == .memcpy || b == .embedder ||
+  -- `__builtin_trap` ends the run, so its place among the calls of
+  -- pure functions, which may end it with undefined behaviour, matters.
+  | .builtin b args _ _ => b == .memcpy || b == .embedder || b == .trap ||
     (!(b matches .objectSize ..) && args.attach.any fun ⟨x, _⟩ =>
       !((b matches .overflowP ..) && x.effectFree) && mayCall pure x)
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => false
@@ -732,16 +734,22 @@ def toTransparent (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
   let n := sizeOf s.ctx.prog s.ctx.target dst
   return .agg (bs ++ Array.replicate (n - bs.size) MByte.undef)
 
-/-- Whether the implicit conversion `k` (not a cast) carries the missing
-value of a call that returned without one (`Value.missing`) through, to be
-undefined where it is used rather than here: an operand conversion, which
-is either followed by the operation that uses it (arithmetic, a comparison,
-a unary operator, each of which rejects it) or converts an arm of a
-conditional operator to the result's type, a value that is used only if
-the conditional's is (C11 6.9.1p12: discarded, or cast to `void`, it is
-not). -/
+/-- Whether the implicit conversion `k` (not a cast), as the conversion
+of an arm of a conditional operator to the result's type (C11 6.5.15p5,
+p6), carries the missing value of a call that returned without one
+(`Value.missing`) to the conditional's result: the arm's value is used
+only if the conditional's is (C11 6.9.1p12: discarded, or cast to `void`,
+it is not), and every use of the result rejects it. -/
 def carriesMissing (k : ConvKind) (fromCast : Bool) : Bool :=
   !fromCast && (k matches .intPromotion | .usualArith | .pointerToPointer)
+
+/-- Whether the arm `a` of a conditional operator is such a conversion
+(`carriesMissing`) of an operand that may call a function, the only way
+its value can be missing (`condConv`). -/
+def armCarries (a : Expr) : Bool :=
+  match a.node with
+  | .conv k x fc _ => carriesMissing k fc && mayCall {} x
+  | _ => false
 
 /-- Convert `v` from type `src` to type `dst` (C11 6.3). A floating
 conversion is recorded if its result is free (`noteFloat`). -/
@@ -1235,16 +1243,6 @@ def convertE (fe : Bool) (src dst : CType) (v : Value) (loc : SrcPos) : M Value 
     | _ => pure ()
     return out
 
-/-- The value of the conversion node `.conv k x fromCast fe` to `dst`, its
-operand's value being `v`: a missing value passes through the conversions
-that carry it (`carriesMissing`); other conversions are `convertE` when
-they are floating at run time (`runtimeFloatConv`), else `convert`. -/
-def convValue (k : ConvKind) (fromCast fe : Bool) (x : Expr) (dst : CType) (v : Value)
-    (loc : SrcPos) : M Value :=
-  if v == .missing && carriesMissing k fromCast then pure .missing
-  else if runtimeFloatConv x dst then convertE fe x.ty.ty dst v loc
-  else convert x.ty.ty dst v loc
-
 /-- `convert`, or `convertE` for a conversion from or to a floating type. -/
 def convertF (fe : Bool) (src dst : CType) (v : Value) (loc : SrcPos) : M Value :=
   if Ast.Fenv.floatingTy src || Ast.Fenv.floatingTy dst then convertE fe src dst v loc
@@ -1609,7 +1607,9 @@ def combine (e : Expr) (vs : Array Value) : M Value := do
   | .unary op kind _ => unaryOp op kind vs[0]! loc
   | .logNot x => return .int (if (← truthOfE x.ty.ty vs[0]! loc) then 0 else 1)
   | .conv .toTransparentUnion x _ _ => toTransparent x.ty.ty e.ty.ty vs[0]! loc
-  | .conv k x fc fe => convValue k fc fe x e.ty.ty vs[0]! loc
+  | .conv _ x _ fe =>
+    if runtimeFloatConv x e.ty.ty then convertE fe x.ty.ty e.ty.ty vs[0]! loc
+    else convert x.ty.ty e.ty.ty vs[0]! loc
   | _ => internal loc "combining the operands of a node that is not a value combinator"
 
 
@@ -1783,6 +1783,21 @@ def evalLV (dn : Nat) (e : Expr) : M LVal := do
   | _ => materialize dn e
 termination_by structural dn
 
+/-- The value of the chosen arm `a` of a conditional operator when
+`armCarries a`: the conversion to the result's type, with a missing
+operand value passed through (`carriesMissing`). -/
+def condConv (dn : Nat) (a : Expr) : M Value := do
+  let dn + 1 := dn | outOfDepth
+  tick
+  match a.node with
+  | .conv _ x _ fe =>
+    let v ← if armCarries x then condConv dn x else evalRV dn x
+    if v == .missing then return .missing
+    if runtimeFloatConv x a.ty.ty then convertE fe x.ty.ty a.ty.ty v a.loc
+    else convert x.ty.ty a.ty.ty v a.loc
+  | _ => internal a.loc "a conditional arm that is not a conversion"
+termination_by structural dn
+
 /-- The object of a member access: an lvalue, or a temporary holding an
 rvalue structure (C11 6.2.4p8). -/
 def objectOf (dn : Nat) (x : Expr) : M LVal := do
@@ -1901,7 +1916,7 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
       return .float (if imag then im else re)
   | .var _ | .stringLit _ | .deref .. | .member .. | .bitField .. | .compoundLit .. =>
     lvalueConv dn e
-  | .conv k x fc fe =>
+  | .conv k x _ fe =>
     match k with
     | .lvalue => lvalueConv dn x
     | .arrayDecay | .functionDecay =>
@@ -1913,7 +1928,9 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     | .nullToPointer => let _ ← evalRV dn x; return .ptr .null
     | .toTransparentUnion => toTransparent x.ty.ty e.ty.ty (← evalRV dn x) loc
     | _ =>
-      convValue k fc fe x e.ty.ty (← evalRV dn x) loc
+      let v ← evalRV dn x
+      if runtimeFloatConv x e.ty.ty then convertE fe x.ty.ty e.ty.ty v loc
+      else convert x.ty.ty e.ty.ty v loc
   | .unary op kind x => unaryOp op kind (← evalRV dn x) loc
   | .logNot x => return .int (if (← truthOfE x.ty.ty (← evalRV dn x) loc) then 0 else 1)
   | .arith op kind a b fe =>
@@ -1956,7 +1973,8 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     let st := (← get).log.size
     let x ← truthOfE c.ty.ty (← evalRV dn c) loc
     settle st
-    if x then evalRV dn a else evalRV dn b
+    let arm := if x then a else b
+    if armCarries arm then condConv dn arm else evalRV dn arm
   | .comma a b =>
     let st := (← get).log.size
     let _ ← evalRV dn a
@@ -2068,6 +2086,11 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
       | some (.mk (.builtin .vaArgPack _ _ _) _ _ _) => (args.pop, true)
       | _ => (args, false)
     let (vs, st, _) ← evalOperands dn loc (#[fn] ++ args)
+    -- Passing a missing value uses it (C11 6.9.1p12), even as a variadic
+    -- argument the callee never reads.
+    for h : i in [0:args.size] do
+      if vs[i + 1]? == some .missing then
+        ub "no-return-value" args[i].loc "use of the value of a function that returned without one"
     -- A sequence point before the call (C11 6.5.2.2p10).
     settle st
     let fp ← asPtr vs[0]! loc
@@ -2190,6 +2213,9 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
         | true, .conv .lvalue l _ _ => return { v := ← readBytesLV (← evalLV dn l) loc }
         | _, _ => return { v := ← evalRV dn d }]
     let (some lv, some elv) := (rs[0]!.lv, rs[1]!.lv) | internal loc "atomic compare-exchange"
+    -- The desired value is used whether or not it is stored (C11 6.9.1p12).
+    if rs[2]!.v == .missing then
+      ub "no-return-value" d.loc "use of the value of a function that returned without one"
     let rd (lv : LVal) : M Value := if buf then readBytesLV lv loc else readLV lv loc
     let cur ← rd lv
     let expected ← rd elv

@@ -1460,8 +1460,27 @@ def initOrderTests : List TestCase :=
                return a[0] * 32 + a[1] * 16 + a[2] * 8 + a[3] - 7 + i; }")
      ["exit 185"]]
 
+/-- The outcome kinds of the interpreter's observations (`ub REASON`,
+`abort`, `exit N`), without locations and messages. -/
+def outcomeKinds (src : String) : List String :=
+  (exits src).map fun o => " ".intercalate ((o.splitOn " ").take 2)
+
+/-- A `__builtin_trap` unsequenced with a call of a pure function that
+stops with undefined behaviour: both orders are explored, so both
+outcomes are observed (issue #241). -/
+def trapOrderTests : List TestCase :=
+  [checkEq "a trap and a pure function returning a missing value"
+     (outcomeKinds "int f(int x) { if (x) return 1; }
+       int g(void) { return f(0); }
+       int main(void) { return g() + (__builtin_trap(), 0); }")
+     ["ub no-return-value", "abort"],
+   checkEq "a trap and a pure function that overflows"
+     (outcomeKinds "int g(void) { int x = 2147483647; return x + 1; }
+       int main(void) { return g() + (__builtin_trap(), 0); }")
+     ["ub signed-overflow", "abort"]]
+
 def suites : List (String × List TestCase) :=
-  [("initialiser-list order", initOrderTests),
+  [("initialiser-list order", initOrderTests), ("trap order", trapOrderTests),
    ("GNU range initialisers", rangeTests), ("compound assignment", compoundTests),
    ("case ranges", caseRangeTests), ("statement expressions", stmtExprTests),
    ("enum arguments", enumArgTests),
