@@ -3444,9 +3444,12 @@ the layouts are those of the original.
   printed (the declarator evaluates it once, on entry, like the bounds of
   a variably modified parameter, below), so that GCC sees it too. This
   is done only when the declarator keeps every evaluation of the size and
-  their order: the size has no bound of a type name in it
-  (`vlaBoundExpr`), statement expression, compound literal, conversion to a variably modified type
-  or `va_arg`, no floating-point operation in the scope of
+  their order: the size has no statement expression, compound literal,
+  conversion to a variably modified type (other than a cast to a type
+  name whose bounds it sets, `sizeof (*(int (*)[(n++)]) p)`) or
+  `va_arg`, a type name with bounds in it is one the declarator prints
+  with all of them (a cast's type, or a size, `sizeof (int (*[(n++)])[(m++)])`,
+  #227), no floating-point operation in the scope of
   `FENV_ACCESS`, and no statement of the entry before its `vlaBound`
   stays in the body (other than those setting the bounds of variably
   modified parameters, which their declarators print), and the body does
@@ -3492,7 +3495,10 @@ the layouts are those of the original.
   (`__typeof__ (p[m (sizeof (int[n]))]) *q`, `__typeof__ (*(int
   (*)[m (n)]) p) *q`, #207) is the declarator's; of a split parameter
   (below), the body sets those of its type from the incoming one's type,
-  where the operand was. When the body refers to
+  where the operand was. An operand that sets the outermost bound of a
+  parameter declared with its type, `__typeof__ (*(int (*)[n++]) p) a`
+  (whose pointer is not qualified and not `static`), is printed so, as
+  that parameter's declarator (#227). When the body refers to
   its bounds, the declarator names the incoming parameter `a_in`, and the
   body sets each bound from the incoming type, `__vla_bound_N = sizeof
   (*a_in) / sizeof (*a_in)[0];` (C evaluated the expression once, on

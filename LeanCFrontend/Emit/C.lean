@@ -2948,16 +2948,25 @@ partial def declTypeNameKeeps (e : Expr) : Bool :=
   (chainBounds e).all inType.contains
 
 /-- Whether a parameter's size expression can be printed in its
-declarator with every evaluation it makes (`functionDef`): no bound of a
-type name in it (`vlaBoundExpr`), statement expression, compound literal or
-conversion to a variably modified type, and no floating-point operation in
-the scope of `FENV_ACCESS` (which the body's printing keeps, with its
-volatile sinks, and a declarator's does not). -/
+declarator with every evaluation it makes (`functionDef`): no statement
+expression, compound literal or conversion to a variably modified type
+other than to a type name whose bounds it sets (`(int (*)[(m (n))]) p`,
+which the declarator prints with the bounds' expressions, as it does the
+type names with bounds, `sizeof (int[(n)])`, #227), and no floating-point
+operation in the scope of `FENV_ACCESS` (which the body's printing keeps,
+with its volatile sinks, and a declarator's does not). -/
 def declaratorSafe (s : Stmt) (e : Expr) : Bool :=
+  let own := Elab.VLA.boundsIn #[.expr e]
   !Elab.Fenv.anyFlagged #[s] &&
   !foldE (fun acc x => acc || match x.node with
-      | .stmtExpr .. | .vlaBoundExpr .. | .compoundLit .. | .vaArg _ => true
-      | .conv _ _ _ _ => x.ty.ty.isVM
+      | .stmtExpr .. | .compoundLit .. | .vaArg _ => true
+      -- (The bounds of a type name, printed as that type name by
+      -- `declTypeName`: every bound must be in the printed type, a cast's
+      -- or the dimensions of a size, `sizeof (char[(n)][4])`, which has
+      -- no bound behind a pointer, `sizeof (int (*[n++])[m++])`.)
+      | .vlaBoundExpr .. => !(declTypeNameKeeps x)
+      | .conv .lvalue _ _ _ | .conv .arrayDecay _ _ _ | .conv .functionDecay _ _ _ => false
+      | .conv _ _ _ _ => x.ty.ty.isVM && !(Elab.vmBounds x.ty.ty).all own.contains
       | _ => false) (fun acc _ => acc) false e
 
 /-- The printed name of the bound `outerBound` links to parameter `k`:
@@ -3216,7 +3225,16 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       while q ≤ U && q < np do
         let j := order[q]!
         let some p := b.params[j]? | break
-        if declLater p && refs.all (· < q) then
+        -- (A parameter whose outermost bound the operand sets, and whose
+        -- declared type is the operand's, `__typeof__ (*(int (*)[n++]) p)
+        -- a`, #227: printed so, when its pointer is not qualified.)
+        let outerSite := !declLater p && refs.all (· < q) && match p.outerBound, p.var.type, x.ty.ty with
+          | some { len := .variable bn, static := false }, .mk (.pointer e) pq _, .array e' (.variable bn') =>
+            bn == bn' && pq.cvr == Quals.none && e.ty.same e'.ty && e.quals.cvr == e'.quals.cvr &&
+              (Elab.VLA.boundsIn #[.expr x]).contains bn
+          | _, _, _ => false
+        if outerSite then site := some (q, j, x.ty.ty, Quals.none)
+        else if declLater p && refs.all (· < q) then
           if let some (t, qs, d) := typeofSite p.var.type.ty x.ty.ty then
             -- (No `__typeof__` of a shared bound outside it, nor behind a
             -- function type, where the whole type is printed so.)
@@ -3362,7 +3380,15 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
     let mut recompute : Std.HashMap Nat (Array Stmt) := {}
     for k in order do
       let some p := b.params[k]? | continue
-      if !declLater p then continue
+      -- A parameter whose outermost bound a `typeof` operand sets, printed
+      -- as `__typeof__` of the operand (`typeofEvals`, #227).
+      if !declLater p then
+        if let some (i, x, _, _) := typeofEvals[k]? then
+          let xs ← withReader (fun c => { c with locals := subst, sizeOfBound := sizes, inDecl := true }) (top x)
+          ps := ps.set! k s!"__typeof__ ({xs}) {printedName k}"
+          dropped := dropped.insert i
+          for nb in Elab.VLA.boundsIn #[.expr x] do droppedBounds := droppedBounds.insert nb
+        continue
       -- Its own bounds: those it shares with an earlier parameter are
       -- printed as that parameter's dimension (`subst`), and set by its
       -- declarator.
