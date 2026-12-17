@@ -369,6 +369,180 @@ def provenance : List TestCase :=
      | .ok e' => return if e'.program == e.program then none else some "elaborateBytes differs"
      | .error _ => return some "elaborateBytes fails"]
 
+/-- Machine roots and their binding files (#252): the local binding file
+next to the manifest, the roots files (`rootsFileName`) from the manifest's
+directory up to the Lake workspace's root, as the root package of a
+workspace writes for a dependency's manifest, the machine's roots file that
+`CFRONTEND_ROOTS` names, and the refusal of a root bound nowhere or bound
+to two directories. Every tree has a lakefile at its top, so no roots file
+above it is looked at, and the fixture's root, `fixmach`, is no machine's;
+these tests pass `CFRONTEND_ROOTS` explicitly (`loadWith`). -/
+def machManifest (machine := true) : String :=
+  if machine then
+    manifestText.replace "{\"name\":\"frontend\"}" "{\"name\":\"frontend\"},{\"name\":\"fixmach\",\"system\":true}"
+  else manifestText
+
+def rootsDoc (b : List (String × String)) : String :=
+  "{\"format\":\"cfrontend/roots\",\"version\":1,\"roots\":{" ++
+    ",".intercalate (b.map fun (n, d) => s!"\"{n}\":\"{d}\"") ++ "}}"
+
+/-- A tree for machine roots, in a fresh temporary directory `outer`: the
+package directory `top` (with a lakefile), and the manifest `pkg/c/NAME`,
+`pkg` being `top` or, with `dep`, the dependency `top/.lake/packages/dep`
+(with a lakefile of its own), with `main.c` including `<m.h>`; the
+directory `top/machine/inc` (holding `m.h`) and `top/other`. Returns the
+manifest's path, `top` and `outer`, all real paths. -/
+def machTree (dep := false) (name := "m.json") (machine := true) : IO (String × String × String) := do
+  let outer := (← IO.FS.realPath (← tempDir)).toString
+  let top := outer ++ "/top"
+  let pkg := if dep then top ++ "/.lake/packages/dep" else top
+  let c := pkg ++ "/c"
+  for d in ["src", "inc", "inc2"] do IO.FS.createDirAll (c ++ "/" ++ d)
+  IO.FS.writeFile (top ++ "/lakefile.toml") "name = \"top\"\n"
+  if dep then IO.FS.writeFile (pkg ++ "/lakefile.toml") "name = \"dep\"\n"
+  IO.FS.writeFile (c ++ "/" ++ name) (machManifest machine)
+  IO.FS.writeFile (c ++ "/src/main.c") "#include <m.h>\nint v = M;\n"
+  IO.FS.createDirAll (top ++ "/machine/inc/sub"); IO.FS.createDirAll (top ++ "/other")
+  IO.FS.writeFile (top ++ "/machine/inc/m.h") "#define M 7\n"
+  return (c ++ "/" ++ name, top, outer)
+
+def rootsAt (dir : String) (b : List (String × String)) : IO Unit :=
+  IO.FS.writeFile (dir ++ "/" ++ rootsFileName) (rootsDoc b)
+
+def loadError (m : String) (env : Option String := none) : IO String := do
+  match ← loadWith m none env with
+  | .ok _ => return "loaded"
+  | .error e => return e
+
+/-- The record of `main.c`, elaborated, in the manifest `m`'s environment,
+which must have read `fixmach/m.h`. -/
+def machRecord (m : String) (env : Option String := none) : IO (Except String String) := do
+  match ← loadWith m none env with
+  | .error e => return .error e
+  | .ok l =>
+    let some r := (← run l "main.c").toOption | return .error "no run"
+    let .ok _ := r.result | return .error "not elaborated"
+    unless r.record.events.any (· == .read "fixmach/m.h" (some (Sha256.hexDigest "#define M 7\n".toUTF8))) do
+      return .error "fixmach/m.h not read"
+    return .ok r.record.render
+
+def recordOk (r : Except String String) : Option String :=
+  match r with
+  | .ok _ => none
+  | .error e => some e
+
+def machineRoots : List TestCase :=
+  [ioCheck "a machine root bound nowhere is refused, naming the files looked at" do
+     let (m, top, outer) ← machTree
+     let e ← loadError m
+     return expectHas "error" [e] "the root 'fixmach' has no directory in the local binding of this machine" <|>
+       expectHas "error" [e] (localBindingPath m) <|> expectHas "error" [e] s!"{top}/{rootsFileName}" <|>
+       (if has s!"{outer}/{rootsFileName}" [e] then some s!"looked above the package: {e}" else none),
+   ioCheck "the local binding file binds a machine root; so does the package's roots file, with the same record" do
+     let (m1, top1, _) ← machTree
+     IO.FS.writeFile (localBindingPath m1) (rootsDoc [("fixmach", top1 ++ "/machine/inc")])
+     let (m2, top2, _) ← machTree
+     rootsAt top2 [("fixmach", "machine/inc"), ("unused", "/nonexistent")]
+     let .ok a ← machRecord m1 | return some "the local binding"
+     match ← machRecord m2 with
+     | .error e => return some s!"the roots file: {e}"
+     | .ok b => return if a == b then none else some "the records differ",
+   -- Finding 6: no roots file above the workspace is trusted.
+   ioCheck "a roots file above the package's directory (its lakefile's) is not looked at" do
+     let (m, _, outer) ← machTree
+     rootsAt outer [("fixmach", "top/machine/inc")]
+     let e ← loadError m
+     return expectHas "error" [e] "the root 'fixmach' has no directory",
+   ioCheck "a dependency's manifest is bound by the workspace root's roots file, not one above it" do
+     let (m, top, outer) ← machTree (dep := true)
+     rootsAt top [("fixmach", "machine/inc")]
+     rootsAt outer [("fixmach", "top/other")]
+     return recordOk (← machRecord m),
+   ioCheck "CFRONTEND_ROOTS names the machine's roots file, after the workspace's; a missing one is refused" do
+     let (m, top, outer) ← machTree
+     IO.FS.createDirAll (outer ++ "/conf")
+     IO.FS.writeFile (outer ++ "/conf/roots.json") (rootsDoc [("fixmach", "../top/machine/inc")])
+     if let some e := recordOk (← machRecord m (some (outer ++ "/conf/roots.json"))) then return some e
+     if (← loadError m (some "")) == "loaded" then return some "an empty CFRONTEND_ROOTS binds"
+     let e ← loadError m (some (outer ++ "/conf/none.json"))
+     if let some f := expectHas "error" [e] s!"{outer}/conf/none.json: the roots file that CFRONTEND_ROOTS names does not exist" then
+       return some f
+     rootsAt top [("fixmach", "other")]
+     let e ← loadError m (some (outer ++ "/conf/roots.json"))
+     return expectHas "error" [e] "the binding of the root 'fixmach' is ambiguous",
+   -- Finding 1: the search starts from the manifest's real directory.
+   ioCheck "a manifest opened through a symbolic link and .. finds its package's roots file" do
+     let (m, top, outer) ← machTree
+     rootsAt top [("fixmach", "machine/inc")]
+     IO.FS.createDirAll (outer ++ "/x")
+     discard <| IO.Process.run { cmd := "ln", args := #["-s", top ++ "/c/src", outer ++ "/x/link"] }
+     let _ := m
+     return recordOk (← machRecord (outer ++ "/x/link/../m.json")),
+   -- Finding 2: lookups use the bound directory's real path.
+   ioCheck "a machine root is looked up in its directory's real path" do
+     let (m, top, _) ← machTree
+     discard <| IO.Process.run { cmd := "ln", args := #["-s", top ++ "/machine/inc/sub", top ++ "/lnk"] }
+     rootsAt top [("fixmach", "lnk/..")]
+     match ← loadWith m none none with
+     | .error e => return some e
+     | .ok l =>
+       if (l.dirs.find? (·.1 == "fixmach")).map (·.2) != some (top ++ "/machine/inc") then
+         return some s!"the lookup directory is {repr (l.dirs.find? (·.1 == "fixmach"))}"
+       return recordOk (← machRecord m),
+   ioCheck "binding files that agree on a real directory, spelled differently, are accepted" do
+     let (m, top, _) ← machTree
+     IO.FS.writeFile (localBindingPath m) (rootsDoc [("fixmach", top ++ "/other/../machine/inc/")])
+     rootsAt top [("fixmach", "machine/inc")]
+     return recordOk (← machRecord m),
+   ioCheck "binding files that disagree are an ambiguous binding, naming both" do
+     let (m, top, _) ← machTree
+     let c := top ++ "/c"
+     rootsAt c [("fixmach", "../machine/inc")]
+     rootsAt top [("fixmach", "other")]
+     let e ← loadError m
+     return expectHas "error" [e] "the binding of the root 'fixmach' is ambiguous" <|>
+       expectHas "error" [e] s!"{c}/{rootsFileName} binds it to '{c}/../machine/inc' ({top}/machine/inc)" <|>
+       expectHas "error" [e] s!"{top}/{rootsFileName} to '{top}/other' ({top}/other)",
+   -- Finding 3: a directory that does not resolve is an error, not a lexical match.
+   ioCheck "a bound directory that cannot be resolved is refused, naming the file and the directory" do
+     let (m, top, _) ← machTree
+     rootsAt (top ++ "/c") [("fixmach", "../machine/inc")]
+     rootsAt top [("fixmach", "missing/../machine/inc")]
+     let e ← loadError m
+     return expectHas "error" [e] s!"{top}/{rootsFileName}: the directory '{top}/missing/../machine/inc' of the root 'fixmach' cannot be resolved",
+   -- Finding 4: the local binding file of a manifest named cfrontend-roots.json is read once.
+   ioCheck "the local binding file of a manifest named cfrontend-roots.json is read once, as the local binding" do
+     let (m, top, _) ← machTree (name := "cfrontend-roots.json")
+     let cwd := (← IO.currentDir).toString
+     -- The directory relative to the current directory, which differs
+     -- from the same text relative to the file's directory.
+     let ups := String.join ((cwd.splitOn "/").filter (!·.isEmpty) |>.map fun _ => "../")
+     IO.FS.writeFile (localBindingPath m) (rootsDoc [("fixmach", ups ++ ((top ++ "/machine/inc").drop 1).toString)])
+     return recordOk (← machRecord m),
+   -- Finding 5: the roots files are not read for a manifest without machine roots.
+   ioCheck "a manifest without machine roots does not read the roots files" do
+     let (m, top, _) ← machTree (machine := false)
+     IO.FS.writeFile (top ++ "/" ++ rootsFileName) "not json"
+     let e ← loadError m (some "/nonexistent/roots.json")
+     return if e == "loaded" then none else some e,
+   ioCheck "a malformed roots file is refused, naming it" do
+     let (m, top, _) ← machTree
+     IO.FS.writeFile (top ++ "/" ++ rootsFileName) "{\"format\":\"cfrontend/roots\",\"version\":2,\"roots\":{}}"
+     let e ← loadError m
+     return expectHas "error" [e] s!"{top}/{rootsFileName}: unsupported local binding version",
+   -- Finding 7: only a regular file of bounded size is read.
+   ioCheck "a roots file that is a FIFO, or larger than the bound, is refused without reading it" do
+     let (m, top, _) ← machTree
+     discard <| IO.Process.run { cmd := "mkfifo", args := #[top ++ "/" ++ rootsFileName] }
+     let e ← loadError m
+     if let some f := expectHas "error" [e] s!"{top}/{rootsFileName}: the binding file is not a regular file" then
+       return some f
+     IO.FS.removeFile (top ++ "/" ++ rootsFileName)
+     IO.FS.writeFile (top ++ "/" ++ rootsFileName) ("{\"format\":\"cfrontend/roots\",\"version\":1,\"roots\":{}}" ++
+       String.ofList (List.replicate maxBindingBytes ' '))
+     let e ← loadError m
+     return expectHas "error" [e] s!"{top}/{rootsFileName}: the binding file is larger than {maxBindingBytes} bytes"]
+
 def cleanup : TestCase :=
   ioCheck "the temporary directories are removed" do
     for d in ← madeDirs.get do IO.FS.removeDirAll d
@@ -376,6 +550,6 @@ def cleanup : TestCase :=
     return none
 
 def suites : List (String × List TestCase) :=
-  [("pinned environments", manifests ++ paths ++ runs ++ provenance ++ [cleanup])]
+  [("pinned environments", manifests ++ paths ++ runs ++ provenance ++ machineRoots ++ [cleanup])]
 
 end LeanCFrontendTests.PinnedTests

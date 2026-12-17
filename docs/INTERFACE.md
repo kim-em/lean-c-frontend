@@ -284,10 +284,50 @@ part of the checkout; and otherwise a directory of the machine, from the
 local binding. The manifest names the roots and their roles, never a disk
 path, so another checkout elsewhere, or another user's machine with the
 same toolchain, gives the same environment. Other members and versions
-are refused. The local binding is the file `M.local.json` next to the
-manifest `M.json`, `{"format":"cfrontend/roots","version":1,"roots":{"usr":"/usr/include"}}`,
-never checked in and never compared; a machine root without a binding is
-an error. The optional member `"elementwiseBuiltins":true` (default false;
+are refused. The local binding of a manifest `M.json` is in its binding
+files, each `{"format":"cfrontend/roots","version":1,"roots":{"usr":"/usr/include"}}`,
+never checked in and never compared:
+
+- the file `M.local.json` next to the manifest (a relative directory in it
+  is relative to the current directory);
+- when the manifest has machine roots, a roots file
+  `cfrontend-roots.local.json` in the manifest's directory or a directory
+  above it, up to the Lake workspace's root and no further: for a manifest
+  under `W/.lake/packages/P`, the workspace's root `W`, and otherwise the
+  manifest's own package's directory, the nearest one with a
+  `lakefile.lean` or `lakefile.toml` (the manifest's directory if there is
+  none). The search starts from the manifest's real directory, with
+  symbolic links resolved, and so does the test for `.lake/packages`. A
+  relative directory in a roots file is relative to the file's own
+  directory; roots that the manifest does not have are ignored; the file
+  `M.local.json` of a manifest named `cfrontend-roots.json` is read once,
+  as its local binding;
+- then the machine's roots file, which the environment variable
+  `CFRONTEND_ROOTS` names, if set and not empty (a relative directory in it
+  is relative to its directory; a file it names that does not exist is an
+  error). It is the only source of machine-wide bindings: no directory
+  above the workspace and no home directory is searched. (Lake's sandbox
+  does not pass it on.)
+
+So the root package of a Lake workspace binds the machine roots of its
+dependencies' manifests, in `.lake/packages`, with a roots file in its own
+directory, and writes nothing into their checkouts. (A dependency required
+by a path outside the workspace's directory has its own package as its
+scope: it is bound by its own `M.local.json` or roots file, or by
+`CFRONTEND_ROOTS`.) A binding file is read only if it is a regular file
+(after symbolic links) of at most 1 MiB, in UTF-8. The directory of a
+machine root is the real path of the nearest binding file's directory, in
+the order above; every directory that a binding file gives it must
+resolve (one that does not is an error naming the file and the directory),
+and all must have the same real path, or the binding is ambiguous, an
+error naming both files; a machine root that no binding file binds is an
+error naming the files looked at. Every root's directory is used through
+its real path, for lookups as for canonical identities. The binding is not
+part of the manifest or of the record, so the record and its digest do not
+depend on which file binds a root or where the directory is, only on the
+files read through it; in the lakefile pattern below, `check` loads the
+binding too, so a binding that changes, disappears or becomes ambiguous
+is seen by Lake's next build. The optional member `"elementwiseBuiltins":true` (default false;
 written only when true, so a manifest without it keeps its canonical form
 and digest) sets `Env.elementwiseBuiltins`: Clang's
 `__builtin_elementwise_{minimum,maximum,minimumnum,maximumnum}` on `float`

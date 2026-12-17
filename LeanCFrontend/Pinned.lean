@@ -267,6 +267,15 @@ def parseLocalBinding (s : String) : Except String (Array (String × String)) :=
     | (n, .str d) => pure (n, d)
     | (n, _) => throw s!"the directory of the root '{n}' must be a string"
 
+/-- The name of a roots file: a binding file that binds machine roots for
+the manifests in its directory and below it, within a Lake workspace
+(`bindingScope`), so that the root package of a workspace binds the
+machine roots of its dependencies' manifests, under `.lake/packages`, with
+one in its own directory. Its format is that of a local binding file
+(`parseLocalBinding`); a relative directory in it is relative to its own
+directory. It is never checked in. -/
+def rootsFileName : String := "cfrontend-roots.local.json"
+
 /-- `a/b` with `.` and empty components dropped and `..` taken back: none
 if a `..` has nothing left to take back. -/
 def normalizeRel (parts : List String) : Option (List String) :=
@@ -548,8 +557,8 @@ structure Loaded where
   /-- The manifest file. -/
   path : String
   binding : Binding
-  /-- The absolute, normalized directory of each root but `frontend`, in
-  manifest order (`resolve`). -/
+  /-- The real path of the directory of each root but `frontend`, in
+  manifest order, for lookups (`resolve`). -/
   dirs : Array (String × String)
   /-- The real path of each root's directory, in manifest order (none for
   `frontend`). -/
@@ -562,26 +571,170 @@ def dirName (p : String) : String :=
   | [""] => "/"
   | cs => "/".intercalate cs
 
+/-- The parent of the absolute, normalized directory `d` (none for `/`). -/
+def parentDir? (d : String) : Option String :=
+  if d == "/" then none else some (dirName d)
+
+/-- The environment variable that names the machine's roots file: a roots
+file (`rootsFileName`'s format) consulted after those of the workspace, the
+only source of machine-wide bindings. Unset or empty, there is none. -/
+def rootsEnvVar : String := "CFRONTEND_ROOTS"
+
+/-- The largest binding file read, in bytes. -/
+def maxBindingBytes : Nat := 1 <<< 20
+
+/-- The text of the binding file `f`: none when there is nothing at `f`, an
+error when it is not a regular file (after symbolic links), is larger than
+`maxBindingBytes` or is not UTF-8. Only a regular file is opened, so a FIFO
+or a device never blocks the build. -/
+def readBindingFile (f : String) : IO (Except String (Option String)) := do
+  let md ← try pure (some (← System.FilePath.metadata f))
+    catch
+      | .noFileOrDirectory .. => pure none
+      | e => return .error s!"{f}: cannot read the binding file: {e}"
+  let some md := md | return .ok none
+  unless md.type == .file do return .error s!"{f}: the binding file is not a regular file"
+  if md.byteSize.toNat > maxBindingBytes then
+    return .error s!"{f}: the binding file is larger than {maxBindingBytes} bytes"
+  let bytes ← try IO.FS.withFile f .read fun h => do
+      let mut acc := ByteArray.empty
+      repeat
+        let chunk ← h.read 65536
+        if chunk.isEmpty || acc.size > maxBindingBytes then break
+        acc := acc ++ chunk
+      return acc
+    catch e => return .error s!"{f}: cannot read the binding file: {e}"
+  if bytes.size > maxBindingBytes then
+    return .error s!"{f}: the binding file is larger than {maxBindingBytes} bytes"
+  match String.fromUTF8? bytes with
+  | some t => return .ok (some t)
+  | none => return .error s!"{f}: the binding file is not UTF-8"
+
+/-- The roots of the binding file `f` (none when there is nothing at `f`),
+each directory relative to `base` unless it is absolute. -/
+def readBinding (f base : String) : IO (Except String (Option (Array (String × String)))) := do
+  match ← readBindingFile f with
+  | .error e => return .error e
+  | .ok none => return .ok none
+  | .ok (some text) =>
+    match parseLocalBinding text with
+    | .ok rs => return .ok (some (rs.map fun (n, d) => (n, if d.startsWith "/" then d else joinDisk base d)))
+    | .error e => return .error s!"{f}: {e}"
+
+/-- The directory that bounds the search for roots files of a manifest in
+the real directory `dir`: the root of the Lake workspace, `W` for a
+directory under `W/.lake/packages/P` (the outermost such), and otherwise
+the manifest's own package's directory, the nearest of `dir` and the
+directories above it with a `lakefile.lean` or `lakefile.toml`; `dir`
+itself when there is none. -/
+def bindingScope (dir : String) : IO String := do
+  let parts := (dir.splitOn "/").toArray
+  for h : i in [0:parts.size] do
+    if parts[i] == ".lake" && parts[i+1]? == some "packages" && i + 2 < parts.size then
+      let w := "/".intercalate (parts[0:i].toArray.toList)
+      return if w.isEmpty then "/" else w
+  let mut d? := some dir
+  while h : d?.isSome do
+    let d := d?.get h
+    -- `lakefile.lean` and `lakefile.toml`.
+    for ext in ["lean", "toml"] do
+      if ← System.FilePath.pathExists (joinDisk d ("lakefile." ++ ext)) then return d
+    d? := parentDir? d
+  return dir
+
+/-- The binding files of the manifest `m` at `path`, nearest first, with
+their roots (each directory made absolute): the local binding file
+(`localBindingPath`; a relative directory in it is relative to the current
+directory), and, when `m` has machine roots, the roots files
+(`rootsFileName`) in the manifest's real directory and each directory above
+it up to its `bindingScope`, then the file that `rootsEnv` (the value of
+`rootsEnvVar`) names, if any (a relative directory in a roots file is
+relative to the file's directory). A roots file that is the local binding
+file (of a manifest named `cfrontend-roots.json`) is read once, as the
+local binding file. Also returns the places looked at. -/
+def bindingFiles (m : Manifest) (path : String) (rootsEnv : Option String) :
+    IO (Except String (Array (String × Array (String × String)) × Array String)) := do
+  let cwd := (← IO.currentDir).toString
+  let abs (p : String) := if p.startsWith "/" then p else joinDisk cwd p
+  let mut out := #[]
+  let lb := localBindingPath path
+  let mut looked := #[lb]
+  match ← readBinding lb cwd with
+  | .ok (some rs) => out := out.push (lb, rs)
+  | .ok none => pure ()
+  | .error e => return .error e
+  unless m.roots.any (·.kind == .machine) do return .ok (out, looked)
+  let dir ← try pure (← IO.FS.realPath (dirName path)).toString
+    catch e => return .error s!"{path}: cannot resolve the manifest's directory: {e}"
+  let lbReal ← try pure (some (← IO.FS.realPath lb).toString) catch _ => pure none
+  let scope ← bindingScope dir
+  let mut d? := some dir
+  while h : d?.isSome do
+    let d := d?.get h
+    let f := joinDisk d rootsFileName
+    let fReal ← try pure (some (← IO.FS.realPath f).toString) catch _ => pure none
+    unless lbReal.isSome && fReal == lbReal do
+      looked := looked.push f
+      match ← readBinding f d with
+      | .ok (some rs) => out := out.push (f, rs)
+      | .ok none => pure ()
+      | .error e => return .error e
+    d? := if d == scope then none else parentDir? d
+  if let some f := rootsEnv.filter (!·.isEmpty) then
+    looked := looked.push s!"{f} ({rootsEnvVar})"
+    match ← readBinding f (dirName (abs f)) with
+    | .ok (some rs) => out := out.push (f, rs)
+    | .ok none => return .error s!"{f}: the roots file that {rootsEnvVar} names does not exist"
+    | .error e => return .error e
+  return .ok (out, looked)
+
+/-- The real directory of each machine root of `m`, from the binding files
+of the manifest at `path` (`bindingFiles`): each root must be bound by at
+least one; each directory that binds it must resolve, and all must have
+the same real path, or the binding is ambiguous. -/
+def machineBinding (m : Manifest) (path : String) (rootsEnv : Option String) :
+    IO (Except String (Array (String × String))) := do
+  let (files, looked) ← match ← bindingFiles m path rootsEnv with
+    | .ok r => pure r
+    | .error e => return .error e
+  let mut out := #[]
+  for r in m.roots do
+    unless r.kind == .machine do continue
+    let found := files.filterMap fun (f, rs) => (rs.find? (·.1 == r.name)).map fun (_, d) => (f, d)
+    let some (f, d) := found[0]? |
+      return .error s!"{path}: the root '{r.name}' has no directory in the local binding of this machine: \
+        no binding file binds it (looked at {", ".intercalate looked.toList})"
+    let mut real? : Option String := none
+    for (f', d') in found do
+      let c ← try pure (← IO.FS.realPath d').toString
+        catch e => return .error s!"{f'}: the directory '{d'}' of the root '{r.name}' cannot be resolved: {e}"
+      match real? with
+      | none => real? := some c
+      | some c0 =>
+        unless c == c0 do
+          return .error s!"{path}: the binding of the root '{r.name}' is ambiguous: \
+            {f} binds it to '{d}' ({c0}) and {f'} to '{d'}' ({c})"
+    out := out.push (r.name, real?.getD d)
+  return .ok out
+
 /-- Read and bind the manifest at `path`, with the toolchain's sysroot
-`sysroot` and the machine's local binding file next to it, if any. -/
-def load (path : String) (sysroot : Option String) : IO (Except String Loaded) := do
+`sysroot` and the machine roots bound by the binding files of the manifest
+(`machineBinding`), with `rootsEnv` for the value of `rootsEnvVar`. -/
+def loadWith (path : String) (sysroot : Option String) (rootsEnv : Option String) :
+    IO (Except String Loaded) := do
   let text ← try IO.FS.readFile path
     catch e => return .error s!"{path}: cannot read the manifest: {e}"
   let m ← match Manifest.parse text with
     | .ok m => pure m
     | .error e => return .error s!"{path}: {e}"
-  let lb := localBindingPath path
-  let machine ← if ← System.FilePath.pathExists lb then
-      match parseLocalBinding (← IO.FS.readFile lb) with
-      | .ok rs => pure rs
-      | .error e => return .error s!"{lb}: {e}"
-    else pure #[]
+  let machine ← match ← machineBinding m path rootsEnv with
+    | .ok rs => pure rs
+    | .error e => return .error e
   let b ← match bind m (dirName path) sysroot machine with
     | .ok b => pure b
     | .error e => return .error s!"{path}: {e}"
   let mut realDirs := #[]
   let mut dirs := #[]
-  let cwd := (← IO.currentDir).toString
   for r in m.roots do
     match b.get? r.name with
     | none => realDirs := realDirs.push (r, none)
@@ -589,8 +742,15 @@ def load (path : String) (sysroot : Option String) : IO (Except String Loaded) :
       let rd ← try pure (← IO.FS.realPath d).toString
         catch _ => return .error s!"{path}: the directory '{d}' of the root '{r.name}' does not exist"
       realDirs := realDirs.push (r, some rd)
-      dirs := dirs.push (r.name, normalizeAbs (if d.startsWith "/" then d else joinDisk cwd d))
+      -- Lookups use the real path too, so that what a path names does not
+      -- depend on how the directory was spelled (a symbolic link and `..`).
+      dirs := dirs.push (r.name, rd)
   return .ok { manifest := m, path, binding := b, dirs, realDirs }
+
+/-- Read and bind the manifest at `path` (`loadWith`), with the machine's
+roots file from `rootsEnvVar`. -/
+def load (path : String) (sysroot : Option String) : IO (Except String Loaded) := do
+  loadWith path sysroot (← IO.getEnv rootsEnvVar)
 
 namespace Loaded
 
