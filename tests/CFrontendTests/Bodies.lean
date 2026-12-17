@@ -1123,24 +1123,35 @@ def declListingTests : List TestCase :=
      (decls p)]
 
 /-- `sizeof *p` of a volatile pointer `p` to a variable length array reads
-`p` (#141). -/
+`p` (#141), and the normalised listing of `--emit=c` round trips does not
+equate different volatile accesses. -/
 def vlaFixTests : List TestCase :=
-  let evaluated (src : String) : Bool :=
-    let (p, _) := elabC src
-    match returned? p "f" with
-    | some e => (exprNodes e).any fun x =>
+  -- The `vlaSizeof` returned by `f`, if `src` elaborates without errors.
+  let sizeOf? (src : String) : Option Expr :=
+    let (p, ds) := elabC src
+    if !(errorIds ds).isEmpty then none
+    else (returned? p "f").bind fun e =>
+      (exprNodes e).find? (·.node matches .vlaSizeof ..)
+  -- Whether its operand is evaluated: a `(void)` comma before it.
+  let evaluated (src : String) : Option Bool :=
+    let (p, ds) := elabC src
+    if !(errorIds ds).isEmpty || (sizeOf? src).isNone then none
+    else (returned? p "f").map fun e => (exprNodes e).any fun x =>
         match x.node with
-        | .comma a _ => (a.node matches .conv .toVoid ..)
+        | .comma a b => (a.node matches .conv .toVoid ..) && (b.node matches .vlaSizeof ..)
         | _ => false
-    | none => false
-  [check "sizeof *p of a volatile pointer to a VLA evaluates *p"
-     (evaluated "unsigned long f(int n, int (*volatile p)[n]) { return sizeof *p; }"),
-   check "and sizeof (*p)[0] of one to a VLA of VLAs"
-     (evaluated "unsigned long f(int n, int (*volatile p)[n][n]) { return sizeof (*p)[0]; }"),
-   check "sizeof *p of a pointer to a volatile VLA does not (must fail)"
-     (!evaluated "unsigned long f(int n, volatile int (*p)[n]) { return sizeof *p; }"),
-   check "nor of a plain pointer to a VLA (must fail)"
-     (!evaluated "unsigned long f(int n, int (*p)[n]) { return sizeof *p; }")]
+  let decls (src : String) : String := Emit.Normal.decls Target.x86_64_linux (elabC src).1
+  [checkEq "sizeof *p of a volatile pointer to a VLA evaluates *p"
+     (evaluated "unsigned long f(int n, int (*volatile p)[n]) { return sizeof *p; }") (some true),
+   checkEq "and sizeof (*p)[0] of one to a VLA of VLAs"
+     (evaluated "unsigned long f(int n, int (*volatile p)[n][n]) { return sizeof (*p)[0]; }") (some true),
+   checkEq "sizeof *p of a pointer to a volatile VLA does not"
+     (evaluated "unsigned long f(int n, volatile int (*p)[n]) { return sizeof *p; }") (some false),
+   checkEq "nor of a plain pointer to a VLA"
+     (evaluated "unsigned long f(int n, int (*p)[n]) { return sizeof *p; }") (some false),
+   (let d := decls "int f(int n, int (*p)[n]) { int (*volatile q)[sizeof *p / sizeof (*p)[0]] = p; return p == q; }"
+    check "a volatile local initialised from a parameter is not listed as a volatile parameter"
+      ((d.splitOn "v2 : volatile").length == 1 && (d.splitOn "volatile").length == 2) d)]
 
 def suites : List (String × List TestCase) :=
   [("GNU range initialisers", rangeTests), ("compound assignment", compoundTests),

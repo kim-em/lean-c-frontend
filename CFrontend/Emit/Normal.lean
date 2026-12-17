@@ -6,6 +6,7 @@ import CFrontend.Elab.Dump
 import CFrontend.Elab.StaticInit
 import CFrontend.Elab.Fenv
 import CFrontend.Float.CView
+import CFrontend.Interp.Eval
 
 /-!
 # `--emit=decls`: the program's declarations, normalised
@@ -432,6 +433,9 @@ structure BCtx where
   vars : Std.HashMap String LocalVar
   /-- Locals named as others (`splitParams`). -/
   alias : Std.HashMap String String := {}
+  /-- The split parameters that stand for a volatile one, whose volatile
+  views (`volatileView?`) are read back as the parameter. -/
+  volatileViews : Std.HashSet String := {}
 
 structure BSt where
   n : St
@@ -519,6 +523,15 @@ def isStringArray (c : BCtx) (x : Expr) : Bool :=
   | .var (.global g) => (c.p.globals.find? (·.symbol == g)).any (·.name.startsWith "__str_")
   | _ => false
 
+/-- `*(volatile T *)&v` for a local `v` of variably modified type `T`, a
+volatile access to `v`: how `--emit=c` reads a split volatile parameter in
+the declarators of later parameters. -/
+def volatileView? (e : Expr) : Option String :=
+  match e.node with
+  | .deref (.mk (.conv _ (.mk (.addrOf (.mk (.var (.local n)) vt _ _)) _ _ _) _ _) _ _ _) _ =>
+    if e.ty.quals.volatile && !vt.quals.volatile && e.ty.ty == vt.ty then some n else none
+  | _ => none
+
 /-- The expression with conversions simplified (see above). -/
 partial def simp (c : BCtx) (e : Expr) : Expr :=
   match e with
@@ -586,8 +599,11 @@ partial def simp (c : BCtx) (e : Expr) : Expr :=
     match folded with
     | some v => .mk (.intConst v) ty.unqual .rvalue loc
     | none => .mk (.arith op kind a b fa) ty cat loc
-  -- `*&x` is `x`.
+  -- `*&x` is `x`; a volatile view of a split parameter is the parameter.
   | .mk (.deref x sb) ty cat loc =>
+    if let some n := volatileView? e then
+      if c.volatileViews.contains n then .mk (.var (.local n)) ty cat loc else e
+    else
     match (simp c x).node with
     | .addrOf y => y
     | _ => .mk (.deref x sb) ty cat loc
@@ -937,6 +953,17 @@ initialisation, to exactly the recomputation (`recomputedBound`). The
 aliases, and the statements and locals to drop. -/
 def splitParams (vars : Std.HashMap String LocalVar) (params : Std.HashSet String) (ss : Array Stmt) :
     Std.HashMap String String × Array Stmt := Id.run do
+  -- Every reference to `prm` in the statements that `skip` does not skip
+  -- is in a volatile view of it.
+  let onlyViews (prm : String) (skip : Nat → Stmt → Bool) : Bool := Id.run do
+    let mut refs := 0
+    let mut views := 0
+    for h : j in [0:ss.size] do
+      if skip j ss[j] then continue
+      for e in Interp.exprsOfStmt ss[j] #[] do
+        if e.node == .var (.local prm) then refs := refs + 1
+        if volatileView? e == some prm then views := views + 1
+    return refs == views
   let mut alias : Std.HashMap String String := {}
   let mut dropAt : Std.HashSet Nat := {}
   let mut declared : Std.HashMap String Nat := {}
@@ -956,7 +983,16 @@ def splitParams (vars : Std.HashMap String LocalVar) (params : Std.HashSet Strin
             (ss.extract 0 i).any fun
               | .vlaBound n e => n == u && recomputedBound w e
               | _ => false
-          if lv.type.ty.isVM && !alias.contains l && recomputed then
+          -- A split parameter stands for a volatile one when the local is
+          -- volatile and the incoming one is not: only when every other
+          -- reference to it is a volatile view (`volatileView?`), as in
+          -- the output, and the qualifiers otherwise agree.
+          let qualsOK := lv.type.quals == pv.type.quals ||
+            ({ lv.type.quals with volatile := false } == pv.type.quals && lv.type.quals.volatile &&
+              onlyViews prm (fun j st => j == i || match st with
+                | .vlaBound n _ => bounds.any (·.1 == n)
+                | _ => false))
+          if lv.type.ty.isVM && !alias.contains l && recomputed && qualsOK then
             alias := alias.insert l prm
             dropAt := (dropAt.insert d).insert i
             for (u, w) in bounds do alias := alias.insert u w
@@ -1006,7 +1042,9 @@ def bodyLines (f : FunctionDecl) (b : FunctionBody) : B (Array String) := do
         | none, t => t
       params := params.push s!"{← localName prm.var.name} : {← liftN (ty t)}"
   let locals := locals.filter (!alias.contains ·)
-  withReader (fun c => { c with vars, alias }) do
+  let volatileViews : Std.HashSet String := splitQuals.fold (fun acc prm q =>
+    if q.volatile && !((vars[prm]?).any (·.type.quals.volatile)) then acc.insert prm else acc) {}
+  withReader (fun c => { c with vars, alias, volatileViews }) do
     let ls ← stmtLines (.block (entryLocals ++ locals) (entry ++ dropLeadingUninit body))
     let ls := match ls[0]? with
       | some "{" => (ls.extract 1 (ls.size - 1)).map fun (l : String) => (l.drop 2).toString

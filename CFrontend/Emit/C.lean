@@ -1610,6 +1610,13 @@ partial def peNode (e : Expr) : M (String × Bool) := do
       match x.node with
       | .ptrAdd p i _ false | .vmPtrAdd p i _ false => return ← wrap ((← pe p).1 ++ "[" ++ (← pe i).1 ++ "]")
       | _ => pure ()
+    -- A volatile access to a local of variably modified type, `*(volatile
+    -- T *)&v` (the split parameters' in later parameters' declarators): the
+    -- type is spelled with `__typeof__`, which adds no bounds.
+    if let .conv _ (.mk (.addrOf v@(.mk (.var (.local _)) vt _ _)) _ _ _) _ _ := x.node then
+      if e.ty.quals.volatile && !vt.quals.volatile && vt.ty.isVM && e.ty.ty == vt.ty then
+        let n := (← pe v).1
+        return (s!"(*(__typeof__ ({n}) volatile *)&{n})", false)
     wrap ("*" ++ (← pe x).1)
   | .addrOf x =>
     -- `(T)(&f)`, as the cast of `&f` the output elaborates to prints.
@@ -2778,6 +2785,13 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
         if let some (_, e) := entry[bn]? then
           for nb in Elab.VLA.boundsIn #[.expr e] do droppedBounds := droppedBounds.insert nb
       if split k then
+        -- In the declarators of later parameters, the parameter is the
+        -- incoming one; a volatile one is read through a volatile lvalue,
+        -- so that the access stays volatile (`Normal.simp` reads it back
+        -- as the parameter).
+        let pin := printedName k
+        subst := subst.insert p.var.name
+          (if p.var.type.quals.volatile then s!"(*(__typeof__ ({pin}) volatile *)&{pin})" else pin)
         let inc := mkE (.var (.local s!"{p.var.name}#in")) p.var.type .lvalue
         inBody := inBody ++ (← entryInit p.var (mkE (.conv .cast (mkE (.conv .lvalue inc false false) p.var.type.unqual) true false)
           p.var.type.unqual)).map (none, ·)

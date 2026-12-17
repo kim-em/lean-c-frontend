@@ -2993,7 +2993,9 @@ the layouts are those of the original.
   recognises such bounds and prints them the same way, so the output is a
   fixed point. The incoming parameter is not `volatile` (so that `sizeof
   (*a_in)` does not read it), and the parameter declared in the body has
-  the declared type. `va_start` names the incoming parameter. A K&R parameter of
+  the declared type; the declarators of later parameters refer to the
+  incoming one, a volatile one through a volatile lvalue, `(*(__typeof__
+  (a_in) volatile *)&a_in)`, so that the access stays volatile. `va_start` names the incoming parameter. A K&R parameter of
   variably modified type is printed as an incoming pointer to an
   incomplete array (`int (*p_in)[]`), or, when more than one dimension is
   variable, as `void *p_in` (a pointer to a function as `void (*)()`,
@@ -3244,7 +3246,11 @@ static data, and every function body, under the normalisation above:
   `(w * B) / B` with `w` the parameter's bound and `B` the same
   side-effect-free expression twice. Any other local initialised from a
   parameter (`int (*q)[(++hits, n)] = p`, or `int (*q)[n] = p`) is listed
-  as written;
+  as written. The local's qualifiers must be the parameter's, except that
+  a volatile local may stand for a parameter that is not (the output's
+  incoming parameter of a volatile one) when every other reference to the
+  parameter is a volatile view of it, `*(volatile T *)&P`: the parameter is
+  then listed volatile, and those views as the parameter;
 - a subscript is listed as `*` of its operand (`(* (ptr+ a i))`), and a
   `for` without its first clause, whose statements are listed in the
   block before it; a `pragma` statement as `pragma "text"`, where it is,
