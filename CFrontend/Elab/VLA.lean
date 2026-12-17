@@ -113,6 +113,7 @@ partial def stmtM {m : Type → Type} [Monad m] (onLabel : String → Live → m
   | .vlaBound b e => return .vlaBound b (← ex live e)
   | .vlaAlloc x e al => return .vlaAlloc x (← ex live e) al
   | .vlaExit ns j => return .vlaExit ns (← stmtM onLabel onGoto live j)
+  | .asm info outs ins => return .asm info (← outs.mapM (ex live)) (← ins.mapM (ex live))
   | s => pure s
 where
   ex (live : Live) (e : Expr) : m Expr := exprM (body live) (fun _ => pure ()) e
