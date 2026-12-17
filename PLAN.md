@@ -471,11 +471,15 @@ GNU extensions required for glibc and common code:
     statement-expression block exits, `docs/AST.md`), since the
     reconstructed call would move that object to the enclosing block
     and make a later use through `p` look valid; nor does it match when
-    an in-place template's first initialiser can end a temporary with
-    full-expression lifetime that the second can reach (`make().a` saved
-    in the first and dereferenced in the second dies at the end of the
-    first initialiser, `docs/INTERP.md`), since the reconstructed call
-    would make that dead-object access look valid. A
+    any operand creates a temporary with full-expression lifetime inside
+    a template form that introduces an inner full expression (an
+    in-place template's initialisers, the `volatile`-result wrapper),
+    since that temporary dies at the inner boundary while the
+    reconstructed call would keep it alive to the end of the enclosing
+    expression (`make().a` saved there and dereferenced later in the
+    template or after it in the same expression, `docs/INTERP.md`), and
+    the dead-object access would look valid; fixtures cover a use inside
+    the template and one after it. A
     statement-expression boundary sequences the operands' reads and
     writes against the enclosing expression indeterminately
     (`docs/INTERP.md`), while a bare builtin call's operands are
@@ -1163,7 +1167,11 @@ output, whatever the scheduling of parallel elaboration.
   only the paths the preprocessor forms itself are logical. Headers outside the toolchain, such as the
   host's glibc `<math.h>` that `lean.h` reaches, are not vendored: the
   record hashes them like any other file, so on a host whose headers
-  differ, re-elaboration fails with an error naming the file. For the
+  differ, re-elaboration fails with an error naming the file. Profiles
+  that put the Lean toolchain's bundled `include/clang` on the pinned
+  search list need the built-in preprocessor to accept those headers
+  (#213 reports `cpp.if-syntax` failures there), a prerequisite of
+  those consumer profiles. For the
   profile with the elementwise builtins off, a minimal virtual `math.h`
   wrapper variant, selected by its own manifest-pinned setting (turning
   the builtins off alone keeps the full wrapper, so ordinary programs
@@ -1762,7 +1770,7 @@ requests.
 | `lean-verified-c-compiler` 6 (PIE, PIC) | `lean-verified-asm` 4 and 6 |
 | `lean-verified-c-compiler` 9 (VLAs, TLS, atomics, inline asm) | `lean-c-frontend` 9, 10 and 13, and `lean-verified-asm` 10 and 11 |
 | `lean-verified-c-compiler` 14, first exit (the C-level part) | nothing from another repository; obtaining occurrence roles from preprocessed source, and exercising mixed-role header intake, wait on `lean-c-frontend` 16 |
-| `lean-verified-c-compiler` 14, the rest | `lean-c-frontend` 16; for the emitted-C exit (and milestone 12's bootstrap), also elaboration of GNU static flexible-array initialisers (`.m_data = "hello"` in a `lean_string_object`, which this frontend rejects today as `unsupported.flexible-init`), a separate deliverable not part of milestone 16 |
+| `lean-verified-c-compiler` 14, the rest | `lean-c-frontend` 16; for the emitted-C exit (and milestone 12's bootstrap), also elaboration of GNU static flexible-array initialisers (`.m_data = "hello"` in a `lean_string_object`, which this frontend rejects today as `unsupported.flexible-init`), a separate deliverable not part of milestone 16, requested in #214 |
 
 `lean-verified-c-compiler` milestone 1 unblocks `lean-verified-asm`'s
 integration gate, so it goes first. End-to-end tests of
