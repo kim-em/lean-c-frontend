@@ -2175,8 +2175,21 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     let cur ← rd lv
     let expected ← rd elv
     let vt := lv.ty.ty.nonAtomic
-    -- The comparison is of the representations, as by `memcmp`.
-    if (← encode vt cur loc) == (← encode vt expected loc) then
+    -- The comparison is of the representations, as by `memcmp`: of the
+    -- machine bytes, whatever their provenance (a pointer's fragment
+    -- equals the plain byte of its address); an indeterminate byte equals
+    -- only itself.
+    let same (x y : MByte) : M Bool := do
+      if x == y then return true
+      match ← byteValue x loc, ← byteValue y loc with
+      | some u, some v => return u == v
+      | _, _ => return false
+    let ce ← encode vt cur loc
+    let ee ← encode vt expected loc
+    let mut eq := ce.size == ee.size
+    for h : k in [0:ce.size] do
+      if eq && !(← same ce[k] (ee[k]?.getD .undef)) then eq := false
+    if eq then
       let _ ← store lv rs[2]!.v (a, b) loc
       return .int 1
     let _ ← writeLV elv cur loc
