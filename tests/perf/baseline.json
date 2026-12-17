@@ -14,6 +14,14 @@
     "array-lengths [json]": {
       "serialise": 0.7676511539269296
     },
+    "block-chain-params": {
+      "check": 0.9750481917311621,
+      "elaborate": 3.572798285237506,
+      "lex": 1.4757027361394828,
+      "parse": 2.8375435164139597,
+      "preprocess": 3.2418937192507986,
+      "serialise": 0.0005250740857956671
+    },
     "block-chains": {
       "check": 0.8624716994304977,
       "elaborate": 3.6878857151773805,
@@ -121,6 +129,14 @@
     },
     "deep-typedef [json]": {
       "serialise": 15.718076463466405
+    },
+    "emit-c-fenv": {
+      "check": 0.8962342407809855,
+      "elaborate": 2.527432524148711,
+      "lex": 0.7870800112431188,
+      "parse": 1.110916108509807,
+      "preprocess": 1.0187979460741636,
+      "serialise": 5.386585039796527
     },
     "emit-c-functions": {
       "check": 1.6652684053741869,

@@ -361,12 +361,27 @@ def gen_block_shared_chain(n):
     the JSON encoder's comparison of the two function types (equal, built
     separately) must walk P's chain once, not once per parameter
     (quadratic, the review of PR #137). The parameters are n/256 and not n,
-    as the checker takes time proportional to their number times the depth
-    (issue #151)."""
+    as the checker took time proportional to their number times the depth
+    (issue #151, now block-chain-params)."""
     ps = ", ".join(["P"] * max(1, n // 256))
     out = []
     for k in range(2):
         out += [f"void f{k}(void) {{", f"  typedef int {'*' * n}P;", f"  typedef void (*F)({ps});",
+                "  F x; (void)x;", "}"]
+    return "\n".join(out) + "\n"
+
+
+def gen_block_chain_params(n):
+    """32 functions, each declaring a typedef P of a pointer type n/32 deep,
+    a typedef F of a pointer to a function with n/32 parameters of type P,
+    and an object of type F: the checker must decide P's chain once, not
+    once per parameter (quadratic in the parameters times P's depth, for
+    the object and for each expression of its type, issue #151)."""
+    d = n // 32
+    ps = ", ".join(["P"] * d)
+    out = []
+    for k in range(32):
+        out += [f"void f{k}(void) {{", f"  typedef int {'*' * d}P;", f"  typedef void (*F)({ps});",
                 "  F x; (void)x;", "}"]
     return "\n".join(out) + "\n"
 
@@ -380,7 +395,7 @@ def gen_shared_tails(n):
     chains, met before from another root, within a few levels, not walk
     them again for each object (quadratic when the memo records no pair of
     a chain above a function type, the review of PR #199). The checker
-    takes time proportional to the number of objects times P's depth here
+    took time proportional to the number of objects times P's depth here
     too (issue #151): hence the sizes."""
     stars = "*" * n
     out = []
@@ -499,8 +514,22 @@ def gen_flat_struct(n):
     return f"struct big {{ {members} }};\nstruct big g;\n"
 
 
-# Shapes measured with an option other than the default emit, by name.
-EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"]}
+def gen_fenv_constants(n):
+    """n definitions in the scope of `#pragma STDC FENV_ACCESS ON`, each
+    dividing by a distinct constant, printed with --emit=c: each constant
+    is a file-scope `static const volatile` object the output creates
+    (`fenvConst?`), whose name must not be searched for from the first,
+    and whose array must not be copied at each definition (issue #202)."""
+    out = ["#pragma STDC FENV_ACCESS ON"]
+    out += [f"double f{i}(double x) {{ return x / {i}.5; }}" for i in range(n)]
+    return "\n".join(out) + "\n"
+
+
+# Shapes measured with an option other than the default emit, by name (or
+# with the default emit only, without a [json] variant: block-chain-params,
+# whose types block-shared-chain [json] tests the JSON encoder on).
+EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
+        "emit-c-fenv": ["--emit=c"], "block-chain-params": []}
 
 SHAPES = [
     # name, generator, sizes (doubling)
@@ -528,6 +557,7 @@ SHAPES = [
     ("macro-argument", gen_macro_argument, [25000, 50000, 100000, 200000]),
     ("emit-c-members", gen_flat_struct, [8000, 16000, 32000, 64000]),
     ("emit-c-functions", gen_functions, [1000, 2000, 4000, 8000]),
+    ("emit-c-fenv", gen_fenv_constants, [8000, 16000, 32000]),
     ("typedef-chain", gen_typedef_chain, [1000, 2000, 4000, 8000]),
     ("typedef-exprs", gen_typedef_exprs, [4000, 8000, 16000, 32000]),
     ("composite-chains", gen_composite_chains, [1000, 2000, 4000, 8000]),
@@ -570,6 +600,9 @@ SHAPES = [
     ("block-wide-params", gen_block_wide_params, [4000, 8000, 16000]),
     ("block-shared-chain", gen_block_shared_chain, [32000, 64000, 128000]),
     ("shared-tails", gen_shared_tails, [2000, 4000, 8000]),
+    # From 128000: the checker's phase is under MIN_MS below that (34 ms
+    # at 128000 on an AMD EPYC 9R14 host).
+    ("block-chain-params", gen_block_chain_params, [128000, 256000, 512000]),
 ]
 # Shapes measured with --emit=json only: they test the JSON encoder.
 JSON_ONLY = {"array-lengths", "block-deep-chains", "block-wide-params", "block-shared-chain",
@@ -583,6 +616,8 @@ COVERED = {
     "block-chains": {"elaborate"},
     "block-statics": {"check"},
     "callback-globals": {"check"},
+    "emit-c-fenv": {"serialise"},
+    "block-chain-params": {"check"},
     "block-deep-chains [json]": {"serialise"},
     "block-wide-params [json]": {"serialise"},
     "block-shared-chain [json]": {"serialise"},
