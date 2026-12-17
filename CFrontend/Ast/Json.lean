@@ -29,9 +29,10 @@ The main points:
 
 * The document is an object whose first two members are `"format":
   "cfrontend/ast"` and `"version": 1`. The decoder refuses any other
-  format or version. Version 1 is stable: it changes only by new optional
-  object members, so the decoder ignores the members it does not know,
-  and refuses unknown kinds and constructors.
+  format or version. Version 1 is not frozen (decision 36): it changes
+  in place, so a document should be read by a decoder of the commit that
+  wrote it. The decoder ignores the members it does not know, and
+  refuses unknown kinds and constructors.
 * Every structure is an object whose keys are its Lean field names, in
   declaration order. A value of an inductive type whose constructors all
   lack arguments is a string, the constructor name; a value of any other

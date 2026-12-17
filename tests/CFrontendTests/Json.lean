@@ -417,7 +417,7 @@ def ast : List TestCase :=
    errorIs "non-integer version refused" (withTop p "version" (.str "1")) "json.version" "must be an integer",
    errorIs "other format refused" (withTop p "format" (.str "x")) "json.format" "not an encoded AST",
    errorIs "not an object" (.arr #[]) "json.format" "expected an object",
-   -- Version 1 is stable (docs/AST.md, *Versioning*): unknown members
+   -- Decoder robustness (docs/AST.md, *Versioning*): unknown members
    -- are ignored, unknown kinds, wrong types, missing and repeated
    -- members are refused.
    check "an unknown top-level member is ignored"

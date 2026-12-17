@@ -718,12 +718,18 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **The AST is no longer frozen** (decision 36, which replaces the freeze
+  of #39 at 884c64b): every change, including new constructors and kinds
+  and changes of meaning, is now made in place in version 1, and is
+  listed here with the commit it starts at. Regenerate JSON documents
+  with the commit you pin (docs/AST.md, *Versioning*).
+
 - **CI has two tiers** (decision 32): per-push CI runs the build, the
   audit and `scripts/test.sh --quick`; the nightly workflow runs the full
   `scripts/test.sh` (the aarch64 target under qemu, the corpora, real
   code, performance and scaling, and the wide random ranges). A red
   nightly run on main counts as a red main.
-- **AST JSON version 1 is stable** (#39; decisions 22 and 28;
+- **Superseded by decision 36, above:** AST JSON version 1 was declared stable (#39; decisions 22 and 28;
   `docs/AST.md`, *Versioning*), from the commit that adds this note on
   `main`, after the consumer requests that change the shape had landed:
   #60, #68, #111, #114, and #100, #104 and #110 (#121, whose `Builtin`
