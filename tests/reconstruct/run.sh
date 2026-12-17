@@ -9,7 +9,10 @@
 # is counted as rejected, not failed, when `--emit=parse` rejects it the
 # same way (exit status 1, the same diagnostics): any other exit (a crash,
 # an option refused, a rejection that parsing alone does not give) fails.
-# Every other fixture must pass, and each preprocessor must pass some.
+# Every other fixture must pass, and each preprocessor must pass some,
+# with some nodes re-parsed. The fixture fidelity.c (pasted, stringised and
+# __LINE__ tokens, nodes of macro and file pieces, an #include inside an
+# initialiser) must give exactly fidelity.expected with each preprocessor.
 # The dialect is the one on the fixture's first line (-std=STD), gnu17 by
 # default; the fixtures of tests/ldbl64 are run with -mlong-double-64.
 set -uo pipefail
@@ -26,7 +29,8 @@ one() {
   for cpp in internal external; do
     local args=(-std="${std:-gnu17}" "${flags[@]}" --cpp=$cpp -w)
     out=$("$BIN" "${args[@]}" --emit=reconstruct "$f" 2>&1); local rc=$?
-    if [ $rc = 0 ]; then echo "ok $cpp $f"; continue; fi
+    # (The statistics after `::`, for the totals and fidelity.expected.)
+    if [ $rc = 0 ]; then echo "ok $cpp $f :: $out"; continue; fi
     ref=$("$BIN" "${args[@]}" --emit=parse -o /dev/null "$f" 2>&1); local rrc=$?
     if [ $rc = 1 ] && [ $rrc = 1 ] && [ "$out" = "$ref" ] &&
         ! echo "$out" | grep -q 'internal\.reconstruct\|reconstruction failures'; then
@@ -59,7 +63,25 @@ find "$ROOT/tests" -name '*.c' \
     -not -path '*/aarch64/*' -not -path '*/realcode/*' -not -path '*/robustness/*' | sort \
   | xargs -P "$JOBS" -I{} bash -c 'one "$1"' _ {} > "$work/log" 2>&1
 grep -v '^ok \|^rejected ' "$work/log"
+# The nodes checked and re-parsed, over the runs that passed, by preprocessor:
+# a preprocessor that checks nothing fails.
+totals() {
+  grep "^ok $1 " "$work/log" | sed 's/.* :: //' |
+    awk '{ n += $3; r += $(NF-1) } END { print n + 0, r + 0 }'
+}
+read -r ni ri <<< "$(totals internal)"; read -r ne re <<< "$(totals external)"
+low=0
+if [ "$ni" = 0 ] || [ "$ri" = 0 ] || [ "$ne" = 0 ] || [ "$re" = 0 ]; then
+  echo "FAIL a preprocessor checked no nodes or re-parsed none (--cpp=internal: $ni nodes, $ri re-parsed; --cpp=external: $ne, $re)"
+  low=1
+fi
+fid=$(for cpp in internal external; do
+  echo "$cpp: $(grep "^ok $cpp $ROOT/tests/reconstruct/fidelity.c :: " "$work/log" | sed 's/.* :: //')"; done)
+if [ "$fid" != "$(cat "$ROOT/tests/reconstruct/fidelity.expected")" ]; then
+  echo "FAIL tests/reconstruct/fidelity.c does not give fidelity.expected:"
+  diff <(echo "$fid") "$ROOT/tests/reconstruct/fidelity.expected" | sed 's/^/  /'; low=1
+fi
 ok=$(grep -c '^ok ' "$work/log"); rej=$(grep -c '^rejected ' "$work/log"); nf=$(grep -c '^FAIL ' "$work/log")
 oki=$(grep -c '^ok internal ' "$work/log"); oke=$(grep -c '^ok external ' "$work/log")
-echo "reconstruction: $ok runs passed ($oki --cpp=internal, $oke --cpp=external), $rej rejected before the test as parsing rejects them, $nf failed"
-[ "$nf" = 0 ] && [ "$oki" -gt 0 ] && [ "$oke" -gt 0 ]
+echo "reconstruction: $ok runs passed ($oki --cpp=internal, $oke --cpp=external; $ni and $ne nodes, $ri and $re re-parsed), $rej rejected before the test as parsing rejects them, $nf failed"
+[ "$nf" = 0 ] && [ "$low" = 0 ] && [ "$oki" -gt 0 ] && [ "$oke" -gt 0 ]

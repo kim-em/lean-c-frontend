@@ -74,10 +74,10 @@ unit() {
   "$BIN" --cc="$GCC" -std="$std" "$@" -w --emit=json-roundtrip "$f" > /dev/null 2> "$e.err" ||
     { bad "JSON round trip" "$e.err"; return 1; }
   # The reconstruction test (PLAN.md, Source fidelity), with both
-  # preprocessors.
+  # preprocessors; its statistics (OUT/NAME.recon-CPP) are summed by `units`.
   local cpp
   for cpp in internal external; do
-    "$BIN" --cc="$GCC" -std="$std" "$@" -w --cpp=$cpp --emit=reconstruct "$f" > /dev/null 2> "$e.err" ||
+    "$BIN" --cc="$GCC" -std="$std" "$@" -w --cpp=$cpp --emit=reconstruct "$f" > "$e.recon-$cpp" 2> "$e.err" ||
       { bad "the reconstruction test (--cpp=$cpp)" "$e.err"; return 1; }
   done
   # The output elaborates again without diagnostics, to the same text, in
@@ -153,11 +153,27 @@ units() {
   local nf
   nf=$(grep -c '^FAIL' "$log")
   cat "$log"
+  # The nodes that the reconstruction test checked and re-parsed, by
+  # preprocessor: each must check some, and re-parse some.
+  local cpp recon="" lowrecon=0
   if [ "$nf" = 0 ] && [ $xs = 0 ]; then
+    for cpp in internal external; do
+      local tot b f
+      tot=$(for f in "$@"; do
+          b=$(basename "$f" .c); [ "${UNIT_KEEP_DIRS:-0}" = 1 ] && b=${f%.c}
+          cat "$out/$b.recon-$cpp"
+        done | awk '/^reconstruction ok: / { n += $3; r += $(NF-1) } END { print n + 0, r + 0 }')
+      recon+="${recon:+; }--cpp=$cpp: ${tot% *} nodes, ${tot#* } re-parsed"
+      case $tot in 0\ * | *\ 0) lowrecon=1 ;; esac
+    done
+    [ $lowrecon = 1 ] && echo "FAIL $label: the reconstruction test checked or re-parsed no nodes with a preprocessor ($recon)"
+  fi
+  if [ "$nf" = 0 ] && [ $xs = 0 ] && [ $lowrecon = 0 ]; then
     units_ok=1
-    echo "ok $label: $# translation units reconstructed, elaborated, checked, round-tripped through --emit=c and compiled ($((SECONDS - t0)) s)"
+    echo "ok $label: $# translation units reconstructed ($recon), elaborated, checked, round-tripped through --emit=c and compiled ($((SECONDS - t0)) s)"
   else
-    echo "FAIL $label: $nf of $# translation units failed"; fail=1
+    [ $lowrecon = 1 ] || echo "FAIL $label: $nf of $# translation units failed"
+    fail=1
   fi
 }
 
