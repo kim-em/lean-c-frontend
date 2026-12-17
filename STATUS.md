@@ -729,7 +729,7 @@ requirement `hardwarefloat`).
   `scripts/test.sh` (the aarch64 target under qemu, the corpora, real
   code, performance and scaling, and the wide random ranges). A red
   nightly run on main counts as a red main.
-- **AST JSON version 1 is stable** (#39; decisions 22 and 28;
+- **Superseded by decision 36, above:** AST JSON version 1 was declared stable (#39; decisions 22 and 28;
   `docs/AST.md`, *Versioning*), from the commit that adds this note on
   `main`, after the consumer requests that change the shape had landed:
   #60, #68, #111, #114, and #100, #104 and #110 (#121, whose `Builtin`

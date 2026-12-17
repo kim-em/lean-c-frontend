@@ -119,7 +119,7 @@ grep -qF "unsupported format version 2; this decoder reads version 1" "$WORK/err
 edit 'd["version"] = 0' "$WORK/v0.json"; refuse "version 0" json.version "$WORK/v0.json"
 edit 'del d["version"]' "$WORK/nov.json"; refuse "no version" json.version "$WORK/nov.json"
 edit 'd["format"] = "something/else"' "$WORK/fmt.json"; refuse "other format" json.format "$WORK/fmt.json"
-# Version 1 is stable (docs/AST.md, *Versioning*): members the decoder does
+# Decoder robustness (docs/AST.md, *Versioning*): members the decoder does
 # not know are ignored, at any level, so the document decodes to the same
 # program and re-encodes to the original bytes.
 python3 -I -c '

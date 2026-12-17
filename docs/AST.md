@@ -3286,8 +3286,12 @@ enumeration string, or a change in the meaning, name or type of a
 member, is made in place in version 1. Every change is announced in
 `STATUS.md`, *Notes for consumers*, with the commit it starts at, and
 a consumer that reads JSON should regenerate its documents with the
-commit it pins. The version is raised (to 2) only once a consumer needs
-documents of different commits to stay compatible.
+commit it pins. A document is therefore read only by a decoder of the
+commit that wrote it (or a commit with the same encoding, by *Notes for
+consumers*): the `version` member does not tell documents of different
+commits apart. The version is raised (to 2) once a consumer needs
+documents of different commits to stay compatible, and the rules for
+reading older documents are set then.
 
 `decode` checks `format` and `version` before anything else, and refuses
 any other format (`json.format`) or version (`json.version`, "unsupported
@@ -3298,23 +3302,13 @@ given twice in one object, whether the decoder knows the member or not
 (*Decoding*). A consumer in another language should do the
 same.
 
-If a version 2 is ever made, the encoder writes the newest version (2),
-and `decode` reads every version it supports (1 and 2), each by its own
-rules, and refuses the others with `json.version`. A version 2 is
-announced in `STATUS.md` with the commit it starts at, and this section
-then describes both versions. A consumer that reads only version 1 keeps
-refusing documents of version 2 by their `version`, rather than misread
-them.
-
 The JSON Schema `docs/ast.schema.json` describes exactly the members that
 the encoder of its own commit writes, and stays strict
 (`"additionalProperties": false` on every object), so that the test suite
 catches any member the encoder writes and this document does not
-describe. It is therefore not a gate on input: a document written by a
-later commit within version 1 may have members that an earlier commit's
-schema refuses and that every decoder of version 1 must accept. Validate a
-document against the schema of the commit that wrote it, if at all, and
-not against an older one.
+describe. Validate a document against the schema of the commit that
+wrote it, if at all: another commit's schema, like another commit's
+decoder, may describe a different encoding.
 
 ### General rules
 
