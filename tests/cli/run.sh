@@ -505,6 +505,29 @@ printf 'int x;\n' > odd.c; cp odd.c failing.c
 expect unrecognised-host-output 0 "lean-cfront: warning: something odd [cpp.output]" - -- --cpp=external --cc=./oddcc odd.c
 expect host-failure-without-error 1 "[cpp.failed]" - -- --cpp=external --cc=./oddcc failing.c
 
+# A host crash after a located error is still reported as a failure of the
+# tool (lean-c-frontend#237): GCC prints a located notice without a severity
+# word, or exits with status 4.
+printf '#!/bin/sh\nfor a; do case $a in *crash.c) printf "crash.c:1:2: error: #error boom\\n    1 | #error boom\\n      |  ^~~~~\\ncrash.c:3: confused by earlier errors, bailing out\\n" >&2; exit 1;; *ice4.c) printf "ice4.c:1:2: error: #error boom\\n" >&2; exit 4;; esac; done\nexec cc "$@"\n' > crashcc; chmod +x crashcc
+printf '#error boom\n' > crash.c; cp crash.c ice4.c
+expect host-crash-after-error 1 "[cpp.failed]" - -- --cpp=external --cc=./crashcc crash.c
+# The crash line is quoted (the payload, apart from the identifier).
+grep -qF "crash.c:3: confused by earlier errors, bailing out" err.txt || { fail=1; echo "FAIL host-crash-after-error: crash line not quoted"; cat err.txt; }
+grep -qF "crash.c:1:2: error: #error boom [cpp.error]" err.txt || { fail=1; echo "FAIL host-crash-after-error: source error lost"; cat err.txt; }
+expect host-ice-status-after-error 1 "[cpp.failed]" - -- --cpp=external --cc=./crashcc ice4.c
+grep -qF "[cpp.error]" err.txt || { fail=1; echo "FAIL host-ice-status-after-error: source error lost"; cat err.txt; }
+# A host that dies by a signal after a located error, with no crash notice.
+printf '#!/bin/sh\nfor a; do case $a in *sig.c) printf "sig.c:1:2: error: #error boom\\n" >&2; kill -SEGV $$;; esac; done\nexec cc "$@"\n' > sigcc; chmod +x sigcc
+cp crash.c sig.c
+expect host-signal-after-error 1 "[cpp.failed]" - -- --cpp=external --cc=./sigcc sig.c
+grep -qF "[cpp.error]" err.txt || { fail=1; echo "FAIL host-signal-after-error: source error lost"; cat err.txt; }
+# A located crash marker inside an ordinary #error message is no crash.
+printf '#error detail.c:1: internal compiler error: not a crash\n' > detail.c
+expect error-mentioning-a-crash 1 "[cpp.error]" - -- --cpp=external detail.c
+grep -qF "[cpp.failed]" err.txt && { fail=1; echo "FAIL error-mentioning-a-crash: reported as a crash"; cat err.txt; }
+expect host-error-is-no-crash 1 "[cpp.error]" - -- --cpp=external needfoo.c
+grep -qF "[cpp.failed]" err.txt && { fail=1; echo "FAIL host-error-is-no-crash: reported as a crash"; cat err.txt; }
+
 # A file name that looks like a line of a source excerpt keeps the location
 # of a diagnostic in it: the line markers name the file.
 printf '#error hello\n' > '  27 | warn.c'

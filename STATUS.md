@@ -817,6 +817,18 @@ requirement `hardwarefloat`).
   and changes of meaning, is now made in place in version 1, and is
   listed here with the commit it starts at. Regenerate JSON documents
   with the commit you pin (docs/AST.md, *Versioning*).
+- **A host crash under `--cpp=external` is `cpp.failed`, even after a
+  located error** (#237; from the commit that fixes #237;
+  docs/PREPROCESSING.md, *Diagnostics from the host*). When the host exits
+  nonzero and its standard error has a crash notice (GCC's
+  `FILE:LINE: confused by earlier errors, bailing out`, an `internal
+  compiler error`, a pass killed by a signal, Clang's `PLEASE submit a bug
+  report`, each where the rules for diagnostics place a severity word), or
+  its status is that of a process killed by a signal (129 to 192), or GCC
+  exits with status 4, a `cpp.failed` error (quoting the crash line, if
+  any) now follows the source diagnostics. Before, a located source error
+  hid the crash, and the run read as an ordinary rejection. No AST, JSON or
+  `WellTyped` change.
 - **Static initialisers for flexible array members** (#214; in place in
   version 1, from the commit that fixes #214; docs/AST.md, *Static and
   thread storage*). New: the field `GlobalInit.flexCount : Nat` (default

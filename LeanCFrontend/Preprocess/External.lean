@@ -710,41 +710,68 @@ lines are diagnostics, recognised in this order:
 
 The message may be empty (Clang prints `f.c:1:2: error:` for a bare
 `#error`). Context lines (`In file included from`, source excerpts, counts)
-are not diagnostics. `compiler` is the base name of the host compiler. -/
-def parseHostDiagnostic (line : String) (compiler := "cc") (knownFiles : KnownFiles := {}) :
-    Option Diagnostic :=
+are not diagnostics. `compiler` is the base name of the host compiler.
+
+The same rules find the host's notices that it crashed (`parseHostLine`):
+`internal compiler error` or `confused by earlier errors, bailing out`
+takes the place of the severity word. -/
+inductive HostLine where
+  | diag (d : Diagnostic)
+  | crash
+  deriving Inhabited
+
+/-- The kind of the `: `-separated part `s` of a host line: a severity
+word, or a crash marker (`none`; `HostLine.crash`). -/
+def lineKindOf? (s : String) : Option (Option Severity) :=
+  match severityOf? s with
+  | some sev => some (some sev)
+  | none =>
+    if s == "internal compiler error" || s == "confused by earlier errors, bailing out" then some none
+    else none
+
+/-- One line of host-compiler stderr as a diagnostic or a crash notice, by
+the rules of `parseHostDiagnostic`, with a crash marker (`lineKindOf?`)
+counting as a severity word, except after an arbitrary program prefix
+(the last rule), where only a severity word counts. -/
+def parseHostLine (line : String) (compiler := "cc") (knownFiles : KnownFiles := {}) :
+    Option HostLine :=
   let line := Str.trimRight line
   if line.isEmpty then none else
   -- A trailing `severity:` has an empty message.
   let parts := ((if line.endsWith ":" then line ++ " " else line).splitOn ": ").toArray
   let n := parts.size
-  -- Each candidate is a position `k` where `parts[k]` names a severity. The
+  -- Each candidate is a position `k` where `parts[k]` names a severity or
+  -- a crash marker (which may end the line). The
   -- work per line is linear in its length (it can be megabytes long): every
   -- rule below looks at `O(1)` candidates in full, or at candidates that
   -- pass a test on `parts[k-1]` alone.
   let candidates := (Array.range n).filterMap fun k =>
-    match severityOf? parts[k]! with
-    | some s => if k + 1 < n then some (k, s) else none
+    match lineKindOf? parts[k]! with
+    | some (some s) => if k + 1 < n then some (k, some s) else none
+    | some none => some (k, none)
     | none => none
   -- `prefixLen[k]` is the length of `prefixOf k`.
   let prefixLen := (Array.range n).foldl (init := #[0]) fun acc i =>
     acc.push (acc.back! + parts[i]!.length + (if i == 0 then 0 else 2))
   let prefixOf (k : Nat) := ": ".intercalate (parts.extract 0 k).toList
   let messageOf (k : Nat) := ": ".intercalate (parts.extract (k + 1) n).toList
-  let make (s : Severity) (range : Option SrcRange) (msg : String) : Diagnostic :=
-    let id := match s with
-      | .error => "cpp.error"
-      | .warning => "cpp.warning"
-      | .note => "cpp.note"
-    { id, severity := s, range, message := msg }
-  let unlocated (k : Nat) (s : Severity) : Diagnostic :=
+  let make (s : Option Severity) (range : Option SrcRange) (msg : String) : HostLine :=
+    match s with
+    | none => .crash
+    | some s =>
+      let id := match s with
+        | .error => "cpp.error"
+        | .warning => "cpp.warning"
+        | .note => "cpp.note"
+      .diag { id, severity := s, range, message := msg }
+  let unlocated (k : Nat) (s : Option Severity) : HostLine :=
     if k == 0 then make s none (messageOf k) else make s none (prefixOf k ++ ": " ++ messageOf k)
   let at1 := candidates.find? (·.1 == 1)
   -- `prefixOf k` contains `: ` for `k ≥ 2`, so it is neither a driver name
   -- nor a program prefix: only `k = 1` can be.
   let driver := at1.bind fun (k, s) =>
     if isDriverName compiler parts[0]! then some (unlocated k s) else none
-  let located (k : Nat) (s : Severity) (known : Bool) : Option Diagnostic :=
+  let located (k : Nat) (s : Option Severity) (known : Bool) : Option HostLine :=
     -- A known file is a location even if its name looks like an excerpt.
     (parseLocation? (prefixOf k) (excerptOk := known)).bind fun p =>
       if !known || knownFiles.files.contains p.file then some (make s (some ⟨p, p⟩) (messageOf k))
@@ -769,7 +796,7 @@ def parseHostDiagnostic (line : String) (compiler := "cc") (knownFiles : KnownFi
   -- once `fileLengths` holds, the file name is not empty and starts with
   -- `parts[0]` and `:`, so whether it looks like an excerpt is the same for
   -- every such `k`: after one failure there, none can succeed.
-  let locatedOther : Option Diagnostic := Id.run do
+  let locatedOther : Option HostLine := Id.run do
     for (k, s) in candidates do
       if k == 0 || (fileLengths k).isNone then continue
       match located k s false with
@@ -777,9 +804,47 @@ def parseHostDiagnostic (line : String) (compiler := "cc") (knownFiles : KnownFi
       | none => if k ≥ 2 then return none
     return none
   let bare := (candidates.find? (·.1 == 0)).map fun (k, s) => unlocated k s
+  -- After an arbitrary program prefix, only a severity word counts.
   let other := at1.bind fun (k, s) =>
-    if isProgramPrefix parts[0]! then some (unlocated k s) else none
+    if s.isSome && isProgramPrefix parts[0]! then some (unlocated k s) else none
   locatedKnown <|> driver <|> locatedOther <|> bare <|> other
+
+/-- One line of host-compiler stderr as a diagnostic (`parseHostLine`). -/
+def parseHostDiagnostic (line : String) (compiler := "cc") (knownFiles : KnownFiles := {}) :
+    Option Diagnostic :=
+  match parseHostLine line compiler knownFiles with
+  | some (.diag d) => some d
+  | _ => none
+
+/-- Whether an unlocated host diagnostic (`parseHostLine`) is the driver's
+report that a compiler pass died: its message mentions `signal terminated
+program`, `got fatal signal` or `frontend command failed` (Clang). -/
+def isDriverCrashMessage (d : Diagnostic) : Bool :=
+  d.range.isNone && ["signal terminated program", "got fatal signal", "frontend command failed"].any
+    fun m => (d.message.splitOn m).length > 1
+
+/-- Whether `line` of the host compiler's standard error says that the host
+tool crashed, rather than reporting on the source: a crash notice
+(`HostLine.crash`: `internal compiler error` or `confused by earlier errors,
+bailing out` where a diagnostic has its severity word, so after a location,
+a driver name or nothing), a driver diagnostic about a pass that died
+(`isDriverCrashMessage`), or Clang's `PLEASE submit a bug report`. A
+diagnostic whose message merely contains the words is none of these, and
+neither is a source excerpt; the location of a crash notice follows the
+rules of a diagnostic's (`knownFiles`). The work is linear in the line's
+length, as for `parseHostDiagnostic`. -/
+def isHostCrashLine (line : String) (compiler := "cc") (knownFiles : KnownFiles := {}) : Bool :=
+  line.startsWith "PLEASE submit a bug report" ||
+    match parseHostLine line compiler knownFiles with
+    | some .crash => true
+    | some (.diag d) => isDriverCrashMessage d
+    | none => false
+
+/-- The first line of the host compiler's standard error that says the host
+tool crashed (`isHostCrashLine`), if any. -/
+def hostCrashLine? (lines : List String) (compiler := "cc") (knownFiles : KnownFiles := {}) :
+    Option String :=
+  (lines.find? (isHostCrashLine · compiler knownFiles)).map Str.trim
 
 /-- Remove GCC's warning about each deliberately redefined macro: the pair
 `<command-line>: warning: "M" redefined` (GCC 15 quotes `'M'`) and
@@ -870,7 +935,25 @@ def run (checked : CheckedEnv) (opts : Options) (file : String) : IO Result := d
     if diags.isEmpty && !rest.isEmpty then
       diags := #[Diagnostic.warning "cpp.output" rest]
     let ok := out.exitCode == 0
-    if !ok && !(diags.any (·.severity == .error)) then
+    -- A crash of the host tool is reported even after a located error
+    -- (lean-c-frontend#237): GCC's `cc1` can fail internally after a source
+    -- diagnostic, and the result must not read as an ordinary rejection.
+    -- GCC exits with status 4 after an internal compiler error.
+    -- A status above 128 is how the death of a process by a signal is
+    -- reported (`128 + signal`): the driver itself may have died, so that no
+    -- process was left to print a crash notice.
+    let crash := if ok then none else
+      match hostCrashLine? lines (baseName env.compiler) known with
+      | some l => some s!": {l}"
+      | none =>
+        if out.exitCode > 128 && out.exitCode ≤ 128 + 64 then
+          some s!" (signal {out.exitCode - 128}: the host was killed)"
+        else if env.family == .gcc && out.exitCode == 4 then
+          some " (GCC's status after an internal compiler error)" else none
+    if let some what := crash then
+      diags := diags.push (Diagnostic.error "cpp.failed"
+        s!"the external preprocessor failed, exiting with status {out.exitCode}{what}")
+    else if !ok && !(diags.any (·.severity == .error)) then
       diags := diags.push (Diagnostic.error "cpp.failed"
         s!"the external preprocessor exited with status {out.exitCode}")
     return { text := if ok then out.stdout else "", diagnostics := diags, ok }

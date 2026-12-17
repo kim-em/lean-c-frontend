@@ -407,6 +407,45 @@ def cppTests : List TestCase :=
    checkEq "lone warning kept"
      (ExternalCpp.filterRedefinitions ["__STDC_VERSION__"]
        ["<command-line>: warning: \"__STDC_VERSION__\" redefined", "x"]).length 2,
+   -- lean-c-frontend#237: a host crash, recognised even after a located
+   -- error, and only in the shapes the host prints.
+   check "crash: confused after an error"
+     (ExternalCpp.isHostCrashLine "x.c:3: confused by earlier errors, bailing out"),
+   check "crash: located ICE"
+     (ExternalCpp.isHostCrashLine "x.c:1:2: internal compiler error: Segmentation fault"),
+   check "crash: driver ICE"
+     (ExternalCpp.isHostCrashLine "cc1: internal compiler error: in f, at g.c:12"),
+   check "crash: driver signal"
+     (ExternalCpp.isHostCrashLine "gcc: fatal error: program cc1 got fatal signal 11"),
+   check "crash: Clang notice"
+     (ExternalCpp.isHostCrashLine "PLEASE submit a bug report to somewhere"),
+   check "not a crash: excerpt"
+     (!ExternalCpp.isHostCrashLine "    1 | #error a: internal compiler error: b"),
+   check "not a crash: diagnostic message"
+     (!ExternalCpp.isHostCrashLine "x.c:1:2: error: #error a: internal compiler error"),
+   check "not a crash: confused in a message"
+     (!ExternalCpp.isHostCrashLine "x.c:1:2: error: #error confused by earlier errors, bailing out"),
+   check "not a crash: a location and a marker inside a diagnostic's message"
+     (!ExternalCpp.isHostCrashLine
+       "detail.c:1:2: error: #error detail.c:1: internal compiler error: not a crash"),
+   check "not a crash: a marker after an arbitrary program prefix"
+     (!ExternalCpp.isHostCrashLine "label: internal compiler error: x"),
+   check "crash: in a known file whose name looks like an excerpt"
+     (ExternalCpp.isHostCrashLine "  27 | warn.c:3: confused by earlier errors, bailing out" "cc"
+       #["  27 | warn.c"]),
+   check "not a crash: an excerpt-like name that is not a known file"
+     (!ExternalCpp.isHostCrashLine "  27 | warn.c:3: confused by earlier errors, bailing out"),
+   check "crash: Clang's frontend failure"
+     (ExternalCpp.isHostCrashLine "clang: error: clang frontend command failed with exit code 139" "clang"),
+   -- Linear in the line's length: many marker fragments after a prefix that
+   -- is not a location (quadratic before the fix: minutes for this line).
+   check "a long line of marker fragments is scanned in linear time"
+     (!ExternalCpp.isHostCrashLine
+       ("  1 | a.c:1" ++ String.join (List.replicate 40000 ": internal compiler error: a.c:1"))),
+   checkEq "crash line"
+     (ExternalCpp.hostCrashLine? ["x.c:1:2: error: #error boom", "    1 | #error boom",
+       "x.c:3: confused by earlier errors, bailing out"])
+     (some "x.c:3: confused by earlier errors, bailing out"),
    check "empty TU" (isEmptyTranslationUnit "# 1 \"a.c\"\n# 1 \"<built-in>\" 1\n\n  \n# 3 \"a.c\" 2\n"),
    check "non-empty TU" (!isEmptyTranslationUnit "# 1 \"a.c\"\nint x;\n"),
    check "pragma is not empty" (!isEmptyTranslationUnit "#pragma once\n")]
