@@ -817,6 +817,38 @@ requirement `hardwarefloat`).
   and changes of meaning, is now made in place in version 1, and is
   listed here with the commit it starts at. Regenerate JSON documents
   with the commit you pin (docs/AST.md, *Versioning*).
+- **Kernel reduction of frozen programs** (#253; in place in version 1,
+  from the commit that fixes #253). `decide +kernel` now decides
+  properties of a literal of `include_c` (or `Embed.freezeLit`), with no
+  `native_decide` and no axiom beyond the standard ones, and
+  `Check.wellTyped_of_isOk (by decide +kernel) : WellTyped t p` proves a
+  frozen program well typed through the checker. Changes:
+  the literal's arrays are `Array.mk` of a balanced tree of `List.append`s
+  of list literals (was `Array.append`s of `List.toArray`s, which the
+  kernel reduces in quadratic time: `functions.size` of a program of 1500
+  functions took 48 s and 8.7 GB, now 0.8 s and 1.8 GB), so literals
+  differ from those of earlier commits; the `BEq` of `CType`, `QualType`
+  and `FunType` is the structural `beqS` (was derived and `partial`, which
+  the kernel cannot unfold; same results), and `CType.beqS` and its
+  companions moved from `Check.WellTyped` to `Ast.Types`; the checker's
+  context keeps its symbol, variable and label indexes in `KMap` and
+  `KSet` (`LeanCFrontend/Util/KMap.lean`: hash maps for the compiled code,
+  with a trie that the kernel reduces) instead of `Std.HashMap` and
+  `Std.HashSet`, and `Check.insertFresh` and `Check.checkGlobal` take
+  `KSet`s; the type memos' lookups (`Check.tyOKQ`, `tyOKP`, `isVMTyQ`,
+  `isVMTyP`, `askTy`) and `Check.rangesDisjointB` are defined as what they
+  decide, the compiled code using the memos and the sort through
+  `@[csimp]` (`tyOKQFast` and so on); and the walks over static
+  initialisers and `Check.bitFieldRead?` recurse on a `Nat` measure. The
+  derived `BEq` of `Expr`, `Stmt`, `StaticInit` and the types that contain
+  them is still `partial`, so `==` on whole programs and functions does
+  not reduce; compare their parts. Kernel time grows faster than linearly
+  with the program for the checker (measured, x86_64: the two programs of
+  `tests/LeanCFrontendTests/Kernel.lean` in under 0.6 s and 1.1 s; 100
+  one-line functions over 100 structures 6.1 s and 2.1 GB, 300 of them 22 s
+  and 6.0 GB); simple properties are linear. A false property gives the
+  kernel's "application type mismatch" or `decide`'s "failed to reduce",
+  as a stuck one does: check it with `#eval` first.
 - **Tokens and CST nodes carry source spans** (milestone 17, first slice;
   the CST and `Syntax.Token` are not stable interfaces, but the changes
   are listed here). The AST and its JSON are unchanged: `--emit=json`,

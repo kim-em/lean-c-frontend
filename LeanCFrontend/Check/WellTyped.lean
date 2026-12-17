@@ -73,32 +73,6 @@ def QualType.eraseList : List QualType → List QualType
 end
 
 mutual
-/-- Structural equality of types (decides `=`; see `CType.beqS_iff`). -/
-def CType.beqS : CType → CType → Bool
-  | .void, .void => true
-  | .int a, .int b => decide (a = b)
-  | .enum a, .enum b => decide (a = b)
-  | .float a, .float b => decide (a = b)
-  | .complex a, .complex b => decide (a = b)
-  | .pointer a, .pointer b => QualType.beqS a b
-  | .array a n, .array b m => QualType.beqS a b && decide (n = m)
-  | .function f, .function g => FunType.beqS f g
-  | .composite a, .composite b => decide (a = b)
-  | .nullptr, .nullptr => true
-  | .atomic a s x, .atomic b s' y => CType.beqS a b && decide (s = s') && decide (x = y)
-  | _, _ => false
-def QualType.beqS : QualType → QualType → Bool
-  | .mk t q w, .mk t' q' w' => CType.beqS t t' && decide (q = q') && decide (w = w')
-def FunType.beqS : FunType → FunType → Bool
-  | .mk r ps v p, .mk r' ps' v' p' =>
-    QualType.beqS r r' && QualType.beqListS ps ps' && decide (v = v') && decide (p = p')
-def QualType.beqListS : List QualType → List QualType → Bool
-  | [], [] => true
-  | a :: as, b :: bs => QualType.beqS a b && QualType.beqListS as bs
-  | _, _ => false
-end
-
-mutual
 theorem CType.beqS_iff : (a b : CType) → (CType.beqS a b = true ↔ a = b)
   | .void, b => by cases b <;> simp [CType.beqS]
   | .int x, b => by cases b <;> simp [CType.beqS]
@@ -1579,7 +1553,7 @@ def bitFieldRead? (x : Expr) : Option Member :=
   | .comma _ r => bitFieldRead? r
   | .stmtExpr _ _ (some v) => bitFieldRead? v
   | _ => none
-termination_by x
+termination_by sizeOf x
 decreasing_by all_goals (have := Ast.Expr.sizeOf_node_lt x; rw [_h] at this; simp at this; omega)
 
 /-- The integer promotion of a bit-field (6.3.1.1p2, applied as GCC applies

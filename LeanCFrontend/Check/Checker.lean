@@ -8,6 +8,7 @@ import LeanCFrontend.Ast.TypeMemo
 import Std.Data.HashMap
 import Std.Data.HashSet
 import Std.Data.TreeSet
+import LeanCFrontend.Util.KMap
 
 /-!
 # The checker
@@ -19,7 +20,9 @@ rules in the specification.
 
 Symbols, the local objects of a function, the names in scope and the
 visible labels live in hash maps and sets, so each reference is checked in
-constant time; `switch` labels are checked for overlap by sorting. Local
+constant time (`KMap` and `KSet`, which the kernel reduces too, as it
+does the whole checker: `decide +kernel` decides `checkWellTyped` on a
+frozen program, issue #253); `switch` labels are checked for overlap by sorting. Local
 conditions of nodes are decided by the `Decidable` instances of their
 specification predicates.
 
@@ -624,12 +627,12 @@ def reqL (b : Bool) (loc : Option SrcPos) (msg : Unit → String) : Check :=
 
 /-- Insert names into a set, failing on a name already present (or
 repeated). -/
-def insertFresh (s : Std.HashSet String) : List String → Option (Std.HashSet String)
+def insertFresh (s : KSet) : List String → Option KSet
   | [] => some s
   | x :: xs => if s.contains x then none else insertFresh (s.insert x) xs
 
 /-- The first element of a list that occurs earlier in it (or in `s`). -/
-def firstDup (s : Std.HashSet String) : List String → Option String
+def firstDup (s : KSet) : List String → Option String
   | [] => none
   | x :: xs => if s.contains x then some x else firstDup (s.insert x) xs
 
@@ -761,8 +764,69 @@ def chainB : List (Int × Int) → Bool
   | a :: b :: rest => decide (a.2 < b.1) && chainB (b :: rest)
   | _ => true
 
+/-- No two of the ranges overlap, and each has `lo ≤ hi`: as the kernel
+decides it, pair by pair (it does not reduce `List.mergeSort`, which is
+defined by well-founded recursion; issue #253). The compiled code sorts
+(`rangesDisjointBFast`). -/
 def rangesDisjointB (rs : List (Int × Int)) : Bool :=
+  rs.all (fun r => decide (r.1 ≤ r.2)) && decide (rs.Pairwise fun a b => a.2 < b.1 ∨ b.2 < a.1)
+
+/-- `rangesDisjointB` in `O(n log n)`: sorted by `lo`, each range ends
+before the next begins. -/
+def rangesDisjointBFast (rs : List (Int × Int)) : Bool :=
   rs.all (fun r => decide (r.1 ≤ r.2)) && chainB (rs.mergeSort fun a b => decide (a.1 ≤ b.1))
+
+theorem chainB_pairwise : ∀ (l : List (Int × Int)), (∀ r ∈ l, r.1 ≤ r.2) → chainB l = true →
+    l.Pairwise (fun a b => a.2 < b.1)
+  | [], _, _ => .nil
+  | [_], _, _ => List.pairwise_singleton _ _
+  | a :: b :: rest, hl, h => by
+    simp only [chainB, Bool.and_eq_true, decide_eq_true_eq] at h
+    obtain ⟨hab, hrest⟩ := h
+    have ih := chainB_pairwise (b :: rest) (fun r hr => hl r (List.mem_cons_of_mem _ hr)) hrest
+    refine List.Pairwise.cons ?_ ih
+    intro c hc
+    rcases List.mem_cons.1 hc with rfl | hc
+    · exact hab
+    · have hbc := (List.pairwise_cons.1 ih).1 c hc
+      have := hl b (by simp)
+      omega
+
+theorem chainB_of_pairwise : ∀ (l : List (Int × Int)), (∀ r ∈ l, r.1 ≤ r.2) →
+    l.Pairwise (fun a b => decide (a.1 ≤ b.1) = true) →
+    l.Pairwise (fun a b => a.2 < b.1 ∨ b.2 < a.1) → chainB l = true
+  | [], _, _, _ | [_], _, _, _ => rfl
+  | a :: b :: rest, hl, hs, hd => by
+    simp only [chainB, Bool.and_eq_true, decide_eq_true_eq]
+    have hab := (List.pairwise_cons.1 hs).1 b (by simp)
+    have dab := (List.pairwise_cons.1 hd).1 b (by simp)
+    have hb := hl b (by simp)
+    simp only [decide_eq_true_eq] at hab
+    refine ⟨by omega, chainB_of_pairwise (b :: rest) (fun r hr => hl r (List.mem_cons_of_mem _ hr))
+      (List.pairwise_cons.1 hs).2 (List.pairwise_cons.1 hd).2⟩
+
+@[csimp] theorem rangesDisjointB_eq_rangesDisjointBFast : @rangesDisjointB = @rangesDisjointBFast := by
+  funext rs
+  simp only [rangesDisjointB, rangesDisjointBFast]
+  cases hle : rs.all (fun r => decide (r.1 ≤ r.2))
+  · rfl
+  simp only [Bool.true_and]
+  simp only [List.all_eq_true, decide_eq_true_eq] at hle
+  have hp := List.mergeSort_perm rs (fun a b => decide (a.1 ≤ b.1))
+  have hle' : ∀ r ∈ rs.mergeSort (fun a b => decide (a.1 ≤ b.1)), r.1 ≤ r.2 :=
+    fun r hr => hle r (hp.mem_iff.1 hr)
+  have symm : ∀ {x y : Int × Int}, (x.2 < y.1 ∨ y.2 < x.1) → (y.2 < x.1 ∨ x.2 < y.1) :=
+    fun h => h.symm
+  apply Bool.eq_iff_iff.2
+  simp only [decide_eq_true_eq]
+  constructor
+  · intro hd
+    exact chainB_of_pairwise _ hle'
+      (List.pairwise_mergeSort (fun a b c h1 h2 => by simp only [decide_eq_true_eq] at *; omega)
+        (fun a b => by simp only [Bool.or_eq_true, decide_eq_true_eq]; omega) rs)
+      ((hp.pairwise_iff symm).2 hd)
+  · intro hc
+    exact (hp.pairwise_iff symm).1 ((chainB_pairwise _ hle' hc).imp Or.inl)
 
 /-! ## Contents of static initialisers without sorting
 
@@ -868,6 +932,38 @@ def scalarWritesC (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
   simp only [scalarWrites, scalarWritesC]
   congr 1
 
+/-! The walks over static initialisers below recurse on an element of an
+array, and along the array; their measure is a size (`sizeOf` of the
+initialiser, or of the elements from `i` on), a single `Nat`, so that they
+are defined by `WellFounded.Nat.fix`, which the kernel reduces (issue
+#253), and not by a lexicographic order, which it does not. -/
+
+theorem sizeOf_getElem_lt_drop {α : Type} [SizeOf α] (xs : Array α) (i : Nat) (h : i < xs.size) :
+    sizeOf xs[i] < sizeOf (xs.toList.drop i) := by
+  rw [List.drop_eq_getElem_cons (l := xs.toList) (by simpa using h)]
+  simp only [List.cons.sizeOf_spec, Array.getElem_toList]
+  omega
+
+theorem sizeOf_drop_succ_lt {α : Type} [SizeOf α] (xs : Array α) (i : Nat) (h : i < xs.size) :
+    sizeOf (xs.toList.drop (i + 1)) < sizeOf (xs.toList.drop i) := by
+  have e : xs.toList.drop i = xs.toList[i]'(by simpa using h) :: xs.toList.drop (i + 1) :=
+    List.drop_eq_getElem_cons _
+  rw [e]
+  simp only [List.cons.sizeOf_spec]
+  omega
+
+theorem sizeOf_toList_lt {α : Type} [SizeOf α] (xs : Array α) : sizeOf xs.toList < sizeOf xs := by
+  cases xs; simp
+
+/-- The decrease of the measures of the walks over static initialisers. -/
+macro "init_decreasing" : tactic => `(tactic| (
+  all_goals first
+    | exact sizeOf_getElem_lt_drop _ _ ‹_›
+    | exact sizeOf_drop_succ_lt _ _ ‹_›
+    | (simp only [List.drop_zero, StaticInit.array.sizeOf_spec, StaticInit.struct.sizeOf_spec,
+        StaticInit.union.sizeOf_spec]
+       first | (have := sizeOf_toList_lt (α := StaticInit) ‹_›; omega) | omega)))
+
 mutual
 /-- `typedWrites`, iterating over the arrays of the initialiser in place
 rather than converting them to lists (`typedWritesA_eq`). -/
@@ -918,7 +1014,8 @@ def typedWritesA : CType → Nat → StaticInit → Option (List Write)
         else none
       | none => none
     | _ => none
-termination_by _ _ x => (sizeOf x, 0)
+termination_by _ _ x => sizeOf x
+decreasing_by init_decreasing
 /-- `arrayWrites` over the elements of `xs` from `i` on. -/
 def arrayWritesA (el : CType) (sz : Nat) (xs : Array StaticInit) (i pos : Nat) (acc : List Write) :
     Option (List Write) :=
@@ -927,7 +1024,8 @@ def arrayWritesA (el : CType) (sz : Nat) (xs : Array StaticInit) (i pos : Nat) (
     | some ws => arrayWritesA el sz xs (i + 1) (pos + sz) (ws ++ acc)
     | none => none
   else some acc
-termination_by (sizeOf xs, xs.size - i)
+termination_by sizeOf (xs.toList.drop i)
+decreasing_by init_decreasing
 /-- `structWrites` over the members `ms` and initialisers `xs` from `i` on. -/
 def structWritesA (base : Nat) (ms : Array Member) (xs : Array StaticInit) (i : Nat)
     (acc : List Write) : Option (List Write) :=
@@ -942,7 +1040,8 @@ def structWritesA (base : Nat) (ms : Array Member) (xs : Array StaticInit) (i : 
       | none => none
     | none => none
   else if i < ms.size then none else some acc
-termination_by (sizeOf xs, xs.size - i)
+termination_by sizeOf (xs.toList.drop i)
+decreasing_by init_decreasing
 end
 
 end
@@ -1182,39 +1281,73 @@ not. -/
 def nonVMTypes (p : Program) : TypeMemo.Cache TypeMemo.vmDag :=
   p.globals.foldl (fun S g => (TypeMemo.ask _ S g.type.ty).1.2) (TypeMemo.Cache.empty _)
 
-/-- `tyOK t p q.ty`, through the memo. -/
-def tyOKQ {t : Target} {p : Program} (S : TypeMemo.Cache (tyDag t p)) (q : QualType) : Bool :=
+/-! The lookups in the memos below are defined as what they decide
+(`tyOK`, `isVMTy`), which the kernel reduces (issue #253; it cannot reduce
+the memos, which are keyed by addresses in memory and kept in hash maps);
+the compiled code goes through the memos (`@[csimp]`). -/
+
+/-- `tyOK t p q.ty`, through the memo `S` in the compiled code. -/
+def tyOKQ {t : Target} {p : Program} (_S : TypeMemo.Cache (tyDag t p)) (q : QualType) : Bool :=
+  tyOK t p q.ty
+
+/-- `tyOKQ`, through the memo. -/
+def tyOKQFast {t : Target} {p : Program} (S : TypeMemo.Cache (tyDag t p)) (q : QualType) : Bool :=
   (TypeMemo.ask _ S q.ty).1.1
 
 theorem tyOKQ_eq {t : Target} {p : Program} (S : TypeMemo.Cache (tyDag t p)) (q : QualType) :
-    tyOKQ S q = tyOK t p q.ty := by
-  rw [tyOKQ, TypeMemo.ask_eq, tyDag_holds]
+    tyOKQ S q = tyOK t p q.ty := rfl
 
-/-- `isVMTy q.ty`, through the memo. -/
-def isVMTyQ (S : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) : Bool :=
+@[csimp] theorem tyOKQ_eq_tyOKQFast : @tyOKQ = @tyOKQFast := by
+  funext t p S q
+  rw [tyOKQ, tyOKQFast, TypeMemo.ask_eq, tyDag_holds]
+
+/-- `isVMTy q.ty`, through the memo `S` in the compiled code. -/
+def isVMTyQ (_S : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) : Bool :=
+  isVMTy q.ty
+
+/-- `isVMTyQ`, through the memo. -/
+def isVMTyQFast (S : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) : Bool :=
   !(TypeMemo.ask _ S q.ty).1.1
 
 theorem isVMTyQ_eq (S : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) :
-    isVMTyQ S q = isVMTy q.ty := by
-  rw [isVMTyQ, TypeMemo.ask_eq, vmDag_holds, Bool.not_not]
+    isVMTyQ S q = isVMTy q.ty := rfl
+
+@[csimp] theorem isVMTyQ_eq_isVMTyQFast : @isVMTyQ = @isVMTyQFast := by
+  funext S q
+  rw [isVMTyQ, isVMTyQFast, TypeMemo.ask_eq, vmDag_holds, Bool.not_not]
 
 /-- `tyOK t p q.ty`, through the memos `S` and `G` without adding to them
 (`TypeMemo.peek`): for a lookup in memos kept for many lookups, which
 `tyOKQ` would copy (the review of the fix for issue #151). -/
-def tyOKP {t : Target} {p : Program} (S G : TypeMemo.Cache (tyDag t p)) (q : QualType) : Bool :=
+def tyOKP {t : Target} {p : Program} (_S _G : TypeMemo.Cache (tyDag t p)) (q : QualType) : Bool :=
+  tyOK t p q.ty
+
+/-- `tyOKP`, through the memos. -/
+def tyOKPFast {t : Target} {p : Program} (S G : TypeMemo.Cache (tyDag t p)) (q : QualType) : Bool :=
   (TypeMemo.peek _ S G q.ty).1
 
 theorem tyOKP_eq {t : Target} {p : Program} (S G : TypeMemo.Cache (tyDag t p)) (q : QualType) :
-    tyOKP S G q = tyOK t p q.ty := by
-  rw [tyOKP, TypeMemo.peek_eq, tyDag_holds]
+    tyOKP S G q = tyOK t p q.ty := rfl
 
-/-- `isVMTy q.ty`, through the memos `S` and `G` without adding to them. -/
-def isVMTyP (S G : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) : Bool :=
+@[csimp] theorem tyOKP_eq_tyOKPFast : @tyOKP = @tyOKPFast := by
+  funext t p S G q
+  rw [tyOKP, tyOKPFast, TypeMemo.peek_eq, tyDag_holds]
+
+/-- `isVMTy q.ty`, through the memos `S` and `G` without adding to them, in
+the compiled code. -/
+def isVMTyP (_S _G : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) : Bool :=
+  isVMTy q.ty
+
+/-- `isVMTyP`, through the memos. -/
+def isVMTyPFast (S G : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) : Bool :=
   !(TypeMemo.peek _ S G q.ty).1
 
 theorem isVMTyP_eq (S G : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) :
-    isVMTyP S G q = isVMTy q.ty := by
-  rw [isVMTyP, TypeMemo.peek_eq, vmDag_holds, Bool.not_not]
+    isVMTyP S G q = isVMTy q.ty := rfl
+
+@[csimp] theorem isVMTyP_eq_isVMTyPFast : @isVMTyP = @isVMTyPFast := by
+  funext S G q
+  rw [isVMTyP, isVMTyPFast, TypeMemo.peek_eq, vmDag_holds, Bool.not_not]
 
 /-- The result of deciding a property within a budget: true, false, or
 out of budget. (An enumeration, which the compiled code does not
@@ -1346,19 +1479,19 @@ inductive Sym where
 /-- The checker's environment: the specification's `Env`, plus indexes. -/
 structure Ctx where
   env : Env
-  syms : Std.HashMap String Sym
+  syms : KMap Sym
   /-- The other C names of the symbols (`Program.sharedGlobals`,
   `Program.sharedFunctions`), by name. -/
-  shared : Std.HashMap String Sym := {}
-  vars : Std.HashMap String LocalVar := {}
+  shared : KMap Sym := {}
+  vars : KMap LocalVar := {}
   /-- A persistent set: blocks extend it without copying the enclosing
   block's. -/
   scope : Std.TreeSet String compare := ∅
   /-- `Env.blockLocals`, as a set. -/
-  blockSet : Std.HashSet String := {}
-  labels : Std.HashSet String := {}
+  blockSet : KSet := {}
+  labels : KSet := {}
   /-- The variably modified declarations in scope at each label. -/
-  labelLive : Std.HashMap String Live := {}
+  labelLive : KMap Live := {}
   /-- The enclosing function, for messages. -/
   fnName : String := ""
   /-- `constTable` of the program. -/
@@ -1395,16 +1528,16 @@ def vlaJumpMsg : String :=
 def vlaEndMsg : String :=
   "the end of a body does not free exactly the variable length arrays it allocated (6.2.4p7)"
 
-def buildSyms (p : Program) : Std.HashMap String Sym :=
+def buildSyms (p : Program) : KMap Sym :=
   let m := p.globals.toList.foldl (fun m g => m.insert g.symbol (.global g)) {}
   let m := p.functions.toList.foldl (fun m f => m.insert f.symbol (.function f)) m
   p.strings.toList.foldl (fun m s => m.insert s.symbol (.string s)) m
 
-def buildShared (p : Program) : Std.HashMap String Sym :=
+def buildShared (p : Program) : KMap Sym :=
   let m := p.sharedGlobals.toList.foldl (fun m g => m.insert g.name (.global g)) {}
   p.sharedFunctions.toList.foldl (fun m f => m.insert f.name (.function f)) m
 
-def buildVars (vs : List LocalVar) : Std.HashMap String LocalVar :=
+def buildVars (vs : List LocalVar) : KMap LocalVar :=
   vs.foldl (fun m v => m.insert v.name v) {}
 
 /-- The locals of a block or statement expression: fresh in scope, distinct,
@@ -1968,10 +2101,12 @@ def checkInit (C : Ctx) : StaticInit → Check
   | .struct xs => checkInits C xs 0
   | .union _ x => checkInit C x
   | _ => .ok ()
-termination_by x => (sizeOf x, 0)
+termination_by x => sizeOf x
+decreasing_by init_decreasing
 def checkInits (C : Ctx) (xs : Array StaticInit) (i : Nat) : Check :=
   if h : i < xs.size then do checkInit C xs[i]; checkInits C xs (i + 1) else .ok ()
-termination_by (sizeOf xs, xs.size - i)
+termination_by sizeOf (xs.toList.drop i)
+decreasing_by init_decreasing
 end
 
 mutual
@@ -1986,10 +2121,12 @@ def allScalars (f : Expr → Bool) : StaticInit → Bool
   | .struct xs => allScalarsA f xs 0
   | .union _ x => allScalars f x
   | _ => true
-termination_by x => (sizeOf x, 0)
+termination_by x => sizeOf x
+decreasing_by init_decreasing
 def allScalarsA (f : Expr → Bool) (xs : Array StaticInit) (i : Nat) : Bool :=
   if h : i < xs.size then allScalars f xs[i] && allScalarsA f xs (i + 1) else true
-termination_by (sizeOf xs, xs.size - i)
+termination_by sizeOf (xs.toList.drop i)
+decreasing_by init_decreasing
 end
 
 mutual
@@ -2003,7 +2140,8 @@ def checkInitW (C : Ctx) (f : Expr → Bool) : StaticInit → Except CheckError 
   | .struct xs => checkInitsW C f xs 0 true
   | .union _ x => checkInitW C f x
   | _ => pure true
-termination_by x => (sizeOf x, 0)
+termination_by x => sizeOf x
+decreasing_by init_decreasing
 /-- `checkInitW` of the elements of `xs` from `i`, `acc` and'ed with
 whether `f` holds of their scalars (a loop). -/
 def checkInitsW (C : Ctx) (f : Expr → Bool) (xs : Array StaticInit) (i : Nat) (acc : Bool) :
@@ -2012,7 +2150,8 @@ def checkInitsW (C : Ctx) (f : Expr → Bool) (xs : Array StaticInit) (i : Nat) 
     let a ← checkInitW C f xs[i]
     checkInitsW C f xs (i + 1) (acc && a)
   else pure acc
-termination_by (sizeOf xs, xs.size - i)
+termination_by sizeOf (xs.toList.drop i)
+decreasing_by init_decreasing
 end
 
 theorem checkInitW_eq (C : Ctx) (f : Expr → Bool) :
@@ -2056,7 +2195,7 @@ def addrOK (tls : List String) : DataItem → Bool
   | .addr s _ => !(tls.contains s)
   | _ => true
 
-def checkGlobal (C : Ctx) (tls : List String) (tlsSet weak : Std.HashSet String) (tys : TypeMemo.Cache (tyDag C.env.target C.env.prog))
+def checkGlobal (C : Ctx) (tls : List String) (tlsSet weak : KSet) (tys : TypeMemo.Cache (tyDag C.env.target C.env.prog))
     (vms : TypeMemo.Cache TypeMemo.vmDag) (g : GlobalVar) : Check := do
   let t := C.env.target
   let p := C.env.prog
@@ -2146,12 +2285,38 @@ def localVMTypes (vars : List LocalVar) : TypeMemo.Cache TypeMemo.vmDag :=
   vars.foldl (fun S v =>
     if isVMChain 16 v.type.ty != .out then S else (TypeMemo.ask _ S v.type.ty).1.2) (TypeMemo.Cache.empty _)
 
+/-- `tyOK t p c`, and the memo `S` with the nodes of `c` added in the
+compiled code (`TypeMemo.ask`, through `@[csimp]`); the kernel, which
+cannot reduce the memo, decides `tyOK` (issue #253). Any two results are
+equal, the memo being a `Squash`. -/
+def askTy (t : Target) (p : Program) (S : TypeMemo.Cache (tyDag t p)) (c : CType) :
+    TypeMemo.Res (tyDag t p) c :=
+  ⟨(tyOK t p c, S), (tyDag_holds t p c).symm⟩
+
+/-- `askTy`, through the memo. -/
+def askTyFast (t : Target) (p : Program) (S : TypeMemo.Cache (tyDag t p)) (c : CType) :
+    TypeMemo.Res (tyDag t p) c :=
+  TypeMemo.ask (tyDag t p) S c
+
+instance (D : TypeMemo.DagProp) (c : CType) : Subsingleton (TypeMemo.Res D c) :=
+  ⟨fun ⟨⟨_, S⟩, h⟩ ⟨⟨_, S'⟩, h'⟩ => by
+    simp only at h h'
+    subst h; subst h'
+    rw [Subsingleton.elim S S']⟩
+
+@[simp] theorem askTy_eq (t : Target) (p : Program) (S : TypeMemo.Cache (tyDag t p)) (c : CType) :
+    (askTy t p S c).1.1 = tyOK t p c := rfl
+
+@[csimp] theorem askTy_eq_askTyFast : @askTy = @askTyFast := by
+  funext t p S c
+  exact Subsingleton.elim _ _
+
 def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
   let t := C0.env.target
   let p := C0.env.prog
   -- (Through a memo, `Ctx.tys`: a type shared by many parameters is
   -- decided once.)
-  let fty := TypeMemo.ask (tyDag t p) (TypeMemo.Cache.empty _) (.function f.type)
+  let fty := askTy t p (TypeMemo.Cache.empty _) (.function f.type)
   req fty.1.1 f.loc
     s!"function '{f.name}': its type refers to a missing composite or enum, or has a malformed atomic type"
   req (!f.body.isSome || decide (f.definition ≠ .none)) f.loc
@@ -2235,8 +2400,8 @@ def checkWellTyped (t : Target) (p : Program) : Except CheckError Unit := do
   let tls := threadLocalSymbols p
   -- (Sets, so that each initialiser's check takes constant time per
   -- symbol, whatever the number of thread-local and weak symbols.)
-  let tlsSet := Std.HashSet.ofList tls
-  let weak := Std.HashSet.ofList (weakUndefinedSymbols p)
+  let tlsSet := KSet.ofList tls
+  let weak := KSet.ofList (weakUndefinedSymbols p)
   forAllA (checkGlobal C0 tls tlsSet weak tys vms) p.globals 0
   forAllA (checkFunction C0) p.functions 0
   -- The other names of the symbols (`Program.sharedGlobals`,
