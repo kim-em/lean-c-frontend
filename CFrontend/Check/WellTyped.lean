@@ -822,9 +822,10 @@ def vmStaticsSs (acc : List String) : List Stmt → List String
 end
 
 /-- The symbols the `vmStatic` statements of the program's function bodies
-declare, one per statement. -/
+declare, one per statement: the bodies of `Program.functions` and those of
+the inline definitions among `Program.sharedFunctions`. -/
 def programVMStatics (p : Program) : List String :=
-  p.functions.foldl (fun acc f => match f.body with
+  (p.functions ++ p.sharedFunctions).foldl (fun acc f => match f.body with
     | some b => vmStaticsS acc b.body
     | none => acc) []
 
@@ -3499,6 +3500,29 @@ def allSymbols (p : Program) : List String :=
   p.globals.toList.map (·.symbol) ++ p.functions.toList.map (·.symbol) ++
     p.strings.toList.map (·.symbol)
 
+/-- No entry of the program with linkage has the C name `n`: an entry of
+`Program.sharedGlobals` or `Program.sharedFunctions` is another C name of
+its symbol (decision 39), not a second declaration of an entry's name. -/
+def nameUnused (p : Program) (n : String) : Bool :=
+  !p.globals.any (fun o => o.linkage != .none && o.name == n) && !p.functions.any (·.name == n)
+
+/-- An entry of `Program.sharedGlobals` is another name of an object's
+symbol: an object of the program has the symbol (the entry the symbol's
+storage and definition are), the entry is a declaration only (an object's
+symbol has at most one definition, the entry's), and its name is not an
+entry's. -/
+def sharedGlobalOK (p : Program) (g : GlobalVar) : Bool :=
+  p.globals.any (·.symbol == g.symbol) && g.status == .declaration && g.init.isNone &&
+    nameUnused p g.name
+
+/-- An entry of `Program.sharedFunctions` is another name of a function's
+symbol: a function of the program has the symbol, the entry defines no
+symbol (a declaration, or an inline definition, C11 6.7.4p7, which emits
+none), and its name is not an entry's. -/
+def sharedFunctionOK (p : Program) (f : FunctionDecl) : Bool :=
+  p.functions.any (·.symbol == f.symbol) && (f.definition == .none || f.definition == .inlineOnly) &&
+    nameUnused p f.name
+
 /-- The `WellTyped` judgement for a program elaborated for target `t`. -/
 structure WellTyped (t : Target) (p : Program) : Prop where
   target : p.target = t.name
@@ -3517,6 +3541,11 @@ structure WellTyped (t : Target) (p : Program) : Prop where
   sharedNames : (p.sharedGlobals.toList.map (·.name) ++ p.sharedFunctions.toList.map (·.name)).Nodup
   sharedGlobals : ∀ g ∈ p.sharedGlobals.toList, GlobalWT t p g
   sharedFunctions : ∀ f ∈ p.sharedFunctions.toList, FunctionWT t p f
+  /-- Each other name is of a symbol of an entry of its kind, defines
+  nothing itself, and is not an entry's name (`sharedGlobalOK`,
+  `sharedFunctionOK`). -/
+  sharedGlobalsOK : ∀ g ∈ p.sharedGlobals.toList, sharedGlobalOK p g = true
+  sharedFunctionsOK : ∀ f ∈ p.sharedFunctions.toList, sharedFunctionOK p f = true
   /-- The types of the file-scope typedef names (which tools, and the layout
   output, name types by) refer to existing composites and enums. -/
   typedefs : ∀ td ∈ p.typedefs.toList, tyOK t p td.2.ty = true

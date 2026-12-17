@@ -1644,10 +1644,11 @@ theorem vmStaticsOK_sound {p : Program} {vms : TypeMemo.Cache TypeMemo.vmDag}
 theorem checkWellTyped_sound {t : Target} {p : Program} (h : checkWellTyped t p = .ok ()) :
     WellTyped t p := by
   simp only [checkWellTyped, bind_ok, req_ok, reqL_ok, decide_eq_true_eq] at h
-  obtain ⟨ht, hs, hc, hac, he, hstr, hg, hf, hn, hsg, hsf, htd, hvs, hfa⟩ := h
+  obtain ⟨ht, hs, hc, hac, he, hstr, hg, hf, hn, hsg, hsf, hsgo, hsfo, htd, hvs, hfa⟩ := h
   have hV := global_valid t p
   refine ⟨ht, ?_, fun C hm => ?_, acyclicB_sound hac, fun e hm => ?_, fun s hm => ?_, fun g hm => ?_, fun f hm => ?_,
-    ?_, fun g hm => ?_, fun f hm => ?_, fun td hm => ?_, vmStaticsOK_sound hvs, fun a hm => ?_⟩
+    ?_, fun g hm => ?_, fun f hm => ?_, fun g hm => ?_, fun f hm => ?_, fun td hm => ?_,
+    vmStaticsOK_sound hvs, fun a hm => ?_⟩
   · obtain ⟨s', hs'⟩ := Option.isSome_iff_exists.1 hs
     exact (insertFresh_spec _ _ _ hs').1
   · exact compositeWFB_sound (by simpa using forAllA_mem hc C hm)
@@ -1659,6 +1660,8 @@ theorem checkWellTyped_sound {t : Target} {p : Program} (h : checkWellTyped t p 
     exact (insertFresh_spec _ _ _ hs').1
   · exact checkGlobal_sound hV rfl g (forAllA_mem hsg g hm)
   · exact checkFunction_sound hV f (forAllA_mem hsf f hm)
+  · simpa using forAllA_mem hsgo g hm
+  · simpa using forAllA_mem hsfo f hm
   · simpa [tyOKQ_eq] using forAllA_mem htd td hm
   · simpa using forAllA_mem hfa a hm
 

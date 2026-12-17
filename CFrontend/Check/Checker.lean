@@ -1939,6 +1939,10 @@ def checkWellTyped (t : Target) (p : Program) : Except CheckError Unit := do
     s!"two other names of symbols are both '{(firstDup {} names).getD ""}'"
   forAllA (checkGlobal C0 tls tlsSet weak tys vms) p.sharedGlobals 0
   forAllA (checkFunction C0) p.sharedFunctions 0
+  forAllA (fun g => req (sharedGlobalOK p g) g.loc
+    s!"'{g.name}' (another name of the symbol '{g.symbol}'): no object has the symbol, it is not a declaration only, or its name is an entry's") p.sharedGlobals 0
+  forAllA (fun f => req (sharedFunctionOK p f) f.loc
+    s!"'{f.name}' (another name of the symbol '{f.symbol}'): no function has the symbol, it defines the symbol, or its name is an entry's") p.sharedFunctions 0
   forAllA (fun td => req (tyOKQ tys td.2) none
     s!"typedef '{td.1}': its type refers to a missing composite or enum") p.typedefs 0
   req (vmStaticsOK p vms) none

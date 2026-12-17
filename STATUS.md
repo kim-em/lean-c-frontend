@@ -794,7 +794,12 @@ requirement `hardwarefloat`).
   `ExprWT.varSharedFunction` (the symbol is an entry's, and the type is
   compatible with that name's), and requires the other names to be
   distinct and well typed (`sharedNames`, `sharedGlobals`,
-  `sharedFunctions`); the checker and its soundness proof follow. A call
+  `sharedFunctions`), and each to be of a symbol of an entry of its kind,
+  to define nothing itself (an object's a declaration only, a function's a
+  declaration only or an inline definition), and to be named unlike the
+  entries (`sharedGlobalsOK`, `sharedFunctionsOK`); `programVMStatics`
+  also counts the bodies of the other names' inline definitions. The
+  checker and its soundness proof follow. A call
   through `g` after `int g(void) __asm__("f");` can now be told from one
   through `f`, so a consumer can call the external definition of `f` for
   it even when `f` is an inline definition. `--emit=c` prints such a

@@ -609,7 +609,9 @@ Each `GlobalVar` records:
   decision 39). `globals` has one entry per symbol: the entity that defines
   it, or else the first declared. The others are in `sharedGlobals`, each
   with that entry's `symbol` (so a consumer finds the entry by the symbol),
-  status `declaration`, no initialiser, and its own `attrs`. A reference
+  status `declaration`, no initialiser, and its own `attrs`; its name is
+  not that of an entry of `globals` with linkage or of `functions`
+  (`WellTyped` requires all of this, `sharedGlobalOK`). A reference
   records the C identifier it was made through: `var (global s none)`
   through the entry's own name, and `var (global s (some n))` through the
   other name `n`, with the type it was made with, compatible with `n`'s
@@ -793,7 +795,9 @@ internal definition, or else an inline definition), or else the first
 declared, with the symbol's attributes (`attrs`, and its own as
 `ownAttrs` when they differ, *Objects*); the other names of the symbol
 are in `sharedFunctions`, each with its own type, `isInline`, `noreturn`,
-`attrs` and declarations. So in `int main(void) __asm__("foo"); _Noreturn
+`attrs` and declarations, and with the entry's `symbol`; each is a
+declaration only or an inline definition (`definition` `none` or
+`inlineOnly`), and its name is not an entry's (`sharedFunctionOK`). So in `int main(void) __asm__("foo"); _Noreturn
 int main(void); int foo(void) { return 0; }` the entry is `foo`, and
 `main`, declared `_Noreturn`, is in `sharedFunctions`. The kind of
 definition (below) is that of each name's own declarations: in `int

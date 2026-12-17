@@ -333,6 +333,23 @@ def asmNames : List TestCase :=
         { f with body := f.body.map fun b => { b with body := fixS b.body } } }
       (Check.checkWellTyped Target.x86_64_linux p).toOption.isSome &&
         (Check.checkWellTyped Target.x86_64_linux p').toOption.isNone),
+   checkEq "a weak name read in a called always_inline function makes the definition weak"
+     (weakOf (progOf "extern int wx __asm__(\"x\") __attribute__((weak)); int x = 1; inline __attribute__((always_inline)) int f(void) { return wx; } int h(void) { return f(); }")).1.head?
+     (some ("x", true, some false)),
+   checkEq "a weak name read in an always_inline function not called leaves the definition strong"
+     (weakOf (progOf "extern int wx __asm__(\"x\") __attribute__((weak)); int x = 1; inline __attribute__((always_inline)) int f(void) { return wx; }")).1.head?
+     (some ("x", false, none)),
+   check "the checker rejects another name without an entry, that defines the symbol, or named as an entry"
+     (let src := "extern long y __asm__(\"x\"); long x = 1; int g(void) __asm__(\"f\"); int f(void) { return 1; } int h(void) { return g() + (int)y; }"
+      let p := progOf src
+      let ok (q : Program) := (Check.checkWellTyped Target.x86_64_linux q).toOption.isSome
+      let p2 := progOf "extern long y __asm__(\"x\"); long x = 1;"
+      let noOwnerG := { p2 with globals := p2.globals.map fun g => { g with symbol := "x2" } }
+      let defG := { p with sharedGlobals := p.sharedGlobals.map fun g => { g with status := .definition } }
+      let defF := { p with sharedFunctions := p.sharedFunctions.map fun f => { f with definition := .external } }
+      let clash := { p with sharedFunctions := p.sharedFunctions.map fun f => { f with name := "h" } }
+      let clashG := { p with sharedGlobals := p.sharedGlobals.map fun g => { g with name := "f" } }
+      ok p && ok p2 && !ok noOwnerG && !ok defG && !ok defF && !ok clash && !ok clashG),
    check "the other names survive the JSON round trip"
      ((JsonCodec.roundTrip (progOf "int g(void) __asm__(\"f\") __attribute__((weak)); inline int f(void) { return 1; } int h(void) { return g(); }")).toOption.isSome)]
 
