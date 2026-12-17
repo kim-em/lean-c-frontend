@@ -1,0 +1,26 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import Lake
+open Lake DSL
+
+/-! The lakefile pattern of docs/INTERFACE.md, *Embedding C in Lean*, for
+the consumer of tests/embed/run.sh (`@ROOT@` is the checkout under test). -/
+
+package consumer
+
+require LeanCFrontend from "@ROOT@"
+
+/-- The replay of the expected records of `c/embed.json`: its trace is the
+digest `lean-cfront-embed check` prints, over the manifest, the records,
+every lookup (misses included) and the raw bytes of every recorded file. -/
+target cRecords : Unit := do
+  let some exe ← findLeanExe? `«lean-cfront-embed» | error "lean-cfront-embed not found"
+  let job ← exe.exe.fetch
+  job.mapM fun path => do
+    let out ← captureProc { cmd := path.toString, args := #["check", "c/embed.json"] }
+    setTrace (.ofHash (pureHash out) "cfrontend records")
+
+lean_lib Consumer where
+  extraDepTargets := #[`cRecords]

@@ -1,0 +1,6 @@
+{"format":"cfrontend/manifest","version":1,"target":"x86_64-linux","dialect":"gnu17",
+ "roots":[{"name":"src","package":"src","search":false},
+          {"name":"inc2","package":"inc2"},
+          {"name":"inc","package":"inc"},
+          {"name":"frontend"}],
+ "source":"src"}
