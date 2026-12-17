@@ -394,6 +394,40 @@ GNU extensions required for glibc and common code:
     `gnu_inline`, or a C99 inline definition without an external one), not
     in a `static` inline one (#100);
   - from milestone 9, the `__atomic_*` and `__sync_*` builtins;
+  - optionally, from milestone 16, Clang's
+    `__builtin_elementwise_{minimum,maximum,minimumnum,maximumnum}` on
+    `float` and `double` scalars: IEEE 754-2019 `minimum`, `maximum`,
+    `minimumNumber` and `maximumNumber`, through `lean-hardware-float`.
+    The option is a serialized setting of the elaboration options and of
+    `Env`, shared by the CLI, both preprocessors and the elaborator, and
+    part of `include_c`'s manifest and record. `__has_builtin` gives the
+    same answer for them in both preprocessors (the built-in table and
+    `__lean_cfront_features.h`): 1 when the option is on, 0 when it is
+    off. `--emit=c` prints each as a call to a GCC-accepted helper that
+    it also prints, and the AST normalization (`docs/AST.md`, Testing 6)
+    equates that call with the builtin, so both round trips hold.
+    Programs that call these builtins use the Clang bundled with the
+    pinned Lean toolchain, not GCC, as the original-source reference in
+    Testing items 2–4; GCC still compiles the emitted C. The reference
+    command gives that Clang its resource headers (the toolchain's
+    `include/clang`) and the native glibc include directories, since it
+    finds neither by itself. These fixtures form one native-only fixture
+    set, with their options. Every AArch64 run leaves them out (Testing 8
+    and 13, whose original-source reference is cross-GCC), until a Clang
+    reference for AArch64 is pinned. Every reference
+    run, GCC or Clang, gets the same `__has_builtin` answers as the
+    frontend's configuration, through the frontend's features header,
+    and feature-query fixtures have their own expected results. The
+    generated helpers have reserved names (`__lean_cfront_` prefix), and
+    the normalization omits their definitions, as well as equating their
+    calls with the builtins. The generic rule that a signalling-NaN
+    operand frees the result (docs/INTERP.md) does not apply to these four
+    operations: their results are IEEE 754-2019's, for example
+    `minimumNumber` of a signalling NaN and a number returns the number.
+    Their exception flags follow the existing scope rule: observable only
+    where the interpreter makes flags observable (`FENV_ACCESS ON`), and
+    then IEEE's (`minimumNumber` there raises invalid). `--emit=c` keeps
+    the call even when its result is discarded;
 - from milestone 13, GNU extended `asm` statements (see *Statements*);
 - GNU-style `case lo ... hi:` ranges.
 
@@ -459,7 +493,18 @@ the Lean code. The meaning of every node is defined by the interpreter (see
 
 **Types**
 - Typedefs are fully expanded. Each type records the typedef name it was
-  written with, for diagnostics.
+  written with, for diagnostics and for consumers' lints. This name is a
+  stable, documented field of the AST and its JSON (`docs/AST.md`): the
+  outermost typedef name as written, kept on parameters, results, members
+  and declared objects. It is never part of a type's identity.
+  - A parameter keeps the name written before adjustment
+    (`typedef int A[4]; void f(A a);` records `A` on `a`).
+  - When compatible declarations within a translation unit are merged,
+    each declaration's `DeclLoc` keeps the names it was written with, and
+    the merged declaration's are those of its definition, or of its first
+    declaration if there is no definition. Linking is unchanged, and
+    keeps the declaration positions of the selected unit, so lints that
+    compare declarations across units read the unlinked units.
 - Every integer type records its *standard kind*: `char`, `signed char`,
   `unsigned char`, `short`, `int`, `long`, `long long` (each signed or
   unsigned), `_Bool`, an enum, or the C23 fixed-underlying-type enums.
@@ -497,6 +542,25 @@ the Lean code. The meaning of every node is defined by the interpreter (see
     definition;
   - its symbol name (after any `__asm__` label), section, alias target and
     weak/visibility attributes;
+  - its provenance, on every `DeclLoc` of an object or a function, so
+    that a declaration in a system header and a definition in a user file
+    are both identified. Provenance is:
+    - the presumed file and line of the declaration's identifier;
+    - whether the identifier's expansion site is in system-header
+      context. This is a new value, separate from the token's existing
+      system-header flag, which follows the token's spelling and is
+      unchanged. On the built-in route it comes from the include context
+      of the expansion site: a file found through a system root, a file
+      after `#pragma GCC system_header`, or a quoted sibling include of a
+      system header, which inherits its context; a header found through
+      `-I` is not one otherwise. On the external route it is the line
+      marker's flag, and the AST records that it came from a marker;
+    - the SHA-256 of the physical file's bytes, that is the file the
+      identifier's expansion position was read from, whatever `#line`
+      says. The hash is absent when the preprocessing route has no bytes
+      for that file (the external preprocessor, or `<stdin>`). SHA-256 is
+      a pure Lean implementation in `CFrontend`, with no new dependency,
+      so `elaborate` and `include_c` compute the same values;
   - for thread-local objects, the requested TLS model;
   - its alignment.
 - `inline`, `extern inline` and `static inline` follow C11 6.7.4. Each
@@ -868,6 +932,97 @@ CLI: `lean-cfront [options] file.c`. The options are the usual
 Output is deterministic: the same input and options produce byte-identical
 output, whatever the scheduling of parallel elaboration.
 
+**Embedding C in Lean** (milestone 16). A separate library,
+`CFrontendEmbed`, imports `Lean`; `CFrontend` itself does not.
+- `include_c "f.c"` is a term elaborator. It elaborates the file with the
+  built-in preprocessor in a pinned environment, and gives the elaborated
+  program as a Lean literal, together with the environment's record.
+  Consumers compile and prove that literal; they never re-elaborate.
+- **The pinned environment.** An `Env` (`docs/INTERFACE.md`) built from a
+  manifest. The manifest gives:
+  - the target, dialect, profile and macros;
+  - an ordered list of named include roots (for example a toolchain's
+    header directories and the host's system directories), each a user
+    or a system directory;
+  - fixed values for `__DATE__`, `__TIME__` and every `__TIMESTAMP__`.
+
+  The manifest names the roots and their roles, not their disk paths.
+  Each build binds the names to directories locally: the toolchain's
+  roots from the toolchain in use, and the others from a machine-local
+  binding that is never checked in or compared. So another user's
+  checkout, with the same toolchain elsewhere, matches.
+  The frontend's own headers, which it serves from memory, form a
+  virtual root, `frontend`, in the position the search list gives them
+  (`docs/INTERFACE.md`). Their bytes are hashed like any file. They change
+  only with the frontend, which the module already depends on.
+  The primary source belongs to a named source root, given in the
+  manifest. A quoted include searches the including file's directory
+  first, which is in a root, so every file found has a root-relative
+  name. In pinned mode, an absolute name, or a lookup whose normalized
+  path leaves every root (through `..` or a symbolic link), is an error.
+
+  The external preprocessor is never used. Elaboration sees logical paths
+  only: a root's name and a relative path. These appear in source
+  locations, `__FILE__`, `__BASE_FILE__` and the canonical names that
+  `#pragma once` compares. Disk paths are used only for lookup, so the
+  literal does not depend on where a checkout is. A `#line` directive's
+  filename is source text, so it is kept as written, even if absolute;
+  only the paths the preprocessor forms itself are logical. Headers outside the toolchain, such as the
+  host's glibc `<math.h>` that `lean.h` reaches, are not vendored: the
+  record hashes them like any other file, so on a host whose headers
+  differ, re-elaboration fails with an error naming the file.
+- **The record.** Every file read, as its root and relative path with the
+  SHA-256 of its contents, and every lookup with its result, including the
+  candidates found absent. Lookups are recorded at the preprocessor's
+  shared lookup layer, so every route is covered: `#include`,
+  `#include_next`, `#import`, `#embed`, `__has_include`,
+  `__has_include_next` and `__has_embed`, including queries that only
+  test existence. What is recorded is each query's effective answer,
+  not just the path it resolved, together with the query's inputs, so
+  replay recomputes the answer. For example, `__has_embed` can find a
+  path whose resource it cannot read, and its answer also depends on its
+  parameters (`limit(0)` gives `EMPTY`, `limit(1)` gives `FOUND`). So the
+  record keeps the parameters, and whether the resource was readable, as
+  well as the answer. Each file's canonical identity, which `#pragma once`
+  and `#import` compare, is recorded as the root and relative path of its
+  real path, and replay compares those too. Roots may overlap, so the
+  identity uses the first root, in manifest order, that contains the
+  real path. Two lookups through different roots that reach the same
+  file then get the same identity. So retargeting a symbolic
+  link to a byte-identical copy is reported.
+- **The expected record** is checked in next to the manifest. It is
+  written only by an explicit update command, never as a side effect of
+  a build. `include_c` without an expected record is an error. Otherwise
+  it elaborates against the disk and compares: a file whose bytes differ,
+  a lookup whose result differs (a file added earlier in the search list,
+  or a missing resource that has appeared) or a manifest that differs is
+  an error naming the first file or lookup that differs.
+- **Bytes.** Files are bytes, and the built-in route reads them as bytes.
+  There are two byte-oriented entries:
+  - `elaborateBytes` is `elaborate` on a `ByteArray` source;
+  - `elaborateBytesIO` is its recording form, as `elaborateIO` is for
+    `elaborate`. It reads files from disk when the preprocessor asks for
+    them, and returns the environment with their bytes added.
+
+  `include_c` uses `elaborateBytesIO`, and the equivalence check runs
+  `elaborateBytes` on the environment it returned. So a source with a
+  non-UTF-8 byte in a comment hashes and elaborates the same way on both
+  paths.
+- **The freeze.** The literal is a `ToExpr` image of `Elaborated`, and
+  decoding it gives back the identical value. Elaborating the same input
+  with the same record gives a byte-identical literal.
+- **Rebuilds.** A documented lakefile pattern makes the manifest, the
+  expected record and every recorded file inputs of the module that uses
+  `include_c`. It also makes a check that replays every recorded lookup,
+  misses included, part of Lake's up-to-date decision. That check also
+  hashes the raw bytes of every recorded file, with no newline
+  normalization, before a module is reused, including on a hit in Lake's
+  artifact cache. So a header that
+  shadows another, added after a build, is reported by the next
+  incremental `lake build`, even though no previously read file changed.
+- Nothing here knows about any particular header. Tests of particular
+  headers (for example Lean's `lean.h`) belong to their consumers.
+
 ## Integration with the compiler core
 
 The frontend exists to feed a downstream Lean compiler core, so the
@@ -919,7 +1074,11 @@ for this repository go under `tests/` (Apache-2.0).
 
    The observations (stdout and exit code) must be permitted by the
    interpreter's set, and must agree among GCC, the core (where it runs)
-   and the round trip. Where valid C permits several results, the test lists the
+   and the round trip. For programs using milestone 16's elementwise
+   builtins, the original-source reference is the bundled Clang. In the
+   cases where that Clang departs from IEEE, the reference is instead
+   the IEEE expectation, which the interpreter and the GCC-compiled
+   round trip must both match. Where valid C permits several results, the test lists the
    allowed results explicitly. Cover at least:
    - a hand-written corpus of programs that together exercise every
      feature listed above (each in at least one runnable program), plus
@@ -963,7 +1122,11 @@ for this repository go under `tests/` (Apache-2.0).
    - Elaborating the `--emit=c` output gives an AST equal to the original,
      modulo a normalisation documented in `docs/AST.md`. The
      normalisation covers source locations, fresh names, the casts and
-     static asserts the printer adds, and initialiser form. The printer has
+     static asserts the printer adds, and initialiser form. It also
+     ignores what the printed C cannot carry: declaration provenance
+     (file hashes and system-header context) and per-declaration typedef
+     spellings, which the printer expands. JSON and frozen literals keep
+     exact equality of all of them. The printer has
      no special mode for this test.
    - `decode (encode p) = p` on every corpus program.
    - The `--emit=c` output always re-parses without diagnostics.
@@ -1033,7 +1196,8 @@ for this repository go under `tests/` (Apache-2.0).
         scope as of its position in the source, and string literals and
         lifted statics are merged in a deterministic order.
 12. **Determinism.** Run the corpus twice, with different parallelism
-    settings, and compare outputs byte for byte.
+    settings, and compare outputs byte for byte. From milestone 16, do the
+    same for `include_c` literals, in two checkouts at different paths.
 13. **Second target.** From milestone 12, the layout, static data and enum
     cross-checks also run for `Target.aarch64_linux` against
     `aarch64-linux-gnu-gcc`, and the round trip runs under
@@ -1141,6 +1305,7 @@ requests.
 | `lean-verified-c-compiler` complex slice | the complex AST, layout and interpreter of `lean-c-frontend` 14, published on its `main`; the agreed complex entry in `docs/PROFILE.md`; the floats and varargs slices; `lean-verified-asm` 5 (the shared SysV classifier) and 8 (the proofs of its varargs prologue), unless the core proves those itself |
 | `lean-verified-c-compiler` 6 (PIE, PIC) | `lean-verified-asm` 4 and 6 |
 | `lean-verified-c-compiler` 9 (VLAs, TLS, atomics, inline asm) | `lean-c-frontend` 9, 10 and 13, and `lean-verified-asm` 10 and 11 |
+| `lean-verified-c-compiler` 14 | `lean-c-frontend` 16 |
 
 `lean-verified-c-compiler` milestone 1 unblocks `lean-verified-asm`'s
 integration gate, so it goes first. End-to-end tests of
@@ -1230,6 +1395,39 @@ work in other repositories, so they take priority within its plan.
     including uses that produce no value (`char a[sizeof(long double)];`),
     for consumers that cannot compile them. `long double _Complex` stays
     rejected.
+16. **Embedding C in Lean** (see *Outputs*): `include_c`, the pinned
+    environment and its record, and the freeze; typedef names as a stable
+    AST field; declaration provenance with file hashes; optionally the
+    elementwise builtins. Exit criteria:
+    - a file including headers from two roots, and using `__FILE__`,
+      freezes to byte-identical literals in two runs and in two checkouts
+      at different paths;
+    - changing one byte of a header, or adding a file earlier in the
+      search list, is reported with that file's name, both on a fresh
+      build and on a second incremental `lake build`;
+    - a missing expected record is an error, and only the update command
+      writes one;
+    - the decoded literal equals `elaborateBytes` on the same input;
+    - for each drift case (a header's line endings changed, an earlier
+      lookup candidate added), start from a clean tree with no local
+      module output and a populated Lake artifact cache, observe that the
+      module is restored from the cache when nothing has drifted, and
+      check that the restore is refused after the drift;
+    - JSON round-trips typedef names and provenance, and a parameter
+      written with a typedef is distinguishable from one written as its
+      expansion, including an array typedef adjusted to a pointer and a
+      function redeclared with different spellings;
+    - with the elementwise builtins, each is differentially tested
+      against the Clang bundled with the pinned Lean toolchain (the
+      reference for programs that use them), and the `--emit=c` round
+      trip runs under GCC, with the AST round trip of Testing 6 and the
+      textual fixed point (emitting the emitted C again gives identical
+      text, helpers included, with either preprocessor). Signed
+      zeros and NaNs are asserted against `lean-hardware-float`'s IEEE
+      results and flags directly. Where that Clang departs from IEEE
+      (it can return a signaling NaN unquieted, and raise invalid for a
+      quiet NaN), the test follows IEEE and `docs/` records the
+      discrepancy (Testing 2).
 
 ## Definition of done
 
