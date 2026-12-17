@@ -30,6 +30,10 @@ open scoped List
     (do x; y) = (Except.ok () : Except ε Unit) ↔ x = .ok () ∧ y = .ok () := by
   cases x <;> simp [bind, Except.bind]
 
+theorem map_const_bind {ε β} (x : Except ε Unit) (b : β) (k : β → Except ε Unit) :
+    ((x.map fun _ => b) >>= k) = (do x; k b) := by
+  cases x <;> rfl
+
 @[simp] theorem req_ok : req b l m = .ok () ↔ b = true := by
   cases b <;> simp [req, failAt]
 
@@ -1493,6 +1497,46 @@ theorem checkInit_sound (C : Ctx) :
   · intro xs i hi _ acc e he
     rw [drop_toList_ge xs hi, scalarExprsList] at he
     exact .inl he
+theorem allScalars_sound (f : Expr → Bool) :
+    (∀ x, allScalars f x = true → ∀ acc e, e ∈ scalarExprs acc x → e ∈ acc ∨ f e = true) ∧
+    (∀ xs i, allScalarsA f xs i = true → ∀ acc e, e ∈ scalarExprsList acc (xs.toList.drop i) →
+      e ∈ acc ∨ f e = true) := by
+  apply allScalars.mutual_induct
+    (fun x => allScalars f x = true → ∀ acc e, e ∈ scalarExprs acc x → e ∈ acc ∨ f e = true)
+    (fun xs i => allScalarsA f xs i = true → ∀ acc e, e ∈ scalarExprsList acc (xs.toList.drop i) →
+      e ∈ acc ∨ f e = true)
+  · intro e h acc e' he
+    rw [allScalars] at h
+    simp only [scalarExprs, List.mem_cons] at he
+    rcases he with rfl | he
+    · exact .inr h
+    · exact .inl he
+  · intro xs ih h acc e he
+    rw [allScalars] at h
+    rw [scalarExprs_array] at he
+    exact ih h acc e (by simpa using he)
+  · intro xs ih h acc e he
+    rw [allScalars] at h
+    rw [scalarExprs_struct] at he
+    exact ih h acc e (by simpa using he)
+  · intro i x ih h acc e he
+    rw [allScalars] at h
+    exact ih h acc e he
+  · intro x h1 h2 h3 h4 _ acc e he
+    cases x <;> first
+      | exact .inl (by simpa [scalarExprs] using he)
+      | exact absurd rfl (h1 _) | exact absurd rfl (h2 _) | exact absurd rfl (h3 _)
+      | exact absurd rfl (h4 _ _)
+  · intro xs i hi ih1 ih2 h acc e he
+    rw [allScalarsA, dite_pos' hi, Bool.and_eq_true] at h
+    rw [drop_toList_lt xs hi, scalarExprsList] at he
+    rcases ih2 h.2 _ e he with he | he
+    · exact ih1 h.1 acc e he
+    · exact .inr he
+  · intro xs i hi _ acc e he
+    rw [drop_toList_ge xs hi, scalarExprsList] at he
+    exact .inl he
+
 theorem addrOK_sound {p : Program} {it : DataItem} (h : addrOK (threadLocalSymbols p) it = true) :
     addrNotThreadLocal p it := by
   cases it <;> simp_all [addrOK, addrNotThreadLocal]
@@ -1503,8 +1547,8 @@ theorem checkGlobal_sound {C : Ctx} (hC : C.Valid) (hE : C.env = Env.global C.en
     (h : checkGlobal C (threadLocalSymbols C.env.prog) (.ofList (threadLocalSymbols C.env.prog))
       (.ofList (weakUndefinedSymbols C.env.prog)) tys vms g = .ok ()) :
     GlobalWT C.env.target C.env.prog g := by
-  simp only [checkGlobal, tyOKQ_eq, isVMTyQ_eq, bind_ok, req_ok, Bool.or_eq_true, Bool.not_eq_true',
-    decide_eq_true_eq] at h
+  simp only [checkGlobal, (checkInitW_eq _ _).1, map_const_bind, tyOKQ_eq, isVMTyQ_eq, bind_ok,
+    req_ok, Bool.or_eq_true, Bool.not_eq_true', decide_eq_true_eq] at h
   obtain ⟨h1, h2, h3, h5, hc, hvm, h4⟩ := h
   refine ⟨h1, fun hs => ?_, fun hd => ?_, fun gi hgi => ?_,
     fun gi hgi => ?_, fun gi hgi => ?_, fun hs => ?_, fun hs => ?_,
@@ -1528,7 +1572,10 @@ theorem checkGlobal_sound {C : Ctx} (hC : C.Valid) (hE : C.env = Env.global C.en
     simp only [bind_ok, req_ok, List.all_eq_true] at h4
     have hs : ∀ l : List String, (fun s => (Std.HashSet.ofList l).contains s) = l.contains :=
       fun l => funext fun _ => Std.HashSet.contains_ofList
-    simpa only [hs] using h4.2.2.2
+    intro e he
+    rcases (allScalars_sound _).1 _ h4.2.2.2 [] e he with he | he
+    · simp at he
+    · simpa only [hs] using he
   · rcases h5 with h5 | h5
     · simp [h5] at hs
     · exact h5

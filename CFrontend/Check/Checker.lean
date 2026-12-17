@@ -1693,6 +1693,81 @@ def checkInits (C : Ctx) (xs : Array StaticInit) (i : Nat) : Check :=
 termination_by (sizeOf xs, xs.size - i)
 end
 
+mutual
+/-- Whether `f` holds of every scalar expression of a typed static
+initialiser, iterating over its arrays in place, as `checkInit` does
+(sound: `allScalars_sound`, for `scalarExprs`), not building the list of
+them: a sparse initialiser of a large array has an element for every
+element of the array. -/
+def allScalars (f : Expr → Bool) : StaticInit → Bool
+  | .scalar e => f e
+  | .array xs => allScalarsA f xs 0
+  | .struct xs => allScalarsA f xs 0
+  | .union _ x => allScalars f x
+  | _ => true
+termination_by x => (sizeOf x, 0)
+def allScalarsA (f : Expr → Bool) (xs : Array StaticInit) (i : Nat) : Bool :=
+  if h : i < xs.size then allScalars f xs[i] && allScalarsA f xs (i + 1) else true
+termination_by (sizeOf xs, xs.size - i)
+end
+
+mutual
+/-- `checkInit`, and whether `f` holds of every scalar expression
+(`allScalars`), in one walk over the initialiser (`checkInitW_eq`): a
+sparse initialiser of a large array has an element for every element of
+the array. -/
+def checkInitW (C : Ctx) (f : Expr → Bool) : StaticInit → Except CheckError Bool
+  | .scalar e => do checkExpr C e; pure (f e)
+  | .array xs => checkInitsW C f xs 0 true
+  | .struct xs => checkInitsW C f xs 0 true
+  | .union _ x => checkInitW C f x
+  | _ => pure true
+termination_by x => (sizeOf x, 0)
+/-- `checkInitW` of the elements of `xs` from `i`, `acc` and'ed with
+whether `f` holds of their scalars (a loop). -/
+def checkInitsW (C : Ctx) (f : Expr → Bool) (xs : Array StaticInit) (i : Nat) (acc : Bool) :
+    Except CheckError Bool :=
+  if h : i < xs.size then do
+    let a ← checkInitW C f xs[i]
+    checkInitsW C f xs (i + 1) (acc && a)
+  else pure acc
+termination_by (sizeOf xs, xs.size - i)
+end
+
+theorem checkInitW_eq (C : Ctx) (f : Expr → Bool) :
+    (∀ x, checkInitW C f x = (checkInit C x).map fun _ => allScalars f x) ∧
+    (∀ xs i acc, checkInitsW C f xs i acc =
+      (checkInits C xs i).map fun _ => acc && allScalarsA f xs i) := by
+  apply checkInitW.mutual_induct
+    (fun x => checkInitW C f x = (checkInit C x).map fun _ => allScalars f x)
+    (fun xs i acc => checkInitsW C f xs i acc =
+      (checkInits C xs i).map fun _ => acc && allScalarsA f xs i)
+  · intro e
+    rw [checkInitW, checkInit, allScalars]
+    cases checkExpr C e <;> rfl
+  · intro xs ih
+    rw [checkInitW, checkInit, allScalars, ih, Bool.true_and]
+  · intro xs ih
+    rw [checkInitW, checkInit, allScalars, ih, Bool.true_and]
+  · intro i x ih
+    rw [checkInitW, checkInit, allScalars, ih]
+  · intro x h1 h2 h3 h4
+    cases x <;> first
+      | exact absurd rfl (h1 _) | exact absurd rfl (h2 _) | exact absurd rfl (h3 _)
+      | exact absurd rfl (h4 _ _)
+      | (rw [checkInitW, checkInit, allScalars] <;> first | rfl | (intros; contradiction))
+  · intro xs i acc hi ih1 ih2
+    rw [checkInitsW, checkInits, allScalarsA]
+    simp only [hi, ↓reduceDIte, ih1]
+    cases checkInit C xs[i] with
+    | error => rfl
+    | ok u =>
+      show checkInitsW C f xs (i + 1) (acc && allScalars f xs[i]) = _
+      rw [ih2]
+      cases checkInits C xs (i + 1) <;> simp [Except.map, bind, Except.bind, Bool.and_assoc]
+  · intro xs i acc hi
+    rw [checkInitsW, checkInits, allScalarsA]
+    simp [hi, Except.map, pure, Except.pure]
 
 /-- `addrNotThreadLocal`, given the thread-local symbols (computed once per
 program). -/
@@ -1839,10 +1914,10 @@ def checkGlobal (C : Ctx) (tls : List String) (tlsSet weak : Std.HashSet String)
   | some gi => do
     req (initAgreesB t p g.type gi) g.loc
       s!"object '{g.name}': the flattened initialiser does not cover the object or disagrees with the typed one"
-    checkInit C gi.typed
+    let addrsOK ← checkInitW C (scalarAddrsOK t p tlsSet.contains weak.contains) gi.typed
     req (gi.flat.toList.all (addrOK tls)) g.loc
       s!"object '{g.name}': the initialiser takes the address of a thread-local object, which is not an address constant (6.6p9)"
-    req ((scalarExprs [] gi.typed).all (scalarAddrsOK t p tlsSet.contains weak.contains)) g.loc
+    req addrsOK g.loc
       s!"object '{g.name}': the initialiser names a thread-local object (6.6p9), or converts the address of an undefined weak symbol to _Bool"
   | none => .ok ()
 

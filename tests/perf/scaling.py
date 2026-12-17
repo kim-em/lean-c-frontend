@@ -371,6 +371,28 @@ def gen_block_shared_chain(n):
     return "\n".join(out) + "\n"
 
 
+def gen_shared_tails(n):
+    """Two functions, each declaring a typedef P of a pointer type n deep, a
+    typedef A of _Atomic(P), an object of type A (the first function's) and
+    n objects of types A (**)[j] for distinct j: the JSON encoder compares
+    each object's type in the second function with the one of the same j
+    in the first (equal, built separately), and must find the pair of P's
+    chains, met before from another root, within a few levels, not walk
+    them again for each object (quadratic when the memo records no pair of
+    a chain above a function type, the review of PR #199). The checker
+    takes time proportional to the number of objects times P's depth here
+    too (issue #151): hence the sizes."""
+    stars = "*" * n
+    out = []
+    for k in range(2):
+        out += [f"void f{k}(void) {{", f"  typedef int {stars}P;", "  typedef _Atomic(P) A;"]
+        if k == 0:
+            out.append("  A a; (void)a;")
+        out += [f"  A (**x{j})[{j + 1}]; (void)x{j};" for j in range(n)]
+        out.append("}")
+    return "\n".join(out) + "\n"
+
+
 def gen_callback_globals(n):
     """Eight objects of pointers to distinct unary function types, then n
     objects of pointers to functions taking one type n deep, each object's
@@ -547,9 +569,11 @@ SHAPES = [
     ("block-deep-chains", gen_block_deep_chains, [500, 1000, 2000]),
     ("block-wide-params", gen_block_wide_params, [4000, 8000, 16000]),
     ("block-shared-chain", gen_block_shared_chain, [32000, 64000, 128000]),
+    ("shared-tails", gen_shared_tails, [2000, 4000, 8000]),
 ]
 # Shapes measured with --emit=json only: they test the JSON encoder.
-JSON_ONLY = {"array-lengths", "block-deep-chains", "block-wide-params", "block-shared-chain"}
+JSON_ONLY = {"array-lengths", "block-deep-chains", "block-wide-params", "block-shared-chain",
+             "shared-tails"}
 # The phases each of these shapes is for, which must be long enough to
 # measure (MIN_MS) at two sizes at least, so that their scaling is checked
 # and not skipped as too short (`scaling_failures`).
@@ -562,6 +586,7 @@ COVERED = {
     "block-deep-chains [json]": {"serialise"},
     "block-wide-params [json]": {"serialise"},
     "block-shared-chain [json]": {"serialise"},
+    "shared-tails [json]": {"serialise"},
 }
 
 

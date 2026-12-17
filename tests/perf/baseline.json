@@ -226,6 +226,9 @@
     "pointer-arrays [json]": {
       "serialise": 0.8360117862546786
     },
+    "shared-tails [json]": {
+      "serialise": 1.0332292274427703
+    },
     "shared-types": {
       "check": 0.05041630643892485,
       "elaborate": 0.7298564541128272,

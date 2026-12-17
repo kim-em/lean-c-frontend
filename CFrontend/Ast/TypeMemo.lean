@@ -300,7 +300,8 @@ nodes with components it has found equal, by their addresses (`EqMemo`):
 every pair of function types, which may reach a node along several paths,
 and one in 8 of the pointer, array and atomic types (`sampled`: a pointer
 chain named by a typedef that every parameter of a function uses is
-reached along as many paths as there are parameters). Only equal pairs are
+reached along as many paths as there are parameters), these with one slot
+per node of the first type (`memoEq`). Only equal pairs are
 remembered: a comparison stops at the first difference. The memo is passed
 on linearly, and may be kept from one comparison to the next (`eqQM`, as
 the JSON encoder does); `typeEqDag` starts from an empty one. Small types
@@ -519,21 +520,48 @@ few insertions. -/
 /-- Equality of `c` and `d`, through the memo when `always` holds or `c` is
 `sampled`: at once when the memo records the pair (by their addresses),
 otherwise by `k`, and then recorded when they are equal. The memo is passed
-on linearly. -/
+on linearly.
+
+A pair of function types (`always`) is recorded under the pair of their
+addresses. A sampled pointer, array or atomic type `c` has one slot, under
+its own address: the pair recorded last. `c` is the first type compared,
+the JSON encoder's cached one, so the slots are bounded by the cached
+types' nodes, however many types built separately are compared with them
+(each conditional of the perf shape `composite-chains` has a type equal to
+a cached one but built separately, and recording each such pair under both
+addresses grew the memo by n/8 pairs per lookup, which no later lookup
+found); a later lookup that reaches the same two nodes, from whatever
+root, finds them within a few levels (`shared-tails`). Losing a slot to
+another pair only costs walking the chain to the next recorded pair:
+nodes reached along several paths are below function types, whose pairs
+are recorded exactly. A slot is taken only when it holds `c` and `d`
+themselves (their addresses), so that the check is the pointer-equality
+shortcut of `typeEqC`, not a structural comparison. -/
 @[inline] def memoEq (M : Squash EqMemo) (c d : CType) (always : Bool)
     (k : Squash EqMemo → EqRes c d) : EqRes c d :=
   Squash.lift M fun Mm =>
     withPtrAddr c (fun uc =>
       if always || sampled uc then
         withPtrAddr d (fun ud =>
-          let key := (key uc, key ud)
-          if hm : Mm.has key c d = true then ⟨(true, Squash.mk Mm), by simp [EqMemo.has_eq hm]⟩
-          else
+          let key := (key uc, if always then key ud else 0)
+          let miss : Unit → EqRes c d := fun _ =>
             let r := k (Squash.mk Mm)
             if h : r.1.1 = true then
               Squash.lift r.1.2 fun Mr =>
                 ⟨(true, Squash.mk (Mr.set key c d (r.2.1 h))), by simp [r.2.1 h]⟩
-            else r)
+            else r
+          match he : Mm.m[key]? with
+          | some e =>
+            withPtrAddr e.1 (fun u1 => withPtrAddr e.2 (fun u2 =>
+              if u1 = uc ∧ u2 = ud then
+                if hm : (TypeIntern.typeEqC e.1 c && TypeIntern.typeEqC e.2 d) = true then
+                  ⟨(true, Squash.mk Mm), by
+                    simp only [Bool.and_eq_true, TypeIntern.typeEqC_iff] at hm
+                    simp only [true_iff]; rw [← hm.1, ← hm.2]; exact Mm.ok key e he⟩
+                else miss ()
+              else miss ())
+              (fun _ _ => Subsingleton.elim _ _)) (fun _ _ => Subsingleton.elim _ _)
+          | none => miss ())
           (fun _ _ => Subsingleton.elim _ _)
       else k (Squash.mk Mm)) (fun _ _ => Subsingleton.elim _ _)
 
