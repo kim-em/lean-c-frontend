@@ -41,19 +41,25 @@
 #     gone and with CFRONTEND_ROOTS binding the root elsewhere, and report
 #     the drift after rebinding to another header; each build after
 #     undoing the change succeeds. The suite runs with CFRONTEND_ROOTS
-#     empty.
+#     empty;
+#  6. the frontend's header cache is exclusive (#243): with a file placed in
+#     it (site-length.h), every compile through lean-cfront, with either
+#     preprocessor, fails naming the file, and after its removal the
+#     include is not found (the built-in route never reads the directory);
+#     with one probed environment, a file added after the probe is refused
+#     by the next run of the external preprocessor (cpp.frontend-headers).
 # Every check runs: the suite fails unless all $EXPECTED pass.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 FIX="$ROOT/tests/embed/fixture"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-fail=0; pass=0; EXPECTED=35
+fail=0; pass=0; EXPECTED=39
 export CFRONTEND_ROOTS=
 ok() { pass=$((pass+1)); }
 bad() { echo "FAIL $*"; fail=1; }
 
-(cd "$ROOT" && lake build lean-cfront-embed LeanCFrontendEmbed > "$WORK/build.log" 2>&1) ||
+(cd "$ROOT" && lake build lean-cfront lean-cfront-embed LeanCFrontendEmbed > "$WORK/build.log" 2>&1) ||
   { tail -20 "$WORK/build.log"; echo "FAIL building lean-cfront-embed"; exit 1; }
 EXE="$ROOT/.lake/build/bin/lean-cfront-embed"
 SYSROOT="$(cd "$ROOT" && lake env printenv LEAN_SYSROOT)"
@@ -270,6 +276,36 @@ elif grep "pinned.drift" "$WORK/t5.log" | grep -q "fixmach/m.h"; then ok
 else bad "rebinding to another header: $(grep -i error "$WORK/t5.log" | head -3)"; fi
 roots "$T/cfrontend-roots.local.json" ../machine-b/include
 top_build "$WORK/t6.log" && ok || { bad "the build after rebinding back"; grep -i error "$WORK/t6.log" | head -3; }
+
+# 6. The header cache (#243), in a cache home of the suite's own.
+CF="$ROOT/.lake/build/bin/lean-cfront"
+printf '#include <site-length.h>\nint n = SITE;\n' > "$WORK/site.c"
+XDG_CACHE_HOME="$WORK/xdg" "$CF" "$WORK/site.c" > /dev/null 2>&1
+hdir=$(ls -d "$WORK"/xdg/cfrontend/include-* 2> /dev/null | grep -v '\.tmp$' | head -1)
+if [ -d "$hdir" ]; then
+  echo '#define SITE sizeof __FILE__' > "$hdir/site-length.h"
+  for cpp in internal external; do
+    if XDG_CACHE_HOME="$WORK/xdg" "$CF" --cpp=$cpp "$WORK/site.c" > "$WORK/site.log" 2>&1; then
+      bad "a file placed in the header cache is included (--cpp=$cpp)"
+    elif grep -q "cpp.probe" "$WORK/site.log" && grep -q "'site-length.h'" "$WORK/site.log"; then ok
+    else bad "a file placed in the header cache (--cpp=$cpp): $(cat "$WORK/site.log")"; fi
+  done
+  rm "$hdir/site-length.h"
+  if XDG_CACHE_HOME="$WORK/xdg" "$CF" --cpp=internal "$WORK/site.c" > "$WORK/site.log" 2>&1; then
+    bad "site-length.h is found after its removal"
+  elif grep -q "cpp.include-not-found" "$WORK/site.log"; then ok
+  else bad "after the removal: $(cat "$WORK/site.log")"; fi
+  # One probed environment, several runs: a file added after the probe is
+  # refused by the next run (cpp.frontend-headers), not found.
+  printf '#include <stddef.h>\nint n;\n' > "$WORK/plain.c"
+  cp "$FIX/HeaderRun.lean.in" "$WORK/HeaderRun.lean"
+  t=$(mktemp -d)
+  (cd "$ROOT" && XDG_CACHE_HOME="$WORK/xdg" CFRONTEND_TEST_SOURCE="$WORK/plain.c" TMPDIR="$t" lake lean "$WORK/HeaderRun.lean") > "$WORK/hrun.log" 2>&1
+  rm -rf "$t"
+  if grep -qx "before true \[\]" "$WORK/hrun.log" && grep -qx "added false \[cpp.frontend-headers\]" "$WORK/hrun.log" &&
+     grep -qx "removed true \[\]" "$WORK/hrun.log"; then ok
+  else bad "a file added after the probe: $(cat "$WORK/hrun.log")"; fi
+else bad "no header cache directory in $WORK/xdg"; fi
 
 if [ $fail = 0 ] && [ "$pass" -ne "$EXPECTED" ]; then
   bad "$pass checks passed, of $EXPECTED"

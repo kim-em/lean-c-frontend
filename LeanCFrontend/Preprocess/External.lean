@@ -1013,6 +1013,13 @@ def CheckedEnv.mismatch? (checked : CheckedEnv) (opts : Options) : Option Diagno
         -std={opts.dialect}; probe it again for the selected dialect"
   else none
 
+/-- The error `cpp.frontend-headers` when the directory `dir` of the
+frontend's headers holds anything but them, or a header with other bytes
+(`Headers.validate`); none for no directory (`""`). -/
+def frontendHeadersCheck (dir : String) : IO (Option Diagnostic) := do
+  if dir.isEmpty then return none
+  return (← Headers.validate dir).map (Diagnostic.error "cpp.frontend-headers")
+
 /-- Run the external preprocessor on `file`; `-` is the frontend's standard
 input. The environment must have been checked for the target of `opts`,
 and probed for its host compiler and dialect (`CheckedEnv.mismatch?`). -/
@@ -1020,11 +1027,18 @@ def run (checked : CheckedEnv) (opts : Options) (file : String) : IO Result := d
   let env := checked.env
   if let some d := checked.mismatch? opts then
     return { text := "", ok := false, diagnostics := #[d] }
+  -- The directory of the frontend's headers holds them alone, before the
+  -- run and after it (#243): a file another process adds there after the
+  -- probe is refused, and so is one present at any time during the run
+  -- unless it is gone again by its end.
+  let headersOk := frontendHeadersCheck env.frontendIncludeDir
+  if let some d ← headersOk then return { text := "", ok := false, diagnostics := #[d] }
   match ← runLimited env.compiler (cppArgs env opts file) opts.maxPreprocessedBytes
       opts.maxDiagnosticBytes (inheritStdin := file == "-") with
   | .error e =>
     return { text := "", diagnostics := #[Diagnostic.error "cpp.failed" e], ok := false }
   | .ok out =>
+    if let some d ← headersOk then return { text := "", ok := false, diagnostics := #[d] }
     let name := if file == "-" then "<stdin>" else file
     if out.errExceeded then
       return { text := "", ok := false, diagnostics := #[Diagnostic.error "cpp.diagnostic-limit"

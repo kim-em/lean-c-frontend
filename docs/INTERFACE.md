@@ -116,7 +116,17 @@ path it forms: the directory, `/` and the name as written (or the name
 alone, for an absolute name, a `-include` file and a file in the
 including file's directory). It finds the frontend's own headers in
 memory under `frontendIncludeDir`, and every other file in `files`;
-nothing else exists. The frontend's headers wrap the compiler's and the C
+nothing else exists. The directory `frontendIncludeDir` is exclusive
+(#243): a path in it names a bundled header by its name (with `.` and
+empty components dropped and `..` taken back, so `dir/./stddef.h` is the
+bundled `stddef.h`, with `dir/stddef.h` as its canonical name) or nothing,
+and `elaborateIO` and `elaborateBytesIO` never look for it on the disk,
+nor for a path that reaches that directory by another spelling (a
+relative search directory, a symbolic link): before a file is read from
+the disk, the real path of the path, or of its nearest ancestor that
+exists, must be outside the directory's real path (`Env.onDiskIO`). So a
+file placed in that directory on the disk (`site-length.h`, or a `host/`
+of an older layout) is never found. The frontend's headers wrap the compiler's and the C
 library's (`#include_next`), so the compiler's own header directory (with
 `stddef.h`, `stdarg.h`, `float.h`, `limits.h`, `stdatomic.h`) belongs on
 the list.

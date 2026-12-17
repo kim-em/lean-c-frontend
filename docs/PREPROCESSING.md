@@ -757,7 +757,28 @@ are written at probe time into
 with the right text is left alone. A file is written under a temporary name
 of its own (the process identifier and 64 random bits) and then renamed, so
 concurrent runs, and concurrent library calls in one process, never see a
-partial file or rename each other's temporary file. That directory is passed as `-isystem`
+partial file or rename each other's temporary file. The temporary files
+are in a sibling directory (`include-VERSION-HASH.tmp`), and the directory
+must hold the headers alone (#243): any other entry (a file placed there,
+such as `site-length.h`, a directory of an older layout such as `host/`,
+a symbolic link) is an error of the probe (`cpp.probe`) naming it, and a
+header that is a symbolic link is replaced by the file. The probed
+environment can be reused for many runs, so each run of the external
+preprocessor checks the directory again, before the host compiler starts
+and after it exits: an entry other than the headers, or a header with other
+bytes, is `cpp.frontend-headers` naming it, and the run's output is not
+used. So a file that another process adds after the probe is refused by
+the next run, and one present during a run by that run, unless it is
+removed again before the run ends. That remaining window is accepted: the
+directory's path is in the output (the locations of declarations in
+`<math.h>`), which must be the same for the same input, so the compiler
+cannot be given a fresh private copy per run; and a process that can add
+and remove files in the user's cache within a run can as well change the
+frontend's own files. The built-in preprocessor serves the headers from
+memory and never reads the directory: a path in it names a bundled header
+or nothing, and a path that reaches it by another spelling or through a
+symbolic link is not read from the disk either (docs/INTERFACE.md, *The
+Lean API*). That directory is passed as `-isystem`
 after the `C_INCLUDE_PATH` directories and before the host compiler's own
 search list (as a compiler's builtin headers are), and is shown as
 `frontend-include-dir` by `--print-cpp-env`.

@@ -537,7 +537,93 @@ def concurrentMaterialise : TestCase :=
               failure := failure <|> some s!"{name} has the wrong text"
           let left := (← dir.readDir).filter fun e => (e.fileName.splitOn ".tmp-").length > 1
           if !left.isEmpty then failure := failure <|> some "a temporary file is left"
+          let leftTmp := (← (Headers.tmpDirOf dir).readDir).filter fun e => (e.fileName.splitOn ".tmp-").length > 1
+          if !leftTmp.isEmpty then failure := failure <|> some "a temporary file is left in the sibling directory"
         return failure
+      finally
+        try IO.FS.removeDirAll base catch _ => pure () }
+
+/-- The directory of the frontend's own headers is exclusive (#243): a file
+placed there, a directory of an older layout (`host/`) and a symbolic link
+in place of a header are refused or replaced by `Headers.materialiseIn`
+(for the external preprocessor, which searches the directory), and the
+built-in preprocessor finds only the bundled headers in it, by their names,
+whatever the disk holds. -/
+def exclusiveHeaderCache : TestCase :=
+  { name := "the frontend's header directory holds only the bundled headers (#243)", run := do
+      let base ← IO.FS.createTempDir
+      try
+        let dir := base / "include"
+        let .ok _ ← Headers.materialiseIn dir | return some "a fresh directory is refused"
+        let .ok _ ← Headers.materialiseIn dir | return some "a second materialise is refused"
+        -- A placed file: refused, naming it, for the external preprocessor.
+        IO.FS.writeFile (dir / "site-length.h") "int site_length = sizeof __FILE__;\n"
+        match ← Headers.materialiseIn dir with
+        | .ok _ => return some "a placed file is accepted"
+        | .error e => unless (e.splitOn "'site-length.h'").length > 1 do return some s!"the error does not name the file: {e}"
+        -- The built-in preprocessor never finds it, nor anything else there
+        -- but the bundled headers (`<./stddef.h>` is the bundled one).
+        IO.FS.createDirAll (dir / "host" / "sys")
+        IO.FS.writeFile (dir / "host" / "sys" / "socket.h") "int stale;\n"
+        let env : Env := { searchDirs := #[{ path := dir.toString, sys := true }], frontendIncludeDir := dir.toString }
+        let probe := "#if __has_include(<site-length.h>) || __has_include(<host/sys/socket.h>) || \
+          __has_include(<./site-length.h>) || __has_include(<x/../site-length.h>)\n#error found\n#endif\n\
+          #if !__has_include(<./stddef.h>) || !__has_include(<stddef.h>)\n#error lost\n#endif\nint ok;\n"
+        match (← elaborateIO env probe "t.c").1 with
+        | .error ds => return some s!"the probe fails: {ds.map (·.message)}"
+        | .ok _ => pure ()
+        -- Each source is valid if its header is found: the failure must be
+        -- that it is not.
+        let notFound (env : Env) (src : String) : IO Bool := do
+          match (← elaborateIO env src "t.c").1 with
+          | .ok _ => return false
+          | .error ds => return ds.any (·.id == "cpp.include-not-found")
+        unless ← notFound env "#include <site-length.h>\nint x;\n" do
+          return some "the built-in preprocessor includes the placed file"
+        unless ← notFound env "#include <host/sys/socket.h>\nint y;\n" do
+          return some "the built-in preprocessor includes the stale file"
+        -- Nor through another spelling of the directory, or a symbolic link
+        -- to it, on the search list (the disk fallback checks the resolved
+        -- location).
+        let ln ← IO.Process.output { cmd := "ln", args := #["-s", dir.toString, (base / "alias").toString] }
+        if ln.exitCode != 0 then return some "ln -s failed"
+        for d in [(base / "alias").toString, (base / "." / "include").toString] do
+          let env2 : Env := { env with searchDirs := #[{ path := d, sys := true }] }
+          unless ← notFound env2 "#include <site-length.h>\nint x;\n" do
+            return some s!"the built-in preprocessor includes the placed file through '{d}'"
+          unless ← notFound env2 "#include <stddef.h>\nint x;\n" do
+            return some s!"the built-in preprocessor reads a header from the disk through '{d}'"
+        -- The external preprocessor's check before and after each run.
+        match ← ExternalCpp.frontendHeadersCheck dir.toString with
+        | some d => unless d.id == "cpp.frontend-headers" && (d.message.splitOn "'site-length.h'").length > 1 do
+            return some s!"the run check: {d.message}"
+        | none => return some "the run check accepts a placed file"
+        -- The returned environment records nothing of the directory.
+        let (_, env') ← elaborateIO env "#if __has_include(<site-length.h>)\n#endif\nint z;\n" "t.c"
+        if env'.files.size != 0 then return some s!"files recorded: {env'.files.toList.map (·.1)}"
+        match ← Headers.materialiseIn dir with
+        | .ok _ => return some "a stale directory is accepted"
+        | .error e => unless (e.splitOn "'host'").length > 1 do return some s!"the error does not name 'host': {e}"
+        IO.FS.removeFile (dir / "site-length.h"); IO.FS.removeDirAll (dir / "host")
+        if let some d ← ExternalCpp.frontendHeadersCheck dir.toString then return some s!"the run check refuses: {d.message}"
+        -- A header with other bytes, too.
+        IO.FS.writeFile (dir / "float.h") "#define FLT_ROUNDS 0\n"
+        if (← ExternalCpp.frontendHeadersCheck dir.toString).isNone then return some "the run check accepts a changed header"
+        let .ok _ ← Headers.materialiseIn dir | return some "a changed header is not repaired"
+        -- A directory spelled with a trailing slash: its temporary files'
+        -- directory is still a sibling.
+        let slashed := (base / "slashed").toString ++ "/"
+        let .ok _ ← Headers.materialiseIn slashed | return some "a directory with a trailing slash is refused"
+        let .ok _ ← Headers.materialiseIn slashed | return some "a second materialise with a trailing slash is refused"
+        unless ← (base / "slashed.tmp").isDir do return some "the temporary directory is not a sibling"
+        -- A header that is a symbolic link, even to the right text, is replaced.
+        IO.FS.writeFile (base / "elsewhere.h") (Headers.headers.lookup "stddef.h").get!
+        IO.FS.removeFile (dir / "stddef.h")
+        let ln ← IO.Process.output { cmd := "ln", args := #["-s", (base / "elsewhere.h").toString, (dir / "stddef.h").toString] }
+        if ln.exitCode != 0 then return some "ln -s failed"
+        let .ok _ ← Headers.materialiseIn dir | return some "a symbolic link is not replaced"
+        if (← (dir / "stddef.h").symlinkMetadata).type != .file then return some "the link is still there"
+        return none
       finally
         try IO.FS.removeDirAll base catch _ => pure () }
 
@@ -656,7 +742,7 @@ def longDiagnosticLines : TestCase :=
       return if ms < 3000 then none else some s!"took {ms} ms" }
 
 def headerTests : List TestCase :=
-  [concurrentMaterialise, libraryAbiCheck, libraryMismatch, libraryMismatchInternal, limitedStderr,
+  [concurrentMaterialise, exclusiveHeaderCache, libraryAbiCheck, libraryMismatch, libraryMismatchInternal, limitedStderr,
    longDiagnosticLines,
    { name := "unique suffixes differ", run := do
        let a ← Headers.uniqueSuffix

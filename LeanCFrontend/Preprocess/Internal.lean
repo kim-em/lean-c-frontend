@@ -499,9 +499,11 @@ finds (`__has_include`), or asks the canonical name or the timestamp of
 (the main file, whose text is given, included) is added to it: its
 contents, or `readable := false` when it exists but cannot be read, with
 its canonical name and its `__TIMESTAMP__` when they are asked for.
-`queries` answers the `__has_*` queries. -/
+`queries` answers the `__has_*` queries. A path for which `onDisk` is
+false is answered by `lookup` alone, never from the disk: the directory of
+the frontend's own headers, which holds only them (`Env.onDiskIO`, #243). -/
 def ioHost (lookup : String → Option FileEntry) (record : Option (IO.Ref Recorded))
-    (queries : QueryMode := .frontend) : Host IO.RealWorld :=
+    (queries : QueryMode := .frontend) (onDisk : String → IO Bool := fun _ => pure true) : Host IO.RealWorld :=
   let isFile (p : String) : IO Bool := do
     try
       if ← System.FilePath.isDir p then pure false else System.FilePath.pathExists p
@@ -527,15 +529,17 @@ def ioHost (lookup : String → Option FileEntry) (record : Option (IO.Ref Recor
   let readFile (p : String) : IO (Option ByteArray) := do
     match lookup p with
     | some e => return if e.readable then some e.contents else none
-    | none => readDisk p
+    | none => if ← onDisk p then readDisk p else return none
   let fileExists (p : String) : IO Bool := do
     if (lookup p).isSome then return true
+    if !(← onDisk p) then return false
     let ex ← isFile p
     -- A file that `__has_include` finds must be in the recorded files too.
     if ex then noteFile p
     return ex
   let realPath (p : String) : IO String := do
     if let some e := lookup p then return e.realPath.getD p
+    if !(← onDisk p) then return p
     let k ← try pure (← IO.FS.realPath p).toString catch _ => pure p
     if let some ref := record then
       ref.modify fun rc => { rc with realPaths := rc.realPaths.insert p k }
@@ -543,6 +547,7 @@ def ioHost (lookup : String → Option FileEntry) (record : Option (IO.Ref Recor
     return k
   let timestamp (p : String) : IO String := do
     if let some e := lookup p then return e.timestamp.getD unknownTimestamp
+    if !(← onDisk p) then return unknownTimestamp
     let t ← timestampOf p
     if let some ref := record then
       ref.modify fun rc => { rc with timestamps := rc.timestamps.insert p t }
@@ -603,7 +608,7 @@ def runEnvIO (env : Env) (file : String) (main : Option ByteArray) (track := fal
     (collect := false) (limits : Limits := {}) (queries : QueryMode := .frontend)
     (record : Option (IO.Ref Recorded) := none) (history := false) : IO Result := do
   let cfg := env.config track collect limits history
-  return (← runCore (ioHost env.lookup record queries) cfg env.predefined env.macros env.preIncludes
+  return (← runCore (ioHost env.lookup record queries env.onDiskIO) cfg env.predefined env.macros env.preIncludes
     file main).1
 
 /-- Preprocess `file` with the built-in preprocessor. With `track`, the

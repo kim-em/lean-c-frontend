@@ -905,6 +905,29 @@ requirement `hardwarefloat`).
   (the `l` forms where `long double` values are accepted), with both
   preprocessors. `Ast.mathBuiltin?` and `Ast.mathBuiltinNames` give the
   spellings.
+- **The frontend's header directory is exclusive** (#243; no AST, record
+  or manifest change). The built-in preprocessor finds only the bundled
+  headers in `Env.frontendIncludeDir`, by their names (`Env.frontendPath?`;
+  `dir/./stddef.h` is the bundled `stddef.h`), and `elaborateIO`,
+  `elaborateBytesIO` and the CLI's built-in route never read a file there
+  from the disk (`Env.onDisk`, and `Env.onDiskIO`, which also refuses a
+  path that reaches the directory through another spelling or a symbolic
+  link, by its real path; `InternalCpp.ioHost` has a new argument,
+  `onDisk : String → IO Bool`, default every path), so a file placed in
+  the cache directory is never included. `Headers.materialiseIn` writes its temporary files in
+  a sibling directory (`Headers.tmpDirOf`) and fails, naming them, when
+  the directory has any entry other than the headers as regular files
+  (`Headers.strangers`): the probe, and so every compile through
+  `lean-cfront`, then fails with `cpp.probe` until they are removed; each
+  run of the external preprocessor checks the directory again before and
+  after the host compiler runs (`Headers.validate`,
+  `ExternalCpp.frontendHeadersCheck`), with the new diagnostic
+  `cpp.frontend-headers`, so a reused `CheckedEnv` never searches a file
+  added after its probe. The temporary directory of a directory spelled
+  with a trailing slash is its sibling (`Headers.tmpDirOf`). A
+  stale `host/` from an older layout is such an entry. A header that is a
+  symbolic link is replaced by the file. docs/PREPROCESSING.md, *The
+  frontend's headers*.
 - **Kernel reduction of frozen programs** (#253; in place in version 1,
   from the commit that fixes #253). `decide +kernel` now decides
   properties of a literal of `include_c` (or `Embed.freezeLit`), with no

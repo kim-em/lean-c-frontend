@@ -169,17 +169,77 @@ define them). -/
 def predefined (env : Env) : List MacroDef :=
   standardMacros env.dialect ++ predefinedMacros env.target env.dialect (p := env.profile)
 
+/-- What the path `path` names in the directory of the frontend's own
+headers (#243): none when it is not in that directory, and otherwise the
+name of the bundled header it names, after `.` and empty components are
+dropped and `..` taken back (`dir/./stddef.h` is `stddef.h`), or none for
+a path that names no bundled header (`dir/site-length.h`, `dir/host/x.h`)
+or leaves the directory. The directory is exclusive: only the bundled
+headers are found in it, by their names, whatever else the disk holds
+there, so a file placed in the cache that `Headers.materialise` writes is
+never found through the search list. -/
+def frontendPath? (env : Env) (path : String) : Option (Option String) :=
+  let d := env.frontendIncludeDir
+  if d.isEmpty then none
+  else
+    let pre := if d.endsWith "/" then d else d ++ "/"
+    if !path.startsWith pre then none
+    else
+      let rest := ((path.drop pre.length).toString.splitOn "/")
+      let rec norm (acc : List String) : List String → Option (List String)
+        | [] => some acc.reverse
+        | "" :: r | "." :: r => norm acc r
+        | ".." :: r => match acc with
+          | _ :: acc => norm acc r
+          | [] => none
+        | c :: r => norm (c :: acc) r
+      some ((norm [] rest).bind fun parts =>
+        let n := "/".intercalate parts
+        if Headers.headers.any (·.1 == n) then some n else none)
+
+/-- Whether a file at `path` may be read from the disk by an IO host
+(`InternalCpp.ioHost`): every path but those in the frontend's directory
+(`frontendPath?`), which only the bundled headers answer. -/
+def onDisk (env : Env) (path : String) : Bool := (env.frontendPath? path).isNone
+
+/-- `onDisk`, and also by the resolved location (#243): false for a path
+that reaches the directory of the frontend's headers through another
+spelling, a relative search directory or a symbolic link, by the real path
+of the path, or of its nearest ancestor that exists, which is in the real
+directory. Virtual lookups stay lexical (`frontendPath?`); this guards only
+the fallback to the disk (`InternalCpp.ioHost`). -/
+def onDiskIO (env : Env) (path : String) : IO Bool := do
+  if !env.onDisk path then return false
+  let d := env.frontendIncludeDir
+  if d.isEmpty then return true
+  let real (p : System.FilePath) : IO (Option String) :=
+    try some <$> (·.toString) <$> IO.FS.realPath p catch _ => pure none
+  -- A directory that does not exist holds nothing to keep out.
+  let some rd ← real d | return true
+  let inside (r : String) : Bool := r == rd || r.startsWith (if rd.endsWith "/" then rd else rd ++ "/")
+  let mut q : System.FilePath := path
+  for _ in [0:4096] do
+    if let some r ← real (if q.toString.isEmpty then "." else q) then return !inside r
+    match q.parent with
+    | some p => if p == q then return true else q := p
+    | none => q := "."
+  return true
+
 /-- The file at `path`: one of `files`, or one of the frontend's own
-headers. -/
+headers, by its name in `frontendIncludeDir` (`frontendPath?`; under
+another spelling than its own, with its own as its canonical name). -/
 def lookup (env : Env) (path : String) : Option FileEntry :=
   match env.files.get? path with
   | some e => some e
   | none =>
-    if path.startsWith env.frontendIncludeDir then
-      Headers.headers.findSome? fun (n, text) =>
-        if InternalCpp.joinPath env.frontendIncludeDir n == path then some { contents := text.toUTF8 }
+    match env.frontendPath? path with
+    | some (some n) =>
+      Headers.headers.findSome? fun (h, text) =>
+        if h == n then
+          let canon := InternalCpp.joinPath env.frontendIncludeDir n
+          some { contents := text.toUTF8, realPath := if canon == path then none else some canon }
         else none
-    else none
+    | _ => none
 
 /-- The built-in preprocessor's configuration. -/
 def config (env : Env) (track collect : Bool) (limits : InternalCpp.Limits := {})
