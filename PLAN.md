@@ -1150,7 +1150,14 @@ output, whatever the scheduling of parallel elaboration.
   only the paths the preprocessor forms itself are logical. Headers outside the toolchain, such as the
   host's glibc `<math.h>` that `lean.h` reaches, are not vendored: the
   record hashes them like any other file, so on a host whose headers
-  differ, re-elaboration fails with an error naming the file.
+  differ, re-elaboration fails with an error naming the file. For the
+  profile with the elementwise builtins off, a minimal virtual `math.h`
+  wrapper variant defines only `isnan` and `signbit`, as helpers that
+  test the bits directly with no floating-point pragmas (the current
+  wrapper's helper bodies carry `FENV_ROUND` and `FENV_ACCESS`, which the
+  compiler's intake rejects), and takes the rest from glibc's
+  `<math.h>`: a milestone 16 deliverable requested by `lean-ffi-proofs`
+  (its milestone 2), whose `lean.h` test stays downstream.
 - **The record.** Every file read, as its root and relative path with the
   SHA-256 of its contents, and every lookup with its result, including the
   candidates found absent. Lookups are recorded at the preprocessor's
@@ -1343,7 +1350,11 @@ output, whatever the scheduling of parallel elaboration.
   source path to prune by the same occurrence roles, from this
   milestone's occurrence list (the compiler's first exit ships the
   occurrence-aware intake API, tested with supplied occurrence lists,
-  and wiring its source path to this list comes after; today it passes
+  and wiring its source path to this list comes after, through driver
+  #215's built-in preprocessing path, since ordinary `lean-cc -c` reads
+  host-preprocessed text whose markers cannot recover expansion-site
+  context, and the host-preprocessed path stays outside the comparison;
+  today it passes
   the marker-derived `systemFiles` set to `Slice.prune`); until then
   parity holds only where the two classifications agree. It is a milestone 16 deliverable,
   with a test that `include_c` and a direct call agree on the AST and
@@ -1936,6 +1947,10 @@ work in other repositories, so they take priority within its plan.
       - #195 (round 26): the Testing 6 printed-C normalization drops the
         pruning origins (synthetic globals included), which JSON and the
         frozen literal keep;
+      - #192 (round 28): whether an include suppressed after lookup by
+        `#pragma once` or an include guard counts as an occurrence (so a
+        header reached through a system root and then a user alias is
+        mixed-role), with a freeze fixture for that case;
       - #192 (`include_c` and the freeze): the C normalization of
         Testing 6 drops the source-only intake facts, which JSON and the
         frozen literal keep exactly;
