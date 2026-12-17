@@ -1012,7 +1012,13 @@ def splitParams (vars : Std.HashMap String LocalVar) (params : Std.HashSet Strin
               onlyViews prm (fun j st => j == i || match st with
                 | .vlaBound n _ => bounds.any (·.1 == n)
                 | _ => false))
-          if lv.type.ty.isVM && !alias.contains l && recomputed && qualsOK then
+          -- (The output's local has bounds of its own, which it recomputes:
+          -- a local whose type shares all its bounds with a variably
+          -- modified parameter's, such as one declared with `__typeof__
+          -- (P)`, is not the parameter, #196. A K&R parameter's incoming
+          -- one, `void *` or `int (*)[]`, has none.)
+          let shares := pv.type.ty.isVM && bounds.isEmpty
+          if lv.type.ty.isVM && !alias.contains l && !shares && recomputed && qualsOK then
             alias := alias.insert l prm
             dropAt := (dropAt.insert d).insert i
             for (u, w) in bounds do alias := alias.insert u w

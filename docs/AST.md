@@ -3527,9 +3527,11 @@ static data, and every function body, under the normalisation above:
   output's pattern: each bound must be set before the initialisation to
   exactly the recomputation `sizeof (*P) / sizeof (*P)[0]`, elaborated as
   `(w * B) / B` with `w` the parameter's bound and `B` the same
-  side-effect-free expression twice. Any other local initialised from a
-  parameter (`int (*q)[(++hits, n)] = p`, or `int (*q)[n] = p`) is listed
-  as written. The local's qualifiers must be the parameter's, except that
+  side-effect-free expression twice, and the local's type must have
+  bounds of its own. Any other local initialised from a
+  parameter (`int (*q)[(++hits, n)] = p`, `int (*q)[n] = p`, or
+  `__typeof__ (p) q = p`, whose type shares the parameter's bounds) is
+  listed as written. The local's qualifiers must be the parameter's, except that
   a volatile local may stand for a parameter that is not (the output's
   incoming parameter of a volatile one) when every other reference to the
   parameter is a volatile view of it, `*(volatile T *)&P`: the parameter is
