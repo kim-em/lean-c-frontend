@@ -132,7 +132,27 @@ def stmtExprTests : List TestCase :=
   [checkEq "statement expression lvalue" (errorIds d1) [],
    checkEq "statement expression with two statements is an rvalue" (errorIds d2) ["expr.not-lvalue"],
    checkEq "register through a statement expression" (errorIds d3) ["expr.register-address"],
-   checkEq "an array in a statement expression decays" (errorIds d4) ["expr.not-lvalue"]]
+   checkEq "an array in a statement expression decays" (errorIds d4) ["expr.not-lvalue"]] ++
+  -- A void final expression of a statement expression with a VLA is an
+  -- expression statement before the `vlaFree`, with no result temporary
+  -- (#173).
+  let src := "typedef void V; void g(int *p) { p[0] = 7; }\n" ++
+    "int f(int n) { int r = 0; ({ int a[n]; a[0] = 42; (void)(r = a[0]); }); " ++
+    "({ int a[n]; (const void)(r += 1); }); ({ int a[n]; (V)(r += 1); }); " ++
+    "({ int a[n]; g(a); }); ({ int a[n]; r ? (void)0 : (void)1; }); " ++
+    "({ int a[n]; r++, (void)0; }); ({ int a[n]; ({ int b[n]; (void)(r += 1); }); }); " ++
+    "({ int a[n]; L: (void)(r += 1); }); return r; }"
+  let (pv, dv) := elabC src
+  let locals := (((pv.functions.find? (·.name == "f")).bind (·.body)).map (·.locals)).getD #[]
+  let ses := (nodesOf pv "f").filter (·.node matches .stmtExpr ..)
+  [checkEq "void statement expression with a VLA: no errors" (errorIds dv) [],
+   checkEq "void statement expression with a VLA: no void local"
+     (locals.filter (·.type.ty.isVoid) |>.map (·.name)) #[],
+   checkEq "void statement expressions with a VLA: all found" ses.size 9,
+   check "void statement expression with a VLA has no value"
+     (ses.all fun e => match e.node with
+       | .stmtExpr _ body v => v.isNone && (body.back? matches some (.vlaFree _))
+       | _ => false)]
 
 def boundTests : List TestCase :=
   let (p, d) := elabC "void f(void) { int a[][2] = {1, 2, 3, 4}; int b[][2] = {[1][0] = 1, 2, 3}; }"
