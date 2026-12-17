@@ -1162,7 +1162,9 @@ def printedFunType (f : FunctionDecl) : FunType :=
   match f.body with
   | some b =>
     if Elab.knrKeepsPrototype f.type b then f.type
-    else if b.knr || !f.type.prototyped then .mk f.type.ret (b.params.toList.map (Elab.knrPrototypeParam b)) false true
+    else if b.knr || !f.type.prototyped then
+      let kf := Elab.knrForm b
+      .mk f.type.ret (b.params.toList.map (Elab.knrPrototypeParam kf)) false true
     else f.type
   | none => f.type
 
@@ -2907,7 +2909,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
   -- in the order of the entry's evaluations, which elaborates to the same
   -- parameters again: an incoming pointer to an incomplete array cannot
   -- keep the outermost bound (#216).
-  let knrForm := b.knr && b.params.any (·.var.type.ty.isVM)
+  let knrForm := Elab.knrForm b
   let vmParam (p : Param) : Bool := p.var.type.ty.isVM && (!b.knr || knrForm)
   let topBody := match b.body with
     | .block _ ss => ss

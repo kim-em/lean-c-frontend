@@ -271,7 +271,9 @@ def listedType (f : FunctionDecl) : FunType :=
   match f.body with
   | some b =>
     if f.type.prototyped && !b.knr || Elab.knrKeepsPrototype f.type b then f.type
-    else .mk f.type.ret (b.params.toList.map fun p => (Elab.knrPrototypeParam b p).withQuals {}) f.type.variadic true
+    else
+      let kf := Elab.knrForm b
+      .mk f.type.ret (b.params.toList.map fun p => (Elab.knrPrototypeParam kf p).withQuals {}) f.type.variadic true
   | none => f.type
 
 /-- The union members a static initialiser selects, by path (member and

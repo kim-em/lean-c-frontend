@@ -2327,6 +2327,11 @@ requirement `hardwarefloat`).
     with n/32 pairs `__typeof__ (p[m ()]) q, int (*r)[n]`), summary only,
     COVERED serialise: 94, 196 and 431 ms at 6400, 12800 and 25600 (762
     and 5649 ms at 3200 and 6400 before).
+  - `--emit=c` of K&R definitions with many parameters (review of #216):
+    the K&R prototype rescanned every parameter for each. New shape
+    `emit-c-knr-params` (32 K&R definitions with n/32 `int` parameters),
+    summary only, COVERED serialise: 91, 195 and 392 ms at 51200, 102400
+    and 204800 (175, 552 and 1871 ms before).
   The new shapes' baselines are in "default" only, from a development
   host (AMD EPYC 9R14), until CI's are added from its logs; taking
   "default" again (`--update`, `--from-logs`) keeps a shape no machine's

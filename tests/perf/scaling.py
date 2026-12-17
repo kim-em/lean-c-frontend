@@ -424,6 +424,19 @@ def gen_typeof_params(n):
     return "\n".join(out) + "\n"
 
 
+def gen_knr_params(n):
+    """32 K&R definitions, each with n/32 `int` parameters, printed with
+    --emit=c: the prototype printed for each must decide once whether the
+    definition is printed in K&R form, not once per parameter (quadratic,
+    the review of #216)."""
+    k = n // 32
+    out = []
+    for j in range(32):
+        names = [f"a{i}" for i in range(k)]
+        out.append(f"int f{j}(" + ", ".join(names) + ") int " + ", ".join(names) + "; { return a0; }")
+    return "\n".join(out) + "\n"
+
+
 def gen_global_refs(n):
     """An object of a pointer type n/64 deep at file scope, and a function
     that refers to it n times: the checker must find its type in the memo
@@ -594,7 +607,8 @@ def gen_fenv_constants(n):
 # def-chain-params, which tests the elaborator).
 EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "emit-c-fenv": ["--emit=c"], "block-chain-params": [], "global-refs": [],
-        "block-vla-sizeof": [], "def-chain-params": [], "emit-c-typeof-params": ["--emit=c"]}
+        "block-vla-sizeof": [], "def-chain-params": [], "emit-c-typeof-params": ["--emit=c"],
+        "emit-c-knr-params": ["--emit=c"]}
 
 SHAPES = [
     # name, generator, sizes (doubling)
@@ -673,9 +687,10 @@ SHAPES = [
     # def-chain-params from 32000: its elaboration is under MIN_MS below
     # that (56 ms at 32000 on an AMD EPYC 9R14 host).
     ("def-chain-params", gen_def_chain_params, [32000, 64000, 128000]),
-    # From where --emit=c's phase is past MIN_MS (89 ms at its first size
-    # on an AMD EPYC 9R14 host).
+    # From where --emit=c's phase is past MIN_MS (89 and 80 ms at their
+    # first sizes on an AMD EPYC 9R14 host).
     ("emit-c-typeof-params", gen_typeof_params, [6400, 12800, 25600]),
+    ("emit-c-knr-params", gen_knr_params, [51200, 102400, 204800]),
 ]
 # Shapes measured with --emit=json only: they test the JSON encoder.
 JSON_ONLY = {"array-lengths", "block-deep-chains", "block-wide-params", "block-shared-chain",
@@ -695,6 +710,7 @@ COVERED = {
     "block-vla-sizeof": {"check"},
     "def-chain-params": {"elaborate"},
     "emit-c-typeof-params": {"serialise"},
+    "emit-c-knr-params": {"serialise"},
     "block-deep-chains [json]": {"serialise"},
     "block-wide-params [json]": {"serialise"},
     "block-shared-chain [json]": {"serialise"},
