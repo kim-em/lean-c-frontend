@@ -344,14 +344,15 @@ def gen_array_typedefs(n):
 
 
 def gen_wide_prototypes(n):
-    """One typedef F of a function type with n parameters, and n prototypes
-    that each take an F (adjusted to a pointer to it): the checker must
-    decide F's type once, not once per prototype (each from a memo of its
-    own), and the JSON encoder must not compare F's parameters, nor count
-    them, each time it looks up a prototype's type (quadratic in n, issue
-    #245)."""
+    """One typedef F of a function type with n parameters, and n/16
+    prototypes that each take 64 parameters of type F (adjusted to pointers
+    to it): the checker must decide F's type once, not once per prototype
+    (each from a memo of its own), and the JSON encoder must not compare
+    F's parameters, nor count them, each time it looks up a prototype's
+    parameter type (quadratic in n, issue #245)."""
     out = ["typedef void F(" + ", ".join(["int"] * n) + ");"]
-    out += [f"void g{k}(F f);" for k in range(n)]
+    ps = ", ".join(f"F f{j}" for j in range(64))
+    out += [f"void g{k}({ps});" for k in range(n // 16)]
     return "\n".join(out) + "\n"
 
 
@@ -766,17 +767,16 @@ SHAPES = [
     # the fix for issue #239, 0.07 s at 2000, 0.32 s at 4000 and 8.4 s at
     # 8000.
     ("array-typedefs", gen_array_typedefs, [8000, 16000, 32000]),
-    # wide-prototypes: before the fix for issue #245 its check took 0.49,
-    # 2.1 and 9.8 s at 2000, 4000 and 8000 (4.4 per doubling), and its JSON
-    # encoding 0.14, 0.54 and 2.1 s. Now its check takes 7, 16 and 38 ms at
-    # 8000, 16000 and 32000 on an AMD EPYC 9R14 host, so that a regression
-    # is long enough to measure, but the check itself is measured at the
-    # largest size only (not COVERED): from 32000 on, the checker's time on
-    # this many prototypes grows by 2.4 to 2.9 per doubling for exactly
-    # twice the instructions (358M, 710M and 1424M from 32000 to 128000),
-    # as on as many plain prototypes, the step of the symbol tables
-    # outgrowing the caches.
-    ("wide-prototypes", gen_wide_prototypes, [8000, 16000, 32000]),
+    # wide-prototypes: its check takes 34, 70 and 146 ms at 32000, 64000
+    # and 128000 on an AMD EPYC 9R14 host (exactly twice the instructions
+    # per doubling: 399M, 794M), its JSON encoding 101, 203 and 406 ms;
+    # 1.3 GB at 256000. On 38562b9, before the fix for issue #245, its check
+    # took 7.5 s at 32000 and 29.6 s at 64000. (With one prototype per
+    # parameter of F instead, as many prototypes as there are parameters,
+    # the checker's time grows by 2.4 to 2.9 per doubling from 32000 on for
+    # exactly twice the instructions, as on as many plain prototypes: the
+    # step of the symbol tables outgrowing the caches.)
+    ("wide-prototypes", gen_wide_prototypes, [32000, 64000, 128000]),
     # typeof-arities: JSON only (its summary prints every parameter of every
     # object's type, quadratic output). Its encoding takes 44, 91 and 186
     # ms at 16000, 32000 and 64000 on an AMD EPYC 9R14 host; with the
@@ -843,6 +843,7 @@ COVERED = {
     "function-typedefs": {"elaborate", "serialise"},
     "sibling-typedefs": {"elaborate"},
     "array-typedefs": {"elaborate"},
+    "wide-prototypes": {"check"},
     "wide-prototypes [json]": {"serialise"},
     "typeof-arities [json]": {"serialise"},
     "block-chains": {"elaborate"},
