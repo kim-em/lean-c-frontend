@@ -896,7 +896,8 @@ loop's own block, and `init` (`ForInit`) says what it is:
   whose other statement is the expression's, `expr e`, just before it;
 - `decl objects`: a declaration, of the automatic objects `objects` (their
   unique names, in order: each is a local of the block, or a variable
-  length array its `vlaAlloc` allocates). The `for` is the last statement
+  length array its `vlaAlloc` allocates), then the temporaries of their
+  initialisers (`__initv.N`, *Initialisers*). The `for` is the last statement
   of a `block`, or the last before its final `vlaFree`, and the
   statements before it are the declaration's: initialisations,
   allocations and variably modified declarations of the declared objects,
@@ -2418,25 +2419,41 @@ then `store [0] 1`, and leaves `a[0]` as 1; `volatile int v[2] = { [1] =
 
 - The explicit initialisers of the list are numbered in source order, the
   lists nested in it (and those of brace elision) flattened: each
-  expression or string literal that initialises a subobject is one. Those
+  expression or string literal that initialises a subobject is one, and so
+  are empty braces (`{}`, C23 6.7.10), whose step is a `zero`. Those
   that a later designator overrides (6.7.9p19) have no step; a string
   literal later partly overridden keeps the steps of its other elements,
   at its own place.
-- Each explicit step (`store`, `string`) is placed at its initialiser's
-  number. The elements of a GNU range share the range's initialisers, and
+- Each explicit step (`store`, `string`, and the `zero` of empty braces)
+  is placed at its initialiser's number. The elements of a GNU range share the range's initialisers, and
   so their numbers: for `[0 ... 2] = x` the three stores are consecutive,
   in layout order. When the range's value is a braced list, each of its
   initialisers is placed in turn, with its steps in every element: `[0
   ... 1] = { f(), g() }` gives `[0].x`, `[1].x`, `[0].y`, `[1].y`.
-- A `zero` step comes immediately after the explicit step that precedes
-  it in layout, or first if none does (6.7.9p19 leaves the time of
+- Any other `zero` step (a subobject not explicitly initialised) comes
+  immediately after the explicit step that precedes it in layout, or first
+  if none does (6.7.9p19 leaves the time of
   implicit initialisation open; this is one permitted choice).
 - Steps with the same place are in layout order.
 
 So the steps are the layout-order steps stably sorted by place, and a list
-without designators gives them in layout order. When a value expression
-writes to a subobject of the object being initialised, the steps decide
-the result; GCC (11 and 15, at -O0) initialises in layout order instead.
+without designators gives them in layout order. GCC (11 and 15, at -O0)
+initialises in layout order instead, so it gives `a[0]` as 9 in the
+example.
+
+The value expressions are indeterminately sequenced (6.7.9p23); the
+interpreter evaluates them all before the stores (docs/INTERP.md). So that
+performing the steps one by one, each value evaluated at its store (as the
+`--emit=c` output does), gives the same results, a value after the first
+step that names the object being initialised is evaluated first into a
+temporary: an automatic object `__initv.N` of the enclosing block, with an
+`init __initv.N [store [] value]` statement just before the object's
+`init`, whose step reads it. So `int a[2] = { [1] = 1, [0] = (a[1] = 9, 2)
+};` is `init __initv.0 [store [] (a[1] = 9, 2)]` then `init a [store [1]
+1, store [0] __initv.0]`, and leaves `a[1]` as 1. In the first clause of a
+`for` statement the temporaries are among the declared objects
+(`ForInit.decl`). Since the stores write disjoint subobjects, their order
+is then observable only through volatile accesses.
 
 A GNU range designator (`[lo ... hi] = x`) evaluates `x` once, as in GCC:
 an expression in it with side effects is held in a temporary, an automatic

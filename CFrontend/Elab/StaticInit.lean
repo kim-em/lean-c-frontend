@@ -32,6 +32,9 @@ inductive ITree where
   /-- Not explicitly initialised: zero for static storage, and zero for
   the remaining members of an initialised automatic aggregate. -/
   | none
+  /-- Explicitly initialised by empty braces (C23 6.7.10p11): zero, as
+  `none`, but at its place in the list; `key` as for `expr`. -/
+  | empty (key : Nat)
   /-- A scalar, or a whole structure or union, already converted to the
   subobject's unqualified type; `source` is the value before that implicit
   conversion (for the `constexpr` checks, which treat an explicit cast in
@@ -875,7 +878,7 @@ def staticScalar (s : State) (t : QualType) (e : AExpr) : StaticM AExpr := do
 /-- Convert a resolved initialiser of an object of type `t` with static
 storage to the typed form, folding every scalar. -/
 partial def toStatic (s : State) (t : QualType) : ITree → StaticM StaticInit
-  | .none => return .zero
+  | .none | .empty _ => return .zero
   | .expr e _ _ =>
     match t.ty.nonAtomic with
     | .composite _ | .array .. => throw (e.loc, "init.not-constant", "initializer element is not constant")
@@ -1219,7 +1222,8 @@ partial def ITree.setAt (s : State) (t : QualType) (tree : ITree) (path : List (
   | [] => return (v, tree.anySideEffects)
   | (i, hi) :: rest => do
     let some ct := childType s t i | throw "designator outside the object"
-    let tree := if tree.isNone then emptyTree s t else tree
+    -- (A designator into empty braces initialises the rest implicitly.)
+    let tree := if tree.isNone || tree matches .empty _ then emptyTree s t else tree
     -- A later designator into an array initialised from a string literal
     -- keeps the literal's other code units (C11 6.7.9p19).
     let tree := match tree, arrayElem t with
@@ -1276,6 +1280,7 @@ zero-initialised (C11 6.7.9p21); unnamed bit-fields are left alone
 partial def toSteps (s : State) (t : QualType) (path : Array SubobjectStep) :
     ITree → Array (InitStep × Option Nat)
   | .none => #[(.zero path, none)]
+  | .empty key => #[(.zero path, some key)]
   | .expr e _ key => #[(.store path e, some key)]
   | .string units key =>
     let n := (arrayElem t).map (·.2) |>.getD units.size
@@ -1324,14 +1329,14 @@ the explicit step that precedes it in layout (first, when none does), and
 steps with the same key (the elements of a GNU range) in layout order. -/
 def inListOrder (steps : Array (InitStep × Option Nat)) : Array InitStep := Id.run do
   -- The sort key: 0 before every explicit step, `k + 1` for key `k`.
-  let mut keyed : Array (Nat × Nat × InitStep) := #[]
+  let mut keyed : Array (Nat × InitStep) := #[]
   let mut last := 0
-  for h : i in [0:steps.size] do
-    let (st, k) := steps[i]
+  for (st, k) in steps do
     if let some k := k then last := k + 1
-    keyed := keyed.push (last, i, st)
-  let sorted := keyed.qsort fun (a, i, _) (b, j, _) => a < b || (a == b && i < j)
-  return sorted.map (·.2.2)
+    keyed := keyed.push (last, st)
+  -- A stable merge sort: worst case O(n log n), also for the long runs of
+  -- equal keys that zero fills give (`int a[N] = { [N - 1] = 1, [0] = 2 }`).
+  return (keyed.toList.mergeSort fun a b => a.1 ≤ b.1).toArray.map (·.2)
 
 /-! ## `constexpr` objects (C23 6.7.1) -/
 
@@ -1364,7 +1369,7 @@ member needs an integer constant expression that does not overflow, and a
 pointer member must be null. `bf` is the layout when `t` is a bit-field's. -/
 partial def constexprProblem (s : State) (t : QualType) (bf : Option Ast.BitFieldLayout := none) :
     ITree → Option (SrcPos × String)
-  | .none | .string .. => none
+  | .none | .empty _ | .string .. => none
   | .arr entries =>
     match arrayElem t with
     | some (et, _) => entries.findSome? fun (_, _, x) => constexprProblem s et none x

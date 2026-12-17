@@ -315,7 +315,7 @@ partial def initArrayLength (elem : QualType) (init : Initializer) : ElabM (Opti
   set s0
   match r with
   | some (.arr es) => return if ok then some ((es.back?.map (·.2.1 + 1)).getD 0) else none
-  | some .none => return if ok then some 0 else none
+  | some .none | some (.empty _) => return if ok then some 0 else none
   | _ => return none
 
 partial def elabRValue (e : Syntax.Expr) : ElabM AExpr := do
@@ -2484,7 +2484,7 @@ partial def elabInitializer (t : QualType) (init : Initializer) (pre : Option AE
       -- headers too.)
       if !(← isC23) && !(← gnuOk l.pos) then
         error l.pos "init.empty" "empty initializer braces are a C23 feature"
-      return .none
+      return .empty (← nextInitKey)
     -- A character array from a string literal in braces (6.7.9p14).
     if h : items.size = 1 then
       if let .mk #[] (.expr e) := items[0] then
@@ -2570,7 +2570,7 @@ partial def shareRangeValue (v : ITree) : ElabM ITree := do
   | .arr es => return .arr (← es.mapM fun (lo, hi, x) => do return (lo, hi, ← shareRangeValue x))
   | .struct ms => return .struct (← ms.mapM shareRangeValue)
   | .uni i x => return .uni i (← shareRangeValue x)
-  | .none | .string .. => return v
+  | .none | .empty _ | .string .. => return v
 
 /-- The steps of an automatic initialiser, in initialiser-list order
 (`inListOrder`). The first store that reads a range temporary assigns it
@@ -2594,6 +2594,32 @@ partial def autoSteps (pos : SrcPos) (t : QualType) (tree : ITree) : ElabM (Arra
             temps := temps.erase n
             out := out.set! i (.store p (mkE (.assign x e) v.ty .rvalue v.loc))
   return out
+
+/-- The steps of the initialisation of the automatic object `name`, with
+each value after the first step that names the object evaluated first
+into a temporary (an automatic object `__initv.N` of the enclosing block),
+by the `init` statements returned. The value expressions are evaluated before the
+stores that follow them in the steps would be performed one by one (they
+are indeterminately sequenced, 6.7.9p23, and the interpreter evaluates
+them all before the stores), so a value that writes or reads the object
+(`int a[2] = { [1] = 1, [0] = (a[1] = 9, 2) };`) does so before every store,
+in the steps performed in order as well (docs/AST.md, *Initialisers*). -/
+partial def hoistSelfReads (name : String) (steps : Array Ast.InitStep) :
+    ElabM (Array Ast.Stmt × Array Ast.InitStep) := do
+  let mut pre : Array Ast.Stmt := #[]
+  let mut out := steps
+  for h : i in [1:steps.size] do
+    let .store p v := steps[i] | continue
+    if !Ast.Expr.namesLocal (· == name) v then continue
+    let tmp ← freshName "__initv"
+    let ty := v.ty.unqual
+    let align := ((← layoutOf? ty.ty).map (·.align)).getD 1
+    modifyFn fun c => { c with usedNames := c.usedNames.insert tmp }
+    addLocal { name := tmp, type := ty, align, loc := v.loc }
+    let lv := mkE (.var (.local tmp)) ty .lvalue v.loc
+    pre := pre.push (.init tmp #[.store #[] v])
+    out := out.set! i (.store p (mkE (.conv .lvalue lv false false) ty .rvalue v.loc))
+  return (pre, out)
 
 /-- Initialise the subobject at `p` from one list element; an expression
 for an aggregate subobject descends into its first subobject (brace
@@ -2960,7 +2986,8 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   | none => return bstmts.push (.init un #[])
   | some i =>
     let tree ← elabInitializer t i pre
-    return bstmts.push (.init un (nonEmptySteps (← autoSteps pos t tree)))
+    let (pre, steps) ← hoistSelfReads un (nonEmptySteps (← autoSteps pos t tree))
+    return bstmts ++ pre |>.push (.init un steps)
 
 /-- A block-scope static object of variably modified type `t`: a global of
 type `gt` (`staticVMType?`), referred to with type `t` (`FnCtx.staticViews`),
@@ -3310,6 +3337,10 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
                   if let some nm := declaratorName decl then
                     if let some (.local u _) ← lookupOrdinary nm then
                       if !objs.contains u then objs := objs.push u
+              -- And the temporaries of their initialisers (`hoistSelfReads`).
+              for st in ss do
+                if let .init x _ := st then
+                  if x.startsWith "__initv" && !objs.contains x then objs := objs.push x
               -- C11 6.8.5p3: it declares objects (GCC rejects one that
               -- declares only a tag).
               if objs.isEmpty then

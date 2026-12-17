@@ -1244,6 +1244,34 @@ def initOrderTests : List TestCase :=
        fun e => match e.node with
          | .compoundLit _ steps => some (steps.toList.map stepShape)
          | _ => none) [["s2", "s0", "z1"]],
+   -- The order of the stores is observable only through volatile
+   -- accesses: the values are evaluated before the stores, which write
+   -- disjoint subobjects. So the order is checked on the steps: sorted back
+   -- into layout order (by path), they differ.
+   check "list order: not layout order, for a volatile object"
+     (let got := shapes "void f(void) { volatile int v[3] = { [2] = 1, [0] = 2, [1] = 3 }; }" "f" "v"
+      got == ["s2", "s0", "s1"] && got.mergeSort (· ≤ ·) != got),
+   checkEq "list order: explicit empty braces are at their place (C23)"
+     (shapes "void f(void) { volatile int a[3] = { [1] = 1, [0] = 2, [2] = {} }; }" "f" "a")
+     ["s1", "s0", "z2"],
+   checkEq "list order: empty braces then an implicit zero"
+     (shapes "struct P { int x, y; }; void f(void) { struct P p[2] = { [1] = {}, [0].y = 1 }; }" "f" "p")
+     ["z0.m0", "z1", "s0.m1"],
+   -- A value that names the object, after the first step, is evaluated
+   -- into a temporary first, so that the steps performed one by one (as
+   -- the --emit=c output does) evaluate it before every store, as the
+   -- interpreter does.
+   checkEq "a value naming the object is evaluated first"
+     (shapes "int f(void) { int a[2] = { [1] = 1, [0] = (a[1] = 9, 2) }; return a[1]; }" "f" "__initv.0")
+     ["s"],
+   checkEq "a value naming the object, in the interpreter"
+     (exits "int main(void) { int a[2] = { [1] = 1, [0] = (a[1] = 9, 2) }; return a[1]; }")
+     ["exit 1"],
+   checkEq "a value naming the object in a for clause, in the interpreter"
+     (exits "int main(void) { int r = 0;
+               for (int b[2] = { [1] = 1, [0] = (b[1] = 7, 2) }; b[1] == 1; b[1] = 0) r = b[1];
+               return r; }")
+     ["exit 1"],
    -- The example of issue #166: `a[1]`'s initialiser writes 9 into `a[0]`,
    -- whose own initialisation, later in the list, gives it 1.
    checkEq "list order in the interpreter: the issue's example"

@@ -741,7 +741,14 @@ requirement `hardwarefloat`).
   array that reads it assigns it, now in list order). Static initialisers
   (`GlobalInit`) are not affected: they have no observable order. A
   consumer that sorted the steps, or relied on layout order, must take
-  them as they are (docs/AST.md, *Initialisers*).
+  them as they are (docs/AST.md, *Initialisers*). Explicit empty braces
+  (`{}`, C23) give a `zero` step at their place in the list. A value
+  after the first step that names the object being initialised is now
+  evaluated first, into a temporary `__initv.N` initialised by its own
+  `init` statement just before the object's (in a `for` statement's first
+  clause, one of the `ForInit.decl` objects), so that performing the steps
+  one by one, each value at its store, gives the results of evaluating
+  all the values before the stores.
 
 - **CI has two tiers** (decision 32): per-push CI runs the build, the
   audit and `scripts/test.sh --quick`; the nightly workflow runs the full
