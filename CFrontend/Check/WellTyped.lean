@@ -961,6 +961,69 @@ def forInitsBody : List Stmt → Bool
   | s :: ss => forInitsS s && forInitsBody ss
 end
 
+mutual
+/-- The buffer forms of the atomic nodes (`buffer`, GCC's generic builtins,
+which copy bytes) are where their results are bytes for a buffer: a load
+or exchange is the right operand of an assignment to the result buffer,
+whose value is discarded, `(void)(*r = node)`; a store has type `void`.
+Their results are used nowhere else. -/
+def bufferFormsE : Expr → Bool
+  | .mk (.conv .toVoid (.mk (.assign rd (.mk (.atomicLoad x _ true) _ _ _)) _ _ _) _ _) _ _ _ =>
+    bufferFormsE rd && bufferFormsE x
+  | .mk (.conv .toVoid (.mk (.assign rd (.mk (.atomicExchange x v _ true) _ _ _)) _ _ _) _ _) _ _ _ =>
+    bufferFormsE rd && bufferFormsE x && bufferFormsE v
+  | .mk (.atomicStore x v _ true) T _ _ => (T.ty matches .void) && bufferFormsE x && bufferFormsE v
+  | .mk n _ _ _ => bufferFormsN n
+def bufferFormsN : ExprNode → Bool
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
+  | .alignofType .. => true
+  | .atomicLoad e _ b => !b && bufferFormsE e
+  | .atomicExchange a v _ b => !b && bufferFormsE a && bufferFormsE v
+  | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
+  | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e =>
+    bufferFormsE e
+  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
+  | .atomicStore a b _ _ | .atomicRMW _ a b _ _ =>
+    bufferFormsE a && bufferFormsE b
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c
+  | .vmPtrCompoundAssign a b c _ =>
+    bufferFormsE a && bufferFormsE b && bufferFormsE c
+  | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
+    bufferFormsE a && bufferFormsE b
+  | .atomicFence _ | .atomicSignalFence _ => true
+  | .call f ⟨args⟩ _ => bufferFormsE f && bufferFormsEs args
+  | .builtin _ ⟨args⟩ _ _ => bufferFormsEs args
+  | .compoundLit _ ⟨steps⟩ => bufferFormsIs steps
+  | .stmtExpr _ ⟨body⟩ v => bufferFormsSs body && bufferFormsO v
+def bufferFormsO : Option Expr → Bool
+  | none => true
+  | some e => bufferFormsE e
+def bufferFormsEs : List Expr → Bool
+  | [] => true
+  | e :: es => bufferFormsE e && bufferFormsEs es
+def bufferFormsIs : List InitStep → Bool
+  | [] => true
+  | .store _ v :: ss => bufferFormsE v && bufferFormsIs ss
+  | _ :: ss => bufferFormsIs ss
+def bufferFormsS : Stmt → Bool
+  | .expr e => bufferFormsE e
+  | .init _ ⟨steps⟩ => bufferFormsIs steps
+  | .block _ ⟨body⟩ => bufferFormsSs body
+  | .ite c a b => bufferFormsE c && bufferFormsS a && bufferFormsS b
+  | .while c s | .switch c s | .doWhile s c => bufferFormsE c && bufferFormsS s
+  | .for c st s _ => bufferFormsO c && bufferFormsO st && bufferFormsS s
+  | .case _ _ s | .default s | .label _ s => bufferFormsS s
+  | .ret e => bufferFormsO e
+  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .pragma _ => true
+  | .vlaBound _ e | .vlaAlloc _ e _ => bufferFormsE e
+  | .vlaExit _ j => bufferFormsS j
+  | .asm _ ⟨outs⟩ ⟨ins⟩ => bufferFormsEs outs && bufferFormsEs ins
+def bufferFormsSs : List Stmt → Bool
+  | [] => true
+  | s :: ss => bufferFormsS s && bufferFormsSs ss
+end
+
 /-- A `case` range or `default` label. -/
 inductive CaseLabel where
   | range (lo hi : Int)
@@ -3637,6 +3700,9 @@ structure FunctionBodyWT (t : Target) (p : Program) (f : FunctionDecl) (b : Func
   /-- Each `for` with a first clause ends the body of a block, which holds
   the clause (`forInitsS`). -/
   forInits : forInitsS b.body = true
+  /-- The buffer forms of the atomic nodes have the results their
+  semantics gives (`bufferFormsS`). -/
+  bufferForms : bufferFormsS b.body = true
   body : StmtWT (Env.ofFunction t p f b) b.body
 
 /-- A function: its type resolves; it has a body only if the translation

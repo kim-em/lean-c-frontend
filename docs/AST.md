@@ -2131,7 +2131,11 @@ checker requires it), whose bytes are stored; `expected` is compared and
 written as bytes; and the value of `atomicLoad` and `atomicExchange`, the
 right operand of the assignment to the result buffer (`*r = node`), is
 the object's bytes, which the assignment copies. Without it, the
-operations read and write values of the non-atomic type.
+operations read and write values of the non-atomic type. The checker
+requires these shapes: a buffer load or exchange only as the right
+operand of an assignment whose value is discarded, `(void)(*r = node)`,
+and a buffer store of type `void` (`Check.bufferFormsS`), so that no
+operator takes the bytes as a value.
 
 **Plain operators on atomic objects** are sequentially consistent atomic
 operations (6.5.2.4p2, 6.5.16.1p2, 6.5.16.2p3): reading is `atomicLoad`,

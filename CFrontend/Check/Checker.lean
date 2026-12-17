@@ -1943,6 +1943,8 @@ def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
     req (isBlockStmt b.body) f.loc s!"function '{f.name}': the body is not a block"
     req (forInitsS b.body) f.loc
       s!"function '{f.name}': a for statement with a first clause that does not end its block, or a malformed first clause"
+    req (bufferFormsS b.body) f.loc
+      s!"function '{f.name}': a buffer form of an atomic operation whose result is used other than as a copy to its buffer"
     let bb := bodyBinders b.body
     req (insertFresh {} bb.1).isSome f.loc
       s!"function '{f.name}': a local bound by two blocks or statement expressions"

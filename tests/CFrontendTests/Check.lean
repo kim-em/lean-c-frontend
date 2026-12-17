@@ -1010,12 +1010,16 @@ def discardTests : List TestCase :=
 
 /-! ## The `buffer` forms of the atomic nodes (#154) -/
 
-/-- `void f(int x) { int y; ... }`, with `stmt` on `y` and `x`. -/
+/-- `void f(int x) { int y, z; ... }`, with `stmt` on `y`, `z` and `x`. -/
 def atomicBody (s : Stmt) : Program :=
-  prog #[fn "f" (.mk voidT [intT] false true) #[param "x" intT] #[var "y" intT]
-    (some (.block #["y"] #[s, .ret none]))]
+  prog #[fn "f" (.mk voidT [intT] false true) #[param "x" intT] #[var "y" intT, var "z" intT]
+    (some (.block #["y", "z"] #[s, .ret none]))]
 def yL := local_ "y" intT
 def xL := local_ "x" intT
+def zL := local_ "z" intT
+/-- `(void)(z = node)`, the copy of a buffer form's result to its buffer. -/
+def toZ (node : ExprNode) : Stmt :=
+  .expr (e (.conv .toVoid (e (.assign zL (e node intT)) intT) false false) voidT)
 
 def bufferTests : List TestCase :=
   [pass "a buffer store of a buffer's lvalue conversion"
@@ -1024,10 +1028,22 @@ def bufferTests : List TestCase :=
      (atomicBody (.expr (e (.atomicStore yL (ic 1) .seqCst false) voidT))),
    reject "a buffer store of a constant"
      (atomicBody (.expr (e (.atomicStore yL (ic 1) .seqCst true) voidT))),
-   pass "a buffer exchange of a buffer's lvalue conversion"
-     (atomicBody (.expr (e (.atomicExchange yL (rd xL) .seqCst true) intT))),
+   pass "a buffer exchange of a buffer's lvalue conversion, copied to a buffer"
+     (atomicBody (toZ (.atomicExchange yL (rd xL) .seqCst true))),
    reject "a buffer exchange of a constant"
-     (atomicBody (.expr (e (.atomicExchange yL (ic 1) .seqCst true) intT))),
+     (atomicBody (toZ (.atomicExchange yL (ic 1) .seqCst true))),
+   reject "a buffer exchange whose result is not copied to a buffer"
+     (atomicBody (.expr (e (.atomicExchange yL (rd xL) .seqCst true) intT))),
+   pass "an exchange that is not a buffer form, its result used"
+     (atomicBody (.expr (e (.arith .add (.signed 32) (e (.atomicExchange yL (rd xL) .seqCst false) intT) (ic 1) false) intT))),
+   pass "a buffer load copied to a buffer"
+     (atomicBody (toZ (.atomicLoad yL .seqCst true))),
+   reject "a buffer load whose result is added to (must be copied to a buffer)"
+     (atomicBody (.expr (e (.arith .add (.signed 32) (e (.atomicLoad yL .seqCst true) intT) (ic 1) false) intT))),
+   pass "a load that is not a buffer form, its result added to"
+     (atomicBody (.expr (e (.arith .add (.signed 32) (e (.atomicLoad yL .seqCst false) intT) (ic 1) false) intT))),
+   reject "a valued buffer store"
+     (atomicBody (.expr (e (.atomicStore yL (rd xL) .seqCst true) intT))),
    pass "a buffer compare-exchange of a buffer's lvalue conversion"
      (atomicBody (.expr (e (.atomicCompareExchange yL xL (rd xL) false .seqCst .seqCst true)
        (ty (.int .bool))))),
