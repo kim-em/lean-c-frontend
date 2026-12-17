@@ -407,15 +407,26 @@ printf '#!/bin/sh\nexec cc -funsigned-char "$@"\n' > ucc; chmod +x ucc
 expect abi-unsigned-char 1 "__CHAR_UNSIGNED__" - -- --cc=./ucc empty.c
 
 # The environment of the host compiler: C locale, no LANG/LANGUAGE and no
-# include-path variables.
-printf '#!/bin/sh\nenv >> "%s/cc-env.txt"\necho ---- >> "%s/cc-env.txt"\nexec cc "$@"\n' "$WORK" "$WORK" > envcc
+# include-path variables. The host runs several times, some at once, so the
+# wrapper writes one file per run (lean-c-frontend#67: appends to one file
+# interleaved under load). A large variable makes each environment longer
+# than one write, so appends to a shared file would interleave every time.
+mkdir cc-env
+printf '#!/bin/sh\nf=$(mktemp "%s/cc-env/run.XXXXXX") || exit 1\nenv > "$f"\nexec cc "$@"\n' "$WORK" > envcc
 chmod +x envcc
+LCF_ENV_PAD=$(head -c 100000 /dev/zero | tr '\0' x) \
 LC_ALL=de_DE.UTF-8 LANG=de_DE.UTF-8 LANGUAGE=de CPATH=/x C_INCLUDE_PATH=/y \
   CPLUS_INCLUDE_PATH=/z OBJC_INCLUDE_PATH=/w "$BIN" --cpp=external --cc=./envcc needfoo.c > /dev/null 2>&1
-runs=$(grep -c -- '^----$' cc-env.txt)
-if [ "$runs" -ge 5 ] && [ "$(grep -c '^LC_ALL=C$' cc-env.txt)" = "$runs" ] \
-    && ! grep -qE '^(LANG|LANGUAGE|CPATH|C_INCLUDE_PATH|CPLUS_INCLUDE_PATH|OBJC_INCLUDE_PATH)=' cc-env.txt; then
-  pass=$((pass+1)); else fail=1; echo "FAIL host environment ($runs runs)"; grep -E '^(LC_|LANG|CPATH|C_INC|CPLUS|OBJC)' cc-env.txt; fi
+runs=$(find cc-env -type f | wc -l)
+# Each run's file has exactly one `LC_ALL=C` line and none of the removed
+# variables.
+bad=0
+for f in cc-env/*; do
+  [ "$(grep -c '^LC_ALL=C$' "$f")" = 1 ] && [ "$(grep -c '^LC_ALL=' "$f")" = 1 ] || bad=$((bad+1))
+  grep -qE '^(LANG|LANGUAGE|CPATH|C_INCLUDE_PATH|CPLUS_INCLUDE_PATH|OBJC_INCLUDE_PATH)=' "$f" && bad=$((bad+1))
+done
+if [ "$runs" -ge 5 ] && [ $bad = 0 ]; then
+  pass=$((pass+1)); else fail=1; echo "FAIL host environment ($runs runs, $bad bad)"; cat cc-env/* | grep -E '^(LC_|LANG|CPATH|C_INC|CPLUS|OBJC)'; fi
 # Under a German locale the host's messages are still parsed.
 if locale -a 2>/dev/null | grep -qiE '^de_DE\.utf-?8$'; then
   LC_ALL=de_DE.UTF-8 LANG=de_DE.UTF-8 LANGUAGE=de "$BIN" --cpp=external needfoo.c > out.txt 2> err.txt; got=$?
