@@ -149,7 +149,7 @@ def predefinedMacros (t : Target) (d : Dialect) (f : Features := Features.curren
     obj "__LEAN_C_FRONTEND_PATCHLEVEL__" (toString vc),
     obj "__GNUC__" (toString ga), obj "__GNUC_MINOR__" (toString gb),
     obj "__GNUC_PATCHLEVEL__" (toString gc),
-    obj "__VERSION__" s!"\"LeanCFrontend {versionString} (GNU C {ga}.{gb}.{gc} compatible)\"",
+    obj "__VERSION__" s!"\"CFrontend {versionString} (GNU C {ga}.{gb}.{gc} compatible)\"",
     obj "__GNUC_STDC_INLINE__" "1",
     obj "__NO_INLINE__" "1",
     obj "__FINITE_MATH_ONLY__" "0"]

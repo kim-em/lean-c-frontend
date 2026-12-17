@@ -42,7 +42,7 @@ namespace LeanCFrontend.Headers
 def tgmath : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
    Released under the Apache License 2.0, see the file LICENSE. */
 
-/* <tgmath.h> for LeanCFrontend: the type-generic macros of C11 and C17
+/* <tgmath.h> for CFrontend: the type-generic macros of C11 and C17
    7.25, for real floating, complex and integer arguments.
 
    The macros of 7.25p4 select the complex function of <complex.h> when
@@ -207,7 +207,7 @@ integer constant. -/
 def float : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
    Released under the Apache License 2.0, see the file LICENSE. */
 
-/* <float.h> for LeanCFrontend: the host compiler's <float.h>, which
+/* <float.h> for CFrontend: the host compiler's <float.h>, which
    takes its values from the frontend's predefined macros, with one
    change.
 
@@ -232,7 +232,7 @@ def float : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserv
 def complex : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
    Released under the Apache License 2.0, see the file LICENSE. */
 
-/* <complex.h> for LeanCFrontend: the host's <complex.h>, with the macros
+/* <complex.h> for CFrontend: the host's <complex.h>, with the macros
    CMPLX, CMPLXF and CMPLXL of C11 7.3.9.3, which glibc defines only for
    GCC 4.7 and later, and the frontend presents itself as GCC 4.2.1
    (docs/PREPROCESSING.md). They are __builtin_complex, as in glibc, so
@@ -258,7 +258,7 @@ def complex : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights rese
 def limits : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
    Released under the Apache License 2.0, see the file LICENSE. */
 
-/* <limits.h> for LeanCFrontend: the host compiler's <limits.h>, which
+/* <limits.h> for CFrontend: the host compiler's <limits.h>, which
    takes its values from the frontend's predefined macros, with one
    change.
 
@@ -286,7 +286,7 @@ on `__builtin_va_start`. -/
 def stdarg : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
    Released under the Apache License 2.0, see the file LICENSE. */
 
-/* <stdarg.h> for LeanCFrontend: the host compiler's <stdarg.h>, with one
+/* <stdarg.h> for CFrontend: the host compiler's <stdarg.h>, with one
    change in C23.
 
    In C23, va_start takes the va_list and any further arguments, which are
@@ -317,7 +317,7 @@ where the host's has none. -/
 def stddef : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
    Released under the Apache License 2.0, see the file LICENSE. */
 
-/* <stddef.h> for LeanCFrontend: the host compiler's <stddef.h>, with one
+/* <stddef.h> for CFrontend: the host compiler's <stddef.h>, with one
    addition in C23.
 
    C23 7.21 declares nullptr_t, the type of nullptr, in <stddef.h>. GCC 13
@@ -354,7 +354,7 @@ macros of C11 7.12.3 and 7.12.14 on functions written in C. -/
 def math : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
    Released under the Apache License 2.0, see the file LICENSE. */
 
-/* <math.h> for LeanCFrontend: glibc's <math.h>, with the macros of C11
+/* <math.h> for CFrontend: glibc's <math.h>, with the macros of C11
    7.12.3 (fpclassify, isfinite, isinf, isnan, isnormal, signbit) and 7.12.14
    (isgreater, isgreaterequal, isless, islessequal, islessgreater,
    isunordered) defined here.
@@ -677,7 +677,7 @@ def features : String :=
   "/* Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
    Released under the Apache License 2.0, see the file LICENSE. */
 
-/* Included first by every preprocessing command of LeanCFrontend
+/* Included first by every preprocessing command of CFrontend
    (-include). The host preprocessor evaluates __has_builtin,
    __has_extension and __has_feature itself, for the host compiler; here
    they are redefined to describe this frontend (docs/PREPROCESSING.md,

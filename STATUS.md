@@ -722,7 +722,7 @@ requirement `hardwarefloat`).
   root and the namespace are now `LeanCFrontend`, and the test library is
   `LeanCFrontendTests`. Write `import LeanCFrontend`,
   `LeanCFrontend.elaborate` and so on. This undoes the clash with another
-  library that also declares `namespace CFrontend`. The repository, the
+  library that also declares `namespace LeanCFrontend`. The repository, the
   CLI (`lean-cfront`), the `CFRONTEND_*` environment variables, the cache
   directories and the JSON format tag `cfrontend/ast` keep their names.
 - **The AST is no longer frozen** (decision 36, which replaces the freeze
