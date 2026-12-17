@@ -1428,7 +1428,11 @@ for this repository go under `tests/` (Apache-2.0).
    - the interpreter: the elaborated AST run by `Interp`;
    - the round trip: `lean-cfront --emit=c` followed by `gcc -O0`
      (except for the two cases that `--emit=c` refuses, *Outputs*,
-     whose fixtures expect that refusal).
+     whose fixtures expect that refusal), and, for the profile that
+     `verified_extern`'s `clang` level uses, also followed by the
+     Clang bundled with the pinned Lean toolchain at that level's pinned
+     flags, since that level compiles the printed frozen AST with it (a
+     `[from verified_extern]` request).
 
    The observations (stdout and exit code) must be permitted by the
    interpreter's set, and must agree among GCC, the core (where it runs)
