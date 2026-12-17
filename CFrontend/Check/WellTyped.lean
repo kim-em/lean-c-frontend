@@ -565,12 +565,18 @@ def typeBounds : CType → List String
   | .atomic b _ _ => typeBounds b
   | _ => []
 
+/-- The base of an atomic type, and any other type itself. -/
+def atomicBase : CType → CType
+  | .atomic b _ _ => b
+  | ty => ty
+
 /-- A parameter type that is compatible with its default argument promotion
 (6.7.6.3p15): not `float`, and an integer or enumerated type only if the
-integer promotions leave its kind unchanged. -/
+integer promotions leave its kind unchanged; an atomic type when its base
+is (its promotion is the atomic version of its base's, `knrPromote`). -/
 def SelfPromoting (t : Target) (p : Program) (ty : CType) : Prop :=
-  ty ≠ .float .float ∧
-  match intKindOf p ty with
+  atomicBase ty ≠ .float .float ∧
+  match intKindOf p (atomicBase ty) with
   | some k => promoteKind t k = k
   | none => True
 

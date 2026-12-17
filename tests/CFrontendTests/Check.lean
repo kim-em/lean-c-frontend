@@ -1035,8 +1035,28 @@ def bufferTests : List TestCase :=
      (atomicBody (.expr (e (.atomicCompareExchange yL xL (ic 1) false .seqCst .seqCst true)
        (ty (.int .bool)))))]
 
+/-! ## Atomic parameters and unprototyped function types (#159) -/
+
+/-- `void f(void) { (void)g; }`, with `g` declared `int g(a)` but
+designated with the compatible type `int ()` (as after a later
+declaration `int g();`). -/
+def unprotoConv (a : QualType) : Program :=
+  let gt : FunType := .mk intT [a] false true
+  let knr : FunType := .mk intT [] false false
+  let g := e (.conv .functionDecay (lv (.var (.global "g")) (ty (.function knr))) false false)
+    (ptr (ty (.function knr)))
+  prog #[fn "g" gt, fn "f" (.mk voidT [] false true) #[] #[]
+    (some (.block #[] #[.expr (e (.conv .toVoid g false false) voidT), .ret none]))]
+
+def selfPromotingTests : List TestCase :=
+  [pass "int (_Atomic int) is compatible with int ()" (unprotoConv (ty (.atomic (.int .int) 4 4))),
+   reject "int (_Atomic short) is not compatible with int ()"
+     (unprotoConv (ty (.atomic (.int .short) 2 2))),
+   reject "int (_Atomic float) is not compatible with int ()"
+     (unprotoConv (ty (.atomic (.float .float) 4 4)))]
+
 def suites : List (String × List TestCase) :=
-  [("checker: atomic buffer forms", bufferTests), ("checker: common symbols", commonTests), ("checker: int f(int x)", addOneTests), ("checker: static initialisers", initTests),
+  [("checker: atomic self-promotion", selfPromotingTests), ("checker: atomic buffer forms", bufferTests), ("checker: common symbols", commonTests), ("checker: int f(int x)", addOneTests), ("checker: static initialisers", initTests),
    ("checker: bit-fields", bitTests),
    ("checker: bit-field promotion", bitPromotionTests), ("checker: calls", callTests),
    ("checker: jumps", jumpTests), ("checker: statement expressions", seTests),
