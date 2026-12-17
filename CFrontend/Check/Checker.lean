@@ -750,16 +750,6 @@ def compatParamsB (t : Target) (p : Program) : List QualType → List QualType �
   | _, _ => false
 end
 
-/-- Decide `ParamsOK` (sound: `paramsOKB_sound`). -/
-def paramsOKB (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBody) : Bool :=
-  (!f.type.prototyped || (b.params.size == f.type.params.length &&
-    (b.params.toList.zip f.type.params).all fun pq => compatB t p pq.1.incoming.ty pq.2.ty)) &&
-  decide (∀ pa ∈ b.params.toList,
-    tyOK t p pa.incoming.ty = true ∧
-    pa.incoming.ty.erase =
-      (if b.knr then knrPromote t p pa.var.type.ty else pa.var.type.ty).erase ∧
-    outerBoundOK t p (bodyEntryBounds (b.params.toList.map (·.var.name)) b.body) pa = true)
-
 /-- Decide `PointeesCompatible`. -/
 def ptrPairCompat (t : Target) (p : Program) : CType → CType → Bool
   | .pointer a, .pointer b => compatB t p a.ty b.ty
@@ -1085,6 +1075,139 @@ def vmPointeeSizeB (Γ : Env) (sz : Expr) : CType → Bool
   | .pointer q => isVLATy q.ty && vlaSizeB Γ.target Γ.prog q.ty sz
   | _ => false
 
+/-! ## Properties of the types of a program, on shared types
+
+The types of the typedefs and objects of a program share their components
+(`TypeMemo`): a chain of typedefs, each adding a level to the one before
+(`typedef T1 *T2; ...`), makes each type as deep as the chain, and many
+objects may share one large type, so deciding `tyOK` and `isVMTy` by walking
+each type takes time quadratic in the chain (issue #88). `globalTypes` and
+`nonVMTypes` decide them once per node of these types (`TypeMemo.query`,
+keyed by address, iterative; a type of at most 16 nodes directly,
+`TypeMemo.ask`), and `checkGlobal`, `vmStaticsOK` and the
+typedef check look the types up there (`tyOKQ`, `isVMTyQ`), which is the
+property itself whatever the memo holds (`tyOKQ_eq`, `isVMTyQ_eq`).
+Likewise in a function, `checkFunction` decides its type and its objects'
+types through memos (`Ctx.tys`, `Ctx.vms`), which the check of every
+expression node looks its type up in (`commonFast`): a parameter type, or a
+local typedef, shared by many parameters or objects is decided once, not
+once per use (issue #151). -/
+
+/-- `tyOK` at a node, without its components. -/
+def tyHere (t : Target) (p : Program) : CType → Bool
+  | .int k => k.wf
+  | .enum id => decide (id < p.enums.size)
+  | .composite id => decide (id < p.composites.size)
+  | .atomic b sz al => atomicTyOK t p b sz al
+  | _ => true
+
+/-- The components `tyOK` walks. -/
+def tyChildren : CType → List CType
+  | .array q _ | .pointer q => [q.ty]
+  | .function (.mk r ps _ _) => r.ty :: ps.map QualType.ty
+  | .atomic b _ _ => [b]
+  | _ => []
+
+open TypeMemo in
+/-- `tyOK`, node by node. -/
+def tyDag (t : Target) (p : Program) : DagProp where
+  here := tyHere t p
+  children := tyChildren
+  children_lt c := by
+    have hl : ∀ ps : List QualType, sizeSum (ps.map QualType.ty) < sizeOf ps := by
+      intro ps
+      induction ps with
+      | nil => simp [sizeSum]
+      | cons q qs ih =>
+        obtain ⟨t, _, _⟩ := q
+        simp only [List.map_cons, sizeSum, QualType.ty, List.cons.sizeOf_spec,
+          QualType.mk.sizeOf_spec]
+        omega
+    rcases c with _ | _ | _ | _ | _ | ⟨⟨t, _, _⟩⟩ | ⟨⟨t, _, _⟩, _⟩ | ⟨⟨⟨t, _, _⟩, ps, _, _⟩⟩ | _ | _ | _
+    all_goals simp only [tyChildren, sizeSum, QualType.ty, CType.pointer.sizeOf_spec, CType.array.sizeOf_spec,
+      CType.function.sizeOf_spec, CType.atomic.sizeOf_spec, FunType.mk.sizeOf_spec,
+      QualType.mk.sizeOf_spec]
+    all_goals first | omega | (have := hl ps; omega) | (simp; omega) | simp
+
+theorem tyDag_here (t : Target) (p : Program) : (tyDag t p).here = tyHere t p := rfl
+theorem tyDag_children (t : Target) (p : Program) : (tyDag t p).children = tyChildren := rfl
+
+mutual
+theorem tyDag_holds (t : Target) (p : Program) : ∀ c, (tyDag t p).holds c = tyOK t p c
+  | .pointer (.mk c _ _) | .array (.mk c _ _) _ => by
+    rw [TypeMemo.DagProp.holds_eq]
+    simp [tyDag_here, tyDag_children, tyHere, tyChildren, tyOK, qtyOK, QualType.ty, tyDag_holds t p c]
+  | .function (.mk (.mk r _ _) ps _ _) => by
+    rw [TypeMemo.DagProp.holds_eq]
+    simp only [tyDag_here, tyDag_children, tyHere, tyChildren, tyOK, funTyOK, qtyOK, QualType.ty, List.all_cons, tyDag_holds t p r,
+      tyDag_params t p ps, Bool.true_and]
+  | .atomic b sz al => by
+    rw [TypeMemo.DagProp.holds_eq]
+    simp only [tyDag_here, tyDag_children, tyHere, tyChildren, tyOK, List.all_cons, List.all_nil, tyDag_holds t p b, Bool.and_true]
+    rw [Bool.and_comm]
+  | .void | .int _ | .enum _ | .float _ | .complex _ | .composite _ | .nullptr => by
+    rw [TypeMemo.DagProp.holds_eq]; simp [tyDag_here, tyDag_children, tyHere, tyChildren, tyOK]
+theorem tyDag_params (t : Target) (p : Program) :
+    ∀ ps, (ps.map QualType.ty).all (tyDag t p).holds = qtysOK t p ps
+  | [] => by simp [qtysOK]
+  | .mk c _ _ :: ps => by
+    simp only [List.map_cons, List.all_cons, qtysOK, qtyOK, QualType.ty, tyDag_holds t p c,
+      tyDag_params t p ps]
+end
+
+theorem vmDag_holds : ∀ c, TypeMemo.vmDag.holds c = !isVMTy c
+  | .pointer (.mk c _ _) => by
+    rw [TypeMemo.DagProp.holds_eq]
+    simp [TypeMemo.vmDag_here, TypeMemo.vmDag_children, TypeMemo.vmHere, TypeMemo.vmChildren, isVMTy, QualType.ty, vmDag_holds c]
+  | .array (.mk c _ _) n => by
+    rw [TypeMemo.DagProp.holds_eq]
+    cases n <;> simp [TypeMemo.vmDag_here, TypeMemo.vmDag_children, TypeMemo.vmHere, TypeMemo.vmChildren, isVMTy, QualType.ty, ArrayLen.nonConst, vmDag_holds c]
+  | .function (.mk (.mk r _ _) _ _ _) => by
+    rw [TypeMemo.DagProp.holds_eq]
+    simp [TypeMemo.vmDag_here, TypeMemo.vmDag_children, TypeMemo.vmHere, TypeMemo.vmChildren, isVMTy, QualType.ty, FunType.ret, vmDag_holds r]
+  | .atomic b _ _ => by
+    rw [TypeMemo.DagProp.holds_eq]
+    simp [TypeMemo.vmDag_here, TypeMemo.vmDag_children, TypeMemo.vmHere, TypeMemo.vmChildren, isVMTy, vmDag_holds b]
+  | .void | .int _ | .enum _ | .float _ | .complex _ | .composite _ | .nullptr => by
+    rw [TypeMemo.DagProp.holds_eq]; simp [TypeMemo.vmDag_here, TypeMemo.vmDag_children, TypeMemo.vmHere, TypeMemo.vmChildren, isVMTy]
+
+/-- The nodes of the types of the typedefs and objects, decided well formed
+or not. -/
+def globalTypes (t : Target) (p : Program) : TypeMemo.Cache (tyDag t p) :=
+  p.globals.foldl (fun S g => (TypeMemo.ask _ S g.type.ty).1.2)
+    (p.typedefs.foldl (fun S td => (TypeMemo.ask _ S td.2.ty).1.2) (TypeMemo.Cache.empty _))
+
+/-- The nodes of the types of the objects, decided variably modified or
+not. -/
+def nonVMTypes (p : Program) : TypeMemo.Cache TypeMemo.vmDag :=
+  p.globals.foldl (fun S g => (TypeMemo.ask _ S g.type.ty).1.2) (TypeMemo.Cache.empty _)
+
+/-- `tyOK t p q.ty`, through the memo. -/
+def tyOKQ {t : Target} {p : Program} (S : TypeMemo.Cache (tyDag t p)) (q : QualType) : Bool :=
+  (TypeMemo.ask _ S q.ty).1.1
+
+theorem tyOKQ_eq {t : Target} {p : Program} (S : TypeMemo.Cache (tyDag t p)) (q : QualType) :
+    tyOKQ S q = tyOK t p q.ty := by
+  rw [tyOKQ, TypeMemo.ask_eq, tyDag_holds]
+
+/-- `isVMTy q.ty`, through the memo. -/
+def isVMTyQ (S : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) : Bool :=
+  !(TypeMemo.ask _ S q.ty).1.1
+
+theorem isVMTyQ_eq (S : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) :
+    isVMTyQ S q = isVMTy q.ty := by
+  rw [isVMTyQ, TypeMemo.ask_eq, vmDag_holds, Bool.not_not]
+
+/-- A type that is not variably modified reads no hidden bounds. -/
+theorem typeBounds_of_not_vm : ∀ c, isVMTy c = false → typeBounds c = []
+  | .array (.mk e _ _) n, h => by
+    cases n <;> simp_all [isVMTy, typeBounds, ArrayLen.nonConst, typeBounds_of_not_vm e]
+  | .pointer (.mk e _ _), h => by simp_all [isVMTy, typeBounds, typeBounds_of_not_vm e]
+  | .function (.mk (.mk r _ _) _ _ _), h => by simp_all [isVMTy, typeBounds, typeBounds_of_not_vm r]
+  | .atomic b _ _, h => by simp_all [isVMTy, typeBounds, typeBounds_of_not_vm b]
+  | .void, _ | .int _, _ | .enum _, _ | .float _, _ | .complex _, _ | .composite _, _
+  | .nullptr, _ => by simp [typeBounds]
+
 /-! ## Contexts -/
 
 /-- The arrays of a last statement that frees them. -/
@@ -1124,6 +1247,12 @@ structure Ctx where
   fnName : String := ""
   /-- `constTable` of the program. -/
   consts : Array Bool := #[]
+  /-- The nodes of the types of the enclosing function and its objects,
+  decided well formed or not (`checkFunction`), for `commonFast`. Any memo
+  gives the same answers (`tyOKQ_eq`). -/
+  tys : TypeMemo.Cache (tyDag env.target env.prog) := TypeMemo.Cache.empty _
+  /-- Those nodes, decided variably modified or not (`isVMTyQ_eq`). -/
+  vms : TypeMemo.Cache TypeMemo.vmDag := TypeMemo.Cache.empty _
 
 /-- The context after statement `s` of a body (`Env.after`). Only the
 statements that begin a variably modified declaration's scope change it;
@@ -1174,7 +1303,35 @@ def common (T : QualType) (cat : ValueCat) (loc : SrcPos) : Check :=
   req (decide (Common C.env T cat)) loc
     (C.fnMsg "type refers to a missing composite or enum, or a long double value")
 
+/-- `common`, deciding `tyOK` and whether the type reads hidden bounds
+through the memos of the function (`Ctx.tys`, `Ctx.vms`), so that a node
+of a type that many expressions share is decided once (the type of an
+object, a parameter type of a function pointer's type; issue #151), and
+not walked again for each expression. -/
+def commonFast (T : QualType) (cat : ValueCat) (loc : SrcPos) : Check :=
+  req (tyOKQ C.tys T &&
+      decide ((cat = .rvalue → (T.ty = .float .longDouble → C.env.target.longDoubleValues = true) ∧
+        T.ty ≠ .complex .longDouble ∧ T.ty.isAtomic = false)) &&
+      (!isVMTyQ C.vms T || decide (∀ b ∈ typeBounds T.ty, b ∈ C.env.scope))) loc
+    (C.fnMsg "type refers to a missing composite or enum, or a long double value")
+
 end
+
+theorem common_eq_commonFast_apply (C : Ctx) (T : QualType) (cat : ValueCat) (loc : SrcPos) :
+    common C T cat loc = commonFast C T cat loc := by
+  have hb : (decide (Common C.env T cat)) = (tyOKQ C.tys T &&
+      decide ((cat = .rvalue → (T.ty = .float .longDouble → C.env.target.longDoubleValues = true) ∧
+        T.ty ≠ .complex .longDouble ∧ T.ty.isAtomic = false)) &&
+      (!isVMTyQ C.vms T || decide (∀ b ∈ typeBounds T.ty, b ∈ C.env.scope))) := by
+    rw [tyOKQ_eq, isVMTyQ_eq]
+    cases hv : isVMTy T.ty
+    · simp [Common, typeBounds_of_not_vm _ hv]
+    · simp [Common, Bool.and_assoc]
+  simp only [common, commonFast, hb]
+
+@[csimp] theorem common_eq_commonFast : @common = @commonFast := by
+  funext C T cat loc
+  exact common_eq_commonFast_apply C T cat loc
 
 mutual
 
@@ -1775,124 +1932,6 @@ def addrOK (tls : List String) : DataItem → Bool
   | .addr s _ => !(tls.contains s)
   | _ => true
 
-/-! ### Properties of the types of a program, on shared types
-
-The types of the typedefs and objects of a program share their components
-(`TypeMemo`): a chain of typedefs, each adding a level to the one before
-(`typedef T1 *T2; ...`), makes each type as deep as the chain, and many
-objects may share one large type, so deciding `tyOK` and `isVMTy` by walking
-each type takes time quadratic in the chain (issue #88). `globalTypes` and
-`nonVMTypes` decide them once per node of these types (`TypeMemo.query`,
-keyed by address, iterative; a type of at most 16 nodes directly,
-`TypeMemo.ask`), and `checkGlobal`, `vmStaticsOK` and the
-typedef check look the types up there (`tyOKQ`, `isVMTyQ`), which is the
-property itself whatever the memo holds (`tyOKQ_eq`, `isVMTyQ_eq`). -/
-
-/-- `tyOK` at a node, without its components. -/
-def tyHere (t : Target) (p : Program) : CType → Bool
-  | .int k => k.wf
-  | .enum id => decide (id < p.enums.size)
-  | .composite id => decide (id < p.composites.size)
-  | .atomic b sz al => atomicTyOK t p b sz al
-  | _ => true
-
-/-- The components `tyOK` walks. -/
-def tyChildren : CType → List CType
-  | .array q _ | .pointer q => [q.ty]
-  | .function (.mk r ps _ _) => r.ty :: ps.map QualType.ty
-  | .atomic b _ _ => [b]
-  | _ => []
-
-open TypeMemo in
-/-- `tyOK`, node by node. -/
-def tyDag (t : Target) (p : Program) : DagProp where
-  here := tyHere t p
-  children := tyChildren
-  children_lt c := by
-    have hl : ∀ ps : List QualType, sizeSum (ps.map QualType.ty) < sizeOf ps := by
-      intro ps
-      induction ps with
-      | nil => simp [sizeSum]
-      | cons q qs ih =>
-        obtain ⟨t, _, _⟩ := q
-        simp only [List.map_cons, sizeSum, QualType.ty, List.cons.sizeOf_spec,
-          QualType.mk.sizeOf_spec]
-        omega
-    rcases c with _ | _ | _ | _ | _ | ⟨⟨t, _, _⟩⟩ | ⟨⟨t, _, _⟩, _⟩ | ⟨⟨⟨t, _, _⟩, ps, _, _⟩⟩ | _ | _ | _
-    all_goals simp only [tyChildren, sizeSum, QualType.ty, CType.pointer.sizeOf_spec, CType.array.sizeOf_spec,
-      CType.function.sizeOf_spec, CType.atomic.sizeOf_spec, FunType.mk.sizeOf_spec,
-      QualType.mk.sizeOf_spec]
-    all_goals first | omega | (have := hl ps; omega) | (simp; omega) | simp
-
-theorem tyDag_here (t : Target) (p : Program) : (tyDag t p).here = tyHere t p := rfl
-theorem tyDag_children (t : Target) (p : Program) : (tyDag t p).children = tyChildren := rfl
-
-mutual
-theorem tyDag_holds (t : Target) (p : Program) : ∀ c, (tyDag t p).holds c = tyOK t p c
-  | .pointer (.mk c _ _) | .array (.mk c _ _) _ => by
-    rw [TypeMemo.DagProp.holds_eq]
-    simp [tyDag_here, tyDag_children, tyHere, tyChildren, tyOK, qtyOK, QualType.ty, tyDag_holds t p c]
-  | .function (.mk (.mk r _ _) ps _ _) => by
-    rw [TypeMemo.DagProp.holds_eq]
-    simp only [tyDag_here, tyDag_children, tyHere, tyChildren, tyOK, funTyOK, qtyOK, QualType.ty, List.all_cons, tyDag_holds t p r,
-      tyDag_params t p ps, Bool.true_and]
-  | .atomic b sz al => by
-    rw [TypeMemo.DagProp.holds_eq]
-    simp only [tyDag_here, tyDag_children, tyHere, tyChildren, tyOK, List.all_cons, List.all_nil, tyDag_holds t p b, Bool.and_true]
-    rw [Bool.and_comm]
-  | .void | .int _ | .enum _ | .float _ | .complex _ | .composite _ | .nullptr => by
-    rw [TypeMemo.DagProp.holds_eq]; simp [tyDag_here, tyDag_children, tyHere, tyChildren, tyOK]
-theorem tyDag_params (t : Target) (p : Program) :
-    ∀ ps, (ps.map QualType.ty).all (tyDag t p).holds = qtysOK t p ps
-  | [] => by simp [qtysOK]
-  | .mk c _ _ :: ps => by
-    simp only [List.map_cons, List.all_cons, qtysOK, qtyOK, QualType.ty, tyDag_holds t p c,
-      tyDag_params t p ps]
-end
-
-theorem vmDag_holds : ∀ c, TypeMemo.vmDag.holds c = !isVMTy c
-  | .pointer (.mk c _ _) => by
-    rw [TypeMemo.DagProp.holds_eq]
-    simp [TypeMemo.vmDag_here, TypeMemo.vmDag_children, TypeMemo.vmHere, TypeMemo.vmChildren, isVMTy, QualType.ty, vmDag_holds c]
-  | .array (.mk c _ _) n => by
-    rw [TypeMemo.DagProp.holds_eq]
-    cases n <;> simp [TypeMemo.vmDag_here, TypeMemo.vmDag_children, TypeMemo.vmHere, TypeMemo.vmChildren, isVMTy, QualType.ty, ArrayLen.nonConst, vmDag_holds c]
-  | .function (.mk (.mk r _ _) _ _ _) => by
-    rw [TypeMemo.DagProp.holds_eq]
-    simp [TypeMemo.vmDag_here, TypeMemo.vmDag_children, TypeMemo.vmHere, TypeMemo.vmChildren, isVMTy, QualType.ty, FunType.ret, vmDag_holds r]
-  | .atomic b _ _ => by
-    rw [TypeMemo.DagProp.holds_eq]
-    simp [TypeMemo.vmDag_here, TypeMemo.vmDag_children, TypeMemo.vmHere, TypeMemo.vmChildren, isVMTy, vmDag_holds b]
-  | .void | .int _ | .enum _ | .float _ | .complex _ | .composite _ | .nullptr => by
-    rw [TypeMemo.DagProp.holds_eq]; simp [TypeMemo.vmDag_here, TypeMemo.vmDag_children, TypeMemo.vmHere, TypeMemo.vmChildren, isVMTy]
-
-/-- The nodes of the types of the typedefs and objects, decided well formed
-or not. -/
-def globalTypes (t : Target) (p : Program) : TypeMemo.Cache (tyDag t p) :=
-  p.globals.foldl (fun S g => (TypeMemo.ask _ S g.type.ty).1.2)
-    (p.typedefs.foldl (fun S td => (TypeMemo.ask _ S td.2.ty).1.2) (TypeMemo.Cache.empty _))
-
-/-- The nodes of the types of the objects, decided variably modified or
-not. -/
-def nonVMTypes (p : Program) : TypeMemo.Cache TypeMemo.vmDag :=
-  p.globals.foldl (fun S g => (TypeMemo.ask _ S g.type.ty).1.2) (TypeMemo.Cache.empty _)
-
-/-- `tyOK t p q.ty`, through the memo. -/
-def tyOKQ {t : Target} {p : Program} (S : TypeMemo.Cache (tyDag t p)) (q : QualType) : Bool :=
-  (TypeMemo.ask _ S q.ty).1.1
-
-theorem tyOKQ_eq {t : Target} {p : Program} (S : TypeMemo.Cache (tyDag t p)) (q : QualType) :
-    tyOKQ S q = tyOK t p q.ty := by
-  rw [tyOKQ, TypeMemo.ask_eq, tyDag_holds]
-
-/-- `isVMTy q.ty`, through the memo. -/
-def isVMTyQ (S : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) : Bool :=
-  !(TypeMemo.ask _ S q.ty).1.1
-
-theorem isVMTyQ_eq (S : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) :
-    isVMTyQ S q = isVMTy q.ty := by
-  rw [isVMTyQ, TypeMemo.ask_eq, vmDag_holds, Bool.not_not]
-
 def checkGlobal (C : Ctx) (tls : List String) (tlsSet weak : Std.HashSet String) (tys : TypeMemo.Cache (tyDag C.env.target C.env.prog))
     (vms : TypeMemo.Cache TypeMemo.vmDag) (g : GlobalVar) : Check := do
   let t := C.env.target
@@ -1921,10 +1960,39 @@ def checkGlobal (C : Ctx) (tls : List String) (tlsSet weak : Std.HashSet String)
       s!"object '{g.name}': the initialiser names a thread-local object (6.6p9), or converts the address of an undefined weak symbol to _Bool"
   | none => .ok ()
 
+/-- Decide `ParamsOK` (sound: `paramsOKB_sound`), deciding `tyOK` through
+the function's memo `S` (`Ctx.tys`), and computing the bounds the entry
+sets once, not once per parameter (both made it quadratic in the
+parameters, issue #151). -/
+def paramsOKB (t : Target) (p : Program) (S : TypeMemo.Cache (tyDag t p)) (f : FunctionDecl)
+    (b : FunctionBody) : Bool :=
+  let entry := bodyEntryBounds (b.params.toList.map (·.var.name)) b.body
+  (!f.type.prototyped || (b.params.size == f.type.params.length &&
+    (b.params.toList.zip f.type.params).all fun pq => compatB t p pq.1.incoming.ty pq.2.ty)) &&
+  b.params.toList.all fun pa =>
+    tyOKQ S pa.incoming &&
+    decide (pa.incoming.ty.erase =
+      (if b.knr then knrPromote t p pa.var.type.ty else pa.var.type.ty).erase) &&
+    outerBoundOK t p entry pa
+
+/-- The memo of `tyOK` (`Ctx.tys`) of a function: the nodes of its type and
+of its objects' types, from the memo `S` of its type. -/
+def localTypes {t : Target} {p : Program} (S : TypeMemo.Cache (tyDag t p)) (vars : List LocalVar) :
+    TypeMemo.Cache (tyDag t p) :=
+  vars.foldl (fun S v => (TypeMemo.ask _ S v.type.ty).1.2) S
+
+/-- The memo of `isVMTy` (`Ctx.vms`) of a function: the nodes of its
+objects' types. -/
+def localVMTypes (vars : List LocalVar) : TypeMemo.Cache TypeMemo.vmDag :=
+  vars.foldl (fun S v => (TypeMemo.ask _ S v.type.ty).1.2) (TypeMemo.Cache.empty _)
+
 def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
   let t := C0.env.target
   let p := C0.env.prog
-  req (tyOK t p (.function f.type)) f.loc
+  -- (Through a memo, `Ctx.tys`: a type shared by many parameters is
+  -- decided once.)
+  let fty := TypeMemo.ask (tyDag t p) (TypeMemo.Cache.empty _) (.function f.type)
+  req fty.1.1 f.loc
     s!"function '{f.name}': its type refers to a missing composite or enum, or has a malformed atomic type"
   req (!f.body.isSome || decide (f.definition ≠ .none)) f.loc
     s!"function '{f.name}': a body without a definition"
@@ -1934,11 +2002,12 @@ def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
     let Γ := Env.ofFunction t p f b
     req ((insertFresh {} (Γ.vars.map (·.name))).isSome) f.loc
       s!"function '{f.name}': two automatic objects with the same name"
-    req (Γ.vars.all fun v => tyOK t p v.type.ty && (isCompleteObj t p v.type.ty || isVLATy v.type.ty)) f.loc
+    let tys := localTypes fty.1.2 Γ.vars
+    req (Γ.vars.all fun v => tyOKQ tys v.type && (isCompleteObj t p v.type.ty || isVLATy v.type.ty)) f.loc
       s!"function '{f.name}': an automatic object of incomplete type or with a dangling type reference"
     req (b.params.toList.all (·.var.asmRegister.isNone) && b.locals.toList.all (regVarOKB t p)) f.loc
       s!"function '{f.name}': a parameter with an asm register, or an explicit register variable of a type or register the target does not allow"
-    req (paramsOKB t p f b) f.loc
+    req (paramsOKB t p tys f b) f.loc
       s!"function '{f.name}': the parameters do not agree with the function type (6.9.1)"
     req (isBlockStmt b.body) f.loc s!"function '{f.name}': the body is not a block"
     req (forInitsS b.body) f.loc
@@ -1954,7 +2023,7 @@ def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
     | some sc, some ls =>
       checkStmt { env := Γ, syms := C0.syms, shared := C0.shared, consts := C0.consts, vars := buildVars Γ.vars, scope := sc, labels := ls,
                   labelLive := Γ.labels.foldl (fun m x => m.insert x.1 x.2) {},
-                  fnName := f.name } f.loc b.body
+                  fnName := f.name, tys, vms := localVMTypes Γ.vars } f.loc b.body
     | some _, none => failAt f.loc s!"function '{f.name}': duplicate label (6.8.1p3)"
     | none, _ => failAt f.loc s!"function '{f.name}': duplicate parameter name"
 
