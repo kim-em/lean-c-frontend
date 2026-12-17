@@ -203,11 +203,28 @@ echo "ok valkey: built from ${#included[@]} --emit=c objects of src/, $((${#hire
 # build in a new directory.
 SEED=1f31b5de546347745641f4e91de127a6b9cb72e5c00375ca6e8597817333d3cdc8efbaa8aeaebff7743157b0dc6a0b6b71816ed2f487056944506db00f4789d6
 t1=$SECONDS
+#
+# The seed does not make one test deterministic: test_hashtable.c's
+# test_safe_iterator keys its table by the addresses of a stack array, which
+# ASLR moves on every run, and for about 1 address in 700 Valkey 8.1.13's
+# safe iterator returns one of the original entries twice, so that adding
+# its partner fails. GCC's build of the original fails that way as often as
+# the --emit=c one (a harness with the array at fixed addresses fails at the
+# same addresses with either build's hashtable.o). Its table is then not
+# released, so every later check of zmalloc_used_memory fails too. A run
+# whose first failure is that test is run again, up to 4 runs in all; any
+# other failure is final.
 uok=1
 for w in emit ref; do
   r="$o/unit-$w"; mkdir -p "$r"
-  (cd "$r" && timeout -k 10 600 "$o/bin-$w/valkey-unit-tests" --seed "$SEED" > "$r/out" 2>&1) ||
-    { echo "FAIL Valkey: the unit tests of the $w build exit with $?:"; grep -E '^\[(fail|.*serverAssert)' "$r/out" | head -5 | sed 's/^/  /'; tail -3 "$r/out" | sed 's/^/  /'; fail=1; uok=0; }
+  for attempt in 1 2 3 4; do
+    (cd "$r" && timeout -k 10 600 "$o/bin-$w/valkey-unit-tests" --seed "$SEED" > "$r/out" 2>&1); st=$?
+    [ $st != 0 ] && [ $attempt != 4 ] &&
+      sed 's/\x1b\[[0-9;]*m//g' "$r/out" | grep -m1 -E '^\[fail\]' | grep -qx '\[fail\] - test_hashtable.c:test_safe_iterator' || break
+    echo "note: the unit tests of the $w build hit test_safe_iterator's address-dependent failure (run $attempt); running them again"
+  done
+  [ $st = 0 ] ||
+    { echo "FAIL Valkey: the unit tests of the $w build exit with $st:"; sed 's/\x1b\[[0-9;]*m//g' "$r/out" | grep -E '^\[(fail|serverAssert)' | head -5 | sed 's/^/  /'; tail -3 "$r/out" | sed 's/^/  /'; fail=1; uok=0; }
   # The results, test by test (the colour codes removed).
   sed 's/\x1b\[[0-9;]*m//g' "$r/out" | grep -E '^\[(ok|fail|START|END)\]|^[0-9]+ test suites executed' > "$r/results"
 done
