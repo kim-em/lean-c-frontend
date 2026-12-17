@@ -1,7 +1,7 @@
-# CFrontend: a C frontend in Lean 4
+# LeanCFrontend: a C frontend in Lean 4
 
-The project is CFrontend: the Lean library, namespace and Lake package are
-`CFrontend`. The repository (`kim-em/lean-c-frontend`) and the CLI
+The project is LeanCFrontend: the Lean library, namespace and Lake package are
+`LeanCFrontend`. The repository (`kim-em/lean-c-frontend`) and the CLI
 (`lean-cfront`) keep their names; elsewhere `lean-c-frontend` names the
 repository.
 
@@ -662,7 +662,7 @@ the Lean code. The meaning of every node is defined by the interpreter (see
       identifier's expansion position was read from, whatever `#line`
       says. The hash is absent when the preprocessing route has no bytes
       for that file (the external preprocessor, or `<stdin>`). SHA-256 is
-      a pure Lean implementation in `CFrontend`, with no new dependency,
+      a pure Lean implementation in `LeanCFrontend`, with no new dependency,
       so `elaborate` and `include_c` compute the same values;
   - for thread-local objects, the requested TLS model;
   - its alignment.
@@ -850,7 +850,7 @@ AST permits, and the interpreter can detect unsequenced conflicts (see
 
 ## Semantics
 
-Write `CFrontend.Interp`, an executable interpreter for the elaborated
+Write `LeanCFrontend.Interp`, an executable interpreter for the elaborated
 AST. It defines what each node means, and it is a test oracle.
 
 - **Memory model.** Memory is a set of allocations, each a sequence of
@@ -1011,7 +1011,7 @@ bug.
     main correctness oracle.
 - `--emit=summary`: a short, human-readable dump for debugging.
 - `--print-cpp-command`: the exact external preprocessor command.
-- As a library: `CFrontend.elaborate : Env → String → (file : String :=
+- As a library: `LeanCFrontend.elaborate : Env → String → (file : String :=
   "<input>") → Except (Array Diagnostic) Elaborated`. It is pure: the
   built-in preprocessor, the elaborator and the checker. `file` names the
   main file, whose directory is searched first for `#include "..."`.
@@ -1022,7 +1022,7 @@ bug.
     probing a host compiler.
   - An `Env` whose target is a built-in one can be serialised as JSON and
     replayed.
-  - A thin `CFrontend.elaborateOpts : Options → String → Except (Array
+  - A thin `LeanCFrontend.elaborateOpts : Options → String → Except (Array
     Diagnostic) Program` sees only the frontend's own headers. It fails
     with `cpp.external-unavailable` when `Options` selects the external
     preprocessor.
@@ -1036,7 +1036,7 @@ Output is deterministic: the same input and options produce byte-identical
 output, whatever the scheduling of parallel elaboration.
 
 **Embedding C in Lean** (milestone 16). A separate library,
-`CFrontendEmbed`, imports `Lean`; `CFrontend` itself does not.
+`LeanCFrontendEmbed`, imports `Lean`; `LeanCFrontend` itself does not.
 - `include_c "f.c"` is a term elaborator. It elaborates the file with the
   built-in preprocessor in a pinned environment, and gives the elaborated
   program as a Lean literal, together with the environment's record.

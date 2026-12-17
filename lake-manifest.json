@@ -11,6 +11,6 @@
    "inputRev": "030807f8bd929ce34eda7fadeb0fca2bf5cbc990",
    "inherited": false,
    "configFile": "lakefile.toml"}],
- "name": "CFrontend",
+ "name": "LeanCFrontend",
  "lakeDir": ".lake",
  "fixedToolchain": false}

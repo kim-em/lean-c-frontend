@@ -4,7 +4,7 @@
    overrides, strings, unions, compound literals and volatile objects. The
    values do not depend on the order, which docs/AST.md fixes and GCC does
    not follow; the steps' order itself is tested on the AST
-   (tests/CFrontendTests/Bodies.lean, tests/json/run.sh). */
+   (tests/LeanCFrontendTests/Bodies.lean, tests/json/run.sh). */
 #include <stdio.h>
 struct P { int x, y; };
 struct Q { struct P p; int z; char s[4]; };

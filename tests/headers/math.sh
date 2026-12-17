@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The classification and comparison macros of <math.h> (C11 7.12.3 and
-# 7.12.14) through the frontend's own <math.h> (CFrontend/Preprocess/
+# 7.12.14) through the frontend's own <math.h> (LeanCFrontend/Preprocess/
 # Headers.lean), with the host compiler CC (default cc) and Clang when one
 # is installed, in every dialect:
 #  - the expansion of every macro, applied to float, double and int

@@ -1,4 +1,4 @@
-# Status of CFrontend
+# Status of LeanCFrontend
 
 ## Toolchain
 
@@ -15,7 +15,7 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
 - 2 (the lexer and parser for the accepted C17 grammar and GNU extensions,
   with positions and the parser round trip; the robustness fuzzing harness;
   the two-translation-unit integration fixtures with their hand-built ASTs,
-  `CFrontend.Integration.Fixture`, and expected observations,
+  `LeanCFrontend.Integration.Fixture`, and expected observations,
   `tests/integration`: stages for milestones 2, 9, 10 and 13)
 - 3 (target, types, declarations, linkage, inline semantics and layout;
   the layout proofs; the layout and enum cross-checks)
@@ -30,7 +30,7 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
   `tests/elab/fail` and the other must-fail suites, warnings in
   `tests/elab/warn`, diagnostics of syntax trees the parser never builds
   and of implementation limits GCC lacks in
-  `tests/CFrontendTests/Diagnostics.lean`; the script's commented
+  `tests/LeanCFrontendTests/Diagnostics.lean`; the script's commented
   allowlist names the identifiers no program can produce: the
   `internal.*` invariant failures and a few defensive checks)
 - 6 (semantics: the interpreter and its libc model, three-way differential
@@ -225,7 +225,7 @@ Not yet complete, and what remains for each:
   inline semantics, enums, integer constant expressions and layout.
   `lean-cfront --emit=summary FILE` lists the declarations and
   `--emit=layout FILE` the composite layouts and enum types. The type and
-  program AST (`CFrontend.Ast`) is documented in `docs/AST.md`, and its
+  program AST (`LeanCFrontend.Ast`) is documented in `docs/AST.md`, and its
   JSON encoding is stable at version 1 (*Notes for consumers*);
   expressions and statements arrived in milestones 4 and 5.
 - Milestones 4 and 5 (in part) and 8: function bodies. Expressions with
@@ -236,8 +236,8 @@ Not yet complete, and what remains for each:
   `constexpr` (`docs/DIALECTS.md`). `--time-phases` and the scaling tests
   (`tests/perf`). zlib, Lua, SQLite and c-testsuite elaborate, and pass
   their own tests through the `--emit=c` round trip (`tests/realcode`). The `WellTyped` judgement
-  (`CFrontend/Check/WellTyped.lean`), the checker and its soundness proof
-  (`CFrontend/Check/Soundness.lean`); `lean-cfront` runs the checker on
+  (`LeanCFrontend/Check/WellTyped.lean`), the checker and its soundness proof
+  (`LeanCFrontend/Check/Soundness.lean`); `lean-cfront` runs the checker on
   every output unless `--no-check`. `--emit=c` (milestone 5) and its round
   trip (`tests/emitc/run.sh`): the corpus runs identically after the round
   trip; the output elaborates again to the same declarations, tables,
@@ -256,23 +256,23 @@ Not yet complete, and what remains for each:
   outputs linked, and the interpreter on the linked units (`lean-cfront
   --run FILES`, `docs/INTERP.md`) behave the same. Floating constants are `FloatBits` (`BitVec 32`/`BitVec 64` bit
   patterns); literals are converted by `lean-hardware-float`'s literal
-  conversion, with the float literal theorems (`CFrontend/Float/Literal.lean`:
+  conversion, with the float literal theorems (`LeanCFrontend/Float/Literal.lean`:
   `convertLit_eq`, `convertLit_overflow`, `convertLit_finite`,
   `convertLit_zero`), and static initialisers fold floating arithmetic
   through its C view.
-- `lean-cfront --run FILE...`: the interpreter (`CFrontend.Interp`,
+- `lean-cfront --run FILE...`: the interpreter (`LeanCFrontend.Interp`,
   milestone 6), with UB detection, the exploration of unspecified orders,
   a libc model, the linking of several translation units
-  (`CFrontend/Link.lean`), the constant-folding property test
+  (`LeanCFrontend/Link.lean`), the constant-folding property test
   (`--emit=constfold-check`) and the constant-folding theorem
-  (`CFrontend/Interp/ConstFoldProof.lean`, `constFold`); documented in
+  (`LeanCFrontend/Interp/ConstFoldProof.lean`, `constFold`); documented in
   `docs/INTERP.md`. The proof
   that merging zero runs preserves the bytes and size of a flattened
-  initialiser (`CFrontend/Interp/FlatInit.lean`). Differential tests on
+  initialiser (`LeanCFrontend/Interp/FlatInit.lean`). Differential tests on
   hand-written programs (`tests/interp`, with the `--emit=c` round trip)
   and on Csmith and YARPGen programs (`tests/generators/interp.sh`). Floating
   point goes through `lean-hardware-float`'s C view, x86-64's or AArch64's
-  (`CFrontend/Float/CView.lean`; `docs/INTERP.md`, *Floating point*).
+  (`LeanCFrontend/Float/CView.lean`; `docs/INTERP.md`, *Floating point*).
 - `docs/INTERFACE.md`: who supplies what across the frontend/core
   interface, and the two-translation-unit fixture.
 - Milestone 12 (in part): the second target, `--target=aarch64-linux`
@@ -292,7 +292,7 @@ Not yet complete, and what remains for each:
   types and a files table; documented in `docs/AST.md` with the schema
   `docs/ast.schema.json`. `--decode-json FILE` (or `-` for standard input)
   reads it back with a strict decoder, checks the round trip and runs the
-  checker. The Lean API is `CFrontend.Ast.JsonCodec` (`encodeChecked`,
+  checker. The Lean API is `LeanCFrontend.Ast.JsonCodec` (`encodeChecked`,
   `decode`). A program nested deeper than the decoder's limit (10000) is
   refused when encoding (`unsupported.json-depth`).
 - `lean-cfront --diagnostics=json`: diagnostics as JSON lines
@@ -301,7 +301,7 @@ Not yet complete, and what remains for each:
 
 - Milestone 11: the built-in preprocessor (`--cpp=internal`, now the
   default; `--cpp=external` runs the host's `cc -E` as before). Translation
-  phases 1 to 4 in Lean (`CFrontend/Preprocess/Internal*`), with exact
+  phases 1 to 4 in Lean (`LeanCFrontend/Preprocess/Internal*`), with exact
   columns and macro-expansion chains carried through parsing and
   elaboration into diagnostics (as notes, also in `--diagnostics=json`),
   and the token-level interface `InternalCpp.preprocessTokens`.
@@ -341,7 +341,7 @@ Not yet complete, and what remains for each:
   `asm` statements. Basic and extended `asm` and file-scope `asm`
   (`Program.fileAsms`) become `Stmt.asm` nodes, with outputs (`=`/`+`,
   early clobber), inputs, named operands, clobbers and the `volatile`
-  flag, and constraints parsed into a structured form (`CFrontend/Asm.lean`:
+  flag, and constraints parsed into a structured form (`LeanCFrontend/Asm.lean`:
   register classes `r q a b c d S D x`, `m`, `i`, `n`, matching `0`–`9`,
   `&`) and checked per target (`Target.asm`: x86-64 has all the classes,
   AArch64 `r` and `x`; the clobber names of each). Constraints outside the
@@ -354,7 +354,7 @@ Not yet complete, and what remains for each:
   `tests/asm/run.sh` (programs that execute their asm, original against
   round trip, for x86-64 on the host and for AArch64 under qemu from
   `tests/aarch64/run.sh`, and target-specific diagnostics), and
-  `tests/CFrontendTests/Asm.lean`.
+  `tests/LeanCFrontendTests/Asm.lean`.
   Also supported since: symbolic immediates on x86-64 (`"i"(&g)`,
   `"i"("str" + 1)`, `"i"((long)&g)`), x86-64's punctuation operands
   (`%*`, `%+`, `%;`, `%~`, `%^`, `%!`), write-only `"=rm"` aggregates of
@@ -399,10 +399,10 @@ Not yet complete, and what remains for each:
   (register variables without `asm`, which the interpreter runs),
   `tests/asm/aarch64-linux/regvars.c` (the same under qemu),
   `tests/asm/*/fail/regvar-*.c`, `tests/json/regvars.c` (the checker's
-  rules, one corrupted encoding each) and `tests/CFrontendTests/Asm.lean`.
+  rules, one corrupted encoding each) and `tests/LeanCFrontendTests/Asm.lean`.
 
-- The Lean API (#38): `CFrontend.elaborate env source`, a pure function
-  from a source text and an explicit environment (`CFrontend.Env`: target,
+- The Lean API (#38): `LeanCFrontend.elaborate env source`, a pure function
+  from a source text and an explicit environment (`LeanCFrontend.Env`: target,
   dialect, profile, `-D`/`-U`, `-include`, search list, header files,
   `__DATE__`/`__TIME__`) to a checked `Ast.Program` with its warnings, or
   the diagnostics; `elaborateIO`, which reads missing headers from the
@@ -416,7 +416,7 @@ Not yet complete, and what remains for each:
   `Env.ofJson`, `"format":"cfrontend/env","version":1`), which refuses to
   write a target that is not built in. Documented in
   `docs/INTERFACE.md`, *The Lean API*; tests in
-  `tests/CFrontendTests/Api.lean`.
+  `tests/LeanCFrontendTests/Api.lean`.
 - Elaboration profiles (#40): `lean-cfront --reject=CLASS,...` and
   `Options.profile`/`Env.profile` reject statement expressions,
   unstructured `switch` labels, variably modified types, atomics,
@@ -426,7 +426,7 @@ Not yet complete, and what remains for each:
   `__STDC_NO_COMPLEX__` (with `__GCC_IEC_559_COMPLEX` 0) and (by its absence) `__SIZEOF_INT128__` for both
   preprocessors. Documented in `docs/INTERFACE.md`, *Elaboration
   profiles*; tests in `tests/profile/run.sh` and
-  `tests/CFrontendTests/Api.lean`.
+  `tests/LeanCFrontendTests/Api.lean`.
 - Profile classes for GNU extensions (#102), all in `--reject=all`:
   `asm-label` (assembler names on the program's declarations; not those of
   system headers, so glibc's `__REDIRECT` declarations stay),
@@ -441,7 +441,7 @@ Not yet complete, and what remains for each:
   bit-field values their declared type, is not provided. Documented in
   `docs/INTERFACE.md`, *Elaboration profiles*; tests in
   `tests/profile/fail/{asm-label,register-variable,nonscalar-cast,bit-field-type}*.c`,
-  `tests/profile/ok`, and `tests/CFrontendTests/Api.lean`. The profile
+  `tests/profile/ok`, and `tests/LeanCFrontendTests/Api.lean`. The profile
   suite checks every header of the header smoke test under `--reject=all`
   on `x86_64-linux`, `x86_64-linux-ldbl64` and `aarch64-linux`.
 - Profile classes `mode`, `machine-constraint` and `libc-builtin` (#114),
@@ -457,13 +457,13 @@ Not yet complete, and what remains for each:
   `docs/INTERFACE.md`, *Elaboration profiles*, and `docs/AST.md`, *Inline
   assembly*; tests in `tests/profile/fail/{mode,machine-constraint,libc-builtin}*.c`,
   `tests/profile/ok/{mode-asm-builtins,mode-system}.c`,
-  `tests/CFrontendTests/Api.lean` and `tests/CFrontendTests/Json.lean`.
+  `tests/LeanCFrontendTests/Api.lean` and `tests/LeanCFrontendTests/Json.lean`.
 - Each declaration's alignment specifiers and their spelling (#111):
   `DeclLoc.alignas` (`_Alignas`, C23 `alignas`) and `DeclLoc.gnuAligned`
   (GCC's `aligned`), per declaration of an object (and `gnuAligned` of a
   function), apart from the effective `GlobalVar.align` and the merged
   `explicitAlign`. Documented in `docs/AST.md`, *Objects*; tests in
-  `tests/CFrontendTests/Json.lean` and `tests/json/align.c`. Members
+  `tests/LeanCFrontendTests/Json.lean` and `tests/json/align.c`. Members
   (`Ast.Member`) do not record theirs yet.
 - Access to the floating-point environment (ledger 26; #49): `#pragma
   STDC FENV_ACCESS ON`, `OFF` and `DEFAULT` at file scope and at the start
@@ -495,7 +495,7 @@ Not yet complete, and what remains for each:
   `docs/AST.md`, *The floating-point environment*; `docs/INTERP.md`, *The
   floating-point environment*. Tests in `tests/elab/fail/pragma-fenv-*.c`,
   `pragma-stdc-malformed.c` and `pragma-fenv-access-round.c`,
-  `tests/elab/ok/pragma-fenv-access.c`, `tests/CFrontendTests/Bodies.lean`
+  `tests/elab/ok/pragma-fenv-access.c`, `tests/LeanCFrontendTests/Bodies.lean`
   (which operations get the flag), `tests/interp/progs/fenv_*.c` and
   `tests/ldbl128/progs/fenv.c` (against GCC `-frounding-math` builds, on
   x86-64 and AArch64), `tests/interp/ub`
@@ -512,7 +512,7 @@ Not yet complete, and what remains for each:
   are. The other option of #79, a target with a binary64 `long double`,
   is `x86_64-linux-ldbl64` (#48). Documented in `docs/INTERFACE.md`,
   *Elaboration profiles*; tests in `tests/profile/fail/long-double*.c`
-  (also on `x86_64-linux-ldbl64`) and `tests/CFrontendTests/Api.lean`.
+  (also on `x86_64-linux-ldbl64`) and `tests/LeanCFrontendTests/Api.lean`.
 - No Annex F claim under a profile (#50): `--reject=annex-f`
   (`ProfileFeature.annexF`, also in `--reject=all`) rejects no construct;
   it leaves `__STDC_IEC_559__` undefined and sets `__GCC_IEC_559` and
@@ -522,7 +522,7 @@ Not yet complete, and what remains for each:
   GCC-compatible macros are kept. Documented in `docs/INTERFACE.md`,
   *Elaboration profiles*, and `docs/PREPROCESSING.md`, *Library
   conformance*; tests in `tests/profile/run.sh` and
-  `tests/CFrontendTests/Api.lean`.
+  `tests/LeanCFrontendTests/Api.lean`.
 - GNU compatibility (#45):
   - `aligned` on a typedef of any complete type, and at a pointer
     declarator, as in GCC: the type keeps its size and gets the alignment
@@ -643,10 +643,10 @@ Not yet complete, and what remains for each:
   `lean-hardware-float`'s x87 model (`X86Float.X87`, its milestones
   20a to 20c: `fadd`/`fsub`/`fmul`/`fdiv`, `fsqrt`, `fucomi`, `fld`/`fst`
   and `fild`/`fistp` at precision control 64, with the C view
-  `X86Float.C.LongDouble`), behind `CFrontend/Float/X87.lean`; the
+  `X86Float.C.LongDouble`), behind `LeanCFrontend/Float/X87.lean`; the
   unsupported encodings (pseudo-NaNs, pseudo-infinities, unnormals) are
   operands the x87 treats as invalid, and the interpreter counts them as
-  signalling NaNs. `CFrontend/Float/FreeX87.lean` covers x87 `+ - * /`
+  signalling NaNs. `LeanCFrontend/Float/FreeX87.lean` covers x87 `+ - * /`
   (`arith80_forced`), and, for the model's functions, which no C operation
   reaches (`__builtin_sqrt` is `double`'s, and `fma` is used only by complex
   arithmetic), `sqrt` and `fma` (`sqrt80_forced`, `fma80_forced`); the x87
@@ -654,7 +654,7 @@ Not yet complete, and what remains for each:
   (`convertSelf_forced` claims only that the result is the operand).
   `CView.toInt?_eq_spec` states the conversion to an integer is the
   library's specification on every format (`X86Float.X87.toInt?` for
-  x87), and `CFrontend/Float/X87.lean` that each `FENV_ACCESS` operation at
+  x87), and `LeanCFrontend/Float/X87.lean` that each `FENV_ACCESS` operation at
   round to nearest is the default one (`x87BinWith_add` …,
   `x87SqrtWith_nearest` and the others), except the conversion to
   binary128, which no target reaches (no target pairs the formats), and
@@ -673,11 +673,11 @@ Not yet complete, and what remains for each:
   executed a floating operation whose result C does not determine (a NaN
   result of an operation that is not exact, or a signalling-NaN operand),
   counting typed static initialisers; `Interp.Result.freeFloat` holds the
-  first such location. `CFrontend/Float/Free.lean` proves that a result
+  first such location. `LeanCFrontend/Float/Free.lean` proves that a result
   not reported free is the only one the C view permits, for `+ - * /`,
   `sqrt`, `-x` and `fabs` of `float` and `double` and the conversions
   between them (not complex `*` and `/`), on both targets, and
-  `CFrontend/Float/FreeX87.lean` the same for x87 `long double` `+ - * /`
+  `LeanCFrontend/Float/FreeX87.lean` the same for x87 `long double` `+ - * /`
   (up to the value: an encoding of the same value is permitted too; also
   for the model's `sqrt` and `fma`, which no C operation reaches), and
   `Interp.noteFloat_ok` that recording leaves the report `forced` only
@@ -718,6 +718,13 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **Breaking rename (#212):** the Lake package, the library, the module
+  root and the namespace are now `LeanCFrontend`, and the test library is
+  `LeanCFrontendTests`. Write `import LeanCFrontend`,
+  `LeanCFrontend.elaborate` and so on. This undoes the clash with another
+  library that also declares `namespace LeanCFrontend`. The repository, the
+  CLI (`lean-cfront`), the `CFRONTEND_*` environment variables, the cache
+  directories and the JSON format tag `cfrontend/ast` keep their names.
 - **The AST is no longer frozen** (decision 36, which replaces the freeze
   of #39 at 884c64b): every change, including new constructors and kinds
   and changes of meaning, is now made in place in version 1, and is
@@ -1442,13 +1449,13 @@ requirement `hardwarefloat`).
   now an error (`unsupported.pragma`; #49), where it used to be ignored.
   (`#pragma STDC FENV_ACCESS ON`, rejected for a while, is now supported:
   see the first note.)
-- The library entry point is `CFrontend.elaborate : Env → String →
+- The library entry point is `LeanCFrontend.elaborate : Env → String →
   (file : String := "<input>") → Except (Array Diagnostic) Elaborated`
   (#38; PLAN.md, *Outputs*, since #43), replacing the earlier
   `Options → String → Except (Array Diagnostic) Program`: an `Env` carries the
   search list and the header files as well as the options, and
   `Elaborated` carries the warnings with the program. The closest pure form
-  of PLAN.md's signature is `CFrontend.elaborateOpts : Options → String →
+  of PLAN.md's signature is `LeanCFrontend.elaborateOpts : Options → String →
   Except (Array Diagnostic) Ast.Program` (the built-in preprocessor and
   the frontend's own headers only; options that select the external
   preprocessor fail with `cpp.external-unavailable`). `Env.toJson` and
@@ -1580,7 +1587,7 @@ requirement `hardwarefloat`).
   array, or `void *`.
 - Milestone 13 (inline assembly): a new statement `Stmt.asm info outputs
   inputs` (`AsmInfo`, `AsmOutput`, `AsmInput`, and `AsmConstraint`,
-  `AsmPlace`, `AsmReg` and `AsmOutputMode` in `CFrontend/Asm.lean`), a new
+  `AsmPlace`, `AsmReg` and `AsmOutputMode` in `LeanCFrontend/Asm.lean`), a new
   program field `fileAsms`, and a new `Target` field `asm` (`AsmTarget`:
   register classes with their registers, and clobber names). The JSON
   encoding gains a statement kind `asm` and an optional top-level member

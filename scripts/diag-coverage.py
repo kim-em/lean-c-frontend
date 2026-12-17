@@ -6,7 +6,7 @@ Lists every diagnostic identifier the frontend can emit, the identifiers the
 tests name, and fails listing every identifier no test names, except those
 in the allowlist below. Run from anywhere with `python3 -I`.
 
-The emitted identifiers are the string literals in `CFrontend/` and
+The emitted identifiers are the string literals in `LeanCFrontend/` and
 `Main.lean` of the form `prefix.name` (lower case, digits and `-`; file
 names such as "a.c" or "stdarg.h" are excluded), plus `profile.CLASS` for
 each elaboration profile class (built by `ProfileFeature.diagId`).
@@ -15,7 +15,7 @@ An identifier is tested when a test asserts, by name, that it is emitted
 (`tested` gives the rule): the expectation lines of the must-fail and
 must-warn corpora (tests/elab/fail, tests/elab/warn, tests/parse/fail,
 tests/profile/fail, tests/asm/*/fail), the identifiers the Lean unit tests
-expect (tests/CFrontendTests; Diagnostics.lean has those that no program in
+expect (tests/LeanCFrontendTests; Diagnostics.lean has those that no program in
 tests/elab/fail can produce), the CLI's `expect` lines and the JSON suite's
 `refuse` lines. A mention elsewhere, such as a check that an identifier is
 absent, does not count.
@@ -45,7 +45,7 @@ ALLOWLIST = {
     "internal.json-float": "--emit=json given an elaborated floating constant whose bit pattern "
                            "is not in its type's format (Float.literalConst and the folding give "
                            "every constant its type's format; JsonCodec.encodeChecked's refusal is "
-                           "unit-tested in tests/CFrontendTests/Json.lean)",
+                           "unit-tested in tests/LeanCFrontendTests/Json.lean)",
     "internal.libatomic": "a libatomic call the elaborator generates having no signature",
     "internal.parse-roundtrip": "the printed syntax tree not parsing back to itself",
     "internal.stmt": "a statement elaborated outside a function",
@@ -72,7 +72,7 @@ ALLOWLIST = {
     "unsupported.json-depth": "the parser's nesting bound keeps the JSON of every elaborated "
                               "program far within the decoder's (docs/AST.md, JSON encoding); "
                               "the refusal of JsonCodec.encodeChecked is tested in "
-                              "tests/CFrontendTests/Json.lean",
+                              "tests/LeanCFrontendTests/Json.lean",
 }
 
 ID_LITERAL = re.compile(r'"([a-z][a-z0-9-]*\.[a-z][a-z0-9-]*)"')
@@ -82,7 +82,7 @@ NOT_IDS = {"c", "h", "out"}  # file name extensions
 def emitted():
     ids = set()
     files = [os.path.join(ROOT, "Main.lean")]
-    for d, _, fs in os.walk(os.path.join(ROOT, "CFrontend")):
+    for d, _, fs in os.walk(os.path.join(ROOT, "LeanCFrontend")):
         files += [os.path.join(d, f) for f in fs if f.endswith(".lean")]
     for path in files:
         with open(path, encoding="utf-8") as h:
@@ -90,11 +90,11 @@ def emitted():
                 if m.group(1).rsplit(".", 1)[1] not in NOT_IDS:
                     ids.add(m.group(1))
     # profile.CLASS, from the classes' names in ProfileFeature.name.
-    with open(os.path.join(ROOT, "CFrontend", "Profile.lean"), encoding="utf-8") as h:
+    with open(os.path.join(ROOT, "LeanCFrontend", "Profile.lean"), encoding="utf-8") as h:
         text = h.read()
     names = re.search(r"def name : ProfileFeature → String\n((?:  \|.*\n)+)", text)
     if not names:
-        sys.exit("diag-coverage: cannot find ProfileFeature.name in CFrontend/Profile.lean")
+        sys.exit("diag-coverage: cannot find ProfileFeature.name in LeanCFrontend/Profile.lean")
     for m in re.finditer(r'=> "([a-z0-9-]+)"', names.group(1)):
         ids.add("profile." + m.group(1))
     return ids
@@ -142,7 +142,7 @@ def lean_code(text):
 def tested(ids):
     """The identifiers that a test asserts are emitted, by name:
     * the expectation line of each program of the corpora (`CORPORA`);
-    * in the Lean unit tests (tests/CFrontendTests), each string literal that
+    * in the Lean unit tests (tests/LeanCFrontendTests), each string literal that
       is exactly an identifier, outside comments: they name diagnostics only
       as the identifiers a test expects (`diags`, `fails`, `errId`,
       `treeFails`, `elabFails`, `checkEq ... ["ID"]` and the like);
@@ -156,7 +156,7 @@ def tested(ids):
         for path in glob.glob(os.path.join(tests, pattern, "*.c")):
             with open(path, encoding="utf-8") as h:
                 found.update(EXPECT.findall(h.readline()))
-    for path in glob.glob(os.path.join(tests, "CFrontendTests", "*.lean")):
+    for path in glob.glob(os.path.join(tests, "LeanCFrontendTests", "*.lean")):
         with open(path, encoding="utf-8") as h:
             found.update(LEAN_LITERAL.findall(lean_code(h.read())))
     for path in glob.glob(os.path.join(tests, "*", "*.sh")):

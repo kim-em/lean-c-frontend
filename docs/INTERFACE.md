@@ -1,6 +1,6 @@
 # Interface between the frontend and the compiler core
 
-This document is `CFrontend`'s side of the contract with the
+This document is `LeanCFrontend`'s side of the contract with the
 downstream compiler core (`kim-em/lean-verified-c-compiler`). It states who
 supplies each fact that crosses the interface. The elaborated AST itself is
 documented in `docs/AST.md`, including its JSON encoding (section *JSON
@@ -10,15 +10,15 @@ encoding*).
 
 - **As a Lean library.** The core depends on this repository through Lake,
   pinned by commit in its `lake-manifest.json`, and calls
-  `CFrontend.elaborate : Env → String → (file : String := "<input>") →
+  `LeanCFrontend.elaborate : Env → String → (file : String := "<input>") →
   Except (Array Diagnostic) Elaborated`, a pure function, or its IO
-  wrapper `CFrontend.elaborateIO` (*The Lean API* below). The program in
+  wrapper `LeanCFrontend.elaborateIO` (*The Lean API* below). The program in
   the result has passed `Check.checkWellTyped`.
 - **As JSON.** `lean-cfront --emit=json` writes the same `Program` in a
   documented, versioned encoding, for backends in other languages: see
   `docs/AST.md` (*JSON encoding*) and the JSON Schema
   `docs/ast.schema.json`. Decoding gives back the identical `Program`
-  (`CFrontend.Ast.JsonCodec.decode`, or `lean-cfront --decode-json
+  (`LeanCFrontend.Ast.JsonCodec.decode`, or `lean-cfront --decode-json
   FILE`). The core may use either route; they carry the same information.
   Integers beyond 2^53 - 1 in magnitude are decimal strings and floating
   bit patterns are hexadecimal strings, so a consumer whose JSON library
@@ -33,7 +33,7 @@ encoding*).
 
 ## The Lean API
 
-`import CFrontend` (modules `CFrontend.Env` and `CFrontend.Elaborate`):
+`import LeanCFrontend` (modules `LeanCFrontend.Env` and `LeanCFrontend.Elaborate`):
 
 ```lean
 structure Elaborated where
@@ -221,10 +221,10 @@ preprocessor is run with `runEST`, so `elaborate` is an ordinary function;
 for `elaborateIO` and `lean-cfront`, `ω` is `IO.RealWorld` and the actions
 read the disk.
 
-**Lower-level entry points.** `CFrontend.elaborateFile` (a probed
+**Lower-level entry points.** `LeanCFrontend.elaborateFile` (a probed
 `ExternalCpp.CheckedEnv`, options and a file name; it runs either
 preprocessor, as `--cpp=` selects, and not the checker),
-`CFrontend.parseFile`, `CFrontend.preprocessFile`, and
+`LeanCFrontend.parseFile`, `LeanCFrontend.preprocessFile`, and
 `InternalCpp.runPure` (the built-in preprocessor alone on an `Env`).
 
 ## Elaboration profiles
@@ -331,7 +331,7 @@ no call written as a libc builtin (the AST has an ordinary call of the libc
 function, as for a call by its own name, so this is not visible in it). The
 type a `mode` attribute gives is the AST's type, so `mode` leaves no trace
 there either. A unit test
-(`tests/CFrontendTests/Api.lean`, *completeness*) checks this on the test
+(`tests/LeanCFrontendTests/Api.lean`, *completeness*) checks this on the test
 corpus with a scan of the AST independent of the elaborator's checks (and,
 for `asm-label` and `libc-builtin`, of the syntax tree and the preprocessed
 text).
@@ -411,8 +411,8 @@ repository supplies:
 
 - the sources, `tests/integration/<fixture>/a.c` and `b.c`;
 - the hand-built elaborated AST of each unit, for `x86_64-linux`, as Lean
-  values in `CFrontend.Integration.Fixture` (`stage1` to `stage4`: arrays of
-  file name and `CFrontend.Ast.Program`). The module imports only the AST
+  values in `LeanCFrontend.Integration.Fixture` (`stage1` to `stage4`: arrays of
+  file name and `LeanCFrontend.Ast.Program`). The module imports only the AST
   types, so a core can consume the fixture without calling the elaborator.
   Source positions are positions in the files (line and column from 1, and
   the byte offset);
@@ -422,12 +422,12 @@ repository supplies:
   `\t`, `\\`, `\"` and `\xHH` escapes (the format of
   `tests/interp/progs/*.expect`).
 
-The tests here (`tests/CFrontendTests/Integration.lean` and
+The tests here (`tests/LeanCFrontendTests/Integration.lean` and
 `tests/integration/run.sh`) check that each hand-built AST passes the
 checker; that the elaborator produces exactly it from the file (lexed
 without preprocessing, the files having no directives) and, through the
 whole pipeline, the same declarations, tables and static data under the
-normalisation of `--emit=decls`; that the units, linked by `CFrontend.Link.link`, give the expected
+normalisation of `--emit=decls`; that the units, linked by `LeanCFrontend.Link.link`, give the expected
 observations in the interpreter, with GCC, and through the `--emit=c` round
 trip (on x86-64, and, for the fixtures without a `targets` file that
 excludes it, on AArch64 under `qemu-aarch64` from `tests/aarch64/run.sh`).
