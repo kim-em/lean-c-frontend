@@ -3288,11 +3288,23 @@ def Env.ofFunction (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBo
     scope := b.params.toList.map (·.var.name), ret := f.type.ret, variadic := f.type.variadic,
     inlineOnly := f.definition == .inlineOnly, labels := labelsOf [] [b.body] }
 
+/-- A type that can be an array element type (6.7.6.2p1): a complete
+object type, or a variable length array type whose own element type can
+be one. -/
+def arrayElemOK (t : Target) (p : Program) : CType → Bool
+  | .array (.mk e _ _) (.variable _) => (sizeOfTy t p e).isSome || arrayElemOK t p e
+  | .array (.mk e _ _) (.fixed _) => (sizeOfTy t p e).isSome || (isVLATy e && arrayElemOK t p e)
+  | ty => (sizeOfTy t p ty).isSome
+
 /-- A parameter with a `[static n]` minimum (`Param.staticMin`) has a
-pointer type, possibly atomic (6.7.6.3p7). -/
-def staticMinOK (pa : Param) : Bool :=
+pointer type, possibly atomic, adjusted from an array type (6.7.6.3p7): its
+pointee can be an array element (`arrayElemOK`), so neither `void` nor a
+function type. -/
+def staticMinOK (t : Target) (p : Program) (pa : Param) : Bool :=
   pa.staticMin.isNone ||
-    (match pa.var.type.ty with | .pointer _ | .atomic (.pointer _) _ _ => true | _ => false)
+    (match pa.var.type.ty with
+     | .pointer e | .atomic (.pointer e) _ _ => arrayElemOK t p e.ty
+     | _ => false)
 
 /-- The parameters of a definition agree with its type (6.9.1): for a
 prototyped type, one per parameter type, each of a type compatible with it
@@ -3310,7 +3322,7 @@ def ParamsOK (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBody) : 
     tyOK t p pa.incoming.ty = true ∧
     pa.incoming.ty.erase =
       (if b.knr then defaultPromote t p pa.var.type.ty else pa.var.type.ty).erase ∧
-    staticMinOK pa = true
+    staticMinOK t p pa = true
 
 def isBlockStmt : Stmt → Bool
   | .block .. => true

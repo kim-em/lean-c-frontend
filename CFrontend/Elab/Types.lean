@@ -1541,6 +1541,13 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
       let tg ← target
       if n * el.size > tg.intMax tg.ptrdiffT then
         fail pos "decl.array-too-large" "size of array exceeds the maximum object size"
+    -- Nor may its length, when the element is a variable length array
+    -- (GCC: "size of array is too large"), so that the length, which a
+    -- `[static n]` parameter keeps, is a constant `--emit=c` can print.
+    if let .fixed n := len then
+      let tg ← target
+      if n > tg.intMax tg.ptrdiffT then
+        fail pos "decl.array-too-large" "size of array exceeds the maximum object size"
     let (aq, aa) := quals qs
     let outer := isDirectName inner
     if (!aq.isNone || aa || isStatic) && !(outer && site == .param) then

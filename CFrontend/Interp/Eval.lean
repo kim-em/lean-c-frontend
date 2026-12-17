@@ -1242,6 +1242,36 @@ def ptrAddBytes (p : Ptr) (d : Int) (loc : SrcPos) : M Ptr := do
         ub "pointer-arithmetic" loc s!"pointer arithmetic to offset {o'} of '{a.name}', outside its subarray at offsets {lo} to {hi}"
     return .addr id o' bounds
 
+/-- The hidden bounds of the variable length arrays of an array type. -/
+partial def lenBounds : CType → List String
+  | .array e (.variable b) => b :: lenBounds e.ty
+  | .array e _ => lenBounds e.ty
+  | _ => []
+
+/-- A call that passes `v` for a parameter declared `T a[static n]`
+(`Param.staticMin`) is undefined unless `v` points to the first element of
+an array with at least `n` elements (C11 6.7.6.3p7): here, unless `n`
+elements of `T` fit from `v` to the end of its object (or subarray). An
+address without provenance is not checked. A variable length array
+element's size is that of its bounds, which the body's entry statements
+set (`Frame.staticChecks`). -/
+def checkStaticMin (name : String) (n : Nat) (pointee : CType) (v : Value) (loc : SrcPos) : M Unit := do
+  if n == 0 then return
+  let bad (why : String) : M Unit :=
+    ub "static-array" loc s!"argument for '{name}', declared with [static {n}], {why}"
+  match v with
+  | .ptr .null => bad "is a null pointer"
+  | .ptr (.addr id o bounds) =>
+    let a ← getAlloc id
+    if !a.live then bad s!"points to '{a.name}' after the end of its lifetime"
+    let hi := match bounds with
+      | some (_, h) => min h a.size
+      | none => a.size
+    let need := n * (← typeSize pointee)
+    if o + need > hi then
+      bad s!"points to {hi - o} bytes of '{a.name}', fewer than {n} elements ({need} bytes)"
+  | _ => pure ()
+
 def ptrDiff (p q : Ptr) (elemSize : Nat) (loc : SrcPos) : M Int := do
   let d ← match p, q with
     | .addr i o .., .addr j o' .. =>
@@ -2233,6 +2263,15 @@ def callFunction (dn : Nat) (idx : Nat) (fnType : FunType) (args : Array (QualTy
         let lv : LVal := { ptr := .addr ids 0, ty := prm.var.type, align := ← typeAlign prm.var.type.ty }
         let _ ← writeLV lv v prm.var.loc (init := true)
         if isConstType prm.var.type.ty prm.var.type.quals then markReadOnly lv.ptr
+        -- A `[static n]` parameter: the call's precondition, on entry.
+        if let some n := prm.staticMin then
+          match prm.var.type.ty with
+          | .pointer e | .atomic (.pointer e) _ _ =>
+            match lenBounds e.ty with
+            | [] => checkStaticMin prm.var.source n e.ty v loc
+            | bs => modify fun s => { s with frame := { s.frame with
+                staticChecks := s.frame.staticChecks.push (prm.var.source, n, e.ty, v, loc, bs) } }
+          | _ => pure ()
       let r ← exec dn body.body
       let ret ← match r with
         | .ret v => pure v
@@ -2506,6 +2545,13 @@ def exec (dn : Nat) (st : Stmt) : M Flow := do
       ub "vla-size" e.loc s!"variable length array bound {n} is too large"
     let lv ← localLV b e.loc
     let _ ← writeLV lv (.int n) e.loc (init := true)
+    -- The `[static n]` preconditions waiting for this bound.
+    let pend := (← get).frame.staticChecks
+    if !pend.isEmpty then
+      let pend := pend.map fun (nm, k, ty, v, l, bs) => (nm, k, ty, v, l, bs.filter (· != b))
+      modify fun s => { s with frame := { s.frame with staticChecks := pend.filter (!·.2.2.2.2.2.isEmpty) } }
+      for (nm, k, ty, v, l, bs) in pend do
+        if bs.isEmpty then checkStaticMin nm k ty v l
     return .normal
   | .vlaAlloc name size align =>
     let t ← tgt

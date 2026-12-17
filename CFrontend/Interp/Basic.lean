@@ -191,6 +191,11 @@ structure Frame where
   fn : Nat := 0
   locals : Std.HashMap String AllocId := {}
   varargs : Array (QualType × Value) := #[]
+  /-- The `[static n]` preconditions of the call (`Param.staticMin`) whose
+  element type has variable length arrays, checked once the entry
+  statements have set the bounds still listed: the parameter, `n`, the
+  element type, the argument and the call's position. -/
+  staticChecks : Array (String × Nat × CType × Value × SrcPos × List String) := #[]
   deriving Inhabited
 
 structure Config where

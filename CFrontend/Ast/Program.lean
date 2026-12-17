@@ -250,8 +250,9 @@ structure Param where
   /-- The `n` of a parameter declared `T a[static n]` with `n` an integer
   constant expression (C11 6.7.6.3p7): a call is undefined unless the
   argument points to the first element of an array of at least `n`
-  elements (`docs/AST.md`, *Function bodies*). The parameter's type is a
-  pointer. -/
+  elements (`docs/AST.md`, *Function bodies*; the interpreter checks it on
+  entry, `ub static-array`). The parameter's type is a pointer to a type
+  that can be an array element (`Check.staticMinOK`). -/
   staticMin : Option Nat := none
   deriving Repr, Inhabited, BEq
 

@@ -1174,6 +1174,12 @@ def staticMinTests : List TestCase :=
    check "the checker accepts them" (ok s),
    check "and the JSON round trip keeps them" (rt s),
    check "a minimum on a parameter that is not a pointer (must fail)" (!ok bad),
+   (let (v, _) := elabC "int h(void *v, int (*fp)(void), int n, int (*r)[n]) { return 0; }"
+    let withMin (i : Nat) : Program := { v with functions := v.functions.map fun f =>
+      { f with body := f.body.map fun b =>
+        { b with params := b.params.modify i ({ · with staticMin := some 1 }) } } }
+    check "a minimum on a pointer to void or to a function (must fail), not on one to a VLA"
+      (ok v && !ok (withMin 0) && !ok (withMin 1) && ok (withMin 3))),
    checkEq "--emit=c prints them, and elaborates to them again" mins2 mins]
 
 def suites : List (String × List TestCase) :=

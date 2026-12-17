@@ -820,9 +820,14 @@ A defined function's `FunctionBody` has:
   when the parameter's `fenvAccess` is set (*The floating-point
   environment*). A parameter declared `T a[static n]`, with `n` an
   integer constant expression, records `n` as `staticMin` (optional, none
-  otherwise; its type is a pointer, possibly atomic): a call is undefined
-  unless the argument points to the first element of an array of at least
-  `n` elements (6.7.6.3p7);
+  otherwise; its type is a pointer, possibly atomic, to a type that can be
+  an array element: a complete object type or a variable length array
+  type, never `void` or a function type): a call is undefined unless the
+  argument points to the first element of an array of at least `n`
+  elements (6.7.6.3p7; the interpreter checks it on entry, `ub
+  static-array`). An array length larger than `PTRDIFF_MAX` is rejected
+  (`decl.array-too-large`, as by GCC) even when the element is a variable
+  length array, so `n` always fits in a `long`;
 - `locals`: every other automatic object of the function, each with a name
   unique within the function (shadowing is resolved: a second `x` is
   `x.N`), its type and alignment, `explicitAlign` (optional), the
