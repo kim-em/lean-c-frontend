@@ -764,11 +764,14 @@ SHAPES = [
     # outgrowing the caches.
     ("wide-prototypes", gen_wide_prototypes, [8000, 16000, 32000]),
     ("block-chains", gen_block_chains, [500, 1000, 2000, 4000]),
-    # block-statics from 2000: below that its checker phase is under the
-    # step of the program outgrowing the caches (2.9 per doubling from 1000
-    # to 4000 on a loaded development host, for exactly twice the
-    # instructions).
-    ("block-statics", gen_block_statics, [2000, 4000, 8000]),
+    # block-statics from 4000: below that its checker phase is under the
+    # step of the program outgrowing the caches (issue #256: on an AMD EPYC
+    # 9R14 host its check takes 41, 104, 306, 772 and 1693 ms from 1000 to
+    # 16000, 2.5 to 2.95 per doubling up to 4000 and 2.2 to 2.5 above, for
+    # exactly twice the instructions, 389M, 779M, 1560M, 3120M and 6247M,
+    # and cache misses growing by 1.7 to 2.3 per doubling). 9 s and 1.6 GB
+    # per run at 16000.
+    ("block-statics", gen_block_statics, [4000, 8000, 16000]),
     # callback-globals from 64000, for the same reason: its checker's time
     # grows by 2.5 to 2.85 from 32000 to 64000 on AMD EPYC CI runners, for
     # exactly twice the user-space instructions (0.41, 0.81, 1.62, 3.2 and
