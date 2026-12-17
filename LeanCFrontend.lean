@@ -16,6 +16,8 @@ import LeanCFrontend.Preprocess.Internal
 import LeanCFrontend.Frontend
 import LeanCFrontend.Env
 import LeanCFrontend.Elaborate
+import LeanCFrontend.Pinned
+import LeanCFrontend.Util.Sha256
 import LeanCFrontend.Emit.C
 import LeanCFrontend.Emit.Normal
 import LeanCFrontend.Link

@@ -38,6 +38,7 @@ ALLOWLIST = {
     "internal.body": "a function body is always a compound statement, elaborated in a function context",
     "internal.cast": "the conversion of a cast expression (castConv) is always a conversion node",
     "internal.check": "the checker rejecting the elaborator's own output",
+    "pinned.equivalence": "elaborateBytes on a pinned run's recorded environment disagreeing with the run (LeanCFrontend.Pinned.checked)",
     "internal.cpp": "the built-in preprocessor failing with an exception",
     "internal.declare-object": "declareObject is only called on objects with linkage",
     "internal.flexible-array": "a flexible array member that is not last is rejected first (decl.flexible-not-last)",
