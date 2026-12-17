@@ -313,7 +313,35 @@ def emitting : List TestCase :=
    check "the normal form tells the fenvAccess flag of a builtin"
      (Emit.Normal.decls t p != Emit.Normal.decls t unflagged)]
 
+/-- The outcome kinds of the interpreter's observations of `src`
+(`ub REASON`, `abort`, `exit N`), without locations and messages, sorted. -/
+def outcomeKinds (src : String) : List String :=
+  match prog envOn src with
+  | none => ["does not elaborate"]
+  | some p => ((Interp.run p Target.x86_64_linux {}).observations.toList.map fun o =>
+      " ".intercalate ((o.outcome.render.splitOn " ").take 2)).mergeSort
+
+/-- The operands are unsequenced (C11 6.5p2): a `__builtin_trap` in one
+and a call of a pure function that stops with undefined behaviour in the
+other are explored in both orders (the trap counts as a call, #241), and
+so is a builtin whose operand traps, unsequenced with such a call. -/
+def ordering : List TestCase :=
+  [checkEq "a trap and a pure function returning a missing value"
+     (outcomeKinds "double f(int x) { if (x) return 1; }
+       double g(void) { return f(0); }
+       int main(void) { return (int)__builtin_elementwise_minimum(g(), (__builtin_trap(), 0.0)); }")
+     ["abort", "ub no-return-value"],
+   checkEq "a trap and a pure function that overflows"
+     (outcomeKinds "float g(void) { int x = 2147483647; return x + 1; }
+       int main(void) { return (int)__builtin_elementwise_maximumnum((__builtin_trap(), 0.0f), g()); }")
+     ["abort", "ub signed-overflow"],
+   checkEq "a builtin with a trap in an operand, unsequenced with a pure function"
+     (outcomeKinds "double f(int x) { if (x) return 1; }
+       double g(void) { return f(0); }
+       int main(void) { return (int)(g() + __builtin_elementwise_maximum(1.0, (__builtin_trap(), 0.0))); }")
+     ["abort", "ub no-return-value"]]
+
 def suites : List (String × List TestCase) :=
-  [("elementwise builtins", elaboration ++ preprocessing ++ environment ++ ieee ++ checking ++ emitting)]
+  [("elementwise builtins", elaboration ++ preprocessing ++ environment ++ ieee ++ checking ++ emitting ++ ordering)]
 
 end LeanCFrontendTests.ElementwiseTests
