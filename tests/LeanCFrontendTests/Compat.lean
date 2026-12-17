@@ -11,7 +11,9 @@ Unit tests for the requests from lean-verified-c-compiler:
 * the `<math.h>` builtins with nodes of their own (#230:
   `Builtin.toIntegral`, `Builtin.copysign`, and `Builtin.fabs` of every
   real floating type): the names, elaboration, `__has_builtin`, and the
-  interpreter's rounding (`FloatBits.roundIntegral`) in every format.
+  interpreter's rounding (`FloatBits.roundIntegral`) in every format;
+* `return e;` with a `void` `e` in a `void` function (#231): the two
+  statements `e; return;` in the GNU dialects, rejected in the ISO ones.
 -/
 
 namespace LeanCFrontendTests.CompatTests
@@ -146,7 +148,43 @@ def mathBuiltins : List TestCase :=
         .towardZero).1.toNat)
      0x40000000000000000000000000000000]
 
+/-! ## #231: `return` of a void expression -/
+
+def iso : Env := { env with dialect := ⟨.c17, false⟩ }
+
+/-- The body of `fn` is `{ block [] [expr (call), ret none] }`. -/
+def returnsVoidCall (p : Program) (fn : String) : Bool := Id.run do
+  let some f := p.functions.find? (·.name == fn) | return false
+  let some b := f.body | return false
+  let .block _ ss := b.body | return false
+  match ss.toList with
+  | [Stmt.block ls inner] =>
+    match ls.toList, inner.toList with
+    | [], [Stmt.expr e, Stmt.ret none] => return (e.node matches .call ..)
+    | _, _ => return false
+  | _ => return false
+
+def returnVoid : List TestCase :=
+  [ok "gnu17: return of a void call is the call, then return"
+     "void g(void);
+void f(void) { return g(); }" (fun p => returnsVoidCall p "f"),
+   ok "gnu17: a cast to void" "void f(int x) { return (void)x; }",
+   ok "gnu17: through a VLA's scope" "void g(int);
+void f(int n) { int a[n]; a[0] = 0; return g(a[0]); }",
+   failsWith "c17: rejected, as by -pedantic-errors" "void g(void);
+void f(void) { return g(); }"
+     "stmt.return-value" iso,
+   ok "c17: accepted under __extension__"
+     "void g(void);
+void f(void) { __extension__ ({ return g(); }); }" (e := iso),
+   failsWith "gnu17: a value of another type is still an error" "int g(void);
+void f(void) { return g(); }"
+     "stmt.return-value",
+   failsWith "gnu17: a void expression in a non-void function is an error"
+     "void g(void);
+int f(void) { return g(); }" "conv.incompatible"]
+
 def suites : List (String × List TestCase) :=
-  [("lean-verified-c-compiler requests", mathBuiltins)]
+  [("lean-verified-c-compiler requests", mathBuiltins ++ returnVoid)]
 
 end LeanCFrontendTests.CompatTests

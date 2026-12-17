@@ -1078,7 +1078,14 @@ A defined function's `FunctionBody` has:
   converted to the promoted type) and `default s` anywhere inside `body`
   outside nested `switch`es;
 - `label name s`, `goto name`, `break`, `continue`, `ret e`, with `e`
-  converted to the return type;
+  converted to the return type. In a function returning `void`, `return
+  e;` with an expression `e` of type `void` (`return g();`, a GNU
+  extension that GCC accepts, a pedantic error; #231) is `block []
+  [expr e, ret none]` (with `ret none` in its `vlaExit`, if any), in the
+  GNU dialects, in system headers and under `__extension__`; in the ISO
+  dialects, and for an `e` of any other type in every dialect, it is
+  `stmt.return-value`, as GCC 14's `-Wreturn-mismatch` and
+  `-pedantic-errors` make them;
 - `asm info outputs inputs`: a GNU `asm` statement (below);
 - `pragma directive`: a `#pragma` in the body, at its place (*Pragmas*); it
   does nothing.

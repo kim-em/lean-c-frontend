@@ -21,7 +21,10 @@ for example) is an error, except:
   with 3: not a program's file that merely expands a system header's
   macros; `docs/INTERFACE.md`, *Elaboration profiles*).
 
-GCC's `-pedantic-errors` behaves the same way. The tests in `tests/elab`
+GCC's `-pedantic-errors` behaves the same way. So does `return e;` with
+a `void` expression `e` in a function returning `void` (#231; docs/AST.md,
+*Statements*), which GCC accepts in every `-std` without
+`-pedantic-errors`. The tests in `tests/elab`
 check every such rejection against GCC.
 
 ## C99

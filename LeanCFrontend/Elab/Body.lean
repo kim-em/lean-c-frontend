@@ -3664,7 +3664,17 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
     | some e =>
       let v ← elabRValue e
       if c.ret.ty.isVoid then
-        fail l.pos "stmt.return-value" "'return' with a value, in function returning void"
+        -- An expression of type `void` (`return g();` with `void g(void)`)
+        -- is a GNU extension (C11 6.8.6.4p1 makes it a constraint
+        -- violation; GCC accepts it, a pedantic error): the two statements
+        -- `e; return;`. A value of another type is an error, as GCC's
+        -- `-Wreturn-mismatch` makes it from GCC 14.
+        if !v.ty.ty.isVoid then
+          fail l.pos "stmt.return-value" "'return' with a value, in function returning void"
+        if !(← gnuOk l.pos) then
+          fail l.pos "stmt.return-value"
+            "ISO C forbids 'return' with an expression, in a function returning void (a void expression requires a gnu* dialect)"
+        return .block #[] #[.expr v, jumpFreeing frees (.ret none)]
       return jumpFreeing frees (.ret (some (← convertAssign v c.ret.unqual "return")))
   | .asm a => asmStatement a
   | .pragma l text =>

@@ -817,6 +817,13 @@ requirement `hardwarefloat`).
   and changes of meaning, is now made in place in version 1, and is
   listed here with the commit it starts at. Regenerate JSON documents
   with the commit you pin (docs/AST.md, *Versioning*).
+- **`return` of a void expression** (#231; from the commit that fixes
+  #231; docs/AST.md, *Statements*). In a function returning `void`,
+  `return e;` with `e` of type `void` is now accepted in the GNU dialects,
+  in system headers and under `__extension__`, as `block [] [expr e, ret
+  none]`; it is still `stmt.return-value` in the ISO dialects (as with
+  GCC's `-pedantic-errors`; the frontend has no `-Wpedantic` warnings), and
+  for a non-void `e` everywhere. No AST, JSON or `WellTyped` change.
 - **`<math.h>` builtins with nodes** (#230; in place in version 1, from
   the commit that fixes #230; docs/AST.md, *Builtins*). New: the
   constructors `Builtin.toIntegral (op : IntegralOp)`, with `IntegralOp`
