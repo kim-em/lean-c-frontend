@@ -535,7 +535,12 @@ def applyMode (t : QualType) (modes : Array (MachineMode × String × SrcPos)) :
   let some (_, name, pos) := modes.back? | return t
   let mut r := t
   for m in modes do r ← modeType r m
-  if r.ty != t.ty && !(← inSystemHeader pos) then profileCheck pos .modeAttr s!"attribute 'mode({name})'"
+  if r.ty == t.ty then
+    -- A mode that gives the type it applies to keeps its typedef name
+    -- (`I a __attribute__((mode(SI)))` with `typedef int I;` is written
+    -- `I`; `docs/AST.md`, *Typedef names*).
+    return t
+  if !(← inSystemHeader pos) then profileCheck pos .modeAttr s!"attribute 'mode({name})'"
   return r
 
 /-- GCC rejects a `section` attribute on a parameter or a member. -/
@@ -731,11 +736,14 @@ partial def isDirectName : DirectDecl → Bool
   | .paren _ _ (.mk ptrs d) => ptrs.isEmpty && isDirectName d
   | _ => false
 
-/-- Adjust a parameter type (C11 6.7.6.3p7–8). -/
+/-- Adjust a parameter type (C11 6.7.6.3p7–8). The adjusted type keeps the
+typedef name the parameter was written with (`typedef int A[4]; void f(A
+a);` gives `a` the type `int *` written `A`; `docs/AST.md`, *Typedef
+names*), which diagnostics do not print for it (`showQualType`). -/
 def adjustParam (t : QualType) (arrayQuals : Quals) : QualType :=
   match t.ty with
-  | .array e _ => .mk (.pointer e) arrayQuals none
-  | .function _ => .ofType (.pointer t)
+  | .array e _ => .mk (.pointer e) arrayQuals t.written
+  | .function _ => .mk (.pointer t) {} t.written
   | _ => t
 
 /-- Whether a specifier list contains a structure or union specifier with

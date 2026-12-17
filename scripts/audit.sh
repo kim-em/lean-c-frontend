@@ -22,6 +22,16 @@ if [ -n "$files" ] && grep -nE "$pattern" $files; then
   echo "audit: forbidden construct found (see above)"; exit 1
 fi
 echo "audit: textual check passed ($(echo "$files" | wc -l) files)"
+# Every suite scripts/test.sh runs as a command must be executable in the
+# repository (git mode 100755): the nightly runs a fresh checkout, where a
+# script committed as 100644 fails with "Permission denied".
+for f in $(awk '/^(run|full) "/ { sub(/^(run|full) "[^"]*" /, ""); print $1 }' scripts/test.sh); do
+  case $f in tests/*|scripts/*) ;; *) continue;; esac
+  mode=$(git ls-files -s -- "$f" | awk '{ print $1 }')
+  if [ "$mode" != 100755 ]; then
+    echo "audit: $f is run by scripts/test.sh but is not executable in git (mode ${mode:-untracked})"; exit 1
+  fi
+done
 # Every tracked Lean file is a module of some Lake target. Its module name is
 # its path relative to the target's srcDir (`tests` for the test library and
 # runner, `scripts` for the audit, the root otherwise).
@@ -50,7 +60,7 @@ done
 jobs=${AUDIT_JOBS:-$(nproc 2> /dev/null || echo 1)}
 case $jobs in ""|*[!0-9]*|0*) echo "audit: AUDIT_JOBS must be a positive integer, not '$jobs'"; exit 2;; esac
 [ "$jobs" -le 8 ] || jobs=8
-lake build LeanCFrontend LeanCFrontendTests lean-cfront tests audit
+lake build LeanCFrontend LeanCFrontendEmbed LeanCFrontendTests lean-cfront lean-cfront-embed tests audit
 # One process per module: each import of a module's environment stays mapped
 # until its process exits, so auditing every module in one process needs the
 # sum of their environments (over 50 GB), more than a CI runner has. The

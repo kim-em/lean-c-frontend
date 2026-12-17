@@ -68,33 +68,54 @@ def elaboratePreprocessed (opts : Options) (name text : String)
       s!"internal error: the elaborated program is not well typed ({e.msg}); this is a bug in lean-cfront"
       (e.loc.map fun l => ⟨l, l⟩)))
 
-/-- Elaborate the source text `source`, the main file `file`, in the
-environment `env`: the built-in preprocessor (reading only `env.files` and
-the frontend's own headers), the lexer, the parser, the elaborator and the
+/-- Elaborate the bytes `source`, the main file `file`, in the environment
+`env`: the built-in preprocessor (reading only `env.files` and the
+frontend's own headers), the lexer, the parser, the elaborator and the
 checker. The result is the checked program with its warnings, or every
 diagnostic when there is an error. `#include "..."` looks first in the
-directory of `file` (none for the default name). -/
-def elaborate (env : Env) (source : String) (file : String := "<input>") :
+directory of `file` (none for the default name). The source is read as
+bytes, as the preprocessor reads every file, so a byte that is not UTF-8
+(in a comment, say) is accepted where the preprocessor accepts it. -/
+def elaborateBytes (env : Env) (source : ByteArray) (file : String := "<input>") :
     Except (Array Diagnostic) Elaborated :=
-  let r := InternalCpp.runPure env file source.toUTF8 (track := true)
+  let r := InternalCpp.runPure env file source (track := true)
   if !r.ok then .error (if env.noWarnings then withoutWarnings r.diagnostics else r.diagnostics)
   else elaboratePreprocessed env.toOptions (displayName file) r.text r.provenance r.diagnostics
 
-/-- `elaborate`, but a file that the environment lacks is read from the disk
-(relative names from the working directory) when the preprocessor first
-asks for it. Returns the result and the environment with every file read
-from the disk added, with its canonical name and `__TIMESTAMP__` when the
-preprocessor asked for them: `elaborate` on it, with the same text and
-file name, gives the same result. -/
-def elaborateIO (env : Env) (source : String) (file : String := "<input>") :
+/-- `elaborateBytes` on the UTF-8 bytes of the source text `source`. -/
+def elaborate (env : Env) (source : String) (file : String := "<input>") :
+    Except (Array Diagnostic) Elaborated :=
+  elaborateBytes env source.toUTF8 file
+
+/-- `elaborateBytes`, but with the preprocessor reading files through
+`host` instead of `env.files` (`env` still gives everything else). -/
+def elaborateBytesWith (host : InternalCpp.Host IO.RealWorld) (env : Env) (source : ByteArray)
+    (file : String := "<input>") : IO (Except (Array Diagnostic) Elaborated) := do
+  let cfg := env.config (track := true) (collect := false)
+  let (r, _) ← InternalCpp.runCore host cfg env.predefined env.macros env.preIncludes file (some source)
+  if !r.ok then
+    return .error (if env.noWarnings then withoutWarnings r.diagnostics else r.diagnostics)
+  return elaboratePreprocessed env.toOptions (displayName file) r.text r.provenance r.diagnostics
+
+/-- `elaborateBytes`, but a file that the environment lacks is read from
+the disk (relative names from the working directory) when the
+preprocessor first asks for it. Returns the result and the environment
+with every file read from the disk added, with its canonical name and
+`__TIMESTAMP__` when the preprocessor asked for them: `elaborateBytes` on
+it, with the same bytes and file name, gives the same result. -/
+def elaborateBytesIO (env : Env) (source : ByteArray) (file : String := "<input>") :
     IO (Except (Array Diagnostic) Elaborated × Env) := do
   let record ← IO.mkRef ({} : InternalCpp.Recorded)
-  let r ← InternalCpp.runEnvIO env file (some source.toUTF8) (track := true) (record := some record)
+  let r ← elaborateBytesWith (InternalCpp.ioHost env.lookup (some record)) env source file
   let read := (← record.get).toFiles
-  let env := { env with files := read.fold (init := env.files) fun m p e => m.insert p e }
-  if !r.ok then
-    return (.error (if env.noWarnings then withoutWarnings r.diagnostics else r.diagnostics), env)
-  return (elaboratePreprocessed env.toOptions (displayName file) r.text r.provenance r.diagnostics, env)
+  return (r, { env with files := read.fold (init := env.files) fun m p e => m.insert p e })
+
+/-- `elaborateBytesIO` on the UTF-8 bytes of the source text `source`:
+`elaborate` on the returned environment, with the same text and file name,
+gives the same result. -/
+def elaborateIO (env : Env) (source : String) (file : String := "<input>") :
+    IO (Except (Array Diagnostic) Elaborated × Env) :=
+  elaborateBytesIO env source.toUTF8 file
 
 /-- The diagnostic of `elaborateOpts` for options that select the external
 preprocessor. -/

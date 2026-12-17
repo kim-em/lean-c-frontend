@@ -3014,6 +3014,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
         fail pos "decl.typedef-redefinition" s!"redefinition of typedef '{name}' of variably modified type"
     | some _ => fail pos "decl.redeclared" s!"'{name}' redeclared as a different kind of symbol"
     | none => bindOrdinary name (.typedef (d.type.withWritten (some name)))
+    modify fun st => { st with adjustedNames := withAdjusted st.adjustedNames name d.type }
     -- A variably modified typedef's bounds are evaluated here, once
     -- (6.7.8p3).
     let out ← declBounds db pos
@@ -3033,7 +3034,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     if s.constexpr then fail pos "decl.constexpr-function" s!"function '{name}' declared constexpr"
     if init.isSome then fail pos "decl.function-init" s!"function '{name}' is initialized like a variable"
     if asmLabel.isSome then asmLabelCheck pos
-    let _ ← declareFunction name pos ft s a (asmName asmLabel) false
+    let _ ← declareFunction name pos ft s a (asmName asmLabel) false d.type.written
     return #[]
   | _ =>
   if s.isInline || s.noreturn then
@@ -3127,7 +3128,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
         threadLocal := s.threadLocal, tlsModel := a.tlsModel, align, explicitAlign := explicitAlignOf s a,
         attrs := symbolAttrs a, loc := pos,
         declLocs := #[withAlignSpecs { loc := pos, scope := .block, status := .definition,
-                                        storage := .static } s a] }
+                                        storage := .static, spelling := .ofObject t } s a] }
     modify fun st => { st with globals := st.globals.push g }
     addSymbol sym (.global idx)
     bindOrdinary name (.global idx)
@@ -3178,7 +3179,7 @@ partial def staticVMObject (s : Specs) (a : AttrInfo) (name : String) (pos : Src
       threadLocal := s.threadLocal, tlsModel := a.tlsModel, align, explicitAlign := explicitAlignOf s a,
         attrs := symbolAttrs a, loc := pos,
         declLocs := #[withAlignSpecs { loc := pos, scope := .block, status := .definition,
-                                        storage := .static } s a] }
+                                        storage := .static, spelling := .ofObject t } s a] }
   modify fun st => { st with globals := st.globals.push g }
   addSymbol sym (.global idx)
   bindOrdinary name (.global idx)
@@ -3270,7 +3271,8 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
         explicitAlign := explicitAlignOf s a,
         attrs := symbolAttrs a, loc := pos, init := some gi, readOnly := true,
         declLocs := #[withAlignSpecs { loc := pos, scope := if file then .file else .block,
-                                        status := .definition, storage := declStorage s } s a] }
+                                        status := .definition, storage := declStorage s,
+                                        spelling := .ofObject t } s a] }
     modify fun st => { st with globals := st.globals.push g, constants := st.constants.insert (linkKey false idx) si }
     if file then
       modify fun st => { st with linked := st.linked.insert name (.global idx) }
@@ -4221,6 +4223,22 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
       if fd.type.prototyped && !protoMatchesKr st fd.type promoted then
         error f.loc.pos "decl.conflicting-types" s!"old-style definition of '{name}' does not match its prototype"
     modify fun st => { st with krDefs := st.krDefs.insert idx promoted }
+    -- The typedef names the parameters' declarations were written with
+    -- (`docs/AST.md`, *Typedef names*): on this definition's `DeclLoc`, and
+    -- on the parameters of the function's type, composed with a
+    -- prototype, whose type is the one declared (`typedef int I; int
+    -- f(int); int f(x) I x { ... }`), not one the promotion changes.
+    let written := ps.map (·.var.type.written)
+    if written.any (·.isSome) then
+      modify fun st => { st with functions := st.functions.modify idx fun fd =>
+        let locs := fd.declLocs.modify (fd.declLocs.size - 1) fun dl =>
+          { dl with spelling := { dl.spelling with params := written } }
+        let .mk r fps v pr := fd.type
+        let fps := if pr && fps.length == ps.size then
+            (fps.zip ps.toList).map fun (q, p) =>
+              if q.ty == p.var.type.ty then q.withWritten p.var.type.written else q
+          else fps
+        { fd with declLocs := locs, type := .mk r fps v pr } }
   | none =>
     for p in d.params.getD #[] do
       let un ← uniqueLocal (p.name.getD "__param")

@@ -93,6 +93,7 @@ full "second target (aarch64-linux)" tests/aarch64/run.sh
 full "preprocessor agreement" tests/cpp/agree.sh
 full "performance" tests/perf/run.sh
 run "determinism" tests/determinism/run.sh
+full "embedding C in Lean (include_c)" tests/embed/run.sh
 run "fuzzing" tests/robustness/fuzz.sh
 run "adversarial inputs" tests/robustness/adversarial.sh
 run "generators" tests/generators/smoke.sh

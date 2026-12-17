@@ -52,6 +52,35 @@ inductive DeclStorage where
   | «static»
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
+/-- The typedef names one declaration of an object or function was written
+with (`DeclLoc.spelling`; `docs/AST.md`, *Typedef names*): the outermost
+typedef name of each type it writes, as `QualType.written` gives it. -/
+structure Spelling where
+  /-- For an object, the outermost typedef name of its declared type
+  (as completed by an initialiser, `int a[] = {1, 2}`); for a function, that of its
+  function type when the declarator is just a typedef name of function
+  type (`F f;`), else none. -/
+  type : Option String := none
+  /-- For a function, the outermost typedef name of its result type. -/
+  ret : Option String := none
+  /-- For a function declared with a prototype, that of each parameter, as
+  written before the adjustment (`typedef int A[4]; void f(A a);` gives
+  `A`); empty when none of them has one, and for a declaration without a
+  prototype. -/
+  params : Array (Option String) := #[]
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+namespace Spelling
+/-- The spelling of a declaration of an object of declared type `t`. -/
+def ofObject (t : QualType) : Spelling := { type := t.written }
+/-- The spelling of a declaration of a function of type `ft`, declared
+through the typedef name `written` (`F f;`), if any. Unnamed parameters
+leave `params` empty. -/
+def ofFunction (ft : FunType) (written : Option String := none) : Spelling :=
+  let ps := ft.params.toArray.map (·.written)
+  { type := written, ret := ft.ret.written, params := if ps.all (·.isNone) then #[] else ps }
+end Spelling
+
 /-- One declaration of an object or function (`GlobalVar.declLocs`,
 `FunctionDecl.declLocs`), with the facts that decide its linkage and
 definition status (C11 6.2.2, 6.9.2). -/
@@ -88,6 +117,10 @@ structure DeclLoc where
   (`Quals.align`). Unlike `alignas`, GCC treats this as a minimum, so
   declarations of one object may differ in it. -/
   gnuAligned : Option Nat := none
+  /-- The typedef names this declaration was written with. Each
+  declaration keeps its own; the entity's type has those of its definition,
+  or else of its first declaration (`docs/AST.md`, *Typedef names*). -/
+  spelling : Spelling := {}
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 /-- What a translation unit provides for a function (C11 6.7.4). -/
