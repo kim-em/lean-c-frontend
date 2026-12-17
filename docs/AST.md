@@ -2,7 +2,7 @@
 
 This document describes the elaborated AST that `lean-cfront` produces, for
 backend authors. It grows with each milestone. The Lean definitions are in
-`CFrontend/Ast/`. This version covers types, the composite and enum
+`LeanCFrontend/Ast/`. This version covers types, the composite and enum
 tables, declarations (milestone 3), expressions and their sequencing
 (milestone 4), statements, function bodies and initialisers (milestone 5),
 the `--emit=c` output, and the JSON encoding (milestone 7, *JSON encoding*
@@ -127,7 +127,7 @@ cannot name either tag.
 
 ## Targets
 
-Every target fact comes from the `Target` record (`CFrontend/Target.lean`)
+Every target fact comes from the `Target` record (`LeanCFrontend/Target.lean`)
 named by the program's `target`. There are three, selected with `--target=`:
 `x86_64-linux` and `aarch64-linux` below, and `x86_64-linux-ldbl64`
 (*The 64-bit `long double` target* below).
@@ -462,13 +462,13 @@ type. `typeof` of a bit-field lvalue itself is an error
 ### Layout rules
 
 The backend takes every layout from the table and never recomputes one.
-The table is produced by `CFrontend.Layout.layout`, which implements the
+The table is produced by `LeanCFrontend.Layout.layout`, which implements the
 System V AMD64 ABI §3.1.2 rules and the AAPCS64 rules as GCC applies them
 (the target's `compositeLayout` rule, `sysv` or `aapcs64`). Both place
 members alike; they differ only in what unnamed bit-fields contribute to a
 composite's alignment (below). The properties PLAN.md lists are proved, for
-both, in `CFrontend/Layout/Proofs.lean` and restated in
-`CFrontend/Layout/Theorems.lean`.
+both, in `LeanCFrontend/Layout/Proofs.lean` and restated in
+`LeanCFrontend/Layout/Theorems.lean`.
 
 A member is packed when the structure is, or when it has
 `__attribute__((packed))` itself.
@@ -1380,7 +1380,7 @@ of type `float` or `double` in an SSE or SIMD and floating-point register
     constraint that allows that register and an immediate or memory
     (`"ai"(x + 1)`).
 
-**Constraints** (`CFrontend/Asm.lean`) are parsed into `AsmConstraint`:
+**Constraints** (`LeanCFrontend/Asm.lean`) are parsed into `AsmConstraint`:
 `places`, the places the operand may be in, in the order written, and
 `earlyClobber` (`&`: an output written before all inputs are read, which
 must not share a register with an input). A place (`AsmPlace`) is a
@@ -1564,7 +1564,7 @@ invalid operations give the NaN `0x7fffffffffffffffffffffffffffffff`; the
 constant folding gives GCC's folded NaNs, as for `double`), and binary64 on
 `x86_64-linux-ldbl64`, and x87 extended on `x86_64-linux`, computed with
 `lean-hardware-float`'s x87 model (its milestones 20a to 20c), through
-`CFrontend/Float/X87.lean`: the C view `X86Float.C.LongDouble`, which is the
+`LeanCFrontend/Float/X87.lean`: the C view `X86Float.C.LongDouble`, which is the
 x87 instructions (`fadd`, `fsub`, `fmul`, `fdiv`, `fsqrt`, `fucomi`,
 `fld`, `fstp`, `fild`) in Linux's default environment, and the library's
 correctly rounded `fma` and integer conversions. An invalid operation gives
@@ -1587,7 +1587,7 @@ A floating literal's pattern is its exact value (`mantissa × 10^exponent`,
 or `× 2^exponent` for a hexadecimal one) rounded to the format of its type,
 to nearest with ties to even, directly (a `float` literal is never rounded
 through binary64): `lean-hardware-float`'s literal conversion
-(`IEEEFloat.ofDecimal`, `IEEEFloat.ofHex`), in `CFrontend/Float/Literal.lean`.
+(`IEEEFloat.ofDecimal`, `IEEEFloat.ofHex`), in `LeanCFrontend/Float/Literal.lean`.
 The float literal theorems there (PLAN.md, *Proofs*) state that the pattern
 is the one the library's rounding specification assigns to the exact value
 (`convertLit_eq`), and read off the library's theorems what it decodes to:
@@ -2854,7 +2854,7 @@ scoped enumerator NAME
 
 `--emit=c` prints the elaborated program as C, for GCC with `-std=gnu17`
 (`-std=gnu2x` for C23 input). It is a debugging and differential-testing
-aid (`tests/emitc/run.sh`), printed by `CFrontend.Emit.emitC`. The
+aid (`tests/emitc/run.sh`), printed by `LeanCFrontend.Emit.emitC`. The
 output depends only on the program, so it is deterministic. For a target
 with host-compiler options (`Target.ccFlags`: `-mlong-double-64` for
 `x86_64-linux-ldbl64`) GCC must be given them too: the header comment
@@ -3325,7 +3325,7 @@ the layouts are those of the original.
   and may measure where the objects before it are (`. - obj`), or define
   an assembler macro the inline `asm` of a later function uses. So with
   file-scope `asm` the printer orders the file-scope declarations the same
-  way (`fileScopeOrder` in `CFrontend/Emit/C.lean`): the `asm` before the
+  way (`fileScopeOrder` in `LeanCFrontend/Emit/C.lean`): the `asm` before the
   first definition, the `extern` declarations (which do not make GCC
   output an object; without the `section` attribute, which would, and
   none for thread-local definitions, which would too), then by position
@@ -3464,7 +3464,7 @@ normalisation:
 
 The printer has no special mode for the round trip. `tests/emitc/run.sh`
 compares the program with the elaboration of its output with
-`--emit=decls` (`CFrontend.Emit.Normal`, which does not use the printer).
+`--emit=decls` (`LeanCFrontend.Emit.Normal`, which does not use the printer).
 It lists every object and function with its linkage, definition, type,
 alignment and attributes (for a function, `inline` too), the composite and enum tables, the flattened
 static data, and every function body, under the normalisation above:
@@ -3582,7 +3582,7 @@ behave the same (`docs/INTERP.md`, *Several translation units*).
 
 `lean-cfront --emit=json` writes the elaborated `Program` as one JSON
 document (RFC 8259), so that a backend can be written in any language. The
-encoder and decoder are `CFrontend.Ast.JsonCodec.encodeString` and
+encoder and decoder are `LeanCFrontend.Ast.JsonCodec.encodeString` and
 `decodeString` (`Ast/Json.lean`). Decoding the encoding gives back exactly
 the same program, which the test suite checks on every program it
 elaborates (`--emit=json-roundtrip`). The JSON
@@ -4001,7 +4001,7 @@ $.functions[3].body.body.body[2].e.lhs: unknown expression kind "x"`. The
 diagnostic identifiers are `json.read` (the file cannot be read),
 `json.parse` (not JSON), `json.format`, `json.version` and `json.decode`.
 
-The JSON parser (`CFrontend/Util/Json.lean`) is RFC 8259, with an
+The JSON parser (`LeanCFrontend/Util/Json.lean`) is RFC 8259, with an
 explicit stack instead of recursion, so no input can exhaust the native
 stack. It refuses nesting deeper than 10,000 arrays and objects, and
 numbers with more than 1000 digits, with an error that gives the line and

@@ -11,8 +11,8 @@
 
 ## The external command line
 
-The command is built by `CFrontend.ExternalCpp.cppArgs`
-(`CFrontend/Preprocess/External.lean`). `lean-cfront --print-cpp-command
+The command is built by `LeanCFrontend.ExternalCpp.cppArgs`
+(`LeanCFrontend/Preprocess/External.lean`). `lean-cfront --print-cpp-command
 [options] file.c` prints it, shell-quoted, exactly as it is run, including
 its environment (the `tests/cli/run.sh` test runs the printed command and
 checks that it behaves as the frontend does). `lean-cfront -E file.c` runs
@@ -31,7 +31,7 @@ it and writes the preprocessed text. In order, the words are:
 | `-isystem DIR` … | the directories of `C_INCLUDE_PATH`, in order (see *Include-path variables*) |
 | `-isystem DIR` | the directory of the frontend's own headers (see *The frontend's headers*) |
 | `-isystem DIR` … | the host compiler's own `#include <...>` search list, in its order, as probed (below) |
-| `-DNAME=BODY` … | the standard macros whose host value differs from this frontend's (see *Standard macros*), then the predefined macros, from `predefinedMacros` (`CFrontend/Preprocess/Predefined.lean`), except those the host already defines identically under `-undef` |
+| `-DNAME=BODY` … | the standard macros whose host value differs from this frontend's (see *Standard macros*), then the predefined macros, from `predefinedMacros` (`LeanCFrontend/Preprocess/Predefined.lean`), except those the host already defines identically under `-undef` |
 | `-UNAME` … | the host's own macros that `-undef` keeps and that are neither standard macros nor predefined macros of this frontend: GCC 15 keeps `__STDC_EMBED_NOT_FOUND__`, `__STDC_EMBED_FOUND__` and `__STDC_EMBED_EMPTY__` in every dialect, which describe the host's `#embed`, whereas `#embed` belongs to the built-in preprocessor (PLAN.md). GCC warns `undefining "NAME"` for each; that warning is removed from its diagnostics |
 | `-U_FORTIFY_SOURCE` | no fortification wrappers by default, whatever a distribution's defaults are. The user's `-D` options come later, so `-D_FORTIFY_SOURCE=N` overrides it; glibc's wrappers also need `-D__OPTIMIZE__`, which the frontend does not predefine (see *Fortification*) |
 | `-I DIR` … | the user's `-I` options, in order, each as two words, so that an empty operand is kept |
@@ -154,7 +154,7 @@ environment it has just probed (`ExternalCpp.validateTarget`), is the only
 way to obtain an `ExternalCpp.CheckedEnv` (its constructor is private, and
 no function turns a `CppEnv`, whose fields a caller can change, into one),
 and `ExternalCpp.run`, `preprocessFile` and `parseFile` take a `CheckedEnv`,
-not a bare probed `CppEnv` (`tests/CFrontendTests/CheckedEnv.lean`
+not a bare probed `CppEnv` (`tests/LeanCFrontendTests/CheckedEnv.lean`
 checks at compile time that nothing else is accepted). They also reject
 (`CheckedEnv.mismatch?`) options whose target record differs in any field
 from the one the environment was checked against, even with the same name
@@ -355,7 +355,7 @@ it is taken from the host compiler. Groups:
   atomics and threads (milestone 9) and complex types (milestone 14) are
   supported, so `__STDC_NO_VLA__`, `__STDC_NO_ATOMICS__`,
   `__STDC_NO_THREADS__` and `__STDC_NO_COMPLEX__` are not defined
-  (`Features.current` in `CFrontend/Version.lean`). An elaboration profile
+  (`Features.current` in `LeanCFrontend/Version.lean`). An elaboration profile
   that rejects variable length arrays, atomics or complex types defines
   `__STDC_NO_VLA__`, `__STDC_NO_ATOMICS__` or `__STDC_NO_COMPLEX__` (1), and
   sets `__GCC_IEC_559_COMPLEX` to 0 when it rejects complex types, and
@@ -599,7 +599,7 @@ redefines them, as a system header so that the host does not warn:
 - `__has_builtin(B)` is `__lean_cfront_has_builtin_##B`, which is defined
   as 1 for each builtin that the frontend accepts (*Builtins in header
   macros*; `Headers.acceptedBuiltins` in
-  `CFrontend/Preprocess/Headers.lean`), so it is 1 for those and 0 for
+  `LeanCFrontend/Preprocess/Headers.lean`), so it is 1 for those and 0 for
   any other name; the libc string and memory builtins and the checking
   builtins (`Headers.libcBuiltins`) are defined only when the profile does not
   reject them (`--reject=libc-builtin`, under which they are unknown
@@ -646,7 +646,7 @@ compiler `CC` (default `cc`) on both sides: the frontend runs with
 
 The frontend supplies its own version of a header where the host's cannot be
 preprocessed for it. These headers are part of the frontend
-(`CFrontend/Preprocess/Headers.lean`), written from the C standard, and
+(`LeanCFrontend/Preprocess/Headers.lean`), written from the C standard, and
 are written at probe time into
 `$XDG_CACHE_HOME/cfrontend/include-VERSION-HASH` (or
 `$HOME/.cache/...`), where `HASH` identifies their text; an existing file
@@ -857,8 +857,8 @@ search list (as a compiler's builtin headers are), and is shown as
 ## The built-in preprocessor
 
 `--cpp=internal` runs translation phases 1 to 4 (C11 5.1.1.2) in Lean, in
-`CFrontend/Preprocess/Internal.lean` and
-`CFrontend/Preprocess/Internal/`:
+`LeanCFrontend/Preprocess/Internal.lean` and
+`LeanCFrontend/Preprocess/Internal/`:
 
 | File | Contents |
 |---|---|
@@ -1111,7 +1111,7 @@ read; the built-in preprocessor always writes the integer list.
 ### The output
 
 The preprocessed text has the form that GCC writes and that
-`CFrontend/Syntax/Lexer.lean` reads, so that every token lexes at its
+`LeanCFrontend/Syntax/Lexer.lean` reads, so that every token lexes at its
 presumed file and line, with its system-header flag:
 
 - line markers `# N "file" flags` (flag 1 on entering a file, 2 on
@@ -1233,7 +1233,7 @@ Where the built-in preprocessor knowingly differs from GCC:
 
 `tests/cpp/agree.sh` (part of `scripts/test.sh`) runs both preprocessors
 on the same translation units with the same options and compares the
-results with `cpp-agree` (`tests/CFrontendTests/CppAgree.lean`). Both
+results with `cpp-agree` (`tests/LeanCFrontendTests/CppAgree.lean`). Both
 outputs are lexed with the frontend's lexer and must give the same tokens,
 each with the same presumed file and line and the same system-header flag,
 and the same lexer diagnostics; if both fail, their errors must be at the

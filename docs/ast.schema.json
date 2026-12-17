@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/kim-em/lean-c-frontend/docs/ast.schema.json",
-  "title": "The JSON encoding of CFrontend's elaborated AST, version 1",
+  "title": "The JSON encoding of LeanCFrontend's elaborated AST, version 1",
   "description": "Written by lean-cfront --emit=json. See docs/AST.md, section JSON encoding. Version 1 is not frozen: it changes in place (docs/AST.md, Versioning). This schema is strict: it lists exactly the members that the encoder of its own commit writes, so validate a document only against the schema of the commit that wrote it.",
   "type": "object",
   "properties": {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The frontend's own <tgmath.h> (CFrontend/Preprocess/Headers.lean),
+# The frontend's own <tgmath.h> (LeanCFrontend/Preprocess/Headers.lean),
 # against C11 7.25p3: for every type-generic macro and every combination of
 # float, double, long double and int arguments for its generic parameters
 # (and, for the macros with complex counterparts and those of 7.25p6, of

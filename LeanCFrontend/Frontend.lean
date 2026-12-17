@@ -1,0 +1,197 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import LeanCFrontend.Preprocess.External
+import LeanCFrontend.Preprocess.Internal
+import LeanCFrontend.Syntax.Parser
+import LeanCFrontend.Elab.Decl
+import LeanCFrontend.Util.Str
+
+/-!
+# The frontend driver
+
+Preprocessing, followed by the later phases. Until the parser exists
+(milestone 2), only translation units that are empty after preprocessing
+are accepted.
+-/
+
+namespace LeanCFrontend
+
+/-- Whether a line of preprocessed text is a line marker, in the form the
+host preprocessor writes it: in column 1, `# `, a decimal line number, and
+then either the end of the line or a space and a `"`-quoted file name,
+optionally followed by flags (each a space and digits). A `#` produced by
+macro expansion is never written in column 1, so it is not a marker. -/
+def isLineMarker (line : String) : Bool :=
+  let isDigits (cs : List Char) := !cs.isEmpty && cs.all Char.isDigit
+  -- A quoted name: `"`, then characters with `\` escapes, then `"`; returns
+  -- what follows the closing quote.
+  let rec quoted : List Char → Option (List Char)
+    | '\\' :: _ :: cs => quoted cs
+    | '"' :: cs => some cs
+    | _ :: cs => quoted cs
+    | [] => none
+  let flags : List Char → Bool
+    | [] => true
+    | ' ' :: cs => ((String.ofList cs).splitOn " ").all fun f => isDigits f.toList
+    | _ => false
+  -- Every other line is rejected before it is decoded: a line can be as long
+  -- as the whole preprocessed text (a string literal of many megabytes).
+  if !line.startsWith "# " then false else
+  match (Str.trimRight line).toList with
+  | '#' :: ' ' :: cs =>
+    let (num, rest) := cs.span Char.isDigit
+    isDigits num && match rest with
+      | [] => true
+      | ' ' :: '"' :: name => match quoted name with
+        | some after => flags after
+        | none => false
+      | _ => false
+  | _ => false
+
+/-- Whether a line of preprocessed text carries no tokens: blank, or a
+line marker. -/
+def isTokenFreeLine (line : String) : Bool :=
+  line.all (fun c => c == ' ' || c == '\t' || c == '\r' || c == '\x0b' || c == '\x0c') ||
+    isLineMarker line
+
+/-- Whether preprocessed text is an empty translation unit. The lines are
+views into `text`, and only line markers are copied, so a long line costs no
+memory. -/
+def isEmptyTranslationUnit (text : String) : Bool := Id.run do
+  for line in text.split '\n' do
+    let blank := line.all fun c => c == ' ' || c == '\t' || c == '\r' || c == '\x0b' || c == '\x0c'
+    if !blank && !(line.startsWith "# " && isLineMarker line.toString) then return false
+  return true
+
+/-- The outcome of running the frontend on a file. -/
+structure FrontendResult where
+  diagnostics : Array Diagnostic
+  /-- The syntax tree, when preprocessing succeeded. -/
+  tu : Option Syntax.TranslationUnit
+  /-- Files flagged as system headers by the preprocessor. -/
+  systemFiles : Std.HashSet String := {}
+
+/-- How a file is named in messages: `-` is the standard input. -/
+def displayName (file : String) : String := if file == "-" then "<stdin>" else file
+
+/-- Preprocess a file. The text is present when preprocessing succeeded;
+with the built-in preprocessor it comes with the provenance of its tokens
+(their exact columns and expansion chains). The environment comes from
+`ExternalCpp.probeChecked`, for the target of `opts`. -/
+def preprocessFull (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String) :
+    IO (Array Diagnostic × Option (String × Option InternalCpp.Provenance)) := do
+  if opts.cpp == .internal then
+    -- The same guard as `ExternalCpp.run`: the search list was probed and
+    -- checked for the target record, the host compiler and the dialect of
+    -- the options.
+    if let some d := env.mismatch? opts then return (#[d], none)
+    let r ← InternalCpp.run env.env opts file (track := true)
+    return (r.diagnostics, if r.ok then some (r.text, r.provenance) else none)
+  let r ← ExternalCpp.run env opts file
+  return (r.diagnostics, if r.ok then some (r.text, none) else none)
+
+/-- Preprocess a file only. The text is present when preprocessing
+succeeded. The environment comes from `ExternalCpp.probeChecked`, for the
+target of `opts`. -/
+def preprocessFile (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String) :
+    IO (Array Diagnostic × Option String) := do
+  let (ds, r) ← preprocessFull env opts file
+  return (ds, r.map (·.1))
+
+/-- Where the tokens of the lexed text came from: for each token produced
+by macro replacement, by its offset in the text, its index among the
+built-in preprocessor's output tokens. -/
+structure TokenOrigins where
+  prov : InternalCpp.Provenance
+  byOffset : Std.HashMap Nat Nat := {}
+
+/-- Lex preprocessed text. With the built-in preprocessor's provenance,
+every token gets its exact column (`InternalCpp.Provenance.cols`: the
+column of its spelling, or of the outermost macro name for a token produced
+by macro replacement) instead of its column in the text, and the origins
+of the tokens are returned so that diagnostics can be given expansion notes
+(`TokenOrigins.annotate`). The lexed tokens other than pragmas correspond
+one to one to the preprocessor's output tokens (`tests/cpp/agree.sh` checks
+this); if their numbers differ the text's columns are kept. -/
+def lexPreprocessed (d : Dialect) (name text : String) (prov? : Option InternalCpp.Provenance) :
+    Array Syntax.Token × Array Syntax.LexDiag × Option TokenOrigins := Id.run do
+  let (toks, lexDiags) := Syntax.lex d name text
+  let some prov := prov? | return (toks, lexDiags, none)
+  let isOut (t : Syntax.Token) : Bool := match t.kind with
+    | .pragma _ | .eof => false
+    | _ => true
+  if toks.foldl (fun n t => if isOut t then n + 1 else n) 0 != prov.cols.size then
+    return (toks, lexDiags, none)
+  let mut out := toks
+  let mut byOffset : Std.HashMap Nat Nat := {}
+  let mut k := 0
+  for i in [0:toks.size] do
+    let t := toks[i]!
+    if !isOut t then continue
+    let col := prov.cols[k]!
+    if prov.exps[k]! != 0 then byOffset := byOffset.insert t.pos.offset k
+    -- Most tokens are already at their column; the others are updated in
+    -- place.
+    if col != 0 && col != t.pos.col then
+      out := out.modify i fun t => { t with pos := { t.pos with col } }
+    k := k + 1
+  return (out, lexDiags, some { prov, byOffset })
+
+/-- Give each diagnostic located at a token produced by macro replacement
+the notes "in expansion of macro M" of that token's expansion chain, and
+that chain as its `expansion`. -/
+def TokenOrigins.annotate (o? : Option TokenOrigins) (ds : Array Diagnostic) : Array Diagnostic :=
+  match o? with
+  | none => ds
+  | some o => ds.map fun d =>
+    match d.range with
+    | some r =>
+      match o.byOffset.get? r.start.offset with
+      | some k => if r.start.offset == 0 then d else { d with notes := d.notes ++ o.prov.notes k, expansion := d.expansion ++ o.prov.expansions k }
+      | none => d
+    | none => d
+
+/-- The diagnostic for a lexer error. A `_BitInt` constant
+(`unsupported.bitint`) is `profile.bitint` when the profile rejects
+`_BitInt`, as the elaborator reports the type, and an imaginary constant
+that the lexer refuses (`unsupported.complex`: an integer or `long double`
+one) is `profile.complex` when the profile rejects complex types. -/
+def lexDiagnostic (opts : Options) (ld : Syntax.LexDiag) : Diagnostic :=
+  let asProfile (f : ProfileFeature) :=
+    Diagnostic.error f.diagId (Profile.message f) (some ⟨ld.pos, ld.pos⟩)
+  if ld.id == "unsupported.bitint" && opts.profile.rejects .bitInt then asProfile .bitInt
+  else if ld.id == "unsupported.complex" && opts.profile.rejects .complex then asProfile .complex
+  else Diagnostic.error ld.id ld.message (some ⟨ld.pos, ld.pos⟩)
+
+/-- Run the preprocessor, lexer and parser on a file, with the external
+preprocessor environment already probed and checked
+(`ExternalCpp.probeChecked`). `-` is the standard input. -/
+def parseFile (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String) :
+    IO FrontendResult := do
+  let r ← parseFileWithOrigins env opts file
+  return r.1
+where
+  parseFileWithOrigins (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String) :
+      IO (FrontendResult × Option TokenOrigins) := do
+    let (diags, r?) ← preprocessFull env opts file
+    let some (text, prov?) := r? | return ({ diagnostics := diags, tu := none }, none)
+    let (toks, lexDiags, origins) := lexPreprocessed opts.dialect (displayName file) text prov?
+    let ds := lexDiags.map (lexDiagnostic opts)
+    let sys := Syntax.systemFiles toks
+    let (tu, pds) := Syntax.parse opts.dialect toks
+    return ({ diagnostics := diags ++ TokenOrigins.annotate origins (ds ++ pds), tu := some tu,
+              systemFiles := sys }, origins)
+
+/-- Preprocess, parse and elaborate a file. Elaboration runs only when
+parsing produced no errors. -/
+def elaborateFile (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String) :
+    IO (Array Diagnostic × Option Ast.Program) := do
+  let (r, origins) ← parseFile.parseFileWithOrigins env opts file
+  let some tu := r.tu | return (r.diagnostics, none)
+  if r.diagnostics.any (·.severity == .error) then return (r.diagnostics, none)
+  let (p, ds) := Elab.elaborate opts r.systemFiles tu
+  return (r.diagnostics ++ TokenOrigins.annotate origins ds, some p)
+
+end LeanCFrontend

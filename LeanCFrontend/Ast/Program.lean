@@ -1,0 +1,398 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import LeanCFrontend.Ast.Expr
+
+/-!
+# Programs of the elaborated AST
+-/
+
+namespace LeanCFrontend.Ast
+
+/-- Final linkage (C11 6.2.2). -/
+inductive Linkage where
+  | external
+  | internal
+  | none
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+inductive StorageDuration where
+  | static
+  | thread
+  | automatic
+  /-- Allocated storage; also the storage class of compound literals'
+  objects is recorded as automatic or static, never this. -/
+  | allocated
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- Whether a translation unit defines an object. -/
+inductive DefStatus where
+  /-- A definition with an initialiser. -/
+  | definition
+  /-- A declaration only (`extern` without an initialiser). -/
+  | declaration
+  /-- One or more tentative definitions and no definition (C11 6.9.2p2):
+  a definition with a zero initialiser. -/
+  | tentative
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- The scope of a declaration (C11 6.2.1p4). -/
+inductive DeclScope where
+  | file
+  | block
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- The storage-class specifier of a declaration of an object or function,
+as written (C11 6.7.1): `extern`, `static` or none (`_Thread_local` and C23
+`constexpr` are not recorded here). -/
+inductive DeclStorage where
+  | none
+  | «extern»
+  | «static»
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- One declaration of an object or function (`GlobalVar.declLocs`,
+`FunctionDecl.declLocs`), with the facts that decide its linkage and
+definition status (C11 6.2.2, 6.9.2). -/
+structure DeclLoc where
+  /-- The position of the declarator's identifier. -/
+  loc : SrcPos
+  scope : DeclScope
+  /-- What this declaration alone is: a definition (with an initialiser or
+  a body, or an alias), a tentative definition (6.9.2p2: an object at file
+  scope, without an initialiser, with `static` or no storage-class
+  specifier) or a declaration only. The entity's own `status` (or
+  `definition`) combines those of all its declarations. -/
+  status : DefStatus
+  storage : DeclStorage
+  /-- An implicit declaration of a function at a call (C90 6.3.2.2, kept by
+  GCC): nothing is written, so it is a `declaration` with no storage-class
+  specifier, at the called identifier; at block scope, or at file scope
+  for a call in a type there (`__typeof__(f()) x;`, with `-fpermissive`). -/
+  implicit : Bool := false
+  /-- The alignment this declaration specifies with `_Alignas` (C11 6.7.5,
+  C23's `alignas` too), the largest of its alignment specifiers
+  (6.7.5p6), with `_Alignas(type)` giving the type's alignment; none
+  without one, and for `_Alignas(0)` alone, which has no effect. Always
+  none for a function (6.7.5p2). C11 6.7.5p7 requires the declarations of
+  an object to specify equivalent alignments with it, where they have
+  one. Kept apart from `GlobalVar.align`, the effective alignment, and
+  `GlobalVar.explicitAlign`, the largest over all declarations (#111). -/
+  alignas : Option Nat := none
+  /-- The alignment this declaration specifies with GCC's `aligned`
+  attribute on the declared entity (`__attribute__((aligned(N)))`,
+  `[[gnu::aligned(N)]]`), the largest of those it has (`aligned` without
+  an argument is the target's largest alignment, 16 on x86-64 and
+  AArch64); none without one. An aligned typedef in the type is not one
+  (`Quals.align`). Unlike `alignas`, GCC treats this as a minimum, so
+  declarations of one object may differ in it. -/
+  gnuAligned : Option Nat := none
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- What a translation unit provides for a function (C11 6.7.4). -/
+inductive FunctionDef where
+  /-- No definition in this translation unit. -/
+  | none
+  /-- An external definition. -/
+  | external
+  /-- An inline definition only: no symbol is emitted; calls may use it or
+  an external definition from another translation unit (6.7.4p7). -/
+  | inlineOnly
+  /-- A definition with internal linkage. -/
+  | internal
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+inductive Visibility where
+  | default | hidden | protectedVis | internalVis
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+inductive TlsModel where
+  | globalDynamic | localDynamic | initialExec | localExec
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- Symbol attributes, from `__attribute__`. -/
+structure SymbolAttrs where
+  sectionName : Option String := none
+  aliasOf : Option String := none
+  weak : Bool := false
+  visibility : Option Visibility := none
+  used : Bool := false
+  deriving DecidableEq, Repr, Inhabited, BEq
+
+/-- A typed, designator-free initialiser of an object with static or thread
+storage duration. It follows the object's type. -/
+inductive StaticInit where
+  /-- A scalar: an arithmetic constant expression, or an address constant
+  (`&x`, `&a[3]`, `&s.f`, a function designator, a string literal, plus
+  or minus an integer constant), converted to the object's type. -/
+  | scalar (e : Expr)
+  /-- An array: one initialiser per element, every element present. -/
+  | array (elems : Array StaticInit)
+  /-- A character array initialised from a string literal: its code units,
+  the remaining elements being zero (C11 6.7.9p14). -/
+  | string (units : Array Nat)
+  /-- A structure: one initialiser per member of the composite, in member
+  order; unnamed bit-fields get `zero`. -/
+  | struct (members : Array StaticInit)
+  /-- A union: the member initialised, by index, and its initialiser. -/
+  | union (index : Nat) (init : StaticInit)
+  /-- Zero initialisation of the whole subobject (C11 6.7.9p10). -/
+  | zero
+  deriving Repr, Inhabited, BEq
+
+/-- One item of a flattened static initialiser. Items are laid out
+consecutively from offset 0, and together cover the object exactly,
+padding included. -/
+inductive DataItem where
+  /-- A run of zero bytes. Consecutive runs are always merged. -/
+  | zeros (n : Nat)
+  /-- An integer of `width` bytes (1, 2, 4 or 8), little-endian; `value` is
+  below `2 ^ (8 * width)`. -/
+  | int (width : Nat) (value : Nat)
+  /-- A binary32 bit pattern. -/
+  | float32 (bits : BitVec 32)
+  /-- A binary64 bit pattern. -/
+  | float64 (bits : BitVec 64)
+  /-- An x87 80-bit extended bit pattern (`FloatBits.x87Extended`), as a
+  `long double` object holds it: 16 bytes, the 10 bytes of the pattern,
+  little-endian, then 6 zero bytes (the padding of the 16-byte slot, part
+  of the item). -/
+  | float80 (bits : BitVec 80)
+  /-- A binary128 bit pattern (16 bytes, little-endian). -/
+  | float128 (bits : BitVec 128)
+  /-- The address of `symbol` plus `offset` bytes, as an 8-byte pointer. -/
+  | addr (symbol : String) (offset : Int)
+  deriving DecidableEq, Repr, Inhabited, BEq
+
+/-- The initialiser of a defined object, in both forms; the checker
+verifies that they agree. -/
+structure GlobalInit where
+  typed : StaticInit
+  flat : Array DataItem
+  /-- Where the folding of the initialiser first evaluated a floating
+  operation whose result C does not fix (more than one result permitted:
+  an operand that is a signalling NaN, or a NaN result of an operation
+  that is not exact, `FloatBits.isFree`), as in `static double x = 0.0 /
+  0.0;`; `none` if it evaluated none. The folded value is the one GCC's
+  folding gives, but a compiler may give another (`docs/INTERP.md`, *Free
+  floating results*). -/
+  freeFloat : Option SrcPos := none
+  deriving Repr, Inhabited, BEq
+
+/-- An object with static or thread storage duration. -/
+structure GlobalVar where
+  /-- The C identifier, or a fresh name for lifted objects. -/
+  name : String
+  /-- The symbol name: `name`, or the `__asm__` label. -/
+  symbol : String
+  type : QualType
+  linkage : Linkage
+  status : DefStatus
+  threadLocal : Bool
+  tlsModel : Option TlsModel := none
+  /-- Alignment in bytes. -/
+  align : Nat
+  /-- The alignment its declarations give the object explicitly, with
+  `_Alignas` (C11 6.7.5; `_Alignas(0)` gives none) or GCC's `aligned`
+  attribute on the object (the largest, over all of them), even when it is
+  the alignment the object would have anyway (`_Alignas(16) char g[16];`
+  on x86-64); none without one. An aligned typedef in the type is not one
+  (`Quals.align`). -/
+  explicitAlign : Option Nat := none
+  attrs : SymbolAttrs := {}
+  /-- The initialiser, for a definition (`status = .definition`); a
+  tentative definition is zero-initialised and has none. -/
+  init : Option GlobalInit := none
+  /-- Whether the object is read-only, so it can be placed in a read-only
+  section: its type (or, for an array, its element type) is
+  `const`-qualified and no part of it is `volatile`. -/
+  readOnly : Bool := false
+  loc : SrcPos
+  /-- Where GCC (at `-O0`) outputs the object among the file-scope `asm`
+  statements and the function definitions, when that is not `loc`: at its
+  first declaration that is a definition (tentative or not), is of a
+  thread-local object, or has the `section` attribute. A declaration at
+  block scope stands for the function definition it is in (the object is
+  output before that function). -/
+  outputLoc : Option SrcPos := none
+  /-- All its declarations, definitions included, in source order, with
+  their positions (that of `loc` among them, and that of `outputLoc` unless
+  it is a function definition's, for a declaration at block scope), scopes,
+  own definition status and storage-class specifiers; none for an object
+  the program does not declare (a compound literal). Redeclarations in
+  unselected `_Generic` associations count. A block-scope `static` object
+  (no linkage) has its one declaration. -/
+  declLocs : Array DeclLoc := #[]
+  /-- Whether the object is a common symbol (GCC's `common` attribute; GCC
+  manual, *Common Variable Attributes*): an external tentative definition
+  (`status = .tentative`), not thread-local, weak or in a named section,
+  whose last tentative definition has the attribute. The linker merges
+  the common symbols of one name with each other, keeping the largest
+  size and alignment, and with a definition of it, which prevails. A
+  tentative definition without the attribute is an ordinary definition. -/
+  common : Bool := false
+  /-- The symbol attributes of this C identifier's own declarations, when
+  they are not `attrs`. An entry of `Program.globals` whose symbol other C
+  identifiers share (`Program.sharedGlobals`) has the symbol's attributes
+  as `attrs`, which may come from another of the names or lack some of its
+  own (`docs/AST.md`, *Objects*); absent otherwise. -/
+  ownAttrs : Option SymbolAttrs := none
+  deriving Repr, Inhabited, BEq
+
+/-- The outermost array bound of a definition's parameter declared as an
+array, which the adjustment to a pointer drops (C11 6.7.6.3p7). -/
+structure OuterBound where
+  /-- The length: `fixed n` for an integer constant expression `n`, or
+  `variable b` for any other size expression, whose value the body's entry
+  sets into the hidden bound `b` with a `vlaBound` (so a value that is not
+  positive is undefined, 6.7.6.2p5). Never `incomplete` or `unspecified`
+  (`Check.outerBoundOK`). -/
+  len : ArrayLen
+  /-- Declared `T a[static n]`: a call is undefined unless the argument
+  points to the first element of an array of at least `n` elements
+  (6.7.6.3p7; the interpreter checks it on entry, `ub static-array`). The
+  pointee is then a type that can be an array element
+  (`Check.outerBoundOK`). Without `static`, the length is only the
+  programmer's statement. -/
+  static : Bool := false
+  deriving Repr, Inhabited, BEq
+
+/-- A parameter of a function definition. -/
+structure Param where
+  /-- The parameter as an object of the body, with its declared type. -/
+  var : LocalVar
+  /-- The type the caller passes. It is the declared type, except for a
+  K&R definition, where it is the promoted type (C11 6.5.2.2p6); the value
+  is converted, as if by assignment, to the declared type at entry. -/
+  incoming : QualType
+  /-- That conversion, a floating-point operation (`double` to `float`), is
+  in the scope of `#pragma STDC FENV_ACCESS ON`: it rounds in the dynamic
+  mode and raises its exceptions (`docs/AST.md`, *The floating-point
+  environment*). -/
+  fenvAccess : Bool := false
+  /-- The outermost array bound the adjustment drops, for a parameter
+  declared as an array with a length (`T a[n]`, `T a[static n]`, `T
+  a[3][m]`; C11 6.7.6.3p7): none for `T a[]` and for a parameter not
+  declared as an array (`docs/AST.md`, *Function bodies*). -/
+  outerBound : Option OuterBound := none
+  deriving Repr, Inhabited, BEq
+
+/-- The body of a function definition. -/
+structure FunctionBody where
+  params : Array Param
+  /-- Every other automatic object of the function, with a unique name:
+  block-scope objects and block-scope compound literals. -/
+  locals : Array LocalVar
+  /-- Whether the definition is K&R style (an identifier list). -/
+  knr : Bool := false
+  /-- The body, a `block` statement. -/
+  body : Stmt
+  deriving Repr, Inhabited, BEq
+
+/-- A function declared or defined in the translation unit. -/
+structure FunctionDecl where
+  name : String
+  symbol : String
+  type : FunType
+  linkage : Linkage
+  definition : FunctionDef
+  isInline : Bool
+  noreturn : Bool
+  /-- `always_inline` and `noinline`, passed through as hints. -/
+  alwaysInline : Bool := false
+  noinline : Bool := false
+  attrs : SymbolAttrs := {}
+  /-- The body, when this translation unit defines the function. -/
+  body : Option FunctionBody := none
+  /-- The alignment of the function's code requested with
+  `__attribute__((aligned(N)))`, in bytes (the largest, over its
+  declarations), if any. -/
+  align : Option Nat := none
+  loc : SrcPos
+  /-- Where GCC (at `-O0`) outputs a defined function among the file-scope
+  `asm` statements and the objects, when that is not `loc`: at its first
+  declaration that is the definition or has the `section` attribute. -/
+  outputLoc : Option SrcPos := none
+  /-- All its declarations, the definition included, in source order, with
+  their positions (those of `loc` and `outputLoc` among them), scopes, own
+  definition status (`definition` for the one with the body or an alias,
+  else `declaration`) and storage-class specifiers, and an implicit
+  declaration at the call (`DeclLoc.implicit`); none for a function the
+  program does not declare (a libatomic function an atomic operation
+  calls). Redeclarations in unselected `_Generic` associations count. -/
+  declLocs : Array DeclLoc := #[]
+  /-- As `GlobalVar.ownAttrs`: this C identifier's own symbol attributes,
+  when they are not `attrs`, the symbol's (`Program.sharedFunctions`). -/
+  ownAttrs : Option SymbolAttrs := none
+  deriving Repr, Inhabited, BEq
+
+/-- An anonymous read-only array object holding a string literal. -/
+structure StringData where
+  symbol : String
+  /-- The element type: `char`, `unsigned char` (C23 `u8`), or the types of
+  `char16_t`, `char32_t` and `wchar_t`. -/
+  elem : IntKind
+  /-- The code units, including the terminating null. -/
+  units : Array Nat
+  /-- The array is a function's predefined identifier `__func__` (C11
+  6.4.2.2p1; GCC's `__FUNCTION__` and `__PRETTY_FUNCTION__` name it too):
+  `static const char __func__[] = "name";`, one per function that uses
+  it. Every `stringLit` of this symbol is a use of `__func__`. -/
+  func : Bool := false
+  deriving Repr, Inhabited, BEq
+
+/-- A file-scope basic `asm` (GNU extension): assembler text emitted at
+file scope, passed through as written. -/
+structure FileAsm where
+  /-- As `AsmInfo.template`. -/
+  template : String
+  /-- As `AsmInfo.bytes`: the bytes when they are not UTF-8. -/
+  bytes : Option (Array UInt8) := none
+  loc : SrcPos
+  deriving Repr, Inhabited, BEq
+
+/-- An elaborated translation unit. -/
+structure Program where
+  /-- The `Target` the program was elaborated for, by name. -/
+  target : String
+  composites : Array Composite
+  enums : Array EnumInfo
+  globals : Array GlobalVar
+  functions : Array FunctionDecl
+  strings : Array StringData
+  /-- The file-scope typedef names and the types they denote, by name. A
+  backend needs none of them (types are expanded); they let tools name the
+  types, untagged ones included. -/
+  typedefs : Array (String × QualType) := #[]
+  /-- The file-scope `asm` statements, in source order (which is their order
+  in the output; their position relative to functions and objects is not
+  fixed). -/
+  fileAsms : Array FileAsm := #[]
+  /-- The embedder builtins the program was elaborated with (`Env.builtins`),
+  which its `ExprNode.builtin .embedder` nodes name. -/
+  builtins : Array BuiltinDecl := #[]
+  /-- The pragmas outside function bodies (between external declarations,
+  or inside one, such as among the members of a structure), in source
+  order. Their positions place them among the declarations, as for
+  `fileAsms`. The pragmas inside function bodies are `Stmt.pragma`
+  statements. -/
+  pragmas : Array Pragma := #[]
+  /-- The other C identifiers of the objects of `globals`: each C
+  identifier with linkage is one entity, with its own type, attributes and
+  declarations, but `__asm__` labels can make several share one symbol
+  (glibc's `__REDIRECT`). `globals` has one entry per symbol, the one that
+  defines it, or else the first declared; the others are here, in the order
+  of their first declarations, each with that entry's `symbol`, its own
+  `attrs` (and `status`, always `declaration`), and no initialiser. -/
+  sharedGlobals : Array GlobalVar := #[]
+  /-- The other C identifiers of the functions of `functions`, as
+  `sharedGlobals`: each with that entry's `symbol` and its own type,
+  `isInline`, `noreturn`, `attrs` and declarations. One that is an inline
+  definition (`inlineOnly`) has its body, which a call of it may use (C11
+  6.7.4p7), while the entry of `functions` is the symbol's external
+  definition. -/
+  sharedFunctions : Array FunctionDecl := #[]
+  deriving Repr, Inhabited, BEq
+
+end LeanCFrontend.Ast
