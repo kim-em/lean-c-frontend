@@ -408,7 +408,10 @@ GNU extensions required for glibc and common code:
     equates that call with the builtin, so both round trips hold.
     Programs that call these builtins use the Clang bundled with the
     pinned Lean toolchain, not GCC, as the original-source reference in
-    Testing items 2–4; GCC still compiles the emitted C. Every reference
+    Testing items 2–4; GCC still compiles the emitted C. These fixtures
+    run on the native target only. They are left out of Testing 13's
+    AArch64 runs, whose original-source reference is cross-GCC, until a
+    Clang reference for AArch64 is pinned. Every reference
     run, GCC or Clang, gets the same `__has_builtin` answers as the
     frontend's configuration, through the frontend's features header,
     and feature-query fixtures have their own expected results. The
@@ -968,9 +971,15 @@ output, whatever the scheduling of parallel elaboration.
   shared lookup layer, so every route is covered: `#include`,
   `#include_next`, `#import`, `#embed`, `__has_include`,
   `__has_include_next` and `__has_embed`, including queries that only
-  test existence. Each file's canonical identity, which `#pragma once`
+  test existence. What is recorded is each query's effective answer,
+  not just the path it resolved: `__has_embed` can find a path whose
+  resource it cannot read, so the record keeps "found but unreadable",
+  and replay compares the answer. Each file's canonical identity, which `#pragma once`
   and `#import` compare, is recorded as the root and relative path of its
-  real path, and replay compares those too. So retargeting a symbolic
+  real path, and replay compares those too. Roots may overlap, so the
+  identity uses the first root, in manifest order, that contains the
+  real path. Two lookups through different roots that reach the same
+  file then get the same identity. So retargeting a symbolic
   link to a byte-identical copy is reported.
 - **The expected record** is checked in next to the manifest. It is
   written only by an explicit update command, never as a side effect of
@@ -979,6 +988,11 @@ output, whatever the scheduling of parallel elaboration.
   a lookup whose result differs (a file added earlier in the search list,
   or a missing resource that has appeared) or a manifest that differs is
   an error naming the first file or lookup that differs.
+- **Bytes.** Files are bytes, and the built-in route reads them as bytes.
+  `CFrontendEmbed` and the equivalence check use a byte-oriented entry,
+  `elaborateBytes`, which is `elaborate` on a `ByteArray` source. So a
+  source with a non-UTF-8 byte in a comment hashes and elaborates the
+  same way on both paths.
 - **The freeze.** The literal is a `ToExpr` image of `Elaborated`, and
   decoding it gives back the identical value. Elaborating the same input
   with the same record gives a byte-identical literal.
@@ -1370,7 +1384,10 @@ work in other repositories, so they take priority within its plan.
       build and on a second incremental `lake build`;
     - a missing expected record is an error, and only the update command
       writes one;
-    - the decoded literal equals `elaborate` on the same input;
+    - the decoded literal equals `elaborateBytes` on the same input;
+    - with a populated Lake artifact cache, first confirm that a module
+      is reused, then change only a header's line endings, or add an
+      earlier lookup candidate, and check that reuse is refused;
     - JSON round-trips typedef names and provenance, and a parameter
       written with a typedef is distinguishable from one written as its
       expansion, including an array typedef adjusted to a pointer and a
@@ -1378,7 +1395,9 @@ work in other repositories, so they take priority within its plan.
     - with the elementwise builtins, each is differentially tested
       against the Clang bundled with the pinned Lean toolchain (the
       reference for programs that use them), and the `--emit=c` round
-      trip runs under GCC, with the AST round trip of Testing 6. Signed
+      trip runs under GCC, with the AST round trip of Testing 6 and the
+      textual fixed point (emitting the emitted C again gives identical
+      text, helpers included, with either preprocessor). Signed
       zeros and NaNs are asserted against `lean-hardware-float`'s IEEE
       results and flags directly. Where that Clang departs from IEEE
       (it can return a signaling NaN unquieted, and raise invalid for a
