@@ -1271,7 +1271,10 @@ output, whatever the scheduling of parallel elaboration.
   presumed-name set. The presumed name, which
   `#line` can change and two files can share, is not used. `systemFiles`
   is the set of system occurrences. The classification is by token
-  include context: an occurrence's role, used for pruning and for
+  include context, at the expansion site (a declaration that a
+  system-header macro emits in the primary source has a user origin,
+  `docs/PREPROCESSING.md`, so its asm label is not exempt and it is not
+  prunable): an occurrence's role, used for pruning and for
   profile exemptions, is system when the occurrence was reached
   through a system root (`-isystem`, the built-in system directories),
   and `#pragma GCC system_header` does not change that role, as
@@ -1337,9 +1340,11 @@ output, whatever the scheduling of parallel elaboration.
   `lean-verified-c-compiler`'s pinned-environment `lean-cc -c` mode
   (its milestone 14), so the driver does not duplicate these rules,
   which its equivalence test checks. That test needs the compiler's
-  source path to prune by the same occurrence roles (its first exit's
-  occurrence-aware slice intake, which replaces the marker-derived
-  `systemFiles` set it passes to `Slice.prune` today); until then
+  source path to prune by the same occurrence roles, from this
+  milestone's occurrence list (the compiler's first exit ships the
+  occurrence-aware intake API, tested with supplied occurrence lists,
+  and wiring its source path to this list comes after; today it passes
+  the marker-derived `systemFiles` set to `Slice.prune`); until then
   parity holds only where the two classifications agree. It is a milestone 16 deliverable,
   with a test that `include_c` and a direct call agree on the AST and
   record, and that two files with identical bytes at different
@@ -1347,8 +1352,11 @@ output, whatever the scheduling of parallel elaboration.
 - **The freeze.** The literal is a `ToExpr` image of `Elaborated`
   together with what pinned elaboration returned besides: the
   `systemFiles` set, every include occurrence with its role and
-  canonical file identity (so the mixed-role rejection also works on
-  an imported `.olean`, which a fixture checks), the freshly observed
+  canonical file identity (so the compiler's mixed-role rejection also
+  works on an imported `.olean`; this repository's fixture checks that
+  both roles, their shared canonical identity and an occurrence with
+  no AST node survive import, and the rejection itself is tested in
+  the compiler's suite), the freshly observed
   record (which
   `elaboratePinned` returns as well as checking it against the expected
   one, so the fixture compares what each path observed), and the
@@ -1727,7 +1735,8 @@ requests.
 | `lean-verified-c-compiler` complex slice | the complex AST, layout and interpreter of `lean-c-frontend` 14, published on its `main`; the agreed complex entry in `docs/PROFILE.md`; the floats and varargs slices; `lean-verified-asm` 5 (the shared SysV classifier) and 8 (the proofs of its varargs prologue), unless the core proves those itself |
 | `lean-verified-c-compiler` 6 (PIE, PIC) | `lean-verified-asm` 4 and 6 |
 | `lean-verified-c-compiler` 9 (VLAs, TLS, atomics, inline asm) | `lean-c-frontend` 9, 10 and 13, and `lean-verified-asm` 10 and 11 |
-| `lean-verified-c-compiler` 14 | `lean-c-frontend` 16 |
+| `lean-verified-c-compiler` 14, first exit (the C-level part) | nothing from another repository; obtaining occurrence roles from preprocessed source, and exercising mixed-role header intake, wait on `lean-c-frontend` 16 |
+| `lean-verified-c-compiler` 14, the rest | `lean-c-frontend` 16 |
 
 `lean-verified-c-compiler` milestone 1 unblocks `lean-verified-asm`'s
 integration gate, so it goes first. End-to-end tests of
