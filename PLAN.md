@@ -428,7 +428,19 @@ GNU extensions required for glibc and common code:
     reserved `__lean_cfront_` name. The elaborator accepts a marked
     statement expression even under `--reject=stmt-expr`, so the
     profile's acceptance is unchanged, while user-written statement
-    expressions stay rejected. The call's `fenvAccess` flag is encoded in
+    expressions stay rejected. It recognises the generated form and
+    reconstructs the builtin call before returning the AST, so the
+    profile's guarantee (`docs/INTERFACE.md`: no `stmtExpr` node except
+    the one that sets a variably modified type's bounds) still holds for
+    the AST a consumer receives; the round-trip tests check the returned
+    AST as well as the normalized comparison. A statement expression is
+    only allowed inside a function body, and a variably modified
+    parameter's bounds are printed in the declarator (`docs/AST.md`). So
+    an elementwise builtin in a parameter bound of an external-linkage
+    inline-only definition has no valid lowering (no helper, no
+    statement expression), and `--emit=c` refuses it with a diagnostic
+    naming the bound; a fixture checks that refusal, separately from the
+    builtin in the body. The call's `fenvAccess` flag is encoded in
     the helper's name, or in the marker's name for the in-place form. So
     reading the emitted C back recovers it on both paths, and re-emission
     keeps the `FENV_ACCESS` pragma, even when the flagged call's result is
@@ -438,9 +450,12 @@ GNU extensions required for glibc and common code:
     operand frees the result (docs/INTERP.md) does not apply to these four
     operations: their results are IEEE 754-2019's, for example
     `minimumNumber` of a signalling NaN and a number returns the number.
-    Their exception flags follow the existing scope rule: observable only
-    where the interpreter makes flags observable (`FENV_ACCESS ON`), and
-    then IEEE's (`minimumNumber` there raises invalid). `--emit=c` keeps
+    Their exception flags follow the existing scope rule: in
+    `FENV_ACCESS ON` scopes they raise IEEE's flags (`minimumNumber` of a
+    signalling NaN raises invalid), and in `OFF` scopes the existing rule
+    of `docs/INTERP.md` holds unchanged: a would-be exception makes the
+    flag unknown, not clear, so a later `fetestexcept(FE_INVALID)` has no
+    determined answer. `--emit=c` keeps
     the call even when its result is discarded;
 - from milestone 13, GNU extended `asm` statements (see *Statements*);
 - GNU-style `case lo ... hi:` ranges.
@@ -510,7 +525,12 @@ the Lean code. The meaning of every node is defined by the interpreter (see
   written with, for diagnostics and for consumers' lints. This name is a
   stable, documented field of the AST and its JSON (`docs/AST.md`): the
   outermost typedef name as written, kept on parameters, results, members
-  and declared objects. It is never part of a type's identity.
+  and declared objects. It is never part of a type's identity. Stable
+  means: the Lean field and the JSON member keep this meaning across
+  producer commits within JSON v1, and a change to either is a schema
+  version change, not an in-place one. This milestone updates
+  `docs/AST.md`, which today calls the field diagnostic-only, and the
+  JSON schema documentation to say so.
   - A parameter keeps the name written before adjustment
     (`typedef int A[4]; void f(A a);` records `A` on `a`).
   - When compatible declarations within a translation unit are merged,
@@ -1006,9 +1026,17 @@ output, whatever the scheduling of parallel elaboration.
   the parameters, the resource's readability and emptiness, and the
   answer. Forced includes (`Env.preIncludes`) are listed in the
   manifest in order, each by root and relative path. In pinned mode
-  they are direct reads of those files: there is no working-directory
+    they are direct reads of those files: there is no working-directory
   search before the search list, so no working-directory copy can
-  shadow them. Each file's canonical identity, which `#pragma once`
+  shadow them. A forced file whose root is on the search list keeps
+  that root's search-list slot and its system-header role, so its
+  `#include_next` continues after that root (forcing
+  `frontend/stddef.h` reaches the toolchain's `<stddef.h>`, not the
+  wrapper again). A forced file whose root is not on the search list
+  has no slot: its `#include_next` searches the whole list, as for any
+  file not found through it (`docs/PREPROCESSING.md`), and its
+  system-header role is its root's. A fixture forces
+  `frontend/stddef.h` and checks the `#include_next` target. Each file's canonical identity, which `#pragma once`
   and `#import` compare, is recorded as the root and relative path of its
   real path, and replay compares those too. Roots may overlap, so the
   identity uses the first root that contains the real path, in the
