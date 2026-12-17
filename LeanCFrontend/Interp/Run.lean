@@ -133,7 +133,11 @@ def setup : M Unit := do
     let id ← newAlloc "a string literal" .string bs.size es bs (some ty) (readOnly := true)
     modify fun s => { s with symbols := s.symbols.insert sd.symbol id }
   for g in p.globals do
-    let size := sizeOf p t g.type.ty
+    -- An object whose flexible array member is initialised (#214) extends
+    -- past its type's size, as its flattened initialiser does.
+    let size := match g.init with
+      | some gi => if gi.flexCount == 0 then sizeOf p t g.type.ty else flatSize gi.flat.toList
+      | none => sizeOf p t g.type.ty
     -- glibc's `stdin`, `stdout` and `stderr` are modelled: pointers to
     -- opaque `FILE` objects.
     let stream := g.status == .declaration && (g.type.ty matches .pointer _) &&
@@ -144,6 +148,17 @@ def setup : M Unit := do
         pure ((List.range 8).toArray.map (MByte.frag fp))
       else pure (Array.replicate size (.lit 0))
     let id ← newAlloc g.name kind size g.align bytes (some g.type.ty) (readOnly := g.readOnly)
+    -- Its initialised flexible array elements have their declared type,
+    -- as the elements of a fixed array would (`declTags` of the structure
+    -- stops at the member).
+    if let some gi := g.init then
+      if gi.flexCount != 0 then
+        if let .composite c := g.type.ty then
+          if let some m := (p.composites[c]?.bind (·.members.back?)) then
+            if let .array e .incomplete := m.type.ty then
+              let pt := (← get).ctx.ptrTags
+              modify fun s => { s with mem := s.mem.modify id fun a =>
+                { a with tags := declTags p t pt (.array e (.fixed gi.flexCount)) m.offset a.tags } }
     if g.status != .declaration || !(← get).symbols.contains g.symbol then
       modify fun s => { s with symbols := s.symbols.insert g.symbol id }
   -- Aliases.
@@ -162,7 +177,7 @@ def setup : M Unit := do
       if let some loc := gi.freeFloat then noteFree loc
       let some (.addr id ..) := ((← get).symbols[g.symbol]?).map (Ptr.addr · 0) | pure ()
       let bs ← flatBytes gi.flat g.loc
-      writeBytes id 0 (bs.extract 0 (sizeOf p t g.type.ty))
+      writeBytes id 0 (bs.extract 0 (if gi.flexCount == 0 then sizeOf p t g.type.ty else bs.size))
 
 /-- Call `main`; its status. -/
 def runMain : M Nat := do

@@ -13,7 +13,10 @@ Unit tests for the requests from lean-verified-c-compiler:
   real floating type): the names, elaboration, `__has_builtin`, and the
   interpreter's rounding (`FloatBits.roundIntegral`) in every format;
 * `return e;` with a `void` `e` in a `void` function (#231): the two
-  statements `e; return;` in the GNU dialects, rejected in the ISO ones.
+  statements `e; return;` in the GNU dialects, rejected in the ISO ones;
+* GNU static initialisers of flexible array members (#214): the count,
+  the extent, the dialect and storage rules, and the checker's rule
+  (`FlexInitAgrees`), which rejects initialisers whose forms disagree.
 -/
 
 namespace LeanCFrontendTests.CompatTests
@@ -184,7 +187,111 @@ void f(void) { return g(); }"
      "void g(void);
 int f(void) { return g(); }" "conv.incompatible"]
 
+/-! ## #214: static initialisers of flexible array members -/
+
+def flexSrc : String :=
+  "struct s { long n; char d[]; };\nstruct s v = { 2, \"hello\" };\n" ++
+  "struct t { int n; unsigned char b[]; };\nstatic const struct t w = { 3, { 1, 2, 3 } };\n" ++
+  "const void *use = &w;\n"
+
+def program (src : String) (e : Env := env) : Option Program :=
+  match elaborate e src with
+  | .ok r => some r.program
+  | .error _ => none
+
+/-- The global `n`'s initialiser. -/
+def initOf (p : Program) (n : String) : Option GlobalInit :=
+  (p.globals.find? (·.name == n)).bind (·.init)
+
+def flatBytes (gi : GlobalInit) : Nat :=
+  gi.flat.foldl (fun n it => n + match it with
+    | .zeros k => k | .int w _ => w | .float32 _ => 4 | .float64 _ => 8 | .addr .. => 8 | _ => 16) 0
+
+/-- `p` with the initialiser of global `n` changed by `f`. -/
+def mutate (p : Program) (n : String) (f : GlobalInit → GlobalInit) : Program :=
+  { p with globals := p.globals.map fun g => if g.name == n then { g with init := g.init.map f } else g }
+
+def checks (p : Program) : Bool := (Check.checkWellTyped Target.x86_64_linux p).isOk
+
+/-- `test` of the program `src` elaborates to; false when it does not. -/
+def withProgram (src : String) (test : Program → Bool) : Bool :=
+  match program src with
+  | some p => test p
+  | none => false
+
+/-- One flexible array element of `2 ^ 62` bytes: an extent of `4 + 2 ^ 62`;
+two would exceed the largest object size (`2 ^ 63 - 1`). -/
+def bigSrc : String := "struct s { int n; char d[][1L << 62]; } v = { 1, { {} } };"
+def bigSrc2 : String := "struct s { int n; char d[][1L << 62]; } v = { 1, { {}, {} } };"
+
+/-- The program of `bigSrc` with two elements: typed, flattened and counted
+consistently, past the largest object size. -/
+def bigMutation (p : Program) : Program :=
+  mutate p "v" fun gi =>
+    { gi with flexCount := 2,
+              typed := match gi.typed with
+                | .struct ms => .struct (ms.set! (ms.size - 1) (.array #[.zero, .zero]))
+                | x => x,
+              flat := #[.int 4 1, .zeros (2 * 2 ^ 62)] }
+
+def flexInit : List TestCase :=
+  [checkEq "a string literal: 6 elements, extent 8 + 6"
+     ((program flexSrc).bind fun p => (initOf p "v").map fun gi => (gi.flexCount, flatBytes gi))
+     (some (6, 14)),
+   checkEq "a byte array: 3 elements, extent 4 + 3"
+     ((program flexSrc).bind fun p => (initOf p "w").map fun gi => (gi.flexCount, flatBytes gi))
+     (some (3, 7)),
+   checkEq "no element: flexCount 0, extent sizeof"
+     ((program "struct s { long n; char d[]; } v = { 2 };").bind fun p =>
+        (initOf p "v").map fun gi => (gi.flexCount, flatBytes gi))
+     (some (0, 8)),
+   checkEq "designated elements count to the last"
+     ((program "struct s { int n; int d[]; } v = { .d = { [4] = 1, [1] = 2 } };").bind fun p =>
+        (initOf p "v").map fun gi => (gi.flexCount, flatBytes gi))
+     (some (5, 24)),
+   failsWith "c17: rejected, as by -pedantic-errors" "struct s { int n; char d[]; } v = { 1, \"a\" };"
+     "init.flexible-member" iso,
+   ok "c17: accepted under __extension__"
+     "__extension__ struct s { int n; char d[]; } v = { 1, \"a\" };" (e := iso),
+   failsWith "an automatic object" "struct s { int n; char d[]; };\nvoid f(void) { struct s v = { 1, \"a\" }; }"
+     "init.flexible-nonstatic",
+   failsWith "a member of a member" "struct s { int n; char d[]; };\nstruct u { int x; struct s s; } v = { 1, { 2, \"a\" } };"
+     "unsupported.flexible-init",
+   failsWith "a compound literal at file scope" "struct s { int n; char d[]; };\nstruct s *p = &(struct s){ 1, \"a\" };"
+     "unsupported.flexible-init",
+   -- Each checker test needs its fixture: a program that does not
+   -- elaborate fails it.
+   check "the checker accepts the elaborated program" (withProgram flexSrc checks),
+   check "the checker rejects a count that is not the typed form's"
+     (withProgram flexSrc fun p => !checks (mutate p "v" fun gi => { gi with flexCount := 5 })),
+   -- The final run of zeros (the terminator) one byte longer: the extent
+   -- changes and the contents and canonical form do not.
+   check "the checker rejects flattened data that does not cover the extent"
+     (withProgram flexSrc fun p =>
+       (initOf p "v").any (fun gi => gi.flat.back? matches some (.zeros _)) &&
+       !checks (mutate p "v" fun gi => { gi with flat := gi.flat.modify (gi.flat.size - 1) fun
+         | .zeros k => .zeros (k + 1) | it => it })),
+   check "the checker rejects the elements without the count"
+     (withProgram flexSrc fun p => !checks (mutate p "v" fun gi => { gi with flexCount := 0 })),
+   check "the checker rejects a count on an object without a flexible array member"
+     (withProgram "int x = 1;" fun p => !checks (mutate p "x" fun gi => { gi with flexCount := 1 })),
+   failsWith "an extent past the largest object size" bigSrc2 "decl.array-too-large",
+   check "the checker accepts one element of 2^62 bytes" (withProgram bigSrc checks),
+   check "the checker rejects an extent past the largest object size"
+     (withProgram bigSrc fun p => !checks (bigMutation p)),
+   check "the decoder rejects an extent past the largest object size"
+     (withProgram bigSrc fun p =>
+       match JsonCodec.decodeString (JsonCodec.encodeString (bigMutation p)) with
+       | .error e => e.msg.startsWith "the object's extent"
+       | .ok _ => false),
+   check "the decoder rejects a count past the largest object size"
+     (withProgram bigSrc fun p =>
+       match JsonCodec.decodeString (JsonCodec.encodeString
+           (mutate p "v" fun gi => { gi with flexCount := 2 ^ 63 })) with
+       | .error e => e.msg.startsWith "flexCount exceeds"
+       | .ok _ => false)]
+
 def suites : List (String × List TestCase) :=
-  [("lean-verified-c-compiler requests", mathBuiltins ++ returnVoid)]
+  [("lean-verified-c-compiler requests", mathBuiltins ++ returnVoid ++ flexInit)]
 
 end LeanCFrontendTests.CompatTests

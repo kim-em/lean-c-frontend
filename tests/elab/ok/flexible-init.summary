@@ -1,0 +1,27 @@
+composite #1 struct <anonymous>: size 8, align 4
+  m_rc: int at byte 0
+  m_tag: unsigned int at byte 4
+composite #2 struct <anonymous>: size 32, align 8, flexible array member
+  m_header: header at byte 0
+  m_size: unsigned long at byte 8
+  m_capacity: unsigned long at byte 16
+  m_length: unsigned long at byte 24
+  m_data: char [] at byte 32
+composite #3 struct <anonymous>: size 24, align 8, flexible array member
+  m_header: header at byte 0
+  m_size: unsigned long at byte 8
+  m_capacity: unsigned long at byte 16
+  m_data: unsigned char [] at byte 24
+object hello: const string_object, internal linkage, definition, align 8, read-only, flexible array member of 6 elements, extent 38
+  data: zeros 4 int4 249 int8 6 int8 6 int8 5 int1 104 int1 101 int1 108 int1 108 int1 111 zeros 1
+object bytes: const sarray_object, internal linkage, definition, align 8, read-only, flexible array member of 3 elements, extent 27
+  data: zeros 4 int4 248 int8 3 int8 3 int1 1 int1 2 int1 3
+object empty: const string_object, external linkage, definition, align 8, read-only, flexible array member of 1 element, extent 33
+  data: zeros 4 int4 249 int8 1 int8 1 zeros 9
+object use: const void *[2], external linkage, definition, align 16
+  data: addr hello+0 addr bytes+0
+object none: const sarray_object, external linkage, definition, align 8, read-only
+  data: zeros 4 int4 248 zeros 16
+object local: sarray_object, none linkage, definition, align 8, symbol local.0, flexible array member of 4 elements, extent 28
+  data: zeros 27 int1 7
+function f: void (void), external linkage, external definition

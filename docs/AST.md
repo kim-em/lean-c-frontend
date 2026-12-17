@@ -2911,7 +2911,33 @@ agree:
   expression performed its first floating operation whose result C does
   not determine (a NaN result of an operation that is not exact, or a
   signalling-NaN operand; `docs/INTERP.md`, *Free floating results*).
-  The interpreter reports it for the run; a core may ignore it.
+  The interpreter reports it for the run; a core may ignore it;
+- `flexCount`, default 0: the number of elements a GNU static initialiser
+  gives the object's flexible array member (GCC's extension; the object is
+  a structure whose last member is a flexible array). When it is nonzero,
+  `typed`'s last member entry is an `array` of `flexCount` elements or a
+  `string` of `flexCount` code units, and `flat` covers the object's
+  extent, `sizeof` of the structure plus `flexCount` times the element
+  size, rather than `sizeof` alone. The extent is at most the target's
+  largest `ptrdiff_t`, as every object's size is (`WellTyped`; the JSON
+  decoder rejects a larger `flexCount` or extent). The object occupies the
+  whole extent; an access past it is undefined. `flexCount` is 0 for every
+  other object.
+
+A GNU static initialiser for a flexible array member is accepted for a
+file-scope object and a block-scope `static` one whose type is the
+structure itself, in GNU dialects and under `__extension__`; ISO modes
+reject a nonempty one (`init.flexible-member`, as `-pedantic-errors`
+does). The element count is the initialiser's: the last element
+initialised plus one, or the string's length including its terminating
+null. A later initialiser of the whole member replaces an earlier one, its
+elements and their count, except empty braces, which (as in GCC) override
+nothing: `{ .d = "abc", .d = {} }` gives the four elements of `"abc"`.
+Inside the initialiser the member keeps its declared, incomplete type
+(`sizeof v.d` is an error there as elsewhere). An automatic object's is an error (`init.flexible-nonstatic`), as
+in GCC. A flexible array member initialised as a member of an enclosing
+object (a structure member, a union member or an array element) or in a
+compound literal is not supported (`unsupported.flexible-init`).
 
 An object of atomic type is initialised as its non-atomic type; the
 initialisation is not an atomic operation (7.17.2.1p2), in static and
@@ -4295,7 +4321,8 @@ that the indices increase and are indices of `clobbers`).
   `"internalVis"`), `used`.
 - `GlobalInit`: `typed` (a static initialiser) and `flat` (array of data
   items), then the optional `"freeFloat":P`, omitted when absent (a
-  document without it decodes as before).
+  document without it decodes as before), then the optional
+  `"flexCount":N` (N ≥ 1), omitted when 0.
 - Static initialisers (`StaticInit`): `{"kind":"scalar","e":E}`,
   `{"kind":"array","elems":[...]}`, `{"kind":"string","units":[N...]}`,
   `{"kind":"struct","members":[...]}`, `{"kind":"union","index":N,

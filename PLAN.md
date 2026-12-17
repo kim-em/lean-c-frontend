@@ -537,7 +537,13 @@ GNU extensions required for glibc and common code:
     then IEEE's (`minimumNumber` there raises invalid). `--emit=c` keeps
     the call even when its result is discarded;
 - from milestone 13, GNU extended `asm` statements (see *Statements*);
-- GNU-style `case lo ... hi:` ranges.
+- GNU-style `case lo ... hi:` ranges;
+- static initialisers for a flexible array member (GCC's extension:
+  `static struct { int n; char d[]; } s = { 2, "ab" };`), for a file-scope
+  or block-scope `static` object of the structure's type; the AST records
+  the element count, and the object's data covers its extent, the
+  structure's size plus the elements (#214). Nested, union-member and
+  compound-literal forms are unsupported.
 
 ### The target
 

@@ -376,6 +376,13 @@ structure State where
   it is lifted to, without the bounds of its declared type
   (`FnCtx.staticViews`). Only its address can be used there. -/
   inStaticInit : Bool := false
+  /-- While a static initialiser of a structure with a flexible array
+  member is resolved (`elabStaticInit`): the structure's composite and its
+  members with that member as an array long enough for any initialiser.
+  Only the initialiser's own traversal (`aggKind`) sees them; expressions
+  inside it are elaborated without them (`withoutInitFlex`), so that they
+  see the member's declared, incomplete type. -/
+  initFlex : Option (Nat × Array Member) := none
   /-- The hidden bounds of variable length array type names inside the
   size expressions of a parameter declarator (`int (*a)[sizeof (int[n])]`),
   elaborated before the function's context exists: the definition's body
@@ -697,6 +704,15 @@ def addLocal (v : LocalVar) : ElabM Unit := modifyFn fun c =>
   { c with locals := c.locals.push v,
            blocks := if c.blocks.isEmpty then c.blocks
                      else c.blocks.modify (c.blocks.size - 1) (·.push v.name) }
+
+/-- Run `x`, an elaboration of an expression or type name inside an
+initialiser, without the initialiser's flexible array member bound
+(`State.initFlex`), which is restored afterwards. -/
+def withoutInitFlex {α} (x : ElabM α) : ElabM α := do
+  let saved := (← get).initFlex
+  if saved.isNone then return ← x
+  modify fun s => { s with initFlex := none }
+  try x finally modify fun s => { s with initFlex := saved }
 
 /-! ## Tables -/
 

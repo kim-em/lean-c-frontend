@@ -2483,6 +2483,18 @@ partial def initStr (t : QualType) (si : StaticInit) : M String := do
       else "0"
   | .scalar e => return (← pe (foldNamed c.p 10000 e)).1
   | .string units =>
+    -- A flexible array member (#214): every unit, so that the output has
+    -- as many elements: a narrow literal with its last unit, a zero, as
+    -- its terminating null, or the units by index, the last one included.
+    if let .array el .incomplete := t.ty then
+      let es := ((layoutOf c el.ty).map (·.size)).getD 1
+      if es == 1 && units.back? == some 0 then return narrowLit units.pop
+      let elem (u : Nat) : StaticInit :=
+        let v : Int := match el.ty with
+          | .int k => Elab.wrapTo c.t k u
+          | _ => Int.ofNat u
+        .scalar (mkE (ExprNode.intConst v) el.unqual)
+      return ← initStr t (.array (units.map elem))
     let some (el, n, es) := charArrayInfo c t | return emptyInit c
     let us := trimUnits units n
     if es == 1 then return narrowLit us
@@ -2501,7 +2513,10 @@ partial def initStr (t : QualType) (si : StaticInit) : M String := do
       | _ => t
     let mut items : Array String := #[]
     for h : i in [0:elems.size] do
-      if !elems[i].isZero then items := items.push s!"[{i}] = {← initStr et elems[i]}"
+      -- A flexible array member's last element is printed even when zero,
+      -- as it gives the number of elements (#214).
+      if !elems[i].isZero || (t.ty matches .array _ .incomplete && i + 1 == elems.size) then
+        items := items.push s!"[{i}] = {← initStr et elems[i]}"
     return if items.isEmpty then emptyInit c else "{ " ++ ", ".intercalate items.toList ++ " }"
   | .struct _ | .union .. =>
     let .composite cid := t.ty | return emptyInit c
@@ -2591,7 +2606,8 @@ partial def globalLines (g : GlobalVar) (ty? : Option QualType := none) : M (Str
       | some { typed := .zero, .. } => zeroInit
       | some gi => do
         let i ← withReader ({ · with inStaticInit := true }) (initStr g.type gi.typed)
-        if i == emptyInit c then zeroInit else pure (" = " ++ i, false)
+        -- An initialised flexible array member is a GNU extension (#214).
+        if i == emptyInit c then zeroInit else pure (" = " ++ i, gi.flexCount != 0 && !c.dialect.gnu)
       | none => zeroInit
     let storage := if needsExt && ext.isEmpty then "__extension__ " ++ storage else storage
     return (fwd, some (storage ++ core ++ alias ++ init ++ ";"))

@@ -211,6 +211,13 @@ int f98(void) { return 98; }
 int f99(void) { return 99; }
 "
 
+
+-- A flexible array member initialised from a string (#214): the checker
+-- compares its contents without sorting (`flexInitAgreesB`), as it does a
+-- fixed array's; deciding `FlexInitAgrees` as stated sorts the writes, and
+-- needs more than 5000 (thousand heartbeats).
+frozen_c flexString := "struct s { int n; char d[]; };\nstruct s v = { 1, \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" };\n"
+
 /-! ## Sizes, names and types -/
 
 set_option maxHeartbeats 1000 in
@@ -278,6 +285,10 @@ theorem rich_wellTyped : WellTyped .x86_64_linux rich := wellTyped_of_isOk (by d
 
 set_option maxHeartbeats 2000 in
 theorem bits_wellTyped : WellTyped .x86_64_linux bits := wellTyped_of_isOk (by decide +kernel)
+
+set_option maxHeartbeats 4000 in
+theorem flexString_wellTyped : WellTyped .x86_64_linux flexString :=
+  wellTyped_of_isOk (by decide +kernel)
 
 set_option maxHeartbeats 1000 in
 /-- The checker's rejection reduces as well: the program is not for

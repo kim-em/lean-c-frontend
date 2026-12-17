@@ -938,6 +938,14 @@ def ldFormatOf (name : String) : FloatFormat :=
   | some t => t.floatFormat .longDouble
   | none => .binary64
 
+/-- The largest object size of the target named `name`, the largest
+`ptrdiff_t` (as the elaborator bounds an object, `decl.array-too-large`);
+`2 ^ 63 - 1` for a target the frontend does not know. -/
+def objectMaxOf (name : String) : Nat :=
+  match Target.byName? name with
+  | some t => t.intMax t.ptrdiffT
+  | none => 2 ^ 63 - 1
+
 /-- Whether a floating constant's bit pattern `v` has the format the
 decoder reads for type `ty` (`decFloatBits`), where `long double` has the
 format `ld`. -/
@@ -1127,6 +1135,7 @@ def wGlobalInit (g : GlobalInit) : EncM Unit := do
   openObj "typed"; wStaticInit g.typed; key "flat"; wArr g.flat wDataItem
   -- Optional, omitted when absent.
   if let some l := g.freeFloat then key "freeFloat"; wPos l
+  if g.flexCount != 0 then key "flexCount"; wNat g.flexCount
   close
 
 /-- A declaration's typedef names (`DeclLoc.spelling`), not the empty
@@ -1321,6 +1330,8 @@ structure DecCtx where
   files : Array String
   /-- The `long double` format of the program's target (`ldFormatOf`). -/
   ldFormat : FloatFormat := .binary64
+  /-- The largest object size of the program's target (`objectMaxOf`). -/
+  objectMax : Nat := 2 ^ 63 - 1
 
 abbrev DecM := ReaderT DecCtx (Except DecError)
 
@@ -2070,9 +2081,26 @@ def decDataItem (j : Json) : DecM DataItem := do
   | k => within ".kind" (fail s!"unknown data item kind \"{k}\"")
 
 def decGlobalInit (j : Json) : DecM GlobalInit := do
-  let fs ← fieldsOpt j "an initialiser" #["typed", "flat"] #["freeFloat"]
-  return { typed := ← fld fs "typed" decStaticInit, flat := ← fld fs "flat" (decArrayOf decDataItem),
-           freeFloat := ← fldD fs "freeFloat" none (some <$> decPos ·) }
+  let fs ← fieldsOpt j "an initialiser" #["typed", "flat"] #["freeFloat", "flexCount"]
+  let typed ← fld fs "typed" decStaticInit
+  let flat ← fld fs "flat" (decArrayOf decDataItem)
+  let freeFloat ← fldD fs "freeFloat" none (some <$> decPos ·)
+  let flexCount ← fldD fs "flexCount" 0 fun v => do
+    let n ← decNat v
+    if n == 0 then fail "flexCount is omitted when 0"
+    if n > (← read).objectMax then fail "flexCount exceeds the target's largest object size"
+    pure n
+  let gi : GlobalInit := { typed, flat, freeFloat, flexCount }
+  -- The extent of an object whose flexible array member is initialised,
+  -- which its flattened items cover (`docs/AST.md`, *Static and thread
+  -- storage*), is an object size too.
+  if gi.flexCount != 0 then
+    let size := gi.flat.foldl (fun n it => n + match it with
+      | .zeros k => k | .int w _ => w | .float32 _ => 4 | .float64 _ => 8
+      | .float80 _ | .float128 _ => 16 | .addr .. => 8) 0
+    if size > (← read).objectMax then
+      within ".flat" (fail s!"the object's extent, {size} bytes, exceeds the target's largest object size")
+  return gi
 
 /-- An explicit alignment (`GlobalVar.explicitAlign`, `DeclLoc.alignas`,
 `DeclLoc.gnuAligned`): a power of 2. -/
@@ -2270,9 +2298,9 @@ def decode (j : Json) : Except DecError Program := do
     -- Each entry may refer only to the entries before it.
     let mut types : Array QualType := Array.mkEmpty entries.size
     for h : i in [0:entries.size] do
-      let q ← within s!".types[{i}]" fun _ => decTypeEntry entries[i] { types, files, ldFormat := ldFormatOf target }
+      let q ← within s!".types[{i}]" fun _ => decTypeEntry entries[i] { types, files, ldFormat := ldFormatOf target, objectMax := objectMaxOf target }
       types := types.push q
-    withReader (fun _ => { types, files, ldFormat := ldFormatOf target }) do
+    withReader (fun _ => { types, files, ldFormat := ldFormatOf target, objectMax := objectMaxOf target }) do
       let composites ← fld fs "composites" (decArrayOf decComposite)
       let enums ← fld fs "enums" (decArrayOf decEnumInfo)
       -- Every composite and enum a type entry names exists, whether or

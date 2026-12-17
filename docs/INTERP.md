@@ -351,7 +351,9 @@ pointer types, the rest share a tag that agrees with every pointer tag.
 
 - A declared object's tags come from its declared type, member by member,
   and never change. Union members and bit-field storage are tagged *any*;
-  padding *none*.
+  padding *none*. The elements a GNU static initialiser gives a flexible
+  array member (`GlobalInit.flexCount`, #214) are tagged as the elements
+  of an array of that many of the member's element type.
 - An allocated object starts untagged. A store of non-character scalar
   type sets the tags of its bytes; a structure or union store sets them
   as for a declared object of its type (its members' tags); a character
