@@ -566,10 +566,12 @@ GNU extensions required for glibc and common code:
     `FENV_ACCESS ON`, `docs/AST.md`) still yields a statement expression
     the profile rejects, so the `--reject=stmt-expr` round trip is not
     promised for such operands, and a fixture asserts that rejection.
-    The wrapper keeps the builtin's value, and its parent decides whether
-    the value is used, as in `return __builtin_elementwise_minimum(a, b)
-    && f();` under `FENV_ACCESS ON`, where the result decides whether
-    `f()` runs. The templates are GNU syntax, so the printer writes
+    A value-producing flagged call keeps the builtin's value, and its
+    parent decides whether the value is used, as in
+    `return __builtin_elementwise_minimum(a, b) && f();` under
+    `FENV_ACCESS ON`, where the result decides whether `f()` runs; in an
+    ordinary function it is printed as the flagged helper, keeping
+    `bare`, not wrapped. The templates are GNU syntax, so the printer writes
     `__extension__` before each, and strict ISO modes (`-std=c17`)
     accept them through that, as for any GNU syntax (`docs/DIALECTS.md`);
     without `__extension__` a strict mode rejects them, except in a
@@ -632,7 +634,11 @@ GNU extensions required for glibc and common code:
     helper form, it orders the increment before the store); a fixture
     distinguishes that case from `minimum(x++, x)`. The printer prints
     `bare` as the native call where the output dialect accepts it and
-    as the helper call elsewhere. An operand that creates
+    as the helper call elsewhere, except that `verified_extern`'s Clang
+    profile refuses elementwise builtin nodes (a printer refusal), since
+    the pinned Clang departs from IEEE in documented cases (an
+    unquieted signaling NaN, invalid raised for a quiet NaN) that
+    Testing 2 checks only against the interpreter and GCC output. An operand that creates
     an object of the enclosing block (a compound literal, as in an
     inline-only body passing `*(p = &(const float){1})` and later
     reading `*p`) would have its lifetime shortened when the selected
@@ -700,8 +706,8 @@ GNU extensions required for glibc and common code:
     discarded. The round-trip fixtures cover an inline-only caller under
     `--reject=stmt-expr`, a discarded flagged call in an ordinary
     function (a wrapped helper call) under `--reject=stmt-expr`, a
-    value-producing wrapped call (the `&&`
-    example) under `--reject=stmt-expr`, the templates under `-std=c17`,
+    value-producing flagged call (the `&&` example, printed as the
+    flagged helper and read back as `bare`) under `--reject=stmt-expr`, the templates under `-std=c17`,
     and a discarded flagged call both in an
     ordinary function and in an inline-only definition, the latter also
     under `--reject=stmt-expr` (the wrapper and the in-place template
@@ -786,8 +792,9 @@ the Lean code. The meaning of every node is defined by the interpreter (see
   stable, documented field of the AST and its JSON (`docs/AST.md`): the
   outermost typedef name as written, kept on parameters, results, members
   and declared objects. It is never part of a type's identity. Stable
-  means: from the producer commit that completes milestone 16, named in
-  `docs/AST.md`, the Lean field and the JSON member keep this meaning
+  means: from the producer commit that fixed #193 (#225, which already
+  documents the field and the adjusted-parameter spelling in
+  `docs/AST.md`), the Lean field and the JSON member keep this meaning
   within JSON v1, and a later change to either is a format version
   change, not an in-place one. Records from earlier producers (which,
   for example, drop an adjusted array parameter's typedef spelling)
@@ -1370,11 +1377,13 @@ output, whatever the scheduling of parallel elaboration.
   the source root is not added to `#include` or `#include_next` search. Two lookups through different roots that reach the same
   file then get the same identity. So retargeting a symbolic
   link to a byte-identical copy is reported.
-- **Which record.** The path in `include_c "f.c"` is relative to the
-  directory of the Lean module that contains it, never to the process's
-  working directory, so a package built on its own and as a dependency
-  selects the same file. `include_c` uses `f.c.manifest` and `f.c.record`
-  beside `f.c`. The elaborator, the update command and
+- **Which record.** This follows the API published on `main` (#225,
+  `docs/INTERFACE.md`): in `include_c "f.c" using "M.json"`, the
+  manifest path is relative to the directory of the Lean module that
+  contains it, never to the process's working directory, so a package
+  built on its own and as a dependency selects the same file; `f.c` is
+  relative to the manifest's source root; and the expected record is
+  `M.records/f.c.json`. The elaborator, the update command and
   Lake's check all use that one mapping, and one machine-local binding
   file per package, so two embedded files in one module are each checked
   against their own record.
@@ -1548,8 +1557,10 @@ output, whatever the scheduling of parallel elaboration.
   record (which
   `elaboratePinned` returns as well as checking it against the expected
   one, so the fixture compares what each path observed), and the
-  sidecar locator (the owning module and `include_c`'s original
-  module-relative operand), readable from an imported `.olean`; the
+  sidecar locator (the owning module and both of `include_c`'s
+  original operands, the module-relative manifest path and the
+  source-root-relative primary path, so two embeddings of one `f.c`
+  with different manifests get different locators), readable from an imported `.olean`; the
   sidecar resolver that maps a locator to its manifest and expected
   record is a public operation, taking the workspace's module source
   mapping (each package's source directory, custom `srcDir` included)
@@ -1575,7 +1586,8 @@ output, whatever the scheduling of parallel elaboration.
   Elaborating the same input with the same record and the same sidecar
   locator gives a byte-identical literal; two embeddings of the same
   input with different locators (two modules in one directory
-  embedding `f.c`) agree on everything but the locator.
+  embedding `f.c` with the same manifest) agree on everything but the
+  locator.
 - **Rebuilds.** A documented lakefile pattern makes the manifest, the
   expected record and every recorded file inputs of the module that uses
   `include_c`. Lake must know every embedding of a module before an
@@ -1936,9 +1948,9 @@ requests.
 | `lean-verified-c-compiler` complex slice | the complex AST, layout and interpreter of `lean-c-frontend` 14, published on its `main`; the agreed complex entry in `docs/PROFILE.md`; the floats and varargs slices; `lean-verified-asm` 5 (the shared SysV classifier) and 8 (the proofs of its varargs prologue), unless the core proves those itself |
 | `lean-verified-c-compiler` 6 (PIE, PIC) | `lean-verified-asm` 4 and 6 |
 | `lean-verified-c-compiler` 9 (VLAs, TLS, atomics, inline asm) | `lean-c-frontend` 9, 10 and 13, and `lean-verified-asm` 10 and 11 |
-| `lean-verified-c-compiler` 14, first exit (the C-level part) | nothing from another repository; obtaining occurrence roles from preprocessed source, and exercising mixed-role header intake, wait on `lean-c-frontend` 16 |
+| `lean-verified-c-compiler` 14, first exit (the C-level part) | nothing from another repository (it tests the mixed-role rejection with supplied occurrence lists); obtaining occurrence roles from real preprocessing, and testing origin-aware pruning, wait on `lean-c-frontend` 16 |
 | `lean-verified-c-compiler` 14, slices that do not consume the frozen-AST API (memory-aware contracts, contract libraries, foreign storage announcements, the source FOLLOWUP-7 step, and compiler-side `toImage` with its loaded-call fixture over post-intake units) | nothing from another repository |
-| `lean-verified-c-compiler` 14, the rest | `lean-c-frontend` 16; for the emitted-C exit (and milestone 12's bootstrap), also elaboration of GNU static flexible-array initialisers (`.m_data = "hello"` in a `lean_string_object`, which this frontend rejects today as `unsupported.flexible-init`), a separate deliverable not part of milestone 16, requested in #214, which those gates need in the compiler's pinned revision (with a follow-up repin if it lands after the CFrontend repin); and the compiler driver's pinned built-in-preprocessing mode (kim-em/lean-verified-c-compiler#215), for the frozen-AST versus source parity exit in any case (the host-preprocessed path cannot supply expansion-site occurrence roles) and for the emitted-C fixtures with the elementwise builtins disabled, since ordinary host-preprocessed `lean-cc -c` cannot select the virtual `math.h` overlay; and the compiler's lvcc CFrontend repin PR (to be opened), since #253 keeps its `CFrontend` pin at `82abe900`, without the milestone 16 API; that repin also migrates the compiler to the renamed `LeanCFrontend` package, modules and AST namespace (#221: a milestone 16 frozen AST has type `LeanCFrontend.Ast.Program`) (not a gate on this repository's publication or the compiler's first exit) |
+| `lean-verified-c-compiler` 14, the rest | `lean-c-frontend` 16; for the emitted-C exit (and milestone 12's bootstrap), also elaboration of GNU static flexible-array initialisers (`.m_data = "hello"` in a `lean_string_object`, which this frontend rejects today as `unsupported.flexible-init`), a separate deliverable not part of milestone 16, requested in #214, which those gates need in the compiler's pinned revision (with a follow-up repin if it lands after the CFrontend repin); and two compiler driver steps: the switch to built-in preprocessing (kim-em/lean-verified-c-compiler#215), and the pinned-environment mode built on it and on `elaboratePinned` (manifest and expected-record handling, #236's own deliverable), for the frozen-AST versus source parity exit in any case (the host-preprocessed path cannot supply expansion-site occurrence roles) and for the emitted-C fixtures and milestone 12's bootstrap with the elementwise builtins disabled (ordinary host-preprocessed `lean-cc -c` cannot select the virtual `math.h` overlay, and only the pinned mode selects and replays it); and the compiler's lvcc CFrontend repin PR (to be opened), since #253 (merged) kept its `CFrontend` pin at `82abe900`, without the milestone 16 API; that repin also migrates the compiler to the renamed `LeanCFrontend` package, modules and AST namespace (#221: a milestone 16 frozen AST has type `LeanCFrontend.Ast.Program`) (not a gate on this repository's publication or the compiler's first exit) |
 
 `lean-verified-c-compiler` milestone 1 unblocks `lean-verified-asm`'s
 integration gate, so it goes first. End-to-end tests of
@@ -2041,7 +2053,7 @@ work in other repositories, so they take priority within its plan.
     (Lake resolves one revision per package). Adoption is per package
     loaded: a build that loads the compiler with this milestone needs
     the compiler's move to v4.38.0-rc1
-    (kim-em/lean-verified-c-compiler#253, which moves the compiler's
+    (kim-em/lean-verified-c-compiler#253, merged, which moved the compiler's
     `hardwarefloat` pin to this repository's `main`'s) and its lvcc
     CFrontend repin PR (to be opened), which also migrates it to the
     renamed `LeanCFrontend` package, modules and namespace (#221), and
