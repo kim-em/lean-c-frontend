@@ -437,7 +437,10 @@ GNU extensions required for glibc and common code:
     operation whose result is discarded or might be folded away
     (`docs/AST.md`): its exact template with an elementwise call, an in-place template, or a call
     of a generated helper inside is the same alternate syntax, for the
-    flagged call. A helper call qualifies only if the helper is defined
+    flagged call. The wrapper's `volatile` store and read are observable
+    accesses in the compiler's semantics, so under the compiler's
+    verified profile the wrapper is not reconstructed: it elaborates as
+    the written statement expression, keeping both accesses. A helper call qualifies only if the helper is defined
     in the same unit by the exact documented helper template for that
     builtin (reserved name, signature and body); the elaborator checks
     that, and recognises the call, before the profile check, so the
@@ -471,12 +474,14 @@ GNU extensions required for glibc and common code:
     statement-expression block exits, `docs/AST.md`), since the
     reconstructed call would move that object to the enclosing block
     and make a later use through `p` look valid; nor does it match when
-    any operand creates a temporary with full-expression lifetime inside
-    a template form that introduces an inner full expression (an
-    in-place template's initialisers, the `volatile`-result wrapper),
-    since that temporary dies at the inner boundary while the
-    reconstructed call would keep it alive to the end of the enclosing
-    expression (`make().a` saved there and dereferenced later in the
+    reconstruction would move the boundary that ends a temporary's
+    lifetime: an operand's temporary with full-expression lifetime whose
+    full expression is the template's own inner one (an in-place
+    template's initialiser, the `volatile`-result wrapper) dies there,
+    while the reconstructed call would keep it alive to the end of the
+    enclosing expression (a temporary that dies inside the operand
+    anyway, as in `({ float t = make().a[0]; t; })`, does not block the
+    match) (`make().a` saved there and dereferenced later in the
     template or after it in the same expression, `docs/INTERP.md`), and
     the dead-object access would look valid; fixtures cover a use inside
     the template and one after it. A
@@ -1868,10 +1873,12 @@ work in other repositories, so they take priority within its plan.
     and the two toolchains ship different `lean.h` bytes, so a record
     generated against one fails against the other, and the compiler's
     `hardwarefloat` pin lacks `X87.arithReg`, which this frontend calls
-    (Lake resolves one revision per package); consumers use this
-    milestone only after the compiler's move to v4.38.0-rc1
-    (kim-em/lean-verified-c-compiler#253, which also aligns
-    `hardwarefloat`) and `asm_extern`'s (kim-em/asm_extern#121). Exit criteria:
+    (Lake resolves one revision per package). Publication does not wait
+    for these; adoption does, per package loaded: a build that loads the
+    compiler with this milestone needs the compiler's move to
+    v4.38.0-rc1 (kim-em/lean-verified-c-compiler#253, which also aligns
+    `hardwarefloat`), and one that also loads `asm_extern` needs
+    `asm_extern`'s (kim-em/asm_extern#121). Exit criteria:
     - a file including headers from two roots, and using `__FILE__`,
       freezes to byte-identical literals in two runs and in two checkouts
       at different paths;
