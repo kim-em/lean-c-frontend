@@ -810,8 +810,11 @@ the Lean code. The meaning of every node is defined by the interpreter (see
   - When compatible declarations within a translation unit are merged,
     each declaration's `DeclLoc` keeps the names it was written with, and
     the merged declaration's follow the published merge rule
-    (`docs/AST.md`, #225: a merged parameter takes its spelling from the
-    first prototype, as in `void f(); typedef int I; void f(I x);`). Linking is unchanged, and
+    (`docs/AST.md`, #225, which owns it: the definition's spelling takes
+    precedence, so `void f(int x); typedef int I; void f(I x) {}` keeps
+    `I`; without a definition, a prototype's spelling replaces an
+    unprototyped declaration's, as in `void f(); typedef int I; void
+    f(I x);`). Linking is unchanged, and
     keeps the declaration positions of the selected unit, so lints that
     compare declarations across units read the unlinked units.
 - Every integer type records its *standard kind*: `char`, `signed char`,
@@ -1617,9 +1620,12 @@ output, whatever the scheduling of parallel elaboration.
   current source-root binding, with the same containment checks as
   fresh `include_c` (the operand lexically inside the source root, its
   real path inside some declared root, `docs/INTERFACE.md`), and
-  compares its identity and bytes with the recorded primary
-  source, so that a root rebound to a byte-identical tree cannot pass
-  while the operand resolves elsewhere (a `[from verified_extern]`
+  compares its recorded logical identity (root and root-relative path)
+  and bytes with the recorded primary source: it rejects a containment
+  failure or a change to that identity or those bytes, and accepts a
+  physical relocation by itself (a rebind to a byte-identical checkout
+  passes, as the two-checkout exit requires), so that a root rebound
+  cannot pass while the operand resolves elsewhere (a `[from verified_extern]`
   request). This check is the public revalidation (*The freeze*).
 - Nothing here knows about any particular header. Tests of particular
   headers (for example Lean's `lean.h`) belong to their consumers.
