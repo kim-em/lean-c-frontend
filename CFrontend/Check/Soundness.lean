@@ -430,12 +430,16 @@ theorem ptrPairCompat_sound (t : Target) (p : Program) (x y : CType)
   cases x <;> cases y <;> simp [ptrPairCompat] at h
   exact compatB_sound _ _ _ _ h
 
-theorem paramsOKB_sound (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBody)
-    (h : paramsOKB t p f b = true) : ParamsOK t p f b := by
+theorem paramsOKB_sound (t : Target) (p : Program) (S : TypeMemo.Cache (tyDag t p))
+    (f : FunctionDecl) (b : FunctionBody)
+    (h : paramsOKB t p S f b = true) : ParamsOK t p f b := by
   simp only [paramsOKB, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', decide_eq_true_eq,
-    beq_iff_eq, List.all_eq_true] at h
+    beq_iff_eq, List.all_eq_true, tyOKE_eq, and_assoc] at h
   obtain ⟨h1, h2⟩ := h
-  refine ⟨fun hp => ?_, h2⟩
+  refine ⟨fun hp => ?_, fun pa hm => ?_⟩
+  rotate_left
+  · obtain ⟨ha, hb, hc⟩ := h2 pa hm
+    exact ⟨ha, hb, (outerBoundOK_entryBoundsIf t p b hm) ▸ hc⟩
   rcases h1 with h1 | ⟨hs, ha⟩
   · simp [h1] at hp
   · exact ⟨hs, fun pq hm => compatB_sound _ _ _ _ (ha pq hm)⟩
@@ -1586,14 +1590,14 @@ theorem checkGlobal_sound {C : Ctx} (hC : C.Valid) (hE : C.env = Env.global C.en
 theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
     (h : checkFunction C f = .ok ()) : FunctionWT C.env.target C.env.prog f := by
   simp only [checkFunction, bind_ok, req_ok, Bool.or_eq_true, Bool.not_eq_true',
-    decide_eq_true_eq] at h
+    decide_eq_true_eq, TypeMemo.ask_eq, tyDag_holds, tyOKE_eq] at h
   obtain ⟨h1, h2, h3⟩ := h
   refine ⟨h1, fun hs => ?_, fun b hb => ?_⟩
   · rcases h2 with h2 | h2
     · simp [h2] at hs
     · exact h2
   · rw [hb] at h3
-    simp only [bind_ok, req_ok, decide_eq_true_eq, List.all_eq_true, Bool.and_eq_true,
+    simp only [bind_ok, req_ok, List.all_eq_true, Bool.and_eq_true,
       Bool.or_eq_true] at h3
     obtain ⟨hn, hv, hr, hp, hbl, hfi, hbf, hb1, hb2, h3⟩ := h3
     split at h3
@@ -1606,7 +1610,11 @@ theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
           { env := Env.ofFunction C.env.target C.env.prog f b, syms := C.syms, shared := C.shared, consts := C.consts,
             vars := buildVars (Env.ofFunction C.env.target C.env.prog f b).vars, scope := sc,
             labels := ls, labelLive := (Env.ofFunction C.env.target C.env.prog f b).labels.foldl
-              (fun m (x : String × Live) => m.insert x.1 x.2) {}, fnName := f.name } :=
+              (fun m (x : String × Live) => m.insert x.1 x.2) {}, fnName := f.name,
+            tys := localTypes (TypeMemo.ask (tyDag C.env.target C.env.prog) (TypeMemo.Cache.empty _)
+              (.function f.type)).1.2 (Env.ofFunction C.env.target C.env.prog f b).vars,
+            vms := localVMTypes (Env.ofFunction C.env.target C.env.prog f b).vars,
+            gtys := C.gtys, gvms := C.gvms } :=
         ⟨hC.syms, hC.shared, fun n v hv => buildVars_ok _ n v hv, fun x => by simpa using hsc' x,
           fun x => by simp [Env.ofFunction], fun x => by simpa using hls' x, hln, hC.consts, fun n T hn => by
             rcases foldInsert_get (fun x : String × Live => x.1) (fun x : String × Live => x.2) _ {} n T hn with ⟨x, hx, h1, h2⟩ | hn
@@ -1614,14 +1622,16 @@ theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
             · simp at hn⟩
       obtain ⟨_, hb1'⟩ := Option.isSome_iff_exists.1 hb1
       obtain ⟨_, hb2'⟩ := Option.isSome_iff_exists.1 hb2
-      exact ⟨hn', hv, hr, paramsOKB_sound _ _ _ _ hp, hln,
+      exact ⟨hn', hv, hr, paramsOKB_sound _ _ _ _ _ hp, hln,
         ⟨(insertFresh_spec _ _ _ hb1').1, (insertFresh_spec _ _ _ hb2').1⟩, hbl, hfi, hbf,
         checkStmt_sound _ hV _ _ h3⟩
     · simp at h3
     · simp at h3
 
-theorem global_valid (t : Target) (p : Program) :
-    ({ env := Env.global t p, syms := buildSyms p, shared := buildShared p, consts := constTable p } : Ctx).Valid :=
+theorem global_valid (t : Target) (p : Program) (G : TypeMemo.Cache (tyDag t p))
+    (V : TypeMemo.Cache TypeMemo.vmDag) :
+    ({ env := Env.global t p, syms := buildSyms p, shared := buildShared p, consts := constTable p,
+       gtys := G, gvms := V } : Ctx).Valid :=
   ⟨fun s x h => buildSyms_ok p s x h, fun n x h => buildShared_ok p n x h, fun n v h => by simp at h, fun x => by simp [Env.global],
     fun x => by simp [Env.global], fun x => by simp [Env.global], by simp [Env.global], constTable_stable p, fun n T h => by simp at h⟩
 
@@ -1692,7 +1702,7 @@ theorem checkWellTyped_sound {t : Target} {p : Program} (h : checkWellTyped t p 
     WellTyped t p := by
   simp only [checkWellTyped, bind_ok, req_ok, reqL_ok, decide_eq_true_eq] at h
   obtain ⟨ht, hs, hc, hac, he, hstr, hg, hf, hn, hsg, hsf, hsgo, hsfo, htd, hvs, hfa⟩ := h
-  have hV := global_valid t p
+  have hV := global_valid t p (globalTypes t p) (nonVMTypes p)
   refine ⟨ht, ?_, fun C hm => ?_, acyclicB_sound hac, fun e hm => ?_, fun s hm => ?_, fun g hm => ?_, fun f hm => ?_,
     ?_, fun g hm => ?_, fun f hm => ?_, fun g hm => ?_, fun f hm => ?_, fun td hm => ?_,
     vmStaticsOK_sound hvs, fun a hm => ?_⟩

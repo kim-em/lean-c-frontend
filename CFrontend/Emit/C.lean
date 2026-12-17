@@ -187,12 +187,15 @@ statement and operand). -/
 
 structure EState where
   used : Std.HashSet String
-  /-- Global objects created while printing function bodies: the
-  initialisers of character arrays from string literals. -/
+  /-- Global objects created while printing the function body being
+  printed: the initialisers of character arrays from string literals, and
+  the constants of `fenvConst?`. `emitC` moves them out after each
+  definition. -/
   extras : Array GlobalVar := #[]
   /-- The all-zero object that zero-initialising steps copy from. -/
   zeroName : Option String := none
-  /-- The number of references to the all-zero object printed. -/
+  /-- The number of references to the all-zero object printed in the
+  function body being printed (`emitC` resets it after each definition). -/
   zeroUses : Nat := 0
   zeroSize : Nat := 1
   /-- The definitions of block-scope statics for the body of the inline
@@ -219,13 +222,34 @@ structure EState where
   /-- Those declared in the body of the function being printed (an inline
   definition, or with file-scope asm, `Ctx.literalStrings`). -/
   fenvLocalConsts : Std.HashMap String String := {}
+  /-- Per base of `freshGlobal`, the suffix after that of the last name it
+  made from it: the candidates before are all in `used`. -/
+  nextFresh : Std.HashMap String Nat := {}
 
 abbrev M := ReaderT Ctx (StateM EState)
 
+/-- `base` if `k` is 0, else `base_k`. -/
+def suffixed (base : String) (k : Nat) : String := if k == 0 then base else s!"{base}_{k}"
+
+/-- The first of `suffixed base k`, for `k` from `start` up, that is not in
+`used`, and its `k`. Of the `used.size + 1` candidates from `start`, one is
+free, so the search always succeeds (the final fallback is unreachable). -/
+def pickFrom (used : Std.HashSet String) (base : String) (start : Nat) : String × Nat := Id.run do
+  for k in [start:start + used.size + 1] do
+    let c := suffixed base k
+    if !used.contains c then return (c, k)
+  let k := start + used.size + 1
+  return (suffixed base k, k)
+
+/-- A name not used yet: `pick [used] base`. The search starts after the
+last name made from `base` (`EState.nextFresh`), as every candidate before
+it is used (`used` only grows): the same name, found without trying the
+`k` names made before it, which made printing quadratic in the number of
+objects made from one base (issue #202). -/
 def freshGlobal (base : String) : M String := do
   let s ← get
-  let n := pick [s.used] base
-  set { s with used := s.used.insert n }
+  let (n, k) := pickFrom s.used base (s.nextFresh.getD base 0)
+  set { s with used := s.used.insert n, nextFresh := s.nextFresh.insert base (k + 1) }
   return n
 
 /-! ## Types -/
@@ -3794,21 +3818,26 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
   let order : Array Nat := (Array.range p.functions.size).filter (p.functions[·]!.body.isSome)
   let fileAsmLine (a : FileAsm) : String := "__asm__ (\"" ++ templateEscape a.template a.bytes false ++ "\");"
   -- With each definition, the objects it creates (`EState.extras`, by
-  -- index) and whether it uses the all-zero object.
+  -- index in `extras`) and whether it uses the all-zero object. They are
+  -- moved out of the state after each definition, not read from it before
+  -- and after: the compiler moved the read before to after the definition
+  -- (where its value is used), which kept the array shared while the
+  -- definition pushed to it, and copied it at every push (quadratic in the
+  -- definitions that create objects, issue #202).
   let rounding := roundTransitions p.pragmas
-  let (defs, s1) := run (do
+  let ((defs, made, extras), s1) := run (do
       let mut out : Array (Nat × Array String) := #[]
       let mut made : Array (Array Nat × Bool) := #[]
+      let mut extras : Array GlobalVar := #[]
       for i in order do
         let f := p.functions[i]!
         if let some b := f.body then
-          let (e0, z0) := ((← get).extras.size, (← get).zeroUses)
           let rn := roundNearestAt rounding f.loc.offset
           out := out.push (i, ← withReader ({ · with fileRoundNearest := rn }) (functionDef i f b))
-          let (e1, z1) := ((← get).extras.size, (← get).zeroUses)
-          made := made.push ((Array.range (e1 - e0)).map (e0 + ·), z0 != z1)
-      return (out, made)) s0
-  let (defs, made) := defs
+          let (es, z) ← modifyGet fun s => ((s.extras, s.zeroUses), { s with extras := #[], zeroUses := 0 })
+          made := made.push ((Array.range es.size).map (extras.size + ·), z != 0)
+          extras := extras ++ es
+      return (out, made, extras)) s0
   let zeros : Array GlobalVar := match s1.zeroName with
     | some z =>
       let zt : QualType := .ofType (.array (.ofType (.int .uchar)) (.fixed s1.zeroSize))
@@ -3820,11 +3849,11 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
   -- The objects the output creates (string literals, character array
   -- initialisers, the all-zero object), and the program's own at file scope.
   let strs := stringGlobals ctx (s1.moved.insertMany s1.inFunction)
-  let hoisted := strs ++ zeros ++ s1.extras
+  let hoisted := strs ++ zeros ++ extras
   let own := p.globals.filter fun g =>
     !s1.moved.contains g.symbol && !s1.blockStatics.contains g.symbol && !s1.inFunction.contains g.symbol
   let objects := hoisted ++ own
-  let symExtra := (zeros ++ s1.extras).foldl (fun m g => m.insert g.symbol g.name) names.sym
+  let symExtra := (zeros ++ extras).foldl (fun m g => m.insert g.symbol g.name) names.sym
   let ctx := { ctx with n := { names with sym := symExtra } }
   -- With file-scope asm, a declaration with a section positions the object
   -- or function (`fileScopeOrder`): the first declarations have none.

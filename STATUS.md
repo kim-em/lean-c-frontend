@@ -2147,6 +2147,38 @@ requirement `hardwarefloat`).
     after). `checkInitW` does the check in `checkInit`'s walk
     (`checkInitW_eq`, `allScalars_sound`): 1543M, 128 ms against 146 on
     main and 119 before #122.
+- Two scaling fixes, output unchanged:
+  - `--emit=c` of many definitions with constants in the scope of
+    `FENV_ACCESS ON` (#202): each new `__lcf_fenv` name was searched for
+    from `__lcf_fenv_1` on, and the array of the objects the output
+    creates was copied at every push (the compiler moved a read of its
+    size past the definition being printed). Serialise at 8000, 16000
+    and 32000 definitions: 2739, 11118 and 49634 ms before; 152, 360 and
+    761 now. New shape `emit-c-fenv` (`--emit=c`, COVERED serialise).
+  - The checker on a parameter type shared by many parameters (#151):
+    it walked a typedef's pointer chain once per parameter, and every
+    expression's type again. A function's type and its objects' types
+    are now decided through memos by address (`Ctx.tys`, `Ctx.vms`;
+    the compiled `common` is `commonFast`), and `paramsOKB` computes the
+    entry's bounds once. Two blocks with a chain n deep and a function
+    pointer type of n parameters of it: check 113, 445 and 1776 ms at
+    2000, 4000 and 8000 before; 1.0, 1.9 and 3.5 now. New shape
+    `block-chain-params` (summary only, COVERED check). The memos are
+    looked up without adding to them (`TypeMemo.peek`), the program's
+    (`globalTypes`) too, and the entry's bounds are computed only for a
+    definition with a parameter of variable outermost bound (review: a
+    reference to a global of a deep type built and dropped a memo at each
+    use, 6.4 s for 4000 uses of a global 4000 deep, and a definition
+    without parameters scanned its body). New shapes `global-refs` and
+    `block-vla-sizeof` (summary only, COVERED check). A type that is in
+    neither memo (a cast to a block typedef no object has) is still
+    walked at each use, as before. The elaborator is still quadratic on a
+    definition with n parameters of such a type (132 and 502 ms at 4000
+    and 8000).
+  The new shapes' baselines are in "default" only, from a development
+  host (AMD EPYC 9R14), until CI's are added from its logs; taking
+  "default" again (`--update`, `--from-logs`) keeps a shape no machine's
+  baseline has.
 - The layout cross-check (`tests/layout/run.sh`) needs GCC 13 or later as
   its oracle, for C23 enums. With an older GCC, the fixtures that need it
   fail and the run says why.
