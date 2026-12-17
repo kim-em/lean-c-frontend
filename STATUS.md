@@ -885,13 +885,21 @@ requirement `hardwarefloat`).
 - **Machine roots of a dependency's manifest** (#252; no change to the
   manifest, the record or the binding file format): a machine root is
   also bound by a roots file `cfrontend-roots.local.json` in the manifest's
-  directory or any directory above it (`Pinned.rootsFileName`,
-  `Pinned.bindingFiles`, `Pinned.machineBinding`), so the root package of a
-  Lake workspace binds its dependencies' machine roots with one file in its
-  own directory. `M.local.json` next to the manifest still binds as before;
-  two binding files that bind a root to different directories are an
-  error (an ambiguous binding), and the error for an unbound root names the
-  files looked for. docs/INTERFACE.md, *Pinned environments*.
+  real directory or one above it, up to the Lake workspace's root (`W` for
+  a manifest under `W/.lake/packages/P`, else the nearest directory with a
+  lakefile), and by the roots file that the new environment variable
+  `CFRONTEND_ROOTS` names (`Pinned.rootsFileName`, `Pinned.rootsEnvVar`,
+  `Pinned.bindingScope`, `Pinned.bindingFiles`, `Pinned.machineBinding`,
+  and `Pinned.loadWith`, which takes that variable's value). So the root
+  package of a Lake workspace binds its dependencies' machine roots with
+  one file in its own directory. `M.local.json` next to the manifest still
+  binds as before. Changes: binding files that bind a root to different
+  real directories are an error (an ambiguous binding), as is a bound
+  directory that does not resolve; the error for an unbound root names the
+  files looked at; a binding file must be a regular file of at most 1 MiB;
+  every root's directory is used through its real path for lookups
+  (`Loaded.dirs`), not its lexical normal form. docs/INTERFACE.md, *Pinned
+  environments*.
 - **Declaration provenance** (#194; in place in version 1, from the commit
   that fixes #194; docs/AST.md, *Objects*, *Declaration provenance*). New:
   `DeclLoc.provenance : Option DeclProvenance`, with `DeclProvenance`

@@ -30,19 +30,24 @@
 #     cache of its own, in its temporary directory, for these builds;
 #  5. a dependency's manifest with a machine root (#252), in a two-package
 #     workspace: the dependency, a git repository whose expected record was
-#     made with its author's local binding, is built by a root package that
-#     binds the root in its own roots file (cfrontend-roots.local.json),
-#     to another directory with the same header, writing nothing into the
-#     dependency's checkout; `check` there gives the author's digest; with
-#     the roots file gone, and with a second one above the workspace that
-#     binds the root elsewhere, elaboration fails naming the root.
+#     made with its author's local binding and whose lakefile replays it,
+#     is built by a root package that binds the root in its own roots file
+#     (cfrontend-roots.local.json), to another directory with the same
+#     header, writing nothing into the dependency's checkout, and ignoring
+#     a roots file above the workspace; `check` there gives the author's
+#     digest; incremental builds fail, naming the root, with the roots file
+#     gone and with CFRONTEND_ROOTS binding the root elsewhere, and report
+#     the drift after rebinding to another header; each build after
+#     undoing the change succeeds. The suite runs with CFRONTEND_ROOTS
+#     empty.
 # Every check runs: the suite fails unless all $EXPECTED pass.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 FIX="$ROOT/tests/embed/fixture"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-fail=0; pass=0; EXPECTED=32
+fail=0; pass=0; EXPECTED=34
+export CFRONTEND_ROOTS=
 ok() { pass=$((pass+1)); }
 bad() { echo "FAIL $*"; fail=1; }
 
@@ -182,60 +187,86 @@ cd "$ROOT" || exit 1
 )
 read -r pass fail < "$WORK/cache-result" 2> /dev/null || bad "the artifact cache checks did not finish"
 
-# 5. The dependency, with the machine root `usr`, its header in machine-a
-# for its author and in machine-b for the root package.
+# 5. The dependency, with the machine root `fixmach`, its header in
+# machine-a for its author and in machine-b for the root package; machine-c
+# has another header. Its lakefile has the pattern's replay of the records
+# (`check`, in the dependency's directory), so a change of binding reaches
+# Lake's up-to-date decision.
 D="$WORK/dep"; T="$WORK/top"
-for mdir in machine-a machine-b; do
-  mkdir -p "$WORK/$mdir/include"; echo '#define M 7' > "$WORK/$mdir/include/m.h"
-done
+for mdir in machine-a machine-b machine-c; do mkdir -p "$WORK/$mdir/include"; done
+echo '#define M 7' > "$WORK/machine-a/include/m.h"; echo '#define M 7' > "$WORK/machine-b/include/m.h"
+echo '#define M 8' > "$WORK/machine-c/include/m.h"
 mkdir -p "$D/c/src" "$D/Dep" "$T"
 cp "$ROOT/lean-toolchain" "$D/"; cp "$ROOT/lean-toolchain" "$T/"
-printf 'import Lake\nopen Lake DSL\npackage dep\nrequire LeanCFrontend from "%s"\nlean_lib Dep\n' "$ROOT" > "$D/lakefile.lean"
+cat > "$D/lakefile.lean" <<EOF
+import Lake
+open Lake DSL
+package dep
+require LeanCFrontend from "$ROOT"
+target cRecords : Unit := do
+  let some exe ← findLeanExe? \`«lean-cfront-embed» | error "lean-cfront-embed not found"
+  let job ← exe.exe.fetch
+  let dir : System.FilePath := __dir__
+  job.mapM fun path => do
+    let out ← captureProc { cmd := path.toString, args := #["check", "c/lean.json"], cwd := dir }
+    setTrace (.ofHash (pureHash out) "cfrontend records")
+lean_lib Dep where
+  extraDepTargets := #[\`cRecords]
+EOF
 cat > "$D/c/lean.json" <<'EOF'
 {"format":"cfrontend/manifest","version":1,"target":"x86_64-linux","dialect":"gnu17",
- "roots":[{"name":"src","package":"src","search":false},{"name":"frontend"},{"name":"usr","system":true}],
+ "roots":[{"name":"src","package":"src","search":false},{"name":"frontend"},{"name":"fixmach","system":true}],
  "source":"src"}
 EOF
 printf '#include <m.h>\nint v = M;\n' > "$D/c/src/main.c"
 printf 'import LeanCFrontendEmbed\ndef lit : LeanCFrontend.Embed.Included := include_c "main.c" using "../c/lean.json"\n' > "$D/Dep/T.lean"
 printf '/.lake\n*.local.json\n' > "$D/.gitignore"
-printf '{"format":"cfrontend/roots","version":1,"roots":{"usr":"%s"}}\n' "$WORK/machine-a/include" > "$D/c/lean.local.json"
+printf '{"format":"cfrontend/roots","version":1,"roots":{"fixmach":"%s"}}\n' "$WORK/machine-a/include" > "$D/c/lean.local.json"
 (cd "$D" && "$EXE" update c/lean.json main.c > "$WORK/dep-update.log" 2>&1) || { bad "update in the dependency"; cat "$WORK/dep-update.log"; }
 dep_digest=$(cd "$D" && "$EXE" check c/lean.json 2> "$WORK/dep-check.log")
 (cd "$D" && git init -q && git add -A && git -c user.name=t -c user.email=t@t commit -qm dep) || bad "the dependency's commit"
 REV=$(git -C "$D" rev-parse HEAD)
 printf 'import Lake\nopen Lake DSL\npackage top\nrequire dep from git "%s" @ "%s"\nlean_lib Top\n' "$D" "$REV" > "$T/lakefile.lean"
 echo 'import Dep.T' > "$T/Top.lean"
-# The root package's roots file, relative to its own directory.
-printf '{"format":"cfrontend/roots","version":1,"roots":{"usr":"../machine-b/include"}}\n' > "$T/cfrontend-roots.local.json"
-if (cd "$T" && lake build Top > "$WORK/t.log" 2>&1); then ok
-else bad "the root package's build of the dependency"; grep -i error "$WORK/t.log" | head -5; fi
-# Elaborating the dependency's module (lean on it, which the artifact
-# cache cannot answer), in the workspace.
-dep_lean() {  # dep_lean <log>
-  local t; t=$(mktemp -d)
-  (cd "$T" && TMPDIR="$t" lake lean .lake/packages/dep/Dep/T.lean > "$1" 2>&1); local rc=$?
-  rm -rf "$t"; return $rc
+roots() {  # roots <file> <dir>: a roots file binding fixmach to <dir>
+  printf '{"format":"cfrontend/roots","version":1,"roots":{"fixmach":"%s"}}\n' "$2" > "$1"
 }
-dep_lean "$WORK/t1.log" && ok || { bad "lean on the dependency's module"; head -5 "$WORK/t1.log"; }
+# The root package's roots file, relative to its own directory; one above
+# the workspace, which is not looked at.
+roots "$T/cfrontend-roots.local.json" ../machine-b/include
+roots "$WORK/cfrontend-roots.local.json" machine-c/include
+top_build() { (cd "$T" && lake build Top > "$1" 2>&1); }
+if top_build "$WORK/t.log"; then ok
+else bad "the root package's build of the dependency"; grep -i error "$WORK/t.log" | head -5; fi
 P="$T/.lake/packages/dep"
 if [ -d "$P/c" ] && [ -z "$(git -C "$P" status --porcelain)" ] && [ -z "$(find "$P" -name '*.local.json')" ]; then ok
 else bad "the dependency's checkout was written to"; git -C "$P" status --porcelain | head -5; fi
 t_digest=$(cd "$P" && "$EXE" check c/lean.json 2> "$WORK/t-check.log")
 [ -n "$dep_digest" ] && [ "$t_digest" = "$dep_digest" ] && [ ! -s "$WORK/t-check.log" ] && ok ||
   { bad "check in the dependency's checkout: '$t_digest', not '$dep_digest'"; head -5 "$WORK/t-check.log"; }
+# Incremental builds of the root package after each change of binding.
 mv "$T/cfrontend-roots.local.json" "$WORK/roots.saved"
-if dep_lean "$WORK/t2.log"; then bad "the dependency's module elaborates with its machine root bound nowhere"
-elif grep -q "the root 'usr' has no directory in the local binding of this machine" "$WORK/t2.log" &&
-     grep -q "cfrontend-roots.local.json in the manifest's directory or one above it" "$WORK/t2.log"; then ok
+if top_build "$WORK/t2.log"; then bad "the build succeeds with the machine root bound nowhere"
+elif grep -q "the root 'fixmach' has no directory in the local binding of this machine" "$WORK/t2.log" &&
+     grep -q "$(cd "$T" && pwd -P)/cfrontend-roots.local.json" "$WORK/t2.log"; then ok
 else bad "a machine root bound nowhere: $(grep -i error "$WORK/t2.log" | head -3)"; fi
 mv "$WORK/roots.saved" "$T/cfrontend-roots.local.json"
-printf '{"format":"cfrontend/roots","version":1,"roots":{"usr":"machine-a/include"}}\n' > "$WORK/cfrontend-roots.local.json"
-if dep_lean "$WORK/t3.log"; then bad "the dependency's module elaborates with its machine root bound twice"
-elif TR=$(cd "$T" && pwd -P); WR=$(cd "$WORK" && pwd -P)
-     grep -qF "the binding of the root 'usr' is ambiguous: $TR/cfrontend-roots.local.json binds it to '$TR/../machine-b/include' and $WR/cfrontend-roots.local.json to '$WR/machine-a/include'" "$WORK/t3.log"; then ok
-else bad "an ambiguous machine root: $(grep -i error "$WORK/t3.log" | head -3)"; fi
-rm -f "$WORK/cfrontend-roots.local.json"
+top_build "$WORK/t3.log" && ok || { bad "the build after restoring the roots file"; grep -i error "$WORK/t3.log" | head -3; }
+# The machine's roots file (CFRONTEND_ROOTS) binding the root elsewhere.
+roots "$WORK/machine-roots.json" machine-a/include
+TR=$(cd "$T" && pwd -P)
+if (export CFRONTEND_ROOTS="$WORK/machine-roots.json"; top_build "$WORK/t4.log"); then
+  bad "the build succeeds with the machine root bound twice"
+elif grep -qF "the binding of the root 'fixmach' is ambiguous: $TR/cfrontend-roots.local.json binds it to '$TR/../machine-b/include'" "$WORK/t4.log" &&
+     grep -qF "and $WORK/machine-roots.json to '$WORK/machine-a/include'" "$WORK/t4.log"; then ok
+else bad "an ambiguous machine root: $(grep -i error "$WORK/t4.log" | head -3)"; fi
+# Rebound to a directory with another header: the drift is reported.
+roots "$T/cfrontend-roots.local.json" ../machine-c/include
+if top_build "$WORK/t5.log"; then bad "the build succeeds after rebinding to another header"
+elif grep "pinned.drift" "$WORK/t5.log" | grep -q "fixmach/m.h"; then ok
+else bad "rebinding to another header: $(grep -i error "$WORK/t5.log" | head -3)"; fi
+roots "$T/cfrontend-roots.local.json" ../machine-b/include
+top_build "$WORK/t6.log" && ok || { bad "the build after rebinding back"; grep -i error "$WORK/t6.log" | head -3; }
 
 if [ $fail = 0 ] && [ "$pass" -ne "$EXPECTED" ]; then
   bad "$pass checks passed, of $EXPECTED"
