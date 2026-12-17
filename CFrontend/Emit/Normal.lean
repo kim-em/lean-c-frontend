@@ -1051,9 +1051,15 @@ def bodyLines (f : FunctionDecl) (b : FunctionBody) : B (Array String) := do
       let t := match splitQuals[prm.var.name]?, t with
         | some q, .mk ty _ w => QualType.mk ty q w
         | none, t => t
-      let st := match prm.staticMin with
-        | some n => s!" [static {n}]"
-        | none => ""
+      let st ← match prm.outerBound with
+        | some ob =>
+          let n ← match ob.len with
+            | .fixed n => pure (toString n)
+            | .variable bn => localName bn
+            | .incomplete => pure ""
+            | .unspecified => pure "*"
+          pure s!" [{if ob.static then "static " else ""}{n}]"
+        | none => pure ""
       params := params.push s!"{← localName prm.var.name} : {← liftN (ty t)}{st}"
   let locals := locals.filter (!alias.contains ·)
   let volatileViews : Std.HashSet String := splitQuals.fold (fun acc prm q =>

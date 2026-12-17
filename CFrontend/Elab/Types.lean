@@ -684,9 +684,9 @@ structure ParamInfo where
   parameter, with their size expressions, which a definition evaluates
   on entry (6.9.1p10). -/
   bounds : Array (String × Ast.Expr × SrcPos) := #[]
-  /-- The `n` of an outermost `[static n]` whose `n` is an integer
-  constant expression (C11 6.7.6.3p7; `Ast.Param.staticMin`). -/
-  staticMin : Option Nat := none
+  /-- Whether the outermost array derivation has `static`, `[static n]`
+  (C11 6.7.6.3p7; `Ast.OuterBound.static`). -/
+  outerStatic : Bool := false
   deriving Inhabited
 
 /-- The result of applying a declarator to a type. -/
@@ -704,10 +704,10 @@ structure Declared where
   /-- Whether `_Atomic` is among those qualifiers (the adjusted pointer is
   then atomic, C11 6.7.6.3p7), at this position. -/
   arrayAtomic : Option SrcPos := none
-  /-- The length of that derivation when it has `static` and a constant
-  length (`[static 3]`): the minimum number of elements the argument
-  provides access to (6.7.6.3p7). -/
-  arrayStatic : Option Nat := none
+  /-- Whether that derivation has `static` (`[static n]`): its length is
+  the minimum number of elements the argument provides access to
+  (6.7.6.3p7). -/
+  arrayStatic : Bool := false
   attrs : AttrInfo := {}
   /-- For the same case, the enumeration constants and tags declared in the
   parameter list, which a function definition's body also sees (C11
@@ -1543,7 +1543,8 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
         fail pos "decl.array-too-large" "size of array exceeds the maximum object size"
     -- Nor may its length, when the element is a variable length array
     -- (GCC: "size of array is too large"), so that the length, which a
-    -- `[static n]` parameter keeps, is a constant `--emit=c` can print.
+    -- parameter declared as an array keeps (`Ast.OuterBound`), is a
+    -- constant `--emit=c` can print.
     if let .fixed n := len then
       let tg ← target
       if n > tg.intMax tg.ptrdiffT then
@@ -1553,11 +1554,8 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
     if (!aq.isNone || aa || isStatic) && !(outer && site == .param) then
       error pos "decl.array-qualifier" "qualifiers or 'static' in an array declarator outside a parameter"
     let r ← directDecl H (.ofType (.array t len)) inner site
-    let st : Option Nat := match len with
-      | .fixed n => if isStatic then some n else none
-      | _ => none
     return if outer then
-      { r with arrayQuals := aq, arrayAtomic := if aa then some pos else none, arrayStatic := st }
+      { r with arrayQuals := aq, arrayAtomic := if aa then some pos else none, arrayStatic := isStatic }
     else r
   | .func l inner ps attrs =>
     let pos := l.pos
@@ -1662,7 +1660,7 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
           bindOrdinary nm (.local nm adj)
         infos := infos.push { name := d.name.map (·.1), declared := d.type, adjusted := adj, pos := dpos,
                               register := s.storage == some .register, bounds,
-                              staticMin := d.arrayStatic }
+                              outerStatic := d.arrayStatic }
       -- A variably modified parameter's type in the function type has
       -- unspecified bounds (6.7.6.3p12): callers do not see the bounds.
       -- Any other parameter's type is kept as it is, shared with the

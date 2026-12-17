@@ -143,6 +143,11 @@ structure FnCtx where
   inlineDef : Bool := false
   /-- The unique name of the last named parameter, for `va_start`. -/
   lastParam : Option String := none
+  /-- The outermost parameter bounds the body sets under the `--emit=c`
+  naming convention, `__vla_bound_paramK` (`_static`): the parameter's
+  index, `static`, and the bound (`Ast.Param.outerBound`; linked on
+  entry when the body's entry sets them). -/
+  outerLinks : Array (Nat × Bool × String) := #[]
   /-- Every automatic object of the function other than its parameters. -/
   locals : Array LocalVar := #[]
   /-- Unique names already given to the function's objects. -/

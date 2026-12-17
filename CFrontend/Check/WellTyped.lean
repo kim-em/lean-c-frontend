@@ -3409,12 +3409,12 @@ def arrayElemOK (t : Target) (p : Program) : CType → Bool
   | .array (.mk e _ _) (.fixed _) => (sizeOfTy t p e).isSome || (isVLATy e && arrayElemOK t p e)
   | ty => (sizeOfTy t p ty).isSome
 
-/-- A parameter with a `[static n]` minimum (`Param.staticMin`) has a
+/-- A parameter declared `T a[static n]` (`OuterBound.static`) has a
 pointer type, possibly atomic, adjusted from an array type (6.7.6.3p7): its
 pointee can be an array element (`arrayElemOK`), so neither `void` nor a
 function type. -/
 def staticMinOK (t : Target) (p : Program) (pa : Param) : Bool :=
-  pa.staticMin.isNone ||
+  !(pa.outerBound.any (·.static)) ||
     (match pa.var.type.ty with
      | .pointer e | .atomic (.pointer e) _ _ => arrayElemOK t p e.ty
      | _ => false)

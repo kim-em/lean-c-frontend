@@ -833,8 +833,40 @@ requirement `hardwarefloat`).
   schema. Documents written before this commit also say version 1 but may
   have the older shapes listed below: regenerate them. Until release tags
   exist, pin a commit of `main` at or after this one.
+- Outermost parameter bounds (#148's follow-up, decision 37; JSON stays
+  at version 1, but documents with `"staticMin"` must be regenerated):
+  `Ast.Param.staticMin : Option Nat` is replaced by `outerBound : Option
+  OuterBound` (default `none`), with `OuterBound` a new structure of `len
+  : ArrayLen` and `static : Bool`. A definition's parameter declared as an
+  array with a length (`T a[n]`, `T a[static n]`, `T a[3][m]`) keeps the
+  outermost bound the adjustment drops: `fixed n` for a constant, and
+  otherwise `variable b`, where `b` is a hidden bound that the body's
+  entry now always sets with `vlaBound b n`, also when `n` has no side
+  effects (before, only an `n` with side effects was evaluated, as
+  `(void)n;`). So calling `void f(int n, int a[n]) {}` as `f(0, p)` is
+  now undefined (`ub vla-size`, 6.7.6.2p5), as is `int main(int argc,
+  char *argv[argc - 1])` run with no arguments; and a `[static n]`
+  precondition is checked for a variable `n` too (`ub static-array`). In
+  JSON, the parameter's optional member `"outerBound":{"len":A}` (`A` an
+  array length as in the type table), with `"static":true` when it has
+  `static`; `"staticMin":N` is gone (it is `"outerBound":{"len":{"kind":
+  "fixed","n":N},"static":true}`). The checker (`outerBoundOK`, which
+  replaces `staticMinOK`) requires a parameter with an outer bound to
+  have a pointer type (possibly atomic) to a type that can be an array
+  element, the length to be `fixed` or `variable`, and a variable bound
+  to be set by the body's entry, in parameter scope (`bodyEntryBounds`,
+  docs/AST.md *Function bodies*; this also admits a bound the body's
+  first declaration sets from parameters, when no other statement comes
+  before it). A typeof operand's own bound counts
+  (`__typeof__ (*(int (*)[n++])p) a`); not set: a bound whose outer array
+  type is another parameter's (`__typeof__ (*p) a`). `--emit=c` prints
+  the array declarator, a variable bound as its size expression (`int
+  a[static (n)]`) when that keeps every evaluation and their order, and
+  otherwise the adjusted pointer and the entry's assignment to a reserved
+  `__vla_bound_paramK` (`_static`), which the elaborator reads back as
+  the link (docs/AST.md, `--emit=c`).
 - `[static n]` parameters (#148; a new optional member, JSON stays at
-  version 1): `Ast.Param` has a new last field `staticMin : Option Nat`
+  version 1; replaced by `outerBound`, above): `Ast.Param` has a new last field `staticMin : Option Nat`
   (default `none`), the `n` of a parameter declared `T a[static n]` with
   `n` an integer constant expression (C17 6.7.6.3p7): a call is undefined
   unless the argument points to the first element of an array of at least

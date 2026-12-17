@@ -253,15 +253,22 @@ for v in f["body"]["locals"]:
 vlamut scope '
 for t in d["types"]:
     if t["kind"] == "array" and t["len"]["kind"] == "variable": t["len"]["bound"] = "__nope"'
-# The minimum of a [static n] parameter (#148) is encoded, and the checker
-# refuses one on a parameter that is not a pointer.
+# The outermost bound of an array parameter (#148, decision 37) is encoded,
+# a variable one as the bound the entry sets, and the checker refuses
+# `static` on a parameter that is not a pointer.
 python3 -I -c '
 import json, sys
 d = json.load(open(sys.argv[1]))
 g = next(f for f in d["functions"] if f["name"] == "g")
-sys.exit(0 if [p.get("staticMin") for p in g["body"]["params"]] == [None, 2, 3] else 1)' \
-  "$WORK/json-vla-gnu17.json" && ok || bad "vla: staticMin is not encoded"
-vlamut static-min 'f["body"]["params"][0]["staticMin"] = 1'
+ob = [p.get("outerBound") for p in g["body"]["params"]]
+ss = g["body"]["body"]["body"]
+ok = ob[:3] == [None, {"len": {"kind": "fixed", "n": 2}, "static": True},
+                {"len": {"kind": "fixed", "n": 3}, "static": True}] and \
+  ob[3]["len"]["kind"] == "variable" and "static" not in ob[3] and \
+  any(s["kind"] == "vlaBound" and s["bound"] == ob[3]["len"]["bound"] for s in ss[:2])
+sys.exit(0 if ok else 1)' \
+  "$WORK/json-vla-gnu17.json" && ok || bad "vla: outerBound is not encoded"
+vlamut static-min 'f["body"]["params"][0]["outerBound"] = {"len": {"kind": "fixed", "n": 1}, "static": True}'
 # Common symbols (tests/staticdata/common.c): the decoder refuses `common`
 # when false, or on an object that is not an external tentative definition
 # or is thread-local, and the checker on one that is weak or in a section.

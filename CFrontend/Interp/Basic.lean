@@ -186,16 +186,33 @@ structure VaState where
   depth : Nat
   deriving Inhabited
 
+/-- A `[static n]` precondition waiting for the bounds the entry
+statements set (`Frame.staticChecks`). -/
+structure StaticCheck where
+  /-- The parameter's source name. -/
+  name : String
+  /-- The length `n`: a constant, or the bound the entry sets. -/
+  len : ArrayLen
+  /-- The pointee type. -/
+  elem : CType
+  /-- The argument. -/
+  arg : Value
+  /-- The call's position. -/
+  loc : SrcPos
+  /-- The bounds still to be set: the length's and the element type's. -/
+  waits : List String
+  deriving Inhabited
+
 /-- A function activation. -/
 structure Frame where
   fn : Nat := 0
   locals : Std.HashMap String AllocId := {}
   varargs : Array (QualType × Value) := #[]
-  /-- The `[static n]` preconditions of the call (`Param.staticMin`) whose
-  element type has variable length arrays, checked once the entry
-  statements have set the bounds still listed: the parameter, `n`, the
-  element type, the argument and the call's position. -/
-  staticChecks : Array (String × Nat × CType × Value × SrcPos × List String) := #[]
+  /-- The `[static n]` preconditions of the call (`OuterBound.static`)
+  whose length is variable or whose element type has variable length
+  arrays, checked once the entry statements have set the bounds they wait
+  for. -/
+  staticChecks : Array StaticCheck := #[]
   deriving Inhabited
 
 structure Config where
