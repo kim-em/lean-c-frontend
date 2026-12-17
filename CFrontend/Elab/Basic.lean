@@ -273,6 +273,9 @@ structure State where
   /-- The type `__builtin_va_list`. -/
   vaList : QualType := default
   fresh : Nat := 0
+  /-- The next key of an initialiser (`ITree.expr`): keys increase in the
+  order initialisers are elaborated, which is initialiser-list order. -/
+  initKey : Nat := 0
   /-- Per function (by index), what its declarations so far say
   (`FunAux`). -/
   funAux : Std.HashMap Nat FunAux := {}

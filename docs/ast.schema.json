@@ -3140,7 +3140,7 @@
       ]
     },
     "initStep": {
-      "description": "InitStep.",
+      "description": "InitStep. The steps of an init statement or compound literal are in initialiser-list order (C17 6.7.9p19; docs/AST.md, Initialisers).",
       "oneOf": [
         {
           "type": "object",
@@ -3237,7 +3237,7 @@
         },
         {
           "type": "object",
-          "description": "Stmt.init: the declaration point of an automatic object. With steps, they initialise it; with none (a declaration without an initialiser), its value becomes indeterminate each time the statement is reached.",
+          "description": "Stmt.init: the declaration point of an automatic object. With steps, they initialise it, performed in array order, which is initialiser-list order (docs/AST.md, Initialisers); with none (a declaration without an initialiser), its value becomes indeterminate each time the statement is reached.",
           "properties": {
             "kind": {
               "const": "init"

@@ -27,6 +27,12 @@
 #                   constant): the interpreter must find one complete
 #                   observation, and the --emit=c output, compiled by GCC
 #                   (without flags), must give it.
+#  listorder/*.c   programs whose result depends on initialisation in
+#                   initialiser-list order (C17 6.7.9p19), which GCC does
+#                   not follow (it initialises in layout order): first line
+#                   `/* expect-exit: N */`; the interpreter must find one
+#                   complete observation, `exit N`, and the --emit=c output,
+#                   compiled by GCC, must give it.
 #  tests/emitc/progs/*.c, when that directory exists, are run like progs.
 # Programs of the emit-c corpus that have undefined behaviour are listed in
 # KNOWN_UB below with the reason; for them every observation must be that ub.
@@ -186,13 +192,17 @@ for f in "$DIR"/unsupported/*.c; do
   else echo "FAIL unsupported/$(basename "$f"): $detail"; head -3 "$TMP/run.err"; fail=1; fi
 done
 
-for f in "$DIR"/fenvemit/*.c; do
+for f in "$DIR"/fenvemit/*.c "$DIR"/listorder/*.c; do
   [ -e "$f" ] || continue
   gtotal=$((gtotal+1))
-  n=fenvemit/$(basename "$f")
+  n=$(basename "$(dirname "$f")")/$(basename "$f")
   timeout 120 "$BIN" -std="$(dialect "$f")" -w --run "$f" > "$TMP/run.out" 2> "$TMP/run.err"; rc=$?
   if ! sed -n 1p "$TMP/run.out" | grep -q '^run: 1 observation from 1 run (complete)$'; then
     echo "FAIL $n: not one complete observation: $(noreport "$TMP/run.err" $rc)"; head -3 "$TMP/run.out"; fail=1; continue
+  fi
+  want=$(head -1 "$f" | sed -n 's|.*expect-exit: \([0-9]*\) .*|\1|p')
+  if [ -n "$want" ] && ! grep -q "^observation 1: exit $want\$" "$TMP/run.out"; then
+    echo "FAIL $n: expected exit $want:"; head -4 "$TMP/run.out"; fail=1; continue
   fi
   if ! "$BIN" -std="$(dialect "$f")" -w --emit=c "$f" > "$TMP/e.c" 2> "$TMP/e.err"; then
     echo "FAIL $n: --emit=c failed:"; head -5 "$TMP/e.err"; fail=1; continue
@@ -241,5 +251,5 @@ if [ "$folded" -eq 0 ]; then
 fi
 c23note=""; [ "$c23skipped" -gt 0 ] && c23note=", $c23skipped C23 programs skipped (gcc $gccmajor < 13)"
 [ "$oldskipped" -gt 0 ] && c23note="$c23note, $oldskipped programs skipped (gcc $gccmajor too old: needs-gcc)"
-echo "interpreter: $ppass/$ptotal programs agree with gcc ($skipped skipped, out of fuel$c23note), $epass/$etotal --emit=c round trips agree, $upass/$utotal ub tests, $npass/$ntotal unsupported tests, $fpass/$ftotal floating tests, $gpass/$gtotal FENV_ACCESS --emit=c tests, $cpass/$ctotal constant-folding fixtures, constfold: $folded checked"
+echo "interpreter: $ppass/$ptotal programs agree with gcc ($skipped skipped, out of fuel$c23note), $epass/$etotal --emit=c round trips agree, $upass/$utotal ub tests, $npass/$ntotal unsupported tests, $fpass/$ftotal floating tests, $gpass/$gtotal FENV_ACCESS and list-order --emit=c tests, $cpass/$ctotal constant-folding fixtures, constfold: $folded checked"
 exit $fail

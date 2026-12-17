@@ -289,6 +289,10 @@ def labelledValue : Syntax.Stmt → Option (Syntax.Stmt × Syntax.Expr)
   | .expr l a (some e) => some (.expr l a none, e)
   | _ => none
 
+/-- A fresh initialiser key (`ITree.expr`). -/
+def nextInitKey : ElabM Nat :=
+  modifyGet fun s => (s.initKey, { s with initKey := s.initKey + 1 })
+
 mutual
 
 partial def hooks (_ : Unit) : Hooks := { raw := elabRaw, rvalue := elabRValue, arrayLength := initArrayLength }
@@ -311,7 +315,7 @@ partial def initArrayLength (elem : QualType) (init : Initializer) : ElabM (Opti
   set s0
   match r with
   | some (.arr es) => return if ok then some ((es.back?.map (·.2.1 + 1)).getD 0) else none
-  | some .none => return if ok then some 0 else none
+  | some .none | some (.empty _) => return if ok then some 0 else none
   | _ => return none
 
 partial def elabRValue (e : Syntax.Expr) : ElabM AExpr := do
@@ -2455,36 +2459,36 @@ partial def elabInitializer (t : QualType) (init : Initializer) (pre : Option AE
   if let some v := pre then
     if (aggKind (← get) t).isSome && !compatibleType (← get) v.ty.ty t.ty.nonAtomic then
       fail v.loc "init.type" s!"incompatible types when initializing type '{← showType t}' using type '{← showType v.ty}'"
-    return .expr (← convertAssign v t.unqual "initialization") v
+    return .expr (← convertAssign v t.unqual "initialization") v (← nextInitKey)
   if let .expr e := init then
     if let some i ← compoundAsList? t e then return ← elabInitializer t i
   if let .array _ .incomplete := t.ty then
     fail (initPos init) "unsupported.flexible-init" "initialization of a flexible array member is not supported"
   match init with
   | .expr e =>
-    if let some units ← stringInitFor? t e then return .string units
+    if let some units ← stringInitFor? t e then return .string units (← nextInitKey)
     match aggKind (← get) t with
     | some (.array ..) => fail (exprPos e) "init.array" "array initialized from a non-string expression"
     | some _ =>
       let v ← elabRValue e
       if compatibleType (← get) v.ty.ty t.ty.nonAtomic then
-        return .expr (← convertAssign v t.unqual "initialization") v
+        return .expr (← convertAssign v t.unqual "initialization") v (← nextInitKey)
       fail v.loc "init.type" s!"incompatible types when initializing type '{← showType t}' using type '{← showType v.ty}'"
     | none =>
       if !(← isComplete t.ty) then fail (exprPos e) "init.incomplete" "variable has an incomplete type"
       let v ← elabRValue e
-      return .expr (← convertAssign v t.unqual "initialization") v
+      return .expr (← convertAssign v t.unqual "initialization") v (← nextInitKey)
   | .list l items =>
     if items.isEmpty then
       -- (GCC's `-pedantic` accepts them under `__extension__` and in system
       -- headers too.)
       if !(← isC23) && !(← gnuOk l.pos) then
         error l.pos "init.empty" "empty initializer braces are a C23 feature"
-      return .none
+      return .empty (← nextInitKey)
     -- A character array from a string literal in braces (6.7.9p14).
     if h : items.size = 1 then
       if let .mk #[] (.expr e) := items[0] then
-        if let some units ← stringInitFor? t e then return .string units
+        if let some units ← stringInitFor? t e then return .string units (← nextInitKey)
     match aggKind (← get) t with
     | some _ => initList t items
     | none =>
@@ -2554,7 +2558,7 @@ replaced by a read of a fresh temporary, recorded in the function context
 with the expression it holds (see `assignRangeTemps`). -/
 partial def shareRangeValue (v : ITree) : ElabM ITree := do
   match v with
-  | .expr e _ =>
+  | .expr e _ key =>
     if !hasSideEffects e then return v
     let name ← freshName "__range"
     let ty := e.ty.unqual
@@ -2562,21 +2566,22 @@ partial def shareRangeValue (v : ITree) : ElabM ITree := do
     modifyFn fun c => { c with usedNames := c.usedNames.insert name, rangeTemps := c.rangeTemps.insert name e }
     addLocal { name, type := ty, align, loc := e.loc }
     let read := mkE (.conv .lvalue (mkE (.var (.local name)) ty .lvalue e.loc) false false) ty .rvalue e.loc
-    return .expr read read
+    return .expr read read key
   | .arr es => return .arr (← es.mapM fun (lo, hi, x) => do return (lo, hi, ← shareRangeValue x))
   | .struct ms => return .struct (← ms.mapM shareRangeValue)
   | .uni i x => return .uni i (← shareRangeValue x)
-  | .none | .string _ => return v
+  | .none | .empty _ | .string .. => return v
 
-/-- The steps of an automatic initialiser. The first store (in layout
-order) that reads a range temporary assigns it instead: the shared
-expression is evaluated once, before the elements that use it, and not at
-all when every element it initialised was overridden (6.7.9p19). -/
+/-- The steps of an automatic initialiser, in initialiser-list order
+(`inListOrder`). The first store that reads a range temporary assigns it
+instead: the shared expression is evaluated once, before the elements that
+use it, and not at all when every element it initialised was overridden
+(6.7.9p19). -/
 partial def autoSteps (pos : SrcPos) (t : QualType) (tree : ITree) : ElabM (Array Ast.InitStep) := do
   let s ← get
   if denseTooLarge s t tree then
     fail pos "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
-  let steps := toSteps s t #[] tree
+  let steps := inListOrder (toSteps s t #[] tree)
   let some c := s.fn | return steps
   if c.rangeTemps.isEmpty then return steps
   let mut temps := c.rangeTemps
@@ -2589,6 +2594,32 @@ partial def autoSteps (pos : SrcPos) (t : QualType) (tree : ITree) : ElabM (Arra
             temps := temps.erase n
             out := out.set! i (.store p (mkE (.assign x e) v.ty .rvalue v.loc))
   return out
+
+/-- The steps of the initialisation of the automatic object `name`, with
+each value after the first step that names the object evaluated first
+into a temporary (an automatic object `__initv.N` of the enclosing block),
+by the `init` statements returned. The value expressions are evaluated before the
+stores that follow them in the steps would be performed one by one (they
+are indeterminately sequenced, 6.7.9p23, and the interpreter evaluates
+them all before the stores), so a value that writes or reads the object
+(`int a[2] = { [1] = 1, [0] = (a[1] = 9, 2) };`) does so before every store,
+in the steps performed in order as well (docs/AST.md, *Initialisers*). -/
+partial def hoistSelfReads (name : String) (steps : Array Ast.InitStep) :
+    ElabM (Array Ast.Stmt × Array Ast.InitStep) := do
+  let mut pre : Array Ast.Stmt := #[]
+  let mut out := steps
+  for h : i in [1:steps.size] do
+    let .store p v := steps[i] | continue
+    if !Ast.Expr.namesLocal (· == name) v then continue
+    let tmp ← freshName "__initv"
+    let ty := v.ty.unqual
+    let align := ((← layoutOf? ty.ty).map (·.align)).getD 1
+    modifyFn fun c => { c with usedNames := c.usedNames.insert tmp }
+    addLocal { name := tmp, type := ty, align, loc := v.loc }
+    let lv := mkE (.var (.local tmp)) ty .lvalue v.loc
+    pre := pre.push (.init tmp #[.store #[] v])
+    out := out.set! i (.store p (mkE (.conv .lvalue lv false false) ty .rvalue v.loc))
+  return (pre, out)
 
 /-- Initialise the subobject at `p` from one list element; an expression
 for an aggregate subobject descends into its first subobject (brace
@@ -2621,7 +2652,7 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
       if let .array _ .incomplete := st.ty then
         fail pos "unsupported.flexible-init" "initialization of a flexible array member is not supported"
       if let some units ← stringInitFor? st e then
-        return ← set tree path.toList (.string units)
+        return ← set tree path.toList (.string units (← nextInitKey))
       if let some i ← compoundAsList? st e then
         return ← set tree path.toList (← elabInitializer st i)
       let s ← get
@@ -2630,7 +2661,7 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
         let v ← match cached with
           | some v => pure v
           | none => elabRValue e
-        return ← set tree path.toList (.expr (← convertAssign v st.unqual "initialization") v)
+        return ← set tree path.toList (.expr (← convertAssign v st.unqual "initialization") v (← nextInitKey))
       | some (.array ..) =>
         let some i := firstChild s st | fail pos "init.excess" "excess elements in initializer"
         let some ct := childType s st i | fail pos "init.designator" "invalid initializer position"
@@ -2642,7 +2673,7 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
           | none => elabRValue e
         cached := some v
         if compatibleType (← get) v.ty.ty st.ty.nonAtomic then
-          return ← set tree path.toList (.expr (← convertAssign v st.unqual "initialization") v)
+          return ← set tree path.toList (.expr (← convertAssign v st.unqual "initialization") v (← nextInitKey))
         let s ← get
         let some i := firstChild s st | fail pos "init.excess" "excess elements in initializer"
         let some ct := childType s st i | fail pos "init.designator" "invalid initializer position"
@@ -2955,7 +2986,8 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   | none => return bstmts.push (.init un #[])
   | some i =>
     let tree ← elabInitializer t i pre
-    return bstmts.push (.init un (nonEmptySteps (← autoSteps pos t tree)))
+    let (pre, steps) ← hoistSelfReads un (nonEmptySteps (← autoSteps pos t tree))
+    return bstmts ++ pre |>.push (.init un steps)
 
 /-- A block-scope static object of variably modified type `t`: a global of
 type `gt` (`staticVMType?`), referred to with type `t` (`FnCtx.staticViews`),
@@ -3305,6 +3337,10 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
                   if let some nm := declaratorName decl then
                     if let some (.local u _) ← lookupOrdinary nm then
                       if !objs.contains u then objs := objs.push u
+              -- And the temporaries of their initialisers (`hoistSelfReads`).
+              for st in ss do
+                if let .init x _ := st then
+                  if x.startsWith "__initv" && !objs.contains x then objs := objs.push x
               -- C11 6.8.5p3: it declares objects (GCC rejects one that
               -- declares only a tag).
               if objs.isEmpty then
