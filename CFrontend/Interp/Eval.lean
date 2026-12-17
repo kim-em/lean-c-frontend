@@ -2349,7 +2349,7 @@ termination_by structural dn
 (C11 6.7.9). The value expressions are indeterminately sequenced
 (6.7.9p23): when one of them has an effect, their order is a choice. They
 are evaluated first, in the chosen order, and the subobjects are then
-written in layout order. A read of a GNU range temporary (`docs/AST.md`,
+written in the order of the steps, initialiser-list order (6.7.9p19). A read of a GNU range temporary (`docs/AST.md`,
 *Initialisers*) depends on the store that assigns it, so it is evaluated
 with the writes, after every chosen evaluation. -/
 def runInit (dn : Nat) (lv : LVal) (steps : Array InitStep) (loc : SrcPos) : M Unit := do

@@ -908,7 +908,9 @@ inductive ExprNode where
   | atomicSignalFence (order : MemOrder)
   deriving Repr, BEq
 
-/-- One initialisation of an automatic object, in layout order. -/
+/-- One initialisation of an automatic object. The steps of an
+initialiser are in initialiser-list order (C11 6.7.9p19), and are
+performed in that order (`docs/AST.md`, *Initialisers*). -/
 inductive InitStep where
   /-- Store `value`, already converted to the subobject's unqualified type,
   into the subobject at `path`. A path ending in a bit-field member is a

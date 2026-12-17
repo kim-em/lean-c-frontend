@@ -723,6 +723,25 @@ requirement `hardwarefloat`).
   and changes of meaning, is now made in place in version 1, and is
   listed here with the commit it starts at. Regenerate JSON documents
   with the commit you pin (docs/AST.md, *Versioning*).
+- **Initialisation steps are in initialiser-list order** (#166; a change
+  of meaning in place in version 1, from the commit that fixes #166; no
+  new constructor or member). The steps of a `Stmt.init` and of a
+  `compoundLit` used to be in layout order; they are now in the order C17
+  6.7.9p19 requires, the order of the initialiser list, and are performed
+  in array order as before. An explicit step (`store`, `string`) is placed
+  where its initialiser is in the list, nested lists and brace elision
+  flattened; the elements of a GNU range are consecutive, in layout order,
+  where the range is; a `zero` step comes immediately after the explicit
+  step that precedes it in layout (first, if none does). So `int a[2] = {
+  [1] = (a[0] = 9, 2), [0] = 1 };` has the steps `store [1]`, `store [0]`
+  and leaves `a[0]` as 1, and `volatile int v[2] = { [1] = 1, [0] = 2 };`
+  writes `v[1]` first. A designator-free list without overrides gives the
+  same steps as before. The set and contents of the steps are unchanged,
+  as is the first-store rule of a range temporary (the first store in the
+  array that reads it assigns it, now in list order). Static initialisers
+  (`GlobalInit`) are not affected: they have no observable order. A
+  consumer that sorted the steps, or relied on layout order, must take
+  them as they are (docs/AST.md, *Initialisers*).
 
 - **CI has two tiers** (decision 32): per-push CI runs the build, the
   audit and `scripts/test.sh --quick`; the nightly workflow runs the full

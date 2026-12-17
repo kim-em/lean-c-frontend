@@ -464,7 +464,7 @@ expressions of one initialisation (6.7.9p23) — the order is a *choice*.
   order a choice, with or without a call (`{i++, i++}` gives `{0, 1}` and
   `{1, 0}`), and only constants and addresses are trivial there. They are
   evaluated in the chosen order, then the subobjects are written in
-  layout order. A read of a GNU range temporary is evaluated with the
+  the order of the steps, which is initialiser-list order (C11 6.7.9p19). A read of a GNU range temporary is evaluated with the
   writes, after the store that assigns it.
 
 - A *trivial* operand has no effect and reads no memory that another

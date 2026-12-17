@@ -13,7 +13,7 @@ An initialiser list is first resolved (designators and brace elision, in
 turns an `ITree` into the AST's forms:
 
 - for automatic objects, a designator-free sequence of `InitStep`s in
-  layout order, with zero-filling explicit;
+  initialiser-list order (C11 6.7.9p19), with zero-filling explicit;
 - for static and thread storage, a typed `StaticInit` whose scalars are
   folded constants or address constants, and the flattened `DataItem`
   list.
@@ -35,11 +35,13 @@ inductive ITree where
   /-- A scalar, or a whole structure or union, already converted to the
   subobject's unqualified type; `source` is the value before that implicit
   conversion (for the `constexpr` checks, which treat an explicit cast in
-  the source as part of the expression). -/
-  | expr (e : AExpr) (source : AExpr)
+  the source as part of the expression). `key` orders the initialisers of
+  an object in initialiser-list order (`nextInitKey`). -/
+  | expr (e : AExpr) (source : AExpr) (key : Nat)
   /-- A character array initialised from a string literal's code units
-  (including the terminating null, which may not fit). -/
-  | string (units : Array Nat)
+  (including the terminating null, which may not fit); `key` as for
+  `expr`. -/
+  | string (units : Array Nat) (key : Nat)
   /-- An array: the initialised elements, as disjoint inclusive ranges
   `(lo, hi, init)` in increasing order. Every element of a range has the
   same initialiser (a GNU range designator gives one); elements outside
@@ -874,11 +876,11 @@ def staticScalar (s : State) (t : QualType) (e : AExpr) : StaticM AExpr := do
 storage to the typed form, folding every scalar. -/
 partial def toStatic (s : State) (t : QualType) : ITree → StaticM StaticInit
   | .none => return .zero
-  | .expr e _ =>
+  | .expr e _ _ =>
     match t.ty.nonAtomic with
     | .composite _ | .array .. => throw (e.loc, "init.not-constant", "initializer element is not constant")
     | _ => return .scalar (← staticScalar s t e)
-  | .string units =>
+  | .string units _ =>
     -- The terminating null is stored only if there is room (6.7.9p14).
     match arrayElem t with
     | some (_, n) => return .string (units.extract 0 n)
@@ -1132,7 +1134,7 @@ def emptyTree (s : State) (t : QualType) : ITree :=
 
 /-- Whether any expression in a tree may have side effects. -/
 partial def ITree.anySideEffects : ITree → Bool
-  | .expr e _ => hasSideEffects e
+  | .expr e _ _ => hasSideEffects e
   | .arr es => es.any (·.2.2.anySideEffects)
   | .struct es => es.any (·.anySideEffects)
   | .uni _ t => t.anySideEffects
@@ -1221,10 +1223,10 @@ partial def ITree.setAt (s : State) (t : QualType) (tree : ITree) (path : List (
     -- A later designator into an array initialised from a string literal
     -- keeps the literal's other code units (C11 6.7.9p19).
     let tree := match tree, arrayElem t with
-      | .string units, some (et, n) =>
+      | .string units key, some (et, n) =>
         ITree.arr ((List.range (min n units.size)).toArray.map fun k =>
           let u : AExpr := .mk (.intConst (units[k]! : Nat)) et.unqual .rvalue default
-          (k, k, ITree.expr u u))
+          (k, k, ITree.expr u u key))
       | x, _ => x
     match tree, aggKind s t with
     | .arr es, _ =>
@@ -1267,31 +1269,32 @@ partial def advance (s : State) (t : QualType) (p : List (Nat × Nat)) : Option 
 /-! ## Automatic initialisers -/
 
 /-- The initialisation steps for an automatic object of type `t` from a
-resolved initialiser, in layout order. Members not explicitly initialised
-are zero-initialised (C11 6.7.9p21); unnamed bit-fields are left alone
+resolved initialiser, in layout order, each explicit one with the key of
+its initialiser (`ITree.expr`). Members not explicitly initialised are
+zero-initialised (C11 6.7.9p21); unnamed bit-fields are left alone
 (6.7.9p9), and so is a flexible array member. -/
 partial def toSteps (s : State) (t : QualType) (path : Array SubobjectStep) :
-    ITree → Array InitStep
-  | .none => #[.zero path]
-  | .expr e _ => #[.store path e]
-  | .string units =>
+    ITree → Array (InitStep × Option Nat)
+  | .none => #[(.zero path, none)]
+  | .expr e _ key => #[(.store path e, some key)]
+  | .string units key =>
     let n := (arrayElem t).map (·.2) |>.getD units.size
-    #[.string path units (min n units.size)]
+    #[(.string path units (min n units.size), some key)]
   | .arr entries =>
-    if entries.all (·.2.2.isNone) then #[.zero path]
+    if entries.all (·.2.2.isNone) then #[(.zero path, none)]
     else match arrayElem t with
       | some (et, n) => Id.run do
         let mut out := #[]
         let mut next := 0
         for (lo, hi, x) in entries do
-          for i in [next:lo] do out := out.push (.zero (path.push (.element i)))
+          for i in [next:lo] do out := out.push (.zero (path.push (.element i)), none)
           for i in [lo:hi + 1] do out := out ++ toSteps s et (path.push (.element i)) x
           next := hi + 1
-        for i in [next:n] do out := out.push (.zero (path.push (.element i)))
+        for i in [next:n] do out := out.push (.zero (path.push (.element i)), none)
         return out
       | none => #[]
   | .struct members =>
-    if members.all (·.isNone) then #[.zero path]
+    if members.all (·.isNone) then #[(.zero path, none)]
     else match t.ty.nonAtomic with
       | .composite c =>
         let ms := (s.composites[c]?.map (·.members)).getD #[]
@@ -1313,6 +1316,22 @@ partial def toSteps (s : State) (t : QualType) (path : Array SubobjectStep) :
       | some m => toSteps s m.type (path.push (.member c idx)) v
       | none => #[]
     | _ => #[]
+
+/-- Keyed layout-order steps (`toSteps`) in initialiser-list order (C11
+6.7.9p19), the order of the AST (`docs/AST.md`, *Initialisers*): by the
+key of each explicit step's initialiser, a `zero` step immediately after
+the explicit step that precedes it in layout (first, when none does), and
+steps with the same key (the elements of a GNU range) in layout order. -/
+def inListOrder (steps : Array (InitStep × Option Nat)) : Array InitStep := Id.run do
+  -- The sort key: 0 before every explicit step, `k + 1` for key `k`.
+  let mut keyed : Array (Nat × Nat × InitStep) := #[]
+  let mut last := 0
+  for h : i in [0:steps.size] do
+    let (st, k) := steps[i]
+    if let some k := k then last := k + 1
+    keyed := keyed.push (last, i, st)
+  let sorted := keyed.qsort fun (a, i, _) (b, j, _) => a < b || (a == b && i < j)
+  return sorted.map (·.2.2)
 
 /-! ## `constexpr` objects (C23 6.7.1) -/
 
@@ -1345,7 +1364,7 @@ member needs an integer constant expression that does not overflow, and a
 pointer member must be null. `bf` is the layout when `t` is a bit-field's. -/
 partial def constexprProblem (s : State) (t : QualType) (bf : Option Ast.BitFieldLayout := none) :
     ITree → Option (SrcPos × String)
-  | .none | .string _ => none
+  | .none | .string .. => none
   | .arr entries =>
     match arrayElem t with
     | some (et, _) => entries.findSome? fun (_, _, x) => constexprProblem s et none x
@@ -1363,7 +1382,7 @@ partial def constexprProblem (s : State) (t : QualType) (bf : Option Ast.BitFiel
       | some mem => constexprProblem s mem.type mem.bitField v
       | none => none
     | _ => none
-  | .expr e src =>
+  | .expr e src _ =>
     let notRep := some (e.loc, "'constexpr' initializer not representable in type of object")
     if t.ty.isPointer || t.ty matches .nullptr then
       match ptrConst s e with

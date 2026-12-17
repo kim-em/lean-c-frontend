@@ -98,6 +98,24 @@ if $SCHEMA "$ROOT/docs/ast.schema.json" "${jsons[@]}"; then
   echo "ok ${#jsons[@]} encodings validate against the schema"; ok
 else fail=1; fi
 
+# Initialisation steps are in initialiser-list order (tests/json/init_order.c).
+if python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+def walk(x):
+    if isinstance(x, dict):
+        if x.get("kind") == "init": yield x["steps"]
+        if x.get("kind") == "compoundLit": yield x["init"]
+        for v in x.values(): yield from walk(v)
+    elif isinstance(x, list):
+        for v in x: yield from walk(v)
+def shape(s):
+    return s["kind"][0] + ".".join(str(p["index"]) for p in s["path"])
+got = [[shape(s) for s in ss] for ss in walk(d["functions"])]
+want = [["s1", "s0"], ["s4", "s0", "s2", "z3", "s1"], ["s1", "s0"], ["s2", "s0", "z1"]]
+sys.exit(0 if got == want else print(got) or 1)' "$WORK/json-init_order-gnu17.json"; then ok
+else bad "tests/json/init_order.c: the steps are not in initialiser-list order"; fi
+
 # The positions in the examples of docs/AST.md have the four elements the
 # schema requires.
 if grep -o '"loc":\[[0-9,]*\]' "$ROOT/docs/AST.md" | grep -qvE '^"loc":\[[0-9]+,[0-9]+,[0-9]+,[0-9]+\]$'; then

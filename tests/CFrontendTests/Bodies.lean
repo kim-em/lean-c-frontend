@@ -99,8 +99,9 @@ def rangeTests : List TestCase :=
    checkEq "range: three stores" (count (initOf p1 "f" "a") (· matches .store ..)) 3,
    checkEq "range with override: no errors" (errorIds d2) [],
    checkEq "range with override: ++i evaluated once" (count (nodesOf p2 "f") isIncDec) 1,
-   -- Element 0 is overridden, so element 1 evaluates the shared value.
-   check "range with override: element 1 assigns the temporary" (assigns (initOf p2 "f" "a")[1]?),
+   -- Element 0 is overridden, so element 1, the first step (list order:
+   -- the range's elements, then `[0] = 9`), evaluates the shared value.
+   check "range with override: element 1 assigns the temporary" (assigns (initOf p2 "f" "a")[0]?),
    checkEq "range of structs: no errors" (errorIds d3) [],
    checkEq "range of structs: g() called once" (count (nodesOf p3 "f") isCall) 1,
    -- Every element overridden: the shared value is not evaluated (6.7.9p19).
@@ -236,7 +237,8 @@ def sparseTests : List TestCase :=
    checkEq "a huge uninitialised array is fine" (errorIds dz) [],
    checkEq "sparse automatic: no errors" (errorIds da) [],
    checkEq "sparse automatic: one step per element" steps.size 8,
-   checkEq "sparse automatic: the values in order" values #[2, 3, 1]]
+   -- In list order: `[6] = 1`, then the range's element 2, then `[3] = 3`.
+   checkEq "sparse automatic: the values in order" values #[1, 2, 3]]
 
 /-- `src` elaborates in `std` without errors, and the checker accepts the
 program. -/
@@ -1182,8 +1184,79 @@ def staticMinTests : List TestCase :=
       (ok v && !ok (withMin 0) && !ok (withMin 1) && ok (withMin 3))),
    checkEq "--emit=c prints them, and elaborates to them again" mins2 mins]
 
+/-- A step as `s`, `z` or `t` (store, zero, string) followed by its path,
+member and element indices joined by dots. -/
+def stepShape (st : InitStep) : String :=
+  let path (p : Array SubobjectStep) := ".".intercalate (p.toList.map fun
+    | .member _ i => s!"m{i}"
+    | .element i => toString i)
+  match st with
+  | .store p _ => "s" ++ path p
+  | .zero p => "z" ++ path p
+  | .string p .. => "t" ++ path p
+
+def shapes (src fn name : String) : List String :=
+  (initOf (elabC src).1 fn name).toList.map stepShape
+
+/-- The exit status of `main` in the interpreter's observations. -/
+def exits (src : String) : List String :=
+  let (p, _) := elabC src
+  (Interp.run p Target.x86_64_linux {}).observations.toList.map (·.outcome.render)
+
+/-- Initialisation steps are in initialiser-list order (C11 6.7.9p19,
+issue #166). -/
+def initOrderTests : List TestCase :=
+  [checkEq "list order: designators against layout"
+     (shapes "void f(void) { int a[2] = { [1] = 2, [0] = 1 }; }" "f" "a") ["s1", "s0"],
+   checkEq "list order: a volatile object"
+     (shapes "void f(void) { volatile int v[2] = { [1] = 1, [0] = 2 }; }" "f" "v") ["s1", "s0"],
+   checkEq "list order: a zero step follows the explicit step before it in layout"
+     (shapes "void f(void) { int b[3] = { [2] = 3, [0] = 1 }; }" "f" "b") ["s2", "s0", "z1"],
+   checkEq "list order: a zero step with no explicit step before it comes first"
+     (shapes "void f(void) { int c[4] = { [3] = 1, [1] = 2 }; }" "f" "c") ["z0", "s3", "s1", "z2"],
+   checkEq "list order: positional elements continue after a designator"
+     (shapes "void f(void) { int c[4] = { [2] = 1, 2, [0] = 3 }; }" "f" "c") ["s2", "s3", "s0", "z1"],
+   checkEq "list order: nested designators"
+     (shapes "struct P { int x, y; }; struct Q { struct P p; int z; };
+              void f(void) { struct Q q = { .z = 1, .p.y = 2, .p.x = 3 }; }" "f" "q")
+     ["sm1", "sm0.m1", "sm0.m0"],
+   checkEq "list order: a nested list after a later member"
+     (shapes "struct P { int x, y; }; struct Q { struct P p; int z; };
+              void f(void) { struct Q q = { .z = 5, .p = { .y = 1 } }; }" "f" "q")
+     ["zm0.m0", "sm1", "sm0.m1"],
+   checkEq "list order: an overridden initialiser has no step"
+     (shapes "int g(void); void f(void) { int a[3] = { [0] = g(), [2] = 1, [0] = 2 }; }" "f" "a")
+     ["s2", "s0", "z1"],
+   checkEq "list order: the elements of a range together, in layout order"
+     (shapes "void f(void) { int a[5] = { [4] = 1, [0 ... 2] = 2, [1] = 3 }; }" "f" "a")
+     ["s4", "s0", "s2", "z3", "s1"],
+   checkEq "list order: a string literal"
+     (shapes "struct S { int n; char s[4]; }; void f(void) { struct S x = { .s = \"ab\", .n = 1 }; }"
+       "f" "x") ["tm1", "sm0"],
+   checkEq "list order: an array from a string, partly overridden"
+     (shapes "struct S { char s[4]; }; void f(void) { struct S x = { .s = \"abc\", .s[1] = 'x' }; }"
+       "f" "x") ["sm0.0", "sm0.2", "sm0.3", "sm0.1"],
+   checkEq "list order: a union"
+     (shapes "union U { int i; char c; }; void f(void) { union U u = { .c = 1, .i = 2 }; }" "f" "u")
+     ["sm0"],
+   checkEq "list order: a compound literal"
+     ((nodesOf (elabC "int *f(void) { return (int[3]){ [2] = 1, [0] = 2 }; }").1 "f").toList.filterMap
+       fun e => match e.node with
+         | .compoundLit _ steps => some (steps.toList.map stepShape)
+         | _ => none) [["s2", "s0", "z1"]],
+   -- The example of issue #166: `a[1]`'s initialiser writes 9 into `a[0]`,
+   -- whose own initialisation, later in the list, gives it 1.
+   checkEq "list order in the interpreter: the issue's example"
+     (exits "int main(void) { int a[2] = { [1] = (a[0] = 9, 2), [0] = 1 }; return a[0]; }")
+     ["exit 1"],
+   checkEq "list order in the interpreter: a range temporary is assigned first"
+     (exits "int i; int main(void) { int a[4] = { [3] = 7, [0 ... 2] = ++i, [0] = 5 };
+               return a[0] * 32 + a[1] * 16 + a[2] * 8 + a[3] - 7 + i; }")
+     ["exit 185"]]
+
 def suites : List (String × List TestCase) :=
-  [("GNU range initialisers", rangeTests), ("compound assignment", compoundTests),
+  [("initialiser-list order", initOrderTests),
+   ("GNU range initialisers", rangeTests), ("compound assignment", compoundTests),
    ("case ranges", caseRangeTests), ("statement expressions", stmtExprTests),
    ("array bounds from initialisers", boundTests), ("__func__", funcTests),
    ("symbols", symbolTests), ("miscellaneous", miscTests), ("sparse initialisers", sparseTests),
