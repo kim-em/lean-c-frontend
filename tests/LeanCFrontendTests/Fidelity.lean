@@ -488,6 +488,17 @@ def reconTests : List TestCase :=
      (recon "typedef int T;\nint f(void) { int T = 2; T * 2; { typedef int T; T * p; } return T; }\n" (minReparsed := 10)) none,
    checkEq "a node re-parses with the typedef names in scope at it"
      (recon "typedef int T;\nint f(void) { T * p = 0; return sizeof(T) + (T)1; }\n" (minReparsed := 8)) none,
+   checkEq "a header read twice: its second pieces lie inside its first"
+     (recon "#include \"dup.h\"\n#define a a2\n#define b b2\n#include \"dup.h\"\nint main(void) { return 0; }\n"
+       [("dup.h", "int a; int b;\n")]) none,
+   checkEq "an X-macro header read twice in one declaration: two inclusions, each in order"
+     (recon "struct s {\n#define E(n) int f##n;\n#include \"x.h\"\n#undef E\n} v = {\n#define E(n) n,\n#include \"x.h\"\n#undef E\n};\n"
+       [("x.h", "E(1)\nE(2)\n")] (minReparsed := 0)) none,
+   checkEq "pieces going back in one inclusion are out of order"
+     (let ps : Array SourcePiece := #[{ file := "a.c", fileId := 3, start := 4, stop := 5, kind := .spelled },
+        { file := "h.h", fileId := 4, start := 0, stop := 2, kind := .spelled },
+        { file := "a.c", fileId := 3, start := 0, stop := 3, kind := .spelled }]
+      (Reconstruct.checkOrder {} default (.other "test") ps).failures) 1,
    checkEq "a node re-parses with the macros defined as at it"
      (recon "int X = 1;\nint g(void) { return X; }\n#define X 5\nint h(void) { return X; }\n") none,
    checkEq "under __extension__, in a strict dialect"

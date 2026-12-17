@@ -158,15 +158,24 @@ def reparseCheck (d : Dialect) (r : Report) (l : Loc) (n : NodeRef) (e : Entry)
 /-- The nodes checked token by token. -/
 def small : Nat := 256
 
-/-- A node's pieces are in order, without overlap, in each file. -/
+/-- A node's pieces are in order, without overlap, in each inclusion of
+each file. The files of the pieces form a stack: a piece of a file below
+the top returns to it, leaving the files above; a piece of a file not on
+the stack enters it afresh (an X-macro header read twice in one
+initialiser is two inclusions). Two inclusions of one file with no piece of
+the includer between them are taken as one, and fail if the second goes
+back. -/
 def checkOrder (r : Report) (l : Loc) (n : NodeRef) (ps : Array SourcePiece) : Report := Id.run do
-  let mut lastStop : HashMap Nat Nat := {}
+  -- (file id, the stop of its last piece)
+  let mut stack : Array (Nat × Nat) := #[]
   for p in ps do
     if p.stop ≤ p.start then return r.fail s!"{where_ l n}: an empty piece {reprStr p}"
-    if let some s := lastStop.get? p.fileId then
-      if p.start < s then
+    match stack.findIdx? (·.1 == p.fileId) with
+    | some k =>
+      if p.start < stack[k]!.2 then
         return r.fail s!"{where_ l n}: its pieces are not in source order, or overlap: {reprStr ps}"
-    lastStop := lastStop.insert p.fileId p.stop
+      stack := (stack.extract 0 k).push (p.fileId, p.stop)
+    | none => stack := stack.push (p.fileId, p.stop)
   return r
 
 /-- The checks of the pieces of one node (see the module doc). `units` are
@@ -182,15 +191,23 @@ def checkPieces (r : Report) (l : Loc) (n : NodeRef) (toks : Array Token)
       (match p.kind, u.kind with
        | .spelled, .spelled => true
        | a, b => a == b)
+  -- A token stays in the current piece only if it also follows the
+  -- previous token there (or shares its invocation): a header read twice
+  -- gives a later piece inside an earlier one of the same file.
+  let follows (prev? : Option SourcePiece) (u : SourcePiece) : Bool :=
+    match prev? with
+    | none => true
+    | some v => v == u || v.stop ≤ u.start
   let mut j := 0
   let mut lo := 0
   let mut hi := 0
   let mut seen := false
+  let mut prev? : Option SourcePiece := none
   for i in [l.first:l.last + 1] do
     let some t := toks[i]? | return r.fail s!"{where_ l n}: no token {i}"
     if t.kind == .eof then continue
     let some u := units[i]?.join | return r.fail s!"{where_ l n}: token {i} has no source range"
-    while j < ps.size && !inside ps[j]! u do
+    while j < ps.size && !(inside ps[j]! u && (!seen || follows prev? u)) do
       if !seen then return r.fail s!"{where_ l n}: piece {j} contains no token: {reprStr ps}"
       if ps[j]!.start != lo || ps[j]!.stop != hi then
         return r.fail s!"{where_ l n}: piece {j} is not its tokens' ranges: {reprStr ps[j]!}"
@@ -202,6 +219,7 @@ def checkPieces (r : Report) (l : Loc) (n : NodeRef) (toks : Array Token)
       lo := u.start; hi := u.stop; seen := true
     else
       lo := min lo u.start; hi := max hi u.stop
+    prev? := some u
   if !seen || j + 1 != ps.size then
     return r.fail s!"{where_ l n}: the pieces after piece {j} contain no token: {reprStr ps}"
   if ps[j]!.start != lo || ps[j]!.stop != hi then

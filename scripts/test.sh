@@ -75,6 +75,7 @@ run "parser" tests/parse/run.sh
 run "elaborator" tests/elab/run.sh
 run "floating literals against strtof and strtod" tests/floatlit/run.sh
 run "elaboration profiles" tests/profile/run.sh
+full "reconstruction (source fidelity)" tests/reconstruct/run.sh
 full "--emit=c round trips" tests/emitc/run.sh
 run "interpreter" tests/interp/run.sh
 run "integration fixtures" tests/integration/run.sh
