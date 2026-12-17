@@ -443,7 +443,16 @@ GNU extensions required for glibc and common code:
     `f()` runs. The templates are GNU syntax, so the printer writes
     `__extension__` before each, and strict ISO modes (`-std=c17`)
     accept them through that, as for any GNU syntax (`docs/DIALECTS.md`);
-    without `__extension__` a strict mode rejects them.
+    without `__extension__` a strict mode rejects them, except in a
+    system header, where GNU syntax is accepted anyway, as for any GNU
+    syntax (`docs/DIALECTS.md`). In an ordinary function's variably
+    modified parameter bound, which is printed in the declarator, the
+    `__lcf_fenv_r` wrapper is not allowed either. There the flagged
+    helper itself keeps the evaluation: the flagged variant stores its
+    result through a `volatile` local before returning it, so a use GCC
+    could fold (`1 + (__builtin_elementwise_minimumnum(x, y) && 0)`)
+    still evaluates the operation; a round-trip fixture checks that a
+    signalling NaN there still raises `FE_INVALID`.
     The elaborator recognises these templates and
     reconstructs the builtin call before returning the AST, so the
     profile's guarantee (`docs/INTERFACE.md`: no `stmtExpr` node except
@@ -451,8 +460,11 @@ GNU extensions required for glibc and common code:
     the AST a consumer receives; the round-trip tests check the returned
     AST as well as the normalized comparison. A statement expression is
     only allowed inside a function body, and a variably modified
-    parameter's bounds are printed in the declarator (`docs/AST.md`). So
-    an elementwise builtin in a parameter bound of an external-linkage
+    parameter's bounds are printed in the declarator (`docs/AST.md`),
+    except in a K&R definition, whose bounds the printer evaluates in the
+    body, where the in-place template applies. So
+    an elementwise builtin in a parameter bound that must be printed in
+    the declarator of an external-linkage
     inline-only definition has no valid lowering (no helper, no
     statement expression), and `--emit=c` refuses it with a diagnostic
     naming the bound; a fixture checks that refusal, separately from the
@@ -1114,17 +1126,32 @@ output, whatever the scheduling of parallel elaboration.
   a manifest, its expected record, the machine-local bindings, the
   primary source's identity (its root and root-relative path, which
   give `__FILE__` and the start of quoted-include search; two files with
-  identical bytes differ in it) and the source bytes. It resolves the bindings, assigns logical paths, builds
-  the `Env`, elaborates with `elaborateBytesIO` and checks the record,
-  with the errors above. `include_c` is built on it, and so is
+  identical bytes differ in it) and the source bytes. It resolves the
+  bindings, assigns logical paths, builds the `Env`, elaborates with
+  `elaborateBytesIO` and checks the record, with the errors above. The
+  record includes the primary identity and the SHA-256 of the supplied
+  buffer, so a caller that passes different bytes for the same path is
+  caught even when no file on disk changed (tested). It returns, with
+  the AST, the exact set of files the preprocessor classed as system
+  headers (`systemFiles`, by logical path, by the same rule as
+  `Syntax.systemFiles`: token include context, with
+  `#pragma GCC system_header` treated as there), since the compiler's
+  intake prunes by that set (`lean-verified-c-compiler` milestone 14)
+  and per-declaration expansion-site bits are not a substitute. The
+  pinned profile also makes a rejection of each construct whose
+  compiler intake check needs source text rather than the AST, as the
+  compiler's milestone 14 lists them (GNU case ranges first, since
+  elaboration can erase an empty range); those rejections run during
+  pinned elaboration, and the record names the profile. `include_c` is built on it, and so is
   `lean-verified-c-compiler`'s pinned-environment `lean-cc -c` mode
   (its milestone 14), so the driver does not duplicate these rules,
   which its equivalence test checks. It is a milestone 16 deliverable,
   with a test that `include_c` and a direct call agree on the AST and
   record, and that two files with identical bytes at different
   root-relative paths give different `__FILE__` values.
-- **The freeze.** The literal is a `ToExpr` image of `Elaborated`, and
-  decoding it gives back the identical value. Elaborating the same input
+- **The freeze.** The literal is a `ToExpr` image of `Elaborated`
+  together with the `systemFiles` set that pinned elaboration returned,
+  and decoding it gives back the identical value. Elaborating the same input
   with the same record gives a byte-identical literal.
 - **Rebuilds.** A documented lakefile pattern makes the manifest, the
   expected record and every recorded file inputs of the module that uses
