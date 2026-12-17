@@ -810,7 +810,11 @@ operand evaluations are:
 The store of an assignment, or of a compound assignment, `++` or `--`, is
 sequenced after the value computations of both operands, and that is
 represented too. This is defined once per node kind, not as a per-node tag
-that could contradict its operator. The backend may choose any order the
+that could contradict its operator, with one exception: the elementwise
+builtin node's sequencing tag (`bare`, `wrapped`, `inPlace`, milestone 16)
+gives its operands' order, so `x++` and `x` as its two operands conflict
+under `bare` and `wrapped` and not under `inPlace`; `docs/AST.md` states
+the same exception. The backend may choose any order the
 AST permits, and the interpreter can detect unsequenced conflicts (see
 *Semantics*).
 
@@ -1447,8 +1451,16 @@ for this repository go under `tests/` (Apache-2.0).
      must be Clang-compatible: today it emits GNU `__atomic_fetch_sub` on
      an `_Atomic(int) *` for `lean_inc`'s relaxed subtract, which the
      pinned Clang rejects, so the atomic emission changes for that profile,
-     with a round-trip fixture of `lean.h`'s retained RC code (a `[from
-     verified_extern]` request).
+     with a standalone round-trip fixture of a relaxed atomic subtract
+     here (tests of `lean.h` itself stay with its consumers, so the
+     retained `lean.h` regression is `verified_extern`'s) (a `[from
+     verified_extern]` request). The emission profile is an explicit
+     input of the library printer (`Emit.emitC`), not only a CLI choice,
+     and the fixture uses that same entry point, which the facet calls on
+     a frozen AST. The parity claim for this profile also waits on
+     `verified_extern` publishing the switch of its facet to the printed
+     post-intake AST and the agreed flag profile (kim-em/verified_extern#5),
+     recorded as prerequisites, with no build dependency on it.
 
    The observations (stdout and exit code) must be permitted by the
    interpreter's set, and must agree among GCC, the core (where it runs)
@@ -1877,9 +1889,9 @@ work in other repositories, so they take priority within its plan.
       - #192 (round 22): the update command writes a record for any unit
         that preprocesses, even if elaboration fails, so the case-range
         precedence can be exercised;
-      - #195 (round 22): name the elementwise builtin's per-tag operand
-        order as the exception in the per-kind sequencing contracts
-        (here and `docs/AST.md`);
+      - #195 (round 23): an ordinary body's discarded bare flagged call
+        uses the `volatile`-result helper, keeping the `bare` tag, or the
+        plan states why it takes the wrapper;
       - #195 (round 21): the Testing 6 round-trip options where emission
         loses a profile exemption (a system-header asm label under
         `--reject=asm-label`), keeping same-profile checks for the
