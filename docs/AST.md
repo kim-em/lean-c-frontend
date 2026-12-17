@@ -2282,7 +2282,7 @@ lock-free sizes are 1, 2, 4 and 8, so `__int128` and structures of other
 sizes are not lock-free; neither is an object reached through a member of
 a packed structure, which may be less aligned than its type.
 
-Outside a function there is nowhere to put the temporaries, and an
+At file scope there is nowhere to put the temporaries, and an
 operation there is either not evaluated (an operand of `sizeof`, `typeof`
 or `__alignof__`, or a `_Generic` controlling expression, of which only
 the type is kept) or part of an initializer or constant expression, which
@@ -2291,7 +2291,13 @@ not lock-free is elaborated as the node of a lock-free object (`x = v` as
 `atomicStore`, a read as `conv lvalue`, and so on), which never reaches
 the output: `sizeof(a = b)` with a large `_Atomic` structure `a` is
 accepted, as in GCC, and `struct big c = (a = b);` is rejected as not
-constant (`init.not-constant`), as GCC rejects it.
+constant (`init.not-constant`), as GCC rejects it. In a parameter
+declarator, whose size expressions a definition evaluates on entry
+before its function exists, an operation that needs a temporary (a
+`libatomic` call, an order with side effects, a `__sync`
+compare-and-swap) is not supported (`unsupported.atomic-param-bound`):
+`int f(int b[__atomic_load_n(&a, o--)])`. The lock-free nodes, which need
+none, are.
 
 **Builtins.** GCC's `__atomic_*` and `__sync_*` builtins, Clang's
 `__c11_atomic_*` builtins, and so the `<stdatomic.h>` generic functions

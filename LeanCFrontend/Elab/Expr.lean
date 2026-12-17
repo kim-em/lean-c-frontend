@@ -180,6 +180,21 @@ def libatomicCall (name : String) (args : Array AExpr) (pos : SrcPos) : ElabM AE
   let some ft := libatomicType (← get) name | fail pos "internal.libatomic" s!"no libatomic function '{name}'"
   externCall name "libatomic" ft args pos
 
+/-- Whether the temporaries of an atomic operation (`atomicTemp`,
+`valueTemp`) have somewhere to go: inside a function. At file scope the
+operation is not evaluated, or must be constant, and needs none
+(`fileScopeObj` in `Body.lean`): false. In a parameter declarator
+(prototype scope), whose size expressions a definition evaluates on entry
+before its function exists, such an operation is not supported
+(`unsupported.atomic-param-bound`, #62 review): its lock-free form, which
+needs no temporaries, is. -/
+def tempsAvailable (pos : SrcPos) : ElabM Bool := do
+  if (← getFn).isSome then return true
+  if (← currentScopeKind) == .prototype then
+    fail pos "unsupported.atomic-param-bound"
+      "an atomic operation that needs a temporary object (a libatomic call or the operands of a __sync compare-and-swap) is not supported in a parameter declaration"
+  return false
+
 /-- A fresh automatic object of type `t`, uninitialised, for the value a
 generic `libatomic` function reads or writes; the current function must
 exist. An lvalue. -/
@@ -257,7 +272,7 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
     let vt := e.ty.valueType
     if lockFreeObj (← get) e then
       return mkE (.atomicLoad e .seqCst false) vt .rvalue e.loc
-    if (← getFn).isNone then return mkE (.conv .lvalue e false false) vt .rvalue e.loc
+    if !(← tempsAvailable e.loc) then return mkE (.conv .lvalue e false false) vt .rvalue e.loc
     let tmp ← atomicTemp vt e.loc
     let c ← libatomicCall "__atomic_load"
       #[← sizeArg size e.loc, voidAddr e, voidAddr tmp, orderArg .seqCst e.loc] e.loc
@@ -316,7 +331,7 @@ def atomicAssign (x v : AExpr) (pos : SrcPos) : ElabM AExpr := do
   let some lay ← layoutOf? x.ty.ty | fail pos "expr.incomplete" "assignment to an object of incomplete type"
   -- Outside a function, the node of a lock-free object (`fileScopeObj` in
   -- `Body.lean`, #62).
-  if (← getFn).isNone then return mkE (.atomicStore x v .seqCst false) vt .rvalue pos
+  if !(← tempsAvailable pos) then return mkE (.atomicStore x v .seqCst false) vt .rvalue pos
   let (lit, tmp) ← valueTemp v pos
   let c ← libatomicCall "__atomic_store"
     #[← sizeArg lay.size pos, voidAddr x, voidAddr lit, orderArg .seqCst pos] pos

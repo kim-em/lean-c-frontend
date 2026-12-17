@@ -965,16 +965,15 @@ the operation is never evaluated (`sizeof`, `typeof`) or is not constant,
 it stays the node. -/
 partial def atomicRMWOrLoop (pos : SrcPos) (op : Ast.AtomicRMWOp) (obj v : AExpr) (fetchOld : Bool)
     (o : OrderArg) (lf? : Option Bool := none) : ElabM AExpr := do
-  let inFn := (← getFn).isSome
   -- (Whether the object is lock-free depends on how it is designated: a
   -- member of a packed structure may not be; `lf?` is the answer for the
   -- object before its address was bound, `unseqRMW`.)
   let lf := lf?.getD (lockFreeObj (← get) obj)
-  if lf || !inFn then
-    let o := match o with
+  let node := mkE (.atomicRMW op obj v fetchOld (match o with
       | .const o => o
-      | .runtime _ => .seqCst
-    return mkE (.atomicRMW op obj v fetchOld o) obj.ty.valueType .rvalue pos
+      | .runtime _ => .seqCst)) obj.ty.valueType .rvalue pos
+  if lf then return node
+  if !(← tempsAvailable pos) then return node
   casLoop pos op obj v fetchOld o
 
 /-- The update of a read-modify-write on the non-atomic lvalue `new`, a
@@ -1871,7 +1870,7 @@ effects `pre`: when there is one, bound unsequenced with each other
 partial def unseqCas (pos : SrcPos) (pre : Option AExpr) (p obj e d : AExpr) (s f : OrderArg) :
     ElabM (Option AExpr × AExpr × AExpr × AExpr × AExpr × OrderArg × OrderArg) := do
   let some w := pre | return (none, p, obj, e, d, s, f)
-  if (← getFn).isNone then return (some (conv .toVoid w (.ofType .void)), p, obj, e, d, s, f)
+  if !(← tempsAvailable pos) then return (some (conv .toVoid w (.ofType .void)), p, obj, e, d, s, f)
   let ord (o : OrderArg) : Array (AExpr × Bool) := match o with
     | .runtime x => #[(x, true)]
     | .const _ => #[]
@@ -1923,7 +1922,9 @@ partial def typedBuf (b : AExpr) (vt : QualType) : Bool :=
 /-- The object that the pointer `p` points to, for `genLoad` and the others
 outside a function.
 
-Outside a function an operation is either not evaluated (an operand of
+At file scope (outside a function and a parameter declarator, where
+such an operation is not supported, `tempsAvailable`), an operation is
+either not evaluated (an operand of
 `sizeof`, `typeof` or `__alignof__`, or a `_Generic` controlling
 expression), or part of an initializer or a constant expression, which
 must be constant. There the operations of an object that is not
@@ -1940,14 +1941,14 @@ partial def fileScopeObj (p : AExpr) : AExpr :=
 /-- `(__atomic_load (n, p, &tmp, order), tmp)`. -/
 partial def genLoad (p : AExpr) (vt : QualType) (size : Nat) (o : OrderArg) (pos : SrcPos) :
     ElabM AExpr := do
-  if (← getFn).isNone then return mkE (.atomicLoad (fileScopeObj p) .seqCst false) vt .rvalue pos
+  if !(← tempsAvailable pos) then return mkE (.atomicLoad (fileScopeObj p) .seqCst false) vt .rvalue pos
   let tmp ← atomicTemp vt pos
   let c ← libatomicCall "__atomic_load" #[← sizeArg size pos, voidPtr p, voidAddr tmp, o.expr pos] pos
   return mkE (.comma c (readLvalue tmp)) vt .rvalue pos
 
 /-- `__atomic_store (n, p, &(T){v}, order)`. -/
 partial def genStore (p v : AExpr) (size : Nat) (o : OrderArg) (pos : SrcPos) : ElabM AExpr := do
-  if (← getFn).isNone then
+  if !(← tempsAvailable pos) then
     return mkE (.atomicStore (fileScopeObj p) v .seqCst false) (.ofType .void) .rvalue pos
   let (lit, _) ← valueTemp v pos
   libatomicCall "__atomic_store" #[← sizeArg size pos, voidPtr p, voidAddr lit, o.expr pos] pos
@@ -1955,7 +1956,7 @@ partial def genStore (p v : AExpr) (size : Nat) (o : OrderArg) (pos : SrcPos) : 
 /-- `(__atomic_exchange (n, p, &(T){v}, &tmp, order), tmp)`. -/
 partial def genExchange (p v : AExpr) (vt : QualType) (size : Nat) (o : OrderArg) (pos : SrcPos) :
     ElabM AExpr := do
-  if (← getFn).isNone then return mkE (.atomicExchange (fileScopeObj p) v .seqCst false) vt .rvalue pos
+  if !(← tempsAvailable pos) then return mkE (.atomicExchange (fileScopeObj p) v .seqCst false) vt .rvalue pos
   let (lit, _) ← valueTemp v pos
   let tmp ← atomicTemp vt pos
   let c ← libatomicCall "__atomic_exchange"
@@ -1966,7 +1967,7 @@ partial def genExchange (p v : AExpr) (vt : QualType) (size : Nat) (o : OrderArg
 the pointer `e` to the expected value. A weak compare-exchange is done as
 a strong one, which refines it. -/
 partial def genCas (p e d : AExpr) (size : Nat) (s f : OrderArg) (pos : SrcPos) : ElabM AExpr := do
-  if (← getFn).isNone then
+  if !(← tempsAvailable pos) then
     let obj := fileScopeObj p
     return mkE (.atomicCompareExchange obj (derefAs e obj.ty.valueType) d false .seqCst .seqCst false false)
       (intType .bool) .rvalue pos
@@ -2042,7 +2043,7 @@ is evaluated, reads included, even where the operation takes it as
 partial def unseqRMW (pos : SrcPos) (obj v : AExpr) (o : OrderArg) :
     ElabM (Option AExpr × AExpr × AExpr × OrderArg) := do
   let .runtime e := o | return (none, obj, v, o)
-  if (← getFn).isNone then return (none, obj, v, o)
+  if !(← tempsAvailable pos) then return (none, obj, v, o)
   let (pre, refs) ← bindUnseq pos #[(objPointer obj, true), (v, true), (e, true)]
   return (some pre, mkE (.deref refs[0]! false) obj.ty .lvalue obj.loc, refs[1]!, .runtime refs[2]!)
 
@@ -2290,7 +2291,7 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     -- (`bindUnseq`).
     let (pre, p) ← match pre with
       | some e =>
-        if (← getFn).isNone then pure (some (conv .toVoid e voidT), p) else do
+        if !(← tempsAvailable pos) then pure (some (conv .toVoid e voidT), p) else do
           let (pre, refs) ← bindUnseq pos #[(p, true), (e, false)]
           pure (some pre, refs[0]!)
       | none => pure (none, p)
@@ -2357,7 +2358,7 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     let wb := n == "__sync_val_compare_and_swap"
     -- Outside a function, the node of a lock-free object without the
     -- literal, `*(T *)0` in its place (as `fileScopeObj`, #62).
-    if (← getFn).isNone then
+    if !(← tempsAvailable pos) then
       let e := derefAs (← castTo pos (.ofType (.pointer vt)) (intConstE 0 .int pos)) vt
       let cas := mk (.atomicCompareExchange obj e new false .seqCst .seqCst false wb) boolT
       if n == "__sync_bool_compare_and_swap" then return some cas
