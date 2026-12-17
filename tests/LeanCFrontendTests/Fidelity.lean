@@ -269,6 +269,20 @@ def suffixSpans : List TestCase :=
    checkEq "the brackets of a parameter list with parameters"
      ((dd 1).suffix? toks |>.map (textOf toks)) (some "( int n , int a [ * ] , int b [ n + 1 ] )")]
 
+/-- The specifier around an attribute, and its arguments' parentheses. -/
+def attrSpans : List TestCase :=
+  let (toks, _) := lex { std := .c23, gnu := true } "t.c"
+    "int __attribute__((aligned(8), unused)) x [[gnu::aligned(16), maybe_unused]];\n"
+  let (tu, _, toks) := parseFull { std := .c23, gnu := true } toks
+  let attrs := tu.nodes.toList.filterMap fun (_, n) => match n with
+    | .attribute a => some a
+    | _ => none
+  [checkEq "the specifiers" (attrs.map fun a => (a.wrapper? toks).map (textOf toks))
+     [some "__attribute__ ( ( aligned ( 8 ) , unused ) )", some "__attribute__ ( ( aligned ( 8 ) , unused ) )",
+      some "[ [ gnu :: aligned ( 16 ) , maybe_unused ] ]", some "[ [ gnu :: aligned ( 16 ) , maybe_unused ] ]"],
+   checkEq "the arguments" (attrs.map fun a => (a.args? toks).map (textOf toks))
+     [some "( 8 )", none, some "( 16 )", none]]
+
 def nestedSpans : List TestCase :=
   let (tu, _) := parsed "int g(int); int h(int *p, int n) { return n ? -(p[1]) + g((n, 2)) : (int)sizeof (p->x), *p = (n = 3); }"
   let es := (bodyOf tu).filterMap fun | .return _ (some e) => some e | _ => none
@@ -327,11 +341,169 @@ def elabIgnoresParen : List TestCase :=
    samePrograms "constant expressions and bit-fields"
      "enum { A = ⟪1⟫ << ⟪2⟫ }; struct B { unsigned f : ⟪3⟫; } b; int a[⟪A⟫]; _Static_assert(⟪A == 4⟫, \"\");"]
 
+/-! ## Invocation ranges, pragmas and source pieces (milestone 17, second slice) -/
+
+/-- A translation unit preprocessed by the built-in preprocessor, with the
+history, and parsed with the contexts of its tokens. `files` are the other
+files, by name. -/
+structure Parsed where
+  src : String
+  tu : TranslationUnit
+  toks : Array Token
+  origins : TokenOrigins
+  log : ParseLog
+  diags : Array Diagnostic
+
+def ppParsed (src : String) (files : List (String × String) := []) (d := Dialect.default) :
+    Option Parsed := do
+  let fs : FileMap := files.foldl (init := {}) fun m (n, c) => m.insert n { contents := c.toUTF8 }
+  let env := { Env.x86_64LinuxGlibc #[] with files := fs, dialect := d }
+  let r := InternalCpp.runPure env "main.c" src.toUTF8 (track := true) (history := true)
+  let (toks, lds, o) := lexPreprocessed d "main.c" r.text r.provenance
+  let o ← o
+  let (tu, pds, toks, log) := parseLogged d toks
+  let ds := r.diagnostics ++ TokenOrigins.annotate (some o) (lds.map (lexDiagnostic {}) ++ pds)
+  return { src, tu, toks, origins := o, log, diags := ds }
+
+/-- The bytes of a piece, from `src` (the main file) or `files`. -/
+def pieceText (src : String) (files : List (String × String)) (p : SourcePiece) : String :=
+  let text := if p.file == "main.c" then src else ((files.lookup p.file).getD "")
+  slice text p.start p.stop
+
+/-- The pieces of every node whose tokens' kinds, printed, are `what`. -/
+def piecesOf (q : Parsed) (files : List (String × String)) (what : String) :
+    List (List (String × String)) :=
+  (q.tu.nodes.toList.filter fun (l, _) => textOf q.toks l == what).map fun (l, _) =>
+    match q.origins.pieces q.toks l.first l.last with
+    | some ps => ps.toList.map fun p =>
+      (match p.kind with
+       | .spelled => "file"
+       | .invocation m _ => m
+       | .embed => "embed", pieceText q.src files p)
+    | none => [("none", "")]
+
+/-- The reconstruction test on a source: none if it passes (and re-parses
+at least `minReparsed` nodes). -/
+def recon (src : String) (files : List (String × String) := []) (minReparsed := 1)
+    (d := Dialect.default) : Option String :=
+  match ppParsed src files d with
+  | none => some "no provenance"
+  | some q =>
+    if q.diags.any (·.severity == .error) then some s!"the source is rejected: {q.diags.map (·.render)}"
+    else
+      let r := Reconstruct.checkBuiltin d q.tu q.toks q.log q.origins
+      if r.failures > 0 then some s!"{r.errors}"
+      else if r.stats.reparsed < minReparsed then some s!"only {r.stats.reparsed} nodes re-parsed"
+      else none
+
+def fidelitySource : String :=
+  "#define ONE 1\n#define CAT(a, b) a ## b\n#define STR(x) # x\n#define ID(x) x\n" ++
+  "#define F G\n#define G(x) (x + 1)\n" ++
+  "int CAT(fo, o) = 3;\nconst char *s = STR(hi);\nint l = __LINE__;\n" ++
+  "int arr[] = {\n#include \"inc.h\"\n};\n" ++
+  "int g(int y) { return ONE + 2; }\nint h(int y) { return ID(42) + F(y); }\n"
+
+def incFiles : List (String × String) := [("inc.h", "1, 2,\n3\n")]
+
+def pieceTests : List TestCase :=
+  match ppParsed fidelitySource incFiles with
+  | none => [check "the source preprocesses" false]
+  | some q =>
+    let ps := piecesOf q incFiles
+    [checkEq "a pasted token's node is the invocation" (ps "foo") [[("CAT", "CAT(fo, o)")]],
+     checkEq "a stringised token's node is the invocation" (ps "\"hi\"") [[("STR", "STR(hi)")]],
+     checkEq "a direct __LINE__ has an invocation of its own" (ps "9") [[("__LINE__", "__LINE__")]],
+     checkEq "macro and file pieces: return ONE + 2;" (ps "return 1 + 2 ;")
+       [[("file", "return"), ("ONE", "ONE"), ("file", "+ 2;")]],
+     check "... and that statement is not exact"
+       ((q.tu.nodes.toList.find? fun (l, _) => textOf q.toks l == "return 1 + 2 ;").all fun (l, _) =>
+         (q.origins.exact? q.toks l.first l.last).isNone),
+     checkEq "an #include inside an initialiser: pieces from both files"
+       (ps "{ 1 , 2 , 3 }") [[("file", "{"), ("file", "1, 2,\n3"), ("file", "}")]],
+     check "... which are of two files"
+       ((q.tu.nodes.toList.find? fun (l, _) => textOf q.toks l == "{ 1 , 2 , 3 }").any fun (l, _) =>
+         match q.origins.pieces q.toks l.first l.last with
+         | some ps => ps.size == 3 && ps[0]!.file == "main.c" && ps[1]!.file == "inc.h"
+         | none => false),
+     checkEq "an invocation's range runs through its ')'" (ps "42") [[("ID", "ID(42)")]],
+     checkEq "arguments past the end of the outermost invocation extend it (F, then G(y))"
+       (ps "( y + 1 )") [[("F", "F(y)")]],
+     checkEq "... also for the argument token" (ps "y").getLast? (some [("F", "F(y)")]),
+     checkEq "the chain of invocations, innermost first, with their ranges"
+       ((q.toks.find? (·.kind == .punct .plus)).map fun t => ((q.origins.invocations t).map (·.macro)).toList)
+       (some []),
+     checkEq "the chain through F and G"
+       (((q.toks.filter (Print.tokKind ·.kind == "1")).back?.map fun t =>
+          (q.origins.invocations t).toList.map fun i => (i.macro, slice q.src i.start i.stop)))
+       (some [("G", "G"), ("F", "F(y)")])]
+
+def pragmaTests : List TestCase :=
+  let src := "#pragma pack(push, 1)\nstruct S { char c; int i; };\n#define P _Pragma(\"pack(pop)\")\n" ++
+    "_Pragma(\"pack(push, 2)\") struct T { char c; };\nP\n"
+  match ppParsed src with
+  | none => [check "the source preprocesses" false]
+  | some q =>
+    let prags := q.toks.filter (·.kind matches .pragma _)
+    let view := prags.toList.map fun t =>
+      match q.origins.spelling? t with
+      | some r => (slice src r.start r.stop, r.origin.name,
+                   (q.origins.outermost? t).map (fun i => (i.macro, slice src i.start i.stop)))
+      | none => ("-", "-", none)
+    [checkEq "pragma tokens: the directive, the _Pragma invocation, and one from a macro" view
+       [("#pragma pack(push, 1)", "spelled", none),
+        ("_Pragma(\"pack(push, 2)\")", "pragma", some ("_Pragma", "_Pragma(\"pack(push, 2)\")")),
+        ("_Pragma(\"pack(pop)\")", "pragma", some ("P", "P"))],
+     checkEq "a pragma's expansion record does not give diagnostics notes"
+       (prags.toList.map fun t => q.origins.byOffset.contains t.pos.offset) [false, false, false],
+     checkEq "the reconstruction test passes with pragmas" (recon src) none]
+
+/-- A direct `__LINE__` has a record that diagnostics do not see. -/
+def lineDiagnostics : List TestCase :=
+  match ppParsed "int x = __LINE__ __LINE__;\n" with
+  | none => [check "the source preprocesses" false]
+  | some q =>
+    [checkEq "an error at a direct __LINE__ has no expansion note"
+       ((q.diags.filter (·.severity == .error)).toList.map fun d => (d.notes.length, d.expansion.length))
+       [(0, 0)],
+     check "... and its token has an invocation"
+       ((q.toks.filter (·.kind matches .int ..)).all fun t => (q.origins.outermost? t).isSome)]
+
+/-- A node whose one range has a directive inside it is not exact. -/
+def directiveInside : List TestCase :=
+  let src := "int f(void) { return 1 +\n#define Y 2\n 3; }\n"
+  match ppParsed src with
+  | none => [check "the source preprocesses" false]
+  | some q =>
+    let node := q.tu.nodes.toList.find? fun (l, _) => textOf q.toks l == "1 + 3"
+    [checkEq "its text is one piece" ((node.bind fun (l, _) => q.origins.pieces q.toks l.first l.last).map (·.size))
+       (some 1),
+     check "it is not exact" (node.all fun (l, _) => (q.origins.exact? q.toks l.first l.last).isNone),
+     check "the operands are" (q.tu.nodes.toList.any fun (l, _) =>
+       textOf q.toks l == "3" && (q.origins.exact? q.toks l.first l.last).isSome)]
+
+def reconTests : List TestCase :=
+  [checkEq "the reconstruction test passes: pastes, stringising, __LINE__, an #include in an initialiser"
+     (recon fidelitySource incFiles) none,
+   checkEq "a statement re-parses with the names bound at it (T shadowed by an object)"
+     (recon "typedef int T;\nint f(void) { int T = 2; T * 2; { typedef int T; T * p; } return T; }\n" (minReparsed := 10)) none,
+   checkEq "a node re-parses with the typedef names in scope at it"
+     (recon "typedef int T;\nint f(void) { T * p = 0; return sizeof(T) + (T)1; }\n" (minReparsed := 8)) none,
+   checkEq "a node re-parses with the macros defined as at it"
+     (recon "int X = 1;\nint g(void) { return X; }\n#define X 5\nint h(void) { return X; }\n") none,
+   checkEq "under __extension__, in a strict dialect"
+     (recon "int f(void) { return __extension__ ({ 1; }); }\n" (d := { std := .c17, gnu := false })) none,
+   checkEq "a line splice inside a node"
+     (recon "int f(int a) { return a + \\\n 1; }\n") none,
+   checkEq "a #embed in an initialiser" (recon "const unsigned char b[] = {\n#embed \"e.bin\"\n};\n" [("e.bin", "ab")] (minReparsed := 0)
+     (d := { std := .c23, gnu := true })) none]
+
 def suites : List (String × List TestCase) :=
   [("fidelity: token ranges",
      textRanges ++ ppRanges ++ argRanges ++ pasteRanges ++ joinRanges ++ noSpellingFromText),
    ("fidelity: node spans",
-     spans ++ nestedSpans ++ pragmaSpans ++ extensionSpans ++ eofSpan ++ suffixSpans),
+     spans ++ nestedSpans ++ attrSpans ++ pragmaSpans ++ extensionSpans ++ eofSpan ++ suffixSpans),
+   ("fidelity: invocations, pragmas and source pieces",
+     pieceTests ++ pragmaTests ++ lineDiagnostics ++ directiveInside ++ reconTests),
    ("fidelity: round trip", roundTrip),
    ("fidelity: the elaborator ignores paren", elabIgnoresParen)]
 

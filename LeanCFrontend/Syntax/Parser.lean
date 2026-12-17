@@ -147,6 +147,44 @@ structure PState where
   orig : Array Nat := #[]
   /-- The index of each lifted pragma in the stream as given. -/
   liftedAt : Array Nat := #[]
+  /-- Record the context of every token (`nameLog`, `ctxAt`), for the
+  reconstruction test (`parseLogged`). -/
+  log : Bool := false
+  /-- With `log`: every change of the innermost binding of a name, in
+  order: the name and its binding after the change (1 + the packed
+  binding, `Names.pack`, or 0 for none). -/
+  nameLog : Array (String × Nat) := #[]
+  /-- With `log`: for each token of the stream as given, the context in
+  which it was last consumed (`Context.pack`). -/
+  ctxAt : Array Nat := #[]
+
+/-- The binding of `n` in `names` as `PState.nameLog` records it. -/
+@[inline] def Names.logValue (names : Names) (n : String) : Nat :=
+  match names.top.get? n with
+  | some v => v + 1
+  | none => 0
+
+/-- Record the binding of `n` in `nameLog` (with `PState.log`). -/
+@[inline] def PState.logName (s : PState) (n : String) : PState :=
+  if !s.log then s else
+  let nl := s.nameLog
+  let s := { s with nameLog := #[] }
+  { s with nameLog := nl.push (n, s.names.logValue n) }
+
+/-- The context of a token for the reconstruction test: the length of the
+name log (`PState.nameLog`) when it was consumed, the number of open
+scopes, and whether it was under `__extension__`, packed as one number. -/
+structure Context where
+  names : Nat
+  scopes : Nat
+  ext : Bool
+  deriving Inhabited, Repr
+
+@[inline] def Context.pack (c : Context) : Nat :=
+  4194304 * c.names + 2 * c.scopes + (if c.ext then 1 else 0)
+
+@[inline] def Context.unpack (n : Nat) : Context :=
+  { names := n / 4194304, scopes := n % 4194304 / 2, ext := n % 2 == 1 }
 
 /-- A syntax error that abandons the current declaration or statement. -/
 structure PError where
@@ -203,6 +241,12 @@ def advance : P Unit := modify fun s =>
         if s.ext || t.sysHeader then s
         else { s with diags := s.diags.push (Diagnostic.error id msg (some ⟨t.pos, t.pos⟩)) }
       | none => s
+    let s := if !s.log then s else
+      let ctx := Context.pack { names := s.nameLog.size, scopes := s.scopeNames.size, ext := s.ext }
+      let i := origIdx s s.pos
+      let ca := s.ctxAt
+      let s := { s with ctxAt := #[] }
+      { s with ctxAt := if i < ca.size then ca.set! i ctx else ca }
     if s.pos + 1 < s.toks.size then { s with pos := s.pos + 1 } else s
   else s
 
@@ -346,7 +390,8 @@ def popScopeGet : P (Array (String × Bool)) := modifyGet fun s =>
   let s := { s with names := {}, scopeNames := #[] }
   let i := scopeNames.size - 1
   let (names, out) := unbindScope names i scopeNames[i]!
-  (out, { s with names, scopeNames := scopeNames.pop })
+  let s := { s with names, scopeNames := scopeNames.pop }
+  (out, if s.log then out.foldl (fun s (n, _) => s.logName n) s else s)
 
 def popScope : P Unit := do let _ ← popScopeGet
 
@@ -366,7 +411,7 @@ def declareName (name : String) (isTypedef : Bool) : P Unit := modify fun s =>
   -- A new binding is listed with its scope, to be removed when the scope
   -- closes; file scope (0) is never closed.
   let scopeNames := if old.isNone && i != 0 then scopeNames.modify i (·.push name) else scopeNames
-  { s with names, scopeNames, undo := undo.push (i, name, old) }
+  { s with names, scopeNames, undo := undo.push (i, name, old) }.logName name
 
 /-- What recovery restores: the position to resume from and the sizes of the
 scope stack and the undo log. (Only these are kept, not the whole state:
@@ -394,17 +439,24 @@ where
   undoTo (m : Mark) (s : PState) : PState := Id.run do
     let mut names := s.names
     let mut undo := s.undo
-    let s := { s with names := {}, undo := #[] }
+    let mut nameLog := s.nameLog
+    let s := { s with names := {}, undo := #[], nameLog := #[] }
     while undo.size > m.undo do
       let (k, n, old) := undo.back!
       undo := undo.pop
       if k < m.scopes then
         -- Every scope above `k` is closed, so the binding is the innermost.
         match names.lookup n, old with
-        | some (j, _), some b => if j == k then names := names.rebind k n b
-        | some (j, _), none => if j == k then names := names.unbind n
+        | some (j, _), some b =>
+          if j == k then
+            names := names.rebind k n b
+            if s.log then nameLog := nameLog.push (n, names.logValue n)
+        | some (j, _), none =>
+          if j == k then
+            names := names.unbind n
+            if s.log then nameLog := nameLog.push (n, names.logValue n)
         | _, _ => pure ()
-    return { s with names, undo, depth := m.depth, peak := m.depth, ext := m.ext }
+    return { s with names, undo, nameLog, depth := m.depth, peak := m.depth, ext := m.ext }
 
 /-- Run `x` with GNU-only syntax allowed (after `__extension__`). -/
 def withExt (x : P α) : P α := do
@@ -2125,6 +2177,72 @@ def parseFull (d : Dialect) (toks : Array Token) :
   match translationUnit.run s0 with
   | .ok tu s => ({ tu with extRegions := s.extRegions }, s.diags, toks)
   | .error e s => ({ decls := #[] }, s.diags.push e.diag, toks)
+
+/-- The contexts that `parseLogged` records: the name log, and each
+token's context (`Context.pack`; 0 for a token never consumed). -/
+structure ParseLog where
+  nameLog : Array (String × Nat) := #[]
+  ctxAt : Array Nat := #[]
+  deriving Inhabited
+
+/-- `parseFull`, also recording the context of every token (`ParseLog`),
+for the reconstruction test: the bindings of names when it was consumed,
+replayed from the name log, the open scopes and `__extension__`. -/
+def parseLogged (d : Dialect) (toks : Array Token) :
+    TranslationUnit × Array Diagnostic × Array Token × ParseLog :=
+  let toks := match toks.back? with
+    | some t =>
+      if t.kind == .eof then toks
+      else toks.push { t with kind := .eof, gnuOnly := none, stop := 0, pp := 0 }
+    | none => #[{ kind := .eof, pos := { file := "<empty>", line := 1, col := 1 } }]
+  let (out, lifted, orig, liftedAt) := liftPragmas toks
+  let s0 : PState := { toks := out, dialect := d, lifted, orig, liftedAt, log := true,
+                       ctxAt := Array.replicate toks.size 0 }
+  match translationUnit.run s0 with
+  | .ok tu s => ({ tu with extRegions := s.extRegions }, s.diags, toks,
+                 { nameLog := s.nameLog, ctxAt := s.ctxAt })
+  | .error e s => ({ decls := #[] }, s.diags.push e.diag, toks,
+                    { nameLog := s.nameLog, ctxAt := s.ctxAt })
+
+/-- The grammar entry points that the reconstruction test re-parses a
+node's text with. -/
+inductive Entry where
+  | expr
+  | stmt
+  | externalDecl
+  deriving DecidableEq, Repr, Inhabited
+
+/-- What `reparse` gives. -/
+inductive Reparsed where
+  | expr (e : Expr)
+  | stmt (s : Stmt)
+  | externalDecl (d : ExternalDecl)
+
+/-- Parse `toks` (the lexed text of a node) with the grammar entry point
+`entry`, in a context: the innermost bindings of names `top` (as
+`Names.top`), `scopes` open scopes, and GNU syntax allowed or not (`ext`,
+as under `__extension__`). The tokens must all be consumed, without an
+error. -/
+def reparse (d : Dialect) (toks : Array Token) (entry : Entry) (top : HashMap String Nat)
+    (scopes : Nat) (ext : Bool) : Except String Reparsed :=
+  let toks := match toks.back? with
+    | some t => if t.kind == .eof then toks else toks.push { t with kind := .eof, stop := 0, pp := 0 }
+    | none => #[{ kind := .eof, pos := { file := "<empty>", line := 1, col := 1 } }]
+  let s0 : PState := { toks, dialect := d, names := { top }, scopeNames := Array.replicate (max scopes 1) #[],
+                       ext }
+  let go : P Reparsed := do
+    let r ← match entry with
+      | .expr => Reparsed.expr <$> expr
+      | .stmt => Reparsed.stmt <$> statement
+      | .externalDecl => Reparsed.externalDecl <$> externalDecl
+    if (← peek) != .eof then fail "parse.reparse" s!"the text continues after it, at {describe (← peek)}"
+    return r
+  match go.run s0 with
+  | .ok r s =>
+    match s.diags.find? (·.severity == .error) with
+    | some dg => .error dg.render
+    | none => .ok r
+  | .error e _ => .error e.diag.render
 
 /-- Parse a token stream (`parseFull` without the tokens). -/
 def parse (d : Dialect) (toks : Array Token) : TranslationUnit × Array Diagnostic :=

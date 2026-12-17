@@ -73,6 +73,13 @@ unit() {
   # The JSON encoding decodes to the same program (PLAN.md, Testing 6).
   "$BIN" --cc="$GCC" -std="$std" "$@" -w --emit=json-roundtrip "$f" > /dev/null 2> "$e.err" ||
     { bad "JSON round trip" "$e.err"; return 1; }
+  # The reconstruction test (PLAN.md, Source fidelity), with both
+  # preprocessors.
+  local cpp
+  for cpp in internal external; do
+    "$BIN" --cc="$GCC" -std="$std" "$@" -w --cpp=$cpp --emit=reconstruct "$f" > /dev/null 2> "$e.err" ||
+      { bad "the reconstruction test (--cpp=$cpp)" "$e.err"; return 1; }
+  done
   # The output elaborates again without diagnostics, to the same text, in
   # the original's dialect (for c99, the output marks C11 forms with
   # __extension__, and its header names the dialect; docs/DIALECTS.md).
@@ -148,7 +155,7 @@ units() {
   cat "$log"
   if [ "$nf" = 0 ] && [ $xs = 0 ]; then
     units_ok=1
-    echo "ok $label: $# translation units elaborated, checked, round-tripped through --emit=c and compiled ($((SECONDS - t0)) s)"
+    echo "ok $label: $# translation units reconstructed, elaborated, checked, round-tripped through --emit=c and compiled ($((SECONDS - t0)) s)"
   else
     echo "FAIL $label: $nf of $# translation units failed"; fail=1
   fi
