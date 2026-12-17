@@ -20,6 +20,34 @@ open Lean
 
 namespace LeanCFrontend
 
+namespace Embed
+
+/-- The literal of the array `a`, whose elements have the literals `f`: a
+balanced tree of `Array.append`s of `List.toArray` literals of at most 32
+elements, so that its depth grows with the logarithm of its size (a
+single list literal of a program's thousands of declarations is too deep
+for the compiler and the kernel). -/
+partial def arrayLit {α : Type} (ty : Expr) (f : α → Expr) (a : Array α) : Expr :=
+  go 0 a.size
+where
+  go (lo hi : Nat) : Expr :=
+    if hi - lo ≤ 32 then
+      let l := (a.extract lo hi).toList.foldr (init := mkApp (mkConst ``List.nil [Level.zero]) ty)
+        fun x acc => mkApp3 (mkConst ``List.cons [Level.zero]) ty (f x) acc
+      mkApp2 (mkConst ``List.toArray [Level.zero]) ty l
+    else
+      let mid := (lo + hi) / 2
+      mkApp3 (mkConst ``Array.append [Level.zero]) ty (go lo mid) (go mid hi)
+
+/-- Arrays as `arrayLit` gives them, for every array of the AST. -/
+scoped instance (priority := high) arrayToExpr {α : Type} [ToExpr α] : ToExpr (Array α) where
+  toExpr a := arrayLit (toTypeExpr α) toExpr a
+  toTypeExpr := mkApp (mkConst ``Array [Level.zero]) (toTypeExpr α)
+
+end Embed
+
+open Embed
+
 deriving instance ToExpr for IntKind
 deriving instance ToExpr for FloatKind
 deriving instance ToExpr for SrcPos
