@@ -1296,11 +1296,13 @@ output, whatever the scheduling of parallel elaboration.
   does not keep; braces inside attribute arguments, as in
   `aligned(_Alignof(struct { int x; }))`, whose hit and location are
   kept). The checks and the pruning policy stay with the
-  compiler, which runs each at the same stage as its source path does:
-  the whole-unit ones (GNU case ranges, constant-expression overflow,
-  which reach unused system-header definitions too) before pruning, and
-  the others (the volatile-designator check) after it, with their
-  system-header exceptions. So the facts are kept for every definition
+  compiler, which runs each at the same stage as its source path does
+  (today GNU case ranges, constant-expression overflow, for-loop
+  declarators, folded remainders and static initialisers before
+  pruning, reaching unused system-header definitions too, and the
+  volatile-designator check after it, with their system-header
+  exceptions; any change of stage is a coordinated compiler policy
+  change, the #192 round 21 item below). So the facts are kept for every definition
   of the unit, not only the kept ones. This frontend only
   records, in the frozen AST, the source facts each check needs: that a
   case range was written, a member's written alignment specifier, a
@@ -1344,7 +1346,10 @@ output, whatever the scheduling of parallel elaboration.
   root-relative paths give different `__FILE__` values.
 - **The freeze.** The literal is a `ToExpr` image of `Elaborated`
   together with what pinned elaboration returned besides: the
-  `systemFiles` set, the freshly observed record (which
+  `systemFiles` set, every include occurrence with its role and
+  canonical file identity (so the mixed-role rejection also works on
+  an imported `.olean`, which a fixture checks), the freshly observed
+  record (which
   `elaboratePinned` returns as well as checking it against the expected
   one, so the fixture compares what each path observed), and the
   sidecar locator (the owning module and `include_c`'s original
@@ -1919,6 +1924,9 @@ work in other repositories, so they take priority within its plan.
         system header under `-std=c17` either keeps the dialect allowance
         in the output (`__extension__`) or reads back under a GNU dialect,
         keeping the strict checks for the builtin templates;
+      - #195 (round 26): the Testing 6 printed-C normalization drops the
+        pruning origins (synthetic globals included), which JSON and the
+        frozen literal keep;
       - #192 (`include_c` and the freeze): the C normalization of
         Testing 6 drops the source-only intake facts, which JSON and the
         frozen literal keep exactly;
