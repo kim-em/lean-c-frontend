@@ -863,10 +863,12 @@ def roundNearestAt (pragmas : Array Pragma) (off : Nat) : Bool :=
 
 /-- The number of statements at the start of a block that are `STDC`
 pragmas: the block prints them first (`blockLinesIn`), before its
-declarations and before the `FENV_ACCESS` pragma of its state
-(`blockLines`), so that a `FENV_ROUND FE_DYNAMIC` there, which ends the
-scope of a `FENV_ROUND FE_TONEAREST`, comes before a `FENV_ACCESS ON`
-(which may not be in that scope), and both before any declaration. -/
+declarations, and after the `FENV_ACCESS ON` of its state or before its
+`FENV_ACCESS OFF` (`blockLines`), so that a `FENV_ROUND FE_DYNAMIC` there,
+which ends the scope of a `FENV_ROUND FE_TONEAREST`, comes before
+`FENV_ACCESS ON` (which may not be in that scope), and `FENV_ACCESS OFF`
+before a `FENV_ROUND FE_TONEAREST` (which may not be in the scope of
+`ON`), and all before any declaration. -/
 def leadingStdc (body : Array Stmt) : Nat :=
   (body.toList.takeWhile fun
     | .pragma p => (Pragma.words p.text).head? == some "STDC"
@@ -2047,8 +2049,10 @@ partial def blockLines (ind : String) (locals : Array String) (body : Array Stmt
   let ls ← if st == on then blockLinesIn ind locals body pre preStmts after
     else withReader ({ · with fenvOn := st }) (blockLinesIn ind locals body pre preStmts after)
   if st == on || ls.size == 0 then return ls
-  -- (After the block's leading `STDC` pragmas.)
-  let at0 := 1 + leadingStdcLines body
+  -- (`ON` after the block's leading `STDC` pragmas, so after a
+  -- `FENV_ROUND FE_DYNAMIC` there; `OFF` before them, so before a
+  -- `FENV_ROUND FE_TONEAREST`, which may not be in the scope of `ON`.)
+  let at0 := if st then 1 + leadingStdcLines body else 1
   return ls.extract 0 at0 ++ #[ind ++ "  " ++ fenvPragma st] ++ ls.extract at0 ls.size
 
 partial def blockLinesIn (ind : String) (locals : Array String) (body : Array Stmt)

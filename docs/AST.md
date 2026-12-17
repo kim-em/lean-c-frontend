@@ -2013,10 +2013,11 @@ optimisers (`-O1` and up) move and remove operations across calls of
   selection and iteration statements in it, which the output prints as
   blocks) have the flag, or are floating-point operations without it, when
   the enclosing scope's are not, begins with `_Pragma("STDC FENV_ACCESS
-  ON")` (or `OFF`), after the other `STDC` pragmas the block begins with,
-  which the output prints first, before its declarations (so that a
-  `FENV_ROUND FE_DYNAMIC` there, as in the bodies of the `<math.h>`
-  helpers, still precedes `FENV_ACCESS ON`); a block with no floating-point operation of its own
+  ON")` (or `OFF`), which the output prints with the other `STDC` pragmas
+  the block begins with, before its declarations: `ON` after them (so that
+  a `FENV_ROUND FE_DYNAMIC` there, as in the bodies of the `<math.h>`
+  helpers, still precedes it), `OFF` before them (so that it precedes a
+  `FENV_ROUND FE_TONEAREST`, which may not be in the scope of `ON`); a block with no floating-point operation of its own
   takes the enclosing state. GCC's `-Wunknown-pragmas` is disabled for the
   file. Read back, the output has these GCC pragmas among its file-scope
   pragmas; in a program with flags, a file-scope pragma with the text of
