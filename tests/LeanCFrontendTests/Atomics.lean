@@ -280,6 +280,75 @@ def scaledFetchEmit : TestCase :=
       else if run q != "exit 1" then some s!"the --emit=c output gives {run q}:\n{out}"
       else none }
 
+/-- The observation of the single run of `p` in the interpreter. -/
+def runOne (p : Program) : String :=
+  match (Interp.run p Target.x86_64_linux {}).observations.toList with
+  | [o] => o.outcome.render
+  | os => s!"{os.map (·.outcome.render)}"
+
+/-- `p`, which must pass the checker, and its `--emit=c` output,
+elaborated again without diagnostics, must both give `want`. -/
+def emitAgrees (p : Program) (want : String) : Option String :=
+  match checkWellTyped Target.x86_64_linux p with
+  | .error err => some s!"checker: {err}"
+  | .ok () =>
+    let out := Emit.emitC Target.x86_64_linux Dialect.default p
+    let (q, qds) := elabSrc out
+    if !qds.isEmpty then some s!"diagnostics: {qds.toList.map (·.message)}\n{out}"
+    else if runOne p != want then some s!"the program gives {runOne p}"
+    else if runOne q != want then some s!"the --emit=c output gives {runOne q}:\n{out}"
+    else none
+
+/-- Rewrite the expressions of the statements of function `f` that `g`
+picks, looking through conversions and the right operands of
+assignments, and through blocks, `vlaExit`, expression and `return`
+statements (enough for the tests' bodies). -/
+partial def rewriteIn (g : Expr → Option Expr) (p : Program) (f : String) : Program :=
+  let rec re (x : Expr) : Expr := match g x with
+    | some y => y
+    | none => match x with
+      | .mk (.conv k a c fa) t cat l => .mk (.conv k (re a) c fa) t cat l
+      | .mk (.assign a b) t cat l => .mk (.assign a (re b)) t cat l
+      | _ => x
+  let rec rs : Stmt → Stmt
+    | .expr x => .expr (re x)
+    | .ret (some x) => .ret (some (re x))
+    | .block ls b => .block ls (b.map rs)
+    | .vlaExit ns j => .vlaExit ns (rs j)
+    | s => s
+  { p with functions := p.functions.map fun fd =>
+      if fd.name == f then { fd with body := fd.body.map fun b => { b with body := rs b.body } } else fd }
+
+/-- `__sync_val_compare_and_swap`'s comma `(cas, lit)` with the
+compare-exchange converted to `void` and back: no longer the pattern
+`--emit=c` prints as the builtin, so printed by the fallback. -/
+def unpattern (x : Expr) : Option Expr :=
+  match x with
+  | .mk (.comma a@(.mk (.atomicCompareExchange _ _ _ _ _ _ _ true) _ _ _) b) t cat l =>
+    some (.mk (.comma (.mk (.conv .toVoid a false false) (ty .void) .rvalue a.loc) b) t cat l)
+  | _ => none
+
+/-- The write-back fallback evaluates `desired` before it reads `expected`,
+as the node evaluates its operands before the operation: `y = 5, x = 4,
+z = cas(y, x, (x = 5, 6))` exchanges (`expected` is 5 when it is read),
+so `z * 100 + y * 10 + x` is 165. -/
+def writeBackEmitOrder : TestCase :=
+  { name := "--emit=c's write-back compare-exchange evaluates desired before reading expected",
+    run := pure <|
+      let boolT := ty (.int .bool)
+      let yL := local_ "y" intT
+      let xL := local_ "x" intT
+      let zL := local_ "z" intT
+      let set (l : Expr) (v : Expr) : Stmt := .expr (e (.assign l v) intT)
+      let d := e (.comma (e (.assign xL (ic 5)) intT) (ic 6)) intT
+      let cas := e (.conv .assign
+        (e (.atomicCompareExchange yL xL d false .seqCst .seqCst false true) boolT) false false) intT
+      let add (a b : Expr) : Expr := e (.arith .add (.signed 32) a b false) intT
+      let mul (a : Expr) (k : Int) : Expr := e (.arith .mul (.signed 32) a (ic k) false) intT
+      emitAgrees (prog #[fn "main" (.mk intT [] false true) #[] #[var "y" intT, var "x" intT, var "z" intT]
+        (some (.block #["y", "x", "z"] #[set yL (ic 5), set xL (ic 4), set zL cas,
+          .ret (some (add (add (mul (rd zL) 100) (mul (rd yL) 10)) (rd xL)))]))]) "exit 165" }
+
 /-- A write-back compare-exchange outside the pattern of
 `__sync_val_compare_and_swap` (decoded JSON could hold one): `--emit=c`
 prints it as a statement expression around that builtin, which writes the
@@ -452,6 +521,7 @@ def elabTests : List TestCase :=
    crossUnitAtomicCall,
    scaledFetchEmit,
    writeBackEmit,
+   writeBackEmitOrder,
    shape "__c11_atomic_fetch_add on an atomic pointer scales by the pointee's size"
      "int arr[4]; _Atomic(int *) ap = arr; int *f(void) { return __c11_atomic_fetch_add(&ap, 1, 5); }" "f"
      isRMW (·.node matches .atomicRMW (.ptrAdd 4 false true) _ _ true .seqCst),
