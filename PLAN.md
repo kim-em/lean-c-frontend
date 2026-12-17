@@ -1260,7 +1260,9 @@ bug.
   has side effects a later declarator bound depends on (a `FENV_ACCESS
   ON` outer bound that sets `g`, before `int (*b)[g]`), or reads state a
   later declarator bound writes (`(int)__builtin_elementwise_minimum((float)g,
-  100.0f)` before `int (*b)[(g = 0, 2)]`),
+  100.0f)` before `int (*b)[(g = 0, 2)]`), or writes state a later
+  declarator bound also writes (`g = 1` before `int (*b)[(g = 2, 2)]`,
+  which would change the value the body sees),
   the printer moves the later bounds into the body too, in parameter
   order, where it can, and otherwise refuses the definition (an
   emitted-C refusal). The linkage only decides when the printer may
@@ -1438,8 +1440,10 @@ output, whatever the scheduling of parallel elaboration.
   record, so the update runs only against an independently verified
   header tree (the pinned, hashed tree #236 provisions) or checks the
   header observations against a checked-in header expectation, and
-  only the generated primary source's observations are new (kim-em/lean-verified-c-compiler#236's emitted-C and
-  bootstrap gates do this). The update command uses `elaboratePinned`'s observation path
+  only the generated primary source's observations are new. That update step, after source generation and the
+  verified-header selection, is an explicit prerequisite of
+  kim-em/lean-verified-c-compiler#236's emitted-C and bootstrap exits,
+  which #236 owns. The update command uses `elaboratePinned`'s observation path
   without the comparison, so it can create a first record or replace a
   stale one; `include_c` and the compiler always require a matching
   expected record. `include_c` without an expected record is an error. Otherwise
@@ -2023,7 +2027,8 @@ requests.
 | `lean-verified-c-compiler` 9 (VLAs, TLS, atomics, inline asm) | `lean-c-frontend` 9, 10 and 13, and `lean-verified-asm` 10 and 11 |
 | `lean-verified-c-compiler` 14, first exit (the C-level part) | nothing from another repository (it tests the mixed-role rejection with supplied occurrence lists); obtaining occurrence roles from real preprocessing, and testing origin-aware pruning, wait on `lean-c-frontend` 16 |
 | `lean-verified-c-compiler` 14, slices that do not consume the frozen-AST API (memory-aware contracts, contract libraries, foreign storage announcements, the source FOLLOWUP-7 step) | nothing from another repository |
-| `lean-verified-c-compiler` 14's image-check part (`toImage`, the frozen-AST compile API, the AST-only image check, the loaded-call fixture; kim-em/lean-verified-c-compiler#293, which owns this row) | this repository's published freeze (#225) through the first CFrontend repin; not #200's outstanding deliverables |
+| `lean-verified-c-compiler` 14's image-check part, initial exits (`toImage`, the frozen-AST compile API, the AST-only image check, the loaded-call fixture; kim-em/lean-verified-c-compiler#293, which owns this row) | this repository's published freeze (#225) through the first CFrontend repin; not #200's outstanding deliverables |
+| #293's origins follow-up (origin-aware frozen compile and replay, which `verified_extern` milestone 8 needs) | this milestone's per-definition origins (#200), through the later repin to the commit that completes milestone 16 |
 | `lean-verified-c-compiler` 14, the exits that consume the frozen-AST or pinned-elaboration API (as kim-em/lean-verified-c-compiler#236's Coordination row scopes them; not the inih or ordinary Lake PIE exits) | `lean-c-frontend` 16; for the emitted-C exit (and milestone 12's bootstrap), also elaboration of GNU static flexible-array initialisers (`.m_data = "hello"` in a `lean_string_object`, which this frontend rejects today as `unsupported.flexible-init`), a separate deliverable not part of milestone 16, requested in #214, which those gates need in the compiler's pinned revision (with a follow-up repin if it lands after the CFrontend repin); and the compiler-side prerequisites that kim-em/lean-verified-c-compiler#236 owns (milestone 14, *Prerequisites*): its driver's built-in preprocessing (kim-em/lean-verified-c-compiler#215) and pinned-environment modes, for the frozen-AST versus source parity exit and for the builtins-off emitted-C fixtures and bootstrap, and the lvcc CFrontend repin PR (to be opened, targeting published `main`), then a later repin to the frontend commit that completes milestone 16 (not a gate on this repository's publication or the compiler's first exit) |
 
 `lean-verified-c-compiler` milestone 1 unblocks `lean-verified-asm`'s
