@@ -663,10 +663,14 @@ GNU extensions required for glibc and common code:
     `wrapped` as `inPlace`) narrows the permitted behaviours: it removes
     undefined behaviour and can fix the order of two defined
     observations (two operand calls that each print). That is a
-    refinement, so the normalization equates the tags on these nodes,
-    while a template is never read back with less sequencing than it
-    has. The printer does not do it for a node it can print with its own
-    tag. Fixtures whose operands have order-dependent observations list
+    refinement, but the normalization does not equate the tags: it
+    compares them directionally, accepting a read-back tag equal to the
+    original, or stronger only on a node where the printer contract
+    permits strengthening (a moved bound in an external-linkage
+    inline-only definition), and rejecting any weakening (`wrapped`
+    read back as `bare`, which can make a defined sibling read and write
+    undefined). The printer does not strengthen a node it can print with
+    its own tag. Fixtures whose operands have order-dependent observations list
     the permitted outputs (Testing 2) rather than require GCC, the
     bundled Clang and the round trip to agree, since each compiler can
     pick a different permitted order. Near-miss fixtures cover a
@@ -1240,10 +1244,14 @@ bug.
   location, the call's sequencing tag and the definition's linkage:
   bounds the printer moves into the body (a K&R definition's, or an
   adjusted array parameter's outermost bound, `docs/AST.md`) keep their
-  tag's template where one is available (a static helper in an
-  ordinary function), and use the in-place template only where no
-  helper may be referenced (an external-linkage inline-only
-  definition), the one place the printer strengthens sequencing. An
+  tag's template in every function kind: an `inPlace` bound (from
+  readback, for example) keeps the in-place template even where a
+  static helper could be referenced, since a helper would leave its
+  operands unsequenced. The linkage only decides when the printer may
+  strengthen a tag: a `bare` or `wrapped` bound uses its helper in an
+  ordinary function, and the in-place template only where no helper may
+  be referenced (an external-linkage inline-only definition), the one
+  place the printer strengthens sequencing. An
   unflagged `bare` builtin has no GCC spelling, so in an ordinary
   function's body (a moved bound included, or
   `return __builtin_elementwise_minimum(x, y);`) it is printed as the
@@ -2105,8 +2113,11 @@ work in other repositories, so they take priority within its plan.
     - a missing expected record is an error, and only the update command
       writes one;
     - the decoded literal's AST equals `elaborateBytes` on the same
-      input, and its `systemFiles` set equals the classifier's result on
-      that input;
+      input, its `systemFiles` set equals the classifier's result on
+      that input, and its role-tagged occurrence list, with canonical
+      identities, equals the saved-environment replay's (a user
+      occurrence that leaves no AST node still matters to the
+      mixed-role rejection);
     - for each drift case (a header's line endings changed, an earlier
       lookup candidate added), start from a clean tree with no local
       module output and a populated Lake artifact cache, and observe
