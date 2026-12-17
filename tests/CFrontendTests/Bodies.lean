@@ -152,6 +152,19 @@ def stmtExprTests : List TestCase :=
    check "void statement expression with a VLA has no value"
      (ses.all fun e => match e.node with
        | .stmtExpr _ body v => v.isNone && (body.back? matches some (.vlaFree _))
+       | _ => false),
+   -- The final expression is kept, as the expression statement just before
+   -- the `vlaFree`, so that it is evaluated while the arrays live: each
+   -- has its effect (an assignment, call or increment), or is the
+   -- conditional.
+   check "void statement expression with a VLA: final expression before the vlaFree"
+     (ses.all fun e => match e.node with
+       | .stmtExpr _ body _ =>
+         body.size ≥ 2 && match body[body.size - 2]! with
+           | .expr x => x.ty.ty.isVoid && (exprNodes x).any fun n => match n.node with
+             | .assign .. | .compoundAssign .. | .call .. | .incDec .. | .cond .. => true
+             | _ => false
+           | _ => false
        | _ => false)]
 
 /-- A call's argument for a parameter of an enumerated type that a later
