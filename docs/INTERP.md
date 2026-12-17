@@ -909,15 +909,21 @@ the real part `0·(FLT_MAX + FLT_MAX)`, a NaN, where binary64 would give
 `0`).
 
 **`double _Complex` division** (binary64): with `BIG = DBL_MAX/2`, `S =
-2^52`, `T = 2^-52`, `AB = max(|a|, |b|)`, `CD = max(|c|, |d|)`: if `CD ≥
-BIG`, all four are halved; else if `CD < T`, or `AB < BIG/S` and `CD <
-BIG/S`, all four are multiplied by `S` (a NaN among them keeps its sign).
-Then, if `|c| < |d|`: `r = c/d`,
-`den = c·r + d`, and if `|r| ≥ DBL_MIN`, `x = (a·r + b)/den`, `y = (b·r -
-a)/den`, else `x = (c·(a/d) + b)/den`, `y = (c·(b/d) - a)/den`.
-Otherwise: `r = d/c`, `den = d·r + c`, and if `|r| ≥ DBL_MIN`, `x = (b·r
-+ a)/den`, `y = (b - a·r)/den`, else `x = (a + d·(b/c))/den`, `y = (b -
-d·(a/c))/den`. On x86-64 each `p·q + s` is a product then a sum; on
+2^52`, `T = 2^-52`, and `CD` the divisor's larger part as Smith's branch
+below picks it, `|d|` if `|c| < |d|` and `|c|` otherwise (so a NaN when
+`c` is one, and then nothing is scaled): if `CD ≥ BIG`, all four are
+halved; else if `CD < T`, or `CD < BIG/S` and one of `|a|`, `|b|` is `<
+DBL_MIN` while the other is `< BIG/S`, all four are multiplied by `S` (a
+NaN among them keeps its sign). Then, if `|c| < |d|`: `r = c/d`,
+`den = c·r + d`, and if `|r| > DBL_MIN`, `x = (a·r + b)/den`, `y = (b·r -
+a)/den`, else (also for a NaN `r`) `x = (c·(a/d) + b)/den`, `y = (c·(b/d)
+- a)/den`. Otherwise: `r = d/c`, `den = d·r + c`, and if `|r| > DBL_MIN`,
+`x = (b·r + a)/den`, `y = (b - a·r)/den`, else `x = (a + d·(b/c))/den`,
+`y = (b - d·(a/c))/den`. (Issue #145 corrected three boundaries of an
+earlier version of this entry: `|r| = DBL_MIN`, the scale-up condition,
+and the part the scaling tests; a black-box comparison with GCC 13 and 15
+at `-O0` on x86-64 over 20 million operand quadruples, and with GCC 15 on
+AArch64 over 5 million, finds no difference apart from NaN payloads.) On x86-64 each `p·q + s` is a product then a sum; on
 AArch64 GCC contracts each into a fused multiply-add: `den = fma(c, r,
 d)`, `x = fma(a, r, b)/den`, `y = fma(b, r, -a)/den`, `x = fma(c, a/d,
 b)/den`, `y = fma(c, b/d, -a)/den`, and in the other branch `den = fma(d,
