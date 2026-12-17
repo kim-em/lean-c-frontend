@@ -481,15 +481,27 @@ GNU extensions required for glibc and common code:
     `inPlace` (as `wrapped`, with the first operand sequenced before the
     second), which the interpreter and the compiler honour; the
     elaborator gives each template its own tag, and the printer prints
-    each tag as a template with that sequencing. Any operand, with or
-    without side effects, then round-trips, conditional evaluation
-    included (`c && __builtin_elementwise_minimum(x++, y)`), with no
-    further refusal. Printing a node as a template with more sequencing
-    than its tag (`bare` as `wrapped`, `wrapped` as `inPlace`) only
-    removes undefined behaviour, a refinement, so the normalization
-    equates the tags on these nodes, while a template is never read back
-    with less sequencing than it has. Near-miss fixtures cover a
+    each tag as a template with that sequencing. An operand that creates
+    an object of the enclosing block (a compound literal, as in an
+    inline-only body passing `*(p = &(const float){1})` and later
+    reading `*p`) would have its lifetime shortened by a template, so
+    `--emit=c` refuses that case with a diagnostic, as it does the
+    parameter-bound case. Any other operand, with or without side
+    effects, round-trips, conditional evaluation included
+    (`c && __builtin_elementwise_minimum(x++, y)`). Printing a node as a
+    template with more sequencing than its tag (`bare` as `wrapped`,
+    `wrapped` as `inPlace`) narrows the permitted behaviours: it removes
+    undefined behaviour and can fix the order of two defined
+    observations (two operand calls that each print). That is a
+    refinement, so the normalization equates the tags on these nodes,
+    while a template is never read back with less sequencing than it
+    has. The printer does not do it for a node it can print with its own
+    tag. Fixtures whose operands have order-dependent observations list
+    the permitted outputs (Testing 2) rather than require GCC, the
+    bundled Clang and the round trip to agree, since each compiler can
+    pick a different permitted order. Near-miss fixtures cover a
     reference to a template local and an operand-local compound
+    literal, the emitter's refusal of an enclosing-block compound
     literal, and the sibling-write case and an operand-order case
     (`x++` and `x` as the two operands) with their returned tags. The flag a template's marker or helper name
     encodes must agree with the `FENV_ACCESS` scope it appears in, since
@@ -1222,7 +1234,11 @@ output, whatever the scheduling of parallel elaboration.
   `Syntax.systemFiles` to elaboration, so a system header that takes a
   user file's presumed name with `#line` could exempt a user declaration
   from `--reject=asm-label`); the same-name fixture exercises such an
-  exemption. The presumed name, which
+  exemption. The pure path shares that classifier: `elaborateBytes` on
+  the returned `Env` classifies by occurrence too, and the same-name
+  fixture runs through a saved and reloaded `Env` as well, so the
+  equivalence check cannot pass with a replay that uses the
+  presumed-name set. The presumed name, which
   `#line` can change and two files can share, is not used. `systemFiles`
   is the set of system occurrences. The classification is by token
   include context, with `#pragma GCC system_header` treated as
@@ -1237,7 +1253,9 @@ output, whatever the scheduling of parallel elaboration.
   converted to `_Bool` in static initialisers; designators in
   initialisers of automatic objects with a volatile part; and members'
   written alignment specifiers, which the AST's effective alignment
-  does not keep). The checks and the pruning policy stay with the
+  does not keep; braces inside attribute arguments, as in
+  `aligned(_Alignof(struct { int x; }))`, whose hit and location are
+  kept). The checks and the pruning policy stay with the
   compiler, which runs each at the same stage as its source path does:
   the whole-unit ones (GNU case ranges, constant-expression overflow,
   which reach unused system-header definitions too) before pruning, and
@@ -1254,7 +1272,10 @@ output, whatever the scheduling of parallel elaboration.
   reported constant-expression overflow (with its diagnostic; a strict
   pass can fold a signed overflow the first pass did not report, and
   the source driver rejects that warning), or incomplete with its
-  diagnostic, since the source path refuses a unit whose strict pass
+  diagnostic. Elaboration can recover from an error and report an
+  overflow later, so the fact keeps every overflow diagnostic and the
+  first error, and the compiler applies its source path's precedence
+  (overflow first), since the source path refuses a unit whose strict pass
   fails even with no overflow (`sizeof(void)` in a system header under
   `-std=c17`). A written alignment specifier on a declaration that
   produces no definition (GCC's `max_align_t` typedef) is a
@@ -1284,9 +1305,12 @@ output, whatever the scheduling of parallel elaboration.
   sidecar resolver that maps a locator to its manifest and expected
   record is a public operation, so that an independent checker such as
   `verified_extern`'s can reopen them (a `[from verified_extern]`
-  request). The record revalidation that the Lake hook uses (look up
-  each recorded file and compare its bytes with the expected record,
-  without elaborating) is public too, so that checker can verify a
+  request). The record revalidation that the Lake hook uses is public
+  too: the full replay of every recorded lookup, misses included, with
+  canonical identities and effective query answers compared as well as
+  bytes, without elaborating (a bytes-only check would approve a record
+  after an earlier search directory gained a shadowing header). It is
+  one operation for Lake and that checker, so that checker can verify a
   frozen record without re-elaborating and without duplicating the
   rules. Decoding the literal gives back the identical value.
   Elaborating the same input with the same record and the same sidecar
@@ -1739,6 +1763,12 @@ work in other repositories, so they take priority within its plan.
         the file-scope `FENV_ACCESS` state, which the body can override;
         how the emitted entry evaluation keeps its state apart from the
         user body, with fixtures of both kinds where they differ;
+      - #195 (Testing 3 and 4): the bundled Clang oracle for units using
+        the builtins also covers their unrelated GNU constructs, where
+        the compilers disagree (`sizeof((0, s.f))` for an
+        `unsigned f : 3` bit-field: GCC 1, as `docs/AST.md` specifies,
+        Clang 4); either those constructs keep the GCC expectation or the
+        Clang-backed fixtures are limited to constructs both agree on;
       - #195: elaboration reconstructs a bare generated-helper call in a
         declarator bound (not only inside the wrapper), and the bound
         fixture asserts the returned AST's flag and the textual fixed
