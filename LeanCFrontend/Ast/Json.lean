@@ -325,6 +325,95 @@ theorem spineInfo_array (a : QualType) (len : ArrayLen) (qs : Quals) (w : Option
     spineInfo (.mk (.array a len) qs w) = ((spineInfo a).1 + 1, (spineInfo a).2) := by
   simp [spineInfo]
 
+instance (q : QualType) : Inhabited { i : Nat × UInt64 // i = spineInfo q } := ⟨⟨_, rfl⟩⟩
+
+instance (q : QualType) : Subsingleton { i : Nat × UInt64 // i = spineInfo q } :=
+  ⟨fun ⟨a, ha⟩ ⟨b, hb⟩ => by subst ha; subst hb; rfl⟩
+
+/-- The `spineInfo` of the pointer and array types the encoder has met, by
+address (`TypeMemo.key`), each with its type (which keeps the address from
+being reused) and the proof of its value: every `infoStride`-th level of
+the chains `infoOf` walks. -/
+abbrev InfoMemo := HashMap UInt64 (Σ q : QualType, { i : Nat × UInt64 // i = spineInfo q })
+
+instance : Inhabited (Squash InfoMemo) := ⟨Squash.mk {}⟩
+
+/-- Whether `a` and `b` are the same type: at once when they are the same
+value in memory (a memo's entry found under the key of its own address),
+compared otherwise. -/
+def sameQ (a b : QualType) : Bool :=
+  withPtrEq a b (fun _ => TypeIntern.typeEq a b) (fun h => h ▸ TypeIntern.typeEq_refl _)
+
+theorem sameQ_eq {a b : QualType} (h : sameQ a b = true) : a = b := by
+  simp only [sameQ, withPtrEq] at h
+  exact TypeIntern.typeEq_iff.1 h
+
+/-- How far apart the levels of a chain `infoOf` records are. -/
+def infoStride : Nat := 8
+
+/-- Whether `q` starts a chain of at least `n` pointer and array types: at
+most `n` steps, so that a short chain over a wide function type is told
+apart without hashing the function type (`spineInfo`'s end). -/
+def chainAtLeast : Nat → QualType → Bool
+  | 0, _ => true
+  | n + 1, .mk (.pointer a) _ _ | n + 1, .mk (.array a _) _ _ => chainAtLeast n a
+  | _ + 1, _ => false
+
+/-- `spineInfo q`, through the memo `M`, which it does not change (so that
+`M` may be shared): walking down `q` to the first type recorded. -/
+partial def infoPeek (M : InfoMemo) (q : QualType) : { i : Nat × UInt64 // i = spineInfo q } :=
+  match q with
+  | .mk (.pointer a) qs w => peekStep (.mk (.pointer a) qs w) a (spineInfo_pointer a qs w)
+  | .mk (.array a len) qs w => peekStep (.mk (.array a len) qs w) a (spineInfo_array a len qs w)
+  | q => ⟨spineInfo q, rfl⟩
+where
+  peekStep (q a : QualType) (h : spineInfo q = ((spineInfo a).1 + 1, (spineInfo a).2)) :
+      { i : Nat × UInt64 // i = spineInfo q } :=
+    withPtrAddr q (fun u =>
+      match M[TypeMemo.key u]? with
+      | some ⟨e, i⟩ => if hs : sameQ e q then ⟨i.1, by rw [i.2, sameQ_eq hs]⟩ else ⟨spineInfo q, rfl⟩
+      | none =>
+        let ia := infoPeek M a
+        ⟨(ia.1.1 + 1, ia.1.2), by rw [h, ia.2]⟩)
+      (fun _ _ => Subsingleton.elim _ _)
+
+mutual
+/-- `spineInfo q`, through the memo `M`, and the memo with `q` and the
+pointer and array types below it recorded (every `infoStride`-th level):
+a chain met again, or one below a type met before (the pointee of a
+typedef of a pointer type met before it, issue #259), costs at most
+`infoStride` lookups, and each pointer or array type is walked down once. -/
+partial def infoOf (M : InfoMemo) (q : QualType) (asked : Bool := false) :
+    Squash InfoMemo × { i : Nat × UInt64 // i = spineInfo q } :=
+  match hq : q.ty with
+  | .pointer a => infoStep M q a asked (by
+      obtain ⟨t, qs, w⟩ := q; cases hq; exact spineInfo_pointer a qs w)
+  | .array a len => infoStep M q a asked (by
+      obtain ⟨t, qs, w⟩ := q; cases hq; exact spineInfo_array a len qs w)
+  | _ => (Squash.mk M, ⟨spineInfo q, rfl⟩)
+
+/-- `infoOf` of a pointer or array type `q` whose component is `a`. -/
+partial def infoStep (M : InfoMemo) (q a : QualType) (asked : Bool)
+    (h : spineInfo q = ((spineInfo a).1 + 1, (spineInfo a).2)) :
+    Squash InfoMemo × { i : Nat × UInt64 // i = spineInfo q } :=
+  withPtrAddr q (fun u =>
+    let k := TypeMemo.key u
+    match M[k]? with
+    | some ⟨e, i⟩ =>
+      if hs : sameQ e q then (Squash.mk M, ⟨i.1, by rw [i.2, sameQ_eq hs]⟩)
+      else (Squash.mk M, ⟨spineInfo q, rfl⟩)
+    | none =>
+      let (M', ia) := infoOf M a
+      let v : { i : Nat × UInt64 // i = spineInfo q } := ⟨(ia.1.1 + 1, ia.1.2), by rw [h, ia.2]⟩
+      -- Only every `infoStride`-th level is recorded, and the type asked
+      -- for (`asked`, when its chain is that long): a lookup below one
+      -- walks down at most `infoStride - 1` levels to the next.
+      if v.1.1 % infoStride == 0 || asked && v.1.1 ≥ infoStride then
+        (Squash.lift M' fun M'' => Squash.mk (M''.insert k ⟨q, v⟩), v)
+      else (M', v))
+    (fun _ _ => Subsingleton.elim _ _)
+end
+
 open TypeMemo (EqMemo EqRes) in
 /-- Type equality: at once when `a` and `b` are the same value in memory;
 otherwise their `spineInfo`s are compared, and then the types
@@ -477,6 +566,14 @@ structure EncState where
   again. A type is looked up at every level, but the pointer and array
   types below the one asked for are not added (see `lookupIdx`). -/
   typeCache : HashMap Nat (List CacheEntry) := {}
+  /-- The pointer and array types asked for, and every `infoStride`-th
+  level of the chains below them, with their index, by `spineKey` (most
+  recent first, at most `typeCacheCap` per key), looked up after
+  `typeCache` (see `lookupIdx`, issue #259). Its key has the chain's
+  length, so the levels of one chain do not share an entry. -/
+  spineCache : HashMap Nat (List CacheEntry) := {}
+  /-- The `spineInfo`s of the pointer and array types met (`infoOf`). -/
+  infos : Squash InfoMemo := default
   /-- The pairs of types the cache's comparisons have found equal
   (`TypeMemo.eqQM`), kept from one comparison to the next. -/
   eqMemo : Squash TypeMemo.EqMemo := Squash.mk TypeMemo.EqMemo.empty
@@ -686,8 +783,9 @@ most of the types looked up, which are compared directly
   | t => TypeMemo.isLeaf t || fuelC t 9 != 0
 
 /-- The index of `q` in `EncState.typeCache`, if it is there. -/
-def cacheFind (h : Nat) (q : QualType) (qi : Option (QInfo q)) : EncM (Option Nat) := do
-  if shallowType q then
+def cacheFind (h : Nat) (q : QualType) (qi : Option (QInfo q)) (shallow := shallowType q) :
+    EncM (Option Nat) := do
+  if shallow then
     return ← modifyGet fun st => (((st.typeCache.getD h []).find? fun e =>
       withPtrEq e.ty q (fun _ => TypeIntern.typeEq e.ty q)
         (fun h => h ▸ TypeIntern.typeEq_refl _)).map (·.idx), st)
@@ -700,6 +798,41 @@ def cacheFind (h : Nat) (q : QualType) (qi : Option (QInfo q)) : EncM (Option Na
   let (r, M) := findEntry M q qi es
   modify fun st => { st with eqMemo := M }
   return r
+
+/-- The key of a pointer or array type in `EncState.spineCache`: its
+`cacheHash` `h` and its `spineInfo`. -/
+@[inline] def spineKey (h : Nat) (i : Nat × UInt64) : Nat :=
+  (mixHash (mixHash (UInt64.ofNat h) (UInt64.ofNat i.1)) i.2 >>> 2).toNat
+
+/-- The index of `q` in `EncState.spineCache`, if it is there. -/
+def spineFind (k : Nat) (q : QualType) (qi : QInfo q) : EncM (Option Nat) := do
+  let (es, M?) ← modifyGet fun st =>
+    match st.spineCache.getD k [] with
+    | [] => (([], none), st)
+    | es => ((es, some st.eqMemo), { st with eqMemo := Squash.mk TypeMemo.EqMemo.empty })
+  let some M := M? | return none
+  let (r, M) := findEntry M q (some qi) es
+  modify fun st => { st with eqMemo := M }
+  return r
+
+/-- Record a type in `EncState.spineCache`. -/
+def spineAdd (k : Nat) (e : CacheEntry) : EncM Unit := do
+  let cache ← modifyGet fun st => (st.spineCache, { st with spineCache := {} })
+  let l := cache.getD k []
+  modify fun st => { st with spineCache := cache.insert k (e :: l.take (typeCacheCap - 1)) }
+
+/-- The `spineInfo` of `q`, through `EncState.infos` (`infoOf`). -/
+def infoM (q : QualType) : EncM (QInfo q) := do
+  let S ← modifyGet fun st => (st.infos, { st with infos := default })
+  let (S, i) := Squash.lift S fun M => infoOf M q true
+  modify fun st => { st with infos := S }
+  return Thunk.pure i
+
+/-- Whether `t` is a pointer or array type (the types `spineInfo` walks
+down). -/
+@[inline] def onChain : CType → Bool
+  | .pointer _ | .array .. => true
+  | _ => false
 
 /-- Record a type in `EncState.typeCache`. -/
 def cacheAdd (h : Nat) (e : CacheEntry) : EncM Unit := do
@@ -781,6 +914,84 @@ def wArrayLen : ArrayLen → EncM Unit
   | .variable b => do kindObj "variable"; key "bound"; wStr b; close
   | .unspecified => kindOnly "unspecified"
 
+/-- The index of the pointer type `q` whose pointee has index `i`. -/
+@[inline] def internPointer (q : QualType) (i : Nat) : EncM Nat :=
+  intern q (packedKey 1 q 0 i) #[i] do kindObj "pointer"; key "pointee"; wNat i
+
+/-- The index of the array type `q` of length `len` whose element has
+index `i`. -/
+@[inline] def internArray (q : QualType) (len : ArrayLen) (i : Nat) : EncM Nat :=
+  let packed := match len with
+    | .fixed n => packedKey 2 q n i
+    | .incomplete => packedKey 3 q 0 i
+    | .unspecified => packedKey 4 q 0 i
+    | .variable _ => none
+  intern q packed #[i] do kindObj "array"; key "elem"; wNat i; key "len"; wArrayLen len
+
+/-- The first of `es` that is `q` (`sameQ`), with the proof. -/
+def findSame (q : QualType) : List CacheEntry → Option { e : CacheEntry // e.ty = q }
+  | [] => none
+  | e :: es => if h : sameQ e.ty q then some ⟨e, sameQ_eq h⟩ else findSame q es
+
+/-- `findEntry`, giving the entry found with the proof that it is `q`. -/
+def findEntryP (M : Squash TypeMemo.EqMemo) (q : QualType) (qi : Option (QInfo q)) :
+    List CacheEntry → Option { e : CacheEntry // e.ty = q } × Squash TypeMemo.EqMemo
+  | [] => (none, M)
+  | e :: es =>
+    let r := e.is M q qi
+    if h : r.1.1 then (some ⟨e, r.2.1 h⟩, r.1.2) else findEntryP r.1.2 q qi es
+
+/-- `cacheFind`, giving the entry found with the proof that it is `q`. -/
+def cacheFindP (h : Nat) (q : QualType) (qi : Option (QInfo q)) :
+    EncM (Option { e : CacheEntry // e.ty = q }) := do
+  if shallowType q then
+    return ← modifyGet fun st => (findSame q (st.typeCache.getD h []), st)
+  let (es, M?) ← modifyGet fun st =>
+    match st.typeCache.getD h [] with
+    | [] => (([], none), st)
+    | es => ((es, some st.eqMemo), { st with eqMemo := Squash.mk TypeMemo.EqMemo.empty })
+  let some M := M? | return none
+  let (r, M) := findEntryP M q qi es
+  modify fun st => { st with eqMemo := M }
+  return r
+
+/-- The `spineInfo` of `q`, read from `EncState.infos` without changing it,
+when a comparison needs it. -/
+@[inline] def peekInfo (S : Squash InfoMemo) (q : QualType) : QInfo q :=
+  Thunk.mk fun _ => Squash.lift S fun M => infoPeek M q
+
+/-- The index of a pointer or array type `q` asked for whose component is
+written with a typedef name and in `EncState.typeCache` (a typedef of a
+pointer to a typedef met before), from the component's entry, which also
+gives `q`'s `spineInfo`: no lookup in `EncState.infos` or
+`EncState.spineCache`. `none` otherwise (a component without a typedef
+name, such as one level of a chain `__typeof__(*x)` walks down, is not
+looked for: the levels of a chain agree in their first levels, so their
+entries in `typeCache` share a hash and each lookup would compare them).
+`q` is added to `typeCache` when `keep` holds. -/
+def overCached (q : QualType) (h : Nat) (keep : Bool) : EncM (Option Nat) := do
+  let S := (← get).infos
+  match hq : q.ty with
+  | .pointer a =>
+    if a.written.isNone then return none
+    let some ⟨e, he⟩ ← cacheFindP (cacheHash (← get).arities a) a (some (peekInfo S a)) | return none
+    let v := (he ▸ e.info : QInfo a).get
+    let qi : QInfo q := Thunk.pure ⟨(v.1.1 + 1, v.1.2), by
+      obtain ⟨t, qs, w⟩ := q; cases hq; rw [spineInfo_pointer, v.2]⟩
+    let j ← internPointer q e.idx
+    if keep then cacheAdd h ⟨q, j, qi⟩
+    return some j
+  | .array a len =>
+    if a.written.isNone then return none
+    let some ⟨e, he⟩ ← cacheFindP (cacheHash (← get).arities a) a (some (peekInfo S a)) | return none
+    let v := (he ▸ e.info : QInfo a).get
+    let qi : QInfo q := Thunk.pure ⟨(v.1.1 + 1, v.1.2), by
+      obtain ⟨t, qs, w⟩ := q; cases hq; rw [spineInfo_array, v.2]⟩
+    let j ← internArray q len e.idx
+    if keep then cacheAdd h ⟨q, j, qi⟩
+    return some j
+  | _ => return none
+
 mutual
 /-- The index of `q` in the type table, adding it (after its component
 types) when it is new; `qi` is its `spineInfo`, if known. `q` is looked
@@ -788,12 +999,50 @@ up in `EncState.typeCache` first (which finds a type met before in a
 bounded number of steps when it is the same value in memory or shares its
 components, and otherwise compares the `spineInfo`s first), and added to
 it when it is not there and `keep` holds. The pointer and array types below the type asked for
-are looked up but not added: a walk down a pointer chain n deep would
-otherwise fill the cache with its levels, which agree with each other in
-their first levels, and push out the types asked for. -/
+are not added there: a walk down a pointer chain n deep would otherwise
+fill the cache with its levels, which agree with each other in their first
+levels, and push out the types asked for. They are looked up, and every
+`infoStride`-th level of a chain added, in `EncState.spineCache` instead,
+whose key has the chain's length: so a type below one met before (the
+pointee of a typedef of a pointer type met first, or `__typeof__(*x)`) is
+found within `infoStride` levels, not by walking down its whole chain
+again (issue #259). -/
 partial def lookupIdx (q : QualType) (qi : Option (QInfo q)) (keep : Bool) : EncM Nat := do
   let h := cacheHash (← get).arities q
-  if let some j ← cacheFind h q qi then return j
+  -- A pointer or array type asked for that is not small: looked up in
+  -- `typeCache` with its `spineInfo` read from `EncState.infos`, computed
+  -- only if a comparison needs it (most finds are by address), and then
+  -- computed through it (`infoM`).
+  let (qi, searched) ← match qi with
+    | some qi => pure (some qi, false)
+    | none =>
+      if !onChain q.ty || shallowType q then pure (none, false) else
+      -- (Its `spineInfo` only when its component is on a chain too: the
+      -- comparisons need none otherwise.)
+      let S := (← get).infos
+      let qi := match q.ty with
+        | .pointer a | .array a _ => if onSpine a.ty then some (peekInfo S q) else none
+        | _ => none
+      if let some j ← cacheFind h q qi (shallow := false) then return j
+      if let some j ← overCached q h keep then return j
+      if chainAtLeast infoStride q then pure (some (← infoM q), true) else pure (none, true)
+  -- A pointer or array type whose chain is at least `infoStride` long is
+  -- looked up in `EncState.spineCache`, where the types asked for and every
+  -- `infoStride`-th level of a chain walked down are added: a walk down a
+  -- chain met before stops within `infoStride` levels. (A component is
+  -- looked for there only, and only at those levels.)
+  if let some qi := qi then
+    if onChain q.ty && chainAtLeast infoStride q then
+      let level := qi.get.1.1 % infoStride == 0
+      let k := spineKey h qi.get.1
+      if searched || level then
+        if let some j ← spineFind k q qi then return j
+      let j ← internIdx q qi
+      if keep then cacheAdd h ⟨q, j, qi⟩
+      if keep || level then spineAdd k ⟨q, j, qi⟩
+      return j
+  if !searched then
+    if let some j ← cacheFind h q qi then return j
   let qi := qi.getD (.of q)
   let j ← internIdx q qi
   if keep then cacheAdd h ⟨q, j, qi⟩
@@ -811,16 +1060,11 @@ partial def internIdx (q : QualType) (qi : QInfo q) : EncM Nat := do
   | .mk (.pointer a) qs w, qi =>
     let q := QualType.mk (.pointer a) qs w
     let i ← kidIdx a (qi.down (spineInfo_pointer a qs w))
-    intern q (packedKey 1 q 0 i) #[i] do kindObj "pointer"; key "pointee"; wNat i
+    internPointer q i
   | .mk (.array a len) qs w, qi =>
     let q := QualType.mk (.array a len) qs w
     let i ← kidIdx a (qi.down (spineInfo_array a len qs w))
-    let packed := match len with
-      | .fixed n => packedKey 2 q n i
-      | .incomplete => packedKey 3 q 0 i
-      | .unspecified => packedKey 4 q 0 i
-      | .variable _ => none
-    intern q packed #[i] do kindObj "array"; key "elem"; wNat i; key "len"; wArrayLen len
+    internArray q len i
   -- The base type is unqualified: its entry is that of `QualType.ofType`.
   | q@(.mk (.atomic b sz al) _ _), _ =>
     let i ← kidIdx (.ofType b) (.of _)

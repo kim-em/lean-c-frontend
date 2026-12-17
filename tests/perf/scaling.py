@@ -295,6 +295,56 @@ def gen_typedef_pointers(n):
     return "\n".join(out) + "\n"
 
 
+def gen_reversed_typedef_pointers(n):
+    """n typedefs, each a pointer to the next, the deepest named first (the
+    order of the program's typedefs is by name), and an object of the
+    first: the JSON encoder walks down the chain once, and finds each later
+    typedef's type among the pointer types below the ones asked for
+    (`EncState.spineCache`), with its length (`spineInfo`) through its memo
+    by address (`infoOf`), without walking down it again (issue #259: 0.28,
+    1.1 and 4.9 s at 1000, 2000 and 4000)."""
+    out = [f"typedef int *Z{n - 1:06d};"]
+    out += [f"typedef Z{i + 1:06d} *Z{i:06d};" for i in range(n - 2, -1, -1)]
+    out.append("Z000000 g;")
+    return "\n".join(out) + "\n"
+
+
+def gen_typeof_derefs(n):
+    """A typedef of a pointer type n deep, an object of it, and n objects
+    each of the type of the one before dereferenced (`__typeof__(*x)`), each
+    one level shallower: the types of the later objects are below the first
+    one's, which the JSON encoder finds without walking down to them again
+    (quadratic before the fix for issue #259: 0.6, 2.4 and 9.8 s at 1000,
+    2000 and 4000)."""
+    out = [f"typedef int {'*' * n}T;", "T x0;"]
+    out += [f"__typeof__(*x{i - 1}) x{i};" for i in range(1, n)]
+    return "\n".join(out) + "\n"
+
+
+def gen_chain_ends(n):
+    """Two pointer chains n deep that differ only in their innermost
+    pointer's qualifier: the JSON encoder compares the second chain's levels
+    with the first's of the same length (EncState.spineCache), and the
+    comparison's memo keeps the difference of a sampled pair of levels
+    (TypeMemo.memoEq), so the chains are walked down once, not once per
+    level compared (quadratic in the Codex review of the fix for issue #259:
+    40, 167 and 632 ms at 4000, 8000 and 16000)."""
+    stars = "*" * (n - 1)
+    return f"int *const {stars}a;\nint *{stars}b;\n"
+
+
+def gen_wide_function_arrays(n):
+    """A typedef F of a function type with n parameters and n objects of
+    arrays of pointers to it of distinct lengths (`F *a0[1];`): a chain
+    this short has no use for its `spineInfo`, whose end would hash F's
+    parameters, so the JSON encoder does not compute it (`chainAtLeast`;
+    quadratic in the Codex review of the fix for issue #259: 39, 117 and
+    379 ms at 4000, 8000 and 16000)."""
+    out = ["typedef void F(" + ", ".join(["int"] * n) + ");"]
+    out += [f"F *a{i}[{i + 1}];" for i in range(n)]
+    return "\n".join(out) + "\n"
+
+
 def gen_deep_typedef(n):
     """One typedef of a pointer type n deep, and n objects of it: the JSON
     encoder, the elaborator and the checker find the type of each in a
@@ -755,6 +805,23 @@ SHAPES = [
     # (32 MB of level 3 per core complex). At 512000 it takes 1.4 GB.
     ("typedef-pointers", gen_typedef_pointers, [32000, 64000]),
     ("deep-typedef", gen_deep_typedef, [128000, 256000, 512000]),
+    # JSON only (the summary spells each type in full, quadratic output).
+    # Their encodings take 180, 445 and 990 ms (reversed-typedef-pointers)
+    # and 215, 470 and 1250 ms (typeof-derefs) at 32000, 64000 and 128000
+    # on a loaded AMD EPYC 9R14 host, 2.2 to 2.6 per doubling for exactly
+    # twice the instructions (the encoding's: 0.82, 1.64, 3.28 and 6.58
+    # billion from 16000 to 128000, reversed-typedef-pointers), the step of
+    # the encoder's tables outgrowing the caches; on dc00014, before the fix
+    # for issue #259, 0.28, 1.1 and 4.9 s at 1000, 2000 and 4000, and 0.6,
+    # 2.4 and 9.8 s.
+    # chain-ends and wide-function-arrays: JSON only (the summary spells
+    # each type in full). Their encodings take 121, 258 and 563 ms at 64000,
+    # 128000 and 256000 (chain-ends) and 81, 180 and 378 ms at 16000, 32000
+    # and 64000 (wide-function-arrays) on a loaded AMD EPYC 9R14 host.
+    ("chain-ends", gen_chain_ends, [64000, 128000, 256000]),
+    ("wide-function-arrays", gen_wide_function_arrays, [16000, 32000, 64000]),
+    ("reversed-typedef-pointers", gen_reversed_typedef_pointers, [32000, 64000, 128000]),
+    ("typeof-derefs", gen_typeof_derefs, [32000, 64000, 128000]),
     # function-typedefs: summary only (its JSON encoding is typedef-chain's
     # case). Its summary's phase takes 29, 58 and 118 ms on an AMD EPYC 9R14
     # host; on 521a0a9 it grows by 4 per doubling (issue #234).
@@ -832,7 +899,7 @@ SHAPES = [
     ("reconstruct-attributes", gen_reconstruct_attributes, [16000, 32000, 64000]),
 ]
 # Shapes measured with --emit=json only: they test the JSON encoder.
-JSON_ONLY = {"array-lengths", "block-deep-chains", "block-wide-params", "block-shared-chain",
+JSON_ONLY = {"chain-ends", "wide-function-arrays", "reversed-typedef-pointers", "typeof-derefs", "array-lengths", "block-deep-chains", "block-wide-params", "block-shared-chain",
              "shared-tails", "typeof-arities"}
 # The phases each of these shapes is for, which must be long enough to
 # measure (MIN_MS) at two sizes at least, so that their scaling is checked
@@ -846,6 +913,10 @@ COVERED = {
     "wide-prototypes": {"check"},
     "wide-prototypes [json]": {"serialise"},
     "typeof-arities [json]": {"serialise"},
+    "chain-ends [json]": {"serialise"},
+    "wide-function-arrays [json]": {"serialise"},
+    "reversed-typedef-pointers [json]": {"serialise"},
+    "typeof-derefs [json]": {"serialise"},
     "block-chains": {"elaborate"},
     "block-statics": {"check"},
     "callback-globals": {"check"},
