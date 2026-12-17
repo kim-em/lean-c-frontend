@@ -1,0 +1,2 @@
+function f: void (int (*)[*], int *), external linkage, no definition
+function g: void (int (*)[*], int (*)[*], int *), external linkage, no definition
