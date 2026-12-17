@@ -1068,7 +1068,11 @@ left:
   object, or `*p` or `(*p)[0]` for a named pointer `p` that is not
   volatile (whose evaluation would only read `p`: `int (*p)[n] =
   malloc(sizeof *p)` is the common idiom; reading a volatile `p` is a side
-  effect, which GCC performs too). An operand
+  effect, which GCC performs too), or `*(0 ? x : 0)`, `(*(0 ? x : 0))[0]`
+  and so on, a null pointer constant a conditional with a constant
+  condition selects, whose evaluation reads nothing (the `--emit=c`
+  output's form of a dimension behind a pointer a parameter points to,
+  *The C output*). An operand
   of `typeof` of variably modified type is evaluated the same way, with the
   declaration's bounds (C23 6.7.2.5p2). `_Alignof` and `_Alignas` of a type
   name are constant and evaluate nothing; at file scope, such a type name,
@@ -2002,12 +2006,18 @@ optimisers (`-O1` and up) move and remove operations across calls of
   (or K&R parameters' conversions) have the flag, or, without
   floating-point operations there, whose body's own operations have it, is
   between `#pragma STDC FENV_ACCESS ON` and `#pragma STDC FENV_ACCESS OFF`
-  at file scope; a body, block or statement expression whose own
+  at file scope (but for one in the scope of a file-scope `#pragma STDC
+  FENV_ROUND FE_TONEAREST`, where `FENV_ACCESS ON` may not be: its body's
+  pragma sets the state); a body, block or statement expression whose own
   operations (not those of the blocks, statement expressions and bodies of
   selection and iteration statements in it, which the output prints as
   blocks) have the flag, or are floating-point operations without it, when
   the enclosing scope's are not, begins with `_Pragma("STDC FENV_ACCESS
-  ON")` (or `OFF`); a block with no floating-point operation of its own
+  ON")` (or `OFF`), which the output prints with the other `STDC` pragmas
+  the block begins with, before its declarations: `ON` after them (so that
+  a `FENV_ROUND FE_DYNAMIC` there, as in the bodies of the `<math.h>`
+  helpers, still precedes it), `OFF` before them (so that it precedes a
+  `FENV_ROUND FE_TONEAREST`, which may not be in the scope of `ON`); a block with no floating-point operation of its own
   takes the enclosing state. GCC's `-Wunknown-pragmas` is disabled for the
   file. Read back, the output has these GCC pragmas among its file-scope
   pragmas; in a program with flags, a file-scope pragma with the text of
@@ -3207,7 +3217,11 @@ the layouts are those of the original.
   its bounds, the declarator names the incoming parameter `a_in`, and the
   body sets each bound from the incoming type, `__vla_bound_N = sizeof
   (*a_in) / sizeof (*a_in)[0];` (C evaluated the expression once, on
-  entry), then declares `T a = a_in;`. Printing that output again
+  entry), then declares `T a = a_in;`. A dimension behind a pointer that
+  the parameter points to is reached through a null pointer of that
+  pointer's type, `sizeof (*(0 ? (*a_in) : 0)) / ...` for `int
+  (**a)[n]`, so that the body does not read `*a_in`, which C did not
+  either (and which need not be valid). Printing that output again
   recognises such bounds and prints them the same way, so the output is a
   fixed point. The incoming parameter is not `volatile` (so that `sizeof
   (*a_in)` does not read it), and the parameter declared in the body has
