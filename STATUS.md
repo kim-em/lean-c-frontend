@@ -709,8 +709,8 @@ Not yet complete, and what remains for each:
   drift, as a dependency, outside Lake, at two thread counts). Typedef
   names as a stable AST field (#193). Still to come: declaration
   provenance with header hashes (#194), which the milestone's exit
-  criteria need: it waits on the token-span work of the fidelity-spans
-  branch and comes in a follow-up PR; and, optionally, the elementwise
+  criteria need: it builds on the token spans of milestone 17 (whose first
+  slice is #222) and comes in a follow-up PR; and, optionally, the elementwise
   builtins (#195), with their setting in the manifest.
 
 ## Waiting on
