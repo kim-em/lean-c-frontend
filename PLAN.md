@@ -1331,6 +1331,12 @@ output, whatever the scheduling of parallel elaboration.
   artifact cache. So a header that
   shadows another, added after a build, is reported by the next
   incremental `lake build`, even though no previously read file changed.
+  The check also resolves the primary C file again from `include_c`'s
+  original module-relative operand under the current source-root
+  binding and compares its identity and bytes with the recorded primary
+  source, so that a root rebound to a byte-identical tree cannot pass
+  while the operand resolves outside it (a `[from verified_extern]`
+  request). This check is the public revalidation (*The freeze*).
 - Nothing here knows about any particular header. Tests of particular
   headers (for example Lean's `lean.h`) belong to their consumers.
 
