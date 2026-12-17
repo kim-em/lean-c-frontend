@@ -408,10 +408,13 @@ GNU extensions required for glibc and common code:
     equates that call with the builtin, so both round trips hold.
     Programs that call these builtins use the Clang bundled with the
     pinned Lean toolchain, not GCC, as the original-source reference in
-    Testing items 2–4; GCC still compiles the emitted C. These fixtures
-    run on the native target only. They are left out of Testing 13's
-    AArch64 runs, whose original-source reference is cross-GCC, until a
-    Clang reference for AArch64 is pinned. Every reference
+    Testing items 2–4; GCC still compiles the emitted C. The reference
+    command gives that Clang its resource headers (the toolchain's
+    `include/clang`) and the native glibc include directories, since it
+    finds neither by itself. These fixtures form one native-only fixture
+    set, with their options. Every AArch64 run leaves them out (Testing 8
+    and 13, whose original-source reference is cross-GCC), until a Clang
+    reference for AArch64 is pinned. Every reference
     run, GCC or Clang, gets the same `__has_builtin` answers as the
     frontend's configuration, through the frontend's features header,
     and feature-query fixtures have their own expected results. The
@@ -419,9 +422,12 @@ GNU extensions required for glibc and common code:
     the normalization omits their definitions, as well as equating their
     calls with the builtins. The generic rule that a signalling-NaN
     operand frees the result (docs/INTERP.md) does not apply to these four
-    operations: their results and flags are IEEE 754-2019's, for example
-    `minimumNumber` of a signalling NaN and a number returns the number
-    and raises invalid;
+    operations: their results are IEEE 754-2019's, for example
+    `minimumNumber` of a signalling NaN and a number returns the number.
+    Their exception flags follow the existing scope rule: observable only
+    where the interpreter makes flags observable (`FENV_ACCESS ON`), and
+    then IEEE's (`minimumNumber` there raises invalid). `--emit=c` keeps
+    the call even when its result is discarded;
 - from milestone 13, GNU extended `asm` statements (see *Statements*);
 - GNU-style `case lo ... hi:` ranges.
 
@@ -972,9 +978,12 @@ output, whatever the scheduling of parallel elaboration.
   `#include_next`, `#import`, `#embed`, `__has_include`,
   `__has_include_next` and `__has_embed`, including queries that only
   test existence. What is recorded is each query's effective answer,
-  not just the path it resolved: `__has_embed` can find a path whose
-  resource it cannot read, so the record keeps "found but unreadable",
-  and replay compares the answer. Each file's canonical identity, which `#pragma once`
+  not just the path it resolved, together with the query's inputs, so
+  replay recomputes the answer. For example, `__has_embed` can find a
+  path whose resource it cannot read, and its answer also depends on its
+  parameters (`limit(0)` gives `EMPTY`, `limit(1)` gives `FOUND`). So the
+  record keeps the parameters, and whether the resource was readable, as
+  well as the answer. Each file's canonical identity, which `#pragma once`
   and `#import` compare, is recorded as the root and relative path of its
   real path, and replay compares those too. Roots may overlap, so the
   identity uses the first root, in manifest order, that contains the
@@ -989,10 +998,16 @@ output, whatever the scheduling of parallel elaboration.
   or a missing resource that has appeared) or a manifest that differs is
   an error naming the first file or lookup that differs.
 - **Bytes.** Files are bytes, and the built-in route reads them as bytes.
-  `CFrontendEmbed` and the equivalence check use a byte-oriented entry,
-  `elaborateBytes`, which is `elaborate` on a `ByteArray` source. So a
-  source with a non-UTF-8 byte in a comment hashes and elaborates the
-  same way on both paths.
+  There are two byte-oriented entries:
+  - `elaborateBytes` is `elaborate` on a `ByteArray` source;
+  - `elaborateBytesIO` is its recording form, as `elaborateIO` is for
+    `elaborate`. It reads files from disk when the preprocessor asks for
+    them, and returns the environment with their bytes added.
+
+  `include_c` uses `elaborateBytesIO`, and the equivalence check runs
+  `elaborateBytes` on the environment it returned. So a source with a
+  non-UTF-8 byte in a comment hashes and elaborates the same way on both
+  paths.
 - **The freeze.** The literal is a `ToExpr` image of `Elaborated`, and
   decoding it gives back the identical value. Elaborating the same input
   with the same record gives a byte-identical literal.
@@ -1059,7 +1074,11 @@ for this repository go under `tests/` (Apache-2.0).
 
    The observations (stdout and exit code) must be permitted by the
    interpreter's set, and must agree among GCC, the core (where it runs)
-   and the round trip. Where valid C permits several results, the test lists the
+   and the round trip. For programs using milestone 16's elementwise
+   builtins, the original-source reference is the bundled Clang. In the
+   cases where that Clang departs from IEEE, the reference is instead
+   the IEEE expectation, which the interpreter and the GCC-compiled
+   round trip must both match. Where valid C permits several results, the test lists the
    allowed results explicitly. Cover at least:
    - a hand-written corpus of programs that together exercise every
      feature listed above (each in at least one runnable program), plus
@@ -1103,7 +1122,11 @@ for this repository go under `tests/` (Apache-2.0).
    - Elaborating the `--emit=c` output gives an AST equal to the original,
      modulo a normalisation documented in `docs/AST.md`. The
      normalisation covers source locations, fresh names, the casts and
-     static asserts the printer adds, and initialiser form. The printer has
+     static asserts the printer adds, and initialiser form. It also
+     ignores what the printed C cannot carry: declaration provenance
+     (file hashes and system-header context) and per-declaration typedef
+     spellings, which the printer expands. JSON and frozen literals keep
+     exact equality of all of them. The printer has
      no special mode for this test.
    - `decode (encode p) = p` on every corpus program.
    - The `--emit=c` output always re-parses without diagnostics.
@@ -1385,9 +1408,11 @@ work in other repositories, so they take priority within its plan.
     - a missing expected record is an error, and only the update command
       writes one;
     - the decoded literal equals `elaborateBytes` on the same input;
-    - with a populated Lake artifact cache, first confirm that a module
-      is reused, then change only a header's line endings, or add an
-      earlier lookup candidate, and check that reuse is refused;
+    - for each drift case (a header's line endings changed, an earlier
+      lookup candidate added), start from a clean tree with no local
+      module output and a populated Lake artifact cache, observe that the
+      module is restored from the cache when nothing has drifted, and
+      check that the restore is refused after the drift;
     - JSON round-trips typedef names and provenance, and a parameter
       written with a typedef is distinguishable from one written as its
       expansion, including an array typedef adjusted to a pointer and a
@@ -1402,7 +1427,7 @@ work in other repositories, so they take priority within its plan.
       results and flags directly. Where that Clang departs from IEEE
       (it can return a signaling NaN unquieted, and raise invalid for a
       quiet NaN), the test follows IEEE and `docs/` records the
-      discrepancy.
+      discrepancy (Testing 2).
 
 ## Definition of done
 
