@@ -832,13 +832,18 @@ requirement `hardwarefloat`).
   the kernel cannot unfold; same results), and `CType.beqS` and its
   companions moved from `Check.WellTyped` to `Ast.Types`; the checker's
   context keeps its symbol, variable and label indexes in `KMap` and
-  `KSet` (`LeanCFrontend/Util/KMap.lean`: hash maps for the compiled code,
-  with a trie that the kernel reduces) instead of `Std.HashMap` and
-  `Std.HashSet`, and `Check.insertFresh` and `Check.checkGlobal` take
+  `KSet` (`LeanCFrontend/Util/KMap.lean`: a quotient of a trie, which the
+  kernel builds and reduces, and a `Std.HashMap`, which the compiled code
+  builds, never building a trie: `KMap.empty` is `emptyFast` through
+  `@[csimp]`) instead of `Std.HashMap` and `Std.HashSet`, and `Check.insertFresh` and `Check.checkGlobal` take
   `KSet`s; the type memos' lookups (`Check.tyOKQ`, `tyOKP`, `isVMTyQ`,
   `isVMTyP`, `askTy`) and `Check.rangesDisjointB` are defined as what they
   decide, the compiled code using the memos and the sort through
-  `@[csimp]` (`tyOKQFast` and so on); and the walks over static
+  `@[csimp]` (`tyOKQFast` and so on); `Check.contents` (the bytes of a
+  static initialiser's writes, which the checker compares when bit-fields
+  share a byte) sorts by insertion (`insSort`; was `List.mergeSort`,
+  which the kernel cannot unfold), the compiled code using
+  `contentsFast` (the merge sort) through `@[csimp]`; and the walks over static
   initialisers and `Check.bitFieldRead?` recurse on a `Nat` measure. The
   derived `BEq` of `Expr`, `Stmt`, `StaticInit` and the types that contain
   them is still `partial`, so `==` on whole programs and functions does

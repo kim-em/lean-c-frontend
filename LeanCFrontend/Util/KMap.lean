@@ -8,18 +8,19 @@ import Std.Data.HashSet.Lemmas
 /-!
 # Maps and sets of strings that the kernel reduces
 
-`KMap β` and `KSet` are a hash map and a hash set of strings, each kept with
-a second copy of its entries that the kernel can reduce (`HTrie`, a trie of
-buckets on a hash that the kernel computes, `khash`), built lazily (a
-`Thunk`, which the compiled code never forces). Lookups are defined on the
-trie, so that the kernel, which cannot compute `String.hash` (opaque) or
-index a `Std.HashMap` (which depends on the platform's word size, also
-opaque), reduces them; the compiled code looks them up in the hash map
-instead (`@[csimp]`), which agrees with the trie (the invariant `spec`). So
-`decide +kernel` can run the checker on a frozen program (issue #253), the
-kernel comparing a key with the few keys of its bucket rather than with
-every key (a string comparison costs the kernel tens of microseconds),
-and the compiled checker is as fast as with the hash maps alone.
+`KMap β` and `KSet` are maps and sets of strings with two
+representations (`KRep`): a trie of buckets on a hash that the kernel
+computes (`HTrie`, `khash`), and a `Std.HashMap`. The kernel cannot
+compute `String.hash` (opaque) or index a `Std.HashMap` (which depends on
+the platform's word size, also opaque), so the maps it builds are tries;
+the compiled code builds hash maps only (`KMap.empty` is `emptyFast`
+there, through `@[csimp]`, and inserting keeps the representation). A
+`KMap` is a quotient of the representations by their lookups, so the two
+empty maps are equal. So `decide +kernel` can run the checker on a frozen
+program (issue #253), the kernel comparing a key with the few keys of its
+bucket rather than with every key (a string comparison costs the kernel
+tens of microseconds), and the compiled checker's tables are the hash maps
+it had before.
 -/
 
 namespace LeanCFrontend
@@ -118,39 +119,76 @@ theorem find_ins (t : HTrie β) (k a : String) (v : β) :
 
 end HTrie
 
-/-- A map from strings: a hash map, and a trie (`HTrie`, built lazily) that
-agrees with it. -/
-structure KMap (β : Type) where
-  tree : Thunk (HTrie β)
-  map : Std.HashMap String β
-  spec : ∀ k, map[k]? = tree.get.find k
+/-- A representation of a map from strings: a trie, which the kernel
+reduces, or a hash map, which the compiled code uses. -/
+inductive KRep (β : Type) where
+  | trie (t : HTrie β)
+  | hash (m : Std.HashMap String β)
+
+namespace KRep
+
+variable {β : Type}
+
+def get? : KRep β → String → Option β
+  | trie t, k => t.find k
+  | hash m, k => m[k]?
+
+def contains : KRep β → String → Bool
+  | trie t, k => (t.find k).isSome
+  | hash m, k => m.contains k
+
+theorem contains_eq (r : KRep β) (k : String) : r.contains k = (r.get? k).isSome := by
+  cases r
+  · rfl
+  · exact Std.HashMap.contains_eq_isSome_getElem?
+
+def insert : KRep β → String → β → KRep β
+  | trie t, k, v => trie (t.ins k v)
+  | hash m, k, v => hash (m.insert k v)
+
+theorem get?_insert (r : KRep β) (k a : String) (v : β) :
+    (r.insert k v).get? a = if (k == a) = true then some v else r.get? a := by
+  cases r
+  · exact HTrie.find_ins _ k a v
+  · exact Std.HashMap.getElem?_insert
+
+/-- Two representations of the same map. -/
+def Same (r s : KRep β) : Prop := ∀ k, r.get? k = s.get? k
+
+end KRep
+
+/-- A map from strings: its representations, up to their lookups. The
+kernel builds tries (`empty` and `insert` start from and keep one), and the
+compiled code hash maps only (`emptyFast`, through `@[csimp]`): it never
+builds a trie. Lookups are on either. So `decide +kernel` can run the
+checker on a frozen program (issue #253), and the compiled checker's
+tables are hash maps, as before. -/
+def KMap (β : Type) := Quot (@KRep.Same β)
 
 namespace KMap
 
 variable {β : Type}
 
-def empty : KMap β := ⟨Thunk.mk fun _ => .nil, {}, fun k => by simp [Thunk.get]⟩
+/-- The empty map, as a trie. -/
+def empty : KMap β := Quot.mk _ (.trie .nil)
+
+/-- The empty map, as a hash map: the compiled `empty`. -/
+def emptyFast : KMap β := Quot.mk _ (.hash {})
+
+@[csimp] theorem empty_eq_emptyFast : @empty = @emptyFast := by
+  funext β
+  exact Quot.sound fun k => by simp [KRep.get?]
 
 instance : EmptyCollection (KMap β) := ⟨empty⟩
 instance : Inhabited (KMap β) := ⟨empty⟩
 
-/-- The value of `k`: the newest entry for it, in the trie. -/
-def get? (m : KMap β) (k : String) : Option β := m.tree.get.find k
+/-- The value of `k`: the newest entry for it. -/
+def get? (m : KMap β) (k : String) : Option β :=
+  Quot.lift (fun r => r.get? k) (fun _ _ h => h k) m
 
-/-- `get?`, through the hash map. -/
-def getFast? (m : KMap β) (k : String) : Option β := m.map[k]?
-
-@[csimp] theorem get?_eq_getFast? : @get? = @getFast? := by
-  funext β m k
-  exact (m.spec k).symm
-
-def insert (m : KMap β) (k : String) (v : β) : KMap β where
-  tree := Thunk.mk fun _ => m.tree.get.ins k v
-  map := m.map.insert k v
-  spec a := by
-    rw [Std.HashMap.getElem?_insert, m.spec]
-    show _ = (m.tree.get.ins k v).find a
-    rw [HTrie.find_ins]
+def insert (m : KMap β) (k : String) (v : β) : KMap β :=
+  Quot.lift (fun r => Quot.mk _ (r.insert k v))
+    (fun r s h => Quot.sound fun a => by rw [KRep.get?_insert, KRep.get?_insert, h a]) m
 
 instance : GetElem? (KMap β) String β (fun m k => (m.get? k).isSome) where
   getElem m k h := (m.get? k).get h
@@ -158,13 +196,14 @@ instance : GetElem? (KMap β) String β (fun m k => (m.get? k).isSome) where
 
 theorem getElem?_eq (m : KMap β) (k : String) : m[k]? = m.get? k := rfl
 
-@[simp] theorem getElem?_empty (k : String) : (∅ : KMap β)[k]? = none := HTrie.find_nil k
-
 @[simp] theorem get?_empty (k : String) : (∅ : KMap β).get? k = none := HTrie.find_nil k
 
+@[simp] theorem getElem?_empty (k : String) : (∅ : KMap β)[k]? = none := HTrie.find_nil k
+
 theorem getElem?_insert (m : KMap β) (k a : String) (v : β) :
-    (m.insert k v)[a]? = if (k == a) = true then some v else m[a]? :=
-  HTrie.find_ins _ k a v
+    (m.insert k v)[a]? = if (k == a) = true then some v else m[a]? := by
+  induction m using Quot.ind with
+  | mk r => exact KRep.get?_insert r k a v
 
 end KMap
 
@@ -179,26 +218,29 @@ def empty : KSet := ⟨∅⟩
 instance : EmptyCollection KSet := ⟨empty⟩
 instance : Inhabited KSet := ⟨empty⟩
 
-def contains (s : KSet) (k : String) : Bool := (s.m.get? k).isSome
+/-- Membership (on a hash map, `Std.HashMap.contains`, which allocates
+nothing). -/
+def contains (s : KSet) (k : String) : Bool :=
+  Quot.lift (fun r => r.contains k) (fun r t h => by rw [KRep.contains_eq, KRep.contains_eq, h k]) s.m
 
-/-- `contains`, through the hash map. -/
-def containsFast (s : KSet) (k : String) : Bool := s.m.map.contains k
-
-@[csimp] theorem contains_eq_containsFast : @contains = @containsFast := by
-  funext s k
-  simp only [contains, containsFast, Std.HashMap.contains_eq_isSome_getElem?, s.m.spec, KMap.get?]
+theorem contains_eq (s : KSet) (k : String) : s.contains k = (s.m.get? k).isSome := by
+  obtain ⟨m⟩ := s
+  induction m using Quot.ind with
+  | mk r => exact KRep.contains_eq r k
 
 def insert (s : KSet) (k : String) : KSet := ⟨s.m.insert k ()⟩
 
 def ofList (l : List String) : KSet := l.foldl insert empty
 
 @[simp] theorem contains_empty (k : String) : (∅ : KSet).contains k = false := by
+  rw [contains_eq]
   show ((∅ : KMap Unit).get? k).isSome = false
   rw [KMap.get?_empty]; rfl
 
 @[simp] theorem contains_insert (s : KSet) (k a : String) :
     (s.insert k).contains a = (k == a || s.contains a) := by
-  simp only [contains, insert]
+  rw [contains_eq, contains_eq]
+  simp only [insert]
   rw [← KMap.getElem?_eq, KMap.getElem?_insert, KMap.getElem?_eq]
   cases (k == a) <;> simp
 

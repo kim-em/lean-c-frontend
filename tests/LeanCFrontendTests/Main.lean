@@ -26,7 +26,8 @@ import LeanCFrontendTests.Elementwise
 import LeanCFrontendTests.Kernel
 
 def main : IO UInt32 :=
-  LeanCFrontendTests.runAll (LeanCFrontendTests.Skeleton.suites ++ LeanCFrontendTests.SyntaxTests.suites ++
+  LeanCFrontendTests.runAll (LeanCFrontendTests.KernelTests.memorySuites ++
+    LeanCFrontendTests.Skeleton.suites ++ LeanCFrontendTests.SyntaxTests.suites ++
     LeanCFrontendTests.ElabTests.suites ++ LeanCFrontendTests.BodyTests.suites ++
     LeanCFrontendTests.CppTests.suites ++ LeanCFrontendTests.CheckTests.suites ++ LeanCFrontendTests.AtomicTests.suites ++
     LeanCFrontendTests.FloatTests.suites ++ LeanCFrontendTests.InterpTests.suites ++

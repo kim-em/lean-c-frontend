@@ -1030,7 +1030,7 @@ theorem contents_of_strictAsc (ws : List Write) (h : strictAsc (runsAsc [] [] ws
     (fun a b c h1 h2 => by simp only [decide_eq_true_eq] at *; omega)
     (fun a b => by simp only [Bool.or_eq_true, decide_eq_true_eq]; omega) ws
   have heq := eq_of_perm_sorted _ _ hperm hA hsorted
-  unfold contents
+  rw [contents_def, contentsFast]
   rw [← heq, mergeWrites_sorted [] _ hA (by simp)]
   simp [nzCells]
 
@@ -1217,7 +1217,7 @@ theorem contents_of_perm_sorted (G ws : List Write) (hp : G ~ ws)
     (fun a b c h1 h2 => by simp only [decide_eq_true_eq] at *; omega)
     (fun a b => by simp only [Bool.or_eq_true, decide_eq_true_eq]; omega) ws
   have heq := eq_of_perm_sorted _ _ hperm hG hsorted
-  unfold contents
+  rw [contents_def, contentsFast]
   rw [← heq, mergeWrites_sorted [] _ hG (by simp)]
   simp [nzCells]
 
