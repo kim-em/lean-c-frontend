@@ -942,6 +942,7 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   let bool (k : String) (v : Bool) : EncM Unit := do key k; wBool v
   -- `fenvAccess`, written only when set.
   let fenv (v : Bool) : EncM Unit := if v then bool "fenvAccess" true else pure ()
+  let buffer (v : Bool) : EncM Unit := if v then bool "buffer" true else pure ()
   match n with
   | .var v => do key "v"; wVarRef v
   | .intConst v => do key "value"; wInt v
@@ -986,13 +987,14 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   | .compoundLit n init => do key "name"; wStr n; key "init"; wArr init wInitStep
   | .stmtExpr locals body v => do
     key "locals"; wStrs locals; key "body"; wArr body wStmt; key "value"; wOpt wExpr v
-  | .atomicLoad x o => do e "obj" x; key "order"; wEnum o
-  | .atomicStore x v o | .atomicExchange x v o => do e "obj" x; e "val" v; key "order"; wEnum o
+  | .atomicLoad x o bf => do e "obj" x; key "order"; wEnum o; buffer bf
+  | .atomicStore x v o bf | .atomicExchange x v o bf => do
+    e "obj" x; e "val" v; key "order"; wEnum o; buffer bf
   | .atomicRMW op x v old o => do
     key "op"; wRMWOp op; e "obj" x; e "val" v; bool "fetchOld" old; key "order"; wEnum o
-  | .atomicCompareExchange x ex d w so fo => do
+  | .atomicCompareExchange x ex d w so fo bf => do
     e "obj" x; e "expected" ex; e "desired" d; bool "weak" w
-    key "success"; wEnum so; key "failure"; wEnum fo
+    key "success"; wEnum so; key "failure"; wEnum fo; buffer bf
   | .atomicFence o | .atomicSignalFence o => do key "order"; wEnum o
 
 partial def wInitStep : InitStep → EncM Unit
@@ -1724,11 +1726,11 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "vaArg" => fields j "an expression" (ks #["ap"])
     | "compoundLit" => fields j "an expression" (ks #["name", "init"])
     | "stmtExpr" => fields j "an expression" (ks #["locals", "body", "value"])
-    | "atomicLoad" => fields j "an expression" (ks #["obj", "order"])
-    | "atomicStore" | "atomicExchange" => fields j "an expression" (ks #["obj", "val", "order"])
+    | "atomicLoad" => fieldsOpt j "an expression" (ks #["obj", "order"]) #["buffer"]
+    | "atomicStore" | "atomicExchange" => fieldsOpt j "an expression" (ks #["obj", "val", "order"]) #["buffer"]
     | "atomicRMW" => fields j "an expression" (ks #["op", "obj", "val", "fetchOld", "order"])
     | "atomicCompareExchange" =>
-      fields j "an expression" (ks #["obj", "expected", "desired", "weak", "success", "failure"])
+      fieldsOpt j "an expression" (ks #["obj", "expected", "desired", "weak", "success", "failure"]) #["buffer"]
     | "atomicFence" | "atomicSignalFence" => fields j "an expression" (ks #["order"])
     | k => within ".kind" (fail s!"unknown expression kind \"{k}\"")
   let ty ← fld fs "type" decTypeRef
@@ -1830,9 +1832,11 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
   | "vaArg" => return .vaArg (← e "ap")
   | "compoundLit" =>
     return .compoundLit (← fld fs "name" decStr) (← fld fs "init" (decArrayOf decInitStep))
-  | "atomicLoad" => return .atomicLoad (← e "obj") (← ord "order")
-  | "atomicStore" => return .atomicStore (← e "obj") (← e "val") (← ord "order")
-  | "atomicExchange" => return .atomicExchange (← e "obj") (← e "val") (← ord "order")
+  | "atomicLoad" => return .atomicLoad (← e "obj") (← ord "order") (← fldD fs "buffer" false decBool)
+  | "atomicStore" =>
+    return .atomicStore (← e "obj") (← e "val") (← ord "order") (← fldD fs "buffer" false decBool)
+  | "atomicExchange" =>
+    return .atomicExchange (← e "obj") (← e "val") (← ord "order") (← fldD fs "buffer" false decBool)
   | "atomicRMW" =>
     let op ← fld fs "op" decRMWOp
     let x ← e "obj"
@@ -1844,6 +1848,7 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
     let d ← e "desired"
     let w ← bool "weak"
     return .atomicCompareExchange x ex d w (← ord "success") (← ord "failure")
+      (← fldD fs "buffer" false decBool)
   | "atomicFence" => return .atomicFence (← ord "order")
   | "atomicSignalFence" => return .atomicSignalFence (← ord "order")
   | _ =>

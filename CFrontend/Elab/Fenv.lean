@@ -108,11 +108,11 @@ partial def markN : ExprNode → ExprNode
   | .stmtExpr ls body v =>
     if body[0]?.any isOffSentinel then .stmtExpr ls (body.extract 1 body.size) v
     else .stmtExpr ls (body.map markS) (v.map markE)
-  | .atomicLoad o mo => .atomicLoad (markE o) mo
-  | .atomicStore o v mo => .atomicStore (markE o) (markE v) mo
-  | .atomicExchange o v mo => .atomicExchange (markE o) (markE v) mo
+  | .atomicLoad o mo bf => .atomicLoad (markE o) mo bf
+  | .atomicStore o v mo bf => .atomicStore (markE o) (markE v) mo bf
+  | .atomicExchange o v mo bf => .atomicExchange (markE o) (markE v) mo bf
   | .atomicRMW op o v old mo => .atomicRMW op (markE o) (markE v) old mo
-  | .atomicCompareExchange o e d w s f => .atomicCompareExchange (markE o) (markE e) (markE d) w s f
+  | .atomicCompareExchange o e d w s f bf => .atomicCompareExchange (markE o) (markE e) (markE d) w s f bf
 
 partial def markStep : InitStep → InitStep
   | .store p v => .store p (markE v)
@@ -230,11 +230,11 @@ partial def evE (deep : Bool) (e : Expr) (acc : Evidence) : Evidence :=
   | .atomicFence _ | .atomicSignalFence _ => acc
   | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _
-  | .atomicLoad x _ => evE deep x acc
+  | .atomicLoad x _ _ => evE deep x acc
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _
   | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
-  | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _
+  | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _
   | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b => evE deep b (evE deep a acc)
   | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b | .vmPtrCompoundAssign c a b _
   | .atomicCompareExchange c a b .. => evE deep b (evE deep a (evE deep c acc))

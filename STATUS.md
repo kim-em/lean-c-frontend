@@ -922,6 +922,21 @@ requirement `hardwarefloat`).
   type that sets no bound of its own (`typedef Row Alias;`) is now rejected
   (`stmt.jump-into-vm-scope`), as is one into any other variably modified
   identifier's. Such a typedef still has no statement in the AST.
+- Atomic buffer forms (#154; decision 36, the AST modified in place in
+  version 1): `atomicLoad`, `atomicStore`, `atomicExchange` and
+  `atomicCompareExchange` have a new last field `buffer : Bool`, in JSON
+  the optional member `"buffer": true` (absent means `false`). It marks
+  the forms of GCC's generic builtins (`__atomic_load`, `__atomic_store`,
+  `__atomic_exchange`, `__atomic_compare_exchange`), which copy bytes:
+  indeterminate bytes, and a `_Bool`'s bytes other than 0 and 1, are
+  copied, not read as values (`docs/AST.md`, *Atomic operations*). With
+  `buffer`, the value operand (`val`, `desired`) is the lvalue conversion
+  of the buffer, which `WellTyped` now requires. A backend may implement a
+  buffer form as a typed access of an object only where the bytes are a
+  value of the type; the interpreter copies the bytes, and `--emit=c`
+  prints the generic builtin. Documents written before have no `buffer`
+  members, so they decode as typed accesses, their meaning then:
+  regenerate them.
 - Declaration points (#60; no new constructor, JSON stays at version 1):
   every automatic object declared without an initialiser now has a
   `Stmt.init name #[]` statement where it is declared (C17 6.8p3). Before,

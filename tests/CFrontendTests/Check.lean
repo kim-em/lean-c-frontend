@@ -1008,8 +1008,35 @@ def discardTests : List TestCase :=
    reject "__builtin_memcpy with a const int constant size"
      (dMemcpy (ptr voidT) (n := dSize (ic 16 (.mk (.int .int) { const := true } none))))]
 
+/-! ## The `buffer` forms of the atomic nodes (#154) -/
+
+/-- `void f(int x) { int y; ... }`, with `stmt` on `y` and `x`. -/
+def atomicBody (s : Stmt) : Program :=
+  prog #[fn "f" (.mk voidT [intT] false true) #[param "x" intT] #[var "y" intT]
+    (some (.block #["y"] #[s, .ret none]))]
+def yL := local_ "y" intT
+def xL := local_ "x" intT
+
+def bufferTests : List TestCase :=
+  [pass "a buffer store of a buffer's lvalue conversion"
+     (atomicBody (.expr (e (.atomicStore yL (rd xL) .seqCst true) voidT))),
+   pass "a store that is not a buffer form, of a constant"
+     (atomicBody (.expr (e (.atomicStore yL (ic 1) .seqCst false) voidT))),
+   reject "a buffer store of a constant"
+     (atomicBody (.expr (e (.atomicStore yL (ic 1) .seqCst true) voidT))),
+   pass "a buffer exchange of a buffer's lvalue conversion"
+     (atomicBody (.expr (e (.atomicExchange yL (rd xL) .seqCst true) intT))),
+   reject "a buffer exchange of a constant"
+     (atomicBody (.expr (e (.atomicExchange yL (ic 1) .seqCst true) intT))),
+   pass "a buffer compare-exchange of a buffer's lvalue conversion"
+     (atomicBody (.expr (e (.atomicCompareExchange yL xL (rd xL) false .seqCst .seqCst true)
+       (ty (.int .bool))))),
+   reject "a buffer compare-exchange of a constant"
+     (atomicBody (.expr (e (.atomicCompareExchange yL xL (ic 1) false .seqCst .seqCst true)
+       (ty (.int .bool)))))]
+
 def suites : List (String × List TestCase) :=
-  [("checker: common symbols", commonTests), ("checker: int f(int x)", addOneTests), ("checker: static initialisers", initTests),
+  [("checker: atomic buffer forms", bufferTests), ("checker: common symbols", commonTests), ("checker: int f(int x)", addOneTests), ("checker: static initialisers", initTests),
    ("checker: bit-fields", bitTests),
    ("checker: bit-field promotion", bitPromotionTests), ("checker: calls", callTests),
    ("checker: jumps", jumpTests), ("checker: statement expressions", seTests),

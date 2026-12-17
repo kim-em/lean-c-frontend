@@ -573,12 +573,12 @@ instance : Decidable (VaArgOK Γ ap T cat) := by unfold VaArgOK; infer_instance
 instance : Decidable (AtomicObjOK Γ x) := by
   unfold AtomicObjOK; repeat' (first | infer_instance | split)
 instance : Decidable (AtomicLoadOK Γ x o T cat) := by unfold AtomicLoadOK; infer_instance
-instance : Decidable (AtomicStoreOK Γ x v o T cat) := by unfold AtomicStoreOK; infer_instance
-instance : Decidable (AtomicExchangeOK Γ x v T cat) := by unfold AtomicExchangeOK; infer_instance
+instance : Decidable (AtomicStoreOK Γ x v o b T cat) := by unfold AtomicStoreOK; infer_instance
+instance : Decidable (AtomicExchangeOK Γ x v b T cat) := by unfold AtomicExchangeOK; infer_instance
 instance : Decidable (RMWOpOK Γ op A v) := by
   unfold RMWOpOK; repeat' (first | infer_instance | split)
 instance : Decidable (AtomicRMWOK Γ op x v T cat) := by unfold AtomicRMWOK; infer_instance
-instance : Decidable (AtomicCmpxchgOK Γ x e d s f T cat) := by unfold AtomicCmpxchgOK; infer_instance
+instance : Decidable (AtomicCmpxchgOK Γ x e d s f b T cat) := by unfold AtomicCmpxchgOK; infer_instance
 instance : Decidable (FenceOK T cat) := by unfold FenceOK; infer_instance
 instance : Decidable (StmtExprValueOK v T cat) := by
   unfold StmtExprValueOK; repeat' (first | infer_instance | split)
@@ -1438,20 +1438,20 @@ def checkExpr (C : Ctx) : Expr → Check
         (C.fnMsg s!"compound literal '{n}': not in scope or wrong type (6.5.2.5)")
       checkSteps C v.type.ty loc init
     | none => failAt loc (C.fnMsg s!"compound literal '{n}' is not an object of the function")
-  | .mk (.atomicLoad x o) T cat loc => do
+  | .mk (.atomicLoad x o _) T cat loc => do
     common C T cat loc
     req (decide (AtomicLoadOK C.env x o T cat)) loc
       (C.fnMsg s!"atomic load ({o.name}): not a lock-free object, a load order, or its value type (7.17.7.2)")
     checkExpr C x
-  | .mk (.atomicStore x v o) T cat loc => do
+  | .mk (.atomicStore x v o b) T cat loc => do
     common C T cat loc
-    req (decide (AtomicStoreOK C.env x v o T cat) && !constTyB C.consts x.ty) loc
+    req (decide (AtomicStoreOK C.env x v o b T cat) && !constTyB C.consts x.ty) loc
       (C.fnMsg s!"atomic store ({o.name}): not a modifiable lock-free object, a store order, or the value type (7.17.7.1)")
     checkExpr C x
     checkExpr C v
-  | .mk (.atomicExchange x v _) T cat loc => do
+  | .mk (.atomicExchange x v _ b) T cat loc => do
     common C T cat loc
-    req (decide (AtomicExchangeOK C.env x v T cat) && !constTyB C.consts x.ty) loc
+    req (decide (AtomicExchangeOK C.env x v b T cat) && !constTyB C.consts x.ty) loc
       (C.fnMsg "atomic exchange: not a modifiable lock-free object, or the value type (7.17.7.3)")
     checkExpr C x
     checkExpr C v
@@ -1461,9 +1461,9 @@ def checkExpr (C : Ctx) : Expr → Check
       (C.fnMsg "atomic read-modify-write: not a modifiable lock-free object, or the operation, operand or computation type is wrong (7.17.7.5)")
     checkExpr C x
     checkExpr C v
-  | .mk (.atomicCompareExchange x e d _ s f) T cat loc => do
+  | .mk (.atomicCompareExchange x e d _ s f b) T cat loc => do
     common C T cat loc
-    req (decide (AtomicCmpxchgOK C.env x e d s f T cat) && !constTyB C.consts x.ty &&
+    req (decide (AtomicCmpxchgOK C.env x e d s f b T cat) && !constTyB C.consts x.ty &&
         !constTyB C.consts e.ty) loc
       (C.fnMsg s!"atomic compare-exchange ({s.name}, {f.name}): the objects, value types or orders are wrong (7.17.7.4)")
     checkExpr C x

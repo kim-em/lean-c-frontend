@@ -262,7 +262,7 @@ def mainResult : Expr :=
     (int 43 (a 13 34 296)) (a 13 31 293)
   let c2 := eq .double (call "half" halfType #[dbl bits5 (a 13 45 307)] (a 13 40 302) (a 13 44 306))
     (dbl bits2_5 (a 13 53 315)) (a 13 50 312)
-  let c3 := eq (.signed 64) (rv (.atomicLoad (glob "hits" atomicLongT (a 13 60 322)) .seqCst) longT (a 13 60 322))
+  let c3 := eq (.signed 64) (rv (.atomicLoad (glob "hits" atomicLongT (a 13 60 322)) .seqCst false) longT (a 13 60 322))
     (conv .usualArith longT (int 2 (a 13 68 330))) (a 13 65 327)
   let c4 := eq (.signed 32) (load (glob "ticks" intT (a 13 73 335))) (int 8 (a 13 82 344)) (a 13 79 341)
   rv (.cond (and_ (and_ (and_ c1 c2 (a 13 37 299)) c3 (a 13 57 319)) c4 (a 13 70 332))

@@ -29,10 +29,10 @@ mutual
 partial def exprs (x : Expr) : List Expr :=
   let kids : List Expr := match x.node with
     | .conv _ a _ _ | .unary _ _ a | .logNot a | .deref a _ | .addrOf a | .member a _ _ | .bitField a _ _
-    | .vaArg a | .incDec _ _ a _ _ _ | .ptrIncDec _ _ a _ | .atomicLoad a _ => [a]
+    | .vaArg a | .incDec _ _ a _ _ _ | .ptrIncDec _ _ a _ | .atomicLoad a _ _ => [a]
     | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
     | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
-    | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ => [a, b]
+    | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ => [a, b]
     | .vmPtrIncDec _ _ a b | .vlaBoundExpr _ a b => [a, b]
     | .cond a b c | .atomicCompareExchange a b c .. | .vmPtrAdd a b c _ | .vmPtrDiff a b c
     | .vmPtrCompoundAssign a b c _ => [a, b, c]
@@ -104,6 +104,13 @@ def isRMW : ExprNode → Bool | .atomicRMW .. => true | _ => false
 def isXchg : ExprNode → Bool | .atomicExchange .. => true | _ => false
 def isCas : ExprNode → Bool | .atomicCompareExchange .. => true | _ => false
 def isCall : ExprNode → Bool | .call .. => true | _ => false
+
+/-- Whether an atomic node's `buffer` flag is `b`. -/
+def isBuffer (b : Bool) (x : Expr) : Bool :=
+  match x.node with
+  | .atomicLoad _ _ f | .atomicStore _ _ _ f | .atomicExchange _ _ _ f
+  | .atomicCompareExchange _ _ _ _ _ _ f => f == b
+  | _ => false
 
 /-- 30 nested `__auto_type` declarations in statement expressions: each
 initialiser is elaborated once, not once per level of inference. -/
@@ -287,13 +294,13 @@ def elabTests : List TestCase :=
      (·.node matches .compoundAssign .bitOr (.unsigned 32) _ _ ⟨.int .uint, _, _⟩ .assign .assign _),
    shape "__atomic_clear of a volatile object stores through a volatile lvalue (#144)"
      "volatile _Atomic _Bool flag; void f(void) { __atomic_clear(&flag, 5); }" "f" isStore
-     (fun x => match x.node with | .atomicStore o _ _ => o.ty.quals.volatile | _ => false),
+     (fun x => match x.node with | .atomicStore o _ _ _ => o.ty.quals.volatile | _ => false),
    shape "__atomic_test_and_set of a volatile object exchanges through a volatile lvalue (#144)"
      "volatile _Bool flag; _Bool f(void) { return __atomic_test_and_set(&flag, 5); }" "f" isXchg
-     (fun x => match x.node with | .atomicExchange o _ _ => o.ty.quals.volatile | _ => false),
+     (fun x => match x.node with | .atomicExchange o _ _ _ => o.ty.quals.volatile | _ => false),
    shape "__atomic_clear of an object that is not volatile does not access a volatile lvalue"
      "_Bool flag; void f(void) { __atomic_clear(&flag, 5); }" "f" isStore
-     (fun x => match x.node with | .atomicStore o _ _ => !o.ty.quals.volatile | _ => false),
+     (fun x => match x.node with | .atomicStore o _ _ _ => !o.ty.quals.volatile | _ => false),
    addressOperandUnsigned "int *p; void f(void) { __atomic_fetch_add(&p, -4, 0); }" "f",
    addressOperandUnsigned "int *p, *q; void f(void) { __atomic_fetch_sub(&p, q, 0); }" "f",
    addressOperandUnsigned "_Atomic(char *) p; void f(int n) { __atomic_add_fetch(&p, -n, 5); }" "f",
@@ -302,7 +309,7 @@ def elabTests : List TestCase :=
      (· matches .comma (.mk (.conv .toVoid ..) ..) (.mk (.intConst 1) ..)) (fun _ => true),
    shape "__atomic_clear of an atomic_flag with memory_order_consume is a seq_cst store (#149)"
      "typedef _Atomic struct { _Bool v; } flag_t; flag_t b; void f(void) { __atomic_clear(&b, 1); }" "f" isStore
-     (·.node matches .atomicStore _ _ .seqCst) ["atomic.clear-consume"],
+     (·.node matches .atomicStore _ _ .seqCst _) ["atomic.clear-consume"],
    diag "__atomic_clear of a _Bool with memory_order_consume is rejected (#149)"
      "_Bool b; void f(void) { __atomic_clear(&b, 1); }" "atomic.invalid-order",
    noNode "__atomic_is_lock_free does not evaluate p++, as GCC (#147)"
@@ -332,6 +339,24 @@ def elabTests : List TestCase :=
    shape "the weak argument of a 16-byte generic compare-exchange is evaluated"
      "struct s { char b[16]; } o, e, d; int f(int n) { return __atomic_compare_exchange(&o, &e, &d, n++, 5, 5); }" "f"
      (· matches .incDec ..) (fun _ => true),
+   shape "a generic load of a _Bool is a buffer form, copying its bytes (#154)"
+     "_Bool x, out; void f(void) { __atomic_load(&x, &out, 0); }" "f" isLoad (isBuffer true),
+   shape "a generic store of a _Bool is a buffer form (#154)"
+     "_Bool x, v; void f(void) { __atomic_store(&x, &v, 5); }" "f" isStore (isBuffer true),
+   shape "a generic load of an int is a buffer form (#154)"
+     "int x, out; void f(void) { __atomic_load(&x, &out, 0); }" "f" isLoad (isBuffer true),
+   shape "a generic exchange is a buffer form (#154)"
+     "int x, v, r; void f(void) { __atomic_exchange(&x, &v, &r, 5); }" "f" isXchg (isBuffer true),
+   shape "a generic compare-exchange is a buffer form (#154)"
+     "int x, e, d; _Bool f(void) { return __atomic_compare_exchange(&x, &e, &d, 0, 5, 5); }" "f" isCas
+     (isBuffer true),
+   shape "__atomic_store_n is not a buffer form"
+     "int x; void f(int v) { __atomic_store_n(&x, v, 5); }" "f" isStore (isBuffer false),
+   shape "__atomic_load_n is not a buffer form"
+     "int x; int f(void) { return __atomic_load_n(&x, 5); }" "f" isLoad (isBuffer false),
+   shape "__atomic_compare_exchange_n is not a buffer form"
+     "int x; _Bool f(int *e) { return __atomic_compare_exchange_n(&x, e, 1, 0, 5, 5); }" "f" isCas
+     (isBuffer false),
    diag "an atomic short parameter conflicts with an unprototyped declaration (#159)"
      "int f(); int f(_Atomic short);" "decl.conflicting-types",
    knrIncoming "an old-style atomic parameter promotes to the atomic version of its base's promotion (#143)"
@@ -355,10 +380,10 @@ def elabTests : List TestCase :=
      isRMW (·.node matches .atomicRMW (.ptrAdd 4 false true) _ _ true .seqCst),
    shape "__c11_atomic_init is a relaxed store"
      "_Atomic int x; void f(void) { __c11_atomic_init(&x, 1); }" "f" isStore
-     (·.node matches .atomicStore _ _ .relaxed),
+     (·.node matches .atomicStore _ _ .relaxed _),
    shape "__c11_atomic_compare_exchange_weak is a weak compare-exchange"
      "_Atomic int x; _Bool f(int *e) { return __c11_atomic_compare_exchange_weak(&x, e, 2, 4, 2); }" "f" isCas
-     (·.node matches .atomicCompareExchange _ _ _ true .acqRel .acquire),
+     (·.node matches .atomicCompareExchange _ _ _ true .acqRel .acquire _),
    diag "__c11_atomic_load needs a pointer to an _Atomic type"
      "int x; int f(void) { return __c11_atomic_load(&x, 5); }" "atomic.operand-type",
    shape "a memory order evaluated at run time is passed to libatomic"
@@ -400,10 +425,10 @@ def elabTests : List TestCase :=
          | .ok () => none },
    shape "reading an _Atomic int is a seq_cst load of int"
      "_Atomic int x; int f(void) { return x; }" "f" isLoad fun x =>
-       x.node matches .atomicLoad _ .seqCst && x.ty.ty == .int .int && x.cat == .rvalue,
+       x.node matches .atomicLoad _ .seqCst _ && x.ty.ty == .int .int && x.cat == .rvalue,
    shape "assignment to an _Atomic int is a seq_cst store whose value is the int"
      "_Atomic int x; int f(void) { return x = 1; }" "f" isStore fun x =>
-       x.node matches .atomicStore _ _ .seqCst && x.ty.ty == .int .int,
+       x.node matches .atomicStore _ _ .seqCst _ && x.ty.ty == .int .int,
    shape "x += 2 is a read-modify-write giving the new value"
      "_Atomic long x; long f(void) { return x += 2; }" "f" isRMW fun x =>
        match x.node with
@@ -433,14 +458,14 @@ def elabTests : List TestCase :=
        x.node matches .atomicRMW (.ptrAdd 1 false true) _ _ false .seqCst,
    shape "__sync_lock_test_and_set is an acquire exchange"
      "int i; int f(void) { return __sync_lock_test_and_set(&i, 1); }" "f" isXchg fun x =>
-       x.node matches .atomicExchange _ _ .acquire,
+       x.node matches .atomicExchange _ _ .acquire _,
    shape "__atomic_compare_exchange_n keeps both orders"
      "int i, e; int f(void) { return __atomic_compare_exchange_n(&i, &e, 1, 1, 4, 2); }" "f" isCas fun x =>
-       x.node matches .atomicCompareExchange _ _ _ true .acqRel .acquire && x.ty.ty == .int .bool,
+       x.node matches .atomicCompareExchange _ _ _ true .acqRel .acquire _ && x.ty.ty == .int .bool,
    shape "__sync_val_compare_and_swap's expected value is a compound literal (an operand)"
      "long l; long f(void) { return __sync_val_compare_and_swap(&l, 1, 2); }" "f" isCas fun x =>
        match x.node with
-       | .atomicCompareExchange _ ex _ false .seqCst .seqCst => (ex.node matches .compoundLit ..)
+       | .atomicCompareExchange _ ex _ false .seqCst .seqCst _ => (ex.node matches .compoundLit ..)
        | _ => false,
    check "_Atomic struct of 8 chars has alignment 8" (
      let (p, ds) := elabSrc "struct S { char c[8]; }; _Atomic struct S s;"
@@ -495,31 +520,31 @@ def ga (q : QualType := aInt) : Expr := lv (.var (.global "a")) q
 def checkTests : List TestCase :=
   [reject "atomic load of a packed member"
      (withA (ty (.composite 0))
-       (e (.atomicLoad (lv (.member (ga (ty (.composite 0))) 0 1) intT) .seqCst) intT) intT #[packedP]),
+       (e (.atomicLoad (lv (.member (ga (ty (.composite 0))) 0 1) intT) .seqCst false) intT) intT #[packedP]),
    pass "atomic load of an aligned member"
      (withA (ty (.composite 0))
-       (e (.atomicLoad (lv (.member (ga (ty (.composite 0))) 0 1) intT) .seqCst) intT) intT
+       (e (.atomicLoad (lv (.member (ga (ty (.composite 0))) 0 1) intT) .seqCst false) intT) intT
        #[alignedP]),
-   pass "atomic load" (withA aInt (e (.atomicLoad (ga) .seqCst) intT)),
+   pass "atomic load" (withA aInt (e (.atomicLoad (ga) .seqCst false) intT)),
    reject "plain read of an atomic object" (withA aInt (e (.conv .lvalue (ga) false false) intT)),
    reject "plain read of an atomic object, typed atomic" (withA aInt (e (.conv .lvalue (ga) false false) aInt)),
-   reject "atomic load with a release order" (withA aInt (e (.atomicLoad (ga) .release) intT)),
-   reject "atomic load of the wrong type" (withA aInt (e (.atomicLoad (ga) .seqCst) longT) longT),
+   reject "atomic load with a release order" (withA aInt (e (.atomicLoad (ga) .release false) intT)),
+   reject "atomic load of the wrong type" (withA aInt (e (.atomicLoad (ga) .seqCst false) longT) longT),
    reject "atomic type with the wrong alignment"
-     (withA (ty (.atomic (.int .int) 4 2)) (e (.atomicLoad (ga (ty (.atomic (.int .int) 4 2))) .seqCst) intT)),
+     (withA (ty (.atomic (.int .int) 4 2)) (e (.atomicLoad (ga (ty (.atomic (.int .int) 4 2))) .seqCst false) intT)),
    reject "atomic type of an atomic type"
      (let q := ty (.atomic (.atomic (.int .int) 4 4) 4 4)
-      withA q (e (.atomicLoad (ga q) .seqCst) intT)),
-   pass "atomic load of a plain int" (withA intT (e (.atomicLoad (ga intT) .acquire) intT)),
+      withA q (e (.atomicLoad (ga q) .seqCst false) intT)),
+   pass "atomic load of a plain int" (withA intT (e (.atomicLoad (ga intT) .acquire false) intT)),
    reject "atomic load of a 3-byte structure, which is not lock-free"
      (let q := ty (.atomic (.composite 0) 3 1)
-      withA q (e (.atomicLoad (ga q) .seqCst) (ty (.composite 0))) (ty (.composite 0)) #[s3]),
-   pass "atomic store, valued" (withA aInt (e (.atomicStore (ga) (ic 1) .release) intT)),
-   reject "atomic store with an acquire order" (withA aInt (e (.atomicStore (ga) (ic 1) .acquire) intT)),
-   reject "atomic store to a const object" (withA caInt (e (.atomicStore (ga caInt) (ic 1) .seqCst) intT)),
+      withA q (e (.atomicLoad (ga q) .seqCst false) (ty (.composite 0))) (ty (.composite 0)) #[s3]),
+   pass "atomic store, valued" (withA aInt (e (.atomicStore (ga) (ic 1) .release false) intT)),
+   reject "atomic store with an acquire order" (withA aInt (e (.atomicStore (ga) (ic 1) .acquire false) intT)),
+   reject "atomic store to a const object" (withA caInt (e (.atomicStore (ga caInt) (ic 1) .seqCst false) intT)),
    reject "atomic store of a value of another type"
-     (withA aInt (e (.atomicStore (ga) (ic 1 longT) .seqCst) intT)),
-   pass "atomic exchange" (withA aInt (e (.atomicExchange (ga) (ic 1) .acqRel) intT)),
+     (withA aInt (e (.atomicStore (ga) (ic 1 longT) .seqCst false) intT)),
+   pass "atomic exchange" (withA aInt (e (.atomicExchange (ga) (ic 1) .acqRel false) intT)),
    pass "atomic add in unsigned int"
      (withA aInt (e (.atomicRMW (.arith .add (.unsigned 32) uintT .assign .assign) (ga) (ic 1 uintT) true .seqCst) intT)),
    reject "atomic add tagged at the wrong kind"
@@ -529,17 +554,17 @@ def checkTests : List TestCase :=
    pass "compare-exchange"
      (prog #[fn "f" (.mk intT [] false true) #[] #[var "x" intT]
        (some (.block #["x"] #[.ret (some (e (.conv .assign
-         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .seqCst .acquire) (ty (.int .bool))) false false)
+         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .seqCst .acquire false) (ty (.int .bool))) false false)
          intT))]))] #[gvar "a" aInt none]),
    reject "compare-exchange with a failure order stronger than the success order"
      (prog #[fn "f" (.mk intT [] false true) #[] #[var "x" intT]
        (some (.block #["x"] #[.ret (some (e (.conv .assign
-         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .relaxed .seqCst) (ty (.int .bool))) false false)
+         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .relaxed .seqCst false) (ty (.int .bool))) false false)
          intT))]))] #[gvar "a" aInt none]),
    reject "compare-exchange with an acquire failure order after a consume success order"
      (prog #[fn "f" (.mk intT [] false true) #[] #[var "x" intT]
        (some (.block #["x"] #[.ret (some (e (.conv .assign
-         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .consume .acquire) (ty (.int .bool))) false false)
+         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .consume .acquire false) (ty (.int .bool))) false false)
          intT))]))] #[gvar "a" aInt none]),
    reject "a pointer to an atomic void"
      (withGlobals #[gvar "p" (ptr (ty (.atomic .void 4 4))) none]),
@@ -551,7 +576,7 @@ def checkTests : List TestCase :=
      (withA aInt (e (.atomicRMW (.arith .shr (.unsigned 32) uintT .assign .assign) (ga) (ic 1) false .seqCst) intT)),
    reject "compare-exchange with an rvalue expected value"
      (withA aInt (e (.conv .assign
-       (e (.atomicCompareExchange (ga) (ic 1) (ic 2) false .seqCst .seqCst) (ty (.int .bool))) false false) intT)),
+       (e (.atomicCompareExchange (ga) (ic 1) (ic 2) false .seqCst .seqCst false) (ty (.int .bool))) false false) intT)),
    pass "fence" (prog #[fn "f" (.mk voidT [] false true) #[] #[]
      (some (.block #[] #[.expr (e (.atomicFence .seqCst) voidT), .ret none]))]),
    reject "fence of a non-void type" (prog #[fn "f" (.mk voidT [] false true) #[] #[]

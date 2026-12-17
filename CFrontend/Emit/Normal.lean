@@ -181,6 +181,7 @@ def fenvOperand (p : Program) (t : Target) (x : Expr) : Expr :=
 
 /-- The `fenvAccess` flag, printed. -/
 def fenvStr (fe : Bool) : String := if fe then ".fenv" else ""
+def bufStr (b : Bool) : String := if b then ".buffer" else ""
 
 def strings (p : Program) : Strings := Id.run do
   let mut m : Std.HashMap String (IntKind × Array Nat) := {}
@@ -768,9 +769,9 @@ partial def px (e : Expr) : B String := do
       | none => pure #[]
     let lc ← localsLine locals
     return "({ " ++ "; ".intercalate (ls ++ vs ++ lc).toList ++ " })"
-  | .atomicLoad x o => return s!"(atomic-load.{o.name} {← px x})"
-  | .atomicStore x v o => return s!"(atomic-store.{o.name} {← px x} {← px v})"
-  | .atomicExchange x v o => return s!"(atomic-xchg.{o.name} {← px x} {← px v})"
+  | .atomicLoad x o bf => return s!"(atomic-load.{o.name}{bufStr bf} {← px x})"
+  | .atomicStore x v o bf => return s!"(atomic-store.{o.name}{bufStr bf} {← px x} {← px v})"
+  | .atomicExchange x v o bf => return s!"(atomic-xchg.{o.name}{bufStr bf} {← px x} {← px v})"
   | .atomicRMW op x v old o =>
     let ops ← match op with
       | .arith a k ct _ _ fe => pure s!"{arithOpName a}.{arithKindStr k}{fenvStr fe} {← tyB ct}"
@@ -778,8 +779,8 @@ partial def px (e : Expr) : B String := do
       | .ptrAdd n sub addr => pure s!"ptr{if sub then "-" else "+"}.{n}{if addr then ".address" else ""}"
       | .intPtrAdd n _ => pure s!"int+ptr.{n}"
     return s!"(atomic-rmw {ops}{if old then " fetch-old" else ""}.{o.name} {← px x} {← px v})"
-  | .atomicCompareExchange x ex d w s f =>
-    return s!"(atomic-cas{if w then "-weak" else ""}.{s.name}.{f.name} {← px x} {← px ex} {← px d})"
+  | .atomicCompareExchange x ex d w s f bf =>
+    return s!"(atomic-cas{if w then "-weak" else ""}.{s.name}.{f.name}{bufStr bf} {← px x} {← px ex} {← px d})"
   | .atomicFence o => return s!"(fence.{o.name})"
   | .atomicSignalFence o => return s!"(signal-fence.{o.name})"
 
@@ -1048,7 +1049,7 @@ def bodyLines (f : FunctionDecl) (b : FunctionBody) : B (Array String) := do
       -- its non-atomic type, as elaborating the printed definition gives
       -- them.)
       let inV : Expr := .mk (.var (.local inName)) inc .lvalue default
-      let rd : Expr := if inc.ty.isAtomic then .mk (.atomicLoad inV .seqCst) inc.valueType .rvalue default
+      let rd : Expr := if inc.ty.isAtomic then .mk (.atomicLoad inV .seqCst false) inc.valueType .rvalue default
         else .mk (.conv .lvalue inV false false) inc.unqual .rvalue default
       let tgt := if prm.var.type.ty.isAtomic then prm.var.type.valueType else prm.var.type.unqual
       let x : Expr := .mk (.conv .cast rd true prm.fenvAccess) tgt .rvalue default

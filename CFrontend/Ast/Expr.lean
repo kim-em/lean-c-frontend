@@ -909,15 +909,25 @@ inductive ExprNode where
   designates: an lvalue of an atomic or non-atomic complete object type that
   is lock-free on the target. An rvalue of the object's non-atomic,
   unqualified type. The lvalue conversion of an `_Atomic` object is this node
-  with `seqCst` (6.3.2.1p2). -/
-  | atomicLoad (obj : Expr) (order : MemOrder)
+  with `seqCst` (6.3.2.1p2). With `buffer` (GCC's generic `__atomic_load`,
+  which copies bytes), the node is the right operand of an assignment
+  `*r = atomicLoad obj order true` whose left operand is the result buffer:
+  the object's bytes are copied into it, not its value. -/
+  | atomicLoad (obj : Expr) (order : MemOrder) (buffer : Bool)
   /-- An atomic store (7.17.7.1) of `val`, an rvalue of the object's
   non-atomic type. Of type `void` (`atomic_store`, `__atomic_store_n`), or,
   for assignment to an `_Atomic` object (`seqCst`, 6.5.16.1), of the
-  object's non-atomic type, with the stored value as its value. -/
-  | atomicStore (obj val : Expr) (order : MemOrder)
-  /-- An atomic exchange (7.17.7.3): stores `val` and yields the old value. -/
-  | atomicExchange (obj val : Expr) (order : MemOrder)
+  object's non-atomic type, with the stored value as its value. With
+  `buffer` (GCC's generic `__atomic_store`), `val` is the lvalue conversion
+  of a buffer of the object's non-atomic type, whose bytes are stored, not
+  read as a value; without it (`__atomic_store_n`, `__c11_atomic_store`,
+  assignment), `val` is a value passed as a function argument is. -/
+  | atomicStore (obj val : Expr) (order : MemOrder) (buffer : Bool)
+  /-- An atomic exchange (7.17.7.3): stores `val` and yields the old value.
+  With `buffer` (GCC's generic `__atomic_exchange`), `val` is as for
+  `atomicStore`, and the node is the right operand of an assignment to the
+  result buffer, which receives the old bytes (as for `atomicLoad`). -/
+  | atomicExchange (obj val : Expr) (order : MemOrder) (buffer : Bool)
   /-- An atomic read-modify-write (7.17.7.5, 6.5.16.2p3, 6.5.2.4p2): the
   new value is `op` applied to the old value and `val`; the result is the
   old value when `fetchOld` (`atomic_fetch_add`, postfix `++`), else the new
@@ -928,8 +938,11 @@ inductive ExprNode where
   stores `desired` (an rvalue of that type) with order `success`; if not,
   the observed value is written back to `expected`, and the object is
   accessed with order `failure`. `weak` may fail spuriously. The result
-  (`_Bool`) says whether the exchange happened. -/
+  (`_Bool`) says whether the exchange happened. With `buffer` (GCC's
+  generic `__atomic_compare_exchange`), `desired` is the lvalue conversion
+  of a buffer, whose bytes are stored, as for `atomicStore`. -/
   | atomicCompareExchange (obj expected desired : Expr) (weak : Bool) (success failure : MemOrder)
+      (buffer : Bool)
   /-- `atomic_thread_fence` (7.17.4.1); of type `void`. -/
   | atomicFence (order : MemOrder)
   /-- `atomic_signal_fence` (7.17.4.2): a fence between a thread and a
@@ -1138,14 +1151,14 @@ def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => false
   | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
-  | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ =>
+  | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
     Expr.namesLocal P e
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _
   | .intPtrAddAssign a b _ _
-  | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
+  | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ =>
     Expr.namesLocal P a || Expr.namesLocal P b
-  | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
     Expr.namesLocal P a || Expr.namesLocal P b || Expr.namesLocal P c
   | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
     Expr.namesLocal P a || Expr.namesLocal P b
@@ -1196,14 +1209,14 @@ def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => false
   | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
-  | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ =>
+  | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
     Expr.namesGlobal P e
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _
   | .intPtrAddAssign a b _ _
-  | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
+  | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ =>
     Expr.namesGlobal P a || Expr.namesGlobal P b
-  | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
     Expr.namesGlobal P a || Expr.namesGlobal P b || Expr.namesGlobal P c
   | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
     Expr.namesGlobal P a || Expr.namesGlobal P b
@@ -1270,8 +1283,8 @@ partial def foldE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) 
     | some v => r acc v
     | none => acc
   | .atomicFence _ | .atomicSignalFence _ => acc
-  | .atomicLoad x _ => r acc x
-  | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ => r (r acc a) b
+  | .atomicLoad x _ _ => r acc x
+  | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ => r (r acc a) b
   | .atomicCompareExchange a b d .. => r (r (r acc a) b) d
 
 partial def foldI {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) : InitStep → σ

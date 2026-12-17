@@ -2123,7 +2123,7 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     let (p, obj, vt, size, lf) ← atomicObjArg n args 0 1 false
     let o ← memOrderArg args[1]! false
     checkLoadOrder o n pos
-    if let (true, .const o) := (lf, o) then return some (mk (.atomicLoad obj o) vt)
+    if let (true, .const o) := (lf, o) then return some (mk (.atomicLoad obj o false) vt)
     return some (← genLoad p vt size o pos)
   | "__atomic_store_n" =>
     nargs 3
@@ -2131,14 +2131,14 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     let v ← atomicValArg args 1 vt
     let o ← memOrderArg args[2]! false
     checkStoreOrder o n pos
-    if let (true, .const o) := (lf, o) then return some (mk (.atomicStore obj v o) voidT)
+    if let (true, .const o) := (lf, o) then return some (mk (.atomicStore obj v o false) voidT)
     return some (← genStore p v size o pos)
   | "__atomic_exchange_n" =>
     nargs 3
     let (p, obj, vt, size, lf) ← atomicObjArg n args 0 1 true
     let v ← atomicValArg args 1 vt
     let o ← memOrderArg args[2]! false
-    if let (true, .const o) := (lf, o) then return some (mk (.atomicExchange obj v o) vt)
+    if let (true, .const o) := (lf, o) then return some (mk (.atomicExchange obj v o false) vt)
     return some (← genExchange p v vt size o pos)
   | "__atomic_compare_exchange_n" =>
     nargs 6
@@ -2154,7 +2154,7 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     let (pre, p, obj, e, d, s, f) ← unseqCas pos pre p obj e d s f
     let d ← castTo d.loc vt d
     if let (true, true, .const s, .const f) := (lf, typedBuf e vt, s, f) then
-      return some (withPre pre (mk (.atomicCompareExchange obj (derefAs e vt) d w s f) boolT))
+      return some (withPre pre (mk (.atomicCompareExchange obj (derefAs e vt) d w s f false) boolT))
     return some (withPre pre (← genCas p e d size s f pos))
   -- The generic forms: with typed buffers (`typedBuf`), constant orders and
   -- a lock-free object, the operation on the object; otherwise the
@@ -2167,7 +2167,7 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     checkLoadOrder o n pos
     if let (true, true, .const o) := (lf, typedBuf r vt, o) then
       let rd := derefAs r vt
-      return some (toVoid (mk (.assign rd (mk (.atomicLoad obj o) vt)) vt))
+      return some (toVoid (mk (.assign rd (mk (.atomicLoad obj o true) vt)) vt))
     return some (← libatomicCall "__atomic_load" #[← sizeArg size pos, voidPtr p, voidPtr r, o.expr pos] pos)
   | "__atomic_store" =>
     nargs 3
@@ -2176,7 +2176,7 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     let o ← memOrderArg args[2]! false
     checkStoreOrder o n pos
     if let (true, true, .const o) := (lf, typedBuf v vt, o) then
-      return some (mk (.atomicStore obj (readLvalue (derefAs v vt)) o) voidT)
+      return some (mk (.atomicStore obj (readLvalue (derefAs v vt)) o true) voidT)
     return some (← libatomicCall "__atomic_store" #[← sizeArg size pos, voidPtr p, voidPtr v, o.expr pos] pos)
   | "__atomic_exchange" =>
     nargs 4
@@ -2185,7 +2185,7 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     let r ← atomicBufArg n args 2 size true
     let o ← memOrderArg args[3]! false
     if let (true, true, true, .const o) := (lf, typedBuf v vt, typedBuf r vt, o) then
-      let x := mk (.atomicExchange obj (readLvalue (derefAs v vt)) o) vt
+      let x := mk (.atomicExchange obj (readLvalue (derefAs v vt)) o true) vt
       return some (toVoid (mk (.assign (derefAs r vt) x) vt))
     return some (← libatomicCall "__atomic_exchange"
       #[← sizeArg size pos, voidPtr p, voidPtr v, voidPtr r, o.expr pos] pos)
@@ -2207,7 +2207,7 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     let (pre, p, obj, e, d, s, f) ← unseqCas pos pre p obj e d s f
     if let (true, true, true, .const s, .const f) := (lf, typedBuf e vt, typedBuf d vt, s, f) then
       return some (withPre pre
-        (mk (.atomicCompareExchange obj (derefAs e vt) (readLvalue (derefAs d vt)) w s f) boolT))
+        (mk (.atomicCompareExchange obj (derefAs e vt) (readLvalue (derefAs d vt)) w s f true) boolT))
     return some (withPre pre (← libatomicCall "__atomic_compare_exchange"
       #[← sizeArg size pos, voidPtr p, voidPtr e, voidPtr d, s.expr pos, f.expr pos] pos))
   | "__atomic_test_and_set" | "__atomic_clear" =>
@@ -2247,8 +2247,8 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
           pure Ast.MemOrder.seqCst
         else pure o
       checkOrder o.isStoreOrder o n pos
-      return some (withPre pre (mk (.atomicStore obj (intConstE 0 .uchar pos) o) voidT))
-    let x := mk (.atomicExchange obj (intConstE 1 .uchar pos) o) ucharT
+      return some (withPre pre (mk (.atomicStore obj (intConstE 0 .uchar pos) o false) voidT))
+    let x := mk (.atomicExchange obj (intConstE 1 .uchar pos) o false) ucharT
     return some (withPre pre (conv .toBool x boolT))
   | "__atomic_thread_fence" | "__atomic_signal_fence" =>
     nargs 1
@@ -2283,7 +2283,7 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     -- unsequenced with the others); afterwards it holds the value the
     -- object had.
     let (lit, tmp) ← valueTemp old pos
-    let cas ← if lf then pure (mk (.atomicCompareExchange obj lit new false .seqCst .seqCst) boolT)
+    let cas ← if lf then pure (mk (.atomicCompareExchange obj lit new false .seqCst .seqCst false) boolT)
       else genCas p (mkE (.addrOf lit) (.ofType (.pointer vt)) .rvalue pos) new size (.const .seqCst) (.const .seqCst) pos
     if n == "__sync_bool_compare_and_swap" then return some cas
     return some (mk (.comma cas (readLvalue tmp)) vt)
@@ -2291,13 +2291,13 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     syncArgs 2
     let (p, obj, vt, size, lf) ← atomicObjArg n args 0 1 true
     let v ← atomicValArg args 1 vt
-    if lf then return some (mk (.atomicExchange obj v .acquire) vt)
+    if lf then return some (mk (.atomicExchange obj v .acquire false) vt)
     return some (← genExchange p v vt size (.const .acquire) pos)
   | "__sync_lock_release" =>
     syncArgs 1
     let (p, obj, vt, size, lf) ← atomicObjArg n args 0 1 true
     let z ← castTo pos vt (intConstE 0 .int pos)
-    if lf then return some (mk (.atomicStore obj z .release) voidT)
+    if lf then return some (mk (.atomicStore obj z .release false) voidT)
     return some (← genStore p z size (.const .release) pos)
   | "__sync_synchronize" =>
     nargs 0
@@ -2346,14 +2346,14 @@ partial def c11Builtin (pos : SrcPos) (n : String) (args : Array Syntax.Expr) : 
     nargs 2
     let (p, obj, vt, size, lf) ← object true
     let v ← value 1 vt
-    if lf then return mk (.atomicStore obj v .relaxed) voidT
+    if lf then return mk (.atomicStore obj v .relaxed false) voidT
     genStore p v size (.const .relaxed) pos
   | "__c11_atomic_load" =>
     nargs 2
     let (p, obj, vt, size, lf) ← object false
     let o ← memOrderArg args[1]! false
     checkLoadOrder o n pos
-    if let (true, .const o) := (lf, o) then return mk (.atomicLoad obj o) vt
+    if let (true, .const o) := (lf, o) then return mk (.atomicLoad obj o false) vt
     genLoad p vt size o pos
   | "__c11_atomic_store" =>
     nargs 3
@@ -2361,14 +2361,14 @@ partial def c11Builtin (pos : SrcPos) (n : String) (args : Array Syntax.Expr) : 
     let v ← value 1 vt
     let o ← memOrderArg args[2]! false
     checkStoreOrder o n pos
-    if let (true, .const o) := (lf, o) then return mk (.atomicStore obj v o) voidT
+    if let (true, .const o) := (lf, o) then return mk (.atomicStore obj v o false) voidT
     genStore p v size o pos
   | "__c11_atomic_exchange" =>
     nargs 3
     let (p, obj, vt, size, lf) ← object true
     let v ← value 1 vt
     let o ← memOrderArg args[2]! false
-    if let (true, .const o) := (lf, o) then return mk (.atomicExchange obj v o) vt
+    if let (true, .const o) := (lf, o) then return mk (.atomicExchange obj v o false) vt
     genExchange p v vt size o pos
   | "__c11_atomic_compare_exchange_strong" | "__c11_atomic_compare_exchange_weak" =>
     nargs 5
@@ -2387,7 +2387,7 @@ partial def c11Builtin (pos : SrcPos) (n : String) (args : Array Syntax.Expr) : 
     checkCasOrders s f n pos
     let weak := n == "__c11_atomic_compare_exchange_weak"
     if let (true, true, .const s, .const f) := (lf, typedBuf e vt, s, f) then
-      return mk (.atomicCompareExchange obj (derefAs e vt) d weak s f) boolT
+      return mk (.atomicCompareExchange obj (derefAs e vt) d weak s f false) boolT
     genCas p e d size s f pos
   | "__c11_atomic_thread_fence" | "__c11_atomic_signal_fence" =>
     nargs 1

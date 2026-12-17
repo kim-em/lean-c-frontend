@@ -253,7 +253,7 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
     requireLongDouble e.loc base
     let vt := e.ty.valueType
     if lockFreeObj (← get) e then
-      return mkE (.atomicLoad e .seqCst) vt .rvalue e.loc
+      return mkE (.atomicLoad e .seqCst false) vt .rvalue e.loc
     if (← getFn).isNone then return mkE (.conv .lvalue e false false) vt .rvalue e.loc
     let tmp ← atomicTemp vt e.loc
     let c ← libatomicCall "__atomic_load"
@@ -309,7 +309,7 @@ which `x` and `v` are evaluated unsequenced, as call arguments
 def atomicAssign (x v : AExpr) (pos : SrcPos) : ElabM AExpr := do
   let vt := x.ty.valueType
   if lockFreeObj (← get) x then
-    return mkE (.atomicStore x v .seqCst) vt .rvalue pos
+    return mkE (.atomicStore x v .seqCst false) vt .rvalue pos
   let some lay ← layoutOf? x.ty.ty | fail pos "expr.incomplete" "assignment to an object of incomplete type"
   if (← getFn).isNone then fail pos "expr.not-constant" "assignment outside a function"
   let (lit, tmp) ← valueTemp v pos
