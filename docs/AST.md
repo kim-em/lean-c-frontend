@@ -3063,7 +3063,15 @@ written with the suffix `L` (`__builtin_nanl("")` for a NaN).
    GCC lacks), the definition of a helper for each operation and type it
    uses, `__lean_cfront_elementwise_minimum_double` and the others
    (`Emit.Elementwise`), in a fixed order; each node is printed as a call of
-   its helper. A helper is `extern __inline__
+   its helper. A node with the `fenvAccess` flag calls the `_fenv` variant
+   (`__lean_cfront_elementwise_minimum_double_fenv`), whose definition is
+   printed as the output's definitions with the flag are (*The
+   floating-point environment*): in the scope of `#pragma STDC FENV_ACCESS
+   ON`, between the GCC pragmas that compile it without optimisation and
+   with `-frounding-math`; and the call is printed as an operation with the
+   flag is, its constant operands as reads of `volatile` objects and,
+   where its value is discarded, stored to a `volatile` object, so that GCC
+   keeps it and its exceptions at any optimisation level. A helper is `extern __inline__
    __attribute__((__gnu_inline__, __always_inline__))`: an inline
    definition only, which GCC inlines at every call (at `-O0` too) and
    never outputs, so the output defines no symbol for it, and with external
@@ -3073,11 +3081,13 @@ written with the suffix `L` (`__builtin_nanl("")` for a NaN).
    (which raises invalid only for a signalling NaN) and propagated with `+`
    (the first NaN operand, quietened, raising invalid for a signalling
    one), equal operands are ordered by their sign bits, and others by `<`
-   or `>`. Elaborating the output gives the helpers as functions (the
-   option is not needed) and the nodes as calls; printing that program
-   leaves the helpers' definitions out and prints the same text for the
-   helpers it calls. The helpers raise IEEE's exceptions in every scope,
-   so the nodes' `fenvAccess` flags are not printed.
+   or `>`; in the `_fenv` variant these operations have the flag, so they
+   raise IEEE's exceptions for the interpreter too. Elaborating the output
+   gives the helpers as functions (the option is not needed) and the nodes
+   as calls; printing that program turns the calls of the helpers it
+   defines back into the builtins (`Emit.Elementwise.raise`, with the flag
+   for the `_fenv` helpers), leaves the helpers' definitions out, and so
+   prints the same text.
 2. The enums, each with `_Static_assert`s on its size and signedness.
 3. A forward declaration of every structure and union, then their
    definitions, each followed by `_Static_assert`s on `sizeof`, `_Alignof`
@@ -3654,9 +3664,9 @@ normalisation:
 - the definitions of the helpers for the elementwise builtins (*Layout of
   the output*; `Emit.Elementwise.isHelper`: an `always_inline` inline
   definition only with external linkage, of a helper's name and type) are
-  not listed, and a direct call of one is the builtin (`--emit=decls`
-  prints both as the builtin, with its C name); neither has the
-  `fenvAccess` flag, which the call does not carry;
+  not listed, and a direct call of one is the builtin, with the
+  `fenvAccess` flag for a `_fenv` helper (`Emit.Elementwise.raise`), so the
+  flags are compared;
 - the casts the printer adds become `cast`-kind conversions (`pointerToPointer`,
   `nullToPointer`, `toBool` and `toVoid` keep their kind), and integer
   constants of types narrower than `int`, negative constants and floating

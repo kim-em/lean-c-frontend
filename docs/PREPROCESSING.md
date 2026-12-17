@@ -37,7 +37,7 @@ it and writes the preprocessed text. In order, the words are:
 | `-I DIR` … | the user's `-I` options, in order, each as two words, so that an empty operand is kept |
 | `-I DIR` … | the directories of `CPATH`, in order |
 | `-DNAME[=BODY]`, `-UNAME` … | the user's `-D` and `-U` options, in command-line order, after the predefined macros (so the user can override or remove any of them); an empty operand is passed as a separate word |
-| `-D__lean_cfront_no_libc_builtins`, `-D__lean_cfront_elementwise_builtins` | under `--reject=libc-builtin`, and with `--elementwise-builtins`, respectively: what `__has_builtin` answers for those builtins (see *Feature queries*) |
+| `-D__lean_cfront_no_libc_builtins` or `-U__lean_cfront_no_libc_builtins`, `-D__lean_cfront_elementwise_builtins` or `-U__lean_cfront_elementwise_builtins` | `-D` under `--reject=libc-builtin`, and with `--elementwise-builtins`, respectively, and `-U` otherwise, after the user's options, so that they cannot change it: what `__has_builtin` answers for those builtins (see *Feature queries*) |
 | `-include DIR/__lean_cfront_features.h` | the frontend's feature queries (see *Feature queries*), in the directory of its own headers |
 | `-include FILE` … | the user's `-include` options, in order |
 | `file.c` | the input; the output goes to standard output. `-` is the frontend's standard input, which is passed on to the host preprocessor; its locations are reported as `<stdin>` |
@@ -610,7 +610,8 @@ redefines them, as a system header so that the host does not warn:
   builtins (`Headers.libcBuiltins`) are defined only when the profile does not
   reject them (`--reject=libc-builtin`, under which they are unknown
   builtins): the frontend then passes `-D__lean_cfront_no_libc_builtins`
-  after the user's `-D` and `-U` options, and the header tests and
+  (and otherwise `-U__lean_cfront_no_libc_builtins`) after the user's `-D`
+  and `-U` options, and the header tests and
   undefines it, so the profile decides, whatever the user does with
   `__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__`, as in the built-in preprocessor,
   which answers from the profile (`InternalCpp.Config.noLibcBuiltins`);
@@ -618,8 +619,9 @@ redefines them, as a system header so that the host does not warn:
   (`__builtin_elementwise_{minimum,maximum,minimumnum,maximumnum}`,
   `Headers.elementwiseBuiltins`) are defined only with the option that
   accepts them (`--elementwise-builtins`, `Env.elementwiseBuiltins`): the
-  frontend then passes `-D__lean_cfront_elementwise_builtins` after the
-  user's `-D` and `-U` options, and the header tests and undefines it, so
+  frontend then passes `-D__lean_cfront_elementwise_builtins` (and
+  otherwise `-U__lean_cfront_elementwise_builtins`) after the user's `-D`
+  and `-U` options, and the header tests and undefines it, so
   the option alone decides, as in the built-in preprocessor
   (`InternalCpp.Config.elementwiseBuiltins`). Headers that test for them
   (Lean's `lean.h`) take their fallbacks without the option;

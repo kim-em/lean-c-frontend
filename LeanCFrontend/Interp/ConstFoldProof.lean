@@ -1178,7 +1178,7 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
                   simp only [show (⟨[x]⟩ : Array Expr) = #[x] from rfl, hev, bind_apply, forceInt,
                     pure_apply, Nat.sub_sub, Array.getElem!_eq_getD,
                     show (#[Value.int vx].getD 0 default) = Value.int vx from rfl, toBits_eq, hr]
-              exact ⟨he, planOK_leaf Γ _ _ rfl he hm⟩
+              exact ⟨he, planOK_leaf Γ _ _ (by cases b <;> rfl) he hm⟩
             · simp at h
           · simp at h
         · simp at h

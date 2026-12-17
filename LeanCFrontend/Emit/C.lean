@@ -222,7 +222,7 @@ structure EState where
   inFunction : Std.HashSet String := {}
   /-- The helpers of the elementwise builtins that the output calls
   (`Emit.Elementwise`), each once. -/
-  elementwise : Array (MinMaxOp × FloatKind) := #[]
+  elementwise : Array Elementwise.Helper := #[]
   /-- Whether an integer `+=` a pointer was printed (`intPtrAddAssign`,
   `AtomicRMWOp.intPtrAdd`), which GCC 14 and later reject without
   `-fpermissive` unless `-Wint-conversion` is disabled. -/
@@ -1569,12 +1569,7 @@ partial def peNode (e : Expr) : M (String × Bool) := do
   -- Through another name of the symbol: that name, which the output
   -- declares (`Program.sharedGlobals`, `Program.sharedFunctions`).
   | .var (.global _ (some n)) => return (n, false)
-  | .var (.global s none) =>
-    -- A helper of the elementwise builtins: its definition is printed.
-    if s.startsWith Elementwise.helperPrefix then
-      if let some h := Elementwise.helperOf? s then
-        modify fun st => if st.elementwise.contains h then st else { st with elementwise := st.elementwise.push h }
-    return (c.n.sym.getD s (mangle s), false)
+  | .var (.global s none) => return (c.n.sym.getD s (mangle s), false)
   | .stringLit s =>
     if c.inlineOnly || c.literalStrings then
       if let some sd := c.p.strings.find? (·.symbol == s) then
@@ -1776,6 +1771,16 @@ partial def peNode (e : Expr) : M (String × Bool) := do
       | .conv .functionDecay g _ _ => pe g
       | _ => pe f
     wrap (callee.1 ++ "(" ++ ", ".intercalate as ++ ")")
+  -- An elementwise builtin: a call of its helper (`_fenv` with the flag),
+  -- whose definition the output prints (`Emit.Elementwise`).
+  | .builtin (.elementwise op) args _ fe =>
+    match e.ty.ty with
+    | .float k =>
+      let h : Elementwise.Helper := (op, k, fe)
+      modify fun st => if st.elementwise.contains h then st else { st with elementwise := st.elementwise.push h }
+      let as ← args.toList.mapM fun a => return (← pe a).1
+      wrap (Elementwise.helperName h ++ "(" ++ ", ".intercalate as ++ ")")
+    | _ => builtin (.elementwise op) args op.builtinName
   | .builtin b args n _ => builtin b args n
   | .vaArg ap => wrap (castExt c e.ty.ty ++ "__builtin_va_arg(" ++ (← vaOperand ap) ++ ", " ++ typeName c e.ty ++ ")")
   | .compoundLit name steps =>
@@ -2116,7 +2121,7 @@ partial def builtin (b : Builtin) (args : Array Expr) (n : String) : M (String �
   | .overflowP .. => call b.defaultName as
   | .objectSize t _ => call b.defaultName (as ++ [toString t])
   | .vaArgPack | .vaArgPackLen => call b.defaultName []
-  -- Calls of the helpers (`lowerElementwise`).
+  -- (Printed as calls of the helpers, `peNode`.)
   | .elementwise _ => call b.defaultName as
 
 /-- The expressions that perform one initialisation step. -/
@@ -3973,19 +3978,6 @@ def libatomicNames : List String :=
   ["__atomic_load", "__atomic_store", "__atomic_exchange", "__atomic_compare_exchange",
    "__atomic_is_lock_free"]
 
-/-- The program with the elementwise builtins (`Builtin.elementwise`) as
-calls of the helpers that the output defines (`Emit.Elementwise`), and
-without the helpers' own definitions, which a program elaborated from the
-output has: the output prints the definitions of the helpers it calls. -/
-def lowerElementwise (p : Program) : Program :=
-  let r : Link.Remap :=
-    { comp := #[], enum := #[], sym := id,
-      builtin := fun b args t loc => match b, t.ty with
-        | .elementwise op, .float k => some (Elementwise.helperCall op k args loc)
-        | _, _ => none }
-  { p with functions := (p.functions.filter (!Elementwise.isHelper ·)).map fun f =>
-      if f.body.isSome then Link.mapFunction r f else f }
-
 def renameLibatomic (p : Program) : Program :=
   { p with functions := p.functions.map fun f =>
       if f.name == f.symbol && libatomicNames.contains f.name && f.definition matches .none then
@@ -4172,7 +4164,9 @@ def intConversionPragma : String := "GCC diagnostic ignored \"-Wint-conversion\"
 /-- Print an elaborated program as C (see the module documentation and
 `docs/AST.md`). -/
 def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
-  let p := renameLibatomic (lowerElementwise p)
+  -- (A program elaborated from the output: its helpers' calls as the
+  -- builtins, `Elementwise.raise`.)
+  let p := renameLibatomic (Elementwise.raise p)
   -- The other names of the symbols are declared after the entries, each
   -- with its own type and attributes and the `__asm__` label of the
   -- symbol; an inline definition among them is printed as the others are.
@@ -4334,7 +4328,7 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
   -- their order (`Elementwise.helpers`), so that printing the output again
   -- gives them again.
   for h in Elementwise.helpers do
-    if s1.elementwise.contains h then out := out ++ Elementwise.helperText h.1 h.2
+    if s1.elementwise.contains h then out := out ++ Elementwise.helperText fenvGccPragmas h
   if !asmMode then out := out ++ topPragmas
   let afterVa := out.size
   out := out ++ enumDefs ctx

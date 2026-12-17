@@ -27,7 +27,9 @@
 #   - the interpreter's programs (tests/interp/progs), which tests/emitc/run.sh
 #     compiles but does not run, run under qemu-aarch64 against their
 #     --emit=c round trip and their expect files (tests/aarch64/roundtrip.sh);
-#   - the integration fixtures (tests/integration/run.sh).
+#   - the integration fixtures (tests/integration/run.sh);
+#   - Clang's elementwise builtins (tests/elementwise/run.sh), but its parts
+#     that use the pinned Clang and lean.h, which are native only.
 #
 # AARCH64_CC names the cross compiler (default aarch64-linux-gnu-gcc), its
 # readelf and objcopy are TRIPLE-readelf and TRIPLE-objcopy for the triple
@@ -144,6 +146,7 @@ complex_interp() {
 run "complex arithmetic and the floating-point environment through the interpreter" complex_interp
 run "the interpreter's programs under qemu" env GCC="$CROSS" CFRONTEND_RUN="$RUN" "$ROOT/tests/aarch64/roundtrip.sh"
 run "integration fixtures" env GCC="$CROSS" CFRONTEND_RUN="$RUN" "$ROOT/tests/integration/run.sh"
+run "Clang's elementwise builtins" env GCC="$CROSS" NM="$TRIPLE-nm" READELF="$READELF" OBJCOPY="$OBJCOPY" CFRONTEND_RUN="$RUN" "$ROOT/tests/elementwise/run.sh"
 if [ ${#failed[@]} -ne 0 ]; then
   echo "-- aarch64 FAILED: ${failed[*]}"; exit 1
 fi

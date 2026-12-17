@@ -250,7 +250,10 @@ def check_file(binary, std, path):
             return [f"GCC failed:\n{r.stderr}"]
         sections, secinfo, symbols, relocs = elf(obj)
         cache = {}
-        defined = [s for s in symbols if s["section"] and s["type"] in ("OBJECT", "FUNC", "TLS")]
+        # (Not the private labels of Clang's string literals, `.L.str.N`,
+        # which are anonymous objects: addressed by section and offset.)
+        defined = [s for s in symbols if s["section"] and s["type"] in ("OBJECT", "FUNC", "TLS")
+                   and not s["name"].startswith(".L")]
         by_name = {}
         for s in defined:
             by_name.setdefault(base_name(s["name"]), []).append(s)
@@ -272,7 +275,7 @@ def check_file(binary, std, path):
             sec = None
             addr = r["addend"]
             named = [s for s in symbols if s["name"] == sym and s["section"]]
-            if named and named[0]["type"] in ("OBJECT", "FUNC", "TLS"):
+            if named and named[0]["type"] in ("OBJECT", "FUNC", "TLS") and not sym.startswith(".L"):
                 return ("sym", base_name(sym), addr)
             if named:  # a section symbol
                 sec = named[0]["section"]

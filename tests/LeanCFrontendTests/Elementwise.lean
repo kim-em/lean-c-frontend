@@ -225,41 +225,74 @@ def roundSrc : String :=
   "float c(float x, float y) { __builtin_elementwise_maximumnum(x, y); return __builtin_elementwise_maximumnum(x, 2.0f); }\n" ++
   "int main(void) { return a(1.0, 2.0) < b(1.0, 2.0) + c(1.0f, 0.0f); }\n"
 
+/-- A program whose only builtin is in a discarded-value position, so that
+the checker can refuse a changed node only by the builtin's own rule
+(`BuiltinOK`), not by a use of its value. -/
+def discardedSrc : String :=
+  "void d(double x, double y) { __builtin_elementwise_minimum(x, y); }\n"
+
+/-- The program with every elementwise builtin replaced by `f` of it. -/
+def mutateBuiltins (p : Program) (f : Expr → Option Expr) : Program :=
+  let r : Link.Remap := { comp := #[], enum := #[], sym := id, rewrite := some fun e =>
+    match e.node with
+    | .builtin (.elementwise _) .. => f e
+    | _ => none }
+  { p with functions := p.functions.map (Link.mapFunction r) }
+
+/-- Whether the checker refuses a program by the rule of an elementwise
+builtin. -/
+def refusedByBuiltin (p : Program) : Bool :=
+  match Check.checkWellTyped Target.x86_64_linux p with
+  | .error e => has e.msg "builtin __builtin_elementwise_minimum: wrong operands or result type"
+  | .ok () => false
+
+def checking : List TestCase :=
+  match prog envOn discardedSrc with
+  | none => [check "the discarded-builtin program elaborates" false]
+  | some p =>
+  -- Another result type than the operands'.
+  let retype := mutateBuiltins p fun e => match e.node with
+    | .builtin b args n fe => some (.mk (.builtin b args n fe) (.ofType (.float .float)) .rvalue e.loc)
+    | _ => none
+  -- `long double` operands and result.
+  let ld : QualType := .ofType (.float .longDouble)
+  let widen := mutateBuiltins p fun e => match e.node with
+    | .builtin b args n fe =>
+      some (.mk (.builtin b (args.map fun a => .mk (.conv .usualArith a false false) ld .rvalue a.loc) n fe)
+        ld .rvalue e.loc)
+    | _ => none
+  -- Operands of different types.
+  let mixed := mutateBuiltins p fun e => match e.node with
+    | .builtin b args n fe =>
+      some (.mk (.builtin b (args.modify 1 fun a => .mk (.conv .usualArith a false false)
+        (.ofType (.float .float)) .rvalue a.loc) n fe) e.ty .rvalue e.loc)
+    | _ => none
+  [check "the checker accepts the discarded builtin" (Check.checkWellTyped Target.x86_64_linux p matches .ok ()),
+   check "the builtin rule refuses a result type other than the operands'" (refusedByBuiltin retype),
+   check "the builtin rule refuses long double operands" (refusedByBuiltin widen),
+   check "the builtin rule refuses operands of different types" (refusedByBuiltin mixed)]
+
 def emitting : List TestCase :=
   let t := Target.x86_64_linux
   match prog envOn roundSrc with
   | none => [check "the round-trip program elaborates" false]
   | some p =>
   let out := Emit.emitC t Dialect.default p
-  -- The node with another result type, which the checker must refuse.
-  let retype (b : Builtin) (args : Array Expr) (_ : QualType) (loc : SrcPos) : Option Expr :=
-    match b with
-    | .elementwise op => some (.mk (.builtin (.elementwise op) args op.builtinName false)
-        (.ofType (.float .float)) .rvalue loc)
+  let unflagged := mutateBuiltins p fun e => match e.node with
+    | .builtin b args n _ => some (.mk (.builtin b args n false) e.ty .rvalue e.loc)
     | _ => none
-  let widen (b : Builtin) (args : Array Expr) (_ : QualType) (loc : SrcPos) : Option Expr :=
-    match b with
-    | .elementwise op =>
-      let ld : QualType := .ofType (.float .longDouble)
-      some (.mk (.builtin (.elementwise op) (args.map fun a => .mk (.conv .usualArith a false false) ld .rvalue a.loc)
-        op.builtinName false) ld .rvalue loc)
-    | _ => none
-  let r : Link.Remap := { comp := #[], enum := #[], sym := id, builtin := retype }
-  let bad := { p with functions := p.functions.map (Link.mapFunction r) }
-  let r2 : Link.Remap := { r with builtin := widen }
-  let bad2 := { p with functions := p.functions.map (Link.mapFunction r2) }
   [check "the checker accepts the elaborated program" (Check.checkWellTyped t p matches .ok ()),
-   check "the checker refuses a result type other than the operands'" (Check.checkWellTyped t bad matches .error _),
-   check "the checker refuses long double operands" (Check.checkWellTyped t bad2 matches .error _),
    check "the JSON encoding round-trips" (JsonCodec.roundTrip p matches .ok _),
    check "the JSON encoding names the operation"
      (has (JsonCodec.encodeString p) "{\"kind\":\"elementwise\",\"op\":\"minimumNumber\"}"),
    check "the output defines each helper it calls, once, and no other"
-     (Emit.Elementwise.helpers.all fun (op, k) =>
-       let n := (out.splitOn s!"extern __inline__ __attribute__((__gnu_inline__, __always_inline__)) {if k == .float then "float" else "double"} {Emit.Elementwise.helperName op k}(").length - 1
-       let used := [(MinMaxOp.minimum, FloatKind.double), (.maximum, .double), (.minimumNumber, .double),
-         (.maximumNumber, .float)].contains (op, k)
+     (Emit.Elementwise.helpers.all fun h =>
+       let n := (out.splitOn s!"extern __inline__ __attribute__((__gnu_inline__, __always_inline__)) {if h.2.1 == .float then "float" else "double"} {Emit.Elementwise.helperName h}(").length - 1
+       let used := [(MinMaxOp.minimum, FloatKind.double, true), (.maximum, .double, false),
+         (.minimumNumber, .double, false), (.maximumNumber, .float, false)].contains h
        n == (if used then 1 else 0)),
+   check "the builtin with the flag calls the helper in the scope of FENV_ACCESS ON"
+     (has out "#pragma STDC FENV_ACCESS ON\n/* __builtin_elementwise_minimum on double: IEEE 754-2019 minimum, in the scope of FENV_ACCESS ON */"),
    check "the output has no builtin of Clang's" (!((out.splitOn "__builtin_elementwise").length > 1 &&
      (out.splitOn "(__builtin_elementwise").length > 1)),
    { name := "the output elaborates again, prints the same text, and has the same normal form"
@@ -276,9 +309,11 @@ def emitting : List TestCase :=
        return none },
    check "the normal form lists the builtins, not the helpers"
      (let n := Emit.Normal.decls t p
-      (n.splitOn "__lean_cfront").length == 1 && (n.splitOn "(builtin LeanCFrontend.Ast.Builtin.elementwise").length > 1)]
+      (n.splitOn "__lean_cfront").length == 1 && (n.splitOn "(builtin LeanCFrontend.Ast.Builtin.elementwise").length > 1),
+   check "the normal form tells the fenvAccess flag of a builtin"
+     (Emit.Normal.decls t p != Emit.Normal.decls t unflagged)]
 
 def suites : List (String × List TestCase) :=
-  [("elementwise builtins", elaboration ++ preprocessing ++ environment ++ ieee ++ emitting)]
+  [("elementwise builtins", elaboration ++ preprocessing ++ environment ++ ieee ++ checking ++ emitting)]
 
 end LeanCFrontendTests.ElementwiseTests

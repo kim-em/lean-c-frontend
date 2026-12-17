@@ -30,7 +30,16 @@ static double fmin_(double a, double b) { return fmin(a, b); }
 #define H4 1
 #endif
 
+/* Clang has other elementwise builtins, which the frontend does not
+   accept: __has_builtin is 0 for them (and the Clang reference is given
+   the frontend's answers). */
+#if __has_builtin(__builtin_elementwise_abs)
+#define H5 1
+#else
+#define H5 0
+#endif
+
 int main(void) {
-  printf("%d%d%d%d %g\n", H1, H2, H3, H4, fmin_(-0.0, 0.0));
+  printf("%d%d%d%d%d %g\n", H1, H2, H3, H4, H5, fmin_(-0.0, 0.0));
   return 0;
 }

@@ -854,9 +854,14 @@ docs/AST.md, *Builtins*) are `lean-hardware-float`'s IEEE 754-2019
 target, x86-64's or AArch64's, which choose the NaN returned;
 `Float.Fenv.minMax`), which return the result and the exceptions: invalid
 exactly when an operand is a signalling NaN. They are exact, so the mode
-does not matter. With the `fenvAccess` flag the exceptions are raised;
-without it they become unknown when the program observes the environment,
-as for the other operations. Their result is free (*Free floating
+does not change the result. With the `fenvAccess` flag the exceptions are
+raised; without it they become unknown when the program observes the
+environment, and the operation is undefined in a mode other than the
+default one (`ub fenv-access-off`), as for the other operations. Their two
+operands are unsequenced with each other and are flattened into the
+enclosing evaluation (*Unspecified orders*), as those of `+` are: in
+`f(__builtin_elementwise_maximum(g(), g()), g())` the last call may run
+between the other two. Their result is free (*Free floating
 results*) only when it is a NaN: IEEE determines the number that
 `minimumNumber` and `maximumNumber` return for a signalling NaN and a
 number.

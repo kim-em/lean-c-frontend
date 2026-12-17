@@ -299,6 +299,29 @@ def longDoubleProgram (target : String) (v : FloatBits) (items : Array DataItem)
     target, composites := #[], enums := #[], globals := #[g],
     functions := #[f], strings := #[] }
 
+/-- The globals' (but `t`'s and `s`'s) alignments, by name. -/
+def globalAligns (p : Program) : Array (String × Nat × Option Nat) :=
+  ((p.globals.filter fun g => g.name != "t" && g.name != "s").map fun g =>
+    (g.name, g.align, g.explicitAlign)).qsort (·.1 < ·.1)
+
+/-- The alignments of `f`'s locals. -/
+def localAligns (p : Program) : Option (Array (String × Nat × Option Nat)) :=
+  ((p.functions.find? (·.name == "f")).bind (·.body)).map fun b =>
+    b.locals.map fun v => (v.source, v.align, v.explicitAlign)
+
+/-- Whether explicit alignments survive the `--emit=c` round trip (of
+`alignSrc`). (Not `t`, whose aligned typedef the output does not spell: it
+gets an `aligned` attribute instead; the lifted `s` has another name
+there.) -/
+def alignsSurviveEmitC : Bool :=
+  let q := elabC alignSrc
+  let q2 := elabC (Emit.emitC Target.x86_64_linux Dialect.default q)
+  let sa (p : Program) := (p.globals.find? (·.name.startsWith "s")).map (·.explicitAlign)
+  -- `k`'s request (2) is below its alignment (4): the output asks for 4.
+  let fixK (xs : Option (Array (String × Nat × Option Nat))) :=
+    xs.map (·.map fun (n, a, e) => if n == "k" then (n, a, some a) else (n, a, e))
+  globalAligns q == globalAligns q2 && fixK (localAligns q) == localAligns q2 && sa q2 == some (some 8)
+
 def ast : List TestCase :=
   let p := sampleProgram
   let enc := (JsonCodec.encode p).toOption.getD .null
@@ -604,19 +627,7 @@ def ast : List TestCase :=
         encodeDecode q == some q &&
         (JsonCodec.encodeString q |>.splitOn "\"explicitAlign\"").length == 9),
    check "explicit alignments survive the --emit=c round trip"
-     (let q := elabC alignSrc
-      let q2 := elabC (Emit.emitC Target.x86_64_linux Dialect.default q)
-      -- (Not `t`, whose aligned typedef the output does not spell: it gets an
-      -- `aligned` attribute instead; the lifted `s` has another name there.)
-      let ga (p : Program) := ((p.globals.filter fun g => g.name != "t" && g.name != "s").map fun g =>
-        (g.name, g.align, g.explicitAlign)).qsort (·.1 < ·.1)
-      let la (p : Program) := ((p.functions.find? (·.name == "f")).bind (·.body)).map fun b =>
-        b.locals.map fun v => (v.source, v.align, v.explicitAlign)
-      let sa (p : Program) := (p.globals.find? (·.name.startsWith "s")).map (·.explicitAlign)
-      -- `k`'s request (2) is below its alignment (4): the output asks for 4.
-      let fixK (xs : Option (Array (String × Nat × Option Nat))) :=
-        xs.map (·.map fun (n, a, e) => if n == "k" then (n, a, some a) else (n, a, e))
-      ga q == ga q2 && fixK (la q) == la q2 && sa q2 == some (some 8)),
+     alignsSurviveEmitC,
    check "a weaker explicit alignment from another declaration is printed as the object's (review of #86)"
      (let q := elabC "extern int x __attribute__((aligned(2))); int x = 42;"
       let out := Emit.emitC Target.x86_64_linux Dialect.default q

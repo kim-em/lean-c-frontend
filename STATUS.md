@@ -729,8 +729,10 @@ Not yet complete, and what remains for each:
   `lean-hardware-float`'s IEEE 754-2019 operations and their exceptions;
   `--emit=c` prints each as a call of an always-inlined helper it defines
   (`extern inline` with `gnu_inline`, so no symbol, and callable from
-  inline definitions with external linkage), and the normalisation of the
-  round trip equates the two. `tests/elementwise/run.sh` checks signed
+  inline definitions with external linkage; in the scope of `FENV_ACCESS
+  ON` for nodes with the flag, whose exceptions the output keeps, also for
+  discarded results at `-O2`), and the normalisation of the round trip
+  equates the two, flags included. `tests/elementwise/run.sh` checks signed
   zeros, subnormals, infinities, quiet and signalling NaNs and the
   exceptions against IEEE, the interpreter with both preprocessors, the
   GCC-compiled round trip, the fixed point and the normal form, and the
@@ -823,8 +825,13 @@ requirement `hardwarefloat`).
   (`Options`, `Env` with its JSON member `elementwiseBuiltins`,
   `Pinned.Manifest`, the CLI's `--elementwise-builtins`, the built-in
   preprocessor's `Config`; `Headers.acceptedBuiltinsFor`,
-  `InternalCpp.supportedBuiltins` and `InternalCpp.hasBuiltin` take it). `Link.Remap` has a new field, `builtin`
-  (default: none), which may replace a builtin node. No new diagnostics.
+  `InternalCpp.supportedBuiltins` and `InternalCpp.hasBuiltin` take it).
+  `Link.Remap` has a new field, `rewrite` (default: none), which may
+  replace any mapped expression. The external preprocessor's command now
+  always ends its feature macros with `-D` or `-U` of
+  `__lean_cfront_no_libc_builtins` and `__lean_cfront_elementwise_builtins`,
+  so a user's `-D` of either no longer changes `__has_builtin`. No new
+  diagnostics.
 - **New library `LeanCFrontendEmbed` and new entry points** (#191, #192; no
   AST change): `elaborateBytes` and `elaborateBytesIO` (and
   `elaborateBytesWith`) take the source as bytes; `elaborate` and
