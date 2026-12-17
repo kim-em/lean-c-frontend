@@ -143,8 +143,12 @@ inductive UnaryArith where
 inductive VarRef where
   /-- A local variable or parameter, by its unique name in the function. -/
   | local (name : String)
-  /-- An object or function with static or thread storage, by symbol. -/
-  | global (symbol : String)
+  /-- An object or function with static or thread storage, by symbol, and
+  the C identifier the reference names when that is another name of the
+  symbol (`Program.sharedGlobals`, `Program.sharedFunctions`); `none` for
+  a reference through the entry's own name (`Program.globals`,
+  `Program.functions`). -/
+  | global (symbol : String) (name : Option String := none)
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 /-- An automatic object or parameter of a function. -/
@@ -1188,7 +1192,7 @@ compound literals included). -/
 def Expr.namesGlobal (P : String → Bool) : Expr → Bool
   | .mk n _ _ _ => ExprNode.namesGlobal P n
 def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
-  | .var (.global n) => P n
+  | .var (.global n _) => P n
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => false
   | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
@@ -1237,6 +1241,66 @@ def Stmt.namesGlobal (P : String → Bool) : Stmt → Bool
 def Stmt.namesGlobalL (P : String → Bool) : List Stmt → Bool
   | [] => false
   | s :: ss => Stmt.namesGlobal P s || Stmt.namesGlobalL P ss
+end
+
+/-! ## Traversal -/
+
+mutual
+/-- Fold `f` over every expression and `g` over every statement in `e`,
+outermost first. -/
+partial def foldE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (e : Expr) : σ :=
+  let acc := f acc e
+  let r := foldE f g
+  match e.node with
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
+  | .alignofType .. => acc
+  | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
+  | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ => r acc x
+  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
+  | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
+    r (r acc a) b
+  | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b | .vmPtrCompoundAssign x a b _ => r (r (r acc x) a) b
+  | .call fn args _ => args.foldl r (r acc fn)
+  | .builtin _ args _ _ => args.foldl r acc
+  | .compoundLit _ steps => steps.foldl (foldI f g) acc
+  | .stmtExpr _ body v =>
+    let acc := body.foldl (foldS f g) acc
+    match v with
+    | some v => r acc v
+    | none => acc
+  | .atomicFence _ | .atomicSignalFence _ => acc
+  | .atomicLoad x _ => r acc x
+  | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ => r (r acc a) b
+  | .atomicCompareExchange a b d .. => r (r (r acc a) b) d
+
+partial def foldI {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) : InitStep → σ
+  | .store _ v => foldE f g acc v
+  | _ => acc
+
+partial def foldS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (s : Stmt) : σ :=
+  let acc := g acc s
+  let e := foldE f g
+  let st := foldS f g
+  match s with
+  | .expr x => e acc x
+  | .init _ steps => steps.foldl (foldI f g) acc
+  | .block _ body => body.foldl st acc
+  | .ite c t el => st (st (e acc c) t) el
+  | .while c b | .doWhile b c => st (e acc c) b
+  | .for c step b _ =>
+    let acc := match c with
+      | some c => e acc c
+      | none => acc
+    let acc := match step with
+      | some x => e acc x
+      | none => acc
+    st acc b
+  | .switch x b => st (e acc x) b
+  | .case _ _ b | .default b | .label _ b | .vlaExit _ b => st acc b
+  | .ret (some x) | .vlaBound _ x | .vlaAlloc _ x _ => e acc x
+  | .asm _ outs ins => ins.foldl e (outs.foldl e acc)
+  | _ => acc
 end
 
 end CFrontend.Ast

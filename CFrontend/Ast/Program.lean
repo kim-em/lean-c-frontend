@@ -232,6 +232,12 @@ structure GlobalVar where
   size and alignment, and with a definition of it, which prevails. A
   tentative definition without the attribute is an ordinary definition. -/
   common : Bool := false
+  /-- The symbol attributes of this C identifier's own declarations, when
+  they are not `attrs`. An entry of `Program.globals` whose symbol other C
+  identifiers share (`Program.sharedGlobals`) has the symbol's attributes
+  as `attrs`, which may come from another of the names or lack some of its
+  own (`docs/AST.md`, *Objects*); absent otherwise. -/
+  ownAttrs : Option SymbolAttrs := none
   deriving Repr, Inhabited, BEq
 
 /-- A parameter of a function definition. -/
@@ -300,6 +306,9 @@ structure FunctionDecl where
   program does not declare (a libatomic function an atomic operation
   calls). Redeclarations in unselected `_Generic` associations count. -/
   declLocs : Array DeclLoc := #[]
+  /-- As `GlobalVar.ownAttrs`: this C identifier's own symbol attributes,
+  when they are not `attrs`, the symbol's (`Program.sharedFunctions`). -/
+  ownAttrs : Option SymbolAttrs := none
   deriving Repr, Inhabited, BEq
 
 /-- An anonymous read-only array object holding a string literal. -/
@@ -353,6 +362,21 @@ structure Program where
   `fileAsms`. The pragmas inside function bodies are `Stmt.pragma`
   statements. -/
   pragmas : Array Pragma := #[]
+  /-- The other C identifiers of the objects of `globals`: each C
+  identifier with linkage is one entity, with its own type, attributes and
+  declarations, but `__asm__` labels can make several share one symbol
+  (glibc's `__REDIRECT`). `globals` has one entry per symbol, the one that
+  defines it, or else the first declared; the others are here, in the order
+  of their first declarations, each with that entry's `symbol`, its own
+  `attrs` (and `status`, always `declaration`), and no initialiser. -/
+  sharedGlobals : Array GlobalVar := #[]
+  /-- The other C identifiers of the functions of `functions`, as
+  `sharedGlobals`: each with that entry's `symbol` and its own type,
+  `isInline`, `noreturn`, `attrs` and declarations. One that is an inline
+  definition (`inlineOnly`) has its body, which a call of it may use (C11
+  6.7.4p7), while the entry of `functions` is the symbol's external
+  definition. -/
+  sharedFunctions : Array FunctionDecl := #[]
   deriving Repr, Inhabited, BEq
 
 end CFrontend.Ast

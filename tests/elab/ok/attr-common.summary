@@ -12,7 +12,7 @@ object not_common: int, external linkage, tentative definition, align 4
 object c_init: int, external linkage, definition, align 4
   data: int4 3
 object c_static: int, internal linkage, tentative definition, align 4
-object c_weak: int, external linkage, tentative definition, align 4
+object c_weak: int, external linkage, tentative definition, align 4, weak
 object c_section: int, external linkage, tentative definition, align 4
 object c_declared: int, external linkage, declaration, align 4
 object block_static: int, none linkage, definition, align 4, symbol block_static.0

@@ -35,6 +35,11 @@ compiler core links objects itself.
   `SYMBOL@N`, when an alias of its unit targets it. An inline definition
   (`inlineOnly`) is dropped when another unit has an external definition,
   so a call uses the external one (C11 6.7.4p7 lets a call use either).
+- The other names of each unit's symbols (`Program.sharedGlobals`,
+  `Program.sharedFunctions`) are dropped: a reference through one
+  (`VarRef.global s (some n)`) becomes one to the symbol's entry, `*(T
+  *)&x` (for a function, through `x` decayed) with `T` the type it was
+  made with, which need not be compatible with the entry's.
 - The composite and enum tables are merged (`linkTables`). A complete
   structure or union of a later unit is identified with an earlier unit's
   entry when they are compatible (C11 6.2.7p1): the same kind and tag (or
@@ -68,6 +73,10 @@ structure Remap where
   number): those of an atomic type of it formed while it was incomplete,
   which records 0 for both until then (`Elab.makeAtomic`). -/
   atomicLayout : Nat → Option (Nat × Nat) := fun _ => none
+  /-- The unit's entry of each symbol that other names share, by symbol:
+  whether it is a function, and its type (before renumbering), for
+  `lowerShared`. -/
+  owners : Std.HashMap String (Bool × QualType) := {}
 
 mutual
 partial def mapCT (r : Remap) : CType → CType
@@ -102,14 +111,32 @@ def mapRMW (r : Remap) : AtomicRMWOp → AtomicRMWOp
   | .nand k ct a b => .nand k (mapQT r ct) a b
   | op => op
 
+/-- The reference `*(T *)&x` to the entry `x` of a symbol, of type `own`,
+for a reference of type `T` made through another name of the symbol: the
+entry's object or code, through the type the reference was made with. A
+function designator is decayed rather than having its address taken. -/
+def lowerShared (isFunction : Bool) (sym : String) (own T : QualType) (loc : SrcPos) : Expr :=
+  let x : Expr := .mk (.var (.global sym)) own .lvalue loc
+  let addr : Expr :=
+    if isFunction then .mk (.conv .functionDecay x false false) (.ofType (.pointer own)) .rvalue loc
+    else .mk (.addrOf x) (.ofType (.pointer own)) .rvalue loc
+  .mk (.deref (.mk (.conv .pointerToPointer addr false false) (.ofType (.pointer T)) .rvalue loc) false) T .lvalue loc
+
 mutual
 partial def mapE (r : Remap) : Expr → Expr
+  -- Through another name of the symbol, which the linked program does not
+  -- keep: the entry, through the type the reference was made with.
+  -- (`fixAtomics`, within one unit, has no `owners` and keeps the name.)
+  | .mk (.var (.global s (some n))) t c l =>
+    match r.owners[s]? with
+    | some (isF, own) => lowerShared isF (r.sym s) (mapQT r own) (mapQT r t) l
+    | none => .mk (.var (.global (r.sym s) (some n))) (mapQT r t) c l
   | .mk n t c l => .mk (mapN r n) (mapQT r t) c l
 
 partial def mapN (r : Remap) (n : ExprNode) : ExprNode :=
   let e := mapE r
   match n with
-  | .var (.global s) => .var (.global (r.sym s))
+  | .var (.global s n) => .var (.global (r.sym s) n)
   | .stringLit s => .stringLit (r.sym s)
   | .sizeofType t v => .sizeofType (mapQT r t) v
   | .alignofType t v => .alignofType (mapQT r t) v
@@ -200,10 +227,12 @@ def mapLocal (r : Remap) (v : LocalVar) : LocalVar := { v with type := mapQT r v
 
 def mapGlobal (r : Remap) (g : GlobalVar) : GlobalVar :=
   { g with symbol := r.sym g.symbol, type := mapQT r g.type, attrs := mapAttrs r g.attrs,
+           ownAttrs := g.ownAttrs.map (mapAttrs r),
            init := g.init.map fun gi => { gi with typed := mapSI r gi.typed, flat := gi.flat.map (mapItem r) } }
 
 def mapFunction (r : Remap) (f : FunctionDecl) : FunctionDecl :=
   { f with symbol := r.sym f.symbol, type := mapFT r f.type, attrs := mapAttrs r f.attrs,
+           ownAttrs := f.ownAttrs.map (mapAttrs r),
            body := f.body.map fun b =>
              { b with params := b.params.map fun p => { var := mapLocal r p.var, incoming := mapQT r p.incoming },
                       locals := b.locals.map (mapLocal r), body := mapS r b.body } }
@@ -226,6 +255,8 @@ def fixAtomics (p : Program) : Program :=
     composites := p.composites.map fun c => { c with members := c.members.map fun m => { m with type := mapQT r m.type } }
     globals := p.globals.map (mapGlobal r)
     functions := p.functions.map (mapFunction r)
+    sharedGlobals := p.sharedGlobals.map (mapGlobal r)
+    sharedFunctions := p.sharedFunctions.map (mapFunction r)
     typedefs := p.typedefs.map fun (n, q) => (n, mapQT r q) }
 
 def qualKey (q : QualType) : String := s!"{q.quals.const}{q.quals.volatile}{q.quals.restrict}"
@@ -472,7 +503,17 @@ def link (units : Array Program) : Except String Program := do
   let layouts : Array (Option (Nat × Nat)) := csrc.map fun (u, i) =>
     compositeLayouts units[u]!.composites i
   let remap (u : Nat) : Remap :=
-    { comp := cmaps[u]!, enum := emaps[u]!, sym := syms[u]!, atomicLayout := fun id => (layouts[id]?).join }
+    let p := units[u]!
+    let shared : Std.HashSet String :=
+      (p.sharedGlobals.map (·.symbol) ++ p.sharedFunctions.map (·.symbol)).foldl (·.insert ·) {}
+    let owners : Std.HashMap String (Bool × QualType) :=
+      if shared.isEmpty then {} else
+      let m := p.globals.foldl (fun m g =>
+        if shared.contains g.symbol then m.insert g.symbol (false, g.type) else m) {}
+      p.functions.foldl (fun m f =>
+        if shared.contains f.symbol then m.insert f.symbol (true, .ofType (.function f.type)) else m) m
+    { comp := cmaps[u]!, enum := emaps[u]!, sym := syms[u]!, atomicLayout := fun id => (layouts[id]?).join,
+      owners }
   -- A union is transparent when it is in any unit.
   let mut transparent : Std.HashSet Nat := {}
   for h : u in [0:units.size] do

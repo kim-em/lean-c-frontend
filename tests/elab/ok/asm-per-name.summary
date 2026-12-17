@@ -12,5 +12,9 @@ function g2: int (int), external linkage, no definition, symbol f2
 function k: int (void), external linkage, external definition
 function gb: int (struct B *), external linkage, external definition
 function u: int (struct A *), external linkage, external definition
-function wf: int (int), external linkage, no definition
+function wf: int (int), external linkage, no definition, weak, own attributes none
 function w: long (void), external linkage, external definition
+shared object ob: int, external linkage, declaration, align 4, symbol oa
+shared function g: int (int), external linkage, no definition, symbol f
+shared function fa: int (struct A *), external linkage, no definition, symbol gb
+shared function wg: long (long), external linkage, no definition, symbol wf, weak

@@ -169,7 +169,7 @@ expression (`Elab.Fenv.pureConst`), or a read of the `__lcf_fenv` object
 `--emit=c` prints for one, is its value. -/
 def fenvOperand (p : Program) (t : Target) (x : Expr) : Expr :=
   let y := match x.node with
-    | .conv .lvalue (.mk (.var (.global s)) _ _ _) _ _ => (fenvConstOf p s).getD x
+    | .conv .lvalue (.mk (.var (.global s _)) _ _ _) _ _ => (fenvConstOf p s).getD x
     | _ => x
   if !Elab.Fenv.pureConst y then x else
   let ty := x.ty.unqual
@@ -294,12 +294,18 @@ def objectLines (ext : Std.HashMap String String) (strs : Strings) (g : GlobalVa
     if !us.isEmpty then out := out.push s!"  unions {us}"
   return out
 
+/-- A name (an `asm` operand's, or a C name of a symbol) without
+`--emit=c`'s `__lcf_kw_` prefix. -/
+def unKw (n : String) : String :=
+  if n.startsWith "__lcf_kw_" then (n.drop 9).toString else n
+
 def functionLine (ext : Std.HashMap String String) (f : FunctionDecl) : N String := do
   let link := match f.linkage with
     | .external => "external"
     | _ => "internal"
   let defn := Elab.funDefName f.definition
-  let flags := (if f.noreturn then " noreturn" else "") ++ (if f.alwaysInline then " always_inline" else "") ++
+  let flags := (if f.isInline then " inline" else "") ++ (if f.noreturn then " noreturn" else "") ++
+    (if f.alwaysInline then " always_inline" else "") ++
     (if f.noinline then " noinline" else "") ++
     (match f.align with
      | some a => s!" align {a}"
@@ -377,10 +383,6 @@ The bodies of the functions a program defines, under the normalisation of
 -/
 
 
-/-- An `asm` operand name without `--emit=c`'s `__lcf_kw_` prefix. -/
-def unKw (n : String) : String :=
-  if n.startsWith "__lcf_kw_" then (n.drop 9).toString else n
-
 /-- An extended `asm` template with `__lcf_kw_` dropped from its operand
 references `%[NAME]` (with modifiers, `%x[NAME]`), and nowhere else. -/
 def unKwRefs (t : String) : String := Id.run do
@@ -404,8 +406,11 @@ def unKwRefs (t : String) : String := Id.run do
 there. -/
 def callArgs (p : Program) (fn : Expr) (args : Array Expr) (ft : FunType) : Array Expr := Id.run do
   if ft.prototyped then return args
-  let .conv .functionDecay (.mk (.var (.global sym)) _ _ _) _ _ := fn.node | return args
-  let some fd := p.functions.find? (·.symbol == sym) | return args
+  let .conv .functionDecay (.mk (.var (.global sym n)) _ _ _) _ _ := fn.node | return args
+  let fd? : Option FunctionDecl := match n with
+    | some n => p.sharedFunctions.find? (·.name == n)
+    | none => p.functions.find? (·.symbol == sym)
+  let some fd := fd? | return args
   let pt := listedType fd
   if !pt.prototyped || pt.variadic || pt.params.length != args.size then return args
   return (args.zip pt.params.toArray).map fun (a, q) =>
@@ -520,7 +525,7 @@ def pathType (p : Program) (t : QualType) (path : Array SubobjectStep) : QualTyp
 def isStringArray (c : BCtx) (x : Expr) : Bool :=
   match x.node with
   | .stringLit _ => true
-  | .var (.global g) => (c.p.globals.find? (·.symbol == g)).any (·.name.startsWith "__str_")
+  | .var (.global g _) => (c.p.globals.find? (·.symbol == g)).any (·.name.startsWith "__str_")
   | _ => false
 
 /-- `*(volatile T *)&v` for a local `v` of variably modified type `T`, a
@@ -669,7 +674,8 @@ partial def px (e : Expr) : B String := do
   let pf (fe : Bool) (x : Expr) : B String := if fe then px (fenvOperand c.p c.t x) else px x
   match e.node with
   | .var (.local n) => localName n
-  | .var (.global s) =>
+  | .var (.global s (some n)) => return "@" ++ target c.ext c.strs s ++ "/" ++ unKw n
+  | .var (.global s none) =>
     match fenvConstOf c.p s with
     | some k => px k
     | none => return "@" ++ target c.ext c.strs s
@@ -728,7 +734,7 @@ partial def px (e : Expr) : B String := do
     let st := Elab.tablesState { target := c.t } c.p
     let size (t : CType) : Option Nat := (Elab.typeLayout st t).map (·.size)
     match pointee? dst, pointee? src, (stripConvs n).node with
-    | some d, some (.mk (.var (.global g)) _ _ _), .intConst k =>
+    | some d, some (.mk (.var (.global g _)) _ _ _), .intConst k =>
       let some gv := c.p.globals.find? (·.symbol == g) | plain
       if k < 0 || size d.ty.ty != some k.toNat then return ← plain
       let gsize := size gv.type.ty
@@ -1069,6 +1075,16 @@ def decls (t : Target) (p : Program) : String := Id.run do
     let mut out := #[]
     for g in objs do out := out ++ (← objectLines ext strs g)
     for f in fns do out := out.push (← functionLine ext f)
+    -- The other names of the symbols, by name, each as its entry is
+    -- listed, after `shared NAME`.
+    -- (Without `--emit=c`'s `__lcf_kw_` prefix, `unKw`, as references
+    -- through them are listed.)
+    let sharedG := p.sharedGlobals.qsort (unKw ·.name < unKw ·.name)
+    let sharedF := p.sharedFunctions.qsort (unKw ·.name < unKw ·.name)
+    for g in sharedG do
+      let ls ← objectLines ext strs g
+      out := out ++ ls.modify 0 (s!"shared {unKw g.name} " ++ ·)
+    for f in sharedF do out := out.push (s!"shared {unKw f.name} " ++ (← functionLine ext f))
     -- The composites and enums are numbered by their first reference:
     -- from the objects and function types, then from the composites
     -- reached, then from the bodies, and only then, for those never
@@ -1105,12 +1121,14 @@ def decls (t : Target) (p : Program) : String := Id.run do
         k := k + 1
       else if !bodiesDone then
         bodiesDone := true
-        for f in fns do
+        for (sh, f) in fns.map (none, ·) ++ sharedF.map fun f => (some (unKw f.name), f) do
           if let some b := f.body then
             let vars := (b.params.map (·.var) ++ b.locals).foldl (fun m v => m.insert v.name v) {}
             let (ls, bs) := ((bodyLines f b).run { p, t, ext, strs, vars }).run { n := ← get }
             set bs.n
-            bodies := bodies ++ ls
+            bodies := bodies ++ (match sh with
+              | some n => ls.modify 0 (s!"shared {n} " ++ ·)
+              | none => ls)
       else if h : r < rest.size then
         let _ ← compRef rest[r]
         r := r + 1

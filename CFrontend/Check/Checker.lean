@@ -1108,6 +1108,9 @@ inductive Sym where
 structure Ctx where
   env : Env
   syms : Std.HashMap String Sym
+  /-- The other C names of the symbols (`Program.sharedGlobals`,
+  `Program.sharedFunctions`), by name. -/
+  shared : Std.HashMap String Sym := {}
   vars : Std.HashMap String LocalVar := {}
   /-- A persistent set: blocks extend it without copying the enclosing
   block's. -/
@@ -1146,6 +1149,10 @@ def buildSyms (p : Program) : Std.HashMap String Sym :=
   let m := p.globals.toList.foldl (fun m g => m.insert g.symbol (.global g)) {}
   let m := p.functions.toList.foldl (fun m f => m.insert f.symbol (.function f)) m
   p.strings.toList.foldl (fun m s => m.insert s.symbol (.string s)) m
+
+def buildShared (p : Program) : Std.HashMap String Sym :=
+  let m := p.sharedGlobals.toList.foldl (fun m g => m.insert g.name (.global g)) {}
+  p.sharedFunctions.toList.foldl (fun m f => m.insert f.name (.function f)) m
 
 def buildVars (vs : List LocalVar) : Std.HashMap String LocalVar :=
   vs.foldl (fun m v => m.insert v.name v) {}
@@ -1209,6 +1216,18 @@ def checkExpr (C : Ctx) : Expr → Check
           compatB C.env.target C.env.prog T.ty (.function f.type)) loc
         (C.fnMsg s!"function designator '{s}' does not have a type compatible with the function's (6.5.1, 6.2.7)")
     | _ => failAt loc (C.fnMsg s!"reference to an unknown symbol '{s}'")
+  | .mk (.var (.global s (some n))) T cat loc => do
+    common C T cat loc
+    match C.shared[n]?, C.syms[s]? with
+    | some (.global g), some (.global _) =>
+      req (decide (cat = .lvalue ∧ g.name = n ∧ g.symbol = s ∧ T.quals = g.type.quals) &&
+          compatB C.env.target C.env.prog T.ty g.type.ty) loc
+        (C.fnMsg s!"object '{n}' (symbol '{s}'): not an lvalue of a type compatible with that name's (6.5.1, 6.2.7)")
+    | some (.function f), some (.function _) =>
+      req (decide (cat = .lvalue ∧ f.name = n ∧ f.symbol = s ∧ T.quals = {}) &&
+          compatB C.env.target C.env.prog T.ty (.function f.type)) loc
+        (C.fnMsg s!"function designator '{n}' (symbol '{s}') does not have a type compatible with that name's (6.5.1, 6.2.7)")
+    | _, _ => failAt loc (C.fnMsg s!"reference to '{n}', not another name of an entity of symbol '{s}'")
   | .mk (.intConst v) T cat loc => do
     common C T cat loc
     req (decide (IntConstOK C.env v T cat)) loc
@@ -1856,7 +1875,7 @@ def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
       s!"function '{f.name}': duplicate label (6.8.1p3)"
     match insertFreshT ∅ Γ.scope, insertFresh {} (Γ.labels.map Prod.fst) with
     | some sc, some ls =>
-      checkStmt { env := Γ, syms := C0.syms, consts := C0.consts, vars := buildVars Γ.vars, scope := sc, labels := ls,
+      checkStmt { env := Γ, syms := C0.syms, shared := C0.shared, consts := C0.consts, vars := buildVars Γ.vars, scope := sc, labels := ls,
                   labelLive := Γ.labels.foldl (fun m x => m.insert x.1 x.2) {},
                   fnName := f.name } f.loc b.body
     | some _, none => failAt f.loc s!"function '{f.name}': duplicate label (6.8.1p3)"
@@ -1902,7 +1921,7 @@ def checkWellTyped (t : Target) (p : Program) : Except CheckError Unit := do
     s!"enum '{e.tag.getD "<anonymous>"}': an enumerator is not representable in the compatible type") p.enums 0
   forAllA (fun s => req (stringWFB t s) none
     s!"string literal '{s.symbol}': a code unit does not fit the element type") p.strings 0
-  let C0 : Ctx := { env := Env.global t p, syms := buildSyms p, consts := constTable p }
+  let C0 : Ctx := { env := Env.global t p, syms := buildSyms p, shared := buildShared p, consts := constTable p }
   let tls := threadLocalSymbols p
   -- (Sets, so that each initialiser's check takes constant time per
   -- symbol, whatever the number of thread-local and weak symbols.)
@@ -1912,6 +1931,18 @@ def checkWellTyped (t : Target) (p : Program) : Except CheckError Unit := do
   let vms := nonVMTypes p
   forAllA (checkGlobal C0 tls tlsSet weak tys vms) p.globals 0
   forAllA (checkFunction C0) p.functions 0
+  -- The other names of the symbols (`Program.sharedGlobals`,
+  -- `Program.sharedFunctions`): distinct, and their types, and the bodies
+  -- of inline definitions, are checked as the entries' are.
+  let names := p.sharedGlobals.toList.map (·.name) ++ p.sharedFunctions.toList.map (·.name)
+  reqL (insertFresh {} names).isSome none fun _ =>
+    s!"two other names of symbols are both '{(firstDup {} names).getD ""}'"
+  forAllA (checkGlobal C0 tls tlsSet weak tys vms) p.sharedGlobals 0
+  forAllA (checkFunction C0) p.sharedFunctions 0
+  forAllA (fun g => req (sharedGlobalOK p g) g.loc
+    s!"'{g.name}' (another name of the symbol '{g.symbol}'): no object has the symbol, it is not a declaration only, or its name is an entry's") p.sharedGlobals 0
+  forAllA (fun f => req (sharedFunctionOK p f) f.loc
+    s!"'{f.name}' (another name of the symbol '{f.symbol}'): no function has the symbol, it defines the symbol, or its name is an entry's") p.sharedFunctions 0
   forAllA (fun td => req (tyOKQ tys td.2) none
     s!"typedef '{td.1}': its type refers to a missing composite or enum") p.typedefs 0
   req (vmStaticsOK p vms) none

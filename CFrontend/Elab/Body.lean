@@ -443,7 +443,7 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
     -- expression, its type's alignment.
     let st ← get
     let declared := match x.node with
-      | .var (.global sym) =>
+      | .var (.global sym _) =>
         let byKey := (List.range st.globals.size).find? (linkKey false · == sym)
         match byKey with
         | some i => st.globals[i]?.map (·.align)
@@ -3668,7 +3668,7 @@ partial def asmThreadLocalAddr (s : State) (e : AExpr) : Bool :=
   match e.node with
   | .addrOf x | .conv .arrayDecay x _ _ | .conv .pointerToPointer x _ _ | .member x _ _ => asmThreadLocalAddr s x
   | .ptrAdd p _ _ _ => asmThreadLocalAddr s p
-  | .var (.global sym) =>
+  | .var (.global sym _) =>
     let idx := if sym.startsWith "\x00g" then (sym.drop 2).toNat?
       else match s.symbols[sym]? with
         | some (.global idx) => some idx

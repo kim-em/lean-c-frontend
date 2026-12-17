@@ -764,7 +764,7 @@ def functionRef (idx : Nat) : ElabM (VarRef × QualType) := do
 
 /-- The function designator for function `idx`, of its type. (A function
 whose assembler name makes it share its symbol with another entity is
-designated through that one's code by `resolveSymbols`.) -/
+designated by that symbol and its own name by `resolveSymbols`.) -/
 def functionDesignator (idx : Nat) (pos : SrcPos) : ElabM AExpr := do
   let f := (← get).functions[idx]!
   return mkE (.var (.global (linkKey true idx))) (.ofType (.function f.type)) .lvalue pos

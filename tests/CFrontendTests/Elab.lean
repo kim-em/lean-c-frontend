@@ -273,11 +273,91 @@ def sameCases : List TestCase :=
    checkEq "same equal parameter lists" (CType.same (f [i, i]) (f [i, i])) true,
    checkEq "same prototyped" (CType.same (f []) (.function (.mk (.ofType .void) [] false false))) false]
 
+/-- The program `text` elaborates to, in GNU C17. -/
+def progOf (text : String) : Program :=
+  let (tu, _) := parseText gnu17 "t.c" text
+  (elaborate { dialect := gnu17 } {} tu).1
+
+/-- Each C identifier is its own entity when `__asm__` labels make several
+share a symbol (#153, decision 39): the entry of the symbol, and the other
+names apart, each with its own `inline`, `_Noreturn` and attributes. -/
+def asmNames : List TestCase :=
+  let fnInfo (p : Program) := (p.functions.toList.map fun f => (f.name, f.symbol, f.isInline, f.noreturn),
+    p.sharedFunctions.toList.map fun f => (f.name, f.symbol, f.isInline, f.noreturn))
+  let weakOf (p : Program) := (p.globals.toList.map fun g => (g.name, g.attrs.weak, g.ownAttrs.map (·.weak)),
+    p.sharedGlobals.toList.map fun g => (g.name, g.attrs.weak))
+  [checkEq "a declaration with another name's symbol keeps its own inline"
+     (fnInfo (progOf "int g(void) __asm__(\"f\"); inline int f(void) { return 1; } int main(void) { return g(); }"))
+     ([("f", "f", true, false), ("main", "main", false, false)], [("g", "f", false, false)]),
+   checkEq "_Noreturn on a name whose symbol another defines is kept"
+     (fnInfo (progOf "int main(void) __asm__(\"foo\"); _Noreturn int main(void); int foo(void) { return 0; }"))
+     ([("foo", "foo", false, false)], [("main", "foo", false, true)]),
+   checkEq "_Noreturn on a name whose symbol another declared first is kept"
+     (fnInfo (progOf "int other(void) __asm__(\"f\"); _Noreturn int f(void);"))
+     ([("other", "f", false, false)], [("f", "f", false, true)]),
+   checkEq "a weak declaration of another name, not referenced, leaves the definition strong"
+     (weakOf (progOf "extern int wx __asm__(\"x\") __attribute__((weak)); int x = 1; unsigned long s = sizeof wx;"))
+     ([("x", false, none), ("s", false, none)], [("wx", true)]),
+   checkEq "a weak declaration of another name, referenced, makes the definition weak"
+     (weakOf (progOf "extern int wx __asm__(\"x\") __attribute__((weak)); int x = 1; int *p = &wx;"))
+     ([("x", true, some false), ("p", false, none)], [("wx", true)]),
+   checkEq "an undefined symbol is weak when a referenced name is"
+     (functionSymbols gnu17 "int g(void) __asm__(\"f\") __attribute__((weak)); int f(void); int h(void) { return f(); }")
+     [("g", "f", false), ("h", "h", false)],
+   checkEq "a section of another name does not apply to the definition"
+     (objectSymbols gnu17 "extern int sz __asm__(\"z\") __attribute__((section(\"s\"))); int z = 3; int *p = &sz;")
+     [("z", "z", none), ("p", "p", none)],
+   check "a call through another name of the symbol records that name"
+     ((((progOf "int g(void) __asm__(\"f\"); inline int f(void) { return 1; } int h(void) { return g() + f(); }").functions.find?
+        (·.name == "h")).bind (·.body)).any fun b =>
+        Stmt.namesGlobal (fun _ => true) b.body &&
+        (foldS (fun acc (e : Ast.Expr) => match e.node with
+          | .var (.global s n) => acc.push (s, n)
+          | _ => acc) (fun acc _ => acc) #[] b.body) == #[("f", some "g"), ("f", none)]),
+   check "the checker accepts a reference through another name, of that name's type"
+     ((Check.checkWellTyped Target.x86_64_linux
+        (progOf "struct A { int a; }; struct B { int b; }; int fa(struct A *) __asm__(\"gb\"); int gb(struct B *p) { return p->b; } int u(struct A *a) { return fa(a); }")).toOption.isSome),
+   check "the checker rejects a reference through a name that is not another name of the symbol"
+     (let p := progOf "int g(void) __asm__(\"f\"); int f(void) { return 1; } int h(void) { return g(); }"
+      let ren : Ast.Expr → Ast.Expr := fun e => match e with
+        | .mk (.var (.global s (some _))) t c l => .mk (.var (.global s (some "zz"))) t c l
+        | e => e
+      let rec rw : Ast.Expr → Ast.Expr
+        | .mk (.conv k x a b) t c l => .mk (.conv k (rw x) a b) t c l
+        | .mk (.call fn args ft) t c l => .mk (.call (rw fn) args ft) t c l
+        | e => ren e
+      let fixS : Ast.Stmt → Ast.Stmt
+        | .block ls ss => .block ls (ss.map fun | .ret (some e) => .ret (some (rw e)) | s => s)
+        | s => s
+      let p' := { p with functions := p.functions.map fun f =>
+        { f with body := f.body.map fun b => { b with body := fixS b.body } } }
+      (Check.checkWellTyped Target.x86_64_linux p).toOption.isSome &&
+        (Check.checkWellTyped Target.x86_64_linux p').toOption.isNone),
+   checkEq "a weak name read in a called always_inline function makes the definition weak"
+     (weakOf (progOf "extern int wx __asm__(\"x\") __attribute__((weak)); int x = 1; inline __attribute__((always_inline)) int f(void) { return wx; } int h(void) { return f(); }")).1.head?
+     (some ("x", true, some false)),
+   checkEq "a weak name read in an always_inline function not called leaves the definition strong"
+     (weakOf (progOf "extern int wx __asm__(\"x\") __attribute__((weak)); int x = 1; inline __attribute__((always_inline)) int f(void) { return wx; }")).1.head?
+     (some ("x", false, none)),
+   check "the checker rejects another name without an entry, that defines the symbol, or named as an entry"
+     (let src := "extern long y __asm__(\"x\"); long x = 1; int g(void) __asm__(\"f\"); int f(void) { return 1; } int h(void) { return g() + (int)y; }"
+      let p := progOf src
+      let ok (q : Program) := (Check.checkWellTyped Target.x86_64_linux q).toOption.isSome
+      let p2 := progOf "extern long y __asm__(\"x\"); long x = 1;"
+      let noOwnerG := { p2 with globals := p2.globals.map fun g => { g with symbol := "x2" } }
+      let defG := { p with sharedGlobals := p.sharedGlobals.map fun g => { g with status := .definition } }
+      let defF := { p with sharedFunctions := p.sharedFunctions.map fun f => { f with definition := .external } }
+      let clash := { p with sharedFunctions := p.sharedFunctions.map fun f => { f with name := "h" } }
+      let clashG := { p with sharedGlobals := p.sharedGlobals.map fun g => { g with name := "f" } }
+      ok p && ok p2 && !ok noOwnerG && !ok defG && !ok defF && !ok clash && !ok clashG),
+   check "the other names survive the JSON round trip"
+     ((JsonCodec.roundTrip (progOf "int g(void) __asm__(\"f\") __attribute__((weak)); inline int f(void) { return 1; } int h(void) { return g(); }")).toOption.isSome)]
+
 def suites : List (String × List TestCase) :=
   [("integer constant types", intTyping), ("float literals", floats), ("float literals from source", sourceLiterals),
    ("integer conversions", wrapping),
    ("nullptr comparisons", nullptrs), ("__int128", int128), ("__int128 on aarch64", int128Aarch64),
    ("second review of milestone 3", review2), ("type identity", sameCases),
-   ("scoped bindings", scopedMaps)]
+   ("scoped bindings", scopedMaps), ("names that share a symbol", asmNames)]
 
 end CFrontendTests.ElabTests

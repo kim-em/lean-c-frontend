@@ -763,7 +763,7 @@ def _root_.CFrontend.Ast.StaticInit.isZero : StaticInit → Bool
 designates: a const object with a static initialiser, or a member of one. -/
 partial def namedInit (p : Program) (x : Expr) : Option StaticInit :=
   match x.node with
-  | .var (.global s) =>
+  | .var (.global s none) =>
     match p.globals.find? (·.symbol == s) with
     | some g => if g.type.quals.const then g.init.map (·.typed) else none
     | none => none
@@ -852,65 +852,9 @@ def declGuard (c : Ctx) : Stmt → String
   | .init n _ => if c.declAtInit.contains n then "; " else ""
   | _ => ""
 
-/-! ### Traversal -/
+/-! ### Traversal
 
-mutual
-/-- Fold `f` over every expression and `g` over every statement in `e`,
-outermost first. -/
-partial def foldE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (e : Expr) : σ :=
-  let acc := f acc e
-  let r := foldE f g
-  match e.node with
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
-  | .alignofType .. => acc
-  | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
-  | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ => r acc x
-  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
-  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
-  | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
-    r (r acc a) b
-  | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b | .vmPtrCompoundAssign x a b _ => r (r (r acc x) a) b
-  | .call fn args _ => args.foldl r (r acc fn)
-  | .builtin _ args _ _ => args.foldl r acc
-  | .compoundLit _ steps => steps.foldl (foldI f g) acc
-  | .stmtExpr _ body v =>
-    let acc := body.foldl (foldS f g) acc
-    match v with
-    | some v => r acc v
-    | none => acc
-  | .atomicFence _ | .atomicSignalFence _ => acc
-  | .atomicLoad x _ => r acc x
-  | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ => r (r acc a) b
-  | .atomicCompareExchange a b d .. => r (r (r acc a) b) d
-
-partial def foldI {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) : InitStep → σ
-  | .store _ v => foldE f g acc v
-  | _ => acc
-
-partial def foldS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (s : Stmt) : σ :=
-  let acc := g acc s
-  let e := foldE f g
-  let st := foldS f g
-  match s with
-  | .expr x => e acc x
-  | .init _ steps => steps.foldl (foldI f g) acc
-  | .block _ body => body.foldl st acc
-  | .ite c t el => st (st (e acc c) t) el
-  | .while c b | .doWhile b c => st (e acc c) b
-  | .for c step b _ =>
-    let acc := match c with
-      | some c => e acc c
-      | none => acc
-    let acc := match step with
-      | some x => e acc x
-      | none => acc
-    st acc b
-  | .switch x b => st (e acc x) b
-  | .case _ _ b | .default b | .label _ b | .vlaExit _ b => st acc b
-  | .ret (some x) | .vlaBound _ x | .vlaAlloc _ x _ => e acc x
-  | .asm _ outs ins => ins.foldl e (outs.foldl e acc)
-  | _ => acc
-end
+`foldE`, `foldI` and `foldS` are in `Ast/Expr.lean`. -/
 
 /-! ### Initialisers of objects with `const` subobjects -/
 
@@ -1102,6 +1046,13 @@ def printedFunType (f : FunctionDecl) : FunType :=
     else f.type
   | none => f.type
 
+/-- The function a reference names: through another name of the symbol,
+that name's entity (which `emitC` lists among the functions). -/
+def refFunction (c : Ctx) (sym : String) (name : Option String) : Option FunctionDecl :=
+  match name with
+  | some n => c.p.functions.find? (·.name == n)
+  | none => c.p.functions.find? (·.symbol == sym)
+
 /-- The arguments of a call without a prototype, as printed: when the
 callee is a function the output declares with a prototype (a K&R or `()`
 definition, or a later prototype), an argument whose type is not the
@@ -1110,8 +1061,8 @@ parameter's is converted to it explicitly (C11 6.5.2.2p6 allows, say, a
 prototype does not). Elaborating the output gives these conversions. -/
 def callArgs (c : Ctx) (fn : Expr) (args : Array Expr) (ft : FunType) : Array Expr := Id.run do
   if ft.prototyped then return args
-  let .conv .functionDecay (.mk (.var (.global sym)) _ _ _) _ _ := fn.node | return args
-  let some fd := c.p.functions.find? (·.symbol == sym) | return args
+  let .conv .functionDecay (.mk (.var (.global sym n)) _ _ _) _ _ := fn.node | return args
+  let some fd := refFunction c sym n | return args
   let pt := printedFunType fd
   if !pt.prototyped || pt.variadic || pt.params.length != args.size then return args
   return (args.zip pt.params.toArray).map fun (a, q) =>
@@ -1124,8 +1075,8 @@ cast to the program's type, and a conversion of it to the pointer to the
 printed type without one, as elaborating the output and printing it again
 does. -/
 def retypedFn (c : Ctx) (x : Expr) : Option FunType := do
-  let .var (.global sym) := x.node | none
-  let fd ← c.p.functions.find? (·.symbol == sym)
+  let .var (.global sym n) := x.node | none
+  let fd ← refFunction c sym n
   let pt := printedFunType fd
   if pt.same fd.type then none else some pt
 
@@ -1195,7 +1146,7 @@ its operands) refers to, by symbol: the step of `exprGlobals`, which
 `foldE` and `foldS` apply to every node. -/
 def nodeGlobals (acc : Std.HashSet String) (e : Expr) : Std.HashSet String :=
   match e.node with
-  | .var (.global s) | .stringLit s => acc.insert s
+  | .var (.global s _) | .stringLit s => acc.insert s
   | _ => acc
 
 /-- The objects, functions and string literals an expression refers to,
@@ -1355,7 +1306,7 @@ def pragmaLine (oneLine : Bool) (live : Bool) (p : Pragma) : String :=
 refers to a block-scope static of variably modified type) designates. -/
 def staticView? (e : Expr) : Option String :=
   match e.node with
-  | .deref (.mk (.conv .pointerToPointer (.mk (.addrOf (.mk (.var (.global x)) _ _ _)) _ _ _) _ _) _ _ _) _ => some x
+  | .deref (.mk (.conv .pointerToPointer (.mk (.addrOf (.mk (.var (.global x _)) _ _ _)) _ _ _) _ _) _ _ _) _ => some x
   | _ => none
 
 mutual
@@ -1486,7 +1437,10 @@ partial def peNode (e : Expr) : M (String × Bool) := do
   let c ← read
   match e.node with
   | .var (.local n) => return (c.locals.getD n (mangle n), false)
-  | .var (.global s) => return (c.n.sym.getD s (mangle s), false)
+  -- Through another name of the symbol: that name, which the output
+  -- declares (`Program.sharedGlobals`, `Program.sharedFunctions`).
+  | .var (.global _ (some n)) => return (n, false)
+  | .var (.global s none) => return (c.n.sym.getD s (mangle s), false)
   | .stringLit s =>
     if c.inlineOnly || c.literalStrings then
       if let some sd := c.p.strings.find? (·.symbol == s) then
@@ -2567,7 +2521,10 @@ def functionDeclLine (f : FunctionDecl) : M String := do
   let c ← read
   let cname := f.name
   let storage := if f.linkage == .internal then "static " else ""
-  let inl := if f.definition == .inlineOnly then "inline " else ""
+  -- (An inline definition, and a declaration only that is `inline`, as
+  -- another name of a symbol may be: `inline` on the declaration of a
+  -- function defined here would make the definition inline.)
+  let inl := if f.definition == .inlineOnly || (f.definition == .none && f.isInline) then "inline " else ""
   let attrs := (if f.noreturn then ["noreturn"] else []) ++ (if f.noinline then ["noinline"] else []) ++
     (if f.alwaysInline then ["always_inline"] else []) ++
     (match f.align with
@@ -2726,7 +2683,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
   let inlineOnly := f.definition == .inlineOnly
   -- The lifted block-scope statics an inline definition refers to.
   let refs := foldS (fun acc e => match e.node with
-      | .var (.global s) => acc.insert s
+      | .var (.global s _) => acc.insert s
       | _ => acc) (fun acc _ => acc) ({} : Std.HashSet String) b.body
   -- An inline definition prints the lifted statics it refers to, and
   -- those their initialisers refer to (`static const _Bool b = (_Bool)&a;`
@@ -3469,7 +3426,9 @@ def fileScopeOrder (p : Program) (nStrings nHoisted : Nat) (strSyms : Std.HashMa
     else if f.startsWith "extern " then (f.drop 7).toString
     else f
   let mut idx : Std.HashMap String Nat := {}
-  for h : j in [0:objects.size] do idx := idx.insert objects[j].symbol j
+  -- (The entry of a symbol, before the other names that share it.)
+  for h : j in [0:objects.size] do
+    if !idx.contains objects[j].symbol then idx := idx.insert objects[j].symbol j
   -- The program's symbols of the string literals.
   let mut strIdx : Std.HashMap String Nat := {}
   for h : j in [0:nStrings] do
@@ -3582,6 +3541,20 @@ def intConversionPragma : String := "GCC diagnostic ignored \"-Wint-conversion\"
 `docs/AST.md`). -/
 def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
   let p := renameLibatomic p
+  -- The other names of the symbols are declared after the entries, each
+  -- with its own type and attributes and the `__asm__` label of the
+  -- symbol; an inline definition among them is printed as the others are.
+  -- A reference through the entry's own name prints it: the entries come
+  -- first among the names of a symbol (`computeNames`).
+  -- References through them name them, so each entry is printed with its
+  -- own attributes (`ownAttrs`), from which, and the other names' and
+  -- their references, elaborating the output gives the symbol's again.
+  let own (a : SymbolAttrs) (o : Option SymbolAttrs) := o.getD a
+  let p := { p with
+    globals := p.globals.map (fun g => { g with attrs := own g.attrs g.ownAttrs, ownAttrs := none }) ++ p.sharedGlobals,
+    functions := p.functions.map (fun f => { f with attrs := own f.attrs f.ownAttrs, ownAttrs := none }) ++
+      p.sharedFunctions,
+    sharedGlobals := #[], sharedFunctions := #[] }
   let names := computeNames t p
   let opts : Options := { target := t, dialect := d }
   let st : Elab.State :=

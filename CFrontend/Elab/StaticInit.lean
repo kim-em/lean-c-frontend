@@ -646,7 +646,7 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
 floating operations of the conditions it evaluates). -/
 partial def lvalueAddrP (s : State) (e : AExpr) : PEval (String × Int) :=
   match e.node with
-  | .var (.global sym) =>
+  | .var (.global sym _) =>
     -- The address of a thread-local object is not an address constant: it
     -- differs between threads (C11 6.6p9 counts only static storage).
     -- A reference names a declared object by its key (`linkKey`), and a

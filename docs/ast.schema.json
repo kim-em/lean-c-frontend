@@ -113,6 +113,20 @@
       "items": {
         "$ref": "#/$defs/pragma"
       }
+    },
+    "sharedGlobals": {
+      "description": "The other C identifiers of the objects of globals, which share their symbol through __asm__ labels (Program.sharedGlobals; docs/AST.md, Objects), each with its own type, attributes and declarations; optional, absent when there are none.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/global"
+      }
+    },
+    "sharedFunctions": {
+      "description": "The other C identifiers of the functions of functions, which share their symbol through __asm__ labels (Program.sharedFunctions; docs/AST.md, Functions), each with its own type, inline, noreturn, attributes and declarations; optional, absent when there are none.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/function"
+      }
     }
   },
   "required": [
@@ -1213,6 +1227,10 @@
               "const": "global"
             },
             "symbol": {
+              "type": "string"
+            },
+            "name": {
+              "description": "The C identifier the reference names, when it is another name of the symbol (sharedGlobals, sharedFunctions; docs/AST.md, Objects); optional, absent for a reference through the entry's own name.",
               "type": "string"
             }
           },
@@ -4214,6 +4232,10 @@
         "common": {
           "description": "Whether the object is a common symbol (GCC's common attribute on its last tentative definition; docs/AST.md, Objects): only on an external tentative definition that is not thread-local; optional, absent when false.",
           "const": true
+        },
+        "ownAttrs": {
+          "description": "The symbol attributes of this C identifier's own declarations, when they are not attrs, the symbol's (an entry whose symbol other names share, sharedGlobals; docs/AST.md, Objects); optional, absent then.",
+          "$ref": "#/$defs/attrs"
         }
       },
       "required": [
@@ -4389,6 +4411,10 @@
           "items": {
             "$ref": "#/$defs/declLoc"
           }
+        },
+        "ownAttrs": {
+          "description": "The symbol attributes of this C identifier's own declarations, when they are not attrs, the symbol's (an entry whose symbol other names share, sharedFunctions; docs/AST.md, Functions); optional, absent then.",
+          "$ref": "#/$defs/attrs"
         }
       },
       "required": [

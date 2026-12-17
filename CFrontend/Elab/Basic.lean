@@ -237,6 +237,11 @@ structure State where
   globals : Array GlobalVar := #[]
   functions : Array FunctionDecl := #[]
   strings : Array StringData := #[]
+  /-- The other names of the symbols of `globals` and `functions`
+  (`Program.sharedGlobals`, `Program.sharedFunctions`), set by
+  `resolveSymbols` at the end. -/
+  sharedGlobals : Array GlobalVar := #[]
+  sharedFunctions : Array FunctionDecl := #[]
   /-- The file-scope `asm` statements, in order. -/
   fileAsms : Array Ast.FileAsm := #[]
   /-- The pragmas outside statement position, in order (`Program.pragmas`):

@@ -749,6 +749,62 @@ requirement `hardwarefloat`).
   clause, one of the `ForInit.decl` objects), so that performing the steps
   one by one, each value at its store, gives the results of evaluating
   all the values before the stores.
+- **The other names of a symbol are kept** (#153, decision 39; in place in
+  version 1): when `__asm__` labels make several C identifiers share a
+  symbol, `globals` and `functions` still have one entry per symbol (the
+  entity that defines it, else the first declared), but the other names
+  are no longer dropped: they are the new `Program.sharedGlobals` and
+  `Program.sharedFunctions` (optional JSON members, omitted when empty),
+  each a `GlobalVar` or `FunctionDecl` with the entry's `symbol` and its
+  own type, `isInline`, `noreturn`, `attrs`, declarations, and, for an
+  inline definition of one name beside an external definition of another,
+  its body. So `int main(void) __asm__("foo"); _Noreturn int main(void);`
+  keeps `main` and its `_Noreturn`, and `int g(void) __asm__("f");` beside
+  `inline int f(void) { ... }` keeps `g`, not inline. The entry's `attrs`
+  are now the symbol's as GCC gives them (changed meaning): a weak
+  declaration of another name makes the symbol weak only when that name
+  is referenced (`extern int wx __asm__("x") __attribute__((weak)); int x =
+  1;` is a strong definition, as in GCC), and the `section`, visibility
+  and `used` of another name no longer apply to a definition; before, the
+  attributes of all the names were merged. When they differ from the
+  entry's own, those are the new optional member `ownAttrs` (of
+  `GlobalVar` and `FunctionDecl`). The checker checks the shared entries
+  (their types, and the bodies of inline definitions) as it checks the
+  entries. A reference through another name still names the entry
+  (through `*(T *)&x` when the types are incompatible); `--emit=c`
+  declares the other names, with their labels, after the entries, and
+  `--emit=summary` lists them as `shared object` and `shared function`
+  (and now shows `weak`). `Link.link` drops them, and turns a reference
+  through one into one to the symbol's entry, `*(T *)&x`. A weak other
+  name read only in the body of an `always_inline` inline definition makes
+  the symbol weak when that function is called (GCC inlines it at `-O0`).
+  `--emit=c` keeps `inline` on another name that is a declaration only,
+  and `--emit=decls` now lists `inline` for every function.
+- **References record the C name they were made through** (#153,
+  decision 39; in place in version 1; changes the `WellTyped`
+  judgement). `VarRef.global` has a second field, `name : Option String`
+  (default `none`): `none` for a reference through the entry's own name,
+  `some n` through another name `n` of the symbol (`sharedGlobals`,
+  `sharedFunctions`), with the type it was made with, compatible with
+  `n`'s own. Before, such a reference named the entry, through `*(T *)&x`
+  when the types were incompatible; that cast is no longer made. A
+  `match` on `VarRef` needs the field: the pattern `.global s` now means
+  `.global s none` only. JSON: the optional member `"name":S` of a global
+  variable reference. `WellTyped` gains `ExprWT.varSharedGlobal` and
+  `ExprWT.varSharedFunction` (the symbol is an entry's, and the type is
+  compatible with that name's), and requires the other names to be
+  distinct and well typed (`sharedNames`, `sharedGlobals`,
+  `sharedFunctions`), and each to be of a symbol of an entry of its kind,
+  to define nothing itself (an object's a declaration only, a function's a
+  declaration only or an inline definition), and to be named unlike the
+  entries (`sharedGlobalsOK`, `sharedFunctionsOK`); `programVMStatics`
+  also counts the bodies of the other names' inline definitions. The
+  checker and its soundness proof follow. A call
+  through `g` after `int g(void) __asm__("f");` can now be told from one
+  through `f`, so a consumer can call the external definition of `f` for
+  it even when `f` is an inline definition. `--emit=c` prints such a
+  reference as that name and each entry with its own attributes, so the
+  output elaborates to the same program, `ownAttrs` included.
 
 - **CI has two tiers** (decision 32): per-push CI runs the build, the
   audit and `scripts/test.sh --quick`; the nightly workflow runs the full

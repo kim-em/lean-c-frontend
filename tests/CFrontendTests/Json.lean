@@ -104,7 +104,9 @@ def limits : List TestCase :=
 
 /-! ## The AST encoding -/
 
-def elabC (src : String) (d : Dialect := Dialect.default) : Program :=
+/-- (Irreducible, so that elaborating a test whose program is a closed term
+does not try to evaluate it.) -/
+@[irreducible] def elabC (src : String) (d : Dialect := Dialect.default) : Program :=
   let (tu, _) := Syntax.parseText d "t.c" src
   (Elab.elaborate {} {} tu).1
 

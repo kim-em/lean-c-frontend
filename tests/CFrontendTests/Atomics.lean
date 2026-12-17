@@ -120,7 +120,7 @@ def sharedComposites : String :=
 /-- A call of the function `f`. -/
 def calls (f : String) (x : Expr) : Bool :=
   match x.node with
-  | .call (.mk (.conv .functionDecay (.mk (.var (.global g)) _ _ _) _ _) _ _ _) _ _ => g == f
+  | .call (.mk (.conv .functionDecay (.mk (.var (.global g _)) _ _ _) _ _) _ _ _) _ _ => g == f
   | _ => false
 
 /-- A comma expression whose left operand is a call. -/
@@ -132,7 +132,7 @@ def callFirst (x : Expr) : Bool :=
 /-- A call of the generic `__atomic_compare_exchange` whose orders are not
 both constants. -/
 def casRuntimeOrders : ExprNode → Bool
-  | .call (.mk (.conv .functionDecay (.mk (.var (.global g)) _ _ _) _ _) _ _ _) args _ =>
+  | .call (.mk (.conv .functionDecay (.mk (.var (.global g _)) _ _ _) _ _) _ _ _) args _ =>
     g == "__atomic_compare_exchange" &&
       !(args[4]?.any (·.node matches .intConst _)) && !(args[5]?.any (·.node matches .intConst _))
   | _ => false
@@ -375,7 +375,7 @@ def elabTests : List TestCase :=
        if ds.isEmpty then none else some s!"diagnostics: {ds.toList.map (·.message)}" },
    shape "an __auto_type initialiser sees the outer declaration of its name"
      "int x = 5; int f(void) { __auto_type x = x; return x; }" "f"
-     (· matches .var (.global _)) (fun _ => true),
+     (· matches .var (.global _ _)) (fun _ => true),
    { name := "nested __auto_type initialisers are elaborated once each", run := pure <|
        let (p, ds) := elabSrc nestedAutoType
        if !ds.isEmpty then some s!"diagnostics: {ds.toList.map (·.message)}"

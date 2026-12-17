@@ -144,6 +144,21 @@ theorem buildSyms_ok (p : Program) (s : String) (x : Sym) (h : (buildSyms p)[s]?
   · exact ⟨hm, h1⟩
   · simp at h
 
+/-- What the index of the other names of the symbols records. -/
+def SharedOK (p : Program) (n : String) : Sym → Prop
+  | .global g => g ∈ p.sharedGlobals.toList ∧ g.name = n
+  | .function f => f ∈ p.sharedFunctions.toList ∧ f.name = n
+  | .string _ => False
+
+theorem buildShared_ok (p : Program) (n : String) (x : Sym) (h : (buildShared p)[n]? = some x) :
+    SharedOK p n x := by
+  unfold buildShared at h
+  rcases foldInsert_get (·.name) Sym.function _ _ n x h with ⟨f, hm, h1, rfl⟩ | h
+  · exact ⟨hm, h1⟩
+  rcases foldInsert_get (·.name) Sym.global _ _ n x h with ⟨g, hm, h1, rfl⟩ | h
+  · exact ⟨hm, h1⟩
+  · simp at h
+
 theorem buildVars_ok (vs : List LocalVar) (n : String) (v : LocalVar)
     (h : (buildVars vs)[n]? = some v) : v ∈ vs ∧ v.name = n := by
   unfold buildVars at h
@@ -210,6 +225,7 @@ theorem constTable_stable (p : Program) : ConstStable p (constTable p) := by
 /-- The checker's indexes describe the specification's environment. -/
 structure Ctx.Valid (C : Ctx) : Prop where
   syms : ∀ s x, C.syms[s]? = some x → SymOK C.env.prog s x
+  shared : ∀ n x, C.shared[n]? = some x → SharedOK C.env.prog n x
   vars : ∀ n v, C.vars[n]? = some v → v ∈ C.env.vars ∧ v.name = n
   scope : ∀ x, C.scope.contains x = true ↔ x ∈ C.env.scope
   blockSet : ∀ x, C.blockSet.contains x = true ↔ x ∈ C.env.blockLocals
@@ -363,25 +379,25 @@ theorem casesOK_of (Γ : Env) (cs : List (CaseLabel × Live))
 /-! ## Context updates -/
 
 theorem Ctx.Valid.enterLoop {C : Ctx} (h : C.Valid) : ({ C with env := C.env.enterLoop } : Ctx).Valid :=
-  ⟨h.syms, h.vars, h.scope, h.blockSet, h.labels, h.labelsNodup, h.consts, h.labelLive⟩
+  ⟨h.syms, h.shared, h.vars, h.scope, h.blockSet, h.labels, h.labelsNodup, h.consts, h.labelLive⟩
 
 theorem Ctx.Valid.enterSwitch {C : Ctx} (h : C.Valid) (k : IntKind) :
     ({ C with env := C.env.enterSwitch k } : Ctx).Valid :=
-  ⟨h.syms, h.vars, h.scope, h.blockSet, h.labels, h.labelsNodup, h.consts, h.labelLive⟩
+  ⟨h.syms, h.shared, h.vars, h.scope, h.blockSet, h.labels, h.labelsNodup, h.consts, h.labelLive⟩
 
 theorem Ctx.Valid.enterBlock {C : Ctx} (h : C.Valid) {locals : Array String} {sc}
     (hs : ∀ y, sc.contains y = true ↔ y ∈ locals.toList ++ C.env.scope) :
     ({ C with env := C.env.enterBlock locals, scope := sc, blockSet := .ofList locals.toList } : Ctx).Valid :=
-  ⟨h.syms, h.vars, hs, fun x => by simp [Env.enterBlock, Std.HashSet.contains_ofList], h.labels,
+  ⟨h.syms, h.shared, h.vars, hs, fun x => by simp [Env.enterBlock, Std.HashSet.contains_ofList], h.labels,
     h.labelsNodup, h.consts, h.labelLive⟩
 
 theorem Ctx.Valid.after {C : Ctx} (h : C.Valid) (s : Stmt) :
     ({ C with env := C.env.after s } : Ctx).Valid :=
-  ⟨h.syms, h.vars, h.scope, h.blockSet, h.labels, h.labelsNodup, h.consts, h.labelLive⟩
+  ⟨h.syms, h.shared, h.vars, h.scope, h.blockSet, h.labels, h.labelsNodup, h.consts, h.labelLive⟩
 
 theorem Ctx.Valid.frees {C : Ctx} (h : C.Valid) (fs : List String) :
     ({ C with env := { C.env with frees := fs } } : Ctx).Valid :=
-  ⟨h.syms, h.vars, h.scope, h.blockSet, h.labels, h.labelsNodup, h.consts, h.labelLive⟩
+  ⟨h.syms, h.shared, h.vars, h.scope, h.blockSet, h.labels, h.labelsNodup, h.consts, h.labelLive⟩
 
 theorem labelLive_insert {C : Ctx} (h : C.Valid) (new : List (String × Live)) :
     ∀ n T, (new.foldl (fun m x => m.insert x.1 x.2) C.labelLive)[n]? = some T →
@@ -446,6 +462,23 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
     next f hf =>
       simp only [req_ok, Bool.and_eq_true, decide_eq_true_eq] at h
       exact .varFunction hc h.1.1 (hC.syms s _ hf).1 h.1.2.1 h.1.2.2
+        (compatB_sound _ _ _ _ h.2)
+    · simp at h
+  | C, hC, .mk (.var (.global s (some n))) T cat loc, h => by
+    simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
+    obtain ⟨hc, h⟩ := h
+    split at h
+    next g o hg ho =>
+      simp only [req_ok, Bool.and_eq_true, decide_eq_true_eq] at h
+      have hs := hC.shared n _ hg
+      have hO := hC.syms s _ ho
+      exact .varSharedGlobal hc h.1.1 hs.1 h.1.2.1 h.1.2.2.1 ⟨o, hO.1, hO.2⟩ h.1.2.2.2
+        (compatB_sound _ _ _ _ h.2)
+    next f o hf ho =>
+      simp only [req_ok, Bool.and_eq_true, decide_eq_true_eq] at h
+      have hs := hC.shared n _ hf
+      have hO := hC.syms s _ ho
+      exact .varSharedFunction hc h.1.1 hs.1 h.1.2.1 h.1.2.2.1 ⟨o, hO.1, hO.2⟩ h.1.2.2.2
         (compatB_sound _ _ _ _ h.2)
     · simp at h
   | C, hC, .mk (.intConst v) T cat loc, h => by
@@ -665,7 +698,7 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
         simp only [bind_ok] at h
         obtain ⟨hfresh, hlab⟩ := labels_fresh hC hls
         have hC' : Ctx.Valid { C with env := C.env.enterStmtExpr locals ⟨body⟩, scope := sc, blockSet := .ofList locals.toList, labels := ls, labelLive := (labelsOf C.env.vmLive body).foldl (fun m x => m.insert x.1 x.2) C.labelLive } :=
-          ⟨hC.syms, hC.vars, hscope, fun x => by simp [Env.enterStmtExpr, Std.HashSet.contains_ofList], hlab, (List.map_append ..) ▸ hfresh, hC.consts,
+          ⟨hC.syms, hC.shared, hC.vars, hscope, fun x => by simp [Env.enterStmtExpr, Std.HashSet.contains_ofList], hlab, (List.map_append ..) ▸ hfresh, hC.consts,
             labelLive_insert hC _⟩
         exact .stmtExpr hc hv hlocals hfresh (checkStmts_sound _ hC' loc body h.1)
           (checkOptExpr_sound _ hC' value h.2)
@@ -1523,11 +1556,11 @@ theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
       obtain ⟨-, -, hsc'⟩ := insertFreshT_spec _ _ _ hsc
       obtain ⟨hln, -, hls'⟩ := insertFresh_spec _ _ _ hls
       have hV : Ctx.Valid
-          { env := Env.ofFunction C.env.target C.env.prog f b, syms := C.syms, consts := C.consts,
+          { env := Env.ofFunction C.env.target C.env.prog f b, syms := C.syms, shared := C.shared, consts := C.consts,
             vars := buildVars (Env.ofFunction C.env.target C.env.prog f b).vars, scope := sc,
             labels := ls, labelLive := (Env.ofFunction C.env.target C.env.prog f b).labels.foldl
               (fun m (x : String × Live) => m.insert x.1 x.2) {}, fnName := f.name } :=
-        ⟨hC.syms, fun n v hv => buildVars_ok _ n v hv, fun x => by simpa using hsc' x,
+        ⟨hC.syms, hC.shared, fun n v hv => buildVars_ok _ n v hv, fun x => by simpa using hsc' x,
           fun x => by simp [Env.ofFunction], fun x => by simpa using hls' x, hln, hC.consts, fun n T hn => by
             rcases foldInsert_get (fun x : String × Live => x.1) (fun x : String × Live => x.2) _ {} n T hn with ⟨x, hx, h1, h2⟩ | hn
             · subst h1; subst h2; exact hx
@@ -1541,8 +1574,8 @@ theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
     · simp at h3
 
 theorem global_valid (t : Target) (p : Program) :
-    ({ env := Env.global t p, syms := buildSyms p, consts := constTable p } : Ctx).Valid :=
-  ⟨fun s x h => buildSyms_ok p s x h, fun n v h => by simp at h, fun x => by simp [Env.global],
+    ({ env := Env.global t p, syms := buildSyms p, shared := buildShared p, consts := constTable p } : Ctx).Valid :=
+  ⟨fun s x h => buildSyms_ok p s x h, fun n x h => buildShared_ok p n x h, fun n v h => by simp at h, fun x => by simp [Env.global],
     fun x => by simp [Env.global], fun x => by simp [Env.global], by simp [Env.global], constTable_stable p, fun n T h => by simp at h⟩
 
 /-- **Soundness of the checker.** -/
@@ -1611,10 +1644,11 @@ theorem vmStaticsOK_sound {p : Program} {vms : TypeMemo.Cache TypeMemo.vmDag}
 theorem checkWellTyped_sound {t : Target} {p : Program} (h : checkWellTyped t p = .ok ()) :
     WellTyped t p := by
   simp only [checkWellTyped, bind_ok, req_ok, reqL_ok, decide_eq_true_eq] at h
-  obtain ⟨ht, hs, hc, hac, he, hstr, hg, hf, htd, hvs, hfa⟩ := h
+  obtain ⟨ht, hs, hc, hac, he, hstr, hg, hf, hn, hsg, hsf, hsgo, hsfo, htd, hvs, hfa⟩ := h
   have hV := global_valid t p
   refine ⟨ht, ?_, fun C hm => ?_, acyclicB_sound hac, fun e hm => ?_, fun s hm => ?_, fun g hm => ?_, fun f hm => ?_,
-    fun td hm => ?_, vmStaticsOK_sound hvs, fun a hm => ?_⟩
+    ?_, fun g hm => ?_, fun f hm => ?_, fun g hm => ?_, fun f hm => ?_, fun td hm => ?_,
+    vmStaticsOK_sound hvs, fun a hm => ?_⟩
   · obtain ⟨s', hs'⟩ := Option.isSome_iff_exists.1 hs
     exact (insertFresh_spec _ _ _ hs').1
   · exact compositeWFB_sound (by simpa using forAllA_mem hc C hm)
@@ -1622,6 +1656,12 @@ theorem checkWellTyped_sound {t : Target} {p : Program} (h : checkWellTyped t p 
   · exact stringWFB_sound (by simpa using forAllA_mem hstr s hm)
   · exact checkGlobal_sound hV rfl g (forAllA_mem hg g hm)
   · exact checkFunction_sound hV f (forAllA_mem hf f hm)
+  · obtain ⟨s', hs'⟩ := Option.isSome_iff_exists.1 hn
+    exact (insertFresh_spec _ _ _ hs').1
+  · exact checkGlobal_sound hV rfl g (forAllA_mem hsg g hm)
+  · exact checkFunction_sound hV f (forAllA_mem hsf f hm)
+  · simpa using forAllA_mem hsgo g hm
+  · simpa using forAllA_mem hsfo f hm
   · simpa [tyOKQ_eq] using forAllA_mem htd td hm
   · simpa using forAllA_mem hfa a hm
 

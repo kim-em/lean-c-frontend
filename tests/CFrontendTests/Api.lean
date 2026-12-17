@@ -464,7 +464,7 @@ of an atomic object that is not lock-free (a `libatomic` call, then
 lowering of atomics, not a statement expression of the source. -/
 def casLoopOnly (body : Array Stmt) : Bool :=
   let callOf (g : String) (x : Expr) : Bool := match x.node with
-    | .call (.mk (.conv .functionDecay (.mk (.var (.global f)) _ _ _) _ _) _ _ _) _ _ => f == g
+    | .call (.mk (.conv .functionDecay (.mk (.var (.global f _)) _ _ _) _ _) _ _ _) _ _ => f == g
     | _ => false
   body.size == 2 &&
     (match body[0]! with

@@ -773,7 +773,11 @@ def wCmpKind : CmpKind → EncM Unit
 
 def wVarRef : VarRef → EncM Unit
   | .local n => do kindObj "local"; key "name"; wStr n; close
-  | .global s => do kindObj "global"; key "symbol"; wStr s; close
+  | .global s n => do
+    kindObj "global"; key "symbol"; wStr s
+    -- Optional, omitted for a reference through the entry's own name.
+    if let some n := n then key "name"; wStr n
+    close
 
 def wStep : SubobjectStep → EncM Unit
   | .member c i => do kindObj "member"; key "composite"; wNat c; key "index"; wNat i; close
@@ -1110,6 +1114,7 @@ def wGlobal (g : GlobalVar) : EncM Unit := do
   if !g.declLocs.isEmpty then key "declLocs"; wArr g.declLocs wDeclLoc
   if let some n := g.explicitAlign then key "explicitAlign"; wNat n
   if g.common then key "common"; wBool true
+  if let some a := g.ownAttrs then key "ownAttrs"; wAttrs a
   close
 
 def wLocal (v : LocalVar) : EncM Unit := do
@@ -1140,6 +1145,7 @@ def wFunction (f : FunctionDecl) : EncM Unit := do
   -- Optional, omitted when absent.
   if let some l := f.outputLoc then key "outputLoc"; wPos l
   if !f.declLocs.isEmpty then key "declLocs"; wArr f.declLocs wDeclLoc
+  if let some a := f.ownAttrs then key "ownAttrs"; wAttrs a
   close
 
 def wStringData (s : StringData) : EncM Unit := do
@@ -1169,6 +1175,9 @@ def encodeStringAux (p : Program) : String × Nat × Option String :=
       key "builtins"; wArr p.builtins fun d => raw (Json.render (builtinToJson d))
     -- Optional too, omitted when empty.
     if !p.pragmas.isEmpty then key "pragmas"; wArr p.pragmas wPragma
+    -- Optional too, omitted when empty: the other names of the symbols.
+    if !p.sharedGlobals.isEmpty then key "sharedGlobals"; wArr p.sharedGlobals wGlobal
+    if !p.sharedFunctions.isEmpty then key "sharedFunctions"; wArr p.sharedFunctions wFunction
     close
   let ((), st) := body.run { ldFormat := ldFormatOf p.target }
   let head := Json.renderString
@@ -1523,7 +1532,9 @@ def decCmpKind (j : Json) : DecM CmpKind := do
 def decVarRef (j : Json) : DecM VarRef := do
   match ← kindOf j "a variable reference" with
   | "local" => let fs ← fields j "a variable reference" #["kind", "name"]; return .local (← fld fs "name" decStr)
-  | "global" => let fs ← fields j "a variable reference" #["kind", "symbol"]; return .global (← fld fs "symbol" decStr)
+  | "global" =>
+    let fs ← fieldsOpt j "a variable reference" #["kind", "symbol"] #["name"]
+    return .global (← fld fs "symbol" decStr) (← fldD fs "name" none (some <$> decStr ·))
   | k => within ".kind" (fail s!"unknown variable reference kind \"{k}\"")
 
 def decStep (j : Json) : DecM SubobjectStep := do
@@ -2042,7 +2053,8 @@ def checkExplicitAlign (e : Option Nat) (align : Nat) : DecM Unit := do
 
 def decGlobal (j : Json) : DecM GlobalVar := do
   let fs ← fieldsOpt j "an object" #["name", "symbol", "type", "linkage", "status", "threadLocal",
-    "tlsModel", "align", "attrs", "init", "readOnly", "loc"] #["outputLoc", "declLocs", "explicitAlign", "common"]
+    "tlsModel", "align", "attrs", "init", "readOnly", "loc"] #["outputLoc", "declLocs", "explicitAlign", "common",
+    "ownAttrs"]
   let g : GlobalVar :=
     { name := ← fld fs "name" decStr, symbol := ← fld fs "symbol" decStr,
       type := ← fld fs "type" decTypeRef, linkage := ← fld fs "linkage" (decEnum "linkage"),
@@ -2057,7 +2069,8 @@ def decGlobal (j : Json) : DecM GlobalVar := do
       explicitAlign := ← fldD fs "explicitAlign" none decExplicitAlign,
       common := ← fldD fs "common" false fun v => do
         unless ← decBool v do fail "'common' is present only when true"
-        pure true }
+        pure true,
+      ownAttrs := ← fldD fs "ownAttrs" none (some <$> decAttrs ·) }
   checkExplicitAlign g.explicitAlign g.align
   within ".declLocs" (checkObjectDecls g.declLocs)
   -- `explicitAlign` is at least each declaration's own (#111).
@@ -2095,7 +2108,8 @@ def decBody (j : Json) : DecM FunctionBody := do
 
 def decFunction (j : Json) : DecM FunctionDecl := do
   let fs ← fieldsOpt j "a function" #["name", "symbol", "type", "linkage", "definition", "isInline",
-    "noreturn", "alwaysInline", "noinline", "attrs", "align", "body", "loc"] #["outputLoc", "declLocs"]
+    "noreturn", "alwaysInline", "noinline", "attrs", "align", "body", "loc"] #["outputLoc", "declLocs",
+    "ownAttrs"]
   let f : FunctionDecl :=
     { name := ← fld fs "name" decStr, symbol := ← fld fs "symbol" decStr,
       type := ← fld fs "type" decFunType, linkage := ← fld fs "linkage" (decEnum "linkage"),
@@ -2106,7 +2120,8 @@ def decFunction (j : Json) : DecM FunctionDecl := do
       align := ← fld fs "align" (decOpt decNat),
       body := ← fld fs "body" (decOpt decBody), loc := ← fld fs "loc" decPos,
       outputLoc := ← fldD fs "outputLoc" none (some <$> decPos ·),
-      declLocs := ← fldD fs "declLocs" #[] (decArrayOf decDeclLoc) }
+      declLocs := ← fldD fs "declLocs" #[] (decArrayOf decDeclLoc),
+      ownAttrs := ← fldD fs "ownAttrs" none (some <$> decAttrs ·) }
   within ".declLocs" (checkFunctionDecls f.declLocs)
   return f
 
@@ -2141,7 +2156,8 @@ def decode (j : Json) : Except DecError Program := do
   | none => throw { id := "json.version", msg := "no \"version\" member" }
   let m : DecM Program := do
     let fs ← fieldsOpt j "a program" #["format", "version", "target", "files", "types", "composites",
-      "enums", "globals", "functions", "strings", "typedefs"] #["fileAsms", "builtins", "pragmas"]
+      "enums", "globals", "functions", "strings", "typedefs"] #["fileAsms", "builtins", "pragmas",
+      "sharedGlobals", "sharedFunctions"]
     let target ← fld fs "target" decStr
     let files ← fld fs "files" (decArrayOf decStr)
     let entries ← fld fs "types" decArr
@@ -2172,7 +2188,9 @@ def decode (j : Json) : Except DecError Program := do
                fileAsms := ← fldD fs "fileAsms" #[] (decArrayOf decFileAsm),
                builtins := ← fldD fs "builtins" #[] (decArrayOf fun v =>
                  match builtinOfJson v (ignoreUnknown := true) with | .ok d => pure d | .error e => fail e),
-               pragmas := ← fldD fs "pragmas" #[] (decArrayOf decPragma) }
+               pragmas := ← fldD fs "pragmas" #[] (decArrayOf decPragma),
+               sharedGlobals := ← fldD fs "sharedGlobals" #[] (decArrayOf decGlobal),
+               sharedFunctions := ← fldD fs "sharedFunctions" #[] (decArrayOf decFunction) }
   m { types := #[], files := #[] }
 
 /-- Parse and decode a document. A syntax error has the identifier
@@ -2195,7 +2213,8 @@ def firstDifference (p q : Program) : Option String :=
     arr "globals" p.globals q.globals <|> arr "functions" p.functions q.functions <|>
     arr "strings" p.strings q.strings <|> arr "typedefs" p.typedefs q.typedefs <|>
     arr "fileAsms" p.fileAsms q.fileAsms <|> arr "builtins" p.builtins q.builtins <|>
-    arr "pragmas" p.pragmas q.pragmas
+    arr "pragmas" p.pragmas q.pragmas <|> arr "sharedGlobals" p.sharedGlobals q.sharedGlobals <|>
+    arr "sharedFunctions" p.sharedFunctions q.sharedFunctions
 
 /-- Encode `p`, decode the text, and check that the result is `p`. Returns
 the text. -/
