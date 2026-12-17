@@ -67,6 +67,7 @@ end ITree
 
 /-! ## Side effects -/
 
+mutual
 /-- Whether evaluating an expression may have a side effect: an
 assignment, increment, call, `va_arg`, volatile access or statement
 expression. -/
@@ -75,7 +76,10 @@ partial def hasSideEffects (e : AExpr) : Bool :=
   match e.node with
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => false
-  | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
+  -- Taking the address of a volatile object (or its decay) does not
+  -- access it.
+  | .addrOf x | .conv .arrayDecay x _ _ | .conv .functionDecay x _ _ => designatorEffects x
+  | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vlaSizeof _ x => hasSideEffects x
   -- `va_arg` advances its `va_list`.
   | .vaArg _ => true
@@ -97,6 +101,16 @@ partial def hasSideEffects (e : AExpr) : Bool :=
   | .compoundLit _ steps => steps.any fun
     | .store _ v => hasSideEffects v
     | _ => false
+
+/-- The side effects of designating the lvalue `x` without accessing it:
+those of its subexpressions, not a volatile access of `x` itself. -/
+partial def designatorEffects (x : AExpr) : Bool :=
+  match x.node with
+  | .var _ | .stringLit _ => false
+  | .member y _ _ => designatorEffects y
+  | .deref y _ => hasSideEffects y
+  | _ => hasSideEffects x
+end
 
 /-! ## Arithmetic constants -/
 

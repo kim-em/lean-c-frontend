@@ -2112,10 +2112,10 @@ become these nodes:
 | `__atomic_compare_exchange(p, e, d, w, s, f)` | `atomicCompareExchange (*p) (*e) (*d) w s f` |
 | `__atomic_fetch_OP(p, v, mo)`, `__atomic_OP_fetch(p, v, mo)` | `atomicRMW` with `fetchOld` true or false |
 | `__atomic_test_and_set(p, mo)` | `(_Bool) atomicExchange (*(unsigned char *)p) 1 mo`, the object `volatile unsigned char` when `*p` is `volatile` |
-| `__atomic_clear(p, mo)` | `atomicStore (*(unsigned char *)p) 0 mo`, as for `__atomic_test_and_set`; `mo` `consume` (which C11 7.17.8.2p2 allows for `atomic_flag_clear_explicit`, which GCC's `<stdatomic.h>` maps to it) is taken as `seqCst`, as GCC does, with a warning (`atomic.clear-consume`) |
+| `__atomic_clear(p, mo)` | `atomicStore (*(unsigned char *)p) 0 mo`, as for `__atomic_test_and_set`; on an object of structure type (an `atomic_flag`: `atomic_flag_clear_explicit`, which GCC's `<stdatomic.h>` maps to it, and for which C11 7.17.8.2p2 allows it), `mo` `consume` is taken as `seqCst`, as GCC does, with a warning (`atomic.clear-consume`); on a `_Bool` or `char` object, the GNU builtin's, it is invalid (`atomic.invalid-order`) |
 | `__atomic_thread_fence(mo)`, `__atomic_signal_fence(mo)` | `atomicFence mo`, `atomicSignalFence mo` |
 | `__atomic_always_lock_free(n, p)` | a `_Bool` constant (`p` is not evaluated, as in GCC) |
-| `__atomic_is_lock_free(n, p)` | the constant 1 when always lock-free (`p` not evaluated), or `((void)p, 1)`, not a constant, when `p` has side effects, which C evaluates (C11 7.1.4p1; GCC does for `(e, q)`, but drops `p++`), else a call of `__atomic_is_lock_free` |
+| `__atomic_is_lock_free(n, p)` | when always lock-free, the constant 1, or `((void)p, 1)`, not a constant, where GCC evaluates `p` (below) and it has side effects; else a call of `__atomic_is_lock_free` |
 | `__sync_fetch_and_OP(p, v)`, `__sync_OP_and_fetch(p, v)` | `atomicRMW`, `seqCst` |
 | `__sync_bool_compare_and_swap(p, o, n)` | `atomicCompareExchange (*p) lit n false seqCst seqCst`, with `lit` a compound literal (`__atomic_val.N`) initialised with `o` (an operand, unsequenced with the others) |
 | `__sync_val_compare_and_swap(p, o, n)` | the same, then `lit`'s object |
@@ -2125,6 +2125,20 @@ become these nodes:
 | `__c11_atomic_load(p, mo)`, `_store`, `_exchange`, `_compare_exchange_strong`, `_compare_exchange_weak`, `_fetch_OP`, `_thread_fence`, `_signal_fence` | as the `__atomic` forms, on a pointer to an `_Atomic` object, with values converted as by assignment; `fetch_add` and `fetch_sub` on a pointer scale by the pointee's size (`ptrAdd size`) |
 | `__c11_atomic_init(p, v)` | `atomicStore (*p) v relaxed` |
 | `__c11_atomic_is_lock_free(n)` | 1 for a lock-free size, else a call of `__atomic_is_lock_free(n, 0)` |
+
+A folded `__atomic_is_lock_free` evaluates its pointer argument where
+GCC does (observed with GCC 11, 13 and 15), and not otherwise: when it is
+a comma expression, through casts and conversions, the operands of a
+pointer addition and `&*`, and the operands of a conditional expression,
+or a conditional expression whose operands are both a variable, an array
+or a null pointer constant. So `__atomic_is_lock_free(4, (++side, p++))`
+and `(4, p + (i++, 1))` evaluate all of their argument, and
+`__atomic_is_lock_free(4, p++)`, `(4, f())`, `(4, &a[i++])` and
+`(4, c ? p++ : p)` none of it. C11 7.1.4p1 would have the standard
+`atomic_is_lock_free` evaluate its argument, but GCC's `<stdatomic.h>`
+defines it as this builtin, so the two are not told apart: both are as
+in GCC. The address of a volatile object (`&x`) is not an access, so
+`__atomic_is_lock_free(4, &x)` stays a constant.
 
 `OP` is `add`, `sub`, `and`, `or`, `xor` or `nand`. The `_n` and `__sync`
 builtins take objects of integer or pointer type (not `_Bool` for the
@@ -2177,12 +2191,11 @@ the last to the first on x86-64 and from the first to the last on
 AArch64; the leaves are in that order for the target, as GCC evaluates
 the sum from left to right, so that the `--emit=c` output keeps GCC's
 order. A fence has only its order, evaluated before it: `((void)order,
-fence)`. GCC does not evaluate the `weak` argument of
-`__atomic_compare_exchange` on an object whose size is not 1, 2, 4, 8 or
-16 (it calls the generic function), where C evaluates every argument
-(6.5.2.2p4, 7.1.4p1): a `weak` argument with side effects (other than a
-read, which is evaluated) is not supported there
-(`unsupported.atomic-weak-effects`).
+fence)`. The `weak` argument of `__atomic_compare_exchange` on an object
+whose size is not 1, 2, 4, 8 or 16 is dropped, side effects included, as
+GCC drops it (it calls the generic function, which has no `weak`
+parameter); the standard compare-exchange functions have no `weak`
+argument.
 `va_arg` counts as a side effect (it advances its `va_list`). The operand
 of `objectSize` is not evaluated, like that of `sizeof`; the third
 operand of `overflowP` is evaluated only for its side effects, and not at

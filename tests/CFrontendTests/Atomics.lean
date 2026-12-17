@@ -79,6 +79,19 @@ def shape (name src f : String) (sel : ExprNode → Bool) (test : Expr → Bool)
           | some x => if test x then none else some s!"unexpected node {repr x.node}"
           | none => some "no such node" }
 
+/-- Elaborate `src`, which must give no diagnostic and pass the checker;
+no node of function `f` may be one `sel` picks. -/
+def noNode (name src f : String) (sel : ExprNode → Bool) : TestCase :=
+  { name, run := pure <|
+      let (p, ds) := elabSrc src
+      if !ds.isEmpty then some s!"diagnostics: {ds.toList.map (·.message)}"
+      else match checkWellTyped Target.x86_64_linux p with
+        | .error err => some s!"checker: {err}"
+        | .ok () =>
+          match (bodyExprs p f).find? (sel ·.node) with
+          | some x => some s!"unexpected node {repr x.node}"
+          | none => none }
+
 /-- Elaborate `src`; it must report the diagnostic `id`. -/
 def diag (name src id : String) : TestCase :=
   { name, run := pure <|
@@ -274,9 +287,23 @@ def elabTests : List TestCase :=
    shape "__atomic_is_lock_free evaluates a pointer with side effects (#147)"
      "_Atomic int x; int side; int f(void) { return __atomic_is_lock_free(4, (++side, &x)); }" "f"
      (· matches .comma (.mk (.conv .toVoid ..) ..) (.mk (.intConst 1) ..)) (fun _ => true),
-   shape "__atomic_clear with memory_order_consume is a seq_cst store (#149)"
-     "_Bool b; void f(void) { __atomic_clear(&b, 1); }" "f" isStore
+   shape "__atomic_clear of an atomic_flag with memory_order_consume is a seq_cst store (#149)"
+     "typedef _Atomic struct { _Bool v; } flag_t; flag_t b; void f(void) { __atomic_clear(&b, 1); }" "f" isStore
      (·.node matches .atomicStore _ _ .seqCst) ["atomic.clear-consume"],
+   diag "__atomic_clear of a _Bool with memory_order_consume is rejected (#149)"
+     "_Bool b; void f(void) { __atomic_clear(&b, 1); }" "atomic.invalid-order",
+   noNode "__atomic_is_lock_free does not evaluate p++, as GCC (#147)"
+     "int *p; int f(void) { return __atomic_is_lock_free(4, p++); }" "f"
+     (· matches .ptrIncDec ..),
+   shape "__atomic_is_lock_free evaluates all of a comma expression, as GCC (#147)"
+     "int *p, side; int f(void) { return __atomic_is_lock_free(4, (side++, p++)); }" "f"
+     (· matches .ptrIncDec ..) (fun _ => true),
+   noNode "__atomic_is_lock_free does not evaluate a subscript's comma, as GCC (#147)"
+     "int a[2], side; int f(void) { return __atomic_is_lock_free(4, &a[(side++, 1)]); }" "f"
+     (· matches .incDec ..),
+   noNode "__atomic_is_lock_free of a volatile object's address is a constant (#147)"
+     "volatile int x; enum { yes = __atomic_is_lock_free(4, &x) }; int f(void) { return yes; }" "f"
+     (fun _ => false),
    shape "a side-effect-free run-time order of a fetch builtin is still evaluated (#152)"
      "int x; int f(int p) { return __atomic_fetch_add(&x, 1, p); }" "f"
      (· matches .comma (.mk (.conv .toVoid (.mk (.arith .add ..) ..) _ _) ..) _) (fun _ => true),
@@ -286,9 +313,12 @@ def elabTests : List TestCase :=
    shape "a side-effect-free run-time weak argument is still evaluated (#158)"
      "int x, w; _Bool f(int *e) { return __atomic_compare_exchange_n(&x, e, 1, w, 5, 5); }" "f"
      (· matches .comma (.mk (.conv .toVoid (.mk (.arith .add ..) ..) _ _) ..) _) (fun _ => true),
-   diag "a weak argument with side effects of a 24-byte generic compare-exchange is not supported (#160)"
-     "struct s { char b[24]; } o, e, d; int f(int n) { return __atomic_compare_exchange(&o, &e, &d, n++, 5, 5); }"
-     "unsupported.atomic-weak-effects",
+   noNode "the weak argument of a 24-byte generic compare-exchange is dropped, as GCC (#160)"
+     "struct s { char b[24]; } o, e, d; int f(int n) { return __atomic_compare_exchange(&o, &e, &d, n++, 5, 5); }" "f"
+     (· matches .incDec ..),
+   shape "the weak argument of a 16-byte generic compare-exchange is evaluated"
+     "struct s { char b[16]; } o, e, d; int f(int n) { return __atomic_compare_exchange(&o, &e, &d, n++, 5, 5); }" "f"
+     (· matches .incDec ..) (fun _ => true),
    diag "an atomic short parameter conflicts with an unprototyped declaration (#159)"
      "int f(); int f(_Atomic short);" "decl.conflicting-types",
    shape "a run-time order of a read-modify-write that is not lock-free reaches libatomic"

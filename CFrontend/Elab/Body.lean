@@ -1951,6 +1951,30 @@ partial def atomicFetchOpOn (pos : SrcPos) (n op : String) (obj : AExpr) (vt : Q
     | some a => return ← mk (.arith a ak ct .assign .assign) v
     | none => return ← mk (.nand ak ct .assign .assign) v
 
+/-- Whether GCC evaluates the pointer argument `p` of an
+`__atomic_is_lock_free` that it folds to 1 (observed with GCC 11, 13 and
+15; GCC's `<stdatomic.h>` defines `atomic_is_lock_free` as the builtin).
+It evaluates all of it when it is a comma expression, through casts and
+conversions, the operands of a pointer addition and `&*`, and the operands
+of a conditional expression, or a conditional expression whose operands
+are both a variable, an array or a null pointer constant
+(`c ? p : a`); otherwise nothing: `p++`, a call, `&a[i++]`,
+`&a[(i++, 1)]`, `p + i++`, an assignment, a statement expression,
+`c ? p++ : p`. -/
+partial def lockFreeEvaluated (p : AExpr) : Bool :=
+  let simple (x : AExpr) : Bool := match x.node with
+    | .conv .lvalue y _ _ | .conv .arrayDecay y _ _ => (y.node matches .var _)
+    | .conv _ y _ _ => (y.node matches .intConst 0)
+    | _ => false
+  match p.node with
+  | .comma .. => true
+  | .conv .lvalue _ _ _ => false
+  | .conv _ x _ _ => lockFreeEvaluated x
+  | .ptrAdd x n _ _ => lockFreeEvaluated x || lockFreeEvaluated n
+  | .addrOf (.mk (.deref x false) ..) => lockFreeEvaluated x
+  | .cond _ x y => lockFreeEvaluated x || lockFreeEvaluated y || (simple x && simple y)
+  | _ => false
+
 /-- `__atomic_always_lock_free (sz, p)` and `__atomic_is_lock_free (sz, p)`
 for a constant size `sz`: the pointer's pointed-to type gives the
 alignment, and a null pointer constant means the type's usual alignment.
@@ -1967,14 +1991,15 @@ partial def lockFreeQuery (pos : SrcPos) (n : String) (sz : Int) (p : AExpr) : E
   let lf := 0 ≤ sz && t.isLockFree sz.toNat && aligned
   if lf || n == "__atomic_always_lock_free" then
     let c := intConstE (if lf then 1 else 0) .bool pos
-    -- `__atomic_is_lock_free` evaluates its pointer, as a function's
-    -- argument is (C11 7.1.4p1, for `atomic_is_lock_free`): with side
-    -- effects, `((void)p, 1)`, which is not a constant (as in GCC for
-    -- `(e, p)`; GCC drops some others, `p++`, which C does not allow).
-    if n == "__atomic_is_lock_free" && hasSideEffects p then
+    -- `__atomic_is_lock_free` evaluates its pointer where GCC does
+    -- (`lockFreeEvaluated`): with side effects, `((void)p, 1)`, which is
+    -- not a constant. C11 7.1.4p1 would have `atomic_is_lock_free`
+    -- evaluate it always, but GCC's `<stdatomic.h>` defines it as this
+    -- builtin, so the two cannot be told apart.
+    if n == "__atomic_is_lock_free" && lockFreeEvaluated p && hasSideEffects p then
       return mkE (.comma (conv .toVoid p (.ofType .void)) c) c.ty .rvalue pos
     -- Otherwise a constant, as in GCC, which does not evaluate the pointer
-    -- of `__atomic_always_lock_free` either.
+    -- of `__atomic_always_lock_free` at all.
     return c
   let p ← if p.ty.ty.isPointer then pure p else castTo p.loc (.ofType (.pointer (.ofType .void))) p
   libatomicCall "__atomic_is_lock_free" #[intConstE sz t.sizeT pos, voidPtr p] pos
@@ -2099,16 +2124,12 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     let s ← memOrderArg args[4]! false
     let f ← memOrderArg args[5]! false
     checkCasOrders s f n pos
-    -- GCC evaluates a `weak` argument with side effects only for the sizes
-    -- it has sized operations for; for another one it calls the generic
-    -- function, without evaluating it (black-box tests), where C evaluates
-    -- every argument (C11 6.5.2.2p4, 7.1.4p1). Such an argument is not
-    -- supported; one without side effects is evaluated (a read GCC omits
-    -- is not observable).
-    if let some w := pre then
-      if !([1, 2, 4, 8, 16].contains size) && hasSideEffects w then
-        fail w.loc "unsupported.atomic-weak-effects"
-          s!"a 'weak' argument with side effects of '{n}' on an object of size {size} is not supported"
+    -- GCC evaluates the `weak` argument only for the sizes it has sized
+    -- operations for; for another one it calls the generic function, which
+    -- has no `weak` parameter, and drops the argument, side effects
+    -- included (black-box tests). So does this lowering. (The standard
+    -- compare-exchange functions have no `weak` argument.)
+    let pre := if [1, 2, 4, 8, 16].contains size then pre else none
     let (pre, p, obj, e, d, s, f) ← unseqCas pos pre p obj e d s f
     if let (true, true, true, .const s, .const f) := (lf, typedBuf e vt, typedBuf d vt, s, f) then
       return some (withPre pre
@@ -2140,8 +2161,14 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
       -- `atomic_flag_clear_explicit`, which GCC's `<stdatomic.h>` maps to
       -- `__atomic_clear`, allows `memory_order_consume` (C11 7.17.8.2p2):
       -- GCC warns and clears with `seq_cst`, which refines it (a store
-      -- with `consume` has no ordering of its own).
-      let o ← if o == .consume then do
+      -- with `consume` has no ordering of its own). The standard interface
+      -- is told from the GNU builtin, whose objects are `_Bool` or `char`
+      -- and for which `consume` is invalid, by its object: an
+      -- `atomic_flag`, a structure in GCC's header.
+      let flag := match pt.ty.nonAtomic with
+        | .composite _ => true
+        | _ => false
+      let o ← if o == .consume && flag then do
           warn pos "atomic.clear-consume" s!"invalid memory model 'memory_order_consume' for '{n}'; using 'memory_order_seq_cst'"
           pure Ast.MemOrder.seqCst
         else pure o
