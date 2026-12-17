@@ -15,7 +15,7 @@ checker cases that must pass or fail.
 namespace LeanCFrontendTests.AtomicTests
 
 open LeanCFrontend LeanCFrontend.Ast LeanCFrontend.Check
-open LeanCFrontendTests.CheckTests (e lv local_ ic intT uintT longT voidT ptr ty pos var param fn prog
+open LeanCFrontendTests.CheckTests (e lv local_ rd ic intT uintT longT voidT ptr ty pos var param fn prog
   gvar gi withGlobals pass reject)
 
 /-- Elaborate preprocessed source in the default dialect. -/
@@ -280,6 +280,42 @@ def scaledFetchEmit : TestCase :=
       else if run q != "exit 1" then some s!"the --emit=c output gives {run q}:\n{out}"
       else none }
 
+/-- A write-back compare-exchange outside the pattern of
+`__sync_val_compare_and_swap` (decoded JSON could hold one): `--emit=c`
+prints it as a statement expression around that builtin, which writes the
+old value to `expected` in either case. `int main(void) { int y = 5, x =
+5, z; z = cas(y, x, 6); z += 2 * cas(y, x, 7); return z * 100 + y * 10 +
+x; }`: the first exchanges (y 6), the second fails (x 6), so 166. -/
+def writeBackEmit : TestCase :=
+  { name := "--emit=c prints a write-back compare-exchange outside __sync_val_compare_and_swap's pattern",
+    run := pure <|
+      let boolT := ty (.int .bool)
+      let yL := local_ "y" intT
+      let xL := local_ "x" intT
+      let zL := local_ "z" intT
+      let cas (d : Int) : Expr := e (.conv .assign
+        (e (.atomicCompareExchange yL xL (ic d) false .seqCst .seqCst false true) boolT) false false) intT
+      let set (l : Expr) (v : Expr) : Stmt := .expr (e (.assign l v) intT)
+      let add (a b : Expr) : Expr := e (.arith .add (.signed 32) a b false) intT
+      let mul (a : Expr) (k : Int) : Expr := e (.arith .mul (.signed 32) a (ic k) false) intT
+      let p := prog #[fn "main" (.mk intT [] false true) #[] #[var "y" intT, var "x" intT, var "z" intT]
+        (some (.block #["y", "x", "z"] #[set yL (ic 5), set xL (ic 5), set zL (cas 6),
+          set zL (add (rd zL) (mul (cas 7) 2)),
+          .ret (some (add (add (mul (rd zL) 100) (mul (rd yL) 10)) (rd xL)))]))]
+      let run (p : Program) : String :=
+        match (Interp.run p Target.x86_64_linux {}).observations.toList with
+        | [o] => o.outcome.render
+        | os => s!"{os.map (·.outcome.render)}"
+      match checkWellTyped Target.x86_64_linux p with
+      | .error err => some s!"checker: {err}"
+      | .ok () =>
+        let out := Emit.emitC Target.x86_64_linux Dialect.default p
+        let (q, qds) := elabSrc out
+        if !qds.isEmpty then some s!"diagnostics: {qds.toList.map (·.message)}\n{out}"
+        else if run p != "exit 166" then some s!"the program gives {run p}"
+        else if run q != "exit 166" then some s!"the --emit=c output gives {run q}:\n{out}"
+        else none }
+
 /-- The operand of the first `atomicRMW` of `f`'s body: no pointer converted
 to a signed integer type (#146), and of type `unsigned long`. -/
 def addressOperandUnsigned (src f : String) : TestCase :=
@@ -415,6 +451,7 @@ def elabTests : List TestCase :=
    scaledAddressLoop,
    crossUnitAtomicCall,
    scaledFetchEmit,
+   writeBackEmit,
    shape "__c11_atomic_fetch_add on an atomic pointer scales by the pointee's size"
      "int arr[4]; _Atomic(int *) ap = arr; int *f(void) { return __c11_atomic_fetch_add(&ap, 1, 5); }" "f"
      isRMW (·.node matches .atomicRMW (.ptrAdd 4 false true) _ _ true .seqCst),
@@ -507,6 +544,12 @@ def elabTests : List TestCase :=
        match x.node with
        | .atomicCompareExchange _ ex _ false .seqCst .seqCst _ _ => (ex.node matches .compoundLit ..)
        | _ => false,
+   shape "__sync_val_compare_and_swap writes the old value back on success too (#163)"
+     "int *p; int *f(int *e, int *d) { return __sync_val_compare_and_swap(&p, e, d); }" "f" isCas
+     (·.node matches .atomicCompareExchange _ _ _ false .seqCst .seqCst false true),
+   shape "__sync_bool_compare_and_swap does not write back on success"
+     "int *p; int f(int *e, int *d) { return __sync_bool_compare_and_swap(&p, e, d); }" "f" isCas
+     (·.node matches .atomicCompareExchange _ _ _ false .seqCst .seqCst false false),
    check "_Atomic struct of 8 chars has alignment 8" (
      let (p, ds) := elabSrc "struct S { char c[8]; }; _Atomic struct S s;"
      ds.isEmpty && (p.globals[0]?.map (fun g => g.type.ty == .atomic (.composite 1) 8 8 && g.align == 8)).getD false),

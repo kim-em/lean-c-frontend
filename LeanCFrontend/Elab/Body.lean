@@ -2295,9 +2295,13 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     let new ← atomicValArg args 2 vt
     -- `expected` is a compound literal initialised with `old` (an operand,
     -- unsequenced with the others); afterwards it holds the value the
-    -- object had.
+    -- object had. For `__sync_val_compare_and_swap` it is written on
+    -- success too (`writeBack`), so that its value is the one read from
+    -- the object, as GCC returns it, not `old`, which may be a pointer
+    -- with the same address but another provenance (#163).
     let (lit, tmp) ← valueTemp old pos
-    let cas ← if lf then pure (mk (.atomicCompareExchange obj lit new false .seqCst .seqCst false false) boolT)
+    let wb := n == "__sync_val_compare_and_swap"
+    let cas ← if lf then pure (mk (.atomicCompareExchange obj lit new false .seqCst .seqCst false wb) boolT)
       else genCas p (mkE (.addrOf lit) (.ofType (.pointer vt)) .rvalue pos) new size (.const .seqCst) (.const .seqCst) pos
     if n == "__sync_bool_compare_and_swap" then return some cas
     return some (mk (.comma cas (readLvalue tmp)) vt)

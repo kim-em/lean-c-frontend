@@ -1079,6 +1079,17 @@ integer or a pointer. The others are printed with the generic builtins,
 through buffers. -/
 def nForm (t : CType) : Bool := t.isInteger || t.isPointer
 
+/-- `__sync_val_compare_and_swap(p, o, n)` as the elaborator gives it, the
+comma `a, b` of the write-back compare-exchange of `*p` with a compound
+literal holding `o` and the literal's value: the literal's name, `*p`, `o`
+and `n`. The output prints the builtin, and does not declare the literal,
+which elaborating the output adds again. -/
+def syncValCas? (a b : Expr) : Option (String × Expr × Expr × Expr) :=
+  match a.node, b.node with
+  | .atomicCompareExchange obj (.mk (.compoundLit n #[.store #[] v]) _ _ _) d false .seqCst .seqCst false true,
+    .conv .lvalue (.mk (.var (.local m)) _ _ _) _ _ => if n == m then some (n, obj, v, d) else none
+  | _, _ => none
+
 /-- Whether the value operand of a `buffer` form names a buffer whose
 address the generic builtin can take (printed so, the bytes copied). -/
 def isBufferOperand (v : Expr) : Bool :=
@@ -1693,13 +1704,10 @@ partial def peNode (e : Expr) : M (String × Bool) := do
     -- `__sync_val_compare_and_swap(p, o, n)`, as elaborated: the
     -- compare-exchange that writes back to its compound literal (holding
     -- `o`), then the literal's value.
-    if let .atomicCompareExchange obj (.mk (.compoundLit n #[.store #[] v]) _ _ _) d false .seqCst .seqCst
-        false true := a.node then
-      if let .conv .lvalue (.mk (.var (.local m)) _ _ _) _ _ := b.node then
-        if n == m then
-          let vt := obj.ty.ty.nonAtomic
-          return ← atomicCall "__sync_val_compare_and_swap"
-            [← addrE obj, ← top (valOperand v vt), ← top (valOperand d vt)]
+    if let some (_, obj, v, d) := syncValCas? a b then
+      let vt := obj.ty.ty.nonAtomic
+      return ← atomicCall "__sync_val_compare_and_swap"
+        [← addrE obj, ← top (valOperand v vt), ← top (valOperand d vt)]
     wrap ((← withReader (Ctx.fenv ({ · with fenvSafe := false })) (peLeft e.node a)) ++ ", " ++ (← pe b).1)
   | .deref x sub =>
     if let some v := staticView? e then
@@ -2788,6 +2796,14 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
   let mut vars : Std.HashMap String LocalVar := {}
   for p in b.params do vars := vars.insert p.var.name p.var
   for v in b.locals do vars := vars.insert v.name v
+  -- The compound literals of `__sync_val_compare_and_swap` are not
+  -- printed (`syncValCas?`), so not declared.
+  let syncLits := foldS (fun acc x => match x.node with
+      | .comma a b' => match syncValCas? a b' with
+        | some (n, _) => acc.push n
+        | none => acc
+      | _ => acc) (fun acc _ => acc) (#[] : Array String) b.body
+  for n in syncLits do vars := vars.erase n
   let cn (n : String) : String := names.getD n (mangle n)
   -- Variably modified parameters: their bounds are set by the leading
   -- `vlaBound` statements of the body, from expressions printed in the
