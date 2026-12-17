@@ -570,8 +570,10 @@ GNU extensions required for glibc and common code:
     parent decides whether the value is used, as in
     `return __builtin_elementwise_minimum(a, b) && f();` under
     `FENV_ACCESS ON`, where the result decides whether `f()` runs; in an
-    ordinary function it is printed as the flagged helper, keeping
-    `bare`, not wrapped. The templates are GNU syntax, so the printer writes
+    ordinary function a `bare` one is printed as the flagged helper,
+    keeping `bare`, while a node already tagged `wrapped` (a
+    recognised wrapper, as in `WRAPPED_MIN(x, 1.0f) + (x = 2.0f)`) keeps
+    the wrapper, since the direct helper would weaken its sequencing. The templates are GNU syntax, so the printer writes
     `__extension__` before each, and strict ISO modes (`-std=c17`)
     accept them through that, as for any GNU syntax (`docs/DIALECTS.md`);
     without `__extension__` a strict mode rejects them, except in a
@@ -810,11 +812,9 @@ the Lean code. The meaning of every node is defined by the interpreter (see
   - When compatible declarations within a translation unit are merged,
     each declaration's `DeclLoc` keeps the names it was written with, and
     the merged declaration's follow the published merge rule
-    (`docs/AST.md`, #225, which owns it: the definition's spelling takes
-    precedence, so `void f(int x); typedef int I; void f(I x) {}` keeps
-    `I`; without a definition, a prototype's spelling replaces an
-    unprototyped declaration's, as in `void f(); typedef int I; void
-    f(I x);`). Linking is unchanged, and
+    (`docs/AST.md`, #225, which owns it, including its exceptions such
+    as a promoted K&R parameter; for example, `void f(int x); typedef
+    int I; void f(I x) {}` keeps `I`). Linking is unchanged, and
     keeps the declaration positions of the selected unit, so lints that
     compare declarations across units read the unlinked units.
 - Every integer type records its *standard kind*: `char`, `signed char`,
@@ -1390,7 +1390,10 @@ output, whatever the scheduling of parallel elaboration.
   built on its own and as a dependency selects the same file; `f.c` is
   relative to the manifest's source root; and the expected record is
   `M.records/f.c.json`. The elaborator, the update command and
-  Lake's check all use that one mapping, and the published
+  Lake's check all use that one mapping (the published `update M.json
+  f.c` takes the manifest path resolved from the module's directory, as
+  the lakefile pattern passes it, not the literal operand from the
+  package root), and the published
   manifest-local binding file (`M.local.json`, `docs/INTERFACE.md`), so
   two manifests in one package can bind the same root name to different
   trees, and two embedded files in one module are each checked against
@@ -1417,7 +1420,11 @@ output, whatever the scheduling of parallel elaboration.
   non-UTF-8 byte in a comment hashes and elaborates the same way on both
   paths.
 - **Pinned elaboration as a public operation.** `elaboratePinned` takes
-  a manifest, its expected record, the machine-local bindings, the
+  a manifest with its root-binding context (the manifest's directory,
+  against which `package` roots resolve, and the selected Lean sysroot,
+  against which `toolchain` roots resolve, both explicit inputs so a
+  standalone compiler or replay checker binds exactly as `include_c`
+  does), its expected record, the machine-local bindings, the
   primary source's identity (its root and root-relative path, which
   give `__FILE__` and the start of quoted-include search; two files with
   identical bytes differ in it) and the source bytes. It resolves the
@@ -2082,8 +2089,11 @@ work in other repositories, so they take priority within its plan.
     `X87.arithReg`: #121 leaves `asm_extern` on a `hardwarefloat`
     without it, so such a workspace also needs `asm_extern`'s
     `FloatBridge` ported to the frontend-compatible `hardwarefloat` and
-    its replay pin aligned; one that loads the compiler too also needs
-    one Kraken commit, which #121 does not give (verified_extern#5's
+    its replay pin aligned, and, since `asm_extern` gets `hardwarefloat`
+    through Kraken, a Kraken pin that carries the shared `hardwarefloat`
+    revision (#121's still requires `4fb1f870`); one that loads the
+    compiler too also needs that to be one Kraken commit shared with
+    the compiler, which #121 does not give (verified_extern#5's
     milestone 5 request). These are adoption prerequisites, not
     publication gates. Exit criteria:
     - a file including headers from two roots, and using `__FILE__`,
