@@ -1095,8 +1095,8 @@ bound, and a constant `d` is then stored into its temporary), and `v` is
 the value read:
 
 ```c
-({ (void)(((void)(p = &obj), 0) + ((void)(e = o), 0) + ((void)(d = d0), 0));
-   __atomic_load (n, (void *)p, &v, 5);
+(void)(((void)(p = &obj), 0) + ((void)(e = o), 0) + ((void)(d = d0), 0)),
+({ __atomic_load (n, (void *)p, &v, 5);
    while (v == e && !__atomic_compare_exchange (n, (void *)p, &v, &d, 5, 5));
    v; })
 ```
@@ -1124,8 +1124,12 @@ partial def syncValCasLoop (pos : SrcPos) (obj old new : AExpr) (size : Nat) : E
     #[n, addr, voidAddr v, voidAddr d, seqCst, seqCst] pos
   let eq ← comparison .eq (readLvalue v) refs[1]! pos
   let cond := mkE (.logAnd eq (mkE (.logNot cas) intT .rvalue pos)) intT .rvalue pos
-  let body : Array Ast.Stmt := #[.expr pre] ++ setD ++ #[.expr load, .while cond .null]
-  return mkE (.stmtExpr #[] body (some (readLvalue v))) vt .rvalue pos
+  let body : Array Ast.Stmt := setD ++ #[.expr load, .while cond .null]
+  -- The operands' evaluation is sequenced before the loop, outside it, so
+  -- that it is in the enclosing expression's scope (a compound literal
+  -- operand lives as long as it would) and unsequenced with its siblings
+  -- as the builtin's operands are.
+  return mkE (.comma pre (mkE (.stmtExpr #[] body (some (readLvalue v))) vt .rvalue pos)) vt .rvalue pos
 
 /-- Member access in an atomic structure or union is undefined (C11
 6.5.2.3p5); GCC accepts it with a warning. -/

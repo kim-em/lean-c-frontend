@@ -1063,10 +1063,11 @@ requirement `hardwarefloat`).
   member of a packed structure. It was a call of the generic
   `__atomic_compare_exchange` followed by the value of a compound literal
   holding the expected operand, which the call does not write on success,
-  so the result was the expected operand. It is now a statement
-  expression: the operands bound to `__atomic_tmp.N` temporaries, a call of
-  `__atomic_load` into a temporary `v`, then `while (v == e &&
-  !__atomic_compare_exchange(n, p, &v, &d, 5, 5));`, with value `v`, the
+  so the result was the expected operand. It is now the operands bound
+  to `__atomic_tmp.N` temporaries, then (a comma expression) a statement
+  expression: a call of `__atomic_load` into a temporary `v`, then
+  `while (v == e && !__atomic_compare_exchange(n, p, &v, &d, 5, 5));`,
+  with value `v`, the
   value read from the object, with its own provenance (`docs/AST.md`,
   *Builtins*). `__sync_bool_compare_and_swap` is unchanged.
 - Volatile `atomic_flag` accesses (#177; no new constructor or member):
