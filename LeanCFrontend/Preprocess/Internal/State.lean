@@ -30,7 +30,6 @@ inductive Builtin where
   | pragma
   | hasInclude | hasIncludeNext | hasEmbed
   | hasAttribute | hasCAttribute | hasCppAttribute | hasBuiltin | hasFeature | hasExtension
-  | buildingModule
   deriving BEq, Inhabited, Repr, DecidableEq
 
 /-- A replacement list, compiled. -/

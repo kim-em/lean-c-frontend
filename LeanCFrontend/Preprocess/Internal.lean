@@ -217,8 +217,7 @@ def builtinMacros (cfg : Config) : List (String × Builtin) :=
    ("__has_include", .hasInclude), ("__has_include_next", .hasIncludeNext),
    ("__has_attribute", .hasAttribute), ("__has_c_attribute", .hasCAttribute),
    ("__has_cpp_attribute", .hasCppAttribute), ("__has_builtin", .hasBuiltin),
-   ("__has_feature", .hasFeature), ("__has_extension", .hasExtension),
-   ("__building_module", .buildingModule)] ++
+   ("__has_feature", .hasFeature), ("__has_extension", .hasExtension)] ++
   (if cfg.hasC23Directives then [("__has_embed", Builtin.hasEmbed)] else [])
 
 /-- Define a macro from the text `NAME BODY` or `NAME(PARAMS) BODY`, at a
@@ -282,11 +281,10 @@ def runCore {ω : Type} (host : Host ω) (cfg : Config) (predefined : List Macro
   let go : PPM ω Unit := do
     let builtinFid ← internName "<built-in>"
     let cmdFid ← internName "<command-line>"
-    -- `__has_builtin`, `__has_feature`, `__has_extension` and
-    -- `__building_module` are defined after the user's `-D` and `-U` (below), as the external preprocessor's
+    -- `__has_builtin`, `__has_feature` and `__has_extension` are defined
+    -- after the user's `-D` and `-U` (below), as the external preprocessor's
     -- features header does (`Headers.features`, the first `-include`).
-    let late (b : Builtin) := b == .hasBuiltin || b == .hasFeature || b == .hasExtension ||
-      b == .buildingModule
+    let late (b : Builtin) := b == .hasBuiltin || b == .hasFeature || b == .hasExtension
     let install (n : String) (b : Builtin) : PPM ω Unit :=
       modify fun st => { st with macros := st.macros.insert n { name := n, builtin := b, file := builtinFid } }
     for (n, b) in builtinMacros cfg do
@@ -308,6 +306,14 @@ def runCore {ω : Type} (host : Host ω) (cfg : Config) (predefined : List Macro
         undefDirective #[t] { t with text := "undef" }
     for (n, b) in builtinMacros cfg do
       if late b then install n b
+    -- Clang's `__building_module(X)`, which Clang's own headers test in
+    -- `#if` (#213): 0, the frontend building no modules. The same
+    -- function-like macro as the external preprocessor's features header
+    -- defines, also after `-D` and `-U`, so that both preprocessors treat
+    -- every use alike (a bare name, a wrong number of arguments).
+    let bm : Tok := { kind := .ident, text := "__building_module", sfile := builtinFid, sline := 1 }
+    undefDirective #[bm] { bm with text := "undef" }
+    defineText "__building_module(X) 0" builtinFid
     let name := if file == "-" then "<stdin>" else file
     let some bytes := main |
       fatal "cpp.file-not-found" s!"{name}: No such file or directory" none

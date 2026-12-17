@@ -29,9 +29,10 @@ preprocessor's answers describe the host; see `docs/PREPROCESSING.md`).
   `--reject=libc-builtin`), and the other two are 0, as the frontend
   claims no extension or feature through them. As there, the operand is
   not macro-replaced.
-* `__building_module(m)`: 0, as in the features header: Clang's operator,
-  which is 1 only while Clang builds module `m`. The frontend builds no
-  modules, and Clang's headers test it (#213).
+
+Clang's `__building_module(X)` is not a query here: both preprocessors
+define it as the function-like macro `__building_module(X) 0` (#213;
+`runCore` in `Preprocess/Internal.lean`, and `Headers.features`).
 -/
 
 namespace LeanCFrontend.InternalCpp
@@ -79,11 +80,5 @@ def hasFeature (_name : String) : Nat := 0
 builtins, milestone 9) and 0 for any other name, as with the external
 preprocessor's features header. -/
 def hasExtension (name : String) : Nat := if name == "c_atomic" then 1 else 0
-
-/-- `__building_module(m)`, Clang's test for whether module `m` is being
-built: 0, as with the external preprocessor's features header (the
-frontend builds no modules). Clang's own headers test it in `#if`, so
-without it they fail to preprocess (#213). -/
-def buildingModule (_name : String) : Nat := 0
 
 end LeanCFrontend.InternalCpp

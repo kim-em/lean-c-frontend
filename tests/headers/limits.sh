@@ -180,7 +180,10 @@ done > "$WORK/builtins.txt"
     printf '#if __has_%s\nlcf_has %s 1\n#else\nlcf_has %s 0\n#endif\n' "$q" "$q" "$q"
   done
   # Clang's __building_module, which its own headers test (#213): 0.
-  printf '#if defined __building_module && !__building_module(_Builtin_stddef)\nlcf_has building_module 0\n#endif\n'
+  printf '#if defined __building_module && __building_module(_Builtin_stddef) == 0\nlcf_has building_module 0\n#endif\n'
+  # It is the same function-like macro with both preprocessors: a bare
+  # name is not replaced, and with an argument it is 0.
+  printf '#define lcf_s(x) #x\n#define lcf_t(x) lcf_s(x)\nlcf_bm lcf_t(__building_module) lcf_t(__building_module(m))\n'
 } > "$WORK/has.c"
 { echo "lcf_defined 1"
   sed 's/$/ 1/; s/^/lcf_has /' "$WORK/builtins.txt"
@@ -196,6 +199,7 @@ done > "$WORK/builtins.txt"
     echo "lcf_has $q 0"
   done
   echo "lcf_has building_module 0"
+  echo 'lcf_bm "__building_module" "0"'
 } > "$WORK/has.want"
 
 fail=0
