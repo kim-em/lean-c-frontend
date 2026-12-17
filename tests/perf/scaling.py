@@ -355,6 +355,20 @@ def gen_wide_prototypes(n):
     return "\n".join(out) + "\n"
 
 
+def gen_typeof_arities(n):
+    """12 objects of pointers to function types with n/8 to n/8 + 11
+    parameters, all of type int, and n objects declared with
+    `__typeof__` of them in turn: the JSON encoder's cache of types must
+    tell the 12 types apart by their number of parameters (otherwise they
+    share one entry, which keeps at most 8 types, and each lookup compares
+    long parameter lists: quadratic in n), and must count each list once,
+    not at each lookup (the review of the fix for issue #245)."""
+    w = n // 8
+    out = [f"void (*c{a})(" + ", ".join(["int"] * (w + a)) + ");" for a in range(12)]
+    out += [f"__typeof__(c{k % 12}) x{k};" for k in range(n)]
+    return "\n".join(out) + "\n"
+
+
 def block_chain(d):
     """The lines of a block-scope chain of d typedefs, each a pointer to a
     function taking and returning the one before (`typedef-chain`)."""
@@ -763,6 +777,12 @@ SHAPES = [
     # as on as many plain prototypes, the step of the symbol tables
     # outgrowing the caches.
     ("wide-prototypes", gen_wide_prototypes, [8000, 16000, 32000]),
+    # typeof-arities: JSON only (its summary prints every parameter of every
+    # object's type, quadratic output). Its encoding takes 44, 91 and 186
+    # ms at 16000, 32000 and 64000 on an AMD EPYC 9R14 host; with the
+    # number of parameters left out of the cache's hash beyond 9, 10 s at
+    # 8000; on 38562b9, which counted it at each lookup, 86, 270 and 848 ms.
+    ("typeof-arities", gen_typeof_arities, [16000, 32000, 64000]),
     ("block-chains", gen_block_chains, [500, 1000, 2000, 4000]),
     # block-statics from 4000: below that its checker phase is under the
     # step of the program outgrowing the caches (issue #256: on an AMD EPYC
@@ -813,7 +833,7 @@ SHAPES = [
 ]
 # Shapes measured with --emit=json only: they test the JSON encoder.
 JSON_ONLY = {"array-lengths", "block-deep-chains", "block-wide-params", "block-shared-chain",
-             "shared-tails"}
+             "shared-tails", "typeof-arities"}
 # The phases each of these shapes is for, which must be long enough to
 # measure (MIN_MS) at two sizes at least, so that their scaling is checked
 # and not skipped as too short (`scaling_failures`).
@@ -824,6 +844,7 @@ COVERED = {
     "sibling-typedefs": {"elaborate"},
     "array-typedefs": {"elaborate"},
     "wide-prototypes [json]": {"serialise"},
+    "typeof-arities [json]": {"serialise"},
     "block-chains": {"elaborate"},
     "block-statics": {"check"},
     "callback-globals": {"check"},

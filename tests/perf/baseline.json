@@ -415,6 +415,9 @@
     "typedef-shadowing [json]": {
       "serialise": 1.8336350731376139
     },
+    "typeof-arities [json]": {
+      "serialise": 1.4158746177830666
+    },
     "wide-prototypes": {
       "check": 0.2741578612999569,
       "elaborate": 1.6848980962882367,
