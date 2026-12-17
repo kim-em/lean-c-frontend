@@ -290,6 +290,19 @@ def addressOperandUnsigned (src f : String) : TestCase :=
           y.node matches .conv .pointerToInt .. && y.ty.ty != .int .ulong
       | _ => false
 
+/-- The operand of the first `atomicRMW` of `f`'s body, an `_Atomic` pointer
+to a variable length array updated by an operator: the byte offset in
+`long` (`ptrdiff_t`), computed without an address, so that a negative
+offset is not an address converted to `long`, which C11 6.3.2.3p6 leaves
+undefined (#186). -/
+def vmOffsetSigned (src f : String) : TestCase :=
+  shape s!"an atomic VLA pointer's byte offset is a ptrdiff_t, not an address converted to long ({f})"
+    src f isRMW fun x => match x.node with
+      | .atomicRMW (.ptrAdd 1 _ false) _ v _ _ =>
+        v.ty.ty == .int .long && !(exprs v).any fun y =>
+          (y.node matches .conv .pointerToInt .. | .conv .intToPointer ..)
+      | _ => false
+
 /-- K&R parameters of `f`: their incoming types. -/
 def knrIncoming (name src f : String) (want : List CType) : TestCase :=
   { name, run := pure <|
@@ -326,6 +339,8 @@ def elabTests : List TestCase :=
    shape "atomic_flag_clear of an atomic_flag that is not volatile stores through a volatile lvalue (#177)"
      "typedef _Atomic struct { _Bool v; } flag_t; flag_t b; void f(void) { __atomic_clear(&b, 5); }" "f" isStore
      (fun x => match x.node with | .atomicStore o _ _ _ => o.ty.quals.volatile | _ => false),
+   vmOffsetSigned "int f(int n) { int a[2][n]; int (*_Atomic p)[n] = a + 1; p += -1; return p == a; }" "f",
+   vmOffsetSigned "int g(int n, int k) { int a[2][n]; int (*_Atomic p)[n] = a; p -= -k; return p == a + 1; }" "g",
    addressOperandUnsigned "int *p; void f(void) { __atomic_fetch_add(&p, -4, 0); }" "f",
    addressOperandUnsigned "int *p, *q; void f(void) { __atomic_fetch_sub(&p, q, 0); }" "f",
    addressOperandUnsigned "_Atomic(char *) p; void f(int n) { __atomic_add_fetch(&p, -n, 5); }" "f",
