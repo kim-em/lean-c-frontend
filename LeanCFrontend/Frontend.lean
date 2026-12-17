@@ -5,6 +5,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 import LeanCFrontend.Preprocess.External
 import LeanCFrontend.Preprocess.Internal
 import LeanCFrontend.Syntax.Parser
+import LeanCFrontend.Syntax.Nodes
 import LeanCFrontend.Elab.Decl
 import LeanCFrontend.Util.Str
 import LeanCFrontend.Util.Sha256
@@ -269,6 +270,151 @@ def annotateProvenance (toks : Array Syntax.Token) (o? : Option TokenOrigins) (p
       return { f with declLocs := ← annotate f.declLocs }
     return { p with globals, functions, sharedGlobals, sharedFunctions }
   go.run' {} |>.run
+
+/-- What `annotateScopes` reads from the syntax tree, each as the indices of
+first and last tokens: the blocks (C11 6.8.2p2, 6.8.4p3, 6.8.5p5: each
+compound statement, function bodies and the bodies of statement
+expressions included, each selection and iteration statement, and each of
+their sub-statements), the init-declarators and function definitions'
+declarators (`holders`), and the declarators. -/
+structure ScopeRanges where
+  blocks : Array (Nat × Nat) := #[]
+  holders : Array (Nat × Nat) := #[]
+  declarators : Array (Nat × Nat) := #[]
+
+/-- Sort ranges by first token and, for ranges with the same first token,
+outermost first. -/
+def sortRanges (rs : Array (Nat × Nat)) : Array (Nat × Nat) :=
+  rs.qsort fun a b => a.1 < b.1 || (a.1 == b.1 && a.2 > b.2)
+
+/-- The ranges of the nodes `ns` (`Syntax.Nodes`) for `ScopeRanges`. -/
+def scopeRangesOf (ns : Array (Syntax.Loc × Syntax.NodeRef)) (acc : ScopeRanges) : ScopeRanges :=
+  let range (s : Syntax.Stmt) := (s.loc.first, s.loc.last)
+  ns.foldl (init := acc) fun acc (l, n) =>
+    match n with
+    | .stmt s | .item s =>
+      match s with
+      | .compound .. => { acc with blocks := acc.blocks.push (range s) }
+      | .if _ _ t e =>
+        let bs := (acc.blocks.push (range s)).push (range t)
+        { acc with blocks := match e with | some e => bs.push (range e) | none => bs }
+      | .switch _ _ b | .while _ _ b | .doWhile _ b _ | .for _ _ _ _ b =>
+        { acc with blocks := (acc.blocks.push (range s)).push (range b) }
+      | _ => acc
+    | .other "init-declarator" => { acc with holders := acc.holders.push (l.first, l.last) }
+    | .other "declarator" => { acc with declarators := acc.declarators.push (l.first, l.last) }
+    | _ => acc
+
+/-- For each of the token indices `queries` (sorted), the innermost of the
+nested ranges `rs` (sorted by `sortRanges`) that contains it, in one sweep:
+the stack holds the ranges started so far that may still contain a later
+token. The ranges nest, so after those that end before the token are
+popped, the top is the latest started that contains it: the innermost. -/
+def innermostRanges (rs : Array (Nat × Nat)) (queries : Array Nat) : Std.HashMap Nat (Nat × Nat) :=
+  Id.run do
+    let mut out : Std.HashMap Nat (Nat × Nat) := {}
+    let mut stack : Array (Nat × Nat) := #[]
+    let mut j := 0
+    for i in queries do
+      while h : j < rs.size do
+        if rs[j].1 ≤ i then stack := stack.push rs[j]; j := j + 1 else break
+      while stack.back?.any (·.2 < i) do stack := stack.pop
+      if let some r := stack.back? then out := out.insert i r
+    return out
+
+/-- Give every declaration of `p` that a declarator declares
+(`Ast.DeclLoc.scopeStart`) the position of the last token of that
+declarator, after which its identifier's scope begins (C11 6.2.1p7), and
+every such declaration at block scope (`Ast.DeclLoc.scopeEnd`) the
+position of the last token of the innermost block that contains its
+identifier, where the scope ends (6.2.1p4). They come from the token of its
+identifier among `toks`, the lexed text (found by its offset,
+`SrcPos.offset`), and `tu`, the tree parsed from `toks`; only the external
+declarations that hold such an identifier are read, and of a file-scope
+declaration only its declarators. An implicit declaration of a function
+has neither: no declarator declares it, and its binding is at file scope
+(`Elab.implicitDeclaration`), as in GCC. A declaration whose identifier is
+not a token of `toks` keeps `none`. -/
+def annotateScopes (toks : Array Syntax.Token) (tu : Syntax.TranslationUnit) (p : Ast.Program) :
+    Ast.Program :=
+  let decls (f : Ast.DeclLoc → Bool) : Array Ast.DeclLoc :=
+    p.globals.flatMap (·.declLocs.filter f) ++ p.functions.flatMap (·.declLocs.filter f) ++
+      p.sharedGlobals.flatMap (·.declLocs.filter f) ++ p.sharedFunctions.flatMap (·.declLocs.filter f)
+  -- The index of the token at the offset `off`, if any.
+  let tokenIdx (off : Nat) : Option Nat := Id.run do
+    let mut lo := 0
+    let mut hi := toks.size
+    for _ in [0:64] do
+      if lo ≥ hi then break
+      let mid := (lo + hi) / 2
+      let o := toks[mid]!.pos.offset
+      if o == off then return some mid
+      if o < off then lo := mid + 1 else hi := mid
+    return none
+  let idxs (ds : Array Ast.DeclLoc) := (ds.filterMap (tokenIdx ·.loc.offset)).qsort (· < ·)
+  let queries := idxs (decls (!·.implicit))
+  if queries.isEmpty then p else
+  let blockQueries := idxs (decls fun d => !d.implicit && d.scope == .block)
+  -- Whether the sorted `qs` has an index from `l.first` to `l.last`.
+  let holds (qs : Array Nat) (l : Syntax.Loc) : Bool := Id.run do
+    let mut lo := 0
+    let mut hi := qs.size
+    for _ in [0:64] do
+      if lo ≥ hi then break
+      let mid := (lo + hi) / 2
+      if qs[mid]! < l.first then lo := mid + 1 else hi := mid
+    return qs[lo]?.any (· ≤ l.last)
+  let range? (d : Syntax.Declarator) := d.loc?.map fun l => (l.first, l.last)
+  let rs : ScopeRanges := tu.decls.foldl (init := {}) fun acc d =>
+    if !holds queries d.loc then acc else
+    match d with
+    | .decl (.mk _ _ is) =>
+      let ds := is.filterMap fun | .mk _ _ dcl _ _ _ => range? dcl
+      { acc with holders := acc.holders ++ ds, declarators := acc.declarators ++ ds }
+    | .func f =>
+      let acc := match range? f.decl with
+        | some r => { acc with holders := acc.holders.push r, declarators := acc.declarators.push r }
+        | none => acc
+      -- The body only when it holds a block-scope declaration.
+      if holds blockQueries d.loc then scopeRangesOf (Syntax.Nodes.cStmt #[] f.body) acc else acc
+    | _ => acc
+  let blocks := sortRanges rs.blocks
+  let declarators := sortRanges rs.declarators
+  let ends := innermostRanges blocks blockQueries
+  let holders := innermostRanges (sortRanges rs.holders) queries
+  -- The declarator of the identifier `i` in its holder `h`: the outermost
+  -- declarator in `h` that contains `i` (those before it in `h`, of
+  -- leading attributes, end before `i`).
+  let declaratorEnd (i : Nat) (h : Nat × Nat) : Option Nat := Id.run do
+    let mut lo := 0
+    let mut hi := declarators.size
+    for _ in [0:64] do
+      if lo ≥ hi then break
+      let mid := (lo + hi) / 2
+      if declarators[mid]!.1 < h.1 then lo := mid + 1 else hi := mid
+    let mut k := lo
+    while h : k < declarators.size do
+      let r := declarators[k]
+      if r.1 > i then break
+      if r.2 ≥ i then return some r.2
+      k := k + 1
+    return none
+  let posOf (k : Nat) : Option SrcPos := toks[k]?.map (·.pos)
+  let annotate (ds : Array Ast.DeclLoc) : Array Ast.DeclLoc :=
+    ds.map fun d =>
+      if d.implicit then d else
+      match tokenIdx d.loc.offset with
+      | none => d
+      | some i =>
+        let scopeStart := (holders.get? i).bind (declaratorEnd i) |>.bind posOf
+        let scopeEnd := if d.scope == .block then (ends.get? i).bind fun r => posOf r.2 else none
+        { d with scopeStart, scopeEnd }
+  { p with
+    globals := p.globals.map fun g => { g with declLocs := annotate g.declLocs }
+    functions := p.functions.map fun f => { f with declLocs := annotate f.declLocs }
+    sharedGlobals := p.sharedGlobals.map fun g => { g with declLocs := annotate g.declLocs }
+    sharedFunctions := p.sharedFunctions.map fun f => { f with declLocs := annotate f.declLocs } }
+
 /-- A macro invocation where it is used (PLAN.md, *Source fidelity*): the
 macro's name, and the bytes `start` to `stop` of the file `file` (whose
 physical file id is `fileId`, as `InternalCpp.Tok.ofile`), from the name
@@ -601,6 +747,7 @@ def elaborateFile (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String
   let some tu := r.tu | return (diags, none)
   if diags.any (·.severity == .error) then return (diags, none)
   let (p, ds) := Elab.elaborate opts sys tu
-  return (diags ++ TokenOrigins.annotate origins ds, some (annotateProvenance r.tokens origins p))
+  return (diags ++ TokenOrigins.annotate origins ds,
+    some (annotateScopes r.tokens tu (annotateProvenance r.tokens origins p)))
 
 end LeanCFrontend

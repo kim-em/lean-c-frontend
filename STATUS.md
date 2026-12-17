@@ -817,6 +817,45 @@ requirement `hardwarefloat`).
   and changes of meaning, is now made in place in version 1, and is
   listed here with the commit it starts at. Regenerate JSON documents
   with the commit you pin (docs/AST.md, *Versioning*).
+- **Block-scope scope ends and per-member alignment specifiers** (#117;
+  in place in version 1, from the commit that fixes #117; docs/AST.md,
+  *Objects* and *The composite table*). New: `DeclLoc.scopeStart` and
+  `DeclLoc.scopeEnd : Option SrcPos` (JSON `"scopeStart":P`,
+  `"scopeEnd":P`, omitted when none): the last token of the declarator
+  that declares the identifier, after which its scope begins (C11
+  6.2.1p7), and, for a block-scope declaration, the last token of the
+  innermost block containing it, where the scope ends (6.2.1p4): a
+  reference with `loc.offset` above `scopeStart.offset` and at most
+  `scopeEnd.offset` is in its scope, so after a block whose `extern`
+  redeclares a file-scope object, a reference resolves to the file-scope
+  declarations again. An implicit declaration of a function has neither
+  (its binding is at file scope, as in GCC). The entry points set it from the tokens and the
+  syntax tree (`annotateScopes`, after `annotateProvenance`); `lean-cfront`
+  sets it for every output. None at file scope, and in a program from
+  `Elab.elaborate` alone. New: `Member.alignas` and `Member.gnuAligned :
+  Option Nat` (JSON `"alignas":N`, `"gnuAligned":N`, omitted when none),
+  each member's own `_Alignas` and `aligned` specifiers, as `DeclLoc`'s
+  for objects (#111), apart from `Member.align`; GNU `aligned` and
+  `packed` written before an anonymous structure or union member are
+  ignored, as GCC ignores them (they were applied to its layout before:
+  a layout fix). The JSON decoder rejects a `scopeStart` or `scopeEnd`
+  with line or column 0, on an implicit declaration or out of order, a
+  `scopeEnd` at file scope, a member's specifier above its `align` or not
+  a power of 2, an `alignas` below the alignment of the member's type
+  (C11 6.7.5p4), and `alignas` on a bit-field. Documents written before decode as before. No `WellTyped`
+  change.
+- **A host crash under `--cpp=external` is `cpp.failed`, even after a
+  located error** (#237; from the commit that fixes #237;
+  docs/PREPROCESSING.md, *Diagnostics from the host*). When the host exits
+  nonzero and its standard error has a crash notice (GCC's
+  `FILE:LINE: confused by earlier errors, bailing out`, an `internal
+  compiler error`, a pass killed by a signal, Clang's `PLEASE submit a bug
+  report`, each where the rules for diagnostics place a severity word), or
+  its status is that of a process killed by a signal (129 to 192), or GCC
+  exits with status 4, a `cpp.failed` error (quoting the crash line, if
+  any) now follows the source diagnostics. Before, a located source error
+  hid the crash, and the run read as an ordinary rejection. No AST, JSON or
+  `WellTyped` change.
 - **Static initialisers for flexible array members** (#214; in place in
   version 1, from the commit that fixes #214; docs/AST.md, *Static and
   thread storage*). New: the field `GlobalInit.flexCount : Nat` (default

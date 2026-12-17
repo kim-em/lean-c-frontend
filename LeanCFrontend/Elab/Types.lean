@@ -1126,7 +1126,7 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
           bindTag n (.composite id)
           pure id
       | none => newIncomplete
-    let (mems, specs, flexible) ← whileDefining
+    let (mems, specs, flexible, alignSpecs) ← whileDefining
       (fun s => { s with definingComposites := s.definingComposites.insert id })
       (fun s => { s with definingComposites := s.definingComposites.erase id })
       (structMembers H isUnion ms)
@@ -1177,14 +1177,15 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
         if (p.start / 8) % al != 0 || res.align < al then
           fail pos "unsupported.atomic-packed" s!"an atomic member less aligned than its type is not supported"
       let align := p.spec.effAlign (p.spec.isPacked ai.packed)
+      let (alignas, gnuAligned) := alignSpecs[i]!
       if isBit then
         let (uo, us) := units[i]!
         members := members.push
-          { name, type := ty, offset := p.start / 8, align,
+          { name, type := ty, offset := p.start / 8, align, alignas, gnuAligned,
             bitField := some { unitOffset := uo, unitSize := us, bitPos := p.start - 8 * uo,
                                width := p.spec.bits, signed } }
       else
-        members := members.push { name, type := ty, offset := p.start / 8, align }
+        members := members.push { name, type := ty, offset := p.start / 8, align, alignas, gnuAligned }
     setComposite id { tag, isUnion, members, size := res.size, align := res.align,
                       complete := true, hasFlexibleArray := flexible, packed := ai.packed,
                       defRange := some ⟨pos, close.pos⟩ }
@@ -1195,11 +1196,16 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
 
 
 /-- Elaborate a member list: each member's name, type, whether it is a
-bit-field and its signedness, with its layout description. -/
+bit-field and its signedness, with its layout description, whether there
+is a flexible array member, and each member's own alignment specifiers
+(`Member.alignas`, `Member.gnuAligned`; #117). -/
 partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember) :
-    ElabM (Array (Option String × QualType × Bool × Bool) × Array Layout.FieldSpec × Bool) := do
+    ElabM (Array (Option String × QualType × Bool × Bool) × Array Layout.FieldSpec × Bool ×
+      Array (Option Nat × Option Nat)) := do
   let mut out : Array (Option String × QualType × Bool × Bool) := #[]
   let mut specs : Array Layout.FieldSpec := #[]
+  -- `_Alignas(0)` alone has no effect (C11 6.7.5p6), so it gives none.
+  let mut alignSpecs : Array (Option Nat × Option Nat) := #[]
   let mut names : Std.HashMap String SrcPos := {}
   let mut flexible := false
   let mut flexPos : Option SrcPos := none
@@ -1231,10 +1237,15 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
               error l.pos "decl.duplicate-member" s!"duplicate member '{n}'"
             names := names.insert n l.pos
           out := out.push (none, s.type, false, false)
+          -- GCC ignores the GNU attributes among the declaration specifiers
+          -- of an anonymous member (`__attribute__((aligned(16))) struct {
+          -- int q; };` places `q` as without it; so `packed`): there is no
+          -- declarator for them to apply to. Those of the structure or union
+          -- type itself are its own (`structSpec`). `_Alignas` applies.
+          alignSpecs := alignSpecs.push (s.alignas.filter (· != 0), none)
           specs := specs.push { size := lay.size, natAlign := lay.align,
-                                explicitAlign := max (s.alignas.getD 1) (s.attrs.aligned.getD 1),
-                                alignGiven := s.alignas.isSome || s.attrs.aligned.isSome,
-                                packed := s.attrs.packed }
+                                explicitAlign := s.alignas.getD 1,
+                                alignGiven := s.alignas.isSome }
         else
           warn l.pos "decl.does-not-declare" "declaration does not declare anything"
         continue
@@ -1276,6 +1287,7 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
             error mpos "decl.alignas-bitfield" "_Alignas on a bit-field"
           let lay := t.intLayout k
           out := out.push (name, d.type, true, t.isSigned k)
+          alignSpecs := alignSpecs.push (none, ai.aligned)
           specs := specs.push
             { size := lay.size, natAlign := lay.align,
               explicitAlign := ai.aligned.getD 1, alignGiven := ai.aligned.isSome,
@@ -1296,6 +1308,7 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
             flexible := true
             flexPos := some mpos
             out := out.push (name, d.type, false, false)
+            alignSpecs := alignSpecs.push (s.alignas.filter (· != 0), ai.aligned)
             specs := specs.push { size := 0, natAlign := el.align, explicitAlign,
                                   alignGiven := s.alignas.isSome || ai.aligned.isSome,
                                   packed := ai.packed, flexible := true }
@@ -1307,10 +1320,11 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
             checkMemberAlignas s lay.align mpos
             if !isUnion then checkFlexibleMember ty mpos
             out := out.push (name, d.type, false, false)
+            alignSpecs := alignSpecs.push (s.alignas.filter (· != 0), ai.aligned)
             specs := specs.push { size := lay.size, natAlign := lay.align, explicitAlign,
                                   alignGiven := s.alignas.isSome || ai.aligned.isSome,
                                   packed := ai.packed }
-  return (out, specs, flexible)
+  return (out, specs, flexible, alignSpecs)
 
 /-- `_Alignas` cannot reduce a member's alignment below its type's (C11
 6.7.5p4). -/

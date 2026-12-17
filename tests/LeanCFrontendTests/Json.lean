@@ -740,6 +740,108 @@ def ast : List TestCase :=
         "\"storage\":\"none\"}" "\"storage\":\"none\",\"alignas\":8}") with
       | .error e => ((toString e).splitOn "alignment specifier").length > 1
       | .ok _ => false),
+   -- #117: each member's own alignment specifiers.
+   check "members record their own alignment specifiers (#117)"
+     (let q := elabC ("struct S { _Alignas(16) int a; int b __attribute__((aligned(8))); char c;\n" ++
+        "  int bf : 3 __attribute__((aligned(4))); _Alignas(0) int z; _Alignas(int) char w;\n" ++
+        "  _Alignas(8) int m __attribute__((aligned(32))); _Alignas(8) struct { int q; }; };\n" ++
+        "struct __attribute__((packed)) P { _Alignas(4) int a; char b; int c __attribute__((aligned(2))); };\n" ++
+        "typedef int A8 __attribute__((aligned(8))); struct T { A8 t; };\n" ++
+        "struct U { char a; __attribute__((aligned(16))) struct { int r; }; };\n" ++
+        "struct S s; struct P p; struct T t; struct U u;")
+      let specs (tag : String) := (q.composites.find? (·.tag == some tag)).map fun c =>
+        c.members.toList.map fun m => (m.name, m.align, m.alignas, m.gnuAligned)
+      specs "S" == some [(some "a", 16, some 16, none), (some "b", 8, none, some 8), (some "c", 1, none, none),
+          (some "bf", 4, none, some 4), (some "z", 4, none, none), (some "w", 4, some 4, none),
+          (some "m", 32, some 8, some 32), (none, 8, some 8, none)] &&
+        specs "P" == some [(some "a", 4, some 4, none), (some "b", 1, none, none), (some "c", 2, none, some 2)] &&
+        specs "T" == some [(some "t", 8, none, none)] &&
+        -- GCC ignores a GNU attribute before an anonymous member (#117 review).
+        specs "U" == some [(some "a", 1, none, none), (none, 4, none, none)] &&
+        encodeDecode q == some q),
+   check "a member's alignas below its type's alignment is rejected (#117 review)"
+     (match JsonCodec.decodeString ((JsonCodec.encodeString (elabC "struct S { _Alignas(8) int b; } s;")).replace
+        "\"alignas\":8" "\"alignas\":2") with
+      | .error e => ((toString e).splitOn "below the alignment 4").length > 1
+      | .ok _ => false),
+   check "member alignment specifiers are omitted when absent (#117)"
+     (let t := JsonCodec.encodeString (elabC "struct S { int a; _Alignas(8) int b; int c __attribute__((aligned(16))); } s;")
+      (t.splitOn "\"alignas\":8").length == 2 && (t.splitOn "\"gnuAligned\":16").length == 2 &&
+        (t.splitOn "\"alignas\"").length == 2 && (t.splitOn "\"gnuAligned\"").length == 2),
+   check "a member's specifier above its alignment is rejected (#117)"
+     (match JsonCodec.decodeString ((JsonCodec.encodeString (elabC "struct S { _Alignas(8) int b; } s;")).replace
+        "\"alignas\":8" "\"alignas\":16") with
+      | .error e => ((toString e).splitOn "above its alignment").length > 1
+      | .ok _ => false),
+   check "a bit-field with alignas is rejected (#117)"
+     (match JsonCodec.decodeString ((JsonCodec.encodeString
+        (elabC "struct S { int b : 3 __attribute__((aligned(4))); } s;")).replace
+        "\"gnuAligned\":4" "\"alignas\":4") with
+      | .error e => ((toString e).splitOn "bit-field has an alignment specifier").length > 1
+      | .ok _ => false),
+   -- #117: where a block-scope declaration's scope ends.
+   check "a block-scope declaration's scope end (#117)"
+     (let src := "_Alignas(4) int x;\nint f(int c) {\n  {\n    extern _Alignas(8) int x;\n    x = 1;\n  }\n" ++
+        "  for (int i = 0; i < 3; i++) { extern int y; y = i; }\n" ++
+        "  if (c) g();\n  return x + ({ extern int z; z; });\n}\n"
+      match elaborate { Env.x86_64LinuxGlibc #[] with permissive := true } src "t.c" with
+      | .error _ => false
+      | .ok e =>
+        let q := e.program
+        let ends (n : String) := ((q.globals.find? (·.name == n)).map (·.declLocs) <|>
+            (q.functions.find? (·.name == n)).map (·.declLocs)).map fun ds =>
+          ds.toList.map fun d => (d.scope, d.scopeEnd.map fun p => (p.line, p.col))
+        ends "x" == some [(.file, none), (.block, some (6, 3))] &&
+          ends "y" == some [(.block, some (7, 54))] &&
+          -- Implicit: bound at file scope, no declarator (#117 review).
+          ends "g" == some [(.block, none)] &&
+          ends "z" == some [(.block, some (9, 34))] &&
+          ends "f" == some [(.file, none)] && encodeDecode q == some q &&
+          -- Each scope end is after its identifier, in the lexed text.
+          q.globals.all fun g => g.declLocs.all fun d =>
+            d.scopeEnd.all fun (p : SrcPos) => d.loc.offset < p.offset),
+   check "scope starts: after the whole declarator (#117 review)"
+     (let src := "int x[4];\nvoid f(void) { extern int x[sizeof x / sizeof(int)]; }\n" ++
+        "int __attribute__((aligned(8))) *p = 0, (*q)(int z);\nint g(int i) { if (i) h(); return h(); }\n" ++
+        "int k(int a[h2()]) { return a[0]; }\n"
+      match elaborate { Env.x86_64LinuxGlibc #[] with permissive := true } src "t.c" with
+      | .error _ => false
+      | .ok e =>
+        let q := e.program
+        let at_ (n : String) := ((q.globals.find? (·.name == n)).map (·.declLocs) <|>
+            (q.functions.find? (·.name == n)).map (·.declLocs)).map fun ds =>
+          ds.toList.map fun d => (d.scopeStart.map fun p => (p.line, p.col), d.scopeEnd.map fun p => (p.line, p.col))
+        -- The block-scope x's scope starts at its `]`, after `sizeof x`.
+        at_ "x" == some [(some (1, 8), none), (some (2, 51), some (2, 54))] &&
+          at_ "p" == some [(some (3, 34), none)] && at_ "q" == some [(some (3, 51), none)] &&
+          at_ "f" == some [(some (2, 12), none)] && at_ "k" == some [(some (5, 18), none)] &&
+          at_ "h" == some [(none, none)] && at_ "h2" == some [(none, none)] &&
+          encodeDecode q == some q),
+   check "scope positions with line or column 0, or on an implicit declaration, are rejected (#117 review)"
+     (match elaborate { Env.x86_64LinuxGlibc #[] with permissive := true }
+        "int x;\nvoid f(void) { extern int x; g(); }\n" "t.c" with
+      | .error _ => false
+      | .ok e =>
+        let q := e.program
+        let edit (f : DeclLoc → DeclLoc) : Program :=
+          { q with globals := q.globals.map fun g => { g with declLocs := g.declLocs.map f },
+                   functions := q.functions.map fun g => { g with declLocs := g.declLocs.map f } }
+        let refused (p : Program) (frag : String) :=
+          match JsonCodec.decodeString (JsonCodec.encodeString p) with
+          | .error e => ((toString e).splitOn frag).length > 1
+          | .ok _ => false
+        refused (edit fun d => { d with scopeEnd := d.scopeEnd.map ({ · with line := 0, col := 0 }) })
+            "not a token's position" &&
+          refused (edit fun d => { d with scopeStart := d.scopeStart.map ({ · with col := 0 }) })
+            "not a token's position" &&
+          refused (edit fun d => if d.implicit then { d with scopeStart := some d.loc } else d)
+            "implicit declaration has no scope" &&
+          encodeDecode q == some q),
+   check "a file-scope declaration with a scope end is rejected (#117)"
+     (match JsonCodec.decodeString ((JsonCodec.encodeString (elabC "int w;")).replace
+        "\"storage\":\"none\"}" "\"storage\":\"none\",\"scopeEnd\":[0,1,1,0]}") with
+      | .error e => ((toString e).splitOn "no scope end").length > 1
+      | .ok _ => false),
    -- #114: an asm operand's constraint as written, when it is not the rendering.
    check "an asm constraint as written, when the elaborator changed it (#114)"
      (let q := elabC "void f(unsigned short p, int r) { __asm__ volatile (\"\" : : \"Nd\"(p), \"Nd\"(0x80), \"ri\"(1));\n__asm__ (\"\" : \"=ri\"(r) : \"0\"(r)); }"

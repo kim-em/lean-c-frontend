@@ -407,15 +407,26 @@ printf '#!/bin/sh\nexec cc -funsigned-char "$@"\n' > ucc; chmod +x ucc
 expect abi-unsigned-char 1 "__CHAR_UNSIGNED__" - -- --cc=./ucc empty.c
 
 # The environment of the host compiler: C locale, no LANG/LANGUAGE and no
-# include-path variables.
-printf '#!/bin/sh\nenv >> "%s/cc-env.txt"\necho ---- >> "%s/cc-env.txt"\nexec cc "$@"\n' "$WORK" "$WORK" > envcc
+# include-path variables. The host runs several times, some at once, so the
+# wrapper writes one file per run (lean-c-frontend#67: appends to one file
+# interleaved under load). A large variable makes each environment longer
+# than one write, so appends to a shared file would interleave every time.
+mkdir cc-env
+printf '#!/bin/sh\nf=$(mktemp "%s/cc-env/run.XXXXXX") || exit 1\nenv > "$f"\nexec cc "$@"\n' "$WORK" > envcc
 chmod +x envcc
+LCF_ENV_PAD=$(head -c 100000 /dev/zero | tr '\0' x) \
 LC_ALL=de_DE.UTF-8 LANG=de_DE.UTF-8 LANGUAGE=de CPATH=/x C_INCLUDE_PATH=/y \
   CPLUS_INCLUDE_PATH=/z OBJC_INCLUDE_PATH=/w "$BIN" --cpp=external --cc=./envcc needfoo.c > /dev/null 2>&1
-runs=$(grep -c -- '^----$' cc-env.txt)
-if [ "$runs" -ge 5 ] && [ "$(grep -c '^LC_ALL=C$' cc-env.txt)" = "$runs" ] \
-    && ! grep -qE '^(LANG|LANGUAGE|CPATH|C_INCLUDE_PATH|CPLUS_INCLUDE_PATH|OBJC_INCLUDE_PATH)=' cc-env.txt; then
-  pass=$((pass+1)); else fail=1; echo "FAIL host environment ($runs runs)"; grep -E '^(LC_|LANG|CPATH|C_INC|CPLUS|OBJC)' cc-env.txt; fi
+runs=$(find cc-env -type f | wc -l)
+# Each run's file has exactly one `LC_ALL=C` line and none of the removed
+# variables.
+bad=0
+for f in cc-env/*; do
+  [ "$(grep -c '^LC_ALL=C$' "$f")" = 1 ] && [ "$(grep -c '^LC_ALL=' "$f")" = 1 ] || bad=$((bad+1))
+  grep -qE '^(LANG|LANGUAGE|CPATH|C_INCLUDE_PATH|CPLUS_INCLUDE_PATH|OBJC_INCLUDE_PATH)=' "$f" && bad=$((bad+1))
+done
+if [ "$runs" -ge 5 ] && [ $bad = 0 ]; then
+  pass=$((pass+1)); else fail=1; echo "FAIL host environment ($runs runs, $bad bad)"; cat cc-env/* | grep -E '^(LC_|LANG|CPATH|C_INC|CPLUS|OBJC)'; fi
 # Under a German locale the host's messages are still parsed.
 if locale -a 2>/dev/null | grep -qiE '^de_DE\.utf-?8$'; then
   LC_ALL=de_DE.UTF-8 LANG=de_DE.UTF-8 LANGUAGE=de "$BIN" --cpp=external needfoo.c > out.txt 2> err.txt; got=$?
@@ -504,6 +515,29 @@ printf '#!/bin/sh\nfor a; do case $a in *odd.c) echo "something odd" >&2; exec c
 printf 'int x;\n' > odd.c; cp odd.c failing.c
 expect unrecognised-host-output 0 "lean-cfront: warning: something odd [cpp.output]" - -- --cpp=external --cc=./oddcc odd.c
 expect host-failure-without-error 1 "[cpp.failed]" - -- --cpp=external --cc=./oddcc failing.c
+
+# A host crash after a located error is still reported as a failure of the
+# tool (lean-c-frontend#237): GCC prints a located notice without a severity
+# word, or exits with status 4.
+printf '#!/bin/sh\nfor a; do case $a in *crash.c) printf "crash.c:1:2: error: #error boom\\n    1 | #error boom\\n      |  ^~~~~\\ncrash.c:3: confused by earlier errors, bailing out\\n" >&2; exit 1;; *ice4.c) printf "ice4.c:1:2: error: #error boom\\n" >&2; exit 4;; esac; done\nexec cc "$@"\n' > crashcc; chmod +x crashcc
+printf '#error boom\n' > crash.c; cp crash.c ice4.c
+expect host-crash-after-error 1 "[cpp.failed]" - -- --cpp=external --cc=./crashcc crash.c
+# The crash line is quoted (the payload, apart from the identifier).
+grep -qF "crash.c:3: confused by earlier errors, bailing out" err.txt || { fail=1; echo "FAIL host-crash-after-error: crash line not quoted"; cat err.txt; }
+grep -qF "crash.c:1:2: error: #error boom [cpp.error]" err.txt || { fail=1; echo "FAIL host-crash-after-error: source error lost"; cat err.txt; }
+expect host-ice-status-after-error 1 "[cpp.failed]" - -- --cpp=external --cc=./crashcc ice4.c
+grep -qF "[cpp.error]" err.txt || { fail=1; echo "FAIL host-ice-status-after-error: source error lost"; cat err.txt; }
+# A host that dies by a signal after a located error, with no crash notice.
+printf '#!/bin/sh\nfor a; do case $a in *sig.c) printf "sig.c:1:2: error: #error boom\\n" >&2; kill -SEGV $$;; esac; done\nexec cc "$@"\n' > sigcc; chmod +x sigcc
+cp crash.c sig.c
+expect host-signal-after-error 1 "[cpp.failed]" - -- --cpp=external --cc=./sigcc sig.c
+grep -qF "[cpp.error]" err.txt || { fail=1; echo "FAIL host-signal-after-error: source error lost"; cat err.txt; }
+# A located crash marker inside an ordinary #error message is no crash.
+printf '#error detail.c:1: internal compiler error: not a crash\n' > detail.c
+expect error-mentioning-a-crash 1 "[cpp.error]" - -- --cpp=external detail.c
+grep -qF "[cpp.failed]" err.txt && { fail=1; echo "FAIL error-mentioning-a-crash: reported as a crash"; cat err.txt; }
+expect host-error-is-no-crash 1 "[cpp.error]" - -- --cpp=external needfoo.c
+grep -qF "[cpp.failed]" err.txt && { fail=1; echo "FAIL host-error-is-no-crash: reported as a crash"; cat err.txt; }
 
 # A file name that looks like a line of a source excerpt keeps the location
 # of a diagnostic in it: the line markers name the file.

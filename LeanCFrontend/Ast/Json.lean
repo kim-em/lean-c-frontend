@@ -1170,7 +1170,11 @@ def wBitField (b : BitFieldLayout) : EncM Unit := do
 
 def wMember (m : Member) : EncM Unit := do
   openObj "name"; wStrOpt m.name; key "type"; typeRef m.type; key "offset"; wNat m.offset
-  key "bitField"; wOpt wBitField m.bitField; key "align"; wNat m.align; close
+  key "bitField"; wOpt wBitField m.bitField; key "align"; wNat m.align
+  -- Optional, omitted when absent (#117).
+  if let some n := m.alignas then key "alignas"; wNat n
+  if let some n := m.gnuAligned then key "gnuAligned"; wNat n
+  close
 
 def wComposite (c : Composite) : EncM Unit := do
   openObj "tag"; wStrOpt c.tag; key "isUnion"; wBool c.isUnion
@@ -1251,6 +1255,9 @@ def wDeclLoc (d : DeclLoc) : EncM Unit := do
   if d.spelling != {} then key "spelling"; wSpelling d.spelling
   -- Optional, omitted when absent (#194).
   if let some pv := d.provenance then key "provenance"; wDeclProvenance pv
+  -- Optional, omitted when absent (#117).
+  if let some e := d.scopeStart then key "scopeStart"; wPos e
+  if let some e := d.scopeEnd then key "scopeEnd"; wPos e
   close
 
 def wGlobal (g : GlobalVar) : EncM Unit := do
@@ -2095,11 +2102,49 @@ def decBitField (j : Json) : DecM BitFieldLayout := do
            bitPos := ← fld fs "bitPos" decNat, width := ← fld fs "width" decNat,
            signed := ← fld fs "signed" decBool }
 
+/-- An explicit alignment (`GlobalVar.explicitAlign`, `DeclLoc.alignas`,
+`DeclLoc.gnuAligned`, `Member.alignas`, `Member.gnuAligned`): a power of 2. -/
+def decExplicitAlign (v : Json) : DecM (Option Nat) := do
+  let n ← decNat v
+  unless n ≥ 1 && n &&& (n - 1) == 0 do fail "an alignment must be a power of 2"
+  pure (some n)
+
+/-- The alignment of a complete object type for target `t` with the
+composite and enum tables `cs` and `es`, as the checker computes it
+(`Check.alignOfTy`), raised by an aligned typedef's (`Quals.align`) at
+each level; `none` for an incomplete type. For `Member.alignas`'s lower
+bound (C11 6.7.5p4). -/
+def qualAlignOf (t : Target) (cs : Array Composite) (es : Array EnumInfo) : QualType → Option Nat
+  | .mk ty q _ => (tyAlignOf ty).map (max · q.align)
+where
+  tyAlignOf : CType → Option Nat
+    | .void | .function _ => none
+    | .int k => some (t.intLayout k).align
+    | .enum id => (es[id]?).bind fun e => if e.complete then some (t.intLayout e.compatible).align else none
+    | .float k => some (t.floatLayout k).align
+    | .complex k => some (t.complexLayout k).align
+    | .pointer _ | .nullptr => some t.pointer.align
+    | .array (.mk e q _) (.fixed _) | .array (.mk e q _) (.variable _) => (tyAlignOf e).map (max · q.align)
+    | .array _ _ => none
+    | .composite id => (cs[id]?).bind fun c => if c.complete then some c.align else none
+    | .atomic _ _ al => if al = 0 then none else some al
+
 def decMember (j : Json) : DecM Member := do
-  let fs ← fields j "a member" #["name", "type", "offset", "bitField", "align"]
-  return { name := ← fld fs "name" (decOpt decStr), type := ← fld fs "type" decTypeRef,
-           offset := ← fld fs "offset" decNat, bitField := ← fld fs "bitField" (decOpt decBitField),
-           align := ← fld fs "align" decNat }
+  let fs ← fieldsOpt j "a member" #["name", "type", "offset", "bitField", "align"]
+    #["alignas", "gnuAligned"]
+  let m : Member :=
+    { name := ← fld fs "name" (decOpt decStr), type := ← fld fs "type" decTypeRef,
+      offset := ← fld fs "offset" decNat, bitField := ← fld fs "bitField" (decOpt decBitField),
+      align := ← fld fs "align" decNat,
+      alignas := ← fldD fs "alignas" none decExplicitAlign,
+      gnuAligned := ← fldD fs "gnuAligned" none decExplicitAlign }
+  -- C11 6.7.5p2: no alignment specifier on a bit-field. A member is placed
+  -- at least as aligned as its specifiers ask, packed or not (#117).
+  if m.bitField.isSome && m.alignas.isSome then fail "a bit-field has an alignment specifier (alignas)"
+  for n in [m.alignas, m.gnuAligned].filterMap id do
+    unless n ≤ m.align do
+      fail s!"a member specifies the alignment {n}, above its alignment {m.align}"
+  return m
 
 def decComposite (j : Json) : DecM Composite := do
   let fs ← fieldsOpt j "a composite" #["tag", "isUnion", "members", "size", "align", "complete",
@@ -2185,13 +2230,6 @@ def decGlobalInit (j : Json) : DecM GlobalInit := do
       within ".flat" (fail s!"the object's extent, {size} bytes, exceeds the target's largest object size")
   return gi
 
-/-- An explicit alignment (`GlobalVar.explicitAlign`, `DeclLoc.alignas`,
-`DeclLoc.gnuAligned`): a power of 2. -/
-def decExplicitAlign (v : Json) : DecM (Option Nat) := do
-  let n ← decNat v
-  unless n ≥ 1 && n &&& (n - 1) == 0 do fail "an alignment must be a power of 2"
-  pure (some n)
-
 /-- A declaration's typedef names (`wSpelling`): not empty, and `params`
 not empty and not without a name. -/
 def decSpelling (j : Json) : DecM Spelling := do
@@ -2223,7 +2261,7 @@ def decDeclProvenance (j : Json) : DecM DeclProvenance := do
 
 def decDeclLoc (j : Json) : DecM DeclLoc := do
   let fs ← fieldsOpt j "a declaration" #["loc", "scope", "status", "storage"]
-    #["implicit", "alignas", "gnuAligned", "spelling", "provenance"]
+    #["implicit", "alignas", "gnuAligned", "spelling", "provenance", "scopeStart", "scopeEnd"]
   let d : DeclLoc :=
     { loc := ← fld fs "loc" decPos, scope := ← fld fs "scope" (decEnum "declaration scope"),
       status := ← fld fs "status" (decEnum "definition status"),
@@ -2232,7 +2270,23 @@ def decDeclLoc (j : Json) : DecM DeclLoc := do
       alignas := ← fldD fs "alignas" none decExplicitAlign,
       gnuAligned := ← fldD fs "gnuAligned" none decExplicitAlign,
       spelling := ← fldD fs "spelling" {} decSpelling,
-      provenance := ← fldD fs "provenance" none (some <$> decDeclProvenance ·) }
+      provenance := ← fldD fs "provenance" none (some <$> decDeclProvenance ·),
+      scopeStart := ← fldD fs "scopeStart" none (some <$> decPos ·),
+      scopeEnd := ← fldD fs "scopeEnd" none (some <$> decPos ·) }
+  -- Both are positions of tokens: lines and columns count from 1.
+  for (k, e) in [("scopeStart", d.scopeStart), ("scopeEnd", d.scopeEnd)] do
+    if let some e := e then
+      unless e.line ≥ 1 && e.col ≥ 1 do fail s!"{k} is not a token's position (line or column 0)"
+  if d.scope == .file && d.scopeEnd.isSome then
+    fail "a file-scope declaration has no scope end (scopeEnd)"
+  if d.implicit && (d.scopeStart.isSome || d.scopeEnd.isSome) then
+    fail "an implicit declaration has no scope start or end (scopeStart, scopeEnd)"
+  if let some st := d.scopeStart then
+    unless d.loc.offset ≤ st.offset do
+      fail "a declaration's declarator ends (scopeStart) before its identifier"
+  if let some e := d.scopeEnd then
+    unless d.loc.offset < e.offset && d.scopeStart.all (·.offset < e.offset) do
+      fail "a declaration's scope ends (scopeEnd) before its identifier or its declarator"
   if d.implicit && (d.status, d.storage) != (.declaration, .none) then
     fail "an implicit declaration is a declaration without a storage-class specifier"
   if d.implicit && (d.alignas.isSome || d.gnuAligned.isSome) then
@@ -2397,6 +2451,21 @@ def decode (j : Json) : Except DecError Program := do
           if id ≥ enums.size then
             within s!".types[{i}].id" (fail s!"enum index {id} is out of range")
         | _ => pure ()
+      -- C11 6.7.5p4: a member's `_Alignas` does not reduce the alignment of
+      -- its type (of its element type, for a flexible array member), on a
+      -- target the decoder knows (the checker refuses the others).
+      if let some t := Target.byName? target then
+        for h : ci in [0:composites.size] do
+          for h' : mi in [0:composites[ci].members.size] do
+            let m := composites[ci].members[mi]
+            let some n := m.alignas | continue
+            let ty := match m.type with
+              | .mk (.array e .incomplete) _ _ => e
+              | q => q
+            if let some a := qualAlignOf t composites enums ty then
+              unless a ≤ n do
+                within s!".composites[{ci}].members[{mi}]"
+                  (fail s!"alignas {n} is below the alignment {a} of the member's type")
       return { target, composites, enums,
                globals := ← fld fs "globals" (decArrayOf decGlobal),
                functions := ← fld fs "functions" (decArrayOf decFunction),

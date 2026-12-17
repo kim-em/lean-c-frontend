@@ -326,6 +326,31 @@ from`, `N warnings generated.`) are not diagnostics. If the host prints
 something but no diagnostic line, the whole output is reported as one
 `cpp.output` warning, so nothing is lost.
 
+A host that exits with a nonzero status and reports no error is reported
+with `cpp.failed`. So is a host tool that crashed, even after it reported a
+located error (lean-c-frontend#237): such a run is not an ordinary
+rejection of the source. The host crashed when it exits nonzero and
+
+- its standard error has a crash notice: `internal compiler error` or
+  `confused by earlier errors, bailing out` (GCC's notice after a source
+  diagnostic, which has a location but no severity word) where a
+  diagnostic has its severity word, recognised by the rules above (after a
+  location, with the same rules for known files; after a driver name; or
+  at the start of the line), a driver diagnostic saying that a pass got a
+  fatal signal, was terminated by one, or (Clang) that the frontend command
+  failed, or Clang's `PLEASE submit a bug report`; `cpp.failed` then
+  quotes the line;
+- or its status is above 128 and at most 192, the status of a process
+  killed by a signal (`128 + N`), which may leave no process to print a
+  notice;
+- or GCC exits with status 4, its status after an internal compiler error.
+
+`cpp.failed` then follows the source diagnostics. A source line in an
+excerpt, a diagnostic whose message contains the same words (`#error a.c:1:
+internal compiler error: x`), and a marker after an arbitrary program
+prefix are not crash notices. Each line is read in time linear in its
+length.
+
 ## Line markers
 
 The frontend reads the host's line markers to recover file names and line

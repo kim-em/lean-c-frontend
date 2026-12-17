@@ -759,6 +759,36 @@ def ioCases : List TestCase := [
       | .ok b, .ok c => return if a.program == b.program && b.program == c.program then none
                          else some "the programs differ"
       | r, _ => return some s!"pure elaboration failed: {ids r}" },
+  -- lean-c-frontend#125: the main file as bytes that are not UTF-8 (Latin-1
+  -- comments), read as a header's bytes are, and the recorded environment
+  -- reproducing the result through `elaborateBytes`, also after JSON.
+  { name := "elaborateBytesIO on a main file that is not UTF-8", run := withTmpDir fun dir => do
+      let latin1 (s : String) : ByteArray :=
+        ⟨s.toList.toArray.map fun c => c.toNat.toUInt8⟩
+      let hdr := latin1 "/* caf\xe9 */\nstatic const char hs[] = \"h\";\n"
+      IO.FS.writeBinFile (dir / "h.h") hdr
+      let src := latin1 ("/* \xe9t\xe9 \xff */\n#include \"h.h\"\n// na\xefve\n" ++
+        "const char *s = hs; /* \xe9 */ int n = sizeof hs;\n")
+      if (String.fromUTF8? src).isSome then return some "the source is UTF-8"
+      let main := (dir / "m.c").toString
+      let (r, env') ← elaborateBytesIO (Env.x86_64LinuxGlibc #[]) src main
+      let .ok a := r | return some s!"elaborateBytesIO failed: {ids r}"
+      if !a.program.globals.any (·.name == "s") then return some "no s"
+      -- The bytes themselves: the header as recorded, and the digests of
+      -- the declarations' provenance, against the original bytes.
+      let some (_, he) := env'.files.toList.find? (·.1.endsWith "/h.h") | return some "the header is not recorded"
+      if he.contents != hdr then return some "the recorded header differs from its bytes"
+      let digestOf (n : String) := (a.program.globals.find? (·.name == n)).bind fun g =>
+        g.declLocs[0]?.bind (·.provenance) |>.bind (·.sha256)
+      if digestOf "s" != some (Sha256.hexDigest src) then
+        return some s!"the main file's digest {digestOf "s"} is not that of its bytes"
+      if digestOf "hs" != some (Sha256.hexDigest hdr) then
+        return some s!"the header's digest {digestOf "hs"} is not that of its bytes"
+      let .ok env'' := env'.render >>= Env.parse | return some "the JSON form does not read back"
+      match elaborateBytes env' src main, elaborateBytes env'' src main with
+      | .ok b, .ok c => return if a.program == b.program && b.program == c.program then none
+                         else some "the programs differ"
+      | r, _ => return some s!"pure elaboration failed: {ids r}" },
   completeness,
   { name := "a source statement expression shaped like a compare-exchange loop is a statement expression",
     run := do

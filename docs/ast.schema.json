@@ -199,7 +199,7 @@
       "maximum": 9007199254740991
     },
     "declLoc": {
-      "description": "One declaration of an object or function: the position of its identifier, file or block scope, what this declaration alone is (a definition, a tentative definition or a declaration), the storage-class specifier as written, and, true only, whether it is an implicit declaration of a function at a call; then the alignments the declaration itself specifies with _Alignas (or C23 alignas) and with GCC's aligned attribute, each optional and absent without one (#111); the typedef names it was written with (spelling, #193); and its provenance (#194).",
+      "description": "One declaration of an object or function: the position of its identifier, file or block scope, what this declaration alone is (a definition, a tentative definition or a declaration), the storage-class specifier as written, and, true only, whether it is an implicit declaration of a function at a call; then the alignments the declaration itself specifies with _Alignas (or C23 alignas) and with GCC's aligned attribute, each optional and absent without one (#111); the typedef names it was written with (spelling, #193); its provenance (#194); and where its identifier's scope begins (scopeStart) and, at block scope, ends (scopeEnd, #117).",
       "type": "object",
       "properties": {
         "loc": {
@@ -258,6 +258,14 @@
             }
           },
           "additionalProperties": false
+        },
+        "scopeStart": {
+          "description": "The position of the last token of the declarator that declares the identifier (that of an init-declarator or a function definition): its scope begins just after it (C11 6.2.1p7; #117; docs/AST.md, Objects). Absent for an implicit declaration and where no token gave it; its offset is at least the identifier's.",
+          "$ref": "#/$defs/pos"
+        },
+        "scopeEnd": {
+          "description": "For a block-scope declaration, the position of the last token of the innermost block that contains its identifier, where the identifier's scope ends (C11 6.2.1p4; #117; docs/AST.md, Objects): the closing brace of a compound statement, or the last token of a selection or iteration statement or of one of their sub-statements. Absent at file scope, for an implicit declaration (bound at file scope) and where no token gave it; its offset is above the identifier's and scopeStart's.",
+          "$ref": "#/$defs/pos"
         },
         "provenance": {
           "description": "Where this declaration comes from (#194; docs/AST.md, Objects, Declaration provenance), for the expansion site of its identifier (the identifier's own position, loc, or for one produced by macro replacement that of the outermost invocation): system, whether it is in system-header context; origin, how that was decided: include, by the built-in preprocessor, from the include context of the file being read there (a file found through a system directory, a quoted include of a sibling of a system header, or after #pragma GCC system_header or a line marker with flag 3 in it), or marker, from the line markers of the external preprocessor's output (the flag 3 of the last marker before the identifier); and sha256, the SHA-256 of the bytes of the physical file read there, whatever #line says, as 64 lower-case hexadecimal digits, absent when the route has no bytes for that file (always with origin marker, which has no sha256, and for the standard input). Absent when no token gave it; the frontend's outputs always have it.",
@@ -877,6 +885,14 @@
           ]
         },
         "align": {
+          "$ref": "#/$defs/nat"
+        },
+        "alignas": {
+          "description": "The alignment the member's declaration specifies with _Alignas or alignas, the largest of its specifiers (a power of 2, at most align; absent without one, for _Alignas(0) alone, which has no effect, and on a bit-field) (#117; docs/AST.md, The composite table).",
+          "$ref": "#/$defs/nat"
+        },
+        "gnuAligned": {
+          "description": "The alignment the member's declaration specifies with GCC's aligned attribute, the largest of them (a power of 2, at most align; aligned without an argument is the target's largest alignment); absent without one. An aligned typedef in the member's type is not one (#117; docs/AST.md, The composite table).",
           "$ref": "#/$defs/nat"
         }
       },
