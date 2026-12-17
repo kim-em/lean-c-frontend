@@ -396,6 +396,10 @@ structure State where
   profileReported : Std.HashSet (String × String) := {}
   /-- The nodes of types decided variably modified or not (`isVMM`). -/
   nonVM : TypeMemo.Cache TypeMemo.vmDag := TypeMemo.Cache.empty _
+  /-- The array types formed by declarators, with their `chainInfo`
+  (`TypeMemo.ChainMemo`, `recordArray`), for `typeLayout` and
+  `checkRestrict` (issue #239). -/
+  chains : Squash TypeMemo.ChainMemo := Squash.mk .empty
   deriving Inhabited
 
 abbrev ElabM := EStateM Unit State
@@ -759,7 +763,14 @@ partial def typeLayout (s : State) : CType → Option ScalarLayout
   | .pointer _ | .nullptr => some s.target.pointer
   -- An element type's alignment includes that of an aligned typedef
   -- (`Quals.align`); the size is a multiple of it (`checkArrayElement`).
-  | .array elem (.fixed n) => (typeLayout s elem.ty).map fun l => ⟨n * l.size, max l.align elem.quals.align⟩
+  -- That is, over a chain of arrays of fixed length, the product of the
+  -- lengths times the size of the type below them, and the largest of
+  -- the alignments; through the memo of the array types formed
+  -- (`State.chains`), which has them in constant time, not in time
+  -- proportional to the chain (issue #239).
+  | c@(.array _ (.fixed _)) =>
+    let i := TypeMemo.chainOf s.chains c
+    (typeLayout s i.leaf).map fun l => ⟨i.mult * l.size, max l.align i.align⟩
   -- A variable length array has no constant size (`vmTypeAlign?`).
   | .array _ _ => none
   | .function _ => none
@@ -968,6 +979,15 @@ def atomicOf? (s : State) (base : CType) : Option CType :=
   (typeLayout s base).map fun l => .atomic base l.size (s.target.atomicAlign l.size l.align)
 
 def layoutOf? (t : CType) : ElabM (Option ScalarLayout) := return typeLayout (← get) t
+
+/-- Record the array type `c` a declarator forms, `.array e len`, in the
+memo of array types (`State.chains`), from its element's entry: constant
+time. -/
+def recordArray (e : QualType) (len : ArrayLen) (c : CType) (hc : c = .array e len) : ElabM Unit :=
+  modify fun s =>
+    let M := s.chains
+    let s := { s with chains := Squash.mk .empty }
+    { s with chains := TypeMemo.ChainMemo.record M e len c hc }
 
 /-- `qualLayout` in the current state. -/
 def qualLayoutOf? (q : QualType) : ElabM (Option ScalarLayout) := return qualLayout (← get) q

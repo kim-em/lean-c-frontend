@@ -406,6 +406,56 @@ instance : BEq PackedKey := inferInstanceAs (BEq Nat)
 instance : Hashable PackedKey where
   hash (k : Nat) := mixHash (UInt64.ofNat (k % 268435456)) (UInt64.ofNat (k >>> 28))
 
+/-- Parameter lists of function types and their lengths, by key (their
+address: one list per key). -/
+def ArityMemo :=
+  { M : HashMap UInt64 (List QualType × Nat) // ∀ (k : UInt64) (e : List QualType × Nat),
+      M[k]? = some e → e.2 = e.1.length }
+
+def ArityMemo.empty : ArityMemo := ⟨{}, fun k e he => by simp at he⟩
+
+instance : Inhabited (Squash ArityMemo) := ⟨Squash.mk .empty⟩
+
+instance (ps : List QualType) : Subsingleton { n : Nat // n = ps.length } :=
+  ⟨fun ⟨a, ha⟩ ⟨b, hb⟩ => by subst ha; subst hb; rfl⟩
+
+/-- Whether two parameter lists are the same value in memory, with the
+structural comparison the proof needs as the fallback (not taken: an
+entry is found under the key of its own address, and the memo keeps it
+alive). -/
+def sameList (a b : List QualType) : Bool :=
+  withPtrEq a b (fun _ => TypeIntern.listEq TypeIntern.typeEq a b)
+    (fun h => h ▸ TypeIntern.listEq_refl _ TypeIntern.typeEq_refl a)
+
+theorem sameList_eq {a b : List QualType} (h : sameList a b = true) : a = b := by
+  simp only [sameList, withPtrEq] at h
+  exact TypeIntern.listEq_eq (fun _ _ h => TypeIntern.typeEq_iff.1 h) h
+
+/-- The length of `ps`, through the memo `S` where it has `ps` (without
+adding to it): counted once per list in memory (`ArityMemo.record`), so
+that a typedef of a function type with many parameters, which the types
+written with it share, is not counted again at each lookup (issue #245). -/
+def arityOf (S : Squash ArityMemo) (ps : List QualType) : Nat :=
+  (Squash.lift S fun M => withPtrAddr ps (fun u =>
+    match h : M.1[TypeMemo.key u]? with
+    | some e =>
+      if hs : sameList e.1 ps then (⟨e.2, by rw [M.2 _ e h, sameList_eq hs]⟩ : { n // n = ps.length })
+      else ⟨ps.length, rfl⟩
+    | none => ⟨ps.length, rfl⟩)
+    (fun _ _ => Subsingleton.elim _ _)).1
+
+/-- Record the length of `ps` in the memo `S`. -/
+def ArityMemo.record (S : Squash ArityMemo) (ps : List QualType) : Squash ArityMemo :=
+  Squash.lift S fun M => withPtrAddr ps (fun u =>
+    let k := TypeMemo.key u
+    if M.1.contains k then Squash.mk M
+    else Squash.mk ⟨M.1.insert k (ps, ps.length), fun k' x hx => by
+      simp only [Std.HashMap.getElem?_insert] at hx
+      split at hx
+      next => simp only [Option.some.injEq] at hx; rw [← hx]
+      next => exact M.2 k' x hx⟩)
+    (fun _ _ => Subsingleton.elim _ _)
+
 structure EncState where
   /-- The text written so far. -/
   out : String := ""
@@ -430,6 +480,9 @@ structure EncState where
   /-- The pairs of types the cache's comparisons have found equal
   (`TypeMemo.eqQM`), kept from one comparison to the next. -/
   eqMemo : Squash TypeMemo.EqMemo := Squash.mk TypeMemo.EqMemo.empty
+  /-- The lengths of the parameter lists of the function types in the
+  table (`ArityMemo.record`), for `cacheHash` (`arityOf`). -/
+  arities : Squash ArityMemo := Squash.mk .empty
   files : Array String := #[]
   fileIds : HashMap String Nat := {}
   /-- The file of the last position written, and its index. -/
@@ -568,13 +621,38 @@ def spinePrefixHash (t : QualType) (n : Nat) (h : UInt64) : UInt64 :=
   | n + 1, .mk (.array a len) q _ => spinePrefixHash a n (mixHash (mixHash h (hash len)) (hash q))
   | _, _ => h
 
+/-- `TypeIntern.hashQ`, with the number of parameters of each function
+type through the memo `S` (`arityOf`): the hash of a type with a wide
+function type in its first levels takes bounded time once the function
+type is in the table, and keeps their number (types that differ only in
+it are not all put in one entry of the cache, issue #245). -/
+def hashQA (S : Squash ArityMemo) : Nat → QualType → UInt64
+  | 0, _ => 7
+  | d + 1, .mk t q w =>
+    let ht : UInt64 := match t with
+      | .void => 11
+      | .int k => mixHash 13 (hash k)
+      | .enum i => mixHash 17 (hash i)
+      | .float k => mixHash 19 (hash k)
+      | .complex k => mixHash 47 (hash k)
+      | .pointer a => mixHash 23 (hashQA S d a)
+      | .array a n => mixHash 29 (mixHash (hashQA S d a) (hash n))
+      | .function (.mk r ps v p) =>
+        let hp := (ps.take TypeIntern.hashParams).foldl (fun h a => mixHash h (hashQA S d a))
+          (hash (arityOf S ps))
+        mixHash 31 (mixHash (hashQA S d r) (mixHash hp (mixHash (hash v) (hash p))))
+      | .composite i => mixHash 37 (hash i)
+      | .nullptr => 41
+      | .atomic b s a => mixHash 43 (mixHash (hashQA S d (.ofType b)) (mixHash (hash s) (hash a)))
+    mixHash ht (mixHash (hash q) (hash w))
+
 /-- The key of a type in `EncState.typeCache`, as a scalar `Nat`: a hash
 of its first three levels (`TypeIntern.hashQ`) and of the qualifiers and
 array lengths of its first 12 levels of pointer and array types
 (`spinePrefixHash`; `int (****)[N]` for many `N` then have different
 keys): a bounded amount of work whatever the type's depth. -/
-@[inline] def cacheHash (q : QualType) : Nat :=
-  (spinePrefixHash q 12 (TypeIntern.hashQ 3 q) >>> 2).toNat
+@[inline] def cacheHash (S : Squash ArityMemo) (q : QualType) : Nat :=
+  (spinePrefixHash q 12 (hashQA S 3 q) >>> 2).toNat
 
 mutual
 /-- `n` minus the number of nodes of the tree of a type (counted with
@@ -714,7 +792,7 @@ are looked up but not added: a walk down a pointer chain n deep would
 otherwise fill the cache with its levels, which agree with each other in
 their first levels, and push out the types asked for. -/
 partial def lookupIdx (q : QualType) (qi : Option (QInfo q)) (keep : Bool) : EncM Nat := do
-  let h := cacheHash q
+  let h := cacheHash (← get).arities q
   if let some j ← cacheFind h q qi then return j
   let qi := qi.getD (.of q)
   let j ← internIdx q qi
@@ -748,6 +826,11 @@ partial def internIdx (q : QualType) (qi : QInfo q) : EncM Nat := do
     let i ← kidIdx (.ofType b) (.of _)
     intern q none #[i] do kindObj "atomic"; key "base"; wNat i; key "size"; wNat sz; key "align"; wNat al
   | q@(.mk (.function f) _ _), _ =>
+    -- (Its parameters counted once, for `cacheHash`.)
+    modify fun st =>
+      let S := st.arities
+      let st := { st with arities := Squash.mk .empty }
+      { st with arities := ArityMemo.record S f.params }
     let r ← typeIdx f.ret
     let ps ← f.params.toArray.mapM typeIdx
     intern q none (#[r] ++ ps) do kindObj "function"; key "f"; wFunTypeIdx f r ps

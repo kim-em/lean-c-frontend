@@ -15,3 +15,19 @@ trap 'rm -rf "$work"' EXIT
 python3 -I -c "import sys; open(sys.argv[1], 'w').write('int a;\n' * 500000)" "$work/many.c"
 echo -n "-E without provenance: "
 python3 -I "$ROOT/tests/perf/budget.py" 10 90 "$BIN" --cpp=internal -E -o /dev/null "$work/many.c"
+# A chain of 16000 typedefs of arrays of 2^62 elements over a GNU empty
+# structure: every level has size zero, so the declarator's object-size
+# check never bounds the product of the lengths, which the elaborator's
+# memo of array chains caps (`TypeMemo.chainMultCap`). Kept exact, the
+# products took 1.1 GB (one word longer at each level); about 75 MB and
+# 0.35 s on an AMD EPYC 9R14 host (9.7 s on 38562b9, which walked each
+# chain at each typedef, issue #239).
+python3 -I -c "
+import sys
+n = 16000
+out = ['struct E {};', 'typedef struct E A0[4611686018427387904L];']
+out += ['typedef A%d A%d[4611686018427387904L];' % (i - 1, i) for i in range(1, n)]
+out.append('A%d x;' % (n - 1))
+open(sys.argv[1], 'w').write('\n'.join(out) + '\n')" "$work/empty-chain.c"
+echo -n "zero-size array chain: "
+python3 -I "$ROOT/tests/perf/budget.py" 3 256 "$BIN" "$work/empty-chain.c"

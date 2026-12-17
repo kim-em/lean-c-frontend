@@ -332,6 +332,44 @@ def gen_sibling_typedefs(n):
                    for k in range(n))
 
 
+def gen_array_typedefs(n):
+    """A chain of n typedefs of array types, each an array of the one
+    before, and an object of the last: the elaborator's layout of each
+    (`typeLayout`) and its check of `restrict` (`checkRestrict`) must not
+    walk the chain at each typedef (quadratic in n: 8.4 s at 8000, issue
+    #239)."""
+    out = ["typedef int A0[1];"] + [f"typedef A{i - 1} A{i}[1];" for i in range(1, n + 1)]
+    out.append(f"A{n} x;")
+    return "\n".join(out) + "\n"
+
+
+def gen_wide_prototypes(n):
+    """One typedef F of a function type with n parameters, and n/16
+    prototypes that each take 64 parameters of type F (adjusted to pointers
+    to it): the checker must decide F's type once, not once per prototype
+    (each from a memo of its own), and the JSON encoder must not compare
+    F's parameters, nor count them, each time it looks up a prototype's
+    parameter type (quadratic in n, issue #245)."""
+    out = ["typedef void F(" + ", ".join(["int"] * n) + ");"]
+    ps = ", ".join(f"F f{j}" for j in range(64))
+    out += [f"void g{k}({ps});" for k in range(n // 16)]
+    return "\n".join(out) + "\n"
+
+
+def gen_typeof_arities(n):
+    """12 objects of pointers to function types with n/8 to n/8 + 11
+    parameters, all of type int, and n objects declared with
+    `__typeof__` of them in turn: the JSON encoder's cache of types must
+    tell the 12 types apart by their number of parameters (otherwise they
+    share one entry, which keeps at most 8 types, and each lookup compares
+    long parameter lists: quadratic in n), and must count each list once,
+    not at each lookup (the review of the fix for issue #245)."""
+    w = n // 8
+    out = [f"void (*c{a})(" + ", ".join(["int"] * (w + a)) + ");" for a in range(12)]
+    out += [f"__typeof__(c{k % 12}) x{k};" for k in range(n)]
+    return "\n".join(out) + "\n"
+
+
 def block_chain(d):
     """The lines of a block-scope chain of d typedefs, each a pointer to a
     function taking and returning the one before (`typedef-chain`)."""
@@ -654,7 +692,7 @@ def gen_fenv_constants(n):
 # with the default emit only, without a [json] variant: block-chain-params,
 # whose types block-shared-chain [json] tests the JSON encoder on,
 # global-refs and block-vla-sizeof, which test the checker, and
-# def-chain-params and sibling-typedefs, which test the elaborator, and
+# def-chain-params, sibling-typedefs and array-typedefs, which test the elaborator, and
 # function-typedefs, which tests the elaborator and the summary).
 EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "emit-c-fenv": ["--emit=c"], "block-chain-params": [], "global-refs": [],
@@ -662,7 +700,7 @@ EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "emit-c-knr-params": ["--emit=c"], "reconstruct-directives": ["--emit=reconstruct"],
         "reconstruct-declarations": ["--emit=reconstruct"],
         "reconstruct-attributes": ["--emit=reconstruct"], "function-typedefs": [],
-        "sibling-typedefs": []}
+        "sibling-typedefs": [], "array-typedefs": []}
 # The phases of the shapes run with --emit=reconstruct.
 RECONSTRUCT = {"reconstruct-directives", "reconstruct-declarations", "reconstruct-attributes"}
 
@@ -722,12 +760,38 @@ SHAPES = [
     # host; on 521a0a9 it grows by 4 per doubling (issue #234).
     ("function-typedefs", gen_function_typedefs, [16000, 32000, 64000]),
     ("sibling-typedefs", gen_sibling_typedefs, [4000, 8000, 16000]),
+    # array-typedefs: summary only (the JSON encoding of a chain of
+    # pointer typedefs is typedef-pointers' case). Its elaboration takes
+    # 33, 70 and 149 ms at 8000, 16000 and 32000 on an AMD EPYC 9R14 host
+    # (1.26, 2.43 and 4.77 billion instructions for the whole run); before
+    # the fix for issue #239, 0.07 s at 2000, 0.32 s at 4000 and 8.4 s at
+    # 8000.
+    ("array-typedefs", gen_array_typedefs, [8000, 16000, 32000]),
+    # wide-prototypes: its check takes 34, 70 and 146 ms at 32000, 64000
+    # and 128000 on an AMD EPYC 9R14 host (exactly twice the instructions
+    # per doubling: 399M, 794M), its JSON encoding 101, 203 and 406 ms;
+    # 1.3 GB at 256000. On 38562b9, before the fix for issue #245, its check
+    # took 7.5 s at 32000 and 29.6 s at 64000. (With one prototype per
+    # parameter of F instead, as many prototypes as there are parameters,
+    # the checker's time grows by 2.4 to 2.9 per doubling from 32000 on for
+    # exactly twice the instructions, as on as many plain prototypes: the
+    # step of the symbol tables outgrowing the caches.)
+    ("wide-prototypes", gen_wide_prototypes, [32000, 64000, 128000]),
+    # typeof-arities: JSON only (its summary prints every parameter of every
+    # object's type, quadratic output). Its encoding takes 44, 91 and 186
+    # ms at 16000, 32000 and 64000 on an AMD EPYC 9R14 host; with the
+    # number of parameters left out of the cache's hash beyond 9, 10 s at
+    # 8000; on 38562b9, which counted it at each lookup, 86, 270 and 848 ms.
+    ("typeof-arities", gen_typeof_arities, [16000, 32000, 64000]),
     ("block-chains", gen_block_chains, [500, 1000, 2000, 4000]),
-    # block-statics from 2000: below that its checker phase is under the
-    # step of the program outgrowing the caches (2.9 per doubling from 1000
-    # to 4000 on a loaded development host, for exactly twice the
-    # instructions).
-    ("block-statics", gen_block_statics, [2000, 4000, 8000]),
+    # block-statics from 4000: below that its checker phase is under the
+    # step of the program outgrowing the caches (issue #256: on an AMD EPYC
+    # 9R14 host its check takes 41, 104, 306, 772 and 1693 ms from 1000 to
+    # 16000, 2.5 to 2.95 per doubling up to 4000 and 2.2 to 2.5 above, for
+    # exactly twice the instructions, 389M, 779M, 1560M, 3120M and 6247M,
+    # and cache misses growing by 1.7 to 2.3 per doubling). 9 s and 1.6 GB
+    # per run at 16000.
+    ("block-statics", gen_block_statics, [4000, 8000, 16000]),
     # callback-globals from 64000, for the same reason: its checker's time
     # grows by 2.5 to 2.85 from 32000 to 64000 on AMD EPYC CI runners, for
     # exactly twice the user-space instructions (0.41, 0.81, 1.62, 3.2 and
@@ -736,7 +800,14 @@ SHAPES = [
     # development host.
     ("callback-globals", gen_callback_globals, [64000, 128000, 256000]),
     ("array-lengths", gen_array_lengths, [2000, 4000, 8000, 16000]),
-    ("block-deep-chains", gen_block_deep_chains, [500, 1000, 2000]),
+    # block-deep-chains from 4000: below that its JSON encoding is under the
+    # step of the program outgrowing the caches (issue #240: 2.6 to 2.9 per
+    # doubling from 500 to 4000, for exactly twice the instructions, 259M,
+    # 520M, 1041M, 2112M and 4230M from 500 to 8000 on an AMD EPYC 9R14
+    # host, and cache misses growing by 2.0 to 2.6 per doubling, mostly in
+    # the encoder's memo of equal pairs); 2.4 per doubling from 4000 to
+    # 16000 there. 0.9 GB at 8000, 1.9 GB at 16000.
+    ("block-deep-chains", gen_block_deep_chains, [4000, 8000, 16000]),
     ("block-wide-params", gen_block_wide_params, [4000, 8000, 16000]),
     ("block-shared-chain", gen_block_shared_chain, [32000, 64000, 128000]),
     ("shared-tails", gen_shared_tails, [2000, 4000, 8000]),
@@ -762,7 +833,7 @@ SHAPES = [
 ]
 # Shapes measured with --emit=json only: they test the JSON encoder.
 JSON_ONLY = {"array-lengths", "block-deep-chains", "block-wide-params", "block-shared-chain",
-             "shared-tails"}
+             "shared-tails", "typeof-arities"}
 # The phases each of these shapes is for, which must be long enough to
 # measure (MIN_MS) at two sizes at least, so that their scaling is checked
 # and not skipped as too short (`scaling_failures`).
@@ -771,6 +842,10 @@ COVERED = {
     "deep-typedef": {"elaborate", "check"},
     "function-typedefs": {"elaborate", "serialise"},
     "sibling-typedefs": {"elaborate"},
+    "array-typedefs": {"elaborate"},
+    "wide-prototypes": {"check"},
+    "wide-prototypes [json]": {"serialise"},
+    "typeof-arities [json]": {"serialise"},
     "block-chains": {"elaborate"},
     "block-statics": {"check"},
     "callback-globals": {"check"},

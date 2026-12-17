@@ -170,7 +170,10 @@ def hashQ : Nat → QualType → UInt64
       | .pointer a => mixHash 23 (hashQ d a)
       | .array a n => mixHash 29 (mixHash (hashQ d a) (hash n))
       | .function (.mk r ps v p) =>
-        -- The first `hashParams` parameters, so that the cost stays bounded.
+        -- The first `hashParams` parameters, so that the cost stays bounded
+        -- (but for their number: the JSON encoder's cache, which a typedef
+        -- of a function type with many parameters used by many types makes
+        -- hash it many times, has it through a memo, `Json.hashQA`).
         let hp := (ps.take hashParams).foldl (fun h a => mixHash h (hashQ d a)) (hash ps.length)
         mixHash 31 (mixHash (hashQ d r) (mixHash hp (mixHash (hash v) (hash p))))
       | .composite i => mixHash 37 (hash i)

@@ -1623,7 +1623,7 @@ theorem checkGlobal_sound {C : Ctx} (hC : C.Valid) (hE : C.env = Env.global C.en
 theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
     (h : checkFunction C f = .ok ()) : FunctionWT C.env.target C.env.prog f := by
   simp only [checkFunction, bind_ok, req_ok, Bool.or_eq_true, Bool.not_eq_true',
-    decide_eq_true_eq, askTy_eq, tyOKE_eq] at h
+    decide_eq_true_eq, askTy2_eq, tyOKE_eq] at h
   obtain ⟨h1, h2, h3⟩ := h
   refine ⟨h1, fun hs => ?_, fun b hb => ?_⟩
   · rcases h2 with h2 | h2
@@ -1644,7 +1644,7 @@ theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
             vars := buildVars (Env.ofFunction C.env.target C.env.prog f b).vars, scope := sc,
             labels := ls, labelLive := (Env.ofFunction C.env.target C.env.prog f b).labels.foldl
               (fun m (x : String × Live) => m.insert x.1 x.2) {}, fnName := f.name,
-            tys := localTypes (askTy C.env.target C.env.prog (TypeMemo.Cache.empty _)
+            tys := localTypes (askTy2 C.env.target C.env.prog (TypeMemo.Cache.empty _) C.gtys
               (.function f.type)).1.2 (Env.ofFunction C.env.target C.env.prog f b).vars,
             vms := localVMTypes (Env.ofFunction C.env.target C.env.prog f b).vars,
             gtys := C.gtys, gvms := C.gvms } :=
