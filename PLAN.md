@@ -1,7 +1,7 @@
-# CFrontend: a C frontend in Lean 4
+# LeanCFrontend: a C frontend in Lean 4
 
-The project is CFrontend: the Lean library, namespace and Lake package are
-`CFrontend`. The repository (`kim-em/lean-c-frontend`) and the CLI
+The project is LeanCFrontend: the Lean library, namespace and Lake package are
+`LeanCFrontend`. The repository (`kim-em/lean-c-frontend`) and the CLI
 (`lean-cfront`) keep their names; elsewhere `lean-c-frontend` names the
 repository.
 
@@ -45,13 +45,14 @@ testing and for the backend.
     when milestone 4 starts, put a temporary implementation behind a
     single module with the same interface, then switch over.
   - **Toolchain: the one pinned in `lean-toolchain`, currently
-    `leanprover/lean4:v4.37.0`.** All four repositories
+    `leanprover/lean4:v4.38.0-rc1`.** All four repositories
     (`lean-c-frontend`, `lean-verified-asm`, `lean-hardware-float`,
     `lean-verified-c-compiler`) and Kraken use this same toolchain, so
     everything builds in one process. The bumps are made by the agent in
     `kim-em/toolchain-bumps`.
     - Take Kraken from the toolchain-bump branch of `kim-em/kraken` for
-      the current toolchain (`bump/<version>`, now `bump/v4.37.0`). Switch
+      the current toolchain (`bump/<version>`; for v4.38.0-rc1, which has
+      no such branch, the `integration` branch at `35c1bf141`). Switch
       back to upstream `main` only once it is on the current toolchain
       and has every change the consumers need (for example the
       `.MRS` and `.TPIDR_EL0` support that `lean-verified-asm` uses).
@@ -179,13 +180,115 @@ frontend that feeds an ELF backend has to produce this information.
 ## Pipeline
 
 ```
-file.c --(preprocessor: host cc -E, or the built-in one)--> preprocessed text
-       --(lexer)--> tokens with source positions
-       --(parser)--> concrete syntax tree
-       --(elaborator)--> elaborated AST
+file.c --(preprocessor: host cc -E, or the built-in one)--> preprocessed text,
+                    or (built-in) tokens with spans and expansion chains
+       --(lexer)--> tokens with source spans
+       --(parser)--> concrete syntax tree, with spans
+       --(typing)--> typed source tree
+       --(lowering)--> elaborated AST
        --(checker)--> checked elaborated AST
        --> JSON  |  Lean value  |  C source (printer)  |  interpreter
 ```
+
+The typing and lowering stages are one pass (the elaborator) until
+milestone 18 separates them. Milestone 17 extends the locations and
+expansion chains that *Preprocessing* and milestone 16 already require to
+byte spans on tokens and tree nodes (decision 46).
+
+### Source fidelity
+
+From milestone 17 the built-in preprocessor hands the lexer tokens, not
+text, so each token keeps:
+- its *spelling range*, the bytes of its spelling in a source file, when
+  it has one; a token made by pasting, stringising or a predefined macro
+  such as `__LINE__` has none, and records the operation and the range of
+  its operands or of the macro's name instead;
+- the chain of macro expansions that produced it, each with the range of
+  the macro's invocation at its use, as *Preprocessing* describes.
+
+With `--cpp=external` a token has its byte range in the preprocessed text
+and the presumed file and line from the markers; no original byte range or
+expansion chain can be recovered, and `docs/PREPROCESSING.md` says so.
+
+Every concrete syntax tree node records its first and last token, and
+parentheses around expressions are kept as nodes (`paren e`). The
+structural round trip of `Syntax/RoundTrip.lean` compares trees with
+`paren` nodes and locations erased, so a parenthesis the printer adds,
+as in `(1)[p]`, does not count as a difference.
+
+The *source text* of a node, with the built-in preprocessor, is a list of
+pieces in order: a byte range of one file for each maximal run of its
+tokens that were spelled consecutively in that file outside any macro
+expansion, and, for each outermost macro expansion among its tokens, the
+range of that invocation. A node is *exact* when its text is one range of
+one file, with no directive inside it. So `return ONE + 2;` is two pieces
+around the invocation `ONE` and is not exact, and an initialiser with an
+`#include` inside its braces has pieces from both files.
+
+The reconstruction test, on the corpus and real code, checks for every
+node that its pieces are in source order, do not overlap, and contain
+exactly its tokens' spelling ranges and invocation ranges. For exact
+expression, statement and external-declaration nodes, it also re-parses
+the text in the node's context: the same grammar entry point, with the
+typedef names in scope at the node's position, and with the macros
+expanded as at the node. Equality erases locations, as in the structural
+round trip. Declaration provenance (milestone 16) and diagnostics use the
+same data.
+
+*Considered and rejected for now* (decision 46): a fully lossless tree,
+with whitespace and comments attached to tokens as trivia and the
+preprocessor directives as nodes (a red-green tree as in Roslyn or
+rust-analyzer), from which the original file could be printed byte for
+byte and edited. It would serve source-to-source tools (refactoring,
+formatting), which are not a goal of this project, and C's preprocessor
+makes it awkward: one tree cannot hold both the unexpanded text and its
+expansion. The spans above do not rule it out; it remains possible later.
+
+### Staged elaboration
+
+From milestone 18 the elaborator is two stages with a documented tree
+between them.
+
+- **Typing** resolves scopes, typedef names, tags and linkage, gives every
+  expression its type and value category, makes the implicit conversions
+  explicit, evaluates constant expressions and checks the constraints. Its
+  output, the *typed source tree*, keeps the program's constructs as
+  written: designated initialisers, compound assignments, `sizeof` and
+  `typeof` operands, VLA declarators, atomic builtin calls, statement
+  expressions and parentheses, each with its span and with the typedef
+  names written.
+- **Lowering** produces the elaborated AST from the typed source tree:
+  initialiser steps, VLA bound statements and hidden locals, the atomic
+  and builtin expansions, the `__vla_bound` and `__initv` temporaries, and
+  every other rewrite the AST documents. Every error and warning that
+  elaboration reports about the program comes from typing; lowering
+  reports none. Diagnostics from preprocessing, parsing and the checker
+  are unchanged, and a checker failure on lowered output is still a
+  frontend bug.
+
+The elaborated AST, its JSON, `elaborate` and `WellTyped` are unchanged by
+the split. The typed source tree is a public Lean data type
+(`TypedSource.Program`, with its `paren` nodes kept). It carries the
+target and the layout facts lowering needs (sizes, alignments and the
+lock-free sizes), and typing records each resolved choice, such as native
+atomic against a `libatomic` call, on the node it affects. A new library
+entry point, `typeSource`, returns it, with the warnings, or the
+diagnostics, and the environment that `elaborate` would give, and
+`--emit=typed-json` prints its JSON. Lowering is a public, pure Lean
+function, `lower : TypedSource.Program → Except LowerError Ast.Program`,
+that depends only on the tree. Every elaboration entry point (`elaborate`,
+`elaborateBytes` and the recording IO forms) is typing followed by
+`lower` and the existing checker, on the same input bytes:
+- an error before lowering is returned as it is now;
+- on success, the warnings from typing are kept;
+- a `LowerError` becomes an internal diagnostic (a frontend bug);
+- a checker failure is reported as it is now.
+
+So a proof about a program as written can use `lower t = .ok p` and
+reason about `lower`. The lowering's correctness is
+tested, not proved: unit tests per rewrite, and the corpus check below
+comparing the split pipeline with the elaborator it replaces. A semantics
+for the typed source tree, and a proof against it, are future work.
 
 ### Preprocessing
 
@@ -502,15 +605,20 @@ GNU extensions required for glibc and common code:
     in-place template initialises its locals in separate declarations,
     first operand then second, so it sequences them. So the
     reconstructed builtin node carries a sequencing tag, `bare`,
-    `wrapped` (operands unsequenced with each other, the whole
+    `call` (below), `wrapped` (operands unsequenced with each other, the whole
     indeterminately sequenced with the enclosing expression) or
     `inPlace` (as `wrapped`, with the first operand sequenced before the
     second), which the interpreter and the compiler honour; the
     elaborator gives each template its own tag, and the printer prints
-    each tag as a template with that sequencing. A reconstructed helper
-    call also keeps the call's sequence point after its arguments (in
+    each tag as a template with that sequencing. A reconstructed direct
+    helper call gets the `call` tag: its operands are unsequenced with
+    each other and with sibling expressions, as a call's arguments are
+    (`helper(x, 1.0f) + (x = 2.0f)` stays undefined), and a sequence
+    point follows them, before the operation (in
     `i = (int)helper((float)i++, 100.0f)` it orders the increment before
-    the store), so it gets at least the `wrapped` tag, never `bare`. An operand that creates
+    the store). `bare` lacks that sequence point and `wrapped` adds
+    sequencing against siblings, so neither fits; the printer prints
+    `call` as the helper call. An operand that creates
     an object of the enclosing block (a compound literal, as in an
     inline-only body passing `*(p = &(const float){1})` and later
     reading `*p`) would have its lifetime shortened when the selected
@@ -529,8 +637,8 @@ GNU extensions required for glibc and common code:
     template's separate initialiser); a fixture checks it. Any other operand, with or without side
     effects, round-trips, conditional evaluation included
     (`c && __builtin_elementwise_minimum(x++, y)`). Printing a node as a
-    template with more sequencing than its tag (`bare` as `wrapped`,
-    `wrapped` as `inPlace`) narrows the permitted behaviours: it removes
+    template with more sequencing than its tag (`bare` as `call`, `call`
+    as `wrapped`, `wrapped` as `inPlace`) narrows the permitted behaviours: it removes
     undefined behaviour and can fix the order of two defined
     observations (two operand calls that each print). That is a
     refinement, so the normalization equates the tags on these nodes,
@@ -748,7 +856,7 @@ the Lean code. The meaning of every node is defined by the interpreter (see
       evidence is unavailable: on the external preprocessor's route, and
       when a caller of `elaboratePreprocessed` supplies preprocessed text
       without the original bytes or the expansion-site context. SHA-256 is
-      a pure Lean implementation in `CFrontend`, with no new dependency,
+      a pure Lean implementation in `LeanCFrontend`, with no new dependency,
       so `elaborate` and `include_c` compute the same values;
   - for thread-local objects, the requested TLS model;
   - its alignment.
@@ -840,9 +948,10 @@ The store of an assignment, or of a compound assignment, `++` or `--`, is
 sequenced after the value computations of both operands, and that is
 represented too. This is defined once per node kind, not as a per-node tag
 that could contradict its operator, with one exception: the elementwise
-builtin node's sequencing tag (`bare`, `wrapped`, `inPlace`, milestone 16)
-gives its operands' order, so `x++` and `x` as its two operands conflict
-under `bare` and `wrapped` and not under `inPlace`; `docs/AST.md` states
+builtin node's sequencing tag (`bare`, `call`, `wrapped`, `inPlace`,
+milestone 16) gives its operands' order, so `x++` and `x` as its two
+operands conflict under `bare`, `call` and `wrapped` and not under
+`inPlace`; `docs/AST.md` states
 the same exception. The backend may choose any order the
 AST permits, and the interpreter can detect unsequenced conflicts (see
 *Semantics*).
@@ -940,7 +1049,7 @@ AST permits, and the interpreter can detect unsequenced conflicts (see
 
 ## Semantics
 
-Write `CFrontend.Interp`, an executable interpreter for the elaborated
+Write `LeanCFrontend.Interp`, an executable interpreter for the elaborated
 AST. It defines what each node means, and it is a test oracle.
 
 - **Memory model.** Memory is a set of allocations, each a sequence of
@@ -1117,7 +1226,7 @@ bug.
     main correctness oracle.
 - `--emit=summary`: a short, human-readable dump for debugging.
 - `--print-cpp-command`: the exact external preprocessor command.
-- As a library: `CFrontend.elaborate : Env → String → (file : String :=
+- As a library: `LeanCFrontend.elaborate : Env → String → (file : String :=
   "<input>") → Except (Array Diagnostic) Elaborated`. It is pure: the
   built-in preprocessor, the elaborator and the checker. `file` names the
   main file, whose directory is searched first for `#include "..."`.
@@ -1128,7 +1237,7 @@ bug.
     probing a host compiler.
   - An `Env` whose target is a built-in one can be serialised as JSON and
     replayed.
-  - A thin `CFrontend.elaborateOpts : Options → String → Except (Array
+  - A thin `LeanCFrontend.elaborateOpts : Options → String → Except (Array
     Diagnostic) Program` sees only the frontend's own headers. It fails
     with `cpp.external-unavailable` when `Options` selects the external
     preprocessor.
@@ -1142,7 +1251,7 @@ Output is deterministic: the same input and options produce byte-identical
 output, whatever the scheduling of parallel elaboration.
 
 **Embedding C in Lean** (milestone 16). A separate library,
-`CFrontendEmbed`, imports `Lean`; `CFrontend` itself does not.
+`LeanCFrontendEmbed`, imports `Lean`; `LeanCFrontend` itself does not.
 - `include_c "f.c"` is a term elaborator. It elaborates the file with the
   built-in preprocessor in a pinned environment, and gives the elaborated
   program as a Lean literal, together with the environment's record.
@@ -1620,7 +1729,10 @@ for this repository go under `tests/` (Apache-2.0).
      reconstruct it; under the compiler's verified profile the wrapper
      stays a statement expression, and the expected outcome there is the
      profile diagnostic (with `--reject=stmt-expr`) or the unreconstructed
-     AST (without).
+     AST (without). The same scoping covers a direct call of the flagged
+     helper (an ordinary function's variably modified parameter bound):
+     under the verified profile it stays an ordinary call, and the
+     fixture asserts the retained helper call, not the builtin AST.
 7. **Robustness.**
    - Grammar-based generation of random, mostly ill-formed programs.
    - Token-level mutation (delete, duplicate, swap) of the corpus.
@@ -1797,7 +1909,7 @@ requests.
 | `lean-verified-c-compiler` 6 (PIE, PIC) | `lean-verified-asm` 4 and 6 |
 | `lean-verified-c-compiler` 9 (VLAs, TLS, atomics, inline asm) | `lean-c-frontend` 9, 10 and 13, and `lean-verified-asm` 10 and 11 |
 | `lean-verified-c-compiler` 14, first exit (the C-level part) | nothing from another repository; obtaining occurrence roles from preprocessed source, and exercising mixed-role header intake, wait on `lean-c-frontend` 16 |
-| `lean-verified-c-compiler` 14, the rest | `lean-c-frontend` 16; for the emitted-C exit (and milestone 12's bootstrap), also elaboration of GNU static flexible-array initialisers (`.m_data = "hello"` in a `lean_string_object`, which this frontend rejects today as `unsupported.flexible-init`), a separate deliverable not part of milestone 16, requested in #214, which those gates need in the compiler's pinned revision (with a follow-up repin if it lands after the CFrontend repin); and the compiler's lvcc CFrontend repin PR (to be opened), since #253 keeps its `CFrontend` pin at `82abe900`, without the milestone 16 API (not a gate on this repository's publication or the compiler's first exit) |
+| `lean-verified-c-compiler` 14, the rest | `lean-c-frontend` 16; for the emitted-C exit (and milestone 12's bootstrap), also elaboration of GNU static flexible-array initialisers (`.m_data = "hello"` in a `lean_string_object`, which this frontend rejects today as `unsupported.flexible-init`), a separate deliverable not part of milestone 16, requested in #214, which those gates need in the compiler's pinned revision (with a follow-up repin if it lands after the CFrontend repin); and the compiler's lvcc CFrontend repin PR (to be opened), since #253 keeps its `CFrontend` pin at `82abe900`, without the milestone 16 API; that repin also migrates the compiler to the renamed `LeanCFrontend` package, modules and AST namespace (#221: a milestone 16 frozen AST has type `LeanCFrontend.Ast.Program`) (not a gate on this repository's publication or the compiler's first exit) |
 
 `lean-verified-c-compiler` milestone 1 unblocks `lean-verified-asm`'s
 integration gate, so it goes first. End-to-end tests of
@@ -1901,15 +2013,18 @@ work in other repositories, so they take priority within its plan.
     loaded: a build that loads the compiler with this milestone needs
     the compiler's move to v4.38.0-rc1
     (kim-em/lean-verified-c-compiler#253, which also aligns
-    `hardwarefloat`) and its lvcc CFrontend repin PR (to be opened), and
-    one that also loads `asm_extern` needs `asm_extern`'s
-    (kim-em/asm_extern#121) and one shared set of pins: #121 leaves
-    `asm_extern` on its own Kraken commit and on a `hardwarefloat`
-    without `X87.arithReg`, so a mixed workspace also needs
-    `asm_extern`'s `FloatBridge` ported to the compiler's
-    `hardwarefloat`, its replay pin aligned and one Kraken commit
-    (verified_extern#5's milestone 5 request), an adoption prerequisite,
-    not a publication gate. Exit criteria:
+    `hardwarefloat`) and its lvcc CFrontend repin PR (to be opened),
+    which also migrates it to the renamed `LeanCFrontend` package,
+    modules and namespace (#221). A build that loads `asm_extern` with
+    this milestone, with or without the compiler, needs `asm_extern`'s
+    move (kim-em/asm_extern#121) and a `hardwarefloat` with
+    `X87.arithReg`: #121 leaves `asm_extern` on a `hardwarefloat`
+    without it, so such a workspace also needs `asm_extern`'s
+    `FloatBridge` ported to the frontend-compatible `hardwarefloat` and
+    its replay pin aligned; one that loads the compiler too also needs
+    one Kraken commit, which #121 does not give (verified_extern#5's
+    milestone 5 request). These are adoption prerequisites, not
+    publication gates. Exit criteria:
     - a file including headers from two roots, and using `__FILE__`,
       freezes to byte-identical literals in two runs and in two checkouts
       at different paths;
@@ -2037,6 +2152,30 @@ work in other repositories, so they take priority within its plan.
       - #192: a fixture with an independent expected result for a
         construct elaboration erases (an empty GNU case range), checking
         that its fact survives freezing.
+
+17. **Source fidelity** (see *Pipeline*): tokens with spelling ranges
+    and expansion chains from the built-in preprocessor, preprocessed-text
+    ranges and presumed lines from the external one, first and last
+    tokens on every concrete syntax tree node, and `paren` nodes. Exit
+    criteria: the reconstruction test passes on the corpus and real code
+    with both preprocessors (the source-text checks with the built-in one
+    only), including pasted, stringised and `__LINE__` tokens, mixed
+    macro and file pieces, and an `#include` inside an initialiser; the
+    structural round trip still passes; and Testing 11's per-phase time
+    limits and the `sqlite3.c` RAM cap still hold.
+
+18. **Staged elaboration** (see *Pipeline*): typing and lowering as
+    separate stages, `typeSource`, and `--emit=typed-json`. Exit
+    criteria: on the whole corpus and real code, every accepted input
+    gives byte-identical AST JSON before and after the split, and every
+    rejected or warning fixture gives the same diagnostic IDs, severities
+    and locations; lowering reports no source diagnostics; and the typed
+    source tree's JSON round-trips and keeps typedef names, spans and the
+    constructs as written; `TypedSource.Program` and `lower` are public
+    Lean API, and a theorem states, for every elaboration entry point,
+    that a successful result's program `p` satisfies `lower t = .ok p`
+    for the `t` that `typeSource` gives on the same input, with the
+    diagnostics as described in *Staged elaboration*.
 
 ## Definition of done
 

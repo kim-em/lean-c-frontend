@@ -1,30 +1,30 @@
-name = "CFrontend"
+name = "LeanCFrontend"
 version = "0.1.0"
-defaultTargets = ["CFrontend", "lean-cfront"]
+defaultTargets = ["LeanCFrontend", "lean-cfront"]
 testDriver = "tests"
 
 [[require]]
 name = "hardwarefloat"
 git = "https://github.com/kim-em/lean-hardware-float"
-rev = "150d178c72c937ba2961b05c6188db5c6a010533"
+rev = "030807f8bd929ce34eda7fadeb0fca2bf5cbc990"
 
 [[lean_lib]]
-name = "CFrontend"
+name = "LeanCFrontend"
 
 [[lean_exe]]
 name = "lean-cfront"
 root = "Main"
 
 [[lean_lib]]
-name = "CFrontendTests"
+name = "LeanCFrontendTests"
 srcDir = "tests"
 roots = []
-globs = ["CFrontendTests.+"]
+globs = ["LeanCFrontendTests.+"]
 
 [[lean_exe]]
 name = "tests"
 srcDir = "tests"
-root = "CFrontendTests.Main"
+root = "LeanCFrontendTests.Main"
 
 [[lean_exe]]
 name = "audit"
@@ -35,9 +35,9 @@ supportInterpreter = true
 [[lean_exe]]
 name = "fuzz"
 srcDir = "tests"
-root = "CFrontendTests.Fuzz"
+root = "LeanCFrontendTests.Fuzz"
 
 [[lean_exe]]
 name = "cpp-agree"
 srcDir = "tests"
-root = "CFrontendTests.CppAgree"
+root = "LeanCFrontendTests.CppAgree"

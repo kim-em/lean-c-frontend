@@ -2,7 +2,7 @@
 
 This document describes the elaborated AST that `lean-cfront` produces, for
 backend authors. It grows with each milestone. The Lean definitions are in
-`CFrontend/Ast/`. This version covers types, the composite and enum
+`LeanCFrontend/Ast/`. This version covers types, the composite and enum
 tables, declarations (milestone 3), expressions and their sequencing
 (milestone 4), statements, function bodies and initialisers (milestone 5),
 the `--emit=c` output, and the JSON encoding (milestone 7, *JSON encoding*
@@ -127,7 +127,7 @@ cannot name either tag.
 
 ## Targets
 
-Every target fact comes from the `Target` record (`CFrontend/Target.lean`)
+Every target fact comes from the `Target` record (`LeanCFrontend/Target.lean`)
 named by the program's `target`. There are three, selected with `--target=`:
 `x86_64-linux` and `aarch64-linux` below, and `x86_64-linux-ldbl64`
 (*The 64-bit `long double` target* below).
@@ -462,13 +462,13 @@ type. `typeof` of a bit-field lvalue itself is an error
 ### Layout rules
 
 The backend takes every layout from the table and never recomputes one.
-The table is produced by `CFrontend.Layout.layout`, which implements the
+The table is produced by `LeanCFrontend.Layout.layout`, which implements the
 System V AMD64 ABI §3.1.2 rules and the AAPCS64 rules as GCC applies them
 (the target's `compositeLayout` rule, `sysv` or `aapcs64`). Both place
 members alike; they differ only in what unnamed bit-fields contribute to a
 composite's alignment (below). The properties PLAN.md lists are proved, for
-both, in `CFrontend/Layout/Proofs.lean` and restated in
-`CFrontend/Layout/Theorems.lean`.
+both, in `LeanCFrontend/Layout/Proofs.lean` and restated in
+`LeanCFrontend/Layout/Theorems.lean`.
 
 A member is packed when the structure is, or when it has
 `__attribute__((packed))` itself.
@@ -592,7 +592,16 @@ an error. The compatible type of a GNU enum follows GCC (the target's
 `enumRule`, `gcc`), as above. An incomplete enumerated type is compatible
 with no integer type: only once it is complete is it compatible with its
 compatible type (so `void f(enum E *); void f(unsigned *);` conflicts
-before the definition of `enum E`, as in GCC).
+before the definition of `enum E`, as in GCC). A conversion to an
+enumerated type that is incomplete at that point, by a cast or as if by
+assignment (an argument for a parameter of that type), is an error
+(`conv.incomplete`; GCC: "conversion to incomplete type"), also when the
+enum is completed later in the unit: no conversion in the AST is to an
+enumerated type that was incomplete where it occurs, although the enum
+table gives each enum's final state. An argument is converted to its
+parameter's type after all the arguments of the call are evaluated, as
+in GCC, so a later argument may complete the type (`g(1, sizeof(enum E {
+A }))`, where `enum E` and `g` were declared in the same block).
 
 ## Declarations
 
@@ -865,7 +874,11 @@ A defined function's `FunctionBody` has:
   name and its declared type after adjustment, C11 6.7.6.3p7–8) and the
   type the caller passes (`incoming`). They differ only for a K&R
   definition (`knr`), where `incoming` is the promoted type
-  (6.5.2.2p6: `float` becomes `double`, small integers `int`); on entry the
+  (6.5.2.2p6: `float` becomes `double`, small integers `int`; an atomic
+  type, the atomic version of its base's promotion, as GCC promotes it:
+  `_Atomic short` becomes `_Atomic int`, and the caller passes an `int`
+  value, while `_Atomic enum E`, whose compatible type does not promote,
+  stays as it is, GCC not treating it as `_Atomic unsigned int`); on entry the
   incoming value is converted to the declared type as if by assignment,
   a floating-point operation in the scope of `#pragma STDC FENV_ACCESS ON`
   when the parameter's `fenvAccess` is set (*The floating-point
@@ -1068,9 +1081,16 @@ left:
   object, or `*p` or `(*p)[0]` for a named pointer `p` that is not
   volatile (whose evaluation would only read `p`: `int (*p)[n] =
   malloc(sizeof *p)` is the common idiom; reading a volatile `p` is a side
-  effect, which GCC performs too). An operand
-  of `typeof` of variably modified type is evaluated the same way, with the
-  declaration's bounds (C23 6.7.2.5p2). `_Alignof` and `_Alignas` of a type
+  effect, which GCC performs too), or `*(0 ? x : 0)`, `(*(0 ? x : 0))[0]`
+  and so on, a null pointer constant a conditional with a constant
+  condition selects, whose evaluation reads nothing (the `--emit=c`
+  output's form of a dimension behind a pointer a parameter points to,
+  *The C output*). An operand
+  of `typeof` of variably modified type is evaluated (as a `(void)`
+  statement), with the declaration's bounds (C23 6.7.2.5p2), unless it is
+  a named object or such a designator through null pointers only,
+  `*(0 ? x : 0)` (`VLA.nullDesignator`; the `--emit=c` output's form of a
+  bound shared with an earlier parameter). `_Alignof` and `_Alignas` of a type
   name are constant and evaluate nothing; at file scope, such a type name,
   or one in a `sizeof` of a type of constant size (`sizeof (int (*)[n])`),
   may be variably modified (6.7.6.2p2 constrains identifiers only).
@@ -1165,6 +1185,8 @@ Old-style (K&R) definitions may have variably modified parameters
 in declaration order). A parameter declarator's size expression may itself
 contain a variably modified type name (`int (*a)[sizeof (int[n])]`): its
 bounds are hidden locals of the body, set on entry before the parameter's.
+A later parameter's type may share an earlier parameter's bounds
+(`__typeof__ (*p) *q`).
 
 `va_arg` of a variable length array type is an error (`expr.va-arg-type`):
 the type is not the promoted type of any argument, so the call is
@@ -1358,7 +1380,7 @@ of type `float` or `double` in an SSE or SIMD and floating-point register
     constraint that allows that register and an immediate or memory
     (`"ai"(x + 1)`).
 
-**Constraints** (`CFrontend/Asm.lean`) are parsed into `AsmConstraint`:
+**Constraints** (`LeanCFrontend/Asm.lean`) are parsed into `AsmConstraint`:
 `places`, the places the operand may be in, in the order written, and
 `earlyClobber` (`&`: an output written before all inputs are read, which
 must not share a register with an input). A place (`AsmPlace`) is a
@@ -1542,7 +1564,7 @@ invalid operations give the NaN `0x7fffffffffffffffffffffffffffffff`; the
 constant folding gives GCC's folded NaNs, as for `double`), and binary64 on
 `x86_64-linux-ldbl64`, and x87 extended on `x86_64-linux`, computed with
 `lean-hardware-float`'s x87 model (its milestones 20a to 20c), through
-`CFrontend/Float/X87.lean`: the C view `X86Float.C.LongDouble`, which is the
+`LeanCFrontend/Float/X87.lean`: the C view `X86Float.C.LongDouble`, which is the
 x87 instructions (`fadd`, `fsub`, `fmul`, `fdiv`, `fsqrt`, `fucomi`,
 `fld`, `fstp`, `fild`) in Linux's default environment, and the library's
 correctly rounded `fma` and integer conversions. An invalid operation gives
@@ -1565,7 +1587,7 @@ A floating literal's pattern is its exact value (`mantissa × 10^exponent`,
 or `× 2^exponent` for a hexadecimal one) rounded to the format of its type,
 to nearest with ties to even, directly (a `float` literal is never rounded
 through binary64): `lean-hardware-float`'s literal conversion
-(`IEEEFloat.ofDecimal`, `IEEEFloat.ofHex`), in `CFrontend/Float/Literal.lean`.
+(`IEEEFloat.ofDecimal`, `IEEEFloat.ofHex`), in `LeanCFrontend/Float/Literal.lean`.
 The float literal theorems there (PLAN.md, *Proofs*) state that the pattern
 is the one the library's rounding specification assigns to the exact value
 (`convertLit_eq`), and read off the library's theorems what it decodes to:
@@ -2002,12 +2024,18 @@ optimisers (`-O1` and up) move and remove operations across calls of
   (or K&R parameters' conversions) have the flag, or, without
   floating-point operations there, whose body's own operations have it, is
   between `#pragma STDC FENV_ACCESS ON` and `#pragma STDC FENV_ACCESS OFF`
-  at file scope; a body, block or statement expression whose own
+  at file scope (but for one in the scope of a file-scope `#pragma STDC
+  FENV_ROUND FE_TONEAREST`, where `FENV_ACCESS ON` may not be: its body's
+  pragma sets the state); a body, block or statement expression whose own
   operations (not those of the blocks, statement expressions and bodies of
   selection and iteration statements in it, which the output prints as
   blocks) have the flag, or are floating-point operations without it, when
   the enclosing scope's are not, begins with `_Pragma("STDC FENV_ACCESS
-  ON")` (or `OFF`); a block with no floating-point operation of its own
+  ON")` (or `OFF`), which the output prints with the other `STDC` pragmas
+  the block begins with, before its declarations: `ON` after them (so that
+  a `FENV_ROUND FE_DYNAMIC` there, as in the bodies of the `<math.h>`
+  helpers, still precedes it), `OFF` before them (so that it precedes a
+  `FENV_ROUND FE_TONEAREST`, which may not be in the scope of `ON`); a block with no floating-point operation of its own
   takes the enclosing state. GCC's `-Wunknown-pragmas` is disabled for the
   file. Read back, the output has these GCC pragmas among its file-scope
   pragmas; in a program with flags, a file-scope pragma with the text of
@@ -2055,12 +2083,13 @@ Atomic operations are explicit nodes, each with its memory order(s)
 object type, atomic or not; its access size is the size of its type. The
 other operands are rvalues of the object's non-atomic type unless stated.
 
-- `atomicLoad obj order`: the value, of the non-atomic type. `order` is not
-  `release` or `acqRel`.
-- `atomicStore obj val order`: `order` is not `consume`, `acquire` or
-  `acqRel`. The type is `void` (the builtins) or the non-atomic type, the
-  stored value (assignment).
-- `atomicExchange obj val order`: stores `val`; the value is the old value.
+- `atomicLoad obj order buffer`: the value, of the non-atomic type. `order`
+  is not `release` or `acqRel`.
+- `atomicStore obj val order buffer`: `order` is not `consume`, `acquire`
+  or `acqRel`. The type is `void` (the builtins) or the non-atomic type,
+  the stored value (assignment).
+- `atomicExchange obj val order buffer`: stores `val`; the value is the
+  old value.
 - `atomicRMW op obj val fetchOld order`: replaces the value `x` by
   `x op val` and gives the old value (`fetchOld`) or the new one. `op` is
   `arith o kind computeType toCompute fromCompute fenvAccess` (as
@@ -2086,7 +2115,7 @@ other operands are rvalues of the object's non-atomic type unless stated.
   `intPtrAdd elemSize fromCompute` (on an integer object and a pointer
   `val`, as `intPtrAddAssign`: `val + x * elemSize`, converted back by
   `fromCompute`).
-- `atomicCompareExchange obj expected desired weak success failure`:
+- `atomicCompareExchange obj expected desired weak success failure buffer`:
   `expected` is an lvalue of the non-atomic type. If the object holds the
   value of `expected` (compared as bytes), `desired` is stored, with order
   `success`; otherwise the object's value is stored into `expected`, with
@@ -2095,6 +2124,27 @@ other operands are rvalues of the object's non-atomic type unless stated.
   no stronger than `success` (ranked `relaxed` < `consume` = `acquire` <
   `release` < `acqRel` < `seqCst`, as GCC ranks them; C11 7.17.7.4p2).
 - `atomicFence order`, `atomicSignalFence order`: `void`.
+
+`buffer` (JSON: an optional member, `false` when absent) marks the forms
+of GCC's generic builtins (*Builtins*), which copy *bytes*: the object's
+bytes, and those of the buffers, are copied whatever they hold, as
+`memcpy` would, indeterminate bytes, a `_Bool`'s bytes other than 0 and 1
+(C11 6.2.6.1p5) and padding included, where a typed access would read no
+value. With `buffer`, the value operand of `atomicStore` and
+`atomicExchange` and the `desired` of `atomicCompareExchange` is the
+lvalue conversion (`conv lvalue`) of the buffer, not a bit-field (the
+checker requires it), whose bytes are stored; `expected` is compared and
+written as bytes; and the value of `atomicLoad` and `atomicExchange`, the
+right operand of the assignment to the result buffer (`*r = node`), is
+the object's bytes, which the assignment copies. Without it, the
+operations read and write values of the non-atomic type. The checker
+requires these shapes: a buffer load or exchange only as the right
+operand of an assignment whose value is discarded, `(void)(*r = node)`,
+and a buffer store of type `void` (`Check.bufferFormsS`), so that no
+operator takes the bytes as a value. Neither the object of an atomic node,
+the `expected` object of a compare-exchange, nor a buffer is an explicit
+register variable (`LocalVar.asmRegister`): the builtins take their
+addresses.
 
 **Plain operators on atomic objects** are sequentially consistent atomic
 operations (6.5.2.4p2, 6.5.16.1p2, 6.5.16.2p3): reading is `atomicLoad`,
@@ -2180,10 +2230,10 @@ become these nodes:
 | `__atomic_store_n(p, v, mo)` | `atomicStore (*p) v mo`, `void` |
 | `__atomic_exchange_n(p, v, mo)` | `atomicExchange (*p) v mo` |
 | `__atomic_compare_exchange_n(p, e, d, w, s, f)` | `atomicCompareExchange (*p) (*e) d w s f` |
-| `__atomic_load(p, r, mo)` | `(void)(*r = atomicLoad (*p) mo)` |
-| `__atomic_store(p, v, mo)` | `atomicStore (*p) (*v) mo` |
-| `__atomic_exchange(p, v, r, mo)` | `(void)(*r = atomicExchange (*p) (*v) mo)` |
-| `__atomic_compare_exchange(p, e, d, w, s, f)` | `atomicCompareExchange (*p) (*e) (*d) w s f` |
+| `__atomic_load(p, r, mo)` | `(void)(*r = atomicLoad (*p) mo buffer)` |
+| `__atomic_store(p, v, mo)` | `atomicStore (*p) (*v) mo buffer` |
+| `__atomic_exchange(p, v, r, mo)` | `(void)(*r = atomicExchange (*p) (*v) mo buffer)` |
+| `__atomic_compare_exchange(p, e, d, w, s, f)` | `atomicCompareExchange (*p) (*e) (*d) w s f buffer` |
 | `__atomic_fetch_OP(p, v, mo)`, `__atomic_OP_fetch(p, v, mo)` | `atomicRMW` with `fetchOld` true or false |
 | `__atomic_test_and_set(p, mo)` | `(_Bool) atomicExchange (*(unsigned char *)p) 1 mo`, the object `volatile unsigned char` when `*p` is `volatile` |
 | `__atomic_clear(p, mo)` | `atomicStore (*(unsigned char *)p) 0 mo`, as for `__atomic_test_and_set`; on an object of structure type (an `atomic_flag`: `atomic_flag_clear_explicit`, which GCC's `<stdatomic.h>` maps to it, and for which C11 7.17.8.2p2 allows it), `mo` `consume` is taken as `seqCst`, as GCC does, with a warning (`atomic.clear-consume`); on a `_Bool` or `char` object, the GNU builtin's, it is invalid (`atomic.invalid-order`) |
@@ -2230,8 +2280,11 @@ from the address, as in GCC). The generic builtins (without `_n`) take any
 complete object type and pointers to buffers of the same size. They are
 the nodes above when the object is lock-free, the orders are constants and
 every buffer points to the object's non-atomic type itself (not
-`volatile`); otherwise they are calls of the `libatomic` function of the
-same name, which copies the buffers' bytes. The `_n` and `__sync`
+`volatile`), with `buffer` set, so that they copy bytes as the builtins do
+(a `_Bool` object's included); otherwise they are calls of the `libatomic`
+function of the same name, which copies the buffers' bytes. The other
+forms (`_n`, `__sync`, `__c11` and the operators) leave `buffer` unset.
+The `_n` and `__sync`
 compare-exchange, exchange and store forms on an object that is not
 lock-free are calls of the generic functions too, and the
 read-modify-write builtins the loop above. A constant memory order must
@@ -2801,7 +2854,7 @@ scoped enumerator NAME
 
 `--emit=c` prints the elaborated program as C, for GCC with `-std=gnu17`
 (`-std=gnu2x` for C23 input). It is a debugging and differential-testing
-aid (`tests/emitc/run.sh`), printed by `CFrontend.Emit.emitC`. The
+aid (`tests/emitc/run.sh`), printed by `LeanCFrontend.Emit.emitC`. The
 output depends only on the program, so it is deterministic. For a target
 with host-compiler options (`Target.ccFlags`: `-mlong-double-64` for
 `x86_64-linux-ldbl64`) GCC must be given them too: the header comment
@@ -3193,7 +3246,9 @@ the layouts are those of the original.
   stays in the body (other than those setting the bounds of variably
   modified parameters, which their declarators print), and the body does
   not refer to the bound. Otherwise, and for a K&R definition, the
-  parameter is printed in its adjusted form, `int *a`, and the body sets
+  parameter is printed in its adjusted form, `int *a` (`int *const a` for
+  a K&R `int a[const n];`, in the parameter list, not as a local
+  initialised from an incoming parameter), and the body sets
   the bound where the entry did, under a reserved name the elaborator
   reads back as the link: `__vla_bound_paramK = e;` for parameter `K`
   (from 0), `__vla_bound_paramK_static` with `static` (a `__vla_bound`
@@ -3203,11 +3258,25 @@ the layouts are those of the original.
 - A definition's variably modified parameter is printed with its bounds'
   expressions in the declarator, `int (*a)[(n)]`; in them, a bound of an
   earlier parameter is that parameter's dimension, `sizeof (*p) / sizeof
-  (*p)[0]` (or `sizeof *p` for an element size). When the body refers to
+  (*p)[0]` (or `sizeof *p` for an element size). A bound the parameter
+  shares with an earlier one (`__typeof__ (*p) *q`) is not printed by its
+  size expression again: the array type with it is printed as
+  `__typeof__` of a designator of the earlier parameter's dimension
+  through null pointers, `__typeof__ ((*(0 ? p : 0))) *q`, which reads
+  nothing and which the elaborator does not evaluate, so that the type
+  shares the bound again; behind a function type, the earlier parameter's
+  whole type, `__typeof__ (p) q`. Only when neither has the parameter's
+  type is the bound printed as the earlier parameter's dimension, or,
+  where that cannot be computed (elements of size 0, a function type), by
+  its size expression. When the body refers to
   its bounds, the declarator names the incoming parameter `a_in`, and the
   body sets each bound from the incoming type, `__vla_bound_N = sizeof
   (*a_in) / sizeof (*a_in)[0];` (C evaluated the expression once, on
-  entry), then declares `T a = a_in;`. Printing that output again
+  entry), then declares `T a = a_in;`. A dimension behind a pointer that
+  the parameter points to is reached through a null pointer of that
+  pointer's type, `sizeof (*(0 ? (*a_in) : 0)) / ...` for `int
+  (**a)[n]`, so that the body does not read `*a_in`, which C did not
+  either (and which need not be valid). Printing that output again
   recognises such bounds and prints them the same way, so the output is a
   fixed point. The incoming parameter is not `volatile` (so that `sizeof
   (*a_in)` does not read it), and the parameter declared in the body has
@@ -3256,7 +3325,7 @@ the layouts are those of the original.
   and may measure where the objects before it are (`. - obj`), or define
   an assembler macro the inline `asm` of a later function uses. So with
   file-scope `asm` the printer orders the file-scope declarations the same
-  way (`fileScopeOrder` in `CFrontend/Emit/C.lean`): the `asm` before the
+  way (`fileScopeOrder` in `LeanCFrontend/Emit/C.lean`): the `asm` before the
   first definition, the `extern` declarations (which do not make GCC
   output an object; without the `section` attribute, which would, and
   none for thread-local definitions, which would too), then by position
@@ -3377,18 +3446,25 @@ normalisation:
   with all-zero static data has no initialiser (a tentative definition at
   file scope);
 - K&R definitions and unprototyped declarations of functions defined with
-  `()` become prototyped; calls to them gain the argument conversions of
-  the prototype, and a pointer to such a function a conversion to the
-  pointer type it had;
+  `()` become prototyped (with the function's prototype, when it has one,
+  and otherwise the promoted parameter types); calls to them gain the
+  argument conversions of the prototype, and a pointer to such a function
+  a conversion to the pointer type it had;
 - a variably modified parameter whose bounds the body uses is split into
   an incoming parameter and a local initialised from it after its bounds
   are recomputed from the incoming parameter's type (*Variably modified
   types*);
-- the static assertions are checked and leave nothing in the AST.
+- the static assertions are checked and leave nothing in the AST;
+- an atomic load, store, exchange or compare-exchange with an order on an
+  object of neither integer nor pointer type (`__c11_atomic_store` on an
+  `_Atomic float`) is printed as the generic builtin, a `buffer` form
+  (*Atomic operations*), which copies the bytes of the value the original
+  stores or reads: `--emit=decls` prints `buffer` only for objects of
+  integer or pointer type.
 
 The printer has no special mode for the round trip. `tests/emitc/run.sh`
 compares the program with the elaboration of its output with
-`--emit=decls` (`CFrontend.Emit.Normal`, which does not use the printer).
+`--emit=decls` (`LeanCFrontend.Emit.Normal`, which does not use the printer).
 It lists every object and function with its linkage, definition, type,
 alignment and attributes (for a function, `inline` too), the composite and enum tables, the flattened
 static data, and every function body, under the normalisation above:
@@ -3456,7 +3532,10 @@ static data, and every function body, under the normalisation above:
   conversions and negations of integer constants are folded, negations of
   floating constants are folded, and `1.0 / 0.0` (without the flag) is the infinity;
 - a K&R parameter whose type changes is listed as an incoming parameter of
-  the promoted type and a local initialised from it on entry, and a call
+  the promoted type and a local initialised from it on entry (but not one
+  declared as an array with qualifiers in its brackets, `int a[const n];`,
+  whose type differs only by those, and which is listed with them, as
+  the output declares it), and a call
   without a prototype to a function the output declares with one gets the
   conversions of its arguments to the parameter types; `main`'s final
   `return 0` is not listed (the output omits it, and elaborating the output
@@ -3468,9 +3547,11 @@ static data, and every function body, under the normalisation above:
   output's pattern: each bound must be set before the initialisation to
   exactly the recomputation `sizeof (*P) / sizeof (*P)[0]`, elaborated as
   `(w * B) / B` with `w` the parameter's bound and `B` the same
-  side-effect-free expression twice. Any other local initialised from a
-  parameter (`int (*q)[(++hits, n)] = p`, or `int (*q)[n] = p`) is listed
-  as written. The local's qualifiers must be the parameter's, except that
+  side-effect-free expression twice, and the local's type must have
+  bounds of its own. Any other local initialised from a
+  parameter (`int (*q)[(++hits, n)] = p`, `int (*q)[n] = p`, or
+  `__typeof__ (p) q = p`, whose type shares the parameter's bounds) is
+  listed as written. The local's qualifiers must be the parameter's, except that
   a volatile local may stand for a parameter that is not (the output's
   incoming parameter of a volatile one) when every other reference to the
   parameter is a volatile view of it, `*(volatile T *)&P`: the parameter is
@@ -3501,7 +3582,7 @@ behave the same (`docs/INTERP.md`, *Several translation units*).
 
 `lean-cfront --emit=json` writes the elaborated `Program` as one JSON
 document (RFC 8259), so that a backend can be written in any language. The
-encoder and decoder are `CFrontend.Ast.JsonCodec.encodeString` and
+encoder and decoder are `LeanCFrontend.Ast.JsonCodec.encodeString` and
 `decodeString` (`Ast/Json.lean`). Decoding the encoding gives back exactly
 the same program, which the test suite checks on every program it
 elaborates (`--emit=json-roundtrip`). The JSON
@@ -3761,10 +3842,10 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 | `vaArg` | `ap`: E |
 | `compoundLit` | `name`: S; `init`: [initialisation step...] |
 | `stmtExpr` | `locals`: [S...]; `body`: [statement...]; `value`: E or null |
-| `atomicLoad` | `obj`: E; `order`: memory order |
-| `atomicStore`, `atomicExchange` | `obj`; `val`; `order` |
+| `atomicLoad` | `obj`: E; `order`: memory order; `buffer`: B (optional, `false` when absent) |
+| `atomicStore`, `atomicExchange` | `obj`; `val`; `order`; `buffer` (optional) |
 | `atomicRMW` | `op`: read-modify-write operation; `obj`; `val`; `fetchOld`: B; `order` |
-| `atomicCompareExchange` | `obj`; `expected`; `desired`; `weak`: B; `success`, `failure`: memory orders |
+| `atomicCompareExchange` | `obj`; `expected`; `desired`; `weak`: B; `success`, `failure`: memory orders; `buffer` (optional) |
 | `atomicFence`, `atomicSignalFence` | `order` |
 
 - Conversion kinds: `"intPromotion"`, `"usualArith"`, `"lvalue"`,
@@ -3920,7 +4001,7 @@ $.functions[3].body.body.body[2].e.lhs: unknown expression kind "x"`. The
 diagnostic identifiers are `json.read` (the file cannot be read),
 `json.parse` (not JSON), `json.format`, `json.version` and `json.decode`.
 
-The JSON parser (`CFrontend/Util/Json.lean`) is RFC 8259, with an
+The JSON parser (`LeanCFrontend/Util/Json.lean`) is RFC 8259, with an
 explicit stack instead of recursion, so no input can exhaust the native
 stack. It refuses nesting deeper than 10,000 arrays and objects, and
 numbers with more than 1000 digits, with an error that gives the line and

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The frontend's own <float.h> and <limits.h> (CFrontend/Preprocess/
+# The frontend's own <float.h> and <limits.h> (LeanCFrontend/Preprocess/
 # Headers.lean) correct the host compiler's, whatever the host: with a host
 # whose <float.h> defines FLT_ROUNDS as (__builtin_flt_rounds()) and whose
 # <limits.h> defines BITINT_MAXWIDTH as __BITINT_MAXWIDTH__ in C23 without

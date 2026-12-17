@@ -1,6 +1,6 @@
 # The interpreter
 
-`CFrontend.Interp` (`CFrontend/Interp/`) is an executable
+`LeanCFrontend.Interp` (`LeanCFrontend/Interp/`) is an executable
 semantics for the elaborated AST of `docs/AST.md`. It is the reference
 meaning of every node and a test oracle: a program's runs are compared with
 GCC's, and its undefined behaviour is reported. This document states the
@@ -36,7 +36,7 @@ reported as usual (exit status 1).
 
 With several files, each is elaborated (and checked) as its own
 translation unit, and the units are linked into one program
-(`CFrontend.Link.link`) before it is run, as a static linker would combine
+(`LeanCFrontend.Link.link`) before it is run, as a static linker would combine
 their objects:
 
 - identifiers of internal linkage (and lifted objects of no linkage) and
@@ -675,7 +675,7 @@ in the unsigned type and wrap. A thread-local object (`_Thread_local`,
 PLAN.md requires every floating-point operation to use `lean-hardware-float`'s
 C view, and the interpreter does: a floating value is a `FloatBits`, a
 binary32 (`float`) or binary64 (`double`) bit pattern as a `BitVec`, and
-`CFrontend/Float/CView.lean` maps each operation the interpreter needs to
+`LeanCFrontend/Float/CView.lean` maps each operation the interpreter needs to
 the library: `+`, `-`, `*`, `/`, `sqrt` and `fma` to the C view of the
 target (`X86Float.C` on x86-64, `AArch64Float.C` on AArch64, both C11
 Annex F's default environment: round to nearest, ties to even, no traps),
@@ -727,7 +727,7 @@ NaN result of an operation that is not exact is free, as for `double`.
 On `x86_64-linux` `long double` is the x87 80-bit extended format: its
 values are 80-bit patterns, and its arithmetic (the AST's kind
 `longDouble`), conversions and comparisons are `lean-hardware-float`'s x87
-model (`CFrontend/Float/X87.lean`): the x87 instructions GCC uses (`fadd`,
+model (`LeanCFrontend/Float/X87.lean`): the x87 instructions GCC uses (`fadd`,
 `fsub`, `fmul`, `fdiv`, `fsqrt`, `fucomi`, `fld`, `fstp`, `fild`) under
 Linux's default control word (64-bit significand, round to nearest even),
 the library's correctly rounded `fma`, and correctly rounded conversions
@@ -755,7 +755,7 @@ inexact; initially none) and the set of unknown ones.
 - An operation with the flag on `float`, `double`, binary128 `long
   double` (`aarch64-linux`) or x87 extended `long double` (`x86_64-linux`) values (`+`, `-`, `*`, `/`, `sqrt` (of `double`
   only: `__builtin_sqrt`; the `sqrt` of the other formats, x87 included,
-  is in the model, `CFrontend/Float/Fenv.lean`, but no C operation reaches
+  is in the model, `LeanCFrontend/Float/Fenv.lean`, but no C operation reaches
   it), the
   conversions between them and from the integer types, `__int128`
   included, the comparisons, the compound assignments and increments, the
@@ -770,7 +770,7 @@ inexact; initially none) and the set of unknown ones.
   for x87 extended, the x87 instructions with the rounding control set to
   the mode, `X86Float.X87.arithReg` and the others, whose status flags but
   the denormal-operand one are the exceptions;
-  `CFrontend/Float/Fenv.lean`), and adds the exceptions IEEE 754 gives it
+  `LeanCFrontend/Float/Fenv.lean`), and adds the exceptions IEEE 754 gives it
   (underflow as the target's hardware detects it) to the raised set (GCC's
   run-time library rounds in the dynamic mode and raises as the
   instructions do: black-box tests, `tests/ldbl128/progs/fenv.c`): the relational operators raise
@@ -834,7 +834,7 @@ result), and reports on the `floating:` line of the report whether any
 run executed an operation with such a free result, and where the first
 one was. An operation's result is free when one of its operand parts is a
 signalling NaN, or when it is not exact and one of its result parts is a
-NaN (`FloatBits.isFree`, `CFrontend/Float/CView.lean`). The exact
+NaN (`FloatBits.isFree`, `LeanCFrontend/Float/CView.lean`). The exact
 operations, whose NaN results are determined, are the sign operations
 (`-x`, `fabs`, `conj`) and a conversion to the operand's own format. The
 operations counted are those that compute floating results: `+ - * /` of
@@ -861,7 +861,7 @@ an expression (a complex constructor, product or quotient of constants)
 whose folding would evaluate an operation with a free result: it is left
 for the run, which counts it.
 
-`CFrontend/Float/Free.lean` proves what `forced` means for the operations
+`LeanCFrontend/Float/Free.lean` proves what `forced` means for the operations
 it covers: when `isFree` is false, the result the interpreter computed is
 the only one that `lean-hardware-float`'s permitted-result relation of
 the C view allows (`IEEEFloat.C.BinOp.Permitted`, `UnOp.Permitted`,
@@ -875,8 +875,8 @@ from generic lemmas (`binOp_forced`, `unOp_forced`, `convert_forced`)
 that hold in every format: a permitted result that is not a NaN, of
 operands that are not signalling NaNs, is the only permitted result. It
 does not cover complex multiplication and division, whose parts are
-computed by several operations (`CFrontend.Float.Complex`), or `conj`.
-`CFrontend/Float/FreeX87.lean` does the same for x87 `long double` `+ - *
+computed by several operations (`LeanCFrontend.Float.Complex`), or `conj`.
+`LeanCFrontend/Float/FreeX87.lean` does the same for x87 `long double` `+ - *
 /` (`arith80_forced`), and for the model's x87 `sqrt` and `fma`
 (`sqrt80_forced`, `fma80_forced`), which no C operation reaches (the
 builtin `sqrt` is `double`'s; `fma` serves only complex multiplication and
@@ -885,7 +885,7 @@ on the C view of `X86Float.C.LongDouble`, which permits any encoding of a
 permitted value: a result is permitted exactly when its value is the
 interpreter's result's (an unsupported operand counts as a signalling
 NaN, so is reported free). The run's report combines these per-operation tests:
-`Interp.noteFloat_ok` and `noteFloat_none` (`CFrontend/Interp/Basic.lean`)
+`Interp.noteFloat_ok` and `noteFloat_none` (`LeanCFrontend/Interp/Basic.lean`)
 state that recording an operation leaves `IState.freeFloat` unset exactly
 when it was unset and the operation's `isFree` is false, so a run that
 reports `forced` had `isFree` false for every operation it recorded; that

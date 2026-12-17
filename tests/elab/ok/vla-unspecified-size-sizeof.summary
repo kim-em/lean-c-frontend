@@ -1,0 +1,7 @@
+function f: void (int (*)[*], int *), external linkage, no definition
+function g: void (int (*)[*], int *), external linkage, no definition
+function h: void (int (*)[*][*], int *, int (*)[*]), external linkage, no definition
+function k: void (int, int (*)[*], int (*)[*][*]), external linkage, no definition
+function z: void (int (*)[3], int *), external linkage, external definition
+function m: int (int, void (*)(int (*)[*], int *)), external linkage, external definition
+function n: void (void (*)(int *, int (*)[*])), external linkage, external definition

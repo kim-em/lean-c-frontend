@@ -1,4 +1,4 @@
-# CFrontend
+# LeanCFrontend
 
 [![CI](https://github.com/kim-em/lean-c-frontend/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kim-em/lean-c-frontend/actions/workflows/ci.yml)
 [![Nightly](https://github.com/kim-em/lean-c-frontend/actions/workflows/nightly.yml/badge.svg?branch=main)](https://github.com/kim-em/lean-c-frontend/actions/workflows/nightly.yml)
@@ -27,7 +27,7 @@ lake build                 # library and the lean-cfront executable
 
 ## Lean toolchain
 
-Pinned in `lean-toolchain`, currently `leanprover/lean4:v4.37.0`, tracking every Lean release
+Pinned in `lean-toolchain`, currently `leanprover/lean4:v4.38.0-rc1`, tracking every Lean release
 candidate and stable release. This repository, lean-hardware-float, lean-verified-asm,
 lean-verified-c-compiler and Kraken share one toolchain and are bumped together (PLAN.md,
 *Ground rules*). The bumps are kept current by an AI agent, see
@@ -67,7 +67,7 @@ Options: `-I/-D/-U/-include`, `-E`, `-o`, `-std=c11|c17|c23|gnu11|gnu17|gnu23`,
 `--emit=json|c|summary`, `--diagnostics=text|json`, `-fpermissive`,
 `--no-check`, `-w` and `--reject=CLASS,...` (an elaboration profile:
 `docs/INTERFACE.md`, *Elaboration profiles*). The exit status is 0 on
-success and 1 on errors. From Lean, `CFrontend.elaborate` is the pure
+success and 1 on errors. From Lean, `LeanCFrontend.elaborate` is the pure
 entry point (`docs/INTERFACE.md`, *The Lean API*).
 Test aids: `--emit=parse`, `--emit=layout` and `--emit=data` (the syntax
 tree, the layout tables and the static data, for the cross-checks),

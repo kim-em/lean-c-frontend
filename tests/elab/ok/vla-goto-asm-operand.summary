@@ -1,0 +1,6 @@
+function f: void (int), external linkage, external definition
+  variable length arrays: a: int [*]
+  asm volatile ""; outputs none; inputs r; clobbers none
+function g: void (int), external linkage, external definition
+  variable length arrays: a: int [*], b: int [*]
+  asm volatile ""; outputs =r; inputs r r; clobbers none

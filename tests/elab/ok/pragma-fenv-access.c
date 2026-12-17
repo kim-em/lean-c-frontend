@@ -2,7 +2,7 @@
    between external declarations, and at the start of a compound statement
    or statement expression, before its declarations and statements (after
    other pragmas); ON, OFF and DEFAULT. A pragma lasts to the end of the
-   compound statement or translation unit. tests/CFrontendTests/Bodies.lean
+   compound statement or translation unit. tests/LeanCFrontendTests/Bodies.lean
    checks which operations it marks. */
 int fesetround(int);
 #pragma STDC FENV_ACCESS ON

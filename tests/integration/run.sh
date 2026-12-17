@@ -5,10 +5,10 @@
 #    it gives one of the results `expected` lists (stdout and exit status);
 #  - the --emit=c output of each unit, compiled by GCC and linked, gives the
 #    same result as the original;
-#  - `lean-cfront --run a.c b.c` (the units linked by CFrontend.Link.link, in
+#  - `lean-cfront --run a.c b.c` (the units linked by LeanCFrontend.Link.link, in
 #    the interpreter) gives only observations `expected` lists.
 # The hand-built ASTs, the checker and the elaborator are checked by the unit
-# tests (tests/CFrontendTests/Integration.lean), which also run the linked
+# tests (tests/LeanCFrontendTests/Integration.lean), which also run the linked
 # hand-built ASTs in the interpreter.
 #
 # CFRONTEND_TARGET selects the target (default x86_64-linux), GCC a compiler
@@ -83,7 +83,7 @@ for o in obs:
 EOF
 }
 # The fixtures the interpreter cannot run, with the construct it reports (as
-# in tests/CFrontendTests/Integration.lean).
+# in tests/LeanCFrontendTests/Integration.lean).
 interp_unsupported() { case $1 in fixture-m13) echo "unsupported asm" ;; esac; }
 for d in "$ROOT"/tests/integration/*/; do
   [ -f "$d/expected" ] || continue

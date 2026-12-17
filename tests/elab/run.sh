@@ -2,7 +2,9 @@
 # Elaborator tests.
 #  ok/*.c    elaborate without diagnostics, with the summary (--emit=summary)
 #            in ok/*.summary, pass the JSON round trip (--emit=json-roundtrip),
-#            and GCC accepts them with -pedantic-errors in the same dialect.
+#            and GCC accepts them with -pedantic-errors in the same dialect
+#            (with `gcc-since: N` on their first line, only GCC N and later
+#            do, so an older GCC is not compared).
 #  fail/*.c  fail (exit 1) with the diagnostic named on their first line,
 #            `/* expect: ID [-std=STD] [-fpermissive] [gcc=FLAG] [gcc13]
 #            [at LINE:COL] [count N] [gcc-c] [ub] */`: at LINE:COL, the diagnostic must be
@@ -74,8 +76,12 @@ for f in "$DIR"/ok/*.c; do
     echo "FAIL $(basename "$f"): JSON round trip:"; echo "$out" | head -5; fail=1; continue
   fi
   lacks=$(missing_attrs "$f" "$std")
+  since=$(head -1 "$f" | sed -n 's|.*gcc-since: \([0-9]*\).*|\1|p')
   if [ -n "$lacks" ]; then
     echo "note $(basename "$f"): GCC $gccmajor lacks the attributes$lacks; not compared with GCC"
+    gccsk=$((gccsk+1))
+  elif [ -n "$since" ] && [ "$gccmajor" -lt "$since" ]; then
+    echo "note $(basename "$f"): GCC $gccmajor rejects it (GCC $since and later accept it); not compared with GCC"
     gccsk=$((gccsk+1))
   elif ! "$GCC" -std="$(gccstd "$std")" -pedantic-errors -fsyntax-only "$f" 2> "$DIR/.gccerr"; then
     echo "FAIL $(basename "$f"): GCC rejects it:"; head -5 "$DIR/.gccerr"; fail=1; continue

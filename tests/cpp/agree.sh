@@ -4,7 +4,7 @@
 # Testing 8). For each translation unit both preprocessors run with the same
 # options and their outputs are lexed by the frontend's lexer; the tokens,
 # with their presumed file and line and their system-header flag, must be
-# the same (tests/CFrontendTests/CppAgree.lean). Where both fail, their
+# the same (tests/LeanCFrontendTests/CppAgree.lean). Where both fail, their
 # errors must be at the same places. Unless said otherwise, both run as in
 # normal use: the built-in preprocessor answers `__has_attribute` and
 # `__has_c_attribute` for this frontend, the external one for the host.
