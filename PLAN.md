@@ -497,7 +497,12 @@ GNU extensions required for glibc and common code:
     printer hoists to a local of its original block (the ordinary
     block-scope case, `docs/AST.md`), or a lowering that adds no block
     (an unflagged helper call), keeps its lifetime and is not refused; a
-    fixture checks that the hoisted case still emits C. Any other operand, with or without side
+    fixture checks that the hoisted case still emits C. The same refusal
+    covers a temporary with full-expression lifetime (a non-lvalue
+    structure with an array member, as in `return (MIN(save(&p,
+    make().a), 0.0f), *p);` in an inline-only body) when the selected
+    template ends it before the full expression does (the in-place
+    template's separate initialiser); a fixture checks it. Any other operand, with or without side
     effects, round-trips, conditional evaluation included
     (`c && __builtin_elementwise_minimum(x++, y)`). Printing a node as a
     template with more sequencing than its tag (`bare` as `wrapped`,
@@ -1152,7 +1157,9 @@ output, whatever the scheduling of parallel elaboration.
   record hashes them like any other file, so on a host whose headers
   differ, re-elaboration fails with an error naming the file. For the
   profile with the elementwise builtins off, a minimal virtual `math.h`
-  wrapper variant defines only `isnan` and `signbit`, as helpers that
+  wrapper variant, selected by its own manifest-pinned setting (turning
+  the builtins off alone keeps the full wrapper, so ordinary programs
+  keep macros such as `isgreater`), defines only `isnan` and `signbit`, as helpers that
   test the bits directly with no floating-point pragmas (the current
   wrapper's helper bodies carry `FENV_ROUND` and `FENV_ACCESS`, which the
   compiler's intake rejects), and takes the rest from glibc's
@@ -1840,7 +1847,13 @@ work in other repositories, so they take priority within its plan.
 16. **Embedding C in Lean** (see *Outputs*): `include_c`, the pinned
     environment and its record, and the freeze; typedef names as a stable
     AST field; declaration provenance with file hashes; optionally the
-    elementwise builtins. Exit criteria:
+    elementwise builtins. Publication prerequisite: `main` has moved to
+    `v4.38.0-rc1` while the compiler and `asm_extern` stay on `v4.37.0`,
+    and the two toolchains ship different `lean.h` bytes, so a record
+    generated against one fails against the other; consumers use this
+    milestone only after a coordinated repin of all four repositories and
+    Kraken (the toolchain rule above), or a release of this milestone on
+    their toolchain. Exit criteria:
     - a file including headers from two roots, and using `__FILE__`,
       freezes to byte-identical literals in two runs and in two checkouts
       at different paths;
@@ -1951,6 +1964,10 @@ work in other repositories, so they take priority within its plan.
         `#pragma once` or an include guard counts as an occurrence (so a
         header reached through a system root and then a user alias is
         mixed-role), with a freeze fixture for that case;
+      - #195 (round 29): the fallback fixture's NaN case reads payload
+        bits, which the interpreter reports as `unsupported nan-payload`;
+        either the interpreter gains that read or the case has a separate
+        oracle (GCC and the core's agreement);
       - #192 (`include_c` and the freeze): the C normalization of
         Testing 6 drops the source-only intake facts, which JSON and the
         frozen literal keep exactly;
