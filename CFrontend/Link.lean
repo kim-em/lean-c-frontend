@@ -234,7 +234,7 @@ def mapFunction (r : Remap) (f : FunctionDecl) : FunctionDecl :=
   { f with symbol := r.sym f.symbol, type := mapFT r f.type, attrs := mapAttrs r f.attrs,
            ownAttrs := f.ownAttrs.map (mapAttrs r),
            body := f.body.map fun b =>
-             { b with params := b.params.map fun p => { var := mapLocal r p.var, incoming := mapQT r p.incoming },
+             { b with params := b.params.map fun p => { p with var := mapLocal r p.var, incoming := mapQT r p.incoming },
                       locals := b.locals.map (mapLocal r), body := mapS r b.body } }
 
 /-- The layouts of the complete composites of a table, for

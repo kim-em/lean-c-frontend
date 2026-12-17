@@ -166,6 +166,22 @@ def linkedAtomicLayout : TestCase :=
             | .error err => some s!"checker: {err}"
             | .ok () => none }
 
+/-- Linking keeps a parameter's metadata: the `fenvAccess` flag of an old-style
+`_Atomic float` parameter's entry conversion, and an outermost array bound. -/
+def linkedParamMetadata : TestCase :=
+  { name := "linking keeps the fenvAccess flag and the outer bound of parameters",
+    run := pure <|
+      let (a, da) := elabSrc "#pragma STDC FENV_ACCESS ON\nint g(x) _Atomic float x; { return x > 0; }\nint h(int a[3]) { return a[0]; }\n"
+      let (b, db) := elabSrc "int g(); int h(int *); int main(void) { return g(1.0) + h(0); }\n"
+      let params (p : Program) (n : String) : Array Param :=
+        ((p.functions.find? (·.name == n)).bind (·.body)).map (·.params) |>.getD #[]
+      let md (p : Program) := ((params p "g").map (·.fenvAccess), (params p "h").map (·.outerBound.isSome))
+      if !(da ++ db).isEmpty then some s!"diagnostics: {(da ++ db).toList.map (·.message)}"
+      else if md a != (#[true], #[true]) then some s!"unexpected unit metadata {md a}"
+      else match Link.link #[a, b] with
+        | .error e => some s!"link: {e}"
+        | .ok p => if md p == md a then none else some s!"linked metadata {md p}" }
+
 /-- Atomic versions of one structure laid out before and after its
 completion (alignments 4 and 8) are compatible, as in GCC: assignments,
 calls, comparisons and `?:` between them elaborate and pass the checker,
@@ -370,7 +386,7 @@ def elabTests : List TestCase :=
    shape "a va_arg order is evaluated (it has side effects)"
      "int x; int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __atomic_fetch_add(&x, 1, __builtin_va_arg(ap, int)); }" "f"
      (· matches .vaArg _) (fun _ => true),
-   linkedAtomicLayout,
+   linkedAtomicLayout, linkedParamMetadata,
    atomicVariantsCompatible,
    scaledAddressLoop,
    crossUnitAtomicCall,
