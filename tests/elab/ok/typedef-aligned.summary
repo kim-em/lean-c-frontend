@@ -30,7 +30,7 @@ composite #9 union UN: size 16, align 16
 object pp: int *, external linkage, tentative definition, align 16
 object ip: int *, external linkage, tentative definition, align 8
 object tp: T *, external linkage, tentative definition, align 8
-object x: T, external linkage, declaration, align 16
+object x: int, external linkage, declaration, align 16
 object g: T, external linkage, definition, align 16
   data: int4 3
 function f: int (T, T *), external linkage, external definition

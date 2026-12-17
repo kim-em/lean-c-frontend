@@ -1097,6 +1097,18 @@ def wGlobalInit (g : GlobalInit) : EncM Unit := do
   if let some l := g.freeFloat then key "freeFloat"; wPos l
   close
 
+/-- A declaration's typedef names (`DeclLoc.spelling`), not the empty
+one: each member is omitted when absent (`params` when empty). -/
+def wSpelling (sp : Spelling) : EncM Unit := do
+  let ms : Array (String × EncM Unit) :=
+    (match sp.type with | some n => #[("type", wStr n)] | none => #[]) ++
+    (match sp.ret with | some n => #[("ret", wStr n)] | none => #[]) ++
+    (if sp.params.isEmpty then #[] else #[("params", wArr sp.params wStrOpt)])
+  for h : i in [0:ms.size] do
+    if i == 0 then openObj ms[i].1 else key ms[i].1
+    ms[i].2
+  close
+
 def wDeclLoc (d : DeclLoc) : EncM Unit := do
   openObj "loc"; wPos d.loc; key "scope"; wEnum d.scope; key "status"; wEnum d.status
   key "storage"; wEnum d.storage
@@ -1104,6 +1116,8 @@ def wDeclLoc (d : DeclLoc) : EncM Unit := do
   -- Optional, omitted when absent (#111).
   if let some n := d.alignas then key "alignas"; wNat n
   if let some n := d.gnuAligned then key "gnuAligned"; wNat n
+  -- Optional, omitted when it has no typedef name (#193).
+  if d.spelling != {} then key "spelling"; wSpelling d.spelling
   close
 
 def wGlobal (g : GlobalVar) : EncM Unit := do
@@ -2019,16 +2033,29 @@ def decExplicitAlign (v : Json) : DecM (Option Nat) := do
   unless n ≥ 1 && n &&& (n - 1) == 0 do fail "an alignment must be a power of 2"
   pure (some n)
 
+/-- A declaration's typedef names (`wSpelling`): not empty, and `params`
+not empty and not without a name. -/
+def decSpelling (j : Json) : DecM Spelling := do
+  let fs ← fieldsOpt j "a spelling" #[] #["type", "ret", "params"]
+  let sp : Spelling :=
+    { type := ← fldD fs "type" none (some <$> decStr ·), ret := ← fldD fs "ret" none (some <$> decStr ·),
+      params := ← fldD fs "params" #[] (decArrayOf (decOpt decStr)) }
+  if sp == {} then fail "an empty spelling is omitted"
+  if (fs.any (·.1 == "params")) && sp.params.all (·.isNone) then
+    fail "the parameters' typedef names (params) are omitted when none has one"
+  return sp
+
 def decDeclLoc (j : Json) : DecM DeclLoc := do
   let fs ← fieldsOpt j "a declaration" #["loc", "scope", "status", "storage"]
-    #["implicit", "alignas", "gnuAligned"]
+    #["implicit", "alignas", "gnuAligned", "spelling"]
   let d : DeclLoc :=
     { loc := ← fld fs "loc" decPos, scope := ← fld fs "scope" (decEnum "declaration scope"),
       status := ← fld fs "status" (decEnum "definition status"),
       storage := ← fld fs "storage" (decEnum "storage-class specifier"),
       implicit := ← fldD fs "implicit" false decBool,
       alignas := ← fldD fs "alignas" none decExplicitAlign,
-      gnuAligned := ← fldD fs "gnuAligned" none decExplicitAlign }
+      gnuAligned := ← fldD fs "gnuAligned" none decExplicitAlign,
+      spelling := ← fldD fs "spelling" {} decSpelling }
   if d.implicit && (d.status, d.storage) != (.declaration, .none) then
     fail "an implicit declaration is a declaration without a storage-class specifier"
   if d.implicit && (d.alignas.isSome || d.gnuAligned.isSome) then

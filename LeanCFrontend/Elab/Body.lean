@@ -3014,6 +3014,8 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
         fail pos "decl.typedef-redefinition" s!"redefinition of typedef '{name}' of variably modified type"
     | some _ => fail pos "decl.redeclared" s!"'{name}' redeclared as a different kind of symbol"
     | none => bindOrdinary name (.typedef (d.type.withWritten (some name)))
+    if d.type.ty.isArray || d.type.ty.isFunction then
+      modify fun st => { st with adjustedNames := st.adjustedNames.insert name }
     -- A variably modified typedef's bounds are evaluated here, once
     -- (6.7.8p3).
     let out ← declBounds db pos
@@ -3033,7 +3035,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     if s.constexpr then fail pos "decl.constexpr-function" s!"function '{name}' declared constexpr"
     if init.isSome then fail pos "decl.function-init" s!"function '{name}' is initialized like a variable"
     if asmLabel.isSome then asmLabelCheck pos
-    let _ ← declareFunction name pos ft s a (asmName asmLabel) false
+    let _ ← declareFunction name pos ft s a (asmName asmLabel) false d.type.written
     return #[]
   | _ =>
   if s.isInline || s.noreturn then
@@ -3127,7 +3129,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
         threadLocal := s.threadLocal, tlsModel := a.tlsModel, align, explicitAlign := explicitAlignOf s a,
         attrs := symbolAttrs a, loc := pos,
         declLocs := #[withAlignSpecs { loc := pos, scope := .block, status := .definition,
-                                        storage := .static } s a] }
+                                        storage := .static, spelling := .ofObject t } s a] }
     modify fun st => { st with globals := st.globals.push g }
     addSymbol sym (.global idx)
     bindOrdinary name (.global idx)
@@ -3178,7 +3180,7 @@ partial def staticVMObject (s : Specs) (a : AttrInfo) (name : String) (pos : Src
       threadLocal := s.threadLocal, tlsModel := a.tlsModel, align, explicitAlign := explicitAlignOf s a,
         attrs := symbolAttrs a, loc := pos,
         declLocs := #[withAlignSpecs { loc := pos, scope := .block, status := .definition,
-                                        storage := .static } s a] }
+                                        storage := .static, spelling := .ofObject t } s a] }
   modify fun st => { st with globals := st.globals.push g }
   addSymbol sym (.global idx)
   bindOrdinary name (.global idx)
@@ -3270,7 +3272,8 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
         explicitAlign := explicitAlignOf s a,
         attrs := symbolAttrs a, loc := pos, init := some gi, readOnly := true,
         declLocs := #[withAlignSpecs { loc := pos, scope := if file then .file else .block,
-                                        status := .definition, storage := declStorage s } s a] }
+                                        status := .definition, storage := declStorage s,
+                                        spelling := .ofObject t } s a] }
     modify fun st => { st with globals := st.globals.push g, constants := st.constants.insert (linkKey false idx) si }
     if file then
       modify fun st => { st with linked := st.linked.insert name (.global idx) }

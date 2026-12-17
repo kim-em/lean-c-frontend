@@ -282,6 +282,11 @@ structure State where
   errors : Nat := 0
   /-- The type `__builtin_va_list`. -/
   vaList : QualType := default
+  /-- The typedef names declared, at any scope, with an array or function
+  type, and `__builtin_va_list` when it is an array: the names an adjusted
+  parameter's pointer type can be written with (`adjustParam`), which
+  diagnostics do not print for it (`showQualType`). -/
+  adjustedNames : Std.HashSet String := {}
   fresh : Nat := 0
   /-- The next key of an initialiser (`ITree.expr`): keys increase in the
   order initialisers are elaborated, which is initialiser-list order. -/
@@ -1356,6 +1361,14 @@ where
     match q.ty with
     | .array e _ => e.quals.union (elemQuals e)
     | _ => {}
+  /-- The typedef name to print for `q`: its own, except on the pointer
+  type of a parameter adjusted from the array or function type the name
+  denotes (`adjustParam`), which is printed as a pointer, as GCC prints
+  it. -/
+  shownName (q : QualType) : Option String :=
+    match q.written, q.ty with
+    | some n, .pointer _ => if s.adjustedNames.contains n then none else some n
+    | w, _ => w
   withInner (base inner : String) : String :=
     if inner.isEmpty then base else base ++ " " ++ inner
   baseName : CType → String
@@ -1385,7 +1398,7 @@ where
     -- An array type written with a typedef name and qualified (`const A`)
     -- carries the qualifiers on its elements.
     let qs := quals (if q.written.isSome then q.quals.union (elemQuals q) else q.quals)
-    match q.written with
+    match shownName q with
     | some n => withInner (if qs.isEmpty then n else qs ++ " " ++ n) inner
     | none =>
       match q.ty with

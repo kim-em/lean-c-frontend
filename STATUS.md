@@ -758,6 +758,26 @@ requirement `hardwarefloat`).
   `Expr.unparen` removes them, and `TranslationUnit.eraseParens` (in
   `RoundTrip`) removes them throughout, as the structural round trip
   does.
+- **Typedef names are a stable field** (#193; in place in version 1, from
+  the commit that fixes #193). `QualType.written` is no longer "used only
+  in diagnostics": it is the outermost typedef name the type was written
+  with, documented in docs/AST.md (*Types*, *Typedef names*), and still
+  never part of type identity (`QualType.same`). Two changes of meaning:
+  a parameter's adjusted type now keeps the name written before the
+  adjustment (after `typedef int A[4]; void f(A a);` the parameter is `int
+  *` written `A`, in the function type and on the definition's `Param`;
+  before, the name was dropped), so a typedef name on a pointer type can
+  name an array or function type; and an object's or function's merged
+  type takes the outermost names of its definition, or else of its first
+  declaration (before, the first declaration that had one, at each
+  position; so after `extern int x; extern T x;` the object's type now has
+  none). New: `DeclLoc.spelling` (`Ast.Spelling`: `type`, `ret`, `params`),
+  each declaration's own typedef names, an optional JSON member of a
+  declaration (omitted when it has none; the schema has it). Linking is
+  unchanged: a lint that compares declarations across units reads the
+  unlinked units. `--emit=summary` shows the merged names (so
+  `tests/elab/ok/typedef-aligned.summary` changed), and diagnostics still
+  print an adjusted parameter as a pointer.
 - **Initialisation steps are in initialiser-list order** (#166; a change
   of meaning in place in version 1, from the commit that fixes #166; no
   new constructor or member). The steps of a `Stmt.init` and of a
