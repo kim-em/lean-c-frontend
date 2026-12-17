@@ -49,6 +49,57 @@ unpack() {
   echo "$d"
 }
 
+# recon_report_ok FILE: FILE is one valid report of `--emit=reconstruct`,
+# one line with every count a number (0 nodes too, for an empty unit).
+recon_report_ok() {
+  [ -f "$1" ] && [ "$(wc -l < "$1")" = 1 ] &&
+    grep -qE '^reconstruction ok: [0-9]+ nodes \([0-9]+ of several pieces, [0-9]+ with a macro invocation, [0-9]+ from several files\), [0-9]+ exact, [0-9]+ re-parsed$' "$1"
+}
+export -f recon_report_ok
+
+# recon_totals OUT CPP FILES...: the nodes checked and re-parsed with --cpp=CPP
+# over the reports OUT/NAME.recon-CPP of FILES (named as `unit` names its
+# outputs), as `NODES REPARSED`; fails, naming the file, if one is missing
+# or not a valid report.
+recon_totals() {
+  local out=$1 cpp=$2 f b n=0 r=0 x; shift 2
+  for f in "$@"; do
+    b=$(basename "$f" .c); [ "${UNIT_KEEP_DIRS:-0}" = 1 ] && b=${f%.c}
+    recon_report_ok "$out/$b.recon-$cpp" || { echo "no valid report for $f"; return 1; }
+    x=$(sed -E 's/^reconstruction ok: ([0-9]+) nodes .*, ([0-9]+) re-parsed$/\1 \2/' "$out/$b.recon-$cpp")
+    n=$((n + ${x% *})); r=$((r + ${x#* }))
+  done
+  echo "$n $r"
+}
+
+# Self-test of the reports (lib.sh is sourced by each real-code script): two
+# units, one with zero nodes, total 5 and 1; a missing report, a second
+# report and a blank count fail.
+recon_selftest() {
+  local d; d=$(mktemp -d) || return 1
+  local good='reconstruction ok: 5 nodes (0 of several pieces, 0 with a macro invocation, 0 from several files), 5 exact, 1 re-parsed'
+  local zero='reconstruction ok: 0 nodes (0 of several pieces, 0 with a macro invocation, 0 from several files), 0 exact, 0 re-parsed'
+  echo "$good" > "$d/a.recon-internal"; echo "$zero" > "$d/b.recon-internal"
+  local res bad=""
+  # (Each case in a subshell of its own, so that one cannot stop the others.)
+  res=$( (recon_totals "$d" internal a.c b.c) 2>&1) && [ "$res" = "5 1" ] || bad+=" valid($res)"
+  recon_report_ok "$d/a.recon-internal" && recon_report_ok "$d/b.recon-internal" || bad+=" valid-report"
+  recon_report_ok "$d/c.recon-internal" && bad+=" missing-report"
+  (recon_totals "$d" internal a.c b.c c.c) > /dev/null 2>&1 && bad+=" missing"
+  printf '%s\n%s\n' "$good" "$good" > "$d/c.recon-internal"
+  recon_report_ok "$d/c.recon-internal" && bad+=" two-reports-report"
+  (recon_totals "$d" internal a.c c.c) > /dev/null 2>&1 && bad+=" two-reports"
+  echo "${good/5 nodes/ nodes}" > "$d/c.recon-internal"
+  recon_report_ok "$d/c.recon-internal" && bad+=" blank-count-report"
+  (recon_totals "$d" internal a.c c.c) > /dev/null 2>&1 && bad+=" blank-count"
+  : > "$d/c.recon-internal"
+  recon_report_ok "$d/c.recon-internal" && bad+=" empty-report"
+  (recon_totals "$d" internal a.c c.c) > /dev/null 2>&1 && bad+=" empty"
+  rm -rf "$d"
+  [ -z "$bad" ] || { echo "FAIL the self-test of the reconstruction reports (lib.sh):$bad"; return 1; }
+}
+recon_selftest || fail=1
+
 # unit LABEL DIR OUT STD KIND FILE FLAGS...: the checks of one translation unit
 # FILE (relative to DIR), with its outputs in OUT: OUT/NAME.c (the --emit=c
 # output), OUT/NAME.o (it compiled) and OUT/ref/NAME.o (the original
@@ -74,11 +125,13 @@ unit() {
   "$BIN" --cc="$GCC" -std="$std" "$@" -w --emit=json-roundtrip "$f" > /dev/null 2> "$e.err" ||
     { bad "JSON round trip" "$e.err"; return 1; }
   # The reconstruction test (PLAN.md, Source fidelity), with both
-  # preprocessors.
+  # preprocessors; its statistics (OUT/NAME.recon-CPP) are summed by `units`.
   local cpp
   for cpp in internal external; do
-    "$BIN" --cc="$GCC" -std="$std" "$@" -w --cpp=$cpp --emit=reconstruct "$f" > /dev/null 2> "$e.err" ||
+    "$BIN" --cc="$GCC" -std="$std" "$@" -w --cpp=$cpp --emit=reconstruct "$f" > "$e.recon-$cpp" 2> "$e.err" ||
       { bad "the reconstruction test (--cpp=$cpp)" "$e.err"; return 1; }
+    recon_report_ok "$e.recon-$cpp" ||
+      { bad "the reconstruction test (--cpp=$cpp) exits 0 without a valid report" "$e.recon-$cpp"; return 1; }
   done
   # The output elaborates again without diagnostics, to the same text, in
   # the original's dialect (for c99, the output marks C11 forms with
@@ -153,11 +206,27 @@ units() {
   local nf
   nf=$(grep -c '^FAIL' "$log")
   cat "$log"
+  # The nodes that the reconstruction test checked and re-parsed, by
+  # preprocessor, from one valid report per unit: each must check some, and
+  # re-parse some.
+  local cpp recon="" lowrecon=0
   if [ "$nf" = 0 ] && [ $xs = 0 ]; then
+    for cpp in internal external; do
+      local tot
+      if ! tot=$(recon_totals "$out" $cpp "$@"); then
+        echo "FAIL $label: the reconstruction test (--cpp=$cpp): $tot"; lowrecon=1; continue
+      fi
+      recon+="${recon:+; }--cpp=$cpp: ${tot% *} nodes, ${tot#* } re-parsed"
+      case $tot in 0\ * | *\ 0)
+        echo "FAIL $label: the reconstruction test checked or re-parsed no nodes with --cpp=$cpp ($recon)"; lowrecon=1 ;; esac
+    done
+  fi
+  if [ "$nf" = 0 ] && [ $xs = 0 ] && [ $lowrecon = 0 ]; then
     units_ok=1
-    echo "ok $label: $# translation units reconstructed, elaborated, checked, round-tripped through --emit=c and compiled ($((SECONDS - t0)) s)"
+    echo "ok $label: $# translation units reconstructed ($recon), elaborated, checked, round-tripped through --emit=c and compiled ($((SECONDS - t0)) s)"
   else
-    echo "FAIL $label: $nf of $# translation units failed"; fail=1
+    [ $lowrecon = 1 ] || echo "FAIL $label: $nf of $# translation units failed"
+    fail=1
   fi
 }
 
