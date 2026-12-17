@@ -559,6 +559,7 @@ instance : Decidable (IntPtrAddAssignOK Γ l q sz fromC T cat) := by
 instance : Decidable (IncDecOK Γ l k ct T cat) := by
   unfold IncDecOK; repeat' (first | infer_instance | split)
 instance : Decidable (PtrIncDecOK Γ l sz T cat) := by unfold PtrIncDecOK; infer_instance
+instance : Decidable (VlaBoundExprOK Γ v b e rest T cat) := by unfold VlaBoundExprOK; infer_instance
 instance : Decidable (TransparentArgOK Γ a P) := by
   unfold TransparentArgOK; repeat' (first | infer_instance | split)
 instance : Decidable (VaArgPackOK Γ ft n pack) := by
@@ -1361,9 +1362,32 @@ def checkExpr (C : Ctx) : Expr → Check
         !constTyB C.consts l.ty)
       loc (C.fnMsg "pointer increment/decrement: not a modifiable lvalue or wrong element size (6.5.2.4)")
     checkExpr C l
-  | .mk (.vmPtrCompoundAssign ..) _ _ loc | .mk (.vmPtrIncDec ..) _ _ loc
-  | .mk (.vlaBoundExpr ..) _ _ loc =>
-    failAt loc (C.fnMsg "a node the WellTyped judgement has no rule for")
+  | .mk (.vmPtrCompoundAssign l idx sz _) T cat loc => do
+    common C T cat loc
+    req (decide (cat = .rvalue ∧ LvalueShapeOK C.env l ∧ idx.cat = .rvalue ∧
+          NoPendingPromotion C.env idx ∧ isIntegerTy C.env.prog idx.ty.ty ∧
+          isPromotedArith C.env.target idx.ty.ty ∧ T.quals = {} ∧ T.ty.erase = l.ty.ty.erase) &&
+        pointeeSizeB C.env sz l.ty.ty && !constTyB C.consts l.ty)
+      loc (C.fnMsg "pointer compound assignment on a variable length array pointee: operands or size expression wrong (6.5.16.2)")
+    checkExpr C l
+    checkExpr C idx
+    checkExpr C sz
+  | .mk (.vmPtrIncDec _ _ l sz) T cat loc => do
+    common C T cat loc
+    req (decide (cat = .rvalue ∧ LvalueShapeOK C.env l ∧ T.quals = {} ∧ T.ty.erase = l.ty.ty.erase) &&
+        pointeeSizeB C.env sz l.ty.ty && !constTyB C.consts l.ty)
+      loc (C.fnMsg "pointer increment/decrement on a variable length array pointee: not a modifiable lvalue or wrong size expression (6.5.2.4)")
+    checkExpr C l
+    checkExpr C sz
+  | .mk (.vlaBoundExpr b e rest) T cat loc => do
+    common C T cat loc
+    match C.vars[b]? with
+    | some v => do
+      req (C.scope.contains b && decide (VlaBoundExprOK C.env v b e rest T cat)) loc
+        (C.fnMsg s!"bound '{b}' of a type name: not a size_t object in scope, the size is not a promoted integer, or the operand is not an rvalue of the type (6.7.6.2)")
+      checkExpr C e
+      checkExpr C rest
+    | none => failAt loc (C.fnMsg s!"bound of an unknown object '{b}'")
   | .mk (.call fn ⟨args⟩ ft) T cat loc => do
     common C T cat loc
     req (decide (CallOK C.env fn ⟨args⟩ ft T cat)) loc

@@ -820,7 +820,9 @@ requirement `hardwarefloat`).
     `(({ (void) y; })), rest`. JSON kind `vlaBoundExpr` (`bound`, `size`,
     `rest`).
 
-  `--emit=c` prints the first two as the operators, and a
+  `WellTyped` has a rule for each (`ExprWT.vmPtrCompoundAssign`,
+  `vmPtrIncDec`, `vlaBoundExpr`), and the checker and its soundness proof
+  cover them. `--emit=c` prints the first two as the operators, and a
   `vlaBoundExpr` as `((__vla_bound_N = e), rest)`, which elaborates to it
   again (a comma whose left operand assigns a `size_t` local named
   `__vla_bound...`, in the reserved name space, sets that bound); with the

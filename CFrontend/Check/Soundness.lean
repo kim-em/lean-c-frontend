@@ -573,8 +573,29 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
       Bool.not_eq_true'] at h
     obtain ⟨hc, ⟨hok, hcw⟩, hl⟩ := h
     exact .ptrIncDec hc hok (not_constWithin hC.consts hcw) (checkExpr_sound C hC l hl)
-  | _, _, .mk (.vmPtrCompoundAssign ..) _ _ _, h | _, _, .mk (.vmPtrIncDec ..) _ _ _, h
-  | _, _, .mk (.vlaBoundExpr ..) _ _ _, h => by simp [checkExpr, failAt] at h
+  | C, hC, .mk (.vmPtrCompoundAssign l idx sz sub) T cat loc, h => by
+    simp only [checkExpr, common, bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq,
+      Bool.not_eq_true'] at h
+    obtain ⟨hc, ⟨⟨⟨h1, h2, h3, h4, h5, h6, h7, h8⟩, hsz⟩, hcw⟩, hl, hi, hs⟩ := h
+    exact .vmPtrCompoundAssign hc ⟨h1, h2, h3, h4, h5, h6, h7, h8, pointeeSizeB_sound hsz⟩
+      (not_constWithin hC.consts hcw) (checkExpr_sound C hC l hl) (checkExpr_sound C hC idx hi)
+      (checkExpr_sound C hC sz hs)
+  | C, hC, .mk (.vmPtrIncDec pre inc l sz) T cat loc, h => by
+    simp only [checkExpr, common, bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq,
+      Bool.not_eq_true'] at h
+    obtain ⟨hc, ⟨⟨⟨h1, h2, h3, h4⟩, hsz⟩, hcw⟩, hl, hs⟩ := h
+    exact .vmPtrIncDec hc ⟨h1, h2, h3, h4, pointeeSizeB_sound hsz⟩ (not_constWithin hC.consts hcw)
+      (checkExpr_sound C hC l hl) (checkExpr_sound C hC sz hs)
+  | C, hC, .mk (.vlaBoundExpr b e rest) T cat loc, h => by
+    simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
+    obtain ⟨hc, h⟩ := h
+    split at h
+    next v hv =>
+      simp only [bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq] at h
+      obtain ⟨⟨hs, hok⟩, he, hr⟩ := h
+      exact .vlaBoundExpr hc ((hC.scope b).1 hs) (hC.vars b v hv).1 hok
+        (checkExpr_sound C hC e he) (checkExpr_sound C hC rest hr)
+    · simp at h
   | C, hC, .mk (.call fn ⟨args⟩ ft) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
     exact .call h.1 h.2.1 (checkExpr_sound C hC fn h.2.2.1) (checkArgs_sound C hC args h.2.2.2)
