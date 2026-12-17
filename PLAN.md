@@ -460,21 +460,38 @@ GNU extensions required for glibc and common code:
     signalling NaN there still raises `FE_INVALID`.
     A template matches only if no operand refers to the template's own
     locals (an argument assigning to `__lcf_fenv_rN`, say), since the
-    reconstructed builtin call would lose that binding. A
+    reconstructed builtin call would lose that binding, and no operand
+    creates an object whose lifetime is the template's block (a compound
+    literal, as in `*(p = &(float){1})`, dies when the template's
+    statement-expression block exits, `docs/AST.md`), since the
+    reconstructed call would move that object to the enclosing block
+    and make a later use through `p` look valid. A
     statement-expression boundary sequences the operands' reads and
     writes against the enclosing expression indeterminately
     (`docs/INTERP.md`), while a bare builtin call's operands are
     unsequenced with siblings (`TEMPLATE(x, y) + (x = 2.0f)` is defined,
-    the bare call is not). So the reconstructed builtin node carries a
-    `sequenced` flag that gives its operand evaluation the template's
-    sequencing, which the interpreter and the compiler honour, and the
-    printer prints a flagged node as the template. Any operand, with or
+    the bare call is not). The templates also differ in how the two
+    operands relate to each other: a generated helper's call leaves them
+    unsequenced with each other (`x++` and `x` is undefined), while the
+    in-place template initialises its locals in separate declarations,
+    first operand then second, so it sequences them. So the
+    reconstructed builtin node carries a sequencing tag, `bare`,
+    `wrapped` (operands unsequenced with each other, the whole
+    indeterminately sequenced with the enclosing expression) or
+    `inPlace` (as `wrapped`, with the first operand sequenced before the
+    second), which the interpreter and the compiler honour; the
+    elaborator gives each template its own tag, and the printer prints
+    each tag as a template with that sequencing. Any operand, with or
     without side effects, then round-trips, conditional evaluation
     included (`c && __builtin_elementwise_minimum(x++, y)`), with no
-    further refusal. Printing an unflagged call as the template only
-    makes it more sequenced, a refinement, so the normalization equates
-    the flag on these nodes. Near-miss fixtures cover a reference to a
-    template local, and the sibling-write case with its returned flag. The flag a template's marker or helper name
+    further refusal. Printing a node as a template with more sequencing
+    than its tag (`bare` as `wrapped`, `wrapped` as `inPlace`) only
+    removes undefined behaviour, a refinement, so the normalization
+    equates the tags on these nodes, while a template is never read back
+    with less sequencing than it has. Near-miss fixtures cover a
+    reference to a template local and an operand-local compound
+    literal, and the sibling-write case and an operand-order case
+    (`x++` and `x` as the two operands) with their returned tags. The flag a template's marker or helper name
     encodes must agree with the `FENV_ACCESS` scope it appears in, since
     the printer restores `FENV_ACCESS` at scope level and a disagreeing
     flag would change the surrounding arithmetic on read-back; a
@@ -1233,10 +1250,22 @@ output, whatever the scheduling of parallel elaboration.
   so on. Facts that belong to no definition are translation-unit facts
   (a remainder in a file-scope `_Static_assert`, which leaves no AST
   node), and the outcome of the strict pass, re-elaboration without
-  system-header leniency, is a fact too: pass, or fail with its
+  system-header leniency, is a fact too: clean, completed with a
+  reported constant-expression overflow (with its diagnostic; a strict
+  pass can fold a signed overflow the first pass did not report, and
+  the source driver rejects that warning), or incomplete with its
   diagnostic, since the source path refuses a unit whose strict pass
   fails even with no overflow (`sizeof(void)` in a system header under
-  `-std=c17`). The
+  `-std=c17`). A written alignment specifier on a declaration that
+  produces no definition (GCC's `max_align_t` typedef) is a
+  translation-unit fact too, with the declaration's printed shape and
+  whether it occurs in a system header, since the compiler's exception
+  for it matches the whole declaration and its occurrence. Checks the
+  source path runs before parsing (the GNU case range, run first so
+  that a later diagnostic such as a duplicate case cannot take
+  precedence) need their facts even when elaboration fails, so
+  `elaboratePinned`'s failure result carries the pre-elaboration facts
+  as well as elaboration's diagnostic. The
   exact list of facts and their encoding are agreed with the compiler
   before they are published, as the producer-first rule requires. `include_c` is built on it, and so is
   `lean-verified-c-compiler`'s pinned-environment `lean-cc -c` mode
@@ -1255,8 +1284,15 @@ output, whatever the scheduling of parallel elaboration.
   sidecar resolver that maps a locator to its manifest and expected
   record is a public operation, so that an independent checker such as
   `verified_extern`'s can reopen them (a `[from verified_extern]`
-  request). Decoding the literal gives back the identical value. Elaborating the same input
-  with the same record gives a byte-identical literal.
+  request). The record revalidation that the Lake hook uses (look up
+  each recorded file and compare its bytes with the expected record,
+  without elaborating) is public too, so that checker can verify a
+  frozen record without re-elaborating and without duplicating the
+  rules. Decoding the literal gives back the identical value.
+  Elaborating the same input with the same record and the same sidecar
+  locator gives a byte-identical literal; two embeddings of the same
+  input with different locators (two modules in one directory
+  embedding `f.c`) agree on everything but the locator.
 - **Rebuilds.** A documented lakefile pattern makes the manifest, the
   expected record and every recorded file inputs of the module that uses
   `include_c`. Lake must know every embedding of a module before an
@@ -1698,10 +1734,11 @@ work in other repositories, so they take priority within its plan.
       discrepancy (Testing 2).
     - **Open for the implementing PRs** (implementation decisions, not
       design; each is settled in the PR of the issue named):
-      - #195 (builtins): a parameter bound the printer moves into an
-        inline-only body keeps the file-scope `FENV_ACCESS` state, which
-        the body can override; how the emitted entry evaluation keeps its
-        state apart from the user body, with a fixture where they differ;
+      - #195 (builtins): a parameter bound the printer moves into a
+        function body, inline-only or ordinary (`docs/AST.md`), keeps
+        the file-scope `FENV_ACCESS` state, which the body can override;
+        how the emitted entry evaluation keeps its state apart from the
+        user body, with fixtures of both kinds where they differ;
       - #195: elaboration reconstructs a bare generated-helper call in a
         declarator bound (not only inside the wrapper), and the bound
         fixture asserts the returned AST's flag and the textual fixed
