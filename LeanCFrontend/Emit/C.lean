@@ -153,6 +153,10 @@ structure Ctx where
   have a `const` subobject: declared with an initialiser at the point of
   their initialisation, since assigning to them is invalid. -/
   declAtInit : Std.HashSet String := {}
+  /-- The compound literals of `__sync_val_compare_and_swap` that the
+  function's output prints as the builtin and does not declare
+  (`syncValCas?`): those referred to only by the pattern. -/
+  syncLits : Std.HashSet String := {}
   /-- Printing the body of a statement expression, which is one line: a
 pragma is printed as a `_Pragma` operator. -/
   oneLine : Bool := false
@@ -1079,6 +1083,17 @@ integer or a pointer. The others are printed with the generic builtins,
 through buffers. -/
 def nForm (t : CType) : Bool := t.isInteger || t.isPointer
 
+/-- `__sync_val_compare_and_swap(p, o, n)` as the elaborator gives it, the
+comma `a, b` of the write-back compare-exchange of `*p` with a compound
+literal holding `o` and the literal's value: the literal's name, `*p`, `o`
+and `n`. The output prints the builtin, and does not declare the literal,
+which elaborating the output adds again. -/
+def syncValCas? (a b : Expr) : Option (String × Expr × Expr × Expr) :=
+  match a.node, b.node with
+  | .atomicCompareExchange obj (.mk (.compoundLit n #[.store #[] v]) _ _ _) d false .seqCst .seqCst false true,
+    .conv .lvalue (.mk (.var (.local m)) _ _ _) _ _ => if n == m then some (n, obj, v, d) else none
+  | _, _ => none
+
 /-- Whether the value operand of a `buffer` form names a buffer whose
 address the generic builtin can take (printed so, the bytes copied). -/
 def isBufferOperand (v : Expr) : Bool :=
@@ -1690,6 +1705,14 @@ partial def peNode (e : Expr) : M (String × Bool) := do
   | .comma a b =>
     if c.inDecl then
       if let some r ← declTypeName a (some b) then return r
+    -- `__sync_val_compare_and_swap(p, o, n)`, as elaborated: the
+    -- compare-exchange that writes back to its compound literal (holding
+    -- `o`), then the literal's value.
+    if let some (n, obj, v, d) := syncValCas? a b then
+      if c.syncLits.contains n then
+        let vt := obj.ty.ty.nonAtomic
+        return ← atomicCall "__sync_val_compare_and_swap"
+          [← addrE obj, ← argE (valOperand v vt), ← argE (valOperand d vt)]
     wrap ((← withReader (Ctx.fenv ({ · with fenvSafe := false })) (peLeft e.node a)) ++ ", " ++ (← pe b).1)
   | .deref x sub =>
     if let some v := staticView? e then
@@ -1767,17 +1790,41 @@ partial def peNode (e : Expr) : M (String × Bool) := do
     -- stored value.
     if !e.ty.ty.isVoid then return ← wrap ((← pe obj).1 ++ " = " ++ (← pe v).1)
     if nForm v.ty.ty && !(bf && isBufferOperand v) then
-      return ← atomicCall "__atomic_store_n" [← addrE obj, ← top (valOperand v v.ty.ty), orderMacro o]
+      return ← atomicCall "__atomic_store_n" [← addrE obj, ← argE (valOperand v v.ty.ty), orderMacro o]
     atomicCall "__atomic_store" [← addrE obj, ← bufferOf v, orderMacro o]
   | .atomicExchange obj v o _ =>
     if nForm e.ty.ty then
-      return ← atomicCall "__atomic_exchange_n" [← addrE obj, ← top (valOperand v e.ty.ty), orderMacro o]
+      return ← atomicCall "__atomic_exchange_n" [← addrE obj, ← argE (valOperand v e.ty.ty), orderMacro o]
     viaBuffer e.ty fun r => return ["__atomic_exchange", ← addrE obj, ← bufferOf v, r, orderMacro o]
-  | .atomicCompareExchange obj ex d w sOrd fOrd bf =>
+  | .atomicCompareExchange obj ex d w sOrd fOrd bf wb =>
+    if wb then
+      -- Another write-back compare-exchange than `__sync_val_compare_and_swap`
+      -- prints (above): on an integer or pointer object with `seq_cst`
+      -- orders (the checker requires both), the builtin, which returns the
+      -- old value, written to `expected` in either case; it is strong,
+      -- which refines `weak`.
+      let pfx := if c.dialect.gnu then "" else "__extension__ "
+      -- Each operand is evaluated once, into a temporary (`__auto_type`:
+      -- GCC evaluates the operand of a `__typeof__` of variably modified
+      -- type), and `desired` before `expected` is read, as the node
+      -- evaluates its operands before the operation.
+      -- (The temporaries' names are fresh: no name of the program, which
+      -- an operand may read, is hidden.)
+      let tp ← freshGlobal "__lcf_cas_p"
+      let te ← freshGlobal "__lcf_cas_e"
+      let td ← freshGlobal "__lcf_cas_d"
+      let to ← freshGlobal "__lcf_cas_o"
+      let tr ← freshGlobal "__lcf_cas_r"
+      return (pfx ++ "({ __auto_type " ++ tp ++ " = " ++ (← addrE obj) ++
+        "; __auto_type " ++ te ++ " = " ++ (← addrE ex) ++
+        "; __auto_type " ++ td ++ " = " ++ (← argE d) ++
+        "; __auto_type " ++ to ++ " = *" ++ te ++ "; __auto_type " ++ tr ++ " = " ++
+        "__sync_val_compare_and_swap(" ++ tp ++ ", " ++ to ++ ", " ++ td ++
+        "); *" ++ te ++ " = " ++ tr ++ "; (_Bool)(" ++ tr ++ " == " ++ to ++ "); })", false)
     let w := if w then "1" else "0"
     if nForm d.ty.ty && !(bf && isBufferOperand d) then
       return ← atomicCall "__atomic_compare_exchange_n"
-        [← addrE obj, ← addrE ex, ← top (valOperand d d.ty.ty), w, orderMacro sOrd, orderMacro fOrd]
+        [← addrE obj, ← addrE ex, ← argE (valOperand d d.ty.ty), w, orderMacro sOrd, orderMacro fOrd]
     atomicCall "__atomic_compare_exchange"
       [← addrE obj, ← addrE ex, ← bufferOf d, w, orderMacro sOrd, orderMacro fOrd]
   | .atomicFence o => atomicCall "__atomic_thread_fence" [orderMacro o]
@@ -1879,12 +1926,17 @@ partial def declTypeName (a : Expr) (b? : Option Expr) : M (Option (String × Bo
 partial def atomicCall (name : String) (args : List String) : M (String × Bool) :=
   wrap (name ++ "(" ++ ", ".intercalate args ++ ")")
 
+/-- An argument of a builtin call: as `top` prints it, but a comma
+expression keeps its parentheses, which make it one argument. -/
+partial def argE (e : Expr) : M String := do
+  if e.node matches .comma .. then return (← pe e).1 else top e
+
 /-- The address of an object: `p` for `*p`, else `&x`. -/
 partial def addrE (x : Expr) : M String := do
   if let some v := staticView? x then
     if (← get).blockStatics.contains v then return "&" ++ (← pe x).1
   match x.node with
-  | .deref p _ => top p
+  | .deref p _ => argE p
   | _ => return "&" ++ (← pe x).1
 
 /-- A buffer holding the value `v` for a generic builtin: the address of
@@ -1896,7 +1948,7 @@ partial def bufferOf (v : Expr) : M String := do
 where
   literal : M String := do
     let c ← read
-    return castExt c v.ty.ty ++ "&(" ++ typeName c (.ofType v.ty.ty) ++ "){" ++ (← top v) ++ "}"
+    return castExt c v.ty.ty ++ "&(" ++ typeName c (.ofType v.ty.ty) ++ "){" ++ (← argE v) ++ "}"
 
 /-- A generic builtin whose result is written to a buffer, as a statement
 expression yielding the buffer's value: `call` gives the builtin's name and
@@ -1974,10 +2026,10 @@ partial def atomicRMW (e : Expr) (op : AtomicRMWOp) (obj v : Expr) (fetchOld : B
     -- forms) is multiplied out, in `size_t`, where it wraps as the
     -- address arithmetic does.
     let n := if sub then "sub" else "add"
-    if sz == 1 then return ← atomicCall (name n) [← addrE obj, ← top (rmwOperand v vt), orderMacro o]
+    if sz == 1 then return ← atomicCall (name n) [← addrE obj, ← argE (rmwOperand v vt), orderMacro o]
     let st := typeName c (.ofType (.int c.t.sizeT))
     atomicCall (name n) [← addrE obj, s!"({st})" ++ (← pe v).1 ++ s!" * {sz}", orderMacro o]
-  | _, some n => atomicCall (name n) [← addrE obj, ← top (rmwOperand v vt), orderMacro o]
+  | _, some n => atomicCall (name n) [← addrE obj, ← argE (rmwOperand v vt), orderMacro o]
   | .arith a .., none => wrap ((← pe obj).1 ++ " " ++ arithOpStr a ++ "= " ++ (← pe v).1)
   | .nand .., none => wrap ((← pe obj).1 ++ " &= " ++ (← pe v).1)
   | .intPtrAdd .., none => wrap ((← pe obj).1 ++ " += " ++ (← pe v).1)
@@ -2766,6 +2818,22 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
   let mut vars : Std.HashMap String LocalVar := {}
   for p in b.params do vars := vars.insert p.var.name p.var
   for v in b.locals do vars := vars.insert v.name v
+  -- The compound literals of `__sync_val_compare_and_swap` are not
+  -- printed (`syncValCas?`), so not declared: those that nothing else
+  -- refers to (the pattern's literal and its one read), whose storage
+  -- nothing else can observe.
+  let (pats, uses) := foldS (fun (acc : Array String × Std.HashMap String Nat) x =>
+      let (pats, uses) := acc
+      let bump (n : String) := uses.insert n (uses.getD n 0 + 1)
+      match x.node with
+      | .comma a b' => match syncValCas? a b' with
+        | some (n, _) => (pats.push n, uses)
+        | none => acc
+      | .var (.local n) | .compoundLit n _ => (pats, bump n)
+      | _ => acc) (fun acc _ => acc) (#[], {}) b.body
+  let syncLits : Std.HashSet String :=
+    pats.foldl (fun s n => if uses.getD n 0 == 2 then s.insert n else s) {}
+  for n in syncLits do vars := vars.erase n
   let cn (n : String) : String := names.getD n (mangle n)
   -- Variably modified parameters: their bounds are set by the leading
   -- `vlaBound` statements of the body, from expressions printed in the
@@ -2945,7 +3013,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
   -- (Without operations with the `fenvAccess` flag, the body is printed
   -- without the pragma's state; `Ctx.fenvFn`.)
   let fenvFn := c.fenvFn && (Elab.Fenv.anyFlagged #[b.body] || b.params.any (·.fenvAccess))
-  withReader (fun c => { c with locals := names, localVars := vars, lastParam, declAtInit, inlineOnly, fenvFn }) do
+  withReader (fun c => { c with locals := names, localVars := vars, lastParam, declAtInit, inlineOnly, fenvFn, syncLits }) do
     let c ← read
     let (locals, body) := match b.body with
       | .block ls ss => (ls, ss)

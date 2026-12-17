@@ -59,7 +59,7 @@ def atomicOpName : ExprNode → Option String
       | .ptrAdd sz sub addr => s!"{if sub then "ptr-sub" else "ptr-add"} {sz}{if addr then " address" else ""}"
       | .intPtrAdd sz _ => s!"int-ptr-add {sz}"
     some s!"{if old then "fetch-" else ""}{n} {o.name}"
-  | .atomicCompareExchange _ _ _ w s f _ =>
+  | .atomicCompareExchange _ _ _ w s f _ _ =>
     some s!"compare-exchange{if w then "-weak" else ""} {s.name} {f.name}"
   | .atomicFence o => some s!"fence {o.name}"
   | .atomicSignalFence o => some s!"signal-fence {o.name}"

@@ -177,7 +177,7 @@ partial def mapN (r : Remap) (n : ExprNode) : ExprNode :=
   | .atomicStore x v o bf => .atomicStore (e x) (e v) o bf
   | .atomicExchange x v o bf => .atomicExchange (e x) (e v) o bf
   | .atomicRMW op x v old o => .atomicRMW (mapRMW r op) (e x) (e v) old o
-  | .atomicCompareExchange x ex d w s f bf => .atomicCompareExchange (e x) (e ex) (e d) w s f bf
+  | .atomicCompareExchange x ex d w s f bf wb => .atomicCompareExchange (e x) (e ex) (e d) w s f bf wb
   | n => n
 
 partial def mapI (r : Remap) : InitStep → InitStep

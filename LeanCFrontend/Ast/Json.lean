@@ -992,9 +992,10 @@ partial def wNode (n : ExprNode) : EncM Unit := do
     e "obj" x; e "val" v; key "order"; wEnum o; buffer bf
   | .atomicRMW op x v old o => do
     key "op"; wRMWOp op; e "obj" x; e "val" v; bool "fetchOld" old; key "order"; wEnum o
-  | .atomicCompareExchange x ex d w so fo bf => do
+  | .atomicCompareExchange x ex d w so fo bf wb => do
     e "obj" x; e "expected" ex; e "desired" d; bool "weak" w
     key "success"; wEnum so; key "failure"; wEnum fo; buffer bf
+    if wb then bool "writeBack" true
   | .atomicFence o | .atomicSignalFence o => do key "order"; wEnum o
 
 partial def wInitStep : InitStep → EncM Unit
@@ -1730,7 +1731,7 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "atomicStore" | "atomicExchange" => fieldsOpt j "an expression" (ks #["obj", "val", "order"]) #["buffer"]
     | "atomicRMW" => fields j "an expression" (ks #["op", "obj", "val", "fetchOld", "order"])
     | "atomicCompareExchange" =>
-      fieldsOpt j "an expression" (ks #["obj", "expected", "desired", "weak", "success", "failure"]) #["buffer"]
+      fieldsOpt j "an expression" (ks #["obj", "expected", "desired", "weak", "success", "failure"]) #["buffer", "writeBack"]
     | "atomicFence" | "atomicSignalFence" => fields j "an expression" (ks #["order"])
     | k => within ".kind" (fail s!"unknown expression kind \"{k}\"")
   let ty ← fld fs "type" decTypeRef
@@ -1848,7 +1849,7 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
     let d ← e "desired"
     let w ← bool "weak"
     return .atomicCompareExchange x ex d w (← ord "success") (← ord "failure")
-      (← fldD fs "buffer" false decBool)
+      (← fldD fs "buffer" false decBool) (← fldD fs "writeBack" false decBool)
   | "atomicFence" => return .atomicFence (← ord "order")
   | "atomicSignalFence" => return .atomicSignalFence (← ord "order")
   | _ =>

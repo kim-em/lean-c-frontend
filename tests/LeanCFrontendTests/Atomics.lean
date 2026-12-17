@@ -15,7 +15,7 @@ checker cases that must pass or fail.
 namespace LeanCFrontendTests.AtomicTests
 
 open LeanCFrontend LeanCFrontend.Ast LeanCFrontend.Check
-open LeanCFrontendTests.CheckTests (e lv local_ ic intT uintT longT voidT ptr ty pos var param fn prog
+open LeanCFrontendTests.CheckTests (e lv local_ rd ic intT uintT longT voidT ptr ty pos var param fn prog
   gvar gi withGlobals pass reject)
 
 /-- Elaborate preprocessed source in the default dialect. -/
@@ -109,7 +109,7 @@ def isCall : ExprNode → Bool | .call .. => true | _ => false
 def isBuffer (b : Bool) (x : Expr) : Bool :=
   match x.node with
   | .atomicLoad _ _ f | .atomicStore _ _ _ f | .atomicExchange _ _ _ f
-  | .atomicCompareExchange _ _ _ _ _ _ f => f == b
+  | .atomicCompareExchange _ _ _ _ _ _ f _ => f == b
   | _ => false
 
 /-- 30 nested `__auto_type` declarations in statement expressions: each
@@ -280,6 +280,161 @@ def scaledFetchEmit : TestCase :=
       else if run q != "exit 1" then some s!"the --emit=c output gives {run q}:\n{out}"
       else none }
 
+/-- The observation of the single run of `p` in the interpreter. -/
+def runOne (p : Program) : String :=
+  match (Interp.run p Target.x86_64_linux {}).observations.toList with
+  | [o] => o.outcome.render
+  | os => s!"{os.map (·.outcome.render)}"
+
+/-- `p`, which must pass the checker, and its `--emit=c` output,
+elaborated again without diagnostics, must both give `want`. -/
+def emitAgrees (p : Program) (want : String) : Option String :=
+  match checkWellTyped Target.x86_64_linux p with
+  | .error err => some s!"checker: {err}"
+  | .ok () =>
+    let out := Emit.emitC Target.x86_64_linux Dialect.default p
+    let (q, qds) := elabSrc out
+    if !qds.isEmpty then some s!"diagnostics: {qds.toList.map (·.message)}\n{out}"
+    else if runOne p != want then some s!"the program gives {runOne p}"
+    else if runOne q != want then some s!"the --emit=c output gives {runOne q}:\n{out}"
+    else none
+
+/-- Rewrite the expressions of the statements of function `f` that `g`
+picks, looking through conversions and the right operands of
+assignments, and through blocks, `vlaExit`, expression and `return`
+statements (enough for the tests' bodies). -/
+partial def rewriteIn (g : Expr → Option Expr) (p : Program) (f : String) : Program :=
+  let rec re (x : Expr) : Expr := match g x with
+    | some y => y
+    | none => match x with
+      | .mk (.conv k a c fa) t cat l => .mk (.conv k (re a) c fa) t cat l
+      | .mk (.assign a b) t cat l => .mk (.assign a (re b)) t cat l
+      | _ => x
+  let rec rs : Stmt → Stmt
+    | .expr x => .expr (re x)
+    | .ret (some x) => .ret (some (re x))
+    | .block ls b => .block ls (b.map rs)
+    | .vlaExit ns j => .vlaExit ns (rs j)
+    | s => s
+  { p with functions := p.functions.map fun fd =>
+      if fd.name == f then { fd with body := fd.body.map fun b => { b with body := rs b.body } } else fd }
+
+/-- `__sync_val_compare_and_swap`'s comma `(cas, lit)` with the
+compare-exchange converted to `void` and back: no longer the pattern
+`--emit=c` prints as the builtin, so printed by the fallback. -/
+def unpattern (x : Expr) : Option Expr :=
+  match x with
+  | .mk (.comma a@(.mk (.atomicCompareExchange _ _ _ _ _ _ _ true) _ _ _) b) t cat l =>
+    some (.mk (.comma (.mk (.conv .toVoid a false false) (ty .void) .rvalue a.loc) b) t cat l)
+  | _ => none
+
+/-- The write-back fallback evaluates `desired` before it reads `expected`,
+as the node evaluates its operands before the operation: `y = 5, x = 4,
+z = cas(y, x, (x = 5, 6))` exchanges (`expected` is 5 when it is read),
+so `z * 100 + y * 10 + x` is 165. -/
+def writeBackEmitOrder : TestCase :=
+  { name := "--emit=c's write-back compare-exchange evaluates desired before reading expected",
+    run := pure <|
+      let boolT := ty (.int .bool)
+      let yL := local_ "y" intT
+      let xL := local_ "x" intT
+      let zL := local_ "z" intT
+      let set (l : Expr) (v : Expr) : Stmt := .expr (e (.assign l v) intT)
+      let d := e (.comma (e (.assign xL (ic 5)) intT) (ic 6)) intT
+      let cas := e (.conv .assign
+        (e (.atomicCompareExchange yL xL d false .seqCst .seqCst false true) boolT) false false) intT
+      let add (a b : Expr) : Expr := e (.arith .add (.signed 32) a b false) intT
+      let mul (a : Expr) (k : Int) : Expr := e (.arith .mul (.signed 32) a (ic k) false) intT
+      emitAgrees (prog #[fn "main" (.mk intT [] false true) #[] #[var "y" intT, var "x" intT, var "z" intT]
+        (some (.block #["y", "x", "z"] #[set yL (ic 5), set xL (ic 4), set zL cas,
+          .ret (some (add (add (mul (rd zL) 100) (mul (rd yL) 10)) (rd xL)))]))]) "exit 165" }
+
+/-- The write-back fallback evaluates each address once, also one of
+variably modified type, whose `__typeof__` GCC evaluates: `c` is
+incremented once, and `p` exchanged, so 11. -/
+def writeBackEmitVM : TestCase :=
+  { name := "--emit=c's write-back compare-exchange evaluates a variably modified address once",
+    run := pure <|
+      let src := "int f(int n) { int a[2][n]; int (*p)[n] = a, (*q)[n] = a; int c = 0; int (*r)[n];\n" ++
+        "  r = __sync_val_compare_and_swap(++c ? &p : &q, a, a + 1);\n" ++
+        "  return c * 10 + (p == a + 1) + 2 * (r != a); }\n" ++
+        "int main(void) { return f(2); }\n"
+      let (p, ds) := elabSrc src
+      if !ds.isEmpty then some s!"diagnostics: {ds.toList.map (·.message)}"
+      else emitAgrees (rewriteIn unpattern p "f") "exit 11" }
+
+/-- The write-back fallback's own names do not hide the program's: here
+`desired` reads a local named `__lcf_cas_p`, 3, which is stored. -/
+def writeBackEmitNames : TestCase :=
+  { name := "--emit=c's write-back compare-exchange does not hide the program's names",
+    run := pure <|
+      let boolT := ty (.int .bool)
+      let yL := local_ "y" intT
+      let xL := local_ "x" intT
+      let pL := local_ "__lcf_cas_p" intT
+      let set (l : Expr) (v : Expr) : Stmt := .expr (e (.assign l v) intT)
+      let cas := e (.atomicCompareExchange yL xL (rd pL) false .seqCst .seqCst false true) boolT
+      emitAgrees (prog #[fn "main" (.mk intT [] false true) #[] #[var "y" intT, var "x" intT, var "__lcf_cas_p" intT]
+        (some (.block #["y", "x", "__lcf_cas_p"] #[set yL (ic 5), set xL (ic 5), set pL (ic 3),
+          .expr (e (.conv .toVoid cas false false) (ty .void)), .ret (some (rd yL))]))]) "exit 3" }
+
+/-- `__sync_val_compare_and_swap`'s comma `(cas, lit)` as `((cas, lit),
+lit)`: the literal is read again, so `--emit=c` must declare it, and
+print the inner comma as written, not as the builtin. -/
+def rereadLit (x : Expr) : Option Expr :=
+  match x with
+  | .mk (.comma a@(.mk (.atomicCompareExchange _ _ _ _ _ _ _ true) _ _ _) b) t cat l =>
+    some (.mk (.comma (.mk (.comma a b) t cat l) b) t cat l)
+  | _ => none
+
+/-- `--emit=c` prints `__sync_val_compare_and_swap`'s pattern as the
+builtin, without declaring its compound literal, only when nothing else
+reads the literal. -/
+def syncValLiteralReread : TestCase :=
+  { name := "--emit=c declares __sync_val_compare_and_swap's literal when something else reads it",
+    run := pure <|
+      let src := "long l = 5;\nint main(void) { long r; r = __sync_val_compare_and_swap(&l, 5, 6);\n" ++
+        "  return (int)(r * 10 + l); }\n"
+      let (p, ds) := elabSrc src
+      if !ds.isEmpty then some s!"diagnostics: {ds.toList.map (·.message)}"
+      else emitAgrees (rewriteIn rereadLit p "main") "exit 56" }
+
+/-- A write-back compare-exchange outside the pattern of
+`__sync_val_compare_and_swap` (decoded JSON could hold one): `--emit=c`
+prints it as a statement expression around that builtin, which writes the
+old value to `expected` in either case. `int main(void) { int y = 5, x =
+5, z; z = cas(y, x, 6); z += 2 * cas(y, x, 7); return z * 100 + y * 10 +
+x; }`: the first exchanges (y 6), the second fails (x 6), so 166. -/
+def writeBackEmit : TestCase :=
+  { name := "--emit=c prints a write-back compare-exchange outside __sync_val_compare_and_swap's pattern",
+    run := pure <|
+      let boolT := ty (.int .bool)
+      let yL := local_ "y" intT
+      let xL := local_ "x" intT
+      let zL := local_ "z" intT
+      let cas (d : Int) : Expr := e (.conv .assign
+        (e (.atomicCompareExchange yL xL (ic d) false .seqCst .seqCst false true) boolT) false false) intT
+      let set (l : Expr) (v : Expr) : Stmt := .expr (e (.assign l v) intT)
+      let add (a b : Expr) : Expr := e (.arith .add (.signed 32) a b false) intT
+      let mul (a : Expr) (k : Int) : Expr := e (.arith .mul (.signed 32) a (ic k) false) intT
+      let p := prog #[fn "main" (.mk intT [] false true) #[] #[var "y" intT, var "x" intT, var "z" intT]
+        (some (.block #["y", "x", "z"] #[set yL (ic 5), set xL (ic 5), set zL (cas 6),
+          set zL (add (rd zL) (mul (cas 7) 2)),
+          .ret (some (add (add (mul (rd zL) 100) (mul (rd yL) 10)) (rd xL)))]))]
+      let run (p : Program) : String :=
+        match (Interp.run p Target.x86_64_linux {}).observations.toList with
+        | [o] => o.outcome.render
+        | os => s!"{os.map (·.outcome.render)}"
+      match checkWellTyped Target.x86_64_linux p with
+      | .error err => some s!"checker: {err}"
+      | .ok () =>
+        let out := Emit.emitC Target.x86_64_linux Dialect.default p
+        let (q, qds) := elabSrc out
+        if !qds.isEmpty then some s!"diagnostics: {qds.toList.map (·.message)}\n{out}"
+        else if run p != "exit 166" then some s!"the program gives {run p}"
+        else if run q != "exit 166" then some s!"the --emit=c output gives {run q}:\n{out}"
+        else none }
+
 /-- The operand of the first `atomicRMW` of `f`'s body: no pointer converted
 to a signed integer type (#146), and of type `unsigned long`. -/
 def addressOperandUnsigned (src f : String) : TestCase :=
@@ -288,6 +443,19 @@ def addressOperandUnsigned (src f : String) : TestCase :=
       | .atomicRMW (.ptrAdd 1 _ true) _ v _ _ =>
         v.ty.ty == .int .ulong && !(exprs v).any fun y =>
           y.node matches .conv .pointerToInt .. && y.ty.ty != .int .ulong
+      | _ => false
+
+/-- The operand of the first `atomicRMW` of `f`'s body, an `_Atomic` pointer
+to a variable length array updated by an operator: the byte offset in
+`long` (`ptrdiff_t`), computed without an address, so that a negative
+offset is not an address converted to `long`, which C11 6.3.2.3p6 leaves
+undefined (#186). -/
+def vmOffsetSigned (src f : String) : TestCase :=
+  shape s!"an atomic VLA pointer's byte offset is a ptrdiff_t, not an address converted to long ({f})"
+    src f isRMW fun x => match x.node with
+      | .atomicRMW (.ptrAdd 1 _ false) _ v _ _ =>
+        v.ty.ty == .int .long && !(exprs v).any fun y =>
+          (y.node matches .conv .pointerToInt .. | .conv .intToPointer ..)
       | _ => false
 
 /-- K&R parameters of `f`: their incoming types. -/
@@ -317,6 +485,17 @@ def elabTests : List TestCase :=
    shape "__atomic_clear of an object that is not volatile does not access a volatile lvalue"
      "_Bool flag; void f(void) { __atomic_clear(&flag, 5); }" "f" isStore
      (fun x => match x.node with | .atomicStore o _ _ _ => !o.ty.quals.volatile | _ => false),
+   shape "atomic_flag_clear through a void * stores through a volatile lvalue, as its volatile atomic_flag * parameter does (#177)"
+     "void *vp; void f(void) { __atomic_clear(vp, 5); }" "f" isStore
+     (fun x => match x.node with | .atomicStore o _ _ _ => o.ty.quals.volatile | _ => false),
+   shape "atomic_flag_test_and_set through a void * exchanges through a volatile lvalue (#177)"
+     "void *vp; _Bool f(void) { return __atomic_test_and_set(vp, 5); }" "f" isXchg
+     (fun x => match x.node with | .atomicExchange o _ _ _ => o.ty.quals.volatile | _ => false),
+   shape "atomic_flag_clear of an atomic_flag that is not volatile stores through a volatile lvalue (#177)"
+     "typedef _Atomic struct { _Bool v; } flag_t; flag_t b; void f(void) { __atomic_clear(&b, 5); }" "f" isStore
+     (fun x => match x.node with | .atomicStore o _ _ _ => o.ty.quals.volatile | _ => false),
+   vmOffsetSigned "int f(int n) { int a[2][n]; int (*_Atomic p)[n] = a + 1; p += -1; return p == a; }" "f",
+   vmOffsetSigned "int g(int n, int k) { int a[2][n]; int (*_Atomic p)[n] = a; p -= -k; return p == a + 1; }" "g",
    addressOperandUnsigned "int *p; void f(void) { __atomic_fetch_add(&p, -4, 0); }" "f",
    addressOperandUnsigned "int *p, *q; void f(void) { __atomic_fetch_sub(&p, q, 0); }" "f",
    addressOperandUnsigned "_Atomic(char *) p; void f(int n) { __atomic_add_fetch(&p, -n, 5); }" "f",
@@ -391,6 +570,11 @@ def elabTests : List TestCase :=
    scaledAddressLoop,
    crossUnitAtomicCall,
    scaledFetchEmit,
+   writeBackEmit,
+   writeBackEmitOrder,
+   syncValLiteralReread,
+   writeBackEmitNames,
+   writeBackEmitVM,
    shape "__c11_atomic_fetch_add on an atomic pointer scales by the pointee's size"
      "int arr[4]; _Atomic(int *) ap = arr; int *f(void) { return __c11_atomic_fetch_add(&ap, 1, 5); }" "f"
      isRMW (·.node matches .atomicRMW (.ptrAdd 4 false true) _ _ true .seqCst),
@@ -399,7 +583,7 @@ def elabTests : List TestCase :=
      (·.node matches .atomicStore _ _ .relaxed _),
    shape "__c11_atomic_compare_exchange_weak is a weak compare-exchange"
      "_Atomic int x; _Bool f(int *e) { return __c11_atomic_compare_exchange_weak(&x, e, 2, 4, 2); }" "f" isCas
-     (·.node matches .atomicCompareExchange _ _ _ true .acqRel .acquire _),
+     (·.node matches .atomicCompareExchange _ _ _ true .acqRel .acquire _ _),
    diag "__c11_atomic_load needs a pointer to an _Atomic type"
      "int x; int f(void) { return __c11_atomic_load(&x, 5); }" "atomic.operand-type",
    shape "a memory order evaluated at run time is passed to libatomic"
@@ -477,12 +661,18 @@ def elabTests : List TestCase :=
        x.node matches .atomicExchange _ _ .acquire _,
    shape "__atomic_compare_exchange_n keeps both orders"
      "int i, e; int f(void) { return __atomic_compare_exchange_n(&i, &e, 1, 1, 4, 2); }" "f" isCas fun x =>
-       x.node matches .atomicCompareExchange _ _ _ true .acqRel .acquire _ && x.ty.ty == .int .bool,
+       x.node matches .atomicCompareExchange _ _ _ true .acqRel .acquire _ _ && x.ty.ty == .int .bool,
    shape "__sync_val_compare_and_swap's expected value is a compound literal (an operand)"
      "long l; long f(void) { return __sync_val_compare_and_swap(&l, 1, 2); }" "f" isCas fun x =>
        match x.node with
-       | .atomicCompareExchange _ ex _ false .seqCst .seqCst _ => (ex.node matches .compoundLit ..)
+       | .atomicCompareExchange _ ex _ false .seqCst .seqCst _ _ => (ex.node matches .compoundLit ..)
        | _ => false,
+   shape "__sync_val_compare_and_swap writes the old value back on success too (#163)"
+     "int *p; int *f(int *e, int *d) { return __sync_val_compare_and_swap(&p, e, d); }" "f" isCas
+     (·.node matches .atomicCompareExchange _ _ _ false .seqCst .seqCst false true),
+   shape "__sync_bool_compare_and_swap does not write back on success"
+     "int *p; int f(int *e, int *d) { return __sync_bool_compare_and_swap(&p, e, d); }" "f" isCas
+     (·.node matches .atomicCompareExchange _ _ _ false .seqCst .seqCst false false),
    check "_Atomic struct of 8 chars has alignment 8" (
      let (p, ds) := elabSrc "struct S { char c[8]; }; _Atomic struct S s;"
      ds.isEmpty && (p.globals[0]?.map (fun g => g.type.ty == .atomic (.composite 1) 8 8 && g.align == 8)).getD false),
@@ -570,17 +760,17 @@ def checkTests : List TestCase :=
    pass "compare-exchange"
      (prog #[fn "f" (.mk intT [] false true) #[] #[var "x" intT]
        (some (.block #["x"] #[.ret (some (e (.conv .assign
-         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .seqCst .acquire false) (ty (.int .bool))) false false)
+         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .seqCst .acquire false false) (ty (.int .bool))) false false)
          intT))]))] #[gvar "a" aInt none]),
    reject "compare-exchange with a failure order stronger than the success order"
      (prog #[fn "f" (.mk intT [] false true) #[] #[var "x" intT]
        (some (.block #["x"] #[.ret (some (e (.conv .assign
-         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .relaxed .seqCst false) (ty (.int .bool))) false false)
+         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .relaxed .seqCst false false) (ty (.int .bool))) false false)
          intT))]))] #[gvar "a" aInt none]),
    reject "compare-exchange with an acquire failure order after a consume success order"
      (prog #[fn "f" (.mk intT [] false true) #[] #[var "x" intT]
        (some (.block #["x"] #[.ret (some (e (.conv .assign
-         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .consume .acquire false) (ty (.int .bool))) false false)
+         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .consume .acquire false false) (ty (.int .bool))) false false)
          intT))]))] #[gvar "a" aInt none]),
    reject "a pointer to an atomic void"
      (withGlobals #[gvar "p" (ptr (ty (.atomic .void 4 4))) none]),
@@ -592,7 +782,7 @@ def checkTests : List TestCase :=
      (withA aInt (e (.atomicRMW (.arith .shr (.unsigned 32) uintT .assign .assign) (ga) (ic 1) false .seqCst) intT)),
    reject "compare-exchange with an rvalue expected value"
      (withA aInt (e (.conv .assign
-       (e (.atomicCompareExchange (ga) (ic 1) (ic 2) false .seqCst .seqCst false) (ty (.int .bool))) false false) intT)),
+       (e (.atomicCompareExchange (ga) (ic 1) (ic 2) false .seqCst .seqCst false false) (ty (.int .bool))) false false) intT)),
    pass "fence" (prog #[fn "f" (.mk voidT [] false true) #[] #[]
      (some (.block #[] #[.expr (e (.atomicFence .seqCst) voidT), .ret none]))]),
    reject "fence of a non-void type" (prog #[fn "f" (.mk voidT [] false true) #[] #[]

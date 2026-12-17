@@ -2160,7 +2160,7 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     let (pre, p, obj, e, d, s, f) ← unseqCas pos pre p obj e d s f
     let d ← castTo d.loc vt d
     if let (true, true, .const s, .const f) := (lf, typedBuf e vt, s, f) then
-      return some (withPre pre (mk (.atomicCompareExchange obj (derefAs e vt) d w s f false) boolT))
+      return some (withPre pre (mk (.atomicCompareExchange obj (derefAs e vt) d w s f false false) boolT))
     return some (withPre pre (← genCas p e d size s f pos))
   -- The generic forms: with typed buffers (`typedBuf`), constant orders and
   -- a lock-free object, the operation on the object; otherwise the
@@ -2213,7 +2213,7 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     let (pre, p, obj, e, d, s, f) ← unseqCas pos pre p obj e d s f
     if let (true, true, true, .const s, .const f) := (lf, typedBuf e vt, typedBuf d vt, s, f) then
       return some (withPre pre
-        (mk (.atomicCompareExchange obj (derefAs e vt) (readLvalue (derefAs d vt)) w s f true) boolT))
+        (mk (.atomicCompareExchange obj (derefAs e vt) (readLvalue (derefAs d vt)) w s f true false) boolT))
     return some (withPre pre (← libatomicCall "__atomic_compare_exchange"
       #[← sizeArg size pos, voidPtr p, voidPtr e, voidPtr d, s.expr pos, f.expr pos] pos))
   | "__atomic_test_and_set" | "__atomic_clear" =>
@@ -2232,22 +2232,30 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
           let (pre, refs) ← bindUnseq pos #[(p, true), (e, false)]
           pure (some pre, refs[0]!)
       | none => pure (none, p)
+    -- GCC's `<stdatomic.h>` maps the standard `atomic_flag` operations
+    -- to these builtins. The standard interface is told from the GNU
+    -- builtin, whose objects are `_Bool` or `char`, by its object: an
+    -- `atomic_flag`, a structure in GCC's header.
+    let flag := match pt.ty.nonAtomic with
+      | .composite _ => true
+      | _ => false
     -- The flag is the byte at `p`, set to 1 (GCC's `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL`),
     -- accessed as an `unsigned char` lvalue that keeps the pointee's
-    -- `volatile` (an access to a volatile object, C11 6.7.3p7).
-    let byteT : QualType := .mk ucharT.ty { volatile := pt.quals.volatile } none
+    -- `volatile` (an access to a volatile object, C11 6.7.3p7). The
+    -- standard operations take a `volatile atomic_flag *` (C11 7.17.8.1,
+    -- 7.17.8.2), so their access is volatile whatever the argument's
+    -- pointee (#177): for an `atomic_flag`, and for a `void *`, which may
+    -- hide a volatile flag and which a volatile access refines (an access
+    -- to a volatile object through a non-volatile lvalue is undefined,
+    -- 6.7.3p6).
+    let vol := pt.quals.volatile || flag || pt.ty.isVoid
+    let byteT : QualType := .mk ucharT.ty { volatile := vol } none
     let obj := derefAs (if pt.ty.isFunction then conv .pointerToPointer p (.ofType (.pointer ucharT)) else p) byteT
     if n == "__atomic_clear" then
-      -- `atomic_flag_clear_explicit`, which GCC's `<stdatomic.h>` maps to
-      -- `__atomic_clear`, allows `memory_order_consume` (C11 7.17.8.2p2):
-      -- GCC warns and clears with `seq_cst`, which refines it (a store
-      -- with `consume` has no ordering of its own). The standard interface
-      -- is told from the GNU builtin, whose objects are `_Bool` or `char`
-      -- and for which `consume` is invalid, by its object: an
-      -- `atomic_flag`, a structure in GCC's header.
-      let flag := match pt.ty.nonAtomic with
-        | .composite _ => true
-        | _ => false
+      -- `atomic_flag_clear_explicit` allows `memory_order_consume` (C11
+      -- 7.17.8.2p2): GCC warns and clears with `seq_cst`, which refines it
+      -- (a store with `consume` has no ordering of its own). For the GNU
+      -- builtin `consume` is invalid.
       let o ← if o == .consume && flag then do
           warn pos "atomic.clear-consume" s!"invalid memory model 'memory_order_consume' for '{n}'; using 'memory_order_seq_cst'"
           pure Ast.MemOrder.seqCst
@@ -2287,9 +2295,13 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     let new ← atomicValArg args 2 vt
     -- `expected` is a compound literal initialised with `old` (an operand,
     -- unsequenced with the others); afterwards it holds the value the
-    -- object had.
+    -- object had. For `__sync_val_compare_and_swap` it is written on
+    -- success too (`writeBack`), so that its value is the one read from
+    -- the object, as GCC returns it, not `old`, which may be a pointer
+    -- with the same address but another provenance (#163).
     let (lit, tmp) ← valueTemp old pos
-    let cas ← if lf then pure (mk (.atomicCompareExchange obj lit new false .seqCst .seqCst false) boolT)
+    let wb := n == "__sync_val_compare_and_swap"
+    let cas ← if lf then pure (mk (.atomicCompareExchange obj lit new false .seqCst .seqCst false wb) boolT)
       else genCas p (mkE (.addrOf lit) (.ofType (.pointer vt)) .rvalue pos) new size (.const .seqCst) (.const .seqCst) pos
     if n == "__sync_bool_compare_and_swap" then return some cas
     return some (mk (.comma cas (readLvalue tmp)) vt)
@@ -2393,7 +2405,7 @@ partial def c11Builtin (pos : SrcPos) (n : String) (args : Array Syntax.Expr) : 
     checkCasOrders s f n pos
     let weak := n == "__c11_atomic_compare_exchange_weak"
     if let (true, true, .const s, .const f) := (lf, typedBuf e vt, s, f) then
-      return mk (.atomicCompareExchange obj (derefAs e vt) d weak s f false) boolT
+      return mk (.atomicCompareExchange obj (derefAs e vt) d weak s f false false) boolT
     genCas p e d size s f pos
   | "__c11_atomic_thread_fence" | "__c11_atomic_signal_fence" =>
     nargs 1

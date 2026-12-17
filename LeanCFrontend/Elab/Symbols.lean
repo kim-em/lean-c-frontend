@@ -90,8 +90,8 @@ partial def node (f : Renaming) : ExprNode → ExprNode
   | .atomicStore o v m bf => .atomicStore (expr f o) (expr f v) m bf
   | .atomicExchange o v m bf => .atomicExchange (expr f o) (expr f v) m bf
   | .atomicRMW op o v old m => .atomicRMW op (expr f o) (expr f v) old m
-  | .atomicCompareExchange o e d w s fl bf =>
-    .atomicCompareExchange (expr f o) (expr f e) (expr f d) w s fl bf
+  | .atomicCompareExchange o e d w s fl bf wb =>
+    .atomicCompareExchange (expr f o) (expr f e) (expr f d) w s fl bf wb
   | n@(.atomicFence _) | n@(.atomicSignalFence _) => n
 
 partial def step (f : Renaming) : InitStep → InitStep

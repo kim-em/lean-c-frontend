@@ -2115,12 +2115,20 @@ other operands are rvalues of the object's non-atomic type unless stated.
   `intPtrAdd elemSize fromCompute` (on an integer object and a pointer
   `val`, as `intPtrAddAssign`: `val + x * elemSize`, converted back by
   `fromCompute`).
-- `atomicCompareExchange obj expected desired weak success failure buffer`:
-  `expected` is an lvalue of the non-atomic type. If the object holds the
-  value of `expected` (compared as bytes), `desired` is stored, with order
-  `success`; otherwise the object's value is stored into `expected`, with
-  order `failure`. A `weak` one may fail spuriously. The value is `_Bool`,
-  whether the exchange happened. `failure` is not `release` or `acqRel` and
+- `atomicCompareExchange obj expected desired weak success failure buffer
+  writeBack`: `expected` is an lvalue of the non-atomic type. If the object
+  holds the value of `expected` (compared as bytes), `desired` is stored,
+  with order `success`; otherwise the object's value is stored into
+  `expected`, with order `failure`. A `weak` one may fail spuriously. The
+  value is `_Bool`, whether the exchange happened. With `writeBack` (JSON:
+  an optional member, `false` when absent; `__sync_val_compare_and_swap`,
+  *Builtins*), the object's old value is stored into `expected` when the
+  exchange happens too, so that `expected` then holds the value read from
+  the object, with that value's own provenance, which may differ from the
+  provenance of `expected`'s equal value (two pointers with the same
+  address compare equal, C11 6.5.9p6); the checker requires an object of
+  integer or pointer type, `seqCst` orders, and no `buffer`, as
+  `__sync_val_compare_and_swap` has. `failure` is not `release` or `acqRel` and
   no stronger than `success` (ranked `relaxed` < `consume` = `acquire` <
   `release` < `acqRel` < `seqCst`, as GCC ranks them; C11 7.17.7.4p2).
 - `atomicFence order`, `atomicSignalFence order`: `void`.
@@ -2235,14 +2243,14 @@ become these nodes:
 | `__atomic_exchange(p, v, r, mo)` | `(void)(*r = atomicExchange (*p) (*v) mo buffer)` |
 | `__atomic_compare_exchange(p, e, d, w, s, f)` | `atomicCompareExchange (*p) (*e) (*d) w s f buffer` |
 | `__atomic_fetch_OP(p, v, mo)`, `__atomic_OP_fetch(p, v, mo)` | `atomicRMW` with `fetchOld` true or false |
-| `__atomic_test_and_set(p, mo)` | `(_Bool) atomicExchange (*(unsigned char *)p) 1 mo`, the object `volatile unsigned char` when `*p` is `volatile` |
+| `__atomic_test_and_set(p, mo)` | `(_Bool) atomicExchange (*(unsigned char *)p) 1 mo`, the object `volatile unsigned char` when `*p` is `volatile`, an `atomic_flag` (an object of structure type) or `void`: the standard `atomic_flag` operations, which GCC's `<stdatomic.h>` maps to these builtins, access their flag through a `volatile atomic_flag *` parameter (C11 7.17.8.1, 7.17.8.2), and a `void *` argument may hide a volatile flag |
 | `__atomic_clear(p, mo)` | `atomicStore (*(unsigned char *)p) 0 mo`, as for `__atomic_test_and_set`; on an object of structure type (an `atomic_flag`: `atomic_flag_clear_explicit`, which GCC's `<stdatomic.h>` maps to it, and for which C11 7.17.8.2p2 allows it), `mo` `consume` is taken as `seqCst`, as GCC does, with a warning (`atomic.clear-consume`); on a `_Bool` or `char` object, the GNU builtin's, it is invalid (`atomic.invalid-order`) |
 | `__atomic_thread_fence(mo)`, `__atomic_signal_fence(mo)` | `atomicFence mo`, `atomicSignalFence mo` |
 | `__atomic_always_lock_free(n, p)` | a `_Bool` constant (`p` is not evaluated, as in GCC) |
 | `__atomic_is_lock_free(n, p)` | when always lock-free, the constant 1, or `((void)p, 1)`, not a constant, where GCC evaluates `p` (below) and it has side effects; else a call of `__atomic_is_lock_free` |
 | `__sync_fetch_and_OP(p, v)`, `__sync_OP_and_fetch(p, v)` | `atomicRMW`, `seqCst` |
 | `__sync_bool_compare_and_swap(p, o, n)` | `atomicCompareExchange (*p) lit n false seqCst seqCst`, with `lit` a compound literal (`__atomic_val.N`) initialised with `o` (an operand, unsequenced with the others) |
-| `__sync_val_compare_and_swap(p, o, n)` | the same, then `lit`'s object |
+| `__sync_val_compare_and_swap(p, o, n)` | the same with `writeBack`, then `lit`'s value: the object's old value, also on success (with that value's provenance, not `o`'s) |
 | `__sync_lock_test_and_set(p, v)` | `atomicExchange (*p) v acquire` |
 | `__sync_lock_release(p)` | `atomicStore (*p) 0 release` |
 | `__sync_synchronize()` | `atomicFence seqCst` |

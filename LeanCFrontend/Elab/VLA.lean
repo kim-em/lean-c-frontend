@@ -86,8 +86,8 @@ where
     | .atomicStore o v mo bf => return .atomicStore (← exprM g ob o) (← exprM g ob v) mo bf
     | .atomicExchange o v mo bf => return .atomicExchange (← exprM g ob o) (← exprM g ob v) mo bf
     | .atomicRMW op o v old mo => return .atomicRMW op (← exprM g ob o) (← exprM g ob v) old mo
-    | .atomicCompareExchange o e d w s f bf =>
-      return .atomicCompareExchange (← exprM g ob o) (← exprM g ob e) (← exprM g ob d) w s f bf
+    | .atomicCompareExchange o e d w s f bf wb =>
+      return .atomicCompareExchange (← exprM g ob o) (← exprM g ob e) (← exprM g ob d) w s f bf wb
   stepM (g : Array Stmt → m (Array Stmt)) (ob : String → m Unit) : InitStep → m InitStep
     | .store p v => return .store p (← exprM g ob v)
     | s => pure s

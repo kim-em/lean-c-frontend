@@ -786,8 +786,8 @@ partial def px (e : Expr) : B String := do
       | .ptrAdd n sub addr => pure s!"ptr{if sub then "-" else "+"}.{n}{if addr then ".address" else ""}"
       | .intPtrAdd n _ => pure s!"int+ptr.{n}"
     return s!"(atomic-rmw {ops}{if old then " fetch-old" else ""}.{o.name} {← px x} {← px v})"
-  | .atomicCompareExchange x ex d w s f bf =>
-    return s!"(atomic-cas{if w then "-weak" else ""}.{s.name}.{f.name}{bufStr bf x} {← px x} {← px ex} {← px d})"
+  | .atomicCompareExchange x ex d w s f bf wb =>
+    return s!"(atomic-cas{if w then "-weak" else ""}.{s.name}.{f.name}{bufStr bf x}{if wb then ".write-back" else ""} {← px x} {← px ex} {← px d})"
   | .atomicFence o => return s!"(fence.{o.name})"
   | .atomicSignalFence o => return s!"(signal-fence.{o.name})"
 

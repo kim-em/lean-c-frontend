@@ -1036,7 +1036,15 @@ def regBufferTests : List TestCase :=
    reject "an explicit register variable as an atomic object"
      (regBody (.expr (e (.atomicStore rL (ic 1) .seqCst false) voidT))),
    reject "an explicit register variable as the expected object of a compare-exchange"
-     (regBody (.expr (e (.atomicCompareExchange yL rL (ic 1) false .seqCst .seqCst false) (ty (.int .bool)))))]
+     (regBody (.expr (e (.atomicCompareExchange yL rL (ic 1) false .seqCst .seqCst false false) (ty (.int .bool)))))]
+
+/-- `void f(double x) { double y; cas(y, x, 0.5); }`, with `writeBack` `wb`. -/
+def doubleCas (wb : Bool) : Program :=
+  let dT := ty (.float .double)
+  prog #[fn "f" (.mk voidT [dT] false true) #[param "x" dT] #[var "y" dT]
+    (some (.block #["y"] #[.expr (e (.atomicCompareExchange (local_ "y" dT) (local_ "x" dT)
+      (e (.floatConst (fd 0x3FE0000000000000)) dT) false .seqCst .seqCst false wb) (ty (.int .bool))),
+      .ret none]))]
 
 def bufferTests : List TestCase :=
   [pass "a buffer store of a buffer's lvalue conversion"
@@ -1062,11 +1070,25 @@ def bufferTests : List TestCase :=
    reject "a valued buffer store"
      (atomicBody (.expr (e (.atomicStore yL (rd xL) .seqCst true) intT))),
    pass "a buffer compare-exchange of a buffer's lvalue conversion"
-     (atomicBody (.expr (e (.atomicCompareExchange yL xL (rd xL) false .seqCst .seqCst true)
+     (atomicBody (.expr (e (.atomicCompareExchange yL xL (rd xL) false .seqCst .seqCst true false)
        (ty (.int .bool))))),
    reject "a buffer compare-exchange of a constant"
-     (atomicBody (.expr (e (.atomicCompareExchange yL xL (ic 1) false .seqCst .seqCst true)
-       (ty (.int .bool)))))]
+     (atomicBody (.expr (e (.atomicCompareExchange yL xL (ic 1) false .seqCst .seqCst true false)
+       (ty (.int .bool))))),
+   pass "a write-back compare-exchange on an int object (#163)"
+     (atomicBody (.expr (e (.atomicCompareExchange yL xL (ic 1) false .seqCst .seqCst false true)
+       (ty (.int .bool))))),
+   reject "a write-back compare-exchange with relaxed orders (only seq_cst)"
+     (atomicBody (.expr (e (.atomicCompareExchange yL xL (ic 1) false .relaxed .relaxed false true)
+       (ty (.int .bool))))),
+   reject "a write-back compare-exchange with acq_rel and acquire orders"
+     (atomicBody (.expr (e (.atomicCompareExchange yL xL (ic 1) false .acqRel .acquire false true)
+       (ty (.int .bool))))),
+   reject "a write-back buffer compare-exchange"
+     (atomicBody (.expr (e (.atomicCompareExchange yL xL (rd xL) false .seqCst .seqCst true true)
+       (ty (.int .bool))))),
+   pass "a compare-exchange on a double object" (doubleCas false),
+   reject "a write-back compare-exchange on a double object (only integers and pointers)" (doubleCas true)]
 
 /-! ## Atomic parameters and unprototyped function types (#159) -/
 
