@@ -408,7 +408,17 @@ GNU extensions required for glibc and common code:
     equates that call with the builtin, so both round trips hold.
     Programs that call these builtins use the Clang bundled with the
     pinned Lean toolchain, not GCC, as the original-source reference in
-    Testing items 2–4; GCC still compiles the emitted C;
+    Testing items 2–4; GCC still compiles the emitted C. Every reference
+    run, GCC or Clang, gets the same `__has_builtin` answers as the
+    frontend's configuration, through the frontend's features header,
+    and feature-query fixtures have their own expected results. The
+    generated helpers have reserved names (`__lean_cfront_` prefix), and
+    the normalization omits their definitions, as well as equating their
+    calls with the builtins. The generic rule that a signalling-NaN
+    operand frees the result (docs/INTERP.md) does not apply to these four
+    operations: their results and flags are IEEE 754-2019's, for example
+    `minimumNumber` of a signalling NaN and a number returns the number
+    and raises invalid;
 - from milestone 13, GNU extended `asm` statements (see *Statements*);
 - GNU-style `case lo ... hi:` ranges.
 
@@ -528,15 +538,20 @@ the Lean code. The meaning of every node is defined by the interpreter (see
     are both identified. Provenance is:
     - the presumed file and line of the declaration's identifier;
     - whether the identifier's expansion site is in system-header
-      context. On the built-in route this comes from the include
-      context: a file found through a system root, or after `#pragma GCC
-      system_header`; a header found through `-I` is not one otherwise.
-      On the external route it is the line marker's flag, and the AST
-      records that it came from a marker;
+      context. This is a new value, separate from the token's existing
+      system-header flag, which follows the token's spelling and is
+      unchanged. On the built-in route it comes from the include context
+      of the expansion site: a file found through a system root, a file
+      after `#pragma GCC system_header`, or a quoted sibling include of a
+      system header, which inherits its context; a header found through
+      `-I` is not one otherwise. On the external route it is the line
+      marker's flag, and the AST records that it came from a marker;
     - the SHA-256 of the physical file's bytes, that is the file the
       identifier's expansion position was read from, whatever `#line`
       says. The hash is absent when the preprocessing route has no bytes
-      for that file (the external preprocessor, or `<stdin>`);
+      for that file (the external preprocessor, or `<stdin>`). SHA-256 is
+      a pure Lean implementation in `CFrontend`, with no new dependency,
+      so `elaborate` and `include_c` compute the same values;
   - for thread-local objects, the requested TLS model;
   - its alignment.
 - `inline`, `extern inline` and `static inline` follow C11 6.7.4. Each
@@ -922,6 +937,15 @@ output, whatever the scheduling of parallel elaboration.
     or a system directory;
   - fixed values for `__DATE__`, `__TIME__` and every `__TIMESTAMP__`.
 
+  The manifest names the roots and their roles, not their disk paths.
+  Each build binds the names to directories locally: the toolchain's
+  roots from the toolchain in use, and the others from a machine-local
+  binding that is never checked in or compared. So another user's
+  checkout, with the same toolchain elsewhere, matches.
+  The frontend's own headers, which it serves from memory, form a
+  virtual root, `frontend`, in the position the search list gives them
+  (`docs/INTERFACE.md`). Their bytes are hashed like any file. They change
+  only with the frontend, which the module already depends on.
   The primary source belongs to a named source root, given in the
   manifest. A quoted include searches the including file's directory
   first, which is in a root, so every file found has a root-relative
@@ -932,7 +956,9 @@ output, whatever the scheduling of parallel elaboration.
   only: a root's name and a relative path. These appear in source
   locations, `__FILE__`, `__BASE_FILE__` and the canonical names that
   `#pragma once` compares. Disk paths are used only for lookup, so the
-  literal does not depend on where a checkout is. Headers outside the toolchain, such as the
+  literal does not depend on where a checkout is. A `#line` directive's
+  filename is source text, so it is kept as written, even if absolute;
+  only the paths the preprocessor forms itself are logical. Headers outside the toolchain, such as the
   host's glibc `<math.h>` that `lean.h` reaches, are not vendored: the
   record hashes them like any other file, so on a host whose headers
   differ, re-elaboration fails with an error naming the file.
@@ -959,7 +985,10 @@ output, whatever the scheduling of parallel elaboration.
 - **Rebuilds.** A documented lakefile pattern makes the manifest, the
   expected record and every recorded file inputs of the module that uses
   `include_c`. It also makes a check that replays every recorded lookup,
-  misses included, part of Lake's up-to-date decision. So a header that
+  misses included, part of Lake's up-to-date decision. That check also
+  hashes the raw bytes of every recorded file, with no newline
+  normalization, before a module is reused, including on a hit in Lake's
+  artifact cache. So a header that
   shadows another, added after a build, is reported by the next
   incremental `lake build`, even though no previously read file changed.
 - Nothing here knows about any particular header. Tests of particular
