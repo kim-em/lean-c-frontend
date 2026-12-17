@@ -16,9 +16,10 @@ def lit : Embed.Included := include_c "main.c" using "../c/embed.json"
   logInfo m!"literal-digest {Sha256.hexDigest (toString c.value!).toUTF8}"
 
 -- The decoded literal equals `elaborateBytes` on the same input.
-#eval show IO Unit from do
-  let .ok l ← Pinned.load "c/embed.json" (some (← Embed.sysroot)) | throw (IO.userError "load")
-  let .ok r ← Pinned.run l "main.c" | throw (IO.userError "run")
+#eval show CommandElabM Unit from do
+  let dir := (System.FilePath.mk (← getFileName)).parent.getD "."
+  let .ok l ← Pinned.load (dir / "../c/embed.json").toString (some (← Embed.sysroot)) | throwError "load"
+  let .ok r ← Pinned.run l "main.c" | throwError "run"
   match elaborateBytes r.env r.source r.file with
-  | .ok e => IO.println s!"decoded-equals {e.program == lit.elaborated.program && e.diagnostics == lit.elaborated.diagnostics && r.record == lit.record}"
-  | .error _ => IO.println "decoded-equals elaborateBytes-failed"
+  | .ok e => logInfo m!"decoded-equals {e.program == lit.elaborated.program && e.diagnostics == lit.elaborated.diagnostics && r.record == lit.record}"
+  | .error _ => logInfo "decoded-equals elaborateBytes-failed"

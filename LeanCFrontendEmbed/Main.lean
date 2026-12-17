@@ -10,11 +10,11 @@ import LeanCFrontendEmbed.IncludeC
 The commands around pinned environments (`docs/INTERFACE.md`, *Embedding C
 in Lean*):
 
-* `lean-cfront-embed update MANIFEST FILE...` elaborates each primary file
+* `lean-cfront-embed update [--sysroot DIR] MANIFEST FILE...` elaborates each primary file
   (a path in the manifest's source root) in the pinned environment and
   writes its expected record (`MANIFEST`'s `.records` directory). It is the
   only thing that writes one.
-* `lean-cfront-embed check MANIFEST...` replays every expected record of
+* `lean-cfront-embed check [--sysroot DIR] MANIFEST...` replays every expected record of
   each manifest against the disk (every lookup, misses included, and the
   raw bytes of every file read, every query with its answer), and prints
   one line, a SHA-256 over the manifests, the records, what the replay
@@ -24,20 +24,29 @@ in Lean*):
   in the search list) changes the trace and refuses the module's reuse,
   from the build directory or from Lake's artifact cache. A drift is also
   described on the standard error; the module's rebuild reports it.
+
+The toolchain roots are bound under `--sysroot`, the Lean toolchain's
+directory: the lakefile passes Lake's (`getLeanSysroot`), the toolchain
+that elaborates the modules. `check` needs it for a manifest with a
+toolchain root; `update`, run by hand through `lake exe`, defaults to
+`Lean.findSysroot` (`LEAN_SYSROOT`, which `lake exe` sets).
 -/
 
 open LeanCFrontend
 
 def usage : String :=
-  "usage: lean-cfront-embed update MANIFEST FILE...\n       lean-cfront-embed check MANIFEST..."
+  "usage: lean-cfront-embed update [--sysroot DIR] MANIFEST FILE...\n       lean-cfront-embed check [--sysroot DIR] MANIFEST..."
 
-def loadOrFail (m : String) : IO Pinned.Loaded := do
-  match ← Pinned.load m (some (← Embed.sysroot)) with
+def loadOrFail (m : String) (sysroot : Option String) : IO Pinned.Loaded := do
+  match ← Pinned.load m sysroot with
   | .ok l => return l
   | .error e => throw (IO.userError e)
 
-def update (manifest : String) (files : List String) : IO UInt32 := do
-  let l ← loadOrFail manifest
+def update (sysroot : Option String) (manifest : String) (files : List String) : IO UInt32 := do
+  let sysroot ← match sysroot with
+    | some s => pure s
+    | none => pure (← Lean.findSysroot).toString
+  let l ← loadOrFail manifest (some sysroot)
   let mut status : UInt32 := 0
   for rel in files do
     match ← Pinned.run l rel with
@@ -72,10 +81,10 @@ partial def recordsOf (manifest : String) : IO (Array String) := do
     else none
   return rels.qsort (· < ·)
 
-def check (manifests : List String) : IO UInt32 := do
+def check (sysroot : Option String) (manifests : List String) : IO UInt32 := do
   let mut acc : String := ""
   for m in manifests do
-    let l ← loadOrFail m
+    let l ← loadOrFail m sysroot
     acc := acc ++ s!"manifest {m} {Sha256.hexDigest (← IO.FS.readBinFile m)}\n"
     for rel in ← recordsOf m do
       let p := Pinned.recordPath m rel
@@ -99,9 +108,12 @@ def check (manifests : List String) : IO UInt32 := do
 
 def main (args : List String) : IO UInt32 := do
   try
-    match args with
-    | "update" :: m :: files@(_ :: _) => update m files
-    | "check" :: ms@(_ :: _) => check ms
+    let (sysroot, rest) := match args with
+      | c :: "--sysroot" :: d :: rest => (some d, c :: rest)
+      | _ => (none, args)
+    match rest with
+    | "update" :: m :: files@(_ :: _) => update sysroot m files
+    | "check" :: ms@(_ :: _) => check sysroot ms
     | _ => IO.eprintln usage; return 2
   catch e =>
     IO.eprintln s!"lean-cfront-embed: {e}"

@@ -373,7 +373,8 @@ noncomputable def prog : LeanCFrontend.Embed.Included := include_c "f.c" using "
 
 elaborates the primary file `f.c` (in the source root) with the manifest
 `c/M.json` (relative to the directory of the Lean file), the toolchain
-roots bound under the running Lean's sysroot (`Lean.findSysroot`), with
+roots bound under the running Lean's sysroot (the directory above its
+executable's, not the `lean` on the `PATH` or `LEAN_SYSROOT`), with
 `Pinned.checked`, and gives a literal of type `Embed.Included`: `elaborated
 : Elaborated` (the checked program and its warnings) and `record :
 Pinned.Record`. Its errors are the diagnostics above. The literal is the
@@ -400,15 +401,23 @@ trace is the line `lean-cfront-embed check` prints:
 target cRecords : Unit := do
   let some exe ← findLeanExe? `«lean-cfront-embed» | error "lean-cfront-embed not found"
   let job ← exe.exe.fetch
+  let sysroot ← getLeanSysroot
+  let dir : System.FilePath := __dir__
   job.mapM fun path => do
-    let out ← captureProc { cmd := path.toString, args := #["check", "c/M.json"] }
+    let args := #["check", "--sysroot", sysroot.toString, "c/M.json"]
+    let out ← captureProc { cmd := path.toString, args, cwd := dir }
     setTrace (.ofHash (pureHash out) "cfrontend records")
 
 lean_lib Consumer where
   extraDepTargets := #[`cRecords]
 ```
 
-`check M.json...` replays every expected record of each manifest, every
+The check runs in the package's own directory (`__dir__`), where the
+manifest's path is relative to, also when the package is a dependency of
+another (whose directory Lake runs in), and binds the toolchain roots
+under Lake's toolchain (`--sysroot`, which `check` needs for a manifest
+with a toolchain root; `update` defaults to `LEAN_SYSROOT`, which `lake
+exe` sets). `check [--sysroot DIR] M.json...` replays every expected record of each manifest, every
 lookup (misses included), every canonical identity, the raw bytes of
 every recorded file (SHA-256, no newline normalization) and every query
 (recomputing its answer), with the path errors that gives (a recorded

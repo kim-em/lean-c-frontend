@@ -2,5 +2,6 @@
  "roots":[{"name":"src","package":"src","search":false},
           {"name":"inc2","package":"inc2"},
           {"name":"inc","package":"inc"},
-          {"name":"frontend"}],
+          {"name":"frontend"},
+          {"name":"lean","system":true,"toolchain":"include"}],
  "source":"src"}

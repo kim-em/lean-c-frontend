@@ -31,8 +31,14 @@ structure Included where
 deriving instance ToExpr for Included
 
 /-- The toolchain's sysroot, for the toolchain roots: that of the running
-`lean`, or `LEAN_SYSROOT`. -/
-def sysroot : IO String := return (← Lean.findSysroot).toString
+Lean, the directory above the one of its executable (`bin/lean`), not
+the `lean` on the `PATH` or `LEAN_SYSROOT`, which may be another
+toolchain's. Only in the elaborator, whose executable is Lean. -/
+def sysroot : IO String := do
+  let app ← IO.appPath
+  match app.parent.bind (·.parent) with
+  | some d => return d.toString
+  | none => throw (IO.userError s!"the Lean executable '{app}' is not in a toolchain's bin directory")
 
 /-- Elaborate the primary file `rel` with the manifest at `manifest`
 against its expected record: the value, or the error text. -/

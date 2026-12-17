@@ -122,6 +122,8 @@ end Ast
 
 deriving instance ToExpr for Elaborated
 
+deriving instance ToExpr for InternalCpp.FileQuery
+
 namespace Pinned
 deriving instance ToExpr for Event
 deriving instance ToExpr for Record
