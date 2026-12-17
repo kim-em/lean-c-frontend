@@ -9,3 +9,5 @@ void k(int n, int (*p)[*], int (*q)[sizeof *p][n]);
 void z(int (*p)[*], int q[sizeof *p]);
 void z(int (*p)[3], int q[2]) { (void)p; (void)q; }
 int m(int n, void (*fp)(int (*p)[*], int q[sizeof *p])) { (void)fp; return n; }
+/* In a nested prototype of a definition's parameter, `[*]` is allowed. */
+void n(void (*g)(int a[sizeof (int[*])], int (*b)[*])) { (void)g; }

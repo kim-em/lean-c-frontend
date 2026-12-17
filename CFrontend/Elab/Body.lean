@@ -4110,6 +4110,10 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
     for p in ps do
       if hasUnspecifiedBound p.declared.ty then
         error p.pos "decl.vla-star" "'[*]' not allowed in other than function prototype scope"
+      -- Nor in a type name in its sizes (`int a[sizeof (int[*])]`), whose
+      -- size would be evaluated on entry (#63 review).
+      else if let some sp := p.stars[0]? then
+        error sp "decl.vla-star" "'[*]' not allowed in other than function prototype scope"
       if p.name.isNone then
         if !(← isC23) then error p.pos "decl.param-name" "parameter name omitted"
       if !(← isComplete p.adjusted.ty) then

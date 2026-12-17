@@ -350,6 +350,10 @@ structure State where
   declaration, type name or parameter list that contains the declarators
   takes them (`Elab/Body.lean`, `takeBounds`). -/
   pendingBounds : Array (String × Ast.Expr × SrcPos) := #[]
+  /-- The positions of the `[*]` array declarators elaborated so far in
+  the parameter being elaborated (`funParams`, `ParamInfo.stars`), which a
+  definition's own parameters may not have anywhere (6.7.6.2p4). -/
+  starUses : Array SrcPos := #[]
   /-- In the type name of a `sizeof` or `_Alignof` at file scope, whose
   variably modified types are allowed when their bounds are not evaluated:
   `sizeof (int (*)[n])` (C11 6.7.6.2p2 constrains identifiers only). -/
