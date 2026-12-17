@@ -328,9 +328,19 @@ def entrySetBounds (params : List String) (ss : Array TypedSource.Stmt) : Std.Ha
     | .expr e =>
       match e.node with
       | .conv .toVoid .. => pre := pre.push s
-      | .assign (.mk (.var (.local x)) _ _ _ _)
-          (.mk (.conv _ (.mk (.conv .lvalue (.mk (.var (.local y)) _ _ _ _) _ _) _ _ _ _) _ _) _ _ _ _) =>
-        if declared.contains x && params.contains y then pre := pre.push s else break
+      | .assign lhs rhs =>
+        -- `x = (size_t) y`, through any parentheses.
+        let isLocal (e : AExpr) : Option String := match e.node with
+          | .var (.local n) => some n
+          | _ => none
+        let read : Option String := match rhs.node with
+          | .conv _ c _ _ => match c.node with
+            | .conv .lvalue v _ _ => isLocal v
+            | _ => none
+          | _ => none
+        match isLocal lhs, read with
+        | some x, some y => if declared.contains x && params.contains y then pre := pre.push s else break
+        | _, _ => break
       | _ => break
     | .init x steps => if steps.isEmpty then declared := declared.insert x else break
     | .vmDecl x => declared := declared.insert x
@@ -399,11 +409,22 @@ partial def reservedBoundAssign? (e : Syntax.Expr) : ElabM (Option (String × AE
 partial def elabRValue (e : Syntax.Expr) : ElabM AExpr := do
   lvalueConv (← elabRaw e)
 
-/-- Elaborate an expression without lvalue conversion or decay. -/
+/-- Elaborate an expression without lvalue conversion or decay. The
+result has the expression's span; parentheses are kept as `paren` nodes,
+which only group: `(e)` is `e`, as a value, an lvalue, a function
+designator and a null pointer constant (`TypedSource.Expr.node` looks
+through them). -/
 partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
+  let l := e.loc
+  let sp : TypedSource.Span := { first := l.first, last := l.last }
   match e with
-  -- Parentheses only group: `(e)` is `e`, as a value, an lvalue, a
-  -- function designator and a null pointer constant.
+  | .paren _ x => return (← elabRaw x).paren sp
+  | .extension _ x => elabRaw x
+  | _ => return (← elabRawNode e).withSpan sp
+
+/-- `elabRaw`, but for parentheses and `__extension__`. -/
+partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
+  match e with
   | .paren _ x => elabRaw x
   | .ident l n => identifier l.pos n
   | .int l lit =>
