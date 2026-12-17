@@ -2715,7 +2715,46 @@ def knrConverted (p : Param) : Bool :=
   (!p.incoming.same p.var.type || p.var.type.ty.isVM) && !Elab.knrQualifiedArray p
 
 
-def functionDeclLine (f : FunctionDecl) : M String := do
+/-- Whether a type has, through pointers, arrays and function types, an
+atomic type whose base is variably modified (`int (*_Atomic *)[*]`). -/
+partial def hasAtomicVM : CType → Bool
+  | .atomic b _ _ => b.isVM || hasAtomicVM b
+  | .pointer q => hasAtomicVM q.ty
+  | .array e _ => hasAtomicVM e.ty
+  | .function f => hasAtomicVM f.ret.ty || f.params.any (hasAtomicVM ·.ty)
+  | _ => false
+
+/-- Whether a parameter type is its own default argument promotion
+(C11 6.5.2.2p6), as a parameter of a function also declared without a
+prototype must be (6.7.6.3p15): conservatively, a pointer, a structure
+or union, `double`, `long double`, or an integer type of at least the rank
+of `int`. -/
+def promotionFixed : CType → Bool
+  | .pointer _ | .composite _ | .float .double | .float .longDouble | .complex .double => true
+  | .complex .longDouble => true
+  | .int .int | .int .uint | .int .long | .int .ulong | .int .llong | .int .ullong => true
+  | .int .int128 | .int .uint128 => true
+  | _ => false
+
+/-- Whether a defined function is declared before its definition without a
+prototype, `int f();`, rather than with its own (#226): GCC 14 drops the
+`_Atomic` of an atomic pointer to a variably modified type in a parameter
+from the composite type of a prototype and the definition (it gives
+`int (**)[0]` for `int (*_Atomic *)[n]`), so that a later call with the
+address of such an atomic pointer does not compile. The composite type of
+a declaration without a prototype and the definition is the definition's
+type (6.2.7p3). It is done when that declaration is compatible
+(6.7.6.3p15: not variadic, every parameter of a type that the default
+argument promotions leave unchanged), before C23 (where `()` is a
+prototype), and only when nothing printed before the definition refers to
+the function (`emitC`), so that no call is made through the declaration
+without a prototype. -/
+def unprototypedFwd (d : Dialect) (f : FunctionDecl) : Bool :=
+  d.std != .c23 && f.type.prototyped && !f.type.variadic &&
+  (f.body.any (!·.knr)) && f.type.params.any (hasAtomicVM ·.ty) &&
+  f.type.params.all (promotionFixed ·.ty)
+
+def functionDeclLine (f : FunctionDecl) (unproto : Bool := false) : M String := do
   let c ← read
   let cname := f.name
   let storage := if f.linkage == .internal then "static " else ""
@@ -2729,7 +2768,8 @@ def functionDeclLine (f : FunctionDecl) : M String := do
      | some a => [s!"aligned({a})"]
      | none => []) ++ symAttrs f.attrs ++ aliasAttr f.attrs
   let ext := if needsC11Extension c (.function (printedFunType f)) then "__extension__ " else ""
-  return ext ++ storage ++ inl ++ tyDecl c (.ofType (.function (printedFunType f))) cname ++
+  let ft := if unproto then .mk f.type.ret [] false false else printedFunType f
+  return ext ++ storage ++ inl ++ tyDecl c (.ofType (.function ft)) cname ++
     asmLabel f.name f.symbol ++ attrList attrs ++ ";"
 
 /-- The value of bound `b` of the type `t` of object `x`, as C computes
@@ -4255,11 +4295,25 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
   -- or function (`fileScopeOrder`): the first declarations have none.
   let asmMode := !p.fileAsms.isEmpty
   let noSection (a : SymbolAttrs) : SymbolAttrs := { a with sectionName := none }
+  -- The defined functions declared without a prototype (`unprototypedFwd`):
+  -- those that nothing printed before their definition refers to, neither
+  -- an object's initialiser (the objects are printed before the
+  -- definitions) nor an earlier definition.
+  let unproto : Std.HashSet Nat := Id.run do
+    if asmMode || !p.functions.any (unprototypedFwd d) then return {}
+    let mut seen : Std.HashSet String := objects.foldl (fun acc g => acc.insertMany (initGlobals g)) {}
+    let mut out : Std.HashSet Nat := {}
+    for i in order do
+      let f := p.functions[i]!
+      if unprototypedFwd d f && !seen.contains f.symbol then out := out.insert i
+      if let some b := f.body then
+        seen := foldS nodeGlobals (fun acc _ => acc) seen b.body
+    return out
   let ((fdecls, lines, topFwd, fnPlacing), _) := (do
-      let fdecls ← p.functions.mapM fun f =>
+      let fdecls ← p.functions.mapIdxM fun i f =>
         if asmMode && f.body.isSome && f.attrs.sectionName.isSome then
           functionDeclLine { f with attrs := noSection f.attrs }
-        else functionDeclLine f
+        else functionDeclLine f (unproto.contains i)
       let lines ← objects.mapM (globalLines ·)
       let topFwd ← objects.mapM fun g =>
         if asmMode && g.linkage == .external && g.status != .declaration && !g.threadLocal &&

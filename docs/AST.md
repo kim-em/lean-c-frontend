@@ -3521,7 +3521,17 @@ the layouts are those of the original.
   first has the incoming types with incomplete arrays (`int (*)[]`), or,
   when more than one dimension is variable, with `[*]` bounds (`int
   (*)[*][*]`), which are compatible with the declared ones
-  (`Elab.knrPrototypeParam`; `--emit=decls` lists it). A type name
+  (`Elab.knrPrototypeParam`; `--emit=decls` lists it). A prototyped
+  definition with an atomic type whose base is variably modified in a
+  parameter (`int (*_Atomic *p)[n]`) is declared first without a
+  prototype, `int f();`, before C23, when it is not variadic, every
+  parameter has a type the default argument promotions leave unchanged,
+  and nothing printed before the definition refers to it
+  (`Emit.unprototypedFwd`, #226): GCC 14 drops such an `_Atomic` from the
+  composite type of a prototype and the definition (`int (**)[0]`), so
+  that later calls with the address of an atomic pointer would not
+  compile. Elaborating the output gives the definition's type again
+  (6.2.7p3). A type name
   with bounds inside a parameter declarator's size expression is printed
   in the declarator by its size, `sizeof (char[(n)][4])`, or, in a cast or
   `typeof`, with its own size expressions in place of the bounds; the
