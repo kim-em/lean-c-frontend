@@ -6,6 +6,7 @@ import CFrontend.Elab.ConstEval
 import CFrontend.Elab.Literals
 import CFrontend.Layout
 import CFrontend.Util.Str
+import CFrontend.Elab.VLA
 
 /-!
 # Elaboration of types
@@ -1590,6 +1591,16 @@ partial def variableBound (x : Ast.Expr) (pos : SrcPos) : ElabM ArrayLen := do
   if let .conv .lvalue (.mk (.var (.local u)) ut _ _) _ _ := x.node then
     if (u.startsWith "__vla_bound") && ut.ty == (← sizeTType).ty && ut.quals == Quals.none then
       if (← getFn).isSome then return .variable u
+  -- In a parameter declarator, a size that computes the bound of an
+  -- earlier parameter of the list from that parameter's type, `sizeof (*p)
+  -- / sizeof (*p)[0]` (`VLA.dimQuotient`, which evaluates nothing), is that
+  -- bound: so `--emit=c` prints a bound that a later parameter shares with
+  -- an earlier one (`__typeof__ (*p) *q`), #164.
+  if (← getFn).isNone && (← currentScopeKind) == .prototype then
+    if let some pb := VLA.dimQuotient x then
+      let (ords, _) ← innermostBindings
+      if ords.any fun | (_, .local _ t) => (vmBounds t.ty).contains pb | _ => false then
+        return .variable pb
   let b ← freshName "__vla_bound"
   modify fun s => { s with pendingBounds := s.pendingBounds.push (b, x, pos) }
   return .variable b

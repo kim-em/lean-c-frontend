@@ -2648,43 +2648,6 @@ def functionDeclLine (f : FunctionDecl) : M String := do
   return ext ++ storage ++ inl ++ tyDecl c (.ofType (.function (printedFunType f))) cname ++
     asmLabel f.name f.symbol ++ attrList attrs ++ ";"
 
-/-- Whether two size expressions (the canonical sizes of `vlaSizeof`,
-`docs/AST.md`) are the same, up to source positions. -/
-partial def sameSize (a b : Expr) : Bool :=
-  a.ty == b.ty && match a.node, b.node with
-  | .intConst x, .intConst y => x == y
-  | .sizeofType t x, .sizeofType t' y => t == t' && x == y
-  | .var x, .var y => x == y
-  | .conv k x _ _, .conv k' y _ _ => k == k' && sameSize x y
-  | .arith op k x y _, .arith op' k' x' y' _ => op == op' && k == k' && sameSize x x' && sameSize y y'
-  | _, _ => false
-
-/-- The parameter bound whose dimension a bound's expression computes, as
-`sizeof (*p) / sizeof (*p)[0]` elaborates (`dimOf`): the division of a size
-that reads the bound (a `vlaSizeof` of it), `pb * E`, by the element's size
-`E` (a `sizeofType` of its value when constant, a `vlaSizeof` of `E`
-otherwise), so that the quotient is the bound's value. Another divisor
-(`sizeof *p / 2`) is the program's own expression (#198). -/
-def dimQuotient (e : Expr) : Option String :=
-  -- (`et`: the element type, from the dividend's operand, when known.)
-  let elemIs (et : Option QualType) (elem d : Expr) : Bool :=
-    match elem.node, d.node with
-    | .intConst v, .sizeofType t w => v == (w : Int) && (et.map (·.ty.same t.ty)).getD true
-    | _, .vlaSizeof t s => sameSize elem s && (et.map (·.ty.same t.ty)).getD true
-    | _, _ => false
-  let size (et : Option QualType) (x d : Expr) : Option String :=
-    match x.node with
-    | .arith .mul _ (.mk (.conv .lvalue (.mk (.var (.local pb)) _ _ _) _ _) _ _ _) elem _ =>
-      if elemIs et elem d then some pb else none
-    | _ => none
-  match e.node with
-  | .arith .div _ (.mk (.vlaSizeof t x) _ _ _) d _ =>
-    match t.ty with
-    | .array et _ => size (some et) x d
-    | _ => none
-  | .arith .div _ x d _ => size none x d
-  | _ => none
-
 /-- The value of bound `b` of the type `t` of object `x`, as C computes
 it from `x`'s type: `sizeof (D) / sizeof ((D)[0])` for the dimension `D`
 (`*x`, `(*x)[0]`, ...) it bounds. -/
@@ -2818,8 +2781,11 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
   let declLater (p : Param) : Bool := vmParam p || (outerVar p).isSome
   let mut owner : Std.HashMap String Nat := {}
   for h : k in [0:b.params.size] do
+    -- (A bound that a later parameter's type shares, `__typeof__ (*p) *q`,
+    -- is the earlier parameter's, #164.)
     if vmParam b.params[k] then
-      for bn in Elab.vmBounds b.params[k].var.type.ty do owner := owner.insert bn k
+      for bn in Elab.vmBounds b.params[k].var.type.ty do
+        if !owner.contains bn then owner := owner.insert bn k
     if let some bn := outerVar b.params[k] then
       if !owner.contains bn then owner := owner.insert bn k
   let mut entry : Std.HashMap String (Nat × Expr) := {}
@@ -2832,7 +2798,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
     | .vlaBound bn e =>
       if owner.contains bn then
         entry := entry.insert bn (i, e); skip := skip.insert i
-      else if let some pb := dimQuotient e then
+      else if let some pb := Elab.VLA.dimQuotient e then
         if owner.contains pb then
           quotient := quotient.insert bn pb; skip := skip.insert i
     | _ => pure ()
@@ -2961,7 +2927,10 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
     for h : k in [0:b.params.size] do
       let p := b.params[k]
       if !declLater p then continue
-      let bs := Elab.vmBounds p.var.type.ty
+      -- Its own bounds: those it shares with an earlier parameter are
+      -- printed as that parameter's dimension (`subst`), and set by its
+      -- declarator.
+      let bs := (Elab.vmBounds p.var.type.ty).filter (owner[·]? == some k)
       -- The outermost bound, in the declarator (`hoisted`).
       let mut len := fixedOuter p
       if let some bo := outerVar p then
