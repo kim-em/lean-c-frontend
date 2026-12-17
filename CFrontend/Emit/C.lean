@@ -866,9 +866,10 @@ partial def foldE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) 
   | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ => r acc x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
-  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ =>
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
+  | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
     r (r acc a) b
-  | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b => r (r (r acc x) a) b
+  | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b | .vmPtrCompoundAssign x a b _ => r (r (r acc x) a) b
   | .call fn args _ => args.foldl r (r acc fn)
   | .builtin _ args _ _ => args.foldl r acc
   | .compoundLit _ steps => steps.foldl (foldI f g) acc
@@ -1410,10 +1411,10 @@ partial def fenvChildSafe (safe : Bool) (n : ExprNode) : Bool :=
   if Elab.Fenv.flagged n then true else
   match n with
   | .assign .. | .compoundAssign .. | .ptrCompoundAssign .. | .intPtrAddAssign .. | .call .. | .builtin ..
-  | .vaArg _ | .compoundLit .. | .atomicLoad .. | .atomicStore .. | .atomicExchange .. | .atomicRMW ..
+  | .vmPtrCompoundAssign .. | .vmPtrIncDec .. | .vaArg _ | .compoundLit .. | .atomicLoad .. | .atomicStore .. | .atomicExchange .. | .atomicRMW ..
   | .atomicCompareExchange .. => true
   | .conv .toVoid _ _ _ => false
-  | .conv .. | .unary .. | .logNot _ | .cond .. | .comma .. | .stmtExpr .. => safe
+  | .conv .. | .unary .. | .logNot _ | .cond .. | .comma .. | .vlaBoundExpr .. | .stmtExpr .. => safe
   | _ => false
 
 /-- In the scope of `#pragma STDC FENV_ACCESS ON`, GCC (even with
@@ -1610,9 +1611,21 @@ partial def peNode (e : Expr) : M (String × Bool) := do
   | .logOr a b => wrap ((← peLeft e.node a) ++ " || " ++ (← pe b).1)
   | .cond x a b =>
     wrap ((← withReader (Ctx.fenv ({ · with fenvSafe := false })) (pe x)).1 ++ " ? " ++ (← pe a).1 ++ " : " ++ (← pe b).1)
+  -- The bound of a type name, as the assignment to its `__vla_bound`
+  -- object in a comma, `((__vla_bound_N = e), rest)`, which elaborates to
+  -- it again; in a parameter declarator, the type name with the bounds'
+  -- expressions (`declTypeName`).
+  | .vlaBoundExpr bn x r =>
+    if c.inDecl then
+      if let some s ← declTypeName e none then return s
+    -- The size is stored, so used; `rest` is used as the node is
+    -- (`fenvChildSafe`), as the right operand of a comma.
+    let sz ← withReader (Ctx.fenv ({ · with fenvSafe := true })) (pe x)
+    let asg ← wrap (c.locals.getD bn (mangle bn) ++ " = " ++ sz.1)
+    wrap (asg.1 ++ ", " ++ (← pe r).1)
   | .comma a b =>
     if c.inDecl then
-      if let some r ← declTypeName a b then return r
+      if let some r ← declTypeName a (some b) then return r
     wrap ((← withReader (Ctx.fenv ({ · with fenvSafe := false })) (peLeft e.node a)) ++ ", " ++ (← pe b).1)
   | .deref x sub =>
     if let some v := staticView? e then
@@ -1643,13 +1656,13 @@ partial def peNode (e : Expr) : M (String × Bool) := do
   | .assign l r => wrap ((← pe l).1 ++ " = " ++ (← pe r).1)
   | .compoundAssign op _ l r _ _ _ _ =>
     wrap ((← pe l).1 ++ " " ++ arithOpStr op ++ "= " ++ (← pe r).1)
-  | .ptrCompoundAssign l i _ sub =>
+  | .ptrCompoundAssign l i _ sub | .vmPtrCompoundAssign l i _ sub =>
     wrap ((← pe l).1 ++ (if sub then " -= " else " += ") ++ (← pe i).1)
   -- As written: `x += p` is its own operation, with one evaluation of `x`.
   | .intPtrAddAssign l q _ _ =>
     modify fun s => { s with intPtrAdd := true }
     wrap ((← pe l).1 ++ " += " ++ (← pe q).1)
-  | .incDec pre inc l _ _ _ | .ptrIncDec pre inc l _ =>
+  | .incDec pre inc l _ _ _ | .ptrIncDec pre inc l _ | .vmPtrIncDec pre inc l _ =>
     let op := if inc then "++" else "--"
     let l := (← pe l).1
     wrap (if pre then op ++ l else l ++ op)
@@ -1743,14 +1756,14 @@ partial def peNode (e : Expr) : M (String × Bool) := do
     -- extensions inside it, such as case ranges) needs `__extension__`.
     if c.dialect.gnu then return (se, false) else wrap ("__extension__ " ++ se)
 
-/-- In a parameter declarator (`Ctx.inDecl`), the comma `a, b` that the
-elaborator makes of a type name with variable length arrays, printed as
-that type name: `(({ b1 = e1; ... }), x)`, the statements setting the
-bounds of a cast or `sizeof` type, is `x` with the bounds printed as their
-expressions, and `sizeof (char[e1]...[c])` when `x` is the size of such a
-type; `((void) x), s`, the size `s` of the type of an evaluated operand
-`x`, is `sizeof (x)`. -/
-partial def declTypeName (a b : Expr) : M (Option (String × Bool)) := do
+/-- In a parameter declarator (`Ctx.inDecl`), what the elaborator makes
+of a type name with variable length arrays, printed as that type name: the
+`vlaBoundExpr`s `a` setting the bounds of a cast or `sizeof` type (`b` is
+`none`), whose innermost operand `x` is printed with the bounds printed as
+their expressions, or as `sizeof (char[e1]...[c])` when `x` is the size of
+such a type; and the comma `a, b` of `((void) x), s`, the size `s` of the
+type of an evaluated operand `x`, as `sizeof (x)`. -/
+partial def declTypeName (a : Expr) (b? : Option Expr) : M (Option (String × Bool)) := do
   let c ← read
   let dimsText (m : Std.HashMap String String) (ds : List (Sum String Nat)) (k : Nat) : Option String :=
     let parts := ds.map fun d => match d with
@@ -1760,6 +1773,18 @@ partial def declTypeName (a b : Expr) : M (Option (String × Bool)) := do
       some ("sizeof (char" ++ String.join (parts.map fun p => "[" ++ p.getD "" ++ "]") ++
         (if k == 1 then "" else s!"[{k}]") ++ ")")
     else none
+  let some b := b? | do
+    let mut m := c.locals
+    let mut x := a
+    while true do
+      match x.node with
+      | .vlaBoundExpr bn sz r =>
+        m := m.insert bn ("(" ++ (← top sz) ++ ")")
+        x := r
+      | _ => break
+    if let some (ds, k) := sizeDims? x then
+      if let some t := dimsText m ds k then return some (t, false)
+    return some (← withReader (fun c => { c with locals := m }) (pe x))
   match a.node with
   -- `sizeof (__typeof__ (y))` for a `typeof` operand `y` of variably
   -- modified type, which is evaluated (and sets the bounds its type reads).
@@ -1778,15 +1803,6 @@ partial def declTypeName (a b : Expr) : M (Option (String × Bool)) := do
         return some ("sizeof (__typeof__ (" ++ (← top y) ++ ")" ++ dims ++ ")", false)
       return none
     | none => return none
-  | .stmtExpr #[] body none =>
-    let mut m := c.locals
-    for st in body do
-      match st with
-      | .vlaBound bn x => m := m.insert bn ("(" ++ (← top x) ++ ")")
-      | _ => return none
-    if let some (ds, k) := sizeDims? b then
-      if let some t := dimsText m ds k then return some (t, false)
-    return some (← withReader (fun c => { c with locals := m }) (pe b))
   | .conv .toVoid x _ _ =>
     if sizeofComma x b then return some ("sizeof (" ++ (← top x) ++ ")", false)
     return none
@@ -3282,9 +3298,10 @@ partial def constStringsE (acc : Std.HashSet String) (e : Expr) : Std.HashSet St
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ =>
     constStringsE acc x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
-  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ =>
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
+  | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
     constStringsE (constStringsE acc a) b
-  | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b =>
+  | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b | .vmPtrCompoundAssign x a b _ =>
     constStringsE (constStringsE (constStringsE acc x) a) b
   | .call f args _ => args.foldl constStringsE (constStringsE acc f)
   | .builtin _ args _ _ => args.foldl constStringsE acc

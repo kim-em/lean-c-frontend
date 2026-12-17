@@ -721,8 +721,11 @@ def bindersN (acc : List String × List String) : ExprNode → List String × Li
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
   | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
     bindersE (bindersE acc a) b
-  | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c
+  | .vmPtrCompoundAssign a b c _ =>
     bindersE (bindersE (bindersE acc a) b) c
+  | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
+    bindersE (bindersE acc a) b
   | .atomicFence _ | .atomicSignalFence _ => acc
   | .call f ⟨args⟩ _ => bindersEs (bindersE acc f) args
   | .builtin _ ⟨args⟩ _ _ => bindersEs acc args
@@ -778,8 +781,11 @@ def vmStaticsN (acc : List String) : ExprNode → List String
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
   | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
     vmStaticsE (vmStaticsE acc a) b
-  | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c
+  | .vmPtrCompoundAssign a b c _ =>
     vmStaticsE (vmStaticsE (vmStaticsE acc a) b) c
+  | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
+    vmStaticsE (vmStaticsE acc a) b
   | .atomicFence _ | .atomicSignalFence _ => acc
   | .call f ⟨args⟩ _ => vmStaticsEs (vmStaticsE acc f) args
   | .builtin _ ⟨args⟩ _ _ => vmStaticsEs acc args
@@ -887,8 +893,11 @@ def forInitsN : ExprNode → Bool
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
   | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
     forInitsE a && forInitsE b
-  | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c
+  | .vmPtrCompoundAssign a b c _ =>
     forInitsE a && forInitsE b && forInitsE c
+  | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
+    forInitsE a && forInitsE b
   | .atomicFence _ | .atomicSignalFence _ => true
   | .call f ⟨args⟩ _ => forInitsE f && forInitsEs args
   | .builtin _ ⟨args⟩ _ _ => forInitsEs args
@@ -1960,6 +1969,35 @@ def PtrIncDecOK (l : Expr) (sz : Nat) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ LvalueShapeOK Γ l ∧ ptrElemSize Γ.target Γ.prog l.ty.ty = some sz ∧
     T.quals = {} ∧ T.ty.erase = l.ty.ty.erase
 
+/-- A pointer type to a variable length array type whose size `elemSize`
+computes (its canonical expression, `vlaSizeB`, which a fixed array also
+has: the pointee must be a variable length array type). -/
+def VMPointeeSize (ty : CType) (elemSize : Expr) : Prop :=
+  ∃ q, ty = .pointer q ∧ isVLATy q.ty = true ∧ vlaSizeB Γ.target Γ.prog q.ty elemSize = true
+
+/-- `lhs += n` or `lhs -= n` on a pointer lvalue to a variable length array
+type (6.5.16.2p1, p3; `vmPtrCompoundAssign`): as `PtrCompoundAssignOK`,
+scaled by `elemSize`, the canonical expression of the pointee's size. -/
+def VMPtrCompoundAssignOK (l idx elemSize : Expr) (T : QualType) (cat : ValueCat) : Prop :=
+  cat = .rvalue ∧ LvalueShapeOK Γ l ∧ idx.cat = .rvalue ∧ NoPendingPromotion Γ idx ∧
+    isIntegerTy Γ.prog idx.ty.ty ∧ isPromotedArith Γ.target idx.ty.ty ∧ T.quals = {} ∧
+    T.ty.erase = l.ty.ty.erase ∧ VMPointeeSize Γ l.ty.ty elemSize
+
+/-- `++`/`--` on a pointer lvalue to a variable length array type
+(6.5.2.4, 6.5.3.1; `vmPtrIncDec`): as `PtrIncDecOK`, scaled by `elemSize`,
+the canonical expression of the pointee's size. -/
+def VMPtrIncDecOK (l elemSize : Expr) (T : QualType) (cat : ValueCat) : Prop :=
+  cat = .rvalue ∧ LvalueShapeOK Γ l ∧ T.quals = {} ∧ T.ty.erase = l.ty.ty.erase ∧
+    VMPointeeSize Γ l.ty.ty elemSize
+
+/-- The bound of a type name in an expression (`vlaBoundExpr`, 6.7.6.2p5):
+as a `vlaBound` statement, the `size_t` object `v` named `b`, set from a
+promoted integer size, then `rest`, an rvalue whose type the node has. -/
+def VlaBoundExprOK (v : LocalVar) (b : String) (size rest : Expr) (T : QualType) (cat : ValueCat) :
+    Prop :=
+  cat = .rvalue ∧ rest.cat = .rvalue ∧ T.erase = rest.ty.erase ∧ v.name = b ∧
+    v.type.ty = .int Γ.target.sizeT ∧ v.type.quals = {} ∧ BoundSizeOK Γ size
+
 /-- An argument for a parameter of type `P` that is converted into a
 transparent union (`ConvKind.toTransparentUnion`, GCC's
 `transparent_union`; docs/AST.md, *Transparent unions*), which only a
@@ -2709,6 +2747,20 @@ inductive ExprWT : Env → Expr → Prop
       ExprWT Γ l → ExprWT Γ (.mk (.incDec pre inc l k ct fe) T cat loc)
   | ptrIncDec : Common Γ T cat → PtrIncDecOK Γ l sz T cat → ¬ ConstWithin Γ.prog l.ty →
       ExprWT Γ l → ExprWT Γ (.mk (.ptrIncDec pre inc l sz) T cat loc)
+  /-- `+=` and `-=` on a pointer to a variable length array type: one
+  read-modify-write (6.5.16.2p3). -/
+  | vmPtrCompoundAssign : Common Γ T cat → VMPtrCompoundAssignOK Γ l idx sz T cat →
+      ¬ ConstWithin Γ.prog l.ty → ExprWT Γ l → ExprWT Γ idx → ExprWT Γ sz →
+      ExprWT Γ (.mk (.vmPtrCompoundAssign l idx sz sub) T cat loc)
+  /-- `++` and `--` on a pointer to a variable length array type: one
+  read-modify-write (6.5.2.4p2). -/
+  | vmPtrIncDec : Common Γ T cat → VMPtrIncDecOK Γ l sz T cat → ¬ ConstWithin Γ.prog l.ty →
+      ExprWT Γ l → ExprWT Γ sz → ExprWT Γ (.mk (.vmPtrIncDec pre inc l sz) T cat loc)
+  /-- Setting the bound of a type name in an expression (6.7.6.2p5): a
+  `size_t` automatic object in scope, from a promoted integer size, then the
+  expression that uses the type. -/
+  | vlaBoundExpr : Common Γ T cat → b ∈ Γ.scope → v ∈ Γ.vars → VlaBoundExprOK Γ v b e rest T cat →
+      ExprWT Γ e → ExprWT Γ rest → ExprWT Γ (.mk (.vlaBoundExpr b e rest) T cat loc)
   /-- The arguments are well typed, but for one converted into a
   transparent union, whose conversion `CallOK` checks, its operand. -/
   | call : Common Γ T cat → CallOK Γ fn args ft T cat → ExprWT Γ fn →

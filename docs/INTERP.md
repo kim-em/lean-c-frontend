@@ -454,7 +454,19 @@ expressions of one initialisation (6.7.9p23) — the order is a *choice*.
   combine values (arithmetic, comparisons, pointer arithmetic, unary
   operators and value conversions), and the order chosen is that of the
   *leaves*. (Inside a leaf, such as a call's arguments, the evaluations
-  stay together.)
+  stay together.) A `vlaBoundExpr` whose `rest` is a `vlaSizeof` (the
+  bound of `sizeof (int[e])`) is flattened through its size `e`: its store
+  and `rest`, which reads only hidden bounds, run once `e`'s value is
+  combined, so in `sizeof (int[f() + g()]) + h()` the call of `h` may come
+  between those of `f` and `g`. Any other `vlaBoundExpr` (a cast's, a
+  compound literal's, a `va_arg`'s, or the outer bound of a type name
+  with several) is a leaf, which runs its size, store and `rest` together:
+  the orders explored are permitted ones, but not all of them.
+- A compound assignment or `++`/`--` is one evaluation with respect to a
+  call (6.5.16.2p3, 6.5.2.4p2). For `vmPtrCompoundAssign`, the left
+  operand's object, the index and the size are evaluated in a chosen
+  order, then the object is read and stored, so a call in the index comes
+  before both (`p += step(&p)`).
 - For unsequenced operands, a choice is made only where the order can
   matter: when, among the non-trivial leaves, one calls a function that
   is not *pure*, and it or another one has an *effect*. The non-trivial

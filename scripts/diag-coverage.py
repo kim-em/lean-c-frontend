@@ -57,7 +57,7 @@ ALLOWLIST = {
     "expr.vla-size": "every caller of sizeOfType computes the size of a variable length array "
                      "type at run time first (vmSizeOf?)",
     "unsupported.vla-pointer-update": "every caller of pointeeSize handles a pointer to a "
-                                      "variable length array first (vmPtrUpdate, vmPtrAdd)",
+                                      "variable length array first (vmPtrIncDec, vmPtrCompoundAssign, vmPtrAdd)",
     "unsupported.vla": "size expressions outside a function are rejected first "
                        "(decl.vla-file-scope, decl.vm-member) or belong to a prototype, and a "
                        "type name with them is variably modified",

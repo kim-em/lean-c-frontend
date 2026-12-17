@@ -35,8 +35,10 @@ partial def exprNodes (e : Expr) : Array Expr :=
   | .bitField x _ _ | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ => exprNodes x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _
-  | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ => exprNodes a ++ exprNodes b
-  | .cond c a b => exprNodes c ++ exprNodes a ++ exprNodes b
+  | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ | .vmPtrIncDec _ _ a b
+  | .vlaBoundExpr _ a b => exprNodes a ++ exprNodes b
+  | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b | .vmPtrCompoundAssign c a b _ =>
+    exprNodes c ++ exprNodes a ++ exprNodes b
   | .call f args _ => exprNodes f ++ args.flatMap exprNodes
   | .builtin _ args _ _ => args.flatMap exprNodes
   | .compoundLit _ steps => steps.flatMap stepNodes
@@ -394,6 +396,50 @@ def fileAsmTests : List TestCase :=
    check "bytes that are UTF-8 (must fail)" (!ok (withBytes "# a" #[0x61])) "the checker accepts them",
    check "bytes that are not the template (must fail)" (!ok (withBytes "# a" #[0xff])) "the checker accepts them"]
 
+/-- `++`, `--`, `+=` and `-=` on pointers to variable length arrays keep
+their dedicated nodes (#142; the program of
+`tests/interp/progs/vla_ptr_single_eval.c`), and the checker requires a
+variable length array pointee for them. -/
+def vmPtrUpdateTests : List TestCase :=
+  let ok (q : Program) : Bool := (Check.checkWellTyped Target.x86_64_linux q).isOk
+  let (p, ds) := elabC "static int n = 4;
+    static int a[4][4];
+    static void put(int (**q)[4]) { *q = a + 2; }
+    int main(void) {
+      int (*p)[n] = a;
+      int r = (p++, 0) + (put(&p), 0);
+      int (*s)[n] = a;
+      r += (s += 1, 0) + (put(&s), 0);
+      return r;
+    }"
+  let ns := nodesOf p "main"
+  -- `p++` on `int (*)[4]`, retyped as a `vmPtrIncDec` scaled by the
+  -- constant product `4 * 4`, which `vlaSizeB` also computes for `int[4]`.
+  let (f, _) := elabC "long f(int (*p)[4]) { return (long)p++; }"
+  let st : QualType := .ofType (.int Target.x86_64_linux.sizeT)
+  let c (k : Int) : Expr := .mk (.intConst k) st .rvalue default
+  let sz : Expr := .mk (.arith .mul (.unsigned 64) (c 4) (c 4) false) st .rvalue default
+  let asVM (e : Expr) : Expr := match e.node with
+    | .ptrIncDec pre inc l _ => .mk (.vmPtrIncDec pre inc l sz) e.ty e.cat e.loc
+    | _ => e
+  [checkEq "no errors" (errorIds ds) [],
+   check "the checker accepts it" (ok p),
+   checkEq "p++ is one vmPtrIncDec" (count ns (·.node matches .vmPtrIncDec ..)) 1,
+   checkEq "s += 1 is one vmPtrCompoundAssign" (count ns (·.node matches .vmPtrCompoundAssign ..)) 1,
+   check "neither is an assignment" (count ns (·.node matches .assign ..) == 0),
+   check "a fixed array pointee is rejected (must fail)"
+     (ok f && !ok (mapRet asVM f) && mapRet asVM f != f) "the checker accepts it"]
+where
+  mapRet (g : Expr → Expr) (q : Program) : Program :=
+    let atV (e : Expr) : Expr := match e with
+      | .mk (.conv k x c fe) ty cat loc => .mk (.conv k (g x) c fe) ty cat loc
+      | _ => g e
+    let rec go : Stmt → Stmt
+      | .block ls ss => .block ls (ss.map go)
+      | .ret (some e) => .ret (some (atV e))
+      | s => s
+    { q with functions := q.functions.map fun f => { f with body := f.body.map fun b => { b with body := go b.body } } }
+
 /-- The operand types of `sizeof` and `_Alignof`, VLA `sizeof`, and casts
 that need no conversion (#44). -/
 def typeQueryTests : List TestCase :=
@@ -478,11 +524,13 @@ where
     | .sizeofType t v => (.mk (.sizeofType t (v + 1)) e.ty e.cat e.loc)
     | _ => e) q
   /-- The program with `g` applied to the value of each `return` (and to
-  the operand of a conversion there, or the right operand of a comma). -/
+  the operand of a conversion there, the right operand of a comma, or the
+  operand of the bounds a type name sets). -/
   mapRet (g : Expr → Expr) (q : Program) : Program :=
-    let atV (e : Expr) : Expr := match e.node with
-      | .conv k x c _ => (.mk (.conv k (g x) c false) e.ty e.cat e.loc)
-      | .comma x y => (.mk (.comma x (g y)) e.ty e.cat e.loc)
+    let rec atV (e : Expr) : Expr := match e with
+      | .mk (.conv k x c _) ty cat loc => .mk (.conv k (g x) c false) ty cat loc
+      | .mk (.comma x y) ty cat loc => .mk (.comma x (g y)) ty cat loc
+      | .mk (.vlaBoundExpr b x r) ty cat loc => .mk (.vlaBoundExpr b x (atV r)) ty cat loc
       | _ => g e
     let rec go : Stmt → Stmt
       | .block ls ss => .block ls (ss.map go)
@@ -1292,7 +1340,7 @@ def suites : List (String × List TestCase) :=
    ("integer types of widths in the checker", bitsCheckTests), ("bit-field promotion", bitFieldTests),
    ("parameter types", paramTests), ("va_list operands", vaListTests),
    ("variably modified statics", vmStaticTests), ("file-scope asm", fileAsmTests),
-   ("type queries and identity casts", typeQueryTests), ("embedder builtins", builtinTests),
+   ("type queries and identity casts", typeQueryTests), ("VLA pointer updates", vmPtrUpdateTests), ("embedder builtins", builtinTests),
    ("cast expressions", castFlagTests), ("variadic embedder builtins", variadicBuiltinTests),
    ("transparent unions", transparentTests), ("#pragma STDC FENV_ACCESS", fenvTests),
    ("source facts", sourceFactTests), ("declaration points", declPointTests),

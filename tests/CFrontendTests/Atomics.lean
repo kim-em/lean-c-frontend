@@ -33,7 +33,9 @@ partial def exprs (x : Expr) : List Expr :=
     | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
     | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
     | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ => [a, b]
-    | .cond a b c | .atomicCompareExchange a b c .. => [a, b, c]
+    | .vmPtrIncDec _ _ a b | .vlaBoundExpr _ a b => [a, b]
+    | .cond a b c | .atomicCompareExchange a b c .. | .vmPtrAdd a b c _ | .vmPtrDiff a b c
+    | .vmPtrCompoundAssign a b c _ => [a, b, c]
     | .call f args _ => f :: args.toList
     | .builtin _ args _ _ => args.toList
     | .stmtExpr _ body v => body.toList.flatMap stmtExprs ++ v.toList

@@ -147,8 +147,9 @@ def mayCall (pure : Std.HashSet String) (ex : Expr) : Bool :=
     mayCall pure x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _
-  | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ => mayCall pure a || mayCall pure b
-  | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b =>
+  | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ | .vlaBoundExpr _ a b
+  | .vmPtrIncDec _ _ a b => mayCall pure a || mayCall pure b
+  | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b | .vmPtrCompoundAssign c a b _ =>
     mayCall pure c || mayCall pure a || mayCall pure b
   | .compoundLit _ steps => steps.attach.any fun ⟨st, _⟩ => stepMayCall pure st
   | .atomicLoad x _ => mayCall pure x
@@ -208,8 +209,9 @@ partial def exprPure (pure : Std.HashSet String) (e : Expr) : Bool :=
   | .bitField x _ _ | .complexPart _ x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ => exprPure pure x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _
-  | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ => exprPure pure a && exprPure pure b
-  | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b =>
+  | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ | .vlaBoundExpr _ a b
+  | .vmPtrIncDec _ _ a b => exprPure pure a && exprPure pure b
+  | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b | .vmPtrCompoundAssign c a b _ =>
     exprPure pure c && exprPure pure a && exprPure pure b
   | .compoundLit _ steps => steps.all (stepPure pure)
   | .stmtExpr _ body v => body.all (stmtPure pure) && (v.map (exprPure pure)).getD true
@@ -267,8 +269,10 @@ partial def exprsOfExpr (e : Expr) (acc : Array Expr) : Array Expr :=
     exprsOfExpr x acc
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _
-  | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ => exprsOfExpr b (exprsOfExpr a acc)
-  | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b => exprsOfExpr b (exprsOfExpr a (exprsOfExpr c acc))
+  | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ | .vlaBoundExpr _ a b
+  | .vmPtrIncDec _ _ a b => exprsOfExpr b (exprsOfExpr a acc)
+  | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b | .vmPtrCompoundAssign c a b _ =>
+    exprsOfExpr b (exprsOfExpr a (exprsOfExpr c acc))
   | .call f args _ => args.foldl (fun acc x => exprsOfExpr x acc) (exprsOfExpr f acc)
   | .builtin _ args _ _ => args.foldl (fun acc x => exprsOfExpr x acc) acc
   | .compoundLit _ steps => steps.foldl (fun acc s => exprsOfStep s acc) acc
@@ -367,7 +371,7 @@ with an effect. -/
 partial def hasEffect (ro : Std.HashSet String) (e : Expr) : Bool :=
   match e.node with
   | .assign .. | .compoundAssign .. | .ptrCompoundAssign .. | .intPtrAddAssign .. | .incDec .. | .ptrIncDec ..
-  | .vaArg _ | .stmtExpr .. => true
+  | .vmPtrCompoundAssign .. | .vmPtrIncDec .. | .vlaBoundExpr .. | .vaArg _ | .stmtExpr .. => true
   | .call fn args _ =>
     (match directCallee? fn with
       | some s => !ro.contains s
@@ -416,6 +420,10 @@ partial def exprReadOnly (pure ro : Std.HashSet String) (e : Expr) : Bool :=
   | .assign l r | .compoundAssign _ _ l r _ _ _ _ | .ptrCompoundAssign l r _ _ | .intPtrAddAssign l r _ _ =>
     localPath pure l && ex r
   | .incDec _ _ l _ _ _ | .ptrIncDec _ _ l _ => localPath pure l
+  | .vmPtrCompoundAssign l r sz _ => localPath pure l && ex r && ex sz
+  | .vmPtrIncDec _ _ l sz => localPath pure l && ex sz
+  -- The store to the hidden bound, an automatic object of the function.
+  | .vlaBoundExpr _ x r => ex x && ex r
   | .vaArg _ => false
   | .call fn args _ =>
     (match directCallee? fn with
@@ -1302,10 +1310,20 @@ inductive Plan where
   | node (e : Expr) (kids : Array Plan)
   deriving Inhabited
 
+/-- Whether `e` is a `vlaSizeof`, whose size expression only reads hidden
+bounds and constants. -/
+def isVlaSizeof (e : Expr) : Bool := e.node matches .vlaSizeof ..
+
 /-- The operands of `e` when it only combines their values, accessing no
-memory itself. -/
+memory itself. A `vlaBoundExpr` of a `sizeof` type name (whose `rest` is the
+`vlaSizeof`) is flattened through its size too, so that the calls of the
+size and of sibling operands interleave (C11 6.5.2.2p10); its store and
+`rest` run once the size is computed (`runPlan`). Its store is to a hidden
+bound and `rest` reads only bounds, so no other evaluation conflicts with
+them. -/
 def combinerKids? (e : Expr) : Option (Array Expr) :=
   match e.node with
+  | .vlaBoundExpr _ s r => if isVlaSizeof r then some #[s] else none
   | .arith _ _ a b _ | .cmp _ _ a b _ => some #[a, b]
   | .ptrAdd a b _ _ | .ptrDiff a b _ => some #[a, b]
   | .vmPtrAdd a b c _ | .vmPtrDiff a b c => some #[a, b, c]
@@ -1326,6 +1344,7 @@ theorem sizeOf_lt_of_combinerKids {e : Expr} {kids : Array Expr} {k : Expr}
     | (subst h; simp at hk; simp at hn; (try rcases hk with rfl | rfl | rfl) <;> omega)
     | (rename_i ck _ _ _; cases ck <;> simp at h <;>
         (subst h; simp at hk; simp at hn; subst hk; omega))
+    | (obtain ⟨-, rfl⟩ := h; simp at hk; simp at hn; subst hk; omega)
 
 /-- Flatten `e`, appending its leaves to `leaves`. -/
 def mkPlan (e : Expr) (leaves : Array Expr) : Plan × Array Expr :=
@@ -1645,6 +1664,24 @@ nesting depth is less than 6 times the steps used plus 6. The entry points
 plus 8.
 -/
 
+/-- Set the hidden bound `b` to the size `n` (`Stmt.vlaBound`,
+`ExprNode.vlaBoundExpr`): C11 6.7.6.2p5 requires it to be positive; then
+the `[static n]` preconditions waiting for this bound are checked. -/
+def setBound (b : String) (n : Int) (loc : SrcPos) : M Unit := do
+  let t ← tgt
+  if n ≤ 0 then
+    ub "vla-size" loc s!"variable length array bound {n} is not positive"
+  if n > t.intMax t.sizeT then
+    ub "vla-size" loc s!"variable length array bound {n} is too large"
+  let lv ← localLV b loc
+  let _ ← writeLV lv (.int n) loc (init := true)
+  let pend := (← get).frame.staticChecks
+  if !pend.isEmpty then
+    let pend := pend.map fun (nm, k, ty, v, l, bs) => (nm, k, ty, v, l, bs.filter (· != b))
+    modify fun s => { s with frame := { s.frame with staticChecks := pend.filter (!·.2.2.2.2.2.isEmpty) } }
+    for (nm, k, ty, v, l, bs) in pend do
+      if bs.isEmpty then checkStaticMin nm k ty v l
+
 namespace Fuel
 
 mutual
@@ -1797,7 +1834,13 @@ def runPlan (dn : Nat) (vals : Array Value) (pl : Plan) : M Value := do
   | .node e kids =>
     tick
     let vs ← kids.mapM (runPlan dn vals)
-    combine e vs
+    match e.node with
+    -- The bound of a `sizeof` type name, once its size is computed: the
+    -- store, then the size of the type (`combinerKids?`).
+    | .vlaBoundExpr bd se r =>
+      setBound bd (← forceInt vs[0]! none se.loc) se.loc
+      evalRV dn r
+    | _ => combine e vs
 termination_by structural dn
 
 /-- The value of an expression. -/
@@ -1947,6 +1990,41 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     let q ← asPtr old loc
     let new ← store lv (.ptr (← ptrAddBytes q (if inc then sz else -(sz : Int)) loc)) (a, b) loc
     return if pre then new else old
+  | .vmPtrCompoundAssign lhs ie se sub =>
+    -- One read-modify-write of `lhs`, scaled by the run-time element
+    -- size: the operands (the object `lhs` designates, `idx` and the size)
+    -- are evaluated unsequenced, then `lhs` is read and stored, so a call
+    -- in `idx`, whose value the store needs, comes before the read too
+    -- (6.5.16.2p3). The read is unsequenced with the operands' side
+    -- effects, as the store is.
+    let (rs, a, b) ← unseq loc #[lhs, ie, se] #[do return { lv := ← evalLV dn lhs },
+        do return { v := ← evalRV dn ie }, do return { v := ← evalRV dn se }] (readsFirst := true)
+    let some lv := rs[0]!.lv | internal loc "compound assignment"
+    let r0 := (← get).log.size
+    let old ← readLV lv loc
+    checkUnseq loc (a, b) (r0, (← get).log.size)
+    let q ← asPtr old loc
+    let i ← forceInt rs[1]!.v none loc
+    let sz ← forceInt rs[2]!.v none loc
+    store lv (.ptr (← ptrAddBytes q ((if sub then -i else i) * sz) loc)) (a, b) loc
+  | .vmPtrIncDec pre inc lhs se =>
+    let (rs, a, b) ← unseq loc #[lhs, se] #[do
+        let lv ← evalLV dn lhs
+        return { lv := lv, v := ← readLV lv loc }, do return { v := ← evalRV dn se }]
+        (readsFirst := true)
+    let some lv := rs[0]!.lv | internal loc "increment"
+    let old := rs[0]!.v
+    let q ← asPtr old loc
+    let sz ← forceInt rs[1]!.v none loc
+    let new ← store lv (.ptr (← ptrAddBytes q (if inc then sz else -sz) loc)) (a, b) loc
+    return if pre then new else old
+  | .vlaBoundExpr bd se rest =>
+    -- The bound of a type name (C11 6.7.6.2p5), sequenced before `rest`
+    -- as the left operand of a comma is.
+    let st := (← get).log.size
+    setBound bd (← forceInt (← evalRV dn se) none se.loc) se.loc
+    settle st
+    evalRV dn rest
   | .call fn args fnType =>
     -- `__builtin_va_arg_pack()` as the last argument: the variadic
     -- arguments of the enclosing function's call are passed in its place.
@@ -2537,21 +2615,7 @@ def exec (dn : Nat) (st : Stmt) : M Flow := do
   | .null | .pragma _ => return .normal
   | .vlaBound b e =>
     -- C11 6.7.6.2p5: the size must be greater than zero.
-    let t ← tgt
-    let n ← forceInt (← fullExpr dn e) none e.loc
-    if n ≤ 0 then
-      ub "vla-size" e.loc s!"variable length array bound {n} is not positive"
-    if n > t.intMax t.sizeT then
-      ub "vla-size" e.loc s!"variable length array bound {n} is too large"
-    let lv ← localLV b e.loc
-    let _ ← writeLV lv (.int n) e.loc (init := true)
-    -- The `[static n]` preconditions waiting for this bound.
-    let pend := (← get).frame.staticChecks
-    if !pend.isEmpty then
-      let pend := pend.map fun (nm, k, ty, v, l, bs) => (nm, k, ty, v, l, bs.filter (· != b))
-      modify fun s => { s with frame := { s.frame with staticChecks := pend.filter (!·.2.2.2.2.2.isEmpty) } }
-      for (nm, k, ty, v, l, bs) in pend do
-        if bs.isEmpty then checkStaticMin nm k ty v l
+    setBound b (← forceInt (← fullExpr dn e) none e.loc) e.loc
     return .normal
   | .vlaAlloc name size align =>
     let t ← tgt

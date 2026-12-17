@@ -98,6 +98,9 @@ partial def markN : ExprNode → ExprNode
   | .intPtrAddAssign a p sz fc => .intPtrAddAssign (markE a) (markE p) sz fc
   | .incDec pre inc e k ct fe => .incDec pre inc (markE e) k ct fe
   | .ptrIncDec pre inc e sz => .ptrIncDec pre inc (markE e) sz
+  | .vmPtrCompoundAssign a i sz sub => .vmPtrCompoundAssign (markE a) (markE i) (markE sz) sub
+  | .vmPtrIncDec pre inc e sz => .vmPtrIncDec pre inc (markE e) (markE sz)
+  | .vlaBoundExpr b x r => .vlaBoundExpr b (markE x) (markE r)
   | .call fn args ft => .call (markE fn) (args.map markE) ft
   | .builtin b args n fe => .builtin b (args.map markE) n fe
   | .vaArg e => .vaArg (markE e)
@@ -231,8 +234,9 @@ partial def evE (deep : Bool) (e : Expr) (acc : Evidence) : Evidence :=
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _
   | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
-  | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ => evE deep b (evE deep a acc)
-  | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b
+  | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _
+  | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b => evE deep b (evE deep a acc)
+  | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b | .vmPtrCompoundAssign c a b _
   | .atomicCompareExchange c a b .. => evE deep b (evE deep a (evE deep c acc))
   | .call f args _ => args.foldl (fun acc x => evE deep x acc) (evE deep f acc)
   | .builtin _ args _ _ => args.foldl (fun acc x => evE deep x acc) acc

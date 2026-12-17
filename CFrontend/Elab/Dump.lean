@@ -92,9 +92,11 @@ partial def exprAtomics (acc : Array String) (e : Expr) : Array String :=
   | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ | .atomicLoad x _ => exprAtomics acc x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
   | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
-  | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
+  | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _
+  | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
     exprAtomics (exprAtomics acc a) b
-  | .cond c a b | .atomicCompareExchange c a b .. | .vmPtrAdd c a b _ | .vmPtrDiff c a b =>
+  | .cond c a b | .atomicCompareExchange c a b .. | .vmPtrAdd c a b _ | .vmPtrDiff c a b
+  | .vmPtrCompoundAssign c a b _ =>
     exprAtomics (exprAtomics (exprAtomics acc c) a) b
   | .call f args _ => args.foldl exprAtomics (exprAtomics acc f)
   | .builtin _ args _ _ => args.foldl exprAtomics acc

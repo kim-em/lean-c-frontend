@@ -77,6 +77,9 @@ partial def node (f : Renaming) : ExprNode → ExprNode
   | .intPtrAddAssign a p sz fc => .intPtrAddAssign (expr f a) (expr f p) sz fc
   | .incDec pre inc e k ct fa => .incDec pre inc (expr f e) k ct fa
   | .ptrIncDec pre inc e sz => .ptrIncDec pre inc (expr f e) sz
+  | .vmPtrCompoundAssign a i sz sub => .vmPtrCompoundAssign (expr f a) (expr f i) (expr f sz) sub
+  | .vmPtrIncDec pre inc e sz => .vmPtrIncDec pre inc (expr f e) (expr f sz)
+  | .vlaBoundExpr b x r => .vlaBoundExpr b (expr f x) (expr f r)
   | .call fn args ft => .call (expr f fn) (args.map (expr f)) ft
   | .builtin b args n fa => .builtin b (args.map (expr f)) n fa
   | .vaArg e => .vaArg (expr f e)

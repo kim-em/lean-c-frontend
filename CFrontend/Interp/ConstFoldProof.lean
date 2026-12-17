@@ -763,7 +763,8 @@ theorem planOK_node2 (Γ : Check.Env) (e a b : Expr) (wa wb w : Value)
     (hp : ∀ ls, mkPlan e ls =
       (.node e #[(mkPlan a ls).1, (mkPlan b (mkPlan a ls).2).1], (mkPlan b (mkPlan a ls).2).2))
     (hsz : sz a + sz b < sz e) (ha : PlanOK Γ a wa) (hb : PlanOK Γ b wb)
-    (hc : ∀ s : IState, s.ctx.prog = Γ.prog → s.ctx.target = Γ.target → combine e #[wa, wb] s = .ok w s) :
+    (hc : ∀ s : IState, s.ctx.prog = Γ.prog → s.ctx.target = Γ.target → combine e #[wa, wb] s = .ok w s)
+    (hnb : ∀ bd se r, e.node ≠ .vlaBoundExpr bd se r := by intros; simp [Expr.node]) :
     PlanOK Γ e w := by
   intro ls
   obtain ⟨La, hla, hpa, hsa, hra⟩ := ha ls
@@ -796,7 +797,8 @@ theorem planOK_node2 (Γ : Check.Env) (e a b : Expr) (wa wb w : Value)
     simp only [bind_apply, tick_ok s hf1, mapM_two, hra']
     simp only [Nat.sub_sub] at hrb'
     simp only [Nat.sub_sub, hrb', pure_apply]
-    exact hc _ hpr htg
+    generalize e.node = nd at hnb ⊢
+    cases nd <;> first | exact absurd rfl (hnb _ _ _) | exact hc _ hpr htg
 
 theorem sum_range_getElem! {α : Type} [Inhabited α] (L : List α) (f : α → Nat) :
     ((List.range L.length).map (fun i => f L[i]!)).sum = (L.map f).sum := by
@@ -978,7 +980,8 @@ theorem evalOperands_one (Γ : Check.Env) (a : Expr) (wa : Value) (ha : PlanOK �
 theorem planOK_node1 (Γ : Check.Env) (e x : Expr) (wx w : Value)
     (hp : ∀ ls, mkPlan e ls = (.node e #[(mkPlan x ls).1], (mkPlan x ls).2))
     (hsz : sz x < sz e) (hx : PlanOK Γ x wx)
-    (hc : ∀ s : IState, s.ctx.prog = Γ.prog → s.ctx.target = Γ.target → combine e #[wx] s = .ok w s) :
+    (hc : ∀ s : IState, s.ctx.prog = Γ.prog → s.ctx.target = Γ.target → combine e #[wx] s = .ok w s)
+    (hnb : ∀ bd se r, e.node ≠ .vlaBoundExpr bd se r := by intros; simp [Expr.node]) :
     PlanOK Γ e w := by
   intro ls
   obtain ⟨L, hl, hpl, hsl, hrl⟩ := hx ls
@@ -990,7 +993,8 @@ theorem planOK_node1 (Γ : Check.Env) (e x : Expr) (wx w : Value)
   refine ⟨1 + c, by omega, ?_⟩
   rw [hp, Fuel.runPlan]
   simp only [bind_apply, tick_ok s hf1, mapM_one, hr, pure_apply, Nat.sub_sub]
-  exact hc _ hpr htg
+  generalize e.node = nd at hnb ⊢
+  cases nd <;> first | exact absurd rfl (hnb _ _ _) | exact hc _ hpr htg
 
 /-- A floating constant (the operand of a cast to an integer type). -/
 theorem evals_float (Γ : Check.Env) (b : FloatBits) (X : QualType) (c : ValueCat) (l : SrcPos) :

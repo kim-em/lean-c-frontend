@@ -790,6 +790,43 @@ requirement `hardwarefloat`).
   prints the array declarator again. An array length above `PTRDIFF_MAX`
   is now rejected also with a variable length array element
   (`decl.array-too-large`, as by GCC).
+- Variably modified types (#142, #161; three new `ExprNode`
+  constructors, in place in version 1 under decision 36; `docs/AST.md`,
+  *Variably modified types*). A `match` on `ExprNode` needs three new
+  cases:
+  - `vmPtrCompoundAssign lhs idx elemSize subtract` and `vmPtrIncDec pre
+    inc lhs elemSize`: `p += n`, `p -= n`, `++` and `--` on a pointer to a
+    variable length array, as `ptrCompoundAssign` and `ptrIncDec` but
+    scaled by the run-time `elemSize` expression (as `vmPtrAdd`): one
+    read-modify-write of `lhs`, a single evaluation with respect to an
+    indeterminately sequenced call (C17 6.5.2.4p2, 6.5.16.2p3). Before,
+    they were an assignment of a `vmPtrAdd` (`p = p + n`, and for an
+    lvalue other than a named object `((void)(T **){&lv}, *t = *t +
+    n)`), whose read and store a call could separate. JSON kinds
+    `vmPtrCompoundAssign` (`lhs`, `idx`, `elemSize`, `subtract`) and
+    `vmPtrIncDec` (`pre`, `inc`, `lhs`, `elemSize`), with `elemSize` an
+    expression.
+  - `vlaBoundExpr bound size rest`: the bound of a variable length array in
+    a type name inside an expression (`sizeof (int[e])`, a cast, a compound
+    literal or `va_arg` type): `size` is stored in the hidden `bound`, as
+    by a `vlaBound` statement, then `rest` gives the value. It is an
+    ordinary subexpression of the enclosing expression (C17 6.5p2, p3): in
+    `sizeof (int[i++]) + i` the increment and the read of `i` are
+    unsequenced (the interpreter now reports `ub unsequenced`). Before,
+    the bounds were set by a synthesised statement expression,
+    `(({ __vla_bound.N = e; }), rest)`, which a consumer could not tell
+    from one the program wrote. The evaluation of a `typeof` operand of
+    variably modified type in such a type name is still
+    `(({ (void) y; })), rest`. JSON kind `vlaBoundExpr` (`bound`, `size`,
+    `rest`).
+
+  `WellTyped` has a rule for each (`ExprWT.vmPtrCompoundAssign`,
+  `vmPtrIncDec`, `vlaBoundExpr`), and the checker and its soundness proof
+  cover them. `--emit=c` prints the first two as the operators, and a
+  `vlaBoundExpr` as `((__vla_bound_N = e), rest)`, which elaborates to it
+  again (a comma whose left operand assigns a `size_t` local named
+  `__vla_bound...`, in the reserved name space, sets that bound); with the
+  `vla` profile, none of the three appears.
 - Variably modified types (#141, #150; no AST change): `sizeof *p` (and
   `sizeof (*p)[0]`) of a variable length array now evaluates its operand
   when the pointer `p` is volatile, since reading it is a side effect, as

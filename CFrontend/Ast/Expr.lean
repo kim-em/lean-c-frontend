@@ -770,6 +770,19 @@ inductive ExprNode where
   types*). An operand expression that is evaluated is a `comma` before
   this node. -/
   | vlaSizeof (operand : QualType) (size : Expr)
+  /-- The evaluation of the size expression of a variable length array in
+  a type name inside an expression (a `sizeof`, cast, compound literal or
+  `va_arg` type, C11 6.7.6.2p5), then `rest`, the expression that uses the
+  type: `size`, an rvalue of promoted integer type whose value must be
+  positive (otherwise the behaviour is undefined), is stored, converted to
+  `size_t`, in the hidden object `bound` (a `size_t` local of an enclosing
+  block), and the value of `rest` (whose type and category the node has)
+  is the result. The evaluation of `size` and the store are sequenced
+  before `rest`, as the left operand of a `comma` is; unlike a statement
+  expression, the node is an ordinary subexpression of the enclosing
+  expression (6.5p2, p3): nothing else in it is sequenced with respect to
+  `size` (`docs/AST.md`, *Variably modified types*). -/
+  | vlaBoundExpr (bound : String) (size rest : Expr)
   /-- A conversion of `e` to the node's type. `fromCast` says whether it is
   the conversion of a cast expression (C11 6.5.4) as written, `(T)e`: each
   cast expression is exactly one conversion node with `fromCast` (an
@@ -856,6 +869,16 @@ inductive ExprNode where
     (fenvAccess : Bool)
   /-- `++`/`--` on a pointer lvalue. -/
   | ptrIncDec (pre inc : Bool) (lhs : Expr) (elemSize : Nat)
+  /-- `lhs += idx` or `lhs -= idx` (`subtract`) on a pointer to a variable
+  length array type: as `ptrCompoundAssign`, scaled by the value of
+  `elemSize`, as for `vmPtrAdd`. One read-modify-write of `lhs`, which is
+  evaluated once (C11 6.5.16.2p3); `elemSize`, which reads the saved bounds,
+  is unsequenced with the operands, as they are with each other. -/
+  | vmPtrCompoundAssign (lhs idx : Expr) (elemSize : Expr) (subtract : Bool)
+  /-- `++`/`--`, prefix or postfix, on a pointer to a variable length array
+  type: as `ptrIncDec`, scaled by the value of `elemSize`, as for
+  `vmPtrAdd`. One read-modify-write of `lhs` (6.5.2.4p2, 6.5.3.1p2). -/
+  | vmPtrIncDec (pre inc : Bool) (lhs : Expr) (elemSize : Expr)
   /-- A call. `fnType` is the callee's function type; arguments are
   converted to the parameter types, and arguments from position
   `fnType.params.length` on are variadic, already default-promoted. -/
@@ -1120,6 +1143,10 @@ def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
     Expr.namesLocal P a || Expr.namesLocal P b
   | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
     Expr.namesLocal P a || Expr.namesLocal P b || Expr.namesLocal P c
+  | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
+    Expr.namesLocal P a || Expr.namesLocal P b
+  | .vmPtrCompoundAssign a b c _ =>
+    Expr.namesLocal P a || Expr.namesLocal P b || Expr.namesLocal P c
   | .atomicFence _ | .atomicSignalFence _ => false
   | .call f ⟨args⟩ _ => Expr.namesLocal P f || Expr.namesLocalL P args
   | .builtin _ ⟨args⟩ _ _ => Expr.namesLocalL P args
@@ -1173,6 +1200,10 @@ def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
   | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
     Expr.namesGlobal P a || Expr.namesGlobal P b
   | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
+    Expr.namesGlobal P a || Expr.namesGlobal P b || Expr.namesGlobal P c
+  | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
+    Expr.namesGlobal P a || Expr.namesGlobal P b
+  | .vmPtrCompoundAssign a b c _ =>
     Expr.namesGlobal P a || Expr.namesGlobal P b || Expr.namesGlobal P c
   | .atomicFence _ | .atomicSignalFence _ => false
   | .call f ⟨args⟩ _ => Expr.namesGlobal P f || Expr.namesGlobalL P args

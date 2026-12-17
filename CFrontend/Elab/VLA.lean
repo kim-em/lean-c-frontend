@@ -39,52 +39,57 @@ def after (live : Live) : Stmt → Live
 
 /-- Apply `g` to the body of every statement expression in an expression
 (not inside the bodies themselves: `g` handles those), in evaluation-tree
-order. -/
-partial def exprM {m : Type → Type} [Monad m] (g : Array Stmt → m (Array Stmt)) : Expr → m Expr
-  | .mk n ty cat loc => return .mk (← nodeM g n) ty cat loc
+order, and `ob` to the bound of every `vlaBoundExpr` (outside them). -/
+partial def exprM {m : Type → Type} [Monad m] (g : Array Stmt → m (Array Stmt))
+    (ob : String → m Unit := fun _ => pure ()) : Expr → m Expr
+  | .mk n ty cat loc => return .mk (← nodeM g ob n) ty cat loc
 where
-  nodeM (g : Array Stmt → m (Array Stmt)) : ExprNode → m ExprNode
+  nodeM (g : Array Stmt → m (Array Stmt)) (ob : String → m Unit) : ExprNode → m ExprNode
     | n@(.var _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst _ _) | n@(.stringLit _)
     | n@(.atomicFence _) | n@(.atomicSignalFence _) | n@(.sizeofType ..) | n@(.alignofType ..) => pure n
-    | .conv k e c fa => return .conv k (← exprM g e) c fa
-    | .vlaSizeof t e => return .vlaSizeof t (← exprM g e)
-    | .unary op k e => return .unary op k (← exprM g e)
-    | .logNot e => return .logNot (← exprM g e)
-    | .arith op k a b fa => return .arith op k (← exprM g a) (← exprM g b) fa
-    | .cmp op k a b fa => return .cmp op k (← exprM g a) (← exprM g b) fa
-    | .ptrAdd p i sz sub => return .ptrAdd (← exprM g p) (← exprM g i) sz sub
-    | .ptrDiff a b sz => return .ptrDiff (← exprM g a) (← exprM g b) sz
-    | .vmPtrAdd p i sz sub => return .vmPtrAdd (← exprM g p) (← exprM g i) (← exprM g sz) sub
-    | .vmPtrDiff a b sz => return .vmPtrDiff (← exprM g a) (← exprM g b) (← exprM g sz)
-    | .logAnd a b => return .logAnd (← exprM g a) (← exprM g b)
-    | .logOr a b => return .logOr (← exprM g a) (← exprM g b)
-    | .cond c a b => return .cond (← exprM g c) (← exprM g a) (← exprM g b)
-    | .comma a b => return .comma (← exprM g a) (← exprM g b)
-    | .deref e sb => return .deref (← exprM g e) sb
-    | .addrOf e => return .addrOf (← exprM g e)
-    | .member e c i => return .member (← exprM g e) c i
-    | .bitField e c i => return .bitField (← exprM g e) c i
-    | .complexPart im e => return .complexPart im (← exprM g e)
-    | .assign a b => return .assign (← exprM g a) (← exprM g b)
-    | .compoundAssign op k a b ct ck bk fa => return .compoundAssign op k (← exprM g a) (← exprM g b) ct ck bk fa
-    | .ptrCompoundAssign a i sz sub => return .ptrCompoundAssign (← exprM g a) (← exprM g i) sz sub
-    | .intPtrAddAssign a p sz fc => return .intPtrAddAssign (← exprM g a) (← exprM g p) sz fc
-    | .incDec pre inc e k ct fa => return .incDec pre inc (← exprM g e) k ct fa
-    | .ptrIncDec pre inc e sz => return .ptrIncDec pre inc (← exprM g e) sz
-    | .call fn args ft => return .call (← exprM g fn) (← args.mapM (exprM g)) ft
-    | .builtin b args n fa => return .builtin b (← args.mapM (exprM g)) n fa
-    | .vaArg e => return .vaArg (← exprM g e)
-    | .compoundLit n steps => return .compoundLit n (← steps.mapM (stepM g))
+    | .conv k e c fa => return .conv k (← exprM g ob e) c fa
+    | .vlaSizeof t e => return .vlaSizeof t (← exprM g ob e)
+    | .unary op k e => return .unary op k (← exprM g ob e)
+    | .logNot e => return .logNot (← exprM g ob e)
+    | .arith op k a b fa => return .arith op k (← exprM g ob a) (← exprM g ob b) fa
+    | .cmp op k a b fa => return .cmp op k (← exprM g ob a) (← exprM g ob b) fa
+    | .ptrAdd p i sz sub => return .ptrAdd (← exprM g ob p) (← exprM g ob i) sz sub
+    | .ptrDiff a b sz => return .ptrDiff (← exprM g ob a) (← exprM g ob b) sz
+    | .vmPtrAdd p i sz sub => return .vmPtrAdd (← exprM g ob p) (← exprM g ob i) (← exprM g ob sz) sub
+    | .vmPtrDiff a b sz => return .vmPtrDiff (← exprM g ob a) (← exprM g ob b) (← exprM g ob sz)
+    | .logAnd a b => return .logAnd (← exprM g ob a) (← exprM g ob b)
+    | .logOr a b => return .logOr (← exprM g ob a) (← exprM g ob b)
+    | .cond c a b => return .cond (← exprM g ob c) (← exprM g ob a) (← exprM g ob b)
+    | .comma a b => return .comma (← exprM g ob a) (← exprM g ob b)
+    | .deref e sb => return .deref (← exprM g ob e) sb
+    | .addrOf e => return .addrOf (← exprM g ob e)
+    | .member e c i => return .member (← exprM g ob e) c i
+    | .bitField e c i => return .bitField (← exprM g ob e) c i
+    | .complexPart im e => return .complexPart im (← exprM g ob e)
+    | .assign a b => return .assign (← exprM g ob a) (← exprM g ob b)
+    | .compoundAssign op k a b ct ck bk fa => return .compoundAssign op k (← exprM g ob a) (← exprM g ob b) ct ck bk fa
+    | .ptrCompoundAssign a i sz sub => return .ptrCompoundAssign (← exprM g ob a) (← exprM g ob i) sz sub
+    | .intPtrAddAssign a p sz fc => return .intPtrAddAssign (← exprM g ob a) (← exprM g ob p) sz fc
+    | .incDec pre inc e k ct fa => return .incDec pre inc (← exprM g ob e) k ct fa
+    | .ptrIncDec pre inc e sz => return .ptrIncDec pre inc (← exprM g ob e) sz
+    | .vmPtrCompoundAssign a i sz sub =>
+      return .vmPtrCompoundAssign (← exprM g ob a) (← exprM g ob i) (← exprM g ob sz) sub
+    | .vmPtrIncDec pre inc e sz => return .vmPtrIncDec pre inc (← exprM g ob e) (← exprM g ob sz)
+    | .vlaBoundExpr b x r => do ob b; return .vlaBoundExpr b (← exprM g ob x) (← exprM g ob r)
+    | .call fn args ft => return .call (← exprM g ob fn) (← args.mapM (exprM g ob)) ft
+    | .builtin b args n fa => return .builtin b (← args.mapM (exprM g ob)) n fa
+    | .vaArg e => return .vaArg (← exprM g ob e)
+    | .compoundLit n steps => return .compoundLit n (← steps.mapM (stepM g ob))
     | .stmtExpr ls body v =>
-      return .stmtExpr ls (← g body) (← v.mapM (exprM g))
-    | .atomicLoad o mo => return .atomicLoad (← exprM g o) mo
-    | .atomicStore o v mo => return .atomicStore (← exprM g o) (← exprM g v) mo
-    | .atomicExchange o v mo => return .atomicExchange (← exprM g o) (← exprM g v) mo
-    | .atomicRMW op o v old mo => return .atomicRMW op (← exprM g o) (← exprM g v) old mo
+      return .stmtExpr ls (← g body) (← v.mapM (exprM g ob))
+    | .atomicLoad o mo => return .atomicLoad (← exprM g ob o) mo
+    | .atomicStore o v mo => return .atomicStore (← exprM g ob o) (← exprM g ob v) mo
+    | .atomicExchange o v mo => return .atomicExchange (← exprM g ob o) (← exprM g ob v) mo
+    | .atomicRMW op o v old mo => return .atomicRMW op (← exprM g ob o) (← exprM g ob v) old mo
     | .atomicCompareExchange o e d w s f =>
-      return .atomicCompareExchange (← exprM g o) (← exprM g e) (← exprM g d) w s f
-  stepM (g : Array Stmt → m (Array Stmt)) : InitStep → m InitStep
-    | .store p v => return .store p (← exprM g v)
+      return .atomicCompareExchange (← exprM g ob o) (← exprM g ob e) (← exprM g ob d) w s f
+  stepM (g : Array Stmt → m (Array Stmt)) (ob : String → m Unit) : InitStep → m InitStep
+    | .store p v => return .store p (← exprM g ob v)
     | s => pure s
 
 /-- Rewrite the statements of a body, threading the scope: `jump live s`
@@ -92,7 +97,7 @@ rewrites a `goto` (the only statement it is given) at scope `live`. -/
 partial def stmtM {m : Type → Type} [Monad m] (onLabel : String → Live → m Unit)
     (onGoto : Live → String → m Stmt) (live : Live) : Stmt → m Stmt
   | .expr e => return .expr (← ex live e)
-  | .init n steps => return .init n (← steps.mapM (exprM.stepM (body live)))
+  | .init n steps => return .init n (← steps.mapM (exprM.stepM (body live) (fun _ => pure ())))
   | .block ls b => return .block ls (← body live b)
   | .ite c t e => return .ite (← ex live c) (← stmtM onLabel onGoto live t) (← stmtM onLabel onGoto live e)
   | .while c b => return .while (← ex live c) (← stmtM onLabel onGoto live b)
@@ -110,7 +115,7 @@ partial def stmtM {m : Type → Type} [Monad m] (onLabel : String → Live → m
   | .vlaExit ns j => return .vlaExit ns (← stmtM onLabel onGoto live j)
   | s => pure s
 where
-  ex (live : Live) (e : Expr) : m Expr := exprM (body live) e
+  ex (live : Live) (e : Expr) : m Expr := exprM (body live) (fun _ => pure ()) e
   body (live : Live) (ss : Array Stmt) : m (Array Stmt) := do
     let mut out := #[]
     let mut l := live
@@ -135,16 +140,17 @@ def placeGotoFrees (body : Stmt) : Stmt :=
     if frees.isEmpty then .goto n else .vlaExit frees (.goto n)
   Id.run (stmtM (fun _ _ => pure ()) onGoto [] body)
 
-/-- The bounds that statements set, in them and in the statement
-expressions inside their expressions. -/
+/-- The bounds that statements set, in them, in the `vlaBoundExpr`s of
+their expressions and in the statement expressions inside those. -/
 partial def boundsIn (ss : Array Stmt) : Std.HashSet String :=
   (go ss).run {} |>.2
 where
   go (ss : Array Stmt) : StateM (Std.HashSet String) (Array Stmt) := do
+    let ob (b : String) : StateM (Std.HashSet String) Unit := modify (·.insert b)
     for s in ss do
       match s with
-      | .vlaBound b e => modify (·.insert b); let _ ← exprM go e
-      | .expr e => let _ ← exprM go e
+      | .vlaBound b e => ob b; let _ ← exprM go ob e
+      | .expr e => let _ ← exprM go ob e
       | _ => pure ()
     return ss
 

@@ -451,12 +451,12 @@ partial def bitsF : CType → List ProfileFeature
   | .function f => bitsF f.ret.ty ++ f.params.flatMap (bitsF ·.ty)
   | _ => []
 
-/-- A `stmtExpr` that only sets the bounds of a variably modified type name
-and evaluates the operands of its `typeof`s (`(({ bounds }), x)`,
-`Elab/Body.lean`, `afterBounds` and `boundStmts`) is part of the lowering
-of variable length arrays, not a statement expression of the source. -/
+/-- A `stmtExpr` that only evaluates the operand of a `typeof` in a
+variably modified type name (`(({ (void) y; })), x`, `Elab/Body.lean`,
+`afterBounds` and `boundStmts`) is part of the lowering of variable length
+arrays, not a statement expression of the source. -/
 def boundsOnly (body : Array Stmt) (v : Option Expr) : Bool :=
-  v.isNone && body.all fun s => s matches .vlaBound .. || s matches .expr (.mk (.conv .toVoid _ _ _) _ _ _)
+  v.isNone && body.all fun s => s matches .expr (.mk (.conv .toVoid _ _ _) _ _ _)
 
 /-- A `stmtExpr` that is the compare-exchange loop of a read-modify-write
 of an atomic object that is not lock-free (a `libatomic` call, then
@@ -488,6 +488,8 @@ partial def exprF (x : Expr) : List ProfileFeature :=
     | .atomicFence _ | .atomicSignalFence _ => [.atomics]
     | .vmPtrAdd a b c _ => .vla :: exprF a ++ exprF b ++ exprF c
     | .vmPtrDiff a b c => .vla :: exprF a ++ exprF b ++ exprF c
+    | .vmPtrCompoundAssign a b c _ => .vla :: exprF a ++ exprF b ++ exprF c
+    | .vmPtrIncDec _ _ a b | .vlaBoundExpr _ a b => .vla :: exprF a ++ exprF b
     | .conv _ a _ _ | .unary _ _ a | .logNot a | .deref a _ | .addrOf a | .member a _ _ | .bitField a _ _
     | .complexPart _ a | .vaArg a | .incDec _ _ a _ _ _ | .ptrIncDec _ _ a _ => exprF a
     | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
