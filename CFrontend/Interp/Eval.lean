@@ -1430,10 +1430,12 @@ partial def compatFn (p : Program) (f g : FunType) : Bool :=
   else true
 
 /-- Whether the default argument promotions (C11 6.5.2.2p6) leave `t`
-unchanged. -/
+unchanged (for an atomic type, its base). -/
 partial def promotionInvariant (p : Program) (t : CType) : Bool :=
   match t with
   | .float .float => false
+  -- An atomic type is as its base (`Elab.selfPromoting`).
+  | .atomic b _ _ => promotionInvariant p b
   | _ => match intKindOf? p t with
     | some k => !(k matches .bool | .char | .schar | .uchar | .short | .ushort)
     | none => true
