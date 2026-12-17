@@ -1253,7 +1253,12 @@ output, whatever the scheduling of parallel elaboration.
   several contributions, such as a tentative `static int x;` in both a
   system header and the primary source, which elaboration merges into
   one, keeps every contributing occurrence, so the compiler sees the
-  mixed origin and does not prune a user definition. Pinned elaboration's own
+  mixed origin and does not prune a user definition. It also returns
+  every occurrence with its role, user ones included, since a set of
+  system occurrences cannot show that a header also had a user
+  occurrence that left no AST node; the compiler's first-exit intake
+  rejects a header with both roles from that list (a `[from
+  lean-verified-c-compiler]` request on #236). Pinned elaboration's own
   system-header checks use the same occurrence-aware classification,
   not the presumed-name set (today `elaboratePreprocessed` passes
   `Syntax.systemFiles` to elaboration, so a system header that takes a
