@@ -64,12 +64,12 @@ theorem mayCall_of_form (p : Program) (P : Std.HashSet String) :
         (try simp only [Check.iceForm, Bool.false_eq_true, Bool.and_eq_true] at hf)
       · obtain ⟨⟨⟨hb, -⟩, -⟩, hx⟩ := hf
         have hmx := ih x (by simp at hs; omega) hx
-        cases b <;> simp [Builtin.bitWidth?] at hb <;> simp [hmx] <;> constructor <;> rfl
+        cases b <;> simp [Builtin.bitWidth?] at hb <;> simp [hmx] <;> and_intros <;> rfl
       · cases b <;> simp only [Check.iceForm, Bool.false_eq_true, Bool.and_eq_true] at hf
         obtain ⟨⟨⟨⟨⟨-, -⟩, -⟩, hz⟩, hx⟩, hy⟩ := hf
         have hmx := ih x (by simp at hs; omega) hx
         have hmy := ih y (by simp at hs; omega) hy
-        simp [hmx, hmy, hz]; constructor <;> rfl
+        simp [hmx, hmy, hz]; and_intros <;> rfl
     case conv k x _ _ =>
       revert hf
       split
@@ -85,6 +85,15 @@ theorem mayCall_of_form (p : Program) (P : Std.HashSet String) :
       all_goals
         apply ih _ (by omega)
         first | exact hf | exact hf.1 | exact hf.2 | exact hf.1.1 | exact hf.1.2 | exact hf.2.1 | exact hf.2.2
+
+/-- An arm that calls no function is evaluated as an rvalue (`armCarries`). -/
+theorem armCarries_of_mayCall (e : Expr) (h : mayCall {} e = false) : armCarries e = false := by
+  rcases e with ⟨node, T, cat, loc⟩
+  cases node <;> simp only [armCarries, Expr.node]
+  rename_i k x fc fe
+  rw [mayCall] at h
+  simp only [Expr.node] at h
+  simp [h]
 
 theorem iceVal_form (t : Target) (p : Program) :
     ∀ n (e : Expr) (v : Int), SizeOf.sizeOf e < n → Check.iceVal t p e = some v → Check.iceForm p e = true
@@ -1509,6 +1518,10 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
             simp only [bind_apply, tick_ok s (by omega), get_apply, Expr.node, Expr.loc, hec', truthOfE_int]
             rw [settle_with]
             simp only [show ((0 : Int) != 0) = false from rfl, Bool.false_eq_true, ↓reduceIte]
+            have hab : armCarries b = false := by
+              have := hm {}; rw [mayCall] at this; simp only [Expr.node, Bool.or_eq_false_iff] at this
+              exact armCarries_of_mayCall b this.2
+            simp only [hab, Bool.false_eq_true, ↓reduceIte]
             rw [heb']
             simp only [Nat.sub_sub, Nat.add_assoc]
           · simp at h
@@ -1524,6 +1537,10 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
             simp only [bind_apply, tick_ok s (by omega), get_apply, Expr.node, Expr.loc, hec', truthOfE_int]
             rw [settle_with]
             simp only [show (vc != 0) = true by simpa using hvc0, ↓reduceIte]
+            have haa : armCarries a = false := by
+              have := hm {}; rw [mayCall] at this; simp only [Expr.node, Bool.or_eq_false_iff] at this
+              exact armCarries_of_mayCall a this.1.2
+            simp only [haa, Bool.false_eq_true, ↓reduceIte]
             rw [hea']
             simp only [Nat.sub_sub, Nat.add_assoc]
           · simp at h
