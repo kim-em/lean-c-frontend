@@ -386,6 +386,30 @@ def gen_block_chain_params(n):
     return "\n".join(out) + "\n"
 
 
+def gen_global_refs(n):
+    """An object of a pointer type n/64 deep at file scope, and a function
+    that refers to it n times: the checker must find its type in the memo
+    of the program's types, not walk it, nor build a memo of it, at each
+    reference (quadratic, the review of the fix for issue #151)."""
+    return (f"int {'*' * (n // 64)}g;\nvoid f(void) {{\n" + "  (void)g;\n" * n + "}\n")
+
+
+def gen_block_vla_sizeof(n):
+    """32 functions without parameters, each declaring n/32 typedefs of
+    variable length arrays and taking sizeof the first n/32 times: the
+    checker must not scan the body for the bounds that the entry sets,
+    which only a parameter with a variable outermost bound looks up
+    (quadratic in the typedefs, the review of the fix for issue #151)."""
+    k = n // 32
+    out = ["extern int m;"]
+    for j in range(32):
+        out.append(f"void f{j}(void) {{")
+        out += [f"  typedef int T{i}[m];" for i in range(k)]
+        out += ["  (void)sizeof(T0);"] * k
+        out.append("}")
+    return "\n".join(out) + "\n"
+
+
 def gen_shared_tails(n):
     """Two functions, each declaring a typedef P of a pointer type n deep, a
     typedef A of _Atomic(P), an object of type A (the first function's) and
@@ -527,9 +551,11 @@ def gen_fenv_constants(n):
 
 # Shapes measured with an option other than the default emit, by name (or
 # with the default emit only, without a [json] variant: block-chain-params,
-# whose types block-shared-chain [json] tests the JSON encoder on).
+# whose types block-shared-chain [json] tests the JSON encoder on, and
+# global-refs and block-vla-sizeof, which test the checker).
 EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
-        "emit-c-fenv": ["--emit=c"], "block-chain-params": []}
+        "emit-c-fenv": ["--emit=c"], "block-chain-params": [], "global-refs": [],
+        "block-vla-sizeof": []}
 
 SHAPES = [
     # name, generator, sizes (doubling)
@@ -603,6 +629,8 @@ SHAPES = [
     # From 128000: the checker's phase is under MIN_MS below that (34 ms
     # at 128000 on an AMD EPYC 9R14 host).
     ("block-chain-params", gen_block_chain_params, [128000, 256000, 512000]),
+    ("global-refs", gen_global_refs, [16000, 32000, 64000]),
+    ("block-vla-sizeof", gen_block_vla_sizeof, [32000, 64000, 128000]),
 ]
 # Shapes measured with --emit=json only: they test the JSON encoder.
 JSON_ONLY = {"array-lengths", "block-deep-chains", "block-wide-params", "block-shared-chain",
@@ -618,6 +646,8 @@ COVERED = {
     "callback-globals": {"check"},
     "emit-c-fenv": {"serialise"},
     "block-chain-params": {"check"},
+    "global-refs": {"check"},
+    "block-vla-sizeof": {"check"},
     "block-deep-chains [json]": {"serialise"},
     "block-wide-params [json]": {"serialise"},
     "block-shared-chain [json]": {"serialise"},
@@ -941,6 +971,10 @@ def self_test():
         return compare_baseline(normalised(results, cal), file, model, long_phases(results))
     assert file["machines"]["CPU A"] == {"s": {"parse": 1.0}}, file
     assert file["default"] == {"s": {"parse": 1.4}}, file
+    # A shape in "default" only (a new shape's baseline from a development
+    # host) is kept when "default" is taken again; one a machine has is not.
+    kept = with_default(file["machines"], {"n": {"parse": 2.0}, "s": {"parse": 9.0}})
+    assert kept["default"] == {"s": {"parse": 1.4}, "n": {"parse": 2.0}}, kept
     # A slower model does not loosen another's baseline.
     assert cmp({"s": [(400, {"parse": 130.0})]}, "CPU A")[0], \
         "a 30% slowdown on one model passed against another model's baseline"
@@ -1006,12 +1040,29 @@ def max_merge(a, b):
     return out
 
 
-def with_default(machines):
-    """The baseline file of the per-machine baselines `machines`."""
+def with_default(machines, old_default=None):
+    """The baseline file of the per-machine baselines `machines`. A shape
+    in no machine's baseline keeps its value in `old_default` (the file's
+    "default" before): a new shape's baseline, taken on a development host,
+    until CI's are added from its logs."""
     default = {}
     for base in machines.values():
         default = max_merge(default, base)
+    for name, phases in (old_default or {}).items():
+        default.setdefault(name, phases)
     return {"default": default, "machines": machines}
+
+
+def old_default(path):
+    """The "default" of the baseline file `path`, for the shapes measured
+    now (`variants`; {} if it has none)."""
+    try:
+        with open(path) as f:
+            default = json.load(f).get("default", {})
+    except (OSError, ValueError):
+        return {}
+    shapes = {shape for shape, *_ in variants()}
+    return {k: v for k, v in default.items() if k in shapes}
 
 
 def measured_by_machine(lines):
@@ -1099,8 +1150,9 @@ def main():
                     {m: b for m, b in old.items() if m not in machines}
             except ValueError as e:
                 sys.exit(str(e))
+        keep = old_default(args[1])
         with open(args[1], "w") as f:
-            json.dump(with_default(machines), f, indent=2, sort_keys=True)
+            json.dump(with_default(machines, keep), f, indent=2, sort_keys=True)
             f.write("\n")
         print(f"wrote {args[1]} from {sum(len(ls) for ls in by.values())} runs on "
               f"{len(by)} machine models")
@@ -1119,8 +1171,9 @@ def main():
             except (OSError, ValueError):
                 machines = {}
             machines[model] = norm
+            keep = old_default(baseline_path)
             with open(baseline_path, "w") as f:
-                json.dump(with_default(machines), f, indent=2, sort_keys=True)
+                json.dump(with_default(machines, keep), f, indent=2, sort_keys=True)
                 f.write("\n")
             print(f"wrote {baseline_path} for {model!r}")
             return

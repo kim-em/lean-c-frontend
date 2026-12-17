@@ -262,6 +262,48 @@ def ask (D : DagProp) (q : Cache D) (c : CType) : Res D c :=
 
 theorem ask_eq (q : Cache D) (c : CType) : (ask D q c).1.1 = D.holds c := (ask D q c).2
 
+instance (x : Bool) : Subsingleton { b : Bool // b = x } :=
+  ⟨fun ⟨_, ha⟩ ⟨_, hb⟩ => by subst ha; subst hb; rfl⟩
+
+/-- A node's property from its children's. -/
+theorem DagProp.holds_step (D : DagProp) (c : CType)
+    (f : (d : { x // x ∈ D.children c }) → { b : Bool // b = D.holds d.1 }) :
+    (D.here c && (D.children c).attach.all fun d => (f d).1) = D.holds c := by
+  rw [D.holds_eq c]
+  congr 1
+  rw [Bool.eq_iff_iff]
+  simp only [List.all_eq_true, List.mem_attach, true_implies, Subtype.forall]
+  constructor
+  · intro h d hd
+    rw [← (f ⟨d, hd⟩).2]; exact h d hd
+  · intro h d hd
+    rw [(f ⟨d, hd⟩).2]; exact h d hd
+
+/-- `D.holds c`, through two memos, without adding to them: a node either
+has is not walked, and the others are walked as `holds` does. For a memo
+kept for many lookups (the checker's, `Ctx.tys`), which `query` would copy
+to add to at each lookup, and whose additions would be dropped. -/
+def Memo.peek (M N : Memo D) (c : CType) : { b : Bool // b = D.holds c } :=
+  withPtrAddr c (fun u =>
+    match h : M.1.get (key u) c with
+    | some b => ⟨b, M.get_eq h⟩
+    | none =>
+      match h' : N.1.get (key u) c with
+      | some b => ⟨b, N.get_eq h'⟩
+      | none => ⟨_, D.holds_step c fun d => Memo.peek M N d.1⟩)
+    (fun _ _ => Subsingleton.elim _ _)
+termination_by sizeOf c
+decreasing_by all_goals exact Nat.lt_of_le_of_lt (le_sizeSum d.2) (D.children_lt c)
+
+/-- `D.holds c`, through the memos `q` and `r` without adding to them
+(`Memo.peek`); a type of at most 16 nodes directly, as `ask`. -/
+def peek (D : DagProp) (q r : Cache D) (c : CType) : { b : Bool // b = D.holds c } :=
+  match h : D.shallow 16 [c] with
+  | some b => ⟨b, by simpa using D.shallow_eq 16 [c] b h⟩
+  | none => Squash.lift q fun M => Squash.lift r fun N => M.peek N c
+
+theorem peek_eq (q r : Cache D) (c : CType) : (peek D q r c).1 = D.holds c := (peek D q r c).2
+
 /-! ### Variably modified types -/
 
 /-- Variably modified types (C11 6.7.6p3): a variable length array type
