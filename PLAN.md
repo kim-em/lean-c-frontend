@@ -507,7 +507,10 @@ GNU extensions required for glibc and common code:
     `inPlace` (as `wrapped`, with the first operand sequenced before the
     second), which the interpreter and the compiler honour; the
     elaborator gives each template its own tag, and the printer prints
-    each tag as a template with that sequencing. An operand that creates
+    each tag as a template with that sequencing. A reconstructed helper
+    call also keeps the call's sequence point after its arguments (in
+    `i = (int)helper((float)i++, 100.0f)` it orders the increment before
+    the store), so it gets at least the `wrapped` tag, never `bare`. An operand that creates
     an object of the enclosing block (a compound literal, as in an
     inline-only body passing `*(p = &(const float){1})` and later
     reading `*p`) would have its lifetime shortened when the selected
@@ -1376,11 +1379,14 @@ output, whatever the scheduling of parallel elaboration.
   as well as elaboration's diagnostic. Fact collection, the strict pass
   included, is part of the shared replay path, so `elaborateBytes` on
   the returned `Env` regenerates the same facts, and the save-and-load
-  fixture compares a nonempty fact. With milestone 18's staged typing
-  (on `main`), typing carries the strict-pass outcome and these facts in
-  `TypedSource.Program`, so the pure `lower` reproduces the same AST
-  (a lenient typing result alone does not supply a strict run's
-  diagnostics, such as `sizeof(void)` rejected in a system header). The
+  fixture compares a nonempty fact. Milestone 16 records the
+  strict-pass outcome in the current, combined pipeline; when milestone
+  18 splits typing from lowering (its design is on `main`), typing must
+  carry that outcome and these facts in `TypedSource.Program`, so the
+  pure `lower` reproduces the same AST (a lenient typing result alone
+  does not supply a strict run's diagnostics, such as `sizeof(void)`
+  rejected in a system header). That is a milestone 18 obligation, not
+  a milestone 16 prerequisite. The
   exact list of facts and their encoding are agreed with the compiler
   before they are published, as the producer-first rule requires. `include_c` is built on it, and so is
   `lean-verified-c-compiler`'s pinned-environment `lean-cc -c` mode
@@ -1609,7 +1615,12 @@ for this repository go under `tests/` (Apache-2.0).
      `__lcf_fenv_r` wrapper (the discarded-division fixture) emits C,
      and reading it back under `--reject=stmt-expr` expects the profile
      diagnostic; its ordinary AST round trip uses the options without
-     that rejection.
+     that rejection. The AST and textual fixed-point checks for the
+     elementwise `__lcf_fenv_r` wrapper apply only to profiles that
+     reconstruct it; under the compiler's verified profile the wrapper
+     stays a statement expression, and the expected outcome there is the
+     profile diagnostic (with `--reject=stmt-expr`) or the unreconstructed
+     AST (without).
 7. **Robustness.**
    - Grammar-based generation of random, mostly ill-formed programs.
    - Token-level mutation (delete, duplicate, swap) of the corpus.
@@ -1892,7 +1903,13 @@ work in other repositories, so they take priority within its plan.
     (kim-em/lean-verified-c-compiler#253, which also aligns
     `hardwarefloat`) and its lvcc CFrontend repin PR (to be opened), and
     one that also loads `asm_extern` needs `asm_extern`'s
-    (kim-em/asm_extern#121). Exit criteria:
+    (kim-em/asm_extern#121) and one shared set of pins: #121 leaves
+    `asm_extern` on its own Kraken commit and on a `hardwarefloat`
+    without `X87.arithReg`, so a mixed workspace also needs
+    `asm_extern`'s `FloatBridge` ported to the compiler's
+    `hardwarefloat`, its replay pin aligned and one Kraken commit
+    (verified_extern#5's milestone 5 request), an adoption prerequisite,
+    not a publication gate. Exit criteria:
     - a file including headers from two roots, and using `__FILE__`,
       freezes to byte-identical literals in two runs and in two checkouts
       at different paths;
