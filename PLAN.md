@@ -460,8 +460,13 @@ GNU extensions required for glibc and common code:
     signalling NaN there still raises `FE_INVALID`.
     A template matches only if no operand refers to the template's own
     locals (an argument assigning to `__lcf_fenv_rN`, say), since the
-    reconstructed builtin call would lose that binding; a near-miss
-    fixture checks it. The flag a template's marker or helper name
+    reconstructed builtin call would lose that binding, and only if its
+    operands have no side effects: a statement-expression boundary
+    sequences a side effect in an operand against the enclosing
+    expression indeterminately (`docs/INTERP.md`), and a bare builtin
+    call would make the same accesses unsequenced. Near-miss fixtures
+    check both. (How the printer's own output for a side-effecting
+    operand round-trips is open for #195.) The flag a template's marker or helper name
     encodes must agree with the `FENV_ACCESS` scope it appears in, since
     the printer restores `FENV_ACCESS` at scope level and a disagreeing
     flag would change the surrounding arithmetic on read-back; a
@@ -661,8 +666,10 @@ the Lean code. The meaning of every node is defined by the interpreter (see
       the file on disk), they are the supplied bytes, so pure replay
       gives the same hash. `<stdin>` is buffered as bytes by the built-in
       preprocessor, and that buffer is hashed the same way. The hash is
-      absent only when the preprocessing route has no bytes for that file:
-      the external preprocessor. SHA-256 is
+      absent, and the expansion-site context unknown, whenever the
+      evidence is unavailable: on the external preprocessor's route, and
+      when a caller of `elaboratePreprocessed` supplies preprocessed text
+      without the original bytes or the expansion-site context. SHA-256 is
       a pure Lean implementation in `CFrontend`, with no new dependency,
       so `elaborate` and `include_c` compute the same values;
   - for thread-local objects, the requested TLS model;
@@ -1179,8 +1186,12 @@ output, whatever the scheduling of parallel elaboration.
   the system occurrence's definitions may be pruned. So every global
   definition in the frozen AST, synthetic ones included (file-scope
   compound literals, which have no `DeclLoc`), carries a pruning origin:
-  the occurrence of the file it was read from (root, root-relative path,
-  inclusion index) and that occurrence's role. Pinned elaboration's own
+  the occurrences of the files it was read from (root, root-relative
+  path, inclusion index), each with its role. A definition merged from
+  several contributions, such as a tentative `static int x;` in both a
+  system header and the primary source, which elaboration merges into
+  one, keeps every contributing occurrence, so the compiler sees the
+  mixed origin and does not prune a user definition. Pinned elaboration's own
   system-header checks use the same occurrence-aware classification,
   not the presumed-name set (today `elaboratePreprocessed` passes
   `Syntax.systemFiles` to elaboration, so a system header that takes a
@@ -1202,8 +1213,12 @@ output, whatever the scheduling of parallel elaboration.
   initialisers of automatic objects with a volatile part; and members'
   written alignment specifiers, which the AST's effective alignment
   does not keep). The checks and the pruning policy stay with the
-  compiler, which runs them over its pruned unit, as its source path
-  does, including their system-header exceptions. This frontend only
+  compiler, which runs each at the same stage as its source path does:
+  the whole-unit ones (GNU case ranges, constant-expression overflow,
+  which reach unused system-header definitions too) before pruning, and
+  the others (the volatile-designator check) after it, with their
+  system-header exceptions. So the facts are kept for every definition
+  of the unit, not only the kept ones. This frontend only
   records, in the frozen AST, the source facts each check needs: that a
   case range was written, a member's written alignment specifier, a
   designator list's written order, a folded remainder and so on. The
@@ -1668,6 +1683,10 @@ work in other repositories, so they take priority within its plan.
         declarator bound (not only inside the wrapper), and the bound
         fixture asserts the returned AST's flag and the textual fixed
         point;
+      - #195: how the printer's in-place form for an operand with side
+        effects reads back, given that recognition excludes such
+        operands (hoisting into an earlier statement, or another
+        refusal);
       - #192 (`include_c` and the freeze): the C normalization of
         Testing 6 drops the source-only intake facts, which JSON and the
         frozen literal keep exactly;
