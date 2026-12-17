@@ -3304,8 +3304,8 @@ the layouts are those of the original.
   `FENV_ACCESS`, and no statement of the entry before its `vlaBound`
   stays in the body (other than those setting the bounds of variably
   modified parameters, which their declarators print), and the body does
-  not refer to the bound. Otherwise, and for a K&R definition, the
-  parameter is printed in its adjusted form, `int *a` (`int *const a` for
+  not refer to the bound. Otherwise, and for a K&R definition printed
+  as a prototyped one (below), the parameter is printed in its adjusted form, `int *a` (`int *const a` for
   a K&R `int a[const n];`, in the parameter list, not as a local
   initialised from an incoming parameter), and the body sets
   the bound where the entry did, under a reserved name the elaborator
@@ -3354,14 +3354,18 @@ the layouts are those of the original.
   (*a_in)` does not read it), and the parameter declared in the body has
   the declared type; the declarators of later parameters refer to the
   incoming one, a volatile one through a volatile lvalue, `(*(__typeof__
-  (a_in) volatile *)&a_in)`, so that the access stays volatile. `va_start` names the incoming parameter. A K&R parameter of
-  variably modified type is printed as an incoming pointer to an
-  incomplete array (`int (*p_in)[]`), or, when more than one dimension is
-  variable, as `void *p_in` (a pointer to a function as `void (*)()`,
-  keeping the replaced return type when only one dimension varies),
-  declared in the body after its bounds are set:
-  `int (*p)[__vla_bound_N] = (int (*)[__vla_bound_N])p_in;`, before the
-  statements setting the bounds of later parameters, which may read it. A type name
+  (a_in) volatile *)&a_in)`, so that the access stays volatile. `va_start` names the incoming parameter. A K&R definition with a
+  parameter of variably modified type is printed in K&R form (#216): the
+  identifier list, then a declaration of each parameter with its declared
+  type, as above (`int f(a, n) int n; int a[2][(n)]; { ... }`, its
+  outermost bound kept, and a split one as `a_in`), the parameters without
+  bounds first and the others in the order the entry sets their bounds
+  (which is the order of their declarations, C11 6.9.1p9), so that it
+  elaborates to the same parameters and entry. The prototype declared
+  first has the incoming types with incomplete arrays (`int (*)[]`), or,
+  when more than one dimension is variable, with `[*]` bounds (`int
+  (*)[*][*]`), which are compatible with the declared ones
+  (`Elab.knrPrototypeParam`; `--emit=decls` lists it). A type name
   with bounds inside a parameter declarator's size expression is printed
   in the declarator by its size, `sizeof (char[(n)][4])`, or, in a cast or
   `typeof`, with its own size expressions in place of the bounds; the
@@ -3455,8 +3459,9 @@ the layouts are those of the original.
   makes it an inline definition, in C99 inline semantics, which GCC uses
   in `gnu17` and `gnu2x`. `gnu_inline` is never printed: its effect is
   already in `definition`. Internal definitions are `static`.
-- K&R definitions are printed as prototyped definitions whose parameters
-  have the incoming (promoted) types. A parameter whose declared type
+- K&R definitions (except those with a parameter of variably modified
+  type, printed in K&R form, *Variably modified types*) are printed as
+  prototyped definitions whose parameters have the incoming (promoted) types. A parameter whose declared type
   differs gets a fresh name (`x_in`), and the declared parameter becomes a
   local declared and initialised at entry by an explicit conversion,
   `float x = ((float)x_in);` (an initialiser, since `x` may be `const`).

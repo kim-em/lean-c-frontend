@@ -29,6 +29,12 @@ int knr(n, a, b) int n; int (*a)[n][n]; int (*b)[(a != 0) + 1]; {
   return (int)sizeof *a * 10 + (int)sizeof *b;
 }
 
+/* The same with a prototype: a null pointer constant compared with a
+   parameter of variably modified type in a later declarator (#216). */
+int pknr(int n, int (*a)[n][n], int (*b)[(a != 0) + 1]) {
+  return (int)sizeof *a * 10 + (int)sizeof *b;
+}
+
 /* Statics referring to two block statics, and to one that refers to them. */
 int both(int n, int m) {
   static int (*p)[n][m];
@@ -57,7 +63,7 @@ int main(void) {
   printf("comma %d %d\n", comma(5, &x), sz(5, y, &z));
   printf("typeof %d %d\n", ty1(2, w, &z), ty2(2, w, &z));
   int k[2][2], kb[2];
-  printf("knr %d\n", knr(2, &k, &kb));
+  printf("knr %d %d\n", knr(2, &k, &kb), pknr(2, &k, &kb));
   printf("statics %d %d\n", both(2, 3), ints(2, 3));
   printf("file %d %d %d\n", fp == fa, fq == (void *)fa, fr == fa);
   return 0;

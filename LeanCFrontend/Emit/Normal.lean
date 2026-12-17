@@ -271,7 +271,7 @@ def listedType (f : FunctionDecl) : FunType :=
   match f.body with
   | some b =>
     if f.type.prototyped && !b.knr || Elab.knrKeepsPrototype f.type b then f.type
-    else .mk f.type.ret (b.params.toList.map fun p => (Elab.knrIncoming p).withQuals {}) f.type.variadic true
+    else .mk f.type.ret (b.params.toList.map fun p => (Elab.knrPrototypeParam b p).withQuals {}) f.type.variadic true
   | none => f.type
 
 /-- The union members a static initialiser selects, by path (member and
@@ -1078,7 +1078,9 @@ def bodyLines (f : FunctionDecl) (b : FunctionBody) : B (Array String) := do
       entryLocals := entryLocals.push prm.var.name
     else
       let t := if b.knr && !Elab.knrQualifiedArray prm then Elab.knrIncoming prm else prm.var.type
-      let t := match splitQuals[prm.var.name]?, t with
+      -- (A K&R parameter is listed with its incoming type, which has no
+      -- qualifiers, also when the output splits it, #216.)
+      let t := match (if b.knr then none else splitQuals[prm.var.name]?), t with
         | some q, .mk ty _ w => QualType.mk ty q w
         | none, t => t
       let st ← match prm.outerBound with
