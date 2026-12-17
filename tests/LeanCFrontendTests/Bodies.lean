@@ -1255,7 +1255,20 @@ def vlaFixTests : List TestCase :=
      (evaluated "unsigned long f(int n, int (*p)[n]) { return sizeof *p; }") (some false),
    (let d := decls "int f(int n, int (*p)[n]) { int (*volatile q)[sizeof *p / sizeof (*p)[0]] = p; return p == q; }"
     check "a volatile local initialised from a parameter is not listed as a volatile parameter"
-      ((d.splitOn "v2 : volatile").length == 1 && (d.splitOn "volatile").length == 2) d)]
+      ((d.splitOn "v2 : volatile").length == 1 && (d.splitOn "volatile").length == 2) d),
+   -- (A local initialised from a parameter that the body writes later is
+   -- not the parameter: the two programs differ, #217 review.)
+   (let src (r : String) := "int f(int n, _Atomic(int (*)[(n)]) p_in) { unsigned long __vla_bound_0; " ++
+      "__vla_bound_0 = sizeof (*(0 ? p_in : 0)) / sizeof (*(0 ? p_in : 0))[0]; " ++
+      s!"_Atomic(int (*)[__vla_bound_0]) p = ((int (*)[__vla_bound_0])p_in); p_in = 0; return {r} != 0; }"
+    let (dq, dp) := (decls (src "p"), decls (src "p_in"))
+    check "a local initialised from a parameter written later is not listed as the parameter"
+      (dq != dp) s!"{dq}\n{dp}"),
+   (let src (r : String) := "int f(int n, int (*p)[n]) { int (*q)[sizeof *p / sizeof (*p)[0]] = p; " ++
+      s!"p = 0; return {r} != 0; }"
+    let (dq, dp) := (decls (src "q"), decls (src "p"))
+    check "nor one of a plain pointer"
+      (dq != dp) s!"{dq}\n{dp}")]
 
 /-- Parameters keep their outermost array bound, with `static` (#148,
 decision 37): a constant one directly, a variable one as the hidden bound

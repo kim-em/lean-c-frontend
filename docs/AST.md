@@ -3640,7 +3640,10 @@ static data, and every function body, under the normalisation above:
   local's type must have bounds of its own (for elements of size 0, each
   bound may instead be set again to the parameter's bound's
   side-effect-free expression, with only declarations, bounds and
-  assignments without effects to other locals in between). Any other local initialised from a
+  assignments without effects to other locals in between), and no
+  statement after the initialisation may refer to the parameter, other
+  than one setting a bound without an effect (the output's incoming
+  parameter is not used after it). Any other local initialised from a
   parameter (`int (*q)[(++hits, n)] = p`, `int (*q)[n] = p`, or
   `__typeof__ (p) q = p`, whose type shares the parameter's bounds) is
   listed as written. The local's qualifiers must be the parameter's, except that

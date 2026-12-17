@@ -989,6 +989,19 @@ def splitParams (vars : Std.HashMap String LocalVar) (params : Std.HashSet Strin
         if e.node == .var (.local prm) then refs := refs + 1
         if volatileView? e == some prm then views := views + 1
     return refs == views
+  -- Per local, the last statement that refers to it, other than one
+  -- setting a bound without an effect (the output recomputes later
+  -- parameters' bounds from the incoming ones): the output does not refer
+  -- to the incoming parameter after the initialisation, so that a local
+  -- initialised from a parameter the body refers to later, and which may
+  -- differ from it, is not the parameter (#217 review).
+  let mut lastRef : Std.HashMap String Nat := {}
+  for h : j in [0:ss.size] do
+    match ss[j] with
+    | .vlaBound _ e => if !Interp.hasEffect {} e then continue
+    | _ => pure ()
+    for e in Interp.exprsOfStmt ss[j] #[] do
+      if let .var (.local n) := e.node then lastRef := lastRef.insert n j
   let mut alias : Std.HashMap String String := {}
   let mut dropAt : Std.HashSet Nat := {}
   let mut declared : Std.HashMap String Nat := {}
@@ -1054,7 +1067,8 @@ def splitParams (vars : Std.HashMap String LocalVar) (params : Std.HashSet Strin
           -- (P)`, is not the parameter, #196. A K&R parameter's incoming
           -- one, `void *` or `int (*)[]`, has none.)
           let shares := pv.type.ty.isVM && bounds.isEmpty
-          if lv.type.ty.isVM && !alias.contains l && !shares && recomputed && qualsOK then
+          let onlyIncoming := (lastRef[prm]?).all (· ≤ i)
+          if lv.type.ty.isVM && !alias.contains l && !shares && recomputed && qualsOK && onlyIncoming then
             alias := alias.insert l prm
             dropAt := (dropAt.insert d).insert i
             for (u, w) in bounds do alias := alias.insert u w
