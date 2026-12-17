@@ -2102,6 +2102,27 @@ requirement `hardwarefloat`).
   The checker takes time proportional to the number of parameters of
   type P times P's depth on `block-shared-chain` (0.11, 0.44 and 1.8 s;
   #151): hence n/256 parameters.
+- The nightly on 2b339c0 (run 49886208051, AMD EPYC 7763) failed two
+  baselines, both real regressions, now fixed (output unchanged):
+  - `composite-chains [json]` serialise (1.66x): #137's memo kept a
+    sampled pair for every 8 levels of each pointer chain it compared, so
+    each of the shape's 200 conditionals, whose type is equal to a cached
+    one but built separately, added n/8 pairs to the encoder's memo (400k
+    at 16000; 100 MB more memory). Instructions did not grow (1938M at
+    8000, 2018M before #137) but the time did (435 ms against 202 before
+    #137, 2.5 per doubling). `eqDag` now samples pointer, array and
+    atomic pairs only below a function type, where several paths may reach
+    them, and `eqQM` records the pair it is asked about, so that a later
+    lookup of the same two types is one step. 126 ms at 8000 (1527M
+    instructions); every other `[json]` shape is within 0.998 to 1.003
+    times main's encoder instructions.
+  - `sparse-init` check (1.28x): #122's `GlobalWT.scalarAddrs` check
+    built `scalarExprs` of the typed initialiser, which has an element for
+    each of the array's 2 million elements, converting every array to a
+    list (check phase at 32000: 1446M instructions before #122, 1813M
+    after). `checkInitW` does the check in `checkInit`'s walk
+    (`checkInitW_eq`, `allScalars_sound`): 1543M, 128 ms against 146 on
+    main and 119 before #122.
 - The layout cross-check (`tests/layout/run.sh`) needs GCC 13 or later as
   its oracle, for C23 enums. With an older GCC, the fixtures that need it
   fail and the run says why.
