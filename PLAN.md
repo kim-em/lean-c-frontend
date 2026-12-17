@@ -1220,7 +1220,11 @@ bug.
   tag's template where one is available (a static helper in an
   ordinary function), and use the in-place template only where no
   helper may be referenced (an external-linkage inline-only
-  definition), the one place the printer strengthens sequencing.
+  definition). The printer strengthens sequencing in two places only:
+  that one, and an unflagged `bare` bound moved into an ordinary
+  function's body, which has no GCC spelling there, so it is printed
+  as the helper call and reads back as `call`, a refinement the
+  normalization equates.
   - Conversions become explicit casts, and layouts are enforced with
     static asserts on `sizeof` and `offsetof` (and bit probes for
     bit-fields, see Testing).
@@ -1510,8 +1514,9 @@ output, whatever the scheduling of parallel elaboration.
   source path to prune by the same occurrence roles, from this
   milestone's occurrence list (the compiler's first exit ships the
   occurrence-aware intake API, tested with supplied occurrence lists,
-  and wiring its source path to this list comes after, through driver
-  #215's built-in preprocessing path, since ordinary `lean-cc -c` reads
+  and wiring its source path to this list comes after, through the
+  compiler driver's built-in preprocessing path
+  (kim-em/lean-verified-c-compiler#215), since ordinary `lean-cc -c` reads
   host-preprocessed text whose markers cannot recover expansion-site
   context, and the host-preprocessed path stays outside the comparison;
   today it passes
@@ -1920,7 +1925,7 @@ requests.
 | `lean-verified-c-compiler` 9 (VLAs, TLS, atomics, inline asm) | `lean-c-frontend` 9, 10 and 13, and `lean-verified-asm` 10 and 11 |
 | `lean-verified-c-compiler` 14, first exit (the C-level part) | nothing from another repository; obtaining occurrence roles from preprocessed source, and exercising mixed-role header intake, wait on `lean-c-frontend` 16 |
 | `lean-verified-c-compiler` 14, slices that do not consume the frozen-AST API (memory-aware contracts, contract libraries, foreign storage announcements, the source FOLLOWUP-7 step, and compiler-side `toImage` with its loaded-call fixture over post-intake units) | nothing from another repository |
-| `lean-verified-c-compiler` 14, the rest | `lean-c-frontend` 16; for the emitted-C exit (and milestone 12's bootstrap), also elaboration of GNU static flexible-array initialisers (`.m_data = "hello"` in a `lean_string_object`, which this frontend rejects today as `unsupported.flexible-init`), a separate deliverable not part of milestone 16, requested in #214, which those gates need in the compiler's pinned revision (with a follow-up repin if it lands after the CFrontend repin); and the compiler's lvcc CFrontend repin PR (to be opened), since #253 keeps its `CFrontend` pin at `82abe900`, without the milestone 16 API; that repin also migrates the compiler to the renamed `LeanCFrontend` package, modules and AST namespace (#221: a milestone 16 frozen AST has type `LeanCFrontend.Ast.Program`) (not a gate on this repository's publication or the compiler's first exit) |
+| `lean-verified-c-compiler` 14, the rest | `lean-c-frontend` 16; for the emitted-C exit (and milestone 12's bootstrap), also elaboration of GNU static flexible-array initialisers (`.m_data = "hello"` in a `lean_string_object`, which this frontend rejects today as `unsupported.flexible-init`), a separate deliverable not part of milestone 16, requested in #214, which those gates need in the compiler's pinned revision (with a follow-up repin if it lands after the CFrontend repin); and, for those fixtures with the elementwise builtins disabled, the compiler driver's pinned built-in-preprocessing mode (kim-em/lean-verified-c-compiler#215), since ordinary host-preprocessed `lean-cc -c` cannot select the virtual `math.h` overlay; and the compiler's lvcc CFrontend repin PR (to be opened), since #253 keeps its `CFrontend` pin at `82abe900`, without the milestone 16 API; that repin also migrates the compiler to the renamed `LeanCFrontend` package, modules and AST namespace (#221: a milestone 16 frozen AST has type `LeanCFrontend.Ast.Program`) (not a gate on this repository's publication or the compiler's first exit) |
 
 `lean-verified-c-compiler` milestone 1 unblocks `lean-verified-asm`'s
 integration gate, so it goes first. End-to-end tests of
@@ -2070,7 +2075,10 @@ work in other repositories, so they take priority within its plan.
       trip runs under GCC (except the two refused cases, *Outputs*,
       which assert their diagnostic and round-trip through JSON), with
       the AST round trip of Testing 6 and the textual fixed point (emitting the emitted C again gives identical
-      text, helpers included, with either preprocessor). Signed
+      text, helpers included, with either preprocessor), both under
+      Testing 6's profile scope: under the verified profile with
+      `--reject=stmt-expr` the wrapper's rejection on readback is the
+      expected outcome, and there is no second emission to compare. Signed
       zeros and NaNs are asserted against `lean-hardware-float`'s IEEE
       results and flags directly. Where that Clang departs from IEEE
       (it can return a signaling NaN unquieted, and raise invalid for a
