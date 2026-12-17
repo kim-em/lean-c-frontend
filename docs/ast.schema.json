@@ -3039,6 +3039,9 @@
             },
             "order": {
               "$ref": "#/$defs/memOrder"
+            },
+            "buffer": {
+              "type": "boolean"
             }
           },
           "required": [
@@ -3074,6 +3077,9 @@
             },
             "order": {
               "$ref": "#/$defs/memOrder"
+            },
+            "buffer": {
+              "type": "boolean"
             }
           },
           "required": [
@@ -3110,6 +3116,9 @@
             },
             "order": {
               "$ref": "#/$defs/memOrder"
+            },
+            "buffer": {
+              "type": "boolean"
             }
           },
           "required": [
@@ -3199,6 +3208,9 @@
             },
             "failure": {
               "$ref": "#/$defs/memOrder"
+            },
+            "buffer": {
+              "type": "boolean"
             }
           },
           "required": [

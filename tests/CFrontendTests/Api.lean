@@ -482,8 +482,8 @@ partial def exprF (x : Expr) : List ProfileFeature :=
     | .stmtExpr _ body v =>
       (if boundsOnly body v then [] else if casLoopOnly body then [.atomics] else [.stmtExpr]) ++
         body.toList.flatMap stmtF ++ v.toList.flatMap exprF
-    | .atomicLoad a _ => .atomics :: exprF a
-    | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ => .atomics :: exprF a ++ exprF b
+    | .atomicLoad a _ _ => .atomics :: exprF a
+    | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ => .atomics :: exprF a ++ exprF b
     | .atomicCompareExchange a b c .. => .atomics :: exprF a ++ exprF b ++ exprF c
     | .atomicFence _ | .atomicSignalFence _ => [.atomics]
     | .vmPtrAdd a b c _ => .vla :: exprF a ++ exprF b ++ exprF c

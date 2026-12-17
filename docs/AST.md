@@ -874,7 +874,11 @@ A defined function's `FunctionBody` has:
   name and its declared type after adjustment, C11 6.7.6.3p7–8) and the
   type the caller passes (`incoming`). They differ only for a K&R
   definition (`knr`), where `incoming` is the promoted type
-  (6.5.2.2p6: `float` becomes `double`, small integers `int`); on entry the
+  (6.5.2.2p6: `float` becomes `double`, small integers `int`; an atomic
+  type, the atomic version of its base's promotion, as GCC promotes it:
+  `_Atomic short` becomes `_Atomic int`, and the caller passes an `int`
+  value, while `_Atomic enum E`, whose compatible type does not promote,
+  stays as it is, GCC not treating it as `_Atomic unsigned int`); on entry the
   incoming value is converted to the declared type as if by assignment,
   a floating-point operation in the scope of `#pragma STDC FENV_ACCESS ON`
   when the parameter's `fenvAccess` is set (*The floating-point
@@ -2074,12 +2078,13 @@ Atomic operations are explicit nodes, each with its memory order(s)
 object type, atomic or not; its access size is the size of its type. The
 other operands are rvalues of the object's non-atomic type unless stated.
 
-- `atomicLoad obj order`: the value, of the non-atomic type. `order` is not
-  `release` or `acqRel`.
-- `atomicStore obj val order`: `order` is not `consume`, `acquire` or
-  `acqRel`. The type is `void` (the builtins) or the non-atomic type, the
-  stored value (assignment).
-- `atomicExchange obj val order`: stores `val`; the value is the old value.
+- `atomicLoad obj order buffer`: the value, of the non-atomic type. `order`
+  is not `release` or `acqRel`.
+- `atomicStore obj val order buffer`: `order` is not `consume`, `acquire`
+  or `acqRel`. The type is `void` (the builtins) or the non-atomic type,
+  the stored value (assignment).
+- `atomicExchange obj val order buffer`: stores `val`; the value is the
+  old value.
 - `atomicRMW op obj val fetchOld order`: replaces the value `x` by
   `x op val` and gives the old value (`fetchOld`) or the new one. `op` is
   `arith o kind computeType toCompute fromCompute fenvAccess` (as
@@ -2105,7 +2110,7 @@ other operands are rvalues of the object's non-atomic type unless stated.
   `intPtrAdd elemSize fromCompute` (on an integer object and a pointer
   `val`, as `intPtrAddAssign`: `val + x * elemSize`, converted back by
   `fromCompute`).
-- `atomicCompareExchange obj expected desired weak success failure`:
+- `atomicCompareExchange obj expected desired weak success failure buffer`:
   `expected` is an lvalue of the non-atomic type. If the object holds the
   value of `expected` (compared as bytes), `desired` is stored, with order
   `success`; otherwise the object's value is stored into `expected`, with
@@ -2114,6 +2119,27 @@ other operands are rvalues of the object's non-atomic type unless stated.
   no stronger than `success` (ranked `relaxed` < `consume` = `acquire` <
   `release` < `acqRel` < `seqCst`, as GCC ranks them; C11 7.17.7.4p2).
 - `atomicFence order`, `atomicSignalFence order`: `void`.
+
+`buffer` (JSON: an optional member, `false` when absent) marks the forms
+of GCC's generic builtins (*Builtins*), which copy *bytes*: the object's
+bytes, and those of the buffers, are copied whatever they hold, as
+`memcpy` would, indeterminate bytes, a `_Bool`'s bytes other than 0 and 1
+(C11 6.2.6.1p5) and padding included, where a typed access would read no
+value. With `buffer`, the value operand of `atomicStore` and
+`atomicExchange` and the `desired` of `atomicCompareExchange` is the
+lvalue conversion (`conv lvalue`) of the buffer, not a bit-field (the
+checker requires it), whose bytes are stored; `expected` is compared and
+written as bytes; and the value of `atomicLoad` and `atomicExchange`, the
+right operand of the assignment to the result buffer (`*r = node`), is
+the object's bytes, which the assignment copies. Without it, the
+operations read and write values of the non-atomic type. The checker
+requires these shapes: a buffer load or exchange only as the right
+operand of an assignment whose value is discarded, `(void)(*r = node)`,
+and a buffer store of type `void` (`Check.bufferFormsS`), so that no
+operator takes the bytes as a value. Neither the object of an atomic node,
+the `expected` object of a compare-exchange, nor a buffer is an explicit
+register variable (`LocalVar.asmRegister`): the builtins take their
+addresses.
 
 **Plain operators on atomic objects** are sequentially consistent atomic
 operations (6.5.2.4p2, 6.5.16.1p2, 6.5.16.2p3): reading is `atomicLoad`,
@@ -2199,10 +2225,10 @@ become these nodes:
 | `__atomic_store_n(p, v, mo)` | `atomicStore (*p) v mo`, `void` |
 | `__atomic_exchange_n(p, v, mo)` | `atomicExchange (*p) v mo` |
 | `__atomic_compare_exchange_n(p, e, d, w, s, f)` | `atomicCompareExchange (*p) (*e) d w s f` |
-| `__atomic_load(p, r, mo)` | `(void)(*r = atomicLoad (*p) mo)` |
-| `__atomic_store(p, v, mo)` | `atomicStore (*p) (*v) mo` |
-| `__atomic_exchange(p, v, r, mo)` | `(void)(*r = atomicExchange (*p) (*v) mo)` |
-| `__atomic_compare_exchange(p, e, d, w, s, f)` | `atomicCompareExchange (*p) (*e) (*d) w s f` |
+| `__atomic_load(p, r, mo)` | `(void)(*r = atomicLoad (*p) mo buffer)` |
+| `__atomic_store(p, v, mo)` | `atomicStore (*p) (*v) mo buffer` |
+| `__atomic_exchange(p, v, r, mo)` | `(void)(*r = atomicExchange (*p) (*v) mo buffer)` |
+| `__atomic_compare_exchange(p, e, d, w, s, f)` | `atomicCompareExchange (*p) (*e) (*d) w s f buffer` |
 | `__atomic_fetch_OP(p, v, mo)`, `__atomic_OP_fetch(p, v, mo)` | `atomicRMW` with `fetchOld` true or false |
 | `__atomic_test_and_set(p, mo)` | `(_Bool) atomicExchange (*(unsigned char *)p) 1 mo`, the object `volatile unsigned char` when `*p` is `volatile` |
 | `__atomic_clear(p, mo)` | `atomicStore (*(unsigned char *)p) 0 mo`, as for `__atomic_test_and_set`; on an object of structure type (an `atomic_flag`: `atomic_flag_clear_explicit`, which GCC's `<stdatomic.h>` maps to it, and for which C11 7.17.8.2p2 allows it), `mo` `consume` is taken as `seqCst`, as GCC does, with a warning (`atomic.clear-consume`); on a `_Bool` or `char` object, the GNU builtin's, it is invalid (`atomic.invalid-order`) |
@@ -2249,8 +2275,11 @@ from the address, as in GCC). The generic builtins (without `_n`) take any
 complete object type and pointers to buffers of the same size. They are
 the nodes above when the object is lock-free, the orders are constants and
 every buffer points to the object's non-atomic type itself (not
-`volatile`); otherwise they are calls of the `libatomic` function of the
-same name, which copies the buffers' bytes. The `_n` and `__sync`
+`volatile`), with `buffer` set, so that they copy bytes as the builtins do
+(a `_Bool` object's included); otherwise they are calls of the `libatomic`
+function of the same name, which copies the buffers' bytes. The other
+forms (`_n`, `__sync`, `__c11` and the operators) leave `buffer` unset.
+The `_n` and `__sync`
 compare-exchange, exchange and store forms on an object that is not
 lock-free are calls of the generic functions too, and the
 read-modify-write builtins the loop above. A constant memory order must
@@ -3400,14 +3429,21 @@ normalisation:
   with all-zero static data has no initialiser (a tentative definition at
   file scope);
 - K&R definitions and unprototyped declarations of functions defined with
-  `()` become prototyped; calls to them gain the argument conversions of
-  the prototype, and a pointer to such a function a conversion to the
-  pointer type it had;
+  `()` become prototyped (with the function's prototype, when it has one,
+  and otherwise the promoted parameter types); calls to them gain the
+  argument conversions of the prototype, and a pointer to such a function
+  a conversion to the pointer type it had;
 - a variably modified parameter whose bounds the body uses is split into
   an incoming parameter and a local initialised from it after its bounds
   are recomputed from the incoming parameter's type (*Variably modified
   types*);
-- the static assertions are checked and leave nothing in the AST.
+- the static assertions are checked and leave nothing in the AST;
+- an atomic load, store, exchange or compare-exchange with an order on an
+  object of neither integer nor pointer type (`__c11_atomic_store` on an
+  `_Atomic float`) is printed as the generic builtin, a `buffer` form
+  (*Atomic operations*), which copies the bytes of the value the original
+  stores or reads: `--emit=decls` prints `buffer` only for objects of
+  integer or pointer type.
 
 The printer has no special mode for the round trip. `tests/emitc/run.sh`
 compares the program with the elaboration of its output with
@@ -3784,10 +3820,10 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 | `vaArg` | `ap`: E |
 | `compoundLit` | `name`: S; `init`: [initialisation step...] |
 | `stmtExpr` | `locals`: [S...]; `body`: [statement...]; `value`: E or null |
-| `atomicLoad` | `obj`: E; `order`: memory order |
-| `atomicStore`, `atomicExchange` | `obj`; `val`; `order` |
+| `atomicLoad` | `obj`: E; `order`: memory order; `buffer`: B (optional, `false` when absent) |
+| `atomicStore`, `atomicExchange` | `obj`; `val`; `order`; `buffer` (optional) |
 | `atomicRMW` | `op`: read-modify-write operation; `obj`; `val`; `fetchOld`: B; `order` |
-| `atomicCompareExchange` | `obj`; `expected`; `desired`; `weak`: B; `success`, `failure`: memory orders |
+| `atomicCompareExchange` | `obj`; `expected`; `desired`; `weak`: B; `success`, `failure`: memory orders; `buffer` (optional) |
 | `atomicFence`, `atomicSignalFence` | `order` |
 
 - Conversion kinds: `"intPromotion"`, `"usualArith"`, `"lvalue"`,

@@ -486,6 +486,23 @@ def defaultPromote (ty : CType) : CType :=
     | some k => .int (promoteKind t k).carrier
     | none => ty
 
+/-- The promoted type of a K&R parameter of type `ty` (6.9.1p10): its
+default argument promotion, and for an atomic type the atomic version of
+its base's promotion, with the size and the alignment the target gives it,
+as GCC promotes it (`_Atomic short` to `_Atomic int`); an atomic type whose
+base the promotions leave unchanged, or change only from an enumerated type
+to its compatible integer type, stays as it is (`_Atomic enum E`, as in GCC,
+for which `_Atomic enum E` and `_Atomic unsigned int` are different). -/
+def knrPromote (ty : CType) : CType :=
+  match ty with
+  | .atomic b _ _ =>
+    let b' := defaultPromote t p b
+    if b' == b || (intKindOf p b).any (fun k => b' == .int k) then ty else
+    match sizeOfTy t p b', alignOfTy t p b' with
+    | some sz, some al => .atomic b' sz (t.atomicAlign sz al)
+    | _, _ => ty
+  | _ => defaultPromote t p ty
+
 /-- A type that the default argument promotions leave unchanged: the type of
 a variadic (or unprototyped) argument after promotion. -/
 def isDefaultPromoted (ty : CType) : Bool := decide ((defaultPromote t p ty).erase = ty.erase)
@@ -550,12 +567,18 @@ def typeBounds : CType → List String
   | .atomic b _ _ => typeBounds b
   | _ => []
 
+/-- The base of an atomic type, and any other type itself. -/
+def atomicBase : CType → CType
+  | .atomic b _ _ => b
+  | ty => ty
+
 /-- A parameter type that is compatible with its default argument promotion
 (6.7.6.3p15): not `float`, and an integer or enumerated type only if the
-integer promotions leave its kind unchanged. -/
+integer promotions leave its kind unchanged; an atomic type when its base
+is (its promotion is the atomic version of its base's, `knrPromote`). -/
 def SelfPromoting (t : Target) (p : Program) (ty : CType) : Prop :=
-  ty ≠ .float .float ∧
-  match intKindOf p ty with
+  atomicBase ty ≠ .float .float ∧
+  match intKindOf p (atomicBase ty) with
   | some k => promoteKind t k = k
   | none => True
 
@@ -715,13 +738,13 @@ def bindersN (acc : List String × List String) : ExprNode → List String × Li
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => acc
   | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
-  | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ =>
+  | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
     bindersE acc e
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
-  | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
+  | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ =>
     bindersE (bindersE acc a) b
-  | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c
   | .vmPtrCompoundAssign a b c _ =>
     bindersE (bindersE (bindersE acc a) b) c
   | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
@@ -775,13 +798,13 @@ def vmStaticsN (acc : List String) : ExprNode → List String
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => acc
   | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
-  | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ =>
+  | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
     vmStaticsE acc e
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
-  | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
+  | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ =>
     vmStaticsE (vmStaticsE acc a) b
-  | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c
   | .vmPtrCompoundAssign a b c _ =>
     vmStaticsE (vmStaticsE (vmStaticsE acc a) b) c
   | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
@@ -888,13 +911,13 @@ def forInitsN : ExprNode → Bool
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => true
   | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
-  | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ =>
+  | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
     forInitsE e
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
-  | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
+  | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ =>
     forInitsE a && forInitsE b
-  | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c
   | .vmPtrCompoundAssign a b c _ =>
     forInitsE a && forInitsE b && forInitsE c
   | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
@@ -938,6 +961,69 @@ def forInitsBody : List Stmt → Bool
   | [] => true
   | .for c st s _ :: ss => forInitsO c && forInitsO st && forInitsS s && forInitsBody ss
   | s :: ss => forInitsS s && forInitsBody ss
+end
+
+mutual
+/-- The buffer forms of the atomic nodes (`buffer`, GCC's generic builtins,
+which copy bytes) are where their results are bytes for a buffer: a load
+or exchange is the right operand of an assignment to the result buffer,
+whose value is discarded, `(void)(*r = node)`; a store has type `void`.
+Their results are used nowhere else. -/
+def bufferFormsE : Expr → Bool
+  | .mk (.conv .toVoid (.mk (.assign rd (.mk (.atomicLoad x _ true) _ _ _)) _ _ _) _ _) _ _ _ =>
+    bufferFormsE rd && bufferFormsE x
+  | .mk (.conv .toVoid (.mk (.assign rd (.mk (.atomicExchange x v _ true) _ _ _)) _ _ _) _ _) _ _ _ =>
+    bufferFormsE rd && bufferFormsE x && bufferFormsE v
+  | .mk (.atomicStore x v _ true) T _ _ => (T.ty matches .void) && bufferFormsE x && bufferFormsE v
+  | .mk n _ _ _ => bufferFormsN n
+def bufferFormsN : ExprNode → Bool
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
+  | .alignofType .. => true
+  | .atomicLoad e _ b => !b && bufferFormsE e
+  | .atomicExchange a v _ b => !b && bufferFormsE a && bufferFormsE v
+  | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
+  | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e =>
+    bufferFormsE e
+  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
+  | .atomicStore a b _ _ | .atomicRMW _ a b _ _ =>
+    bufferFormsE a && bufferFormsE b
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c
+  | .vmPtrCompoundAssign a b c _ =>
+    bufferFormsE a && bufferFormsE b && bufferFormsE c
+  | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
+    bufferFormsE a && bufferFormsE b
+  | .atomicFence _ | .atomicSignalFence _ => true
+  | .call f ⟨args⟩ _ => bufferFormsE f && bufferFormsEs args
+  | .builtin _ ⟨args⟩ _ _ => bufferFormsEs args
+  | .compoundLit _ ⟨steps⟩ => bufferFormsIs steps
+  | .stmtExpr _ ⟨body⟩ v => bufferFormsSs body && bufferFormsO v
+def bufferFormsO : Option Expr → Bool
+  | none => true
+  | some e => bufferFormsE e
+def bufferFormsEs : List Expr → Bool
+  | [] => true
+  | e :: es => bufferFormsE e && bufferFormsEs es
+def bufferFormsIs : List InitStep → Bool
+  | [] => true
+  | .store _ v :: ss => bufferFormsE v && bufferFormsIs ss
+  | _ :: ss => bufferFormsIs ss
+def bufferFormsS : Stmt → Bool
+  | .expr e => bufferFormsE e
+  | .init _ ⟨steps⟩ => bufferFormsIs steps
+  | .block _ ⟨body⟩ => bufferFormsSs body
+  | .ite c a b => bufferFormsE c && bufferFormsS a && bufferFormsS b
+  | .while c s | .switch c s | .doWhile s c => bufferFormsE c && bufferFormsS s
+  | .for c st s _ => bufferFormsO c && bufferFormsO st && bufferFormsS s
+  | .case _ _ s | .default s | .label _ s => bufferFormsS s
+  | .ret e => bufferFormsO e
+  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .pragma _ => true
+  | .vlaBound _ e | .vlaAlloc _ e _ => bufferFormsE e
+  | .vlaExit _ j => bufferFormsS j
+  | .asm _ ⟨outs⟩ ⟨ins⟩ => bufferFormsEs outs && bufferFormsEs ins
+def bufferFormsSs : List Stmt → Bool
+  | [] => true
+  | s :: ss => bufferFormsS s && bufferFormsSs ss
 end
 
 /-- A `case` range or `default` label. -/
@@ -2300,14 +2386,23 @@ def ptrUnderAligned (t : Target) (p : Program) : Nat → Expr → Bool
   | _ + 1, _ => false
 end
 
+/-- Whether a local is an explicit register variable (`LocalVar.asmRegister`). -/
+def isRegVar (n : String) : Bool := (Γ.vars.find? (·.name == n)).any (·.asmRegister.isSome)
+
+/-- Whether an expression is an explicit register variable. -/
+def isRegVarExpr : Expr → Bool
+  | .mk (.var (.local n)) _ _ _ => isRegVar Γ n
+  | _ => false
+
 /-- The object operand of an atomic operation: an lvalue, not a bit-field,
 of a complete non-array object type, atomic or not, whose size and
 alignment make it lock-free on the target (`Target.isLockFreeObj`; other
 objects are accessed through the generic `libatomic` functions, by calls),
 and which is not reached through an under-aligned member
-(`underAligned`), so that it has its type's alignment. -/
+(`underAligned`), so that it has its type's alignment; not an explicit
+register variable, whose address the builtins take. -/
 def AtomicObjOK (x : Expr) : Prop :=
-  x.cat = .lvalue ∧ x.isBitFieldB = false ∧ isArrayTy x.ty.ty = false ∧
+  x.cat = .lvalue ∧ x.isBitFieldB = false ∧ isRegVarExpr Γ x = false ∧ isArrayTy x.ty.ty = false ∧
   underAligned Γ.target Γ.prog 64 x = false ∧
   match sizeOfTy Γ.target Γ.prog x.ty.ty, alignOfTy Γ.target Γ.prog x.ty.ty with
   | some s, some a => Γ.target.isLockFreeObj s a = true
@@ -2319,16 +2414,28 @@ def AtomicLoadOK (x : Expr) (o : MemOrder) (T : QualType) (cat : ValueCat) : Pro
   cat = .rvalue ∧ AtomicObjOK Γ x ∧ o.isLoadOrder = true ∧ T.quals = {} ∧
     T.ty.erase = x.ty.ty.nonAtomic.erase
 
+/-- The value operand of a buffer form (`buffer`) of an atomic store,
+exchange or compare-exchange: the lvalue conversion of a buffer (not a
+bit-field, nor an explicit register variable, whose address the generic
+builtin takes), whose bytes the operation copies. -/
+def bufferOperandB (v : Expr) : Bool :=
+  match v.node with
+  | .conv .lvalue x _ _ => !x.isBitFieldB && !isRegVarExpr Γ x
+  | _ => false
+
 /-- An atomic store of an rvalue of the object's non-atomic type, with a
-store order; the result is `void`, or the stored value. -/
-def AtomicStoreOK (x v : Expr) (o : MemOrder) (T : QualType) (cat : ValueCat) : Prop :=
+store order; the result is `void`, or the stored value. In the buffer form,
+the value is the lvalue conversion of a buffer (`bufferOperandB`). -/
+def AtomicStoreOK (x v : Expr) (o : MemOrder) (buf : Bool) (T : QualType) (cat : ValueCat) : Prop :=
+  (buf = true → bufferOperandB Γ v = true) ∧
   cat = .rvalue ∧ AtomicObjOK Γ x ∧ o.isStoreOrder = true ∧ v.cat = .rvalue ∧
     v.ty.ty.erase = x.ty.ty.nonAtomic.erase ∧ T.quals = {} ∧
     (T.ty = .void ∨ T.ty.erase = x.ty.ty.nonAtomic.erase)
 
 /-- An atomic exchange: any order; the stored value and the result have the
 object's non-atomic type. -/
-def AtomicExchangeOK (x v : Expr) (T : QualType) (cat : ValueCat) : Prop :=
+def AtomicExchangeOK (x v : Expr) (buf : Bool) (T : QualType) (cat : ValueCat) : Prop :=
+  (buf = true → bufferOperandB Γ v = true) ∧
   cat = .rvalue ∧ AtomicObjOK Γ x ∧ v.cat = .rvalue ∧ v.ty.ty.erase = x.ty.ty.nonAtomic.erase ∧
     T.quals = {} ∧ T.ty.erase = x.ty.ty.nonAtomic.erase
 
@@ -2380,8 +2487,9 @@ bit-field) of the object's non-atomic type, which the failure case writes;
 `desired` an rvalue of that type; the failure order is not `release` or
 `acq_rel` and no stronger than the success order (7.17.7.4p2); a `_Bool`
 result. -/
-def AtomicCmpxchgOK (x e d : Expr) (s f : MemOrder) (T : QualType) (cat : ValueCat) : Prop :=
-  cat = .rvalue ∧ AtomicObjOK Γ x ∧ e.cat = .lvalue ∧ e.isBitFieldB = false ∧
+def AtomicCmpxchgOK (x e d : Expr) (s f : MemOrder) (buf : Bool) (T : QualType) (cat : ValueCat) : Prop :=
+  (buf = true → bufferOperandB Γ d = true) ∧
+  cat = .rvalue ∧ AtomicObjOK Γ x ∧ e.cat = .lvalue ∧ e.isBitFieldB = false ∧ isRegVarExpr Γ e = false ∧
     e.ty.ty.erase = x.ty.ty.nonAtomic.erase ∧ d.cat = .rvalue ∧
     d.ty.ty.erase = x.ty.ty.nonAtomic.erase ∧ f ≠ .release ∧ f ≠ .acqRel ∧ f.rank ≤ s.rank ∧
     T.ty = .int .bool
@@ -2487,14 +2595,6 @@ def asmPinOf (x : Expr) : Option (String × String) :=
       | _ => none
     | _ => none
   n?.bind fun n => (Γ.vars.find? (·.name == n)).bind fun v => v.asmRegister.map (n, ·)
-
-/-- Whether a local is an explicit register variable (`LocalVar.asmRegister`). -/
-def isRegVar (n : String) : Bool := (Γ.vars.find? (·.name == n)).any (·.asmRegister.isSome)
-
-/-- Whether an expression is an explicit register variable. -/
-def isRegVarExpr : Expr → Bool
-  | .mk (.var (.local n)) _ _ _ => isRegVar Γ n
-  | _ => false
 
 /-- Whether an `asm` operand names an explicit register variable without
 being it (`AsmPinOperand.mentions`). -/
@@ -2799,21 +2899,21 @@ inductive ExprWT : Env → Expr → Prop
   /-- An atomic load (7.17.7.2), including the lvalue conversion of an
   `_Atomic` object (6.3.2.1p2). -/
   | atomicLoad : Common Γ T cat → AtomicLoadOK Γ x o T cat → ExprWT Γ x →
-      ExprWT Γ (.mk (.atomicLoad x o) T cat loc)
+      ExprWT Γ (.mk (.atomicLoad x o buf) T cat loc)
   /-- An atomic store (7.17.7.1, 6.5.16.1) to a modifiable object. -/
-  | atomicStore : Common Γ T cat → AtomicStoreOK Γ x v o T cat → ¬ ConstWithin Γ.prog x.ty →
-      ExprWT Γ x → ExprWT Γ v → ExprWT Γ (.mk (.atomicStore x v o) T cat loc)
-  | atomicExchange : Common Γ T cat → AtomicExchangeOK Γ x v T cat → ¬ ConstWithin Γ.prog x.ty →
-      ExprWT Γ x → ExprWT Γ v → ExprWT Γ (.mk (.atomicExchange x v o) T cat loc)
+  | atomicStore : Common Γ T cat → AtomicStoreOK Γ x v o buf T cat → ¬ ConstWithin Γ.prog x.ty →
+      ExprWT Γ x → ExprWT Γ v → ExprWT Γ (.mk (.atomicStore x v o buf) T cat loc)
+  | atomicExchange : Common Γ T cat → AtomicExchangeOK Γ x v buf T cat → ¬ ConstWithin Γ.prog x.ty →
+      ExprWT Γ x → ExprWT Γ v → ExprWT Γ (.mk (.atomicExchange x v o buf) T cat loc)
   /-- An atomic read-modify-write (7.17.7.5, 6.5.16.2p3, 6.5.2.4p2). -/
   | atomicRMW : Common Γ T cat → AtomicRMWOK Γ op x v T cat → ¬ ConstWithin Γ.prog x.ty →
       ExprWT Γ x → ExprWT Γ v → ExprWT Γ (.mk (.atomicRMW op x v old o) T cat loc)
   /-- An atomic compare-exchange (7.17.7.4); both the object and the
   expected object are modifiable. -/
-  | atomicCompareExchange : Common Γ T cat → AtomicCmpxchgOK Γ x e d s f T cat →
+  | atomicCompareExchange : Common Γ T cat → AtomicCmpxchgOK Γ x e d s f buf T cat →
       ¬ ConstWithin Γ.prog x.ty → ¬ ConstWithin Γ.prog e.ty →
       ExprWT Γ x → ExprWT Γ e → ExprWT Γ d →
-      ExprWT Γ (.mk (.atomicCompareExchange x e d weak s f) T cat loc)
+      ExprWT Γ (.mk (.atomicCompareExchange x e d weak s f buf) T cat loc)
   | atomicFence : Common Γ T cat → FenceOK T cat → ExprWT Γ (.mk (.atomicFence o) T cat loc)
   | atomicSignalFence : Common Γ T cat → FenceOK T cat →
       ExprWT Γ (.mk (.atomicSignalFence o) T cat loc)
@@ -3420,13 +3520,13 @@ def entryInfoN (acc : List String × List String) : ExprNode → List String × 
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => acc
   | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
-  | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ =>
+  | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
     entryInfoE acc e
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
-  | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
+  | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ =>
     entryInfoE (entryInfoE acc a) b
-  | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c
   | .vmPtrCompoundAssign a b c _ =>
     entryInfoE (entryInfoE (entryInfoE acc a) b) c
   | .vmPtrIncDec _ _ a b => entryInfoE (entryInfoE acc a) b
@@ -3543,7 +3643,7 @@ prototyped type, one per parameter type, each of a type compatible with it
 prototype's need not be identical, as with an enumerated type and its
 compatible integer type); the
 incoming type of a K&R parameter is the default promotion of its declared
-type, and otherwise the declared type (6.9.1p10, 6.5.2.2p6). A parameter
+type (`knrPromote`), and otherwise the declared type (6.9.1p10, 6.5.2.2p6). A parameter
 with an outermost bound has a pointer type, and a variable bound is set
 on entry (`outerBoundOK`). -/
 def ParamsOK (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBody) : Prop :=
@@ -3553,7 +3653,7 @@ def ParamsOK (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBody) : 
   ∀ pa ∈ b.params.toList,
     tyOK t p pa.incoming.ty = true ∧
     pa.incoming.ty.erase =
-      (if b.knr then defaultPromote t p pa.var.type.ty else pa.var.type.ty).erase ∧
+      (if b.knr then knrPromote t p pa.var.type.ty else pa.var.type.ty).erase ∧
     outerBoundOK t p (bodyEntryBounds (b.params.toList.map (·.var.name)) b.body) pa = true
 
 def isBlockStmt : Stmt → Bool
@@ -3604,6 +3704,9 @@ structure FunctionBodyWT (t : Target) (p : Program) (f : FunctionDecl) (b : Func
   /-- Each `for` with a first clause ends the body of a block, which holds
   the clause (`forInitsS`). -/
   forInits : forInitsS b.body = true
+  /-- The buffer forms of the atomic nodes have the results their
+  semantics gives (`bufferFormsS`). -/
+  bufferForms : bufferFormsS b.body = true
   body : StmtWT (Env.ofFunction t p f b) b.body
 
 /-- A function: its type resolves; it has a body only if the translation

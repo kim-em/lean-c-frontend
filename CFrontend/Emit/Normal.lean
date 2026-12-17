@@ -181,6 +181,14 @@ def fenvOperand (p : Program) (t : Target) (x : Expr) : Expr :=
 
 /-- The `fenvAccess` flag, printed. -/
 def fenvStr (fe : Bool) : String := if fe then ".fenv" else ""
+/-- The `buffer` flag of an atomic node on the object `obj`, compared only
+for an object of integer or pointer type: of another type (`_Atomic
+float`, a structure), the output spells any of these operations with an
+order as a generic builtin, which is a buffer form (docs/AST.md, *Round
+trips*). -/
+def bufStr (b : Bool) (obj : Expr) : String :=
+  let t := obj.ty.ty.nonAtomic
+  if b && (t.isInteger || t.isPointer) then ".buffer" else ""
 
 def strings (p : Program) : Strings := Id.run do
   let mut m : Std.HashMap String (IntKind × Array Nat) := {}
@@ -262,7 +270,7 @@ def tlsName : TlsModel → String
 def listedType (f : FunctionDecl) : FunType :=
   match f.body with
   | some b =>
-    if f.type.prototyped && !b.knr then f.type
+    if f.type.prototyped && !b.knr || Elab.knrKeepsPrototype f.type b then f.type
     else .mk f.type.ret (b.params.toList.map fun p => (Elab.knrIncoming p).withQuals {}) f.type.variadic true
   | none => f.type
 
@@ -414,7 +422,8 @@ def callArgs (p : Program) (fn : Expr) (args : Array Expr) (ft : FunType) : Arra
   let pt := listedType fd
   if !pt.prototyped || pt.variadic || pt.params.length != args.size then return args
   return (args.zip pt.params.toArray).map fun (a, q) =>
-    if a.ty.ty.same q.ty then a else .mk (.conv .cast a true false) q.unqual .rvalue a.loc
+    let q := q.valueType
+    if a.ty.ty.same q.ty then a else .mk (.conv .cast a true false) q .rvalue a.loc
 
 def isMainRet (f : FunctionDecl) (s : Stmt) : Bool :=
   f.name == "main" && f.type.ret.ty == .int .int &&
@@ -767,9 +776,9 @@ partial def px (e : Expr) : B String := do
       | none => pure #[]
     let lc ← localsLine locals
     return "({ " ++ "; ".intercalate (ls ++ vs ++ lc).toList ++ " })"
-  | .atomicLoad x o => return s!"(atomic-load.{o.name} {← px x})"
-  | .atomicStore x v o => return s!"(atomic-store.{o.name} {← px x} {← px v})"
-  | .atomicExchange x v o => return s!"(atomic-xchg.{o.name} {← px x} {← px v})"
+  | .atomicLoad x o bf => return s!"(atomic-load.{o.name}{bufStr bf x} {← px x})"
+  | .atomicStore x v o bf => return s!"(atomic-store.{o.name}{bufStr bf x} {← px x} {← px v})"
+  | .atomicExchange x v o bf => return s!"(atomic-xchg.{o.name}{bufStr bf x} {← px x} {← px v})"
   | .atomicRMW op x v old o =>
     let ops ← match op with
       | .arith a k ct _ _ fe => pure s!"{arithOpName a}.{arithKindStr k}{fenvStr fe} {← tyB ct}"
@@ -777,8 +786,8 @@ partial def px (e : Expr) : B String := do
       | .ptrAdd n sub addr => pure s!"ptr{if sub then "-" else "+"}.{n}{if addr then ".address" else ""}"
       | .intPtrAdd n _ => pure s!"int+ptr.{n}"
     return s!"(atomic-rmw {ops}{if old then " fetch-old" else ""}.{o.name} {← px x} {← px v})"
-  | .atomicCompareExchange x ex d w s f =>
-    return s!"(atomic-cas{if w then "-weak" else ""}.{s.name}.{f.name} {← px x} {← px ex} {← px d})"
+  | .atomicCompareExchange x ex d w s f bf =>
+    return s!"(atomic-cas{if w then "-weak" else ""}.{s.name}.{f.name}{bufStr bf x} {← px x} {← px ex} {← px d})"
   | .atomicFence o => return s!"(fence.{o.name})"
   | .atomicSignalFence o => return s!"(signal-fence.{o.name})"
 
@@ -1042,8 +1051,15 @@ def bodyLines (f : FunctionDecl) (b : FunctionBody) : B (Array String) := do
       let inName := prm.var.name ++ "#in"
       let inc := Elab.knrIncoming prm
       params := params.push s!"{← localName inName} : {← liftN (ty inc)}"
-      let x : Expr := .mk (.conv .cast (.mk (.conv .lvalue (.mk (.var (.local inName)) inc .lvalue default) false false) inc.unqual .rvalue default) true prm.fenvAccess)
-        prm.var.type.unqual .rvalue default
+      -- (An atomic incoming parameter, `_Atomic int` for `_Atomic short`,
+      -- is read by an atomic load, and the cast to an atomic type is one to
+      -- its non-atomic type, as elaborating the printed definition gives
+      -- them.)
+      let inV : Expr := .mk (.var (.local inName)) inc .lvalue default
+      let rd : Expr := if inc.ty.isAtomic then .mk (.atomicLoad inV .seqCst false) inc.valueType .rvalue default
+        else .mk (.conv .lvalue inV false false) inc.unqual .rvalue default
+      let tgt := if prm.var.type.ty.isAtomic then prm.var.type.valueType else prm.var.type.unqual
+      let x : Expr := .mk (.conv .cast rd true prm.fenvAccess) tgt .rvalue default
       entry := entry.push (.init prm.var.name #[.store #[] x])
       entryLocals := entryLocals.push prm.var.name
     else

@@ -657,16 +657,16 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
       exact .compoundLit hc hcat ((hC.scope n).1 hs) (hC.vars n v hv).1 hn hT
         (checkSteps_sound C hC v.type.ty loc init hsteps)
     · simp at h
-  | C, hC, .mk (.atomicLoad x o) T cat loc, h => by
+  | C, hC, .mk (.atomicLoad x o _) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
     exact .atomicLoad h.1 h.2.1 (checkExpr_sound C hC x h.2.2)
-  | C, hC, .mk (.atomicStore x v o) T cat loc, h => by
+  | C, hC, .mk (.atomicStore x v o _) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq,
       Bool.not_eq_true'] at h
     obtain ⟨hc, ⟨hok, hcw⟩, hx, hv⟩ := h
     exact .atomicStore hc hok (not_constWithin hC.consts hcw) (checkExpr_sound C hC x hx)
       (checkExpr_sound C hC v hv)
-  | C, hC, .mk (.atomicExchange x v o) T cat loc, h => by
+  | C, hC, .mk (.atomicExchange x v o _) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq,
       Bool.not_eq_true'] at h
     obtain ⟨hc, ⟨hok, hcw⟩, hx, hv⟩ := h
@@ -678,7 +678,7 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
     obtain ⟨hc, ⟨hok, hcw⟩, hx, hv⟩ := h
     exact .atomicRMW hc hok (not_constWithin hC.consts hcw) (checkExpr_sound C hC x hx)
       (checkExpr_sound C hC v hv)
-  | C, hC, .mk (.atomicCompareExchange x e d weak s f) T cat loc, h => by
+  | C, hC, .mk (.atomicCompareExchange x e d weak s f _) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq,
       Bool.not_eq_true'] at h
     obtain ⟨hc, ⟨⟨hok, hcx⟩, hce⟩, hx, he, hd⟩ := h
@@ -1595,7 +1595,7 @@ theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
   · rw [hb] at h3
     simp only [bind_ok, req_ok, decide_eq_true_eq, List.all_eq_true, Bool.and_eq_true,
       Bool.or_eq_true] at h3
-    obtain ⟨hn, hv, hr, hp, hbl, hfi, hb1, hb2, h3⟩ := h3
+    obtain ⟨hn, hv, hr, hp, hbl, hfi, hbf, hb1, hb2, h3⟩ := h3
     split at h3
     next sc ls hsc hls =>
       obtain ⟨s', hs'⟩ := Option.isSome_iff_exists.1 hn
@@ -1615,7 +1615,7 @@ theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
       obtain ⟨_, hb1'⟩ := Option.isSome_iff_exists.1 hb1
       obtain ⟨_, hb2'⟩ := Option.isSome_iff_exists.1 hb2
       exact ⟨hn', hv, hr, paramsOKB_sound _ _ _ _ hp, hln,
-        ⟨(insertFresh_spec _ _ _ hb1').1, (insertFresh_spec _ _ _ hb2').1⟩, hbl, hfi,
+        ⟨(insertFresh_spec _ _ _ hb1').1, (insertFresh_spec _ _ _ hb2').1⟩, hbl, hfi, hbf,
         checkStmt_sound _ hV _ _ h3⟩
     · simp at h3
     · simp at h3

@@ -1,0 +1,6 @@
+function g: int (_Atomic(int)), external linkage, external definition
+  atomic operations: load seq_cst
+function h: int (_Atomic(double)), external linkage, external definition
+  atomic operations: load seq_cst
+function k: int (_Atomic(int)), external linkage, external definition
+  atomic operations: load seq_cst

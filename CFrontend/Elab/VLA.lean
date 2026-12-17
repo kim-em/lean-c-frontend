@@ -82,12 +82,12 @@ where
     | .compoundLit n steps => return .compoundLit n (← steps.mapM (stepM g ob))
     | .stmtExpr ls body v =>
       return .stmtExpr ls (← g body) (← v.mapM (exprM g ob))
-    | .atomicLoad o mo => return .atomicLoad (← exprM g ob o) mo
-    | .atomicStore o v mo => return .atomicStore (← exprM g ob o) (← exprM g ob v) mo
-    | .atomicExchange o v mo => return .atomicExchange (← exprM g ob o) (← exprM g ob v) mo
+    | .atomicLoad o mo bf => return .atomicLoad (← exprM g ob o) mo bf
+    | .atomicStore o v mo bf => return .atomicStore (← exprM g ob o) (← exprM g ob v) mo bf
+    | .atomicExchange o v mo bf => return .atomicExchange (← exprM g ob o) (← exprM g ob v) mo bf
     | .atomicRMW op o v old mo => return .atomicRMW op (← exprM g ob o) (← exprM g ob v) old mo
-    | .atomicCompareExchange o e d w s f =>
-      return .atomicCompareExchange (← exprM g ob o) (← exprM g ob e) (← exprM g ob d) w s f
+    | .atomicCompareExchange o e d w s f bf =>
+      return .atomicCompareExchange (← exprM g ob o) (← exprM g ob e) (← exprM g ob d) w s f bf
   stepM (g : Array Stmt → m (Array Stmt)) (ob : String → m Unit) : InitStep → m InitStep
     | .store p v => return .store p (← exprM g ob v)
     | s => pure s

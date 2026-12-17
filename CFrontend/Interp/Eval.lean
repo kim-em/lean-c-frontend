@@ -152,8 +152,8 @@ def mayCall (pure : Std.HashSet String) (ex : Expr) : Bool :=
   | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b | .vmPtrCompoundAssign c a b _ =>
     mayCall pure c || mayCall pure a || mayCall pure b
   | .compoundLit _ steps => steps.attach.any fun ⟨st, _⟩ => stepMayCall pure st
-  | .atomicLoad x _ => mayCall pure x
-  | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ => mayCall pure a || mayCall pure b
+  | .atomicLoad x _ _ => mayCall pure x
+  | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ => mayCall pure a || mayCall pure b
   | .atomicCompareExchange a b c .. => mayCall pure a || mayCall pure b || mayCall pure c
   | .atomicFence _ | .atomicSignalFence _ => false
 termination_by SizeOf.sizeOf ex
@@ -281,8 +281,8 @@ partial def exprsOfExpr (e : Expr) (acc : Array Expr) : Array Expr :=
     match v with
     | some x => exprsOfExpr x acc
     | none => acc
-  | .atomicLoad x _ => exprsOfExpr x acc
-  | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ => exprsOfExpr b (exprsOfExpr a acc)
+  | .atomicLoad x _ _ => exprsOfExpr x acc
+  | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ => exprsOfExpr b (exprsOfExpr a acc)
   | .atomicCompareExchange a b c .. => exprsOfExpr c (exprsOfExpr b (exprsOfExpr a acc))
   | .atomicFence _ | .atomicSignalFence _ => acc
 
@@ -391,7 +391,7 @@ partial def hasEffect (ro : Std.HashSet String) (e : Expr) : Bool :=
   | .compoundLit _ steps => steps.any fun
     | .store _ v => hasEffect ro v
     | _ => false
-  | .atomicLoad x _ => hasEffect ro x
+  | .atomicLoad x _ _ => hasEffect ro x
   | .atomicStore .. | .atomicExchange .. | .atomicRMW .. | .atomicCompareExchange ..
   | .atomicFence _ | .atomicSignalFence _ => true
 
@@ -445,7 +445,7 @@ partial def exprReadOnly (pure ro : Std.HashSet String) (e : Expr) : Bool :=
     | .store _ v => ex v
     | _ => true
   | .stmtExpr _ body v => body.all (stmtReadOnly pure ro) && (v.map ex).getD true
-  | .atomicLoad x _ => ex x
+  | .atomicLoad x _ _ => ex x
   | .atomicStore .. | .atomicExchange .. | .atomicRMW .. | .atomicCompareExchange ..
   | .atomicFence _ | .atomicSignalFence _ => false
 end
@@ -641,6 +641,16 @@ def writeBitField (lv : LVal) (bf : BitFieldLayout) (v : Value) (init : Bool) (l
     out := out.push (if m' == 255 then .lit (UInt8.ofNat b') else .bits (UInt8.ofNat b') (UInt8.ofNat m'))
   writeBytes id o out
   return .int (if bf.signed then ofBitsSigned bf.width bits else bits)
+
+/-- The bytes of the object `lv` designates, as a value (`.agg`) that a
+store copies, indeterminate bytes and pointer fragments included: GCC's
+generic atomic builtins copy their buffers so (the `buffer` form of the
+atomic nodes). -/
+def readBytesLV (lv : LVal) (loc : SrcPos) : M Value := do
+  let ty := lv.ty.ty.nonAtomic
+  let n ← typeSize ty
+  let (id, o) ← checkAccess lv.ptr n lv.align false loc
+  return .agg (← readBytes id o n)
 
 def readLV (lv : LVal) (loc : SrcPos) : M Value := do
   match lv.bf with
@@ -2086,16 +2096,28 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     return v
   -- Atomic operations: one thread runs, so each is an indivisible access
   -- and the memory orders do not matter (see `docs/INTERP.md`).
-  | .atomicLoad obj _ => readLV (← evalLV dn obj) loc
-  | .atomicStore obj v _ =>
-    let (rs, a, b) ← unseq loc #[obj, v] #[do return { lv := ← evalLV dn obj }, do return { v := ← evalRV dn v }]
+  -- The `buffer` forms copy bytes: the object's into the result buffer
+  -- (the assignment this node is the right operand of), the value
+  -- operand's buffer (the operand of its lvalue conversion) into the
+  -- object.
+  | .atomicLoad obj _ buf =>
+    let lv ← evalLV dn obj
+    if buf then readBytesLV lv loc else readLV lv loc
+  | .atomicStore obj v _ buf =>
+    let (rs, a, b) ← unseq loc #[obj, v] #[do return { lv := ← evalLV dn obj }, do
+        match buf, v.node with
+        | true, .conv .lvalue l _ _ => return { v := ← readBytesLV (← evalLV dn l) loc }
+        | _, _ => return { v := ← evalRV dn v }]
     let some lv := rs[0]!.lv | internal loc "atomic store"
     let r ← store lv rs[1]!.v (a, b) loc
     return if e.ty.ty == .void then .void else r
-  | .atomicExchange obj v _ =>
+  | .atomicExchange obj v _ buf =>
     let (rs, a, b) ← unseq loc #[obj, v] #[do
         let lv ← evalLV dn obj
-        return { lv := lv, v := ← readLV lv loc }, do return { v := ← evalRV dn v }] (readsFirst := true)
+        return { lv := lv, v := ← if buf then readBytesLV lv loc else readLV lv loc }, do
+        match buf, v.node with
+        | true, .conv .lvalue l _ _ => return { v := ← readBytesLV (← evalLV dn l) loc }
+        | _, _ => return { v := ← evalRV dn v }] (readsFirst := true)
     let some lv := rs[0]!.lv | internal loc "atomic exchange"
     let _ ← store lv rs[1]!.v (a, b) loc
     return rs[0]!.v
@@ -2140,17 +2162,34 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
         convert v.ty.ty vt (.ptr (← ptrAddBytes q (i * sz) loc)) loc
     let stored ← store lv new (a, b) loc
     return if fetchOld then old else stored
-  | .atomicCompareExchange obj ex d _ _ _ =>
+  | .atomicCompareExchange obj ex d _ _ _ buf =>
     -- A weak compare-exchange is run as a strong one: it never fails
     -- spuriously (one of the behaviours it allows).
     let (rs, a, b) ← unseq loc #[obj, ex, d] #[do return { lv := ← evalLV dn obj },
-        do return { lv := ← evalLV dn ex }, do return { v := ← evalRV dn d }]
+        do return { lv := ← evalLV dn ex }, do
+        match buf, d.node with
+        | true, .conv .lvalue l _ _ => return { v := ← readBytesLV (← evalLV dn l) loc }
+        | _, _ => return { v := ← evalRV dn d }]
     let (some lv, some elv) := (rs[0]!.lv, rs[1]!.lv) | internal loc "atomic compare-exchange"
-    let cur ← readLV lv loc
-    let expected ← readLV elv loc
+    let rd (lv : LVal) : M Value := if buf then readBytesLV lv loc else readLV lv loc
+    let cur ← rd lv
+    let expected ← rd elv
     let vt := lv.ty.ty.nonAtomic
-    -- The comparison is of the representations, as by `memcmp`.
-    if (← encode vt cur loc) == (← encode vt expected loc) then
+    -- The comparison is of the representations, as by `memcmp`: of the
+    -- machine bytes, whatever their provenance (a pointer's fragment
+    -- equals the plain byte of its address); an indeterminate byte equals
+    -- only itself.
+    let same (x y : MByte) : M Bool := do
+      if x == y then return true
+      match ← byteValue x loc, ← byteValue y loc with
+      | some u, some v => return u == v
+      | _, _ => return false
+    let ce ← encode vt cur loc
+    let ee ← encode vt expected loc
+    let mut eq := ce.size == ee.size
+    for h : k in [0:ce.size] do
+      if eq && !(← same ce[k] (ee[k]?.getD .undef)) then eq := false
+    if eq then
       let _ ← store lv rs[2]!.v (a, b) loc
       return .int 1
     let _ ← writeLV elv cur loc
@@ -2314,8 +2353,10 @@ def callFunction (dn : Nat) (idx : Nat) (fnType : FunType) (args : Array (QualTy
     -- arguments, and the promoted types with their two exceptions.
     if args.size != ps.length then
       bad s!"with {args.size} arguments, but it has {ps.length} parameters"
+    -- (A value, of the non-atomic type of an atomic parameter, as the
+    -- caller passes it.)
     for ((aty, v), pty) in args.toList.zip ps do
-      if !argCompat p t aty pty v then
+      if !argCompat p t aty pty.valueType v then
         bad "with an argument whose promoted type does not match its parameter"
   | false, none =>
     -- 6.5.2.2p6, for a function with a prototype called without one: no
@@ -2343,7 +2384,10 @@ def callFunction (dn : Nat) (idx : Nat) (fnType : FunType) (args : Array (QualTy
         let prm := body.params[i]
         let v := (args[i]?.map (·.2)).getD .missing
         -- (A K&R parameter's conversion: with its `fenvAccess` flag.)
-        let v ← if body.knr then convertF prm.fenvAccess prm.incoming.ty prm.var.type.ty v loc else pure v
+        -- (An atomic parameter's: between the values' types.)
+        let v ← if body.knr then
+            convertF prm.fenvAccess prm.incoming.ty.nonAtomic prm.var.type.ty.nonAtomic v loc
+          else pure v
         let ids ← enterLocals' prm.var loc
         let lv : LVal := { ptr := .addr ids 0, ty := prm.var.type, align := ← typeAlign prm.var.type.ty }
         let _ ← writeLV lv v prm.var.loc (init := true)

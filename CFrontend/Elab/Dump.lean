@@ -49,9 +49,9 @@ def tlsModelName : TlsModel → String
 
 /-- A short description of an atomic operation node, for the summary. -/
 def atomicOpName : ExprNode → Option String
-  | .atomicLoad _ o => some s!"load {o.name}"
-  | .atomicStore _ _ o => some s!"store {o.name}"
-  | .atomicExchange _ _ o => some s!"exchange {o.name}"
+  | .atomicLoad _ o _ => some s!"load {o.name}"
+  | .atomicStore _ _ o _ => some s!"store {o.name}"
+  | .atomicExchange _ _ o _ => some s!"exchange {o.name}"
   | .atomicRMW op _ _ old o =>
     let n := match op with
       | .arith a .. => arithOpName a
@@ -59,7 +59,7 @@ def atomicOpName : ExprNode → Option String
       | .ptrAdd sz sub addr => s!"{if sub then "ptr-sub" else "ptr-add"} {sz}{if addr then " address" else ""}"
       | .intPtrAdd sz _ => s!"int-ptr-add {sz}"
     some s!"{if old then "fetch-" else ""}{n} {o.name}"
-  | .atomicCompareExchange _ _ _ w s f =>
+  | .atomicCompareExchange _ _ _ w s f _ =>
     some s!"compare-exchange{if w then "-weak" else ""} {s.name} {f.name}"
   | .atomicFence o => some s!"fence {o.name}"
   | .atomicSignalFence o => some s!"signal-fence {o.name}"
@@ -89,10 +89,10 @@ partial def exprAtomics (acc : Array String) (e : Expr) : Array String :=
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .atomicFence _
   | .atomicSignalFence _ | .sizeofType .. | .alignofType .. => acc
   | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _ | .bitField x _ _
-  | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ | .atomicLoad x _ => exprAtomics acc x
+  | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ | .atomicLoad x _ _ => exprAtomics acc x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
   | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
-  | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _
+  | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _
   | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
     exprAtomics (exprAtomics acc a) b
   | .cond c a b | .atomicCompareExchange c a b .. | .vmPtrAdd c a b _ | .vmPtrDiff c a b

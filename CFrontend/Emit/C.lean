@@ -1046,6 +1046,13 @@ integer or a pointer. The others are printed with the generic builtins,
 through buffers. -/
 def nForm (t : CType) : Bool := t.isInteger || t.isPointer
 
+/-- Whether the value operand of a `buffer` form names a buffer whose
+address the generic builtin can take (printed so, the bytes copied). -/
+def isBufferOperand (v : Expr) : Bool :=
+  match v.node with
+  | .conv .lvalue l _ _ => !l.ty.quals.volatile
+  | _ => false
+
 /-- The value operand of a `_n` builtin as written: without the
 conversion to the object's type `t` that the elaborator adds (as by a
 cast), which elaborating the printed builtin adds again. -/
@@ -1101,11 +1108,13 @@ def binClass : ExprNode → Option Nat
   | _ => none
 
 /-- The function type a declaration is printed with: for a K&R or `()`
-definition, the prototype of its incoming parameter types. -/
+definition, the prototype of its incoming parameter types, unless the
+function has a prototype (`Elab.knrKeepsPrototype`), which is kept. -/
 def printedFunType (f : FunctionDecl) : FunType :=
   match f.body with
   | some b =>
-    if b.knr || !f.type.prototyped then .mk f.type.ret (b.params.toList.map Elab.knrIncoming) false true
+    if Elab.knrKeepsPrototype f.type b then f.type
+    else if b.knr || !f.type.prototyped then .mk f.type.ret (b.params.toList.map Elab.knrIncoming) false true
     else f.type
   | none => f.type
 
@@ -1128,8 +1137,11 @@ def callArgs (c : Ctx) (fn : Expr) (args : Array Expr) (ft : FunType) : Array Ex
   let some fd := refFunction c sym n | return args
   let pt := printedFunType fd
   if !pt.prototyped || pt.variadic || pt.params.length != args.size then return args
+  -- (To the value type of an atomic parameter: a cast to an atomic type is
+  -- one to its non-atomic type, and the call converts it on.)
   return (args.zip pt.params.toArray).map fun (a, q) =>
-    if a.ty.ty.same q.ty then a else .mk (.conv .cast a true false) q.unqual .rvalue a.loc
+    let q := q.valueType
+    if a.ty.ty.same q.ty then a else .mk (.conv .cast a true false) q .rvalue a.loc
 
 /-- The prototype the output declares a function with, when it is not the
 function's type in the program (a K&R or `()` definition, `printedFunType`):
@@ -1564,14 +1576,14 @@ partial def peNode (e : Expr) : M (String × Bool) := do
       | _ => pe x
     | .toVoid =>
       -- The generic `__atomic_load` and `__atomic_exchange` into a buffer
-      -- (of a type the `_n` forms do not take).
+      -- (of a type the `_n` forms do not take, or a `buffer` form).
       match x.node with
-      | .assign rd (.mk (.atomicLoad obj o) vt _ _) =>
-        if !nForm vt.ty && rd.ty.ty.same vt.ty && !rd.ty.quals.volatile then
+      | .assign rd (.mk (.atomicLoad obj o bf) vt _ _) =>
+        if (bf || !nForm vt.ty) && rd.ty.ty.same vt.ty && !rd.ty.quals.volatile then
           return ← atomicCall "__atomic_load" [← addrE obj, ← addrE rd, orderMacro o]
         wrap ("(void)" ++ (← pe x).1)
-      | .assign rd (.mk (.atomicExchange obj (.mk (.conv .lvalue l _ _) _ _ _) o) vt _ _) =>
-        if !nForm vt.ty && rd.ty.ty.same vt.ty && !rd.ty.quals.volatile then
+      | .assign rd (.mk (.atomicExchange obj (.mk (.conv .lvalue l _ _) _ _ _) o bf) vt _ _) =>
+        if (bf || !nForm vt.ty) && rd.ty.ty.same vt.ty && !rd.ty.quals.volatile then
           return ← atomicCall "__atomic_exchange" [← addrE obj, ← addrE l, ← addrE rd, orderMacro o]
         wrap ("(void)" ++ (← pe x).1)
       | _ => wrap ("(void)" ++ (← pe x).1)
@@ -1711,26 +1723,26 @@ partial def peNode (e : Expr) : M (String × Bool) := do
       | some a => mkE (.comma a addr) addr.ty
       | none => addr
     pe (mkE (.deref whole false) e.ty .lvalue)
-  | .atomicLoad obj o =>
+  | .atomicLoad obj o _ =>
     -- The lvalue conversion of an `_Atomic` object is a sequentially
     -- consistent load (C11 6.3.2.1p2).
     if obj.ty.ty.isAtomic && o == .seqCst then return ← pe obj
     if nForm e.ty.ty then return ← atomicCall "__atomic_load_n" [← addrE obj, orderMacro o]
     viaBuffer e.ty fun r => return ["__atomic_load", ← addrE obj, r, orderMacro o]
-  | .atomicStore obj v o =>
+  | .atomicStore obj v o bf =>
     -- Assignment to an `_Atomic` object (6.5.16.1), whose value is the
     -- stored value.
     if !e.ty.ty.isVoid then return ← wrap ((← pe obj).1 ++ " = " ++ (← pe v).1)
-    if nForm v.ty.ty then
+    if nForm v.ty.ty && !(bf && isBufferOperand v) then
       return ← atomicCall "__atomic_store_n" [← addrE obj, ← top (valOperand v v.ty.ty), orderMacro o]
     atomicCall "__atomic_store" [← addrE obj, ← bufferOf v, orderMacro o]
-  | .atomicExchange obj v o =>
+  | .atomicExchange obj v o _ =>
     if nForm e.ty.ty then
       return ← atomicCall "__atomic_exchange_n" [← addrE obj, ← top (valOperand v e.ty.ty), orderMacro o]
     viaBuffer e.ty fun r => return ["__atomic_exchange", ← addrE obj, ← bufferOf v, r, orderMacro o]
-  | .atomicCompareExchange obj ex d w sOrd fOrd =>
+  | .atomicCompareExchange obj ex d w sOrd fOrd bf =>
     let w := if w then "1" else "0"
-    if nForm d.ty.ty then
+    if nForm d.ty.ty && !(bf && isBufferOperand d) then
       return ← atomicCall "__atomic_compare_exchange_n"
         [← addrE obj, ← addrE ex, ← top (valOperand d d.ty.ty), w, orderMacro sOrd, orderMacro fOrd]
     atomicCall "__atomic_compare_exchange"
@@ -2837,8 +2849,14 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       let inc := Elab.knrIncoming p
       ps := ps.push (tyDecl c inc (cn inName))
       let x := (p.var,
-        mkE (.conv .cast (mkE (.conv .lvalue (mkE (.var (.local inName)) inc .lvalue) false false) inc.unqual) true
-          p.fenvAccess) p.var.type.unqual)
+        -- (An atomic incoming parameter is read by an atomic load, and the
+        -- conversion is to the declared type's value type, as elaborating
+        -- the output gives them; `Normal.bodyLines` lists them so.)
+        let inV := mkE (.var (.local inName)) inc .lvalue
+        let rd := if inc.ty.isAtomic then mkE (.atomicLoad inV .seqCst false) inc.valueType
+          else mkE (.conv .lvalue inV false false) inc.unqual
+        mkE (.conv .cast rd true p.fenvAccess)
+          (if p.var.type.ty.isAtomic then p.var.type.valueType else p.var.type.unqual))
       if p.var.type.ty.isVM then vmConv := vmConv.push x else conv := conv.push x
     else if declLater p then
       ps := ps.push ""
@@ -3459,8 +3477,8 @@ partial def constStringsE (acc : Std.HashSet String) (e : Expr) : Std.HashSet St
     | some v => constStringsE acc v
     | none => acc
   | .atomicFence _ | .atomicSignalFence _ => acc
-  | .atomicLoad x _ => constStringsE acc x
-  | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
+  | .atomicLoad x _ _ => constStringsE acc x
+  | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ =>
     constStringsE (constStringsE acc a) b
   | .atomicCompareExchange a b d .. => constStringsE (constStringsE (constStringsE acc a) b) d
 

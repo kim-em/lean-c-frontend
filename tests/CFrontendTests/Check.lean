@@ -1008,8 +1008,88 @@ def discardTests : List TestCase :=
    reject "__builtin_memcpy with a const int constant size"
      (dMemcpy (ptr voidT) (n := dSize (ic 16 (.mk (.int .int) { const := true } none))))]
 
+/-! ## The `buffer` forms of the atomic nodes (#154) -/
+
+/-- `void f(int x) { int y, z; ... }`, with `stmt` on `y`, `z` and `x`. -/
+def atomicBody (s : Stmt) : Program :=
+  prog #[fn "f" (.mk voidT [intT] false true) #[param "x" intT] #[var "y" intT, var "z" intT]
+    (some (.block #["y", "z"] #[s, .ret none]))]
+def yL := local_ "y" intT
+def xL := local_ "x" intT
+def zL := local_ "z" intT
+/-- `(void)(z = node)`, the copy of a buffer form's result to its buffer. -/
+def toZ (node : ExprNode) : Stmt :=
+  .expr (e (.conv .toVoid (e (.assign zL (e node intT)) intT) false false) voidT)
+
+/-- `void f(int x) { int y; register int r asm("r12"); stmt }`. -/
+def regBody (s : Stmt) : Program :=
+  prog #[fn "f" (.mk voidT [intT] false true) #[param "x" intT]
+    #[var "y" intT, { var "r" intT with asmRegister := some "r12" }]
+    (some (.block #["y", "r"] #[s, .ret none]))]
+def rL := local_ "r" intT
+
+def regBufferTests : List TestCase :=
+  [pass "an explicit register variable's value stored atomically"
+     (regBody (.expr (e (.atomicStore yL (rd rL) .seqCst false) voidT))),
+   reject "an explicit register variable as the buffer of a buffer store"
+     (regBody (.expr (e (.atomicStore yL (rd rL) .seqCst true) voidT))),
+   reject "an explicit register variable as an atomic object"
+     (regBody (.expr (e (.atomicStore rL (ic 1) .seqCst false) voidT))),
+   reject "an explicit register variable as the expected object of a compare-exchange"
+     (regBody (.expr (e (.atomicCompareExchange yL rL (ic 1) false .seqCst .seqCst false) (ty (.int .bool)))))]
+
+def bufferTests : List TestCase :=
+  [pass "a buffer store of a buffer's lvalue conversion"
+     (atomicBody (.expr (e (.atomicStore yL (rd xL) .seqCst true) voidT))),
+   pass "a store that is not a buffer form, of a constant"
+     (atomicBody (.expr (e (.atomicStore yL (ic 1) .seqCst false) voidT))),
+   reject "a buffer store of a constant"
+     (atomicBody (.expr (e (.atomicStore yL (ic 1) .seqCst true) voidT))),
+   pass "a buffer exchange of a buffer's lvalue conversion, copied to a buffer"
+     (atomicBody (toZ (.atomicExchange yL (rd xL) .seqCst true))),
+   reject "a buffer exchange of a constant"
+     (atomicBody (toZ (.atomicExchange yL (ic 1) .seqCst true))),
+   reject "a buffer exchange whose result is not copied to a buffer"
+     (atomicBody (.expr (e (.atomicExchange yL (rd xL) .seqCst true) intT))),
+   pass "an exchange that is not a buffer form, its result used"
+     (atomicBody (.expr (e (.arith .add (.signed 32) (e (.atomicExchange yL (rd xL) .seqCst false) intT) (ic 1) false) intT))),
+   pass "a buffer load copied to a buffer"
+     (atomicBody (toZ (.atomicLoad yL .seqCst true))),
+   reject "a buffer load whose result is added to (must be copied to a buffer)"
+     (atomicBody (.expr (e (.arith .add (.signed 32) (e (.atomicLoad yL .seqCst true) intT) (ic 1) false) intT))),
+   pass "a load that is not a buffer form, its result added to"
+     (atomicBody (.expr (e (.arith .add (.signed 32) (e (.atomicLoad yL .seqCst false) intT) (ic 1) false) intT))),
+   reject "a valued buffer store"
+     (atomicBody (.expr (e (.atomicStore yL (rd xL) .seqCst true) intT))),
+   pass "a buffer compare-exchange of a buffer's lvalue conversion"
+     (atomicBody (.expr (e (.atomicCompareExchange yL xL (rd xL) false .seqCst .seqCst true)
+       (ty (.int .bool))))),
+   reject "a buffer compare-exchange of a constant"
+     (atomicBody (.expr (e (.atomicCompareExchange yL xL (ic 1) false .seqCst .seqCst true)
+       (ty (.int .bool)))))]
+
+/-! ## Atomic parameters and unprototyped function types (#159) -/
+
+/-- `void f(void) { (void)g; }`, with `g` declared `int g(a)` but
+designated with the compatible type `int ()` (as after a later
+declaration `int g();`). -/
+def unprotoConv (a : QualType) : Program :=
+  let gt : FunType := .mk intT [a] false true
+  let knr : FunType := .mk intT [] false false
+  let g := e (.conv .functionDecay (lv (.var (.global "g")) (ty (.function knr))) false false)
+    (ptr (ty (.function knr)))
+  prog #[fn "g" gt, fn "f" (.mk voidT [] false true) #[] #[]
+    (some (.block #[] #[.expr (e (.conv .toVoid g false false) voidT), .ret none]))]
+
+def selfPromotingTests : List TestCase :=
+  [pass "int (_Atomic int) is compatible with int ()" (unprotoConv (ty (.atomic (.int .int) 4 4))),
+   reject "int (_Atomic short) is not compatible with int ()"
+     (unprotoConv (ty (.atomic (.int .short) 2 2))),
+   reject "int (_Atomic float) is not compatible with int ()"
+     (unprotoConv (ty (.atomic (.float .float) 4 4)))]
+
 def suites : List (String × List TestCase) :=
-  [("checker: common symbols", commonTests), ("checker: int f(int x)", addOneTests), ("checker: static initialisers", initTests),
+  [("checker: atomic self-promotion", selfPromotingTests), ("checker: atomic buffer forms", bufferTests), ("checker: atomic register variables", regBufferTests), ("checker: common symbols", commonTests), ("checker: int f(int x)", addOneTests), ("checker: static initialisers", initTests),
    ("checker: bit-fields", bitTests),
    ("checker: bit-field promotion", bitPromotionTests), ("checker: calls", callTests),
    ("checker: jumps", jumpTests), ("checker: statement expressions", seTests),

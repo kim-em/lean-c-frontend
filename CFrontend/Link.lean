@@ -173,11 +173,11 @@ partial def mapN (r : Remap) (n : ExprNode) : ExprNode :=
   | .vaArg ap => .vaArg (e ap)
   | .compoundLit n steps => .compoundLit n (steps.map (mapI r))
   | .stmtExpr ls body v => .stmtExpr ls (body.map (mapS r)) (v.map e)
-  | .atomicLoad x o => .atomicLoad (e x) o
-  | .atomicStore x v o => .atomicStore (e x) (e v) o
-  | .atomicExchange x v o => .atomicExchange (e x) (e v) o
+  | .atomicLoad x o bf => .atomicLoad (e x) o bf
+  | .atomicStore x v o bf => .atomicStore (e x) (e v) o bf
+  | .atomicExchange x v o bf => .atomicExchange (e x) (e v) o bf
   | .atomicRMW op x v old o => .atomicRMW (mapRMW r op) (e x) (e v) old o
-  | .atomicCompareExchange x ex d w s f => .atomicCompareExchange (e x) (e ex) (e d) w s f
+  | .atomicCompareExchange x ex d w s f bf => .atomicCompareExchange (e x) (e ex) (e d) w s f bf
   | n => n
 
 partial def mapI (r : Remap) : InitStep → InitStep
@@ -234,7 +234,7 @@ def mapFunction (r : Remap) (f : FunctionDecl) : FunctionDecl :=
   { f with symbol := r.sym f.symbol, type := mapFT r f.type, attrs := mapAttrs r f.attrs,
            ownAttrs := f.ownAttrs.map (mapAttrs r),
            body := f.body.map fun b =>
-             { b with params := b.params.map fun p => { var := mapLocal r p.var, incoming := mapQT r p.incoming },
+             { b with params := b.params.map fun p => { p with var := mapLocal r p.var, incoming := mapQT r p.incoming },
                       locals := b.locals.map (mapLocal r), body := mapS r b.body } }
 
 /-- The layouts of the complete composites of a table, for

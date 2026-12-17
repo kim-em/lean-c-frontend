@@ -86,12 +86,12 @@ partial def node (f : Renaming) : ExprNode → ExprNode
   | .vaArg e => .vaArg (expr f e)
   | .compoundLit n steps => .compoundLit n (steps.map (step f))
   | .stmtExpr ls body v => .stmtExpr ls (body.map (stmt f)) (v.map (expr f))
-  | .atomicLoad o m => .atomicLoad (expr f o) m
-  | .atomicStore o v m => .atomicStore (expr f o) (expr f v) m
-  | .atomicExchange o v m => .atomicExchange (expr f o) (expr f v) m
+  | .atomicLoad o m bf => .atomicLoad (expr f o) m bf
+  | .atomicStore o v m bf => .atomicStore (expr f o) (expr f v) m bf
+  | .atomicExchange o v m bf => .atomicExchange (expr f o) (expr f v) m bf
   | .atomicRMW op o v old m => .atomicRMW op (expr f o) (expr f v) old m
-  | .atomicCompareExchange o e d w s fl =>
-    .atomicCompareExchange (expr f o) (expr f e) (expr f d) w s fl
+  | .atomicCompareExchange o e d w s fl bf =>
+    .atomicCompareExchange (expr f o) (expr f e) (expr f d) w s fl bf
   | n@(.atomicFence _) | n@(.atomicSignalFence _) => n
 
 partial def step (f : Renaming) : InitStep → InitStep
