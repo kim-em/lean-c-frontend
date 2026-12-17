@@ -470,7 +470,12 @@ GNU extensions required for glibc and common code:
     literal, as in `*(p = &(float){1})`, dies when the template's
     statement-expression block exits, `docs/AST.md`), since the
     reconstructed call would move that object to the enclosing block
-    and make a later use through `p` look valid. A
+    and make a later use through `p` look valid; nor does it match when
+    an in-place template's first initialiser can end a temporary with
+    full-expression lifetime that the second can reach (`make().a` saved
+    in the first and dereferenced in the second dies at the end of the
+    first initialiser, `docs/INTERP.md`), since the reconstructed call
+    would make that dead-object access look valid. A
     statement-expression boundary sequences the operands' reads and
     writes against the enclosing expression indeterminately
     (`docs/INTERP.md`), while a bare builtin call's operands are
@@ -1071,9 +1076,12 @@ bug.
   elementwise builtin in a variably modified parameter bound that is
   printed in the declarator of an external-linkage inline-only
   definition has no valid lowering, and `--emit=c` refuses it
-  (milestone 16); so does an elementwise builtin operand that creates
-  a compound literal of the enclosing block, whose lifetime a template
-  would shorten (milestone 16). These two are the emitted-C refusals. The lowering follows the bound's actual printing
+  (milestone 16); so does an elementwise builtin operand whose object a
+  template would end early: a compound literal of the enclosing block,
+  or a temporary with full-expression lifetime (milestone 16). These two
+  are the emitted-C refusals, and every check that requires emitted C
+  (Testing 2 and 6, the milestone exit, and the layout and static-data
+  checks of `docs/AST.md`) expects the refusal for their fixtures. The lowering follows the bound's actual printing
   location, the call's sequencing tag and the definition's linkage:
   bounds the printer moves into the body (a K&R definition's, or an
   adjusted array parameter's outermost bound, `docs/AST.md`) keep their
@@ -1754,7 +1762,7 @@ requests.
 | `lean-verified-c-compiler` 6 (PIE, PIC) | `lean-verified-asm` 4 and 6 |
 | `lean-verified-c-compiler` 9 (VLAs, TLS, atomics, inline asm) | `lean-c-frontend` 9, 10 and 13, and `lean-verified-asm` 10 and 11 |
 | `lean-verified-c-compiler` 14, first exit (the C-level part) | nothing from another repository; obtaining occurrence roles from preprocessed source, and exercising mixed-role header intake, wait on `lean-c-frontend` 16 |
-| `lean-verified-c-compiler` 14, the rest | `lean-c-frontend` 16 |
+| `lean-verified-c-compiler` 14, the rest | `lean-c-frontend` 16; for the emitted-C exit (and milestone 12's bootstrap), also elaboration of GNU static flexible-array initialisers (`.m_data = "hello"` in a `lean_string_object`, which this frontend rejects today as `unsupported.flexible-init`), a separate deliverable not part of milestone 16 |
 
 `lean-verified-c-compiler` milestone 1 unblocks `lean-verified-asm`'s
 integration gate, so it goes first. End-to-end tests of
@@ -1850,10 +1858,12 @@ work in other repositories, so they take priority within its plan.
     elementwise builtins. Publication prerequisite: `main` has moved to
     `v4.38.0-rc1` while the compiler and `asm_extern` stay on `v4.37.0`,
     and the two toolchains ship different `lean.h` bytes, so a record
-    generated against one fails against the other; consumers use this
-    milestone only after a coordinated repin of all four repositories and
-    Kraken (the toolchain rule above), or a release of this milestone on
-    their toolchain. Exit criteria:
+    generated against one fails against the other, and the compiler's
+    `hardwarefloat` pin lacks `X87.arithReg`, which this frontend calls
+    (Lake resolves one revision per package); consumers use this
+    milestone only after the compiler's move to v4.38.0-rc1
+    (kim-em/lean-verified-c-compiler#253, which also aligns
+    `hardwarefloat`) and `asm_extern`'s (kim-em/asm_extern#121). Exit criteria:
     - a file including headers from two roots, and using `__FILE__`,
       freezes to byte-identical literals in two runs and in two checkouts
       at different paths;
