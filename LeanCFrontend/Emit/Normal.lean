@@ -1009,10 +1009,36 @@ def splitParams (vars : Std.HashMap String LocalVar) (params : Std.HashSet Strin
       if let some prm := src? v then
         if let (true, some d, some lv, some pv) := (params.contains prm, declared[l]?, vars[l]?, vars[prm]?) then
           let bounds := matchBounds lv.type.ty pv.type.ty
+          -- (Or, for elements of size 0, whose dimension the output
+          -- cannot recompute, the same expression without an effect as the
+          -- parameter's bound, set again with nothing in between that may
+          -- change it, #217 review.)
+          let again (u w : String) : Bool := Id.run do
+            let mut src : Option (Nat × Expr) := none
+            for j in [0:i] do
+              if let some (.vlaBound n e) := ss[j]? then
+                if n == w then src := some (j, e)
+            let some (wj, we) := src | return false
+            if Interp.hasEffect {} we then return false
+            let mut vs : Std.HashSet String := {}
+            for x in Interp.exprsOfExpr we #[] do
+              if let .var (.local n) := x.node then vs := vs.insert n
+            let mut found := false
+            for j in [wj + 1:i] do
+              match ss[j]? with
+              | some (.vlaBound n e) =>
+                if Interp.hasEffect {} e then return false
+                if n == u && pureSame e we then found := true
+              | some (.vmDecl _) => pure ()
+              | some (.expr (.mk (.assign (.mk (.var (.local l')) _ _ _) v) _ _ _)) =>
+                if vs.contains l' || Interp.hasEffect {} v then return false
+              | some (.init l' #[]) => if vs.contains l' then return false
+              | _ => return false
+            return found
           let recomputed := bounds.all fun (u, w) =>
-            (ss.extract 0 i).any fun
+            (ss.extract 0 i).any (fun
               | .vlaBound n e => n == u && recomputedBound w e
-              | _ => false
+              | _ => false) || again u w
           -- A split parameter stands for a volatile one when the local is
           -- volatile and the incoming one is not: only when every other
           -- reference to it is a volatile view (`volatileView?`), as in

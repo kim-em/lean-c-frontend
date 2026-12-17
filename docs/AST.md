@@ -3346,7 +3346,9 @@ the layouts are those of the original.
   its bounds, the declarator names the incoming parameter `a_in`, and the
   body sets each bound from the incoming type, `__vla_bound_N = sizeof
   (*a_in) / sizeof (*a_in)[0];` (C evaluated the expression once, on
-  entry), then declares `T a = a_in;`. A dimension behind a pointer that
+  entry), then declares `T a = a_in;`; for elements of size 0, whose
+  dimension that is 0 / 0, it sets the bound from its size expression
+  again, as for a bound no dimension gives. A dimension behind a pointer that
   the parameter points to is reached through a null pointer of that
   pointer's type, `sizeof (*(0 ? (*a_in) : 0)) / ...` for `int
   (**a)[n]`, so that the body does not read `*a_in`, which C did not
@@ -3635,7 +3637,10 @@ static data, and every function body, under the normalisation above:
   side-effect-free expression twice (the positions are matched through
   pointers, arrays, atomic types and function return types, and the
   initialisation from an atomic parameter is an atomic load), and the
-  local's type must have bounds of its own. Any other local initialised from a
+  local's type must have bounds of its own (for elements of size 0, each
+  bound may instead be set again to the parameter's bound's
+  side-effect-free expression, with only declarations, bounds and
+  assignments without effects to other locals in between). Any other local initialised from a
   parameter (`int (*q)[(++hits, n)] = p`, `int (*q)[n] = p`, or
   `__typeof__ (p) q = p`, whose type shares the parameter's bounds) is
   listed as written. The local's qualifiers must be the parameter's, except that

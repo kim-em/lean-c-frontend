@@ -2823,6 +2823,16 @@ partial def boundDepth (t : CType) (b : String) (depth : Nat := 0) : Option Nat 
   | .array e n => if n == .variable b then some depth else boundDepth e.ty b (depth + 1)
   | _ => none
 
+/-- Whether the array type with bound `b` in `t` (through pointers, atomic
+pointers, arrays and function return types) has elements of size 0, whose
+dimension `dimOf` cannot compute: `sizeof (D) / sizeof (D)[0]` is 0 / 0. -/
+partial def zeroDim (c : Ctx) (t : CType) (b : String) : Bool :=
+  match t with
+  | .pointer q | .atomic (.pointer q) _ _ => zeroDim c q.ty b
+  | .function (.mk r _ _ _) => zeroDim c r.ty b
+  | .array e n => if n == .variable b then zeroSized c e.ty else zeroDim c e.ty b
+  | _ => false
+
 def isMainReturn (f : FunctionDecl) (s : Stmt) : Bool :=
   f.name == "main" && f.type.ret.ty == .int .int &&
     (match s with
@@ -3343,7 +3353,10 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
           subst := subst.insert bn ("(" ++ x ++ ")")
         -- (A split parameter's bounds are recomputed behind a function
         -- type or an atomic pointer too, #217.)
-        if split k then
+        -- (Not of elements of size 0: the body evaluates the size
+        -- expression again, as for a bound no dimension gives, #217
+        -- review.)
+        if split k && !zeroDim c p.var.type.ty bn then
           if let some x := dimOf p.var.type.ty bn (printedName k) (some nullArg) then
             replace := replace.insert bn x
         if let some (i, _) := entry[bn]? then
@@ -3383,7 +3396,8 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
     for (bn, pb) in quotient.toList do
       if let some k := owner[pb]? then
         if let some p := b.params[k]? then
-          if let some x := dimOf p.var.type.ty pb (printedName k) (some nullArg) then replace := replace.insert bn x
+          if !zeroDim c p.var.type.ty pb then
+            if let some x := dimOf p.var.type.ty pb (printedName k) (some nullArg) then replace := replace.insert bn x
     let plist := if ps.isEmpty && !f.type.variadic then "void"
       else ", ".intercalate (ps.toList ++ (if f.type.variadic then ["..."] else []))
     let ext := if needsC11Extension c (.function f.type) then "__extension__ " else ""
