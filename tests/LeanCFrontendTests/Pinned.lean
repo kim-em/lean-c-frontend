@@ -23,10 +23,18 @@ def manifestText (extra : String := "") : String :=
   "\"roots\":[{\"name\":\"src\",\"package\":\"src\",\"search\":false},{\"name\":\"inc2\",\"package\":\"inc2\"}," ++
   "{\"name\":\"inc\",\"package\":\"inc\"},{\"name\":\"frontend\"}],\"source\":\"src\"" ++ extra ++ "}"
 
+/-- The temporary directories made, which the last test removes. -/
+initialize madeDirs : IO.Ref (Array System.FilePath) ← IO.mkRef #[]
+
+def tempDir : IO System.FilePath := do
+  let d ← IO.FS.createTempDir
+  madeDirs.modify (·.push d)
+  return d
+
 /-- A fresh tree: the manifest `c/m.json`, and `files` (path relative to
 `c/`, contents). Returns the manifest's path. -/
 def tree (files : List (String × String)) (manifest := manifestText) : IO String := do
-  let root ← IO.FS.createTempDir
+  let root ← tempDir
   let c := root / "c"
   for d in ["src", "inc", "inc2"] do IO.FS.createDirAll (c / d)
   IO.FS.writeFile (c / "m.json") manifest
@@ -129,7 +137,7 @@ def runs : List TestCase :=
    ioCheck "a path leaving every root through a symbolic link is refused" do
      let m ← tree [("src/main.c", "#include <out.h>\n")]
      let dir := (System.FilePath.mk m).parent.get!
-     let outside ← IO.FS.createTempDir
+     let outside ← tempDir
      IO.FS.writeFile (outside / "out.h") "int x;\n"
      let _ ← IO.Process.output { cmd := "ln", args := #["-s", (outside / "out.h").toString, (dir / "inc/out.h").toString] }
      match ← checked (← loadM m) "main.c" none with
@@ -191,7 +199,13 @@ def runs : List TestCase :=
      | some d => return if has "inc2/a.h" [d] then none else some d
      | none => return some "no drift reported"]
 
+def cleanup : TestCase :=
+  ioCheck "the temporary directories are removed" do
+    for d in ← madeDirs.get do IO.FS.removeDirAll d
+    madeDirs.set #[]
+    return none
+
 def suites : List (String × List TestCase) :=
-  [("pinned environments", manifests ++ paths ++ runs)]
+  [("pinned environments", manifests ++ paths ++ runs ++ [cleanup])]
 
 end LeanCFrontendTests.PinnedTests
