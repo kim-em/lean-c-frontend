@@ -655,7 +655,10 @@ def completeness : TestCase :=
       let mut found : List ProfileFeature := []
       let mut problems : Array String := #[]
       for f in files do
-        let src ← IO.FS.readFile f
+        -- A program that is not UTF-8 text (bytes in its comments,
+        -- tests/elab/ok/non-utf8-comments.c) is read as text here, so it is
+        -- skipped; it uses no feature class.
+        let some src := String.fromUTF8? (← IO.FS.readBinFile f) | continue
         let d := (dialectOf src).getD Dialect.default
         if !envs.contains d.name then
           if let .ok e ← Env.probe { dialect := d } then envs := envs.insert d.name e

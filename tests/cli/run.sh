@@ -184,6 +184,28 @@ for cpp in internal external; do
   expect "pragma-stdc-$cpp" 0 "" - -- --cpp=$cpp -std=c23 "$ROOT/tests/elab/ok/pragma-stdc.c"
   expect "pragma-fenv-access-$cpp" 0 "" - -- --cpp=$cpp "$ROOT/tests/elab/ok/pragma-fenv-access.c"
 done
+# Bytes that are not UTF-8 (lean-c-frontend#264) are refused in a token, with
+# both preprocessors and at the same place (the first such byte of each
+# line), in the main file and in a header; they are accepted in comments and
+# skipped groups. The external preprocessor's output is located by its line
+# markers.
+printf '#include "nu8.h"\nint x;\n\nconst char s[] = "\351\377"; int a\351;\n' > nu8.c
+printf '/* \351 */\n\nint y = sizeof "x\377";\n' > nu8.h
+for cpp in internal external; do
+  expect "non-utf8-$cpp" 1 'nu8.c:4:19: error: the byte 0xE9 is not UTF-8' - -- --cpp=$cpp nu8.c
+  if grep -qF 'nu8.h:3:18: error: the byte 0xFF is not UTF-8' err.txt \
+     && [ "$(grep -c ': error: ' err.txt)" = 2 ] && grep -qF '[unsupported.non-utf8]' err.txt; then
+    pass=$((pass+1))
+  else fail=1; echo "FAIL non-utf8-header-$cpp:"; sed 's/^/  stderr: /' err.txt; fi
+  expect "non-utf8-json-$cpp" 1 \
+    '"range":{"start":{"file":"nu8.h","line":3,"col":18},"end":{"file":"nu8.h","line":3,"col":18}}' \
+    - -- --cpp=$cpp --diagnostics=json nu8.c
+  grep -qF '"id":"unsupported.non-utf8","severity":"error"' err.txt \
+    || { fail=1; echo "FAIL non-utf8-json-$cpp: no unsupported.non-utf8 error"; }
+  expect "non-utf8-comments-$cpp" 0 "" - -- --cpp=$cpp "$ROOT/tests/elab/ok/non-utf8-comments.c"
+  expect "non-utf8-in-header-$cpp" 1 "non-utf8-header.h:3:20: error: " - -- --cpp=$cpp \
+    "$ROOT/tests/elab/fail/non-utf8-header.c"
+done
 expect diag-json 1 '"id":"cpp.error"' - -- --diagnostics=json needfoo.c
 expect diag-json-loc 1 '"line":2' - -- --diagnostics=json needfoo.c
 expect diag-json-format 1 '{"format":"cfrontend/diagnostic","version":1,"id":"cpp.error","severity":"error",' - -- --diagnostics=json needfoo.c

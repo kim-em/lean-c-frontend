@@ -204,6 +204,10 @@ structure LimitedOutput where
   /-- Whether the standard error exceeded its limit; the process was then
   killed, and `stdout` and `stderr` are empty. -/
   errExceeded : Bool := false
+  /-- The bytes of the standard output when they are not UTF-8: `stdout` is
+  then their decoding with each byte that is not UTF-8 replaced by U+FFFD
+  (`String.fromUTF8Lossy`), which `nonUtf8Diagnostics` locates. -/
+  stdoutBytes : Option ByteArray := none
 
 /-- Read `h` to its end, but at most `limit` bytes: `none` beyond that. -/
 def readAtMost (h : IO.FS.Handle) (limit : Nat) : IO (Option ByteArray) :=
@@ -252,8 +256,10 @@ def runLimited (cmd : String) (args : Array String) (limit errLimit : Nat)
     | some err, none =>
       return .ok { exitCode, stdout := "", stderr := ← decode "standard error" err, exceeded := true }
     | some err, some out =>
-      return .ok { exitCode, stdout := ← decode "standard output" out,
-                   stderr := ← decode "standard error" err }
+      let stderr ← decode "standard error" err
+      match String.fromUTF8? out with
+      | some stdout => return .ok { exitCode, stdout, stderr }
+      | none => return .ok { exitCode, stdout := String.fromUTF8Lossy out, stderr, stdoutBytes := some out }
   catch e =>
     return .error s!"cannot run '{cmd}': {e}"
 
@@ -673,6 +679,43 @@ def lineMarkerFiles (text : String) : Array String := Id.run do
           files := files.push f
   return files
 
+/-- The presumed line of a line marker (`# 20 "name"`): the line of the
+line that follows it. -/
+def lineMarkerLine? (line : String) : Option Nat := do
+  if !line.startsWith "# " then none
+  let num := ((line.drop 2).takeWhile Char.isDigit).toString
+  if num.isEmpty then none
+  num.toNat?
+
+/-- The diagnostics `Str.nonUtf8Id` for preprocessed text `bs` that is not
+UTF-8: one for each line with such a byte, at the first one, located by the
+line markers (its column is its byte column in the preprocessed line, as
+for the other diagnostics of the external preprocessor). Comments are gone
+from the preprocessed text, so each such byte is in a token, as with the
+built-in preprocessor (docs/PREPROCESSING.md, *Source bytes*). -/
+def nonUtf8Diagnostics (bs : ByteArray) : Array Diagnostic := Id.run do
+  let mut diags := #[]
+  let mut file := ""
+  let mut line := 1
+  let mut start := 0
+  for _ in [0:bs.size + 1] do
+    if start ≥ bs.size then break
+    let mut stop := start
+    while h : stop < bs.size do
+      if bs[stop] == 10 then break
+      stop := stop + 1
+    let text := String.fromUTF8Lossy (bs.extract start stop)
+    match lineMarkerLine? text, lineMarkerFile? text with
+    | some n, some f => file := f; line := n
+    | _, _ =>
+      if let some p := Str.firstNonUtf8 bs start stop then
+        let pos : SrcPos := { file, line, col := p - start + 1 }
+        diags := diags.push (Diagnostic.error Str.nonUtf8Id (Str.nonUtf8Message bs[p]!)
+          (some ⟨pos, pos⟩))
+      line := line + 1
+    start := stop + 1
+  return diags
+
 /-- The known file names of a preprocessing run (`lineMarkerFiles`), indexed
 once for all its diagnostics: the names, and their lengths. -/
 structure KnownFiles where
@@ -934,6 +977,8 @@ def run (checked : CheckedEnv) (opts : Options) (file : String) : IO Result := d
     -- Unrecognised output is kept whole, so nothing is lost.
     if diags.isEmpty && !rest.isEmpty then
       diags := #[Diagnostic.warning "cpp.output" rest]
+    -- Output that is not UTF-8 is refused, at each line with such a byte.
+    let nonUtf8 := (out.stdoutBytes.map nonUtf8Diagnostics).getD #[]
     let ok := out.exitCode == 0
     -- A crash of the host tool is reported even after a located error
     -- (lean-c-frontend#237): GCC's `cc1` can fail internally after a source
@@ -956,6 +1001,10 @@ def run (checked : CheckedEnv) (opts : Options) (file : String) : IO Result := d
     else if !ok && !(diags.any (·.severity == .error)) then
       diags := diags.push (Diagnostic.error "cpp.failed"
         s!"the external preprocessor exited with status {out.exitCode}")
+    -- After the host's own diagnostics, in the order of the text (as the
+    -- built-in preprocessor reports them while reading it).
+    diags := diags ++ nonUtf8
+    let ok := ok && out.stdoutBytes.isNone
     return { text := if ok then out.stdout else "", diagnostics := diags, ok }
 
 end LeanCFrontend.ExternalCpp

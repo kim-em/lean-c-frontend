@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Preprocess.Internal.Token
+import LeanCFrontend.Util.Str
 
 /-!
 # Translation phases 1 to 3
@@ -427,6 +428,9 @@ structure LexAcc where
   toks : Array Tok := #[]
   diags : Array LexDiag := #[]
   unterminated : Option LexDiag := none
+  /-- A token of the line has a byte that is not UTF-8 (diagnosed once per
+  line, as the external preprocessor's output is checked line by line). -/
+  nonUtf8 : Bool := false
 
 /-- Lex one logical line starting at `lp`. The line ending is consumed. -/
 partial def lexLine (s : Src) (cfg : LexCfg) (lp : LexPos) : LineOut :=
@@ -457,6 +461,18 @@ partial def lexLine (s : Src) (cfg : LexCfg) (lp : LexPos) : LineOut :=
       let col := s.col l i
       let pres := (Int.ofNat (l + 1) + cfg.lineDelta).toNat
       let mk (k : TK) (stop : Nat) : Tok := tokAt s cfg k i stop ws l pres col
+      -- A token from `i` to `stop` with a byte that is not UTF-8 is an error
+      -- (`Str.nonUtf8Id`), at that byte; only a file that is not UTF-8 text
+      -- (`Src.str?`) is searched.
+      let chk (acc : LexAcc) (stop : Nat) : LexAcc :=
+        if s.str?.isSome || acc.nonUtf8 then acc else
+        match Str.firstNonUtf8 bs i stop with
+        | none => acc
+        | some p =>
+          let lb := s.lineFrom l p
+          let d : LexDiag := { id := Str.nonUtf8Id, msg := Str.nonUtf8Message (rawAt bs p),
+                               line := lb + 1, col := s.col lb p, warning := false }
+          { acc with diags := acc.diags.push d, nonUtf8 := true }
       let toks := acc.toks
       -- Header names.
       let hdrMode := (ch == 60 || ch == 34) &&
@@ -469,7 +485,7 @@ partial def lexLine (s : Src) (cfg : LexCfg) (lp : LexPos) : LineOut :=
         let j := rawSkip bs (i + 1) fun b => b == close || b == 10
         if j < n && rawAt bs j == close then some (j + 1) else none
       match hdrEnd with
-      | some j => go j l false { acc with toks := toks.push (mk .header j) }
+      | some j => go j l false (chk { acc with toks := toks.push (mk .header j) } j)
       | none =>
       -- Identifiers, and literals with an encoding prefix.
       let ucn0 := if ch == 92 then ucnEnd? bs i else none
@@ -493,31 +509,32 @@ partial def lexLine (s : Src) (cfg : LexCfg) (lp : LexPos) : LineOut :=
         -- An identifier with a universal character name (`\` is not
         -- otherwise part of one).
         let t := if hasBackslash bs i d then { t with ucn := true } else t
-        go d l false { acc with toks := toks.push t }
+        go d l false (chk { acc with toks := toks.push t } d)
       | _, some qi =>
         -- Character constants and string literals (possibly after a prefix).
         let q := rawAt bs qi
         let (j, closed) := quotedEnd bs q qi
-        if closed then go j l false { acc with toks := toks.push (mk (if q == 34 then .string else .char) j) }
+        if closed then
+          go j l false (chk { acc with toks := toks.push (mk (if q == 34 then .string else .char) j) } j)
         else
           -- The rest of the line, as one token (as GCC does).
           let qc := if q == 34 then "\"" else "'"
           let ud : LexDiag :=
             { id := "cpp.unterminated-literal", msg := s!"missing terminating {qc} character",
               line := l + 1, col, warning := true }
-          go j l false { acc with toks := toks.push (mk .other j), unterminated := some ud }
+          go j l false (chk { acc with toks := toks.push (mk .other j), unterminated := some ud } j)
       | none, none =>
       -- Preprocessing numbers.
       if isDigitB ch || (ch == 46 && isDigitB (rawAt bs (i + 1)) && i + 1 < n) then
         let j := numberEnd bs cfg.c23 (i + 1)
-        go j l false { acc with toks := toks.push (mk .number j) }
+        go j l false (chk { acc with toks := toks.push (mk .number j) } j)
       else
       -- Punctuators.
       let len := punctLen ch (rawAt bs (i + 1)) (rawAt bs (i + 2)) (rawAt bs (i + 3)) cfg.c23
       let len := min len (n - i)
       if len > 0 then go (i + len) l false { acc with toks := toks.push (mk .punct (i + len)) }
       -- Any other character.
-      else go (i + 1) l false { acc with toks := toks.push (mk .other (i + 1)) }
+      else go (i + 1) l false (chk { acc with toks := toks.push (mk .other (i + 1)) } (i + 1))
   go lp.pos (lp.line - 1) true {}
 
 /-- Skip one logical line in a skipped group. Returns the position after it,
