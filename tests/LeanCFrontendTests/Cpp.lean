@@ -608,9 +608,9 @@ def differences : List TestCase := [
   pp "__has_builtin operand is not replaced" "#define B __builtin_expect\n#if !__has_builtin(B) && __has_builtin(__builtin_expect)\nyes\n#endif" "yes",
   -- Clang's `__building_module`, which Clang's own headers test in `#if`
   -- (#213), is the function-like macro `__building_module(X) 0`, as the
-  -- external preprocessor's features header defines it: not expanded
-  -- without arguments, and an error with two.
-  pp "__building_module is 0" "#define _Builtin_stddef 1\n#if !defined(NULL) || !__building_module(_Builtin_stddef)\nyes\n#endif\n#if defined __building_module && !(__has_feature(modules) && !__building_module(_Builtin_stddef))\nyes\n#endif" "yes yes",
+  -- external preprocessor's features header defines it: 0 (also as Clang's
+  -- headers use it), not expanded without arguments, and an error with two.
+  pp "__building_module is 0" "#define _Builtin_stddef 1\n#if __building_module(_Builtin_stddef) == 0 && defined __building_module\nyes\n#endif\n#if !defined(NULL) || !__building_module(_Builtin_stddef)\nyes\n#endif\n__building_module(m)" "yes yes 0",
   pp "__building_module is a function-like macro" "#define S(x) #x\n#define T(x) S(x)\nT(__building_module) T(__building_module(m))" "\"__building_module\" \"0\"",
   diags "__building_module takes one argument" "__building_module(a, b)" ["cpp.macro-arguments"],
   pp "-U and -D do not change __building_module" "__building_module(x)" "0"
