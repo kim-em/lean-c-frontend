@@ -79,20 +79,24 @@ instance (priority := low) instFreezeOfToExpr {α : Type} [ToExpr α] : Freeze �
   freeze a := pure (toExpr a)
   type := toTypeExpr α
 
-/-- The literal of the array of literals `es` of type `ty`: a balanced tree
-of `Array.append`s of `List.toArray` literals of at most 32 elements, so
+/-- The literal of the array of literals `es` of type `ty`: `Array.mk` of a
+balanced tree of `List.append`s of list literals of at most 32 elements, so
 that its depth grows with the logarithm of its size (a single list literal
 of a program's thousands of declarations is too deep for the compiler and
-the kernel). -/
+the kernel). The kernel reduces it in time linear in its size up to that
+logarithm: an element, or the size, by unfolding the `List.append`s on the
+way (issue #253). A tree of `Array.append`s of `List.toArray`s would take
+quadratic time, since the kernel reduces each `Array.push` by copying the
+array's list. -/
 partial def arrayLit (ty : Lean.Expr) (es : Array Lean.Expr) : Lean.Expr :=
-  go 0 es.size
+  mkApp2 (mkConst ``Array.mk [Level.zero]) ty (go 0 es.size)
 where
   go (lo hi : Nat) : Lean.Expr :=
     if hi - lo ≤ 32 then
-      mkApp2 (mkConst ``List.toArray [Level.zero]) ty (listLit ty (es.extract lo hi).toList)
+      listLit ty (es.extract lo hi).toList
     else
       let mid := (lo + hi) / 2
-      mkApp3 (mkConst ``Array.append [Level.zero]) ty (go lo mid) (go mid hi)
+      mkApp3 (mkConst ``List.append [Level.zero]) ty (go lo mid) (go mid hi)
   listLit (ty : Lean.Expr) : List Lean.Expr → Lean.Expr
     | [] => mkApp (mkConst ``List.nil [Level.zero]) ty
     | e :: es => mkApp3 (mkConst ``List.cons [Level.zero]) ty e (listLit ty es)

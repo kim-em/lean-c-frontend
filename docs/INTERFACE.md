@@ -441,8 +441,9 @@ freeze of the value (`LeanCFrontendEmbed/Freeze.lean`, `Embed.freezeLit`): a
 built from earlier ones, around the value's literal, which refers to its
 types through them; the rest is built constructor by constructor
 (`derive_freeze`, or a derived `ToExpr` for the types without types
-inside), and arrays as balanced appends of literals of at most 32
-elements. The types are told apart as the JSON encoder's type table tells
+inside), and arrays as `Array.mk` of a balanced tree of `List.append`s of
+list literals of at most 32 elements (which the kernel reduces in linear
+time). The types are told apart as the JSON encoder's type table tells
 them apart, exactly (typedef names and alignment included) and in time
 linear in the size of shared types, so a type exponentially larger as a
 tree than in memory (a chain of typedefs of function pointer types) is
@@ -462,6 +463,30 @@ with a 7.2 MB `.olean`; as a computable `def` the compiler needs `set_option
 maxRecDepth 100000 in` and the module takes 33 s, with a 101 MB `.olean`.
 A toolchain update changes `lean.h`, which the next build
 reports as a drift until the record is updated.
+
+**Proofs by reduction.** The kernel reduces the literal, so `decide
++kernel` decides properties of it without `native_decide` (and so without
+the axiom `Lean.ofReduceBool`), and the checker runs in the kernel too
+(#253), which gives `WellTyped` (`Check.wellTyped_of_isOk`, in
+`LeanCFrontend.Check.Soundness`):
+
+```lean
+example : prog.elaborated.program.functions.size = 3 := by decide +kernel
+theorem ok : LeanCFrontend.Check.WellTyped .x86_64_linux prog.elaborated.program :=
+  LeanCFrontend.Check.wellTyped_of_isOk (by decide +kernel)
+```
+
+`set_option maxHeartbeats N in` bounds the kernel's work. Equality (`=`
+and `==`) of types and of the declarations' parts reduces; `==` of
+expressions, statements and static initialisers (and so of whole
+functions and programs) is a derived `partial` function, which does not.
+The checker's time in the kernel grows faster than linearly with the
+program: well under a second for a few functions, 6 s for 100 one-line
+functions and 22 s (6 GB) for 300 (`STATUS.md`, *Notes for consumers*).
+A false property and one that does not reduce give the same error (the
+kernel's "application type mismatch", or `decide`'s "failed to reduce"),
+so evaluate it (`#eval`) first. `tests/LeanCFrontendTests/Kernel.lean`
+and `tests/embed/run.sh` have examples.
 
 **Rebuilds.** Lake tracks the Lean file, not the C files. The lakefile
 pattern (a `lakefile.lean`; `tests/embed/fixture/lakefile.lean.in` is a

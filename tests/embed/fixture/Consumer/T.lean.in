@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontendEmbed
+import LeanCFrontend.Check.Soundness
 
 /-! The consumer module of tests/embed/run.sh. -/
 
@@ -34,3 +35,17 @@ def lit : Embed.Included := include_c "main.c" using "../c/embed.json"
     (f, some ({ system := false, origin := .include, sha256 := (reads.lookup f).join } : Ast.DeclProvenance))
   let ok := ds.map (fun d => (d.loc.file, d.provenance)) == want && want.all (·.2.any (·.sha256.isSome))
   logInfo m!"provenance-frozen {ok}"
+
+-- Properties of the literal decided by kernel reduction (#253), with no
+-- axiom beyond the standard ones: its functions, and the checker's
+-- acceptance of the program, which gives `WellTyped`.
+set_option maxHeartbeats 2000 in
+example : lit.elaborated.program.functions.map (·.name) = #["a"] := by decide +kernel
+
+set_option maxHeartbeats 5000 in
+theorem lit_wellTyped : Check.WellTyped .x86_64_linux lit.elaborated.program :=
+  Check.wellTyped_of_isOk (by decide +kernel)
+
+#eval show CommandElabM Unit from do
+  let ax ← liftCoreM (Lean.collectAxioms ``lit_wellTyped)
+  logInfo m!"kernel-decided {ax.all (· ∈ [``propext, ``Quot.sound, ``Classical.choice])}"

@@ -23,9 +23,11 @@ import LeanCFrontendTests.Typedefs
 import LeanCFrontendTests.Pinned
 import LeanCFrontendTests.Provenance
 import LeanCFrontendTests.Elementwise
+import LeanCFrontendTests.Kernel
 
 def main : IO UInt32 :=
-  LeanCFrontendTests.runAll (LeanCFrontendTests.Skeleton.suites ++ LeanCFrontendTests.SyntaxTests.suites ++
+  LeanCFrontendTests.runAll (LeanCFrontendTests.KernelTests.memorySuites ++
+    LeanCFrontendTests.Skeleton.suites ++ LeanCFrontendTests.SyntaxTests.suites ++
     LeanCFrontendTests.ElabTests.suites ++ LeanCFrontendTests.BodyTests.suites ++
     LeanCFrontendTests.CppTests.suites ++ LeanCFrontendTests.CheckTests.suites ++ LeanCFrontendTests.AtomicTests.suites ++
     LeanCFrontendTests.FloatTests.suites ++ LeanCFrontendTests.InterpTests.suites ++
@@ -34,4 +36,4 @@ def main : IO UInt32 :=
     LeanCFrontendTests.ApiTests.suites ++ LeanCFrontendTests.DiagnosticTests.suites ++
     LeanCFrontendTests.FidelityTests.suites ++ LeanCFrontendTests.TypedefTests.suites ++
     LeanCFrontendTests.PinnedTests.suites ++ LeanCFrontendTests.ProvenanceTests.suites ++
-    LeanCFrontendTests.ElementwiseTests.suites)
+    LeanCFrontendTests.ElementwiseTests.suites ++ LeanCFrontendTests.KernelTests.suites)

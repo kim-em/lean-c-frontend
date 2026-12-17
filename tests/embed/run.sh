@@ -12,7 +12,9 @@
 #     freezes to byte-identical literals in two runs at two explicit thread
 #     counts (1 and 8) and in the two checkouts, and the decoded literal
 #     equals elaborateBytes on the same input, and keeps the provenance
-#     of the declarations (the record's hash of each file); so it does with a plain
+#     of the declarations (the record's hash of each file), and the kernel
+#     decides properties of it by reduction (#253: its functions' names,
+#     and WellTyped through the checker); so it does with a plain
 #     `lean` outside Lake, with no `lean` on the PATH and no LEAN_SYSROOT
 #     (include_c binds the toolchain roots under the running Lean's
 #     sysroot); and the consumer builds as a dependency of another package
@@ -46,7 +48,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 FIX="$ROOT/tests/embed/fixture"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-fail=0; pass=0; EXPECTED=34
+fail=0; pass=0; EXPECTED=35
 export CFRONTEND_ROOTS=
 ok() { pass=$((pass+1)); }
 bad() { echo "FAIL $*"; fail=1; }
@@ -110,6 +112,7 @@ da=$(digest "$WORK/a2.log")
 [ -n "$da" ] && [ "$(digest "$WORK/a3.log")" = "$da" ] && ok || bad "the literals of two runs at 1 and 8 threads differ"
 grep -q "decoded-equals true" "$WORK/a2.log" && ok || bad "the decoded literal differs from elaborateBytes"
 grep -q "provenance-frozen true" "$WORK/a2.log" && ok || bad "the literal lacks the declarations' provenance"
+grep -q "kernel-decided true" "$WORK/a2.log" && ok || bad "decide +kernel on the literal (WellTyped) failed or used another axiom"
 [ "$(digest "$WORK/b2.log")" = "$da" ] && ok || bad "the literals of the two checkouts differ"
 grep -q "decoded-equals true" "$WORK/b2.log" && ok || bad "the decoded literal differs from elaborateBytes in b"
 # Shared types: each distinct type once in the literal (2 x 40 typedefs of

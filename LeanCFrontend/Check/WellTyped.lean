@@ -73,32 +73,6 @@ def QualType.eraseList : List QualType → List QualType
 end
 
 mutual
-/-- Structural equality of types (decides `=`; see `CType.beqS_iff`). -/
-def CType.beqS : CType → CType → Bool
-  | .void, .void => true
-  | .int a, .int b => decide (a = b)
-  | .enum a, .enum b => decide (a = b)
-  | .float a, .float b => decide (a = b)
-  | .complex a, .complex b => decide (a = b)
-  | .pointer a, .pointer b => QualType.beqS a b
-  | .array a n, .array b m => QualType.beqS a b && decide (n = m)
-  | .function f, .function g => FunType.beqS f g
-  | .composite a, .composite b => decide (a = b)
-  | .nullptr, .nullptr => true
-  | .atomic a s x, .atomic b s' y => CType.beqS a b && decide (s = s') && decide (x = y)
-  | _, _ => false
-def QualType.beqS : QualType → QualType → Bool
-  | .mk t q w, .mk t' q' w' => CType.beqS t t' && decide (q = q') && decide (w = w')
-def FunType.beqS : FunType → FunType → Bool
-  | .mk r ps v p, .mk r' ps' v' p' =>
-    QualType.beqS r r' && QualType.beqListS ps ps' && decide (v = v') && decide (p = p')
-def QualType.beqListS : List QualType → List QualType → Bool
-  | [], [] => true
-  | a :: as, b :: bs => QualType.beqS a b && QualType.beqListS as bs
-  | _, _ => false
-end
-
-mutual
 theorem CType.beqS_iff : (a b : CType) → (CType.beqS a b = true ↔ a = b)
   | .void, b => by cases b <;> simp [CType.beqS]
   | .int x, b => by cases b <;> simp [CType.beqS]
@@ -1579,7 +1553,7 @@ def bitFieldRead? (x : Expr) : Option Member :=
   | .comma _ r => bitFieldRead? r
   | .stmtExpr _ _ (some v) => bitFieldRead? v
   | _ => none
-termination_by x
+termination_by sizeOf x
 decreasing_by all_goals (have := Ast.Expr.sizeOf_node_lt x; rw [_h] at this; simp at this; omega)
 
 /-- The integer promotion of a bit-field (6.3.1.1p2, applied as GCC applies
@@ -3081,6 +3055,42 @@ def combine (a b : Write) : Option Write :=
   | .byte x, .byte y => if a.mask &&& b.mask = 0 then some ⟨a.pos, .byte (x ||| y), a.mask ||| b.mask⟩ else none
   | _, _ => none
 
+/-- Insert `a` before the first element it is `le`-below, in a list
+sorted by `le`. -/
+def insBy {α : Type} (le : α → α → Bool) (a : α) : List α → List α
+  | [] => [a]
+  | b :: r => if le a b then a :: b :: r else b :: insBy le a r
+
+/-- Insertion sort, stable. It is structural, so the kernel reduces it
+(`List.mergeSort`, defined by well-founded recursion, it does not; issue
+#253), and it equals `List.mergeSort` for a total preorder
+(`insSort_eq_mergeSort`). -/
+def insSort {α : Type} (le : α → α → Bool) : List α → List α
+  | [] => []
+  | a :: l => insBy le a (insSort le l)
+
+theorem insBy_append {α : Type} (le : α → α → Bool) (a : α) :
+    ∀ (l₁ l₂ : List α), (∀ b ∈ l₁, (!le a b) = true) → (∀ b ∈ l₂, le a b = true) →
+    insBy le a (l₁ ++ l₂) = l₁ ++ a :: l₂
+  | [], [], _, _ => rfl
+  | [], b :: r, _, h₂ => by simp [insBy, h₂ b (by simp)]
+  | b :: r, l₂, h₁, h₂ => by
+    have hb : le a b = false := by simpa using h₁ b (by simp)
+    simp only [List.cons_append, insBy, hb, Bool.false_eq_true, ↓reduceIte]
+    rw [insBy_append le a r l₂ (fun c hc => h₁ c (by simp [hc])) h₂]
+
+theorem insSort_eq_mergeSort {α : Type} (le : α → α → Bool)
+    (trans : ∀ (a b c : α), le a b = true → le b c = true → le a c = true)
+    (total : ∀ (a b : α), (le a b || le b a) = true) :
+    ∀ (l : List α), insSort le l = l.mergeSort le
+  | [] => by simp [insSort]
+  | a :: l => by
+    obtain ⟨l₁, l₂, h1, h2, h3⟩ := List.mergeSort_cons trans total a l
+    have hs := List.pairwise_mergeSort trans total (a :: l)
+    rw [h1, List.pairwise_append] at hs
+    have h4 : ∀ b ∈ l₂, le a b = true := fun b hb => (List.pairwise_cons.1 hs.2.1).1 b hb
+    rw [insSort, insSort_eq_mergeSort le trans total l, h2, h1, insBy_append le a l₁ l₂ h3 h4]
+
 /-- Merge the writes of each byte, in a list sorted by position; `acc` holds
 the result so far, last first. -/
 def mergeWrites : List Write → List Write → Option (List Write)
@@ -3097,8 +3107,22 @@ def mergeWrites : List Write → List Write → Option (List Write)
 in increasing position order; `none` if two writes overlap (other than
 bit-fields writing disjoint bits of a byte). Unwritten bytes are zero. -/
 def contents (ws : List Write) : Option (List (Nat × Cell)) :=
+  (mergeWrites [] (insSort (fun a b => decide (a.pos ≤ b.pos)) ws)).map fun l =>
+    (l.filter fun w => w.cell ≠ .byte 0).map fun w => (w.pos, w.cell)
+
+/-- `contents`, sorting with `List.mergeSort` (`contents_def`): the
+compiled `contents` (`@[csimp]`). -/
+def contentsFast (ws : List Write) : Option (List (Nat × Cell)) :=
   (mergeWrites [] (ws.mergeSort fun a b => decide (a.pos ≤ b.pos))).map fun l =>
     (l.filter fun w => w.cell ≠ .byte 0).map fun w => (w.pos, w.cell)
+
+theorem contents_def (ws : List Write) : contents ws = contentsFast ws := by
+  rw [contents, contentsFast, insSort_eq_mergeSort]
+  · intro a b c h1 h2; simp only [decide_eq_true_eq] at *; omega
+  · intro a b; simp only [Bool.or_eq_true, decide_eq_true_eq]; omega
+
+@[csimp] theorem contents_eq_contentsFast : @contents = @contentsFast := by
+  funext ws; exact contents_def ws
 
 def itemSize : DataItem → Nat
   | .zeros n => n

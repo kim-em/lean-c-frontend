@@ -183,22 +183,55 @@ inductive CType where
   base type's (`Target.atomicAlign`). The base is a complete object type that
   is neither an array, a function nor atomic. -/
   | atomic (base : CType) (size align : Nat)
-  deriving Repr, Inhabited, BEq, Hashable
+  deriving Repr, Inhabited, Hashable
 
 /-- A qualified type. `written` is the typedef name the type was written
 with, if any; it does not take part in type identity (`QualType.same`). -/
 inductive QualType where
   | mk (ty : CType) (quals : Quals) (written : Option String)
-  deriving Repr, Inhabited, BEq, Hashable
+  deriving Repr, Inhabited, Hashable
 
 /-- A function type. Parameter types are the adjusted types (arrays and
 functions become pointers, qualifiers removed, C11 6.7.6.3p7–8, 15). An
 unprototyped type (`int f()`) has no parameter information. -/
 inductive FunType where
   | mk (ret : QualType) (params : List QualType) (variadic : Bool) (prototyped : Bool)
-  deriving Repr, Inhabited, BEq, Hashable
+  deriving Repr, Inhabited, Hashable
 
 end
+
+mutual
+/-- Structural equality of types, the typedef names included (the `BEq`
+of types, and it decides `=`: `CType.beqS_iff`). By structural recursion,
+so that the kernel reduces it (issue #253: the derived `BEq` of these
+types is `partial`, which the kernel cannot unfold). -/
+def CType.beqS : CType → CType → Bool
+  | .void, .void => true
+  | .int a, .int b => decide (a = b)
+  | .enum a, .enum b => decide (a = b)
+  | .float a, .float b => decide (a = b)
+  | .complex a, .complex b => decide (a = b)
+  | .pointer a, .pointer b => QualType.beqS a b
+  | .array a n, .array b m => QualType.beqS a b && decide (n = m)
+  | .function f, .function g => FunType.beqS f g
+  | .composite a, .composite b => decide (a = b)
+  | .nullptr, .nullptr => true
+  | .atomic a s x, .atomic b s' y => CType.beqS a b && decide (s = s') && decide (x = y)
+  | _, _ => false
+def QualType.beqS : QualType → QualType → Bool
+  | .mk t q w, .mk t' q' w' => CType.beqS t t' && decide (q = q') && decide (w = w')
+def FunType.beqS : FunType → FunType → Bool
+  | .mk r ps v p, .mk r' ps' v' p' =>
+    QualType.beqS r r' && QualType.beqListS ps ps' && decide (v = v') && decide (p = p')
+def QualType.beqListS : List QualType → List QualType → Bool
+  | [], [] => true
+  | a :: as, b :: bs => QualType.beqS a b && QualType.beqListS as bs
+  | _, _ => false
+end
+
+instance : BEq CType := ⟨CType.beqS⟩
+instance : BEq QualType := ⟨QualType.beqS⟩
+instance : BEq FunType := ⟨FunType.beqS⟩
 
 namespace QualType
 def ty : QualType → CType | .mk t _ _ => t

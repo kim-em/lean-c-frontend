@@ -55,7 +55,7 @@ theorem forAllL_ok {f : α → Check} : ∀ {l : List α}, forAllL f l = .ok () 
 
 /-! ## Sets and maps -/
 
-theorem insertFresh_spec : ∀ (s : Std.HashSet String) (l : List String) (s' : Std.HashSet String),
+theorem insertFresh_spec : ∀ (s : KSet) (l : List String) (s' : KSet),
     insertFresh s l = some s' →
     l.Nodup ∧ (∀ x ∈ l, s.contains x = false) ∧ ∀ y, s'.contains y = true ↔ (y ∈ l ∨ s.contains y = true)
   | s, [], s', h => by
@@ -70,16 +70,16 @@ theorem insertFresh_spec : ∀ (s : Std.HashSet String) (l : List String) (s' : 
       refine ⟨List.nodup_cons.2 ⟨?_, h1⟩, ?_, ?_⟩
       · intro hm
         have := h2 x hm
-        simp [Std.HashSet.contains_insert] at this
+        simp [KSet.contains_insert] at this
       · intro y hy
         rcases List.mem_cons.1 hy with rfl | hy
         · simpa using hx
         · have := h2 y hy
-          simp only [Std.HashSet.contains_insert, Bool.or_eq_false_iff] at this
+          simp only [KSet.contains_insert, Bool.or_eq_false_iff] at this
           exact this.2
       · intro y
         rw [h3]
-        simp only [Std.HashSet.contains_insert, Bool.or_eq_true, beq_iff_eq, List.mem_cons]
+        simp only [KSet.contains_insert, Bool.or_eq_true, beq_iff_eq, List.mem_cons]
         constructor
         · rintro (h | rfl | h) <;> simp_all
         · rintro ((rfl | h) | h) <;> simp_all
@@ -116,7 +116,7 @@ theorem insertFreshT_spec : ∀ (s : Std.TreeSet String compare) (l : List Strin
         · rintro ((rfl | h) | h) <;> simp_all
 
 theorem foldInsert_get {β α : Type} (key : α → String) (val : α → β) :
-    ∀ (l : List α) (m : Std.HashMap String β) (k : String) (v : β),
+    ∀ (l : List α) (m : KMap β) (k : String) (v : β),
     (l.foldl (fun m x => m.insert (key x) (val x)) m)[k]? = some v →
     (∃ x ∈ l, key x = k ∧ val x = v) ∨ m[k]? = some v
   | [], m, k, v, h => by simpa using h
@@ -124,7 +124,7 @@ theorem foldInsert_get {β α : Type} (key : α → String) (val : α → β) :
     simp only [List.foldl_cons] at h
     rcases foldInsert_get key val xs _ k v h with ⟨y, hy, h1, h2⟩ | h
     · exact .inl ⟨y, List.mem_cons_of_mem _ hy, h1, h2⟩
-    · rw [Std.HashMap.getElem?_insert] at h
+    · rw [KMap.getElem?_insert] at h
       split at h
       next he =>
         simp only [beq_iff_eq, Option.some.injEq] at he h
@@ -347,30 +347,10 @@ theorem compatB_sound (t : Target) (p : Program) (a b : CType) (h : compatB t p 
     Compatible t p a b :=
   (compatB_sound_aux t p _).1 a b (Nat.lt_succ_self _) h
 
-theorem chainB_pairwise : ∀ (l : List (Int × Int)), (∀ r ∈ l, r.1 ≤ r.2) → chainB l = true →
-    l.Pairwise (fun a b => a.2 < b.1)
-  | [], _, _ => .nil
-  | [_], _, _ => List.pairwise_singleton _ _
-  | a :: b :: rest, hl, h => by
-    simp only [chainB, Bool.and_eq_true, decide_eq_true_eq] at h
-    obtain ⟨hab, hrest⟩ := h
-    have ih := chainB_pairwise (b :: rest) (fun r hr => hl r (List.mem_cons_of_mem _ hr)) hrest
-    refine List.Pairwise.cons ?_ ih
-    intro c hc
-    rcases List.mem_cons.1 hc with rfl | hc
-    · exact hab
-    · have hbc := (List.pairwise_cons.1 ih).1 c hc
-      have := hl b (by simp)
-      omega
-
 theorem rangesDisjoint_sound (rs : List (Int × Int)) (h : rangesDisjointB rs = true) :
     rs.Pairwise fun a b => a.2 < b.1 ∨ b.2 < a.1 := by
-  simp only [rangesDisjointB, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at h
-  obtain ⟨hle, hc⟩ := h
-  have hp := List.mergeSort_perm rs (fun a b => decide (a.1 ≤ b.1))
-  have hle' : ∀ r ∈ rs.mergeSort (fun a b => decide (a.1 ≤ b.1)), r.1 ≤ r.2 :=
-    fun r hr => hle r (hp.mem_iff.1 hr)
-  exact ((chainB_pairwise _ hle' hc).imp Or.inl).perm hp (fun h => h.symm)
+  simp only [rangesDisjointB, Bool.and_eq_true, decide_eq_true_eq] at h
+  exact h.2
 
 theorem casesOK_of (Γ : Env) (cs : List (CaseLabel × Live))
     (h : (rangesDisjointB (cs.filterMap (·.1.range?)) &&
@@ -392,7 +372,7 @@ theorem Ctx.Valid.enterSwitch {C : Ctx} (h : C.Valid) (k : IntKind) :
 theorem Ctx.Valid.enterBlock {C : Ctx} (h : C.Valid) {locals : Array String} {sc}
     (hs : ∀ y, sc.contains y = true ↔ y ∈ locals.toList ++ C.env.scope) :
     ({ C with env := C.env.enterBlock locals, scope := sc, blockSet := .ofList locals.toList } : Ctx).Valid :=
-  ⟨h.syms, h.shared, h.vars, hs, fun x => by simp [Env.enterBlock, Std.HashSet.contains_ofList], h.labels,
+  ⟨h.syms, h.shared, h.vars, hs, fun x => by simp [Env.enterBlock, KSet.contains_ofList], h.labels,
     h.labelsNodup, h.consts, h.labelLive⟩
 
 theorem Ctx.Valid.after {C : Ctx} (h : C.Valid) (s : Stmt) :
@@ -706,7 +686,7 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
         simp only [bind_ok] at h
         obtain ⟨hfresh, hlab⟩ := labels_fresh hC hls
         have hC' : Ctx.Valid { C with env := C.env.enterStmtExpr locals ⟨body⟩, scope := sc, blockSet := .ofList locals.toList, labels := ls, labelLive := (labelsOf C.env.vmLive body).foldl (fun m x => m.insert x.1 x.2) C.labelLive } :=
-          ⟨hC.syms, hC.shared, hC.vars, hscope, fun x => by simp [Env.enterStmtExpr, Std.HashSet.contains_ofList], hlab, (List.map_append ..) ▸ hfresh, hC.consts,
+          ⟨hC.syms, hC.shared, hC.vars, hscope, fun x => by simp [Env.enterStmtExpr, KSet.contains_ofList], hlab, (List.map_append ..) ▸ hfresh, hC.consts,
             labelLive_insert hC _⟩
         exact .stmtExpr hc hv hlocals hfresh (checkStmts_sound _ hC' loc body h.1)
           (checkOptExpr_sound _ hC' value h.2)
@@ -1050,7 +1030,7 @@ theorem contents_of_strictAsc (ws : List Write) (h : strictAsc (runsAsc [] [] ws
     (fun a b c h1 h2 => by simp only [decide_eq_true_eq] at *; omega)
     (fun a b => by simp only [Bool.or_eq_true, decide_eq_true_eq]; omega) ws
   have heq := eq_of_perm_sorted _ _ hperm hA hsorted
-  unfold contents
+  rw [contents_def, contentsFast]
   rw [← heq, mergeWrites_sorted [] _ hA (by simp)]
   simp [nzCells]
 
@@ -1237,7 +1217,7 @@ theorem contents_of_perm_sorted (G ws : List Write) (hp : G ~ ws)
     (fun a b c h1 h2 => by simp only [decide_eq_true_eq] at *; omega)
     (fun a b => by simp only [Bool.or_eq_true, decide_eq_true_eq]; omega) ws
   have heq := eq_of_perm_sorted _ _ hperm hG hsorted
-  unfold contents
+  rw [contents_def, contentsFast]
   rw [← heq, mergeWrites_sorted [] _ hG (by simp)]
   simp [nzCells]
 
@@ -1574,8 +1554,8 @@ theorem checkGlobal_sound {C : Ctx} (hC : C.Valid) (hE : C.env = Env.global C.en
     exact fun it hit => addrOK_sound (h4.2.2.1 it hit)
   · rw [hgi] at h4
     simp only [bind_ok, req_ok, List.all_eq_true] at h4
-    have hs : ∀ l : List String, (fun s => (Std.HashSet.ofList l).contains s) = l.contains :=
-      fun l => funext fun _ => Std.HashSet.contains_ofList
+    have hs : ∀ l : List String, (fun s => (KSet.ofList l).contains s) = l.contains :=
+      fun l => funext fun _ => KSet.contains_ofList l _
     intro e he
     rcases (allScalars_sound _).1 _ h4.2.2.2 [] e he with he | he
     · simp at he
@@ -1590,7 +1570,7 @@ theorem checkGlobal_sound {C : Ctx} (hC : C.Valid) (hE : C.env = Env.global C.en
 theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
     (h : checkFunction C f = .ok ()) : FunctionWT C.env.target C.env.prog f := by
   simp only [checkFunction, bind_ok, req_ok, Bool.or_eq_true, Bool.not_eq_true',
-    decide_eq_true_eq, TypeMemo.ask_eq, tyDag_holds, tyOKE_eq] at h
+    decide_eq_true_eq, askTy_eq, tyOKE_eq] at h
   obtain ⟨h1, h2, h3⟩ := h
   refine ⟨h1, fun hs => ?_, fun b hb => ?_⟩
   · rcases h2 with h2 | h2
@@ -1611,7 +1591,7 @@ theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
             vars := buildVars (Env.ofFunction C.env.target C.env.prog f b).vars, scope := sc,
             labels := ls, labelLive := (Env.ofFunction C.env.target C.env.prog f b).labels.foldl
               (fun m (x : String × Live) => m.insert x.1 x.2) {}, fnName := f.name,
-            tys := localTypes (TypeMemo.ask (tyDag C.env.target C.env.prog) (TypeMemo.Cache.empty _)
+            tys := localTypes (askTy C.env.target C.env.prog (TypeMemo.Cache.empty _)
               (.function f.type)).1.2 (Env.ofFunction C.env.target C.env.prog f b).vars,
             vms := localVMTypes (Env.ofFunction C.env.target C.env.prog f b).vars,
             gtys := C.gtys, gvms := C.gvms } :=
@@ -1721,5 +1701,19 @@ theorem checkWellTyped_sound {t : Target} {p : Program} (h : checkWellTyped t p 
   · simpa using forAllA_mem hsfo f hm
   · simpa [tyOKQ_eq] using forAllA_mem htd td hm
   · simpa using forAllA_mem hfa a hm
+
+/-- `checkWellTyped_sound`, from the Boolean result: the form for
+`decide +kernel`, which reduces the checker on a frozen program (issue
+#253; docs/INTERFACE.md, *Embedding C in Lean*):
+
+    theorem ok : WellTyped .x86_64_linux lit.elaborated.program :=
+      wellTyped_of_isOk (by decide +kernel)
+-/
+theorem wellTyped_of_isOk {t : Target} {p : Program} (h : (checkWellTyped t p).isOk = true) :
+    WellTyped t p :=
+  checkWellTyped_sound (by
+    cases e : checkWellTyped t p with
+    | ok u => rfl
+    | error _ => simp [e, Except.isOk, Except.toBool] at h)
 
 end LeanCFrontend.Check
