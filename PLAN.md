@@ -424,11 +424,17 @@ GNU extensions required for glibc and common code:
     external-linkage inline-only definition may not refer to an
     internal identifier. There the printer writes the operation in place,
     as a GNU statement expression, which the normalization also equates
-    with the builtin. Each helper's name also encodes the call's
-    `fenvAccess` flag, so reading the emitted C back recovers it and
-    re-emission keeps the `FENV_ACCESS` pragma, even when the flagged
-    call's result is discarded. The round-trip fixtures cover an
-    inline-only caller and a discarded flagged call. The generic rule that a signalling-NaN
+    with the builtin. That generated form is marked by a local with a
+    reserved `__lean_cfront_` name. The elaborator accepts a marked
+    statement expression even under `--reject=stmt-expr`, so the
+    profile's acceptance is unchanged, while user-written statement
+    expressions stay rejected. The call's `fenvAccess` flag is encoded in
+    the helper's name, or in the marker's name for the in-place form. So
+    reading the emitted C back recovers it on both paths, and re-emission
+    keeps the `FENV_ACCESS` pragma, even when the flagged call's result is
+    discarded. The round-trip fixtures cover an inline-only caller under
+    `--reject=stmt-expr`, and a discarded flagged call both in an
+    ordinary function and in an inline-only definition. The generic rule that a signalling-NaN
     operand frees the result (docs/INTERP.md) does not apply to these four
     operations: their results are IEEE 754-2019's, for example
     `minimumNumber` of a signalling NaN and a number returns the number.
@@ -568,9 +574,10 @@ the Lean code. The meaning of every node is defined by the interpreter (see
       says. For a header, those are the bytes read. For a primary source
       supplied as text (`elaborateIO`'s `source`, which may differ from
       the file on disk), they are the supplied bytes, so pure replay
-      gives the same hash. The hash is absent only when the
-      preprocessing route has no bytes for that file (the external
-      preprocessor, or `<stdin>`). SHA-256 is
+      gives the same hash. `<stdin>` is buffered as bytes by the built-in
+      preprocessor, and that buffer is hashed the same way. The hash is
+      absent only when the preprocessing route has no bytes for that file:
+      the external preprocessor. SHA-256 is
       a pure Lean implementation in `CFrontend`, with no new dependency,
       so `elaborate` and `include_c` compute the same values;
   - for thread-local objects, the requested TLS model;
@@ -997,10 +1004,11 @@ output, whatever the scheduling of parallel elaboration.
   `EMPTY` and `limit(1)` gives `FOUND`. A readable empty resource gives
   `EMPTY`, and an unreadable one gives `NOT_FOUND`. So the record keeps
   the parameters, the resource's readability and emptiness, and the
-  answer. Forced includes (`Env.preIncludes`), which are looked up in
-  the working directory before the search list, are listed in the
-  manifest in order, each by root and relative path, and replayed like
-  any lookup. Each file's canonical identity, which `#pragma once`
+  answer. Forced includes (`Env.preIncludes`) are listed in the
+  manifest in order, each by root and relative path. In pinned mode
+  they are direct reads of those files: there is no working-directory
+  search before the search list, so no working-directory copy can
+  shadow them. Each file's canonical identity, which `#pragma once`
   and `#import` compare, is recorded as the root and relative path of its
   real path, and replay compares those too. Roots may overlap, so the
   identity uses the first root that contains the real path, in the
@@ -1009,8 +1017,11 @@ output, whatever the scheduling of parallel elaboration.
   the source root is not added to `#include` or `#include_next` search. Two lookups through different roots that reach the same
   file then get the same identity. So retargeting a symbolic
   link to a byte-identical copy is reported.
-- **Which record.** `include_c "f.c"` uses `f.c.manifest` and
-  `f.c.record` beside `f.c`. The elaborator, the update command and
+- **Which record.** The path in `include_c "f.c"` is relative to the
+  directory of the Lean module that contains it, never to the process's
+  working directory, so a package built on its own and as a dependency
+  selects the same file. `include_c` uses `f.c.manifest` and `f.c.record`
+  beside `f.c`. The elaborator, the update command and
   Lake's check all use that one mapping, and one machine-local binding
   file per package, so two embedded files in one module are each checked
   against their own record.
@@ -1112,14 +1123,18 @@ for this repository go under `tests/` (Apache-2.0).
      The interpreter must report no undefined behaviour on each generated
      program before a mismatch is investigated.
 3. **Layout cross-check.** For every composite type in every test program,
-   GCC's computed `sizeof` and `_Alignof` must match the composite table,
+   GCC's computed `sizeof` and `_Alignof` must match the composite table
+   (the bundled Clang's, for programs using milestone 16's elementwise
+   builtins),
    as must `offsetof` for every ordinary member. Bit-fields can't be
    probed with `offsetof`. For them, the generated probe zeroes an object,
    assigns chosen values to selected fields, and reads the object through
    `unsigned char`. It compares only the bits whose values C specifies,
    masking padding.
 4. **Static data cross-check.** For every global in the corpus, compile the
-   original with GCC and compare per symbol:
+   original with GCC (the bundled Clang, for programs using milestone
+   16's elementwise builtins; GCC still compiles the emitted C) and
+   compare per symbol:
    - the symbol's extent;
    - its defined bytes, ignoring padding where C leaves it unspecified;
    - its relocations, with the target and addend normalised.
@@ -1439,6 +1454,10 @@ work in other repositories, so they take priority within its plan.
       drifted. Then make the drift and build again in a fresh build
       directory with no local output and the same cache, and check that
       the restore is refused;
+    - a provenance fixture asserts the actual system-header bit and
+      digest of each `DeclLoc`: a declaration produced by a macro defined
+      in a system header and expanded in user code, and a `#line` name
+      that differs from the file that supplied the bytes;
     - JSON round-trips typedef names and provenance, and a parameter
       written with a typedef is distinguishable from one written as its
       expansion, including an array typedef adjusted to a pointer and a
