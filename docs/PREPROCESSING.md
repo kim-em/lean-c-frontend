@@ -584,7 +584,9 @@ declare, instead.
 - With `--cpp=external`, columns in diagnostics and AST locations are
   columns in the preprocessed text (with `--cpp=internal` they are exact,
   *The output*). Line numbers and file names are the original ones, from
-  the line markers.
+  the line markers. Token ranges (`Syntax.Token.stop`) are likewise
+  ranges in the preprocessed text; only `--cpp=internal` gives ranges in
+  the original files (`Frontend.TokenOrigins.spelling?`).
 
 ## Feature queries
 

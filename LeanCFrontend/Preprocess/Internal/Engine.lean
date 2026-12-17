@@ -130,7 +130,7 @@ def fatal (id msg : String) (t? : Option Tok) : PPM ω α := do
   throw (IO.userError abortMessage)
 
 def lexCfgOf (cfg : Config) (f : FileState) : LexCfg :=
-  { trigraphs := cfg.trigraphs, c23 := cfg.c23, unicodePrefixes := cfg.dialect.hasUnicodeLiterals, sfile := f.fid, lineDelta := f.delta, sys := f.sys }
+  { trigraphs := cfg.trigraphs, c23 := cfg.c23, unicodePrefixes := cfg.dialect.hasUnicodeLiterals, sfile := f.fid, lineDelta := f.delta, sys := f.sys, ofile := f.ofid + 1 }
 
 /-- Count tokens produced by replacement against the limit. -/
 def addWork (n : Nat) (at_ : Tok) : PPM ω Unit := do
@@ -199,10 +199,18 @@ def flushDeferred : PPM ω Unit := do
 
 /-- Write a token to the output. -/
 def emit (t : Tok) : PPM ω Unit := do
-  modify fun st => { st with w := st.w.token st.names t,
-                             outToks := if st.cfg.collect then st.outToks.push t else st.outToks,
-                             trackCols := if st.cfg.track then st.trackCols.push t.pcol else st.trackCols,
-                             trackExps := if st.cfg.track then st.trackExps.push t.exp else st.trackExps }
+  modify fun st =>
+    let w := st.w.token st.names t
+    let st := { st with w, outToks := if st.cfg.collect then st.outToks.push t else st.outToks }
+    if !st.cfg.track then st
+    else
+      -- The token is the end of the text.
+      let len := t.text.utf8ByteSize
+      { st with trackCols := st.trackCols.push t.pcol, trackExps := st.trackExps.push t.exp,
+                trackSpellFiles := st.trackSpellFiles.push (packSpell t.ofile t.origin),
+                trackSpellBegs := st.trackSpellBegs.push t.obeg,
+                trackSpellEnds := st.trackSpellEnds.push t.oend,
+                trackOuts := st.trackOuts.push (packOut (w.buf.utf8ByteSize - len) len) }
   checkOutput (some t)
   flushDeferred
 
@@ -305,8 +313,17 @@ def unescapeFileName (s : String) : String := Id.run do
       i := i + 1
   return bytesToString o
 
+/-- A token that the preprocessor computes (`__LINE__`, `__has_include`),
+with the spelling range of `at_`, the name it replaces. -/
 def mkTok (kind : TK) (text : String) (at_ : Tok) : Tok :=
-  { at_ with kind, text, painted := false, ucn := false }
+  { at_ with kind, text, painted := false, ucn := false, origin := .predefined }
+
+/-- A token of the replacement list of a predefined or command-line macro,
+which has no spelling in a file: it takes the range of the macro's name
+where it was invoked (`SpellKind.predefined`). -/
+@[inline] def fromPredefined (t name : Tok) : Tok :=
+  if t.ofile != 0 then t
+  else { t with ofile := name.ofile, obeg := name.obeg, oend := name.oend, origin := .predefined }
 
 /-- The C string literal for a text. -/
 def quote (s : String) : String := Id.run do
@@ -348,14 +365,26 @@ def dirOf (path : String) : String :=
   | some p => path.extract path.startPos (p.next?.getD p)
   | none => ""
 
-/-- Find an included file. `quoted`: `#include "..."`; `next`:
-`#include_next`. Returns the path, the search directory index and whether it
-is a system header. -/
-def findInclude (name : String) (quoted next : Bool) : PPM ω (Option (String × Option Nat × Bool)) := do
+/-- The paths `name` is looked for at, in order (`FileQuery.find`): itself
+when absolute; otherwise first in `dir` (with whether a file there is a
+system header), then in the search list `dirs` from `start`. Each with
+its search directory index and whether it is a system header. -/
+def includeCandidates (dirs : Array SearchDir) (name : String) (dir : Option (String × Bool))
+    (start : Nat) : Array (String × Option Nat × Bool) := Id.run do
+  if name.startsWith "/" then return #[(name, none, false)]
+  let mut out := #[]
+  if let some (d, sys) := dir then out := out.push (joinPath d name, none, sys)
+  for i in [start:dirs.size] do
+    let d := dirs[i]!
+    out := out.push (joinPath d.path name, some i, d.sys)
+  return out
+
+/-- Find an included file for `op` (`FileQuery.find`). `quoted`: `#include
+"..."`; `next`: `#include_next`. Returns the path, the search directory
+index and whether it is a system header. -/
+def findInclude (op name : String) (quoted next : Bool) :
+    PPM ω (Option (String × Option Nat × Bool)) := do
   let st ← get
-  let dirs := st.cfg.dirs
-  if name.startsWith "/" then
-    return if ← fileExists name then some (name, none, false) else none
   let cur? := st.files.back?
   -- `#include_next` continues after the directory where the current file
   -- was found; for a file not found through the search list, and in the
@@ -366,19 +395,18 @@ def findInclude (name : String) (quoted next : Bool) : PPM ω (Option (String ×
       | none => 0
     else 0
   -- `#include_next` never looks in the current file's directory (GCC: a
-  -- file found there continues with the whole search list).
-  if quoted && !next then
-    if let some cur := cur? then
-      -- The directory of the current file (also for a file given with
-      -- `-include`: only that file itself is looked for in the working
-      -- directory first, `findPreinclude`).
-      let p := joinPath (dirOf cur.path) name
-      if ← fileExists p then return some (p, none, cur.sys)
-  for i in [start:dirs.size] do
-    let d := dirs[i]!
-    let p := joinPath d.path name
-    if ← fileExists p then return some (p, some i, d.sys)
-  return none
+  -- file found there continues with the whole search list). The
+  -- directory of the current file is also that of a file given with
+  -- `-include`: only that file itself is looked for in the working
+  -- directory first (`findPreinclude`).
+  let absolute := name.startsWith "/"
+  let dir := if quoted && !next && !absolute then cur?.map fun cur => (dirOf cur.path, cur.sys) else none
+  let start := if absolute then 0 else start
+  let mut found := none
+  for c in includeCandidates st.cfg.dirs name dir start do
+    if ← fileExists c.1 then found := some c; break
+  st.host.onQuery (.find op name quoted (dir.map (·.1)) start (found.map (·.1)))
+  return found
 
 /-! ## Reading tokens -/
 
@@ -671,6 +699,7 @@ partial def expandObj (m : Macro) (name : Tok) : PPM ω Unit := do
     pushExpansion m ts (trail || (ts.isEmpty && name.ws)) name
   else
     let ts := m.body.mapIdx fun i t =>
+      let t := fromPredefined t name
       { t with ws := if i == 0 then name.ws else t.ws, pfile := name.pfile, pline := name.pline,
                pcol := name.pcol, exp := rec_ }
     pushExpansion m ts (ts.isEmpty && name.ws) name
@@ -692,7 +721,10 @@ partial def paste (l r : Tok) (op : Tok) (rec_ : Nat) : PPM ω (Array Tok) := do
   let (ts, ds, unterminated) := lexText text { trigraphs := false, c23 := st.cfg.c23, unicodePrefixes := st.cfg.dialect.hasUnicodeLiterals, sfile := l.sfile }
   if ts.size == 1 && ts[0]!.text == text && ds.isEmpty && !unterminated &&
       ts[0]!.kind != .other then
-    return #[{ l with kind := ts[0]!.kind, text, painted := false, exp := rec_, ucn := ts[0]!.ucn }]
+    -- The range of the `##` and its operands in the replacement list, from
+    -- the first operand of its chain of pastes (`compileBody`).
+    return #[{ l with kind := ts[0]!.kind, text, painted := false, exp := rec_, ucn := ts[0]!.ucn,
+                      ofile := op.ofile, obeg := op.obeg, oend := op.oend, origin := .pasted }]
   err "cpp.invalid-paste"
     s!"pasting \"{l.text}\" and \"{r.text}\" does not give a valid preprocessing token"
     (some { l with exp := rec_ })
@@ -725,6 +757,7 @@ partial def substitute (m : Macro) (name : Tok) (rec_ : Nat) (args : Array (Arra
   let gnu := st.cfg.dialect.gnu
   let place (ws : Bool) : Tok := { name with kind := .placemarker, text := "", ws, exp := rec_ }
   let fromBody (t : Tok) : Tok :=
+    let t := fromPredefined t name
     { t with pfile := name.pfile, pline := name.pline, pcol := name.pcol, exp := rec_,
              painted := t.painted }
   -- Argument records, one per expansion record of the argument's tokens.
@@ -741,7 +774,9 @@ partial def substitute (m : Macro) (name : Tok) (rec_ : Nat) (args : Array (Arra
     let mut fromArg := false
     match item with
     | .paste t =>
-      pasteOp := some t
+      -- In a predefined or command-line macro, the range is the macro
+      -- name's.
+      pasteOp := some (fromPredefined t name)
       continue
     | .tok t =>
       seq := #[{ fromBody t with ws := if first then name.ws else t.ws }]
@@ -782,7 +817,9 @@ partial def substitute (m : Macro) (name : Tok) (rec_ : Nat) (args : Array (Arra
       let (s, bad) := stringify args[i]!
       if bad then warn "cpp.invalid-stringify" "invalid string literal, ignoring final '\\'" (some name)
       -- A stringified token is new: it is in a system header when the macro name is.
-      seq := #[{ fromBody p with kind := .string, text := s, sys := name.sys, ws := if first then name.ws else p.ws }]
+      let q := fromBody p
+      seq := #[{ q with kind := .string, text := s, sys := name.sys, origin := .stringised,
+                        ws := if first then name.ws else p.ws }]
     | .vaopt its p raw =>
       let pws := if first then name.ws else p.ws
       let va ← vaExpanded vaIdx args
@@ -807,7 +844,9 @@ partial def substitute (m : Macro) (name : Tok) (rec_ : Nat) (args : Array (Arra
         (·.1) <$> substitute m name rec_ args omitted its false cache
       let (s, _) := stringify r
       -- A stringified token is new: it is in a system header when the macro name is.
-      seq := #[{ fromBody p with kind := .string, text := s, sys := name.sys, ws := if first then name.ws else p.ws }]
+      let q := fromBody p
+      seq := #[{ q with kind := .string, text := s, sys := name.sys, origin := .stringised,
+                        ws := if first then name.ws else p.ws }]
     first := false
     if fromArg then
       let (seq', recs) ← adjustArgsWith seq argRecs
@@ -1003,7 +1042,7 @@ partial def builtin (m : Macro) (t : Tok) : PPM ω (Option Tok) := do
     if m.builtin != .hasEmbed && !rest.isEmpty then
       err "cpp.has-operator" s!"missing ')' after \"{t.text}\" operand" (some rest[0]!)
       return some (mkTok .number "0" t)
-    let found ← findInclude name quoted (m.builtin == .hasIncludeNext)
+    let found ← findInclude t.text name quoted (m.builtin == .hasIncludeNext)
     if m.builtin == .hasEmbed then
       let v ← match found with
         | none => pure 0
@@ -1120,7 +1159,7 @@ partial def pragma (ts : Array Tok) (at_ : Tok) : PPM ω Unit := do
     if w1 == "dependency" then
       match ← headerName (ts.extract 2 ts.size) at_ with
       | some (n, q, _) =>
-        if (← findInclude n q false).isNone then
+        if (← findInclude "#pragma GCC dependency" n q false).isNone then
           fatal "cpp.include-not-found" s!"{n}: No such file or directory" (some at_)
       | none => err "cpp.pragma" "invalid #pragma GCC dependency directive" (some at_)
       return
@@ -1133,12 +1172,17 @@ partial def pragma (ts : Array Tok) (at_ : Tok) : PPM ω Unit := do
 /-- The value of `__has_embed` for a found resource (C23 6.10.4.1): 1 if it
 is not empty, 2 if it is, 0 if a parameter is not supported. -/
 partial def embedAvailability (path : String) (params : Array Tok) (at_ : Tok) : PPM ω Nat := do
-  let some ps ← embedParams params at_ (check := true) | return 0
-  let some bytes ← readFileCached path | return 0
+  let onQuery := (← get).host.onQuery
+  let some ps ← embedParams params at_ (check := true) |
+    onQuery (.embed at_.text path none false (some 0)); return 0
+  let some bytes ← readFileCached path |
+    onQuery (.embed at_.text path ps.limit true (some 0)); return 0
   let n := match ps.limit with
     | some l => min l bytes.size
     | none => bytes.size
-  return if n == 0 then 2 else 1
+  let v := if n == 0 then 2 else 1
+  onQuery (.embed at_.text path ps.limit true (some v))
+  return v
 
 /-- Parse the parameters of `#embed` (C23 6.10.4.2 to 6.10.4.5). With
 `check`, an unknown parameter makes the result `none` (for `__has_embed`)
@@ -1521,20 +1565,22 @@ partial def compileBody (body : Array Tok) (params : Array String) (variadic fnL
     if fnLike && variadic && t.isIdent "__VA_OPT__" then
       let some (inner, j) ← vaOpt body (i + 1) t | return none
       let some its ← compileBody inner params variadic fnLike | return none
-      items := items.push (.vaopt its t false)
+      -- Its range is that of `__VA_OPT__ ( ... )`, for an operand of `##`.
+      items := items.push (.vaopt its (spanOf t t body[j-1]!) false)
       i := j
       continue
     if fnLike && t.isHash then
       match body[i+1]? with
       | some p =>
         if let some k := paramIdx p then
-          items := items.push (.str k t)
+          -- The operator's range is that of `# x`, for the stringised token.
+          items := items.push (.str k (spanOf t t p))
           i := i + 2
           continue
         if variadic && p.isIdent "__VA_OPT__" then
           let some (inner, j) ← vaOpt body (i + 2) p | return none
           let some its ← compileBody inner params variadic fnLike | return none
-          items := items.push (.strVaopt its t)
+          items := items.push (.strVaopt its (spanOf t t body[j-1]!))
           i := j
           continue
       | none => pure ()
@@ -1548,6 +1594,15 @@ partial def compileBody (body : Array Tok) (params : Array String) (variadic fnL
   let isPaste (j : Nat) : Bool := match items[j]? with
     | some (.paste _) => true
     | _ => false
+  -- The range of each `##` is that of its operands, or for one that
+  -- continues a chain (`x ## y ## z`), from the first operand of the chain:
+  -- the range of the pasted token.
+  for j in [1:items.size - 1] do
+    if let .paste t := items[j]! then
+      let left := match items[j-2]? with
+        | some (.paste p) => if j ≥ 2 then p else itemTok items[j-1]!
+        | _ => itemTok items[j-1]!
+      items := items.set! j (.paste (spanOf left t (itemTok items[j+1]!)))
   let compiled := items.mapIdx fun j it =>
     let raw := (j > 0 && isPaste (j - 1)) || isPaste (j + 1)
     match it with
@@ -1557,6 +1612,15 @@ partial def compileBody (body : Array Tok) (params : Array String) (variadic fnL
   let _ := st
   return some compiled
 where
+  /-- The token that gives an item's range. -/
+  itemTok : BItem → Tok
+    | .tok t | .param _ t _ | .str _ t | .paste t | .vaopt _ t _ | .strVaopt _ t => t
+  /-- `op` with the spelling range from `a` to `b`, when they are spelled in
+  its file in order. -/
+  spanOf (a op b : Tok) : Tok :=
+    if a.ofile == op.ofile && b.ofile == op.ofile && a.obeg ≤ op.obeg && op.oend ≤ b.oend then
+      { op with obeg := a.obeg, oend := b.oend }
+    else op
   /-- The parenthesised content after `__VA_OPT__`. -/
   vaOpt (body : Array Tok) (j : Nat) (t : Tok) : PPM ω (Option (Array Tok × Nat)) := do
     if !((body[j]?.map (·.isPunct "(")).getD false) then
@@ -1590,7 +1654,7 @@ partial def includeDirective (rest : Array Tok) (d : Tok) (next once : Bool) : P
   if next && inMain then
     warn "cpp.include-next-main" "#include_next in primary source file" (some d)
   let next := next && !inMain
-  let some (path, idx, sys) ← findInclude name quoted next |
+  let some (path, idx, sys) ← findInclude ("#" ++ d.text) name quoted next |
     fatal "cpp.include-not-found" s!"{name}: No such file or directory" (some (rest[0]?.getD d))
   if st.files.size > st.cfg.limits.maxIncludeDepth then
     err "cpp.include-depth" s!"#include nested depth {st.files.size} exceeds maximum of {st.cfg.limits.maxIncludeDepth}" (some d)
@@ -1609,8 +1673,8 @@ partial def pushFile (path key : String) (bytes : ByteArray) (sys : Bool) (idx :
     (kind : FileKind) : PPM ω Unit := do
   let fid ← internName path
   let src := Src.ofBytes bytes (← get).cfg.trigraphs
-  let f : FileState := { src, lp := { pos := 0, line := 1 }, fid, path, key, sys, dirIdx := idx,
-                         kind }
+  let f : FileState := { src, lp := { pos := 0, line := 1 }, fid, ofid := fid, path, key, sys,
+                         dirIdx := idx, kind }
   modify fun st => { st with files := st.files.push f, line := #[], lineIdx := 0,
                              w := st.w.enter st.names fid sys }
   checkOutput none
@@ -1623,13 +1687,16 @@ partial def embedDirective (rest : Array Tok) (d : Tok) : PPM ω Unit := do
   let some (name, quoted, params) ← headerName rest d |
     err "cpp.embed" "#embed expects \"FILENAME\" or <FILENAME>" (some d)
   let some ps ← embedParams params d | return
-  let some (path, _, _) ← findInclude name quoted false |
+  let some (path, _, _) ← findInclude "#embed" name quoted false |
     fatal "cpp.embed-not-found" s!"{name}: No such file or directory" (some d)
+  let onQuery := (← get).host.onQuery
   let some bytes ← readFileCached path |
+    onQuery (.embed "#embed" path ps.limit true none)
     fatal "cpp.embed-not-found" s!"{name}: cannot read the file" (some d)
   let n := match ps.limit with
     | some l => min l bytes.size
     | none => bytes.size
+  onQuery (.embed "#embed" path ps.limit true (some n))
   let at_ := { d with ws := true }
   let place (t : Tok) : Tok :=
     { t with pfile := d.pfile, pline := d.pline, pcol := d.pcol, sys := d.sys }
@@ -1640,8 +1707,8 @@ partial def embedDirective (rest : Array Tok) (d : Tok) : PPM ω Unit := do
     out := ps.pfx.map place
     addWork (2 * n) d
     for i in [0:n] do
-      if i > 0 then out := out.push (mkTok .punct "," { at_ with ws := false })
-      out := out.push (mkTok .number (toString (bytes[i]!).toNat) { at_ with ws := i == 0 })
+      if i > 0 then out := out.push { (mkTok .punct "," { at_ with ws := false }) with origin := .embedded }
+      out := out.push { (mkTok .number (toString (bytes[i]!).toNat) { at_ with ws := i == 0 }) with origin := .embedded }
     out := out ++ ps.sfx.map place
   -- The tokens are read (and macro-replaced) as if they were in the
   -- source.

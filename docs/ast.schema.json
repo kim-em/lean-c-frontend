@@ -235,6 +235,29 @@
         "gnuAligned": {
           "description": "The alignment this declaration specifies with GCC's aligned attribute on the declared entity, the largest of them (a power of 2; aligned without an argument is the target's largest alignment); absent without one (docs/AST.md, Objects).",
           "$ref": "#/$defs/nat"
+        },
+        "spelling": {
+          "description": "The typedef names this declaration alone was written with (#193; docs/AST.md, Types, Typedef names): type, the outermost typedef name of an object's declared type, or the typedef name of function type a function's declarator is (F f;); ret, that of a function's result type; params, that of each parameter of a function declared with a prototype, as written before the adjustment (null for one without). Each member is absent when it has none (params when empty, and when every element would be null); the whole is absent when it has none. The decoder also rejects an empty spelling and a params whose elements are all null.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "ret": {
+              "type": "string"
+            },
+            "params": {
+              "type": "array",
+              "items": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "minItems": 1
+            }
+          },
+          "additionalProperties": false
         }
       },
       "required": [
@@ -3210,6 +3233,9 @@
               "$ref": "#/$defs/memOrder"
             },
             "buffer": {
+              "type": "boolean"
+            },
+            "writeBack": {
               "type": "boolean"
             }
           },

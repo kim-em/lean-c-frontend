@@ -52,7 +52,8 @@ def initState (opts : Options) (systemFiles : Std.HashSet String) : State :=
   let base : QualType := .ofType (.composite 0)
   let vaList : QualType := if isArray then .ofType (.array base (.fixed 1)) else base
   { target := opts.target, dialect := opts.dialect, opts, composites := #[c],
-    vaList := vaList.withWritten (some "__builtin_va_list"), systemFiles }
+    vaList := vaList.withWritten (some "__builtin_va_list"), systemFiles,
+    adjustedNames := withAdjusted {} "__builtin_va_list" vaList }
 
 /-! ## Declarations -/
 
@@ -111,19 +112,20 @@ def linkName (name : String) (b : OrdBinding) : ElabM Unit :=
 /-- The number of elements an initialiser gives an array of unknown size. -/
 partial def initializerLength (H : Hooks) (elem : QualType) (init : Initializer) : ElabM (Option Nat) := do
   match init with
-  | .expr (.string l lit) =>
+  | .expr e =>
+    let .string l lit := e.unparen | return none
     if elem.ty.isInteger then
       let (units, _) ← stringUnits l.pos lit
       return some units.size
     return some 1
-  | .expr _ => return none
   | .list _ items =>
     -- A braced string literal initialises a character array.
     if h : items.size = 1 then
-      if let .mk #[] (.expr (.string l lit)) := items[0] then
-        if elem.ty.isInteger then
-          let (units, _) ← stringUnits l.pos lit
-          return some units.size
+      if let .mk #[] (.expr e) := items[0] then
+        if let .string l lit := e.unparen then
+          if elem.ty.isInteger then
+            let (units, _) ← stringUnits l.pos lit
+            return some units.size
     if let some n ← H.arrayLength elem init then return some n
     let mut next : Nat := 0
     let mut len : Nat := 0
@@ -200,9 +202,22 @@ def declStorage (s : Specs) : Ast.DeclStorage :=
   | some .static => .static
   | _ => .none
 
-/-- Declare or redeclare a function. Returns its index. -/
+/-- `t` with the outermost typedef names of `src` (`docs/AST.md`, *Typedef
+names*): its result's, and each parameter's when `src` has a prototype
+with as many parameters. -/
+def respellFun (t src : FunType) : FunType :=
+  let .mk r ps v p := t
+  let ps := if src.prototyped && src.params.length == ps.length then
+      (ps.zip src.params).map fun (a, b) => a.withWritten b.written
+    else ps
+  .mk (r.withWritten src.ret.written) ps v p
+
+/-- Declare or redeclare a function. Returns its index. `written` is the
+typedef name the declarator is, for a function declared through a typedef
+of function type (`F f;`). -/
 def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a : AttrInfo)
-    (asmLabel : Option String) (isDefinition : Bool) : ElabM Nat := do
+    (asmLabel : Option String) (isDefinition : Bool) (written : Option String := none) :
+    ElabM Nat := do
   let file ← atFileScope
   if !file && s.storage == some .static then
     error pos "decl.block-static-function" s!"invalid storage class for function '{name}'"
@@ -222,7 +237,7 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
   let dl : Ast.DeclLoc :=
     { loc := pos, scope := if file then .file else .block,
       status := if isDefinition then .definition else .declaration, storage := declStorage s,
-      gnuAligned := a.aligned }
+      gnuAligned := a.aligned, spelling := .ofFunction ft written }
   -- The prior declaration is found by name only: a declaration of another
   -- name with the same assembler name declares an entity of its own
   -- (`resolveSymbols`).
@@ -289,7 +304,9 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
     let f' : FunctionDecl :=
      { f with
       symbol,
-      type := compositeFun st f.type ft,
+      -- The typedef names are the definition's, else the first
+      -- declaration's (the first prototype's, for the parameters).
+      type := respellFun (compositeFun st f.type ft) (if isDefinition then ft else f.type),
       isInline := f.isInline || s.isInline,
       noreturn := f.noreturn || noreturn,
       alwaysInline := f.alwaysInline || a.alwaysInline,
@@ -423,7 +440,8 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
   let align ← objectAlign t s a pos
   let a ← tlsModelCheck s a pos
   let dl : Ast.DeclLoc := withAlignSpecs
-    { loc := pos, scope := if file then .file else .block, status, storage := declStorage s } s a
+    { loc := pos, scope := if file then .file else .block, status, storage := declStorage s,
+      spelling := .ofObject t } s a
   -- A libc builtin called earlier made `name` a function (`externCall`).
   if (file || s.storage == some .extern) && (← get).builtinProtos.contains name then
     fail pos "decl.conflicting-types" s!"'{name}' is declared as an object, but its builtin '__builtin_{name}' was called as a function"
@@ -481,7 +499,11 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
     let g' : GlobalVar :=
      { g with
       symbol,
-      type := compositeQual st g.type t, status := status', align := max g.align align,
+      -- The typedef name is the definition's, else the first
+      -- declaration's.
+      type := (compositeQual st g.type t).withWritten
+        (if status == .definition then t.written else g.type.written),
+      status := status', align := max g.align align,
       explicitAlign := maxAlign g.explicitAlign (explicitAlignOf s a),
       tlsModel := a.tlsModel <|> g.tlsModel,
       attrs, loc, outputLoc := place.filter (· != loc), declLocs := g.declLocs.push dl, common }

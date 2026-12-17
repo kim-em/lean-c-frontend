@@ -18,6 +18,9 @@ import LeanCFrontendTests.Asm
 import LeanCFrontendTests.Integration
 import LeanCFrontendTests.Api
 import LeanCFrontendTests.Diagnostics
+import LeanCFrontendTests.Fidelity
+import LeanCFrontendTests.Typedefs
+import LeanCFrontendTests.Pinned
 
 def main : IO UInt32 :=
   LeanCFrontendTests.runAll (LeanCFrontendTests.Skeleton.suites ++ LeanCFrontendTests.SyntaxTests.suites ++
@@ -26,4 +29,6 @@ def main : IO UInt32 :=
     LeanCFrontendTests.FloatTests.suites ++ LeanCFrontendTests.InterpTests.suites ++
     LeanCFrontendTests.JsonTests.suites ++ LeanCFrontendTests.ComplexTests.suites ++
     LeanCFrontendTests.AsmTests.suites ++ LeanCFrontendTests.IntegrationTests.suites ++
-    LeanCFrontendTests.ApiTests.suites ++ LeanCFrontendTests.DiagnosticTests.suites)
+    LeanCFrontendTests.ApiTests.suites ++ LeanCFrontendTests.DiagnosticTests.suites ++
+    LeanCFrontendTests.FidelityTests.suites ++ LeanCFrontendTests.TypedefTests.suites ++
+    LeanCFrontendTests.PinnedTests.suites)

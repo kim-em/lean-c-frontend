@@ -1,0 +1,25 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import LeanCFrontendEmbed
+
+/-! The consumer module of tests/embed/run.sh. -/
+
+open Lean Elab Command LeanCFrontend
+
+def lit : Embed.Included := include_c "main.c" using "../c/embed.json"
+
+-- The literal, as text, for the comparison of two runs and two checkouts.
+#eval show CommandElabM Unit from do
+  let some c := (← getEnv).find? `lit | throwError "no literal"
+  logInfo m!"literal-digest {Sha256.hexDigest (toString c.value!).toUTF8}"
+
+-- The decoded literal equals `elaborateBytes` on the same input.
+#eval show CommandElabM Unit from do
+  let dir := (System.FilePath.mk (← getFileName)).parent.getD "."
+  let .ok l ← Pinned.load (dir / "../c/embed.json").toString (some (← Embed.sysroot)) | throwError "load"
+  let .ok r ← Pinned.run l "main.c" | throwError "run"
+  match elaborateBytes r.env r.source r.file with
+  | .ok e => logInfo m!"decoded-equals {Pinned.sameElaborated e lit.elaborated && e.program == lit.elaborated.program && r.record == lit.record}"
+  | .error _ => logInfo "decoded-equals elaborateBytes-failed"

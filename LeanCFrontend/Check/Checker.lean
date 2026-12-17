@@ -578,7 +578,7 @@ instance : Decidable (AtomicExchangeOK Γ x v b T cat) := by unfold AtomicExchan
 instance : Decidable (RMWOpOK Γ op A v) := by
   unfold RMWOpOK; repeat' (first | infer_instance | split)
 instance : Decidable (AtomicRMWOK Γ op x v T cat) := by unfold AtomicRMWOK; infer_instance
-instance : Decidable (AtomicCmpxchgOK Γ x e d s f b T cat) := by unfold AtomicCmpxchgOK; infer_instance
+instance : Decidable (AtomicCmpxchgOK Γ x e d s f b wb T cat) := by unfold AtomicCmpxchgOK; infer_instance
 instance : Decidable (FenceOK T cat) := by unfold FenceOK; infer_instance
 instance : Decidable (StmtExprValueOK v T cat) := by
   unfold StmtExprValueOK; repeat' (first | infer_instance | split)
@@ -1742,9 +1742,9 @@ def checkExpr (C : Ctx) : Expr → Check
       (C.fnMsg "atomic read-modify-write: not a modifiable lock-free object, or the operation, operand or computation type is wrong (7.17.7.5)")
     checkExpr C x
     checkExpr C v
-  | .mk (.atomicCompareExchange x e d _ s f b) T cat loc => do
+  | .mk (.atomicCompareExchange x e d _ s f b wb) T cat loc => do
     common C T cat loc
-    req (decide (AtomicCmpxchgOK C.env x e d s f b T cat) && !constTyB C.consts x.ty &&
+    req (decide (AtomicCmpxchgOK C.env x e d s f b wb T cat) && !constTyB C.consts x.ty &&
         !constTyB C.consts e.ty) loc
       (C.fnMsg s!"atomic compare-exchange ({s.name}, {f.name}): the objects, value types or orders are wrong (7.17.7.4)")
     checkExpr C x

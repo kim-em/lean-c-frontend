@@ -108,6 +108,27 @@ inductive QueryMode where
 
 instance : Inhabited QueryMode := ⟨.frontend⟩
 
+/-- A query the preprocessor answered about files, with its parameters and
+its answer (`Host.onQuery`), so that a host can record the effective
+queries as well as what it observed of the disk. -/
+inductive FileQuery where
+  /-- A search for the file `name` by `op` (`#include`, `#include_next`,
+  `#import`, `#embed`, `__has_include`, `__has_include_next`, `__has_embed`
+  or `#pragma GCC dependency`): an absolute name is looked for as it is;
+  otherwise, with `quoted`, first in `dir` (the directory of the including
+  file, with its final `/`; none for `#include_next` and for an angled
+  name), then in the search list from its entry `start`
+  (`includeCandidates`). `found` is the path of the first that exists. -/
+  | find (op name : String) (quoted : Bool) (dir : Option String) (start : Nat)
+      (found : Option String)
+  /-- `__has_embed` or `#embed` (`op`) of the resource found at `path`, with
+  its `limit` parameter; `supported`: whether `__has_embed` supports every
+  parameter (none is read otherwise, and the answer is 0). `answer` is
+  `__has_embed`'s value, or the number of bytes `#embed` gives; none when
+  `#embed` cannot read the resource. -/
+  | embed (op path : String) (limit : Option Nat) (supported : Bool) (answer : Option Nat)
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
 /-- What the preprocessor asks of the world outside the translation unit:
 the files it reads, and the answers to `__has_*` queries when they are not
 the frontend's own. The actions are in `EST IO.Error ω`. With `ω =
@@ -130,6 +151,8 @@ structure Host (ω : Type) where
   /-- The answerer of `__has_*` queries (`QueryMode.custom`), if not the
   frontend. -/
   query? : Option (String → EST IO.Error ω (Option Int)) := none
+  /-- Told of each file query, once it is answered. -/
+  onQuery : FileQuery → EST IO.Error ω Unit := fun _ => pure ()
 
 /-- `__TIMESTAMP__` when the time is not known, as GCC writes it. -/
 def unknownTimestamp : String := "\"??? ??? ?? ??:??:?? ????\""
@@ -199,6 +222,9 @@ structure FileState where
   lp : LexPos
   /-- Presumed file id (`#line` can change it). -/
   fid : Nat
+  /-- The name id of the path the file was read from, for spelling ranges
+(`Tok.ofile`); `#line` does not change it. -/
+  ofid : Nat := 0
   /-- The path as found (`dir/name`), for the directory of `#include "..."`. -/
   path : String
   /-- Canonical identity, for `#pragma once` and include guards. -/
@@ -268,6 +294,13 @@ structure St (ω : Type) where
   expansion record. -/
   trackCols : Array Nat := #[]
   trackExps : Array Nat := #[]
+  /-- With `Config.track`: for each output token, its spelling range
+(`Tok.ofile` and `Tok.origin` packed by `packSpell`, `Tok.obeg`,
+`Tok.oend`). -/
+  trackSpellFiles : Array Nat := #[]
+  trackSpellBegs : Array Nat := #[]
+  trackSpellEnds : Array Nat := #[]
+  trackOuts : Array Nat := #[]
   once : HashSet String := {}
   guards : HashMap String String := {}
   contents : HashMap String (Option ByteArray) := {}

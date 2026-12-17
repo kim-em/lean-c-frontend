@@ -47,6 +47,9 @@ structure LexCfg where
   /-- Presumed line minus physical line (from `#line`). -/
   lineDelta : Int := 0
   sys : Bool := false
+  /-- The physical file given to the tokens' spelling ranges (`Tok.ofile`):
+  0 for a text that is not a file's. -/
+  ofile : Nat := 0
 
 /-- A position in a file's buffer (`Src.buf`) and the physical line
 (1-based) of that position. -/
@@ -180,6 +183,8 @@ structure Src where
   shifts : Array (Nat × Nat) := #[]
   /-- Some trigraph was replaced (only these move columns within a line). -/
   trigraphs : Bool := false
+  /-- The buffer index just after each replaced trigraph, in order. -/
+  triEnds : Array Nat := #[]
   /-- The buffer as a string, when it is valid UTF-8 (token boundaries are
   always character boundaries, so spellings are cut from it directly). -/
   str? : Option String := none
@@ -266,10 +271,13 @@ def Src.ofBytes (bs : ByteArray) (tri : Bool) : Src := Id.run do
   -- Build the buffer, and map the line starts into it.
   let mut out : ByteArray := ByteArray.emptyWithCapacity n
   let mut shifts : Array (Nat × Nat) := #[]
+  let mut triEnds : Array Nat := #[]
   let mut from_ := 0
   for (a, e, c) in changes do
     out := bs.copySlice from_ out out.size (a - from_)
-    if c != 0 then out := out.push c
+    if c != 0 then
+      out := out.push c
+      triEnds := triEnds.push out.size
     from_ := e
     shifts := shifts.push (out.size, e - out.size)
   out := bs.copySlice from_ out out.size (n - from_)
@@ -287,7 +295,7 @@ def Src.ofBytes (bs : ByteArray) (tri : Bool) : Src := Id.run do
       else break
     ls := ls.push (st - removed)
   return { buf := out, lineStarts := ls, origStarts := starts, shifts,
-           trigraphs := changes.any (·.2.2 != 0), str? := String.fromUTF8? out }
+           trigraphs := !triEnds.isEmpty, triEnds, str? := String.fromUTF8? out }
 
 /-- The physical line index (0-based) of buffer index `p`, searching forward
 from line index `l`, which must not be after it. -/
@@ -308,6 +316,20 @@ def Src.orig (s : Src) (p : Nat) : Nat := Id.run do
     if s.shifts[mid]!.1 ≤ p then lo := mid + 1 else hi := mid
   if lo == 0 then return p
   return p + s.shifts[lo - 1]!.2
+
+/-- The file offset just after the character that ends at buffer index
+`stop` (exclusive), which is on physical line index `l` or after it: a
+splice after the character is not included, a trigraph is. -/
+def Src.origEnd (s : Src) (l stop : Nat) : Nat :=
+  if stop == 0 then 0 else
+  let p := stop - 1
+  if s.trigraphs then
+    let tri := s.triEnds.binSearchContains stop (· < ·)
+    s.orig p + (if tri then 3 else 1)
+  else
+    -- Within a physical line, buffer and file offsets differ by a constant.
+    let l := s.lineFrom l p
+    p - s.lineStarts[l]! + s.origStarts[l]! + 1
 
 /-- The 1-based byte column of buffer index `p` on physical line index `l`. -/
 @[inline] def Src.col (s : Src) (l p : Nat) : Nat :=
@@ -389,11 +411,13 @@ partial def blockCommentEnd (bs : ByteArray) (i : Nat) : Option Nat :=
   | some str => String.Pos.Raw.extract str ⟨i⟩ ⟨stop⟩
   | none => bytesToString (s.buf.extract i stop)
 
-/-- A token spelled from `i` to `stop`. -/
+/-- A token spelled from `i` to `stop`, starting on physical line index
+`l` at byte column `col`. -/
 @[inline] def tokAt (s : Src) (cfg : LexCfg) (k : TK) (i stop : Nat) (ws : Bool)
-    (pres col : Nat) : Tok :=
+    (l pres col : Nat) : Tok :=
   { kind := k, text := s.spell i stop, ws, sys := cfg.sys,
-    sfile := cfg.sfile, sline := pres, col, pfile := cfg.sfile, pline := pres, pcol := col }
+    sfile := cfg.sfile, sline := pres, col, pfile := cfg.sfile, pline := pres, pcol := col,
+    ofile := cfg.ofile, obeg := s.origStarts[l]! + col - 1, oend := s.origEnd l stop }
 
 /-- The state of `lexLine` between tokens. -/
 structure LexAcc where
@@ -429,7 +453,7 @@ partial def lexLine (s : Src) (cfg : LexCfg) (lp : LexPos) : LineOut :=
       let l := s.lineFrom l i
       let col := s.col l i
       let pres := (Int.ofNat (l + 1) + cfg.lineDelta).toNat
-      let mk (k : TK) (stop : Nat) : Tok := tokAt s cfg k i stop ws pres col
+      let mk (k : TK) (stop : Nat) : Tok := tokAt s cfg k i stop ws l pres col
       let toks := acc.toks
       -- Header names.
       let hdrMode := (ch == 60 || ch == 34) &&

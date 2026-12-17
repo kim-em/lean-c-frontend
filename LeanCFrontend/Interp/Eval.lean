@@ -2162,7 +2162,7 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
         convert v.ty.ty vt (.ptr (← ptrAddBytes q (i * sz) loc)) loc
     let stored ← store lv new (a, b) loc
     return if fetchOld then old else stored
-  | .atomicCompareExchange obj ex d _ _ _ buf =>
+  | .atomicCompareExchange obj ex d _ _ _ buf wb =>
     -- A weak compare-exchange is run as a strong one: it never fails
     -- spuriously (one of the behaviours it allows).
     let (rs, a, b) ← unseq loc #[obj, ex, d] #[do return { lv := ← evalLV dn obj },
@@ -2191,6 +2191,10 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
       if eq && !(← same ce[k] (ee[k]?.getD .undef)) then eq := false
     if eq then
       let _ ← store lv rs[2]!.v (a, b) loc
+      -- `writeBack` (`__sync_val_compare_and_swap`): `expected` receives
+      -- the old value on success too, with its own provenance, which may
+      -- differ from that of the equal value compared (#163).
+      if wb then let _ ← writeLV elv cur loc
       return .int 1
     let _ ← writeLV elv cur loc
     return .int 0

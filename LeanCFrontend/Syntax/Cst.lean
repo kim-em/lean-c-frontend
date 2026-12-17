@@ -10,20 +10,31 @@ import LeanCFrontend.Syntax.Token
 The parser's output: the grammar of C17 (6.5–6.9) with the GNU extensions
 and C23 additions this frontend accepts, before any typing. Typedef names
 have been told apart from other identifiers (the parser has to), but
-nothing else is resolved. Parentheses around expressions are not kept;
-alternative keyword spellings are not kept.
+nothing else is resolved. Parentheses around expressions and declarators
+are kept, as `Expr.paren` and `DirectDecl.paren`; alternative keyword
+spellings are not kept.
 
-Every node carries a `Loc`. Locations never take part in equality, so two
-trees are equal when they have the same syntax: that is what the
-parser-level round-trip tests compare.
+Nodes carry a `Loc`: a position for diagnostics, and the node's first and
+last tokens, as indices into the parser's token stream
+(`Syntax.parseFull`). Nodes without a `Loc` of their own (a declarator, an
+initialiser item, a block item) span the tokens of their parts; see the
+`span` functions at the end. Locations never take part in equality, so two
+trees are equal when they have the same syntax; the parser-level round trip
+also erases `paren` nodes (`TranslationUnit.eraseParens`), since the
+printer adds parentheses of its own.
 -/
 
 namespace LeanCFrontend.Syntax
 
-/-- A source location annotation. Its `BEq` instance ignores the position:
-locations never take part in syntactic equality. -/
+/-- A source location annotation: the position diagnostics give for the
+node (for an operator, the operator's position), and the node's first and
+last tokens, indices into the parser's token stream, so that its tokens are
+`first` to `last` inclusive. Its `BEq` instance ignores it all: locations
+never take part in syntactic equality. -/
 structure Loc where
   pos : SrcPos
+  first : Nat := 0
+  last : Nat := 0
   deriving Repr, Inhabited
 
 instance : BEq Loc := ⟨fun _ _ => true⟩
@@ -110,6 +121,9 @@ inductive Expr where
   | extension (loc : Loc) (e : Expr)
   /-- GNU `__real__` and `__imag__`, kept only to be rejected. -/
   | realImag (loc : Loc) (imag : Bool) (e : Expr)
+  /-- A parenthesised expression `( e )`. It means `e`: the elaborator looks
+  through it. -/
+  | paren (loc : Loc) (e : Expr)
 
 /-- A `_Generic` association; `none` is `default`. -/
 inductive GenericAssoc where
@@ -205,7 +219,8 @@ inductive DirectDecl where
   | name (loc : Loc) (name : String) (attrs : Array Attribute)
   /-- Nothing: the innermost part of an abstract declarator. -/
   | abstract
-  | paren (attrs : Array Attribute) (d : Declarator)
+  /-- A parenthesised declarator; `loc` spans the parentheses. -/
+  | paren (loc : Loc) (attrs : Array Attribute) (d : Declarator)
   | array (loc : Loc) (inner : DirectDecl) (quals : Array TypeQual) (isStatic : Bool)
     (size : ArraySize) (attrs : Array Attribute)
   | func (loc : Loc) (inner : DirectDecl) (params : Params) (attrs : Array Attribute)
@@ -350,5 +365,179 @@ structure TranslationUnit where
   token), where GNU extensions are accepted in every dialect. -/
   extRegions : Array (SrcPos × SrcPos) := #[]
   deriving BEq
+
+/-! ## Spans
+
+Every node's first and last tokens: from its `Loc`, or, for a node
+without one, from its parts. Parameter lists, array sizes, attribute
+arguments and structure and enumeration bodies are parts of the declarator
+or specifier they are in, and have no `Loc` of their own; the brackets of
+an array size or parameter list, the `*` of `[*]` and a parameter list's
+`...` are found from the tokens (`DirectDecl.suffix?`,
+`DirectDecl.arrayStar?`, `DirectDecl.ellipsis?`). -/
+
+/-- The location from the first token of `a` to the last of `b`, at `a`'s
+position. -/
+def Loc.upTo (a b : Loc) : Loc := { a with last := b.last }
+
+def Expr.loc : Expr → Loc
+  | .ident l _ | .int l _ | .float l _ | .char l _ | .string l _ | .bool l _ | .nullptr l
+  | .generic l _ _ | .stmtExpr l _ | .index l _ _ | .call l _ _ | .member l _ _ | .arrow l _ _
+  | .postInc l _ | .postDec l _ | .compoundLit l _ _ | .unary l _ _ | .sizeofExpr l _
+  | .sizeofType l _ | .alignofType l _ _ | .alignofExpr l _ | .cast l _ _ | .binary l _ _ _
+  | .cond l _ _ _ | .assign l _ _ _ | .comma l _ _ | .vaArg l _ _ | .offsetof l _ _
+  | .typesCompatible l _ _ | .extension l _ | .realImag l _ _ | .paren l _ => l
+
+/-- The expression inside any parentheses. -/
+def Expr.unparen : Expr → Expr
+  | .paren _ e => e.unparen
+  | e => e
+
+def GenericAssoc.loc : GenericAssoc → Loc
+  | .mk l _ _ => l
+
+def Designator.loc : Designator → Loc
+  | .field l _ | .index l _ | .range l _ _ => l
+
+def Initializer.loc : Initializer → Loc
+  | .expr e => e.loc
+  | .list l _ => l
+
+/-- An initialiser item spans its designators and its initialiser. -/
+def InitItem.loc : InitItem → Loc
+  | .mk ds i => match ds[0]? with
+    | some d => d.loc.upTo i.loc
+    | none => i.loc
+
+def Attribute.loc : Attribute → Loc
+  | .mk l _ _ _ _ => l
+
+def TypeSpec.loc : TypeSpec → Loc
+  | .base l _ | .struct l _ | .enum l _ | .typedefName l _ | .typeofExpr l _ _
+  | .typeofType l _ _ | .atomic l _ => l
+
+def DeclSpec.loc : DeclSpec → Loc
+  | .storage l _ | .qual l _ | .func l _ | .alignasType l _ | .alignasExpr l _ => l
+  | .type s => s.loc
+  | .attr a => a.loc
+
+def StructMember.loc : StructMember → Loc
+  | .field l _ _ | .staticAssert l _ _ | .pragma l _ => l
+
+def StructDeclarator.loc : StructDeclarator → Loc
+  | .mk l _ _ _ => l
+
+def Enumerator.loc : Enumerator → Loc
+  | .mk l _ _ _ => l
+
+def Pointer.loc : Pointer → Loc
+  | .mk l _ _ => l
+
+/-- A direct declarator's location; none for the empty abstract one. -/
+def DirectDecl.loc? : DirectDecl → Option Loc
+  | .name l _ _ | .paren l _ _ | .array l _ _ _ _ _ | .func l _ _ _ => some l
+  | .abstract => none
+
+/-- The suffix of an array or function declarator, from its `[` or `(` to
+the matching `]` or `)`: the span of its array size or parameter list.
+`toks` are the tokens that the locations index (`Syntax.parseFull`). -/
+def DirectDecl.suffix? (toks : Array Token) : DirectDecl → Option Loc
+  | .array l inner .. | .func l inner .. => Id.run do
+    let o := match inner.loc? with
+      | some il => il.last + 1
+      | none => l.first
+    let some t := toks[o]? | return none
+    let mut depth := 0
+    for i in [o:min (l.last + 1) toks.size] do
+      match toks[i]!.kind with
+      | .punct .lparen | .punct .lbracket => depth := depth + 1
+      | .punct .rparen | .punct .rbracket =>
+        depth := depth - 1
+        if depth == 0 then return some { pos := t.pos, first := o, last := i }
+      | _ => pure ()
+    return none
+  | _ => none
+
+/-- The `*` of an array declarator `[*]`. -/
+def DirectDecl.arrayStar? (toks : Array Token) (d : DirectDecl) : Option Loc :=
+  match d with
+  | .array _ _ _ _ .star _ => (d.suffix? toks).bind fun l =>
+    toks[l.last - 1]?.map fun t => { pos := t.pos, first := l.last - 1, last := l.last - 1 }
+  | _ => none
+
+/-- The `...` of a variadic function declarator (C23 `(...)`, or after the
+parameters). -/
+def DirectDecl.ellipsis? (toks : Array Token) (d : DirectDecl) : Option Loc :=
+  match d with
+  | .func _ _ (.prototype _ true) _ => (d.suffix? toks).bind fun l =>
+    toks[l.last - 1]?.map fun t => { pos := t.pos, first := l.last - 1, last := l.last - 1 }
+  | _ => none
+
+/-- A declarator spans its pointers and its direct declarator; none for an
+empty abstract declarator. -/
+def Declarator.loc? : Declarator → Option Loc
+  | .mk ptrs d => match ptrs[0]?, d.loc? with
+    | some p, some l => some (p.loc.upTo l)
+    | some p, none => some (p.loc.upTo ((ptrs[ptrs.size - 1]?.getD p).loc))
+    | none, l => l
+
+def ParamDecl.loc : ParamDecl → Loc
+  | .mk l _ _ _ => l
+
+def TypeName.loc : TypeName → Loc
+  | .mk l _ _ => l
+
+def InitDeclarator.loc : InitDeclarator → Loc
+  | .mk l _ _ _ _ _ => l
+
+def Declaration.loc : Declaration → Loc
+  | .mk l _ _ | .staticAssert l _ _ => l
+
+def AsmOperand.loc : AsmOperand → Loc
+  | .mk l _ _ _ => l
+
+def AsmStmt.loc : AsmStmt → Loc
+  | .mk l _ _ _ _ _ _ _ => l
+
+def Stmt.loc : Stmt → Loc
+  | .labeled l _ _ _ | .case l _ _ | .caseRange l _ _ _ | .default l _ | .compound l _
+  | .expr l _ _ | .if l _ _ _ | .switch l _ _ | .while l _ _ | .doWhile l _ _
+  | .for l _ _ _ _ | .goto l _ | .continue l | .break l | .return l _ | .pragma l _
+  | .withPragma l _ _ => l
+  | .asm a => a.loc
+
+def BlockItem.loc : BlockItem → Loc
+  | .decl d => d.loc
+  | .stmt s => s.loc
+
+def ForInit.loc? : ForInit → Option Loc
+  | ForInit.none => Option.none
+  | ForInit.expr e => some e.loc
+  | ForInit.decl d => some d.loc
+
+def ExternalDecl.loc : ExternalDecl → Loc
+  | .decl d => d.loc
+  | .func f => f.loc
+  | .asm l _ | .pragma l _ | .empty l => l
+
+/-- The node, starting at the token `first` (a prefix such as
+`__extension__` before it); its position, for diagnostics, is unchanged. -/
+def Declaration.startAt (first : Nat) : Declaration → Declaration
+  | .mk l s i => .mk { l with first } s i
+  | .staticAssert l c m => .staticAssert { l with first } c m
+
+@[inherit_doc Declaration.startAt]
+def StructMember.startAt (first : Nat) : StructMember → StructMember
+  | .field l s d => .field { l with first } s d
+  | .staticAssert l c m => .staticAssert { l with first } c m
+  | .pragma l t => .pragma { l with first } t
+
+@[inherit_doc Declaration.startAt]
+def ExternalDecl.startAt (first : Nat) : ExternalDecl → ExternalDecl
+  | .decl d => .decl (d.startAt first)
+  | .func f => .func { f with loc := { f.loc with first } }
+  | .asm l t => .asm { l with first } t
+  | .pragma l t => .pragma { l with first } t
+  | .empty l => .empty { l with first }
 
 end LeanCFrontend.Syntax

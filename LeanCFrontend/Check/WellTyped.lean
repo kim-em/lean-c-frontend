@@ -744,7 +744,7 @@ def bindersN (acc : List String × List String) : ExprNode → List String × Li
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
   | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ =>
     bindersE (bindersE acc a) b
-  | .cond a b c | .atomicCompareExchange a b c _ _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c
   | .vmPtrCompoundAssign a b c _ =>
     bindersE (bindersE (bindersE acc a) b) c
   | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
@@ -804,7 +804,7 @@ def vmStaticsN (acc : List String) : ExprNode → List String
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
   | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ =>
     vmStaticsE (vmStaticsE acc a) b
-  | .cond a b c | .atomicCompareExchange a b c _ _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c
   | .vmPtrCompoundAssign a b c _ =>
     vmStaticsE (vmStaticsE (vmStaticsE acc a) b) c
   | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
@@ -917,7 +917,7 @@ def forInitsN : ExprNode → Bool
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
   | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ =>
     forInitsE a && forInitsE b
-  | .cond a b c | .atomicCompareExchange a b c _ _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c
   | .vmPtrCompoundAssign a b c _ =>
     forInitsE a && forInitsE b && forInitsE c
   | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
@@ -988,7 +988,7 @@ def bufferFormsN : ExprNode → Bool
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
   | .atomicStore a b _ _ | .atomicRMW _ a b _ _ =>
     bufferFormsE a && bufferFormsE b
-  | .cond a b c | .atomicCompareExchange a b c _ _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c
   | .vmPtrCompoundAssign a b c _ =>
     bufferFormsE a && bufferFormsE b && bufferFormsE c
   | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
@@ -2486,9 +2486,14 @@ def AtomicRMWOK (op : AtomicRMWOp) (x v : Expr) (T : QualType) (cat : ValueCat) 
 bit-field) of the object's non-atomic type, which the failure case writes;
 `desired` an rvalue of that type; the failure order is not `release` or
 `acq_rel` and no stronger than the success order (7.17.7.4p2); a `_Bool`
-result. -/
-def AtomicCmpxchgOK (x e d : Expr) (s f : MemOrder) (buf : Bool) (T : QualType) (cat : ValueCat) : Prop :=
+result. The form that also writes `expected` on success (`writeBack`,
+`__sync_val_compare_and_swap`) is not a buffer form, its object has
+integer or pointer type and its orders are `seq_cst`, as that builtin's
+are (`--emit=c` prints it with that builtin). -/
+def AtomicCmpxchgOK (x e d : Expr) (s f : MemOrder) (buf wb : Bool) (T : QualType) (cat : ValueCat) : Prop :=
   (buf = true → bufferOperandB Γ d = true) ∧
+  (wb = true → buf = false ∧ (isIntegerTy Γ.prog x.ty.ty.nonAtomic ∨ isPointerTy x.ty.ty.nonAtomic) ∧
+    s = .seqCst ∧ f = .seqCst) ∧
   cat = .rvalue ∧ AtomicObjOK Γ x ∧ e.cat = .lvalue ∧ e.isBitFieldB = false ∧ isRegVarExpr Γ e = false ∧
     e.ty.ty.erase = x.ty.ty.nonAtomic.erase ∧ d.cat = .rvalue ∧
     d.ty.ty.erase = x.ty.ty.nonAtomic.erase ∧ f ≠ .release ∧ f ≠ .acqRel ∧ f.rank ≤ s.rank ∧
@@ -2910,10 +2915,10 @@ inductive ExprWT : Env → Expr → Prop
       ExprWT Γ x → ExprWT Γ v → ExprWT Γ (.mk (.atomicRMW op x v old o) T cat loc)
   /-- An atomic compare-exchange (7.17.7.4); both the object and the
   expected object are modifiable. -/
-  | atomicCompareExchange : Common Γ T cat → AtomicCmpxchgOK Γ x e d s f buf T cat →
+  | atomicCompareExchange : Common Γ T cat → AtomicCmpxchgOK Γ x e d s f buf wb T cat →
       ¬ ConstWithin Γ.prog x.ty → ¬ ConstWithin Γ.prog e.ty →
       ExprWT Γ x → ExprWT Γ e → ExprWT Γ d →
-      ExprWT Γ (.mk (.atomicCompareExchange x e d weak s f buf) T cat loc)
+      ExprWT Γ (.mk (.atomicCompareExchange x e d weak s f buf wb) T cat loc)
   | atomicFence : Common Γ T cat → FenceOK T cat → ExprWT Γ (.mk (.atomicFence o) T cat loc)
   | atomicSignalFence : Common Γ T cat → FenceOK T cat →
       ExprWT Γ (.mk (.atomicSignalFence o) T cat loc)
@@ -3526,7 +3531,7 @@ def entryInfoN (acc : List String × List String) : ExprNode → List String × 
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
   | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ =>
     entryInfoE (entryInfoE acc a) b
-  | .cond a b c | .atomicCompareExchange a b c _ _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c
   | .vmPtrCompoundAssign a b c _ =>
     entryInfoE (entryInfoE (entryInfoE acc a) b) c
   | .vmPtrIncDec _ _ a b => entryInfoE (entryInfoE acc a) b

@@ -349,6 +349,7 @@ def strOfExpr? : Syntax.Expr → Option String
     some (String.ofList (lit.elems.toList.filterMap fun (x : StrElem) => match x with
       | .unit u => some (Char.ofNat u)
       | .codePoint c => some (Char.ofNat c)))
+  | .paren _ e => strOfExpr? e
   | _ => none
 
 def isPow2 (n : Nat) : Bool := n > 0 && n &&& (n - 1) == 0
@@ -416,7 +417,10 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
     if site != .decl && site != .member && site != .param then
       fail pos "unsupported.attribute" "attribute 'mode' is not supported here"
     let m ← match args with
-      | .exprs #[.ident _ m] => pure (normAttrName m)
+      | .exprs #[e] =>
+        match e.unparen with
+        | .ident _ m => pure (normAttrName m)
+        | _ => fail pos "attr.bad-argument" "attribute 'mode' needs a machine mode"
       | _ => fail pos "attr.bad-argument" "attribute 'mode' needs a machine mode"
     let t ← target
     let mm ← match m with
@@ -531,7 +535,12 @@ def applyMode (t : QualType) (modes : Array (MachineMode × String × SrcPos)) :
   let some (_, name, pos) := modes.back? | return t
   let mut r := t
   for m in modes do r ← modeType r m
-  if r.ty != t.ty && !(← inSystemHeader pos) then profileCheck pos .modeAttr s!"attribute 'mode({name})'"
+  if r.ty == t.ty then
+    -- A mode that gives the type it applies to keeps its typedef name
+    -- (`I a __attribute__((mode(SI)))` with `typedef int I;` is written
+    -- `I`; `docs/AST.md`, *Typedef names*).
+    return t
+  if !(← inSystemHeader pos) then profileCheck pos .modeAttr s!"attribute 'mode({name})'"
   return r
 
 /-- GCC rejects a `section` attribute on a parameter or a member. -/
@@ -724,14 +733,17 @@ structure Declared where
 so a derivation applied to it is the outermost one. -/
 partial def isDirectName : DirectDecl → Bool
   | .name .. | .abstract => true
-  | .paren _ (.mk ptrs d) => ptrs.isEmpty && isDirectName d
+  | .paren _ _ (.mk ptrs d) => ptrs.isEmpty && isDirectName d
   | _ => false
 
-/-- Adjust a parameter type (C11 6.7.6.3p7–8). -/
+/-- Adjust a parameter type (C11 6.7.6.3p7–8). The adjusted type keeps the
+typedef name the parameter was written with (`typedef int A[4]; void f(A
+a);` gives `a` the type `int *` written `A`; `docs/AST.md`, *Typedef
+names*), which diagnostics do not print for it (`showQualType`). -/
 def adjustParam (t : QualType) (arrayQuals : Quals) : QualType :=
   match t.ty with
-  | .array e _ => .mk (.pointer e) arrayQuals none
-  | .function _ => .ofType (.pointer t)
+  | .array e _ => .mk (.pointer e) arrayQuals t.written
+  | .function _ => .mk (.pointer t) {} t.written
   | _ => t
 
 /-- Whether a specifier list contains a structure or union specifier with
@@ -1482,7 +1494,7 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
     let ai ← processAttrs H site attrs
     return { name := some (n, l.pos), type := t, attrs := ai }
   | .abstract => return { name := none, type := t }
-  | .paren attrs d =>
+  | .paren _ attrs d =>
     let ai ← processAttrs H site attrs
     let r ← declarator H t d site
     return { r with attrs := r.attrs.merge ai }

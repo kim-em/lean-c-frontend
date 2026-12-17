@@ -173,9 +173,45 @@ values are still rejected. There is no AArch64 form: GCC has no
 `QualType` is an unqualified type (`CType`), plus qualifiers (`const`,
 `volatile`, `restrict`, and the alignment of an aligned typedef, below),
 plus the typedef name the type was written with.
-The typedef name is used only in diagnostics: two types are the same type
-(`QualType.same`) exactly when they agree apart from it. Typedefs are always
-fully expanded.
+Typedefs are always fully expanded, and the typedef name never takes part
+in type identity: two types are the same type (`QualType.same`) exactly
+when they agree apart from it.
+
+**Typedef names** (#193). The typedef name (`QualType.written`) is a stable
+field, for tools that read the spelling, such as a lint that tells
+`b_lean_obj_arg` from `lean_obj_arg`, two typedefs of one type. It is the
+outermost typedef name the type was written with: `T` for `T x` and
+`const T x`, none for `T *p` (whose pointee has `T`) and for `typeof(e)`;
+`typedef T U` gives `U`. It is kept on the types of declared objects, of
+members, of parameters and of function results, at every scope. A
+parameter keeps the name it was written with before the adjustment
+(6.7.6.3p7–8): after `typedef int A[4]; typedef int F(int); void f(A a,
+F g);`, the parameters' types are `int *` written `A` and `int (*)(int)`
+written `F`, both in the function type and on the definition's
+parameters; a typedef name on a pointer type can therefore name an array
+or function type, and diagnostics print such a pointer as a pointer
+(`int *`), as GCC does, telling it from a pointer typedef of the same
+name declared in another scope by the typedef in scope and by the
+pointee. Within a translation unit, each declaration of an
+object or function keeps its own names (`DeclLoc.spelling`, *Objects*),
+and the entity's type has those of its definition (the declaration with
+the initialiser or the body, or an alias), or else of its first
+declaration: so after `long f(L a); L f(long a) { ... }` the function's
+type has the result written `L` and the parameter without a name, and
+after `extern int x; extern T x;` the object's type has none. For the
+parameters, a first declaration without a prototype gives way to the
+first one with a prototype; an old-style definition gives its names to
+the parameters of the type composed with a prototype whose type is the
+one it declares (after `typedef int I; int f(int); int f(x) I x {...}`,
+`I`), not to one its promotion changes (`short` to `int`). A `mode`
+attribute that gives the type it applies to (`I a
+__attribute__((mode(SI)))`) keeps the name; one that changes the type
+drops it. Only the outermost name is the stable field:
+names deeper in a type (a pointee's, the parameters' of a function
+pointer) are those of the type the entity's type is composed from, the
+earlier declaration's first. Linking (`Link.link`) is unchanged, so a lint
+that compares the declarations of several translation units reads the
+unlinked units.
 
 **Aligned types.** GNU `__attribute__((aligned(N)))` on a typedef, or at a
 pointer declarator (`int *__attribute__((aligned(16))) p`, C23 `[[gnu::
@@ -776,6 +812,12 @@ Each `GlobalVar` records:
   `_Alignas(4) extern int a[4]; int a[4] = {3};`, the definition's own
   specifier (none) from the redeclaration's (4), where the object's
   `explicitAlign` is 4.
+  Each also records `spelling`, the typedef names that declaration alone
+  was written with (#193; *Types*, *Typedef names*): `type`, the outermost
+  one of its declared type (`I` for `extern I x;`, and `A` for `A z = {1,
+  2};` with `typedef int A[];`, completed to `int[2]`), none without one.
+  The object's own type has its definition's, or else its first
+  declaration's.
   The object's `loc` is among them, and so is `outputLoc`,
   except for the one position that is not a declaration of the object: a
   thread-local object (or one with a `section`) first declared at block
@@ -826,9 +868,18 @@ function the frontend declares itself), with `loc` and `outputLoc` among
 their positions and those in unselected `_Generic` associations counted as
 for objects. Each `DeclLoc` records the scope, the status (`definition`
 for the one with the body, or an alias; `declaration` for the others),
-the storage-class specifier as for objects, and `gnuAligned`, the
+the storage-class specifier as for objects, `gnuAligned`, the
 alignment of that declaration's `aligned` attribute (`align` is the
-largest; `alignas` is always none, 6.7.5p2); an implicit declaration, which
+largest; `alignas` is always none, 6.7.5p2), and `spelling`, the typedef
+names that declaration was written with (*Types*, *Typedef names*): `ret`,
+its result type's outermost one; `params`, each parameter's, written
+before the adjustment, empty when no parameter has one and for a
+declaration without a prototype, except an old-style definition, whose
+`params` are its parameter declarations' names in the order of its
+identifier list; and `type`, the typedef name of
+function type the declarator is, for `F f;` (whose `ret` and `params` are
+then those `F`'s type was written with). The function's type has the
+definition's names, or else the first declaration's (*Types*); an implicit declaration, which
 writes none, is a `declaration` with no storage-class specifier and
 `implicit` true, at block scope, or at file scope for a call in a type at
 file scope (`__typeof__(f()) x;`, with `-fpermissive`). After linking, an
@@ -2115,12 +2166,20 @@ other operands are rvalues of the object's non-atomic type unless stated.
   `intPtrAdd elemSize fromCompute` (on an integer object and a pointer
   `val`, as `intPtrAddAssign`: `val + x * elemSize`, converted back by
   `fromCompute`).
-- `atomicCompareExchange obj expected desired weak success failure buffer`:
-  `expected` is an lvalue of the non-atomic type. If the object holds the
-  value of `expected` (compared as bytes), `desired` is stored, with order
-  `success`; otherwise the object's value is stored into `expected`, with
-  order `failure`. A `weak` one may fail spuriously. The value is `_Bool`,
-  whether the exchange happened. `failure` is not `release` or `acqRel` and
+- `atomicCompareExchange obj expected desired weak success failure buffer
+  writeBack`: `expected` is an lvalue of the non-atomic type. If the object
+  holds the value of `expected` (compared as bytes), `desired` is stored,
+  with order `success`; otherwise the object's value is stored into
+  `expected`, with order `failure`. A `weak` one may fail spuriously. The
+  value is `_Bool`, whether the exchange happened. With `writeBack` (JSON:
+  an optional member, `false` when absent; `__sync_val_compare_and_swap`,
+  *Builtins*), the object's old value is stored into `expected` when the
+  exchange happens too, so that `expected` then holds the value read from
+  the object, with that value's own provenance, which may differ from the
+  provenance of `expected`'s equal value (two pointers with the same
+  address compare equal, C11 6.5.9p6); the checker requires an object of
+  integer or pointer type, `seqCst` orders, and no `buffer`, as
+  `__sync_val_compare_and_swap` has. `failure` is not `release` or `acqRel` and
   no stronger than `success` (ranked `relaxed` < `consume` = `acquire` <
   `release` < `acqRel` < `seqCst`, as GCC ranks them; C11 7.17.7.4p2).
 - `atomicFence order`, `atomicSignalFence order`: `void`.
@@ -2235,14 +2294,14 @@ become these nodes:
 | `__atomic_exchange(p, v, r, mo)` | `(void)(*r = atomicExchange (*p) (*v) mo buffer)` |
 | `__atomic_compare_exchange(p, e, d, w, s, f)` | `atomicCompareExchange (*p) (*e) (*d) w s f buffer` |
 | `__atomic_fetch_OP(p, v, mo)`, `__atomic_OP_fetch(p, v, mo)` | `atomicRMW` with `fetchOld` true or false |
-| `__atomic_test_and_set(p, mo)` | `(_Bool) atomicExchange (*(unsigned char *)p) 1 mo`, the object `volatile unsigned char` when `*p` is `volatile` |
+| `__atomic_test_and_set(p, mo)` | `(_Bool) atomicExchange (*(unsigned char *)p) 1 mo`, the object `volatile unsigned char` when `*p` is `volatile`, an `atomic_flag` (an object of structure type) or `void`: the standard `atomic_flag` operations, which GCC's `<stdatomic.h>` maps to these builtins, access their flag through a `volatile atomic_flag *` parameter (C11 7.17.8.1, 7.17.8.2), and a `void *` argument may hide a volatile flag |
 | `__atomic_clear(p, mo)` | `atomicStore (*(unsigned char *)p) 0 mo`, as for `__atomic_test_and_set`; on an object of structure type (an `atomic_flag`: `atomic_flag_clear_explicit`, which GCC's `<stdatomic.h>` maps to it, and for which C11 7.17.8.2p2 allows it), `mo` `consume` is taken as `seqCst`, as GCC does, with a warning (`atomic.clear-consume`); on a `_Bool` or `char` object, the GNU builtin's, it is invalid (`atomic.invalid-order`) |
 | `__atomic_thread_fence(mo)`, `__atomic_signal_fence(mo)` | `atomicFence mo`, `atomicSignalFence mo` |
 | `__atomic_always_lock_free(n, p)` | a `_Bool` constant (`p` is not evaluated, as in GCC) |
 | `__atomic_is_lock_free(n, p)` | when always lock-free, the constant 1, or `((void)p, 1)`, not a constant, where GCC evaluates `p` (below) and it has side effects; else a call of `__atomic_is_lock_free` |
 | `__sync_fetch_and_OP(p, v)`, `__sync_OP_and_fetch(p, v)` | `atomicRMW`, `seqCst` |
 | `__sync_bool_compare_and_swap(p, o, n)` | `atomicCompareExchange (*p) lit n false seqCst seqCst`, with `lit` a compound literal (`__atomic_val.N`) initialised with `o` (an operand, unsequenced with the others) |
-| `__sync_val_compare_and_swap(p, o, n)` | the same, then `lit`'s object |
+| `__sync_val_compare_and_swap(p, o, n)` | the same with `writeBack`, then `lit`'s value: the object's old value, also on success (with that value's provenance, not `o`'s) |
 | `__sync_lock_test_and_set(p, v)` | `atomicExchange (*p) v acquire` |
 | `__sync_lock_release(p)` | `atomicStore (*p) 0 release` |
 | `__sync_synchronize()` | `atomicFence seqCst` |
@@ -3724,7 +3783,7 @@ constructor's fields), then `quals`, an object `{"const":B,"volatile":B,
 "restrict":B}`, with a fourth member `"align":N` when the type has the
 alignment N of an aligned typedef (*Types*; N a power of 2, at least 2;
 absent for none, so older documents decode unchanged), then `written`,
-the typedef name or `null`.
+the typedef name or `null` (*Types*, *Typedef names*).
 
 | `kind` | other members of the `CType` |
 |---|---|
@@ -3787,7 +3846,11 @@ with `"implicit":true` after them for an implicit declaration (absent
 means false), and then the optional `"alignas":N` and `"gnuAligned":N`
 (#111; absent means none, and the encoder omits them then: a document
 written before them decodes as declarations without alignment
-specifiers). The decoder rejects an implicit declaration that is not a
+specifiers), and the optional `"spelling":{"type":S,"ret":S,"params":[S|null...]}`
+(#193), each of its members optional (absent means none, or for
+`params` empty), and the whole omitted when it has none; a document written
+before it decodes as declarations without typedef names. The decoder
+rejects an empty `spelling`, a `params` whose elements are all `null`, and an implicit declaration that is not a
 `declaration` without a storage-class specifier, a tentative definition at
 block scope or with `extern`, and facts impossible for the entity: for an
 object, an implicit declaration or a block-scope declaration without

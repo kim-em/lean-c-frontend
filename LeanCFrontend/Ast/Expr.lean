@@ -940,9 +940,13 @@ inductive ExprNode where
   accessed with order `failure`. `weak` may fail spuriously. The result
   (`_Bool`) says whether the exchange happened. With `buffer` (GCC's
   generic `__atomic_compare_exchange`), `desired` is the lvalue conversion
-  of a buffer, whose bytes are stored, as for `atomicStore`. -/
+  of a buffer, whose bytes are stored, as for `atomicStore`. With
+  `writeBack` (`__sync_val_compare_and_swap`), the observed value is also
+  written to `expected` when the exchange happens, so that `expected`
+  holds the object's old value, with its own provenance, either way; only
+  without `buffer`, on an object of integer or pointer type. -/
   | atomicCompareExchange (obj expected desired : Expr) (weak : Bool) (success failure : MemOrder)
-      (buffer : Bool)
+      (buffer writeBack : Bool)
   /-- `atomic_thread_fence` (7.17.4.1); of type `void`. -/
   | atomicFence (order : MemOrder)
   /-- `atomic_signal_fence` (7.17.4.2): a fence between a thread and a
@@ -1158,7 +1162,7 @@ def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
   | .intPtrAddAssign a b _ _
   | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ =>
     Expr.namesLocal P a || Expr.namesLocal P b
-  | .cond a b c | .atomicCompareExchange a b c _ _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
     Expr.namesLocal P a || Expr.namesLocal P b || Expr.namesLocal P c
   | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
     Expr.namesLocal P a || Expr.namesLocal P b
@@ -1216,7 +1220,7 @@ def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
   | .intPtrAddAssign a b _ _
   | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ =>
     Expr.namesGlobal P a || Expr.namesGlobal P b
-  | .cond a b c | .atomicCompareExchange a b c _ _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
     Expr.namesGlobal P a || Expr.namesGlobal P b || Expr.namesGlobal P c
   | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
     Expr.namesGlobal P a || Expr.namesGlobal P b

@@ -682,7 +682,7 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
     obtain ⟨hc, ⟨hok, hcw⟩, hx, hv⟩ := h
     exact .atomicRMW hc hok (not_constWithin hC.consts hcw) (checkExpr_sound C hC x hx)
       (checkExpr_sound C hC v hv)
-  | C, hC, .mk (.atomicCompareExchange x e d weak s f _) T cat loc, h => by
+  | C, hC, .mk (.atomicCompareExchange x e d weak s f _ _) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq,
       Bool.not_eq_true'] at h
     obtain ⟨hc, ⟨⟨hok, hcx⟩, hce⟩, hx, he, hd⟩ := h

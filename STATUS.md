@@ -689,6 +689,30 @@ Not yet complete, and what remains for each:
   header; other warnings in system headers are still not reported
   (lean-c-frontend#20).
 
+- Milestone 16 (in part): embedding C in Lean (`docs/INTERFACE.md`,
+  *Embedding C in Lean*). Pinned environments (#191,
+  `LeanCFrontend/Pinned.lean`): manifests with named include roots bound per
+  build (toolchain, package, machine, and the frontend's virtual root),
+  logical paths in locations, `__FILE__`, `__BASE_FILE__` and canonical
+  names, the refusal of absolute names and of paths that leave every
+  root, the record of every lookup (misses included), read (SHA-256 of
+  the raw bytes, a pure Lean implementation, `LeanCFrontend/Util/Sha256.lean`)
+  and canonical identity, and of every effective query with its
+  parameters and answer, the expected record and its replay;
+  `elaborateBytes` and `elaborateBytesIO`. The library `LeanCFrontendEmbed`
+  (#192): `include_c "f.c" using "M.json"`, the freeze of `Elaborated`
+  (each distinct type once, as a `let`), `lake exe lean-cfront-embed update` (the only writer of
+  expected records) and `check` (the replay that the lakefile pattern
+  makes part of Lake's up-to-date decision), tested in a consumer package
+  in two checkouts (`tests/embed/run.sh`: byte-identical literals, drift
+  reports on fresh and incremental builds, cache restore refused after a
+  drift, as a dependency, outside Lake, at two thread counts). Typedef
+  names as a stable AST field (#193). Still to come: declaration
+  provenance with header hashes (#194), which the milestone's exit
+  criteria need: it builds on the token spans of milestone 17 (whose first
+  slice is #222) and comes in a follow-up PR; and, optionally, the elementwise
+  builtins (#195), with their setting in the manifest.
+
 ## Waiting on
 
 No milestone of this repository waits for another repository
@@ -730,6 +754,71 @@ requirement `hardwarefloat`).
   and changes of meaning, is now made in place in version 1, and is
   listed here with the commit it starts at. Regenerate JSON documents
   with the commit you pin (docs/AST.md, *Versioning*).
+- **Tokens and CST nodes carry source spans** (milestone 17, first slice;
+  the CST and `Syntax.Token` are not stable interfaces, but the changes
+  are listed here). The AST and its JSON are unchanged: `--emit=json`,
+  diagnostics and every other output are byte-identical on the corpus.
+  `Syntax.Token` has `stop`, the end offset of its text (`pos.offset` is
+  the start), and `pp`, 1 + its index in the built-in preprocessor's
+  provenance (0 with `--cpp=external`, for pragma tokens, and for a token
+  that the lexer reads differently from the preprocessor, such as the `1`
+  and `\u00e9` of the pp-number `1\u00e9`: the provenance is joined by the
+  token's offset and length in the text).
+  `FrontendResult.tokens` and `origins` (`Frontend.parseFileWithOrigins`)
+  give the stream; `TokenOrigins.spelling?` gives a token's range in the
+  original file (`SpellRange`: file, start, stop, and a `SpellKind`:
+  `spelled`, or for tokens without a spelling `pasted` (the `a ## b`
+  operation), `stringised` (`# x`), `predefined` (the macro name's
+  range) or `embedded`), and `TokenOrigins.exp` its expansion record.
+  With `--cpp=external` the only ranges are those in the preprocessed
+  text. In `LeanCFrontend.Syntax`, `Loc` has `first` and `last`, the indices
+  of a node's first and last token in `parseFull`'s token array (the
+  stream as given, lifted pragmas in place), and every node has `.loc`
+  (`.loc?` for declarators and `ForInit`); a declaration or member after
+  `__extension__` starts at it. `DirectDecl.suffix?`, `arrayStar?` and
+  `ellipsis?` give the brackets of an array size or parameter list, the
+  `*` of `[*]` and the `...` of a variadic list. Parentheses are kept: the new
+  `Expr.paren loc e`, and `DirectDecl.paren` takes a `Loc` first;
+  `Expr.unparen` removes them, and `TranslationUnit.eraseParens` (in
+  `RoundTrip`) removes them throughout, as the structural round trip
+  does.
+- **New library `LeanCFrontendEmbed` and new entry points** (#191, #192; no
+  AST change): `elaborateBytes` and `elaborateBytesIO` (and
+  `elaborateBytesWith`) take the source as bytes; `elaborate` and
+  `elaborateIO` are now those on the text's UTF-8 bytes, with the same
+  results. `LeanCFrontend.Pinned` (pinned environments) is in `LeanCFrontend`;
+  `LeanCFrontendEmbed` (`include_c`; the `Freeze` class and `derive_freeze`,
+  with instances for every AST type; derived `ToExpr` for the AST types
+  without types inside, and in its scope a `ToExpr (Array α)` instance of
+  its own) imports `Lean`, and `LeanCFrontend` still does not. The built-in
+  preprocessor's `Host` has a new field, `onQuery` (default: nothing),
+  told of each file query with its answer (`InternalCpp.FileQuery`), and
+  the JSON encoder's `EncState` two (`recordEntries`, `entries`, off by
+  default), which the freeze reads. `lean-cfront-embed check` takes
+  `--sysroot DIR`, which it needs for a manifest with a toolchain root;
+  the lakefile pattern passes Lake's and runs it in the package's
+  directory. New diagnostics: `pinned.path`,
+  `pinned.record-missing`, `pinned.drift`, `pinned.equivalence`.
+- **Typedef names are a stable field** (#193; in place in version 1, from
+  the commit that fixes #193). `QualType.written` is no longer "used only
+  in diagnostics": it is the outermost typedef name the type was written
+  with, documented in docs/AST.md (*Types*, *Typedef names*), and still
+  never part of type identity (`QualType.same`). Two changes of meaning:
+  a parameter's adjusted type now keeps the name written before the
+  adjustment (after `typedef int A[4]; void f(A a);` the parameter is `int
+  *` written `A`, in the function type and on the definition's `Param`;
+  before, the name was dropped), so a typedef name on a pointer type can
+  name an array or function type; and an object's or function's merged
+  type takes the outermost names of its definition, or else of its first
+  declaration (before, the first declaration that had one, at each
+  position; so after `extern int x; extern T x;` the object's type now has
+  none). New: `DeclLoc.spelling` (`Ast.Spelling`: `type`, `ret`, `params`),
+  each declaration's own typedef names, an optional JSON member of a
+  declaration (omitted when it has none; the schema has it). Linking is
+  unchanged: a lint that compares declarations across units reads the
+  unlinked units. `--emit=summary` shows the merged names (so
+  `tests/elab/ok/typedef-aligned.summary` changed), and diagnostics still
+  print an adjusted parameter as a pointer.
 - **Initialisation steps are in initialiser-list order** (#166; a change
   of meaning in place in version 1, from the commit that fixes #166; no
   new constructor or member). The steps of a `Stmt.init` and of a
@@ -955,6 +1044,30 @@ requirement `hardwarefloat`).
   prints the generic builtin. Documents written before have no `buffer`
   members, so they decode as typed accesses, their meaning then:
   regenerate them.
+- Write-back compare-exchange (#163; the AST modified in place in version
+  1; changes the `WellTyped` judgement): `atomicCompareExchange` has a new
+  last field `writeBack : Bool`, in JSON the optional member
+  `"writeBack": true` (absent means `false`). With it, the object's old
+  value is written to `expected` when the exchange happens too, not only
+  when it fails, so that `expected` holds the value read from the object,
+  with its own provenance (`docs/AST.md`, *Atomic operations*).
+  `__sync_val_compare_and_swap` on a lock-free object sets it: its result,
+  the compound literal's value, is now the object's old value on success
+  too, not the `expected` operand, which may be a pointer with the same
+  address but another provenance. `WellTyped` (`AtomicCmpxchgOK`) requires
+  `writeBack` to be on an integer or pointer object, with `seqCst`
+  orders, without `buffer`.
+  Documents written before have no `writeBack` members: regenerate them.
+- Volatile `atomic_flag` accesses (#177; no new constructor or member):
+  the byte that `__atomic_test_and_set` and `__atomic_clear` access, and
+  so `atomic_flag_test_and_set` and `atomic_flag_clear` (and their
+  `_explicit` forms), which GCC's `<stdatomic.h>` maps to them, is now a
+  `volatile unsigned char` lvalue also when the argument points to an
+  `atomic_flag` that is not volatile, or is a `void *`, as the standard
+  operations' `volatile atomic_flag *` parameter makes it (C17 7.17.8).
+  Before, it was volatile only when the argument's pointee was. The GNU
+  builtin on a `_Bool` or character object that is not volatile still
+  accesses it through a non-volatile lvalue.
 - Declaration points (#60; no new constructor, JSON stays at version 1):
   every automatic object declared without an initialiser now has a
   `Stmt.init name #[]` statement where it is declared (C17 6.8p3). Before,

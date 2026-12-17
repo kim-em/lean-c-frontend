@@ -141,6 +141,12 @@ structure PState where
   lifted : Array (Nat × SrcPos × String) := #[]
   /-- The first lifted pragma not yet placed in the tree. -/
   liftedNext : Nat := 0
+  /-- When pragmas were lifted out of the stream, the index of each token of
+  `toks` in the stream as given (the one that `Loc.first` and `Loc.last`
+  index); otherwise empty, and the indices are the same. -/
+  orig : Array Nat := #[]
+  /-- The index of each lifted pragma in the stream as given. -/
+  liftedAt : Array Nat := #[]
 
 /-- A syntax error that abandons the current declaration or statement. -/
 structure PError where
@@ -153,7 +159,7 @@ namespace P
 
 def peekTok : P Token := do
   let s ← get
-  return s.toks[s.pos]?.getD (s.toks.back?.getD default)
+  if h : s.pos < s.toks.size then return s.toks[s.pos] else return s.toks.back?.getD default
 
 def peekAt (k : Nat) : P TokKind := do
   let s ← get
@@ -161,7 +167,29 @@ def peekAt (k : Nat) : P TokKind := do
 
 def peek : P TokKind := return (← peekTok).kind
 
-def loc : P Loc := return ⟨(← peekTok).pos⟩
+/-- The index of the token `i` of the stream in the stream as given
+(`PState.orig`). -/
+@[inline] def origIdx (s : PState) (i : Nat) : Nat :=
+  if s.orig.isEmpty then i else s.orig[i]?.getD i
+
+/-- The location of a node that starts at the current token. -/
+def loc : P Loc := do
+  let s ← get
+  let pos := if h : s.pos < s.toks.size then s.toks[s.pos].pos else (s.toks.back?.getD default).pos
+  let i := origIdx s s.pos
+  return { pos, first := i, last := i }
+
+/-- `l`, for a node that ends at the last token consumed. -/
+def fin (l : Loc) : P Loc := do
+  let s ← get
+  return { l with last := origIdx s (s.pos - 1) }
+
+/-- `l`, for a node that starts at the first token of `start` and ends at
+the last token consumed (an operator node, at the operator, whose left
+operand is `start`). -/
+def span (start l : Loc) : P Loc := do
+  let s ← get
+  return { l with first := start.first, last := origIdx s (s.pos - 1) }
 
 /-- Consume the current token. A GNU spelling that the lexer let through
 (see `Token.gnuOnly`) is reported here, unless GNU syntax is allowed at it:
@@ -415,12 +443,14 @@ def takeLifted : P (Array (Loc × String)) := do
   while h : i < s.lifted.size do
     let (k, p, t) := s.lifted[i]
     if k > s.pos then break
-    if k < s.pos && fenvAccessPragma t then inside := inside.push p
-    else out := out.push (⟨p⟩, t)
+    let j := s.liftedAt[i]?.getD 0
+    let l : Loc := { pos := p, first := j, last := j }
+    if k < s.pos && fenvAccessPragma t then inside := inside.push l
+    else out := out.push (l, t)
     i := i + 1
   if i != s.liftedNext then set { s with liftedNext := i }
   for p in inside do
-    report ⟨p⟩ "pragma.fenv-access-placement" "#pragma STDC FENV_ACCESS must appear outside external \
+    report p "pragma.fenv-access-placement" "#pragma STDC FENV_ACCESS must appear outside external \
       declarations or at the start of a compound statement, before its declarations and statements \
       (C11 7.6.1p2)"
   return out
@@ -620,7 +650,7 @@ partial def stdAttrSpec : P (Array Attribute) := do
         expectPunct .rparen
         pure a
       else pure .none
-    attrs := attrs.push (.mk l ns name args true)
+    attrs := attrs.push (.mk (← fin l) ns name args true)
     needSep := true
   expectPunct .rbracket; expectPunct .rbracket
   return attrs
@@ -669,7 +699,7 @@ partial def attributes (gnuOnly : Bool := false) : P (Array Attribute) := do
             expectPunct .rparen
             pure (AttrArgs.exprs es)
           else pure .none
-        out := out.push (.mk l none name args false)
+        out := out.push (.mk (← fin l) none name args false)
         needSep := true
       expectPunct .rparen; expectPunct .rparen
     else if !gnuOnly && (← atStdAttr) then
@@ -684,7 +714,7 @@ partial def stringLiteral (what : String) : P StrLit := do
   repeat
     let t ← peekTok
     match t.kind with
-    | .str s => parts := parts.push ((⟨t.pos⟩ : Loc), s); advance
+    | .str s => parts := parts.push ((← loc), s); advance
     | _ => break
   if parts.isEmpty then
     fail "parse.expected" s!"expected a string literal {what}, found {describe (← peek)}"
@@ -694,7 +724,7 @@ partial def stringLiteral (what : String) : P StrLit := do
 
 partial def primary : P Expr := do
   let t ← peekTok
-  let l : Loc := ⟨t.pos⟩
+  let l ← loc
   match t.kind with
   | .ident n =>
     if (← isTypedefName n) then
@@ -703,7 +733,9 @@ partial def primary : P Expr := do
   | .int v => advance; return .int l v
   | .float v => advance; return .float l v
   | .char v => advance; return .char l v
-  | .str _ => return .string l (← stringLiteral "")
+  | .str _ =>
+    let s ← stringLiteral ""
+    return .string (← fin l) s
   | .kw .true => advance; return .bool l true
   | .kw .false => advance; return .bool l false
   | .kw .nullptr => advance; return .nullptr l
@@ -714,11 +746,11 @@ partial def primary : P Expr := do
       advance
       let body ← compound
       expectPunct .rparen "to close the statement expression"
-      return .stmtExpr l body
+      return .stmtExpr (← fin l) body
     advance
     let e ← nest expr
     expectPunct .rparen
-    return e
+    return .paren (← fin l) e
   | .kw .generic => nest do
     advance
     expectPunct .lparen "after '_Generic'"
@@ -731,10 +763,10 @@ partial def primary : P Expr := do
       let ty ← if (← tryKw .default) then pure none else some <$> typeName
       expectPunct .colon "in generic association"
       let e ← assignExpr
-      assocs := assocs.push (.mk al ty e)
+      assocs := assocs.push (.mk (← fin al) ty e)
       if !(← tryPunct .comma) then break
     expectPunct .rparen
-    return .generic l ctrl assocs
+    return .generic (← fin l) ctrl assocs
   | .kw .builtinVaArg => nest do
     advance
     expectPunct .lparen
@@ -742,7 +774,7 @@ partial def primary : P Expr := do
     expectPunct .comma
     let ty ← typeName
     expectPunct .rparen
-    return .vaArg l ap ty
+    return .vaArg (← fin l) ap ty
   | .kw .builtinOffsetof => nest do
     advance
     expectPunct .lparen
@@ -754,14 +786,14 @@ partial def primary : P Expr := do
       let dl ← loc
       if (← tryPunct .dot) then
         let (_, n) ← expectIdent "after '.'"
-        path := path.push (.field dl n)
+        path := path.push (.field (← fin dl) n)
       else if (← tryPunct .lbracket) then
         let e ← expr
         expectPunct .rbracket
-        path := path.push (.index dl e)
+        path := path.push (.index (← fin dl) e)
       else break
     expectPunct .rparen
-    return .offsetof l ty path
+    return .offsetof (← fin l) ty path
   | .kw .builtinTypesCompatibleP => nest do
     advance
     expectPunct .lparen
@@ -769,7 +801,7 @@ partial def primary : P Expr := do
     expectPunct .comma
     let t2 ← typeName
     expectPunct .rparen
-    return .typesCompatible l t1 t2
+    return .typesCompatible (← fin l) t1 t2
   | k => fail "parse.expected-expression" s!"expected an expression, found {describe k}"
 
 /-- Postfix operators applied to `e0`, whose relative height is `h0` (see
@@ -786,22 +818,22 @@ partial def postfixOps (e0 : Expr) (h0 : Nat) : P Expr := do
         advance
         let (i, hi) ← measured (nest expr)
         expectPunct .rbracket
-        pure (some (Expr.index l e i, hi))
+        pure (some (Expr.index (← span e.loc l) e i, hi))
       | .punct .lparen =>
         advance
         let (args, ha) ← if (← isPunct .rparen) then pure (#[], 0) else measured (nest exprList)
         expectPunct .rparen "to close the argument list"
-        pure (some (.call l e args, ha))
+        pure (some (.call (← span e.loc l) e args, ha))
       | .punct .dot =>
         advance
         let (_, n) ← expectIdent "after '.'"
-        pure (some (.member l e n, 0))
+        pure (some (.member (← span e.loc l) e n, 0))
       | .punct .arrow =>
         advance
         let (_, n) ← expectIdent "after '->'"
-        pure (some (.arrow l e n, 0))
-      | .punct .inc => advance; pure (some (.postInc l e, 0))
-      | .punct .dec => advance; pure (some (.postDec l e, 0))
+        pure (some (.arrow (← span e.loc l) e n, 0))
+      | .punct .inc => advance; pure (some (.postInc (← span e.loc l) e, 0))
+      | .punct .dec => advance; pure (some (.postDec (← span e.loc l) e, 0))
       | _ => pure none
     match e' with
     | some (x, hx) =>
@@ -816,7 +848,7 @@ postfix operators applied to it. `h` is the relative height of the type
 name. -/
 partial def compoundLitOps (l : Loc) (ty : TypeName) (h : Nat) : P Expr := do
   let (init, hi) ← measured initList
-  postfixOps (.compoundLit l ty init) (max h hi + 1)
+  postfixOps (.compoundLit (← fin l) ty init) (max h hi + 1)
 
 /-- A postfix expression. A parenthesised type name here starts a compound
 literal (for example the operand of prefix `++`); a cast is not a postfix
@@ -851,35 +883,35 @@ partial def typeOrUnary : P (Sum TypeName Expr) := do
 partial def unary : P Expr := do
   let l ← loc
   match ← peek with
-  | .punct .inc => advance; return .unary l .preInc (← nest unary)
-  | .punct .dec => advance; return .unary l .preDec (← nest unary)
-  | .punct .amp => advance; return .unary l .addrOf (← nest castExpr)
-  | .punct .star => advance; return .unary l .deref (← nest castExpr)
-  | .punct .plus => advance; return .unary l .plus (← nest castExpr)
-  | .punct .minus => advance; return .unary l .neg (← nest castExpr)
-  | .punct .tilde => advance; return .unary l .bitNot (← nest castExpr)
-  | .punct .bang => advance; return .unary l .lognot (← nest castExpr)
+  | .punct .inc => advance; let x ← nest unary; return .unary (← fin l) .preInc x
+  | .punct .dec => advance; let x ← nest unary; return .unary (← fin l) .preDec x
+  | .punct .amp => advance; let x ← nest castExpr; return .unary (← fin l) .addrOf x
+  | .punct .star => advance; let x ← nest castExpr; return .unary (← fin l) .deref x
+  | .punct .plus => advance; let x ← nest castExpr; return .unary (← fin l) .plus x
+  | .punct .minus => advance; let x ← nest castExpr; return .unary (← fin l) .neg x
+  | .punct .tilde => advance; let x ← nest castExpr; return .unary (← fin l) .bitNot x
+  | .punct .bang => advance; let x ← nest castExpr; return .unary (← fin l) .lognot x
   | .punct .ampamp =>
     fail "unsupported.label-address" "the address of a label ('&&label') is not supported"
   | .kw .sizeof =>
     advance
     match ← typeOrUnary with
-    | .inl ty => return .sizeofType l ty
-    | .inr e => return .sizeofExpr l e
+    | .inl ty => return .sizeofType (← fin l) ty
+    | .inr e => return .sizeofExpr (← fin l) e
   | .kw .alignof =>
     advance
     expectPunct .lparen "after '_Alignof'"
     let ty ← typeName
     expectPunct .rparen
-    return .alignofType l false ty
+    return .alignofType (← fin l) false ty
   | .kw .gnuAlignof =>
     advance
     match ← typeOrUnary with
-    | .inl ty => return .alignofType l true ty
-    | .inr e => return .alignofExpr l e
-  | .kw .extension => advance; return .extension l (← withExt (nest castExpr))
-  | .kw .real => advance; return .realImag l false (← nest castExpr)
-  | .kw .imag => advance; return .realImag l true (← nest castExpr)
+    | .inl ty => return .alignofType (← fin l) true ty
+    | .inr e => return .alignofExpr (← fin l) e
+  | .kw .extension => advance; let x ← withExt (nest castExpr); return .extension (← fin l) x
+  | .kw .real => advance; let x ← nest castExpr; return .realImag (← fin l) false x
+  | .kw .imag => advance; let x ← nest castExpr; return .realImag (← fin l) true x
   | _ => postfixExpr
 
 partial def castExpr : P Expr := do
@@ -891,7 +923,8 @@ partial def castExpr : P Expr := do
     if (← isPunct .lbrace) then
       compoundLitOps l ty h
     else
-      return .cast l ty (← nest castExpr)
+      let x ← nest castExpr
+      return .cast (← fin l) ty x
   else unary
 
 /-- Precedence climbing for binary operators of precedence at least
@@ -911,7 +944,7 @@ partial def binary (minPrec : Nat) : P Expr := do
       let (rhs, hr) ← measured (nest (binary (prec + 1)))
       h := max h hr + 1
       chainHeight h "expression"
-      lhs := .binary l op lhs rhs
+      lhs := .binary (← span lhs.loc l) op lhs rhs
     | none => break
   return lhs
 
@@ -925,7 +958,7 @@ partial def condExpr : P Expr := do
     let t ← nest expr
     expectPunct .colon "in conditional expression"
     let e ← nest condExpr
-    return .cond l c t e
+    return .cond (← span c.loc l) c t e
   return c
 
 partial def assignExpr : P Expr := do
@@ -944,7 +977,7 @@ partial def assignExpr : P Expr := do
         "the left operand of an assignment must be a unary expression (parenthesise it)"
     advance
     let rhs ← nest assignExpr
-    return .assign l op lhs rhs
+    return .assign (← span lhs.loc l) op lhs rhs
   | none => return lhs
 
 /-- Whether the tokens from `start` to the current position are one
@@ -977,7 +1010,7 @@ partial def expr : P Expr := do
       let (r, hr) ← measured assignExpr
       h := max h hr + 1
       chainHeight h "expression"
-      e := .comma l e r
+      e := .comma (← span e.loc l) e r
     else break
   return e
 
@@ -1002,7 +1035,7 @@ partial def initList : P (Array InitItem) := nest do
       let dl ← loc
       if (← tryPunct .dot) then
         let (_, n) ← expectIdent "after '.' in designator"
-        ds := ds.push (.field dl n)
+        ds := ds.push (.field (← fin dl) n)
       else if (← tryPunct .lbracket) then
         let lo ← constExpr
         if (← isPunct .ellipsis) then
@@ -1010,10 +1043,10 @@ partial def initList : P (Array InitItem) := nest do
           advance
           let hi ← constExpr
           expectPunct .rbracket
-          ds := ds.push (.range dl lo hi)
+          ds := ds.push (.range (← fin dl) lo hi)
         else
           expectPunct .rbracket
-          ds := ds.push (.index dl lo)
+          ds := ds.push (.index (← fin dl) lo)
       else break
     if !ds.isEmpty then expectPunct .assign "after designator"
     let init ← nest initializer
@@ -1027,7 +1060,8 @@ partial def initList : P (Array InitItem) := nest do
 partial def initializer : P Initializer := do
   if (← isPunct .lbrace) then
     let l ← loc
-    return .list l (← initList)
+    let items ← initList
+    return .list (← fin l) items
   return .expr (← assignExpr)
 
 -- Declarations
@@ -1060,12 +1094,13 @@ partial def structSpec (isUnion : Bool) (kw : Loc) : P StructSpec := nest do
         | .kw .staticAssert =>
           let sl ← loc
           let (c, m) ← staticAssertBody
-          ms := ms.push (.staticAssert sl c m)
+          ms := ms.push (.staticAssert (← fin sl) c m)
         | .kw .extension =>
           -- `__extension__` (possibly repeated) before a member declaration
-          -- or a static assertion.
+          -- or a static assertion, which starts at it.
+          let first := (← loc).first
           while (← isKw .extension) do advance
-          ms := ms.push (← withExt structMember)
+          ms := ms.push ((← withExt structMember).startAt first)
         | _ => ms := ms.push (← structMember)
       if ms.isEmpty then gnuOnly "an empty member list"
       close ← loc
@@ -1085,7 +1120,7 @@ partial def structMember : P StructMember := do
   let fl ← loc
   if (← isKw .staticAssert) then
     let (c, m) ← staticAssertBody
-    return .staticAssert fl c m
+    return .staticAssert (← fin fl) c m
   let specs ← declSpecs false
   if specs.isEmpty then
     fail "parse.expected" s!"expected member declaration, found {describe (← peek)}"
@@ -1096,10 +1131,10 @@ partial def structMember : P StructMember := do
       let d ← if (← isPunct .colon) then pure none else some <$> declarator false
       let w ← if (← tryPunct .colon) then some <$> constExpr else pure none
       let a ← attributes
-      decls := decls.push (.mk dl d w a)
+      decls := decls.push (.mk (← fin dl) d w a)
       if !(← tryPunct .comma) then break
   expectPunct .semi "after member declaration"
-  return .field fl specs decls
+  return .field (← fin fl) specs decls
 
 /-- An enum specifier after its keyword, at `kw`. -/
 partial def enumSpec (kw : Loc) : P EnumSpec := nest do
@@ -1125,7 +1160,7 @@ partial def enumSpec (kw : Loc) : P EnumSpec := nest do
         let a ← attributes
         let v ← if (← tryPunct .assign) then some <$> constExpr else pure none
         declareName n false
-        es := es.push (.mk l n a v)
+        es := es.push (.mk (← fin l) n a v)
         if !(← tryPunct .comma) then break
         if (← isPunct .rbrace) then break
       close ← loc
@@ -1160,7 +1195,7 @@ partial def declSpecs (allowStorage : Bool) : P (Array DeclSpec) := do
   let mut sawType := false
   repeat
     let t ← peekTok
-    let l : Loc := ⟨t.pos⟩
+    let l ← loc
     let storage (s : StorageClass) : P (Array DeclSpec) := do
       if !allowStorage then
         fail "parse.storage-class" "storage-class specifier not allowed here"
@@ -1206,13 +1241,16 @@ partial def declSpecs (allowStorage : Bool) : P (Array DeclSpec) := do
       | .autoType => specs ← base .autoType; sawType := true
       | .struct =>
         advance
-        specs := specs.push (.type (.struct l (← structSpec false l))); sawType := true
+        let ss ← structSpec false l
+        specs := specs.push (.type (.struct (← fin l) ss)); sawType := true
       | .union =>
         advance
-        specs := specs.push (.type (.struct l (← structSpec true l))); sawType := true
+        let ss ← structSpec true l
+        specs := specs.push (.type (.struct (← fin l) ss)); sawType := true
       | .enum =>
         advance
-        specs := specs.push (.type (.enum l (← enumSpec l))); sawType := true
+        let es ← enumSpec l
+        specs := specs.push (.type (.enum (← fin l) es)); sawType := true
       | .typeof | .typeofUnqual =>
         advance
         let unqual := k == .typeofUnqual
@@ -1220,11 +1258,11 @@ partial def declSpecs (allowStorage : Bool) : P (Array DeclSpec) := do
         if (← startsTypeName (← peek)) then
           let ty ← typeName
           expectPunct .rparen
-          specs := specs.push (.type (.typeofType l unqual ty))
+          specs := specs.push (.type (.typeofType (← fin l) unqual ty))
         else
           let e ← nest expr
           expectPunct .rparen
-          specs := specs.push (.type (.typeofExpr l unqual e))
+          specs := specs.push (.type (.typeofExpr (← fin l) unqual e))
         sawType := true
       | .atomic =>
         advance
@@ -1232,7 +1270,7 @@ partial def declSpecs (allowStorage : Bool) : P (Array DeclSpec) := do
           advance
           let ty ← typeName
           expectPunct .rparen
-          specs := specs.push (.type (.atomic l ty)); sawType := true
+          specs := specs.push (.type (.atomic (← fin l) ty)); sawType := true
         else specs := specs.push (.qual l .atomic)
       | .const => advance; specs := specs.push (.qual l .const)
       | .volatile => advance; specs := specs.push (.qual l .volatile)
@@ -1245,11 +1283,11 @@ partial def declSpecs (allowStorage : Bool) : P (Array DeclSpec) := do
         if (← startsTypeName (← peek)) then
           let ty ← typeName
           expectPunct .rparen
-          specs := specs.push (.alignasType l ty)
+          specs := specs.push (.alignasType (← fin l) ty)
         else
           let e ← constExpr
           expectPunct .rparen
-          specs := specs.push (.alignasExpr l e)
+          specs := specs.push (.alignasExpr (← fin l) e)
       | .attribute =>
         for a in ← attributes do specs := specs.push (.attr a)
       | .extension => advance
@@ -1335,7 +1373,7 @@ partial def declaratorScope (abstractOk : Bool) : P (Declarator × Option ParamS
       -- C23 attributes directly after the `*` (C23 6.7.6.1).
       let std ← stdAttrSeq
       let (qs, as) ← qualifiers
-      ptrs := ptrs.push (.mk l qs (std ++ as))
+      ptrs := ptrs.push (.mk (← fin l) qs (std ++ as))
     else break
   let (direct, scope) ← directDeclarator abstractOk
   return (.mk ptrs direct, scope)
@@ -1347,7 +1385,7 @@ partial def directDeclarator (abstractOk : Bool) : P (DirectDecl × Option Param
     | .ident n =>
       advance
       let as ← stdAttrSeq
-      pure (DirectDecl.name l n as, none)
+      pure (DirectDecl.name (← fin l) n as, none)
     | .punct .lparen =>
       if abstractOk && (← parenStartsParams) then pure (.abstract, none)
       else
@@ -1355,7 +1393,7 @@ partial def directDeclarator (abstractOk : Bool) : P (DirectDecl × Option Param
         let as ← attributes
         let (inner, scope) ← declaratorScope abstractOk
         expectPunct .rparen "to close the declarator"
-        pure (.paren as inner, scope)
+        pure (.paren (← fin l) as inner, scope)
     | t =>
       if abstractOk then pure (.abstract, none)
       else fail "parse.expected" s!"expected a declarator, found {describe t}"
@@ -1381,7 +1419,7 @@ partial def directDeclarator (abstractOk : Bool) : P (DirectDecl × Option Param
         | _ => failAt sl "parse.expected" "'static' in an array declarator requires a size"
       expectPunct .rbracket "to close the array declarator"
       let as ← stdAttrSeq
-      d := .array sl d qs isStatic size as
+      d := .array (← span (d.loc?.getD sl) sl) d qs isStatic size as
       h := max h hs + 1
     else if (← isPunct .lparen) then
       advance
@@ -1393,7 +1431,7 @@ partial def directDeclarator (abstractOk : Bool) : P (DirectDecl × Option Param
       if let .name .. := stripParens d then scope := some bindings
       expectPunct .rparen "to close the parameter list"
       let as ← stdAttrSeq
-      d := .func sl d ps as
+      d := .func (← span (d.loc?.getD sl) sl) d ps as
       h := max h hp + 1
     else break
     chainHeight h "declarator"
@@ -1434,7 +1472,7 @@ partial def params : P Params := do
     -- do after an init-declarator (GCC). C23 attributes cannot be there.
     let as ← attributes (gnuOnly := true)
     if let some n := declName d then declareName n false
-    ps := ps.push (.mk l specs d as)
+    ps := ps.push (.mk (← fin l) specs d as)
     if !(← tryPunct .comma) then break
   return .prototype ps variadic
 
@@ -1448,7 +1486,7 @@ partial def typeName (abstractOnly : Bool := true) : P TypeName := nest do
   let d ← declarator true
   if (declName d).isSome then
     failAt l "parse.expected" "unexpected identifier in type name"
-  return .mk l specs d
+  return .mk (← fin l) specs d
 
 /-- The name declared by a declarator, if any. -/
 partial def declName : Declarator → Option String
@@ -1457,7 +1495,7 @@ partial def declName : Declarator → Option String
 partial def directName : DirectDecl → Option String
   | .name _ n _ => some n
   | .abstract => none
-  | .paren _ d => declName d
+  | .paren _ _ d => declName d
   | .array _ d _ _ _ _ => directName d
   | .func _ d _ _ => directName d
 
@@ -1472,12 +1510,12 @@ partial def directDefParams : DirectDecl → Option Params
     | .name .. => some ps
     | _ => directDefParams inner
   | .array _ d _ _ _ _ => directDefParams d
-  | .paren _ d => definitionParams d
+  | .paren _ _ d => definitionParams d
   | _ => none
 
 /-- Remove parentheses that contain no pointer. -/
 partial def stripParens : DirectDecl → DirectDecl
-  | .paren _ (.mk #[] d) => stripParens d
+  | .paren _ _ (.mk #[] d) => stripParens d
   | d => d
 
 /-- An optional `asm("name")` label after a declarator. -/
@@ -1508,7 +1546,7 @@ partial def initDeclarators (specs : Array DeclSpec) (first : Declarator) (first
     let as ← attributes
     declareDeclarator specs d
     let init ← if (← tryPunct .assign) then some <$> initializer else pure none
-    out := out.push (.mk l lead d lbl as init)
+    out := out.push (.mk (← fin l) lead d lbl as init)
     if !(← tryPunct .comma) then break
     l ← loc
     -- Attributes before a later declarator apply to it (GCC); they are kept
@@ -1520,17 +1558,22 @@ partial def initDeclarators (specs : Array DeclSpec) (first : Declarator) (first
   return out
 
 /-- A declaration inside a block or `for` (not a function definition).
-`lead` holds attributes already read before it. -/
-partial def declaration (lead : Array Attribute := #[]) : P Declaration := do
+`lead` holds attributes already read before it, from `start`. -/
+partial def declaration (lead : Array Attribute := #[]) (start : Option Loc := none) :
+    P Declaration := do
   let l ← loc
+  let l := match start with
+    | some s => { l with first := s.first }
+    | none => l
   if lead.isEmpty && (← isKw .staticAssert) then
     let (c, m) ← staticAssertBody
-    return .staticAssert l c m
+    return .staticAssert (← fin l) c m
   let specs := lead.map DeclSpec.attr ++ (← declSpecs true)
-  if (← tryPunct .semi) then return .mk l specs #[]
+  if (← tryPunct .semi) then return .mk (← fin l) specs #[]
   let dl ← loc
   let d ← declarator false
-  return .mk l specs (← initDeclarators specs d dl)
+  let inits ← initDeclarators specs d dl
+  return .mk (← fin l) specs inits
 
 -- Statements
 
@@ -1577,7 +1620,7 @@ partial def asmBody (l : Loc) : P AsmStmt := do
           expectPunct .lparen "before asm operand"
           let e ← nest expr
           expectPunct .rparen "after asm operand"
-          ops := ops.push (.mk ol name c e)
+          ops := ops.push (.mk (← fin ol) name c e)
           if !(← tryPunct .comma) then break
       sections := sections.set! (colons - 1) ops
     else if colons == 3 then
@@ -1594,7 +1637,7 @@ partial def asmBody (l : Loc) : P AsmStmt := do
     else fail "parse.expected" "too many ':' in asm statement"
     pendingColons ← colon
   expectPunct .rparen "to close the asm statement"
-  return .mk l quals template extended sections[0]! sections[1]! clobbers labels
+  return .mk (← fin l) quals template extended sections[0]! sections[1]! clobbers labels
 
 partial def compound : P Stmt := nest do
   let l ← loc
@@ -1603,7 +1646,7 @@ partial def compound : P Stmt := nest do
   let items ← blockItems
   popScope
   expectPunct .rbrace "to close the block"
-  return .compound l items
+  return .compound (← fin l) items
 
 /-- Block items up to the closing `}`, with recovery at statement
 boundaries. -/
@@ -1650,18 +1693,20 @@ partial def blockItem : P BlockItem := do
     -- `__extension__` (possibly repeated) before a declaration or an
     -- expression.
     if (← extensionStartsDecl) then
+      let first := (← loc).first
       while (← isKw .extension) do advance
-      return .decl (← withExt declaration)
+      return .decl ((← withExt declaration).startAt first)
   if t == .kw .attribute || (← atStdAttr) then
     -- Attributes start either a declaration or an attributed statement.
     -- They are read once and handed to the declaration: re-reading them
     -- could see bindings that their own arguments introduced.
+    let start ← loc
     let as ← attributes
     let isLabel ← do
       if let .ident _ := ← peek then pure ((← peekAt 1) == .punct .colon) else pure false
     if !isLabel && (← startsDeclSpec (← peek)) then
-      return .decl (← declaration as)
-    return .stmt (← attributedStatement as)
+      return .decl (← declaration as start)
+    return .stmt (← attributedStatement as start)
   if (← startsDeclSpec t) then return .decl (← declaration)
   return .stmt (← statement)
 
@@ -1674,20 +1719,21 @@ partial def extensionStartsDecl : P Bool := do
   if t == .kw .staticAssert then return true
   startsDeclSpec t
 
-/-- The statement after attributes `as`: a null statement, an expression
-statement or a labeled statement keeps them; on other statements they are
-ignored with a warning, as GCC does. -/
-partial def attributedStatement (as : Array Attribute) : P Stmt := do
+/-- The statement after attributes `as`, which start at `start`: a null
+statement, an expression statement or a labeled statement keeps them (and
+starts at `start`); on other statements they are ignored with a warning, as
+GCC does. -/
+partial def attributedStatement (as : Array Attribute) (start : Loc) : P Stmt := do
   let l ← loc
-  if (← tryPunct .semi) then return .expr l as none
+  if (← tryPunct .semi) then return .expr { (← fin l) with first := start.first } as none
   let st ← statement
   match st with
-  | .expr l' as' e => return .expr l' (as ++ as') e
+  | .expr l' as' e => return .expr { l' with first := start.first } (as ++ as') e
   | .labeled l' n as' s =>
     -- C23 attributes (before the label) first, then GNU ones (after the
     -- colon), the order in which they are printed.
     let all := as ++ as'
-    return .labeled l' n ((all.filter fun | .mk _ _ _ _ std => std) ++
+    return .labeled { l' with first := start.first } n ((all.filter fun | .mk _ _ _ _ std => std) ++
       (all.filter fun | .mk _ _ _ _ std => !std)) s
   | st =>
     if !as.isEmpty then
@@ -1718,7 +1764,7 @@ partial def syncStatement (startPos : Nat) (level0 : Nat) : P Unit := do
 
 partial def statement : P Stmt := nest do
   let t ← peekTok
-  let l : Loc := ⟨t.pos⟩
+  let l ← loc
   match t.kind with
   | .ident n =>
     if (← peekAt 1) == .punct .colon then
@@ -1726,7 +1772,8 @@ partial def statement : P Stmt := nest do
       -- GNU label attributes; C23 attributes after the colon belong to the
       -- statement.
       let as ← attributes (gnuOnly := true)
-      return .labeled l n as (← labeledBody)
+      let body ← labeledBody
+      return .labeled (← fin l) n as body
     exprStatement
   | .kw .case =>
     advance
@@ -1736,13 +1783,16 @@ partial def statement : P Stmt := nest do
       advance
       let hi ← constExpr
       expectPunct .colon "after case range"
-      return .caseRange l lo hi (← labeledBody)
+      let body ← labeledBody
+      return .caseRange (← fin l) lo hi body
     expectPunct .colon "after case label"
-    return .case l lo (← labeledBody)
+    let body ← labeledBody
+    return .case (← fin l) lo body
   | .kw .default =>
     advance
     expectPunct .colon "after 'default'"
-    return .default l (← labeledBody)
+    let body ← labeledBody
+    return .default (← fin l) body
   | .punct .lbrace => compound
   | .kw .if =>
     advance
@@ -1752,21 +1802,23 @@ partial def statement : P Stmt := nest do
       expectPunct .rparen "after the condition"
       let th ← withScope statement
       let el ← if (← tryKw .else) then some <$> withScope statement else pure none
-      return .if l c th el
+      return .if (← fin l) c th el
   | .kw .switch =>
     advance
     withScope do
       expectPunct .lparen "after 'switch'"
       let e ← expr
       expectPunct .rparen
-      return .switch l e (← withScope statement)
+      let body ← withScope statement
+      return .switch (← fin l) e body
   | .kw .while =>
     advance
     withScope do
       expectPunct .lparen "after 'while'"
       let c ← expr
       expectPunct .rparen
-      return .while l c (← withScope statement)
+      let body ← withScope statement
+      return .while (← fin l) c body
   | .kw .do =>
     advance
     withScope do
@@ -1776,7 +1828,7 @@ partial def statement : P Stmt := nest do
       let c ← expr
       expectPunct .rparen
       expectPunct .semi "after 'do' statement"
-      return .doWhile l body c
+      return .doWhile (← fin l) body c
   | .kw .for =>
     advance
     withScope do
@@ -1787,12 +1839,14 @@ partial def statement : P Stmt := nest do
           pure (.decl (← declaration))
         else if (← isKw .extension) && (← extensionStartsDecl) then
           -- `__extension__` before a declaration, as in a block.
+          let first := (← loc).first
           while (← isKw .extension) do advance
-          pure (.decl (← withExt declaration))
+          pure (.decl ((← withExt declaration).startAt first))
         else if (← isKw .attribute) || (← atStdAttr) then
           -- Attributes can only start a declaration here.
+          let start ← loc
           let as ← attributes
-          pure (.decl (← declaration as))
+          pure (.decl (← declaration as start))
         else
           let e ← expr
           expectPunct .semi "in 'for'"
@@ -1801,39 +1855,43 @@ partial def statement : P Stmt := nest do
       expectPunct .semi "in 'for'"
       let step ← if (← isPunct .rparen) then pure none else some <$> expr
       expectPunct .rparen "after 'for' clauses"
-      return .for l init c step (← withScope statement)
+      let body ← withScope statement
+      return .for (← fin l) init c step body
   | .kw .goto =>
     advance
     if (← isPunct .star) then
       fail "unsupported.computed-goto" "computed 'goto *' is not supported"
     let (_, n) ← expectIdent "after 'goto'"
     expectPunct .semi "after 'goto'"
-    return .goto l n
-  | .kw .continue => advance; expectPunct .semi "after 'continue'"; return .continue l
-  | .kw .break => advance; expectPunct .semi "after 'break'"; return .break l
+    return .goto (← fin l) n
+  | .kw .continue => advance; expectPunct .semi "after 'continue'"; return .continue (← fin l)
+  | .kw .break => advance; expectPunct .semi "after 'break'"; return .break (← fin l)
   | .kw .return =>
     advance
     let e ← if (← isPunct .semi) then pure none else some <$> expr
     expectPunct .semi "after 'return'"
-    return .return l e
+    return .return (← fin l) e
   | .kw .asm =>
     advance
     let a ← asmBody l
     expectPunct .semi "after asm statement"
-    return .asm a
+    -- The statement's span includes the `;`.
+    let .mk _ q tmpl ext outs ins cl lbls := a
+    return .asm (.mk (← fin l) q tmpl ext outs ins cl lbls)
   | .pragma text =>
     -- Before a sub-statement (a block item is handled by `blockItem`).
     advance
-    return .withPragma l text (← statement)
+    let body ← statement
+    return .withPragma (← fin l) text body
   | .punct .semi => advance; return .expr l #[] none
   | .kw .attribute =>
     let as ← attributes
-    if (← tryPunct .semi) then return .expr l as none
+    if (← tryPunct .semi) then return .expr (← fin l) as none
     fail "parse.expected" "expected ';' after statement attributes"
   | _ =>
     if (← atStdAttr) then
       let as ← stdAttrSpec
-      return ← attributedStatement as
+      return ← attributedStatement as l
     exprStatement
 
 /-- The statement after a label. C17 requires a statement; a declaration
@@ -1847,7 +1905,7 @@ partial def exprStatement : P Stmt := do
   let l ← loc
   let e ← expr
   expectPunct .semi "after expression"
-  return .expr l #[] (some e)
+  return .expr (← fin l) #[] (some e)
 
 -- External declarations
 
@@ -1865,29 +1923,30 @@ partial def externalDecl : P ExternalDecl := do
     let a ← asmBody l
     expectPunct .semi "after file-scope asm"
     match a with
-    | .mk _ #[] tmpl false _ _ _ _ => return .asm l tmpl
+    | .mk _ #[] tmpl false _ _ _ _ => return .asm (← fin l) tmpl
     | .mk _ #[] _ _ _ _ _ _ => failAt l "parse.file-scope-asm" "file-scope asm cannot have operands"
     | _ => failAt l "parse.file-scope-asm" "file-scope asm cannot have qualifiers (volatile, inline or goto)"
   | .kw .staticAssert =>
     let (c, m) ← staticAssertBody
-    return .decl (.staticAssert l c m)
+    return .decl (.staticAssert (← fin l) c m)
   | .kw .extension =>
-    -- Iterate rather than recurse: the repetition is unbounded.
+    -- Iterate rather than recurse: the repetition is unbounded. The
+    -- declaration starts at the first `__extension__`.
     while (← isKw .extension) do advance
-    withExt externalDecl
+    return (← withExt externalDecl).startAt l.first
   | _ =>
     let p0 := (← get).pos
     let specs ← declSpecs true
     if specs.isEmpty then
       -- Only empty attribute specifiers (`[[]];`, an attribute declaration,
       -- or GNU `__attribute__(());`): a declaration without specifiers.
-      if (← get).pos > p0 && (← tryPunct .semi) then return .decl (.mk l #[] #[])
+      if (← get).pos > p0 && (← tryPunct .semi) then return .decl (.mk (← fin l) #[] #[])
       -- Without specifiers only an implicit-int declaration can follow; the
       -- elaborator diagnoses it.
       match ← peek with
       | .ident _ | .punct .star | .punct .lparen => pure ()
       | t => fail "parse.expected-declaration" s!"expected a declaration, found {describe t}"
-    if (← tryPunct .semi) then return .decl (.mk l specs #[])
+    if (← tryPunct .semi) then return .decl (.mk (← fin l) specs #[])
     let dl ← loc
     let (d, paramScope) ← declaratorScope false
     -- A function definition: a function declarator followed by `{` or by
@@ -1921,8 +1980,9 @@ partial def externalDecl : P ExternalDecl := do
       | _, _ => pure ()
       let body ← compound
       popScope
-      return .func { loc := l, specs, decl := d, krDecls, body }
-    return .decl (.mk l specs (← initDeclarators specs d dl))
+      return .func { loc := (← fin l), specs, decl := d, krDecls, body }
+    let inits ← initDeclarators specs d dl
+    return .decl (.mk (← fin l) specs inits)
 
 /-- Before C23, every parameter of a function definition needs a name,
 except a lone `void` (C11 6.9.1p5). A lone unnamed parameter whose type is
@@ -2022,29 +2082,54 @@ def positionalPragma (text : String) : Bool :=
 `positionalPragma`) out of the token stream, so that they cannot interrupt
 the grammar. Each is returned with the index, in the new stream, of the
 token that followed it; the item lists of the tree keep them, at the first
-item boundary at or after that token. -/
-def liftPragmas (toks : Array Token) : Array Token × Array (Nat × SrcPos × String) := Id.run do
-  let mut out := #[]
+item boundary at or after that token. Also returns, when a pragma was
+lifted, the index in `toks` of each token of the new stream
+(`PState.orig`), and the index in `toks` of each lifted pragma. -/
+def liftPragmas (toks : Array Token) :
+    Array Token × Array (Nat × SrcPos × String) × Array Nat × Array Nat := Id.run do
+  let lifts (t : Token) := match t.kind with
+    | .pragma text => !positionalPragma text
+    | _ => false
+  if !toks.any lifts then return (toks, #[], #[], #[])
+  let mut out := Array.mkEmpty toks.size
   let mut lifted := #[]
-  for t in toks do
+  let mut liftedAt := #[]
+  let mut orig := #[]
+  for h : i in [0:toks.size] do
+    let t := toks[i]
     match t.kind with
     | .pragma text =>
-      if positionalPragma text then out := out.push t
-      else lifted := lifted.push (out.size, t.pos, text)
-    | _ => out := out.push t
-  return (out, lifted)
+      if !positionalPragma text then
+        if lifted.isEmpty then orig := Array.range out.size
+        lifted := lifted.push (out.size, t.pos, text)
+        liftedAt := liftedAt.push i
+        continue
+    | _ => pure ()
+    out := out.push t
+    if !lifted.isEmpty then orig := orig.push i
+  return (out, lifted, orig, liftedAt)
 
 /-- Parse a token stream. A stream that does not end in `.eof` (only the
-lexer guarantees one) gets an end-of-file token after its last token. -/
-def parse (d : Dialect) (toks : Array Token) : TranslationUnit × Array Diagnostic :=
+lexer guarantees one) gets an end-of-file token after its last token. Also
+returns the tokens that the tree's locations index (`Loc.first`,
+`Loc.last`): the stream, with that end-of-file token. -/
+def parseFull (d : Dialect) (toks : Array Token) :
+    TranslationUnit × Array Diagnostic × Array Token :=
   let toks := match toks.back? with
-    | some t => if t.kind == .eof then toks else toks.push { t with kind := .eof, gnuOnly := none }
+    | some t =>
+      if t.kind == .eof then toks
+      else toks.push { t with kind := .eof, gnuOnly := none, stop := 0, pp := 0 }
     | none => #[{ kind := .eof, pos := { file := "<empty>", line := 1, col := 1 } }]
-  let (toks, lifted) := liftPragmas toks
-  let s0 : PState := { toks, dialect := d, lifted }
+  let (out, lifted, orig, liftedAt) := liftPragmas toks
+  let s0 : PState := { toks := out, dialect := d, lifted, orig, liftedAt }
   match translationUnit.run s0 with
-  | .ok tu s => ({ tu with extRegions := s.extRegions }, s.diags)
-  | .error e s => ({ decls := #[] }, s.diags.push e.diag)
+  | .ok tu s => ({ tu with extRegions := s.extRegions }, s.diags, toks)
+  | .error e s => ({ decls := #[] }, s.diags.push e.diag, toks)
+
+/-- Parse a token stream (`parseFull` without the tokens). -/
+def parse (d : Dialect) (toks : Array Token) : TranslationUnit × Array Diagnostic :=
+  let (tu, ds, _) := parseFull d toks
+  (tu, ds)
 
 /-- Lex and parse preprocessed text. Also returns the files that line
 markers flagged as system headers. -/

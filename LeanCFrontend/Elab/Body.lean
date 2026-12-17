@@ -22,14 +22,9 @@ open LeanCFrontend.Ast (QualType CType FunType Quals ArrayLen Member Composite E
   ExprNode ConvKind ArithKind CmpKind ArithOp CmpOp UnaryArith VarRef ValueCat StringData
   CompositeId EnumId FloatBits)
 
-/-- The position of a syntactic expression. -/
-def exprPos : Syntax.Expr → SrcPos
-  | .ident l _ | .int l _ | .float l _ | .char l _ | .string l _ | .bool l _ | .nullptr l
-  | .generic l _ _ | .stmtExpr l _ | .index l _ _ | .call l _ _ | .member l _ _ | .arrow l _ _
-  | .postInc l _ | .postDec l _ | .compoundLit l _ _ | .unary l _ _ | .sizeofExpr l _
-  | .sizeofType l _ | .alignofType l _ _ | .alignofExpr l _ | .cast l _ _ | .binary l _ _ _
-  | .cond l _ _ _ | .assign l _ _ _ | .comma l _ _ | .vaArg l _ _ | .offsetof l _ _
-  | .typesCompatible l _ _ | .extension l _ | .realImag l _ _ => l.pos
+/-- The position of a syntactic expression: that of the expression inside
+any parentheses (the elaborator looks through `paren` nodes). -/
+def exprPos (e : Syntax.Expr) : SrcPos := e.unparen.loc.pos
 
 def initPos : Initializer → SrcPos
   | .expr e => exprPos e
@@ -240,7 +235,7 @@ where
   go : Syntax.DirectDecl → Option String
     | .name _ n _ => some n
     | .abstract => none
-    | .paren _ d => declaratorName d
+    | .paren _ _ d => declaratorName d
     | .array _ d _ _ _ _ | .func _ d _ _ => go d
 
 /-- A statement without the labels (and `#pragma` lines) in front of it. -/
@@ -383,7 +378,8 @@ partial def initArrayLength (elem : QualType) (init : Initializer) : ElabM (Opti
 the reserved name space: the --emit=c output's hidden bounds) of an integer
 `e`, which sets that bound: the bound and the promoted size. -/
 partial def reservedBoundAssign? (e : Syntax.Expr) : ElabM (Option (String × AExpr)) := do
-  let .assign _ none (.ident _ nm) rhs := e | return none
+  let .assign _ none lhs rhs := e.unparen | return none
+  let .ident _ nm := lhs.unparen | return none
   if !nm.startsWith "__vla_bound" then return none
   let some (.local u ut) ← lookupOrdinary nm | return none
   if ut.ty != (← sizeTType).ty || ut.quals != Quals.none then return none
@@ -402,6 +398,9 @@ partial def elabRValue (e : Syntax.Expr) : ElabM AExpr := do
 /-- Elaborate an expression without lvalue conversion or decay. -/
 partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
   match e with
+  -- Parentheses only group: `(e)` is `e`, as a value, an lvalue, a
+  -- function designator and a null pointer constant.
+  | .paren _ x => elabRaw x
   | .ident l n => identifier l.pos n
   | .int l lit =>
     match intConstType (← target) lit with
@@ -674,6 +673,9 @@ partial def generic (pos : SrcPos) (ctrl : Syntax.Expr) (assocs : Array GenericA
   elabRaw x
 
 partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : ElabM AExpr := do
+  -- A parenthesised function designator is the designator: `(f)(x)` is
+  -- `f(x)`.
+  let fn := fn.unparen
   -- Builtins with special typing.
   if let .ident _ n := fn then
     if let some d := (← get).opts.builtins.find? (·.name == n) then
@@ -791,9 +793,13 @@ the fixed arguments of a variadic prototype `ft` (GCC manual, *Constructing
 Calls*), in a function where it may be used (`vaArgPackContext`). -/
 partial def vaArgPackArg (args : Array Syntax.Expr) (ft : FunType) :
     ElabM (Array Syntax.Expr × Option AExpr) := do
-  match args.back? with
+  let isPack (f : Syntax.Expr) : Bool := match f.unparen with
+    | .ident _ "__builtin_va_arg_pack" => true
+    | _ => false
+  match args.back?.map Syntax.Expr.unparen with
   -- An embedder's builtin of that name is the embedder's (docs/INTERFACE.md).
-  | some (.call l (.ident _ "__builtin_va_arg_pack") xs) =>
+  | some (.call l f xs) =>
+    if !isPack f then return (args, none)
     if (← get).opts.builtins.any (·.name == "__builtin_va_arg_pack") then return (args, none)
     if !xs.isEmpty then fail l.pos "expr.builtin-args" "__builtin_va_arg_pack takes 0 arguments"
     vaArgPackContext l.pos "__builtin_va_arg_pack"
@@ -1565,7 +1571,7 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     let fk : FloatKind := if n.endsWith "f" then .float else if n.endsWith "l" then .longDouble else .double
     requireLongDouble pos (.float fk)
     if !floatSupported t fk then fail pos "unsupported.float-format" "unsupported floating format"
-    match args[0]! with
+    match args[0]!.unparen with
     | .string _ lit =>
       let (units, _) ← stringUnits pos lit
       if units.size != 1 then
@@ -2154,7 +2160,7 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     let (pre, p, obj, e, d, s, f) ← unseqCas pos pre p obj e d s f
     let d ← castTo d.loc vt d
     if let (true, true, .const s, .const f) := (lf, typedBuf e vt, s, f) then
-      return some (withPre pre (mk (.atomicCompareExchange obj (derefAs e vt) d w s f false) boolT))
+      return some (withPre pre (mk (.atomicCompareExchange obj (derefAs e vt) d w s f false false) boolT))
     return some (withPre pre (← genCas p e d size s f pos))
   -- The generic forms: with typed buffers (`typedBuf`), constant orders and
   -- a lock-free object, the operation on the object; otherwise the
@@ -2207,7 +2213,7 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     let (pre, p, obj, e, d, s, f) ← unseqCas pos pre p obj e d s f
     if let (true, true, true, .const s, .const f) := (lf, typedBuf e vt, typedBuf d vt, s, f) then
       return some (withPre pre
-        (mk (.atomicCompareExchange obj (derefAs e vt) (readLvalue (derefAs d vt)) w s f true) boolT))
+        (mk (.atomicCompareExchange obj (derefAs e vt) (readLvalue (derefAs d vt)) w s f true false) boolT))
     return some (withPre pre (← libatomicCall "__atomic_compare_exchange"
       #[← sizeArg size pos, voidPtr p, voidPtr e, voidPtr d, s.expr pos, f.expr pos] pos))
   | "__atomic_test_and_set" | "__atomic_clear" =>
@@ -2226,22 +2232,30 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
           let (pre, refs) ← bindUnseq pos #[(p, true), (e, false)]
           pure (some pre, refs[0]!)
       | none => pure (none, p)
+    -- GCC's `<stdatomic.h>` maps the standard `atomic_flag` operations
+    -- to these builtins. The standard interface is told from the GNU
+    -- builtin, whose objects are `_Bool` or `char`, by its object: an
+    -- `atomic_flag`, a structure in GCC's header.
+    let flag := match pt.ty.nonAtomic with
+      | .composite _ => true
+      | _ => false
     -- The flag is the byte at `p`, set to 1 (GCC's `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL`),
     -- accessed as an `unsigned char` lvalue that keeps the pointee's
-    -- `volatile` (an access to a volatile object, C11 6.7.3p7).
-    let byteT : QualType := .mk ucharT.ty { volatile := pt.quals.volatile } none
+    -- `volatile` (an access to a volatile object, C11 6.7.3p7). The
+    -- standard operations take a `volatile atomic_flag *` (C11 7.17.8.1,
+    -- 7.17.8.2), so their access is volatile whatever the argument's
+    -- pointee (#177): for an `atomic_flag`, and for a `void *`, which may
+    -- hide a volatile flag and which a volatile access refines (an access
+    -- to a volatile object through a non-volatile lvalue is undefined,
+    -- 6.7.3p6).
+    let vol := pt.quals.volatile || flag || pt.ty.isVoid
+    let byteT : QualType := .mk ucharT.ty { volatile := vol } none
     let obj := derefAs (if pt.ty.isFunction then conv .pointerToPointer p (.ofType (.pointer ucharT)) else p) byteT
     if n == "__atomic_clear" then
-      -- `atomic_flag_clear_explicit`, which GCC's `<stdatomic.h>` maps to
-      -- `__atomic_clear`, allows `memory_order_consume` (C11 7.17.8.2p2):
-      -- GCC warns and clears with `seq_cst`, which refines it (a store
-      -- with `consume` has no ordering of its own). The standard interface
-      -- is told from the GNU builtin, whose objects are `_Bool` or `char`
-      -- and for which `consume` is invalid, by its object: an
-      -- `atomic_flag`, a structure in GCC's header.
-      let flag := match pt.ty.nonAtomic with
-        | .composite _ => true
-        | _ => false
+      -- `atomic_flag_clear_explicit` allows `memory_order_consume` (C11
+      -- 7.17.8.2p2): GCC warns and clears with `seq_cst`, which refines it
+      -- (a store with `consume` has no ordering of its own). For the GNU
+      -- builtin `consume` is invalid.
       let o ← if o == .consume && flag then do
           warn pos "atomic.clear-consume" s!"invalid memory model 'memory_order_consume' for '{n}'; using 'memory_order_seq_cst'"
           pure Ast.MemOrder.seqCst
@@ -2281,9 +2295,13 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     let new ← atomicValArg args 2 vt
     -- `expected` is a compound literal initialised with `old` (an operand,
     -- unsequenced with the others); afterwards it holds the value the
-    -- object had.
+    -- object had. For `__sync_val_compare_and_swap` it is written on
+    -- success too (`writeBack`), so that its value is the one read from
+    -- the object, as GCC returns it, not `old`, which may be a pointer
+    -- with the same address but another provenance (#163).
     let (lit, tmp) ← valueTemp old pos
-    let cas ← if lf then pure (mk (.atomicCompareExchange obj lit new false .seqCst .seqCst false) boolT)
+    let wb := n == "__sync_val_compare_and_swap"
+    let cas ← if lf then pure (mk (.atomicCompareExchange obj lit new false .seqCst .seqCst false wb) boolT)
       else genCas p (mkE (.addrOf lit) (.ofType (.pointer vt)) .rvalue pos) new size (.const .seqCst) (.const .seqCst) pos
     if n == "__sync_bool_compare_and_swap" then return some cas
     return some (mk (.comma cas (readLvalue tmp)) vt)
@@ -2387,7 +2405,7 @@ partial def c11Builtin (pos : SrcPos) (n : String) (args : Array Syntax.Expr) : 
     checkCasOrders s f n pos
     let weak := n == "__c11_atomic_compare_exchange_weak"
     if let (true, true, .const s, .const f) := (lf, typedBuf e vt, s, f) then
-      return mk (.atomicCompareExchange obj (derefAs e vt) d weak s f false) boolT
+      return mk (.atomicCompareExchange obj (derefAs e vt) d weak s f false false) boolT
     genCas p e d size s f pos
   | "__c11_atomic_thread_fence" | "__c11_atomic_signal_fence" =>
     nargs 1
@@ -2565,7 +2583,7 @@ A literal longer than the array (its terminating null character aside) is
 an error, or with `-fpermissive` a warning and the literal's first code
 units, as many as the array has elements, as GCC does. -/
 partial def stringInitFor? (t : QualType) (e : Syntax.Expr) : ElabM (Option (Array Nat)) := do
-  let .string l lit := e | return none
+  let .string l lit := e.unparen | return none
   let .array elem len := t.ty | return none
   let some ek := intKindOf? (← get) elem.ty | return none
   let (units, sk) ← stringUnits l.pos lit
@@ -2590,7 +2608,7 @@ partial def stringInitFor? (t : QualType) (e : Syntax.Expr) : ElabM (Option (Arr
 it were the braced list (an extension, which makes such initialisers
 constant). Returns the list when `e` is such a literal. -/
 partial def compoundAsList? (t : QualType) (e : Syntax.Expr) : ElabM (Option Initializer) := do
-  let .compoundLit l tn items := e | return none
+  let .compoundLit l tn items := e.unparen | return none
   if !(← isGnu) then return none
   -- Elaborate the type name without keeping its effects; the literal is
   -- elaborated again, as an initialiser list or as itself. As a list, its
@@ -2996,6 +3014,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
         fail pos "decl.typedef-redefinition" s!"redefinition of typedef '{name}' of variably modified type"
     | some _ => fail pos "decl.redeclared" s!"'{name}' redeclared as a different kind of symbol"
     | none => bindOrdinary name (.typedef (d.type.withWritten (some name)))
+    modify fun st => { st with adjustedNames := withAdjusted st.adjustedNames name d.type }
     -- A variably modified typedef's bounds are evaluated here, once
     -- (6.7.8p3).
     let out ← declBounds db pos
@@ -3015,7 +3034,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     if s.constexpr then fail pos "decl.constexpr-function" s!"function '{name}' declared constexpr"
     if init.isSome then fail pos "decl.function-init" s!"function '{name}' is initialized like a variable"
     if asmLabel.isSome then asmLabelCheck pos
-    let _ ← declareFunction name pos ft s a (asmName asmLabel) false
+    let _ ← declareFunction name pos ft s a (asmName asmLabel) false d.type.written
     return #[]
   | _ =>
   if s.isInline || s.noreturn then
@@ -3109,7 +3128,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
         threadLocal := s.threadLocal, tlsModel := a.tlsModel, align, explicitAlign := explicitAlignOf s a,
         attrs := symbolAttrs a, loc := pos,
         declLocs := #[withAlignSpecs { loc := pos, scope := .block, status := .definition,
-                                        storage := .static } s a] }
+                                        storage := .static, spelling := .ofObject t } s a] }
     modify fun st => { st with globals := st.globals.push g }
     addSymbol sym (.global idx)
     bindOrdinary name (.global idx)
@@ -3160,7 +3179,7 @@ partial def staticVMObject (s : Specs) (a : AttrInfo) (name : String) (pos : Src
       threadLocal := s.threadLocal, tlsModel := a.tlsModel, align, explicitAlign := explicitAlignOf s a,
         attrs := symbolAttrs a, loc := pos,
         declLocs := #[withAlignSpecs { loc := pos, scope := .block, status := .definition,
-                                        storage := .static } s a] }
+                                        storage := .static, spelling := .ofObject t } s a] }
   modify fun st => { st with globals := st.globals.push g }
   addSymbol sym (.global idx)
   bindOrdinary name (.global idx)
@@ -3252,7 +3271,8 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
         explicitAlign := explicitAlignOf s a,
         attrs := symbolAttrs a, loc := pos, init := some gi, readOnly := true,
         declLocs := #[withAlignSpecs { loc := pos, scope := if file then .file else .block,
-                                        status := .definition, storage := declStorage s } s a] }
+                                        status := .definition, storage := declStorage s,
+                                        spelling := .ofObject t } s a] }
     modify fun st => { st with globals := st.globals.push g, constants := st.constants.insert (linkKey false idx) si }
     if file then
       modify fun st => { st with linked := st.linked.insert name (.global idx) }
@@ -4203,6 +4223,22 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
       if fd.type.prototyped && !protoMatchesKr st fd.type promoted then
         error f.loc.pos "decl.conflicting-types" s!"old-style definition of '{name}' does not match its prototype"
     modify fun st => { st with krDefs := st.krDefs.insert idx promoted }
+    -- The typedef names the parameters' declarations were written with
+    -- (`docs/AST.md`, *Typedef names*): on this definition's `DeclLoc`, and
+    -- on the parameters of the function's type, composed with a
+    -- prototype, whose type is the one declared (`typedef int I; int
+    -- f(int); int f(x) I x { ... }`), not one the promotion changes.
+    let written := ps.map (·.var.type.written)
+    if written.any (·.isSome) then
+      modify fun st => { st with functions := st.functions.modify idx fun fd =>
+        let locs := fd.declLocs.modify (fd.declLocs.size - 1) fun dl =>
+          { dl with spelling := { dl.spelling with params := written } }
+        let .mk r fps v pr := fd.type
+        let fps := if pr && fps.length == ps.size then
+            (fps.zip ps.toList).map fun (q, p) =>
+              if q.ty == p.var.type.ty then q.withWritten p.var.type.written else q
+          else fps
+        { fd with declLocs := locs, type := .mk r fps v pr } }
   | none =>
     for p in d.params.getD #[] do
       let un ← uniqueLocal (p.name.getD "__param")

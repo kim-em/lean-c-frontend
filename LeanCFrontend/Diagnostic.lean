@@ -32,6 +32,39 @@ structure SrcPos where
   offset : Nat := 0
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
+/-- How a token's text relates to the source (PLAN.md, *Source fidelity*).
+A token with a spelling range is `spelled`; the others were made by the
+preprocessor, and their range is that of what they were made from instead:
+
+* `pasted`: by `##`, the range of the `##` operator with its operands in
+  the replacement list (and of the earlier operands, for a chain of
+  pastes);
+* `stringised`: by `#`, the range of the `#` and its parameter in the
+  replacement list;
+* `predefined`: by a predefined or command-line macro (`__LINE__`,
+  `__x86_64__`, `-DN=1`), the range of the macro's name where it was
+  invoked;
+* `embedded`: by `#embed`, from the bytes of a resource, the range of the
+  directive name. -/
+inductive SpellKind where
+  | spelled
+  | pasted
+  | stringised
+  | predefined
+  | embedded
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+def SpellKind.name : SpellKind → String
+  | .spelled => "spelled" | .pasted => "pasted" | .stringised => "stringised"
+  | .predefined => "predefined" | .embedded => "embedded"
+
+def SpellKind.code : SpellKind → Nat
+  | .spelled => 0 | .pasted => 1 | .stringised => 2 | .predefined => 3 | .embedded => 4
+
+def SpellKind.ofCode : Nat → SpellKind
+  | 1 => .pasted | 2 => .stringised | 3 => .predefined | 4 => .embedded | _ => .spelled
+
+
 instance : ToString SrcPos :=
   ⟨fun p => if p.col == 0 then s!"{p.file}:{p.line}" else s!"{p.file}:{p.line}:{p.col}"⟩
 

@@ -433,6 +433,15 @@ structure EncState where
   them, so that `encodeChecked` need not scan the text (`textDepth`). -/
   depth : Nat := 1
   deepest : Nat := 2
+  /-- Whether to keep `entries`. -/
+  recordEntries : Bool := false
+  /-- With `recordEntries`, each type added to the table since `entries`
+  was last emptied, in the order of its index, with its components'
+  indices (a pointer's pointee, an array's element, an atomic type's base
+  as `QualType.ofType`, a function type's result and parameters): the
+  freeze of `include_c` (`LeanCFrontendEmbed`) builds one literal per entry
+  from them. -/
+  entries : Array (QualType × Array Nat) := #[]
 
 abbrev EncM := StateM EncState
 
@@ -640,16 +649,21 @@ def addEntry (m : EncM Unit) : EncM Nat := do
   modify fun st => { st with out := saved, depth }
   return i
 
+/-- Record a new entry (`EncState.entries`). -/
+@[inline] def noteEntry (q : QualType) (kids : Array Nat) : EncM Unit :=
+  modify fun st => if st.recordEntries then { st with entries := st.entries.push (q, kids) } else st
+
 /-- The index of the entry written by `m` (the whole entry of `q`, whose
-components already have their indices): `packed` is its `packedKey`, if
-it has one; the entry is added when it is new. -/
-def intern (q : QualType) (packed : Option PackedKey) (m : EncM Unit) : EncM Nat := do
+components already have their indices `kids`): `packed` is its
+`packedKey`, if it has one; the entry is added when it is new. -/
+def intern (q : QualType) (packed : Option PackedKey) (kids : Array Nat) (m : EncM Unit) : EncM Nat := do
   match packed with
   | some k =>
     if let some j ← modifyGet fun st => (st.packedIds.get? k, st) then return j
     let i ← addEntry (do m; entryTail q)
     let ids ← modifyGet fun st => (st.packedIds, { st with packedIds := {} })
     modify fun st => { st with packedIds := ids.insert k i }
+    noteEntry q kids
     return i
   | none =>
     let entry ← capture (do m; entryTail q)
@@ -658,6 +672,7 @@ def intern (q : QualType) (packed : Option PackedKey) (m : EncM Unit) : EncM Nat
       ((st.ntypes, st.types, st.entryIds), { st with types := "", entryIds := {} })
     let types := if i == 0 then types ++ entry else types.push ',' ++ entry
     modify fun st => { st with types, entryIds := ids.insert entry i, ntypes := i + 1 }
+    noteEntry q kids
     return i
 
 /-- The `kind` and fields of a function type with the given component
@@ -704,7 +719,7 @@ partial def internIdx (q : QualType) (qi : QInfo q) : EncM Nat := do
   | .mk (.pointer a) qs w, qi =>
     let q := QualType.mk (.pointer a) qs w
     let i ← kidIdx a (qi.down (spineInfo_pointer a qs w))
-    intern q (packedKey 1 q 0 i) do kindObj "pointer"; key "pointee"; wNat i
+    intern q (packedKey 1 q 0 i) #[i] do kindObj "pointer"; key "pointee"; wNat i
   | .mk (.array a len) qs w, qi =>
     let q := QualType.mk (.array a len) qs w
     let i ← kidIdx a (qi.down (spineInfo_array a len qs w))
@@ -713,26 +728,26 @@ partial def internIdx (q : QualType) (qi : QInfo q) : EncM Nat := do
       | .incomplete => packedKey 3 q 0 i
       | .unspecified => packedKey 4 q 0 i
       | .variable _ => none
-    intern q packed do kindObj "array"; key "elem"; wNat i; key "len"; wArrayLen len
+    intern q packed #[i] do kindObj "array"; key "elem"; wNat i; key "len"; wArrayLen len
   -- The base type is unqualified: its entry is that of `QualType.ofType`.
   | q@(.mk (.atomic b sz al) _ _), _ =>
     let i ← kidIdx (.ofType b) (.of _)
-    intern q none do kindObj "atomic"; key "base"; wNat i; key "size"; wNat sz; key "align"; wNat al
+    intern q none #[i] do kindObj "atomic"; key "base"; wNat i; key "size"; wNat sz; key "align"; wNat al
   | q@(.mk (.function f) _ _), _ =>
     let r ← typeIdx f.ret
     let ps ← f.params.toArray.mapM typeIdx
-    intern q none do kindObj "function"; key "f"; wFunTypeIdx f r ps
-  | q@(.mk .void _ _), _ => intern q none (kindObj "void")
-  | q@(.mk (.int k) _ _), _ => intern q none do
+    intern q none (#[r] ++ ps) do kindObj "function"; key "f"; wFunTypeIdx f r ps
+  | q@(.mk .void _ _), _ => intern q none #[] (kindObj "void")
+  | q@(.mk (.int k) _ _), _ => intern q none #[] do
     kindObj "int"; key "k"; wEnum k
     -- GCC's type of a bit-field width: its carrier's kind and the width.
     if let .bits _ w := k then key "width"; wNat w
-  | q@(.mk (.enum id) _ _), _ => intern q (packedKey 5 q id 0) do kindObj "enum"; key "id"; wNat id
-  | q@(.mk (.float k) _ _), _ => intern q none do kindObj "float"; key "k"; wEnum k
-  | q@(.mk (.complex k) _ _), _ => intern q none do kindObj "complex"; key "k"; wEnum k
+  | q@(.mk (.enum id) _ _), _ => intern q (packedKey 5 q id 0) #[] do kindObj "enum"; key "id"; wNat id
+  | q@(.mk (.float k) _ _), _ => intern q none #[] do kindObj "float"; key "k"; wEnum k
+  | q@(.mk (.complex k) _ _), _ => intern q none #[] do kindObj "complex"; key "k"; wEnum k
   | q@(.mk (.composite id) _ _), _ =>
-    intern q (packedKey 6 q id 0) do kindObj "composite"; key "id"; wNat id
-  | q@(.mk .nullptr _ _), _ => intern q none (kindObj "nullptr")
+    intern q (packedKey 6 q id 0) #[] do kindObj "composite"; key "id"; wNat id
+  | q@(.mk .nullptr _ _), _ => intern q none #[] (kindObj "nullptr")
 
 /-- The index of `q` in the type table, adding it (after its component
 types) when it is new. -/
@@ -992,9 +1007,10 @@ partial def wNode (n : ExprNode) : EncM Unit := do
     e "obj" x; e "val" v; key "order"; wEnum o; buffer bf
   | .atomicRMW op x v old o => do
     key "op"; wRMWOp op; e "obj" x; e "val" v; bool "fetchOld" old; key "order"; wEnum o
-  | .atomicCompareExchange x ex d w so fo bf => do
+  | .atomicCompareExchange x ex d w so fo bf wb => do
     e "obj" x; e "expected" ex; e "desired" d; bool "weak" w
     key "success"; wEnum so; key "failure"; wEnum fo; buffer bf
+    if wb then bool "writeBack" true
   | .atomicFence o | .atomicSignalFence o => do key "order"; wEnum o
 
 partial def wInitStep : InitStep → EncM Unit
@@ -1096,6 +1112,18 @@ def wGlobalInit (g : GlobalInit) : EncM Unit := do
   if let some l := g.freeFloat then key "freeFloat"; wPos l
   close
 
+/-- A declaration's typedef names (`DeclLoc.spelling`), not the empty
+one: each member is omitted when absent (`params` when empty). -/
+def wSpelling (sp : Spelling) : EncM Unit := do
+  let ms : Array (String × EncM Unit) :=
+    (match sp.type with | some n => #[("type", wStr n)] | none => #[]) ++
+    (match sp.ret with | some n => #[("ret", wStr n)] | none => #[]) ++
+    (if sp.params.isEmpty then #[] else #[("params", wArr sp.params wStrOpt)])
+  for h : i in [0:ms.size] do
+    if i == 0 then openObj ms[i].1 else key ms[i].1
+    ms[i].2
+  close
+
 def wDeclLoc (d : DeclLoc) : EncM Unit := do
   openObj "loc"; wPos d.loc; key "scope"; wEnum d.scope; key "status"; wEnum d.status
   key "storage"; wEnum d.storage
@@ -1103,6 +1131,8 @@ def wDeclLoc (d : DeclLoc) : EncM Unit := do
   -- Optional, omitted when absent (#111).
   if let some n := d.alignas then key "alignas"; wNat n
   if let some n := d.gnuAligned then key "gnuAligned"; wNat n
+  -- Optional, omitted when it has no typedef name (#193).
+  if d.spelling != {} then key "spelling"; wSpelling d.spelling
   close
 
 def wGlobal (g : GlobalVar) : EncM Unit := do
@@ -1730,7 +1760,7 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "atomicStore" | "atomicExchange" => fieldsOpt j "an expression" (ks #["obj", "val", "order"]) #["buffer"]
     | "atomicRMW" => fields j "an expression" (ks #["op", "obj", "val", "fetchOld", "order"])
     | "atomicCompareExchange" =>
-      fieldsOpt j "an expression" (ks #["obj", "expected", "desired", "weak", "success", "failure"]) #["buffer"]
+      fieldsOpt j "an expression" (ks #["obj", "expected", "desired", "weak", "success", "failure"]) #["buffer", "writeBack"]
     | "atomicFence" | "atomicSignalFence" => fields j "an expression" (ks #["order"])
     | k => within ".kind" (fail s!"unknown expression kind \"{k}\"")
   let ty ← fld fs "type" decTypeRef
@@ -1848,7 +1878,7 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
     let d ← e "desired"
     let w ← bool "weak"
     return .atomicCompareExchange x ex d w (← ord "success") (← ord "failure")
-      (← fldD fs "buffer" false decBool)
+      (← fldD fs "buffer" false decBool) (← fldD fs "writeBack" false decBool)
   | "atomicFence" => return .atomicFence (← ord "order")
   | "atomicSignalFence" => return .atomicSignalFence (← ord "order")
   | _ =>
@@ -2018,16 +2048,29 @@ def decExplicitAlign (v : Json) : DecM (Option Nat) := do
   unless n ≥ 1 && n &&& (n - 1) == 0 do fail "an alignment must be a power of 2"
   pure (some n)
 
+/-- A declaration's typedef names (`wSpelling`): not empty, and `params`
+not empty and not without a name. -/
+def decSpelling (j : Json) : DecM Spelling := do
+  let fs ← fieldsOpt j "a spelling" #[] #["type", "ret", "params"]
+  let sp : Spelling :=
+    { type := ← fldD fs "type" none (some <$> decStr ·), ret := ← fldD fs "ret" none (some <$> decStr ·),
+      params := ← fldD fs "params" #[] (decArrayOf (decOpt decStr)) }
+  if sp == {} then fail "an empty spelling is omitted"
+  if (fs.any (·.1 == "params")) && sp.params.all (·.isNone) then
+    fail "the parameters' typedef names (params) are omitted when none has one"
+  return sp
+
 def decDeclLoc (j : Json) : DecM DeclLoc := do
   let fs ← fieldsOpt j "a declaration" #["loc", "scope", "status", "storage"]
-    #["implicit", "alignas", "gnuAligned"]
+    #["implicit", "alignas", "gnuAligned", "spelling"]
   let d : DeclLoc :=
     { loc := ← fld fs "loc" decPos, scope := ← fld fs "scope" (decEnum "declaration scope"),
       status := ← fld fs "status" (decEnum "definition status"),
       storage := ← fld fs "storage" (decEnum "storage-class specifier"),
       implicit := ← fldD fs "implicit" false decBool,
       alignas := ← fldD fs "alignas" none decExplicitAlign,
-      gnuAligned := ← fldD fs "gnuAligned" none decExplicitAlign }
+      gnuAligned := ← fldD fs "gnuAligned" none decExplicitAlign,
+      spelling := ← fldD fs "spelling" {} decSpelling }
   if d.implicit && (d.status, d.storage) != (.declaration, .none) then
     fail "an implicit declaration is a declaration without a storage-class specifier"
   if d.implicit && (d.alignas.isSome || d.gnuAligned.isSome) then
