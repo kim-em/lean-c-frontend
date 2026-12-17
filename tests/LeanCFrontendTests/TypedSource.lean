@@ -80,16 +80,21 @@ def spans : TestCase := onJson "every expression written has a span" src fun j =
 
 def sizeofOperands : TestCase := onJson "sizeof keeps its operand as written" src fun j =>
   let ss := ofKind j "sizeofExpr"
-  if ss.size != 2 then some s!"expected 2 sizeofExpr nodes, got {ss.size}" else
   let ops := ss.filterMap fun s => match field s "operand" with
     | some (.obj o) => field o "kind"
     | _ => none
   let vals := ss.filterMap fun s => match field s "value" with
     | some (.obj o) => field o "kind"
     | _ => none
-  if ops != #[.str "paren", .str "var"] then some s!"operands {ops.map (·.render)}"
-  else if vals != #[.str "sizeofType", .str "vlaSizeof"] then some s!"values {vals.map (·.render)}"
-  else none
+  let vs := ofKind j "vlaSizeofExpr"
+  if ss.size != 1 then some s!"expected 1 sizeofExpr node, got {ss.size}"
+  else if vs.size != 1 then some s!"expected 1 vlaSizeofExpr node, got {vs.size}"
+  else if ops != #[.str "paren"] then some s!"operands {ops.map (·.render)}"
+  else if vals != #[.str "sizeofType"] then some s!"values {vals.map (·.render)}"
+  else match field vs[0]! "operand", field vs[0]! "size", field vs[0]! "evaluate" with
+    | some (.obj o), some (.obj _), some (.bool false) =>
+      if field o "kind" == some (.str "var") then none else some "the VLA sizeof operand is not `a`"
+    | _, _, _ => some "the VLA sizeof has no operand, size, or evaluate false"
 
 def constructs : TestCase := onJson "compound assignments and statement expressions are kept" src fun j =>
   if (ofKind j "compoundAssign").size != 1 then some "no compoundAssign"
@@ -109,8 +114,9 @@ def typedefNames : TestCase := onJson "typedef names are kept" src fun j =>
       | some t => myint.any fun i => t.int? == some i
       | none => false
   if myint.isEmpty then some "no type written myint"
-  else if (typed.filter fun fs => field fs "kind" == some (.str "conv")).isEmpty then
-    some "no conversion to myint (the cast)"
+  else if (typed.filter fun fs => field fs "kind" == some (.str "conv") &&
+      field fs "fromCast" == some (.bool true)).isEmpty then
+    some "no cast to myint (a conv with fromCast)"
   else if (typed.filter fun fs => field fs "kind" == some (.str "var")).isEmpty then
     some "no use of x with its type myint"
   else none
@@ -176,8 +182,121 @@ def noLoweringDiagnostics : TestCase :=
       if checked < 20 then return some s!"only {checked} warning fixtures type in the default environment"
       return none }
 
+/-- A typed source tree's JSON grows linearly with nested `sizeof`s of
+variable length arrays: each operand is stored once, with whether it is
+evaluated, and lowering builds its evaluation (not a second copy). -/
+def nestedVlaSizeof : TestCase :=
+  let depth := 14
+  let inner := (List.range depth).foldl (fun acc _ => s!"sizeof *(p + {acc})") "0"
+  let src := s!"int f(int n) \{ int a[n][n]; int (*p)[n] = a; return (int)({inner}); }\n"
+  { name := "nested VLA sizeofs store each operand once",
+    run := pure <| match typeSource env src, elaborate env src with
+      | .ok t, .ok e =>
+        let typed := TypedSource.JsonCodec.encodeString t.program
+        match Json.parse typed with
+        | .error err => some err
+        | .ok j =>
+          let vs := ofKind j "vlaSizeofExpr"
+          if vs.size != depth then some s!"expected {depth} vlaSizeofExpr nodes, got {vs.size}"
+          -- Each operand but the innermost, `*(p + 0)`, reads more than `p`.
+          else if (vs.filter (field · "evaluate" == some (.bool true))).size != depth - 1 then
+            some "the operands to evaluate are not those with a nontrivial index"
+          else if typed.length > 60000 then some s!"the typed JSON is {typed.length} bytes"
+          else match TypedSource.lower t.program with
+            | .ok p => if Ast.JsonCodec.encodeString p == Ast.JsonCodec.encodeString e.program then none
+              else some "lowering is not the elaborated program"
+            | .error err => some s!"lowering failed: {err.msg}"
+      | _, _ => some "does not elaborate" }
+
+def callSrc : String :=
+  "int g(int);\nint h(int x) { int (*fp)(int) = g; return (g)(x) + ((fp))(1); }\n"
+
+def callParens : TestCase := onJson "a call's parenthesised designator keeps its parentheses" callSrc fun j =>
+  let ps := ofKind j "paren"
+  -- `(g)`, `((fp))` and `(fp)`.
+  if ps.size != 3 then some s!"expected 3 paren nodes, got {ps.size}"
+  else if (objects j).any fun fs => (field fs "span").isSome && spanOf fs == some (0, 0) then
+    some "an expression without a span"
+  else none
+
+def noEmptySpans (name src : String) : TestCase := onJson name src fun j =>
+  let empty := (objects j).filter fun fs => (field fs "span").isSome && spanOf fs == some (0, 0)
+  if empty.isEmpty then none else some s!"{empty.size} expressions without a span"
+
+def atomicLoadSpans : TestCase := noEmptySpans "atomic loads have their operand's span"
+  ("_Atomic int x; struct S { int a[8]; }; _Atomic struct S s;\n" ++
+   "struct S f(void) { for (x; x; x) ; return s; }\n")
+
+/-- `encodeChecked` writes the target by name, so it refuses a target that
+is not the built-in one of that name. -/
+def targetFacts : TestCase :=
+  { name := "the typed JSON refuses a target not built in",
+    run := pure <| match typeSource env "int x;\n" with
+      | .error _ => some "does not type"
+      | .ok t =>
+        let p := t.program
+        let changed := { p with target := { p.target with lockFreeSizes := [] } }
+        let renamed := { p with target := { p.target with name := "nonesuch" } }
+        if (TypedSource.JsonCodec.encodeChecked p).toOption.isNone then some "the built-in target is refused"
+        else if (TypedSource.JsonCodec.encodeChecked changed).toOption.isSome then
+          some "a target with other lock-free sizes is encoded under the built-in name"
+        else if (TypedSource.JsonCodec.encodeChecked renamed).toOption.isSome then
+          some "a target of unknown name is encoded"
+        else none }
+
+def staticInitSrc : String := "typedef int I;\nstatic int z = (sizeof ((I)1));\nint w;\n"
+
+def staticInits : TestCase := onJson "static initialisers are kept typed, as written" staticInitSrc fun j =>
+  match j with
+  | .obj fs => match field fs "globalInits" with
+    | some (.arr #[some1, .null]) =>
+      let inner := objects some1
+      let has k := inner.any (field · "kind" == some (.str k))
+      if !has "paren" then some "no paren in z's initialiser"
+      else if !has "sizeofExpr" then some "no sizeofExpr in z's initialiser"
+      else if !(inner.any fun o => field o "kind" == some (.str "conv") && field o "fromCast" == some (.bool true))
+        then some "no cast in z's initialiser"
+      else match typeSource env staticInitSrc with
+        | .ok t => match TypedSource.JsonCodec.roundTrip t.program with
+          | .ok _ => none
+          | .error e => some e
+        | .error _ => some "does not type"
+    | some v => some s!"globalInits is {v.render}"
+    | none => some "no globalInits"
+  | _ => some "not an object"
+
+/-- The source traversal visits what is written (each parenthesised
+expression and each `sizeof` operand); the evaluation traversal does not. -/
+def traversals : TestCase :=
+  { name := "the source traversal visits what the evaluation traversal skips",
+    run := pure <| match typeSource env "int f(int x) { return (x) + (int)sizeof (x + 1); }\n" with
+      | .error _ => some "does not type"
+      | .ok t =>
+        let count (src : Bool) := t.program.functions.foldl (init := (0, 0)) fun acc d => match d.body with
+          | some b =>
+            -- What each node is: as written for the source traversal, and
+            -- through its parentheses for the evaluation traversal.
+            let f := fun (n : Nat × Nat) (e : TypedSource.Expr) =>
+              match if src then e.rawNode else e.node with
+              | .var _ => (n.1 + 1, n.2)
+              | .arith .. => (n.1, n.2 + 1)
+              | _ => n
+            if src then TypedSource.foldSrcS f (fun n _ => n) acc b.body
+            else TypedSource.foldS f (fun n _ => n) acc b.body
+          | none => acc
+        -- Written: `x` twice, `+` twice. Evaluated: `x` once (its paren,
+        -- which the evaluation traversal looks through), `+` once.
+        if count true != (2, 2) then some s!"source traversal counts {count true}"
+        else if count false != (1, 1) then some s!"evaluation traversal counts {count false}"
+        else none }
+
+/-- `elaborateFile` is typing then lowering, and its theorem holds. -/
+example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts file :=
+  funext fun env => funext fun opts => funext fun file => elaborateFile_eq env opts file
+
 def suites : List (String × List TestCase) :=
   [("typed source tree", [parens, spans, sizeofOperands, constructs, typedefNames, roundTrip, ownFormat,
-      lowers, noLoweringDiagnostics])]
+      lowers, noLoweringDiagnostics, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
+      traversals])]
 
 end LeanCFrontendTests.TypedSourceTests

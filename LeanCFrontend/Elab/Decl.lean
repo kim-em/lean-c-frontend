@@ -204,6 +204,8 @@ def typeFull (opts : Options) (systemFiles : Std.HashSet String) (tu : Translati
       typedefs := typedefs.qsort (·.1 < ·.1), fileAsms := st.fileAsms,
       builtins := st.opts.builtins, pragmas := st.pragmas,
       sharedGlobals := st.sharedGlobals, sharedFunctions := st.sharedFunctions,
+      globalInits := (Array.range st.globals.size).map (st.typedInits[·]?),
+      sharedGlobalInits := (Array.range st.sharedGlobals.size).map (st.sharedTypedInits[·]?),
       earlyAtomics := !st.earlyAtomics.isEmpty }
   (p, st.diags, { folds := st.folds, constants := st.constants })
 

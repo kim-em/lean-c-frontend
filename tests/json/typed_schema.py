@@ -4,8 +4,9 @@
 (docs/typed-source.schema.json, `--emit=typed-json`) from the AST's
 (docs/ast.schema.json): the encodings differ only as docs/AST.md, *The
 typed source tree*, says (the format name, a `span` member on every
-expression, the `paren` and `sizeofExpr` nodes and the optional
-`earlyAtomics`).
+expression, the `paren`, `sizeofExpr` and `vlaSizeofExpr` nodes, the
+optional `globalInits` and `sharedGlobalInits` (typed static initialisers)
+and the optional `earlyAtomics`).
 
 Usage: typed_schema.py AST_SCHEMA OUT     write the derived schema
        typed_schema.py --check AST_SCHEMA TYPED_SCHEMA
@@ -26,8 +27,14 @@ def derive(ast):
         "Derived from docs/ast.schema.json by tests/json/typed_schema.py; like it, strict, and "
         "version 1 is not frozen.")
     s["properties"]["format"] = {"const": "cfrontend/typed-source"}
-    s["properties"]["earlyAtomics"] = {"const": True}
     defs = s["$defs"]
+    inits = {"type": "array", "items": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/typedStaticInit"}]}}
+    s["properties"]["globalInits"] = dict(inits, description=(
+        "The typed initialiser of each object of globals, in order (null for one without), "
+        "omitted when no object has one."))
+    s["properties"]["sharedGlobalInits"] = dict(inits, description=(
+        "The typed initialiser of each object of sharedGlobals, as globalInits."))
+    s["properties"]["earlyAtomics"] = {"const": True}
     # Static initialisers hold AST expressions (evaluated by typing): they
     # keep the AST's definitions, as astExpr, astInitStep and astStmt.
     ast_names = {"expr": "astExpr", "initStep": "astInitStep", "stmt": "astStmt"}
@@ -43,6 +50,26 @@ def derive(ast):
     for k, a in ast_names.items():
         defs[a] = to_ast(copy.deepcopy(defs[k]))
     defs["staticInit"] = to_ast(defs["staticInit"])
+    alt_of = {a["properties"]["kind"]["const"]: a for a in defs["staticInit"]["oneOf"]}
+
+    def obj(kind, **props):
+        return {"type": "object", "properties": {"kind": {"const": kind}, **props},
+                "required": ["kind", *props], "additionalProperties": False}
+    tsi = {"$ref": "#/$defs/typedStaticInit"}
+    defs["typedStaticInit"] = {
+        "description": ("TypedSource.StaticInit: an initialiser of an object with static storage, "
+                        "typed as written; array entries are disjoint inclusive index ranges in "
+                        "increasing order."),
+        "oneOf": [
+            obj("zero"),
+            obj("scalar", e={"$ref": "#/$defs/expr"}),
+            copy.deepcopy(alt_of["string"]),
+            obj("array", entries={"type": "array", "items": {
+                "type": "object",
+                "properties": {"lo": {"$ref": "#/$defs/nat"}, "hi": {"$ref": "#/$defs/nat"}, "init": tsi},
+                "required": ["lo", "hi", "init"], "additionalProperties": False}}),
+            obj("struct", members={"type": "array", "items": tsi}),
+            obj("union", index={"$ref": "#/$defs/nat"}, init=tsi)]}
     defs["span"] = {
         "description": "The first and last token of the construct, as indices into the translation unit's tokens.",
         "type": "array", "prefixItems": [{"$ref": "#/$defs/nat"}, {"$ref": "#/$defs/nat"}],
@@ -56,6 +83,13 @@ def derive(ast):
     sizeof["properties"]["operand"] = {"$ref": "#/$defs/expr"}
     sizeof["properties"]["value"] = {"$ref": "#/$defs/expr"}
     sizeof["required"] = [k for k in sizeof["required"] if k != "e"] + ["operand", "value"]
+    vla = copy.deepcopy(sizeof)
+    vla["properties"] = {k: v for k, v in vla["properties"].items() if k != "value"}
+    vla["properties"]["kind"] = {"const": "vlaSizeofExpr"}
+    vla["properties"]["size"] = {"$ref": "#/$defs/expr"}
+    vla["properties"]["evaluate"] = {"type": "boolean"}
+    vla["required"] = [k for k in vla["required"] if k != "value"] + ["size", "evaluate"]
+    alts.insert(0, vla)
     alts.insert(0, sizeof)
     alts.insert(0, paren)
     for a in alts:
@@ -69,7 +103,9 @@ def derive(ast):
         req.insert(req.index("loc") + 1, "span")
     defs["expr"]["description"] = (
         "An expression: its node's kind, its type, value category, position and span, then the "
-        "node's fields. A paren node is parentheses as written; a sizeofExpr node is sizeof of an expression, with the operand as written and the value it lowers to.")
+        "node's fields. A paren node is parentheses as written; a sizeofExpr node is sizeof of an expression, with the operand as written and the value it lowers to; "
+        "a vlaSizeofExpr node is sizeof of an expression of variable length array type, with the operand as "
+        "written, the size expression and whether the operand is evaluated.")
     return s
 
 

@@ -50,7 +50,7 @@ def decSpan (j : Json) : DecM Span := do
 
 /-- The constructor name of a node. -/
 def nodeKind : ExprNode → String
-  | .paren .. => "paren" | .sizeofExpr .. => "sizeofExpr" | .var .. => "var" | .intConst .. => "intConst" | .floatConst .. => "floatConst"
+  | .paren .. => "paren" | .sizeofExpr .. => "sizeofExpr" | .vlaSizeofExpr .. => "vlaSizeofExpr" | .var .. => "var" | .intConst .. => "intConst" | .floatConst .. => "floatConst"
   | .complexConst .. => "complexConst" | .complexPart .. => "complexPart"
   | .stringLit .. => "stringLit" | .sizeofType .. => "sizeofType"
   | .alignofType .. => "alignofType" | .vlaSizeof .. => "vlaSizeof" | .conv .. => "conv" | .unary .. => "unary"
@@ -92,6 +92,7 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   match n with
   | .paren x => e "e" x
   | .sizeofExpr o v => do e "operand" o; e "value" v
+  | .vlaSizeofExpr o sz ev => do e "operand" o; e "size" sz; bool "evaluate" ev
   | .var v => do key "v"; wVarRef v
   | .intConst v => do key "value"; wInt v
   | .floatConst b => do key "bits"; wFloatBits b
@@ -189,6 +190,18 @@ partial def wStmt : Stmt → EncM Unit
   | .pragma p => do kindObj "pragma"; key "directive"; wPragma p; close
 end
 
+/-- A typed static initialiser (`StaticInit`). -/
+partial def wTStaticInit : StaticInit → EncM Unit
+  | .zero => kindOnly "zero"
+  | .scalar e => do kindObj "scalar"; key "e"; wExpr e; close
+  | .string us => do kindObj "string"; key "units"; wUnits us; close
+  | .array es => do
+    kindObj "array"; key "entries"
+    wArr es fun (lo, hi, x) => do openObj "lo"; wNat lo; key "hi"; wNat hi; key "init"; wTStaticInit x; close
+    close
+  | .struct ms => do kindObj "struct"; key "members"; wArr ms wTStaticInit; close
+  | .union i x => do kindObj "union"; key "index"; wNat i; key "init"; wTStaticInit x; close
+
 def wBody (b : FunctionBody) : EncM Unit := do
   openObj "params"
   wArr b.params fun p => do
@@ -239,6 +252,10 @@ def encodeStringAux (p : Program) : String × Nat × Option String :=
     -- Optional too, omitted when empty: the other names of the symbols.
     if !p.sharedGlobals.isEmpty then key "sharedGlobals"; wArr p.sharedGlobals wGlobal
     if !p.sharedFunctions.isEmpty then key "sharedFunctions"; wArr p.sharedFunctions wFunction
+    -- Optional too, omitted when no object has an initialiser.
+    if p.globalInits.any (·.isSome) then key "globalInits"; wArr p.globalInits (wOpt wTStaticInit)
+    if p.sharedGlobalInits.any (·.isSome) then
+      key "sharedGlobalInits"; wArr p.sharedGlobalInits (wOpt wTStaticInit)
     if p.earlyAtomics then key "earlyAtomics"; wBool true
     close
   let ((), st) := body.run { ldFormat := p.target.floatFormat .longDouble }
@@ -250,8 +267,17 @@ def encodeStringAux (p : Program) : String × Nat × Option String :=
 
 
 /-- The encoding of a typed source tree as text, refused as
-`Ast.JsonCodec.encodeChecked` refuses a program. -/
+`Ast.JsonCodec.encodeChecked` refuses a program, and refused as well when
+the tree's target is not a built-in target in every fact
+(`Target.sameFacts`, as `Env.toJson` checks): the target is written by
+name, and decoding gives the built-in target of that name. -/
 def encodeChecked (t : Program) : Except String String :=
+  match Target.byName? t.target.name with
+  | none => .error s!"cannot encode the target '{t.target.name}', which is not a built-in target"
+  | some b =>
+  if !b.sameFacts t.target then
+    .error s!"cannot encode the target '{t.target.name}', which differs from the built-in target of that name"
+  else
   let (s, d, bad) := encodeStringAux t
   if let some why := bad then .error s!"cannot encode {why}" else
   let lim : Json.Limits := {}
@@ -272,6 +298,7 @@ partial def decExpr (j : Json) : DecM Expr := do
   let fs ← match k with
     | "paren" => fields j "an expression" (ks #["e"])
     | "sizeofExpr" => fields j "an expression" (ks #["operand", "value"])
+    | "vlaSizeofExpr" => fields j "an expression" (ks #["operand", "size", "evaluate"])
     | "var" => fields j "an expression" (ks #["v"])
     | "intConst" => fields j "an expression" (ks #["value"])
     | "floatConst" => fields j "an expression" (ks #["bits"])
@@ -336,6 +363,7 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
   match k with
   | "paren" => return .paren (← e "e")
   | "sizeofExpr" => return .sizeofExpr (← e "operand") (← e "value")
+  | "vlaSizeofExpr" => return .vlaSizeofExpr (← e "operand") (← e "size") (← bool "evaluate")
   | "var" => return .var (← fld fs "v" decVarRef)
   | "intConst" => return .intConst (← fld fs "value" decInt)
   | "floatConst" => return .floatConst (← fld fs "bits" (decFloatBits ty))
@@ -517,6 +545,31 @@ partial def decStmt (j : Json) : DecM Stmt := do
   | k => within ".kind" (fail s!"unknown statement kind \"{k}\"")
 end
 
+/-- A typed static initialiser (`wTStaticInit`). -/
+partial def decTStaticInit (j : Json) : DecM StaticInit := do
+  let w := "a typed static initialiser"
+  match ← kindOf j w with
+  | "zero" => let _ ← fields j w #["kind"]; return .zero
+  | "scalar" => let fs ← fields j w #["kind", "e"]; return .scalar (← fld fs "e" decExpr)
+  | "string" => let fs ← fields j w #["kind", "units"]; return .string (← fld fs "units" (decArrayOf decNat))
+  | "array" =>
+    let fs ← fields j w #["kind", "entries"]
+    return .array (← fld fs "entries" (decArrayOf fun e => do
+      let es ← fields e "an array entry" #["lo", "hi", "init"]
+      return (← fld es "lo" decNat, ← fld es "hi" decNat, ← fld es "init" decTStaticInit)))
+  | "struct" =>
+    let fs ← fields j w #["kind", "members"]; return .struct (← fld fs "members" (decArrayOf decTStaticInit))
+  | "union" =>
+    let fs ← fields j w #["kind", "index", "init"]
+    return .union (← fld fs "index" decNat) (← fld fs "init" decTStaticInit)
+  | k => within ".kind" (fail s!"unknown typed static initialiser kind \"{k}\"")
+
+/-- An optional typed static initialiser: `null` or one. -/
+def decOptTStaticInit (j : Json) : DecM (Option StaticInit) :=
+  match j with
+  | .null => pure none
+  | j => some <$> decTStaticInit j
+
 def decBody (j : Json) : DecM FunctionBody := do
   let fs ← fields j "a function body" #["params", "locals", "knr", "body"]
   return { params := ← fld fs "params" (decArrayOf decParam),
@@ -565,7 +618,7 @@ def decode (j : Json) : Except DecError Program := do
   let m : DecM Program := do
     let fs ← fieldsOpt j "a program" #["format", "version", "target", "files", "types", "composites",
       "enums", "globals", "functions", "strings", "typedefs"] #["fileAsms", "builtins", "pragmas",
-      "sharedGlobals", "sharedFunctions", "earlyAtomics"]
+      "sharedGlobals", "sharedFunctions", "globalInits", "sharedGlobalInits", "earlyAtomics"]
     let targetName ← fld fs "target" decStr
     let some target := Target.byName? targetName
       | within ".target" (fail s!"unknown target \"{targetName}\"")
@@ -591,8 +644,16 @@ def decode (j : Json) : Except DecError Program := do
           if id ≥ enums.size then
             within s!".types[{i}].id" (fail s!"enum index {id} is out of range")
         | _ => pure ()
-      return { target, composites, enums,
-               globals := ← fld fs "globals" (decArrayOf decGlobal),
+      let globals ← fld fs "globals" (decArrayOf decGlobal)
+      let sharedGlobals ← fldD fs "sharedGlobals" #[] (decArrayOf decGlobal)
+      -- One initialiser (or `null`) per object, or none at all when no
+      -- object has one.
+      let inits (k : String) (n : Nat) : DecM (Array (Option StaticInit)) := do
+        let is ← fldD fs k #[] (decArrayOf decOptTStaticInit)
+        if is.isEmpty then return Array.replicate n none
+        if is.size != n then within s!".{k}" (fail s!"{is.size} initialisers for {n} objects")
+        return is
+      return { target, composites, enums, globals,
                functions := ← fld fs "functions" (decArrayOf decFunction),
                strings := ← fld fs "strings" (decArrayOf decStringData),
                typedefs := ← fld fs "typedefs" (decArrayOf decTypedef),
@@ -600,8 +661,10 @@ def decode (j : Json) : Except DecError Program := do
                builtins := ← fldD fs "builtins" #[] (decArrayOf fun v =>
                  match builtinOfJson v (ignoreUnknown := true) with | .ok d => pure d | .error e => fail e),
                pragmas := ← fldD fs "pragmas" #[] (decArrayOf decPragma),
-               sharedGlobals := ← fldD fs "sharedGlobals" #[] (decArrayOf decGlobal),
+               sharedGlobals,
                sharedFunctions := ← fldD fs "sharedFunctions" #[] (decArrayOf decFunction),
+               globalInits := ← inits "globalInits" globals.size,
+               sharedGlobalInits := ← inits "sharedGlobalInits" sharedGlobals.size,
                earlyAtomics := ← fldD fs "earlyAtomics" false decBool }
   m { types := #[], files := #[] }
 

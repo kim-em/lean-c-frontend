@@ -133,6 +133,7 @@ partial def expr (f : Renaming) : TypedSource.Expr → TypedSource.Expr
 partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
   | .paren e => .paren (expr f e)
   | .sizeofExpr o v => .sizeofExpr (expr f o) (expr f v)
+  | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (expr f o) (expr f sz) ev
   | .var (.global s n) => .var (.global (f.sym s) n)
   | .stringLit s => .stringLit (f.sym s)
   | n@(.var (.local _)) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst ..)
@@ -202,6 +203,14 @@ partial def stmt (f : Renaming) : TypedSource.Stmt → TypedSource.Stmt
   | .asm a outs ins => .asm a (outs.map (expr f)) (ins.map (expr f))
   | s => s
 end
+
+/-- `Symbols.staticInit`, on a typed initialiser. -/
+partial def staticInit (f : Renaming) : TypedSource.StaticInit → TypedSource.StaticInit
+  | .scalar e => .scalar (expr f e)
+  | .array es => .array (es.map fun (lo, hi, x) => (lo, hi, staticInit f x))
+  | .struct ms => .struct (ms.map (staticInit f))
+  | .union i x => .union i (staticInit f x)
+  | x => x
 
 end Typed
 
@@ -459,12 +468,28 @@ def resolveSymbols : ElabM Unit := do
   -- names that share it are kept apart.
   let mut sharedGlobals := #[]
   let mut sharedFunctions := #[]
+  -- The typed initialisers follow their objects.
+  let typedInits := (← get).typedInits.fold (init := ({} : Std.HashMap Nat TypedSource.StaticInit))
+    fun m i ti => m.insert i (Symbols.Typed.staticInit f ti)
+  let mut sharedTypedInits : Std.HashMap Nat TypedSource.StaticInit := {}
+  let mut keptTypedInits := typedInits
   if !dropG.isEmpty then
+    keptTypedInits := {}
+    let mut kept := 0
+    let mut shared := 0
+    for i in [0:globals.size] do
+      if dropG.contains i then
+        if let some ti := typedInits[i]? then sharedTypedInits := sharedTypedInits.insert shared ti
+        shared := shared + 1
+      else
+        if let some ti := typedInits[i]? then keptTypedInits := keptTypedInits.insert kept ti
+        kept := kept + 1
     sharedGlobals := (globals.zipIdx.filter fun (_, i) => dropG.contains i).map (·.1)
     globals := (globals.zipIdx.filter fun (_, i) => !dropG.contains i).map (·.1)
   if !dropF.isEmpty then
     sharedFunctions := (functions.zipIdx.filter fun (_, i) => dropF.contains i).map (·.1)
     functions := (functions.zipIdx.filter fun (_, i) => !dropF.contains i).map (·.1)
-  set { (← get) with globals, functions, strings, fresh, folds, constants, sharedGlobals, sharedFunctions }
+  set { (← get) with globals, functions, strings, fresh, folds, constants, sharedGlobals, sharedFunctions,
+                     typedInits := keptTypedInits, sharedTypedInits }
 
 end LeanCFrontend.Elab

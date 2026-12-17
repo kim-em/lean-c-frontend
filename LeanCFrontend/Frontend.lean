@@ -786,20 +786,53 @@ where
     return ({ diagnostics := diags ++ TokenOrigins.annotate origins (ds ++ pds), tu := some tu,
               systemFiles := sys, tokens := toks, origins }, origins)
 
-/-- Preprocess, parse and elaborate a file. Elaboration runs only when
-parsing produced no errors. The declarations get their provenance
-(`annotateProvenance`). -/
-def elaborateFile (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String) :
-    IO (Array Diagnostic × Option Ast.Program) := do
+/-- Preprocess, parse and type a file (`Elab.typeTranslationUnit`): the
+typed source tree, whose declarations get their provenance and
+scopes (`annotateProvenanceTyped`, `annotateScopesTyped`), and the diagnostics. Typing runs only when
+parsing produced no errors. `elaborateFile` is this, then `finishFile`. -/
+def typeFile (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String) :
+    IO (Array Diagnostic × Option TypedSource.Program) := do
   let (r, origins) ← parseFile.parseFileWithOrigins env opts file
   -- After parsing, the tokens are needed only for the declarations'
-  -- provenance (`annotateProvenance`).
+  -- provenance and scopes (`annotateProvenanceTyped`, `annotateScopesTyped`).
   let diags := r.diagnostics
   let sys := r.systemFiles
   let some tu := r.tu | return (diags, none)
   if diags.any (·.severity == .error) then return (diags, none)
-  let (p, ds) := Elab.elaborate opts sys tu
+  let (t, ds) := Elab.typeTranslationUnit opts sys tu
   return (diags ++ TokenOrigins.annotate origins ds,
-    some (annotateScopes r.tokens tu (annotateProvenance r.tokens origins p)))
+    some (annotateScopesTyped r.tokens tu (annotateProvenanceTyped r.tokens origins t)))
+
+/-- Lowering, after `typeFile` (`Elab.lowerOrReport`): the program, or for
+a `LowerError` (a frontend bug) an empty program and, when there is no
+error yet, the internal diagnostic `internal.lower`. -/
+def finishFile : Array Diagnostic × Option TypedSource.Program → Array Diagnostic × Option Ast.Program
+  | (ds, none) => (ds, none)
+  | (ds, some t) => let (p, ds) := Elab.lowerOrReport t ds; (ds, some p)
+
+/-- Preprocess, parse and elaborate a file: `typeFile`, then `finishFile`.
+Elaboration runs only when parsing produced no errors. The declarations get
+their provenance. The checker is not run. -/
+def elaborateFile (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String) :
+    IO (Array Diagnostic × Option Ast.Program) :=
+  finishFile <$> typeFile env opts file
+
+/-- `elaborateFile` is `finishFile` of `typeFile` on the same run. -/
+theorem elaborateFile_eq (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String) :
+    elaborateFile env opts file = finishFile <$> typeFile env opts file := rfl
+
+/-- **The file's program lowers its typed source tree**: a program that
+`finishFile` gives is `lower` of the tree, with typing's diagnostics,
+unless lowering failed (`internal.lower`, a frontend bug). -/
+theorem finishFile_lower {ds ds' : Array Diagnostic} {t : TypedSource.Program} {p : Ast.Program}
+    (h : finishFile (ds, some t) = (ds', some p)) :
+    (TypedSource.lower t = .ok p ∧ ds' = ds) ∨ ∃ e, TypedSource.lower t = .error e := by
+  simp only [finishFile, Elab.lowerOrReport] at h
+  split at h
+  · rename_i q hq
+    simp only [Prod.mk.injEq, Option.some.injEq] at h
+    exact .inl ⟨by rw [hq, h.2], h.1.symm⟩
+  · rename_i e he
+    exact .inr ⟨e, he⟩
 
 end LeanCFrontend

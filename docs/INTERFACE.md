@@ -268,7 +268,13 @@ is the rest: an error from typing is returned as it is; otherwise
 `lower`, whose failure is the internal diagnostic `internal.lower` (a
 frontend bug) after the warnings, then `Check.checkWellTyped`, whose
 failure is `internal.check` as before; on success the program, with
-typing's warnings. Lowering reports no diagnostic of its own. By
+typing's warnings. Lowering reports no diagnostic of its own. The
+declarations' provenance and scopes (`Ast.DeclLoc.provenance`,
+`scopeStart`, `scopeEnd`) are typing's last step, on the tree
+(`annotateProvenanceTyped`, `annotateScopesTyped`, from the tokens and the
+syntax tree), and `lower` copies declaration locations as they are: so
+the program the theorems below speak of is the annotated one, the program
+an entry point returns. By
 definition (`elaborate_eq`, `elaborateBytes_eq`, `elaborateIO_eq`,
 `elaborateBytesIO_eq`, `elaborateBytesWith_eq`, `elaboratePreprocessed_eq`)
 each `elaborate` form is `finishTyped` of its `typeSource` form, and the
@@ -292,7 +298,12 @@ same environment. `lean-cfront --emit=typed-json` prints the tree
 
 **Lower-level entry points.** `LeanCFrontend.elaborateFile` (a probed
 `ExternalCpp.CheckedEnv`, options and a file name; it runs either
-preprocessor, as `--cpp=` selects, and not the checker),
+preprocessor, as `--cpp=` selects, and not the checker), which is
+`LeanCFrontend.typeFile` (preprocessing, parsing and typing, giving the
+diagnostics and the typed source tree) then `LeanCFrontend.finishFile`
+(lowering, `internal.lower` on failure), by `elaborateFile_eq`; the
+theorem `finishFile_lower` states that a program `finishFile` gives is
+`lower` of the tree, with typing's diagnostics, unless lowering failed,
 `LeanCFrontend.parseFile`, `LeanCFrontend.preprocessFile`, and
 `InternalCpp.runPure` (the built-in preprocessor alone on an `Env`).
 

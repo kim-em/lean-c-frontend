@@ -55,6 +55,7 @@ inductive ExprNode where
   position of `e`, and lowering drops it. -/
   | paren (e : Expr)
   | sizeofExpr (operand value : Expr)
+  | vlaSizeofExpr (operand size : Expr) (evaluate : Bool)
   | var (v : VarRef)
   | intConst (value : Int)
   | floatConst (v : FloatBits)
@@ -178,6 +179,27 @@ def paren (e : Expr) (s : Span) : Expr := .mk (.paren e) e.ty e.cat e.loc s
 
 end Expr
 
+/-- The initialiser of an object with static storage, typed as written
+(`Program.globalInits`): its structure is the initialiser with designators
+and brace elision resolved, and each scalar is the typed expression
+(converted to the subobject's type) whose value typing evaluates into the
+object's `Ast.GlobalInit`. -/
+inductive StaticInit where
+  /-- Not explicitly initialised, or by empty braces. -/
+  | zero
+  /-- A scalar, or a whole structure or union, as written. -/
+  | scalar (e : Expr)
+  /-- A character array initialised from a string literal's code units. -/
+  | string (units : Array Nat)
+  /-- An array: the initialised elements, as disjoint inclusive ranges
+  `(lo, hi, init)` in increasing order. -/
+  | array (entries : Array (Nat × Nat × StaticInit))
+  /-- A structure: one initialiser per member, in member order. -/
+  | struct (members : Array StaticInit)
+  /-- A union: the member initialised, by index, and its initialiser. -/
+  | union (index : Nat) (init : StaticInit)
+  deriving Repr, Inhabited, BEq
+
 /-- As `Ast.FunctionBody`, with a typed body. -/
 structure FunctionBody where
   params : Array Ast.Param
@@ -224,6 +246,11 @@ structure Program where
   pragmas : Array Pragma := #[]
   sharedGlobals : Array Ast.GlobalVar := #[]
   sharedFunctions : Array FunctionDecl := #[]
+  /-- The typed initialiser of each object of `globals`, in order (`none`
+  for an object without one). -/
+  globalInits : Array (Option StaticInit) := #[]
+  /-- The typed initialiser of each object of `sharedGlobals`, in order. -/
+  sharedGlobalInits : Array (Option StaticInit) := #[]
   /-- Whether some atomic structure or union type was formed while its
   base was incomplete: its layout is recorded as size and alignment 0, and
   lowering gives every such type its final layout (`Link.fixAtomics`). -/

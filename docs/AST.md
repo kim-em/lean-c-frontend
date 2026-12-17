@@ -4468,7 +4468,22 @@ constructors, with the same fields and meaning, and in addition:
   operand as written (typed, not evaluated) and `value`, the AST
   expression `sizeof` gives (`sizeofType`, or `vlaSizeof` with the
   operand's evaluation where 6.5.3.4p2 needs it), whose type, category and
-  position the node has.
+  position the node has (a `sizeof` of an expression of fixed size);
+- `vlaSizeofExpr (operand size evaluate)`: `sizeof` of an expression of
+  variable length array type, with the operand as written (typed), the
+  size expression (as `vlaSizeof`'s) and whether the operand is evaluated
+  (6.5.3.4p2; not when its evaluation would only read a pointer,
+  `Elab.trivialSizeofOperand`). The operand is stored once: lowering
+  builds its evaluation. Its type is `size_t`, an rvalue.
+
+`Program.globalInits` and `sharedGlobalInits`, aligned with `globals` and
+`sharedGlobals`, keep each object's static initialiser typed, as written
+(`TypedSource.StaticInit`: `zero`, `scalar e`, `string`, `array` of
+disjoint index ranges `(lo, hi, init)`, `struct`, `union`; designators and
+brace elision resolved, each scalar the typed expression converted to its
+subobject's type, with its parentheses, `sizeof` operands and typedef
+names), beside the `Ast.GlobalInit` typing evaluated from it (`none` for
+an object with no initialiser). Lowering reads only the evaluated form.
 
 Typedef names are kept as the AST keeps them (`QualType.written`,
 *Typedef names*). Compound assignments, increments and decrements and
@@ -4481,7 +4496,13 @@ operand's span.
 
 `lower` is total and structural (`TypedSource.Expr.toAst` and the
 functions beside it): each node becomes the AST node of the same name; a
-`paren` node becomes its operand and a `sizeofExpr` node its `value`.
+`paren` node becomes its operand, a `sizeofExpr` node its `value`, and a
+`vlaSizeofExpr` node `vlaSizeof` of its size, after a comma that
+evaluates the operand (converted to `void`) when `evaluate` is set.
+Typing's constant evaluator reads a cheaper lowering,
+`TypedSource.Expr.toAstConst`, which keeps the nodes it evaluates and
+replaces the operands it never reads by placeholders (so a constant does
+not cost the lowering of every subexpression again).
 `lower` reports no diagnostic about the program: every error and warning
 comes from typing, and `LowerError` (`internal.lower`, a frontend bug) is
 reserved for a tree that typing did not make. In this commit lowering
@@ -4494,6 +4515,15 @@ types) and the atomic builtin calls (their expansions, `__atomic_tmp`,
 `__atomic_val` and `libatomic` calls). Moving each to lowering is the
 rest of milestone 18 (`STATUS.md`).
 
+Two traversals read the tree (`TypedSource/Traverse.lean`): the
+*evaluation traversal*, `foldE`, `foldI` and `foldS`, visits what
+lowering keeps (through parentheses, a `sizeof`'s value and not its
+operand, a variable length array's `sizeof` operand only when it is
+evaluated), for analyses of what the program evaluates or refers to; the
+*source traversal*, `foldSrcE`, `foldSrcI` and `foldSrcS`, visits what is
+written (each `paren` node and the expression in it, each `sizeof`
+operand, not the value typing computed), for readers of the source.
+
 ### JSON
 
 `--emit=typed-json` writes the tree in the encoding of *JSON encoding*,
@@ -4505,9 +4535,18 @@ which `tests/json/run.sh` checks is up to date):
   AST's), and an AST decoder refuses the document, as the typed decoder
   refuses an AST document (`json.format`);
 - every expression has `span`, `[first, last]`, after `loc`;
-- the kinds `paren` (member `e`) and `sizeofExpr` (members `operand` and
-  `value`);
-- `target` is the target's name (`Target.byName?`), as in the AST's;
+- the kinds `paren` (member `e`), `sizeofExpr` (members `operand` and
+  `value`) and `vlaSizeofExpr` (members `operand`, `size` and `evaluate`);
+- `globalInits` and `sharedGlobalInits`, before `earlyAtomics`, when some
+  object has a typed static initialiser: an array aligned with `globals`
+  (`sharedGlobals`) of `null` or the initialiser (`kind` `zero`,
+  `scalar` with `e`, `string` with `units`, `array` with `entries` of
+  `lo`, `hi` and `init`, `struct` with `members`, `union` with `index` and
+  `init`);
+- `target` is the target's name (`Target.byName?`), as in the AST's; so
+  `encodeChecked` refuses a tree whose target is not a built-in one, or
+  differs from the built-in target of its name in some fact
+  (`Target.sameFacts`, as `Env.toJson` refuses such an environment);
 - `earlyAtomics: true` as the last member when it is set, absent otherwise.
 
 `TypedSource.JsonCodec.encodeString`, `encodeChecked`, `decodeString`

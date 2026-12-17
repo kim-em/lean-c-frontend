@@ -248,6 +248,11 @@ structure State where
   (`Program.sharedGlobals`, `Program.sharedFunctions`), set by
   `resolveSymbols` at the end. -/
   sharedGlobals : Array GlobalVar := #[]
+  /-- The typed initialiser of each object of `globals` that has one, by
+  index (`TypedSource.Program.globalInits`). -/
+  typedInits : Std.HashMap Nat TypedSource.StaticInit := {}
+  /-- The typed initialisers of `sharedGlobals`, by index. -/
+  sharedTypedInits : Std.HashMap Nat TypedSource.StaticInit := {}
   sharedFunctions : Array TypedSource.FunctionDecl := #[]
   /-- The file-scope `asm` statements, in order. -/
   fileAsms : Array Ast.FileAsm := #[]

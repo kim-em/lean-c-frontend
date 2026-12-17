@@ -273,13 +273,15 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
     let size := lay.size
     requireLongDouble e.loc base
     let vt := e.ty.valueType
+    -- The load, and the expansion of a libatomic one, have the span of
+    -- the object (`TypedSource.fillE`).
     if lockFreeObj (← get) e then
-      return mkE (.atomicLoad e .seqCst false) vt .rvalue e.loc
+      return mkE (.atomicLoad e .seqCst false) vt .rvalue e.loc e.span
     if !(← tempsAvailable e.loc) then return mkE (.conv .lvalue e false false) vt .rvalue e.loc e.span
     let tmp ← atomicTemp vt e.loc
     let c ← libatomicCall "__atomic_load"
       #[← sizeArg size e.loc, voidAddr e, voidAddr tmp, orderArg .seqCst e.loc] e.loc
-    return mkE (.comma c (readLvalue tmp)) vt .rvalue e.loc
+    return TypedSource.fillE e.span (mkE (.comma c (readLvalue tmp)) vt .rvalue e.loc)
   | ty =>
     if e.cat == .lvalue then
       requireLongDouble e.loc ty
@@ -297,7 +299,7 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
       if let .bitField _ c i := e.node then
         let s ← get
         if let some ot := (s.composites[c]?.bind (·.members[i]?)).bind (bitFieldOwnType s) then
-          let v? : Option Int := match namedConstant s e.toAst with
+          let v? : Option Int := match namedConstant s e.toAstConst with
             | some (.scalar (.mk (.intConst v) _ _ _)) => some v
             | some .zero => some 0
             | _ => none
@@ -305,7 +307,7 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
             return mkE (.intConst v) (if ot == ty then vt else .ofType ot) .rvalue e.loc
       if (ty.isArithmetic || ty matches .nullptr) && !(e.node matches .bitField ..) then
         let s ← get
-        let n? : Option ExprNode := match namedConstant s e.toAst with
+        let n? : Option ExprNode := match namedConstant s e.toAstConst with
           | some (.scalar (.mk n@(.intConst _) _ _ _))
           | some (.scalar (.mk n@(.floatConst _) _ _ _))
           | some (.scalar (.mk n@(.complexConst ..) _ _ _)) => some (TypedSource.ExprNode.ofAst n)
@@ -469,7 +471,7 @@ def isNullPointerConstant (e : AExpr) : ElabM Bool := do
   let e := stripPointerIdentityCasts e
   let s ← get
   let isZero (x : AExpr) : Bool :=
-    x.ty.ty.isInteger && (match (evalIntConstExpr s x.toAst).run false with
+    x.ty.ty.isInteger && (match (evalIntConstExpr s x.toAstConst).run false with
       | .ok (0, _) => true
       | _ => false)
   if isZero e then return true

@@ -78,6 +78,7 @@ partial def markE : Expr → Expr
 partial def markN : ExprNode → ExprNode
   | .paren e => .paren (markE e)
   | .sizeofExpr o v => .sizeofExpr o (markE v)
+  | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (if ev then markE o else o) (markE sz) ev
   | n@(.var _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst _ _) | n@(.stringLit _)
   | n@(.atomicFence _) | n@(.atomicSignalFence _) | n@(.sizeofType ..) | n@(.alignofType ..) => n
   | .conv k e c fe => .conv k (markE e) c fe
@@ -180,6 +181,9 @@ where
   nodeM (g : Array Stmt → m (Array Stmt)) (ob : String → m Unit) : ExprNode → m ExprNode
     | .paren e => return .paren (← exprM g ob e)
     | .sizeofExpr o v => return .sizeofExpr o (← exprM g ob v)
+    | .vlaSizeofExpr o sz ev => do
+      let o ← if ev then exprM g ob o else pure o
+      return .vlaSizeofExpr o (← exprM g ob sz) ev
     | n@(.var _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst _ _) | n@(.stringLit _)
     | n@(.atomicFence _) | n@(.atomicSignalFence _) | n@(.sizeofType ..) | n@(.alignofType ..) => pure n
     | .conv k e c fa => return .conv k (← exprM g ob e) c fa

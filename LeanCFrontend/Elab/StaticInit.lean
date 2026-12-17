@@ -76,6 +76,7 @@ partial def hasSideEffects (e : AExpr) : Bool :=
   e.ty.quals.volatile ||
   match e.node with
   | .paren x | .sizeofExpr _ x => hasSideEffects x
+  | .vlaSizeofExpr x sz ev => (ev && hasSideEffects x) || hasSideEffects sz
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => false
   -- Taking the address of a volatile object (or its decay) does not
@@ -477,7 +478,7 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
       let (im, _) := (← evalArith s y).toCpx f
       return .cpx re im
     | .conv .lvalue x _ _ =>
-      match namedConstant s x.toAst with
+      match namedConstant s x.toAstConst with
       | some (.scalar v) => return ← evalArith s (.ofAst v)
       | some .zero => return .cpx (.zero f) (.zero f)
       | _ => notC "an object's value"
@@ -530,7 +531,7 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
   | .conv .lvalue x _ _ =>
     if let .complexPart imag y := x.node then
       -- A part of a `constexpr` complex object.
-      match namedConstant s y.toAst, ← fmtOf e.ty.ty with
+      match namedConstant s y.toAstConst, ← fmtOf e.ty.ty with
       | some (.scalar v), _ =>
         match ← evalArith s (.ofAst v) with
         | .cpx re im => return .flt (if imag then im else re)
@@ -538,7 +539,7 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
       | some .zero, some f => return .flt (.zero f)
       | _, _ => notC "an object's value"
     else
-    match namedConstant s x.toAst, ← fmtOf e.ty.ty with
+    match namedConstant s x.toAstConst, ← fmtOf e.ty.ty with
     | some (.scalar v), _ => evalArith s (.ofAst v)
     | some .zero, some f => return .flt (.zero f)
     | some .zero, none => if e.ty.ty.isInteger then return .int 0 else notC "an object's value"
@@ -691,7 +692,7 @@ partial def ptrConstP (s : State) (e : AExpr) : PEval PtrConst :=
   -- A named constant: a `constexpr` pointer object or member (C23 6.6p7),
   -- which is null.
   | .conv .lvalue x _ _ =>
-    match namedConstant s x.toAst with
+    match namedConstant s x.toAstConst with
     | some (.scalar v) => ptrConstP s (.ofAst v)
     | some .zero => pure (.int 0)
     | _ => failure
@@ -711,12 +712,12 @@ partial def ptrConstP (s : State) (e : AExpr) : PEval PtrConst :=
   -- width), as GCC converts (so `(void *)((unsigned __int128)1 << 64)` is
   -- null).
   | .conv .intToPointer x _ _ =>
-    match (evalIntConst s x.toAst).run false with
+    match (evalIntConst s x.toAstConst).run false with
     | .ok (v, _) => pure (.int (v % (2 ^ (8 * s.target.pointer.size) : Nat)))
     | .error _ => failure
   | .ptrAdd p i sz sub => do
     let pc ← ptrConstP s p
-    match pc, (evalIntConst s i.toAst).run false with
+    match pc, (evalIntConst s i.toAstConst).run false with
     | .addr sym o, .ok (k, _) =>
       return .addr sym (if sub then o - k * sz else o + k * sz)
     | .int v, .ok (k, _) =>
@@ -769,7 +770,7 @@ constants it reads (C23 `constexpr`) replaced by their values: a constant
 that reads no object (`Check.asmSymbolicImm`). -/
 partial def foldPtrConds (s : State) (e : AExpr) : AExpr :=
   let re (n : ExprNode) : AExpr := .mk n e.ty e.cat e.loc e.span
-  let int (x : AExpr) : AExpr := match (evalIntConst s x.toAst).run false with
+  let int (x : AExpr) : AExpr := match (evalIntConst s x.toAstConst).run false with
     | .ok (v, _) => .mk (.intConst v) x.ty.unqual .rvalue x.loc x.span
     | .error _ => x
   match e.node with
@@ -779,7 +780,7 @@ partial def foldPtrConds (s : State) (e : AExpr) : AExpr :=
   | .addrOf x => re (.addrOf (foldLvalue x))
   | .conv .intToPointer x c fa => re (.conv .intToPointer (int x) c fa)
   | .conv .lvalue x _ _ =>
-    match namedConstant s x.toAst with
+    match namedConstant s x.toAstConst with
     | some (.scalar v) => foldPtrConds s (.ofAst v)
     | some .zero => re (.conv .nullToPointer (.mk (.intConst 0) (.ofType (.int .int)) .rvalue e.loc e.span) false false)
     | _ => e
@@ -896,6 +897,15 @@ def staticScalar (s : State) (t : QualType) (e : AExpr) : StaticM AExpr := do
     | none => throw (e.loc, "init.not-constant", "initializer element is not constant")
   else
     throw (e.loc, "init.not-constant", "initializer element is not a constant")
+
+/-- A resolved initialiser as written, typed (`TypedSource.StaticInit`). -/
+partial def ITree.typed : ITree → TypedSource.StaticInit
+  | .none | .empty _ => .zero
+  | .expr e _ _ => .scalar e
+  | .string units _ => .string units
+  | .arr entries => .array (entries.map fun (lo, hi, t) => (lo, hi, t.typed))
+  | .struct members => .struct (members.map (·.typed))
+  | .uni idx v => .union idx v.typed
 
 /-- Convert a resolved initialiser of an object of type `t` with static
 storage to the typed form, folding every scalar. -/
@@ -1432,7 +1442,7 @@ partial def constexprProblem (s : State) (t : QualType) (bf : Option Ast.BitFiel
     else if t.ty.isInteger then
       if !src.ty.ty.isInteger then
         some (e.loc, "'constexpr' integer initializer is not an integer constant expression")
-      else match (evalIntConst s src.toAst).run false with
+      else match (evalIntConst s src.toAstConst).run false with
         | .error _ => some (e.loc, "'constexpr' integer initializer is not an integer constant expression")
         | .ok (_, true) => some (e.loc, "integer overflow in 'constexpr' initializer")
         | .ok (v, false) =>

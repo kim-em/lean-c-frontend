@@ -218,7 +218,7 @@ def constValue (e : AExpr) (what : String) : ElabM Int := do
   let s ← get
   if !e.ty.ty.isInteger then
     fail e.loc "const.not-integer" s!"{what} must have integer type"
-  match (evalIntConstExpr s e.toAst).run false with
+  match (evalIntConstExpr s e.toAstConst).run false with
   | .ok (v, ovf) =>
     if ovf then warn e.loc "const.overflow" "integer overflow in constant expression"
     else recordFold e v
@@ -1611,7 +1611,7 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
         if !x.ty.ty.isInteger then
           fail pos "decl.array-size-type" "size of array has non-integer type"
         let s ← get
-        match (evalIntConstExpr s x.toAst).run false with
+        match (evalIntConstExpr s x.toAstConst).run false with
         | .error (.divByZero p) => fail p "const.div-by-zero" "division by zero in the array size"
         | .ok (_, true) =>
           -- GCC does not treat a size whose evaluation overflows as an

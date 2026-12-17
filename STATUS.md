@@ -830,7 +830,9 @@ requirement `hardwarefloat`).
   redeclares a file-scope object, a reference resolves to the file-scope
   declarations again. An implicit declaration of a function has neither
   (its binding is at file scope, as in GCC). The entry points set it from the tokens and the
-  syntax tree (`annotateScopes`, after `annotateProvenance`); `lean-cfront`
+  syntax tree (`annotateScopes`, after `annotateProvenance`; since the
+  staged split, `annotateScopesTyped` on the typed source tree, at the end
+  of typing); `lean-cfront`
   sets it for every output. None at file scope, and in a program from
   `Elab.elaborate` alone. New: `Member.alignas` and `Member.gnuAligned :
   Option Nat` (JSON `"alignas":N`, `"gnuAligned":N`, omitted when none),
@@ -1135,11 +1137,26 @@ requirement `hardwarefloat`).
   write the tree in the format `cfrontend/typed-source`
   (docs/typed-source.schema.json). New diagnostics: `internal.lower` and
   `internal.typed-json-roundtrip` (frontend bugs). The tree keeps
-  parentheses (`paren`), spans and `sizeof` operands (`sizeofExpr`),
-  besides the typedef names, compound assignments and statement
-  expressions that the AST already kept; designated initialisers,
-  variably modified declarators, `typeof` operands and atomic builtin
-  calls are still in their lowered forms in it, and will change. Inside
+  parentheses (`paren`, a call's designator included), spans and
+  `sizeof` operands (`sizeofExpr`, and `vlaSizeofExpr` with whether the
+  operand is evaluated), and static initialisers typed as written
+  (`globalInits`, `sharedGlobalInits`), besides the typedef names,
+  compound assignments and statement expressions that the AST already
+  kept. `encodeChecked` refuses a tree whose target is not the built-in
+  one of its name. `elaborateFile` is `typeFile` then `finishFile`
+  (`elaborateFile_eq`, `finishFile_lower`). `tests/staged/run.sh` checks
+  the AST JSON, diagnostics and exit status on the corpus against hashes
+  recorded from main before the split (tests/staged/oracle.txt).
+  Known gaps, still in their lowered forms in the tree, and to change
+  (the wrapper-node and per-construct steps that follow): designated
+  initialisers, variably modified declarators, `typeof` operands, atomic
+  builtin calls, `_Generic` selections (the tree has the selected
+  association, not a selection node), builtin calls that are not atomic
+  (`__builtin_expect` and the like, kept only as what they lower to),
+  compound assignment to an atomic object (its atomic expansion, not
+  the operator), block-scope typedef declarations (no declaration node),
+  and positional initialisers (their `__initv` temporaries made at
+  typing, not deferred to lowering). Inside
   the library, `Elab.elaborateFull` is now `Elab.typeFull` then
   `Elab.lowerOrReport`; `Elab.AExpr` is `TypedSource.Expr` (the
   elaborator's state holds typed bodies), and the `elaborate` phase of
