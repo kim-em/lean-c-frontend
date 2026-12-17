@@ -441,7 +441,12 @@ GNU extensions required for glibc and common code:
     in the same unit by the exact documented helper template for that
     builtin (reserved name, signature and body); the elaborator checks
     that, and recognises the call, before the profile check, so the
-    ordinary-function case passes `--reject=stmt-expr` too.
+    ordinary-function case passes `--reject=stmt-expr` too. Only these
+    templates are exceptions: an operand that the printer wraps in its
+    own `__lcf_fenv_r` wrapper (a discarded division `(a / b, x)` under
+    `FENV_ACCESS ON`, `docs/AST.md`) still yields a statement expression
+    the profile rejects, so the `--reject=stmt-expr` round trip is not
+    promised for such operands, and a fixture asserts that rejection.
     The wrapper keeps the builtin's value, and its parent decides whether
     the value is used, as in `return __builtin_elementwise_minimum(a, b)
     && f();` under `FENV_ACCESS ON`, where the result decides whether
@@ -1050,7 +1055,9 @@ bug.
   elementwise builtin in a variably modified parameter bound that is
   printed in the declarator of an external-linkage inline-only
   definition has no valid lowering, and `--emit=c` refuses it
-  (milestone 16). The lowering follows the bound's actual printing
+  (milestone 16); so does an elementwise builtin operand that creates
+  a compound literal of the enclosing block, whose lifetime a template
+  would shorten (milestone 16). These two are the emitted-C refusals. The lowering follows the bound's actual printing
   location: bounds the printer moves into the body (a K&R definition's,
   or an adjusted array parameter's outermost bound, `docs/AST.md`) use
   the in-place template instead.
@@ -1286,7 +1293,10 @@ output, whatever the scheduling of parallel elaboration.
   that a later diagnostic such as a duplicate case cannot take
   precedence) need their facts even when elaboration fails, so
   `elaboratePinned`'s failure result carries the pre-elaboration facts
-  as well as elaboration's diagnostic. The
+  as well as elaboration's diagnostic. Fact collection, the strict pass
+  included, is part of the shared replay path, so `elaborateBytes` on
+  the returned `Env` regenerates the same facts, and the save-and-load
+  fixture compares a nonempty fact. The
   exact list of facts and their encoding are agreed with the compiler
   before they are published, as the producer-first rule requires. `include_c` is built on it, and so is
   `lean-verified-c-compiler`'s pinned-environment `lean-cc -c` mode
@@ -1306,7 +1316,11 @@ output, whatever the scheduling of parallel elaboration.
   record is a public operation, so that an independent checker such as
   `verified_extern`'s can reopen them (a `[from verified_extern]`
   request). The record revalidation that the Lake hook uses is public
-  too: the full replay of every recorded lookup, misses included, with
+  too: it first checks the manifest's identity and compares the frozen
+  record with the current expected record (a manifest-only change, such
+  as a `-D` value, changes the AST without changing any file or lookup;
+  Lake tracks the manifest as an input, but a checker reopening an
+  imported `.olean` does not), then the full replay of every recorded lookup, misses included, with
   canonical identities and effective query answers compared as well as
   bytes, without elaborating (a bytes-only check would approve a record
   after an earlier search directory gained a shadowing header). It is
@@ -1388,8 +1402,8 @@ for this repository go under `tests/` (Apache-2.0).
      features it supports (not a gate on this repository's milestones);
    - the interpreter: the elaborated AST run by `Interp`;
    - the round trip: `lean-cfront --emit=c` followed by `gcc -O0`
-     (except for the parameter-bound case that `--emit=c` refuses,
-     *Outputs*, whose fixture expects that refusal).
+     (except for the two cases that `--emit=c` refuses, *Outputs*,
+     whose fixtures expect that refusal).
 
    The observations (stdout and exit code) must be permitted by the
    interpreter's set, and must agree among GCC, the core (where it runs)
@@ -1450,9 +1464,9 @@ for this repository go under `tests/` (Apache-2.0).
      (file hashes and system-header context) and per-declaration typedef
      spellings, which the printer expands. JSON and frozen literals keep
      exact equality of all of them. The printer has
-     no special mode for this test. The parameter-bound case that
-     `--emit=c` refuses (*Outputs*) is exempt from the emitted-C checks
-     here; its fixture asserts the diagnostic, and JSON still round-trips.
+     no special mode for this test. The two cases that `--emit=c`
+     refuses (*Outputs*) are exempt from the emitted-C checks here; their
+     fixtures assert the diagnostic, and JSON still round-trips.
    - `decode (encode p) = p` on every corpus program.
    - The `--emit=c` output always re-parses without diagnostics.
 7. **Robustness.**
@@ -1753,8 +1767,8 @@ work in other repositories, so they take priority within its plan.
     - with the elementwise builtins, each is differentially tested
       against the Clang bundled with the pinned Lean toolchain (the
       reference for programs that use them), and the `--emit=c` round
-      trip runs under GCC (except the refused parameter-bound case,
-      which asserts its diagnostic and round-trips through JSON), with
+      trip runs under GCC (except the two refused cases, *Outputs*,
+      which assert their diagnostic and round-trip through JSON), with
       the AST round trip of Testing 6 and the textual fixed point (emitting the emitted C again gives identical
       text, helpers included, with either preprocessor). Signed
       zeros and NaNs are asserted against `lean-hardware-float`'s IEEE
@@ -1769,7 +1783,7 @@ work in other repositories, so they take priority within its plan.
         the file-scope `FENV_ACCESS` state, which the body can override;
         how the emitted entry evaluation keeps its state apart from the
         user body, with fixtures of both kinds where they differ;
-      - #195 (Testing 3 and 4): the bundled Clang oracle for units using
+      - #195 (Testing 2, 3 and 4): the bundled Clang oracle for units using
         the builtins also covers their unrelated GNU constructs, where
         the compilers disagree (`sizeof((0, s.f))` for an
         `unsigned f : 3` bit-field: GCC 1, as `docs/AST.md` specifies,
