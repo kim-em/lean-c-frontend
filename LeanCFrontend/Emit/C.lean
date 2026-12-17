@@ -153,6 +153,10 @@ structure Ctx where
   have a `const` subobject: declared with an initialiser at the point of
   their initialisation, since assigning to them is invalid. -/
   declAtInit : Std.HashSet String := {}
+  /-- The compound literals of `__sync_val_compare_and_swap` that the
+  function's output prints as the builtin and does not declare
+  (`syncValCas?`): those referred to only by the pattern. -/
+  syncLits : Std.HashSet String := {}
   /-- Printing the body of a statement expression, which is one line: a
 pragma is printed as a `_Pragma` operator. -/
   oneLine : Bool := false
@@ -1704,10 +1708,11 @@ partial def peNode (e : Expr) : M (String × Bool) := do
     -- `__sync_val_compare_and_swap(p, o, n)`, as elaborated: the
     -- compare-exchange that writes back to its compound literal (holding
     -- `o`), then the literal's value.
-    if let some (_, obj, v, d) := syncValCas? a b then
-      let vt := obj.ty.ty.nonAtomic
-      return ← atomicCall "__sync_val_compare_and_swap"
-        [← addrE obj, ← argE (valOperand v vt), ← argE (valOperand d vt)]
+    if let some (n, obj, v, d) := syncValCas? a b then
+      if c.syncLits.contains n then
+        let vt := obj.ty.ty.nonAtomic
+        return ← atomicCall "__sync_val_compare_and_swap"
+          [← addrE obj, ← argE (valOperand v vt), ← argE (valOperand d vt)]
     wrap ((← withReader (Ctx.fenv ({ · with fenvSafe := false })) (peLeft e.node a)) ++ ", " ++ (← pe b).1)
   | .deref x sub =>
     if let some v := staticView? e then
@@ -2814,12 +2819,20 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
   for p in b.params do vars := vars.insert p.var.name p.var
   for v in b.locals do vars := vars.insert v.name v
   -- The compound literals of `__sync_val_compare_and_swap` are not
-  -- printed (`syncValCas?`), so not declared.
-  let syncLits := foldS (fun acc x => match x.node with
+  -- printed (`syncValCas?`), so not declared: those that nothing else
+  -- refers to (the pattern's literal and its one read), whose storage
+  -- nothing else can observe.
+  let (pats, uses) := foldS (fun (acc : Array String × Std.HashMap String Nat) x =>
+      let (pats, uses) := acc
+      let bump (n : String) := uses.insert n (uses.getD n 0 + 1)
+      match x.node with
       | .comma a b' => match syncValCas? a b' with
-        | some (n, _) => acc.push n
+        | some (n, _) => (pats.push n, uses)
         | none => acc
-      | _ => acc) (fun acc _ => acc) (#[] : Array String) b.body
+      | .var (.local n) | .compoundLit n _ => (pats, bump n)
+      | _ => acc) (fun acc _ => acc) (#[], {}) b.body
+  let syncLits : Std.HashSet String :=
+    pats.foldl (fun s n => if uses.getD n 0 == 2 then s.insert n else s) {}
   for n in syncLits do vars := vars.erase n
   let cn (n : String) : String := names.getD n (mangle n)
   -- Variably modified parameters: their bounds are set by the leading
@@ -3000,7 +3013,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
   -- (Without operations with the `fenvAccess` flag, the body is printed
   -- without the pragma's state; `Ctx.fenvFn`.)
   let fenvFn := c.fenvFn && (Elab.Fenv.anyFlagged #[b.body] || b.params.any (·.fenvAccess))
-  withReader (fun c => { c with locals := names, localVars := vars, lastParam, declAtInit, inlineOnly, fenvFn }) do
+  withReader (fun c => { c with locals := names, localVars := vars, lastParam, declAtInit, inlineOnly, fenvFn, syncLits }) do
     let c ← read
     let (locals, body) := match b.body with
       | .block ls ss => (ls, ss)

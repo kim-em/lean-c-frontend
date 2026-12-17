@@ -378,6 +378,27 @@ def writeBackEmitNames : TestCase :=
         (some (.block #["y", "x", "__lcf_cas_p"] #[set yL (ic 5), set xL (ic 5), set pL (ic 3),
           .expr (e (.conv .toVoid cas false false) (ty .void)), .ret (some (rd yL))]))]) "exit 3" }
 
+/-- `__sync_val_compare_and_swap`'s comma `(cas, lit)` as `((cas, lit),
+lit)`: the literal is read again, so `--emit=c` must declare it, and
+print the inner comma as written, not as the builtin. -/
+def rereadLit (x : Expr) : Option Expr :=
+  match x with
+  | .mk (.comma a@(.mk (.atomicCompareExchange _ _ _ _ _ _ _ true) _ _ _) b) t cat l =>
+    some (.mk (.comma (.mk (.comma a b) t cat l) b) t cat l)
+  | _ => none
+
+/-- `--emit=c` prints `__sync_val_compare_and_swap`'s pattern as the
+builtin, without declaring its compound literal, only when nothing else
+reads the literal. -/
+def syncValLiteralReread : TestCase :=
+  { name := "--emit=c declares __sync_val_compare_and_swap's literal when something else reads it",
+    run := pure <|
+      let src := "long l = 5;\nint main(void) { long r; r = __sync_val_compare_and_swap(&l, 5, 6);\n" ++
+        "  return (int)(r * 10 + l); }\n"
+      let (p, ds) := elabSrc src
+      if !ds.isEmpty then some s!"diagnostics: {ds.toList.map (·.message)}"
+      else emitAgrees (rewriteIn rereadLit p "main") "exit 56" }
+
 /-- A write-back compare-exchange outside the pattern of
 `__sync_val_compare_and_swap` (decoded JSON could hold one): `--emit=c`
 prints it as a statement expression around that builtin, which writes the
@@ -551,6 +572,7 @@ def elabTests : List TestCase :=
    scaledFetchEmit,
    writeBackEmit,
    writeBackEmitOrder,
+   syncValLiteralReread,
    writeBackEmitNames,
    writeBackEmitVM,
    shape "__c11_atomic_fetch_add on an atomic pointer scales by the pointee's size"
