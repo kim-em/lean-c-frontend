@@ -111,10 +111,41 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
   *Available*. `__real__`/`__imag__` and `++`/`--` of an atomic complex
   object stay rejected. Calls and returns of complex values through the
   core are under *Waiting on*)
+- 15 (`long double`: the x87 80-bit extended format on `x86_64-linux`,
+  IEEE binary128 on `aarch64-linux`, from `lean-hardware-float`'s models,
+  and binary64 on `x86_64-linux-ldbl64`; literals checked against
+  `strtold`, conversions (those with `__int128` exact, never through
+  `double`), arithmetic, comparisons, constant folding and static
+  initialisers, `WellTyped`, the checker and its proof, the interpreter,
+  `--emit=c` and JSON, differentially tested against GCC on both targets
+  (`tests/ldbl128/run.sh` under qemu; `tests/interp/progs/x87_*.c`,
+  `tests/staticdata/long-double.c`, `tests/floatlit`); see *Available*,
+  "`long double` values (milestone 15)". `--reject=long-double` keeps its
+  whole contract (#79), and `long double _Complex` stays rejected)
 - 16 (embedding C in Lean: pinned environments and their records,
   `include_c` and the freeze, typedef names as a stable field,
   declaration provenance with file hashes, and the optional elementwise
   builtins; see *Available*)
+- 17 (source fidelity: tokens with spelling ranges and expansion chains
+  from the built-in preprocessor, ranges in the preprocessed text and
+  presumed lines from the external one, first and last tokens on every
+  syntax tree node, and `paren` nodes; see *Notes for consumers*, the two
+  milestone 17 entries. The reconstruction test (`--emit=reconstruct`)
+  passes with both preprocessors, the source-text checks with the
+  built-in one only, on the corpus (`tests/reconstruct/run.sh`, with the
+  fixture `tests/reconstruct/fidelity.c`: pasted, stringised and
+  `__LINE__` tokens, nodes of macro and file pieces and an `#include`
+  inside an initialiser, which must give `fidelity.expected` with each
+  preprocessor; and `tests/LeanCFrontendTests/Fidelity.lean`) and on every
+  translation unit of the real code (`tests/realcode/run.sh`, `musl.sh`
+  and `valkey.sh`, every c-testsuite program but 00144, 00210 and 00216
+  included); every successful run must print one valid report, and each
+  preprocessor must check and re-parse some nodes in each suite. The structural round trip passes, and so does
+  the `sqlite3.c` budget. Of Testing 11's per-phase limits, the doubling
+  limits are met and enforced (`tests/perf/scaling.py`, with the shapes
+  `reconstruct-*`); the comparison with a per-runner baseline is pending
+  #242, as the `reconstruct-*` shapes have only the `default` baseline,
+  whose slowdowns are reported but not enforced)
 
 Not yet complete, and what remains for each:
 
