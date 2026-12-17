@@ -2345,7 +2345,9 @@ the nodes above when the object is lock-free, the orders are constants and
 every buffer points to the object's non-atomic type itself (not
 `volatile`), with `buffer` set, so that they copy bytes as the builtins do
 (a `_Bool` object's included); otherwise they are calls of the `libatomic`
-function of the same name, which copies the buffers' bytes. The other
+function of the same name, which copies the buffers' bytes (a program
+whose own object takes that function's name, through an asm label, is not
+supported: `unsupported.libatomic-name`). The other
 forms (`_n`, `__sync`, `__c11` and the operators) leave `buffer` unset.
 The `_n` and `__sync`
 compare-exchange, exchange and store forms on an object that is not
@@ -2710,7 +2712,9 @@ stores read it. If every element of the range is overridden, the
 expression is not evaluated.
 
 An initialised array has at most 2^24 elements (`unsupported.init-size`
-beyond), since both forms list every element.
+beyond), since both forms list every element. Brace elision descends through at most
+4096 levels of subobjects for one initializer (`unsupported.init-depth`
+beyond; GCC has no such limit).
 
 ### Static and thread storage
 

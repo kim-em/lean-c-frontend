@@ -2851,7 +2851,9 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
         let some ct := childType s st i | fail pos "init.designator" "invalid initializer position"
         path := path.push (i, i)
         st := ct
-    fail pos "init.too-deep" "initializer nested too deeply"
+    -- GCC has no such limit, so this is an implementation limit (#64).
+    fail pos "unsupported.init-depth"
+      "brace elision through more than 4096 levels of subobjects is not supported"
 
 /-- The initialiser of an object with static or thread storage: both forms. -/
 partial def elabStaticInit (t : QualType) (init : Initializer) (pre : Option AExpr := none) :
