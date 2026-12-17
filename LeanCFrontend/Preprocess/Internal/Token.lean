@@ -2,6 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
+import LeanCFrontend.Diagnostic
 
 /-!
 # Preprocessing tokens of the built-in preprocessor
@@ -20,7 +21,11 @@ tracks about it:
   expansion, the position of the outermost macro invocation, as in the
   host preprocessors' output;
 * its macro-expansion record (`exp`), an index into the table of expansion
-  records, 0 for a token that no macro produced.
+  records, 0 for a token that no macro produced;
+* its spelling range (`ofile`, `obeg`, `oend`): the bytes of its spelling
+  in the source file that was read, for a token with one, or, for a token
+  that the preprocessor made (`origin`), the range of what it was made
+  from (see `SpellKind`).
 -/
 
 namespace LeanCFrontend.InternalCpp
@@ -63,6 +68,16 @@ structure Tok where
   /-- An identifier spelled with a universal character name (`\u00E9`):
   its name (`Tok.name`) is not its spelling. -/
   ucn : Bool := false
+  /-- The physical file of the spelling range: 1 + the name id of the path
+  the file was read from (`#line` does not change it); 0 for none (a token
+  lexed from the text of a predefined or command-line macro, or one made
+  from such a token). -/
+  ofile : Nat := 0
+  /-- The spelling range, bytes `obeg` to `oend` (exclusive) of the file as
+  read, before trigraphs and line splices are removed. -/
+  obeg : Nat := 0
+  oend : Nat := 0
+  origin : SpellKind := .spelled
   deriving Inhabited, Repr
 
 /-- The identifier that a spelling with universal character names denotes
@@ -93,6 +108,11 @@ def ucnName (s : String) : String := Id.run do
     o := o.push c
     i := i + 1
   return o
+
+/-- `Tok.ofile` and `Tok.origin` as one number, `8 * ofile + origin`. -/
+@[inline] def packSpell (ofile : Nat) (k : SpellKind) : Nat := 8 * ofile + k.code
+
+@[inline] def unpackSpell (n : Nat) : Nat × SpellKind := (n / 8, SpellKind.ofCode (n % 8))
 
 namespace Tok
 

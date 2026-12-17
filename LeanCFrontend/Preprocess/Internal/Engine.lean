@@ -130,7 +130,7 @@ def fatal (id msg : String) (t? : Option Tok) : PPM ω α := do
   throw (IO.userError abortMessage)
 
 def lexCfgOf (cfg : Config) (f : FileState) : LexCfg :=
-  { trigraphs := cfg.trigraphs, c23 := cfg.c23, unicodePrefixes := cfg.dialect.hasUnicodeLiterals, sfile := f.fid, lineDelta := f.delta, sys := f.sys }
+  { trigraphs := cfg.trigraphs, c23 := cfg.c23, unicodePrefixes := cfg.dialect.hasUnicodeLiterals, sfile := f.fid, lineDelta := f.delta, sys := f.sys, ofile := f.ofid + 1 }
 
 /-- Count tokens produced by replacement against the limit. -/
 def addWork (n : Nat) (at_ : Tok) : PPM ω Unit := do
@@ -202,7 +202,10 @@ def emit (t : Tok) : PPM ω Unit := do
   modify fun st => { st with w := st.w.token st.names t,
                              outToks := if st.cfg.collect then st.outToks.push t else st.outToks,
                              trackCols := if st.cfg.track then st.trackCols.push t.pcol else st.trackCols,
-                             trackExps := if st.cfg.track then st.trackExps.push t.exp else st.trackExps }
+                             trackExps := if st.cfg.track then st.trackExps.push t.exp else st.trackExps,
+                             trackSpellFiles := if st.cfg.track then st.trackSpellFiles.push (packSpell t.ofile t.origin) else st.trackSpellFiles,
+                             trackSpellBegs := if st.cfg.track then st.trackSpellBegs.push t.obeg else st.trackSpellBegs,
+                             trackSpellEnds := if st.cfg.track then st.trackSpellEnds.push t.oend else st.trackSpellEnds }
   checkOutput (some t)
   flushDeferred
 
@@ -305,8 +308,17 @@ def unescapeFileName (s : String) : String := Id.run do
       i := i + 1
   return bytesToString o
 
+/-- A token that the preprocessor computes (`__LINE__`, `__has_include`),
+with the spelling range of `at_`, the name it replaces. -/
 def mkTok (kind : TK) (text : String) (at_ : Tok) : Tok :=
-  { at_ with kind, text, painted := false, ucn := false }
+  { at_ with kind, text, painted := false, ucn := false, origin := .predefined }
+
+/-- A token of the replacement list of a predefined or command-line macro,
+which has no spelling in a file: it takes the range of the macro's name
+where it was invoked (`SpellKind.predefined`). -/
+@[inline] def fromPredefined (t name : Tok) : Tok :=
+  if t.ofile != 0 then t
+  else { t with ofile := name.ofile, obeg := name.obeg, oend := name.oend, origin := .predefined }
 
 /-- The C string literal for a text. -/
 def quote (s : String) : String := Id.run do
@@ -671,6 +683,7 @@ partial def expandObj (m : Macro) (name : Tok) : PPM ω Unit := do
     pushExpansion m ts (trail || (ts.isEmpty && name.ws)) name
   else
     let ts := m.body.mapIdx fun i t =>
+      let t := fromPredefined t name
       { t with ws := if i == 0 then name.ws else t.ws, pfile := name.pfile, pline := name.pline,
                pcol := name.pcol, exp := rec_ }
     pushExpansion m ts (ts.isEmpty && name.ws) name
@@ -692,7 +705,11 @@ partial def paste (l r : Tok) (op : Tok) (rec_ : Nat) : PPM ω (Array Tok) := do
   let (ts, ds, unterminated) := lexText text { trigraphs := false, c23 := st.cfg.c23, unicodePrefixes := st.cfg.dialect.hasUnicodeLiterals, sfile := l.sfile }
   if ts.size == 1 && ts[0]!.text == text && ds.isEmpty && !unterminated &&
       ts[0]!.kind != .other then
-    return #[{ l with kind := ts[0]!.kind, text, painted := false, exp := rec_, ucn := ts[0]!.ucn }]
+    -- The range of the `##` and its operands in the replacement list
+    -- (`compileBody`), from the first operand of a chain of pastes.
+    let obeg := if l.origin == .pasted && l.ofile == op.ofile then min l.obeg op.obeg else op.obeg
+    return #[{ l with kind := ts[0]!.kind, text, painted := false, exp := rec_, ucn := ts[0]!.ucn,
+                      ofile := op.ofile, obeg, oend := op.oend, origin := .pasted }]
   err "cpp.invalid-paste"
     s!"pasting \"{l.text}\" and \"{r.text}\" does not give a valid preprocessing token"
     (some { l with exp := rec_ })
@@ -725,6 +742,7 @@ partial def substitute (m : Macro) (name : Tok) (rec_ : Nat) (args : Array (Arra
   let gnu := st.cfg.dialect.gnu
   let place (ws : Bool) : Tok := { name with kind := .placemarker, text := "", ws, exp := rec_ }
   let fromBody (t : Tok) : Tok :=
+    let t := fromPredefined t name
     { t with pfile := name.pfile, pline := name.pline, pcol := name.pcol, exp := rec_,
              painted := t.painted }
   -- Argument records, one per expansion record of the argument's tokens.
@@ -782,7 +800,9 @@ partial def substitute (m : Macro) (name : Tok) (rec_ : Nat) (args : Array (Arra
       let (s, bad) := stringify args[i]!
       if bad then warn "cpp.invalid-stringify" "invalid string literal, ignoring final '\\'" (some name)
       -- A stringified token is new: it is in a system header when the macro name is.
-      seq := #[{ fromBody p with kind := .string, text := s, sys := name.sys, ws := if first then name.ws else p.ws }]
+      let q := fromBody p
+      seq := #[{ q with kind := .string, text := s, sys := name.sys, origin := .stringised,
+                        ws := if first then name.ws else p.ws }]
     | .vaopt its p raw =>
       let pws := if first then name.ws else p.ws
       let va ← vaExpanded vaIdx args
@@ -807,7 +827,9 @@ partial def substitute (m : Macro) (name : Tok) (rec_ : Nat) (args : Array (Arra
         (·.1) <$> substitute m name rec_ args omitted its false cache
       let (s, _) := stringify r
       -- A stringified token is new: it is in a system header when the macro name is.
-      seq := #[{ fromBody p with kind := .string, text := s, sys := name.sys, ws := if first then name.ws else p.ws }]
+      let q := fromBody p
+      seq := #[{ q with kind := .string, text := s, sys := name.sys, origin := .stringised,
+                        ws := if first then name.ws else p.ws }]
     first := false
     if fromArg then
       let (seq', recs) ← adjustArgsWith seq argRecs
@@ -1513,7 +1535,8 @@ partial def compileBody (body : Array Tok) (params : Array String) (variadic fnL
       if i == 0 || i + 1 == body.size then
         err "cpp.paste-position" "'##' cannot appear at either end of a macro expansion" (some t)
         return none
-      items := items.push (.paste t)
+      -- The operator's range is that of `x ## y`, for the pasted token.
+      items := items.push (.paste (spanOf body[i-1]! t body[i+1]!))
       i := i + 1
       continue
     if t.kind == .ident && t.text == "__VA_ARGS__" && !variadic then
@@ -1528,13 +1551,14 @@ partial def compileBody (body : Array Tok) (params : Array String) (variadic fnL
       match body[i+1]? with
       | some p =>
         if let some k := paramIdx p then
-          items := items.push (.str k t)
+          -- The operator's range is that of `# x`, for the stringised token.
+          items := items.push (.str k (spanOf t t p))
           i := i + 2
           continue
         if variadic && p.isIdent "__VA_OPT__" then
           let some (inner, j) ← vaOpt body (i + 2) p | return none
           let some its ← compileBody inner params variadic fnLike | return none
-          items := items.push (.strVaopt its t)
+          items := items.push (.strVaopt its (spanOf t t body[j-1]!))
           i := j
           continue
       | none => pure ()
@@ -1557,6 +1581,12 @@ partial def compileBody (body : Array Tok) (params : Array String) (variadic fnL
   let _ := st
   return some compiled
 where
+  /-- `op` with the spelling range from `a` to `b`, when they are spelled in
+  its file in order. -/
+  spanOf (a op b : Tok) : Tok :=
+    if a.ofile == op.ofile && b.ofile == op.ofile && a.obeg ≤ op.obeg && op.oend ≤ b.oend then
+      { op with obeg := a.obeg, oend := b.oend }
+    else op
   /-- The parenthesised content after `__VA_OPT__`. -/
   vaOpt (body : Array Tok) (j : Nat) (t : Tok) : PPM ω (Option (Array Tok × Nat)) := do
     if !((body[j]?.map (·.isPunct "(")).getD false) then
@@ -1609,8 +1639,8 @@ partial def pushFile (path key : String) (bytes : ByteArray) (sys : Bool) (idx :
     (kind : FileKind) : PPM ω Unit := do
   let fid ← internName path
   let src := Src.ofBytes bytes (← get).cfg.trigraphs
-  let f : FileState := { src, lp := { pos := 0, line := 1 }, fid, path, key, sys, dirIdx := idx,
-                         kind }
+  let f : FileState := { src, lp := { pos := 0, line := 1 }, fid, ofid := fid, path, key, sys,
+                         dirIdx := idx, kind }
   modify fun st => { st with files := st.files.push f, line := #[], lineIdx := 0,
                              w := st.w.enter st.names fid sys }
   checkOutput none
@@ -1640,8 +1670,8 @@ partial def embedDirective (rest : Array Tok) (d : Tok) : PPM ω Unit := do
     out := ps.pfx.map place
     addWork (2 * n) d
     for i in [0:n] do
-      if i > 0 then out := out.push (mkTok .punct "," { at_ with ws := false })
-      out := out.push (mkTok .number (toString (bytes[i]!).toNat) { at_ with ws := i == 0 })
+      if i > 0 then out := out.push { (mkTok .punct "," { at_ with ws := false }) with origin := .embedded }
+      out := out.push { (mkTok .number (toString (bytes[i]!).toNat) { at_ with ws := i == 0 }) with origin := .embedded }
     out := out ++ ps.sfx.map place
   -- The tokens are read (and macro-replaced) as if they were in the
   -- source.

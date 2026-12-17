@@ -199,6 +199,9 @@ structure FileState where
   lp : LexPos
   /-- Presumed file id (`#line` can change it). -/
   fid : Nat
+  /-- The name id of the path the file was read from, for spelling ranges
+(`Tok.ofile`); `#line` does not change it. -/
+  ofid : Nat := 0
   /-- The path as found (`dir/name`), for the directory of `#include "..."`. -/
   path : String
   /-- Canonical identity, for `#pragma once` and include guards. -/
@@ -268,6 +271,12 @@ structure St (ω : Type) where
   expansion record. -/
   trackCols : Array Nat := #[]
   trackExps : Array Nat := #[]
+  /-- With `Config.track`: for each output token, its spelling range
+(`Tok.ofile` and `Tok.origin` packed by `packSpell`, `Tok.obeg`,
+`Tok.oend`). -/
+  trackSpellFiles : Array Nat := #[]
+  trackSpellBegs : Array Nat := #[]
+  trackSpellEnds : Array Nat := #[]
   once : HashSet String := {}
   guards : HashMap String String := {}
   contents : HashMap String (Option ByteArray) := {}

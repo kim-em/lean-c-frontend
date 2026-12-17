@@ -68,9 +68,34 @@ structure Provenance where
   cols : Array Nat
   /-- The expansion record (0: none). -/
   exps : Array Nat
+  /-- The spelling range: the file and origin (`packSpell`), and the bytes
+  (`Tok.ofile`, `Tok.origin`, `Tok.obeg`, `Tok.oend`). -/
+  spellFiles : Array Nat := #[]
+  spellBegs : Array Nat := #[]
+  spellEnds : Array Nat := #[]
   records : Array ExpRec
+  /-- The names of the presumed and physical files, by id. -/
   names : Array String
   deriving Inhabited
+
+/-- A spelling range: bytes `start` to `stop` (exclusive) of the file read
+from `file`, as read (before trigraphs and line splices are removed), and how
+the token was made (`SpellKind`). -/
+structure SpellRange where
+  file : String
+  start : Nat
+  stop : Nat
+  origin : SpellKind
+  deriving Inhabited, Repr, BEq
+
+/-- The spelling range of the `k`-th output token, if it has one (a token
+lexed from a predefined or command-line macro's text that no invocation
+gives a range has none). -/
+def Provenance.spelling? (p : Provenance) (k : Nat) : Option SpellRange := do
+  let (file, origin) := unpackSpell (← p.spellFiles[k]?)
+  if file == 0 then none
+  return { file := p.names[file - 1]?.getD "", start := ← p.spellBegs[k]?, stop := ← p.spellEnds[k]?,
+           origin }
 
 /-- The notes "in expansion of macro M" for the `k`-th output token. -/
 def Provenance.notes (p : Provenance) (k : Nat) : List DiagNote :=
@@ -286,7 +311,7 @@ def runCore {ω : Type} (host : Host ω) (cfg : Config) (predefined : List Macro
     let fid ← internName name
     let path := if file == "-" then "" else file
     let mainState : FileState :=
-      { src := Src.ofBytes bytes cfg.trigraphs, lp := { pos := 0, line := 1 }, fid, path, key,
+      { src := Src.ofBytes bytes cfg.trigraphs, lp := { pos := 0, line := 1 }, fid, ofid := fid, path, key,
         kind := .main }
     modify fun st => { st with files := #[mainState], w := st.w.marker st.names fid 1 false }
     -- Each `-include` file is read to its end, as if included by the main
@@ -325,7 +350,9 @@ def runCore {ω : Type} (host : Host ω) (cfg : Config) (predefined : List Macro
   let ok := st.errors == 0 && !st.stopped
   let tokens := if cfg.collect then st.outToks.map (outToken st) else #[]
   let provenance := if cfg.track && ok then
-      some { cols := st.trackCols, exps := st.trackExps, records := st.exps, names := st.names }
+      some { cols := st.trackCols, exps := st.trackExps, spellFiles := st.trackSpellFiles,
+             spellBegs := st.trackSpellBegs, spellEnds := st.trackSpellEnds, records := st.exps,
+             names := st.names }
     else none
   return ({ text := if ok then text else "", diagnostics := st.diags, ok, tokens, provenance }, st)
 where
