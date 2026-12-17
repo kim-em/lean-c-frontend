@@ -371,7 +371,10 @@ structure TranslationUnit where
 Every node's first and last tokens: from its `Loc`, or, for a node
 without one, from its parts. Parameter lists, array sizes, attribute
 arguments and structure and enumeration bodies are parts of the declarator
-or specifier they are in, and have no span of their own. -/
+or specifier they are in, and have no `Loc` of their own; the brackets of
+an array size or parameter list, the `*` of `[*]` and a parameter list's
+`...` are found from the tokens (`DirectDecl.suffix?`,
+`DirectDecl.arrayStar?`, `DirectDecl.ellipsis?`). -/
 
 /-- The location from the first token of `a` to the last of `b`, at `a`'s
 position. -/
@@ -435,6 +438,41 @@ def DirectDecl.loc? : DirectDecl → Option Loc
   | .name l _ _ | .paren l _ _ | .array l _ _ _ _ _ | .func l _ _ _ => some l
   | .abstract => none
 
+/-- The suffix of an array or function declarator, from its `[` or `(` to
+the matching `]` or `)`: the span of its array size or parameter list.
+`toks` are the tokens that the locations index (`Syntax.parseFull`). -/
+def DirectDecl.suffix? (toks : Array Token) : DirectDecl → Option Loc
+  | .array l inner .. | .func l inner .. => Id.run do
+    let o := match inner.loc? with
+      | some il => il.last + 1
+      | none => l.first
+    let some t := toks[o]? | return none
+    let mut depth := 0
+    for i in [o:min (l.last + 1) toks.size] do
+      match toks[i]!.kind with
+      | .punct .lparen | .punct .lbracket => depth := depth + 1
+      | .punct .rparen | .punct .rbracket =>
+        depth := depth - 1
+        if depth == 0 then return some { pos := t.pos, first := o, last := i }
+      | _ => pure ()
+    return none
+  | _ => none
+
+/-- The `*` of an array declarator `[*]`. -/
+def DirectDecl.arrayStar? (toks : Array Token) (d : DirectDecl) : Option Loc :=
+  match d with
+  | .array _ _ _ _ .star _ => (d.suffix? toks).bind fun l =>
+    toks[l.last - 1]?.map fun t => { pos := t.pos, first := l.last - 1, last := l.last - 1 }
+  | _ => none
+
+/-- The `...` of a variadic function declarator (C23 `(...)`, or after the
+parameters). -/
+def DirectDecl.ellipsis? (toks : Array Token) (d : DirectDecl) : Option Loc :=
+  match d with
+  | .func _ _ (.prototype _ true) _ => (d.suffix? toks).bind fun l =>
+    toks[l.last - 1]?.map fun t => { pos := t.pos, first := l.last - 1, last := l.last - 1 }
+  | _ => none
+
 /-- A declarator spans its pointers and its direct declarator; none for an
 empty abstract declarator. -/
 def Declarator.loc? : Declarator → Option Loc
@@ -481,5 +519,25 @@ def ExternalDecl.loc : ExternalDecl → Loc
   | .decl d => d.loc
   | .func f => f.loc
   | .asm l _ | .pragma l _ | .empty l => l
+
+/-- The node, starting at the token `first` (a prefix such as
+`__extension__` before it); its position, for diagnostics, is unchanged. -/
+def Declaration.startAt (first : Nat) : Declaration → Declaration
+  | .mk l s i => .mk { l with first } s i
+  | .staticAssert l c m => .staticAssert { l with first } c m
+
+@[inherit_doc Declaration.startAt]
+def StructMember.startAt (first : Nat) : StructMember → StructMember
+  | .field l s d => .field { l with first } s d
+  | .staticAssert l c m => .staticAssert { l with first } c m
+  | .pragma l t => .pragma { l with first } t
+
+@[inherit_doc Declaration.startAt]
+def ExternalDecl.startAt (first : Nat) : ExternalDecl → ExternalDecl
+  | .decl d => .decl (d.startAt first)
+  | .func f => .func { f with loc := { f.loc with first } }
+  | .asm l t => .asm { l with first } t
+  | .pragma l t => .pragma { l with first } t
+  | .empty l => .empty { l with first }
 
 end LeanCFrontend.Syntax

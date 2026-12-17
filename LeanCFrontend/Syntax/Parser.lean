@@ -141,6 +141,12 @@ structure PState where
   lifted : Array (Nat × SrcPos × String) := #[]
   /-- The first lifted pragma not yet placed in the tree. -/
   liftedNext : Nat := 0
+  /-- When pragmas were lifted out of the stream, the index of each token of
+  `toks` in the stream as given (the one that `Loc.first` and `Loc.last`
+  index); otherwise empty, and the indices are the same. -/
+  orig : Array Nat := #[]
+  /-- The index of each lifted pragma in the stream as given. -/
+  liftedAt : Array Nat := #[]
 
 /-- A syntax error that abandons the current declaration or statement. -/
 structure PError where
@@ -161,19 +167,29 @@ def peekAt (k : Nat) : P TokKind := do
 
 def peek : P TokKind := return (← peekTok).kind
 
+/-- The index of the token `i` of the stream in the stream as given
+(`PState.orig`). -/
+@[inline] def origIdx (s : PState) (i : Nat) : Nat :=
+  if s.orig.isEmpty then i else s.orig[i]?.getD i
+
 /-- The location of a node that starts at the current token. -/
 def loc : P Loc := do
   let s ← get
   let pos := if h : s.pos < s.toks.size then s.toks[s.pos].pos else (s.toks.back?.getD default).pos
-  return { pos, first := s.pos, last := s.pos }
+  let i := origIdx s s.pos
+  return { pos, first := i, last := i }
 
 /-- `l`, for a node that ends at the last token consumed. -/
-def fin (l : Loc) : P Loc := return { l with last := (← get).pos - 1 }
+def fin (l : Loc) : P Loc := do
+  let s ← get
+  return { l with last := origIdx s (s.pos - 1) }
 
 /-- `l`, for a node that starts at the first token of `start` and ends at
 the last token consumed (an operator node, at the operator, whose left
 operand is `start`). -/
-def span (start l : Loc) : P Loc := return { l with first := start.first, last := (← get).pos - 1 }
+def span (start l : Loc) : P Loc := do
+  let s ← get
+  return { l with first := start.first, last := origIdx s (s.pos - 1) }
 
 /-- Consume the current token. A GNU spelling that the lexer let through
 (see `Token.gnuOnly`) is reported here, unless GNU syntax is allowed at it:
@@ -427,8 +443,8 @@ def takeLifted : P (Array (Loc × String)) := do
   while h : i < s.lifted.size do
     let (k, p, t) := s.lifted[i]
     if k > s.pos then break
-    -- The lifted pragma tokens follow the stream (`parseFull`).
-    let l : Loc := { pos := p, first := s.toks.size + i, last := s.toks.size + i }
+    let j := s.liftedAt[i]?.getD 0
+    let l : Loc := { pos := p, first := j, last := j }
     if k < s.pos && fenvAccessPragma t then inside := inside.push l
     else out := out.push (l, t)
     i := i + 1
@@ -1081,9 +1097,10 @@ partial def structSpec (isUnion : Bool) (kw : Loc) : P StructSpec := nest do
           ms := ms.push (.staticAssert (← fin sl) c m)
         | .kw .extension =>
           -- `__extension__` (possibly repeated) before a member declaration
-          -- or a static assertion.
+          -- or a static assertion, which starts at it.
+          let first := (← loc).first
           while (← isKw .extension) do advance
-          ms := ms.push (← withExt structMember)
+          ms := ms.push ((← withExt structMember).startAt first)
         | _ => ms := ms.push (← structMember)
       if ms.isEmpty then gnuOnly "an empty member list"
       close ← loc
@@ -1676,8 +1693,9 @@ partial def blockItem : P BlockItem := do
     -- `__extension__` (possibly repeated) before a declaration or an
     -- expression.
     if (← extensionStartsDecl) then
+      let first := (← loc).first
       while (← isKw .extension) do advance
-      return .decl (← withExt declaration)
+      return .decl ((← withExt declaration).startAt first)
   if t == .kw .attribute || (← atStdAttr) then
     -- Attributes start either a declaration or an attributed statement.
     -- They are read once and handed to the declaration: re-reading them
@@ -1821,8 +1839,9 @@ partial def statement : P Stmt := nest do
           pure (.decl (← declaration))
         else if (← isKw .extension) && (← extensionStartsDecl) then
           -- `__extension__` before a declaration, as in a block.
+          let first := (← loc).first
           while (← isKw .extension) do advance
-          pure (.decl (← withExt declaration))
+          pure (.decl ((← withExt declaration).startAt first))
         else if (← isKw .attribute) || (← atStdAttr) then
           -- Attributes can only start a declaration here.
           let start ← loc
@@ -1911,9 +1930,10 @@ partial def externalDecl : P ExternalDecl := do
     let (c, m) ← staticAssertBody
     return .decl (.staticAssert (← fin l) c m)
   | .kw .extension =>
-    -- Iterate rather than recurse: the repetition is unbounded.
+    -- Iterate rather than recurse: the repetition is unbounded. The
+    -- declaration starts at the first `__extension__`.
     while (← isKw .extension) do advance
-    withExt externalDecl
+    return (← withExt externalDecl).startAt l.first
   | _ =>
     let p0 := (← get).pos
     let specs ← declSpecs true
@@ -2062,47 +2082,53 @@ def positionalPragma (text : String) : Bool :=
 `positionalPragma`) out of the token stream, so that they cannot interrupt
 the grammar. Each is returned with the index, in the new stream, of the
 token that followed it; the item lists of the tree keep them, at the first
-item boundary at or after that token. The lifted pragma tokens are also
-returned, in order. -/
+item boundary at or after that token. Also returns, when a pragma was
+lifted, the index in `toks` of each token of the new stream
+(`PState.orig`), and the index in `toks` of each lifted pragma. -/
 def liftPragmas (toks : Array Token) :
-    Array Token × Array (Nat × SrcPos × String) × Array Token := Id.run do
+    Array Token × Array (Nat × SrcPos × String) × Array Nat × Array Nat := Id.run do
+  let lifts (t : Token) := match t.kind with
+    | .pragma text => !positionalPragma text
+    | _ => false
+  if !toks.any lifts then return (toks, #[], #[], #[])
   let mut out := Array.mkEmpty toks.size
   let mut lifted := #[]
-  let mut liftedToks := #[]
-  for t in toks do
+  let mut liftedAt := #[]
+  let mut orig := #[]
+  for h : i in [0:toks.size] do
+    let t := toks[i]
     match t.kind with
     | .pragma text =>
-      if positionalPragma text then out := out.push t
-      else
+      if !positionalPragma text then
+        if lifted.isEmpty then orig := Array.range out.size
         lifted := lifted.push (out.size, t.pos, text)
-        liftedToks := liftedToks.push t
-    | _ => out := out.push t
-  return (out, lifted, liftedToks)
+        liftedAt := liftedAt.push i
+        continue
+    | _ => pure ()
+    out := out.push t
+    if !lifted.isEmpty then orig := orig.push i
+  return (out, lifted, orig, liftedAt)
 
 /-- Parse a token stream. A stream that does not end in `.eof` (only the
 lexer guarantees one) gets an end-of-file token after its last token. Also
 returns the tokens that the tree's locations index (`Loc.first`,
-`Loc.last`): the stream without the pragmas lifted out of it (see
-`liftPragmas`), followed by the lifted pragmas. -/
+`Loc.last`): the stream, with that end-of-file token. -/
 def parseFull (d : Dialect) (toks : Array Token) :
     TranslationUnit × Array Diagnostic × Array Token :=
-  let (tu, ds, toks, liftedToks) := parseCore d toks
-  (tu, ds, toks ++ liftedToks)
-where
-  parseCore (d : Dialect) (toks : Array Token) :
-      TranslationUnit × Array Diagnostic × Array Token × Array Token :=
-    let toks := match toks.back? with
-      | some t => if t.kind == .eof then toks else toks.push { t with kind := .eof, gnuOnly := none }
-      | none => #[{ kind := .eof, pos := { file := "<empty>", line := 1, col := 1 } }]
-    let (toks, lifted, liftedToks) := liftPragmas toks
-    let s0 : PState := { toks, dialect := d, lifted }
-    match translationUnit.run s0 with
-    | .ok tu s => ({ tu with extRegions := s.extRegions }, s.diags, s.toks, liftedToks)
-    | .error e s => ({ decls := #[] }, s.diags.push e.diag, s.toks, liftedToks)
+  let toks := match toks.back? with
+    | some t =>
+      if t.kind == .eof then toks
+      else toks.push { t with kind := .eof, gnuOnly := none, stop := 0, pp := 0 }
+    | none => #[{ kind := .eof, pos := { file := "<empty>", line := 1, col := 1 } }]
+  let (out, lifted, orig, liftedAt) := liftPragmas toks
+  let s0 : PState := { toks := out, dialect := d, lifted, orig, liftedAt }
+  match translationUnit.run s0 with
+  | .ok tu s => ({ tu with extRegions := s.extRegions }, s.diags, toks)
+  | .error e s => ({ decls := #[] }, s.diags.push e.diag, toks)
 
 /-- Parse a token stream (`parseFull` without the tokens). -/
 def parse (d : Dialect) (toks : Array Token) : TranslationUnit × Array Diagnostic :=
-  let (tu, ds, _, _) := parseFull.parseCore d toks
+  let (tu, ds, _) := parseFull d toks
   (tu, ds)
 
 /-- Lex and parse preprocessed text. Also returns the files that line

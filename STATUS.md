@@ -736,7 +736,10 @@ requirement `hardwarefloat`).
   diagnostics and every other output are byte-identical on the corpus.
   `Syntax.Token` has `stop`, the end offset of its text (`pos.offset` is
   the start), and `pp`, 1 + its index in the built-in preprocessor's
-  provenance (0 with `--cpp=external` and for pragma tokens).
+  provenance (0 with `--cpp=external`, for pragma tokens, and for a token
+  that the lexer reads differently from the preprocessor, such as the `1`
+  and `\u00e9` of the pp-number `1\u00e9`: the provenance is joined by the
+  token's offset and length in the text).
   `FrontendResult.tokens` and `origins` (`Frontend.parseFileWithOrigins`)
   give the stream; `TokenOrigins.spelling?` gives a token's range in the
   original file (`SpellRange`: file, start, stop, and a `SpellKind`:
@@ -746,8 +749,11 @@ requirement `hardwarefloat`).
   With `--cpp=external` the only ranges are those in the preprocessed
   text. In `LeanCFrontend.Syntax`, `Loc` has `first` and `last`, the indices
   of a node's first and last token in `parseFull`'s token array (the
-  stream followed by the lifted pragma tokens), and every node has `.loc`
-  (`.loc?` for declarators and `ForInit`). Parentheses are kept: the new
+  stream as given, lifted pragmas in place), and every node has `.loc`
+  (`.loc?` for declarators and `ForInit`); a declaration or member after
+  `__extension__` starts at it. `DirectDecl.suffix?`, `arrayStar?` and
+  `ellipsis?` give the brackets of an array size or parameter list, the
+  `*` of `[*]` and the `...` of a variadic list. Parentheses are kept: the new
   `Expr.paren loc e`, and `DirectDecl.paren` takes a `Loc` first;
   `Expr.unparen` removes them, and `TranslationUnit.eraseParens` (in
   `RoundTrip`) removes them throughout, as the structural round trip

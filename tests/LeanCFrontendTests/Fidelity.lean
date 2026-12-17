@@ -44,24 +44,33 @@ def ppSource : String :=
   "int v = ONE + 2;\nint CAT(fo, o) = 3;\nconst char *s = STR(hi);\n" ++
   "int l = __LINE__;\nint m = __x86_64__;\nint sp = 4\\\n2;\n"
 
-/-- The built-in preprocessor's tokens, through the frontend's handoff. -/
-def ppTokens : Array Token × Option TokenOrigins :=
-  let env := Env.x86_64LinuxGlibc #[]
-  let r := InternalCpp.runPure env "main.c" ppSource.toUTF8 (track := true)
+/-- The built-in preprocessor's tokens for `src`, through the frontend's
+handoff. -/
+def ppTokensOf (src : String) (macros : Array MacroOption := #[]) :
+    Array Token × Option TokenOrigins :=
+  let env := { Env.x86_64LinuxGlibc #[] with macros }
+  let r := InternalCpp.runPure env "main.c" src.toUTF8 (track := true)
   let (toks, _, o) := lexPreprocessed Dialect.default "main.c" r.text r.provenance
   (toks.filter (·.kind != .eof), o)
 
-/-- Each token: its spelling range's text in the source (when the range is
-in `main.c`), its origin, and whether a macro produced it. -/
-def ppView : List (String × SpellKind × Bool) :=
-  let (toks, o?) := ppTokens
+def ppTokens : Array Token × Option TokenOrigins := ppTokensOf ppSource
+
+/-- Each token of `src`: its spelling, its spelling range's text in the
+source (when the range is in `main.c`), its origin, and whether a macro
+produced it. -/
+def ppViewOf (src : String) (macros : Array MacroOption := #[]) :
+    List (String × String × SpellKind × Bool) :=
+  let (toks, o?) := ppTokensOf src macros
   toks.toList.map fun t =>
+    let spelt := Print.tokKind t.kind
     match o? with
     | some o => match o.spelling? t with
       | some r =>
-        ((if r.file == "main.c" then slice ppSource r.start r.stop else "-"), r.origin, o.exp t != 0)
-      | none => ("-", .spelled, false)
-    | none => ("-", .spelled, false)
+        (spelt, (if r.file == "main.c" then slice src r.start r.stop else "-"), r.origin, o.exp t != 0)
+      | none => (spelt, "-", .spelled, false)
+    | none => (spelt, "no origins", .spelled, false)
+
+def ppView : List (String × SpellKind × Bool) := (ppViewOf ppSource).map (·.2)
 
 def ppRanges : List TestCase :=
   let v := ppView
@@ -78,8 +87,49 @@ def ppRanges : List TestCase :=
    check "a predefined macro's token has the range of the macro name"
      (has ("__x86_64__", .predefined, true)) (reprStr v),
    check "a spliced token's range includes the splice" (has ("4\\\n2", .spelled, false)) (reprStr v),
-   check "the arguments of a macro keep their spelling at the invocation"
-     (has ("fo", .spelled, true) || v.any (·.2.1 == .pasted)) (reprStr v)]
+   check "a pasted token's range is from the first operand of its chain"
+     (has ("a ## b", .pasted, true)) (reprStr v)]
+
+/-- A macro argument's tokens keep their spelling at the invocation. -/
+def argRanges : List TestCase :=
+  let src := "#define ID(x) x\nint ID(fo) = 3;\n"
+  let (toks, o?) := ppTokensOf src
+  let fo := toks.find? (·.kind == .ident "fo")
+  let r := fo.bind fun t => o?.bind (·.spelling? t)
+  [checkEq "a substituted argument's range is its spelling at the call"
+     (r.map fun r => (slice src r.start r.stop, slice src (r.start - 3) (r.stop + 1), r.origin))
+     (some ("fo", "ID(fo)", .spelled)),
+   check "the argument's token came from the expansion"
+     ((fo.map fun t => (o?.map (·.exp t)).getD 0).getD 0 != 0)]
+
+/-- Pastes: the range of the paste in the replacement list that made the
+token, with whole `__VA_OPT__ ( ... )` operands, and for a command-line
+macro the range of its name where it is used. -/
+def pasteRanges : List TestCase :=
+  let chain := "#define AB a ## b\n#define CAT(x, y) x ## y\n#define W(x, y) CAT(x, y)\nint W(AB, c);\n"
+  let vaopt := "#define V(a, ...) a ## __VA_OPT__(b)\nint V(x, 1);\n"
+  [checkEq "a pasted operand from another macro is not part of this paste's chain"
+     ((ppViewOf chain).find? (·.1 == "abc") |>.map (·.2.1)) (some "x ## y"),
+   checkEq "a __VA_OPT__ operand of ## is in the range whole"
+     ((ppViewOf vaopt).find? (·.1 == "xb") |>.map (·.2.1)) (some "a ## __VA_OPT__(b)"),
+   checkEq "a paste in a command-line macro has the range of the macro's name"
+     ((ppViewOf "int n = NUM;\n" #[.define "NUM=1##2"]).find? (·.1 == "12") |>.map (·.2))
+     (some ("NUM", .pasted, true))]
+
+/-- Where the lexer reads the text differently from the preprocessor, the
+tokens concerned have no range, and no other token gets a wrong one. The
+lexer drops `08` (no constant) and splits `1\u00e9` (one pp-number) in
+two, so the numbers of tokens agree. -/
+def joinRanges : List TestCase :=
+  let both := ppViewOf "int a = 08; int b = 1\\u00e9;\n"
+  let first := ppViewOf "int a = 08; int c;\n"
+  [checkEq "every token's range is its own spelling, or there is none"
+     (both.map fun (t, r, _) => (t, r))
+     [("int", "int"), ("a", "a"), ("=", "="), (";", ";"), ("int", "int"), ("b", "b"), ("=", "="),
+      ("1", "-"), ("é", "-"), (";", ";")],
+   checkEq "a dropped constant leaves the other tokens their ranges"
+     (first.map fun (t, r, _) => (t, r))
+     [("int", "int"), ("a", "a"), ("=", "="), (";", ";"), ("int", "int"), ("c", "c"), (";", ";")]]
 
 /-- With `--cpp=external`-style text there is no spelling range. -/
 def noSpellingFromText : List TestCase :=
@@ -144,6 +194,81 @@ partial def nested (outer : Loc) (e : Expr) : Bool :=
     | .call _ f as => nested l f && as.all (nested l)
     | _ => true
 
+/-- Spans index the tokens in their order in the stream, lifted pragmas
+included. -/
+def pragmaSpans : List TestCase :=
+  let (tu, toks) := parsed "void f(void) {\n  int x;\n#pragma foo\n}\nint y;\n"
+  let body := match tu.decls[0]? with
+    | some (.func f) => f.body
+    | _ => default
+  let pragma? : Option Loc := match body with
+    | .compound _ items => items.findSome? fun (i : BlockItem) => match i with
+      | .stmt (.pragma l _) => some l
+      | _ => none
+    | _ => none
+  [checkEq "a lifted pragma's span is its token"
+     ((pragma?.map fun l => (toks[l.first]?.map (·.kind))).join) (some (TokKind.pragma "foo")),
+   check "a lifted pragma lies within the block that holds it"
+     ((pragma?.map fun l => body.loc.first < l.first && l.last < body.loc.last).getD false),
+   checkEq "a declaration after a lifted pragma spans its own tokens"
+     ((tu.decls[1]?.map fun d => textOf toks d.loc)) (some "int y ;")]
+
+/-- A declaration after `__extension__` starts at it, but is located (for
+diagnostics) at its own first token. -/
+def extensionSpans : List TestCase :=
+  let (tu, toks) := parsed ("__extension__ int a;\nvoid f(void) { __extension__ int b; " ++
+    "for (__extension__ int i = 0; ;) ; }\nstruct S { __extension__ int m; };\n")
+  let file := tu.decls[0]?.getD default
+  let items := match tu.decls[1]? with
+    | some (.func f) => match f.body with
+      | .compound _ items => items
+      | _ => #[]
+    | _ => #[]
+  let blockDecl := items.findSome? fun (i : BlockItem) => match i with
+    | .decl d => some d.loc
+    | _ => none
+  let forDecl := items.findSome? fun (i : BlockItem) => match i with
+    | .stmt (.for _ i _ _ _) => i.loc?
+    | _ => none
+  let member := match tu.decls[2]? with
+    | some (.decl (.mk _ specs _)) => specs.findSome? fun (sp : DeclSpec) => match sp with
+      | .type (.struct _ (.mk _ _ _ (some ms) _ _)) => ms[0]?.map StructMember.loc
+      | _ => none
+    | _ => none
+  [checkEq "at file scope" (textOf toks file.loc) "__extension__ int a ;",
+   checkEq "... located at its specifiers" file.loc.pos.col 15,
+   checkEq "in a block" (blockDecl.map (textOf toks)) (some "__extension__ int b ;"),
+   checkEq "in a for statement's first clause" (forDecl.map (textOf toks))
+     (some "__extension__ int i = 0 ;"),
+   checkEq "in a member list" (member.map (textOf toks)) (some "__extension__ int m ;")]
+
+/-- The end-of-file token added to a stream without one has no range and
+no provenance. -/
+def eofSpan : List TestCase :=
+  let (toks, _) := lex Dialect.default "t.c" "int x;"
+  let (_, _, all) := parseFull Dialect.default ((toks.filter (·.kind != .eof)).map fun t => { t with pp := 7 })
+  [checkEq "an added end of file has no range or provenance"
+     (all.back?.map fun t => (t.kind, t.stop, t.pp)) (some (.eof, 0, 0))]
+
+/-- The brackets of array sizes and parameter lists, `[*]` and `...`. -/
+def suffixSpans : List TestCase :=
+  let (tu, toks) := parsed "int f(...);\nint g(int n, int a[*], int b[n + 1]);\n"
+  let dd (i : Nat) : DirectDecl := match tu.decls[i]? with
+    | some (.decl (.mk _ _ is)) => match (is[0]? : Option InitDeclarator) with
+      | some (.mk _ _ (.mk _ d) _ _ _) => d
+      | _ => .abstract
+    | _ => .abstract
+  let params (d : DirectDecl) : Array DirectDecl := match d with
+    | .func _ _ (.prototype ps _) _ => ps.map fun (p : ParamDecl) => match p with | .mk _ _ (.mk _ d) _ => d
+    | _ => #[]
+  let g := params (dd 1)
+  [checkEq "a parameter list's brackets" ((dd 0).suffix? toks |>.map (textOf toks)) (some "( ... )"),
+   checkEq "the ... of a C23 variadic list" ((dd 0).ellipsis? toks |>.map (textOf toks)) (some "..."),
+   checkEq "[*]" ((g[1]?.bind (·.arrayStar? toks)).map (textOf toks)) (some "*"),
+   checkEq "an array size's brackets" ((g[2]?.bind (·.suffix? toks)).map (textOf toks)) (some "[ n + 1 ]"),
+   checkEq "the brackets of a parameter list with parameters"
+     ((dd 1).suffix? toks |>.map (textOf toks)) (some "( int n , int a [ * ] , int b [ n + 1 ] )")]
+
 def nestedSpans : List TestCase :=
   let (tu, _) := parsed "int g(int); int h(int *p, int n) { return n ? -(p[1]) + g((n, 2)) : (int)sizeof (p->x), *p = (n = 3); }"
   let es := (bodyOf tu).filterMap fun | .return _ (some e) => some e | _ => none
@@ -152,7 +277,10 @@ def nestedSpans : List TestCase :=
 /-! ## The structural round trip -/
 
 def roundTrip : List TestCase :=
-  let rt (src : String) := checkRoundTrip Dialect.default (parseText Dialect.default "t.c" src).1
+  let rt (src : String) :=
+    let (tu, ds) := parseText Dialect.default "t.c" src
+    if !ds.isEmpty then some s!"the source does not parse: {ds.map (·.id)}"
+    else checkRoundTrip Dialect.default tu
   [checkEq "1[p], printed as (1)[p], round-trips" (rt "int *p; int f(void) { return 1[p]; }") none,
    checkEq "(1)[p] round-trips" (rt "int *p; int f(void) { return (1)[p]; }") none,
    checkEq "redundant parentheses round-trip"
@@ -200,8 +328,10 @@ def elabIgnoresParen : List TestCase :=
      "enum { A = ⟪1⟫ << ⟪2⟫ }; struct B { unsigned f : ⟪3⟫; } b; int a[⟪A⟫]; _Static_assert(⟪A == 4⟫, \"\");"]
 
 def suites : List (String × List TestCase) :=
-  [("fidelity: token ranges", textRanges ++ ppRanges ++ noSpellingFromText),
-   ("fidelity: node spans", spans ++ nestedSpans),
+  [("fidelity: token ranges",
+     textRanges ++ ppRanges ++ argRanges ++ pasteRanges ++ joinRanges ++ noSpellingFromText),
+   ("fidelity: node spans",
+     spans ++ nestedSpans ++ pragmaSpans ++ extensionSpans ++ eofSpan ++ suffixSpans),
    ("fidelity: round trip", roundTrip),
    ("fidelity: the elaborator ignores paren", elabIgnoresParen)]
 
