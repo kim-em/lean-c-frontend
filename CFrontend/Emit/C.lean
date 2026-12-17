@@ -173,6 +173,11 @@ pragma is printed as a `_Pragma` operator. -/
   a definition without any, where `fenvOn`, `fenvParent` and `fenvSafe`
   play no part, so that `pe` does not track them for every node. -/
   fenvFn : Bool := true
+  /-- Whether the definition being printed is in the scope of a file-scope
+  `#pragma STDC FENV_ROUND FE_TONEAREST` (`roundNearestAt`), where
+  `#pragma STDC FENV_ACCESS ON` may not be printed before it
+  (`functionDef`). -/
+  fileRoundNearest : Bool := false
 
 /-- `f`, a change of the `FENV_ACCESS` fields of the context, in a
 function that may have operations with the flag (`Ctx.fenvFn`); elsewhere
@@ -845,6 +850,34 @@ flag, so that its output prints `FENV_ACCESS` pragmas (`functionDef`). -/
 def fenvProgram (p : Program) : Bool :=
   p.functions.any fun f =>
     (f.body.map fun b => Elab.Fenv.anyFlagged #[b.body] || b.params.any (·.fenvAccess)).getD false
+
+/-- Whether a position (an offset, as `SrcPos.offset`) is in the scope of a
+file-scope `#pragma STDC FENV_ROUND FE_TONEAREST` (`pragmas`, in source
+order), not ended by a later `FENV_ROUND FE_DYNAMIC`. -/
+def roundNearestAt (pragmas : Array Pragma) (off : Nat) : Bool :=
+  pragmas.foldl (fun st p => if p.loc.offset ≥ off then st else
+    match Pragma.words p.text with
+    | ["STDC", "FENV_ROUND", "FE_TONEAREST"] => true
+    | ["STDC", "FENV_ROUND", "FE_DYNAMIC"] => false
+    | _ => st) false
+
+/-- The number of statements at the start of a block that are `STDC`
+pragmas: the block prints them first (`blockLinesIn`), before its
+declarations and before the `FENV_ACCESS` pragma of its state
+(`blockLines`), so that a `FENV_ROUND FE_DYNAMIC` there, which ends the
+scope of a `FENV_ROUND FE_TONEAREST`, comes before a `FENV_ACCESS ON`
+(which may not be in that scope), and both before any declaration. -/
+def leadingStdc (body : Array Stmt) : Nat :=
+  (body.toList.takeWhile fun
+    | .pragma p => (Pragma.words p.text).head? == some "STDC"
+    | _ => false).length
+
+/-- The number of lines the leading `STDC` pragmas of a block print
+(`leadingStdc`): `FENV_ACCESS` is printed from the flags. -/
+def leadingStdcLines (body : Array Stmt) : Nat :=
+  ((body.extract 0 (leadingStdc body)).filter fun
+    | .pragma p => Pragma.emitKind p.text != .fromFlags
+    | _ => false).size
 
 /-- `#pragma STDC FENV_ACCESS` at the start of a block, as `_Pragma`. -/
 def fenvPragma (on : Bool) : String :=
@@ -2011,7 +2044,9 @@ partial def blockLines (ind : String) (locals : Array String) (body : Array Stmt
   let ls ← if st == on then blockLinesIn ind locals body pre preStmts after
     else withReader ({ · with fenvOn := st }) (blockLinesIn ind locals body pre preStmts after)
   if st == on || ls.size == 0 then return ls
-  return #[ls[0]!, ind ++ "  " ++ fenvPragma st] ++ ls.extract 1 ls.size
+  -- (After the block's leading `STDC` pragmas.)
+  let at0 := 1 + leadingStdcLines body
+  return ls.extract 0 at0 ++ #[ind ++ "  " ++ fenvPragma st] ++ ls.extract at0 ls.size
 
 partial def blockLinesIn (ind : String) (locals : Array String) (body : Array Stmt)
     (pre : Array String) (preStmts : Array String)
@@ -2020,6 +2055,10 @@ partial def blockLinesIn (ind : String) (locals : Array String) (body : Array St
   let body := if after.isEmpty then movePragmas c body else body
   let ind2 := ind ++ "  "
   let mut out : Array String := #["{"]
+  -- The leading `STDC` pragmas first (`leadingStdc`).
+  let lead := leadingStdc body
+  for s in body.extract 0 lead do
+    out := out ++ (← stmtLines ind2 s).map (ind2 ++ ·)
   for l in pre do out := out.push (ind2 ++ l)
   -- C fixes a variably modified type when its declaration is reached: an
   -- object whose type refers to bounds set in this block is declared
@@ -2045,6 +2084,10 @@ partial def blockLinesIn (ind : String) (locals : Array String) (body : Array St
   -- A loop pragma, printed as written when a loop follows it.
   let mut pending : Option Pragma := none
   for h : i in [0:body.size] do
+    if i < lead then
+      for (j, l) in later do
+        if j == i then out := out.push (ind2 ++ l)
+      continue
     if let .pragma p := body[i] then
       if Pragma.emitKind p.text == .loop && i + 1 < body.size && !later.any (·.1 == i) then
         pending := some p
@@ -2938,7 +2981,10 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
     let bodyEv := fenvFn && Elab.Fenv.scopeState false bodySs
     -- (A K&R parameter's conversion with the flag is in the entry's scope,
     -- printed as the first statements of the body.)
-    let topOn := if !fenvFn then false else if b.params.any (·.fenvAccess) then true
+    -- (Not in the scope of a file-scope `FENV_ROUND FE_TONEAREST`, where
+    -- `FENV_ACCESS ON` may not be printed: there the body's own pragma,
+    -- after its `FENV_ROUND FE_DYNAMIC`, sets its state.)
+    let topOn := if !fenvFn || c.fileRoundNearest then false else if b.params.any (·.fenvAccess) then true
       else if Elab.Fenv.scopeState false entrySs == Elab.Fenv.scopeState true entrySs
       then Elab.Fenv.scopeState false entrySs else bodyEv
     let bodyOn := fenvFn && Elab.Fenv.scopeState topOn bodySs
@@ -2949,7 +2995,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
         ((match o with | some i => keptTo.getD i lastEntry | none => lastEntry) - 1, l)) (state := some bodyOn)
     let pre := (statics ++ (← get).localStatics).map ("  " ++ ·)
     -- (After the body's pragma, which comes before any declaration.)
-    let at0 := if bodyOn != topOn then 2 else 1
+    let at0 := 1 + leadingStdcLines body + (if bodyOn != topOn then 1 else 0)
     let ls := if (inlineOnly || !pre.isEmpty) && at0 ≤ ls.size then ls.extract 0 at0 ++ pre ++ ls.extract at0 ls.size else ls
     let out := attach head ls
     -- A definition with operations in the scope of `#pragma STDC
@@ -3683,7 +3729,8 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
         let f := p.functions[i]!
         if let some b := f.body then
           let (e0, z0) := ((← get).extras.size, (← get).zeroUses)
-          out := out.push (i, ← functionDef i f b)
+          let rn := roundNearestAt p.pragmas f.loc.offset
+          out := out.push (i, ← withReader ({ · with fileRoundNearest := rn }) (functionDef i f b))
           let (e1, z1) := ((← get).extras.size, (← get).zeroUses)
           made := made.push ((Array.range (e1 - e0)).map (e0 + ·), z0 != z1)
       return (out, made)) s0
