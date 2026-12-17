@@ -1748,8 +1748,11 @@ partial def peNode (e : Expr) : M (String × Bool) := do
     match value with
     | some v => lines := lines.push ((← top v) ++ ";")
     | none =>
-      -- A trailing null statement keeps the value `void`.
-      if !(body.back? matches some .null) then lines := lines.push ";"
+      -- A trailing null statement keeps the value `void` (one before the
+      -- `vlaFree` statements at the end, which print nothing, is the
+      -- output's own, read back: #181).
+      let shown := body.toList.reverse.dropWhile (· matches .vlaFree _)
+      if !(shown.head? matches some .null) then lines := lines.push ";"
     let se := "({ " ++ " ".intercalate (lines.toList.map CFrontend.Str.trim) ++ " })"
     -- Outside the GNU dialects, a statement expression (and the GNU
     -- extensions inside it, such as case ranges) needs `__extension__`.
