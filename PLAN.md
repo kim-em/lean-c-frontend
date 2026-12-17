@@ -458,6 +458,14 @@ GNU extensions required for glibc and common code:
     could fold (`1 + (__builtin_elementwise_minimumnum(x, y) && 0)`)
     still evaluates the operation; a round-trip fixture checks that a
     signalling NaN there still raises `FE_INVALID`.
+    A template matches only if no operand refers to the template's own
+    locals (an argument assigning to `__lcf_fenv_rN`, say), since the
+    reconstructed builtin call would lose that binding; a near-miss
+    fixture checks it. The flag a template's marker or helper name
+    encodes must agree with the `FENV_ACCESS` scope it appears in, since
+    the printer restores `FENV_ACCESS` at scope level and a disagreeing
+    flag would change the surrounding arithmetic on read-back; a
+    disagreeing template is rejected.
     The elaborator recognises these templates and
     reconstructs the builtin call before returning the AST, so the
     profile's guarantee (`docs/INTERFACE.md`: no `stmtExpr` node except
@@ -1105,7 +1113,11 @@ output, whatever the scheduling of parallel elaboration.
   system-header role is its root's. The `Env` that pinned elaboration
   returns for replay keeps each forced include's resolved context (its
   root, its slot or none, and its role), not just the bare path that
-  `Env.preIncludes` holds today, so pure replay recovers it. A fixture
+  `Env.preIncludes` holds today, so pure replay recovers it. The Env
+  JSON encoding changes with it: each `preIncludes` entry becomes an
+  object with those fields, under a new Env format version (the current
+  decoder rejects unknown fields), and the forced-include fixtures also
+  run through a save and load of the `Env` before replay. A fixture
   forces `frontend/stddef.h` and checks the `#include_next` target, and
   another forces a file from a system root off the search list. Each file's canonical identity, which `#pragma once`
   and `#import` compare, is recorded as the root and relative path of its
@@ -1153,31 +1165,40 @@ output, whatever the scheduling of parallel elaboration.
   buffer, so a caller that passes different bytes for the same path is
   caught even when no file on disk changed (tested). It returns, with
   the AST, the exact set of files the preprocessor classed as system
-  headers (`systemFiles`), since the compiler's intake prunes by that
-  set (`lean-verified-c-compiler` milestone 14) and per-declaration
-  expansion-site bits are not a substitute. The set and the AST use one
-  file identity: the root and root-relative path of the file a
-  declaration was read from, the identity each `DeclLoc`'s digest
-  already names, not the presumed name, which `#line` can change. The
-  classification is by token include context, with
-  `#pragma GCC system_header` treated as `Syntax.systemFiles` treats it,
-  and the compiler prunes by that identity rather than by the
-  presumed `loc.file` (a change it makes for frozen units); a fixture
-  with `#line` in a system header and a user file of the same presumed
-  name checks it. The pinned profile also rejects each construct whose
-  compiler intake check needs preprocessed text rather than the AST.
-  Today's inventory, from the compiler's driver: GNU case ranges
-  (elaboration can erase an empty range); the C17 6.8.5p3 check on
-  function declarators; the constant-expression overflow check made
-  again without system-header leniency; remainders folded in constant
-  expressions; pointers converted to `_Bool` in static initialisers;
-  and designators in initialisers of automatic objects with a volatile
-  part. Each is applied, as in the driver, to the unit after pruning
-  where the driver does so (the volatile-designator check, so that an
-  unused system-header helper does not reject the build). The exact
-  list, inputs and any intended differences are agreed with the
-  compiler before this profile is published, as the producer-first
-  rule requires, and the record names the profile. `include_c` is built on it, and so is
+  headers (`systemFiles`), since the compiler's intake prunes by
+  system-header origin (`lean-verified-c-compiler` milestone 14) and
+  per-declaration expansion-site bits are not a substitute. Pruning
+  needs an occurrence-aware key, separate from the canonical identity
+  that `#pragma once` and `#import` compare: one physical header reached
+  once through a user root and once through a system root (two symlinked
+  paths, say) has one canonical identity but two occurrences, and only
+  the system occurrence's definitions may be pruned. So every global
+  definition in the frozen AST, synthetic ones included (file-scope
+  compound literals, which have no `DeclLoc`), carries a pruning origin:
+  the occurrence of the file it was read from (root, root-relative path,
+  inclusion index) and that occurrence's role. The presumed name, which
+  `#line` can change and two files can share, is not used. `systemFiles`
+  is the set of system occurrences. The classification is by token
+  include context, with `#pragma GCC system_header` treated as
+  `Syntax.systemFiles` treats it. Fixtures cover `#line` in a system
+  header with a user file of the same presumed name, and one header
+  reached through both a user and a system root. Some compiler intake
+  checks need preprocessed text rather than the AST (today, from the
+  compiler's driver: GNU case ranges, which elaboration can erase when
+  empty; the C17 6.8.5p3 check on function declarators; the
+  constant-expression overflow check made again without system-header
+  leniency; remainders folded in constant expressions; pointers
+  converted to `_Bool` in static initialisers; designators in
+  initialisers of automatic objects with a volatile part; and members'
+  written alignment specifiers, which the AST's effective alignment
+  does not keep). The checks and the pruning policy stay with the
+  compiler, which runs them over its pruned unit, as its source path
+  does, including their system-header exceptions. This frontend only
+  records, in the frozen AST, the source facts each check needs: that a
+  case range was written, a member's written alignment specifier, a
+  designator list's written order, a folded remainder and so on. The
+  exact list of facts and their encoding are agreed with the compiler
+  before they are published, as the producer-first rule requires. `include_c` is built on it, and so is
   `lean-verified-c-compiler`'s pinned-environment `lean-cc -c` mode
   (its milestone 14), so the driver does not duplicate these rules,
   which its equivalence test checks. It is a milestone 16 deliverable,
