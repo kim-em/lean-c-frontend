@@ -46,6 +46,20 @@ inductive TK where
   | placemarker
   deriving BEq, DecidableEq, Repr, Inhabited
 
+/-- How a token is spelled, when its spelling is not plain UTF-8 text that
+is also its name (one field, as every token is copied often):
+* `ucn`: an identifier spelled with a universal character name
+  (`\u00E9`): its name (`Tok.name`) is not its spelling;
+* `nonUtf8`: the token's bytes are not UTF-8 (lean-c-frontend#264): its
+  text is `Str.encodeNonUtf8` of them, and it is an error when it reaches
+  the preprocessed text or is evaluated (docs/PREPROCESSING.md, *Source
+  bytes*). -/
+inductive Enc where
+  | plain
+  | ucn
+  | nonUtf8
+  deriving BEq, DecidableEq, Repr, Inhabited
+
 structure Tok where
   kind : TK
   text : String
@@ -65,9 +79,8 @@ structure Tok where
   pcol : Nat := 0
   /-- The expansion record that produced the token (0: none). -/
   exp : Nat := 0
-  /-- An identifier spelled with a universal character name (`\u00E9`):
-  its name (`Tok.name`) is not its spelling. -/
-  ucn : Bool := false
+  /-- How the token is spelled (`Enc`). -/
+  enc : Enc := .plain
   /-- The physical file of the spelling range: 1 + the name id of the path
   the file was read from (`#line` does not change it); 0 for none (a token
   lexed from the text of a predefined or command-line macro, or one made
@@ -140,7 +153,19 @@ namespace Tok
 
 /-- The identifier a token denotes, for macro names and parameters: its
 spelling, with universal character names replaced (`ucnName`). -/
-@[inline] def name (t : Tok) : String := if t.ucn then ucnName t.text else t.text
+@[inline] def name (t : Tok) : String :=
+  match t.enc with
+  | .plain => t.text
+  | .ucn => ucnName t.text
+  -- A name that is not UTF-8 is kept apart from every UTF-8 name (none has
+  -- a NUL), and from the others by its exact bytes (`Str.encodeNonUtf8`).
+  | .nonUtf8 => "\x00" ++ t.text
+
+/-- The token's bytes are not UTF-8 (`Enc.nonUtf8`). -/
+@[inline] def nonUtf8 (t : Tok) : Bool := t.enc == .nonUtf8
+
+/-- `.nonUtf8` when `b`, else `e`. -/
+@[inline] def encIf (b : Bool) (e : Enc) : Enc := if b then .nonUtf8 else e
 
 @[inline] def isPunct (t : Tok) (s : String) : Bool := t.kind == .punct && t.text == s
 @[inline] def isIdent (t : Tok) (s : String) : Bool := t.kind == .ident && t.name == s

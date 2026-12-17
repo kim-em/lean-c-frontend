@@ -184,26 +184,52 @@ for cpp in internal external; do
   expect "pragma-stdc-$cpp" 0 "" - -- --cpp=$cpp -std=c23 "$ROOT/tests/elab/ok/pragma-stdc.c"
   expect "pragma-fenv-access-$cpp" 0 "" - -- --cpp=$cpp "$ROOT/tests/elab/ok/pragma-fenv-access.c"
 done
-# Bytes that are not UTF-8 (lean-c-frontend#264) are refused in a token, with
-# both preprocessors and at the same place (the first such byte of each
-# line), in the main file and in a header; they are accepted in comments and
-# skipped groups. The external preprocessor's output is located by its line
+# Bytes that are not UTF-8 (lean-c-frontend#264) are refused where they reach
+# the preprocessed text, with both preprocessors and at the same line (the
+# first such byte of each output line), in the main file and in a header;
+# they are accepted in comments, skipped groups and tokens that do not reach
+# the output. The external preprocessor's output is located by its line
 # markers.
 printf '#include "nu8.h"\nint x;\n\nconst char s[] = "\351\377"; int a\351;\n' > nu8.c
 printf '/* \351 */\n\nint y = sizeof "x\377";\n' > nu8.h
+# A #line file name is output text (in a line marker).
+printf 'int a;\n#line 10 "x\351.c"\nint b;\n' > nu8-line.c
+# A #warning with such a byte puts it on the host's standard error; the
+# output is still checked.
+printf '#warning w\351\nconst char *s = "\377";\n' > nu8-warn.c
+# At most 100 errors, the last with a note.
+for i in $(seq 150); do printf '"\351"\n'; done > nu8-many.c
+# nu8 NAME CODE ERRORS PATTERN... -- ARGS: exit CODE, ERRORS errors, and for
+# each PATTERN (an extended regular expression for `file:line:col`) an
+# error there with the identifier unsupported.non-utf8, on the same line.
+nu8() {
+  local name=$1 code=$2 n=$3; shift 3
+  local pats=()
+  while [ "$1" != "--" ]; do pats+=("$1"); shift; done; shift
+  "$BIN" "$@" > out.txt 2> err.txt; local got=$? ok=1
+  [ "$got" = "$code" ] || ok=0
+  [ "$(grep -c ': error: ' err.txt)" = "$n" ] || ok=0
+  local p
+  for p in "${pats[@]}"; do
+    grep -qE "^$p: error: the byte 0x[0-9A-F]+ is not UTF-8: .*\[unsupported\.non-utf8\]\$" err.txt || ok=0
+  done
+  if [ $ok = 1 ]; then pass=$((pass+1)); else
+    fail=1; echo "FAIL $name (exit $got)"; head -5 err.txt | sed 's/^/  stderr: /'; fi
+}
 for cpp in internal external; do
-  expect "non-utf8-$cpp" 1 'nu8.c:4:19: error: the byte 0xE9 is not UTF-8' - -- --cpp=$cpp nu8.c
-  if grep -qF 'nu8.h:3:18: error: the byte 0xFF is not UTF-8' err.txt \
-     && [ "$(grep -c ': error: ' err.txt)" = 2 ] && grep -qF '[unsupported.non-utf8]' err.txt; then
-    pass=$((pass+1))
-  else fail=1; echo "FAIL non-utf8-header-$cpp:"; sed 's/^/  stderr: /' err.txt; fi
-  expect "non-utf8-json-$cpp" 1 \
-    '"range":{"start":{"file":"nu8.h","line":3,"col":18},"end":{"file":"nu8.h","line":3,"col":18}}' \
-    - -- --cpp=$cpp --diagnostics=json nu8.c
-  grep -qF '"id":"unsupported.non-utf8","severity":"error"' err.txt \
-    || { fail=1; echo "FAIL non-utf8-json-$cpp: no unsupported.non-utf8 error"; }
+  nu8 "non-utf8-$cpp" 1 2 'nu8\.h:3:18' 'nu8\.c:4:19' -- --cpp=$cpp nu8.c
+  "$BIN" --cpp=$cpp --diagnostics=json nu8.c > out.txt 2> err.txt
+  if grep -F '"id":"unsupported.non-utf8","severity":"error"' err.txt \
+     | grep -qF '"range":{"start":{"file":"nu8.h","line":3,"col":18},"end":{"file":"nu8.h","line":3,"col":18}}'
+  then pass=$((pass+1)); else fail=1; echo "FAIL non-utf8-json-$cpp"; head -3 err.txt; fi
+  nu8 "non-utf8-line-$cpp" 1 1 'nu8-line\.c:2:[0-9]+' -- --cpp=$cpp nu8-line.c
+  nu8 "non-utf8-stderr-$cpp" 1 1 'nu8-warn\.c:2:18' -- --cpp=$cpp nu8-warn.c
+  nu8 "non-utf8-limit-$cpp" 1 100 'nu8-many\.c:1:2' 'nu8-many\.c:100:2' -- --cpp=$cpp nu8-many.c
+  grep -qF 'note: further lines with bytes that are not UTF-8 are not reported (at most 100)' err.txt \
+    && pass=$((pass+1)) || { fail=1; echo "FAIL non-utf8-limit-note-$cpp"; }
   expect "non-utf8-comments-$cpp" 0 "" - -- --cpp=$cpp "$ROOT/tests/elab/ok/non-utf8-comments.c"
-  expect "non-utf8-in-header-$cpp" 1 "non-utf8-header.h:3:20: error: " - -- --cpp=$cpp \
+  expect "non-utf8-not-output-$cpp" 0 "" - -- --cpp=$cpp "$ROOT/tests/elab/ok/non-utf8-not-output.c"
+  nu8 "non-utf8-in-header-$cpp" 1 1 '.*/non-utf8-header\.h:3:20' -- --cpp=$cpp \
     "$ROOT/tests/elab/fail/non-utf8-header.c"
 done
 expect diag-json 1 '"id":"cpp.error"' - -- --diagnostics=json needfoo.c

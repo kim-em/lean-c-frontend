@@ -38,7 +38,9 @@ def run (src : String) (s : Setup := {}) : IO Result := do
     let write (name text : String) : IO Unit := do
       let p := dir / name
       if let some parent := p.parent then IO.FS.createDirAll parent
-      IO.FS.writeFile p text
+      -- U+10FF80 to U+10FFFF stand for the bytes 0x80 to 0xFF, so that a
+      -- test can write bytes that are not UTF-8 (`Str.decodeNonUtf8`).
+      IO.FS.writeBinFile p (Str.decodeNonUtf8 text)
     write "main.c" src
     for (n, t) in s.files do write n t
     for (d, _) in s.dirs do IO.FS.createDirAll (dir / d)
@@ -625,10 +627,47 @@ def differences : List TestCase := [
     "yes" { predefined := true }
 ]
 
+/-- The byte 0xE9 and 0xFF, as `run` writes the files (`Str.decodeNonUtf8`). -/
+def e9 : String := (Char.ofNat 0x10FFE9).toString
+def ff : String := (Char.ofNat 0x10FFFF).toString
+
+/-- Bytes that are not UTF-8 (lean-c-frontend#264; `e9` is the
+byte 0xE9, as `run` writes the files): an error where a token with them
+reaches the output or is evaluated, and nowhere else. -/
+def nonUtf8 : List TestCase := [
+  fails "a token that is not UTF-8 in the output" s!"char *s = \"{e9}\";"
+    ["unsupported.non-utf8"],
+  pp "a discarded macro argument" s!"#define KEEP(x) 42\nKEEP(\"{e9}\")" "42",
+  pp "an unused macro" s!"#define S \"{e9}\"\nx" "x",
+  pp "an #elif after a taken group is not evaluated"
+    s!"#define PICK(x) 1\n#if 1\na\n#elif PICK(\"{e9}\")\n#endif" "a",
+  fails "an evaluated #elif after a group that is not taken"
+    s!"#define PICK(x) x\n#if 0\n#elif PICK(1) || '{e9}'\na\n#endif" ["unsupported.non-utf8"],
+  fails "an evaluated #if" s!"#if '{e9}' == 0xE9\na\n#endif" ["unsupported.non-utf8"],
+  pp "macro names keep their bytes" s!"#define A{e9} 1\nA{e9}" "1",
+  fails "macro names that differ in bytes that are not UTF-8 are different"
+    s!"#define A{e9} 1\nA{ff}" ["unsupported.non-utf8"],
+  fails "a header name that is not UTF-8" s!"#if __has_include(\"{e9}.h\")\n#endif"
+    ["unsupported.non-utf8"],
+  fails "stringised" s!"#define S(x) #x\nS({e9})" ["unsupported.non-utf8"],
+  fails "pasted" s!"#define P(a, b) a ## b\nP(x, y{e9})" ["unsupported.non-utf8"],
+  fails "a pragma" s!"#pragma foo {e9}" ["unsupported.non-utf8"],
+  fails "a #line file name" s!"#line 3 \"{e9}.c\"\nx" ["unsupported.non-utf8"],
+  fails "once per output line" s!"\"{e9}\" \"{ff}\"\n\"{e9}\" /*\n*/ \"{e9}\""
+    ["unsupported.non-utf8", "unsupported.non-utf8", "unsupported.non-utf8"],
+  custom "at most nonUtf8Limit errors"
+    (String.join (List.replicate 150 s!"\"{e9}\"\n")) fun r =>
+      let es := r.diagnostics.filter (·.id == "unsupported.non-utf8")
+      if es.size != Str.nonUtf8Limit then some s!"{es.size} errors"
+      else if !(es.back?.any (·.notes.any (·.message == Str.nonUtf8LimitNote))) then some "no note"
+      else none
+]
+
 def suites : List (String × List TestCase) :=
   [("cpp: standard examples", standardExamples), ("cpp: replacement", replacement),
    ("cpp: built-in macros", builtins), ("cpp: conditionals", conditionals),
    ("cpp: phases 1-3", phases), ("cpp: inclusion", inclusion), ("cpp: limits", limits),
-   ("cpp: locations", locations), ("cpp: differences", differences)]
+   ("cpp: locations", locations), ("cpp: differences", differences),
+   ("cpp: bytes that are not UTF-8", nonUtf8)]
 
 end LeanCFrontendTests.CppTests

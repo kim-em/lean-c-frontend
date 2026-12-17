@@ -247,16 +247,14 @@ def runLimited (cmd : String) (args : Array String) (limit errLimit : Nat)
     if out?.isNone then child.kill
     let err? ← IO.ofExcept errTask.get
     let exitCode ← child.wait
-    let decode (what : String) (b : ByteArray) : IO String :=
-      match String.fromUTF8? b with
-      | some s => pure s
-      | none => throw (IO.userError s!"the {what} of '{cmd}' is not valid UTF-8")
     match err?, out? with
     | none, _ => return .ok { exitCode, stdout := "", stderr := "", errExceeded := true }
     | some err, none =>
-      return .ok { exitCode, stdout := "", stderr := ← decode "standard error" err, exceeded := true }
+      return .ok { exitCode, stdout := "", stderr := String.fromUTF8Lossy err, exceeded := true }
     | some err, some out =>
-      let stderr ← decode "standard error" err
+      -- Diagnostics that are not UTF-8 (a `#warning` with such a byte) are
+      -- kept, with U+FFFD, so that the output is still checked.
+      let stderr := String.fromUTF8Lossy err
       match String.fromUTF8? out with
       | some stdout => return .ok { exitCode, stdout, stderr }
       | none => return .ok { exitCode, stdout := String.fromUTF8Lossy out, stderr, stdoutBytes := some out }
@@ -687,33 +685,103 @@ def lineMarkerLine? (line : String) : Option Nat := do
   if num.isEmpty then none
   num.toNat?
 
+/-- Whether `b` can be part of an identifier in the preprocessed text. -/
+@[inline] private def isIdByte (b : UInt8) : Bool :=
+  (b ≥ 65 && b ≤ 90) || (b ≥ 97 && b ≤ 122) || (b ≥ 48 && b ≤ 57) || b == 95 || b == 36 ||
+  b ≥ 0x80
+
+/-- Scan the bytes from `i` to `stop` of one line of preprocessed text for
+the start of a GNU raw string literal (`R"x(`, also with the prefixes `L`,
+`u`, `U` and `u8`) that the line does not close, outside other literals:
+its closing `)x"`, if there is one. `open?` is the closing of a raw string
+that an earlier line opened. GCC keeps the line breaks of a raw string, so
+its lines are not line markers. -/
+def rawStringOpen (bs : ByteArray) (i stop : Nat) (open? : Option ByteArray) :
+    Option ByteArray := Id.run do
+  let at_ (j : Nat) : UInt8 := if j < stop then bs[j]! else 0
+  -- `close` at `j`?
+  let isAt (j : Nat) (close : ByteArray) : Bool := Id.run do
+    if j + close.size > stop then return false
+    for k in [0:close.size] do
+      if bs[j + k]! != close[k]! then return false
+    return true
+  let mut j := i
+  let mut cur := open?
+  for _ in [i:stop + 1] do
+    if j ≥ stop then break
+    if let some close := cur then
+      if isAt j close then
+        j := j + close.size
+        cur := none
+      else j := j + 1
+      continue
+    let b := at_ j
+    if b == 34 || b == 39 then
+      -- An ordinary literal, to its closing quote.
+      let mut k := j + 1
+      while k < stop && at_ k != b do
+        k := if at_ k == 92 then k + 2 else k + 1
+      j := k + 1
+    else if isIdByte b then
+      let mut k := j
+      while k < stop && isIdByte (at_ k) do k := k + 1
+      let word := bs.extract j k
+      let raw := word.size ≤ 3 && word.size ≥ 1 && word[word.size - 1]! == 82 &&
+        (word.size == 1 || word == "LR".toUTF8 || word == "uR".toUTF8 || word == "UR".toUTF8 ||
+         word == "u8R".toUTF8)
+      if raw && at_ k == 34 then
+        -- The delimiter, up to `(`.
+        let mut e := k + 1
+        while e < stop && e < k + 18 && at_ e != 40 && at_ e != 34 && at_ e != 32 do e := e + 1
+        if at_ e == 40 then
+          cur := some (ByteArray.mk #[41] ++ bs.extract (k + 1) e ++ ByteArray.mk #[34])
+          j := e + 1
+        else j := k
+      else j := k
+    else j := j + 1
+  return cur
+
 /-- The diagnostics `Str.nonUtf8Id` for preprocessed text `bs` that is not
 UTF-8: one for each line with such a byte, at the first one, located by the
 line markers (its column is its byte column in the preprocessed line, as
-for the other diagnostics of the external preprocessor). Comments are gone
-from the preprocessed text, so each such byte is in a token, as with the
-built-in preprocessor (docs/PREPROCESSING.md, *Source bytes*). -/
+for the other diagnostics of the external preprocessor), and at most
+`Str.nonUtf8Limit`, as with the built-in preprocessor. A line marker whose
+file name has such a byte is one of those lines, at the line where it is.
+Comments are gone from the preprocessed text, so each such byte is in a
+token or a file name (docs/PREPROCESSING.md, *Source bytes*). -/
 def nonUtf8Diagnostics (bs : ByteArray) : Array Diagnostic := Id.run do
-  let mut diags := #[]
+  let mut diags : Array Diagnostic := #[]
   let mut file := ""
   let mut line := 1
   let mut start := 0
+  let mut raw : Option ByteArray := none
   for _ in [0:bs.size + 1] do
-    if start ≥ bs.size then break
+    if start ≥ bs.size || diags.size ≥ Str.nonUtf8Limit then break
     let mut stop := start
     while h : stop < bs.size do
       if bs[stop] == 10 then break
       stop := stop + 1
-    let text := String.fromUTF8Lossy (bs.extract start stop)
-    match lineMarkerLine? text, lineMarkerFile? text with
-    | some n, some f => file := f; line := n
-    | _, _ =>
-      if let some p := Str.firstNonUtf8 bs start stop then
-        let pos : SrcPos := { file, line, col := p - start + 1 }
-        diags := diags.push (Diagnostic.error Str.nonUtf8Id (Str.nonUtf8Message bs[p]!)
-          (some ⟨pos, pos⟩))
+    let bad := Str.firstNonUtf8 bs start stop
+    if let some p := bad then
+      let pos : SrcPos := { file, line, col := p - start + 1 }
+      diags := diags.push (Diagnostic.error Str.nonUtf8Id (Str.nonUtf8Message bs[p]!)
+        (some ⟨pos, pos⟩))
+    -- A line marker (not inside a raw string literal).
+    let marker := if raw.isSome || stop - start < 3 || bs[start]! != 35 || bs[start + 1]! != 32
+      then none else
+      let text := String.fromUTF8Lossy (bs.extract start stop)
+      match lineMarkerLine? text, lineMarkerFile? text with
+      | some n, some f => some (n, f)
+      | _, _ => none
+    match marker with
+    | some (n, f) => file := f; line := n
+    | none =>
+      raw := rawStringOpen bs start stop raw
       line := line + 1
     start := stop + 1
+  if diags.size ≥ Str.nonUtf8Limit then
+    diags := diags.modify (diags.size - 1) fun d =>
+      { d with notes := d.notes ++ [{ message := Str.nonUtf8LimitNote }] }
   return diags
 
 /-- The known file names of a preprocessing run (`lineMarkerFiles`), indexed
@@ -1004,6 +1072,9 @@ def run (checked : CheckedEnv) (opts : Options) (file : String) : IO Result := d
     -- After the host's own diagnostics, in the order of the text (as the
     -- built-in preprocessor reports them while reading it).
     diags := diags ++ nonUtf8
+    if out.stdoutBytes.isSome && nonUtf8.isEmpty then
+      diags := diags.push (Diagnostic.error Str.nonUtf8Id
+        "the output of the external preprocessor is not UTF-8")
     let ok := ok && out.stdoutBytes.isNone
     return { text := if ok then out.stdout else "", diagnostics := diags, ok }
 
