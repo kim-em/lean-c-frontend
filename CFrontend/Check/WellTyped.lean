@@ -169,6 +169,7 @@ def toUnsignedKind : IntKind → IntKind
   | .int => .uint
   | .long => .ulong
   | .llong => .ullong
+  | .int128 => .uint128
   | .bits _ w => .bits false w
   | k => k
 
@@ -1860,6 +1861,12 @@ def promotedLvalueTy? (l : Expr) : Option CType :=
   | some bt => some bt
   | none => (intKindOf Γ.prog l.ty.ty).map fun k => .int (promoteKind Γ.target k)
 
+/-- The computation type of GCC's atomic fetch builtins on an object of
+integer type `A` (docs/AST.md, *Atomic operations*): the unsigned version
+of `A`'s promoted type, so that the operation wraps. -/
+def fetchComputeTy? (A : CType) : Option CType :=
+  (intKindOf Γ.prog A).map fun k => .int (toUnsignedKind (promoteKind Γ.target k))
+
 /-- Compound assignment on arithmetic operands (6.5.16.2): the left operand's
 value is converted to the computation type `ct` with `toC`, combined with the
 right operand in `ct`'s arithmetic (the right operand has type `ct`, or its
@@ -1880,10 +1887,12 @@ operation's result has type `T'`, so `fromC` converts from `T'` (not from
 
 With a real kind, the conversions are those of 6.5.16.2p3: `toC` is the
 usual arithmetic conversion (the integer promotion of a shift's left
-operand, 6.5.7p3), or the conversion as if by assignment of GCC's atomic
-fetch builtins' operation on a copy of the object (`__atomic_fetch_add`,
-docs/AST.md, *Atomic operations*), and `fromC` is the conversion as if by
-assignment. -/
+operand, 6.5.7p3), and `fromC` is the conversion as if by assignment. The
+one exception is the operation of GCC's atomic fetch builtins on a copy of
+an object that is not lock-free (`__atomic_fetch_add`, docs/AST.md,
+*Atomic operations*): an operator other than a shift on an integer left
+operand, computed in the unsigned version of its promoted type
+(`fetchComputeTy?`), to which `toC` converts as if by assignment. -/
 def CompoundAssignOK (op : ArithOp) (k : ArithKind) (l r : Expr) (ct : QualType)
     (toC fromC : ConvKind) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ LvalueShapeOK Γ l ∧ r.cat = .rvalue ∧ T.quals = {} ∧ T.ty.erase = l.ty.ty.erase ∧
@@ -1898,7 +1907,9 @@ def CompoundAssignOK (op : ArithOp) (k : ArithKind) (l r : Expr) (ct : QualType)
   | none =>
     isRealTy Γ.target Γ.prog l.ty.ty ∧ isRealTy Γ.target Γ.prog r.ty.ty ∧ isPromotedArith Γ.target ct.ty ∧
       arithKindOf Γ.target Γ.prog ct.ty = some k ∧
-      (toC = .usualArith ∨ toC = .intPromotion ∨ toC = .assign) ∧ fromC = .assign ∧
+      (toC = .usualArith ∨ toC = .intPromotion ∨
+        (toC = .assign ∧ op.isShift = false ∧ fetchComputeTy? Γ l.ty.ty = some ct.ty)) ∧
+      fromC = .assign ∧
       (if op.isShift then isPromotedArith Γ.target r.ty.ty ∧ isIntegerTy Γ.prog r.ty.ty ∧
          NoPendingPromotion Γ r ∧ promotedLvalueTy? Γ l = some ct.ty
        else r.ty.ty.erase = ct.ty.erase) ∧
@@ -2072,19 +2083,17 @@ def embedderOK (d : BuiltinDecl) (args : Array Expr) (T : QualType) : Bool :=
   | .common, [] => false
 
 /-- The size operand of `memcpy`: when it converts an integer constant, the
-constant has an unqualified standard integer type or an enumerated type,
-as the elaborator gives an integer or character constant (C17 6.4.4.1p5,
-6.4.4.4p10) or a C23 enumeration constant (6.7.2.2). -/
+constant has an unqualified integer type (not `nullptr_t`). The constant is
+a source literal (C17 6.4.4.1p5, 6.4.4.4p10), a C23 enumeration constant
+(6.7.2.2) or a folded constant expression, such as a read of a C23
+`constexpr` object or of its bit-field member (of GCC's bit-field type,
+`IntKind.bits`) or an `__int128` value; the conversion to `size_t` is
+`ConvOK`'s. -/
 def MemcpyConstSizeOK (n : Expr) : Prop :=
   match n.node with
   | .conv _ x _ _ =>
     match x.node with
-    | .intConst _ =>
-      x.ty.quals = {} ∧
-      match x.ty.ty with
-      | .int k => k ≠ .int128 ∧ k ≠ .uint128 ∧ (k matches .bits ..) = false
-      | .enum _ => True
-      | _ => False
+    | .intConst _ => x.ty.quals = {} ∧ isIntegerTy Γ.prog x.ty.ty = true
     | _ => True
   | _ => True
 
@@ -2144,7 +2153,7 @@ def BuiltinOK (b : Builtin) (args : Array Expr) (name : String) (T : QualType) (
      | .pointer a, .pointer b => a.ty = .void ∧ b.ty = .void
      | _, _ => False) ∧
     n.ty.ty = .int Γ.target.sizeT ∧ T.ty.erase = d.ty.ty.erase ∧
-    T.quals = {} ∧ T.ty = .pointer (.mk .void {} none) ∧ MemcpyConstSizeOK n
+    T.quals = {} ∧ T.ty = .pointer (.mk .void {} none) ∧ MemcpyConstSizeOK Γ n
   | .overflow op, [a, b, r] =>
     isIntegerTy Γ.prog a.ty.ty ∧ isIntegerTy Γ.prog b.ty.ty ∧
     (match r.ty.ty with

@@ -239,7 +239,11 @@ def scaledFetchEmit : TestCase :=
       else none }
 
 def elabTests : List TestCase :=
-  [shape "a run-time order of a read-modify-write that is not lock-free reaches libatomic"
+  [shape "__atomic_fetch_or on a packed int computes new |= val in unsigned int, converting as if by assignment"
+     "struct __attribute__((packed)) p { char c; int i; } s; void f(unsigned v) { __atomic_fetch_or(&s.i, v, 5); }" "f"
+     (· matches .compoundAssign ..)
+     (·.node matches .compoundAssign .bitOr (.unsigned 32) _ _ ⟨.int .uint, _, _⟩ .assign .assign _),
+   shape "a run-time order of a read-modify-write that is not lock-free reaches libatomic"
      "unsigned __int128 X; void f(int mo) { __atomic_fetch_add(&X, 1, mo); }" "f" casRuntimeOrders (fun _ => true),
    shape "an order with side effects is evaluated unsequenced with the object's address (a sum)"
      "int a[2], i; int o(void); int f(void) { return __atomic_fetch_add(&a[i++], 1, o()); }" "f"

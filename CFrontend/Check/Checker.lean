@@ -564,7 +564,7 @@ instance : Decidable (TransparentArgOK Γ a P) := by
 instance : Decidable (VaArgPackOK Γ ft n pack) := by
   unfold VaArgPackOK; repeat' (first | infer_instance | split)
 instance : Decidable (CallOK Γ fn args ft T cat) := by unfold CallOK; infer_instance
-instance : Decidable (MemcpyConstSizeOK n) := by
+instance : Decidable (MemcpyConstSizeOK Γ n) := by
   unfold MemcpyConstSizeOK; repeat' (first | infer_instance | split)
 instance : Decidable (BuiltinOK Γ b args name T cat) := by
   unfold BuiltinOK; repeat' (first | infer_instance | split)
