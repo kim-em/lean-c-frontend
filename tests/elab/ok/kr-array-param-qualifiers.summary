@@ -1,0 +1,5 @@
+function f: int (), external linkage, external definition
+function g: int (), external linkage, external definition
+function h: int (), external linkage, external definition
+function k: int (), external linkage, external definition
+function m: int (), external linkage, external definition

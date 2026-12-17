@@ -837,6 +837,15 @@ def knrIncoming (p : Param) : QualType :=
       | _ => .mk (.pointer (.ofType .void)) p.incoming.quals none
   else p.incoming
 
+/-- A K&R parameter declared as an array with qualifiers in its brackets
+(`int a[const static n];`, 6.7.6.3p7), whose type differs from the
+incoming one by those qualifiers only: `--emit=c` declares it in the
+parameter list with them (`int *const a`), not as a local initialised from
+an incoming parameter, so that its outer bound stays on it, and
+`--emit=decls` lists it so (#165). -/
+def knrQualifiedArray (p : Param) : Bool :=
+  p.outerBound.isSome && !p.var.type.ty.isVM && p.incoming.ty.same p.var.type.ty
+
 mutual
 /-- The type with every variable bound replaced by `[*]`: the type of a
 parameter in a function type (6.7.6.3p12), which callers see. -/

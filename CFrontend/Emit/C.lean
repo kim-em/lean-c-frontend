@@ -2628,7 +2628,7 @@ def unKeywordText (text : String) : String := Id.run do
 
 /-- Whether a K&R parameter is declared in the body, from an incoming one. -/
 def knrConverted (p : Param) : Bool :=
-  !p.incoming.same p.var.type || p.var.type.ty.isVM
+  (!p.incoming.same p.var.type || p.var.type.ty.isVM) && !Elab.knrQualifiedArray p
 
 
 def functionDeclLine (f : FunctionDecl) : M String := do
@@ -2858,7 +2858,8 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
         s!"{castExt c p.var.type.ty}typedef {tyDecl c (if b.knr then p.incoming else p.var.type) t} __attribute__((aligned({p.var.align})));\n"
       ps := ps.push s!"{t} {cn p.var.name}"
     else
-      ps := ps.push (paramDecl c p (if b.knr then p.incoming else p.var.type) (cn p.var.name) (fixedOuter p))
+      ps := ps.push (paramDecl c p (if b.knr && !Elab.knrQualifiedArray p then p.incoming else p.var.type)
+        (cn p.var.name) (fixedOuter p))
   let storage := if f.linkage == .internal then "static " else ""
   let inl := if f.isInline then "inline " else ""
   let cname := f.name

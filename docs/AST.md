@@ -3247,7 +3247,9 @@ the layouts are those of the original.
   stays in the body (other than those setting the bounds of variably
   modified parameters, which their declarators print), and the body does
   not refer to the bound. Otherwise, and for a K&R definition, the
-  parameter is printed in its adjusted form, `int *a`, and the body sets
+  parameter is printed in its adjusted form, `int *a` (`int *const a` for
+  a K&R `int a[const n];`, in the parameter list, not as a local
+  initialised from an incoming parameter), and the body sets
   the bound where the entry did, under a reserved name the elaborator
   reads back as the link: `__vla_bound_paramK = e;` for parameter `K`
   (from 0), `__vla_bound_paramK_static` with `static` (a `__vla_bound`
@@ -3525,7 +3527,10 @@ static data, and every function body, under the normalisation above:
   conversions and negations of integer constants are folded, negations of
   floating constants are folded, and `1.0 / 0.0` (without the flag) is the infinity;
 - a K&R parameter whose type changes is listed as an incoming parameter of
-  the promoted type and a local initialised from it on entry, and a call
+  the promoted type and a local initialised from it on entry (but not one
+  declared as an array with qualifiers in its brackets, `int a[const n];`,
+  whose type differs only by those, and which is listed with them, as
+  the output declares it), and a call
   without a prototype to a function the output declares with one gets the
   conversions of its arguments to the parameter types; `main`'s final
   `return 0` is not listed (the output omits it, and elaborating the output
