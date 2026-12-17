@@ -1455,9 +1455,11 @@ for this repository go under `tests/` (Apache-2.0).
      here (tests of `lean.h` itself stay with its consumers, so the
      retained `lean.h` regression is `verified_extern`'s) (a `[from
      verified_extern]` request). The emission profile is an explicit
-     input of the library printer (`Emit.emitC`), not only a CLI choice,
-     and the fixture uses that same entry point, which the facet calls on
-     a frozen AST. The parity claim for this profile also waits on
+     input of the library printer, not only a CLI choice: a checked
+     AST-to-C operation, which takes an AST (never source), returns the
+     printer's two refusals as errors rather than a plain `String`, and
+     is shared by `--emit=c` and the facet that calls it on a frozen AST;
+     the fixture uses that entry point. The parity claim for this profile also waits on
      `verified_extern` publishing the switch of its facet to the printed
      post-intake AST and the agreed flag profile (kim-em/verified_extern#5),
      recorded as prerequisites, with no build dependency on it.
