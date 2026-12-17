@@ -74,41 +74,52 @@ structure Names where
   /-- For each name bound in more than one open scope, its other bindings,
   innermost first. -/
   outer : HashMap String (List Nat) := {}
+  /-- Bindings under `top`, read only: a name not in `top` has its binding
+  here (the reconstruction test's context, `reparse`, shared and not
+  copied). -/
+  base : HashMap String Nat := {}
   deriving Inhabited
 
 namespace Names
 
 def pack (scope : Nat) (isTypedef : Bool) : Nat := 2 * scope + (if isTypedef then 1 else 0)
 
+/-- The innermost binding of `n`, packed (`pack`). -/
+@[inline] def current (ns : Names) (n : String) : Option Nat :=
+  match ns.top.get? n with
+  | some v => some v
+  | none => if ns.base.isEmpty then none else ns.base.get? n
+
 /-- The innermost binding of `n`: its scope and whether it is a typedef
 name. -/
 def lookup (ns : Names) (n : String) : Option (Nat × Bool) :=
-  ns.top.get? n |>.map fun v => (v / 2, v % 2 == 1)
+  ns.current n |>.map fun v => (v / 2, v % 2 == 1)
 
 /-- Remove the innermost binding of `n`, uncovering the next one. -/
 def unbind (ns : Names) (n : String) : Names :=
-  let ⟨top, outer⟩ := ns
+  let ⟨top, outer, base⟩ := ns
   match outer.get? n with
   | some (v :: rest) =>
-    ⟨top.insert n v, if rest.isEmpty then outer.erase n else outer.insert n rest⟩
-  | _ => ⟨top.erase n, outer⟩
+    ⟨top.insert n v, if rest.isEmpty then outer.erase n else outer.insert n rest, base⟩
+  | _ => ⟨top.erase n, outer, base⟩
 
 /-- Bind `n` in scope `i`, the innermost; returns the binding it replaces
 in that scope, if any. -/
 def bind (ns : Names) (i : Nat) (n : String) (isTypedef : Bool) : Names × Option Bool :=
-  let ⟨top, outer⟩ := ns
-  match top.get? n with
+  let cur := ns.current n
+  let ⟨top, outer, base⟩ := ns
+  match cur with
   | some v =>
-    if v / 2 == i then (⟨top.insert n (pack i isTypedef), outer⟩, some (v % 2 == 1))
+    if v / 2 == i then (⟨top.insert n (pack i isTypedef), outer, base⟩, some (v % 2 == 1))
     else
       let outer := outer.insert n (v :: (outer.getD n []))
-      (⟨top.insert n (pack i isTypedef), outer⟩, none)
-  | none => (⟨top.insert n (pack i isTypedef), outer⟩, none)
+      (⟨top.insert n (pack i isTypedef), outer, base⟩, none)
+  | none => (⟨top.insert n (pack i isTypedef), outer, base⟩, none)
 
 /-- Set the innermost binding of `n`, which is in scope `i`. -/
 def rebind (ns : Names) (i : Nat) (n : String) (isTypedef : Bool) : Names :=
-  let ⟨top, outer⟩ := ns
-  ⟨top.insert n (pack i isTypedef), outer⟩
+  let ⟨top, outer, base⟩ := ns
+  ⟨top.insert n (pack i isTypedef), outer, base⟩
 
 end Names
 
@@ -147,6 +158,48 @@ structure PState where
   orig : Array Nat := #[]
   /-- The index of each lifted pragma in the stream as given. -/
   liftedAt : Array Nat := #[]
+  /-- Record the context of every token (`nameLog`, `ctxAt`), for the
+  reconstruction test (`parseLogged`). -/
+  log : Bool := false
+  /-- With `log`: every change of the innermost binding of a name, in
+  order: the name and its binding after the change (1 + the packed
+  binding, `Names.pack`, or 0 for none). -/
+  nameLog : Array (String × Nat) := #[]
+  /-- With `log`: for each token of the stream as given, the context in
+  which it was last consumed (`Context.pack`). -/
+  ctxAt : Array Nat := #[]
+  /-- With `log`: each attribute specifier read, `__attribute__((...))`
+  or `[[...]]`, from its first token to its last (in the order read; a
+  specifier read again after a rollback is there again). -/
+  specifiers : Array Loc := #[]
+
+/-- The binding of `n` in `names` as `PState.nameLog` records it. -/
+@[inline] def Names.logValue (names : Names) (n : String) : Nat :=
+  match names.current n with
+  | some v => v + 1
+  | none => 0
+
+/-- Record the binding of `n` in `nameLog` (with `PState.log`). -/
+@[inline] def PState.logName (s : PState) (n : String) : PState :=
+  if !s.log then s else
+  let nl := s.nameLog
+  let s := { s with nameLog := #[] }
+  { s with nameLog := nl.push (n, s.names.logValue n) }
+
+/-- The context of a token for the reconstruction test: the length of the
+name log (`PState.nameLog`) when it was consumed, the number of open
+scopes, and whether it was under `__extension__`, packed as one number. -/
+structure Context where
+  names : Nat
+  scopes : Nat
+  ext : Bool
+  deriving Inhabited, Repr
+
+@[inline] def Context.pack (c : Context) : Nat :=
+  4194304 * c.names + 2 * c.scopes + (if c.ext then 1 else 0)
+
+@[inline] def Context.unpack (n : Nat) : Context :=
+  { names := n / 4194304, scopes := n % 4194304 / 2, ext := n % 2 == 1 }
 
 /-- A syntax error that abandons the current declaration or statement. -/
 structure PError where
@@ -184,6 +237,13 @@ def fin (l : Loc) : P Loc := do
   let s ← get
   return { l with last := origIdx s (s.pos - 1) }
 
+/-- Record an attribute specifier (with `PState.log`). -/
+def logSpecifier (l : Loc) : P Unit := modify fun s =>
+  if !s.log then s else
+  let sp := s.specifiers
+  let s := { s with specifiers := #[] }
+  { s with specifiers := sp.push l }
+
 /-- `l`, for a node that starts at the first token of `start` and ends at
 the last token consumed (an operator node, at the operator, whose left
 operand is `start`). -/
@@ -203,6 +263,12 @@ def advance : P Unit := modify fun s =>
         if s.ext || t.sysHeader then s
         else { s with diags := s.diags.push (Diagnostic.error id msg (some ⟨t.pos, t.pos⟩)) }
       | none => s
+    let s := if !s.log then s else
+      let ctx := Context.pack { names := s.nameLog.size, scopes := s.scopeNames.size, ext := s.ext }
+      let i := origIdx s s.pos
+      let ca := s.ctxAt
+      let s := { s with ctxAt := #[] }
+      { s with ctxAt := if i < ca.size then ca.set! i ctx else ca }
     if s.pos + 1 < s.toks.size then { s with pos := s.pos + 1 } else s
   else s
 
@@ -346,7 +412,8 @@ def popScopeGet : P (Array (String × Bool)) := modifyGet fun s =>
   let s := { s with names := {}, scopeNames := #[] }
   let i := scopeNames.size - 1
   let (names, out) := unbindScope names i scopeNames[i]!
-  (out, { s with names, scopeNames := scopeNames.pop })
+  let s := { s with names, scopeNames := scopeNames.pop }
+  (out, if s.log then out.foldl (fun s (n, _) => s.logName n) s else s)
 
 def popScope : P Unit := do let _ ← popScopeGet
 
@@ -366,7 +433,7 @@ def declareName (name : String) (isTypedef : Bool) : P Unit := modify fun s =>
   -- A new binding is listed with its scope, to be removed when the scope
   -- closes; file scope (0) is never closed.
   let scopeNames := if old.isNone && i != 0 then scopeNames.modify i (·.push name) else scopeNames
-  { s with names, scopeNames, undo := undo.push (i, name, old) }
+  { s with names, scopeNames, undo := undo.push (i, name, old) }.logName name
 
 /-- What recovery restores: the position to resume from and the sizes of the
 scope stack and the undo log. (Only these are kept, not the whole state:
@@ -394,17 +461,24 @@ where
   undoTo (m : Mark) (s : PState) : PState := Id.run do
     let mut names := s.names
     let mut undo := s.undo
-    let s := { s with names := {}, undo := #[] }
+    let mut nameLog := s.nameLog
+    let s := { s with names := {}, undo := #[], nameLog := #[] }
     while undo.size > m.undo do
       let (k, n, old) := undo.back!
       undo := undo.pop
       if k < m.scopes then
         -- Every scope above `k` is closed, so the binding is the innermost.
         match names.lookup n, old with
-        | some (j, _), some b => if j == k then names := names.rebind k n b
-        | some (j, _), none => if j == k then names := names.unbind n
+        | some (j, _), some b =>
+          if j == k then
+            names := names.rebind k n b
+            if s.log then nameLog := nameLog.push (n, names.logValue n)
+        | some (j, _), none =>
+          if j == k then
+            names := names.unbind n
+            if s.log then nameLog := nameLog.push (n, names.logValue n)
         | _, _ => pure ()
-    return { s with names, undo, depth := m.depth, peak := m.depth, ext := m.ext }
+    return { s with names, undo, nameLog, depth := m.depth, peak := m.depth, ext := m.ext }
 
 /-- Run `x` with GNU-only syntax allowed (after `__extension__`). -/
 def withExt (x : P α) : P α := do
@@ -619,6 +693,7 @@ partial def balancedTokens : P (Array TokKind) := do
 
 /-- `[[ attribute-list ]]` (C23 6.7.12.1). -/
 partial def stdAttrSpec : P (Array Attribute) := do
+  let spec ← loc
   expectPunct .lbracket; expectPunct .lbracket
   let mut attrs := #[]
   -- Entries are separated by commas; empty entries are allowed.
@@ -653,6 +728,7 @@ partial def stdAttrSpec : P (Array Attribute) := do
     attrs := attrs.push (.mk (← fin l) ns name args true)
     needSep := true
   expectPunct .rbracket; expectPunct .rbracket
+  logSpecifier (← fin spec)
   return attrs
 
 /-- A sequence of C23 attribute specifiers `[[...]] [[...]]...`, possibly
@@ -680,6 +756,7 @@ partial def attributes (gnuOnly : Bool := false) : P (Array Attribute) := do
   let mut out := #[]
   repeat
     if (← isKw .attribute) then
+      let spec ← loc
       advance
       expectPunct .lparen "after '__attribute__'"
       expectPunct .lparen "after '__attribute__('"
@@ -702,6 +779,7 @@ partial def attributes (gnuOnly : Bool := false) : P (Array Attribute) := do
         out := out.push (.mk (← fin l) none name args false)
         needSep := true
       expectPunct .rparen; expectPunct .rparen
+      logSpecifier (← fin spec)
     else if !gnuOnly && (← atStdAttr) then
       out := out ++ (← stdAttrSpec)
     else break
@@ -2125,6 +2203,93 @@ def parseFull (d : Dialect) (toks : Array Token) :
   match translationUnit.run s0 with
   | .ok tu s => ({ tu with extRegions := s.extRegions }, s.diags, toks)
   | .error e s => ({ decls := #[] }, s.diags.push e.diag, toks)
+
+/-- The contexts that `parseLogged` records: the name log, and each
+token's context (`Context.pack`; 0 for a token never consumed). -/
+structure ParseLog where
+  nameLog : Array (String × Nat) := #[]
+  ctxAt : Array Nat := #[]
+  /-- Every attribute specifier, once, in order of its first token
+  (`PState.specifiers`). -/
+  specifiers : Array Loc := #[]
+  deriving Inhabited
+
+/-- The specifiers of `PState.specifiers`, sorted, each once. -/
+def sortSpecifiers (ls : Array Loc) : Array Loc :=
+  let ls := ls.qsort fun a b => a.first < b.first || (a.first == b.first && a.last < b.last)
+  ls.foldl (init := #[]) fun acc l =>
+    match acc.back? with
+    | some p => if p.first == l.first && p.last == l.last then acc else acc.push l
+    | none => acc.push l
+
+/-- `parseFull`, also recording the context of every token (`ParseLog`),
+for the reconstruction test: the bindings of names when it was consumed,
+replayed from the name log, the open scopes and `__extension__`. -/
+def parseLogged (d : Dialect) (toks : Array Token) :
+    TranslationUnit × Array Diagnostic × Array Token × ParseLog :=
+  let toks := match toks.back? with
+    | some t =>
+      if t.kind == .eof then toks
+      else toks.push { t with kind := .eof, gnuOnly := none, stop := 0, pp := 0 }
+    | none => #[{ kind := .eof, pos := { file := "<empty>", line := 1, col := 1 } }]
+  let (out, lifted, orig, liftedAt) := liftPragmas toks
+  let s0 : PState := { toks := out, dialect := d, lifted, orig, liftedAt, log := true,
+                       ctxAt := Array.replicate toks.size 0 }
+  match translationUnit.run s0 with
+  | .ok tu s => ({ tu with extRegions := s.extRegions }, s.diags, toks,
+                 { nameLog := s.nameLog, ctxAt := s.ctxAt, specifiers := sortSpecifiers s.specifiers })
+  | .error e s => ({ decls := #[] }, s.diags.push e.diag, toks,
+                    { nameLog := s.nameLog, ctxAt := s.ctxAt, specifiers := sortSpecifiers s.specifiers })
+
+/-- The grammar entry points that the reconstruction test re-parses a
+node's text with. -/
+inductive Entry where
+  | expr
+  | stmt
+  /-- A statement that is a block item (`blockItem`: after attributes,
+  say). -/
+  | blockItem
+  | externalDecl
+  deriving DecidableEq, Repr, Inhabited
+
+/-- What `reparse` gives. -/
+inductive Reparsed where
+  | expr (e : Expr)
+  | stmt (s : Stmt)
+  | externalDecl (d : ExternalDecl)
+
+/-- Parse `toks` (the lexed text of a node) with the grammar entry point
+`entry`, in a context: the innermost bindings of names `top` (as
+`Names.top`), `scopes` open scopes, and GNU syntax allowed or not (`ext`,
+as under `__extension__`). The tokens must all be consumed, without an
+error: otherwise the first error (`parse.reparse` when the text continues
+after the node). -/
+def reparse (d : Dialect) (toks : Array Token) (entry : Entry) (top : HashMap String Nat)
+    (scopes : Nat) (ext : Bool) : Except Diagnostic Reparsed :=
+  let toks := match toks.back? with
+    | some t => if t.kind == .eof then toks else toks.push { t with kind := .eof, stop := 0, pp := 0 }
+    | none => #[{ kind := .eof, pos := { file := "<empty>", line := 1, col := 1 } }]
+  -- The context's bindings are read, not written (`Names.base`): the
+  -- caller keeps them for the next node.
+  let s0 : PState := { toks, dialect := d, names := { base := top }, scopeNames := Array.replicate (max scopes 1) #[],
+                       ext }
+  let go : P Reparsed := do
+    let r ← match entry with
+      | .expr => Reparsed.expr <$> expr
+      | .stmt => Reparsed.stmt <$> statement
+      | .blockItem => do
+        match ← blockItem with
+        | .stmt s => pure (Reparsed.stmt s)
+        | .decl _ => fail "parse.reparse" "the text is a declaration, not a statement"
+      | .externalDecl => Reparsed.externalDecl <$> externalDecl
+    if (← peek) != .eof then fail "parse.reparse" s!"the text continues after it, at {describe (← peek)}"
+    return r
+  match go.run s0 with
+  | .ok r s =>
+    match s.diags.find? (·.severity == .error) with
+    | some dg => .error dg
+    | none => .ok r
+  | .error e _ => .error e.diag
 
 /-- Parse a token stream (`parseFull` without the tokens). -/
 def parse (d : Dialect) (toks : Array Token) : TranslationUnit × Array Diagnostic :=

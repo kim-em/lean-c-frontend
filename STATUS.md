@@ -765,7 +765,7 @@ requirement `hardwarefloat`).
   diagnostics and every other output are byte-identical on the corpus.
   `Syntax.Token` has `stop`, the end offset of its text (`pos.offset` is
   the start), and `pp`, 1 + its index in the built-in preprocessor's
-  provenance (0 with `--cpp=external`, for pragma tokens, and for a token
+  provenance (0 with `--cpp=external`, and for a token
   that the lexer reads differently from the preprocessor, such as the `1`
   and `\u00e9` of the pp-number `1\u00e9`: the provenance is joined by the
   token's offset and length in the text).
@@ -845,6 +845,59 @@ requirement `hardwarefloat`).
   unlinked units. `--emit=summary` shows the merged names (so
   `tests/elab/ok/typedef-aligned.summary` changed), and diagnostics still
   print an adjusted parameter as a pointer.
+- **Invocation ranges, pragma ranges and source pieces** (milestone 17,
+  second slice; the AST, its JSON, diagnostics and every other output are
+  unchanged, byte for byte). In `InternalCpp`: `ExpRec` has the physical
+  range of its invocation (`ofile`, `obeg`, `oend`: from the macro name
+  through the closing `)` when both are spelled where it is used; the
+  outermost record is extended when the arguments of a macro named in its
+  replacement run on past it, as in `#define F G` and `F(1)`) and, for an
+  argument record, `inv`, its invocation's record; `Tok.brec` and
+  `Provenance.direct` give a record to a token computed by a predefined
+  macro (`__LINE__`) or made by `_Pragma` outside every invocation, apart
+  from `exp`, so that diagnostics get no new expansion note;
+  `Provenance.dirs` lists where the directives start. `SpellKind` has
+  `pragma` (`_Pragma ( ... )`'s range). Pragma tokens now have a `Token.pp`
+  and a spelling range: a `#pragma` line's is the directive, from the `#`
+  to its last token (`spelled`). In `LeanCFrontend` (`Frontend.lean`):
+  `TokenOrigins.record`, `invocations` (the chain, innermost first, each an
+  `Invocation` with its range), `outermost?`, `unit?`, and the source text
+  of a node, `TokenOrigins.pieces toks first last` (`SourcePiece`s in
+  order: a range for each run of tokens spelled consecutively in a file
+  outside every invocation, one for each outermost invocation and each
+  `#embed`; `PieceKind`) and `TokenOrigins.exact?` (PLAN.md, *Source
+  fidelity*). The reconstruction test is `Reconstruct.checkBuiltin` and
+  `checkExternal`, `--emit=reconstruct` (a test aid) and
+  `tests/reconstruct/run.sh`; it uses `Syntax.parseLogged` (the context of
+  each token: `ParseLog`, `Context`), `Syntax.reparse` (an `Entry`),
+  `Syntax.TranslationUnit.nodes` and `InternalCpp.preprocessFragment`,
+  with `InternalCpp.Config.history` (`History`: the macro table's changes
+  and the files read). `Attribute.wrapper?` and `Attribute.args?` give the
+  `__attribute__((` ... `))` or `[[` ... `]]` around an attribute and the
+  parentheses of its arguments.
+  After the review of this slice: a `SourcePiece` has `inclusion`, the
+  reading of its file (`Provenance.incls`; each `#include` of a file is a
+  reading of its own), so pieces are in order in each reading; an
+  `#embed` directive's tokens, `prefix` and `suffix` too, are one `embed`
+  piece, the directive (`Provenance.embeds`); a `#pragma` line between a
+  macro's arguments is in that invocation's piece; `__has_builtin(x)` and
+  the other operators' ranges are through their `)`, and `_Pragma(... R`
+  with `#define R )` through `R`. `Provenance.direct` (and `Tok.brec`) now
+  also has computed tokens in replacement lists and arguments, so
+  `invocations` of `ID(__LINE__)` is `__LINE__` then `ID`. `ExpRec.root`
+  is the outermost record (`outermostRec`, which no longer stops after
+  4096 links). `History.macroLog` counts a change read while looking for
+  the `(` after a name as after that name. `Syntax.reparse` returns a
+  `Diagnostic` on failure, and `Entry.blockItem` re-parses a statement
+  that is a block item (`NodeRef.item`); `Names.base` holds read-only
+  bindings; `ParseLog.specifiers` lists every attribute specifier, empty
+  ones too; `TranslationUnit.nodes` also has each `declarator` and
+  `initializer item`; `Attribute.args?` and `wrapper?` skip pragmas.
+  `Reconstruct.check` requires the provenance and history with
+  `--cpp=internal`, `Report.diagnostics` gives `internal.reconstruct`, and
+  `--emit=reconstruct --time-phases` reports `preprocess`, `lex`, `parse`
+  and `reconstruct` (the perf shapes `reconstruct-*`; `scaling.py
+  --shape=NAME` measures one shape).
 - **Initialisation steps are in initialiser-list order** (#166; a change
   of meaning in place in version 1, from the commit that fixes #166; no
   new constructor or member). The steps of a `Stmt.init` and of a

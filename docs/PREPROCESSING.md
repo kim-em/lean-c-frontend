@@ -1179,6 +1179,22 @@ a line marker with flag 3). It keeps those sources: the main file's buffer
 and each file read through the host, once per path (`Provenance.sites`,
 `Provenance.sources`).
 
+Each output token, and each `#pragma` line, also has its spelling range
+in the file read (PLAN.md, *Source fidelity*; `SpellKind`), and each
+expansion record the physical range of its invocation, from the macro
+name through the closing `)` (for `_Pragma` and the `__has_*` operators,
+through the `)` of the operand). A token computed by a predefined macro
+(`__LINE__`, also in a replacement list or an argument) or a pragma made
+by `_Pragma` outside every macro invocation has a record of its own that
+the diagnostics do not use, so that they give no expansion note for it,
+as before. The preprocessor also records each change of the file it
+reads, with a number for each reading of a file (a header included twice
+is read twice), and the output tokens of each `#embed` directive. From
+these the frontend gives a syntax tree node's source text as pieces
+(`TokenOrigins.pieces`), in order in each reading of each file. With `--cpp=external` none of this can be
+recovered: a token has only its range in the preprocessed text and the
+presumed file and line of the markers.
+
 ### Limits
 
 All limits give a diagnostic and stop cleanly; nothing recurses on the

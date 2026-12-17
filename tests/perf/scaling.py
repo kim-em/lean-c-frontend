@@ -68,10 +68,12 @@ changed). A shape with no baseline at all fails. The `machine:` line of
 tests/perf/run.sh names the model, so that its baseline can be added from
 the CI log (--from-logs).
 
-Usage: scaling.py EXE BASELINE [--update] [--self-test]
+Usage: scaling.py EXE BASELINE [--update] [--self-test] [--shape=NAME]...
        scaling.py --from-logs BASELINE [--shape=NAME]... LOG...
   --update     write the measured values to this machine's baseline (and
                raise "default" to them) instead of comparing
+  --shape=NAME (with EXE) measure the shape NAME only (and NAME [json]),
+               not every shape; with --update, not allowed
   --self-test  check that a quadratic phase and a slowed phase are caught
   --from-logs  write to BASELINE, for each machine model, the largest value
                of each phase over the `measured:` lines of the LOGs run on
@@ -105,6 +107,10 @@ CALIBRATION_N = 100000
 # the host's and not ours to measure; it includes the host probe, which takes
 # the same time at every size.
 PHASES = ["preprocess", "lex", "parse", "elaborate", "check", "serialise"]
+# The phases of `--emit=reconstruct` (the reconstruction test, PLAN.md,
+# *Source fidelity*), which stops after parsing; ORDER lists every phase.
+RECONSTRUCT_PHASES = ["preprocess", "lex", "parse", "reconstruct"]
+ORDER = PHASES + ["reconstruct"]
 UNMEASURED = set()
 
 
@@ -582,6 +588,21 @@ def gen_macro_argument(n):
     out = ["#define ID(x) x", "#define A ;", "void f(void) { ID(" + " A" * n + ") }"]
     return "\n".join(out) + "\n"
 
+def gen_reconstruct_directives(n):
+    """n null directives, then one declaration: the reconstruction test's
+    index of where directives start (each file's, built once)."""
+    return "#\n" * n + "int x;\n"
+
+def gen_reconstruct_declarations(n):
+    """n declarations of distinct names: the reconstruction test re-parses
+    each one, with the names bound before it (read, not copied)."""
+    return "".join(f"int v{i};\n" for i in range(n))
+
+def gen_reconstruct_attributes(n):
+    """One attribute specifier of n attributes: the reconstruction test
+    checks the specifier once, and finds it for each attribute."""
+    return "int __attribute__((" + ",".join(["unused"] * n) + ")) a;\n"
+
 def gen_flat_struct(n):
     """A structure of n members (ordinary and bit-fields), printed with
     --emit=c: the layout attributes and the static assertions."""
@@ -608,7 +629,11 @@ def gen_fenv_constants(n):
 EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "emit-c-fenv": ["--emit=c"], "block-chain-params": [], "global-refs": [],
         "block-vla-sizeof": [], "def-chain-params": [], "emit-c-typeof-params": ["--emit=c"],
-        "emit-c-knr-params": ["--emit=c"]}
+        "emit-c-knr-params": ["--emit=c"], "reconstruct-directives": ["--emit=reconstruct"],
+        "reconstruct-declarations": ["--emit=reconstruct"],
+        "reconstruct-attributes": ["--emit=reconstruct"]}
+# The phases of the shapes run with --emit=reconstruct.
+RECONSTRUCT = {"reconstruct-directives", "reconstruct-declarations", "reconstruct-attributes"}
 
 SHAPES = [
     # name, generator, sizes (doubling)
@@ -691,6 +716,13 @@ SHAPES = [
     # first sizes on an AMD EPYC 9R14 host).
     ("emit-c-typeof-params", gen_typeof_params, [6400, 12800, 25600]),
     ("emit-c-knr-params", gen_knr_params, [51200, 102400, 204800]),
+    # The reconstruction test (Codex review of milestone 17's second
+    # slice): its directive index copied each file's array once for each
+    # directive (8 s at 120000 directives), each re-parse copied the names
+    # bound before it, and each attribute scanned its whole specifier.
+    ("reconstruct-directives", gen_reconstruct_directives, [1000000, 2000000]),
+    ("reconstruct-declarations", gen_reconstruct_declarations, [16000, 32000, 64000]),
+    ("reconstruct-attributes", gen_reconstruct_attributes, [16000, 32000, 64000]),
 ]
 # Shapes measured with --emit=json only: they test the JSON encoder.
 JSON_ONLY = {"array-lengths", "block-deep-chains", "block-wide-params", "block-shared-chain",
@@ -715,6 +747,9 @@ COVERED = {
     "block-wide-params [json]": {"serialise"},
     "block-shared-chain [json]": {"serialise"},
     "shared-tails [json]": {"serialise"},
+    "reconstruct-directives": {"reconstruct"},
+    "reconstruct-declarations": {"reconstruct"},
+    "reconstruct-attributes": {"reconstruct"},
 }
 
 
@@ -757,7 +792,7 @@ def calibrate(exe, runs=RUNS):
     return run_best([exe, f"--calibrate={CALIBRATION_N}"], runs, expected=["calibrate"])["calibrate"]
 
 
-def measure_rounds(exe, paths, runs=RUNS, extra=()):
+def measure_rounds(exe, paths, runs=RUNS, extra=(), expected=PHASES):
     """The phase times of each of `paths` (the sizes of a shape, smallest
     first) and the calibration time, each the minimum over `runs` rounds.
     A round runs every path once, in order, and then the calibration, so
@@ -771,7 +806,8 @@ def measure_rounds(exe, paths, runs=RUNS, extra=()):
     samples = [[] for _ in paths]
     for _ in range(runs):
         for i, path in enumerate(paths):
-            ps = run_best([exe, "--time-phases", *extra, "-o", os.devnull, path], runs=1)
+            ps = run_best([exe, "--time-phases", *extra, "-o", os.devnull, path], runs=1,
+                          expected=expected)
             samples[i].append(ps)
             for k, v in ps.items():
                 best[i][k] = min(v, best[i].get(k, v))
@@ -816,7 +852,8 @@ def measure(exe, tmp, only=None, largest_only=False):
                 with open(path, "w") as f:
                     f.write(gen(n))
             paths.append(path)
-        times, cals[shape], samples = measure_rounds(exe, paths, extra=extra)
+        expected = RECONSTRUCT_PHASES if name in RECONSTRUCT else PHASES
+        times, cals[shape], samples = measure_rounds(exe, paths, extra=extra, expected=expected)
         if is_json:
             times = [{"serialise": ps["serialise"]} for ps in times]
             samples = [[{"serialise": ps["serialise"]} for ps in size] for size in samples]
@@ -916,7 +953,7 @@ def baseline_failures(norm, base, long):
 
 def report(results, cals):
     for name, rows in results.items():
-        phases = sorted({p for _, ps in rows for p in ps}, key=PHASES.index)
+        phases = sorted({p for _, ps in rows for p in ps}, key=ORDER.index)
         print(f"{name} (calibration {cals[name]:.1f} ms):")
         print("  " + "size".rjust(8) + "".join(p.rjust(12) for p in phases))
         for n, ps in rows:
@@ -1221,8 +1258,17 @@ def main():
               f"{len(by)} machine models")
         return
     exe, baseline_path = args[0], args[1]
+    shapes = [a[len("--shape="):] for a in args[2:] if a.startswith("--shape=")]
+    only = None
+    if shapes:
+        if "--update" in args:
+            sys.exit("--shape= measures some shapes only: it cannot --update the baseline")
+        known = {n for _, n, _, _, _, _ in variants()}
+        if not set(shapes) <= known:
+            sys.exit(f"unknown shapes: {sorted(set(shapes) - known)}")
+        only = {v for v, n, _, _, _, _ in variants() if n in shapes}
     with tempfile.TemporaryDirectory() as tmp:
-        results, cals, rounds = measure(exe, tmp)
+        results, cals, rounds = measure(exe, tmp, only=only)
         report(results, cals)
         norm = normalised(results, cals)
         long = long_phases(results)

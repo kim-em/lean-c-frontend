@@ -85,6 +85,11 @@ structure Tok where
   replacement, that of the outermost invocation's name; 0 for none (a
   token lexed from the text of a predefined or command-line macro). -/
   site : Nat := 0
+  /-- With `Config.track`, for a token that a predefined macro computed
+  (`__LINE__`) or that `_Pragma` made, where no macro produced the name: the
+  expansion record of that invocation (`St.trackDirect`). It is kept apart
+  from `exp`, which gives the diagnostics their expansion notes. -/
+  brec : Nat := 0
   deriving Inhabited, Repr
 
 /-- The identifier that a spelling with universal character names denotes
@@ -127,6 +132,10 @@ length, as one number: `2^24 * offset + length`, the length capped at
 its offset and of its length (`Syntax.lex`). -/
 @[inline] def packOut (offset len : Nat) : Nat := 16777216 * offset + min len 16777215
 
+/-- Where a directive starts, its `#`: byte `offset` of the physical file
+`ofile` (`Tok.ofile`), as one number, `2^24 * offset + ofile`. -/
+@[inline] def packDir (ofile offset : Nat) : Nat := 16777216 * offset + ofile
+
 namespace Tok
 
 /-- The identifier a token denotes, for macro names and parameters: its
@@ -162,6 +171,24 @@ structure ExpRec where
   /-- For an argument record: the token's record before it became an
   argument (how it was spelled). -/
   inner : Nat := 0
+  /-- The physical range of the invocation (PLAN.md, *Source fidelity*):
+  bytes `obeg` to `oend` of the file `ofile` (as `Tok.ofile`: 1 + a name
+  id, 0 for none), from the macro name through the closing `)` of its
+  arguments when both are spelled in that file, otherwise the name's
+  range. When the arguments of a macro invoked from a replacement list
+  run on past the end of the outermost invocation's text (`#define F G`,
+  `F(1)` with `G` function-like), that outermost record is extended to
+  cover them. An argument record has none: its invocation's record
+  (`inv`) has the range. -/
+  ofile : Nat := 0
+  obeg : Nat := 0
+  oend : Nat := 0
+  /-- With `Config.track`, for an argument record: the record of the
+  invocation whose argument it is. -/
+  inv : Nat := 0
+  /-- With `Config.track`: the record of the outermost invocation in its
+  chain (`outermostRec`), kept when the record is made. -/
+  root : Nat := 0
   deriving Inhabited, Repr
 
 end LeanCFrontend.InternalCpp

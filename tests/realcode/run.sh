@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Real code (PLAN.md, Testing 9): fetch pinned releases, verify their
 # checksums, and for every translation unit:
+#  - it passes the reconstruction test with both preprocessors
+#    (`--emit=reconstruct`, PLAN.md, Source fidelity);
 #  - it elaborates without errors and passes the checker (`--emit=c`, which
 #    runs the checker), and its JSON encoding decodes to the same program;
 #  - the --emit=c output elaborates again without any diagnostic, to the

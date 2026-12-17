@@ -75,6 +75,8 @@ structure Ctx where
   empty expansion keeps the white space before it). -/
   trail : Bool := false
   barrier : Bool := false
+  /-- The tokens of an `#embed` directive (`St.embedAt`). -/
+  embed : Bool := false
   deriving Inhabited
 
 /-- A directory of the `#include` search list. -/
@@ -175,6 +177,9 @@ structure Config where
   collect : Bool := false
   /-- Also return the provenance of the output tokens (`Provenance`). -/
   track : Bool := false
+  /-- With `track`, also return the history of the macro table and the
+  files read (`History`), for the reconstruction test. -/
+  history : Bool := false
   /-- The elaboration profile rejects the libc builtins
   (`--reject=libc-builtin`), so `__has_builtin` is 0 for them, as in the
   external preprocessor's features header. -/
@@ -239,6 +244,8 @@ structure FileState where
   conds : Array Cond := #[]
   mi : MI := .start
   kind : FileKind := .include
+  /-- This reading of the file, a number of its own (`St.trackIncls`). -/
+  inst : Nat := 0
   deriving Inhabited
 
 /-- The parameters of `#embed` (C23 6.10.4.2 to 6.10.4.5). -/
@@ -274,7 +281,7 @@ structure St (ω : Type) where
   lookahead : Nat := 0
   /-- Directive lines written while looking ahead, to be written after the
   next token (they follow it in the source). -/
-  deferred : Array (String × Tok) := #[]
+  deferred : Array (String × Tok × Option Tok) := #[]
   /-- The number of directive lines processed so far. -/
   directives : Nat := 0
   /-- Reading stops at the end of a file when no more than this many files
@@ -313,6 +320,37 @@ structure St (ω : Type) where
   trackSources : Array (String × Option ByteArray) := #[]
   /-- The index in `trackSources` of each path read through the host. -/
   trackSourceIds : HashMap String Nat := {}
+  /-- With `Config.track`: the output tokens whose invocation is not in
+  their `exp` (`Tok.brec`), with that record: the index of the output
+  token and the record. -/
+  trackDirect : Array (Nat × Nat) := #[]
+  /-- With `Config.track`: where each directive starts, its `#`, in the
+  order read (`packDir`). -/
+  trackDirs : Array Nat := #[]
+  /-- With `Config.history`: each change of the macro table, with the
+  number of output entries (`trackOuts`) before the first token it can
+  affect: while looking for the `(` after a function-like macro's name,
+  the name, written after the change but decided before it, is counted
+  too. -/
+  macroLog : Array (Nat × String × Option Macro) := #[]
+  /-- With `Config.track`: each change of the file being read, with the
+  number of output entries before it: the physical file read from then on
+  (`FileState.ofid`) and its reading (`FileState.inst`). -/
+  trackIncls : Array (Nat × Nat × Nat) := #[]
+  /-- The number of the next reading of a file. -/
+  nextInst : Nat := 1
+  /-- With `Config.track`, while the tokens of an `#embed` directive are
+  read: the directive's physical range (file, start, stop). -/
+  embedAt : Option (Nat × Nat × Nat) := none
+  /-- With `Config.track`: the output entries that an `#embed` directive
+  made, `k0` to `k1` (exclusive), with the directive's physical range. -/
+  trackEmbeds : Array (Nat × Nat × Nat × Nat × Nat) := #[]
+  /-- With `Config.track`: the output entries of the `#pragma` lines read
+  while collecting the arguments of an invocation from the file, which
+  are inside its range. -/
+  argLines : Array Nat := #[]
+  /-- The `)` that ended the last operand read (`operand`). -/
+  lastClose : Option Tok := none
   once : HashSet String := {}
   guards : HashMap String String := {}
   contents : HashMap String (Option ByteArray) := {}

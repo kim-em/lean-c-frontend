@@ -10,6 +10,7 @@ import LeanCFrontend.Ast.Json
 import LeanCFrontend.Emit.Normal
 import LeanCFrontend.Link
 import LeanCFrontend.Syntax.RoundTrip
+import LeanCFrontend.Reconstruct
 import LeanCFrontend.Util.Str
 import LeanCFrontend.Interp.ConstFold
 
@@ -30,6 +31,8 @@ inductive Emit where
   | parse
   /-- Check the parser-level round trip (a test aid). -/
   | parseRoundTrip
+  /-- The reconstruction test of PLAN.md, *Source fidelity* (a test aid). -/
+  | reconstruct
   /-- Check that decoding the JSON encoding gives back the program (a test
   aid). -/
   | jsonRoundTrip
@@ -109,6 +112,7 @@ options:
                           check its round trip and write it (summary or json)
   --emit=parse            the syntax tree, printed as C (debugging aid)
   --emit=parse-roundtrip  check the parser-level round trip (testing aid)
+  --emit=reconstruct      check the nodes' source text and re-parse it (testing aid)
                           The parse emits check syntax only: rules applied
                           during elaboration, such as the rejection of
                           asm goto, are not checked.
@@ -206,6 +210,7 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
     else if a == "--emit=summary" then parseArgs rest { cfg with emit := .summary }
     else if a == "--emit=parse" then parseArgs rest { cfg with emit := .parse }
     else if a == "--emit=parse-roundtrip" then parseArgs rest { cfg with emit := .parseRoundTrip }
+    else if a == "--emit=reconstruct" then parseArgs rest { cfg with emit := .reconstruct }
     else if a == "--emit=layout" then parseArgs rest { cfg with emit := .layout }
     else if a == "--emit=data" then parseArgs rest { cfg with emit := .data }
     else if a == "--emit=run" || a == "--run" then parseArgs rest { cfg with emit := .run }
@@ -516,6 +521,28 @@ def main (args : List String) : IO UInt32 := do
       if diags.any (·.severity == .error) then return 1
       writeOutput cfg t; return 0
     | none => return 1
+  if cfg.emit == .reconstruct then
+    -- With `--time-phases`: preprocess, lex, parse and reconstruct.
+    let (diags, r?) ← timed cfg "preprocess" (preprocessFull env cfg.opts file (history := true))
+    let some (text, prov?) := r? | printDiagnostics cfg diags; return 1
+    let (toks, lexDiags, origins) ← timedPure cfg "lex" fun _ =>
+      lexPreprocessed cfg.opts.dialect (displayName file) text prov?
+    let (tu, pds, toks, plog) ← timedPure cfg "parse" fun _ => Syntax.parseLogged cfg.opts.dialect toks
+    let ds := diags ++ TokenOrigins.annotate origins (lexDiags.map (lexDiagnostic cfg.opts) ++ pds)
+    printDiagnostics cfg ds
+    if ds.any (·.severity == .error) then return 1
+    let r ← timedPure cfg "reconstruct" fun _ =>
+      Reconstruct.check cfg.opts.dialect (cfg.opts.cpp == .internal) tu toks plog origins text
+    let s := r.stats
+    if r.failures == 0 then
+      writeOutput cfg (s!"reconstruction ok: {s.nodes} nodes ({s.multiPiece} of several pieces, " ++
+        s!"{s.withInvocation} with a macro invocation, {s.multiFile} from several files), " ++
+        s!"{s.exact} exact, {s.reparsed} re-parsed\n")
+      return 0
+    printDiagnostics cfg r.diagnostics
+    if r.failures > r.errors.size then
+      (← IO.getStderr).putStrLn s!"lean-cfront: {r.failures} reconstruction failures in all"
+    return 1
   if cfg.emit == .parse || cfg.emit == .parseRoundTrip then
     let r ← parseFile env cfg.opts file
     printDiagnostics cfg r.diagnostics
