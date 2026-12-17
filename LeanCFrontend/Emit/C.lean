@@ -1707,7 +1707,7 @@ partial def peNode (e : Expr) : M (String × Bool) := do
     if let some (_, obj, v, d) := syncValCas? a b then
       let vt := obj.ty.ty.nonAtomic
       return ← atomicCall "__sync_val_compare_and_swap"
-        [← addrE obj, ← top (valOperand v vt), ← top (valOperand d vt)]
+        [← addrE obj, ← argE (valOperand v vt), ← argE (valOperand d vt)]
     wrap ((← withReader (Ctx.fenv ({ · with fenvSafe := false })) (peLeft e.node a)) ++ ", " ++ (← pe b).1)
   | .deref x sub =>
     if let some v := staticView? e then
@@ -1785,11 +1785,11 @@ partial def peNode (e : Expr) : M (String × Bool) := do
     -- stored value.
     if !e.ty.ty.isVoid then return ← wrap ((← pe obj).1 ++ " = " ++ (← pe v).1)
     if nForm v.ty.ty && !(bf && isBufferOperand v) then
-      return ← atomicCall "__atomic_store_n" [← addrE obj, ← top (valOperand v v.ty.ty), orderMacro o]
+      return ← atomicCall "__atomic_store_n" [← addrE obj, ← argE (valOperand v v.ty.ty), orderMacro o]
     atomicCall "__atomic_store" [← addrE obj, ← bufferOf v, orderMacro o]
   | .atomicExchange obj v o _ =>
     if nForm e.ty.ty then
-      return ← atomicCall "__atomic_exchange_n" [← addrE obj, ← top (valOperand v e.ty.ty), orderMacro o]
+      return ← atomicCall "__atomic_exchange_n" [← addrE obj, ← argE (valOperand v e.ty.ty), orderMacro o]
     viaBuffer e.ty fun r => return ["__atomic_exchange", ← addrE obj, ← bufferOf v, r, orderMacro o]
   | .atomicCompareExchange obj ex d w sOrd fOrd bf wb =>
     if wb then
@@ -1802,12 +1802,12 @@ partial def peNode (e : Expr) : M (String × Bool) := do
       return (pfx ++ "({ __typeof__(" ++ (← addrE obj) ++ ") __lcf_cas_p = " ++ (← addrE obj) ++
         "; __typeof__(" ++ (← addrE ex) ++ ") __lcf_cas_e = " ++ (← addrE ex) ++
         "; __typeof__(*__lcf_cas_e) __lcf_cas_o = *__lcf_cas_e; __typeof__(*__lcf_cas_e) __lcf_cas_r = " ++
-        "__sync_val_compare_and_swap(__lcf_cas_p, __lcf_cas_o, " ++ (← top d) ++
+        "__sync_val_compare_and_swap(__lcf_cas_p, __lcf_cas_o, " ++ (← argE d) ++
         "); *__lcf_cas_e = __lcf_cas_r; (_Bool)(__lcf_cas_r == __lcf_cas_o); })", false)
     let w := if w then "1" else "0"
     if nForm d.ty.ty && !(bf && isBufferOperand d) then
       return ← atomicCall "__atomic_compare_exchange_n"
-        [← addrE obj, ← addrE ex, ← top (valOperand d d.ty.ty), w, orderMacro sOrd, orderMacro fOrd]
+        [← addrE obj, ← addrE ex, ← argE (valOperand d d.ty.ty), w, orderMacro sOrd, orderMacro fOrd]
     atomicCall "__atomic_compare_exchange"
       [← addrE obj, ← addrE ex, ← bufferOf d, w, orderMacro sOrd, orderMacro fOrd]
   | .atomicFence o => atomicCall "__atomic_thread_fence" [orderMacro o]
@@ -1909,12 +1909,17 @@ partial def declTypeName (a : Expr) (b? : Option Expr) : M (Option (String × Bo
 partial def atomicCall (name : String) (args : List String) : M (String × Bool) :=
   wrap (name ++ "(" ++ ", ".intercalate args ++ ")")
 
+/-- An argument of a builtin call: as `top` prints it, but a comma
+expression keeps its parentheses, which make it one argument. -/
+partial def argE (e : Expr) : M String := do
+  if e.node matches .comma .. then return (← pe e).1 else top e
+
 /-- The address of an object: `p` for `*p`, else `&x`. -/
 partial def addrE (x : Expr) : M String := do
   if let some v := staticView? x then
     if (← get).blockStatics.contains v then return "&" ++ (← pe x).1
   match x.node with
-  | .deref p _ => top p
+  | .deref p _ => argE p
   | _ => return "&" ++ (← pe x).1
 
 /-- A buffer holding the value `v` for a generic builtin: the address of
@@ -1926,7 +1931,7 @@ partial def bufferOf (v : Expr) : M String := do
 where
   literal : M String := do
     let c ← read
-    return castExt c v.ty.ty ++ "&(" ++ typeName c (.ofType v.ty.ty) ++ "){" ++ (← top v) ++ "}"
+    return castExt c v.ty.ty ++ "&(" ++ typeName c (.ofType v.ty.ty) ++ "){" ++ (← argE v) ++ "}"
 
 /-- A generic builtin whose result is written to a buffer, as a statement
 expression yielding the buffer's value: `call` gives the builtin's name and
@@ -2004,10 +2009,10 @@ partial def atomicRMW (e : Expr) (op : AtomicRMWOp) (obj v : Expr) (fetchOld : B
     -- forms) is multiplied out, in `size_t`, where it wraps as the
     -- address arithmetic does.
     let n := if sub then "sub" else "add"
-    if sz == 1 then return ← atomicCall (name n) [← addrE obj, ← top (rmwOperand v vt), orderMacro o]
+    if sz == 1 then return ← atomicCall (name n) [← addrE obj, ← argE (rmwOperand v vt), orderMacro o]
     let st := typeName c (.ofType (.int c.t.sizeT))
     atomicCall (name n) [← addrE obj, s!"({st})" ++ (← pe v).1 ++ s!" * {sz}", orderMacro o]
-  | _, some n => atomicCall (name n) [← addrE obj, ← top (rmwOperand v vt), orderMacro o]
+  | _, some n => atomicCall (name n) [← addrE obj, ← argE (rmwOperand v vt), orderMacro o]
   | .arith a .., none => wrap ((← pe obj).1 ++ " " ++ arithOpStr a ++ "= " ++ (← pe v).1)
   | .nand .., none => wrap ((← pe obj).1 ++ " &= " ++ (← pe v).1)
   | .intPtrAdd .., none => wrap ((← pe obj).1 ++ " += " ++ (← pe v).1)
