@@ -208,6 +208,14 @@
     "float-chains [json]": {
       "serialise": 0.003875376064453623
     },
+    "function-typedefs": {
+      "check": 2.8302403001342005,
+      "elaborate": 6.4968748378103856,
+      "lex": 1.882971387898245,
+      "parse": 3.1741638430226957,
+      "preprocess": 3.3336397944733194,
+      "serialise": 0.854485330644384
+    },
     "functions": {
       "check": 1.637977162818403,
       "elaborate": 4.103920120717886,
@@ -313,6 +321,14 @@
     },
     "shared-types [json]": {
       "serialise": 0.36133587428535724
+    },
+    "sibling-typedefs": {
+      "check": 0.3585965899415863,
+      "elaborate": 2.414337644646149,
+      "lex": 0.8981646689518846,
+      "parse": 1.7412175818643527,
+      "preprocess": 1.6800349445847,
+      "serialise": 0.10108757616364727
     },
     "sparse-init": {
       "check": 0.8428407196643098,

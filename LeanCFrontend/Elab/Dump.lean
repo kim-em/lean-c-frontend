@@ -16,13 +16,23 @@ namespace LeanCFrontend.Elab
 
 open LeanCFrontend.Ast
 
+/-- A state holding a program's tables, for laying out and evaluating
+(`typeLayout`, `evalArithV`) but not for printing types: unlike
+`tablesState` it takes constant time, not time linear in the typedefs. -/
+def layoutState (opts : Options) (p : Program) : State :=
+  { target := opts.target, dialect := opts.dialect, opts, composites := p.composites,
+    enums := p.enums }
+
 /-- A state holding a program's tables, for printing types. -/
 def tablesState (opts : Options) (p : Program) : State :=
-  { target := opts.target, dialect := opts.dialect, opts, composites := p.composites,
-    enums := p.enums,
-    adjustedNames := p.typedefs.foldl (init := if opts.target.vaList == .sysvX86_64 then
-        withAdjusted {} "__builtin_va_list" (.ofType (.array (.ofType (.composite 0)) (.fixed 1))) else {})
-      fun m (n, t) => withAdjusted m n t }
+  { layoutState opts p with
+    adjustedNames := Id.run do
+      let mut m := if opts.target.vaList == .sysvX86_64 then
+        withAdjusted {} "__builtin_va_list" (.ofType (.array (.ofType (.composite 0)) (.fixed 1))) else {}
+      -- Only typedefs of array and function type have an `adjustedKey`.
+      for (n, t) in p.typedefs do
+        if t.ty matches .array .. | .function _ then m := withAdjusted m n t
+      return m }
 
 def intKindSpelling : IntKind → String
   | .bool => "_Bool" | .char => "char" | .schar => "signed char" | .uchar => "unsigned char"

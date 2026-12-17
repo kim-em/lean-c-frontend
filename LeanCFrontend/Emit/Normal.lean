@@ -173,7 +173,7 @@ def fenvOperand (p : Program) (t : Target) (x : Expr) : Expr :=
     | _ => x
   if !Elab.Fenv.pureConst y then x else
   let ty := x.ty.unqual
-  match (Elab.evalArithV (Elab.tablesState { target := t } p) y).run false with
+  match (Elab.evalArithV (Elab.layoutState { target := t } p) y).run false with
   | .ok (.int v, _) => .mk (.intConst v) ty .rvalue x.loc
   | .ok (.flt b, _) => .mk (.floatConst b) ty .rvalue x.loc
   | .ok (.cpx re im, _) => .mk (.complexConst re im) ty .rvalue x.loc
@@ -742,7 +742,7 @@ partial def px (e : Expr) : B String := do
     -- from a zero object (all zero, and as large) or from the string's
     -- `__lcf_init` object (of the destination's size).
     let plain := do return s!"(builtin memcpy {← px dst} {← px src} {← px n})"
-    let st := Elab.tablesState { target := c.t } c.p
+    let st := Elab.layoutState { target := c.t } c.p
     let size (t : CType) : Option Nat := (Elab.typeLayout st t).map (·.size)
     match pointee? dst, pointee? src, (stripConvs n).node with
     | some d, some (.mk (.var (.global g _)) _ _ _), .intConst k =>

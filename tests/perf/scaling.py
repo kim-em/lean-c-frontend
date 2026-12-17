@@ -303,6 +303,35 @@ def gen_deep_typedef(n):
     return f"typedef int {'*' * n}T;\n" + "".join(f"T g{i};\n" for i in range(n))
 
 
+def gen_function_typedefs(n):
+    """log2(n) - 4 typedefs of function types, each taking and returning a
+    pointer to the one before (so the last is exponentially larger as a
+    tree than in memory), and n prototypes with four parameters of the
+    last, adjusted to pointers: the elaborator records each typedef, and
+    the summary looks each parameter up among the adjusted typedef names
+    (`adjustedNames`), comparing the pointee by its address and not
+    hashing it (the full hash took time proportional to the tree, issue
+    #234)."""
+    d = max(1, int(math.log2(n)) - 4)
+    out = ["typedef int T0;"]
+    for i in range(1, d + 1):
+        out += [f"typedef T{i - 1} F{i}(T{i - 1});", f"typedef F{i} *T{i};"]
+    ps = ", ".join(f"F{d} p{j}" for j in range(4))
+    out += [f"void f{k}({ps});" for k in range(n)]
+    return "\n".join(out) + "\n"
+
+
+def gen_sibling_typedefs(n):
+    """n functions, each declaring the typedef A of an array type whose
+    bound five levels down is its own: the elaborator records each A's
+    element type among the adjusted typedef names (`adjustedNames`) in
+    constant time, without comparing it with those of the other blocks
+    (a hash of the first three levels sent them all to one bucket, which
+    each insertion scanned, the review of issue #234)."""
+    return "".join(f"void f{k}(void) {{ typedef int A[1][1][1][1][{k + 1}]; A a; (void)a; }}\n"
+                   for k in range(n))
+
+
 def block_chain(d):
     """The lines of a block-scope chain of d typedefs, each a pointer to a
     function taking and returning the one before (`typedef-chain`)."""
@@ -625,13 +654,15 @@ def gen_fenv_constants(n):
 # with the default emit only, without a [json] variant: block-chain-params,
 # whose types block-shared-chain [json] tests the JSON encoder on,
 # global-refs and block-vla-sizeof, which test the checker, and
-# def-chain-params, which tests the elaborator).
+# def-chain-params and sibling-typedefs, which test the elaborator, and
+# function-typedefs, which tests the elaborator and the summary).
 EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "emit-c-fenv": ["--emit=c"], "block-chain-params": [], "global-refs": [],
         "block-vla-sizeof": [], "def-chain-params": [], "emit-c-typeof-params": ["--emit=c"],
         "emit-c-knr-params": ["--emit=c"], "reconstruct-directives": ["--emit=reconstruct"],
         "reconstruct-declarations": ["--emit=reconstruct"],
-        "reconstruct-attributes": ["--emit=reconstruct"]}
+        "reconstruct-attributes": ["--emit=reconstruct"], "function-typedefs": [],
+        "sibling-typedefs": []}
 # The phases of the shapes run with --emit=reconstruct.
 RECONSTRUCT = {"reconstruct-directives", "reconstruct-declarations", "reconstruct-attributes"}
 
@@ -686,6 +717,11 @@ SHAPES = [
     # (32 MB of level 3 per core complex). At 512000 it takes 1.4 GB.
     ("typedef-pointers", gen_typedef_pointers, [32000, 64000]),
     ("deep-typedef", gen_deep_typedef, [128000, 256000, 512000]),
+    # function-typedefs: summary only (its JSON encoding is typedef-chain's
+    # case). Its summary's phase takes 29, 58 and 118 ms on an AMD EPYC 9R14
+    # host; on 521a0a9 it grows by 4 per doubling (issue #234).
+    ("function-typedefs", gen_function_typedefs, [16000, 32000, 64000]),
+    ("sibling-typedefs", gen_sibling_typedefs, [4000, 8000, 16000]),
     ("block-chains", gen_block_chains, [500, 1000, 2000, 4000]),
     # block-statics from 2000: below that its checker phase is under the
     # step of the program outgrowing the caches (2.9 per doubling from 1000
@@ -733,6 +769,8 @@ JSON_ONLY = {"array-lengths", "block-deep-chains", "block-wide-params", "block-s
 COVERED = {
     "typedef-pointers": {"elaborate", "check"},
     "deep-typedef": {"elaborate", "check"},
+    "function-typedefs": {"elaborate", "serialise"},
+    "sibling-typedefs": {"elaborate"},
     "block-chains": {"elaborate"},
     "block-statics": {"check"},
     "callback-globals": {"check"},
