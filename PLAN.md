@@ -481,9 +481,9 @@ GNU extensions required for glibc and common code:
     while the reconstructed call would keep it alive to the end of the
     enclosing expression (a temporary that dies inside the operand
     anyway, as in `({ float t = make().a[0]; t; })`, does not block the
-    match) (`make().a` saved there and dereferenced later in the
-    template or after it in the same expression, `docs/INTERP.md`), and
-    the dead-object access would look valid; fixtures cover a use inside
+    match; `make().a` saved in such an initialiser and dereferenced
+    later in the template or after it in the same expression dies early,
+    `docs/INTERP.md`), and the dead-object access would look valid; fixtures cover a use inside
     the template and one after it. A
     statement-expression boundary sequences the operands' reads and
     writes against the enclosing expression indeterminately
