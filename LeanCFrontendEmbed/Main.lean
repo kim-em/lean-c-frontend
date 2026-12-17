@@ -1,0 +1,103 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import LeanCFrontendEmbed.IncludeC
+
+/-!
+# `lean-cfront-embed`
+
+The commands around pinned environments (`docs/INTERFACE.md`, *Embedding C
+in Lean*):
+
+* `lean-cfront-embed update MANIFEST FILE...` elaborates each primary file
+  (a path in the manifest's source root) in the pinned environment and
+  writes its expected record (`MANIFEST`'s `.records` directory). It is the
+  only thing that writes one.
+* `lean-cfront-embed check MANIFEST...` replays every expected record of
+  each manifest against the disk (every lookup, misses included, and the
+  raw bytes of every file read), and prints one line, a SHA-256 over the
+  manifests, the records and what the replay observed. The lakefile
+  pattern makes that line the trace of a target that the modules using
+  `include_c` depend on, so a drift (a changed byte, a file added earlier
+  in the search list) changes the trace and refuses the module's reuse,
+  from the build directory or from Lake's artifact cache. A drift is also
+  described on the standard error; the module's rebuild reports it.
+-/
+
+open LeanCFrontend
+
+def usage : String :=
+  "usage: lean-cfront-embed update MANIFEST FILE...\n       lean-cfront-embed check MANIFEST..."
+
+def loadOrFail (m : String) : IO Pinned.Loaded := do
+  match ← Pinned.load m (some (← Embed.sysroot)) with
+  | .ok l => return l
+  | .error e => throw (IO.userError e)
+
+def update (manifest : String) (files : List String) : IO UInt32 := do
+  let l ← loadOrFail manifest
+  let mut status : UInt32 := 0
+  for rel in files do
+    match ← Pinned.run l rel with
+    | .error e => IO.eprintln e; status := 1
+    | .ok r =>
+      if !r.errors.isEmpty then
+        for e in r.errors do IO.eprintln s!"{r.file}: {e}"
+        status := 1
+      else match r.result with
+        | .error ds =>
+          for d in ds do IO.eprintln d.render
+          IO.eprintln s!"{r.file}: not elaborated, so no record written"
+          status := 1
+        | .ok _ =>
+          let p := Pinned.recordPath manifest rel
+          if let some d := (System.FilePath.mk p).parent then IO.FS.createDirAll d
+          IO.FS.writeFile p r.record.render
+          IO.println s!"wrote {p}"
+  return status
+
+/-- The expected records of a manifest, by their primary files' relative
+paths, sorted. -/
+partial def recordsOf (manifest : String) : IO (Array String) := do
+  let dir := Pinned.recordPath manifest ""
+  let dir := (dir.dropEnd ".json".length).toString
+  if !(← System.FilePath.isDir dir) then return #[]
+  let files ← System.FilePath.walkDir dir
+  let rels := files.filterMap fun f =>
+    let s := f.toString
+    if s.endsWith ".json" then
+      some ((s.drop (dir.length)).dropEnd ".json".length).toString
+    else none
+  return rels.qsort (· < ·)
+
+def check (manifests : List String) : IO UInt32 := do
+  let mut acc : String := ""
+  for m in manifests do
+    let l ← loadOrFail m
+    acc := acc ++ s!"manifest {m} {Sha256.hexDigest (← IO.FS.readBinFile m)}\n"
+    for rel in ← recordsOf m do
+      let p := Pinned.recordPath m rel
+      let bytes ← IO.FS.readBinFile p
+      acc := acc ++ s!"record {rel} {Sha256.hexDigest bytes}\n"
+      let r ← match Pinned.Record.parse (String.fromUTF8! bytes) with
+        | .ok r => pure r
+        | .error e => throw (IO.userError s!"{p}: {e}")
+      if r.manifest != l.manifest.digest then
+        IO.eprintln s!"{p}: the manifest differs from the one the expected record was made with"
+      for e in r.events do
+        let now ← Pinned.observe l e
+        if now != e then IO.eprintln s!"{p}: {e.change now}"
+        acc := acc ++ (now.toJson.render) ++ "\n"
+  IO.println (Sha256.hexDigest acc.toUTF8)
+  return 0
+
+def main (args : List String) : IO UInt32 := do
+  try
+    match args with
+    | "update" :: m :: files@(_ :: _) => update m files
+    | "check" :: ms@(_ :: _) => check ms
+    | _ => IO.eprintln usage; return 2
+  catch e =>
+    IO.eprintln s!"lean-cfront-embed: {e}"
+    return 1

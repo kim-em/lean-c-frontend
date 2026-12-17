@@ -41,3 +41,10 @@ root = "LeanCFrontendTests.Fuzz"
 name = "cpp-agree"
 srcDir = "tests"
 root = "LeanCFrontendTests.CppAgree"
+
+[[lean_lib]]
+name = "LeanCFrontendEmbed"
+
+[[lean_exe]]
+name = "lean-cfront-embed"
+root = "LeanCFrontendEmbed.Main"
