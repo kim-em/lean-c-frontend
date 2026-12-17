@@ -2207,7 +2207,10 @@ C11 7.16.1 for the `va_` macros), with fixed operand types:
   the same type (the operand is converted to the parameter type);
 * `clz`, `ctz`, `popcount` at width 32 or 64: an unsigned operand of that
   width, an `int` result;
-* `fabs`, `sqrt`: `double` to `double`;
+* `sqrt`: `double` to `double`;
+* `fabs(x)`, `toIntegral op (x)`: `x` and the result of the same real
+  floating type (`float`, `double` or `long double`);
+* `copysign(x, y)`: `x`, `y` and the result of the same real floating type;
 * `complex(re, im)`: `re` and `im` of the same real floating type `R`,
   `float` or `double` (not converted); the result `R _Complex`;
 * `elementwise op (a, b)`: `a` and `b` of the same real floating type `R`,
@@ -2246,7 +2249,15 @@ def BuiltinOK (b : Builtin) (args : Array Expr) (name : String) (T : QualType) (
       x.ty.ty = T.ty
   | .clz w, [x] | .ctz w, [x] | .popcount w, [x] =>
     (w = 32 ∨ w = 64) ∧ isUnsignedOfWidth Γ w x.ty.ty ∧ T.ty = .int .int
-  | .fabs, [x] | .sqrt, [x] => x.ty.ty = .float .double ∧ T.ty = .float .double
+  | .sqrt, [x] => x.ty.ty = .float .double ∧ T.ty = .float .double
+  | .fabs, [x] | .toIntegral _, [x] =>
+    match x.ty.ty with
+    | .float fk => T.ty = .float fk
+    | _ => False
+  | .copysign, [x, y] =>
+    match x.ty.ty with
+    | .float fk => y.ty.ty = .float fk ∧ T.ty = .float fk
+    | _ => False
   | .complex, [re, im] =>
     match re.ty.ty with
     | .float fk => (fk = .float ∨ fk = .double) ∧ im.ty.ty = .float fk ∧ T.ty = .complex fk
@@ -3366,6 +3377,70 @@ def InitAgrees (t : Target) (p : Program) (T : QualType) (gi : GlobalInit) : Pro
 
 instance : Decidable (InitAgrees t p T gi) := by unfold InitAgrees; infer_instance
 
+/-- The flexible array member of a structure type `T` (C11 6.7.2.1p18):
+its offset and its element type, when `T` (not atomic) is a complete
+structure whose last member is an incomplete array (not a bit-field). -/
+def flexMember? (p : Program) : CType → Option (Nat × QualType)
+  | .composite c =>
+    match p.composites[c]? with
+    | some C =>
+      if !C.isUnion && C.complete && C.hasFlexibleArray then
+        match C.members.back? with
+        | some m =>
+          match m.bitField, m.type.ty with
+          | none, .array e .incomplete => some (m.offset, e)
+          | _, _ => none
+        | none => none
+      else none
+    | none => none
+  | _ => none
+
+/-- The two forms of a GNU static initialiser of a flexible array member
+agree (#214; `GlobalInit.flexCount`, `n > 0` elements; GCC manual, *Arrays
+of Length Zero*): `T` is a structure with a flexible array member of
+element type `E` at offset `off` (`flexMember?`); the typed form is a
+structure initialiser whose last entry, the member's, is an array of
+exactly `n` elements or a string of exactly `n` code units, each following
+`E` as the elements of an `E[n]` at `off` do; the other members follow
+their types as in any structure initialiser (the member's entry taken as
+zero); the flattened items are well formed, with zero runs merged, and
+cover the extent `sizeof T + n * sizeof E` exactly (GCC's size of the
+object), which is at most the largest `ptrdiff_t` (an object size, as the
+elaborator bounds it, `decl.array-too-large`); every write of the typed form lies inside it; and both forms
+denote the same contents. -/
+def FlexInitAgrees (t : Target) (p : Program) (T : QualType) (gi : GlobalInit) : Prop :=
+  match flexMember? p T.ty, gi.typed with
+  | some (off, e), .struct ⟨inits⟩ =>
+    match inits.reverse with
+    | last :: rest =>
+      (match last with
+       | .array xs => xs.size = gi.flexCount
+       | .string us => us.size = gi.flexCount
+       | _ => False) ∧
+      match sizeOfTy t p T.ty, sizeOfTy t p e.ty,
+          typedWrites t p T.ty 0 (.struct ⟨rest.reverse ++ [.zero]⟩),
+          typedWrites t p (.array e (.fixed gi.flexCount)) off last with
+      | some n, some es, some ws, some fs =>
+        gi.flat.toList.all (itemWF t) = true ∧ zerosMerged gi.flat.toList = true ∧
+          flatSize gi.flat.toList = n + gi.flexCount * es ∧
+          n + gi.flexCount * es ≤ t.intMax t.ptrdiffT ∧
+          (fs ++ ws).all (·.pos < n + gi.flexCount * es) = true ∧
+          (contents (fs ++ ws)).isSome ∧ contents (fs ++ ws) = flatContents gi.flat.toList
+      | _, _, _, _ => False
+    | [] => False
+  | _, _ => False
+
+instance : Decidable (FlexInitAgrees t p T gi) := by
+  unfold FlexInitAgrees; repeat' (first | infer_instance | split)
+
+/-- The initialiser of an object with static or thread storage agrees with
+the object (`InitAgrees`), or, when it initialises a flexible array member
+(`GlobalInit.flexCount` nonzero), as `FlexInitAgrees` says. -/
+def GlobalInitAgrees (t : Target) (p : Program) (T : QualType) (gi : GlobalInit) : Prop :=
+  if gi.flexCount = 0 then InitAgrees t p T gi else FlexInitAgrees t p T gi
+
+instance : Decidable (GlobalInitAgrees t p T gi) := by unfold GlobalInitAgrees; infer_instance
+
 mutual
 /-- The scalar expressions of a typed initialiser, onto `acc`. -/
 def scalarExprs (acc : List Expr) : StaticInit → List Expr
@@ -3500,7 +3575,7 @@ instance : Decidable (addrNotThreadLocal p it) := by
 /-- An object with static or thread storage duration: its type resolves; it
 has an initialiser only as a definition; a definition (or tentative
 definition) has a complete type (6.7p7, 6.9.2p3); its initialiser's two
-forms agree, and its scalar expressions are well typed with no automatic
+forms agree (`GlobalInitAgrees`), and its scalar expressions are well typed with no automatic
 objects in scope; no address in its initialiser is that of a thread-local
 object (6.6p9); only a thread-local object has a TLS model; and only an
 external tentative definition that is not thread-local, weak or in a named
@@ -3510,7 +3585,7 @@ structure GlobalWT (t : Target) (p : Program) (g : GlobalVar) : Prop where
   initIsDef : g.init.isSome → g.status = .definition
   complete : g.status ≠ .declaration → isCompleteObj t p g.type.ty = true
   init : ∀ gi, g.init = some gi →
-    InitAgrees t p g.type gi ∧ ∀ e ∈ scalarExprs [] gi.typed, ExprWT (Env.global t p) e
+    GlobalInitAgrees t p g.type gi ∧ ∀ e ∈ scalarExprs [] gi.typed, ExprWT (Env.global t p) e
   noThreadLocalAddr : ∀ gi, g.init = some gi → ∀ it ∈ gi.flat.toList, addrNotThreadLocal p it
   /-- Its scalars name no thread-local object, and convert no address of
   an undefined weak symbol to `_Bool` (`scalarAddrsOK`). -/

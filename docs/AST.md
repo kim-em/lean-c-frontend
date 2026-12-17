@@ -1078,7 +1078,14 @@ A defined function's `FunctionBody` has:
   converted to the promoted type) and `default s` anywhere inside `body`
   outside nested `switch`es;
 - `label name s`, `goto name`, `break`, `continue`, `ret e`, with `e`
-  converted to the return type;
+  converted to the return type. In a function returning `void`, `return
+  e;` with an expression `e` of type `void` (`return g();`, a GNU
+  extension that GCC accepts, a pedantic error; #231) is `block []
+  [expr e, ret none]` (with `ret none` in its `vlaExit`, if any), in the
+  GNU dialects, in system headers and under `__extension__`; in the ISO
+  dialects, and for an `e` of any other type in every dialect, it is
+  `stmt.return-value`, as GCC 14's `-Wreturn-mismatch` and
+  `-pedantic-errors` make them;
 - `asm info outputs inputs`: a GNU `asm` statement (below);
 - `pragma directive`: a `#pragma` in the body, at its place (*Pragmas*); it
   does nothing.
@@ -2494,7 +2501,10 @@ so that each `stringLit` of its symbol is a use of `__func__`.
 | `trap` | `__builtin_trap()` | | `void` |
 | `bswap w` | `__builtin_bswap16/32/64` | unsigned of width `w` | the same |
 | `clz w`, `ctz w`, `popcount w` | `__builtin_clz` etc., with `l`/`ll` | unsigned of width `w` | `int` |
-| `fabs`, `sqrt` | `__builtin_fabs`, `__builtin_sqrt` | `double` | `double` |
+| `sqrt` | `__builtin_sqrt` | `double` | `double` |
+| `fabs` | `__builtin_fabs`, `__builtin_fabsf`, `__builtin_fabsl` | `double`, `float`, `long double` | the same |
+| `toIntegral op` | `__builtin_{floor,ceil,trunc,round,rint}`, with `f`/`l` | `double`, `float`, `long double` | the same |
+| `copysign` | `__builtin_copysign(x, y)`, with `f`/`l` | both `double`, `float` or `long double` | the same |
 | `memcpy` | `__builtin_memcpy` | `void *`, `const void *`, `size_t` | `void *` |
 | `elementwise op` | `__builtin_elementwise_{minimum,maximum,minimumnum,maximumnum}(a, b)` (with `--elementwise-builtins`) | both `float` or both `double` | the same |
 | `overflow op` | `__builtin_{add,sub,mul}_overflow(a, b, r)` | promoted integers (including `__int128`), pointer to integer | `_Bool` |
@@ -2618,6 +2628,37 @@ what a pointer variable points to), and it gives the unknown one where
 `p` has side effects. A consumer may therefore always answer "unknown",
 as the interpreter does. The call is not a constant expression (GCC's is
 not either, in an integer constant expression or a static initialiser).
+
+**The `<math.h>` builtins with nodes** (#230) are `fabs`, the roundings
+to an integral value (`toIntegral op`, with `IntegralOp`: `floor`, `ceil`,
+`trunc`, `round`, `rint`) and `copysign`, each in the three spellings of
+its type: `__builtin_F` of `double`, `__builtin_Ff` of `float` and
+`__builtin_Fl` of `long double` (`Ast.mathBuiltin?`). Each argument is
+converted to that type, as for GCC's prototype (`__builtin_floor(7)`
+converts `7` to `double`), and the node's operands and type are of it
+(`BuiltinOK`). The `l` spellings are accepted only where `long double`
+values are, as for any other `long double` value. The value is that of the
+C function of that name (C11 7.12.7.2, 7.12.9, 7.12.11.1): `floor`, `ceil`
+and `trunc` round toward negative infinity, positive infinity and zero,
+`round` to nearest with halfway cases away from zero, `rint` in the current
+rounding mode; infinities, zeros and integral values are unchanged and a
+result of zero has the operand's sign (`ceil(-0.5)` is `-0.0`); `copysign`
+is `x` with the sign bit of `y`, also for NaNs. The roundings are
+floating-point operations (`Builtin.floatingOp`): in the scope of
+`FENV_ACCESS ON` they carry the `fenvAccess` flag, and `rint` then rounds
+in the dynamic mode and raises inexact when the result differs from the
+operand (C11 F.10.6.4); all of them raise invalid for a signalling NaN.
+`fabs` and `copysign` are sign operations, which raise nothing. These are
+nodes, not calls of `floor` and the others, so that a consumer can expand
+them inline: glibc's libm defines `floor` with `__builtin_floor` where the
+compiler has an instruction for it, and a call of `floor` there would be
+a call of the function being defined. GCC at `-O0` on x86-64 calls the
+libm function for the roundings (`--emit=c` prints the builtin again;
+for a binary64 `long double` the `double` one, *Idempotence*), and
+expands `fabs` and `copysign` inline. Like `fabs`, they are not constant
+expressions here: in a static initialiser or an integer constant
+expression, where GCC folds them, they are `init.not-constant` (or make
+the array a VLA).
 
 **`elementwise op`** is one of Clang's
 `__builtin_elementwise_minimum`, `__builtin_elementwise_maximum`,
@@ -2870,7 +2911,33 @@ agree:
   expression performed its first floating operation whose result C does
   not determine (a NaN result of an operation that is not exact, or a
   signalling-NaN operand; `docs/INTERP.md`, *Free floating results*).
-  The interpreter reports it for the run; a core may ignore it.
+  The interpreter reports it for the run; a core may ignore it;
+- `flexCount`, default 0: the number of elements a GNU static initialiser
+  gives the object's flexible array member (GCC's extension; the object is
+  a structure whose last member is a flexible array). When it is nonzero,
+  `typed`'s last member entry is an `array` of `flexCount` elements or a
+  `string` of `flexCount` code units, and `flat` covers the object's
+  extent, `sizeof` of the structure plus `flexCount` times the element
+  size, rather than `sizeof` alone. The extent is at most the target's
+  largest `ptrdiff_t`, as every object's size is (`WellTyped`; the JSON
+  decoder rejects a larger `flexCount` or extent). The object occupies the
+  whole extent; an access past it is undefined. `flexCount` is 0 for every
+  other object.
+
+A GNU static initialiser for a flexible array member is accepted for a
+file-scope object and a block-scope `static` one whose type is the
+structure itself, in GNU dialects and under `__extension__`; ISO modes
+reject a nonempty one (`init.flexible-member`, as `-pedantic-errors`
+does). The element count is the initialiser's: the last element
+initialised plus one, or the string's length including its terminating
+null. A later initialiser of the whole member replaces an earlier one, its
+elements and their count, except empty braces, which (as in GCC) override
+nothing: `{ .d = "abc", .d = {} }` gives the four elements of `"abc"`.
+Inside the initialiser the member keeps its declared, incomplete type
+(`sizeof v.d` is an error there as elsewhere). An automatic object's is an error (`init.flexible-nonstatic`), as
+in GCC. A flexible array member initialised as a member of an enclosing
+object (a structure member, a union member or an array element) or in a
+compound literal is not supported (`unsupported.flexible-init`).
 
 An object of atomic type is initialised as its non-atomic type; the
 initialisation is not an atomic operation (7.17.2.1p2), in static and
@@ -3693,6 +3760,12 @@ normalisation:
   promotion of a bit-field's value to a `bits` kind (which the printer
   leaves implicit) is dropped under a conversion to another type;
 - the structure `__lcf_bits` that spells the `bits` kinds is not listed;
+- for a binary64 `long double` (`x86_64-linux-ldbl64`), a rounding of a
+  `long double` (`toIntegral`), which the printer writes as the `double`
+  one between conversions (`(long double)__builtin_round((double)x)`:
+  GCC lowers `__builtin_roundl` to a call of the C library's `roundl`,
+  which on x86-64 glibc takes the x87 format), is that rounding of `x`
+  again (`Normal.ldbl64Rounding?`); both conversions are exact there;
 - the definitions of the helpers for the elementwise builtins (*Layout of
   the output*; `Emit.Elementwise.isHelper`: an `always_inline` inline
   definition only with external linkage, of a helper's name and type) are
@@ -4160,9 +4233,11 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
   "subtract":B}` (with `"address":true` when set) or
   `{"kind":"intPtrAdd","elemSize":N,"fromCompute":C}`.
 - Builtins: `{"kind":K}` for `vaStart`, `vaEnd`, `vaCopy`, `unreachable`,
-  `trap`, `fabs`, `sqrt`, `memcpy`, `complex`, `vaArgPack`, `vaArgPackLen`
-  and `embedder`; `{"kind":"elementwise","op":O}` with `O` one of
-  `"minimum"`, `"maximum"`, `"minimumNumber"`, `"maximumNumber"`;
+  `trap`, `fabs`, `sqrt`, `memcpy`, `complex`, `copysign`, `vaArgPack`,
+  `vaArgPackLen` and `embedder`; `{"kind":"elementwise","op":O}` with `O`
+  one of `"minimum"`, `"maximum"`, `"minimumNumber"`, `"maximumNumber"`;
+  `{"kind":"toIntegral","op":O}` with `O` one of `"floor"`, `"ceil"`,
+  `"trunc"`, `"round"`, `"rint"`;
   `{"kind":K,"width":N}` for `bswap`,
   `clz`, `ctz` and `popcount`; `{"kind":"overflow","op":O}` with `O` one of
   `"add"`, `"sub"`, `"mul"`; `{"kind":"overflowP","op":O,"signed":B,
@@ -4246,7 +4321,8 @@ that the indices increase and are indices of `clobbers`).
   `"internalVis"`), `used`.
 - `GlobalInit`: `typed` (a static initialiser) and `flat` (array of data
   items), then the optional `"freeFloat":P`, omitted when absent (a
-  document without it decodes as before).
+  document without it decodes as before), then the optional
+  `"flexCount":N` (N ≥ 1), omitted when 0.
 - Static initialisers (`StaticInit`): `{"kind":"scalar","e":E}`,
   `{"kind":"array","elems":[...]}`, `{"kind":"string","units":[N...]}`,
   `{"kind":"struct","members":[...]}`, `{"kind":"union","index":N,

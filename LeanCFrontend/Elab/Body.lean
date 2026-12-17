@@ -1673,10 +1673,10 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     if k == .longDouble then
       fail pos "unsupported.builtin" s!"{n} of long double operands is not supported"
     return some (mk (.elementwise op) #[a, b] (.ofType (.float k)))
-  | "__builtin_fabs" | "__builtin_sqrt" =>
+  | "__builtin_sqrt" =>
     nargs 1
     let d : QualType := .ofType (.float .double)
-    return some (mk (if n == "__builtin_fabs" then .fabs else .sqrt) #[← argAs 0 d] d)
+    return some (mk .sqrt #[← argAs 0 d] d)
   | "__builtin_memcpy" =>
     nargs 3
     let vp : QualType := .ofType (.pointer (.ofType .void))
@@ -1765,6 +1765,17 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     vaArgPackContext pos n
     fail pos "expr.va-arg-pack" "'__builtin_va_arg_pack()' may only be the last argument of a call of a variadic function"
   | _ =>
+    -- `fabs`, the roundings to an integral value and `copysign`, of
+    -- `double`, `float` (`f`) or `long double` (`l`): GCC's prototypes, of
+    -- that type, so the arguments convert to it.
+    if let some (b, k) := Ast.mathBuiltin? n then
+      let ty : QualType := .ofType (.float k)
+      requireLongDouble pos ty.ty
+      let arity := if b matches .copysign then 2 else 1
+      nargs arity
+      let mut xs : Array AExpr := #[]
+      for i in [0:arity] do xs := xs.push (← argAs i ty)
+      return some (mk b xs ty)
     if let some (op, k) := Ast.typedOverflowBuiltin? n then
       -- GCC's prototype: `_Bool (T, T, T *)`.
       nargs 3
@@ -2702,6 +2713,17 @@ partial def stringInitFor? (t : QualType) (e : Syntax.Expr) : ElabM (Option (Arr
       return some (units.extract 0 n)
   return some units
 
+/-- The initialisation of a flexible array member other than that of a
+declared object with static or thread storage (`elabStaticInit`): an error
+for an automatic object, as in GCC ("non-static initialization of a
+flexible array member"), and unsupported otherwise (a member of a member,
+a compound literal at file scope, a `constexpr` object; GCC accepts some
+of these, without counting the elements in the object's size). -/
+partial def flexibleInitError {α} (pos : SrcPos) : ElabM α := do
+  if (← getFn).isSome && !(← get).inStaticInit then
+    fail pos "init.flexible-nonstatic" "non-static initialization of a flexible array member"
+  fail pos "unsupported.flexible-init" "initialization of a flexible array member is not supported here"
+
 /-- GCC lets a compound literal of the object's type initialise it as if
 it were the braced list (an extension, which makes such initialisers
 constant). Returns the list when `e` is such a literal. -/
@@ -2712,7 +2734,7 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) : ElabM (Option Ini
   -- elaborated again, as an initialiser list or as itself. As a list, its
   -- type name is not elaborated again, so its profile errors are kept.
   let s0 ← get
-  let ct ← tryCatch (some <$> elabTypeName (hooks ()) tn) fun _ => pure none
+  let ct ← tryCatch (some <$> withoutInitFlex (elabTypeName (hooks ()) tn)) fun _ => pure none
   let s1 ← get
   set s0
   let some ct := ct | return none
@@ -2732,21 +2754,20 @@ partial def elabInitializer (t : QualType) (init : Initializer) (pre : Option AE
     return .expr (← convertAssign v t.unqual "initialization") v (← nextInitKey)
   if let .expr e := init then
     if let some i ← compoundAsList? t e then return ← elabInitializer t i
-  if let .array _ .incomplete := t.ty then
-    fail (initPos init) "unsupported.flexible-init" "initialization of a flexible array member is not supported"
+  if let .array _ .incomplete := t.ty then flexibleInitError (initPos init)
   match init with
   | .expr e =>
     if let some units ← stringInitFor? t e then return .string units (← nextInitKey)
     match aggKind (← get) t with
     | some (.array ..) => fail (exprPos e) "init.array" "array initialized from a non-string expression"
     | some _ =>
-      let v ← elabRValue e
+      let v ← withoutInitFlex (elabRValue e)
       if compatibleType (← get) v.ty.ty t.ty.nonAtomic then
         return .expr (← convertAssign v t.unqual "initialization") v (← nextInitKey)
       fail v.loc "init.type" s!"incompatible types when initializing type '{← showType t}' using type '{← showType v.ty}'"
     | none =>
       if !(← isComplete t.ty) then fail (exprPos e) "init.incomplete" "variable has an incomplete type"
-      let v ← elabRValue e
+      let v ← withoutInitFlex (elabRValue e)
       return .expr (← convertAssign v t.unqual "initialization") v (← nextInitKey)
   | .list l items =>
     if items.isEmpty then
@@ -2810,14 +2831,14 @@ partial def resolveDesignators (t : QualType) (ds : Array Designator) : ElabM (L
     | .index l e =>
       let some (_, n) := arrayElem ct
         | fail l.pos "init.designator" "array index in a non-array initializer"
-      let k ← constInt (hooks ()) e "array index in initializer"
+      let k ← withoutInitFlex <| constInt (hooks ()) e "array index in initializer"
       if k < 0 || k ≥ n then fail l.pos "init.designator" "array index in initializer exceeds array bounds"
       path := path.push (k.toNat, k.toNat)
     | .range l lo hi =>
       let some (_, n) := arrayElem ct
         | fail l.pos "init.designator" "array index range in a non-array initializer"
-      let a ← constInt (hooks ()) lo "array index in initializer"
-      let b ← constInt (hooks ()) hi "array index in initializer"
+      let a ← withoutInitFlex <| constInt (hooks ()) lo "array index in initializer"
+      let b ← withoutInitFlex <| constInt (hooks ()) hi "array index in initializer"
       if a < 0 || b ≥ n then fail l.pos "init.designator" "array index range in initializer exceeds array bounds"
       if a > b then fail l.pos "init.designator" "empty index range in initializer"
       path := path.push (a.toNat, b.toNat)
@@ -2909,6 +2930,12 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
   | .list .. =>
     let some st := typeAt (← get) t p | fail pos "init.designator" "invalid initializer position"
     let v ← elabInitializer st init
+    -- Empty braces for the whole of a flexible array member give it no
+    -- elements, and GCC lets them override nothing: an earlier initialiser
+    -- of the member keeps its elements, and their count.
+    if v matches .empty _ then
+      if let some (c, ms) := (← get).initFlex then
+        if t.ty == .composite c && p.map (·.1) == [ms.size - 1] then return (tree, p, v)
     set tree p v
   | .expr e =>
     -- The path and the type at its end are extended step by step, so that
@@ -2919,8 +2946,7 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
     let mut cached : Option AExpr := none
     -- The descent is bounded by the depth of the type.
     for _ in [0:4096] do
-      if let .array _ .incomplete := st.ty then
-        fail pos "unsupported.flexible-init" "initialization of a flexible array member is not supported"
+      if let .array _ .incomplete := st.ty then flexibleInitError pos
       if let some units ← stringInitFor? st e then
         return ← set tree path.toList (.string units (← nextInitKey))
       if let some i ← compoundAsList? st e then
@@ -2930,7 +2956,7 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
       | none =>
         let v ← match cached with
           | some v => pure v
-          | none => elabRValue e
+          | none => withoutInitFlex (elabRValue e)
         return ← set tree path.toList (.expr (← convertAssign v st.unqual "initialization") v (← nextInitKey))
       | some (.array ..) =>
         let some i := firstChild s st | fail pos "init.excess" "excess elements in initializer"
@@ -2940,7 +2966,7 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
       | some _ =>
         let v ← match cached with
           | some v => pure v
-          | none => elabRValue e
+          | none => withoutInitFlex (elabRValue e)
         cached := some v
         if compatibleType (← get) v.ty.ty st.ty.nonAtomic then
           return ← set tree path.toList (.expr (← convertAssign v st.unqual "initialization") v (← nextInitKey))
@@ -2953,22 +2979,92 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
     fail pos "unsupported.init-depth"
       "brace elision through more than 4096 levels of subobjects is not supported"
 
-/-- The initialiser of an object with static or thread storage: both forms. -/
-partial def elabStaticInit (t : QualType) (init : Initializer) (pre : Option AExpr := none) :
-    ElabM Ast.GlobalInit := do
+/-- The structure with a flexible array member `E m[]` (C11 6.7.2.1p18)
+that `t` is: its composite, the member's index and `E`. -/
+partial def flexibleMember? (s : State) (t : QualType) : Option (Nat × Nat × QualType) :=
+  match t.ty with
+  | .composite c =>
+    match s.composites[c]? with
+    | some C =>
+      if C.isUnion || !C.complete || !C.hasFlexibleArray || C.members.isEmpty then none
+      else
+        let i := C.members.size - 1
+        let m := C.members[i]!
+        match m.bitField, m.type.ty with
+        | none, .array e .incomplete => some (c, i, e)
+        | _, _ => none
+    | none => none
+  | _ => none
+
+/-- The initialiser of an object with static or thread storage: both forms.
+With `flexOK` (a declared object, not a compound literal), the object's
+flexible array member may be initialised, as GCC allows as an extension
+(#214; GCC manual, *Arrays of Length Zero*): its elements, `n` of them,
+follow the structure, whose extent is then `sizeof` the structure plus
+`n` elements (`GlobalInit.flexCount`), as GCC lays it out. -/
+partial def elabStaticInit (t : QualType) (init : Initializer) (pre : Option AExpr := none)
+    (flexOK : Bool := false) : ElabM Ast.GlobalInit := do
+  -- While the initialiser is resolved, its traversal sees the member as an
+  -- array long enough for any initialiser (`State.initFlex`; expressions
+  -- inside it see the declared type); the conversion to the typed form
+  -- then sees it with its `n` elements, in a copy of the state that is not
+  -- kept. The composite cannot contain itself, so only this object's
+  -- initialiser is affected.
+  let st0 ← get
+  let flex := if flexOK && pre.isNone && init matches .list .. then flexibleMember? st0 t else none
+  let declared := match flex with
+    | some (c, i, _) => st0.composites[c]!.members[i]!.type
+    | none => default
+  let sized (e : QualType) (n : Nat) : QualType := .mk (.array e (.fixed n)) declared.quals declared.written
+  let members (n : Nat) : Option (Nat × Array Member) := flex.map fun (c, i, e) =>
+    (c, st0.composites[c]!.members.modify i fun m => { m with type := sized e n })
   let saved := (← get).inStaticInit
-  modify fun s => { s with inStaticInit := true }
-  let tree ← try elabInitializer t init pre finally modify fun s => { s with inStaticInit := saved }
-  let s ← get
-  if denseTooLarge s t tree then
-    fail (initPos init) "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
-  match (toStatic s t tree).run (#[], none) with
-  | .ok (si, overflows, free) =>
-    for p in overflows do
-      warn p "const.overflow" "integer overflow in constant expression"
-    let size := ((typeLayout s t.ty).map (·.size)).getD 0
-    return { typed := si, flat := flatten s t size si, freeFloat := free }
-  | .error (p, id, msg) => fail p id msg
+  let savedFlex := (← get).initFlex
+  modify fun s => { s with inStaticInit := true, initFlex := members maxInitElements }
+  let tree ← try elabInitializer t init pre
+    finally modify fun s => { s with inStaticInit := saved, initFlex := savedFlex }
+  -- The number of elements the member's initialiser gives.
+  let n := match flex, tree with
+    | some (_, i, _), .struct ms =>
+      match ms[i]? with
+      | some (.arr es) => (es.back?.map (·.2.1 + 1)).getD 0
+      | some (.string us _) => us.size
+      | _ => 0
+    | _, _ => 0
+  let some (_, _, elemTy) := (if n == 0 then none else flex)
+    | -- Not a flexible array member's initialiser.
+      let s ← get
+      if denseTooLarge s t tree then
+        fail (initPos init) "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
+      match (toStatic s t tree).run (#[], none) with
+      | .ok (si, overflows, free) =>
+        for p in overflows do
+          warn p "const.overflow" "integer overflow in constant expression"
+        let size := ((typeLayout s t.ty).map (·.size)).getD 0
+        return { typed := si, flat := flatten s t size si, freeFloat := free }
+      | .error (p, id, msg) => fail p id msg
+  -- GCC's `-pedantic` diagnoses it.
+  if !(← gnuOk (initPos init)) then
+    fail (initPos init) "init.flexible-member"
+      "initialization of a flexible array member (a GNU extension) requires a gnu* dialect or '__extension__'"
+  let esz := ((← layoutOf? elemTy.ty).map (·.size)).getD 0
+  let size := ((← layoutOf? t.ty).map (·.size)).getD 0
+  let tg ← target
+  if size + n * esz > tg.intMax tg.ptrdiffT then
+    fail (initPos init) "decl.array-too-large" "size of array exceeds the maximum object size"
+  do
+    let s0 ← get
+    let s := match members n with
+      | some (c, ms) => { s0 with composites := s0.composites.modify c fun C => { C with members := ms } }
+      | none => s0
+    if denseTooLarge s t tree then
+      fail (initPos init) "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
+    match (toStatic s t tree).run (#[], none) with
+    | .ok (si, overflows, free) =>
+      for p in overflows do
+        warn p "const.overflow" "integer overflow in constant expression"
+      return { typed := si, flat := flatten s t (size + n * esz) si, freeFloat := free, flexCount := n }
+    | .error (p, id, msg) => fail p id msg
 
 -- Declarations
 
@@ -3160,7 +3256,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     if let some i := init then
       if file then
         let g := (← get).globals[idx]!
-        let gi ← elabStaticInit g.type i pre
+        let gi ← elabStaticInit g.type i pre (flexOK := true)
         let ro := isReadOnlyObject (← get) g.type
         modify fun st => { st with globals := st.globals.modify idx ({ · with init := some gi, readOnly := ro }) }
     return #[]
@@ -3236,7 +3332,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     addSymbol sym (.global idx)
     bindOrdinary name (.global idx)
     let gi ← match init with
-      | some i => elabStaticInit t i pre
+      | some i => elabStaticInit t i pre (flexOK := true)
       | none => pure { typed := .zero, flat := pushZeros #[] lay.size }
     let ro := isReadOnlyObject (← get) t
     modify fun st => { st with globals := st.globals.modify idx ({ · with init := some gi, readOnly := ro }) }
@@ -3653,7 +3749,17 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
     | some e =>
       let v ← elabRValue e
       if c.ret.ty.isVoid then
-        fail l.pos "stmt.return-value" "'return' with a value, in function returning void"
+        -- An expression of type `void` (`return g();` with `void g(void)`)
+        -- is a GNU extension (C11 6.8.6.4p1 makes it a constraint
+        -- violation; GCC accepts it, a pedantic error): the two statements
+        -- `e; return;`. A value of another type is an error, as GCC's
+        -- `-Wreturn-mismatch` makes it from GCC 14.
+        if !v.ty.ty.isVoid then
+          fail l.pos "stmt.return-value" "'return' with a value, in function returning void"
+        if !(← gnuOk l.pos) then
+          fail l.pos "stmt.return-value"
+            "ISO C forbids 'return' with an expression, in a function returning void (a void expression requires a gnu* dialect)"
+        return .block #[] #[.expr v, jumpFreeing frees (.ret none)]
       return jumpFreeing frees (.ret (some (← convertAssign v c.ret.unqual "return")))
   | .asm a => asmStatement a
   | .pragma l text =>

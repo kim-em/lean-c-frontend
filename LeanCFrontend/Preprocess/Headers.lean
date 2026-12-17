@@ -639,7 +639,10 @@ def acceptedBuiltins : List String :=
   (["add", "sub", "mul"].flatMap fun o =>
     ["s", "u"].flatMap fun s => ["", "l", "ll"].map fun l => s!"__builtin_{s}{o}{l}_overflow") ++
   Ast.libcBuiltinNames.map ("__builtin_" ++ ·) ++
-  Ast.chkBuiltinNames.map ("__builtin_" ++ ·)
+  Ast.chkBuiltinNames.map ("__builtin_" ++ ·) ++
+  -- `__builtin_fabs` is above.
+  ((Ast.mathBuiltinNames.filter (· != "fabs")).map ("__builtin_" ++ ·)) ++
+  Ast.mathBuiltinNames.map (s!"__builtin_{·}f")
 
 /-- The libc string and memory builtins (`Ast.libcBuiltinNames`) and the
 checking builtins (`Ast.chkBuiltinNames`, calls of glibc's `__memcpy_chk`
@@ -654,12 +657,14 @@ leaves them out of `__has_builtin`, and undefines it. The profile decides,
 not `__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__`, which the user may undefine. -/
 def noLibcBuiltinsMacro : String := "__lean_cfront_no_libc_builtins"
 
-/-- The `long double` constants, which the frontend accepts only on a target
+/-- The `long double` constants, and the `l` variants of the math builtins
+(`__builtin_fabsl`, `__builtin_floorl`, ...), which the frontend accepts only on a target
 whose `long double` values it has (`Target.longDoubleValues`: binary64, x87 extended or
 binary128): `__has_builtin` is 1 for them there, and 0 elsewhere (the
 features header tests `__LDBL_MANT_DIG__`). -/
 def longDoubleBuiltins : List String :=
-  ["infl", "huge_vall", "nanl"].map ("__builtin_" ++ ·)
+  ["infl", "huge_vall", "nanl"].map ("__builtin_" ++ ·) ++
+  Ast.mathBuiltinNames.map (s!"__builtin_{·}l")
 
 /-- Clang's elementwise minimum and maximum builtins (PLAN.md, *Accepted
 language*), which the frontend accepts only with the option
@@ -741,7 +746,8 @@ def features : String :=
   "#endif
 #undef " ++ elementwiseBuiltinsMacro ++ "
 " ++
-  "/* The long double constants, accepted where long double is binary64
+  "/* The long double constants and the l variants of the math builtins
+   (fabsl, floorl, ...), accepted where long double is binary64
    (x86_64-linux-ldbl64), x87 extended (x86_64-linux) or binary128
    (aarch64-linux). */
 #if __LDBL_MANT_DIG__ == 53 || __LDBL_MANT_DIG__ == 64 || __LDBL_MANT_DIG__ == 113

@@ -817,6 +817,53 @@ requirement `hardwarefloat`).
   and changes of meaning, is now made in place in version 1, and is
   listed here with the commit it starts at. Regenerate JSON documents
   with the commit you pin (docs/AST.md, *Versioning*).
+- **Static initialisers for flexible array members** (#214; in place in
+  version 1, from the commit that fixes #214; docs/AST.md, *Static and
+  thread storage*). New: the field `GlobalInit.flexCount : Nat` (default
+  0; JSON `"flexCount":N`, omitted when 0, so older documents decode as
+  before). When it is nonzero the object is a structure whose flexible
+  array member a GNU static initialiser gives `flexCount` elements:
+  `typed`'s last member entry is an `array` or `string` of that length,
+  and `flat` covers the extent, `sizeof` plus `flexCount` element sizes,
+  as the symbol GCC emits does. A core must allocate the extent, not
+  `sizeof`. `WellTyped` change: `GlobalWT.init` now requires
+  `GlobalInitAgrees`, which is the old `InitAgrees` when `flexCount = 0`
+  and the new `FlexInitAgrees` otherwise (with `flexMember?`), which also
+  bounds the extent by the largest `ptrdiff_t` (the JSON decoder rejects a
+  larger `flexCount` or extent); the checker (`globalInitAgreesB`, with
+  `flexInitAgreesB` comparing contents without sorting) and its soundness
+  proof follow. Empty braces after an initialiser of the member override
+  nothing, as in GCC.
+  `--emit=data` and the `--emit=summary` object line give the extent.
+  New diagnostics: `init.flexible-member` (ISO dialects) and
+  `init.flexible-nonstatic` (automatic objects); the nested forms are
+  `unsupported.flexible-init`.
+- **`return` of a void expression** (#231; from the commit that fixes
+  #231; docs/AST.md, *Statements*). In a function returning `void`,
+  `return e;` with `e` of type `void` is now accepted in the GNU dialects,
+  in system headers and under `__extension__`, as `block [] [expr e, ret
+  none]`; it is still `stmt.return-value` in the ISO dialects (as with
+  GCC's `-pedantic-errors`; the frontend has no `-Wpedantic` warnings), and
+  for a non-void `e` everywhere. No AST, JSON or `WellTyped` change.
+- **`<math.h>` builtins with nodes** (#230; in place in version 1, from
+  the commit that fixes #230; docs/AST.md, *Builtins*). New: the
+  constructors `Builtin.toIntegral (op : IntegralOp)`, with `IntegralOp`
+  (`floor`, `ceil`, `trunc`, `round`, `rint`), JSON
+  `{"kind":"toIntegral","op":"floor"|"ceil"|"trunc"|"round"|"rint"}`, and
+  `Builtin.copysign`, JSON `{"kind":"copysign"}` (the schema has both), for
+  `__builtin_floor`, `__builtin_ceil`, `__builtin_trunc`,
+  `__builtin_round`, `__builtin_rint` and `__builtin_copysign` and their
+  `f` and `l` variants. Changed: `Builtin.fabs` is now of every real
+  floating type, for `__builtin_fabsf` and `__builtin_fabsl` too (was
+  `double` only). The operands and the result of each have the type of
+  the spelling's suffix (`BuiltinOK`, a `WellTyped` change); the roundings
+  are floating-point operations (`Builtin.floatingOp`), with the
+  `fenvAccess` flag in the scope of `FENV_ACCESS ON`. They are nodes, not
+  calls of libm, so that a backend may expand them inline (glibc's libm
+  defines `floor` with `__builtin_floor`). `__has_builtin` is 1 for them
+  (the `l` forms where `long double` values are accepted), with both
+  preprocessors. `Ast.mathBuiltin?` and `Ast.mathBuiltinNames` give the
+  spellings.
 - **Kernel reduction of frozen programs** (#253; in place in version 1,
   from the commit that fixes #253). `decide +kernel` now decides
   properties of a literal of `include_c` (or `Embed.freezeLit`), with no

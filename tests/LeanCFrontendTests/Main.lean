@@ -24,6 +24,7 @@ import LeanCFrontendTests.Pinned
 import LeanCFrontendTests.Provenance
 import LeanCFrontendTests.Elementwise
 import LeanCFrontendTests.Kernel
+import LeanCFrontendTests.Compat
 
 def main : IO UInt32 :=
   LeanCFrontendTests.runAll (LeanCFrontendTests.KernelTests.memorySuites ++
@@ -36,4 +37,5 @@ def main : IO UInt32 :=
     LeanCFrontendTests.ApiTests.suites ++ LeanCFrontendTests.DiagnosticTests.suites ++
     LeanCFrontendTests.FidelityTests.suites ++ LeanCFrontendTests.TypedefTests.suites ++
     LeanCFrontendTests.PinnedTests.suites ++ LeanCFrontendTests.ProvenanceTests.suites ++
-    LeanCFrontendTests.ElementwiseTests.suites ++ LeanCFrontendTests.KernelTests.suites)
+    LeanCFrontendTests.ElementwiseTests.suites ++ LeanCFrontendTests.CompatTests.suites ++
+    LeanCFrontendTests.KernelTests.suites)

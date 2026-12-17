@@ -59,6 +59,33 @@ printf '#!/bin/sh\nexec %s -mlong-double-64 "$@"\n' "$GCC" > "$WORK/gcc"; chmod 
 printf '#!/bin/sh\nexec "%s" --target=x86_64-linux-ldbl64 --cc="%s" -w "$@"\n' "$BIN" "$GCC" > "$WORK/fe"
 chmod +x "$WORK/fe"
 
+# The roundings (#230): GCC lowers __builtin_roundl to the C library's
+# x87 roundl, so the --emit=c output must use the double ones: it calls no
+# C library rounding function, exits as the interpreter does (3 * 10 + 13),
+# and normalises to the original's declarations.
+for p in "$ROOT"/tests/ldbl64/roundings/*.c; do
+  n=$(basename "$p")
+  "$BIN" -mlong-double-64 --cc="$GCC" -w --run "$p" > "$WORK/run.out" 2> "$WORK/run.err"
+  if grep -qx "observation 1: exit 43" "$WORK/run.out" && grep -q "^run: 1 observation" "$WORK/run.out"; then ok
+  else bad "$n: interpreter: $(sed -n 3p "$WORK/run.out")"; fi
+  if ! "$BIN" -mlong-double-64 --cc="$GCC" -w --emit=c -o "$WORK/r.c" "$p" 2> "$WORK/err"; then
+    bad "$n: --emit=c: $(head -1 "$WORK/err")"; continue
+  fi
+  if ! "$GCC" -mlong-double-64 -O0 -w -o "$WORK/r" "$WORK/r.c" -lm 2> "$WORK/err"; then
+    bad "$n: gcc -mlong-double-64 rejects the --emit=c output: $(head -1 "$WORK/err")"; continue
+  fi
+  "$GCC" -mlong-double-64 -O0 -w -c -o "$WORK/r.o" "$WORK/r.c"
+  if nm -u "$WORK/r.o" | grep -Eq ' (round|floor|ceil|trunc|rint)l$'; then
+    bad "$n: the --emit=c output calls $(nm -u "$WORK/r.o" | grep -E ' (round|floor|ceil|trunc|rint)l$' | head -1)"
+  else ok; fi
+  "$WORK/r"; est=$?
+  if [ "$est" = 43 ]; then ok; else bad "$n: the --emit=c output exits $est, not 43"; fi
+  "$BIN" -mlong-double-64 --cc="$GCC" -w --emit=decls "$p" > "$WORK/d1" 2> /dev/null
+  "$BIN" -mlong-double-64 --cc="$GCC" -w --emit=decls "$WORK/r.c" > "$WORK/d2" 2> /dev/null
+  if [ -s "$WORK/d1" ] && cmp -s "$WORK/d1" "$WORK/d2"; then ok
+  else bad "$n: the --emit=c output normalises differently"; fi
+done
+
 # The programs.
 fe() { "$BIN" -mlong-double-64 --cc="$GCC" -w "$@"; }
 for p in "$ROOT"/tests/ldbl64/progs/*.c; do

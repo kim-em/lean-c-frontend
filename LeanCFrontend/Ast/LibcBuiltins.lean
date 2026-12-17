@@ -61,6 +61,13 @@ def libcBuiltinNames : List String :=
    "strcspn", "strdup", "strlen", "strncasecmp", "strncat", "strncmp", "strncpy", "strndup",
    "strnlen", "strpbrk", "strrchr", "strspn", "strstr"]
 
+/-- The `<math.h>` functions `F` whose builtins `__builtin_F`,
+`__builtin_Ff` and `__builtin_Fl` have nodes of their own
+(`Ast.mathBuiltins`), not calls: `fabs`, the roundings to an integral value
+and `copysign`. -/
+def mathBuiltinNames : List String :=
+  ["fabs", "floor", "ceil", "trunc", "round", "rint", "copysign"]
+
 /-- The prototype of the libc function `name` (`__memcpy_chk`, ...) that the
 object size checking builtin `__builtin_name` calls (GCC manual, *Object
 Size Checking*), with `size_t` the integer kind `sizeT` and `vaList` the

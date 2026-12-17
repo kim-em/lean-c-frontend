@@ -1096,15 +1096,22 @@ inductive AggInfo where
   | struct (c : Nat) (ms : Array Member)
   | union (c : Nat) (ms : Array Member)
 
-/-- The shape of `t`, if it is a complete array or structure or union. -/
+/-- The shape of `t`, if it is a complete array or structure or union;
+for the structure whose flexible array member a static initialiser is
+initialising, with that member's bound (`State.initFlex`). -/
 def aggKind (s : State) (t : QualType) : Option AggInfo :=
   match t.ty.nonAtomic with
   | .array e (.fixed n) => some (.array e n)
   | .composite c =>
+    match s.initFlex with
+    | some (c', ms) => if c == c' then some (.struct c ms) else plain c
+    | none => plain c
+  | _ => none
+where
+  plain (c : Nat) : Option AggInfo :=
     match s.composites[c]? with
     | some comp => if comp.isUnion then some (.union c comp.members) else some (.struct c comp.members)
     | none => none
-  | _ => none
 
 /-- The type of subobject `i` of `t`. -/
 def childType (s : State) (t : QualType) (i : Nat) : Option QualType :=

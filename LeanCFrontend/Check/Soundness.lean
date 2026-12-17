@@ -1435,6 +1435,59 @@ theorem initAgreesB_sound {t : Target} {p : Program} {T : QualType} {gi : Global
   · exact chunkedOK_sound h4
   · exact wholeOK_sound h4
 
+theorem contentsEqB_sound {W : List Write} {F : List DataItem} (h : contentsEqB W F = true) :
+    (contents W).isSome ∧ contents W = flatContents F := by
+  unfold contentsEqB at h
+  dsimp only at h
+  by_cases hs : (strictAsc (runsAsc [] [] W) && strictAsc (runsAsc [] [] (flatWrites 0 [] F))) = true
+  · rw [if_pos hs] at h
+    simp only [Bool.and_eq_true] at hs
+    rw [flatContents, contents_of_strictAsc _ hs.1, contents_of_strictAsc _ hs.2, eqNZ_sound _ _ h]
+    simp
+  · rw [if_neg hs] at h
+    split at h
+    · next c hc =>
+      simp only [decide_eq_true_eq] at h
+      rw [hc, ← h]
+      simp
+    · simp at h
+
+theorem flexInitAgreesB_sound {t : Target} {p : Program} {T : QualType} {gi : GlobalInit}
+    (h : flexInitAgreesB t p T gi = true) : FlexInitAgrees t p T gi := by
+  unfold flexInitAgreesB at h
+  unfold FlexInitAgrees
+  split at h
+  · next off e inits h1 h2 =>
+    rw [h1, h2]
+    simp only
+    split at h
+    · next last rest h3 =>
+      rw [h3]
+      simp only [Bool.and_eq_true] at h
+      obtain ⟨hl, h⟩ := h
+      refine ⟨?_, ?_⟩
+      · split at hl <;> simp_all
+      · rw [← (typedWritesA_eq t p).1, ← (typedWritesA_eq t p).1]
+        split at h
+        · next n es ws fs hn hes hws hfs =>
+          rw [hn, hes, hws, hfs]
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+          obtain ⟨⟨⟨⟨⟨ha, hb⟩, hc⟩, hd⟩, he⟩, hf⟩ := h
+          exact ⟨ha, hb, hc, hd, he, contentsEqB_sound hf⟩
+        · simp at h
+    · simp at h
+  · simp at h
+
+theorem globalInitAgreesB_sound {t : Target} {p : Program} {T : QualType} {gi : GlobalInit}
+    (h : globalInitAgreesB t p T gi = true) : GlobalInitAgrees t p T gi := by
+  unfold globalInitAgreesB at h
+  unfold GlobalInitAgrees
+  by_cases h0 : gi.flexCount = 0
+  · simp only [h0, ↓reduceIte] at h ⊢
+    exact initAgreesB_sound h
+  · simp only [h0, ↓reduceIte] at h ⊢
+    exact flexInitAgreesB_sound h
+
 theorem scalarExprs_array (acc : List Expr) (xs : Array StaticInit) :
     scalarExprs acc (.array xs) = scalarExprsList acc xs.toList := by cases xs; rfl
 
@@ -1545,7 +1598,7 @@ theorem checkGlobal_sound {C : Ctx} (hC : C.Valid) (hE : C.env = Env.global C.en
     · exact h3
   · rw [hgi] at h4
     simp only [bind_ok, req_ok] at h4
-    refine ⟨initAgreesB_sound h4.1, fun e he => hE ▸ ?_⟩
+    refine ⟨globalInitAgreesB_sound h4.1, fun e he => hE ▸ ?_⟩
     rcases (checkInit_sound C).1 _ h4.2.1 [] e he with he | he
     · simp at he
     · exact checkExpr_sound C hC e he

@@ -145,6 +145,15 @@ partial def stmtAtomics (acc : Array String) : Stmt → Array String
   | _ => acc
 end
 
+/-- The size of a flattened item, with the target's pointer size. -/
+def dataItemSize (t : Target) : DataItem → Nat
+  | .zeros n => n
+  | .int w _ => w
+  | .float32 _ => 4
+  | .float64 _ => 8
+  | .float80 _ | .float128 _ => 16
+  | .addr .. => t.pointer.size
+
 /-- The symbol attributes `--emit=summary` shows, each after `", "`
 (none: `""`, as `" none"` after "own attributes"). -/
 def attrsSummary (a : SymbolAttrs) : String :=
@@ -190,6 +199,10 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
       (if g.common then ", common" else "") ++
       (match g.tlsModel with | some m => s!", tls model {tlsModelName m}" | none => "") ++
       (if g.attrs.weak then ", weak" else "") ++
+      (match g.init with
+       | some gi => if gi.flexCount == 0 then "" else
+         s!", flexible array member of {gi.flexCount} element{if gi.flexCount == 1 then "" else "s"}, extent {gi.flat.foldl (fun n it => n + dataItemSize opts.target it) 0}"
+       | none => "") ++
       (match g.ownAttrs with | some a => s!", own attributes{attrsSummary a}" | none => "") ++ "\n"
   for g in p.globals do
     out := out ++ objectLine "object" g
@@ -361,8 +374,9 @@ specifies (one mask byte per object byte): those of its named members and
 elements. Padding, unnamed bit-fields, the bits of a bit-field's storage
 unit outside the field, and the bytes of a union outside its initialised
 member are left out (C11 6.2.6.1p6–7, 6.7.9p9). -/
-partial def definedMask (s : State) (t : QualType) (si : StaticInit) : Array Nat := Id.run do
-  let size := ((typeLayout s t.ty).map (·.size)).getD 0
+partial def definedMask (s : State) (t : QualType) (si : StaticInit) (size? : Option Nat := none) :
+    Array Nat := Id.run do
+  let size := size?.getD (((typeLayout s t.ty).map (·.size)).getD 0)
   return go t 0 si (Array.replicate size 0)
 where
   setBits (m : Array Nat) (bit width : Nat) : Array Nat := Id.run do
@@ -381,6 +395,13 @@ where
       for k in [0:n] do
         m := go e (off + k * es) (elems[k]?.getD .zero) m
       return m
+    | .array e .incomplete =>
+      -- An initialised flexible array member (#214): its elements.
+      let n := match si with
+        | .array xs => xs.size
+        | .string us => us.size
+        | _ => 0
+      go (.mk (.array e (.fixed n)) t.quals none) off si m
     | .composite c =>
       let some comp := s.composites[c]? | return m
       let mut m := m
@@ -419,7 +440,11 @@ def staticData (opts : Options) (p : Program) : String := Id.run do
   let s := tablesState opts p
   let mut out := ""
   for g in p.globals do
-    let size := ((typeLayout s g.type.ty).map (·.size)).getD 0
+    -- An object whose flexible array member is initialised extends past
+    -- its type's size (#214): its flattened data's extent.
+    let ext : Option Nat := g.init.bind fun gi =>
+      if gi.flexCount == 0 then none else some (gi.flat.foldl (fun n it => n + dataItemSize opts.target it) 0)
+    let size := ext.getD (((typeLayout s g.type.ty).map (·.size)).getD 0)
     let kind := if g.status == .declaration then "undefined"
       else if g.common then "common"
       else if g.threadLocal then (if g.init.isNone then "tls-zero" else "tls-data")
@@ -442,7 +467,7 @@ def staticData (opts : Options) (p : Program) : String := Id.run do
       let hex (b : Nat) : String :=
         let d (k : Nat) := "0123456789abcdef".get ⟨k⟩
         String.mk [d (b / 16), d (b % 16)]
-      out := out ++ "  defined " ++ String.join ((definedMask s g.type gi.typed).toList.map hex) ++ "\n"
+      out := out ++ "  defined " ++ String.join ((definedMask s g.type gi.typed ext).toList.map hex) ++ "\n"
     else if kind == "rodata" then
       out := out ++ s!"  zeros {size}\n"
   for st in p.strings do

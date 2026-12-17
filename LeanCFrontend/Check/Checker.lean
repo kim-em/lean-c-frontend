@@ -1142,6 +1142,49 @@ def initAgreesB (t : Target) (p : Program) (T : QualType) (gi : GlobalInit) : Bo
   flat.all (itemWF t) && zerosMerged flat && decide (some (flatSize flat) = sizeOfTy t p T.ty) &&
   (chunkedOK t p T gi || wholeOK t p T gi)
 
+/-- `contents W = flatContents F`, with `contents W` defined: when the
+writes of both, after `runsAsc`, are in order, compared without sorting or
+building them, as `wholeOK` does; otherwise as stated
+(`contentsEqB_sound`). -/
+def contentsEqB (W : List Write) (F : List DataItem) : Bool :=
+  let A := runsAsc [] [] W
+  let B := runsAsc [] [] (flatWrites 0 [] F)
+  if strictAsc A && strictAsc B then eqNZ A B
+  else match contents W with
+    | some c => decide (some c = flatContents F)
+    | none => false
+
+/-- Decide `FlexInitAgrees` (sound: `flexInitAgreesB_sound`): as it states
+it, with the typed writes built by `typedWritesA` and the contents compared
+by `contentsEqB`. -/
+def flexInitAgreesB (t : Target) (p : Program) (T : QualType) (gi : GlobalInit) : Bool :=
+  match flexMember? p T.ty, gi.typed with
+  | some (off, e), .struct ⟨inits⟩ =>
+    match inits.reverse with
+    | last :: rest =>
+      (match last with
+       | .array xs => decide (xs.size = gi.flexCount)
+       | .string us => decide (us.size = gi.flexCount)
+       | _ => false) &&
+      match sizeOfTy t p T.ty, sizeOfTy t p e.ty,
+          typedWritesA t p T.ty 0 (.struct ⟨rest.reverse ++ [.zero]⟩),
+          typedWritesA t p (.array e (.fixed gi.flexCount)) off last with
+      | some n, some es, some ws, some fs =>
+        gi.flat.toList.all (itemWF t) && zerosMerged gi.flat.toList &&
+          decide (flatSize gi.flat.toList = n + gi.flexCount * es) &&
+          decide (n + gi.flexCount * es ≤ t.intMax t.ptrdiffT) &&
+          (fs ++ ws).all (·.pos < n + gi.flexCount * es) &&
+          contentsEqB (fs ++ ws) gi.flat.toList
+      | _, _, _, _ => false
+    | [] => false
+  | _, _ => false
+
+/-- Decide `GlobalInitAgrees` (sound: `globalInitAgreesB_sound`): as
+`initAgreesB`, or for an initialised flexible array member as
+`flexInitAgreesB`. -/
+def globalInitAgreesB (t : Target) (p : Program) (T : QualType) (gi : GlobalInit) : Bool :=
+  if gi.flexCount = 0 then initAgreesB t p T gi else flexInitAgreesB t p T gi
+
 /-! ## Variably modified types -/
 
 /-- Decide `LeavesOK`: `target` is a suffix of what is in scope, and `fs`
@@ -2214,7 +2257,7 @@ def checkGlobal (C : Ctx) (tls : List String) (tlsSet weak : KSet) (tys : TypeMe
     s!"object '{g.name}': a variably modified type with static storage or linkage (6.7.6.2p2)"
   match g.init with
   | some gi => do
-    req (initAgreesB t p g.type gi) g.loc
+    req (globalInitAgreesB t p g.type gi) g.loc
       s!"object '{g.name}': the flattened initialiser does not cover the object or disagrees with the typed one"
     let addrsOK ← checkInitW C (scalarAddrsOK t p tlsSet.contains weak.contains) gi.typed
     req (gi.flat.toList.all (addrOK tls)) g.loc

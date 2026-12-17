@@ -476,7 +476,12 @@ GNU extensions required for glibc and common code:
   - bit operations: `__builtin_bswap{16,32,64}`, and
     `__builtin_clz/ctz/popcount` with their `l`/`ll` variants, folded in
     integer constant expressions where they are defined (#104);
-  - `__builtin_fabs`, `__builtin_sqrt` and `__builtin_memcpy`;
+  - `__builtin_fabs`, `__builtin_sqrt` and `__builtin_memcpy`, and the
+    `<math.h>` builtins `__builtin_floor`, `__builtin_ceil`,
+    `__builtin_trunc`, `__builtin_round`, `__builtin_rint` and
+    `__builtin_copysign` with their `f` and `l` variants, and
+    `__builtin_fabsf` and `__builtin_fabsl` (#230), as nodes of their own
+    type, not library calls;
   - the libc string and memory builtins that GCC provides (decision 26):
     `__builtin_` followed by `memchr`, `memcmp`, `memmove`, `mempcpy`,
     `memset`, `strcat`, `strchr`, `strcmp`, `strcpy`, `strcspn`,
@@ -532,7 +537,13 @@ GNU extensions required for glibc and common code:
     then IEEE's (`minimumNumber` there raises invalid). `--emit=c` keeps
     the call even when its result is discarded;
 - from milestone 13, GNU extended `asm` statements (see *Statements*);
-- GNU-style `case lo ... hi:` ranges.
+- GNU-style `case lo ... hi:` ranges;
+- static initialisers for a flexible array member (GCC's extension:
+  `static struct { int n; char d[]; } s = { 2, "ab" };`), for a file-scope
+  or block-scope `static` object of the structure's type; the AST records
+  the element count, and the object's data covers its extent, the
+  structure's size plus the elements (#214). Nested, union-member and
+  compound-literal forms are unsupported.
 
 ### The target
 

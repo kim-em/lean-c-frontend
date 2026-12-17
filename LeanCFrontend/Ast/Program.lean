@@ -252,6 +252,15 @@ structure GlobalInit where
   folding gives, but a compiler may give another (`docs/INTERP.md`, *Free
   floating results*). -/
   freeFloat : Option SrcPos := none
+  /-- The number of elements of the object's flexible array member that
+  the initialiser gives (GCC's static initialisation of a flexible array
+  member, a GNU extension, #214): 0 for every other object. When it is
+  nonzero, the object is a structure whose last member is a flexible array
+  member `T m[]`, `typed` gives that member as an array or string of
+  exactly `flexCount` elements, and the object's extent, which `flat`
+  covers, is `sizeof` the structure plus `flexCount * sizeof(T)`, as GCC
+  lays it out (the size of its symbol), not `sizeof` the type. -/
+  flexCount : Nat := 0
   deriving Repr, Inhabited, BEq
 
 /-- An object with static or thread storage duration. -/
