@@ -4,6 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Elab.Body
 import LeanCFrontend.Link
+import LeanCFrontend.TypedSource.Lower
 import LeanCFrontend.Util.Str
 
 /-!
@@ -22,7 +23,8 @@ namespace LeanCFrontend.Elab
 
 open Syntax
 open LeanCFrontend.Ast (QualType CType FunType Quals ArrayLen Member Composite EnumInfo
-  CompositeId Linkage DefStatus GlobalVar FunctionDecl SymbolAttrs Program)
+  CompositeId Linkage DefStatus GlobalVar SymbolAttrs Program)
+open LeanCFrontend.TypedSource (FunctionDecl)
 
 def elabExternal (x : ExternalDecl) : ElabM Unit := do
   match x with
@@ -70,7 +72,7 @@ the program, whose declarations are merged, says the address may be null.
 It is kept as that value, an integer constant (`staticScalar`). -/
 partial def foldWeakInit (st : State) : Ast.StaticInit → Ast.StaticInit
   | .scalar e => match e.node with
-    | .conv .toBool x _ _ => match ptrConst st x with
+    | .conv .toBool x _ _ => match ptrConst st (.ofAst x) with
       | some (.addr sym _) =>
         if weakUndefined st sym then .scalar (.mk (.intConst 1) e.ty .rvalue e.loc) else .scalar e
       | _ => .scalar e
@@ -182,9 +184,11 @@ structure FoldRecord where
   folds : Array (Ast.Expr × Int)
   constants : Std.HashMap String Ast.StaticInit
 
-/-- Elaborate a parsed translation unit. -/
-def elaborateFull (opts : Options) (systemFiles : Std.HashSet String) (tu : TranslationUnit) :
-    Program × Array Diagnostic × FoldRecord :=
+/-- Type a parsed translation unit: the typed source tree (PLAN.md,
+*Staged elaboration*), every diagnostic about the program, and what
+`Options.recordFolds` records. -/
+def typeFull (opts : Options) (systemFiles : Std.HashSet String) (tu : TranslationUnit) :
+    TypedSource.Program × Array Diagnostic × FoldRecord :=
   let st := { initState opts systemFiles with extRegions := tu.extRegions }
   let st := match (elabTranslationUnit tu).run st with
     | .ok _ s => s
@@ -193,17 +197,39 @@ def elaborateFull (opts : Options) (systemFiles : Std.HashSet String) (tu : Tran
     match st.ordinary.findAt? 0 n with
     | some (.typedef t) => some (n, t)
     | _ => none
-  let p : Program :=
-    { target := opts.target.name, composites := st.composites, enums := st.enums,
+  let p : TypedSource.Program :=
+    { target := opts.target, composites := st.composites, enums := st.enums,
       globals := st.globals, strings := st.strings,
       functions := st.functions,
       typedefs := typedefs.qsort (·.1 < ·.1), fileAsms := st.fileAsms,
       builtins := st.opts.builtins, pragmas := st.pragmas,
-      sharedGlobals := st.sharedGlobals, sharedFunctions := st.sharedFunctions }
-  -- The atomic types formed while their bases were incomplete get their
-  -- layouts (`makeAtomic`).
-  (if st.earlyAtomics.isEmpty then p else Link.fixAtomics p,
-   st.diags, { folds := st.folds, constants := st.constants })
+      sharedGlobals := st.sharedGlobals, sharedFunctions := st.sharedFunctions,
+      earlyAtomics := !st.earlyAtomics.isEmpty }
+  (p, st.diags, { folds := st.folds, constants := st.constants })
+
+/-- Type a parsed translation unit (`typeFull`). -/
+def typeTranslationUnit (opts : Options) (systemFiles : Std.HashSet String) (tu : TranslationUnit) :
+    TypedSource.Program × Array Diagnostic :=
+  let (t, ds, _) := typeFull opts systemFiles tu
+  (t, ds)
+
+/-- Lower a typed translation unit, for the elaborator's own entry points:
+a `LowerError` (a frontend bug) gives an empty program and, when typing
+reported no error, the internal diagnostic. -/
+def lowerOrReport (t : TypedSource.Program) (ds : Array Diagnostic) : Program × Array Diagnostic :=
+  match TypedSource.lower t with
+  | .ok p => (p, ds)
+  | .error e =>
+    ({ target := t.target.name, composites := #[], enums := #[], globals := #[], functions := #[],
+       strings := #[] }, if ds.any (·.severity == .error) then ds else ds.push e.toDiagnostic)
+
+/-- Elaborate a parsed translation unit: typing (`typeFull`), then
+lowering. -/
+def elaborateFull (opts : Options) (systemFiles : Std.HashSet String) (tu : TranslationUnit) :
+    Program × Array Diagnostic × FoldRecord :=
+  let (t, ds, fr) := typeFull opts systemFiles tu
+  let (p, ds) := lowerOrReport t ds
+  (p, ds, fr)
 
 /-- Elaborate a parsed translation unit. -/
 def elaborate (opts : Options) (systemFiles : Std.HashSet String) (tu : TranslationUnit) :

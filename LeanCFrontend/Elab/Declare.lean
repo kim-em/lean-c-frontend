@@ -17,7 +17,8 @@ namespace LeanCFrontend.Elab
 
 open Syntax
 open LeanCFrontend.Ast (QualType CType FunType Quals ArrayLen Member Composite EnumInfo
-  CompositeId Linkage DefStatus GlobalVar FunctionDecl SymbolAttrs Program)
+  CompositeId Linkage DefStatus GlobalVar SymbolAttrs Program)
+open LeanCFrontend.TypedSource (FunctionDecl)
 
 /-! ## The initial state -/
 

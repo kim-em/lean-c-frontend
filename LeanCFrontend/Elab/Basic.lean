@@ -10,6 +10,8 @@ import LeanCFrontend.Ast.TypeIntern
 import LeanCFrontend.Ast.TypeMemo
 import LeanCFrontend.Options
 import LeanCFrontend.Syntax.Cst
+import LeanCFrontend.TypedSource.ToAst
+import LeanCFrontend.TypedSource.Traverse
 
 /-!
 # The elaboration monad
@@ -183,7 +185,7 @@ structure FnCtx where
   constants : Std.HashMap String StaticInit := {}
   /-- The temporaries holding the shared value of a GNU range initialiser,
   with the expression each holds (`Elab/Body.lean`, `shareRangeValue`). -/
-  rangeTemps : Std.HashMap String Ast.Expr := {}
+  rangeTemps : Std.HashMap String TypedSource.Expr := {}
   /-- The symbol of the function's `__func__` array, once referred to. -/
   funcName : Option String := none
   /-- The variably modified declarations whose scope the current point is
@@ -240,13 +242,13 @@ structure State where
   ordinary : ScopedMap OrdBinding := {}
   tags : ScopedMap TagBinding := {}
   globals : Array GlobalVar := #[]
-  functions : Array FunctionDecl := #[]
+  functions : Array TypedSource.FunctionDecl := #[]
   strings : Array StringData := #[]
   /-- The other names of the symbols of `globals` and `functions`
   (`Program.sharedGlobals`, `Program.sharedFunctions`), set by
   `resolveSymbols` at the end. -/
   sharedGlobals : Array GlobalVar := #[]
-  sharedFunctions : Array FunctionDecl := #[]
+  sharedFunctions : Array TypedSource.FunctionDecl := #[]
   /-- The file-scope `asm` statements, in order. -/
   fileAsms : Array Ast.FileAsm := #[]
   /-- The pragmas outside statement position, in order (`Program.pragmas`):
@@ -362,7 +364,7 @@ structure State where
   each bound's name, its (rvalue) size expression and position. The
   declaration, type name or parameter list that contains the declarators
   takes them (`Elab/Body.lean`, `takeBounds`). -/
-  pendingBounds : Array (String × Ast.Expr × SrcPos) := #[]
+  pendingBounds : Array (String × TypedSource.Expr × SrcPos) := #[]
   /-- The positions of the `[*]` array declarators elaborated so far in
   the parameter being elaborated (`funParams`, `ParamInfo.stars`), which a
   definition's own parameters may not have anywhere (6.7.6.2p4). -/
@@ -403,6 +405,9 @@ structure State where
   deriving Inhabited
 
 abbrev ElabM := EStateM Unit State
+
+/-- A typed expression, as typing builds it (`TypedSource.Expr`). -/
+abbrev AExpr := TypedSource.Expr
 
 instance : Inhabited (ElabM α) := ⟨throw ()⟩
 

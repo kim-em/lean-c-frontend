@@ -38,13 +38,13 @@ key whose entity is not the symbol's owner: one that names the owner's
 symbol and the entity's name. -/
 structure Renaming where
   sym : String → String
-  retarget : String → QualType → SrcPos → Option Expr := fun _ _ _ => none
+  retarget : String → Option VarRef := fun _ => none
 
 mutual
 partial def expr (f : Renaming) : Expr → Expr
   | .mk n@(.var (.global s none)) ty cat loc =>
-    match f.retarget s ty loc with
-    | some e => e
+    match f.retarget s with
+    | some v => .mk (.var v) ty .lvalue loc
     | none => .mk (node f n) ty cat loc
   | .mk n ty cat loc => .mk (node f n) ty cat loc
 
@@ -119,6 +119,92 @@ partial def stmt (f : Renaming) : Stmt → Stmt
   | s => s
 end
 
+/-! The renaming of typed function bodies (`TypedSource`). -/
+namespace Typed
+
+mutual
+partial def expr (f : Renaming) : TypedSource.Expr → TypedSource.Expr
+  | .mk n@(.var (.global s none)) ty cat loc sp =>
+    match f.retarget s with
+    | some v => .mk (.var v) ty .lvalue loc sp
+    | none => .mk (node f n) ty cat loc sp
+  | .mk n ty cat loc sp => .mk (node f n) ty cat loc sp
+
+partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
+  | .paren e => .paren (expr f e)
+  | .var (.global s n) => .var (.global (f.sym s) n)
+  | .stringLit s => .stringLit (f.sym s)
+  | n@(.var (.local _)) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst ..)
+  | n@(.sizeofType ..) | n@(.alignofType ..) => n
+  | .conv k e c fa => .conv k (expr f e) c fa
+  | .vlaSizeof t e => .vlaSizeof t (expr f e)
+  | .unary op k e => .unary op k (expr f e)
+  | .logNot e => .logNot (expr f e)
+  | .arith op k a b fa => .arith op k (expr f a) (expr f b) fa
+  | .cmp op k a b fa => .cmp op k (expr f a) (expr f b) fa
+  | .ptrAdd p i sz sub => .ptrAdd (expr f p) (expr f i) sz sub
+  | .ptrDiff a b sz => .ptrDiff (expr f a) (expr f b) sz
+  | .vmPtrAdd p i sz sub => .vmPtrAdd (expr f p) (expr f i) (expr f sz) sub
+  | .vmPtrDiff a b sz => .vmPtrDiff (expr f a) (expr f b) (expr f sz)
+  | .logAnd a b => .logAnd (expr f a) (expr f b)
+  | .logOr a b => .logOr (expr f a) (expr f b)
+  | .cond c a b => .cond (expr f c) (expr f a) (expr f b)
+  | .comma a b => .comma (expr f a) (expr f b)
+  | .deref e sb => .deref (expr f e) sb
+  | .addrOf e => .addrOf (expr f e)
+  | .member e c i => .member (expr f e) c i
+  | .bitField e c i => .bitField (expr f e) c i
+  | .complexPart im e => .complexPart im (expr f e)
+  | .assign a b => .assign (expr f a) (expr f b)
+  | .compoundAssign op k a b ct ck bk fa => .compoundAssign op k (expr f a) (expr f b) ct ck bk fa
+  | .ptrCompoundAssign a i sz sub => .ptrCompoundAssign (expr f a) (expr f i) sz sub
+  | .intPtrAddAssign a p sz fc => .intPtrAddAssign (expr f a) (expr f p) sz fc
+  | .incDec pre inc e k ct fa => .incDec pre inc (expr f e) k ct fa
+  | .ptrIncDec pre inc e sz => .ptrIncDec pre inc (expr f e) sz
+  | .vmPtrCompoundAssign a i sz sub => .vmPtrCompoundAssign (expr f a) (expr f i) (expr f sz) sub
+  | .vmPtrIncDec pre inc e sz => .vmPtrIncDec pre inc (expr f e) (expr f sz)
+  | .vlaBoundExpr b x r => .vlaBoundExpr b (expr f x) (expr f r)
+  | .call fn args ft => .call (expr f fn) (args.map (expr f)) ft
+  | .builtin b args n fa => .builtin b (args.map (expr f)) n fa
+  | .vaArg e => .vaArg (expr f e)
+  | .compoundLit n steps => .compoundLit n (steps.map (step f))
+  | .stmtExpr ls body v => .stmtExpr ls (body.map (stmt f)) (v.map (expr f))
+  | .atomicLoad o m bf => .atomicLoad (expr f o) m bf
+  | .atomicStore o v m bf => .atomicStore (expr f o) (expr f v) m bf
+  | .atomicExchange o v m bf => .atomicExchange (expr f o) (expr f v) m bf
+  | .atomicRMW op o v old m => .atomicRMW op (expr f o) (expr f v) old m
+  | .atomicCompareExchange o e d w s fl bf wb =>
+    .atomicCompareExchange (expr f o) (expr f e) (expr f d) w s fl bf wb
+  | n@(.atomicFence _) | n@(.atomicSignalFence _) => n
+
+partial def step (f : Renaming) : TypedSource.InitStep → TypedSource.InitStep
+  | .store p v => .store p (expr f v)
+  | s => s
+
+partial def stmt (f : Renaming) : TypedSource.Stmt → TypedSource.Stmt
+  | .expr e => .expr (expr f e)
+  | .init n steps => .init n (steps.map (step f))
+  | .block ls body => .block ls (body.map (stmt f))
+  | .ite c t e => .ite (expr f c) (stmt f t) (stmt f e)
+  | .while c b => .while (expr f c) (stmt f b)
+  | .doWhile b c => .doWhile (stmt f b) (expr f c)
+  | .for c s b i => .for (c.map (expr f)) (s.map (expr f)) (stmt f b) i
+  | .switch e b => .switch (expr f e) (stmt f b)
+  | .case lo hi s => .case lo hi (stmt f s)
+  | .default s => .default (stmt f s)
+  | .label n s => .label n (stmt f s)
+  | .ret e => .ret (e.map (expr f))
+  | .vlaBound b e => .vlaBound b (expr f e)
+  | .vlaAlloc n e al => .vlaAlloc n (expr f e) al
+  | .vlaExit ns j => .vlaExit ns (stmt f j)
+  | .vmStatic x t => .vmStatic (f.sym x) t
+  | .asm a outs ins => .asm a (outs.map (expr f)) (ins.map (expr f))
+  | s => s
+end
+
+end Typed
+
+
 partial def staticInit (f : Renaming) : StaticInit → StaticInit
   | .scalar e => .scalar (expr f e)
   | .array es => .array (es.map (staticInit f))
@@ -144,8 +230,12 @@ C names that are referenced, for the symbol attributes (`symbolAttrsOf`).
 The body of an inline definition (`inlineOnly`) does not count, as GCC (at
 `-O0`) does not output it, unless it is `always_inline` and referenced from
 code that counts: GCC inlines a call of it even at `-O0`. -/
-def referencedKeys (globals : Array GlobalVar) (functions : Array FunctionDecl) : Std.HashSet String := Id.run do
+def referencedKeys (globals : Array GlobalVar) (functions : Array TypedSource.FunctionDecl) : Std.HashSet String := Id.run do
   let onExpr (acc : Std.HashSet String) (e : Expr) : Std.HashSet String :=
+    match e.node with
+    | .var (.global s _) => if s.startsWith "\x00" then acc.insert s else acc
+    | _ => acc
+  let onTExpr (acc : Std.HashSet String) (e : TypedSource.Expr) : Std.HashSet String :=
     match e.node with
     | .var (.global s _) => if s.startsWith "\x00" then acc.insert s else acc
     | _ => acc
@@ -166,7 +256,7 @@ def referencedKeys (globals : Array GlobalVar) (functions : Array FunctionDecl) 
     if let some b := fd.body then
       if fd.definition == .inlineOnly then
         if fd.alwaysInline then pending := pending.push i
-      else acc := foldS onExpr (fun a _ => a) acc b.body
+      else acc := TypedSource.foldS onTExpr (fun a _ => a) acc b.body
   -- The referenced `always_inline` ones, until none is left to add.
   let mut changed := true
   while changed do
@@ -175,7 +265,7 @@ def referencedKeys (globals : Array GlobalVar) (functions : Array FunctionDecl) 
     pending := later
     for i in now do
       if let some b := functions[i]!.body then
-        acc := foldS onExpr (fun a _ => a) acc b.body
+        acc := TypedSource.foldS onTExpr (fun a _ => a) acc b.body
         changed := true
   return acc
 
@@ -249,7 +339,7 @@ def resolveSymbols : ElabM Unit := do
       groups := groups.insert fd.symbol { isFunction := true, members := #[i] }
       order := order.push fd.symbol
   -- The owner of each symbol shared by several entities, and the others.
-  let emits (fd : FunctionDecl) : Bool := fd.definition == .external || fd.definition == .internal
+  let emits (fd : TypedSource.FunctionDecl) : Bool := fd.definition == .external || fd.definition == .internal
   let mut globals := globals
   let mut functions := functions
   -- The C names the program refers to, by key.
@@ -348,10 +438,10 @@ def resolveSymbols : ElabM Unit := do
     if s.startsWith "\x00" then keys.getD s s else renamed.getD s s
   -- A reference through a non-owner names the owner's symbol and its own
   -- name, with the type it was made with (compatible with that name's).
-  let retarget (s : String) (T : QualType) (loc : SrcPos) : Option Expr := do
+  let retarget (s : String) : Option VarRef := do
     let (o, name) ← ownerOf[s]?
     let isF := s.startsWith "\x00f"
-    some (.mk (.var (.global (sym (linkKey isF o)) (some name))) T .lvalue loc)
+    some (.global (sym (linkKey isF o)) (some name))
   let f : Symbols.Renaming := { sym, retarget }
   let fixInit (gi : GlobalInit) : GlobalInit :=
     { gi with typed := Symbols.staticInit f gi.typed, flat := gi.flat.map (Symbols.dataItem sym) }
@@ -359,7 +449,7 @@ def resolveSymbols : ElabM Unit := do
   -- only through their key, so renaming the object is enough for them.
   globals := globals.map fun g => { g with init := g.init.map fixInit }
   functions := functions.map fun fd =>
-    { fd with body := fd.body.map fun b => { b with body := Symbols.stmt f b.body } }
+    { fd with body := fd.body.map fun b => { b with body := Symbols.Typed.stmt f b.body } }
   -- What `elaborateFull` reports (`FoldRecord`) refers to the final
   -- symbols too.
   let folds := folds.map fun (e, v) => (Symbols.expr f e, v)

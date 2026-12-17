@@ -322,38 +322,30 @@ def innermostRanges (rs : Array (Nat × Nat)) (queries : Array Nat) : Std.HashMa
       if let some r := stack.back? then out := out.insert i r
     return out
 
-/-- Give every declaration of `p` that a declarator declares
-(`Ast.DeclLoc.scopeStart`) the position of the last token of that
-declarator, after which its identifier's scope begins (C11 6.2.1p7), and
-every such declaration at block scope (`Ast.DeclLoc.scopeEnd`) the
-position of the last token of the innermost block that contains its
-identifier, where the scope ends (6.2.1p4). They come from the token of its
-identifier among `toks`, the lexed text (found by its offset,
-`SrcPos.offset`), and `tu`, the tree parsed from `toks`; only the external
-declarations that hold such an identifier are read, and of a file-scope
-declaration only its declarators. An implicit declaration of a function
-has neither: no declarator declares it, and its binding is at file scope
-(`Elab.implicitDeclaration`), as in GCC. A declaration whose identifier is
-not a token of `toks` keeps `none`. -/
-def annotateScopes (toks : Array Syntax.Token) (tu : Syntax.TranslationUnit) (p : Ast.Program) :
-    Ast.Program :=
-  let decls (f : Ast.DeclLoc → Bool) : Array Ast.DeclLoc :=
-    p.globals.flatMap (·.declLocs.filter f) ++ p.functions.flatMap (·.declLocs.filter f) ++
-      p.sharedGlobals.flatMap (·.declLocs.filter f) ++ p.sharedFunctions.flatMap (·.declLocs.filter f)
-  -- The index of the token at the offset `off`, if any.
-  let tokenIdx (off : Nat) : Option Nat := Id.run do
-    let mut lo := 0
-    let mut hi := toks.size
-    for _ in [0:64] do
-      if lo ≥ hi then break
-      let mid := (lo + hi) / 2
-      let o := toks[mid]!.pos.offset
-      if o == off then return some mid
-      if o < off then lo := mid + 1 else hi := mid
-    return none
+/-- The index of the token of `toks` at the offset `off`, if any. -/
+def tokenIndexAt (toks : Array Syntax.Token) (off : Nat) : Option Nat := Id.run do
+  let mut lo := 0
+  let mut hi := toks.size
+  for _ in [0:64] do
+    if lo ≥ hi then break
+    let mid := (lo + hi) / 2
+    let o := toks[mid]!.pos.offset
+    if o == off then return some mid
+    if o < off then lo := mid + 1 else hi := mid
+  return none
+
+/-- The scopes `annotateScopes` gives, for a program whose declaration
+locations are `all`: for the token index of each declaration's identifier,
+its scope's start and, were it at block scope, its end. A table rather
+than a function on locations, so the ranges are read once for the whole
+program. -/
+def scopeTable (toks : Array Syntax.Token) (tu : Syntax.TranslationUnit) (all : Array Ast.DeclLoc) :
+    Std.HashMap Nat (Option SrcPos × Option SrcPos) :=
+  let decls (f : Ast.DeclLoc → Bool) : Array Ast.DeclLoc := all.filter f
+  let tokenIdx := tokenIndexAt toks
   let idxs (ds : Array Ast.DeclLoc) := (ds.filterMap (tokenIdx ·.loc.offset)).qsort (· < ·)
   let queries := idxs (decls (!·.implicit))
-  if queries.isEmpty then p else
+  if queries.isEmpty then {} else
   let blockQueries := idxs (decls fun d => !d.implicit && d.scope == .block)
   -- Whether the sorted `qs` has an index from `l.first` to `l.last`.
   let holds (qs : Array Nat) (l : Syntax.Loc) : Bool := Id.run do
@@ -400,21 +392,81 @@ def annotateScopes (toks : Array Syntax.Token) (tu : Syntax.TranslationUnit) (p 
       k := k + 1
     return none
   let posOf (k : Nat) : Option SrcPos := toks[k]?.map (·.pos)
-  let annotate (ds : Array Ast.DeclLoc) : Array Ast.DeclLoc :=
-    ds.map fun d =>
-      if d.implicit then d else
-      match tokenIdx d.loc.offset with
-      | none => d
-      | some i =>
-        let scopeStart := (holders.get? i).bind (declaratorEnd i) |>.bind posOf
-        let scopeEnd := if d.scope == .block then (ends.get? i).bind fun r => posOf r.2 else none
-        { d with scopeStart, scopeEnd }
+  queries.foldl (init := {}) fun m i =>
+    m.insert i ((holders.get? i).bind (declaratorEnd i) |>.bind posOf, (ends.get? i).bind fun r => posOf r.2)
+
+/-- The declarations `ds` with their scopes from `scopeTable`: an implicit
+declaration, or one whose identifier is not a token of `toks`, as it is. -/
+def applyScopes (toks : Array Syntax.Token) (table : Std.HashMap Nat (Option SrcPos × Option SrcPos))
+    (ds : Array Ast.DeclLoc) : Array Ast.DeclLoc :=
+  ds.map fun d =>
+    if d.implicit then d else
+    match (tokenIndexAt toks d.loc.offset).bind table.get? with
+    | none => d
+    | some (scopeStart, e) => { d with scopeStart, scopeEnd := if d.scope == .block then e else none }
+
+/-- Every declaration location of `p`, globals, functions, shared globals
+and shared functions in turn. -/
+def allDeclLocs (p : Ast.Program) : Array Ast.DeclLoc :=
+  p.globals.flatMap (·.declLocs) ++ p.functions.flatMap (·.declLocs) ++
+    p.sharedGlobals.flatMap (·.declLocs) ++ p.sharedFunctions.flatMap (·.declLocs)
+
+/-- Give every declaration of `p` that a declarator declares
+(`Ast.DeclLoc.scopeStart`) the position of the last token of that
+declarator, after which its identifier's scope begins (C11 6.2.1p7), and
+every such declaration at block scope (`Ast.DeclLoc.scopeEnd`) the
+position of the last token of the innermost block that contains its
+identifier, where the scope ends (6.2.1p4). They come from the token of its
+identifier among `toks`, the lexed text (found by its offset,
+`SrcPos.offset`), and `tu`, the tree parsed from `toks`; only the external
+declarations that hold such an identifier are read, and of a file-scope
+declaration only its declarators. An implicit declaration of a function
+has neither: no declarator declares it, and its binding is at file scope
+(`Elab.implicitDeclaration`), as in GCC. A declaration whose identifier is
+not a token of `toks` keeps `none`. -/
+def annotateScopes (toks : Array Syntax.Token) (tu : Syntax.TranslationUnit) (p : Ast.Program) :
+    Ast.Program :=
+  let table := scopeTable toks tu (allDeclLocs p)
+  let annotate := applyScopes toks table
   { p with
     globals := p.globals.map fun g => { g with declLocs := annotate g.declLocs }
     functions := p.functions.map fun f => { f with declLocs := annotate f.declLocs }
     sharedGlobals := p.sharedGlobals.map fun g => { g with declLocs := annotate g.declLocs }
     sharedFunctions := p.sharedFunctions.map fun f => { f with declLocs := annotate f.declLocs } }
 
+/-- `annotateScopes`, on a typed source tree (whose declarations are the
+AST's, with typed bodies): typing's last step, as
+`annotateProvenanceTyped`, so `lower` copies the scopes into the AST. -/
+def annotateScopesTyped (toks : Array Syntax.Token) (tu : Syntax.TranslationUnit) (p : TypedSource.Program) :
+    TypedSource.Program :=
+  let table := scopeTable toks tu
+    (p.globals.flatMap (·.declLocs) ++ p.functions.flatMap (·.declLocs) ++
+      p.sharedGlobals.flatMap (·.declLocs) ++ p.sharedFunctions.flatMap (·.declLocs))
+  let annotate := applyScopes toks table
+  { p with
+    globals := p.globals.map fun g => { g with declLocs := annotate g.declLocs }
+    functions := p.functions.map fun f => { f with declLocs := annotate f.declLocs }
+    sharedGlobals := p.sharedGlobals.map fun g => { g with declLocs := annotate g.declLocs }
+    sharedFunctions := p.sharedFunctions.map fun f => { f with declLocs := annotate f.declLocs } }
+
+/-- `annotateProvenance`, on a typed source tree (whose declarations are
+the AST's, with typed bodies). -/
+def annotateProvenanceTyped (toks : Array Syntax.Token) (o? : Option TokenOrigins)
+    (p : TypedSource.Program) (known : String → Option String := fun _ => none) : TypedSource.Program :=
+  let annotate (ds : Array Ast.DeclLoc) : StateM (Std.HashMap Nat (Option String)) (Array Ast.DeclLoc) :=
+    ds.mapM fun d => do
+      let some t := tokenAt? toks d.loc.offset | return d
+      let (pv, digests) := tokenProvenance o? known (← get) t
+      set digests
+      return { d with provenance := some pv }
+  let go : StateM (Std.HashMap Nat (Option String)) TypedSource.Program := do
+    let globals ← p.globals.mapM fun g => return { g with declLocs := ← annotate g.declLocs }
+    let functions ← p.functions.mapM fun f => return { f with declLocs := ← annotate f.declLocs }
+    let sharedGlobals ← p.sharedGlobals.mapM fun g => return { g with declLocs := ← annotate g.declLocs }
+    let sharedFunctions ← p.sharedFunctions.mapM fun f =>
+      return { f with declLocs := ← annotate f.declLocs }
+    return { p with globals, functions, sharedGlobals, sharedFunctions }
+  go.run' {} |>.run
 /-- A macro invocation where it is used (PLAN.md, *Source fidelity*): the
 macro's name, and the bytes `start` to `stop` of the file `file` (whose
 physical file id is `fileId`, as `InternalCpp.Tok.ofile`), from the name

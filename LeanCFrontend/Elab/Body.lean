@@ -5,6 +5,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 import LeanCFrontend.Elab.StaticInit
 import LeanCFrontend.Elab.VLA
 import LeanCFrontend.Elab.Fenv
+import LeanCFrontend.Elab.TypedPasses
 
 /-!
 # Elaboration of expressions, initialisers, declarations and statements
@@ -18,8 +19,9 @@ sizes put expressions inside declarations. The non-recursive parts are in
 namespace LeanCFrontend.Elab
 
 open Syntax
+open LeanCFrontend.TypedSource (ExprNode)
 open LeanCFrontend.Ast (QualType CType FunType Quals ArrayLen Member Composite EnumInfo
-  ExprNode ConvKind ArithKind CmpKind ArithOp CmpOp UnaryArith VarRef ValueCat StringData
+  ConvKind ArithKind CmpKind ArithOp CmpOp UnaryArith VarRef ValueCat StringData
   CompositeId EnumId FloatBits)
 
 /-- The position of a syntactic expression: that of the expression inside
@@ -70,10 +72,12 @@ In the scope of `#pragma STDC FENV_ACCESS ON` no operation is folded: only
 exact, becomes a constant, as `--emit=c` prints a complex constant. -/
 def foldComplexIn (s : State) (e : AExpr) : AExpr :=
   let ok (re im : FloatBits) : AExpr :=
-    .mk (.complexConst re im) e.ty .rvalue e.loc
+    .mk (.complexConst re im) e.ty .rvalue e.loc e.span
   let part (x : AExpr) : Option FloatBits := match x.node with
     | .floatConst b => some b
-    | .unary .neg _ (.mk (.floatConst b) _ _ _) => some b.neg
+    | .unary .neg _ y => match y.node with
+      | .floatConst b => some b.neg
+      | _ => none
     | _ => none
   if s.fenvOn then
     match e.node with
@@ -165,7 +169,7 @@ def vmTypeName (x : ElabM α) : ElabM α := do
 /-- The statements that set the hidden bounds `bs` (C11 6.7.6.2p5): each
 bound is a `size_t` object of the innermost block, set from its promoted
 size expression. -/
-def boundStmts (bs : Array (String × AExpr × SrcPos)) (pos : SrcPos) : ElabM (Array Ast.Stmt) := do
+def boundStmts (bs : Array (String × AExpr × SrcPos)) (pos : SrcPos) : ElabM (Array TypedSource.Stmt) := do
   if bs.isEmpty then return #[]
   -- In a parameter declarator, before the function's context exists: the
   -- bounds are locals of the function, if this is a definition.
@@ -193,7 +197,7 @@ def pushLive (name : String) (vla : Bool) : ElabM Unit :=
 
 /-- The statements setting bounds `bs` of a declaration, whose scope then
 begins. -/
-def declBounds (bs : Array (String × AExpr × SrcPos)) (pos : SrcPos) : ElabM (Array Ast.Stmt) := do
+def declBounds (bs : Array (String × AExpr × SrcPos)) (pos : SrcPos) : ElabM (Array TypedSource.Stmt) := do
   let out ← boundStmts bs pos
   for (b, _, _) in bs do
     if !b.isEmpty then pushLive b false
@@ -204,7 +208,7 @@ that set the bounds of a type name in it, in order: a `vlaBoundExpr` for
 each bound, whose size expression stays a subexpression of the enclosing
 expression (C11 6.5p2, p3; `docs/AST.md`, *Variably modified types*), and
 for the evaluation of a `typeof` operand, `(({ (void) y; })), rest`. -/
-def afterBounds (pre : Array Ast.Stmt) (x : AExpr) (pos : SrcPos) : AExpr :=
+def afterBounds (pre : Array TypedSource.Stmt) (x : AExpr) (pos : SrcPos) : AExpr :=
   pre.foldr (init := x) fun s rest => match s with
     | .vlaBound b e => mkE (.vlaBoundExpr b e rest) rest.ty .rvalue pos
     | s => mkE (.comma (mkE (.stmtExpr #[] #[s] none) (.ofType .void) .rvalue pos) rest) rest.ty .rvalue pos
@@ -225,7 +229,7 @@ def leavesTo (target : List (String × Bool)) : ElabM (Option (Array String)) :=
   return some (((cur.take (cur.length - target.length)).filter (·.2)).toArray.map (·.1))
 
 /-- A jump that leaves the variable length arrays `frees`. -/
-def jumpFreeing (frees : Array String) (j : Ast.Stmt) : Ast.Stmt :=
+def jumpFreeing (frees : Array String) (j : TypedSource.Stmt) : TypedSource.Stmt :=
   if frees.isEmpty then j else .vlaExit frees j
 
 /-- The name a declarator declares, if any. -/
@@ -280,7 +284,7 @@ def unstructuredLabels (body : Syntax.Stmt) : Array SrcPos :=
 /-- The steps of an initialiser, never none (`zero []` stands for none,
 which a well-formed initialiser does not give): `init x #[]` is only ever
 a declaration without an initialiser (`Stmt.init`). -/
-def nonEmptySteps (steps : Array Ast.InitStep) : Array Ast.InitStep :=
+def nonEmptySteps (steps : Array TypedSource.InitStep) : Array TypedSource.InitStep :=
   if steps.isEmpty then #[.zero #[]] else steps
 
 /-- A labelled expression statement (`L: case 1: e;`, labels of every
@@ -315,8 +319,8 @@ initialiser (as `--emit=c` declares a bound or a parameter's copy, also
 objects they declare (`--emit=c`'s copy of a parameter, `a = (T)a_in;`),
 and the bounds they set in statement expressions (`Check.bodyEntryBounds`
 decides it exactly). -/
-def entrySetBounds (params : List String) (ss : Array Ast.Stmt) : Std.HashSet String := Id.run do
-  let mut pre : Array Ast.Stmt := #[]
+def entrySetBounds (params : List String) (ss : Array TypedSource.Stmt) : Std.HashSet String := Id.run do
+  let mut pre : Array TypedSource.Stmt := #[]
   let mut declared : Std.HashSet String := {}
   for s in ss do
     match s with
@@ -324,20 +328,20 @@ def entrySetBounds (params : List String) (ss : Array Ast.Stmt) : Std.HashSet St
     | .expr e =>
       match e.node with
       | .conv .toVoid .. => pre := pre.push s
-      | .assign (.mk (.var (.local x)) _ _ _)
-          (.mk (.conv _ (.mk (.conv .lvalue (.mk (.var (.local y)) _ _ _) _ _) _ _ _) _ _) _ _ _) =>
+      | .assign (.mk (.var (.local x)) _ _ _ _)
+          (.mk (.conv _ (.mk (.conv .lvalue (.mk (.var (.local y)) _ _ _ _) _ _) _ _ _ _) _ _) _ _ _ _) =>
         if declared.contains x && params.contains y then pre := pre.push s else break
       | _ => break
     | .init x steps => if steps.isEmpty then declared := declared.insert x else break
     | .vmDecl x => declared := declared.insert x
     | _ => break
-  return VLA.boundsIn pre
+  return TVLA.boundsIn pre
 
 /-- The bounds a parameter's declaration sets, `bs` (in its declarator and
 specifiers), and those set by statement expressions in their sizes
 (`__typeof__ (*(int (*)[n++])p) a`, whose `a` has the cast's bound). -/
 def ownBounds (bs : Array (String × AExpr × SrcPos)) : Array String :=
-  bs.map (·.1) ++ (VLA.boundsIn (bs.map fun (_, e, _) => Ast.Stmt.expr e)).toArray
+  bs.map (·.1) ++ (TVLA.boundsIn (bs.map fun (_, e, _) => TypedSource.Stmt.expr e)).toArray
 
 /-- The outermost array bound of a parameter declared with the type `t`,
 which the adjustment drops (`Ast.Param.outerBound`): its constant length,
@@ -700,10 +704,10 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
         let s0 ← get
         let a ← elabRValue args[0]
         let s1 ← get
-        let r := match (evalIntConst s1 a).run false with
+        let r := match (evalIntConst s1 a.toAst).run false with
           | .ok _ => true
           | .error _ => match a.node with
-            | .conv .arrayDecay (.mk (.stringLit _) _ _ _) _ _ => true
+            | .conv .arrayDecay y _ _ => (y.node matches .stringLit _)
             | _ =>
               -- A floating or complex constant expression that GCC folds:
               -- with a finite value, and no complex `*` or `/` left for
@@ -820,7 +824,7 @@ partial def implicitDeclaration (pos : SrcPos) (n : String) : ElabM AExpr := do
   let idx := (← get).functions.size
   -- At file scope only in a type (`__typeof__(f()) x;`, with `-fpermissive`).
   let scope : Ast.DeclScope := if ← atFileScope then .file else .block
-  let fd : Ast.FunctionDecl :=
+  let fd : TypedSource.FunctionDecl :=
     { name := n, symbol := n, type := ft, linkage := .external, definition := .none,
       isInline := false, noreturn := false, loc := pos,
       declLocs := #[{ loc := pos, scope, status := .declaration, storage := .none, implicit := true }] }
@@ -1081,7 +1085,7 @@ partial def casLoop (pos : SrcPos) (op : Ast.AtomicRMWOp) (obj v : AExpr) (fetch
   let cas ← libatomicCall "__atomic_compare_exchange"
     #[n, addr, voidAddr old, voidAddr new, so, fo] pos
   let cond := mkE (.logNot cas) (intType .int) .rvalue pos
-  let body : Array Ast.Stmt := #[.expr load, .doWhile (.block #[] #[.expr copy, .expr upd]) cond]
+  let body : Array TypedSource.Stmt := #[.expr load, .doWhile (.block #[] #[.expr copy, .expr upd]) cond]
   return mkE (.stmtExpr #[] body (some (readLvalue (if fetchOld then old else new)))) vt .rvalue pos
 
 /-- `__sync_val_compare_and_swap (p, o, d)` on an object that is not
@@ -1112,11 +1116,14 @@ partial def syncValCasLoop (pos : SrcPos) (obj old new : AExpr) (size : Nat) : E
   let n ← sizeArg size pos
   let (pre, refs) ← bindUnseq pos #[(objPointer obj, true), (old, true), (new, true)]
   let addr := voidPtr refs[0]!
-  let (setD, d) ← match refs[2]!.node with
-    | .conv .lvalue x@(.mk (.var (.local _)) ..) _ _ => pure (#[], x)
-    | _ => do
+  let direct : Option AExpr := match refs[2]!.node with
+    | .conv .lvalue x _ _ => if x.node matches .var (.local _) then some x else none
+    | _ => none
+  let (setD, d) ← match direct with
+    | some x => pure (#[], x)
+    | none => do
       let dt ← atomicTemp vt pos
-      pure (#[Ast.Stmt.expr (mkE (.assign dt refs[2]!) vt .rvalue pos)], dt)
+      pure (#[TypedSource.Stmt.expr (mkE (.assign dt refs[2]!) vt .rvalue pos)], dt)
   let v ← atomicTemp vt pos
   let seqCst := orderArg .seqCst pos
   let load ← libatomicCall "__atomic_load" #[n, addr, voidAddr v, seqCst] pos
@@ -1124,7 +1131,7 @@ partial def syncValCasLoop (pos : SrcPos) (obj old new : AExpr) (size : Nat) : E
     #[n, addr, voidAddr v, voidAddr d, seqCst, seqCst] pos
   let eq ← comparison .eq (readLvalue v) refs[1]! pos
   let cond := mkE (.logAnd eq (mkE (.logNot cas) intT .rvalue pos)) intT .rvalue pos
-  let body : Array Ast.Stmt := setD ++ #[.expr load, .while cond .null]
+  let body : Array TypedSource.Stmt := setD ++ #[.expr load, .while cond .null]
   -- The operands' evaluation is sequenced before the loop, outside it, so
   -- that it is in the enclosing expression's scope (a compound literal
   -- operand lives as long as it would) and unsequenced with its siblings
@@ -1208,7 +1215,7 @@ partial def castTo (pos : SrcPos) (t : QualType) (e : AExpr) (explicit : Bool :=
   let r ← castConv pos t e explicit
   if !explicit then return r
   match r with
-  | .mk (.conv k x _ fa) ty cat loc => return .mk (.conv k x true fa) ty cat loc
+  | .mk (.conv k x _ fa) ty cat loc sp => return .mk (.conv k x true fa) ty cat loc sp
   | _ => fail pos "internal.cast" "a cast expression without its conversion"
 
 /-- `castTo`, without the cast flag. -/
@@ -1686,7 +1693,7 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     let n ← argAs 2 (intType t.sizeT)
     if ← rejects .memcpyNonConstant then
       -- An integer constant expression whose evaluation does not overflow.
-      if !((evalIntConstExpr (← get) n).run false matches .ok (_, false)) then
+      if !((evalIntConstExpr (← get) n.toAst).run false matches .ok (_, false)) then
         profileCheck n.loc .memcpyNonConstant
     return some (mk .memcpy #[d, s, n] vp)
   | "__builtin_add_overflow" | "__builtin_sub_overflow" | "__builtin_mul_overflow" =>
@@ -1751,7 +1758,7 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     -- (`__builtin_object_size(p, 0.0)` is accepted).
     if !k.ty.ty.isInteger && !k.ty.ty.isArithmetic then bad
     let k ← if k.ty.ty.isInteger then pure k else castTo k.loc (intType .int) k (explicit := true)
-    let v ← match (evalIntConstExpr (← get) k).run false with
+    let v ← match (evalIntConstExpr (← get) k.toAst).run false with
       | .ok (v, _) => pure v
       | .error _ => bad
     if v < 0 || v > 3 then bad
@@ -1842,7 +1849,7 @@ there they are unsupported. -/
 partial def memOrderArg (x : Syntax.Expr) (fence : Bool) : ElabM OrderArg := do
   let e ← elabRValue x
   let e ← castTo e.loc (intType .int) e
-  match (evalIntConst (← get) e).run false with
+  match (evalIntConst (← get) e.toAst).run false with
   | .ok (v, _) =>
     if 0 ≤ v then
       if let some o := Ast.MemOrder.ofNat? v.toNat then return .const o
@@ -1886,7 +1893,7 @@ partial def weakOf (x : Syntax.Expr) : ElabM (Bool × Option AExpr) := do
   let e ← elabRValue x
   requireScalar e "the weak argument"
   let e ← if e.ty.ty.isInteger then pure e else castTo e.loc (intType .bool) e
-  match (evalIntConst (← get) e).run false with
+  match (evalIntConst (← get) e.toAst).run false with
   | .ok (v, _) => return (v != 0, none)
   | .error _ => return (false, some e)
 
@@ -2152,7 +2159,9 @@ partial def lockFreeEvaluated (p : AExpr) : Bool :=
   | .conv .lvalue _ _ _ => false
   | .conv _ x _ _ => lockFreeEvaluated x
   | .ptrAdd x n _ _ => lockFreeEvaluated x || lockFreeEvaluated n
-  | .addrOf (.mk (.deref x false) ..) => lockFreeEvaluated x
+  | .addrOf y => match y.node with
+    | .deref x false => lockFreeEvaluated x
+    | _ => false
   | .cond _ x y => lockFreeEvaluated x || lockFreeEvaluated y || (simple x && simple y)
   | _ => false
 
@@ -2378,7 +2387,7 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     if !e.ty.ty.isInteger then fail e.loc "atomic.operand-type" s!"argument 1 of '{n}' must be an integer"
     let e ← castTo e.loc (intType t.sizeT) e
     let p ← elabRValue args[1]!
-    match (evalIntConst (← get) e).run false with
+    match (evalIntConst (← get) e.toAst).run false with
     | .ok (sz, _) => return some (← lockFreeQuery pos n sz p)
     | .error _ =>
       -- A size known only at run time is passed to the library.
@@ -2527,7 +2536,7 @@ partial def c11Builtin (pos : SrcPos) (n : String) (args : Array Syntax.Expr) : 
     if !e.ty.ty.isInteger then fail e.loc "atomic.operand-type" s!"argument 1 of '{n}' must be an integer"
     let e ← castTo e.loc (intType t.sizeT) e
     let null := mkE (.conv .nullToPointer (intConstE 0 .int pos) false false) (.ofType (.pointer (.ofType .void))) .rvalue pos
-    match (evalIntConst (← get) e).run false with
+    match (evalIntConst (← get) e.toAst).run false with
     | .ok (sz, _) =>
       -- An object of a lock-free size is lock-free when aligned as its
       -- `_Atomic` type is, to its size.
@@ -2592,9 +2601,9 @@ partial def statementExpression (pos : SrcPos) (body : Syntax.Stmt) : ElabM AExp
   let saved := (← getFn).map (·.stmtExprs) |>.getD []
   modifyFn fun c => { c with stmtExprs := c.nextStmtExpr :: c.stmtExprs, nextStmtExpr := c.nextStmtExpr + 1 }
   let off (e : AExpr) : AExpr := match e.node with
-    | .stmtExpr ls b v => .mk (.stmtExpr ls (#[Fenv.offSentinel] ++ b) v) e.ty e.cat e.loc
+    | .stmtExpr ls b v => .mk (.stmtExpr ls (#[TFenv.offSentinel] ++ b) v) e.ty e.cat e.loc e.span
     | _ => e
-  let r ← tryCatch (withFenvScope (stmtExprBody pos items) Fenv.markE off) fun e => do
+  let r ← tryCatch (withFenvScope (stmtExprBody pos items) TFenv.markE off) fun e => do
     modifyFn fun c => { c with stmtExprs := saved }
     throw e
   modifyFn fun c => { c with stmtExprs := saved }
@@ -2659,7 +2668,9 @@ partial def stmtExprBody (pos : SrcPos) (items : Array BlockItem) : ElabM AExpr 
         -- The value of an object other than the arrays is the same after
         -- they are freed.
         let plain := match v.node with
-          | .conv .lvalue (.mk (.var (.local x)) xt _ _) _ _ => !vlas.contains x && !xt.quals.volatile
+          | .conv .lvalue y _ _ => match y.unparen with
+            | .mk (.var (.local x)) xt _ _ _ => !vlas.contains x && !xt.quals.volatile
+            | _ => false
           | _ => false
         if plain then
           value := some v
@@ -2868,7 +2879,7 @@ partial def shareRangeValue (v : ITree) : ElabM ITree := do
 instead: the shared expression is evaluated once, before the elements that
 use it, and not at all when every element it initialised was overridden
 (6.7.9p19). -/
-partial def autoSteps (pos : SrcPos) (t : QualType) (tree : ITree) : ElabM (Array Ast.InitStep) := do
+partial def autoSteps (pos : SrcPos) (t : QualType) (tree : ITree) : ElabM (Array TypedSource.InitStep) := do
   let s ← get
   if denseTooLarge s t tree then
     fail pos "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
@@ -2895,13 +2906,13 @@ are indeterminately sequenced, 6.7.9p23, and the interpreter evaluates
 them all before the stores), so a value that writes or reads the object
 (`int a[2] = { [1] = 1, [0] = (a[1] = 9, 2) };`) does so before every store,
 in the steps performed in order as well (docs/AST.md, *Initialisers*). -/
-partial def hoistSelfReads (name : String) (steps : Array Ast.InitStep) :
-    ElabM (Array Ast.Stmt × Array Ast.InitStep) := do
-  let mut pre : Array Ast.Stmt := #[]
+partial def hoistSelfReads (name : String) (steps : Array TypedSource.InitStep) :
+    ElabM (Array TypedSource.Stmt × Array TypedSource.InitStep) := do
+  let mut pre : Array TypedSource.Stmt := #[]
   let mut out := steps
   for h : i in [1:steps.size] do
     let .store p v := steps[i] | continue
-    if !Ast.Expr.namesLocal (· == name) v then continue
+    if !TypedSource.Expr.namesLocal (· == name) v then continue
     let tmp ← freshName "__initv"
     let ty := v.ty.unqual
     let align := ((← layoutOf? ty.ty).map (·.align)).getD 1
@@ -3070,7 +3081,7 @@ partial def elabStaticInit (t : QualType) (init : Initializer) (pre : Option AEx
 
 /-- A declaration at file or block scope. At block scope, returns the
 initialisation statements of the automatic objects it declares. -/
-partial def elabDeclaration (d : Syntax.Declaration) : ElabM (Array Ast.Stmt) := do
+partial def elabDeclaration (d : Syntax.Declaration) : ElabM (Array TypedSource.Stmt) := do
   let H := hooks ()
   match d with
   | .staticAssert l c msg => staticAssert H l c msg; return #[]
@@ -3099,7 +3110,7 @@ partial def elabDeclaration (d : Syntax.Declaration) : ElabM (Array Ast.Stmt) :=
 /-- One declarator of a declaration; `shared` when the declaration has
 others, which share its specifiers' type, or when its specifiers do not
 define the anonymous structure or union they denote. -/
-partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false) : ElabM (Array Ast.Stmt) := do
+partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false) : ElabM (Array TypedSource.Stmt) := do
   let H := hooks ()
   let .mk l lead decl asmLabel attrs0 init := idecl
   -- Attributes before the declarator apply to the declared entity, as
@@ -3366,7 +3377,7 @@ type `gt` (`staticVMType?`), referred to with type `t` (`FnCtx.staticViews`),
 whose bounds `db` are set when the declaration is reached. -/
 partial def staticVMObject (s : Specs) (a : AttrInfo) (name : String) (pos : SrcPos) (t : QualType)
     (gt : CType) (db : Array (String × AExpr × SrcPos)) (init : Option Initializer)
-    (pre : Option AExpr) : ElabM (Array Ast.Stmt) := do
+    (pre : Option AExpr) : ElabM (Array TypedSource.Stmt) := do
   let bstmts ← declBounds db pos
   let gq : QualType := .mk gt t.quals none
   let some lay ← layoutOf? gt | fail pos "internal.vla" "no layout for a static pointer"
@@ -3427,7 +3438,7 @@ a named constant. At file scope it has internal linkage; at block scope it
 is automatic unless also `static`. -/
 partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : String)
     (pos : SrcPos) (asmLabel : Option String) (init : Option Initializer)
-    (pre : Option AExpr := none) : ElabM (Array Ast.Stmt) := do
+    (pre : Option AExpr := none) : ElabM (Array TypedSource.Stmt) := do
   let H := hooks ()
   if asmLabel.isSome then
     failAsmLabel pos "unsupported.asm-label" s!"assembler name on the constexpr object '{name}'"
@@ -3511,7 +3522,7 @@ partial def popBlock : ElabM (Array String) := do
 
 /-- Run `x` as a block of its own (C11 6.8.2p2, 6.8.4p3, 6.8.5p5): a new
 scope, and the lifetime of any compound literal in it. -/
-partial def asBlock (x : ElabM Ast.Stmt) : ElabM Ast.Stmt := do
+partial def asBlock (x : ElabM TypedSource.Stmt) : ElabM TypedSource.Stmt := do
   withScope .block do
     pushBlock
     let r ← tryCatch x fun e => do let _ ← popBlock; throw e
@@ -3521,7 +3532,7 @@ partial def asBlock (x : ElabM Ast.Stmt) : ElabM Ast.Stmt := do
 /-- The items of a compound statement. `leading`: the items start the
 compound statement, so that its pragmas before the first declaration or
 statement are at its start (`PragmaPlace.blockStart`). -/
-partial def blockItems (items : Array BlockItem) (leading : Bool := true) : ElabM (Array Ast.Stmt) := do
+partial def blockItems (items : Array BlockItem) (leading : Bool := true) : ElabM (Array TypedSource.Stmt) := do
   let mut out := #[]
   let mut leading := leading
   for it in items do
@@ -3536,7 +3547,7 @@ partial def blockItems (items : Array BlockItem) (leading : Bool := true) : Elab
     | .stmt s =>
       leading := false
       let st ← elabStmt s
-      out := (out ++ (← takePragmasSince n).map Ast.Stmt.pragma).push st
+      out := (out ++ (← takePragmasSince n).map TypedSource.Stmt.pragma).push st
     | .decl d =>
       leading := false
       let ss ← recovering (elabDeclaration d) (pure #[])
@@ -3546,9 +3557,9 @@ partial def blockItems (items : Array BlockItem) (leading : Bool := true) : Elab
 /-- Run `x`, the elaboration of a compound statement's items, restoring
 the state of the floating-point environment's pragmas after it (C11
 7.6.1p2: a pragma at the start of a compound statement lasts to its end).
-The result is marked with `markR` (`Fenv.mark`) when the compound
+The result is marked with `markR` (`TFenv.mark`) when the compound
 statement's state is on and the enclosing one's is off, and made to begin
-with `Fenv.offSentinel` by `offR` in the opposite case. -/
+with `TFenv.offSentinel` by `offR` in the opposite case. -/
 partial def withFenvScope (x : ElabM α) (markR offR : α → α) : ElabM α := do
   let s0 ← get
   let (on0, rn0) := (s0.fenvOn, s0.fenvRoundNearest)
@@ -3561,18 +3572,18 @@ partial def withFenvScope (x : ElabM α) (markR offR : α → α) : ElabM α := 
   return r
 
 /-- `withFenvScope` for the items of a block. -/
-partial def blockScope (x : ElabM (Array Ast.Stmt)) : ElabM (Array Ast.Stmt) :=
-  withFenvScope x Fenv.mark (#[Fenv.offSentinel] ++ ·)
+partial def blockScope (x : ElabM (Array TypedSource.Stmt)) : ElabM (Array TypedSource.Stmt) :=
+  withFenvScope x TFenv.mark (#[TFenv.offSentinel] ++ ·)
 
 partial def condition (c : Syntax.Expr) : ElabM AExpr := do
   let v ← elabRValue c
   requireScalar v "the controlling expression"
   return v
 
-partial def elabStmt (st : Syntax.Stmt) : ElabM Ast.Stmt :=
+partial def elabStmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt :=
   recovering (stmt st) (pure .null)
 
-partial def loopBody (body : Syntax.Stmt) : ElabM Ast.Stmt := do
+partial def loopBody (body : Syntax.Stmt) : ElabM TypedSource.Stmt := do
   modifyFn fun c => { c with loopDepth := c.loopDepth + 1, breakDepth := c.breakDepth + 1,
                              breakLives := c.vmLive :: c.breakLives,
                              continueLives := c.vmLive :: c.continueLives }
@@ -3584,7 +3595,7 @@ partial def loopBody (body : Syntax.Stmt) : ElabM Ast.Stmt := do
   restore
   return r
 
-partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
+partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
   let some c ← getFn | fail default "internal.stmt" "statement outside a function"
   match st with
   | .labeled l name _ s =>
@@ -3686,7 +3697,7 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
       let r ← tryCatch (do
           let (initStmts, kind) ← match init with
             | .none => pure (#[], Ast.ForInit.none)
-            | .expr e => pure (#[Ast.Stmt.expr (← elabRValue e)], .expr)
+            | .expr e => pure (#[TypedSource.Stmt.expr (← elabRValue e)], .expr)
             | .decl d =>
               if let .mk _ specs _ := d then
                 if specs.any (fun | .storage _ sc => sc != .auto && sc != .register | _ => false) then
@@ -3716,7 +3727,7 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
           let cnd ← cnd.mapM condition
           let step ← step.mapM elabRValue
           let b ← loopBody body
-          pure (initStmts, Ast.Stmt.for cnd step b kind))
+          pure (initStmts, TypedSource.Stmt.for cnd step b kind))
         fun e => do let _ ← popBlock; throw e
       let locals ← popBlock
       let (initStmts, loop) := r
@@ -3881,7 +3892,7 @@ partial def asmByteImm (pos : SrcPos) (text : String) (input : Option (Nat × Sy
   let s1 ← get
   set s0
   let fitsOf (x : AExpr) : Bool :=
-    x.cat != .lvalue && x.ty.ty.isInteger && match (evalIntConstExpr s1 x).run false with
+    x.cat != .lvalue && x.ty.ty.isInteger && match (evalIntConstExpr s1 x.toAst).run false with
     | .ok (v, false) =>
       let w := match x.ty.ty with
         | .int k => 8 * (t.intLayout k).size
@@ -4003,9 +4014,9 @@ partial def asmImmediate (pos : SrcPos) (n : Nat) (symbolic : Bool) (x : AExpr) 
       if let .conv .pointerToInt a c _ := x.node then
         if (typeLayout s x.ty.ty).map (·.size) == some t.pointer.size then
           if (ptrConst s a).isSome then
-            return .mk (.conv .pointerToInt (foldPtrConds s a) c false) x.ty x.cat x.loc
+            return .mk (.conv .pointerToInt (foldPtrConds s a) c false) x.ty x.cat x.loc x.span
   if t.asm.symbolicImm && symbolic && x.ty.ty.isInteger && asmMentionsAddress x then
-    if let .error (.notConstant ..) := (evalIntConstExpr s x).run false then
+    if let .error (.notConstant ..) := (evalIntConstExpr s x.toAst).run false then
       fail pos "unsupported.asm-immediate" s!"asm operand {n} has an immediate-only constraint, and is an integer computed from an address other than its conversion to an integer of pointer size"
   if !x.ty.ty.isInteger then
     fail pos "unsupported.asm-immediate" s!"asm operand {n} has an immediate-only constraint, but is not of integer type{if t.asm.symbolicImm then " or a pointer" else " (symbolic immediates are not supported on " ++ t.name ++ ")"}"
@@ -4014,7 +4025,7 @@ partial def asmImmediate (pos : SrcPos) (n : Nat) (symbolic : Bool) (x : AExpr) 
 
 /-- A GNU `asm` statement (GCC manual, *Extended Asm*), with the constraints
 of the documented subset (`LeanCFrontend.Asm`). -/
-partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
+partial def asmStatement (a : Syntax.AsmStmt) : ElabM TypedSource.Stmt := do
   let .mk l quals tmpl extended outs ins clobs labels := a
   let pos := l.pos
   if quals.contains .goto || !labels.isEmpty then
@@ -4169,7 +4180,7 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
       if k ≥ outs.size && c.hasImm then
         if let some x := inEs[k - outs.size]? then
           if x.ty.ty.isInteger then
-            if let .ok (v, _) := (evalIntConstExpr (← get) x).run false then
+            if let .ok (v, _) := (evalIntConstExpr (← get) x.toAst).run false then
               inEs := inEs.set! (k - outs.size) (mkE (.intConst v) x.ty.unqual .rvalue x.loc)
               continue
           -- So is one that may be an `i` immediate and is a symbolic one
@@ -4180,7 +4191,7 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
             let s ← get
             if (ptrConst s x).isSome && !asmThreadLocalAddr s x then
               let x' := foldPtrConds s x
-              if x'.plainAddress then
+              if x'.toAst.plainAddress then
                 inEs := inEs.set! (k - outs.size) x'
                 continue
       if c.places.all AsmPlace.isReg then
@@ -4379,7 +4390,7 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   modify fun st => { st with functions := st.functions.modify idx ({ · with body := some body }) }
 
 partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declared) (f : Syntax.FunctionDef) :
-    ElabM Ast.FunctionBody := do
+    ElabM TypedSource.FunctionBody := do
   let t ← target
   let mut ps : Array Ast.Param := #[]
   let mut knr := false
@@ -4484,7 +4495,7 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
   -- parameters of a definition have block scope, 6.2.1p4). That of an
   -- outermost array derivation, which the parameter's adjustment drops,
   -- sets a bound too, which the parameter keeps (`Param.outerBound`).
-  let mut entry : Array Ast.Stmt := #[]
+  let mut entry : Array TypedSource.Stmt := #[]
   if !knr then
     -- (A type that is not variably modified has no bounds, #206.)
     pbounds ← (d.params.getD #[]).mapM fun p => do
@@ -4506,7 +4517,7 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
         entry := entry.push (.expr (mkE (.conv .toVoid e false false) (.ofType .void) .rvalue bp))
   -- The bounds of type names in the parameters' size expressions that the
   -- entry evaluates (`State.protoLocals`) are locals of the body.
-  let nested := VLA.boundsIn entry
+  let nested := TVLA.boundsIn entry
   for v in (← get).protoLocals do
     if nested.contains v.name then
       modifyFn fun c => { c with usedNames := c.usedNames.insert v.name }
@@ -4517,7 +4528,7 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
   let s0 ← get
   let (on0, rn0) := (s0.fenvOn, s0.fenvRoundNearest)
   if on0 then
-    entry := Fenv.mark entry
+    entry := TFenv.mark entry
     -- An old-style definition converts its promoted `double` arguments
     -- to `float` at entry (`FunctionBody.knr`), with the flag on the
     -- parameter (`Param.fenvAccess`).
@@ -4528,7 +4539,7 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
         else p
   let restore : ElabM Unit := modify fun s => { s with fenvOn := on0, fenvRoundNearest := rn0 }
   let items' ← tryCatch (blockItems items) fun e => do restore; throw e
-  let items' := if (← get).fenvOn then Fenv.mark items' else items'
+  let items' := if (← get).fenvOn then TFenv.mark items' else items'
   restore
   let mut stmts := entry ++ items'
   let some c ← getFn | fail f.loc.pos "internal.body" "lost the function context"
@@ -4566,15 +4577,15 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
     stmts := stmts.push (jumpFreeing vlas (.ret (some (intConstE 0 .int f.loc.pos))))
   if !vlas.isEmpty then stmts := stmts.push (.vlaFree vlas)
   let some c ← getFn | fail f.loc.pos "internal.body" "lost the function context"
-  let body : Ast.Stmt := .block (c.blocks[0]?.getD #[]) stmts
-  let body := if c.gotoFrees then VLA.placeGotoFrees body else body
+  let body : TypedSource.Stmt := .block (c.blocks[0]?.getD #[]) stmts
+  let body := if c.gotoFrees then TVLA.placeGotoFrees body else body
   warnJumpsPastInit f.loc.pos body
   return { params := ps, locals := c.locals, knr, body }
 
 /-- Warn about each `goto` or `case` label that jumps into the scope of an
 automatic object past its initialisation (C11 6.8.6.1 allows this; the
 object's value is then indeterminate). -/
-partial def warnJumpsPastInit (_pos : SrcPos) (body : Ast.Stmt) : ElabM Unit := do
+partial def warnJumpsPastInit (_pos : SrcPos) (body : TypedSource.Stmt) : ElabM Unit := do
   let some c ← getFn | return
   let j := collectJumps body
   let names : Std.HashMap String String :=
@@ -4596,12 +4607,12 @@ partial def warnJumpsPastInit (_pos : SrcPos) (body : Ast.Stmt) : ElabM Unit := 
 -- The jump-past-initialisation analysis: positions are paths of (block,
 -- index) pairs from the function body.
 
-partial def collectJumps (body : Ast.Stmt) : Jumps :=
+partial def collectJumps (body : TypedSource.Stmt) : Jumps :=
   (go body [] {}).2
 where
   -- `rpath` is the path reversed, so that entering a block takes constant
   -- time; the recorded paths are put back in order.
-  go (st : Ast.Stmt) (rpath : List (Nat × Nat)) (j : Jumps) : Unit × Jumps :=
+  go (st : TypedSource.Stmt) (rpath : List (Nat × Nat)) (j : Jumps) : Unit × Jumps :=
     match st with
     | .block _ items =>
       let b := j.nextBlock

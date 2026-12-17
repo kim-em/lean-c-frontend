@@ -7,6 +7,7 @@ import LeanCFrontend.Elab.Dump
 import LeanCFrontend.Check.Checker
 import LeanCFrontend.Emit.C
 import LeanCFrontend.Ast.Json
+import LeanCFrontend.TypedSource.Json
 import LeanCFrontend.Emit.Normal
 import LeanCFrontend.Link
 import LeanCFrontend.Syntax.RoundTrip
@@ -36,6 +37,12 @@ inductive Emit where
   /-- Check that decoding the JSON encoding gives back the program (a test
   aid). -/
   | jsonRoundTrip
+  /-- The typed source tree's JSON encoding (PLAN.md, *Staged
+  elaboration*). -/
+  | typedJson
+  /-- Check that decoding the typed source tree's JSON encoding gives back
+  the tree (a test aid). -/
+  | typedJsonRoundTrip
   /-- The composite and enum tables, for the layout cross-checks. -/
   | layout
   /-- The static data of every defined object, for the static-data
@@ -108,6 +115,9 @@ options:
                           the largest preprocessed text accepted (default 64 MiB)
   --emit=json|c|summary   what to write (default summary)
   --emit=json-roundtrip   check that the JSON encoding decodes to the same program
+  --emit=typed-json       the typed source tree (before lowering), as JSON
+  --emit=typed-json-roundtrip
+                          check that its JSON encoding decodes to the same tree
   --decode-json           read FILE as an encoded program (--emit=json output),
                           check its round trip and write it (summary or json)
   --emit=parse            the syntax tree, printed as C (debugging aid)
@@ -208,6 +218,8 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
     else if a.startsWith "--cc=" then parseArgs rest (withOpts fun o => { o with hostCC := value "--cc=" })
     else if a == "--emit=json" then parseArgs rest { cfg with emit := .json }
     else if a == "--emit=json-roundtrip" then parseArgs rest { cfg with emit := .jsonRoundTrip }
+    else if a == "--emit=typed-json" then parseArgs rest { cfg with emit := .typedJson }
+    else if a == "--emit=typed-json-roundtrip" then parseArgs rest { cfg with emit := .typedJsonRoundTrip }
     else if a == "--decode-json" then parseArgs rest { cfg with action := .decodeJson }
     else if a == "--emit=c" then parseArgs rest { cfg with emit := .c }
     else if a == "--emit=summary" then parseArgs rest { cfg with emit := .summary }
@@ -578,10 +590,35 @@ def main (args : List String) : IO UInt32 := do
   -- Only the JSON outputs show the declarations' provenance, so only they
   -- pay for hashing the files (`annotateProvenance`).
   let withProvenance := cfg.emit == .json || cfg.emit == .jsonRoundTrip
+  -- The typed source tree is written after typing: lowering and the
+  -- checker do not run.
+  if cfg.emit == .typedJson || cfg.emit == .typedJsonRoundTrip then
+    let (t, ds) ← timedPure cfg "elaborate" fun _ =>
+      let (t, ds, _) := Elab.typeFull elabOpts sys tu
+      (annotateProvenanceTyped toks origins (annotateScopesTyped toks tu t), ds)
+    let diags := frontDiags ++ TokenOrigins.annotate origins ds
+    printDiagnostics cfg diags
+    if diags.any (·.severity == .error) then return 1
+    if cfg.emit == .typedJsonRoundTrip then
+      match TypedSource.JsonCodec.roundTrip t with
+      | .ok text => writeOutput cfg s!"typed json round trip ok: {text.utf8ByteSize} bytes\n"; return 0
+      | .error e => printDiagnostics cfg #[Diagnostic.error "internal.typed-json-roundtrip" e]; return 1
+    match ← timedPure cfg "serialise" fun _ => TypedSource.JsonCodec.encodeChecked t with
+    | .ok out =>
+      writeOutput cfg out
+      return ← exitKeeping (text, toks, tu, t, out, origins, diags)
+    | .error e =>
+      let code := if e.startsWith Ast.JsonCodec.badFloatPrefix then "internal.json-float"
+        else "unsupported.json-depth"
+      printDiagnostics cfg #[Diagnostic.error code s!"{displayName file}: {e}"]
+      return 1
+  -- Typing, then lowering (PLAN.md, *Staged elaboration*), one phase.
   let (p, ds, folds) ← timedPure cfg "elaborate" fun _ =>
-    let (p, ds, folds) := Elab.elaborateFull elabOpts sys tu
-    let p := annotateScopes toks tu p
-    (if withProvenance then annotateProvenance toks origins p else p, ds, folds)
+    let (t, ds, folds) := Elab.typeFull elabOpts sys tu
+    let t := annotateScopesTyped toks tu t
+    let t := if withProvenance then annotateProvenanceTyped toks origins t else t
+    let (p, ds) := Elab.lowerOrReport t ds
+    (p, ds, folds)
   let diags := frontDiags ++ TokenOrigins.annotate origins ds
   printDiagnostics cfg diags
   if diags.any (·.severity == .error) then return 1

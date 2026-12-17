@@ -24,14 +24,14 @@ operands of `++`, `--` and assignment wants.
 namespace LeanCFrontend.Elab
 
 open Syntax
+open LeanCFrontend.TypedSource (ExprNode)
 open LeanCFrontend.Ast (QualType CType FunType Quals ArrayLen Member Composite EnumInfo
-  ExprNode ConvKind ArithKind CmpKind ArithOp CmpOp UnaryArith VarRef ValueCat StringData
+  ConvKind ArithKind CmpKind ArithOp CmpOp UnaryArith VarRef ValueCat StringData
   CompositeId EnumId)
 
-abbrev AExpr := Ast.Expr
-
-def mkE (node : ExprNode) (ty : QualType) (cat : ValueCat) (pos : SrcPos) : AExpr :=
-  .mk node ty cat pos
+def mkE (node : ExprNode) (ty : QualType) (cat : ValueCat) (pos : SrcPos) (span : TypedSource.Span := {}) :
+    AExpr :=
+  .mk node ty cat pos span
 
 def intConstE (v : Int) (k : IntKind) (pos : SrcPos) : AExpr :=
   mkE (.intConst v) (intType k) .rvalue pos
@@ -46,7 +46,7 @@ def isBitField (e : AExpr) : Bool :=
 /-- The conversion `k` of `e` to `t`; `fromCast` for the conversion of a cast
 expression (`ExprNode.conv`). -/
 def conv (k : ConvKind) (e : AExpr) (t : QualType) (fromCast := false) : AExpr :=
-  mkE (.conv k e fromCast false) t .rvalue e.loc
+  mkE (.conv k e fromCast false) t .rvalue e.loc e.span
 
 /-! ## Atomic objects -/
 
@@ -65,22 +65,25 @@ mutual
 its composite than its type (a packed member). -/
 partial def underAligned (s : State) : Nat → AExpr → Bool
   | 0, _ => true
-  | n + 1, .mk (.member x c i) _ _ _ =>
-    (match s.composites[c]?.bind (·.members[i]?) with
-     | some m =>
-       match typeLayout s m.type.ty with
-       | some l => decide (m.align < l.align)
-       | none => true
-     | none => true) || underAligned s n x
-  | n + 1, .mk (.deref q _) _ _ _ => ptrUnderAligned s n q
-  | n + 1, .mk (.complexPart _ x) _ _ _ => underAligned s n x
-  | _ + 1, _ => false
+  | n + 1, e =>
+    match e.node with
+    | .member x c i =>
+      (match s.composites[c]?.bind (·.members[i]?) with
+       | some m =>
+         match typeLayout s m.type.ty with
+         | some l => decide (m.align < l.align)
+         | none => true
+       | none => true) || underAligned s n x
+    | .deref q _ => ptrUnderAligned s n q
+    | .complexPart _ x => underAligned s n x
+    | _ => false
 partial def ptrUnderAligned (s : State) : Nat → AExpr → Bool
   | 0, _ => true
-  | n + 1, .mk (.addrOf x) _ _ _ | n + 1, .mk (.conv .arrayDecay x _ _) _ _ _ => underAligned s n x
-  | n + 1, .mk (.conv .pointerToPointer q _ _) _ _ _ | n + 1, .mk (.ptrAdd q _ _ _) _ _ _ =>
-    ptrUnderAligned s n q
-  | _ + 1, _ => false
+  | n + 1, e =>
+    match e.node with
+    | .addrOf x | .conv .arrayDecay x _ _ => underAligned s n x
+    | .conv .pointerToPointer q _ _ | .ptrAdd q _ _ _ => ptrUnderAligned s n q
+    | _ => false
 end
 
 /-- The fuel of `underAligned`, as the checker's. -/
@@ -157,7 +160,7 @@ def externCall (name what : String) (ft : FunType) (args : Array AExpr) (pos : S
         fail pos inUseId s!"the {what} name '{name}' is already in use, which is not supported"
       | none =>
         let idx := st.functions.size
-        let fd : Ast.FunctionDecl :=
+        let fd : TypedSource.FunctionDecl :=
           { name, symbol := name, type := ft, linkage := .external, definition := .none,
             isInline := false, noreturn := false, loc := pos }
         modify fun s => { s with functions := s.functions.push fd }
@@ -294,7 +297,7 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
       if let .bitField _ c i := e.node then
         let s ← get
         if let some ot := (s.composites[c]?.bind (·.members[i]?)).bind (bitFieldOwnType s) then
-          let v? : Option Int := match namedConstant s e with
+          let v? : Option Int := match namedConstant s e.toAst with
             | some (.scalar (.mk (.intConst v) _ _ _)) => some v
             | some .zero => some 0
             | _ => none
@@ -302,10 +305,10 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
             return mkE (.intConst v) (if ot == ty then vt else .ofType ot) .rvalue e.loc
       if (ty.isArithmetic || ty matches .nullptr) && !(e.node matches .bitField ..) then
         let s ← get
-        let n? : Option ExprNode := match namedConstant s e with
+        let n? : Option ExprNode := match namedConstant s e.toAst with
           | some (.scalar (.mk n@(.intConst _) _ _ _))
           | some (.scalar (.mk n@(.floatConst _) _ _ _))
-          | some (.scalar (.mk n@(.complexConst ..) _ _ _)) => some n
+          | some (.scalar (.mk n@(.complexConst ..) _ _ _)) => some (TypedSource.ExprNode.ofAst n)
           | some .zero =>
             match ty with
             | .float fk => some (.floatConst (.zero (s.target.floatFormat fk)))
@@ -454,12 +457,10 @@ def usualArith (a b : AExpr) (pos : SrcPos) (split : Bool := false) :
 
 /-- The operand of a pointer cast that needs no conversion (an identity
 `conv cast`, `castTo`), through any number of them. -/
-def stripPointerIdentityCasts (e : AExpr) : AExpr :=
-  match _h : e.node with
+partial def stripPointerIdentityCasts (e : AExpr) : AExpr :=
+  match e.node with
   | .conv .cast x _ _ => if e.ty.ty.isPointer then stripPointerIdentityCasts x else e
   | _ => e
-termination_by e
-decreasing_by all_goals (have := Ast.Expr.sizeOf_node_lt e; rw [_h] at this; simp at this; omega)
 
 /-- Whether an rvalue is a null pointer constant (C11 6.3.2.3p3). A cast of
 one to `void *` that needs no conversion is one too (`(void *)NULL`), as
@@ -468,7 +469,7 @@ def isNullPointerConstant (e : AExpr) : ElabM Bool := do
   let e := stripPointerIdentityCasts e
   let s ← get
   let isZero (x : AExpr) : Bool :=
-    x.ty.ty.isInteger && (match (evalIntConstExpr s x).run false with
+    x.ty.ty.isInteger && (match (evalIntConstExpr s x.toAst).run false with
       | .ok (0, _) => true
       | _ => false)
   if isZero e then return true

@@ -429,7 +429,7 @@ def transparentStripsTo (c : Ctx) (u xTy : CType) (y : Expr) (null : Bool) : Boo
   | .composite id =>
     match c.st.composites[id]? with
     | some comp =>
-      match Elab.transparentChoice c.st comp (Elab.transparentArgType c.st y) null with
+      match Elab.transparentChoice c.st comp (Elab.transparentArgType c.st (.ofAst y)) null with
       | some (_, mt, false) => (mt.isPointer && xTy.isPointer) || Elab.compatibleType c.st mt xTy
       | _ => false
     | none => false
@@ -1534,7 +1534,7 @@ partial def fenvConst? (e : Expr) : M (Option String) := do
       -- An integer that a conversion might round (of magnitude at least
       -- 2^24), and any other constant expression, as an operand.
       c.fenvParent != 0 && Elab.Fenv.pureConst e &&
-        match (Elab.evalArithV c.st e).run false with
+        match (Elab.evalArithV c.st (.ofAst e)).run false with
         | .ok (.int v, _) => 2 ^ 24 ≤ v.natAbs
         | .ok _ => true
         | .error _ => false
@@ -1545,7 +1545,7 @@ partial def fenvConst? (e : Expr) : M (Option String) := do
   -- output's elaboration folds it).
   let node := match e.node with
     | .floatConst _ | .complexConst .. | .intConst _ => e.node
-    | _ => match (Elab.evalArithV c.st e).run false with
+    | _ => match (Elab.evalArithV c.st (.ofAst e)).run false with
       | .ok (.int v, _) => .intConst v
       | .ok (.flt b, _) => .floatConst b
       | .ok (.cpx re im, _) => .complexConst re im
