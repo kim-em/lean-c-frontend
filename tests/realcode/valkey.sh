@@ -61,6 +61,29 @@ EXCL="$HERE/valkey-exclusions.txt"
 t0=$SECONDS
 VER=8.1.13
 
+# Self-tests of valkey-flake.py, the retry guard of the unit tests (below):
+# valkey-flake.log is a run with the flake (forced, by adding the partner of
+# the first entry before iterating), cut to its results, assertions and
+# leak reports. flake NAME WANT STATUS: the guard on $work/flake.log.
+flake() {
+  local got=0
+  python3 -I "$HERE/valkey-flake.py" "$work/flake.log" "$3" || got=1
+  if [ $got != "$2" ]; then echo "FAIL self-test: $1 (guard says $got, expected $2)"; fail=1
+  else echo "ok self-test: $1"; fi
+}
+FL="$HERE/valkey-flake.log"
+cp "$FL" "$work/flake.log"; flake "the flake is run again" 0 1
+flake "a timeout is final" 1 124
+flake "a crash is final" 1 139
+sed '/test_safe_iterator$/a [\x1b[31mtest_sdsTest - unit/test_sds.c:42\x1b[0m] Failed assertion: x\n[\x1b[31mfail\x1b[0m] - test_sds.c:test_sdsTest' "$FL" > "$work/flake.log"
+flake "the flake and another failure is final" 1 1
+sed 's/Failed assertion: hashtableAdd(ht, entry + count)/Failed assertion: entry_counts[j] <= 1/' "$FL" > "$work/flake.log"
+flake "another assertion in test_safe_iterator is final" 1 1
+sed '$d' "$FL" > "$work/flake.log"
+flake "a run that did not finish is final" 1 1
+sed '/test_safe_iterator$/a [\x1b[31mserverAssert - hashtable.c:1\x1b[0m] - x' "$FL" > "$work/flake.log"
+flake "a serverAssert is final" 1 1
+
 fetch valkey-$VER.tar.gz https://github.com/valkey-io/valkey/archive/refs/tags/$VER.tar.gz \
   a7209703940c745f2b687c41d6f0b902e07037da2ba32093e9c5f29fa1fb9ccc || exit 1
 src=$(unpack "$CACHE/valkey-$VER.tar.gz") || { echo "FAIL extracting Valkey"; exit 1; }
@@ -207,20 +230,18 @@ t1=$SECONDS
 # The seed does not make one test deterministic: test_hashtable.c's
 # test_safe_iterator keys its table by the addresses of a stack array, which
 # ASLR moves on every run, and for about 1 address in 700 Valkey 8.1.13's
-# safe iterator returns one of the original entries twice, so that adding
-# its partner fails. GCC's build of the original fails that way as often as
-# the --emit=c one (a harness with the array at fixed addresses fails at the
-# same addresses with either build's hashtable.o). Its table is then not
-# released, so every later check of zmalloc_used_memory fails too. A run
-# whose first failure is that test is run again, up to 4 runs in all; any
-# other failure is final.
+# safe iterator returns one of the original entries twice. GCC's build of
+# the original fails that way as often as the --emit=c one (a harness with
+# the array at fixed addresses fails at the same addresses with either
+# build's hashtable.o). A run that completed with exactly that failure and
+# its fallout (valkey-flake.py) is run again, up to 4 runs in all; any other
+# failure, a timeout or a crash is final.
 uok=1
 for w in emit ref; do
   r="$o/unit-$w"; mkdir -p "$r"
   for attempt in 1 2 3 4; do
     (cd "$r" && timeout -k 10 600 "$o/bin-$w/valkey-unit-tests" --seed "$SEED" > "$r/out" 2>&1); st=$?
-    [ $st != 0 ] && [ $attempt != 4 ] &&
-      sed 's/\x1b\[[0-9;]*m//g' "$r/out" | grep -m1 -E '^\[fail\]' | grep -qx '\[fail\] - test_hashtable.c:test_safe_iterator' || break
+    [ $st != 0 ] && [ $attempt != 4 ] && python3 -I "$HERE/valkey-flake.py" "$r/out" "$st" || break
     echo "note: the unit tests of the $w build hit test_safe_iterator's address-dependent failure (run $attempt); running them again"
   done
   [ $st = 0 ] ||
