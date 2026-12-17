@@ -845,19 +845,31 @@ again costs one step, not one per level. -/
 
 /-- What `Elab.typeLayout` and `Elab.checkRestrict` need of a chain of
 array types: the type below its fixed-length arrays (`leaf`), the product
-of their lengths (`mult`) and the largest alignment of their element types
-(`align`), and the first element type, through arrays of any length, with
-`restrict` (`restrictElem`). -/
+of their lengths, up to `chainMultCap` (`mult`), and the largest alignment
+of their element types (`align`), and the first element type, through
+arrays of any length, with `restrict` (`restrictElem`). -/
 structure ChainInfo where
   leaf : CType
   mult : Nat
   align : Nat
   restrictElem : Option QualType
 
+/-- The bound at which `ChainInfo.mult` stops growing. The product of the
+lengths of a chain whose leaf has a nonzero size is at most the target's
+largest object size (below `2 ^ 63`: the declarator checks it,
+`decl.array-too-large`), times `2 ^ 62` for the array of unbounded length
+an initialiser of unknown length is resolved against
+(`initArrayLength`): below this bound, so exact. Only a chain over a type
+of size zero (a GNU empty structure) has a larger product, which its size
+multiplies by zero; without the bound, each level of such a chain would
+keep a product a word longer than the one before (quadratic memory in the
+chain, the review of the fix for issue #239). -/
+def chainMultCap : Nat := 2 ^ 128
+
 /-- The `ChainInfo` of `.array e len`, from that of `e.ty`. -/
 @[inline] def ChainInfo.step (c : CType) (e : QualType) (len : ArrayLen) (i : ChainInfo) : ChainInfo :=
   { leaf := if len matches .fixed _ then i.leaf else c
-    mult := match len with | .fixed n => n * i.mult | _ => 1
+    mult := match len with | .fixed n => min (n * i.mult) chainMultCap | _ => 1
     align := if len matches .fixed _ then max e.quals.align i.align else 0
     restrictElem := if e.quals.restrict then some e else i.restrictElem }
 
