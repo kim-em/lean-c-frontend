@@ -22,6 +22,16 @@ if [ -n "$files" ] && grep -nE "$pattern" $files; then
   echo "audit: forbidden construct found (see above)"; exit 1
 fi
 echo "audit: textual check passed ($(echo "$files" | wc -l) files)"
+# Every suite scripts/test.sh runs as a command must be executable in the
+# repository (git mode 100755): the nightly runs a fresh checkout, where a
+# script committed as 100644 fails with "Permission denied".
+for f in $(awk '/^(run|full) "/ { sub(/^(run|full) "[^"]*" /, ""); print $1 }' scripts/test.sh); do
+  case $f in tests/*|scripts/*) ;; *) continue;; esac
+  mode=$(git ls-files -s -- "$f" | awk '{ print $1 }')
+  if [ "$mode" != 100755 ]; then
+    echo "audit: $f is run by scripts/test.sh but is not executable in git (mode ${mode:-untracked})"; exit 1
+  fi
+done
 # Every tracked Lean file is a module of some Lake target. Its module name is
 # its path relative to the target's srcDir (`tests` for the test library and
 # runner, `scripts` for the audit, the root otherwise).
