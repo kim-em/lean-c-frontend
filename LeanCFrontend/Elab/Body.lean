@@ -22,14 +22,9 @@ open LeanCFrontend.Ast (QualType CType FunType Quals ArrayLen Member Composite E
   ExprNode ConvKind ArithKind CmpKind ArithOp CmpOp UnaryArith VarRef ValueCat StringData
   CompositeId EnumId FloatBits)
 
-/-- The position of a syntactic expression. -/
-def exprPos : Syntax.Expr → SrcPos
-  | .ident l _ | .int l _ | .float l _ | .char l _ | .string l _ | .bool l _ | .nullptr l
-  | .generic l _ _ | .stmtExpr l _ | .index l _ _ | .call l _ _ | .member l _ _ | .arrow l _ _
-  | .postInc l _ | .postDec l _ | .compoundLit l _ _ | .unary l _ _ | .sizeofExpr l _
-  | .sizeofType l _ | .alignofType l _ _ | .alignofExpr l _ | .cast l _ _ | .binary l _ _ _
-  | .cond l _ _ _ | .assign l _ _ _ | .comma l _ _ | .vaArg l _ _ | .offsetof l _ _
-  | .typesCompatible l _ _ | .extension l _ | .realImag l _ _ => l.pos
+/-- The position of a syntactic expression: that of the expression inside
+any parentheses (the elaborator looks through `paren` nodes). -/
+def exprPos (e : Syntax.Expr) : SrcPos := e.unparen.loc.pos
 
 def initPos : Initializer → SrcPos
   | .expr e => exprPos e
@@ -240,7 +235,7 @@ where
   go : Syntax.DirectDecl → Option String
     | .name _ n _ => some n
     | .abstract => none
-    | .paren _ d => declaratorName d
+    | .paren _ _ d => declaratorName d
     | .array _ d _ _ _ _ | .func _ d _ _ => go d
 
 /-- A statement without the labels (and `#pragma` lines) in front of it. -/
@@ -383,7 +378,8 @@ partial def initArrayLength (elem : QualType) (init : Initializer) : ElabM (Opti
 the reserved name space: the --emit=c output's hidden bounds) of an integer
 `e`, which sets that bound: the bound and the promoted size. -/
 partial def reservedBoundAssign? (e : Syntax.Expr) : ElabM (Option (String × AExpr)) := do
-  let .assign _ none (.ident _ nm) rhs := e | return none
+  let .assign _ none lhs rhs := e.unparen | return none
+  let .ident _ nm := lhs.unparen | return none
   if !nm.startsWith "__vla_bound" then return none
   let some (.local u ut) ← lookupOrdinary nm | return none
   if ut.ty != (← sizeTType).ty || ut.quals != Quals.none then return none
@@ -402,6 +398,9 @@ partial def elabRValue (e : Syntax.Expr) : ElabM AExpr := do
 /-- Elaborate an expression without lvalue conversion or decay. -/
 partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
   match e with
+  -- Parentheses only group: `(e)` is `e`, as a value, an lvalue, a
+  -- function designator and a null pointer constant.
+  | .paren _ x => elabRaw x
   | .ident l n => identifier l.pos n
   | .int l lit =>
     match intConstType (← target) lit with
@@ -674,6 +673,9 @@ partial def generic (pos : SrcPos) (ctrl : Syntax.Expr) (assocs : Array GenericA
   elabRaw x
 
 partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : ElabM AExpr := do
+  -- A parenthesised function designator is the designator: `(f)(x)` is
+  -- `f(x)`.
+  let fn := fn.unparen
   -- Builtins with special typing.
   if let .ident _ n := fn then
     if let some d := (← get).opts.builtins.find? (·.name == n) then
@@ -791,9 +793,13 @@ the fixed arguments of a variadic prototype `ft` (GCC manual, *Constructing
 Calls*), in a function where it may be used (`vaArgPackContext`). -/
 partial def vaArgPackArg (args : Array Syntax.Expr) (ft : FunType) :
     ElabM (Array Syntax.Expr × Option AExpr) := do
-  match args.back? with
+  let isPack (f : Syntax.Expr) : Bool := match f.unparen with
+    | .ident _ "__builtin_va_arg_pack" => true
+    | _ => false
+  match args.back?.map Syntax.Expr.unparen with
   -- An embedder's builtin of that name is the embedder's (docs/INTERFACE.md).
-  | some (.call l (.ident _ "__builtin_va_arg_pack") xs) =>
+  | some (.call l f xs) =>
+    if !isPack f then return (args, none)
     if (← get).opts.builtins.any (·.name == "__builtin_va_arg_pack") then return (args, none)
     if !xs.isEmpty then fail l.pos "expr.builtin-args" "__builtin_va_arg_pack takes 0 arguments"
     vaArgPackContext l.pos "__builtin_va_arg_pack"
@@ -1565,7 +1571,7 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     let fk : FloatKind := if n.endsWith "f" then .float else if n.endsWith "l" then .longDouble else .double
     requireLongDouble pos (.float fk)
     if !floatSupported t fk then fail pos "unsupported.float-format" "unsupported floating format"
-    match args[0]! with
+    match args[0]!.unparen with
     | .string _ lit =>
       let (units, _) ← stringUnits pos lit
       if units.size != 1 then
@@ -2565,7 +2571,7 @@ A literal longer than the array (its terminating null character aside) is
 an error, or with `-fpermissive` a warning and the literal's first code
 units, as many as the array has elements, as GCC does. -/
 partial def stringInitFor? (t : QualType) (e : Syntax.Expr) : ElabM (Option (Array Nat)) := do
-  let .string l lit := e | return none
+  let .string l lit := e.unparen | return none
   let .array elem len := t.ty | return none
   let some ek := intKindOf? (← get) elem.ty | return none
   let (units, sk) ← stringUnits l.pos lit
@@ -2590,7 +2596,7 @@ partial def stringInitFor? (t : QualType) (e : Syntax.Expr) : ElabM (Option (Arr
 it were the braced list (an extension, which makes such initialisers
 constant). Returns the list when `e` is such a literal. -/
 partial def compoundAsList? (t : QualType) (e : Syntax.Expr) : ElabM (Option Initializer) := do
-  let .compoundLit l tn items := e | return none
+  let .compoundLit l tn items := e.unparen | return none
   if !(← isGnu) then return none
   -- Elaborate the type name without keeping its effects; the literal is
   -- elaborated again, as an initialiser list or as itself. As a list, its

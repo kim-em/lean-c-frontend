@@ -138,7 +138,7 @@ partial def level : Expr → Nat
   | .ident .. | .int .. | .float .. | .char .. | .string .. | .bool .. | .nullptr ..
   | .generic .. | .stmtExpr .. | .index .. | .call .. | .member .. | .arrow ..
   | .postInc .. | .postDec .. | .compoundLit .. | .vaArg .. | .offsetof ..
-  | .typesCompatible .. => 15
+  | .typesCompatible .. | .paren .. => 15
   | .unary .. | .sizeofExpr .. | .sizeofType .. | .alignofType .. | .alignofExpr ..
   | .extension .. | .realImag .. => 14
   | .cast .. => 13
@@ -233,6 +233,7 @@ partial def expr : Expr → String
     "__builtin_types_compatible_p(" ++ typeName a ++ ", " ++ typeName b ++ ")"
   | .extension _ e => "__extension__ " ++ atLevel 13 e
   | .realImag _ im e => (if im then "__imag__ " else "__real__ ") ++ atLevel 13 e
+  | .paren _ e => "(" ++ expr e ++ ")"
 
 /-- A constant expression (a conditional expression). -/
 partial def constExpr (e : Expr) : String := atLevel 2 e
@@ -336,7 +337,7 @@ partial def declarator : Declarator → String
 partial def directDecl : DirectDecl → String
   | .name _ n as => n ++ (if as.isEmpty then "" else " " ++ attrs as)
   | .abstract => ""
-  | .paren as d => "(" ++ attrs as ++ declarator d ++ ")"
+  | .paren _ as d => "(" ++ attrs as ++ declarator d ++ ")"
   | .array _ d qs st size as =>
     let inner := (if st then "static " else "") ++ String.join (qs.toList.map fun q => qual q ++ " ")
     let sz := match size with
