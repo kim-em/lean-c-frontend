@@ -2487,11 +2487,13 @@ bit-field) of the object's non-atomic type, which the failure case writes;
 `desired` an rvalue of that type; the failure order is not `release` or
 `acq_rel` and no stronger than the success order (7.17.7.4p2); a `_Bool`
 result. The form that also writes `expected` on success (`writeBack`,
-`__sync_val_compare_and_swap`) is not a buffer form, and its object has
-integer or pointer type, as that builtin's has. -/
+`__sync_val_compare_and_swap`) is not a buffer form, its object has
+integer or pointer type and its orders are `seq_cst`, as that builtin's
+are (`--emit=c` prints it with that builtin). -/
 def AtomicCmpxchgOK (x e d : Expr) (s f : MemOrder) (buf wb : Bool) (T : QualType) (cat : ValueCat) : Prop :=
   (buf = true → bufferOperandB Γ d = true) ∧
-  (wb = true → buf = false ∧ (isIntegerTy Γ.prog x.ty.ty.nonAtomic ∨ isPointerTy x.ty.ty.nonAtomic)) ∧
+  (wb = true → buf = false ∧ (isIntegerTy Γ.prog x.ty.ty.nonAtomic ∨ isPointerTy x.ty.ty.nonAtomic) ∧
+    s = .seqCst ∧ f = .seqCst) ∧
   cat = .rvalue ∧ AtomicObjOK Γ x ∧ e.cat = .lvalue ∧ e.isBitFieldB = false ∧ isRegVarExpr Γ e = false ∧
     e.ty.ty.erase = x.ty.ty.nonAtomic.erase ∧ d.cat = .rvalue ∧
     d.ty.ty.erase = x.ty.ty.nonAtomic.erase ∧ f ≠ .release ∧ f ≠ .acqRel ∧ f.rank ≤ s.rank ∧

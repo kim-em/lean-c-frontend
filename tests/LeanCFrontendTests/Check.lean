@@ -1078,6 +1078,12 @@ def bufferTests : List TestCase :=
    pass "a write-back compare-exchange on an int object (#163)"
      (atomicBody (.expr (e (.atomicCompareExchange yL xL (ic 1) false .seqCst .seqCst false true)
        (ty (.int .bool))))),
+   reject "a write-back compare-exchange with relaxed orders (only seq_cst)"
+     (atomicBody (.expr (e (.atomicCompareExchange yL xL (ic 1) false .relaxed .relaxed false true)
+       (ty (.int .bool))))),
+   reject "a write-back compare-exchange with acq_rel and acquire orders"
+     (atomicBody (.expr (e (.atomicCompareExchange yL xL (ic 1) false .acqRel .acquire false true)
+       (ty (.int .bool))))),
    reject "a write-back buffer compare-exchange"
      (atomicBody (.expr (e (.atomicCompareExchange yL xL (rd xL) false .seqCst .seqCst true true)
        (ty (.int .bool))))),

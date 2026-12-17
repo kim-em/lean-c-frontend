@@ -2127,7 +2127,8 @@ other operands are rvalues of the object's non-atomic type unless stated.
   the object, with that value's own provenance, which may differ from the
   provenance of `expected`'s equal value (two pointers with the same
   address compare equal, C11 6.5.9p6); the checker requires an object of
-  integer or pointer type, and no `buffer`. `failure` is not `release` or `acqRel` and
+  integer or pointer type, `seqCst` orders, and no `buffer`, as
+  `__sync_val_compare_and_swap` has. `failure` is not `release` or `acqRel` and
   no stronger than `success` (ranked `relaxed` < `consume` = `acquire` <
   `release` < `acqRel` < `seqCst`, as GCC ranks them; C11 7.17.7.4p2).
 - `atomicFence order`, `atomicSignalFence order`: `void`.

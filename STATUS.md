@@ -994,7 +994,8 @@ requirement `hardwarefloat`).
   the compound literal's value, is now the object's old value on success
   too, not the `expected` operand, which may be a pointer with the same
   address but another provenance. `WellTyped` (`AtomicCmpxchgOK`) requires
-  `writeBack` to be on an integer or pointer object, without `buffer`.
+  `writeBack` to be on an integer or pointer object, with `seqCst`
+  orders, without `buffer`.
   Documents written before have no `writeBack` members: regenerate them.
 - Volatile `atomic_flag` accesses (#177; no new constructor or member):
   the byte that `__atomic_test_and_set` and `__atomic_clear` access, and

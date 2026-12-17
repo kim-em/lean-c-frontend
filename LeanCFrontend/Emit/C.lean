@@ -1794,10 +1794,10 @@ partial def peNode (e : Expr) : M (String × Bool) := do
   | .atomicCompareExchange obj ex d w sOrd fOrd bf wb =>
     if wb then
       -- Another write-back compare-exchange than `__sync_val_compare_and_swap`
-      -- prints (above): on an integer or pointer object (the checker
-      -- requires it), the builtin, which returns the old value, written to
-      -- `expected` in either case; it is sequentially consistent and
-      -- strong, which refines any orders and `weak`.
+      -- prints (above): on an integer or pointer object with `seq_cst`
+      -- orders (the checker requires both), the builtin, which returns the
+      -- old value, written to `expected` in either case; it is strong,
+      -- which refines `weak`.
       let pfx := if c.dialect.gnu then "" else "__extension__ "
       return (pfx ++ "({ __typeof__(" ++ (← addrE obj) ++ ") __lcf_cas_p = " ++ (← addrE obj) ++
         "; __typeof__(" ++ (← addrE ex) ++ ") __lcf_cas_e = " ++ (← addrE ex) ++
