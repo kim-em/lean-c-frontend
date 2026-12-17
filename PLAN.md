@@ -1376,7 +1376,11 @@ output, whatever the scheduling of parallel elaboration.
   as well as elaboration's diagnostic. Fact collection, the strict pass
   included, is part of the shared replay path, so `elaborateBytes` on
   the returned `Env` regenerates the same facts, and the save-and-load
-  fixture compares a nonempty fact. The
+  fixture compares a nonempty fact. With milestone 18's staged typing
+  (on `main`), typing carries the strict-pass outcome and these facts in
+  `TypedSource.Program`, so the pure `lower` reproduces the same AST
+  (a lenient typing result alone does not supply a strict run's
+  diagnostics, such as `sizeof(void)` rejected in a system header). The
   exact list of facts and their encoding are agreed with the compiler
   before they are published, as the producer-first rule requires. `include_c` is built on it, and so is
   `lean-verified-c-compiler`'s pinned-environment `lean-cc -c` mode
@@ -2006,6 +2010,10 @@ work in other repositories, so they take priority within its plan.
         bits, which the interpreter reports as `unsupported nan-payload`;
         either the interpreter gains that read or the case has a separate
         oracle (GCC and the core's agreement);
+      - #192 (round 35): the volatile-initializer check scans tokens
+        conservatively (a C23 attribute inside a `sizeof` struct can
+        trigger it), so the facts keep enough token evidence to replay it,
+        or the check changes on both paths with the compiler;
       - #192 (`include_c` and the freeze): the C normalization of
         Testing 6 drops the source-only intake facts, which JSON and the
         frozen literal keep exactly;
