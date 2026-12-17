@@ -1071,9 +1071,13 @@ without parameters, as the elaborator builds every one), which the
 shortcut returns as it is, shared. -/
 
 /-- A parameter type compatible with an unprototyped declaration must be
-compatible with its default argument promotion (6.7.6.3p15). -/
+compatible with its default argument promotion (6.7.6.3p15). An atomic
+type is unchanged by the promotions exactly when its base is, as GCC
+reads it (`int f(); int f(_Atomic short);` conflict, `_Atomic int` does
+not). -/
 def selfPromoting (s : State) : CType → Bool
   | .float .float => false
+  | .atomic b _ _ => selfPromoting s b
   | t => match intKindOf? s t with
     | some k => promoteKind s.target k == k
     | none => true

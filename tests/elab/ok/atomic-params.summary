@@ -1,0 +1,3 @@
+function f: int (_Atomic(int)), external linkage, no definition
+function f2: int (_Atomic(double)), external linkage, no definition
+function f3: int (_Atomic(long)), external linkage, no definition

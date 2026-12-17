@@ -63,8 +63,25 @@ def bodyExprs (p : Program) (f : String) : List Expr :=
   | none => []
 
 /-- Elaborate `src`, which must give no diagnostic and pass the checker, and
-test the first node of function `f` that `sel` picks. -/
-def shape (name src f : String) (sel : ExprNode → Bool) (test : Expr → Bool) : TestCase :=
+test the first node of function `f` that `sel` picks. The diagnostics
+`allow` (warnings) are expected; with them, one must be reported. -/
+def shape (name src f : String) (sel : ExprNode → Bool) (test : Expr → Bool)
+    (allow : List String := []) : TestCase :=
+  { name, run := pure <|
+      let (p, ds) := elabSrc src
+      let other := ds.filter fun d => !(allow.contains d.id && d.severity == .warning)
+      if !other.isEmpty then some s!"diagnostics: {other.toList.map (·.message)}"
+      else if !allow.isEmpty && ds.isEmpty then some s!"expected the warnings {allow}"
+      else match checkWellTyped Target.x86_64_linux p with
+        | .error err => some s!"checker: {err}"
+        | .ok () =>
+          match (bodyExprs p f).find? (sel ·.node) with
+          | some x => if test x then none else some s!"unexpected node {repr x.node}"
+          | none => some "no such node" }
+
+/-- Elaborate `src`, which must give no diagnostic and pass the checker;
+no node of function `f` may be one `sel` picks. -/
+def noNode (name src f : String) (sel : ExprNode → Bool) : TestCase :=
   { name, run := pure <|
       let (p, ds) := elabSrc src
       if !ds.isEmpty then some s!"diagnostics: {ds.toList.map (·.message)}"
@@ -72,8 +89,8 @@ def shape (name src f : String) (sel : ExprNode → Bool) (test : Expr → Bool)
         | .error err => some s!"checker: {err}"
         | .ok () =>
           match (bodyExprs p f).find? (sel ·.node) with
-          | some x => if test x then none else some s!"unexpected node {repr x.node}"
-          | none => some "no such node" }
+          | some x => some s!"unexpected node {repr x.node}"
+          | none => none }
 
 /-- Elaborate `src`; it must report the diagnostic `id`. -/
 def diag (name src id : String) : TestCase :=
@@ -240,11 +257,70 @@ def scaledFetchEmit : TestCase :=
       else if run q != "exit 1" then some s!"the --emit=c output gives {run q}:\n{out}"
       else none }
 
+/-- The operand of the first `atomicRMW` of `f`'s body: no pointer converted
+to a signed integer type (#146), and of type `unsigned long`. -/
+def addressOperandUnsigned (src f : String) : TestCase :=
+  shape s!"the operand of an address fetch builtin is an unsigned long, not an address converted to long ({f})"
+    src f isRMW fun x => match x.node with
+      | .atomicRMW (.ptrAdd 1 _ true) _ v _ _ =>
+        v.ty.ty == .int .ulong && !(exprs v).any fun y =>
+          y.node matches .conv .pointerToInt .. && y.ty.ty != .int .ulong
+      | _ => false
+
 def elabTests : List TestCase :=
   [shape "__atomic_fetch_or on a packed int computes new |= val in unsigned int, converting as if by assignment"
      "struct __attribute__((packed)) p { char c; int i; } s; void f(unsigned v) { __atomic_fetch_or(&s.i, v, 5); }" "f"
      (· matches .compoundAssign ..)
      (·.node matches .compoundAssign .bitOr (.unsigned 32) _ _ ⟨.int .uint, _, _⟩ .assign .assign _),
+   shape "__atomic_clear of a volatile object stores through a volatile lvalue (#144)"
+     "volatile _Atomic _Bool flag; void f(void) { __atomic_clear(&flag, 5); }" "f" isStore
+     (fun x => match x.node with | .atomicStore o _ _ => o.ty.quals.volatile | _ => false),
+   shape "__atomic_test_and_set of a volatile object exchanges through a volatile lvalue (#144)"
+     "volatile _Bool flag; _Bool f(void) { return __atomic_test_and_set(&flag, 5); }" "f" isXchg
+     (fun x => match x.node with | .atomicExchange o _ _ => o.ty.quals.volatile | _ => false),
+   shape "__atomic_clear of an object that is not volatile does not access a volatile lvalue"
+     "_Bool flag; void f(void) { __atomic_clear(&flag, 5); }" "f" isStore
+     (fun x => match x.node with | .atomicStore o _ _ => !o.ty.quals.volatile | _ => false),
+   addressOperandUnsigned "int *p; void f(void) { __atomic_fetch_add(&p, -4, 0); }" "f",
+   addressOperandUnsigned "int *p, *q; void f(void) { __atomic_fetch_sub(&p, q, 0); }" "f",
+   addressOperandUnsigned "_Atomic(char *) p; void f(int n) { __atomic_add_fetch(&p, -n, 5); }" "f",
+   shape "__atomic_is_lock_free evaluates a pointer with side effects (#147)"
+     "_Atomic int x; int side; int f(void) { return __atomic_is_lock_free(4, (++side, &x)); }" "f"
+     (· matches .comma (.mk (.conv .toVoid ..) ..) (.mk (.intConst 1) ..)) (fun _ => true),
+   shape "__atomic_clear of an atomic_flag with memory_order_consume is a seq_cst store (#149)"
+     "typedef _Atomic struct { _Bool v; } flag_t; flag_t b; void f(void) { __atomic_clear(&b, 1); }" "f" isStore
+     (·.node matches .atomicStore _ _ .seqCst) ["atomic.clear-consume"],
+   diag "__atomic_clear of a _Bool with memory_order_consume is rejected (#149)"
+     "_Bool b; void f(void) { __atomic_clear(&b, 1); }" "atomic.invalid-order",
+   noNode "__atomic_is_lock_free does not evaluate p++, as GCC (#147)"
+     "int *p; int f(void) { return __atomic_is_lock_free(4, p++); }" "f"
+     (· matches .ptrIncDec ..),
+   shape "__atomic_is_lock_free evaluates all of a comma expression, as GCC (#147)"
+     "int *p, side; int f(void) { return __atomic_is_lock_free(4, (side++, p++)); }" "f"
+     (· matches .ptrIncDec ..) (fun _ => true),
+   noNode "__atomic_is_lock_free does not evaluate a subscript's comma, as GCC (#147)"
+     "int a[2], side; int f(void) { return __atomic_is_lock_free(4, &a[(side++, 1)]); }" "f"
+     (· matches .incDec ..),
+   noNode "__atomic_is_lock_free of a volatile object's address is a constant (#147)"
+     "volatile int x; enum { yes = __atomic_is_lock_free(4, &x) }; int f(void) { return yes; }" "f"
+     (fun _ => false),
+   shape "a side-effect-free run-time order of a fetch builtin is still evaluated (#152)"
+     "int x; int f(int p) { return __atomic_fetch_add(&x, 1, p); }" "f"
+     (· matches .comma (.mk (.conv .toVoid (.mk (.arith .add ..) ..) _ _) ..) _) (fun _ => true),
+   shape "a side-effect-free run-time order of a fence is still evaluated (#152)"
+     "void f(int p) { __atomic_thread_fence(p); }" "f"
+     (· matches .comma (.mk (.conv .toVoid ..) ..) (.mk (.atomicFence .seqCst) ..)) (fun _ => true),
+   shape "a side-effect-free run-time weak argument is still evaluated (#158)"
+     "int x, w; _Bool f(int *e) { return __atomic_compare_exchange_n(&x, e, 1, w, 5, 5); }" "f"
+     (· matches .comma (.mk (.conv .toVoid (.mk (.arith .add ..) ..) _ _) ..) _) (fun _ => true),
+   noNode "the weak argument of a 24-byte generic compare-exchange is dropped, as GCC (#160)"
+     "struct s { char b[24]; } o, e, d; int f(int n) { return __atomic_compare_exchange(&o, &e, &d, n++, 5, 5); }" "f"
+     (· matches .incDec ..),
+   shape "the weak argument of a 16-byte generic compare-exchange is evaluated"
+     "struct s { char b[16]; } o, e, d; int f(int n) { return __atomic_compare_exchange(&o, &e, &d, n++, 5, 5); }" "f"
+     (· matches .incDec ..) (fun _ => true),
+   diag "an atomic short parameter conflicts with an unprototyped declaration (#159)"
+     "int f(); int f(_Atomic short);" "decl.conflicting-types",
    shape "a run-time order of a read-modify-write that is not lock-free reaches libatomic"
      "unsigned __int128 X; void f(int mo) { __atomic_fetch_add(&X, 1, mo); }" "f" casRuntimeOrders (fun _ => true),
    shape "an order with side effects is evaluated unsequenced with the object's address (a sum)"

@@ -807,15 +807,16 @@ partial def atomicIncDec (pos : SrcPos) (pre inc : Bool) (lhs : AExpr) : ElabM A
 length array (C11 6.5.16.2p3): the read-modify-write in bytes that GCC's
 fetch builtins perform (`ptrAdd 1`), of `n` times the canonical size of the
 pointee, as `__atomic_add_fetch (&p, n * sizeof *p, __ATOMIC_SEQ_CST)`
-gives it: the product, converted to the pointer type and then to
-`ptrdiff_t`. -/
+gives it: the product, converted to `ptrdiff_t`. -/
 partial def vmAtomicPtrAdd (pos : SrcPos) (lhs n : AExpr) (sub fetchOld : Bool) : ElabM AExpr := do
   let vt := lhs.ty.valueType
   let .pointer q := vt.ty | fail pos "internal.vla" "expected a pointer"
   let some sz ← vmSizeOf? q pos | fail pos "internal.vla" "no size for a variable length array"
   let tg ← target
-  let v ← castTo pos vt (← arithmetic .mul n sz pos)
-  let v ← castTo pos (intType tg.ptrdiffT) v
+  -- Converted to `ptrdiff_t` directly: through the pointer type, which
+  -- has the same value, a negative offset would be an address that does
+  -- not convert back to `ptrdiff_t` (C11 6.3.2.3p6).
+  let v ← castTo pos (intType tg.ptrdiffT) (← arithmetic .mul n sz pos)
   atomicRMWOn pos lhs (.ptrAdd 1 sub) v fetchOld
 
 /-- An atomic read-modify-write of the plain operators on an atomic object:
@@ -1696,14 +1697,16 @@ partial def memOrderArg (x : Syntax.Expr) (fence : Bool) : ElabM OrderArg := do
 /-- A memory order argument of an operation that has no `libatomic` form
 taking the order at run time (the read-modify-write and flag operations,
 the fences): a non-constant order is taken as `seq_cst`, which refines
-every order (GCC does the same at run time). One with side effects is
-still evaluated: it is returned too, for a fence (which has no other
-operand) to be evaluated before the operation (`seqBefore`), for a flag
-operation unsequenced with the pointer (`bindUnseq`). -/
+every order (GCC does the same at run time). It is still evaluated, as an
+argument is, side effects and reads included (so that a read unsequenced
+with a modification by another operand stays visible, C11 6.5p2): it is
+returned too, for a fence (which has no other operand) to be evaluated
+before the operation (`seqBefore`), for a flag operation unsequenced with
+the pointer (`bindUnseq`). -/
 partial def memOrderOf (x : Syntax.Expr) (fence : Bool) : ElabM (Ast.MemOrder × Option AExpr) := do
   match ← memOrderArg x fence with
   | .const o => return (o, none)
-  | .runtime e => return (.seqCst, if hasSideEffects e then some e else none)
+  | .runtime e => return (.seqCst, some e)
 
 partial def checkOrder (ok : Bool) (o : Ast.MemOrder) (n : String) (pos : SrcPos) : ElabM Unit := do
   if !ok then fail pos "atomic.invalid-order" s!"invalid memory model 'memory_order_{o.name}' for '{n}'"
@@ -1718,16 +1721,16 @@ partial def checkCmpxchgOrders (s f : Ast.MemOrder) (n : String) (pos : SrcPos) 
       s!"failure memory model 'memory_order_{f.name}' cannot be stronger than success memory model 'memory_order_{s.name}' for '{n}'"
 
 /-- The `weak` argument of a compare-exchange: a constant; a non-constant
-one is taken as strong, which refines weak, and is returned too when it
-has side effects, to be evaluated unsequenced with the other operands
-(`unseqCas`). -/
+one is taken as strong, which refines weak, and is returned too, to be
+evaluated (side effects and reads included, as an argument is)
+unsequenced with the other operands (`unseqCas`). -/
 partial def weakOf (x : Syntax.Expr) : ElabM (Bool × Option AExpr) := do
   let e ← elabRValue x
   requireScalar e "the weak argument"
   let e ← if e.ty.ty.isInteger then pure e else castTo e.loc (intType .bool) e
   match (evalIntConst (← get) e).run false with
   | .ok (v, _) => return (v != 0, none)
-  | .error _ => return (false, if hasSideEffects e then some e else none)
+  | .error _ => return (false, some e)
 
 /-- `((void) pre, e)`: the side effects of an order or `weak` argument
 (`memOrderOf`, `weakOf`), evaluated before the operation `e`, whose value
@@ -1888,12 +1891,14 @@ partial def atomicFetchOp (pos : SrcPos) (n op : String) (obj : AExpr) (vt : Qua
 
 /-- The operands of a read-modify-write builtin, the object `obj` (`*p`),
 the operand `v` (as elaborated, before its conversions) and the order
-`o`: when the order has side effects, bound unsequenced with each other
-(`bindUnseq`), in the order of the builtin's arguments. -/
+`o`: when the order is not a constant, bound unsequenced with each other
+(`bindUnseq`), in the order of the builtin's arguments, so that the order
+is evaluated, reads included, even where the operation takes it as
+`seq_cst`. -/
 partial def unseqRMW (pos : SrcPos) (obj v : AExpr) (o : OrderArg) :
     ElabM (Option AExpr × AExpr × AExpr × OrderArg) := do
   let .runtime e := o | return (none, obj, v, o)
-  if !hasSideEffects e || (← getFn).isNone then return (none, obj, v, o)
+  if (← getFn).isNone then return (none, obj, v, o)
   let (pre, refs) ← bindUnseq pos #[(objPointer obj, true), (v, true), (e, true)]
   return (some pre, mkE (.deref refs[0]! false) obj.ty .lvalue obj.loc, refs[1]!, .runtime refs[2]!)
 
@@ -1915,13 +1920,21 @@ partial def atomicFetchOpOn (pos : SrcPos) (n op : String) (obj : AExpr) (vt : Q
       -- On a pointer to a variable length array, scaled at run time.
       if let .pointer q := vt.ty then
         if let some sz ← vmSizeOf? q pos then
-          let v ← castTo v.loc vt (← arithmetic .mul v sz pos)
-          return ← mk (.ptrAdd 1 (op == "sub") true) (← castTo v.loc (intType (← target).ptrdiffT) v)
+          -- The byte offset, as an address (`uintptr_t`), as GCC's
+          -- unscaled builtins take it.
+          let v ← castTo v.loc (intType (← target).sizeT) (← arithmetic .mul v sz pos)
+          return ← mk (.ptrAdd 1 (op == "sub") true) v
       let v ← castTo v.loc (intType (← target).ptrdiffT) v
       return ← mk (.ptrAdd (← pointeeSize vt.ty pos) (op == "sub") true) v
-    -- GCC's builtins add bytes to the address (`address`).
-    let v ← castTo v.loc vt v
-    let v ← castTo v.loc (intType (← target).ptrdiffT) v
+    -- GCC's builtins add bytes to the address (`address`). The operand
+    -- converts to the pointer type, as GCC's prototype has it; the
+    -- operation takes its value as an address, `uintptr_t`, which every
+    -- pointer converts to (an integer converts to it directly, with the
+    -- same value: `(long)(int *)-4` would not be representable, C11
+    -- 6.3.2.3p6).
+    let vp ← castTo v.loc vt v
+    let ut := intType (← target).sizeT
+    let v ← if v.ty.ty.isInteger then castTo v.loc ut v else castTo v.loc ut vp
     return ← mk (.ptrAdd 1 (op == "sub") true) v
   | t =>
     let st ← get
@@ -1938,6 +1951,30 @@ partial def atomicFetchOpOn (pos : SrcPos) (n op : String) (obj : AExpr) (vt : Q
     | some a => return ← mk (.arith a ak ct .assign .assign) v
     | none => return ← mk (.nand ak ct .assign .assign) v
 
+/-- Whether GCC evaluates the pointer argument `p` of an
+`__atomic_is_lock_free` that it folds to 1 (observed with GCC 11, 13 and
+15; GCC's `<stdatomic.h>` defines `atomic_is_lock_free` as the builtin).
+It evaluates all of it when it is a comma expression, through casts and
+conversions, the operands of a pointer addition and `&*`, and the operands
+of a conditional expression, or a conditional expression whose operands
+are both a variable, an array or a null pointer constant
+(`c ? p : a`); otherwise nothing: `p++`, a call, `&a[i++]`,
+`&a[(i++, 1)]`, `p + i++`, an assignment, a statement expression,
+`c ? p++ : p`. -/
+partial def lockFreeEvaluated (p : AExpr) : Bool :=
+  let simple (x : AExpr) : Bool := match x.node with
+    | .conv .lvalue y _ _ | .conv .arrayDecay y _ _ => (y.node matches .var _)
+    | .conv _ y _ _ => (y.node matches .intConst 0)
+    | _ => false
+  match p.node with
+  | .comma .. => true
+  | .conv .lvalue _ _ _ => false
+  | .conv _ x _ _ => lockFreeEvaluated x
+  | .ptrAdd x n _ _ => lockFreeEvaluated x || lockFreeEvaluated n
+  | .addrOf (.mk (.deref x false) ..) => lockFreeEvaluated x
+  | .cond _ x y => lockFreeEvaluated x || lockFreeEvaluated y || (simple x && simple y)
+  | _ => false
+
 /-- `__atomic_always_lock_free (sz, p)` and `__atomic_is_lock_free (sz, p)`
 for a constant size `sz`: the pointer's pointed-to type gives the
 alignment, and a null pointer constant means the type's usual alignment.
@@ -1953,8 +1990,17 @@ partial def lockFreeQuery (pos : SrcPos) (n : String) (sz : Int) (p : AExpr) : E
     | _ => fail p.loc "atomic.operand-type" s!"argument 2 of '{n}' must be a pointer"
   let lf := 0 ≤ sz && t.isLockFree sz.toNat && aligned
   if lf || n == "__atomic_always_lock_free" then
-    -- A constant, as in GCC, which does not evaluate the pointer either.
-    return intConstE (if lf then 1 else 0) .bool pos
+    let c := intConstE (if lf then 1 else 0) .bool pos
+    -- `__atomic_is_lock_free` evaluates its pointer where GCC does
+    -- (`lockFreeEvaluated`): with side effects, `((void)p, 1)`, which is
+    -- not a constant. C11 7.1.4p1 would have `atomic_is_lock_free`
+    -- evaluate it always, but GCC's `<stdatomic.h>` defines it as this
+    -- builtin, so the two cannot be told apart.
+    if n == "__atomic_is_lock_free" && lockFreeEvaluated p && hasSideEffects p then
+      return mkE (.comma (conv .toVoid p (.ofType .void)) c) c.ty .rvalue pos
+    -- Otherwise a constant, as in GCC, which does not evaluate the pointer
+    -- of `__atomic_always_lock_free` at all.
+    return c
   let p ← if p.ty.ty.isPointer then pure p else castTo p.loc (.ofType (.pointer (.ofType .void))) p
   libatomicCall "__atomic_is_lock_free" #[intConstE sz t.sizeT pos, voidPtr p] pos
 
@@ -2078,9 +2124,11 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     let s ← memOrderArg args[4]! false
     let f ← memOrderArg args[5]! false
     checkCasOrders s f n pos
-    -- GCC evaluates a `weak` argument with side effects only for the sizes
-    -- it has sized operations for; for another one it calls the generic
-    -- function, without evaluating it (black-box tests).
+    -- GCC evaluates the `weak` argument only for the sizes it has sized
+    -- operations for; for another one it calls the generic function, which
+    -- has no `weak` parameter, and drops the argument, side effects
+    -- included (black-box tests). So does this lowering. (The standard
+    -- compare-exchange functions have no `weak` argument.)
     let pre := if [1, 2, 4, 8, 16].contains size then pre else none
     let (pre, p, obj, e, d, s, f) ← unseqCas pos pre p obj e d s f
     if let (true, true, true, .const s, .const f) := (lf, typedBuf e vt, typedBuf d vt, s, f) then
@@ -2104,9 +2152,26 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
           let (pre, refs) ← bindUnseq pos #[(p, true), (e, false)]
           pure (some pre, refs[0]!)
       | none => pure (none, p)
-    -- The flag is the byte at `p`, set to 1 (GCC's `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL`).
-    let obj := derefAs (if pt.ty.isFunction then conv .pointerToPointer p (.ofType (.pointer ucharT)) else p) ucharT
+    -- The flag is the byte at `p`, set to 1 (GCC's `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL`),
+    -- accessed as an `unsigned char` lvalue that keeps the pointee's
+    -- `volatile` (an access to a volatile object, C11 6.7.3p7).
+    let byteT : QualType := .mk ucharT.ty { volatile := pt.quals.volatile } none
+    let obj := derefAs (if pt.ty.isFunction then conv .pointerToPointer p (.ofType (.pointer ucharT)) else p) byteT
     if n == "__atomic_clear" then
+      -- `atomic_flag_clear_explicit`, which GCC's `<stdatomic.h>` maps to
+      -- `__atomic_clear`, allows `memory_order_consume` (C11 7.17.8.2p2):
+      -- GCC warns and clears with `seq_cst`, which refines it (a store
+      -- with `consume` has no ordering of its own). The standard interface
+      -- is told from the GNU builtin, whose objects are `_Bool` or `char`
+      -- and for which `consume` is invalid, by its object: an
+      -- `atomic_flag`, a structure in GCC's header.
+      let flag := match pt.ty.nonAtomic with
+        | .composite _ => true
+        | _ => false
+      let o ← if o == .consume && flag then do
+          warn pos "atomic.clear-consume" s!"invalid memory model 'memory_order_consume' for '{n}'; using 'memory_order_seq_cst'"
+          pure Ast.MemOrder.seqCst
+        else pure o
       checkOrder o.isStoreOrder o n pos
       return some (withPre pre (mk (.atomicStore obj (intConstE 0 .uchar pos) o) voidT))
     let x := mk (.atomicExchange obj (intConstE 1 .uchar pos) o) ucharT

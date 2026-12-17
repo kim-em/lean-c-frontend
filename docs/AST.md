@@ -307,7 +307,10 @@ gives `base`, and `QualType.valueType` the type of an atomic object's value:
 `base`, unqualified. Atomic types are compatible only with atomic types of
 compatible bases (6.2.7), whatever their alignments. A function type keeps an atomic parameter or
 return type (as GCC does: `void f(_Atomic int)` and `void f(int)`
-conflict), but the value of a call has the non-atomic type. GCC lays out
+conflict), but the value of a call has the non-atomic type. An atomic
+parameter type is unchanged by the default argument promotions exactly
+when its base is, as GCC reads it, so `int f(); int f(_Atomic short);`
+conflict and `int f(); int f(_Atomic int);` do not (6.7.6.3p15). GCC lays out
 arrays of an atomic type more aligned than its base with the base's
 alignment, which is not supported (`unsupported.atomic-array-alignment`);
 nor is an atomic member that packing leaves less aligned than its type
@@ -2108,11 +2111,11 @@ become these nodes:
 | `__atomic_exchange(p, v, r, mo)` | `(void)(*r = atomicExchange (*p) (*v) mo)` |
 | `__atomic_compare_exchange(p, e, d, w, s, f)` | `atomicCompareExchange (*p) (*e) (*d) w s f` |
 | `__atomic_fetch_OP(p, v, mo)`, `__atomic_OP_fetch(p, v, mo)` | `atomicRMW` with `fetchOld` true or false |
-| `__atomic_test_and_set(p, mo)` | `(_Bool) atomicExchange (*(unsigned char *)p) 1 mo` |
-| `__atomic_clear(p, mo)` | `atomicStore (*(unsigned char *)p) 0 mo` |
+| `__atomic_test_and_set(p, mo)` | `(_Bool) atomicExchange (*(unsigned char *)p) 1 mo`, the object `volatile unsigned char` when `*p` is `volatile` |
+| `__atomic_clear(p, mo)` | `atomicStore (*(unsigned char *)p) 0 mo`, as for `__atomic_test_and_set`; on an object of structure type (an `atomic_flag`: `atomic_flag_clear_explicit`, which GCC's `<stdatomic.h>` maps to it, and for which C11 7.17.8.2p2 allows it), `mo` `consume` is taken as `seqCst`, as GCC does, with a warning (`atomic.clear-consume`); on a `_Bool` or `char` object, the GNU builtin's, it is invalid (`atomic.invalid-order`) |
 | `__atomic_thread_fence(mo)`, `__atomic_signal_fence(mo)` | `atomicFence mo`, `atomicSignalFence mo` |
 | `__atomic_always_lock_free(n, p)` | a `_Bool` constant (`p` is not evaluated, as in GCC) |
-| `__atomic_is_lock_free(n, p)` | the constant 1 when always lock-free (`p` not evaluated), else a call of `__atomic_is_lock_free` |
+| `__atomic_is_lock_free(n, p)` | when always lock-free, the constant 1, or `((void)p, 1)`, not a constant, where GCC evaluates `p` (below) and it has side effects; else a call of `__atomic_is_lock_free` |
 | `__sync_fetch_and_OP(p, v)`, `__sync_OP_and_fetch(p, v)` | `atomicRMW`, `seqCst` |
 | `__sync_bool_compare_and_swap(p, o, n)` | `atomicCompareExchange (*p) lit n false seqCst seqCst`, with `lit` a compound literal (`__atomic_val.N`) initialised with `o` (an operand, unsequenced with the others) |
 | `__sync_val_compare_and_swap(p, o, n)` | the same, then `lit`'s object |
@@ -2123,6 +2126,20 @@ become these nodes:
 | `__c11_atomic_init(p, v)` | `atomicStore (*p) v relaxed` |
 | `__c11_atomic_is_lock_free(n)` | 1 for a lock-free size, else a call of `__atomic_is_lock_free(n, 0)` |
 
+A folded `__atomic_is_lock_free` evaluates its pointer argument where
+GCC does (observed with GCC 11, 13 and 15), and not otherwise: when it is
+a comma expression, through casts and conversions, the operands of a
+pointer addition and `&*`, and the operands of a conditional expression,
+or a conditional expression whose operands are both a variable, an array
+or a null pointer constant. So `__atomic_is_lock_free(4, (++side, p++))`
+and `(4, p + (i++, 1))` evaluate all of their argument, and
+`__atomic_is_lock_free(4, p++)`, `(4, f())`, `(4, &a[i++])` and
+`(4, c ? p++ : p)` none of it. C11 7.1.4p1 would have the standard
+`atomic_is_lock_free` evaluate its argument, but GCC's `<stdatomic.h>`
+defines it as this builtin, so the two are not told apart: both are as
+in GCC. The address of a volatile object (`&x`) is not an access, so
+`__atomic_is_lock_free(4, &x)` stays a constant.
+
 `OP` is `add`, `sub`, `and`, `or`, `xor` or `nand`. The `_n` and `__sync`
 builtins take objects of integer or pointer type (not `_Bool` for the
 arithmetic ones), and convert their value operands to the object's type as
@@ -2130,7 +2147,12 @@ a cast does. An integer read-modify-write computes in the unsigned version
 of the object's promoted type (`fetch_add` on `int` uses `unsigned int`,
 converting back by `assign`), so it wraps as GCC's does; on a pointer,
 `add` and `sub` add *bytes* (`ptrAdd 1`), as in GCC, and the other
-operations are not supported. The generic builtins (without `_n`) take any
+operations are not supported. The operand of such a pointer operation has
+type `size_t` (an address, `uintptr_t`): an integer operand converted to
+it directly, a pointer operand through `pointerToInt`, so that a negative
+operand is not an address converted to `long`, which C11 6.3.2.3p6 leaves
+undefined (`__atomic_fetch_add(&p, -4, mo)`, with `int *p`, subtracts 4
+from the address, as in GCC). The generic builtins (without `_n`) take any
 complete object type and pointers to buffers of the same size. They are
 the nodes above when the object is lock-free, the orders are constants and
 every buffer points to the object's non-atomic type itself (not
@@ -2150,10 +2172,13 @@ flag operations on a lock-free object, and the fences, a non-constant
 order is taken as `seqCst`, as GCC does at run time; the loop of a
 read-modify-write of an object that is not lock-free passes it to
 `libatomic` (above). A non-constant `weak` argument is taken as strong.
-An order or `weak` argument with side effects is still evaluated,
-unsequenced with the other operands, as a call's arguments are (C11
-6.5.2.2p10): the operands are stored in temporaries (`__atomic_tmp.N`),
-in a sum whose operands are unsequenced, and the operation reads them:
+Such an order or `weak` argument is still evaluated, reads included (so
+that a read unsequenced with a modification by another operand, as in
+`__atomic_fetch_add(&x, ++p, p)`, stays undefined, C11 6.5p2), unsequenced
+with the other operands, as a call's arguments are (C11 6.5.2.2p10): the
+operands are stored in temporaries (`__atomic_tmp.N`), in a sum whose
+operands are unsequenced, and the operation reads them (an order it takes
+as `seqCst` is evaluated only):
 
 ```c
 ((void)((((void)(t1 = p), 0) + ((void)(t2 = v), 0)) + ((void)(t3 = order), 0)),
@@ -2166,9 +2191,11 @@ the last to the first on x86-64 and from the first to the last on
 AArch64; the leaves are in that order for the target, as GCC evaluates
 the sum from left to right, so that the `--emit=c` output keeps GCC's
 order. A fence has only its order, evaluated before it: `((void)order,
-fence)`. GCC does not evaluate the `weak` argument of
-`__atomic_compare_exchange` on an object whose size is not 1, 2, 4, 8 or
-16 (it calls the generic function), and neither does the frontend.
+fence)`. The `weak` argument of `__atomic_compare_exchange` on an object
+whose size is not 1, 2, 4, 8 or 16 is dropped, side effects included, as
+GCC drops it (it calls the generic function, which has no `weak`
+parameter); the standard compare-exchange functions have no `weak`
+argument.
 `va_arg` counts as a side effect (it advances its `va_list`). The operand
 of `objectSize` is not evaluated, like that of `sizeof`; the third
 operand of `overflowP` is evaluated only for its side effects, and not at

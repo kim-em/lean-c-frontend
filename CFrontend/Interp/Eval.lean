@@ -1430,10 +1430,12 @@ partial def compatFn (p : Program) (f g : FunType) : Bool :=
   else true
 
 /-- Whether the default argument promotions (C11 6.5.2.2p6) leave `t`
-unchanged. -/
+unchanged (for an atomic type, its base). -/
 partial def promotionInvariant (p : Program) (t : CType) : Bool :=
   match t with
   | .float .float => false
+  -- An atomic type is as its base (`Elab.selfPromoting`).
+  | .atomic b _ _ => promotionInvariant p b
   | _ => match intKindOf? p t with
     | some k => !(k matches .bool | .char | .schar | .uchar | .short | .ushort)
     | none => true
@@ -2319,7 +2321,7 @@ def callFunction (dn : Nat) (idx : Nat) (fnType : FunType) (args : Array (QualTy
       if args.size != fd.type.params.length then
         bad s!"with {args.size} arguments, but it has {fd.type.params.length} parameters"
       for ((aty, _), pty) in args.toList.zip fd.type.params do
-        if !compatQ p aty.unqual pty.unqual then
+        if !compatQ p aty.unqual pty.valueType then
           bad "without a prototype, with an argument whose promoted type is not compatible with its parameter"
   match fd.body with
   | none => isolated (callExternal dn fd.symbol args loc)
