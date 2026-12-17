@@ -730,6 +730,28 @@ requirement `hardwarefloat`).
   and changes of meaning, is now made in place in version 1, and is
   listed here with the commit it starts at. Regenerate JSON documents
   with the commit you pin (docs/AST.md, *Versioning*).
+- **Tokens and CST nodes carry source spans** (milestone 17, first slice;
+  the CST and `Syntax.Token` are not stable interfaces, but the changes
+  are listed here). The AST and its JSON are unchanged: `--emit=json`,
+  diagnostics and every other output are byte-identical on the corpus.
+  `Syntax.Token` has `stop`, the end offset of its text (`pos.offset` is
+  the start), and `pp`, 1 + its index in the built-in preprocessor's
+  provenance (0 with `--cpp=external` and for pragma tokens).
+  `FrontendResult.tokens` and `origins` (`Frontend.parseFileWithOrigins`)
+  give the stream; `TokenOrigins.spelling?` gives a token's range in the
+  original file (`SpellRange`: file, start, stop, and a `SpellKind`:
+  `spelled`, or for tokens without a spelling `pasted` (the `a ## b`
+  operation), `stringised` (`# x`), `predefined` (the macro name's
+  range) or `embedded`), and `TokenOrigins.exp` its expansion record.
+  With `--cpp=external` the only ranges are those in the preprocessed
+  text. In `LeanCFrontend.Syntax`, `Loc` has `first` and `last`, the indices
+  of a node's first and last token in `parseFull`'s token array (the
+  stream followed by the lifted pragma tokens), and every node has `.loc`
+  (`.loc?` for declarators and `ForInit`). Parentheses are kept: the new
+  `Expr.paren loc e`, and `DirectDecl.paren` takes a `Loc` first;
+  `Expr.unparen` removes them, and `TranslationUnit.eraseParens` (in
+  `RoundTrip`) removes them throughout, as the structural round trip
+  does.
 - **Initialisation steps are in initialiser-list order** (#166; a change
   of meaning in place in version 1, from the commit that fixes #166; no
   new constructor or member). The steps of a `Stmt.init` and of a
