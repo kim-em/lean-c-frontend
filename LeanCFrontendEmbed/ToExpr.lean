@@ -82,6 +82,8 @@ derive_freeze DefStatus
 derive_freeze DeclScope
 derive_freeze DeclStorage
 derive_freeze Spelling
+derive_freeze SysOrigin
+derive_freeze DeclProvenance
 derive_freeze DeclLoc
 derive_freeze FunctionDef
 derive_freeze Visibility

@@ -301,6 +301,13 @@ structure St (ω : Type) where
   trackSpellBegs : Array Nat := #[]
   trackSpellEnds : Array Nat := #[]
   trackOuts : Array Nat := #[]
+  /-- With `Config.track`: for each output token, the file being read when
+  it was written, its expansion site (`2 * (1 + FileState.ofid) +
+  FileState.sys`; 0 for none), for declaration provenance. -/
+  trackSites : Array Nat := #[]
+  /-- With `Config.track`: the bytes of each file read, by the name id of
+  its path (`FileState.ofid`), the standard input apart. -/
+  trackBytes : HashMap Nat ByteArray := {}
   once : HashSet String := {}
   guards : HashMap String String := {}
   contents : HashMap String (Option ByteArray) := {}

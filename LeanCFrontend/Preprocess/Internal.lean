@@ -75,6 +75,17 @@ structure Provenance where
   spellEnds : Array Nat := #[]
   /-- The place in the preprocessed text (`packOut`). -/
   outs : Array Nat := #[]
+  /-- The expansion site: the file that was being read when the token was
+  written (for a token produced by macro replacement, the file of the
+  outermost invocation), as `2 * (1 + its name id) + 1` when that file is a
+  system header by its include context (found through a system directory,
+  a quoted include of a sibling of one, or after `#pragma GCC
+  system_header` or a line marker with flag 3), and `2 * (1 + its name
+  id)` otherwise (`Provenance.site?`). -/
+  sites : Array Nat := #[]
+  /-- The bytes of each file read, by the name id of the path it was read
+  from; the standard input has none. -/
+  bytes : HashMap Nat ByteArray := {}
   records : Array ExpRec
   /-- The names of the presumed and physical files, by id. -/
   names : Array String
@@ -98,6 +109,14 @@ def Provenance.spelling? (p : Provenance) (k : Nat) : Option SpellRange := do
   if file == 0 then none
   return { file := p.names[file - 1]?.getD "", start := ← p.spellBegs[k]?, stop := ← p.spellEnds[k]?,
            origin }
+
+/-- The expansion site of the `k`-th output token (`Provenance.sites`):
+the name id of the physical file it was read from, and whether that file
+is a system header by its include context. -/
+def Provenance.site? (p : Provenance) (k : Nat) : Option (Nat × Bool) := do
+  let s ← p.sites[k]?
+  if s < 2 then none
+  return (s / 2 - 1, s % 2 == 1)
 
 /-- The notes "in expansion of macro M" for the `k`-th output token. -/
 def Provenance.notes (p : Provenance) (k : Nat) : List DiagNote :=
@@ -323,7 +342,9 @@ def runCore {ω : Type} (host : Host ω) (cfg : Config) (predefined : List Macro
     let mainState : FileState :=
       { src := Src.ofBytes bytes cfg.trigraphs, lp := { pos := 0, line := 1 }, fid, ofid := fid, path, key,
         kind := .main }
-    modify fun st => { st with files := #[mainState], w := st.w.marker st.names fid 1 false }
+    modify fun st => { st with files := #[mainState], w := st.w.marker st.names fid 1 false,
+                               trackBytes := if cfg.track && file != "-" then st.trackBytes.insert fid bytes
+                                 else st.trackBytes }
     -- Each `-include` file is read to its end, as if included by the main
     -- file before its first line, one after the other (so each is at
     -- include level 1, and `#pragma once` or a guard in one is seen by the
@@ -362,8 +383,8 @@ def runCore {ω : Type} (host : Host ω) (cfg : Config) (predefined : List Macro
   let provenance := if cfg.track && ok then
       some { cols := st.trackCols, exps := st.trackExps, spellFiles := st.trackSpellFiles,
              spellBegs := st.trackSpellBegs, spellEnds := st.trackSpellEnds,
-             outs := st.trackOuts, records := st.exps,
-             names := st.names }
+             outs := st.trackOuts, sites := st.trackSites, bytes := st.trackBytes,
+             records := st.exps, names := st.names }
     else none
   return ({ text := if ok then text else "", diagnostics := st.diags, ok, tokens, provenance }, st)
 where

@@ -347,6 +347,15 @@ resource), with `OP` the directive or operator (`#include`,
 its logical path, and `elaborateBytes` on it, with `Run.source` and
 `Run.file`, gives `Run.result`.
 
+**Provenance.** Each declaration of an object or function records its
+provenance (`DeclLoc.provenance`, docs/AST.md, *Declaration provenance*,
+#194): the SHA-256 of the file read at its identifier's expansion site,
+which is the record's hash of that file, and whether that site is in a
+system header by its include context (a file found through a system root,
+a sibling of one, or the rest of a file after `#pragma GCC
+system_header`), so a consumer can tell which declarations came from
+which pinned header. The literal of `include_c` keeps it exactly.
+
 **The expected record** of the primary file `f.c` of manifest `M.json` is
 `M.records/f.c.json`, checked in. Only the update command writes it:
 
@@ -472,7 +481,12 @@ declaration, and a system header that expands predefined macros
 (`__SIZE_TYPE__`) or the program's is one. `#pragma GCC system_header` in
 a header that is not found as a system header does not make it one here
 (GCC treats the rest of that file as one); the preprocessors pass it on
-only as the flag of the tokens after it.
+only as the flag of the tokens after it. For its own reporting by
+profile class, a consumer can read each declaration's system-header
+context in its provenance (`DeclLoc.provenance`, docs/AST.md,
+*Declaration provenance*): that of its identifier's expansion site, which
+on the built-in route does include the rest of a file after `#pragma GCC
+system_header`.
 
 | class | rejects | macros |
 |---|---|---|

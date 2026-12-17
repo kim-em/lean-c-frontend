@@ -586,7 +586,10 @@ declare, instead.
   *The output*). Line numbers and file names are the original ones, from
   the line markers. Token ranges (`Syntax.Token.stop`) are likewise
   ranges in the preprocessed text; only `--cpp=internal` gives ranges in
-  the original files (`Frontend.TokenOrigins.spelling?`).
+  the original files (`Frontend.TokenOrigins.spelling?`). Declaration
+  provenance (docs/AST.md, *Declaration provenance*) likewise has no file
+  hashes, and its system-header context comes from the line markers
+  (`origin` `marker`).
 
 ## Feature queries
 
@@ -1163,7 +1166,15 @@ from the source, of the outermost macro name for a token produced by
 macro replacement) instead of its column in the text. Every lexer, parser
 and elaborator diagnostic located at a token produced by macro replacement
 gets that token's expansion chain as notes. The file and line are the
-presumed ones, as with the external preprocessor.
+presumed ones, as with the external preprocessor. For declaration
+provenance (docs/AST.md, *Declaration provenance*) it also records, for
+each output token, its expansion site: the file being read when the token
+was written (`FileState.ofid`, the path it was read from, whatever `#line`
+says) and whether that file is a system header by its include context
+(`FileState.sys`: found through a system directory, a quoted sibling of
+a system header, or after `#pragma GCC system_header` or a line marker
+with flag 3), and keeps the bytes of every file read but the standard
+input (`Provenance.sites`, `Provenance.bytes`).
 
 ### Limits
 

@@ -81,6 +81,43 @@ def ofFunction (ft : FunType) (written : Option String := none) : Spelling :=
   { type := written, ret := ft.ret.written, params := if ps.all (·.isNone) then #[] else ps }
 end Spelling
 
+/-- How a declaration's system-header context was decided
+(`DeclProvenance.system`). -/
+inductive SysOrigin where
+  /-- By the built-in preprocessor, from the include context of the file
+  being read at the identifier's expansion site. -/
+  | «include»
+  /-- From the line markers of the preprocessed text (the external
+  preprocessor). -/
+  | marker
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- Where one declaration of an object or function comes from (#194;
+`docs/AST.md`, *Declaration provenance*). Its presumed file and line are
+those of `DeclLoc.loc`, the position of its identifier; for an identifier
+produced by macro replacement, that of the outermost invocation, its
+*expansion site*. -/
+structure DeclProvenance where
+  /-- The expansion site is in system-header context. With the built-in
+  preprocessor (`origin` `include`), the file being read there is a system
+  header by its include context: found through a system directory of the
+  search list, a quoted include of a sibling of a system header, or after
+  `#pragma GCC system_header` or a line marker with flag 3 in it; a header
+  found through `-I` is not one otherwise. With the external one (`origin`
+  `marker`), a line marker with flag 3 entered or returned to the presumed
+  file, or the last line marker before the identifier has flag 3. This is
+  not the token's own system-header flag, which follows its spelling: an
+  identifier spelled in a system header's macro and expanded in a program's
+  file is not in system-header context on the built-in route. -/
+  system : Bool
+  origin : SysOrigin
+  /-- The SHA-256 of the bytes of the physical file being read at the
+  expansion site, whatever `#line` says, as 64 lower-case hexadecimal
+  digits; none when the route has no bytes for it (the external
+  preprocessor, the standard input). -/
+  sha256 : Option String := none
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
 /-- One declaration of an object or function (`GlobalVar.declLocs`,
 `FunctionDecl.declLocs`), with the facts that decide its linkage and
 definition status (C11 6.2.2, 6.9.2). -/
@@ -121,6 +158,11 @@ structure DeclLoc where
   declaration keeps its own; the entity's type has those of its definition,
   or else of its first declaration (`docs/AST.md`, *Typedef names*). -/
   spelling : Spelling := {}
+  /-- Where this declaration comes from (#194): set by the frontend's
+  entry points from the preprocessor's record of the identifier's token;
+  none where no token gave it (an elaborator run on a tree without the
+  tokens). -/
+  provenance : Option DeclProvenance := none
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 /-- What a translation unit provides for a function (C11 6.7.4). -/

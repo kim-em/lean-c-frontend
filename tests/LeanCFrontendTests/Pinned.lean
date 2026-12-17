@@ -315,6 +315,30 @@ def runs : List TestCase :=
      | some d => return if has "inc2/a.h" [d] then none else some d
      | none => return some "no drift reported"]
 
+/-- Declaration provenance in a pinned environment (#194): a header found
+through a system root is a system header, one through another root is not,
+and each declaration's hash is the record's hash of the file it is in, the
+digests shared by `elaborateBytes` on the recorded environment. -/
+def provenance : List TestCase :=
+  [ioCheck "declarations carry the record's file hashes and the roots' system context" do
+     let files := [("src/main.c", "#include <s.h>\n#include <u.h>\nint in_main;\n"),
+                   ("inc/s.h", "int in_sys;\n"), ("inc2/u.h", "int in_user;\n")]
+     let m ← tree files (manifestText.replace "{\"name\":\"inc\",\"package\":\"inc\"}"
+       "{\"name\":\"inc\",\"package\":\"inc\",\"system\":true}")
+     let some r := (← run (← loadM m) "main.c").toOption | return some "no run"
+     let .ok e := r.result | return some "not elaborated"
+     let reads := r.record.events.toList.filterMap fun | .read p h => some (p, h) | _ => none
+     let pv (n : String) := ((e.program.globals.find? (·.name == n)).map (·.declLocs.toList.map (·.provenance))).getD []
+     let want (sys : Bool) (file : String) : List (Option Ast.DeclProvenance) :=
+       [some { system := sys, origin := .include, sha256 := (reads.lookup file).join }]
+     for (n, sys, file) in [("in_main", false, "src/main.c"), ("in_sys", true, "inc/s.h"),
+                            ("in_user", false, "inc2/u.h")] do
+       if (reads.lookup file).join.isNone then return some s!"{file} not read"
+       if pv n != want sys file then return some s!"{n}: {repr (pv n)}"
+     match elaborateBytes r.env r.source r.file with
+     | .ok e' => return if e'.program == e.program then none else some "elaborateBytes differs"
+     | .error _ => return some "elaborateBytes fails"]
+
 def cleanup : TestCase :=
   ioCheck "the temporary directories are removed" do
     for d in ← madeDirs.get do IO.FS.removeDirAll d
@@ -322,6 +346,6 @@ def cleanup : TestCase :=
     return none
 
 def suites : List (String × List TestCase) :=
-  [("pinned environments", manifests ++ paths ++ runs ++ [cleanup])]
+  [("pinned environments", manifests ++ paths ++ runs ++ provenance ++ [cleanup])]
 
 end LeanCFrontendTests.PinnedTests

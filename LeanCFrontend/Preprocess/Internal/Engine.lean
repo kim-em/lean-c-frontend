@@ -210,7 +210,10 @@ def emit (t : Tok) : PPM ω Unit := do
                 trackSpellFiles := st.trackSpellFiles.push (packSpell t.ofile t.origin),
                 trackSpellBegs := st.trackSpellBegs.push t.obeg,
                 trackSpellEnds := st.trackSpellEnds.push t.oend,
-                trackOuts := st.trackOuts.push (packOut (w.buf.utf8ByteSize - len) len) }
+                trackOuts := st.trackOuts.push (packOut (w.buf.utf8ByteSize - len) len),
+                trackSites := st.trackSites.push (match st.files.back? with
+                  | some f => 2 * (f.ofid + 1) + (if f.sys then 1 else 0)
+                  | none => 0) }
   checkOutput (some t)
   flushDeferred
 
@@ -1676,7 +1679,9 @@ partial def pushFile (path key : String) (bytes : ByteArray) (sys : Bool) (idx :
   let f : FileState := { src, lp := { pos := 0, line := 1 }, fid, ofid := fid, path, key, sys,
                          dirIdx := idx, kind }
   modify fun st => { st with files := st.files.push f, line := #[], lineIdx := 0,
-                             w := st.w.enter st.names fid sys }
+                             w := st.w.enter st.names fid sys,
+                             trackBytes := if st.cfg.track then st.trackBytes.insert fid bytes
+                               else st.trackBytes }
   checkOutput none
 
 /-- `#embed` (C23 6.10.4): the bytes of the resource as a comma-separated

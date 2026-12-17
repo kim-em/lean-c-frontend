@@ -707,11 +707,16 @@ Not yet complete, and what remains for each:
   in two checkouts (`tests/embed/run.sh`: byte-identical literals, drift
   reports on fresh and incremental builds, cache restore refused after a
   drift, as a dependency, outside Lake, at two thread counts). Typedef
-  names as a stable AST field (#193). Still to come: declaration
-  provenance with header hashes (#194), which the milestone's exit
-  criteria need: it builds on the token spans of milestone 17 (whose first
-  slice is #222) and comes in a follow-up PR; and, optionally, the elementwise
-  builtins (#195), with their setting in the manifest.
+  names as a stable AST field (#193). Declaration provenance with header
+  hashes (#194; docs/AST.md, *Declaration provenance*): every declaration
+  of an object or function records whether its identifier's expansion site
+  is in system-header context (from the built-in preprocessor's include
+  context, or from the external one's line markers) and the SHA-256 of the
+  physical file read there, kept exactly by the JSON encoding and the
+  frozen literal (`tests/LeanCFrontendTests/Provenance.lean`, the pinned
+  and embedding tests). With it every exit criterion of the milestone is
+  met except those of the optional elementwise builtins (#195), still to
+  come, with their setting in the manifest.
 
 ## Waiting on
 
@@ -799,6 +804,27 @@ requirement `hardwarefloat`).
   the lakefile pattern passes Lake's and runs it in the package's
   directory. New diagnostics: `pinned.path`,
   `pinned.record-missing`, `pinned.drift`, `pinned.equivalence`.
+- **Declaration provenance** (#194; in place in version 1, from the commit
+  that fixes #194; docs/AST.md, *Objects*, *Declaration provenance*). New:
+  `DeclLoc.provenance : Option DeclProvenance`, with `DeclProvenance`
+  (`system : Bool`, `origin : SysOrigin`, `include` or `marker`, and
+  `sha256 : Option String`), an optional JSON member of a declaration,
+  `"provenance":{"system":B,"origin":"include"|"marker","sha256":S}`
+  (omitted when none, `sha256` omitted when none; the schema has it; a
+  document written before it decodes as declarations without it). It is
+  set by `elaborate`, `elaborateBytes` (and the `IO` and `With` forms),
+  `elaborateFile`, `include_c` and `lean-cfront --emit=json`, from the
+  identifier's token (the new `Frontend.annotateProvenance`), and is none
+  after `Elab.elaborate` alone. `system` is the expansion site's
+  system-header context: unlike `Token.sysHeader` it does not follow a
+  token's spelling, and unlike the profiles' rule (`Syntax.systemFiles`)
+  it counts the rest of a file after `#pragma GCC system_header` on the
+  built-in route. `sha256` is the SHA-256 of the raw bytes of the file the
+  preprocessor read there, whatever `#line` says; none with
+  `--cpp=external` and for the standard input. The built-in
+  preprocessor's `Provenance` has two new fields, `sites` and `bytes`
+  (`Provenance.site?`). `LeanCFrontend.Sha256` is about four times faster,
+  with the same digests (now tested against known answers).
 - **Typedef names are a stable field** (#193; in place in version 1, from
   the commit that fixes #193). `QualType.written` is no longer "used only
   in diagnostics": it is the outermost typedef name the type was written
