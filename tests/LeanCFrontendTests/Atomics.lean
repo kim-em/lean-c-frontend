@@ -349,6 +349,20 @@ def writeBackEmitOrder : TestCase :=
         (some (.block #["y", "x", "z"] #[set yL (ic 5), set xL (ic 4), set zL cas,
           .ret (some (add (add (mul (rd zL) 100) (mul (rd yL) 10)) (rd xL)))]))]) "exit 165" }
 
+/-- The write-back fallback evaluates each address once, also one of
+variably modified type, whose `__typeof__` GCC evaluates: `c` is
+incremented once, and `p` exchanged, so 11. -/
+def writeBackEmitVM : TestCase :=
+  { name := "--emit=c's write-back compare-exchange evaluates a variably modified address once",
+    run := pure <|
+      let src := "int f(int n) { int a[2][n]; int (*p)[n] = a, (*q)[n] = a; int c = 0; int (*r)[n];\n" ++
+        "  r = __sync_val_compare_and_swap(++c ? &p : &q, a, a + 1);\n" ++
+        "  return c * 10 + (p == a + 1) + 2 * (r != a); }\n" ++
+        "int main(void) { return f(2); }\n"
+      let (p, ds) := elabSrc src
+      if !ds.isEmpty then some s!"diagnostics: {ds.toList.map (·.message)}"
+      else emitAgrees (rewriteIn unpattern p "f") "exit 11" }
+
 /-- A write-back compare-exchange outside the pattern of
 `__sync_val_compare_and_swap` (decoded JSON could hold one): `--emit=c`
 prints it as a statement expression around that builtin, which writes the
@@ -522,6 +536,7 @@ def elabTests : List TestCase :=
    scaledFetchEmit,
    writeBackEmit,
    writeBackEmitOrder,
+   writeBackEmitVM,
    shape "__c11_atomic_fetch_add on an atomic pointer scales by the pointee's size"
      "int arr[4]; _Atomic(int *) ap = arr; int *f(void) { return __c11_atomic_fetch_add(&ap, 1, 5); }" "f"
      isRMW (·.node matches .atomicRMW (.ptrAdd 4 false true) _ _ true .seqCst),

@@ -1799,12 +1799,14 @@ partial def peNode (e : Expr) : M (String × Bool) := do
       -- old value, written to `expected` in either case; it is strong,
       -- which refines `weak`.
       let pfx := if c.dialect.gnu then "" else "__extension__ "
-      return (pfx ++ "({ __typeof__(" ++ (← addrE obj) ++ ") __lcf_cas_p = " ++ (← addrE obj) ++
-        "; __typeof__(" ++ (← addrE ex) ++ ") __lcf_cas_e = " ++ (← addrE ex) ++
-        -- (`desired` is evaluated before `expected` is read, as the node
-        -- evaluates its operands before the operation.)
-        "; __typeof__(*__lcf_cas_e) __lcf_cas_d = " ++ (← argE d) ++
-        "; __typeof__(*__lcf_cas_e) __lcf_cas_o = *__lcf_cas_e; __typeof__(*__lcf_cas_e) __lcf_cas_r = " ++
+      -- Each operand is evaluated once, into a temporary (`__auto_type`:
+      -- GCC evaluates the operand of a `__typeof__` of variably modified
+      -- type), and `desired` before `expected` is read, as the node
+      -- evaluates its operands before the operation.
+      return (pfx ++ "({ __auto_type __lcf_cas_p = " ++ (← addrE obj) ++
+        "; __auto_type __lcf_cas_e = " ++ (← addrE ex) ++
+        "; __auto_type __lcf_cas_d = " ++ (← argE d) ++
+        "; __auto_type __lcf_cas_o = *__lcf_cas_e; __auto_type __lcf_cas_r = " ++
         "__sync_val_compare_and_swap(__lcf_cas_p, __lcf_cas_o, __lcf_cas_d" ++
         "); *__lcf_cas_e = __lcf_cas_r; (_Bool)(__lcf_cas_r == __lcf_cas_o); })", false)
     let w := if w then "1" else "0"
