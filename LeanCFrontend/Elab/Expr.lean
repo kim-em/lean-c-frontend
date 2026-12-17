@@ -314,7 +314,9 @@ def atomicAssign (x v : AExpr) (pos : SrcPos) : ElabM AExpr := do
   if lockFreeObj (← get) x then
     return mkE (.atomicStore x v .seqCst false) vt .rvalue pos
   let some lay ← layoutOf? x.ty.ty | fail pos "expr.incomplete" "assignment to an object of incomplete type"
-  if (← getFn).isNone then fail pos "expr.not-constant" "assignment outside a function"
+  -- Outside a function, the node of a lock-free object (`fileScopeObj` in
+  -- `Body.lean`, #62).
+  if (← getFn).isNone then return mkE (.atomicStore x v .seqCst false) vt .rvalue pos
   let (lit, tmp) ← valueTemp v pos
   let c ← libatomicCall "__atomic_store"
     #[← sizeArg lay.size pos, voidAddr x, voidAddr lit, orderArg .seqCst pos] pos
