@@ -962,9 +962,10 @@ left:
   operand size` node, whose `size` is that expression (6.5.3.4p2),
   evaluated at run time, and `operand` the type (*Operators*); the operand of `sizeof expr` is
   evaluated (as `(void)` in a comma before the size) unless it is a named
-  object, or `*p` or `(*p)[0]` for a named pointer `p` (whose evaluation
-  would only read `p`: `int (*p)[n] = malloc(sizeof *p)` is the common
-  idiom). An operand
+  object, or `*p` or `(*p)[0]` for a named pointer `p` that is not
+  volatile (whose evaluation would only read `p`: `int (*p)[n] =
+  malloc(sizeof *p)` is the common idiom; reading a volatile `p` is a side
+  effect, which GCC performs too). An operand
   of `typeof` of variably modified type is evaluated the same way, with the
   declaration's bounds (C23 6.7.2.5p2). `_Alignof` and `_Alignas` of a type
   name are constant and evaluate nothing; at file scope, such a type name,
@@ -1031,6 +1032,13 @@ no `goto` or `switch` label jumps into the scope of one (6.8.6.1p1,
 6.8.4.2p2), each jump out of the scope of variable length arrays is
 wrapped in the `vlaExit` that frees exactly them, and each body that
 allocates them ends with its `vlaFree`.
+
+A typedef of variably modified type that sets no bound of its own
+(`typedef Row Alias;`, `typedef Row *P;`, for a variable length array
+typedef `Row`) has no statement: it evaluates nothing, and the AST has no
+typedefs. The elaborator still rejects a jump into its scope
+(`stmt.jump-into-vm-scope`, 6.8.6.1p1 and 6.8.4.2p2 apply to every
+identifier of variably modified type), so no program has one.
 
 A function type has no bounds: the variably modified parameter types of a
 prototype or definition are recorded in the `FunctionDecl.type` with every
@@ -2983,7 +2991,11 @@ the layouts are those of the original.
   (*a_in) / sizeof (*a_in)[0];` (C evaluated the expression once, on
   entry), then declares `T a = a_in;`. Printing that output again
   recognises such bounds and prints them the same way, so the output is a
-  fixed point. `va_start` names the incoming parameter. A K&R parameter of
+  fixed point. The incoming parameter is not `volatile` (so that `sizeof
+  (*a_in)` does not read it), and the parameter declared in the body has
+  the declared type; the declarators of later parameters refer to the
+  incoming one, a volatile one through a volatile lvalue, `(*(__typeof__
+  (a_in) volatile *)&a_in)`, so that the access stays volatile. `va_start` names the incoming parameter. A K&R parameter of
   variably modified type is printed as an incoming pointer to an
   incomplete array (`int (*p_in)[]`), or, when more than one dimension is
   variable, as `void *p_in` (a pointer to a function as `void (*)()`,
@@ -3234,7 +3246,11 @@ static data, and every function body, under the normalisation above:
   `(w * B) / B` with `w` the parameter's bound and `B` the same
   side-effect-free expression twice. Any other local initialised from a
   parameter (`int (*q)[(++hits, n)] = p`, or `int (*q)[n] = p`) is listed
-  as written;
+  as written. The local's qualifiers must be the parameter's, except that
+  a volatile local may stand for a parameter that is not (the output's
+  incoming parameter of a volatile one) when every other reference to the
+  parameter is a volatile view of it, `*(volatile T *)&P`: the parameter is
+  then listed volatile, and those views as the parameter;
 - a subscript is listed as `*` of its operand (`(* (ptr+ a i))`), and a
   `for` without its first clause, whose statements are listed in the
   block before it; a `pragma` statement as `pragma "text"`, where it is,

@@ -140,7 +140,9 @@ partial def trivialSizeofOperand (e : AExpr) : Bool :=
   | _ => false
 partial def trivialSizeofPointer (p : AExpr) : Bool :=
   match p.node with
-  | .conv .lvalue x _ _ => (x.node matches .var _)
+  -- Reading a volatile pointer is a side effect (C11 5.1.2.3p2), which
+  -- the operand's evaluation keeps (#141).
+  | .conv .lvalue x _ _ => (x.node matches .var _) && !x.ty.quals.volatile
   | .conv .arrayDecay x _ _ => trivialSizeofOperand x
   | .ptrAdd a i _ _ | .vmPtrAdd a i _ _ => (i.node matches .intConst 0) && trivialSizeofPointer a
   | _ => false
@@ -387,8 +389,8 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
     -- The operand of variable length array type is evaluated (6.5.3.4p2):
     -- its value is not needed, but its evaluation may have side effects or
     -- be undefined (`sizeof a[3]`). Evaluating a named array does nothing;
-    -- nor, but for reading the pointer, does `*p`, which is not evaluated,
-    -- for the idiom `int (*p)[n] = malloc(sizeof *p)` (and the dimensions
+    -- nor, but for reading the pointer, does `*p`, which is not evaluated
+    -- unless the pointer is volatile, for the idiom `int (*p)[n] = malloc(sizeof *p)` (and the dimensions
     -- --emit=c prints, `sizeof (*p)[0]`).
     if let some sz ← vmSizeOf? x.ty l.pos then
       let sz := mkE (.vlaSizeof x.ty sz) sz.ty .rvalue l.pos
@@ -2811,7 +2813,13 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     | none => bindOrdinary name (.typedef (d.type.withWritten (some name)))
     -- A variably modified typedef's bounds are evaluated here, once
     -- (6.7.8p3).
-    return ← declBounds db pos
+    let out ← declBounds db pos
+    -- One that sets no bound (`typedef Row Alias;`) leaves no statement,
+    -- but its scope begins here all the same: no jump may enter it
+    -- (6.8.6.1p1, 6.8.4.2p2; #150).
+    if db.all (·.1.isEmpty) && (← getFn).isSome && (← isVMM d.type.ty) then
+      pushLive (← freshName "__vm_typedef") false
+    return out
   -- C11 6.7.6.2p2: an identifier of variably modified type has no
   -- linkage.
   let vmLinkage : ElabM Unit :=

@@ -751,6 +751,13 @@ requirement `hardwarefloat`).
   schema. Documents written before this commit also say version 1 but may
   have the older shapes listed below: regenerate them. Until release tags
   exist, pin a commit of `main` at or after this one.
+- Variably modified types (#141, #150; no AST change): `sizeof *p` (and
+  `sizeof (*p)[0]`) of a variable length array now evaluates its operand
+  when the pointer `p` is volatile, since reading it is a side effect, as
+  GCC does; and a jump into the scope of a typedef of variably modified
+  type that sets no bound of its own (`typedef Row Alias;`) is now rejected
+  (`stmt.jump-into-vm-scope`), as is one into any other variably modified
+  identifier's. Such a typedef still has no statement in the AST.
 - Declaration points (#60; no new constructor, JSON stays at version 1):
   every automatic object declared without an initialiser now has a
   `Stmt.init name #[]` statement where it is declared (C17 6.8p3). Before,

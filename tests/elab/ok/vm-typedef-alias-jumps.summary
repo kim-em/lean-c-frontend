@@ -1,0 +1,2 @@
+function f: int (int), external linkage, external definition
+function g: int (int, int), external linkage, external definition

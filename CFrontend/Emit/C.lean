@@ -1610,6 +1610,13 @@ partial def peNode (e : Expr) : M (String × Bool) := do
       match x.node with
       | .ptrAdd p i _ false | .vmPtrAdd p i _ false => return ← wrap ((← pe p).1 ++ "[" ++ (← pe i).1 ++ "]")
       | _ => pure ()
+    -- A volatile access to a local of variably modified type, `*(volatile
+    -- T *)&v` (the split parameters' in later parameters' declarators): the
+    -- type is spelled with `__typeof__`, which adds no bounds.
+    if let .conv _ (.mk (.addrOf v@(.mk (.var (.local _)) vt _ _)) _ _ _) _ _ := x.node then
+      if e.ty.quals.volatile && !vt.quals.volatile && vt.ty.isVM && e.ty.ty == vt.ty then
+        let n := (← pe v).1
+        return (s!"(*(__typeof__ ({n}) volatile *)&{n})", false)
     wrap ("*" ++ (← pe x).1)
   | .addrOf x =>
     -- `(T)(&f)`, as the cast of `&f` the output elaborates to prints.
@@ -2754,7 +2761,14 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       for bn in bs do
         if let some (_, e) := entry[bn]? then
           own := own.insert bn ("(" ++ (← withReader (fun c => { c with locals := subst, sizeOfBound := sizes, inDecl := true }) (top e)) ++ ")")
-      ps := ps.set! k (tyDecl { c with locals := own } p.var.type (printedName k))
+      -- A split parameter's incoming copy is not volatile, so that the
+      -- body's `sizeof (*a_in)`, which sets its bounds, does not read it
+      -- (the operand of `sizeof` reads a volatile pointer, #141); the
+      -- parameter itself, declared in the body, is.
+      let inTy := if split k then
+          match p.var.type with | .mk t q w => QualType.mk t { q with volatile := false } w
+        else p.var.type
+      ps := ps.set! k (tyDecl { c with locals := own } inTy (printedName k))
       for bn in bs do
         if let some d := dimOf.dimDesignator p.var.type.ty bn (printedName k) then
           sizes := sizes.insert bn d
@@ -2771,6 +2785,13 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
         if let some (_, e) := entry[bn]? then
           for nb in Elab.VLA.boundsIn #[.expr e] do droppedBounds := droppedBounds.insert nb
       if split k then
+        -- In the declarators of later parameters, the parameter is the
+        -- incoming one; a volatile one is read through a volatile lvalue,
+        -- so that the access stays volatile (`Normal.simp` reads it back
+        -- as the parameter).
+        let pin := printedName k
+        subst := subst.insert p.var.name
+          (if p.var.type.quals.volatile then s!"(*(__typeof__ ({pin}) volatile *)&{pin})" else pin)
         let inc := mkE (.var (.local s!"{p.var.name}#in")) p.var.type .lvalue
         inBody := inBody ++ (← entryInit p.var (mkE (.conv .cast (mkE (.conv .lvalue inc false false) p.var.type.unqual) true false)
           p.var.type.unqual)).map (none, ·)
