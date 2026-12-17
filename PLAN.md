@@ -490,11 +490,14 @@ GNU extensions required for glibc and common code:
     an object of the enclosing block (a compound literal, as in an
     inline-only body passing `*(p = &(const float){1})` and later
     reading `*p`) would have its lifetime shortened when the selected
-    lowering puts it inside a new block (a statement-expression
-    template), so `--emit=c` refuses exactly that case with a
-    diagnostic, as it does the parameter-bound case. A lowering that adds
-    no block around the operand (an unflagged helper call) keeps the
-    literal in its block and is not refused. Any other operand, with or without side
+    lowering moves the literal itself into a shorter-lived block (a
+    statement-expression template printing it inline, as the `const`
+    case is, `docs/AST.md`), so `--emit=c` refuses exactly that case with
+    a diagnostic, as it does the parameter-bound case. A literal the
+    printer hoists to a local of its original block (the ordinary
+    block-scope case, `docs/AST.md`), or a lowering that adds no block
+    (an unflagged helper call), keeps its lifetime and is not refused; a
+    fixture checks that the hoisted case still emits C. Any other operand, with or without side
     effects, round-trips, conditional evaluation included
     (`c && __builtin_elementwise_minimum(x++, y)`). Printing a node as a
     template with more sequencing than its tag (`bare` as `wrapped`,
@@ -1435,7 +1438,12 @@ for this repository go under `tests/` (Apache-2.0).
      `verified_extern`'s `clang` level uses, also followed by the
      Clang bundled with the pinned Lean toolchain at that level's pinned
      flags, since that level compiles the printed frozen AST with it (a
-     `[from verified_extern]` request).
+     `[from verified_extern]` request). That level prints the
+     post-intake AST, which pruning changes, so the shared test profile
+     is pinned and this suite includes post-intake fixtures (an AST
+     with unused system-header definitions pruned); the end-to-end check
+     through the facet stays downstream in `verified_extern`, so this
+     repository gains no reverse dependency.
 
    The observations (stdout and exit code) must be permitted by the
    interpreter's set, and must agree among GCC, the core (where it runs)
@@ -1848,9 +1856,25 @@ work in other repositories, so they take priority within its plan.
       - #192 (round 21): `__has_embed` checks unsupported parameters
         (`NOT_FOUND`) before the resource's bytes, and replay keeps that
         order;
-      - #195 (round 21): a moved flagged bound whose result could be
-        folded uses the `volatile`-result helper, keeping the `bare` tag,
-        not the wrapper;
+      - #195 (round 21, scoped in round 22): in a definition that may
+        reference a static helper, a moved flagged bound whose result
+        could be folded uses the `volatile`-result helper, keeping the
+        `bare` tag, not the wrapper; the inline-only case keeps the
+        in-place lowering, and its fixture checks the flag survives;
+      - #195 (round 22): the Testing 6 readback keeps dialect, target and
+        feature settings but not forced includes and other preprocessing
+        inputs already applied (`-include pre.h` defining a static would
+        be redefined);
+      - #192 (round 22): which context controls dialect leniency (the
+        pragma's per-token bit) and which controls pruning and profile
+        exemptions (the occurrence role), with the pragma fixture
+        checking `sizeof(void)` after the pragma under `-std=c17`;
+      - #192 (round 22): the update command writes a record for any unit
+        that preprocesses, even if elaboration fails, so the case-range
+        precedence can be exercised;
+      - #195 (round 22): name the elementwise builtin's per-tag operand
+        order as the exception in the per-kind sequencing contracts
+        (here and `docs/AST.md`);
       - #195 (round 21): the Testing 6 round-trip options where emission
         loses a profile exemption (a system-header asm label under
         `--reject=asm-label`), keeping same-profile checks for the
