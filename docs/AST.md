@@ -5063,14 +5063,19 @@ which `tests/json/run.sh` checks is up to date):
   `value`), `exchange` (`fn`, `ptr`, `val`, `size`, `order`, `temp`,
   `tmp`), `compareExchange` (`fn`, `ptr`, `expected`, `desired`, `size`,
   `success`, `failure`, `temp`), `rmwLoop` (`load`, `cas`, `op`, `obj`,
-  `val`, `fetchOld`, `order`, `size`, `byElements`, the optional
-  `orderTmp`, `ptrTmp` and `valTmp`, `old`, `new`), `syncCas` (`obj`,
+  `val`, `fetchOld`, `order`, `size`, `byElements`, `orderTmp`, present
+  exactly when the order is `runtime`, the optional `ptrTmp` and
+  `valTmp`, `old`, `new`), `syncCas` (`obj`,
   `old`, `new`, `writeBack`, `temp`, and optionally `lib`, with `size`,
   `fn` and `temp`), `syncValLoop` (`load`, `cas`, `ptr`, `desired`,
   `size`, the optional `desiredTmp`, `tmp`, `eq`), `unseq` (`ops`, each
   with `e` and an optional `tmp`, and `inner`) or `withPre` (`pre`,
   `inner`); a function (`fn`, `load`, `cas`) is an object with `fn` (a
-  variable reference), `declared` and `called`, and an order is an
+  variable reference), `declared` and `called` (the type its declaration
+  has, and its prototype in the libatomic ABI, which the call has), and
+  `generated` (a boolean: whether the calls of it that lowering makes
+  have the AST's `generated` flag, as those of `Ast.generatedHelpers` do,
+  *Calls the lowering generates*), and an order is an
   object of `kind` `const` (with `order`) or `runtime` (with `e`);
 - the kind `offsetof`, with members `operand` (the type), `designators`
   (each `kind` `member` with `name` and `path`, of `composite` and

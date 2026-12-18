@@ -749,9 +749,17 @@ partial def decAtomic (j : Json) : DecM AtomicLowering := do
     return .compareExchange (← fn "fn") (← e "ptr") (← e "expected") (← e "desired") (← nat "size")
       (← ord "success") (← ord "failure") (← str "temp")
   | "rmwLoop" =>
+    let o ← ord "order"
+    let ot ← optStr fs "orderTmp"
+    -- The order's temporary, exactly when the order is known only at run
+    -- time (`LowerAtomic.rmwLoop` computes it once into `orderTmp`).
+    match o, ot with
+    | .runtime _, none => fail "a read-modify-write loop with a run-time order has no \"orderTmp\""
+    | .const _, some _ => fail "a read-modify-write loop with a constant order has an \"orderTmp\""
+    | _, _ => pure ()
     return .rmwLoop (← fn "load") (← fn "cas") (← fld fs "op" decRMWOp) (← e "obj") (← e "val")
-      (← fld fs "fetchOld" decBool) (← ord "order") (← nat "size") (← fld fs "byElements" decBool)
-      (← optStr fs "orderTmp") (← optStr fs "ptrTmp") (← optStr fs "valTmp") (← str "old") (← str "new")
+      (← fld fs "fetchOld" decBool) o (← nat "size") (← fld fs "byElements" decBool)
+      ot (← optStr fs "ptrTmp") (← optStr fs "valTmp") (← str "old") (← str "new")
   | "syncCas" =>
     let lib ← fldD fs "lib" none fun j => do
       let ls ← fields j "a libatomic compare-exchange" #["size", "fn", "temp"]

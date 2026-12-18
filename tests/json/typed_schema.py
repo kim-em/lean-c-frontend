@@ -211,9 +211,14 @@ def derive(ast):
             low("exchange", fn=libfn, ptr=ex, val=ex, size=nat, order=order, temp=st, tmp=st),
             low("compareExchange", fn=libfn, ptr=ex, expected=ex, desired=ex, size=nat, success=order,
                 failure=order, temp=st),
+            # With a constant order, no `orderTmp`; with one known only at run
+            # time, its temporary `orderTmp` (`LowerAtomic.rmwLoop`).
             opt(low("rmwLoop", load=libfn, cas=libfn, op={"$ref": "#/$defs/rmwOp"}, obj=ex, val=ex,
-                    fetchOld=bo, order=order, size=nat, byElements=bo, orderTmp=st, ptrTmp=st, valTmp=st,
-                    old=st, new=st), "orderTmp", "ptrTmp", "valTmp"),
+                    fetchOld=bo, order=order["oneOf"][0], size=nat, byElements=bo, ptrTmp=st, valTmp=st,
+                    old=st, new=st), "ptrTmp", "valTmp"),
+            opt(low("rmwLoop", load=libfn, cas=libfn, op={"$ref": "#/$defs/rmwOp"}, obj=ex, val=ex,
+                    fetchOld=bo, order=order["oneOf"][1], size=nat, byElements=bo, orderTmp=st, ptrTmp=st,
+                    valTmp=st, old=st, new=st), "ptrTmp", "valTmp"),
             opt(low("syncCas", obj=ex, old=ex, new=ex, writeBack=bo, temp=st,
                     lib={"type": "object", "properties": {"size": nat, "fn": libfn, "temp": st},
                          "required": ["size", "fn", "temp"], "additionalProperties": False}), "lib"),

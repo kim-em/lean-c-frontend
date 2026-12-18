@@ -144,6 +144,26 @@ def ownFormat : TestCase :=
         else none
       | _, _ => some "does not elaborate" }
 
+/-- A read-modify-write loop whose order is known only at run time has
+the order's temporary (`orderTmp`), which the decoder requires. -/
+def rmwOrderTmp : TestCase :=
+  { name := "the typed decoder requires a run-time order's temporary",
+    run := pure <| match typeSource env
+        "_Atomic __int128 x;\n__int128 f(int o) { return __atomic_fetch_add(&x, 1, o); }\n" with
+      | .error _ => some "does not type"
+      | .ok t =>
+        let j := TypedSource.JsonCodec.encodeString t.program
+        match j.splitOn "\"orderTmp\":" with
+        | [pre, post] =>
+          -- Without the member (its string value and the comma after it).
+          let rest := (post.dropWhile (· != ',')).drop 1
+          let without := pre ++ rest.toString
+          if (TypedSource.JsonCodec.decodeString j).toOption.isNone then some "the encoding does not decode"
+          else if (TypedSource.JsonCodec.decodeString without).toOption.isSome then
+            some "a run-time order without its temporary decodes"
+          else none
+        | ps => some s!"{ps.length - 1} orderTmp members" }
+
 /-- `lower (typeSource ...)` is `elaborate`'s program (the theorem
 `elaborate_lower`, exercised), compared by its JSON. -/
 def lowers : TestCase :=
@@ -290,6 +310,24 @@ def traversals : TestCase :=
         if count true != (2, 2) then some s!"source traversal counts {count true}"
         else if count false != (1, 1) then some s!"evaluation traversal counts {count false}"
         else none }
+
+/-- The source traversal visits the operands of an atomic compound
+assignment and of an atomic builtin as written, once each, and not again
+in the operation typing resolved (which holds them too). -/
+def atomicSourceOperands : TestCase :=
+  { name := "the source traversal visits atomic operands once",
+    run := pure <| match typeSource env
+        ("int g(void);\n_Atomic int x, y; int z;\n" ++
+         "void f(void) { x += g(); x += (y -= g()); y++; __atomic_fetch_add(&z, g(), 5); }\n") with
+      | .error _ => some "does not type"
+      | .ok t =>
+        let calls := t.program.functions.foldl (init := 0) fun acc d => match d.body with
+          | some b => TypedSource.foldSrcS (fun n (e : TypedSource.Expr) => match e.rawNode with
+              | .call .. => n + 1
+              | _ => n) (fun n _ => n) acc b.body
+          | none => acc
+        -- `g()` is written three times.
+        if calls != 3 then some s!"the source traversal visits {calls} calls" else none }
 
 /-! The programs these fixtures lower to, as the elaborator before the
 split gave them (`lean-cfront --emit=decls` built at a7f1831, before
@@ -837,7 +875,7 @@ example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts
 def suites : List (String × List TestCase) :=
   [("typed source tree", [parens, spans, sizeofOperands, constructs, typedefNames, roundTrip, ownFormat,
       lowers, noLoweringDiagnostics, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
-      traversals, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicAccesses, atomicBuiltins,
+      traversals, atomicSourceOperands, rmwOrderTmp, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicAccesses, atomicBuiltins,
       sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce])]
 
 end LeanCFrontendTests.TypedSourceTests

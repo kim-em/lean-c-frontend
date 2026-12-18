@@ -353,13 +353,16 @@ partial def foldSrcE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → �
   | .offsetof _ _ xs _ => xs.foldl r acc
   | .typesCompatible _ _ ab bb _ => bb.foldl (fun acc (_, x) => r acc x) (ab.foldl (fun acc (_, x) => r acc x) acc)
   | .generic c x _ os i => (os.extract i os.size).foldl r (r ((os.extract 0 i).foldl r (r acc c)) x)
+  -- An atomic builtin has its operands in the operation typing resolved
+  -- alone (its `args` are empty, `Elab.atomicCallE`), as an `atomicOp`
+  -- does; an atomic compound assignment is visited as written, `lhs` and
+  -- `rhs`, which its `AtomicLowering` holds again (that is `foldE`'s).
   | .builtinCall _ args un (.atomic a) => a.operands.foldl r (un.foldl r (args.foldl r acc))
   | .builtinCall _ args un _ => un.foldl r (args.foldl r acc)
-  | .atomicCompound _ l rhs a =>
-    let acc := match rhs with
-      | some x => r (r acc l) x
-      | none => r acc l
-    a.operands.foldl r acc
+  | .atomicCompound _ l rhs _ =>
+    match rhs with
+    | some x => r (r acc l) x
+    | none => r acc l
   | .atomicOp a => a.operands.foldl r acc
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. | .labelAddr .. => acc

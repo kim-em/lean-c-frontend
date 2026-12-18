@@ -9406,41 +9406,137 @@
               "type": "boolean"
             },
             "order": {
-              "oneOf": [
-                {
-                  "type": "object",
-                  "properties": {
-                    "kind": {
-                      "const": "const"
-                    },
-                    "order": {
-                      "$ref": "#/$defs/memOrder"
-                    }
-                  },
-                  "required": [
-                    "kind",
-                    "order"
-                  ],
-                  "additionalProperties": false
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "const"
                 },
-                {
-                  "type": "object",
-                  "properties": {
-                    "kind": {
-                      "const": "runtime"
-                    },
-                    "e": {
-                      "$ref": "#/$defs/expr"
-                    }
-                  },
-                  "required": [
-                    "kind",
-                    "e"
-                  ],
-                  "additionalProperties": false
+                "order": {
+                  "$ref": "#/$defs/memOrder"
                 }
+              },
+              "required": [
+                "kind",
+                "order"
               ],
-              "description": "TypedSource.AtomicOrder: a constant memory order, or an int expression."
+              "additionalProperties": false
+            },
+            "size": {
+              "$ref": "#/$defs/nat"
+            },
+            "byElements": {
+              "type": "boolean"
+            },
+            "ptrTmp": {
+              "type": "string"
+            },
+            "valTmp": {
+              "type": "string"
+            },
+            "old": {
+              "type": "string"
+            },
+            "new": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "load",
+            "cas",
+            "op",
+            "obj",
+            "val",
+            "fetchOld",
+            "order",
+            "size",
+            "byElements",
+            "old",
+            "new"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "rmwLoop"
+            },
+            "load": {
+              "type": "object",
+              "properties": {
+                "fn": {
+                  "$ref": "#/$defs/varRef"
+                },
+                "declared": {
+                  "$ref": "#/$defs/funType"
+                },
+                "called": {
+                  "$ref": "#/$defs/funType"
+                },
+                "generated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "fn",
+                "declared",
+                "called",
+                "generated"
+              ],
+              "additionalProperties": false
+            },
+            "cas": {
+              "type": "object",
+              "properties": {
+                "fn": {
+                  "$ref": "#/$defs/varRef"
+                },
+                "declared": {
+                  "$ref": "#/$defs/funType"
+                },
+                "called": {
+                  "$ref": "#/$defs/funType"
+                },
+                "generated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "fn",
+                "declared",
+                "called",
+                "generated"
+              ],
+              "additionalProperties": false
+            },
+            "op": {
+              "$ref": "#/$defs/rmwOp"
+            },
+            "obj": {
+              "$ref": "#/$defs/expr"
+            },
+            "val": {
+              "$ref": "#/$defs/expr"
+            },
+            "fetchOld": {
+              "type": "boolean"
+            },
+            "order": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "runtime"
+                },
+                "e": {
+                  "$ref": "#/$defs/expr"
+                }
+              },
+              "required": [
+                "kind",
+                "e"
+              ],
+              "additionalProperties": false
             },
             "size": {
               "$ref": "#/$defs/nat"
@@ -9475,6 +9571,7 @@
             "order",
             "size",
             "byElements",
+            "orderTmp",
             "old",
             "new"
           ],
