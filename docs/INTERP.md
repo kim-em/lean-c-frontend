@@ -438,15 +438,13 @@ and `long long` are distinct (as ISO C says).
 The sequencing rules of `docs/AST.md` are applied as follows.
 
 - **Unsequenced conflicts.** Every memory access of the current full
-  expression is logged (allocation, bit range, read or write; a bit-field
-  access covers only the field's bits, so distinct bit-fields sharing a
-  byte do not conflict, while a bit-field and an access to the structure
-  holding it do). For each
+  expression is logged (allocation, bit range, read or write, and what it
+  stands for: *The same scalar object*, below). For each
   node with unsequenced operands (`arith`, `cmp`, `ptrAdd`, `ptrDiff`,
   `assign`, the compound assignments, and a call's designator and
   arguments), after evaluating the operands the interpreter checks that no
-  two of them access overlapping bytes with at least one write; otherwise
-  `ub unsequenced` (C11 6.5p2).
+  two of them access the same scalar object with at least one write;
+  otherwise `ub unsequenced` (C11 6.5p2).
 - **Stores.** The store of an assignment, compound assignment, `++` or
   `--` is checked against the *writes* of its operands that are not
   sequenced before the operand's value: a write followed by a sequence
@@ -461,6 +459,116 @@ The sequencing rules of `docs/AST.md` are applied as follows.
   caller's log.
 - Each full expression (expression statement, controlling expression,
   `return` value, initialisation) starts a new log.
+
+### The same scalar object
+
+C17 6.5p2 makes unsequenced accesses undefined only when they are to the
+same scalar object, one of them a side effect. Overlapping bytes are not
+enough: the members of a union are distinct objects that overlap
+(6.2.5p20, 6.7.2.1p6). The interpreter is the oracle of
+lean-verified-c-compiler's differential tests, so it decides "the same
+scalar object" by that compiler's rule (`Touch.Same` in
+`VerifiedCCSpec/C/Expr.lean`), pinned at the compiler's commit
+`ddef91282` (decision 61, issue #156): the byte rule of its
+[PR #192](https://github.com/kim-em/lean-verified-c-compiler/pull/192)
+(`Touch.repr`), the complex clauses of its
+[PR #167](https://github.com/kim-em/lean-verified-c-compiler/pull/167)
+(`TouchKind`) and the bit-level bit-field footprints of its
+[PR #217](https://github.com/kim-em/lean-verified-c-compiler/pull/217).
+The definitions that classify lvalues are ported close to line for line
+(`Interp/Touch.lean`), and the rest is re-expressed there
+(`AccessForm.same`). `tests/interp/touch_rule.py COMPILER_CHECKOUT [REV]`
+checks that the port matches the compiler at the pinned commit and that
+none of the definitions involved has changed since.
+
+Each access stands for touches of the compiler's semantics:
+
+- A scalar read or store through an lvalue is one touch of its bytes,
+  marked *representation* when the lvalue may access the representation
+  of another object (`lvRepr`, from its syntax): not a variable, a
+  compound literal, a member access (`.`, `->`) unless its structure or
+  union is reached through a converted pointer (`((union u *)&x)->c`,
+  `memberBaseCast`), an element of an array one of these designates
+  (`u.b[1]`, `*u.b`, `*(&u.b[0] + 1)`), `*&e`, or such a pointer through
+  conditionals, comma expressions, assignments, `+ 0` and
+  qualifier-only conversions; everything else, a dereferenced pointer in
+  particular (`*(unsigned char *)&x`, `*q`), is a representation access.
+  The touch's *kind* is *whole* for an access of complex type, *part* for
+  `__real__` or `__imag__` (`isPartLv`), or for a floating access whose
+  bytes have the effective type of a complex object of that floating type
+  (*Stricter than the compiler*), and *plain* otherwise.
+- A bit-field access is one touch of the field's bits, apart from the
+  bytes, not a representation access.
+- A whole read or store of a structure or union (and the byte copies, read
+  and write, of an atomic object by the generic atomic builtins) touches
+  each of its bytes and each of its bits as a representation
+  (`aggTouches`, `aggBits`, `aggBitWrites`). The zero and string steps of
+  an initialisation touch each byte and bit (`byteWrites`, with bits:
+  *Stricter than the compiler*), or each whole complex object of a complex
+  subobject or array of them (`zeroWrites`, logged as one entry for the
+  whole array, `AccessForm.wholeArray`, so that checking stays linear); a
+  store step is a plain, non-representation touch of its subobject. Accesses made by libc functions are inside the
+  call, never in the caller's log; other accesses through a pointer are
+  representation touches.
+
+Two touches of one allocation are to the same scalar object when they
+cover the same bytes with the same size (and both or neither are whole
+complex objects), when one is a one-byte representation touch inside the
+other, or when one is a whole complex object and the other a part at one
+of its halves; two bit-field touches when they cover the same bits; and
+a structure's or union's byte and bit touches meet any access they
+overlap. So, with `union u { unsigned i; unsigned char b[4]; char c; } g;`:
+
+- defined: `((g.i = 2) != 0) + g.c`, `+ g.b[1]`, `(g.c = 1) + g.i`,
+  `g.i = (g.c = 1)`, an `int` member with an overlapping `short` one,
+  a bit-field with an overlapping scalar member, and (a model choice of
+  the compiler's) a bit-field store with a character read of its byte
+  through a pointer;
+- undefined: `((g.i = 2) != 0) + *((unsigned char *)&g.i + 1)`,
+  `(g.c = 1) + g.c`, members of the same size at the same offset
+  (`union { int i; unsigned v; }`), bit-fields of a union with the same
+  first bit and width, a whole-structure store with a read of one of its
+  members (`f(x = y, x.a)`), and `z + (__real__ z = 3.0)`.
+
+#### Stricter than the compiler
+
+The interpreter is an oracle: where the compiler's semantics at
+`ddef91282` misses an undefined behaviour of C17, the interpreter reports
+it, so it is stricter there (reported to lean-verified-c-compiler):
+
+- **Zeroing a structure that holds bit-fields.** The compiler's
+  `litZeroAgg` (and `litZero`, `litString`) record their writes as byte
+  touches only (`byteWrites`), which never meet a bit-field's touch, so on
+  a second evaluation of a compound literal, zeroing an omitted member
+  that holds a bit-field is not in conflict with an unsequenced read of
+  that bit-field through a pointer to the first instance. The
+  interpreter's zero and string steps touch the bits too
+  (`tests/interp/ub/unseq_literal_zero_bitfield.c`).
+- **A part of a complex object through a stored pointer.** The compiler
+  tells a part from its lvalue's syntax (`isPartLv`), so with
+  `double *p = &__real__ z;`, `z + (*p = 3.0)` is a plain `double` touch
+  against a whole one, not a conflict. The interpreter also takes a
+  floating access as one to a part when the bytes it accesses have the
+  effective type of a complex object of that type (a declared complex
+  object, or allocated storage a complex store typed); a union's members
+  have none, so its distinct members stay distinct
+  (`tests/interp/ub/unseq_complex_part_ptr.c`).
+
+`tests/interp/touch_rule.py` lists both (`DEVIATIONS`).
+
+Known imprecisions, shared with the compiler's semantics (its
+docs/C-SEMANTICS.md, *Known imprecisions*):
+
+- A pointer to a declared byte member is a representation access:
+  `unsigned char *q = g.b; ((g.i = 2) != 0) + *q` is undefined here,
+  although C17 defines it, since a pointer value does not record which
+  member it was formed from.
+- A member reached through a pointer loaded from an object (`p->c`) is a
+  member access, whatever `p` points to.
+- Accesses of the same size at the same offset are one object whatever
+  lvalues they come from, and the classification is syntactic, so some
+  spellings that designate a declared member are representation accesses
+  (`*(k ? &g.c : q)`, `*(&g.c + (1 - 1))`).
 
 ### Unspecified orders
 
@@ -492,8 +600,23 @@ expressions of one initialisation (6.7.9p23) — the order is a *choice*.
   matter: when, among the non-trivial leaves, one calls a function that
   is not *pure* (or `__builtin_trap`, which ends the run where a pure
   function's undefined behaviour may end it first), and it or another one
-  has an *effect*. The non-trivial
-  leaves are then permuted; trivial ones keep their place.
+  has an *effect*; or when some leaf touches a member of a union or a
+  bit-field (`touchesUnion`: a `.member` of a union or a `.bitField`
+  node, outside called functions and statement expressions) and a
+  non-trivial one has an effect, a compound literal's initialisation
+  counting as an effect (on its second evaluation a sibling can see it
+  through a pointer to the first instance). Distinct objects that overlap can then
+  be accessed unsequenced without undefined behaviour (*The same scalar
+  object*), and the order shows: with `g.i` 0x100,
+  `(g.c = 5) + (int)(g.i & 0xff)` gives 5 or 10, and both are reported
+  (`tests/interp/progs/unseq_union_orders.c`). The non-trivial
+  leaves are then permuted, with the leaves that touch a union member or
+  a bit-field counted as non-trivial; other trivial ones keep their place.
+  When only the union or bit-field condition holds, only the leaves that
+  may observe another's effect are permuted: not one whose accesses are
+  all to private automatic objects (by name or member) disjoint from
+  those of every leaf with an effect (`privateFootprint`), so that such
+  choices do not use up the runs (`tests/interp/progs/unseq_union_orders_budget.c`).
 - The value expressions of one initialisation are indeterminately
   sequenced, never unsequenced, so any effect among them makes their
   order a choice, with or without a call (`{i++, i++}` gives `{0, 1}` and
@@ -519,10 +642,23 @@ expressions of one initialisation (6.7.9p23) — the order is a *choice*.
   are read-only).
 - These sets are computed as greatest fixed points over the program's
   direct calls.
-- For unsequenced operands, without a call of an impure function, every
-  order gives the same result or every order is undefined (two
-  conflicting accesses are reported whatever the order); without any
-  effect, nothing an order could change is observable.
+- For unsequenced operands, without a call of an impure function and
+  without an access to a member of a union or a bit-field, every order
+  gives the same result or every order is undefined (two conflicting
+  accesses are reported whatever the order); without any effect, nothing
+  an order could change is observable. Two gaps remain, where valid C
+  allows results the interpreter does not report:
+  - Accesses of different sizes, neither of one byte, through pointers
+    into the storage of a union (`int *p = &g.i;`, then
+    `(*(short *)p = 5) + *p`) are distinct objects for the rule, but no
+    union member is written in the expression, so their order is not
+    explored.
+  - The interpreter makes each store at once, when its node is
+    evaluated, so it has none of the orders that lean-verified-c-compiler's
+    semantics allows with deferred stores and early reads (its PR #229):
+    in `g.i = (g.b[1] = 1)` the store to `g.b[1]` comes first, and C17
+    also allows it after the store to `g.i`; in `g.b[g.i++]` the read of
+    `g.b[0]` comes after the increment's store.
 
 Without `--seed`, the runs explore the tree of choices depth-first: each
 run replays a prefix of choices and takes the first alternative after it,

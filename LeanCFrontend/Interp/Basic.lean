@@ -6,6 +6,7 @@ import LeanCFrontend.Ast.Program
 import LeanCFrontend.Float.CView
 import LeanCFrontend.Float.Fenv
 import LeanCFrontend.Ast.Fenv
+import LeanCFrontend.Interp.Touch
 import Std.Data.HashMap
 import Std.Data.HashSet
 
@@ -176,6 +177,10 @@ structure Access where
   /-- Sequenced before the value computation of the expression being
   evaluated (it was followed by a sequence point inside it). -/
   settled : Bool := false
+  /-- Which touches of the compiler's semantics the access stands for
+  (`AccessForm`, `Interp/Touch.lean`): by default, a scalar access through
+  a pointer, a representation access. -/
+  form : AccessForm := .scalar true .plain
   deriving Inhabited, Repr
 
 structure VaState where
@@ -594,18 +599,22 @@ def choose (n : Nat) : M Nat := do
 
 def logAccess (a : Access) : M Unit := modify fun s => { s with log := s.log.push a }
 
-def overlaps (x y : Access) : Bool := x.alloc == y.alloc && x.lo < y.hi && y.lo < x.hi
+/-- Whether two accesses are to the same scalar object (C17 6.5p2), by the
+rule of lean-verified-c-compiler's semantics (`Touch.Same`,
+`AccessForm.same`; docs/INTERP.md, *Sequencing*). -/
+def sameObject (x y : Access) : Bool :=
+  x.alloc == y.alloc && x.form.same x.lo x.hi y.form y.lo y.hi
 
 /-- Two operand evaluations that are unsequenced (log ranges `[a0, a1)` and
-`[b0, b1)`) must not access the same bytes with at least one write
-(C11 6.5p2). -/
+`[b0, b1)`) must not access the same scalar object with at least one write
+(C11 6.5p2, `sameObject`). -/
 def checkUnseq (loc : SrcPos) (r1 r2 : Nat × Nat) : M Unit := do
   let log := (← get).log
   for i in [r1.1:r1.2] do
     let x := log[i]!
     for j in [r2.1:r2.2] do
       let y := log[j]!
-      if (x.write || y.write) && overlaps x y then
+      if (x.write || y.write) && sameObject x y then
         ub "unsequenced" loc
           (if x.write && y.write then "two unsequenced modifications of the same object"
            else "an unsequenced modification and read of the same object")
@@ -616,7 +625,7 @@ def checkStore (loc : SrcPos) (r : Nat × Nat) (st : Access) : M Unit := do
   let log := (← get).log
   for i in [r.1:r.2] do
     let x := log[i]!
-    if x.write && !x.settled && overlaps x st then
+    if x.write && !x.settled && sameObject x st then
       ub "unsequenced" loc "the store of an assignment is unsequenced with a side effect on the same object"
 
 /-- The accesses logged from position `start` on are followed by a
@@ -643,8 +652,10 @@ def isolated (x : M α) : M α := do
 /-! ## Byte access -/
 
 /-- Check an access of `size` bytes at `p` with alignment `align`, log it,
-and return the allocation and offset. -/
-def checkAccess (p : Ptr) (size align : Nat) (write : Bool) (loc : SrcPos) : M (AllocId × Nat) := do
+and return the allocation and offset. `form` is what the access stands for
+in the unsequenced-access check (`AccessForm`). -/
+def checkAccess (p : Ptr) (size align : Nat) (write : Bool) (loc : SrcPos)
+    (form : AccessForm := .scalar true .plain) : M (AllocId × Nat) := do
   match p with
   | .null => ub "null-dereference" loc "access through a null pointer"
   | .int n => ub "invalid-pointer" loc s!"access through the address 0x{String.ofList (Nat.toDigits 16 n)}, which has no provenance"
@@ -664,13 +675,13 @@ def checkAccess (p : Ptr) (size align : Nat) (write : Bool) (loc : SrcPos) : M (
         ub "out-of-bounds" loc s!"access of {size} bytes at offset {o} of '{a.name}', outside its subarray at offsets {lo} to {hi}"
     if ((a.base : Int) + o) % (align : Int) != 0 then
       ub "misaligned-access" loc s!"access requiring alignment {align} at offset {o} of '{a.name}'"
-    logAccess { alloc := id, lo := 8 * o, hi := 8 * (o + size), write }
+    logAccess { alloc := id, lo := 8 * o, hi := 8 * (o + size), write, form }
     return (id, o.toNat)
 
 /-- Narrow the last logged access to the bits `[lo, hi)` of its
-allocation (a bit-field access). -/
+allocation (a bit-field access, `AccessForm.bitField`). -/
 def narrowLastAccess (lo hi : Nat) : M Unit := modify fun s =>
-  { s with log := s.log.modify (s.log.size - 1) fun a => { a with lo := lo, hi := hi } }
+  { s with log := s.log.modify (s.log.size - 1) fun a => { a with lo := lo, hi := hi, form := .bitField } }
 
 def readBytes (id : AllocId) (off n : Nat) : M (Array MByte) := do
   let a ← getAlloc id

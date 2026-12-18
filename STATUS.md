@@ -1033,6 +1033,31 @@ requirement `hardwarefloat`).
   and 6.0 GB); simple properties are linear. A false property gives the
   kernel's "application type mismatch" or `decide`'s "failed to reduce",
   as a stuck one does: check it with `#eval` first.
+- **The interpreter's unsequenced-access rule is lean-verified-c-compiler's**
+  (#156, decision 61; no AST change; from the commit that fixes #156).
+  `--run` now reports `ub unsequenced` only for two unsequenced accesses
+  to the same scalar object, one a store, as the compiler's semantics
+  decides it (`Touch.Same` at the compiler's commit `ddef91282`: its PRs
+  #192, #167 and #217), not for any two overlapping accesses. Newly
+  defined: distinct overlapping members of a union
+  (`((g.i = 2) != 0) + g.c`, `g.i = (g.c = 1)`, an `int` member with a
+  `short` one), a bit-field with an overlapping scalar member, and a
+  bit-field store with a character read of its byte. Still undefined: a
+  one-byte access through a pointer into a wider object
+  (`*(unsigned char *)&g.i`; also, an imprecision shared with the
+  compiler, through a pointer to a byte member), members of the same size
+  at the same offset, a structure store with a read of one of its
+  members, and a part of a complex object with the whole. Where a leaf of
+  an unsequenced operand list touches a union member or a bit-field and
+  one has an effect, both orders are explored, so `--run` may report
+  more observations than before. In two places the interpreter is
+  stricter than the compiler's semantics, reporting undefined behaviour
+  it misses: zeroing a member holding a bit-field (compound literals),
+  and a part of a complex object reached through a stored pointer.
+  docs/INTERP.md, *The same scalar object* (with *Stricter than the
+  compiler*) and *Unspecified orders* (with the two gaps that remain);
+  `tests/interp/touch_rule.py` compares the rule with a later compiler
+  commit.
 - **Kernel proofs of large programs** (#269; from the commit that fixes
   #269; `WellTyped` and the AST are unchanged). `Check.wellTyped_of_isOk
   (by decide +kernel)` on a unit that includes `<lean/lean.h>` (1534

@@ -56,6 +56,7 @@ import LeanCFrontend.Float.Literal
 import LeanCFrontend.Float.Complex
 import LeanCFrontend.Float.X87
 import LeanCFrontend.Interp.Printf
+import LeanCFrontend.Interp.Touch
 import LeanCFrontend.Interp.Run
 import LeanCFrontend.Interp.FlatInit
 import LeanCFrontend.Interp.ConstFold

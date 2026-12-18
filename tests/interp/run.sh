@@ -41,7 +41,9 @@
 # Programs are linked with libatomic, for atomic objects that are not
 # lock-free, and libm (the <fenv.h> functions, before glibc 2.34).
 # A program whose first two lines say `needs-gcc: N` is skipped with GCC
-# older than N. `gcc-flags: FLAGS` on one of its first two lines: GCC
+# older than N. `time-limit: S` on one of its first two lines: the
+# interpreter must give its report within S seconds (default 120), a timing
+# check. `gcc-flags: FLAGS` on one of its first two lines: GCC
 # compiles the original with FLAGS (-frounding-math, for the programs in the
 # scope of `#pragma STDC FENV_ACCESS ON`, which GCC ignores; their --emit=c
 # output needs none).
@@ -115,7 +117,8 @@ for f in "${progs[@]}"; do
     echo "FAIL $name: gcc rejects it:"; head -5 "$TMP/gccerr"; fail=1; continue
   fi
   status=$("${RUNPROG[@]}" "$TMP/prog" "$TMP/gcc.out")
-  timeout 120 "$BIN" $(nocheck "$f") -std="$std" -w --run "$f" > "$TMP/run.out" 2> "$TMP/run.err"; rc=$?
+  tl=$(head -2 "$f" | sed -n 's|.*time-limit: \([0-9]*\).*|\1|p')
+  timeout "${tl:-120}" "$BIN" $(nocheck "$f") -std="$std" -w --run "$f" > "$TMP/run.out" 2> "$TMP/run.err"; rc=$?
   if ! head -c 5 "$TMP/run.out" | grep -q '^run: '; then
     # No report: an elaboration error, a checker failure, a crash or the timeout.
     echo "FAIL $name: $(noreport "$TMP/run.err" $rc)"; fail=1; continue
