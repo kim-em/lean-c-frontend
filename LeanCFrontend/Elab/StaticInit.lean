@@ -101,9 +101,17 @@ partial def hasSideEffects (e : AExpr) : Bool :=
   | .vmPtrCompoundAssign .. | .vmPtrIncDec .. | .vlaBoundExpr .. | .call .. | .builtin .. | .stmtExpr .. => true
   | .atomicLoad .. | .atomicStore .. | .atomicExchange .. | .atomicRMW .. | .atomicCompareExchange ..
   | .atomicFence _ | .atomicSignalFence _ => true
-  | .compoundLit _ steps => steps.any fun
-    | .store _ v => hasSideEffects v
-    | _ => false
+  | .compoundLit _ init => initSideEffects init
+
+/-- Whether initialising from `i` may have a side effect: a value that
+has one, or the assignment of a range temporary. -/
+partial def initSideEffects : TypedSource.Init → Bool
+  | .expr e _ => hasSideEffects e
+  | .rangeValue .. => true
+  | .array es => es.any (initSideEffects ·.init)
+  | .struct ms => ms.any initSideEffects
+  | .union _ x => initSideEffects x
+  | .none | .empty _ | .string .. => false
 
 /-- The side effects of designating the lvalue `x` without accessing it:
 those of its subexpressions, not a volatile access of `x` itself. -/
@@ -638,7 +646,7 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
     | _, [x, y, c] =>
       match b with
       | .overflowP op sg w =>
-        if !c.toAst.effectFree then notC "an overflow predicate whose third operand has side effects"
+        if !(c.toAst s.lowerCtx).effectFree then notC "an overflow predicate whose third operand has side effects"
         match ← evalArith s x, ← evalArith s y with
         | .int vx, .int vy => return .int (Ast.Builtin.overflowPValue op sg w vx vy)
         | _, _ => notC "an overflow predicate of non-integer values"
@@ -914,7 +922,7 @@ partial def toStatic (s : State) (t : QualType) : ITree → StaticM StaticInit
   | .expr e _ _ =>
     match t.ty.nonAtomic with
     | .composite _ | .array .. => throw (e.loc, "init.not-constant", "initializer element is not constant")
-    | _ => return .scalar (← staticScalar s t e).toAst
+    | _ => return .scalar ((← staticScalar s t e).toAst s.lowerCtx)
   | .string units _ =>
     -- The terminating null is stored only if there is room (6.7.9p14).
     match arrayElem t with
@@ -1364,6 +1372,29 @@ partial def toSteps (s : State) (t : QualType) (path : Array SubobjectStep) :
       | some m => toSteps s m.type (path.push (.member c idx)) v
       | none => #[]
     | _ => #[]
+
+/-- The initialiser as written (`TypedSource.Init`) of a resolved
+automatic initialiser, from which lowering makes the steps: a read of a
+range temporary (`shareRangeValue` in `Body.lean`; `temps` maps each to
+the value it holds) is that range's value, which lowering evaluates once,
+at the first element in list order. -/
+partial def ITree.toInit (temps : Std.HashMap String AExpr) : ITree → TypedSource.Init
+  | .none => .none
+  | .empty k => .empty k
+  | .expr e _ k =>
+    match e.node with
+    | .conv .lvalue x _ _ =>
+      match x.node with
+      | .var (.local n) =>
+        match temps[n]? with
+        | some v => .rangeValue n v k
+        | Option.none => .expr e k
+      | _ => .expr e k
+    | _ => .expr e k
+  | .string us k => .string us k
+  | .arr es => .array (es.map fun (lo, hi, x) => .mk lo hi (x.toInit temps))
+  | .struct ms => .struct (ms.map (·.toInit temps))
+  | .uni i x => .union i (x.toInit temps)
 
 /-- Keyed layout-order steps (`toSteps`) in initialiser-list order (C11
 6.7.9p19), the order of the AST (`docs/AST.md`, *Initialisers*): by the

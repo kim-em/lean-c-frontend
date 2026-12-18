@@ -138,7 +138,7 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   | .call f args ft => do e "fn" f; key "args"; wArr args wExpr; key "fnType"; funType ft
   | .builtin b args n fe => do key "b"; wBuiltin b; key "args"; wArr args wExpr; key "name"; wStr n; fenv fe
   | .vaArg ap => e "ap" ap
-  | .compoundLit n init => do key "name"; wStr n; key "init"; wArr init wInitStep
+  | .compoundLit n init => do key "name"; wStr n; key "init"; wInit init
   | .stmtExpr locals body v => do
     key "locals"; wStrs locals; key "body"; wArr body wStmt; key "value"; wOpt wExpr v
   | .atomicLoad x o bf => do e "obj" x; key "order"; wEnum o; buffer bf
@@ -152,6 +152,20 @@ partial def wNode (n : ExprNode) : EncM Unit := do
     if wb then bool "writeBack" true
   | .atomicFence o | .atomicSignalFence o => do key "order"; wEnum o
 
+/-- An initialiser as written (`Init`). -/
+partial def wInit : Init → EncM Unit
+  | .none => kindOnly "none"
+  | .empty k => do kindObj "empty"; key "key"; wNat k; close
+  | .expr e k => do kindObj "expr"; key "e"; wExpr e; key "key"; wNat k; close
+  | .rangeValue t e k => do kindObj "rangeValue"; key "temp"; wStr t; key "e"; wExpr e; key "key"; wNat k; close
+  | .string us k => do kindObj "string"; key "units"; wUnits us; key "key"; wNat k; close
+  | .array es => do
+    kindObj "array"; key "entries"
+    wArr es fun (.mk lo hi x) => do openObj "lo"; wNat lo; key "hi"; wNat hi; key "init"; wInit x; close
+    close
+  | .struct ms => do kindObj "struct"; key "members"; wArr ms wInit; close
+  | .union i x => do kindObj "union"; key "index"; wNat i; key "init"; wInit x; close
+
 partial def wInitStep : InitStep → EncM Unit
   | .store p v => do kindObj "store"; key "path"; wPath p; key "value"; wExpr v; close
   | .zero p => do kindObj "zero"; key "path"; wPath p; close
@@ -161,6 +175,7 @@ partial def wInitStep : InitStep → EncM Unit
 partial def wStmt : Stmt → EncM Unit
   | .expr e => do kindObj "expr"; key "e"; wExpr e; close
   | .init n steps => do kindObj "init"; key "name"; wStr n; key "steps"; wArr steps wInitStep; close
+  | .initObject n t i => do kindObj "initObject"; key "name"; wStr n; key "type"; typeRef t; key "init"; wInit i; close
   | .block locals body => do kindObj "block"; key "locals"; wStrs locals; key "body"; wArr body wStmt; close
   | .ite c t e => do kindObj "ite"; key "c"; wExpr c; key "t"; wStmt t; key "e"; wStmt e; close
   | .while c b => do kindObj "while"; key "c"; wExpr c; key "body"; wStmt b; close
@@ -460,7 +475,7 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
     return .builtin b (← fld fs "args" (decArrayOf decExpr)) (← fldD fs "name" b.defaultName decStr) (← fenv)
   | "vaArg" => return .vaArg (← e "ap")
   | "compoundLit" =>
-    return .compoundLit (← fld fs "name" decStr) (← fld fs "init" (decArrayOf decInitStep))
+    return .compoundLit (← fld fs "name" decStr) (← fld fs "init" decInit)
   | "atomicLoad" => return .atomicLoad (← e "obj") (← ord "order") (← fldD fs "buffer" false decBool)
   | "atomicStore" =>
     return .atomicStore (← e "obj") (← e "val") (← ord "order") (← fldD fs "buffer" false decBool)
@@ -485,6 +500,32 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
     let body ← fld fs "body" (decArrayOf decStmt)
     return .stmtExpr locals body (← fld fs "value" (decOpt decExpr))
 
+partial def decInit (j : Json) : DecM Init := do
+  let w := "an initialiser"
+  match ← kindOf j w with
+  | "none" => let _ ← fields j w #["kind"]; return .none
+  | "empty" => let fs ← fields j w #["kind", "key"]; return .empty (← fld fs "key" decNat)
+  | "expr" =>
+    let fs ← fields j w #["kind", "e", "key"]
+    return .expr (← fld fs "e" decExpr) (← fld fs "key" decNat)
+  | "rangeValue" =>
+    let fs ← fields j w #["kind", "temp", "e", "key"]
+    return .rangeValue (← fld fs "temp" decStr) (← fld fs "e" decExpr) (← fld fs "key" decNat)
+  | "string" =>
+    let fs ← fields j w #["kind", "units", "key"]
+    return .string (← fld fs "units" (decArrayOf decNat)) (← fld fs "key" decNat)
+  | "array" =>
+    let fs ← fields j w #["kind", "entries"]
+    let entry (j : Json) : DecM InitEntry := do
+      let fs ← fields j "an initialiser's array entry" #["lo", "hi", "init"]
+      return .mk (← fld fs "lo" decNat) (← fld fs "hi" decNat) (← fld fs "init" decInit)
+    return .array (← fld fs "entries" (decArrayOf entry))
+  | "struct" => let fs ← fields j w #["kind", "members"]; return .struct (← fld fs "members" (decArrayOf decInit))
+  | "union" =>
+    let fs ← fields j w #["kind", "index", "init"]
+    return .union (← fld fs "index" decNat) (← fld fs "init" decInit)
+  | k => within ".kind" (fail s!"unknown initialiser kind \"{k}\"")
+
 partial def decInitStep (j : Json) : DecM InitStep := do
   match ← kindOf j "an initialisation step" with
   | "store" =>
@@ -508,6 +549,9 @@ partial def decStmt (j : Json) : DecM Stmt := do
   | "init" =>
     let fs ← fields j w #["kind", "name", "steps"]
     return .init (← fld fs "name" decStr) (← fld fs "steps" (decArrayOf decInitStep))
+  | "initObject" =>
+    let fs ← fields j w #["kind", "name", "type", "init"]
+    return .initObject (← fld fs "name" decStr) (← fld fs "type" decTypeRef) (← fld fs "init" decInit)
   | "block" =>
     let fs ← fields j w #["kind", "locals", "body"]
     return .block (← fld fs "locals" (decArrayOf decStr)) (← fld fs "body" (decArrayOf decStmt))

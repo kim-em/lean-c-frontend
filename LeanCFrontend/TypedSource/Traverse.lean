@@ -44,7 +44,7 @@ def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
   | .atomicFence _ | .atomicSignalFence _ => false
   | .call f ⟨args⟩ _ => Expr.namesLocal P f || Expr.namesLocalL P args
   | .builtin _ ⟨args⟩ _ _ => Expr.namesLocalL P args
-  | .compoundLit _ ⟨steps⟩ => InitStep.namesLocalL P steps
+  | .compoundLit _ init => Init.namesLocal P init
   | .stmtExpr _ ⟨body⟩ v => Stmt.namesLocalL P body || Expr.namesLocalO P v
 def Expr.namesLocalO (P : String → Bool) : Option Expr → Bool
   | none => false
@@ -56,9 +56,23 @@ def InitStep.namesLocalL (P : String → Bool) : List InitStep → Bool
   | [] => false
   | .store _ v :: ss => Expr.namesLocal P v || InitStep.namesLocalL P ss
   | _ :: ss => InitStep.namesLocalL P ss
+def Init.namesLocal (P : String → Bool) : Init → Bool
+  | .none | .empty _ | .string .. => false
+  | .expr e _ => Expr.namesLocal P e
+  | .rangeValue t e _ => P t || Expr.namesLocal P e
+  | .array ⟨es⟩ => InitEntry.namesLocalL P es
+  | .struct ⟨ms⟩ => Init.namesLocalL P ms
+  | .union _ x => Init.namesLocal P x
+def InitEntry.namesLocalL (P : String → Bool) : List InitEntry → Bool
+  | [] => false
+  | .mk _ _ x :: es => Init.namesLocal P x || InitEntry.namesLocalL P es
+def Init.namesLocalL (P : String → Bool) : List Init → Bool
+  | [] => false
+  | x :: xs => Init.namesLocal P x || Init.namesLocalL P xs
 def Stmt.namesLocal (P : String → Bool) : Stmt → Bool
   | .expr e => Expr.namesLocal P e
   | .init _ ⟨steps⟩ => InitStep.namesLocalL P steps
+  | .initObject _ _ init => Init.namesLocal P init
   | .block _ ⟨body⟩ => Stmt.namesLocalL P body
   | .ite c a b => Expr.namesLocal P c || Stmt.namesLocal P a || Stmt.namesLocal P b
   | .while c s | .switch c s => Expr.namesLocal P c || Stmt.namesLocal P s
@@ -104,7 +118,7 @@ def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
   | .atomicFence _ | .atomicSignalFence _ => false
   | .call f ⟨args⟩ _ => Expr.namesGlobal P f || Expr.namesGlobalL P args
   | .builtin _ ⟨args⟩ _ _ => Expr.namesGlobalL P args
-  | .compoundLit _ ⟨steps⟩ => InitStep.namesGlobalL P steps
+  | .compoundLit _ init => Init.namesGlobal P init
   | .stmtExpr _ ⟨body⟩ v => Stmt.namesGlobalL P body || Expr.namesGlobalO P v
 def Expr.namesGlobalO (P : String → Bool) : Option Expr → Bool
   | none => false
@@ -116,9 +130,23 @@ def InitStep.namesGlobalL (P : String → Bool) : List InitStep → Bool
   | [] => false
   | .store _ v :: ss => Expr.namesGlobal P v || InitStep.namesGlobalL P ss
   | _ :: ss => InitStep.namesGlobalL P ss
+def Init.namesGlobal (P : String → Bool) : Init → Bool
+  | .none | .empty _ | .string .. => false
+  | .expr e _ => Expr.namesGlobal P e
+  | .rangeValue t e _ => Expr.namesGlobal P e
+  | .array ⟨es⟩ => InitEntry.namesGlobalL P es
+  | .struct ⟨ms⟩ => Init.namesGlobalL P ms
+  | .union _ x => Init.namesGlobal P x
+def InitEntry.namesGlobalL (P : String → Bool) : List InitEntry → Bool
+  | [] => false
+  | .mk _ _ x :: es => Init.namesGlobal P x || InitEntry.namesGlobalL P es
+def Init.namesGlobalL (P : String → Bool) : List Init → Bool
+  | [] => false
+  | x :: xs => Init.namesGlobal P x || Init.namesGlobalL P xs
 def Stmt.namesGlobal (P : String → Bool) : Stmt → Bool
   | .expr e => Expr.namesGlobal P e
   | .init _ ⟨steps⟩ => InitStep.namesGlobalL P steps
+  | .initObject _ _ init => Init.namesGlobal P init
   | .block _ ⟨body⟩ => Stmt.namesGlobalL P body
   | .ite c a b => Expr.namesGlobal P c || Stmt.namesGlobal P a || Stmt.namesGlobal P b
   | .while c s | .switch c s => Expr.namesGlobal P c || Stmt.namesGlobal P s
@@ -162,7 +190,7 @@ evaluated. `foldSrcE` is the source traversal. -/
   | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b | .vmPtrCompoundAssign x a b _ => r (r (r acc x) a) b
   | .call fn args _ => args.foldl r (r acc fn)
   | .builtin _ args _ _ => args.foldl r acc
-  | .compoundLit _ steps => steps.foldl (foldI f g) acc
+  | .compoundLit _ init => foldInit f g acc init
   | .stmtExpr _ body v =>
     let acc := body.foldl (foldS f g) acc
     match v with
@@ -177,6 +205,15 @@ evaluated. `foldSrcE` is the source traversal. -/
   | .store _ v => foldE f g acc v
   | _ => acc
 
+/-- The values of an initialiser, each once (a range's for all of its
+elements). -/
+@[specialize] partial def foldInit {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) : Init → σ
+  | .expr e _ | .rangeValue _ e _ => foldE f g acc e
+  | .array es => es.foldl (fun acc x => foldInit f g acc x.init) acc
+  | .struct ms => ms.foldl (foldInit f g) acc
+  | .union _ x => foldInit f g acc x
+  | .none | .empty _ | .string .. => acc
+
 @[specialize] partial def foldS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (s : Stmt) : σ :=
   let acc := g acc s
   let e := foldE f g
@@ -184,6 +221,7 @@ evaluated. `foldSrcE` is the source traversal. -/
   match s with
   | .expr x => e acc x
   | .init _ steps => steps.foldl (foldI f g) acc
+  | .initObject _ _ init => foldInit f g acc init
   | .block _ body => body.foldl st acc
   | .ite c t el => st (st (e acc c) t) el
   | .while c b | .doWhile b c => st (e acc c) b
@@ -225,7 +263,7 @@ partial def foldSrcE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → �
   | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b | .vmPtrCompoundAssign x a b _ => r (r (r acc x) a) b
   | .call fn args _ => args.foldl r (r acc fn)
   | .builtin _ args _ _ => args.foldl r acc
-  | .compoundLit _ steps => steps.foldl (foldSrcI f g) acc
+  | .compoundLit _ init => foldSrcInit f g acc init
   | .stmtExpr _ body v =>
     let acc := body.foldl (foldSrcS f g) acc
     match v with
@@ -240,6 +278,13 @@ partial def foldSrcI {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → �
   | .store _ v => foldSrcE f g acc v
   | _ => acc
 
+partial def foldSrcInit {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) : Init → σ
+  | .expr e _ | .rangeValue _ e _ => foldSrcE f g acc e
+  | .array es => es.foldl (fun acc x => foldSrcInit f g acc x.init) acc
+  | .struct ms => ms.foldl (foldSrcInit f g) acc
+  | .union _ x => foldSrcInit f g acc x
+  | .none | .empty _ | .string .. => acc
+
 partial def foldSrcS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (s : Stmt) : σ :=
   let acc := g acc s
   let e := foldSrcE f g
@@ -247,6 +292,7 @@ partial def foldSrcS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → �
   match s with
   | .expr x => e acc x
   | .init _ steps => steps.foldl (foldSrcI f g) acc
+  | .initObject _ _ init => foldSrcInit f g acc init
   | .block _ body => body.foldl st acc
   | .ite c t el => st (st (e acc c) t) el
   | .while c b | .doWhile b c => st (e acc c) b
@@ -335,7 +381,7 @@ partial def fillN (sp : Span) : ExprNode → ExprNode
   | .call fn args ft => .call (fillE sp fn) (args.map (fillE sp)) ft
   | .builtin b args n fa => .builtin b (args.map (fillE sp)) n fa
   | .vaArg e => .vaArg (fillE sp e)
-  | .compoundLit n steps => .compoundLit n (steps.map (fillI sp))
+  | .compoundLit n init => .compoundLit n (fillInit sp init)
   | .stmtExpr ls body v => .stmtExpr ls (body.map (fillS sp)) (v.map (fillE sp))
   | .atomicLoad o m bf => .atomicLoad (fillE sp o) m bf
   | .atomicStore o v m bf => .atomicStore (fillE sp o) (fillE sp v) m bf
@@ -349,9 +395,18 @@ partial def fillI (sp : Span) : InitStep → InitStep
   | .store p v => .store p (fillE sp v)
   | s => s
 
+partial def fillInit (sp : Span) : Init → Init
+  | .expr e k => .expr (fillE sp e) k
+  | .rangeValue t e k => .rangeValue t (fillE sp e) k
+  | .array es => .array (es.map fun | .mk lo hi x => .mk lo hi (fillInit sp x))
+  | .struct ms => .struct (ms.map (fillInit sp))
+  | .union i x => .union i (fillInit sp x)
+  | i => i
+
 partial def fillS (sp : Span) : Stmt → Stmt
   | .expr e => .expr (fillE sp e)
   | .init n steps => .init n (steps.map (fillI sp))
+  | .initObject n t init => .initObject n t (fillInit sp init)
   | .block ls body => .block ls (body.map (fillS sp))
   | .ite c t e => .ite (fillE sp c) (fillS sp t) (fillS sp e)
   | .while c b => .while (fillE sp c) (fillS sp b)

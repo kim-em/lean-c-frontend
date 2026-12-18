@@ -5,6 +5,7 @@
 (docs/ast.schema.json): the encodings differ only as docs/AST.md, *The
 typed source tree*, says (the format name, a `span` member on every
 expression, the `paren`, `sizeofExpr` and `vlaSizeofExpr` nodes, the
+initialisers as written (`init`, in `compoundLit` and `initObject`), the
 optional `globalInits` and `sharedGlobalInits` (typed static initialisers)
 and the optional `earlyAtomics`).
 
@@ -92,6 +93,45 @@ def derive(ast):
     alts.insert(0, vla)
     alts.insert(0, sizeof)
     alts.insert(0, paren)
+    nat = {"$ref": "#/$defs/nat"}
+    ex = {"$ref": "#/$defs/expr"}
+    ini = {"$ref": "#/$defs/init"}
+
+    def expr_alt(kind, **props):
+        # The members every expression has; `span` is added below.
+        return {"type": "object",
+                "properties": {"kind": {"const": kind}, "type": {"$ref": "#/$defs/typeRef"},
+                               "cat": {"$ref": "#/$defs/valueCat"}, "loc": {"$ref": "#/$defs/pos"}, **props},
+                "required": ["kind", "type", "cat", "loc", *props], "additionalProperties": False}
+    # Initialisers as written (`TypedSource.Init`), in a compound literal and
+    # an `initObject` statement.
+    defs["init"] = {
+        "description": ("TypedSource.Init: an automatic object's initialiser as written, with "
+                        "designators and brace elision resolved; key is the initialiser's position "
+                        "in the list, and array entries are disjoint inclusive index ranges in "
+                        "increasing order."),
+        "oneOf": [
+            obj("none"),
+            obj("empty", key=nat),
+            obj("expr", e=ex, key=nat),
+            obj("rangeValue", temp={"type": "string"}, e=ex, key=nat),
+            obj("string", units={"type": "array", "items": nat}, key=nat),
+            obj("array", entries={"type": "array", "items": {
+                "type": "object",
+                "properties": {"lo": nat, "hi": nat, "init": ini},
+                "required": ["lo", "hi", "init"], "additionalProperties": False}}),
+            obj("struct", members={"type": "array", "items": ini}),
+            obj("union", index=nat, init=ini)]}
+    for a in alts:
+        if a["properties"]["kind"]["const"] == "compoundLit":
+            a["properties"]["init"] = ini
+    stmts = defs["stmt"]["oneOf"]
+    init_at = next(i for i, a in enumerate(stmts) if a["properties"]["kind"]["const"] == "init")
+    stmts.insert(init_at + 1, dict(obj("initObject", name={"type": "string"},
+                                       type={"$ref": "#/$defs/typeRef"}, init=ini),
+                                   description=("Stmt.initObject: the declaration of an automatic "
+                                                "object with its initialiser as written, whose "
+                                                "init statement lowering makes.")))
     for a in alts:
         props = a["properties"]
         # `span` after `loc`, as the encoder writes it.

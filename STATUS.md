@@ -1260,9 +1260,11 @@ requirement `hardwarefloat`).
   (`elaborateFile_eq`, `finishFile_lower`). `tests/staged/run.sh` checks
   the AST JSON, diagnostics and exit status on the corpus against hashes
   recorded from main before the split (tests/staged/oracle.txt).
+  Moved to lowering since: automatic initialisers, designated ones
+  included, are kept as written (`TypedSource.Init`, in `compoundLit` and
+  the statement `initObject`), and lowering makes their steps.
   Known gaps, still in their lowered forms in the tree, and to change
-  (the wrapper-node and per-construct steps that follow): designated
-  initialisers, variably modified declarators, `typeof` operands, atomic
+  (the per-construct steps that follow): variably modified declarators, `typeof` operands, atomic
   builtin calls, `_Generic` selections (the tree has the selected
   association, not a selection node), builtin calls that are not atomic
   (`__builtin_expect` and the like, kept only as what they lower to),

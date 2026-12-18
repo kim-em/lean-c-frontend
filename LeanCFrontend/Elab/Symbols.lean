@@ -169,7 +169,7 @@ partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
   | .call fn args ft => .call (expr f fn) (args.map (expr f)) ft
   | .builtin b args n fa => .builtin b (args.map (expr f)) n fa
   | .vaArg e => .vaArg (expr f e)
-  | .compoundLit n steps => .compoundLit n (steps.map (step f))
+  | .compoundLit n init => .compoundLit n (initT f init)
   | .stmtExpr ls body v => .stmtExpr ls (body.map (stmt f)) (v.map (expr f))
   | .atomicLoad o m bf => .atomicLoad (expr f o) m bf
   | .atomicStore o v m bf => .atomicStore (expr f o) (expr f v) m bf
@@ -183,9 +183,18 @@ partial def step (f : Renaming) : TypedSource.InitStep → TypedSource.InitStep
   | .store p v => .store p (expr f v)
   | s => s
 
+partial def initT (f : Renaming) : TypedSource.Init → TypedSource.Init
+  | .expr e k => .expr (expr f e) k
+  | .rangeValue t e k => .rangeValue t (expr f e) k
+  | .array es => .array (es.map fun | .mk lo hi x => .mk lo hi (initT f x))
+  | .struct ms => .struct (ms.map (initT f))
+  | .union i x => .union i (initT f x)
+  | i => i
+
 partial def stmt (f : Renaming) : TypedSource.Stmt → TypedSource.Stmt
   | .expr e => .expr (expr f e)
   | .init n steps => .init n (steps.map (step f))
+  | .initObject n t i => .initObject n t (initT f i)
   | .block ls body => .block ls (body.map (stmt f))
   | .ite c t e => .ite (expr f c) (stmt f t) (stmt f e)
   | .while c b => .while (expr f c) (stmt f b)

@@ -3387,10 +3387,7 @@
               "type": "string"
             },
             "init": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/initStep"
-              }
+              "$ref": "#/$defs/init"
             }
           },
           "required": [
@@ -3873,6 +3870,31 @@
             "steps"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "initObject"
+            },
+            "name": {
+              "type": "string"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "init": {
+              "$ref": "#/$defs/init"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "type",
+            "init"
+          ],
+          "additionalProperties": false,
+          "description": "Stmt.initObject: the declaration of an automatic object with its initialiser as written, whose init statement lowering makes."
         },
         {
           "type": "object",
@@ -7792,6 +7814,181 @@
       ],
       "minItems": 2,
       "maxItems": 2
+    },
+    "init": {
+      "description": "TypedSource.Init: an automatic object's initialiser as written, with designators and brace elision resolved; key is the initialiser's position in the list, and array entries are disjoint inclusive index ranges in increasing order.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "none"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "empty"
+            },
+            "key": {
+              "$ref": "#/$defs/nat"
+            }
+          },
+          "required": [
+            "kind",
+            "key"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "expr"
+            },
+            "e": {
+              "$ref": "#/$defs/expr"
+            },
+            "key": {
+              "$ref": "#/$defs/nat"
+            }
+          },
+          "required": [
+            "kind",
+            "e",
+            "key"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "rangeValue"
+            },
+            "temp": {
+              "type": "string"
+            },
+            "e": {
+              "$ref": "#/$defs/expr"
+            },
+            "key": {
+              "$ref": "#/$defs/nat"
+            }
+          },
+          "required": [
+            "kind",
+            "temp",
+            "e",
+            "key"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "string"
+            },
+            "units": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/nat"
+              }
+            },
+            "key": {
+              "$ref": "#/$defs/nat"
+            }
+          },
+          "required": [
+            "kind",
+            "units",
+            "key"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "array"
+            },
+            "entries": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "lo": {
+                    "$ref": "#/$defs/nat"
+                  },
+                  "hi": {
+                    "$ref": "#/$defs/nat"
+                  },
+                  "init": {
+                    "$ref": "#/$defs/init"
+                  }
+                },
+                "required": [
+                  "lo",
+                  "hi",
+                  "init"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "entries"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "struct"
+            },
+            "members": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/init"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "members"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "union"
+            },
+            "index": {
+              "$ref": "#/$defs/nat"
+            },
+            "init": {
+              "$ref": "#/$defs/init"
+            }
+          },
+          "required": [
+            "kind",
+            "index",
+            "init"
+          ],
+          "additionalProperties": false
+        }
+      ]
     }
   }
 }

@@ -685,6 +685,10 @@ def bindTag (name : String) (b : TagBinding) : ElabM Unit := modify fun s =>
     { sc with tagNames := sc.tagNames.push name } }
   else s
 
+/-- What lowering reads from the program, for the typed expressions that
+typing lowers itself (`TypedSource.Expr.toAst`): the composite table. -/
+def State.lowerCtx (s : State) : TypedSource.LowerCtx := { composites := s.composites }
+
 /-- A fresh name containing a `.`, which no C identifier contains. -/
 def freshName (base : String) : ElabM String := do
   let s ← get

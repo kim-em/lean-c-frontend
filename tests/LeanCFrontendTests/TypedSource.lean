@@ -290,6 +290,46 @@ def traversals : TestCase :=
         else if count false != (1, 1) then some s!"evaluation traversal counts {count false}"
         else none }
 
+/-- On `src`: the typed JSON passes `test`, round-trips, and lowering gives
+`elaborate`'s program. -/
+def asWritten (name src : String) (test : Json → Option String) : TestCase :=
+  { name, run := pure <| match typedJson src with
+      | .error e => some e
+      | .ok j => match test j with
+        | some e => some e
+        | none => match typeSource env src, elaborate env src with
+          | .ok t, .ok e => match TypedSource.JsonCodec.roundTrip t.program, TypedSource.lower t.program with
+            | .error err, _ => some s!"round trip: {err}"
+            | _, .error err => some s!"lowering failed: {err.msg}"
+            | .ok _, .ok p =>
+              if Ast.JsonCodec.encodeString p == Ast.JsonCodec.encodeString e.program then none
+              else some "lowering is not the elaborated program"
+          | _, _ => some "does not elaborate" }
+
+/-- The objects of kind `k` (statements and initialisers included). -/
+def kindObjs (j : Json) (k : String) : Array (Array (String × Json)) :=
+  (objects j).filter fun fs => field fs "kind" == some (.str k)
+
+def initSrc : String :=
+  "struct P { int x, y; };
+" ++
+  "int f(int n) { int a[4] = { [2] = n, [0 ... 1] = n++, 7 }; struct P p = { .y = 1 };
+" ++
+  "  int *q = (int[]){ [1] = 2 }; char s[4] = \"ab\"; return a[0] + p.x + q[1] + s[0]; }\n"
+
+def designatedInits : TestCase := asWritten "automatic initialisers are kept as written" initSrc fun j =>
+  let objs := kindObjs j "initObject"
+  let inits := (kindObjs j "init")
+  let lits := ofKind j "compoundLit"
+  if objs.size != 4 then some s!"expected 4 initObject statements, got {objs.size}"
+  -- Only the range temporary's object is declared by `init`, without steps.
+  else if inits.any (fun fs => field fs "steps" != some (.arr #[])) then some "an init statement with steps"
+  else if (kindObjs j "rangeValue").size != 1 then some "the range's value is not a rangeValue"
+  else if (objects j).any (fun fs => field fs "kind" == some (.str "store")) then some "a step in the tree"
+  else match lits[0]? >>= (field · "init") with
+    | some (.obj fs) => if field fs "kind" == some (.str "array") then none else some "the literal's init"
+    | _ => some "no compound literal with an initialiser"
+
 /-- `elaborateFile` is typing then lowering, and its theorem holds. -/
 example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts file :=
   funext fun env => funext fun opts => funext fun file => elaborateFile_eq env opts file
@@ -297,6 +337,6 @@ example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts
 def suites : List (String × List TestCase) :=
   [("typed source tree", [parens, spans, sizeofOperands, constructs, typedefNames, roundTrip, ownFormat,
       lowers, noLoweringDiagnostics, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
-      traversals])]
+      traversals, designatedInits])]
 
 end LeanCFrontendTests.TypedSourceTests

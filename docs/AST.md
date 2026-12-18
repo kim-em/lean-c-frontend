@@ -4482,6 +4482,24 @@ constructors, with the same fields and meaning, and in addition:
   `Elab.trivialSizeofOperand`). The operand is stored once: lowering
   builds its evaluation. Its type is `size_t`, an rvalue.
 
+- `compoundLit (name init)` and the statement `initObject (name type
+  init)`: a compound literal, and the declaration of an automatic object
+  with an initialiser, with the initialiser as written (`Init`), from
+  which lowering makes the steps. `Init` is the initialiser with
+  designators and brace elision resolved, following the object's type as
+  a static initialiser does: `none` (not explicitly initialised), `empty
+  key` (empty braces), `expr e key` (a value converted to the
+  subobject's unqualified type), `rangeValue temp e key` (the value of a
+  GNU range designator that has side effects, which every element of the
+  range reads from the temporary `temp`, an automatic object of the
+  function), `string units key`, `array` of disjoint inclusive element
+  ranges `(lo, hi, init)` in increasing order, `struct` (one per member)
+  and `union index init`. Each explicit initialiser's `key` is its
+  position in the initialiser list (increasing in list order). The
+  statement `init` keeps the AST's meaning, with explicit steps: a
+  declaration without an initialiser (no steps) and the objects typing
+  makes (`__stmt_expr_value`, `__initv`).
+
 `Program.globalInits` and `sharedGlobalInits`, aligned with `globals` and
 `sharedGlobals`, keep each object's static initialiser typed, as written
 (`TypedSource.StaticInit`: `zero`, `scalar e`, `string`, `array` of
@@ -4501,10 +4519,25 @@ operand's span.
 ### Lowering
 
 `lower` is total and structural (`TypedSource.Expr.toAst` and the
-functions beside it): each node becomes the AST node of the same name; a
+functions beside it, which read the program's composite table,
+`LowerCtx`): each node becomes the AST node of the same name; a
 `paren` node becomes its operand, a `sizeofExpr` node its `value`, and a
 `vlaSizeofExpr` node `vlaSizeof` of its size, after a comma that
 evaluates the operand (converted to `void`) when `evaluate` is set.
+
+An initialiser (`compoundLit`, `initObject`) becomes its steps
+(`Init.toSteps`, `initSteps`; *Initialisers*): in layout order, the
+members and elements not explicitly initialised zero-filled (`zero` of
+an aggregate that nothing initialises, of each other element and member
+otherwise, but unnamed bit-fields, and a flexible array member that
+nothing initialises), a string's code units as many as the array has
+elements, each element of a range given the range's initialiser; then
+in initialiser-list order (by key, a `zero` step after the explicit
+step that precedes it in layout, steps of one key in layout order). Of
+the stores of a `rangeValue`, the first in that order assigns the
+temporary (`temp = e`) and the others read it. An `initObject` whose
+steps are none (an aggregate with only unnamed bit-fields) gets `zero
+[]`, as `init x []` is only a declaration without an initialiser.
 Typing's constant evaluator reads a cheaper lowering,
 `TypedSource.Expr.toAstConst`, which keeps the nodes it evaluates and
 replaces the operands it never reads by placeholders (so a constant does
@@ -4514,8 +4547,7 @@ comes from typing, and `LowerError` (`internal.lower`, a frontend bug) is
 reserved for a tree that typing did not make. In this commit lowering
 never fails.
 
-The typed source tree still holds the lowered forms of designated
-initialisers (initialisation steps), variably modified declarators (the
+The typed source tree still holds the lowered forms of variably modified declarators (the
 bound statements, hidden locals and `vlaAlloc`), `typeof` operands (in
 types) and the atomic builtin calls (their expansions, `__atomic_tmp`,
 `__atomic_val` and `libatomic` calls). Moving each to lowering is the
@@ -4545,6 +4577,12 @@ which `tests/json/run.sh` checks is up to date):
 - the kinds `paren` (member `e`; a run of directly nested pairs is
   written as one `paren` per pair, and read back as one node), `sizeofExpr` (members `operand` and
   `value`) and `vlaSizeofExpr` (members `operand`, `size` and `evaluate`);
+- the initialisers as written: `compoundLit`'s `init` is an initialiser
+  object (`kind` `none`; `empty` with `key`; `expr` with `e` and `key`;
+  `rangeValue` with `temp`, `e` and `key`; `string` with `units` and
+  `key`; `array` with `entries` of `lo`, `hi` and `init`; `struct` with
+  `members`; `union` with `index` and `init`), and the statement
+  `initObject` has `name`, `type` and `init`;
 - `globalInits` and `sharedGlobalInits`, before `earlyAtomics`, when some
   object has a typed static initialiser: an array aligned with `globals`
   (`sharedGlobals`) of `null` or the initialiser (`kind` `zero`,

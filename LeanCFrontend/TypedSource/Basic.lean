@@ -113,7 +113,9 @@ inductive ExprNode where
   | call (fn : Expr) (args : Array Expr) (fnType : FunType)
   | builtin (b : Builtin) (args : Array Expr) (name : String) (fenvAccess : Bool)
   | vaArg (ap : Expr)
-  | compoundLit (name : String) (init : Array InitStep)
+  /-- A compound literal (C11 6.5.2.5), the automatic object `name` with
+  its initialiser as written (`Init`); lowering gives its steps. -/
+  | compoundLit (name : String) (init : Init)
   | stmtExpr (locals : Array String) (body : Array Stmt) (value : Option Expr)
   | atomicLoad (obj : Expr) (order : MemOrder) (buffer : Bool)
   | atomicStore (obj val : Expr) (order : MemOrder) (buffer : Bool)
@@ -124,6 +126,43 @@ inductive ExprNode where
   | atomicFence (order : MemOrder)
   | atomicSignalFence (order : MemOrder)
   deriving Repr, BEq
+/-- The initialiser of an automatic object as written (C11 6.7.9), its
+designators and brace elision resolved, as for a static one
+(`StaticInit`): the tree follows the object's type. Each explicit
+initialiser has its position in the initialiser list (`key`, increasing in
+list order), from which lowering orders the steps (`docs/AST.md`,
+*Initialisers*). -/
+inductive Init where
+  /-- Not explicitly initialised: zero. -/
+  | none
+  /-- Empty braces (C23 6.7.10p11): zero, at their place in the list. -/
+  | empty (key : Nat)
+  /-- A scalar, or a whole structure or union: the value, converted to the
+  subobject's unqualified type. -/
+  | expr (e : Expr) (key : Nat)
+  /-- The value of a GNU range designator that has side effects
+  (`[lo ... hi] = e`), evaluated once (GCC manual, *Designated Inits*) into
+  the temporary `temp`, an automatic object typing made, which every
+  element of the range then reads. -/
+  | rangeValue (temp : String) (e : Expr) (key : Nat)
+  /-- A character array initialised from a string literal's code units
+  (with the terminating null character, which may not fit). -/
+  | string (units : Array Nat) (key : Nat)
+  /-- An array: the initialised elements, as disjoint inclusive ranges in
+  increasing order (a GNU range gives one entry for its elements). -/
+  | array (entries : Array InitEntry)
+  /-- A structure: one initialiser per member, in member order. -/
+  | struct (members : Array Init)
+  /-- A union: the member initialised, by index, and its initialiser. -/
+  | union (index : Nat) (init : Init)
+  deriving Repr, BEq
+
+/-- The elements `lo` to `hi` of an array, each with the initialiser
+`init` (`Init.array`). -/
+inductive InitEntry where
+  | mk (lo hi : Nat) (init : Init)
+  deriving Repr, BEq
+
 /-- As `Ast.InitStep`. -/
 inductive InitStep where
   | store (path : Array SubobjectStep) (value : Expr)
@@ -135,6 +174,10 @@ inductive InitStep where
 inductive Stmt where
   | expr (e : Expr)
   | init (name : String) (steps : Array InitStep)
+  /-- The declaration of the automatic object `name` of type `type` with
+  the initialiser `init` as written: lowering gives the `init` statement
+  with its steps. -/
+  | initObject (name : String) (type : QualType) (init : Init)
   | block (locals : Array String) (body : Array Stmt)
   | ite (c : Expr) (t e : Stmt)
   | while (c : Expr) (body : Stmt)
@@ -165,6 +208,16 @@ instance : Inhabited ExprNode := ⟨.intConst 0⟩
 instance : Inhabited Expr := ⟨.mk default default .rvalue default {}⟩
 instance : Inhabited Stmt := ⟨.null⟩
 instance : Inhabited InitStep := ⟨.zero #[]⟩
+instance : Inhabited Init := ⟨.none⟩
+
+/-- Whether an initialiser is `none` (not explicitly initialised). -/
+def Init.isNone : Init → Bool
+  | .none => true
+  | _ => false
+
+def InitEntry.lo : InitEntry → Nat | .mk lo _ _ => lo
+def InitEntry.hi : InitEntry → Nat | .mk _ hi _ => hi
+def InitEntry.init : InitEntry → Init | .mk _ _ i => i
 
 namespace Expr
 

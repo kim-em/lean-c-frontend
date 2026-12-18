@@ -112,7 +112,7 @@ partial def markN : ExprNode → ExprNode
   | .call fn args ft => .call (markE fn) (args.map markE) ft
   | .builtin b args n fe => .builtin b (args.map markE) n fe
   | .vaArg e => .vaArg (markE e)
-  | .compoundLit n steps => .compoundLit n (steps.map markStep)
+  | .compoundLit n init => .compoundLit n (markInit init)
   | .stmtExpr ls body v =>
     if body[0]?.any isOffSentinel then .stmtExpr ls (body.extract 1 body.size) v
     else .stmtExpr ls (body.map markS) (v.map markE)
@@ -126,11 +126,20 @@ partial def markStep : InitStep → InitStep
   | .store p v => .store p (markE v)
   | s => s
 
+partial def markInit : Init → Init
+  | .expr e k => .expr (markE e) k
+  | .rangeValue t e k => .rangeValue t (markE e) k
+  | .array es => .array (es.map fun | .mk lo hi x => .mk lo hi (markInit x))
+  | .struct ms => .struct (ms.map markInit)
+  | .union i x => .union i (markInit x)
+  | i => i
+
 /-- Set the flag on the floating-point operations of a statement, but for
 those of the compound statements in it whose state is off. -/
 partial def markS : Stmt → Stmt
   | .expr e => .expr (markE e)
   | .init n steps => .init n (steps.map markStep)
+  | .initObject n t i => .initObject n t (markInit i)
   | .block ls b =>
     if b[0]?.any isOffSentinel then .block ls (b.extract 1 b.size) else .block ls (b.map markS)
   | .ite c t e => .ite (markE c) (markS t) (markS e)
@@ -218,7 +227,7 @@ where
     | .call fn args ft => return .call (← exprM g ob fn) (← args.mapM (exprM g ob)) ft
     | .builtin b args n fa => return .builtin b (← args.mapM (exprM g ob)) n fa
     | .vaArg e => return .vaArg (← exprM g ob e)
-    | .compoundLit n steps => return .compoundLit n (← steps.mapM (stepM g ob))
+    | .compoundLit n init => return .compoundLit n (← initM g ob init)
     | .stmtExpr ls body v =>
       return .stmtExpr ls (← g body) (← v.mapM (exprM g ob))
     | .atomicLoad o mo bf => return .atomicLoad (← exprM g ob o) mo bf
@@ -230,6 +239,13 @@ where
   stepM (g : Array Stmt → m (Array Stmt)) (ob : String → m Unit) : InitStep → m InitStep
     | .store p v => return .store p (← exprM g ob v)
     | s => pure s
+  initM (g : Array Stmt → m (Array Stmt)) (ob : String → m Unit) : Init → m Init
+    | .expr e k => return .expr (← exprM g ob e) k
+    | .rangeValue t e k => return .rangeValue t (← exprM g ob e) k
+    | .array es => return .array (← es.mapM fun | .mk lo hi x => return .mk lo hi (← initM g ob x))
+    | .struct ms => return .struct (← ms.mapM (initM g ob))
+    | .union i x => return .union i (← initM g ob x)
+    | i => pure i
 
 /-- Rewrite the statements of a body, threading the scope: `jump live s`
 rewrites a `goto` (the only statement it is given) at scope `live`. -/
@@ -237,6 +253,7 @@ partial def stmtM {m : Type → Type} [Monad m] (onLabel : String → Live → m
     (onGoto : Live → String → m Stmt) (live : Live) : Stmt → m Stmt
   | .expr e => return .expr (← ex live e)
   | .init n steps => return .init n (← steps.mapM (exprM.stepM (body live) (fun _ => pure ())))
+  | .initObject n t i => return .initObject n t (← exprM.initM (body live) (fun _ => pure ()) i)
   | .block ls b => return .block ls (← body live b)
   | .ite c t e => return .ite (← ex live c) (← stmtM onLabel onGoto live t) (← stmtM onLabel onGoto live e)
   | .while c b => return .while (← ex live c) (← stmtM onLabel onGoto live b)

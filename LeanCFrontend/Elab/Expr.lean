@@ -219,7 +219,7 @@ def valueTemp (v : AExpr) (pos : SrcPos) : ElabM (AExpr × AExpr) := do
   let name ← freshName "__atomic_val"
   modifyFn fun c => { c with usedNames := c.usedNames.insert name }
   addLocal { name, type := t, align := lay.align, loc := pos }
-  return (mkE (.compoundLit name #[.store #[] v]) t .lvalue pos, mkE (.var (.local name)) t .lvalue pos)
+  return (mkE (.compoundLit name (.expr v 0)) t .lvalue pos, mkE (.var (.local name)) t .lvalue pos)
 
 /-- `(void *)&x`, for an lvalue `x`. -/
 def voidAddr (x : AExpr) : AExpr :=

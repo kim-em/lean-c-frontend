@@ -152,6 +152,7 @@ it (a variable length array's size, the value of an `asm` immediate). -/
 def fillTop (sp : TypedSource.Span) : TypedSource.Stmt → TypedSource.Stmt
   | .expr e => .expr (TypedSource.fillE sp e)
   | .init n steps => .init n (steps.map (TypedSource.fillI sp))
+  | .initObject n t i => .initObject n t (TypedSource.fillInit sp i)
   | .ite c t e => .ite (TypedSource.fillE sp c) t e
   | .while c b => .while (TypedSource.fillE sp c) b
   | .doWhile b c => .doWhile b (TypedSource.fillE sp c)
@@ -1560,7 +1561,7 @@ partial def vaListPtr (ap : Syntax.Expr) (modifies : Bool) : ElabM AExpr := do
     let align := ((← layoutOf? ty.ty).map (·.align)).getD 1
     modifyFn fun c => { c with usedNames := c.usedNames.insert name }
     addLocal { name, type := ty, align, loc := raw.loc }
-    return ptrTo (mkE (.compoundLit name #[.store #[] raw]) ty .lvalue raw.loc)
+    return ptrTo (mkE (.compoundLit name (.expr raw 0)) ty .lvalue raw.loc)
 
 /-- A call of the embedder builtin `d` (`Env.builtins`): each argument is
 converted to its parameter's type (`typed`, as by assignment), must be a
@@ -2651,7 +2652,7 @@ partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array Init
     modifyFn fun c => { c with usedNames := c.usedNames.insert name }
     addLocal { name, type := t, align := lay.align, loc := pos }
     let tree ← elabInitializer t init
-    let lit := mkE (.compoundLit name (← autoSteps pos t tree)) t .lvalue pos
+    let lit := mkE (.compoundLit name (← autoInit pos t tree)) t .lvalue pos
     if pre.isEmpty then return lit
     -- An lvalue: the bounds are set by a statement expression before it,
     -- `*(({ pre }), &lit)`.
@@ -2974,6 +2975,16 @@ partial def autoSteps (pos : SrcPos) (t : QualType) (tree : ITree) : ElabM (Arra
             temps := temps.erase n
             out := out.set! i (.store p (mkE (.assign x e) v.ty .rvalue v.loc))
   return out
+
+/-- The initialiser as written of an automatic object or compound literal
+(`TypedSource.Init`), whose steps lowering makes: the initialiser with
+designators and brace elision resolved, a read of a range temporary
+(`shareRangeValue`) given as the range's value. -/
+partial def autoInit (pos : SrcPos) (t : QualType) (tree : ITree) : ElabM TypedSource.Init := do
+  let s ← get
+  if denseTooLarge s t tree then
+    fail pos "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
+  return tree.toInit ((s.fn.map (·.rangeTemps)).getD {})
 
 /-- The steps of the initialisation of the automatic object `name`, with
 each value after the first step that names the object evaluated first
@@ -3450,8 +3461,13 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   | none => return bstmts.push (.init un #[])
   | some i =>
     let tree ← elabInitializer t i pre
-    let (pre, steps) ← hoistSelfReads un (nonEmptySteps (← autoSteps pos t tree))
-    return bstmts ++ pre |>.push (.init un steps)
+    let init ← autoInit pos t tree
+    -- An initialiser that names the object: its values after the first
+    -- step that do are evaluated first (`hoistSelfReads`).
+    if init.namesLocal (· == un) then
+      let (pre, steps) ← hoistSelfReads un (nonEmptySteps (← autoSteps pos t tree))
+      if !pre.isEmpty then return bstmts ++ pre |>.push (.init un steps)
+    return bstmts.push (.initObject un t init)
 
 /-- A block-scope static object of variably modified type `t`: a global of
 type `gt` (`staticVMType?`), referred to with type `t` (`FnCtx.staticViews`),
@@ -3577,7 +3593,7 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
     modifyFn fun c => { c with registers := c.registers.insert un }
   modifyFn fun c => { c with constants := c.constants.insert un si }
   bindOrdinary name (.local un t)
-  return #[.init un (nonEmptySteps (← autoSteps pos t tree))]
+  return #[.initObject un t (← autoInit pos t tree)]
 
 -- Statements
 
@@ -3800,6 +3816,8 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
               -- And the temporaries of their initialisers (`hoistSelfReads`).
               for st in ss do
                 if let .init x _ := st then
+                  if x.startsWith "__initv" && !objs.contains x then objs := objs.push x
+                if let .initObject x .. := st then
                   if x.startsWith "__initv" && !objs.contains x then objs := objs.push x
               -- C11 6.8.5p3: it declares objects (GCC rejects one that
               -- declares only a tag).
@@ -4274,7 +4292,7 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM TypedSource.Stmt := do
             let s ← get
             if (ptrConst s x).isSome && !asmThreadLocalAddr s x then
               let x' := foldPtrConds s x
-              if x'.toAst.plainAddress then
+              if (x'.toAst (← get).lowerCtx).plainAddress then
                 inEs := inEs.set! (k - outs.size) x'
                 continue
       if c.places.all AsmPlace.isReg then
@@ -4704,6 +4722,7 @@ where
       -- skip.)
       let inits := ((List.range items.size).filterMap fun i => match items[i]! with
         | .init x steps => if steps.isEmpty then none else some (i, x)
+        | .initObject x .. => some (i, x)
         | _ => none).toArray
       let j := { j with inits := j.inits.insert b inits }
       let j := Id.run do
