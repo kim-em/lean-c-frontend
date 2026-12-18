@@ -1386,13 +1386,18 @@ for this repository go under `tests/` (Apache-2.0).
       with its project's flags, and on the projects' excluded files. Every
       project must hash all its units, or the run fails.
 
-    The hashes depend on the compiler's and the host's system headers. So
-    each file records the compiler and C library it was recorded with
-    (the host compiler for the default target and the real code, the
-    cross compiler for the second target), and with a different one that
-    check is skipped and says so. A deliberate change of output re-records
-    the hashes with `--update`, in a commit that lists the files whose
-    hashes change and why.
+    The hashes depend on the compiler's and the host's system headers
+    (the path of the frontend's own header cache is normalised, so they
+    do not depend on `$HOME`). So each file records the compiler and C
+    library it was recorded with (the host compiler for the default
+    target and the real code, the cross compiler for the second target),
+    and marks each corpus entry whose output names a header of the host.
+    With a different compiler, the corpus checks compare only the
+    unmarked entries (on the files that include no system header), and
+    the real-code check is skipped; each says so. A deliberate change of
+    output re-records the hashes, all of them with `--update` or only the
+    affected entries with `--rerecord`, in a commit that lists the files
+    whose hashes change and why.
 
 ## Coordination between the four repositories
 

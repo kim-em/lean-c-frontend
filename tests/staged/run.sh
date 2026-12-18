@@ -6,11 +6,15 @@
 #  - on every C file of the corpus (tests/**/*.c but tests/aarch64 and
 #    tests/realcode), for the default target, as recorded in
 #    tests/staged/oracle.txt, whose header records the host compiler and C
-#    library (with another, the check is skipped, and says so);
+#    library (with others, only the entries that include no system header
+#    are compared, and the run says so: an entry whose output names a
+#    header of the host, by its absolute path, has a third field, `host`);
 #  - on the same files but tests/ldbl64 (x86-64 fixtures) for the second
 #    target (--target=aarch64-linux, with the cross compiler $AARCH64_CC,
 #    default aarch64-linux-gnu-gcc, as tests/aarch64/run.sh; skipped, and
-#    said so, without one), as recorded in tests/staged/oracle-aarch64.txt;
+#    said so, without one), as recorded in tests/staged/oracle-aarch64.txt
+#    (with another cross compiler, the entries that include no system
+#    header);
 #  - with --realcode, on every translation unit of the real code
 #    (tests/realcode/run.sh, musl.sh and valkey.sh, each unit with its
 #    project's flags, and the projects' excluded files), as recorded in
@@ -82,10 +86,17 @@ one() {  # one FILE [FLAG...]: its relative path and hash
   local f=$1 std flags=(); shift
   std=$(head -1 "$f" | grep -o -- '-std=[a-z0-9]*' | head -1 | sed 's/-std=//')
   case $f in */ldbl64/*) flags+=(-mlong-double-64) ;; esac
-  local out
-  out=$(cd "$(dirname "$f")" && { timeout 120 "$BIN" -std="${std:-gnu17}" "${flags[@]}" "$@" --cpp=internal --emit=json \
-      --diagnostics=json "$(basename "$f")" 2>&1; echo "exit $?"; } | hdrcache | sha256sum | cut -c1-64)
-  echo "${f#"$ROOT"/} $out"
+  local o h host=""
+  o=$(mktemp)
+  (cd "$(dirname "$f")" && { timeout 120 "$BIN" -std="${std:-gnu17}" "${flags[@]}" "$@" --cpp=internal --emit=json \
+      --diagnostics=json "$(basename "$f")" 2>&1; echo "exit $?"; }) | hdrcache > "$o"
+  h=$(sha256sum < "$o" | cut -c1-64)
+  # An absolute path in the output (the files table names the headers
+  # included by theirs; the corpus file itself is named relatively, and the
+  # frontend's own headers are @HDRCACHE@) means a header of the host.
+  grep -q -E '"/[^"/]+/' "$o" && host=" host"
+  rm -f "$o"
+  echo "${f#"$ROOT"/} $h$host"
 }
 export -f one
 export ROOT
@@ -96,8 +107,9 @@ AARCH64_CC="${AARCH64_CC:-aarch64-linux-gnu-gcc}"
 # compared).
 fail=0
 compare() {
-  local name=$1 want=$2 now=$3
-  local missing diffs n new
+  local name=$1 want0=$2 now0=$3
+  local missing diffs n new want="$2.2" now="$3.2"
+  cut -d' ' -f1,2 "$want0" > "$want"; cut -d' ' -f1,2 "$now0" > "$now"
   missing=$(join -v1 "$want" "$now" | wc -l)
   if [ "$missing" != 0 ]; then echo "FAIL $name: $missing recorded files are missing:"; join -v1 "$want" "$now" | head -5; fail=1; fi
   diffs=$(join "$want" "$now" | awk '$2 != $3 { print $1 }')
@@ -107,6 +119,17 @@ compare() {
   n=$(join "$want" "$now" | wc -l)
   new=$(join -v2 "$want" "$now" | wc -l)
   echo "$name: $n files compared, $(echo -n "$diffs" | grep -c . ) different, $new newer than the oracle"
+}
+
+# compare_independent NAME WANT NOW: compare, on the entries that depend
+# on no header of the host, either as recorded (flagged `host`) or now: on
+# a host with other system headers (and compiler), the files that include
+# none of them are still checked.
+compare_independent() {
+  awk 'NF == 3 { print $1 }' "$2" "$3" | sort -u > "$2.host"
+  awk 'NR == FNR { h[$1]; next } !($1 in h)' "$2.host" "$2" > "$2.ind"
+  awk 'NR == FNR { h[$1]; next } !($1 in h)' "$2.host" "$3" > "$3.ind"
+  compare "$1" "$2.ind" "$3.ind"
 }
 
 # The host's system headers, which the real code includes.
@@ -240,7 +263,10 @@ recn=$(head -1 "$ORACLE" | sed -n -E 's/^# recorded by lean-cfront built at [0-9
 if [ -z "$recn" ]; then
   echo "FAIL the first line of $ORACLE is not the recording header"; fail=1
 elif [ "$recn" != "$(native)" ]; then
-  echo "skip the default target: recorded with another host compiler ($recn; this is $(native))"
+  echo "the default target: recorded with another host compiler ($recn; this is $(native)): only the files that include no system header are compared"
+  files | xargs -P "${CFRONTEND_JOBS:-16}" -I{} bash -c 'one "$1"' _ {} | sort > "$work/now"
+  grep -v '^#' "$ORACLE" > "$work/want"
+  compare_independent "staged elaboration oracle, host-independent files" "$work/want" "$work/now"
 else
   files | xargs -P "${CFRONTEND_JOBS:-16}" -I{} bash -c 'one "$1"' _ {} | sort > "$work/now"
   grep -v '^#' "$ORACLE" > "$work/want"
@@ -254,7 +280,11 @@ elif ! rec64=$(head -1 "$ORACLE64" | sed -n -E 's/^# recorded by lean-cfront bui
     || [ -z "$rec64" ]; then
   echo "FAIL aarch64-linux: the first line of $ORACLE64 is not the recording header"; fail=1
 elif [ "$rec64" != "$(cross)" ]; then
-  echo "skip aarch64-linux: recorded with another cross compiler ($rec64; this is $(cross))"
+  echo "aarch64-linux: recorded with another cross compiler ($rec64; this is $(cross)): only the files that include no system header are compared"
+  export AARCH64_CC
+  files64 | xargs -P "${CFRONTEND_JOBS:-16}" -I{} bash -c 'one64 "$1"' _ {} | sort > "$work/now64"
+  grep -v '^#' "$ORACLE64" > "$work/want64"
+  compare_independent "staged elaboration oracle, aarch64-linux, host-independent files" "$work/want64" "$work/now64"
 else
   export AARCH64_CC
   files64 | xargs -P "${CFRONTEND_JOBS:-16}" -I{} bash -c 'one64 "$1"' _ {} | sort > "$work/now64"
