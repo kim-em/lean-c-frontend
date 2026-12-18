@@ -249,6 +249,9 @@ def boundStmts (bs : Array (String × AExpr × SrcPos)) (pos : SrcPos) : ElabM (
     else fail pos "unsupported.vla" "a variable length array type is not supported here"
   let st ← sizeTType
   let al := ((← target).intLayout (← target).sizeT).align
+  -- A variably modified declaration or type name of the function: a
+  -- computed goto is then refused (`FnCtx.hasVM`).
+  modifyFn fun c => { c with hasVM := true }
   bs.mapM fun (b, e, p) => do
     -- An operand of `typeof` evaluated for its effects.
     if b.isEmpty then
