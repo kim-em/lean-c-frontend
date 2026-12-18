@@ -21,7 +21,8 @@
 #     (the lakefile's check runs in the consumer's directory); a file of
 #     shared types (chains of typedefs 2^40 nodes deep as trees) freezes
 #     to a literal of linear size, each distinct type once; the literal
-#     has the manifest's locator relative to the package root (#247);
+#     has the manifest's locator relative to the package root (#247) and
+#     the primary file's bytes, those the record hashes;
 #  3. a changed byte of a header, changed line endings, and a file added
 #     earlier in the search list are each reported with that file's name,
 #     on the build after the change and on a second incremental build;
@@ -57,17 +58,36 @@
 #     the unit, with CPATH and C_INCLUDE_PATH cleared (set here to a
 #     directory whose <stddef.h> fails), reading exactly the files the record read (its dependency
 #     list, mapped to logical paths); with Clang's own headers in place of
-#     the frontend's, it does not (FLT_ROUNDS is not a constant there).
+#     the frontend's, it does not (FLT_ROUNDS is not a constant there);
 #  8. `check`'s digest has each manifest's locator (#247): it changes
 #     when a symbolic link above the manifest is retargeted to an identical
-#     copy, and is the same in two checkouts at different paths.
+#     copy, and is the same in two checkouts at different paths;
+#  9. inline_c (#220), in Consumer/Inline.lean with the manifest inline.json
+#     at the package's root: without an expected record the build fails
+#     (pinned.record-missing, naming update-inline); a build with the
+#     variable that update-inline sets (naming the file) fails too and
+#     writes nothing; `lake exe lean-cfront-embed update-inline` writes the
+#     records, the same in both checkouts; the literals (a ⸨c| … ⸩ unit with
+#     <stdint.h> from the toolchain's Clang headers and a quoted include of
+#     the Lean file's directory, and a raw string literal) are the same in
+#     both checkouts, have their logical names in __FILE__ and the record
+#     (which has no read of the unit) and their bytes as written, decode to elaborateBytes on the same
+#     input, and the kernel decides a property of one; a changed header is
+#     a drift, on two builds, and an edit of the unit that observes the
+#     same files is not; a C error is reported at its place in the Lean
+#     file, by update-inline (writing no record) and by the build, in both
+#     forms of literal (at inline_c after a #line directive); update-inline
+#     writes nothing for a file with another error; two units outside a
+#     declaration on one line get two names; two units of one
+#     declaration, and a Lean file in no package root of the manifest, are
+#     errors.
 # Every check runs: the suite fails unless all $EXPECTED pass.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 FIX="$ROOT/tests/embed/fixture"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-fail=0; pass=0; EXPECTED=48
+fail=0; pass=0; EXPECTED=73
 export CFRONTEND_ROOTS=
 ok() { pass=$((pass+1)); }
 bad() { echo "FAIL $*"; fail=1; }
@@ -85,6 +105,9 @@ instantiate() {
   mkdir -p "$1/c/inc2" "$1/Consumer"
   cp "$FIX/Consumer/T.lean.in" "$1/Consumer/T.lean"
   cp "$FIX/Consumer/Chains.lean.in" "$1/Consumer/Chains.lean"
+  cp "$FIX/Consumer/Inline.lean.in" "$1/Consumer/Inline.lean"
+  cp "$FIX/Consumer/inline.h" "$1/Consumer/inline.h"
+  cp "$FIX/inline.json" "$1/inline.json"
   sed "s|@ROOT@|$ROOT|" "$FIX/lakefile.lean.in" > "$1/lakefile.lean"
   cp "$ROOT/lean-toolchain" "$1/"
 }
@@ -131,6 +154,7 @@ da=$(digest "$WORK/a2.log")
 [ -n "$da" ] && [ "$(digest "$WORK/a3.log")" = "$da" ] && ok || bad "the literals of two runs at 1 and 8 threads differ"
 grep -q "decoded-equals true" "$WORK/a2.log" && ok || bad "the decoded literal differs from elaborateBytes"
 grep -q "provenance-frozen true" "$WORK/a2.log" && ok || bad "the literal lacks the declarations' provenance"
+grep -q "source-frozen true" "$WORK/a2.log" && ok || bad "the literal's source is not the primary file's bytes"
 grep -q "kernel-decided true" "$WORK/a2.log" && ok || bad "decide +kernel on the literal (WellTyped) failed or used another axiom"
 [ "$(digest "$WORK/b2.log")" = "$da" ] && ok || bad "the literals of the two checkouts differ"
 grep -q "decoded-equals true" "$WORK/b2.log" && ok || bad "the decoded literal differs from elaborateBytes in b"
@@ -419,6 +443,125 @@ ln -sfn c2 "$L/c"
 d2=$(cd "$L" && "$EXE" check c/m.json 2> /dev/null)
 [ -n "$d1" ] && [ "$d1" = "$d1b" ] && ok || bad "check's digest differs between two checkouts ('$d1', '$d1b')"
 [ -n "$d2" ] && [ "$d1" != "$d2" ] && ok || bad "retargeting the manifest's directory leaves check's digest unchanged"
+
+# 9. inline_c (#220).
+build_inl() {  # build_inl <dir> <log> [module]: lake build of an inline module
+  (cd "$1" && lake build "${3:-Consumer.Inline}" > "$2" 2>&1)
+}
+lean_inl() {  # lean_inl <dir> <log> <file>: lean on a file, with its own TMPDIR
+  local t rc; t=$(mktemp -d)
+  (cd "$1" && TMPDIR="$t" lake lean "$3" > "$2" 2>&1); rc=$?
+  rm -rf "$t"; return $rc
+}
+IREC=inline.inline-records/Consumer/Inline.unit.c.json
+if build_inl "$A" "$WORK/i0.log"; then bad "an inline unit without an expected record builds"
+elif grep -q "pinned.record-missing" "$WORK/i0.log" && grep -q "lean-cfront-embed update-inline" "$WORK/i0.log"; then ok
+else bad "an inline unit without an expected record: $(grep -i error "$WORK/i0.log" | head -3)"; fi
+# The variable update-inline sets, naming the file, in a build: the build
+# fails with the report, and nothing is written.
+if (export CFRONTEND_INLINE_REPORT="$(cd "$A" && pwd -P)/Consumer/Inline.lean"; build_inl "$A" "$WORK/i1.log"); then
+  bad "a build with CFRONTEND_INLINE_REPORT succeeds"
+elif grep -q "the record for update-inline, not elaborated" "$WORK/i1.log" && [ ! -e "$A/inline.inline-records" ]; then ok
+else bad "a build with CFRONTEND_INLINE_REPORT: $(grep -i error "$WORK/i1.log" | head -3)"; fi
+for d in "$A" "$B"; do
+  (cd "$d" && lake exe lean-cfront-embed update-inline Consumer/Inline.lean > "$WORK/iu.log" 2>&1) ||
+    { bad "update-inline in $d"; tail -5 "$WORK/iu.log"; }
+done
+[ -s "$A/$IREC" ] && cmp -s "$A/$IREC" "$B/$IREC" &&
+  cmp -s "$A/inline.inline-records/Consumer/Inline.raw.c.json" "$B/inline.inline-records/Consumer/Inline.raw.c.json" &&
+  ok || bad "the inline units' records of the two checkouts differ"
+build_inl "$A" "$WORK/i2.log" && build_inl "$B" "$WORK/i3.log" && ok ||
+  { bad "the builds of the inline units"; grep -i error "$WORK/i2.log" "$WORK/i3.log" | head -5; }
+lean_inl "$A" "$WORK/i4.log" Consumer/Inline.lean || bad "lean on a's Consumer/Inline.lean"
+lean_inl "$B" "$WORK/i5.log" Consumer/Inline.lean || bad "lean on b's Consumer/Inline.lean"
+idig() { grep "inline-digest" "$1" | sed 's/.*inline-digest //' | sort; }
+[ "$(idig "$WORK/i4.log" | wc -l)" = 2 ] && [ "$(idig "$WORK/i4.log")" = "$(idig "$WORK/i5.log")" ] && ok ||
+  bad "the inline units' literals of the two checkouts differ"
+grep -q "inline-main Consumer/Inline.unit.c Consumer/Inline.raw.c" "$WORK/i4.log" && ok || bad "the inline units' logical names"
+for k in file quoted stdint no-primary-read source decoded-equals kernel-decided; do
+  grep -q "inline-$k true" "$WORK/i4.log" && ok || bad "inline-$k: $(grep "inline-$k" "$WORK/i4.log")"
+done
+cd "$A" || exit 1
+# A changed header: a drift, on the build after it and on a second one.
+echo '#define K  3' > Consumer/inline.h
+for k in 1 2; do
+  if build_inl "$A" "$WORK/id.log"; then bad "a changed header of an inline unit: build $k succeeds"
+  elif grep "pinned.drift" "$WORK/id.log" | grep -q "Consumer/inline.h"; then ok
+  else bad "a changed header of an inline unit: build $k: $(grep -i error "$WORK/id.log" | head -3)"; fi
+done
+cp "$FIX/Consumer/inline.h" Consumer/inline.h
+build_inl "$A" "$WORK/id.log" && ok || bad "the build after undoing the header's change"
+# An edit of the unit that observes the same files needs no update.
+sed -i 's/return x + x + K;/return K + x + x;/' Consumer/Inline.lean
+build_inl "$A" "$WORK/id.log" && ok ||
+  { bad "an edit of an inline unit's text that observes the same files"; grep -i error "$WORK/id.log" | head -3; }
+# C errors, at their place in the Lean file (lines 3 and 6, column 21).
+cat > Consumer/Bad.lean <<'LEAN'
+import LeanCFrontendEmbed
+def bad : LeanCFrontend.Embed.Included := inline_c ⸨c|
+int f(void) { return zz; }
+⸩ using "../inline.json"
+def badRaw : LeanCFrontend.Embed.Included := inline_c r#"
+int g(void) { return yy; }
+"# using "../inline.json"
+def badLine : LeanCFrontend.Embed.Included := inline_c ⸨c|
+#line 1
+int h(void) { return ww; }
+⸩ using "../inline.json"
+LEAN
+cerr() {  # cerr <log>: the C errors at their places; after #line, at inline_c
+  grep -q "Bad.lean:3:21: error: inline_c: Consumer/Bad.bad.c:2:22: error: .*zz.*\[expr.undeclared\]" "$1" &&
+    grep -q "Bad.lean:6:21: error: inline_c: Consumer/Bad.badRaw.c:2:22: error: .*yy.*\[expr.undeclared\]" "$1" &&
+    grep -q "Bad.lean:8:46: error: inline_c: Consumer/Bad.badLine.c:1:22: error: .*ww.*\[expr.undeclared\]" "$1"
+}
+if lake exe lean-cfront-embed update-inline Consumer/Bad.lean > "$WORK/ib.log" 2>&1; then
+  bad "update-inline of units with C errors succeeds"
+elif cerr "$WORK/ib.log" && [ ! -e inline.inline-records/Consumer/Bad.bad.c.json ]; then ok
+else bad "update-inline of units with C errors: $(head -5 "$WORK/ib.log")"; fi
+sed -i 's/return zz;/return 0;/; s/return yy;/return 1;/; s/return ww;/return 2;/' Consumer/Bad.lean
+lake exe lean-cfront-embed update-inline Consumer/Bad.lean > "$WORK/ib.log" 2>&1 &&
+  [ -e inline.inline-records/Consumer/Bad.bad.c.json ] && ok || { bad "update-inline of Consumer/Bad.lean"; head -5 "$WORK/ib.log"; }
+sed -i 's/return 0;/return zz;/; s/return 1;/return yy;/; s/return 2;/return ww;/' Consumer/Bad.lean
+if lean_inl "$A" "$WORK/ib.log" Consumer/Bad.lean; then bad "units with C errors elaborate"
+elif cerr "$WORK/ib.log"; then ok
+else bad "C errors of inline units: $(head -5 "$WORK/ib.log")"; fi
+rm -f Consumer/Bad.lean inline.inline-records/Consumer/Bad.*
+# Another error after a unit that reports its record: update-inline fails
+# and writes nothing.
+cat > Consumer/Partial.lean <<'LEAN'
+import LeanCFrontendEmbed
+def good : LeanCFrontend.Embed.Included := inline_c ⸨c|int g;⸩ using "../inline.json"
+def broken : LeanCFrontend.Embed.Included := inline_c ⸨c|int b;
+LEAN
+if lake exe lean-cfront-embed update-inline Consumer/Partial.lean > "$WORK/ip.log" 2>&1; then
+  bad "update-inline of a file with a parse error succeeds"
+elif grep -q "not closed" "$WORK/ip.log" && [ ! -e inline.inline-records/Consumer/Partial.good.c.json ]; then ok
+else bad "update-inline of a file with a parse error: $(head -5 "$WORK/ip.log")"; fi
+rm -f Consumer/Partial.lean inline.inline-records/Consumer/Partial.*
+# Units outside a declaration, two #check on one line: two names, two records.
+printf 'import LeanCFrontendEmbed
+#check (inline_c ⸨c|int a;⸩ using "../inline.json") #check (inline_c ⸨c|int b;⸩ using "../inline.json")
+' > Consumer/Checks.lean
+if lake exe lean-cfront-embed update-inline Consumer/Checks.lean > "$WORK/ic.log" 2>&1 &&
+   [ "$(ls inline.inline-records/Consumer/ | grep -c '^Checks\._L2C[0-9]*\.c\.json$')" = 2 ]; then ok
+else bad "two units outside a declaration on one line: $(head -5 "$WORK/ic.log"; ls inline.inline-records/Consumer/)"; fi
+rm -f Consumer/Checks.lean inline.inline-records/Consumer/Checks.*
+# Two units of one declaration; a Lean file in no root of the manifest.
+cat > Consumer/Dup.lean <<'LEAN'
+import LeanCFrontendEmbed
+def two : LeanCFrontend.Embed.Included × LeanCFrontend.Embed.Included :=
+  (inline_c ⸨c|int a;⸩ using "../inline.json", inline_c ⸨c|int b;⸩ using "../inline.json")
+LEAN
+if lake exe lean-cfront-embed update-inline Consumer/Dup.lean > "$WORK/iq.log" 2>&1; then bad "two inline units of one declaration"
+elif grep -q "a second inline unit of this file is named 'two'" "$WORK/iq.log"; then ok
+else bad "two inline units of one declaration: $(head -3 "$WORK/iq.log")"; fi
+rm -f Consumer/Dup.lean inline.inline-records/Consumer/Dup.*
+printf 'import LeanCFrontendEmbed\ndef top : LeanCFrontend.Embed.Included := inline_c ⸨c|int t;⸩ using "inline.json"\n' > Top.lean
+if lean_inl "$A" "$WORK/it.log" Top.lean; then bad "a Lean file in no root of the manifest"
+elif grep -q "is in no package root of the manifest" "$WORK/it.log"; then ok
+else bad "a Lean file in no root of the manifest: $(head -3 "$WORK/it.log")"; fi
+rm Top.lean
+cd "$ROOT" || exit 1
 
 if [ $fail = 0 ] && [ "$pass" -ne "$EXPECTED" ]; then
   bad "$pass checks passed, of $EXPECTED"

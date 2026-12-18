@@ -21,6 +21,15 @@ def lit : Embed.Included := include_c "main.c" using "../c/embed.json"
 #eval show CommandElabM Unit from logInfo m!"manifest-path {lit.manifestPath}"
 example : lit.manifestPath = "c/embed.json" := by decide +kernel
 
+-- The primary file's bytes, exactly: those the record hashes, and those
+-- on the disk; the kernel reduces them too.
+#eval show CommandElabM Unit from do
+  let dir := (System.FilePath.mk (← getFileName)).parent.getD "."
+  let disk ← IO.FS.readBinFile (dir / "../c/src/main.c")
+  let hashed := lit.record.events.any (· == .read "src/main.c" (some (Sha256.hexDigest lit.source)))
+  logInfo m!"source-frozen {lit.source == disk && hashed}"
+example : lit.source.size > 0 := by decide +kernel
+
 -- The decoded literal equals `elaborateBytes` on the same input.
 #eval show CommandElabM Unit from do
   let dir := (System.FilePath.mk (← getFileName)).parent.getD "."

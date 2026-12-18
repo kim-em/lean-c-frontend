@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontendEmbed.IncludeC
+import LeanCFrontendEmbed.InlineC
 
 /-!
 # `lean-cfront-embed`
@@ -14,9 +15,14 @@ in Lean*):
   (a path in the manifest's source root) in the pinned environment and
   writes its expected record (`MANIFEST`'s `.records` directory). It is the
   only thing that writes one.
+* `lean-cfront-embed update-inline FILE.lean...` writes the expected
+  records of the inline units (`inline_c`, #220) of each Lean file
+  (`Embed.updateInline`: it runs `lake lean` on the file, whose inline
+  units write their records).
 * `lean-cfront-embed check [--sysroot DIR] MANIFEST...` replays every expected record of
   each manifest against the disk (every lookup, misses included, and the
-  raw bytes of every file read, every query with its answer), and prints
+  raw bytes of every file read, every query with its answer), those of
+  its inline units too (`M.inline-records`), and prints
   one line, a SHA-256 over the manifests, their locators (#247), the records, what the replay
   observed and the paths it found that the pinned environment refuses. The lakefile
   pattern makes that line the trace of a target that the modules using
@@ -43,7 +49,7 @@ toolchain root; `update`, run by hand through `lake exe`, defaults to
 open LeanCFrontend
 
 def usage : String :=
-  "usage: lean-cfront-embed update [--sysroot DIR] MANIFEST FILE...\n       lean-cfront-embed check [--sysroot DIR] MANIFEST...\n       lean-cfront-embed headers --out DIR"
+  "usage: lean-cfront-embed update [--sysroot DIR] MANIFEST FILE...\n       lean-cfront-embed update-inline FILE.lean...\n       lean-cfront-embed check [--sysroot DIR] MANIFEST...\n       lean-cfront-embed headers --out DIR"
 
 def loadOrFail (m : String) (sysroot : Option String) : IO Pinned.Loaded := do
   match ← Pinned.load m sysroot with
@@ -76,9 +82,9 @@ def update (sysroot : Option String) (manifest : String) (files : List String) :
   return status
 
 /-- The expected records of a manifest, by their primary files' relative
-paths, sorted. -/
-partial def recordsOf (manifest : String) : IO (Array String) := do
-  let dir := Pinned.recordPath manifest ""
+paths (with `inline`, of its inline units, by their logical names), sorted. -/
+partial def recordsOf (manifest : String) (inline := false) : IO (Array String) := do
+  let dir := if inline then Pinned.inlineRecordPath manifest "" else Pinned.recordPath manifest ""
   let dir := (dir.dropEnd ".json".length).toString
   if !(← System.FilePath.isDir dir) then return #[]
   let files ← System.FilePath.walkDir dir
@@ -106,10 +112,11 @@ def check (sysroot : Option String) (manifests : List String) : IO UInt32 := do
     -- link above the manifest to an identical copy changes it, and so the
     -- line, and so the modules' traces.
     acc := acc ++ s!"locator {← locatorOf m}\n"
-    for rel in ← recordsOf m do
-      let p := Pinned.recordPath m rel
+    let recs := (← recordsOf m).map (fun rel => (Pinned.recordPath m rel, "record", rel)) ++
+      (← recordsOf m (inline := true)).map fun f => (Pinned.inlineRecordPath m f, "inline-record", f)
+    for (p, kind, rel) in recs do
       let bytes ← IO.FS.readBinFile p
-      acc := acc ++ s!"record {rel} {Sha256.hexDigest bytes}\n"
+      acc := acc ++ s!"{kind} {rel} {Sha256.hexDigest bytes}\n"
       let r ← match Pinned.Record.parse (String.fromUTF8! bytes) with
         | .ok r => pure r
         | .error e => throw (IO.userError s!"{p}: {e}")
@@ -141,6 +148,9 @@ def main (args : List String) : IO UInt32 := do
     match rest with
     | "update" :: m :: files@(_ :: _) => update sysroot m files
     | "check" :: ms@(_ :: _) => check sysroot ms
+    | "update-inline" :: fs@(_ :: _) =>
+      if sysroot.isSome then do IO.eprintln usage; return 2
+      Embed.updateInline fs
     | ["headers", "--out", d] =>
       if sysroot.isSome then do IO.eprintln usage; return 2
       headers d

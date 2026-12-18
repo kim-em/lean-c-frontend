@@ -594,6 +594,72 @@ def machineRoots : List TestCase :=
      let e ← loadError m
      return expectHas "error" [e] s!"{top}/{rootsFileName}: the binding file is larger than {maxBindingBytes} bytes"]
 
+/-- Inline units (#220, `runInline`): the given bytes under a logical name
+in a root, which the record does not read; a quoted include searches the
+name's directory; and the equivalence check (`checkRun`), which a
+recorded environment that does not reproduce the run fails. -/
+def inline : List TestCase :=
+  let src := "#include \"local.h\"\n#include <a.h>\nconst char *f = __FILE__;\nint w = LOCAL;\n"
+  [ioCheck "an inline unit: its logical name, no read of it, quoted includes in its directory" do
+     let m ← tree mainFiles
+     let l ← loadM m
+     let .ok r ← runInline l "src/u.c" src.toUTF8 | return some "no run"
+     let .ok e := r.result | return some "not elaborated"
+     let strs := e.program.strings.toList.map fun s => String.ofList (s.units.toList.dropLast.map Char.ofNat)
+     let evs := r.record.events.toList
+     if !strs.contains "src/u.c" then return some s!"__FILE__: {strs}"
+     if r.record.main != "src/u.c" then return some s!"main: {r.record.main}"
+     if evs.any (·.path == "src/u.c") then return some "the record observes the inline unit"
+     if !(evs.any (· matches .read "src/local.h" (some _))) then return some s!"no read of src/local.h: {repr evs}"
+     if r.env.files.contains "src/u.c" then return some "the environment has the inline unit"
+     match ← checkRun r "rec.json" "update" (some r.record) with
+     | .ok (e', _) => return if e'.program == e.program then none else some "checkRun changed the program"
+     | .error ds => return some s!"{ds.toList.map (·.render)}",
+   ioCheck "a file on the disk at an inline unit's name changes nothing the unit does not look up" do
+     let m ← tree mainFiles
+     let .ok r1 ← runInline (← loadM m) "src/u.c" src.toUTF8 | return some "no run"
+     IO.FS.writeFile ((System.FilePath.mk m).parent.get! / "src/u.c") "int other;\n"
+     let .ok r2 ← runInline (← loadM m) "src/u.c" src.toUTF8 | return some "no run"
+     if r1.record != r2.record then return some s!"the records differ: {repr r2.record.events}"
+     if r2.env.files.contains "src/u.c" then return some "the environment has the disk file"
+     return none,
+   ioCheck "__TIMESTAMP__ in an inline unit, with the manifest's timestamp, passes the equivalence check" do
+     let m ← tree mainFiles (manifestText ",\"timestamp\":\"\\\"Mon Jan  1 00:00:00 2024\\\"\"")
+     let l ← loadM m
+     if l.manifest.timestamp == InternalCpp.unknownTimestamp then return some "the manifest's timestamp is not set"
+     let .ok r ← runInline l "src/u.c" "const char *t = __TIMESTAMP__;\n#include \"local.h\"\n".toUTF8 | return some "no run"
+     match ← checkRun r "rec.json" "update" (some r.record) with
+     | .ok _ => return none
+     | .error ds => return some s!"{ds.toList.map (·.render)}",
+   ioCheck "an inline unit's record is apart from the primary files' records" do
+     return if inlineRecordPath "c/m.json" "src/u.c" != recordPath "c/m.json" "u.c" &&
+         inlineRecordPath "c/m.json" "src/u.c" == "c/m.inline-records/src/u.c.json" then none
+       else some (inlineRecordPath "c/m.json" "src/u.c"),
+   ioCheck "an inline unit's name must be in a root other than frontend" do
+     let l ← loadM (← tree mainFiles)
+     let a ← runInline l "nowhere/u.c" "int x;".toUTF8
+     let b ← runInline l "frontend/u.c" "int x;".toUTF8
+     match a, b with
+     | .error ea, .error eb =>
+       return if has "is in no root" [ea] && has "cannot be in the root 'frontend'" [eb] then none else some s!"{ea}; {eb}"
+     | _, _ => return some "accepted",
+   ioCheck "the equivalence check fails on a recorded environment that does not reproduce the run" do
+     let m ← tree mainFiles
+     let l ← loadM m
+     let .ok r ← runInline l "src/u.c" src.toUTF8 | return some "no run"
+     let .ok r2 ← run l "main.c" | return some "no run of main.c"
+     -- The header changed in the recorded environment: another program.
+     let files := r.env.files.alter "src/local.h" (·.map ({ · with contents := "#define LOCAL 4\n".toUTF8 }))
+     let ds1 ← checkRun { r with env := { r.env with files } } "rec.json" "update" (some r.record)
+     -- The recorded environment without the header: elaborateBytes fails.
+     let ds2 ← checkRun { r2 with env := { r2.env with files := r2.env.files.erase "src/local.h" } } "rec.json" "update" (some r2.record)
+     match ds1, ds2 with
+     | .error a, .error b =>
+       let xs := (a ++ b).toList.map fun d => d.id ++ ": " ++ d.message
+       return (expectDiag xs "pinned.equivalence" "internal error: elaborateBytes on the recorded environment of 'src/u.c' gives another program").orElse fun _ =>
+         expectDiag xs "pinned.equivalence" "internal error: elaborateBytes on the recorded environment of 'src/main.c' fails"
+     | _, _ => return some "the check accepts a recorded environment that does not reproduce the run"]
+
 def cleanup : TestCase :=
   ioCheck "the temporary directories are removed" do
     for d in ← madeDirs.get do IO.FS.removeDirAll d
@@ -601,6 +667,6 @@ def cleanup : TestCase :=
     return none
 
 def suites : List (String × List TestCase) :=
-  [("pinned environments", manifests ++ paths ++ runs ++ provenance ++ frontendOnDisk ++ machineRoots ++ [cleanup])]
+  [("pinned environments", manifests ++ paths ++ runs ++ provenance ++ frontendOnDisk ++ machineRoots ++ inline ++ [cleanup])]
 
 end LeanCFrontendTests.PinnedTests

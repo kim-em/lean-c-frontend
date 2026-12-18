@@ -12,7 +12,8 @@ package consumer
 
 require LeanCFrontend from "@ROOT@"
 
-/-- The replay of the expected records of `c/embed.json`: its trace is the
+/-- The replay of the expected records of `c/embed.json` and `inline.json`
+(the inline units of `inline_c`, #220): its trace is the
 digest `lean-cfront-embed check` prints, over the manifest, the records,
 every lookup (misses included), the raw bytes of every recorded file and
 every query. It runs in this package's directory (`__dir__`), also when the
@@ -23,7 +24,7 @@ target cRecords : Unit := do
   let sysroot ← getLeanSysroot
   let dir : System.FilePath := __dir__
   job.mapM fun path => do
-    let args := #["check", "--sysroot", sysroot.toString, "c/embed.json"]
+    let args := #["check", "--sysroot", sysroot.toString, "c/embed.json", "inline.json"]
     let out ← captureProc { cmd := path.toString, args, cwd := dir }
     setTrace (.ofHash (pureHash out) "cfrontend records")
 

@@ -548,6 +548,14 @@ def recordPath (manifestPath rel : String) : String :=
   (if manifestPath.endsWith ".json" then (manifestPath.dropEnd 5).toString else manifestPath) ++
     ".records/" ++ rel ++ ".json"
 
+/-- The path of the expected record of the inline unit with the logical
+name `file` (#220, `inline_c`) of the manifest at `manifestPath`:
+`M.inline-records/file.json` for `M.json`, apart from the primary files'
+records, so that the two never share a path. -/
+def inlineRecordPath (manifestPath file : String) : String :=
+  (if manifestPath.endsWith ".json" then (manifestPath.dropEnd 5).toString else manifestPath) ++
+    ".inline-records/" ++ file ++ ".json"
+
 /-! ## Elaboration -/
 
 /-- A loaded pinned environment: the manifest, where it is, and its
@@ -961,6 +969,29 @@ structure Run where
   errors : Array String
   result : Except (Array Diagnostic) Elaborated
 
+/-- The elaboration of `run` and `runInline`, after the primary file's
+observations (in `ref`): `source`, the bytes of the primary file `file`, in
+the pinned environment `l`, through its host. -/
+def runFrom (l : Loaded) (ref : IO.Ref RunState) (file : String) (source : ByteArray)
+    (h : Host IO.RealWorld := host l ref) : IO Run := do
+  let m := l.manifest
+  let env := m.env
+  -- The declarations' provenance takes the record's digests of the files
+  -- read through the host (#194), which hash the same bytes. The primary
+  -- file's is that of `source`, not of a read of the same path through the
+  -- host, which the record does not note again: it is left out.
+  let digests : IO (String → Option String) := do
+    let reads : Std.HashMap String String := (← ref.get).events.foldl (init := {}) fun m e =>
+      match e with
+      | .read p (some h) => if p == file then m else m.insert p h
+      | _ => m
+    return reads.get?
+  let result ← elaborateBytesWith h env source file digests
+  let st ← ref.get
+  let env := { env with files := st.files }
+  return { file, source, env, record := { manifest := m.digest, main := file, events := st.events },
+           errors := st.errors, result }
+
 /-- Elaborate the primary file `rel` (a path in the source root) in the
 pinned environment `l`, with the built-in preprocessor, recording what it
 observes. Fails only when `rel` is not a regular file inside the source
@@ -981,22 +1012,27 @@ def run (l : Loaded) (rel : String) : IO (Except String Run) := do
   let source ← try IO.FS.readBinFile disk
     catch e => return .error s!"{file}: cannot read the primary file: {e}"
   ref.modify fun st => (st.note (.read file (some (Sha256.hexDigest source)))).entry m.timestamp file c (some (some source))
-  let env := m.env
-  -- The declarations' provenance takes the record's digests of the files
-  -- read through the host (#194), which hash the same bytes. The primary
-  -- file's is that of `source`, not of a read of the same path through the
-  -- host, which the record does not note again: it is left out.
-  let digests : IO (String → Option String) := do
-    let reads : Std.HashMap String String := (← ref.get).events.foldl (init := {}) fun m e =>
-      match e with
-      | .read p (some h) => if p == file then m else m.insert p h
-      | _ => m
-    return reads.get?
-  let result ← elaborateBytesWith (host l ref) env source file digests
-  let st ← ref.get
-  let env := { env with files := st.files }
-  return .ok { file, source, env, record := { manifest := m.digest, main := file, events := st.events },
-               errors := st.errors, result }
+  return .ok (← runFrom l ref file source)
+
+/-- Elaborate the inline unit `source`, whose logical name is `file` (#220,
+`inline_c`): as `run`, but its bytes are given, not read. The unit is not a
+file: the record has no observation of it, the returned environment does
+not have it, its canonical identity is its logical name (whatever the disk
+has there), and its `__TIMESTAMP__` is the unknown timestamp, which
+`elaborateBytes` gives a name the environment lacks. A lookup of `file`
+by the C (`#include __FILE__`) is one of the disk, recorded like any
+other. `file` must be a path in a root of `l` other than `frontend`. -/
+def runInline (l : Loaded) (file : String) (source : ByteArray) : IO (Except String Run) := do
+  match resolve l.manifest l.dirs file with
+  | .error e => return .error e
+  | .ok (.frontend _) => return .error s!"the inline unit '{file}' cannot be in the root '{frontendRoot}'"
+  | .ok (.disk _) =>
+    let ref ← IO.mkRef {}
+    let h := host l ref
+    let h := { h with
+      realPath := fun p => if p == file then pure file else h.realPath p
+      timestamp := fun p => if p == file then pure InternalCpp.unknownTimestamp else h.timestamp p }
+    return .ok (← runFrom l ref file source h)
 
 /-- Whether two programs are equal, in time linear in the size of their
 shared types, where the derived `BEq`, which walks the tree, takes
@@ -1016,6 +1052,30 @@ def sameElaborated (a b : Elaborated) : Bool :=
 /-- A pinned diagnostic, without a position. -/
 def diag (id msg : String) : Diagnostic := Diagnostic.error id msg
 
+/-- The checks of `checked` (below) on the run `r`, whose expected record,
+at `recPath`, is `expected`, which the command `update` writes. -/
+def checkRun (r : Run) (recPath update : String) (expected : Option Record) :
+    IO (Except (Array Diagnostic) (Elaborated × Run)) := do
+  if !r.errors.isEmpty then
+    return .error (r.errors.map (diag "pinned.path") ++ match r.result with
+      | .error ds => ds
+      | .ok _ => #[])
+  let some exp := expected |
+    return .error #[diag "pinned.record-missing"
+      s!"{recPath}: there is no expected record of '{r.file}'; write it with {update}"]
+  if let some d := exp.firstDifference r.record then
+    return .error #[diag "pinned.drift" s!"{d} (the expected record is {recPath})"]
+  match r.result with
+  | .error ds => return .error ds
+  | .ok e =>
+    match elaborateBytes r.env r.source r.file with
+    | .ok e' =>
+      if sameElaborated e' e then return .ok (e, r)
+      return .error #[diag "pinned.equivalence"
+        s!"internal error: elaborateBytes on the recorded environment of '{r.file}' gives another program; this is a bug in lean-cfront"]
+    | .error _ => return .error #[diag "pinned.equivalence"
+        s!"internal error: elaborateBytes on the recorded environment of '{r.file}' fails; this is a bug in lean-cfront"]
+
 /-- Elaborate the primary file `rel` in `l` against the expected record
 `expected` (none when there is none): the program, with the record and
 the run, or the diagnostics. The errors, in order of precedence: a path
@@ -1029,25 +1089,7 @@ def checked (l : Loaded) (rel : String) (expected : Option Record) :
   let r ← match ← run l rel with
     | .ok r => pure r
     | .error e => return .error #[diag "pinned.path" e]
-  if !r.errors.isEmpty then
-    return .error (r.errors.map (diag "pinned.path") ++ match r.result with
-      | .error ds => ds
-      | .ok _ => #[])
-  let some exp := expected |
-    return .error #[diag "pinned.record-missing"
-      s!"{recordPath l.path rel}: there is no expected record of '{r.file}'; write it with `lake exe lean-cfront-embed update {l.path} {rel}`"]
-  if let some d := exp.firstDifference r.record then
-    return .error #[diag "pinned.drift" s!"{d} (the expected record is {recordPath l.path rel})"]
-  match r.result with
-  | .error ds => return .error ds
-  | .ok e =>
-    match elaborateBytes r.env r.source r.file with
-    | .ok e' =>
-      if sameElaborated e' e then return .ok (e, r)
-      return .error #[diag "pinned.equivalence"
-        s!"internal error: elaborateBytes on the recorded environment of '{r.file}' gives another program; this is a bug in lean-cfront"]
-    | .error _ => return .error #[diag "pinned.equivalence"
-        s!"internal error: elaborateBytes on the recorded environment of '{r.file}' fails; this is a bug in lean-cfront"]
+  checkRun r (recordPath l.path rel) s!"`lake exe lean-cfront-embed update {l.path} {rel}`" expected
 
 /-- Read the expected record of `rel`, if there is one. -/
 def readExpected (l : Loaded) (rel : String) : IO (Except String (Option Record)) := do

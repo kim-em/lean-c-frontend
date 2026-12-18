@@ -21,6 +21,7 @@ import LeanCFrontendTests.Diagnostics
 import LeanCFrontendTests.Fidelity
 import LeanCFrontendTests.Typedefs
 import LeanCFrontendTests.Pinned
+import LeanCFrontendTests.InlineC
 import LeanCFrontendTests.Provenance
 import LeanCFrontendTests.Elementwise
 import LeanCFrontendTests.Kernel
@@ -38,7 +39,8 @@ def main : IO UInt32 :=
     LeanCFrontendTests.AsmTests.suites ++ LeanCFrontendTests.IntegrationTests.suites ++
     LeanCFrontendTests.ApiTests.suites ++ LeanCFrontendTests.DiagnosticTests.suites ++
     LeanCFrontendTests.FidelityTests.suites ++ LeanCFrontendTests.TypedefTests.suites ++
-    LeanCFrontendTests.PinnedTests.suites ++ LeanCFrontendTests.ProvenanceTests.suites ++
+    LeanCFrontendTests.PinnedTests.suites ++ LeanCFrontendTests.InlineCTests.suites ++
+    LeanCFrontendTests.ProvenanceTests.suites ++
     LeanCFrontendTests.ElementwiseTests.suites ++ LeanCFrontendTests.CompatTests.suites ++
     LeanCFrontendTests.KernelTests.suites ++
     LeanCFrontendTests.TypedSourceTests.suites ++
