@@ -86,6 +86,43 @@ theorem mayCall_of_form (p : Program) (P : Std.HashSet String) :
         apply ih _ (by omega)
         first | exact hf | exact hf.1 | exact hf.2 | exact hf.1.1 | exact hf.1.2 | exact hf.2.1 | exact hf.2.2
 
+/-- Integer constant expressions touch no member of a union and no
+bit-field, so the interpreter does not explore their order either
+(`chooseOrder_pure`). -/
+theorem touchesUnion_of_form (p : Program) (cs : Array Composite) :
+    ∀ n (e : Expr), SizeOf.sizeOf e < n → Check.iceForm p e = true → touchesUnion cs e = false
+  | 0, _, h, _ => absurd h (Nat.not_lt_zero _)
+  | n + 1, .mk node T cat loc, hs, hf => by
+    have ih := touchesUnion_of_form p cs n
+    rw [touchesUnion]
+    cases node <;> (try simp only [Check.iceForm, Bool.false_eq_true] at hf) <;> simp only [Expr.node]
+    case builtin b args nm fe =>
+      rcases args with ⟨_ | ⟨x, _ | ⟨y, _ | ⟨z, _ | ⟨w, l⟩⟩⟩⟩⟩ <;>
+        (try simp only [Check.iceForm, Bool.false_eq_true, Bool.and_eq_true] at hf)
+      · obtain ⟨⟨⟨hb, -⟩, -⟩, hx⟩ := hf
+        have hmx := ih x (by simp at hs; omega) hx
+        cases b <;> simp [Builtin.bitWidth?] at hb <;> simp [hmx] <;> and_intros <;> rfl
+      · cases b <;> simp only [Check.iceForm, Bool.false_eq_true, Bool.and_eq_true] at hf
+        obtain ⟨⟨⟨⟨⟨-, -⟩, -⟩, hz⟩, hx⟩, hy⟩ := hf
+        have hmx := ih x (by simp at hs; omega) hx
+        have hmy := ih y (by simp at hs; omega) hy
+        simp [hmx, hmy, hz]
+    case conv k x _ _ =>
+      revert hf
+      split
+      · intro _; rw [touchesUnion]; rfl
+      · intro hf
+        simp only [Bool.and_eq_true] at hf
+        exact ih _ (by simp at hs; omega) hf.2.2
+    all_goals
+      try simp only [Bool.and_eq_true] at hf
+      simp at hs
+      try simp only [Bool.or_eq_false_iff]
+      repeat' apply And.intro
+      all_goals
+        apply ih _ (by omega)
+        first | exact hf | exact hf.1 | exact hf.2 | exact hf.1.1 | exact hf.1.2 | exact hf.2.1 | exact hf.2.2
+
 /-- An arm that calls no function is evaluated as an rvalue (`armCarries`). -/
 theorem armCarries_of_mayCall (e : Expr) (h : mayCall {} e = false) : armCarries e = false := by
   rcases e with ⟨node, T, cat, loc⟩
@@ -546,17 +583,25 @@ theorem any_calls_false (es : Array Expr) (P : Std.HashSet String) (idx : Array 
   rw [getElem!_pos es _ hlt]
   simp [h _ (Array.getElem_mem hlt)]
 
+theorem any_touchesUnion_false (es : Array Expr) (cs : Array Composite)
+    (h : ∀ x ∈ es, touchesUnion cs x = false) : es.any (touchesUnion cs) = false := by
+  rw [Array.any_eq_false]
+  intro k hk
+  rw [h _ (Array.getElem_mem hk)]
+  exact Bool.false_ne_true
+
 theorem chooseOrder_pure (es : Array Expr) (nt : Array Bool) (s : IState)
-    (h : ∀ x ∈ es, mayCall s.ctx.pureFns x = false) :
+    (h : ∀ x ∈ es, mayCall s.ctx.pureFns x = false)
+    (hu : ∀ x ∈ es, touchesUnion s.ctx.prog.composites x = false) :
     chooseOrder es nt false s = .ok (List.range es.size).toArray s := by
   unfold chooseOrder
-  simp only [bind_apply, get_apply]
+  simp only [bind_apply, get_apply, any_touchesUnion_false es _ hu, Bool.not_false, Bool.and_false,
+    Bool.false_eq_true, ↓reduceIte]
   split
   · rfl
-  · simp only [Bool.false_eq_true, ↓reduceIte]
-    have hidx : ∀ i ∈ Array.filter (fun x => nt[x]!) (List.range es.size).toArray, i < es.size := by
+  · have hidx : ∀ i ∈ Array.filter (fun x => nt[x]!) (List.range es.size).toArray, i < es.size := by
       intro i hi; have := (Array.mem_filter.mp hi).1; simpa using this
-    simp only [any_calls_false es _ _ h hidx, Bool.not_false, ↓reduceIte]
+    simp only [any_calls_false es _ _ h hidx, Bool.false_and, Bool.or_false, Bool.not_false, ↓reduceIte]
     rfl
 
 /-- A loop whose body leaves the state as it is. -/
@@ -630,6 +675,7 @@ theorem unseq_pure (loc : SrcPos) (es : Array Expr) (thunks : Array (M Ev)) (rf 
     (r : Nat → Ev) (need : Nat → Nat) (s : IState)
     (hsz : thunks.size = es.size)
     (hcall : ∀ x ∈ es, mayCall s.ctx.pureFns x = false)
+    (hun : ∀ x ∈ es, touchesUnion s.ctx.prog.composites x = false)
     (hfuel : ((List.range es.size).map need).sum ≤ s.fuel)
     (hth : ∀ i < es.size, ∀ s' : IState, s' = { s with fuel := s'.fuel } → need i ≤ s'.fuel →
       ∃ c ≤ need i, thunks[i]! s' = .ok (r i) { s' with fuel := s'.fuel - c }) :
@@ -638,7 +684,7 @@ theorem unseq_pure (loc : SrcPos) (es : Array Expr) (thunks : Array (M Ev)) (rf 
       rs.size = es.size ∧ ∀ i < es.size, rs[i]! = r i := by
   unfold unseq
   simp only [bind_apply, get_apply]
-  rw [chooseOrder_pure _ _ _ (by simpa [Array.size_map] using hcall)]
+  rw [chooseOrder_pure _ _ _ (by simpa [Array.size_map] using hcall) hun]
   dsimp only
   rw [← Array.forIn_toList, List.toList_toArray]
   obtain ⟨c, hc, hloop⟩ := forIn_list_step (List.range es.size)
@@ -704,7 +750,7 @@ leaves'. -/
 def PlanOK (Γ : Check.Env) (e : Expr) (w : Value) : Prop :=
   ∀ ls : Array Expr, ∃ L : List (Expr × Value),
     (mkPlan e ls).2 = ls ++ (L.map Prod.fst).toArray ∧
-    (∀ xw ∈ L, Evals Γ xw.1 xw.2 ∧ ∀ P, mayCall P xw.1 = false) ∧
+    (∀ xw ∈ L, Evals Γ xw.1 xw.2 ∧ (∀ P, mayCall P xw.1 = false) ∧ ∀ cs, touchesUnion cs xw.1 = false) ∧
     (L.map (sz ·.1)).sum ≤ sz e ∧
     ∀ dn (vals : Array Value) (s : IState), s.ctx.prog = Γ.prog → s.ctx.target = Γ.target →
       (∀ j (h : j < L.length), vals[ls.size + j]! = L[j].2) →
@@ -736,13 +782,14 @@ theorem mkPlan_two {e a b : Expr} (h : combinerKids? e = some #[a, b]) (ls : Arr
   · rename_i hk; rw [h] at hk; cases hk
 
 theorem planOK_leaf (Γ : Check.Env) (e : Expr) (w : Value) (hk : combinerKids? e = none)
-    (he : Evals Γ e w) (hm : ∀ P, mayCall P e = false) : PlanOK Γ e w := by
+    (he : Evals Γ e w) (hm : ∀ P, mayCall P e = false) (hu : ∀ cs, touchesUnion cs e = false) :
+    PlanOK Γ e w := by
   intro ls
   have hp : mkPlan e ls = (.leaf ls.size, ls.push e) := by
     rw [mkPlan]; split
     · rename_i h; rw [hk] at h; simp at h
     · rfl
-  refine ⟨[(e, w)], by simp [hp], by simp [he, hm], by simp, ?_⟩
+  refine ⟨[(e, w)], by simp [hp], by simp [he, hm, hu], by simp, ?_⟩
   intro dn vals s _ _ hv hdn _
   have := sz_pos e
   obtain ⟨d, rfl⟩ : ∃ d, dn = d + 1 := ⟨dn - 1, by omega⟩
@@ -841,7 +888,8 @@ theorem evalOperands_two (Γ : Check.Env) (a b : Expr) (wa wb : Value) (ha : Pla
   let L := La ++ Lb
   have hleaves : (mkPlan b (mkPlan a #[]).2).2 = (L.map Prod.fst).toArray := by
     rw [hlb, hla]; simp [L]
-  have hmem : ∀ i (h : i < L.length), Evals Γ L[i].1 L[i].2 ∧ ∀ P, mayCall P L[i].1 = false := by
+  have hmem : ∀ i (h : i < L.length), Evals Γ L[i].1 L[i].2 ∧ (∀ P, mayCall P L[i].1 = false) ∧
+      ∀ cs, touchesUnion cs L[i].1 = false := by
     intro i h
     have := List.getElem_mem h
     simp only [L, List.mem_append] at this
@@ -856,7 +904,7 @@ theorem evalOperands_two (Γ : Check.Env) (a b : Expr) (wa wb : Value) (ha : Pla
     rw [Array.any_eq_false]
     intro i hi
     simp only [List.size_toArray, List.length_map] at hi
-    simpa using (hmem i hi).2 s.ctx.pureFns
+    simpa using (hmem i hi).2.1 s.ctx.pureFns
   rw [Fuel.evalOperands]
   simp only [bind_apply]
   rw [hfold]
@@ -871,7 +919,13 @@ theorem evalOperands_two (Γ : Check.Env) (a b : Expr) (wa wb : Value) (ha : Pla
       simp only [List.mem_toArray, List.mem_map] at hx
       obtain ⟨xw, hxw, rfl⟩ := hx
       obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hxw
-      exact (hmem i hi).2 _)
+      exact (hmem i hi).2.1 _)
+    (by
+      intro x hx
+      simp only [List.mem_toArray, List.mem_map] at hx
+      obtain ⟨xw, hxw, rfl⟩ := hx
+      obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hxw
+      exact (hmem i hi).2.2 _)
     (by
       simp only [List.size_toArray, List.length_map]
       rw [sum_range_getElem! L (fun xw => sz xw.1)]; omega)
@@ -929,13 +983,14 @@ theorem evalOperands_one (Γ : Check.Env) (a : Expr) (wa : Value) (ha : PlanOK �
   have hfold : Array.foldl (fun x e => (x.fst.push (mkPlan e x.snd).fst, (mkPlan e x.snd).snd))
       ((#[] : Array Plan), (#[] : Array Expr)) #[a] = (#[(mkPlan a #[]).1], (mkPlan a #[]).2) := rfl
   have hleaves : (mkPlan a #[]).2 = (L.map Prod.fst).toArray := by rw [hla]; simp
-  have hmem : ∀ i (h : i < L.length), Evals Γ L[i].1 L[i].2 ∧ ∀ P, mayCall P L[i].1 = false :=
+  have hmem : ∀ i (h : i < L.length), Evals Γ L[i].1 L[i].2 ∧ (∀ P, mayCall P L[i].1 = false) ∧
+      ∀ cs, touchesUnion cs L[i].1 = false :=
     fun i h => hpa _ (List.getElem_mem h)
   have hnc : (L.map Prod.fst).toArray.any (mayCall s.ctx.pureFns) = false := by
     rw [Array.any_eq_false]
     intro i hi
     simp only [List.size_toArray, List.length_map] at hi
-    simpa using (hmem i hi).2 s.ctx.pureFns
+    simpa using (hmem i hi).2.1 s.ctx.pureFns
   rw [Fuel.evalOperands]
   simp only [bind_apply]
   rw [hfold]
@@ -950,7 +1005,13 @@ theorem evalOperands_one (Γ : Check.Env) (a : Expr) (wa : Value) (ha : PlanOK �
       simp only [List.mem_toArray, List.mem_map] at hx
       obtain ⟨xw, hxw, rfl⟩ := hx
       obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hxw
-      exact (hmem i hi).2 _)
+      exact (hmem i hi).2.1 _)
+    (by
+      intro x hx
+      simp only [List.mem_toArray, List.mem_map] at hx
+      obtain ⟨xw, hxw, rfl⟩ := hx
+      obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hxw
+      exact (hmem i hi).2.2 _)
     (by
       simp only [List.size_toArray, List.length_map]
       rw [sum_range_getElem! L (fun xw => sz xw.1)]; omega)
@@ -1018,6 +1079,7 @@ theorem evals_float (Γ : Check.Env) (b : FloatBits) (X : QualType) (c : ValueCa
 theorem planOK_float (Γ : Check.Env) (b : FloatBits) (X : QualType) (c : ValueCat) (l : SrcPos) :
     PlanOK Γ (.mk (.floatConst b) X c l) (.float b) :=
   planOK_leaf Γ _ _ rfl (evals_float Γ b X c l) (fun P => by rw [mayCall]; rfl)
+    (fun cs => by rw [touchesUnion]; rfl)
 
 /-- A sequence point after an operand that logged no access changes
 nothing. -/
@@ -1110,6 +1172,9 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
     have hm : ∀ P, mayCall P e = false := fun P =>
       mayCall_of_form Γ.prog P _ e (Nat.lt_succ_self _)
         (iceVal_form _ _ _ e v (Nat.lt_succ_self _) h)
+    have hu : ∀ cs, touchesUnion cs e = false := fun cs =>
+      touchesUnion_of_form Γ.prog cs _ e (Nat.lt_succ_self _)
+        (iceVal_form _ _ _ e v (Nat.lt_succ_self _) h)
     have hrepr := iceVal_repr Γ ht _ e v (Nat.lt_succ_self _) hwt h
     cases hwt <;> (try simp only [Check.iceVal, reduceCtorEq] at h) <;> simp only [sz] at hs
     case builtin T cat b args nm fe loc hc hok hargs =>
@@ -1150,7 +1215,7 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
                   hz, ↓reduceIte, hev, bind_apply, forceInt, pure_apply, Nat.sub_sub,
                   show (#[Value.int vx, Value.int vy][0]! : Value) = Value.int vx from rfl,
                   show (#[Value.int vx, Value.int vy][1]! : Value) = Value.int vy from rfl]
-              exact ⟨he, planOK_leaf Γ _ _ rfl he hm⟩
+              exact ⟨he, planOK_leaf Γ _ _ rfl he hm hu⟩
             · simp at h
           · simp at h
         · simp at h
@@ -1178,7 +1243,7 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
                   simp only [show (⟨[x]⟩ : Array Expr) = #[x] from rfl, hev, bind_apply, forceInt,
                     pure_apply, Nat.sub_sub, Array.getElem!_eq_getD,
                     show (#[Value.int vx].getD 0 default) = Value.int vx from rfl, toBits_eq, hr]
-              exact ⟨he, planOK_leaf Γ _ _ (by cases b <;> first | rfl | simp [Builtin.bitWidth?] at hw) he hm⟩
+              exact ⟨he, planOK_leaf Γ _ _ (by cases b <;> first | rfl | simp [Builtin.bitWidth?] at hw) he hm hu⟩
             · simp at h
           · simp at h
         · simp at h
@@ -1193,7 +1258,7 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
           refine ⟨1, by omega, ?_⟩
           rw [Fuel.evalRV]
           simp [bind_apply, tick_ok s (by omega), get_apply, map_apply, Expr.node, Expr.ty, QualType.ty]
-        exact ⟨he, planOK_leaf Γ _ _ rfl he hm⟩
+        exact ⟨he, planOK_leaf Γ _ _ rfl he hm hu⟩
       · simp at h
     case alignofType T cat A v' loc hc hok =>
       split at h
@@ -1205,7 +1270,7 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
           refine ⟨1, by omega, ?_⟩
           rw [Fuel.evalRV]
           simp [bind_apply, tick_ok s (by omega), get_apply, map_apply, Expr.node, Expr.ty, QualType.ty]
-        exact ⟨he, planOK_leaf Γ _ _ rfl he hm⟩
+        exact ⟨he, planOK_leaf Γ _ _ rfl he hm hu⟩
       · simp at h
     case intConst T cat v' loc hc hok =>
       split at h
@@ -1222,7 +1287,7 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
           rcases T with ⟨ty, q, w⟩
           cases ty <;> simp [Check.intKindOf, QualType.ty] at hk <;>
             simp [bind_apply, tick_ok s (by omega), get_apply, map_apply, Expr.node, Expr.ty, QualType.ty]
-        exact ⟨he, planOK_leaf Γ _ _ rfl he hm⟩
+        exact ⟨he, planOK_leaf Γ _ _ rfl he hm hu⟩
       · simp at h
     case conv T cat k x fc fe loc hc hcat hconv _hflag hx =>
       have hsz : sz x + 1 < sz (.mk (.conv k x fc fe) T cat loc) := by simp [sz]; omega
@@ -1459,7 +1524,7 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
           simp only [truthOfE_int, pure_apply, Nat.sub_sub]
           by_cases h0 : vb = 0 <;> simp [h0]
         · simp at h
-      exact ⟨he, planOK_leaf Γ _ _ rfl he hm⟩
+      exact ⟨he, planOK_leaf Γ _ _ rfl he hm hu⟩
     case logOr T cat l r loc hc hok hl hr =>
       have hsz : sz l + sz r + 1 < sz (.mk (.logOr l r) T cat loc) := by simp [sz]; omega
       have hln : sz l < n := by have := hsz; simp only [sz] at this hs ⊢; omega
@@ -1496,7 +1561,7 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
             simp only [show (va != 0) = true by simpa using hva0, ↓reduceIte, pure_apply, Nat.sub_sub]
           · simp at h
         · simp at h
-      exact ⟨he, planOK_leaf Γ _ _ rfl he hm⟩
+      exact ⟨he, planOK_leaf Γ _ _ rfl he hm hu⟩
     case cond T cat c a b loc hc' hok hcw ha hb =>
       have hsz : sz c + sz a + sz b + 1 < sz (.mk (.cond c a b) T cat loc) := by simp [sz]; omega
       have hcn : sz c < n := by have := hsz; simp only [sz] at this hs ⊢; omega
@@ -1545,7 +1610,7 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
             simp only [Nat.sub_sub, Nat.add_assoc]
           · simp at h
         · simp at h
-      exact ⟨he, planOK_leaf Γ _ _ rfl he hm⟩
+      exact ⟨he, planOK_leaf Γ _ _ rfl he hm hu⟩
 
 /-- **Constant folding, the interpreter's side.** A well-typed integer
 constant expression `e` whose evaluation is defined (`Check.iceVal` gives
