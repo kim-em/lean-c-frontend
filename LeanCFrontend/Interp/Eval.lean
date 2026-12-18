@@ -399,6 +399,8 @@ in an evaluation order does not matter. -/
 def trivialExpr (private_ : Std.HashSet String) (e : Expr) : Bool :=
   match _h : e.node with
   | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. | .var _ => true
+  -- (Every label's address is made at setup, `Run.setup`.)
+  | .labelAddr .. => true
   | .conv .lvalue x _ _ =>
     -- A read of an automatic object whose address is never taken: no call
     -- can change it, and a conflicting access by another operand is

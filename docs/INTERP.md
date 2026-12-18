@@ -387,7 +387,10 @@ The address of a label (GNU `&&L`, `ExprNode.labelAddr`, `docs/AST.md`,
 it is `ub invalid-pointer`. A label has one allocation, a constant
 address in the code: `&&L` in any activation of the function, and `&&L`
 in a static initialiser (`DataItem.labelAddr`), give the same pointer,
-made the first time and never dead. It is valid in every activation of
+made when the program starts and never dead. Labels on the same
+statement (`A: B: s`) share one allocation, as GCC gives them one
+address. `&&L` has no side effect, so it adds no schedules to the
+exploration of an unsequenced expression. It is valid in every activation of
 the function, as GCC documents for threaded-code interpreters that store
 label addresses (in a table filled by a first call, say) and dispatch
 through them later.

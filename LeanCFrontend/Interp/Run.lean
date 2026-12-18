@@ -115,6 +115,17 @@ def flatBytes (items : Array DataItem) (loc : SrcPos) : M (Array MByte) := do
     (List.range 8).map (MByte.frag (.addr (labels.getD (f, l) 0) 0))
   return (denote addr label items.toList).toArray
 
+/-- The labels on the statement that the label `first` labels, after it
+(through `case` and `default` labels too), each mapped to `first` onto
+`m`, unless `first` is itself mapped (to the first of an outer chain). -/
+def stackedLabels (first : String) (s : Stmt) (m : Std.HashMap String String) : Std.HashMap String String :=
+  if m.contains first then m else go s m
+where
+  go : Stmt → Std.HashMap String String → Std.HashMap String String
+    | .label n s, m => go s (m.insert n first)
+    | .case _ _ s, m | .default s, m => go s m
+    | _, m => m
+
 /-- Lay out every function, string literal and object with static storage
 duration. -/
 def setup : M Unit := do
@@ -127,6 +138,19 @@ def setup : M Unit := do
     let s ← get
     if (s.ctx.funBySymbol[fd.symbol]? == some i) then
       modify fun s => { s with symbols := s.symbols.insert fd.symbol id }
+  -- The addresses of the labels the bodies take (`&&L`), made here, so
+  -- that evaluating `&&L` allocates nothing: labels on one statement first
+  -- share the first's (`IState.labelCanon`).
+  for h : i in [0:p.functions.size] do
+    if let some b := p.functions[i].body then
+      let canon := foldS (fun m _ => m) (fun m st => match st with
+          | .label n s => stackedLabels n s m
+          | _ => m) ({} : Std.HashMap String String) b.body
+      modify fun s => { s with labelCanon := canon.fold (fun m l c => m.insert (i, l) c) s.labelCanon }
+      let taken := foldS (fun acc e => match e.node with
+          | .labelAddr _ l => if acc.contains l then acc else acc.push l
+          | _ => acc) (fun acc _ => acc) (#[] : Array String) b.body
+      for l in taken do let _ ← labelAlloc i l
   -- glibc's ctype tables, when the program calls for them: created here,
   -- so that the functions returning them allocate nothing.
   for (fn, which) in [("__ctype_b_loc", "b"), ("__ctype_toupper_loc", "toupper"),
