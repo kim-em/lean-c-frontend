@@ -1563,6 +1563,17 @@ def initOrderTests : List TestCase :=
                return a[0] * 32 + a[1] * 16 + a[2] * 8 + a[3] - 7 + i; }")
      ["exit 185"]]
 
+/-- Labels on the same statement (`A: B: s`) share one address in the
+interpreter (docs/INTERP.md, *Labels as values*). That is the
+interpreter's choice: label addresses are a GNU extension, which does not
+promise that stacked labels have one address, and GCC's choice varies with
+version and flags, so tests/interp/progs cannot compare against GCC here. -/
+def labelTests : List TestCase :=
+  [checkEq "stacked labels share one address"
+     (exits "int main(void) { void *volatile a = &&A, *volatile b = &&B, *volatile c = &&C;
+               int r = (a == b) * 2 + (a == c); goto *b; A: B: r += 4; C: return r; }")
+     ["exit 6"]]
+
 /-- The outcome kinds of the interpreter's observations (`ub REASON`,
 `abort`, `exit N`), without locations and messages. -/
 def outcomeKinds (src : String) : List String :=
@@ -1584,6 +1595,7 @@ def trapOrderTests : List TestCase :=
 
 def suites : List (String × List TestCase) :=
   [("initialiser-list order", initOrderTests), ("trap order", trapOrderTests),
+   ("labels as values", labelTests),
    ("GNU range initialisers", rangeTests), ("compound assignment", compoundTests),
    ("case ranges", caseRangeTests), ("statement expressions", stmtExprTests),
    ("enum arguments", enumArgTests),

@@ -439,7 +439,9 @@ mkdir -p "$L/c1/src"
 touch "$L/lakefile.toml"
 printf '{"format":"cfrontend/manifest","version":1,"target":"x86_64-linux","dialect":"gnu17","roots":[{"name":"src","package":"src","search":false},{"name":"frontend"}],"source":"src"}\n' > "$L/c1/m.json"
 echo 'int f;' > "$L/c1/src/f.c"
-(cd "$L" && "$EXE" update c1/m.json f.c > /dev/null) || bad "update of the locator's package"
+# The package has no lean-toolchain, so the sysroot is passed: a `lean` run
+# here would need elan's default toolchain, which CI does not configure.
+(cd "$L" && "$EXE" update --sysroot "$SYSROOT" c1/m.json f.c > /dev/null) || bad "update of the locator's package"
 cp -r "$L/c1" "$L/c2"
 ln -s c1 "$L/c"
 d1=$(cd "$L" && "$EXE" check c/m.json 2> /dev/null)

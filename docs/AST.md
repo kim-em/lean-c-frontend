@@ -1221,8 +1221,9 @@ dialects, in system headers and under `__extension__` (otherwise
   declares it, `GlobalVar.labelOwner : Option String` (JSON
   `"labelOwner":S`, omitted when none; set exactly when the initialiser
   takes a label's address), and every label address of the initialiser is
-  one of that definition's labels. Two labels on one statement (`A: B:`)
-  have the same address, as in GCC.
+  one of that definition's labels. The interpreter gives two labels on
+  one statement (`A: B:`) the same address; GNU C does not guarantee
+  this, and GCC's choice varies with version and flags.
 - `computedGoto e`: `goto *e;`. `e` is any pointer (GCC accepts every
   pointer type, including pointers to functions and qualified ones),
   converted to `void *` (`pointerToPointer` unless it has that type); an

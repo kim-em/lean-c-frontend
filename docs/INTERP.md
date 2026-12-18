@@ -395,8 +395,14 @@ it is `ub invalid-pointer`. A label has one allocation, a constant
 address in the code: `&&L` in any activation of the function, and `&&L`
 in a static initialiser (`DataItem.labelAddr`), give the same pointer,
 made when the program starts and never dead. Labels on the same
-statement (`A: B: s`) share one allocation, as GCC gives them one
-address. `&&L` has no side effect, so it adds no schedules to the
+statement (`A: B: s`) share one allocation. That is the interpreter's
+choice, not a guarantee of GNU C's: GCC's extension does not promise
+that two such labels have one address, and in practice it varies with
+the compiler version and flags (with the suite's `-O0 -std=gnu17`,
+GCC 11 and 14 gave the old fixture one address and GCC 15 two, and
+`-fcf-protection=branch` gives two on all of them), so the tests compare against GCC only the jumps through
+them (`tests/interp/progs/label_stacked.c`), and a unit test keeps the
+choice (`LeanCFrontendTests/Bodies.lean`, `labelTests`). `&&L` has no side effect, so it adds no schedules to the
 exploration of an unsequenced expression. It is valid in every activation of
 the function, as GCC documents for threaded-code interpreters that store
 label addresses (in a table filled by a first call, say) and dispatch
