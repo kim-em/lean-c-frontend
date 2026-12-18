@@ -970,7 +970,10 @@ partial def unary : P Expr := do
   | .punct .tilde => advance; let x ← nest castExpr; return .unary (← fin l) .bitNot x
   | .punct .bang => advance; let x ← nest castExpr; return .unary (← fin l) .lognot x
   | .punct .ampamp =>
-    fail "unsupported.label-address" "the address of a label ('&&label') is not supported"
+    gnuOnly "taking the address of a label ('&&label')"
+    advance
+    let (_, n) ← expectIdent "after '&&'"
+    return .labelAddr (← fin l) n
   | .kw .sizeof =>
     advance
     match ← typeOrUnary with
@@ -1938,7 +1941,11 @@ partial def statement : P Stmt := nest do
   | .kw .goto =>
     advance
     if (← isPunct .star) then
-      fail "unsupported.computed-goto" "computed 'goto *' is not supported"
+      gnuOnly "a computed goto ('goto *expr;')"
+      advance
+      let e ← expr
+      expectPunct .semi "after 'goto *'"
+      return .computedGoto (← fin l) e
     let (_, n) ← expectIdent "after 'goto'"
     expectPunct .semi "after 'goto'"
     return .goto (← fin l) n

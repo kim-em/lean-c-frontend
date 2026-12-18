@@ -2564,6 +2564,38 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "labelAddr"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "function": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "function",
+            "label"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "member"
             },
             "type": {
@@ -3787,6 +3819,22 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "computedGoto"
+            },
+            "target": {
+              "$ref": "#/$defs/expr"
+            }
+          },
+          "required": [
+            "kind",
+            "target"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "break"
             }
           },
@@ -4291,6 +4339,26 @@
             "offset"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "labelAddr"
+            },
+            "function": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "function",
+            "label"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -4403,6 +4471,10 @@
         "ownAttrs": {
           "description": "The symbol attributes of this C identifier's own declarations, when they are not attrs, the symbol's (an entry whose symbol other names share, sharedGlobals; docs/AST.md, Objects); optional, absent then.",
           "$ref": "#/$defs/attrs"
+        },
+        "labelOwner": {
+          "description": "For an object whose initialiser takes the address of a label (&&L; docs/AST.md, Labels as values): the C name of the function definition whose block declares it, a lifted block-scope static; optional, absent for every other object.",
+          "type": "string"
         }
       },
       "required": [

@@ -825,6 +825,24 @@ requirement `hardwarefloat`).
   and changes of meaning, is now made in place in version 1, and is
   listed here with the commit it starts at. Regenerate JSON documents
   with the commit you pin (docs/AST.md, *Versioning*).
+- **Labels as values** (#229, decision 57; in place in version 1, from
+  the commit that fixes #229; docs/AST.md, *Labels as values*). New: the
+  expression `ExprNode.labelAddr function label` (GNU `&&label`, of type
+  `void *`; JSON `{"kind":"labelAddr",...,"function":S,"label":S}`), the
+  statement `Stmt.computedGoto target` (`goto *e;`, `target` converted to
+  `void *`; JSON `{"kind":"computedGoto","target":E}`) and the data item
+  `DataItem.labelAddr function label` (pointer-sized; JSON
+  `{"kind":"labelAddr","function":S,"label":S}`), in the AST and the typed
+  source tree alike. `function` is the symbol of the function the label is
+  in. A block-scope static whose initialiser takes a label's address has
+  `GlobalVar.labelOwner` (JSON `"labelOwner":S`, omitted otherwise), the C
+  name of the function definition that declares it. A consumer that matches the kinds exhaustively must handle them;
+  programs that do not use the extension are unchanged. The interpreter
+  makes label addresses allocations of their own (`docs/INTERP.md`,
+  *Labels as values*), with the UB reasons `computed-goto-target` and
+  `computed-goto-function`. Lua's `lvm.c` is now
+  elaborated with its jump table (`tests/realcode/run.sh` no longer
+  passes `-DLUA_USE_JUMPTABLE=0`).
 - **Generated libatomic calls are flagged** (#228, decision 58; in place
   in version 1, from the commit that fixes #228; docs/AST.md, *Calls the
   lowering generates*). Breaking: `ExprNode.call` (and the typed source

@@ -32,8 +32,18 @@
 #        run.sh --update-aarch64 BIN REV    the second target's (needs the
 #                                 cross compiler)
 #        run.sh --update-realcode BIN REV   the real code's
+#        run.sh --realcode PROJECT...       check only the real code of the
+#                                 projects named (their units' labels, such
+#                                 as Lua)
+#        run.sh --update-realcode-entries BIN NOTE ENTRY...
+#                                 re-record only the real-code entries named
+#                                 (LABEL/FILE), with BIN, and add the line
+#                                 `# NOTE` under the header
 # An intended change of output re-records the oracle with --update, in a
-# commit that lists the files whose hashes change and why.
+# commit that lists the files whose hashes change and why; for an AST
+# change made on purpose, only the affected entries are re-recorded, with
+# the branch's binary, once each file's change is checked to be exactly the
+# intended one (--update-realcode-entries for the real code).
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 ORACLE="$ROOT/tests/staged/oracle.txt"
@@ -43,7 +53,9 @@ mode=check
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
 case "${1:-}" in
   --update) mode=update; BIN=$2; REV=$3 ;;
-  --realcode) mode=realcode ;;
+  --realcode) mode=realcode; shift; STAGED_PROJECTS="$*" ;;
+  --update-realcode-entries) mode=update-realcode-entries; BIN=$2; NOTE=$3; shift 3; ENTRIES=("$@")
+    STAGED_PROJECTS=$(printf '%s\n' "${ENTRIES[@]}" | sed 's#/.*##' | sort -u | paste -sd ' ' -) ;;
   --update-aarch64) mode=update-aarch64; BIN=$2; REV=$3 ;;
   --update-realcode) mode=update-realcode; BIN=$2; REV=$3 ;;
 esac
@@ -84,16 +96,25 @@ compare() {
 # The host's system headers, which the real code includes.
 host() { echo "host: $("${GCC:-gcc}" -dumpfullversion 2>/dev/null || echo none) / $(ldd --version 2>/dev/null | head -1)"; }
 
-if [ $mode = realcode ] || [ $mode = update-realcode ]; then
+export STAGED_PROJECTS="${STAGED_PROJECTS:-}"
+if [ $mode = realcode ] || [ $mode = update-realcode ] || [ $mode = update-realcode-entries ]; then
   # The recorded host, checked before any project is run.
-  if [ $mode = realcode ]; then
+  if [ $mode = realcode ] || [ $mode = update-realcode-entries ]; then
     [ -f "$ORACLERC" ] || { echo "FAIL real code: no $ORACLERC"; exit 1; }
     recorded=$(head -1 "$ORACLERC" | sed -n -E 's/^# recorded by lean-cfront built at [0-9a-f]+, before the split; (host: .+); unit sha256$/\1/p')
     [ -n "$recorded" ] || { echo "FAIL real code: the first line of $ORACLERC is not the recording header"; exit 1; }
     if [ "$recorded" != "$(host)" ]; then
+      # (Entries are re-recorded only on the recording host.)
+      [ $mode = realcode ] || { echo "FAIL real code: recorded on another host ($recorded; this is $(host))"; exit 1; }
       echo "skip real code: recorded on another host ($recorded; this is $(host))"; exit 0
     fi
   fi
+  # The projects named must be recorded ones (a misspelt name would
+  # otherwise compare nothing, and pass).
+  for p in $STAGED_PROJECTS; do
+    awk -v p="$p" '!/^#/ { split($1, a, "/"); if (a[1] == p) { found = 1; exit } } END { exit !found }' "$ORACLERC" ||
+      { echo "FAIL real code: no project $p is recorded in $ORACLERC"; exit 1; }
+  done
   : > "$work/rc"
   : > "$work/rc.done"
   # Every runner must hash all its units and say so (`staged_finish` in
@@ -114,8 +135,28 @@ if [ $mode = realcode ] || [ $mode = update-realcode ]; then
       cat "$work/now"; } > "$ORACLERC"
     echo "oracle: $(wc -l < "$work/now") real-code units recorded"; exit 0
   fi
+  if [ $mode = update-realcode-entries ]; then
+    [ $fail = 0 ] || { echo "FAIL real code: not recorded"; exit 1; }
+    cp "$ORACLERC" "$work/new"
+    for e in "${ENTRIES[@]}"; do
+      line=$(awk -v e="$e" '$1 == e' "$work/now")
+      [ -n "$line" ] || { echo "FAIL real code: no unit $e"; exit 1; }
+      awk -v e="$e" '$1 == e { found = 1 } END { exit !found }' "$work/new" || { echo "FAIL real code: $e is not recorded"; exit 1; }
+      awk -v e="$e" -v l="$line" '$1 == e { print l; next } { print }' "$work/new" > "$work/new2" && mv "$work/new2" "$work/new"
+    done
+    # The note under the recording header (and any notes before it).
+    awk -v n="# $NOTE" 'NR == 1 { print; next } !done && !/^#/ { print n; done = 1 } { print }' "$work/new" > "$ORACLERC"
+    echo "oracle: ${#ENTRIES[@]} real-code entries re-recorded"; exit 0
+  fi
   grep -v '^#' "$ORACLERC" > "$work/want"
-  compare "staged elaboration oracle, real code" "$work/want" "$work/now"
+  if [ -n "$STAGED_PROJECTS" ]; then
+    # Only the projects named.
+    for f in want now; do
+      awk -v ps=" $STAGED_PROJECTS " '{ split($1, a, "/"); if (index(ps, " " a[1] " ")) print }' "$work/$f" > "$work/$f.p"
+      mv "$work/$f.p" "$work/$f"
+    done
+  fi
+  compare "staged elaboration oracle, real code${STAGED_PROJECTS:+ ($STAGED_PROJECTS)}" "$work/want" "$work/now"
   exit $fail
 fi
 

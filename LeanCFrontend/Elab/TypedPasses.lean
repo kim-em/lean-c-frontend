@@ -98,7 +98,8 @@ partial def markN : ExprNode → ExprNode
   | .atomicCompound o l r v => .atomicCompound o l r (markE v)
   | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (if ev then markE o else o) (markE sz) ev
   | n@(.var _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst _ _) | n@(.stringLit _)
-  | n@(.atomicFence _) | n@(.atomicSignalFence _) | n@(.sizeofType ..) | n@(.alignofType ..) => n
+  | n@(.atomicFence _) | n@(.atomicSignalFence _) | n@(.sizeofType ..) | n@(.alignofType ..)
+  | n@(.labelAddr ..) => n
   | .conv k e c fe => .conv k (markE e) c fe
   | .vlaSizeof t e => .vlaSizeof t (markE e)
   | .unary op k e => .unary op k (markE e)
@@ -171,6 +172,7 @@ partial def markS : Stmt → Stmt
   | .default s => .default (markS s)
   | .label n s => .label n (markS s)
   | .ret e => .ret (e.map markE)
+  | .computedGoto e => .computedGoto (markE e)
   | .vlaBound b e => .vlaBound b (markE e)
   | .typeofOperand o v => .typeofOperand o (markE v)
   | .vlaAlloc x e al => .vlaAlloc x (markE e) al
@@ -224,7 +226,8 @@ where
       let o ← if ev then exprM g ob o else pure o
       return .vlaSizeofExpr o (← exprM g ob sz) ev
     | n@(.var _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst _ _) | n@(.stringLit _)
-    | n@(.atomicFence _) | n@(.atomicSignalFence _) | n@(.sizeofType ..) | n@(.alignofType ..) => pure n
+    | n@(.atomicFence _) | n@(.atomicSignalFence _) | n@(.sizeofType ..) | n@(.alignofType ..)
+    | n@(.labelAddr ..) => pure n
     | .conv k e c fa => return .conv k (← exprM g ob e) c fa
     | .vlaSizeof t e => return .vlaSizeof t (← exprM g ob e)
     | .unary op k e => return .unary op k (← exprM g ob e)
@@ -306,6 +309,7 @@ partial def stmtM {m : Type → Type} [Monad m] (onLabel : String → Live → m
   | .label n s => do onLabel n live; return .label n (← stmtM onLabel onGoto live s)
   | .goto n => onGoto live n
   | .ret e => return .ret (← e.mapM (ex live))
+  | .computedGoto e => return .computedGoto (← ex live e)
   | .vlaBound b e => return .vlaBound b (← ex live e)
   | .typeofOperand o v => return .typeofOperand o (← ex live v)
   | .vlaAlloc x e al => return .vlaAlloc x (← ex live e) al

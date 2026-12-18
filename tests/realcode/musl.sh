@@ -135,6 +135,8 @@ printf 't/p PASS PASS\nt/x FAIL[[status_1]1] FAIL[[status_1]1]\n' > "$st/results
 echo "another failure" > "$st/emit/t/x.out"; echo "another failure" > "$st/ref/t/x.out"
 selftest "another failure in both builds than the documented one" 1 lt_check "$st" "$st/list.txt"
 
+# Not fetched when the staged collection hashes none of its projects.
+if staged_skipped musl && staged_skipped musl-crt && staged_skipped musl-generic && staged_skipped musl-excluded; then staged_finish musl.sh; fi
 fetch musl-1.2.5.tar.gz https://musl.libc.org/releases/musl-1.2.5.tar.gz \
   a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4 || exit 1
 src=$(unpack "$CACHE/musl-1.2.5.tar.gz") || { echo "FAIL extracting musl"; exit 1; }

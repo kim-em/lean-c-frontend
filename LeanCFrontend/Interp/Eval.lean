@@ -150,7 +150,7 @@ def mayCall (pure : Std.HashSet String) (ex : Expr) : Bool :=
   | .builtin b args _ _ => b == .memcpy || b == .embedder || b == .trap ||
     (!(b matches .objectSize ..) && args.attach.any fun ⟨x, _⟩ =>
       !((b matches .overflowP ..) && x.effectFree) && mayCall pure x)
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => false
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. | .labelAddr .. => false
   | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ =>
     mayCall pure x
@@ -199,7 +199,8 @@ def touchesUnion (comps : Array Composite) (ex : Expr) : Bool :=
   | .builtin b args _ _ => !(b matches .objectSize ..) && args.attach.any fun ⟨x, _⟩ =>
       touchesUnion comps x
   | .stmtExpr .. => false
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => false
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType ..
+  | .labelAddr .. => false
   | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x
   | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ =>
     touchesUnion comps x
@@ -250,7 +251,7 @@ objects and calls only functions in `pure`. -/
 partial def exprPure (pure : Std.HashSet String) (e : Expr) : Bool :=
   match e.node with
   | .var (.global _ _) => (e.ty.ty matches .function _)
-  | .var (.local _) | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => true
+  | .var (.local _) | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. | .labelAddr .. => true
   | .deref p _ => localAddr pure p
   | .call fn args _ _ =>
     (match directCallee? fn with
@@ -292,7 +293,7 @@ partial def stmtPure (pure : Std.HashSet String) (st : Stmt) : Bool :=
   | .for c step b _ => (c.map (exprPure pure)).getD true && (step.map (exprPure pure)).getD true && stmtPure pure b
   | .switch e b => exprPure pure e && stmtPure pure b
   | .case _ _ s | .default s | .label _ s | .vlaExit _ s => stmtPure pure s
-  | .ret (some e) | .vlaBound _ e | .vlaAlloc _ e _ => exprPure pure e
+  | .ret (some e) | .vlaBound _ e | .vlaAlloc _ e _ | .computedGoto e => exprPure pure e
   | .asm .. => false
   | _ => true
 end
@@ -322,7 +323,7 @@ mutual
 partial def exprsOfExpr (e : Expr) (acc : Array Expr) : Array Expr :=
   let acc := acc.push e
   match e.node with
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => acc
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. | .labelAddr .. => acc
   | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ =>
     exprsOfExpr x acc
@@ -363,7 +364,7 @@ partial def exprsOfStmt (s : Stmt) (acc : Array Expr) : Array Expr :=
     exprsOfStmt b acc
   | .switch e b => exprsOfStmt b (exprsOfExpr e acc)
   | .case _ _ s | .default s | .label _ s | .vlaExit _ s => exprsOfStmt s acc
-  | .ret (some e) | .vlaBound _ e | .vlaAlloc _ e _ => exprsOfExpr e acc
+  | .ret (some e) | .vlaBound _ e | .vlaAlloc _ e _ | .computedGoto e => exprsOfExpr e acc
   | .asm _ outs ins => ins.foldl (fun acc e => exprsOfExpr e acc) (outs.foldl (fun acc e => exprsOfExpr e acc) acc)
   | _ => acc
 end
@@ -398,6 +399,8 @@ in an evaluation order does not matter. -/
 def trivialExpr (private_ : Std.HashSet String) (e : Expr) : Bool :=
   match _h : e.node with
   | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. | .var _ => true
+  -- (Every label's address is made at setup, `Run.setup`.)
+  | .labelAddr .. => true
   | .conv .lvalue x _ _ =>
     -- A read of an automatic object whose address is never taken: no call
     -- can change it, and a conflicting access by another operand is
@@ -442,7 +445,7 @@ partial def hasEffect (ro : Std.HashSet String) (e : Expr) : Bool :=
       | .toIntegral _ | .copysign | .overflowP ..
       | .vaArgPackLen => false
       | _ => true) || args.any (hasEffect ro)
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => false
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. | .labelAddr .. => false
   | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x => hasEffect ro x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
@@ -470,7 +473,7 @@ partial def stmtReadOnly (pure ro : Std.HashSet String) (st : Stmt) : Bool :=
   | .for c step b _ => (c.map ex).getD true && (step.map ex).getD true && stmtReadOnly pure ro b
   | .switch e b => ex e && stmtReadOnly pure ro b
   | .case _ _ s | .default s | .label _ s | .vlaExit _ s => stmtReadOnly pure ro s
-  | .ret (some e) | .vlaBound _ e | .vlaAlloc _ e _ => ex e
+  | .ret (some e) | .vlaBound _ e | .vlaAlloc _ e _ | .computedGoto e => ex e
   | .asm .. => false
   | _ => true
 
@@ -496,7 +499,7 @@ partial def exprReadOnly (pure ro : Std.HashSet String) (e : Expr) : Bool :=
       | .toIntegral _ | .copysign | .overflowP ..
       | .vaArgPackLen => true
       | _ => false) && args.all ex
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => true
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. | .labelAddr .. => true
   | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x => ex x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
@@ -1931,6 +1934,30 @@ def setBound (b : String) (n : Int) (loc : SrcPos) : M Unit := do
       if c.waits.isEmpty then
         if let .fixed k := c.len then checkStaticMin c.name k c.elem c.arg c.loc
 
+/-- The label a computed goto (`goto *v`, `Stmt.computedGoto`) goes to: `v`
+must be the address of a label of the current function, taken in any
+activation of it or by a static initialiser; the jump continues in the
+current activation (`docs/INTERP.md`, *Labels as values*). -/
+def computedGotoLabel (v : Value) (loc : SrcPos) : M String := do
+  let p ← asPtr v loc
+  let s ← get
+  let fnName (i : Nat) : String := (s.ctx.prog.functions[i]?.map (·.name)).getD "?"
+  match p with
+  | .addr id off _ =>
+    let a ← getAlloc id
+    match a.kind with
+    | .label fn l =>
+      if off != 0 then
+        ub "computed-goto-target" loc s!"goto * to an address {off} bytes from that of the label '{l}'"
+      if fn != s.frame.fn then
+        ub "computed-goto-function" loc
+          s!"goto * to the label '{l}' of the function '{fnName fn}', in the function '{fnName s.frame.fn}'"
+      return l
+    | _ => ub "computed-goto-target" loc s!"goto * to an address in '{a.name}', which is not the address of a label"
+  | .null => ub "computed-goto-target" loc "goto * to a null pointer"
+  | .int n =>
+    ub "computed-goto-target" loc s!"goto * to the address 0x{String.ofList (Nat.toDigits 16 n)}, which is not the address of a label"
+
 namespace Fuel
 
 mutual
@@ -2122,6 +2149,7 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
   match e.node with
   | .intConst v => if e.ty.ty matches .nullptr then return .ptr .null else return .int v
   | .sizeofType _ v | .alignofType _ v => return .int v
+  | .labelAddr _ l => return .ptr (.addr (← labelAlloc (← get).frame.fn l) 0)
   | .vlaSizeof _ x => evalRV dn x
   | .floatConst b => return .float b
   | .complexConst re im => return .complex re im
@@ -2948,6 +2976,7 @@ def exec (dn : Nat) (st : Stmt) : M Flow := do
     else return .normal
   | .case _ _ s | .default s | .label _ s => exec dn s
   | .goto l => return .goto l
+  | .computedGoto e => return .goto (← computedGotoLabel (← fullExpr dn e) e.loc)
   | .break => return .brk
   | .continue => return .cont
   | .ret none => return .ret .void

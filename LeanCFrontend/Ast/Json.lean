@@ -1255,7 +1255,8 @@ def nodeKind : ExprNode → String
   | .alignofType .. => "alignofType" | .vlaSizeof .. => "vlaSizeof" | .conv .. => "conv" | .unary .. => "unary"
   | .logNot .. => "logNot" | .arith .. => "arith" | .cmp .. => "cmp" | .ptrAdd .. => "ptrAdd"
   | .ptrDiff .. => "ptrDiff" | .vmPtrAdd .. => "vmPtrAdd" | .vmPtrDiff .. => "vmPtrDiff" | .logAnd .. => "logAnd" | .logOr .. => "logOr" | .cond .. => "cond"
-  | .comma .. => "comma" | .deref .. => "deref" | .addrOf .. => "addrOf" | .member .. => "member"
+  | .comma .. => "comma" | .deref .. => "deref" | .addrOf .. => "addrOf" | .labelAddr .. => "labelAddr"
+  | .member .. => "member"
   | .bitField .. => "bitField" | .assign .. => "assign" | .compoundAssign .. => "compoundAssign"
   | .ptrCompoundAssign .. => "ptrCompoundAssign" | .intPtrAddAssign .. => "intPtrAddAssign"
   | .incDec .. => "incDec"
@@ -1348,6 +1349,7 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   | .cond c t f => do e "c" c; e "t" t; e "e" f
   | .deref x sb => do e "e" x; if sb then bool "subscript" true
   | .addrOf x => e "e" x
+  | .labelAddr f l => do key "function"; wStr f; key "label"; wStr l
   | .member x c i | .bitField x c i => do e "e" x; nat "composite" c; nat "index" i
   | .compoundAssign op k a b ct tc fc fe => do
     key "op"; wEnum op; key "arithKind"; wArithKind k; e "lhs" a; e "rhs" b
@@ -1407,6 +1409,7 @@ partial def wStmt : Stmt → EncM Unit
   | .default s => do kindObj "default"; key "s"; wStmt s; close
   | .label n s => do kindObj "label"; key "name"; wStr n; key "s"; wStmt s; close
   | .goto n => do kindObj "goto"; key "name"; wStr n; close
+  | .computedGoto e => do kindObj "computedGoto"; key "target"; wExpr e; close
   | .break => kindOnly "break"
   | .continue => kindOnly "continue"
   | .ret e => do kindObj "ret"; key "e"; wOpt wExpr e; close
@@ -1477,6 +1480,7 @@ def wDataItem : DataItem → EncM Unit
   | .float80 b => do kindObj "float80"; key "bits"; wHex 20 b.toNat; close
   | .float128 b => do kindObj "float128"; key "bits"; wHex 32 b.toNat; close
   | .addr s off => do kindObj "addr"; key "symbol"; wStr s; key "offset"; wInt off; close
+  | .labelAddr f l => do kindObj "labelAddr"; key "function"; wStr f; key "label"; wStr l; close
 
 def wGlobalInit (g : GlobalInit) : EncM Unit := do
   openObj "typed"; wStaticInit g.typed; key "flat"; wArr g.flat wDataItem
@@ -1532,6 +1536,7 @@ def wGlobal (g : GlobalVar) : EncM Unit := do
   if let some n := g.explicitAlign then key "explicitAlign"; wNat n
   if g.common then key "common"; wBool true
   if let some a := g.ownAttrs then key "ownAttrs"; wAttrs a
+  if let some n := g.labelOwner then key "labelOwner"; wStr n
   close
 
 def wLocal (v : LocalVar) : EncM Unit := do
@@ -2136,6 +2141,7 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "unary" => fields j "an expression" (ks #["op", "arithKind", "e"])
     | "deref" => fieldsOpt j "an expression" (ks #["e"]) #["subscript"]
     | "logNot" | "addrOf" => fields j "an expression" (ks #["e"])
+    | "labelAddr" => fields j "an expression" (ks #["function", "label"])
     | "arith" => fieldsOpt j "an expression" (ks #["op", "arithKind", "lhs", "rhs"]) #["fenvAccess"]
     | "cmp" => fieldsOpt j "an expression" (ks #["op", "cmpKind", "lhs", "rhs"]) #["fenvAccess"]
     | "ptrAdd" => fields j "an expression" (ks #["ptr", "idx", "elemSize", "subtract"])
@@ -2222,6 +2228,7 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
   | "comma" => return .comma (← e "lhs") (← e "rhs")
   | "deref" => return .deref (← e "e") (← fldD fs "subscript" false decBool)
   | "addrOf" => return .addrOf (← e "e")
+  | "labelAddr" => return .labelAddr (← fld fs "function" decStr) (← fld fs "label" decStr)
   | "member" => return .member (← e "e") (← nat "composite") (← nat "index")
   | "bitField" => return .bitField (← e "e") (← nat "composite") (← nat "index")
   | "assign" => return .assign (← e "lhs") (← e "rhs")
@@ -2338,6 +2345,7 @@ partial def decStmt (j : Json) : DecM Stmt := do
   | "default" => let fs ← fields j w #["kind", "s"]; return .default (← s fs "s")
   | "label" => let fs ← fields j w #["kind", "name", "s"]; return .label (← fld fs "name" decStr) (← s fs "s")
   | "goto" => let fs ← fields j w #["kind", "name"]; return .goto (← fld fs "name" decStr)
+  | "computedGoto" => let fs ← fields j w #["kind", "target"]; return .computedGoto (← e fs "target")
   | "break" => let _ ← fields j w #["kind"]; return .break
   | "continue" => let _ ← fields j w #["kind"]; return .continue
   | "ret" => let fs ← fields j w #["kind", "e"]; return .ret (← fld fs "e" (decOpt decExpr))
@@ -2477,6 +2485,9 @@ def decDataItem (j : Json) : DecM DataItem := do
   | "float80" => let fs ← fields j w #["kind", "bits"]; return .float80 (← fld fs "bits" (decBits 80))
   | "float128" => let fs ← fields j w #["kind", "bits"]; return .float128 (← fld fs "bits" (decBits 128))
   | "addr" => let fs ← fields j w #["kind", "symbol", "offset"]; return .addr (← fld fs "symbol" decStr) (← fld fs "offset" decInt)
+  | "labelAddr" =>
+    let fs ← fields j w #["kind", "function", "label"]
+    return .labelAddr (← fld fs "function" decStr) (← fld fs "label" decStr)
   | k => within ".kind" (fail s!"unknown data item kind \"{k}\"")
 
 def decGlobalInit (j : Json) : DecM GlobalInit := do
@@ -2496,7 +2507,7 @@ def decGlobalInit (j : Json) : DecM GlobalInit := do
   if gi.flexCount != 0 then
     let size := gi.flat.foldl (fun n it => n + match it with
       | .zeros k => k | .int w _ => w | .float32 _ => 4 | .float64 _ => 8
-      | .float80 _ | .float128 _ => 16 | .addr .. => 8) 0
+      | .float80 _ | .float128 _ => 16 | .addr .. | .labelAddr .. => 8) 0
     if size > (← read).objectMax then
       within ".flat" (fail s!"the object's extent, {size} bytes, exceeds the target's largest object size")
   return gi
@@ -2592,7 +2603,7 @@ def checkExplicitAlign (e : Option Nat) (align : Nat) : DecM Unit := do
 def decGlobal (j : Json) : DecM GlobalVar := do
   let fs ← fieldsOpt j "an object" #["name", "symbol", "type", "linkage", "status", "threadLocal",
     "tlsModel", "align", "attrs", "init", "readOnly", "loc"] #["outputLoc", "declLocs", "explicitAlign", "common",
-    "ownAttrs"]
+    "ownAttrs", "labelOwner"]
   let g : GlobalVar :=
     { name := ← fld fs "name" decStr, symbol := ← fld fs "symbol" decStr,
       type := ← fld fs "type" decTypeRef, linkage := ← fld fs "linkage" (decEnum "linkage"),
@@ -2608,7 +2619,8 @@ def decGlobal (j : Json) : DecM GlobalVar := do
       common := ← fldD fs "common" false fun v => do
         unless ← decBool v do fail "'common' is present only when true"
         pure true,
-      ownAttrs := ← fldD fs "ownAttrs" none (some <$> decAttrs ·) }
+      ownAttrs := ← fldD fs "ownAttrs" none (some <$> decAttrs ·),
+      labelOwner := ← fldD fs "labelOwner" none (some <$> decStr ·) }
   checkExplicitAlign g.explicitAlign g.align
   within ".declLocs" (checkObjectDecls g.declLocs)
   -- `explicitAlign` is at least each declaration's own (#111).

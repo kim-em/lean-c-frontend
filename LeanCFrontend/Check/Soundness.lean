@@ -528,6 +528,9 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
     simp only [checkExpr, common, bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq,
       Bool.not_eq_true'] at h
     exact .addrOf h.1 h.2.1.1 h.2.1.2 (checkExpr_sound C hC x h.2.2)
+  | C, hC, .mk (.labelAddr f l) T cat loc, h => by
+    simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
+    exact .labelAddr h.1 h.2
   | C, hC, .mk (.member x c i) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
     exact .member h.1 h.2.1 (checkExpr_sound C hC x h.2.2)
@@ -813,6 +816,9 @@ theorem checkStmt_sound : ∀ (C : Ctx), C.Valid → ∀ (loc : SrcPos) (s : Stm
       simp only [req_ok] at h
       exact .goto (hC.labelLive n T hT) (leavesB_sound h)
     · simp at h
+  | C, hC, loc, .computedGoto e, h => by
+    simp only [checkStmt, bind_ok, req_ok, decide_eq_true_eq] at h
+    exact .computedGoto h.1 (checkExpr_sound C hC e h.2)
   | C, hC, loc, .break, h => by
     simp only [checkStmt, bind_ok, req_ok] at h
     exact .break h.1 (leavesB_sound h.2)

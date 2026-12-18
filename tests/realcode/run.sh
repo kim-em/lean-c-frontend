@@ -34,7 +34,8 @@
 . "$(dirname "$0")/lib.sh"
 
 # zlib 1.3.1 (zlib licence).
-if fetch zlib-1.3.1.tar.gz https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz \
+if staged_skipped zlib; then :
+elif fetch zlib-1.3.1.tar.gz https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz \
     9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23; then
   src=$(unpack "$CACHE/zlib-1.3.1.tar.gz") || { echo "FAIL extracting zlib"; fail=1; }
   d="$src/zlib-1.3.1"; o="$work/zlib"
@@ -75,13 +76,14 @@ if fetch zlib-1.3.1.tar.gz https://github.com/madler/zlib/releases/download/v1.3
   fi
 else fail=1; fi
 
-# Lua 5.4.7 (MIT), and its test suite. LUA_USE_JUMPTABLE=0: the jump table
-# needs computed goto (`&&label`), which PLAN.md does not accept.
-if fetch lua-5.4.7.tar.gz https://www.lua.org/ftp/lua-5.4.7.tar.gz \
+# Lua 5.4.7 (MIT), and its test suite, with its default jump table in
+# lvm.c (LUA_USE_JUMPTABLE: GNU labels as values, `&&label` and `goto *e`).
+if staged_skipped Lua; then :
+elif fetch lua-5.4.7.tar.gz https://www.lua.org/ftp/lua-5.4.7.tar.gz \
     9fbf5e28ef86c69858f6d3d34eccc32e911c1a28b4120ff3e84aaa70cfbf1e30; then
   src=$(unpack "$CACHE/lua-5.4.7.tar.gz") || { echo "FAIL extracting Lua"; fail=1; }
   d="$src/lua-5.4.7/src"; o="$work/lua"
-  units Lua "$d" "$o" gnu17 lib -DLUA_COMPAT_5_3 -DLUA_USE_LINUX -DLUA_USE_JUMPTABLE=0 -- $(cd "$d" 2>/dev/null && ls *.c)
+  units Lua "$d" "$o" gnu17 lib -DLUA_COMPAT_5_3 -DLUA_USE_LINUX -- $(cd "$d" 2>/dev/null && ls *.c)
   if [ $units_ok = 1 ] && fetch lua-5.4.7-tests.tar.gz https://www.lua.org/tests/lua-5.4.7-tests.tar.gz \
       8a4898ffe4c7613c8009327a0722db7a41ef861d526c77c5b46114e59ebf811e; then
     lok=1
@@ -123,7 +125,8 @@ else fail=1; fi
 # atomic intrinsics (__atomic_load_n and __atomic_store_n, which it uses
 # because __has_extension(c_atomic) is 1; docs/PREPROCESSING.md, Feature
 # queries).
-if fetch sqlite-amalgamation-3470200.zip https://www.sqlite.org/2024/sqlite-amalgamation-3470200.zip \
+if staged_skipped SQLite; then :
+elif fetch sqlite-amalgamation-3470200.zip https://www.sqlite.org/2024/sqlite-amalgamation-3470200.zip \
     aa73d8748095808471deaa8e6f34aa700e37f2f787f4425744f53fdd15a89c40; then
   src=$(unpack "$CACHE/sqlite-amalgamation-3470200.zip") || { echo "FAIL extracting SQLite"; fail=1; }
   d="$src/sqlite-amalgamation-3470200"; o="$work/sqlite"
@@ -171,7 +174,8 @@ else fail=1; fi
 #   00216  initialises a flexible array member, a GNU extension not
 #          supported.
 CTS=5c7275656d751de0e68b2d340a95b5681858ed07
-if fetch "c-testsuite-$CTS.tar.gz" "https://github.com/c-testsuite/c-testsuite/archive/$CTS.tar.gz" \
+if staged_skipped c-testsuite; then :
+elif fetch "c-testsuite-$CTS.tar.gz" "https://github.com/c-testsuite/c-testsuite/archive/$CTS.tar.gz" \
     010008bf4b5671f947ae7e8d693a1c959a4a4d795fa7227c0abb1f95de45f7e7; then
   src=$(unpack "$CACHE/c-testsuite-$CTS.tar.gz") || { echo "FAIL extracting c-testsuite"; fail=1; }
   d="$src/c-testsuite-$CTS/tests/single-exec"

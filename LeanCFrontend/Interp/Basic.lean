@@ -109,6 +109,14 @@ inductive AllocKind where
   | temp
   /-- An object declared but not defined in this translation unit. -/
   | external
+  /-- The address of label `name` of the function of index `fn`
+  (`ExprNode.labelAddr`, GNU *Labels as Values*): one allocation per label
+  (`IState.labelAllocs`), a constant address in the code, valid in every
+  activation of the function; it never dies. Labels on the same statement
+  (`A: B: s`) are one entry point, with one allocation, of the first
+  (`IState.labelCanon`). It is no object: an access through it is
+  undefined. -/
+  | label (fn : Nat) (name : String)
   deriving BEq, Repr, Inhabited
 
 /-! Effective-type tags (one byte per byte of memory). -/
@@ -304,6 +312,14 @@ structure IState where
   freeFloat : Option SrcPos := none
   /-- The floating-point environment. -/
   fenv : FenvState := {}
+  /-- The addresses of labels (`&&label`, `DataItem.labelAddr`), by
+  function index and label: allocations of kind `label`, made at setup (`setup`)
+  or for a static initialiser. -/
+  labelAllocs : Std.HashMap (Nat × String) AllocId := {}
+  /-- For each label on a statement that another label of the same
+  statement precedes (`A: B: s`, `A: case 1: B: s`), by function index
+  and label: the first, whose allocation it shares (`AllocKind.label`). -/
+  labelCanon : Std.HashMap (Nat × String) String := {}
   deriving Inhabited
 
 abbrev M := EStateM Stop IState
@@ -521,6 +537,16 @@ def newAlloc (name : String) (kind : AllocKind) (size align : Nat) (bytes : Arra
   set { s with mem := s.mem.push a, nextBase := base + size + 16 }
   return id
 
+/-- The address of the label `l` of the function of index `fn`
+(`AllocKind.label`): its allocation, made the first time. -/
+def labelAlloc (fn : Nat) (l : String) : M AllocId := do
+  let l := (← get).labelCanon.getD (fn, l) l
+  if let some id := (← get).labelAllocs[(fn, l)]? then return id
+  let fnName := ((← get).ctx.prog.functions[fn]?.map (·.name)).getD "?"
+  let id ← newAlloc s!"&&{l} of {fnName}" (.label fn l) 1 1 #[.lit 0] none (readOnly := true)
+  modify fun s => { s with labelAllocs := s.labelAllocs.insert (fn, l) id }
+  return id
+
 def getAlloc (id : AllocId) : M Alloc := do
   match (← get).mem[id]? with
   | some a => return a
@@ -663,6 +689,7 @@ def checkAccess (p : Ptr) (size align : Nat) (write : Bool) (loc : SrcPos)
     let a ← getAlloc id
     match a.kind with
     | .function _ => ub "invalid-pointer" loc "access to a function as an object"
+    | .label _ l => ub "invalid-pointer" loc s!"access to the address of the label '{l}' as an object"
     | .external => unsupported "external-object" loc s!"access to '{a.name}', which this translation unit does not define"
     | _ => pure ()
     if !a.live then

@@ -268,6 +268,7 @@ def dataItem (ext : Std.HashMap String String) (strs : Strings) : DataItem → S
   | .float80 b => s!"float80 {b.toNat}"
   | .float128 b => s!"float128 {b.toNat}"
   | .addr s o => s!"addr {target ext strs s} {o}"
+  | .labelAddr f l => s!"label {symName ext f} {l}"
 
 def tlsName : TlsModel → String
   | .globalDynamic => "global-dynamic" | .localDynamic => "local-dynamic"
@@ -742,6 +743,7 @@ partial def px (e : Expr) : B String := do
   -- program's.
   | .deref x _ => return s!"(* {← px x})"
   | .addrOf x => return s!"(& {← px x})"
+  | .labelAddr f l => return s!"(&& @{symName c.ext f} {l})"
   | .member x cid i => return s!"(. {← px x} {← liftN (compRef cid)}#{i})"
   | .bitField x cid i => return s!"(.bf {← px x} {← liftN (compRef cid)}#{i})"
   | .complexPart im x => return s!"({if im then "imag" else "real"} {← px x})"
@@ -914,6 +916,7 @@ partial def stmtLines (s : Stmt) : B (Array String) := do
   | .default s => return #["default:"] ++ (← stmtLines s)
   | .label n s => return #[s!"label {n}:"] ++ (← stmtLines s)
   | .goto n => return #[s!"goto {n}"]
+  | .computedGoto e => return #[s!"goto* {← px e}"]
   | .break => return #["break"]
   | .continue => return #["continue"]
   | .ret none => return #["return"]

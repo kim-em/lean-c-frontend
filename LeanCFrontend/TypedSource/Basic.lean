@@ -185,6 +185,7 @@ inductive ExprNode where
   | comma (lhs rhs : Expr)
   | deref (e : Expr) (subscript : Bool)
   | addrOf (e : Expr)
+  | labelAddr (function : String) (label : String)
   | member (e : Expr) (composite : CompositeId) (index : Nat)
   | bitField (e : Expr) (composite : CompositeId) (index : Nat)
   | complexPart (imag : Bool) (e : Expr)
@@ -287,6 +288,7 @@ inductive Stmt where
   | default (s : Stmt)
   | label (name : String) (s : Stmt)
   | goto (name : String)
+  | computedGoto (target : Expr)
   | «break»
   | «continue»
   | ret (e : Option Expr)

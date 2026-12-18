@@ -140,7 +140,7 @@ partial def level : Expr → Nat
   | .postInc .. | .postDec .. | .compoundLit .. | .vaArg .. | .offsetof ..
   | .typesCompatible .. | .paren .. => 15
   | .unary .. | .sizeofExpr .. | .sizeofType .. | .alignofType .. | .alignofExpr ..
-  | .extension .. | .realImag .. => 14
+  | .extension .. | .realImag .. | .labelAddr .. => 14
   | .cast .. => 13
   | .binary _ op _ _ => binaryLevel op
   | .cond .. => 2
@@ -233,6 +233,7 @@ partial def expr : Expr → String
     "__builtin_types_compatible_p(" ++ typeName a ++ ", " ++ typeName b ++ ")"
   | .extension _ e => "__extension__ " ++ atLevel 13 e
   | .realImag _ im e => (if im then "__imag__ " else "__real__ ") ++ atLevel 13 e
+  | .labelAddr _ n => "&&" ++ n
   | .paren _ e => "(" ++ expr e ++ ")"
 
 /-- A constant expression (a conditional expression). -/
@@ -416,6 +417,7 @@ partial def stmt (n : Nat) : Stmt → String
     "for (" ++ ini ++ " " ++ (match c with | some c => expr c | none => "") ++ "; " ++
       (match st with | some e => expr e | none => "") ++ ") " ++ stmt n s
   | .goto _ l => "goto " ++ l ++ ";"
+  | .computedGoto _ e => "goto " ++ prefixOp "*" (expr e) ++ ";"
   | .continue _ => "continue;"
   | .break _ => "break;"
   | .return _ e => "return" ++ (match e with | some e => " " ++ expr e | none => "") ++ ";"

@@ -333,6 +333,25 @@ commut internal json.decode "a common object is an external tentative definition
 commut thread-local json.decode "a common object is an external tentative definition" 'g["c_int"]["threadLocal"] = True'
 commut weak json.check "a common symbol that is not an external tentative definition" 'g["c_weak"]["common"] = True'
 commut section json.check "a common symbol that is not an external tentative definition" 'g["c_section"]["common"] = True'
+# Label addresses in static initialisers (tests/elab/ok/labels-as-values.c):
+# the checker refuses one in an object with no `labelOwner`, or another
+# owner, or that is not a block-scope static.
+lblmut() {  # lblmut NAME PYTHON
+  if python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+g = {o["name"]: o for o in d["globals"]}
+'"$2"'
+json.dump(d, open(sys.argv[2], "w"))' "$WORK/ok-labels-as-values-gnu17.json" "$WORK/label-$1.json"; then
+    refuse "label address: $1" json.check "$WORK/label-$1.json"
+    grep -qF "takes the address of a label" "$WORK/err" || bad "label address: $1: unclear message"
+  else
+    bad "label address: $1: the mutation failed"
+  fi
+}
+lblmut no-owner 'del g["tab"]["labelOwner"]'
+lblmut other-owner 'g["offset"]["labelOwner"] = "other"'
+lblmut file-scope 'g["tab"]["linkage"] = "internal"'
 # A file that is not in the canonical form still decodes, with a note.
 python3 -I -c "import json,sys; json.dump(json.load(open(sys.argv[1])), open(sys.argv[2],'w'), indent=1)" \
   "$WORK/sample.json" "$WORK/pretty.json"

@@ -12,7 +12,10 @@ with GCC and compare, per symbol:
     marks it unspecified (a `defined` mask);
   - its relocations: their kind and width (an 8-byte absolute pointer is
     R_X86_64_64, or R_AARCH64_ABS64 on AArch64), and the target normalised to (object, offset), or to the
-    string literal's contents and offset in it for anonymous strings.
+    string literal's contents and offset in it for anonymous strings; for
+    the address of a label (GNU `&&L`, the item `label FUNCTION LABEL`),
+    the target must be inside the function (GCC's own offset of the label
+    is not compared).
 
 Whole sections are never compared. Usage:
   crosscheck.py LEAN_CFRONT STD FILE...
@@ -194,7 +197,8 @@ def elf(path):
         if len(w) >= 7 and w[0].endswith(":") and w[0][:-1].isdigit():
             name = w[7] if len(w) >= 8 else ""
             ndx = w[6]
-            symbols.append({"value": int(w[1], 16), "size": int(w[2]), "type": w[3],
+            # (readelf prints a size of 100000 or more in hexadecimal, `0x186a00`.)
+            symbols.append({"value": int(w[1], 16), "size": int(w[2], 0), "type": w[3],
                             "bind": w[4], "ndx": ndx, "name": name,
                             "section": sections.get(int(ndx)) if ndx.isdigit() else None})
     relocs = {}
@@ -378,6 +382,9 @@ def check_file(binary, std, path):
                 elif it[0] == "addr":
                     orel[len(ours)] = (it[1], int(it[2]))
                     ours += bytes(8)
+                elif it[0] == "label":
+                    orel[len(ours)] = (it[1], None)
+                    ours += bytes(8)
             if o["kind"] in ("zero", "tls-zero") and not o["items"]:
                 ours = bytearray(o["size"])
             if len(ours) != o["size"]:
@@ -413,7 +420,11 @@ def check_file(binary, std, path):
                     continue
                 kind, x, goff = normalise_gcc_target(grel[off])
                 sym, oo = orel[off]
-                if sym in strings:
+                if oo is None:
+                    # A label of the function `sym`: somewhere in its code.
+                    if (kind, x) != ("sym", base_name(sym)):
+                        errors.append(f"{name}+{off}: the address of a label of {sym}, GCC {kind} {x}+{goff}")
+                elif sym in strings:
                     lit = strings[sym]
                     # Anywhere in the literal, or one past its end; the literal
                     # starts `oo` bytes before GCC's target and must be there

@@ -241,6 +241,19 @@ export -f unit
 # a time. An empty list of files is a failure: it means that the extraction,
 # or the layout of the sources, is not what this script expects. Sets
 # `units_ok` when all passed.
+# staged_wanted LABEL: whether the staged collection hashes the project
+# LABEL: every project, unless STAGED_PROJECTS (space-separated labels,
+# tests/staged/run.sh --realcode PROJECT...) names some.
+staged_wanted() {
+  [ -z "${STAGED_PROJECTS:-}" ] || [[ " $STAGED_PROJECTS " == *" $1 "* ]]
+}
+
+# staged_skipped LABEL: the staged collection does not hash the project
+# LABEL, which is then not fetched either.
+staged_skipped() {
+  [ -n "${STAGED_HASHES:-}" ] && ! staged_wanted "$1"
+}
+
 # staged_hash LABEL DIR STD FILE FLAG...: the staged elaboration oracle's
 # line for a unit (STAGED_HASHES).
 staged_hash() {
@@ -262,6 +275,7 @@ staged_hash_excluded() {
   local label=$1 dir=$2 std=$3; shift 3
   local flags=()
   while [ "$1" != "--" ]; do flags+=("$1"); shift; done; shift
+  staged_wanted "$label" || return 0
   [ $# -gt 0 ] || { echo "FAIL $label: no excluded files"; fail=1; return; }
   export STAGED_WORK="$work"
   printf '%s\0' "$@" | xargs -0 -I{} -P "$JOBS" bash -c 'staged_hash "$@"' _ "$label" "$dir" "$std" {} "${flags[@]}" \
@@ -280,6 +294,7 @@ units() {
   while [ "$1" != "--" ]; do flags+=("$1"); shift; done; shift
   units_ok=0
   if [ -n "${STAGED_HASHES:-}" ]; then
+    staged_wanted "$label" || return 0
     if [ ! -d "$dir" ] || [ $# -eq 0 ]; then
       echo "FAIL $label: no translation units found in $dir"; fail=1; return
     fi

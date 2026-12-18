@@ -25,7 +25,7 @@ mutual
 partial def eExpr : Expr → Expr
   | .paren _ e => eExpr e
   | e@(.ident ..) | e@(.int ..) | e@(.float ..) | e@(.char ..) | e@(.string ..) | e@(.bool ..)
-  | e@(.nullptr _) => e
+  | e@(.nullptr _) | e@(.labelAddr ..) => e
   | .generic l c as => .generic l (eExpr c) (as.map eGenericAssoc)
   | .stmtExpr l b => .stmtExpr l (eStmt b)
   | .index l a i => .index l (eExpr a) (eExpr i)
@@ -171,6 +171,7 @@ partial def eStmt : Stmt → Stmt
   | .doWhile l s c => .doWhile l (eStmt s) (eExpr c)
   | .for l i c st s => .for l (eForInit i) (c.map eExpr) (st.map eExpr) (eStmt s)
   | .return l e => .return l (e.map eExpr)
+  | .computedGoto l e => .computedGoto l (eExpr e)
   | .asm a => .asm (eAsmStmt a)
   | .withPragma l t s => .withPragma l t (eStmt s)
   | s => s

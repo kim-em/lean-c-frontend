@@ -235,6 +235,7 @@ def ExprNode.toAst (C : LowerCtx) (ty : Ast.QualType) : ExprNode → Ast.ExprNod
   | .comma lhs rhs => .comma (lhs.toAst C) (rhs.toAst C)
   | .deref e subscript => .deref (e.toAst C) subscript
   | .addrOf e => .addrOf (e.toAst C)
+  | .labelAddr f l => .labelAddr f l
   | .member e composite index => .member (e.toAst C) composite index
   | .bitField e composite index => .bitField (e.toAst C) composite index
   | .complexPart imag e => .complexPart imag (e.toAst C)
@@ -362,6 +363,7 @@ def Stmt.toAsts (C : LowerCtx) : Stmt → Array Ast.Stmt
   | .default s => #[.default (singleStmt (s.toAsts C))]
   | .label name s => #[.label name (singleStmt (s.toAsts C))]
   | .goto name => #[.goto name]
+  | .computedGoto e => #[.computedGoto (e.toAst C)]
   | .«break» => #[.«break»]
   | .«continue» => #[.«continue»]
   | .ret e => #[.ret (e.attach.map fun ⟨x, _⟩ => (x.toAst C))]
@@ -417,6 +419,7 @@ def ExprNode.ofAst : Ast.ExprNode → ExprNode
   | .comma lhs rhs => .comma (Expr.ofAst lhs) (Expr.ofAst rhs)
   | .deref e subscript => .deref (Expr.ofAst e) subscript
   | .addrOf e => .addrOf (Expr.ofAst e)
+  | .labelAddr f l => .labelAddr f l
   | .member e composite index => .member (Expr.ofAst e) composite index
   | .bitField e composite index => .bitField (Expr.ofAst e) composite index
   | .complexPart imag e => .complexPart imag (Expr.ofAst e)
@@ -460,6 +463,7 @@ def Stmt.ofAst : Ast.Stmt → Stmt
   | .default s => .default (Stmt.ofAst s)
   | .label name s => .label name (Stmt.ofAst s)
   | .goto name => .goto name
+  | .computedGoto e => .computedGoto (Expr.ofAst e)
   | .«break» => .«break»
   | .«continue» => .«continue»
   | .ret e => .ret (e.attach.map fun ⟨x, _⟩ => Expr.ofAst x)
@@ -543,6 +547,7 @@ partial def ExprNode.toAstConst : ExprNode → Ast.ExprNode
   | .comma lhs rhs => .comma (lhs.toAstConst) (rhs.toAstConst)
   | .deref _ subscript => .deref (default) subscript
   | .addrOf _ => .addrOf (default)
+  | .labelAddr f l => .labelAddr f l
   | .member e composite index => .member (e.toAstConst) composite index
   | .bitField e composite index => .bitField (e.toAstConst) composite index
   | .complexPart imag _ => .complexPart imag (default)

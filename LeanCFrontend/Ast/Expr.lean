@@ -936,6 +936,15 @@ inductive ExprNode where
   | deref (e : Expr) (subscript : Bool)
   /-- `&e`. -/
   | addrOf (e : Expr)
+  /-- GNU `&&label` (GCC manual, *Labels as Values*): the address of the
+  label `label` of the function whose symbol is `function`, an rvalue of
+  type `void *` (unqualified). In a function body, the function is the
+  enclosing one and the label one of its body's, outside any statement
+  expression; in the initialiser of an object with static storage
+  duration (a block-scope `static` object, lifted), a function the program
+  defines, with that label. The only use of the value the AST gives a
+  meaning to is a `computedGoto` in that function. -/
+  | labelAddr (function : String) (label : String)
   /-- A non-bit-field member of a structure or union lvalue (or rvalue). -/
   | member (e : Expr) (composite : CompositeId) (index : Nat)
   /-- A bit-field member: an lvalue whose layout is that of member `index`
@@ -1113,6 +1122,15 @@ inductive Stmt where
   | default (s : Stmt)
   | label (name : String) (s : Stmt)
   | goto (name : String)
+  /-- GNU `goto *target;` (GCC manual, *Labels as Values*): `target` is an
+  rvalue of type `void *` (unqualified); control goes to the label of the
+  current function whose address (`labelAddr`) it is, taken in any
+  activation of the function, continuing in the current one. Any other
+  value is undefined: a label of another function, or an address that is
+  not a label's. A function with a computed
+  goto has no variably modified declarations (`docs/AST.md`, *Labels as
+  values*). -/
+  | computedGoto (target : Expr)
   | «break»
   | «continue»
   /-- `return`, with the value converted to the return type. -/
@@ -1219,7 +1237,7 @@ def effectFree (e : Expr) : Bool :=
   !e.ty.quals.volatile &&
   match _h : e.node with
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
-  | .alignofType .. => true
+  | .alignofType .. | .labelAddr .. => true
   | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x => effectFree x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
@@ -1261,7 +1279,7 @@ def Expr.namesLocal (P : String → Bool) : Expr → Bool
 def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
   | .var (.local n) => P n
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
-  | .alignofType .. => false
+  | .alignofType .. | .labelAddr .. => false
   | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
   | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
     Expr.namesLocal P e
@@ -1301,6 +1319,7 @@ def Stmt.namesLocal (P : String → Bool) : Stmt → Bool
   | .for c st s _ => Expr.namesLocalO P c || Expr.namesLocalO P st || Stmt.namesLocal P s
   | .case _ _ s | .default s | .label _ s => Stmt.namesLocal P s
   | .ret e => Expr.namesLocalO P e
+  | .computedGoto e => Expr.namesLocal P e
   | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .pragma _ => false
   | .vlaBound _ e | .vlaAlloc _ e _ => Expr.namesLocal P e
   | .vlaExit _ j => Stmt.namesLocal P j
@@ -1319,7 +1338,7 @@ def Expr.namesGlobal (P : String → Bool) : Expr → Bool
 def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
   | .var (.global n _) => P n
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
-  | .alignofType .. => false
+  | .alignofType .. | .labelAddr .. => false
   | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
   | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
     Expr.namesGlobal P e
@@ -1359,6 +1378,7 @@ def Stmt.namesGlobal (P : String → Bool) : Stmt → Bool
   | .for c st s _ => Expr.namesGlobalO P c || Expr.namesGlobalO P st || Stmt.namesGlobal P s
   | .case _ _ s | .default s | .label _ s => Stmt.namesGlobal P s
   | .ret e => Expr.namesGlobalO P e
+  | .computedGoto e => Expr.namesGlobal P e
   | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .pragma _ => false
   | .vlaBound _ e | .vlaAlloc _ e _ => Expr.namesGlobal P e
   | .vlaExit _ j => Stmt.namesGlobal P j
@@ -1366,6 +1386,64 @@ def Stmt.namesGlobal (P : String → Bool) : Stmt → Bool
 def Stmt.namesGlobalL (P : String → Bool) : List Stmt → Bool
   | [] => false
   | s :: ss => Stmt.namesGlobal P s || Stmt.namesGlobalL P ss
+end
+
+mutual
+/-- Whether `e` takes the address of a label `l` of a function `f`
+(`ExprNode.labelAddr`) with `P f l`, anywhere in it. -/
+def Expr.takesLabel (P : String → String → Bool) : Expr → Bool
+  | .mk n _ _ _ => ExprNode.takesLabel P n
+def ExprNode.takesLabel (P : String → String → Bool) : ExprNode → Bool
+  | .labelAddr f l => P f l
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
+  | .alignofType .. => false
+  | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
+  | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
+    Expr.takesLabel P e
+  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _
+  | .intPtrAddAssign a b _ _
+  | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ =>
+    Expr.takesLabel P a || Expr.takesLabel P b
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
+    Expr.takesLabel P a || Expr.takesLabel P b || Expr.takesLabel P c
+  | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
+    Expr.takesLabel P a || Expr.takesLabel P b
+  | .vmPtrCompoundAssign a b c _ =>
+    Expr.takesLabel P a || Expr.takesLabel P b || Expr.takesLabel P c
+  | .atomicFence _ | .atomicSignalFence _ => false
+  | .call f ⟨args⟩ _ _ => Expr.takesLabel P f || Expr.takesLabelL P args
+  | .builtin _ ⟨args⟩ _ _ => Expr.takesLabelL P args
+  | .compoundLit _ ⟨steps⟩ => InitStep.takesLabelL P steps
+  | .stmtExpr _ ⟨body⟩ v => Stmt.takesLabelL P body || Expr.takesLabelO P v
+def Expr.takesLabelO (P : String → String → Bool) : Option Expr → Bool
+  | none => false
+  | some e => Expr.takesLabel P e
+def Expr.takesLabelL (P : String → String → Bool) : List Expr → Bool
+  | [] => false
+  | e :: es => Expr.takesLabel P e || Expr.takesLabelL P es
+def InitStep.takesLabelL (P : String → String → Bool) : List InitStep → Bool
+  | [] => false
+  | .store _ v :: ss => Expr.takesLabel P v || InitStep.takesLabelL P ss
+  | _ :: ss => InitStep.takesLabelL P ss
+def Stmt.takesLabel (P : String → String → Bool) : Stmt → Bool
+  | .expr e => Expr.takesLabel P e
+  | .init _ ⟨steps⟩ => InitStep.takesLabelL P steps
+  | .block _ ⟨body⟩ => Stmt.takesLabelL P body
+  | .ite c a b => Expr.takesLabel P c || Stmt.takesLabel P a || Stmt.takesLabel P b
+  | .while c s | .switch c s => Expr.takesLabel P c || Stmt.takesLabel P s
+  | .doWhile s c => Stmt.takesLabel P s || Expr.takesLabel P c
+  | .for c st s _ => Expr.takesLabelO P c || Expr.takesLabelO P st || Stmt.takesLabel P s
+  | .case _ _ s | .default s | .label _ s => Stmt.takesLabel P s
+  | .ret e => Expr.takesLabelO P e
+  | .computedGoto e => Expr.takesLabel P e
+  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .pragma _ => false
+  | .vlaBound _ e | .vlaAlloc _ e _ => Expr.takesLabel P e
+  | .vlaExit _ j => Stmt.takesLabel P j
+  | .asm _ ⟨outs⟩ ⟨ins⟩ => Expr.takesLabelL P outs || Expr.takesLabelL P ins
+def Stmt.takesLabelL (P : String → String → Bool) : List Stmt → Bool
+  | [] => false
+  | s :: ss => Stmt.takesLabel P s || Stmt.takesLabelL P ss
 end
 
 /-! ## Traversal -/
@@ -1378,7 +1456,7 @@ partial def foldE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) 
   let r := foldE f g
   match e.node with
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
-  | .alignofType .. => acc
+  | .alignofType .. | .labelAddr .. => acc
   | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ => r acc x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
@@ -1423,7 +1501,7 @@ partial def foldS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) 
     st acc b
   | .switch x b => st (e acc x) b
   | .case _ _ b | .default b | .label _ b | .vlaExit _ b => st acc b
-  | .ret (some x) | .vlaBound _ x | .vlaAlloc _ x _ => e acc x
+  | .ret (some x) | .vlaBound _ x | .vlaAlloc _ x _ | .computedGoto x => e acc x
   | .asm _ outs ins => ins.foldl e (outs.foldl e acc)
   | _ => acc
 end
