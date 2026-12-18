@@ -904,8 +904,8 @@ def truthy (v : Value) (loc : SrcPos) : M Bool := do
   match v with
   | .int x => return x != 0
   | .raw _ => return (← forceInt v none loc) != 0
-  | .float b => return !b.isZero
-  | .complex re im => return !re.isZero || !im.isZero
+  | .float b _ => return !b.isZero
+  | .complex re im _ _ => return !re.isZero || !im.isZero
   | .ptr p => checkLivePtr p loc "test of"; return p != .null
   | .missing => ub "no-return-value" loc "use of the value of a function that returned without one"
   | _ => internal loc "a condition that is not scalar"
@@ -913,9 +913,9 @@ def truthy (v : Value) (loc : SrcPos) : M Bool := do
 /-- The truth value of a scalar of type `ty`. -/
 def truthOf (ty : CType) (v : Value) (loc : SrcPos) : M Bool := do
   match ty, v with
-  | .float _, .float b => return !b.isZero
+  | .float _, .float b _ => return !b.isZero
   -- Nonzero when either part is (a NaN is nonzero).
-  | .complex _, .complex re im => return !re.isZero || !im.isZero
+  | .complex _, .complex re im _ _ => return !re.isZero || !im.isZero
   | _, _ => truthy v loc
 
 /-- An argument converted into a transparent union (`ConvKind.toTransparentUnion`):
@@ -984,28 +984,35 @@ def convert (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
     let a64 := t.isAArch64
     -- A conversion to the operand's own format is exact (`noteFloat`).
     let fmt := t.floatFormat k
-    let cv (b : FloatBits) : M FloatBits := do
+    -- The result and whether it is a NaN whose sign is free: an exact
+    -- conversion keeps the operand's (`Value.float`).
+    let cv (b : FloatBits) (f : Bool) : M (FloatBits × Bool) := do
       let r := b.convert a64 fmt
-      noteFloat loc (r.format == b.format) [b] [r]
-      return r
+      let exact := r.format == b.format
+      noteFloat loc exact [b] [r]
+      return (r, if exact then f else r.isNaN)
     match v, src with
-    | .float b, .float _ => return .float (← cv b)
+    | .float b f, .float _ => let (r, rf) ← cv b f; return .float r rf
     -- A complex value: its real part (C11 6.3.1.7p2).
-    | .complex re _, .complex _ => return .float (← cv re)
-    | _, _ => return .float (FloatBits.ofInt fmt (← forceInt v (intKindOf? p src) loc))
+    | .complex re _ f _, .complex _ => let (r, rf) ← cv re f; return .float r rf
+    | _, _ => return .float (FloatBits.ofInt fmt (← forceInt v (intKindOf? p src) loc)) false
   | .complex k =>
     -- Part by part from a complex value; a real or integer value becomes
     -- the real part, with a `+0` imaginary part (C11 6.3.1.6, 6.3.1.7p1).
     let a64 := t.isAArch64
     let fmt := t.floatFormat k
-    let cv (b : FloatBits) : M FloatBits := do
+    let cv (b : FloatBits) (f : Bool) : M (FloatBits × Bool) := do
       let r := b.convert a64 fmt
-      noteFloat loc (r.format == b.format) [b] [r]
-      return r
+      let exact := r.format == b.format
+      noteFloat loc exact [b] [r]
+      return (r, if exact then f else r.isNaN)
     match v, src with
-    | .complex re im, .complex _ => return .complex (← cv re) (← cv im)
-    | .float b, .float _ => return .complex (← cv b) (.zero fmt)
-    | _, _ => return .complex (FloatBits.ofInt fmt (← forceInt v (intKindOf? p src) loc)) (.zero fmt)
+    | .complex re im fr fi, .complex _ =>
+      let (r, rf) ← cv re fr
+      let (i, imf) ← cv im fi
+      return .complex r i rf imf
+    | .float b f, .float _ => let (r, rf) ← cv b f; return .complex r (.zero fmt) rf false
+    | _, _ => return .complex (FloatBits.ofInt fmt (← forceInt v (intKindOf? p src) loc)) (.zero fmt) false false
   | .composite _ | .array .. | .function _ => return v
   | _ =>
     let some k := intKindOf? p dst | internal loc "conversion to a non-scalar type"
@@ -1018,7 +1025,7 @@ def convert (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
       | some sk => if isCharKind k && isCharKind sk then return v
                    else return .int (wrapKind t k (← forceInt v (some sk) loc))
       | none => return .int (wrapKind t k (← forceInt v none loc))
-    | .float b | .complex b _ =>
+    | .float b _ | .complex b _ _ _ =>
       -- A complex value converts through its real part (C11 6.3.1.7p2).
       match b.toInt? (t.intMin k) (t.intMax k) with
       | some x => return .int x
@@ -1059,32 +1066,36 @@ def complexArith (op : ArithOp) (dbl : Bool) (a b : Value) (loc : SrcPos) : M Va
   -- A product or quotient of complex values: every part takes part.
   let whole (ops : List FloatBits) (r : FloatBits × FloatBits) : M Value := do
     noteFloat loc false ops [r.1, r.2]
-    return .complex r.1 r.2
+    return .complex r.1 r.2 r.1.isNaN r.2.isNaN
+  -- Two computed parts (a NaN's sign free), or a computed one and a copied
+  -- or negated one, which keeps its operand's (`Value.complex`).
+  let both (re im : FloatBits) : Value := .complex re im re.isNaN im.isNaN
+  let first (re im : FloatBits) (fi : Bool) : Value := .complex re im re.isNaN fi
   let add := FloatBits.add a64
   let sub := FloatBits.sub a64
   let mul := FloatBits.mul a64
   let div := FloatBits.div a64
   match a, b with
-  | .complex x y, .complex u w =>
+  | .complex x y _ _, .complex u w _ _ =>
     match op with
-    | .add => return .complex (← bin add x u) (← bin add y w)
-    | .sub => return .complex (← bin sub x u) (← bin sub y w)
+    | .add => return both (← bin add x u) (← bin add y w)
+    | .sub => return both (← bin sub x u) (← bin sub y w)
     | .mul => whole [x, y, u, w] (LeanCFrontend.Float.Complex.mul a64 x y u w)
     | .div => whole [x, y, u, w] (cdiv x y u w)
     | _ => internal loc "a complex operator that is not + - * /"
-  | .float x, .complex u w =>
+  | .float x _, .complex u w _ wf =>
     match op with
-    | .add => return .complex (← bin add x u) w
-    | .sub => return .complex (← bin sub x u) (← neg w)
-    | .mul => return .complex (← bin mul x u) (← bin mul x w)
+    | .add => return first (← bin add x u) w wf
+    | .sub => return first (← bin sub x u) (← neg w) wf
+    | .mul => return both (← bin mul x u) (← bin mul x w)
     | .div => whole [x, u, w] (cdiv x (.zero x.format) u w)
     | _ => internal loc "a complex operator that is not + - * /"
-  | .complex x y, .float u =>
+  | .complex x y _ yf, .float u _ =>
     match op with
-    | .add => return .complex (← bin add x u) y
-    | .sub => return .complex (← bin sub x u) y
-    | .mul => return .complex (← bin mul x u) (← bin mul y u)
-    | .div => return .complex (← bin div x u) (← bin div y u)
+    | .add => return first (← bin add x u) y yf
+    | .sub => return first (← bin sub x u) y yf
+    | .mul => return both (← bin mul x u) (← bin mul y u)
+    | .div => return both (← bin div x u) (← bin div y u)
     | _ => internal loc "a complex operator that is not + - * /"
   | .missing, _ | _, .missing =>
     ub "no-return-value" loc "use of the value of a function that returned without one"
@@ -1105,7 +1116,7 @@ def arith (op : ArithOp) (kind : ArithKind) (a b : Value) (loc : SrcPos) : M Val
       | .div => pure (x.div a64 y)
       | _ => internal loc "a floating operator that is not + - * /"
     noteFloat loc false [x, y] [r]
-    return .float r
+    return freeF r
   | .signed w | .unsigned w =>
     let x ← forceInt a none loc
     let y ← forceInt b none loc
@@ -1150,13 +1161,14 @@ def arith (op : ArithOp) (kind : ArithKind) (a b : Value) (loc : SrcPos) : M Val
 def unaryOp (op : UnaryArith) (kind : ArithKind) (v : Value) (loc : SrcPos) : M Value := do
   match kind, op with
   | .float, .neg | .double, .neg | .longDouble, .neg =>
-    let x ← asFloat v loc
+    -- Exact: a NaN whose sign is free keeps it free (`Value.float`).
+    let (x, f) ← asFloatF v loc
     noteFloat loc true [x] [x.neg]
-    return .float x.neg
+    return .float x.neg f
   | .complexFloat, .neg | .complexDouble, .neg =>
-    let (re, im) ← asComplex v loc
+    let (re, im, fr, fi) ← asComplexF v loc
     noteFloat loc true [re, im] [re.neg, im.neg]
-    return .complex re.neg im.neg
+    return .complex re.neg im.neg fr fi
   | .signed w, .neg => arith .sub (.signed w) (.int 0) v loc
   | .unsigned w, .neg => arith .sub (.unsigned w) (.int 0) v loc
   | .signed w, .bitNot => return .int (ofBitsSigned w (toBits w (-(← forceInt v none loc) - 1)))
@@ -1299,11 +1311,11 @@ def complexArithE (fe : Bool) (op : ArithOp) (dbl : Bool) (a b : Value) (loc : S
       let o := fenvComplexOps a64 (← get).fenv.mode
       let (ops, r) : List FloatBits × LeanCFrontend.Float.Complex.CM (FloatBits × FloatBits) :=
         match a, b, op with
-        | .complex x y, .complex u w, .mul => ([x, y, u, w], LeanCFrontend.Float.Complex.mulM o x y u w)
-        | .complex x y, .complex u w, _ =>
+        | .complex x y _ _, .complex u w _ _, .mul => ([x, y, u, w], LeanCFrontend.Float.Complex.mulM o x y u w)
+        | .complex x y _ _, .complex u w _ _, _ =>
           ([x, y, u, w], if dbl then LeanCFrontend.Float.Complex.divDoubleM a64 o x y u w
             else LeanCFrontend.Float.Complex.divFloatM o x y u w)
-        | .float x, .complex u w, _ =>
+        | .float x _, .complex u w _ _, _ =>
           let z := FloatBits.zero x.format
           ([x, u, w], if dbl then LeanCFrontend.Float.Complex.divDoubleM a64 o x z u w
             else LeanCFrontend.Float.Complex.divFloatM o x z u w)
@@ -1312,29 +1324,33 @@ def complexArithE (fe : Bool) (op : ArithOp) (dbl : Bool) (a b : Value) (loc : S
       raiseExc true ex
       if !ops.all (·.isFinite) then raiseExc false Float.Fenv.all
       noteFloat loc false ops [re, im]
-      return .complex re im
+      return .complex re im re.isNaN im.isNaN
     offScope loc
     let r ← complexArith op dbl a b loc
     raiseExc false Float.Fenv.all
     return r
+  -- Computed parts have a NaN's sign free; a copied or negated part keeps
+  -- its operand's (`Value.complex`).
+  let both (re im : FloatBits) : Value := .complex re im re.isNaN im.isNaN
+  let first (re im : FloatBits) (fi : Bool) : Value := .complex re im re.isNaN fi
   match a, b, op with
-  | .complex x y, .complex u w, .add => return .complex (← bin .add x u) (← bin .add y w)
-  | .complex x y, .complex u w, .sub => return .complex (← bin .sub x u) (← bin .sub y w)
-  | .complex _ _, .complex _ _, .mul | .complex _ _, .complex _ _, .div => whole
-  | .float x, .complex u w, .add => return .complex (← bin .add x u) w
-  | .float x, .complex u w, .sub => return .complex (← bin .sub x u) (← neg w)
-  | .float x, .complex u w, .mul => return .complex (← bin .mul x u) (← bin .mul x w)
-  | .float _, .complex _ _, .div => whole
-  | .complex x y, .float u, .add => return .complex (← bin .add x u) y
-  | .complex x y, .float u, .sub => return .complex (← bin .sub x u) y
-  | .complex x y, .float u, .mul => return .complex (← bin .mul x u) (← bin .mul y u)
-  | .complex x y, .float u, .div => return .complex (← bin .div x u) (← bin .div y u)
+  | .complex x y _ _, .complex u w _ _, .add => return both (← bin .add x u) (← bin .add y w)
+  | .complex x y _ _, .complex u w _ _, .sub => return both (← bin .sub x u) (← bin .sub y w)
+  | .complex .., .complex .., .mul | .complex .., .complex .., .div => whole
+  | .float x _, .complex u w _ wf, .add => return first (← bin .add x u) w wf
+  | .float x _, .complex u w _ wf, .sub => return first (← bin .sub x u) (← neg w) wf
+  | .float x _, .complex u w _ _, .mul => return both (← bin .mul x u) (← bin .mul x w)
+  | .float .., .complex .., .div => whole
+  | .complex x y _ yf, .float u _, .add => return first (← bin .add x u) y yf
+  | .complex x y _ yf, .float u _, .sub => return first (← bin .sub x u) y yf
+  | .complex x y _ _, .float u _, .mul => return both (← bin .mul x u) (← bin .mul y u)
+  | .complex x y _ _, .float u _, .div => return both (← bin .div x u) (← bin .div y u)
   | _, _, _ => complexArith op dbl a b loc
 
 /-- Arithmetic of a floating kind, with the flag `fe`. -/
 def arithE (fe : Bool) (op : ArithOp) (kind : ArithKind) (a b : Value) (loc : SrcPos) : M Value := do
   match kind with
-  | .float | .double | .longDouble => return .float (← fenvBin fe op (← asFloat a loc) (← asFloat b loc) loc)
+  | .float | .double | .longDouble => return freeF (← fenvBin fe op (← asFloat a loc) (← asFloat b loc) loc)
   | .complexFloat | .complexDouble => complexArithE fe op (kind == .complexDouble) a b loc
   | _ => arith op kind a b loc
 
@@ -1396,7 +1412,7 @@ def convertE (fe : Bool) (src dst : CType) (v : Value) (loc : SrcPos) : M Value 
   -- its real part.
   let toFloat (fmt : FloatFormat) : M (Option (FloatBits × Float.Fenv.Exc)) := do
     match v, src with
-    | .float b, .float _ | .complex b _, .complex _ => return part b fmt
+    | .float b _, .float _ | .complex b _ _ _, .complex _ => return part b fmt
     | _, _ =>
       let n ← forceInt v (intKindOf? p src) loc
       return Float.Fenv.ofInt a64 mode fmt n
@@ -1406,22 +1422,27 @@ def convertE (fe : Bool) (src dst : CType) (v : Value) (loc : SrcPos) : M Value 
     let r ← toFloat fmt
     -- The imaginary part of a complex value converted to a complex type.
     let im : Option (FloatBits × Float.Fenv.Exc) := match v, src, dst with
-      | .complex _ b, .complex _, .complex _ => part b fmt
+      | .complex _ b _ _, .complex _, .complex _ => part b fmt
       | _, _, _ => some (.zero fmt, 0)
     if fe then
       match r, im with
       | some (re, e1), some (imv, e2) =>
         raiseExc true (e1 ||| e2)
-        -- Each part converted, as `convert` records it.
-        match v, src with
-        | .float b, .float _ => noteFloat loc (re.format == b.format) [b] [re]
-        | .complex x y, .complex _ =>
-          noteFloat loc (re.format == x.format) [x] [re]
-          if dst matches .complex _ then noteFloat loc (imv.format == y.format) [y] [imv]
-        | _, _ => pure ()
+        -- Each part converted, as `convert` records it; an exact conversion
+        -- keeps a NaN's free sign, another frees it (`Value.float`).
+        let (rf, imf) ← match v, src with
+          | .float b f, .float _ =>
+            noteFloat loc (re.format == b.format) [b] [re]
+            pure (if re.format == b.format then f else re.isNaN, false)
+          | .complex x y fx fy, .complex _ =>
+            noteFloat loc (re.format == x.format) [x] [re]
+            if dst matches .complex _ then noteFloat loc (imv.format == y.format) [y] [imv]
+            pure (if re.format == x.format then fx else re.isNaN,
+              if imv.format == y.format then fy else imv.isNaN)
+          | _, _ => pure (false, false)
         match dst with
-        | .complex _ => return .complex re imv
-        | _ => return .float re
+        | .complex _ => return .complex re imv rf imf
+        | _ => return .float re rf
       | _, _ => fenvUnsupported loc "a conversion between unknown floating formats"
     if !src.same dst then offScope loc
     let out ← convert src dst v loc
@@ -1433,8 +1454,8 @@ def convertE (fe : Bool) (src dst : CType) (v : Value) (loc : SrcPos) : M Value 
     if !fe then offScope loc
     let out ← convert src dst v loc
     match v with
-    | .float b | .complex b _ =>
-      let im := match v with | .complex _ i => i | _ => b
+    | .float b _ | .complex b _ _ _ =>
+      let im := match v with | .complex _ i _ _ => i | _ => b
       if intKindOf? p dst == some .bool then
         if Float.Fenv.covered b then raiseExc fe (Float.Fenv.cmpExc false b im)
         else if fe then fenvUnsupported loc "a conversion of an x87 long double value"
@@ -1453,8 +1474,8 @@ signalling NaN, the invalid exception is unknown (the comparison carries
 no flag). -/
 def truthOfE (ty : CType) (v : Value) (loc : SrcPos) : M Bool := do
   match v with
-  | .float b | .complex b _ =>
-    let im := match v with | .complex _ i => i | _ => b
+  | .float b _ | .complex b _ _ _ =>
+    let im := match v with | .complex _ i _ _ => i | _ => b
     raiseExc false (if Float.Fenv.covered b then Float.Fenv.cmpExc false b im else Float.Fenv.all)
   | _ => pure ()
   truthOf ty v loc
@@ -1851,7 +1872,7 @@ def toIntegral (op : IntegralOp) (fe : Bool) (v : Value) (loc : SrcPos) : M Valu
     raiseExc fe invalidE
     raiseExc false inexactE
   noteFloat loc false [x] [r]
-  return .float r
+  return freeF r
 
 /-- Clang's elementwise builtin `op` (`name`) of the values `a` and `b`:
 IEEE 754-2019's result (a signalling NaN operand does not free it), and
@@ -1869,7 +1890,7 @@ def elementwise (op : MinMaxOp) (name : String) (fe : Bool) (a b : Value) (loc :
     | internal loc s!"{name} of operands that are not both float or both double"
   raiseExc fe ex
   noteFloat loc false [] [r]
-  return .float r
+  return freeF r
 
 /-- The value of a node that only combines its operands' values `vs`. -/
 def combine (e : Expr) (vs : Array Value) : M Value := do
@@ -2277,13 +2298,13 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
   | .sizeofType _ v | .alignofType _ v => return .int v
   | .labelAddr _ l => return .ptr (.addr (← labelAlloc (← get).frame.fn l) 0)
   | .vlaSizeof _ x => evalRV dn x
-  | .floatConst b => return .float b
-  | .complexConst re im => return .complex re im
+  | .floatConst b => return .float b false
+  | .complexConst re im => return .complex re im false false
   | .complexPart imag x =>
     if x.cat == .lvalue then lvalueConv dn e
     else
-      let (re, im) ← asComplex (← evalRV dn x) loc
-      return .float (if imag then im else re)
+      let (re, im, fr, fi) ← asComplexF (← evalRV dn x) loc
+      return if imag then .float im fi else .float re fr
   | .var _ | .stringLit _ | .deref .. | .member .. | .bitField .. | .compoundLit .. =>
     lvalueConv dn e
   | .conv k x _ fe =>
@@ -2402,9 +2423,9 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     let x ← convertF fe lhs.ty.ty cty.ty old loc
     let ldFmt := (← tgt).floatFormat .longDouble
     let one : Value := match kind with
-      | .float => .float (FloatBits.ofInt .binary32 1)
-      | .double => .float (FloatBits.ofInt .binary64 1)
-      | .longDouble => .float (FloatBits.ofInt ldFmt 1)
+      | .float => .float (FloatBits.ofInt .binary32 1) false
+      | .double => .float (FloatBits.ofInt .binary64 1) false
+      | .longDouble => .float (FloatBits.ofInt ldFmt 1) false
       | _ => .int 1
     let r ← arithF fe (if inc then .add else .sub) kind x one loc
     let new ← store lv (← convertF fe cty.ty lhs.ty.ty r loc) (a, b) loc
@@ -2686,7 +2707,10 @@ def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (n : String) (fe : Bool
   match b with
   -- What an embedder's builtin does is the embedder's.
   | .embedder => unsupported "embedder-builtin" loc s!"the embedder's builtin '{n}'"
-  | .complex => return .complex (← asFloat vs[0]! loc) (← asFloat vs[1]! loc)
+  | .complex =>
+    let (re, fr) ← asFloatF vs[0]! loc
+    let (im, fi) ← asFloatF vs[1]! loc
+    return .complex re im fr fi
   | .vaStart =>
     let ap ← asPtr vs[0]! loc
     let s ← get
@@ -2715,7 +2739,8 @@ def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (n : String) (fe : Bool
   | .fabs =>
     let x ← asFloat vs[0]! loc
     noteFloat loc true [x] [x.fabs]
-    return .float x.fabs
+    -- Exact, and its sign is fixed (`Value.float`).
+    return .float x.fabs false
   | .sqrt =>
     let x ← asFloat vs[0]! loc
     let a64 := (← tgt).isAArch64
@@ -2724,21 +2749,23 @@ def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (n : String) (fe : Bool
       | some (r, ex) =>
         raiseExc true ex
         noteFloat loc false [x] [r]
-        return .float r
+        return freeF r
       | none => fenvUnsupported loc "sqrt of an unknown floating format"
     offScope loc
     let r := x.sqrt a64
     noteFloat loc false [x] [r]
     if (← get).ctx.fenvUsed then
       raiseExc false ((Float.Fenv.sqrt a64 .nearestEven x).elim Float.Fenv.all (·.2))
-    return .float r
+    return freeF r
   | .elementwise op => elementwise op n fe vs[0]! vs[1]! loc
   | .copysign =>
     let x ← asFloat vs[0]! loc
-    let y ← asFloat vs[1]! loc
+    let (y, yf) ← asFloatF vs[1]! loc
     let r := x.copysign y
     noteFloat loc true [x, y] [r]
-    return .float r
+    -- Exact: the result's sign is `y`'s, free if `y` is a NaN whose sign
+    -- is free (`Value.float`; a result that is a NaN).
+    return .float r (r.isNaN && yf)
   | .toIntegral op => toIntegral op fe vs[0]! loc
   | .memcpy =>
     -- Its pointer arguments are passed as to the library's (with a count

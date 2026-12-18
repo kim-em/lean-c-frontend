@@ -75,11 +75,15 @@ inductive Value where
   computation on an indeterminate one is undefined (see `docs/INTERP.md`). -/
   | raw (b : MByte)
   /-- A value of floating type: its bit pattern, binary32 for `float` and
-  binary64 for `double`. -/
-  | float (v : FloatBits)
+  binary64 for `double`, and whether it is a NaN whose sign C leaves open
+  (`signFree`: one from an operation with a free result, through exact
+  operations that keep its sign, or read from an unspecified byte;
+  docs/INTERP.md, *Floating point*). `signFree` implies `v.isNaN`. -/
+  | float (v : FloatBits) (signFree : Bool)
   /-- A value of complex type: the bit patterns of its real and imaginary
-  parts, each in the format of the corresponding real type. -/
-  | complex (re im : FloatBits)
+  parts, each in the format of the corresponding real type, and whether
+  each is a NaN whose sign is free (as for `float`). -/
+  | complex (re im : FloatBits) (reFree imFree : Bool)
   | ptr (p : Ptr)
   /-- A structure or union value: its bytes. -/
   | agg (bytes : Array MByte)
@@ -797,20 +801,35 @@ def wrapKind (t : Target) (k : IntKind) (v : Int) : Int :=
     let b := toBits w v
     if t.isSigned k then ofBitsSigned w b else b
 
+/-- The index of the byte (little-endian) of a value of format `fmt` that
+holds its sign bit. -/
+def signByte : FloatFormat → Nat
+  | .binary32 => 3
+  | .binary64 => 7
+  | .x87Extended => 9
+  | .binary128 => 15
+
 /-- The `n` bytes of a floating value: its bit pattern, little-endian (an
 x87 extended value's 10, then unspecified bytes, `MByte.unspec`, chosen
 zero). A NaN's bytes are those of the NaN computed, its payload included:
 where C leaves the payload open the operation that computed it is reported
-as free (`noteFloat`; docs/INTERP.md, *Floating point*). -/
-def floatBytes (v : FloatBits) (n : Nat) : Array MByte :=
-  if v.format == .x87Extended && n > 10 then
-    leBytes v.toNat 10 ++ Array.replicate (n - 10) (.unspec 0)
-  else leBytes v.toNat n
+as free (`noteFloat`; docs/INTERP.md, *Floating point*). The byte with the
+sign of a NaN whose sign is free (`signFree`) is unspecified. -/
+def floatBytes (v : FloatBits) (signFree : Bool) (n : Nat) : Array MByte :=
+  let bs := if v.format == .x87Extended && n > 10 then
+      leBytes v.toNat 10 ++ Array.replicate (n - 10) (.unspec 0)
+    else leBytes v.toNat n
+  if signFree then
+    match bs[signByte v.format]? with
+    | some (.lit b) => bs.set! (signByte v.format) (.unspec b)
+    | _ => bs
+  else bs
 
 /-- Decode bytes as a floating value of kind `k`, in the target's format
 for it (an x87 extended value is the first 10 bytes of its 16; the rest
-are padding). -/
-def decodeFloat (k : FloatKind) (bs : Array MByte) (loc : SrcPos) : M FloatBits := do
+are padding), and whether it is a NaN whose sign is free: one whose sign
+byte is unspecified (`Value.float`). -/
+def decodeFloat (k : FloatKind) (bs : Array MByte) (loc : SrcPos) : M (FloatBits × Bool) := do
   let fmt := (← get).ctx.target.floatFormat k
   let bs := if fmt == .x87Extended then bs.extract 0 10 else bs
   let mut v := 0
@@ -818,7 +837,8 @@ def decodeFloat (k : FloatKind) (bs : Array MByte) (loc : SrcPos) : M FloatBits 
     match ← byteValue bs[i] loc with
     | some b => v := v + b * 2 ^ (8 * i)
     | none => ub "indeterminate-read" loc "read of a floating object whose value is indeterminate"
-  return FloatBits.ofNat fmt v
+  let x := FloatBits.ofNat fmt v
+  return (x, x.isNaN && bs[signByte fmt]? matches some (.unspec _))
 
 /-- Encode a scalar or aggregate value of type `ty`. -/
 def encode (ty : CType) (v : Value) (loc : SrcPos) : M (Array MByte) := do
@@ -830,8 +850,8 @@ def encode (ty : CType) (v : Value) (loc : SrcPos) : M (Array MByte) := do
   | .agg bs => return bs
   | .raw b => return #[b]
   | .int x => return leBytes (toBits (8 * n) x) n
-  | .float v => return floatBytes v n
-  | .complex re im => return floatBytes re (n / 2) ++ floatBytes im (n / 2)
+  | .float v f => return floatBytes v f n
+  | .complex re im fr fi => return floatBytes re fr (n / 2) ++ floatBytes im fi (n / 2)
   | .ptr .null => return leBytes 0 n
   | .ptr (.int a) => return leBytes a n
   | .ptr q@(.addr ..) => return (List.range n).toArray.map (MByte.frag q)
@@ -859,11 +879,13 @@ def decode (ty : CType) (bs : Array MByte) (loc : SrcPos) : M Value := do
   | .pointer _ => return .ptr (← decodePtr bs loc)
   | .nullptr => return .ptr .null
   | .composite _ | .array .. => return .agg bs
-  | .float k => return .float (← decodeFloat k bs loc)
+  | .float k => let (x, f) ← decodeFloat k bs loc; return .float x f
   | .complex k =>
     -- The two parts, real first, each a value of the real type.
     let h := bs.size / 2
-    return .complex (← decodeFloat k (bs.extract 0 h) loc) (← decodeFloat k (bs.extract h bs.size) loc)
+    let (re, fr) ← decodeFloat k (bs.extract 0 h) loc
+    let (im, fi) ← decodeFloat k (bs.extract h bs.size) loc
+    return .complex re im fr fi
   | _ =>
     match intKindOf? p ty with
     | none => internal loc "decoding a value of non-scalar type"
@@ -908,14 +930,34 @@ def forceInt (v : Value) (k : Option IntKind) (loc : SrcPos) : M Int := do
 undefined (C11 6.9.1p12). -/
 def asFloat (v : Value) (loc : SrcPos) : M FloatBits := do
   match v with
-  | .float b => return b
+  | .float b _ => return b
   | .missing => ub "no-return-value" loc "use of the value of a function that returned without one"
   | _ => internal loc s!"expected a floating value, got {repr v}"
+
+/-- The bits of a floating value and whether it is a NaN whose sign is
+free (`Value.float`). -/
+def asFloatF (v : Value) (loc : SrcPos) : M (FloatBits × Bool) := do
+  match v with
+  | .float b f => return (b, f)
+  | .missing => ub "no-return-value" loc "use of the value of a function that returned without one"
+  | _ => internal loc s!"expected a floating value, got {repr v}"
+
+/-- The parts of a complex value and whether each is a NaN whose sign is
+free (`Value.complex`). -/
+def asComplexF (v : Value) (loc : SrcPos) : M (FloatBits × FloatBits × Bool × Bool) := do
+  match v with
+  | .complex re im fr fi => return (re, im, fr, fi)
+  | .missing => ub "no-return-value" loc "use of the value of a function that returned without one"
+  | _ => internal loc s!"expected a complex value, got {repr v}"
+
+/-- A floating value computed by an operation that is not exact: a NaN
+result's sign is free (any quiet NaN is permitted). -/
+def freeF (r : FloatBits) : Value := .float r r.isNaN
 
 /-- The parts of a complex value. -/
 def asComplex (v : Value) (loc : SrcPos) : M (FloatBits × FloatBits) := do
   match v with
-  | .complex re im => return (re, im)
+  | .complex re im _ _ => return (re, im)
   | .missing => ub "no-return-value" loc "use of the value of a function that returned without one"
   | _ => internal loc s!"expected a complex value, got {repr v}"
 

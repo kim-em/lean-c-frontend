@@ -980,9 +980,23 @@ operands returns the first one quietened on x86-64, and on AArch64 the
 first signalling one quietened, else the first. A conversion between
 `float` and `double` keeps a NaN's sign and leading payload bits on both.
 The signs matter beyond NaNs: complex division's recovery reads them with
-`copysign`. `printf` of a NaN is a choice between `nan` and `-nan`,
-whatever its sign bit (where C fixes the sign, one more observation than
-glibc can print). An x87 `long double` object is 16 bytes: a store writes
+`copysign`.
+
+A floating value records whether it is a NaN whose sign C leaves open
+(`Value.float`'s `signFree`, per part of a complex value): a NaN result
+of an operation with a free result (*Free floating results*) has it; the
+exact operations keep it (`-x`, `-z`, `conj`, a conversion to the
+operand's own format, `creal`, `cimag`, `__real__`, `__imag__`,
+`__builtin_complex`) or fix the sign (`fabs`; `copysign` gives its
+second operand's, free only if that is such a NaN); a copy keeps it.
+Stored, such a NaN's sign byte is unspecified (`MByte.unspec`, holding
+the sign computed), so a load, `memcpy`, a union or an aggregate copy
+keeps it, and a value read with an unspecified sign byte has it. `printf`
+of a NaN prints its sign bit, as glibc does (`nan` or `-nan`), but of one
+whose sign is free it is a choice between `nan` and `-nan` (decision 73b;
+`tests/interp/progs/nan_printf.c`). A number whose sign comes from such
+a NaN (`copysign(1.0, 0.0 / 0.0)`) is printed as computed: like every
+value computed from a free result, only the `floating:` line reports it. An x87 `long double` object is 16 bytes: a store writes
 the 10 of its pattern and 6 unspecified bytes (GCC's `fstpt` leaves them
 as they were), which the interpreter chooses zero; copying them observes
 nothing, but reading one's value (as an integer, a character's value or

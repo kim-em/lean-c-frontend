@@ -370,9 +370,9 @@ theorem floatToInt_int (t : Target) (fk : FloatKind) (hfk : t.floatSupported fk 
 theorem convert_float (fk : FloatKind) (dst : CType) (k : IntKind) (b : FloatBits) (r : Int)
     (loc : SrcPos) (s : IState) (hk : Check.intKindOf s.ctx.prog dst = some k)
     (h : Check.floatToInt s.ctx.target fk k b = some r) :
-    convert (.float fk) dst (.float b) loc s = .ok (.int r) s := by
+    convert (.float fk) dst (.float b false) loc s = .ok (.int r) s := by
   have hk' := intKindOf_eq _ _ _ hk
-  have hm : (Value.float b == Value.missing) = false := rfl
+  have hm : (Value.float b false == Value.missing) = false := rfl
   have hfk := floatToInt_supported h
   cases dst <;> simp [Check.intKindOf] at hk
   all_goals

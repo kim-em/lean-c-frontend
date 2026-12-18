@@ -328,6 +328,14 @@ def hexFloatBodyX87 (x : FloatBits) (prec : Option Nat) (alt upper : Bool) : Str
   let expStr := (if exp < 0 then "-" else "+") ++ toString exp.natAbs
   digitsIn 16 upper leadDigit ++ point ++ digits ++ (if upper then "P" else "p") ++ expStr
 
+/-- Whether `printf` prints the floating value `x` with a minus sign: its
+sign bit, which glibc prints, also of a NaN; but of a NaN whose sign C
+leaves open (`signFree`, `Value.float`: from an operation with a free
+result, or an unspecified byte), both signs are explored (decision 73b). -/
+def printfNeg (x : FloatBits) (signFree : Bool) : M Bool := do
+  if signFree then return (← choose 2) == 1
+  return x.signbit
+
 /-- The bytes `printf` writes for format `fmt` and the variadic arguments
 `args` (C11 7.21.6.1), and the number of arguments it consumed. -/
 def printfBytes (fmt : ByteArray) (args : Array (QualType × Value)) (loc : SrcPos) :
@@ -479,12 +487,10 @@ def printfBytes (fmt : ByteArray) (args : Array (QualType × Value)) (loc : SrcP
       let (v, ai') ← if len == "L" then next "a long double" (fun ty => ty.ty == .float .longDouble) ai
         else next "a double" (fun ty => ty.ty == .float .double) ai
       ai := ai'
-      let x ← asFloat v loc
+      let (x, sf) ← asFloatF v loc
       let x := if len == "L" && x87LD then x87DecimalOperand x else x
       let body := formatPrintf x conv sp.prec sp.alt
-      let nan := x.isNaN
-      -- A NaN's sign is part of its unspecified payload: both are permitted.
-      let neg ← if nan then pure ((← choose 2) == 1) else pure x.signbit
+      let neg ← printfNeg x sf
       let sign := if neg then "-" else if sp.plus then "+" else if sp.space then " " else ""
       let finite := x.isFinite
       out := out ++ (pad sp sign "" body finite).toUTF8
@@ -493,9 +499,8 @@ def printfBytes (fmt : ByteArray) (args : Array (QualType × Value)) (loc : SrcP
       let (v, ai') ← if len == "L" then next "a long double" (fun ty => ty.ty == .float .longDouble) ai
         else next "a double" (fun ty => ty.ty == .float .double) ai
       ai := ai'
-      let x ← asFloat v loc
-      let nan := x.isNaN
-      let neg ← if nan then pure ((← choose 2) == 1) else pure x.signbit
+      let (x, sf) ← asFloatF v loc
+      let neg ← printfNeg x sf
       let sign := if neg then "-" else if sp.plus then "+" else if sp.space then " " else ""
       let finite := x.isFinite
       let pfx := if !finite then "" else if conv == 'A' then "0X" else "0x"
@@ -676,7 +681,7 @@ def fenvCall (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
 /-- Floating output (`printf`'s conversions) rounds in the dynamic mode, as
 glibc's does; only the default one is modelled. -/
 def floatOutputMode (vs : Array (QualType × Value)) (loc : SrcPos) : M Unit := do
-  if (← get).fenv.mode != .nearestEven && vs.any (fun (_, v) => v matches .float _ | .complex _ _) then
+  if (← get).fenv.mode != .nearestEven && vs.any (fun (_, v) => v matches .float .. | .complex ..) then
     unsupported "fenv-printf" loc "formatted output of a floating value in a rounding mode other than \
       to nearest"
 
@@ -953,11 +958,11 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
   -- `<complex.h>`'s exact functions (C11 7.3.9): parts and conjugate.
   | "creal" | "crealf" | "cimag" | "cimagf" | "conj" | "conjf" =>
     match ← arg 0 with
-    | .complex re im =>
-      if name.startsWith "creal" then return .float re
-      if name.startsWith "cimag" then return .float im
+    | .complex re im fr fi =>
+      if name.startsWith "creal" then return .float re fr
+      if name.startsWith "cimag" then return .float im fi
       noteFloat loc true [im] [im.neg]
-      return .complex re im.neg
+      return .complex re im.neg fr fi
     | _ => internal loc s!"{name} of a value that is not complex"
   | "abort" => throw (.abort "abort() called")
   | "exit" => throw (.exit (toBits 8 (← argInt 0)))
