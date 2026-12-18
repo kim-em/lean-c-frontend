@@ -734,6 +734,86 @@ on the next incremental `lake build`; the module is rebuilt instead of
 reused or restored from the cache, and `include_c` reports the drift.
 The check also prints each drift it sees on the standard error.
 
+**`inline_c`** (#220). The inline form of `include_c`: the C source is in
+the Lean file.
+
+```lean
+def unit : LeanCFrontend.Embed.Included := inline_c ⸨c|
+#include <stdint.h>
+#include "helpers.h"
+uint64_t vx_double(uint64_t x) { return x + x; }
+⸩ using "../cfrontend.json"
+```
+
+The unit is the bytes between `⸨c|` and the first `⸩` (which it cannot
+contain), exactly as written; any string literal may stand in their place
+(`inline_c r#"…"# using "…"`, a raw string literal, also has the bytes as
+written). The manifest is relative to the Lean file's directory, as for
+`include_c`, and the value is an `Embed.Included` too, made the same way:
+the pinned run of the bytes (`Pinned.runInline`, the pinned host and
+`elaborateBytesWith`, as `Pinned.run`), the checks of `Pinned.checked`
+(`Pinned.checkRun`), the equivalence check with `elaborateBytes` on the
+returned environment included, and the freeze. The choices:
+
+- **The logical name.** The unit is the file `S.D.c` in the logical
+  directory of the Lean file `S.lean`, the logical path of its real
+  directory in the first root, in manifest order, that contains it; `D`
+  is the declaration's name (namespaces included, a private name's user
+  name), or `lineN` for `inline_c` at line `N` outside a named
+  declaration (`example`, `#eval`). So the manifest must have a root
+  that contains the Lean file's directory. A package root stays inside
+  the manifest's directory, so for a package's Lean files under `Lib/`,
+  the manifest is at the package's root, with a root
+  `{"name":"Lib","package":"Lib","search":false}`: `def unit` in
+  `Lib/Foo.lean` is then `Lib/Foo.unit.c`, the module's path and the
+  declaration. That name is in `__FILE__`, `__BASE_FILE__`, the
+  program's source locations and the record's `main`, whatever the
+  checkout's path. Two units of one Lean file must have different names
+  (two in one declaration are an error). The unit is not a file: the
+  record has no read of it, `Run.env` does not have it, and a lookup of
+  its name is one of the disk, recorded like any other. A Lean file in no
+  root of the manifest is an error, which says so.
+- **Quoted includes** search the directory of the unit's logical name
+  first, that is the Lean file's directory, then the search list, as for
+  a file: through the pinned host, recorded (misses included) and
+  replayed like every lookup, so a header next to the Lean file is a
+  file of the record (`Lib/helpers.h`) and a drift is reported on it.
+- **The expected record** of the unit with the logical name `L` is
+  `M.records/L.json` (`Pinned.recordPath`, keyed by the logical name;
+  should a primary file of the source root have the same path in the
+  directory, the record's `main` tells them apart, and the check reports
+  it), checked in and replayed by `check`, so the lakefile pattern is the
+  same: list the manifest in the `check` arguments. Its errors are those
+  of `include_c`, in the same order, and `pinned.record-missing` names the
+  update command:
+
+      lake exe lean-cfront-embed update-inline Lib/Foo.lean [...]
+
+  which runs `lake lean Lib/Foo.lean -- --json` (building its imports)
+  with the variable `CFRONTEND_INLINE_REPORT` set to the file's real
+  path, for that process only. Then each `inline_c` of that file makes
+  every check against its own record, so that every other error is
+  reported, and fails with an error that carries the record and its path;
+  `update-inline` writes those records, and only those (a path in a
+  `.records` directory, a valid record), and prints the other errors of
+  `inline_c`, failing if there is one. So the elaborator never writes a
+  file, and it never succeeds without the expected record: a `lake
+  build` with the variable set by hand fails, at every unit of the file
+  it names, and writes nothing. Lean options cannot carry the request:
+  `lean` refuses an option it does not know before the imports that
+  would register it, and a registered one could be set in a lakefile, so
+  a build could then skip the expected record. The record does not hash
+  the unit's bytes (they are in the Lean file, which Lake tracks), so an
+  edit of the unit that observes the same files needs no update, and one
+  that observes others (a new `#include`) is a drift to update.
+- **Positions.** A diagnostic in the unit is reported at its place in the
+  Lean file, from the start to the end of its range (columns are bytes),
+  when the literal's text is the unit's bytes as written (`⸨c| … ⸩`, a
+  raw string literal, or a string literal without escapes), and at the
+  literal otherwise; a diagnostic in a header, and the pinned errors, are
+  reported at `inline_c`. Each is the rendered diagnostic, with its
+  logical position (`Lib/Foo.unit.c:2:22: error: ... [expr.undeclared]`).
+
 ## Elaboration profiles
 
 A profile (`Profile`, the field `profile` of `Options` and `Env`;

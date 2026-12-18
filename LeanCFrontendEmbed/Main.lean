@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontendEmbed.IncludeC
+import LeanCFrontendEmbed.InlineC
 
 /-!
 # `lean-cfront-embed`
@@ -14,6 +15,10 @@ in Lean*):
   (a path in the manifest's source root) in the pinned environment and
   writes its expected record (`MANIFEST`'s `.records` directory). It is the
   only thing that writes one.
+* `lean-cfront-embed update-inline FILE.lean...` writes the expected
+  records of the inline units (`inline_c`, #220) of each Lean file
+  (`Embed.updateInline`: it runs `lake lean` on the file, whose inline
+  units write their records).
 * `lean-cfront-embed check [--sysroot DIR] MANIFEST...` replays every expected record of
   each manifest against the disk (every lookup, misses included, and the
   raw bytes of every file read, every query with its answer), and prints
@@ -43,7 +48,7 @@ toolchain root; `update`, run by hand through `lake exe`, defaults to
 open LeanCFrontend
 
 def usage : String :=
-  "usage: lean-cfront-embed update [--sysroot DIR] MANIFEST FILE...\n       lean-cfront-embed check [--sysroot DIR] MANIFEST...\n       lean-cfront-embed headers --out DIR"
+  "usage: lean-cfront-embed update [--sysroot DIR] MANIFEST FILE...\n       lean-cfront-embed update-inline FILE.lean...\n       lean-cfront-embed check [--sysroot DIR] MANIFEST...\n       lean-cfront-embed headers --out DIR"
 
 def loadOrFail (m : String) (sysroot : Option String) : IO Pinned.Loaded := do
   match ← Pinned.load m sysroot with
@@ -141,6 +146,9 @@ def main (args : List String) : IO UInt32 := do
     match rest with
     | "update" :: m :: files@(_ :: _) => update sysroot m files
     | "check" :: ms@(_ :: _) => check sysroot ms
+    | "update-inline" :: fs@(_ :: _) =>
+      if sysroot.isSome then do IO.eprintln usage; return 2
+      Embed.updateInline fs
     | ["headers", "--out", d] =>
       if sysroot.isSome then do IO.eprintln usage; return 2
       headers d

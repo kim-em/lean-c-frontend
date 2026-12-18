@@ -905,6 +905,25 @@ requirement `hardwarefloat`).
   (the `l` forms where `long double` values are accepted), with both
   preprocessors. `Ast.mathBuiltin?` and `Ast.mathBuiltinNames` give the
   spellings.
+- **`inline_c`** (#220; new, nothing else changes: no change to the
+  manifest's or the record's format, and existing records and literals
+  stay valid). `inline_c ⸨c| … ⸩ using "m.json"` (or with `r#"…"#`, any
+  string literal) is `include_c` with the C source in the Lean file, and
+  gives an `Embed.Included`. The choices (docs/INTERFACE.md,
+  *`inline_c`*): the unit's logical name is `S.D.c` in the logical
+  directory of the Lean file `S.lean`, with `D` the declaration's name or
+  `lineN`, so the manifest needs a root containing the Lean file's
+  directory (a package root, so the manifest at the package's root:
+  `{"name":"Lib","package":"Lib","search":false}` gives
+  `Lib/Foo.unit.c`); quoted includes search the Lean file's directory;
+  the expected record is `M.records/<logical name>.json`, without a read
+  of the unit, replayed by the same `check`, and written only by
+  `lake exe lean-cfront-embed update-inline F.lean` (which sets
+  `CFRONTEND_INLINE_REPORT` for its own `lake lean` only; the elaborator
+  never writes, and a build with that variable fails); C diagnostics in
+  the unit are reported at their place in the Lean file. A consumer that
+  compiles the unit itself (a Lake facet) finds its bytes in the Lean
+  source only: the value does not carry them.
 - **The manifest's locator in `include_c`'s value** (#247; no change to the
   manifest or the record, whose digests stay valid; the literal of every
   `include_c` changes). `Embed.Included` has a third field, `manifestPath :

@@ -1,0 +1,6 @@
+{"format":"cfrontend/manifest","version":1,"target":"x86_64-linux","dialect":"gnu17",
+ "roots":[{"name":"Consumer","package":"Consumer","search":false},
+          {"name":"inc","package":"c/inc"},
+          {"name":"frontend"},
+          {"name":"clang","system":true,"toolchain":"include/clang"}],
+ "source":"Consumer"}

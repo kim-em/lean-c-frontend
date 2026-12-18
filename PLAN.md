@@ -1134,6 +1134,26 @@ output, whatever the scheduling of parallel elaboration.
   artifact cache. So a header that
   shadows another, added after a build, is reported by the next
   incremental `lake build`, even though no previously read file changed.
+- **`inline_c`** (#220) is `include_c` with the C source in the Lean file,
+  between `⸨c|` and `⸩` or in a string literal (`r#"…"#`), elaborated by
+  the same entries and checks, and frozen to the same kind of value
+  (`docs/INTERFACE.md`, *`inline_c`*):
+  - the unit's logical name is the file `S.D.c` in the logical directory
+    of the Lean file `S.lean`, with `D` the declaration's name (or
+    `lineN` outside one). So the manifest has a root that contains the
+    Lean files' directory, and `__FILE__` and source locations do not
+    depend on the checkout;
+  - a quoted include searches the Lean file's directory first, which is
+    that of the logical name, and is recorded like every lookup;
+  - the expected record is that of `include_c`, in the manifest's
+    records, keyed by the logical name, replayed by the same check. It
+    has no read of the unit, whose bytes Lake tracks in the Lean file.
+    Only `lean-cfront-embed update-inline F.lean` writes it: it
+    elaborates the file with a variable naming it, under which each unit
+    reports its record in an error instead of reading the expected one.
+    The elaborator writes nothing, so a build with the variable set fails
+    and writes nothing;
+  - a C diagnostic in the unit is reported at its place in the Lean file.
 - Nothing here knows about any particular header. Tests of particular
   headers (for example Lean's `lean.h`) belong to their consumers.
 
