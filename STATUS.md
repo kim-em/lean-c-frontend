@@ -692,9 +692,8 @@ Not yet complete, and what remains for each:
   library's specification on every format (`X86Float.X87.toInt?` for
   x87), and `LeanCFrontend/Float/X87.lean` that each `FENV_ACCESS` operation at
   round to nearest is the default one (`x87BinWith_add` …,
-  `x87SqrtWith_nearest` and the others), except the conversion to
-  binary128, which no target reaches (no target pairs the formats), and
-  whose statement the kernel does not yet check (#132). Tests in `tests/ldbl128/run.sh`,
+  `x87SqrtWith_nearest` and the others, and `x87ToBinary128With_nearest`
+  for the conversion to binary128, which no target reaches, #132). Tests in `tests/ldbl128/run.sh`,
   against `aarch64-linux-gnu-gcc` under qemu (`scripts/test.sh` runs it),
   and for x87 in the interpreter suite (`tests/interp/progs/x87_*.c`:
   arithmetic, conversions, comparisons, `printf`'s `%La`/`%Lg`, denormals
@@ -706,8 +705,10 @@ Not yet complete, and what remains for each:
   target (PLAN.md, milestone 15).
 - Free floating results (#51): `--run` reports on a second line,
   `floating: forced` or `floating: free FILE:LINE:COL`, whether a run
-  executed a floating operation whose result C does not determine (a NaN
-  result of an operation that is not exact, or a signalling-NaN operand),
+  executed a floating operation whose result C does not determine (an
+  operation that is not exact with a NaN result or a signalling-NaN
+  operand; the exact ones, `-x`, `fabs`, `copysign`, `conj` and a
+  same-format conversion, are never free, #127),
   counting typed static initialisers; `Interp.Result.freeFloat` holds the
   first such location. `LeanCFrontend/Float/Free.lean` proves that a result
   not reported free is the only one the C view permits, for `+ - * /`,
@@ -720,6 +721,13 @@ Not yet complete, and what remains for each:
   for such results. Documented in
   `docs/INTERP.md`, *Free floating results*; tests in
   `tests/interp/floating`.
+- The host's floating-point environment (#128): the binary32 and binary64
+  arithmetic is `lean-hardware-float`'s integer implementation, never the
+  host FPU, so results do not depend on the host's rounding mode or
+  flush-to-zero controls (`LeanCFrontend/Float/Host.lean`). Documented in
+  `docs/INTERP.md`, *The host's floating-point environment*; tested by
+  `tests/interp/host-fenv.sh` under an `LD_PRELOAD` that sets each other
+  mode, flush to zero and denormals-are-zero.
 - `const.overflow` (a constant expression whose folding overflowed,
   C17 6.6p4) is reported even where the constant comes from a system
   header; other warnings in system headers are still not reported
@@ -1055,6 +1063,32 @@ requirement `hardwarefloat`).
   `programCtx`, `checkSharedNames` and `checkProgramPost`, with the same
   results; and the checker decides `String` equality by `decEqK` (a local
   instance, the same decision).
+- **The exact floating operations are never free** (#127; a change of
+  meaning in place in version 1, from the commit that fixes #127; no AST,
+  JSON or `WellTyped` change). `FloatBits.isFree exact ops rs` is now
+  `!exact && (ops.any isSNaN || rs.any isNaN)` (was `ops.any isSNaN ||
+  (!exact && rs.any isNaN)`), as in `lean-hardware-float`'s C view since
+  its #62: `-x`, `fabs`, `copysign`, `conj` and a conversion to the
+  operand's own type have one permitted result for every operand,
+  signalling NaNs included. So `GlobalInit.freeFloat` (JSON `freeFloat`)
+  and the interpreter's `floating:` line (`Interp.Result.freeFloat`) no
+  longer report these operations on a signalling-NaN operand (`double r
+  = -sNaN;` is now `floating: forced`). `Float.isFree_false` has the
+  new form, `Float.isFree_exact` is new, and `neg32_forced`,
+  `neg64_forced`, `fabs32_forced`, `fabs64_forced`, `convertSelf_forced`
+  and `unOp_exact_forced` lost their `isFree` or not-signalling
+  hypotheses (docs/INTERP.md, *Free floating results*).
+- **The host's floating-point environment** (#128; no AST, JSON or
+  `WellTyped` change, and no change of results in a process started
+  normally). New module `LeanCFrontend.Float.Host` (imported by
+  `LeanCFrontend.Float.CView`): its `@[csimp]` lemmas make the binary32 and
+  binary64 operations of the C views (`X86Float.C.Double.add` … and
+  `AArch64Float.C.Double.add` …) run `lean-hardware-float`'s integer
+  implementation instead of the host's `Float` in every module that
+  imports it, so a process whose rounding mode or flush-to-zero controls
+  were changed gets the model's results (docs/INTERP.md, *The host's
+  floating-point environment*). The unit-test runner takes
+  `--suite NAME` to run one suite.
 - **Tokens and CST nodes carry source spans** (milestone 17, first slice;
   the CST and `Syntax.Token` are not stable interfaces, but the changes
   are listed here). The AST and its JSON are unchanged: `--emit=json`,

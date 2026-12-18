@@ -78,6 +78,8 @@ run "elaboration profiles" tests/profile/run.sh
 full "reconstruction (source fidelity)" tests/reconstruct/run.sh
 full "--emit=c round trips" tests/emitc/run.sh
 run "interpreter" tests/interp/run.sh
+run "host floating-point environment" tests/interp/host-fenv.sh
+run "exact operations on NaNs against GCC" tests/interp/exact-nan.sh
 run "integration fixtures" tests/integration/run.sh
 run "asm statements" tests/asm/run.sh
 run "layout cross-checks" tests/layout/run.sh

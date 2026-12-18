@@ -250,8 +250,8 @@ structure Result where
   complete : Bool
   seed : Option Nat := none
   /-- Where a run first executed a floating operation with a free result
-  (`FloatBits.isFree`: an operand that is a signalling NaN, or a NaN result
-  of an operation that is not exact), in the first of the runs made that
+  (`FloatBits.isFree`: an operation that is not exact with an operand that
+  is a signalling NaN or a NaN result), in the first of the runs made that
   executed one; `none` when no run did, so that in every run every
   floating result was forced (`docs/INTERP.md`, *Free floating
   results*). -/

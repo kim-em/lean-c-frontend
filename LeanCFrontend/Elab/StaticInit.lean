@@ -425,8 +425,8 @@ def weakUndefined (s : State) (sym : String) : Bool :=
 /-! ## Free floating results in folding -/
 
 /-- Folding (`evalArith`), recording where it first evaluates a floating
-operation whose result is free (`FloatBits.isFree`: an operand part that is
-a signalling NaN, or a NaN result part of an operation that is not exact;
+operation whose result is free (`FloatBits.isFree`: an operation that is
+not exact with an operand part that is a signalling NaN or a NaN result part;
 `docs/INTERP.md`, *Free floating results*), as the interpreter does when it
 evaluates the same expression. -/
 abbrev AEval := StateT (Option SrcPos) CEval

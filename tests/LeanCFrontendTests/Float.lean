@@ -1693,6 +1693,33 @@ def tests : List TestCase := [
     (none, some (-2 ^ 31), none)
 ]
 
-def suites : List (String × List TestCase) := [("floating-point arithmetic", tests)]
+/-- The exact operations on signalling NaNs and on an x87 pseudo-NaN give
+exactly these encodings (#127: C permits only these, so the interpreter
+reports them forced). `tests/interp/exact-nan.sh` checks the same
+encodings against GCC, since the interpreter does not let a program read
+a NaN's payload bytes. -/
+def exactNaN : List TestCase :=
+  let d (n : Nat) : FloatBits := .binary64 (BitVec.ofNat 64 n)
+  let f (n : Nat) : FloatBits := .binary32 (BitVec.ofNat 32 n)
+  let x (n : Nat) : FloatBits := .x87Extended (BitVec.ofNat 80 n)
+  let ds := d 0x7ff0000000000001
+  let fs := f 0x7f800001
+  let xs := x 0x7fff8000000000000001
+  let xp := x 0x7fff0000000000000001
+  [checkEq "binary64 sNaN: -x, fabs(-x), copysign(x, -x), (double)x"
+      (ds.neg, ds.neg.fabs, ds.copysign ds.neg, ds.convert false .binary64, ds.convert true .binary64)
+      (d 0xfff0000000000001, ds, d 0xfff0000000000001, ds, ds),
+    checkEq "binary32 sNaN: -x, fabs(-x), copysign(x, -x), (float)x"
+      (fs.neg, fs.neg.fabs, fs.copysign fs.neg, fs.convert false .binary32)
+      (f 0xff800001, fs, f 0xff800001, fs),
+    checkEq "x87 sNaN: -x, fabsl(-x), (long double)x"
+      (xs.neg, xs.neg.fabs, xs.convert false .x87Extended)
+      (x 0xffff8000000000000001, xs, xs),
+    checkEq "x87 pseudo-NaN: -y, copysignl(y, -x), (long double)y"
+      (xp.neg, xp.copysign xs.neg, xp.convert false .x87Extended)
+      (x 0xffff0000000000000001, x 0xffff0000000000000001, xp)]
+
+def suites : List (String × List TestCase) :=
+  [("floating-point arithmetic", tests), ("exact operations on NaNs", exactNaN)]
 
 end LeanCFrontendTests.FloatTests

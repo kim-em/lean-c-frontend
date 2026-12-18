@@ -761,9 +761,43 @@ biased exponent 1 with its fraction); an unsupported encoding (an
 unnormal, a pseudo-infinity or a pseudo-NaN), which only a program writing
 the bytes itself makes, is an invalid operand: arithmetic on it gives the
 indefinite, it compares unordered, it is classified as a NaN, and an
-operation on it counts as free (*Free floating results*: C leaves the
-encoding outside its model). Every NaN result of an operation that is not
+operation on it that is not exact counts as free (*Free floating results*:
+C leaves the encoding outside its model). Every NaN result of an operation that is not
 exact is free, as for `double`.
+
+### The host's floating-point environment
+
+In compiled code, `lean-hardware-float` can compute binary32 and binary64
+arithmetic in the default environment (`+ - * /`, `sqrt`, `fma` and the
+conversions from integers) on the host FPU, through Lean core's `Float` and
+`Float32` (its "native path"), behind `@[csimp]` lemmas that prove the
+host's results are the model's bits. Those proofs assume the host rounds to
+nearest and keeps subnormal results and operands. That is the state in
+which Linux starts a process, but the controls belong to the process and
+to each of its threads, not to the frontend: an `LD_PRELOAD` constructor
+calling `fesetround`, a library built with `-ffast-math` (which sets flush
+to zero), or an embedding process with native code changes them, and the
+results would then follow the host's mode while being reported as the
+model's (#128). The controls cannot be read without `@[extern]`, and
+testing them by computing would raise the caller's exception flags, or
+trap where it has enabled inexact traps.
+
+So the frontend never uses the native path: `@[csimp]` lemmas in
+`LeanCFrontend/Float/Host.lean`, which `LeanCFrontend/Float/CView.lean`
+imports, send every C-view operation it calls that has one (on both
+targets) to `lean-hardware-float`'s integer implementation
+(`X86Float.Fast`, `AArch64Float.FastAPI`), which reads no host state. They
+are the library's own lemmas that each C-view operation is the integer
+one, so nothing proved changes. This covers the interpreter and the
+elaborator's constant folding alike; the x87 `long double`, binary128 and
+`FENV_ACCESS` operations never used the host FPU. The cost: the programs
+of the interpreter suite take the same time (the interpreter's own work
+dominates), and a loop of 1.4 million `double` and `float` operations runs
+7% slower than on the native path. `tests/interp/host-fenv.sh` runs a
+program, and the unit suite `host floating-point environment` (known
+answers of every such operation, `fma` included, on both targets), under
+an `LD_PRELOAD` library that sets each other rounding mode, flush to zero
+and (on x86-64) denormals-are-zero, and requires the default results.
 
 ### The floating-point environment
 
@@ -920,11 +954,15 @@ a result is a NaN, any quiet NaN is (NaN payloads are unspecified). The
 interpreter computes one of the permitted results (the target's hardware
 result), and reports on the `floating:` line of the report whether any
 run executed an operation with such a free result, and where the first
-one was. An operation's result is free when one of its operand parts is a
-signalling NaN, or when it is not exact and one of its result parts is a
-NaN (`FloatBits.isFree`, `LeanCFrontend/Float/CView.lean`). The exact
-operations, whose NaN results are determined, are the sign operations
-(`-x`, `fabs`, `conj`) and a conversion to the operand's own format. The
+one was. An operation's result is free when it is not exact and one of
+its operand parts is a signalling NaN or one of its result parts is a NaN
+(`FloatBits.isFree`, `LeanCFrontend/Float/CView.lean`), as in
+`lean-hardware-float`'s C view. The exact operations are the sign
+operations (`-x`, `fabs`, `copysign`, `conj`) and a conversion to the
+operand's own format: they are quiet operations (IEEE 754-2019 §5.5.1),
+so C permits exactly one result for every operand, NaNs and signalling
+NaNs included (`-sNaN` is the signalling NaN with the sign flipped), and
+they are never free. The
 operations counted are those that compute floating results: `+ - * /` of
 real and complex operands, the conversions between the floating and
 complex types, `-x`, `sqrt`, `fabs`, `copysign`, the roundings to an
@@ -955,17 +993,21 @@ for the run, which counts it.
 it covers: when `isFree` is false, the result the interpreter computed is
 the only one that `lean-hardware-float`'s permitted-result relation of
 the C view allows (`IEEEFloat.C.BinOp.Permitted`, `UnOp.Permitted`,
-`ConvertPermitted`), on both targets. It covers `+ - * /` and `sqrt` of
+`ConvertPermitted`), on both targets; for the exact operations, which
+`isFree` never reports free (`isFree_exact`), it holds for every operand.
+It covers `+ - * /` and `sqrt` of
 `float` and `double` (`arith32_forced`, `arith64_forced`,
 `sqrt32_forced`, `sqrt64_forced`), `-x` and `fabs` of both
 (`neg32_forced`, `neg64_forced`, `fabs32_forced`, `fabs64_forced`), and the conversions
 from `float` to `double`, from `double` to `float` and to the operand's
 own format (`toDouble_forced`, `toFloat_forced`, `convertSelf_forced`),
-from generic lemmas (`binOp_forced`, `unOp_forced`, `convert_forced`)
-that hold in every format: a permitted result that is not a NaN, of
-operands that are not signalling NaNs, is the only permitted result. It
-does not cover complex multiplication and division, whose parts are
-computed by several operations (`LeanCFrontend.Float.Complex`), or `conj`.
+from generic lemmas (`binOp_forced`, `unOp_forced`, `convert_forced`,
+`unOp_exact_forced`) that hold in every format: a permitted result that
+is not a NaN, of operands that are not signalling NaNs, is the only
+permitted result, and so is the permitted result of an exact operation.
+It does not cover complex multiplication and division, whose parts are
+computed by several operations (`LeanCFrontend.Float.Complex`),
+`copysign` or `conj`.
 `LeanCFrontend/Float/FreeX87.lean` does the same for x87 `long double` `+ - *
 /` (`arith80_forced`), and for the model's x87 `sqrt` and `fma`
 (`sqrt80_forced`, `fma80_forced`), which no C operation reaches (the
@@ -981,7 +1023,11 @@ when it was unset and the operation's `isFree` is false, so a run that
 reports `forced` had `isFree` false for every operation it recorded; that
 the interpreter records every floating operation it performs is
 established by inspection and by the tests in `tests/interp/floating`
-(tests/interp/run.sh), not proved.
+(tests/interp/run.sh), not proved. The interpreter does not let a program
+read a NaN's payload bytes, so `tests/interp/exact-nan.sh` compares the
+encodings the exact operations give on signalling NaNs and an x87
+pseudo-NaN with GCC's, and the unit suite `exact operations on NaNs` checks
+the frontend's.
 
 ### Complex multiplication and division
 

@@ -323,7 +323,8 @@ def noteFree (loc : SrcPos) : M Unit :=
 
 /-- A floating operation at `loc` on the parts `operands` gave the parts
 `results`: record it if its result is free (`FloatBits.isFree`; `exact`
-for the sign operations and same-format conversions). -/
+for the sign operations and same-format conversions, which are never
+free). -/
 def noteFloat (loc : SrcPos) (exact : Bool) (operands results : List FloatBits) : M Unit :=
   if FloatBits.isFree exact operands results then noteFree loc else pure ()
 
