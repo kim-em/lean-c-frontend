@@ -780,14 +780,24 @@ def typeofFallbackTests : List TestCase :=
   let o1 := out "int m(int);
     int g(void *p, __typeof__(*(int (*)[m(1)])p) a[1 + m(2)], int (*r)[m(3)]) { return a != 0; }"
   -- A bound with elements of size 0, which the split parameter's body
-  -- could not recompute.
-  let o2 := out "struct E {}; int m(int);
+  -- cannot recompute: the declarator stores it to a `__lcf_bound_s`
+  -- object, which the body reads back (#207; it fell back to the body,
+  -- which GCC rejected, `struct E (*q_in)[__vla_bound_0]`).
+  let src2 := "struct E {}; int m(int);
     int f(int n, void *p, __typeof__(*(struct E (*)[m(n)])p) *q, int (*r)[m(n)]) { return (int)sizeof *q; }"
+  let p2 := (elabC src2).1
+  let o2 := out src2
+  let (p2b, ds2b) := elabC o2
   [check "an operand before an outermost bound is printed in the declarator with it"
      (has o1 "__typeof__ (*((int (*)[(m(1))])p)) a_in[(1 + (m(2)))], int (*r)[(m(3))]" &&
       !has o1 "(void)(*((__vla_bound_0 = (m(1)))") o1,
-   check "an operand setting a bound of elements of size 0 stays in the body"
-     (has o2 "(void)(*((__vla_bound_0 = (m(n)))" && !has o2 "__typeof__ (*((struct E (*)[(m(n))])p))")]
+   check "an operand setting a bound of elements of size 0 stores it in the declarator"
+     (has o2 "__typeof__ (*((struct E (*)[(__lcf_bound_s = (m(n)))])p)) *q_in" &&
+      has o2 "__vla_bound_0 = __lcf_bound_s;" && has o2 "_Thread_local volatile unsigned long __lcf_bound_s;") o2,
+   checkEq "and the output elaborates without errors" (errorIds ds2b) [],
+   checkEq "to the same declarations and bodies" (Emit.Normal.decls Target.x86_64_linux p2b)
+     (Emit.Normal.decls Target.x86_64_linux p2),
+   checkEq "and is a fixed point" (Emit.emitC Target.x86_64_linux Dialect.default p2b) o2]
 
 /-- Outermost parameter bounds with floating-point operations in the scope
 of `#pragma STDC FENV_ACCESS ON`, printed in their declarators, before the

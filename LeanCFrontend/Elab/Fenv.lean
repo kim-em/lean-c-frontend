@@ -201,13 +201,25 @@ def sinkOf? : ExprNode → Option Expr
 `declSinkOf?`. -/
 def declSinkPrefix : String := "__lcf_fenv_s"
 
+/-- The prefix of the names of the file-scope thread-local `volatile`
+objects that `--emit=c` stores a parameter's bound to in its declarator,
+for the body to read back (a split parameter's bound over elements of size
+0, whose dimension is 0 / 0, #207); `declSinkOf?` reads such a store as its
+size expression. -/
+def boundStorePrefix : String := "__lcf_bound_s"
+
+/-- The object of an assignment to a `boundStorePrefix` object. -/
+def boundStoreOf? : ExprNode → Option String
+  | .assign (.mk (.var (.global s _)) _ _ _) _ => if s.startsWith boundStorePrefix then some s else none
+  | _ => none
+
 /-- The operation of an assignment `(n = x)` to a file-scope `volatile`
 object `n` (a `declSinkPrefix` name) that `--emit=c` prints for the
 operation `x` in a parameter declarator, where a statement expression
 (`sinkOf?`) cannot be. -/
 def declSinkOf? : ExprNode → Option Expr
   | .assign (.mk (.var (.global s _)) _ _ _) x =>
-    if s.startsWith declSinkPrefix then
+    if s.startsWith declSinkPrefix || s.startsWith boundStorePrefix then
       match x.node with
       | .conv .assign y _ _ => some y
       | _ => some x

@@ -137,6 +137,11 @@ structure Ctx where
   dimension of it whose length it is (`(*p)`), whose size is printed as
   `sizeof`. -/
   sizeOfBound : Std.HashMap String String := {}
+  /-- In a parameter declarator: the bounds whose size expressions are
+  stored to a `__lcf_bound_s` object (`Elab.Fenv.boundStorePrefix`), by
+  that object's name, for the body to read back (a split parameter's bound
+  over elements of size 0, which no dimension gives, #207). -/
+  boundStores : Std.HashMap String String := {}
   /-- In a parameter declarator: array types printed as a type specifier,
   `__typeof__ (D)` for a designator `D` of an earlier parameter's
   dimension (`sharedDesignator`), so that the type shares its bound. -/
@@ -1317,6 +1322,12 @@ partial def sizeDims? (e : Expr) : Option (List (Sum String Nat) × Nat) :=
     | _, _ => none
   | _ => none
 
+/-- The size expression of the bound `bn` in `e` (its `vlaBoundExpr`). -/
+def boundSize? (e : Expr) (bn : String) : Option Expr :=
+  foldE (fun acc y => match acc, y.node with
+      | none, .vlaBoundExpr b sz _ => if b == bn then some sz else none
+      | _, _ => acc) (fun acc _ => acc) none e
+
 /-- The bounds a chain of `vlaBoundExpr`s starting at `e` sets. -/
 partial def chainBounds (e : Expr) : List String :=
   match e.node with
@@ -1955,6 +1966,21 @@ partial def declTypeName (a : Expr) (b? : Option Expr) : M (Option (String × Bo
     while true do
       match x.node with
       | .vlaBoundExpr bn sz r =>
+        let sz := match c.boundStores[bn]? with
+          | some g =>
+            mkE (.assign (mkE (.var (.global g none)) (.mk (.int .ulong) { volatile := true } none) .lvalue) sz)
+              (.ofType (.int .ulong)) .rvalue
+          -- (A store the output printed: without the conversion its
+          -- elaboration adds to the assignment, which the store implies, so
+          -- that printing the output again prints the same.)
+          | none => match sz.node with
+            | .assign l y =>
+              if (Elab.Fenv.boundStoreOf? sz.node).isSome then
+                match y.node with
+                | .conv .assign y' _ _ => mkE (.assign l y') sz.ty sz.cat
+                | _ => sz
+              else sz
+            | _ => sz
         m := m.insert bn ("(" ++ (← top sz) ++ ")")
         x := r
       | _ => break
@@ -3345,18 +3371,17 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
               bn == bn' && pq.cvr == Quals.none && e.ty.same e'.ty && e.quals.cvr == e'.quals.cvr &&
                 (Elab.VLA.boundsIn #[.expr x]).contains bn
             | _, _, _ => false
-          -- (Nor one setting a bound of the parameter's type whose dimension
-          -- has elements of size 0, which a split parameter's body could not
-          -- recompute; nor, for the outermost bound, one the rest of the body
-          -- refers to, which it would no longer declare.)
-          let zero := (Elab.vmBounds p.var.type.ty).any fun bn => ownBounds.contains bn && zeroDim c p.var.type.ty bn
+          -- (Nor, for the outermost bound, one the rest of the body refers
+          -- to, which it would no longer declare. A bound of the parameter's
+          -- type whose dimension has elements of size 0, which a split
+          -- parameter's body cannot recompute, the declarator stores to a
+          -- `__lcf_bound_s` object, below, #207.)
           let elsewhere := (Elab.vmBounds x.ty.ty).any fun bn =>
             (List.range topBody.size).any fun i' => i' != i && (topBody[i']?.any fun st =>
               foldS (fun acc y => acc || (match y.node with
                 | .var (.local n) => n == bn
                 | _ => (Elab.vmBounds y.ty.ty).contains bn)) (fun acc _ => acc) false st)
-          if zero then pure ()
-          else if outerSite then
+          if outerSite then
             if !elsewhere && !(b.locals.any fun v => (Elab.vmBounds v.type.ty).any (Elab.vmBounds x.ty.ty).contains) then
               site := some (q, j, x.ty.ty, Quals.none)
           else if declLater p && refs.all (· < q) then
@@ -3582,7 +3607,27 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       let mut evalBounds : Std.HashMap String Nat := {}
       for (i, x, t, qs) in (typeofEvals[k]?).toList do
         for nb in Elab.VLA.boundsIn #[.expr x] do evalBounds := evalBounds.insert nb i
-        let xs ← withReader (fun c => { c with locals := subst, sizeOfBound := sizes, inDecl := true }) (top x)
+        -- (A bound of a split parameter's type over elements of size 0,
+        -- whose dimension is 0 / 0: the declarator stores its size to a
+        -- thread-local object, which the body reads back, #207; one the
+        -- output stored so already is read from its object again.)
+        let mut stores : Std.HashMap String String := {}
+        if split k then
+          for nb in Elab.vmBounds p.var.type.ty do
+            if !zeroDim c p.var.type.ty nb then continue
+            let some sz := boundSize? x nb | continue
+            match Elab.Fenv.boundStoreOf? sz.node with
+            | some g => replace := replace.insert nb (c.n.sym.getD g (mangle g))
+            | none =>
+              let g ← freshGlobal Elab.Fenv.boundStorePrefix
+              let gt : QualType := .mk (.int .ulong) { volatile := true } none
+              let gv : GlobalVar :=
+                { name := g, symbol := g, type := gt, linkage := .internal, status := .tentative,
+                  threadLocal := true, align := staticAlign c gt.ty, init := none, loc := default }
+              modify fun s => { s with extras := s.extras.push gv }
+              stores := stores.insert nb g
+              replace := replace.insert nb g
+        let xs ← withReader (fun c => { c with locals := subst, sizeOfBound := sizes, inDecl := true, boundStores := stores }) (top x)
         let qw := " ".intercalate (qualWords qs)
         evalTypeofs := evalTypeofs ++ [(t, (if qw.isEmpty then "" else qw ++ " ") ++ s!"__typeof__ ({xs})")]
         dropped := dropped.insert i

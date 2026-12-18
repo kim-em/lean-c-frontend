@@ -158,7 +158,7 @@ structure Strings where
 def isGenerated (g : GlobalVar) : Bool :=
   g.linkage != .external &&
   (g.name.startsWith "__str_" || g.name.startsWith "__lcf_init" || g.name.startsWith "__lcf_zeros" ||
-    g.name.startsWith "__lcf_fenv")
+    g.name.startsWith "__lcf_fenv" || g.name.startsWith Elab.Fenv.boundStorePrefix)
 
 /-- The constant of a `__lcf_fenv` object (`Emit.fenvConst?`). -/
 def fenvConstOf (p : Program) (sym : String) : Option Expr :=
@@ -1076,9 +1076,14 @@ def splitParams (vars : Std.HashMap String LocalVar) (params : Std.HashSet Strin
               | some (.init l' #[]) => if vs.contains l' then return false
               | _ => return false
             return found
+          -- (Or read from the object the declarator stored `w`'s size to,
+          -- `Elab.Fenv.boundStorePrefix`, for elements of size 0, #207.)
+          let stored (e : Expr) : Bool := match (stripConvs e).node with
+            | .var (.global s _) => s.startsWith Elab.Fenv.boundStorePrefix
+            | _ => false
           let recomputed := bounds.all fun (u, w) =>
             (ss.extract 0 i).any (fun
-              | .vlaBound n e => n == u && recomputedBound w e
+              | .vlaBound n e => n == u && (recomputedBound w e || stored e)
               | _ => false) || again u w
           -- A split parameter stands for a volatile one when the local is
           -- volatile and the incoming one is not: only when every other

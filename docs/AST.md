@@ -3644,10 +3644,15 @@ the layouts are those of the original.
   bounds are placed taking the operands as printed in declarators, and if
   one before a bound so placed then is not, they are placed without them
   (`__typeof__ (*(int (*)[m (1)]) p) a[1 + m (2)]`, the operand first in
-  the same declarator, #207). Such an operand stays in the body (as one that
-  is not a simple case) when an outermost bound after it does, when it
-  sets a bound of elements of size 0 (which a split parameter's body
-  could not recompute), or when a conversion in it to a variably modified
+  the same declarator, #207). A bound such an operand sets for a split
+  parameter over elements of size 0, whose dimension is 0 / 0 and which
+  the body therefore cannot recompute, is stored by the declarator to an
+  internal thread-local `volatile size_t` object, `__typeof__ (*((struct E
+  (*)[(__lcf_bound_s = (m (n)))]) p)) *q_in`, which the body reads back,
+  `__vla_bound_N = __lcf_bound_s;` (#207; printing the output again prints
+  the store as it is). Such an operand stays in the body (as one that
+  is not a simple case) when an outermost bound after it does, or when a
+  conversion in it to a variably modified
   type is not a cast that sets every bound of its type (an implicit
   conversion of another operand to a cast's type has no name for the
   bound in a declarator; the same holds for an outermost bound's size).
@@ -3823,7 +3828,11 @@ normalisation:
 - in the scope of `#pragma STDC FENV_ACCESS ON`, the statement expressions
   that store an operation to a `__lcf_fenv_r` object, and the assignments
   of an operation to a `__lcf_fenv_s` object (internal-linkage globals, not
-  listed) in parameter declarators, are the operation, a
+  listed) in parameter declarators, are the operation, a store of a
+  parameter's bound to a `__lcf_bound_s` object (a split parameter's bound
+  over elements of size 0, *Variably modified types* in `--emit=c`) is its
+  size expression, and the body's read of it is the recomputation of that
+  bound, a
   constant expression operand of an operation with the flag is its value,
   and the constants the printer writes as `__lcf_fenv` objects (*The
   floating-point environment*) become
