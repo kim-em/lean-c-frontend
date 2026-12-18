@@ -23,9 +23,9 @@ namespace LeanCFrontend.Embed
 
 open Lean Elab Term
 
-/-- What `include_c` gives: the checked program, with its warnings, the
-record of the pinned environment it was elaborated in, and where the
-manifest is. -/
+/-- What `include_c` and `inline_c` give: the checked program, with its
+warnings, the record of the pinned environment it was elaborated in, where
+the manifest is, and the primary source's bytes. -/
 structure Included where
   elaborated : Elaborated
   record : Pinned.Record
@@ -36,6 +36,13 @@ structure Included where
   expected records (`Pinned.recordPath`: `c/M.records/f.c.json`) and its
   package roots, and checks every hash. -/
   manifestPath : String
+  /-- The primary source exactly as elaborated: for `include_c`, the
+  primary file's bytes, whose SHA-256 is the record's first read; for
+  `inline_c`, the unit's bytes as written in the Lean file. So a consumer
+  that compiles the unit (a Lake facet with a C compiler) has the bytes
+  the frontend elaborated without reading the file or the Lean source
+  again. Frozen as a byte array literal. -/
+  source : ByteArray
 
 derive_freeze Included
 
@@ -106,7 +113,7 @@ def includeIO (leanFile man rel : String) : IO (Except String Included) := do
     | .ok r => pure r
     | .error e => return .error e
   match ← Pinned.checked l rel expected with
-  | .ok (e, r) => return .ok { elaborated := e, record := r.record, manifestPath }
+  | .ok (e, r) => return .ok { elaborated := e, record := r.record, manifestPath, source := r.source }
   | .error ds => return .error ("\n".intercalate (ds.toList.map (·.render)))
 
 /-- `include_c "f.c" using "m.json"`. -/

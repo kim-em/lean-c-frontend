@@ -591,7 +591,11 @@ since their location would depend on the checkout; so is a manifest named
 through a symbolic link to it (`using "c/alias.json"`), since its package
 roots and expected records are found from the path that names it, and
 the locator would name another file (a symbolic link among the
-directories above it is fine: the system resolves it alike for all). Its errors are the
+directories above it is fine: the system resolves it alike for all). The
+fourth field, `source : ByteArray`, is the primary file's bytes exactly as
+elaborated (#220), whose SHA-256 is the record's first read, frozen as a
+byte array literal: a consumer that compiles the unit itself takes them
+from the constant. Its errors are the
 diagnostics above. The literal is the
 freeze of the value (`LeanCFrontendEmbed/Freeze.lean`, `Embed.freezeLit`): a
 `let` for each distinct type, in the order the freeze first meets it, each
@@ -753,7 +757,8 @@ written). The manifest is relative to the Lean file's directory, as for
 the pinned run of the bytes (`Pinned.runInline`, the pinned host and
 `elaborateBytesWith`, as `Pinned.run`), the checks of `Pinned.checked`
 (`Pinned.checkRun`), the equivalence check with `elaborateBytes` on the
-returned environment included, and the freeze. The choices:
+returned environment included, and the freeze; its `source` is the
+unit's bytes as written. The choices:
 
 - **The logical name.** The unit is the file `S.D.c` in the logical
   directory of the Lean file `S.lean`, the logical path of its real

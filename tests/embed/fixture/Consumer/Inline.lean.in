@@ -46,6 +46,12 @@ int r(void) { return 1; }
   logInfo m!"inline-stdint {evs.any (· matches .read "clang/stdint.h" (some _))}"
   logInfo m!"inline-no-primary-read {!(evs.any fun e => e.path == unit.record.main)}"
 
+-- The units' bytes, exactly as written, which the kernel reduces too.
+#eval show CommandElabM Unit from do
+  let u := "\n#include <stdint.h>\n#include \"inline.h\"\n"
+  logInfo m!"inline-source {raw.source == rawSource.toUTF8 && (String.fromUTF8? unit.source).any (·.startsWith u)}"
+example : raw.source.size = 27 := by decide +kernel
+
 -- The decoded literal equals `elaborateBytes` on the same input.
 #eval show CommandElabM Unit from do
   let dir := (System.FilePath.mk (← getFileName)).parent.getD "."

@@ -905,6 +905,16 @@ requirement `hardwarefloat`).
   (the `l` forms where `long double` values are accepted), with both
   preprocessors. `Ast.mathBuiltin?` and `Ast.mathBuiltinNames` give the
   spellings.
+- **The primary source in the value** (#220; no change to the manifest or
+  the record, whose digests stay valid; the literal of every `include_c`
+  changes). `Embed.Included` has a fourth field, `source : ByteArray`: the
+  primary source exactly as elaborated, for `include_c` the primary
+  file's bytes (whose SHA-256 is the record's first read), for `inline_c`
+  the unit's bytes as written in the Lean file. It is frozen as a byte
+  array literal, which the kernel reduces. So a consumer that compiles the
+  unit with a C compiler (a Lake facet) takes the bytes from the constant,
+  without reading the file or the Lean source again. docs/INTERFACE.md,
+  *`include_c`*.
 - **`inline_c`** (#220; new, nothing else changes: no change to the
   manifest's or the record's format, and existing records and literals
   stay valid). `inline_c ⸨c| … ⸩ using "m.json"` (or with `r#"…"#`, any
@@ -921,9 +931,8 @@ requirement `hardwarefloat`).
   `lake exe lean-cfront-embed update-inline F.lean` (which sets
   `CFRONTEND_INLINE_REPORT` for its own `lake lean` only; the elaborator
   never writes, and a build with that variable fails); C diagnostics in
-  the unit are reported at their place in the Lean file. A consumer that
-  compiles the unit itself (a Lake facet) finds its bytes in the Lean
-  source only: the value does not carry them.
+  the unit are reported at their place in the Lean file. The value
+  carries the unit's bytes (`source`, below).
 - **The manifest's locator in `include_c`'s value** (#247; no change to the
   manifest or the record, whose digests stay valid; the literal of every
   `include_c` changes). `Embed.Included` has a third field, `manifestPath :

@@ -21,7 +21,8 @@
 #     (the lakefile's check runs in the consumer's directory); a file of
 #     shared types (chains of typedefs 2^40 nodes deep as trees) freezes
 #     to a literal of linear size, each distinct type once; the literal
-#     has the manifest's locator relative to the package root (#247);
+#     has the manifest's locator relative to the package root (#247) and
+#     the primary file's bytes, those the record hashes;
 #  3. a changed byte of a header, changed line endings, and a file added
 #     earlier in the search list are each reported with that file's name,
 #     on the build after the change and on a second incremental build;
@@ -70,7 +71,7 @@
 #     <stdint.h> from the toolchain's Clang headers and a quoted include of
 #     the Lean file's directory, and a raw string literal) are the same in
 #     both checkouts, have their logical names in __FILE__ and the record
-#     (which has no read of the unit), decode to elaborateBytes on the same
+#     (which has no read of the unit) and their bytes as written, decode to elaborateBytes on the same
 #     input, and the kernel decides a property of one; a changed header is
 #     a drift, on two builds, and an edit of the unit that observes the
 #     same files is not; a C error is reported at its place in the Lean
@@ -83,7 +84,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 FIX="$ROOT/tests/embed/fixture"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-fail=0; pass=0; EXPECTED=69
+fail=0; pass=0; EXPECTED=71
 export CFRONTEND_ROOTS=
 ok() { pass=$((pass+1)); }
 bad() { echo "FAIL $*"; fail=1; }
@@ -150,6 +151,7 @@ da=$(digest "$WORK/a2.log")
 [ -n "$da" ] && [ "$(digest "$WORK/a3.log")" = "$da" ] && ok || bad "the literals of two runs at 1 and 8 threads differ"
 grep -q "decoded-equals true" "$WORK/a2.log" && ok || bad "the decoded literal differs from elaborateBytes"
 grep -q "provenance-frozen true" "$WORK/a2.log" && ok || bad "the literal lacks the declarations' provenance"
+grep -q "source-frozen true" "$WORK/a2.log" && ok || bad "the literal's source is not the primary file's bytes"
 grep -q "kernel-decided true" "$WORK/a2.log" && ok || bad "decide +kernel on the literal (WellTyped) failed or used another axiom"
 [ "$(digest "$WORK/b2.log")" = "$da" ] && ok || bad "the literals of the two checkouts differ"
 grep -q "decoded-equals true" "$WORK/b2.log" && ok || bad "the decoded literal differs from elaborateBytes in b"
@@ -473,7 +475,7 @@ idig() { grep "inline-digest" "$1" | sed 's/.*inline-digest //' | sort; }
 [ "$(idig "$WORK/i4.log" | wc -l)" = 2 ] && [ "$(idig "$WORK/i4.log")" = "$(idig "$WORK/i5.log")" ] && ok ||
   bad "the inline units' literals of the two checkouts differ"
 grep -q "inline-main Consumer/Inline.unit.c Consumer/Inline.raw.c" "$WORK/i4.log" && ok || bad "the inline units' logical names"
-for k in file quoted stdint no-primary-read decoded-equals kernel-decided; do
+for k in file quoted stdint no-primary-read source decoded-equals kernel-decided; do
   grep -q "inline-$k true" "$WORK/i4.log" && ok || bad "inline-$k: $(grep "inline-$k" "$WORK/i4.log")"
 done
 cd "$A" || exit 1
