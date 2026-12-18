@@ -326,6 +326,12 @@ from rebuilding it in place, and the state has many fields. -/
 @[noinline] def pushWhen (b : Bool) (xs : Array α) (x : α) : Array α :=
   if b then xs.push x else xs
 
+/-- `ds` (`St.trackDirect`) with the output entry `k`, made by the
+builtin expansion `brec`, unless `brec` is 0 (none); the pair is built only
+then. -/
+@[noinline] def pushDirect (ds : Array (Nat × Nat)) (k brec : Nat) : Array (Nat × Nat) :=
+  if brec != 0 then ds.push (k, brec) else ds
+
 /-- The regions of `#embed` directives (`St.trackEmbeds`), with the output
 entry `k` of the directive `embedAt`, if any. -/
 @[noinline] def pushEmbed (es : Array (Nat × Nat × Nat × Nat × Nat)) (embedAt : Option (Nat × Nat × Nat))
@@ -355,7 +361,7 @@ token `t`, which ends at `stop` in the text; `embedAt` is `St.embedAt`. -/
             trackSpellEnds := tr.trackSpellEnds.push t.oend,
             trackOuts := tr.trackOuts.push (packOut' (stop - len) len),
             trackSites := tr.trackSites.push t.site,
-            trackDirect := pushWhen (t.brec != 0) tr.trackDirect (k, t.brec),
+            trackDirect := pushDirect tr.trackDirect k t.brec,
             trackEmbeds := pushEmbed tr.trackEmbeds embedAt k }
 
 /-- Write a token to the output. -/
