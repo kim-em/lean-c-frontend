@@ -287,40 +287,350 @@ outermost first. -/
 def sortRanges (rs : Array (Nat × Nat)) : Array (Nat × Nat) :=
   rs.qsort fun a b => a.1 < b.1 || (a.1 == b.1 && a.2 > b.2)
 
-/-- The ranges of the nodes `ns` (`Syntax.Nodes`) for `ScopeRanges`. -/
-def scopeRangesOf (ns : Array (Syntax.Loc × Syntax.NodeRef)) (acc : ScopeRanges) : ScopeRanges :=
-  let range (s : Syntax.Stmt) := (s.loc.first, s.loc.last)
-  ns.foldl (init := acc) fun acc (l, n) =>
-    match n with
-    | .stmt s | .item s =>
-      match s with
-      | .compound .. => { acc with blocks := acc.blocks.push (range s) }
-      | .if _ _ t e =>
-        let bs := (acc.blocks.push (range s)).push (range t)
-        { acc with blocks := match e with | some e => bs.push (range e) | none => bs }
-      | .switch _ _ b | .while _ _ b | .doWhile _ b _ | .for _ _ _ _ b =>
-        { acc with blocks := (acc.blocks.push (range s)).push (range b) }
-      | _ => acc
-    | .other "init-declarator" => { acc with holders := acc.holders.push (l.first, l.last) }
-    | .other "declarator" => { acc with declarators := acc.declarators.push (l.first, l.last) }
+/-! The ranges of `ScopeRanges` in a statement: of the nodes of
+`Syntax.Nodes` (the same walk) that are blocks, init-declarators and
+declarators, without listing the others. -/
+namespace ScopeWalk
+
+open Syntax
+
+abbrev Acc := ScopeRanges
+
+@[inline] def range (l : Loc) : Nat × Nat := (l.first, l.last)
+
+mutual
+
+partial def cExpr (acc : Acc) (e : Expr) : Acc :=
+  match e with
+  | .ident .. | .int .. | .float .. | .char .. | .string .. | .bool .. | .nullptr _
+  | .labelAddr .. => acc
+  | .paren _ e | .postInc _ e | .postDec _ e | .unary _ _ e | .sizeofExpr _ e
+  | .alignofExpr _ e | .extension _ e | .realImag _ _ e | .member _ e _ | .arrow _ e _ =>
+    cExpr acc e
+  | .generic _ c as => as.foldl cGenericAssoc (cExpr acc c)
+  | .stmtExpr _ b => cStmt acc b
+  | .index _ a i => cExpr (cExpr acc a) i
+  | .call _ f as => as.foldl cExpr (cExpr acc f)
+  | .compoundLit _ t is => is.foldl cInitItem (cTypeName acc t)
+  | .sizeofType _ t | .alignofType _ _ t => cTypeName acc t
+  | .cast _ t e => cExpr (cTypeName acc t) e
+  | .binary _ _ a b | .assign _ _ a b | .comma _ a b => cExpr (cExpr acc a) b
+  | .cond _ c t e => cExpr (cExpr (cExpr acc c) t) e
+  | .vaArg _ ap t => cTypeName (cExpr acc ap) t
+  | .offsetof _ t ds => ds.foldl cDesignator (cTypeName acc t)
+  | .typesCompatible _ a b => cTypeName (cTypeName acc a) b
+
+partial def cGenericAssoc (acc : Acc) : GenericAssoc → Acc
+  | .mk _ t e => cExpr (match t with | some t => cTypeName acc t | none => acc) e
+
+partial def cDesignator (acc : Acc) (d : Designator) : Acc :=
+  match d with
+  | .field .. => acc
+  | .index _ e => cExpr acc e
+  | .range _ lo hi => cExpr (cExpr acc lo) hi
+
+partial def cInitItem (acc : Acc) (it : InitItem) : Acc :=
+  match it with
+  | .mk ds i => cInitializer (ds.foldl cDesignator acc) i
+
+partial def cInitializer (acc : Acc) : Initializer → Acc
+  | .expr e => cExpr acc e
+  | .list _ is => is.foldl cInitItem acc
+
+partial def cAttribute (acc : Acc) : Attribute → Acc
+  | .mk _ _ _ args _ =>
+    match args with
+    | .exprs es => es.foldl cExpr acc
     | _ => acc
+
+partial def cTypeSpec (acc : Acc) (t : TypeSpec) : Acc :=
+  match t with
+  | .struct _ s => cStructSpec acc s
+  | .enum _ s => cEnumSpec acc s
+  | .typeofExpr _ _ e => cExpr acc e
+  | .typeofType _ _ t | .atomic _ t => cTypeName acc t
+  | _ => acc
+
+partial def cDeclSpec (acc : Acc) (s : DeclSpec) : Acc :=
+  match s with
+  | .type t => cTypeSpec acc t
+  | .attr a => cAttribute acc a
+  | .alignasType _ t => cTypeName acc t
+  | .alignasExpr _ e => cExpr acc e
+  | _ => acc
+
+partial def cStructSpec (acc : Acc) : StructSpec → Acc
+  | .mk _ as _ ms tr _ =>
+    let acc := as.foldl cAttribute acc
+    let acc := match ms with
+      | some ms => ms.foldl cStructMember acc
+      | none => acc
+    tr.foldl cAttribute acc
+
+partial def cStructMember (acc : Acc) (m : StructMember) : Acc :=
+  match m with
+  | .field _ ss ds => ds.foldl cStructDeclarator (ss.foldl cDeclSpec acc)
+  | .staticAssert _ c _ => cExpr acc c
+  | .pragma .. => acc
+
+partial def cStructDeclarator (acc : Acc) : StructDeclarator → Acc
+  | .mk _ d w as =>
+    let acc := match d with
+      | some d => cDeclarator acc d
+      | none => acc
+    let acc := match w with
+      | some w => cExpr acc w
+      | none => acc
+    as.foldl cAttribute acc
+
+partial def cEnumSpec (acc : Acc) : EnumSpec → Acc
+  | .mk as _ u es tr _ =>
+    let acc := as.foldl cAttribute acc
+    let acc := match u with
+      | some t => cTypeName acc t
+      | none => acc
+    let acc := match es with
+      | some es => es.foldl cEnumerator acc
+      | none => acc
+    tr.foldl cAttribute acc
+
+partial def cEnumerator (acc : Acc) : Enumerator → Acc
+  | .mk _ _ as v =>
+    let acc := as.foldl cAttribute acc
+    match v with
+    | some v => cExpr acc v
+    | none => acc
+
+partial def cPointer (acc : Acc) : Pointer → Acc
+  | .mk _ _ as => as.foldl cAttribute acc
+
+partial def cDeclarator (acc : Acc) (dcl : Declarator) : Acc :=
+  let acc := match dcl.loc? with
+    | some l => { acc with declarators := acc.declarators.push (range l) }
+    | none => acc
+  match dcl with
+  | .mk ps d => cDirectDecl (ps.foldl cPointer acc) d
+
+partial def cDirectDecl (acc : Acc) (d : DirectDecl) : Acc :=
+  match d with
+  | .name _ _ as => as.foldl cAttribute acc
+  | .abstract => acc
+  | .paren _ as d => cDeclarator (as.foldl cAttribute acc) d
+  | .array _ d _ _ sz as =>
+    let acc := cDirectDecl acc d
+    let acc := match sz with
+      | .expr e => cExpr acc e
+      | _ => acc
+    as.foldl cAttribute acc
+  | .func _ d ps as =>
+    let acc := cDirectDecl acc d
+    let acc := match ps with
+      | .prototype ps _ => ps.foldl cParamDecl acc
+      | _ => acc
+    as.foldl cAttribute acc
+
+partial def cParamDecl (acc : Acc) : ParamDecl → Acc
+  | .mk _ ss d as => as.foldl cAttribute (cDeclarator (ss.foldl cDeclSpec acc) d)
+
+partial def cTypeName (acc : Acc) : TypeName → Acc
+  | .mk _ ss d => cDeclarator (ss.foldl cDeclSpec acc) d
+
+partial def cInitDeclarator (acc : Acc) : InitDeclarator → Acc
+  | .mk l lead d _ as i =>
+    let acc := lead.foldl cAttribute { acc with holders := acc.holders.push (range l) }
+    let acc := as.foldl cAttribute (cDeclarator acc d)
+    match i with
+    | some i => cInitializer acc i
+    | none => acc
+
+partial def cDeclaration (acc : Acc) (d : Declaration) : Acc :=
+  match d with
+  | .mk _ ss is => is.foldl cInitDeclarator (ss.foldl cDeclSpec acc)
+  | .staticAssert _ c _ => cExpr acc c
+
+partial def cAsmOperand (acc : Acc) : AsmOperand → Acc
+  | .mk _ _ _ e => cExpr acc e
+
+partial def cAsmStmt (acc : Acc) : AsmStmt → Acc
+  | .mk _ _ _ _ outs ins _ _ => ins.foldl cAsmOperand (outs.foldl cAsmOperand acc)
+
+partial def cForInit (acc : Acc) : ForInit → Acc
+  | .expr e => cExpr acc e
+  | .decl d => cDeclaration acc d
+  | ForInit.none => acc
+
+partial def cBlockItem (acc : Acc) : BlockItem → Acc
+  | .decl d => cDeclaration acc d
+  | .stmt s => cStmt acc s
+
+partial def cStmt (acc : Acc) (s : Stmt) : Acc :=
+  let block (acc : Acc) (s : Stmt) : Acc := { acc with blocks := acc.blocks.push (range s.loc) }
+  match s with
+  | .labeled _ _ as s => cStmt (as.foldl cAttribute acc) s
+  | .case _ e s => cStmt (cExpr acc e) s
+  | .caseRange _ lo hi s => cStmt (cExpr (cExpr acc lo) hi) s
+  | .default _ s | .withPragma _ _ s => cStmt acc s
+  | .compound _ is => is.foldl cBlockItem (block acc s)
+  | .expr _ as e =>
+    let acc := as.foldl cAttribute acc
+    match e with
+    | some e => cExpr acc e
+    | none => acc
+  | .if _ c t e =>
+    let acc := block (block acc s) t
+    let acc := match e with
+      | some e => block acc e
+      | none => acc
+    let acc := cStmt (cExpr acc c) t
+    match e with
+    | some e => cStmt acc e
+    | none => acc
+  | .switch _ e b | .while _ e b => cStmt (cExpr (block (block acc s) b) e) b
+  | .doWhile _ b c => cExpr (cStmt (block (block acc s) b) b) c
+  | .for _ i c st b =>
+    let acc := cForInit (block (block acc s) b) i
+    let acc := match c with
+      | some c => cExpr acc c
+      | none => acc
+    let acc := match st with
+      | some st => cExpr acc st
+      | none => acc
+    cStmt acc b
+  | .return _ e =>
+    match e with
+    | some e => cExpr acc e
+    | none => acc
+  | .asm a => cAsmStmt acc a
+  | .computedGoto _ e => cExpr acc e
+  | .goto .. | .continue _ | .break _ | .pragma .. => acc
+
+end
+
+end ScopeWalk
 
 /-- For each of the token indices `queries` (sorted), the innermost of the
 nested ranges `rs` (sorted by `sortRanges`) that contains it, in one sweep:
 the stack holds the ranges started so far that may still contain a later
 token. The ranges nest, so after those that end before the token are
 popped, the top is the latest started that contains it: the innermost. -/
-def innermostRanges (rs : Array (Nat × Nat)) (queries : Array Nat) : Std.HashMap Nat (Nat × Nat) :=
+def innermostRanges (rs : Array (Nat × Nat)) (queries : Array Nat) : Array (Option (Nat × Nat)) :=
   Id.run do
-    let mut out : Std.HashMap Nat (Nat × Nat) := {}
+    let mut out : Array (Option (Nat × Nat)) := Array.mkEmpty queries.size
     let mut stack : Array (Nat × Nat) := #[]
     let mut j := 0
     for i in queries do
       while h : j < rs.size do
         if rs[j].1 ≤ i then stack := stack.push rs[j]; j := j + 1 else break
       while stack.back?.any (·.2 < i) do stack := stack.pop
-      if let some r := stack.back? then out := out.insert i r
+      out := out.push stack.back?
     return out
+
+/-- The declarator of the identifier `i` in its holder `h`: the end of the
+outermost declarator of `declarators` (sorted by `sortRanges`) in `h` that
+contains `i` (those before it in `h`, of leading attributes, end before
+`i`). -/
+def declaratorEnd (declarators : Array (Nat × Nat)) (i : Nat) (h : Nat × Nat) : Option Nat := Id.run do
+  let mut lo := 0
+  let mut hi := declarators.size
+  for _ in [0:64] do
+    if lo ≥ hi then break
+    let mid := (lo + hi) / 2
+    if declarators[mid]!.1 < h.1 then lo := mid + 1 else hi := mid
+  let mut k := lo
+  while h : k < declarators.size do
+    let r := declarators[k]
+    if r.1 > i then break
+    if r.2 ≥ i then return some r.2
+    k := k + 1
+  return none
+
+/-- The last token of a declarator (`Syntax.Declarator.loc?`), plus 1;
+0 for none. -/
+def declaratorLast1 (d : Syntax.Declarator) : Nat :=
+  match d with
+  | .mk ptrs dd =>
+    match dd with
+    | .name l _ _ | .paren l _ _ | .array l _ _ _ _ _ | .func l _ _ _ => l.last + 1
+    | .abstract => if h : 0 < ptrs.size then ptrs[ptrs.size - 1].loc.last + 1 else 0
+
+/-- The first token of a declarator with tokens (`declaratorLast1`). -/
+def declaratorFirst (d : Syntax.Declarator) : Nat :=
+  match d with
+  | .mk ptrs dd =>
+    if h : 0 < ptrs.size then ptrs[0].loc.first else
+    match dd with
+    | .name l _ _ | .paren l _ _ | .array l _ _ _ _ _ | .func l _ _ _ => l.first
+    | .abstract => 0
+
+/-- The offset of the identifier of the key `key` (`scopeTable`), of `m`
+declarations. -/
+@[inline] def scopeKeyOffset (m key : Nat) : Nat := key / 2 / m
+
+/-- The index in the declarations of the key `key` (`scopeTable`), of `m`. -/
+@[inline] def scopeKeyIndex (m key : Nat) : Nat := key / 2 % m
+
+/-- Whether the key `key` (`scopeTable`) is a declaration at block scope. -/
+@[inline] def scopeKeyBlock (key : Nat) : Bool := key % 2 == 1
+
+mutual
+/-- 1 and the index of the token of the identifier of `d`; 0 for none. -/
+partial def declaratorName1 (d : Syntax.Declarator) : Nat :=
+  match d with
+  | .mk _ dd => directDeclName1 dd
+
+/-- `declaratorName1` of a direct declarator. -/
+partial def directDeclName1 (dd : Syntax.DirectDecl) : Nat :=
+  match dd with
+  | .name l _ _ => l.first + 1
+  | .paren _ _ d => declaratorName1 d
+  | .array _ i .. | .func _ i .. => directDeclName1 i
+  | .abstract => 0
+end
+
+/-- The offset of the token `k`, 0 past the last. -/
+@[inline] def tokenOffset (toks : Array Syntax.Token) (k : Nat) : Nat :=
+  if h : k < toks.size then toks[k].pos.offset else 0
+
+/-- Whether a token of `toks` from `lo` to `hi` (exclusive) is at the offset
+`off`. -/
+def tokenAtIn (toks : Array Syntax.Token) (off : Nat) (lo hi : Nat) : Bool := Id.run do
+  let mut lo := lo
+  let mut hi := min hi toks.size
+  for _ in [0:64] do
+    if lo ≥ hi then break
+    let mid := (lo + hi) / 2
+    let o := tokenOffset toks mid
+    if o == off then return true
+    if o < off then lo := mid + 1 else hi := mid
+  return false
+
+/-- For the identifiers `keys[n]` to `keys[stop - 1]` (`scopeTable`: by
+offset), in an external declaration whose holders are the declarators
+`ds` from the `r`-th on, which do not nest, read in order: the start of
+each (`k + 2` for the token `k`, 1 for none), the end of the declarator
+that contains it, where its identifier is one of its tokens. -/
+@[specialize] partial def scopesInOrder (toks : Array Syntax.Token) (get : α → Syntax.Declarator)
+    (ds : Array α) (keys : Array Nat) (m stop n r : Nat) (starts ends : Array Nat) : Array Nat × Array Nat :=
+  if n < stop then
+    let key := keys[n]!
+    let off := scopeKeyOffset m key
+    let j := scopeKeyIndex m key
+    if h : r < ds.size then
+      let dcl := get ds[r]
+      let last1 := declaratorLast1 dcl
+      -- A declarator without tokens, or one that ends before the
+      -- identifier, holds no later identifier.
+      if last1 == 0 || tokenOffset toks (last1 - 1) < off then
+        scopesInOrder toks get ds keys m stop n (r + 1) starts ends
+      else
+        let first := declaratorFirst dcl
+        -- Usually the identifier is the declarator's own.
+        let k1 := declaratorName1 dcl
+        let own := k1 != 0 && k1 - 1 < toks.size && tokenOffset toks (k1 - 1) == off
+        let start := if own || (tokenOffset toks first ≤ off && tokenAtIn toks off first last1) then last1 + 1 else 1
+        scopesInOrder toks get ds keys m stop (n + 1) r (starts.set! j start) (ends.set! j 1)
+    else scopesInOrder toks get ds keys m stop (n + 1) r (starts.set! j 1) (ends.set! j 1)
+  else (starts, ends)
 
 /-- The index of the token of `toks` at the offset `off`, if any. -/
 def tokenIndexAt (toks : Array Syntax.Token) (off : Nat) : Option Nat := Id.run do
@@ -334,82 +644,164 @@ def tokenIndexAt (toks : Array Syntax.Token) (off : Nat) : Option Nat := Id.run 
     if o < off then lo := mid + 1 else hi := mid
   return none
 
-/-- The scopes `annotateScopes` gives, for a program whose declaration
-locations are `all`: for the token index of each declaration's identifier,
-its scope's start and, were it at block scope, its end. A table rather
-than a function on locations, so the ranges are read once for the whole
-program. -/
-def scopeTable (toks : Array Syntax.Token) (tu : Syntax.TranslationUnit) (all : Array Ast.DeclLoc) :
-    Std.HashMap Nat (Option SrcPos × Option SrcPos) :=
-  let decls (f : Ast.DeclLoc → Bool) : Array Ast.DeclLoc := all.filter f
-  let tokenIdx := tokenIndexAt toks
-  let idxs (ds : Array Ast.DeclLoc) := (ds.filterMap (tokenIdx ·.loc.offset)).qsort (· < ·)
-  let queries := idxs (decls (!·.implicit))
-  if queries.isEmpty then {} else
-  let blockQueries := idxs (decls fun d => !d.implicit && d.scope == .block)
-  -- Whether the sorted `qs` has an index from `l.first` to `l.last`.
-  let holds (qs : Array Nat) (l : Syntax.Loc) : Bool := Id.run do
-    let mut lo := 0
-    let mut hi := qs.size
-    for _ in [0:64] do
-      if lo ≥ hi then break
-      let mid := (lo + hi) / 2
-      if qs[mid]! < l.first then lo := mid + 1 else hi := mid
-    return qs[lo]?.any (· ≤ l.last)
+/-- The scopes of the identifiers `keys[q0]` to `keys[q - 1]` in the
+function definition `f`, one of them at block scope: from the ranges of
+`f` (`ScopeWalk`), sorted and swept as token indices. -/
+def scopesInFunction (toks : Array Syntax.Token) (f : Syntax.FunctionDef)
+    (keys : Array Nat) (m q0 q : Nat) (starts ends : Array Nat) : Array Nat × Array Nat := Id.run do
+  let enc (r : Option Nat) : Nat := match r with
+    | some k => k + 2
+    | none => 1
+  -- The identifiers that are tokens, with their token indices.
+  let mut local_ : Array Nat := #[]
+  let mut localK : Array Nat := #[]
+  for n in [q0:q] do
+    let key := keys[n]!
+    if let some i := tokenIndexAt toks (scopeKeyOffset m key) then
+      local_ := local_.push i
+      localK := localK.push key
   let range? (d : Syntax.Declarator) := d.loc?.map fun l => (l.first, l.last)
-  let rs : ScopeRanges := tu.decls.foldl (init := {}) fun acc d =>
-    if !holds queries d.loc then acc else
-    match d with
-    | .decl (.mk _ _ is) =>
-      let ds := is.filterMap fun | .mk _ _ dcl _ _ _ => range? dcl
-      { acc with holders := acc.holders ++ ds, declarators := acc.declarators ++ ds }
-    | .func f =>
-      let acc := match range? f.decl with
-        | some r => { acc with holders := acc.holders.push r, declarators := acc.declarators.push r }
-        | none => acc
-      -- The body only when it holds a block-scope declaration.
-      if holds blockQueries d.loc then scopeRangesOf (Syntax.Nodes.cStmt #[] f.body) acc else acc
-    | _ => acc
-  let blocks := sortRanges rs.blocks
+  let acc : ScopeRanges := match range? f.decl with
+    | some r => { holders := #[r], declarators := #[r] }
+    | none => {}
+  let rs := ScopeWalk.cStmt acc f.body
   let declarators := sortRanges rs.declarators
-  let ends := innermostRanges blocks blockQueries
-  let holders := innermostRanges (sortRanges rs.holders) queries
-  -- The declarator of the identifier `i` in its holder `h`: the outermost
-  -- declarator in `h` that contains `i` (those before it in `h`, of
-  -- leading attributes, end before `i`).
-  let declaratorEnd (i : Nat) (h : Nat × Nat) : Option Nat := Id.run do
-    let mut lo := 0
-    let mut hi := declarators.size
-    for _ in [0:64] do
-      if lo ≥ hi then break
-      let mid := (lo + hi) / 2
-      if declarators[mid]!.1 < h.1 then lo := mid + 1 else hi := mid
-    let mut k := lo
-    while h : k < declarators.size do
-      let r := declarators[k]
-      if r.1 > i then break
-      if r.2 ≥ i then return some r.2
-      k := k + 1
-    return none
-  let posOf (k : Nat) : Option SrcPos := toks[k]?.map (·.pos)
-  queries.foldl (init := {}) fun m i =>
-    m.insert i ((holders.get? i).bind (declaratorEnd i) |>.bind posOf, (ends.get? i).bind fun r => posOf r.2)
+  let holders := innermostRanges (sortRanges rs.holders) local_
+  let blockQs := (local_.zip localK).filterMap fun (i, k) => if scopeKeyBlock k then some i else none
+  let blockEnds := innermostRanges (sortRanges rs.blocks) blockQs
+  let mut starts := starts
+  let mut ends := ends
+  let mut b := 0
+  for h : n in [0:local_.size] do
+    let i := local_[n]
+    let k := localK[n]!
+    let j := scopeKeyIndex m k
+    starts := starts.set! j (enc ((holders[n]?.join).bind (declaratorEnd declarators i)))
+    if scopeKeyBlock k then
+      ends := ends.set! j (enc ((blockEnds[b]?.join).map (·.2)))
+      b := b + 1
+    else ends := ends.set! j 1
+  return (starts, ends)
 
-/-- The declarations `ds` with their scopes from `scopeTable`: an implicit
-declaration, or one whose identifier is not a token of `toks`, as it is. -/
-def applyScopes (toks : Array Syntax.Token) (table : Std.HashMap Nat (Option SrcPos × Option SrcPos))
+/-- The first of the identifiers `keys[q]` on (by offset, `scopeTable`) at
+an offset of at least `lo`. -/
+partial def scopeKeyFrom (keys : Array Nat) (m lo q : Nat) : Nat :=
+  if q < keys.size && scopeKeyOffset m keys[q]! < lo then scopeKeyFrom keys m lo (q + 1) else q
+
+/-- Whether one of the identifiers `keys[n]` to `keys[stop - 1]` is a
+declaration at block scope. -/
+partial def scopeAnyBlock (keys : Array Nat) (n stop : Nat) : Bool :=
+  n < stop && (scopeKeyBlock keys[n]! || scopeAnyBlock keys (n + 1) stop)
+
+/-- `xs` with 1 (none) for the identifiers `keys[n]` to `keys[stop - 1]`. -/
+partial def scopeFillNone (keys : Array Nat) (m : Nat) (xs : Array Nat) (n stop : Nat) : Array Nat :=
+  if n < stop then scopeFillNone keys m (xs.set! (scopeKeyIndex m keys[n]!) 1) (n + 1) stop else xs
+
+/-- `scopeTable` from the external declaration `di` and the identifier `q`
+on (`keys`, by offset). -/
+partial def scopesFrom (toks : Array Syntax.Token) (decls : Array Syntax.ExternalDecl)
+    (keys : Array Nat) (m di q : Nat) (starts ends : Array Nat) : Array Nat × Array Nat :=
+  if h : q ≥ keys.size then (starts, ends) else
+  if h : di < decls.size then
+    let d := decls[di]
+    let holds := d matches .decl (.mk ..) | .func _
+    if !holds then scopesFrom toks decls keys m (di + 1) q starts ends else
+    let l := d.loc
+    -- An external declaration that ends before the next identifier holds
+    -- none; those before it are filled in later.
+    if tokenOffset toks l.last < scopeKeyOffset m keys[q] then
+      scopesFrom toks decls keys m (di + 1) q starts ends else
+    -- The identifiers before `d` are in no holder.
+    let q0 := scopeKeyFrom keys m (tokenOffset toks l.first) q
+    let qEnd := scopeKeyFrom keys m (tokenOffset toks l.last + 1) q0
+    let starts := scopeFillNone keys m starts q q0
+    let ends := scopeFillNone keys m ends q q0
+    if qEnd == q0 then scopesFrom toks decls keys m (di + 1) q0 starts ends else
+    let (starts, ends) := match d with
+      | .func f =>
+        if scopeAnyBlock keys q0 qEnd then scopesInFunction toks f keys m q0 qEnd starts ends
+        else scopesInOrder toks id #[f.decl] keys m qEnd q0 0 starts ends
+      | .decl (.mk _ _ is) =>
+        scopesInOrder toks (fun | .mk _ _ dcl _ _ _ => dcl) is keys m qEnd q0 0 starts ends
+      | _ => (starts, ends)
+    scopesFrom toks decls keys m (di + 1) qEnd starts ends
+  else (scopeFillNone keys m starts q keys.size, scopeFillNone keys m ends q keys.size)
+
+/-- The scopes `annotateScopes` gives (see there), for a program of `m`
+declaration locations (globals, functions, shared globals and shared
+functions in turn), as two arrays in their order: for each, its scope's
+start, and, were it at block scope, its end, each as 0 for a declaration
+left as it is (an implicit one, or one whose identifier is not a token of
+`toks`; their scopes are none), 1 for none and `k + 2` for the position of
+the token `k`. The identifiers are `keys`, `(offset * m + j) * 2 + b` for
+the `j`-th, whose identifier is at `offset`, `b` 1 at block scope
+(`scopeKeys`). In one pass over the identifiers, sorted by offset, and the
+external declarations: an identifier's holder, block and declarator are
+all in the external declaration that holds it; without a block-scope
+declaration in a function definition, the holders are the declarators of
+the external declaration, which do not nest, read in order
+(`scopesInOrder`), and otherwise the ranges of the definition are read,
+sorted and swept (`scopesInFunction`). -/
+def scopeTable (toks : Array Syntax.Token) (tu : Syntax.TranslationUnit) (m : Nat) (keys : Array Nat) :
+    Array Nat × Array Nat := Id.run do
+  let starts : Array Nat := Array.replicate m 0
+  let ends : Array Nat := Array.replicate m 0
+  if keys.isEmpty then return (starts, ends)
+  let sorted := Id.run do
+    for h : n in [1:keys.size] do
+      if keys[n]! < keys[n - 1]! then return false
+    return true
+  let keys := if sorted then keys else keys.qsort (· < ·)
+  return scopesFrom toks tu.decls keys m 0 0 starts ends
+
+/-- The number of declaration locations of `xs` (`get`). -/
+@[specialize] def declLocCount (get : α → Array Ast.DeclLoc) (xs : Array α) (n : Nat) : Nat :=
+  xs.foldl (fun n x => n + (get x).size) n
+
+/-- `keys` and the keys (`scopeTable`) of the declaration locations `ds`
+from the `k`-th on, of `m`, the `k`-th the `j`-th of all. -/
+partial def scopeKeysIn (m : Nat) (ds : Array Ast.DeclLoc) (k j : Nat) (keys : Array Nat) : Array Nat :=
+  if h : k < ds.size then
+    let d := ds[k]
+    let keys := if d.implicit then keys
+      else keys.push ((d.loc.offset * m + j) * 2 + if d.scope == .block then 1 else 0)
+    scopeKeysIn m ds (k + 1) (j + 1) keys
+  else keys
+
+/-- `keys` and the keys (`scopeTable`) of the declaration locations of
+`xs` (`get`) from the `n`-th on, of `m`, the first of them the `j`-th. -/
+@[specialize] partial def scopeKeys (get : α → Array Ast.DeclLoc) (m : Nat) (xs : Array α) (n j : Nat)
+    (keys : Array Nat) : Array Nat :=
+  if h : n < xs.size then
+    let ds := get xs[n]
+    scopeKeys get m xs (n + 1) (j + ds.size) (scopeKeysIn m ds 0 j keys)
+  else keys
+
+/-- The declarations `ds`, the declaration locations from the `j`-th on,
+with their scopes from `scopeTable`. -/
+def applyScopes (toks : Array Syntax.Token) (table : Array Nat × Array Nat) (j : Nat)
     (ds : Array Ast.DeclLoc) : Array Ast.DeclLoc :=
-  ds.map fun d =>
-    if d.implicit then d else
-    match (tokenIndexAt toks d.loc.offset).bind table.get? with
-    | none => d
-    | some (scopeStart, e) => { d with scopeStart, scopeEnd := if d.scope == .block then e else none }
+  let dec (k : Nat) : Option SrcPos := if k < 2 then none else
+    if h : k - 2 < toks.size then some toks[k - 2].pos else none
+  ds.mapIdx fun n d =>
+    let s := table.1.getD (j + n) 0
+    if s == 0 then d else
+    let e := table.2.getD (j + n) 0
+    { d with scopeStart := dec s, scopeEnd := if d.scope == .block then dec e else none }
 
-/-- Every declaration location of `p`, globals, functions, shared globals
-and shared functions in turn. -/
-def allDeclLocs (p : Ast.Program) : Array Ast.DeclLoc :=
-  p.globals.flatMap (·.declLocs) ++ p.functions.flatMap (·.declLocs) ++
-    p.sharedGlobals.flatMap (·.declLocs) ++ p.sharedFunctions.flatMap (·.declLocs)
+/-- The declarations' locations of `xs` from the `n`-th on (`get`, set by
+`set`), each set by `f` with the index in all of its first, `j` for the
+`n`-th; and the number after them. Each is taken out of `xs` and its
+locations out of it, so that both are updated in place. -/
+@[specialize] partial def mapDeclLocs (get : α → Array Ast.DeclLoc) (set : α → Array Ast.DeclLoc → α)
+    (f : Nat → Array Ast.DeclLoc → Array Ast.DeclLoc) (n j : Nat) (xs : Array α) : Array α × Nat :=
+  if h : n < xs.size then
+    let size := (get xs[n]).size
+    let xs := xs.modify n fun x =>
+      let ds := get x
+      set (set x #[]) (f j ds)
+    mapDeclLocs get set f (n + 1) (j + size) xs
+  else (xs, j)
 
 /-- Give every declaration of `p` that a declarator declares
 (`Ast.DeclLoc.scopeStart`) the position of the last token of that
@@ -426,28 +818,56 @@ has neither: no declarator declares it, and its binding is at file scope
 not a token of `toks` keeps `none`. -/
 def annotateScopes (toks : Array Syntax.Token) (tu : Syntax.TranslationUnit) (p : Ast.Program) :
     Ast.Program :=
-  let table := scopeTable toks tu (allDeclLocs p)
-  let annotate := applyScopes toks table
-  { p with
-    globals := p.globals.map fun g => { g with declLocs := annotate g.declLocs }
-    functions := p.functions.map fun f => { f with declLocs := annotate f.declLocs }
-    sharedGlobals := p.sharedGlobals.map fun g => { g with declLocs := annotate g.declLocs }
-    sharedFunctions := p.sharedFunctions.map fun f => { f with declLocs := annotate f.declLocs } }
+  let g (x : Ast.GlobalVar) := x.declLocs
+  let fn (x : Ast.FunctionDecl) := x.declLocs
+  let m := declLocCount fn p.sharedFunctions (declLocCount g p.sharedGlobals
+    (declLocCount fn p.functions (declLocCount g p.globals 0)))
+  let keys := scopeKeys g m p.globals 0 0 (Array.mkEmpty m)
+  let j := declLocCount g p.globals 0
+  let keys := scopeKeys fn m p.functions 0 j keys
+  let j := declLocCount fn p.functions j
+  let keys := scopeKeys g m p.sharedGlobals 0 j keys
+  let j := declLocCount g p.sharedGlobals j
+  let keys := scopeKeys fn m p.sharedFunctions 0 j keys
+  let table := scopeTable toks tu m keys
+  let f := applyScopes toks table
+  -- The tables are taken out of `p`, so that they are updated in place.
+  let (globals, functions, sharedGlobals, sharedFunctions) :=
+    (p.globals, p.functions, p.sharedGlobals, p.sharedFunctions)
+  let p := { p with globals := #[], functions := #[], sharedGlobals := #[], sharedFunctions := #[] }
+  let (globals, j) := mapDeclLocs (·.declLocs) (fun g ds => { g with declLocs := ds }) f 0 0 globals
+  let (functions, j) := mapDeclLocs (·.declLocs) (fun g ds => { g with declLocs := ds }) f 0 j functions
+  let (sharedGlobals, j) := mapDeclLocs (·.declLocs) (fun g ds => { g with declLocs := ds }) f 0 j sharedGlobals
+  let (sharedFunctions, _) := mapDeclLocs (·.declLocs) (fun g ds => { g with declLocs := ds }) f 0 j sharedFunctions
+  { p with globals, functions, sharedGlobals, sharedFunctions }
 
 /-- `annotateScopes`, on a typed source tree (whose declarations are the
 AST's, with typed bodies): typing's last step, as
 `annotateProvenanceTyped`, so `lower` copies the scopes into the AST. -/
 def annotateScopesTyped (toks : Array Syntax.Token) (tu : Syntax.TranslationUnit) (p : TypedSource.Program) :
     TypedSource.Program :=
-  let table := scopeTable toks tu
-    (p.globals.flatMap (·.declLocs) ++ p.functions.flatMap (·.declLocs) ++
-      p.sharedGlobals.flatMap (·.declLocs) ++ p.sharedFunctions.flatMap (·.declLocs))
-  let annotate := applyScopes toks table
-  { p with
-    globals := p.globals.map fun g => { g with declLocs := annotate g.declLocs }
-    functions := p.functions.map fun f => { f with declLocs := annotate f.declLocs }
-    sharedGlobals := p.sharedGlobals.map fun g => { g with declLocs := annotate g.declLocs }
-    sharedFunctions := p.sharedFunctions.map fun f => { f with declLocs := annotate f.declLocs } }
+  let g (x : Ast.GlobalVar) := x.declLocs
+  let fn (x : TypedSource.FunctionDecl) := x.declLocs
+  let m := declLocCount fn p.sharedFunctions (declLocCount g p.sharedGlobals
+    (declLocCount fn p.functions (declLocCount g p.globals 0)))
+  let keys := scopeKeys g m p.globals 0 0 (Array.mkEmpty m)
+  let j := declLocCount g p.globals 0
+  let keys := scopeKeys fn m p.functions 0 j keys
+  let j := declLocCount fn p.functions j
+  let keys := scopeKeys g m p.sharedGlobals 0 j keys
+  let j := declLocCount g p.sharedGlobals j
+  let keys := scopeKeys fn m p.sharedFunctions 0 j keys
+  let table := scopeTable toks tu m keys
+  let f := applyScopes toks table
+  -- The tables are taken out of `p`, so that they are updated in place.
+  let (globals, functions, sharedGlobals, sharedFunctions) :=
+    (p.globals, p.functions, p.sharedGlobals, p.sharedFunctions)
+  let p := { p with globals := #[], functions := #[], sharedGlobals := #[], sharedFunctions := #[] }
+  let (globals, j) := mapDeclLocs (·.declLocs) (fun g ds => { g with declLocs := ds }) f 0 0 globals
+  let (functions, j) := mapDeclLocs (·.declLocs) (fun g ds => { g with declLocs := ds }) f 0 j functions
+  let (sharedGlobals, j) := mapDeclLocs (·.declLocs) (fun g ds => { g with declLocs := ds }) f 0 j sharedGlobals
+  let (sharedFunctions, _) := mapDeclLocs (·.declLocs) (fun g ds => { g with declLocs := ds }) f 0 j sharedFunctions
+  { p with globals, functions, sharedGlobals, sharedFunctions }
 
 /-- `annotateProvenance`, on a typed source tree (whose declarations are
 the AST's, with typed bodies). -/
