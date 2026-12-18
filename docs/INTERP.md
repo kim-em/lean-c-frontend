@@ -136,8 +136,10 @@ than the width), `shift-overflow` (left shift of a negative value, or a
 result not representable in the signed type), `out-of-bounds`,
 `pointer-arithmetic` (a result outside the object or one past it, or
 arithmetic on a null pointer other than `+ 0`), `null-dereference`,
-`use-after-free`, `dead-object` (an automatic object or temporary after its
-lifetime), `misaligned-access`, `indeterminate-read`, `unsequenced`,
+`use-after-free` (an access to freed memory, or a use of a pointer to it),
+`dead-object` (an access to an automatic object or temporary after its
+lifetime, or a use of a pointer to one: *Pointers to dead objects*),
+`misaligned-access`, `indeterminate-read`, `unsequenced`,
 `effective-type`, `incompatible-call`, `float-to-int-overflow`,
 `unreachable`, `invalid-free`, `double-free`, `modify-const` (string
 literals and `const` objects), `pointer-compare` (relational comparison of
@@ -258,7 +260,8 @@ reach the interpreter.
   structure or union rvalue whose member is accessed (`f().x`) is held in
   a temporary that dies at the end of the full expression. A dead
   allocation keeps its identity, so any later access, pointer arithmetic
-  or `free` through a pointer to it is reported.
+  or `free` through a pointer to it is reported, as is any use of a
+  pointer to it (*Pointers to dead objects*, below).
 - **Variably modified types** (docs/AST.md). A `vlaBound` statement
   evaluates its size expression once, checks that it is positive and at
   most `SIZE_MAX` (`vla-size` otherwise), and stores it in its hidden
@@ -472,9 +475,91 @@ one.
   `va_start` and `va_copy`; it dies at `va_end` and when its function
   returns.
 - Not detected: overlapping structure assignment, `restrict` violations,
-  misaligned pointer conversions, modification of a `const` subobject of
-  a non-`const` object, and use of a pointer to a dead object in an
-  equality comparison.
+  misaligned pointer conversions, and modification of a `const`
+  subobject of a non-`const` object.
+
+### Pointers to dead objects
+
+When an object's lifetime ends, the value of every pointer to it becomes
+indeterminate (C17 6.2.4p2), and so does that of a pointer to memory that
+`free` deallocates (7.22.3p1); using such a value is undefined (J.2). The
+interpreter reports it as `dead-object`, or `use-after-free` for freed
+memory (`checkLivePtr`), at:
+
+- every lvalue conversion of an object of pointer type that holds one
+  (`readLV`, atomic loads included): `{ int x; p = &x; } if (p)` is
+  reported at the read of `p`, whatever the read is for, a copy `q = p`
+  included. One read is let through: that of the argument of the libc
+  model's `free` when it is a pointer object, atomic or not (`free(p)`,
+  `free((void *) p)`), holding a pointer to freed memory, so that `free`
+  reports the more helpful `double-free` (`freeArg?`; the call costs the
+  steps of any other); `if (p) free(p)` after a `free(p)` is still
+  `use-after-free`, at the read in the test;
+- every use of such a value, however it was obtained (the result of a
+  call that returned the address of one of its own objects, a statement
+  expression's, a pointer into a temporary after its full expression):
+  as a condition (`if`, `while`, `for`, `do`) or an operand of `!`, `&&`,
+  `||` and `?:`, and its conversion to `_Bool` (`truthy`); its
+  conversion to an integer or to another pointer type (`convert`); an
+  equality or relational comparison (`compare`); pointer arithmetic and
+  subtraction (`ptrAddBytes`, `ptrDiff`), the address arithmetic of an
+  atomic fetch-and-add included; designating an object through it
+  (`*p`, `p->m`, `&p->m`, `p->a` of an array member: `evalLV`), but not
+  `&*p`, which evaluates neither operator (C11 6.5.3.2p3); a call
+  through it (`callPtr`) and `goto *` to it; passing it as an argument,
+  variadic or not, in a transparent union (`toTransparent`), forwarded
+  by `__builtin_va_arg_pack()`, or to `__builtin_memcpy`, with a count
+  of zero too; returning it (the `return` statement, before the
+  temporaries of its full expression end, as a condition's truth value
+  is taken before they do); and storing it, by assignment or
+  initialisation (`writeLV`), or as the desired value of a
+  compare-exchange, which uses it whether or not it is stored. A value
+  of an initialiser list is checked when it is computed, not when the
+  subobjects are written: the store may come then, before a later
+  initialiser's call frees what it points to (6.7.9p23), and `{ p,
+  release() }` has that order.
+
+A value that is not used is not reported: the result of `f()` discarded,
+cast to `void` or the left operand of a comma, and the arm of a
+conditional whose result is discarded, which passes through the arm's
+implicit conversion as a missing value does (`condConv`). Copies of the
+representation stay defined: a structure or union holding such a pointer
+can be copied whole (its value is never a trap representation, 6.2.6.1p6),
+and its bytes can be copied as characters or by `memcpy`; reading them
+back as a pointer is then an lvalue conversion as above. A null pointer, an
+address without provenance, and a pointer to a live object or one past
+its end are not affected. The libc model has neither `realloc` nor
+`setjmp`/`longjmp`.
+
+A call can free memory, so a pointer's liveness depends on where its use
+falls among the calls of sibling operands (*Unspecified orders*): in
+`(p != 0) + release()`, where `release` frees what `p` points to, the
+comparison may come before the call (defined, exit 1) or after it
+(undefined), and the exploration finds both. A node that uses a pointer
+value (a comparison, arithmetic, `!` or a conversion of a pointer,
+`ptrEvent`) gives the same value before a call as after it unless the call
+frees memory one of its pointers points to: it is evaluated before the
+first call it is ready for, and the choice whether it came after a call
+instead (then undefined) is made only once a call has freed such memory
+(`evalInterleaved`), so that the exploration has no more runs where no
+call frees anything it uses. (One that makes a pointer of an integer,
+whose provenance depends on what is alive, is placed by a choice before
+each call, as a floating-point environment event is.) The trivial
+operands it waits for (a constant, a read of an automatic object no call
+can reach) are evaluated early for it, their values being the same in any
+order, so that the null pointer of `p != 0` does not hold the comparison
+back past the call. Across tests/interp/progs and tests/emitc/progs the
+exploration makes the same number of runs as without these choices.
+
+lean-verified-c-compiler's semantics (at `dffe33d9b`) agrees on a
+condition and the operands of `!`, `&&`, `||` and `?:` (`truth`:
+`Step.condUB`), the conversion to an integer (`Conv.ptrToInt`), the
+equality and relational comparisons (`Mem.PtrEq`, `Mem.SameObj`), pointer
+arithmetic (`Mem.PtrAdd`) and an argument passed to the environment
+(`ToAbi`). It defines the read, store, return and passing to a function
+of the program of such a pointer and its conversion to another pointer
+type, where the interpreter is stricter (C17 6.2.4p2 makes the value
+itself indeterminate, so every use is undefined).
 
 ## Sequencing
 
@@ -671,7 +756,10 @@ expressions of one initialisation (6.7.9p23) — the order is a *choice*.
 - A *trivial* operand has no effect and reads no memory that another
   evaluation could change: a constant, an address computed from constants
   and named objects, or a read of an automatic object whose address is
-  never taken in its function (no called function can reach it).
+  never taken in its function (no called function can reach it). (Of
+  pointer type too: a call may free what it points to, but the value read
+  is the same, and its uses are placed among the calls: *Pointers to dead
+  objects*.)
 - A *pure* function is a defined function whose body (and every function
   it calls directly) touches only its own automatic objects and string
   literals and produces no output. Calls of pure functions can neither

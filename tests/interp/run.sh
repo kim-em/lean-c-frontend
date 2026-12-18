@@ -10,7 +10,10 @@
 #                   must behave as the original. Every program also passes
 #                   the constant-folding property check (--emit=constfold-check).
 #  ub/*.c           first line `/* expect-ub: REASON */`: every observation is
-#                   `ub REASON`.
+#                   `ub REASON`; with a second line `/* also-exit: N... */`,
+#                   for a program undefined in some orders only, each is
+#                   that or `exit N`, and a complete exploration finds each
+#                   `exit N` (compare.py).
 #  unsupported/*.c  first line `/* expect-unsupported: WHAT */`: every
 #                   observation is `unsupported WHAT`.
 #  floating/*.c     first line `/* expect-floating: forced */` or
@@ -175,11 +178,13 @@ for f in "$DIR"/ub/*.c; do
   [ -e "$f" ] || continue
   utotal=$((utotal+1))
   reason=$(head -1 "$f" | sed -n 's|.*expect-ub: \([a-z0-9-]*\).*|\1|p')
+  also=$(sed -n '2s|.*also-exit: \([0-9 ]*\).*|\1|p' "$f")
   timeout 120 "$BIN" $(nocheck "$f") -std="$(dialect "$f")" -w --run "$f" > "$TMP/run.out" 2> "$TMP/run.err"; rc=$?
   if ! head -c 5 "$TMP/run.out" | grep -q '^run: '; then
     echo "FAIL ub/$(basename "$f"): $(noreport "$TMP/run.err" $rc)"; fail=1; continue
   fi
-  if detail=$("${CMP[@]}" ub "$TMP/run.out" "$reason"); then upass=$((upass+1))
+  # shellcheck disable=SC2086 # $also is a list of statuses
+  if detail=$("${CMP[@]}" ub "$TMP/run.out" "$reason" $also); then upass=$((upass+1))
   else echo "FAIL ub/$(basename "$f"): $detail"; head -3 "$TMP/run.err"; fail=1; fi
 done
 

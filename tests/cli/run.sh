@@ -794,6 +794,17 @@ printf 'int f(int n) { return f(n + 1) + 1; }\nint main(void) { return f(0); }\n
 expect run-depth 124 "" "out-of-fuel -- call depth limit of 50 reached" -- --run --max-depth 50 inf.c
 printf 'int main(void) { for (;;) ; }\n' > spin.c
 expect run-fuel 124 "" "out-of-fuel -- step budget of 1000 exhausted" -- --run --fuel 1000 spin.c
+# A direct call of free costs the steps of any other call (the read of its
+# argument and the conversion to void *, docs/INTERP.md, Pointers to dead
+# objects): 22 steps for these two, one more than 21.
+printf '#include <stdlib.h>\nint main(void) { int *p = 0; free(p); _Atomic(void *) q = 0; free(q); return 0; }\n' > freefuel.c
+expect run-free-fuel 0 "" "observation 1: exit 0" -- --run --fuel 22 freefuel.c
+expect run-free-fuel-short 124 "" "step budget of 21 exhausted" -- --run --fuel 21 freefuel.c
+# A pointer comparison beside a call that frees none of what it points to:
+# no choice of order (docs/INTERP.md, Pointers to dead objects), so one
+# run, not one choice per iteration.
+printf '#include <stdlib.h>\nstruct N { struct N *next; int v; };\nstatic int val(struct N *n) { return n->v; }\nint main(void) {\n  struct N *h = 0;\n  for (int i = 0; i < 50; i++) { struct N *n = malloc(sizeof *n); n->v = i; n->next = h; h = n; }\n  int s = 0;\n  for (struct N *p = h; p != 0; p = p->next) s += (p != 0) + val(p);\n  return s == 1275 ? 0 : 1;\n}\n' > heapcmp.c
+expect run-ptr-use-no-choice 0 "" "run: 1 observation from 1 run (complete)" -- --run heapcmp.c
 printf 'int getchar(void);\nint main(void) { return getchar(); }\n' > getc.c
 expect run-unsupported 123 "" "unsupported external-call getc.c:2:32" -- --run getc.c
 printf '#include <stdlib.h>\nint main(void) { abort(); }\n' > abrt.c

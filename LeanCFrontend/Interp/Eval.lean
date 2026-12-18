@@ -123,6 +123,28 @@ def directCallee? (fn : Expr) : Option String :=
     | _ => none
   | _ => none
 
+/-- The pointer object `x` of a call `free(x)` of the libc model (the
+program does not define `free`), its argument the lvalue conversion of
+`x` (an atomic load, for an atomic `x`), possibly converted to another
+pointer type (`void *`), and whether it is. Its read may give a pointer to
+freed memory, which `free` then reports as `double-free`, the more helpful
+diagnosis, rather than the read as `use-after-free` (docs/INTERP.md,
+*Pointers to dead objects*). -/
+def freeArg? (ctx : Ctx) (fn : Expr) (args : Array Expr) : Option (Expr × Bool) := do
+  guard (directCallee? fn == some "free")
+  if let some idx := ctx.funBySymbol["free"]? then
+    guard ((ctx.prog.functions[idx]?.bind (·.body)).isNone)
+  let #[a] := args | none
+  let (a, converted) := match a.node with
+    | .conv .pointerToPointer y _ _ => (y, true)
+    | _ => (a, false)
+  let x ← match a.node with
+    | .conv .lvalue x _ _ => some x
+    | .atomicLoad x _ false => some x
+    | _ => none
+  guard (x.ty.ty.nonAtomic matches .pointer _)
+  return (x, converted)
+
 /-- What is evaluated of the third operand of `overflowP` when it has side
 effects (GCC evaluates them, not its value): the left operand of a comma
 whose right one has none, the pointer of a non-volatile `*p`, or else the
@@ -404,7 +426,11 @@ def trivialExpr (private_ : Std.HashSet String) (e : Expr) : Bool :=
   | .conv .lvalue x _ _ =>
     -- A read of an automatic object whose address is never taken: no call
     -- can change it, and a conflicting access by another operand is
-    -- reported whatever the order.
+    -- reported whatever the order. (Of pointer type too: a call can free
+    -- what it points to, but its value is the same, and a use of the
+    -- value after the call is checked where it is placed,
+    -- `evalInterleaved`, which evaluates the trivial leaves such a use
+    -- waits for early.)
     (match localBase? x with
       | some n => private_.contains n
       | none => false) && trivialExpr private_ x
@@ -805,7 +831,7 @@ def refinePart (lv : LVal) (ty : CType) (id : AllocId) (o n : Nat) : M Unit := d
   if (List.range n).all fun i => let tg := tags[o + i]!; tg != tag && Tag.partOf tg == tag then
     modify fun s => { s with log := s.log.modify (s.log.size - 1) fun a => { a with form := .scalar r .part } }
 
-def readLV (lv : LVal) (loc : SrcPos) : M Value := do
+def readLV (lv : LVal) (loc : SrcPos) (freedOk : Bool := false) : M Value := do
   match lv.bf with
   | some bf => readBitField lv bf loc
   | none =>
@@ -818,11 +844,22 @@ def readLV (lv : LVal) (loc : SrcPos) : M Value := do
       let (id, o) ← checkAccess lv.ptr n lv.align false loc (lvForm lv ty)
       refinePart lv ty id o n
       if isScalar ty then effCheck id o n ty loc
-      decode ty (← readBytes id o n) loc
+      let v ← decode ty (← readBytes id o n) loc
+      -- The lvalue conversion of a pointer object that holds a pointer to
+      -- a dead object reads an indeterminate value (C17 6.2.4p2).
+      -- With `freedOk`, a pointer to freed memory passes (`freeArg?`).
+      if ty matches .pointer _ then
+        if let .ptr (.addr id ..) := v then
+          if !(freedOk && (← getAlloc id).kind == .heap) then checkLiveValue v loc "read of"
+      return v
 
 /-- Store `v` into the object; returns the value it then holds. `init`
 allows the initialisation of a `const` object. -/
-def writeLV (lv : LVal) (v : Value) (loc : SrcPos) (init : Bool := false) : M Value := do
+def writeLV (lv : LVal) (v : Value) (loc : SrcPos) (init : Bool := false)
+    (checkLive : Bool := true) : M Value := do
+  -- Storing a pointer to a dead object uses its value (C17 6.2.4p2).
+  -- (`runInit` checks when the value is computed: `checkLive := false`.)
+  if checkLive then checkLiveValue v loc "store of"
   match lv.bf with
   | some bf => writeBitField lv bf v init loc
   | none =>
@@ -869,7 +906,7 @@ def truthy (v : Value) (loc : SrcPos) : M Bool := do
   | .raw _ => return (← forceInt v none loc) != 0
   | .float b => return !b.isZero
   | .complex re im => return !re.isZero || !im.isZero
-  | .ptr p => return p != .null
+  | .ptr p => checkLivePtr p loc "test of"; return p != .null
   | .missing => ub "no-return-value" loc "use of the value of a function that returned without one"
   | _ => internal loc "a condition that is not scalar"
 
@@ -885,6 +922,8 @@ def truthOf (ty : CType) (v : Value) (loc : SrcPos) : M Bool := do
 the union whose member of type `src` has the value `v`, at offset 0, the
 other bytes indeterminate. -/
 def toTransparent (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
+  -- The member's value is passed: a pointer's is used (C17 6.2.4p2).
+  checkLiveValue v loc "passing"
   let s ← get
   let bs ← encode src v loc
   let n := sizeOf s.ctx.prog s.ctx.target dst
@@ -921,6 +960,7 @@ def convert (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
   | .pointer pt =>
     match v with
     | .ptr q =>
+      checkLivePtr q loc "conversion of"
       -- A pointer to a character type or `void` may reach every byte of
       -- the object (C11 6.3.2.3p7): converted to one, a pointer is not
       -- limited to a subarray, unless it already pointed to characters
@@ -988,7 +1028,9 @@ def convert (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
         else ub "float-to-int-overflow" loc "conversion of an infinite or NaN value to an integer type"
     -- The address, sign-extended to a wider integer type, as GCC converts
     -- on both targets (`(__int128)(void *)-1` is -1).
-    | .ptr q => return .int (wrapKind t k (ofBitsSigned (8 * t.pointer.size) (← ptrAddress q)))
+    | .ptr q =>
+      checkLivePtr q loc "conversion to an integer of"
+      return .int (wrapKind t k (ofBitsSigned (8 * t.pointer.size) (← ptrAddress q)))
     | _ => internal loc s!"conversion of {repr v} to an integer type"
 
 def opName : ArithOp → String
@@ -1151,6 +1193,8 @@ def compare (op : CmpOp) (kind : CmpKind) (a b : Value) (loc : SrcPos) : M Bool 
   | .pointer =>
     let p ← match a with | .ptr p => pure p | _ => pure (Ptr.int (toBits 64 (← forceInt a none loc)))
     let q ← match b with | .ptr q => pure q | _ => pure (Ptr.int (toBits 64 (← forceInt b none loc)))
+    checkLivePtr p loc "comparison of"
+    checkLivePtr q loc "comparison of"
     if op == .eq || op == .ne then
       let x ← ptrAddress p
       let y ← ptrAddress q
@@ -1466,6 +1510,8 @@ def checkStaticMin (name : String) (n : Nat) (pointee : CType) (v : Value) (loc 
   | _ => pure ()
 
 def ptrDiff (p q : Ptr) (elemSize : Nat) (loc : SrcPos) : M Int := do
+  checkLivePtr p loc "subtraction of"
+  checkLivePtr q loc "subtraction of"
   let d ← match p, q with
     | .addr i o .., .addr j o' .. =>
       if i != j then ub "pointer-subtract" loc "subtraction of pointers to different objects"
@@ -1569,17 +1615,43 @@ def envEvent (used : Bool) (e : Expr) : Bool :=
     | .arith _ _ _ _ fe | .cmp _ _ _ _ fe | .conv _ _ _ fe | .builtin _ _ _ fe => fe
     | _ => false)
 
-/-- Whether a plan has a node that is an `envEvent`. -/
+/-- Whether combining at the node `e` uses a pointer value, checking that
+it does not point to a dead object (`checkLivePtr`): a pointer comparison,
+pointer arithmetic, `!` of a pointer, or a conversion from a pointer. A
+sibling call may free what it points to, so its place among the calls is a
+choice too (`evalInterleaved`), as for an `envEvent`: in
+`(p != 0) + release()` the comparison may come before the call. -/
+def ptrEvent (e : Expr) : Bool :=
+  match e.node with
+  | .cmp _ .pointer _ _ _ | .ptrAdd .. | .ptrDiff .. | .vmPtrAdd .. | .vmPtrDiff .. => true
+  | .logNot x | .conv _ x _ _ => (x.ty.ty matches .pointer _)
+  | _ => false
+
+/-- An `envEvent` or a `ptrEvent`: a node whose place among the calls of
+its siblings' leaves is a choice. -/
+def planEvent (used : Bool) (e : Expr) : Bool := envEvent used e || ptrEvent e
+
+/-- Whether a plan has a node that is a `planEvent`. -/
 partial def Plan.hasEvent (used : Bool) : Plan → Bool
   | .leaf _ => false
-  | .node e kids => envEvent used e || kids.any (Plan.hasEvent used)
+  | .node e kids => planEvent used e || kids.any (Plan.hasEvent used)
+
+/-- Whether a plan makes a pointer of a value that is not one (an integer
+converted to a pointer, which may regain the provenance of an allocation,
+`intToPtr`). -/
+partial def Plan.makesPtr : Plan → Bool
+  | .leaf _ => false
+  | .node e kids =>
+    (match e.node with
+      | .conv _ x _ _ => (e.ty.ty matches .pointer _) && !(x.ty.ty matches .pointer _)
+      | _ => false) || kids.any Plan.makesPtr
 
 /-- The leaves (by index) of a plan, appended to `acc`. -/
 partial def Plan.leaves : Plan → Array Nat → Array Nat
   | .leaf i, acc => acc.push i
   | .node _ kids, acc => kids.foldl (fun acc k => k.leaves acc) acc
 
-/-- The `envEvent` nodes of a plan, appended to `evs` innermost first,
+/-- The `planEvent` nodes of a plan, appended to `evs` innermost first,
 each replaced by the leaf `base + k` (`k` its index in `evs`), in the plan
 returned and in the events that contain it. -/
 partial def Plan.extractEvents (used : Bool) (base : Nat) (pl : Plan) (evs : Array Plan) :
@@ -1590,7 +1662,7 @@ partial def Plan.extractEvents (used : Bool) (base : Nat) (pl : Plan) (evs : Arr
     let (kids, evs) := kids.foldl (init := (#[], evs)) fun (ks, evs) k =>
       let (k, evs) := k.extractEvents used base evs
       (ks.push k, evs)
-    if envEvent used e then (.leaf (base + evs.size), evs.push (.node e kids)) else (.node e kids, evs)
+    if planEvent used e then (.leaf (base + evs.size), evs.push (.node e kids)) else (.node e kids, evs)
 
 /-! ## Functions -/
 
@@ -1940,6 +2012,7 @@ activation of it or by a static initialiser; the jump continues in the
 current activation (`docs/INTERP.md`, *Labels as values*). -/
 def computedGotoLabel (v : Value) (loc : SrcPos) : M String := do
   let p ← asPtr v loc
+  checkLivePtr p loc "goto * to"
   let s ← get
   let fnName (i : Nat) : String := (s.ctx.prog.functions[i]?.map (·.name)).getD "?"
   match p with
@@ -1981,6 +2054,9 @@ def evalLV (dn : Nat) (e : Expr) : M LVal := do
     return { ptr := .addr id 0, ty := e.ty, align := ← typeAlign e.ty.ty, repr, part }
   | .deref x _ =>
     let p ← asPtr (← evalRV dn x) loc
+    -- Designating an object through a pointer to a dead one uses it
+    -- (`&*p`, which does not, is `evalRV`'s).
+    checkLivePtr p loc "dereference of"
     -- An array designated through a pointer (`a[i]` of `int a[2][3]`) is a
     -- subarray.
     let ext ← match p, e.ty.ty with
@@ -2035,7 +2111,9 @@ def condConv (dn : Nat) (a : Expr) : M Value := do
   match a.node with
   | .conv _ x _ fe =>
     let v ← if armCarries x then condConv dn x else evalRV dn x
-    if v == .missing then return .missing
+    -- A pointer to a dead object passes as a missing value does: only a
+    -- use of the conditional's result uses it.
+    if v == .missing || (← isDeadPtr v) then return v
     if runtimeFloatConv x a.ty.ty then convertE fe x.ty.ty a.ty.ty v a.loc
     else convert x.ty.ty a.ty.ty v a.loc
   | _ => internal a.loc "a conditional arm that is not a conversion"
@@ -2078,12 +2156,22 @@ def evalOperands (dn : Nat) (loc : SrcPos) (es : Array Expr) : M (Array Value ×
   return (← plans.mapM (runPlan dn vals), a, b)
 termination_by structural dn
 
-/-- `evalOperands` for leaves with calls and nodes that act on the
-floating-point environment (`envEvent`), each of which is evaluated once
-the leaves it combines are, and before or after each later call (a choice;
-two such nodes, or one and a leaf without a call, commute): the leaves in
-a chosen order (as `unseq`), and before each call, every node then ready
-or not. -/
+/-- `evalOperands` for leaves with calls and nodes whose place among the
+calls is a choice (`planEvent`), each of which is evaluated once the leaves
+it combines are: the leaves in a chosen order (as `unseq`), and before each
+call, every node then ready or not (two such nodes, or one and a leaf
+without a call, commute).
+
+A `ptrEvent` that is neither an `envEvent` nor makes a pointer of an
+integer (`Plan.makesPtr`) gives the same value before a call as after it,
+unless the call frees memory a pointer it combines points to, when after
+it is undefined (`checkLivePtr`): it is evaluated before the first call it
+is ready for, and once a later call has freed such memory, the choice is
+made whether it came after that call instead (and is undefined), so that
+the exploration has a choice only where a call does free it. The trivial
+leaves such a node waits for (constants, reads no call can change: the
+same values in any order) are evaluated early for it, so that `p != 0`'s
+null pointer does not hold it back past a call. -/
 def evalInterleaved (dn : Nat) (loc : SrcPos) (plans : Array Plan) (leaves : Array Expr) :
     M (Array Value × Nat × Nat) := do
   let dn + 1 := dn | outOfDepth
@@ -2093,25 +2181,63 @@ def evalInterleaved (dn : Nat) (loc : SrcPos) (plans : Array Plan) (leaves : Arr
     let (p, evs) := p.extractEvents s.ctx.fenvUsed n evs
     (ps.push p, evs)
   let deps := evs.map (·.leaves #[])
+  -- The events placed by a choice before each call (an `envEvent`, or one
+  -- that makes a pointer of an integer, which may regain the provenance of
+  -- an allocation a call ends); the others are pointer uses (`ptrEvent`).
+  let chosen := evs.map fun
+    | pl@(.node e _) => envEvent s.ctx.fenvUsed e || pl.makesPtr
+    | .leaf _ => false
   let priv := s.ctx.privateLocals[s.frame.fn]?.getD {}
-  let order ← chooseOrder leaves (leaves.map (!trivialExpr priv ·))
+  let flex := leaves.map (!trivialExpr priv ·)
+  let order ← chooseOrder leaves flex
   let start := (← get).log.size
   let mut vals : Array Value := Array.replicate (n + evs.size) default
   let mut done : Array Bool := Array.replicate (n + evs.size) false
+  -- The pointer uses evaluated before a call, still open to the choice.
+  let mut early : Array Bool := Array.replicate evs.size false
   let mut ranges : Array (Nat × Nat) := Array.replicate n (0, 0)
   for i in order do
-    if mayCall s.ctx.pureFns leaves[i]! then
+    if done[i]! then continue
+    let call := mayCall s.ctx.pureFns leaves[i]!
+    if call then
       for h : k in [0:evs.size] do
+        if !done[n + k]! && !chosen[k]! then
+          let pending := deps[k]!.filter (!done[·]!)
+          if !pending.isEmpty && pending.all (fun j => j < n && !flex[j]!) then
+            for j in pending do
+              let a := (← get).log.size
+              vals := vals.set! j (← evalRV dn leaves[j]!)
+              done := done.set! j true
+              ranges := ranges.set! j (a, (← get).log.size)
         if !done[n + k]! && deps[k]!.all (done[·]!) then
-          if (← choose 2) == 0 then
+          if chosen[k]! then
+            if (← choose 2) == 0 then
+              vals := vals.set! (n + k) (← runPlan dn vals evs[k])
+              done := done.set! (n + k) true
+          else
             vals := vals.set! (n + k) (← runPlan dn vals evs[k])
             done := done.set! (n + k) true
+            early := early.set! k true
     let a := (← get).log.size
     let v ← evalRV dn leaves[i]!
     let b := (← get).log.size
     vals := vals.set! i v
     done := done.set! i true
     ranges := ranges.set! i (a, b)
+    if call then
+      for h : k in [0:evs.size] do
+        if early[k]! then
+          let freed ← deps[k]!.anyM fun j => do
+            match vals[j]! with
+            | .ptr (.addr id ..) =>
+              let a ← getAlloc id
+              return !a.live && a.kind == .heap
+            | _ => return false
+          if freed then
+            early := early.set! k false
+            -- After this call instead: a use of the freed pointer.
+            if (← choose 2) == 1 then
+              let _ ← runPlan dn vals evs[k]
   for h : k in [0:evs.size] do
     if !done[n + k]! then
       vals := vals.set! (n + k) (← runPlan dn vals evs[k])
@@ -2225,9 +2351,12 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     settle st
     evalRV dn b
   | .addrOf x =>
-    match x.ty.ty with
-    | .function _ => return .ptr (← evalLV dn x).ptr
-    | _ => return .ptr (← objectOf dn x).ptr
+    match x.ty.ty, x.node with
+    | .function _, _ => return .ptr (← evalLV dn x).ptr
+    -- `&*e` is `e`, neither operator evaluated (C11 6.5.3.2p3): a pointer
+    -- to a dead object is not used by it. (The tick of the `*` node.)
+    | _, .deref y _ => tick; return .ptr (← asPtr (← evalRV dn y) loc)
+    | _, _ => return .ptr (← objectOf dn x).ptr
   | .assign lhs rhs =>
     let (rs, a, b) ← unseq loc #[lhs, rhs] #[do return { lv := ← evalLV dn lhs }, do return { v := ← evalRV dn rhs }]
     let some lv := rs[0]!.lv | internal loc "assignment"
@@ -2325,6 +2454,22 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     evalRV dn rest
   -- A generated call (#228) has the meaning of any other.
   | .call fn args fnType _ =>
+    if let some (x, converted) := freeArg? s.ctx fn args then
+      -- `free(p)`: the designator is a constant; `p` is read letting a
+      -- pointer to freed memory through, for `free` to report
+      -- `double-free` (`freeArg?`). Any other dead pointer is reported.
+      -- The steps are those of the general path: the read's node, and the
+      -- conversion's.
+      let st := (← get).log.size
+      let fp ← asPtr (← evalRV dn fn) loc
+      tick
+      if converted then tick
+      let lv ← evalLV dn x
+      let v ← readLV lv x.loc (freedOk := true)
+      let a := args[0]!
+      let v ← if (← isDeadPtr v) then pure v else convert x.ty.ty.nonAtomic a.ty.ty v a.loc
+      settle st
+      return ← callPtr dn fp fnType #[(a.ty, v)] loc
     -- `__builtin_va_arg_pack()` as the last argument: the variadic
     -- arguments of the enclosing function's call are passed in its place.
     let (args, pack) := match args.back? with
@@ -2333,15 +2478,20 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     let (vs, st, _) ← evalOperands dn loc (#[fn] ++ args)
     -- Passing a missing value uses it (C11 6.9.1p12), even as a variadic
     -- argument the callee never reads.
+    -- So does passing a pointer to a dead object (C17 6.2.4p2).
     for h : i in [0:args.size] do
       if vs[i + 1]? == some .missing then
         ub "no-return-value" args[i].loc "use of the value of a function that returned without one"
+      checkLiveValue (vs[i + 1]?.getD .void) args[i].loc "passing"
     -- A sequence point before the call (C11 6.5.2.2p10).
     settle st
     let fp ← asPtr vs[0]! loc
     let argVals := (args.map (·.ty)).zip (vs.extract 1 vs.size)
     let fr := (← get).frame
     let argVals := if pack then argVals ++ fr.varargs else argVals
+    -- The forwarded arguments are passed again: each is used.
+    if pack then
+      for (_, v) in fr.varargs do checkLiveValue v loc "passing"
     callPtr dn fp fnType argVals loc
   | .builtin b args n fe => builtin dn b args n fe loc
   | .vaArg ap =>
@@ -2441,6 +2591,7 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
         let q ← asPtr old loc
         let i ← forceInt rs[1]!.v none loc
         let w := 8 * (← tgt).pointer.size
+        checkLivePtr q loc "arithmetic on"
         let addr := toBits w ((← ptrAddress q : Int) + (if sub then -i else i) * sz)
         pure (.ptr (← intToPtr addr))
       | .intPtrAdd sz _ =>
@@ -2461,6 +2612,8 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     -- The desired value is used whether or not it is stored (C11 6.9.1p12).
     if rs[2]!.v == .missing then
       ub "no-return-value" d.loc "use of the value of a function that returned without one"
+    -- So is a pointer to a dead object (the buffer forms copy bytes).
+    if !buf then checkLiveValue rs[2]!.v d.loc "store of"
     let rd (lv : LVal) : M Value := if buf then readBytesLV lv loc else readLV lv loc
     let cur ← rd lv
     let expected ← rd elv
@@ -2588,6 +2741,9 @@ def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (n : String) (fe : Bool
     return .float r
   | .toIntegral op => toIntegral op fe vs[0]! loc
   | .memcpy =>
+    -- Its pointer arguments are passed as to the library's (with a count
+    -- of zero too); the bytes are only copied.
+    for h : i in [0:vs.size] do checkLiveValue vs[i] loc "passing"
     isolated (callLibc "memcpy" ((args.map (·.ty)).zip vs) loc)
   | .overflow op =>
     let x ← intArg 0
@@ -2612,6 +2768,7 @@ termination_by structural dn
 def callPtr (dn : Nat) (fp : Ptr) (fnType : FunType) (args : Array (QualType × Value)) (loc : SrcPos) :
     M Value := do
   let dn + 1 := dn | outOfDepth
+  checkLivePtr fp loc "call through"
   match fp with
   | .null => ub "null-dereference" loc "call through a null function pointer"
   | .addr id 0 .. =>
@@ -2813,8 +2970,14 @@ def runInit (dn : Nat) (lv : LVal) (steps : Array InitStep) (loc : SrcPos) : M U
     | _ => false
   let order ← chooseOrder values early (indeterminate := true)
   let mut vals : Array (Option Value) := Array.replicate steps.size none
+  -- A pointer value is checked to be alive when it is computed: its store
+  -- may come right then, before the evaluation of a later initialiser
+  -- frees what it points to (6.7.9p23), though the stores are made below.
   for i in order do
-    if early[i]! then vals := vals.set! i (some (← evalRV dn values[i]!))
+    if early[i]! then
+      let v ← evalRV dn values[i]!
+      checkLiveValue v values[i]!.loc "store of"
+      vals := vals.set! i (some v)
   for h : i in [0:steps.size] do
     match steps[i] with
     | .store path value =>
@@ -2823,8 +2986,11 @@ def runInit (dn : Nat) (lv : LVal) (steps : Array InitStep) (loc : SrcPos) : M U
       let sub := { (← subobject lv path loc) with repr := false, part := false }
       let v ← match vals[i]! with
         | some v => pure v
-        | none => evalRV dn value
-      let _ ← writeLV sub v value.loc (init := true)
+        | none => do
+          let v ← evalRV dn value
+          checkLiveValue v value.loc "store of"
+          pure v
+      let _ ← writeLV sub v value.loc (init := true) (checkLive := false)
     | .zero path =>
       let sub ← subobject lv path loc
       match sub.bf with
@@ -2859,20 +3025,29 @@ def runInit (dn : Nat) (lv : LVal) (steps : Array InitStep) (loc : SrcPos) : M U
 termination_by structural dn
 
 /-- A full expression (C11 6.8p4): a fresh access log; temporaries end
-with it. -/
-def fullExpr (dn : Nat) (e : Expr) : M Value := do
+with it. `use` is the statement's use of the value (a `return`'s), made
+while they are alive: a pointer into one (`f().a`) is not dead yet. -/
+def fullExpr (dn : Nat) (e : Expr) (use : Value → M Unit := fun _ => pure ()) : M Value := do
   let dn + 1 := dn | outOfDepth
   modify fun s => { s with log := #[] }
   let v ← evalRV dn e
+  use v
   let ts := (← get).temps
   for id in ts do killAlloc id
   modify fun s => { s with temps := #[], log := #[] }
   return v
 termination_by structural dn
 
+/-- A controlling expression's truth value, taken before the temporaries
+of the full expression end (`fullExpr`). -/
 def condition (dn : Nat) (e : Expr) : M Bool := do
   let dn + 1 := dn | outOfDepth
-  truthOfE e.ty.ty (← fullExpr dn e) e.loc
+  modify fun s => { s with log := #[] }
+  let b ← truthOfE e.ty.ty (← evalRV dn e) e.loc
+  let ts := (← get).temps
+  for id in ts do killAlloc id
+  modify fun s => { s with temps := #[], log := #[] }
+  return b
 termination_by structural dn
 
 def execSeq (dn : Nat) (body : Array Stmt) (start : Nat) : M Flow := do
@@ -2981,7 +3156,9 @@ def exec (dn : Nat) (st : Stmt) : M Flow := do
   | .continue => return .cont
   | .ret none => return .ret .void
   | .ret (some e) =>
-    let v ← fullExpr dn e
+    -- Returning a pointer to a dead object uses it (C17 6.2.4p2); a
+    -- pointer to this function's own objects is still alive here.
+    let v ← fullExpr dn e (checkLiveValue · e.loc "return of")
     -- Returning the value of a call that reached its callee's `}` uses
     -- it (C11 6.9.1p12, 6.8.6.4p3), whatever this function's caller then
     -- does with the result.
