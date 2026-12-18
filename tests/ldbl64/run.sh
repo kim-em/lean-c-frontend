@@ -93,6 +93,13 @@ for p in "$ROOT"/tests/ldbl64/progs/*.c; do
   if ! "$GCC" -mlong-double-64 -O0 -w -o "$WORK/p" "$p" -lm 2> "$WORK/err"; then
     bad "$n: gcc -mlong-double-64 rejects it: $(head -1 "$WORK/err")"; continue
   fi
+  # GCC's output is the reference only if it calls none of the C library's
+  # long double math functions, which take the x87 format (see roundings/).
+  "$GCC" -mlong-double-64 -O0 -w -c -o "$WORK/p.o" "$p"
+  if l=$(nm -u "$WORK/p.o" | grep -Eo '(round|floor|ceil|trunc|rint|nearbyint|fabs|copysign)l$'); then
+    bad "$n: GCC calls the C library's x87 $(paste -sd, - <<< "$l"), so its output is no reference (see roundings/)"
+    continue
+  fi
   st=$("${RUNPROG[@]}" "$WORK/p" "$WORK/gcc.out")
   for cpp in internal external; do
     timeout 300 "$BIN" -mlong-double-64 --cc="$GCC" --cpp=$cpp -w --run "$p" > "$WORK/run.out" 2> "$WORK/run.err"
