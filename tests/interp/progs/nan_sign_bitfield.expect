@@ -1,0 +1,4 @@
+exit 0
+"nan\n"
+exit 0
+"-nan\n"

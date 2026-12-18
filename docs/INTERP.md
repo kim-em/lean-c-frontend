@@ -980,9 +980,33 @@ operands returns the first one quietened on x86-64, and on AArch64 the
 first signalling one quietened, else the first. A conversion between
 `float` and `double` keeps a NaN's sign and leading payload bits on both.
 The signs matter beyond NaNs: complex division's recovery reads them with
-`copysign`. `printf` of a NaN is a choice between `nan` and `-nan`,
-whatever its sign bit (where C fixes the sign, one more observation than
-glibc can print). An x87 `long double` object is 16 bytes: a store writes
+`copysign`.
+
+A floating value records whether its sign is one C leaves open
+(`Value.float`'s `signFree`, per part of a complex value): a NaN result
+of an operation with a free result (*Free floating results*) has it; the
+operations that keep a sign keep it (`-x`, `-z`, `conj`, a conversion
+between floating types, `creal`, `cimag`, `__real__`, `__imag__`,
+`__builtin_complex`), `copysign` gives its second operand's, and `fabs`
+fixes the sign; a copy keeps it. So a number can have it too
+(`copysign(1.0, 0.0 / 0.0)`), and passes it on (`copysign(NAN,
+copysign(1.0, 0.0 / 0.0))`). Stored, such a value's sign byte is
+unspecified (`MByte.unspec`, holding the sign computed), so a load,
+`memcpy`, a union, an aggregate copy, a copy by characters or a bit-field
+write that leaves the top bit of the byte keeps it, and a floating value
+read with an unspecified sign byte has it, a NaN or not. Where a free
+sign reaches a value that does not record it, it is lost
+(`IState.signLost`): an unspecified byte read as a number (an integer of
+more than one byte, a character's value, a bit-field, `memcmp`, an atomic
+compare-exchange), a number whose sign is free used by another operation
+(arithmetic, a comparison, a conversion to an integer type), and a static
+initialiser whose folding is free (its bytes are literal). `printf` of a
+NaN prints its sign bit, as glibc does (`nan` or `-nan`), but of one whose
+sign is free, and of every NaN once a free sign is lost, it is a choice
+between `nan` and `-nan` (decision 73b; `tests/interp/progs/nan_printf.c`,
+`nan_sign_*.c`). A number's sign is printed as computed, free or not:
+like every value computed from a free result, only the `floating:` line
+reports it. An x87 `long double` object is 16 bytes: a store writes
 the 10 of its pattern and 6 unspecified bytes (GCC's `fstpt` leaves them
 as they were), which the interpreter chooses zero; copying them observes
 nothing, but reading one's value (as an integer, a character's value or
@@ -1039,7 +1063,9 @@ the ABI the frontend models) fixes the bits of every other NaN:
   `0xfff8000000000000` on x86-64. A byte
   read of it gives those bits; the run's `floating:` line names the first
   such operation, so a reader of the report knows that another permitted
-  NaN could have other bytes.
+  NaN could have other bytes. Its bytes and its payload are not explored;
+  of its sign only `printf`'s is, as for every NaN once the sign is lost
+  (*Floating point*: a static initialiser's bytes are literal).
 
 Tests: `tests/interp/progs/nan_bytes.c` (the bytes of fixed NaNs of
 every type against GCC; also run against `gcc -mlong-double-64` by

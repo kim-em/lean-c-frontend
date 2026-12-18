@@ -28,7 +28,7 @@ def intT := QualType.ofType (.int .int)
 def longT := QualType.ofType (.int .long)
 def uintT := QualType.ofType (.int .uint)
 def dblT := QualType.ofType (.float .double)
-def dbl (x : Int) : Value := .float (FloatBits.ofInt .binary64 x)
+def dbl (x : Int) : Value := .float (FloatBits.ofInt .binary64 x) false
 /-- Bit patterns written as numbers are binary64 ones. -/
 local instance : OfNat FloatBits n := ⟨.binary64 (BitVec.ofNat 64 n)⟩
 
@@ -62,12 +62,12 @@ def printfFormatting : List TestCase :=
    check "wrong argument type" ((printf "%d" #[(dblT, dbl 1)]).startsWith "stopped: ub printf-format"),
    check "missing argument" ((printf "%d %d" #[(intT, .int 1)]).startsWith "stopped: ub printf-format"),
    check "%n is unsupported" ((printf "%n" #[]).startsWith "stopped: unsupported printf-conversion"),
-   checkEq "%a" (printf "%a|%.0a|%A|%#.0a|%010a|%+.2a" #[(dblT, .float 0x3FF8000000000000),
-     (dblT, .float 0x3FF8000000000000), (dblT, .float 0x3FF8000000000000), (dblT, dbl 1),
+   checkEq "%a" (printf "%a|%.0a|%A|%#.0a|%010a|%+.2a" #[(dblT, .float 0x3FF8000000000000 false),
+     (dblT, .float 0x3FF8000000000000 false), (dblT, .float 0x3FF8000000000000 false), (dblT, dbl 1),
      (dblT, dbl 0), (dblT, dbl (-2))]) "0x1.8p+0|0x2p+0|0X1.8P+0|0x1.p+0|0x00000p+0|-0x1.00p+1",
-   checkEq "%a of subnormals, and ties to even" (printf "%a %.1a %.1a %.1a" #[(dblT, .float 1),
-     (dblT, .float 0x3FF0800000000000), (dblT, .float 0x3FF1800000000000),
-     (dblT, .float 0x7FEFFFFFFFFFFFFF)]) "0x0.0000000000001p-1022 0x1.0p+0 0x1.2p+0 0x2.0p+1023"]
+   checkEq "%a of subnormals, and ties to even" (printf "%a %.1a %.1a %.1a" #[(dblT, .float 1 false),
+     (dblT, .float 0x3FF0800000000000 false), (dblT, .float 0x3FF1800000000000 false),
+     (dblT, .float 0x7FEFFFFFFFFFFFFF false)]) "0x0.0000000000001p-1022 0x1.0p+0 0x1.2p+0 0x2.0p+1023"]
 
 def suites : List (String × List TestCase) :=
   [("interpreter exploration", exploration), ("interpreter representations", representations),

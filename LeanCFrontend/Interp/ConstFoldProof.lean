@@ -1068,7 +1068,7 @@ theorem planOK_node1 (Γ : Check.Env) (e x : Expr) (wx w : Value)
 
 /-- A floating constant (the operand of a cast to an integer type). -/
 theorem evals_float (Γ : Check.Env) (b : FloatBits) (X : QualType) (c : ValueCat) (l : SrcPos) :
-    Evals Γ (.mk (.floatConst b) X c l) (.float b) := by
+    Evals Γ (.mk (.floatConst b) X c l) (.float b false) := by
   intro dn s _ _ hdn hf
   have := sz_pos (.mk (.floatConst b) X c l)
   obtain ⟨d, rfl⟩ : ∃ d, dn = d + 1 := ⟨dn - 1, by omega⟩
@@ -1077,7 +1077,7 @@ theorem evals_float (Γ : Check.Env) (b : FloatBits) (X : QualType) (c : ValueCa
   simp only [bind_apply, tick_ok s (by omega), get_apply, Expr.node, pure_apply]
 
 theorem planOK_float (Γ : Check.Env) (b : FloatBits) (X : QualType) (c : ValueCat) (l : SrcPos) :
-    PlanOK Γ (.mk (.floatConst b) X c l) (.float b) :=
+    PlanOK Γ (.mk (.floatConst b) X c l) (.float b false) :=
   planOK_leaf Γ _ _ rfl (evals_float Γ b X c l) (fun P => by rw [mayCall]; rfl)
     (fun cs => by rw [touchesUnion]; rfl)
 
@@ -1322,11 +1322,11 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
                 simp [runtimeFloatConv, Expr.node, hTf]
               split at h
               · rename_i fk hXty
-                refine ⟨.float b, evals_float Γ b X c l, planOK_float Γ b X c l, fun s hpr htg => ?_⟩
+                refine ⟨.float b false, evals_float Γ b X c l, planOK_float Γ b X c l, fun s hpr htg => ?_⟩
                 simp only [cv, hrt, Bool.false_eq_true, ↓reduceIte, Expr.ty]; rw [hXty]
                 exact convert_float fk T.ty kt b v loc s (by rw [hpr]; exact hkt) (by rw [htg]; exact h)
               · rename_i fk hXty
-                refine ⟨.float b, evals_float Γ b X c l, planOK_float Γ b X c l, fun s hpr htg => ?_⟩
+                refine ⟨.float b false, evals_float Γ b X c l, planOK_float Γ b X c l, fun s hpr htg => ?_⟩
                 simp only [cv, hrt, Bool.false_eq_true, ↓reduceIte, Expr.ty]; rw [hXty]
                 exact convert_float fk T.ty kt b v loc s (by rw [hpr]; exact hkt) (by rw [htg]; exact h)
               · simp at h
