@@ -134,10 +134,16 @@ partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
   | .paren e ls => .paren (expr f e) ls
   | .sizeofExpr o v => .sizeofExpr (expr f o) (expr f v)
   | .offsetof t ds xs v => .offsetof t ds (xs.map (expr f)) (expr f v)
-  | .typesCompatible a b v => .typesCompatible a b (expr f v)
+  | .typesCompatible a b ab bb v =>
+    .typesCompatible a b (ab.map fun (n, x) => (n, expr f x)) (bb.map fun (n, x) => (n, expr f x)) (expr f v)
   | .generic c x ts os i => .generic (expr f c) (expr f x) ts (os.map (expr f)) i
   | .builtinCall n as un l => .builtinCall n (as.map (expr f)) (un.map (expr f))
-    (match l with | .expansion v => .expansion (expr f v) | l => l)
+    (match l with
+      | .expansion v => .expansion (expr f v)
+      -- The function called, as a reference to it (`expr`) is renamed.
+      | .libCall (.global s none) d c => .libCall ((f.retarget s).getD (.global (f.sym s) none)) d c
+      | .libCall (.global s n) d c => .libCall (.global (f.sym s) n) d c
+      | l => l)
   | .atomicCompound o l r v => .atomicCompound o (expr f l) (r.map (expr f)) (expr f v)
   | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (expr f o) (expr f sz) ev
   | .var (.global s n) => .var (.global (f.sym s) n)
@@ -477,7 +483,9 @@ def resolveSymbols : ElabM Unit := do
   -- only through their key, so renaming the object is enough for them.
   globals := globals.map fun g => { g with init := g.init.map fixInit }
   functions := functions.map fun fd =>
-    { fd with body := fd.body.map fun b => { b with body := Symbols.Typed.stmt f b.body } }
+    { fd with body := fd.body.map fun b =>
+        { b with body := Symbols.Typed.stmt f b.body,
+                 typeofOperands := b.typeofOperands.map (Symbols.Typed.expr f) } }
   -- What `elaborateFull` reports (`FoldRecord`) refers to the final
   -- symbols too.
   let folds := folds.map fun (e, v) => (Symbols.expr f e, v)
@@ -507,7 +515,8 @@ def resolveSymbols : ElabM Unit := do
   if !dropF.isEmpty then
     sharedFunctions := (functions.zipIdx.filter fun (_, i) => dropF.contains i).map (·.1)
     functions := (functions.zipIdx.filter fun (_, i) => !dropF.contains i).map (·.1)
+  let typeofOperands := (← get).typeofOperands.map (·.map (Symbols.Typed.expr f))
   set { (← get) with globals, functions, strings, fresh, folds, constants, sharedGlobals, sharedFunctions,
-                     typedInits := keptTypedInits, sharedTypedInits }
+                     typedInits := keptTypedInits, sharedTypedInits, typeofOperands }
 
 end LeanCFrontend.Elab

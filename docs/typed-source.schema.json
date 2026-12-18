@@ -2113,6 +2113,44 @@
             "b": {
               "$ref": "#/$defs/typeRef"
             },
+            "aBounds": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "bound": {
+                    "type": "string"
+                  },
+                  "size": {
+                    "$ref": "#/$defs/expr"
+                  }
+                },
+                "required": [
+                  "bound",
+                  "size"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "bBounds": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "bound": {
+                    "type": "string"
+                  },
+                  "size": {
+                    "$ref": "#/$defs/expr"
+                  }
+                },
+                "required": [
+                  "bound",
+                  "size"
+                ],
+                "additionalProperties": false
+              }
+            },
             "value": {
               "$ref": "#/$defs/expr"
             }
@@ -2125,10 +2163,12 @@
             "span",
             "a",
             "b",
+            "aBounds",
+            "bBounds",
             "value"
           ],
           "additionalProperties": false,
-          "description": "ExprNode.typesCompatible: __builtin_types_compatible_p as written, its two types and the int constant 1 or 0, which lowering gives."
+          "description": "ExprNode.typesCompatible: __builtin_types_compatible_p as written, its two types, the hidden bounds of each (name and size expression, not evaluated) and the int constant 1 or 0, which lowering gives."
         },
         {
           "type": "object",
@@ -2240,8 +2280,8 @@
                     "kind": {
                       "const": "libCall"
                     },
-                    "symbol": {
-                      "type": "string"
+                    "fn": {
+                      "$ref": "#/$defs/varRef"
                     },
                     "declared": {
                       "$ref": "#/$defs/funType"
@@ -2252,7 +2292,7 @@
                   },
                   "required": [
                     "kind",
-                    "symbol",
+                    "fn",
                     "declared",
                     "called"
                   ],

@@ -529,6 +529,52 @@ def typeofUnevaluated : TestCase := asWritten "typeof operands not evaluated are
   else if inBody != #[#[some (.str "arith"), some (.str "var")]] then some "the body's operands"
   else none
 
+def typeofKeptSrc : String :=
+  "int g;\ntypeof(g) h;\n" ++
+  "int f(int n) { return _Generic(n, int: 0, default: (typeof(n + 3))4) + " ++
+  "__builtin_types_compatible_p(int[n + 1], int[n + 2]); }\n" ++
+  "int k(int n) { typeof((typeof(n)) n) x = 1; return x; }\n"
+
+def typeofKeptDecls : String :=
+  "object g external definition align 4 : int\n" ++
+  "object h external definition align 4 : int\n" ++
+  "function f external external definition : fn(int) -> int\n" ++
+  "function k external external definition : fn(int) -> int\n" ++
+  "body f (v1 : int)\n" ++
+  "  return (+.s32 0:int 1:int)\n" ++
+  "body k (v1 : int)\n" ++
+  "  (= v2 1:int)\n" ++
+  "  return v2\n" ++
+  "  locals v2 : int align 4\n"
+
+/-- The `typeof` operands of a function body, by function name. -/
+def bodyTypeofs (j : Json) (name : String) : Array (Array (String × Json)) :=
+  match (objects j).find? fun fs => field fs "name" == some (.str name) && (field fs "body").isSome with
+  | some fs => match field fs "body" >>= fun b => match b with | .obj o => field o "typeofOperands" | _ => none with
+    | some (.arr xs) => xs.filterMap fun (x : Json) => match x with | .obj o => some o | _ => none
+    | _ => #[]
+  | none => #[]
+
+def typeofKept : TestCase := asWritten
+    "typeof operands are resolved, kept with unevaluated expressions, in source order, with VLA bounds"
+    typeofKeptSrc typeofKeptDecls fun j =>
+  let top := match j with | .obj fs => fs | _ => #[]
+  let fileOps := match field top "typeofOperands" with
+    | some (.arr xs) => xs.filterMap fun (x : Json) => match x with | .obj o => some o | _ => none
+    | _ => #[]
+  let globalSym := fileOps[0]? >>= (field · "v") >>= fun (v : Json) => match v with
+    | .obj o => field o "symbol" | _ => none
+  let spanFirst (o : Array (String × Json)) : Int := match field o "span" with
+    | some (.arr #[.num a, _]) => a | _ => 0
+  let kOps := bodyTypeofs j "k"
+  let tc := (ofKind j "typesCompatible")[0]?
+  let nBounds (k : String) := match tc >>= (field · k) with | some (.arr xs) => xs.size | _ => 0
+  if globalSym != some (.str "g") then some "the file-scope operand does not name the symbol g"
+  else if (bodyTypeofs j "f").size != 1 then some "the operand in the unselected association is not kept"
+  else if kOps.size != 2 || spanFirst kOps[0]! > spanFirst kOps[1]! then some "the operands are not in source order"
+  else if nBounds "aBounds" != 1 || nBounds "bBounds" != 1 then some "the bounds of types_compatible_p's types"
+  else none
+
 def offsetofSrc : String :=
   "struct S { int a; struct { char c[4]; }; };\n" ++
   "unsigned long f(void) { return __builtin_offsetof(struct S, c[2]) + __builtin_types_compatible_p(int, const int); }\n"
@@ -557,6 +603,22 @@ def offsetofNodes : TestCase := asWritten "offsetof and types_compatible_p are k
     else if (field t "a").isNone || (field t "b").isNone then some "the types"
     else none
   | _, _ => some "no offsetof or typesCompatible node"
+
+def expectFenvSrc : String :=
+  "#pragma STDC FENV_ACCESS ON\nlong f(void) { return __builtin_expect(1.0, 0); }\n"
+
+/-- As the elaborator before the split (`main-6e0f9ab --emit=decls`). -/
+def expectFenvDecls : String :=
+  "function f external external definition : fn() -> long\n" ++
+  "body f ()\n" ++
+  "  return ((long).fenv f4607182418800017408:double)\n"
+
+def expectFenv : TestCase := asWritten
+    "under FENV_ACCESS, __builtin_expect's conversion of a floating constant is flagged"
+    expectFenvSrc expectFenvDecls fun j =>
+  match (ofKind j "builtinCall")[0]? >>= (field · "lowering") with
+  | some (.obj l) => if field l "fenvAccess" == some (.bool true) then none else some "the lowering's flag"
+  | _ => some "no builtin call"
 
 def genericSrc : String :=
   "int f(int n) { return _Generic(n, long: (char *) \"l\", default: 2, int: n + 1); }\n"
@@ -614,6 +676,26 @@ def nanPayloads : TestCase := asWritten "the payload strings of __builtin_nan ar
   if calls.size != 2 then some s!"the builtin calls: {calls.size}"
   else if payloads.any (!·) then some "a payload string is missing"
   else none
+
+/-- `encodeChecked` refuses a builtin call's floating constant whose
+format is not its type's, as it refuses a floating constant's. -/
+def builtinFloatFormat : TestCase :=
+  { name := "the typed JSON refuses a builtin call's constant of another format",
+    run := pure <| match typeSource env nanSrc with
+      | .error _ => some "does not type"
+      | .ok t =>
+        let p := t.program
+        let dbl : Ast.QualType := .ofType (.float .double)
+        let call (b : Ast.FloatBits) : TypedSource.Expr :=
+          .mk (.builtinCall "__builtin_nan" #[] #[] (.floatConst b)) dbl .rvalue default {}
+        let withBody (b : Ast.FloatBits) : TypedSource.Program :=
+          { p with functions := p.functions.map fun fd => { fd with body := fd.body.map fun fb =>
+              { fb with body := .block #[] #[.ret (some (call b))] } } }
+        if (TypedSource.JsonCodec.encodeChecked (withBody (.binary64 0x7ff8000000000000))).toOption.isNone then
+          some "a constant of the type's format is refused"
+        else if (TypedSource.JsonCodec.encodeChecked (withBody (.binary32 0x7fc00000))).toOption.isSome then
+          some "a binary32 constant of type double is encoded"
+        else none }
 
 def atomicCompoundSrc : String :=
   "_Atomic int a; _Atomic long double d; int f(int n) { a += n; d *= 2; return a++; }\n"
@@ -717,7 +799,7 @@ example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts
 def suites : List (String × List TestCase) :=
   [("typed source tree", [parens, spans, sizeofOperands, constructs, typedefNames, roundTrip, ownFormat,
       lowers, noLoweringDiagnostics, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
-      traversals, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, offsetofNodes, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicBuiltins,
+      traversals, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicBuiltins,
       sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce])]
 
 end LeanCFrontendTests.TypedSourceTests

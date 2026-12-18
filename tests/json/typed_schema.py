@@ -176,7 +176,7 @@ def derive(ast):
         low("intConst", value={"$ref": "#/$defs/int"}),
         low("floatConst", bits=copy.deepcopy(next(
             a for a in alts if a["properties"]["kind"]["const"] == "floatConst")["properties"]["bits"])),
-        low("libCall", symbol={"type": "string"}, declared=funt, called=funt),
+        low("libCall", fn={"$ref": "#/$defs/varRef"}, declared=funt, called=funt),
         low("expansion", value=ex)],
         "description": ("TypedSource.BuiltinLowering: what the call lowers to, as typing chose it: "
                         "the first argument, or its conversion; an integer or floating constant; a "
@@ -208,9 +208,14 @@ def derive(ast):
                                      "member indices that reach it, an index with its value), the "
                                      "index expressions in order, and the offset, a size_t "
                                      "constant, which lowering gives.")))
-    alts.insert(5, dict(expr_alt("typesCompatible", a=tref, b=tref, value=ex),
+    tc_bounds = {"type": "array", "items": {
+        "type": "object", "properties": {"bound": {"type": "string"}, "size": ex},
+        "required": ["bound", "size"], "additionalProperties": False}}
+    alts.insert(5, dict(expr_alt("typesCompatible", a=tref, b=tref, aBounds=tc_bounds, bBounds=tc_bounds,
+                                 value=ex),
                         description=("ExprNode.typesCompatible: __builtin_types_compatible_p as "
-                                     "written, its two types and the int constant 1 or 0, which "
+                                     "written, its two types, the hidden bounds of each (name and "
+                                     "size expression, not evaluated) and the int constant 1 or 0, which "
                                      "lowering gives.")))
     # A compound assignment, increment or decrement of an atomic object.
     alts.insert(7, dict(expr_alt("atomicCompound", op={"type": "string"}, lhs=ex,

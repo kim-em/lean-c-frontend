@@ -383,8 +383,10 @@ structure State where
   pendingBounds : Array (String × TypedSource.Expr × SrcPos) := #[]
   /-- The operands of `typeof` typed so far that are not evaluated, in
   source order (`TypedSource.FunctionBody.typeofOperands`,
-  `TypedSource.Program.typeofOperands`). -/
-  typeofOperands : Array TypedSource.Expr := #[]
+  `TypedSource.Program.typeofOperands`): each entry is reserved before its
+  operand is typed, so that an operand comes before those inside it, and
+  is `none` for an operand that is evaluated after all. -/
+  typeofOperands : Array (Option TypedSource.Expr) := #[]
   /-- The positions of the `[*]` array declarators elaborated so far in
   the parameter being elaborated (`funParams`, `ParamInfo.stars`), which a
   definition's own parameters may not have anywhere (6.7.6.2p4). -/
@@ -576,7 +578,9 @@ state `s1`, and the source-only storage with what it made
 from `TypedSource.sourceIdBase` on (in `r` and in what is kept), the string
 literals, objects with static storage and functions, and the automatic
 objects of the current function. -/
-def State.keepSourceOnly (s0 s1 : State) (r : AExpr) : AExpr × TypedSource.SourceOnly :=
+def State.keepSourceOnly (s0 s1 : State) (r : AExpr) : AExpr × TypedSource.SourceOnly × Array (Option AExpr) :=
+  -- The `typeof` operands typed since `s0`, kept with `r`.
+  let typeofs := s1.typeofOperands.extract s0.typeofOperands.size s1.typeofOperands.size
   let so := s1.sourceOnly
   let (nc0, nc1, ne0, ne1) := (s0.composites.size, s1.composites.size, s0.enums.size, s1.enums.size)
   let l0 := (s0.fn.map (·.locals.size)).getD 0
@@ -584,7 +588,7 @@ def State.keepSourceOnly (s0 s1 : State) (r : AExpr) : AExpr × TypedSource.Sour
     | some c => c.locals.extract l0 c.locals.size
     | none => #[]
   if nc1 == nc0 && ne1 == ne0 && s1.strings.size == s0.strings.size && s1.globals.size == s0.globals.size
-      && s1.functions.size == s0.functions.size && ls.isEmpty then (r, so) else
+      && s1.functions.size == s0.functions.size && ls.isEmpty then (r, so, typeofs) else
   let cb := TypedSource.sourceIdBase + so.composites.size
   let eb := TypedSource.sourceIdBase + so.enums.size
   let m : TypedSource.IdMap :=
@@ -608,7 +612,7 @@ def State.keepSourceOnly (s0 s1 : State) (r : AExpr) : AExpr × TypedSource.Sour
         fun i => (s1.typedInits[i]?).map m.staticInit,
       functions := so.functions ++ (s1.functions.extract s0.functions.size s1.functions.size).map m.functionDecl,
       locals := so.locals ++ ls.map m.localVar }
-  (m.expr r, so)
+  (m.expr r, so, typeofs.map (·.map m.expr))
 
 /-- `x`'s result, an expression typed and checked, but not evaluated,
 whose objects are not part of the program (and what else `x` gives), with the state then restored
@@ -622,8 +626,10 @@ def typedOnlyWith (x : ElabM (AExpr × β)) : ElabM (AExpr × β) := do
   try
     let (r, b) ← x
     let s1 ← get
-    let (r, so) := s.keepSourceOnly s1 r
-    set { s.withDiagnosticsOf s1 with sourceFresh := s1.sourceFresh, sourceOnly := so }
+    let (r, so, typeofs) := s.keepSourceOnly s1 r
+    -- The `typeof` operands in `r` are kept, as `r` is.
+    set { s.withDiagnosticsOf s1 with sourceFresh := s1.sourceFresh, sourceOnly := so,
+                                      typeofOperands := s.typeofOperands ++ typeofs }
     return (r, b)
   catch e =>
     let s1 ← get

@@ -4494,8 +4494,11 @@ constructors, with the same fields and meaning, and in addition:
   `index value`, with its value), the typed index expressions in order,
   and `value`, the offset, a `size_t` constant, whose type, category and
   position the node has;
-- `typesCompatible (a b value)`: `__builtin_types_compatible_p` as
-  written: its two types and `value`, the `int` constant 1 or 0, whose
+- `typesCompatible (a b aBounds bBounds value)`:
+  `__builtin_types_compatible_p` as written: its two types, the hidden
+  bounds of the variable length array declarators of each (name and size
+  expression, typed, not evaluated; an empty name for a variably modified
+  `typeof` operand), and `value`, the `int` constant 1 or 0, whose
   type, category and position the node has;
 - `vlaSizeofExpr (operand size evaluate)`: `sizeof` of an expression of
   variable length array type, with the operand as written (typed), the
@@ -4520,7 +4523,7 @@ constructors, with the same fields and meaning, and in addition:
   to (`BuiltinLowering`): `arg`, the first argument, possibly converted
   (`conv`, with the conversion's kind and flags, `__builtin_expect`'s);
   `intConst` and `floatConst`, a constant; `libCall`, the call of the
-  library function `symbol` with the arguments, `declared` being the type
+  library function `fn` (a reference to it) with the arguments, `declared` being the type
   of its declaration and `called` the builtin's prototype (through a
   pointer to `called` when `declared` has none); and `expansion`, the
   expression typing made (the atomic builtins). Lowering builds the
@@ -4711,12 +4714,13 @@ which `tests/json/run.sh` checks is up to date):
 - the kind `builtinCall`, with members `name`, `args`, `unevaluated` and
   `lowering`, an object of `kind` `arg`, `conv` (with `convKind`,
   `fromCast` and `fenvAccess`), `intConst` (with `value`), `floatConst`
-  (with `bits`), `libCall` (with `symbol`, `declared` and `called`) or
+  (with `bits`), `libCall` (with `fn`, a variable reference, `declared` and `called`) or
   `expansion` (with `value`);
 - the kind `offsetof`, with members `operand` (the type), `designators`
   (each `kind` `member` with `name` and `path`, of `composite` and
   `index`, or `kind` `index` with `value`), `indices` and `value`, and
-  the kind `typesCompatible`, with members `a`, `b` and `value`;
+  the kind `typesCompatible`, with members `a`, `b`, `aBounds` and
+  `bBounds` (each an array of `bound` and `size`) and `value`;
 - the kind `atomicCompound`, with members `op`, `lhs`, `rhs` (`null` for
   `++` and `--`) and `value`;
 - the kind `generic`, with members `control`, `associations` (each with

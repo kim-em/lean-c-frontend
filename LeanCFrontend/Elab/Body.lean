@@ -139,7 +139,7 @@ def expectCall (n : String) (a b v : AExpr) : AExpr :=
 function `name` with the prototype `ft` (`externFunction`), at `pos`. -/
 def libCallE (n name : String) (ft : FunType) (xs : Array AExpr) (pos : SrcPos) : ElabM AExpr := do
   let (sym, declared) ← externFunction name "libc" ft pos "unsupported.builtin" (byName := true)
-  return builtinCallE n xs #[] (.libCall sym declared ft) (externCallType declared ft).ret .rvalue pos
+  return builtinCallE n xs #[] (.libCall (.global sym) declared ft) (externCallType declared ft).ret .rvalue pos
 
 /-! ## Variable length array bounds -/
 
@@ -632,11 +632,12 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     return afterBounds pre (mkE (.vaArg ap) t.unqualNonAtomic .rvalue l.pos) l.pos
   | .offsetof l tn path => offsetof l.pos tn path
   | .typesCompatible l a b =>
-    let (a, _) ← withBounds (elabTypeName (hooks ()) a)
-    let (b, _) ← withBounds (elabTypeName (hooks ()) b)
+    -- The bounds are kept, not evaluated.
+    let (a, ab) ← withBounds (elabTypeName (hooks ()) a)
+    let (b, bb) ← withBounds (elabTypeName (hooks ()) b)
     let r := compatibleType (← get) a.ty b.ty
     let v := intConstE (if r then 1 else 0) .int l.pos
-    return mkE (.typesCompatible a b v) v.ty v.cat v.loc
+    return mkE (.typesCompatible a b (ab.map fun (n, x, _) => (n, x)) (bb.map fun (n, x, _) => (n, x)) v) v.ty v.cat v.loc
   | .extension _ x => elabRaw x
   | .realImag l imag x => complexPart l.pos imag x
 
@@ -4512,7 +4513,7 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
       throw e
     let typeofs := (← get).typeofOperands
     modify fun st => { st with fn := none, typeofOperands := typeofs0 }
-    pure { r with typeofOperands := typeofs }
+    pure { r with typeofOperands := typeofs.filterMap id }
   modify fun st => { st with functions := st.functions.modify idx ({ · with body := some body }) }
 
 partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declared) (f : Syntax.FunctionDef) :

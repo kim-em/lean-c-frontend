@@ -85,12 +85,12 @@ inductive BuiltinLowering where
   /-- The floating constant `bits` (`__builtin_inf`, `__builtin_nan` and
   their variants). -/
   | floatConst (bits : FloatBits)
-  /-- A call, with the arguments, of the library function `symbol`, whose
+  /-- A call, with the arguments, of the library function `fn`, whose
   declaration has the type `declared`, with the builtin's prototype
   `called`; through a pointer to `called` when `declared` has no
   prototype, so that the arguments are passed as its parameters (the
   libc string and memory builtins and the object size checking ones). -/
-  | libCall (symbol : String) (declared called : FunType)
+  | libCall (fn : VarRef) (declared called : FunType)
   /-- The expression typing made, `value` (the atomic builtins). -/
   | expansion (value : Expr)
   deriving Repr, BEq
@@ -113,10 +113,13 @@ inductive ExprNode where
   `size_t`, whose type, category and position the node has. Lowering
   gives `value`. -/
   | offsetof (type : QualType) (designators : Array OffsetofDesignator) (indices : Array Expr) (value : Expr)
-  /-- `__builtin_types_compatible_p (a, b)` as written: the two types and
+  /-- `__builtin_types_compatible_p (a, b)` as written: the two types, the
+  hidden bounds of the variable length array declarators of each (each
+  bound's name and its size expression, typed and not evaluated; an empty
+  name for the operand of a `typeof` of variably modified type), and
   `value`, the result, the `int` constant 1 or 0, whose type, category and
   position the node has. Lowering gives `value`. -/
-  | typesCompatible (a b : QualType) (value : Expr)
+  | typesCompatible (a b : QualType) (aBounds bBounds : Array (String × Expr)) (value : Expr)
   /-- A generic selection (C11 6.5.1.1) as written: the controlling
   expression (typed, without lvalue conversion, not evaluated), the
   selected association's expression `selected`, whose type, category and
@@ -357,9 +360,9 @@ def builtinValue (l : BuiltinLowering) (args : Array Expr) (ty : QualType) (cat 
     .mk (.conv k (args[0]?.getD (.mk (.intConst 0) ty cat loc span)) f fa) ty cat loc span
   | .intConst v => .mk (.intConst v) ty cat loc span
   | .floatConst b => .mk (.floatConst b) ty cat loc span
-  | .libCall sym declared called =>
+  | .libCall fn declared called =>
     let fty : QualType := .ofType (.function declared)
-    let fe : Expr := .mk (.conv .functionDecay (.mk (.var (.global sym)) fty .lvalue loc {}) false false)
+    let fe : Expr := .mk (.conv .functionDecay (.mk (.var fn) fty .lvalue loc {}) false false)
       (.ofType (.pointer fty)) .rvalue loc {}
     let fe := if declared.prototyped then fe else
       .mk (.conv .pointerToPointer fe true false) (.ofType (.pointer (.ofType (.function called)))) .rvalue loc {}
@@ -375,7 +378,7 @@ def unparen : Expr → Expr
   | .mk (.paren x _) _ _ _ _ => x.unparen
   | .mk (.sizeofExpr _ v) _ _ _ _ => v.unparen
   | .mk (.offsetof _ _ _ v) _ _ _ _ => v.unparen
-  | .mk (.typesCompatible _ _ v) _ _ _ _ => v.unparen
+  | .mk (.typesCompatible _ _ _ _ v) _ _ _ _ => v.unparen
   | .mk (.generic _ x _ _ _) _ _ _ _ => x.unparen
   | e@(.mk (.builtinCall _ as _ (.arg none)) _ _ _ _) =>
     if h : 0 < as.size then as[0].unparen else e

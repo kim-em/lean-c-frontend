@@ -80,6 +80,7 @@ partial def wExpr : Expr → EncM Unit
     match node with
     | .floatConst v => noteFloat ty [v] loc
     | .complexConst re im => noteFloat ty [re, im] loc
+    | .builtinCall _ _ _ (.floatConst v) => noteFloat ty [v] loc
     | _ => pure ()
     kindObj (nodeKind node); key "type"; typeRef ty; key "cat"; wEnum cat; key "loc"; wPos loc
     key "span"; wSpan sp
@@ -108,7 +109,10 @@ partial def wNode (n : ExprNode) : EncM Unit := do
         close
       | .index i => do kindObj "index"; key "value"; wInt i; close
     key "indices"; wArr xs wExpr; e "value" v
-  | .typesCompatible a b v => do key "a"; typeRef a; key "b"; typeRef b; e "value" v
+  | .typesCompatible a b ab bb v => do
+    let bounds (k : String) (bs : Array (String × Expr)) : EncM Unit := do
+      key k; wArr bs fun (n, x) => do openObj "bound"; wStr n; key "size"; wExpr x; close
+    key "a"; typeRef a; key "b"; typeRef b; bounds "aBounds" ab; bounds "bBounds" bb; e "value" v
   | .generic c x ts os i => do
     e "control" c
     -- Each association in order, the selected one at `i`.
@@ -125,8 +129,8 @@ partial def wNode (n : ExprNode) : EncM Unit := do
       kindObj "conv"; key "convKind"; wEnum k; key "fromCast"; wBool c; key "fenvAccess"; wBool fe; close
     | .intConst v => do kindObj "intConst"; key "value"; wInt v; close
     | .floatConst b => do kindObj "floatConst"; key "bits"; wFloatBits b; close
-    | .libCall s d c => do
-      kindObj "libCall"; key "symbol"; wStr s; key "declared"; funType d; key "called"; funType c; close
+    | .libCall v d c => do
+      kindObj "libCall"; key "fn"; wVarRef v; key "declared"; funType d; key "called"; funType c; close
     | .expansion v => do kindObj "expansion"; key "value"; wExpr v; close
   | .atomicCompound o l r v => do key "op"; wStr o; e "lhs" l; key "rhs"; wOpt wExpr r; e "value" v
   | .vlaSizeofExpr o sz ev => do e "operand" o; e "size" sz; bool "evaluate" ev
@@ -381,7 +385,7 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "paren" => fields j "an expression" (ks #["e"])
     | "sizeofExpr" => fields j "an expression" (ks #["operand", "value"])
     | "offsetof" => fields j "an expression" (ks #["operand", "designators", "indices", "value"])
-    | "typesCompatible" => fields j "an expression" (ks #["a", "b", "value"])
+    | "typesCompatible" => fields j "an expression" (ks #["a", "b", "aBounds", "bBounds", "value"])
     | "vlaSizeofExpr" => fields j "an expression" (ks #["operand", "size", "evaluate"])
     | "var" => fields j "an expression" (ks #["v"])
     | "intConst" => fields j "an expression" (ks #["value"])
@@ -480,7 +484,12 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
     if xs.size != (ds.filter (· matches .index _)).size then
       within ".indices" (fail s!"{xs.size} index expressions for {(ds.filter (· matches .index _)).size} index designators")
     return .offsetof (← fld fs "operand" decTypeRef) ds xs (← e "value")
-  | "typesCompatible" => return .typesCompatible (← fld fs "a" decTypeRef) (← fld fs "b" decTypeRef) (← e "value")
+  | "typesCompatible" =>
+    let bound (j : Json) : DecM (String × Expr) := do
+      let fs ← fields j "a hidden bound" #["bound", "size"]
+      return (← fld fs "bound" decStr, ← fld fs "size" decExpr)
+    return .typesCompatible (← fld fs "a" decTypeRef) (← fld fs "b" decTypeRef)
+      (← fld fs "aBounds" (decArrayOf bound)) (← fld fs "bBounds" (decArrayOf bound)) (← e "value")
   | "vlaSizeofExpr" => return .vlaSizeofExpr (← e "operand") (← e "size") (← bool "evaluate")
   | "var" => return .var (← fld fs "v" decVarRef)
   | "intConst" => return .intConst (← fld fs "value" decInt)
@@ -573,8 +582,8 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
       | "floatConst" =>
         let fs ← fields j what #["kind", "bits"]; return .floatConst (← fld fs "bits" (decFloatBits ty))
       | "libCall" =>
-        let fs ← fields j what #["kind", "symbol", "declared", "called"]
-        return .libCall (← fld fs "symbol" decStr) (← fld fs "declared" decFunType) (← fld fs "called" decFunType)
+        let fs ← fields j what #["kind", "fn", "declared", "called"]
+        return .libCall (← fld fs "fn" decVarRef) (← fld fs "declared" decFunType) (← fld fs "called" decFunType)
       | "expansion" => let fs ← fields j what #["kind", "value"]; return .expansion (← fld fs "value" decExpr)
       | k => fail s!"unknown builtin lowering kind \"{k}\""
     return .builtinCall name args un (← fld fs "lowering" lowering)

@@ -182,7 +182,7 @@ the prototype `ft` if the program does not declare it,
 def externCall (name what : String) (ft : FunType) (args : Array AExpr) (pos : SrcPos)
     (inUseId : String := "unsupported.libatomic-name") (byName : Bool := false) : ElabM AExpr := do
   let (sym, declared) ← externFunction name what ft pos inUseId byName
-  return TypedSource.Expr.builtinValue (.libCall sym declared ft) args (externCallType declared ft).ret .rvalue pos {}
+  return TypedSource.Expr.builtinValue (.libCall (.global sym) declared ft) args (externCallType declared ft).ret .rvalue pos {}
 
 /-- A call of a generic `libatomic` function (`externCall`). -/
 def libatomicCall (name : String) (args : Array AExpr) (pos : SrcPos) : ElabM AExpr := do

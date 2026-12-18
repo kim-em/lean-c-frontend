@@ -1073,6 +1073,10 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
     | some (.typedef t) => return t.withWritten (some n)
     | _ => fail l.pos "decl.unknown-type" s!"unknown type name '{n}'"
   | .typeofExpr l unqual e =>
+    -- The operand's entry, reserved before the operands inside it
+    -- (`State.typeofOperands`).
+    let slot := (← get).typeofOperands.size
+    modify fun s => { s with typeofOperands := s.typeofOperands.push none }
     let x ← H.raw e
     -- C23 6.7.2.5p2; GCC rejects it in every dialect.
     if x.node matches .bitField .. then fail x.loc "expr.typeof-bitfield" "typeof applied to a bit-field"
@@ -1088,7 +1092,7 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
     if (← isVMM x.ty.ty) && !(x.node matches .var _) && !VLA.nullDesignator (x.toAst (← get).lowerCtx) then
       modify fun s => { s with pendingBounds := s.pendingBounds.push ("", x, l.pos) }
     else
-      modify fun s => { s with typeofOperands := s.typeofOperands.push x }
+      modify fun s => { s with typeofOperands := s.typeofOperands.set! slot (some x) }
     let xt ← operandType x
     return if unqual then unqualDeep xt else xt.withWritten none
   | .typeofType _ unqual tn =>

@@ -48,9 +48,9 @@ def lowerBuiltin (l : BuiltinLowering) (args : Array Ast.Expr) (ty : Ast.QualTyp
   | .arg (some (k, f, fa)) => .mk (.conv k (args[0]?.getD (.mk (.intConst 0) ty cat loc)) f fa) ty cat loc
   | .intConst v => .mk (.intConst v) ty cat loc
   | .floatConst b => .mk (.floatConst b) ty cat loc
-  | .libCall sym declared called =>
+  | .libCall fn declared called =>
     let fty : Ast.QualType := .ofType (.function declared)
-    let fe : Ast.Expr := .mk (.conv .functionDecay (.mk (.var (.global sym)) fty .lvalue loc) false false)
+    let fe : Ast.Expr := .mk (.conv .functionDecay (.mk (.var fn) fty .lvalue loc) false false)
       (.ofType (.pointer fty)) .rvalue loc
     let fe := if declared.prototyped then fe else
       .mk (.conv .pointerToPointer fe true false) (.ofType (.pointer (.ofType (.function called)))) .rvalue loc
@@ -183,7 +183,7 @@ def Expr.toAst (C : LowerCtx) : Expr → Ast.Expr
   | .mk (.paren x _) _ _ _ _ => (x.toAst C)
   | .mk (.sizeofExpr _ v) _ _ _ _ => (v.toAst C)
   | .mk (.offsetof _ _ _ v) _ _ _ _ => (v.toAst C)
-  | .mk (.typesCompatible _ _ v) _ _ _ _ => (v.toAst C)
+  | .mk (.typesCompatible _ _ _ _ v) _ _ _ _ => (v.toAst C)
   | .mk (.generic _ x _ _ _) _ _ _ _ => (x.toAst C)
   | .mk (.builtinCall _ _ _ (.expansion v)) _ _ _ _ => v.toAst C
   | .mk (.builtinCall _ as _ l) ty cat loc _ => lowerBuiltin l (as.attach.map fun ⟨x, _⟩ => x.toAst C) ty cat loc
@@ -199,7 +199,7 @@ def ExprNode.toAst (C : LowerCtx) (ty : Ast.QualType) : ExprNode → Ast.ExprNod
   | .paren x _ => (x.toAst C).node
   | .sizeofExpr _ v => (v.toAst C).node
   | .offsetof _ _ _ v => (v.toAst C).node
-  | .typesCompatible _ _ v => (v.toAst C).node
+  | .typesCompatible _ _ _ _ v => (v.toAst C).node
   | .generic _ x _ _ _ => (x.toAst C).node
   | .builtinCall _ _ _ (.expansion v) => (v.toAst C).node
   | .builtinCall _ as _ l => (lowerBuiltin l (as.attach.map fun ⟨x, _⟩ => x.toAst C) ty .rvalue default).node
@@ -497,7 +497,7 @@ partial def Expr.toAstConst : Expr → Ast.Expr
   | .mk (.paren x _) _ _ _ _ => x.toAstConst
   | .mk (.sizeofExpr _ v) _ _ _ _ => v.toAstConst
   | .mk (.offsetof _ _ _ v) _ _ _ _ => v.toAstConst
-  | .mk (.typesCompatible _ _ v) _ _ _ _ => v.toAstConst
+  | .mk (.typesCompatible _ _ _ _ v) _ _ _ _ => v.toAstConst
   | .mk (.generic _ x _ _ _) _ _ _ _ => x.toAstConst
   | .mk (.builtinCall _ _ _ (.expansion v)) _ _ _ _ => v.toAstConst
   | .mk (.builtinCall _ as _ l) ty cat loc _ => lowerBuiltin l (as.map Expr.toAstConst) ty cat loc
@@ -510,7 +510,7 @@ partial def ExprNode.toAstConst : ExprNode → Ast.ExprNode
   | .paren x _ => x.toAstConst.node
   | .sizeofExpr _ v => v.toAstConst.node
   | .offsetof _ _ _ v => v.toAstConst.node
-  | .typesCompatible _ _ v => v.toAstConst.node
+  | .typesCompatible _ _ _ _ v => v.toAstConst.node
   | .generic _ x _ _ _ => x.toAstConst.node
   | .builtinCall _ _ _ (.expansion v) => v.toAstConst.node
   | .builtinCall _ as _ l => (lowerBuiltin l (as.map Expr.toAstConst) default .rvalue default).node
