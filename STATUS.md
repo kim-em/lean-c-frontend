@@ -825,6 +825,33 @@ requirement `hardwarefloat`).
   and changes of meaning, is now made in place in version 1, and is
   listed here with the commit it starts at. Regenerate JSON documents
   with the commit you pin (docs/AST.md, *Versioning*).
+- **Objects that could not be declared `register`** (#285, for
+  lean-verified-c-compiler's c17-140; in place in version 1, from the
+  commit that fixes #285; docs/AST.md, *Function bodies*). New:
+  `LocalVar.notRegisterable : Bool` (default `false`), for parameters and
+  locals, in the AST and the typed source tree alike (which share
+  `LocalVar`). It is true when the source takes the object's address (`&`,
+  or an array's decay, a subscript included, of the object or a part of
+  it: through members, `__real__`/`__imag__`, generic selections and
+  statement-expression results; a compound literal is its own object) in
+  any operand, evaluated or not (`sizeof`, `_Alignof`, `typeof`,
+  `__builtin_constant_p`, a generic selection's controlling expression and
+  every association, integer constant expressions that fold away, a later
+  parameter's declarator), or when its declaration has an alignment
+  specifier, `_Alignas(0)` included. So C17 6.3.2.1p2's "could have been
+  declared with the `register` storage class" is `!notRegisterable` for
+  an object not declared `register`. JSON: the optional
+  `"notRegisterable":true` on a local, last, omitted when false (the
+  decoder rejects `false`), in both encodings and schemas, so older
+  documents decode as before; the output of a program changes wherever
+  the flag is set. A structure literal of `LocalVar` is unaffected.
+  `WellTyped` change: an explicit register variable (`asmRegister`) is
+  never `notRegisterable` (`regVarOKB`). Newly rejected, as GCC rejects
+  them: `&` of a member of a `register` object (`&s.m`), `&` of a
+  `register` parameter in a later parameter's declarator (prototype or
+  K&R), both `expr.register-address`, and an alignment specifier on a
+  `register` declaration (`decl.alignas-register`, new; C11 6.7.5p2).
+  `--emit=c` does not print the flag (*Idempotence*).
 - **The predefined-macro set of a manifest** (#279; the record has a new
   optional member, in place in version 1, from the commit that fixes
   #279; docs/INTERFACE.md, *The predefined macros*). New:

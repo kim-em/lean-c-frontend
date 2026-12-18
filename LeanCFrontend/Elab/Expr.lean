@@ -261,6 +261,8 @@ of the value type. -/
 def lvalueConv (e : AExpr) : ElabM AExpr := do
   match e.ty.ty with
   | .array elem _ =>
+    -- The decay takes the array's address (`LocalVar.notRegisterable`).
+    noteAddress e.loc e true
     return mkE (.conv .arrayDecay e false false) (.ofType (.pointer elem)) .rvalue e.loc e.span
   | .function _ =>
     return mkE (.conv .functionDecay e false false) (.ofType (.pointer e.ty.unqual)) .rvalue e.loc e.span

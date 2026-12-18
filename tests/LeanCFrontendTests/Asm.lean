@@ -338,6 +338,8 @@ def regVars : List TestCase :=
      (mapLocal pl "u" fun v => { v with type := .mk v.type.ty { const := true } none }),
    fails "an over-aligned register variable" (mapLocal pl "u" ({ · with align := 16 })),
    fails "an explicit alignment, the natural one" (mapLocal pl "u" ({ · with explicitAlign := some 8 })),
+   fails "a register variable that could not be declared register (#285)"
+     (mapLocal pl "u" ({ · with notRegisterable := true })),
    fails "an aligned type" (mapLocal pl "u" fun v => { v with type := .mk v.type.ty { align := 16 } none }),
    fails "an aggregate register variable"
      (mapLocal pl "u" fun v => { v with type := .ofType (.array v.type (.fixed 2)), align := 8 }),

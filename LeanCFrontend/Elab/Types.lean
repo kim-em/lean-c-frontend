@@ -740,6 +740,9 @@ structure ParamInfo where
   /-- Whether the outermost array derivation has `static`, `[static n]`
   (C11 6.7.6.3p7; `Ast.OuterBound.static`). -/
   outerStatic : Bool := false
+  /-- Whether a later parameter's declarator takes its address
+  (`LocalVar.notRegisterable`, `ProtoParams`). -/
+  addrTaken : Bool := false
   deriving Inhabited
 
 /-- The result of applying a declarator to a type. -/
@@ -1717,7 +1720,14 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
       fail pos "decl.identifier-list" "identifier lists are not allowed in C23"
     return (.mk ret [] false false, #[], some (names.map fun (l, n) => (n, l.pos)), (#[], #[]))
   | .prototype params variadic =>
-    withScope .prototype do
+    -- The parameters whose addresses later declarators take
+    -- (`ProtoParams`).
+    modify fun s => { s with protoParams := {} :: s.protoParams }
+    let popProto : ElabM ProtoParams := do
+      let s ← get
+      set { s with protoParams := s.protoParams.tail }
+      return s.protoParams.headD {}
+    let r ← tryCatch (withScope .prototype do
       let mut infos : Array ParamInfo := #[]
       let n := params.size
       for h : i in [0:n] do
@@ -1771,6 +1781,12 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
           -- Later parameters see the adjusted type (C11 6.7.6.3p7): in
           -- `int a[], int b[sizeof a]`, `sizeof a` is the size of a pointer.
           bindOrdinary nm (.local nm adj)
+          modify fun st => { st with protoParams := match st.protoParams with
+            | pp :: rest =>
+              { pp with declared := pp.declared.insert nm,
+                        registers := if s.storage == some .register then pp.registers.insert nm
+                                     else pp.registers.erase nm } :: rest
+            | [] => [] }
         infos := infos.push { name := d.name.map (·.1), declared := d.type, adjusted := adj, pos := dpos,
                               register := s.storage == some .register, bounds, stars,
                               outerStatic := d.arrayStatic }
@@ -1785,7 +1801,10 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
       let ft : FunType := .mk ret ps variadic true
       let (ords, tags) ← innermostBindings
       let ords := ords.filter fun | (_, .local ..) => false | _ => true
-      return (ft, infos, none, (ords, tags))
+      return (ft, infos, none, (ords, tags))) fun e => do let _ ← popProto; throw e
+    let pp ← popProto
+    let (ft, infos, kr, binds) := r
+    return (ft, infos.map fun i => { i with addrTaken := i.name.any pp.addrTaken.contains }, kr, binds)
 
 partial def elabTypeName (H : Hooks) (tn : TypeName) : ElabM QualType := do
   let .mk l specs decl := tn

@@ -177,6 +177,21 @@ structure LocalVar where
   register, the operand is in that register (docs/AST.md, *Inline
   assembly*). `none` for every other local and every parameter. -/
   asmRegister : Option String := none
+  /-- The object could not have been declared `register` (C17 6.3.2.1p2,
+  6.5.3.2p1, 6.7.5p2): the source takes its address somewhere in its
+  scope, or its declaration has an alignment specifier (`_Alignas(0)`
+  included, which `explicitAlign` does not record). Its address is taken
+  by `&`, or by an array's decay, whose operand designates the object or
+  a part of it (through member selections, the real and imaginary parts
+  of a complex object and the result of a statement expression; a
+  compound literal designates its own object), in any
+  operand, evaluated or not: those of `sizeof`, `_Alignof` and `typeof`,
+  a generic selection's controlling expression and each of its
+  associations, an integer constant expression that is folded away. An
+  object declared `register` never has it (the elaborator rejects `&` and
+  alignment specifiers on one, and the decay of a `register` array, which
+  is undefined, 6.3.2.1p3, does not set it). -/
+  notRegisterable : Bool := false
   deriving Repr, Inhabited, BEq
 
 /-- One step from an object to one of its subobjects. -/

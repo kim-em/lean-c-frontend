@@ -1274,18 +1274,9 @@ partial def unary (pos : SrcPos) (op : UnaryOp) (x : Syntax.Expr) : ElabM AExpr 
     let e ← elabRaw x
     if isBitField e then fail pos "expr.addr-bitfield" "cannot take the address of a bit-field"
     if e.cat != .lvalue then fail pos "expr.not-lvalue" "lvalue required as unary '&' operand"
-    -- An lvalue statement expression designates its final expression.
-    let mut d := e
-    for _ in [0:4096] do
-      match d.node with
-      | .stmtExpr _ _ (some v) => if d.cat == .lvalue then d := v else break
-      -- A part of a complex object is part of that object.
-      | .complexPart _ v => d := v
-      | _ => break
-    if let .var (.local n) := d.node then
-      if let some c ← getFn then
-        if c.registers.contains n then
-          fail pos "expr.register-address" "address of register variable requested"
+    -- Not of (a part of) a `register` object, and otherwise recorded, in
+    -- an operand evaluated or not (`LocalVar.notRegisterable`).
+    noteAddress pos e false
     return mkE (.addrOf e) (.ofType (.pointer e.ty)) .rvalue pos
   | .deref =>
     let e ← elabRValue x
@@ -2900,7 +2891,7 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) : ElabM (Option Ini
   let same := match ct.ty, t.ty with
     | .array a .incomplete, .array b _ => compatibleType s0 a.ty b.ty
     | x, y => compatibleType s0 x y
-  if same then set (s0.withProfileErrorsOf s1)
+  if same then set (s0.withErrorsOf s1)
   return if same then some (.list l items) else none
 
 /-- Elaborate the initialiser of an object of type `t` (C11 6.7.9). -/
@@ -3361,6 +3352,10 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   | _ =>
   if s.isInline || s.noreturn then
     error pos "decl.object-function-specifier" s!"function specifier on variable '{name}'"
+  -- No alignment specifier, `_Alignas(0)` included, on a `register`
+  -- declaration (C11 6.7.5p2).
+  if s.storage == some .register && s.alignas.isSome then
+    error pos "decl.alignas-register" s!"alignment specified for 'register' object '{name}'"
   let file ← atFileScope
   -- GCC rejects `section` on a block-scope object that is not `static`,
   -- `extern` and `constexpr` ones included: "section attribute cannot be
@@ -3428,7 +3423,8 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     let align ← objectAlign t s a pos
     let un ← uniqueLocal name
     let v : Ast.LocalVar :=
-      { name := un, source := name, type := t, align, explicitAlign := explicitAlignOf s a, loc := pos }
+      { name := un, source := name, type := t, align, explicitAlign := explicitAlignOf s a, loc := pos,
+        notRegisterable := s.alignas.isSome }
     modifyFn fun c => { c with locals := c.locals.push v }
     if s.storage == some .register then
       modifyFn fun c => { c with registers := c.registers.insert un }
@@ -3465,8 +3461,10 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   -- An automatic object. Its scope begins at the end of its declarator, so
   -- the initialiser can refer to it (6.2.1p7).
   let un ← uniqueLocal name
+  -- An alignment specifier, `_Alignas(0)` included, makes it an object
+  -- that could not be declared `register` (C17 6.7.5p2).
   addLocal { name := un, source := name, type := t, align, explicitAlign := explicitAlignOf s a, loc := pos,
-             asmRegister := asmReg }
+             asmRegister := asmReg, notRegisterable := s.alignas.isSome }
   if s.storage == some .register then
     modifyFn fun c => { c with registers := c.registers.insert un }
   if let some r := asmReg then
@@ -3620,7 +3618,8 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
     bindOrdinary name (.global idx)
     return #[]
   let un ← uniqueLocal name
-  addLocal { name := un, source := name, type := t, align, explicitAlign := explicitAlignOf s a, loc := pos }
+  addLocal { name := un, source := name, type := t, align, explicitAlign := explicitAlignOf s a, loc := pos,
+             notRegisterable := s.alignas.isSome }
   if s.storage == some .register then
     modifyFn fun c => { c with registers := c.registers.insert un }
   modifyFn fun c => { c with constants := c.constants.insert un si }
@@ -4528,7 +4527,7 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
     let fc : FnCtx := { name, ret := ft.ret, variadic := ft.variadic, inlineDef, blocks := #[#[]], index := idx }
     -- The body's own unevaluated `typeof` operands go with it.
     let typeofs0 := (← get).typeofOperands
-    modify fun st => { st with fn := some fc, typeofOperands := #[] }
+    modify fun st => { st with fn := some fc, typeofOperands := #[], addrTaken := {} }
     let r ← tryCatch (functionBody idx name ft d f) fun e => do
       modify fun st => { st with fn := none, typeofOperands := typeofs0 }
       throw e
@@ -4552,6 +4551,14 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
   match d.krNames with
   | some names =>
     knr := true
+    -- The parameters keep their names, reserved before their declarations
+    -- are typed: an object declared in one (in a statement expression) may
+    -- not take one (`LocalVar.notRegisterable` is by name).
+    let mut reserved : Std.HashSet String := {}
+    for (n, _) in names do
+      if !(← getFn).any (·.usedNames.contains n) then
+        modifyFn fun c => { c with usedNames := c.usedNames.insert n }
+        reserved := reserved.insert n
     let (declared, kb, own) ← krParamTypes f.krDecls names
     -- (A type that is not variably modified has no bounds, #206.)
     let used ← declared.toList.mapM fun (_, (_, _, t, _)) => do
@@ -4581,10 +4588,16 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
             else ((atomicOf? st b').map .ofType).getD ty.unqual
           | none => ty.unqual
         | t' => ((promote t').map .ofType).getD ty.unqual
-      let un ← uniqueLocal n
+      -- (Its reserved name, the first time.)
+      let un ← if reserved.contains n then pure n else uniqueLocal n
+      reserved := reserved.erase n
       if (← lookupOrdinaryHere n).isSome then error p "decl.param-duplicate" s!"redefinition of parameter '{n}'"
       bindOrdinary n (.local un ty)
-      if reg then modifyFn fun c => { c with registers := c.registers.insert un }
+      if reg then
+        -- (A later declaration of the list may have taken its address.)
+        if (← get).addrTaken.contains un then
+          error p "expr.register-address" "address of register variable requested"
+        modifyFn fun c => { c with registers := c.registers.insert un }
       let outerBound := match declared[n]? with
         | some (dt, _, _, static) => outerBoundOf dt.ty (own.getD n #[]) static
         | none => none
@@ -4625,7 +4638,9 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
       ps := ps.push { var := { name := un, source := p.name.getD "", type := p.adjusted,
                                align := max (← layoutAlign p.adjusted)
                                  (if p.declared.ty.isArray || p.declared.ty.isFunction then 1
-                                  else p.declared.quals.align), loc := p.pos },
+                                  else p.declared.quals.align), loc := p.pos,
+                               -- The address a later parameter's declarator takes.
+                               notRegisterable := p.addrTaken },
                       incoming := p.adjusted,
                       outerBound := outerBoundOf p.declared.ty (ownBounds p.bounds) p.outerStatic }
     -- A definition with `()` before C23 is old-style too: it has no
@@ -4740,7 +4755,11 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
   let body : TypedSource.Stmt := .block (c.blocks[0]?.getD #[]) stmts
   let body := if c.gotoFrees then TVLA.placeGotoFrees body else body
   warnJumpsPastInit f.loc.pos body
-  return { params := ps, locals := c.locals, knr, body }
+  -- The objects whose address the source takes (`LocalVar.notRegisterable`).
+  let taken := (← get).addrTaken
+  let mark (v : Ast.LocalVar) : Ast.LocalVar :=
+    if taken.contains v.name then { v with notRegisterable := true } else v
+  return { params := ps.map fun pa => { pa with var := mark pa.var }, locals := c.locals.map mark, knr, body }
 
 /-- Warn about each `goto` or `case` label that jumps into the scope of an
 automatic object past its initialisation (C11 6.8.6.1 allows this; the

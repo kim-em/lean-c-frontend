@@ -1065,9 +1065,38 @@ A defined function's `FunctionBody` has:
   unique within the function (shadowing is resolved: a second `x` is
   `x.N`), its type and alignment, `explicitAlign` (optional), the
   alignment its declaration gives it explicitly, as for objects with
-  static storage (*Objects*; none for a parameter), and for a GCC explicit
+  static storage (*Objects*; none for a parameter), for a GCC explicit
   register variable its register (`asmRegister`, *Explicit register
-  variables*);
+  variables*), and `notRegisterable` (below);
+- for each parameter and local, `notRegisterable`: whether the object
+  could not have been declared `register` (C17 6.3.2.1p2, 6.5.3.2p1,
+  6.7.5p2), which is what makes reading it uninitialised undefined or not
+  (6.3.2.1p2). It is set when the source takes the object's address
+  anywhere in its scope, or when its declaration has an alignment
+  specifier, `_Alignas(0)` included (which `explicitAlign` does not
+  record: it has no effect, 6.7.5p6). The address is taken by `&`, or by
+  the decay of an array (a subscript included), whose operand designates
+  the object or a part of it: through member selections, `__real__` and
+  `__imag__`, parentheses, a generic selection's result and the result of
+  a statement expression; a compound literal designates its own object.
+  This holds in every operand, evaluated or not, so also where the tree
+  keeps no trace of the use: in the operands of `sizeof`, `_Alignof` and
+  `typeof`, `__builtin_constant_p`'s operand, a generic selection's
+  controlling expression and each of its associations, and integer
+  constant expressions that fold to a constant (array bounds, `case`
+  labels, enumerators, `_Alignas`, the bounds of block-scope static
+  objects); for a parameter, also in a later parameter's declarator
+  (`int f(int n, char (*p)[sizeof &n])`). `asm` operands, in memory or not,
+  do not set it: an evaluated `asm` statement is in the tree, where a
+  consumer sees its operands, but one in a statement expression that is
+  not evaluated (`sizeof ({ __asm__ ("" : "=m" (x)); 0; })`) leaves no
+  trace there, nor in the flag. An object declared `register` never has it: `&` of (a
+  part of) one is rejected (`expr.register-address`, in unevaluated
+  operands too, as GCC rejects it), as is an alignment specifier on its
+  declaration (`decl.alignas-register`), and the decay of a `register`
+  array, which is undefined (6.3.2.1p3) and which GCC accepts, does not set
+  it. The elaborator sets it while typing, before anything is folded;
+  `--emit=c` does not print it (*Idempotence*);
 - `body`: a `block` statement. Reaching the closing brace of `main`
   returns 0 (5.1.2.2.3); this is an explicit `return 0` at the end.
 
@@ -1524,7 +1553,8 @@ object, whose `LocalVar.asmRegister` is the register, by its canonical name
 (`AsmTarget.regVarName`; the names a clobber may list, a leading `%`
 dropped: `"eax"` and `"al"` are `rax`, `"w0"` is `x0`, `"d0"` is `v0`). The
 object is declared `register`, so its address is never taken
-(`expr.register-address`; the checker's `ExprWT.addrOf` requires it), and
+(`expr.register-address`; the checker's `ExprWT.addrOf` requires it), it
+is never `notRegisterable` (which the checker requires too), and
 it is never a memory operand. Its one extra
 meaning is for an extended `asm` of which it is itself an operand (an
 output that is the variable, or an input that is its value, its lvalue
@@ -3931,6 +3961,11 @@ normalisation:
   with no steps;
 - a constant `sizeof` or `_Alignof` that the printer writes as its value
   (*Expressions* above) becomes that integer constant;
+- `notRegisterable` is kept where the output takes the object's address,
+  and is otherwise unset: the printer does not write what the tree does
+  not keep (an address taken in an operand that is not evaluated or that
+  folds, or `_Alignas(0)`; *Function bodies*), and it writes an explicit
+  alignment as an `aligned` attribute, not an alignment specifier;
 - a 128-bit integer constant in the range of `long long` becomes a cast of
   one, and one outside it a cast of a combination of halves, folded back
   (shifts, `|` and `-` of integer constants are folded, the result in the
@@ -4550,8 +4585,10 @@ that the indices increase and are indices of `clobbers`).
   (array of L), `knr`, `body` (a statement). A local variable `L`
   (`LocalVar`) is `{"name":S,"source":S,"type":T,"align":N,"loc":P}`, then
   the optional `"explicitAlign":N` (absent means none; a power of 2, at
-  most `align`) and the optional `asmRegister` (S, the register of an
-  explicit register variable; absent when none).
+  most `align`), the optional `asmRegister` (S, the register of an
+  explicit register variable; absent when none) and the optional
+  `"notRegisterable":true` (absent means false, and the decoder rejects
+  `"notRegisterable":false`).
 - `StringData`: `symbol`, `elem` (integer kind), the optional
   `"elemWidth":N` (as `compatibleWidth`), `units` (array of N),
   then the optional `"func":true` for a function's `__func__` (absent

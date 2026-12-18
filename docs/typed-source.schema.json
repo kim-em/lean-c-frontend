@@ -5526,6 +5526,10 @@
         },
         "asmRegister": {
           "type": "string"
+        },
+        "notRegisterable": {
+          "description": "Whether the object could not have been declared register: the source takes its address (& or an array's decay, in any operand, evaluated or not) or its declaration has an alignment specifier, _Alignas(0) included (docs/AST.md, Function bodies); optional, absent when false.",
+          "const": true
         }
       },
       "required": [
