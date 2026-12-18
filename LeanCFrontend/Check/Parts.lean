@@ -62,17 +62,44 @@ def checkFunctionPart (t : Target) (p : Program) (f : FunctionDecl) : Bool :=
 /-- The elements `i` to `i + n - 1` of a list. -/
 def chunk {α : Type} (l : List α) (i n : Nat) : List α := (l.drop i).take n
 
+/-! The checks of a chunk build the program's context once, outside the
+predicate (`checkGlobalPart` and `checkFunctionPart` with the context
+let-bound, which the compiled code then builds once for the chunk; the
+compiler would move it into a function of the entry, rebuilding it for
+each, if it were the body of a definition of arity 2). -/
+
+/-- `checkGlobalPart t p` on `xs`, the context built once. -/
+def checkGlobalsIn (t : Target) (p : Program) (xs : List GlobalVar) : Bool :=
+  let tys := globalTypes t p
+  let vms := nonVMTypes p
+  let C := programCtx t p tys vms
+  let tls := threadLocalSymbols p
+  let tlsSet : KSet := .ofList tls
+  let weak : KSet := .ofList (weakUndefinedSymbols p)
+  xs.all fun g => (checkGlobal C tls tlsSet weak tys vms g).isOk
+
+/-- `checkFunctionPart t p` on `xs`, the context built once. -/
+def checkFunctionsIn (t : Target) (p : Program) (xs : List FunctionDecl) : Bool :=
+  let C := programCtx t p (globalTypes t p) (nonVMTypes p)
+  xs.all fun f => (checkFunction C f).isOk
+
+theorem checkGlobalsIn_eq (t : Target) (p : Program) (xs : List GlobalVar) :
+    checkGlobalsIn t p xs = xs.all (checkGlobalPart t p) := rfl
+
+theorem checkFunctionsIn_eq (t : Target) (p : Program) (xs : List FunctionDecl) :
+    checkFunctionsIn t p xs = xs.all (checkFunctionPart t p) := rfl
+
 def checkGlobalsFrom (t : Target) (p : Program) (i n : Nat) : Bool :=
-  (chunk p.globals.toList i n).all (checkGlobalPart t p)
+  checkGlobalsIn t p (chunk p.globals.toList i n)
 
 def checkFunctionsFrom (t : Target) (p : Program) (i n : Nat) : Bool :=
-  (chunk p.functions.toList i n).all (checkFunctionPart t p)
+  checkFunctionsIn t p (chunk p.functions.toList i n)
 
 def checkSharedGlobalsFrom (t : Target) (p : Program) (i n : Nat) : Bool :=
-  (chunk p.sharedGlobals.toList i n).all (checkGlobalPart t p)
+  checkGlobalsIn t p (chunk p.sharedGlobals.toList i n)
 
 def checkSharedFunctionsFrom (t : Target) (p : Program) (i n : Nat) : Bool :=
-  (chunk p.sharedFunctions.toList i n).all (checkFunctionPart t p)
+  checkFunctionsIn t p (chunk p.sharedFunctions.toList i n)
 
 theorem isOk_eq_ok {x : Check} (h : x.isOk = true) : x = .ok () := by
   cases x with

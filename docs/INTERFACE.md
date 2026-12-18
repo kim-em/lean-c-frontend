@@ -574,11 +574,13 @@ with `functionsFrom_done` once `i` reaches the size). Each part is a
 declarations or modules, which Lean checks in parallel:
 
 ```lean
-open LeanCFrontend.Check in
+open LeanCFrontend.Check
+
+-- For a frozen program `P` of at most 64 objects and 128 functions:
 theorem facts : checkProgramFacts .x86_64_linux P = true := by decide +kernel
+theorem g0 : checkGlobalsFrom .x86_64_linux P 0 64 = true := by decide +kernel
 theorem f0 : checkFunctionsFrom .x86_64_linux P 0 64 = true := by decide +kernel
 theorem f1 : checkFunctionsFrom .x86_64_linux P 64 64 = true := by decide +kernel
--- ...
 theorem wt : WellTyped .x86_64_linux P :=
   wellTyped_of_parts facts
     (globalsFrom_step g0 (globalsFrom_done (by decide +kernel)))
@@ -586,8 +588,12 @@ theorem wt : WellTyped .x86_64_linux P :=
     (sharedGlobalsFrom_done (by decide +kernel)) (sharedFunctionsFrom_done (by decide +kernel))
 ```
 
-Each part builds the program's symbol table again, which costs a second or
-so for a program the size of the one below. `tests/perf/kernel-wt.sh`
+(`tests/LeanCFrontendTests/Kernel.lean` compiles this example, for a
+program of 6 functions.)
+
+Each part builds the program's symbol table again in the kernel, which
+costs a second or so for a program the size of the one below (the
+compiled code builds it once for each chunk). `tests/perf/kernel-wt.sh`
 measures both entries on a unit that includes `<lean/lean.h>` (1534
 functions, 650 of them with bodies, 236 string literals) and defines
 FNV-1a, each run alone under a 32 GB cap (x86_64, a shared 192-core host;
@@ -596,9 +602,9 @@ the wall time varies with the load, the user time less):
 | entry | wall | user | peak RSS |
 |---|---|---|---|
 | one `decide +kernel` (`wellTyped_of_isOk`), before #269 | 149 s | 138 s | 23.6 GB |
-| one `decide +kernel` (`wellTyped_of_isOk`) | 42 s | 40 s | 7.5 GB |
-| in parts of 64 functions (`wellTyped_of_parts`): the largest part | 7.7 s | | 1.8 GB |
-| in parts of 64 functions: the sum of the 26 modules | 99 s | | |
+| one `decide +kernel` (`wellTyped_of_isOk`) | 40 s | 39 s | 7.5 GB |
+| in parts of 64 functions (`wellTyped_of_parts`): the largest part | 7.0 s | 6.3 s | 1.8 GB |
+| in parts of 64 functions: the sum of the 26 modules | 94 s | | |
 
 The time of one `decide +kernel` grows about linearly with the functions'
 bodies (about 3 ms a statement or expression node), and its memory with

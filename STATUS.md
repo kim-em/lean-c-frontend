@@ -945,18 +945,23 @@ requirement `hardwarefloat`).
 - **Kernel proofs of large programs** (#269; from the commit that fixes
   #269; `WellTyped` and the AST are unchanged). `Check.wellTyped_of_isOk
   (by decide +kernel)` on a unit that includes `<lean/lean.h>` (1534
-  functions, 650 with bodies) now takes 42 s and 7.5 GB (was 149 s and
+  functions, 650 with bodies) now takes 40 s and 7.5 GB (was 149 s and
   23.6 GB), and `Check.wellTyped_of_parts` (new, in
   `LeanCFrontend.Check.Parts`, imported by `LeanCFrontend`) assembles
   `WellTyped` from per-part `decide +kernel`s: `checkProgramFacts`,
   `checkGlobalsFrom` and `checkFunctionsFrom` over chunks (and the
-  `shared` forms), whose largest part for that unit, in chunks of 64
-  functions, takes 7.7 s and 1.8 GB (docs/INTERFACE.md, *Proofs by
+  `shared` forms; the compiled code builds the program's context once
+  for a chunk, through `checkGlobalsIn` and `checkFunctionsIn`), whose
+  largest part for that unit, in chunks of 64
+  functions, takes 7.0 s and 1.8 GB (docs/INTERFACE.md, *Proofs by
   reduction*; `tests/perf/kernel-wt.sh` measures both). Changes a
-  consumer may see: `KMap` and `KSet` compare and hash names by
-  `strKey` (`LeanCFrontend/Util/KString.lean`: the UTF-8 bytes as one
-  natural number, which the kernel compares in one step), and their
-  kernel representation is a search tree on the hash (was a trie of
+  consumer may see: `KMap` and `KSet` compare names by `strKey`
+  (`LeanCFrontend/Util/KString.lean`: the UTF-8 bytes as one natural
+  number, which the kernel compares in one step) and hash them by
+  `strHashK` (`strKey` modulo a prime; for names over 32 bytes reduced
+  at each byte), and their
+  kernel representation is a digital search tree on the hash's bits, at
+  most 33 levels deep whatever the order of insertion (was a trie of
   FNV-1a digits; `fnv1a32` is gone, `HTrie` is now `HTree` and
   `KRep.trie` is `KRep.search`), with a third representation, a
   `Std.TreeMap`, for `KMap.emptyTree` and `KSet.emptyTree`;

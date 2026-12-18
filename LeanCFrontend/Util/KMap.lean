@@ -28,13 +28,17 @@ checker's tables are the hash maps it had before.
 
 namespace LeanCFrontend
 
-/-- The hash the kernel's maps order their buckets by (`strHashK`). -/
+/-- The hash the kernel's maps find their buckets by (`strHashK`). -/
 def khash (s : String) : Nat := strHashK s
 
-/-- A binary search tree of buckets, by a hash (`khash`); the entries of a
-bucket are newest first. Unbalanced: its depth for hashes in random order
-is about twice the logarithm of its size, and a map of a few names (the
-locals of a function) is a few nodes deep. -/
+/-- A digital search tree of buckets, by a hash (`khash`, below 2^32): a
+node holds the bucket of one hash, and a search for another hash goes
+down by its bits, the lowest first (`lo` for a 0, `hi` for a 1). The
+entries of a bucket are newest first. A node `d` levels down has a hash
+that agrees with the hashes of the path to it in their `d` lowest bits,
+so the tree is at most 33 levels deep whatever the order of insertion,
+about the logarithm of its size for hashes that look random, and a map of
+a few names (the locals of a function) is a few nodes deep. -/
 inductive HTree (β : Type) where
   | nil
   | node (h : Nat) (here : List (String × β)) (lo hi : HTree β)
@@ -49,54 +53,66 @@ def lookupK (k : String) : List (String × β) → Option β
   | [] => none
   | (a, v) :: l => if strEqK k a then some v else lookupK k l
 
-/-- The newest value of `k`, whose hash is `h`. -/
-def findAt (h : Nat) (k : String) : HTree β → Option β
+/-- The newest value of `k`, whose hash is `h`; `r` is the bits of `h`
+not yet used for the path. -/
+def findAt (h r : Nat) (k : String) : HTree β → Option β
   | nil => none
   | node h' b lo hi =>
-    if Nat.blt h h' then findAt h k lo else if Nat.blt h' h then findAt h k hi else lookupK k b
+    if Nat.beq h h' then lookupK k b
+    else if Nat.beq (r % 2) 0 then findAt h (r / 2) k lo else findAt h (r / 2) k hi
 
-/-- Add `(k, v)`, where `h` is the hash of `k`. -/
-def insertAt (h : Nat) (k : String) (v : β) : HTree β → HTree β
+/-- Add `(k, v)`, where `h` is the hash of `k` and `r` the bits of `h` not
+yet used for the path. -/
+def insertAt (h r : Nat) (k : String) (v : β) : HTree β → HTree β
   | nil => node h [(k, v)] nil nil
   | node h' b lo hi =>
-    if Nat.blt h h' then node h' b (insertAt h k v lo) hi
-    else if Nat.blt h' h then node h' b lo (insertAt h k v hi)
-    else node h' ((k, v) :: b) lo hi
+    if Nat.beq h h' then node h' ((k, v) :: b) lo hi
+    else if Nat.beq (r % 2) 0 then node h' b (insertAt h (r / 2) k v lo) hi
+    else node h' b lo (insertAt h (r / 2) k v hi)
+
+theorem lookupK_cons (k a : String) (v : β) (l : List (String × β)) :
+    lookupK a ((k, v) :: l) = if (k == a) = true then some v else lookupK a l := by
+  simp only [lookupK]
+  by_cases e : a = k
+  · subst e; simp [strEqK_iff]
+  · have h1 : strEqK a k = false := by
+      cases h : strEqK a k
+      · rfl
+      · exact absurd ((strEqK_iff a k).1 h) e
+    have h2 : (k == a) = false := by simp; exact fun e' => e e'.symm
+    simp [h1, h2]
 
 theorem findAt_insertAt (h h' : Nat) (a k : String) (v : β) (hh : a = k → h = h') :
-    ∀ t : HTree β, findAt h a (insertAt h' k v t) = if (k == a) = true then some v else findAt h a t
-  | nil => by
+    ∀ (t : HTree β) (r r' : Nat), (a = k → r = r') →
+      findAt h r a (insertAt h' r' k v t) = if (k == a) = true then some v else findAt h r a t
+  | nil, r, r', hr => by
     simp only [insertAt, findAt]
     by_cases e : a = k
     · subst e; have := hh rfl; subst this; simp [lookupK, strEqK_iff]
     · have hk : (k == a) = false := by simp; exact fun e' => e e'.symm
       simp only [hk, Bool.false_eq_true, ↓reduceIte]
-      split <;> try rfl
-      split <;> try rfl
-      simp [lookupK, strEqK_iff, e]
-  | node g b lo hi => by
-    have ihl := findAt_insertAt h h' a k v hh lo
-    have ihr := findAt_insertAt h h' a k v hh hi
+      split
+      · simp [lookupK, strEqK_iff, e]
+      · split <;> rfl
+  | node g b lo hi, r, r', hr => by
+    have ihl := findAt_insertAt h h' a k v hh lo (r / 2) (r' / 2) (fun e => by rw [hr e])
+    have ihr := findAt_insertAt h h' a k v hh hi (r / 2) (r' / 2) (fun e => by rw [hr e])
     by_cases e : a = k
     · subst e
       have := hh rfl; subst this
-      simp only [insertAt, findAt]
-      by_cases p1 : Nat.blt h g = true
-      · simp only [p1, ↓reduceIte, findAt]; simpa using ihl
-      · by_cases p2 : Nat.blt g h = true
+      have := hr rfl; subst this
+      simp only [insertAt]
+      by_cases p1 : Nat.beq h g = true
+      · simp only [p1, ↓reduceIte, findAt, lookupK_cons]
+      · by_cases p2 : Nat.beq (r % 2) 0 = true
+        · simp only [p1, p2, ↓reduceIte, findAt, Bool.false_eq_true]; simpa using ihl
         · simp only [p1, p2, ↓reduceIte, findAt, Bool.false_eq_true]; simpa using ihr
-        · simp only [p1, p2, ↓reduceIte, findAt, Bool.false_eq_true]; simp [lookupK, strEqK_iff]
     · have hk : (k == a) = false := by simp; exact fun e' => e e'.symm
       simp only [hk, Bool.false_eq_true, ↓reduceIte] at ihl ihr ⊢
       simp only [insertAt]
-      by_cases q1 : Nat.blt h' g = true
-      · simp only [q1, ↓reduceIte, findAt]; split <;> simp_all
-      · by_cases q2 : Nat.blt g h' = true
-        · simp only [q1, q2, ↓reduceIte, findAt, Bool.false_eq_true]; split <;> simp_all
-        · simp only [q1, q2, ↓reduceIte, findAt, Bool.false_eq_true]
-          split <;> try rfl
-          split <;> try rfl
-          simp [lookupK, strEqK_iff, e]
+      by_cases q1 : Nat.beq h' g = true <;> by_cases q2 : Nat.beq (r' % 2) 0 = true <;>
+        by_cases p1 : Nat.beq h g = true <;> by_cases p2 : Nat.beq (r % 2) 0 = true <;>
+        simp only [q1, q2, p1, p2, ↓reduceIte, findAt, Bool.false_eq_true, lookupK_cons, hk, ihl, ihr]
 
 /-! The kernel's forms of `lookupK`, `findAt` and `insertAt`, by the
 recursors themselves, which the kernel reduces several times faster than
@@ -106,14 +122,16 @@ compiled code uses the structural forms (`@[csimp]`). -/
 noncomputable def lookupKR (k : String) (l : List (String × β)) : Option β :=
   List.rec (motive := fun _ => Option β) none (fun e _ r => cond (strEqK k e.1) (some e.2) r) l
 
-noncomputable def findAtR (h : Nat) (k : String) (t : HTree β) : Option β :=
-  HTree.rec (motive := fun _ => Option β) none
-    (fun h' b _ _ rlo rhi => cond (Nat.blt h h') rlo (cond (Nat.blt h' h) rhi (lookupKR k b))) t
+noncomputable def findAtR (h r : Nat) (k : String) (t : HTree β) : Option β :=
+  HTree.rec (motive := fun _ => Nat → Option β) (fun _ => none)
+    (fun h' b _ _ rlo rhi r =>
+      cond (Nat.beq h h') (lookupKR k b) (cond (Nat.beq (r % 2) 0) (rlo (r / 2)) (rhi (r / 2)))) t r
 
-noncomputable def insertAtR (h : Nat) (k : String) (v : β) (t : HTree β) : HTree β :=
-  HTree.rec (motive := fun _ => HTree β) (node h [(k, v)] nil nil)
-    (fun h' b lo hi rlo rhi =>
-      cond (Nat.blt h h') (node h' b rlo hi) (cond (Nat.blt h' h) (node h' b lo rhi) (node h' ((k, v) :: b) lo hi))) t
+noncomputable def insertAtR (h r : Nat) (k : String) (v : β) (t : HTree β) : HTree β :=
+  HTree.rec (motive := fun _ => Nat → HTree β) (fun _ => node h [(k, v)] nil nil)
+    (fun h' b lo hi rlo rhi r =>
+      cond (Nat.beq h h') (node h' ((k, v) :: b) lo hi)
+        (cond (Nat.beq (r % 2) 0) (node h' b (rlo (r / 2)) hi) (node h' b lo (rhi (r / 2))))) t r
 
 @[csimp] theorem lookupKR_eq : @lookupKR = @lookupK := by
   funext β k l
@@ -125,37 +143,39 @@ noncomputable def insertAtR (h : Nat) (k : String) (v : β) (t : HTree β) : HTr
     rw [ih, lookupK]; cases strEqK k a <;> rfl
 
 @[csimp] theorem findAtR_eq : @findAtR = @findAt := by
-  funext β h k t
-  induction t with
+  funext β h r k t
+  induction t generalizing r with
   | nil => rfl
   | node h' b lo hi ihl ihr =>
-    show cond (Nat.blt h h') (findAtR h k lo) (cond (Nat.blt h' h) (findAtR h k hi) (lookupKR k b)) = _
+    show cond (Nat.beq h h') (lookupKR k b)
+      (cond (Nat.beq (r % 2) 0) (findAtR h (r / 2) k lo) (findAtR h (r / 2) k hi)) = _
     rw [ihl, ihr, lookupKR_eq, findAt]
-    cases Nat.blt h h' <;> cases Nat.blt h' h <;> rfl
+    cases Nat.beq h h' <;> cases Nat.beq (r % 2) 0 <;> rfl
 
 @[csimp] theorem insertAtR_eq : @insertAtR = @insertAt := by
-  funext β h k v t
-  induction t with
+  funext β h r k v t
+  induction t generalizing r with
   | nil => rfl
   | node h' b lo hi ihl ihr =>
-    show cond (Nat.blt h h') (node h' b (insertAtR h k v lo) hi)
-      (cond (Nat.blt h' h) (node h' b lo (insertAtR h k v hi)) (node h' ((k, v) :: b) lo hi)) = _
+    show cond (Nat.beq h h') (node h' ((k, v) :: b) lo hi)
+      (cond (Nat.beq (r % 2) 0) (node h' b (insertAtR h (r / 2) k v lo) hi)
+        (node h' b lo (insertAtR h (r / 2) k v hi))) = _
     rw [ihl, ihr, insertAt]
-    cases Nat.blt h h' <;> cases Nat.blt h' h <;> rfl
+    cases Nat.beq h h' <;> cases Nat.beq (r % 2) 0 <;> rfl
 
 /-- The value of `k`. (Irreducible for the elaborator, which would
 otherwise compute hashes when it unifies two lookups; the kernel unfolds
 it.) -/
-@[irreducible] def find (t : HTree β) (k : String) : Option β := findAtR (khash k) k t
+@[irreducible] def find (t : HTree β) (k : String) : Option β := findAtR (khash k) (khash k) k t
 
 /-- Add `(k, v)`. -/
-@[irreducible] def ins (t : HTree β) (k : String) (v : β) : HTree β := insertAtR (khash k) k v t
+@[irreducible] def ins (t : HTree β) (k : String) (v : β) : HTree β := insertAtR (khash k) (khash k) k v t
 
 theorem find_ins (t : HTree β) (k a : String) (v : β) :
     (t.ins k v).find a = if (k == a) = true then some v else t.find a := by
   unfold find ins
   rw [findAtR_eq, insertAtR_eq]
-  exact findAt_insertAt _ _ a k v (fun e => by rw [e]) t
+  exact findAt_insertAt _ _ a k v (fun e => by rw [e]) t _ _ (fun e => by rw [e])
 
 @[simp] theorem find_nil (k : String) : (nil : HTree β).find k = none := by
   unfold find; rw [findAtR_eq]; rfl

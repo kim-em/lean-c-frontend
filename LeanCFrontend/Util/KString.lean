@@ -118,8 +118,33 @@ def strEqKFast (s t : String) : Bool := s == t
 /-- `decide (s = t)` through `strEqK`. -/
 @[inline] def decEqK (s t : String) : Decidable (s = t) := decidable_of_iff _ (strEqK_iff s t)
 
+/-- The prime below 2^32 that `strHashK` reduces by. -/
+def hashPrime : Nat := 4294967291
+
+/-- `keyFrom a n i % hashPrime` (`hashFrom_eq`), reduced at each byte, so
+that the number stays below 2^40 however long the string. -/
+def hashFrom (a : ByteArray) (n i : Nat) : Nat :=
+  Nat.rec (motive := fun _ => Nat → Nat) (fun _ => 1)
+    (fun _ ih i => (ih (i + 1) * 256 + a.getAsNat! i) % hashPrime) n i
+
+theorem hashFrom_eq (a : ByteArray) : ∀ n i, hashFrom a n i = keyFrom a n i % hashPrime
+  | 0, _ => rfl
+  | n + 1, i => by
+    show (hashFrom a n (i + 1) * 256 + a.getAsNat! i) % hashPrime =
+      (keyFrom a n (i + 1) * 256 + a.getAsNat! i) % hashPrime
+    rw [hashFrom_eq a n (i + 1), Nat.add_mod, Nat.mul_mod, Nat.mod_mod, ← Nat.mul_mod, ← Nat.add_mod]
+
 /-- A hash of `s` for the kernel's maps (`KMap`): `strKey s` modulo a
-prime near 2^32, which mixes every byte. -/
-def strHashK (s : String) : Nat := strKey s % 4294967291
+prime near 2^32 (`strHashK_eq`), which mixes every byte. For a name of up
+to 32 bytes, from `strKey s` itself, which the kernel builds once for the
+comparisons and keeps; for a longer one, by `hashFrom`, without building
+the number of all its bytes, whose cost grows with the square of the
+length. -/
+def strHashK (s : String) : Nat :=
+  let a := s.toByteArray
+  if a.size ≤ 32 then keyFrom a a.size 0 % hashPrime else hashFrom a a.size 0
+
+theorem strHashK_eq (s : String) : strHashK s = strKey s % hashPrime := by
+  simp only [strHashK, strKey]; split <;> simp [hashFrom_eq]
 
 end LeanCFrontend

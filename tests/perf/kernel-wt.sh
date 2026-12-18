@@ -22,6 +22,10 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 MODE="${1:-both}"
+case $MODE in
+  single|parts|both) ;;
+  *) echo "usage: tests/perf/kernel-wt.sh [single|parts|both]" >&2; exit 2 ;;
+esac
 BASE="${TMPDIR:-/var/tmp}"
 WORK="$(mktemp -d "$BASE/kernel-wt.XXXXXX")"
 [ "${KEEP:-0}" = 1 ] && echo "work directory: $WORK" || trap 'rm -rf "$WORK"' EXIT
@@ -74,11 +78,12 @@ EOF
 (cd "$C" && LAKE_ARTIFACT_CACHE=false lake build Consumer.Lit > "$WORK/lit.log" 2>&1) ||
   { tail -20 "$WORK/lit.log"; echo "FAIL building the literal"; exit 1; }
 
-# measure <name> <command...>: one capped, timed run of the command in the
-# consumer, with Lake's artifact cache off (every run builds afresh, and
-# the scratch outputs are not kept).
+# measure <name> <module> <command...>: one capped, timed run of the
+# command in the consumer, with Lake's artifact cache off (every run builds
+# afresh, and the scratch outputs are not kept), which must build no module
+# but <module> (none for `-`).
 measure() {
-  local name=$1 t; shift
+  local name=$1 mod=$2 t; shift 2
   t=$(mktemp -d "$BASE/kernel-wt-lean.XXXXXX")
   if (cd "$C" && TMPDIR="$t" LAKE_ARTIFACT_CACHE=false systemd-run --user --scope --quiet -p MemoryMax=32G \
         -p MemorySwapMax=0 /usr/bin/time -v timeout 900 "$@" > "$WORK/$name.log" 2>&1); then
@@ -87,8 +92,9 @@ measure() {
     rss=$(sed -n 's/.*Maximum resident set size (kbytes): //p' "$WORK/$name.log")
     user=$(sed -n 's/.*User time (seconds): //p' "$WORK/$name.log")
     # A run that built anything but its own module timed that build too.
-    if grep -E '(Built|Compiled) ' "$WORK/$name.log" | grep -qv ' Consumer'; then
-      echo "FAIL $name: the run built other modules too (see $WORK/$name.log)"; exit 1
+    if grep -oE '(Built|Compiled) [^ ]+' "$WORK/$name.log" | awk '{ sub(/:.*/, "", $2); print $2 }' |
+        grep -qvxF -- "$mod"; then
+      echo "FAIL $name: the run built other modules than $mod too (see $WORK/$name.log)"; exit 1
     fi
     echo "$name: wall $wall, user $user s, peak RSS $((rss / 1024)) MB"
     echo "$name $(echo "$wall" | awk -F: '{ s = 0; for (i = 1; i <= NF; i++) s = s * 60 + $i; print s }') $((rss / 1024))" >> "$WORK/results"
@@ -106,22 +112,34 @@ set_option maxHeartbeats 0 in
 theorem wt : Check.WellTyped .x86_64_linux lit.elaborated.program :=
   Check.wellTyped_of_isOk (by decide +kernel)
 EOF
-  measure single lake lean Consumer/Single.lean
+  measure single - lake lean Consumer/Single.lean
 fi
 
 if [ "$MODE" = parts ] || [ "$MODE" = both ]; then
-  # The parts' modules (tests/perf/kernel-parts.py), with the program's
-  # sizes from the JSON encoding of the same unit; each part is built (and
-  # timed) alone, then the module that assembles them.
-  "$ROOT/.lake/build/bin/lean-cfront" -std=gnu17 -w -I "$SYSROOT/include" --emit=json -o "$WORK/unit.json" \
-    "$C/c/src/fnv.c" || { echo "FAIL the JSON encoding of the unit"; exit 1; }
-  read -r ng nf nsg nsf < <(python3 -I -c 'import json, sys
-p = json.load(open(sys.argv[1]))
-print(*(len(p.get(k, [])) for k in ("globals", "functions", "sharedGlobals", "sharedFunctions")))' "$WORK/unit.json")
+  # The parts' modules (tests/perf/kernel-parts.py), with the sizes of the
+  # frozen program itself, which the kernel computes (untimed); each part
+  # is built (and timed) alone, then the module that assembles them.
+  cat > "$C/Consumer/Counts.lean" <<'EOF'
+import Consumer.Lit
+open Lean Elab Command Term in
+run_cmd do
+  let terms : List Term := [← `(lit.elaborated.program.globals.size), ← `(lit.elaborated.program.functions.size),
+    ← `(lit.elaborated.program.sharedGlobals.size), ← `(lit.elaborated.program.sharedFunctions.size)]
+  let mut out := #[]
+  for stx in terms do
+    let e ← liftTermElabM do instantiateMVars (← elabTerm stx (some (mkConst ``Nat)))
+    match Kernel.whnf (← getEnv) {} e with
+    | .ok (.lit (.natVal n)) => out := out.push (toString n)
+    | _ => throwError "the kernel does not reduce {stx} to a numeral"
+  logInfo m!"counts: {" ".intercalate out.toList}"
+EOF
+  (cd "$C" && LAKE_ARTIFACT_CACHE=false lake lean Consumer/Counts.lean > "$WORK/counts.log" 2>&1) ||
+    { tail -20 "$WORK/counts.log"; echo "FAIL counting the program's objects and functions"; exit 1; }
+  read -r ng nf nsg nsf < <(sed -n 's/.*counts: //p' "$WORK/counts.log")
   echo "unit: $ng objects, $nf functions, $nsg and $nsf other names; chunks of ${CHUNK:-64}"
   python3 -I "$ROOT/tests/perf/kernel-parts.py" "$C" "${CHUNK:-64}" "$ng" "$nf" "$nsg" "$nsf"
-  for m in $(cat "$C/parts.list"); do measure "part-$m" lake build "Consumer.Parts.$m"; done
-  measure assemble lake build Consumer.Parts.All
+  for m in $(cat "$C/parts.list"); do measure "part-$m" "Consumer.Parts.$m" lake build "Consumer.Parts.$m"; done
+  measure assemble Consumer.Parts.All lake build Consumer.Parts.All
   awk '/^part-/ { if ($2 > mx) { mx = $2; mn = $1 } s += $2; if ($3 > r) { r = $3; rn = $1 } }
        END { printf "parts: largest %s %.2f s; sum %.2f s; largest peak RSS %s %d MB\n", mn, mx, s, rn, r }' "$WORK/results"
 fi

@@ -2446,8 +2446,17 @@ once. -/
 def stringWFB (t : Target) (s : StringData) : Bool :=
   let b := 2 ^ t.intWidth s.elem
   -- (Over the list: the kernel reduces `Array.all` by indexing, in time
-  -- quadratic in the length.)
+  -- quadratic in the length. The compiled code walks the array, without
+  -- copying it: `stringWFBFast`.)
   s.units.toList.all fun u => decide (u < b)
+
+/-- `stringWFB`, for the compiled code: over the array itself. -/
+def stringWFBFast (t : Target) (s : StringData) : Bool :=
+  let b := 2 ^ t.intWidth s.elem
+  s.units.all fun u => decide (u < b)
+
+@[csimp] theorem stringWFB_eq_fast : @stringWFB = @stringWFBFast := by
+  funext t s; simp only [stringWFB, stringWFBFast, Array.all_toList]
 
 /-- Decide `WellTyped.vmStatics`, collecting the `vmStatic` statements only
 when there is an object of variably modified type. -/
