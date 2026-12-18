@@ -18,6 +18,15 @@
 #                   project compiles only for a GCC version later than the
 #                   one the frontend presents itself as (4.2.1). Each must
 #                   be defined by the one and not by the other.
+#
+# With STAGED_HASHES set (tests/staged/run.sh --realcode), `units` only
+# appends to that file, for each unit, `LABEL/FILE SHA256` of its
+# `--emit=json --diagnostics=json` output (with the built-in preprocessor
+# and the project's flags) and exit status, and sets units_ok=0, so that
+# the project's own tests are skipped. The output names this run's
+# temporary directory (the sources are unpacked there, and musl's generated
+# headers are made there), so its path, and the sources' directory in it,
+# are replaced with `@WORK@` before hashing; each unit has 600 seconds.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -192,11 +201,29 @@ export -f unit
 # a time. An empty list of files is a failure: it means that the extraction,
 # or the layout of the sources, is not what this script expects. Sets
 # `units_ok` when all passed.
+# staged_hash LABEL DIR STD FILE FLAG...: the staged elaboration oracle's
+# line for a unit (STAGED_HASHES).
+staged_hash() {
+  local label=$1 dir=$2 std=$3 f=$4; shift 4
+  local h
+  h=$(cd "$dir" && { timeout 600 "$BIN" --cc="$GCC" -std="$std" "$@" --cpp=internal --emit=json --diagnostics=json "$f" 2>&1
+      echo "exit $?"; } | sed -E "s#$STAGED_WORK(/src\.[A-Za-z0-9]{6})?#@WORK@#g" | sha256sum | cut -c1-64)
+  echo "$label/$f $h"
+}
+export -f staged_hash
+
 units() {
   local label=$1 dir=$2 out=$3 std=$4 kind=$5; shift 5
   local flags=()
   while [ "$1" != "--" ]; do flags+=("$1"); shift; done; shift
   units_ok=0
+  if [ -n "${STAGED_HASHES:-}" ]; then
+    [ -d "$dir" ] && [ $# -gt 0 ] || return
+    export STAGED_WORK="$work"
+    printf '%s\0' "$@" | xargs -0 -I{} -P "$JOBS" bash -c 'staged_hash "$@"' _ "$label" "$dir" "$std" {} "${flags[@]}" \
+      >> "$STAGED_HASHES"
+    return
+  fi
   if [ ! -d "$dir" ] || [ $# -eq 0 ]; then
     echo "FAIL $label: no translation units found in $dir"; fail=1; return
   fi
