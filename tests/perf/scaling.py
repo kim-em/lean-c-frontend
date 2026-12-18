@@ -922,10 +922,19 @@ SHAPES = [
     # the fix for issue #239, 0.07 s at 2000, 0.32 s at 4000 and 8.4 s at
     # 8000.
     ("array-typedefs", gen_array_typedefs, [8000, 16000, 32000]),
-    # qualified-array-typedefs: its elaboration takes 88, 198 and 427 ms,
-    # its check 28, 88 and 179 ms and its JSON encoding 61, 151 and 297 ms
-    # at 16000, 32000 and 64000 on a loaded AMD EPYC 9R14 host.
-    ("qualified-array-typedefs", gen_qualified_array_typedefs, [16000, 32000, 64000]),
+    # qualified-array-typedefs from 64000: below that its checker is in the
+    # step of the program outgrowing the caches. At 16000 to 256000 on a
+    # loaded AMD EPYC 9R14 host its check takes 32, 92, 228, 565 and 1165
+    # ms (2.89, 2.47, 2.48 and 2.06 per doubling), for exactly twice the
+    # user-space instructions per doubling (2.47 to 38.5 billion for the
+    # whole run); its elaboration 94 to 2312 ms (2.16 to 2.3) and its JSON
+    # encoding 65 to 1632 ms (2.12 to 2.37). On an AMD EPYC 9V45 CI runner
+    # (perf-baselines run 50349699687) the check, long enough to measure at
+    # 32000 and 64000 only, took 41.8 and 114.9 ms, 2.93 for that one
+    # doubling; from 64000 every size is long enough on every runner model,
+    # so the check is over two doublings. 0.8 GB (1.0 GB with --emit=json)
+    # and 7 to 8 s per run at 256000 on the 9R14.
+    ("qualified-array-typedefs", gen_qualified_array_typedefs, [64000, 128000, 256000]),
     # wide-prototypes: its check takes 34, 70 and 146 ms at 32000, 64000
     # and 128000 on an AMD EPYC 9R14 host (exactly twice the instructions
     # per doubling: 399M, 794M), its JSON encoding 101, 203 and 406 ms;
