@@ -1917,11 +1917,13 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
       -- Before lowering, which can fail, so that the profile's error is
       -- reported whatever the arguments.
       profileCheck pos .atomics n
+      -- As written (`TypedSource.ExprNode.builtinCall`, whose arguments
+      -- are those of typing's expansion, `r`).
       if let some r ← atomicBuiltin pos n args then
-        return some r
+        return some (builtinCallE n #[] r)
     if n.startsWith "__c11_atomic_" then
       profileCheck pos .atomics n
-      return some (← c11Builtin pos n args)
+      return some (builtinCallE n #[] (← c11Builtin pos n args))
     -- The libc string and memory builtins: a call of the libc function.
     if let some ft := Ast.libcBuiltinType t.sizeT (n.drop "__builtin_".length).toString then
       if n.startsWith "__builtin_" then

@@ -414,6 +414,15 @@ def atomicCompounds : TestCase := asWritten "compound assignments of atomic obje
   let ops := (ofKind j "atomicCompound").map (field · "op")
   if ops != #["+=", "*=", "x++"].map (some ∘ Json.str) then some s!"the operators: {ops.size}" else none
 
+def atomicBuiltinSrc : String :=
+  "int a; long f(int n) { __atomic_store_n(&a, n, 5); return __sync_fetch_and_add(&a, 1); }\n"
+
+def atomicBuiltins : TestCase := asWritten "atomic builtin calls are kept as written" atomicBuiltinSrc fun j =>
+  let names := (ofKind j "builtinCall").map (field · "name")
+  if names != #["__atomic_store_n", "__sync_fetch_and_add"].map (some ∘ Json.str) then
+    some s!"the builtin calls: {names.size}"
+  else none
+
 /-- `elaborateFile` is typing then lowering, and its theorem holds. -/
 example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts file :=
   funext fun env => funext fun opts => funext fun file => elaborateFile_eq env opts file
@@ -421,6 +430,6 @@ example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts
 def suites : List (String × List TestCase) :=
   [("typed source tree", [parens, spans, sizeofOperands, constructs, typedefNames, roundTrip, ownFormat,
       lowers, noLoweringDiagnostics, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
-      traversals, designatedInits, vlaDeclarators, typeofOperands, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, atomicCompounds])]
+      traversals, designatedInits, vlaDeclarators, typeofOperands, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, atomicCompounds, atomicBuiltins])]
 
 end LeanCFrontendTests.TypedSourceTests

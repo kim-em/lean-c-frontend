@@ -83,11 +83,13 @@ inductive ExprNode where
   `Expr.node`, see `selected`. -/
   | generic (control selected : Expr) (types : Array (Option QualType)) (others : Array Expr) (index : Nat)
   /-- A call of the builtin `name` that the AST has as another node (a
-  constant, a conversion, a call of a library function), as written: its
-  arguments, typed (those of `__builtin_constant_p` typed and checked but
-  not evaluated, as a generic selection's other associations), and
-  `value`, the expression it lowers to, whose type, category and position
-  the node has. Lowering, and `Expr.node`, see `value`. -/
+  constant, a conversion, a call of a library function, an atomic
+  operation), as written: its arguments, typed (those of
+  `__builtin_constant_p` typed and checked but not evaluated, as a generic
+  selection's other associations; none for an atomic builtin, whose
+  arguments are in `value`), and `value`, the expression it lowers to,
+  whose type, category and position the node has. Lowering, and
+  `Expr.node`, see `value`. -/
   | builtinCall (name : String) (args : Array Expr) (value : Expr)
   /-- A compound assignment (`op` is `"+="` and the like) or an increment
   or decrement (`"++x"`, `"--x"`, `"x++"`, `"x--"`) of an atomic object,

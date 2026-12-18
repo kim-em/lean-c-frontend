@@ -1278,11 +1278,13 @@ requirement `hardwarefloat`).
   `builtinCall` node with its name, arguments and what it lowers to; a
   compound assignment, increment or decrement of an atomic object is an
   `atomicCompound` node with the operator, its operands and the
-  read-modify-write typing made of it.
-  Known gaps, still in their lowered forms in the tree, and to change
-  (the per-construct steps that follow): atomic
-  builtin calls, and the atomic read-modify-write of compound assignment to an atomic object (its atomic expansion, not
-  the operator). Inside
+  read-modify-write typing made of it; an atomic builtin call is a
+  `builtinCall` node with its name and typing's expansion.
+  Known gap: the expansions of the atomic builtin calls and of compound
+  assignment to an atomic object (atomic nodes, compare-exchange loops,
+  `libatomic` calls and their `__atomic_tmp` and `__atomic_val`
+  temporaries) are still made by typing, kept as the value of the node as
+  written, not by lowering. Inside
   the library, `Elab.elaborateFull` is now `Elab.typeFull` then
   `Elab.lowerOrReport`; `Elab.AExpr` is `TypedSource.Expr` (the
   elaborator's state holds typed bodies), and the `elaborate` phase of

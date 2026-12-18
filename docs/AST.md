@@ -4486,10 +4486,13 @@ constructors, with the same fields and meaning, and in addition:
   `long`; `__builtin_constant_p`, `__builtin_huge_val`, `__builtin_inf`
   and `__builtin_nan` and their variants, as constants; a library builtin,
   `__builtin_strlen` or `__builtin___memcpy_chk`, as the call of the
-  library function), as written: the builtin's name, its typed arguments
-  (`__builtin_constant_p`'s typed and checked, not evaluated, as a generic
-  selection's other associations) and `value`, the expression it lowers
-  to, whose type, category and position the node has. `Expr.node` looks
+  library function; an atomic builtin, `__atomic_*`, `__sync_*` and
+  `__c11_atomic_*`, as typing's expansion: an atomic node, or a
+  `libatomic` call with its temporaries), as written: the builtin's name,
+  its typed arguments (`__builtin_constant_p`'s typed and checked, not
+  evaluated, as a generic selection's other associations; none for an
+  atomic builtin, whose arguments are in its expansion) and `value`, the
+  expression it lowers to, whose type, category and position the node has. `Expr.node` looks
   through it to `value`. The builtins the AST has as `builtin` nodes keep
   that node, which has the name as written;
 - `atomicCompound (op lhs rhs value)`: a compound assignment (`op` is
@@ -4620,10 +4623,12 @@ comes from typing, and `LowerError` (`internal.lower`, a frontend bug) is
 reserved for a tree that typing did not make. In this commit lowering
 never fails.
 
-The typed source tree still holds the lowered forms of the atomic
-builtin calls (their expansions,
-`__atomic_tmp`, `__atomic_val` and `libatomic` calls). Moving each to
-lowering is the rest of milestone 18 (`STATUS.md`).
+The typed source tree still holds the expansions typing makes of the
+atomic builtin calls and of the compound assignments of atomic objects
+(in `builtinCall` and `atomicCompound`, with their `__atomic_tmp` and
+`__atomic_val` temporaries and `libatomic` calls), as the value of the
+node as written. Moving the expansions themselves to lowering is the
+rest of milestone 18 (`STATUS.md`).
 
 Two traversals read the tree (`TypedSource/Traverse.lean`): the
 *evaluation traversal*, `foldE`, `foldI` and `foldS`, visits what
