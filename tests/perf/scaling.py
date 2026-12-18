@@ -263,6 +263,17 @@ def gen_typedef_exprs(n):
     return "\n".join(out) + "\n"
 
 
+def gen_late_definition(n):
+    """A function declared, then n objects, then the function defined:
+    the identifiers' scopes are found from their offsets taken by
+    declaration (`Frontend.scopeTable`), the objects' a sorted run and the
+    function's after it, smaller. `Array.qsort` takes time quadratic in n
+    to sort that (issue #309: 0.08, 0.2 and 0.6 s elaborating at 16000,
+    32000 and 64000)."""
+    out = ["int f(void);"] + [f"int g{i};" for i in range(n)] + ["int f(void) { return 0; }"]
+    return "\n".join(out) + "\n"
+
+
 def gen_composite_chains(n):
     """Pointers n deep to an enumerated type and to its compatible integer
     type, and conditionals between them: compatibility and the composite
@@ -830,7 +841,8 @@ def gen_stmt_expr_vla_chain(n):
 # with the default emit only, without a [json] variant: block-chain-params,
 # whose types block-shared-chain [json] tests the JSON encoder on,
 # global-refs and block-vla-sizeof, which test the checker, and
-# def-chain-params, sibling-typedefs and array-typedefs, which test the elaborator, and
+# def-chain-params, sibling-typedefs, array-typedefs and late-definition, which test the
+# elaborator, and
 # function-typedefs, which tests the elaborator and the summary).
 EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "emit-c-fenv": ["--emit=c"], "block-chain-params": [], "global-refs": [],
@@ -838,7 +850,7 @@ EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "emit-c-knr-params": ["--emit=c"], "reconstruct-directives": ["--emit=reconstruct"],
         "reconstruct-declarations": ["--emit=reconstruct"],
         "reconstruct-attributes": ["--emit=reconstruct"], "function-typedefs": [],
-        "sibling-typedefs": [], "array-typedefs": []}
+        "sibling-typedefs": [], "array-typedefs": [], "late-definition": []}
 # --emit=c and --emit=decls on chains of types exponentially larger as trees
 # than in memory, and on long chains of pointers (issue #258: each type of
 # more than 256 nodes is printed by a generated name), by the shape whose
@@ -885,6 +897,7 @@ SHAPES = [
     ("emit-c-fenv", gen_fenv_constants, [8000, 16000, 32000]),
     ("typedef-chain", gen_typedef_chain, [1000, 2000, 4000, 8000]),
     ("typedef-exprs", gen_typedef_exprs, [4000, 8000, 16000, 32000]),
+    ("late-definition", gen_late_definition, [8000, 16000, 32000, 64000]),
     ("composite-chains", gen_composite_chains, [1000, 2000, 4000, 8000]),
     ("pointer-arrays", gen_pointer_arrays, [2000, 4000, 8000, 16000]),
     ("callback-params", gen_callback_params, [500, 1000, 2000, 4000]),
@@ -1054,6 +1067,7 @@ COVERED = {
     "nested-subscripts [json]": {"serialise"},
     "stmt-expr-vla-chain": {"elaborate"},
     "sibling-typedefs": {"elaborate"},
+    "late-definition": {"elaborate"},
     "array-typedefs": {"elaborate"},
     "qualified-array-typedefs": {"elaborate", "check"},
     "qualified-array-typedefs [json]": {"serialise"},

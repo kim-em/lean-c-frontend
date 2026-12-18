@@ -7,6 +7,7 @@ import LeanCFrontend.Elab.ConstEval
 import LeanCFrontend.Elab.StaticInit
 import LeanCFrontend.Layout
 import LeanCFrontend.Util.Str
+import LeanCFrontend.Util.Sort
 import LeanCFrontend.Link
 import LeanCFrontend.Elab.VLA
 import LeanCFrontend.Elab.Fenv
@@ -4654,8 +4655,10 @@ def fileScopeOrder (p : Program) (nStrings nHoisted : Nat) (strSyms : Std.HashMa
     items := items.push (((f?).map (·.loc.offset)).getD 0, 3, k)
     if let some l := f?.bind (·.outputLoc) then
       if (fnPlacing[k]?).join.isSome then items := items.push (l.offset, 2, k)
-  items := items.qsort fun (a, ka, ia) (b, kb, ib) =>
-    a < b || (a == b && (ka < kb || (ka == kb && ia < ib)))
+  -- By merge sort (`ArraySort.mergeSortBy`): the items are pushed as
+  -- sorted runs, on which `Array.qsort` is quadratic. No two compare equal.
+  items := ArraySort.mergeSortBy (fun (a, ka, ia) (b, kb, ib) =>
+    a < b || (a == b && (ka < kb || (ka == kb && ia < ib)))) items
   let nLead := (items.toList.takeWhile (·.2.1 == 0)).length
   let mut out : Array String := #[]
   for (_, _, k) in items.extract 0 nLead do out := out ++ #["", asms[k]!]

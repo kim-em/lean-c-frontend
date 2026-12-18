@@ -9,6 +9,7 @@ import LeanCFrontend.Float.CView
 import LeanCFrontend.Interp.Eval
 import LeanCFrontend.Emit.Elementwise
 import LeanCFrontend.Emit.TypeNames
+import LeanCFrontend.Util.Sort
 
 /-!
 # `--emit=decls`: the program's declarations, normalised
@@ -966,7 +967,7 @@ partial def localsLine (locals : Array String) : B (Array String) := do
       | some v => pure s!"{← liftN (ty v.type)} align {v.align}{match v.asmRegister with | some r => s!" register {r}" | none => ""}"
       | none => pure "?"
     items := items.push s!"{k} : {t}"
-  return #["locals " ++ ", ".intercalate (items.qsort (· < ·)).toList]
+  return #["locals " ++ ", ".intercalate (ArraySort.mergeSortBy (· < ·) items).toList]
 
 /-- The lines of a sequence of statements. -/
 partial def seqLines (ss : Array Stmt) : B (Array String) := do
