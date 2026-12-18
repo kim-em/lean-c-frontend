@@ -399,7 +399,7 @@ def encodeStringAux (p : Program) : String × Nat × Option String :=
       close
     if p.earlyAtomics then key "earlyAtomics"; wBool true
     close
-  let ((), st) := body.run { ldFormat := p.target.floatFormat .longDouble }
+  let ((), st) := body.run { cold := { ldFormat := p.target.floatFormat .longDouble } }
   let head := Json.renderString
     ("{\"format\":\"" ++ formatName ++ "\",\"version\":" ++ toString formatVersion ++ ",\"target\":")
     p.target.name

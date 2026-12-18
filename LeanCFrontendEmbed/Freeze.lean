@@ -50,7 +50,7 @@ deriving instance ToExpr for Ast.ArrayLen
 /-- The state of a freeze: the encoder whose type table decides which types
 are equal, and a `let` variable and value for each entry of the table. -/
 structure FreezeState where
-  enc : Ast.JsonCodec.EncState := { recordEntries := true }
+  enc : Ast.JsonCodec.EncState := { cold := { recordEntries := true } }
   /-- The free variable that stands for each type table entry, by index. -/
   vars : Array Lean.Expr := #[]
   /-- Its value, a `QualType.mk` of components that are earlier entries'
@@ -136,7 +136,7 @@ def flush : FreezeM Unit := do
   -- Taken out of the state, so that they are updated in place.
   let (es, vars, vals, ctys) ← modifyGet fun st =>
     ((st.enc.entries, st.vars, st.vals, st.ctys),
-     { st with enc.entries := #[], vars := #[], vals := #[], ctys := #[] })
+     { st with enc.cold.entries := #[], vars := #[], vals := #[], ctys := #[] })
   if es.isEmpty then
     modify fun s => { s with vars, vals, ctys }
     return

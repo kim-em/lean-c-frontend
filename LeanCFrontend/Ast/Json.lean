@@ -546,9 +546,10 @@ def ArityMemo.record (S : Squash ArityMemo) (ps : List QualType) : Squash ArityM
       next => exact M.2 k' x hx⟩)
     (fun _ _ => Subsingleton.elim _ _)
 
-structure EncState where
-  /-- The text written so far. -/
-  out : String := ""
+/-- The part of `EncState` that is not written for every piece of text:
+the type table, the caches and the files. Apart, so that appending text
+(`raw`) rebuilds a state of four fields rather than of all of them. -/
+structure EncCold where
   /-- The type table entries written so far, separated by commas. -/
   types : String := ""
   ntypes : Nat := 0
@@ -594,13 +595,6 @@ structure EncState where
   /-- The `long double` format of the program's target (`ldFormatOf`),
   in which the decoder reads a `long double` constant. -/
   ldFormat : FloatFormat := .binary64
-  /-- How many arrays and objects are open where the text is written, in
-  the document (the top-level object is open; a type table entry is
-  written inside the `types` array), and the most so far: every bracket is
-  written by `kindObj`, `openObj`, `close`, `wArr` or `wPos`, which keep
-  them, so that `encodeChecked` need not scan the text (`textDepth`). -/
-  depth : Nat := 1
-  deepest : Nat := 2
   /-- Whether to keep `entries`. -/
   recordEntries : Bool := false
   /-- With `recordEntries`, each type added to the table since `entries`
@@ -610,6 +604,38 @@ structure EncState where
   freeze of `include_c` (`LeanCFrontendEmbed`) builds one literal per entry
   from them. -/
   entries : Array (QualType × Array Nat) := #[]
+
+structure EncState where
+  /-- The text written so far. -/
+  out : String := ""
+  /-- How many arrays and objects are open where the text is written, in
+  the document (the top-level object is open; a type table entry is
+  written inside the `types` array), and the most so far: every bracket is
+  written by `kindObj`, `openObj`, `close`, `wArr` or `wPos`, which keep
+  them, so that `encodeChecked` need not scan the text (`textDepth`). -/
+  depth : Nat := 1
+  deepest : Nat := 2
+  cold : EncCold := {}
+
+/-! Reading the fields of `EncCold` from the state. -/
+
+@[inline] def EncState.types (st : EncState) := st.cold.types
+@[inline] def EncState.ntypes (st : EncState) := st.cold.ntypes
+@[inline] def EncState.entryIds (st : EncState) := st.cold.entryIds
+@[inline] def EncState.packedIds (st : EncState) := st.cold.packedIds
+@[inline] def EncState.typeCache (st : EncState) := st.cold.typeCache
+@[inline] def EncState.spineCache (st : EncState) := st.cold.spineCache
+@[inline] def EncState.infos (st : EncState) := st.cold.infos
+@[inline] def EncState.eqMemo (st : EncState) := st.cold.eqMemo
+@[inline] def EncState.arities (st : EncState) := st.cold.arities
+@[inline] def EncState.files (st : EncState) := st.cold.files
+@[inline] def EncState.fileIds (st : EncState) := st.cold.fileIds
+@[inline] def EncState.lastFile (st : EncState) := st.cold.lastFile
+@[inline] def EncState.badFloat (st : EncState) := st.cold.badFloat
+@[inline] def EncState.badWidth (st : EncState) := st.cold.badWidth
+@[inline] def EncState.ldFormat (st : EncState) := st.cold.ldFormat
+@[inline] def EncState.recordEntries (st : EncState) := st.cold.recordEntries
+@[inline] def EncState.entries (st : EncState) := st.cold.entries
 
 abbrev EncM := StateM EncState
 
@@ -664,7 +690,7 @@ def wIntKind (w : String) (k : IntKind) : EncM Unit := do
     key w; wNat n
     unless IntKind.bitsWidthOK n do
       modify fun st => if st.badWidth.isSome then st else
-        { st with badWidth := some s!"an integer kind of {n} bits (as \"{JsonEnum.name k}\", member \"{w}\"), a width no bit-field type has" }
+        { st with cold.badWidth := some s!"an integer kind of {n} bits (as \"{JsonEnum.name k}\", member \"{w}\"), a width no bit-field type has" }
 def wOpt (f : α → EncM Unit) : Option α → EncM Unit | some a => f a | none => wNull
 def wStrOpt : Option String → EncM Unit := wOpt wStr
 
@@ -684,13 +710,13 @@ def wQuals (q : Quals) : EncM Unit := do
 /-- The index of file `f`, adding it when it is new. -/
 def fileId (f : String) : EncM Nat := do
   match ← modifyGet fun st => (st.fileIds.get? f, st) with
-  | some i => modify fun st => { st with lastFile := some (f, i) }; return i
+  | some i => modify fun st => { st with cold.lastFile := some (f, i) }; return i
   | none =>
-    let (files, ids) ← modifyGet fun st => ((st.files, st.fileIds), { st with files := #[], fileIds := {} })
+    let (files, ids) ← modifyGet fun st => ((st.files, st.fileIds), { st with cold.files := #[], cold.fileIds := {} })
     let i := files.size
     let files := files.push f
     let ids := ids.insert f i
-    modify fun st => { st with files, fileIds := ids, lastFile := some (f, i) }
+    modify fun st => { st with cold.files := files, cold.fileIds := ids, cold.lastFile := some (f, i) }
     return i
 
 -- The state is only ever read inside `modifyGet`, never with `get`: a
@@ -808,10 +834,10 @@ def cacheFind (h : Nat) (q : QualType) (qi : Option (QInfo q)) (shallow := shall
   let (es, M?) ← modifyGet fun st =>
     match st.typeCache.getD h [] with
     | [] => (([], none), st)
-    | es => ((es, some st.eqMemo), { st with eqMemo := Squash.mk TypeMemo.EqMemo.empty })
+    | es => ((es, some st.eqMemo), { st with cold.eqMemo := Squash.mk TypeMemo.EqMemo.empty })
   let some M := M? | return none
   let (r, M) := findEntry M q qi es
-  modify fun st => { st with eqMemo := M }
+  modify fun st => { st with cold.eqMemo := M }
   return r
 
 /-- The key of a pointer or array type in `EncState.spineCache`: its
@@ -824,23 +850,23 @@ def spineFind (k : Nat) (q : QualType) (qi : QInfo q) : EncM (Option Nat) := do
   let (es, M?) ← modifyGet fun st =>
     match st.spineCache.getD k [] with
     | [] => (([], none), st)
-    | es => ((es, some st.eqMemo), { st with eqMemo := Squash.mk TypeMemo.EqMemo.empty })
+    | es => ((es, some st.eqMemo), { st with cold.eqMemo := Squash.mk TypeMemo.EqMemo.empty })
   let some M := M? | return none
   let (r, M) := findEntry M q (some qi) es
-  modify fun st => { st with eqMemo := M }
+  modify fun st => { st with cold.eqMemo := M }
   return r
 
 /-- Record a type in `EncState.spineCache`. -/
 def spineAdd (k : Nat) (e : CacheEntry) : EncM Unit := do
-  let cache ← modifyGet fun st => (st.spineCache, { st with spineCache := {} })
+  let cache ← modifyGet fun st => (st.spineCache, { st with cold.spineCache := {} })
   let l := cache.getD k []
-  modify fun st => { st with spineCache := cache.insert k (e :: l.take (typeCacheCap - 1)) }
+  modify fun st => { st with cold.spineCache := cache.insert k (e :: l.take (typeCacheCap - 1)) }
 
 /-- The `spineInfo` of `q`, through `EncState.infos` (`infoOf`). -/
 def infoM (q : QualType) : EncM (QInfo q) := do
-  let S ← modifyGet fun st => (st.infos, { st with infos := default })
+  let S ← modifyGet fun st => (st.infos, { st with cold.infos := default })
   let (S, i) := Squash.lift S fun M => infoOf M q true
-  modify fun st => { st with infos := S }
+  modify fun st => { st with cold.infos := S }
   return Thunk.pure i
 
 /-- Whether `t` is a pointer or array type (the types `spineInfo` walks
@@ -851,10 +877,10 @@ down). -/
 
 /-- Record a type in `EncState.typeCache`. -/
 def cacheAdd (h : Nat) (e : CacheEntry) : EncM Unit := do
-  let cache ← modifyGet fun st => (st.typeCache, { st with typeCache := {} })
+  let cache ← modifyGet fun st => (st.typeCache, { st with cold.typeCache := {} })
   let l := cache.getD h []
   let cache := cache.insert h (e :: l.take (typeCacheCap - 1))
-  modify fun st => { st with typeCache := cache }
+  modify fun st => { st with cold.typeCache := cache }
 
 /-- Bounds for the fields of a `packedKey`. -/
 def packedBound : Nat := 2 ^ 28
@@ -882,16 +908,16 @@ def entryTail (q : QualType) : EncM Unit := do
 the table, at the depth of the `types` array), and return its index. -/
 def addEntry (m : EncM Unit) : EncM Nat := do
   let (i, saved, types, depth) ← modifyGet fun st =>
-    ((st.ntypes, st.out, st.types, st.depth), { st with out := "", types := "", depth := 2 })
+    ((st.ntypes, st.out, st.types, st.depth), { st with out := "", cold.types := "", depth := 2 })
   modify fun st => { st with out := if i == 0 then types else types.push ',' }
   m
-  modify fun st => { st with types := st.out, out := "", ntypes := i + 1 }
+  modify fun st => { st with cold.types := st.out, out := "", cold.ntypes := i + 1 }
   modify fun st => { st with out := saved, depth }
   return i
 
 /-- Record a new entry (`EncState.entries`). -/
 @[inline] def noteEntry (q : QualType) (kids : Array Nat) : EncM Unit :=
-  modify fun st => if st.recordEntries then { st with entries := st.entries.push (q, kids) } else st
+  modify fun st => if st.recordEntries then { st with cold.entries := st.entries.push (q, kids) } else st
 
 /-- The index of the entry written by `m` (the whole entry of `q`, whose
 components already have their indices `kids`): `packed` is its
@@ -901,17 +927,17 @@ def intern (q : QualType) (packed : Option PackedKey) (kids : Array Nat) (m : En
   | some k =>
     if let some j ← modifyGet fun st => (st.packedIds.get? k, st) then return j
     let i ← addEntry (do m; entryTail q)
-    let ids ← modifyGet fun st => (st.packedIds, { st with packedIds := {} })
-    modify fun st => { st with packedIds := ids.insert k i }
+    let ids ← modifyGet fun st => (st.packedIds, { st with cold.packedIds := {} })
+    modify fun st => { st with cold.packedIds := ids.insert k i }
     noteEntry q kids
     return i
   | none =>
     let entry ← capture (do m; entryTail q)
     if let some j ← modifyGet fun st => (st.entryIds.get? entry, st) then return j
     let (i, types, ids) ← modifyGet fun st =>
-      ((st.ntypes, st.types, st.entryIds), { st with types := "", entryIds := {} })
+      ((st.ntypes, st.types, st.entryIds), { st with cold.types := "", cold.entryIds := {} })
     let types := if i == 0 then types ++ entry else types.push ',' ++ entry
-    modify fun st => { st with types, entryIds := ids.insert entry i, ntypes := i + 1 }
+    modify fun st => { st with cold.types := types, cold.entryIds := ids.insert entry i, cold.ntypes := i + 1 }
     noteEntry q kids
     return i
 
@@ -964,10 +990,10 @@ def cacheFindP (h : Nat) (q : QualType) (qi : Option (QInfo q)) :
   let (es, M?) ← modifyGet fun st =>
     match st.typeCache.getD h [] with
     | [] => (([], none), st)
-    | es => ((es, some st.eqMemo), { st with eqMemo := Squash.mk TypeMemo.EqMemo.empty })
+    | es => ((es, some st.eqMemo), { st with cold.eqMemo := Squash.mk TypeMemo.EqMemo.empty })
   let some M := M? | return none
   let (r, M) := findEntryP M q qi es
-  modify fun st => { st with eqMemo := M }
+  modify fun st => { st with cold.eqMemo := M }
   return r
 
 /-- The `spineInfo` of `q`, read from `EncState.infos` without changing it,
@@ -1088,8 +1114,8 @@ partial def internIdx (q : QualType) (qi : QInfo q) : EncM Nat := do
     -- (Its parameters counted once, for `cacheHash`.)
     modify fun st =>
       let S := st.arities
-      let st := { st with arities := Squash.mk .empty }
-      { st with arities := ArityMemo.record S f.params }
+      let st := { st with cold.arities := Squash.mk .empty }
+      { st with cold.arities := ArityMemo.record S f.params }
     let r ← typeIdx f.ret
     let ps ← f.params.toArray.mapM typeIdx
     intern q none (#[r] ++ ps) do kindObj "function"; key "f"; wFunTypeIdx f r ps
@@ -1303,7 +1329,7 @@ def floatTagOK (ld : FloatFormat) (ty : QualType) (v : FloatBits) : Bool :=
 def noteFloat (ty : QualType) (vs : List FloatBits) (loc : SrcPos) : EncM Unit := do
   if vs.all (floatTagOK (← get).ldFormat ty) then return
   modify fun st => if st.badFloat.isSome then st else
-    { st with badFloat := some s!"a floating constant at {loc.file}:{loc.line}:{loc.col} whose format is not that of its type" }
+    { st with cold.badFloat := some s!"a floating constant at {loc.file}:{loc.line}:{loc.col} whose format is not that of its type" }
 
 mutual
 partial def wExpr : Expr → EncM Unit
@@ -1606,7 +1632,7 @@ def encodeStringAux (p : Program) : String × Nat × Option String :=
     if !p.sharedGlobals.isEmpty then key "sharedGlobals"; wArr p.sharedGlobals wGlobal
     if !p.sharedFunctions.isEmpty then key "sharedFunctions"; wArr p.sharedFunctions wFunction
     close
-  let ((), st) := body.run { ldFormat := ldFormatOf p.target }
+  let ((), st) := body.run { cold := { ldFormat := ldFormatOf p.target } }
   let head := Json.renderString
     ("{\"format\":\"" ++ formatName ++ "\",\"version\":" ++ toString formatVersion ++ ",\"target\":")
     p.target
