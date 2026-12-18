@@ -2942,8 +2942,10 @@ agree:
   the real part first;
 - `freeFloat`, optional: where the evaluation of the initialiser's source
   expression performed its first floating operation whose result C does
-  not determine (a NaN result of an operation that is not exact, or a
-  signalling-NaN operand; `docs/INTERP.md`, *Free floating results*).
+  not determine (an operation that is not exact with a NaN result or a
+  signalling-NaN operand; the exact operations, `-x`, `fabs`, `copysign`,
+  `conj` and a conversion to the operand's own format, never count;
+  `docs/INTERP.md`, *Free floating results*).
   The interpreter reports it for the run; a core may ignore it;
 - `flexCount`, default 0: the number of elements a GNU static initialiser
   gives the object's flexible array member (GCC's extension; the object is

@@ -119,13 +119,13 @@ theorem arith80_forced (a64 : Bool) (op : BinOp) (hop : isArith op = true) (x y 
       [arithBits a64 op (.x87Extended x) (.x87Extended y)] = false) :
     ∃ e, arithBits a64 op (.x87Extended x) (.x87Extended y) = .x87Extended e ∧
       ∀ r, BinPermitted op x y r ↔ value? r = value? e := by
-  obtain ⟨hs, hn⟩ := isFree_false.mp h
+  obtain ⟨hs, hn⟩ := isFree_false.mp h rfl
   obtain ⟨a, da, hxa, hsa⟩ := operand_of_isSNaN (hs _ (List.mem_cons_self ..))
   obtain ⟨b, db, hyb, hsb⟩ := operand_of_isSNaN (hs _ (List.mem_cons_of_mem _ (List.mem_cons_self ..)))
   have hl := arithBits_x87 a64 op hop x y
   rewrite [hxa, hyb, liftBin_some] at hl
   refine ⟨_, hl, fun r => ?_⟩
-  have hn := hn rfl _ (List.mem_singleton_self _)
+  have hn := hn _ (List.mem_singleton_self _)
   rewrite [hl] at hn
   have hvn := not_nan_ofCanon hn
   rewrite [value?_ofCanon]
@@ -141,14 +141,14 @@ theorem sqrt80_forced (a64 : Bool) (x : X87Bits)
     (h : FloatBits.isFree false [.x87Extended x] [FloatBits.sqrt a64 (.x87Extended x)] = false) :
     ∃ e, FloatBits.sqrt a64 (.x87Extended x) = .x87Extended e ∧
       ∀ r, UnPermitted .sqrt x r ↔ value? r = value? e := by
-  obtain ⟨hs, hn⟩ := isFree_false.mp h
+  obtain ⟨hs, hn⟩ := isFree_false.mp h rfl
   obtain ⟨a, da, hxa, hsa⟩ := operand_of_isSNaN (hs _ (List.mem_singleton_self _))
   have hl : FloatBits.sqrt a64 (.x87Extended x) = .x87Extended (liftUn
       (fun b => (IEEEFloat.Spec.sqrt X86Float.x87Policy X86Float.X87.fmt .nearestEven b).1)
       (XBits.operand x)) := rfl
   rewrite [hxa, liftUn_some] at hl
   refine ⟨_, hl, fun r => ?_⟩
-  have hn := hn rfl _ (List.mem_singleton_self _)
+  have hn := hn _ (List.mem_singleton_self _)
   rewrite [hl] at hn
   have hvn := not_nan_ofCanon hn
   rewrite [value?_ofCanon]
@@ -163,7 +163,7 @@ theorem fma80_forced (a64 : Bool) (x y z : X87Bits)
       [FloatBits.fma a64 (.x87Extended x) (.x87Extended y) (.x87Extended z)] = false) :
     ∃ e, FloatBits.fma a64 (.x87Extended x) (.x87Extended y) (.x87Extended z) = .x87Extended e ∧
       ∀ r, X86Float.C.LongDouble.FmaPermitted x y z r ↔ value? r = value? e := by
-  obtain ⟨hs, hn⟩ := isFree_false.mp h
+  obtain ⟨hs, hn⟩ := isFree_false.mp h rfl
   obtain ⟨a, da, hxa, hsa⟩ := operand_of_isSNaN (hs _ (List.mem_cons_self ..))
   obtain ⟨b, db, hyb, hsb⟩ := operand_of_isSNaN (hs _ (List.mem_cons_of_mem _ (List.mem_cons_self ..)))
   obtain ⟨c, dc, hzc, hsc⟩ := operand_of_isSNaN
@@ -174,7 +174,7 @@ theorem fma80_forced (a64 : Bool) (x y z : X87Bits)
         (XBits.operand x) (XBits.operand y) (XBits.operand z)) := rfl
   rewrite [hxa, hyb, hzc, liftTri_some] at hl
   refine ⟨_, hl, fun r => ?_⟩
-  have hn := hn rfl _ (List.mem_singleton_self _)
+  have hn := hn _ (List.mem_singleton_self _)
   rewrite [hl] at hn
   have hvn := not_nan_ofCanon hn
   rewrite [value?_ofCanon]

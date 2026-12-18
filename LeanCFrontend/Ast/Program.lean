@@ -268,8 +268,8 @@ structure GlobalInit where
   flat : Array DataItem
   /-- Where the folding of the initialiser first evaluated a floating
   operation whose result C does not fix (more than one result permitted:
-  an operand that is a signalling NaN, or a NaN result of an operation
-  that is not exact, `FloatBits.isFree`), as in `static double x = 0.0 /
+  an operation that is not exact with an operand that is a signalling NaN
+  or a NaN result, `FloatBits.isFree`), as in `static double x = 0.0 /
   0.0;`; `none` if it evaluated none. The folded value is the one GCC's
   folding gives, but a compiler may give another (`docs/INTERP.md`, *Free
   floating results*). -/

@@ -706,8 +706,10 @@ Not yet complete, and what remains for each:
   target (PLAN.md, milestone 15).
 - Free floating results (#51): `--run` reports on a second line,
   `floating: forced` or `floating: free FILE:LINE:COL`, whether a run
-  executed a floating operation whose result C does not determine (a NaN
-  result of an operation that is not exact, or a signalling-NaN operand),
+  executed a floating operation whose result C does not determine (an
+  operation that is not exact with a NaN result or a signalling-NaN
+  operand; the exact ones, `-x`, `fabs`, `copysign`, `conj` and a
+  same-format conversion, are never free, #127),
   counting typed static initialisers; `Interp.Result.freeFloat` holds the
   first such location. `LeanCFrontend/Float/Free.lean` proves that a result
   not reported free is the only one the C view permits, for `+ - * /`,
@@ -1055,6 +1057,21 @@ requirement `hardwarefloat`).
   `programCtx`, `checkSharedNames` and `checkProgramPost`, with the same
   results; and the checker decides `String` equality by `decEqK` (a local
   instance, the same decision).
+- **The exact floating operations are never free** (#127; a change of
+  meaning in place in version 1, from the commit that fixes #127; no AST,
+  JSON or `WellTyped` change). `FloatBits.isFree exact ops rs` is now
+  `!exact && (ops.any isSNaN || rs.any isNaN)` (was `ops.any isSNaN ||
+  (!exact && rs.any isNaN)`), as in `lean-hardware-float`'s C view since
+  its #62: `-x`, `fabs`, `copysign`, `conj` and a conversion to the
+  operand's own type have one permitted result for every operand,
+  signalling NaNs included. So `GlobalInit.freeFloat` (JSON `freeFloat`)
+  and the interpreter's `floating:` line (`Interp.Result.freeFloat`) no
+  longer report these operations on a signalling-NaN operand (`double r
+  = -sNaN;` is now `floating: forced`). `Float.isFree_false` has the
+  new form, `Float.isFree_exact` is new, and `neg32_forced`,
+  `neg64_forced`, `fabs32_forced`, `fabs64_forced`, `convertSelf_forced`
+  and `unOp_exact_forced` lost their `isFree` or not-signalling
+  hypotheses (docs/INTERP.md, *Free floating results*).
 - **Tokens and CST nodes carry source spans** (milestone 17, first slice;
   the CST and `Syntax.Token` are not stable interfaces, but the changes
   are listed here). The AST and its JSON are unchanged: `--emit=json`,

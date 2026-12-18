@@ -761,8 +761,8 @@ biased exponent 1 with its fraction); an unsupported encoding (an
 unnormal, a pseudo-infinity or a pseudo-NaN), which only a program writing
 the bytes itself makes, is an invalid operand: arithmetic on it gives the
 indefinite, it compares unordered, it is classified as a NaN, and an
-operation on it counts as free (*Free floating results*: C leaves the
-encoding outside its model). Every NaN result of an operation that is not
+operation on it that is not exact counts as free (*Free floating results*:
+C leaves the encoding outside its model). Every NaN result of an operation that is not
 exact is free, as for `double`.
 
 ### The floating-point environment
@@ -920,11 +920,15 @@ a result is a NaN, any quiet NaN is (NaN payloads are unspecified). The
 interpreter computes one of the permitted results (the target's hardware
 result), and reports on the `floating:` line of the report whether any
 run executed an operation with such a free result, and where the first
-one was. An operation's result is free when one of its operand parts is a
-signalling NaN, or when it is not exact and one of its result parts is a
-NaN (`FloatBits.isFree`, `LeanCFrontend/Float/CView.lean`). The exact
-operations, whose NaN results are determined, are the sign operations
-(`-x`, `fabs`, `conj`) and a conversion to the operand's own format. The
+one was. An operation's result is free when it is not exact and one of
+its operand parts is a signalling NaN or one of its result parts is a NaN
+(`FloatBits.isFree`, `LeanCFrontend/Float/CView.lean`), as in
+`lean-hardware-float`'s C view. The exact operations are the sign
+operations (`-x`, `fabs`, `copysign`, `conj`) and a conversion to the
+operand's own format: they are quiet operations (IEEE 754-2019 §5.5.1),
+so C permits exactly one result for every operand, NaNs and signalling
+NaNs included (`-sNaN` is the signalling NaN with the sign flipped), and
+they are never free. The
 operations counted are those that compute floating results: `+ - * /` of
 real and complex operands, the conversions between the floating and
 complex types, `-x`, `sqrt`, `fabs`, `copysign`, the roundings to an
@@ -955,17 +959,21 @@ for the run, which counts it.
 it covers: when `isFree` is false, the result the interpreter computed is
 the only one that `lean-hardware-float`'s permitted-result relation of
 the C view allows (`IEEEFloat.C.BinOp.Permitted`, `UnOp.Permitted`,
-`ConvertPermitted`), on both targets. It covers `+ - * /` and `sqrt` of
+`ConvertPermitted`), on both targets; for the exact operations, which
+`isFree` never reports free (`isFree_exact`), it holds for every operand.
+It covers `+ - * /` and `sqrt` of
 `float` and `double` (`arith32_forced`, `arith64_forced`,
 `sqrt32_forced`, `sqrt64_forced`), `-x` and `fabs` of both
 (`neg32_forced`, `neg64_forced`, `fabs32_forced`, `fabs64_forced`), and the conversions
 from `float` to `double`, from `double` to `float` and to the operand's
 own format (`toDouble_forced`, `toFloat_forced`, `convertSelf_forced`),
-from generic lemmas (`binOp_forced`, `unOp_forced`, `convert_forced`)
-that hold in every format: a permitted result that is not a NaN, of
-operands that are not signalling NaNs, is the only permitted result. It
-does not cover complex multiplication and division, whose parts are
-computed by several operations (`LeanCFrontend.Float.Complex`), or `conj`.
+from generic lemmas (`binOp_forced`, `unOp_forced`, `convert_forced`,
+`unOp_exact_forced`) that hold in every format: a permitted result that
+is not a NaN, of operands that are not signalling NaNs, is the only
+permitted result, and so is the permitted result of an exact operation.
+It does not cover complex multiplication and division, whose parts are
+computed by several operations (`LeanCFrontend.Float.Complex`),
+`copysign` or `conj`.
 `LeanCFrontend/Float/FreeX87.lean` does the same for x87 `long double` `+ - *
 /` (`arith80_forced`), and for the model's x87 `sqrt` and `fma`
 (`sqrt80_forced`, `fma80_forced`), which no C operation reaches (the
@@ -981,7 +989,11 @@ when it was unset and the operation's `isFree` is false, so a run that
 reports `forced` had `isFree` false for every operation it recorded; that
 the interpreter records every floating operation it performs is
 established by inspection and by the tests in `tests/interp/floating`
-(tests/interp/run.sh), not proved.
+(tests/interp/run.sh), not proved. The interpreter does not let a program
+read a NaN's payload bytes, so `tests/interp/exact-nan.sh` compares the
+encodings the exact operations give on signalling NaNs and an x87
+pseudo-NaN with GCC's, and the unit suite `exact operations on NaNs` checks
+the frontend's.
 
 ### Complex multiplication and division
 

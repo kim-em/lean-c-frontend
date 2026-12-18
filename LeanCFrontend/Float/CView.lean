@@ -147,20 +147,22 @@ def quiet : FloatBits → FloatBits
 
 `lean-hardware-float`'s C view states which results C permits for each
 operation (`IEEEFloat.C.BinOp.Permitted` and the rest,
-`IEEEFloat/C/Permitted.lean`). An operation has more than one permitted
-result exactly when an operand is a signalling NaN (every result is
-permitted, C11 F.2.1), or when it is not one of the exact operations (the
-sign operations `-x`, `fabs`, `copysign`, and a conversion to the
-operand's own format) and its result is a NaN (any quiet NaN is
-permitted); otherwise its result is forced (`isFree_false`). The
-interpreter reports a run that executes such an operation
-(`docs/INTERP.md`, *Free floating results*). -/
+`IEEEFloat/C/Permitted.lean`). The exact operations (the sign operations
+`-x`, `fabs`, `copysign` and `conj`, and a conversion to the operand's own
+format) have exactly one permitted result for every operand, signalling
+NaNs included (`UnOp.permitted_neg_iff`, `convertPermitted_self_iff`,
+`CopysignPermitted`: they are quiet operations, IEEE 754-2019 §5.5.1). Any
+other operation has more than one permitted result exactly when an
+operand is a signalling NaN (every result is permitted, C11 F.2.1) or its
+result is a NaN (any quiet NaN is permitted); otherwise its result is
+forced (`isFree_false`). The interpreter reports a run that executes such
+an operation (`docs/INTERP.md`, *Free floating results*). -/
 
 /-- Whether an operation on `operands` with the result parts `results` has
-a free result: an operand is a signalling NaN, or the operation is not
-`exact` and a result part is a NaN. -/
+a free result: the operation is not `exact`, and an operand is a
+signalling NaN or a result part is a NaN. -/
 def isFree (exact : Bool) (operands results : List FloatBits) : Bool :=
-  operands.any (·.isSNaN) || (!exact && results.any (·.isNaN))
+  !exact && (operands.any (·.isSNaN) || results.any (·.isNaN))
 
 /-! ## Constants -/
 
