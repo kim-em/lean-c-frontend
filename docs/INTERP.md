@@ -208,7 +208,8 @@ reach the interpreter.
 - **Bytes.** Each byte of an allocation is indeterminate, a literal value,
   byte *i* of the representation of a pointer (a *pointer fragment*,
   which keeps the pointer's provenance), a byte of which only some bits are
-  determinate (left by a bit-field write). New automatic and allocated objects are
+  determinate (left by a bit-field write), or an unspecified byte (one
+  of the 6 after an x87 `long double`'s 10, *Floating point*). New automatic and allocated objects are
   indeterminate; `calloc` and static objects are initialised. Reaching
   the declaration of an automatic object without an initialiser (an
   `init` with no steps, `docs/AST.md`), also again by a backward `goto`,
@@ -982,8 +983,11 @@ The signs matter beyond NaNs: complex division's recovery reads them with
 `copysign`. `printf` of a NaN is a choice between `nan` and `-nan`,
 whatever its sign bit (where C fixes the sign, one more observation than
 glibc can print). An x87 `long double` object is 16 bytes: a store writes
-the 10 of its pattern and 6 zero bytes of padding, a load reads the first
-10.
+the 10 of its pattern and 6 unspecified bytes (GCC's `fstpt` leaves them
+as they were), which the interpreter chooses zero; copying them observes
+nothing, but reading one's value (as an integer, a character's value or
+part of a floating value) is a free result (*Free floating results*). A
+load reads the first 10. A static object's are zero, as GCC emits them.
 
 A NaN stored in memory is its bit pattern, and its bytes, payload and sign
 included, read as those bits, as an integer, a character or a part of
@@ -995,7 +999,7 @@ every NaN whose payload C leaves open comes from an operation that the
 `floating:` line reports as free (*Free floating results*), and C (with
 the ABI the frontend models) fixes the bits of every other NaN:
 
-- **Fixed.** A NaN made from its bits (written as integers or
+- **Fixed.** A NaN made from determinate bits (written as integers or
   characters, through a union, `memcpy` or a static initialiser), and
   copied: assignment, initialisation, a load (`volatile` too), an
   aggregate copy, a call's argument and its result, `va_arg`, and the
@@ -1021,9 +1025,18 @@ the ABI the frontend models) fixes the bits of every other NaN:
   the roundings to an integral value, the elementwise builtins, and
   complex products and quotients (each NaN part), and the same operations
   in a static initialiser, which the elaborator evaluates (*Free floating
-  results*; in a function body it leaves them for the run). Any quiet NaN is permitted, and for a
+  results*; in a function body it leaves them for the run, and a read of
+  a `constexpr` object whose initialiser has one evaluates the
+  initialiser). A NaN that holds an unspecified byte (an x87 value's
+  padding, above) is reported where the byte is read. Any quiet NaN is permitted, and for a
   signalling NaN operand any result. The interpreter computes the
-  target's (the default NaN, or a quietened operand: above), and a byte
+  target's at run time (the default NaN, or a quietened operand: above);
+  a static initialiser is folded as GCC folds it, whatever the target
+  (`Elab.fltArith`: an invalid `+` or `-` gives the positive quiet NaN, an
+  invalid `*` or `/` the quiet NaN with the sign of the product of the
+  operands' signs), so `static double d = 0.0 / 0.0;` is
+  `0x7ff8000000000000` while `0.0 / 0.0` of two run-time zeros is
+  `0xfff8000000000000` on x86-64. A byte
   read of it gives those bits; the run's `floating:` line names the first
   such operation, so a reader of the report knows that another permitted
   NaN could have other bytes.
@@ -1031,8 +1044,9 @@ the ABI the frontend models) fixes the bits of every other NaN:
 Tests: `tests/interp/progs/nan_bytes.c` (the bytes of fixed NaNs of
 every type against GCC; also run against `gcc -mlong-double-64` by
 tests/ldbl64/run.sh and against the AArch64 cross compiler by
-tests/aarch64/run.sh), `tests/interp/floating/nan_payload.c` and
-`nan_payload_convert.c` (the bytes of free NaNs, reported free),
+tests/aarch64/run.sh), `tests/interp/floating/nan_payload.c`,
+`nan_payload_convert.c`, `constexpr_skipped.c` and `x87_padding.c` (the
+bytes of free NaNs, and of an x87 value's padding, reported free),
 `tests/emitc/progs/minimal_math_nan.c` (`isnan` and `signbit` of the
 minimal `<math.h>` on NaNs, on the three `long double` formats) and
 `tests/interp/exact-nan.sh` (the exact operations on signalling NaNs and an

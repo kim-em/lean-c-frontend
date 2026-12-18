@@ -20,7 +20,9 @@
 #                   `/* expect-floating: free LINE:COL */`: the run's
 #                   `floating:` line (docs/INTERP.md, Free floating results)
 #                   is `floating: forced`, or `floating: free FILE:LINE:COL`
-#                   for the program's file; and it runs to an exit.
+#                   for the program's file; and it runs to an exit (with
+#                   `expect-exit: N` on one of its first two lines, to
+#                   `exit N`).
 #  constfold/*.c    --emit=constfold-check checks at least the number of
 #                   expressions its `constfold-min:` line gives, with no
 #                   mismatch.
@@ -235,11 +237,13 @@ for f in "$DIR"/floating/*.c; do
   want=$(head -1 "$f" | sed -n 's|.*expect-floating: \([a-z]*\( [0-9]*:[0-9]*\)\{0,1\}\) .*|\1|p')
   case $want in free\ *) want="free $f:${want#free }";; esac
   timeout 120 "$BIN" -std="$(dialect "$f")" -w --run "$f" > "$TMP/run.out" 2> "$TMP/run.err"; rc=$?
+  wexit=$(head -2 "$f" | sed -n 's|.*expect-exit: \([0-9]*\).*|\1|p')
   got=$(sed -n '2s/^floating: //p' "$TMP/run.out")
-  if [ -n "$want" ] && [ "$got" = "$want" ] && sed -n 3p "$TMP/run.out" | grep -q '^observation 1: exit '; then
+  if [ -n "$want" ] && [ "$got" = "$want" ] && sed -n 3p "$TMP/run.out" | grep -q "^observation 1: exit " &&
+      { [ -z "$wexit" ] || sed -n 3p "$TMP/run.out" | grep -qx "observation 1: exit $wexit"; }; then
     fpass=$((fpass+1))
   else
-    echo "FAIL floating/$(basename "$f"): want 'floating: $want', got 'floating: $got' (exit $rc)"
+    echo "FAIL floating/$(basename "$f"): want 'floating: $want'${wexit:+ and exit $wexit}, got 'floating: $got' ($(sed -n 3p "$TMP/run.out"))"
     head -3 "$TMP/run.err"; fail=1
   fi
 done

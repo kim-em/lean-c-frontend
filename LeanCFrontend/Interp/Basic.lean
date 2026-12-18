@@ -57,6 +57,14 @@ inductive MByte where
   values of `v`): a write to a bit-field leaves the other bits of its bytes
   as they were. Never `mask = 0` or `mask = 255`. -/
   | bits (v mask : UInt8)
+  /-- A byte whose value C leaves unspecified, `b` being the one the
+  interpreter chooses: one of the 6 bytes after the 10 of an x87 extended
+  value, which a store of the value writes without its value determining
+  them (GCC's `fstpt` leaves them as they were). Copying it observes
+  nothing; reading its value (as an integer, a character's value or part
+  of a floating value) is a free result (`noteFree`; docs/INTERP.md,
+  *Free floating results*). -/
+  | unspec (b : UInt8)
   deriving BEq, Repr, Inhabited
 
 /-- A value. Scalars are decoded; aggregates are their bytes. -/
@@ -608,19 +616,21 @@ def intToPtr (n : Nat) : M Ptr := do
   | some (i, o) => return .addr i o
   | none => return .int n
 
-/-- The numeric value of an abstract byte that is not indeterminate. -/
-def byteValue (b : MByte) : M (Option Nat) := do
+/-- The numeric value of an abstract byte that is not indeterminate; an
+unspecified byte's value is a free result at `loc` (`MByte.unspec`). -/
+def byteValue (b : MByte) (loc : SrcPos := default) : M (Option Nat) := do
   match b with
   | .undef => return none
   | .lit v => return some v.toNat
+  | .unspec v => noteFree loc; return some v.toNat
   | .frag p i => return some ((← ptrAddress p) / 2 ^ (8 * i) % 256)
   | .bits .. => return none
 
 /-- The value of an abstract byte and the mask of its determinate bits. -/
-def byteBits (b : MByte) : M (Nat × Nat) := do
+def byteBits (b : MByte) (loc : SrcPos := default) : M (Nat × Nat) := do
   match b with
   | .bits v m => return (v.toNat, m.toNat)
-  | _ => match ← byteValue b with
+  | _ => match ← byteValue b loc with
     | some v => return (v, 255)
     | none => return (0, 0)
 
@@ -788,12 +798,14 @@ def wrapKind (t : Target) (k : IntKind) (v : Int) : Int :=
     if t.isSigned k then ofBitsSigned w b else b
 
 /-- The `n` bytes of a floating value: its bit pattern, little-endian (an
-x87 extended value's 10 and zero bytes after them). A NaN's bytes are those
-of the NaN computed, its payload included: where C leaves the payload open
-the operation that computed it is reported as free (`noteFloat`;
-docs/INTERP.md, *Floating point*). -/
+x87 extended value's 10, then unspecified bytes, `MByte.unspec`, chosen
+zero). A NaN's bytes are those of the NaN computed, its payload included:
+where C leaves the payload open the operation that computed it is reported
+as free (`noteFloat`; docs/INTERP.md, *Floating point*). -/
 def floatBytes (v : FloatBits) (n : Nat) : Array MByte :=
-  leBytes v.toNat n
+  if v.format == .x87Extended && n > 10 then
+    leBytes v.toNat 10 ++ Array.replicate (n - 10) (.unspec 0)
+  else leBytes v.toNat n
 
 /-- Decode bytes as a floating value of kind `k`, in the target's format
 for it (an x87 extended value is the first 10 bytes of its 16; the rest
@@ -803,7 +815,7 @@ def decodeFloat (k : FloatKind) (bs : Array MByte) (loc : SrcPos) : M FloatBits 
   let bs := if fmt == .x87Extended then bs.extract 0 10 else bs
   let mut v := 0
   for h : i in [0:bs.size] do
-    match ← byteValue bs[i] with
+    match ← byteValue bs[i] loc with
     | some b => v := v + b * 2 ^ (8 * i)
     | none => ub "indeterminate-read" loc "read of a floating object whose value is indeterminate"
   return FloatBits.ofNat fmt v
@@ -833,7 +845,7 @@ def decodePtr (bs : Array MByte) (loc : SrcPos) : M Ptr := do
     if bs.size == 8 && (List.range 8).all (fun i => bs[i]! == .frag q i) then return q
   let mut v := 0
   for h : i in [0:bs.size] do
-    match ← byteValue bs[i] with
+    match ← byteValue bs[i] loc with
     | some b => v := v + b * 2 ^ (8 * i)
     | none => ub "indeterminate-read" loc "read of a pointer object whose value is indeterminate"
   intToPtr v
@@ -863,7 +875,7 @@ def decode (ty : CType) (bs : Array MByte) (loc : SrcPos) : M Value := do
         | none => internal loc "decoding an empty character"
       let mut v := 0
       for h : i in [0:bs.size] do
-        match ← byteValue bs[i] with
+        match ← byteValue bs[i] loc with
         | some b => v := v + b * 2 ^ (8 * i)
         | none => ub "indeterminate-read" loc "read of an object whose value is indeterminate"
       if k == .bool && v > 1 then
@@ -881,7 +893,7 @@ def forceInt (v : Value) (k : Option IntKind) (loc : SrcPos) : M Int := do
   match v with
   | .int x => return x
   | .raw b =>
-    match ← byteValue b with
+    match ← byteValue b loc with
     | some x =>
       let t ← tgt
       let signed := match k with

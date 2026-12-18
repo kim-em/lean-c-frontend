@@ -1,4 +1,4 @@
-/* expect-floating: free 13:20 */
+/* expect-floating: free 13:20 */ /* expect-exit: 0 */
 /* A NaN built from its bits has the payload it was given, and its bytes
    can be read (no free result before line 13). Converted to another
    format, its payload is no longer one C fixes (a conversion is not an

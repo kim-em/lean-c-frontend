@@ -1,4 +1,4 @@
-/* expect-floating: free 11:16 */
+/* expect-floating: free 11:16 */ /* expect-exit: 0 */
 /* The bytes of a NaN computed by arithmetic are read: they are the NaN the
    interpreter computed (the target's default NaN), but C leaves the
    payload open (any quiet NaN is permitted), so the division is reported
