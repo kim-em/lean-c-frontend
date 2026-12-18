@@ -89,6 +89,13 @@ inductive ExprNode where
   `value`, the expression it lowers to, whose type, category and position
   the node has. Lowering, and `Expr.node`, see `value`. -/
   | builtinCall (name : String) (args : Array Expr) (value : Expr)
+  /-- A compound assignment (`op` is `"+="` and the like) or an increment
+  or decrement (`"++x"`, `"--x"`, `"x++"`, `"x--"`) of an atomic object,
+  as written (C11 6.5.16.2p3, 6.5.2.4p2): the object `lhs` and the operand
+  `rhs` (an rvalue; `none` for `++` and `--`), and `value`, the atomic
+  read-modify-write typing made of it, whose type, category and position
+  the node has. Lowering, and `Expr.node`, see `value`. -/
+  | atomicCompound (op : String) (lhs : Expr) (rhs : Option Expr) (value : Expr)
   | vlaSizeofExpr (operand size : Expr) (evaluate : Bool)
   | var (v : VarRef)
   | intConst (value : Int)
@@ -282,12 +289,14 @@ def span : Expr → Span | .mk _ _ _ _ s => s
 
 /-- The expression inside any parentheses, the value of a `sizeof`
 expression, the selected association of a generic selection and the value
-of a builtin call: what the elaborator sees (`node`). -/
+of a builtin call or atomic compound assignment: what the elaborator sees
+(`node`). -/
 def unparen : Expr → Expr
   | .mk (.paren x _) _ _ _ _ => x.unparen
   | .mk (.sizeofExpr _ v) _ _ _ _ => v.unparen
   | .mk (.generic _ x _ _ _) _ _ _ _ => x.unparen
   | .mk (.builtinCall _ _ v) _ _ _ _ => v.unparen
+  | .mk (.atomicCompound _ _ _ v) _ _ _ _ => v.unparen
   | e => e
 
 /-- The node inside any parentheses: what the expression is, for the
@@ -295,7 +304,7 @@ elaborator, which looks through `paren` nodes (`(e)` is `e` as a value, an
 lvalue, a function designator and a null pointer constant). -/
 @[inline] def node (e : Expr) : ExprNode :=
   match e.rawNode with
-  | .paren .. | .sizeofExpr .. | .generic .. | .builtinCall .. => e.unparen.rawNode
+  | .paren .. | .sizeofExpr .. | .generic .. | .builtinCall .. | .atomicCompound .. => e.unparen.rawNode
   | n => n
 
 /-- `e` with the span `s`. -/

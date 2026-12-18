@@ -80,6 +80,7 @@ partial def markN : ExprNode → ExprNode
   | .sizeofExpr o v => .sizeofExpr o (markE v)
   | .generic c x ts os i => .generic c (markE x) ts os i
   | .builtinCall n as v => .builtinCall n as (markE v)
+  | .atomicCompound o l r v => .atomicCompound o l r (markE v)
   | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (if ev then markE o else o) (markE sz) ev
   | n@(.var _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst _ _) | n@(.stringLit _)
   | n@(.atomicFence _) | n@(.atomicSignalFence _) | n@(.sizeofType ..) | n@(.alignofType ..) => n
@@ -196,6 +197,7 @@ where
     | .sizeofExpr o v => return .sizeofExpr o (← exprM g ob v)
     | .generic c x ts os i => return .generic c (← exprM g ob x) ts os i
     | .builtinCall n as v => return .builtinCall n as (← exprM g ob v)
+    | .atomicCompound o l r v => return .atomicCompound o l r (← exprM g ob v)
     | .vlaSizeofExpr o sz ev => do
       let o ← if ev then exprM g ob o else pure o
       return .vlaSizeofExpr o (← exprM g ob sz) ev

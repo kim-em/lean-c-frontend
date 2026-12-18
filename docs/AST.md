@@ -4492,6 +4492,14 @@ constructors, with the same fields and meaning, and in addition:
   to, whose type, category and position the node has. `Expr.node` looks
   through it to `value`. The builtins the AST has as `builtin` nodes keep
   that node, which has the name as written;
+- `atomicCompound (op lhs rhs value)`: a compound assignment (`op` is
+  `"+="` and the like) or an increment or decrement (`"++x"`, `"--x"`,
+  `"x++"`, `"x--"`) of an atomic object, as written (C11 6.5.16.2p3,
+  6.5.2.4p2): the object, the operand (an rvalue, `none` for `++` and
+  `--`) and `value`, the atomic read-modify-write typing made of it (an
+  `atomicRMW` node, a compare-exchange loop or a `libatomic` call, with
+  its temporaries), whose type, category and position the node has.
+  `Expr.node` looks through it to `value`;
 - `generic (control selected types others index)`: a generic selection
   (C11 6.5.1.1) as written: the controlling expression (typed, without
   lvalue conversion, not evaluated), the selected association's
@@ -4569,7 +4577,8 @@ operand's span.
 functions beside it, which read the program's composite table,
 `LowerCtx`): each node becomes the AST node of the same name; a
 `paren` node becomes its operand, a `sizeofExpr` node its `value`, a
-`generic` node its selected expression, a `builtinCall` its `value`, and a
+`generic` node its selected expression, a `builtinCall` and an
+`atomicCompound` their `value`, and a
 `vlaSizeofExpr` node `vlaSizeof` of its size, after a comma that
 evaluates the operand (converted to `void`) when `evaluate` is set.
 
@@ -4647,6 +4656,8 @@ which `tests/json/run.sh` checks is up to date):
   `members`; `union` with `index` and `init`), and the statement
   `initObject` has `name`, `type`, `init` and, when it has some, `temps`;
 - the kind `builtinCall`, with members `name`, `args` and `value`;
+- the kind `atomicCompound`, with members `op`, `lhs`, `rhs` (`null` for
+  `++` and `--`) and `value`;
 - the kind `generic`, with members `control`, `associations` (each with
   `type`, a type reference or `null` for `default`, and `e`, in order) and
   `selected` (the index of the selected association);

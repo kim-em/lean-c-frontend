@@ -6,6 +6,7 @@ import LeanCFrontend.Elab.StaticInit
 import LeanCFrontend.Elab.VLA
 import LeanCFrontend.Elab.Fenv
 import LeanCFrontend.Elab.TypedPasses
+import LeanCFrontend.Syntax.Print
 
 /-!
 # Elaboration of expressions, initialisers, declarations and statements
@@ -922,7 +923,11 @@ partial def implicitDeclaration (pos : SrcPos) (n : String) : ElabM AExpr := do
 partial def incDec (pos : SrcPos) (pre inc : Bool) (x : Syntax.Expr) : ElabM AExpr := do
   let lhs ← elabRaw x
   checkModifiable lhs (if inc then "increment operand" else "decrement operand")
-  if lhs.ty.ty.isAtomic then return ← atomicIncDec pos pre inc lhs
+  if lhs.ty.ty.isAtomic then
+    let op := match pre, inc with
+      | true, true => "++x" | true, false => "--x" | false, true => "x++" | false, false => "x--"
+    let v ← atomicIncDec pos pre inc lhs
+    return mkE (.atomicCompound op lhs none v) v.ty v.cat v.loc
   match lhs.ty.ty with
   | .pointer q =>
     if q.ty.isVLA then
@@ -1442,6 +1447,15 @@ partial def assignment (pos : SrcPos) (op : AssignOp) (a b : Syntax.Expr) : Elab
     if atomic then return ← atomicAssign lhs r pos
     return mkE (.assign lhs r) lhs.ty.unqual .rvalue pos
   | some bop =>
+    if !atomic then return ← compoundAssignment pos bop lhs rhs false
+    -- As written (`TypedSource.ExprNode.atomicCompound`).
+    let v ← compoundAssignment pos bop lhs rhs true
+    return mkE (.atomicCompound (Syntax.Print.binaryOp bop ++ "=") lhs (some rhs) v) v.ty v.cat v.loc
+
+/-- The compound assignment `lhs op= rhs` (`rhs` an rvalue), on an atomic
+object when `atomic`. -/
+partial def compoundAssignment (pos : SrcPos) (bop : Syntax.BinaryOp) (lhs rhs : AExpr) (atomic : Bool) :
+    ElabM AExpr := do
     let some o := arithBinop bop | fail pos "expr.assign" "invalid compound assignment"
     let lt := lhs.ty.ty.nonAtomic
     -- On an atomic object, an atomic read-modify-write (6.5.16.2p3) of the

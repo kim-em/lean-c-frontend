@@ -1961,6 +1961,58 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "atomicCompound"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            },
+            "op": {
+              "type": "string"
+            },
+            "lhs": {
+              "$ref": "#/$defs/expr"
+            },
+            "rhs": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/expr"
+                }
+              ]
+            },
+            "value": {
+              "$ref": "#/$defs/expr"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "span",
+            "op",
+            "lhs",
+            "rhs",
+            "value"
+          ],
+          "additionalProperties": false,
+          "description": "ExprNode.atomicCompound: a compound assignment, increment or decrement of an atomic object as written, with the atomic read-modify-write typing made of it."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "var"
             },
             "type": {
