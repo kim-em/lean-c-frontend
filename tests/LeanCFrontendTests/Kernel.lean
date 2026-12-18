@@ -328,7 +328,7 @@ is `KMap.emptyFast` there). Building a `KSet` of 500000 names takes the
 memory of a `Std.HashSet` of them (26 MB measured, x86_64), not also that
 of a deferred trie (a thunk per insertion holding the previous one, as at
 6f9746b: 62 MB); and building it and looking up every name takes the time
-of a hash set (140 ms), not of a trie's buckets of about 500 names each
+of a hash set (140 ms), not of the kernel's tree of buckets
 (without the `@[csimp]` on `KMap.empty`: 2.7 to 3.6 s). -/
 def ksetMemory : TestCase :=
   { name := "a compiled KSet is a hash set only"

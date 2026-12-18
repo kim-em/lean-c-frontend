@@ -942,6 +942,31 @@ requirement `hardwarefloat`).
   and 6.0 GB); simple properties are linear. A false property gives the
   kernel's "application type mismatch" or `decide`'s "failed to reduce",
   as a stuck one does: check it with `#eval` first.
+- **Kernel proofs of large programs** (#269; from the commit that fixes
+  #269; `WellTyped` and the AST are unchanged). `Check.wellTyped_of_isOk
+  (by decide +kernel)` on a unit that includes `<lean/lean.h>` (1534
+  functions, 650 with bodies) now takes 42 s and 7.5 GB (was 149 s and
+  23.6 GB), and `Check.wellTyped_of_parts` (new, in
+  `LeanCFrontend.Check.Parts`, imported by `LeanCFrontend`) assembles
+  `WellTyped` from per-part `decide +kernel`s: `checkProgramFacts`,
+  `checkGlobalsFrom` and `checkFunctionsFrom` over chunks (and the
+  `shared` forms), whose largest part for that unit, in chunks of 64
+  functions, takes 7.7 s and 1.8 GB (docs/INTERFACE.md, *Proofs by
+  reduction*; `tests/perf/kernel-wt.sh` measures both). Changes a
+  consumer may see: `KMap` and `KSet` compare and hash names by
+  `strKey` (`LeanCFrontend/Util/KString.lean`: the UTF-8 bytes as one
+  natural number, which the kernel compares in one step), and their
+  kernel representation is a search tree on the hash (was a trie of
+  FNV-1a digits; `fnv1a32` is gone, `HTrie` is now `HTree` and
+  `KRep.trie` is `KRep.search`), with a third representation, a
+  `Std.TreeMap`, for `KMap.emptyTree` and `KSet.emptyTree`;
+  `Check.Ctx.scope` is a `KSet` (was a `Std.TreeSet String compare`), and
+  `Check.insertFreshT` and `Check.forAllA` are gone (`insertFresh` and
+  `forAllL` do their work); `Check.checkWellTyped` is
+  `checkProgramPre`, the objects and functions in the context
+  `programCtx`, `checkSharedNames` and `checkProgramPost`, with the same
+  results; and the checker decides `String` equality by `decEqK` (a local
+  instance, the same decision).
 - **Tokens and CST nodes carry source spans** (milestone 17, first slice;
   the CST and `Syntax.Token` are not stable interfaces, but the changes
   are listed here). The AST and its JSON are unchanged: `--emit=json`,

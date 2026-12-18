@@ -12,7 +12,7 @@ import LeanCFrontend.Util.KString
 
 `KMap β` and `KSet` are maps and sets of strings with three
 representations (`KRep`): a binary search tree of buckets on a hash that
-the kernel computes (`HTrie`, `khash`), a `Std.HashMap` and a
+the kernel computes (`HTree`, `khash`), a `Std.HashMap` and a
 `Std.TreeMap`. The kernel cannot
 compute `String.hash` (opaque) or index a `Std.HashMap` (which depends on
 the platform's word size, also opaque), so the maps it builds are trees;
@@ -35,11 +35,11 @@ def khash (s : String) : Nat := strHashK s
 bucket are newest first. Unbalanced: its depth for hashes in random order
 is about twice the logarithm of its size, and a map of a few names (the
 locals of a function) is a few nodes deep. -/
-inductive HTrie (β : Type) where
+inductive HTree (β : Type) where
   | nil
-  | node (h : Nat) (here : List (String × β)) (lo hi : HTrie β)
+  | node (h : Nat) (here : List (String × β)) (lo hi : HTree β)
 
-namespace HTrie
+namespace HTree
 
 variable {β : Type}
 
@@ -50,13 +50,13 @@ def lookupK (k : String) : List (String × β) → Option β
   | (a, v) :: l => if strEqK k a then some v else lookupK k l
 
 /-- The newest value of `k`, whose hash is `h`. -/
-def findAt (h : Nat) (k : String) : HTrie β → Option β
+def findAt (h : Nat) (k : String) : HTree β → Option β
   | nil => none
   | node h' b lo hi =>
     if Nat.blt h h' then findAt h k lo else if Nat.blt h' h then findAt h k hi else lookupK k b
 
 /-- Add `(k, v)`, where `h` is the hash of `k`. -/
-def insertAt (h : Nat) (k : String) (v : β) : HTrie β → HTrie β
+def insertAt (h : Nat) (k : String) (v : β) : HTree β → HTree β
   | nil => node h [(k, v)] nil nil
   | node h' b lo hi =>
     if Nat.blt h h' then node h' b (insertAt h k v lo) hi
@@ -64,7 +64,7 @@ def insertAt (h : Nat) (k : String) (v : β) : HTrie β → HTrie β
     else node h' ((k, v) :: b) lo hi
 
 theorem findAt_insertAt (h h' : Nat) (a k : String) (v : β) (hh : a = k → h = h') :
-    ∀ t : HTrie β, findAt h a (insertAt h' k v t) = if (k == a) = true then some v else findAt h a t
+    ∀ t : HTree β, findAt h a (insertAt h' k v t) = if (k == a) = true then some v else findAt h a t
   | nil => by
     simp only [insertAt, findAt]
     by_cases e : a = k
@@ -106,12 +106,12 @@ compiled code uses the structural forms (`@[csimp]`). -/
 noncomputable def lookupKR (k : String) (l : List (String × β)) : Option β :=
   List.rec (motive := fun _ => Option β) none (fun e _ r => cond (strEqK k e.1) (some e.2) r) l
 
-noncomputable def findAtR (h : Nat) (k : String) (t : HTrie β) : Option β :=
-  HTrie.rec (motive := fun _ => Option β) none
+noncomputable def findAtR (h : Nat) (k : String) (t : HTree β) : Option β :=
+  HTree.rec (motive := fun _ => Option β) none
     (fun h' b _ _ rlo rhi => cond (Nat.blt h h') rlo (cond (Nat.blt h' h) rhi (lookupKR k b))) t
 
-noncomputable def insertAtR (h : Nat) (k : String) (v : β) (t : HTrie β) : HTrie β :=
-  HTrie.rec (motive := fun _ => HTrie β) (node h [(k, v)] nil nil)
+noncomputable def insertAtR (h : Nat) (k : String) (v : β) (t : HTree β) : HTree β :=
+  HTree.rec (motive := fun _ => HTree β) (node h [(k, v)] nil nil)
     (fun h' b lo hi rlo rhi =>
       cond (Nat.blt h h') (node h' b rlo hi) (cond (Nat.blt h' h) (node h' b lo rhi) (node h' ((k, v) :: b) lo hi))) t
 
@@ -146,28 +146,28 @@ noncomputable def insertAtR (h : Nat) (k : String) (v : β) (t : HTrie β) : HTr
 /-- The value of `k`. (Irreducible for the elaborator, which would
 otherwise compute hashes when it unifies two lookups; the kernel unfolds
 it.) -/
-@[irreducible] def find (t : HTrie β) (k : String) : Option β := findAtR (khash k) k t
+@[irreducible] def find (t : HTree β) (k : String) : Option β := findAtR (khash k) k t
 
 /-- Add `(k, v)`. -/
-@[irreducible] def ins (t : HTrie β) (k : String) (v : β) : HTrie β := insertAtR (khash k) k v t
+@[irreducible] def ins (t : HTree β) (k : String) (v : β) : HTree β := insertAtR (khash k) k v t
 
-theorem find_ins (t : HTrie β) (k a : String) (v : β) :
+theorem find_ins (t : HTree β) (k a : String) (v : β) :
     (t.ins k v).find a = if (k == a) = true then some v else t.find a := by
   unfold find ins
   rw [findAtR_eq, insertAtR_eq]
   exact findAt_insertAt _ _ a k v (fun e => by rw [e]) t
 
-@[simp] theorem find_nil (k : String) : (nil : HTrie β).find k = none := by
+@[simp] theorem find_nil (k : String) : (nil : HTree β).find k = none := by
   unfold find; rw [findAtR_eq]; rfl
 
-end HTrie
+end HTree
 
-/-- A representation of a map from strings: a trie, which the kernel
+/-- A representation of a map from strings: a search tree, which the kernel
 reduces, or a hash map or a persistent tree map, which the compiled code
 uses (the tree for the sets of names in scope, which blocks extend without
 copying the enclosing block's: `KSet.emptyTree`). -/
 inductive KRep (β : Type) where
-  | trie (t : HTrie β)
+  | search (t : HTree β)
   | hash (m : Std.HashMap String β)
   | tree (m : Std.TreeMap String β compare)
 
@@ -176,12 +176,12 @@ namespace KRep
 variable {β : Type}
 
 def get? : KRep β → String → Option β
-  | trie t, k => t.find k
+  | search t, k => t.find k
   | hash m, k => m[k]?
   | tree m, k => m[k]?
 
 def contains : KRep β → String → Bool
-  | trie t, k => (t.find k).isSome
+  | search t, k => (t.find k).isSome
   | hash m, k => m.contains k
   | tree m, k => m.contains k
 
@@ -192,14 +192,14 @@ theorem contains_eq (r : KRep β) (k : String) : r.contains k = (r.get? k).isSom
   · exact Std.TreeMap.contains_eq_isSome_getElem?
 
 def insert : KRep β → String → β → KRep β
-  | trie t, k, v => trie (t.ins k v)
+  | search t, k, v => search (t.ins k v)
   | hash m, k, v => hash (m.insert k v)
   | tree m, k, v => tree (m.insert k v)
 
 theorem get?_insert (r : KRep β) (k a : String) (v : β) :
     (r.insert k v).get? a = if (k == a) = true then some v else r.get? a := by
   cases r
-  · exact HTrie.find_ins _ k a v
+  · exact HTree.find_ins _ k a v
   · exact Std.HashMap.getElem?_insert
   · next m =>
     show (m.insert k v)[a]? = _
@@ -217,9 +217,9 @@ def Same (r s : KRep β) : Prop := ∀ k, r.get? k = s.get? k
 end KRep
 
 /-- A map from strings: its representations, up to their lookups. The
-kernel builds tries (`empty` and `insert` start from and keep one), and the
+kernel builds search trees (`empty` and `insert` start from and keep one), and the
 compiled code hash maps only (`emptyFast`, through `@[csimp]`): it never
-builds a trie. Lookups are on either. So `decide +kernel` can run the
+builds a search tree. Lookups are on either. So `decide +kernel` can run the
 checker on a frozen program (issue #253), and the compiled checker's
 tables are hash maps, as before. -/
 def KMap (β : Type) := Quot (@KRep.Same β)
@@ -228,8 +228,8 @@ namespace KMap
 
 variable {β : Type}
 
-/-- The empty map, as a trie. -/
-def empty : KMap β := Quot.mk _ (.trie .nil)
+/-- The empty map, as a search tree. -/
+def empty : KMap β := Quot.mk _ (.search .nil)
 
 /-- The empty map, as a hash map: the compiled `empty`. -/
 def emptyFast : KMap β := Quot.mk _ (.hash {})
@@ -238,9 +238,9 @@ def emptyFast : KMap β := Quot.mk _ (.hash {})
   funext β
   exact Quot.sound fun k => by simp [KRep.get?]
 
-/-- The empty map, as a trie, which the compiled code builds as a tree map
+/-- The empty map, as a search tree, which the compiled code builds as a tree map
 (`emptyTreeFast`): for maps that are extended persistently. -/
-def emptyTree : KMap β := Quot.mk _ (.trie .nil)
+def emptyTree : KMap β := Quot.mk _ (.search .nil)
 
 /-- The empty map, as a tree map: the compiled `emptyTree`. -/
 def emptyTreeFast : KMap β := Quot.mk _ (.tree ∅)
@@ -268,9 +268,9 @@ instance : GetElem? (KMap β) String β (fun m k => (m.get? k).isSome) where
 
 theorem getElem?_eq (m : KMap β) (k : String) : m[k]? = m.get? k := rfl
 
-@[simp] theorem get?_empty (k : String) : (∅ : KMap β).get? k = none := HTrie.find_nil k
+@[simp] theorem get?_empty (k : String) : (∅ : KMap β).get? k = none := HTree.find_nil k
 
-@[simp] theorem getElem?_empty (k : String) : (∅ : KMap β)[k]? = none := HTrie.find_nil k
+@[simp] theorem getElem?_empty (k : String) : (∅ : KMap β)[k]? = none := HTree.find_nil k
 
 theorem getElem?_insert (m : KMap β) (k a : String) (v : β) :
     (m.insert k v)[a]? = if (k == a) = true then some v else m[a]? := by
