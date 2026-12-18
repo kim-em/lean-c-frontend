@@ -1325,8 +1325,9 @@ def declListingTests : List TestCase :=
     check "declaration listing: an _Atomic float store and compare-exchange, printed as generic builtins, list as the original"
       (decls out == decls p) s!"{decls p}\n{decls out}")]
 
-/-- `sizeof *p` of a volatile pointer `p` to a variable length array reads
-`p` (#141), and the normalised listing of `--emit=c` round trips does not
+/-- `sizeof *p` of a pointer `p` to a variable length array reads `p`
+(#141, and for a pointer that is not volatile, decision 55, #219), and the
+normalised listing of `--emit=c` round trips does not
 equate different volatile accesses. -/
 def vlaFixTests : List TestCase :=
   -- The `vlaSizeof` returned by `f`, if `src` elaborates without errors.
@@ -1348,10 +1349,13 @@ def vlaFixTests : List TestCase :=
      (evaluated "unsigned long f(int n, int (*volatile p)[n]) { return sizeof *p; }") (some true),
    checkEq "and sizeof (*p)[0] of one to a VLA of VLAs"
      (evaluated "unsigned long f(int n, int (*volatile p)[n][n]) { return sizeof (*p)[0]; }") (some true),
-   checkEq "sizeof *p of a pointer to a volatile VLA does not"
-     (evaluated "unsigned long f(int n, volatile int (*p)[n]) { return sizeof *p; }") (some false),
-   checkEq "nor of a plain pointer to a VLA"
-     (evaluated "unsigned long f(int n, int (*p)[n]) { return sizeof *p; }") (some false),
+   -- (Decision 55, #219: the read of a named pointer is evaluated too.)
+   checkEq "sizeof *p of a pointer to a volatile VLA evaluates *p (it reads p)"
+     (evaluated "unsigned long f(int n, volatile int (*p)[n]) { return sizeof *p; }") (some true),
+   checkEq "and of a plain pointer to a VLA"
+     (evaluated "unsigned long f(int n, int (*p)[n]) { return sizeof *p; }") (some true),
+   checkEq "nor of one through a null pointer, *(0 ? p : 0), --emit=c's form"
+     (evaluated "unsigned long f(int n, int (*p)[n]) { return sizeof *(0 ? p : 0); }") (some false),
    (let d := decls "int f(int n, int (*p)[n]) { int (*volatile q)[sizeof *p / sizeof (*p)[0]] = p; return p == q; }"
     check "a volatile local initialised from a parameter is not listed as a volatile parameter"
       ((d.splitOn "v2 : volatile").length == 1 && (d.splitOn "volatile").length == 2) d),

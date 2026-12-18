@@ -39,11 +39,20 @@
 #                                 re-record only the real-code entries named
 #                                 (LABEL/FILE), with BIN, and add the line
 #                                 `# NOTE` under the header
+#        run.sh --rerecord NOTE FILE...
+#                                 re-record only the corpus entries of
+#                                 FILE... (paths under tests/), with the
+#                                 built lean-cfront (or $LEAN_CFRONT), and
+#                                 add the line `# NOTE` to the header
+#        run.sh --rerecord-aarch64 NOTE FILE...
+#                                 the same, for the second target (needs the
+#                                 cross compiler)
 # An intended change of output re-records the oracle with --update, in a
 # commit that lists the files whose hashes change and why; for an AST
 # change made on purpose, only the affected entries are re-recorded, with
 # the branch's binary, once each file's change is checked to be exactly the
-# intended one (--update-realcode-entries for the real code).
+# intended one (--rerecord and --rerecord-aarch64 for the corpus,
+# --update-realcode-entries for the real code).
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 ORACLE="$ROOT/tests/staged/oracle.txt"
@@ -58,6 +67,10 @@ case "${1:-}" in
     STAGED_PROJECTS=$(printf '%s\n' "${ENTRIES[@]}" | sed 's#/.*##' | sort -u | paste -sd ' ' -) ;;
   --update-aarch64) mode=update-aarch64; BIN=$2; REV=$3 ;;
   --update-realcode) mode=update-realcode; BIN=$2; REV=$3 ;;
+  --rerecord|--rerecord-aarch64)
+    mode=${1#--}; NOTE=${2:?a note for the header}; shift 2
+    [ $# -gt 0 ] || { echo "run.sh --$mode: no files" >&2; exit 2; }
+    PICK=("$@") ;;
 esac
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -86,11 +99,30 @@ compare() {
   if [ "$missing" != 0 ]; then echo "FAIL $name: $missing recorded files are missing:"; join -v1 "$want" "$now" | head -5; fail=1; fi
   diffs=$(join "$want" "$now" | awk '$2 != $3 { print $1 }')
   if [ -n "$diffs" ]; then
-    echo "FAIL $name: the output differs from the pre-split elaborator's on:"; echo "$diffs" | head -20; fail=1
+    echo "FAIL $name: the output differs from the pre-split elaborator's on:"; echo "$diffs"; fail=1
   fi
   n=$(join "$want" "$now" | wc -l)
   new=$(join -v2 "$want" "$now" | wc -l)
   echo "$name: $n files compared, $(echo -n "$diffs" | grep -c . ) different, $new newer than the oracle"
+}
+
+# rerecord ORACLE NOW: replaces the entries of ORACLE named in PICK by
+# those of NOW (every name must be in both), and adds `# NOTE` to the
+# header after its comment lines.
+rerecord() {
+  local oracle=$1 now=$2 name
+  : > "$work/pick"
+  for name in "${PICK[@]}"; do
+    name=${name#"$ROOT"/}
+    grep -q "^$name " "$oracle" || { echo "run.sh --$mode: $name is not in $oracle" >&2; exit 2; }
+    grep "^$name " "$now" >> "$work/pick" || { echo "run.sh --$mode: $name was not hashed" >&2; exit 2; }
+  done
+  sort -o "$work/pick" "$work/pick"
+  { grep '^#' "$oracle"; echo "# $NOTE"
+    join -a1 <(grep -v '^#' "$oracle") "$work/pick" | awk 'NF == 3 { print $1, $3; next } { print }'
+  } > "$work/oracle"
+  mv "$work/oracle" "$oracle"
+  echo "oracle: $(wc -l < "$work/pick") entries of $(basename "$oracle") re-recorded"
 }
 
 # The host's system headers, which the real code includes.
@@ -175,6 +207,16 @@ if [ $mode = update ]; then
   files | xargs -P "${CFRONTEND_JOBS:-16}" -I{} bash -c 'one "$1"' _ {} | sort > "$work/now"
   { echo "# recorded by lean-cfront built at $REV, before the split; path sha256"; cat "$work/now"; } > "$ORACLE"
   echo "oracle: $(wc -l < "$work/now") files recorded"; exit 0
+fi
+if [ $mode = rerecord ]; then
+  for f in "${PICK[@]}"; do one "$ROOT/${f#"$ROOT"/}"; done | sort > "$work/now"
+  rerecord "$ORACLE" "$work/now"; exit 0
+fi
+if [ $mode = rerecord-aarch64 ]; then
+  command -v "$AARCH64_CC" > /dev/null || { echo "FAIL no cross compiler $AARCH64_CC (AARCH64_CC)"; exit 1; }
+  export AARCH64_CC
+  for f in "${PICK[@]}"; do one64 "$ROOT/${f#"$ROOT"/}"; done | sort > "$work/now64"
+  rerecord "$ORACLE64" "$work/now64"; exit 0
 fi
 if [ $mode = update-aarch64 ]; then
   command -v "$AARCH64_CC" > /dev/null || { echo "FAIL no cross compiler $AARCH64_CC (AARCH64_CC)"; exit 1; }

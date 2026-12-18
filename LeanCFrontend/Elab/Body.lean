@@ -198,12 +198,14 @@ def fillTop (sp : TypedSource.Span) : TypedSource.Stmt → TypedSource.Stmt
 
 mutual
 /-- A `sizeof` operand of variable length array type that is not evaluated
-(`docs/AST.md`): a named object, or reached from a named pointer by `*` and
-subscripts by zero (`*p`, `(*p)[0]`), whose evaluation would only read the
-pointer, or from a null pointer constant that a conditional with a
-constant condition selects (`*(0 ? *p : 0)`, which `--emit=c` prints for
-a dimension behind a pointer the parameter points to, #182), whose
-evaluation reads nothing. -/
+(`docs/AST.md`), because its evaluation would read nothing: a named object
+(`sizeof a`), or one reached by `*` and subscripts by zero from a null
+pointer constant that a conditional with a constant condition selects
+(`*(0 ? p : 0)`, `(*(0 ? *p : 0))[0]`, which `--emit=c` prints for the
+dimensions it recomputes, #182). Every other operand is evaluated (C17
+6.5.3.4p2), the read of a named pointer included: `sizeof *p` reads `p`
+(decision 55, #219; before, only a `volatile` pointer's read was kept,
+#141). -/
 partial def trivialSizeofOperand (e : AExpr) : Bool :=
   match e.node with
   | .var _ => true
@@ -211,9 +213,6 @@ partial def trivialSizeofOperand (e : AExpr) : Bool :=
   | _ => false
 partial def trivialSizeofPointer (p : AExpr) : Bool :=
   match p.node with
-  -- Reading a volatile pointer is a side effect (C11 5.1.2.3p2), which
-  -- the operand's evaluation keeps (#141).
-  | .conv .lvalue x _ _ => (x.node matches .var _) && !x.ty.quals.volatile
   | .conv .arrayDecay x _ _ => trivialSizeofOperand x
   | .ptrAdd a i _ _ | .vmPtrAdd a i _ _ => (i.node matches .intConst 0) && trivialSizeofPointer a
   | .conv .nullToPointer z _ _ => (z.node matches .intConst 0)
@@ -658,10 +657,10 @@ partial def sizeofValue (l : Syntax.Loc) (x : AExpr) : ElabM AExpr := do
   bitFieldTypeCheck l.pos x "the operand of sizeof"
   -- The operand of variable length array type is evaluated (6.5.3.4p2):
   -- its value is not needed, but its evaluation may have side effects or
-  -- be undefined (`sizeof a[3]`). Evaluating a named array does nothing;
-  -- nor, but for reading the pointer, does `*p`, which is not evaluated
-  -- unless the pointer is volatile, for the idiom `int (*p)[n] = malloc(sizeof *p)` (and the dimensions
-  -- --emit=c prints, `sizeof (*p)[0]`).
+  -- be undefined (`sizeof a[3]`). Evaluating a named array does nothing,
+  -- nor does a designator through null pointers (`sizeof *(0 ? p : 0)`,
+  -- the dimensions --emit=c prints); `*p` reads `p` and is evaluated
+  -- (decision 55, #219; `trivialSizeofOperand`).
   -- The operand is an array (`vmSizeOf?`), whose evaluation lowering
   -- makes (`TypedSource.lowerVlaSizeof`).
   if let some sz ← vmSizeOf? x.ty l.pos then

@@ -198,9 +198,10 @@ def nestedVlaSizeof : TestCase :=
         | .ok j =>
           let vs := ofKind j "vlaSizeofExpr"
           if vs.size != depth then some s!"expected {depth} vlaSizeofExpr nodes, got {vs.size}"
-          -- Each operand but the innermost, `*(p + 0)`, reads more than `p`.
-          else if (vs.filter (field · "evaluate" == some (.bool true))).size != depth - 1 then
-            some "the operands to evaluate are not those with a nontrivial index"
+          -- Every operand reads `p` (decision 55, #219), the innermost,
+          -- `*(p + 0)`, too.
+          else if (vs.filter (field · "evaluate" == some (.bool true))).size != depth then
+            some "not every operand is evaluated"
           else if typed.length > 60000 then some s!"the typed JSON is {typed.length} bytes"
           else match TypedSource.lower t.program with
             | .ok p => if Ast.JsonCodec.encodeString p == Ast.JsonCodec.encodeString e.program then none

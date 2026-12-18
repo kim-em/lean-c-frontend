@@ -339,6 +339,13 @@ and slightly stricter than C:
    `bits` type (`docs/AST.md`, *Types*) whose bytes, read as its carrier
    type, hold a value outside its range (its padding bits do not extend the
    value, as GCC assumes they do): reading it is `ub invalid-bits`.
+7. **The operand of `sizeof` of variably modified type** is evaluated
+   (C11 6.5.3.4p2), so `sizeof *p` with `p` a pointer to a variable
+   length array reads `p` (decision 55, #219; `docs/AST.md`, *Variably
+   modified types*). In the idiom `int (*p)[n] = malloc(sizeof *p);`, `p`
+   is read before its initialisation, which is `ub indeterminate-read`
+   (`tests/interp/ub/vla_sizeof_uninit_pointer.c`); write `sizeof
+   (int[n])` or `n * sizeof (int)` instead.
 
 ### Effective types (C11 6.5p6–7), basic form
 

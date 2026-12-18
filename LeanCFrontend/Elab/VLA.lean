@@ -169,7 +169,8 @@ partial def sameSize (a b : Expr) : Bool :=
   | _, _ => false
 
 /-- The parameter bound whose dimension a bound's expression computes, as
-`sizeof (*p) / sizeof (*p)[0]` elaborates (`Emit.dimOf`): the division of a size
+`sizeof (*(0 ? p : 0)) / sizeof (*(0 ? p : 0))[0]` elaborates (`Emit.dimOf`; a
+named pointer's `sizeof (*p)` reads `p`, a comma before the size, #219): the division of a size
 that reads the bound (a `vlaSizeof` of it), `pb * E`, by the element's size
 `E` (a `sizeofType` of its value when constant, a `vlaSizeof` of `E`
 otherwise), so that the quotient is the bound's value. Another divisor
