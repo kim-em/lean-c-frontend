@@ -248,6 +248,12 @@ staged_wanted() {
   [ -z "${STAGED_PROJECTS:-}" ] || [[ " $STAGED_PROJECTS " == *" $1 "* ]]
 }
 
+# staged_skipped LABEL: the staged collection does not hash the project
+# LABEL, which is then not fetched either.
+staged_skipped() {
+  [ -n "${STAGED_HASHES:-}" ] && ! staged_wanted "$1"
+}
+
 # staged_hash LABEL DIR STD FILE FLAG...: the staged elaboration oracle's
 # line for a unit (STAGED_HASHES).
 staged_hash() {

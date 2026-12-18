@@ -109,6 +109,12 @@ if [ $mode = realcode ] || [ $mode = update-realcode ] || [ $mode = update-realc
       echo "skip real code: recorded on another host ($recorded; this is $(host))"; exit 0
     fi
   fi
+  # The projects named must be recorded ones (a misspelt name would
+  # otherwise compare nothing, and pass).
+  for p in $STAGED_PROJECTS; do
+    awk -v p="$p" '!/^#/ { split($1, a, "/"); if (a[1] == p) { found = 1; exit } } END { exit !found }' "$ORACLERC" ||
+      { echo "FAIL real code: no project $p is recorded in $ORACLERC"; exit 1; }
+  done
   : > "$work/rc"
   : > "$work/rc.done"
   # Every runner must hash all its units and say so (`staged_finish` in
