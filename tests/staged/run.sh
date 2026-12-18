@@ -5,7 +5,8 @@
 # to what the elaborator before the split gave:
 #  - on every C file of the corpus (tests/**/*.c but tests/aarch64 and
 #    tests/realcode), for the default target, as recorded in
-#    tests/staged/oracle.txt;
+#    tests/staged/oracle.txt, whose header records the host compiler and C
+#    library (with another, the check is skipped, and says so);
 #  - on the same files but tests/ldbl64 (x86-64 fixtures) for the second
 #    target (--target=aarch64-linux, with the cross compiler $AARCH64_CC,
 #    default aarch64-linux-gnu-gcc, as tests/aarch64/run.sh; skipped, and
@@ -224,12 +225,15 @@ files() {
 # before reading the input (so their hashes would not test elaboration).
 files64() { files | grep -v '/ldbl64/'; }
 one64() { one "$1" --target=aarch64-linux --cc="$AARCH64_CC"; }
+# The host compiler (`cc`, the frontend's default `--cc`), whose headers
+# the default target's runs include, and the C library.
+native() { echo "native: cc $(cc -dumpfullversion 2>/dev/null || echo none) $(cc -dumpmachine 2>/dev/null || echo none) / $(ldd --version 2>/dev/null | head -1)"; }
 export -f one64
 # The cross compiler, whose headers the second target's runs include.
 cross() { echo "cross: $(basename "$AARCH64_CC") $("$AARCH64_CC" -dumpfullversion 2>/dev/null || echo none)"; }
 if [ $mode = update ]; then
   files | xargs -P "${CFRONTEND_JOBS:-16}" -I{} bash -c 'one "$1"' _ {} | sort > "$work/now"
-  { echo "# recorded by lean-cfront built at $REV, before the split; path sha256"; cat "$work/now"; } > "$ORACLE"
+  { echo "# recorded by lean-cfront built at $REV, before the split; $(native); path sha256"; cat "$work/now"; } > "$ORACLE"
   echo "oracle: $(wc -l < "$work/now") files recorded"; exit 0
 fi
 # The cross compiler the second target's oracle was recorded with.
@@ -256,9 +260,16 @@ if [ $mode = update-aarch64 ]; then
     cat "$work/now64"; } > "$ORACLE64"
   echo "oracle: $(wc -l < "$work/now64") files recorded for aarch64-linux"; exit 0
 fi
-files | xargs -P "${CFRONTEND_JOBS:-16}" -I{} bash -c 'one "$1"' _ {} | sort > "$work/now"
-grep -v '^#' "$ORACLE" > "$work/want"
-compare "staged elaboration oracle" "$work/want" "$work/now"
+recn=$(head -1 "$ORACLE" | sed -n -E 's/^# recorded by lean-cfront built at [0-9a-f]+, before the split; (native: .+); path sha256$/\1/p')
+if [ -z "$recn" ]; then
+  echo "FAIL the first line of $ORACLE is not the recording header"; fail=1
+elif [ "$recn" != "$(native)" ]; then
+  echo "skip the default target: recorded with another host compiler ($recn; this is $(native))"
+else
+  files | xargs -P "${CFRONTEND_JOBS:-16}" -I{} bash -c 'one "$1"' _ {} | sort > "$work/now"
+  grep -v '^#' "$ORACLE" > "$work/want"
+  compare "staged elaboration oracle" "$work/want" "$work/now"
+fi
 if ! command -v "$AARCH64_CC" > /dev/null; then
   echo "skip aarch64-linux: no cross compiler $AARCH64_CC (AARCH64_CC)"
 elif [ ! -e "$ORACLE64" ]; then

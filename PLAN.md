@@ -1386,8 +1386,10 @@ for this repository go under `tests/` (Apache-2.0).
       with its project's flags, and on the projects' excluded files. Every
       project must hash all its units, or the run fails.
 
-    The real code's hashes depend on the host's system headers. So that
-    file records the host's GCC and C library, and on a different host the
+    The hashes depend on the compiler's and the host's system headers. So
+    each file records the compiler and C library it was recorded with
+    (the host compiler for the default target and the real code, the
+    cross compiler for the second target), and with a different one that
     check is skipped and says so. A deliberate change of output re-records
     the hashes with `--update`, in a commit that lists the files whose
     hashes change and why.
