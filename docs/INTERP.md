@@ -991,7 +991,10 @@ floating value) is `unsupported nan-payload`, since the interpreter does
 not enumerate the payloads. Its top bytes, which hold only the sign and
 exponent bits (one of `float` and `double`, two of binary128 and x87
 extended `long double`), are plain bytes, so the sign of a NaN can be read
-from them (`<math.h>`'s `signbit` on a binary128 or x87 `long double`). (Static initialisers are laid out from their constant bit
+from them (`<math.h>`'s `signbit` on a binary128 or x87 `long double`, and
+on every type in its minimal variant, whose `isnan` reads a NaN's payload
+and so is `unsupported nan-payload` on a NaN: docs/PREPROCESSING.md, *The
+frontend's headers*). (Static initialisers are laid out from their constant bit
 patterns.) An x87 `long double` object is 16 bytes: a store writes the 10
 of its pattern and 6 zero bytes of padding, a load reads the first 10.
 

@@ -91,7 +91,8 @@ structure CppEnv where
   frontend's own headers (`CppEnv.forRun`). -/
   cIncludePathDirs : Array String := #[]
   /-- The directory of the frontend's own headers (`Headers.materialise`);
-  empty for none. -/
+  empty for none. A run with the setting `minimalMath` uses its sibling of
+  the minimal headers instead (`CppEnv.forRunWith`). -/
   frontendIncludeDir : String := ""
   deriving Repr, Inhabited, BEq
 
@@ -191,6 +192,24 @@ working directory or a symbolic link changes. -/
 def CppEnv.forRun (env : CppEnv) : IO CppEnv := do
   return { env with cpathDirs := ← dropOwnDir env.frontendIncludeDir env.cpathDirs,
                     cIncludePathDirs := ← dropOwnDir env.frontendIncludeDir env.cIncludePathDirs }
+
+/-- `forRun`, and with the setting `minimalMath` (`minimal`) the directory
+of the minimal headers (`Headers.headersFor true`) in place of the probed
+one: its sibling `Headers.minimalSibling`, which is written first (see
+`Headers.materialiseIn`) for `write`, and also dropped from the `CPATH`
+and `C_INCLUDE_PATH` directories. The probed environment names the
+directory of the full headers alone, so one probe serves both settings,
+and the full headers' directory, and so its name, are those of a run
+without the setting. -/
+def CppEnv.forRunWith (env : CppEnv) (minimal : Bool) (write : Bool := false) :
+    IO (Except String CppEnv) := do
+  let env ← env.forRun
+  if !minimal || env.frontendIncludeDir.isEmpty then return .ok env
+  let d := Headers.minimalSibling env.frontendIncludeDir
+  if write then
+    if let .error e ← Headers.materialiseIn d (minimal := true) then return .error e
+  return .ok { env with frontendIncludeDir := d, cpathDirs := ← dropOwnDir d env.cpathDirs,
+                        cIncludePathDirs := ← dropOwnDir d env.cIncludePathDirs }
 
 /-- The marker that starts each output line of the `-undef` probe. -/
 def probeMarker : String := "__lean_cfront_probe__"
@@ -317,9 +336,11 @@ def runLimited (cmd : String) (args : Array String) (limit errLimit : Nat)
   catch e =>
     return .error s!"cannot run '{cmd}': {e}"
 
-/-- The macros that an elaboration profile adds to `predefinedMacros`. -/
+/-- The macros that an elaboration profile, or the minimal `<math.h>`, adds to
+`predefinedMacros`. -/
 def profileMacroNames : List String :=
-  ((predefinedMacros Target.x86_64_linux Dialect.default (p := Profile.rejectAll)).map (·.name)).filter
+  ((predefinedMacros Target.x86_64_linux Dialect.default (p := Profile.rejectAll) (minimalMath := true)).map
+    (·.name)).filter
     fun n => !((predefinedMacros Target.x86_64_linux Dialect.default).map (·.name)).contains n
 
 /-- Probe the host compiler for the options `opts` (compiler, dialect and
@@ -523,7 +544,7 @@ def macroAction (env : CppEnv) (m : MacroDef) : MacroAction :=
 over a host definition. GCC warns about each of these; the warning is
 filtered out (`filterRedefinitions`). -/
 def redefinedMacros (env : CppEnv) (opts : Options) : List String :=
-  ((standardMacros opts.dialect ++ predefinedMacros opts.target opts.dialect (p := opts.profile)).filter
+  ((standardMacros opts.dialect ++ predefinedMacros opts.target opts.dialect (p := opts.profile) (minimalMath := opts.minimalMath)).filter
     (macroAction env · == .redefine)).map (·.name)
 
 /-- The arguments (after the compiler name) of the preprocessing command for
@@ -542,7 +563,7 @@ def cppArgs (env : CppEnv) (opts : Options) (file : String) : Array String := Id
     args := args ++ #["-isystem", literalDir env.frontendIncludeDir]
   for d in env.systemIncludeDirs do
     args := args ++ #["-isystem", d]
-  for m in standardMacros opts.dialect ++ predefinedMacros opts.target opts.dialect (p := opts.profile) do
+  for m in standardMacros opts.dialect ++ predefinedMacros opts.target opts.dialect (p := opts.profile) (minimalMath := opts.minimalMath) do
     match macroAction env m with
     | .define => args := args.push ("-D" ++ m.toDefineArg)
     | .keep => pure ()
@@ -556,7 +577,7 @@ def cppArgs (env : CppEnv) (opts : Options) (file : String) : Array String := Id
   -- A macro the host keeps under `-undef` that is not ours for these options
   -- (one that the profile omits, such as `__SIZEOF_INT128__`).
   let ours := (standardMacros opts.dialect ++
-    predefinedMacros opts.target opts.dialect (p := opts.profile)).map (·.name)
+    predefinedMacros opts.target opts.dialect (p := opts.profile) (minimalMath := opts.minimalMath)).map (·.name)
   for (n, _) in env.undefKept do
     if !ours.contains n then args := args.push ("-U" ++ n)
   -- The host's own macros describe the host, not this frontend.
@@ -1068,24 +1089,26 @@ def CheckedEnv.mismatch? (checked : CheckedEnv) (opts : Options) : Option Diagno
 /-- The error `cpp.frontend-headers` when the directory `dir` of the
 frontend's headers holds anything but them, or a header with other bytes
 (`Headers.validate`); none for no directory (`""`). -/
-def frontendHeadersCheck (dir : String) : IO (Option Diagnostic) := do
+def frontendHeadersCheck (dir : String) (minimal : Bool := false) : IO (Option Diagnostic) := do
   if dir.isEmpty then return none
-  return (← Headers.validate dir).map (Diagnostic.error "cpp.frontend-headers")
+  return (← Headers.validate dir minimal).map (Diagnostic.error "cpp.frontend-headers")
 
 /-- Run the external preprocessor on `file`; `-` is the frontend's standard
 input. The environment must have been checked for the target of `opts`,
 and probed for its host compiler and dialect (`CheckedEnv.mismatch?`). -/
 def run (checked : CheckedEnv) (opts : Options) (file : String) : IO Result := do
-  let env := checked.env
   if let some d := checked.mismatch? opts then
     return { text := "", ok := false, diagnostics := #[d] }
+  let env ← match ← checked.env.forRunWith opts.minimalMath (write := true) with
+    | .ok env => pure env
+    | .error e => return { text := "", ok := false, diagnostics := #[Diagnostic.error "cpp.frontend-headers" e] }
   -- The directory of the frontend's headers holds them alone, before the
   -- run and after it (#243): a file another process adds there after the
   -- probe is refused, and so is one present at any time during the run
   -- unless it is gone again by its end.
-  let headersOk := frontendHeadersCheck env.frontendIncludeDir
+  let headersOk := frontendHeadersCheck env.frontendIncludeDir opts.minimalMath
   if let some d ← headersOk then return { text := "", ok := false, diagnostics := #[d] }
-  match ← runLimited env.compiler (cppArgs (← env.forRun) opts file) opts.maxPreprocessedBytes
+  match ← runLimited env.compiler (cppArgs env opts file) opts.maxPreprocessedBytes
       opts.maxDiagnosticBytes (inheritStdin := file == "-") with
   | .error e =>
     return { text := "", diagnostics := #[Diagnostic.error "cpp.failed" e], ok := false }

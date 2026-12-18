@@ -109,6 +109,12 @@ structure Env where
   `__has_builtin` is 1 for them in both preprocessors (0 when this is
   false). -/
   elementwiseBuiltins : Bool := false
+  /-- The minimal `<math.h>` (`Options.minimalMath`, `Headers.mathMinimal`):
+  the frontend's headers are `Headers.headersFor true`, whose `<math.h>`
+  defines only `isnan` and `signbit`, on functions that test the bits, with
+  no pragma and no builtin, and leaves glibc's definitions of the other
+  macros; `__LEAN_C_FRONTEND_MINIMAL_MATH__` is predefined (1). -/
+  minimalMath : Bool := false
   deriving Inhabited
 
 namespace Env
@@ -139,14 +145,14 @@ def aarch64LinuxGlibc (systemIncludeDirs : Array String) (includeDirs : Array St
 /-- The environment of the options `opts` without a host compiler
 (`forTarget` with no system directories): the options' target, dialect,
 profile, macros, `-include` files, `-I` directories, `-fpermissive`, `-w`,
-output limit, embedder builtins and elementwise builtins. `cpp`, `hostCC`,
+output limit, embedder builtins, elementwise builtins and minimal `<math.h>`. `cpp`, `hostCC`,
 `maxDiagnosticBytes` and `recordFolds` are not part of an environment. -/
 def ofOptions (opts : Options) : Env :=
   { forTarget opts.target #[] opts.includeDirs with
     dialect := opts.dialect, profile := opts.profile, macros := opts.macros,
     preIncludes := opts.preIncludes, permissive := opts.permissive, noWarnings := opts.noWarnings,
     maxPreprocessedBytes := opts.maxPreprocessedBytes, builtins := opts.builtins,
-    elementwiseBuiltins := opts.elementwiseBuiltins }
+    elementwiseBuiltins := opts.elementwiseBuiltins, minimalMath := opts.minimalMath }
 
 /-- Add (or replace) the file `path`. -/
 def addFile (env : Env) (path : String) (contents : ByteArray) : Env :=
@@ -162,12 +168,13 @@ def toOptions (env : Env) : Options :=
   { target := env.target, dialect := env.dialect, profile := env.profile, macros := env.macros,
     preIncludes := env.preIncludes, permissive := env.permissive, noWarnings := env.noWarnings,
     maxPreprocessedBytes := env.maxPreprocessedBytes, builtins := env.builtins,
-    elementwiseBuiltins := env.elementwiseBuiltins }
+    elementwiseBuiltins := env.elementwiseBuiltins, minimalMath := env.minimalMath }
 
 /-- The predefined macros, standard ones first (as both preprocessors
 define them). -/
 def predefined (env : Env) : List MacroDef :=
-  standardMacros env.dialect ++ predefinedMacros env.target env.dialect (p := env.profile)
+  standardMacros env.dialect ++
+    predefinedMacros env.target env.dialect (p := env.profile) (minimalMath := env.minimalMath)
 
 /-- What the path `path` names in the directory of the frontend's own
 headers (#243): none when it is not in that directory, and otherwise the
@@ -234,7 +241,7 @@ def lookup (env : Env) (path : String) : Option FileEntry :=
   | none =>
     match env.frontendPath? path with
     | some (some n) =>
-      Headers.headers.findSome? fun (h, text) =>
+      (Headers.headersFor env.minimalMath).findSome? fun (h, text) =>
         if h == n then
           let canon := InternalCpp.joinPath env.frontendIncludeDir n
           some { contents := text.toUTF8, realPath := if canon == path then none else some canon }
@@ -321,7 +328,7 @@ def toJson (env : Env) : Except String Json := do
     ("permissive", .bool env.permissive), ("noWarnings", .bool env.noWarnings),
     ("maxPreprocessedBytes", .num env.maxPreprocessedBytes),
     ("files", .arr files), ("builtins", .arr (env.builtins.map Ast.JsonCodec.builtinToJson)),
-    ("elementwiseBuiltins", .bool env.elementwiseBuiltins)]
+    ("elementwiseBuiltins", .bool env.elementwiseBuiltins), ("minimalMath", .bool env.minimalMath)]
 
 /-- The members of the object `j` are among `known`. -/
 private def onlyMembers (what : String) (known : List String) (j : Json) : Except String Unit := do
@@ -334,7 +341,7 @@ newer form is not misread. -/
 def ofJson (j : Json) : Except String Env := do
   onlyMembers "an environment" ["format", "version", "target", "dialect", "reject", "macros",
     "preIncludes", "searchDirs", "frontendIncludeDir", "date", "time", "permissive", "noWarnings",
-    "maxPreprocessedBytes", "files", "builtins", "elementwiseBuiltins"] j
+    "maxPreprocessedBytes", "files", "builtins", "elementwiseBuiltins", "minimalMath"] j
   let get (k : String) : Except String Json := match j.get? k with
     | some v => pure v
     | none => throw s!"missing member '{k}' in an environment"
@@ -412,7 +419,13 @@ def ofJson (j : Json) : Except String Env := do
     | none => pure false
     | some (.bool b) => pure b
     | some _ => throw "member 'elementwiseBuiltins' must be true or false"
+  -- Absent in the documents written before the minimal `<math.h>`.
+  let minimalMath ← match j.get? "minimalMath" with
+    | none => pure false
+    | some (.bool b) => pure b
+    | some _ => throw "member 'minimalMath' must be true or false"
   return { target, dialect, profile := Profile.ofList rejected.toList, macros, builtins, elementwiseBuiltins,
+           minimalMath,
            preIncludes := ← strs "preIncludes", searchDirs,
            frontendIncludeDir := ← getStr j "frontendIncludeDir", files,
            date := ← getStr j "date", time := ← getStr j "time",

@@ -70,6 +70,7 @@ run "tgmath.h" tests/headers/tgmath.sh
 run "own float.h and limits.h" tests/headers/own-headers.sh
 run "own stdarg.h and stddef.h" tests/headers/stdarg-stddef.sh
 run "own math.h" tests/headers/math.sh
+run "minimal math.h" tests/headers/minimal-math.sh
 run "header macro values" tests/headers/limits.sh
 run "<stdatomic.h> operations" tests/headers/stdatomic.sh
 run "parser" tests/parse/run.sh

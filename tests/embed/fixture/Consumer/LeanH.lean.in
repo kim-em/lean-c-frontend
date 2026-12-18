@@ -1,0 +1,49 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import LeanCFrontendEmbed
+
+/-! tests/embed/run.sh, section 11 (#296): the toolchain's `lean.h`, with
+`-DNDEBUG`, frozen under lean-ffi-proofs' profile and the minimal
+`<math.h>` (`c/lean.json`); run with `lake lean`. -/
+
+open Lean Elab Command LeanCFrontend
+
+-- lean.h's literal is deep: compiling it needs a larger recursion limit.
+set_option maxRecDepth 100000 in
+def leanH : Embed.Included := include_c "lean_h.c" using "../c/lean.json"
+
+/-- Whether a function body holds a pragma statement. -/
+partial def hasPragma : Ast.Stmt → Bool
+  | .pragma _ => true
+  | .block _ ss => ss.any hasPragma
+  | .ite _ t e => hasPragma t || hasPragma e
+  | .while _ b | .doWhile b _ | .for _ _ b _ | .switch _ b | .case _ _ b | .default b
+  | .label _ b | .vlaExit _ b => hasPragma b
+  | _ => false
+
+#eval show CommandElabM Unit from do
+  let p := leanH.elaborated.program
+  let text := Ast.JsonCodec.encodeString p
+  -- No FENV pragma anywhere in the frozen AST, and no pragma in a function
+  -- body (lean.h's inline functions, and the header's own).
+  let fenv := (text.splitOn "FENV").length > 1
+  let filePragma := p.pragmas.any fun g => (g.text.splitOn "FENV").length > 1
+  let bodyPragma := p.functions.any fun f => f.body.any (hasPragma ·.body)
+  logInfo m!"leanh-no-fenv {!fenv && !filePragma && !bodyPragma}"
+  -- The frontend's functions are those of isnan and signbit only.
+  let ours := (p.functions.toList.map (·.name)).filter (·.startsWith "__lean_cfront_")
+  logInfo m!"leanh-helpers {" ".intercalate (ours.mergeSort (· ≤ ·))}"
+  -- lean.h's float minimum and maximum are defined (on <math.h>'s isnan
+  -- and signbit, the elementwise builtins being off).
+  let mm := ["lean_float_minimum", "lean_float_maximum"].all fun n =>
+    p.functions.any fun f => f.name == n && f.body.isSome
+  logInfo m!"leanh-minmax {mm}"
+  -- The decoded literal equals elaborateBytes on the same input.
+  let dir := (System.FilePath.mk (← getFileName)).parent.getD "."
+  let .ok l ← Pinned.load (dir / "../c/lean.json").toString (some (← Embed.sysroot)) | throwError "load"
+  let .ok r ← Pinned.run l "lean_h.c" | throwError "run"
+  match elaborateBytes r.env r.source r.file with
+  | .ok e => logInfo m!"leanh-decoded-equals {e.program == p && r.record == leanH.record && r.env.minimalMath}"
+  | .error _ => logInfo "leanh-decoded-equals elaborateBytes-failed"

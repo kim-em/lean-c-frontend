@@ -76,6 +76,10 @@ structure Options where
   `float` and `double` (`Ast.Builtin.elementwise`), for which
   `__has_builtin` is then 1 in both preprocessors (`Env.elementwiseBuiltins`). -/
   elementwiseBuiltins : Bool := false
+  /-- `--minimal-math`: the minimal variant of the frontend's `<math.h>`,
+  which defines only `isnan` and `signbit`, on functions that test the
+  bits (`Env.minimalMath`). -/
+  minimalMath : Bool := false
 
 instance : Inhabited Options := ⟨{}⟩
 

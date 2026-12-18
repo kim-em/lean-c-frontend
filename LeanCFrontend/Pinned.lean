@@ -95,6 +95,10 @@ structure Manifest where
   (`Env.elementwiseBuiltins`): a setting of the environment, so part of
   the manifest's digest, which the record keeps. -/
   elementwiseBuiltins : Bool := false
+  /-- The minimal variant of the frontend's `<math.h>` (`Env.minimalMath`):
+  a setting of the environment, so part of the manifest's digest, which
+  the record keeps, and of its predefined macros. -/
+  minimalMath : Bool := false
   deriving Inhabited
 
 namespace Manifest
@@ -135,7 +139,7 @@ def env (m : Manifest) : Env :=
   { target := m.target, dialect := m.dialect, profile := m.profile, macros := m.macros,
     searchDirs := (m.roots.filter (·.search)).map fun r => ({ path := r.name, sys := r.system } : SearchDir),
     frontendIncludeDir := frontendRoot, date := m.date, time := m.time,
-    elementwiseBuiltins := m.elementwiseBuiltins }
+    elementwiseBuiltins := m.elementwiseBuiltins, minimalMath := m.minimalMath }
 
 /-- The predefined-macro set the manifest elaborates under (#279,
 `Env.predefines`): one `#define` line per macro that the built-in
@@ -179,7 +183,8 @@ def toJson (m : Manifest) : Json :=
     (if m.date == (default : Manifest).date then #[] else #[("date", .str m.date)]) ++
     (if m.time == (default : Manifest).time then #[] else #[("time", .str m.time)]) ++
     (if m.timestamp == (default : Manifest).timestamp then #[] else #[("timestamp", .str m.timestamp)]) ++
-    (if m.elementwiseBuiltins then #[("elementwiseBuiltins", .bool true)] else #[]))
+    (if m.elementwiseBuiltins then #[("elementwiseBuiltins", .bool true)] else #[]) ++
+    (if m.minimalMath then #[("minimalMath", .bool true)] else #[]))
 
 /-- The SHA-256 of the canonical form, which the record keeps. -/
 def digest (m : Manifest) : String := Sha256.hexDigest m.toJson.render.toUTF8
@@ -224,7 +229,7 @@ def rootOfJson (j : Json) : Except String Root := do
 Unknown members and other versions are refused. -/
 def ofJson (j : Json) : Except String Manifest := do
   onlyMembers "a manifest" ["format", "version", "target", "dialect", "reject", "macros", "roots",
-    "source", "date", "time", "timestamp", "elementwiseBuiltins"] j
+    "source", "date", "time", "timestamp", "elementwiseBuiltins", "minimalMath"] j
   if (← str? j "format") != some jsonFormat then throw s!"not a '{jsonFormat}' document"
   match (j.get? "version").bind Json.int? with
   | some v => if v != jsonVersion then throw s!"unsupported manifest version {v} (expected {jsonVersion})"
@@ -250,7 +255,8 @@ def ofJson (j : Json) : Except String Manifest := do
     { target, dialect, profile := Profile.ofList rejected.toList, macros, roots, source,
       date := (← str? j "date").getD d.date, time := (← str? j "time").getD d.time,
       timestamp := (← str? j "timestamp").getD d.timestamp,
-      elementwiseBuiltins := (← bool? j "elementwiseBuiltins").getD false }
+      elementwiseBuiltins := (← bool? j "elementwiseBuiltins").getD false,
+      minimalMath := (← bool? j "minimalMath").getD false }
   m.validate
   return m
 
@@ -811,23 +817,30 @@ def logicalOf (l : Loaded) (real : String) : Option String :=
       else none
     | _ => none
 
-/-- The frontend's header of the normalized name `n`, if there is one. -/
-def frontendFile (n : String) : Option ByteArray :=
-  Headers.headers.findSome? fun (h, text) => if h == n then some text.toUTF8 else none
+/-- The frontend's header of the normalized name `n`, if there is one, in
+the header set of the manifest's `minimalMath` (`minimal`,
+`Headers.headersFor`). -/
+def frontendFile (n : String) (minimal : Bool := false) : Option ByteArray :=
+  (Headers.headersFor minimal).findSome? fun (h, text) => if h == n then some text.toUTF8 else none
 
 end Loaded
 
 /-! ## The frontend root on the disk -/
 
 /-- The files of the root `frontend`, as the pinned host serves them: each
-bundled header's name in the root and its bytes (`Headers.headers`, in
-UTF-8), sorted by name. A record's read of `frontend/N` (with `N`
-normalized: `frontend/./stddef.h` is `stddef.h`) has the SHA-256 of the
-bytes of `N` here. -/
-def frontendHeaders : Array (String × ByteArray) :=
-  ((Headers.headers.map fun (n, t) => (n, t.toUTF8)).toArray).qsort (·.1 < ·.1)
+bundled header's name in the root and its bytes (`Headers.headersFor
+minimal`, in UTF-8, for a manifest whose `minimalMath` is `minimal`),
+sorted by name. A record's read of `frontend/N` (with `N` normalized:
+`frontend/./stddef.h` is `stddef.h`) has the SHA-256 of the bytes of `N`
+here. -/
+def frontendHeadersFor (minimal : Bool) : Array (String × ByteArray) :=
+  (((Headers.headersFor minimal).map fun (n, t) => (n, t.toUTF8)).toArray).qsort (·.1 < ·.1)
 
-/-- Write the files of the root `frontend` (`frontendHeaders`) into the
+/-- The files of the root `frontend` of a manifest without `minimalMath`
+(`frontendHeadersFor false`). -/
+def frontendHeaders : Array (String × ByteArray) := frontendHeadersFor false
+
+/-- Write the files of the root `frontend` (`frontendHeadersFor minimal`) into the
 directory `dir`, which must not exist or be empty, so that it then holds
 exactly them (#248): a C compiler run with `-nostdinc` and this directory
 where the manifest's search list has `frontend` compiles the bytes that
@@ -840,7 +853,8 @@ written, and of two concurrent calls only one succeeds. Returns each
 file's name and the SHA-256 of its bytes as read back from `dir` (an
 error if they are not the frontend's), as a record's read events of the
 root have them. -/
-def writeFrontendHeaders (dir : String) : IO (Except String (Array (String × String))) := do
+def writeFrontendHeaders (dir : String) (minimal : Bool := false) :
+    IO (Except String (Array (String × String))) := do
   let d := if dir.all (· == '/') then dir else (dir.dropEndWhile (· == '/')).toString
   let notEmpty := s!"the directory '{dir}' is not empty: the frontend's headers are written into an empty one, which then holds them alone"
   try
@@ -853,7 +867,7 @@ def writeFrontendHeaders (dir : String) : IO (Except String (Array (String × St
     let stage := joinDisk parent s!".{base}.tmp-{← Headers.uniqueSuffix}"
     IO.FS.createDir stage
     try
-      for (n, b) in frontendHeaders do
+      for (n, b) in frontendHeadersFor minimal do
         IO.FS.withFile (joinDisk stage n) .write fun h => do
           h.write b
           h.flush
@@ -864,7 +878,7 @@ def writeFrontendHeaders (dir : String) : IO (Except String (Array (String × St
         unless (← System.FilePath.readDir d).isEmpty do return .error notEmpty
       throw e
     let mut out := #[]
-    for (n, b) in frontendHeaders do
+    for (n, b) in frontendHeadersFor minimal do
       let b' ← IO.FS.readBinFile (joinDisk d n)
       unless b' == b do return .error s!"'{joinDisk d n}' does not have the frontend's bytes after it was written"
       out := out.push (n, Sha256.hexDigest b')
@@ -944,11 +958,12 @@ only when the preprocessor reads the file. -/
 def host (l : Loaded) (ref : IO.Ref RunState) : Host IO.RealWorld :=
   let ts := l.manifest.timestamp
   let canonicalFrontend (n : String) := frontendRoot ++ "/" ++ n
+  let frontendFile (n : String) := Loaded.frontendFile n l.manifest.minimalMath
   let fileExists (p : String) : IO Bool := do
     match ← placeOf l ref p with
     | none => return false
     | some (.frontend n) =>
-      let b := Loaded.frontendFile n
+      let b := frontendFile n
       ref.modify fun st =>
         let st := st.note (.lookup p b.isSome)
         -- Under another name than its own (`frontend/./stddef.h`), it is
@@ -967,7 +982,7 @@ def host (l : Loaded) (ref : IO.Ref RunState) : Host IO.RealWorld :=
     match ← placeOf l ref p with
     | none => return none
     | some (.frontend n) =>
-      let some b := Loaded.frontendFile n | return none
+      let some b := frontendFile n | return none
       ref.modify fun st =>
         let st := st.note (.read p (some (Sha256.hexDigest b)))
         if p == canonicalFrontend n then st else st.entry ts p (canonicalFrontend n) (some (some b))
@@ -980,7 +995,7 @@ def host (l : Loaded) (ref : IO.Ref RunState) : Host IO.RealWorld :=
   let realPath (p : String) : IO String := do
     match ← placeOf l ref p with
     | none => return p
-    | some (.frontend n) => return if (Loaded.frontendFile n).isSome then canonicalFrontend n else p
+    | some (.frontend n) => return if (frontendFile n).isSome then canonicalFrontend n else p
     | some (.disk disk) =>
       let some c ← locate l ref p disk | return p
       ref.modify fun st => (st.note (.identity p c)).entry ts p c none

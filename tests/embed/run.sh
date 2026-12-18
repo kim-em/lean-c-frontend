@@ -87,13 +87,31 @@
 #     compiles the unit; `check`'s text has the live set's digest; `check`
 #     reports another digest and accepts a record without one; a set that
 #     cannot be written, and a malformed -D, are refused.
+# 11. the minimal <math.h> (#296): lean.h, with -DNDEBUG, under
+#     lean-ffi-proofs' profile (gnu17, reject bit-field-type, the
+#     elementwise builtins off, the toolchain's include as the system root
+#     `lean`, the host's C headers as the machine root `usr`) with
+#     "minimalMath":true, is updated and frozen by include_c: the frozen
+#     AST has no FENV pragma and no pragma in a body, the frontend's
+#     functions are those of isnan and signbit, lean.h's float minimum and
+#     maximum are defined, and the literal equals elaborateBytes; the
+#     record's manifest and predefined-set digests differ from those of the
+#     same manifest without the member, whose sets differ by the one
+#     #define of __LEAN_C_FRONTEND_MINIMAL_MATH__; `headers --minimal-math
+#     --out` writes the root's minimal headers, whose math.h has the digest
+#     of the record's read of it; the pinned Clang with -undef, the set,
+#     those headers and their features header (so that lean.h sees no
+#     elementwise builtin), and the host's multiarch include directory when
+#     there is one (also the machine root `arch`), compiles the unit, and
+#     its preprocessed text has no FENV pragma and no __builtin_inf, and has
+#     the minimal isnan.
 # Every check runs: the suite fails unless all $EXPECTED pass.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 FIX="$ROOT/tests/embed/fixture"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-fail=0; pass=0; EXPECTED=83
+fail=0; pass=0; EXPECTED=92
 export CFRONTEND_ROOTS=
 ok() { pass=$((pass+1)); }
 bad() { echo "FAIL $*"; fail=1; }
@@ -653,6 +671,84 @@ done
 grep -q "read back the same: TRI" <(cd "$H" && "$EXE" predefines c/h-tri.json 2>&1) || { rc=1; echo "h-tri: no reason"; }
 grep -q "cpp.macro-params" <(cd "$H" && "$EXE" predefines c/h-bad.json 2>&1) || { rc=1; echo "h-bad: no reason"; }
 [ $rc = 0 ] && ok || bad "a set that cannot be written, or a malformed -D (above)"
+
+# 11. The minimal <math.h> (#296), on lean.h under lean-ffi-proofs' profile.
+cd "$A" || exit 1
+# The host's multiarch include directory, where a Debian or Ubuntu C
+# library has bits/ (lean.h reaches bits/libc-header-start.h), searched
+# before /usr/include, as GCC does: the machine root `arch`, and the pinned
+# Clang's -isystem, when the host has it ($CFRONTEND_MULTIARCH_INCLUDE
+# names another, for a check of this path on a host without one).
+MA=${CFRONTEND_MULTIARCH_INCLUDE:-/usr/include/x86_64-linux-gnu}
+archroot=""; archbind=""; archinc=()
+if [ -d "$MA" ]; then
+  archroot='{"name":"arch","system":true},'
+  archbind=',"arch":"'"$MA"'"'
+  archinc=(-isystem "$MA")
+fi
+for v in on off; do
+  mm=""; [ $v = on ] && mm=',"minimalMath":true'
+  cat > "c/lean-$v.json" <<JSON
+{"format":"cfrontend/manifest","version":1,"target":"x86_64-linux","dialect":"gnu17","reject":["bit-field-type"],
+ "macros":[{"define":"NDEBUG"}],
+ "roots":[{"name":"src","package":"src","search":false},
+          {"name":"lean","system":true,"toolchain":"include"},
+          {"name":"frontend"},
+          {"name":"clang","system":true,"toolchain":"include/clang"},
+          $archroot{"name":"usr","system":true}],
+ "source":"src"$mm}
+JSON
+done
+mv c/lean-on.json c/lean.json
+for m in lean lean-off; do
+  printf '{"format":"cfrontend/roots","version":1,"roots":{"usr":"/usr/include"%s}}\n' "$archbind" > "c/$m.local.json"
+done
+printf '#include <lean/lean.h>\n' > c/src/lean_h.c
+cp "$FIX/Consumer/LeanH.lean.in" Consumer/LeanH.lean
+rc=0
+for m in lean lean-off; do
+  "$EXE" update --sysroot "$SYSROOT" "c/$m.json" lean_h.c > "$WORK/lu.log" 2>&1 || { rc=1; echo "update of $m:"; head -5 "$WORK/lu.log"; }
+done
+[ $rc = 0 ] && ok || bad "update of lean.h under the profile, with and without the minimal math.h (above)"
+member() { python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]))' "$1" "$2"; }
+LR=c/lean.records/lean_h.c.json; LRO=c/lean-off.records/lean_h.c.json
+if [ -e "$LR" ] && [ -e "$LRO" ] && [ "$(member "$LR" manifest)" != "$(member "$LRO" manifest)" ] &&
+   [ "$(member "$LR" predefines)" != "$(member "$LRO" predefines)" ]; then ok
+else bad "the records with and without the minimal math.h have the same manifest or predefined-set digest"; fi
+"$EXE" predefines c/lean.json > "$WORK/lpre-on.h" && "$EXE" predefines c/lean-off.json > "$WORK/lpre-off.h" ||
+  bad "predefines of the lean.h manifests"
+if [ "$(diff "$WORK/lpre-off.h" "$WORK/lpre-on.h" | grep '^[<>]')" = "> #define __LEAN_C_FRONTEND_MINIMAL_MATH__ 1" ] &&
+   [ "$(sha256sum < "$WORK/lpre-on.h" | cut -d' ' -f1)" = "$(member "$LR" predefines)" ]; then ok
+else bad "the predefined sets do not differ by the one macro, or the record's digest is not the set's: $(diff "$WORK/lpre-off.h" "$WORK/lpre-on.h" | head -5)"; fi
+lean_inl "$A" "$WORK/lh.log" Consumer/LeanH.lean || { bad "lean on Consumer/LeanH.lean"; tail -20 "$WORK/lh.log"; }
+for k in "no-fenv true" "minmax true" "decoded-equals true" \
+    "helpers __lean_cfront_isnan __lean_cfront_isnanf __lean_cfront_isnanl __lean_cfront_signbit __lean_cfront_signbitf __lean_cfront_signbitl"; do
+  grep -qF "leanh-$k" "$WORK/lh.log" && ok || bad "leanh-$k: $(grep "leanh-${k%% *}" "$WORK/lh.log")"
+done
+# The root `frontend` of the manifest, on the disk: the minimal headers,
+# with the digest of math.h that the record's read of it has.
+"$EXE" headers --minimal-math --out "$WORK/fe-min" > "$WORK/sums-min" || bad "headers --minimal-math --out"
+if python3 -I - "$LR" "$WORK/fe-min" <<'PY'
+import hashlib, json, sys
+reads = {e["read"]: e.get("sha256") for e in json.load(open(sys.argv[1]))["events"] if "read" in e}
+mine = hashlib.sha256(open(sys.argv[2] + "/math.h", "rb").read()).hexdigest()
+full = "FENV_ACCESS" in open(sys.argv[2] + "/math.h").read()
+sys.exit(0 if reads.get("frontend/math.h") == mine and not full else 1)
+PY
+then ok; else bad "the minimal headers written are not those of the record's read of frontend/math.h"; fi
+if [ -x "$CLANG" ]; then
+  # The frontend's feature queries too, so that lean.h sees no elementwise
+  # builtin, as in the frontend, and includes <math.h>.
+  LCL=(-O2 -fPIC -nostdinc -std=gnu17 -undef -include "$WORK/lpre-on.h" -Wno-builtin-macro-redefined
+       -include "$WORK/fe-min/__lean_cfront_features.h"
+       -isystem "$SYSROOT/include" -isystem "$WORK/fe-min" -isystem "$SYSROOT/include/clang"
+       "${archinc[@]}" -isystem /usr/include)
+  if cc_pinned "${LCL[@]}" -E c/src/lean_h.c -o "$WORK/lh.i" 2> "$WORK/lh-clang.log" &&
+     cc_pinned "${LCL[@]}" -c c/src/lean_h.c -o "$WORK/lh.o" 2>> "$WORK/lh-clang.log" &&
+     ! grep -q 'FENV\|__builtin_inf' "$WORK/lh.i" && grep -q '__lean_cfront_isnan' "$WORK/lh.i"; then ok
+  else bad "the pinned Clang on lean.h with the set and the minimal math.h: $(grep -v Wgcc-install-dir "$WORK/lh-clang.log" | head -5; grep -c 'FENV\|__builtin_inf' "$WORK/lh.i") $(grep -c __lean_cfront_isnan "$WORK/lh.i")"; fi
+else bad "no Clang in the Lean toolchain ($CLANG)"; fi
+cd "$ROOT" || exit 1
 
 if [ $fail = 0 ] && [ "$pass" -ne "$EXPECTED" ]; then
   bad "$pass checks passed, of $EXPECTED"

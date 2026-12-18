@@ -24,6 +24,7 @@ import LeanCFrontendTests.Pinned
 import LeanCFrontendTests.InlineC
 import LeanCFrontendTests.Provenance
 import LeanCFrontendTests.Elementwise
+import LeanCFrontendTests.MinimalMath
 import LeanCFrontendTests.Kernel
 import LeanCFrontendTests.Compat
 import LeanCFrontendTests.TypedSource
@@ -44,7 +45,8 @@ def main (args : List String) : IO UInt32 := do
     LeanCFrontendTests.FidelityTests.suites ++ LeanCFrontendTests.TypedefTests.suites ++
     LeanCFrontendTests.PinnedTests.suites ++ LeanCFrontendTests.InlineCTests.suites ++
     LeanCFrontendTests.ProvenanceTests.suites ++
-    LeanCFrontendTests.ElementwiseTests.suites ++ LeanCFrontendTests.CompatTests.suites ++
+    LeanCFrontendTests.ElementwiseTests.suites ++ LeanCFrontendTests.MinimalMathTests.suites ++
+    LeanCFrontendTests.CompatTests.suites ++
     LeanCFrontendTests.KernelTests.suites ++
     LeanCFrontendTests.TypedSourceTests.suites ++
     LeanCFrontendTests.EmbedTests.suites ++ LeanCFrontendTests.HostFenvTests.suites

@@ -105,6 +105,7 @@ determines the result:
 | `maxPreprocessedBytes` | the largest preprocessed text (`cpp.output-limit`) |
 | `builtins` | the embedder's builtins (*Embedder builtins* below) |
 | `elementwiseBuiltins` | `--elementwise-builtins`: Clang's elementwise minimum and maximum builtins are accepted, and `__has_builtin` is 1 for them (docs/AST.md, *Builtins*) |
+| `minimalMath` | `--minimal-math`: the minimal `<math.h>` in place of the frontend's, with `isnan` and `signbit` alone, on functions that read the bits, with no pragma and no builtin, in a header directory of its own; `__LEAN_C_FRONTEND_MINIMAL_MATH__` is predefined (docs/PREPROCESSING.md, *The frontend's headers*) |
 
 The predefined macros follow from the target, the dialect and the profile
 (`Env.predefined`: the standard macros, then `predefinedMacros`), as for
@@ -215,14 +216,14 @@ be reproduced elsewhere: `{"format":"cfrontend/env","version":1,
 "frontendIncludeDir":S,"date":S,"time":S,"permissive":B,"noWarnings":B,
 "maxPreprocessedBytes":N,"files":[{"path":S,("text":S|"hex":S|"readable":false),
 "realPath":S?,"timestamp":S?}...],"builtins":[{"name":S,"params":[P...],"result":R,"variadic":true?}...],
-"elementwiseBuiltins":B}`,
+"elementwiseBuiltins":B,"minimalMath":B}`,
 where a builtin's parameter `P` is `"scalar"`, `"common"` or `{"type":S}`,
 and its result `R` `"common"` or `{"type":S}`, `S` the type's C spelling
 (`const char * const *`: qualifiers and a base type, then `*`s each
 followed by the qualifiers of the pointer it forms). Every member is
 required except the optional `realPath` and `timestamp` of a file,
 a builtin's `variadic` (absent, false; written only when true),
-`elementwiseBuiltins` (absent, false; it is always written) and
+`elementwiseBuiltins` and `minimalMath` (absent, false; they are always written) and
 `builtins` (absent, none; it is always written); unknown members (of the
 environment, of a search directory and of a file), an unknown target,
 dialect or feature class, and another `version` are refused. A file that
@@ -428,7 +429,16 @@ and digest) sets `Env.elementwiseBuiltins`: Clang's
 and `double` (docs/AST.md, *Builtins*), which `lean.h` uses when
 `__has_builtin` reports them, are accepted and `__has_builtin` is 1 for
 them, in both preprocessors. It is part of the manifest, so of its digest
-in the record, and turning it on or off changes the record.
+in the record, and turning it on or off changes the record. So is the
+optional member `"minimalMath":true` (default false; written only when
+true), which sets `Env.minimalMath`: the root `frontend` then serves the
+minimal `<math.h>`, `isnan` and `signbit` alone, on functions that read
+the bits, with no pragma and no builtin, and glibc's definitions of the
+other macros (docs/PREPROCESSING.md, *The frontend's headers*), whose
+SHA-256 a record's read of `frontend/math.h` has (`lean-cfront-embed
+headers --minimal-math --out DIR` writes the root's files). It also
+predefines `__LEAN_C_FRONTEND_MINIMAL_MATH__` (1), so the manifest's
+predefined-macro set, and the record's digest of it, change with it.
 
 **Logical paths.** Elaboration in a pinned environment sees logical paths
 only: a root's name, `/`, and a path in the root (`inc/a.h`). The
@@ -497,9 +507,11 @@ directory: its files are the frontend's headers, served from memory
 `Headers.headers` gives as text). So that a C compiler compiles exactly
 the header bytes that the pinned environment elaborated, and not its own,
 
-    lake exe lean-cfront-embed headers --out DIR
+    lake exe lean-cfront-embed headers [--minimal-math] --out DIR
 
-writes them into `DIR`, which must not exist or be empty (so it then holds
+writes them (for a manifest with `"minimalMath":true`, with
+`--minimal-math`: its root serves the minimal `<math.h>`,
+`Pinned.frontendHeadersFor true`) into `DIR`, which must not exist or be empty (so it then holds
 them alone), and prints one line per file, `SHA-256  NAME`, as `sha256sum`
 does (`Pinned.writeFrontendHeaders` from Lean). The files are written and
 flushed in a private sibling directory, which one rename then publishes as

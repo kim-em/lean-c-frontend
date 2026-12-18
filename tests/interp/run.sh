@@ -51,7 +51,7 @@
 # scope of `#pragma STDC FENV_ACCESS ON`, which GCC ignores; their --emit=c
 # output needs none).
 # `--no-check` on one of the first two lines of a test: the frontend runs
-# without the checker.
+# without the checker; `--minimal-math` there: with the minimal <math.h>.
 # The dialect of a program is given on its first line: `lean-cfront: -std=STD`
 # (default gnu17); C23 programs are skipped when the host GCC lacks the gnu2x
 # features they need (GCC < 13), as in tests/emitc/run.sh.
@@ -81,12 +81,18 @@ declare -A KNOWN_UB=()
 # (PLAN.md, Semantics: the interpreter runs a single thread); their expect
 # files give the results a correct build gives, which GCC's must be.
 # sys_socket_gnu.c calls the socket functions, which the libc model does not
-# have either.
+# have either. minimal_math_nan.c applies the minimal <math.h>'s isnan to
+# NaNs, which reads their payloads (docs/INTERP.md, Floating point).
 declare -A KNOWN_UNSUPPORTED=([emitc/progs/asm_x86.c]=asm [emitc/progs/vla_param_fenv_asm.c]=asm [emitc/progs/asm_file_order.c]=asm [emitc/progs/asm_file_order_float.c]=asm [emitc/progs/asm_x86_forms.c]=asm [emitc/progs/asm_keyword_names.c]=asm [emitc/progs/asm_regvars_x86.c]=asm
   [emitc/progs/threads_tls.c]=external-call [emitc/progs/threads_pthread.c]=external-call
-  [emitc/progs/sys_socket_gnu.c]=external-call [emitc/progs/sys_socket_transparent.c]=external-call)
+  [emitc/progs/sys_socket_gnu.c]=external-call [emitc/progs/sys_socket_transparent.c]=external-call
+  [emitc/progs/minimal_math_nan.c]=nan-payload)
 dialect() { local s; s=$(head -1 "$1" | sed -n 's|.*lean-cfront: -std=\([a-z0-9]*\).*|\1|p'); echo "${s:-gnu17}"; }
-nocheck() { if head -2 "$1" | grep -q -- '--no-check'; then echo --no-check; fi; }
+# The frontend's options a program asks for on its first two lines.
+feflags() {
+  if head -2 "$1" | grep -q -- '--no-check'; then echo --no-check; fi
+  if head -2 "$1" | grep -q -- '--minimal-math'; then echo --minimal-math; fi
+}
 gccstd() { case $1 in c23|gnu23) echo gnu2x ;; *) echo gnu17 ;; esac; }
 # The dialect GCC compiles the original in: its own (a strict C program may
 # use identifiers the GNU dialects make keywords, such as `asm`).
@@ -121,7 +127,7 @@ for f in "${progs[@]}"; do
   fi
   status=$("${RUNPROG[@]}" "$TMP/prog" "$TMP/gcc.out")
   tl=$(head -2 "$f" | sed -n 's|.*time-limit: \([0-9]*\).*|\1|p')
-  timeout "${tl:-120}" "$BIN" $(nocheck "$f") -std="$std" -w --run "$f" > "$TMP/run.out" 2> "$TMP/run.err"; rc=$?
+  timeout "${tl:-120}" "$BIN" $(feflags "$f") -std="$std" -w --run "$f" > "$TMP/run.out" 2> "$TMP/run.err"; rc=$?
   if ! head -c 5 "$TMP/run.out" | grep -q '^run: '; then
     # No report: an elaboration error, a checker failure, a crash or the timeout.
     echo "FAIL $name: $(noreport "$TMP/run.err" $rc)"; fail=1; continue
@@ -150,7 +156,7 @@ for f in "${progs[@]}"; do
   # round-tripped by tests/emitc/run.sh).
   if [ "${name#emitc/}" = "$name" ] && [ -z "${KNOWN_UB[$name]:-}" ]; then
     etotal=$((etotal+1))
-    if ! "$BIN" $(nocheck "$f") -std="$std" -w --emit=c "$f" > "$TMP/e.c" 2> "$TMP/e.err"; then
+    if ! "$BIN" $(feflags "$f") -std="$std" -w --emit=c "$f" > "$TMP/e.c" 2> "$TMP/e.err"; then
       echo "FAIL $name: --emit=c failed:"; head -5 "$TMP/e.err"; fail=1
     elif ! "$GCC" -O0 -std="$gstd" -w -o "$TMP/eprog" "$TMP/e.c" -lm -latomic 2> "$TMP/gccerr"; then
       echo "FAIL $name: gcc rejects the --emit=c output:"; head -5 "$TMP/gccerr"; fail=1
@@ -165,7 +171,7 @@ for f in "${progs[@]}"; do
       fi
     fi
   fi
-  cf=$(timeout 120 "$BIN" $(nocheck "$f") -std="$std" -w --emit=constfold-check "$f" 2>&1); r=$?
+  cf=$(timeout 120 "$BIN" $(feflags "$f") -std="$std" -w --emit=constfold-check "$f" 2>&1); r=$?
   n=$(echo "$cf" | sed -n 's/^constfold: \([0-9]*\) checked, \([0-9]*\) mismatches$/\1/p' | head -1)
   if [ $r -ne 0 ] || [ -z "$n" ]; then
     echo "FAIL $name: constant folding check:"; echo "$cf" | head -5; fail=1
@@ -179,7 +185,7 @@ for f in "$DIR"/ub/*.c; do
   utotal=$((utotal+1))
   reason=$(head -1 "$f" | sed -n 's|.*expect-ub: \([a-z0-9-]*\).*|\1|p')
   also=$(sed -n '2s|.*also-exit: \([0-9 ]*\).*|\1|p' "$f")
-  timeout 120 "$BIN" $(nocheck "$f") -std="$(dialect "$f")" -w --run "$f" > "$TMP/run.out" 2> "$TMP/run.err"; rc=$?
+  timeout 120 "$BIN" $(feflags "$f") -std="$(dialect "$f")" -w --run "$f" > "$TMP/run.out" 2> "$TMP/run.err"; rc=$?
   if ! head -c 5 "$TMP/run.out" | grep -q '^run: '; then
     echo "FAIL ub/$(basename "$f"): $(noreport "$TMP/run.err" $rc)"; fail=1; continue
   fi
@@ -192,7 +198,7 @@ for f in "$DIR"/unsupported/*.c; do
   [ -e "$f" ] || continue
   ntotal=$((ntotal+1))
   what=$(head -1 "$f" | sed -n 's|.*expect-unsupported: \([a-z0-9-]*\).*|\1|p')
-  timeout 120 "$BIN" $(nocheck "$f") -std="$(dialect "$f")" -w --run "$f" > "$TMP/run.out" 2> "$TMP/run.err"; rc=$?
+  timeout 120 "$BIN" $(feflags "$f") -std="$(dialect "$f")" -w --run "$f" > "$TMP/run.out" 2> "$TMP/run.err"; rc=$?
   if ! head -c 5 "$TMP/run.out" | grep -q '^run: '; then
     echo "FAIL unsupported/$(basename "$f"): $(noreport "$TMP/run.err" $rc)"; fail=1; continue
   fi
