@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.TypedSource.Basic
+import Std.Data.HashSet
 
 /-!
 # Lowering of expressions and statements
@@ -29,23 +30,163 @@ def lowerVlaSizeof (x sz : Ast.Expr) (evaluate : Bool) (ty : Ast.QualType) (loc 
     | _ => x
   .mk (.comma (.mk (.conv .toVoid d false false) (.ofType .void) .rvalue loc) s) ty .rvalue loc
 
+/-- What lowering reads from the program beside the node it lowers: the
+composite table, for the members of the structures that initialisers
+initialise, and the target, for `size_t`. -/
+structure LowerCtx where
+  composites : Array Ast.Composite := #[]
+  target : Target := default
+  /-- The lowered evaluated arguments of the builtin call whose `value` is
+  being lowered, for its `builtinArg` nodes. -/
+  builtinArgs : Array Ast.Expr := #[]
+  deriving Inhabited
+
+/-- The AST of `x` (lowered) after the bounds `pre` (lowered) of a type
+name, at `loc` (`ExprNode.vmTypeName`): a `vlaBoundExpr` for each bound,
+whose size expression stays a subexpression of the enclosing expression
+(C11 6.5p2, p3), and for each evaluation of a `typeof` operand,
+`(({ (void) y; })), rest`. -/
+def lowerBounds (pre : Array Ast.Stmt) (x : Ast.Expr) (loc : SrcPos) : Ast.Expr :=
+  pre.foldr (init := x) fun s rest => match s with
+    | .vlaBound b e => .mk (.vlaBoundExpr b e rest) rest.ty .rvalue loc
+    | s => .mk (.comma (.mk (.stmtExpr #[] #[s] none) (.ofType .void) .rvalue loc) rest) rest.ty .rvalue loc
+
+/-- Whether a type is a variable length array type (C11 6.7.6.2p4). -/
+def isVlaType : Ast.CType → Bool
+  | .array (.mk e _ _) n => (match n with | .variable _ | .unspecified => true | _ => false) || isVlaType e
+  | _ => false
+
+/-- The size of a variable length array type `t` at `loc`, computed at run
+time from its hidden bounds (`docs/AST.md`, *Variably modified types*):
+`len * size(elem)` in `size_t`, where `len` reads the hidden bound (or is
+the constant length) and `size(elem)` is the element's, computed the same
+way for a variable length array element, and otherwise `elemSize`. -/
+def vlaSizeAst (tg : Target) (elemSize : Nat) (loc : SrcPos) : Ast.CType → Ast.Expr
+  | .array (.mk e _ _) n =>
+    let st : Ast.QualType := .ofType (.int tg.sizeT)
+    let len : Ast.Expr := match n with
+      | .variable b => .mk (.conv .lvalue (.mk (.var (.local b)) st .lvalue loc) false false) st .rvalue loc
+      | .fixed k => .mk (.intConst k) st .rvalue loc
+      -- (Not in a declaration: `[*]` is only in a prototype.)
+      | _ => .mk (.intConst 0) st .rvalue loc
+    let el := if isVlaType e then vlaSizeAst tg elemSize loc e else .mk (.intConst elemSize) st .rvalue loc
+    .mk (.arith .mul (.unsigned (tg.intWidth tg.sizeT)) len el false) st .rvalue loc
+  | _ => .mk (.intConst elemSize) (.ofType (.int tg.sizeT)) .rvalue loc
+
+/-- The element type and length of an array type of known length. -/
+def arrayElemOf (t : Ast.QualType) : Option (Ast.QualType × Nat) :=
+  match t.ty.nonAtomic with
+  | .array e (.fixed n) => some (e, n)
+  | _ => none
+
+/-- An initialisation step in layout order (`Init.toSteps`): the step, the
+key of its initialiser (`none` for a zero fill) and whether it assigns a
+range temporary (`Init.rangeValue`). -/
+abbrev RawStep := Ast.InitStep × Option Nat × Bool
+
+/-- The step `s` at the path `base` followed by its own. -/
+def prefixRawStep (base : Array Ast.SubobjectStep) (s : RawStep) : RawStep :=
+  match s with
+  | (.store p v, k, r) => (.store (base ++ p) v, k, r)
+  | (.zero p, k, r) => (.zero (base ++ p), k, r)
+  | (.string p us n, k, r) => (.string (base ++ p) us n, k, r)
+
+/-- `acc` followed by `zero` steps for the elements `lo` to `hi - 1` of
+the array at `path`. -/
+def zeroElements (acc : Array RawStep) (path : Array Ast.SubobjectStep) (lo hi : Nat) : Array RawStep :=
+  (List.range' lo (hi - lo)).foldl (init := acc) fun acc i => acc.push (.zero (path.push (.element i)), none, false)
+
+/-- Layout-order steps (`Init.toSteps`) in initialiser-list order (C11
+6.7.9p19), the order of the AST (`docs/AST.md`, *Initialisers*): by the
+key of each explicit step's initialiser, a `zero` step immediately after
+the explicit step that precedes it in layout (first, when none does), and
+steps with the same key (the elements of a GNU range) in layout order.
+The first step in that order that assigns a range temporary keeps the
+assignment; the later ones read the temporary, so that the value is
+evaluated once, before the elements that use it, and not at all when
+every element it initialised was overridden (6.7.9p19). -/
+def initSteps (steps : Array RawStep) : Array Ast.InitStep := Id.run do
+  -- The sort key: 0 before every explicit step, `k + 1` for key `k`.
+  let mut keyed : Array (Nat × Ast.InitStep × Bool) := #[]
+  let mut last := 0
+  for (st, k, r) in steps do
+    if let some k := k then last := k + 1
+    keyed := keyed.push (last, st, r)
+  -- A stable merge sort: worst case O(n log n), also for the long runs of
+  -- equal keys that zero fills give (`int a[N] = { [N - 1] = 1, [0] = 2 }`).
+  let sorted := (keyed.toList.mergeSort fun a b => a.1 ≤ b.1).toArray
+  if !sorted.any (·.2.2) then return sorted.map (·.2.1)
+  let mut assigned : Std.HashSet String := {}
+  let mut out := Array.mkEmpty sorted.size
+  for (_, st, r) in sorted do
+    match r, st with
+    | true, .store p v@(.mk (.assign x@(.mk (.var (.local tmp)) ..) _) ty _ loc) =>
+      if assigned.contains tmp then out := out.push (.store p (.mk (.conv .lvalue x false false) ty .rvalue loc))
+      else
+        assigned := assigned.insert tmp
+        out := out.push (.store p v)
+    | _, _ => out := out.push st
+  return out
+
+/-- The steps of the initialisation of the automatic object `name`, with
+each value after the first step that names the object evaluated first
+into the next of the temporaries `temps` (`Stmt.initObject`), by the
+`init` statements returned. The value expressions are evaluated before the
+stores that follow them in the steps would be performed one by one (they
+are indeterminately sequenced, 6.7.9p23, and the interpreter evaluates
+them all before the stores), so a value that writes or reads the object
+(`int a[2] = { [1] = 1, [0] = (a[1] = 9, 2) };`) does so before every store,
+in the steps performed in order as well (docs/AST.md, *Initialisers*). -/
+def hoistSelfReads (name : String) (temps : Array String) (steps : Array Ast.InitStep) :
+    Array Ast.Stmt × Array Ast.InitStep := Id.run do
+  if temps.isEmpty then return (#[], steps)
+  let mut pre : Array Ast.Stmt := #[]
+  let mut out := steps
+  let mut k := 0
+  for h : i in [1:steps.size] do
+    let .store p v := steps[i] | continue
+    if !v.namesLocal (· == name) then continue
+    let some tmp := temps[k]? | break
+    k := k + 1
+    let ty := v.ty.unqual
+    pre := pre.push (.init tmp #[.store #[] v])
+    out := out.set! i (.store p (.mk (.conv .lvalue (.mk (.var (.local tmp)) ty .lvalue v.loc) false false) ty .rvalue v.loc))
+  return (pre, out)
+
+/-- The statement of a position that holds one (a branch, a loop's body, a
+labelled statement): the statements lowering gives there, which are one
+(`Stmt.toAsts`; a block, should they not be). -/
+def singleStmt : Array Ast.Stmt → Ast.Stmt
+  | #[s] => s
+  | ss => .block #[] ss
+
 mutual
 
 /-- The AST expression of a typed expression. -/
-def Expr.toAst : Expr → Ast.Expr
-  | .mk (.paren x _) _ _ _ _ => x.toAst
-  | .mk (.sizeofExpr _ v) _ _ _ _ => v.toAst
-  | .mk (.vlaSizeofExpr x sz ev) ty _ loc _ => lowerVlaSizeof x.toAst sz.toAst ev ty loc
-  | .mk n ty cat loc _ => .mk n.toAst ty cat loc
+def Expr.toAst (C : LowerCtx) : Expr → Ast.Expr
+  | .mk (.paren x _) _ _ _ _ => (x.toAst C)
+  | .mk (.sizeofExpr _ v) _ _ _ _ => (v.toAst C)
+  | .mk (.generic _ x _ _ _) _ _ _ _ => (x.toAst C)
+  | .mk (.builtinCall _ as _ v) _ _ _ _ => v.toAst { C with builtinArgs := as.attach.map fun ⟨x, _⟩ => x.toAst C }
+  | .mk (.builtinArg i) _ _ _ _ => C.builtinArgs[i]?.getD default
+  | .mk (.atomicCompound _ _ _ v) _ _ _ _ => (v.toAst C)
+  | .mk (.vlaSizeofExpr x sz ev) ty _ loc _ => lowerVlaSizeof (x.toAst C) (sz.toAst C) ev ty loc
+  | .mk (.vmTypeName pre x) _ _ loc _ => lowerBounds (pre.attach.foldl (fun acc ⟨s, _⟩ => acc ++ s.toAsts C) #[]) (x.toAst C) loc
+  | .mk n ty cat loc _ => .mk (n.toAst C ty) ty cat loc
+termination_by x => sizeOf x
 
-/-- The AST node of a typed node (other than `paren`, which `Expr.toAst`
+/-- The AST node of a typed node of type `ty` (other than `paren`, which `Expr.toAst`
 removes: here, the node of the expression inside it). -/
-def ExprNode.toAst : ExprNode → Ast.ExprNode
-  | .paren x _ => x.toAst.node
-  | .sizeofExpr _ v => v.toAst.node
+def ExprNode.toAst (C : LowerCtx) (ty : Ast.QualType) : ExprNode → Ast.ExprNode
+  | .paren x _ => (x.toAst C).node
+  | .sizeofExpr _ v => (v.toAst C).node
+  | .generic _ x _ _ _ => (x.toAst C).node
+  | .builtinCall _ as _ v => (v.toAst { C with builtinArgs := as.attach.map fun ⟨x, _⟩ => x.toAst C }).node
+  | .builtinArg i => (C.builtinArgs[i]?.getD default).node
+  | .atomicCompound _ _ _ v => (v.toAst C).node
   -- (`Expr.toAst` lowers it with the node's type and position, which are
   -- the size's.)
-  | .vlaSizeofExpr x sz ev => (lowerVlaSizeof x.toAst sz.toAst ev sz.ty sz.loc).node
+  | .vlaSizeofExpr x sz ev => (lowerVlaSizeof (x.toAst C) (sz.toAst C) ev sz.ty sz.loc).node
   | .var v => .var v
   | .intConst value => .intConst value
   | .floatConst v => .floatConst v
@@ -53,79 +194,174 @@ def ExprNode.toAst : ExprNode → Ast.ExprNode
   | .stringLit symbol => .stringLit symbol
   | .sizeofType operand value => .sizeofType operand value
   | .alignofType operand value => .alignofType operand value
-  | .vlaSizeof operand size => .vlaSizeof operand (size.toAst)
-  | .vlaBoundExpr bound size rest => .vlaBoundExpr bound (size.toAst) (rest.toAst)
-  | .conv kind e fromCast fenvAccess => .conv kind (e.toAst) fromCast fenvAccess
-  | .unary op kind e => .unary op kind (e.toAst)
-  | .logNot e => .logNot (e.toAst)
-  | .arith op kind lhs rhs fenvAccess => .arith op kind (lhs.toAst) (rhs.toAst) fenvAccess
-  | .cmp op kind lhs rhs fenvAccess => .cmp op kind (lhs.toAst) (rhs.toAst) fenvAccess
-  | .ptrAdd ptr idx elemSize subtract => .ptrAdd (ptr.toAst) (idx.toAst) elemSize subtract
-  | .ptrDiff lhs rhs elemSize => .ptrDiff (lhs.toAst) (rhs.toAst) elemSize
-  | .vmPtrAdd ptr idx elemSize subtract => .vmPtrAdd (ptr.toAst) (idx.toAst) (elemSize.toAst) subtract
-  | .vmPtrDiff lhs rhs elemSize => .vmPtrDiff (lhs.toAst) (rhs.toAst) (elemSize.toAst)
-  | .logAnd lhs rhs => .logAnd (lhs.toAst) (rhs.toAst)
-  | .logOr lhs rhs => .logOr (lhs.toAst) (rhs.toAst)
-  | .cond c t e => .cond (c.toAst) (t.toAst) (e.toAst)
-  | .comma lhs rhs => .comma (lhs.toAst) (rhs.toAst)
-  | .deref e subscript => .deref (e.toAst) subscript
-  | .addrOf e => .addrOf (e.toAst)
-  | .member e composite index => .member (e.toAst) composite index
-  | .bitField e composite index => .bitField (e.toAst) composite index
-  | .complexPart imag e => .complexPart imag (e.toAst)
-  | .assign lhs rhs => .assign (lhs.toAst) (rhs.toAst)
-  | .compoundAssign op kind lhs rhs computeType toCompute fromCompute fenvAccess => .compoundAssign op kind (lhs.toAst) (rhs.toAst) computeType toCompute fromCompute fenvAccess
-  | .ptrCompoundAssign lhs idx elemSize subtract => .ptrCompoundAssign (lhs.toAst) (idx.toAst) elemSize subtract
-  | .intPtrAddAssign lhs ptr elemSize fromCompute => .intPtrAddAssign (lhs.toAst) (ptr.toAst) elemSize fromCompute
-  | .incDec pre inc lhs kind computeType fenvAccess => .incDec pre inc (lhs.toAst) kind computeType fenvAccess
-  | .ptrIncDec pre inc lhs elemSize => .ptrIncDec pre inc (lhs.toAst) elemSize
-  | .vmPtrCompoundAssign lhs idx elemSize subtract => .vmPtrCompoundAssign (lhs.toAst) (idx.toAst) (elemSize.toAst) subtract
-  | .vmPtrIncDec pre inc lhs elemSize => .vmPtrIncDec pre inc (lhs.toAst) (elemSize.toAst)
-  | .call fn args fnType => .call (fn.toAst) (args.attach.map fun ⟨x, _⟩ => x.toAst) fnType
-  | .builtin b args name fenvAccess => .builtin b (args.attach.map fun ⟨x, _⟩ => x.toAst) name fenvAccess
-  | .vaArg ap => .vaArg (ap.toAst)
-  | .compoundLit name init => .compoundLit name (init.attach.map fun ⟨x, _⟩ => x.toAst)
-  | .stmtExpr locals body value => .stmtExpr locals (body.attach.map fun ⟨x, _⟩ => x.toAst) (value.attach.map fun ⟨x, _⟩ => x.toAst)
-  | .atomicLoad obj order buffer => .atomicLoad (obj.toAst) order buffer
-  | .atomicStore obj val order buffer => .atomicStore (obj.toAst) (val.toAst) order buffer
-  | .atomicExchange obj val order buffer => .atomicExchange (obj.toAst) (val.toAst) order buffer
-  | .atomicRMW op obj val fetchOld order => .atomicRMW op (obj.toAst) (val.toAst) fetchOld order
-  | .atomicCompareExchange obj expected desired weak success failure buffer writeBack => .atomicCompareExchange (obj.toAst) (expected.toAst) (desired.toAst) weak success failure buffer writeBack
+  | .vlaSizeof operand size => .vlaSizeof operand (size.toAst C)
+  | .vlaBoundExpr bound size rest => .vlaBoundExpr bound (size.toAst C) (rest.toAst C)
+  -- (`Expr.toAst` lowers it with the node's position.)
+  | .vmTypeName pre x => (lowerBounds (pre.attach.foldl (fun acc ⟨s, _⟩ => acc ++ s.toAsts C) #[]) (x.toAst C) x.loc).node
+  | .conv kind e fromCast fenvAccess => .conv kind (e.toAst C) fromCast fenvAccess
+  | .unary op kind e => .unary op kind (e.toAst C)
+  | .logNot e => .logNot (e.toAst C)
+  | .arith op kind lhs rhs fenvAccess => .arith op kind (lhs.toAst C) (rhs.toAst C) fenvAccess
+  | .cmp op kind lhs rhs fenvAccess => .cmp op kind (lhs.toAst C) (rhs.toAst C) fenvAccess
+  | .ptrAdd ptr idx elemSize subtract => .ptrAdd (ptr.toAst C) (idx.toAst C) elemSize subtract
+  | .ptrDiff lhs rhs elemSize => .ptrDiff (lhs.toAst C) (rhs.toAst C) elemSize
+  | .vmPtrAdd ptr idx elemSize subtract => .vmPtrAdd (ptr.toAst C) (idx.toAst C) (elemSize.toAst C) subtract
+  | .vmPtrDiff lhs rhs elemSize => .vmPtrDiff (lhs.toAst C) (rhs.toAst C) (elemSize.toAst C)
+  | .logAnd lhs rhs => .logAnd (lhs.toAst C) (rhs.toAst C)
+  | .logOr lhs rhs => .logOr (lhs.toAst C) (rhs.toAst C)
+  | .cond c t e => .cond (c.toAst C) (t.toAst C) (e.toAst C)
+  | .comma lhs rhs => .comma (lhs.toAst C) (rhs.toAst C)
+  | .deref e subscript => .deref (e.toAst C) subscript
+  | .addrOf e => .addrOf (e.toAst C)
+  | .member e composite index => .member (e.toAst C) composite index
+  | .bitField e composite index => .bitField (e.toAst C) composite index
+  | .complexPart imag e => .complexPart imag (e.toAst C)
+  | .assign lhs rhs => .assign (lhs.toAst C) (rhs.toAst C)
+  | .compoundAssign op kind lhs rhs computeType toCompute fromCompute fenvAccess => .compoundAssign op kind (lhs.toAst C) (rhs.toAst C) computeType toCompute fromCompute fenvAccess
+  | .ptrCompoundAssign lhs idx elemSize subtract => .ptrCompoundAssign (lhs.toAst C) (idx.toAst C) elemSize subtract
+  | .intPtrAddAssign lhs ptr elemSize fromCompute => .intPtrAddAssign (lhs.toAst C) (ptr.toAst C) elemSize fromCompute
+  | .incDec pre inc lhs kind computeType fenvAccess => .incDec pre inc (lhs.toAst C) kind computeType fenvAccess
+  | .ptrIncDec pre inc lhs elemSize => .ptrIncDec pre inc (lhs.toAst C) elemSize
+  | .vmPtrCompoundAssign lhs idx elemSize subtract => .vmPtrCompoundAssign (lhs.toAst C) (idx.toAst C) (elemSize.toAst C) subtract
+  | .vmPtrIncDec pre inc lhs elemSize => .vmPtrIncDec pre inc (lhs.toAst C) (elemSize.toAst C)
+  | .call fn args fnType => .call (fn.toAst C) (args.attach.map fun ⟨x, _⟩ => (x.toAst C)) fnType
+  | .builtin b args name fenvAccess => .builtin b (args.attach.map fun ⟨x, _⟩ => (x.toAst C)) name fenvAccess
+  | .vaArg ap => .vaArg (ap.toAst C)
+  | .compoundLit name init => .compoundLit name (initSteps (init.toSteps C ty #[]))
+  | .stmtExpr locals body value => .stmtExpr locals (body.attach.foldl (fun acc ⟨x, _⟩ => acc ++ x.toAsts C) #[]) (value.attach.map fun ⟨x, _⟩ => (x.toAst C))
+  | .atomicLoad obj order buffer => .atomicLoad (obj.toAst C) order buffer
+  | .atomicStore obj val order buffer => .atomicStore (obj.toAst C) (val.toAst C) order buffer
+  | .atomicExchange obj val order buffer => .atomicExchange (obj.toAst C) (val.toAst C) order buffer
+  | .atomicRMW op obj val fetchOld order => .atomicRMW op (obj.toAst C) (val.toAst C) fetchOld order
+  | .atomicCompareExchange obj expected desired weak success failure buffer writeBack => .atomicCompareExchange (obj.toAst C) (expected.toAst C) (desired.toAst C) weak success failure buffer writeBack
   | .atomicFence order => .atomicFence order
   | .atomicSignalFence order => .atomicSignalFence order
+termination_by x => sizeOf x
 
-def InitStep.toAst : InitStep → Ast.InitStep
-  | .store path value => .store path (value.toAst)
+/-- The steps of the initialiser of an object of type `t` at the path
+`path`, in layout order, each explicit one with its key and whether it is
+the assignment of a range temporary (`initSteps` puts them in list order):
+the members not explicitly initialised are zero-initialised (C11
+6.7.9p21); unnamed bit-fields are left alone (6.7.9p9), and so is a
+flexible array member not initialised. -/
+def Init.toSteps (C : LowerCtx) (t : Ast.QualType) (path : Array Ast.SubobjectStep) :
+    Init → Array RawStep
+  | .none => #[(.zero path, none, false)]
+  | .empty key => #[(.zero path, some key, false)]
+  | .expr e key => #[(.store path (e.toAst C), some key, false)]
+  | .rangeValue tmp e key =>
+    -- `tmp = e`; `initSteps` keeps the first of them in list order, and
+    -- makes the others reads of `tmp`.
+    let ty := e.ty.unqual
+    #[(.store path (.mk (.assign (.mk (.var (.local tmp)) ty .lvalue e.loc) (e.toAst C)) ty .rvalue e.loc),
+      some key, true)]
+  | .string units key =>
+    let n := (arrayElemOf t).map (·.2) |>.getD units.size
+    #[(.string path units (min n units.size), some key, false)]
+  -- (In order: one key, which `initSteps` keeps in layout order.)
+  | .steps ss => ss.attach.map fun ⟨x, _⟩ => prefixRawStep path (x.toAst C, some 0, false)
+  | .array ⟨entries⟩ =>
+    if entries.all (·.init.isNone) then #[(.zero path, none, false)]
+    else match arrayElemOf t with
+      | some (et, n) => InitEntry.toStepsL C et path n 0 #[] entries
+      | none => #[]
+  | .struct ⟨members⟩ =>
+    if members.all (·.isNone) then #[(.zero path, none, false)]
+    else match t.ty.nonAtomic with
+      | .composite c =>
+        let ms := (C.composites[c]?.map (·.members)).getD #[]
+        Init.membersSteps C c ms path 0 #[] members
+      | _ => #[]
+  | .union idx v =>
+    match t.ty.nonAtomic with
+    | .composite c =>
+      match C.composites[c]?.bind (·.members[idx]?) with
+      | some m => v.toSteps C m.type (path.push (.member c idx))
+      | none => #[]
+    | _ => #[]
+termination_by x => sizeOf x
+
+/-- `acc` followed by the steps of the entries of an array of `n` elements
+of type `et`, from the element `next` on: zero for the elements between
+the entries and after the last, and each entry's initialiser for each of
+its elements (lowered once, then placed at each element). (`acc` keeps
+this linear in the number of entries.) -/
+def InitEntry.toStepsL (C : LowerCtx) (et : Ast.QualType) (path : Array Ast.SubobjectStep) (n next : Nat)
+    (acc : Array RawStep) : List InitEntry → Array RawStep
+  | [] => zeroElements acc path next n
+  | .mk lo hi x :: rest =>
+    let rel := x.toSteps C et #[]
+    let elems := (List.range' lo (hi + 1 - lo)).foldl (init := zeroElements acc path next lo) fun acc i =>
+      rel.foldl (init := acc) fun acc s => acc.push (prefixRawStep (path.push (.element i)) s)
+    InitEntry.toStepsL C et path n (hi + 1) elems rest
+termination_by x => sizeOf x
+
+/-- `acc` followed by the steps of the members `i` onwards of the
+structure `c` with the members `ms`. (`acc` keeps this linear in the
+number of members.) -/
+def Init.membersSteps (C : LowerCtx) (c : Nat) (ms : Array Ast.Member) (path : Array Ast.SubobjectStep)
+    (i : Nat) (acc : Array RawStep) : List Init → Array RawStep
+  | [] => acc
+  | x :: rest =>
+    let here : Array RawStep := match ms[i]? with
+      | none => #[]
+      | some m =>
+        if m.name.isNone && m.bitField.isSome then #[]
+        -- A flexible array member has no elements to zero (C11 6.7.2.1p18).
+        else if x.isNone && m.type.ty matches .array _ .incomplete then #[]
+        else x.toSteps C m.type (path.push (.member c i))
+    if i < ms.size then Init.membersSteps C c ms path (i + 1) (acc ++ here) rest else acc
+termination_by x => sizeOf x
+
+def InitStep.toAst (C : LowerCtx) : InitStep → Ast.InitStep
+  | .store path value => .store path (value.toAst C)
   | .zero path => .zero path
   | .string path units count => .string path units count
+termination_by x => sizeOf x
 
-def Stmt.toAst : Stmt → Ast.Stmt
-  | .expr e => .expr (e.toAst)
-  | .init name steps => .init name (steps.attach.map fun ⟨x, _⟩ => x.toAst)
-  | .block locals body => .block locals (body.attach.map fun ⟨x, _⟩ => x.toAst)
-  | .ite c t e => .ite (c.toAst) (t.toAst) (e.toAst)
-  | .while c body => .while (c.toAst) (body.toAst)
-  | .doWhile body c => .doWhile (body.toAst) (c.toAst)
-  | .«for» cond step body init => .«for» (cond.attach.map fun ⟨x, _⟩ => x.toAst) (step.attach.map fun ⟨x, _⟩ => x.toAst) (body.toAst) init
-  | .switch e body => .switch (e.toAst) (body.toAst)
-  | .case lo hi s => .case lo hi (s.toAst)
-  | .default s => .default (s.toAst)
-  | .label name s => .label name (s.toAst)
-  | .goto name => .goto name
-  | .«break» => .«break»
-  | .«continue» => .«continue»
-  | .ret e => .ret (e.attach.map fun ⟨x, _⟩ => x.toAst)
-  | .null => .null
-  | .vlaBound bound size => .vlaBound bound (size.toAst)
-  | .vlaAlloc name size align => .vlaAlloc name (size.toAst) align
-  | .vlaFree names => .vlaFree names
-  | .vlaExit names jump => .vlaExit names (jump.toAst)
-  | .vmDecl name => .vmDecl name
-  | .vmStatic symbol type => .vmStatic symbol type
-  | .asm info outputs inputs => .asm info (outputs.attach.map fun ⟨x, _⟩ => x.toAst) (inputs.attach.map fun ⟨x, _⟩ => x.toAst)
-  | .pragma directive => .pragma directive
+/-- The AST statements of a typed statement: one, but for a statement
+that lowering removes (`typedef`), only ever among a block's (or
+statement expression's) items. -/
+def Stmt.toAsts (C : LowerCtx) : Stmt → Array Ast.Stmt
+  | .expr e => #[.expr (e.toAst C)]
+  | .init name steps => #[.init name (steps.attach.map fun ⟨x, _⟩ => (x.toAst C))]
+  | .initObject name ty init temps =>
+    -- (`init x #[]` is only ever a declaration without an initialiser.)
+    let steps := initSteps (init.toSteps C ty #[])
+    let r := hoistSelfReads name temps (if steps.isEmpty then #[.zero #[]] else steps)
+    r.1.push (.init name r.2)
+  | .block locals body => #[.block locals (body.attach.foldl (fun acc ⟨x, _⟩ => acc ++ x.toAsts C) #[])]
+  | .ite c t e => #[.ite (c.toAst C) (singleStmt (t.toAsts C)) (singleStmt (e.toAsts C))]
+  | .while c body => #[.while (c.toAst C) (singleStmt (body.toAsts C))]
+  | .doWhile body c => #[.doWhile (singleStmt (body.toAsts C)) (c.toAst C)]
+  | .«for» cond step body init => #[.«for» (cond.attach.map fun ⟨x, _⟩ => (x.toAst C)) (step.attach.map fun ⟨x, _⟩ => (x.toAst C)) (singleStmt (body.toAsts C)) init]
+  | .switch e body => #[.switch (e.toAst C) (singleStmt (body.toAsts C))]
+  | .case lo hi s => #[.case lo hi (singleStmt (s.toAsts C))]
+  | .default s => #[.default (singleStmt (s.toAsts C))]
+  | .label name s => #[.label name (singleStmt (s.toAsts C))]
+  | .goto name => #[.goto name]
+  | .«break» => #[.«break»]
+  | .«continue» => #[.«continue»]
+  | .ret e => #[.ret (e.attach.map fun ⟨x, _⟩ => (x.toAst C))]
+  | .null => #[.null]
+  | .vlaBound bound size => #[.vlaBound bound (size.toAst C)]
+  | .typeofOperand _ value => #[.expr (value.toAst C)]
+  | .vlaAlloc name size align => #[.vlaAlloc name (size.toAst C) align]
+  | .vlaObject name type elemSize align loc => #[.vlaAlloc name (vlaSizeAst C.target elemSize loc type.ty) align]
+  | .vlaFree names => #[.vlaFree names]
+  | .vlaExit names jump => #[.vlaExit names (singleStmt (jump.toAsts C))]
+  | .vmDecl name => #[.vmDecl name]
+  | .vmStatic symbol type => #[.vmStatic symbol type]
+  | .typedef _ _ => #[]
+  | .asm info outputs inputs => #[.asm info (outputs.attach.map fun ⟨x, _⟩ => (x.toAst C)) (inputs.attach.map fun ⟨x, _⟩ => (x.toAst C))]
+  | .pragma directive => #[.pragma directive]
+termination_by x => sizeOf x
 
 end
+
+/-- The AST statement of a typed statement in a position that holds one
+(`Stmt.toAsts`). -/
+def Stmt.toAst (C : LowerCtx) (s : Stmt) : Ast.Stmt := singleStmt (s.toAsts C)
 
 mutual
 
@@ -173,7 +409,8 @@ def ExprNode.ofAst : Ast.ExprNode → ExprNode
   | .call fn args fnType => .call (Expr.ofAst fn) (args.attach.map fun ⟨x, _⟩ => Expr.ofAst x) fnType
   | .builtin b args name fenvAccess => .builtin b (args.attach.map fun ⟨x, _⟩ => Expr.ofAst x) name fenvAccess
   | .vaArg ap => .vaArg (Expr.ofAst ap)
-  | .compoundLit name init => .compoundLit name (init.attach.map fun ⟨x, _⟩ => InitStep.ofAst x)
+  -- (Its steps, already made: `Init.steps`.)
+  | .compoundLit name steps => .compoundLit name (.steps (steps.attach.map fun ⟨x, _⟩ => InitStep.ofAst x))
   | .stmtExpr locals body value => .stmtExpr locals (body.attach.map fun ⟨x, _⟩ => Stmt.ofAst x) (value.attach.map fun ⟨x, _⟩ => Expr.ofAst x)
   | .atomicLoad obj order buffer => .atomicLoad (Expr.ofAst obj) order buffer
   | .atomicStore obj val order buffer => .atomicStore (Expr.ofAst obj) (Expr.ofAst val) order buffer
@@ -216,14 +453,14 @@ def Stmt.ofAst : Ast.Stmt → Stmt
 
 end
 
-def FunctionBody.toAst (b : FunctionBody) : Ast.FunctionBody :=
-  { params := b.params, locals := b.locals, knr := b.knr, body := b.body.toAst }
+def FunctionBody.toAst (C : LowerCtx) (b : FunctionBody) : Ast.FunctionBody :=
+  { params := b.params, locals := b.locals, knr := b.knr, body := b.body.toAst C }
 
-def FunctionDecl.toAst (f : FunctionDecl) : Ast.FunctionDecl :=
+def FunctionDecl.toAst (C : LowerCtx) (f : FunctionDecl) : Ast.FunctionDecl :=
   { name := f.name, symbol := f.symbol, type := f.type, linkage := f.linkage,
     definition := f.definition, isInline := f.isInline, noreturn := f.noreturn,
     alwaysInline := f.alwaysInline, noinline := f.noinline, attrs := f.attrs,
-    body := f.body.map (·.toAst), align := f.align, loc := f.loc, outputLoc := f.outputLoc,
+    body := f.body.map (·.toAst C), align := f.align, loc := f.loc, outputLoc := f.outputLoc,
     declLocs := f.declLocs, ownAttrs := f.ownAttrs }
 
 
@@ -239,12 +476,20 @@ mutual
 partial def Expr.toAstConst : Expr → Ast.Expr
   | .mk (.paren x _) _ _ _ _ => x.toAstConst
   | .mk (.sizeofExpr _ v) _ _ _ _ => v.toAstConst
+  | .mk (.generic _ x _ _ _) _ _ _ _ => x.toAstConst
+  | .mk (.builtinCall _ as _ v) _ _ _ _ => (Expr.expandArgs as v).toAstConst
+  | .mk (.atomicCompound _ _ _ v) _ _ _ _ => v.toAstConst
   | .mk (.vlaSizeofExpr x sz ev) ty _ loc _ => lowerVlaSizeof x.toAstConst sz.toAstConst ev ty loc
+  | .mk (.vmTypeName pre x) _ _ loc _ => lowerBounds (pre.foldl (fun acc s => acc ++ s.toAsts {}) #[]) x.toAstConst loc
   | .mk n ty cat loc _ => .mk n.toAstConst ty cat loc
 
 partial def ExprNode.toAstConst : ExprNode → Ast.ExprNode
   | .paren x _ => x.toAstConst.node
   | .sizeofExpr _ v => v.toAstConst.node
+  | .generic _ x _ _ _ => x.toAstConst.node
+  | .builtinCall _ as _ v => (Expr.expandArgs as v).toAstConst.node
+  | .builtinArg _ => default
+  | .atomicCompound _ _ _ v => v.toAstConst.node
   | .vlaSizeofExpr x sz ev => (lowerVlaSizeof x.toAstConst sz.toAstConst ev sz.ty sz.loc).node
   | .var v => .var v
   | .intConst value => .intConst value
@@ -255,6 +500,7 @@ partial def ExprNode.toAstConst : ExprNode → Ast.ExprNode
   | .alignofType operand value => .alignofType operand value
   | .vlaSizeof operand size => .vlaSizeof operand (size.toAstConst)
   | .vlaBoundExpr bound size rest => .vlaBoundExpr bound (size.toAstConst) (rest.toAstConst)
+  | .vmTypeName pre x => (lowerBounds (pre.foldl (fun acc s => acc ++ s.toAsts {}) #[]) x.toAstConst x.loc).node
   | .conv kind e fromCast fenvAccess => .conv kind (e.toAstConst) fromCast fenvAccess
   | .unary op kind e => .unary op kind (e.toAstConst)
   | .logNot e => .logNot (e.toAstConst)
@@ -282,7 +528,7 @@ partial def ExprNode.toAstConst : ExprNode → Ast.ExprNode
   | .vmPtrCompoundAssign _ _ _ subtract => .vmPtrCompoundAssign (default) (default) (default) subtract
   | .vmPtrIncDec pre inc _ _ => .vmPtrIncDec pre inc (default) (default)
   | .call _ _ fnType => .call (default) #[] fnType
-  | .builtin b args name fenvAccess => .builtin b (args.map (·.toAst)) name fenvAccess
+  | .builtin b args name fenvAccess => .builtin b (args.map (·.toAst {})) name fenvAccess
   | .vaArg _ => .vaArg (default)
   | .compoundLit name _ => .compoundLit name #[]
   | .stmtExpr locals _ _ => .stmtExpr locals #[] none

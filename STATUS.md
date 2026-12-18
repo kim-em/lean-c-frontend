@@ -1260,16 +1260,39 @@ requirement `hardwarefloat`).
   (`elaborateFile_eq`, `finishFile_lower`). `tests/staged/run.sh` checks
   the AST JSON, diagnostics and exit status on the corpus against hashes
   recorded from main before the split (tests/staged/oracle.txt).
-  Known gaps, still in their lowered forms in the tree, and to change
-  (the wrapper-node and per-construct steps that follow): designated
-  initialisers, variably modified declarators, `typeof` operands, atomic
-  builtin calls, `_Generic` selections (the tree has the selected
-  association, not a selection node), builtin calls that are not atomic
-  (`__builtin_expect` and the like, kept only as what they lower to),
-  compound assignment to an atomic object (its atomic expansion, not
-  the operator), block-scope typedef declarations (no declaration node),
-  and positional initialisers (their `__initv` temporaries made at
-  typing, not deferred to lowering). Inside
+  Moved to lowering since: automatic initialisers, designated ones
+  included, are kept as written (`TypedSource.Init`, in `compoundLit` and
+  the statement `initObject`), and lowering makes their steps; variably
+  modified declarators are kept as written (a variable length array
+  object as the statement `vlaObject`, whose size lowering computes, and
+  the bounds of a type name with its expression, `vmTypeName`, which
+  lowering makes `vlaBoundExpr`s); the evaluated operand of a `typeof`
+  of variably modified type is kept as written (`typeofOperand`); a
+  `_Generic` selection is a `generic` node with its controlling
+  expression and every association, typed; a block-scope typedef
+  declaration is the statement `typedef`, which lowering removes; the
+  values of an initialiser that names its object are hoisted into their
+  `__initv` temporaries by lowering (typing reserves them, `temps`); a
+  call of a builtin that the AST has as another node (`__builtin_expect`,
+  `__builtin_constant_p`, the constants, the library builtins) is a
+  `builtinCall` node with its name, arguments (each stored once: the
+  value refers to them by `builtinArg`) and what it lowers to; a
+  compound assignment, increment or decrement of an atomic object is an
+  `atomicCompound` node with the operator, its operands and the
+  read-modify-write typing made of it; an atomic builtin call is a
+  `builtinCall` node with its name and typing's expansion. What typing
+  makes for the expressions it checks but does not evaluate (a generic
+  selection's other associations, the operand of `__builtin_constant_p`:
+  composites, enumerations, strings, objects, functions and automatic
+  objects) is kept in the tree's source-only storage
+  (`Program.sourceOnly`, composite and enumeration ids from 2^32, names of
+  typing's own), so the tree is self-contained and its JSON round-trips
+  while the AST is unchanged; a split GNU range's value is stored once.
+  Known gap: the expansions of the atomic builtin calls and of compound
+  assignment to an atomic object (atomic nodes, compare-exchange loops,
+  `libatomic` calls and their `__atomic_tmp` and `__atomic_val`
+  temporaries) are still made by typing, kept as the value of the node as
+  written, not by lowering. Inside
   the library, `Elab.elaborateFull` is now `Elab.typeFull` then
   `Elab.lowerOrReport`; `Elab.AExpr` is `TypedSource.Expr` (the
   elaborator's state holds typed bodies), and the `elaborate` phase of

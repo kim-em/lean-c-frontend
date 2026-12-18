@@ -290,6 +290,17 @@
     "member-init [json]": {
       "serialise": 0.4692604422124936
     },
+    "nested-builtins": {
+      "check": 2.005780939000117,
+      "elaborate": 5.111416368290285,
+      "lex": 2.7156379249517717,
+      "parse": 2.828360393631635,
+      "preprocess": 3.878299967722807,
+      "serialise": 0.06438795223041797
+    },
+    "nested-builtins [json]": {
+      "serialise": 4.748252876429048
+    },
     "pointer-arrays": {
       "check": 0.2892946595766535,
       "elaborate": 0.672170684088966,
@@ -365,6 +376,17 @@
     },
     "sparse-init [json]": {
       "serialise": 1.6040972007612107
+    },
+    "split-range": {
+      "check": 0.043666069172225326,
+      "elaborate": 0.20409332667273958,
+      "lex": 0.11661426346566367,
+      "parse": 0.11708442302606448,
+      "preprocess": 0.21748552790103143,
+      "serialise": 0.0014325174105962212
+    },
+    "split-range [json]": {
+      "serialise": 0.22308184143222506
     },
     "strings": {
       "check": 4.899430418719212,

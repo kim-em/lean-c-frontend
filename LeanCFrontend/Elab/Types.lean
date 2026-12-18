@@ -45,6 +45,7 @@ partial def bitFieldValue? (s : State) (e : AExpr) : Option Member :=
   | .bitField _ c i => member c i
   | .assign l _ | .compoundAssign _ _ l .. | .incDec _ _ l .. => ofLvalue l
   | .comma _ r => bitFieldValue? s r
+  | .vmTypeName pre x => if pre.any (·.isVlaBound) then none else bitFieldValue? s x
   | .stmtExpr _ _ (some v) => bitFieldValue? s v
   | _ => none
 
@@ -211,7 +212,7 @@ def elabPragma (pos : SrcPos) (text : String) (place : PragmaPlace := .other) : 
 
 /-- Record a folded integer constant expression (`State.folds`). -/
 def recordFold (e : AExpr) (v : Int) : ElabM Unit := do
-  if (← get).opts.recordFolds then modify fun s => { s with folds := s.folds.push (e.toAst, v) }
+  if (← get).opts.recordFolds then modify fun s => { s with folds := s.folds.push (e.toAst s.lowerCtx, v) }
 
 /-- The value of an elaborated integer constant expression. -/
 def constValue (e : AExpr) (what : String) : ElabM Int := do
@@ -1083,7 +1084,7 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
     -- `*(0 ? p : 0)` (`VLA.nullDesignator`), which `--emit=c` prints for a
     -- bound a later parameter shares with an earlier one, evaluates
     -- nothing (as `sizeof`'s, `trivialSizeofOperand`).
-    if (← isVMM x.ty.ty) && !(x.node matches .var _) && !VLA.nullDesignator x.toAst then
+    if (← isVMM x.ty.ty) && !(x.node matches .var _) && !VLA.nullDesignator (x.toAst (← get).lowerCtx) then
       modify fun s => { s with pendingBounds := s.pendingBounds.push ("", x, l.pos) }
     let xt ← operandType x
     return if unqual then unqualDeep xt else xt.withWritten none

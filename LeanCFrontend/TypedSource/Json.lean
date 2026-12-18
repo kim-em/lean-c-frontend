@@ -53,7 +53,7 @@ def decSpan (j : Json) : DecM Span := do
 
 /-- The constructor name of a node. -/
 def nodeKind : ExprNode → String
-  | .paren .. => "paren" | .sizeofExpr .. => "sizeofExpr" | .vlaSizeofExpr .. => "vlaSizeofExpr" | .var .. => "var" | .intConst .. => "intConst" | .floatConst .. => "floatConst"
+  | .paren .. => "paren" | .sizeofExpr .. => "sizeofExpr" | .generic .. => "generic" | .builtinCall .. => "builtinCall" | .builtinArg .. => "builtinArg" | .atomicCompound .. => "atomicCompound" | .vlaSizeofExpr .. => "vlaSizeofExpr" | .var .. => "var" | .intConst .. => "intConst" | .floatConst .. => "floatConst"
   | .complexConst .. => "complexConst" | .complexPart .. => "complexPart"
   | .stringLit .. => "stringLit" | .sizeofType .. => "sizeofType"
   | .alignofType .. => "alignofType" | .vlaSizeof .. => "vlaSizeof" | .conv .. => "conv" | .unary .. => "unary"
@@ -65,6 +65,7 @@ def nodeKind : ExprNode → String
   | .incDec .. => "incDec"
   | .ptrIncDec .. => "ptrIncDec" | .vmPtrCompoundAssign .. => "vmPtrCompoundAssign"
   | .vmPtrIncDec .. => "vmPtrIncDec" | .vlaBoundExpr .. => "vlaBoundExpr"
+  | .vmTypeName .. => "vmTypeName"
   | .call .. => "call" | .builtin .. => "builtin"
   | .vaArg .. => "vaArg" | .compoundLit .. => "compoundLit" | .stmtExpr .. => "stmtExpr"
   | .atomicLoad .. => "atomicLoad" | .atomicStore .. => "atomicStore"
@@ -97,6 +98,17 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   match n with
   | .paren x _ => e "e" x
   | .sizeofExpr o v => do e "operand" o; e "value" v
+  | .generic c x ts os i => do
+    e "control" c
+    -- Each association in order, the selected one at `i`.
+    let es := ((os.extract 0 i).push x) ++ os.extract i os.size
+    key "associations"
+    wArr (ts.zip es) fun (t, x) => do openObj "type"; wOpt typeRef t; key "e"; wExpr x; close
+    nat "selected" i
+  | .builtinCall name args un v => do
+    key "name"; wStr name; key "args"; wArr args wExpr; key "unevaluated"; wArr un wExpr; e "value" v
+  | .builtinArg i => nat "index" i
+  | .atomicCompound o l r v => do key "op"; wStr o; e "lhs" l; key "rhs"; wOpt wExpr r; e "value" v
   | .vlaSizeofExpr o sz ev => do e "operand" o; e "size" sz; bool "evaluate" ev
   | .var v => do key "v"; wVarRef v
   | .intConst v => do key "value"; wInt v
@@ -135,10 +147,11 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   | .vmPtrCompoundAssign a i sz sub => do e "lhs" a; e "idx" i; e "elemSize" sz; bool "subtract" sub
   | .vmPtrIncDec pre inc a sz => do bool "pre" pre; bool "inc" inc; e "lhs" a; e "elemSize" sz
   | .vlaBoundExpr b x r => do key "bound"; wStr b; e "size" x; e "rest" r
+  | .vmTypeName pre x => do key "bounds"; wArr pre wStmt; e "e" x
   | .call f args ft => do e "fn" f; key "args"; wArr args wExpr; key "fnType"; funType ft
   | .builtin b args n fe => do key "b"; wBuiltin b; key "args"; wArr args wExpr; key "name"; wStr n; fenv fe
   | .vaArg ap => e "ap" ap
-  | .compoundLit n init => do key "name"; wStr n; key "init"; wArr init wInitStep
+  | .compoundLit n init => do key "name"; wStr n; key "init"; wInit init
   | .stmtExpr locals body v => do
     key "locals"; wStrs locals; key "body"; wArr body wStmt; key "value"; wOpt wExpr v
   | .atomicLoad x o bf => do e "obj" x; key "order"; wEnum o; buffer bf
@@ -152,6 +165,21 @@ partial def wNode (n : ExprNode) : EncM Unit := do
     if wb then bool "writeBack" true
   | .atomicFence o | .atomicSignalFence o => do key "order"; wEnum o
 
+/-- An initialiser as written (`Init`). -/
+partial def wInit : Init → EncM Unit
+  | .none => kindOnly "none"
+  | .empty k => do kindObj "empty"; key "key"; wNat k; close
+  | .expr e k => do kindObj "expr"; key "e"; wExpr e; key "key"; wNat k; close
+  | .rangeValue t e k => do kindObj "rangeValue"; key "temp"; wStr t; key "e"; wExpr e; key "key"; wNat k; close
+  | .steps ss => do kindObj "steps"; key "steps"; wArr ss wInitStep; close
+  | .string us k => do kindObj "string"; key "units"; wUnits us; key "key"; wNat k; close
+  | .array es => do
+    kindObj "array"; key "entries"
+    wArr es fun (.mk lo hi x) => do openObj "lo"; wNat lo; key "hi"; wNat hi; key "init"; wInit x; close
+    close
+  | .struct ms => do kindObj "struct"; key "members"; wArr ms wInit; close
+  | .union i x => do kindObj "union"; key "index"; wNat i; key "init"; wInit x; close
+
 partial def wInitStep : InitStep → EncM Unit
   | .store p v => do kindObj "store"; key "path"; wPath p; key "value"; wExpr v; close
   | .zero p => do kindObj "zero"; key "path"; wPath p; close
@@ -161,6 +189,11 @@ partial def wInitStep : InitStep → EncM Unit
 partial def wStmt : Stmt → EncM Unit
   | .expr e => do kindObj "expr"; key "e"; wExpr e; close
   | .init n steps => do kindObj "init"; key "name"; wStr n; key "steps"; wArr steps wInitStep; close
+  | .initObject n t i ts => do
+    kindObj "initObject"; key "name"; wStr n; key "type"; typeRef t; key "init"; wInit i
+    -- Optional, omitted when there is none.
+    if !ts.isEmpty then key "temps"; wStrs ts
+    close
   | .block locals body => do kindObj "block"; key "locals"; wStrs locals; key "body"; wArr body wStmt; close
   | .ite c t e => do kindObj "ite"; key "c"; wExpr c; key "t"; wStmt t; key "e"; wStmt e; close
   | .while c b => do kindObj "while"; key "c"; wExpr c; key "body"; wStmt b; close
@@ -183,12 +216,17 @@ partial def wStmt : Stmt → EncM Unit
   | .ret e => do kindObj "ret"; key "e"; wOpt wExpr e; close
   | .null => kindOnly "null"
   | .vlaBound b e => do kindObj "vlaBound"; key "bound"; wStr b; key "size"; wExpr e; close
+  | .typeofOperand o v => do kindObj "typeofOperand"; key "operand"; wExpr o; key "value"; wExpr v; close
   | .vlaAlloc n e al => do
     kindObj "vlaAlloc"; key "name"; wStr n; key "size"; wExpr e; key "align"; wNat al; close
+  | .vlaObject n t sz al l => do
+    kindObj "vlaObject"; key "name"; wStr n; key "type"; typeRef t; key "elemSize"; wNat sz
+    key "align"; wNat al; key "loc"; wPos l; close
   | .vlaFree ns => do kindObj "vlaFree"; key "names"; wStrs ns; close
   | .vlaExit ns j => do kindObj "vlaExit"; key "names"; wStrs ns; key "jump"; wStmt j; close
   | .vmDecl n => do kindObj "vmDecl"; key "name"; wStr n; close
   | .vmStatic n t => do kindObj "vmStatic"; key "symbol"; wStr n; key "type"; typeRef t; close
+  | .typedef n t => do kindObj "typedef"; key "name"; wStr n; key "type"; typeRef t; close
   | .asm a outs ins => do
     kindObj "asm"; key "info"; wAsmInfo a; key "outputs"; wArr outs wExpr; key "inputs"; wArr ins wExpr
     close
@@ -261,6 +299,19 @@ def encodeStringAux (p : Program) : String × Nat × Option String :=
     if p.globalInits.any (·.isSome) then key "globalInits"; wArr p.globalInits (wOpt wTStaticInit)
     if p.sharedGlobalInits.any (·.isSome) then
       key "sharedGlobalInits"; wArr p.sharedGlobalInits (wOpt wTStaticInit)
+    -- Optional too, omitted when empty: what typing made for expressions
+    -- checked but not evaluated (`SourceOnly`).
+    if !p.sourceOnly.isEmpty then
+      let so := p.sourceOnly
+      key "sourceOnly"
+      openObj "composites"; wArr so.composites wComposite
+      key "enums"; wArr so.enums wEnumInfo
+      key "strings"; wArr so.strings wStringData
+      key "globals"; wArr so.globals wGlobal
+      key "globalInits"; wArr so.globalInits (wOpt wTStaticInit)
+      key "functions"; wArr so.functions wFunction
+      key "locals"; wArr so.locals wLocal
+      close
     if p.earlyAtomics then key "earlyAtomics"; wBool true
     close
   let ((), st) := body.run { ldFormat := p.target.floatFormat .longDouble }
@@ -335,6 +386,11 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "vmPtrCompoundAssign" => fields j "an expression" (ks #["lhs", "idx", "elemSize", "subtract"])
     | "vmPtrIncDec" => fields j "an expression" (ks #["pre", "inc", "lhs", "elemSize"])
     | "vlaBoundExpr" => fields j "an expression" (ks #["bound", "size", "rest"])
+    | "vmTypeName" => fields j "an expression" (ks #["bounds", "e"])
+    | "generic" => fields j "an expression" (ks #["control", "associations", "selected"])
+    | "builtinCall" => fields j "an expression" (ks #["name", "args", "unevaluated", "value"])
+    | "builtinArg" => fields j "an expression" (ks #["index"])
+    | "atomicCompound" => fields j "an expression" (ks #["op", "lhs", "rhs", "value"])
     | "call" => fields j "an expression" (ks #["fn", "args", "fnType"])
     | "builtin" => fieldsOpt j "an expression" (ks #["b", "args"]) #["name", "fenvAccess"]
     | "vaArg" => fields j "an expression" (ks #["ap"])
@@ -450,6 +506,29 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
     let b ← fld fs "bound" decStr
     let x ← e "size"
     return .vlaBoundExpr b x (← e "rest")
+  | "atomicCompound" =>
+    let o ← fld fs "op" decStr
+    let l ← e "lhs"
+    let r ← fld fs "rhs" (decOpt decExpr)
+    return .atomicCompound o l r (← e "value")
+  | "builtinCall" =>
+    let name ← fld fs "name" decStr
+    let args ← fld fs "args" (decArrayOf decExpr)
+    let un ← fld fs "unevaluated" (decArrayOf decExpr)
+    return .builtinCall name args un (← e "value")
+  | "builtinArg" => return .builtinArg (← fld fs "index" decNat)
+  | "generic" =>
+    let c ← e "control"
+    let assoc (j : Json) : DecM (Option QualType × Expr) := do
+      let fs ← fields j "a generic association" #["type", "e"]
+      return (← fld fs "type" (decOpt decTypeRef), ← fld fs "e" decExpr)
+    let as ← fld fs "associations" (decArrayOf assoc)
+    let i ← fld fs "selected" decNat
+    let some (_, x) := as[i]? | within ".selected" (fail "no such association")
+    return .generic c x (as.map (·.1)) ((as.extract 0 i) ++ as.extract (i + 1) as.size |>.map (·.2)) i
+  | "vmTypeName" =>
+    let pre ← fld fs "bounds" (decArrayOf decStmt)
+    return .vmTypeName pre (← e "e")
   | "call" =>
     let f ← e "fn"
     let args ← fld fs "args" (decArrayOf decExpr)
@@ -460,7 +539,7 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
     return .builtin b (← fld fs "args" (decArrayOf decExpr)) (← fldD fs "name" b.defaultName decStr) (← fenv)
   | "vaArg" => return .vaArg (← e "ap")
   | "compoundLit" =>
-    return .compoundLit (← fld fs "name" decStr) (← fld fs "init" (decArrayOf decInitStep))
+    return .compoundLit (← fld fs "name" decStr) (← fld fs "init" decInit)
   | "atomicLoad" => return .atomicLoad (← e "obj") (← ord "order") (← fldD fs "buffer" false decBool)
   | "atomicStore" =>
     return .atomicStore (← e "obj") (← e "val") (← ord "order") (← fldD fs "buffer" false decBool)
@@ -485,6 +564,35 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
     let body ← fld fs "body" (decArrayOf decStmt)
     return .stmtExpr locals body (← fld fs "value" (decOpt decExpr))
 
+partial def decInit (j : Json) : DecM Init := do
+  let w := "an initialiser"
+  match ← kindOf j w with
+  | "none" => let _ ← fields j w #["kind"]; return .none
+  | "empty" => let fs ← fields j w #["kind", "key"]; return .empty (← fld fs "key" decNat)
+  | "expr" =>
+    let fs ← fields j w #["kind", "e", "key"]
+    return .expr (← fld fs "e" decExpr) (← fld fs "key" decNat)
+  | "rangeValue" =>
+    let fs ← fields j w #["kind", "temp", "e", "key"]
+    return .rangeValue (← fld fs "temp" decStr) (← fld fs "e" decExpr) (← fld fs "key" decNat)
+  | "steps" =>
+    let fs ← fields j w #["kind", "steps"]
+    return .steps (← fld fs "steps" (decArrayOf decInitStep))
+  | "string" =>
+    let fs ← fields j w #["kind", "units", "key"]
+    return .string (← fld fs "units" (decArrayOf decNat)) (← fld fs "key" decNat)
+  | "array" =>
+    let fs ← fields j w #["kind", "entries"]
+    let entry (j : Json) : DecM InitEntry := do
+      let fs ← fields j "an initialiser's array entry" #["lo", "hi", "init"]
+      return .mk (← fld fs "lo" decNat) (← fld fs "hi" decNat) (← fld fs "init" decInit)
+    return .array (← fld fs "entries" (decArrayOf entry))
+  | "struct" => let fs ← fields j w #["kind", "members"]; return .struct (← fld fs "members" (decArrayOf decInit))
+  | "union" =>
+    let fs ← fields j w #["kind", "index", "init"]
+    return .union (← fld fs "index" decNat) (← fld fs "init" decInit)
+  | k => within ".kind" (fail s!"unknown initialiser kind \"{k}\"")
+
 partial def decInitStep (j : Json) : DecM InitStep := do
   match ← kindOf j "an initialisation step" with
   | "store" =>
@@ -508,6 +616,10 @@ partial def decStmt (j : Json) : DecM Stmt := do
   | "init" =>
     let fs ← fields j w #["kind", "name", "steps"]
     return .init (← fld fs "name" decStr) (← fld fs "steps" (decArrayOf decInitStep))
+  | "initObject" =>
+    let fs ← fieldsOpt j w #["kind", "name", "type", "init"] #["temps"]
+    return .initObject (← fld fs "name" decStr) (← fld fs "type" decTypeRef) (← fld fs "init" decInit)
+      (← fldD fs "temps" #[] (decArrayOf decStr))
   | "block" =>
     let fs ← fields j w #["kind", "locals", "body"]
     return .block (← fld fs "locals" (decArrayOf decStr)) (← fld fs "body" (decArrayOf decStmt))
@@ -539,9 +651,16 @@ partial def decStmt (j : Json) : DecM Stmt := do
   | "vlaBound" =>
     let fs ← fields j w #["kind", "bound", "size"]
     return .vlaBound (← fld fs "bound" decStr) (← e fs "size")
+  | "typeofOperand" =>
+    let fs ← fields j w #["kind", "operand", "value"]
+    return .typeofOperand (← e fs "operand") (← e fs "value")
   | "vlaAlloc" =>
     let fs ← fields j w #["kind", "name", "size", "align"]
     return .vlaAlloc (← fld fs "name" decStr) (← e fs "size") (← fld fs "align" decNat)
+  | "vlaObject" =>
+    let fs ← fields j w #["kind", "name", "type", "elemSize", "align", "loc"]
+    return .vlaObject (← fld fs "name" decStr) (← fld fs "type" decTypeRef) (← fld fs "elemSize" decNat)
+      (← fld fs "align" decNat) (← fld fs "loc" decPos)
   | "vlaFree" =>
     let fs ← fields j w #["kind", "names"]; return .vlaFree (← fld fs "names" (decArrayOf decStr))
   | "vlaExit" =>
@@ -551,6 +670,9 @@ partial def decStmt (j : Json) : DecM Stmt := do
   | "vmStatic" =>
     let fs ← fields j w #["kind", "symbol", "type"]
     return .vmStatic (← fld fs "symbol" decStr) (← fld fs "type" decTypeRef)
+  | "typedef" =>
+    let fs ← fields j w #["kind", "name", "type"]
+    return .typedef (← fld fs "name" decStr) (← fld fs "type" decTypeRef)
   | "asm" =>
     let fs ← fields j w #["kind", "info", "outputs", "inputs"]
     return .asm (← fld fs "info" decAsmInfo) (← fld fs "outputs" (decArrayOf decExpr))
@@ -634,7 +756,7 @@ def decode (j : Json) : Except DecError Program := do
   let m : DecM Program := do
     let fs ← fieldsOpt j "a program" #["format", "version", "target", "files", "types", "composites",
       "enums", "globals", "functions", "strings", "typedefs"] #["fileAsms", "builtins", "pragmas",
-      "sharedGlobals", "sharedFunctions", "globalInits", "sharedGlobalInits", "earlyAtomics"]
+      "sharedGlobals", "sharedFunctions", "globalInits", "sharedGlobalInits", "earlyAtomics", "sourceOnly"]
     let targetName ← fld fs "target" decStr
     let some target := Target.byName? targetName
       | within ".target" (fail s!"unknown target \"{targetName}\"")
@@ -649,15 +771,31 @@ def decode (j : Json) : Except DecError Program := do
     withReader (fun _ => { types, files, ldFormat := ld }) do
       let composites ← fld fs "composites" (decArrayOf decComposite)
       let enums ← fld fs "enums" (decArrayOf decEnumInfo)
+      let sourceOnly ← fldD fs "sourceOnly" {} fun j => within ".sourceOnly" do
+        let fs ← fields j "the source-only storage"
+          #["composites", "enums", "strings", "globals", "globalInits", "functions", "locals"]
+        let globals ← fld fs "globals" (decArrayOf decGlobal)
+        let globalInits ← fld fs "globalInits" (decArrayOf decOptTStaticInit)
+        if globalInits.size != globals.size then
+          within ".globalInits" (fail s!"{globalInits.size} initialisers for {globals.size} objects")
+        return ({ composites := ← fld fs "composites" (decArrayOf decComposite),
+                  enums := ← fld fs "enums" (decArrayOf decEnumInfo),
+                  strings := ← fld fs "strings" (decArrayOf decStringData),
+                  globals, globalInits,
+                  functions := ← fld fs "functions" (decArrayOf decFunction),
+                  locals := ← fld fs "locals" (decArrayOf decLocal) } : SourceOnly)
       -- Every composite and enum a type entry names exists, whether or
-      -- not the rest of the program uses the type (a typedef's may not).
+      -- not the rest of the program uses the type (a typedef's may not):
+      -- in the program, or from `sourceIdBase` on in its source-only
+      -- storage.
+      let inRange (id n m : Nat) : Bool := id < n || (sourceIdBase ≤ id && id - sourceIdBase < m)
       for h : i in [0:types.size] do
         match types[i].ty with
         | .composite id =>
-          if id ≥ composites.size then
+          if !inRange id composites.size sourceOnly.composites.size then
             within s!".types[{i}].id" (fail s!"composite index {id} is out of range")
         | .enum id =>
-          if id ≥ enums.size then
+          if !inRange id enums.size sourceOnly.enums.size then
             within s!".types[{i}].id" (fail s!"enum index {id} is out of range")
         | _ => pure ()
       let globals ← fld fs "globals" (decArrayOf decGlobal)
@@ -681,7 +819,7 @@ def decode (j : Json) : Except DecError Program := do
                sharedFunctions := ← fldD fs "sharedFunctions" #[] (decArrayOf decFunction),
                globalInits := ← inits "globalInits" globals.size,
                sharedGlobalInits := ← inits "sharedGlobalInits" sharedGlobals.size,
-               earlyAtomics := ← fldD fs "earlyAtomics" false decBool }
+               earlyAtomics := ← fldD fs "earlyAtomics" false decBool, sourceOnly }
   m { types := #[], files := #[] }
 
 

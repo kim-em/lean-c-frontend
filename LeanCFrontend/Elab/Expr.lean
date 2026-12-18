@@ -219,7 +219,7 @@ def valueTemp (v : AExpr) (pos : SrcPos) : ElabM (AExpr × AExpr) := do
   let name ← freshName "__atomic_val"
   modifyFn fun c => { c with usedNames := c.usedNames.insert name }
   addLocal { name, type := t, align := lay.align, loc := pos }
-  return (mkE (.compoundLit name #[.store #[] v]) t .lvalue pos, mkE (.var (.local name)) t .lvalue pos)
+  return (mkE (.compoundLit name (.expr v 0)) t .lvalue pos, mkE (.var (.local name)) t .lvalue pos)
 
 /-- `(void *)&x`, for an lvalue `x`. -/
 def voidAddr (x : AExpr) : AExpr :=
@@ -763,6 +763,19 @@ partial def vmSizeOf? (t : QualType) (pos : SrcPos) : ElabM (Option AExpr) := do
     | some x => pure x
     | none => pure (intConstE (← sizeOfType e pos "sizeof") tg.sizeT pos)
   return some (mkE (.arith .mul (.unsigned (tg.intWidth tg.sizeT)) len el false) st .rvalue pos)
+
+/-- The size of the innermost element of a variable length array type
+`t` that is not one (`Stmt.vlaObject`, whose size lowering computes as
+`vmSizeOf?` does), with the checks `vmSizeOf?` makes. -/
+partial def vlaElemSize (t : QualType) (pos : SrcPos) : ElabM Nat := do
+  let .array e n := t.ty | sizeOfType t pos "sizeof"
+  match n with
+  | .unspecified =>
+    if (← currentScopeKind) != .prototype then
+      fail pos "unsupported.vla-unspecified" "use of the size of a variable length array of unspecified size '[*]' is not supported"
+  | .incomplete => fail pos "expr.sizeof-incomplete" s!"the size of an incomplete type '{← showType t}'"
+  | _ => pure ()
+  if e.ty.isVLA then vlaElemSize e pos else sizeOfType e pos "sizeof"
 
 /-- A constant `sizeof` or `_Alignof` node (`ExprNode.sizeofType`,
 `alignofType`) of the operand type `t` and value `n`, of type `size_t`. The

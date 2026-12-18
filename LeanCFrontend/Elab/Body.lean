@@ -6,6 +6,7 @@ import LeanCFrontend.Elab.StaticInit
 import LeanCFrontend.Elab.VLA
 import LeanCFrontend.Elab.Fenv
 import LeanCFrontend.Elab.TypedPasses
+import LeanCFrontend.Syntax.Print
 
 /-!
 # Elaboration of expressions, initialisers, declarations and statements
@@ -57,6 +58,8 @@ partial def hasRuntimeComplex (e : AExpr) : Bool :=
       hasRuntimeComplex l || hasRuntimeComplex r
   | .conv _ x _ _ | .unary _ _ x | .logNot x | .complexPart _ x => hasRuntimeComplex x
   | .cmp _ _ l r _ | .logAnd l r | .logOr l r | .comma l r => hasRuntimeComplex l || hasRuntimeComplex r
+  -- (As the commas and `vlaBoundExpr`s it lowers to.)
+  | .vmTypeName pre x => !pre.any (·.isVlaBound) && hasRuntimeComplex x
   | .cond c t f => hasRuntimeComplex c || hasRuntimeComplex t || hasRuntimeComplex f
   | .builtin _ args _ _ => args.any hasRuntimeComplex
   | _ => false
@@ -111,6 +114,32 @@ def foldComplexIn (s : State) (e : AExpr) : AExpr :=
     | _, _, _ => e
   | _, _ => e
 
+/-- A call of the builtin `name` with the typed evaluated arguments `args`
+and unevaluated ones `unevaluated`, as written, that lowers to `value`, in
+which `builtinArg i` stands for `args[i]` (`TypedSource.ExprNode.builtinCall`). -/
+def builtinCallE (name : String) (args unevaluated : Array AExpr) (value : AExpr) : AExpr :=
+  mkE (.builtinCall name args unevaluated value) value.ty value.cat value.loc
+
+/-- The placeholder of the evaluated argument `i`, `a`, of a builtin call
+(`TypedSource.ExprNode.builtinArg`). -/
+def builtinArgE (i : Nat) (a : AExpr) : AExpr := mkE (.builtinArg i) a.ty a.cat a.loc
+
+/-- `convertAssign a t`'s result `v`, with `builtinArg i` for `a`: `v` is
+`a` itself, or one conversion of it (which changes its type). -/
+def convertedArg (i : Nat) (a v : AExpr) : AExpr :=
+  if v.ty == a.ty && v.cat == a.cat then builtinArgE i a else
+  match v with
+  | .mk (.conv k _ f fa) t c l s => .mk (.conv k (builtinArgE i a) f fa) t c l s
+  | _ => v
+
+/-- A call of the library function that `externCall` made, `v`, with
+`builtinArg i` for each of its arguments `xs[i]`. -/
+def calledArgs (xs : Array AExpr) (v : AExpr) : AExpr :=
+  match v with
+  | .mk (.call fn ys ft) t c l s =>
+    if ys.size == xs.size then .mk (.call fn (xs.mapIdx builtinArgE) ft) t c l s else v
+  | _ => v
+
 /-! ## Variable length array bounds -/
 
 /-- Run `x`, taking the hidden bounds of the variable length array
@@ -152,6 +181,7 @@ it (a variable length array's size, the value of an `asm` immediate). -/
 def fillTop (sp : TypedSource.Span) : TypedSource.Stmt → TypedSource.Stmt
   | .expr e => .expr (TypedSource.fillE sp e)
   | .init n steps => .init n (steps.map (TypedSource.fillI sp))
+  | .initObject n t i ts => .initObject n t (TypedSource.fillInit sp i) ts
   | .ite c t e => .ite (TypedSource.fillE sp c) t e
   | .while c b => .while (TypedSource.fillE sp c) b
   | .doWhile b c => .doWhile b (TypedSource.fillE sp c)
@@ -159,6 +189,7 @@ def fillTop (sp : TypedSource.Span) : TypedSource.Stmt → TypedSource.Stmt
   | .switch e b => .switch (TypedSource.fillE sp e) b
   | .ret e => .ret (e.map (TypedSource.fillE sp))
   | .vlaBound b e => .vlaBound b (TypedSource.fillE sp e)
+  | .typeofOperand o v => .typeofOperand (TypedSource.fillE sp o) (TypedSource.fillE sp v)
   | .vlaAlloc n e al => .vlaAlloc n (TypedSource.fillE sp e) al
   | .asm a outs ins => .asm a (outs.map (TypedSource.fillE sp)) (ins.map (TypedSource.fillE sp))
   | s => s
@@ -219,7 +250,7 @@ def boundStmts (bs : Array (String × AExpr × SrcPos)) (pos : SrcPos) : ElabM (
   bs.mapM fun (b, e, p) => do
     -- An operand of `typeof` evaluated for its effects.
     if b.isEmpty then
-      return .expr (mkE (.conv .toVoid (← lvalueConv e) false false) (.ofType .void) .rvalue p e.span)
+      return .typeofOperand e (mkE (.conv .toVoid (← lvalueConv e) false false) (.ofType .void) .rvalue p e.span)
     if proto then
       modify fun s => { s with protoLocals := s.protoLocals.push { name := b, type := st, align := al, loc := p } }
     else
@@ -240,14 +271,11 @@ def declBounds (bs : Array (String × AExpr × SrcPos)) (pos : SrcPos) : ElabM (
   return out
 
 /-- An expression evaluating `x` after the statements `pre` (`boundStmts`)
-that set the bounds of a type name in it, in order: a `vlaBoundExpr` for
-each bound, whose size expression stays a subexpression of the enclosing
-expression (C11 6.5p2, p3; `docs/AST.md`, *Variably modified types*), and
-for the evaluation of a `typeof` operand, `(({ (void) y; })), rest`. -/
+that set the bounds of a type name in it, in order, as written
+(`ExprNode.vmTypeName`; lowering gives the `vlaBoundExpr`s, `docs/AST.md`,
+*Variably modified types*). -/
 def afterBounds (pre : Array TypedSource.Stmt) (x : AExpr) (pos : SrcPos) : AExpr :=
-  pre.foldr (init := x) fun s rest => match s with
-    | .vlaBound b e => mkE (.vlaBoundExpr b e rest) rest.ty .rvalue pos
-    | s => mkE (.comma (mkE (.stmtExpr #[] #[s] none) (.ofType .void) .rvalue pos) rest) rest.ty .rvalue pos
+  if pre.isEmpty then x else mkE (.vmTypeName pre x) x.ty .rvalue pos
 
 /-- The variable length arrays allocated since `vmLive` was `saved`
 (innermost first), for the `vlaFree` ending a block. -/
@@ -317,12 +345,6 @@ def unstructuredLabels (body : Syntax.Stmt) : Array SrcPos :=
     | s => #[s]
   tops.foldl (fun acc s => caseLabelsIn acc (afterLabels s)) #[]
 
-/-- The steps of an initialiser, never none (`zero []` stands for none,
-which a well-formed initialiser does not give): `init x #[]` is only ever
-a declaration without an initialiser (`Stmt.init`). -/
-def nonEmptySteps (steps : Array TypedSource.InitStep) : Array TypedSource.InitStep :=
-  if steps.isEmpty then #[.zero #[]] else steps
-
 /-- A labelled expression statement (`L: case 1: e;`, labels of every
 kind), as the same labels on a null statement and the expression `e`;
 `none` for any other statement. -/
@@ -360,7 +382,7 @@ def entrySetBounds (params : List String) (ss : Array TypedSource.Stmt) : Std.Ha
   let mut declared : Std.HashSet String := {}
   for s in ss do
     match s with
-    | .vlaBound .. => pre := pre.push s
+    | .vlaBound .. | .typeofOperand .. => pre := pre.push s
     | .expr e =>
       match e.node with
       | .conv .toVoid .. => pre := pre.push s
@@ -380,6 +402,7 @@ def entrySetBounds (params : List String) (ss : Array TypedSource.Stmt) : Std.Ha
       | _ => break
     | .init x steps => if steps.isEmpty then declared := declared.insert x else break
     | .vmDecl x => declared := declared.insert x
+    | .typedef .. => pure ()
     | _ => break
   return TVLA.boundsIn pre
 
@@ -718,12 +741,14 @@ partial def generic (pos : SrcPos) (ctrl : Syntax.Expr) (assocs : Array GenericA
   let mut chosen : Option Nat := none
   let mut dflt : Option Nat := none
   let mut seen : Array QualType := #[]
+  let mut types : Array (Option QualType) := #[]
   for h : i in [0:assocs.size] do
     let .mk l ty _ := assocs[i]
     match ty with
     | none =>
       if dflt.isSome then error l.pos "expr.generic-default" "duplicate default association"
       dflt := some i
+      types := types.push none
     | some tn =>
       let (t, _) ← withBounds (elabTypeName (hooks ()) tn)
       if (← isVMM t.ty) then
@@ -734,17 +759,21 @@ partial def generic (pos : SrcPos) (ctrl : Syntax.Expr) (assocs : Array GenericA
       if seen.any (fun u => compatibleQual s u t) then
         error l.pos "expr.generic-duplicate" "two associations have compatible types"
       seen := seen.push t
+      types := types.push (some t)
       if compatibleQual s ct t then chosen := some i
   let some sel := chosen <|> dflt
     | fail pos "expr.generic-no-match" s!"no association matches the type '{← showType ct}'"
   -- The other associations are not evaluated, but they are expressions,
-  -- so their constraints are checked (C17 6.5.1.1p3).
+  -- so their constraints are checked (C17 6.5.1.1p3); the tree keeps them
+  -- as typed.
+  let mut others : Array AExpr := #[]
   for h : i in [0:assocs.size] do
     if i != sel then
       let .mk _ _ x := assocs[i]
-      checkOnly (elabRaw x)
+      others := others.push (← typedOnly (elabRaw x))
   let some (.mk _ _ x) := assocs[sel]? | fail pos "expr.generic-no-match" "no association selected"
-  elabRaw x
+  let x ← elabRaw x
+  return mkE (.generic raw x types others sel) x.ty x.cat x.loc x.span
 
 partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : ElabM AExpr := do
   -- A parenthesised function designator is the designator: `(f)(x)` is
@@ -763,32 +792,31 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
         let a ← elabRValue args[0]
         let b ← elabRValue args[1]
         let _ ← convertAssign b (intType .long) "argument 2 of __builtin_expect"
-        return ← convertAssign a (intType .long) "argument 1 of __builtin_expect"
+        return builtinCallE n #[a] #[b] (convertedArg 0 a (← convertAssign a (intType .long) "argument 1 of __builtin_expect"))
       else fail pos "expr.builtin-args" "__builtin_expect takes two arguments"
     | "__builtin_constant_p" =>
       if h : args.size = 1 then
         -- The argument is not evaluated, but it must be a valid
         -- expression; a valid one that is not constant folds to 0. GCC
         -- also counts a string literal (whose decayed address is constant). What
-        -- elaborating it adds to the state, apart from diagnostics, is
-        -- discarded.
-        let s0 ← get
-        let a ← elabRValue args[0]
-        let s1 ← get
-        let r := match (evalIntConst s1 a.toAstConst).run false with
-          | .ok _ => true
-          | .error _ => match a.node with
-            | .conv .arrayDecay y _ _ => (y.node matches .stringLit _)
-            | _ =>
-              -- A floating or complex constant expression that GCC folds:
-              -- with a finite value, and no complex `*` or `/` left for
-              -- run time (black-box tests).
-              !hasRuntimeComplex a && match (evalArithV s1 a).run false with
-                | .ok (.flt b, false) => b.isFinite
-                | .ok (.cpx re im, false) => re.isFinite && im.isFinite
-                | _ => false
-        set (s0.withDiagnosticsOf s1)
-        return intConstE (if r then 1 else 0) .int pos
+        -- elaborating it adds to the state, apart from diagnostics, is not
+        -- part of the program (`typedOnlyWith`).
+        let (a, r) ← typedOnlyWith do
+          let a ← elabRValue args[0]
+          let s1 ← get
+          return (a, match (evalIntConst s1 a.toAstConst).run false with
+            | .ok _ => true
+            | .error _ => match a.node with
+              | .conv .arrayDecay y _ _ => (y.node matches .stringLit _)
+              | _ =>
+                -- A floating or complex constant expression that GCC folds:
+                -- with a finite value, and no complex `*` or `/` left for
+                -- run time (black-box tests).
+                !hasRuntimeComplex a && match (evalArithV s1 a).run false with
+                  | .ok (.flt b, false) => b.isFinite
+                  | .ok (.cpx re im, false) => re.isFinite && im.isFinite
+                  | _ => false)
+        return builtinCallE n #[] #[a] (intConstE (if r then 1 else 0) .int pos)
       else fail pos "expr.builtin-args" "__builtin_constant_p takes one argument"
     | _ =>
       if let some r ← builtinCall pos n args then return r
@@ -915,7 +943,11 @@ partial def implicitDeclaration (pos : SrcPos) (n : String) : ElabM AExpr := do
 partial def incDec (pos : SrcPos) (pre inc : Bool) (x : Syntax.Expr) : ElabM AExpr := do
   let lhs ← elabRaw x
   checkModifiable lhs (if inc then "increment operand" else "decrement operand")
-  if lhs.ty.ty.isAtomic then return ← atomicIncDec pos pre inc lhs
+  if lhs.ty.ty.isAtomic then
+    let op := match pre, inc with
+      | true, true => "++x" | true, false => "--x" | false, true => "x++" | false, false => "x--"
+    let v ← atomicIncDec pos pre inc lhs
+    return mkE (.atomicCompound op lhs none v) v.ty v.cat v.loc
   match lhs.ty.ty with
   | .pointer q =>
     if q.ty.isVLA then
@@ -1435,6 +1467,15 @@ partial def assignment (pos : SrcPos) (op : AssignOp) (a b : Syntax.Expr) : Elab
     if atomic then return ← atomicAssign lhs r pos
     return mkE (.assign lhs r) lhs.ty.unqual .rvalue pos
   | some bop =>
+    if !atomic then return ← compoundAssignment pos bop lhs rhs false
+    -- As written (`TypedSource.ExprNode.atomicCompound`).
+    let v ← compoundAssignment pos bop lhs rhs true
+    return mkE (.atomicCompound (Syntax.Print.binaryOp bop ++ "=") lhs (some rhs) v) v.ty v.cat v.loc
+
+/-- The compound assignment `lhs op= rhs` (`rhs` an rvalue), on an atomic
+object when `atomic`. -/
+partial def compoundAssignment (pos : SrcPos) (bop : Syntax.BinaryOp) (lhs rhs : AExpr) (atomic : Bool) :
+    ElabM AExpr := do
     let some o := arithBinop bop | fail pos "expr.assign" "invalid compound assignment"
     let lt := lhs.ty.ty.nonAtomic
     -- On an atomic object, an atomic read-modify-write (6.5.16.2p3) of the
@@ -1560,7 +1601,7 @@ partial def vaListPtr (ap : Syntax.Expr) (modifies : Bool) : ElabM AExpr := do
     let align := ((← layoutOf? ty.ty).map (·.align)).getD 1
     modifyFn fun c => { c with usedNames := c.usedNames.insert name }
     addLocal { name, type := ty, align, loc := raw.loc }
-    return ptrTo (mkE (.compoundLit name #[.store #[] raw]) ty .lvalue raw.loc)
+    return ptrTo (mkE (.compoundLit name (.expr raw 0)) ty .lvalue raw.loc)
 
 /-- A call of the embedder builtin `d` (`Env.builtins`): each argument is
 converted to its parameter's type (`typed`, as by assignment), must be a
@@ -1695,7 +1736,7 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
       else if n == "__builtin_huge_vall" || n == "__builtin_infl" then .longDouble else .double
     requireLongDouble pos (.float fk)
     if !floatSupported t fk then fail pos "unsupported.float-format" "unsupported floating format"
-    return some (mkE (.floatConst (FloatBits.inf (t.floatFormat fk) false)) (.ofType (.float fk)) .rvalue pos)
+    return some (builtinCallE n #[] #[] (mkE (.floatConst (FloatBits.inf (t.floatFormat fk) false)) (.ofType (.float fk)) .rvalue pos))
   | "__builtin_nan" | "__builtin_nanf" | "__builtin_nanl" =>
     -- glibc's `NAN` is `__builtin_nanf ("")`: the default quiet NaN.
     nargs 1
@@ -1707,7 +1748,7 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
       let (units, _) ← stringUnits pos lit
       if units.size != 1 then
         fail pos "unsupported.builtin" s!"{n} with a non-empty payload string is not supported"
-      return some (mkE (.floatConst (FloatBits.qNaN (t.floatFormat fk) false)) (.ofType (.float fk)) .rvalue pos)
+      return some (builtinCallE n #[] #[] (mkE (.floatConst (FloatBits.qNaN (t.floatFormat fk) false)) (.ofType (.float fk)) .rvalue pos))
     | _ => fail pos "expr.builtin-args" s!"the argument of {n} must be a string literal"
   | "__builtin_unreachable" => nargs 0; return some (mk .unreachable #[] voidT)
   | "__builtin_trap" => nargs 0; return some (mk .trap #[] voidT)
@@ -1890,16 +1931,20 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
             if a.ty.ty.isVoid then
               fail (exprPos args[i]) "expr.void-argument" s!"argument {i + 1}: invalid use of a void expression"
             xs := xs.push (← defaultArgPromote a)
-        return some (← externCall f "libc" ft (xs ++ pack.toArray) pos "unsupported.builtin" (byName := true))
+        let all := xs ++ pack.toArray
+        return some (builtinCallE n all #[]
+          (calledArgs all (← externCall f "libc" ft all pos "unsupported.builtin" (byName := true))))
     if n.startsWith "__atomic_" || n.startsWith "__sync_" then
       -- Before lowering, which can fail, so that the profile's error is
       -- reported whatever the arguments.
       profileCheck pos .atomics n
+      -- As written (`TypedSource.ExprNode.builtinCall`, whose arguments
+      -- are those of typing's expansion, `r`).
       if let some r ← atomicBuiltin pos n args then
-        return some r
+        return some (builtinCallE n #[] #[] r)
     if n.startsWith "__c11_atomic_" then
       profileCheck pos .atomics n
-      return some (← c11Builtin pos n args)
+      return some (builtinCallE n #[] #[] (← c11Builtin pos n args))
     -- The libc string and memory builtins: a call of the libc function.
     if let some ft := Ast.libcBuiltinType t.sizeT (n.drop "__builtin_".length).toString then
       if n.startsWith "__builtin_" then
@@ -1911,8 +1956,8 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
         for h : i in [0:ps.length] do
           xs := xs.push (← argAs i ps[i])
         -- GCC calls an object of that symbol; not supported.
-        return some (← externCall (n.drop "__builtin_".length).toString "libc" ft xs pos
-          "unsupported.builtin" (byName := true))
+        return some (builtinCallE n xs #[] (calledArgs xs (← externCall (n.drop "__builtin_".length).toString "libc" ft xs pos
+          "unsupported.builtin" (byName := true))))
     if n.startsWith "__builtin_" && (← lookupOrdinary n).isNone then
       fail pos "unsupported.builtin" s!"the builtin '{n}' is not supported"
     return none
@@ -2234,6 +2279,8 @@ partial def lockFreeEvaluated (p : AExpr) : Bool :=
     | _ => false
   match p.node with
   | .comma .. => true
+  -- (As the comma or `vlaBoundExpr` it lowers to.)
+  | .vmTypeName pre _ => pre[0]?.any (!·.isVlaBound)
   | .conv .lvalue _ _ _ => false
   | .conv _ x _ _ => lockFreeEvaluated x
   | .ptrAdd x n _ _ => lockFreeEvaluated x || lockFreeEvaluated n
@@ -2651,7 +2698,7 @@ partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array Init
     modifyFn fun c => { c with usedNames := c.usedNames.insert name }
     addLocal { name, type := t, align := lay.align, loc := pos }
     let tree ← elabInitializer t init
-    let lit := mkE (.compoundLit name (← autoSteps pos t tree)) t .lvalue pos
+    let lit := mkE (.compoundLit name (← autoInit pos t tree)) t .lvalue pos
     if pre.isEmpty then return lit
     -- An lvalue: the bounds are set by a statement expression before it,
     -- `*(({ pre }), &lit)`.
@@ -2952,54 +2999,15 @@ partial def shareRangeValue (v : ITree) : ElabM ITree := do
   | .uni i x => return .uni i (← shareRangeValue x)
   | .none | .empty _ | .string .. => return v
 
-/-- The steps of an automatic initialiser, in initialiser-list order
-(`inListOrder`). The first store that reads a range temporary assigns it
-instead: the shared expression is evaluated once, before the elements that
-use it, and not at all when every element it initialised was overridden
-(6.7.9p19). -/
-partial def autoSteps (pos : SrcPos) (t : QualType) (tree : ITree) : ElabM (Array TypedSource.InitStep) := do
+/-- The initialiser as written of an automatic object or compound literal
+(`TypedSource.Init`), whose steps lowering makes: the initialiser with
+designators and brace elision resolved, a read of a range temporary
+(`shareRangeValue`) given as the range's value. -/
+partial def autoInit (pos : SrcPos) (t : QualType) (tree : ITree) : ElabM TypedSource.Init := do
   let s ← get
   if denseTooLarge s t tree then
     fail pos "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
-  let steps := inListOrder (toSteps s t #[] tree)
-  let some c := s.fn | return steps
-  if c.rangeTemps.isEmpty then return steps
-  let mut temps := c.rangeTemps
-  let mut out := steps
-  for h : i in [0:steps.size] do
-    if let .store p v := steps[i] then
-      if let .conv .lvalue x _ _ := v.node then
-        if let .var (.local n) := x.node then
-          if let some e := temps[n]? then
-            temps := temps.erase n
-            out := out.set! i (.store p (mkE (.assign x e) v.ty .rvalue v.loc))
-  return out
-
-/-- The steps of the initialisation of the automatic object `name`, with
-each value after the first step that names the object evaluated first
-into a temporary (an automatic object `__initv.N` of the enclosing block),
-by the `init` statements returned. The value expressions are evaluated before the
-stores that follow them in the steps would be performed one by one (they
-are indeterminately sequenced, 6.7.9p23, and the interpreter evaluates
-them all before the stores), so a value that writes or reads the object
-(`int a[2] = { [1] = 1, [0] = (a[1] = 9, 2) };`) does so before every store,
-in the steps performed in order as well (docs/AST.md, *Initialisers*). -/
-partial def hoistSelfReads (name : String) (steps : Array TypedSource.InitStep) :
-    ElabM (Array TypedSource.Stmt × Array TypedSource.InitStep) := do
-  let mut pre : Array TypedSource.Stmt := #[]
-  let mut out := steps
-  for h : i in [1:steps.size] do
-    let .store p v := steps[i] | continue
-    if !TypedSource.Expr.namesLocal (· == name) v then continue
-    let tmp ← freshName "__initv"
-    let ty := v.ty.unqual
-    let align := ((← layoutOf? ty.ty).map (·.align)).getD 1
-    modifyFn fun c => { c with usedNames := c.usedNames.insert tmp }
-    addLocal { name := tmp, type := ty, align, loc := v.loc }
-    let lv := mkE (.var (.local tmp)) ty .lvalue v.loc
-    pre := pre.push (.init tmp #[.store #[] v])
-    out := out.set! i (.store p (mkE (.conv .lvalue lv false false) ty .rvalue v.loc v.span))
-  return (pre, out)
+  return tree.toInit ((s.fn.map (·.rangeTemps)).getD {})
 
 /-- Initialise the subobject at `p` from one list element; an expression
 for an aggregate subobject descends into its first subobject (brace
@@ -3312,6 +3320,8 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     -- (6.8.6.1p1, 6.8.4.2p2; #150).
     if db.all (·.1.isEmpty) && (← getFn).isSome && (← isVMM d.type.ty) then
       pushLive (← freshName "__vm_typedef") false
+    -- The declaration as written, in a body (`TypedSource.Stmt.typedef`).
+    if (← getFn).isSome then return out.push (.typedef name d.type)
     return out
   -- C11 6.7.6.2p2: an identifier of variably modified type has no
   -- linkage.
@@ -3391,7 +3401,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
       fail pos "init.vla" s!"variable-sized object '{name}' may not be initialized"
     let t := d.type
     let bstmts ← declBounds db pos
-    let some size ← vmSizeOf? t pos | fail pos "internal.vla" "no size for a variable length array"
+    let elemSize ← vlaElemSize t pos
     let align ← objectAlign t s a pos
     let un ← uniqueLocal name
     let v : Ast.LocalVar :=
@@ -3401,7 +3411,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
       modifyFn fun c => { c with registers := c.registers.insert un }
     bindOrdinary name (.local un t)
     pushLive un true
-    return bstmts.push (.vlaAlloc un size align)
+    return bstmts.push (.vlaObject un t elemSize align pos)
   let bstmts ← declBounds db pos
   let t ← completeFromInit H d.type init pos
   if t.ty.isVoid then fail pos "decl.void-object" s!"variable '{name}' declared void"
@@ -3450,8 +3460,23 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   | none => return bstmts.push (.init un #[])
   | some i =>
     let tree ← elabInitializer t i pre
-    let (pre, steps) ← hoistSelfReads un (nonEmptySteps (← autoSteps pos t tree))
-    return bstmts ++ pre |>.push (.init un steps)
+    let init ← autoInit pos t tree
+    -- An initialiser that names the object: its values after the first
+    -- step that do are evaluated first, each into a temporary
+    -- (`TypedSource.hoistSelfReads`), which is reserved here.
+    let mut temps : Array String := #[]
+    if init.namesLocal (· == un) then
+      let steps := TypedSource.initSteps (init.toSteps (← get).lowerCtx t #[])
+      for h : i in [1:steps.size] do
+        let .store _ v := steps[i] | continue
+        if !v.namesLocal (· == un) then continue
+        let tmp ← freshName "__initv"
+        let ty := v.ty.unqual
+        let align := ((← layoutOf? ty.ty).map (·.align)).getD 1
+        modifyFn fun c => { c with usedNames := c.usedNames.insert tmp }
+        addLocal { name := tmp, type := ty, align, loc := v.loc }
+        temps := temps.push tmp
+    return bstmts.push (.initObject un t init temps)
 
 /-- A block-scope static object of variably modified type `t`: a global of
 type `gt` (`staticVMType?`), referred to with type `t` (`FnCtx.staticViews`),
@@ -3577,7 +3602,7 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
     modifyFn fun c => { c with registers := c.registers.insert un }
   modifyFn fun c => { c with constants := c.constants.insert un si }
   bindOrdinary name (.local un t)
-  return #[.init un (nonEmptySteps (← autoSteps pos t tree))]
+  return #[.initObject un t (← autoInit pos t tree) #[]]
 
 -- Statements
 
@@ -3799,8 +3824,9 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
                       if !objs.contains u then objs := objs.push u
               -- And the temporaries of their initialisers (`hoistSelfReads`).
               for st in ss do
-                if let .init x _ := st then
-                  if x.startsWith "__initv" && !objs.contains x then objs := objs.push x
+                if let .initObject _ _ _ temps := st then
+                  for x in temps do
+                    if !objs.contains x then objs := objs.push x
               -- C11 6.8.5p3: it declares objects (GCC rejects one that
               -- declares only a tag).
               if objs.isEmpty then
@@ -4056,6 +4082,8 @@ partial def asmMentionsAddress (e : AExpr) : Bool :=
   | .conv _ x _ _ | .unary _ _ x | .logNot x => asmMentionsAddress x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .logAnd a b | .logOr a b | .comma a b =>
     asmMentionsAddress a || asmMentionsAddress b
+  -- (As the commas and `vlaBoundExpr`s it lowers to.)
+  | .vmTypeName pre x => !pre.any (·.isVlaBound) && asmMentionsAddress x
   | .cond c a b => asmMentionsAddress c || asmMentionsAddress a || asmMentionsAddress b
   | _ => false
 
@@ -4274,7 +4302,7 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM TypedSource.Stmt := do
             let s ← get
             if (ptrConst s x).isSome && !asmThreadLocalAddr s x then
               let x' := foldPtrConds s x
-              if x'.toAst.plainAddress then
+              if (x'.toAst (← get).lowerCtx).plainAddress then
                 inEs := inEs.set! (k - outs.size) x'
                 continue
       if c.places.all AsmPlace.isReg then
@@ -4702,9 +4730,12 @@ where
       let j := { j with nextBlock := b + 1 }
       -- (A declaration without an initialiser, `init x #[]`, has none to
       -- skip.)
-      let inits := ((List.range items.size).filterMap fun i => match items[i]! with
-        | .init x steps => if steps.isEmpty then none else some (i, x)
-        | _ => none).toArray
+      -- (The temporaries of an `initObject` are initialised before it, at
+      -- the same item.)
+      let inits := (List.range items.size).foldl (init := #[]) fun acc i => match items[i]! with
+        | .init x steps => if steps.isEmpty then acc else acc.push (i, x)
+        | .initObject x _ _ temps => (temps.foldl (fun a t => a.push (i, t)) acc).push (i, x)
+        | _ => acc
       let j := { j with inits := j.inits.insert b inits }
       let j := Id.run do
         let mut j := j

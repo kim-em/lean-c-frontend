@@ -28,12 +28,13 @@ structure LowerError where
 
 /-- The elaborated AST of a typed translation unit. -/
 def lower (t : Program) : Except LowerError Ast.Program :=
+  let C : LowerCtx := { composites := t.composites, target := t.target }
   let p : Ast.Program :=
     { target := t.target.name, composites := t.composites, enums := t.enums,
-      globals := t.globals, functions := t.functions.map (·.toAst), strings := t.strings,
+      globals := t.globals, functions := t.functions.map (·.toAst C), strings := t.strings,
       typedefs := t.typedefs, fileAsms := t.fileAsms, builtins := t.builtins,
       pragmas := t.pragmas, sharedGlobals := t.sharedGlobals,
-      sharedFunctions := t.sharedFunctions.map (·.toAst) }
+      sharedFunctions := t.sharedFunctions.map (·.toAst C) }
   -- The atomic types formed while their bases were incomplete get their
   -- layouts (`Link.fixAtomics`).
   .ok (if t.earlyAtomics then Link.fixAtomics p else p)

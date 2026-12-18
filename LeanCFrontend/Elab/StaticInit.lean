@@ -75,7 +75,9 @@ expression. -/
 partial def hasSideEffects (e : AExpr) : Bool :=
   e.ty.quals.volatile ||
   match e.node with
-  | .paren x _ | .sizeofExpr _ x => hasSideEffects x
+  | .paren x _ | .sizeofExpr _ x | .generic _ x _ _ _ | .builtinCall _ _ _ x | .atomicCompound _ _ _ x =>
+    hasSideEffects x
+  | .builtinArg _ => false
   | .vlaSizeofExpr x sz ev => (ev && hasSideEffects x) || hasSideEffects sz
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => false
@@ -98,12 +100,21 @@ partial def hasSideEffects (e : AExpr) : Bool :=
   | .builtin (.popcount _) args _ _ | .builtin .complex args _ _ | .builtin (.overflowP ..) args _ _
   | .builtin .vaArgPackLen args _ _ => args.any hasSideEffects
   | .assign .. | .compoundAssign .. | .ptrCompoundAssign .. | .intPtrAddAssign .. | .incDec .. | .ptrIncDec ..
-  | .vmPtrCompoundAssign .. | .vmPtrIncDec .. | .vlaBoundExpr .. | .call .. | .builtin .. | .stmtExpr .. => true
+  | .vmPtrCompoundAssign .. | .vmPtrIncDec .. | .vlaBoundExpr .. | .vmTypeName .. | .call .. | .builtin .. | .stmtExpr .. => true
   | .atomicLoad .. | .atomicStore .. | .atomicExchange .. | .atomicRMW .. | .atomicCompareExchange ..
   | .atomicFence _ | .atomicSignalFence _ => true
-  | .compoundLit _ steps => steps.any fun
-    | .store _ v => hasSideEffects v
-    | _ => false
+  | .compoundLit _ init => initSideEffects init
+
+/-- Whether initialising from `i` may have a side effect: a value that
+has one, or the assignment of a range temporary. -/
+partial def initSideEffects : TypedSource.Init → Bool
+  | .expr e _ => hasSideEffects e
+  | .rangeValue .. => true
+  | .steps ss => ss.any fun | .store _ v => hasSideEffects v | _ => false
+  | .array es => es.any (initSideEffects ·.init)
+  | .struct ms => ms.any initSideEffects
+  | .union _ x => initSideEffects x
+  | .none | .empty _ | .string .. => false
 
 /-- The side effects of designating the lvalue `x` without accessing it:
 those of its subexpressions, not a volatile access of `x` itself. -/
@@ -638,7 +649,7 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
     | _, [x, y, c] =>
       match b with
       | .overflowP op sg w =>
-        if !c.toAst.effectFree then notC "an overflow predicate whose third operand has side effects"
+        if !(c.toAst s.lowerCtx).effectFree then notC "an overflow predicate whose third operand has side effects"
         match ← evalArith s x, ← evalArith s y with
         | .int vx, .int vy => return .int (Ast.Builtin.overflowPValue op sg w vx vy)
         | _, _ => notC "an overflow predicate of non-integer values"
@@ -914,7 +925,7 @@ partial def toStatic (s : State) (t : QualType) : ITree → StaticM StaticInit
   | .expr e _ _ =>
     match t.ty.nonAtomic with
     | .composite _ | .array .. => throw (e.loc, "init.not-constant", "initializer element is not constant")
-    | _ => return .scalar (← staticScalar s t e).toAst
+    | _ => return .scalar ((← staticScalar s t e).toAst s.lowerCtx)
   | .string units _ =>
     -- The terminating null is stored only if there is room (6.7.9p14).
     match arrayElem t with
@@ -1229,7 +1240,8 @@ def updateRange (es : Array (Nat × Nat × ITree)) (lo hi : Nat)
     -- Past every range: the common case of initialisers in order.
     let (x, _) ← f .none
     return (es.push (lo, hi, x), false)
-  let mut out := es.extract 0 i
+  -- The entries from `i` to `j - 1` become `mid`.
+  let mut mid := #[]
   let mut lost := false
   let mut cur := lo
   let mut j := i
@@ -1238,19 +1250,26 @@ def updateRange (es : Array (Nat × Nat × ITree)) (lo hi : Nat)
     let a' := max a lo
     if cur < a' then
       let (y, _) ← f .none
-      out := out.push (cur, a' - 1, y)
-    if a < lo then out := out.push (a, lo - 1, x)
+      mid := mid.push (cur, a' - 1, y)
+    if a < lo then mid := mid.push (a, lo - 1, x)
     let b' := min b hi
     let (y, l) ← f x
     lost := lost || l
-    out := out.push (a', b', y)
-    if b > hi then out := out.push (hi + 1, b, x)
+    mid := mid.push (a', b', y)
+    if b > hi then mid := mid.push (hi + 1, b, x)
     cur := b' + 1
     j := j + 1
   if cur ≤ hi then
     let (y, _) ← f .none
-    out := out.push (cur, hi, y)
-  return (out ++ es.extract j es.size, lost)
+    mid := mid.push (cur, hi, y)
+  -- In place: the entries after `i` are removed and pushed back, so that
+  -- designators in increasing order (each splitting the last range, `int
+  -- a[N] = { [0 ... N - 1] = v, [1] = 0, [3] = 0, ... }`) cost the entries
+  -- after the one they split, not all of them.
+  let rest := es.extract j es.size
+  let mut out := es
+  while out.size > i do out := out.pop
+  return (out ++ mid ++ rest, lost)
 
 /-- Set the subobject at `path` to `v`; a step `(lo, hi)` names elements
 `lo..hi` of an array (or member `lo` when `lo = hi`). Returns the new tree
@@ -1315,71 +1334,38 @@ partial def advance (s : State) (t : QualType) (p : List (Nat × Nat)) : Option 
 
 /-! ## Automatic initialisers -/
 
-/-- The initialisation steps for an automatic object of type `t` from a
-resolved initialiser, in layout order, each explicit one with the key of
-its initialiser (`ITree.expr`). Members not explicitly initialised are
-zero-initialised (C11 6.7.9p21); unnamed bit-fields are left alone
-(6.7.9p9), and so is a flexible array member. -/
-partial def toSteps (s : State) (t : QualType) (path : Array SubobjectStep) :
-    ITree → Array (InitStep × Option Nat)
-  | .none => #[(.zero path, none)]
-  | .empty key => #[(.zero path, some key)]
-  | .expr e _ key => #[(.store path e, some key)]
-  | .string units key =>
-    let n := (arrayElem t).map (·.2) |>.getD units.size
-    #[(.string path units (min n units.size), some key)]
-  | .arr entries =>
-    if entries.all (·.2.2.isNone) then #[(.zero path, none)]
-    else match arrayElem t with
-      | some (et, n) => Id.run do
-        let mut out := #[]
-        let mut next := 0
-        for (lo, hi, x) in entries do
-          for i in [next:lo] do out := out.push (.zero (path.push (.element i)), none)
-          for i in [lo:hi + 1] do out := out ++ toSteps s et (path.push (.element i)) x
-          next := hi + 1
-        for i in [next:n] do out := out.push (.zero (path.push (.element i)), none)
-        return out
-      | none => #[]
-  | .struct members =>
-    if members.all (·.isNone) then #[(.zero path, none)]
-    else match t.ty.nonAtomic with
-      | .composite c =>
-        let ms := (s.composites[c]?.map (·.members)).getD #[]
-        Id.run do
-          let mut out := #[]
-          for h : i in [0:min ms.size members.size] do
-            let m := ms[i]!
-            if m.name.isNone && m.bitField.isSome then continue
-            -- A flexible array member has no elements to zero (C11
-            -- 6.7.2.1p18).
-            if members[i]!.isNone && m.type.ty matches .array _ .incomplete then continue
-            out := out ++ toSteps s m.type (path.push (.member c i)) members[i]!
-          return out
-      | _ => #[]
-  | .uni idx v =>
-    match t.ty.nonAtomic with
-    | .composite c =>
-      match s.composites[c]?.bind (·.members[idx]?) with
-      | some m => toSteps s m.type (path.push (.member c idx)) v
-      | none => #[]
-    | _ => #[]
-
-/-- Keyed layout-order steps (`toSteps`) in initialiser-list order (C11
-6.7.9p19), the order of the AST (`docs/AST.md`, *Initialisers*): by the
-key of each explicit step's initialiser, a `zero` step immediately after
-the explicit step that precedes it in layout (first, when none does), and
-steps with the same key (the elements of a GNU range) in layout order. -/
-def inListOrder (steps : Array (InitStep × Option Nat)) : Array InitStep := Id.run do
-  -- The sort key: 0 before every explicit step, `k + 1` for key `k`.
-  let mut keyed : Array (Nat × InitStep) := #[]
-  let mut last := 0
-  for (st, k) in steps do
-    if let some k := k then last := k + 1
-    keyed := keyed.push (last, st)
-  -- A stable merge sort: worst case O(n log n), also for the long runs of
-  -- equal keys that zero fills give (`int a[N] = { [N - 1] = 1, [0] = 2 }`).
-  return (keyed.toList.mergeSort fun a b => a.1 ≤ b.1).toArray.map (·.2)
+/-- The initialiser as written (`TypedSource.Init`) of a resolved
+automatic initialiser, from which lowering makes the steps: the first read
+of a range temporary in layout order (`shareRangeValue` in `Body.lean`;
+`temps` maps each to the value it holds) is that range's value, which
+lowering evaluates once, there; the others stay reads of the temporary, so
+that the value is stored once however many pieces of the range later
+designators leave. (A range's elements have one key, and lowering keeps
+the steps of a key in layout order, so the first in layout order is the
+first in list order, `TypedSource.initSteps`.) -/
+partial def ITree.toInit (temps : Std.HashMap String AExpr) (t : ITree) : TypedSource.Init :=
+  (go t).run' {}
+where
+  go : ITree → StateM (Std.HashSet String) TypedSource.Init
+  | .none => pure .none
+  | .empty k => pure (.empty k)
+  | .expr e _ k => do
+    match e.node with
+    | .conv .lvalue x _ _ =>
+      match x.node with
+      | .var (.local n) =>
+        match temps[n]? with
+        | some v =>
+          if (← get).contains n then return .expr e k
+          modify (·.insert n)
+          return .rangeValue n v k
+        | Option.none => return .expr e k
+      | _ => return .expr e k
+    | _ => return .expr e k
+  | .string us k => pure (.string us k)
+  | .arr es => return .array (← es.mapM fun (lo, hi, x) => return .mk lo hi (← go x))
+  | .struct ms => return .struct (← ms.mapM go)
+  | .uni i x => return .union i (← go x)
 
 /-! ## `constexpr` objects (C23 6.7.1) -/
 

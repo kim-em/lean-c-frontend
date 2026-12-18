@@ -5,8 +5,13 @@
 (docs/ast.schema.json): the encodings differ only as docs/AST.md, *The
 typed source tree*, says (the format name, a `span` member on every
 expression, the `paren`, `sizeofExpr` and `vlaSizeofExpr` nodes, the
-optional `globalInits` and `sharedGlobalInits` (typed static initialisers)
-and the optional `earlyAtomics`).
+initialisers as written (`init`, in `compoundLit` and `initObject`), the
+variably modified declarators as written (`vmTypeName`, `vlaObject`), the
+evaluated `typeof` operands (`typeofOperand`), the generic selections
+(`generic`), builtin calls (`builtinCall`), the compound assignments of atomic
+objects (`atomicCompound`), block-scope typedef declarations (`typedef`), the
+optional `globalInits` and `sharedGlobalInits` (typed static initialisers),
+the optional `earlyAtomics` and the optional `sourceOnly` storage).
 
 Usage: typed_schema.py AST_SCHEMA OUT     write the derived schema
        typed_schema.py --check AST_SCHEMA TYPED_SCHEMA
@@ -35,6 +40,19 @@ def derive(ast):
     s["properties"]["sharedGlobalInits"] = dict(inits, description=(
         "The typed initialiser of each object of sharedGlobals, as globalInits."))
     s["properties"]["earlyAtomics"] = {"const": True}
+    arr = lambda d: {"type": "array", "items": {"$ref": f"#/$defs/{d}"}}
+    s["properties"]["sourceOnly"] = {
+        "description": ("TypedSource.SourceOnly: what typing made for the expressions checked but "
+                        "not evaluated (a generic selection's other associations, the operand of "
+                        "__builtin_constant_p), which lowering never reads: composites and enums, "
+                        "whose ids are from 2^32 on, strings, objects with static storage and their "
+                        "initialisers, functions and automatic objects. Omitted when empty."),
+        "type": "object",
+        "properties": {"composites": arr("composite"), "enums": arr("enum"), "strings": arr("string"),
+                       "globals": arr("global"), "globalInits": inits, "functions": arr("function"),
+                       "locals": arr("local")},
+        "required": ["composites", "enums", "strings", "globals", "globalInits", "functions", "locals"],
+        "additionalProperties": False}
     # Static initialisers hold AST expressions (evaluated by typing): they
     # keep the AST's definitions, as astExpr, astInitStep and astStmt.
     ast_names = {"expr": "astExpr", "initStep": "astInitStep", "stmt": "astStmt"}
@@ -92,6 +110,101 @@ def derive(ast):
     alts.insert(0, vla)
     alts.insert(0, sizeof)
     alts.insert(0, paren)
+    nat = {"$ref": "#/$defs/nat"}
+    ex = {"$ref": "#/$defs/expr"}
+    ini = {"$ref": "#/$defs/init"}
+
+    def expr_alt(kind, **props):
+        # The members every expression has; `span` is added below.
+        return {"type": "object",
+                "properties": {"kind": {"const": kind}, "type": {"$ref": "#/$defs/typeRef"},
+                               "cat": {"$ref": "#/$defs/valueCat"}, "loc": {"$ref": "#/$defs/pos"}, **props},
+                "required": ["kind", "type", "cat", "loc", *props], "additionalProperties": False}
+    # Initialisers as written (`TypedSource.Init`), in a compound literal and
+    # an `initObject` statement.
+    defs["init"] = {
+        "description": ("TypedSource.Init: an automatic object's initialiser as written, with "
+                        "designators and brace elision resolved; key is the initialiser's position "
+                        "in the list, and array entries are disjoint inclusive index ranges in "
+                        "increasing order."),
+        "oneOf": [
+            obj("none"),
+            obj("empty", key=nat),
+            obj("expr", e=ex, key=nat),
+            obj("rangeValue", temp={"type": "string"}, e=ex, key=nat),
+            obj("string", units={"type": "array", "items": nat}, key=nat),
+            obj("array", entries={"type": "array", "items": {
+                "type": "object",
+                "properties": {"lo": nat, "hi": nat, "init": ini},
+                "required": ["lo", "hi", "init"], "additionalProperties": False}}),
+            obj("struct", members={"type": "array", "items": ini}),
+            obj("union", index=nat, init=ini),
+            dict(obj("steps", steps={"type": "array", "items": {"$ref": "#/$defs/initStep"}}),
+                 description=("Init.steps: steps already made, kept in order (a compound literal "
+                              "of an AST expression typing reads back)."))]}
+    for a in alts:
+        if a["properties"]["kind"]["const"] == "compoundLit":
+            a["properties"]["init"] = ini
+    # A generic selection as written.
+    gen_assoc = {"type": "object",
+                 "properties": {"type": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/typeRef"}]}, "e": ex},
+                 "required": ["type", "e"], "additionalProperties": False}
+    alts.insert(3, dict(expr_alt("generic", control=ex, associations={"type": "array", "items": gen_assoc},
+                                 selected=nat),
+                        description=("ExprNode.generic: a generic selection as written, its controlling "
+                                     "expression, each association's type (null for default) and "
+                                     "expression in order, and the index of the selected one, which "
+                                     "lowering keeps.")))
+    # A builtin call as written, with what it lowers to.
+    alts.insert(4, dict(expr_alt("builtinCall", name={"type": "string"},
+                                 args={"type": "array", "items": ex},
+                                 unevaluated={"type": "array", "items": ex}, value=ex),
+                        description=("ExprNode.builtinCall: a call of a builtin that the AST has as "
+                                     "another node, with its typed evaluated arguments, the "
+                                     "arguments typed but not evaluated, and the expression it "
+                                     "lowers to, in which builtinArg nodes stand for the evaluated "
+                                     "arguments.")))
+    alts.insert(5, dict(expr_alt("builtinArg", index=nat),
+                        description=("ExprNode.builtinArg: in a builtinCall's value, its evaluated "
+                                     "argument index.")))
+    # A compound assignment, increment or decrement of an atomic object.
+    alts.insert(6, dict(expr_alt("atomicCompound", op={"type": "string"}, lhs=ex,
+                                 rhs={"oneOf": [{"type": "null"}, ex]}, value=ex),
+                        description=("ExprNode.atomicCompound: a compound assignment, increment or "
+                                     "decrement of an atomic object as written, with the atomic "
+                                     "read-modify-write typing made of it.")))
+    # The bounds of a variably modified type name, as written.
+    vb_at = next(i for i, a in enumerate(alts) if a["properties"]["kind"]["const"] == "vlaBoundExpr")
+    alts.insert(vb_at + 1, dict(expr_alt("vmTypeName", bounds={"type": "array", "items": {"$ref": "#/$defs/stmt"}},
+                                         e=ex),
+                                description=("ExprNode.vmTypeName: e after the bounds of a variably "
+                                             "modified type name as written (vlaBound and expr "
+                                             "statements), which lowering makes vlaBoundExpr and "
+                                             "comma nodes.")))
+    stmts = defs["stmt"]["oneOf"]
+    vb_at = next(i for i, a in enumerate(stmts) if a["properties"]["kind"]["const"] == "vlaBound")
+    stmts.insert(vb_at + 1, dict(obj("typeofOperand", operand=ex, value=ex),
+                                 description=("Stmt.typeofOperand: the evaluation of a typeof operand "
+                                              "of variably modified type, the operand as written and "
+                                              "(void) operand, which lowering makes an expr statement.")))
+    vs_at = next(i for i, a in enumerate(stmts) if a["properties"]["kind"]["const"] == "vmStatic")
+    stmts.insert(vs_at + 1, dict(obj("typedef", name={"type": "string"}, type={"$ref": "#/$defs/typeRef"}),
+                                 description=("Stmt.typedef: a typedef declaration at block scope, "
+                                              "which lowering removes.")))
+    va_at = next(i for i, a in enumerate(stmts) if a["properties"]["kind"]["const"] == "vlaAlloc")
+    stmts.insert(va_at + 1, dict(obj("vlaObject", name={"type": "string"}, type={"$ref": "#/$defs/typeRef"},
+                                     elemSize=nat, align=nat, loc={"$ref": "#/$defs/pos"}),
+                                 description=("Stmt.vlaObject: the declaration of a variable length "
+                                              "array object, whose vlaAlloc and size lowering makes; "
+                                              "elemSize is the size of its innermost element that "
+                                              "is not a variable length array.")))
+    init_at = next(i for i, a in enumerate(stmts) if a["properties"]["kind"]["const"] == "init")
+    init_object = obj("initObject", name={"type": "string"}, type={"$ref": "#/$defs/typeRef"}, init=ini)
+    init_object["properties"]["temps"] = {"type": "array", "items": {"type": "string"}}
+    stmts.insert(init_at + 1, dict(init_object,
+                                   description=("Stmt.initObject: the declaration of an automatic "
+                                                "object with its initialiser as written, whose "
+                                                "init statement lowering makes.")))
     for a in alts:
         props = a["properties"]
         # `span` after `loc`, as the encoder writes it.

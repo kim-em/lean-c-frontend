@@ -158,6 +158,71 @@
     },
     "earlyAtomics": {
       "const": true
+    },
+    "sourceOnly": {
+      "description": "TypedSource.SourceOnly: what typing made for the expressions checked but not evaluated (a generic selection's other associations, the operand of __builtin_constant_p), which lowering never reads: composites and enums, whose ids are from 2^32 on, strings, objects with static storage and their initialisers, functions and automatic objects. Omitted when empty.",
+      "type": "object",
+      "properties": {
+        "composites": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/composite"
+          }
+        },
+        "enums": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/enum"
+          }
+        },
+        "strings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/string"
+          }
+        },
+        "globals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/global"
+          }
+        },
+        "globalInits": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/typedStaticInit"
+              }
+            ]
+          }
+        },
+        "functions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/function"
+          }
+        },
+        "locals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/local"
+          }
+        }
+      },
+      "required": [
+        "composites",
+        "enums",
+        "strings",
+        "globals",
+        "globalInits",
+        "functions",
+        "locals"
+      ],
+      "additionalProperties": false
     }
   },
   "required": [
@@ -1853,6 +1918,206 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "generic"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            },
+            "control": {
+              "$ref": "#/$defs/expr"
+            },
+            "associations": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "oneOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "$ref": "#/$defs/typeRef"
+                      }
+                    ]
+                  },
+                  "e": {
+                    "$ref": "#/$defs/expr"
+                  }
+                },
+                "required": [
+                  "type",
+                  "e"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "selected": {
+              "$ref": "#/$defs/nat"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "span",
+            "control",
+            "associations",
+            "selected"
+          ],
+          "additionalProperties": false,
+          "description": "ExprNode.generic: a generic selection as written, its controlling expression, each association's type (null for default) and expression in order, and the index of the selected one, which lowering keeps."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "builtinCall"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            },
+            "name": {
+              "type": "string"
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/expr"
+              }
+            },
+            "unevaluated": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/expr"
+              }
+            },
+            "value": {
+              "$ref": "#/$defs/expr"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "span",
+            "name",
+            "args",
+            "unevaluated",
+            "value"
+          ],
+          "additionalProperties": false,
+          "description": "ExprNode.builtinCall: a call of a builtin that the AST has as another node, with its typed evaluated arguments, the arguments typed but not evaluated, and the expression it lowers to, in which builtinArg nodes stand for the evaluated arguments."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "builtinArg"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            },
+            "index": {
+              "$ref": "#/$defs/nat"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "span",
+            "index"
+          ],
+          "additionalProperties": false,
+          "description": "ExprNode.builtinArg: in a builtinCall's value, its evaluated argument index."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "atomicCompound"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            },
+            "op": {
+              "type": "string"
+            },
+            "lhs": {
+              "$ref": "#/$defs/expr"
+            },
+            "rhs": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/expr"
+                }
+              ]
+            },
+            "value": {
+              "$ref": "#/$defs/expr"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "span",
+            "op",
+            "lhs",
+            "rhs",
+            "value"
+          ],
+          "additionalProperties": false,
+          "description": "ExprNode.atomicCompound: a compound assignment, increment or decrement of an atomic object as written, with the atomic read-modify-write typing made of it."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "var"
             },
             "type": {
@@ -2199,6 +2464,46 @@
             "rest"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "vmTypeName"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            },
+            "bounds": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/stmt"
+              }
+            },
+            "e": {
+              "$ref": "#/$defs/expr"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "span",
+            "bounds",
+            "e"
+          ],
+          "additionalProperties": false,
+          "description": "ExprNode.vmTypeName: e after the bounds of a variably modified type name as written (vlaBound and expr statements), which lowering makes vlaBoundExpr and comma nodes."
         },
         {
           "type": "object",
@@ -3387,10 +3692,7 @@
               "type": "string"
             },
             "init": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/initStep"
-              }
+              "$ref": "#/$defs/init"
             }
           },
           "required": [
@@ -3878,6 +4180,37 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "initObject"
+            },
+            "name": {
+              "type": "string"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "init": {
+              "$ref": "#/$defs/init"
+            },
+            "temps": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "type",
+            "init"
+          ],
+          "additionalProperties": false,
+          "description": "Stmt.initObject: the declaration of an automatic object with its initialiser as written, whose init statement lowering makes."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "block"
             },
             "locals": {
@@ -4185,6 +4518,27 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "typeofOperand"
+            },
+            "operand": {
+              "$ref": "#/$defs/expr"
+            },
+            "value": {
+              "$ref": "#/$defs/expr"
+            }
+          },
+          "required": [
+            "kind",
+            "operand",
+            "value"
+          ],
+          "additionalProperties": false,
+          "description": "Stmt.typeofOperand: the evaluation of a typeof operand of variably modified type, the operand as written and (void) operand, which lowering makes an expr statement."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "vlaAlloc"
             },
             "name": {
@@ -4204,6 +4558,39 @@
             "align"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "vlaObject"
+            },
+            "name": {
+              "type": "string"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "elemSize": {
+              "$ref": "#/$defs/nat"
+            },
+            "align": {
+              "$ref": "#/$defs/nat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "type",
+            "elemSize",
+            "align",
+            "loc"
+          ],
+          "additionalProperties": false,
+          "description": "Stmt.vlaObject: the declaration of a variable length array object, whose vlaAlloc and size lowering makes; elemSize is the size of its innermost element that is not a variable length array."
         },
         {
           "type": "object",
@@ -4240,6 +4627,27 @@
             "type"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "typedef"
+            },
+            "name": {
+              "type": "string"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "type"
+          ],
+          "additionalProperties": false,
+          "description": "Stmt.typedef: a typedef declaration at block scope, which lowering removes."
         },
         {
           "type": "object",
@@ -7792,6 +8200,201 @@
       ],
       "minItems": 2,
       "maxItems": 2
+    },
+    "init": {
+      "description": "TypedSource.Init: an automatic object's initialiser as written, with designators and brace elision resolved; key is the initialiser's position in the list, and array entries are disjoint inclusive index ranges in increasing order.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "none"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "empty"
+            },
+            "key": {
+              "$ref": "#/$defs/nat"
+            }
+          },
+          "required": [
+            "kind",
+            "key"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "expr"
+            },
+            "e": {
+              "$ref": "#/$defs/expr"
+            },
+            "key": {
+              "$ref": "#/$defs/nat"
+            }
+          },
+          "required": [
+            "kind",
+            "e",
+            "key"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "rangeValue"
+            },
+            "temp": {
+              "type": "string"
+            },
+            "e": {
+              "$ref": "#/$defs/expr"
+            },
+            "key": {
+              "$ref": "#/$defs/nat"
+            }
+          },
+          "required": [
+            "kind",
+            "temp",
+            "e",
+            "key"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "string"
+            },
+            "units": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/nat"
+              }
+            },
+            "key": {
+              "$ref": "#/$defs/nat"
+            }
+          },
+          "required": [
+            "kind",
+            "units",
+            "key"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "array"
+            },
+            "entries": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "lo": {
+                    "$ref": "#/$defs/nat"
+                  },
+                  "hi": {
+                    "$ref": "#/$defs/nat"
+                  },
+                  "init": {
+                    "$ref": "#/$defs/init"
+                  }
+                },
+                "required": [
+                  "lo",
+                  "hi",
+                  "init"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "entries"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "struct"
+            },
+            "members": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/init"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "members"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "union"
+            },
+            "index": {
+              "$ref": "#/$defs/nat"
+            },
+            "init": {
+              "$ref": "#/$defs/init"
+            }
+          },
+          "required": [
+            "kind",
+            "index",
+            "init"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "steps"
+            },
+            "steps": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/initStep"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "steps"
+          ],
+          "additionalProperties": false,
+          "description": "Init.steps: steps already made, kept in order (a compound literal of an AST expression typing reads back)."
+        }
+      ]
     }
   }
 }

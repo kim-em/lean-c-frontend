@@ -4447,7 +4447,17 @@ strings, typedefs, file-scope `asm`, builtins, pragmas and shared
 declarations, the full `Target` (with its layout facts and lock-free
 sizes), `earlyAtomics` (lowering then applies `Link.fixAtomics`, as
 `elaborate` always did for such a unit) and `functions`, each an
-`Ast.FunctionDecl` whose body's statements are `TypedSource.Stmt`.
+`Ast.FunctionDecl` whose body's statements are `TypedSource.Stmt`, and
+`sourceOnly` (`SourceOnly`): what typing made for the expressions it
+checks but does not evaluate (a generic selection's other associations,
+the operand of `__builtin_constant_p`), which lowering never reads and the
+AST does not have, so that those expressions, kept as written, refer to
+entries that exist: their composites and enumerations, whose ids are
+`sourceIdBase` (2^32) and up (renumbered by `TypedSource.IdMap` when the
+expression is typed), string literals, objects with static storage (with
+their typed initialisers), functions and automatic objects. Their
+generated names are typing's own (`base.sN`, `Elab.freshName`), so none
+names a part of the program, whose generated names are as without them.
 `TypedSource.Expr`, `ExprNode`, `InitStep` and `Stmt` have the AST's
 constructors, with the same fields and meaning, and in addition:
 
@@ -4481,6 +4491,94 @@ constructors, with the same fields and meaning, and in addition:
   (6.5.3.4p2; not when its evaluation would only read a pointer,
   `Elab.trivialSizeofOperand`). The operand is stored once: lowering
   builds its evaluation. Its type is `size_t`, an rvalue.
+- `builtinCall (name args unevaluated value)`: a call of a builtin that
+  the AST has as another node (`__builtin_expect`, as its first argument
+  converted to `long`; `__builtin_constant_p`, `__builtin_huge_val`,
+  `__builtin_inf` and `__builtin_nan` and their variants, as constants; a
+  library builtin, `__builtin_strlen` or `__builtin___memcpy_chk`, as the
+  call of the library function; an atomic builtin, `__atomic_*`,
+  `__sync_*` and `__c11_atomic_*`, as typing's expansion: an atomic node,
+  or a `libatomic` call with its temporaries), as written: the builtin's
+  name, its typed evaluated arguments `args` (none for an atomic builtin,
+  whose arguments are in its expansion), the arguments written after them
+  that are typed and checked but not evaluated, `unevaluated` (the hint of
+  `__builtin_expect`, the operand of `__builtin_constant_p`, as a generic
+  selection's other associations), and `value`, the expression it lowers
+  to, whose type, category and position the node has. In `value`,
+  `builtinArg i` stands for `args[i]` (the conversion of
+  `__builtin_expect`'s operand, the arguments of the library call), so
+  that each argument is stored once and nested builtin calls cost what
+  they are written as. `Expr.node` looks through the node to `value` with
+  the arguments in place (`Expr.expandArgs`). The builtins the AST has as
+  `builtin` nodes keep that node, which has the name as written;
+- `atomicCompound (op lhs rhs value)`: a compound assignment (`op` is
+  `"+="` and the like) or an increment or decrement (`"++x"`, `"--x"`,
+  `"x++"`, `"x--"`) of an atomic object, as written (C11 6.5.16.2p3,
+  6.5.2.4p2): the object, the operand (an rvalue, `none` for `++` and
+  `--`) and `value`, the atomic read-modify-write typing made of it (an
+  `atomicRMW` node, a compare-exchange loop or a `libatomic` call, with
+  its temporaries), whose type, category and position the node has.
+  `Expr.node` looks through it to `value`;
+- `generic (control selected types others index)`: a generic selection
+  (C11 6.5.1.1) as written: the controlling expression (typed, without
+  lvalue conversion, not evaluated), the selected association's
+  expression, whose type, category and position the node has, the type
+  of each association in order (`none` for `default`), the expressions of
+  the other associations in order, and the selected one's index among
+  all. The others are typed and checked (6.5.1.1p3) but not evaluated:
+  the names in them resolve as they do in place, and the composites,
+  enumerations, string literals, objects and functions they make are not
+  part of the program but are kept in the program's source-only storage
+  (`Program.sourceOnly`, below). `Expr.node` looks through it to the
+  selected expression, as through `paren`;
+
+- `compoundLit (name init)` and the statement `initObject (name type
+  init)`: a compound literal, and the declaration of an automatic object
+  with an initialiser, with the initialiser as written (`Init`), from
+  which lowering makes the steps. `Init` is the initialiser with
+  designators and brace elision resolved, following the object's type as
+  a static initialiser does: `none` (not explicitly initialised), `empty
+  key` (empty braces), `expr e key` (a value converted to the
+  subobject's unqualified type), `rangeValue temp e key` (the value of a
+  GNU range designator that has side effects, which every element of the
+  range reads from the temporary `temp`, an automatic object of the
+  function: at the first piece of the range in layout order that later
+  designators leave, the other pieces being `expr` reads of `temp`, so
+  that `e` is stored once), `string units key`, `array` of disjoint inclusive element
+  ranges `(lo, hi, init)` in increasing order, `struct` (one per member),
+  `union index init`, and `steps` (steps already made, which lowering
+  keeps in order: the compound literal of an AST expression typing reads
+  back, `Expr.ofAst`). Each explicit initialiser's `key` is its
+  position in the initialiser list (increasing in list order). The
+  statement `init` keeps the AST's meaning, with explicit steps: a
+  declaration without an initialiser (no steps) and the objects typing
+  makes (`__stmt_expr_value`). An `initObject` whose initialiser has a
+  value after its first step that names the object has `temps`, the
+  temporaries (`__initv`) typing reserved for those values, in step order;
+- the variably modified declarators as written (*Variably modified
+  types*). A declaration's bounds are its `vlaBound` statements, each the
+  promoted size expression of one of its declarator's (or specifiers')
+  variable lengths, in order, before the declaration, as in the AST. The
+  statement `vlaObject (name type elemSize align loc)` declares a variable
+  length array object of type `type`: its size is not in the tree, but
+  computed by lowering from the type, `elemSize` being the size of its
+  innermost element that is not a variable length array. `vmTypeName
+  (bounds e)` is an expression `e` (a cast, `sizeof`, `va_arg` or compound
+  literal) of a type name of variably modified type, after its bounds as
+  written: `vlaBound` statements, and the evaluations of `typeof` operands
+  (`typeofOperand`). It has `e`'s type and is an rvalue.
+- the statement `typedef (name type)`: a typedef declaration at block
+  scope (C11 6.7.8), after the statements that set its bounds when it is
+  variably modified (6.7.8p3), with the declared type;
+- `typeofOperand (operand value)`: the evaluation of an operand of `typeof`
+  of variably modified type (C23 6.7.2.5p2), among the bounds of the
+  declaration or type name it is in, in order: the operand as written
+  (typed, without lvalue conversion or decay) and `value`, `(void)
+  operand`. An operand of `typeof` that is not evaluated has no node: its
+  type is the declared type's.
+  The hidden bounds (`__vla_bound`) are named, and declared as locals of
+  the function, by typing, as every automatic object is (they share the
+  fresh-name counter).
 
 `Program.globalInits` and `sharedGlobalInits`, aligned with `globals` and
 `sharedGlobals`, keep each object's static initialiser typed, as written
@@ -4501,10 +4599,43 @@ operand's span.
 ### Lowering
 
 `lower` is total and structural (`TypedSource.Expr.toAst` and the
-functions beside it): each node becomes the AST node of the same name; a
-`paren` node becomes its operand, a `sizeofExpr` node its `value`, and a
+functions beside it, which read the program's composite table,
+`LowerCtx`): each node becomes the AST node of the same name; a
+`paren` node becomes its operand, a `sizeofExpr` node its `value`, a
+`generic` node its selected expression, a `builtinCall` and an
+`atomicCompound` their `value`, and a
 `vlaSizeofExpr` node `vlaSizeof` of its size, after a comma that
 evaluates the operand (converted to `void`) when `evaluate` is set.
+
+A `vlaObject` becomes the `vlaAlloc` of its size (`vlaSizeAst`, from the
+program's target): `len * size(elem)` in `size_t`, where `len` reads the
+hidden bound (or is the constant length) and `size(elem)` is the
+element's, computed the same way for a variable length array element and
+`elemSize` otherwise, each node at the declaration's position. A
+`typeofOperand` becomes the expression statement of its `value`, and a
+`typedef` statement is removed, and an `initObject` with `temps` becomes,
+before its `init` statement, the `init` of each temporary from its value,
+which the object's step then reads (`hoistSelfReads`, *Initialisers*) (the statements of a block or statement
+expression are lowered by `Stmt.toAsts`, which gives each statement's,
+none for a `typedef`). A
+`vmTypeName` becomes `e` after its bounds (`lowerBounds`): a
+`vlaBoundExpr` for each `vlaBound`, whose size stays a subexpression of
+the enclosing expression, and `(({ s; })), rest` for each other
+statement, outermost first, each at the node's position.
+
+An initialiser (`compoundLit`, `initObject`) becomes its steps
+(`Init.toSteps`, `initSteps`; *Initialisers*): in layout order, the
+members and elements not explicitly initialised zero-filled (`zero` of
+an aggregate that nothing initialises, of each other element and member
+otherwise, but unnamed bit-fields, and a flexible array member that
+nothing initialises), a string's code units as many as the array has
+elements, each element of a range given the range's initialiser; then
+in initialiser-list order (by key, a `zero` step after the explicit
+step that precedes it in layout, steps of one key in layout order). Of
+the stores of a `rangeValue`, the first in that order assigns the
+temporary (`temp = e`) and the others read it. An `initObject` whose
+steps are none (an aggregate with only unnamed bit-fields) gets `zero
+[]`, as `init x []` is only a declaration without an initialiser.
 Typing's constant evaluator reads a cheaper lowering,
 `TypedSource.Expr.toAstConst`, which keeps the nodes it evaluates and
 replaces the operands it never reads by placeholders (so a constant does
@@ -4514,11 +4645,11 @@ comes from typing, and `LowerError` (`internal.lower`, a frontend bug) is
 reserved for a tree that typing did not make. In this commit lowering
 never fails.
 
-The typed source tree still holds the lowered forms of designated
-initialisers (initialisation steps), variably modified declarators (the
-bound statements, hidden locals and `vlaAlloc`), `typeof` operands (in
-types) and the atomic builtin calls (their expansions, `__atomic_tmp`,
-`__atomic_val` and `libatomic` calls). Moving each to lowering is the
+The typed source tree still holds the expansions typing makes of the
+atomic builtin calls and of the compound assignments of atomic objects
+(in `builtinCall` and `atomicCompound`, with their `__atomic_tmp` and
+`__atomic_val` temporaries and `libatomic` calls), as the value of the
+node as written. Moving the expansions themselves to lowering is the
 rest of milestone 18 (`STATUS.md`).
 
 Two traversals read the tree (`TypedSource/Traverse.lean`): the
@@ -4545,6 +4676,27 @@ which `tests/json/run.sh` checks is up to date):
 - the kinds `paren` (member `e`; a run of directly nested pairs is
   written as one `paren` per pair, and read back as one node), `sizeofExpr` (members `operand` and
   `value`) and `vlaSizeofExpr` (members `operand`, `size` and `evaluate`);
+- the initialisers as written: `compoundLit`'s `init` is an initialiser
+  object (`kind` `none`; `empty` with `key`; `expr` with `e` and `key`;
+  `rangeValue` with `temp`, `e` and `key`; `string` with `units` and
+  `key`; `array` with `entries` of `lo`, `hi` and `init`; `struct` with
+  `members`; `union` with `index` and `init`), and the statement
+  `initObject` has `name`, `type`, `init` and, when it has some, `temps`
+  (and `steps`, with `steps`, for steps already made: `Init.steps`, a
+  compound literal of an AST expression that typing reads back,
+  `Expr.ofAst`, which lowering keeps in order);
+- the kind `builtinCall`, with members `name`, `args`, `unevaluated` and
+  `value`, and the kind `builtinArg`, with member `index`;
+- the kind `atomicCompound`, with members `op`, `lhs`, `rhs` (`null` for
+  `++` and `--`) and `value`;
+- the kind `generic`, with members `control`, `associations` (each with
+  `type`, a type reference or `null` for `default`, and `e`, in order) and
+  `selected` (the index of the selected association);
+- the variably modified declarators as written: the kind `vmTypeName`
+  (members `bounds`, an array of statements, and `e`), and the statement
+  `vlaObject` (members `name`, `type`, `elemSize`, `align` and `loc`);
+- the statement `typeofOperand` (members `operand` and `value`);
+- the statement `typedef` (members `name` and `type`);
 - `globalInits` and `sharedGlobalInits`, before `earlyAtomics`, when some
   object has a typed static initialiser: an array aligned with `globals`
   (`sharedGlobals`) of `null` or the initialiser (`kind` `zero`,
@@ -4555,7 +4707,12 @@ which `tests/json/run.sh` checks is up to date):
   `encodeChecked` refuses a tree whose target is not a built-in one, or
   differs from the built-in target of its name in some fact
   (`Target.sameFacts`, as `Env.toJson` refuses such an environment);
-- `earlyAtomics: true` as the last member when it is set, absent otherwise.
+- `earlyAtomics: true` when it is set, absent otherwise;
+- `sourceOnly` as the last member when the source-only storage is not
+  empty: an object of `composites`, `enums`, `strings`, `globals`,
+  `globalInits` (aligned with `globals`), `functions` and `locals`, in the
+  AST's encodings; a type entry may name a composite or enumeration from
+  2^32 on, the source-only one of that index less 2^32.
 
 `TypedSource.JsonCodec.encodeString`, `encodeChecked`, `decodeString`
 and `roundTrip` (`TypedSource/Json.lean`) are the codec;
