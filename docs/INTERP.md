@@ -979,7 +979,11 @@ operands returns the first one quietened on x86-64, and on AArch64 the
 first signalling one quietened, else the first. A conversion between
 `float` and `double` keeps a NaN's sign and leading payload bits on both.
 The signs matter beyond NaNs: complex division's recovery reads them with
-`copysign`. `printf` of a NaN is a choice between `nan` and `-nan`.
+`copysign`. `printf` of a NaN is a choice between `nan` and `-nan`,
+whatever its sign bit (where C fixes the sign, one more observation than
+glibc can print). An x87 `long double` object is 16 bytes: a store writes
+the 10 of its pattern and 6 zero bytes of padding, a load reads the first
+10.
 
 A NaN stored in memory is its bit pattern, and its bytes, payload and sign
 included, read as those bits, as an integer, a character or a part of
@@ -995,7 +999,7 @@ the ABI the frontend models) fixes the bits of every other NaN:
   characters, through a union, `memcpy` or a static initialiser), and
   copied: assignment, initialisation, a load (`volatile` too), an
   aggregate copy, a call's argument and its result, `va_arg`, and the
-  atomic loads, stores and exchanges (C11 F.3: copies, which keep the
+  atomic loads, stores and exchanges (copies, which keep the
   representation; GCC copies `float` and `double` in SSE or FP registers
   and the x87 format with `fldt` and `fstpt`, none of which changes a
   NaN, signalling ones included). The exact operations, IEEE 754-2019's
@@ -1016,8 +1020,8 @@ the ABI the frontend models) fixes the bits of every other NaN:
   with a fixed payload: C does not fix the converted payload), `sqrt`,
   the roundings to an integral value, the elementwise builtins, and
   complex products and quotients (each NaN part), and the same operations
-  evaluated by the elaborator in a static initialiser or a constant it
-  folds (*Free floating results*). Any quiet NaN is permitted, and for a
+  in a static initialiser, which the elaborator evaluates (*Free floating
+  results*; in a function body it leaves them for the run). Any quiet NaN is permitted, and for a
   signalling NaN operand any result. The interpreter computes the
   target's (the default NaN, or a quietened operand: above), and a byte
   read of it gives those bits; the run's `floating:` line names the first
@@ -1032,8 +1036,7 @@ tests/aarch64/run.sh), `tests/interp/floating/nan_payload.c` and
 `tests/emitc/progs/minimal_math_nan.c` (`isnan` and `signbit` of the
 minimal `<math.h>` on NaNs, on the three `long double` formats) and
 `tests/interp/exact-nan.sh` (the exact operations on signalling NaNs and an
-x87 pseudo-NaN, forced). An x87 `long double` object is 16 bytes: a store writes the 10
-of its pattern and 6 zero bytes of padding, a load reads the first 10.
+x87 pseudo-NaN, forced).
 
 On the target `x86_64-linux-ldbl64` (GCC's `-mlong-double-64`,
 `docs/INTERFACE.md`, *Targets*) `long double` is binary64: its values are
