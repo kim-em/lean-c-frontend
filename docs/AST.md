@@ -1327,14 +1327,14 @@ left:
   operand size` node, whose `size` is that expression (6.5.3.4p2),
   evaluated at run time, and `operand` the type (*Operators*); the operand of `sizeof expr` is
   evaluated (as `(void)` in a comma before the size) unless it is a named
-  object, or `*p` or `(*p)[0]` for a named pointer `p` that is not
-  volatile (whose evaluation would only read `p`: `int (*p)[n] =
-  malloc(sizeof *p)` is the common idiom; reading a volatile `p` is a side
-  effect, which GCC performs too), or `*(0 ? x : 0)`, `(*(0 ? x : 0))[0]`
-  and so on, a null pointer constant a conditional with a constant
-  condition selects, whose evaluation reads nothing (the `--emit=c`
-  output's form of a dimension behind a pointer a parameter points to,
-  *The C output*). An operand
+  object, or `*(0 ? x : 0)`, `(*(0 ? x : 0))[0]`, `(*(*(0 ? x : 0)))` and so on, a null
+  pointer constant a conditional with a constant condition selects, whose
+  evaluation reads nothing (the `--emit=c` output's form of a dimension
+  behind a pointer, *The C output*). `*p` for a named pointer `p` is
+  evaluated, and so reads `p` (6.5.3.4p2; decision 55, #219): in `int
+  (*p)[n] = malloc(sizeof *p)`, `p` is read before its initialisation,
+  which is undefined behaviour (an indeterminate read, *docs/INTERP.md*).
+  An operand
   of `typeof` of variably modified type is evaluated (as a `(void)`
   statement), with the declaration's bounds (C23 6.7.2.5p2), unless it is
   a named object or such a designator through null pointers only,
@@ -3717,8 +3717,13 @@ the layouts are those of the original.
   original and on the output).
 - A definition's variably modified parameter is printed with its bounds'
   expressions in the declarator, `int (*a)[(n)]`; in them, a bound of an
-  earlier parameter is that parameter's dimension, `sizeof (*p) / sizeof
-  (*p)[0]` (or `sizeof *p` for an element size). A bound the parameter
+  earlier parameter is that parameter's dimension through a null pointer,
+  `sizeof (*(0 ? p : 0)) / sizeof (*(*(0 ? p : 0)))` (or `sizeof (*(0 ? p
+  : 0))` for an element size), which reads nothing; the element is `*D`,
+  not `D[0]`, whose subscript `sizeof` would evaluate, as arithmetic on a
+  null pointer, when it is a variable length array (#219 review). A
+  dimension through an array is reached so too, `(*(*(0 ? p : 0)))` for
+  `(*p)[0]`. A bound the parameter
   shares with an earlier one (`__typeof__ (*p) *q`) is not printed by its
   size expression again: the array type with it is printed as
   `__typeof__` of a designator of the earlier parameter's dimension
@@ -3779,7 +3784,8 @@ the layouts are those of the original.
   definition's body may not refer to one). Otherwise, when the body refers to
   its bounds, the declarator names the incoming parameter `a_in`, and the
   body sets each bound from the incoming type, `__vla_bound_N = sizeof
-  (*a_in) / sizeof (*a_in)[0];` (C evaluated the expression once, on
+  (*(0 ? a_in : 0)) / sizeof (*(*(0 ? a_in : 0)));`, which does not read
+  `a_in` (C evaluated the expression once, on
   entry), then declares `T a = a_in;`; for elements of size 0, whose
   dimension that is 0 / 0, it sets the bound from its size expression
   again, as for a bound no dimension gives. A dimension behind a pointer that
@@ -3787,15 +3793,15 @@ the layouts are those of the original.
   pointer's type, `sizeof (*(0 ? (*a_in) : 0)) / ...` for `int
   (**a)[n]`, so that the body does not read `*a_in`, which C did not
   either (and which need not be valid). So is one behind an atomic
-  pointer, `sizeof (*(0 ? a_in : 0)) / ...` (which does not read `a_in`),
-  and one behind a function type, through a call in the branch that is
+  pointer, `sizeof (*(0 ? a_in : 0)) / ...`, as for any pointer, and one
+  behind a function type, through a call in the branch that is
   not evaluated, `sizeof (*(0 ? (*a_in)(0) : 0)) / ...` for `int
   (*(*a)(int))[n]` (an argument of a type that is not a scalar is
   `(*(T *)0)`); the local is then initialised from an atomic one by an
   atomic load. Printing that output again
   recognises such bounds and prints them the same way, so the output is a
-  fixed point. The incoming parameter is not `volatile` (so that `sizeof
-  (*a_in)` does not read it), and the parameter declared in the body has
+  fixed point. The incoming parameter is not `volatile`, and the
+  parameter declared in the body has
   the declared type; the declarators of later parameters refer to the
   incoming one, a volatile one through a volatile lvalue, `(*(__typeof__
   (a_in) volatile *)&a_in)`, so that the access stays volatile. `va_start` names the incoming parameter. A K&R definition with a

@@ -1500,6 +1500,24 @@ requirement `hardwarefloat`).
   clause, one of the `ForInit.decl` objects), so that performing the steps
   one by one, each value at its store, gives the results of evaluating
   all the values before the stores.
+- **`sizeof *p` reads `p`** (#219, decision 55; a change of meaning in
+  place in version 1, from the commit that fixes #219; no new constructor
+  or member). The operand of `sizeof` of variably modified type is now
+  evaluated whenever it is not a named object or a designator through
+  null pointers only (C11 6.5.3.4p2), so `*p` and `(*p)[0]` for a named
+  pointer `p` that is not volatile now give `vlaSizeof` with
+  `((void) *p, size)`, which reads `p`, where they used to give the size
+  alone. Programs that use the idiom `int (*p)[n] = malloc(sizeof *p);`
+  now read `p` before its initialisation, which the interpreter reports
+  as `ub indeterminate-read` (docs/INTERP.md); `sizeof (int[n])` reads
+  nothing. `--emit=c` now prints every dimension of a parameter through
+  a null pointer, `sizeof (*(0 ? a_in : 0)) / sizeof (*(*(0 ? a_in :
+  0)))` (was `sizeof (*a_in) / sizeof (*a_in)[0]` for a pointer that is
+  not atomic), so its output adds no reads, and an element or a dimension
+  through an array as `*D`, not `D[0]` (whose subscript, evaluated when
+  `D[0]` is a variable length array, was arithmetic on a null pointer);
+  it is still a fixed point (docs/AST.md, *Variably modified types* and
+  *The C output*).
 - **A `typeof` operand designated through null pointers is not
   evaluated** (#164; in place in version 1, from the commit that fixes
   #164's review; no new constructor or member). An operand of

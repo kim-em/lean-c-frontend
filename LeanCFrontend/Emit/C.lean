@@ -2877,31 +2877,36 @@ def functionDeclLine (f : FunctionDecl) (unproto : Bool := false) : M String := 
     asmLabel f.name f.symbol ++ attrList attrs ++ ";"
 
 /-- The value of bound `b` of the type `t` of object `x`, as C computes
-it from `x`'s type: `sizeof (D) / sizeof ((D)[0])` for the dimension `D`
-(`*x`, `(*x)[0]`, ...) it bounds. -/
+it from `x`'s type: `sizeof (D) / sizeof (*D)` for the dimension `D` it
+bounds (`dimDesignator`, through null pointers). The element is `*D`, not
+`D[0]`: when it is a variable length array, `sizeof` evaluates its
+operand, and the subscript would be arithmetic on a null pointer (which
+Clang's sanitizer reports), where `*D` only designates (#219 review). -/
 partial def dimOf (t : CType) (b : String) (x : String) (arg? : Option (QualType → String) := none) :
     Option String :=
-  (dimDesignator t b x arg?).map fun d => s!"sizeof {d} / sizeof {d}[0]"
+  (dimDesignator t b x arg?).map fun d => s!"sizeof {d} / sizeof (*{d})"
 where
-  /-- The dimension (`*x`, `(*x)[0]`, ...) bound `b` is the length of.
-  Its evaluation (the operand of `sizeof` is evaluated) reads at most `x`:
-  a pointer that `x` points to, which may not be valid, is not read, but
-  replaced by a null pointer of its type, `(0 ? *x : 0)`, so that `**x`
-  is `*(0 ? *x : 0)` (the elaborator does not evaluate either form,
-  `Elab.trivialSizeofOperand`; #182).
+  /-- The dimension bound `b` is the length of, designated through null
+  pointers only: `*(0 ? x : 0)` for `*x`, `*(0 ? *(0 ? x : 0) : 0)` for
+  `**x`, `(*(*(0 ? x : 0)))` for `(*x)[0]` (through an array, its first
+  element as `*D`, without a subscript). The elaborator does not
+  evaluate such a `sizeof` operand (`Elab.trivialSizeofOperand`), so the
+  output reads nothing that the original did not: not `x` itself, whose
+  read `sizeof (*x)` would evaluate (decision 55, #219), nor a pointer `x`
+  points to, which may not be valid (#182).
   With `arg?` (which prints an argument of a parameter type that is not a
   scalar, `(*(struct S *)0)`), the dimension is also found behind an
   atomic pointer, which is not read either, `*(0 ? x : 0)`, and behind a
   function type, through a call in the branch that is not evaluated,
   `*(0 ? (*x)(0) : 0)` (#217). -/
-  dimDesignator (t : CType) (b : String) (x : String) (arg? : Option (QualType → String) := none)
-      (named : Bool := true) : Option String :=
+  dimDesignator (t : CType) (b : String) (x : String) (arg? : Option (QualType → String) := none) :
+      Option String :=
     match t with
     | .pointer q =>
-      dimDesignator q.ty b ("(*" ++ (if named then x else "(0 ? " ++ x ++ " : 0)") ++ ")") arg? false
+      dimDesignator q.ty b ("(*(0 ? " ++ x ++ " : 0))") arg?
     | .atomic (.pointer q) _ _ =>
       if arg?.isNone then none
-      else dimDesignator q.ty b ("(*(0 ? " ++ x ++ " : 0))") arg? false
+      else dimDesignator q.ty b ("(*(0 ? " ++ x ++ " : 0))") arg?
     | .function (.mk ret ps _ proto) =>
       match arg? with
       | none => none
@@ -2909,15 +2914,16 @@ where
         let args := if !proto then [] else ps.map fun q => match q.ty with
           | .pointer _ | .int _ | .enum _ | .float _ | .complex _ | .atomic _ _ _ => "0"
           | _ => arg q
-        dimDesignator ret.ty b (x ++ "(" ++ ", ".intercalate args ++ ")") arg? false
+        dimDesignator ret.ty b (x ++ "(" ++ ", ".intercalate args ++ ")") arg?
     | .array e n =>
       if n == .variable b then some x
-      else dimDesignator e.ty b (x ++ "[0]") arg? false
+      else dimDesignator e.ty b ("(*" ++ x ++ ")") arg?
     | _ => none
 
 /-- The array type with bound `b` in the type `t` of an object `x`, and
 a designator of an lvalue of that type that reads nothing: `*(0 ? x : 0)`
-through each pointer, `(D)[0]` through each array (the elaborator
+through each pointer, `(*D)` through each array, which does no pointer
+arithmetic (the elaborator
 evaluates neither `__typeof__` operand, `Elab.VLA.nullDesignator`).
 `none` behind a function type. -/
 partial def sharedDesignator (t : CType) (b : String) (x : String) : Option (CType × String) :=
@@ -2925,7 +2931,7 @@ partial def sharedDesignator (t : CType) (b : String) (x : String) : Option (CTy
   | .pointer q | .atomic (.pointer q) _ _ => sharedDesignator q.ty b ("(*(0 ? " ++ x ++ " : 0))")
   | .array e n =>
     if n == .variable b then some (t, x)
-    else sharedDesignator e.ty b (x ++ "[0]")
+    else sharedDesignator e.ty b ("(*" ++ x ++ ")")
   | _ => none
 
 /-- Whether objects of type `t` have size 0 (a GNU zero-length array, or
@@ -3221,8 +3227,8 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       if let some bn := outerVar p then
         if !owner.contains bn then owner := owner.insert bn k
     let mut entry : Std.HashMap String (Nat × Expr) := {}
-    -- Bounds set from a parameter's dimension (`sizeof (*p) / sizeof
-    -- (*p)[0]`, as printed below), by their parameter bound.
+    -- Bounds set from a parameter's dimension (`sizeof (*(0 ? p : 0)) /
+    -- sizeof (*(*(0 ? p : 0)))`, as printed below), by their parameter bound.
     let mut quotient : Std.HashMap String String := {}
     let mut skip : Std.HashSet Nat := {}
     for h : i in [0:topBody.size] do
@@ -3662,10 +3668,10 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
           else if !subst.contains bn then
             if let some (_, e) := entry[bn]? then
               own := own.push (bn, "(" ++ (← withReader (fun c => { c with locals := subst, sizeOfBound := sizes, inDecl := true }) (top e)) ++ ")")
-      -- A split parameter's incoming copy is not volatile, so that the
-      -- body's `sizeof (*a_in)`, which sets its bounds, does not read it
-      -- (the operand of `sizeof` reads a volatile pointer, #141); the
-      -- parameter itself, declared in the body, is.
+      -- A split parameter's incoming copy is not volatile (the body's
+      -- `sizeof (*(0 ? a_in : 0))`, which sets its bounds, reads nothing
+      -- either way, #141, #219); the parameter itself, declared in the
+      -- body, is.
       let inTy := if split k then
           match p.var.type with | .mk t q w => QualType.mk t { q with volatile := false } w
         else p.var.type
