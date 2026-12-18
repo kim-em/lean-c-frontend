@@ -223,6 +223,13 @@
         "locals"
       ],
       "additionalProperties": false
+    },
+    "typeofOperands": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/expr"
+      },
+      "description": "The operands of typeof written outside function bodies that are not evaluated, typed, in source order. Omitted when empty."
     }
   },
   "required": [
@@ -1982,6 +1989,191 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "offsetof"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            },
+            "operand": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "designators": {
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "const": "member"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "path": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "composite": {
+                              "$ref": "#/$defs/nat"
+                            },
+                            "index": {
+                              "$ref": "#/$defs/nat"
+                            }
+                          },
+                          "required": [
+                            "composite",
+                            "index"
+                          ],
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "name",
+                      "path"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "const": "index"
+                      },
+                      "value": {
+                        "$ref": "#/$defs/int"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "indices": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/expr"
+              }
+            },
+            "value": {
+              "$ref": "#/$defs/expr"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "span",
+            "operand",
+            "designators",
+            "indices",
+            "value"
+          ],
+          "additionalProperties": false,
+          "description": "ExprNode.offsetof: __builtin_offsetof as written, its type, its designators resolved (a member with the composites and member indices that reach it, an index with its value), the index expressions in order, and the offset, a size_t constant, which lowering gives."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "typesCompatible"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            },
+            "a": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "b": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "aBounds": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "bound": {
+                    "type": "string"
+                  },
+                  "size": {
+                    "$ref": "#/$defs/expr"
+                  }
+                },
+                "required": [
+                  "bound",
+                  "size"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "bBounds": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "bound": {
+                    "type": "string"
+                  },
+                  "size": {
+                    "$ref": "#/$defs/expr"
+                  }
+                },
+                "required": [
+                  "bound",
+                  "size"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "value": {
+              "$ref": "#/$defs/expr"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "span",
+            "a",
+            "b",
+            "aBounds",
+            "bBounds",
+            "value"
+          ],
+          "additionalProperties": false,
+          "description": "ExprNode.typesCompatible: __builtin_types_compatible_p as written, its two types, the hidden bounds of each (name and size expression, not evaluated) and the int constant 1 or 0, which lowering gives."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "builtinCall"
             },
             "type": {
@@ -2011,8 +2203,119 @@
                 "$ref": "#/$defs/expr"
               }
             },
-            "value": {
-              "$ref": "#/$defs/expr"
+            "lowering": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "arg"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "conv"
+                    },
+                    "convKind": {
+                      "$ref": "#/$defs/convKind"
+                    },
+                    "fromCast": {
+                      "type": "boolean"
+                    },
+                    "fenvAccess": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "convKind",
+                    "fromCast",
+                    "fenvAccess"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "intConst"
+                    },
+                    "value": {
+                      "$ref": "#/$defs/int"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "floatConst"
+                    },
+                    "bits": {
+                      "type": "string",
+                      "pattern": "^0x([0-9a-f]{8}|[0-9a-f]{16}|[0-9a-f]{20}|[0-9a-f]{32})$"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "bits"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "libCall"
+                    },
+                    "fn": {
+                      "$ref": "#/$defs/varRef"
+                    },
+                    "declared": {
+                      "$ref": "#/$defs/funType"
+                    },
+                    "called": {
+                      "$ref": "#/$defs/funType"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "fn",
+                    "declared",
+                    "called"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "expansion"
+                    },
+                    "value": {
+                      "$ref": "#/$defs/expr"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                }
+              ],
+              "description": "TypedSource.BuiltinLowering: what the call lowers to, as typing chose it: the first argument, or its conversion; an integer or floating constant; a call of a library function with the arguments; or typing's expansion."
             }
           },
           "required": [
@@ -2024,43 +2327,10 @@
             "name",
             "args",
             "unevaluated",
-            "value"
+            "lowering"
           ],
           "additionalProperties": false,
-          "description": "ExprNode.builtinCall: a call of a builtin that the AST has as another node, with its typed evaluated arguments, the arguments typed but not evaluated, and the expression it lowers to, in which builtinArg nodes stand for the evaluated arguments."
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "const": "builtinArg"
-            },
-            "type": {
-              "$ref": "#/$defs/typeRef"
-            },
-            "cat": {
-              "$ref": "#/$defs/valueCat"
-            },
-            "loc": {
-              "$ref": "#/$defs/pos"
-            },
-            "span": {
-              "$ref": "#/$defs/span"
-            },
-            "index": {
-              "$ref": "#/$defs/nat"
-            }
-          },
-          "required": [
-            "kind",
-            "type",
-            "cat",
-            "loc",
-            "span",
-            "index"
-          ],
-          "additionalProperties": false,
-          "description": "ExprNode.builtinArg: in a builtinCall's value, its evaluated argument index."
+          "description": "ExprNode.builtinCall: a call of a builtin that the AST has as another node, with its typed evaluated arguments, the arguments typed but not evaluated, and what typing chose that it lowers to."
         },
         {
           "type": "object",
@@ -5237,6 +5507,13 @@
         },
         "body": {
           "$ref": "#/$defs/stmt"
+        },
+        "typeofOperands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/expr"
+          },
+          "description": "The operands of typeof written in the body that are not evaluated, typed, in source order. Omitted when empty."
         }
       },
       "required": [

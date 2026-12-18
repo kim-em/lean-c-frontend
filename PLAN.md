@@ -1353,6 +1353,23 @@ for this repository go under `tests/` (Apache-2.0).
     cross-checks also run for `Target.aarch64_linux` against
     `aarch64-linux-gnu-gcc`, and the round trip runs under
     `qemu-aarch64`.
+14. **Staged elaboration oracle.** From milestone 18, `tests/staged/run.sh`
+    hashes the AST JSON, the JSON diagnostics and the exit status of
+    `--emit=json --diagnostics=json --cpp=internal` and compares them with
+    hashes recorded by a binary built before the split. It does this:
+    - on every C file of the corpus, for the default target;
+    - on the same files, but the x86-64 `-mlong-double-64` fixtures, for
+      `--target=aarch64-linux`, with the cross compiler (whose version
+      the file records);
+    - with `--realcode`, on every translation unit of the real code, each
+      with its project's flags, and on the projects' excluded files. Every
+      project must hash all its units, or the run fails.
+
+    The real code's hashes depend on the host's system headers. So that
+    file records the host's GCC and C library, and on a different host the
+    check is skipped and says so. A deliberate change of output re-records
+    the hashes with `--update`, in a commit that lists the files whose
+    hashes change and why.
 
 ## Coordination between the four repositories
 

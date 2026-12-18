@@ -8,10 +8,13 @@ expression, the `paren`, `sizeofExpr` and `vlaSizeofExpr` nodes, the
 initialisers as written (`init`, in `compoundLit` and `initObject`), the
 variably modified declarators as written (`vmTypeName`, `vlaObject`), the
 evaluated `typeof` operands (`typeofOperand`), the generic selections
-(`generic`), builtin calls (`builtinCall`), the compound assignments of atomic
+(`generic`), builtin calls (`builtinCall`), `__builtin_offsetof` and
+`__builtin_types_compatible_p` (`offsetof`, `typesCompatible`), the compound assignments of atomic
 objects (`atomicCompound`), block-scope typedef declarations (`typedef`), the
 optional `globalInits` and `sharedGlobalInits` (typed static initialisers),
-the optional `earlyAtomics` and the optional `sourceOnly` storage).
+the optional `earlyAtomics`, the optional `sourceOnly` storage and the
+optional `typeofOperands`, of the program and of a function body, that are
+not evaluated).
 
 Usage: typed_schema.py AST_SCHEMA OUT     write the derived schema
        typed_schema.py --check AST_SCHEMA TYPED_SCHEMA
@@ -53,6 +56,12 @@ def derive(ast):
                        "locals": arr("local")},
         "required": ["composites", "enums", "strings", "globals", "globalInits", "functions", "locals"],
         "additionalProperties": False}
+    s["properties"]["typeofOperands"] = dict(arr("expr"), description=(
+        "The operands of typeof written outside function bodies that are not evaluated, typed, in "
+        "source order. Omitted when empty."))
+    defs["body"]["properties"]["typeofOperands"] = dict(arr("expr"), description=(
+        "The operands of typeof written in the body that are not evaluated, typed, in source "
+        "order. Omitted when empty."))
     # Static initialisers hold AST expressions (evaluated by typing): they
     # keep the AST's definitions, as astExpr, astInitStep and astStmt.
     ast_names = {"expr": "astExpr", "initStep": "astInitStep", "stmt": "astStmt"}
@@ -156,19 +165,60 @@ def derive(ast):
                                      "expression in order, and the index of the selected one, which "
                                      "lowering keeps.")))
     # A builtin call as written, with what it lowers to.
+    def low(kind, **props):
+        return {"type": "object", "properties": {"kind": {"const": kind}, **props},
+                "required": ["kind", *props], "additionalProperties": False}
+    funt = {"$ref": "#/$defs/funType"}
+    lowering = {"oneOf": [
+        low("arg"),
+        low("conv", convKind={"$ref": "#/$defs/convKind"}, fromCast={"type": "boolean"},
+            fenvAccess={"type": "boolean"}),
+        low("intConst", value={"$ref": "#/$defs/int"}),
+        low("floatConst", bits=copy.deepcopy(next(
+            a for a in alts if a["properties"]["kind"]["const"] == "floatConst")["properties"]["bits"])),
+        low("libCall", fn={"$ref": "#/$defs/varRef"}, declared=funt, called=funt),
+        low("expansion", value=ex)],
+        "description": ("TypedSource.BuiltinLowering: what the call lowers to, as typing chose it: "
+                        "the first argument, or its conversion; an integer or floating constant; a "
+                        "call of a library function with the arguments; or typing's expansion.")}
     alts.insert(4, dict(expr_alt("builtinCall", name={"type": "string"},
                                  args={"type": "array", "items": ex},
-                                 unevaluated={"type": "array", "items": ex}, value=ex),
+                                 unevaluated={"type": "array", "items": ex}, lowering=lowering),
                         description=("ExprNode.builtinCall: a call of a builtin that the AST has as "
                                      "another node, with its typed evaluated arguments, the "
-                                     "arguments typed but not evaluated, and the expression it "
-                                     "lowers to, in which builtinArg nodes stand for the evaluated "
-                                     "arguments.")))
-    alts.insert(5, dict(expr_alt("builtinArg", index=nat),
-                        description=("ExprNode.builtinArg: in a builtinCall's value, its evaluated "
-                                     "argument index.")))
+                                     "arguments typed but not evaluated, and what typing chose "
+                                     "that it lowers to.")))
+    # `__builtin_offsetof` and `__builtin_types_compatible_p` as written.
+    tref = {"$ref": "#/$defs/typeRef"}
+    od_member = {"type": "object",
+                 "properties": {"kind": {"const": "member"}, "name": {"type": "string"},
+                                "path": {"type": "array", "items": {
+                                    "type": "object",
+                                    "properties": {"composite": nat, "index": nat},
+                                    "required": ["composite", "index"], "additionalProperties": False}}},
+                 "required": ["kind", "name", "path"], "additionalProperties": False}
+    od_index = {"type": "object",
+                "properties": {"kind": {"const": "index"}, "value": {"$ref": "#/$defs/int"}},
+                "required": ["kind", "value"], "additionalProperties": False}
+    alts.insert(4, dict(expr_alt("offsetof", operand=tref,
+                                 designators={"type": "array", "items": {"oneOf": [od_member, od_index]}},
+                                 indices={"type": "array", "items": ex}, value=ex),
+                        description=("ExprNode.offsetof: __builtin_offsetof as written, its type, "
+                                     "its designators resolved (a member with the composites and "
+                                     "member indices that reach it, an index with its value), the "
+                                     "index expressions in order, and the offset, a size_t "
+                                     "constant, which lowering gives.")))
+    tc_bounds = {"type": "array", "items": {
+        "type": "object", "properties": {"bound": {"type": "string"}, "size": ex},
+        "required": ["bound", "size"], "additionalProperties": False}}
+    alts.insert(5, dict(expr_alt("typesCompatible", a=tref, b=tref, aBounds=tc_bounds, bBounds=tc_bounds,
+                                 value=ex),
+                        description=("ExprNode.typesCompatible: __builtin_types_compatible_p as "
+                                     "written, its two types, the hidden bounds of each (name and "
+                                     "size expression, not evaluated) and the int constant 1 or 0, which "
+                                     "lowering gives.")))
     # A compound assignment, increment or decrement of an atomic object.
-    alts.insert(6, dict(expr_alt("atomicCompound", op={"type": "string"}, lhs=ex,
+    alts.insert(7, dict(expr_alt("atomicCompound", op={"type": "string"}, lhs=ex,
                                  rhs={"oneOf": [{"type": "null"}, ex]}, value=ex),
                         description=("ExprNode.atomicCompound: a compound assignment, increment or "
                                      "decrement of an atomic object as written, with the atomic "

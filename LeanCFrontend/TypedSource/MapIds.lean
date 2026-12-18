@@ -72,9 +72,17 @@ partial def expr (m : IdMap) : Expr → Expr
 partial def node (m : IdMap) : ExprNode → ExprNode
   | .paren e i => .paren (m.expr e) i
   | .sizeofExpr o v => .sizeofExpr (m.expr o) (m.expr v)
+  | .offsetof t ds xs v =>
+    .offsetof (m.qt t) (ds.map fun d => match d with
+      | .member n p => .member n (p.map fun (c, i) => (m.comp c, i))
+      | .index i => .index i) (xs.map m.expr) (m.expr v)
+  | .typesCompatible a b ab bb v =>
+    .typesCompatible (m.qt a) (m.qt b) (ab.map fun (n, x) => (n, m.expr x)) (bb.map fun (n, x) => (n, m.expr x)) (m.expr v)
   | .generic c x ts os i => .generic (m.expr c) (m.expr x) (ts.map (·.map m.qt)) (os.map m.expr) i
-  | .builtinCall n as un v => .builtinCall n (as.map m.expr) (un.map m.expr) (m.expr v)
-  | .builtinArg i => .builtinArg i
+  | .builtinCall n as un l => .builtinCall n (as.map m.expr) (un.map m.expr) (match l with
+    | .libCall s d c => .libCall s (m.fun d) (m.fun c)
+    | .expansion v => .expansion (m.expr v)
+    | l => l)
   | .atomicCompound o l r v => .atomicCompound o (m.expr l) (r.map m.expr) (m.expr v)
   | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (m.expr o) (m.expr sz) ev
   | .var v => .var v
@@ -184,7 +192,9 @@ partial def staticInit (m : IdMap) : StaticInit → StaticInit
 
 def functionDecl (m : IdMap) (f : FunctionDecl) : FunctionDecl :=
   { f with type := m.fun f.type,
-           body := f.body.map fun b => { b with locals := b.locals.map m.localVar, body := m.stmt b.body } }
+           body := f.body.map fun b =>
+             { b with locals := b.locals.map m.localVar, body := m.stmt b.body,
+                      typeofOperands := b.typeofOperands.map m.expr } }
 
 /-- The source-only storage `so` with every entry mapped. -/
 def sourceOnly (m : IdMap) (so : SourceOnly) : SourceOnly :=

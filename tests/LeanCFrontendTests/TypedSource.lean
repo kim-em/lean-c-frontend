@@ -371,6 +371,11 @@ def builtinDecls : String :=
   "  end\n" ++
   "  return ((unsigned long) (+.d ((double) 0:int) f9218868437227405312:double))\n"
 
+def nanDecls : String :=
+  "function f external external definition : fn() -> double\n" ++
+  "body f ()\n" ++
+  "  return (+.d f9221120237041090560:double ((double) f2143289344:float))\n"
+
 def atomicCompoundDecls : String :=
   "object a external definition align 4 : _Atomic(int)\n" ++
   "object d external definition align 16 : _Atomic(long double)\n" ++
@@ -495,6 +500,126 @@ def typeofOperands : TestCase := asWritten "evaluated typeof operands are kept a
     if kinds != #[some (.str "vmPtrIncDec"), some (.str "deref")] then some "the operands are not as written"
     else none
 
+def typeofUnevalSrc : String :=
+  "int g;\ntypeof(g + 1) h;\nint f(int n) { typeof(n * 2) b = 2; return (int) sizeof(typeof(b)); }\n"
+
+def typeofUnevalDecls : String :=
+  "object g external definition align 4 : int\n" ++
+  "object h external definition align 4 : int\n" ++
+  "function f external external definition : fn(int) -> int\n" ++
+  "body f (v1 : int)\n" ++
+  "  (= v2 2:int)\n" ++
+  "  return ((int) (sizeof int 4))\n" ++
+  "  locals v2 : int align 4\n"
+
+/-- The kinds of the expressions of an array member `k` of `fs`. -/
+def kindsOf (fs : Array (String × Json)) (k : String) : Array (Option Json) :=
+  match field fs k with
+  | some (.arr xs) => xs.map fun x => match x with
+    | .obj o => field o "kind"
+    | _ => none
+  | _ => #[]
+
+def typeofUnevaluated : TestCase := asWritten "typeof operands not evaluated are kept, typed"
+    typeofUnevalSrc typeofUnevalDecls fun j =>
+  let top := match j with | .obj fs => fs | _ => #[]
+  let inBody := (objects j).filterMap fun fs =>
+    if (field fs "knr").isSome then some (kindsOf fs "typeofOperands") else none
+  if kindsOf top "typeofOperands" != #[some (.str "arith")] then some "the file-scope operand"
+  else if inBody != #[#[some (.str "arith"), some (.str "var")]] then some "the body's operands"
+  else none
+
+def typeofKeptSrc : String :=
+  "int g;\ntypeof(g) h;\n" ++
+  "int f(int n) { return _Generic(n, int: 0, default: (typeof(n + 3))4) + " ++
+  "__builtin_types_compatible_p(int[n + 1], int[n + 2]); }\n" ++
+  "int k(int n) { typeof((typeof(n)) n) x = 1; return x; }\n"
+
+def typeofKeptDecls : String :=
+  "object g external definition align 4 : int\n" ++
+  "object h external definition align 4 : int\n" ++
+  "function f external external definition : fn(int) -> int\n" ++
+  "function k external external definition : fn(int) -> int\n" ++
+  "body f (v1 : int)\n" ++
+  "  return (+.s32 0:int 1:int)\n" ++
+  "body k (v1 : int)\n" ++
+  "  (= v2 1:int)\n" ++
+  "  return v2\n" ++
+  "  locals v2 : int align 4\n"
+
+/-- The `typeof` operands of a function body, by function name. -/
+def bodyTypeofs (j : Json) (name : String) : Array (Array (String × Json)) :=
+  match (objects j).find? fun fs => field fs "name" == some (.str name) && (field fs "body").isSome with
+  | some fs => match field fs "body" >>= fun b => match b with | .obj o => field o "typeofOperands" | _ => none with
+    | some (.arr xs) => xs.filterMap fun (x : Json) => match x with | .obj o => some o | _ => none
+    | _ => #[]
+  | none => #[]
+
+def typeofKept : TestCase := asWritten
+    "typeof operands are resolved, kept with unevaluated expressions, in source order, with VLA bounds"
+    typeofKeptSrc typeofKeptDecls fun j =>
+  let top := match j with | .obj fs => fs | _ => #[]
+  let fileOps := match field top "typeofOperands" with
+    | some (.arr xs) => xs.filterMap fun (x : Json) => match x with | .obj o => some o | _ => none
+    | _ => #[]
+  let globalSym := fileOps[0]? >>= (field · "v") >>= fun (v : Json) => match v with
+    | .obj o => field o "symbol" | _ => none
+  let spanFirst (o : Array (String × Json)) : Int := match field o "span" with
+    | some (.arr #[.num a, _]) => a | _ => 0
+  let kOps := bodyTypeofs j "k"
+  let tc := (ofKind j "typesCompatible")[0]?
+  let nBounds (k : String) := match tc >>= (field · k) with | some (.arr xs) => xs.size | _ => 0
+  if globalSym != some (.str "g") then some "the file-scope operand does not name the symbol g"
+  else if (bodyTypeofs j "f").size != 1 then some "the operand in the unselected association is not kept"
+  else if kOps.size != 2 || spanFirst kOps[0]! > spanFirst kOps[1]! then some "the operands are not in source order"
+  else if nBounds "aBounds" != 1 || nBounds "bBounds" != 1 then some "the bounds of types_compatible_p's types"
+  else none
+
+def offsetofSrc : String :=
+  "struct S { int a; struct { char c[4]; }; };\n" ++
+  "unsigned long f(void) { return __builtin_offsetof(struct S, c[2]) + __builtin_types_compatible_p(int, const int); }\n"
+
+def offsetofDecls : String :=
+  "function f external external definition : fn() -> unsigned long\n" ++
+  "composite C1 struct size 8 align 4\n" ++
+  "  member a offset 0 align 4 : int\n" ++
+  "  member - offset 4 align 1 : C2\n" ++
+  "composite C2 struct size 4 align 1\n" ++
+  "  member c offset 0 align 1 : [4]char\n" ++
+  "body f ()\n" ++
+  "  return (+.u64 6:unsigned long 1:unsigned long)\n"
+
+def offsetofNodes : TestCase := asWritten "offsetof and types_compatible_p are kept as written"
+    offsetofSrc offsetofDecls fun j =>
+  match (ofKind j "offsetof")[0]?, (ofKind j "typesCompatible")[0]? with
+  | some o, some t =>
+    let desigs := match field o "designators" with
+      | some (.arr ds) => ds.map fun d => match d with
+        | .obj fs => (field fs "kind", match field fs "path" with | some (.arr p) => p.size | _ => 0)
+        | _ => (none, 0)
+      | _ => #[]
+    if desigs != #[(some (.str "member"), 2), (some (.str "index"), 0)] then some "the designators"
+    else if kindsOf o "indices" != #[some (.str "intConst")] then some "the index expressions"
+    else if (field t "a").isNone || (field t "b").isNone then some "the types"
+    else none
+  | _, _ => some "no offsetof or typesCompatible node"
+
+def expectFenvSrc : String :=
+  "#pragma STDC FENV_ACCESS ON\nlong f(void) { return __builtin_expect(1.0, 0); }\n"
+
+/-- As the elaborator before the split (`main-6e0f9ab --emit=decls`). -/
+def expectFenvDecls : String :=
+  "function f external external definition : fn() -> long\n" ++
+  "body f ()\n" ++
+  "  return ((long).fenv f4607182418800017408:double)\n"
+
+def expectFenv : TestCase := asWritten
+    "under FENV_ACCESS, __builtin_expect's conversion of a floating constant is flagged"
+    expectFenvSrc expectFenvDecls fun j =>
+  match (ofKind j "builtinCall")[0]? >>= (field · "lowering") with
+  | some (.obj l) => if field l "fenvAccess" == some (.bool true) then none else some "the lowering's flag"
+  | _ => some "no builtin call"
+
 def genericSrc : String :=
   "int f(int n) { return _Generic(n, long: (char *) \"l\", default: 2, int: n + 1); }\n"
 
@@ -540,6 +665,37 @@ def builtinCalls : TestCase := asWritten "builtin calls are kept as written" bui
   let names := (ofKind j "builtinCall").map (field · "name")
   let want := #["__builtin_expect", "__builtin_strlen", "__builtin_constant_p", "__builtin_inf"]
   if names != want.map (some ∘ Json.str) then some s!"the builtin calls: {names.size}" else none
+
+def nanSrc : String := "double f(void) { return __builtin_nan(\"\") + __builtin_nanf(\"\"); }\n"
+
+def nanPayloads : TestCase := asWritten "the payload strings of __builtin_nan are kept" nanSrc nanDecls fun j =>
+  let calls := ofKind j "builtinCall"
+  let payloads := calls.map fun fs => match field fs "unevaluated" with
+    | some (.arr #[p]) => (objects p).any fun o => field o "kind" == some (Json.str "stringLit")
+    | _ => false
+  if calls.size != 2 then some s!"the builtin calls: {calls.size}"
+  else if payloads.any (!·) then some "a payload string is missing"
+  else none
+
+/-- `encodeChecked` refuses a builtin call's floating constant whose
+format is not its type's, as it refuses a floating constant's. -/
+def builtinFloatFormat : TestCase :=
+  { name := "the typed JSON refuses a builtin call's constant of another format",
+    run := pure <| match typeSource env nanSrc with
+      | .error _ => some "does not type"
+      | .ok t =>
+        let p := t.program
+        let dbl : Ast.QualType := .ofType (.float .double)
+        let call (b : Ast.FloatBits) : TypedSource.Expr :=
+          .mk (.builtinCall "__builtin_nan" #[] #[] (.floatConst b)) dbl .rvalue default {}
+        let withBody (b : Ast.FloatBits) : TypedSource.Program :=
+          { p with functions := p.functions.map fun fd => { fd with body := fd.body.map fun fb =>
+              { fb with body := .block #[] #[.ret (some (call b))] } } }
+        if (TypedSource.JsonCodec.encodeChecked (withBody (.binary64 0x7ff8000000000000))).toOption.isNone then
+          some "a constant of the type's format is refused"
+        else if (TypedSource.JsonCodec.encodeChecked (withBody (.binary32 0x7fc00000))).toOption.isSome then
+          some "a binary32 constant of type double is encoded"
+        else none }
 
 def atomicCompoundSrc : String :=
   "_Atomic int a; _Atomic long double d; int f(int n) { a += n; d *= 2; return a++; }\n"
@@ -614,12 +770,16 @@ def nestedBuiltinsSrc : String :=
   "char *f(long a, char *s) { return __builtin_strchr(__builtin_strchr(s, 1), 2) + " ++
   "__builtin_expect(__builtin_expect(a, 1), 0); }\n"
 
-def nestedBuiltinArgs : TestCase := asWritten "a builtin call's arguments are stored once"
+def nestedBuiltinArgs : TestCase := asWritten "a builtin call's arguments are stored once, with typing's choice"
     nestedBuiltinsSrc nestedBuiltinsDecls fun j =>
   let locals := (objects j).filter fun fs => field fs "kind" == some (.str "local")
   let uses (n : String) := (locals.filter (field · "name" == some (.str n))).size
+  let lowerings := (ofKind j "builtinCall").map fun fs => match field fs "lowering" with
+    | some (.obj l) => field l "kind"
+    | _ => none
   if (ofKind j "builtinCall").size != 4 then some "expected 4 builtin calls"
-  else if (ofKind j "builtinArg").size != 6 then s!"expected 6 argument placeholders, got {(ofKind j "builtinArg").size}"
+  else if lowerings != #["libCall", "libCall", "arg", "arg"].map (some ∘ Json.str) then
+    some "the lowerings are not libCall, libCall, arg, arg"
   else if uses "s" != 1 || uses "a" != 1 then some s!"the parameters are named {uses "s"} and {uses "a"} times"
   else none
 
@@ -639,7 +799,7 @@ example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts
 def suites : List (String × List TestCase) :=
   [("typed source tree", [parens, spans, sizeofOperands, constructs, typedefNames, roundTrip, ownFormat,
       lowers, noLoweringDiagnostics, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
-      traversals, designatedInits, vlaDeclarators, typeofOperands, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, atomicCompounds, atomicBuiltins,
+      traversals, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicBuiltins,
       sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce])]
 
 end LeanCFrontendTests.TypedSourceTests

@@ -4487,6 +4487,19 @@ constructors, with the same fields and meaning, and in addition:
   expression `sizeof` gives (`sizeofType`, or `vlaSizeof` with the
   operand's evaluation where 6.5.3.4p2 needs it), whose type, category and
   position the node has (a `sizeof` of an expression of fixed size);
+- `offsetof (type designators indices value)`: `__builtin_offsetof` as
+  written: the type, each designator resolved (`OffsetofDesignator`: a
+  member, `member name path`, with the composites and member indices
+  that reach it, the anonymous members containing it first, or an index,
+  `index value`, with its value), the typed index expressions in order,
+  and `value`, the offset, a `size_t` constant, whose type, category and
+  position the node has;
+- `typesCompatible (a b aBounds bBounds value)`:
+  `__builtin_types_compatible_p` as written: its two types, the hidden
+  bounds of the variable length array declarators of each (name and size
+  expression, typed, not evaluated; an empty name for a variably modified
+  `typeof` operand), and `value`, the `int` constant 1 or 0, whose
+  type, category and position the node has;
 - `vlaSizeofExpr (operand size evaluate)`: `sizeof` of an expression of
   variable length array type, with the operand as written (typed), the
   size expression (as `vlaSizeof`'s) and whether the operand is evaluated
@@ -4504,14 +4517,21 @@ constructors, with the same fields and meaning, and in addition:
   name, its typed evaluated arguments `args` (none for an atomic builtin,
   whose arguments are in its expansion), the arguments written after them
   that are typed and checked but not evaluated, `unevaluated` (the hint of
-  `__builtin_expect`, the operand of `__builtin_constant_p`, as a generic
-  selection's other associations), and `value`, the expression it lowers
-  to, whose type, category and position the node has. In `value`,
-  `builtinArg i` stands for `args[i]` (the conversion of
-  `__builtin_expect`'s operand, the arguments of the library call), so
-  that each argument is stored once and nested builtin calls cost what
-  they are written as. `Expr.node` looks through the node to `value` with
-  the arguments in place (`Expr.expandArgs`). The builtins the AST has as
+  `__builtin_expect`, the operand of `__builtin_constant_p`, the payload
+  string of `__builtin_nan` and its variants, as a generic selection's
+  other associations), and `lowering`, what typing chose that it lowers
+  to (`BuiltinLowering`): `arg`, the first argument, possibly converted
+  (`conv`, with the conversion's kind and flags, `__builtin_expect`'s);
+  `intConst` and `floatConst`, a constant; `libCall`, the call of the
+  library function `fn` (a reference to it) with the arguments, `declared` being the type
+  of its declaration and `called` the builtin's prototype (through a
+  pointer to `called` when `declared` has none); and `expansion`, the
+  expression typing made (the atomic builtins). Lowering builds the
+  expression, of the node's type, category and position, from the choice
+  and the arguments (`lowerBuiltin`, as `Expr.builtinValue` builds it for
+  `Expr.node`, which looks through the node to it). Each argument is
+  stored once, and nested builtin calls cost what they are written as.
+  The builtins the AST has as
   `builtin` nodes keep that node, which has the name as written;
 - `atomicCompound (op lhs rhs value)`: a compound assignment (`op` is
   `"+="` and the like) or an increment or decrement (`"++x"`, `"--x"`,
@@ -4576,8 +4596,12 @@ constructors, with the same fields and meaning, and in addition:
   of variably modified type (C23 6.7.2.5p2), among the bounds of the
   declaration or type name it is in, in order: the operand as written
   (typed, without lvalue conversion or decay) and `value`, `(void)
-  operand`. An operand of `typeof` that is not evaluated has no node: its
-  type is the declared type's.
+  operand`. An operand of `typeof` that is not evaluated (of a type that
+  is not variably modified, or that only names an object or designates
+  through a null pointer constant) is kept, typed, in the
+  `typeofOperands` of the function body it is written in, or of the
+  program when it is written outside a function body (at file scope, in
+  a member or in a parameter list), in source order; lowering drops it;
   The hidden bounds (`__vla_bound`) are named, and declared as locals of
   the function, by typing, as every automatic object is (they share the
   fresh-name counter).
@@ -4603,9 +4627,9 @@ operand's span.
 `lower` is total and structural (`TypedSource.Expr.toAst` and the
 functions beside it, which read the program's composite table,
 `LowerCtx`): each node becomes the AST node of the same name; a
-`paren` node becomes its operand, a `sizeofExpr` node its `value`, a
-`generic` node its selected expression, a `builtinCall` and an
-`atomicCompound` their `value`, and a
+`paren` node becomes its operand, a `sizeofExpr`, `offsetof` or
+`typesCompatible` node its `value`, a `generic` node its selected expression, a `builtinCall` what its
+`lowering` gives, an `atomicCompound` its `value`, and a
 `vlaSizeofExpr` node `vlaSizeof` of its size, after a comma that
 evaluates the operand (converted to `void`) when `evaluate` is set.
 
@@ -4688,7 +4712,15 @@ which `tests/json/run.sh` checks is up to date):
   compound literal of an AST expression that typing reads back,
   `Expr.ofAst`, which lowering keeps in order);
 - the kind `builtinCall`, with members `name`, `args`, `unevaluated` and
-  `value`, and the kind `builtinArg`, with member `index`;
+  `lowering`, an object of `kind` `arg`, `conv` (with `convKind`,
+  `fromCast` and `fenvAccess`), `intConst` (with `value`), `floatConst`
+  (with `bits`), `libCall` (with `fn`, a variable reference, `declared` and `called`) or
+  `expansion` (with `value`);
+- the kind `offsetof`, with members `operand` (the type), `designators`
+  (each `kind` `member` with `name` and `path`, of `composite` and
+  `index`, or `kind` `index` with `value`), `indices` and `value`, and
+  the kind `typesCompatible`, with members `a`, `b`, `aBounds` and
+  `bBounds` (each an array of `bound` and `size`) and `value`;
 - the kind `atomicCompound`, with members `op`, `lhs`, `rhs` (`null` for
   `++` and `--`) and `value`;
 - the kind `generic`, with members `control`, `associations` (each with
@@ -4710,7 +4742,10 @@ which `tests/json/run.sh` checks is up to date):
   differs from the built-in target of its name in some fact
   (`Target.sameFacts`, as `Env.toJson` refuses such an environment);
 - `earlyAtomics: true` when it is set, absent otherwise;
-- `sourceOnly` as the last member when the source-only storage is not
+- `typeofOperands`, an array of expressions, in a function body after
+  `body` and in the program after the typed static initialisers, when
+  not empty;
+- `sourceOnly`, after them, when the source-only storage is not
   empty: an object of `composites`, `enums`, `strings`, `globals`,
   `globalInits` (aligned with `globals`), `functions` and `locals`, in the
   AST's encodings; a type entry may name a composite or enumeration from

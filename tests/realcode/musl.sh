@@ -183,6 +183,11 @@ units musl-crt "$M" "$o" c99 lib "${flags[@]}" -DCRT -- crt/crt1.c
 units musl-generic "$M" "$o/generic" c99 lib "${flags[@]}" -- "${generic_in[@]}"
 [ $units_ok = 1 ] || musl_ok=0
 
+if [ -n "${STAGED_HASHES:-}" ]; then
+  staged_hash_excluded musl-excluded "$M" c99 "${flags[@]}" -- "${excluded[@]}"
+  staged_finish musl.sh
+fi
+
 # excluded FILE FLAGS...: the frontend's diagnostics of an excluded file (for
 # excluded.py), and GCC's object of it.
 excluded_unit() {

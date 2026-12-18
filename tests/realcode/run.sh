@@ -148,16 +148,19 @@ if fetch sqlite-amalgamation-3470200.zip https://www.sqlite.org/2024/sqlite-amal
     fi
   fi
   # PLAN.md, Testing 11: under 2 seconds and 1 GB (here including
-  # probing the host compiler and preprocessing).
-  echo -n "sqlite3.c budget: "
-  python3 -I "$ROOT/tests/perf/budget.py" 2 1024 \
-    "$BIN" -std=gnu17 -w "$d/sqlite3.c" || fail=1
-  # The same, writing the JSON encoding (48 MB). This budget is ours, not
-  # PLAN.md's: about 1.3 times the summary run's time on CI runners, with
-  # headroom for the slower ones.
-  echo -n "sqlite3.c budget with --emit=json: "
-  python3 -I "$ROOT/tests/perf/budget.py" 3 1024 \
-    "$BIN" -std=gnu17 -w --emit=json -o "$work/sqlite3.json" "$d/sqlite3.c" || fail=1
+  # probing the host compiler and preprocessing). Not when hashing for
+  # the staged oracle.
+  if [ -z "${STAGED_HASHES:-}" ]; then
+    echo -n "sqlite3.c budget: "
+    python3 -I "$ROOT/tests/perf/budget.py" 2 1024 \
+      "$BIN" -std=gnu17 -w "$d/sqlite3.c" || fail=1
+    # The same, writing the JSON encoding (48 MB). This budget is ours, not
+    # PLAN.md's: about 1.3 times the summary run's time on CI runners, with
+    # headroom for the slower ones.
+    echo -n "sqlite3.c budget with --emit=json: "
+    python3 -I "$ROOT/tests/perf/budget.py" 3 1024 \
+      "$BIN" -std=gnu17 -w --emit=json -o "$work/sqlite3.json" "$d/sqlite3.c" || fail=1
+  fi
 else fail=1; fi
 
 # c-testsuite single-exec tests (MIT; some cases are LGPL, from TinyCC:
@@ -176,5 +179,6 @@ if fetch "c-testsuite-$CTS.tar.gz" "https://github.com/c-testsuite/c-testsuite/a
   [ $units_ok = 1 ] && echo "ok c-testsuite: every program prints its expected output and exits with 0, built from --emit=c and from the original"
 else fail=1; fi
 
+[ -n "${STAGED_HASHES:-}" ] && staged_finish run.sh
 [ $fail = 0 ] && echo "real code: all passed"
 exit $fail

@@ -50,6 +50,18 @@ def Span.first (s : Span) : Nat := s.packed / 2 ^ 32
 /-- The index of the construct's last token. -/
 def Span.last (s : Span) : Nat := s.packed % 2 ^ 32
 
+/-- A designator of `__builtin_offsetof` as written, resolved
+(`ExprNode.offsetof`). -/
+inductive OffsetofDesignator where
+  /-- `.name` (or the first, `name`): the member `name`, reached through
+  the members `path`, each a composite and a member index, the anonymous
+  members containing it first. -/
+  | member (name : String) (path : Array (Nat × Nat))
+  /-- `[e]`: an index of value `value`, whose expression is the next of
+  the node's `indices`. -/
+  | index (value : Int)
+  deriving Repr, Inhabited, BEq
+
 mutual
 
 /-- A typed expression: its node, type, value category and position (as
@@ -58,6 +70,29 @@ mutual
 conversion, takes its operand's). -/
 inductive Expr where
   | mk (node : ExprNode) (ty : QualType) (cat : ValueCat) (loc : SrcPos) (span : Span)
+  deriving Repr, BEq
+
+/-- What a builtin call (`ExprNode.builtinCall`) lowers to, as typing
+chose it; lowering builds the expression (`Expr.builtinValue`), of the
+node's type, category and position, from it and the call's arguments. -/
+inductive BuiltinLowering where
+  /-- The first argument, or (`some (kind, fromCast, fenvAccess)`) its
+  conversion `conv kind` to the node's type (`__builtin_expect`, to
+  `long`). -/
+  | arg (conv : Option (ConvKind × Bool × Bool))
+  /-- The integer constant `value` (`__builtin_constant_p`). -/
+  | intConst (value : Int)
+  /-- The floating constant `bits` (`__builtin_inf`, `__builtin_nan` and
+  their variants). -/
+  | floatConst (bits : FloatBits)
+  /-- A call, with the arguments, of the library function `fn`, whose
+  declaration has the type `declared`, with the builtin's prototype
+  `called`; through a pointer to `called` when `declared` has no
+  prototype, so that the arguments are passed as its parameters (the
+  libc string and memory builtins and the object size checking ones). -/
+  | libCall (fn : VarRef) (declared called : FunType)
+  /-- The expression typing made, `value` (the atomic builtins). -/
+  | expansion (value : Expr)
   deriving Repr, BEq
 
 /-- The nodes of `Ast.ExprNode`, with the same meaning, and the source
@@ -72,6 +107,19 @@ inductive ExprNode where
   the run costs no more than one pair (`Expr.paren`). Lowering drops it. -/
   | paren (e : Expr) (inner : Nat)
   | sizeofExpr (operand value : Expr)
+  /-- `__builtin_offsetof (type, designators)` as written: the type, the
+  designators resolved, the typed index expressions of the `index`
+  designators in order, and `value`, the offset as a constant of type
+  `size_t`, whose type, category and position the node has. Lowering
+  gives `value`. -/
+  | offsetof (type : QualType) (designators : Array OffsetofDesignator) (indices : Array Expr) (value : Expr)
+  /-- `__builtin_types_compatible_p (a, b)` as written: the two types, the
+  hidden bounds of the variable length array declarators of each (each
+  bound's name and its size expression, typed and not evaluated; an empty
+  name for the operand of a `typeof` of variably modified type), and
+  `value`, the result, the `int` constant 1 or 0, whose type, category and
+  position the node has. Lowering gives `value`. -/
+  | typesCompatible (a b : QualType) (aBounds bBounds : Array (String × Expr)) (value : Expr)
   /-- A generic selection (C11 6.5.1.1) as written: the controlling
   expression (typed, without lvalue conversion, not evaluated), the
   selected association's expression `selected`, whose type, category and
@@ -87,15 +135,15 @@ inductive ExprNode where
   operation), as written: its evaluated arguments `args`, typed; the
   arguments written after them that are typed and checked but not
   evaluated, `unevaluated` (the hint of `__builtin_expect`, the operand of
-  `__builtin_constant_p`, as a generic selection's other associations);
-  and `value`, the expression it lowers to, whose type, category and
-  position the node has, in which `builtinArg i` stands for `args[i]`, so
-  that each argument is stored once. An atomic builtin has no arguments
-  here: they are in `value`. Lowering, and `Expr.node`, see `value` with
-  the arguments in place (`expandArgs`). -/
-  | builtinCall (name : String) (args unevaluated : Array Expr) (value : Expr)
-  /-- In the `value` of a `builtinCall`, its evaluated argument `index`. -/
-  | builtinArg (index : Nat)
+  `__builtin_constant_p`, the payload string of `__builtin_nan` and its
+  variants, as a generic selection's other associations);
+  and what typing chose that it lowers to, `lowering`
+  (`BuiltinLowering`), from which lowering builds the expression
+  (`Expr.builtinValue`), whose type, category and position are the
+  node's. Each argument is stored once. An atomic builtin has no
+  arguments here: they are in its expansion. Lowering, and `Expr.node`,
+  see that expression. -/
+  | builtinCall (name : String) (args unevaluated : Array Expr) (lowering : BuiltinLowering)
   /-- A compound assignment (`op` is `"+="` and the like) or an increment
   or decrement (`"++x"`, `"--x"`, `"x++"`, `"x--"`) of an atomic object,
   as written (C11 6.5.16.2p3, 6.5.2.4p2): the object `lhs` and the operand
@@ -300,30 +348,41 @@ def cat : Expr → ValueCat | .mk _ _ c _ _ => c
 def loc : Expr → SrcPos | .mk _ _ _ l _ => l
 def span : Expr → Span | .mk _ _ _ _ s => s
 
-/-- The `value` of a builtin call with the evaluated arguments `args` in
-place of its `builtinArg` nodes, which are at most a call's arguments
-below the root, below a conversion (what typing builds,
-`ExprNode.builtinCall`). -/
-def expandArgs (args : Array Expr) (v : Expr) : Expr :=
-  let arg (x : Expr) : Expr := match x with
-    | .mk (.builtinArg i) .. => args[i]?.getD x
-    | _ => x
-  match v with
-  | .mk (.conv k x f fa) t c l s => .mk (.conv k (arg x) f fa) t c l s
-  | .mk (.call fn xs ft) t c l s => .mk (.call fn (xs.map arg) ft) t c l s
-  | x => arg x
+/-- The expression a builtin call with the evaluated arguments `args`,
+of type `ty`, category `cat`, position `loc` and span `span`, lowers to,
+for typing's choice `l` (`ExprNode.builtinCall`). For `arg none`, the
+first argument itself. -/
+def builtinValue (l : BuiltinLowering) (args : Array Expr) (ty : QualType) (cat : ValueCat)
+    (loc : SrcPos) (span : Span) : Expr :=
+  match l with
+  | .arg none => args[0]?.getD (.mk (.intConst 0) ty cat loc span)
+  | .arg (some (k, f, fa)) =>
+    .mk (.conv k (args[0]?.getD (.mk (.intConst 0) ty cat loc span)) f fa) ty cat loc span
+  | .intConst v => .mk (.intConst v) ty cat loc span
+  | .floatConst b => .mk (.floatConst b) ty cat loc span
+  | .libCall fn declared called =>
+    let fty : QualType := .ofType (.function declared)
+    let fe : Expr := .mk (.conv .functionDecay (.mk (.var fn) fty .lvalue loc {}) false false)
+      (.ofType (.pointer fty)) .rvalue loc {}
+    let fe := if declared.prototyped then fe else
+      .mk (.conv .pointerToPointer fe true false) (.ofType (.pointer (.ofType (.function called)))) .rvalue loc {}
+    .mk (.call fe args (if declared.prototyped then declared else called)) ty cat loc span
+  | .expansion v => v
 
 /-- The expression inside any parentheses, the value of a `sizeof`
-expression, the selected association of a generic selection and the value
-of a builtin call (with its arguments in place, `expandArgs`) or atomic
-compound assignment: what the elaborator sees (`node`). -/
+expression, of `__builtin_offsetof` and of `__builtin_types_compatible_p`,
+the selected association of a generic selection, what a builtin call
+lowers to (`builtinValue`) and the value of an atomic compound
+assignment: what the elaborator sees (`node`). -/
 def unparen : Expr → Expr
   | .mk (.paren x _) _ _ _ _ => x.unparen
   | .mk (.sizeofExpr _ v) _ _ _ _ => v.unparen
+  | .mk (.offsetof _ _ _ v) _ _ _ _ => v.unparen
+  | .mk (.typesCompatible _ _ _ _ v) _ _ _ _ => v.unparen
   | .mk (.generic _ x _ _ _) _ _ _ _ => x.unparen
-  | e@(.mk (.builtinCall _ as _ (.mk (.builtinArg i) ..)) _ _ _ _) =>
-    if h : i < as.size then as[i].unparen else e
-  | .mk (.builtinCall _ as _ v) _ _ _ _ => expandArgs as v
+  | e@(.mk (.builtinCall _ as _ (.arg none)) _ _ _ _) =>
+    if h : 0 < as.size then as[0].unparen else e
+  | .mk (.builtinCall _ as _ l) t c loc s => builtinValue l as t c loc s
   | .mk (.atomicCompound _ _ _ v) _ _ _ _ => v.unparen
   | e => e
 termination_by e => sizeOf e
@@ -331,14 +390,15 @@ decreasing_by
   all_goals simp_wf
   all_goals first
     | omega
-    | (have := Array.sizeOf_getElem as i h; omega)
+    | (have := Array.sizeOf_getElem as 0 h; omega)
 
 /-- The node inside any parentheses: what the expression is, for the
 elaborator, which looks through `paren` nodes (`(e)` is `e` as a value, an
 lvalue, a function designator and a null pointer constant). -/
 @[inline] def node (e : Expr) : ExprNode :=
   match e.rawNode with
-  | .paren .. | .sizeofExpr .. | .generic .. | .builtinCall .. | .atomicCompound .. => e.unparen.rawNode
+  | .paren .. | .sizeofExpr .. | .offsetof .. | .typesCompatible .. | .generic .. | .builtinCall ..
+  | .atomicCompound .. => e.unparen.rawNode
   | n => n
 
 /-- `e` with the span `s`. -/
@@ -390,6 +450,12 @@ structure FunctionBody where
   locals : Array LocalVar
   knr : Bool := false
   body : Stmt
+  /-- The operands of `typeof` written in the definition's body (its
+  declarations and type names, an old-style definition's parameter
+  declarations too) that are not evaluated, typed, in source order. They
+  give their types only, and lowering drops them. (A variably modified
+  operand that is evaluated is the statement `typeofOperand`.) -/
+  typeofOperands : Array Expr := #[]
   deriving Repr, Inhabited, BEq
 
 /-- As `Ast.FunctionDecl`, with a typed body. -/
@@ -472,6 +538,10 @@ structure Program where
   /-- What typing made for expressions checked but not evaluated
   (`SourceOnly`). -/
   sourceOnly : SourceOnly := {}
+  /-- The operands of `typeof` written outside function bodies (at file
+  scope, in members, in parameter lists) that are not evaluated, typed, in
+  source order (as `FunctionBody.typeofOperands`). -/
+  typeofOperands : Array Expr := #[]
   deriving Inhabited
 
 end LeanCFrontend.TypedSource

@@ -1326,7 +1326,12 @@ requirement `hardwarefloat`).
   object as the statement `vlaObject`, whose size lowering computes, and
   the bounds of a type name with its expression, `vmTypeName`, which
   lowering makes `vlaBoundExpr`s); the evaluated operand of a `typeof`
-  of variably modified type is kept as written (`typeofOperand`); a
+  of variably modified type is kept as written (`typeofOperand`), and
+  every other operand of `typeof`, not evaluated, is kept typed in the
+  `typeofOperands` of its function body or of the program;
+  `__builtin_offsetof` and `__builtin_types_compatible_p` are the nodes
+  `offsetof` (the type, the designators resolved, the index expressions
+  and the offset) and `typesCompatible` (the two types and the result); a
   `_Generic` selection is a `generic` node with its controlling
   expression and every association, typed; a block-scope typedef
   declaration is the statement `typedef`, which lowering removes; the
@@ -1334,14 +1339,17 @@ requirement `hardwarefloat`).
   `__initv` temporaries by lowering (typing reserves them, `temps`); a
   call of a builtin that the AST has as another node (`__builtin_expect`,
   `__builtin_constant_p`, the constants, the library builtins) is a
-  `builtinCall` node with its name, arguments (each stored once: the
-  value refers to them by `builtinArg`) and what it lowers to; a
+  `builtinCall` node with its name, arguments (each stored once) and what
+  typing chose that it lowers to (the argument or its conversion, a
+  constant, the library function called), from which lowering builds the
+  AST; a
   compound assignment, increment or decrement of an atomic object is an
   `atomicCompound` node with the operator, its operands and the
   read-modify-write typing made of it; an atomic builtin call is a
   `builtinCall` node with its name and typing's expansion. What typing
   makes for the expressions it checks but does not evaluate (a generic
-  selection's other associations, the operand of `__builtin_constant_p`:
+  selection's other associations, the operand of `__builtin_constant_p`,
+  the payload string of `__builtin_nan`:
   composites, enumerations, strings, objects, functions and automatic
   objects) is kept in the tree's source-only storage
   (`Program.sourceOnly`, composite and enumeration ids from 2^32, names of
