@@ -35,10 +35,12 @@ in Lean*):
   it. With `--text`, `check` prints the text it hashes instead of its
   SHA-256.
 
-* `lean-cfront-embed headers --out DIR` writes the files of the root
-  `frontend` (`Pinned.frontendHeaders`, the bytes the pinned host serves)
-  into `DIR`, which must not exist or be empty, and prints one line per
-  file, its SHA-256, two spaces and its name (as `sha256sum` does), the
+* `lean-cfront-embed headers [--minimal-math] --out DIR` writes the files
+  of the root `frontend` (`Pinned.frontendHeadersFor`, the bytes the pinned
+  host serves, for a manifest with `"minimalMath": true` under
+  `--minimal-math`) into `DIR`, which must not exist or be empty, and
+  prints one line per file, its SHA-256, two spaces and its name (as
+  `sha256sum` does), the
   digests a record's read events of `frontend/NAME` have (#248). A C
   compiler run with `-nostdinc` and `DIR` where the manifest's search list
   has `frontend` compiles exactly the headers the frontend elaborated.
@@ -64,7 +66,7 @@ toolchain root; `update`, run by hand through `lake exe`, defaults to
 open LeanCFrontend
 
 def usage : String :=
-  "usage: lean-cfront-embed update [--sysroot DIR] MANIFEST FILE...\n       lean-cfront-embed update-inline FILE.lean...\n       lean-cfront-embed check [--sysroot DIR] [--text] MANIFEST...\n       lean-cfront-embed headers --out DIR\n       lean-cfront-embed predefines MANIFEST"
+  "usage: lean-cfront-embed update [--sysroot DIR] MANIFEST FILE...\n       lean-cfront-embed update-inline FILE.lean...\n       lean-cfront-embed check [--sysroot DIR] [--text] MANIFEST...\n       lean-cfront-embed headers [--minimal-math] --out DIR\n       lean-cfront-embed predefines MANIFEST"
 
 def loadOrFail (m : String) (sysroot : Option String) : IO Pinned.Loaded := do
   match ← Pinned.load m sysroot with
@@ -167,8 +169,8 @@ def predefines (manifest : String) : IO UInt32 := do
   | .ok s => IO.print s; return 0
   | .error e => IO.eprintln s!"lean-cfront-embed: {e}"; return 1
 
-def headers (dir : String) : IO UInt32 := do
-  match ← Pinned.writeFrontendHeaders dir with
+def headers (dir : String) (minimal : Bool := false) : IO UInt32 := do
+  match ← Pinned.writeFrontendHeaders dir minimal with
   | .error e => IO.eprintln s!"lean-cfront-embed: {e}"; return 1
   | .ok fs =>
     for (n, h) in fs do IO.println s!"{h}  {n}"
@@ -189,6 +191,9 @@ def main (args : List String) : IO UInt32 := do
     | ["headers", "--out", d] =>
       if sysroot.isSome then do IO.eprintln usage; return 2
       headers d
+    | ["headers", "--minimal-math", "--out", d] =>
+      if sysroot.isSome then do IO.eprintln usage; return 2
+      headers d (minimal := true)
     | ["predefines", m] =>
       if sysroot.isSome then do IO.eprintln usage; return 2
       predefines m

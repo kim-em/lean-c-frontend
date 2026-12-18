@@ -15,6 +15,8 @@
 #   - the layout and static data cross-checks (tests/layout/crosscheck.py,
 #     tests/staticdata/crosscheck.py) on progs/*.c, against
 #     gcc -mlong-double-64;
+#   - the minimal <math.h> (--minimal-math, #296): isnan and signbit on
+#     the binary64 long double, NaNs too, against gcc -mlong-double-64;
 #   - the must-fail programs fail/*.c (first line `/* expect: ID */`):
 #     long double _Complex values, however they arise, are rejected with ID;
 #   - the external preprocessor with GCC itself (no wrapper): the probes and
@@ -166,6 +168,38 @@ for p in "$ROOT"/tests/ldbl64/fail/*.c; do
   if fe "$p" > /dev/null 2> "$WORK/err"; then bad "fail/$n: accepted"
   elif grep -q "\[$id\]" "$WORK/err" && ! grep -q "internal" "$WORK/err"; then ok
   else bad "fail/$n: not $id: $(head -1 "$WORK/err")"; fi
+done
+
+# The minimal <math.h> (#296) on the binary64 long double, against
+# gcc -mlong-double-64's builtins (glibc's macros): isnan and signbit of
+# NaNs (tests/emitc/progs/minimal_math_nan.c, whose payloads the
+# interpreter does not read) through the --emit=c output, and of the other
+# values (tests/interp/progs/minimal_math.c) through the --emit=c output
+# and the interpreter. The output defines the header's binary64 long double
+# functions, so it used the minimal header.
+for p in "$ROOT"/tests/emitc/progs/minimal_math_nan.c "$ROOT"/tests/interp/progs/minimal_math.c; do
+  n=$(basename "$p")
+  if ! "$GCC" -mlong-double-64 -O0 -w -o "$WORK/mo" "$p" 2> "$WORK/err"; then
+    bad "$n: gcc -mlong-double-64 rejects it: $(head -1 "$WORK/err")"; continue
+  fi
+  st=$("${RUNPROG[@]}" "$WORK/mo" "$WORK/mo.out")
+  if ! fe --minimal-math --emit=c -o "$WORK/me.c" "$p" 2> "$WORK/err"; then
+    bad "$n: --minimal-math --emit=c: $(head -1 "$WORK/err")"; continue
+  fi
+  if grep -q '__lean_cfront_isnanl' "$WORK/me.c" && grep -q '__lean_cfront_signbitl' "$WORK/me.c" &&
+      ! grep -q 'FENV' "$WORK/me.c"; then ok
+  else bad "$n: the --emit=c output lacks the minimal header's long double functions"; fi
+  if ! "$GCC" -mlong-double-64 -O0 -w -o "$WORK/me" "$WORK/me.c" 2> "$WORK/err"; then
+    bad "$n: gcc -mlong-double-64 rejects the --emit=c output: $(head -1 "$WORK/err")"; continue
+  fi
+  est=$("${RUNPROG[@]}" "$WORK/me" "$WORK/me.out")
+  if [ "$est" = "$st" ] && cmp -s "$WORK/mo.out" "$WORK/me.out"; then ok
+  else bad "$n: the --emit=c output gives $est, GCC $st (or stdout differs)"; diff "$WORK/mo.out" "$WORK/me.out" | head -5; fi
+  if [ "$n" = minimal_math.c ]; then
+    timeout 300 "$BIN" -mlong-double-64 --cc="$GCC" -w --minimal-math --run "$p" > "$WORK/run.out" 2> "$WORK/run.err"
+    if d=$("${CMP[@]}" prog "$WORK/run.out" "$WORK/mo.out" "$st"); then ok
+    else bad "$n: interpreter: $d"; head -3 "$WORK/run.err"; fi
+  fi
 done
 
 # The external preprocessor with GCC itself: the target's -mlong-double-64

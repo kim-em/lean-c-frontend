@@ -152,6 +152,10 @@ options:
   --elementwise-builtins  accept Clang's __builtin_elementwise_{minimum,maximum,
                           minimumnum,maximumnum} on float and double, and say so
                           through __has_builtin (docs/AST.md, Builtins)
+  --minimal-math          the minimal <math.h>: isnan and signbit only, on
+                          functions that test the bits, with no pragma and no
+                          builtin; glibc's definitions of the other macros
+                          (docs/PREPROCESSING.md, The frontend's headers)
   --print-cpp-command     print the external preprocessor command and exit
   --print-cpp-env         print the probed preprocessing environment and exit
   --version, --help
@@ -253,6 +257,8 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
     else if a == "-w" then parseArgs rest (withOpts fun o => { o with noWarnings := true })
     else if a == "--elementwise-builtins" then
       parseArgs rest (withOpts fun o => { o with elementwiseBuiltins := true })
+    else if a == "--minimal-math" then
+      parseArgs rest (withOpts fun o => { o with minimalMath := true })
     else if a.startsWith "--reject=" then
       match Profile.parseNames (value "--reject=") with
       | .ok fs => parseArgs rest (withOpts fun o => { o with profile := o.profile.add fs })
@@ -520,7 +526,10 @@ def main (args : List String) : IO UInt32 := do
   | .printCppEnv => IO.print env.env.describe; return 0
   | .printCppCommand =>
     let file := cfg.files[0]?.getD "file.c"
-    IO.println (ExternalCpp.cppCommandLine (← env.env.forRun) cfg.opts file); return 0
+    match ← env.env.forRunWith cfg.opts.minimalMath (write := true) with
+    | .ok e => IO.println (ExternalCpp.cppCommandLine e cfg.opts file); return 0
+    | .error e =>
+      printDiagnostics cfg #[Diagnostic.error "cpp.frontend-headers" e]; return 1
   | _ => pure ()
   if cfg.emit == .run && cfg.files.size > 1 && cfg.action != .preprocess then
     return ← runLinked env cfg

@@ -119,9 +119,12 @@ check() {  # check <file> <program|object>
   name=$(basename "$f" .c)
   std=$(head -1 "$f" | sed -n 's|.*lean-cfront: -std=\([a-z0-9]*\).*|\1|p'); std=${std:-gnu17}
   gstd=$(gccstd "$std"); ostd=$(origstd "$std")
-  # `--no-check` on the first line: the frontend runs without the checker.
+  # `--no-check` on the first line: the frontend runs without the checker;
+  # `--minimal-math` there: with the minimal <math.h> (its --emit=c output,
+  # which has no #include, needs nothing).
   local xfe="$WORK/fe"; fx=()
   if head -1 "$f" | grep -q -- '--no-check'; then fx=(--no-check); xfe="$WORK/fe-nc"; fi
+  if head -1 "$f" | grep -q -- '--minimal-math'; then fx+=(--minimal-math); fi
   if [ "$gstd" = gnu2x ] && [ "$gccmajor" -lt 13 ]; then skipped=$((skipped+1)); return; fi
   # `emitc-needs-gcc: N` on the first two lines: an older GCC lacks a
   # builtin it uses (`__builtin_dynamic_object_size` is GCC 12's).

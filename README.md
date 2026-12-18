@@ -68,7 +68,9 @@ Options: `-I/-D/-U/-include`, `-E`, `-o`, `-std=c11|c17|c23|gnu11|gnu17|gnu23`,
 `--no-check`, `-w`, `--reject=CLASS,...` (an elaboration profile:
 `docs/INTERFACE.md`, *Elaboration profiles*) and `--elementwise-builtins`
 (Clang's `__builtin_elementwise_{minimum,maximum,minimumnum,maximumnum}`
-on `float` and `double`, which `lean.h` uses: `docs/AST.md`, *Builtins*). The exit status is 0 on
+on `float` and `double`, which `lean.h` uses: `docs/AST.md`, *Builtins*), and `--minimal-math`
+(a `<math.h>` with `isnan` and `signbit` alone, on functions that read the bits, with no pragma
+and no builtin: `docs/PREPROCESSING.md`, *The frontend's headers*). The exit status is 0 on
 success and 1 on errors. From Lean, `LeanCFrontend.elaborate` is the pure
 entry point (`docs/INTERFACE.md`, *The Lean API*).
 Test aids: `--emit=parse`, `--emit=layout` and `--emit=data` (the syntax

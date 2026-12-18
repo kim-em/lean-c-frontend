@@ -26,7 +26,10 @@ compiler's own search list (as a compiler's builtin headers are).
   has none (GCC 11, Clang 15).
 * `<math.h>`: glibc's, with the classification and comparison macros on
   functions written in C (glibc's use GCC builtins, and calls of `long
-  double` functions for every argument type).
+  double` functions for every argument type); or, with the setting
+  `Env.minimalMath` (`--minimal-math`), its minimal version (`mathMinimal`,
+  in the header set `headersFor true`): glibc's with `isnan` and `signbit`
+  alone, on functions that read the bits, with no pragma and no builtin.
 * `<tgmath.h>`: glibc's version needs either `__builtin_tgmath` (GCC 8 and
   later), or a GNU C version that also makes glibc declare `_Float128`,
   neither of which this frontend accepts. This one is written from C11 7.25
@@ -625,6 +628,137 @@ static inline int __lean_cfront_islessgreaterl2 (long double __x, long double __
 #endif
 "##
 
+/-- The text of the minimal `<math.h>` (`headersFor true`, the setting
+`Env.minimalMath`): glibc's, with `isnan` and `signbit` alone defined here,
+on functions that read the bits of the argument, with no pragma and no
+builtin. -/
+def mathMinimal : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+   Released under the Apache License 2.0, see the file LICENSE. */
+
+/* The minimal <math.h> for CFrontend, served in place of the full one with
+   the setting minimalMath (--minimal-math, or the manifest member
+   "minimalMath"), under which the frontend also predefines
+   __LEAN_C_FRONTEND_MINIMAL_MATH__ (1): glibc's <math.h>, with only isnan
+   and signbit (C11 7.12.3.4 and 7.12.3.6) defined here, each a generic
+   selection (C11 6.5.1.1) of a function that reads the bits of its
+   argument through a union (C11 6.5.2.3), with no pragma, no builtin and
+   no floating-point operation, so it raises no floating-point exception
+   and no rounding mode changes it. isnan is 1 for every NaN, quiet or
+   signalling, of either sign and any payload, and 0 otherwise; signbit is
+   the sign bit, of zeros and NaNs too (C11 7.12.3.6), as GCC's builtins
+   give them. Each reads the byte that holds the sign and the exponent's
+   high bits first, and signbit reads only it, so the bytes of a NaN's
+   payload are read only by isnan, and only when those bits are all ones.
+
+   Everything else is glibc's <math.h>. For this frontend, which presents
+   itself as GCC 4.2.1, glibc defines fpclassify, isfinite, isinf and
+   isnormal as calls of its own functions (__fpclassifyf, __fpclassify,
+   __fpclassifyl, __finite..., __isinf...), chosen by sizeof (the long
+   double one names its argument converted to long double, which a profile
+   that rejects long double rejects), and the comparison macros (isgreater
+   and the rest) as GCC builtins, which the frontend rejects
+   (docs/PREPROCESSING.md, The frontend's headers). */
+
+#include_next <math.h>
+
+#ifndef __LEAN_CFRONT_MATH_H
+#define __LEAN_CFRONT_MATH_H 1
+
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#define __lean_cfront_top(N) ((N) - 1)
+#else
+#define __lean_cfront_top(N) 0
+#endif
+static inline int __lean_cfront_isnanf (float __x) {
+  union { float __f; unsigned int __u; unsigned char __c[4]; } __v = { __x };
+  return (__v.__c[__lean_cfront_top (4)] & 0x7fu) == 0x7fu
+    && (__v.__u & 0x7fffffffu) > 0x7f800000u;
+}
+static inline int __lean_cfront_isnan (double __x) {
+  union { double __f; unsigned long long __u; unsigned char __c[8]; } __v = { __x };
+  return (__v.__c[__lean_cfront_top (8)] & 0x7fu) == 0x7fu
+    && (__v.__u & 0x7fffffffffffffffull) > 0x7ff0000000000000ull;
+}
+static inline int __lean_cfront_signbitf (float __x) {
+  union { float __f; unsigned char __c[4]; } __v = { __x };
+  return __v.__c[__lean_cfront_top (4)] >> 7;
+}
+static inline int __lean_cfront_signbit (double __x) {
+  union { double __f; unsigned char __c[8]; } __v = { __x };
+  return __v.__c[__lean_cfront_top (8)] >> 7;
+}
+#if defined __LEAN_C_FRONTEND_NO_LONG_DOUBLE__
+/* A profile that rejects long double: no long double value reaches the
+   macros, which have no long double association (as in the full <math.h>). */
+#define __lean_cfront_min(F, X) \
+  _Generic ((X), float: __lean_cfront_##F##f, default: __lean_cfront_##F) ((X))
+#elif __LDBL_MANT_DIG__ == 53 || ((__LDBL_MANT_DIG__ == 64 || __LDBL_MANT_DIG__ == 113) \
+    && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+#if __LDBL_MANT_DIG__ == 53
+/* A binary64 long double (x86_64-linux-ldbl64): double's encoding. */
+static inline int __lean_cfront_isnanl (long double __x) {
+  union { long double __f; unsigned long long __u; unsigned char __c[8]; } __v = { __x };
+  return (__v.__c[__lean_cfront_top (8)] & 0x7fu) == 0x7fu
+    && (__v.__u & 0x7fffffffffffffffull) > 0x7ff0000000000000ull;
+}
+static inline int __lean_cfront_signbitl (long double __x) {
+  union { long double __f; unsigned char __c[8]; } __v = { __x };
+  return __v.__c[__lean_cfront_top (8)] >> 7;
+}
+#elif __LDBL_MANT_DIG__ == 64
+/* The x87 extended format (x86_64-linux): bytes 0 to 7 hold the
+   significand, with its explicit integer bit (bit 63), and bytes 8 and 9
+   the exponent and the sign; bytes 10 to 15 are padding, never read. An
+   exponent of all ones is an infinity when the significand is the
+   integer bit alone, and otherwise a NaN or an encoding that no operation
+   produces (a pseudo-NaN or a pseudo-infinity, integer bit clear); a
+   nonzero exponent with the integer bit clear (an unnormal) is such an
+   encoding too. They compare unordered, so they are classified as NaNs,
+   as GCC's comparisons see them (and the full <math.h> does); a
+   pseudo-denormal (exponent zero, integer bit set) has the value of a
+   number. */
+static inline int __lean_cfront_isnanl (long double __x) {
+  union { long double __f; unsigned long long __m; unsigned char __c[16]; } __v = { __x };
+  unsigned int __e = (__v.__c[9] & 0x7fu) << 8 | __v.__c[8];
+  return __e == 0x7fffu ? __v.__m != 0x8000000000000000ull
+    : __e != 0 && __v.__c[7] >> 7 == 0;
+}
+static inline int __lean_cfront_signbitl (long double __x) {
+  union { long double __f; unsigned char __c[16]; } __v = { __x };
+  return __v.__c[9] >> 7;
+}
+#else
+/* A binary128 long double (aarch64-linux): bytes 14 and 15 hold the sign
+   and the exponent, and bytes 0 to 13 the significand; bytes 8 to 15 are
+   the high 64-bit half. A NaN has an exponent of all ones and a nonzero
+   significand. */
+static inline int __lean_cfront_isnanl (long double __x) {
+  union { long double __f; unsigned long long __u[2]; unsigned char __c[16]; } __v = { __x };
+  return ((__v.__c[15] & 0x7fu) << 8 | __v.__c[14]) == 0x7fffu
+    && ((__v.__u[1] & 0x0000ffffffffffffull) | __v.__u[0]) != 0;
+}
+static inline int __lean_cfront_signbitl (long double __x) {
+  union { long double __f; unsigned char __c[16]; } __v = { __x };
+  return __v.__c[15] >> 7;
+}
+#endif
+#define __lean_cfront_min(F, X) \
+  _Generic ((X), float: __lean_cfront_##F##f, long double: __lean_cfront_##F##l, \
+    default: __lean_cfront_##F) ((X))
+#else
+/* Another long double format: glibc's functions. */
+#define __lean_cfront_min(F, X) \
+  _Generic ((X), float: __lean_cfront_##F##f, long double: __##F##l, \
+    default: __lean_cfront_##F) ((X))
+#endif
+#undef isnan
+#undef signbit
+#define isnan(x) __lean_cfront_min (isnan, (x))
+#define signbit(x) __lean_cfront_min (signbit, (x))
+
+#endif
+"##
+
 /-- The builtins that the frontend accepts (docs/PREPROCESSING.md, *Builtins
 in header macros*): those of PLAN.md, *Accepted language* (with the libc
 string and memory builtins, `Ast.libcBuiltinNames`), and the `float` and
@@ -760,20 +894,44 @@ def headers : List (String × String) :=
   [("complex.h", complex), ("float.h", float), ("limits.h", limits), ("math.h", math), ("stdarg.h", stdarg),
    ("stddef.h", stddef), ("tgmath.h", tgmath), (featuresName, features)]
 
-/-- The name of the cache subdirectory for this version and these headers:
-a different text gives a different directory. -/
-def dirName : String :=
-  let h := hash (String.join (headers.map fun (n, t) => n ++ "\x00" ++ t ++ "\x00"))
+/-- The headers of the setting `Env.minimalMath` (`minimal`): `headers`,
+with the minimal `<math.h>` (`mathMinimal`) for `minimal`. The two sets
+have the same names. -/
+def headersFor (minimal : Bool) : List (String × String) :=
+  if minimal then headers.map fun (n, t) => if n == "math.h" then (n, mathMinimal) else (n, t)
+  else headers
+
+/-- The name of the cache subdirectory for this version and the headers
+`hs`: a different text gives a different directory. -/
+def dirNameOf (hs : List (String × String)) : String :=
+  let h := hash (String.join (hs.map fun (n, t) => n ++ "\x00" ++ t ++ "\x00"))
   let hex := String.ofList (Nat.toDigits 16 h.toNat)
   s!"include-{versionString}-{hex}"
 
-/-- The directory that holds the headers: `cfrontend/<dirName>` under
-`$XDG_CACHE_HOME`, or under `$HOME/.cache`. -/
-def directory : IO (Except String System.FilePath) := do
+/-- The name of the cache subdirectory for this version and these headers:
+a different text gives a different directory. -/
+def dirName : String := dirNameOf headers
+
+/-- The name of the cache subdirectory of `headersFor minimal`. -/
+def dirNameFor (minimal : Bool) : String := if minimal then dirNameOf (headersFor true) else dirName
+
+/-- The directory of the minimal headers (`headersFor true`) that goes
+with the directory `dir` of the headers: its sibling `dirNameFor true`,
+so that the probed environment, which names `dir` alone, names it too. -/
+def minimalSibling (dir : String) : String :=
+  let d := if dir.all (· == '/') then dir else (dir.dropEndWhile (· == '/')).toString
+  match (System.FilePath.mk d).parent with
+  | some p => (p / dirNameFor true).toString
+  | none => dirNameFor true
+
+/-- The directory that holds the headers (`headersFor minimal`):
+`cfrontend/<dirNameFor minimal>` under `$XDG_CACHE_HOME`, or under
+`$HOME/.cache`. -/
+def directory (minimal : Bool := false) : IO (Except String System.FilePath) := do
   let nonEmpty (v : Option String) := v.bind fun d => if d.isEmpty then none else some d
   match nonEmpty (← IO.getEnv "XDG_CACHE_HOME"), nonEmpty (← IO.getEnv "HOME") with
-  | some c, _ => return .ok (System.FilePath.mk c / "cfrontend" / dirName)
-  | none, some h => return .ok (System.FilePath.mk h / ".cache" / "cfrontend" / dirName)
+  | some c, _ => return .ok (System.FilePath.mk c / "cfrontend" / dirNameFor minimal)
+  | none, some h => return .ok (System.FilePath.mk h / ".cache" / "cfrontend" / dirNameFor minimal)
   | none, none => return .error "neither XDG_CACHE_HOME nor HOME is set, so the frontend's \
       own headers cannot be written"
 
@@ -808,7 +966,7 @@ def strangers (dir : System.FilePath) : IO (Array String) := do
       out := out.push e.fileName
   return out.qsort (· < ·)
 
-/-- Write the headers into `dir`, unless they are already there with the
+/-- Write the headers (`headersFor minimal`) into `dir`, unless they are already there with the
 right text, and return the directory, which must then hold nothing else
 (#243): the external preprocessor searches it as a system directory, so a
 file placed there (`site-length.h`) would be found by `#include
@@ -821,12 +979,12 @@ process or in several, never see a partial file, never rename each other's
 temporary file, and never see a temporary file in `dir`. (The built-in
 preprocessor serves the headers from memory and never reads this
 directory: `Env.frontendPath?`.) -/
-def materialiseIn (dir : System.FilePath) : IO (Except String String) := do
+def materialiseIn (dir : System.FilePath) (minimal : Bool := false) : IO (Except String String) := do
   try
     IO.FS.createDirAll dir
     let tmpDir := tmpDirOf dir
     IO.FS.createDirAll tmpDir
-    for (name, text) in headers do
+    for (name, text) in headersFor minimal do
       let path := dir / name
       let isFile ← try pure ((← path.symlinkMetadata).type == .file) catch _ => pure false
       let current ← if isFile then try some <$> IO.FS.readFile path catch _ => pure none else pure none
@@ -843,30 +1001,31 @@ def materialiseIn (dir : System.FilePath) : IO (Except String String) := do
   catch e =>
     return .error s!"cannot write the frontend's own headers into '{dir}': {e}"
 
-/-- Why the directory `dir` is not exactly the headers, if it is not: an
+/-- Why the directory `dir` is not exactly the headers (`headersFor minimal`), if it is not: an
 entry that is not one of them as a regular file (`strangers`), or a header
 whose bytes differ. Nothing is written. The external preprocessor checks
 it before and after each run of the host compiler (`ExternalCpp.run`), so
 that a file added after the probe, by another process, is refused rather
 than found. -/
-def validate (dir : String) : IO (Option String) := do
+def validate (dir : String) (minimal : Bool := false) : IO (Option String) := do
   try
     let extra ← strangers dir
     unless extra.isEmpty do
       return some s!"the directory of the frontend's own headers '{dir}' must hold them alone, \
         but it now also has {", ".intercalate (extra.toList.map (s!"'{·}'"))}, which the external \
         preprocessor would find; remove {if extra.size == 1 then "it" else "them"}"
-    for (name, text) in headers do
+    for (name, text) in headersFor minimal do
       let b ← try some <$> IO.FS.readBinFile (System.FilePath.mk dir / name) catch _ => pure none
       unless b == some text.toUTF8 do
         return some s!"the frontend's header '{name}' in '{dir}' is missing or has other bytes than the frontend's"
     return none
   catch e => return some s!"cannot check the directory of the frontend's own headers '{dir}': {e}"
 
-/-- Write the headers into `directory` (see `materialiseIn`). -/
-def materialise : IO (Except String String) := do
-  match ← directory with
+/-- Write the headers (`headersFor minimal`) into `directory minimal` (see
+`materialiseIn`). -/
+def materialise (minimal : Bool := false) : IO (Except String String) := do
+  match ← directory minimal with
   | .error e => return .error e
-  | .ok dir => materialiseIn dir
+  | .ok dir => materialiseIn dir minimal
 
 end LeanCFrontend.Headers

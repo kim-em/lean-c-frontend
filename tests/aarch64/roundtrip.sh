@@ -19,8 +19,9 @@
 #
 # A program's dialect is on its first line (`lean-cfront: -std=STD`), as
 # for tests/emitc/run.sh; `needs-gcc: N` on one of its first two lines
-# skips it with an older cross compiler, and `--no-check` there runs the
-# frontend without the checker. Programs whose meaning is x86-64's alone are
+# skips it with an older cross compiler, `--no-check` there runs the
+# frontend without the checker, and `--minimal-math` with the minimal
+# <math.h>. Programs whose meaning is x86-64's alone are
 # listed in EXCLUDED with the reason. JOBS (default 8) programs run at once.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -64,6 +65,7 @@ one() {
   needs=$(head -2 "$f" | sed -n 's|.*needs-gcc: \([0-9]*\).*|\1|p')
   if [ -n "$needs" ] && [ "$gccmajor" -lt "$needs" ]; then echo "skip $rel: needs GCC $needs"; return 0; fi
   if head -2 "$f" | grep -q -- '--no-check'; then nc=(--no-check); fi
+  if head -2 "$f" | grep -q -- '--minimal-math'; then nc+=(--minimal-math); fi
   local fe=("$BIN" --target=aarch64-linux --cc="$GCC" -w "${nc[@]}" -std="$std")
   # `gcc-flags: FLAGS` on the first two lines (tests/interp/run.sh).
   local gflags; gflags=$(head -2 "$f" | sed -n 's|.*gcc-flags: \([^*]*[^* ]\) *\*/.*|\1|p')

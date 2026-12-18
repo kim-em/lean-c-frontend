@@ -454,7 +454,9 @@ it is taken from the host compiler. Groups:
   one that rejects the libc builtins (`libc-builtin`) defines
   `__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__` (1), for programs to test; whether
   `__has_builtin` answers for those builtins follows the profile itself
-  (*Feature queries*).
+  (*Feature queries*). The setting `minimalMath` (`--minimal-math`),
+  which serves the minimal `<math.h>` (below), defines
+  `__LEAN_C_FRONTEND_MINIMAL_MATH__` (1), for programs to test.
 - **Library conformance.** `__STDC_IEC_559__` 1, `__GCC_IEC_559` 2,
   `__GCC_IEC_559_COMPLEX` 2 (as GCC: complex arithmetic follows Annex G
   as GCC applies it) and `__STDC_ISO_10646__` 201706L. These are
@@ -951,6 +953,57 @@ how the cache's parents are linked. Only what `realpath` shows is seen:
   subnormal, normal and extreme values, with each argument evaluated
   once, and raise the invalid exception exactly when the host's do (never,
   for a quiet NaN).
+
+  **The minimal variant.** With the setting `minimalMath`
+  (`Env.minimalMath`: `--minimal-math`, or the manifest member
+  `"minimalMath":true`, docs/INTERFACE.md) the frontend serves another
+  `<math.h>` in place of the one above (whose text, and so the name of the
+  directory of the full headers, does not change), and predefines
+  `__LEAN_C_FRONTEND_MINIMAL_MATH__` (1). The minimal `<math.h>` is
+  glibc's with only `isnan` and `signbit` redefined, for consumers that
+  accept neither pragmas in function bodies nor builtins (lean.h's float
+  minimum and maximum use only these two). Each is a generic selection, as
+  above, of a `static inline` function that reads the bits of its argument
+  through a union: no pragma, no builtin, no floating-point operation, so
+  no exception and no rounding mode matters, wherever it is called.
+  `isnan` is 1 for every NaN (quiet or signalling, of either sign, any
+  payload) and `signbit` is the sign bit, of zeros and NaNs too
+  (C11 7.12.3.6), as GCC's builtins give them, for `float`, `double` and
+  `long double`: binary64 on `x86_64-linux-ldbl64` (as `double`), binary128
+  on `aarch64-linux`, and the x87 format on `x86_64-linux`, whose
+  encodings that no operation produces (pseudo-infinities, pseudo-NaNs,
+  unnormals) are NaNs, as GCC's comparisons see them, and pseudo-denormals
+  numbers. Each function reads the byte with the sign and the exponent's
+  high bits first, and `signbit` reads only it; `isnan` reads a NaN's
+  payload, which the interpreter does not allow (`unsupported nan-payload`,
+  docs/INTERP.md, *Floating point*). Under a profile that rejects `long
+  double` there is no `long double` association, as above. No other
+  function is defined, and every other macro is glibc's, which for this
+  frontend (GCC 4.2.1) means: `fpclassify`, `isfinite`, `isinf`,
+  `isnormal` and C23's `issignaling` call glibc's functions (`__isinf`,
+  `__finitef`, `__fpclassifyl` and the like, chosen by `sizeof`, with the
+  argument converted to `long double` in the unselected branch, which a
+  profile that rejects `long double` rejects): they are calls of external
+  functions, which glibc computes correctly and which the interpreter
+  reports as `unsupported external-call`; the comparison macros
+  (`isgreater` and the rest) are GCC builtins, which the frontend rejects
+  (`unsupported.builtin`). None of them is silently given another meaning.
+  The other headers are the same. The setting's headers are a set of
+  their own (`Headers.headersFor true`), in their own directory, the
+  sibling of the full headers' one, named by their own hash
+  (`include-VERSION-HASH`): the external preprocessor writes it at the
+  run and searches it in place of the probed one (one probe serves both
+  settings), and the built-in preprocessor serves them from memory under
+  it; in a pinned environment they are the files of the root `frontend`
+  (`lean-cfront-embed headers --minimal-math --out DIR` writes them). The
+  macro does not select the header: a program's `-D` or `-U` of it changes
+  only the macro. `tests/headers/minimal-math.sh`
+  checks `lean.h` with the option and lean-ffi-proofs' profile, glibc's
+  other macros, and the results with GCC and Clang compiling the header;
+  `tests/interp/progs/minimal_math.c` (through the interpreter) and
+  `tests/emitc/progs/minimal_math_nan.c` (NaNs, through `--emit=c`, also
+  on `aarch64-linux`, and both on `x86_64-linux-ldbl64` in
+  `tests/ldbl64/run.sh`) compare them with GCC's builtins.
 - `<tgmath.h>`. glibc's version cannot be used. It stops with `#error
   "Unsupported combination of types for <tgmath.h>."` unless
   `__HAVE_FLOAT128` equals `__HAVE_FLOAT64X`; on x86-64 glibc's

@@ -852,6 +852,33 @@ requirement `hardwarefloat`).
   K&R), both `expr.register-address`, and an alignment specifier on a
   `register` declaration (`decl.alignas-register`, new; C11 6.7.5p2).
   `--emit=c` does not print the flag (*Idempotence*).
+- **The minimal `<math.h>`** (#296; docs/PREPROCESSING.md, *The
+  frontend's headers*). New: the setting `minimalMath` (`Options` and
+  `Env.minimalMath`, the environment's JSON member `"minimalMath"`, the
+  manifest member `"minimalMath":true`, the CLI's `--minimal-math`)
+  serves a minimal `<math.h>` in place of the frontend's (a header set of
+  its own, `Headers.headersFor true`, in its own directory beside the full
+  set's, whose name and bytes do not change; `lean-cfront-embed headers
+  --minimal-math --out DIR` writes the pinned root's) and predefines
+  `__LEAN_C_FRONTEND_MINIMAL_MATH__` (1): glibc's, with only `isnan` and
+  `signbit` redefined, each a generic selection of a `static inline`
+  function (`__lean_cfront_isnan{f,,l}`, `__lean_cfront_signbit{f,,l}`)
+  that reads the argument's bits through a union, with no pragma, no
+  builtin and no floating-point operation, correct for `float`, `double`
+  and `long double` (binary64, x87 extended, binary128). Every other
+  macro is glibc's: `fpclassify`, `isfinite`, `isinf`, `isnormal` call
+  glibc's functions (external calls; the interpreter reports them as
+  `unsupported external-call`), and the comparison macros are GCC
+  builtins the frontend rejects (`unsupported.builtin`). In the
+  interpreter `isnan` of a NaN is `unsupported nan-payload` (it reads the
+  payload); `signbit` runs on NaNs. The setting is part of the manifest's
+  canonical form and digest only when on (manifests without it keep their
+  digests), and of its predefined-macro set, so a record says which
+  `<math.h>` it used. `lean.h` with `-DNDEBUG` under lean-ffi-proofs'
+  profile and the setting elaborates, and its frozen AST has no FENV
+  pragma, no pragma in a function body and no `__builtin_inf*`
+  (`tests/headers/minimal-math.sh`, `tests/embed/run.sh` section 11). The
+  default `<math.h>` is unchanged.
 - **The predefined-macro set of a manifest** (#279; the record has a new
   optional member, in place in version 1, from the commit that fixes
   #279; docs/INTERFACE.md, *The predefined macros*). New:

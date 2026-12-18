@@ -589,9 +589,16 @@ def runWith (cfg : Config) (predefined : List MacroDef) (userMacros : Array Macr
 the external command line (`ExternalCpp.cppArgs`, with GCC's rules applied:
 `dedupeSearchList`), and `__DATE__` and `__TIME__` are those of now (or of
 `SOURCE_DATE_EPOCH`). The frontend's own headers are served from memory
-under the directory they were written to. -/
+under the directory they were written to; with `opts.minimalMath`, the
+minimal ones under theirs (`CppEnv.forRunWith`), which is written here, an
+error if it cannot be. -/
 def envOf (env : ExternalCpp.CppEnv) (opts : Options) : IO Env := do
-  let env ← env.forRun
+  -- With `minimalMath`, the directory of the minimal headers, written so
+  -- that the search list has it as it has the probed one (the headers are
+  -- served from memory, `Env.lookup`).
+  let env ← match ← env.forRunWith opts.minimalMath (write := true) with
+    | .ok env => pure env
+    | .error e => throw (IO.userError e)
   let (user, sys) := searchListOfArgs (ExternalCpp.cppArgs env opts "-")
   -- The command line has the `C_INCLUDE_PATH` directories, then the
   -- directory of the frontend's headers, as its first `-isystem` operands.
@@ -604,11 +611,12 @@ def envOf (env : ExternalCpp.CppEnv) (opts : Options) : IO Env := do
            macros := opts.macros, preIncludes := opts.preIncludes, searchDirs := dirs,
            frontendIncludeDir, date, time, permissive := opts.permissive,
            noWarnings := opts.noWarnings, maxPreprocessedBytes := opts.maxPreprocessedBytes,
-           elementwiseBuiltins := opts.elementwiseBuiltins }
+           elementwiseBuiltins := opts.elementwiseBuiltins, minimalMath := opts.minimalMath }
 
 /-- The predefined macros, as for the external preprocessor. -/
 def predefinedFor (opts : Options) : List MacroDef :=
-  standardMacros opts.dialect ++ predefinedMacros opts.target opts.dialect (p := opts.profile)
+  standardMacros opts.dialect ++
+    predefinedMacros opts.target opts.dialect (p := opts.profile) (minimalMath := opts.minimalMath)
 
 /-- Preprocess the source text `source`, the main file `file`, in the
 environment `env`, reading nothing but `env.lookup`. This is pure. With

@@ -326,7 +326,9 @@ these options. -/
 def ExternalCpp.CheckedEnv.toEnv (checked : ExternalCpp.CheckedEnv) (opts : Options) :
     IO (Except Diagnostic Env) := do
   if let some d := checked.mismatch? opts then return .error d
-  return .ok (← InternalCpp.envOf checked.env opts)
+  -- (`envOf` fails only when the minimal headers cannot be written.)
+  try return .ok (← InternalCpp.envOf checked.env opts)
+  catch e => return .error (Diagnostic.error "cpp.frontend-headers" (toString e))
 
 /-- Probe the host compiler for `opts` and build its environment
 (`ExternalCpp.probeChecked`, then `CheckedEnv.toEnv`). -/

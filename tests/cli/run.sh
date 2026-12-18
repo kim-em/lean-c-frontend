@@ -369,6 +369,30 @@ expect print-cpp-command 0 "" "-undef -nostdinc" -- --print-cpp-command -Iinc -D
 expect print-cpp-command-user 0 "" "-I inc -DX=1 -U__lean_cfront_no_libc_builtins -U__lean_cfront_elementwise_builtins -include " -- --print-cpp-command -Iinc -DX=1 empty.c
 expect print-cpp-command-elementwise 0 "" "-U__lean_cfront_elementwise_builtins -U__lean_cfront_no_libc_builtins -D__lean_cfront_elementwise_builtins -include " -- --elementwise-builtins --print-cpp-command -U__lean_cfront_elementwise_builtins empty.c
 expect print-cpp-command-features 0 "" "/__lean_cfront_features.h empty.c" -- --print-cpp-command -Iinc -DX=1 empty.c
+# The minimal <math.h> (#296): its macro, in both preprocessors, a -D on
+# the external command line with the option and none without it, and the
+# usage line.
+printf '#ifndef __LEAN_C_FRONTEND_MINIMAL_MATH__\n#error no\n#endif\n' > needmm.c
+printf '#ifdef __LEAN_C_FRONTEND_MINIMAL_MATH__\n#error yes\n#endif\n' > nomm.c
+expect minimal-math-internal 0 "" - -- --cpp=internal --minimal-math needmm.c
+expect minimal-math-external 0 "" - -- --cpp=external --minimal-math needmm.c
+expect minimal-math-off 0 "" - -- nomm.c
+expect minimal-math-off-external 0 "" - -- --cpp=external nomm.c
+expect print-cpp-command-minimal-math 0 "" "-D__LEAN_C_FRONTEND_MINIMAL_MATH__=1" -- --minimal-math --print-cpp-command empty.c
+if "$BIN" --print-cpp-command empty.c | grep -q MINIMAL_MATH; then
+  fail=1; echo "FAIL print-cpp-command-no-minimal-math: the macro without the option"
+else pass=$((pass+1)); fi
+expect help-minimal-math 0 "" "--minimal-math" -- --help
+# The option serves the minimal math.h (which defines __lean_cfront_min),
+# in both preprocessors, and without it the full one (__lean_cfront_cmp),
+# even with the macro defined by -D.
+printf '#include <math.h>\n#ifndef __lean_cfront_min\n#error full\n#endif\n' > mmhdr.c
+printf '#include <math.h>\n#if defined __lean_cfront_min || !defined __lean_cfront_cmp\n#error minimal\n#endif\n' > fullhdr.c
+expect minimal-math-header-internal 0 "" - -- --cpp=internal --minimal-math mmhdr.c
+expect minimal-math-header-external 0 "" - -- --cpp=external --minimal-math mmhdr.c
+expect full-math-header-internal 0 "" - -- --cpp=internal fullhdr.c
+expect full-math-header-external 0 "" - -- --cpp=external fullhdr.c
+expect full-math-header-macro 0 "" - -- --cpp=external -D__LEAN_C_FRONTEND_MINIMAL_MATH__=1 fullhdr.c
 expect print-cpp-command-env 0 "" "env -u LANG -u LANGUAGE -u CPATH -u C_INCLUDE_PATH" -- --print-cpp-command empty.c
 expect print-cpp-env 0 "" "system-include-dir:" -- --print-cpp-env
 

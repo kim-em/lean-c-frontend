@@ -104,7 +104,26 @@ def manifests : List TestCase :=
        on.env.elementwiseBuiltins && !off.env.elementwiseBuiltins &&
        !((off.toJson.render.splitOn "elementwise").length > 1)),
    check "a setting that is not a boolean is refused"
-     ((Manifest.parse (manifestText ",\"elementwiseBuiltins\":1")).toOption.isNone)]
+     ((Manifest.parse (manifestText ",\"elementwiseBuiltins\":1")).toOption.isNone),
+   -- The minimal <math.h> (#296): the same, and the predefined set differs
+   -- by the macro that selects it, alone.
+   check "the minimal math.h setting is part of the manifest, its digest and its predefined set" (Id.run do
+     let some off := (Manifest.parse manifestText).toOption | return false
+     let some on := (Manifest.parse (manifestText ",\"minimalMath\":true")).toOption | return false
+     let some off' := (Manifest.parse (manifestText ",\"minimalMath\":false")).toOption | return false
+     let rt := (Manifest.parse on.toJson.render).toOption
+     let .ok sOn := on.predefines | return false
+     let .ok sOff := off.predefines | return false
+     let lOn := (sOn.splitOn "\n").filter (!·.isEmpty)
+     let lOff := (sOff.splitOn "\n").filter (!·.isEmpty)
+     return !off.minimalMath && on.minimalMath && off'.digest == off.digest &&
+       on.digest != off.digest && (rt.map (·.digest)) == some on.digest &&
+       on.env.minimalMath && !off.env.minimalMath &&
+       !((off.toJson.render.splitOn "minimalMath").length > 1) &&
+       lOn.filter (!lOff.contains ·) == ["#define __LEAN_C_FRONTEND_MINIMAL_MATH__ 1"] &&
+       lOff.all lOn.contains && on.predefinesDigest.toOption != off.predefinesDigest.toOption),
+   check "a minimal math.h setting that is not a boolean is refused"
+     ((Manifest.parse (manifestText ",\"minimalMath\":\"yes\"")).toOption.isNone)]
 
 def paths : List TestCase :=
   let m := (Manifest.parse manifestText).toOption.get!
@@ -137,6 +156,19 @@ def runs : List TestCase :=
      match elaborateBytes on.env on.source on.file with
      | .ok e' => return if e'.program == e.program then none else some "elaborateBytes differs"
      | .error _ => return some "elaborateBytes fails",
+   ioCheck "the minimal math.h in a pinned environment (#296): the macro, and the record's manifest and predefined set" do
+     let src := "#ifndef __LEAN_C_FRONTEND_MINIMAL_MATH__\n#error no\n#endif\nint x;\n"
+     let files := [("src/main.c", src)]
+     let mOn ← tree files (manifestText ",\"minimalMath\":true")
+     let mOff ← tree files
+     let some on := (← run (← loadM mOn) "main.c").toOption | return some "no run"
+     let some off := (← run (← loadM mOff) "main.c").toOption | return some "no run"
+     let .ok _ := on.result | return some "not elaborated with the setting"
+     if off.result.toOption.isSome then return some "elaborated without the setting"
+     if on.record.manifest == off.record.manifest then return some "the records' manifests agree"
+     if on.record.predefines == off.record.predefines then return some "the records' predefined sets agree"
+     if (on.record.firstDifference off.record).isNone then return some "the records agree"
+     return none,
    ioCheck "logical paths, the record, and the equivalence with elaborateBytes" do
      let m ← tree mainFiles
      let l ← loadM m
@@ -418,7 +450,28 @@ def frontendOnDisk : List TestCase :=
        for (n, b) in frontendHeaders do
          if (← IO.FS.readBinFile (d / n)) != b then return some s!"{n}: other bytes"
      let left := (← base.readDir).filter fun e => (e.fileName.splitOn ".tmp-").length > 1
-     return if left.isEmpty then none else some s!"staging directories left: {left.map (·.fileName)}"]
+     return if left.isEmpty then none else some s!"staging directories left: {left.map (·.fileName)}",
+   ioCheck "with minimalMath, the root serves the minimal math.h, and its headers are written so (#296)" do
+     let files := [("src/main.c", "#include <math.h>\nint v;\n"), ("cc/math.h", "#define FP_NAN 0\n")]
+     let text := (manifestText ",\"minimalMath\":true").replace "{\"name\":\"frontend\"}"
+       "{\"name\":\"frontend\"},{\"name\":\"cc\",\"package\":\"cc\",\"system\":true}"
+     let m ← tree files text
+     let some r := (← run (← loadM m) "main.c").toOption | return some "no run"
+     if r.result.toOption.isNone then return some "not elaborated"
+     let reads := r.record.events.toList.filterMap fun
+       | .read p (some h) => if p.startsWith "frontend/" then some (p, h) else none
+       | _ => none
+     if reads != [("frontend/math.h", Sha256.hexDigest Headers.mathMinimal.toUTF8)] then
+       return some s!"the reads of the root: {reads}"
+     if frontendHeadersFor false != frontendHeaders then return some "the full set is not the default"
+     let dir := (← tempDir) / "fe"
+     let .ok sums ← writeFrontendHeaders dir.toString (minimal := true) | return some "not written"
+     if sums.toList.lookup "math.h" != some (Sha256.hexDigest Headers.mathMinimal.toUTF8) then
+       return some "the written math.h has another digest"
+     if (← IO.FS.readFile (dir / "math.h")) != Headers.mathMinimal then return some "math.h: other bytes"
+     for (n, t) in Headers.headers do
+       if n != "math.h" && (← IO.FS.readFile (dir / n)) != t then return some s!"{n}: other bytes"
+     return none]
 
 /-- Machine roots and their binding files (#252): the local binding file
 next to the manifest, the roots files (`rootsFileName`) from the manifest's
