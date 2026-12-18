@@ -260,7 +260,7 @@ lt_tar="$CACHE/libc-test-$LTC.tar"
 if [ ! -f "$lt_tar" ] || ! echo "$LTSHA  $lt_tar" | sha256sum -c --quiet - 2>/dev/null; then
   g=$(mktemp -d "$work/git.XXXXXX")
   git init -q --bare "$g" &&
-    timeout 600 git -C "$g" fetch -q https://repo.or.cz/libc-test.git '+refs/heads/*:refs/heads/*' &&
+    backoff "fetching libc-test" timeout 600 git -C "$g" fetch -q https://repo.or.cz/libc-test.git '+refs/heads/*:refs/heads/*' &&
     git -C "$g" -c core.autocrlf=false archive --format=tar --prefix=libc-test/ "$LTC" > "$lt_tar.tmp" &&
     mv "$lt_tar.tmp" "$lt_tar" || { echo "FAIL fetching libc-test $LTC"; exit 1; }
 fi
