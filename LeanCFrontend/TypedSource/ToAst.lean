@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
-import LeanCFrontend.TypedSource.Basic
+import LeanCFrontend.TypedSource.LowerAtomic
 import Std.Data.HashSet
 
 /-!
@@ -48,16 +48,37 @@ def lowerBuiltin (l : BuiltinLowering) (args : Array Ast.Expr) (ty : Ast.QualTyp
   | .arg (some (k, f, fa)) => .mk (.conv k (args[0]?.getD (.mk (.intConst 0) ty cat loc)) f fa) ty cat loc
   | .intConst v => .mk (.intConst v) ty cat loc
   | .floatConst b => .mk (.floatConst b) ty cat loc
-  | .libCall fn declared called =>
-    let fty : Ast.QualType := .ofType (.function declared)
-    let fe : Ast.Expr := .mk (.conv .functionDecay (.mk (.var fn) fty .lvalue loc) false false)
-      (.ofType (.pointer fty)) .rvalue loc
-    let fe := if declared.prototyped then fe else
-      .mk (.conv .pointerToPointer fe true false) (.ofType (.pointer (.ofType (.function called)))) .rvalue loc
-    -- A `libCall` lowering is a libc builtin's (`Elab.libCallE`), never a
-    -- libatomic helper call the lowering makes (#228): not generated.
-    .mk (.call fe args (if declared.prototyped then declared else called) false) ty cat loc
-  | .expansion _ => .mk (.intConst 0) ty cat loc
+  -- A `libCall` lowering is a libc builtin's (`Elab.libCallE`), never a
+  -- libatomic helper call the lowering makes (#228): not generated.
+  | .libCall fn declared called => LowerAtomic.libCallAst fn declared called false args ty cat loc
+  | .expansion _ | .atomic _ => .mk (.intConst 0) ty cat loc
+
+/-- The AST of an atomic operation (`AtomicLowering`) for the node of
+type `ty` at `loc`, with `f` lowering its operands: the expansion of
+`LowerAtomic`. (`AtomicLowering.toAst` is this with `Expr.toAst`, written
+out so that it is structural; the constant evaluator's lowering,
+`Expr.toAstConst`, uses this.) -/
+def AtomicLowering.lowerWith (tg : Target) (f : Expr → Ast.Expr) (ty : Ast.QualType) (loc : SrcPos) :
+    AtomicLowering → Ast.Expr
+  | .native e => f e
+  | .libCall fn args => LowerAtomic.call fn (args.map f) loc
+  | .load fn p sz o t => LowerAtomic.load tg fn (f p) sz (ord o) t ty loc
+  | .store fn p v sz o val value => LowerAtomic.store tg fn (f p) (f v) sz (ord o) val value ty loc
+  | .exchange fn p v sz o val t => LowerAtomic.exchange tg fn (f p) (f v) sz (ord o) val t ty loc
+  | .compareExchange fn p e d sz s fo val =>
+    LowerAtomic.compareExchange tg fn (f p) (f e) (f d) sz (ord s) (ord fo) val loc
+  | .rmwLoop l c op obj v old o sz be ot pt vt oldT newT =>
+    LowerAtomic.rmwLoop tg l c op (f obj) (f v) old (ord o) sz be ot pt vt oldT newT loc
+  | .syncCas obj old new wb val lib => LowerAtomic.syncCas tg (f obj) (f old) (f new) wb val lib loc
+  | .syncValLoop l c p d sz dt v eq => LowerAtomic.syncValLoop tg l c (f p) (f d) sz dt v (f eq) ty loc
+  | .unseq ops inner => LowerAtomic.unseq tg (ops.map fun (e, t) => (f e, t)) (inner.lowerWith tg f ty loc) loc
+  | .withPre pre inner =>
+    let i := inner.lowerWith tg f ty loc
+    .mk (.comma (f pre) i) i.ty .rvalue i.loc
+where
+  ord : AtomicOrder → LowerAtomic.Order
+    | .const o => .inl o
+    | .runtime e => .inr (f e)
 
 /-- The AST of `x` (lowered) after the bounds `pre` (lowered) of a type
 name, at `loc` (`ExprNode.vmTypeName`): a `vlaBoundExpr` for each bound,
@@ -188,8 +209,10 @@ def Expr.toAst (C : LowerCtx) : Expr → Ast.Expr
   | .mk (.typesCompatible _ _ _ _ v) _ _ _ _ => (v.toAst C)
   | .mk (.generic _ x _ _ _) _ _ _ _ => (x.toAst C)
   | .mk (.builtinCall _ _ _ (.expansion v)) _ _ _ _ => v.toAst C
+  | .mk (.builtinCall _ _ _ (.atomic a)) ty _ loc _ => a.toAst C ty loc
   | .mk (.builtinCall _ as _ l) ty cat loc _ => lowerBuiltin l (as.attach.map fun ⟨x, _⟩ => x.toAst C) ty cat loc
-  | .mk (.atomicCompound _ _ _ v) _ _ _ _ => (v.toAst C)
+  | .mk (.atomicCompound _ _ _ a) ty _ loc _ => a.toAst C ty loc
+  | .mk (.atomicOp a) ty _ loc _ => a.toAst C ty loc
   | .mk (.vlaSizeofExpr x sz ev) ty _ loc _ => lowerVlaSizeof (x.toAst C) (sz.toAst C) ev ty loc
   | .mk (.vmTypeName pre x) _ _ loc _ => lowerBounds (pre.attach.foldl (fun acc ⟨s, _⟩ => acc ++ s.toAsts C) #[]) (x.toAst C) loc
   | .mk n ty cat loc _ => .mk (n.toAst C ty) ty cat loc
@@ -204,8 +227,11 @@ def ExprNode.toAst (C : LowerCtx) (ty : Ast.QualType) : ExprNode → Ast.ExprNod
   | .typesCompatible _ _ _ _ v => (v.toAst C).node
   | .generic _ x _ _ _ => (x.toAst C).node
   | .builtinCall _ _ _ (.expansion v) => (v.toAst C).node
+  -- (`Expr.toAst` lowers it with the node's position.)
+  | .builtinCall _ _ _ (.atomic a) => (a.toAst C ty default).node
   | .builtinCall _ as _ l => (lowerBuiltin l (as.attach.map fun ⟨x, _⟩ => x.toAst C) ty .rvalue default).node
-  | .atomicCompound _ _ _ v => (v.toAst C).node
+  | .atomicCompound _ _ _ a => (a.toAst C ty default).node
+  | .atomicOp a => (a.toAst C ty default).node
   -- (`Expr.toAst` lowers it with the node's type and position, which are
   -- the size's.)
   | .vlaSizeofExpr x sz ev => (lowerVlaSizeof (x.toAst C) (sz.toAst C) ev sz.ty sz.loc).node
@@ -259,6 +285,40 @@ def ExprNode.toAst (C : LowerCtx) (ty : Ast.QualType) : ExprNode → Ast.ExprNod
   | .atomicCompareExchange obj expected desired weak success failure buffer writeBack => .atomicCompareExchange (obj.toAst C) (expected.toAst C) (desired.toAst C) weak success failure buffer writeBack
   | .atomicFence order => .atomicFence order
   | .atomicSignalFence order => .atomicSignalFence order
+termination_by x => sizeOf x
+
+/-- The AST of an atomic operation (`AtomicLowering`) for the node of
+type `ty` at `loc`: `AtomicLowering.lowerWith` with `Expr.toAst`. -/
+def AtomicLowering.toAst (C : LowerCtx) (ty : Ast.QualType) (loc : SrcPos) : AtomicLowering → Ast.Expr
+  | .native e => e.toAst C
+  | .libCall fn args => LowerAtomic.call fn (args.attach.map fun ⟨x, _⟩ => x.toAst C) loc
+  | .load fn p sz o t => LowerAtomic.load C.target fn (p.toAst C) sz (o.toAst C) t ty loc
+  | .store fn p v sz o val value =>
+    LowerAtomic.store C.target fn (p.toAst C) (v.toAst C) sz (o.toAst C) val value ty loc
+  | .exchange fn p v sz o val t =>
+    LowerAtomic.exchange C.target fn (p.toAst C) (v.toAst C) sz (o.toAst C) val t ty loc
+  | .compareExchange fn p e d sz s fo val =>
+    LowerAtomic.compareExchange C.target fn (p.toAst C) (e.toAst C) (d.toAst C) sz (s.toAst C) (fo.toAst C) val loc
+  | .rmwLoop l c op obj v old o sz be ot pt vt oldT newT =>
+    LowerAtomic.rmwLoop C.target l c op (obj.toAst C) (v.toAst C) old (o.toAst C) sz be ot pt vt oldT newT loc
+  | .syncCas obj old new wb val lib =>
+    LowerAtomic.syncCas C.target (obj.toAst C) (old.toAst C) (new.toAst C) wb val lib loc
+  | .syncValLoop l c p d sz dt v eq =>
+    LowerAtomic.syncValLoop C.target l c (p.toAst C) (d.toAst C) sz dt v (eq.toAst C) ty loc
+  | .unseq ops inner =>
+    LowerAtomic.unseq C.target (ops.attach.map fun ⟨x, h⟩ =>
+      have : sizeOf x.1 < sizeOf x := by cases x; simp only [Prod.mk.sizeOf_spec]; omega
+      have := Array.sizeOf_lt_of_mem h
+      (x.1.toAst C, x.2)) (inner.toAst C ty loc) loc
+  | .withPre pre inner =>
+    let i := inner.toAst C ty loc
+    .mk (.comma (pre.toAst C) i) i.ty .rvalue i.loc
+termination_by x => sizeOf x
+
+/-- A memory order operand, lowered. -/
+def AtomicOrder.toAst (C : LowerCtx) : AtomicOrder → LowerAtomic.Order
+  | .const o => .inl o
+  | .runtime e => .inr (e.toAst C)
 termination_by x => sizeOf x
 
 /-- The steps of the initialiser of an object of type `t` at the path
@@ -506,8 +566,10 @@ partial def Expr.toAstConst : Expr → Ast.Expr
   | .mk (.typesCompatible _ _ _ _ v) _ _ _ _ => v.toAstConst
   | .mk (.generic _ x _ _ _) _ _ _ _ => x.toAstConst
   | .mk (.builtinCall _ _ _ (.expansion v)) _ _ _ _ => v.toAstConst
+  | .mk (.builtinCall _ _ _ (.atomic a)) ty _ loc _ => a.lowerWith default Expr.toAstConst ty loc
   | .mk (.builtinCall _ as _ l) ty cat loc _ => lowerBuiltin l (as.map Expr.toAstConst) ty cat loc
-  | .mk (.atomicCompound _ _ _ v) _ _ _ _ => v.toAstConst
+  | .mk (.atomicCompound _ _ _ a) ty _ loc _ => a.lowerWith default Expr.toAstConst ty loc
+  | .mk (.atomicOp a) ty _ loc _ => a.lowerWith default Expr.toAstConst ty loc
   | .mk (.vlaSizeofExpr x sz ev) ty _ loc _ => lowerVlaSizeof x.toAstConst sz.toAstConst ev ty loc
   | .mk (.vmTypeName pre x) _ _ loc _ => lowerBounds (pre.foldl (fun acc s => acc ++ s.toAsts {}) #[]) x.toAstConst loc
   | .mk n ty cat loc _ => .mk n.toAstConst ty cat loc
@@ -519,8 +581,9 @@ partial def ExprNode.toAstConst : ExprNode → Ast.ExprNode
   | .typesCompatible _ _ _ _ v => v.toAstConst.node
   | .generic _ x _ _ _ => x.toAstConst.node
   | .builtinCall _ _ _ (.expansion v) => v.toAstConst.node
+  | .builtinCall _ _ _ (.atomic a) | .atomicCompound _ _ _ a | .atomicOp a =>
+    (a.lowerWith default Expr.toAstConst default default).node
   | .builtinCall _ as _ l => (lowerBuiltin l (as.map Expr.toAstConst) default .rvalue default).node
-  | .atomicCompound _ _ _ v => v.toAstConst.node
   | .vlaSizeofExpr x sz ev => (lowerVlaSizeof x.toAstConst sz.toAstConst ev sz.ty sz.loc).node
   | .var v => .var v
   | .intConst value => .intConst value

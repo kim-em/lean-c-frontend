@@ -54,7 +54,7 @@ def decSpan (j : Json) : DecM Span := do
 /-- The constructor name of a node. -/
 def nodeKind : ExprNode → String
   | .paren .. => "paren" | .sizeofExpr .. => "sizeofExpr" | .offsetof .. => "offsetof"
-  | .typesCompatible .. => "typesCompatible" | .generic .. => "generic" | .builtinCall .. => "builtinCall" | .atomicCompound .. => "atomicCompound" | .vlaSizeofExpr .. => "vlaSizeofExpr" | .var .. => "var" | .intConst .. => "intConst" | .floatConst .. => "floatConst"
+  | .typesCompatible .. => "typesCompatible" | .generic .. => "generic" | .builtinCall .. => "builtinCall" | .atomicCompound .. => "atomicCompound" | .atomicOp .. => "atomicOp" | .vlaSizeofExpr .. => "vlaSizeofExpr" | .var .. => "var" | .intConst .. => "intConst" | .floatConst .. => "floatConst"
   | .complexConst .. => "complexConst" | .complexPart .. => "complexPart"
   | .stringLit .. => "stringLit" | .sizeofType .. => "sizeofType"
   | .alignofType .. => "alignofType" | .vlaSizeof .. => "vlaSizeof" | .conv .. => "conv" | .unary .. => "unary"
@@ -133,7 +133,9 @@ partial def wNode (n : ExprNode) : EncM Unit := do
     | .libCall v d c => do
       kindObj "libCall"; key "fn"; wVarRef v; key "declared"; funType d; key "called"; funType c; close
     | .expansion v => do kindObj "expansion"; key "value"; wExpr v; close
-  | .atomicCompound o l r v => do key "op"; wStr o; e "lhs" l; key "rhs"; wOpt wExpr r; e "value" v
+    | .atomic a => do kindObj "atomic"; key "value"; wAtomic a; close
+  | .atomicCompound o l r a => do key "op"; wStr o; e "lhs" l; key "rhs"; wOpt wExpr r; key "value"; wAtomic a
+  | .atomicOp a => do key "value"; wAtomic a
   | .vlaSizeofExpr o sz ev => do e "operand" o; e "size" sz; bool "evaluate" ev
   | .var v => do key "v"; wVarRef v
   | .intConst v => do key "value"; wInt v
@@ -193,6 +195,53 @@ partial def wNode (n : ExprNode) : EncM Unit := do
     key "success"; wEnum so; key "failure"; wEnum fo; buffer bf
     if wb then bool "writeBack" true
   | .atomicFence o | .atomicSignalFence o => do key "order"; wEnum o
+
+/-- An atomic operation as typing resolved it (`AtomicLowering`). -/
+partial def wAtomic (a : AtomicLowering) : EncM Unit := do
+  let e (k : String) (x : Expr) : EncM Unit := do key k; wExpr x
+  let fn (k : String) (f : LibFn) : EncM Unit := do
+    key k; openObj "fn"; wVarRef f.fn; key "declared"; funType f.declared; key "called"; funType f.called; key "generated"; wBool f.generated; close
+  let ord (k : String) (o : AtomicOrder) : EncM Unit := do
+    key k
+    match o with
+    | .const o => do kindObj "const"; key "order"; wEnum o; close
+    | .runtime x => do kindObj "runtime"; key "e"; wExpr x; close
+  let nat (k : String) (v : Nat) : EncM Unit := do key k; wNat v
+  let str (k : String) (v : String) : EncM Unit := do key k; wStr v
+  -- Written only when there is one.
+  let optStr (k : String) (v : Option String) : EncM Unit := match v with
+    | some v => str k v
+    | none => pure ()
+  match a with
+  | .native x => do kindObj "native"; e "e" x
+  | .libCall f args => do kindObj "libCall"; fn "fn" f; key "args"; wArr args wExpr
+  | .load f p sz o t => do kindObj "load"; fn "fn" f; e "ptr" p; nat "size" sz; ord "order" o; str "tmp" t
+  | .store f p v sz o t value => do
+    kindObj "store"; fn "fn" f; e "ptr" p; e "val" v; nat "size" sz; ord "order" o; str "temp" t
+    key "value"; wBool value
+  | .exchange f p v sz o t1 t2 => do
+    kindObj "exchange"; fn "fn" f; e "ptr" p; e "val" v; nat "size" sz; ord "order" o; str "temp" t1
+    str "tmp" t2
+  | .compareExchange f p x d sz so fo t => do
+    kindObj "compareExchange"; fn "fn" f; e "ptr" p; e "expected" x; e "desired" d; nat "size" sz
+    ord "success" so; ord "failure" fo; str "temp" t
+  | .rmwLoop l c op obj v old o sz be ot pt vt t1 t2 => do
+    kindObj "rmwLoop"; fn "load" l; fn "cas" c; key "op"; wRMWOp op; e "obj" obj; e "val" v
+    key "fetchOld"; wBool old; ord "order" o; nat "size" sz; key "byElements"; wBool be
+    optStr "orderTmp" ot; optStr "ptrTmp" pt; optStr "valTmp" vt; str "old" t1; str "new" t2
+  | .syncCas obj old new wb t lib => do
+    kindObj "syncCas"; e "obj" obj; e "old" old; e "new" new; key "writeBack"; wBool wb; str "temp" t
+    if let some (f, sz, t2) := lib then
+      key "lib"; openObj "size"; wNat sz; fn "fn" f; str "temp" t2; close
+  | .syncValLoop l c p d sz dt v eq => do
+    kindObj "syncValLoop"; fn "load" l; fn "cas" c; e "ptr" p; e "desired" d; nat "size" sz
+    optStr "desiredTmp" dt; str "tmp" v; e "eq" eq
+  | .unseq ops inner => do
+    kindObj "unseq"
+    key "ops"; wArr ops fun (x, t) => do openObj "e"; wExpr x; optStr "tmp" t; close
+    key "inner"; wAtomic inner
+  | .withPre pre inner => do kindObj "withPre"; e "pre" pre; key "inner"; wAtomic inner
+  close
 
 /-- An initialiser as written (`Init`). -/
 partial def wInit : Init → EncM Unit
@@ -429,6 +478,7 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "generic" => fields j "an expression" (ks #["control", "associations", "selected"])
     | "builtinCall" => fields j "an expression" (ks #["name", "args", "unevaluated", "lowering"])
     | "atomicCompound" => fields j "an expression" (ks #["op", "lhs", "rhs", "value"])
+    | "atomicOp" => fields j "an expression" (ks #["value"])
     | "call" => fieldsOpt j "an expression" (ks #["fn", "args", "fnType"]) #["generated"]
     | "builtin" => fieldsOpt j "an expression" (ks #["b", "args"]) #["name", "fenvAccess"]
     | "vaArg" => fields j "an expression" (ks #["ap"])
@@ -573,7 +623,8 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
     let o ← fld fs "op" decStr
     let l ← e "lhs"
     let r ← fld fs "rhs" (decOpt decExpr)
-    return .atomicCompound o l r (← e "value")
+    return .atomicCompound o l r (← fld fs "value" decAtomic)
+  | "atomicOp" => return .atomicOp (← fld fs "value" decAtomic)
   | "builtinCall" =>
     let name ← fld fs "name" decStr
     let args ← fld fs "args" (decArrayOf decExpr)
@@ -593,6 +644,7 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
         let fs ← fields j what #["kind", "fn", "declared", "called"]
         return .libCall (← fld fs "fn" decVarRef) (← fld fs "declared" decFunType) (← fld fs "called" decFunType)
       | "expansion" => let fs ← fields j what #["kind", "value"]; return .expansion (← fld fs "value" decExpr)
+      | "atomic" => let fs ← fields j what #["kind", "value"]; return .atomic (← fld fs "value" decAtomic)
       | k => fail s!"unknown builtin lowering kind \"{k}\""
     return .builtinCall name args un (← fld fs "lowering" lowering)
   | "generic" =>
@@ -642,6 +694,78 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
     let locals ← fld fs "locals" (decArrayOf decStr)
     let body ← fld fs "body" (decArrayOf decStmt)
     return .stmtExpr locals body (← fld fs "value" (decOpt decExpr))
+
+/-- An atomic operation as typing resolved it (`wAtomic`). -/
+partial def decAtomic (j : Json) : DecM AtomicLowering := do
+  let w := "an atomic operation"
+  let k ← kindOf j w
+  let fs ← match k with
+    | "native" => fields j w #["kind", "e"]
+    | "libCall" => fields j w #["kind", "fn", "args"]
+    | "load" => fields j w #["kind", "fn", "ptr", "size", "order", "tmp"]
+    | "store" => fields j w #["kind", "fn", "ptr", "val", "size", "order", "temp", "value"]
+    | "exchange" => fields j w #["kind", "fn", "ptr", "val", "size", "order", "temp", "tmp"]
+    | "compareExchange" =>
+      fields j w #["kind", "fn", "ptr", "expected", "desired", "size", "success", "failure", "temp"]
+    | "rmwLoop" =>
+      fieldsOpt j w #["kind", "load", "cas", "op", "obj", "val", "fetchOld", "order", "size", "byElements",
+        "old", "new"] #["orderTmp", "ptrTmp", "valTmp"]
+    | "syncCas" => fieldsOpt j w #["kind", "obj", "old", "new", "writeBack", "temp"] #["lib"]
+    | "syncValLoop" =>
+      fieldsOpt j w #["kind", "load", "cas", "ptr", "desired", "size", "tmp", "eq"] #["desiredTmp"]
+    | "unseq" => fields j w #["kind", "ops", "inner"]
+    | "withPre" => fields j w #["kind", "pre", "inner"]
+    | k => within ".kind" (fail s!"unknown atomic operation kind \"{k}\"")
+  let e (key : String) : DecM Expr := fld fs key decExpr
+  let nat (key : String) : DecM Nat := fld fs key decNat
+  let str (key : String) : DecM String := fld fs key decStr
+  let optStr (fs : Array (String × Json)) (key : String) : DecM (Option String) :=
+    fldD fs key none fun j => some <$> decStr j
+  let libFn (j : Json) : DecM LibFn := do
+    let fs ← fields j "a libatomic function" #["fn", "declared", "called", "generated"]
+    return { fn := ← fld fs "fn" decVarRef, declared := ← fld fs "declared" decFunType,
+             called := ← fld fs "called" decFunType, generated := ← fld fs "generated" decBool }
+  let fn (key : String) : DecM LibFn := fld fs key libFn
+  let ord (key : String) : DecM AtomicOrder := fld fs key fun j => do
+    match ← kindOf j "a memory order operand" with
+    | "const" =>
+      let fs ← fields j "a memory order operand" #["kind", "order"]
+      return .const (← fld fs "order" (decEnum "memory order"))
+    | "runtime" =>
+      let fs ← fields j "a memory order operand" #["kind", "e"]
+      return .runtime (← fld fs "e" decExpr)
+    | k => fail s!"unknown memory order operand kind \"{k}\""
+  match k with
+  | "native" => return .native (← e "e")
+  | "libCall" => return .libCall (← fn "fn") (← fld fs "args" (decArrayOf decExpr))
+  | "load" => return .load (← fn "fn") (← e "ptr") (← nat "size") (← ord "order") (← str "tmp")
+  | "store" =>
+    return .store (← fn "fn") (← e "ptr") (← e "val") (← nat "size") (← ord "order") (← str "temp")
+      (← fld fs "value" decBool)
+  | "exchange" =>
+    return .exchange (← fn "fn") (← e "ptr") (← e "val") (← nat "size") (← ord "order") (← str "temp")
+      (← str "tmp")
+  | "compareExchange" =>
+    return .compareExchange (← fn "fn") (← e "ptr") (← e "expected") (← e "desired") (← nat "size")
+      (← ord "success") (← ord "failure") (← str "temp")
+  | "rmwLoop" =>
+    return .rmwLoop (← fn "load") (← fn "cas") (← fld fs "op" decRMWOp) (← e "obj") (← e "val")
+      (← fld fs "fetchOld" decBool) (← ord "order") (← nat "size") (← fld fs "byElements" decBool)
+      (← optStr fs "orderTmp") (← optStr fs "ptrTmp") (← optStr fs "valTmp") (← str "old") (← str "new")
+  | "syncCas" =>
+    let lib ← fldD fs "lib" none fun j => do
+      let ls ← fields j "a libatomic compare-exchange" #["size", "fn", "temp"]
+      return some (← fld ls "fn" libFn, ← fld ls "size" decNat, ← fld ls "temp" decStr)
+    return .syncCas (← e "obj") (← e "old") (← e "new") (← fld fs "writeBack" decBool) (← str "temp") lib
+  | "syncValLoop" =>
+    return .syncValLoop (← fn "load") (← fn "cas") (← e "ptr") (← e "desired") (← nat "size")
+      (← optStr fs "desiredTmp") (← str "tmp") (← e "eq")
+  | "unseq" =>
+    let op (j : Json) : DecM (Expr × Option String) := do
+      let os ← fieldsOpt j "an unsequenced operand" #["e"] #["tmp"]
+      return (← fld os "e" decExpr, ← optStr os "tmp")
+    return .unseq (← fld fs "ops" (decArrayOf op)) (← fld fs "inner" decAtomic)
+  | _ => return .withPre (← e "pre") (← fld fs "inner" decAtomic)
 
 partial def decInit (j : Json) : DecM Init := do
   let w := "an initialiser"

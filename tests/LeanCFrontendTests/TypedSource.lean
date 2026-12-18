@@ -704,7 +704,44 @@ def atomicCompoundSrc : String :=
 def atomicCompounds : TestCase := asWritten "compound assignments of atomic objects are kept as written"
     atomicCompoundSrc atomicCompoundDecls fun j =>
   let ops := (ofKind j "atomicCompound").map (field · "op")
-  if ops != #["+=", "*=", "x++"].map (some ∘ Json.str) then some s!"the operators: {ops.size}" else none
+  -- The read-modify-writes typing resolved: native on the lock-free `int`,
+  -- a compare-exchange loop, which lowering makes, on the `long double`.
+  let kinds := (ofKind j "atomicCompound").map fun fs => (field fs "value").bind fun
+    | .obj kvs => field kvs "kind"
+    | _ => none
+  if ops != #["+=", "*=", "x++"].map (some ∘ Json.str) then some s!"the operators: {ops.size}"
+  else if kinds != #["native", "rmwLoop", "native"].map (some ∘ Json.str) then
+    some s!"the read-modify-writes: {kinds.size}"
+  else none
+
+def atomicAccessSrc : String :=
+  "_Atomic long double d;\nlong double g(long double x) { d = x; return d + __c11_atomic_exchange(&d, x, 2); }\n"
+
+def atomicAccessDecls : String :=
+  "object d external definition align 16 : _Atomic(long double)\n" ++
+  "function __atomic_exchange external no definition : fn(unsigned long, *void, *void, *void, int) -> void\n" ++
+  "function __atomic_load external no definition : fn(unsigned long, *void, *void, int) -> void\n" ++
+  "function __atomic_store external no definition : fn(unsigned long, *void, *void, int) -> void\n" ++
+  "function g external external definition : fn(long double) -> long double\n" ++
+  "body g (v1 : long double)\n" ++
+  "  (, (call @__atomic_store 16:unsigned long ((*void) (& @d)) ((*void) (& (* (, (= v2 v1) (& v2))))) 5:int) v2)\n" ++
+  "  return (+.ld (, (call @__atomic_load 16:unsigned long ((*void) (& @d)) ((*void) (& v3)) 5:int) v3) (, (call @__atomic_exchange 16:unsigned long ((*void) (& @d)) ((*void) (& (* (, (= v4 v1) (& v4))))) ((*void) (& v5)) 2:int) v5))\n" ++
+  "  locals v2 : long double align 16, v3 : long double align 16, v4 : long double align 16, v5 : long double align 16\n"
+
+def atomicAccesses : TestCase := asWritten "the accesses to an atomic object that is not lock-free are resolved, and lowered"
+    atomicAccessSrc atomicAccessDecls fun j =>
+  let kinds := fun (fs : Array (String × Json)) => (field fs "value").bind fun
+    | .obj kvs => field kvs "kind"
+    | _ => none
+  let ops := (ofKind j "atomicOp").map kinds
+  let calls := (ofKind j "builtinCall").filterMap fun fs => (field fs "lowering").bind fun
+    | .obj kvs => (field kvs "value").bind fun
+      | .obj vs => field vs "kind"
+      | _ => none
+    | _ => none
+  if ops != #["store", "load"].map (some ∘ Json.str) then some s!"the accesses: {ops.size}"
+  else if calls != #[Json.str "exchange"] then some s!"the builtin's operation: {calls.size}"
+  else none
 
 def atomicBuiltinSrc : String :=
   "int a; long f(int n) { __atomic_store_n(&a, n, 5); return __sync_fetch_and_add(&a, 1); }\n"
@@ -800,7 +837,7 @@ example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts
 def suites : List (String × List TestCase) :=
   [("typed source tree", [parens, spans, sizeofOperands, constructs, typedefNames, roundTrip, ownFormat,
       lowers, noLoweringDiagnostics, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
-      traversals, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicBuiltins,
+      traversals, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicAccesses, atomicBuiltins,
       sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce])]
 
 end LeanCFrontendTests.TypedSourceTests

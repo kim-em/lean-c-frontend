@@ -1492,11 +1492,18 @@ requirement `hardwarefloat`).
   (`Program.sourceOnly`, composite and enumeration ids from 2^32, names of
   typing's own), so the tree is self-contained and its JSON round-trips
   while the AST is unchanged; a split GNU range's value is stored once.
-  Known gap: the expansions of the atomic builtin calls and of compound
-  assignment to an atomic object (atomic nodes, compare-exchange loops,
-  `libatomic` calls and their `__atomic_tmp` and `__atomic_val`
-  temporaries) are still made by typing, kept as the value of the node as
-  written, not by lowering. Inside
+  The atomic operations (the atomic builtin calls, compound assignment,
+  increment and decrement of an atomic object, and the read and the
+  assignment of one that is not lock-free) are the atomic operation typing
+  resolved (`TypedSource.AtomicLowering`, in `builtinCall`'s `atomic`
+  lowering, `atomicCompound` and the node `atomicOp`: native or through
+  `libatomic`, with the functions declared, the operands converted, the
+  sizes, the orders constant or computed at run time and the temporaries
+  named), and lowering makes the expansions (`TypedSource/LowerAtomic.lean`:
+  the `libatomic` calls with their temporaries, the compare-exchange
+  loops and the unsequenced operands). Known gap: the hidden locals (the
+  `__atomic_tmp` and `__atomic_val` temporaries among them) are still
+  declared by typing. Inside
   the library, `Elab.elaborateFull` is now `Elab.typeFull` then
   `Elab.lowerOrReport`; `Elab.AExpr` is `TypedSource.Expr` (the
   elaborator's state holds typed bodies), and the `elaborate` phase of
