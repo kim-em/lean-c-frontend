@@ -520,7 +520,7 @@ def main (args : List String) : IO UInt32 := do
   | .printCppEnv => IO.print env.env.describe; return 0
   | .printCppCommand =>
     let file := cfg.files[0]?.getD "file.c"
-    IO.println (ExternalCpp.cppCommandLine env.env cfg.opts file); return 0
+    IO.println (ExternalCpp.cppCommandLine (← env.env.forRun) cfg.opts file); return 0
   | _ => pure ()
   if cfg.emit == .run && cfg.files.size > 1 && cfg.action != .preprocess then
     return ← runLinked env cfg

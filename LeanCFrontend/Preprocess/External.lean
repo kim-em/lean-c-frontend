@@ -82,9 +82,13 @@ structure CppEnv where
   predefined macros of this frontend (GCC 15's `__STDC_EMBED_FOUND__`, for
   example): the command line undefines them. -/
   hostOnlyMacros : Array String := #[]
-  /-- The directories of `CPATH` from the frontend's environment. -/
+  /-- The directories of `CPATH` from the frontend's environment, as
+  written. Each run drops those that are then the directory of the
+  frontend's own headers (`CppEnv.forRun`). -/
   cpathDirs : Array String := #[]
-  /-- The directories of `C_INCLUDE_PATH` from the frontend's environment. -/
+  /-- The directories of `C_INCLUDE_PATH` from the frontend's environment,
+  as written. Each run drops those that are then the directory of the
+  frontend's own headers (`CppEnv.forRun`). -/
   cIncludePathDirs : Array String := #[]
   /-- The directory of the frontend's own headers (`Headers.materialise`);
   empty for none. -/
@@ -135,6 +139,58 @@ current directory. An empty value contributes nothing. -/
 def splitSearchPath (v : String) : Array String :=
   if v.isEmpty then #[] else
   (v.splitOn ":").toArray.map fun d => if d.isEmpty then "." else d
+
+/-- An operand that the host driver must read as a path: one that starts
+with `@` would be an `@file` response file, and one that starts with `-` an
+option (`-I -` is GCC's obsolete `-I-`), so both are passed as `./...`. -/
+def protectAt (s : String) : String :=
+  if s.startsWith "@" || s.startsWith "-" then "./" ++ s else s
+
+/-- A directory of `CPATH` or `C_INCLUDE_PATH`, or the directory of the
+frontend's own headers, as an operand of `-I` or `-isystem` that the host
+driver reads as the very path (`protectAt`), and not under the sysroot: as
+`-I` and `-isystem` operands, GCC reads a leading `=` or `$SYSROOT` as the
+sysroot (GCC manual, *Directory Options*), and Clang a leading `=` of `-I`.
+GCC reads the directories of `CPATH` and `C_INCLUDE_PATH` literally, and
+Clang those of `C_INCLUDE_PATH` (established with both as black boxes,
+with and without `--sysroot`; Clang reads a `CPATH` directory as `-I`).
+The frontend gives the variables GCC's meaning on both, so such a path is
+passed as `./...` too. The alias filter (`dropOwnDir`) resolves the same
+operand. -/
+def literalDir (s : String) : String :=
+  if s.startsWith "=" || s.startsWith "$SYSROOT" then "./" ++ s else protectAt s
+
+/-- The directories of `dirs` (from `CPATH` or `C_INCLUDE_PATH`) but those
+that are now the directory `own` of the frontend's own headers (#288), by
+real path (`realpath`) of the path the command line passes (`literalDir`):
+a symbolic link to it, a spelling with `..` or `.`, the directory under its
+own name, and its real path when its own name has a symbolic link in it.
+The command line passes the directory once, under its own name and at its
+own place (`cppArgs`), so that the bundled headers are found there, before
+the directories after it, and named by it, as without such an entry. A
+directory that `realpath` does not show to be the same (under a bind
+mount) is kept. The paths are resolved when called, against the working
+directory and the links of that moment, so a probed environment keeps the
+variables' directories as they are written and each run filters them
+(`CppEnv.forRun`). -/
+def dropOwnDir (own : String) (dirs : Array String) : IO (Array String) := do
+  let real (p : String) : IO (Option String) := do
+    try
+      if ← System.FilePath.isDir p then return some (← IO.FS.realPath p).toString
+      return none
+    catch _ => return none
+  if own.isEmpty then return dirs
+  let some r ← real (literalDir own) | return dirs
+  dirs.filterM fun d => return (← real (literalDir d)) != some r
+
+/-- The environment for one preprocessing run or command line: `env` with
+the `CPATH` and `C_INCLUDE_PATH` directories that are the directory of the
+frontend's own headers at this moment dropped (`dropOwnDir`, #288). The
+probed environment keeps them as written, since it can be reused after the
+working directory or a symbolic link changes. -/
+def CppEnv.forRun (env : CppEnv) : IO CppEnv := do
+  return { env with cpathDirs := ← dropOwnDir env.frontendIncludeDir env.cpathDirs,
+                    cIncludePathDirs := ← dropOwnDir env.frontendIncludeDir env.cIncludePathDirs }
 
 /-- The marker that starts each output line of the `-undef` probe. -/
 def probeMarker : String := "__lean_cfront_probe__"
@@ -470,14 +526,10 @@ def redefinedMacros (env : CppEnv) (opts : Options) : List String :=
   ((standardMacros opts.dialect ++ predefinedMacros opts.target opts.dialect (p := opts.profile)).filter
     (macroAction env · == .redefine)).map (·.name)
 
-/-- An operand that the host driver must read as a path: one that starts
-with `@` would be an `@file` response file, and one that starts with `-` an
-option (`-I -` is GCC's obsolete `-I-`), so both are passed as `./...`. -/
-def protectAt (s : String) : String :=
-  if s.startsWith "@" || s.startsWith "-" then "./" ++ s else s
-
 /-- The arguments (after the compiler name) of the preprocessing command for
-`file`. The output goes to standard output. -/
+`file`. The output goes to standard output. The `CPATH` and
+`C_INCLUDE_PATH` directories are passed as `env` has them: a run filters
+them first (`CppEnv.forRun`). -/
 def cppArgs (env : CppEnv) (opts : Options) (file : String) : Array String := Id.run do
   let caret := match env.family with
     | .gcc => "-fno-diagnostics-show-caret"
@@ -485,9 +537,9 @@ def cppArgs (env : CppEnv) (opts : Options) (file : String) : Array String := Id
   let mut args : Array String :=
     opts.target.ccFlags.toArray ++ #["-E", "-x", "c", env.stdFlag, "-undef", "-nostdinc", caret]
   for d in env.cIncludePathDirs do
-    args := args ++ #["-isystem", protectAt d]
+    args := args ++ #["-isystem", literalDir d]
   if !env.frontendIncludeDir.isEmpty then
-    args := args ++ #["-isystem", protectAt env.frontendIncludeDir]
+    args := args ++ #["-isystem", literalDir env.frontendIncludeDir]
   for d in env.systemIncludeDirs do
     args := args ++ #["-isystem", d]
   for m in standardMacros opts.dialect ++ predefinedMacros opts.target opts.dialect (p := opts.profile) do
@@ -515,7 +567,7 @@ def cppArgs (env : CppEnv) (opts : Options) (file : String) : Array String := Id
   for d in opts.includeDirs do
     args := args ++ #["-I", protectAt d]
   for d in env.cpathDirs do
-    args := args ++ #["-I", protectAt d]
+    args := args ++ #["-I", literalDir d]
   -- A joined `-D`/`-U` keeps the option and its operand in one argument;
   -- an empty operand is passed separately so it is not lost.
   let joined (opt a : String) : Array String := if a.isEmpty then #[opt, a] else #[opt ++ a]
@@ -1033,7 +1085,7 @@ def run (checked : CheckedEnv) (opts : Options) (file : String) : IO Result := d
   -- unless it is gone again by its end.
   let headersOk := frontendHeadersCheck env.frontendIncludeDir
   if let some d ← headersOk then return { text := "", ok := false, diagnostics := #[d] }
-  match ← runLimited env.compiler (cppArgs env opts file) opts.maxPreprocessedBytes
+  match ← runLimited env.compiler (cppArgs (← env.forRun) opts file) opts.maxPreprocessedBytes
       opts.maxDiagnosticBytes (inheritStdin := file == "-") with
   | .error e =>
     return { text := "", diagnostics := #[Diagnostic.error "cpp.failed" e], ok := false }

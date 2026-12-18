@@ -662,6 +662,66 @@ expect tgmath-env 0 "" "frontend-include-dir: " -- --print-cpp-env
 own=$(sed -n 's/^frontend-include-dir: //p' out.txt)
 expect tgmath-own 0 "" "# 1 \"$own/tgmath.h\"" -- -E tg.c
 
+# Another name for that directory in C_INCLUDE_PATH or CPATH (#288): a
+# symbolic link to it, before or after its own name, a spelling with `..`,
+# and its real path when its own name goes through a symbolic link. Both
+# preprocessors still find the bundled headers there, before the host's
+# headers of the same names, under the directory's own name, so the file
+# table of --emit=json is the same as without the entry; the printed
+# command does not have the entry, and the printed environment has it as
+# written (each run filters it).
+ln -s "$own" ownlink
+printf '#include <math.h>\ndouble sq(double x) { return sqrt(x); }\n' > sq.c
+for cpp in internal external; do
+  "$BIN" --cpp=$cpp --emit=json sq.c > sq-$cpp.json 2>&1
+  grep -qF "\"$own/math.h\"" sq-$cpp.json || { fail=1; echo "FAIL own-alias $cpp: no $own/math.h in the file table"; }
+  for v in "C_INCLUDE_PATH=$WORK/ownlink" "C_INCLUDE_PATH=$own:$WORK/ownlink" \
+      "C_INCLUDE_PATH=$WORK/ownlink:$own" "C_INCLUDE_PATH=$WORK/inc/../ownlink" \
+      "C_INCLUDE_PATH=$WORK/ownlink/../$(basename "$own")" "CPATH=$WORK/ownlink" \
+      "C_INCLUDE_PATH=$WORK/cip:$WORK/ownlink"; do
+    env "$v" "$BIN" --cpp=$cpp -E tg.c > out.txt 2> err.txt
+    if grep -qF "# 1 \"$own/tgmath.h\"" out.txt && ! grep -q ownlink out.txt && [ ! -s err.txt ]; then
+      pass=$((pass+1)); else fail=1; echo "FAIL own-alias $cpp $v"; head -3 err.txt; grep '^# ' out.txt | head -3; fi
+    env "$v" "$BIN" --cpp=$cpp --emit=json sq.c > sq-alias.json 2>&1
+    cmp -s sq-$cpp.json sq-alias.json && pass=$((pass+1)) || { fail=1; echo "FAIL own-alias-json $cpp $v"; }
+  done
+done
+C_INCLUDE_PATH=$WORK/ownlink CPATH=$WORK/ownlink "$BIN" --print-cpp-command tg.c > out.txt 2>&1
+grep -q ownlink out.txt && { fail=1; echo "FAIL own-alias --print-cpp-command"; cat out.txt; } || pass=$((pass+1))
+C_INCLUDE_PATH=$WORK/ownlink CPATH=$WORK/ownlink "$BIN" --print-cpp-env tg.c > out.txt 2>&1
+if grep -qx "c-include-path-dir: $WORK/ownlink" out.txt && grep -qx "cpath-dir: $WORK/ownlink" out.txt; then
+  pass=$((pass+1)); else fail=1; echo "FAIL own-alias --print-cpp-env"; cat out.txt; fi
+# A directory of the variables that starts with `=` (or `$SYSROOT`) is
+# that path, as GCC reads the variables, not one under the sysroot, with
+# either preprocessor and a host compiler that has a sysroot; a link so
+# spelled to the frontend's directory is dropped.
+mkdir -p "eqd/=/inc" eqd/sr/inc
+printf '#define WHERE 7\n' > "eqd/=/inc/w.h"
+printf '#define WHERE 8\n' > eqd/sr/inc/w.h
+ln -s "$own" "eqd/=/own"
+printf '#!/bin/sh\nexec cc --sysroot=%s "$@"\n' "$WORK/eqd/sr" > eqd/srcc; chmod +x eqd/srcc
+printf '#include <w.h>\n#if WHERE != 7\n#error wrong w.h\n#endif\n' > eqd/w7.c
+printf '#include <float.h>\n' > eqd/fl.c
+for cpp in internal external; do
+  (cd eqd && C_INCLUDE_PATH='=/inc' "$BIN" --cpp=$cpp --cc=./srcc w7.c > ../out.txt 2> ../err.txt)
+  [ $? = 0 ] && [ ! -s err.txt ] && pass=$((pass+1)) || { fail=1; echo "FAIL eq-literal $cpp"; cat err.txt; }
+  (cd eqd && C_INCLUDE_PATH='=/own' "$BIN" --cpp=$cpp --cc=./srcc -E fl.c > ../out.txt 2> ../err.txt)
+  grep -qF "# 1 \"$own/float.h\"" out.txt && ! grep -q '=/own' out.txt && pass=$((pass+1)) ||
+    { fail=1; echo "FAIL eq-own $cpp"; cat err.txt; grep '^# ' out.txt | head -3; }
+done
+(cd eqd && C_INCLUDE_PATH='=/inc' "$BIN" --cc=./srcc --print-cpp-command w7.c > ../out.txt 2>&1)
+grep -qF -- "-isystem ./=/inc" out.txt && pass=$((pass+1)) || { fail=1; echo "FAIL eq-printed"; cat out.txt; }
+mkdir xdgreal && ln -s xdgreal xdglink
+XDG_CACHE_HOME=$WORK/xdglink "$BIN" --print-cpp-env > out.txt 2>&1
+linked=$(sed -n 's/^frontend-include-dir: //p' out.txt)
+real=$WORK/xdgreal/${linked#"$WORK/xdglink/"}
+for cpp in internal external; do
+  XDG_CACHE_HOME=$WORK/xdglink C_INCLUDE_PATH=$real "$BIN" --cpp=$cpp -E tg.c > out.txt 2> err.txt
+  if [ -n "$linked" ] && [ "$linked" != "$real" ] && grep -qF "# 1 \"$linked/tgmath.h\"" out.txt &&
+      ! grep -q xdgreal out.txt; then
+    pass=$((pass+1)); else fail=1; echo "FAIL own-real-path $cpp ($linked, $real)"; head -3 err.txt; fi
+done
+
 # The host's diagnostics are bounded (16 MiB by default), with -w too: a
 # flood of warnings stops the host preprocessor with cpp.diagnostic-limit,
 # however small the preprocessed text.
