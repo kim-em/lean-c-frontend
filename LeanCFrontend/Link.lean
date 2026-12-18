@@ -615,6 +615,30 @@ def link (units : Array Program) : Except String Program := do
   for (u, f) in functions do
     if let some t := f.attrs.aliasOf then aliasTargets := aliasTargets.insert (u, t)
   let overridden (u : Nat) (sym : String) : Bool := (winner[sym]?).any (· != u)
+  -- A label address denotes a label of its own unit's definition too: a
+  -- weak definition whose labels a static of its unit takes is kept in
+  -- the same way, and the label addresses of the unit name it.
+  for (u, g) in globals do
+    if let some gi := g.init then
+      for f in gi.typed.labelFunctions #[] do aliasTargets := aliasTargets.insert (u, f)
+      for it in gi.flat do
+        if let .labelAddr f _ := it then aliasTargets := aliasTargets.insert (u, f)
+  let kept (u : Nat) (f : String) : Bool := overridden u f && (defs[f]?).any (·.any (·.unit == u))
+  let labelRemap (u : Nat) : Remap :=
+    { comp := #[], enum := #[], sym := id,
+      rewrite := some fun
+        | .mk (.labelAddr f l) t c loc => if kept u f then some (.mk (.labelAddr s!"{f}@{u}" l) t c loc) else none
+        | _ => none }
+  let relabelGlobal (u : Nat) (g : GlobalVar) : GlobalVar :=
+    if !(g.init.any fun gi => !(gi.typed.labelFunctions #[]).isEmpty ||
+          gi.flat.any fun | .labelAddr .. => true | _ => false) then g
+    else { g with init := g.init.map fun gi =>
+      { gi with typed := mapSI (labelRemap u) gi.typed,
+                flat := gi.flat.map fun
+                  | .labelAddr f l => if kept u f then .labelAddr s!"{f}@{u}" l else .labelAddr f l
+                  | it => it } }
+  let relabelBody (u : Nat) (f : FunctionDecl) : FunctionDecl :=
+    { f with body := f.body.map fun b => { b with body := mapS (labelRemap u) b.body } }
   let retarget (u : Nat) (a : SymbolAttrs) : SymbolAttrs :=
     match a.aliasOf with
     | some t => if overridden u t && (defs[t]?).any (·.any (·.unit == u)) then { a with aliasOf := some s!"{t}@{u}" } else a
@@ -622,7 +646,7 @@ def link (units : Array Program) : Except String Program := do
   let mut gs : Array GlobalVar := #[]
   let mut declared : Std.HashSet String := {}
   for (u, g) in globals do
-    let g := { g with attrs := retarget u g.attrs }
+    let g := relabelGlobal u { g with attrs := retarget u g.attrs }
     if g.linkage != .external then gs := gs.push g; continue
     if g.common then
       if winner[g.symbol]? == some u then
@@ -643,7 +667,7 @@ def link (units : Array Program) : Except String Program := do
     if strongFunction f then
       if winner[f.symbol]? == some u then fs := fs.push f
       else if aliasTargets.contains (u, f.symbol) then
-        fs := fs.push { f with symbol := s!"{f.symbol}@{u}", linkage := .internal, definition := .internal }
+        fs := fs.push { relabelBody u f with symbol := s!"{f.symbol}@{u}", linkage := .internal, definition := .internal }
       continue
     -- Declarations and inline definitions: only when no unit defines the
     -- symbol, one entry each, an inline definition first.
