@@ -1042,8 +1042,12 @@ requirement `hardwarefloat`).
   members, and a part of a complex object with the whole. Where a leaf of
   an unsequenced operand list touches a union member or a bit-field and
   one has an effect, both orders are explored, so `--run` may report
-  more observations than before. docs/INTERP.md, *The same scalar
-  object* and *Unspecified orders* (with the two gaps that remain);
+  more observations than before. In two places the interpreter is
+  stricter than the compiler's semantics, reporting undefined behaviour
+  it misses: zeroing a member holding a bit-field (compound literals),
+  and a part of a complex object reached through a stored pointer.
+  docs/INTERP.md, *The same scalar object* (with *Stricter than the
+  compiler*) and *Unspecified orders* (with the two gaps that remain);
   `tests/interp/touch_rule.py` compares the rule with a later compiler
   commit.
 - **Kernel proofs of large programs** (#269; from the commit that fixes

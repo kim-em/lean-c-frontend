@@ -15,7 +15,8 @@ interpreter, the oracle of that compiler's differential tests, and the
 compiler's semantics agree. The rule is that of the compiler's commit
 `ddef91282`: the byte rule of its PR #192 (`Touch.repr`), the complex
 clauses of its PR #167 (`TouchKind`) and the bit-level bit-field
-footprints of its PR #217. See `docs/INTERP.md`, *Sequencing*.
+footprints of its PR #217. See `docs/INTERP.md`, *Sequencing*; where the
+interpreter is deliberately stricter, *Stricter than the compiler*.
 
 The classification of lvalues (`lvRepr`, `isPartLv` and their helpers) is
 ported from that commit close to line for line; both projects work on this
@@ -241,11 +242,17 @@ semantics.
 - `bytes bits`: a touch of each byte of the range as a representation
   (`aggTouches`, `byteWrites`), and, if `bits`, of each bit too (`aggBits`,
   `aggBitWrites`): a whole access of a structure or union, and the bytes
-  that a compound literal's zero or string step writes (without bits). -/
+  that a compound literal's zero or string step writes (with bits too in
+  the interpreter, which is stricter there than the compiler:
+  docs/INTERP.md, *Stricter than the compiler*).
+- `wholeArray elem`: a whole complex touch (`.scalar false .whole`) of
+  each `elem` bits of the range, kept as one entry: the zero step of an
+  array of complex objects (`zeroWrites`). -/
 inductive AccessForm where
   | scalar (repr : Bool) (kind : TouchKind)
   | bitField
   | bytes (bits : Bool)
+  | wholeArray (elem : Nat)
   deriving BEq, Repr, Inhabited
 
 /-- `Touch.Same` of two byte touches, `[xlo, xhi)` and `[ylo, yhi)` (the
@@ -276,7 +283,26 @@ def AccessForm.same (x : AccessForm) (xlo xhi : Int) (y : AccessForm) (ylo yhi :
   | .bitField, .bytes yb => yb && overlap
   | .bytes _, _ | _, .bytes _ => overlap
   | .bitField, .bitField => xlo == ylo && xhi == yhi
-  | .bitField, .scalar .. | .scalar .., .bitField => false
+  | .bitField, _ | _, .bitField => false
   | .scalar xr xk, .scalar yr yk => touchSame xlo xhi xr xk ylo yhi yr yk 8
+  | .wholeArray e, .scalar yr yk => wholeArraySame xlo xhi e ylo yhi yr yk
+  | .scalar xr xk, .wholeArray e => wholeArraySame ylo yhi e xlo xhi xr xk
+  | .wholeArray e, .wholeArray f =>
+    -- Two whole touches are the same object when they have the same place
+    -- and size.
+    e == f && e > 0 && overlap && (xlo - ylo) % (e : Int) == 0
+where
+  /-- `touchSame` of some element of the `wholeArray elem` range `[lo, hi)`
+  and the scalar touch `[ylo, yhi)`, without expanding the range: the
+  element at `ylo` of the same size if `y` is whole, an element holding a
+  one-byte representation touch `y`, or an element one of whose halves is
+  the part `y`. -/
+  wholeArraySame (lo hi : Int) (elem : Nat) (ylo yhi : Int) (yr : Bool) (yk : TouchKind) : Bool :=
+    let e : Int := elem
+    let ys := yhi - ylo
+    e > 0 && lo ≤ ylo && ylo < hi && (
+      (yk == .whole && ys == e && (ylo - lo) % e == 0) ||
+      (ys == 8 && yr) ||
+      (yk == .part && 2 * ys == e && (ylo - lo) % ys == 0))
 
 end LeanCFrontend.Interp

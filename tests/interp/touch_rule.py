@@ -17,6 +17,7 @@ Checks two things, reading the compiler's git history (no build needed):
    `Touch.lean`, the same code as in the compiler's
    `VerifiedCCSpec/C/Expr.lean` at PINNED (doc comments and `Ast.`
    qualifiers aside).
+   Documented deviations (`DEVIATIONS`) are allowed and listed.
 2. None of the compiler definitions the rule depends on (`PORTED` and
    `MODELLED`, the latter re-expressed by `AccessForm.same` and the
    interpreter's logging) changed between PINNED and REV (default
@@ -39,6 +40,16 @@ TOUCH = pathlib.Path(__file__).resolve().parents[2] / "LeanCFrontend/Interp/Touc
 PORTED = ["qualOnlyPtrConv", "ptrConvQualOnly", "ptrCast", "ptrCastBase", "memberBaseCast",
           "lvRepr", "elemRepr", "elemReprBase", "arrRepr", "arrReprBase", "ptrQualOnly",
           "lvThrough", "isPartLv"]
+# Where the interpreter is deliberately stricter than the compiler at PINNED
+# (docs/INTERP.md, *Stricter than the compiler*). A name here may differ
+# from the compiler in the port (PORTED) without failing the check; the
+# MODELLED ones are re-expressed in the interpreter, so their deviation is
+# in its logging, documented and listed here.
+DEVIATIONS = {
+    "byteWrites": "zero and string steps also touch each bit (a bit-field they zero is seen)",
+    "isPartLv": "a floating access to bytes typed as a complex object of that type is a part "
+                "(through a stored pointer, `double *p = &__real__ z`)",
+}
 MODELLED = ["Touch.Same", "Conflict", "WriteClash", "touchKind", "byteWrites", "zeroWrites",
             "cplxElemSize", "bfTouch", "bfFoot", "aggTouches", "aggBits", "aggBitWrites"]
 
@@ -79,7 +90,7 @@ def main():
     ok = True
     for n in PORTED:
         a, b = normalise(pinned.get(n, "")), normalise(port.get(n, ""))
-        if not a or a != b:
+        if not a or (a != b and n not in DEVIATIONS):
             ok = False
             print(f"port differs from {PINNED}: {n}")
             sys.stdout.writelines(difflib.unified_diff(
@@ -94,6 +105,8 @@ def main():
             print(f"changed between {PINNED} and {rev}: {n}")
             sys.stdout.writelines(difflib.unified_diff(
                 (a + "\n").splitlines(True), ((b or "") + "\n").splitlines(True), PINNED, rev))
+    for n, why in DEVIATIONS.items():
+        print(f"deviation (documented): {n}: {why}")
     print(f"touch rule: {'agrees with' if ok else 'DIFFERS from'} the compiler "
           f"({len(PORTED)} ported, {len(MODELLED)} modelled definitions; pinned {PINNED}, against {rev})")
     return 0 if ok else 1

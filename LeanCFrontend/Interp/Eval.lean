@@ -192,9 +192,12 @@ def touchesUnion (comps : Array Composite) (ex : Expr) : Bool :=
   | .member x c _ => (comps[c]?.any (·.isUnion)) || touchesUnion comps x
   | .bitField .. => true
   | .call fn args _ => touchesUnion comps fn || args.attach.any fun ⟨x, _⟩ => touchesUnion comps x
-  -- The operands that are not evaluated, as for `mayCall`.
+  -- The operands that are not evaluated (`Fuel.builtin`): that of
+  -- `objectSize`, and the third of `overflowP` when it has no effect.
+  | .builtin (.overflowP ..) ⟨[a, b, c]⟩ _ _ =>
+    touchesUnion comps a || touchesUnion comps b || (!c.effectFree && touchesUnion comps c)
   | .builtin b args _ _ => !(b matches .objectSize ..) && args.attach.any fun ⟨x, _⟩ =>
-      !((b matches .overflowP ..) && x.effectFree) && touchesUnion comps x
+      touchesUnion comps x
   | .stmtExpr .. => false
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => false
   | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x
@@ -572,6 +575,36 @@ def usesFenv (p : Program) : Bool :=
       | _ => false
     | none => false
 
+/-- Whether `e` evaluates a compound literal, whose initialisation writes
+its object: a sibling can see those writes through a pointer to an earlier
+evaluation of the same literal, so for the order of operands touching a
+union member or a bit-field (`chooseOrder`) it is an effect. -/
+partial def initsLiteral (e : Expr) : Bool :=
+  (exprsOfExpr e #[]).any (·.node matches .compoundLit ..)
+
+/-- The automatic objects of `private_` (whose address is never taken)
+that `e` reads or writes, by name or through members, if those are the only
+objects it accesses; `none` if it may access any other object (through a
+pointer, a call, a compound literal, ...). Two operands whose objects are
+known and disjoint cannot observe each other's accesses. -/
+partial def privateFootprint (private_ : Std.HashSet String) (e : Expr) : Option (Array String) :=
+  go e #[]
+where
+  root (x : Expr) : Option String := match x.node with
+    | .var (.local n) => if private_.contains n then some n else none
+    | .member y _ _ | .bitField y _ _ | .complexPart _ y => root y
+    | _ => none
+  go (e : Expr) (acc : Array String) : Option (Array String) := match e.node with
+    | .intConst _ | .floatConst _ | .complexConst .. | .sizeofType .. | .alignofType .. => some acc
+    | .conv .lvalue x _ _ | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ => (root x).map acc.push
+    | .assign x r | .compoundAssign _ _ x r _ _ _ _ | .ptrCompoundAssign x r _ _
+    | .intPtrAddAssign x r _ _ => do go r (acc.push (← root x))
+    | .conv _ x _ _ | .unary _ _ x | .logNot x => go x acc
+    | .arith _ _ a b _ | .cmp _ _ a b _ | .logAnd a b | .logOr a b | .comma a b
+    | .ptrAdd a b _ _ | .ptrDiff a b _ => do go b (← go a acc)
+    | .cond c a b => do go b (← go a (← go c acc))
+    | _ => none
+
 /-- An evaluation order for the operands `es` (of which `nontrivial` are
 not trivial). The order is a choice only when it can matter: some
 non-trivial operand calls a function that is not pure, and it or another
@@ -582,10 +615,12 @@ Otherwise every order gives the same result, or every order is undefined
 different-size accesses through pointers that docs/INTERP.md lists. Trivial operands keep their place; the non-trivial
 ones are permuted. An operand that touches a member of a union or a
 bit-field is not trivial here: a read of a private object can see a store
-to an overlapping member of it. -/
+to an overlapping member of it; and for that reason alone, only operands
+that may observe each other are permuted. -/
 def chooseOrder (es : Array Expr) (nontrivial : Array Bool) (indeterminate : Bool := false) :
     M (Array Nat) := do
-  let ctx := (← get).ctx
+  let s ← get
+  let ctx := s.ctx
   let n := es.size
   let ident := (List.range n).toArray
   let cs := ctx.prog.composites
@@ -597,13 +632,27 @@ def chooseOrder (es : Array Expr) (nontrivial : Array Bool) (indeterminate : Boo
   let calls := idx.map fun i => mayCall ctx.pureFns es[i]!
   -- Indeterminately sequenced evaluations (6.7.9p23) never conflict, so any
   -- effect makes the order observable.
+  let byCall := if indeterminate then eff.any id
+    else (List.range idx.size).any fun a => calls[a]! &&
+      (eff[a]! || (List.range idx.size).any fun b => b != a && eff[b]!)
   -- Or, without a call, some operand touches a member of a union or a
   -- bit-field and one has an effect: distinct overlapping objects
-  -- (`touchesUnion`, `sameObject`).
-  let needed := if indeterminate then eff.any id
-    else (List.range idx.size).any (fun a => calls[a]! &&
-      (eff[a]! || (List.range idx.size).any fun b => b != a && eff[b]!)) ||
-      uni && eff.any id
+  -- (`touchesUnion`, `sameObject`). Only the operands that may observe an
+  -- effect of another are permuted: not those whose private objects are
+  -- known and disjoint from it (`privateFootprint`).
+  let (needed, idx) :=
+    if byCall then (true, idx)
+    else if uni then
+      let priv := ctx.privateLocals[s.frame.fn]?.getD {}
+      let wr := (List.range idx.size).toArray.map fun a => eff[a]! || initsLiteral es[idx[a]!]!
+      let fp := idx.map fun i => privateFootprint priv es[i]!
+      let meets (a b : Nat) : Bool := match fp[a]!, fp[b]! with
+        | some x, some y => x.any y.contains
+        | _, _ => true
+      let sel := (List.range idx.size).filter fun a => (List.range idx.size).any fun b =>
+        b != a && (wr[a]! || wr[b]!) && meets a b
+      (sel.length ≥ 2, (sel.map (idx[·]!)).toArray)
+    else (false, idx)
   if !needed then return ident
   let mut remaining := idx
   let mut perm := #[]
@@ -612,8 +661,7 @@ def chooseOrder (es : Array Expr) (nontrivial : Array Bool) (indeterminate : Boo
     perm := perm.push remaining[c]!
     remaining := remaining.eraseIdx! c
   perm := perm ++ remaining
-  -- The non-trivial operands, in the chosen order, in the positions of the
-  -- non-trivial operands.
+  -- The permuted operands, in the chosen order, in their positions.
   let mut order := ident
   for k in [0:idx.size] do
     order := order.set! idx[k]! perm[k]!
@@ -739,6 +787,21 @@ def lvForm (lv : LVal) (ty : CType) : AccessForm :=
     .scalar lv.repr (if ty matches .complex _ then .whole else if lv.part then .part else .plain)
   else .bytes true
 
+/-- A floating access that its lvalue does not show to be of a part of a
+complex object (`.plain`), but whose bytes have the effective type of a
+complex object whose parts have its type, is to a part of that object
+(C17 6.2.5p13): `*p` with `double *p = &__real__ z`. The last logged
+access, this one's, gets the kind `.part`. Stricter than the compiler's
+syntactic `isPartLv` (docs/INTERP.md, *Stricter than the compiler*). -/
+def refinePart (lv : LVal) (ty : CType) (id : AllocId) (o n : Nat) : M Unit := do
+  let .scalar r .plain := lvForm lv ty | return
+  if !(ty matches .float _) || n == 0 then return
+  let s ← get
+  let tag := scalarTag s.ctx.prog s.ctx.ptrTags ty
+  let tags := (← getAlloc id).tags
+  if (List.range n).all fun i => let tg := tags[o + i]!; tg != tag && Tag.partOf tg == tag then
+    modify fun s => { s with log := s.log.modify (s.log.size - 1) fun a => { a with form := .scalar r .part } }
+
 def readLV (lv : LVal) (loc : SrcPos) : M Value := do
   match lv.bf with
   | some bf => readBitField lv bf loc
@@ -750,6 +813,7 @@ def readLV (lv : LVal) (loc : SrcPos) : M Value := do
     | .function _ | .void => internal loc "reading an object of function or void type"
     | _ =>
       let (id, o) ← checkAccess lv.ptr n lv.align false loc (lvForm lv ty)
+      refinePart lv ty id o n
       if isScalar ty then effCheck id o n ty loc
       decode ty (← readBytes id o n) loc
 
@@ -762,7 +826,11 @@ def writeLV (lv : LVal) (v : Value) (loc : SrcPos) (init : Bool := false) : M Va
     let ty := lv.ty.ty.nonAtomic
     let n ← typeSize ty
     let bs ← encode ty v loc
-    let (id, o) ← checkAccess lv.ptr n lv.align true loc (lvForm lv ty)
+    -- The byte copy of a generic atomic builtin (a `buffer` form) writes
+    -- the bytes, as `readBytesLV` reads them.
+    let (id, o) ← checkAccess lv.ptr n lv.align true loc
+      (if v matches .agg _ then .bytes true else lvForm lv ty)
+    if !(v matches .agg _) then refinePart lv ty id o n
     let a ← getAlloc id
     if a.readOnly && !init then ub "modify-const" loc s!"write to the read-only object '{a.name}'"
     if isScalar ty then
@@ -2735,19 +2803,17 @@ def runInit (dn : Nat) (lv : LVal) (steps : Array InitStep) (loc : SrcPos) : M U
       | none =>
         let n ← typeSize sub.ty.ty
         if n > 0 then
-          -- Every byte written as a representation (`byteWrites`), or each
-          -- whole complex object of a complex subobject or an array of
-          -- them (`zeroWrites`).
-          let (id, o) ← checkAccess sub.ptr n 1 true loc (.bytes false)
-          if let some ct := cplxElem sub.ty.ty then
-            let es ← typeSize ct
-            if es > 0 then
-              modify fun s => { s with log := Id.run do
-                let mut log := s.log.pop
-                for j in [0:n / es] do
-                  log := log.push { alloc := id, lo := 8 * (o + j * es), hi := 8 * (o + (j + 1) * es),
-                                    write := true, form := .scalar false .whole }
-                return log }
+          -- Every byte and bit written as a representation (`byteWrites`,
+          -- with bits: stricter than the compiler, so that a bit-field it
+          -- zeroes is seen, docs/INTERP.md, *Stricter than the compiler*),
+          -- or each whole complex object of a complex subobject or an
+          -- array of them (`zeroWrites`), as one entry.
+          let form ← match cplxElem sub.ty.ty with
+            | some ct => do
+              let es ← typeSize ct
+              pure (if es > 0 then .wholeArray (8 * es) else .bytes true)
+            | none => pure (.bytes true)
+          let (id, o) ← checkAccess sub.ptr n 1 true loc form
           writeBytes id o (Array.replicate n (.lit 0))
     | .string path units count =>
       let sub ← subobject lv path loc
@@ -2759,7 +2825,7 @@ def runInit (dn : Nat) (lv : LVal) (steps : Array InitStep) (loc : SrcPos) : M U
         let u := if k < count then units[k]?.getD 0 else 0
         bs := bs ++ leBytes u es
       if bs.size > 0 then
-        let (id, o) ← checkAccess sub.ptr bs.size 1 true loc (.bytes false)
+        let (id, o) ← checkAccess sub.ptr bs.size 1 true loc (.bytes true)
         writeBytes id o bs
 termination_by structural dn
 

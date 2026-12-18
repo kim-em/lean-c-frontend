@@ -494,16 +494,20 @@ Each access stands for touches of the compiler's semantics:
   qualifier-only conversions; everything else, a dereferenced pointer in
   particular (`*(unsigned char *)&x`, `*q`), is a representation access.
   The touch's *kind* is *whole* for an access of complex type, *part* for
-  `__real__` or `__imag__` (`isPartLv`) and *plain* otherwise.
+  `__real__` or `__imag__` (`isPartLv`), or for a floating access whose
+  bytes have the effective type of a complex object of that floating type
+  (*Stricter than the compiler*), and *plain* otherwise.
 - A bit-field access is one touch of the field's bits, apart from the
   bytes, not a representation access.
-- A whole read or store of a structure or union (and the byte copy of an
-  atomic object by the generic atomic builtins) touches each of its bytes
-  and each of its bits as a representation (`aggTouches`, `aggBits`,
-  `aggBitWrites`). The zero and string steps of an initialisation touch
-  each byte (`byteWrites`), or each whole complex object of a complex
-  subobject (`zeroWrites`); a store step is a plain, non-representation
-  touch of its subobject. Accesses made by libc functions are inside the
+- A whole read or store of a structure or union (and the byte copies, read
+  and write, of an atomic object by the generic atomic builtins) touches
+  each of its bytes and each of its bits as a representation
+  (`aggTouches`, `aggBits`, `aggBitWrites`). The zero and string steps of
+  an initialisation touch each byte and bit (`byteWrites`, with bits:
+  *Stricter than the compiler*), or each whole complex object of a complex
+  subobject or array of them (`zeroWrites`, logged as one entry for the
+  whole array, `AccessForm.wholeArray`, so that checking stays linear); a
+  store step is a plain, non-representation touch of its subobject. Accesses made by libc functions are inside the
   call, never in the caller's log; other accesses through a pointer are
   representation touches.
 
@@ -525,6 +529,32 @@ overlap. So, with `union u { unsigned i; unsigned char b[4]; char c; } g;`:
   (`union { int i; unsigned v; }`), bit-fields of a union with the same
   first bit and width, a whole-structure store with a read of one of its
   members (`f(x = y, x.a)`), and `z + (__real__ z = 3.0)`.
+
+#### Stricter than the compiler
+
+The interpreter is an oracle: where the compiler's semantics at
+`ddef91282` misses an undefined behaviour of C17, the interpreter reports
+it, so it is stricter there (reported to lean-verified-c-compiler):
+
+- **Zeroing a structure that holds bit-fields.** The compiler's
+  `litZeroAgg` (and `litZero`, `litString`) record their writes as byte
+  touches only (`byteWrites`), which never meet a bit-field's touch, so on
+  a second evaluation of a compound literal, zeroing an omitted member
+  that holds a bit-field is not in conflict with an unsequenced read of
+  that bit-field through a pointer to the first instance. The
+  interpreter's zero and string steps touch the bits too
+  (`tests/interp/ub/unseq_literal_zero_bitfield.c`).
+- **A part of a complex object through a stored pointer.** The compiler
+  tells a part from its lvalue's syntax (`isPartLv`), so with
+  `double *p = &__real__ z;`, `z + (*p = 3.0)` is a plain `double` touch
+  against a whole one, not a conflict. The interpreter also takes a
+  floating access as one to a part when the bytes it accesses have the
+  effective type of a complex object of that type (a declared complex
+  object, or allocated storage a complex store typed); a union's members
+  have none, so its distinct members stay distinct
+  (`tests/interp/ub/unseq_complex_part_ptr.c`).
+
+`tests/interp/touch_rule.py` lists both (`DEVIATIONS`).
 
 Known imprecisions, shared with the compiler's semantics (its
 docs/C-SEMANTICS.md, *Known imprecisions*):
@@ -573,13 +603,20 @@ expressions of one initialisation (6.7.9p23) — the order is a *choice*.
   has an *effect*; or when some leaf touches a member of a union or a
   bit-field (`touchesUnion`: a `.member` of a union or a `.bitField`
   node, outside called functions and statement expressions) and a
-  non-trivial one has an effect. Distinct objects that overlap can then
+  non-trivial one has an effect, a compound literal's initialisation
+  counting as an effect (on its second evaluation a sibling can see it
+  through a pointer to the first instance). Distinct objects that overlap can then
   be accessed unsequenced without undefined behaviour (*The same scalar
   object*), and the order shows: with `g.i` 0x100,
   `(g.c = 5) + (int)(g.i & 0xff)` gives 5 or 10, and both are reported
   (`tests/interp/progs/unseq_union_orders.c`). The non-trivial
   leaves are then permuted, with the leaves that touch a union member or
   a bit-field counted as non-trivial; other trivial ones keep their place.
+  When only the union or bit-field condition holds, only the leaves that
+  may observe another's effect are permuted: not one whose accesses are
+  all to private automatic objects (by name or member) disjoint from
+  those of every leaf with an effect (`privateFootprint`), so that such
+  choices do not use up the runs (`tests/interp/progs/unseq_union_orders_budget.c`).
 - The value expressions of one initialisation are indeterminately
   sequenced, never unsequenced, so any effect among them makes their
   order a choice, with or without a call (`{i++, i++}` gives `{0, 1}` and
