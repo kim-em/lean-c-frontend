@@ -553,6 +553,8 @@ instance : Decidable (CommaOK l r T cat) := by unfold CommaOK; infer_instance
 instance : Decidable (DerefOK x sub T cat) := by
   unfold DerefOK; repeat' (first | infer_instance | split)
 instance : Decidable (AddrOfOK x T cat) := by unfold AddrOfOK; infer_instance
+instance : Decidable (LabelAddrOK Γ f l T cat) := by unfold LabelAddrOK; split <;> infer_instance
+instance : Decidable (ComputedGotoOK Γ e) := by unfold ComputedGotoOK; infer_instance
 instance : Decidable (MemberOK Γ bit x c i T cat) := by
   unfold MemberOK; repeat' (first | infer_instance | split)
 instance : Decidable (LvalueShapeOK Γ l) := by unfold LvalueShapeOK; infer_instance
@@ -886,6 +888,7 @@ def scalarWritesC (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
     match ptrVal t p true addrFuel a with
     | some (.int v) => some (bytesAt pos (leBytes t.pointer.size (toBits (8 * t.pointer.size) v)) [])
     | some (.addr s o) => if t.pointer.size = 8 then some (relocAt pos s o) else none
+    | some (.label f l) => if t.pointer.size = 8 then some (labelAt pos f l) else none
     | none => none
   match T.nonAtomic with
   | .float .float =>
@@ -1821,6 +1824,10 @@ def checkExpr (C : Ctx) : Expr → Check
     req (decide (AddrOfOK x T cat) && !isRegVarExpr C.env x) loc
       (C.fnMsg "'&' needs a non-bit-field lvalue that is not a register variable, gives a pointer to its type (6.5.3.2)")
     checkExpr C x
+  | .mk (.labelAddr f l) T cat loc => do
+    common C T cat loc
+    req (decide (LabelAddrOK C.env f l T cat)) loc
+      (C.fnMsg s!"'&&{l}': not a label of the function '{f}' outside its statement expressions, or not of type void * (GCC manual, Labels as Values)")
   | .mk (.member x c i) T cat loc => do
     common C T cat loc
     req (decide (MemberOK C.env false x c i T cat)) loc
@@ -2080,6 +2087,10 @@ def checkStmt (C : Ctx) (loc : SrcPos) : Stmt → Check
     | some T => req (leavesB C.env.vmLive T C.env.frees) loc
         (C.fnMsg s!"goto '{n}' enters the scope of a variably modified declaration, or frees the wrong arrays (6.8.6.1)")
     | none => failAt loc (C.fnMsg s!"goto to an undefined label '{n}' (6.8.6.1)")
+  | .computedGoto e => do
+    req (decide (ComputedGotoOK C.env e)) e.loc
+      (C.fnMsg "goto *: the target is not a void * rvalue, or a variably modified declaration is in scope at it or at a label (GCC manual, Labels as Values)")
+    checkExpr C e
   | .break => do
     req C.env.canBreak loc (C.fnMsg "break outside a loop or switch (6.8.6.3)")
     req (leavesB C.env.vmLive C.env.breakLive C.env.frees) loc (C.fnMsg vlaJumpMsg)

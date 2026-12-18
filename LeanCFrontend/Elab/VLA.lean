@@ -46,7 +46,8 @@ partial def exprM {m : Type → Type} [Monad m] (g : Array Stmt → m (Array Stm
 where
   nodeM (g : Array Stmt → m (Array Stmt)) (ob : String → m Unit) : ExprNode → m ExprNode
     | n@(.var _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst _ _) | n@(.stringLit _)
-    | n@(.atomicFence _) | n@(.atomicSignalFence _) | n@(.sizeofType ..) | n@(.alignofType ..) => pure n
+    | n@(.atomicFence _) | n@(.atomicSignalFence _) | n@(.sizeofType ..) | n@(.alignofType ..)
+    | n@(.labelAddr ..) => pure n
     | .conv k e c fa => return .conv k (← exprM g ob e) c fa
     | .vlaSizeof t e => return .vlaSizeof t (← exprM g ob e)
     | .unary op k e => return .unary op k (← exprM g ob e)
@@ -110,6 +111,7 @@ partial def stmtM {m : Type → Type} [Monad m] (onLabel : String → Live → m
   | .label n s => do onLabel n live; return .label n (← stmtM onLabel onGoto live s)
   | .goto n => onGoto live n
   | .ret e => return .ret (← e.mapM (ex live))
+  | .computedGoto e => return .computedGoto (← ex live e)
   | .vlaBound b e => return .vlaBound b (← ex live e)
   | .vlaAlloc x e al => return .vlaAlloc x (← ex live e) al
   | .vlaExit ns j => return .vlaExit ns (← stmtM onLabel onGoto live j)

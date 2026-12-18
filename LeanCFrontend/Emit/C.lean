@@ -130,6 +130,12 @@ structure Ctx where
   /-- With file-scope asm, the function definition (by index) each lifted
   block-scope static is in, by symbol: the last defined before it. -/
   staticOwner : Std.HashMap String Nat := {}
+  /-- The lifted block-scope statics whose initialisers take the address
+  of a label (`&&L`, `DataItem.labelAddr`), and those whose initialisers
+  refer to one of them, with the function definition (by index) whose
+  label it is: they are printed in that function, where `&&L` means the
+  label (`docs/AST.md`, *Labels as values*). -/
+  labelOwner : Std.HashMap String Nat := {}
   /-- Per bound: the text its `vlaBound` statement sets it to, instead of
   its expression. -/
   boundText : Std.HashMap String String := {}
@@ -1614,6 +1620,7 @@ partial def peNode (e : Expr) : M (String × Bool) := do
         if let some lit := stringLiteral c.t c.dialect sd then return (lit, false)
     return (c.n.sym.getD s (mangle s), false)
   | .intConst v => return intConstStr c e.ty.ty v
+  | .labelAddr _ l => return ("&&" ++ l, false)
   -- `sizeof` and `_Alignof` of a type the output spells, else the value
   -- (`Elab.typeQuerySpelled`); `void` and function operands are GNU.
   | .sizeofType t v | .alignofType t v =>
@@ -2406,6 +2413,7 @@ partial def stmtLines (ind : String) (s : Stmt) : M (Array String) :=
     if Pragma.emitKind p.text == .fromFlags then return #[]
     return #[pragmaLine c.oneLine false p]
   | .goto n => return #["goto " ++ n ++ ";"]
+  | .computedGoto e => return #["goto *" ++ (← pe e).1 ++ ";"]
   | .break => return #["break;"]
   | .continue => return #["continue;"]
   | .ret none => return #["return;"]
@@ -3526,7 +3534,8 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
   -- inline definitions print them: GCC outputs a block-scope static at the
   -- end of the translation unit (at -O0), not where a file-scope
   -- declaration would put it (`fileScopeOrder`). Those it refers to first.
-  let lifted := if !inlineOnly && c.p.fileAsms.isEmpty then #[] else Id.run do
+  let ownsLabelStatics := c.labelOwner.fold (fun b _ i => b || i == fi) false
+  let lifted := if !inlineOnly && c.p.fileAsms.isEmpty && !ownsLabelStatics then #[] else Id.run do
       let inBlock := blockObjects c.p.globals
       let mut byName : Std.HashMap String GlobalVar := {}
       for g in c.p.globals do
@@ -3537,7 +3546,8 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       -- Depth-first, deps before users; `(symbol, expanded)`.
       let mut stack : Array (String × Bool) :=
         (c.p.globals.filter fun g => refs.contains g.symbol ||
-          (!inlineOnly && c.staticOwner[g.symbol]? == some fi)).reverse.map (·.symbol, false)
+          (!inlineOnly && (c.staticOwner[g.symbol]? == some fi || c.labelOwner[g.symbol]? == some fi))).reverse.map
+            (·.symbol, false)
       let mut fuel := 4 * c.p.globals.size + stack.size + 1
       while h : 0 < stack.size do
         if fuel == 0 then break
@@ -4194,7 +4204,8 @@ partial def constStringsE (acc : Std.HashSet String) (e : Expr) : Std.HashSet St
     match e.ty.ty with
     | .array el _ => if el.quals.const then acc.insert s else acc
     | _ => acc
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .sizeofType .. | .alignofType .. => acc
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .sizeofType .. | .alignofType ..
+  | .labelAddr .. => acc
   | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ =>
     constStringsE acc x
@@ -4238,7 +4249,7 @@ partial def constStringsS (acc : Std.HashSet String) : Stmt → Std.HashSet Stri
     constStringsS acc b
   | .switch e b => constStringsS (constStringsE acc e) b
   | .case _ _ s | .default s | .label _ s | .vlaExit _ s => constStringsS acc s
-  | .ret (some e) | .vlaBound _ e | .vlaAlloc _ e _ => constStringsE acc e
+  | .ret (some e) | .computedGoto e | .vlaBound _ e | .vlaAlloc _ e _ => constStringsE acc e
   | .asm _ outs ins => ins.foldl constStringsE (outs.foldl constStringsE acc)
   | _ => acc
 
@@ -4503,6 +4514,25 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
   let opts : Options := { target := t, dialect := d }
   let st : Elab.State :=
     { target := t, dialect := d, opts := opts, composites := p.composites, enums := p.enums }
+  let labelOwner : Std.HashMap String Nat := Id.run do
+    let fnIdx : Std.HashMap String Nat :=
+      (Array.range p.functions.size).foldl (fun m i => m.insert p.functions[i]!.symbol i) {}
+    let mut m : Std.HashMap String Nat := {}
+    for g in p.globals do
+      if g.linkage == .none then
+        if let some gi := g.init then
+          for d in gi.flat do
+            if let .labelAddr f _ := d then
+              if let some i := fnIdx[f]? then m := m.insert g.symbol i
+    if m.isEmpty then return m
+    let mut grow := true
+    while grow do
+      grow := false
+      for g in p.globals do
+        if g.linkage == .none && !m.contains g.symbol then
+          if let some i := (initSymbols g).toList.findSome? (m[·]?) then
+            m := m.insert g.symbol i; grow := true
+    return m
   -- With file-scope asm, the function each lifted block-scope static is
   -- in (file-scope compound literals, `__compound_literal.N`, are in
   -- none): the definition with the greatest offset not after its own.
@@ -4512,7 +4542,7 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
       p.functions[i]!.loc.offset < p.functions[j]!.loc.offset
     let mut m := {}
     for g in p.globals do
-      if g.linkage == .none && !g.symbol.startsWith "__compound_literal." then
+      if g.linkage == .none && !g.symbol.startsWith "__compound_literal." && !labelOwner.contains g.symbol then
         -- The last definition at or before the offset (binary search).
         let o := g.loc.offset
         let mut lo := 0
@@ -4524,7 +4554,7 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
         if 0 < lo then m := m.insert g.symbol fns[lo - 1]!
     return m
   let fenv := fenvProgram p
-  let ctx : Ctx := { t := t, dialect := d, p := p, st := st, n := names, staticOwner,
+  let ctx : Ctx := { t := t, dialect := d, p := p, st := st, n := names, staticOwner, labelOwner,
                      literalStrings := !p.fileAsms.isEmpty, fenvFn := fenv }
   let run {α} (x : M α) (s : EState) : α × EState := (x.run ctx).run s
   let s0 : EState := { used := names.used }

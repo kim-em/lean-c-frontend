@@ -163,7 +163,11 @@ variable `n` and the bounds of a variable length array `T`; an address
 without provenance is not checked),
 `fenv-access-off` (a floating-point operation
 translated with `FENV_ACCESS` off executed in a rounding mode other than to
-nearest, C11 7.6.1p2: *The floating-point environment*).
+nearest, C11 7.6.1p2: *The floating-point environment*),
+`computed-goto-target`, `computed-goto-function` and `computed-goto-frame`
+(a GNU computed `goto *e` to an address that is not that of a label, to a
+label of another function, or to a label whose address another
+activation of the function took: *Labels as values*).
 
 ### Unsupported
 
@@ -375,6 +379,35 @@ real lvalue to a part of a complex object keeps them complex.
 
 Accesses through structure or union lvalues are not checked, and `long`
 and `long long` are distinct (as ISO C says).
+
+### Labels as values
+
+The address of a label (GNU `&&L`, `ExprNode.labelAddr`, `docs/AST.md`,
+*Labels as values*) is a pointer to an allocation of its own, of kind
+`label`, of size 1 and read-only, which is no object: an access through
+it is `ub invalid-pointer`. Evaluating `&&L` in an activation of a
+function gives that activation's allocation for `L`, made the first time
+and dead once the activation returns; `&&L` in a static initialiser
+(`DataItem.labelAddr`) gives one allocation for `L`, shared by every
+activation, which never dies. All the allocations of one label have the
+same numeric address, as the label has one address in the code, so that
+they compare equal and convert to the same integer (and an integer
+converts back to the newest live one).
+
+`goto *e` (`Stmt.computedGoto`) jumps to the label `L` when the value of
+`e` is a pointer to an allocation of `L` with offset 0 that the current
+activation made, or the shared one of a static initialiser, and `L` is a
+label of the current function. Otherwise it is undefined: `ub
+computed-goto-target` for a null pointer, an integer address, an address
+in an object or function, or an offset from a label's address;
+`ub computed-goto-function` for a label of another function (GCC: "You
+may not use this mechanism to jump to code in a different function");
+and `ub computed-goto-frame` for the address of a label taken by an
+activation that has returned, or by another, still live, activation of
+the same function (a recursive call). The jump itself is then a `goto
+L`. The frontend refuses a computed `goto` in a function with a variably
+modified declaration, so no computed `goto` leaves or enters the scope of
+one.
 
 ## Undefined behaviour in operations
 

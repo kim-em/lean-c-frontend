@@ -46,7 +46,8 @@ mutual
 partial def cExpr (acc : Acc) (e : Expr) : Acc :=
   let acc := acc.push (e.loc, .expr e)
   match e with
-  | .ident .. | .int .. | .float .. | .char .. | .string .. | .bool .. | .nullptr _ => acc
+  | .ident .. | .int .. | .float .. | .char .. | .string .. | .bool .. | .nullptr _
+  | .labelAddr .. => acc
   | .paren _ e | .postInc _ e | .postDec _ e | .unary _ _ e | .sizeofExpr _ e
   | .alignofExpr _ e | .extension _ e | .realImag _ _ e | .member _ e _ | .arrow _ e _ =>
     cExpr acc e
@@ -254,6 +255,7 @@ partial def cStmt (acc : Acc) (s : Stmt) (item := false) : Acc :=
     | some e => cExpr acc e
     | none => acc
   | .asm a => cAsmStmt acc a
+  | .computedGoto _ e => cExpr acc e
   | .goto .. | .continue _ | .break _ | .pragma .. => acc
 
 end

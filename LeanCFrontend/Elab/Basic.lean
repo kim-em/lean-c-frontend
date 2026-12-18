@@ -210,6 +210,18 @@ structure FnCtx where
   /-- Whether some `goto` leaves the scope of a variable length array, so
   that the body's `goto`s get their frees (`Elab/VLA.lean`). -/
   gotoFrees : Bool := false
+  /-- The function's index among the translation unit's functions: its
+  symbol is `linkKey true index` until the symbols are settled, for the
+  label addresses (`&&label`) it takes. -/
+  index : Nat := 0
+  /-- The labels whose address (`&&label`) the body takes, with where:
+  checked at the end of the body. -/
+  labelAddrs : Array (String × SrcPos) := #[]
+  /-- The computed `goto`s (`goto *e`) of the body. -/
+  computedGotos : Array SrcPos := #[]
+  /-- Whether the body has a variably modified declaration (`pushLive`):
+  a computed `goto` is then refused (`docs/AST.md`, *Labels as values*). -/
+  hasVM : Bool := false
   deriving Inhabited
 
 /-- What the declarations of a function seen so far say, beyond its

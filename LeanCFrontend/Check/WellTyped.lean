@@ -676,6 +676,13 @@ structure Env where
   /-- The promoted type of the controlling expression of the innermost
   enclosing `switch`, if any (6.8.4.2p3, p5). -/
   switchKind : Option IntKind := none
+  /-- The symbol of the current function; none outside functions. -/
+  fnSymbol : Option String := none
+  /-- The labels of the current function's body outside its statement
+  expressions, each with the variably modified declarations in scope at it:
+  those whose address `&&label` takes (`ExprNode.labelAddr`) and a computed
+  goto may go to. Statement expressions do not change it. -/
+  fnLabels : List (String × Live) := []
 
 /-- The environment of a static initialiser: no automatic objects. -/
 def Env.global (t : Target) (p : Program) : Env := { target := t, prog := p }
@@ -711,7 +718,7 @@ def bindersE (acc : List String × List String) : Expr → List String × List S
   | .mk n _ _ _ => bindersN acc n
 def bindersN (acc : List String × List String) : ExprNode → List String × List String
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
-  | .alignofType .. => acc
+  | .alignofType .. | .labelAddr .. => acc
   | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
   | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
     bindersE acc e
@@ -750,6 +757,7 @@ def bindersS (acc : List String × List String) : Stmt → List String × List S
   | .case _ _ s | .default s => bindersS acc s
   | .label n s => bindersS (acc.1, n :: acc.2) s
   | .ret e => bindersO acc e
+  | .computedGoto e => bindersE acc e
   | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .pragma _ => acc
   | .vlaBound _ e => bindersE acc e
   | .vlaAlloc n e _ => bindersE (n :: acc.1, acc.2) e
@@ -771,7 +779,7 @@ def vmStaticsE (acc : List String) : Expr → List String
   | .mk n _ _ _ => vmStaticsN acc n
 def vmStaticsN (acc : List String) : ExprNode → List String
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
-  | .alignofType .. => acc
+  | .alignofType .. | .labelAddr .. => acc
   | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
   | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
     vmStaticsE acc e
@@ -809,6 +817,7 @@ def vmStaticsS (acc : List String) : Stmt → List String
   | .for c st s _ => vmStaticsS (vmStaticsO (vmStaticsO acc c) st) s
   | .case _ _ s | .default s | .label _ s => vmStaticsS acc s
   | .ret e => vmStaticsO acc e
+  | .computedGoto e => vmStaticsE acc e
   | .vmStatic x _ => x :: acc
   | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .pragma _ => acc
   | .vlaBound _ e | .vlaAlloc _ e _ => vmStaticsE acc e
@@ -884,7 +893,7 @@ def forInitsE : Expr → Bool
   | .mk n _ _ _ => forInitsN n
 def forInitsN : ExprNode → Bool
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
-  | .alignofType .. => true
+  | .alignofType .. | .labelAddr .. => true
   | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
   | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
     forInitsE e
@@ -921,6 +930,7 @@ def forInitsS : Stmt → Bool
   | .for c st s i => i == .none && forInitsO c && forInitsO st && forInitsS s
   | .case _ _ s | .default s | .label _ s => forInitsS s
   | .ret e => forInitsO e
+  | .computedGoto e => forInitsE e
   | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .pragma _ => true
   | .vlaBound _ e | .vlaAlloc _ e _ => forInitsE e
   | .vlaExit _ j => forInitsS j
@@ -953,7 +963,7 @@ def bufferFormsE : Expr → Bool
   | .mk n _ _ _ => bufferFormsN n
 def bufferFormsN : ExprNode → Bool
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
-  | .alignofType .. => true
+  | .alignofType .. | .labelAddr .. => true
   | .atomicLoad e _ b => !b && bufferFormsE e
   | .atomicExchange a v _ b => !b && bufferFormsE a && bufferFormsE v
   | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
@@ -992,6 +1002,7 @@ def bufferFormsS : Stmt → Bool
   | .for c st s _ => bufferFormsO c && bufferFormsO st && bufferFormsS s
   | .case _ _ s | .default s | .label _ s => bufferFormsS s
   | .ret e => bufferFormsO e
+  | .computedGoto e => bufferFormsE e
   | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .pragma _ => true
   | .vlaBound _ e | .vlaAlloc _ e _ => bufferFormsE e
   | .vlaExit _ j => bufferFormsS j
@@ -1303,6 +1314,9 @@ a symbol's address plus an offset in bytes. -/
 inductive PtrVal where
   | int (v : Int)
   | addr (sym : String) (off : Int)
+  /-- The address of label `label` of the function whose symbol is `fn`
+  (`ExprNode.labelAddr`), with no offset. -/
+  | label (fn label : String)
   deriving DecidableEq, Repr
 
 /-- The static initialiser of the object whose symbol is `sym`, when its
@@ -1416,6 +1430,8 @@ def ptrVal (ld : Bool) : Nat → Expr → Option PtrVal
         (ptrVal ld n c).bind fun
           | .int v => some (v ≠ 0)
           | .addr s _ => if weakUndefined p s then none else some true
+          -- (The address of a label is never null.)
+          | .label .. => some true
       else arithTruth t p c
     match nz with
     | some true => ptrVal ld n a
@@ -1428,6 +1444,7 @@ def ptrVal (ld : Bool) : Nat → Expr → Option PtrVal
       some (.int (toBits (8 * t.pointer.size) (if sub then v - k * sz else v + k * sz)))
     | _, _ => none
   | _ + 1, .mk (.intConst v) T _ _ => if T.ty = .nullptr then some (.int v) else none
+  | _ + 1, .mk (.labelAddr f l) _ _ _ => some (.label f l)
   | _ + 1, _ => none
 end
 
@@ -1882,6 +1899,36 @@ bit-field; the result is an unqualified pointer to its type. -/
 def AddrOfOK (x : Expr) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ x.cat = .lvalue ∧ x.isBitFieldB = false ∧ T.quals = {} ∧
     T.ty.erase = (CType.pointer x.ty).erase
+
+/-- The labels of a function body that `&&label` may name and a computed
+goto go to: those outside its statement expressions. -/
+def bodyLabels (b : FunctionBody) : List String := (labelsOf [] [b.body]).map (·.1)
+
+/-- Whether the program defines a function of symbol `f` whose body has the
+label `l` outside its statement expressions (`bodyLabels`). -/
+def funHasLabel (p : Program) (f l : String) : Bool :=
+  p.functions.toList.any fun fd => fd.symbol == f && match fd.body with
+    | some b => (bodyLabels b).contains l
+    | none => false
+
+/-- GNU `&&l` of function `f` (`ExprNode.labelAddr`): an unqualified
+`void *` rvalue. In a function, `f` is the function and `l` a label of its
+body outside its statement expressions (`Env.fnLabels`); in a static
+initialiser, `f` is a function the program defines whose body has the
+label `l` so (`funHasLabel`). -/
+def LabelAddrOK (f l : String) (T : QualType) (cat : ValueCat) : Prop :=
+  cat = .rvalue ∧ T.quals = {} ∧ T.ty.erase = .pointer (.mk .void {} none) ∧
+  match Γ.fnSymbol with
+  | some s => f = s ∧ l ∈ Γ.fnLabels.map (·.1)
+  | none => funHasLabel Γ.prog f l = true
+
+/-- GNU `goto *e` (`Stmt.computedGoto`): `e` is an unqualified `void *`
+rvalue, in a function; no variably modified declaration is in scope at the
+jump nor at any label it may go to (`Env.fnLabels`), so that it neither
+enters nor leaves the scope of one. -/
+def ComputedGotoOK (e : Expr) : Prop :=
+  e.cat = .rvalue ∧ e.ty.quals = {} ∧ e.ty.ty.erase = .pointer (.mk .void {} none) ∧
+    Γ.fnSymbol.isSome ∧ Γ.vmLive = [] ∧ Γ.frees = [] ∧ ∀ x ∈ Γ.fnLabels, x.2 = []
 
 /-- Member access `x.m` (6.5.2.3p1, p3; `->` is `.` on `*p`): `x` has the
 structure or union type the node names, which is complete; the member index
@@ -2690,7 +2737,7 @@ def asmSymbolicImm (x : Expr) : Bool :=
     match ptrVal Γ.target Γ.prog false addrFuel y with
     | some (.addr s _) => (Γ.prog.globals.find? (·.symbol == s)).all (!·.threadLocal)
     | some (.int _) => true
-    | none => false
+    | some (.label ..) | none => false
   Γ.target.asm.symbolicImm &&
   match x.ty.ty, x.node with
   | .pointer _, _ => ok x
@@ -2865,6 +2912,8 @@ inductive ExprWT : Env → Expr → Prop
   declared `register`; the AST records only these). -/
   | addrOf : Common Γ T cat → AddrOfOK x T cat → isRegVarExpr Γ x = false →
       ExprWT Γ x → ExprWT Γ (.mk (.addrOf x) T cat loc)
+  /-- GNU `&&label` (GCC manual, *Labels as Values*). -/
+  | labelAddr : Common Γ T cat → LabelAddrOK Γ f l T cat → ExprWT Γ (.mk (.labelAddr f l) T cat loc)
   | member : Common Γ T cat → MemberOK Γ false x c i T cat → ExprWT Γ x →
       ExprWT Γ (.mk (.member x c i) T cat loc)
   | bitField : Common Γ T cat → MemberOK Γ true x c i T cat → ExprWT Γ x →
@@ -2982,6 +3031,9 @@ inductive StmtWT : Env → Stmt → Prop
   variably modified declaration; a jump frees the variable length arrays it
   leaves, inside its `vlaExit` (`Env.frees`). -/
   | goto : (n, T) ∈ Γ.labels → LeavesOK Γ T Γ.frees → StmtWT Γ (.goto n)
+  /-- GNU `goto *e` (GCC manual, *Labels as Values*), outside the scope of
+  every variably modified declaration, as is every label it may go to. -/
+  | computedGoto : ComputedGotoOK Γ e → ExprWT Γ e → StmtWT Γ (.computedGoto e)
   | «break» : Γ.canBreak = true → LeavesOK Γ Γ.breakLive Γ.frees → StmtWT Γ .break
   | «continue» : Γ.canContinue = true → LeavesOK Γ Γ.continueLive Γ.frees → StmtWT Γ .continue
   /-- `return;` only in a function returning `void` (6.8.6.4p1). -/
@@ -3044,11 +3096,13 @@ end
 
 /-! ## Static initialisers -/
 
-/-- One byte of an object's initial contents: a value, or byte `index` of the
-8-byte address `symbol + offset` (a relocation). -/
+/-- One byte of an object's initial contents: a value, byte `index` of the
+8-byte address `symbol + offset` (a relocation), or byte `index` of the
+8-byte address of label `label` of the function whose symbol is `fn`. -/
 inductive Cell where
   | byte (v : Nat)
   | reloc (symbol : String) (offset : Int) (index : Nat)
+  | label (fn label : String) (index : Nat)
   deriving DecidableEq, Repr
 
 /-- A write of a cell at a byte position. `mask` gives the bits written (all
@@ -3073,6 +3127,10 @@ def bytesAt (pos : Nat) (bs : List Nat) (acc : List Write) : List Write :=
 /-- The 8 bytes of the address `sym + off` at `pos`. -/
 def relocAt (pos : Nat) (sym : String) (off : Int) : List Write :=
   (List.range 8).map fun k => ⟨pos + k, .reloc sym off k, 255⟩
+
+/-- The 8 bytes of the address of label `l` of function `f` at `pos`. -/
+def labelAt (pos : Nat) (f l : String) : List Write :=
+  (List.range 8).map fun k => ⟨pos + k, .label f l k, 255⟩
 
 /-- Masked byte writes (bit-fields), skipping bytes with no bit written. -/
 def maskedAt (pos : Nat) : List Nat → List Nat → List Write
@@ -3172,7 +3230,7 @@ def itemSize : DataItem → Nat
   | .float64 _ => 8
   | .float80 _ => 16
   | .float128 _ => 16
-  | .addr _ _ => 8
+  | .addr _ _ | .labelAddr _ _ => 8
 
 /-- The writes an item denotes at `pos`, onto `acc`. -/
 def itemWrites (pos : Nat) (acc : List Write) : DataItem → List Write
@@ -3184,6 +3242,7 @@ def itemWrites (pos : Nat) (acc : List Write) : DataItem → List Write
   | .float80 b => bytesAt pos (leBytes 16 b.toNat) acc
   | .float128 b => bytesAt pos (leBytes 16 b.toNat) acc
   | .addr s o => relocAt pos s o ++ acc
+  | .labelAddr f l => labelAt pos f l ++ acc
 
 /-- An item is well formed on target `t`: nonempty zero runs, integers of
 width 1, 2, 4 or 8 with a value below 2^(8 width), and `float80` and
@@ -3196,7 +3255,7 @@ def itemWF (t : Target) : DataItem → Bool
   | .float32 _ | .float64 _ => true
   | .float80 _ => t.longDoubleValues && t.floatFormat .longDouble == .x87Extended
   | .float128 _ => t.longDoubleValues && t.floatFormat .longDouble == .binary128
-  | .addr _ _ => true
+  | .addr _ _ | .labelAddr _ _ => true
 
 def itemIsZeros : DataItem → Bool
   | .zeros _ => true
@@ -3223,7 +3282,7 @@ is not null is `GlobalWT.scalarAddrs`'s (`scalarAddrsOK`). -/
 def ptrTruth (a : Expr) : Option Nat :=
   match ptrVal t p true addrFuel a with
   | some (.int v) => some (if v = 0 then 0 else 1)
-  | some (.addr _ _) => some 1
+  | some (.addr _ _) | some (.label ..) => some 1
   | none => none
 
 /-- The writes of a scalar static initialiser `e` of an object of type `T`
@@ -3241,6 +3300,7 @@ def scalarWrites (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
     match ptrVal t p true addrFuel a with
     | some (.int v) => some (bytesAt pos (leBytes t.pointer.size (toBits (8 * t.pointer.size) v)) [])
     | some (.addr s o) => if t.pointer.size = 8 then some (relocAt pos s o) else none
+    | some (.label f l) => if t.pointer.size = 8 then some (labelAt pos f l) else none
     | none => none
   match T.nonAtomic with
   | .float .float =>
@@ -3639,7 +3699,8 @@ parameters in scope, its return type, and the labels of its body. -/
 def Env.ofFunction (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBody) : Env :=
   { target := t, prog := p, vars := b.params.toList.map (·.var) ++ b.locals.toList,
     scope := b.params.toList.map (·.var.name), ret := f.type.ret, variadic := f.type.variadic,
-    inlineOnly := f.definition == .inlineOnly, labels := labelsOf [] [b.body] }
+    inlineOnly := f.definition == .inlineOnly, labels := labelsOf [] [b.body],
+    fnSymbol := some f.symbol, fnLabels := labelsOf [] [b.body] }
 
 /-- A type that can be an array element type (6.7.6.2p1): a complete
 object type, or a variable length array type whose own element type can
@@ -3658,7 +3719,7 @@ def entryInfoE (acc : List String × List String) : Expr → List String × List
 def entryInfoN (acc : List String × List String) : ExprNode → List String × List String
   | .var (.local x) => (x :: acc.1, acc.2)
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
-  | .alignofType .. => acc
+  | .alignofType .. | .labelAddr .. => acc
   | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
   | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
     entryInfoE acc e
@@ -3697,6 +3758,7 @@ def entryInfoS (acc : List String × List String) : Stmt → List String × List
   | .for c st s _ => entryInfoS (entryInfoO (entryInfoO acc c) st) s
   | .case _ _ s | .default s | .label _ s => entryInfoS acc s
   | .ret e => entryInfoO acc e
+  | .computedGoto e => entryInfoE acc e
   | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .pragma _ => acc
   | .vlaBound b e => let (r, w) := entryInfoE acc e; (r, b :: w)
   | .vlaAlloc x e _ => entryInfoE (x :: acc.1, acc.2) e

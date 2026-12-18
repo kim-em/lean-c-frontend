@@ -259,6 +259,9 @@ inductive DataItem where
   | float128 (bits : BitVec 128)
   /-- The address of `symbol` plus `offset` bytes, as an 8-byte pointer. -/
   | addr (symbol : String) (offset : Int)
+  /-- The address of the label `label` of the function whose symbol is
+  `function` (`ExprNode.labelAddr`), as an 8-byte pointer. -/
+  | labelAddr (function : String) (label : String)
   deriving DecidableEq, Repr, Inhabited, BEq
 
 /-- The initialiser of a defined object, in both forms; the checker

@@ -82,7 +82,7 @@ partial def hasSideEffects (e : AExpr) : Bool :=
   | .builtinCall _ as _ _ => as.any hasSideEffects
   | .vlaSizeofExpr x sz ev => (ev && hasSideEffects x) || hasSideEffects sz
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
-  | .alignofType .. => false
+  | .alignofType .. | .labelAddr .. => false
   -- Taking the address of a volatile object (or its decay) does not
   -- access it.
   | .addrOf x | .conv .arrayDecay x _ _ | .conv .functionDecay x _ _ => designatorEffects x
@@ -403,6 +403,9 @@ inductive PtrConst where
   | int (v : Int)
   /-- The address of `symbol` plus `offset` bytes. -/
   | addr (symbol : String) (offset : Int)
+  /-- The address of label `label` of the function whose symbol (or key,
+  `linkKey`) is `fn` (`ExprNode.labelAddr`). -/
+  | label (fn label : String)
   deriving Inhabited, BEq
 
 def memberOffset (s : State) (c : Nat) (i : Nat) : Nat :=
@@ -566,6 +569,7 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
         set f
         if weakUndefined s sym then notC "the address of an undefined weak symbol, which may be null"
         return .int 1
+      | some (.label .., f) => set f; return .int 1
       | none => notC "a pointer that is not an address constant"
     else
       let v ← evalArith s x
@@ -716,6 +720,7 @@ partial def ptrConstP (s : State) (e : AExpr) : PEval PtrConst :=
         match ← ptrConstP s c with
         | .int v => pure (v != 0)
         | .addr sym _ => if weakUndefined s sym then failure else pure true
+        | .label .. => pure true
       else do
         match ((evalArith s c).run (← get)).run false with
         | .ok ((v, f), _) => set f; pure !v.isZero
@@ -737,6 +742,7 @@ partial def ptrConstP (s : State) (e : AExpr) : PEval PtrConst :=
       return .int ((if sub then v - k * sz else v + k * sz) % (2 ^ (8 * s.target.pointer.size) : Nat))
     | _, _ => failure
   | .intConst v => if e.ty.ty matches .nullptr then pure (.int v) else failure
+  | .labelAddr f l => pure (.label f l)
   | _ => failure
 end
 
@@ -812,6 +818,7 @@ partial def foldPtrConds (s : State) (e : AExpr) : AExpr :=
         match ptrConst s c with
         | some (.int v) => some (v != 0)
         | some (.addr sym _) => if weakUndefined s sym then none else some true
+        | some (.label ..) => some true
         | none => none
       else match (evalArithV s c).run false with
         | .ok (v, _) => some !v.isZero
@@ -846,6 +853,7 @@ def ptrTruth (s : State) (x : AExpr) : Option (Nat × Option SrcPos) :=
   match ptrConstF s x with
   | some (.int v, free) => some (if v == 0 then 0 else 1, free)
   | some (.addr sym _, free) => if weakUndefined s sym then none else some (1, free)
+  | some (.label .., free) => some (1, free)
   | none => none
 
 /-- The value of a folded static initialiser that is a pointer constant
@@ -856,8 +864,19 @@ def boolInitValue (s : State) (e : AExpr) : Option Nat :=
   | _ => none
 
 /-- Fold the scalar initialiser `e` (already converted to `t`) of an object
-with static storage. -/
-def staticScalar (s : State) (t : QualType) (e : AExpr) : StaticM AExpr := do
+with static storage. One that is not constant but takes the address of a
+label (`&&L`) is refused as unsupported: GCC folds more operations on
+label addresses (an offset, `&&a - &&b`) than the static data can carry
+(`DataItem.labelAddr`, an address with no offset). -/
+def staticScalar (s : State) (t : QualType) (e : AExpr) : StaticM AExpr :=
+  tryCatch (staticScalarCore s t e) fun (p, id, msg) =>
+    if id == "init.not-constant" &&
+        TypedSource.foldE (fun b x => b || x.node matches .labelAddr ..) (fun b _ => b) false e then
+      throw (p, "unsupported.label-address",
+        "initializer element takes the address of a label other than as a pointer, an integer of pointer width or a conversion to _Bool")
+    else throw (p, id, msg)
+where
+  staticScalarCore (s : State) (t : QualType) (e : AExpr) : StaticM AExpr := do
   let ty := t.unqualNonAtomic
   let mk (n : ExprNode) : AExpr := .mk n ty .rvalue e.loc e.span
   -- A pointer constant converted to `_Bool` keeps its operand (as one
@@ -968,6 +987,7 @@ inductive Piece where
   | f80 (bits : BitVec 80)
   | f128 (bits : BitVec 128)
   | addr (symbol : String) (offset : Int)
+  | label (fn label : String)
   deriving Inhabited
 
 structure FlatState where
@@ -1017,6 +1037,7 @@ partial def flattenInto (s : State) (t : QualType) (off : Nat) (si : StaticInit)
       match ptrConst s (.ofAst a) with
       | some (.int v) => pushInt (toBits (8 * size) v)
       | some (.addr sym o) => push (.addr sym o)
+      | some (.label f l) => push (.label f l)
       | none => st
   | .string units =>
     match arrayElem t with
@@ -1112,6 +1133,7 @@ def flatten (s : State) (t : QualType) (size : Nat) (si : StaticInit) : Array Da
       | .f80 b => (if b == 0 then .zeros 16 else .float80 b, 16)
       | .f128 b => (if b == 0 then .zeros 16 else .float128 b, 16)
       | .addr sym off => (.addr sym off, s.target.pointer.size)
+      | .label f l => (.labelAddr f l, s.target.pointer.size)
     out := match item with
       | .zeros n => pushZeros out n
       | it => out.push it

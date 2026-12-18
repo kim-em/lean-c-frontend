@@ -2564,6 +2564,38 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "labelAddr"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "function": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "function",
+            "label"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "member"
             },
             "type": {
@@ -3787,6 +3819,22 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "computedGoto"
+            },
+            "target": {
+              "$ref": "#/$defs/expr"
+            }
+          },
+          "required": [
+            "kind",
+            "target"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "break"
             }
           },
@@ -4289,6 +4337,26 @@
             "kind",
             "symbol",
             "offset"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "labelAddr"
+            },
+            "function": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "function",
+            "label"
           ],
           "additionalProperties": false
         }

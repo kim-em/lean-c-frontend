@@ -147,6 +147,7 @@ partial def mapN (r : Remap) (n : ExprNode) : ExprNode :=
   match n with
   | .var (.global s n) => .var (.global (r.sym s) n)
   | .stringLit s => .stringLit (r.sym s)
+  | .labelAddr f l => .labelAddr (r.sym f) l
   | .sizeofType t v => .sizeofType (mapQT r t) v
   | .alignofType t v => .alignofType (mapQT r t) v
   | .vlaSizeof t x => .vlaSizeof (mapQT r t) (e x)
@@ -210,6 +211,7 @@ partial def mapS (r : Remap) (s : Stmt) : Stmt :=
   | .default b => .default (st b)
   | .label n b => .label n (st b)
   | .ret x => .ret (x.map e)
+  | .computedGoto x => .computedGoto (e x)
   | .vlaBound b x => .vlaBound b (e x)
   | .vlaAlloc n x al => .vlaAlloc n (e x) al
   | .vlaExit ns j => .vlaExit ns (st j)
@@ -227,6 +229,7 @@ partial def mapSI (r : Remap) : StaticInit → StaticInit
 
 def mapItem (r : Remap) : DataItem → DataItem
   | .addr s o => .addr (r.sym s) o
+  | .labelAddr f l => .labelAddr (r.sym f) l
   | it => it
 
 def mapAttrs (r : Remap) (a : SymbolAttrs) : SymbolAttrs :=

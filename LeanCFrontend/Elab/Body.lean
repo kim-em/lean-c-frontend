@@ -189,6 +189,7 @@ def fillTop (sp : TypedSource.Span) : TypedSource.Stmt → TypedSource.Stmt
   | .for c s b i => .for (c.map (TypedSource.fillE sp)) (s.map (TypedSource.fillE sp)) b i
   | .switch e b => .switch (TypedSource.fillE sp e) b
   | .ret e => .ret (e.map (TypedSource.fillE sp))
+  | .computedGoto e => .computedGoto (TypedSource.fillE sp e)
   | .vlaBound b e => .vlaBound b (TypedSource.fillE sp e)
   | .typeofOperand o v => .typeofOperand (TypedSource.fillE sp o) (TypedSource.fillE sp v)
   | .vlaAlloc n e al => .vlaAlloc n (TypedSource.fillE sp e) al
@@ -261,7 +262,7 @@ def boundStmts (bs : Array (String × AExpr × SrcPos)) (pos : SrcPos) : ElabM (
 
 /-- Enter the scope of a variably modified declaration (`FnCtx.vmLive`). -/
 def pushLive (name : String) (vla : Bool) : ElabM Unit :=
-  modifyFn fun c => { c with vmLive := (name, vla) :: c.vmLive }
+  modifyFn fun c => { c with vmLive := (name, vla) :: c.vmLive, hasVM := true }
 
 /-- The statements setting bounds `bs` of a declaration, whose scope then
 begins. -/
@@ -514,6 +515,12 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     return mkE (.intConst 0) (.ofType .nullptr) .rvalue l.pos
   | .generic l ctrl assocs => generic l.pos ctrl assocs
   | .stmtExpr l body => statementExpression l.pos body
+  | .labelAddr l n =>
+    -- GNU labels as values: the label must be one of this function's,
+    -- checked at the end of the body.
+    let some c ← getFn | fail l.pos "expr.label-outside-function" s!"label '{n}' referenced outside of any function"
+    modifyFn fun c => { c with labelAddrs := c.labelAddrs.push (n, l.pos) }
+    return mkE (.labelAddr (linkKey true c.index) n) (.ofType (.pointer (.ofType .void))) .rvalue l.pos
   | .index l a i =>
     let a ← elabRValue a
     let i ← elabRValue i
@@ -3864,6 +3871,15 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
     modifyFn fun c => { c with gotos := c.gotos.push (name, l.pos), gotoStmtExprs := c.gotoStmtExprs.push c.stmtExprs,
                                gotoLives := c.gotoLives.push c.vmLive }
     return .goto name
+  | .computedGoto l e =>
+    -- GNU's computed `goto`: the operand converts to `void *` (GCC
+    -- accepts any pointer, and a null pointer constant).
+    let t ← elabRValue e
+    let t ← if t.ty.ty.isPointer then pure (voidPtr t)
+      else if ← isNullPointerConstant t then convertAssign t (.ofType (.pointer (.ofType .void))) "computed goto"
+      else fail (exprPos e) "stmt.computed-goto-type" "computed goto must be pointer type"
+    modifyFn fun c => { c with computedGotos := c.computedGotos.push l.pos }
+    return .computedGoto t
   | .continue l =>
     if c.loopDepth == 0 then fail l.pos "stmt.continue-outside" "continue statement not within a loop"
     let frees := (← leavesTo (c.continueLives.headD [])).getD #[]
@@ -4129,6 +4145,8 @@ partial def asmImmediate (pos : SrcPos) (n : Nat) (symbolic : Bool) (x : AExpr) 
   if t.asm.symbolicImm && symbolic then
     if x.ty.ty.isPointer then
       match ptrConst s x with
+      | some (.label ..) =>
+        fail pos "unsupported.asm-immediate" s!"asm operand {n} has an immediate-only constraint, and is the address of a label"
       | some _ => return foldPtrConds s x
       | none =>
         if asmThreadLocalAddr s x then
@@ -4137,7 +4155,7 @@ partial def asmImmediate (pos : SrcPos) (n : Nat) (symbolic : Bool) (x : AExpr) 
     if x.ty.ty.isInteger then
       if let .conv .pointerToInt a c _ := x.node then
         if (typeLayout s x.ty.ty).map (·.size) == some t.pointer.size then
-          if (ptrConst s a).isSome then
+          if (ptrConst s a).any (!· matches .label ..) then
             return .mk (.conv .pointerToInt (foldPtrConds s a) c false) x.ty x.cat x.loc x.span
   if t.asm.symbolicImm && symbolic && x.ty.ty.isInteger && asmMentionsAddress x then
     if let .error (.notConstant ..) := (evalIntConstExpr s x.toAstConst).run false then
@@ -4504,7 +4522,7 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
     let (ords, tags) := d.paramScope
     for (n, b) in ords do bindOrdinary n b
     for (n, b) in tags do bindTag n b
-    let fc : FnCtx := { name, ret := ft.ret, variadic := ft.variadic, inlineDef, blocks := #[#[]] }
+    let fc : FnCtx := { name, ret := ft.ret, variadic := ft.variadic, inlineDef, blocks := #[#[]], index := idx }
     -- The body's own unevaluated `typeof` operands go with it.
     let typeofs0 := (← get).typeofOperands
     modify fun st => { st with fn := some fc, typeofOperands := #[] }
@@ -4698,6 +4716,18 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
             s!"jump into the scope of an identifier with variably modified type (to label '{n}')"
         else if (G.take (G.length - L.length)).any (·.2) then
           modifyFn fun c => { c with gotoFrees := true }
+  -- Labels as values: each label whose address is taken is this
+  -- function's, outside every statement expression (whose labels a jump
+  -- from outside could not reach); a computed `goto` may jump to any of
+  -- them, so none is in a function with a variably modified declaration.
+  for (n, p) in c.labelAddrs do
+    if !c.labels.contains n then error p "stmt.undefined-label" s!"label '{n}' used but not defined"
+    else if !(c.labelStmtExprs.getD n []).isEmpty then
+      error p "unsupported.label-address" s!"the address of the label '{n}', which is in a statement expression"
+  let vmParam ← ps.anyM fun pa => isVMM pa.var.type.ty
+  if c.hasVM || vmParam then
+    for p in c.computedGotos do
+      error p "unsupported.computed-goto" "a computed goto in a function with a variably modified declaration"
   -- Reaching the end of `main` returns 0 (C11 5.1.2.2.3).
   let vlas ← vlasSince []
   if name == "main" && ft.ret.ty == .int .int then

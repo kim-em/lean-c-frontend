@@ -72,7 +72,8 @@ partial def markE : Expr → Expr
 
 partial def markN : ExprNode → ExprNode
   | n@(.var _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst _ _) | n@(.stringLit _)
-  | n@(.atomicFence _) | n@(.atomicSignalFence _) | n@(.sizeofType ..) | n@(.alignofType ..) => n
+  | n@(.atomicFence _) | n@(.atomicSignalFence _) | n@(.sizeofType ..) | n@(.alignofType ..)
+  | n@(.labelAddr ..) => n
   | .conv k e c fe => .conv k (markE e) c fe
   | .vlaSizeof t e => .vlaSizeof t (markE e)
   | .unary op k e => .unary op k (markE e)
@@ -134,6 +135,7 @@ partial def markS : Stmt → Stmt
   | .default s => .default (markS s)
   | .label n s => .label n (markS s)
   | .ret e => .ret (e.map markE)
+  | .computedGoto e => .computedGoto (markE e)
   | .vlaBound b e => .vlaBound b (markE e)
   | .vlaAlloc x e al => .vlaAlloc x (markE e) al
   | .vlaExit ns j => .vlaExit ns (markS j)
@@ -258,7 +260,7 @@ partial def evE (deep : Bool) (e : Expr) (acc : Evidence) : Evidence :=
     else if !acc.2 && floatingOp e.ty e.node then (acc.1, true) else acc
   match e.node with
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType ..
-  | .atomicFence _ | .atomicSignalFence _ => acc
+  | .labelAddr .. | .atomicFence _ | .atomicSignalFence _ => acc
   | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _
   | .atomicLoad x _ _ => evE deep x acc
@@ -306,7 +308,7 @@ partial def evS (deep : Bool) (s : Stmt) (acc : Evidence) : Evidence :=
     sub b acc
   | .switch e b => sub b (evE deep e acc)
   | .case _ _ s | .default s | .label _ s | .vlaExit _ s => evS deep s acc
-  | .ret (some e) | .vlaBound _ e | .vlaAlloc _ e _ => evE deep e acc
+  | .ret (some e) | .vlaBound _ e | .vlaAlloc _ e _ | .computedGoto e => evE deep e acc
   | .asm _ outs ins => ins.foldl (fun acc e => evE deep e acc) (outs.foldl (fun acc e => evE deep e acc) acc)
   | _ => acc
 end

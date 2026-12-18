@@ -75,13 +75,13 @@ if fetch zlib-1.3.1.tar.gz https://github.com/madler/zlib/releases/download/v1.3
   fi
 else fail=1; fi
 
-# Lua 5.4.7 (MIT), and its test suite. LUA_USE_JUMPTABLE=0: the jump table
-# needs computed goto (`&&label`), which PLAN.md does not accept.
+# Lua 5.4.7 (MIT), and its test suite, with its default jump table in
+# lvm.c (LUA_USE_JUMPTABLE: GNU labels as values, `&&label` and `goto *e`).
 if fetch lua-5.4.7.tar.gz https://www.lua.org/ftp/lua-5.4.7.tar.gz \
     9fbf5e28ef86c69858f6d3d34eccc32e911c1a28b4120ff3e84aaa70cfbf1e30; then
   src=$(unpack "$CACHE/lua-5.4.7.tar.gz") || { echo "FAIL extracting Lua"; fail=1; }
   d="$src/lua-5.4.7/src"; o="$work/lua"
-  units Lua "$d" "$o" gnu17 lib -DLUA_COMPAT_5_3 -DLUA_USE_LINUX -DLUA_USE_JUMPTABLE=0 -- $(cd "$d" 2>/dev/null && ls *.c)
+  units Lua "$d" "$o" gnu17 lib -DLUA_COMPAT_5_3 -DLUA_USE_LINUX -- $(cd "$d" 2>/dev/null && ls *.c)
   if [ $units_ok = 1 ] && fetch lua-5.4.7-tests.tar.gz https://www.lua.org/tests/lua-5.4.7-tests.tar.gz \
       8a4898ffe4c7613c8009327a0722db7a41ef861d526c77c5b46114e59ebf811e; then
     lok=1

@@ -467,6 +467,14 @@ GNU extensions required for glibc and common code:
 - assembler names on declarations (`int f(void) __asm__("g");` sets the
   symbol name to `g`);
 - statement expressions `({ ... })`;
+- labels as values: `&&label`, a `void *` address of a label of the
+  enclosing function (also in the initialisers of the function's
+  block-scope `static` objects, as Lua's jump table `disptab` uses it), and
+  the computed `goto *e;`, with GCC's semantics as its manual documents
+  them and as black-box tests of GCC establish. A jump to a label of
+  another function, or of another activation, is undefined; a computed
+  `goto` in a function with a variably modified declaration is refused
+  as unsupported;
 - the builtins:
   - varargs: `__builtin_va_list`, `__builtin_va_start`,
     `__builtin_va_arg`, `__builtin_va_end` and `__builtin_va_copy`;

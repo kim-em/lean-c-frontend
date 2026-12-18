@@ -1119,6 +1119,8 @@ A defined function's `FunctionBody` has:
   dialects, and for an `e` of any other type in every dialect, it is
   `stmt.return-value`, as GCC 14's `-Wreturn-mismatch` and
   `-pedantic-errors` make them;
+- `computedGoto e`: GNU's computed `goto *e;`, with `e` converted to
+  `void *` (*Labels as values*, below);
 - `asm info outputs inputs`: a GNU `asm` statement (below);
 - `pragma directive`: a `#pragma` in the body, at its place (*Pragmas*); it
   does nothing.
@@ -1164,6 +1166,58 @@ declared objects stay their block's, and the rules for jumps into the
 scope of variably modified declarations, which read the block's
 statements in order, see the clause's statements as before. In JSON the
 field is an optional member.)
+
+### Labels as values
+
+GNU C's labels as values (the GCC manual, "Labels as Values"), in the GNU
+dialects, in system headers and under `__extension__` (otherwise
+`parse.gnu-extension`, as for the other GNU syntax):
+
+- `labelAddr function label`: `&&label`, an rvalue of type `void *`
+  (unqualified), the address of the label `label` of the function whose
+  symbol is `function` (`FunctionDecl.symbol`, which linking renames as
+  every reference to the function). The label is one of the enclosing
+  function's (`stmt.undefined-label` otherwise, and
+  `expr.label-outside-function` outside every function), not one in a
+  statement expression (`unsupported.label-address`: a jump from outside
+  could not enter it). It may be used in an expression, and in the
+  initialiser of a block-scope `static` object of the function (Lua's
+  `static const void *const disptab[] = { &&L_OP_MOVE, ... };`), there as
+  an address constant of its own (*Static and thread storage*): a
+  pointer, an integer of pointer width (`(long)&&L`) or `_Bool` (always
+  1: a label's address is never null), and a condition (always true);
+  other operations on it in a static initialiser, which GCC folds (an
+  offset, `&&a - &&b`), are `unsupported.label-address`.
+- `computedGoto e`: `goto *e;`. `e` is any pointer (GCC accepts every
+  pointer type, including pointers to functions and qualified ones),
+  converted to `void *` (`pointerToPointer` unless it has that type); an
+  integer null pointer constant (`goto *0`, which GCC accepts) converts to
+  a null pointer; an operand of another type is `stmt.computed-goto-type`
+  (GCC's "computed goto must be pointer type"). The
+  jump goes to the label whose address `e` is; the program must have
+  taken it (`&&L`) in the same function and in the same activation of it,
+  or in a static initialiser of the function (`docs/INTERP.md`, *Labels
+  as values*). Since it may go to any label whose address is taken, a
+  computed `goto` in a function with any variably modified declaration
+  (an object, typedef, type name or parameter) is refused
+  (`unsupported.computed-goto`, recoverable: the rest of the unit is
+  still checked), rather than checked against the scopes as a `goto` is
+  (6.8.6.1p1): the checker requires that neither the computed `goto` nor
+  any label of the body is in the scope of a variably modified
+  declaration (`WellTyped.ComputedGotoOK`).
+- `--emit=c` prints `&&label` and `goto *e;`. A lifted block-scope static
+  whose initialiser takes the address of a label, and the lifted statics
+  whose initialisers refer to one, are printed at the start of the body
+  of the label's function, as with file-scope `asm` (*Declarations*):
+  `&&label` means the label only inside its function.
+
+The checker's rules: `ExprWT.labelAddr` (`LabelAddrOK`: type `void *`,
+an rvalue; in a function body, the function is the body's own and the
+label one of its labels outside statement expressions; in a static
+initialiser, the function is defined and has the label) and
+`StmtWT.computedGoto` (`ComputedGotoOK`: an rvalue of type `void *`, in
+a function body, outside the scope of every variably modified
+declaration, with no label of the body in such a scope).
 
 ### Variably modified types
 
@@ -1991,6 +2045,7 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   statement, or `void`; as in GCC, an lvalue when the body is only that
   expression, which is an lvalue not of array, function or bit-field
   type).
+- `labelAddr function label`: `&&label` (GNU; *Labels as values*).
 
 ### Complex arithmetic
 
@@ -2971,7 +3026,9 @@ agree:
   bytes, little-endian), `float32 bits`, `float64 bits`, `float80 bits`
   (an x87 `long double`: 16 bytes, the 10 of the pattern then 6 zero bytes
   of padding), `float128 bits` (a binary128 `long double`) and `addr symbol
-  offset` (pointer-sized). Padding is zero, zero values are zero runs,
+  offset` (pointer-sized), and `labelAddr function label` (pointer-sized:
+  the address of the label `label` of the function with symbol
+  `function`, *Labels as values*). Padding is zero, zero values are zero runs,
   adjacent zero runs are merged, and bit-field storage is given byte by
   byte. A 16-byte integer (`__int128`) is two 8-byte items, the less
   significant first. A complex value is two `float32` or `float64` items,
@@ -4322,6 +4379,7 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 | `cond` | `c`; `t`; `e` |
 | `deref` | `e`; `subscript`: B, written only when true (a missing member is false) |
 | `addrOf` | `e` |
+| `labelAddr` | `function`: S (the function's symbol); `label`: S |
 | `member`, `bitField` | `e`; `composite`: N; `index`: N |
 | `complexPart` | `imag`: B; `e` |
 | `compoundAssign` | `op`; `arithKind`; `lhs`; `rhs`; `computeType`: T; `toCompute`, `fromCompute`: conversion kinds; `fenvAccess` |
@@ -4410,6 +4468,7 @@ A subobject step is `{"kind":"member","composite":N,"index":N}` or
 | `default` | `s` |
 | `label` | `name`; `s` |
 | `goto` | `name` |
+| `computedGoto` | `target`: E |
 | `break`, `continue`, `null` | |
 | `ret` | `e`: E or null |
 | `vlaBound` | `bound`: S; `size`: E |
@@ -4464,7 +4523,8 @@ that the indices increase and are indices of `clobbers`).
   `{"kind":"float80","bits":"0x...................."}` (20 digits: the x87
   pattern, whose item covers 16 bytes),
   `{"kind":"float128","bits":"0x................................"}` and
-  `{"kind":"addr","symbol":S,"offset":I}`.
+  `{"kind":"addr","symbol":S,"offset":I}` and
+  `{"kind":"labelAddr","function":S,"label":S}`.
 - `FunctionDecl`: `name`, `symbol`, `type` (a function type, not a
   reference), `linkage`, `definition` (`"none"`, `"external"`,
   `"inlineOnly"` or `"internal"`), `isInline`, `noreturn`, `alwaysInline`,

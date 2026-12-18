@@ -121,6 +121,9 @@ inductive Expr where
   | extension (loc : Loc) (e : Expr)
   /-- GNU `__real__` and `__imag__`, kept only to be rejected. -/
   | realImag (loc : Loc) (imag : Bool) (e : Expr)
+  /-- GNU `&&label`, the address of a label of the enclosing function
+  (GCC manual, *Labels as Values*). -/
+  | labelAddr (loc : Loc) (label : String)
   /-- A parenthesised expression `( e )`. It means `e`: the elaborator looks
   through it. -/
   | paren (loc : Loc) (e : Expr)
@@ -297,6 +300,8 @@ inductive Stmt where
   | doWhile (loc : Loc) (body : Stmt) (c : Expr)
   | for (loc : Loc) (init : ForInit) (c : Option Expr) (step : Option Expr) (body : Stmt)
   | goto (loc : Loc) (label : String)
+  /-- GNU `goto *e;`, a computed goto (GCC manual, *Labels as Values*). -/
+  | computedGoto (loc : Loc) (target : Expr)
   | continue (loc : Loc)
   | break (loc : Loc)
   | return (loc : Loc) (e : Option Expr)
@@ -386,7 +391,7 @@ def Expr.loc : Expr → Loc
   | .postInc l _ | .postDec l _ | .compoundLit l _ _ | .unary l _ _ | .sizeofExpr l _
   | .sizeofType l _ | .alignofType l _ _ | .alignofExpr l _ | .cast l _ _ | .binary l _ _ _
   | .cond l _ _ _ | .assign l _ _ _ | .comma l _ _ | .vaArg l _ _ | .offsetof l _ _
-  | .typesCompatible l _ _ | .extension l _ | .realImag l _ _ | .paren l _ => l
+  | .typesCompatible l _ _ | .extension l _ | .realImag l _ _ | .labelAddr l _ | .paren l _ => l
 
 /-- The expression inside any parentheses. -/
 def Expr.unparen : Expr → Expr
@@ -584,7 +589,7 @@ def AsmStmt.loc : AsmStmt → Loc
 def Stmt.loc : Stmt → Loc
   | .labeled l _ _ _ | .case l _ _ | .caseRange l _ _ _ | .default l _ | .compound l _
   | .expr l _ _ | .if l _ _ _ | .switch l _ _ | .while l _ _ | .doWhile l _ _
-  | .for l _ _ _ _ | .goto l _ | .continue l | .break l | .return l _ | .pragma l _
+  | .for l _ _ _ _ | .goto l _ | .computedGoto l _ | .continue l | .break l | .return l _ | .pragma l _
   | .withPragma l _ _ => l
   | .asm a => a.loc
 

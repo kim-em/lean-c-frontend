@@ -110,6 +110,7 @@ partial def node (m : IdMap) : ExprNode → ExprNode
   | .comma a b => .comma (m.expr a) (m.expr b)
   | .deref e sub => .deref (m.expr e) sub
   | .addrOf e => .addrOf (m.expr e)
+  | .labelAddr f l => .labelAddr f l
   | .member e c i => .member (m.expr e) (m.comp c) i
   | .bitField e c i => .bitField (m.expr e) (m.comp c) i
   | .complexPart im e => .complexPart im (m.expr e)
@@ -165,6 +166,7 @@ partial def stmt (m : IdMap) : Stmt → Stmt
   | .default s => .default (m.stmt s)
   | .label n s => .label n (m.stmt s)
   | .goto n => .goto n
+  | .computedGoto e => .computedGoto (m.expr e)
   | .break => .break
   | .continue => .continue
   | .ret e => .ret (e.map m.expr)

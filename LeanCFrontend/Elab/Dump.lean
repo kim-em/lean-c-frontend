@@ -100,7 +100,7 @@ partial def exprAtomics (acc : Array String) (e : Expr) : Array String :=
     | none => acc
   match e.node with
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .atomicFence _
-  | .atomicSignalFence _ | .sizeofType .. | .alignofType .. => acc
+  | .atomicSignalFence _ | .sizeofType .. | .alignofType .. | .labelAddr .. => acc
   | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _ | .bitField x _ _
   | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ | .atomicLoad x _ _ => exprAtomics acc x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
@@ -137,7 +137,7 @@ partial def stmtAtomics (acc : Array String) : Stmt → Array String
     stmtAtomics acc b
   | .switch e b => stmtAtomics (exprAtomics acc e) b
   | .case _ _ s | .default s | .label _ s => stmtAtomics acc s
-  | .ret (some e) => exprAtomics acc e
+  | .ret (some e) | .computedGoto e => exprAtomics acc e
   | .vlaBound _ e | .vlaAlloc _ e _ => exprAtomics acc e
   | .vlaExit _ j => stmtAtomics acc j
   | .asm a outs ins => ins.foldl exprAtomics (outs.foldl exprAtomics (acc.push (asmSummary a)))
@@ -152,7 +152,7 @@ def dataItemSize (t : Target) : DataItem → Nat
   | .float32 _ => 4
   | .float64 _ => 8
   | .float80 _ | .float128 _ => 16
-  | .addr .. => t.pointer.size
+  | .addr .. | .labelAddr .. => t.pointer.size
 
 /-- The symbol attributes `--emit=summary` shows, each after `", "`
 (none: `""`, as `" none"` after "own attributes"). -/
@@ -214,7 +214,8 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
         | .float64 b => s!" f64 0x{String.ofList (Nat.toDigits 16 b.toNat)}"
         | .float80 b => s!" f80 0x{String.ofList (Nat.toDigits 16 b.toNat)}"
         | .float128 b => s!" f128 0x{String.ofList (Nat.toDigits 16 b.toNat)}"
-        | .addr sym o => s!" addr {sym}{if o < 0 then toString o else "+" ++ toString o}") ++ "\n"
+        | .addr sym o => s!" addr {sym}{if o < 0 then toString o else "+" ++ toString o}"
+        | .labelAddr f l => s!" label {f}:&&{l}") ++ "\n"
   for st in p.strings do
     out := out ++ s!"string {st.symbol}: {st.units.size} units of {ty (.ofType (.int st.elem))}" ++
       (if st.func then " (__func__)" else "") ++ "\n"
@@ -471,7 +472,8 @@ def staticData (opts : Options) (p : Program) : Except (String × SrcPos) String
           | .float64 b => s!"  f64 {b.toNat}"
           | .float80 b => s!"  f80 {b.toNat}"
           | .float128 b => s!"  f128 {b.toNat}"
-          | .addr sym o => s!"  addr {sym} {o}") ++ "\n"
+          | .addr sym o => s!"  addr {sym} {o}"
+          | .labelAddr f l => s!"  label {f} {l}") ++ "\n"
       let hex (b : Nat) : String :=
         let d (k : Nat) := "0123456789abcdef".get ⟨k⟩
         String.mk [d (b / 16), d (b % 16)]

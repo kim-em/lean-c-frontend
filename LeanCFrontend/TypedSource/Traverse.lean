@@ -37,7 +37,7 @@ def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
   | .vlaSizeofExpr x sz ev => (ev && Expr.namesLocal P x) || Expr.namesLocal P sz
   | .var (.local n) => P n
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
-  | .alignofType .. => false
+  | .alignofType .. | .labelAddr .. => false
   | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
   | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
     Expr.namesLocal P e
@@ -93,6 +93,7 @@ def Stmt.namesLocal (P : String → Bool) : Stmt → Bool
   | .for c st s _ => Expr.namesLocalO P c || Expr.namesLocalO P st || Stmt.namesLocal P s
   | .case _ _ s | .default s | .label _ s => Stmt.namesLocal P s
   | .ret e => Expr.namesLocalO P e
+  | .computedGoto e => Expr.namesLocal P e
   | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .typedef .. | .pragma _ => false
   | .vlaBound _ e | .vlaAlloc _ e _ | .typeofOperand _ e => Expr.namesLocal P e
   | .vlaObject _ t _ _ _ => typeNamesBound P t.ty
@@ -121,7 +122,7 @@ def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
   | .vlaSizeofExpr x sz ev => (ev && Expr.namesGlobal P x) || Expr.namesGlobal P sz
   | .var (.global n _) => P n
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
-  | .alignofType .. => false
+  | .alignofType .. | .labelAddr .. => false
   | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
   | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
     Expr.namesGlobal P e
@@ -177,6 +178,7 @@ def Stmt.namesGlobal (P : String → Bool) : Stmt → Bool
   | .for c st s _ => Expr.namesGlobalO P c || Expr.namesGlobalO P st || Stmt.namesGlobal P s
   | .case _ _ s | .default s | .label _ s => Stmt.namesGlobal P s
   | .ret e => Expr.namesGlobalO P e
+  | .computedGoto e => Expr.namesGlobal P e
   | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .typedef .. | .pragma _ => false
   | .vlaBound _ e | .vlaAlloc _ e _ | .typeofOperand _ e => Expr.namesGlobal P e
   | .vlaObject .. => false
@@ -206,7 +208,7 @@ evaluated. `foldSrcE` is the source traversal. -/
   | .builtinCall _ as _ _ => as.foldl r acc
   | .vlaSizeofExpr x sz ev => r (if ev then r acc x else acc) sz
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
-  | .alignofType .. => acc
+  | .alignofType .. | .labelAddr .. => acc
   | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ => r acc x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
@@ -263,7 +265,7 @@ elements). -/
     st acc b
   | .switch x b => st (e acc x) b
   | .case _ _ b | .default b | .label _ b | .vlaExit _ b => st acc b
-  | .ret (some x) | .vlaBound _ x | .vlaAlloc _ x _ | .typeofOperand _ x => e acc x
+  | .ret (some x) | .vlaBound _ x | .vlaAlloc _ x _ | .typeofOperand _ x | .computedGoto x => e acc x
   | .asm _ outs ins => ins.foldl e (outs.foldl e acc)
   | _ => acc
 end
@@ -289,7 +291,7 @@ partial def foldSrcE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → �
     | some x => r (r acc l) x
     | none => r acc l
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
-  | .alignofType .. => acc
+  | .alignofType .. | .labelAddr .. => acc
   | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ => r acc x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
@@ -344,7 +346,7 @@ partial def foldSrcS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → �
     st acc b
   | .switch x b => st (e acc x) b
   | .case _ _ b | .default b | .label _ b | .vlaExit _ b => st acc b
-  | .ret (some x) | .vlaBound _ x | .vlaAlloc _ x _ | .typeofOperand x _ => e acc x
+  | .ret (some x) | .vlaBound _ x | .vlaAlloc _ x _ | .typeofOperand x _ | .computedGoto x => e acc x
   | .asm _ outs ins => ins.foldl e (outs.foldl e acc)
   | _ => acc
 end
@@ -374,7 +376,7 @@ def ExprNode.operandsSpanned : ExprNode → Bool
   | .call fn args _ _ => fn.span != {} && args.all (·.span != {})
   | .builtin _ args _ _ => args.all (·.span != {})
   | .var _ | .stringLit _ | .intConst _ | .floatConst _ | .complexConst .. | .sizeofType ..
-  | .alignofType .. | .atomicFence _ | .atomicSignalFence _ => true
+  | .alignofType .. | .labelAddr .. | .atomicFence _ | .atomicSignalFence _ => true
   | .compoundLit .. | .stmtExpr .. | .vmTypeName .. => false
 
 mutual
@@ -400,7 +402,7 @@ partial def fillN (sp : Span) : ExprNode → ExprNode
   | .atomicCompound o l r v => .atomicCompound o (fillE sp l) (r.map (fillE sp)) (fillE sp v)
   | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (fillE sp o) (fillE sp sz) ev
   | n@(.var _) | n@(.stringLit _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst ..)
-  | n@(.sizeofType ..) | n@(.alignofType ..) => n
+  | n@(.sizeofType ..) | n@(.alignofType ..) | n@(.labelAddr ..) => n
   | .conv k e c fa => .conv k (fillE sp e) c fa
   | .vlaSizeof t e => .vlaSizeof t (fillE sp e)
   | .unary op k e => .unary op k (fillE sp e)
@@ -470,6 +472,7 @@ partial def fillS (sp : Span) : Stmt → Stmt
   | .default s => .default (fillS sp s)
   | .label n s => .label n (fillS sp s)
   | .ret e => .ret (e.map (fillE sp))
+  | .computedGoto e => .computedGoto (fillE sp e)
   | .vlaBound b e => .vlaBound b (fillE sp e)
   | .typeofOperand o v => .typeofOperand (fillE sp o) (fillE sp v)
   | .vlaAlloc n e al => .vlaAlloc n (fillE sp e) al

@@ -60,7 +60,8 @@ def nodeKind : ExprNode → String
   | .alignofType .. => "alignofType" | .vlaSizeof .. => "vlaSizeof" | .conv .. => "conv" | .unary .. => "unary"
   | .logNot .. => "logNot" | .arith .. => "arith" | .cmp .. => "cmp" | .ptrAdd .. => "ptrAdd"
   | .ptrDiff .. => "ptrDiff" | .vmPtrAdd .. => "vmPtrAdd" | .vmPtrDiff .. => "vmPtrDiff" | .logAnd .. => "logAnd" | .logOr .. => "logOr" | .cond .. => "cond"
-  | .comma .. => "comma" | .deref .. => "deref" | .addrOf .. => "addrOf" | .member .. => "member"
+  | .comma .. => "comma" | .deref .. => "deref" | .addrOf .. => "addrOf" | .labelAddr .. => "labelAddr"
+  | .member .. => "member"
   | .bitField .. => "bitField" | .assign .. => "assign" | .compoundAssign .. => "compoundAssign"
   | .ptrCompoundAssign .. => "ptrCompoundAssign" | .intPtrAddAssign .. => "intPtrAddAssign"
   | .incDec .. => "incDec"
@@ -158,6 +159,7 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   | .cond c t f => do e "c" c; e "t" t; e "e" f
   | .deref x sb => do e "e" x; if sb then bool "subscript" true
   | .addrOf x => e "e" x
+  | .labelAddr f l => do key "function"; wStr f; key "label"; wStr l
   | .member x c i | .bitField x c i => do e "e" x; nat "composite" c; nat "index" i
   | .compoundAssign op k a b ct tc fc fe => do
     key "op"; wEnum op; key "arithKind"; wArithKind k; e "lhs" a; e "rhs" b
@@ -238,6 +240,7 @@ partial def wStmt : Stmt → EncM Unit
   | .default s => do kindObj "default"; key "s"; wStmt s; close
   | .label n s => do kindObj "label"; key "name"; wStr n; key "s"; wStmt s; close
   | .goto n => do kindObj "goto"; key "name"; wStr n; close
+  | .computedGoto e => do kindObj "computedGoto"; key "target"; wExpr e; close
   | .break => kindOnly "break"
   | .continue => kindOnly "continue"
   | .ret e => do kindObj "ret"; key "e"; wOpt wExpr e; close
@@ -402,6 +405,7 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "unary" => fields j "an expression" (ks #["op", "arithKind", "e"])
     | "deref" => fieldsOpt j "an expression" (ks #["e"]) #["subscript"]
     | "logNot" | "addrOf" => fields j "an expression" (ks #["e"])
+    | "labelAddr" => fields j "an expression" (ks #["function", "label"])
     | "arith" => fieldsOpt j "an expression" (ks #["op", "arithKind", "lhs", "rhs"]) #["fenvAccess"]
     | "cmp" => fieldsOpt j "an expression" (ks #["op", "cmpKind", "lhs", "rhs"]) #["fenvAccess"]
     | "ptrAdd" => fields j "an expression" (ks #["ptr", "idx", "elemSize", "subtract"])
@@ -531,6 +535,7 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
   | "comma" => return .comma (← e "lhs") (← e "rhs")
   | "deref" => return .deref (← e "e") (← fldD fs "subscript" false decBool)
   | "addrOf" => return .addrOf (← e "e")
+  | "labelAddr" => return .labelAddr (← fld fs "function" decStr) (← fld fs "label" decStr)
   | "member" => return .member (← e "e") (← nat "composite") (← nat "index")
   | "bitField" => return .bitField (← e "e") (← nat "composite") (← nat "index")
   | "assign" => return .assign (← e "lhs") (← e "rhs")
@@ -718,6 +723,7 @@ partial def decStmt (j : Json) : DecM Stmt := do
   | "default" => let fs ← fields j w #["kind", "s"]; return .default (← s fs "s")
   | "label" => let fs ← fields j w #["kind", "name", "s"]; return .label (← fld fs "name" decStr) (← s fs "s")
   | "goto" => let fs ← fields j w #["kind", "name"]; return .goto (← fld fs "name" decStr)
+  | "computedGoto" => let fs ← fields j w #["kind", "target"]; return .computedGoto (← e fs "target")
   | "break" => let _ ← fields j w #["kind"]; return .break
   | "continue" => let _ ← fields j w #["kind"]; return .continue
   | "ret" => let fs ← fields j w #["kind", "e"]; return .ret (← fld fs "e" (decOpt decExpr))

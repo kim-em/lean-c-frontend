@@ -51,6 +51,7 @@ partial def expr (f : Renaming) : Expr → Expr
 partial def node (f : Renaming) : ExprNode → ExprNode
   | .var (.global s n) => .var (.global (f.sym s) n)
   | .stringLit s => .stringLit (f.sym s)
+  | .labelAddr fn l => .labelAddr (f.sym fn) l
   | n@(.var (.local _)) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst ..)
   | n@(.sizeofType ..) | n@(.alignofType ..) => n
   | .conv k e c fa => .conv k (expr f e) c fa
@@ -111,6 +112,7 @@ partial def stmt (f : Renaming) : Stmt → Stmt
   | .default s => .default (stmt f s)
   | .label n s => .label n (stmt f s)
   | .ret e => .ret (e.map (expr f))
+  | .computedGoto e => .computedGoto (expr f e)
   | .vlaBound b e => .vlaBound b (expr f e)
   | .vlaAlloc n e al => .vlaAlloc n (expr f e) al
   | .vlaExit ns j => .vlaExit ns (stmt f j)
@@ -148,6 +150,7 @@ partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
   | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (expr f o) (expr f sz) ev
   | .var (.global s n) => .var (.global (f.sym s) n)
   | .stringLit s => .stringLit (f.sym s)
+  | .labelAddr fn l => .labelAddr (f.sym fn) l
   | n@(.var (.local _)) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst ..)
   | n@(.sizeofType ..) | n@(.alignofType ..) => n
   | .conv k e c fa => .conv k (expr f e) c fa
@@ -219,6 +222,7 @@ partial def stmt (f : Renaming) : TypedSource.Stmt → TypedSource.Stmt
   | .default s => .default (stmt f s)
   | .label n s => .label n (stmt f s)
   | .ret e => .ret (e.map (expr f))
+  | .computedGoto e => .computedGoto (expr f e)
   | .vlaBound b e => .vlaBound b (expr f e)
   | .typeofOperand o v => .typeofOperand (expr f o) (expr f v)
   | .vlaAlloc n e al => .vlaAlloc n (expr f e) al
@@ -248,6 +252,7 @@ partial def staticInit (f : Renaming) : StaticInit → StaticInit
 
 def dataItem (f : String → String) : DataItem → DataItem
   | .addr s o => .addr (f s) o
+  | .labelAddr fn l => .labelAddr (f fn) l
   | x => x
 
 end Symbols
