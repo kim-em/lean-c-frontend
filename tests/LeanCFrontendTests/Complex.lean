@@ -745,7 +745,7 @@ def interpTests : List TestCase :=
        let some id := (← get).symbols["g"]? | return Value.void
        readLV { ptr := .addr id 8, ty := intT, align := 4 } pos) with
       | .error m => m.startsWith "ub effective-type" | _ => false),
-   check "a NaN part read as a long" (match run (do
+   check "a NaN part read as a long: the NaN's bytes" (match run (do
        let _ ← evalRV (e (.assign gVar (cc (d 1) nan)) dzT)
        let some id := (← get).symbols["g"]? | return Value.void
        let _ ← readLV { ptr := .addr id 8, ty := dT, align := 8 } pos
@@ -756,7 +756,8 @@ def interpTests : List TestCase :=
        writeBytes y 0 bs
        let _ ← readLV { ptr := .addr y 0, ty := dT, align := 8 } pos
        readLV { ptr := .addr y 0, ty := ty (.int .long), align := 8 } pos) with
-      | .error m => m.startsWith "unsupported nan-payload" | _ => false),
+      -- The NaN's own bytes: the negative quiet NaN, as a `long`.
+      | .ok (.int v) => v == (0xfff8000000000000 : Int) - 2 ^ 64 | _ => false),
    checkEq "y = 2; y *= 3 + 4i"
      (ev (e (.comma (e (.assign yVar (fc (d 2))) dT)
        (e (.compoundAssign .mul .complexDouble yVar (cc (d 3) (d 4)) dT .usualArith .assign false) dT)) dT))

@@ -1696,8 +1696,7 @@ def tests : List TestCase := [
 /-- The exact operations on signalling NaNs and on an x87 pseudo-NaN give
 exactly these encodings (#127: C permits only these, so the interpreter
 reports them forced). `tests/interp/exact-nan.sh` checks the same
-encodings against GCC, since the interpreter does not let a program read
-a NaN's payload bytes. -/
+encodings against GCC, and the interpreter's run of its program. -/
 def exactNaN : List TestCase :=
   let d (n : Nat) : FloatBits := .binary64 (BitVec.ofNat 64 n)
   let f (n : Nat) : FloatBits := .binary32 (BitVec.ofNat 32 n)

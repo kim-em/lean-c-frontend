@@ -870,8 +870,8 @@ requirement `hardwarefloat`).
   glibc's functions (external calls; the interpreter reports them as
   `unsupported external-call`), and the comparison macros are GCC
   builtins the frontend rejects (`unsupported.builtin`). In the
-  interpreter `isnan` of a NaN is `unsupported nan-payload` (it reads the
-  payload); `signbit` runs on NaNs. The setting is part of the manifest's
+  interpreter `isnan` and `signbit` run on NaNs too: a NaN's payload
+  bytes read as the NaN computed (#306, decision 68a). The setting is part of the manifest's
   canonical form and digest only when on (manifests without it keep their
   digests), and of its predefined-macro set, so a record says which
   `<math.h>` it used. `lean.h` with `-DNDEBUG` under lean-ffi-proofs'

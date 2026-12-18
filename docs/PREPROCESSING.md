@@ -975,8 +975,8 @@ how the cache's parents are linked. Only what `realpath` shows is seen:
   unnormals) are NaNs, as GCC's comparisons see them, and pseudo-denormals
   numbers. Each function reads the byte with the sign and the exponent's
   high bits first, and `signbit` reads only it; `isnan` reads a NaN's
-  payload, which the interpreter does not allow (`unsupported nan-payload`,
-  docs/INTERP.md, *Floating point*). Under a profile that rejects `long
+  payload bytes too, which the interpreter gives as the NaN's
+  (docs/INTERP.md, *Floating point*). Under a profile that rejects `long
   double` there is no `long double` association, as above. No other
   function is defined, and every other macro is glibc's, which for this
   frontend (GCC 4.2.1) means: `fpclassify`, `isfinite`, `isinf`,

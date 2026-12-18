@@ -7,10 +7,10 @@
    bits and computed, and of the x87 encodings that no operation produces
    (pseudo-infinities, pseudo-NaNs, unnormals), which GCC's comparisons
    see as NaNs. The --emit=c output, which defines the header's functions,
-   must print what GCC's builtins (glibc's macros) print. isnan reads the
-   payload, which the interpreter does not allow (tests/interp/run.sh
-   expects unsupported nan-payload); tests/interp/progs/minimal_math.c has
-   the other values. */
+   must print what GCC's builtins (glibc's macros) print, and so must the
+   interpreter, which reads the NaNs' payload bytes as isnan does (the
+   computed NaNs' payloads are free, and nothing printed depends on them);
+   tests/interp/progs/minimal_math.c has the other values. */
 #include <math.h>
 #include <stdio.h>
 

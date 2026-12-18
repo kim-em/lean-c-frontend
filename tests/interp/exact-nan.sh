@@ -2,13 +2,15 @@
 # The encodings of the exact operations on signalling NaNs and on an x87
 # pseudo-NaN (#127), against GCC: -x, fabs, copysign, conj, -z and a
 # conversion to the operand's own type give exactly one permitted result,
-# so the interpreter reports them forced. The interpreter does not let a
-# program read a NaN's payload bytes (`unsupported nan-payload`), so
-# tests/interp/progs/snan_exact.c compares only classification and signs
-# with GCC; this script compiles the same operations with $GCC (-O0) and
-# compares their result bytes (the 10 bytes of an x87 value, not its
-# padding) with the encodings the frontend gives, which the unit suite
-# `exact operations on NaNs` (tests/LeanCFrontendTests/Float.lean) checks.
+# so the interpreter reports them forced. tests/interp/progs/snan_exact.c
+# compares their classification and signs with GCC; this script compiles
+# the same operations with $GCC (-O0) and compares their result bytes (the
+# 10 bytes of an x87 value, not its padding) with the encodings the
+# frontend gives, which the unit suite `exact operations on NaNs`
+# (tests/LeanCFrontendTests/Float.lean) checks; and the interpreter, which
+# lets the program read the NaNs' bytes (docs/INTERP.md, Floating point),
+# must run it to `exit 0` with no free result (`floating: forced`), in
+# every observation. LEAN_CFRONT names the frontend (default the built one).
 set -uo pipefail
 GCC="${GCC:-gcc}"
 work=$(mktemp -d)
@@ -56,3 +58,12 @@ if ! "$GCC" -O0 -w "$work/exact.c" -o "$work/exact" 2> "$work/err"; then
   echo "FAIL exact-nan: $GCC cannot compile the program:"; head -5 "$work/err"; exit 1
 fi
 if "$work/exact"; then echo "exact-nan: 16 encodings agree with $GCC"; else exit 1; fi
+BIN="${LEAN_CFRONT:-$(cd "$(dirname "$0")/../.." && pwd)/.lake/build/bin/lean-cfront}"
+timeout 300 "$BIN" -w --run "$work/exact.c" > "$work/run.out" 2> "$work/run.err"
+if sed -n 2p "$work/run.out" | grep -qx 'floating: forced' &&
+    ! grep '^observation' "$work/run.out" | grep -qv ': exit 0$' &&
+    grep -q '^observation 1: exit 0$' "$work/run.out" && ! grep -q 'FAIL' "$work/run.out"; then
+  echo "exact-nan: the interpreter gives the 16 encodings, forced"
+else
+  echo "FAIL exact-nan: the interpreter's run:"; head -5 "$work/run.out"; head -3 "$work/run.err"; exit 1
+fi
