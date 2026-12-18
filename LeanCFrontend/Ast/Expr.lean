@@ -1388,6 +1388,64 @@ def Stmt.namesGlobalL (P : String → Bool) : List Stmt → Bool
   | s :: ss => Stmt.namesGlobal P s || Stmt.namesGlobalL P ss
 end
 
+mutual
+/-- Whether `e` takes the address of a label `l` of a function `f`
+(`ExprNode.labelAddr`) with `P f l`, anywhere in it. -/
+def Expr.takesLabel (P : String → String → Bool) : Expr → Bool
+  | .mk n _ _ _ => ExprNode.takesLabel P n
+def ExprNode.takesLabel (P : String → String → Bool) : ExprNode → Bool
+  | .labelAddr f l => P f l
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
+  | .alignofType .. => false
+  | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
+  | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
+    Expr.takesLabel P e
+  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _
+  | .intPtrAddAssign a b _ _
+  | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ =>
+    Expr.takesLabel P a || Expr.takesLabel P b
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
+    Expr.takesLabel P a || Expr.takesLabel P b || Expr.takesLabel P c
+  | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
+    Expr.takesLabel P a || Expr.takesLabel P b
+  | .vmPtrCompoundAssign a b c _ =>
+    Expr.takesLabel P a || Expr.takesLabel P b || Expr.takesLabel P c
+  | .atomicFence _ | .atomicSignalFence _ => false
+  | .call f ⟨args⟩ _ => Expr.takesLabel P f || Expr.takesLabelL P args
+  | .builtin _ ⟨args⟩ _ _ => Expr.takesLabelL P args
+  | .compoundLit _ ⟨steps⟩ => InitStep.takesLabelL P steps
+  | .stmtExpr _ ⟨body⟩ v => Stmt.takesLabelL P body || Expr.takesLabelO P v
+def Expr.takesLabelO (P : String → String → Bool) : Option Expr → Bool
+  | none => false
+  | some e => Expr.takesLabel P e
+def Expr.takesLabelL (P : String → String → Bool) : List Expr → Bool
+  | [] => false
+  | e :: es => Expr.takesLabel P e || Expr.takesLabelL P es
+def InitStep.takesLabelL (P : String → String → Bool) : List InitStep → Bool
+  | [] => false
+  | .store _ v :: ss => Expr.takesLabel P v || InitStep.takesLabelL P ss
+  | _ :: ss => InitStep.takesLabelL P ss
+def Stmt.takesLabel (P : String → String → Bool) : Stmt → Bool
+  | .expr e => Expr.takesLabel P e
+  | .init _ ⟨steps⟩ => InitStep.takesLabelL P steps
+  | .block _ ⟨body⟩ => Stmt.takesLabelL P body
+  | .ite c a b => Expr.takesLabel P c || Stmt.takesLabel P a || Stmt.takesLabel P b
+  | .while c s | .switch c s => Expr.takesLabel P c || Stmt.takesLabel P s
+  | .doWhile s c => Stmt.takesLabel P s || Expr.takesLabel P c
+  | .for c st s _ => Expr.takesLabelO P c || Expr.takesLabelO P st || Stmt.takesLabel P s
+  | .case _ _ s | .default s | .label _ s => Stmt.takesLabel P s
+  | .ret e => Expr.takesLabelO P e
+  | .computedGoto e => Expr.takesLabel P e
+  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .pragma _ => false
+  | .vlaBound _ e | .vlaAlloc _ e _ => Expr.takesLabel P e
+  | .vlaExit _ j => Stmt.takesLabel P j
+  | .asm _ ⟨outs⟩ ⟨ins⟩ => Expr.takesLabelL P outs || Expr.takesLabelL P ins
+def Stmt.takesLabelL (P : String → String → Bool) : List Stmt → Bool
+  | [] => false
+  | s :: ss => Stmt.takesLabel P s || Stmt.takesLabelL P ss
+end
+
 /-! ## Traversal -/
 
 mutual

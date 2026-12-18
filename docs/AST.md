@@ -1188,6 +1188,12 @@ dialects, in system headers and under `__extension__` (otherwise
   1: a label's address is never null), and a condition (always true);
   other operations on it in a static initialiser, which GCC folds (an
   offset, `&&a - &&b`), are `unsupported.label-address`.
+  Such an object records the C name of the function definition that
+  declares it, `GlobalVar.labelOwner : Option String` (JSON
+  `"labelOwner":S`, omitted when none; set exactly when the initialiser
+  takes a label's address), and every label address of the initialiser is
+  one of that definition's labels. Two labels on one statement (`A: B:`)
+  have the same address, as in GCC.
 - `computedGoto e`: `goto *e;`. `e` is any pointer (GCC accepts every
   pointer type, including pointers to functions and qualified ones),
   converted to `void *` (`pointerToPointer` unless it has that type); an
@@ -1208,13 +1214,19 @@ dialects, in system headers and under `__extension__` (otherwise
 - `--emit=c` prints `&&label` and `goto *e;`. A lifted block-scope static
   whose initialiser takes the address of a label, and the lifted statics
   whose initialisers refer to one, are printed at the start of the body
-  of the label's function, as with file-scope `asm` (*Declarations*):
-  `&&label` means the label only inside its function.
+  of the label's function (its `labelOwner`), as with file-scope `asm`
+  (*Declarations*): `&&label` means the label only inside its function.
+  Linking keeps a weak definition that another unit's overrides, under its
+  unit's name, when a static of its unit takes one of its labels, and
+  renames the unit's label addresses of it to match (as for an alias).
 
 The checker's rules: `ExprWT.labelAddr` (`LabelAddrOK`: type `void *`,
 an rvalue; in a function body, the function is the body's own and the
 label one of its labels outside statement expressions; in a static
-initialiser, the function is defined and has the label) and
+initialiser, which must be that of a block-scope static, `linkage
+none`, the label is one of the function definition named by its
+`labelOwner` (an inline definition among `sharedFunctions` included:
+`GlobalWT.scalarAddrs`, `staticLabelsOK`) and
 `StmtWT.computedGoto` (`ComputedGotoOK`: an rvalue of type `void *`, in
 a function body, outside the scope of every variably modified
 declaration, with no label of the body in such a scope).
@@ -4505,7 +4517,8 @@ that the indices increase and are indices of `clobbers`).
   `"tentative"`), `threadLocal`, `tlsModel` (null, `"globalDynamic"`,
   `"localDynamic"`, `"initialExec"` or `"localExec"`), `align`, `attrs`,
   `init` (null or a `GlobalInit`), `readOnly`, `loc`, then the optional
-  members above (`outputLoc`, `declLocs`, `explicitAlign`, `common`).
+  members above (`outputLoc`, `declLocs`, `explicitAlign`, `common`,
+  `labelOwner`).
 - `SymbolAttrs` (`attrs`): `sectionName`, `aliasOf` (strings or null),
   `weak`, `visibility` (null, `"default"`, `"hidden"`, `"protectedVis"` or
   `"internalVis"`), `used`.

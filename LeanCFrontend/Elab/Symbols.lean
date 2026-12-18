@@ -486,7 +486,16 @@ def resolveSymbols : ElabM Unit := do
     { gi with typed := Symbols.staticInit f gi.typed, flat := gi.flat.map (Symbols.dataItem sym) }
   -- Generated block-scope objects keep a `.var (.global symbol)` reference
   -- only through their key, so renaming the object is enough for them.
-  globals := globals.map fun g => { g with init := g.init.map fixInit }
+  -- An object whose initialiser takes the address of a label (a
+  -- block-scope static of the function, `&&L` naming it by its key)
+  -- records the C name of that definition (`GlobalVar.labelOwner`).
+  let labelOwnerOf (g : GlobalVar) : Option String := do
+    let gi ← g.init
+    let k ← (gi.typed.labelFunctions #[])[0]?
+    let i ← (k.drop 2).toNat?
+    if k.startsWith "\x00f" then (functions[i]?.map (·.name)) else none
+  globals := globals.map fun g =>
+    { g with labelOwner := (labelOwnerOf g).orElse fun _ => g.labelOwner, init := g.init.map fixInit }
   functions := functions.map fun fd =>
     { fd with body := fd.body.map fun b =>
         { b with body := Symbols.Typed.stmt f b.body,

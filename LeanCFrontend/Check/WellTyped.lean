@@ -1904,10 +1904,13 @@ def AddrOfOK (x : Expr) (T : QualType) (cat : ValueCat) : Prop :=
 goto go to: those outside its statement expressions. -/
 def bodyLabels (b : FunctionBody) : List String := (labelsOf [] [b.body]).map (·.1)
 
-/-- Whether the program defines a function of symbol `f` whose body has the
-label `l` outside its statement expressions (`bodyLabels`). -/
-def funHasLabel (p : Program) (f l : String) : Bool :=
-  p.functions.toList.any fun fd => fd.symbol == f && match fd.body with
+/-- Whether the program has a definition of symbol `f` (in `functions`, or
+an inline definition among `sharedFunctions`) whose body has the label `l`
+outside its statement expressions (`bodyLabels`), and, with `name = some
+n`, whose C name is `n`. -/
+def funHasLabel (p : Program) (f l : String) (name : Option String := none) : Bool :=
+  (p.functions.toList ++ p.sharedFunctions.toList).any fun fd =>
+    fd.symbol == f && name.all (fd.name == ·) && match fd.body with
     | some b => (bodyLabels b).contains l
     | none => false
 
@@ -1915,7 +1918,8 @@ def funHasLabel (p : Program) (f l : String) : Bool :=
 `void *` rvalue. In a function, `f` is the function and `l` a label of its
 body outside its statement expressions (`Env.fnLabels`); in a static
 initialiser, `f` is a function the program defines whose body has the
-label `l` so (`funHasLabel`). -/
+label `l` so (`funHasLabel`), and the object is the block-scope static of
+that definition (`staticLabelsOK`, in `GlobalWT`). -/
 def LabelAddrOK (f l : String) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ T.quals = {} ∧ T.ty.erase = .pointer (.mk .void {} none) ∧
   match Γ.fnSymbol with
@@ -3653,6 +3657,17 @@ def scalarAddrsOK (t : Target) (p : Program) (tls weak : String → Bool) (e : E
     | _ => true
   | _ => true
 
+/-- The label addresses in a scalar `e` of the static initialiser of `g`
+(GNU `&&L`, `ExprNode.labelAddr`): `g` is a lifted block-scope `static`
+(no linkage) of the definition its `labelOwner` names, and that
+definition, of the label's function symbol, has the label
+(`docs/AST.md`, *Labels as values*). -/
+def staticLabelsOK (p : Program) (g : GlobalVar) (e : Expr) : Bool :=
+  !(e.takesLabel fun f l =>
+    !(g.linkage == .none && match g.labelOwner with
+      | some n => funHasLabel p f l (some n)
+      | none => false))
+
 /-- A flattened item that is not the address of an object with thread
 storage duration, which is not an address constant (6.6p9). -/
 def addrNotThreadLocal (p : Program) : DataItem → Prop
@@ -3677,10 +3692,13 @@ structure GlobalWT (t : Target) (p : Program) (g : GlobalVar) : Prop where
   init : ∀ gi, g.init = some gi →
     GlobalInitAgrees t p g.type gi ∧ ∀ e ∈ scalarExprs [] gi.typed, ExprWT (Env.global t p) e
   noThreadLocalAddr : ∀ gi, g.init = some gi → ∀ it ∈ gi.flat.toList, addrNotThreadLocal p it
-  /-- Its scalars name no thread-local object, and convert no address of
-  an undefined weak symbol to `_Bool` (`scalarAddrsOK`). -/
+  /-- Its scalars name no thread-local object, convert no address of an
+  undefined weak symbol to `_Bool` (`scalarAddrsOK`), and take the
+  addresses only of labels of the definition that declares the object
+  (`staticLabelsOK`). -/
   scalarAddrs : ∀ gi, g.init = some gi → ∀ e ∈ scalarExprs [] gi.typed,
-    scalarAddrsOK t p (threadLocalSymbols p).contains (weakUndefinedSymbols p).contains e = true
+    (scalarAddrsOK t p (threadLocalSymbols p).contains (weakUndefinedSymbols p).contains e &&
+      staticLabelsOK p g e) = true
   tlsModel : g.tlsModel.isSome → g.threadLocal = true
   /-- A common symbol is an external tentative definition, neither
   thread-local nor weak, and not in a named section. -/

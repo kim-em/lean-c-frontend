@@ -2296,11 +2296,12 @@ def checkGlobal (C : Ctx) (tls : List String) (tlsSet weak : KSet) (tys : TypeMe
   | some gi => do
     req (globalInitAgreesB t p g.type gi) g.loc
       s!"object '{g.name}': the flattened initialiser does not cover the object or disagrees with the typed one"
-    let addrsOK ← checkInitW C (scalarAddrsOK t p tlsSet.contains weak.contains) gi.typed
+    let addrsOK ← checkInitW C (fun e => scalarAddrsOK t p tlsSet.contains weak.contains e && staticLabelsOK p g e)
+      gi.typed
     req (gi.flat.toList.all (addrOK tls)) g.loc
       s!"object '{g.name}': the initialiser takes the address of a thread-local object, which is not an address constant (6.6p9)"
     req addrsOK g.loc
-      s!"object '{g.name}': the initialiser names a thread-local object (6.6p9), or converts the address of an undefined weak symbol to _Bool"
+      s!"object '{g.name}': the initialiser names a thread-local object (6.6p9), converts the address of an undefined weak symbol to _Bool, or takes the address of a label other than one of the function definition that declares it"
   | none => .ok ()
 
 /-- Whether a parameter has a variable outermost bound, which

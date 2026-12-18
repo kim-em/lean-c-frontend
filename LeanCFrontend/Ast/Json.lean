@@ -1536,6 +1536,7 @@ def wGlobal (g : GlobalVar) : EncM Unit := do
   if let some n := g.explicitAlign then key "explicitAlign"; wNat n
   if g.common then key "common"; wBool true
   if let some a := g.ownAttrs then key "ownAttrs"; wAttrs a
+  if let some n := g.labelOwner then key "labelOwner"; wStr n
   close
 
 def wLocal (v : LocalVar) : EncM Unit := do
@@ -2602,7 +2603,7 @@ def checkExplicitAlign (e : Option Nat) (align : Nat) : DecM Unit := do
 def decGlobal (j : Json) : DecM GlobalVar := do
   let fs ← fieldsOpt j "an object" #["name", "symbol", "type", "linkage", "status", "threadLocal",
     "tlsModel", "align", "attrs", "init", "readOnly", "loc"] #["outputLoc", "declLocs", "explicitAlign", "common",
-    "ownAttrs"]
+    "ownAttrs", "labelOwner"]
   let g : GlobalVar :=
     { name := ← fld fs "name" decStr, symbol := ← fld fs "symbol" decStr,
       type := ← fld fs "type" decTypeRef, linkage := ← fld fs "linkage" (decEnum "linkage"),
@@ -2618,7 +2619,8 @@ def decGlobal (j : Json) : DecM GlobalVar := do
       common := ← fldD fs "common" false fun v => do
         unless ← decBool v do fail "'common' is present only when true"
         pure true,
-      ownAttrs := ← fldD fs "ownAttrs" none (some <$> decAttrs ·) }
+      ownAttrs := ← fldD fs "ownAttrs" none (some <$> decAttrs ·),
+      labelOwner := ← fldD fs "labelOwner" none (some <$> decStr ·) }
   checkExplicitAlign g.explicitAlign g.align
   within ".declLocs" (checkObjectDecls g.declLocs)
   -- `explicitAlign` is at least each declaration's own (#111).

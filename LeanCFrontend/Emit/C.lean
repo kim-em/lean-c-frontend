@@ -4514,23 +4514,26 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
   let opts : Options := { target := t, dialect := d }
   let st : Elab.State :=
     { target := t, dialect := d, opts := opts, composites := p.composites, enums := p.enums }
+  -- (The owner is the definition that declares the object,
+  -- `GlobalVar.labelOwner`, of the label's function symbol: not another
+  -- declaration of that symbol. The objects that refer to one, through
+  -- their typed initialisers as written, `initGlobals`, go with it.)
   let labelOwner : Std.HashMap String Nat := Id.run do
-    let fnIdx : Std.HashMap String Nat :=
-      (Array.range p.functions.size).foldl (fun m i => m.insert p.functions[i]!.symbol i) {}
     let mut m : Std.HashMap String Nat := {}
     for g in p.globals do
-      if g.linkage == .none then
-        if let some gi := g.init then
-          for d in gi.flat do
-            if let .labelAddr f _ := d then
-              if let some i := fnIdx[f]? then m := m.insert g.symbol i
+      if let (some n, some gi) := (g.labelOwner, g.init) then
+        let fs := gi.typed.labelFunctions #[]
+        let owner := (Array.range p.functions.size).find? fun i =>
+          let fd := p.functions[i]!
+          fd.body.isSome && fd.name == n && fs.contains fd.symbol
+        if let some i := owner then m := m.insert g.symbol i
     if m.isEmpty then return m
     let mut grow := true
     while grow do
       grow := false
       for g in p.globals do
         if g.linkage == .none && !m.contains g.symbol then
-          if let some i := (initSymbols g).toList.findSome? (m[·]?) then
+          if let some i := (initGlobals g).toList.findSome? (m[·]?) then
             m := m.insert g.symbol i; grow := true
     return m
   -- With file-scope asm, the function each lifted block-scope static is

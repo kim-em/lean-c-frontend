@@ -834,7 +834,9 @@ requirement `hardwarefloat`).
   `DataItem.labelAddr function label` (pointer-sized; JSON
   `{"kind":"labelAddr","function":S,"label":S}`), in the AST and the typed
   source tree alike. `function` is the symbol of the function the label is
-  in. A consumer that matches the kinds exhaustively must handle them;
+  in. A block-scope static whose initialiser takes a label's address has
+  `GlobalVar.labelOwner` (JSON `"labelOwner":S`, omitted otherwise), the C
+  name of the function definition that declares it. A consumer that matches the kinds exhaustively must handle them;
   programs that do not use the extension are unchanged. The interpreter
   makes label addresses allocations of their own (`docs/INTERP.md`,
   *Labels as values*), with the UB reasons `computed-goto-target` and

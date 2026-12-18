@@ -237,6 +237,16 @@ inductive StaticInit where
   | zero
   deriving Repr, Inhabited, BEq
 
+/-- The functions, by symbol, whose labels a static initialiser takes the
+address of (`ExprNode.labelAddr`), onto `acc`, each once. -/
+partial def StaticInit.labelFunctions (acc : Array String) : StaticInit → Array String
+  | .scalar e => foldE (fun a x => match x.node with
+      | .labelAddr f _ => if a.contains f then a else a.push f
+      | _ => a) (fun a _ => a) acc e
+  | .array es | .struct es => es.foldl StaticInit.labelFunctions acc
+  | .union _ v => StaticInit.labelFunctions acc v
+  | _ => acc
+
 /-- One item of a flattened static initialiser. Items are laid out
 consecutively from offset 0, and together cover the object exactly,
 padding included. -/
@@ -340,6 +350,12 @@ structure GlobalVar where
   size and alignment, and with a definition of it, which prevails. A
   tentative definition without the attribute is an ordinary definition. -/
   common : Bool := false
+  /-- For an object whose initialiser takes the address of a label
+  (`ExprNode.labelAddr`, GNU `&&L`; `docs/AST.md`, *Labels as values*): the
+  C name (`FunctionDecl.name`) of the function definition whose block
+  declares it, a lifted block-scope `static` (no linkage); none for every
+  other object. -/
+  labelOwner : Option String := none
   /-- The symbol attributes of this C identifier's own declarations, when
   they are not `attrs`. An entry of `Program.globals` whose symbol other C
   identifiers share (`Program.sharedGlobals`) has the symbol's attributes

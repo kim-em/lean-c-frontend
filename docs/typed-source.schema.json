@@ -5480,6 +5480,10 @@
         "ownAttrs": {
           "description": "The symbol attributes of this C identifier's own declarations, when they are not attrs, the symbol's (an entry whose symbol other names share, sharedGlobals; docs/AST.md, Objects); optional, absent then.",
           "$ref": "#/$defs/attrs"
+        },
+        "labelOwner": {
+          "description": "For an object whose initialiser takes the address of a label (&&L; docs/AST.md, Labels as values): the C name of the function definition whose block declares it, a lifted block-scope static; optional, absent for every other object.",
+          "type": "string"
         }
       },
       "required": [
