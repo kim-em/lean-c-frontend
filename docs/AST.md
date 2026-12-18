@@ -4516,13 +4516,19 @@ constructors, with the same fields and meaning, and in addition:
   that are typed and checked but not evaluated, `unevaluated` (the hint of
   `__builtin_expect`, the operand of `__builtin_constant_p`, the payload
   string of `__builtin_nan` and its variants, as a generic selection's
-  other associations), and `value`, the expression it lowers
-  to, whose type, category and position the node has. In `value`,
-  `builtinArg i` stands for `args[i]` (the conversion of
-  `__builtin_expect`'s operand, the arguments of the library call), so
-  that each argument is stored once and nested builtin calls cost what
-  they are written as. `Expr.node` looks through the node to `value` with
-  the arguments in place (`Expr.expandArgs`). The builtins the AST has as
+  other associations), and `lowering`, what typing chose that it lowers
+  to (`BuiltinLowering`): `arg`, the first argument, possibly converted
+  (`conv`, with the conversion's kind and flags, `__builtin_expect`'s);
+  `intConst` and `floatConst`, a constant; `libCall`, the call of the
+  library function `symbol` with the arguments, `declared` being the type
+  of its declaration and `called` the builtin's prototype (through a
+  pointer to `called` when `declared` has none); and `expansion`, the
+  expression typing made (the atomic builtins). Lowering builds the
+  expression, of the node's type, category and position, from the choice
+  and the arguments (`lowerBuiltin`, as `Expr.builtinValue` builds it for
+  `Expr.node`, which looks through the node to it). Each argument is
+  stored once, and nested builtin calls cost what they are written as.
+  The builtins the AST has as
   `builtin` nodes keep that node, which has the name as written;
 - `atomicCompound (op lhs rhs value)`: a compound assignment (`op` is
   `"+="` and the like) or an increment or decrement (`"++x"`, `"--x"`,
@@ -4619,8 +4625,8 @@ operand's span.
 functions beside it, which read the program's composite table,
 `LowerCtx`): each node becomes the AST node of the same name; a
 `paren` node becomes its operand, a `sizeofExpr`, `offsetof` or
-`typesCompatible` node its `value`, a `generic` node its selected expression, a `builtinCall` and an
-`atomicCompound` their `value`, and a
+`typesCompatible` node its `value`, a `generic` node its selected expression, a `builtinCall` what its
+`lowering` gives, an `atomicCompound` its `value`, and a
 `vlaSizeofExpr` node `vlaSizeof` of its size, after a comma that
 evaluates the operand (converted to `void`) when `evaluate` is set.
 
@@ -4703,7 +4709,10 @@ which `tests/json/run.sh` checks is up to date):
   compound literal of an AST expression that typing reads back,
   `Expr.ofAst`, which lowering keeps in order);
 - the kind `builtinCall`, with members `name`, `args`, `unevaluated` and
-  `value`, and the kind `builtinArg`, with member `index`;
+  `lowering`, an object of `kind` `arg`, `conv` (with `convKind`,
+  `fromCast` and `fenvAccess`), `intConst` (with `value`), `floatConst`
+  (with `bits`), `libCall` (with `symbol`, `declared` and `called`) or
+  `expansion` (with `value`);
 - the kind `offsetof`, with members `operand` (the type), `designators`
   (each `kind` `member` with `name` and `path`, of `composite` and
   `index`, or `kind` `index` with `value`), `indices` and `value`, and

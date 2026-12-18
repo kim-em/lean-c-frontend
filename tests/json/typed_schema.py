@@ -165,14 +165,29 @@ def derive(ast):
                                      "expression in order, and the index of the selected one, which "
                                      "lowering keeps.")))
     # A builtin call as written, with what it lowers to.
+    def low(kind, **props):
+        return {"type": "object", "properties": {"kind": {"const": kind}, **props},
+                "required": ["kind", *props], "additionalProperties": False}
+    funt = {"$ref": "#/$defs/funType"}
+    lowering = {"oneOf": [
+        low("arg"),
+        low("conv", convKind={"$ref": "#/$defs/convKind"}, fromCast={"type": "boolean"},
+            fenvAccess={"type": "boolean"}),
+        low("intConst", value={"$ref": "#/$defs/int"}),
+        low("floatConst", bits=copy.deepcopy(next(
+            a for a in alts if a["properties"]["kind"]["const"] == "floatConst")["properties"]["bits"])),
+        low("libCall", symbol={"type": "string"}, declared=funt, called=funt),
+        low("expansion", value=ex)],
+        "description": ("TypedSource.BuiltinLowering: what the call lowers to, as typing chose it: "
+                        "the first argument, or its conversion; an integer or floating constant; a "
+                        "call of a library function with the arguments; or typing's expansion.")}
     alts.insert(4, dict(expr_alt("builtinCall", name={"type": "string"},
                                  args={"type": "array", "items": ex},
-                                 unevaluated={"type": "array", "items": ex}, value=ex),
+                                 unevaluated={"type": "array", "items": ex}, lowering=lowering),
                         description=("ExprNode.builtinCall: a call of a builtin that the AST has as "
                                      "another node, with its typed evaluated arguments, the "
-                                     "arguments typed but not evaluated, and the expression it "
-                                     "lowers to, in which builtinArg nodes stand for the evaluated "
-                                     "arguments.")))
+                                     "arguments typed but not evaluated, and what typing chose "
+                                     "that it lowers to.")))
     # `__builtin_offsetof` and `__builtin_types_compatible_p` as written.
     tref = {"$ref": "#/$defs/typeRef"}
     od_member = {"type": "object",
@@ -197,11 +212,8 @@ def derive(ast):
                         description=("ExprNode.typesCompatible: __builtin_types_compatible_p as "
                                      "written, its two types and the int constant 1 or 0, which "
                                      "lowering gives.")))
-    alts.insert(7, dict(expr_alt("builtinArg", index=nat),
-                        description=("ExprNode.builtinArg: in a builtinCall's value, its evaluated "
-                                     "argument index.")))
     # A compound assignment, increment or decrement of an atomic object.
-    alts.insert(8, dict(expr_alt("atomicCompound", op={"type": "string"}, lhs=ex,
+    alts.insert(7, dict(expr_alt("atomicCompound", op={"type": "string"}, lhs=ex,
                                  rhs={"oneOf": [{"type": "null"}, ex]}, value=ex),
                         description=("ExprNode.atomicCompound: a compound assignment, increment or "
                                      "decrement of an atomic object as written, with the atomic "

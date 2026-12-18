@@ -136,8 +136,8 @@ partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
   | .offsetof t ds xs v => .offsetof t ds (xs.map (expr f)) (expr f v)
   | .typesCompatible a b v => .typesCompatible a b (expr f v)
   | .generic c x ts os i => .generic (expr f c) (expr f x) ts (os.map (expr f)) i
-  | .builtinCall n as un v => .builtinCall n (as.map (expr f)) (un.map (expr f)) (expr f v)
-  | n@(.builtinArg _) => n
+  | .builtinCall n as un l => .builtinCall n (as.map (expr f)) (un.map (expr f))
+    (match l with | .expansion v => .expansion (expr f v) | l => l)
   | .atomicCompound o l r v => .atomicCompound o (expr f l) (r.map (expr f)) (expr f v)
   | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (expr f o) (expr f sz) ev
   | .var (.global s n) => .var (.global (f.sym s) n)

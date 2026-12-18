@@ -688,12 +688,16 @@ def nestedBuiltinsSrc : String :=
   "char *f(long a, char *s) { return __builtin_strchr(__builtin_strchr(s, 1), 2) + " ++
   "__builtin_expect(__builtin_expect(a, 1), 0); }\n"
 
-def nestedBuiltinArgs : TestCase := asWritten "a builtin call's arguments are stored once"
+def nestedBuiltinArgs : TestCase := asWritten "a builtin call's arguments are stored once, with typing's choice"
     nestedBuiltinsSrc nestedBuiltinsDecls fun j =>
   let locals := (objects j).filter fun fs => field fs "kind" == some (.str "local")
   let uses (n : String) := (locals.filter (field · "name" == some (.str n))).size
+  let lowerings := (ofKind j "builtinCall").map fun fs => match field fs "lowering" with
+    | some (.obj l) => field l "kind"
+    | _ => none
   if (ofKind j "builtinCall").size != 4 then some "expected 4 builtin calls"
-  else if (ofKind j "builtinArg").size != 6 then s!"expected 6 argument placeholders, got {(ofKind j "builtinArg").size}"
+  else if lowerings != #["libCall", "libCall", "arg", "arg"].map (some ∘ Json.str) then
+    some "the lowerings are not libCall, libCall, arg, arg"
   else if uses "s" != 1 || uses "a" != 1 then some s!"the parameters are named {uses "s"} and {uses "a"} times"
   else none
 

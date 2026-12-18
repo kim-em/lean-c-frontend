@@ -73,6 +73,12 @@ mutual
 /-- Set the flag on the floating-point operations of an expression, but
 for those of the statement expressions in it whose state is off. -/
 partial def markE : Expr → Expr
+  -- A conversion of `__builtin_expect`'s argument, flagged as the
+  -- conversion node it lowers to.
+  | .mk (.builtinCall n as un (.arg (some (k, c, fe)))) ty cat loc sp =>
+    let as := as.map markE
+    .mk (.builtinCall n as un (.arg (some (k, c, fe || as[0]?.any fun x => floatingConvT k x ty.ty))))
+      ty cat loc sp
   | .mk n ty cat loc sp => .mk (flagNode ty (markN n)) ty cat loc sp
 
 partial def markN : ExprNode → ExprNode
@@ -81,8 +87,8 @@ partial def markN : ExprNode → ExprNode
   | .offsetof t ds xs v => .offsetof t ds xs (markE v)
   | .typesCompatible a b v => .typesCompatible a b (markE v)
   | .generic c x ts os i => .generic c (markE x) ts os i
-  | .builtinCall n as un v => .builtinCall n (as.map markE) un (markE v)
-  | n@(.builtinArg _) => n
+  | .builtinCall n as un l => .builtinCall n (as.map markE) un
+    (match l with | .expansion v => .expansion (markE v) | l => l)
   | .atomicCompound o l r v => .atomicCompound o l r (markE v)
   | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (if ev then markE o else o) (markE sz) ev
   | n@(.var _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst _ _) | n@(.stringLit _)
@@ -202,8 +208,11 @@ where
     | .offsetof t ds xs v => return .offsetof t ds xs (← exprM g ob v)
     | .typesCompatible a b v => return .typesCompatible a b (← exprM g ob v)
     | .generic c x ts os i => return .generic c (← exprM g ob x) ts os i
-    | .builtinCall n as un v => return .builtinCall n (← as.mapM (exprM g ob)) un (← exprM g ob v)
-    | n@(.builtinArg _) => pure n
+    | .builtinCall n as un l => do
+      let l : TypedSource.BuiltinLowering ← match l with
+        | .expansion v => pure (.expansion (← exprM g ob v))
+        | l => pure l
+      return .builtinCall n (← as.mapM (exprM g ob)) un l
     | .atomicCompound o l r v => return .atomicCompound o l r (← exprM g ob v)
     | .vlaSizeofExpr o sz ev => do
       let o ← if ev then exprM g ob o else pure o

@@ -115,30 +115,31 @@ def foldComplexIn (s : State) (e : AExpr) : AExpr :=
   | _, _ => e
 
 /-- A call of the builtin `name` with the typed evaluated arguments `args`
-and unevaluated ones `unevaluated`, as written, that lowers to `value`, in
-which `builtinArg i` stands for `args[i]` (`TypedSource.ExprNode.builtinCall`). -/
-def builtinCallE (name : String) (args unevaluated : Array AExpr) (value : AExpr) : AExpr :=
-  mkE (.builtinCall name args unevaluated value) value.ty value.cat value.loc
+and unevaluated ones `unevaluated`, as written, that lowers as `l`
+chooses, to an expression of type `ty`, category `cat` at `pos`
+(`TypedSource.ExprNode.builtinCall`). -/
+def builtinCallE (name : String) (args unevaluated : Array AExpr) (l : TypedSource.BuiltinLowering)
+    (ty : QualType) (cat : ValueCat) (pos : SrcPos) : AExpr :=
+  mkE (.builtinCall name args unevaluated l) ty cat pos
 
-/-- The placeholder of the evaluated argument `i`, `a`, of a builtin call
-(`TypedSource.ExprNode.builtinArg`). -/
-def builtinArgE (i : Nat) (a : AExpr) : AExpr := mkE (.builtinArg i) a.ty a.cat a.loc
+/-- A call of the builtin `name` that lowers to typing's expansion `v`. -/
+def expansionE (name : String) (unevaluated : Array AExpr) (v : AExpr) : AExpr :=
+  builtinCallE name #[] unevaluated (.expansion v) v.ty v.cat v.loc
 
-/-- `convertAssign a t`'s result `v`, with `builtinArg i` for `a`: `v` is
-`a` itself, or one conversion of it (which changes its type). -/
-def convertedArg (i : Nat) (a v : AExpr) : AExpr :=
-  if v.ty == a.ty && v.cat == a.cat then builtinArgE i a else
+/-- `__builtin_expect (a, b)` (named `n`), from `convertAssign a t`'s
+result `v`: `a` itself, or one conversion of it (which changes its type),
+recorded as the choice; any other result is kept as typing's expansion. -/
+def expectCall (n : String) (a b v : AExpr) : AExpr :=
+  if v.ty == a.ty && v.cat == a.cat then builtinCallE n #[a] #[b] (.arg none) a.ty a.cat a.loc else
   match v with
-  | .mk (.conv k _ f fa) t c l s => .mk (.conv k (builtinArgE i a) f fa) t c l s
-  | _ => v
+  | .mk (.conv k _ f fa) t c l _ => builtinCallE n #[a] #[b] (.arg (some (k, f, fa))) t c l
+  | _ => expansionE n #[b] v
 
-/-- A call of the library function that `externCall` made, `v`, with
-`builtinArg i` for each of its arguments `xs[i]`. -/
-def calledArgs (xs : Array AExpr) (v : AExpr) : AExpr :=
-  match v with
-  | .mk (.call fn ys ft) t c l s =>
-    if ys.size == xs.size then .mk (.call fn (xs.mapIdx builtinArgE) ft) t c l s else v
-  | _ => v
+/-- A builtin `n` that is a call, with the arguments `xs`, of the library
+function `name` with the prototype `ft` (`externFunction`), at `pos`. -/
+def libCallE (n name : String) (ft : FunType) (xs : Array AExpr) (pos : SrcPos) : ElabM AExpr := do
+  let (sym, declared) ← externFunction name "libc" ft pos "unsupported.builtin" (byName := true)
+  return builtinCallE n xs #[] (.libCall sym declared ft) (externCallType declared ft).ret .rvalue pos
 
 /-! ## Variable length array bounds -/
 
@@ -793,7 +794,7 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
         let a ← elabRValue args[0]
         let b ← elabRValue args[1]
         let _ ← convertAssign b (intType .long) "argument 2 of __builtin_expect"
-        return builtinCallE n #[a] #[b] (convertedArg 0 a (← convertAssign a (intType .long) "argument 1 of __builtin_expect"))
+        return expectCall n a b (← convertAssign a (intType .long) "argument 1 of __builtin_expect")
       else fail pos "expr.builtin-args" "__builtin_expect takes two arguments"
     | "__builtin_constant_p" =>
       if h : args.size = 1 then
@@ -817,7 +818,7 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
                   | .ok (.flt b, false) => b.isFinite
                   | .ok (.cpx re im, false) => re.isFinite && im.isFinite
                   | _ => false)
-        return builtinCallE n #[] #[a] (intConstE (if r then 1 else 0) .int pos)
+        return builtinCallE n #[] #[a] (.intConst (if r then 1 else 0)) (intType .int) .rvalue pos
       else fail pos "expr.builtin-args" "__builtin_constant_p takes one argument"
     | _ =>
       if let some r ← builtinCall pos n args then return r
@@ -1744,7 +1745,7 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
       else if n == "__builtin_huge_vall" || n == "__builtin_infl" then .longDouble else .double
     requireLongDouble pos (.float fk)
     if !floatSupported t fk then fail pos "unsupported.float-format" "unsupported floating format"
-    return some (builtinCallE n #[] #[] (mkE (.floatConst (FloatBits.inf (t.floatFormat fk) false)) (.ofType (.float fk)) .rvalue pos))
+    return some (builtinCallE n #[] #[] (.floatConst (FloatBits.inf (t.floatFormat fk) false)) (.ofType (.float fk)) .rvalue pos)
   | "__builtin_nan" | "__builtin_nanf" | "__builtin_nanl" =>
     -- glibc's `NAN` is `__builtin_nanf ("")`: the default quiet NaN.
     nargs 1
@@ -1761,7 +1762,7 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
       let s0 ← get
       let payload ← typedOnly (elabRaw args[0]!)
       modify (·.withDiagnosticsOf s0)
-      return some (builtinCallE n #[] #[payload] (mkE (.floatConst (FloatBits.qNaN (t.floatFormat fk) false)) (.ofType (.float fk)) .rvalue pos))
+      return some (builtinCallE n #[] #[payload] (.floatConst (FloatBits.qNaN (t.floatFormat fk) false)) (.ofType (.float fk)) .rvalue pos)
     | _ => fail pos "expr.builtin-args" s!"the argument of {n} must be a string literal"
   | "__builtin_unreachable" => nargs 0; return some (mk .unreachable #[] voidT)
   | "__builtin_trap" => nargs 0; return some (mk .trap #[] voidT)
@@ -1945,8 +1946,7 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
               fail (exprPos args[i]) "expr.void-argument" s!"argument {i + 1}: invalid use of a void expression"
             xs := xs.push (← defaultArgPromote a)
         let all := xs ++ pack.toArray
-        return some (builtinCallE n all #[]
-          (calledArgs all (← externCall f "libc" ft all pos "unsupported.builtin" (byName := true))))
+        return some (← libCallE n f ft all pos)
     if n.startsWith "__atomic_" || n.startsWith "__sync_" then
       -- Before lowering, which can fail, so that the profile's error is
       -- reported whatever the arguments.
@@ -1954,10 +1954,10 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
       -- As written (`TypedSource.ExprNode.builtinCall`, whose arguments
       -- are those of typing's expansion, `r`).
       if let some r ← atomicBuiltin pos n args then
-        return some (builtinCallE n #[] #[] r)
+        return some (expansionE n #[] r)
     if n.startsWith "__c11_atomic_" then
       profileCheck pos .atomics n
-      return some (builtinCallE n #[] #[] (← c11Builtin pos n args))
+      return some (expansionE n #[] (← c11Builtin pos n args))
     -- The libc string and memory builtins: a call of the libc function.
     if let some ft := Ast.libcBuiltinType t.sizeT (n.drop "__builtin_".length).toString then
       if n.startsWith "__builtin_" then
@@ -1969,8 +1969,7 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
         for h : i in [0:ps.length] do
           xs := xs.push (← argAs i ps[i])
         -- GCC calls an object of that symbol; not supported.
-        return some (builtinCallE n xs #[] (calledArgs xs (← externCall (n.drop "__builtin_".length).toString "libc" ft xs pos
-          "unsupported.builtin" (byName := true))))
+        return some (← libCallE n (n.drop "__builtin_".length).toString ft xs pos)
     if n.startsWith "__builtin_" && (← lookupOrdinary n).isNone then
       fail pos "unsupported.builtin" s!"the builtin '{n}' is not supported"
     return none

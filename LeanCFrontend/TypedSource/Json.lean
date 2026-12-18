@@ -54,7 +54,7 @@ def decSpan (j : Json) : DecM Span := do
 /-- The constructor name of a node. -/
 def nodeKind : ExprNode → String
   | .paren .. => "paren" | .sizeofExpr .. => "sizeofExpr" | .offsetof .. => "offsetof"
-  | .typesCompatible .. => "typesCompatible" | .generic .. => "generic" | .builtinCall .. => "builtinCall" | .builtinArg .. => "builtinArg" | .atomicCompound .. => "atomicCompound" | .vlaSizeofExpr .. => "vlaSizeofExpr" | .var .. => "var" | .intConst .. => "intConst" | .floatConst .. => "floatConst"
+  | .typesCompatible .. => "typesCompatible" | .generic .. => "generic" | .builtinCall .. => "builtinCall" | .atomicCompound .. => "atomicCompound" | .vlaSizeofExpr .. => "vlaSizeofExpr" | .var .. => "var" | .intConst .. => "intConst" | .floatConst .. => "floatConst"
   | .complexConst .. => "complexConst" | .complexPart .. => "complexPart"
   | .stringLit .. => "stringLit" | .sizeofType .. => "sizeofType"
   | .alignofType .. => "alignofType" | .vlaSizeof .. => "vlaSizeof" | .conv .. => "conv" | .unary .. => "unary"
@@ -116,9 +116,18 @@ partial def wNode (n : ExprNode) : EncM Unit := do
     key "associations"
     wArr (ts.zip es) fun (t, x) => do openObj "type"; wOpt typeRef t; key "e"; wExpr x; close
     nat "selected" i
-  | .builtinCall name args un v => do
-    key "name"; wStr name; key "args"; wArr args wExpr; key "unevaluated"; wArr un wExpr; e "value" v
-  | .builtinArg i => nat "index" i
+  | .builtinCall name args un l => do
+    key "name"; wStr name; key "args"; wArr args wExpr; key "unevaluated"; wArr un wExpr
+    key "lowering"
+    match l with
+    | .arg none => do kindObj "arg"; close
+    | .arg (some (k, c, fe)) => do
+      kindObj "conv"; key "convKind"; wEnum k; key "fromCast"; wBool c; key "fenvAccess"; wBool fe; close
+    | .intConst v => do kindObj "intConst"; key "value"; wInt v; close
+    | .floatConst b => do kindObj "floatConst"; key "bits"; wFloatBits b; close
+    | .libCall s d c => do
+      kindObj "libCall"; key "symbol"; wStr s; key "declared"; funType d; key "called"; funType c; close
+    | .expansion v => do kindObj "expansion"; key "value"; wExpr v; close
   | .atomicCompound o l r v => do key "op"; wStr o; e "lhs" l; key "rhs"; wOpt wExpr r; e "value" v
   | .vlaSizeofExpr o sz ev => do e "operand" o; e "size" sz; bool "evaluate" ev
   | .var v => do key "v"; wVarRef v
@@ -407,8 +416,7 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "vlaBoundExpr" => fields j "an expression" (ks #["bound", "size", "rest"])
     | "vmTypeName" => fields j "an expression" (ks #["bounds", "e"])
     | "generic" => fields j "an expression" (ks #["control", "associations", "selected"])
-    | "builtinCall" => fields j "an expression" (ks #["name", "args", "unevaluated", "value"])
-    | "builtinArg" => fields j "an expression" (ks #["index"])
+    | "builtinCall" => fields j "an expression" (ks #["name", "args", "unevaluated", "lowering"])
     | "atomicCompound" => fields j "an expression" (ks #["op", "lhs", "rhs", "value"])
     | "call" => fields j "an expression" (ks #["fn", "args", "fnType"])
     | "builtin" => fieldsOpt j "an expression" (ks #["b", "args"]) #["name", "fenvAccess"]
@@ -553,8 +561,23 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
     let name ← fld fs "name" decStr
     let args ← fld fs "args" (decArrayOf decExpr)
     let un ← fld fs "unevaluated" (decArrayOf decExpr)
-    return .builtinCall name args un (← e "value")
-  | "builtinArg" => return .builtinArg (← fld fs "index" decNat)
+    let lowering (j : Json) : DecM BuiltinLowering := do
+      let what := "a builtin call's lowering"
+      match ← kindOf j what with
+      | "arg" => let _ ← fields j what #["kind"]; return .arg none
+      | "conv" =>
+        let fs ← fields j what #["kind", "convKind", "fromCast", "fenvAccess"]
+        return .arg (some (← fld fs "convKind" (decEnum "conversion kind"), ← fld fs "fromCast" decBool,
+          ← fld fs "fenvAccess" decBool))
+      | "intConst" => let fs ← fields j what #["kind", "value"]; return .intConst (← fld fs "value" decInt)
+      | "floatConst" =>
+        let fs ← fields j what #["kind", "bits"]; return .floatConst (← fld fs "bits" (decFloatBits ty))
+      | "libCall" =>
+        let fs ← fields j what #["kind", "symbol", "declared", "called"]
+        return .libCall (← fld fs "symbol" decStr) (← fld fs "declared" decFunType) (← fld fs "called" decFunType)
+      | "expansion" => let fs ← fields j what #["kind", "value"]; return .expansion (← fld fs "value" decExpr)
+      | k => fail s!"unknown builtin lowering kind \"{k}\""
+    return .builtinCall name args un (← fld fs "lowering" lowering)
   | "generic" =>
     let c ← e "control"
     let assoc (j : Json) : DecM (Option QualType × Expr) := do

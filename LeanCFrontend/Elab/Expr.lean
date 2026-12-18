@@ -131,8 +131,8 @@ emits the call regardless, #64). The prototype is recorded (`State.builtinProtos
 later declaration of `name` is checked against it. The call has the type
 `ft`, even when the program declares the function without a prototype. The
 arguments are already of the parameter types. -/
-def externCall (name what : String) (ft : FunType) (args : Array AExpr) (pos : SrcPos)
-    (inUseId : String := "unsupported.libatomic-name") (byName : Bool := false) : ElabM AExpr := do
+def externFunction (name what : String) (ft : FunType) (pos : SrcPos)
+    (inUseId : String := "unsupported.libatomic-name") (byName : Bool := false) : ElabM (String × FunType) := do
   let st ← get
   let conflict {α} : ElabM α :=
     fail pos "decl.conflicting-types" s!"'{name}' is declared with a type other than {what}'s"
@@ -168,15 +168,21 @@ def externCall (name what : String) (ft : FunType) (args : Array AExpr) (pos : S
         pure idx
   if byName then modify fun s => { s with builtinProtos := s.builtinProtos.insert name ft }
   let f := (← get).functions[idx]!
-  let fty : QualType := .ofType (.function f.type)
-  let fe := mkE (.conv .functionDecay (mkE (.var (.global f.symbol)) fty .lvalue pos) false false)
-    (.ofType (.pointer fty)) .rvalue pos
-  -- Through a pointer to the prototype when the declaration has none, so
-  -- that the arguments are passed as the prototype's parameters.
-  let fe := if f.type.prototyped then fe else
-    mkE (.conv .pointerToPointer fe true false) (.ofType (.pointer (.ofType (.function ft)))) .rvalue pos
-  let rt := if f.type.prototyped then f.type else ft
-  return mkE (.call fe args rt) rt.ret .rvalue pos
+  return (f.symbol, f.type)
+
+/-- The type of a call of a function declared with the type `declared`
+with the prototype `ft` (`TypedSource.BuiltinLowering.libCall`): through
+a pointer to the prototype when the declaration has none, so that the
+arguments are passed as the prototype's parameters. -/
+def externCallType (declared ft : FunType) : FunType := if declared.prototyped then declared else ft
+
+/-- A call of the external function `name` (declared, as `what`'s, with
+the prototype `ft` if the program does not declare it,
+`externFunction`), with the arguments `args`. -/
+def externCall (name what : String) (ft : FunType) (args : Array AExpr) (pos : SrcPos)
+    (inUseId : String := "unsupported.libatomic-name") (byName : Bool := false) : ElabM AExpr := do
+  let (sym, declared) ← externFunction name what ft pos inUseId byName
+  return TypedSource.Expr.builtinValue (.libCall sym declared ft) args (externCallType declared ft).ret .rvalue pos {}
 
 /-- A call of a generic `libatomic` function (`externCall`). -/
 def libatomicCall (name : String) (args : Array AExpr) (pos : SrcPos) : ElabM AExpr := do
