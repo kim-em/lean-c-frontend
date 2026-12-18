@@ -235,7 +235,7 @@ profile_headers() {  # profile_headers TARGET CC
       for cpp in $cpps; do
         out=$("$BIN" --target=$target --cc="$cc" --cpp=$cpp -std=$std --reject=all "$WORK/header.c" 2>&1 >/dev/null); code=$?
         n=$(echo "$out" | grep ': error: ' | grep -vcF "[profile.$cls]")
-        if [ $code != 1 ] || ! echo "$out" | grep -qF "[profile.$cls]" || [ "$n" != 0 ]; then
+        if [ $code != 1 ] || ! grep -qF -- "[profile.$cls]" <<< "$out" || [ "$n" != 0 ]; then
           bad "<$h> [$target -std=$std --cpp=$cpp --reject=all]: exit $code, expected only [profile.$cls]:"; echo "$out" | head -5
         else ok; fi
         out=$("$BIN" --target=$target --cc="$cc" --cpp=$cpp -std=$std --reject=$others "$WORK/header.c" 2>&1 >/dev/null); code=$?

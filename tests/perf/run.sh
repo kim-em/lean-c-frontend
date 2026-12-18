@@ -22,7 +22,11 @@ printf 'char s[1 << 24] = "abc";\n' > "$work/mask-max.c"
 echo -n "data mask at 2^24 bytes: "
 python3 -I "$ROOT/tests/perf/budget.py" 20 2048 "$BIN" --emit=data -o /dev/null "$work/mask-max.c"
 printf 'char s[(1 << 24) + 1] = "abc";\n' > "$work/mask-over.c"
-if "$BIN" --emit=data -o /dev/null "$work/mask-over.c" 2>&1 | grep -q 'unsupported.data-size'; then
+# The output is captured before it is searched: under `pipefail`, `grep -q`
+# exiting at its first match can kill the frontend with SIGPIPE. The refusal
+# must exit with status 1.
+rc=0; over="$("$BIN" --emit=data -o /dev/null "$work/mask-over.c" 2>&1)" || rc=$?
+if [ "$rc" = 1 ] && grep -qF '[unsupported.data-size]' <<< "$over"; then
   echo "data mask above 2^24 bytes: refused"
 else echo "FAIL data mask above 2^24 bytes: not refused"; exit 1; fi
 # A chain of 16000 typedefs of arrays of 2^62 elements over a GNU empty
