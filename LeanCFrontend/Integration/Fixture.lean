@@ -407,7 +407,9 @@ def unitB : Program :=
     #[{ total with body := some { body with
         -- The bound is at the array declarator's `[`.
         locals := #[{ name := bound, type := sizeT, align := 8, loc := b 2 8 26 },
-                    { name := "v", source := "v", type := vlaT, align := 4, loc := b 2 7 25 }],
+                    -- (Subscripted: the array decays, #285.)
+                    { name := "v", source := "v", type := vlaT, align := 4, loc := b 2 7 25,
+                      notRegisterable := true }],
         body := match body.body with
           | .block _ ss => .block #[bound] ss
           | s => s } }]

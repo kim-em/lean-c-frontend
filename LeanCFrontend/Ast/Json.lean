@@ -1545,6 +1545,7 @@ def wLocal (v : LocalVar) : EncM Unit := do
   -- Optional, omitted when absent.
   if let some n := v.explicitAlign then key "explicitAlign"; wNat n
   if let some r := v.asmRegister then key "asmRegister"; wStr r
+  if v.notRegisterable then key "notRegisterable"; wBool true
   close
 
 def wBody (b : FunctionBody) : EncM Unit := do
@@ -2634,13 +2635,16 @@ def decGlobal (j : Json) : DecM GlobalVar := do
 
 def decLocal (j : Json) : DecM LocalVar := do
   let fs ← fieldsOpt j "a local variable" #["name", "source", "type", "align", "loc"]
-    #["explicitAlign", "asmRegister"]
+    #["explicitAlign", "asmRegister", "notRegisterable"]
   let v : LocalVar :=
     { name := ← fld fs "name" decStr, source := ← fld fs "source" decStr,
       type := ← fld fs "type" decTypeRef, align := ← fld fs "align" decNat,
       loc := ← fld fs "loc" decPos,
       explicitAlign := ← fldD fs "explicitAlign" none decExplicitAlign,
-      asmRegister := ← fldD fs "asmRegister" none (some <$> decStr ·) }
+      asmRegister := ← fldD fs "asmRegister" none (some <$> decStr ·),
+      notRegisterable := ← fldD fs "notRegisterable" false fun j => do
+        unless ← decBool j do fail "'notRegisterable' is present only when true"
+        pure true }
   checkExplicitAlign v.explicitAlign v.align
   return v
 

@@ -243,6 +243,17 @@ structure FunAux where
   asmLabeled : Bool := false
   deriving Inhabited
 
+/-- The parameters of a prototype (C11 6.2.1p4, function prototype scope)
+being elaborated, for `LocalVar.notRegisterable`: the names of those
+declared so far, which a later parameter's declarator may refer to (by
+their C names, `Elab/Types.lean`, `funParams`), those declared `register`,
+and those whose address the declarators take. -/
+structure ProtoParams where
+  declared : Std.HashSet String := {}
+  registers : Std.HashSet String := {}
+  addrTaken : Std.HashSet String := {}
+  deriving Inhabited
+
 structure State where
   target : Target
   dialect : Dialect
@@ -425,6 +436,15 @@ structure State where
   declares those its parameters' bounds evaluate (`Elab/Body.lean`,
   `functionBody`). -/
   protoLocals : Array Ast.LocalVar := #[]
+  /-- The automatic objects of the current function, by unique name, that
+  could not have been declared `register` because the source takes their
+  address (`LocalVar.notRegisterable`, `noteAddress`). Kept by every
+  rollback of work that is checked but not evaluated
+  (`State.withDiagnosticsOf`): an address taken in an unevaluated operand
+  is taken all the same (C17 6.5.3.2p1 holds there too). -/
+  addrTaken : Std.HashSet String := {}
+  /-- The prototype scopes open, innermost first (`ProtoParams`). -/
+  protoParams : List ProtoParams := []
   /-- The system headers (by file) and profile diagnostics already reported
   in them: in a system header only the first use of each rejected class is
   reported (`profileCheck`), so that including `<stdatomic.h>` gives one
@@ -539,9 +559,12 @@ the program (an unselected `_Generic` association). The record of the
 profile errors reported (`profileReported`) is kept with them, so that a
 system header still gets one error per class, and so are the positions of
 redeclarations (`declLocs`) and the alignments they give objects and
-functions. -/
+functions, and the addresses of automatic objects taken (`addrTaken`, and
+in the prototype scopes open, `protoParams`). -/
 def State.withDiagnosticsOf (s0 s1 : State) : State :=
-  let s := { s0 with diags := s1.diags, errors := s1.errors, profileReported := s1.profileReported }
+  let s := { s0 with diags := s1.diags, errors := s1.errors, profileReported := s1.profileReported,
+                     -- And the addresses taken (`State.addrTaken`).
+                     addrTaken := s1.addrTaken, protoParams := s1.protoParams }
   -- The positions of the redeclarations of objects and functions declared
   -- before (`declLocs`, every declaration) are kept too: a declaration in
   -- an unselected `_Generic` association still declares the entity.
@@ -561,12 +584,14 @@ def State.withDiagnosticsOf (s0 s1 : State) : State :=
 /-- The state `s0` with the profile errors (`profile.*`) that the later state
 `s1` added: a rollback that discards the other diagnostics of work done
 again or abandoned, but must keep the rejection of a class whose use is not
-elaborated again (as with a compound literal's type name, `compoundAsList?`). -/
+elaborated again (as with a compound literal's type name, `compoundAsList?`),
+and for the same reason the addresses taken (`addrTaken`, `protoParams`). -/
 def State.withProfileErrorsOf (s0 s1 : State) : State :=
   let added := (s1.diags.extract s0.diags.size s1.diags.size).filter
     (fun d => d.severity == .error && d.id.startsWith "profile.")
   { s0 with diags := s0.diags ++ added, errors := s0.errors + added.size,
-            profileReported := s1.profileReported }
+            profileReported := s1.profileReported, addrTaken := s1.addrTaken,
+            protoParams := s1.protoParams }
 
 /-- Run `x`; if it fails, run `recover`. Diagnostics are kept. -/
 def recovering (x : ElabM α) (recover : ElabM α) : ElabM α :=
@@ -623,7 +648,9 @@ def State.keepSourceOnly (s0 s1 : State) (r : AExpr) : AExpr × TypedSource.Sour
       globalInits := so.globalInits ++ (Array.range' s0.globals.size (s1.globals.size - s0.globals.size)).map
         fun i => (s1.typedInits[i]?).map m.staticInit,
       functions := so.functions ++ (s1.functions.extract s0.functions.size s1.functions.size).map m.functionDecl,
-      locals := so.locals ++ ls.map m.localVar }
+      -- (With the addresses taken: all inside `r`, which declares them.)
+      locals := so.locals ++ ls.map fun v =>
+        m.localVar (if s1.addrTaken.contains v.name then { v with notRegisterable := true } else v) }
   (m.expr r, so, typeofs.map (·.map m.expr))
 
 /-- `x`'s result, an expression typed and checked, but not evaluated,
@@ -825,6 +852,47 @@ def addLocal (v : LocalVar) : ElabM Unit := modifyFn fun c =>
   { c with locals := c.locals.push v,
            blocks := if c.blocks.isEmpty then c.blocks
                      else c.blocks.modify (c.blocks.size - 1) (·.push v.name) }
+
+/-- The automatic object (by unique name) that an lvalue designates, or a
+part of which it designates: through member selections, the real and
+imaginary parts of a complex object, and the result of a statement
+expression (as `Expr.node` looks through parentheses and a generic
+selection); a compound literal designates its own object. -/
+partial def designatedLocal? (e : AExpr) : Option String :=
+  match e.node with
+  | .var (.local n) => some n
+  | .compoundLit n _ => some n
+  | .member b _ _ | .bitField b _ _ | .complexPart _ b => designatedLocal? b
+  | .stmtExpr _ _ (some v) => designatedLocal? v
+  | _ => none
+
+/-- The source takes the address of the object `e` designates, by `&`, or
+(`decay`) by the decay of the array `e`: an automatic object then could
+not have been declared `register` (`LocalVar.notRegisterable`), in an
+operand evaluated or not. `&` of an object declared `register`, or of a
+part of one, is a constraint violation (C11 6.5.3.2p1; GCC: "address of
+register variable requested"), and the decay of a `register` array is
+undefined (6.3.2.1p3), which GCC accepts, and which leaves the flag
+unset. A parameter of a prototype being elaborated is noted with it
+(`State.protoParams`): its name in a later parameter's declarator is its
+C name. -/
+def noteAddress (pos : SrcPos) (e : AExpr) (decay : Bool) : ElabM Unit := do
+  let some n := designatedLocal? e | return
+  let s ← get
+  -- The innermost prototype scope that declares `n` so far, if any: there
+  -- `n` is that parameter (a later declaration would hide it).
+  match s.protoParams.findIdx? (·.declared.contains n) with
+  | some i =>
+    let pp := s.protoParams[i]!
+    if pp.registers.contains n then
+      if decay then return
+      fail pos "expr.register-address" "address of register variable requested"
+    set { s with protoParams := s.protoParams.set i { pp with addrTaken := pp.addrTaken.insert n } }
+  | none =>
+    if (s.fn.map (·.registers.contains n)).getD false then
+      if decay then return
+      fail pos "expr.register-address" "address of register variable requested"
+    set { s with addrTaken := s.addrTaken.insert n }
 
 /-- Run `x`, an elaboration of an expression or type name inside an
 initialiser, without the initialiser's flexible array member bound

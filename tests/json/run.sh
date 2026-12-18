@@ -265,6 +265,11 @@ regmut aligned-type json.check "explicit register variable" 'qual(loc["u"], alig
 regmut parameter json.check "explicit register variable" 'b["params"][0]["var"]["asmRegister"] = "rsi"'
 regmut address json.check "lvalue that is not a register variable" 'loc["w"]["asmRegister"] = "rbx"'
 regmut expression json.check "asm: an operand" 'loc["m"]["asmRegister"] = "rbx"'
+# An explicit register variable is declared `register`, so the checker
+# refuses one with `notRegisterable`, and the decoder `notRegisterable`
+# when false (#285).
+regmut not-registerable json.check "explicit register variable" 'loc["u"]["notRegisterable"] = True'
+regmut not-registerable-false json.decode "'notRegisterable' is present only when true" 'loc["w"]["notRegisterable"] = False'
 # Variably modified declarations (tests/json/vla.c): the checker refuses a
 # removed bound, an allocation under a label, an allocation aligned below its
 # element type, and a type bound by a name that is not in scope.

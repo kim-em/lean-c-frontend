@@ -959,9 +959,103 @@ def diagnostics : List TestCase :=
      ((({ d with expansion := [{ «macro» := "M", range := none }] } : Diagnostic).toJson.render.splitOn
        "\"expansion\":[{\"macro\":\"M\",\"range\":null}]").length > 1)]
 
+/-- Automatic objects whose address the source takes, or that have an
+alignment specifier, in operands evaluated or not (issue #285). The first
+five are the issue's examples. -/
+def notRegSrc : String :=
+  "int f1(void) { unsigned char c; (void)sizeof &c; return c; }
+   int f2(void) { unsigned char c; char b[sizeof &c]; b[0] = 0; return c + b[0]; }
+   int f3(void) { unsigned char c; (void)_Generic(0, int: 0, default: (void *)&c); return c; }
+   int f4(void) { unsigned char c; (void)_Generic(&c, unsigned char *: 0); return c; }
+   int f5(void) { _Alignas(0) unsigned char c; return c; }
+   int plain(void) { int c = 1; int d = c + 1; return c + d; }
+   int reg(void) { register int r = 1; register int a[2]; a[0] = r; return a[0] + r; }
+   int other(void) { int a = 1, b = 2; int *p = &a; return *p + b; }
+   struct S { int m; char arr[4]; };
+   int member(void) { struct S s; s.m = 0; return (int)sizeof &s.m + s.m; }
+   int decay(void) { struct S s; int a[2]; s.m = 0; a[1] = 0; return (int)sizeof s.arr[0] + (int)sizeof a[1] + a[1] + s.m; }
+   int element(void) { int a[2]; a[0] = 0; return (int)sizeof &a[0]; }
+   int stmtexpr(void) { int c = 0; return (int)sizeof ({ int *p = &c; *p; }) + c; }
+   int stmtres(void) { struct S s; s.m = 0; return (int)sizeof &({ s; }).arr + s.m; }
+   int vla(int n) { int c = 0; char v[n + sizeof &c]; v[0] = 0; return v[0] + c; }
+   int caselab(int x) { int c = 0; switch (x) { case sizeof &c: return 1; } return c; }
+   int enumer(void) { int c = 0; enum { E = sizeof &c }; return E + c; }
+   int alignof_(void) { int c = 0; return (int)__alignof__(&c) + c; }
+   int typeof_(void) { int c = 0; typeof(&c) p = 0; return p == 0 ? c : 0; }
+   int alignas_(void) { int c = 0; _Alignas(sizeof &c) char d = 0; return c + d; }
+   int lifted(void) { int c = 0; static char b[sizeof &c]; return b[0] + c; }
+   int param(int n, char (*q)[sizeof &n]) { return n + (int)sizeof *q; }
+   int param2(int n, int m) { return (int)sizeof &n + m; }
+   int lit(void) { int *p = &(int){ 1 }; return *p; }
+   int cpx(void) { double _Complex z = 0; return (int)sizeof &__real__ z; }
+   int constp(void) { int c = 0; return __builtin_constant_p(&c) + c; }"
+
+/-- Whether the object of C name `n` (a parameter or a local) of `fn` is
+`notRegisterable`. -/
+def notRegOf (q : Program) (fn n : String) : Option Bool :=
+  ((q.functions.find? (·.name == fn)).bind (·.body)).bind fun b =>
+    ((b.params.map (·.var) ++ b.locals).find? (·.source == n)).map (·.notRegisterable)
+
+def notRegisterable : List TestCase :=
+  let q := elabC notRegSrc
+  let on (fn n : String) := notRegOf q fn n == some true
+  let off (fn n : String) := notRegOf q fn n == some false
+  let text := JsonCodec.encodeString q
+  [checkEq "the source elaborates without errors" (errorsOf notRegSrc) [],
+   check "the issue's examples: sizeof, an array bound, _Generic's associations and controlling expression, _Alignas(0) (and b, subscripted)"
+     (on "f1" "c" && on "f2" "c" && on "f2" "b" && on "f3" "c" && on "f4" "c" && on "f5" "c"),
+   check "_Alignas(0) is recorded as no explicit alignment"
+     ((((q.functions.find? (·.name == "f5")).bind (·.body)).bind (·.locals.find? (·.source == "c"))).map
+       (·.explicitAlign) == some none),
+   check "plain uses, register objects (a register array decays), another object's address"
+     (off "plain" "c" && off "plain" "d" && off "reg" "r" && off "reg" "a" &&
+      on "other" "a" && off "other" "b" && off "other" "p"),
+   check "a member, an array member's and an array's decay, an element"
+     (on "member" "s" && on "decay" "s" && on "decay" "a" && on "element" "a"),
+   check "inside a statement expression, and through its result"
+     (on "stmtexpr" "c" && off "stmtexpr" "p" && on "stmtres" "s"),
+   check "a VLA bound (and the subscripted VLA), a case label, an enumerator, __alignof__, typeof"
+     (on "vla" "c" && on "vla" "v" && off "vla" "n" && on "caselab" "c" && on "enumer" "c" &&
+      on "alignof_" "c" && on "typeof_" "c" && off "typeof_" "p"),
+   check "an alignment specifier, and an address in one"
+     (on "alignas_" "c" && on "alignas_" "d"),
+   check "the bound of a block-scope static object" (on "lifted" "c"),
+   check "a parameter: in a later parameter's declarator, and in the body"
+     (on "param" "n" && off "param" "q" && on "param2" "n" && off "param2" "m"),
+   check "a compound literal, a part of a complex object, __builtin_constant_p's operand"
+     ((((q.functions.find? (·.name == "lit")).bind (·.body)).map
+        (·.locals.toList.map fun v => (v.source, v.notRegisterable))) == some [("p", false), ("", true)] &&
+      on "cpx" "z" && on "constp" "c"),
+   check "the flag survives the JSON round trip, written only when set"
+     (encodeDecode q == some q && (text.splitOn "\"notRegisterable\":true").length == 28 &&
+      (text.splitOn "\"notRegisterable\"").length == 28),
+   check "a prototype's parameter is not the enclosing function's object of that name"
+     (let q := elabC "int g(void) { int n = 0; void h(int n, char (*p)[sizeof &n]); return n; }"
+      notRegOf q "g" "n" == some false),
+   check "an address in an unselected association, in a function after a prototype that takes its parameter's"
+     (let q := elabC "void h(int n, char (*p)[sizeof &n]);
+        int g(int n) { int c = 0; return _Generic(1, int: n, default: &c) + c; }"
+      notRegOf q "g" "n" == some false && notRegOf q "g" "c" == some true),
+   errorIs "`notRegisterable` present but false"
+     (match (JsonCodec.encode (elabC "int f(void) { int x = 0; return x; }")).toOption.getD .null with
+      | .obj fs => .obj (fs.map fun (n, x) =>
+          if n == "functions" then match x with
+            | .arr #[.obj ffs] => (n, .arr #[.obj (ffs.map fun (k, y) =>
+                if k == "body" then match y with
+                  | .obj bfs => (k, .obj (bfs.map fun (bk, by_) =>
+                      if bk == "locals" then match by_ with
+                        | .arr #[.obj lfs] => (bk, .arr #[.obj (lfs.push ("notRegisterable", .bool false))])
+                        | o => (bk, o)
+                      else (bk, by_)))
+                  | o => (k, o)
+                else (k, y))])
+            | o => (n, o)
+          else (n, x))
+      | j => j) "json.decode" "present only when true"]
+
 def suites : List (String × List TestCase) :=
   [("JSON printer", printing), ("JSON parser", parsing), ("JSON limits", limits),
    ("AST JSON encoding", ast), ("AST JSON integer kinds", intKinds),
-   ("JSON diagnostics", diagnostics)]
+   ("JSON diagnostics", diagnostics), ("AST notRegisterable (#285)", notRegisterable)]
 
 end LeanCFrontendTests.JsonTests

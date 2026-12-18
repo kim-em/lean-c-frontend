@@ -3883,7 +3883,8 @@ def isBlockStmt : Stmt → Bool
 /-- An explicit register variable (`LocalVar.asmRegister`): of an integer,
 pointer, `float` or `double` type of at most the register size, neither
 `volatile` nor `const`, of its type's own alignment and without an explicit
-one (`LocalVar.explicitAlign`), in a register of the target its type allows
+one (`LocalVar.explicitAlign`), declared `register` (so not
+`LocalVar.notRegisterable`), in a register of the target its type allows
 (`AsmTarget.regVarOK`: a general register, or a floating-point one for
 `float` and `double`). Every other local qualifies. -/
 def regVarOKB (t : Target) (p : Program) (v : LocalVar) : Bool :=
@@ -3896,7 +3897,7 @@ def regVarOKB (t : Target) (p : Program) (v : LocalVar) : Bool :=
       | _ => none
     match float with
     | some fl => !v.type.quals.volatile && !v.type.quals.const && v.type.quals.align == 0 &&
-        v.explicitAlign.isNone && alignOfTy t p v.type.ty == some v.align &&
+        v.explicitAlign.isNone && !v.notRegisterable && alignOfTy t p v.type.ty == some v.align &&
         (sizeOfTy t p v.type.ty).any (· ≤ t.asm.regOperandSize) && t.asm.regVarOK fl r
     | none => false
 
