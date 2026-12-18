@@ -4573,8 +4573,10 @@ constructors, with the same fields and meaning, and in addition:
   `intConst` and `floatConst`, a constant; `libCall`, the call of the
   library function `fn` (a reference to it) with the arguments, `declared` being the type
   of its declaration and `called` the builtin's prototype (through a
-  pointer to `called` when `declared` has none); and `expansion`, the
-  expression typing made (the atomic builtins). Lowering builds the
+  pointer to `called` when `declared` has none; the call is not
+  `generated`, as it is a libc builtin's); and `expansion`, the
+  expression typing made (the atomic builtins, whose calls of the
+  libatomic helpers are `generated`, *Calls the lowering generates*). Lowering builds the
   expression, of the node's type, category and position, from the choice
   and the arguments (`lowerBuiltin`, as `Expr.builtinValue` builds it for
   `Expr.node`, which looks through the node to it). Each argument is

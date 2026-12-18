@@ -856,6 +856,13 @@ def setGenerated (g : Bool) (p : Program) : Program :=
   { p with functions := p.functions.map fun f =>
       { f with body := f.body.map fun b => { b with body := setGeneratedS g b.body } } }
 
+/-- Every object in `j`, as its members, outermost first. -/
+partial def jsonObjects (j : Json) : Array (Array (String × Json)) :=
+  match j with
+  | .obj fs => fs.foldl (fun acc (_, v) => acc ++ jsonObjects v) #[fs]
+  | .arr xs => xs.foldl (fun acc v => acc ++ jsonObjects v) #[]
+  | _ => #[]
+
 def helperSiteTests : List TestCase :=
   let flagged (p : Program) : Nat := (JsonCodec.encodeString p).splitOn "\"generated\":true" |>.length |> (· - 1)
   [checkEq "a builtin __atomic_load of a 24-byte structure is one site"
@@ -949,6 +956,32 @@ def helperSiteTests : List TestCase :=
         (Check.checkWellTyped Target.x86_64_linux e.program).toOption.isSome &&
           (Check.checkWellTyped Target.x86_64_linux (setGenerated true e.program)).toOption.isNone
       | .error _ => false),
+   -- Milestone 18 phase 3 (#280): typing records an atomic builtin as a
+   -- `builtinCall` whose lowering is its expansion, which has the
+   -- generated call; a libc builtin's lowering (`libCall`) makes none.
+   check "the typed tree's builtinCall of __atomic_load expands to the generated call"
+     (match typeSource helperEnv load24 with
+      | .ok t =>
+        match Json.parse (TypedSource.JsonCodec.encodeString t.program) with
+        | .ok j =>
+          let calls := jsonObjects j |>.filter fun fs =>
+            fs.any (· == ("kind", .str "builtinCall")) && fs.any (· == ("name", .str "__atomic_load"))
+          calls.size == 1 && calls.all fun fs =>
+            ((Json.obj fs).render.splitOn "\"generated\":true").length == 2
+        | .error _ => false
+      | .error _ => false),
+   checkEq "a libc builtin whose declaration is named __atomic_load by an asm label is no site"
+     (match elaborate helperEnv ("typedef unsigned long size_t;\n" ++
+        "void *memmove(void *, const void *, size_t) __asm__(\"__atomic_load\");\n" ++
+        "char a[4], b[4];\nvoid f(void) { __builtin_memmove(a, b, 4); }\n") with
+      | .ok e =>
+        let callees := (e.program.functions.toList.filterMap (·.body)).flatMap fun b =>
+          foldS (fun acc x => match x.node with
+            | .call fn _ _ g => acc ++ [(fn.directCallee?, g)]
+            | _ => acc) (fun acc _ => acc) [] b.body
+        some (e.program.helperSites.size, callees)
+      | .error _ => none)
+     (some (0, [(some "__atomic_load", false)])),
    check "--emit=c erases the flag: its output elaborates to no sites"
      (match elaborate helperEnv load24 with
       | .ok e =>
