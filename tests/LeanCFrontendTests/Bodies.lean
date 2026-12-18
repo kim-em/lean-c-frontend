@@ -1565,9 +1565,9 @@ def initOrderTests : List TestCase :=
 
 /-- Labels on the same statement (`A: B: s`) share one address in the
 interpreter (docs/INTERP.md, *Labels as values*). That is the
-interpreter's choice: C leaves it unspecified, and GCC 15 gives them two
-addresses where GCC 11 and 14 give one, so tests/interp/progs cannot
-compare against GCC here. -/
+interpreter's choice: label addresses are a GNU extension, which does not
+promise that stacked labels have one address, and GCC's choice varies with
+version and flags, so tests/interp/progs cannot compare against GCC here. -/
 def labelTests : List TestCase :=
   [checkEq "stacked labels share one address"
      (exits "int main(void) { void *volatile a = &&A, *volatile b = &&B, *volatile c = &&C;

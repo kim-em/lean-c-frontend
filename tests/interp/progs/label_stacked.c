@@ -1,7 +1,7 @@
 /* GNU labels as values: the address of either of two labels on the same
-   statement jumps to that statement. Whether the two addresses compare
-   equal is unspecified (GCC 11 and 14 give one address, GCC 15 two), so
-   this program does not compare them; the interpreter's choice, one
+   statement jumps to that statement. GNU C does not promise that the two
+   addresses compare equal, and GCC's choice varies with version and flags,
+   so this program does not compare them; the interpreter's choice, one
    address, is a unit test (LeanCFrontendTests/Bodies.lean, labelTests). */
 #include <stdio.h>
 
