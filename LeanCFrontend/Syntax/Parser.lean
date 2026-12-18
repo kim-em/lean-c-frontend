@@ -550,14 +550,8 @@ def fenvAccessPragma (text : String) : Bool :=
   let words := (text.map fun c => if c.isWhitespace then ' ' else c).splitOn " " |>.filter (!·.isEmpty)
   words.take 2 == ["STDC", "FENV_ACCESS"]
 
-/-- The pragmas lifted out of the token stream before the current token,
-not yet placed in the tree. Item lists (the translation unit, blocks and
-member lists) place them before their next item. One that came before a
-token of the previous item, inside it, is placed after it; but `STDC
-FENV_ACCESS` may appear only between external declarations and at the
-start of a compound statement, so that one is an error, and dropped (one
-placed elsewhere in an item list the elaborator reports). -/
-def takeLifted : P (Array (Loc × String)) := do
+/-- `takeLifted`, when a lifted pragma is due. -/
+def takeLiftedCore : P (Array (Loc × String)) := do
   let s ← get
   let mut i := s.liftedNext
   let mut out := #[]
@@ -576,6 +570,20 @@ def takeLifted : P (Array (Loc × String)) := do
       declarations or at the start of a compound statement, before its declarations and statements \
       (C11 7.6.1p2)"
   return out
+
+/-- The pragmas lifted out of the token stream before the current token,
+not yet placed in the tree. Item lists (the translation unit, blocks and
+member lists) place them before their next item. One that came before a
+token of the previous item, inside it, is placed after it; but `STDC
+FENV_ACCESS` may appear only between external declarations and at the
+start of a compound statement, so that one is an error, and dropped (one
+placed elsewhere in an item list the elaborator reports). -/
+def takeLifted : P (Array (Loc × String)) := do
+  let s ← get
+  -- Most calls have no pragma due, and leave the state as it is.
+  if h : s.liftedNext < s.lifted.size then
+    if s.lifted[s.liftedNext].1 ≤ s.pos then return ← takeLiftedCore
+  return #[]
 
 def dialect : P Dialect := return (← get).dialect
 
@@ -628,8 +636,10 @@ def startsTypeName (t : TokKind) : P Bool := do
 /-- Whether the next tokens are `[[`, which starts a C23 attribute
 specifier. -/
 def atStdAttr : P Bool := do
-  return (← dialect).std == .c23 && (← peek) == .punct .lbracket &&
-    (← peekAt 1) == .punct .lbracket
+  -- The current token first: it is almost never `[`.
+  match (← peek) with
+  | .punct .lbracket => return (← dialect).std == .c23 && (← peekAt 1) == .punct .lbracket
+  | _ => return false
 
 def binaryPrec : TokKind → Option (Nat × BinaryOp)
   | .punct p =>
