@@ -489,9 +489,11 @@ memory (`checkLivePtr`), at:
 - every lvalue conversion of an object of pointer type that holds one
   (`readLV`, atomic loads included): `{ int x; p = &x; } if (p)` is
   reported at the read of `p`, whatever the read is for, a copy `q = p`
-  or the argument of a second `free(p)` included (so a double free of
-  the same variable is reported as `use-after-free`; `double-free` stays
-  for the model's own check);
+  included. One read is let through: that of the argument of the libc
+  model's `free` when it is a pointer object (`free(p)`, `free((void *)
+  p)`), holding a pointer to freed memory, so that `free` reports the
+  more helpful `double-free` (`freeArg?`); `if (p) free(p)` after a
+  `free(p)` is still `use-after-free`, at the read in the test;
 - every use of such a value, however it was obtained (the result of a
   call that returned the address of one of its own objects, a statement
   expression's, a pointer into a temporary after its full expression):

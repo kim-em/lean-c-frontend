@@ -123,6 +123,24 @@ def directCallee? (fn : Expr) : Option String :=
     | _ => none
   | _ => none
 
+/-- The pointer object `x` of a call `free(x)` of the libc model (the
+program does not define `free`), its argument the lvalue conversion of
+`x`, possibly converted to another pointer type (`void *`). Its read may
+give a pointer to freed memory, which `free` then reports as
+`double-free`, the more helpful diagnosis, rather than the read as
+`use-after-free` (docs/INTERP.md, *Pointers to dead objects*). -/
+def freeArg? (ctx : Ctx) (fn : Expr) (args : Array Expr) : Option Expr := do
+  guard (directCallee? fn == some "free")
+  if let some idx := ctx.funBySymbol["free"]? then
+    guard ((ctx.prog.functions[idx]?.bind (·.body)).isNone)
+  let #[a] := args | none
+  let a := match a.node with
+    | .conv .pointerToPointer y _ _ => y
+    | _ => a
+  let .conv .lvalue x _ _ := a.node | none
+  guard (x.ty.ty matches .pointer _)
+  return x
+
 /-- What is evaluated of the third operand of `overflowP` when it has side
 effects (GCC evaluates them, not its value): the left operand of a comma
 whose right one has none, the pointer of a non-volatile `*p`, or else the
@@ -805,7 +823,7 @@ def refinePart (lv : LVal) (ty : CType) (id : AllocId) (o n : Nat) : M Unit := d
   if (List.range n).all fun i => let tg := tags[o + i]!; tg != tag && Tag.partOf tg == tag then
     modify fun s => { s with log := s.log.modify (s.log.size - 1) fun a => { a with form := .scalar r .part } }
 
-def readLV (lv : LVal) (loc : SrcPos) : M Value := do
+def readLV (lv : LVal) (loc : SrcPos) (freedOk : Bool := false) : M Value := do
   match lv.bf with
   | some bf => readBitField lv bf loc
   | none =>
@@ -821,7 +839,10 @@ def readLV (lv : LVal) (loc : SrcPos) : M Value := do
       let v ← decode ty (← readBytes id o n) loc
       -- The lvalue conversion of a pointer object that holds a pointer to
       -- a dead object reads an indeterminate value (C17 6.2.4p2).
-      if ty matches .pointer _ then checkLiveValue v loc "read of"
+      -- With `freedOk`, a pointer to freed memory passes (`freeArg?`).
+      if ty matches .pointer _ then
+        if let .ptr (.addr id ..) := v then
+          if !(freedOk && (← getAlloc id).kind == .heap) then checkLiveValue v loc "read of"
       return v
 
 /-- Store `v` into the object; returns the value it then holds. `init`
@@ -2340,6 +2361,18 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     evalRV dn rest
   -- A generated call (#228) has the meaning of any other.
   | .call fn args fnType _ =>
+    if let some x := freeArg? s.ctx fn args then
+      -- `free(p)`: the designator is a constant; `p` is read letting a
+      -- pointer to freed memory through, for `free` to report
+      -- `double-free` (`freeArg?`). Any other dead pointer is reported.
+      let st := (← get).log.size
+      let fp ← asPtr (← evalRV dn fn) loc
+      let lv ← evalLV dn x
+      let v ← readLV lv x.loc (freedOk := true)
+      let a := args[0]!
+      let v ← if (← isDeadPtr v) then pure v else convert x.ty.ty a.ty.ty v a.loc
+      settle st
+      return ← callPtr dn fp fnType #[(a.ty, v)] loc
     -- `__builtin_va_arg_pack()` as the last argument: the variadic
     -- arguments of the enclosing function's call are passed in its place.
     let (args, pack) := match args.back? with
