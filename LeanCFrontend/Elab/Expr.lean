@@ -225,29 +225,27 @@ def tempsAvailable (pos : SrcPos) : ElabM Bool := do
       "an atomic operation that needs a temporary object (a libatomic call or the operands of a __sync compare-and-swap) is not supported in a parameter declaration"
   return false
 
-/-- The name of a fresh automatic object of type `t`, uninitialised, for
+/-- The declaration of a fresh automatic object of type `t`, uninitialised, for
 the value a generic `libatomic` function reads or writes
 (`TypedSource.AtomicLowering`), which lowering makes; the current
 function must exist. -/
-def reserveTemp (t : QualType) (pos : SrcPos) : ElabM String := do
+def reserveTemp (t : QualType) (pos : SrcPos) : ElabM TypedSource.LocalDecl := do
   let some lay ← qualLayoutOf? t | fail pos "expr.incomplete" "atomic access to an object of incomplete type"
   let name ← freshName "__atomic_tmp"
   modifyFn fun c => { c with usedNames := c.usedNames.insert name }
   addLocal { name, type := t, align := lay.align, loc := pos }
-  return name
 
-/-- The name of a fresh automatic object initialised with the rvalue `v`,
+/-- The declaration of a fresh automatic object initialised with the rvalue `v`,
 for a value a generic `libatomic` function reads: a compound literal
 lowering makes, so that `v` is evaluated as part of the call argument
 `&literal`, unsequenced with the other arguments, as the operands of the
 operation are (C11 6.5.2.2p10, 6.5.16p3). -/
-def reserveVal (v : AExpr) (pos : SrcPos) : ElabM String := do
+def reserveVal (v : AExpr) (pos : SrcPos) : ElabM TypedSource.LocalDecl := do
   let t := v.ty
   let some lay ← qualLayoutOf? t | fail pos "expr.incomplete" "atomic access to an object of incomplete type"
   let name ← freshName "__atomic_val"
   modifyFn fun c => { c with usedNames := c.usedNames.insert name }
   addLocal { name, type := t, align := lay.align, loc := pos }
-  return name
 
 /-- `(void *)&x`, for an lvalue `x`. -/
 def voidAddr (x : AExpr) : AExpr :=
@@ -283,7 +281,7 @@ unsequenced with each other (`bindUnseq` in `Body.lean`; each with the
 temporary it is stored in, if any), or an expression without temporaries,
 already converted to `void`. -/
 inductive AtomicPre where
-  | unseq (ops : Array (AExpr × Option String))
+  | unseq (ops : Array (AExpr × Option TypedSource.LocalDecl))
   | expr (e : AExpr)
 
 /-- `pre, e`, with the value of `e`: when `e` is an atomic operation
@@ -306,8 +304,9 @@ def OrderArg.atomic : OrderArg → TypedSource.AtomicOrder
 /-- The plain rvalue read of an lvalue of non-atomic type. -/
 def readLvalue (x : AExpr) : AExpr := mkE (.conv .lvalue x false false) (x.ty.unqual.withWritten x.ty.written) .rvalue x.loc x.span
 
-/-- The read of the temporary `n` of type `t` (`reserveTemp`). -/
-def tempRead (n : String) (t : QualType) (pos : SrcPos) : AExpr := readLvalue (mkE (.var (.local n)) t .lvalue pos)
+/-- The read of the temporary `d` of type `t` (`reserveTemp`). -/
+def tempRead (d : TypedSource.LocalDecl) (t : QualType) (pos : SrcPos) : AExpr :=
+  readLvalue (mkE (.var (.local d.name)) t .lvalue pos)
 
 /-- `&x`, for an lvalue `x`. -/
 def addrOfE (x : AExpr) : AExpr := mkE (.addrOf x) (.ofType (.pointer x.ty)) .rvalue x.loc

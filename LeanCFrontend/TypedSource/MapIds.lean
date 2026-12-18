@@ -52,6 +52,8 @@ def composite (m : IdMap) (c : Composite) : Composite :=
 
 def localVar (m : IdMap) (v : LocalVar) : LocalVar := { v with type := m.qt v.type }
 
+def localDecl (m : IdMap) (d : LocalDecl) : LocalDecl := { d with var := m.localVar d.var }
+
 def globalVar (m : IdMap) (g : Ast.GlobalVar) : Ast.GlobalVar := { g with type := m.qt g.type }
 
 def path (m : IdMap) (p : Array SubobjectStep) : Array SubobjectStep :=
@@ -127,8 +129,8 @@ partial def node (m : IdMap) : ExprNode → ExprNode
   | .call f as ft g => .call (m.expr f) (as.map m.expr) (m.fun ft) g
   | .builtin b as n fa => .builtin b (as.map m.expr) n fa
   | .vaArg e => .vaArg (m.expr e)
-  | .compoundLit n i => .compoundLit n (m.init i)
-  | .stmtExpr ls body v => .stmtExpr ls (body.map m.stmt) (v.map m.expr)
+  | .compoundLit n i d => .compoundLit n (m.init i) (d.map m.localDecl)
+  | .stmtExpr body v => .stmtExpr (body.map m.stmt) (v.map m.expr)
   | .atomicLoad o ord buf => .atomicLoad (m.expr o) ord buf
   | .atomicStore o v ord buf => .atomicStore (m.expr o) (m.expr v) ord buf
   | .atomicExchange o v ord buf => .atomicExchange (m.expr o) (m.expr v) ord buf
@@ -139,13 +141,13 @@ partial def node (m : IdMap) : ExprNode → ExprNode
   | .atomicSignalFence o => .atomicSignalFence o
 
 partial def atomic (m : IdMap) (a : AtomicLowering) : AtomicLowering :=
-  a.map m.expr (fun f => { f with declared := m.fun f.declared, called := m.fun f.called }) m.rmwOp
+  a.map m.expr (fun f => { f with declared := m.fun f.declared, called := m.fun f.called }) m.rmwOp m.localDecl
 
 partial def init (m : IdMap) : Init → Init
   | .none => .none
   | .empty k => .empty k
   | .expr e k => .expr (m.expr e) k
-  | .rangeValue t e k => .rangeValue t (m.expr e) k
+  | .rangeValue t e k => .rangeValue (m.localDecl t) (m.expr e) k
   | .steps ss => .steps (ss.map m.step)
   | .string us k => .string us k
   | .array es => .array (es.map fun (.mk lo hi x) => .mk lo hi (m.init x))
@@ -160,8 +162,10 @@ partial def step (m : IdMap) : InitStep → InitStep
 partial def stmt (m : IdMap) : Stmt → Stmt
   | .expr e => .expr (m.expr e)
   | .init n steps => .init n (steps.map m.step)
-  | .initObject n t i temps => .initObject n (m.qt t) (m.init i) temps
-  | .block ls body => .block ls (body.map m.stmt)
+  | .initObject n t i temps => .initObject n (m.qt t) (m.init i) (temps.map m.localDecl)
+  | .block body => .block (body.map m.stmt)
+  | .seq body => .seq (body.map m.stmt)
+  | .declare d => .declare (m.localDecl d)
   | .ite c t e => .ite (m.expr c) (m.stmt t) (m.stmt e)
   | .while c b => .while (m.expr c) (m.stmt b)
   | .doWhile b c => .doWhile (m.stmt b) (m.expr c)
@@ -176,7 +180,7 @@ partial def stmt (m : IdMap) : Stmt → Stmt
   | .continue => .continue
   | .ret e => .ret (e.map m.expr)
   | .null => .null
-  | .vlaBound b e => .vlaBound b (m.expr e)
+  | .vlaBound b e d => .vlaBound b (m.expr e) (d.map m.localDecl)
   | .typeofOperand o v => .typeofOperand (m.expr o) (m.expr v)
   | .vlaAlloc n e al => .vlaAlloc n (m.expr e) al
   | .vlaObject n t sz al loc => .vlaObject n (m.qt t) sz al loc
@@ -200,7 +204,7 @@ partial def staticInit (m : IdMap) : StaticInit → StaticInit
 def functionDecl (m : IdMap) (f : FunctionDecl) : FunctionDecl :=
   { f with type := m.fun f.type,
            body := f.body.map fun b =>
-             { b with locals := b.locals.map m.localVar, body := m.stmt b.body,
+             { b with body := m.stmt b.body,
                       typeofOperands := b.typeofOperands.map m.expr } }
 
 /-- The source-only storage `so` with every entry mapped. -/

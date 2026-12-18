@@ -1501,13 +1501,36 @@ requirement `hardwarefloat`).
   sizes, the orders constant or computed at run time and the temporaries
   named), and lowering makes the expansions (`TypedSource/LowerAtomic.lean`:
   the `libatomic` calls with their temporaries, the compare-exchange
-  loops and the unsequenced operands). Known gap: the hidden locals (the
-  `__atomic_tmp` and `__atomic_val` temporaries among them) are still
-  declared by typing. Inside
+  loops and the unsequenced operands). The automatic objects are
+  declarations where typing made them (`TypedSource.LocalDecl`, below),
+  from which lowering builds the AST's lists of objects. Inside
   the library, `Elab.elaborateFull` is now `Elab.typeFull` then
   `Elab.lowerOrReport`; `Elab.AExpr` is `TypedSource.Expr` (the
   elaborator's state holds typed bodies), and the `elaborate` phase of
   `--time-phases` covers typing and lowering.
+- **Typed source tree: declarations instead of lists of objects**
+  (milestone 18; in place, from the commit that adds `LocalDecl`; the
+  AST is unchanged; docs/AST.md, *The typed source tree*). The tree no
+  longer has lists of automatic objects: `TypedSource.FunctionBody.locals`,
+  and the `locals` of the statement `block` and of the expression
+  `stmtExpr`, are gone (in the JSON too; `SourceOnly.locals` stays). Each
+  automatic object is a declaration, `TypedSource.LocalDecl` (`var`, the
+  `LocalVar`; `index`, its place in the order typing made the function's
+  objects, which the AST's lists keep; `inBlock`, false for a variable
+  length array object), where typing made it: the new statement
+  `declare`, and fields of the nodes that make temporaries
+  (`compoundLit` and `vlaBound` have `decl : Option LocalDecl`;
+  `Init.rangeValue`'s temporary, `initObject`'s `temps` and the
+  temporaries of `AtomicLowering` are `LocalDecl`s, not names). An object
+  made in an operand lowering drops (`int a[sizeof (int){1}];`) is
+  declared by a `declare` statement at the end of its scope. New: the
+  statement `seq` (statements in sequence in the enclosing scope, such as
+  a `#pragma` before a statement, which lowering makes a block without
+  objects; the tree's `block` is now always a scope) and
+  `FunctionBody.addressTaken` (the objects lowering marks
+  `notRegisterable`). Lowering builds every list
+  (`TypedSource/Locals.lean`: `bodyDecls`, `blockLocals`,
+  `stmtExprLocals`), each in the order of `index`.
 - **Initialisation steps are in initialiser-list order** (#166; a change
   of meaning in place in version 1, from the commit that fixes #166; no
   new constructor or member). The steps of a `Stmt.init` and of a

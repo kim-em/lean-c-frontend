@@ -46,7 +46,7 @@ partial def bitFieldValue? (s : State) (e : AExpr) : Option Member :=
   | .assign l _ | .compoundAssign _ _ l .. | .incDec _ _ l .. => ofLvalue l
   | .comma _ r => bitFieldValue? s r
   | .vmTypeName pre x => if pre.any (·.isVlaBound) then none else bitFieldValue? s x
-  | .stmtExpr _ _ (some v) => bitFieldValue? s v
+  | .stmtExpr _ (some v) => bitFieldValue? s v
   | _ => none
 
 /-- The type a bit-field's value promotes to (C11 6.3.1.1p2, as GCC applies

@@ -4056,6 +4056,9 @@
             },
             "init": {
               "$ref": "#/$defs/init"
+            },
+            "decl": {
+              "$ref": "#/$defs/localDecl"
             }
           },
           "required": [
@@ -4087,12 +4090,6 @@
             "span": {
               "$ref": "#/$defs/span"
             },
-            "locals": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            },
             "body": {
               "type": "array",
               "items": {
@@ -4116,7 +4113,6 @@
             "cat",
             "loc",
             "span",
-            "locals",
             "body",
             "value"
           ],
@@ -4557,7 +4553,7 @@
             "temps": {
               "type": "array",
               "items": {
-                "type": "string"
+                "$ref": "#/$defs/localDecl"
               }
             }
           },
@@ -4576,11 +4572,24 @@
             "kind": {
               "const": "block"
             },
-            "locals": {
+            "body": {
               "type": "array",
               "items": {
-                "type": "string"
+                "$ref": "#/$defs/stmt"
               }
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "seq"
             },
             "body": {
               "type": "array",
@@ -4591,10 +4600,27 @@
           },
           "required": [
             "kind",
-            "locals",
             "body"
           ],
-          "additionalProperties": false
+          "additionalProperties": false,
+          "description": "Stmt.seq: statements in sequence in the enclosing scope, which lowering makes a block without objects."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "declare"
+            },
+            "decl": {
+              "$ref": "#/$defs/localDecl"
+            }
+          },
+          "required": [
+            "kind",
+            "decl"
+          ],
+          "additionalProperties": false,
+          "description": "Stmt.declare: the declaration of an automatic object that no node holds, which lowering removes."
         },
         {
           "type": "object",
@@ -4884,6 +4910,9 @@
             },
             "size": {
               "$ref": "#/$defs/expr"
+            },
+            "decl": {
+              "$ref": "#/$defs/localDecl"
             }
           },
           "required": [
@@ -5633,12 +5662,6 @@
             "additionalProperties": false
           }
         },
-        "locals": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/local"
-          }
-        },
         "knr": {
           "type": "boolean"
         },
@@ -5651,11 +5674,17 @@
             "$ref": "#/$defs/expr"
           },
           "description": "The operands of typeof written in the body that are not evaluated, typed, in source order. Omitted when empty."
+        },
+        "addressTaken": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The automatic objects whose address the source takes, by name, which lowering marks notRegisterable. Omitted when empty."
         }
       },
       "required": [
         "params",
-        "locals",
         "knr",
         "body"
       ],
@@ -8671,6 +8700,26 @@
       "minItems": 2,
       "maxItems": 2
     },
+    "localDecl": {
+      "description": "TypedSource.LocalDecl: the declaration of an automatic object, where typing made it: the object, its index in the order typing made the function's objects (the order of the AST's lists), and inBlock, written only when false (a variable length array object, only in the function's locals).",
+      "type": "object",
+      "properties": {
+        "var": {
+          "$ref": "#/$defs/local"
+        },
+        "index": {
+          "$ref": "#/$defs/nat"
+        },
+        "inBlock": {
+          "const": false
+        }
+      },
+      "required": [
+        "var",
+        "index"
+      ],
+      "additionalProperties": false
+    },
     "init": {
       "description": "TypedSource.Init: an automatic object's initialiser as written, with designators and brace elision resolved; key is the initialiser's position in the list, and array entries are disjoint inclusive index ranges in increasing order.",
       "oneOf": [
@@ -8729,7 +8778,7 @@
               "const": "rangeValue"
             },
             "temp": {
-              "type": "string"
+              "$ref": "#/$defs/localDecl"
             },
             "e": {
               "$ref": "#/$defs/expr"
@@ -8867,7 +8916,7 @@
       ]
     },
     "atomic": {
-      "description": "TypedSource.AtomicLowering: an atomic operation as typing resolved it (native, or through the generic libatomic functions it declared, with the operands, sizes, orders and the names of the temporaries), which lowering expands.",
+      "description": "TypedSource.AtomicLowering: an atomic operation as typing resolved it (native, or through the generic libatomic functions it declared, with the operands, sizes, orders and the declarations of the temporaries), which lowering expands.",
       "oneOf": [
         {
           "type": "object",
@@ -9003,7 +9052,7 @@
               "description": "TypedSource.AtomicOrder: a constant memory order, or an int expression."
             },
             "tmp": {
-              "type": "string"
+              "$ref": "#/$defs/localDecl"
             }
           },
           "required": [
@@ -9093,7 +9142,7 @@
               "description": "TypedSource.AtomicOrder: a constant memory order, or an int expression."
             },
             "temp": {
-              "type": "string"
+              "$ref": "#/$defs/localDecl"
             },
             "value": {
               "type": "boolean"
@@ -9188,10 +9237,10 @@
               "description": "TypedSource.AtomicOrder: a constant memory order, or an int expression."
             },
             "temp": {
-              "type": "string"
+              "$ref": "#/$defs/localDecl"
             },
             "tmp": {
-              "type": "string"
+              "$ref": "#/$defs/localDecl"
             }
           },
           "required": [
@@ -9323,7 +9372,7 @@
               "description": "TypedSource.AtomicOrder: a constant memory order, or an int expression."
             },
             "temp": {
-              "type": "string"
+              "$ref": "#/$defs/localDecl"
             }
           },
           "required": [
@@ -9428,16 +9477,16 @@
               "type": "boolean"
             },
             "ptrTmp": {
-              "type": "string"
+              "$ref": "#/$defs/localDecl"
             },
             "valTmp": {
-              "type": "string"
+              "$ref": "#/$defs/localDecl"
             },
             "old": {
-              "type": "string"
+              "$ref": "#/$defs/localDecl"
             },
             "new": {
-              "type": "string"
+              "$ref": "#/$defs/localDecl"
             }
           },
           "required": [
@@ -9545,19 +9594,19 @@
               "type": "boolean"
             },
             "orderTmp": {
-              "type": "string"
+              "$ref": "#/$defs/localDecl"
             },
             "ptrTmp": {
-              "type": "string"
+              "$ref": "#/$defs/localDecl"
             },
             "valTmp": {
-              "type": "string"
+              "$ref": "#/$defs/localDecl"
             },
             "old": {
-              "type": "string"
+              "$ref": "#/$defs/localDecl"
             },
             "new": {
-              "type": "string"
+              "$ref": "#/$defs/localDecl"
             }
           },
           "required": [
@@ -9596,7 +9645,7 @@
               "type": "boolean"
             },
             "temp": {
-              "type": "string"
+              "$ref": "#/$defs/localDecl"
             },
             "lib": {
               "type": "object",
@@ -9629,7 +9678,7 @@
                   "additionalProperties": false
                 },
                 "temp": {
-                  "type": "string"
+                  "$ref": "#/$defs/localDecl"
                 }
               },
               "required": [
@@ -9714,10 +9763,10 @@
               "$ref": "#/$defs/nat"
             },
             "desiredTmp": {
-              "type": "string"
+              "$ref": "#/$defs/localDecl"
             },
             "tmp": {
-              "type": "string"
+              "$ref": "#/$defs/localDecl"
             },
             "eq": {
               "$ref": "#/$defs/expr"
@@ -9750,7 +9799,7 @@
                     "$ref": "#/$defs/expr"
                   },
                   "tmp": {
-                    "type": "string"
+                    "$ref": "#/$defs/localDecl"
                   }
                 },
                 "required": [

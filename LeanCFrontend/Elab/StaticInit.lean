@@ -108,7 +108,7 @@ partial def hasSideEffects (e : AExpr) : Bool :=
   | .vmPtrCompoundAssign .. | .vmPtrIncDec .. | .vlaBoundExpr .. | .vmTypeName .. | .call .. | .builtin .. | .stmtExpr .. => true
   | .atomicLoad .. | .atomicStore .. | .atomicExchange .. | .atomicRMW .. | .atomicCompareExchange ..
   | .atomicFence _ | .atomicSignalFence _ => true
-  | .compoundLit _ init => initSideEffects init
+  | .compoundLit _ init _ => initSideEffects init
 
 /-- Whether initialising from `i` may have a side effect: a value that
 has one, or the assignment of a range temporary. -/
@@ -1364,13 +1364,15 @@ partial def advance (s : State) (t : QualType) (p : List (Nat × Nat)) : Option 
 /-- The initialiser as written (`TypedSource.Init`) of a resolved
 automatic initialiser, from which lowering makes the steps: the first read
 of a range temporary in layout order (`shareRangeValue` in `Body.lean`;
-`temps` maps each to the value it holds) is that range's value, which
+`temps` maps each to the value it holds and its declaration) is that
+range's value, which
 lowering evaluates once, there; the others stay reads of the temporary, so
 that the value is stored once however many pieces of the range later
 designators leave. (A range's elements have one key, and lowering keeps
 the steps of a key in layout order, so the first in layout order is the
 first in list order, `TypedSource.initSteps`.) -/
-partial def ITree.toInit (temps : Std.HashMap String AExpr) (t : ITree) : TypedSource.Init :=
+partial def ITree.toInit (temps : Std.HashMap String (AExpr × TypedSource.LocalDecl)) (t : ITree) :
+    TypedSource.Init :=
   (go t).run' {}
 where
   go : ITree → StateM (Std.HashSet String) TypedSource.Init
@@ -1382,10 +1384,10 @@ where
       match x.node with
       | .var (.local n) =>
         match temps[n]? with
-        | some v =>
+        | some (v, d) =>
           if (← get).contains n then return .expr e k
           modify (·.insert n)
-          return .rangeValue n v k
+          return .rangeValue d v k
         | Option.none => return .expr e k
       | _ => return .expr e k
     | _ => return .expr e k

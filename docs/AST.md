@@ -4854,8 +4854,8 @@ constructors, with the same fields and meaning, and in addition:
   those functions (`LibFn`: the reference, the declaration's type and the
   ABI prototype), converted the operands, computed the sizes, told
   constant orders from those computed at run time (`AtomicOrder`), and
-  reserved the names of the temporaries (`__atomic_tmp.N` and
-  `__atomic_val.N`, declared as locals of the function). `native e`: an
+  declared the temporaries (`__atomic_tmp.N` and `__atomic_val.N`, each
+  a `LocalDecl`, below). `native e`: an
   operation on a lock-free object with constant orders, or outside a
   function, the tree's atomic nodes as typing made them; `libCall`: a
   call of a `libatomic` function with arguments of its parameters' types
@@ -4884,7 +4884,39 @@ constructors, with the same fields and meaning, and in addition:
   (`Program.sourceOnly`, below). `Expr.node` looks through it to the
   selected expression, as through `paren`;
 
-- `compoundLit (name init)` and the statement `initObject (name type
+- the **declarations** of the automatic objects (`LocalDecl`): the
+  object (`Ast.LocalVar`), its `index`, its place in the order typing
+  made the function's objects, which is the order of the AST's lists but
+  not that of the tree (`int x = ({ int y; y; }) + (int){1};` makes `x`,
+  `y`, then the literal), and `inBlock`, false for a variable length
+  array object, which no block lists (only the function's `locals`). The
+  tree has no lists of objects: the statement `block (body)` and the
+  expression `stmtExpr (body value)` have no `locals`, nor has the
+  `FunctionBody`, which has instead `addressTaken`, the objects whose
+  address the source takes, by name in the order they were made, which
+  lowering marks `notRegisterable` (a declaration's object has the flag
+  only from an alignment specifier). Each declaration is where typing
+  made its object: the statement `declare d`, for an object a
+  declaration declares (after its bounds, before its `init` or
+  `initObject`), a variable length array object (before its
+  `vlaObject`), a statement expression's value temporary
+  (`__stmt_expr_value`, before its `init`) and a bound of a type name in
+  a parameter's declarator (at the start of the body); and a field of the
+  node that makes a temporary: `compoundLit`'s `decl` (a `va_list` copy,
+  `__va_list`, included), `vlaBound`'s `decl` (a hidden bound), a
+  `rangeValue`'s `temp` (`__range`), an `initObject`'s `temps`
+  (`__initv`) and the temporaries of an atomic operation. An object made
+  in an operand that lowering drops (of `sizeof` or `__alignof__` in a
+  constant expression, `int a[sizeof (int){1}];`, of `typeof`, a range
+  temporary whose range later designators override entirely) is declared
+  by a `declare` statement at the end of the scope it was made in, as
+  the AST lists it there; one made in an expression that is checked but
+  not evaluated is the source-only storage's (below), and its `index`
+  means nothing. The statement `seq (body)` is statements in sequence
+  where one is written, in the enclosing scope (a `return` that frees
+  variable length arrays, a `#pragma` before a statement), which lowering
+  makes a block without objects;
+- `compoundLit (name init decl)` and the statement `initObject (name type
   init)`: a compound literal, and the declaration of an automatic object
   with an initialiser, with the initialiser as written (`Init`), from
   which lowering makes the steps. `Init` is the initialiser with
@@ -4906,7 +4938,7 @@ constructors, with the same fields and meaning, and in addition:
   declaration without an initialiser (no steps) and the objects typing
   makes (`__stmt_expr_value`). An `initObject` whose initialiser has a
   value after its first step that names the object has `temps`, the
-  temporaries (`__initv`) typing reserved for those values, in step order;
+  temporaries (`__initv`) typing declared for those values, in step order;
 - the variably modified declarators as written (*Variably modified
   types*). A declaration's bounds are its `vlaBound` statements, each the
   promoted size expression of one of its declarator's (or specifiers')
@@ -4932,9 +4964,11 @@ constructors, with the same fields and meaning, and in addition:
   `typeofOperands` of the function body it is written in, or of the
   program when it is written outside a function body (at file scope, in
   a member or in a parameter list), in source order; lowering drops it;
-  The hidden bounds (`__vla_bound`) are named, and declared as locals of
-  the function, by typing, as every automatic object is (they share the
-  fresh-name counter).
+  The hidden bounds (`__vla_bound`) are named by typing (they share the
+  fresh-name counter), and each is declared by its `vlaBound` statement
+  (`decl`; `none` for a bound of a type name in a parameter's
+  declarator, which a `declare` statement at the start of the body
+  declares).
 
 `Program.globalInits` and `sharedGlobalInits`, aligned with `globals` and
 `sharedGlobals`, keep each object's static initialiser typed, as written
@@ -5015,8 +5049,22 @@ literal of the old value (native, or through `libatomic`), then, for the
 value form, the literal's value; `syncValLoop` the load and the loop;
 `unseq` `(void)(L1 + ... + Ln), inner`, the leaves in GCC's order of
 evaluation of the target's arguments (backwards on x86-64); `withPre`
-`pre, inner`. The temporaries are the ones typing named, which are
-still declared by typing as locals of the function.
+`pre, inner`. The temporaries are the ones typing declared.
+
+The AST's lists of automatic objects are built from the declarations
+(`TypedSource/Locals.lean`), each list in the order of `index`: a
+function body's `locals` has every declaration in it (`bodyDecls`), its
+objects whose address the source takes (`addressTaken`) marked
+`notRegisterable`; a block's, the declarations in it but not in a block or
+statement expression inside it (`blockLocals`); a statement expression's,
+those in it but the hidden bounds of its value's type (`typeBounds`),
+which are read after it and so are the enclosing scope's
+(`stmtExprLocals`). The declarations lowering reads are those of what it
+lowers, not of the operands it drops (a `sizeof`'s operand, a generic
+selection's controlling expression and other associations, the written
+operands of an atomic compound assignment, which its operation holds). A
+`declare` statement is removed, and a `seq` becomes a block without
+objects.
 
 Two traversals read the tree (`TypedSource/Traverse.lean`): the
 *evaluation traversal*, `foldE`, `foldI` and `foldS`, visits what
@@ -5091,6 +5139,17 @@ which `tests/json/run.sh` checks is up to date):
 - the variably modified declarators as written: the kind `vmTypeName`
   (members `bounds`, an array of statements, and `e`), and the statement
   `vlaObject` (members `name`, `type`, `elemSize`, `align` and `loc`);
+- a declaration (`LocalDecl`) is an object with `var` (the object, in the
+  AST's encoding of a local), `index` and, only when false, `inBlock`:
+  the optional `decl` of `compoundLit` (after `init`) and of the
+  statement `vlaBound` (after `size`), the `temp` of `rangeValue`, the
+  items of an `initObject`'s `temps`, and the temporaries of an atomic
+  operation (`tmp`, `temp`, `orderTmp`, `ptrTmp`, `valTmp`, `old`, `new`,
+  `desiredTmp`, and an unsequenced operand's `tmp`); the statement
+  `declare` has the member `decl`, and the statement `seq` the member
+  `body`. The statement `block` and the kind `stmtExpr` have no
+  `locals`, nor has a function body, which has `addressTaken`, an array
+  of names, after `body` when not empty;
 - the statement `typeofOperand` (members `operand` and `value`);
 - the statement `typedef` (members `name` and `type`);
 - `globalInits` and `sharedGlobalInits`, before `earlyAtomics`, when some

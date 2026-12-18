@@ -729,7 +729,7 @@ def builtinFloatFormat : TestCase :=
           .mk (.builtinCall "__builtin_nan" #[] #[] (.floatConst b)) dbl .rvalue default {}
         let withBody (b : Ast.FloatBits) : TypedSource.Program :=
           { p with functions := p.functions.map fun fd => { fd with body := fd.body.map fun fb =>
-              { fb with body := .block #[] #[.ret (some (call b))] } } }
+              { fb with body := .block #[.ret (some (call b))] } } }
         if (TypedSource.JsonCodec.encodeChecked (withBody (.binary64 0x7ff8000000000000))).toOption.isNone then
           some "a constant of the type's format is refused"
         else if (TypedSource.JsonCodec.encodeChecked (withBody (.binary32 0x7fc00000))).toOption.isSome then
@@ -868,6 +868,46 @@ def splitRangeOnce : TestCase := asWritten "a split GNU range's value is stored 
   else if (ofKind j "call").size != 1 then some "the value's call is stored more than once"
   else none
 
+def declsSrc : String :=
+  "int f(int n) {\n  int a[sizeof (int){1}];\n  int x = ({ int y = 2; y; }) + (int){3};\n" ++
+  "  { int (*p)[n] = 0; int b[n]; (void)p; (void)b; }\n  return a[0] + x; }\n"
+
+/-- The automatic objects are declarations, which lowering lists in the
+order typing made them (`x`, `y`, then the literal), one made in an
+operand that lowering drops (`sizeof`'s, in a constant expression)
+declared by a `declare` statement of its block, and a variable length
+array object in no block's list. -/
+def declarations : TestCase :=
+  { name := "automatic objects are declarations, listed in the order typing made them",
+    run := pure <| Id.run do
+      let t ← match typeSource env declsSrc with
+        | .error ds => return some s!"diagnostics: {ds.toList.map (·.render)}"
+        | .ok t => pure t
+      let some fb := t.program.functions.findSome? (·.body) | return some "no body"
+      let ds := TypedSource.bodyDecls fb.body
+      let names := ds.map (·.name)
+      let orphan (s : TypedSource.Stmt) : Option String := match s with
+        | .declare d => if d.var.source.isEmpty then some d.name else none
+        | _ => none
+      let orphans : Array String := match fb.body with
+        | .block ss => ss.filterMap orphan
+        | _ => #[]
+      let p ← match TypedSource.lower t.program with
+        | .error err => return some s!"lowering failed: {err.msg}"
+        | .ok p => pure p
+      let some ab := p.functions.findSome? (·.body) | return some "no lowered body"
+      let top := match ab.body with
+        | .block ls _ => ls
+        | _ => #[]
+      let lit := names.filter (·.startsWith "__compound_literal")
+      if names != ab.locals.map (·.name) then return some s!"locals {ab.locals.map (·.name)}, declarations {names}"
+      if lit.size != 2 then return some s!"compound literals {lit}"
+      if orphans != #[lit[0]!] then return some s!"declared at the end of the body: {orphans}"
+      if names.toList.take 5 != [lit[0]!, "a", "x", "y", lit[1]!] then return some s!"order {names}"
+      if top != #[lit[0]!, "a", "x", lit[1]!] then return some s!"the body's block lists {top}"
+      if (ds.filter (!·.inBlock)).map (·.name) != #["b"] then return some "b is in a block's list"
+      return none }
+
 /-- `elaborateFile` is typing then lowering, and its theorem holds. -/
 example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts file :=
   funext fun env => funext fun opts => funext fun file => elaborateFile_eq env opts file
@@ -876,6 +916,6 @@ def suites : List (String × List TestCase) :=
   [("typed source tree", [parens, spans, sizeofOperands, constructs, typedefNames, roundTrip, ownFormat,
       lowers, noLoweringDiagnostics, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
       traversals, atomicSourceOperands, rmwOrderTmp, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicAccesses, atomicBuiltins,
-      sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce])]
+      sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce, declarations])]
 
 end LeanCFrontendTests.TypedSourceTests

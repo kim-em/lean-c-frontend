@@ -176,8 +176,8 @@ structure FnCtx where
   /-- The positions of the `case` and `default` labels, in order. -/
   caseLabels : Array SrcPos := #[]
   /-- For each enclosing block, innermost last, the objects whose lifetime
-  it bounds. -/
-  blocks : Array (Array String) := #[]
+  it bounds, by their declarations (`TypedSource.LocalDecl`). -/
+  blocks : Array (Array TypedSource.LocalDecl) := #[]
   loopDepth : Nat := 0
   breakDepth : Nat := 0
   switches : Array SwitchCtx := #[]
@@ -192,8 +192,9 @@ structure FnCtx where
   subobject reads the object. -/
   freeConstants : Std.HashMap String (Array (List Nat × TypedSource.Expr)) := {}
   /-- The temporaries holding the shared value of a GNU range initialiser,
-  with the expression each holds (`Elab/Body.lean`, `shareRangeValue`). -/
-  rangeTemps : Std.HashMap String TypedSource.Expr := {}
+  with the expression each holds and its declaration (`Elab/Body.lean`,
+  `shareRangeValue`). -/
+  rangeTemps : Std.HashMap String (TypedSource.Expr × TypedSource.LocalDecl) := {}
   /-- The symbol of the function's `__func__` array, once referred to. -/
   funcName : Option String := none
   /-- The variably modified declarations whose scope the current point is
@@ -871,12 +872,19 @@ def uniqueLocal (base : String) : ElabM String := do
   modifyFn fun c => { c with usedNames := c.usedNames.insert n }
   return n
 
-/-- Record a new automatic object of the current function in the innermost
-block. -/
-def addLocal (v : LocalVar) : ElabM Unit := modifyFn fun c =>
-  { c with locals := c.locals.push v,
-           blocks := if c.blocks.isEmpty then c.blocks
-                     else c.blocks.modify (c.blocks.size - 1) (·.push v.name) }
+/-- Record a new automatic object of the current function, in the innermost
+block when `inBlock` (not a variable length array object): its declaration,
+which the node or statement that makes the object holds
+(`TypedSource.LocalDecl`), numbered in the order objects are made. -/
+def addLocal (v : LocalVar) (inBlock : Bool := true) : ElabM TypedSource.LocalDecl := do
+  let s ← get
+  let index := (s.fn.map (·.locals.size)).getD 0
+  let d : TypedSource.LocalDecl := { var := v, index, inBlock }
+  modifyFn fun c =>
+    { c with locals := c.locals.push v,
+             blocks := if c.blocks.isEmpty || !inBlock then c.blocks
+                       else c.blocks.modify (c.blocks.size - 1) (·.push d) }
+  return d
 
 /-- The automatic object (by unique name) that an lvalue designates, or a
 part of which it designates: through member selections, the real and
@@ -886,9 +894,9 @@ selection); a compound literal designates its own object. -/
 partial def designatedLocal? (e : AExpr) : Option String :=
   match e.node with
   | .var (.local n) => some n
-  | .compoundLit n _ => some n
+  | .compoundLit n _ _ => some n
   | .member b _ _ | .bitField b _ _ | .complexPart _ b => designatedLocal? b
-  | .stmtExpr _ _ (some v) => designatedLocal? v
+  | .stmtExpr _ (some v) => designatedLocal? v
   -- A compound literal of variably modified type after its bounds,
   -- `*(({ bounds }), &lit)` (`Elab/Body.lean`, `compoundLiteral`): that
   -- address is the elaborator's, not the source's.
@@ -897,7 +905,7 @@ partial def designatedLocal? (e : AExpr) : Option String :=
     | .vmTypeName _ a =>
       match a.node with
       | .addrOf x => match x.node with
-        | .compoundLit n _ => some n
+        | .compoundLit n _ _ => some n
         | _ => none
       | _ => none
     | _ => none

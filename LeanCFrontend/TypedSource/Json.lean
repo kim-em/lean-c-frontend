@@ -75,6 +75,13 @@ def nodeKind : ExprNode → String
   | .atomicCompareExchange .. => "atomicCompareExchange" | .atomicFence .. => "atomicFence"
   | .atomicSignalFence .. => "atomicSignalFence"
 
+/-- The declaration of an automatic object (`LocalDecl`): the object, its
+index and, only when false, `inBlock`. -/
+def wDecl (d : LocalDecl) : EncM Unit := do
+  openObj "var"; wLocal d.var; key "index"; wNat d.index
+  if !d.inBlock then key "inBlock"; wBool false
+  close
+
 mutual
 partial def wExpr : Expr → EncM Unit
   | .mk node ty cat loc sp => do
@@ -182,9 +189,11 @@ partial def wNode (n : ExprNode) : EncM Unit := do
     if g then bool "generated" true
   | .builtin b args n fe => do key "b"; wBuiltin b; key "args"; wArr args wExpr; key "name"; wStr n; fenv fe
   | .vaArg ap => e "ap" ap
-  | .compoundLit n init => do key "name"; wStr n; key "init"; wInit init
-  | .stmtExpr locals body v => do
-    key "locals"; wStrs locals; key "body"; wArr body wStmt; key "value"; wOpt wExpr v
+  | .compoundLit n init d => do
+    key "name"; wStr n; key "init"; wInit init
+    -- Optional, omitted when absent.
+    if let some d := d then key "decl"; wDecl d
+  | .stmtExpr body v => do key "body"; wArr body wStmt; key "value"; wOpt wExpr v
   | .atomicLoad x o bf => do e "obj" x; key "order"; wEnum o; buffer bf
   | .atomicStore x v o bf | .atomicExchange x v o bf => do
     e "obj" x; e "val" v; key "order"; wEnum o; buffer bf
@@ -207,9 +216,9 @@ partial def wAtomic (a : AtomicLowering) : EncM Unit := do
     | .const o => do kindObj "const"; key "order"; wEnum o; close
     | .runtime x => do kindObj "runtime"; key "e"; wExpr x; close
   let nat (k : String) (v : Nat) : EncM Unit := do key k; wNat v
-  let str (k : String) (v : String) : EncM Unit := do key k; wStr v
+  let str (k : String) (v : LocalDecl) : EncM Unit := do key k; wDecl v
   -- Written only when there is one.
-  let optStr (k : String) (v : Option String) : EncM Unit := match v with
+  let optStr (k : String) (v : Option LocalDecl) : EncM Unit := match v with
     | some v => str k v
     | none => pure ()
   match a with
@@ -248,7 +257,7 @@ partial def wInit : Init → EncM Unit
   | .none => kindOnly "none"
   | .empty k => do kindObj "empty"; key "key"; wNat k; close
   | .expr e k => do kindObj "expr"; key "e"; wExpr e; key "key"; wNat k; close
-  | .rangeValue t e k => do kindObj "rangeValue"; key "temp"; wStr t; key "e"; wExpr e; key "key"; wNat k; close
+  | .rangeValue t e k => do kindObj "rangeValue"; key "temp"; wDecl t; key "e"; wExpr e; key "key"; wNat k; close
   | .steps ss => do kindObj "steps"; key "steps"; wArr ss wInitStep; close
   | .string us k => do kindObj "string"; key "units"; wUnits us; key "key"; wNat k; close
   | .array es => do
@@ -270,9 +279,11 @@ partial def wStmt : Stmt → EncM Unit
   | .initObject n t i ts => do
     kindObj "initObject"; key "name"; wStr n; key "type"; typeRef t; key "init"; wInit i
     -- Optional, omitted when there is none.
-    if !ts.isEmpty then key "temps"; wStrs ts
+    if !ts.isEmpty then key "temps"; wArr ts wDecl
     close
-  | .block locals body => do kindObj "block"; key "locals"; wStrs locals; key "body"; wArr body wStmt; close
+  | .block body => do kindObj "block"; key "body"; wArr body wStmt; close
+  | .seq body => do kindObj "seq"; key "body"; wArr body wStmt; close
+  | .declare d => do kindObj "declare"; key "decl"; wDecl d; close
   | .ite c t e => do kindObj "ite"; key "c"; wExpr c; key "t"; wStmt t; key "e"; wStmt e; close
   | .while c b => do kindObj "while"; key "c"; wExpr c; key "body"; wStmt b; close
   | .doWhile b c => do kindObj "doWhile"; key "body"; wStmt b; key "c"; wExpr c; close
@@ -294,7 +305,11 @@ partial def wStmt : Stmt → EncM Unit
   | .continue => kindOnly "continue"
   | .ret e => do kindObj "ret"; key "e"; wOpt wExpr e; close
   | .null => kindOnly "null"
-  | .vlaBound b e => do kindObj "vlaBound"; key "bound"; wStr b; key "size"; wExpr e; close
+  | .vlaBound b e d => do
+    kindObj "vlaBound"; key "bound"; wStr b; key "size"; wExpr e
+    -- Optional, omitted when absent.
+    if let some d := d then key "decl"; wDecl d
+    close
   | .typeofOperand o v => do kindObj "typeofOperand"; key "operand"; wExpr o; key "value"; wExpr v; close
   | .vlaAlloc n e al => do
     kindObj "vlaAlloc"; key "name"; wStr n; key "size"; wExpr e; key "align"; wNat al; close
@@ -335,8 +350,9 @@ def wBody (b : FunctionBody) : EncM Unit := do
       if ob.static then key "static"; wBool true
       close
     close
-  key "locals"; wArr b.locals wLocal; key "knr"; wBool b.knr; key "body"; wStmt b.body
+  key "knr"; wBool b.knr; key "body"; wStmt b.body
   -- Optional, omitted when empty.
+  if !b.addressTaken.isEmpty then key "addressTaken"; wStrs b.addressTaken
   if !b.typeofOperands.isEmpty then key "typeofOperands"; wArr b.typeofOperands wExpr
   close
 
@@ -432,6 +448,12 @@ def encodeString (t : Program) : String := (encodeStringAux t).1
 
 /-! ## Decoding -/
 
+/-- The declaration of an automatic object (`wDecl`). -/
+def decDecl (j : Json) : DecM LocalDecl := do
+  let fs ← fieldsOpt j "a declaration" #["var", "index"] #["inBlock"]
+  return { var := ← fld fs "var" decLocal, index := ← fld fs "index" decNat,
+           inBlock := ← fldD fs "inBlock" true decBool }
+
 mutual
 partial def decExpr (j : Json) : DecM Expr := do
   let k ← kindOf j "an expression"
@@ -482,8 +504,8 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "call" => fieldsOpt j "an expression" (ks #["fn", "args", "fnType"]) #["generated"]
     | "builtin" => fieldsOpt j "an expression" (ks #["b", "args"]) #["name", "fenvAccess"]
     | "vaArg" => fields j "an expression" (ks #["ap"])
-    | "compoundLit" => fields j "an expression" (ks #["name", "init"])
-    | "stmtExpr" => fields j "an expression" (ks #["locals", "body", "value"])
+    | "compoundLit" => fieldsOpt j "an expression" (ks #["name", "init"]) #["decl"]
+    | "stmtExpr" => fields j "an expression" (ks #["body", "value"])
     | "atomicLoad" => fieldsOpt j "an expression" (ks #["obj", "order"]) #["buffer"]
     | "atomicStore" | "atomicExchange" => fieldsOpt j "an expression" (ks #["obj", "val", "order"]) #["buffer"]
     | "atomicRMW" => fields j "an expression" (ks #["op", "obj", "val", "fetchOld", "order"])
@@ -671,6 +693,7 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
   | "vaArg" => return .vaArg (← e "ap")
   | "compoundLit" =>
     return .compoundLit (← fld fs "name" decStr) (← fld fs "init" decInit)
+      (← fldD fs "decl" none fun j => some <$> decDecl j)
   | "atomicLoad" => return .atomicLoad (← e "obj") (← ord "order") (← fldD fs "buffer" false decBool)
   | "atomicStore" =>
     return .atomicStore (← e "obj") (← e "val") (← ord "order") (← fldD fs "buffer" false decBool)
@@ -691,9 +714,8 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
   | "atomicFence" => return .atomicFence (← ord "order")
   | "atomicSignalFence" => return .atomicSignalFence (← ord "order")
   | _ =>
-    let locals ← fld fs "locals" (decArrayOf decStr)
     let body ← fld fs "body" (decArrayOf decStmt)
-    return .stmtExpr locals body (← fld fs "value" (decOpt decExpr))
+    return .stmtExpr body (← fld fs "value" (decOpt decExpr))
 
 /-- An atomic operation as typing resolved it (`wAtomic`). -/
 partial def decAtomic (j : Json) : DecM AtomicLowering := do
@@ -718,9 +740,9 @@ partial def decAtomic (j : Json) : DecM AtomicLowering := do
     | k => within ".kind" (fail s!"unknown atomic operation kind \"{k}\"")
   let e (key : String) : DecM Expr := fld fs key decExpr
   let nat (key : String) : DecM Nat := fld fs key decNat
-  let str (key : String) : DecM String := fld fs key decStr
-  let optStr (fs : Array (String × Json)) (key : String) : DecM (Option String) :=
-    fldD fs key none fun j => some <$> decStr j
+  let str (key : String) : DecM LocalDecl := fld fs key decDecl
+  let optStr (fs : Array (String × Json)) (key : String) : DecM (Option LocalDecl) :=
+    fldD fs key none fun j => some <$> decDecl j
   let libFn (j : Json) : DecM LibFn := do
     let fs ← fields j "a libatomic function" #["fn", "declared", "called", "generated"]
     return { fn := ← fld fs "fn" decVarRef, declared := ← fld fs "declared" decFunType,
@@ -763,13 +785,13 @@ partial def decAtomic (j : Json) : DecM AtomicLowering := do
   | "syncCas" =>
     let lib ← fldD fs "lib" none fun j => do
       let ls ← fields j "a libatomic compare-exchange" #["size", "fn", "temp"]
-      return some (← fld ls "fn" libFn, ← fld ls "size" decNat, ← fld ls "temp" decStr)
+      return some (← fld ls "fn" libFn, ← fld ls "size" decNat, ← fld ls "temp" decDecl)
     return .syncCas (← e "obj") (← e "old") (← e "new") (← fld fs "writeBack" decBool) (← str "temp") lib
   | "syncValLoop" =>
     return .syncValLoop (← fn "load") (← fn "cas") (← e "ptr") (← e "desired") (← nat "size")
       (← optStr fs "desiredTmp") (← str "tmp") (← e "eq")
   | "unseq" =>
-    let op (j : Json) : DecM (Expr × Option String) := do
+    let op (j : Json) : DecM (Expr × Option LocalDecl) := do
       let os ← fieldsOpt j "an unsequenced operand" #["e"] #["tmp"]
       return (← fld os "e" decExpr, ← optStr os "tmp")
     return .unseq (← fld fs "ops" (decArrayOf op)) (← fld fs "inner" decAtomic)
@@ -785,7 +807,7 @@ partial def decInit (j : Json) : DecM Init := do
     return .expr (← fld fs "e" decExpr) (← fld fs "key" decNat)
   | "rangeValue" =>
     let fs ← fields j w #["kind", "temp", "e", "key"]
-    return .rangeValue (← fld fs "temp" decStr) (← fld fs "e" decExpr) (← fld fs "key" decNat)
+    return .rangeValue (← fld fs "temp" decDecl) (← fld fs "e" decExpr) (← fld fs "key" decNat)
   | "steps" =>
     let fs ← fields j w #["kind", "steps"]
     return .steps (← fld fs "steps" (decArrayOf decInitStep))
@@ -830,10 +852,16 @@ partial def decStmt (j : Json) : DecM Stmt := do
   | "initObject" =>
     let fs ← fieldsOpt j w #["kind", "name", "type", "init"] #["temps"]
     return .initObject (← fld fs "name" decStr) (← fld fs "type" decTypeRef) (← fld fs "init" decInit)
-      (← fldD fs "temps" #[] (decArrayOf decStr))
+      (← fldD fs "temps" #[] (decArrayOf decDecl))
   | "block" =>
-    let fs ← fields j w #["kind", "locals", "body"]
-    return .block (← fld fs "locals" (decArrayOf decStr)) (← fld fs "body" (decArrayOf decStmt))
+    let fs ← fields j w #["kind", "body"]
+    return .block (← fld fs "body" (decArrayOf decStmt))
+  | "seq" =>
+    let fs ← fields j w #["kind", "body"]
+    return .seq (← fld fs "body" (decArrayOf decStmt))
+  | "declare" =>
+    let fs ← fields j w #["kind", "decl"]
+    return .declare (← fld fs "decl" decDecl)
   | "ite" => let fs ← fields j w #["kind", "c", "t", "e"]; return .ite (← e fs "c") (← s fs "t") (← s fs "e")
   | "while" => let fs ← fields j w #["kind", "c", "body"]; return .while (← e fs "c") (← s fs "body")
   | "doWhile" => let fs ← fields j w #["kind", "body", "c"]; return .doWhile (← s fs "body") (← e fs "c")
@@ -861,8 +889,8 @@ partial def decStmt (j : Json) : DecM Stmt := do
   | "ret" => let fs ← fields j w #["kind", "e"]; return .ret (← fld fs "e" (decOpt decExpr))
   | "null" => let _ ← fields j w #["kind"]; return .null
   | "vlaBound" =>
-    let fs ← fields j w #["kind", "bound", "size"]
-    return .vlaBound (← fld fs "bound" decStr) (← e fs "size")
+    let fs ← fieldsOpt j w #["kind", "bound", "size"] #["decl"]
+    return .vlaBound (← fld fs "bound" decStr) (← e fs "size") (← fldD fs "decl" none fun j => some <$> decDecl j)
   | "typeofOperand" =>
     let fs ← fields j w #["kind", "operand", "value"]
     return .typeofOperand (← e fs "operand") (← e fs "value")
@@ -921,10 +949,10 @@ def decOptTStaticInit (j : Json) : DecM (Option StaticInit) :=
   | j => some <$> decTStaticInit j
 
 def decBody (j : Json) : DecM FunctionBody := do
-  let fs ← fieldsOpt j "a function body" #["params", "locals", "knr", "body"] #["typeofOperands"]
-  return { params := ← fld fs "params" (decArrayOf decParam),
-           locals := ← fld fs "locals" (decArrayOf decLocal), knr := ← fld fs "knr" decBool,
+  let fs ← fieldsOpt j "a function body" #["params", "knr", "body"] #["typeofOperands", "addressTaken"]
+  return { params := ← fld fs "params" (decArrayOf decParam), knr := ← fld fs "knr" decBool,
            body := ← fld fs "body" decStmt,
+           addressTaken := ← fldD fs "addressTaken" #[] (decArrayOf decStr),
            typeofOperands := ← fldD fs "typeofOperands" #[] (decArrayOf decExpr) }
 
 def decFunction (j : Json) : DecM FunctionDecl := do

@@ -136,10 +136,10 @@ partial def markN : ExprNode → ExprNode
   | .call fn args ft g => .call (markE fn) (args.map markE) ft g
   | .builtin b args n fe => .builtin b (args.map markE) n fe
   | .vaArg e => .vaArg (markE e)
-  | .compoundLit n init => .compoundLit n (markInit init)
-  | .stmtExpr ls body v =>
-    if body[0]?.any isOffSentinel then .stmtExpr ls (body.extract 1 body.size) v
-    else .stmtExpr ls (body.map markS) (v.map markE)
+  | .compoundLit n init d => .compoundLit n (markInit init) d
+  | .stmtExpr body v =>
+    if body[0]?.any isOffSentinel then .stmtExpr (body.extract 1 body.size) v
+    else .stmtExpr (body.map markS) (v.map markE)
   | .atomicLoad o mo bf => .atomicLoad (markE o) mo bf
   | .atomicStore o v mo bf => .atomicStore (markE o) (markE v) mo bf
   | .atomicExchange o v mo bf => .atomicExchange (markE o) (markE v) mo bf
@@ -174,8 +174,10 @@ partial def markS : Stmt → Stmt
   | .expr e => .expr (markE e)
   | .init n steps => .init n (steps.map markStep)
   | .initObject n t i ts => .initObject n t (markInit i) ts
-  | .block ls b =>
-    if b[0]?.any isOffSentinel then .block ls (b.extract 1 b.size) else .block ls (b.map markS)
+  | .block b =>
+    if b[0]?.any isOffSentinel then .block (b.extract 1 b.size) else .block (b.map markS)
+  | .seq b =>
+    if b[0]?.any isOffSentinel then .seq (b.extract 1 b.size) else .seq (b.map markS)
   | .ite c t e => .ite (markE c) (markS t) (markS e)
   | .while c b => .while (markE c) (markS b)
   | .doWhile b c => .doWhile (markS b) (markE c)
@@ -186,7 +188,7 @@ partial def markS : Stmt → Stmt
   | .label n s => .label n (markS s)
   | .ret e => .ret (e.map markE)
   | .computedGoto e => .computedGoto (markE e)
-  | .vlaBound b e => .vlaBound b (markE e)
+  | .vlaBound b e d => .vlaBound b (markE e) d
   | .typeofOperand o v => .typeofOperand o (markE v)
   | .vlaAlloc x e al => .vlaAlloc x (markE e) al
   | .vlaExit ns j => .vlaExit ns (markS j)
@@ -210,7 +212,7 @@ abbrev Live := VLA.Live
 
 /-- The scope after statement `s` of a body. -/
 def after (live : Live) : Stmt → Live
-  | .vlaBound b _ => (b, false) :: live
+  | .vlaBound b _ _ => (b, false) :: live
   | .vlaAlloc x _ _ | .vlaObject x .. => (x, true) :: live
   | .vmDecl x => (x, false) :: live
   | .vmStatic x _ => (x, false) :: live
@@ -278,15 +280,15 @@ where
       let mut out := #[]
       for s in pre do
         match s with
-        | .vlaBound b e => ob b; out := out.push (.vlaBound b (← exprM g ob e))
+        | .vlaBound b e d => ob b; out := out.push (.vlaBound b (← exprM g ob e) d)
         | s => out := out ++ (← g #[s])
       return .vmTypeName out (← exprM g ob x)
     | .call fn args ft gen => return .call (← exprM g ob fn) (← args.mapM (exprM g ob)) ft gen
     | .builtin b args n fa => return .builtin b (← args.mapM (exprM g ob)) n fa
     | .vaArg e => return .vaArg (← exprM g ob e)
-    | .compoundLit n init => return .compoundLit n (← initM g ob init)
-    | .stmtExpr ls body v =>
-      return .stmtExpr ls (← g body) (← v.mapM (exprM g ob))
+    | .compoundLit n init d => return .compoundLit n (← initM g ob init) d
+    | .stmtExpr body v =>
+      return .stmtExpr (← g body) (← v.mapM (exprM g ob))
     | .atomicLoad o mo bf => return .atomicLoad (← exprM g ob o) mo bf
     | .atomicStore o v mo bf => return .atomicStore (← exprM g ob o) (← exprM g ob v) mo bf
     | .atomicExchange o v mo bf => return .atomicExchange (← exprM g ob o) (← exprM g ob v) mo bf
@@ -312,7 +314,8 @@ partial def stmtM {m : Type → Type} [Monad m] (onLabel : String → Live → m
   | .expr e => return .expr (← ex live e)
   | .init n steps => return .init n (← steps.mapM (exprM.stepM (body live) (fun _ => pure ())))
   | .initObject n t i ts => return .initObject n t (← exprM.initM (body live) (fun _ => pure ()) i) ts
-  | .block ls b => return .block ls (← body live b)
+  | .block b => return .block (← body live b)
+  | .seq b => return .seq (← body live b)
   | .ite c t e => return .ite (← ex live c) (← stmtM onLabel onGoto live t) (← stmtM onLabel onGoto live e)
   | .while c b => return .while (← ex live c) (← stmtM onLabel onGoto live b)
   | .doWhile b c => return .doWhile (← stmtM onLabel onGoto live b) (← ex live c)
@@ -325,7 +328,7 @@ partial def stmtM {m : Type → Type} [Monad m] (onLabel : String → Live → m
   | .goto n => onGoto live n
   | .ret e => return .ret (← e.mapM (ex live))
   | .computedGoto e => return .computedGoto (← ex live e)
-  | .vlaBound b e => return .vlaBound b (← ex live e)
+  | .vlaBound b e d => return .vlaBound b (← ex live e) d
   | .typeofOperand o v => return .typeofOperand o (← ex live v)
   | .vlaAlloc x e al => return .vlaAlloc x (← ex live e) al
   | .vlaExit ns j => return .vlaExit ns (← stmtM onLabel onGoto live j)
@@ -366,7 +369,7 @@ where
     let ob (b : String) : StateM (Std.HashSet String) Unit := modify (·.insert b)
     for s in ss do
       match s with
-      | .vlaBound b e => ob b; let _ ← exprM go ob e
+      | .vlaBound b e _ => ob b; let _ ← exprM go ob e
       | .expr e | .typeofOperand _ e => let _ ← exprM go ob e
       | _ => pure ()
     return ss

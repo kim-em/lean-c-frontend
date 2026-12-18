@@ -75,6 +75,31 @@ structure LibFn where
   generated : Bool
   deriving Repr, BEq, Inhabited
 
+/-- The declaration of an automatic object of a function (`Ast.LocalVar`),
+where typing made it: a `Stmt.declare` statement, or a field of the node
+that makes the object (a compound literal, a hidden bound, a temporary).
+Lowering builds the AST's lists of automatic objects from the declarations
+(`TypedSource.Locals`): `FunctionBody.locals` has every one, and the list
+of each block and statement expression those in its scope, each list in
+the order of `index`. -/
+structure LocalDecl where
+  var : LocalVar
+  /-- The object's place among the function's automatic objects in the
+  order typing made them (from 0), which the AST's lists keep: the order
+  of the tree is not that order (`int x = ({ int y; y; }) + (int){1};`
+  makes `x`, `y`, then the literal). -/
+  index : Nat
+  /-- Whether the object is in its scope's list: not for a variable length
+  array object, which only `FunctionBody.locals` has (its storage is
+  allocated by `vlaAlloc` and freed by `vlaFree`), nor for an object of a
+  statement expression in an operand that lowering drops, whose list is
+  dropped with it (a `declare` statement at the end of the body). -/
+  inBlock : Bool := true
+  deriving Repr, Inhabited, BEq
+
+/-- The name of the object a declaration declares. -/
+def LocalDecl.name (d : LocalDecl) : String := d.var.name
+
 mutual
 
 /-- A typed expression: its node, type, value category and position (as
@@ -127,8 +152,9 @@ and the assignment of one that is not lock-free), which lowering expands
 made the choices: whether the object is accessed by instructions (a
 native node) or through the generic `libatomic` functions (which it
 declared, `LibFn`), the conversions of the operands, the sizes and the
-orders, constant or computed at run time; and it reserved the names of
-the temporaries (`__atomic_tmp.N`, `__atomic_val.N`) lowering makes. In
+orders, constant or computed at run time; and it declared the
+temporaries (`__atomic_tmp.N`, `__atomic_val.N`, `LocalDecl`) lowering
+uses. In
 each the operands are typed expressions, stored once; the expansion has
 the type and position of the node that holds the choice, and is an
 rvalue. -/
@@ -145,19 +171,19 @@ inductive AtomicLowering where
   /-- A load through `fn` (`__atomic_load`) of the `size` bytes at the
   pointer `p` into the temporary `tmp` of the node's type, whose value is
   the result: `(__atomic_load (size, p, &tmp, order), tmp)`. -/
-  | load (fn : LibFn) (p : Expr) (size : Nat) (order : AtomicOrder) (tmp : String)
+  | load (fn : LibFn) (p : Expr) (size : Nat) (order : AtomicOrder) (tmp : LocalDecl)
   /-- A store through `fn` (`__atomic_store`) of the value `v` from the
   compound literal `val` initialised with it: `__atomic_store (size, p,
   &(T){v}, order)`, followed, when `value`, by a read of the literal (the
   value of an assignment). -/
-  | store (fn : LibFn) (p v : Expr) (size : Nat) (order : AtomicOrder) (val : String) (value : Bool)
+  | store (fn : LibFn) (p v : Expr) (size : Nat) (order : AtomicOrder) (val : LocalDecl) (value : Bool)
   /-- An exchange through `fn` (`__atomic_exchange`): `(__atomic_exchange
   (size, p, &(T){v}, &tmp, order), tmp)`, the literal named `val`. -/
-  | exchange (fn : LibFn) (p v : Expr) (size : Nat) (order : AtomicOrder) (val tmp : String)
+  | exchange (fn : LibFn) (p v : Expr) (size : Nat) (order : AtomicOrder) (val tmp : LocalDecl)
   /-- A compare-exchange through `fn` (`__atomic_compare_exchange`) with
   the pointer `e` to the expected value: `__atomic_compare_exchange (size,
   p, e, &(T){d}, success, failure)`, the literal named `val`. -/
-  | compareExchange (fn : LibFn) (p e d : Expr) (size : Nat) (success failure : AtomicOrder) (val : String)
+  | compareExchange (fn : LibFn) (p e d : Expr) (size : Nat) (success failure : AtomicOrder) (val : LocalDecl)
   /-- A read-modify-write `op` of an object that is not lock-free, `obj`,
   with the operand `v`, as a compare-exchange loop through `load` and
   `cas` (`__atomic_load`, `__atomic_compare_exchange`; `docs/AST.md`,
@@ -167,27 +193,27 @@ inductive AtomicLowering where
   `old` and `new`. `byElements`: for `ptrAdd` without `address`, the
   update is `ptrCompoundAssign` (otherwise through `char *`). -/
   | rmwLoop (load cas : LibFn) (op : AtomicRMWOp) (obj v : Expr) (fetchOld : Bool) (order : AtomicOrder)
-      (size : Nat) (byElements : Bool) (orderTmp ptrTmp valTmp : Option String) (old new : String)
+      (size : Nat) (byElements : Bool) (orderTmp ptrTmp valTmp : Option LocalDecl) (old new : LocalDecl)
   /-- `__sync_bool_compare_and_swap (p, old, new)` (and, when `writeBack`,
   `__sync_val_compare_and_swap`) on `obj`: a compare-exchange whose
   expected value is the compound literal `val` initialised with `old`,
   the native node, or (`lib`: the function, the size and the literal of
   `new`) through `__atomic_compare_exchange`; with `writeBack`, followed
   by the literal's value. -/
-  | syncCas (obj old new : Expr) (writeBack : Bool) (val : String) (lib : Option (LibFn × Nat × String))
+  | syncCas (obj old new : Expr) (writeBack : Bool) (val : LocalDecl) (lib : Option (LibFn × Nat × LocalDecl))
   /-- `__sync_val_compare_and_swap` on an object that is not lock-free: a
   load, then a compare-exchange loop through `load` and `cas`, of the
   object at `p` and the desired value `d` (stored into the temporary
   `dTmp` unless it is one), reading into the temporary `v`, while `eq`
   (`v == e`, for the expected value `e`, as typing made it) holds. -/
-  | syncValLoop (load cas : LibFn) (p d : Expr) (size : Nat) (dTmp : Option String) (v : String)
+  | syncValLoop (load cas : LibFn) (p d : Expr) (size : Nat) (dTmp : Option LocalDecl) (v : LocalDecl)
       (eq : Expr)
   /-- The operands `ops` evaluated unsequenced with each other, in the
   order of the builtin's arguments, before `inner` (which reads them): each
   with a temporary is stored into it, each other only evaluated:
   `(void)(L1 + ... + Ln), inner`, the leaves in GCC's order of evaluation
   of the target (`Elab.bindUnseq`). -/
-  | unseq (ops : Array (Expr × Option String)) (inner : AtomicLowering)
+  | unseq (ops : Array (Expr × Option LocalDecl)) (inner : AtomicLowering)
   /-- `pre, inner`: an evaluation (already converted to `void`) before the
   operation. -/
   | withPre (pre : Expr) (inner : AtomicLowering)
@@ -308,9 +334,15 @@ inductive ExprNode where
   | builtin (b : Builtin) (args : Array Expr) (name : String) (fenvAccess : Bool)
   | vaArg (ap : Expr)
   /-- A compound literal (C11 6.5.2.5), the automatic object `name` with
-  its initialiser as written (`Init`); lowering gives its steps. -/
-  | compoundLit (name : String) (init : Init)
-  | stmtExpr (locals : Array String) (body : Array Stmt) (value : Option Expr)
+  its initialiser as written (`Init`), and its declaration (`none` only
+  for one typing read back from the AST, `Init.steps`, which is declared
+  where it was made); lowering gives its steps. -/
+  | compoundLit (name : String) (init : Init) (decl : Option LocalDecl)
+  /-- A statement expression (GCC manual, *Statement Exprs*): a block of
+  its own, whose objects are the declarations in it (`LocalDecl`), but
+  for the hidden bounds of its value's variably modified type, which are
+  read after it and are in the enclosing block's list. -/
+  | stmtExpr (body : Array Stmt) (value : Option Expr)
   | atomicLoad (obj : Expr) (order : MemOrder) (buffer : Bool)
   | atomicStore (obj val : Expr) (order : MemOrder) (buffer : Bool)
   | atomicExchange (obj val : Expr) (order : MemOrder) (buffer : Bool)
@@ -336,11 +368,13 @@ inductive Init where
   | expr (e : Expr) (key : Nat)
   /-- The value of a GNU range designator that has side effects
   (`[lo ... hi] = e`), evaluated once (GCC manual, *Designated Inits*) into
-  the temporary `temp`, an automatic object typing made, which every
+  the temporary `temp`, an automatic object typing made (its declaration;
+  the declaration of one whose range later designators override entirely
+  is a `Stmt.declare` of the block), which every
   element of the range then reads: at the first piece of the range in
   layout order that later designators leave, the others being `expr` reads
   of `temp`, so that `e` is stored once. -/
-  | rangeValue (temp : String) (e : Expr) (key : Nat)
+  | rangeValue (temp : LocalDecl) (e : Expr) (key : Nat)
   /-- A character array initialised from a string literal's code units
   (with the terminating null character, which may not fit). -/
   | string (units : Array Nat) (key : Nat)
@@ -379,10 +413,27 @@ inductive Stmt where
   with its steps. When a value after the first step names the object
   (`int a[2] = { [1] = 1, [0] = a[1] }`), each such value is evaluated
   first, before every store, into a temporary of `temps` (in step order:
-  automatic objects typing made, `__initv`), by an `init` statement of
-  its own before the object's (`docs/AST.md`, *Initialisers*). -/
-  | initObject (name : String) (type : QualType) (init : Init) (temps : Array String)
-  | block (locals : Array String) (body : Array Stmt)
+  automatic objects typing made, `__initv`, with their declarations), by
+  an `init` statement of its own before the object's (`docs/AST.md`,
+  *Initialisers*). -/
+  | initObject (name : String) (type : QualType) (init : Init) (temps : Array LocalDecl)
+  /-- A block (C11 6.8.2p2, and the blocks of 6.8.4p3 and 6.8.5p5): a
+  scope, whose objects are the declarations in it, not in a block or
+  statement expression inside it (`LocalDecl`). -/
+  | block (body : Array Stmt)
+  /-- Statements in sequence where one statement is written, in the
+  enclosing scope (the statements of a `return` that frees variable length
+  arrays, a `#pragma` before a statement): lowering gives a block without
+  objects. -/
+  | seq (body : Array Stmt)
+  /-- The declaration of an automatic object (`LocalDecl`) that no node
+  holds: an object declared by a declaration, a variable length array
+  object (before its `vlaObject`), the value temporary of a statement
+  expression, a bound of a parameter's type name, and an object made in an
+  operand that lowering drops (of `sizeof` in a constant expression, of
+  `typeof`, an unused range temporary), declared in the scope it was made
+  in. Lowering removes it. -/
+  | declare (d : LocalDecl)
   | ite (c : Expr) (t e : Stmt)
   | while (c : Expr) (body : Stmt)
   | doWhile (body : Stmt) (c : Expr)
@@ -397,7 +448,10 @@ inductive Stmt where
   | «continue»
   | ret (e : Option Expr)
   | null
-  | vlaBound (bound : String) (size : Expr)
+  /-- As `Ast.Stmt.vlaBound`, with the declaration of the bound (`none`
+  for a bound of a parameter's type name, declared at the start of the
+  body by a `declare` statement, and for one read back from the AST). -/
+  | vlaBound (bound : String) (size : Expr) (decl : Option LocalDecl)
   /-- The evaluation of the operand of `typeof` of variably modified type
   (C23 6.7.2.5p2), among the bounds of the declaration or type name it is
   in: the operand as written (typed, without lvalue conversion or decay),
@@ -545,30 +599,32 @@ def AtomicOrder.mapM {m : Type → Type} [Monad m] (f : Expr → m Expr) : Atomi
   | .runtime e => return .runtime (← f e)
 
 /-- An atomic operation with `f` applied to each of its operands (in the
-order of `AtomicLowering.operands`), `g` to each function it calls and
-`h` to its read-modify-write operation. -/
+order of `AtomicLowering.operands`), `g` to each function it calls, `h` to
+its read-modify-write operation and `k` to the declaration of each
+temporary. -/
 def AtomicLowering.mapM {m : Type → Type} [Monad m] (f : Expr → m Expr) (g : LibFn → LibFn := id)
-    (h : AtomicRMWOp → AtomicRMWOp := id) : AtomicLowering → m AtomicLowering
+    (h : AtomicRMWOp → AtomicRMWOp := id) (k : LocalDecl → LocalDecl := id) : AtomicLowering → m AtomicLowering
   | .native e => return .native (← f e)
   | .libCall fn args => return .libCall (g fn) (← args.mapM f)
-  | .load fn p sz o t => return .load (g fn) (← f p) sz (← o.mapM f) t
-  | .store fn p v sz o val value => return .store (g fn) (← f p) (← f v) sz (← o.mapM f) val value
-  | .exchange fn p v sz o val t => return .exchange (g fn) (← f p) (← f v) sz (← o.mapM f) val t
+  | .load fn p sz o t => return .load (g fn) (← f p) sz (← o.mapM f) (k t)
+  | .store fn p v sz o val value => return .store (g fn) (← f p) (← f v) sz (← o.mapM f) (k val) value
+  | .exchange fn p v sz o val t => return .exchange (g fn) (← f p) (← f v) sz (← o.mapM f) (k val) (k t)
   | .compareExchange fn p e d sz s fo val =>
-    return .compareExchange (g fn) (← f p) (← f e) (← f d) sz (← s.mapM f) (← fo.mapM f) val
+    return .compareExchange (g fn) (← f p) (← f e) (← f d) sz (← s.mapM f) (← fo.mapM f) (k val)
   | .rmwLoop l c op obj v old o sz be ot pt vt oldT newT =>
-    return .rmwLoop (g l) (g c) (h op) (← f obj) (← f v) old (← o.mapM f) sz be ot pt vt oldT newT
+    return .rmwLoop (g l) (g c) (h op) (← f obj) (← f v) old (← o.mapM f) sz be (ot.map k) (pt.map k)
+      (vt.map k) (k oldT) (k newT)
   | .syncCas obj old new wb val lib =>
-    return .syncCas (← f obj) (← f old) (← f new) wb val (lib.map fun (fn, sz, t) => (g fn, sz, t))
+    return .syncCas (← f obj) (← f old) (← f new) wb (k val) (lib.map fun (fn, sz, t) => (g fn, sz, k t))
   | .syncValLoop l c p d sz dt v eq =>
-    return .syncValLoop (g l) (g c) (← f p) (← f d) sz dt v (← f eq)
-  | .unseq ops inner => return .unseq (← ops.mapM fun (e, t) => return (← f e, t)) (← inner.mapM f g h)
-  | .withPre pre inner => return .withPre (← f pre) (← inner.mapM f g h)
+    return .syncValLoop (g l) (g c) (← f p) (← f d) sz (dt.map k) (k v) (← f eq)
+  | .unseq ops inner => return .unseq (← ops.mapM fun (e, t) => return (← f e, t.map k)) (← inner.mapM f g h k)
+  | .withPre pre inner => return .withPre (← f pre) (← inner.mapM f g h k)
 
 /-- `AtomicLowering.mapM`, pure. -/
 def AtomicLowering.map (f : Expr → Expr) (g : LibFn → LibFn := id) (h : AtomicRMWOp → AtomicRMWOp := id)
-    (a : AtomicLowering) : AtomicLowering :=
-  Id.run (a.mapM (m := Id) f g h)
+    (k : LocalDecl → LocalDecl := id) (a : AtomicLowering) : AtomicLowering :=
+  Id.run (a.mapM (m := Id) f g h k)
 
 /-- The expression of a run-time order. -/
 def AtomicOrder.exprs : AtomicOrder → Array Expr
@@ -627,12 +683,16 @@ inductive StaticInit where
   | union (index : Nat) (init : StaticInit)
   deriving Repr, Inhabited, BEq
 
-/-- As `Ast.FunctionBody`, with a typed body. -/
+/-- As `Ast.FunctionBody`, with a typed body, whose declarations
+(`LocalDecl`) give the automatic objects (`Ast.FunctionBody.locals`). -/
 structure FunctionBody where
   params : Array Ast.Param
-  locals : Array LocalVar
   knr : Bool := false
   body : Stmt
+  /-- The automatic objects whose address the source takes, by name, in
+  the order they were made: lowering marks each
+  (`LocalVar.notRegisterable`), which its declaration does not. -/
+  addressTaken : Array String := #[]
   /-- The operands of `typeof` written in the definition's body (its
   declarations and type names, an old-style definition's parameter
   declarations too) that are not evaluated, typed, in source order. They
