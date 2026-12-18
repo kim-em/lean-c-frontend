@@ -90,6 +90,14 @@ def pack (scope : Nat) (isTypedef : Bool) : Nat := 2 * scope + (if isTypedef the
   | some v => some v
   | none => if ns.base.isEmpty then none else ns.base.get? n
 
+/-- Whether the innermost binding of `n` is a typedef name (`lookup`),
+without building the binding. -/
+@[inline] def isTypedef (ns : Names) (n : String) : Bool :=
+  let v := ns.top.getD n 0
+  if v % 2 == 1 then true
+  -- 0: unbound in `top`, or bound in scope 0 as an ordinary identifier.
+  else v == 0 && !ns.base.isEmpty && !ns.top.contains n && ns.base.getD n 0 % 2 == 1
+
 /-- The innermost binding of `n`: its scope and whether it is a typedef
 name. -/
 def lookup (ns : Names) (n : String) : Option (Nat × Bool) :=
@@ -534,10 +542,7 @@ def withExt (x : P α) : P α := do
     { s with ext := old, extRegions := s.extRegions.push (first, last) }
   return r
 
-def isTypedefName (name : String) : P Bool := do
-  match (← get).names.lookup name with
-  | some (_, b) => return b
-  | none => return false
+def isTypedefName (name : String) : P Bool := return (← get).names.isTypedef name
 
 /-- Whether a pragma is `STDC FENV_ACCESS`, whose position C restricts
 (C11 7.6.1p2). -/
@@ -1333,13 +1338,16 @@ partial def declSpecs (allowStorage : Bool) : P (Array DeclSpec) := do
   let mut sawType := false
   repeat
     let t ← peekTok
-    let l ← loc
+    -- The location only at a specifier (`loc` in each arm): it is a new
+    -- object, and the token that ends the specifiers is not one.
     let storage (s : StorageClass) : P (Array DeclSpec) := do
+      let l ← loc
       if !allowStorage then
         fail "parse.storage-class" "storage-class specifier not allowed here"
       advance
       return specs.push (.storage l s)
     let base (b : BaseTypeSpec) : P (Array DeclSpec) := do
+      let l ← loc
       advance
       return specs.push (.type (.base l b))
     match t.kind with
@@ -1378,18 +1386,22 @@ partial def declSpecs (allowStorage : Bool) : P (Array DeclSpec) := do
       | .decimalFloat => specs ← base .decimalFloat; sawType := true
       | .autoType => specs ← base .autoType; sawType := true
       | .struct =>
+        let l ← loc
         advance
         let ss ← structSpec false l
         specs := specs.push (.type (.struct (← fin l) ss)); sawType := true
       | .union =>
+        let l ← loc
         advance
         let ss ← structSpec true l
         specs := specs.push (.type (.struct (← fin l) ss)); sawType := true
       | .enum =>
+        let l ← loc
         advance
         let es ← enumSpec l
         specs := specs.push (.type (.enum (← fin l) es)); sawType := true
       | .typeof | .typeofUnqual =>
+        let l ← loc
         advance
         let unqual := k == .typeofUnqual
         expectPunct .lparen "after 'typeof'"
@@ -1403,6 +1415,7 @@ partial def declSpecs (allowStorage : Bool) : P (Array DeclSpec) := do
           specs := specs.push (.type (.typeofExpr (← fin l) unqual e))
         sawType := true
       | .atomic =>
+        let l ← loc
         advance
         if (← isPunct .lparen) then
           advance
@@ -1410,12 +1423,13 @@ partial def declSpecs (allowStorage : Bool) : P (Array DeclSpec) := do
           expectPunct .rparen
           specs := specs.push (.type (.atomic (← fin l) ty)); sawType := true
         else specs := specs.push (.qual l .atomic)
-      | .const => advance; specs := specs.push (.qual l .const)
-      | .volatile => advance; specs := specs.push (.qual l .volatile)
-      | .restrict => advance; specs := specs.push (.qual l .restrict)
-      | .inline => advance; specs := specs.push (.func l .inline)
-      | .noreturn => advance; specs := specs.push (.func l .noreturn)
+      | .const => let l ← loc; advance; specs := specs.push (.qual l .const)
+      | .volatile => let l ← loc; advance; specs := specs.push (.qual l .volatile)
+      | .restrict => let l ← loc; advance; specs := specs.push (.qual l .restrict)
+      | .inline => let l ← loc; advance; specs := specs.push (.func l .inline)
+      | .noreturn => let l ← loc; advance; specs := specs.push (.func l .noreturn)
       | .alignas =>
+        let l ← loc
         advance
         expectPunct .lparen "after '_Alignas'"
         if (← startsTypeName (← peek)) then
@@ -1432,6 +1446,7 @@ partial def declSpecs (allowStorage : Bool) : P (Array DeclSpec) := do
       | _ => break
     | .ident n =>
       if !sawType && (← isTypedefName n) then
+        let l ← loc
         advance
         specs := specs.push (.type (.typedefName l n))
         sawType := true
@@ -1506,13 +1521,14 @@ the scope a function definition's body sees. -/
 partial def declaratorScope (abstractOk : Bool) : P (Declarator × Option ParamScope) := nest do
   let mut ptrs := #[]
   repeat
+    -- The location only at a `*`: it is a new object.
+    if !(← isPunct .star) then break
     let l ← loc
-    if (← tryPunct .star) then
-      -- C23 attributes directly after the `*` (C23 6.7.6.1).
-      let std ← stdAttrSeq
-      let (qs, as) ← qualifiers
-      ptrs := ptrs.push (.mk (← fin l) qs (std ++ as))
-    else break
+    advance
+    -- C23 attributes directly after the `*` (C23 6.7.6.1).
+    let std ← stdAttrSeq
+    let (qs, as) ← qualifiers
+    ptrs := ptrs.push (.mk (← fin l) qs (std ++ as))
   let (direct, scope) ← directDeclarator abstractOk
   return (.mk ptrs direct, scope)
 
