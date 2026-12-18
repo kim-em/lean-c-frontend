@@ -31,7 +31,8 @@
 # sources are unpacked there, and musl's generated headers are made
 # there): the directory a source archive is unpacked into is replaced with
 # `@SRC@` and the rest of the temporary directory with `@WORK@`, as literal
-# paths followed by `/`, before hashing; each unit has 600 seconds.
+# paths followed by `/`, and the directory of the frontend's own headers
+# with `@HDRCACHE@`, before hashing; each unit has 600 seconds.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -262,8 +263,11 @@ staged_hash() {
   local w
   # The temporary directory as a literal in a sed regular expression.
   w=$(printf '%s' "$STAGED_WORK" | sed 's/[][\\.*^$#+?(){}|]/\\&/g')
+  # The directory of the frontend's own headers (as tests/staged/run.sh).
+  local hc
+  hc=$(printf '%s' "${XDG_CACHE_HOME:-${HOME:-}/.cache}" | sed 's/[][\\.*^$#+?(){}|]/\\&/g')
   h=$(cd "$dir" && { timeout 600 "$BIN" --cc="$GCC" -std="$std" "$@" --cpp=internal --emit=json --diagnostics=json "$f" 2>&1
-      echo "exit $?"; } | sed -E -e "s#$w/src\.[A-Za-z0-9]{6}/#@SRC@/#g" -e "s#$w/#@WORK@/#g" | sha256sum | cut -c1-64)
+      echo "exit $?"; } | sed -E -e "s#$w/src\.[A-Za-z0-9]{6}/#@SRC@/#g" -e "s#$w/#@WORK@/#g" -e "s#$hc/cfrontend/include-[^/\"]*#@HDRCACHE@#g" | sha256sum | cut -c1-64)
   echo "$label/$f $h"
 }
 export -f staged_hash
