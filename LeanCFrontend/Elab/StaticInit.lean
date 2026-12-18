@@ -24,8 +24,9 @@ target's wrap-around, floating values on rationals and rounded once.
 
 namespace LeanCFrontend.Elab
 
-open LeanCFrontend.Ast (QualType CType Composite Member ExprNode ConvKind ArithKind ArithOp
-  VarRef InitStep SubobjectStep StaticInit DataItem FloatBits)
+open LeanCFrontend.Ast (QualType CType Composite Member ConvKind ArithKind ArithOp
+  VarRef SubobjectStep StaticInit DataItem FloatBits)
+open LeanCFrontend.TypedSource (ExprNode InitStep)
 
 /-- An initialiser with designators and brace elision resolved. -/
 inductive ITree where
@@ -74,6 +75,8 @@ expression. -/
 partial def hasSideEffects (e : AExpr) : Bool :=
   e.ty.quals.volatile ||
   match e.node with
+  | .paren x _ | .sizeofExpr _ x => hasSideEffects x
+  | .vlaSizeofExpr x sz ev => (ev && hasSideEffects x) || hasSideEffects sz
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => false
   -- Taking the address of a volatile object (or its decay) does not
@@ -475,8 +478,8 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
       let (im, _) := (← evalArith s y).toCpx f
       return .cpx re im
     | .conv .lvalue x _ _ =>
-      match namedConstant s x with
-      | some (.scalar v) => return ← evalArith s v
+      match namedConstantT s x with
+      | some (.scalar v) => return ← evalArith s (.ofAst v)
       | some .zero => return .cpx (.zero f) (.zero f)
       | _ => notC "an object's value"
     | .conv kind x _ _ =>
@@ -525,18 +528,19 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
     match ← fmtOf e.ty.ty with
     | some _ => return .flt v
     | none => notC "a floating constant of non-floating type"
-  | .conv .lvalue (.mk (.complexPart imag y) _ _ _) _ _ =>
-    -- A part of a `constexpr` complex object.
-    match namedConstant s y, ← fmtOf e.ty.ty with
-    | some (.scalar v), _ =>
-      match ← evalArith s v with
-      | .cpx re im => return .flt (if imag then im else re)
-      | _ => notC "a part of a non-complex value"
-    | some .zero, some f => return .flt (.zero f)
-    | _, _ => notC "an object's value"
   | .conv .lvalue x _ _ =>
-    match namedConstant s x, ← fmtOf e.ty.ty with
-    | some (.scalar v), _ => evalArith s v
+    if let .complexPart imag y := x.node then
+      -- A part of a `constexpr` complex object.
+      match namedConstantT s y, ← fmtOf e.ty.ty with
+      | some (.scalar v), _ =>
+        match ← evalArith s (.ofAst v) with
+        | .cpx re im => return .flt (if imag then im else re)
+        | _ => notC "a part of a non-complex value"
+      | some .zero, some f => return .flt (.zero f)
+      | _, _ => notC "an object's value"
+    else
+    match namedConstantT s x, ← fmtOf e.ty.ty with
+    | some (.scalar v), _ => evalArith s (.ofAst v)
     | some .zero, some f => return .flt (.zero f)
     | some .zero, none => if e.ty.ty.isInteger then return .int 0 else notC "an object's value"
     | _, _ => notC "an object's value"
@@ -634,7 +638,7 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
     | _, [x, y, c] =>
       match b with
       | .overflowP op sg w =>
-        if !c.effectFree then notC "an overflow predicate whose third operand has side effects"
+        if !c.toAst.effectFree then notC "an overflow predicate whose third operand has side effects"
         match ← evalArith s x, ← evalArith s y with
         | .int vx, .int vy => return .int (Ast.Builtin.overflowPValue op sg w vx vy)
         | _, _ => notC "an overflow predicate of non-integer values"
@@ -672,8 +676,13 @@ partial def ptrConstP (s : State) (e : AExpr) : PEval PtrConst :=
   match e.node with
   -- `&*q` is `q`, not dereferenced (C11 6.5.3.2p3), also when it is an
   -- integer value (`&*(int *)0`).
-  | .addrOf (.mk (.deref q _) _ _ _) => ptrConstP s q
-  | .conv .arrayDecay x _ _ | .conv .functionDecay x _ _ | .addrOf x => do
+  | .addrOf x =>
+    match x.node with
+    | .deref q _ => ptrConstP s q
+    | _ => do
+      let (sym, o) ← lvalueAddrP s x
+      return .addr sym o
+  | .conv .arrayDecay x _ _ | .conv .functionDecay x _ _ => do
     let (sym, o) ← lvalueAddrP s x
     return .addr sym o
   | .conv .pointerToPointer x _ _ => ptrConstP s x
@@ -683,8 +692,8 @@ partial def ptrConstP (s : State) (e : AExpr) : PEval PtrConst :=
   -- A named constant: a `constexpr` pointer object or member (C23 6.6p7),
   -- which is null.
   | .conv .lvalue x _ _ =>
-    match namedConstant s x with
-    | some (.scalar v) => ptrConstP s v
+    match namedConstantT s x with
+    | some (.scalar v) => ptrConstP s (.ofAst v)
     | some .zero => pure (.int 0)
     | _ => failure
   -- The selected arm of a conditional with a constant condition.
@@ -703,12 +712,12 @@ partial def ptrConstP (s : State) (e : AExpr) : PEval PtrConst :=
   -- width), as GCC converts (so `(void *)((unsigned __int128)1 << 64)` is
   -- null).
   | .conv .intToPointer x _ _ =>
-    match (evalIntConst s x).run false with
+    match (evalIntConst s x.toAstConst).run false with
     | .ok (v, _) => pure (.int (v % (2 ^ (8 * s.target.pointer.size) : Nat)))
     | .error _ => failure
   | .ptrAdd p i sz sub => do
     let pc ← ptrConstP s p
-    match pc, (evalIntConst s i).run false with
+    match pc, (evalIntConst s i.toAstConst).run false with
     | .addr sym o, .ok (k, _) =>
       return .addr sym (if sub then o - k * sz else o + k * sz)
     | .int v, .ok (k, _) =>
@@ -760,9 +769,9 @@ condition is an integer constant expression whatever its type (`1.0i ? &a :
 constants it reads (C23 `constexpr`) replaced by their values: a constant
 that reads no object (`Check.asmSymbolicImm`). -/
 partial def foldPtrConds (s : State) (e : AExpr) : AExpr :=
-  let re (n : ExprNode) : AExpr := .mk n e.ty e.cat e.loc
-  let int (x : AExpr) : AExpr := match (evalIntConst s x).run false with
-    | .ok (v, _) => .mk (.intConst v) x.ty.unqual .rvalue x.loc
+  let re (n : ExprNode) : AExpr := .mk n e.ty e.cat e.loc e.span
+  let int (x : AExpr) : AExpr := match (evalIntConst s x.toAstConst).run false with
+    | .ok (v, _) => .mk (.intConst v) x.ty.unqual .rvalue x.loc x.span
     | .error _ => x
   match e.node with
   -- Through the lvalue whose address it is (`&(c ? a : b)[1]`).
@@ -771,9 +780,9 @@ partial def foldPtrConds (s : State) (e : AExpr) : AExpr :=
   | .addrOf x => re (.addrOf (foldLvalue x))
   | .conv .intToPointer x c fa => re (.conv .intToPointer (int x) c fa)
   | .conv .lvalue x _ _ =>
-    match namedConstant s x with
-    | some (.scalar v) => foldPtrConds s v
-    | some .zero => re (.conv .nullToPointer (.mk (.intConst 0) (.ofType (.int .int)) .rvalue e.loc) false false)
+    match namedConstantT s x with
+    | some (.scalar v) => foldPtrConds s (.ofAst v)
+    | some .zero => re (.conv .nullToPointer (.mk (.intConst 0) (.ofType (.int .int)) .rvalue e.loc e.span) false false)
     | _ => e
   | .conv k x c _ =>
     if k matches .pointerToPointer || (k matches .cast && e.ty.ty.isPointer) then
@@ -800,10 +809,10 @@ partial def foldPtrConds (s : State) (e : AExpr) : AExpr :=
       let sel := foldPtrConds s sel
       if sel.ty.ty == e.ty.ty then sel
       else
-        let zero : AExpr := .mk (.intConst 0) (.ofType (.int .int)) .rvalue dead.loc
-        let null : AExpr := if dead.ty.ty matches .nullptr then .mk (.intConst 0) dead.ty .rvalue dead.loc
-          else .mk (.conv .nullToPointer zero false false) dead.ty .rvalue dead.loc
-        let c' : AExpr := .mk (.intConst (if t then 1 else 0)) (.ofType (.int .int)) .rvalue c.loc
+        let zero : AExpr := .mk (.intConst 0) (.ofType (.int .int)) .rvalue dead.loc dead.span
+        let null : AExpr := if dead.ty.ty matches .nullptr then .mk (.intConst 0) dead.ty .rvalue dead.loc dead.span
+          else .mk (.conv .nullToPointer zero false false) dead.ty .rvalue dead.loc dead.span
+        let c' : AExpr := .mk (.intConst (if t then 1 else 0)) (.ofType (.int .int)) .rvalue c.loc c.span
         re (if t then .cond c' sel null else .cond c' null sel)
     | none => re (.cond (foldPtrConds s c) (foldPtrConds s a) (foldPtrConds s b))
   | _ => e
@@ -811,7 +820,7 @@ where
   /-- The lvalue `x` (`lvalueAddr`) with the conditions of the pointer
   constants it is reached through folded. -/
   foldLvalue (x : AExpr) : AExpr :=
-    let re (n : ExprNode) : AExpr := .mk n x.ty x.cat x.loc
+    let re (n : ExprNode) : AExpr := .mk n x.ty x.cat x.loc x.span
     match x.node with
     | .member y c i => re (.member (foldLvalue y) c i)
     | .deref p sb => re (.deref (foldPtrConds s p) sb)
@@ -837,7 +846,7 @@ def boolInitValue (s : State) (e : AExpr) : Option Nat :=
 with static storage. -/
 def staticScalar (s : State) (t : QualType) (e : AExpr) : StaticM AExpr := do
   let ty := t.unqualNonAtomic
-  let mk (n : ExprNode) : AExpr := .mk n ty .rvalue e.loc
+  let mk (n : ExprNode) : AExpr := .mk n ty .rvalue e.loc e.span
   -- A pointer constant converted to `_Bool` keeps its operand (as one
   -- converted to an integer does), with the conditions on its path folded
   -- (`foldPtrConds`); its value is 0 or 1 (`ptrTruth`).
@@ -889,6 +898,15 @@ def staticScalar (s : State) (t : QualType) (e : AExpr) : StaticM AExpr := do
   else
     throw (e.loc, "init.not-constant", "initializer element is not a constant")
 
+/-- A resolved initialiser as written, typed (`TypedSource.StaticInit`). -/
+partial def ITree.typed : ITree → TypedSource.StaticInit
+  | .none | .empty _ => .zero
+  | .expr e _ _ => .scalar e
+  | .string units _ => .string units
+  | .arr entries => .array (entries.map fun (lo, hi, t) => (lo, hi, t.typed))
+  | .struct members => .struct (members.map (·.typed))
+  | .uni idx v => .union idx v.typed
+
 /-- Convert a resolved initialiser of an object of type `t` with static
 storage to the typed form, folding every scalar. -/
 partial def toStatic (s : State) (t : QualType) : ITree → StaticM StaticInit
@@ -896,7 +914,7 @@ partial def toStatic (s : State) (t : QualType) : ITree → StaticM StaticInit
   | .expr e _ _ =>
     match t.ty.nonAtomic with
     | .composite _ | .array .. => throw (e.loc, "init.not-constant", "initializer element is not constant")
-    | _ => return .scalar (← staticScalar s t e)
+    | _ => return .scalar (← staticScalar s t e).toAst
   | .string units _ =>
     -- The terminating null is stored only if there is room (6.7.9p14).
     match arrayElem t with
@@ -976,14 +994,14 @@ partial def flattenInto (s : State) (t : QualType) (off : Nat) (si : StaticInit)
       { st with pieces := st.pieces.push (off + 8, .f64 im) }
     | _, _ =>
       match e.node with
-      | .conv .toBool .. => match boolInitValue s e with
+      | .conv .toBool .. => match boolInitValue s (.ofAst e) with
         | some v => pushInt v
         | none => st
       | _ =>
       let a := match e.node with
         | .conv .pointerToInt a _ _ => a
         | _ => e
-      match ptrConst s a with
+      match ptrConst s (.ofAst a) with
       | some (.int v) => pushInt (toBits (8 * size) v)
       | some (.addr sym o) => push (.addr sym o)
       | none => st
@@ -1019,7 +1037,7 @@ partial def flattenInto (s : State) (t : QualType) (off : Nat) (si : StaticInit)
           | some bf, .scalar e =>
             if let .intConst v := e.node then
               st := writeBits st (off + bf.unitOffset) bf.bitPos bf.width (toBits bf.width v)
-            else if let some v := boolInitValue s e then
+            else if let some v := boolInitValue s (.ofAst e) then
               st := writeBits st (off + bf.unitOffset) bf.bitPos bf.width v
           | some _, _ => pure ()
           | none, mi => st := flattenInto s m.type (off + m.offset) mi st
@@ -1032,7 +1050,7 @@ partial def flattenInto (s : State) (t : QualType) (off : Nat) (si : StaticInit)
       | some m =>
         match m.bitField, v with
         | some bf, .scalar e =>
-          match e.node, boolInitValue s e with
+          match e.node, boolInitValue s (.ofAst e) with
           | .intConst x, _ => writeBits st (off + bf.unitOffset) bf.bitPos bf.width (toBits bf.width x)
           | _, some v => writeBits st (off + bf.unitOffset) bf.bitPos bf.width v
           | _, _ => st
@@ -1254,7 +1272,7 @@ partial def ITree.setAt (s : State) (t : QualType) (tree : ITree) (path : List (
         ITree.arr ((List.range (min n units.size)).toArray.map fun k =>
           let unit : Int := (units[k]! : Nat)
           let v : Int := (intKindOf? s et.ty).elim unit (wrapTo s.target · unit)
-          let u : AExpr := .mk (.intConst v) et.unqual .rvalue default
+          let u : AExpr := .mk (.intConst v) et.unqual .rvalue default {}
           (k, k, ITree.expr u u key))
       | x, _ => x
     match tree, aggKind s t with
@@ -1424,7 +1442,7 @@ partial def constexprProblem (s : State) (t : QualType) (bf : Option Ast.BitFiel
     else if t.ty.isInteger then
       if !src.ty.ty.isInteger then
         some (e.loc, "'constexpr' integer initializer is not an integer constant expression")
-      else match (evalIntConst s src).run false with
+      else match (evalIntConst s src.toAstConst).run false with
         | .error _ => some (e.loc, "'constexpr' integer initializer is not an integer constant expression")
         | .ok (_, true) => some (e.loc, "integer overflow in 'constexpr' initializer")
         | .ok (v, false) =>

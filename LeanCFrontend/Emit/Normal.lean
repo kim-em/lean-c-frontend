@@ -177,7 +177,7 @@ def fenvOperand (p : Program) (t : Target) (x : Expr) : Expr :=
     | _ => x
   if !Elab.Fenv.pureConst y then x else
   let ty := x.ty.unqual
-  match (Elab.evalArithV (Elab.layoutState { target := t } p) y).run false with
+  match (Elab.evalArithV (Elab.layoutState { target := t } p) (.ofAst y)).run false with
   | .ok (.int v, _) => .mk (.intConst v) ty .rvalue x.loc
   | .ok (.flt b, _) => .mk (.floatConst b) ty .rvalue x.loc
   | .ok (.cpx re im, _) => .mk (.complexConst re im) ty .rvalue x.loc

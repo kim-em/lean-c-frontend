@@ -12,6 +12,12 @@
 #     - `--decode-json` reads it back: with --emit=json it reproduces the
 #       file byte for byte, and its summary is that of --emit=summary.
 #     Those of tests/json/permissive are encoded with -fpermissive.
+#     - the typed source tree (`--emit=typed-json`, PLAN.md, Staged
+#       elaboration) round-trips (`--emit=typed-json-roundtrip`) and
+#       validates against docs/typed-source.schema.json, which
+#       tests/json/typed_schema.py derives from docs/ast.schema.json (and
+#       the check that it is up to date, and that it rejects an expression
+#       without a span).
 #  3. The decoder refuses other versions and formats, malformed JSON and
 #     corrupted encodings, each with its diagnostic identifier.
 #  4. Every must-fail test of tests/elab/fail, with --diagnostics=json: each
@@ -43,6 +49,7 @@ dialects_of() {
   echo "${d:-gnu17}"
 }
 jsons=()
+tjsons=()
 n=0
 corpus=("$ROOT"/tests/json/*.c "$ROOT"/tests/elab/ok/*.c "$ROOT"/tests/layout/*.c
         "$ROOT"/tests/staticdata/*.c "$ROOT/tests/cli/jumps.c")
@@ -61,6 +68,12 @@ for f in "${corpus[@]}"; do
     fi
     "$BIN" -std="$std" -w --emit=json -o "$j" "$f" || { bad "$name: --emit=json"; continue; }
     jsons+=("$j")
+    if ! out=$("$BIN" -std="$std" -w --emit=typed-json-roundtrip "$f" 2>&1); then
+      bad "$name: typed json round trip:"; echo "$out" | head -5; continue
+    fi
+    "$BIN" -std="$std" -w --emit=typed-json -o "$WORK/$name.typed.json" "$f" \
+      || { bad "$name: --emit=typed-json"; continue; }
+    tjsons+=("$WORK/$name.typed.json")
     if ! "$BIN" --decode-json --emit=json -o "$WORK/re.json" "$j" > /dev/null 2> "$WORK/err" \
         || ! cmp -s "$j" "$WORK/re.json"; then
       bad "$name: --decode-json --emit=json does not reproduce the encoding"; head -3 "$WORK/err"; continue
@@ -97,6 +110,28 @@ done
 if $SCHEMA "$ROOT/docs/ast.schema.json" "${jsons[@]}"; then
   echo "ok ${#jsons[@]} encodings validate against the schema"; ok
 else fail=1; fi
+if python3 -I "$ROOT/tests/json/typed_schema.py" --check "$ROOT/docs/ast.schema.json" \
+    "$ROOT/docs/typed-source.schema.json"; then ok; else fail=1; fi
+if $SCHEMA "$ROOT/docs/typed-source.schema.json" "${tjsons[@]}"; then
+  echo "ok ${#tjsons[@]} typed source trees validate against their schema"; ok
+else fail=1; fi
+# The typed schema check must be able to fail: an expression without its
+# span, and an AST encoding, are rejected.
+python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+def strip(x):
+    if isinstance(x, dict):
+        if "span" in x: del x["span"]; return True
+        return any(strip(v) for v in x.values())
+    if isinstance(x, list): return any(strip(v) for v in x)
+    return False
+assert strip(d["functions"])
+json.dump(d, open(sys.argv[2], "w"))' "$WORK/json-sample-gnu17.typed.json" "$WORK/bad.typed.json"
+if $SCHEMA "$ROOT/docs/typed-source.schema.json" "$WORK/bad.typed.json" > /dev/null 2>&1; then
+  bad "the typed schema accepted an expression without a span"; else ok; fi
+if $SCHEMA "$ROOT/docs/typed-source.schema.json" "$WORK/json-sample-gnu17.json" > /dev/null 2>&1; then
+  bad "the typed schema accepted an AST encoding"; else ok; fi
 
 # Initialisation steps are in initialiser-list order (tests/json/init_order.c).
 if python3 -I -c '

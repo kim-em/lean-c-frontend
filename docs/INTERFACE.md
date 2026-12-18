@@ -229,9 +229,81 @@ preprocessor is run with `runEST`, so `elaborate` is an ordinary function;
 for `elaborateIO` and `lean-cfront`, `ω` is `IO.RealWorld` and the actions
 read the disk.
 
+**Staged elaboration** (milestone 18; PLAN.md, *Staged elaboration*;
+`docs/AST.md`, *The typed source tree*). Each entry point above is typing,
+then lowering and the checker, on the same input bytes:
+
+```lean
+structure Typed where
+  program : TypedSource.Program    -- the typed source tree
+  diagnostics : Array Diagnostic   -- the warnings and their notes, in order
+
+def typeSource (env : Env) (source : String) (file : String := "<input>") :
+    Except (Array Diagnostic) Typed
+def typeSourceBytes (env : Env) (source : ByteArray) (file : String := "<input>") :
+    Except (Array Diagnostic) Typed
+def typeSourceIO (env : Env) (source : String) (file : String := "<input>") :
+    IO (Except (Array Diagnostic) Typed × Env)
+def typeSourceBytesIO (env : Env) (source : ByteArray) (file : String := "<input>") :
+    IO (Except (Array Diagnostic) Typed × Env)
+def typeSourceBytesWith (host : InternalCpp.Host IO.RealWorld) (env : Env) (source : ByteArray)
+    (file : String := "<input>") (digests : IO (String → Option String) := pure fun _ => none) :
+    IO (Except (Array Diagnostic) Typed)
+def typePreprocessed (opts : Options) (name text : String) (prov? : Option InternalCpp.Provenance)
+    (cppDiags : Array Diagnostic := #[]) (known : String → Option String := fun _ => none) :
+    Except (Array Diagnostic) Typed
+
+structure TypedSource.LowerError where
+  msg : String
+  loc : Option SrcPos
+def TypedSource.lower : TypedSource.Program → Except TypedSource.LowerError Ast.Program
+
+def finishTyped (r : Except (Array Diagnostic) Typed) : Except (Array Diagnostic) Elaborated
+```
+
+`typeSource` returns the typed source tree with the warnings, or every
+diagnostic when there is an error, and for the IO forms the same
+recorded environment as the corresponding `elaborate` form. `finishTyped`
+is the rest: an error from typing is returned as it is; otherwise
+`lower`, whose failure is the internal diagnostic `internal.lower` (a
+frontend bug) after the warnings, then `Check.checkWellTyped`, whose
+failure is `internal.check` as before; on success the program, with
+typing's warnings. Lowering reports no diagnostic of its own. The
+declarations' provenance and scopes (`Ast.DeclLoc.provenance`,
+`scopeStart`, `scopeEnd`) are typing's last step, on the tree
+(`annotateProvenanceTyped`, `annotateScopesTyped`, from the tokens and the
+syntax tree), and `lower` copies declaration locations as they are: so
+the program the theorems below speak of is the annotated one, the program
+an entry point returns. By
+definition (`elaborate_eq`, `elaborateBytes_eq`, `elaborateIO_eq`,
+`elaborateBytesIO_eq`, `elaborateBytesWith_eq`, `elaboratePreprocessed_eq`)
+each `elaborate` form is `finishTyped` of its `typeSource` form, and the
+theorems `elaborate_lower`, `elaborateBytes_lower`,
+`elaboratePreprocessed_lower` and `elaborateOpts_lower` state the
+consequence a proof uses:
+
+```lean
+theorem elaborate_lower {env : Env} {source : String} {file : String} {e : Elaborated}
+    (h : elaborate env source file = .ok e) :
+    ∃ t, typeSource env source file = .ok t ∧ TypedSource.lower t.program = .ok e.program ∧
+      e.diagnostics = t.diagnostics
+```
+
+(and so for the others, with `typeSourceBytes` and `typePreprocessed`;
+`elaborateOpts_lower` has no diagnostics, which `elaborateOpts` drops).
+For the IO forms, `elaborateIO_eq` and `elaborateBytesIO_eq` give the
+result as `finishTyped` of the typing result of the same run, with the
+same environment. `lean-cfront --emit=typed-json` prints the tree
+(`TypedSource.JsonCodec`, `docs/typed-source.schema.json`).
+
 **Lower-level entry points.** `LeanCFrontend.elaborateFile` (a probed
 `ExternalCpp.CheckedEnv`, options and a file name; it runs either
-preprocessor, as `--cpp=` selects, and not the checker),
+preprocessor, as `--cpp=` selects, and not the checker), which is
+`LeanCFrontend.typeFile` (preprocessing, parsing and typing, giving the
+diagnostics and the typed source tree) then `LeanCFrontend.finishFile`
+(lowering, `internal.lower` on failure), by `elaborateFile_eq`; the
+theorem `finishFile_lower` states that a program `finishFile` gives is
+`lower` of the tree, with typing's diagnostics, unless lowering failed,
 `LeanCFrontend.parseFile`, `LeanCFrontend.preprocessFile`, and
 `InternalCpp.runPure` (the built-in preprocessor alone on an `Env`).
 

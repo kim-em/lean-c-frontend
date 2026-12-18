@@ -43,10 +43,12 @@ ALLOWLIST = {
     "internal.declare-object": "declareObject is only called on objects with linkage",
     "internal.flexible-array": "a flexible array member that is not last is rejected first (decl.flexible-not-last)",
     "internal.json-roundtrip": "the JSON encoding of an elaborated program not decoding to itself",
+    "internal.typed-json-roundtrip": "the JSON encoding of a typed program not decoding to itself",
     "internal.json-float": "--emit=json given an elaborated floating constant whose bit pattern "
                            "is not in its type's format (Float.literalConst and the folding give "
                            "every constant its type's format; JsonCodec.encodeChecked's refusal is "
                            "unit-tested in tests/LeanCFrontendTests/Json.lean)",
+    "internal.lower": "lowering failing on a typed program (it is total today; LowerError is reserved)",
     "internal.libatomic": "a libatomic call the elaborator generates having no signature",
     "internal.parse-roundtrip": "the printed syntax tree not parsing back to itself",
     "internal.stmt": "a statement elaborated outside a function",

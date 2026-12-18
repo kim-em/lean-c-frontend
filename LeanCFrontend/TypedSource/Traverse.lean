@@ -1,0 +1,372 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import LeanCFrontend.TypedSource.Basic
+
+/-!
+# Queries and traversals of the typed source tree
+
+As those of the AST (`Ast.Expr.namesLocal`, `Ast.foldE`), for the typed
+source tree, which typing runs on what it has built. They look through
+`paren` nodes (`Expr.node`).
+-/
+
+namespace LeanCFrontend.TypedSource
+
+open LeanCFrontend.Ast (VarRef)
+
+mutual
+/-- Whether an expression names a local `n` with `P n` anywhere in it
+(statement expressions and compound literals included). -/
+def Expr.namesLocal (P : String → Bool) : Expr → Bool
+  | .mk n _ _ _ _ => ExprNode.namesLocal P n
+def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
+  | .paren e _ | .sizeofExpr _ e => Expr.namesLocal P e
+  | .vlaSizeofExpr x sz ev => (ev && Expr.namesLocal P x) || Expr.namesLocal P sz
+  | .var (.local n) => P n
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
+  | .alignofType .. => false
+  | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
+  | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
+    Expr.namesLocal P e
+  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _
+  | .intPtrAddAssign a b _ _
+  | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ =>
+    Expr.namesLocal P a || Expr.namesLocal P b
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
+    Expr.namesLocal P a || Expr.namesLocal P b || Expr.namesLocal P c
+  | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
+    Expr.namesLocal P a || Expr.namesLocal P b
+  | .vmPtrCompoundAssign a b c _ =>
+    Expr.namesLocal P a || Expr.namesLocal P b || Expr.namesLocal P c
+  | .atomicFence _ | .atomicSignalFence _ => false
+  | .call f ⟨args⟩ _ => Expr.namesLocal P f || Expr.namesLocalL P args
+  | .builtin _ ⟨args⟩ _ _ => Expr.namesLocalL P args
+  | .compoundLit _ ⟨steps⟩ => InitStep.namesLocalL P steps
+  | .stmtExpr _ ⟨body⟩ v => Stmt.namesLocalL P body || Expr.namesLocalO P v
+def Expr.namesLocalO (P : String → Bool) : Option Expr → Bool
+  | none => false
+  | some e => Expr.namesLocal P e
+def Expr.namesLocalL (P : String → Bool) : List Expr → Bool
+  | [] => false
+  | e :: es => Expr.namesLocal P e || Expr.namesLocalL P es
+def InitStep.namesLocalL (P : String → Bool) : List InitStep → Bool
+  | [] => false
+  | .store _ v :: ss => Expr.namesLocal P v || InitStep.namesLocalL P ss
+  | _ :: ss => InitStep.namesLocalL P ss
+def Stmt.namesLocal (P : String → Bool) : Stmt → Bool
+  | .expr e => Expr.namesLocal P e
+  | .init _ ⟨steps⟩ => InitStep.namesLocalL P steps
+  | .block _ ⟨body⟩ => Stmt.namesLocalL P body
+  | .ite c a b => Expr.namesLocal P c || Stmt.namesLocal P a || Stmt.namesLocal P b
+  | .while c s | .switch c s => Expr.namesLocal P c || Stmt.namesLocal P s
+  | .doWhile s c => Stmt.namesLocal P s || Expr.namesLocal P c
+  | .for c st s _ => Expr.namesLocalO P c || Expr.namesLocalO P st || Stmt.namesLocal P s
+  | .case _ _ s | .default s | .label _ s => Stmt.namesLocal P s
+  | .ret e => Expr.namesLocalO P e
+  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .pragma _ => false
+  | .vlaBound _ e | .vlaAlloc _ e _ => Expr.namesLocal P e
+  | .vlaExit _ j => Stmt.namesLocal P j
+  | .asm _ ⟨outs⟩ ⟨ins⟩ => Expr.namesLocalL P outs || Expr.namesLocalL P ins
+def Stmt.namesLocalL (P : String → Bool) : List Stmt → Bool
+  | [] => false
+  | s :: ss => Stmt.namesLocal P s || Stmt.namesLocalL P ss
+end
+
+mutual
+/-- Whether an expression names an object or function of static storage
+(`var (global n)`) with `P n` anywhere in it (statement expressions and
+compound literals included). -/
+def Expr.namesGlobal (P : String → Bool) : Expr → Bool
+  | .mk n _ _ _ _ => ExprNode.namesGlobal P n
+def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
+  | .paren e _ | .sizeofExpr _ e => Expr.namesGlobal P e
+  | .vlaSizeofExpr x sz ev => (ev && Expr.namesGlobal P x) || Expr.namesGlobal P sz
+  | .var (.global n _) => P n
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
+  | .alignofType .. => false
+  | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
+  | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
+    Expr.namesGlobal P e
+  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _
+  | .intPtrAddAssign a b _ _
+  | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ =>
+    Expr.namesGlobal P a || Expr.namesGlobal P b
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
+    Expr.namesGlobal P a || Expr.namesGlobal P b || Expr.namesGlobal P c
+  | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
+    Expr.namesGlobal P a || Expr.namesGlobal P b
+  | .vmPtrCompoundAssign a b c _ =>
+    Expr.namesGlobal P a || Expr.namesGlobal P b || Expr.namesGlobal P c
+  | .atomicFence _ | .atomicSignalFence _ => false
+  | .call f ⟨args⟩ _ => Expr.namesGlobal P f || Expr.namesGlobalL P args
+  | .builtin _ ⟨args⟩ _ _ => Expr.namesGlobalL P args
+  | .compoundLit _ ⟨steps⟩ => InitStep.namesGlobalL P steps
+  | .stmtExpr _ ⟨body⟩ v => Stmt.namesGlobalL P body || Expr.namesGlobalO P v
+def Expr.namesGlobalO (P : String → Bool) : Option Expr → Bool
+  | none => false
+  | some e => Expr.namesGlobal P e
+def Expr.namesGlobalL (P : String → Bool) : List Expr → Bool
+  | [] => false
+  | e :: es => Expr.namesGlobal P e || Expr.namesGlobalL P es
+def InitStep.namesGlobalL (P : String → Bool) : List InitStep → Bool
+  | [] => false
+  | .store _ v :: ss => Expr.namesGlobal P v || InitStep.namesGlobalL P ss
+  | _ :: ss => InitStep.namesGlobalL P ss
+def Stmt.namesGlobal (P : String → Bool) : Stmt → Bool
+  | .expr e => Expr.namesGlobal P e
+  | .init _ ⟨steps⟩ => InitStep.namesGlobalL P steps
+  | .block _ ⟨body⟩ => Stmt.namesGlobalL P body
+  | .ite c a b => Expr.namesGlobal P c || Stmt.namesGlobal P a || Stmt.namesGlobal P b
+  | .while c s | .switch c s => Expr.namesGlobal P c || Stmt.namesGlobal P s
+  | .doWhile s c => Stmt.namesGlobal P s || Expr.namesGlobal P c
+  | .for c st s _ => Expr.namesGlobalO P c || Expr.namesGlobalO P st || Stmt.namesGlobal P s
+  | .case _ _ s | .default s | .label _ s => Stmt.namesGlobal P s
+  | .ret e => Expr.namesGlobalO P e
+  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .pragma _ => false
+  | .vlaBound _ e | .vlaAlloc _ e _ => Expr.namesGlobal P e
+  | .vlaExit _ j => Stmt.namesGlobal P j
+  | .asm _ ⟨outs⟩ ⟨ins⟩ => Expr.namesGlobalL P outs || Expr.namesGlobalL P ins
+def Stmt.namesGlobalL (P : String → Bool) : List Stmt → Bool
+  | [] => false
+  | s :: ss => Stmt.namesGlobal P s || Stmt.namesGlobalL P ss
+end
+
+/-! ## Traversal -/
+
+mutual
+/-- Fold `f` over every expression and `g` over every statement in `e` that
+lowering keeps, outermost first: the evaluation traversal, for analyses
+of what the program evaluates or refers to (`Elab.referencedKeys`). It
+looks through parentheses (`f` sees a `paren` node but not the expression
+in it), visits the value of a `sizeof` but not its unevaluated operand,
+and the operand of a variable length array's `sizeof` only when it is
+evaluated. `foldSrcE` is the source traversal. -/
+@[specialize] partial def foldE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (e : Expr) : σ :=
+  let acc := f acc e
+  let r := foldE f g
+  match e.node with
+  | .paren x _ | .sizeofExpr _ x => r acc x
+  | .vlaSizeofExpr x sz ev => r (if ev then r acc x else acc) sz
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
+  | .alignofType .. => acc
+  | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
+  | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ => r acc x
+  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
+  | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
+    r (r acc a) b
+  | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b | .vmPtrCompoundAssign x a b _ => r (r (r acc x) a) b
+  | .call fn args _ => args.foldl r (r acc fn)
+  | .builtin _ args _ _ => args.foldl r acc
+  | .compoundLit _ steps => steps.foldl (foldI f g) acc
+  | .stmtExpr _ body v =>
+    let acc := body.foldl (foldS f g) acc
+    match v with
+    | some v => r acc v
+    | none => acc
+  | .atomicFence _ | .atomicSignalFence _ => acc
+  | .atomicLoad x _ _ => r acc x
+  | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ => r (r acc a) b
+  | .atomicCompareExchange a b d .. => r (r (r acc a) b) d
+
+@[specialize] partial def foldI {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) : InitStep → σ
+  | .store _ v => foldE f g acc v
+  | _ => acc
+
+@[specialize] partial def foldS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (s : Stmt) : σ :=
+  let acc := g acc s
+  let e := foldE f g
+  let st := foldS f g
+  match s with
+  | .expr x => e acc x
+  | .init _ steps => steps.foldl (foldI f g) acc
+  | .block _ body => body.foldl st acc
+  | .ite c t el => st (st (e acc c) t) el
+  | .while c b | .doWhile b c => st (e acc c) b
+  | .for c step b _ =>
+    let acc := match c with
+      | some c => e acc c
+      | none => acc
+    let acc := match step with
+      | some x => e acc x
+      | none => acc
+    st acc b
+  | .switch x b => st (e acc x) b
+  | .case _ _ b | .default b | .label _ b | .vlaExit _ b => st acc b
+  | .ret (some x) | .vlaBound _ x | .vlaAlloc _ x _ => e acc x
+  | .asm _ outs ins => ins.foldl e (outs.foldl e acc)
+  | _ => acc
+end
+
+mutual
+/-- Fold `f` over every expression and `g` over every statement in `e` as
+written, outermost first: the source traversal, for readers of the
+source (spans, typedef names). Each `paren` node (a run of parentheses) and the expression in it
+are visited, and the operand of `sizeof` (`sizeofExpr`, `vlaSizeofExpr`),
+but not the value or size that typing computed for it. `foldE` is the
+evaluation traversal. -/
+partial def foldSrcE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (e : Expr) : σ :=
+  let acc := f acc e
+  let r := foldSrcE f g
+  match e.rawNode with
+  | .paren x _ | .sizeofExpr x _ | .vlaSizeofExpr x _ _ => r acc x
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
+  | .alignofType .. => acc
+  | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
+  | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ => r acc x
+  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
+  | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
+    r (r acc a) b
+  | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b | .vmPtrCompoundAssign x a b _ => r (r (r acc x) a) b
+  | .call fn args _ => args.foldl r (r acc fn)
+  | .builtin _ args _ _ => args.foldl r acc
+  | .compoundLit _ steps => steps.foldl (foldSrcI f g) acc
+  | .stmtExpr _ body v =>
+    let acc := body.foldl (foldSrcS f g) acc
+    match v with
+    | some v => r acc v
+    | none => acc
+  | .atomicFence _ | .atomicSignalFence _ => acc
+  | .atomicLoad x _ _ => r acc x
+  | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ => r (r acc a) b
+  | .atomicCompareExchange a b d .. => r (r (r acc a) b) d
+
+partial def foldSrcI {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) : InitStep → σ
+  | .store _ v => foldSrcE f g acc v
+  | _ => acc
+
+partial def foldSrcS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (s : Stmt) : σ :=
+  let acc := g acc s
+  let e := foldSrcE f g
+  let st := foldSrcS f g
+  match s with
+  | .expr x => e acc x
+  | .init _ steps => steps.foldl (foldSrcI f g) acc
+  | .block _ body => body.foldl st acc
+  | .ite c t el => st (st (e acc c) t) el
+  | .while c b | .doWhile b c => st (e acc c) b
+  | .for c step b _ =>
+    let acc := match c with
+      | some c => e acc c
+      | none => acc
+    let acc := match step with
+      | some x => e acc x
+      | none => acc
+    st acc b
+  | .switch x b => st (e acc x) b
+  | .case _ _ b | .default b | .label _ b | .vlaExit _ b => st acc b
+  | .ret (some x) | .vlaBound _ x | .vlaAlloc _ x _ => e acc x
+  | .asm _ outs ins => ins.foldl e (outs.foldl e acc)
+  | _ => acc
+end
+
+
+
+/-- Whether every expression directly in `n` has a span, so that
+`fillN` would give `n` itself (a statement expression or a compound
+literal: never, `fillN` fills their statements and steps). -/
+def ExprNode.operandsSpanned : ExprNode → Bool
+  | .paren e _ | .conv _ e _ _ | .vlaSizeof _ e | .unary _ _ e | .logNot e | .deref e _ | .addrOf e
+  | .member e _ _ | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _
+  | .vaArg e | .atomicLoad e _ _ => e.span != {}
+  | .sizeofExpr a b | .vlaSizeofExpr a b _ | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _
+  | .ptrDiff a b _ | .logAnd a b | .logOr a b | .comma a b | .assign a b
+  | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
+  | .vmPtrIncDec _ _ a b | .vlaBoundExpr _ a b | .atomicStore a b _ _ | .atomicExchange a b _ _
+  | .atomicRMW _ a b _ _ => a.span != {} && b.span != {}
+  | .vmPtrAdd a b c _ | .vmPtrDiff a b c | .cond a b c | .vmPtrCompoundAssign a b c _
+  | .atomicCompareExchange a b c .. => a.span != {} && b.span != {} && c.span != {}
+  | .call fn args _ => fn.span != {} && args.all (·.span != {})
+  | .builtin _ args _ _ => args.all (·.span != {})
+  | .var _ | .stringLit _ | .intConst _ | .floatConst _ | .complexConst .. | .sizeofType ..
+  | .alignofType .. | .atomicFence _ | .atomicSignalFence _ => true
+  | .compoundLit .. | .stmtExpr .. => false
+
+mutual
+/-- `e` with the span `sp` if it has none (it was made by the elaborator,
+not written: an implicit conversion, an expansion's temporary), and so
+the expressions in it, through its statements: every expression has the
+span of the source expression it comes from (`elabRaw`). An expression
+written in the source has its own span already, and so do those in it. -/
+partial def fillE (sp : Span) (e : Expr) : Expr :=
+  if e.span != {} then e else
+  match e with
+  | .mk n t c l _ => .mk (fillN sp n) t c l sp
+
+partial def fillN (sp : Span) : ExprNode → ExprNode
+  | .paren e ls => .paren (fillE sp e) ls
+  | .sizeofExpr o v => .sizeofExpr (fillE sp o) (fillE sp v)
+  | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (fillE sp o) (fillE sp sz) ev
+  | n@(.var _) | n@(.stringLit _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst ..)
+  | n@(.sizeofType ..) | n@(.alignofType ..) => n
+  | .conv k e c fa => .conv k (fillE sp e) c fa
+  | .vlaSizeof t e => .vlaSizeof t (fillE sp e)
+  | .unary op k e => .unary op k (fillE sp e)
+  | .logNot e => .logNot (fillE sp e)
+  | .arith op k a b fa => .arith op k (fillE sp a) (fillE sp b) fa
+  | .cmp op k a b fa => .cmp op k (fillE sp a) (fillE sp b) fa
+  | .ptrAdd p i sz sub => .ptrAdd (fillE sp p) (fillE sp i) sz sub
+  | .ptrDiff a b sz => .ptrDiff (fillE sp a) (fillE sp b) sz
+  | .vmPtrAdd p i sz sub => .vmPtrAdd (fillE sp p) (fillE sp i) (fillE sp sz) sub
+  | .vmPtrDiff a b sz => .vmPtrDiff (fillE sp a) (fillE sp b) (fillE sp sz)
+  | .logAnd a b => .logAnd (fillE sp a) (fillE sp b)
+  | .logOr a b => .logOr (fillE sp a) (fillE sp b)
+  | .cond c a b => .cond (fillE sp c) (fillE sp a) (fillE sp b)
+  | .comma a b => .comma (fillE sp a) (fillE sp b)
+  | .deref e sb => .deref (fillE sp e) sb
+  | .addrOf e => .addrOf (fillE sp e)
+  | .member e c i => .member (fillE sp e) c i
+  | .bitField e c i => .bitField (fillE sp e) c i
+  | .complexPart im e => .complexPart im (fillE sp e)
+  | .assign a b => .assign (fillE sp a) (fillE sp b)
+  | .compoundAssign op k a b ct ck bk fa => .compoundAssign op k (fillE sp a) (fillE sp b) ct ck bk fa
+  | .ptrCompoundAssign a i sz sub => .ptrCompoundAssign (fillE sp a) (fillE sp i) sz sub
+  | .intPtrAddAssign a p sz fc => .intPtrAddAssign (fillE sp a) (fillE sp p) sz fc
+  | .incDec pre inc e k ct fa => .incDec pre inc (fillE sp e) k ct fa
+  | .ptrIncDec pre inc e sz => .ptrIncDec pre inc (fillE sp e) sz
+  | .vmPtrCompoundAssign a i sz sub => .vmPtrCompoundAssign (fillE sp a) (fillE sp i) (fillE sp sz) sub
+  | .vmPtrIncDec pre inc e sz => .vmPtrIncDec pre inc (fillE sp e) (fillE sp sz)
+  | .vlaBoundExpr b x r => .vlaBoundExpr b (fillE sp x) (fillE sp r)
+  | .call fn args ft => .call (fillE sp fn) (args.map (fillE sp)) ft
+  | .builtin b args n fa => .builtin b (args.map (fillE sp)) n fa
+  | .vaArg e => .vaArg (fillE sp e)
+  | .compoundLit n steps => .compoundLit n (steps.map (fillI sp))
+  | .stmtExpr ls body v => .stmtExpr ls (body.map (fillS sp)) (v.map (fillE sp))
+  | .atomicLoad o m bf => .atomicLoad (fillE sp o) m bf
+  | .atomicStore o v m bf => .atomicStore (fillE sp o) (fillE sp v) m bf
+  | .atomicExchange o v m bf => .atomicExchange (fillE sp o) (fillE sp v) m bf
+  | .atomicRMW op o v old m => .atomicRMW op (fillE sp o) (fillE sp v) old m
+  | .atomicCompareExchange o e d w s fl bf wb =>
+    .atomicCompareExchange (fillE sp o) (fillE sp e) (fillE sp d) w s fl bf wb
+  | n@(.atomicFence _) | n@(.atomicSignalFence _) => n
+
+partial def fillI (sp : Span) : InitStep → InitStep
+  | .store p v => .store p (fillE sp v)
+  | s => s
+
+partial def fillS (sp : Span) : Stmt → Stmt
+  | .expr e => .expr (fillE sp e)
+  | .init n steps => .init n (steps.map (fillI sp))
+  | .block ls body => .block ls (body.map (fillS sp))
+  | .ite c t e => .ite (fillE sp c) (fillS sp t) (fillS sp e)
+  | .while c b => .while (fillE sp c) (fillS sp b)
+  | .doWhile b c => .doWhile (fillS sp b) (fillE sp c)
+  | .for c s b i => .for (c.map (fillE sp)) (s.map (fillE sp)) (fillS sp b) i
+  | .switch e b => .switch (fillE sp e) (fillS sp b)
+  | .case lo hi s => .case lo hi (fillS sp s)
+  | .default s => .default (fillS sp s)
+  | .label n s => .label n (fillS sp s)
+  | .ret e => .ret (e.map (fillE sp))
+  | .vlaBound b e => .vlaBound b (fillE sp e)
+  | .vlaAlloc n e al => .vlaAlloc n (fillE sp e) al
+  | .vlaExit ns j => .vlaExit ns (fillS sp j)
+  | .asm a outs ins => .asm a (outs.map (fillE sp)) (ins.map (fillE sp))
+  | s => s
+end
+
+end LeanCFrontend.TypedSource

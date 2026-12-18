@@ -66,6 +66,21 @@ def namedConstant (s : State) (x : Expr) : Option StaticInit :=
 termination_by x
 decreasing_by all_goals (have := Ast.Expr.sizeOf_node_lt x; rw [_h] at this; simp at this; omega)
 
+/-- `namedConstant` of the lowering of a typed expression
+(`TypedSource.Expr.toAst`), read from the typed expression itself: the
+same designators, through its parentheses (`TypedSource.Expr.node`). -/
+partial def namedConstantT (s : State) (x : AExpr) : Option StaticInit :=
+  match x.node with
+  | .var (.global sym _) => s.constants[sym]?
+  | .var (.local n) => s.fn.bind (·.constants[n]?)
+  | .member y c i | .bitField y c i =>
+    match namedConstantT s y with
+    | some (.struct ms) => ms[i]?
+    | some (.union j v) => if i == j then some v else none
+    | some .zero => if zeroInitialised s c i then some .zero else none
+    | _ => none
+  | _ => none
+
 /-- Normalise `v` to the arithmetic `k`; record overflow for signed. -/
 def normArith (k : ArithKind) (v : Int) : CEval Int := do
   match k with

@@ -752,6 +752,21 @@ def gen_fenv_constants(n):
     return "\n".join(out) + "\n"
 
 
+def gen_nested_subscripts(n):
+    """40 functions, each returning n nested subscripts `a[a[...a[x]...]]`:
+    each subscript's lvalue conversion asks whether its operand is a named
+    constant, which must look at the operand's root only, not lower the
+    whole operand again (`Elab.namedConstantT`; the milestone 18
+    review)."""
+    out = []
+    for k in range(40):
+        e = "x"
+        for _ in range(n):
+            e = f"a[{e}]"
+        out.append(f"int f{k}(int *a, int x) {{ return {e}; }}")
+    return "\n".join(out) + "\n"
+
+
 # Shapes measured with an option other than the default emit, by name (or
 # with the default emit only, without a [json] variant: block-chain-params,
 # whose types block-shared-chain [json] tests the JSON encoder on,
@@ -783,6 +798,7 @@ SHAPES = [
     ("switch", gen_switch, [10000, 20000, 40000, 80000]),
     ("strings", gen_strings, [32768, 65536, 131072, 262144]),
     ("expressions", gen_expressions, [500, 1000, 2000, 4000]),
+    ("nested-subscripts", gen_nested_subscripts, [60, 120, 240, 480]),
     ("case-ranges", gen_case_ranges, [5000, 10000, 20000, 40000]),
     ("member-init", gen_member_init, [4000, 8000, 16000, 32000]),
     ("jumps", gen_jumps, [2000, 4000, 8000, 16000]),

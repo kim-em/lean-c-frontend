@@ -33,10 +33,10 @@ bit-field lvalue or its lvalue conversion, a bit-field member of an
 rvalue, an assignment, compound assignment, increment or decrement of a
 bit-field, and a comma expression or statement expression whose value is
 one of these. -/
-partial def bitFieldValue? (s : State) (e : Ast.Expr) : Option Member :=
+partial def bitFieldValue? (s : State) (e : AExpr) : Option Member :=
   let member (c i : Nat) : Option Member :=
     (s.composites[c]?.bind (·.members[i]?)).filter (·.bitField.isSome)
-  let ofLvalue (l : Ast.Expr) : Option Member :=
+  let ofLvalue (l : AExpr) : Option Member :=
     match l.node with
     | .bitField _ c i => member c i
     | _ => none
@@ -88,7 +88,7 @@ def bitFieldOwnType (s : State) (m : Member) : Option CType := do
 /-- The type the operand `e` of `typeof`, `sizeof`, `__alignof__` or
 `__auto_type` has, as GCC types it: for the value of a bit-field, GCC's
 type of the field (`bitFieldOwnType`). -/
-def operandType (e : Ast.Expr) : ElabM QualType := do
+def operandType (e : AExpr) : ElabM QualType := do
   let s ← get
   match (bitFieldValue? s e).bind (bitFieldOwnType s) with
   | some t => return QualType.ofType t
@@ -101,7 +101,7 @@ type is an `IntKind.bits` kind (the value of `s.x + 1` for an `unsigned
 long x : 40`), or it is a bit-field value (`bitFieldValue?`) whose type,
 GCC's type of the field (`bitFieldOwnType`), is not the field's declared
 type (`(0, s.f)` for an `unsigned f : 8`, which is an `unsigned char`). -/
-def bitFieldTypeOperand (s : State) (e : Ast.Expr) : Bool :=
+def bitFieldTypeOperand (s : State) (e : AExpr) : Bool :=
   let own := match bitFieldValue? s e with
     | some m => match bitFieldOwnType s m with
       | some t => t != m.type.ty
@@ -112,17 +112,17 @@ def bitFieldTypeOperand (s : State) (e : Ast.Expr) : Bool :=
 /-- Reject, at `pos`, an operand of `sizeof`, `_Alignof`, `typeof`,
 `__auto_type` or `_Generic` of one of GCC's types of bit-field widths
 (`bitFieldTypeOperand`) if the profile rejects `bit-field-type`. -/
-def bitFieldTypeCheck (pos : SrcPos) (e : Ast.Expr) (what : String) : ElabM Unit := do
+def bitFieldTypeCheck (pos : SrcPos) (e : AExpr) (what : String) : ElabM Unit := do
   if ← rejects .bitFieldType then
     if bitFieldTypeOperand (← get) e then profileError pos .bitFieldType what
 
 /-- The expression elaborator, as seen from type elaboration. -/
 structure Hooks where
   /-- An expression without lvalue conversion or decay (for `typeof`). -/
-  raw : Syntax.Expr → ElabM Ast.Expr
+  raw : Syntax.Expr → ElabM AExpr
   /-- An expression as an rvalue, with lvalue conversion, decay and
   integer promotion applied (for constant expressions). -/
-  rvalue : Syntax.Expr → ElabM Ast.Expr
+  rvalue : Syntax.Expr → ElabM AExpr
   /-- The number of elements a braced initialiser gives an array of unknown
   size with the given element type, found by following the initialiser's
   subobject cursor; `none` to count its top-level elements instead. -/
@@ -210,15 +210,15 @@ def elabPragma (pos : SrcPos) (text : String) (place : PragmaPlace := .other) : 
 /-! ## Constant expressions -/
 
 /-- Record a folded integer constant expression (`State.folds`). -/
-def recordFold (e : Ast.Expr) (v : Int) : ElabM Unit := do
-  if (← get).opts.recordFolds then modify fun s => { s with folds := s.folds.push (e, v) }
+def recordFold (e : AExpr) (v : Int) : ElabM Unit := do
+  if (← get).opts.recordFolds then modify fun s => { s with folds := s.folds.push (e.toAst, v) }
 
 /-- The value of an elaborated integer constant expression. -/
-def constValue (e : Ast.Expr) (what : String) : ElabM Int := do
+def constValue (e : AExpr) (what : String) : ElabM Int := do
   let s ← get
   if !e.ty.ty.isInteger then
     fail e.loc "const.not-integer" s!"{what} must have integer type"
-  match (evalIntConstExpr s e).run false with
+  match (evalIntConstExpr s e.toAstConst).run false with
   | .ok (v, ovf) =>
     if ovf then warn e.loc "const.overflow" "integer overflow in constant expression"
     else recordFold e v
@@ -731,7 +731,7 @@ structure ParamInfo where
   /-- The hidden bounds of the variable length array declarators of the
   parameter, with their size expressions, which a definition evaluates
   on entry (6.9.1p10). -/
-  bounds : Array (String × Ast.Expr × SrcPos) := #[]
+  bounds : Array (String × AExpr × SrcPos) := #[]
   /-- The `[*]` declarators in the parameter's declaration, also in type
   names in its sizes (`sizeof (int[*])`), not in those of a nested
   parameter list. -/
@@ -1083,7 +1083,7 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
     -- `*(0 ? p : 0)` (`VLA.nullDesignator`), which `--emit=c` prints for a
     -- bound a later parameter shares with an earlier one, evaluates
     -- nothing (as `sizeof`'s, `trivialSizeofOperand`).
-    if (← isVMM x.ty.ty) && !(x.node matches .var _) && !VLA.nullDesignator x then
+    if (← isVMM x.ty.ty) && !(x.node matches .var _) && !VLA.nullDesignator x.toAst then
       modify fun s => { s with pendingBounds := s.pendingBounds.push ("", x, l.pos) }
     let xt ← operandType x
     return if unqual then unqualDeep xt else xt.withWritten none
@@ -1611,7 +1611,7 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
         if !x.ty.ty.isInteger then
           fail pos "decl.array-size-type" "size of array has non-integer type"
         let s ← get
-        match (evalIntConstExpr s x).run false with
+        match (evalIntConstExpr s x.toAstConst).run false with
         | .error (.divByZero p) => fail p "const.div-by-zero" "division by zero in the array size"
         | .ok (_, true) =>
           -- GCC does not treat a size whose evaluation overflows as an
@@ -1674,13 +1674,14 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
 expression `x`: a fresh hidden bound, whose size expression is pending
 until the enclosing declaration takes it. Only inside a function or in a
 function prototype (C11 6.7.6.2p2). -/
-partial def variableBound (x : Ast.Expr) (pos : SrcPos) : ElabM ArrayLen := do
+partial def variableBound (x : AExpr) (pos : SrcPos) : ElabM ArrayLen := do
   profileCheck pos .vla
   if (← getFn).isNone && (← currentScopeKind) != .prototype && !(← get).vmTypeName then
     fail pos "decl.vla-file-scope" "variably modified type at file scope"
   -- A size that reads a bound (a `__vla_bound` object, in the reserved
   -- name space, of the --emit=c output) is that bound.
-  if let .conv .lvalue (.mk (.var (.local u)) ut _ _) _ _ := x.node then
+  if let .conv .lvalue y _ _ := x.node then
+   if let .mk (.var (.local u)) ut _ _ _ := y.unparen then
     if (u.startsWith "__vla_bound") && ut.ty == (← sizeTType).ty && ut.quals == Quals.none then
       if (← getFn).isSome then return .variable u
   let b ← freshName "__vla_bound"
