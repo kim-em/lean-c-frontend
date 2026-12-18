@@ -1397,17 +1397,22 @@ for this repository go under `tests/` (Apache-2.0).
     (the host compiler for the default target and the real code, the
     cross compiler for the second target), and marks each corpus entry
     that includes a header of the host, directly or through the
-    frontend's own headers: found when recording, its output names one
-    by its absolute path, its preprocessed text does in a line marker
-    (a header that declares nothing the output names, such as
-    `<stdbool.h>`, still moves the offsets after it), or its hash changes
-    with the path of the frontend's headers. With a different compiler,
-    the corpus checks compare only the unmarked entries, and the
-    real-code check is skipped; each says so. A deliberate change of
-    output re-records the hashes, all of them with `--update` or only the
-    affected entries (corpus files and real-code units alike) with
-    `--rerecord`, which notes them in the file, in a commit that lists the
-    files whose hashes change and why.
+    frontend's own headers: found when recording, its preprocessed text
+    names one by its absolute path in a line marker (a header that
+    declares nothing the output names, such as `<stdbool.h>`, still
+    moves the offsets after it), or its hash changes with the length of
+    the path of the frontend's headers. With a different compiler, the
+    corpus checks compare only the entries not so marked in the oracle,
+    and the real-code check is skipped; each says so. A run of the
+    frontend counts only when it ends as the frontend ends (0, or 1 with
+    its diagnostics): a failure to launch it, a timeout, a crash, an
+    uncaught exception or a panic fails the check and any recording,
+    which is prepared in full and only then published.
+    `tests/staged/selftest.sh` checks the script's properties with stub
+    binaries. A deliberate change of output re-records the hashes, all of
+    them with `--update` or only the affected entries (corpus files and
+    real-code units alike) with `--rerecord`, which notes them in the
+    file, in a commit that lists the files whose hashes change and why.
 
 ## Coordination between the four repositories
 

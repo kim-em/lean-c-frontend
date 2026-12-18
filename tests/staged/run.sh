@@ -9,9 +9,10 @@
 #    library (with others, only the entries that depend on no header of
 #    the host are compared, and the run says so: an entry that includes a
 #    header of the host, directly or through the frontend's own headers,
-#    has a third field, `host`, found when recording: its output names one
-#    by its absolute path, or its preprocessed text does in a line marker,
-#    or its hash changes with the path of the frontend's own headers);
+#    has a third field, `host`, found when recording: its preprocessed text
+#    names one, by its absolute path, in a line marker, or its hash
+#    changes with the length of the path of the frontend's own headers;
+#    the check excludes the entries so recorded, and nothing else);
 #  - on the same files but tests/ldbl64 (x86-64 fixtures) for the second
 #    target (--target=aarch64-linux, with the cross compiler $AARCH64_CC,
 #    default aarch64-linux-gnu-gcc, as tests/aarch64/run.sh; skipped, and
@@ -26,6 +27,15 @@
 #    check is skipped (and says so) before any project is run. Every
 #    runner must hash all its units, or the run fails (and records
 #    nothing).
+# A run of the frontend counts only when it ends as the frontend ends: with
+# 0, or 1 and its diagnostics, and neither an uncaught exception nor a
+# panic. A failure to launch it, a timeout or a crash fails the check (it
+# is never a hash, nor an exemption), and fails a recording, which then
+# changes nothing. A recording is prepared in full, every file it changes
+# written beside it, and only then published, each file renamed into
+# place; any failure is the script's. Keys are sorted and joined in the C
+# locale. tests/staged/selftest.sh checks these properties with stub
+# binaries.
 # Because the recorded hashes come from another binary, a change to
 # lowering that changes `elaborate` and `lower` alike cannot pass by
 # agreeing with itself.
@@ -63,16 +73,26 @@
 #                                 the same as `LEAN_CFRONT=BIN run.sh
 #                                 --rerecord NOTE ENTRY...` (the real-code
 #                                 interface, kept)
+#        run.sh --fingerprints          print the compiler and C library
+#                                 fingerprints the headers compare
+# STAGED_ORACLE, STAGED_ORACLE64 and STAGED_ORACLERC (the oracle files)
+# and STAGED_CORPUS_ROOT (the directory whose tests/ is the corpus) are
+# for the self-test.
 # An intended change of output re-records the oracle with --update, in a
 # commit that lists the files whose hashes change and why; for an AST
 # change made on purpose, only the affected entries are re-recorded (with
 # --rerecord), with the branch's binary, once each file's change is checked
 # to be exactly the intended one.
 set -uo pipefail
+# One collation for sorting, recording and joining.
+export LC_ALL=C
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-ORACLE="$ROOT/tests/staged/oracle.txt"
-ORACLE64="$ROOT/tests/staged/oracle-aarch64.txt"
-ORACLERC="$ROOT/tests/staged/oracle-realcode.txt"
+# (The oracle files, and the root of the corpus, can be others, for the
+# self-test.)
+ORACLE="${STAGED_ORACLE:-$ROOT/tests/staged/oracle.txt}"
+ORACLE64="${STAGED_ORACLE64:-$ROOT/tests/staged/oracle-aarch64.txt}"
+ORACLERC="${STAGED_ORACLERC:-$ROOT/tests/staged/oracle-realcode.txt}"
+CROOT="${STAGED_CORPUS_ROOT:-$ROOT}"
 mode=check
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
 case "${1:-}" in
@@ -82,18 +102,74 @@ case "${1:-}" in
   --update-realcode) mode=update-realcode; BIN=$2; REV=$3 ;;
   --rerecord) mode=rerecord; NOTE=$2; shift 2; RENTRIES=("$@") ;;
   --update-realcode-entries) mode=rerecord; BIN=$2; NOTE=$3; shift 3; RENTRIES=("$@") ;;
+  --fingerprints) mode=fingerprints ;;
 esac
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
-# put_entry ORACLE LINE: LINE replaces the entry of its path in ORACLE.
-put_entry() {
-  awk -v l="$2" 'BEGIN { split(l, a, " ") } $1 == a[1] { print l; next } { print }' "$1" > "$work/o" && cat "$work/o" > "$1"
+work="$(mktemp -d)" || { echo "FAIL: no temporary directory"; exit 1; }
+# The frontend's own headers go into a private directory of one length
+# (below), removed with the rest.
+hdirs=()
+trap 'rm -rf "$work" "${hdirs[@]}"' EXIT
+
+# The compiler fingerprints, which the recording headers hold.
+# ccver CC: GCC's full version, or the first line of Clang's --version
+# (Clang rejects -dumpfullversion).
+ccver() {
+  local v
+  v=$("$1" --version 2>/dev/null | head -1)
+  case $v in
+    *clang*) echo "$v" ;;
+    *) "$1" -dumpfullversion 2>/dev/null || echo none ;;
+  esac
 }
-# note ORACLE LINE: LINE is added after ORACLE's recording header and the
+# The host's system headers, which the real code includes.
+host() { echo "host: $(ccver "${GCC:-gcc}") / $(ldd --version 2>/dev/null | head -1)"; }
+# The host compiler (`cc`, the frontend's default `--cc`), whose headers
+# the default target's runs include, and the C library.
+native() { echo "native: cc $(ccver cc) $(cc -dumpmachine 2>/dev/null || echo none) / $(ldd --version 2>/dev/null | head -1)"; }
+AARCH64_CC="${AARCH64_CC:-aarch64-linux-gnu-gcc}"
+# The cross compiler, whose headers the second target's runs include.
+cross() { echo "cross: $(basename "$AARCH64_CC") $(ccver "$AARCH64_CC")"; }
+if [ $mode = fingerprints ]; then native; cross; host; exit 0; fi
+
+# stage ORACLE: STAGEFILE, the copy of ORACLE that a recording changes
+# ($work), made from ORACLE the first time (an empty file if there is
+# none); publish: every staged copy into place.
+staged=()
+stage() {
+  STAGEFILE="$work/stage.$(basename "$1")"
+  if [ ! -e "$STAGEFILE" ]; then
+    if [ -e "$1" ]; then cp "$1" "$STAGEFILE" || { echo "FAIL: cannot read $1"; return 1; }
+    else : > "$STAGEFILE" || return 1
+    fi
+    staged+=("$1")
+  fi
+}
+# publish: each staged file is written beside its oracle, and once all are,
+# renamed into place; a failure leaves every oracle as it was (but for the
+# renames already made, should a later one fail) and fails.
+publish() {
+  local o t tmps=()
+  for o in "${staged[@]}"; do
+    t=$(mktemp "$o.XXXXXX") && cat "$work/stage.$(basename "$o")" > "$t" && chmod 644 "$t" ||
+      { echo "FAIL: cannot write beside $o"; rm -f "${tmps[@]}" "$t"; return 1; }
+    tmps+=("$t")
+  done
+  local i=0
+  for o in "${staged[@]}"; do
+    mv -f "${tmps[$i]}" "$o" || { echo "FAIL: cannot replace $o"; rm -f "${tmps[@]:$i}"; return 1; }
+    i=$((i + 1))
+  done
+}
+# put_entry FILE LINE: LINE replaces the entry of its path in FILE.
+put_entry() {
+  awk -v l="$2" 'BEGIN { split(l, a, " ") } $1 == a[1] { print l; next } { print }' "$1" > "$work/o" &&
+    cat "$work/o" > "$1"
+}
+# note FILE LINE: LINE is added after FILE's recording header and the
 # earlier such lines.
 note() {
-  awk -v l="$2" 'NR > 1 && !done && !/^#/ { print l; done = 1 } { print } END { if (!done) print l }' "$1" > "$work/o" \
-    && cat "$work/o" > "$1"
+  awk -v l="$2" 'NR > 1 && !done && !/^#/ { print l; done = 1 } { print } END { if (!done) print l }' "$1" > "$work/o" &&
+    cat "$work/o" > "$1"
 }
 if [ $mode = rerecord ]; then
   # The entries, checked before anything is run: corpus files (tests/...)
@@ -103,8 +179,9 @@ if [ $mode = rerecord ]; then
   for e in "${RENTRIES[@]}"; do
     case $e in
       tests/*)
-        [ -f "$ROOT/$e" ] || { echo "FAIL --rerecord: no file $e"; exit 1; }
-        grep -q "^$e " "$ORACLE" "$ORACLE64" 2>/dev/null || { echo "FAIL --rerecord: $e is not recorded"; exit 1; }
+        [ -f "$CROOT/$e" ] || { echo "FAIL --rerecord: no file $e"; exit 1; }
+        awk -v e="$e" '$1 == e { found = 1 } END { exit !found }' "$ORACLE" "$ORACLE64" 2>/dev/null ||
+          { echo "FAIL --rerecord: $e is not recorded"; exit 1; }
         RFILES+=("$e") ;;
       *)
         awk -v e="$e" '$1 == e { found = 1 } END { exit !found }' "$ORACLERC" || { echo "FAIL --rerecord: $e is not recorded"; exit 1; }
@@ -125,97 +202,134 @@ export BIN
 # path, which the files table gives for each of them that it includes, and
 # by its length, which moves every offset after an include of one
 # (`loc.offset` counts the preprocessed translation unit, line markers
-# included), even where no path is given. So every mode pins
-# XDG_CACHE_HOME (and so the directory) to a path of one length on every
-# host, `staged_cache` (the user's id in ten digits, so that users do not
-# share it), and the path is replaced with `@HDRCACHE@` before hashing: the
-# hashes do not depend on $HOME, or on the user.
-staged_cache() { printf '/tmp/cfrontend-staged%s-%010d' "${1:-}" "$(id -u)"; }
+# included), even where no path is given. So every mode sets
+# XDG_CACHE_HOME (and so the directory) to a private directory made for
+# the run, /tmp/cfrontend-staged.XXXXXXXXXX (`mktemp -d`, so its path has
+# one length on every host, for every user), removed at the end, and the
+# path is replaced with `@HDRCACHE@` before hashing: the hashes do not
+# depend on $HOME, or on the user. Recording also runs with a second one
+# of another length (STAGED_ALT), to find the entries that depend on it.
 # (The real code's downloads stay where tests/realcode/lib.sh keeps them.)
 export CFRONTEND_REALCODE_CACHE="${CFRONTEND_REALCODE_CACHE:-${XDG_CACHE_HOME:-${HOME:-}/.cache}/cfrontend/realcode}"
-export -f staged_cache
-XDG_CACHE_HOME=$(staged_cache)
-export XDG_CACHE_HOME
+XDG_CACHE_HOME=$(mktemp -d /tmp/cfrontend-staged.XXXXXXXXXX) || { echo "FAIL: no header directory"; exit 1; }
+hdirs+=("$XDG_CACHE_HOME")
+STAGED_ALT=$(mktemp -d /tmp/cfrontend-staged-alt.XXXXXXXXXX) || { echo "FAIL: no header directory"; exit 1; }
+hdirs+=("$STAGED_ALT")
+export XDG_CACHE_HOME STAGED_ALT
 hdrcache() {
   local base=${XDG_CACHE_HOME:-${HOME:-}/.cache}
   base=$(printf '%s' "$base" | sed 's/[][\\.*^$#+?(){}|]/\\&/g')
   sed -E -e "s#$base/cfrontend/include-[^/\"]*#@HDRCACHE@#g"
 }
 export -f hdrcache
-one() {  # one FILE [FLAG...]: its relative path and hash
+# frontend_ok STATUS OUTPUT: the run ended as the frontend ends (0, or 1
+# with its diagnostics), not with a failure to launch it (126, 127), a
+# timeout (124), a crash or a kill (a signal, 128 and above), nor an
+# uncaught exception or a panic.
+frontend_ok() {
+  case $1 in 0|1) ;; *) return 1 ;; esac
+  ! grep -q -E '^(uncaught exception: |PANIC at |INTERNAL PANIC)' "$2"
+}
+export -f frontend_ok
+# one FILE [FLAG...]: the line `PATH HASH` (with ` host` when recording
+# and the entry depends on a header of the host), or `PATH FAILED exit N`
+# when a run of the frontend failed (`frontend_ok`).
+one() {
   local f=$1 std flags=(); shift
   std=$(head -1 "$f" | grep -o -- '-std=[a-z0-9]*' | head -1 | sed 's/-std=//')
   case $f in */ldbl64/*) flags+=(-mlong-double-64) ;; esac
-  local o h host=""
-  o=$(mktemp)
-  # run1 OUT: the output with the header directory under $XDG_CACHE_HOME.
+  local o d b h host="" st
+  d=$(dirname "$f"); b=$(basename "$f")
+  o=$(mktemp) || { echo "${f#"$CROOT"/} FAILED mktemp"; return 0; }
+  # run1 [-E] FLAG...: the output in $o.raw, normalised (with the exit
+  # status, `exit N`) in $o, the status in st.
   run1() {
-    (cd "$(dirname "$f")" && { timeout 120 "$BIN" -std="${std:-gnu17}" "${flags[@]}" "$@" --cpp=internal --emit=json \
-        --diagnostics=json "$(basename "$f")" 2>&1; echo "exit $?"; }) | hdrcache > "$o"
+    local e=(--emit=json --diagnostics=json)
+    [ "${1:-}" = -E ] && { e=(-E); shift; }
+    (cd "$d" && exec timeout 120 "$BIN" -std="${std:-gnu17}" "${flags[@]}" "$@" --cpp=internal "${e[@]}" "$b") \
+      > "$o.raw" 2>&1
+    st=$?
+    { cat "$o.raw"; [ "${e[0]}" = -E ] || echo "exit $st"; } | hdrcache > "$o"
   }
+  failed() { echo "${f#"$CROOT"/} FAILED exit $st"; rm -f "$o" "$o.raw"; }
   run1 "$@"
+  frontend_ok "$st" "$o.raw" || { failed; return 0; }
   h=$(sha256sum < "$o" | cut -c1-64)
-  # An absolute path in the output (the files table names the headers
-  # included by theirs; the corpus file itself is named relatively, and the
-  # frontend's own headers are @HDRCACHE@) means a header of the host.
-  grep -q -E '"/[^"/]+/' "$o" && host=" host"
-  # When recording (STAGED_FLAGCHECK), so does a header of the host that
-  # the output does not name, because it declares nothing there (as
-  # <stdbool.h>), or that one of the frontend's own headers includes (as
-  # their <stdarg.h> does the compiler's): the preprocessed text names it,
-  # by its absolute path, in a line marker, and its path's length moves the
-  # offsets after it. And so does, to be safe, an output that changes with
-  # the length of the frontend's header directory.
-  if [ -z "$host" ] && [ -n "${STAGED_FLAGCHECK:-}" ]; then
-    # (The first marker only, by the output: with pipefail, `grep -q`'s
-    # early exit would fail the pipeline.)
-    [ -n "$( (cd "$(dirname "$f")" && timeout 120 "$BIN" -std="${std:-gnu17}" "${flags[@]}" "$@" --cpp=internal -E \
-        "$(basename "$f")" 2>/dev/null) | hdrcache | grep -m1 -E '^# [0-9]+ "/')" ] && host=" host"
+  # When recording (STAGED_FLAGCHECK), the evidence that the entry depends
+  # on a header of the host: its preprocessed text names one, by its
+  # absolute path, in a line marker (the frontend's own are @HDRCACHE@).
+  # That covers a header the output does not name, because it declares
+  # nothing there (<stdbool.h>), or that one of the frontend's own headers
+  # includes (their <stdarg.h> does the compiler's), whose path's length
+  # moves the offsets after it. And, to be safe, an output that changes
+  # with the length of the frontend's header directory.
+  if [ -n "${STAGED_FLAGCHECK:-}" ]; then
+    run1 -E "$@"
+    frontend_ok "$st" "$o.raw" || { failed; return 0; }
+    grep -q -E '^# [0-9]+ "/' "$o" && host=" host"
+    if [ -z "$host" ]; then
+      local h2
+      h2=$(XDG_CACHE_HOME=$STAGED_ALT; export XDG_CACHE_HOME; run1 "$@"
+           frontend_ok "$st" "$o.raw" && sha256sum < "$o" | cut -c1-64)
+      [ -n "$h2" ] || { st="? (with the second header directory)"; failed; return 0; }
+      [ "$h2" = "$h" ] || host=" host"
+    fi
   fi
-  if [ -z "$host" ] && [ -n "${STAGED_FLAGCHECK:-}" ]; then
-    local h2
-    h2=$(XDG_CACHE_HOME=$(staged_cache -alt); export XDG_CACHE_HOME; run1 "$@"; sha256sum < "$o" | cut -c1-64)
-    [ "$h2" = "$h" ] || host=" host"
-  fi
-  rm -f "$o"
-  echo "${f#"$ROOT"/} $h$host"
+  rm -f "$o" "$o.raw"
+  echo "${f#"$CROOT"/} $h$host"
 }
 export -f one
-export ROOT
-AARCH64_CC="${AARCH64_CC:-aarch64-linux-gnu-gcc}"
+export ROOT CROOT
 
+# failures NAME NOW: the runs that failed (`one`), which fail the check
+# (or the recording), listed.
+failures() {
+  local bad
+  bad=$(awk '$2 == "FAILED"' "$2")
+  [ -z "$bad" ] && return 0
+  echo "FAIL $1: $(echo "$bad" | wc -l) runs of the frontend failed (not an exit of the frontend: a failure to launch it, a timeout, a crash, an uncaught exception or a panic):"
+  echo "$bad" | head -20
+  return 1
+}
 # compare NAME WANT NOW: the recorded and the current hashes agree on the
 # recorded files, which must all still exist (files added since are not
-# compared).
+# compared); a run that failed fails the check.
 fail=0
 compare() {
-  local name=$1 want0=$2 now0=$3
-  local missing diffs n new want="$2.2" now="$3.2"
-  cut -d' ' -f1,2 "$want0" > "$want"; cut -d' ' -f1,2 "$now0" > "$now"
-  missing=$(join -v1 "$want" "$now" | wc -l)
-  if [ "$missing" != 0 ]; then echo "FAIL $name: $missing recorded files are missing:"; join -v1 "$want" "$now" | head -5; fail=1; fi
-  diffs=$(join "$want" "$now" | awk '$2 != $3 { print $1 }')
+  local name=$1 want="$work/cmp.want" now="$work/cmp.now"
+  local missing diffs both new
+  failures "$name" "$3" || fail=1
+  cut -d' ' -f1,2 "$2" | sort > "$want" && awk '$2 != "FAILED"' "$3" | cut -d' ' -f1,2 | sort > "$now" ||
+    { echo "FAIL $name: cannot sort the entries"; fail=1; return; }
+  # (join's errors, such as input out of order, fail the check.)
+  missing=$(join --check-order -v1 "$want" "$now") &&
+    both=$(join --check-order "$want" "$now") &&
+    new=$(join --check-order -v2 "$want" "$now") ||
+    { echo "FAIL $name: join failed"; fail=1; return; }
+  if [ -n "$missing" ]; then
+    echo "FAIL $name: $(echo "$missing" | wc -l) recorded files are missing:"; echo "$missing" | head -5; fail=1
+  fi
+  diffs=$(echo -n "$both" | awk '$2 != $3 { print $1 }')
   if [ -n "$diffs" ]; then
     echo "FAIL $name: the output differs from the pre-split elaborator's on:"; echo "$diffs" | head -20; fail=1
   fi
-  n=$(join "$want" "$now" | wc -l)
-  new=$(join -v2 "$want" "$now" | wc -l)
-  echo "$name: $n files compared, $(echo -n "$diffs" | grep -c . ) different, $new newer than the oracle"
+  local n; n=$(echo -n "$both" | grep -c .)
+  # An oracle with entries compares some.
+  if [ -s "$want" ] && [ "$n" = 0 ]; then echo "FAIL $name: no recorded file compared"; fail=1; fi
+  echo "$name: $n files compared, $(echo -n "$diffs" | grep -c . ) different, $(echo -n "$new" | grep -c .) newer than the oracle"
 }
 
-# compare_independent NAME WANT NOW: compare, on the entries that depend
-# on no header of the host, either as recorded (flagged `host`) or now: on
-# a host with other system headers (and compiler), the files that include
-# none of them are still checked.
+# compare_independent NAME WANT NOW: compare, on the entries that the
+# oracle does not record as depending on a header of the host (`host`):
+# on a host with other system headers (and compiler), the files that
+# include none of them are still checked. The current runs exempt nothing.
 compare_independent() {
-  awk 'NF == 3 { print $1 }' "$2" "$3" | sort -u > "$2.host"
-  awk 'NR == FNR { h[$1]; next } !($1 in h)' "$2.host" "$2" > "$2.ind"
-  awk 'NR == FNR { h[$1]; next } !($1 in h)' "$2.host" "$3" > "$3.ind"
+  awk 'NF == 3 && $3 == "host" { print $1 }' "$2" > "$2.host" &&
+    awk 'FILENAME == ARGV[1] { h[$1]; next } !($1 in h)' "$2.host" "$2" > "$2.ind" &&
+    awk 'FILENAME == ARGV[1] { h[$1]; next } !($1 in h)' "$2.host" "$3" > "$3.ind" ||
+    { echo "FAIL $1: cannot select the entries"; fail=1; return; }
   compare "$1" "$2.ind" "$3.ind"
 }
-
-# The host's system headers, which the real code includes.
-host() { echo "host: $("${GCC:-gcc}" -dumpfullversion 2>/dev/null || echo none) / $(ldd --version 2>/dev/null | head -1)"; }
 
 export STAGED_PROJECTS="${STAGED_PROJECTS:-}"
 if [ $mode = realcode ] || [ $mode = update-realcode ] || { [ $mode = rerecord ] && [ ${#RCENTRIES[@]} -gt 0 ]; }; then
@@ -239,8 +353,9 @@ if [ $mode = realcode ] || [ $mode = update-realcode ] || { [ $mode = rerecord ]
   : > "$work/rc"
   : > "$work/rc.done"
   # Every runner must hash all its units and say so (`staged_finish` in
-  # tests/realcode/lib.sh): a partial collection fails, and never replaces
-  # the recorded oracle.
+  # tests/realcode/lib.sh): a partial collection, or a unit whose run of
+  # the frontend failed (`staged_hash`), fails, and never replaces the
+  # recorded oracle.
   for s in run.sh musl.sh valkey.sh; do
     LEAN_CFRONT="$BIN" STAGED_HASHES="$work/rc" bash "$ROOT/tests/realcode/$s" > "$work/$s.log" 2>&1
     st=$?
@@ -249,11 +364,12 @@ if [ $mode = realcode ] || [ $mode = update-realcode ] || { [ $mode = rerecord ]
       grep FAIL "$work/$s.log" | head -5; tail -3 "$work/$s.log"; fail=1
     fi
   done
-  sort "$work/rc" > "$work/now"
+  sort "$work/rc" > "$work/now" || { echo "FAIL real code: cannot sort the units"; exit 1; }
   if [ $mode = update-realcode ]; then
     [ $fail = 0 ] || { echo "FAIL real code: not recorded"; exit 1; }
-    { echo "# recorded by lean-cfront built at $REV, before the split; $(host); unit sha256"
-      cat "$work/now"; } > "$ORACLERC"
+    stage "$ORACLERC" &&
+      { echo "# recorded by lean-cfront built at $REV, before the split; $(host); unit sha256"
+        cat "$work/now"; } > "$STAGEFILE" && publish || { echo "FAIL real code: not recorded"; exit 1; }
     echo "oracle: $(wc -l < "$work/now") real-code units recorded"; exit 0
   fi
   if [ $mode = rerecord ]; then
@@ -261,9 +377,14 @@ if [ $mode = realcode ] || [ $mode = update-realcode ] || { [ $mode = rerecord ]
     for e in "${RCENTRIES[@]}"; do
       awk -v e="$e" '$1 == e { found = 1 } END { exit !found }' "$work/now" || { echo "FAIL real code: no unit $e"; exit 1; }
     done
-    for e in "${RCENTRIES[@]}"; do put_entry "$ORACLERC" "$(awk -v e="$e" '$1 == e' "$work/now")"; done
-    note "$ORACLERC" "# re-recorded by $by, after the split ($NOTE): ${RCENTRIES[*]}"
-    echo "real code: ${#RCENTRIES[@]} entries re-recorded"
+    # (Published with the corpus entries, below.)
+    stage "$ORACLERC" || exit 1
+    s=$STAGEFILE
+    for e in "${RCENTRIES[@]}"; do
+      put_entry "$s" "$(awk -v e="$e" '$1 == e' "$work/now")" || { echo "FAIL real code: not re-recorded"; exit 1; }
+    done
+    note "$s" "# re-recorded by $by, after the split ($NOTE): ${RCENTRIES[*]}" || { echo "FAIL real code: not re-recorded"; exit 1; }
+    echo "real code: ${#RCENTRIES[@]} entries staged"
   else
     grep -v '^#' "$ORACLERC" > "$work/want"
     if [ -n "$STAGED_PROJECTS" ]; then
@@ -279,73 +400,88 @@ if [ $mode = realcode ] || [ $mode = update-realcode ] || { [ $mode = rerecord ]
 fi
 
 files() {
-  find "$ROOT/tests" -name '*.c' -not -path '*/aarch64/*' -not -path '*/realcode/*' | sort
+  find "$CROOT/tests" -name '*.c' -not -path '*/aarch64/*' -not -path '*/realcode/*' | sort
 }
 # The files of the second target: the corpus but tests/ldbl64, whose
 # fixtures are for x86-64's -mlong-double-64, which aarch64-linux refuses
 # before reading the input (so their hashes would not test elaboration).
 files64() { files | grep -v '/ldbl64/'; }
 one64() { one "$1" --target=aarch64-linux --cc="$AARCH64_CC"; }
-# The host compiler (`cc`, the frontend's default `--cc`), whose headers
-# the default target's runs include, and the C library.
-native() { echo "native: cc $(cc -dumpfullversion 2>/dev/null || echo none) $(cc -dumpmachine 2>/dev/null || echo none) / $(ldd --version 2>/dev/null | head -1)"; }
 export -f one64
-# The cross compiler, whose headers the second target's runs include.
-cross() { echo "cross: $(basename "$AARCH64_CC") $("$AARCH64_CC" -dumpfullversion 2>/dev/null || echo none)"; }
-# Recording finds the entries that change with the header directory.
+# Recording finds the entries that depend on a header of the host.
 case $mode in update|update-aarch64|rerecord) export STAGED_FLAGCHECK=1 ;; esac
+# record NAME FN OUT: FN's lines for the files (`files`, or `files64` for
+# one64), sorted, in OUT; fails, naming them, if a run failed or a file
+# has no line.
+record() {
+  local list=files; [ "$2" = one64 ] && list=files64
+  $list > "$work/list" || return 1
+  xargs -P "${CFRONTEND_JOBS:-16}" -I{} bash -c "$2"' "$1"' _ {} < "$work/list" | sort > "$3" || return 1
+  failures "$1" "$3" || return 1
+  [ "$(wc -l < "$3")" = "$(wc -l < "$work/list")" ] || { echo "FAIL $1: not every file was hashed"; return 1; }
+}
 if [ $mode = update ]; then
-  files | xargs -P "${CFRONTEND_JOBS:-16}" -I{} bash -c 'one "$1"' _ {} | sort > "$work/now"
-  { echo "# recorded by lean-cfront built at $REV, before the split; $(native); path sha256"; cat "$work/now"; } > "$ORACLE"
+  record "the default target" one "$work/now" || { echo "FAIL oracle: not recorded"; exit 1; }
+  stage "$ORACLE" &&
+    { echo "# recorded by lean-cfront built at $REV, before the split; $(native); path sha256"; cat "$work/now"; } > "$STAGEFILE" &&
+    publish || { echo "FAIL oracle: not recorded"; exit 1; }
   echo "oracle: $(wc -l < "$work/now") files recorded"; exit 0
 fi
 if [ $mode = update-aarch64 ]; then
   command -v "$AARCH64_CC" > /dev/null || { echo "FAIL no cross compiler $AARCH64_CC (AARCH64_CC)"; exit 1; }
   export AARCH64_CC
-  files64 | xargs -P "${CFRONTEND_JOBS:-16}" -I{} bash -c 'one64 "$1"' _ {} | sort > "$work/now64"
-  { echo "# recorded by lean-cfront built at $REV, before the split, with --target=aarch64-linux; $(cross); path sha256"
-    cat "$work/now64"; } > "$ORACLE64"
+  record "aarch64-linux" one64 "$work/now64" || { echo "FAIL oracle: not recorded"; exit 1; }
+  stage "$ORACLE64" &&
+    { echo "# recorded by lean-cfront built at $REV, before the split, with --target=aarch64-linux; $(cross); path sha256"
+      cat "$work/now64"; } > "$STAGEFILE" && publish || { echo "FAIL oracle: not recorded"; exit 1; }
   echo "oracle: $(wc -l < "$work/now64") files recorded for aarch64-linux"; exit 0
 fi
 if [ $mode = rerecord ]; then
-  [ ${#RFILES[@]} -gt 0 ] || exit 0
-  # rerecord ORACLE FN HOW: replace the entry of each listed file that
-  # ORACLE records with FN's, and add a line saying so.
+  # rerecord ORACLE FN HOW: stage the entry of each listed file that ORACLE
+  # records, by FN, and a line saying so; fails if a run failed.
   rerecord() {
-    local oracle=$1 fn=$2 how=$3 f changed=()
+    local oracle=$1 fn=$2 how=$3 f e s changed=()
+    stage "$oracle" || return 1
+    s=$STAGEFILE
     for f in "${RFILES[@]}"; do
-      grep -q "^$f " "$oracle" || continue
-      put_entry "$oracle" "$("$fn" "$ROOT/$f")"
+      awk -v f="$f" '$1 == f { found = 1 } END { exit !found }' "$oracle" || continue
+      e=$("$fn" "$CROOT/$f")
+      case $e in *" FAILED "*) echo "FAIL $how: the run of the frontend failed: $e"; return 1 ;; esac
+      put_entry "$s" "$e" || return 1
       changed+=("$f")
     done
-    [ ${#changed[@]} = 0 ] && return
-    note "$oracle" "# re-recorded by $by, after the split ($NOTE): ${changed[*]}"
-    echo "$how: ${#changed[@]} entries re-recorded"
+    [ ${#changed[@]} = 0 ] && return 0
+    note "$s" "# re-recorded by $by, after the split ($NOTE): ${changed[*]}" || return 1
+    echo "$how: ${#changed[@]} entries staged"
   }
-  if [ "$(head -1 "$ORACLE" | sed -n -E 's/^# recorded by .*; (native: .+); path sha256$/\1/p')" = "$(native)" ]; then
-    rerecord "$ORACLE" one "default target"
-  else
-    echo "skip the default target: recorded with another host compiler"
+  if [ ${#RFILES[@]} -gt 0 ]; then
+    if [ "$(head -1 "$ORACLE" | sed -n -E 's/^# recorded by .*; (native: .+); path sha256$/\1/p')" = "$(native)" ]; then
+      rerecord "$ORACLE" one "default target" || { echo "FAIL --rerecord: nothing re-recorded"; exit 1; }
+    else
+      echo "skip the default target: recorded with another host compiler"
+    fi
+    if command -v "$AARCH64_CC" > /dev/null && [ "$(head -1 "$ORACLE64" | sed -n -E 's/^# recorded by .*; (cross: .+); path sha256$/\1/p')" = "$(cross)" ]; then
+      export AARCH64_CC; rerecord "$ORACLE64" one64 "aarch64-linux" || { echo "FAIL --rerecord: nothing re-recorded"; exit 1; }
+    else
+      echo "skip aarch64-linux: no cross compiler $AARCH64_CC (AARCH64_CC), or recorded with another"
+    fi
   fi
-  if command -v "$AARCH64_CC" > /dev/null && [ "$(head -1 "$ORACLE64" | sed -n -E 's/^# recorded by .*; (cross: .+); path sha256$/\1/p')" = "$(cross)" ]; then
-    export AARCH64_CC; rerecord "$ORACLE64" one64 "aarch64-linux"
-  else
-    echo "skip aarch64-linux: no cross compiler $AARCH64_CC (AARCH64_CC), or recorded with another"
-  fi
+  publish || { echo "FAIL --rerecord: not published"; exit 1; }
+  echo "re-recorded: ${#staged[@]} oracle files written"
   exit 0
 fi
 recn=$(head -1 "$ORACLE" | sed -n -E 's/^# recorded by lean-cfront built at [0-9a-f]+, before the split; (native: .+); path sha256$/\1/p')
 if [ -z "$recn" ]; then
   echo "FAIL the first line of $ORACLE is not the recording header"; fail=1
-elif [ "$recn" != "$(native)" ]; then
-  echo "the default target: recorded with another host compiler ($recn; this is $(native)): only the files that include no system header are compared"
-  files | xargs -P "${CFRONTEND_JOBS:-16}" -I{} bash -c 'one "$1"' _ {} | sort > "$work/now"
-  grep -v '^#' "$ORACLE" > "$work/want"
-  compare_independent "staged elaboration oracle, host-independent files" "$work/want" "$work/now"
 else
   files | xargs -P "${CFRONTEND_JOBS:-16}" -I{} bash -c 'one "$1"' _ {} | sort > "$work/now"
   grep -v '^#' "$ORACLE" > "$work/want"
-  compare "staged elaboration oracle" "$work/want" "$work/now"
+  if [ "$recn" != "$(native)" ]; then
+    echo "the default target: recorded with another host compiler ($recn; this is $(native)): only the entries not recorded as depending on a header of the host (\`host\`) are compared"
+    compare_independent "staged elaboration oracle, host-independent files" "$work/want" "$work/now"
+  else
+    compare "staged elaboration oracle" "$work/want" "$work/now"
+  fi
 fi
 if ! command -v "$AARCH64_CC" > /dev/null; then
   echo "skip aarch64-linux: no cross compiler $AARCH64_CC (AARCH64_CC)"
@@ -354,16 +490,15 @@ elif [ ! -e "$ORACLE64" ]; then
 elif ! rec64=$(head -1 "$ORACLE64" | sed -n -E 's/^# recorded by lean-cfront built at [0-9a-f]+, before the split, with --target=aarch64-linux; (cross: .+); path sha256$/\1/p') \
     || [ -z "$rec64" ]; then
   echo "FAIL aarch64-linux: the first line of $ORACLE64 is not the recording header"; fail=1
-elif [ "$rec64" != "$(cross)" ]; then
-  echo "aarch64-linux: recorded with another cross compiler ($rec64; this is $(cross)): only the files that include no system header are compared"
-  export AARCH64_CC
-  files64 | xargs -P "${CFRONTEND_JOBS:-16}" -I{} bash -c 'one64 "$1"' _ {} | sort > "$work/now64"
-  grep -v '^#' "$ORACLE64" > "$work/want64"
-  compare_independent "staged elaboration oracle, aarch64-linux, host-independent files" "$work/want64" "$work/now64"
 else
   export AARCH64_CC
   files64 | xargs -P "${CFRONTEND_JOBS:-16}" -I{} bash -c 'one64 "$1"' _ {} | sort > "$work/now64"
   grep -v '^#' "$ORACLE64" > "$work/want64"
-  compare "staged elaboration oracle, aarch64-linux" "$work/want64" "$work/now64"
+  if [ "$rec64" != "$(cross)" ]; then
+    echo "aarch64-linux: recorded with another cross compiler ($rec64; this is $(cross)): only the entries not recorded as depending on a header of the host (\`host\`) are compared"
+    compare_independent "staged elaboration oracle, aarch64-linux, host-independent files" "$work/want64" "$work/now64"
+  else
+    compare "staged elaboration oracle, aarch64-linux" "$work/want64" "$work/now64"
+  fi
 fi
 exit $fail
