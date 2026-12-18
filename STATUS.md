@@ -905,6 +905,18 @@ requirement `hardwarefloat`).
   (the `l` forms where `long double` values are accepted), with both
   preprocessors. `Ast.mathBuiltin?` and `Ast.mathBuiltinNames` give the
   spellings.
+- **The frontend root on the disk** (#248; no change to the manifest or
+  the record). `lean-cfront-embed headers --out DIR` writes the files of
+  the root `frontend` into an empty directory and prints their SHA-256s,
+  which are those of a record's reads of `frontend/N`
+  (`Pinned.frontendHeaders`, `Pinned.writeFrontendHeaders`), so a consumer
+  materialises exactly those bytes, checks them against the record and
+  runs a C compiler with `-nostdinc` against them, in the manifest's
+  search order, with `CPATH` and `C_INCLUDE_PATH` unset. The directory is
+  staged privately and published by one rename, which fails on a
+  directory that another writer has filled; every file is flushed and
+  read back before its digest is printed. docs/INTERFACE.md, *The
+  frontend root on the disk*.
 - **The frontend's header directory is exclusive** (#243; no AST, record
   or manifest change). The built-in preprocessor finds only the bundled
   headers in `Env.frontendIncludeDir`, by their names (`Env.frontendPath?`;

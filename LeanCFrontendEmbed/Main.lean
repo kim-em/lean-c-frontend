@@ -25,6 +25,14 @@ in Lean*):
   from the build directory or from Lake's artifact cache. A drift is also
   described on the standard error; the module's rebuild reports it.
 
+* `lean-cfront-embed headers --out DIR` writes the files of the root
+  `frontend` (`Pinned.frontendHeaders`, the bytes the pinned host serves)
+  into `DIR`, which must not exist or be empty, and prints one line per
+  file, its SHA-256, two spaces and its name (as `sha256sum` does), the
+  digests a record's read events of `frontend/NAME` have (#248). A C
+  compiler run with `-nostdinc` and `DIR` where the manifest's search list
+  has `frontend` compiles exactly the headers the frontend elaborated.
+
 The toolchain roots are bound under `--sysroot`, the Lean toolchain's
 directory: the lakefile passes Lake's (`getLeanSysroot`), the toolchain
 that elaborates the modules. `check` needs it for a manifest with a
@@ -35,7 +43,7 @@ toolchain root; `update`, run by hand through `lake exe`, defaults to
 open LeanCFrontend
 
 def usage : String :=
-  "usage: lean-cfront-embed update [--sysroot DIR] MANIFEST FILE...\n       lean-cfront-embed check [--sysroot DIR] MANIFEST..."
+  "usage: lean-cfront-embed update [--sysroot DIR] MANIFEST FILE...\n       lean-cfront-embed check [--sysroot DIR] MANIFEST...\n       lean-cfront-embed headers --out DIR"
 
 def loadOrFail (m : String) (sysroot : Option String) : IO Pinned.Loaded := do
   match ← Pinned.load m sysroot with
@@ -106,6 +114,13 @@ def check (sysroot : Option String) (manifests : List String) : IO UInt32 := do
   IO.println (Sha256.hexDigest acc.toUTF8)
   return 0
 
+def headers (dir : String) : IO UInt32 := do
+  match ← Pinned.writeFrontendHeaders dir with
+  | .error e => IO.eprintln s!"lean-cfront-embed: {e}"; return 1
+  | .ok fs =>
+    for (n, h) in fs do IO.println s!"{h}  {n}"
+    return 0
+
 def main (args : List String) : IO UInt32 := do
   try
     let (sysroot, rest) := match args with
@@ -114,6 +129,9 @@ def main (args : List String) : IO UInt32 := do
     match rest with
     | "update" :: m :: files@(_ :: _) => update sysroot m files
     | "check" :: ms@(_ :: _) => check sysroot ms
+    | ["headers", "--out", d] =>
+      if sysroot.isSome then do IO.eprintln usage; return 2
+      headers d
     | _ => IO.eprintln usage; return 2
   catch e =>
     IO.eprintln s!"lean-cfront-embed: {e}"

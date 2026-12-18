@@ -47,14 +47,23 @@
 #     preprocessor, fails naming the file, and after its removal the
 #     include is not found (the built-in route never reads the directory);
 #     with one probed environment, a file added after the probe is refused
-#     by the next run of the external preprocessor (cpp.frontend-headers).
+#     by the next run of the external preprocessor (cpp.frontend-headers);
+#  7. the frontend root's headers on the disk (#248): `headers --out DIR`
+#     writes them, into an empty directory only, with the digests that a
+#     record's reads of the root have; the pinned Clang of the Lean
+#     toolchain, with -nostdinc and the manifest's search list (DIR for
+#     the root frontend, the toolchain's include/clang after it), compiles
+#     the unit, with CPATH and C_INCLUDE_PATH cleared (set here to a
+#     directory whose <stddef.h> fails), reading exactly the files the record read (its dependency
+#     list, mapped to logical paths); with Clang's own headers in place of
+#     the frontend's, it does not (FLT_ROUNDS is not a constant there).
 # Every check runs: the suite fails unless all $EXPECTED pass.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 FIX="$ROOT/tests/embed/fixture"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-fail=0; pass=0; EXPECTED=39
+fail=0; pass=0; EXPECTED=45
 export CFRONTEND_ROOTS=
 ok() { pass=$((pass+1)); }
 bad() { echo "FAIL $*"; fail=1; }
@@ -306,6 +315,84 @@ if [ -d "$hdir" ]; then
      grep -qx "removed true \[\]" "$WORK/hrun.log"; then ok
   else bad "a file added after the probe: $(cat "$WORK/hrun.log")"; fi
 else bad "no header cache directory in $WORK/xdg"; fi
+
+# 7. The frontend root on the disk (#248), with the pinned Clang.
+H="$WORK/hdr"
+mkdir -p "$H/c/src"
+cat > "$H/c/h.json" <<'EOF'
+{"format":"cfrontend/manifest","version":1,"target":"x86_64-linux","dialect":"gnu17",
+ "roots":[{"name":"src","package":"src","search":false},{"name":"frontend"},
+          {"name":"clang","system":true,"toolchain":"include/clang"}],
+ "source":"src"}
+EOF
+cat > "$H/c/src/unit.c" <<'EOF'
+#include <stddef.h>
+#include <stdarg.h>
+#include <float.h>
+#include <limits.h>
+_Static_assert(FLT_ROUNDS == 1, "the frontend's float.h");
+size_t sum(int n, ...) {
+  va_list ap; va_start(ap, n);
+  size_t s = 0;
+  for (int i = 0; i < n; i++) s += (size_t)va_arg(ap, int);
+  va_end(ap);
+  return s + CHAR_BIT + offsetof(struct { char c; int i; }, i);
+}
+EOF
+(cd "$H" && "$EXE" update --sysroot "$SYSROOT" c/h.json unit.c > /dev/null) || bad "update of the unit of section 7"
+(cd "$H" && "$EXE" headers --out fe > "$WORK/sums") || bad "headers --out"
+CLANG="$SYSROOT/bin/clang"
+# CPATH and C_INCLUDE_PATH reach the compiler despite -nostdinc, so the
+# command clears them; here they name a directory whose <stddef.h> fails.
+mkdir -p "$WORK/shadow"
+echo '#error "an ambient include path reached the compiler"' > "$WORK/shadow/stddef.h"
+export CPATH="$WORK/shadow" C_INCLUDE_PATH="$WORK/shadow"
+cc_pinned() { env -u CPATH -u C_INCLUDE_PATH -u CPLUS_INCLUDE_PATH -u OBJC_INCLUDE_PATH "$CLANG" "$@"; }
+if [ -x "$CLANG" ]; then
+  # The digests: those printed are the files', and each read of the root
+  # in the record has its file's.
+  (cd "$H/fe" && sha256sum -c --quiet "$WORK/sums") && ok || bad "the digests printed are not the files'"
+  python3 -I - "$H/c/h.records/unit.c.json" "$H/fe" <<'PY' && ok || bad "the record's reads of the root differ from the files written"
+import hashlib, json, os, posixpath, sys
+rec = json.load(open(sys.argv[1]))
+reads = [e for e in rec["events"] if "read" in e and e["read"].startswith("frontend/")]
+assert reads, "no read of the root"
+for e in reads:
+    n = posixpath.normpath(e["read"][len("frontend/"):])
+    with open(os.path.join(sys.argv[2], n), "rb") as f:
+        assert hashlib.sha256(f.read()).hexdigest() == e["sha256"], n
+PY
+  if (cd "$H" && cc_pinned -std=gnu17 -nostdinc -isystem fe -isystem "$SYSROOT/include/clang" \
+        -c c/src/unit.c -o unit.o -MD -MF unit.d 2> "$WORK/clang.log"); then ok
+  else bad "the pinned Clang on the materialised headers"; cat "$WORK/clang.log"; fi
+  # Clang's dependency list, as logical paths, is the set of files the
+  # record read.
+  python3 -I - "$H/c/h.records/unit.c.json" "$H/unit.d" "$SYSROOT/include/clang" <<'PY' && ok || bad "Clang read other files than the record"
+import json, posixpath, sys
+rec = json.load(open(sys.argv[1]))
+want = {posixpath.normpath(e["read"]) for e in rec["events"] if "read" in e}
+deps = open(sys.argv[2]).read().replace("\\\n", " ").split(":", 1)[1].split()
+roots = [("fe/", "frontend/"), (sys.argv[3].rstrip("/") + "/", "clang/"), ("c/src/", "src/")]
+got = set()
+for d in deps:
+    for pre, root in roots:
+        if d.startswith(pre):
+            got.add(root + d[len(pre):])
+            break
+    else:
+        sys.exit("a file in no root: " + d)
+if got != want:
+    sys.exit("only clang: %s; only the record: %s" % (sorted(got - want), sorted(want - got)))
+PY
+  if (cd "$H" && cc_pinned -std=gnu17 -nostdinc -isystem "$SYSROOT/include/clang" \
+        -c c/src/unit.c -o other.o > /dev/null 2>&1); then
+    bad "the unit compiles with Clang's own headers in place of the frontend's"
+  else ok; fi
+else bad "no Clang in the Lean toolchain ($CLANG)"; fi
+unset CPATH C_INCLUDE_PATH
+mkdir -p "$WORK/nonempty"; touch "$WORK/nonempty/x.h"
+if "$EXE" headers --out "$WORK/nonempty" > /dev/null 2>&1; then bad "headers --out into a nonempty directory"
+else ok; fi
 
 if [ $fail = 0 ] && [ "$pass" -ne "$EXPECTED" ]; then
   bad "$pass checks passed, of $EXPECTED"

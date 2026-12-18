@@ -487,6 +487,57 @@ resource), with `OP` the directive or operator (`#include`,
 its logical path, and `elaborateBytes` on it, with `Run.source` and
 `Run.file`, gives `Run.result`.
 
+**The frontend root on the disk** (#248). The root `frontend` has no
+directory: its files are the frontend's headers, served from memory
+(`Pinned.frontendHeaders`: each name in the root and its bytes, which
+`Headers.headers` gives as text). So that a C compiler compiles exactly
+the header bytes that the pinned environment elaborated, and not its own,
+
+    lake exe lean-cfront-embed headers --out DIR
+
+writes them into `DIR`, which must not exist or be empty (so it then holds
+them alone), and prints one line per file, `SHA-256  NAME`, as `sha256sum`
+does (`Pinned.writeFrontendHeaders` from Lean). The files are written and
+flushed in a private sibling directory, which one rename then publishes as
+`DIR`; the rename fails if another writer has filled `DIR` meanwhile, so
+`DIR` is never seen partly written and of two concurrent commands only
+one succeeds. The digests printed are those of the files read back from
+`DIR`. A record's read of
+`frontend/N` has the SHA-256 of the file `DIR/N'`, with `N'` the
+normalized `N` (`frontend/./stddef.h` is `stddef.h`), so a consumer checks
+each against the record, and runs the compiler with `-nostdinc` and the
+manifest's search list in order, `DIR` in the place of `frontend` (as
+`-isystem`), each other root's directory for the others (`-I` for a user
+root, `-isystem` for a system root; a compiler searches every `-I` before
+every `-isystem`, so this keeps the manifest's order when its user roots
+come before its system roots, as in the example above), with the
+environment variables `CPATH` and `C_INCLUDE_PATH` (and
+`CPLUS_INCLUDE_PATH`, `OBJC_INCLUDE_PATH`) unset: `-nostdinc` drops the
+compiler's default directories but not those, which GCC and Clang add to
+the search list (`CPATH` before the `-isystem` directories), so they would
+search directories the record does not have, and could shadow the
+frontend's headers:
+
+    env -u CPATH -u C_INCLUDE_PATH -u CPLUS_INCLUDE_PATH -u OBJC_INCLUDE_PATH \
+      clang -nostdinc -isystem DIR -isystem "$SYSROOT/include/clang" -c src/f.c
+
+The compiler's headers are then in the trusted base only through the
+roots that the manifest names, whose files the record hashes too. The
+pinned environment resolves a path in the root `frontend` lexically
+(`frontend/sub/../stddef.h` is `stddef.h`, whether or not a directory
+`sub` exists), while a compiler resolves the same spelling in `DIR` on the
+disk, where `DIR` holds the headers alone, flat, and no directory: so a
+spelling that passes through a directory (`<sub/../stddef.h>`) is found
+by the frontend and not by the compiler, which then fails to compile the
+unit. That is the one difference, and it fails closed: since `DIR` holds
+nothing else, every spelling the compiler does resolve in `DIR` names the
+bundled header the frontend read, with the record's digest. Write such
+includes without `..` through a directory. `tests/embed/run.sh`
+compiles a unit that includes `<stddef.h>`, `<stdarg.h>`, `<float.h>` and
+`<limits.h>` with the Clang of the Lean toolchain this way, against the
+root `clang` (`"toolchain":"include/clang"`), and checks that Clang's
+dependency list is the set of files the record read.
+
 **Provenance.** Each declaration of an object or function records its
 provenance (`DeclLoc.provenance`, docs/AST.md, *Declaration provenance*,
 #194): the SHA-256 of the file read at its identifier's expansion site,

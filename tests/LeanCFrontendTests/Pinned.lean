@@ -369,6 +369,57 @@ def provenance : List TestCase :=
      | .ok e' => return if e'.program == e.program then none else some "elaborateBytes differs"
      | .error _ => return some "elaborateBytes fails"]
 
+/-- The files of the root `frontend` on the disk (#248): `writeFrontendHeaders`
+writes exactly the bytes the pinned host serves, into an empty directory
+only, and its digests are those of the record's reads of the root, under
+any spelling of the name. -/
+def frontendOnDisk : List TestCase :=
+  [ioCheck "the frontend root's headers are written with the digests of the record's reads" do
+     -- The compiler's headers, which the frontend's wrap, in a root after it.
+     let files := [("src/main.c", "#include <stddef.h>\n#include <sub/.././float.h>\nint v;\n"),
+                   ("cc/stddef.h", "typedef unsigned long size_t;\n"), ("cc/float.h", "#define FLT_RADIX 2\n")]
+     let m ← tree files (manifestText.replace "{\"name\":\"frontend\"}"
+       "{\"name\":\"frontend\"},{\"name\":\"cc\",\"package\":\"cc\",\"system\":true}")
+     let some r := (← run (← loadM m) "main.c").toOption | return some "no run"
+     if r.result.toOption.isNone then return some "not elaborated"
+     let reads := r.record.events.toList.filterMap fun
+       | .read p (some h) => if p.startsWith "frontend/" then some (p, h) else none
+       | _ => none
+     if reads.map (·.1) != ["frontend/stddef.h", "frontend/sub/.././float.h"] then
+       return some s!"the reads of the root: {reads}"
+     let dir := (← tempDir) / "fe"
+     let .ok sums ← writeFrontendHeaders dir.toString | return some "not written"
+     let names := ((← dir.readDir).map (·.fileName)).qsort (· < ·)
+     if names != frontendHeaders.map (·.1) || names != (Headers.headers.map (·.1)).toArray.qsort (· < ·) then
+       return some s!"the directory holds {names}"
+     for (n, t) in Headers.headers do
+       let b ← IO.FS.readBinFile (dir / n)
+       if b != t.toUTF8 then return some s!"{n}: other bytes"
+       if sums.toList.lookup n != some (Sha256.hexDigest b) then return some s!"{n}: another digest"
+     for (p, h) in reads do
+       let some (.frontend n) := (resolve (← loadM m).manifest #[] p).toOption | return some s!"{p}: not a frontend path"
+       if sums.toList.lookup n != some h then return some s!"{p}: the record has {h}"
+     match ← writeFrontendHeaders dir.toString with
+     | .ok _ => return some "a nonempty directory is accepted"
+     | .error e => if let some m := expectHas "error" [e] "is not empty" then return some m
+     -- Concurrent writers of one directory: exactly one succeeds, the
+     -- directory holds the headers alone, and no staging directory is left.
+     let base ← tempDir
+     for round in [0:10] do
+       let d := base / s!"out{round}"
+       let tasks ← (List.range 8).mapM fun _ =>
+         IO.asTask (prio := .dedicated) (writeFrontendHeaders (d.toString ++ "/"))
+       let mut wins := 0
+       for t in tasks do
+         if let .ok (.ok _) := t.get then wins := wins + 1
+       if wins != 1 then return some s!"{wins} concurrent writers succeed"
+       let names := ((← d.readDir).map (·.fileName)).qsort (· < ·)
+       if names != frontendHeaders.map (·.1) then return some s!"the directory holds {names}"
+       for (n, b) in frontendHeaders do
+         if (← IO.FS.readBinFile (d / n)) != b then return some s!"{n}: other bytes"
+     let left := (← base.readDir).filter fun e => (e.fileName.splitOn ".tmp-").length > 1
+     return if left.isEmpty then none else some s!"staging directories left: {left.map (·.fileName)}"]
+
 /-- Machine roots and their binding files (#252): the local binding file
 next to the manifest, the roots files (`rootsFileName`) from the manifest's
 directory up to the Lake workspace's root, as the root package of a
@@ -550,6 +601,6 @@ def cleanup : TestCase :=
     return none
 
 def suites : List (String × List TestCase) :=
-  [("pinned environments", manifests ++ paths ++ runs ++ provenance ++ machineRoots ++ [cleanup])]
+  [("pinned environments", manifests ++ paths ++ runs ++ provenance ++ frontendOnDisk ++ machineRoots ++ [cleanup])]
 
 end LeanCFrontendTests.PinnedTests
