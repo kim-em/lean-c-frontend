@@ -932,8 +932,11 @@ partial def postfixOps (e0 : Expr) (h0 : Nat) : P Expr := do
   let mut e := e0
   let mut h := h0
   repeat
-    let l ← loc
     let t ← peek
+    -- The location only at a postfix operator: it is a new object.
+    unless t matches .punct .lbracket | .punct .lparen | .punct .dot | .punct .arrow | .punct .inc |
+        .punct .dec do break
+    let l ← loc
     let e' ← match t with
       | .punct .lbracket =>
         advance
@@ -1002,8 +1005,14 @@ partial def typeOrUnary : P (Sum TypeName Expr) := do
   return .inr (← nest unary)
 
 partial def unary : P Expr := do
+  let t ← peek
+  -- The location only at a unary operator: it is a new object.
+  unless t matches .punct .inc | .punct .dec | .punct .amp | .punct .star | .punct .plus |
+      .punct .minus | .punct .tilde | .punct .bang | .punct .ampamp | .kw .sizeof | .kw .alignof |
+      .kw .gnuAlignof | .kw .extension | .kw .real | .kw .imag do
+    return ← postfixExpr
   let l ← loc
-  match ← peek with
+  match t with
   | .punct .inc => advance; let x ← nest unary; return .unary (← fin l) .preInc x
   | .punct .dec => advance; let x ← nest unary; return .unary (← fin l) .preDec x
   | .punct .amp => advance; let x ← nest castExpr; return .unary (← fin l) .addrOf x
@@ -1898,7 +1907,7 @@ partial def statement : P Stmt := nest do
       let as ← attributes (gnuOnly := true)
       let body ← labeledBody
       return .labeled (← fin l) n as body
-    exprStatement
+    exprStatementAt l
   | .kw .case =>
     advance
     let lo ← constExpr
@@ -2020,7 +2029,7 @@ partial def statement : P Stmt := nest do
     if (← atStdAttr) then
       let as ← stdAttrSpec
       return ← attributedStatement as l
-    exprStatement
+    exprStatementAt l
 
 /-- The statement after a label. C17 requires a statement; a declaration
 directly after a label is an error before C23. -/
@@ -2029,8 +2038,10 @@ partial def labeledBody : P Stmt := do
     fail "parse.label-at-end" "a label must be followed by a statement"
   statement
 
-partial def exprStatement : P Stmt := do
-  let l ← loc
+partial def exprStatement : P Stmt := do exprStatementAt (← loc)
+
+/-- An expression statement that starts at `l`, the current token. -/
+partial def exprStatementAt (l : Loc) : P Stmt := do
   let e ← expr
   expectPunct .semi "after expression"
   return .expr (← fin l) #[] (some e)
