@@ -239,10 +239,6 @@ structure EState where
   /-- Those declared in the body of the function being printed (an inline
   definition, or with file-scope asm, `Ctx.literalStrings`). -/
   fenvLocalConsts : Std.HashMap String String := {}
-  /-- The file-scope thread-local `volatile` objects that operations with
-  the `fenvAccess` flag in parameter declarators are stored to
-  (`fenvDeclSink`), by type. -/
-  fenvSinks : Std.HashMap String String := {}
   /-- Per base of `freshGlobal`, the suffix after that of the last name it
   made from it: the candidates before are all in `used`. -/
   nextFresh : Std.HashMap String Nat := {}
@@ -1514,23 +1510,20 @@ partial def fenvSink (e : Expr) : M (String × Bool) := do
 /-- An operation with the `fenvAccess` flag that `fenvSink` would store,
 in a parameter declarator, where a statement expression cannot be: an
 assignment to a file-scope `volatile` object of its type, `(__lcf_fenv_s =
-x)` (`Elab.Fenv.declSinkOf?`), which GCC evaluates too. The object is
-thread-local, so that calls in several threads do not race on it; nothing
-reads it. -/
+x)` (`Elab.Fenv.declSinkOf?`), which GCC evaluates too. Each operation
+has its own object, so that two of them in unsequenced operands do not
+write one object unsequenced, and the object is made with (and declared
+before) the definition that uses it; it is thread-local, so that calls in
+several threads do not race on it. Nothing reads it. -/
 partial def fenvDeclSink (e : Expr) : M (String × Bool) := do
   let c ← read
   let ty := e.ty.unqual
   let vty := ty.withQuals { volatile := true }
-  let key := typeName c vty
-  let name ← match (← get).fenvSinks[key]? with
-    | some n => pure n
-    | none => do
-      let n ← freshGlobal Elab.Fenv.declSinkPrefix
-      let g : GlobalVar :=
-        { name := n, symbol := n, type := vty, linkage := .internal, status := .tentative,
-          threadLocal := true, align := staticAlign c vty.ty, init := none, loc := default }
-      modify fun s => { s with fenvSinks := s.fenvSinks.insert key n, extras := s.extras.push g }
-      pure n
+  let name ← freshGlobal Elab.Fenv.declSinkPrefix
+  let g : GlobalVar :=
+    { name, symbol := name, type := vty, linkage := .internal, status := .tentative,
+      threadLocal := true, align := staticAlign c vty.ty, init := none, loc := default }
+  modify fun s => { s with extras := s.extras.push g }
   let lv : Expr := .mk (.var (.global name none)) vty .lvalue e.loc
   withReader (fun c => { c with fenvSafe := true, fenvParent := 0 }) (pe (.mk (.assign lv e) ty .rvalue e.loc))
 

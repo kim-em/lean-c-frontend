@@ -2218,9 +2218,11 @@ optimisers (`-O1` and up) move and remove operations across calls of
   volatile T __lcf_fenv_rN; __lcf_fenv_rN = x; __lcf_fenv_rN; })`, which GCC
   evaluates; in a parameter's declarator, where a statement expression is
   not allowed, as an assignment to an internal thread-local `volatile`
-  object of its type, one per type, `(__lcf_fenv_sN = x)`, which GCC
-  evaluates too (thread-local, so that calls in several threads do not
-  race on it; nothing reads it).
+  object of its type, one per operation, `(__lcf_fenv_sN = x)`, which GCC
+  evaluates too (one per operation, so that two operations in unsequenced
+  operands do not write one object unsequenced, declared with the
+  definition that uses it; thread-local, so that calls in several threads
+  do not race on it; nothing reads it).
 
 The output then computes what the program does, in every mode, at every
 optimisation level (tests/interp/progs/fenv_round.c and fenv_flags.c, whose

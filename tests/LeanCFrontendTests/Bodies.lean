@@ -814,6 +814,12 @@ def fenvDeclaratorTests : List TestCase :=
   let out := Emit.emitC Target.x86_64_linux Dialect.default p
   let (p2, ds2) := elabC out
   let has (t s : String) : Bool := (t.splitOn s).length > 1
+  let p4 := (elabC ("#pragma STDC FENV_ACCESS ON\nstatic int two(int a, int b) { return a + b; }\n" ++
+    "int k(double d, int a[two(((void)(1.0 / d), 1), ((void)(2.0 / d), 2))], int (*r)[two(1, 1)]) " ++
+    "{ return a != 0; }\nint main(void) { int x[4]; return k(2.0, x, 0) + 4; }\n")).1
+  let out4 := Emit.emitC Target.x86_64_linux Dialect.default p4
+  let runs (q : Program) : List String :=
+    (Interp.run q Target.x86_64_linux {}).observations.toList.map (·.outcome.render)
   [checkEq "no errors" (errorIds ds) [],
    check "the outer bound with a floating-point operation is the declarator's"
      (has out "int a[(m(1, ((int)(d * __lcf_fenv))))]" && !has out "__vla_bound_param1 =") out,
@@ -825,7 +831,13 @@ def fenvDeclaratorTests : List TestCase :=
    checkEq "the output elaborates without errors" (errorIds ds2) [],
    checkEq "to the same declarations and bodies" (Emit.Normal.decls Target.x86_64_linux p2)
      (Emit.Normal.decls Target.x86_64_linux p),
-   checkEq "and is a fixed point" (Emit.emitC Target.x86_64_linux Dialect.default p2) out]
+   checkEq "and is a fixed point" (Emit.emitC Target.x86_64_linux Dialect.default p2) out,
+   -- Two discarded operations in unsequenced arguments: each has its own
+   -- object, so the output does not write one object unsequenced (Codex
+   -- review of #227: it did, `ub unsequenced`, with one object per type).
+   check "two discarded operations in unsequenced operands have objects of their own"
+     (has out4 "__lcf_fenv_s = " && has out4 "__lcf_fenv_s_1 = ") out4,
+   checkEq "and the output runs as the original does" (runs (elabC out4).1) (runs p4)]
 
 /-- The conversions of cast expressions (`fromCast`, #77). -/
 def castFlagTests : List TestCase :=
