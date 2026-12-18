@@ -16,6 +16,11 @@ def lit : Embed.Included := include_c "main.c" using "../c/embed.json"
   let some c := (← getEnv).find? `lit | throwError "no literal"
   logInfo m!"literal-digest {Sha256.hexDigest (toString c.value!).toUTF8}"
 
+-- The manifest's locator (#247), relative to the package root, which the
+-- kernel reduces too.
+#eval show CommandElabM Unit from logInfo m!"manifest-path {lit.manifestPath}"
+example : lit.manifestPath = "c/embed.json" := by decide +kernel
+
 -- The decoded literal equals `elaborateBytes` on the same input.
 #eval show CommandElabM Unit from do
   let dir := (System.FilePath.mk (← getFileName)).parent.getD "."

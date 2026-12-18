@@ -23,11 +23,19 @@ namespace LeanCFrontend.Embed
 
 open Lean Elab Term
 
-/-- What `include_c` gives: the checked program, with its warnings, and
-the record of the pinned environment it was elaborated in. -/
+/-- What `include_c` gives: the checked program, with its warnings, the
+record of the pinned environment it was elaborated in, and where the
+manifest is. -/
 structure Included where
   elaborated : Elaborated
   record : Pinned.Record
+  /-- The manifest's locator (#247): its path relative to the root of the
+  Lake package of the Lean file that elaborated it (`packageRoot`), with
+  `/` between components and no `.` or `..` (`c/M.json`). From it a
+  consumer finds the manifest, whose SHA-256 is `record.manifest`, its
+  expected records (`Pinned.recordPath`: `c/M.records/f.c.json`) and its
+  package roots, and checks every hash. -/
+  manifestPath : String
 
 derive_freeze Included
 
@@ -41,17 +49,64 @@ def sysroot : IO String := do
   | some d => return d.toString
   | none => throw (IO.userError s!"the Lean executable '{app}' is not in a toolchain's bin directory")
 
-/-- Elaborate the primary file `rel` with the manifest at `manifest`
-against its expected record: the value, or the error text. -/
-def includeIO (manifest rel : String) : IO (Except String Included) := do
+/-- The root of the Lake package of the file `file`: the nearest of the
+real directory of `file` and the directories above it with a
+`lakefile.lean` or a `lakefile.toml`. -/
+def packageRoot (file : String) : IO (Except String String) := do
+  let dir ← try pure (← IO.FS.realPath (Pinned.dirName file)).toString
+    catch e => return .error s!"cannot resolve the directory of '{file}': {e}"
+  let mut d? := some dir
+  while h : d?.isSome do
+    let d := d?.get h
+    for ext in ["lean", "toml"] do
+      if ← System.FilePath.pathExists (Pinned.joinDisk d ("lakefile." ++ ext)) then return .ok d
+    d? := Pinned.parentDir? d
+  return .error s!"'{file}' is in no Lake package (no directory above it has a lakefile.lean or lakefile.toml), \
+    so the manifest's location cannot be recorded relative to one"
+
+/-- The locator of the manifest at `manifest` used from the Lean file
+`leanFile` (`Included.manifestPath`): the manifest's real path relative to
+the real path of the file's package root, which must contain it. The
+manifest file itself must not be a symbolic link (#247): `Pinned.load`
+binds its package roots relative to the directory the path names, and its
+expected records are named after the path's last component, so a link in
+another directory or under another name would give the frozen locator
+another manifest context than the one elaborated. (A symbolic link among
+the directories above it is resolved by the system alike for all three.) -/
+def manifestLocator (leanFile manifest : String) : IO (Except String String) := do
+  let root ← match ← packageRoot leanFile with
+    | .ok r => pure r
+    | .error e => return .error e
+  let real ← try pure (← IO.FS.realPath manifest).toString
+    catch e => return .error s!"{manifest}: cannot resolve the manifest: {e}"
+  let viaDir ← try pure (some (Pinned.joinDisk (← IO.FS.realPath (Pinned.dirName manifest)).toString
+      (((manifest.splitOn "/").getLast?).getD manifest)))
+    catch _ => pure none
+  unless viaDir == some real do
+    return .error s!"{manifest}: the manifest is a symbolic link (to '{real}'); name the manifest file itself after `using`, \
+      since its package roots and expected records are found from the path that names it"
+  let pre := if root.endsWith "/" then root else root ++ "/"
+  unless real.startsWith pre do
+    return .error s!"{manifest}: the manifest ('{real}') is not in the Lake package of the Lean file ('{root}'), \
+      so its location cannot be recorded relative to the package"
+  return .ok (real.drop pre.length).toString
+
+/-- Elaborate the primary file `rel` with the manifest `man` (relative to
+the directory of the Lean file `leanFile`) against its expected record:
+the value, or the error text. -/
+def includeIO (leanFile man rel : String) : IO (Except String Included) := do
+  let manifest := (System.FilePath.mk (Pinned.dirName leanFile) / man).toString
   let l ← match ← Pinned.load manifest (some (← sysroot)) with
     | .ok l => pure l
+    | .error e => return .error e
+  let manifestPath ← match ← manifestLocator leanFile manifest with
+    | .ok p => pure p
     | .error e => return .error e
   let expected ← match ← Pinned.readExpected l rel with
     | .ok r => pure r
     | .error e => return .error e
   match ← Pinned.checked l rel expected with
-  | .ok (e, r) => return .ok { elaborated := e, record := r.record }
+  | .ok (e, r) => return .ok { elaborated := e, record := r.record, manifestPath }
   | .error ds => return .error ("\n".intercalate (ds.toList.map (·.render)))
 
 /-- `include_c "f.c" using "m.json"`. -/
@@ -60,9 +115,7 @@ syntax (name := includeC) "include_c " str " using " str : term
 @[term_elab includeC] def elabIncludeC : TermElab := fun stx _ => do
   let some rel := stx[1].isStrLit? | throwUnsupportedSyntax
   let some man := stx[3].isStrLit? | throwUnsupportedSyntax
-  let dir := (System.FilePath.mk (← getFileName)).parent.getD "."
-  let manifest := (dir / man).toString
-  match ← includeIO manifest rel with
+  match ← includeIO (← getFileName) man rel with
   | .ok v => return freezeLit v
   | .error e => throwError "include_c: {e}"
 

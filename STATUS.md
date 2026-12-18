@@ -905,6 +905,56 @@ requirement `hardwarefloat`).
   (the `l` forms where `long double` values are accepted), with both
   preprocessors. `Ast.mathBuiltin?` and `Ast.mathBuiltinNames` give the
   spellings.
+- **The manifest's locator in `include_c`'s value** (#247; no change to the
+  manifest or the record, whose digests stay valid; the literal of every
+  `include_c` changes). `Embed.Included` has a third field, `manifestPath :
+  String`: the manifest's path relative to the root of the Lake package of
+  the Lean file (`Embed.packageRoot`, `Embed.manifestLocator`; real paths,
+  `/`-separated, normalized), so a consumer goes from the constant to the
+  manifest, its records and its roots. New errors of `include_c`: a
+  manifest outside the Lean file's package, a Lean file in no Lake
+  package (no `lakefile.lean` or `lakefile.toml` above it), and a manifest
+  file that is a symbolic link. `lean-cfront-embed check` hashes each
+  manifest's locator too, so its digest (the lakefile pattern's trace)
+  changes when a symbolic link above the manifest is retargeted; the
+  digests of earlier commits' `check` differ.
+  `Embed.includeIO` now takes the Lean file, the manifest as written
+  after `using`, and the primary file. docs/INTERFACE.md, *`include_c`*.
+- **The frontend root on the disk** (#248; no change to the manifest or
+  the record). `lean-cfront-embed headers --out DIR` writes the files of
+  the root `frontend` into an empty directory and prints their SHA-256s,
+  which are those of a record's reads of `frontend/N`
+  (`Pinned.frontendHeaders`, `Pinned.writeFrontendHeaders`), so a consumer
+  materialises exactly those bytes, checks them against the record and
+  runs a C compiler with `-nostdinc` against them, in the manifest's
+  search order, with `CPATH` and `C_INCLUDE_PATH` unset. The directory is
+  staged privately and published by one rename, which fails on a
+  directory that another writer has filled; every file is flushed and
+  read back before its digest is printed. docs/INTERFACE.md, *The
+  frontend root on the disk*.
+- **The frontend's header directory is exclusive** (#243; no AST, record
+  or manifest change). The built-in preprocessor finds only the bundled
+  headers in `Env.frontendIncludeDir`, by their names (`Env.frontendPath?`;
+  `dir/./stddef.h` is the bundled `stddef.h`), and `elaborateIO`,
+  `elaborateBytesIO` and the CLI's built-in route never read a file there
+  from the disk (`Env.onDisk`, and `Env.onDiskIO`, which also refuses a
+  path that reaches the directory through another spelling or a symbolic
+  link, by its real path; `InternalCpp.ioHost` has a new argument,
+  `onDisk : String → IO Bool`, default every path), so a file placed in
+  the cache directory is never included. `Headers.materialiseIn` writes its temporary files in
+  a sibling directory (`Headers.tmpDirOf`) and fails, naming them, when
+  the directory has any entry other than the headers as regular files
+  (`Headers.strangers`): the probe, and so every compile through
+  `lean-cfront`, then fails with `cpp.probe` until they are removed; each
+  run of the external preprocessor checks the directory again before and
+  after the host compiler runs (`Headers.validate`,
+  `ExternalCpp.frontendHeadersCheck`), with the new diagnostic
+  `cpp.frontend-headers`, so a reused `CheckedEnv` never searches a file
+  added after its probe. The temporary directory of a directory spelled
+  with a trailing slash is its sibling (`Headers.tmpDirOf`). A
+  stale `host/` from an older layout is such an entry. A header that is a
+  symbolic link is replaced by the file. docs/PREPROCESSING.md, *The
+  frontend's headers*.
 - **Kernel reduction of frozen programs** (#253; in place in version 1,
   from the commit that fixes #253). `decide +kernel` now decides
   properties of a literal of `include_c` (or `Embed.freezeLit`), with no

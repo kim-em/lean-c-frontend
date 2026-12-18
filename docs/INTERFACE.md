@@ -116,7 +116,17 @@ path it forms: the directory, `/` and the name as written (or the name
 alone, for an absolute name, a `-include` file and a file in the
 including file's directory). It finds the frontend's own headers in
 memory under `frontendIncludeDir`, and every other file in `files`;
-nothing else exists. The frontend's headers wrap the compiler's and the C
+nothing else exists. The directory `frontendIncludeDir` is exclusive
+(#243): a path in it names a bundled header by its name (with `.` and
+empty components dropped and `..` taken back, so `dir/./stddef.h` is the
+bundled `stddef.h`, with `dir/stddef.h` as its canonical name) or nothing,
+and `elaborateIO` and `elaborateBytesIO` never look for it on the disk,
+nor for a path that reaches that directory by another spelling (a
+relative search directory, a symbolic link): before a file is read from
+the disk, the real path of the path, or of its nearest ancestor that
+exists, must be outside the directory's real path (`Env.onDiskIO`). So a
+file placed in that directory on the disk (`site-length.h`, or a `host/`
+of an older layout) is never found. The frontend's headers wrap the compiler's and the C
 library's (`#include_next`), so the compiler's own header directory (with
 `stddef.h`, `stdarg.h`, `float.h`, `limits.h`, `stdatomic.h`) belongs on
 the list.
@@ -477,6 +487,57 @@ resource), with `OP` the directive or operator (`#include`,
 its logical path, and `elaborateBytes` on it, with `Run.source` and
 `Run.file`, gives `Run.result`.
 
+**The frontend root on the disk** (#248). The root `frontend` has no
+directory: its files are the frontend's headers, served from memory
+(`Pinned.frontendHeaders`: each name in the root and its bytes, which
+`Headers.headers` gives as text). So that a C compiler compiles exactly
+the header bytes that the pinned environment elaborated, and not its own,
+
+    lake exe lean-cfront-embed headers --out DIR
+
+writes them into `DIR`, which must not exist or be empty (so it then holds
+them alone), and prints one line per file, `SHA-256  NAME`, as `sha256sum`
+does (`Pinned.writeFrontendHeaders` from Lean). The files are written and
+flushed in a private sibling directory, which one rename then publishes as
+`DIR`; the rename fails if another writer has filled `DIR` meanwhile, so
+`DIR` is never seen partly written and of two concurrent commands only
+one succeeds. The digests printed are those of the files read back from
+`DIR`. A record's read of
+`frontend/N` has the SHA-256 of the file `DIR/N'`, with `N'` the
+normalized `N` (`frontend/./stddef.h` is `stddef.h`), so a consumer checks
+each against the record, and runs the compiler with `-nostdinc` and the
+manifest's search list in order, `DIR` in the place of `frontend` (as
+`-isystem`), each other root's directory for the others (`-I` for a user
+root, `-isystem` for a system root; a compiler searches every `-I` before
+every `-isystem`, so this keeps the manifest's order when its user roots
+come before its system roots, as in the example above), with the
+environment variables `CPATH` and `C_INCLUDE_PATH` (and
+`CPLUS_INCLUDE_PATH`, `OBJC_INCLUDE_PATH`) unset: `-nostdinc` drops the
+compiler's default directories but not those, which GCC and Clang add to
+the search list (`CPATH` before the `-isystem` directories), so they would
+search directories the record does not have, and could shadow the
+frontend's headers:
+
+    env -u CPATH -u C_INCLUDE_PATH -u CPLUS_INCLUDE_PATH -u OBJC_INCLUDE_PATH \
+      clang -nostdinc -isystem DIR -isystem "$SYSROOT/include/clang" -c src/f.c
+
+The compiler's headers are then in the trusted base only through the
+roots that the manifest names, whose files the record hashes too. The
+pinned environment resolves a path in the root `frontend` lexically
+(`frontend/sub/../stddef.h` is `stddef.h`, whether or not a directory
+`sub` exists), while a compiler resolves the same spelling in `DIR` on the
+disk, where `DIR` holds the headers alone, flat, and no directory: so a
+spelling that passes through a directory (`<sub/../stddef.h>`) is found
+by the frontend and not by the compiler, which then fails to compile the
+unit. That is the one difference, and it fails closed: since `DIR` holds
+nothing else, every spelling the compiler does resolve in `DIR` names the
+bundled header the frontend read, with the record's digest. Write such
+includes without `..` through a directory. `tests/embed/run.sh`
+compiles a unit that includes `<stddef.h>`, `<stdarg.h>`, `<float.h>` and
+`<limits.h>` with the Clang of the Lean toolchain this way, against the
+root `clang` (`"toolchain":"include/clang"`), and checks that Clang's
+dependency list is the set of files the record read.
+
 **Provenance.** Each declaration of an object or function records its
 provenance (`DeclLoc.provenance`, docs/AST.md, *Declaration provenance*,
 #194): the SHA-256 of the file read at its identifier's expansion site,
@@ -515,8 +576,23 @@ elaborates the primary file `f.c` (in the source root) with the manifest
 roots bound under the running Lean's sysroot (the directory above its
 executable's, not the `lean` on the `PATH` or `LEAN_SYSROOT`), with
 `Pinned.checked`, and gives a literal of type `Embed.Included`: `elaborated
-: Elaborated` (the checked program and its warnings) and `record :
-Pinned.Record`. Its errors are the diagnostics above. The literal is the
+: Elaborated` (the checked program and its warnings), `record :
+Pinned.Record` and `manifestPath : String`, the manifest's locator (#247):
+its real path relative to the real path of the root of the Lean file's
+Lake package (the nearest directory, from the file's, with a
+`lakefile.lean` or `lakefile.toml`), `/`-separated, with no `.` or `..`
+(`c/M.json`, however `using` spells it). So from the constant alone a
+consumer (a Lake facet that compiles the unit, say) finds the manifest in
+the module's package, checks it against `record.manifest`, finds the
+expected record (`Pinned.recordPath`, `c/M.records/f.c.json`) and the
+package roots, and checks every hash. A manifest outside the Lean file's
+package, and a Lean file in no Lake package, are errors of `include_c`,
+since their location would depend on the checkout; so is a manifest named
+through a symbolic link to it (`using "c/alias.json"`), since its package
+roots and expected records are found from the path that names it, and
+the locator would name another file (a symbolic link among the
+directories above it is fine: the system resolves it alike for all). Its errors are the
+diagnostics above. The literal is the
 freeze of the value (`LeanCFrontendEmbed/Freeze.lean`, `Embed.freezeLit`): a
 `let` for each distinct type, in the order the freeze first meets it, each
 built from earlier ones, around the value's literal, which refers to its
@@ -645,8 +721,11 @@ lookup (misses included), every canonical identity, the raw bytes of
 every recorded file (SHA-256, no newline normalization) and every query
 (recomputing its answer), with the path errors that gives (a recorded
 miss that has become a symbolic link out of every root), and prints a
-SHA-256 over the manifests' bytes, the records' bytes and the
-observations. Lake mixes a library's `extraDepTargets` traces into each of
+SHA-256 over the manifests' bytes, each manifest's locator (the path
+relative to its package's root that `include_c` freezes, #247: no
+absolute path, so the digest is the same in every checkout, and
+retargeting a symbolic link above the manifest to an identical copy
+changes it), the records' bytes and the observations. Lake mixes a library's `extraDepTargets` traces into each of
 its modules' traces, which key both the build directory and the artifact
 cache: so the manifest, the expected records and every recorded file are
 inputs of the module, and a drift (a header that shadows another, added

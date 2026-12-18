@@ -1,0 +1,26 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import LeanCFrontend
+
+/-! tests/embed/run.sh, section 6 (#243): one probed environment reused for
+several runs of the external preprocessor, with a file added to the
+frontend's header directory after the probe. The source file is
+`$CFRONTEND_TEST_SOURCE`; run with `lake lean`. -/
+
+open LeanCFrontend
+
+#eval show IO Unit from do
+  let some src ← IO.getEnv "CFRONTEND_TEST_SOURCE" | throw (IO.userError "no source")
+  let .ok checked ← ExternalCpp.probeChecked {} | throw (IO.userError "probe failed")
+  let dir := checked.env.frontendIncludeDir
+  let r1 ← ExternalCpp.run checked {} src
+  IO.FS.writeFile (System.FilePath.mk dir / "site-length.h") "#define SITE sizeof __FILE__\n"
+  let r2 ← ExternalCpp.run checked {} src
+  IO.FS.removeFile (System.FilePath.mk dir / "site-length.h")
+  let r3 ← ExternalCpp.run checked {} src
+  let ids (r : ExternalCpp.Result) := r.diagnostics.toList.map (·.id)
+  IO.println s!"before {r1.ok} {ids r1}"
+  IO.println s!"added {r2.ok} {ids r2}"
+  IO.println s!"removed {r3.ok} {ids r3}"

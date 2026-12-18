@@ -169,7 +169,7 @@ it, with the same bytes and file name, gives the same result. -/
 def typeSourceBytesIO (env : Env) (source : ByteArray) (file : String := "<input>") :
     IO (Except (Array Diagnostic) Typed × Env) := do
   let record ← IO.mkRef ({} : InternalCpp.Recorded)
-  let r ← typeSourceBytesWith (InternalCpp.ioHost env.lookup (some record)) env source file
+  let r ← typeSourceBytesWith (InternalCpp.ioHost env.lookup (some record) (onDisk := env.onDiskIO)) env source file
   let read := (← record.get).toFiles
   return (r, { env with files := read.fold (init := env.files) fun m p e => m.insert p e })
 

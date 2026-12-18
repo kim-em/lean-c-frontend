@@ -771,6 +771,60 @@ def frontendFile (n : String) : Option ByteArray :=
 
 end Loaded
 
+/-! ## The frontend root on the disk -/
+
+/-- The files of the root `frontend`, as the pinned host serves them: each
+bundled header's name in the root and its bytes (`Headers.headers`, in
+UTF-8), sorted by name. A record's read of `frontend/N` (with `N`
+normalized: `frontend/./stddef.h` is `stddef.h`) has the SHA-256 of the
+bytes of `N` here. -/
+def frontendHeaders : Array (String × ByteArray) :=
+  ((Headers.headers.map fun (n, t) => (n, t.toUTF8)).toArray).qsort (·.1 < ·.1)
+
+/-- Write the files of the root `frontend` (`frontendHeaders`) into the
+directory `dir`, which must not exist or be empty, so that it then holds
+exactly them (#248): a C compiler run with `-nostdinc` and this directory
+where the manifest's search list has `frontend` compiles the bytes that
+the pinned environment elaborated. The files are written, and each handle
+flushed (a write error is an error), in a private sibling directory made
+by exclusive creation (`.NAME.tmp-PID-RANDOM`), which is then renamed to
+`dir`: the rename replaces a missing or empty `dir` and fails on one that
+another writer has filled meanwhile, so `dir` is never seen partly
+written, and of two concurrent calls only one succeeds. Returns each
+file's name and the SHA-256 of its bytes as read back from `dir` (an
+error if they are not the frontend's), as a record's read events of the
+root have them. -/
+def writeFrontendHeaders (dir : String) : IO (Except String (Array (String × String))) := do
+  let d := if dir.all (· == '/') then dir else (dir.dropEndWhile (· == '/')).toString
+  let notEmpty := s!"the directory '{dir}' is not empty: the frontend's headers are written into an empty one, which then holds them alone"
+  try
+    if ← System.FilePath.pathExists d then
+      unless ← System.FilePath.isDir d do return .error s!"'{dir}' is not a directory"
+      unless (← System.FilePath.readDir d).isEmpty do return .error notEmpty
+    let parent := dirName d
+    let base := ((d.splitOn "/").getLast?).getD d
+    IO.FS.createDirAll parent
+    let stage := joinDisk parent s!".{base}.tmp-{← Headers.uniqueSuffix}"
+    IO.FS.createDir stage
+    try
+      for (n, b) in frontendHeaders do
+        IO.FS.withFile (joinDisk stage n) .write fun h => do
+          h.write b
+          h.flush
+      IO.FS.rename stage d
+    catch e =>
+      try IO.FS.removeDirAll stage catch _ => pure ()
+      if ← System.FilePath.isDir d then
+        unless (← System.FilePath.readDir d).isEmpty do return .error notEmpty
+      throw e
+    let mut out := #[]
+    for (n, b) in frontendHeaders do
+      let b' ← IO.FS.readBinFile (joinDisk d n)
+      unless b' == b do return .error s!"'{joinDisk d n}' does not have the frontend's bytes after it was written"
+      out := out.push (n, Sha256.hexDigest b')
+    return .ok out
+  catch e => return .error s!"cannot write the frontend's headers into '{dir}': {e}"
+
 /-- The state of a pinned run: the observations, the files found (for the
 environment it returns) and the errors. -/
 structure RunState where

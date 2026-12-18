@@ -20,7 +20,8 @@
 #     sysroot); and the consumer builds as a dependency of another package
 #     (the lakefile's check runs in the consumer's directory); a file of
 #     shared types (chains of typedefs 2^40 nodes deep as trees) freezes
-#     to a literal of linear size, each distinct type once;
+#     to a literal of linear size, each distinct type once; the literal
+#     has the manifest's locator relative to the package root (#247);
 #  3. a changed byte of a header, changed line endings, and a file added
 #     earlier in the search list are each reported with that file's name,
 #     on the build after the change and on a second incremental build;
@@ -41,19 +42,37 @@
 #     gone and with CFRONTEND_ROOTS binding the root elsewhere, and report
 #     the drift after rebinding to another header; each build after
 #     undoing the change succeeds. The suite runs with CFRONTEND_ROOTS
-#     empty.
+#     empty;
+#  6. the frontend's header cache is exclusive (#243): with a file placed in
+#     it (site-length.h), every compile through lean-cfront, with either
+#     preprocessor, fails naming the file, and after its removal the
+#     include is not found (the built-in route never reads the directory);
+#     with one probed environment, a file added after the probe is refused
+#     by the next run of the external preprocessor (cpp.frontend-headers);
+#  7. the frontend root's headers on the disk (#248): `headers --out DIR`
+#     writes them, into an empty directory only, with the digests that a
+#     record's reads of the root have; the pinned Clang of the Lean
+#     toolchain, with -nostdinc and the manifest's search list (DIR for
+#     the root frontend, the toolchain's include/clang after it), compiles
+#     the unit, with CPATH and C_INCLUDE_PATH cleared (set here to a
+#     directory whose <stddef.h> fails), reading exactly the files the record read (its dependency
+#     list, mapped to logical paths); with Clang's own headers in place of
+#     the frontend's, it does not (FLT_ROUNDS is not a constant there).
+#  8. `check`'s digest has each manifest's locator (#247): it changes
+#     when a symbolic link above the manifest is retargeted to an identical
+#     copy, and is the same in two checkouts at different paths.
 # Every check runs: the suite fails unless all $EXPECTED pass.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 FIX="$ROOT/tests/embed/fixture"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-fail=0; pass=0; EXPECTED=35
+fail=0; pass=0; EXPECTED=48
 export CFRONTEND_ROOTS=
 ok() { pass=$((pass+1)); }
 bad() { echo "FAIL $*"; fail=1; }
 
-(cd "$ROOT" && lake build lean-cfront-embed LeanCFrontendEmbed > "$WORK/build.log" 2>&1) ||
+(cd "$ROOT" && lake build lean-cfront lean-cfront-embed LeanCFrontendEmbed > "$WORK/build.log" 2>&1) ||
   { tail -20 "$WORK/build.log"; echo "FAIL building lean-cfront-embed"; exit 1; }
 EXE="$ROOT/.lake/build/bin/lean-cfront-embed"
 SYSROOT="$(cd "$ROOT" && lake env printenv LEAN_SYSROOT)"
@@ -115,6 +134,9 @@ grep -q "provenance-frozen true" "$WORK/a2.log" && ok || bad "the literal lacks 
 grep -q "kernel-decided true" "$WORK/a2.log" && ok || bad "decide +kernel on the literal (WellTyped) failed or used another axiom"
 [ "$(digest "$WORK/b2.log")" = "$da" ] && ok || bad "the literals of the two checkouts differ"
 grep -q "decoded-equals true" "$WORK/b2.log" && ok || bad "the decoded literal differs from elaborateBytes in b"
+# The manifest's locator (#247), relative to each checkout's package root.
+grep -q "manifest-path c/embed.json" "$WORK/a2.log" && grep -q "manifest-path c/embed.json" "$WORK/b2.log" && ok ||
+  bad "the literal's manifest locator is not c/embed.json in both checkouts"
 # Shared types: each distinct type once in the literal (2 x 40 typedefs of
 # chains 2^40 nodes deep as trees): a few hundred thousand characters.
 # (lean on the module: a build that restores it from the artifact cache
@@ -270,6 +292,133 @@ elif grep "pinned.drift" "$WORK/t5.log" | grep -q "fixmach/m.h"; then ok
 else bad "rebinding to another header: $(grep -i error "$WORK/t5.log" | head -3)"; fi
 roots "$T/cfrontend-roots.local.json" ../machine-b/include
 top_build "$WORK/t6.log" && ok || { bad "the build after rebinding back"; grep -i error "$WORK/t6.log" | head -3; }
+
+# 6. The header cache (#243), in a cache home of the suite's own.
+CF="$ROOT/.lake/build/bin/lean-cfront"
+printf '#include <site-length.h>\nint n = SITE;\n' > "$WORK/site.c"
+XDG_CACHE_HOME="$WORK/xdg" "$CF" "$WORK/site.c" > /dev/null 2>&1
+hdir=$(ls -d "$WORK"/xdg/cfrontend/include-* 2> /dev/null | grep -v '\.tmp$' | head -1)
+if [ -d "$hdir" ]; then
+  echo '#define SITE sizeof __FILE__' > "$hdir/site-length.h"
+  for cpp in internal external; do
+    if XDG_CACHE_HOME="$WORK/xdg" "$CF" --cpp=$cpp "$WORK/site.c" > "$WORK/site.log" 2>&1; then
+      bad "a file placed in the header cache is included (--cpp=$cpp)"
+    elif grep -q "cpp.probe" "$WORK/site.log" && grep -q "'site-length.h'" "$WORK/site.log"; then ok
+    else bad "a file placed in the header cache (--cpp=$cpp): $(cat "$WORK/site.log")"; fi
+  done
+  rm "$hdir/site-length.h"
+  if XDG_CACHE_HOME="$WORK/xdg" "$CF" --cpp=internal "$WORK/site.c" > "$WORK/site.log" 2>&1; then
+    bad "site-length.h is found after its removal"
+  elif grep -q "cpp.include-not-found" "$WORK/site.log"; then ok
+  else bad "after the removal: $(cat "$WORK/site.log")"; fi
+  # One probed environment, several runs: a file added after the probe is
+  # refused by the next run (cpp.frontend-headers), not found.
+  printf '#include <stddef.h>\nint n;\n' > "$WORK/plain.c"
+  cp "$FIX/HeaderRun.lean.in" "$WORK/HeaderRun.lean"
+  t=$(mktemp -d)
+  (cd "$ROOT" && XDG_CACHE_HOME="$WORK/xdg" CFRONTEND_TEST_SOURCE="$WORK/plain.c" TMPDIR="$t" lake lean "$WORK/HeaderRun.lean") > "$WORK/hrun.log" 2>&1
+  rm -rf "$t"
+  if grep -qx "before true \[\]" "$WORK/hrun.log" && grep -qx "added false \[cpp.frontend-headers\]" "$WORK/hrun.log" &&
+     grep -qx "removed true \[\]" "$WORK/hrun.log"; then ok
+  else bad "a file added after the probe: $(cat "$WORK/hrun.log")"; fi
+else bad "no header cache directory in $WORK/xdg"; fi
+
+# 7. The frontend root on the disk (#248), with the pinned Clang.
+H="$WORK/hdr"
+mkdir -p "$H/c/src"
+cat > "$H/c/h.json" <<'EOF'
+{"format":"cfrontend/manifest","version":1,"target":"x86_64-linux","dialect":"gnu17",
+ "roots":[{"name":"src","package":"src","search":false},{"name":"frontend"},
+          {"name":"clang","system":true,"toolchain":"include/clang"}],
+ "source":"src"}
+EOF
+cat > "$H/c/src/unit.c" <<'EOF'
+#include <stddef.h>
+#include <stdarg.h>
+#include <float.h>
+#include <limits.h>
+_Static_assert(FLT_ROUNDS == 1, "the frontend's float.h");
+size_t sum(int n, ...) {
+  va_list ap; va_start(ap, n);
+  size_t s = 0;
+  for (int i = 0; i < n; i++) s += (size_t)va_arg(ap, int);
+  va_end(ap);
+  return s + CHAR_BIT + offsetof(struct { char c; int i; }, i);
+}
+EOF
+(cd "$H" && "$EXE" update --sysroot "$SYSROOT" c/h.json unit.c > /dev/null) || bad "update of the unit of section 7"
+(cd "$H" && "$EXE" headers --out fe > "$WORK/sums") || bad "headers --out"
+CLANG="$SYSROOT/bin/clang"
+# CPATH and C_INCLUDE_PATH reach the compiler despite -nostdinc, so the
+# command clears them; here they name a directory whose <stddef.h> fails.
+mkdir -p "$WORK/shadow"
+echo '#error "an ambient include path reached the compiler"' > "$WORK/shadow/stddef.h"
+export CPATH="$WORK/shadow" C_INCLUDE_PATH="$WORK/shadow"
+cc_pinned() { env -u CPATH -u C_INCLUDE_PATH -u CPLUS_INCLUDE_PATH -u OBJC_INCLUDE_PATH "$CLANG" "$@"; }
+if [ -x "$CLANG" ]; then
+  # The digests: those printed are the files', and each read of the root
+  # in the record has its file's.
+  (cd "$H/fe" && sha256sum -c --quiet "$WORK/sums") && ok || bad "the digests printed are not the files'"
+  python3 -I - "$H/c/h.records/unit.c.json" "$H/fe" <<'PY' && ok || bad "the record's reads of the root differ from the files written"
+import hashlib, json, os, posixpath, sys
+rec = json.load(open(sys.argv[1]))
+reads = [e for e in rec["events"] if "read" in e and e["read"].startswith("frontend/")]
+assert reads, "no read of the root"
+for e in reads:
+    n = posixpath.normpath(e["read"][len("frontend/"):])
+    with open(os.path.join(sys.argv[2], n), "rb") as f:
+        assert hashlib.sha256(f.read()).hexdigest() == e["sha256"], n
+PY
+  if (cd "$H" && cc_pinned -std=gnu17 -nostdinc -isystem fe -isystem "$SYSROOT/include/clang" \
+        -c c/src/unit.c -o unit.o -MD -MF unit.d 2> "$WORK/clang.log"); then ok
+  else bad "the pinned Clang on the materialised headers"; cat "$WORK/clang.log"; fi
+  # Clang's dependency list, as logical paths, is the set of files the
+  # record read.
+  python3 -I - "$H/c/h.records/unit.c.json" "$H/unit.d" "$SYSROOT/include/clang" <<'PY' && ok || bad "Clang read other files than the record"
+import json, posixpath, sys
+rec = json.load(open(sys.argv[1]))
+want = {posixpath.normpath(e["read"]) for e in rec["events"] if "read" in e}
+deps = open(sys.argv[2]).read().replace("\\\n", " ").split(":", 1)[1].split()
+roots = [("fe/", "frontend/"), (sys.argv[3].rstrip("/") + "/", "clang/"), ("c/src/", "src/")]
+got = set()
+for d in deps:
+    for pre, root in roots:
+        if d.startswith(pre):
+            got.add(root + d[len(pre):])
+            break
+    else:
+        sys.exit("a file in no root: " + d)
+if got != want:
+    sys.exit("only clang: %s; only the record: %s" % (sorted(got - want), sorted(want - got)))
+PY
+  if (cd "$H" && cc_pinned -std=gnu17 -nostdinc -isystem "$SYSROOT/include/clang" \
+        -c c/src/unit.c -o other.o > /dev/null 2>&1); then
+    bad "the unit compiles with Clang's own headers in place of the frontend's"
+  else ok; fi
+else bad "no Clang in the Lean toolchain ($CLANG)"; fi
+unset CPATH C_INCLUDE_PATH
+mkdir -p "$WORK/nonempty"; touch "$WORK/nonempty/x.h"
+if "$EXE" headers --out "$WORK/nonempty" > /dev/null 2>&1; then bad "headers --out into a nonempty directory"
+else ok; fi
+
+# 8. The manifest's locator in `check`'s digest (#247): retargeting a
+# symbolic link above the manifest to an identical copy changes the digest,
+# which is the same in two checkouts at different paths.
+L="$WORK/loc/pkg"
+mkdir -p "$L/c1/src"
+touch "$L/lakefile.toml"
+printf '{"format":"cfrontend/manifest","version":1,"target":"x86_64-linux","dialect":"gnu17","roots":[{"name":"src","package":"src","search":false},{"name":"frontend"}],"source":"src"}\n' > "$L/c1/m.json"
+echo 'int f;' > "$L/c1/src/f.c"
+(cd "$L" && "$EXE" update c1/m.json f.c > /dev/null) || bad "update of the locator's package"
+cp -r "$L/c1" "$L/c2"
+ln -s c1 "$L/c"
+d1=$(cd "$L" && "$EXE" check c/m.json 2> /dev/null)
+cp -a "$WORK/loc" "$WORK/loc-elsewhere"
+d1b=$(cd "$WORK/loc-elsewhere/pkg" && "$EXE" check c/m.json 2> /dev/null)
+ln -sfn c2 "$L/c"
+d2=$(cd "$L" && "$EXE" check c/m.json 2> /dev/null)
+[ -n "$d1" ] && [ "$d1" = "$d1b" ] && ok || bad "check's digest differs between two checkouts ('$d1', '$d1b')"
+[ -n "$d2" ] && [ "$d1" != "$d2" ] && ok || bad "retargeting the manifest's directory leaves check's digest unchanged"
 
 if [ $fail = 0 ] && [ "$pass" -ne "$EXPECTED" ]; then
   bad "$pass checks passed, of $EXPECTED"

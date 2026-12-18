@@ -787,24 +787,81 @@ def uniqueSuffix : IO String := do
     s ++ (if h.length < 2 then "0" ++ h else h)
   return s!"{← IO.Process.getPID}-{hex}"
 
+/-- The directory of the temporary files of `materialiseIn dir`: a sibling
+of `dir` (`dir.tmp`), so that `dir` never holds anything but the headers,
+even while they are written. -/
+def tmpDirOf (dir : System.FilePath) : System.FilePath :=
+  -- Without its trailing slashes, `d/` is `d`, whose sibling is `d.tmp`.
+  let s := dir.toString
+  let s := if s.all (· == '/') then s else (s.dropEndWhile (· == '/')).toString
+  System.FilePath.mk (s ++ ".tmp")
+
+/-- The entries of `dir` that are not the headers, as regular files of
+their names (none for a directory that holds the headers alone): another
+file, a directory (`host/`, of an older layout), a symbolic link, even to
+the right text. -/
+def strangers (dir : System.FilePath) : IO (Array String) := do
+  let mut out := #[]
+  for e in ← dir.readDir do
+    let md ← try some <$> e.path.symlinkMetadata catch _ => pure none
+    unless headers.any (·.1 == e.fileName) && md.map (·.type) == some .file do
+      out := out.push e.fileName
+  return out.qsort (· < ·)
+
 /-- Write the headers into `dir`, unless they are already there with the
-right text, and return the directory. Each file is written under a
-temporary name of its own (`uniqueSuffix`) and then renamed, so concurrent
-calls, in one process or in several, never see a partial file and never
-rename each other's temporary file. -/
+right text, and return the directory, which must then hold nothing else
+(#243): the external preprocessor searches it as a system directory, so a
+file placed there (`site-length.h`) would be found by `#include
+<site-length.h>`. An entry that is not one of the headers, as a regular
+file, is an error naming it, which tells to remove it; a header that is a
+symbolic link is replaced by the file. Each file is written under a
+temporary name of its own (`uniqueSuffix`), in the sibling directory
+`tmpDirOf dir`, and then renamed into `dir`, so concurrent calls, in one
+process or in several, never see a partial file, never rename each other's
+temporary file, and never see a temporary file in `dir`. (The built-in
+preprocessor serves the headers from memory and never reads this
+directory: `Env.frontendPath?`.) -/
 def materialiseIn (dir : System.FilePath) : IO (Except String String) := do
   try
     IO.FS.createDirAll dir
+    let tmpDir := tmpDirOf dir
+    IO.FS.createDirAll tmpDir
     for (name, text) in headers do
       let path := dir / name
-      let current ← try some <$> IO.FS.readFile path catch _ => pure none
+      let isFile ← try pure ((← path.symlinkMetadata).type == .file) catch _ => pure false
+      let current ← if isFile then try some <$> IO.FS.readFile path catch _ => pure none else pure none
       if current != some text then
-        let tmp := dir / s!"{name}.tmp-{← uniqueSuffix}"
+        let tmp := tmpDir / s!"{name}.tmp-{← uniqueSuffix}"
         IO.FS.writeFile tmp text
         IO.FS.rename tmp path
+    let extra ← strangers dir
+    unless extra.isEmpty do
+      return .error s!"the directory of the frontend's own headers '{dir}' must hold them alone, \
+        but it also has {", ".intercalate (extra.toList.map (s!"'{·}'"))}, which the external \
+        preprocessor would find; remove {if extra.size == 1 then "it" else "them"}"
     return .ok dir.toString
   catch e =>
     return .error s!"cannot write the frontend's own headers into '{dir}': {e}"
+
+/-- Why the directory `dir` is not exactly the headers, if it is not: an
+entry that is not one of them as a regular file (`strangers`), or a header
+whose bytes differ. Nothing is written. The external preprocessor checks
+it before and after each run of the host compiler (`ExternalCpp.run`), so
+that a file added after the probe, by another process, is refused rather
+than found. -/
+def validate (dir : String) : IO (Option String) := do
+  try
+    let extra ← strangers dir
+    unless extra.isEmpty do
+      return some s!"the directory of the frontend's own headers '{dir}' must hold them alone, \
+        but it now also has {", ".intercalate (extra.toList.map (s!"'{·}'"))}, which the external \
+        preprocessor would find; remove {if extra.size == 1 then "it" else "them"}"
+    for (name, text) in headers do
+      let b ← try some <$> IO.FS.readBinFile (System.FilePath.mk dir / name) catch _ => pure none
+      unless b == some text.toUTF8 do
+        return some s!"the frontend's header '{name}' in '{dir}' is missing or has other bytes than the frontend's"
+    return none
+  catch e => return some s!"cannot check the directory of the frontend's own headers '{dir}': {e}"
 
 /-- Write the headers into `directory` (see `materialiseIn`). -/
 def materialise : IO (Except String String) := do

@@ -17,13 +17,21 @@ in Lean*):
 * `lean-cfront-embed check [--sysroot DIR] MANIFEST...` replays every expected record of
   each manifest against the disk (every lookup, misses included, and the
   raw bytes of every file read, every query with its answer), and prints
-  one line, a SHA-256 over the manifests, the records, what the replay
+  one line, a SHA-256 over the manifests, their locators (#247), the records, what the replay
   observed and the paths it found that the pinned environment refuses. The lakefile
   pattern makes that line the trace of a target that the modules using
   `include_c` depend on, so a drift (a changed byte, a file added earlier
   in the search list) changes the trace and refuses the module's reuse,
   from the build directory or from Lake's artifact cache. A drift is also
   described on the standard error; the module's rebuild reports it.
+
+* `lean-cfront-embed headers --out DIR` writes the files of the root
+  `frontend` (`Pinned.frontendHeaders`, the bytes the pinned host serves)
+  into `DIR`, which must not exist or be empty, and prints one line per
+  file, its SHA-256, two spaces and its name (as `sha256sum` does), the
+  digests a record's read events of `frontend/NAME` have (#248). A C
+  compiler run with `-nostdinc` and `DIR` where the manifest's search list
+  has `frontend` compiles exactly the headers the frontend elaborated.
 
 The toolchain roots are bound under `--sysroot`, the Lean toolchain's
 directory: the lakefile passes Lake's (`getLeanSysroot`), the toolchain
@@ -35,7 +43,7 @@ toolchain root; `update`, run by hand through `lake exe`, defaults to
 open LeanCFrontend
 
 def usage : String :=
-  "usage: lean-cfront-embed update [--sysroot DIR] MANIFEST FILE...\n       lean-cfront-embed check [--sysroot DIR] MANIFEST..."
+  "usage: lean-cfront-embed update [--sysroot DIR] MANIFEST FILE...\n       lean-cfront-embed check [--sysroot DIR] MANIFEST...\n       lean-cfront-embed headers --out DIR"
 
 def loadOrFail (m : String) (sysroot : Option String) : IO Pinned.Loaded := do
   match ← Pinned.load m sysroot with
@@ -81,11 +89,23 @@ partial def recordsOf (manifest : String) : IO (Array String) := do
     else none
   return rels.qsort (· < ·)
 
+/-- The manifest's locator, as `include_c` freezes it (`Included.manifestPath`)
+for a Lean file of the manifest's own package: its real path relative to
+that package's root, which no absolute path enters; `-` for none. -/
+def locatorOf (m : String) : IO String := do
+  match ← Embed.manifestLocator (Pinned.joinDisk (Pinned.dirName m) "_.lean") m with
+  | .ok p => return p
+  | .error _ => return "-"
+
 def check (sysroot : Option String) (manifests : List String) : IO UInt32 := do
   let mut acc : String := ""
   for m in manifests do
     let l ← loadOrFail m sysroot
     acc := acc ++ s!"manifest {m} {Sha256.hexDigest (← IO.FS.readBinFile m)}\n"
+    -- The locator that `include_c` freezes (#247): retargeting a symbolic
+    -- link above the manifest to an identical copy changes it, and so the
+    -- line, and so the modules' traces.
+    acc := acc ++ s!"locator {← locatorOf m}\n"
     for rel in ← recordsOf m do
       let p := Pinned.recordPath m rel
       let bytes ← IO.FS.readBinFile p
@@ -106,6 +126,13 @@ def check (sysroot : Option String) (manifests : List String) : IO UInt32 := do
   IO.println (Sha256.hexDigest acc.toUTF8)
   return 0
 
+def headers (dir : String) : IO UInt32 := do
+  match ← Pinned.writeFrontendHeaders dir with
+  | .error e => IO.eprintln s!"lean-cfront-embed: {e}"; return 1
+  | .ok fs =>
+    for (n, h) in fs do IO.println s!"{h}  {n}"
+    return 0
+
 def main (args : List String) : IO UInt32 := do
   try
     let (sysroot, rest) := match args with
@@ -114,6 +141,9 @@ def main (args : List String) : IO UInt32 := do
     match rest with
     | "update" :: m :: files@(_ :: _) => update sysroot m files
     | "check" :: ms@(_ :: _) => check sysroot ms
+    | ["headers", "--out", d] =>
+      if sysroot.isSome then do IO.eprintln usage; return 2
+      headers d
     | _ => IO.eprintln usage; return 2
   catch e =>
     IO.eprintln s!"lean-cfront-embed: {e}"
