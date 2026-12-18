@@ -43,7 +43,10 @@
 #     gone and with CFRONTEND_ROOTS binding the root elsewhere, and report
 #     the drift after rebinding to another header; each build after
 #     undoing the change succeeds. The suite runs with CFRONTEND_ROOTS
-#     empty;
+#     empty. Every workspace of the suite has this checkout's Git
+#     dependencies at the revisions its lake-manifest.json pins (copied
+#     from this checkout, so no build fetches them: the suite needs no
+#     network);
 #  6. the frontend's header cache is exclusive (#243): with a file placed in
 #     it (site-length.h), every compile through lean-cfront, with either
 #     preprocessor, fails naming the file, and after its removal the
@@ -111,7 +114,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 FIX="$ROOT/tests/embed/fixture"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-fail=0; pass=0; EXPECTED=92
+fail=0; pass=0; EXPECTED=93
 export CFRONTEND_ROOTS=
 ok() { pass=$((pass+1)); }
 bad() { echo "FAIL $*"; fail=1; }
@@ -121,6 +124,31 @@ bad() { echo "FAIL $*"; fail=1; }
 EXE="$ROOT/.lake/build/bin/lean-cfront-embed"
 SYSROOT="$(cd "$ROOT" && lake env printenv LEAN_SYSROOT)"
 [ -d "$SYSROOT/include/lean" ] || { echo "FAIL no Lean sysroot ('$SYSROOT')"; exit 1; }
+
+# This checkout's Git dependencies (hardwarefloat), "name rev" per line,
+# which the build above checked out at its lake-manifest.json's revisions.
+# Every Lake workspace of the suite (a, b, outer, top) starts with a copy of
+# their checkouts (without their build directories), which Lake, finding
+# each at the revision the manifests pin, does not fetch again: the suite
+# needs no network, so a failed fetch from GitHub cannot fail it (nightly
+# run 50349699687: four builds failed fetching hardwarefloat during
+# GitHub's Git incident of 2026-12-18). The check after section 5 confirms
+# that each workspace built them at the pinned revisions.
+GITDEPS=$(python3 -I -c '
+import json, sys
+for p in json.load(open(sys.argv[1]))["packages"]:
+    if p["type"] == "git": print(p["name"], p["rev"])' "$ROOT/lake-manifest.json")
+[ -n "$GITDEPS" ] || { echo "FAIL no Git dependencies in $ROOT/lake-manifest.json"; exit 1; }
+seed() {  # seed <workspace>: copies of this checkout's Git dependencies
+  local n rev
+  mkdir -p "$1/.lake/packages"
+  while read -r n rev; do
+    [ "$(git -C "$ROOT/.lake/packages/$n" rev-parse HEAD 2> /dev/null)" = "$rev" ] ||
+      { echo "FAIL $ROOT/.lake/packages/$n is not at the manifest's revision $rev"; exit 1; }
+    tar -C "$ROOT/.lake/packages" --exclude="$n/.lake" -cf - "$n" | tar -C "$1/.lake/packages" -xf - ||
+      { echo "FAIL copying $n into $1"; exit 1; }
+  done <<< "$GITDEPS"
+}
 
 # A checkout of the consumer at $1.
 instantiate() {
@@ -134,6 +162,7 @@ instantiate() {
   cp "$FIX/inline.json" "$1/inline.json"
   sed "s|@ROOT@|$ROOT|" "$FIX/lakefile.lean.in" > "$1/lakefile.lean"
   cp "$ROOT/lean-toolchain" "$1/"
+  seed "$1"
 }
 A="$WORK/a/consumer"
 B="$WORK/b/elsewhere/deeper/consumer"
@@ -210,6 +239,7 @@ rm -rf "$t"
 O="$WORK/outer"
 mkdir -p "$O"
 cp "$ROOT/lean-toolchain" "$O/"
+seed "$O"
 printf 'import Lake\nopen Lake DSL\npackage outer\nrequire consumer from "%s"\nlean_lib Outer\n' "$A" > "$O/lakefile.lean"
 echo 'import Consumer.T' > "$O/Outer.lean"
 if (cd "$O" && lake build Outer > "$WORK/o.log" 2>&1); then ok
@@ -271,6 +301,7 @@ echo '#define M 7' > "$WORK/machine-a/include/m.h"; echo '#define M 7' > "$WORK/
 echo '#define M 8' > "$WORK/machine-c/include/m.h"
 mkdir -p "$D/c/src" "$D/Dep" "$T"
 cp "$ROOT/lean-toolchain" "$D/"; cp "$ROOT/lean-toolchain" "$T/"
+seed "$T"
 cat > "$D/lakefile.lean" <<EOF
 import Lake
 open Lake DSL
@@ -340,6 +371,16 @@ elif grep "pinned.drift" "$WORK/t5.log" | grep -q "fixmach/m.h"; then ok
 else bad "rebinding to another header: $(grep -i error "$WORK/t5.log" | head -3)"; fi
 roots "$T/cfrontend-roots.local.json" ../machine-b/include
 top_build "$WORK/t6.log" && ok || { bad "the build after rebinding back"; grep -i error "$WORK/t6.log" | head -3; }
+# Each workspace's Git dependencies, at the revisions this checkout's
+# manifest pins.
+pins=ok
+for w in "$A" "$B" "$O" "$T"; do
+  while read -r n rev; do
+    got=$(git -C "$w/.lake/packages/$n" rev-parse HEAD 2> /dev/null)
+    [ "$got" = "$rev" ] || { pins=bad; echo "FAIL $w/.lake/packages/$n is at '$got', not $rev"; }
+  done <<< "$GITDEPS"
+done
+[ $pins = ok ] && ok || bad "a workspace's Git dependency is not at the pinned revision"
 
 # 6. The header cache (#243), in a cache home of the suite's own.
 CF="$ROOT/.lake/build/bin/lean-cfront"
