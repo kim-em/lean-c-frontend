@@ -781,13 +781,15 @@ def gen_fenv_constants(n):
 
 
 def gen_nested_subscripts(n):
-    """40 functions, each returning n nested subscripts `a[a[...a[x]...]]`:
+    """512 functions, each returning n nested subscripts `a[a[...a[x]...]]`:
     each subscript's lvalue conversion asks whether its operand is a named
     constant, which must look at the operand's root only, not lower the
     whole operand again (`Elab.namedConstantT`; the milestone 18
-    review)."""
+    review). (With 40 functions, the elaboration took 1.7 to 11.6 ms and
+    the JSON encoding 6.6 to 50.5 ms at 60 to 480 on an Intel Xeon 6973P-C
+    CI runner: neither was measured at two sizes.)"""
     out = []
-    for k in range(40):
+    for k in range(512):
         e = "x"
         for _ in range(n):
             e = f"a[{e}]"
@@ -883,9 +885,12 @@ SHAPES = [
     ("reversed-typedef-pointers", gen_reversed_typedef_pointers, [32000, 64000, 128000]),
     ("typeof-derefs", gen_typeof_derefs, [32000, 64000, 128000]),
     # function-typedefs: summary only (its JSON encoding is typedef-chain's
-    # case). Its summary's phase takes 29, 58 and 118 ms on an AMD EPYC 9R14
-    # host; on 521a0a9 it grows by 4 per doubling (issue #234).
-    ("function-typedefs", gen_function_typedefs, [16000, 32000, 64000]),
+    # case). Its summary's phase takes 29, 58 and 118 ms at 16000, 32000 and
+    # 64000 on an AMD EPYC 9R14 host; on 521a0a9 it grows by 4 per doubling
+    # (issue #234). From 32000: at 16000 and 32000 it takes 17.5 and 38.7 ms
+    # on an Intel Xeon 6973P-C CI runner, so that only one size was long
+    # enough to measure (5.9 s and 0.9 GB per run at 128000 on the 9R14).
+    ("function-typedefs", gen_function_typedefs, [32000, 64000, 128000]),
     ("sibling-typedefs", gen_sibling_typedefs, [4000, 8000, 16000]),
     # array-typedefs: summary only (the JSON encoding of a chain of
     # pointer typedefs is typedef-pointers' case). Its elaboration takes
@@ -939,12 +944,21 @@ SHAPES = [
     # the encoder's memo of equal pairs); 2.4 per doubling from 4000 to
     # 16000 there. 0.9 GB at 8000, 1.9 GB at 16000.
     ("block-deep-chains", gen_block_deep_chains, [4000, 8000, 16000]),
-    ("block-wide-params", gen_block_wide_params, [4000, 8000, 16000]),
-    ("block-shared-chain", gen_block_shared_chain, [32000, 64000, 128000]),
-    ("shared-tails", gen_shared_tails, [2000, 4000, 8000]),
-    # From 128000: the checker's phase is under MIN_MS below that (34 ms
-    # at 128000 on an AMD EPYC 9R14 host).
-    ("block-chain-params", gen_block_chain_params, [128000, 256000, 512000]),
+    # block-wide-params, block-shared-chain and shared-tails one doubling up
+    # from where they were: their JSON encodings took 48.5, 56.0 and 47.6 ms
+    # at their second sizes (8000, 64000 and 4000) on an Intel Xeon 6973P-C
+    # CI runner, too close to MIN_MS to stay measured at two sizes on a
+    # faster one (the 6975P-C runs most phases 10% faster). At the largest
+    # sizes now, 1.9, 1.0 and 1.8 s and 0.4, 0.4 and 0.3 GB per run on an
+    # AMD EPYC 9R14 host.
+    ("block-wide-params", gen_block_wide_params, [8000, 16000, 32000]),
+    ("block-shared-chain", gen_block_shared_chain, [64000, 128000, 256000]),
+    ("shared-tails", gen_shared_tails, [4000, 8000, 16000]),
+    # From 256000: the checker's phase is under MIN_MS below that (34 ms
+    # at 128000 on an AMD EPYC 9R14 host, 20.2 and 41.0 ms at 128000 and
+    # 256000 on an Intel Xeon 6973P-C CI runner). 4.3 s and 1.2 GB per run
+    # at 1024000 on the 9R14.
+    ("block-chain-params", gen_block_chain_params, [256000, 512000, 1024000]),
     ("global-refs", gen_global_refs, [16000, 32000, 64000]),
     ("block-vla-sizeof", gen_block_vla_sizeof, [32000, 64000, 128000]),
     # def-chain-params from 32000: its elaboration is under MIN_MS below
@@ -972,6 +986,8 @@ COVERED = {
     "typedef-pointers": {"elaborate", "check"},
     "deep-typedef": {"elaborate", "check"},
     "function-typedefs": {"elaborate", "serialise"},
+    "nested-subscripts": {"elaborate"},
+    "nested-subscripts [json]": {"serialise"},
     "sibling-typedefs": {"elaborate"},
     "array-typedefs": {"elaborate"},
     "qualified-array-typedefs": {"elaborate", "check"},

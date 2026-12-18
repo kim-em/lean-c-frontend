@@ -1075,8 +1075,11 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
   | .typeofExpr l unqual e =>
     -- The operand's entry, reserved before the operands inside it
     -- (`State.typeofOperands`).
-    let slot := (← get).typeofOperands.size
-    modify fun s => { s with typeofOperands := s.typeofOperands.push none }
+    -- (Through `modifyGet`: a state read for the size would be held while
+    -- the array is pushed to, which would copy it, quadratic in the
+    -- operands of a translation unit; emit-c-typeof-params in tests/perf.)
+    let slot ← modifyGet fun s =>
+      (s.typeofOperands.size, { s with typeofOperands := s.typeofOperands.push none })
     let x ← H.raw e
     -- C23 6.7.2.5p2; GCC rejects it in every dialect.
     if x.node matches .bitField .. then fail x.loc "expr.typeof-bitfield" "typeof applied to a bit-field"
@@ -1089,7 +1092,12 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
     -- bound a later parameter shares with an earlier one, evaluates
     -- nothing (as `sizeof`'s, `trivialSizeofOperand`).
     -- Any other operand is kept, not evaluated (`State.typeofOperands`).
-    if (← isVMM x.ty.ty) && !(x.node matches .var _) && !VLA.nullDesignator (x.toAst (← get).lowerCtx) then
+    -- (Decided before the state is updated: a state read in the condition
+    -- would be held while the arrays are pushed to, which would copy them.)
+    let evaluated ← do
+      if !(← isVMM x.ty.ty) || x.node matches .var _ then pure false
+      else pure !VLA.nullDesignator (x.toAst (← get).lowerCtx)
+    if evaluated then
       modify fun s => { s with pendingBounds := s.pendingBounds.push ("", x, l.pos) }
     else
       modify fun s => { s with typeofOperands := s.typeofOperands.set! slot (some x) }

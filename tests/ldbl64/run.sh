@@ -59,10 +59,26 @@ printf '#!/bin/sh\nexec %s -mlong-double-64 "$@"\n' "$GCC" > "$WORK/gcc"; chmod 
 printf '#!/bin/sh\nexec "%s" --target=x86_64-linux-ldbl64 --cc="%s" -w "$@"\n' "$BIN" "$GCC" > "$WORK/fe"
 chmod +x "$WORK/fe"
 
-# The roundings (#230): GCC lowers __builtin_roundl to the C library's
-# x87 roundl, so the --emit=c output must use the double ones: it calls no
-# C library rounding function, exits as the interpreter does (3 * 10 + 13),
-# and normalises to the original's declarations.
+# The C library's long double rounding functions, which on x86-64 glibc
+# take and return the x87 format whatever -mlong-double-64 says.
+X87_ROUNDINGS="roundl floorl ceill truncl rintl nearbyintl roundevenl lrintl llrintl lroundl llroundl fabsl copysignl"
+# x87_calls OBJ: the undefined symbols of OBJ among them (comma-separated,
+# ELF version suffixes stripped); fails if nm cannot read OBJ.
+x87_calls() {
+  local syms
+  syms=$(nm -u "$1") || return 1
+  awk '{ print $NF }' <<< "$syms" | sed 's/@.*//' | sort -u |
+    { grep -Fxf <(tr ' ' '\n' <<< "$X87_ROUNDINGS") || true; } | paste -sd, -
+}
+
+# The roundings (#230): GCC lowers __builtin_roundl (and GCC 15 floorl,
+# ceill and truncl) to the C library's x87 functions, so GCC's output is
+# no reference: each program checks its results against known values and
+# exits 43 when all hold (roundl.c: 3 * 10 + 13; each.c checks every
+# rounding on its own). The interpreter and the --emit=c output must exit
+# 43, the --emit=c output must call no C library rounding function (it
+# uses the double ones), and it must normalise to the original's
+# declarations.
 for p in "$ROOT"/tests/ldbl64/roundings/*.c; do
   n=$(basename "$p")
   "$BIN" -mlong-double-64 --cc="$GCC" -w --run "$p" > "$WORK/run.out" 2> "$WORK/run.err"
@@ -75,8 +91,8 @@ for p in "$ROOT"/tests/ldbl64/roundings/*.c; do
     bad "$n: gcc -mlong-double-64 rejects the --emit=c output: $(head -1 "$WORK/err")"; continue
   fi
   "$GCC" -mlong-double-64 -O0 -w -c -o "$WORK/r.o" "$WORK/r.c"
-  if nm -u "$WORK/r.o" | grep -Eq ' (round|floor|ceil|trunc|rint)l$'; then
-    bad "$n: the --emit=c output calls $(nm -u "$WORK/r.o" | grep -E ' (round|floor|ceil|trunc|rint)l$' | head -1)"
+  if ! l=$(x87_calls "$WORK/r.o"); then bad "$n: nm cannot read the --emit=c output's object"
+  elif [ -n "$l" ]; then bad "$n: the --emit=c output calls $l"
   else ok; fi
   "$WORK/r"; est=$?
   if [ "$est" = 43 ]; then ok; else bad "$n: the --emit=c output exits $est, not 43"; fi
@@ -92,6 +108,19 @@ for p in "$ROOT"/tests/ldbl64/progs/*.c; do
   n=$(basename "$p")
   if ! "$GCC" -mlong-double-64 -O0 -w -o "$WORK/p" "$p" -lm 2> "$WORK/err"; then
     bad "$n: gcc -mlong-double-64 rejects it: $(head -1 "$WORK/err")"; continue
+  fi
+  # GCC's output is the reference only if it calls none of the C library's
+  # long double math functions, which take the x87 format (see roundings/).
+  # (A fresh object for each program; if it cannot be made or read, the
+  # program is no reference either.)
+  o="$WORK/${n%.c}.o"
+  if ! "$GCC" -mlong-double-64 -O0 -w -c -o "$o" "$p" 2> "$WORK/err"; then
+    bad "$n: gcc -mlong-double-64 -c fails: $(head -1 "$WORK/err")"; continue
+  fi
+  if ! l=$(x87_calls "$o"); then bad "$n: nm cannot read GCC's object"; continue; fi
+  if [ -n "$l" ]; then
+    bad "$n: GCC calls the C library's x87 $l, so its output is no reference (see roundings/)"
+    continue
   fi
   st=$("${RUNPROG[@]}" "$WORK/p" "$WORK/gcc.out")
   for cpp in internal external; do
