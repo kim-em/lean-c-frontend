@@ -46,6 +46,7 @@ import LeanCFrontend.Elab.LiteralProofs
 import LeanCFrontend.Check.WellTyped
 import LeanCFrontend.Check.Checker
 import LeanCFrontend.Check.Soundness
+import LeanCFrontend.Check.Parts
 import LeanCFrontend.Float.CView
 import LeanCFrontend.Float.Exact
 import LeanCFrontend.Float.Free

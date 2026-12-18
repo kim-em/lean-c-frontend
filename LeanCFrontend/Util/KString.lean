@@ -36,9 +36,10 @@ theorem byteArray_eq_of_getAsNat! {a b : ByteArray} (hs : a.size = b.size)
 /-- The bytes `i, i+1, ..., i+n-1` of `a` as a number in base 256, the
 first lowest, above a leading 1 (so that it determines them,
 `keyFrom_eq`). -/
-def keyFrom (a : ByteArray) : Nat → Nat → Nat
-  | 0, _ => 1
-  | n + 1, i => keyFrom a n (i + 1) * 256 + a.getAsNat! i
+def keyFrom (a : ByteArray) (n i : Nat) : Nat :=
+  -- (`Nat.rec` itself: the kernel reduces it in a fifth of the time of
+  -- the structural recursion the equation compiler gives.)
+  Nat.rec (motive := fun _ => Nat → Nat) (fun _ => 1) (fun _ ih i => ih (i + 1) * 256 + a.getAsNat! i) n i
 
 /-- A list of numbers in base 256, the first lowest, above a leading 1. -/
 def keyL : List Nat → Nat
@@ -47,7 +48,9 @@ def keyL : List Nat → Nat
 
 theorem keyFrom_eq (a : ByteArray) : ∀ n i, keyFrom a n i = keyL ((List.range' i n).map a.getAsNat!)
   | 0, _ => rfl
-  | n + 1, i => by rw [keyFrom, keyFrom_eq a n (i + 1)]; rfl
+  | n + 1, i => by
+    show keyFrom a n (i + 1) * 256 + a.getAsNat! i = _
+    rw [keyFrom_eq a n (i + 1)]; rfl
 
 theorem keyL_pos : ∀ l, 0 < keyL l
   | [] => by decide

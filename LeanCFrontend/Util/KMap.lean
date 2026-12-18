@@ -98,21 +98,67 @@ theorem findAt_insertAt (h h' : Nat) (a k : String) (v : β) (hh : a = k → h =
           split <;> try rfl
           simp [lookupK, strEqK_iff, e]
 
+/-! The kernel's forms of `lookupK`, `findAt` and `insertAt`, by the
+recursors themselves, which the kernel reduces several times faster than
+the structural recursion the equation compiler gives (issue #269); the
+compiled code uses the structural forms (`@[csimp]`). -/
+
+noncomputable def lookupKR (k : String) (l : List (String × β)) : Option β :=
+  List.rec (motive := fun _ => Option β) none (fun e _ r => cond (strEqK k e.1) (some e.2) r) l
+
+noncomputable def findAtR (h : Nat) (k : String) (t : HTrie β) : Option β :=
+  HTrie.rec (motive := fun _ => Option β) none
+    (fun h' b _ _ rlo rhi => cond (Nat.blt h h') rlo (cond (Nat.blt h' h) rhi (lookupKR k b))) t
+
+noncomputable def insertAtR (h : Nat) (k : String) (v : β) (t : HTrie β) : HTrie β :=
+  HTrie.rec (motive := fun _ => HTrie β) (node h [(k, v)] nil nil)
+    (fun h' b lo hi rlo rhi =>
+      cond (Nat.blt h h') (node h' b rlo hi) (cond (Nat.blt h' h) (node h' b lo rhi) (node h' ((k, v) :: b) lo hi))) t
+
+@[csimp] theorem lookupKR_eq : @lookupKR = @lookupK := by
+  funext β k l
+  induction l with
+  | nil => rfl
+  | cons e l ih =>
+    obtain ⟨a, v⟩ := e
+    show cond (strEqK k a) (some v) (lookupKR k l) = _
+    rw [ih, lookupK]; cases strEqK k a <;> rfl
+
+@[csimp] theorem findAtR_eq : @findAtR = @findAt := by
+  funext β h k t
+  induction t with
+  | nil => rfl
+  | node h' b lo hi ihl ihr =>
+    show cond (Nat.blt h h') (findAtR h k lo) (cond (Nat.blt h' h) (findAtR h k hi) (lookupKR k b)) = _
+    rw [ihl, ihr, lookupKR_eq, findAt]
+    cases Nat.blt h h' <;> cases Nat.blt h' h <;> rfl
+
+@[csimp] theorem insertAtR_eq : @insertAtR = @insertAt := by
+  funext β h k v t
+  induction t with
+  | nil => rfl
+  | node h' b lo hi ihl ihr =>
+    show cond (Nat.blt h h') (node h' b (insertAtR h k v lo) hi)
+      (cond (Nat.blt h' h) (node h' b lo (insertAtR h k v hi)) (node h' ((k, v) :: b) lo hi)) = _
+    rw [ihl, ihr, insertAt]
+    cases Nat.blt h h' <;> cases Nat.blt h' h <;> rfl
+
 /-- The value of `k`. (Irreducible for the elaborator, which would
 otherwise compute hashes when it unifies two lookups; the kernel unfolds
 it.) -/
-@[irreducible] def find (t : HTrie β) (k : String) : Option β := findAt (khash k) k t
+@[irreducible] def find (t : HTrie β) (k : String) : Option β := findAtR (khash k) k t
 
 /-- Add `(k, v)`. -/
-@[irreducible] def ins (t : HTrie β) (k : String) (v : β) : HTrie β := insertAt (khash k) k v t
+@[irreducible] def ins (t : HTrie β) (k : String) (v : β) : HTrie β := insertAtR (khash k) k v t
 
 theorem find_ins (t : HTrie β) (k a : String) (v : β) :
     (t.ins k v).find a = if (k == a) = true then some v else t.find a := by
   unfold find ins
+  rw [findAtR_eq, insertAtR_eq]
   exact findAt_insertAt _ _ a k v (fun e => by rw [e]) t
 
 @[simp] theorem find_nil (k : String) : (nil : HTrie β).find k = none := by
-  unfold find; rfl
+  unfold find; rw [findAtR_eq]; rfl
 
 end HTrie
 

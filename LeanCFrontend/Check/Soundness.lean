@@ -1651,7 +1651,7 @@ theorem enumWFB_sound {t : Target} {e : EnumInfo} (h : enumWFB t e = true) : Enu
 
 theorem stringWFB_sound {t : Target} {s : StringData} (h : stringWFB t s = true) : StringWF t s := by
   intro u hm
-  have := Array.all_eq_true_iff_forall_mem.1 h u (by simpa using hm)
+  have := List.all_eq_true.1 h u hm
   simpa using this
 
 theorem acyclicB_sound {p : Program} {rank : Nat → Nat} (h : acyclicB p rank = true) :
@@ -1679,30 +1679,54 @@ theorem vmStaticsOK_sound {p : Program} {vms : TypeMemo.Cache TypeMemo.vmDag}
   · have := Array.all_eq_true_iff_forall_mem.1 h g (by simpa using hm)
     simpa [hvm] using this
 
-/-- **Soundness of the checker.** -/
-theorem checkWellTyped_sound {t : Target} {p : Program} (h : checkWellTyped t p = .ok ()) :
+/-- `WellTyped`, from the facts about the program as a whole
+(`checkProgramPre`, `checkSharedNames`, `checkProgramPost`, with any memos)
+and the judgements of its objects and functions, however they were
+established. -/
+theorem wellTyped_of_facts {t : Target} {p : Program} {tys : TypeMemo.Cache (tyDag t p)}
+    {vms : TypeMemo.Cache TypeMemo.vmDag}
+    (hpre : checkProgramPre t p = .ok ()) (hnames : checkSharedNames p = .ok ())
+    (hpost : checkProgramPost t p tys vms = .ok ())
+    (hg : ∀ g ∈ p.globals.toList, GlobalWT t p g) (hf : ∀ f ∈ p.functions.toList, FunctionWT t p f)
+    (hsg : ∀ g ∈ p.sharedGlobals.toList, GlobalWT t p g)
+    (hsf : ∀ f ∈ p.sharedFunctions.toList, FunctionWT t p f) :
     WellTyped t p := by
-  simp only [checkWellTyped, bind_ok, req_ok, reqL_ok, decide_eq_true_eq] at h
-  obtain ⟨ht, hs, hc, hac, he, hstr, hg, hf, hn, hsg, hsf, hsgo, hsfo, htd, hvs, hfa⟩ := h
-  have hV := global_valid t p (globalTypes t p) (nonVMTypes p)
-  refine ⟨ht, ?_, fun C hm => ?_, acyclicB_sound hac, fun e hm => ?_, fun s hm => ?_, fun g hm => ?_, fun f hm => ?_,
-    ?_, fun g hm => ?_, fun f hm => ?_, fun g hm => ?_, fun f hm => ?_, fun td hm => ?_,
+  simp only [checkProgramPre, bind_ok, req_ok, reqL_ok, decide_eq_true_eq] at hpre
+  simp only [checkSharedNames, reqL_ok] at hnames
+  simp only [checkProgramPost, bind_ok, req_ok] at hpost
+  obtain ⟨ht, hs, hc, hac, he, hstr⟩ := hpre
+  obtain ⟨hsgo, hsfo, htd, hvs, hfa⟩ := hpost
+  refine ⟨ht, ?_, fun C hm => ?_, acyclicB_sound hac, fun e hm => ?_, fun s hm => ?_, hg, hf,
+    ?_, hsg, hsf, fun g hm => ?_, fun f hm => ?_, fun td hm => ?_,
     vmStaticsOK_sound hvs, fun a hm => ?_⟩
   · obtain ⟨s', hs'⟩ := Option.isSome_iff_exists.1 hs
     exact (insertFresh_spec _ _ _ hs').1
   · exact compositeWFB_sound (by simpa using forAllL_ok hc C hm)
   · exact enumWFB_sound (by simpa using forAllL_ok he e hm)
   · exact stringWFB_sound (by simpa using forAllL_ok hstr s hm)
-  · exact checkGlobal_sound hV rfl g (forAllL_ok hg g hm)
-  · exact checkFunction_sound hV f (forAllL_ok hf f hm)
-  · obtain ⟨s', hs'⟩ := Option.isSome_iff_exists.1 hn
+  · obtain ⟨s', hs'⟩ := Option.isSome_iff_exists.1 hnames
     exact (insertFresh_spec _ _ _ hs').1
-  · exact checkGlobal_sound hV rfl g (forAllL_ok hsg g hm)
-  · exact checkFunction_sound hV f (forAllL_ok hsf f hm)
   · simpa using forAllL_ok hsgo g hm
   · simpa using forAllL_ok hsfo f hm
   · simpa [tyOKQ_eq] using forAllL_ok htd td hm
   · simpa using forAllL_ok hfa a hm
+
+/-- The validity of the context of the program's objects and functions. -/
+theorem programCtx_valid (t : Target) (p : Program) (tys : TypeMemo.Cache (tyDag t p))
+    (vms : TypeMemo.Cache TypeMemo.vmDag) : (programCtx t p tys vms).Valid :=
+  global_valid t p tys vms
+
+/-- **Soundness of the checker.** -/
+theorem checkWellTyped_sound {t : Target} {p : Program} (h : checkWellTyped t p = .ok ()) :
+    WellTyped t p := by
+  simp only [checkWellTyped, bind_ok] at h
+  obtain ⟨hpre, hg, hf, hn, hsg, hsf, hpost⟩ := h
+  have hV := programCtx_valid t p (globalTypes t p) (nonVMTypes p)
+  exact wellTyped_of_facts hpre hn hpost
+    (fun g hm => checkGlobal_sound hV rfl g (forAllL_ok hg g hm))
+    (fun f hm => checkFunction_sound hV f (forAllL_ok hf f hm))
+    (fun g hm => checkGlobal_sound hV rfl g (forAllL_ok hsg g hm))
+    (fun f hm => checkFunction_sound hV f (forAllL_ok hsf f hm))
 
 /-- `checkWellTyped_sound`, from the Boolean result: the form for
 `decide +kernel`, which reduces the checker on a frozen program (issue
