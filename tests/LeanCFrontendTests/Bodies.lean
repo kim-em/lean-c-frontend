@@ -774,15 +774,18 @@ check that the operand is not moved. -/
 def typeofFallbackTests : List TestCase :=
   let out (src : String) : String := Emit.emitC Target.x86_64_linux Dialect.default (elabC src).1
   let has (t s : String) : Bool := (t.splitOn s).length > 1
-  -- An outermost bound after the operand that stays in the body.
+  -- An outermost bound after the operand: both in the declarator, the
+  -- operand first (#207; it fell back to the body, which GCC rejected,
+  -- `int (*a_in)[__vla_bound_0]`).
   let o1 := out "int m(int);
     int g(void *p, __typeof__(*(int (*)[m(1)])p) a[1 + m(2)], int (*r)[m(3)]) { return a != 0; }"
   -- A bound with elements of size 0, which the split parameter's body
   -- could not recompute.
   let o2 := out "struct E {}; int m(int);
     int f(int n, void *p, __typeof__(*(struct E (*)[m(n)])p) *q, int (*r)[m(n)]) { return (int)sizeof *q; }"
-  [check "an operand before an outermost bound that stays in the body stays there too"
-     (has o1 "(void)(*((__vla_bound_0 = (m(1)))" && !has o1 "__typeof__ (*((int (*)[(m(1))])p))"),
+  [check "an operand before an outermost bound is printed in the declarator with it"
+     (has o1 "__typeof__ (*((int (*)[(m(1))])p)) a_in[(1 + (m(2)))], int (*r)[(m(3))]" &&
+      !has o1 "(void)(*((__vla_bound_0 = (m(1)))") o1,
    check "an operand setting a bound of elements of size 0 stays in the body"
      (has o2 "(void)(*((__vla_bound_0 = (m(n)))" && !has o2 "__typeof__ (*((struct E (*)[(m(n))])p))")]
 
@@ -794,7 +797,9 @@ operation is stored to a file-scope `volatile` object there
 def fenvDeclaratorTests : List TestCase :=
   let src := "int m(int, int);\n#pragma STDC FENV_ACCESS ON\n" ++
     "int k1(double d, int a[m(1, (int)(d * 2.0))], int (*r)[m(2, 1)]) { return a != 0; }\n" ++
-    "int k2(double d, int a[((void)(1.0 / d), m(1, 2))], int (*r)[m(2, 1)]) { return a != 0; }\n"
+    "int k2(double d, int a[((void)(1.0 / d), m(1, 2))], int (*r)[m(2, 1)]) { return a != 0; }\n" ++
+    "int t1(double d, int n, int (*p)[m(1, n)], __typeof__(p[m(2, (int)(d * 0.5))]) *q, int (*r)[m(3, n)]) " ++
+    "{ return (int)sizeof *q; }\n"
   let (p, ds) := elabC src
   let out := Emit.emitC Target.x86_64_linux Dialect.default p
   let (p2, ds2) := elabC out
@@ -805,6 +810,8 @@ def fenvDeclaratorTests : List TestCase :=
    check "a discarded operation is stored to a volatile object in the declarator"
      (has out "_Thread_local volatile double __lcf_fenv_s;" &&
       has out "int a[(((void)(__lcf_fenv_s = (__lcf_fenv_1 / d))), (m(1, 2)))]") out,
+   check "a typeof operand with one is the declarator's too (#207)"
+     (has out "__typeof__ (p_in[(m(2, ((int)(d * __lcf_fenv_2))))]) *q_in") out,
    checkEq "the output elaborates without errors" (errorIds ds2) [],
    checkEq "to the same declarations and bodies" (Emit.Normal.decls Target.x86_64_linux p2)
      (Emit.Normal.decls Target.x86_64_linux p),

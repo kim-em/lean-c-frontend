@@ -3629,14 +3629,22 @@ the layouts are those of the original.
   parameter's declarator not enclosed by a bound of another parameter's
   that the declarator prints, and comes after the statements of the
   operands before it, and has no floating-point operation in the scope of
-  `FENV_ACCESS`; the first operand that is not such a case, and
+  `FENV_ACCESS` when the definition is in the scope of a file-scope
+  `FENV_ROUND FE_TONEAREST` (elsewhere such an operation is printed as in
+  the body, a discarded value stored to a `__lcf_fenv_s` object, #207);
+  the first operand that is not such a case, and
   every one after it, stays in the body, as does one after every bound
   (which may then be evaluated after the bounds of later parameters,
   unlike in the original). A bound of a type name in a moved operand
   (`__typeof__ (p[m (sizeof (int[n]))]) *q`, `__typeof__ (*(int
   (*)[m (n)]) p) *q`, #207) is the declarator's; of a split parameter
   (below), the body sets those of its type from the incoming one's type,
-  where the operand was. Such an operand stays in the body (as one that
+  where the operand was. An outermost bound after such operands is
+  printed in its declarator too when every one of them before it is: the
+  bounds are placed taking the operands as printed in declarators, and if
+  one before a bound so placed then is not, they are placed without them
+  (`__typeof__ (*(int (*)[m (1)]) p) a[1 + m (2)]`, the operand first in
+  the same declarator, #207). Such an operand stays in the body (as one that
   is not a simple case) when an outermost bound after it does, when it
   sets a bound of elements of size 0 (which a split parameter's body
   could not recompute), or when a conversion in it to a variably modified
