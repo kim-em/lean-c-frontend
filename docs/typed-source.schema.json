@@ -4425,6 +4425,27 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "typedef"
+            },
+            "name": {
+              "type": "string"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "type"
+          ],
+          "additionalProperties": false,
+          "description": "Stmt.typedef: a typedef declaration at block scope, which lowering removes."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "vlaFree"
             },
             "names": {

@@ -8,7 +8,7 @@ expression, the `paren`, `sizeofExpr` and `vlaSizeofExpr` nodes, the
 initialisers as written (`init`, in `compoundLit` and `initObject`), the
 variably modified declarators as written (`vmTypeName`, `vlaObject`), the
 evaluated `typeof` operands (`typeofOperand`), the generic selections
-(`generic`), the
+(`generic`), block-scope typedef declarations (`typedef`), the
 optional `globalInits` and `sharedGlobalInits` (typed static initialisers)
 and the optional `earlyAtomics`).
 
@@ -152,6 +152,10 @@ def derive(ast):
                                  description=("Stmt.typeofOperand: the evaluation of a typeof operand "
                                               "of variably modified type, the operand as written and "
                                               "(void) operand, which lowering makes an expr statement.")))
+    vs_at = next(i for i, a in enumerate(stmts) if a["properties"]["kind"]["const"] == "vmStatic")
+    stmts.insert(vs_at + 1, dict(obj("typedef", name={"type": "string"}, type={"$ref": "#/$defs/typeRef"}),
+                                 description=("Stmt.typedef: a typedef declaration at block scope, "
+                                              "which lowering removes.")))
     va_at = next(i for i, a in enumerate(stmts) if a["properties"]["kind"]["const"] == "vlaAlloc")
     stmts.insert(va_at + 1, dict(obj("vlaObject", name={"type": "string"}, type={"$ref": "#/$defs/typeRef"},
                                      elemSize=nat, align=nat, loc={"$ref": "#/$defs/pos"}),

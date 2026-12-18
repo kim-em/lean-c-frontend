@@ -4521,6 +4521,9 @@ constructors, with the same fields and meaning, and in addition:
   literal) of a type name of variably modified type, after its bounds as
   written: `vlaBound` statements, and the evaluations of `typeof` operands
   (`typeofOperand`). It has `e`'s type and is an rvalue.
+- the statement `typedef (name type)`: a typedef declaration at block
+  scope (C11 6.7.8), after the statements that set its bounds when it is
+  variably modified (6.7.8p3), with the declared type;
 - `typeofOperand (operand value)`: the evaluation of an operand of `typeof`
   of variably modified type (C23 6.7.2.5p2), among the bounds of the
   declaration or type name it is in, in order: the operand as written
@@ -4562,7 +4565,10 @@ program's target): `len * size(elem)` in `size_t`, where `len` reads the
 hidden bound (or is the constant length) and `size(elem)` is the
 element's, computed the same way for a variable length array element and
 `elemSize` otherwise, each node at the declaration's position. A
-`typeofOperand` becomes the expression statement of its `value`. A
+`typeofOperand` becomes the expression statement of its `value`, and a
+`typedef` statement is removed (the statements of a block or statement
+expression are lowered by `Stmt.toAsts`, which gives each statement's,
+none for a `typedef`). A
 `vmTypeName` becomes `e` after its bounds (`lowerBounds`): a
 `vlaBoundExpr` for each `vlaBound`, whose size stays a subexpression of
 the enclosing expression, and `(({ s; })), rest` for each other
@@ -4632,6 +4638,7 @@ which `tests/json/run.sh` checks is up to date):
   (members `bounds`, an array of statements, and `e`), and the statement
   `vlaObject` (members `name`, `type`, `elemSize`, `align` and `loc`);
 - the statement `typeofOperand` (members `operand` and `value`);
+- the statement `typedef` (members `name` and `type`);
 - `globalInits` and `sharedGlobalInits`, before `earlyAtomics`, when some
   object has a typed static initialiser: an array aligned with `globals`
   (`sharedGlobals`) of `null` or the initialiser (`kind` `zero`,

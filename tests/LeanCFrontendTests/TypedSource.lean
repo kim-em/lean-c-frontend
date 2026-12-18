@@ -376,6 +376,15 @@ def genericSelections : TestCase := asWritten "generic selections are kept as wr
         | _ => some "no default association"
     | _, _, _ => some "the selection's fields"
 
+def typedefSrc : String :=
+  "int f(int n) { typedef int Row[n]; typedef long L; Row r; L k = sizeof r; return (int) k; }\n"
+
+def blockTypedefs : TestCase := asWritten "block-scope typedefs are kept as written" typedefSrc fun j =>
+  let tds := kindObjs j "typedef"
+  if tds.map (field · "name") != #[some (.str "Row"), some (.str "L")] then
+    some s!"expected the typedefs Row and L, got {tds.size}"
+  else none
+
 /-- `elaborateFile` is typing then lowering, and its theorem holds. -/
 example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts file :=
   funext fun env => funext fun opts => funext fun file => elaborateFile_eq env opts file
@@ -383,6 +392,6 @@ example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts
 def suites : List (String × List TestCase) :=
   [("typed source tree", [parens, spans, sizeofOperands, constructs, typedefNames, roundTrip, ownFormat,
       lowers, noLoweringDiagnostics, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
-      traversals, designatedInits, vlaDeclarators, typeofOperands, genericSelections])]
+      traversals, designatedInits, vlaDeclarators, typeofOperands, genericSelections, blockTypedefs])]
 
 end LeanCFrontendTests.TypedSourceTests

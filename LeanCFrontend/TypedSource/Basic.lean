@@ -229,6 +229,10 @@ inductive Stmt where
   | vlaExit (names : Array String) (jump : Stmt)
   | vmDecl (name : String)
   | vmStatic (symbol : String) (type : QualType)
+  /-- A typedef declaration at block scope, of the name `name` for the type
+  `type` (C11 6.7.8): after the statements setting its bounds, if it is
+  variably modified (6.7.8p3). Lowering removes it. -/
+  | typedef (name : String) (type : QualType)
   | asm (info : AsmInfo) (outputs inputs : Array Expr)
   | pragma (directive : Pragma)
   deriving Repr, BEq

@@ -381,6 +381,7 @@ def entrySetBounds (params : List String) (ss : Array TypedSource.Stmt) : Std.Ha
       | _ => break
     | .init x steps => if steps.isEmpty then declared := declared.insert x else break
     | .vmDecl x => declared := declared.insert x
+    | .typedef .. => pure ()
     | _ => break
   return TVLA.boundsIn pre
 
@@ -3331,6 +3332,8 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     -- (6.8.6.1p1, 6.8.4.2p2; #150).
     if db.all (·.1.isEmpty) && (← getFn).isSome && (← isVMM d.type.ty) then
       pushLive (← freshName "__vm_typedef") false
+    -- The declaration as written, in a body (`TypedSource.Stmt.typedef`).
+    if (← getFn).isSome then return out.push (.typedef name d.type)
     return out
   -- C11 6.7.6.2p2: an identifier of variably modified type has no
   -- linkage.

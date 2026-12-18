@@ -87,7 +87,7 @@ def Stmt.namesLocal (P : String → Bool) : Stmt → Bool
   | .for c st s _ => Expr.namesLocalO P c || Expr.namesLocalO P st || Stmt.namesLocal P s
   | .case _ _ s | .default s | .label _ s => Stmt.namesLocal P s
   | .ret e => Expr.namesLocalO P e
-  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .pragma _ => false
+  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .typedef .. | .pragma _ => false
   | .vlaBound _ e | .vlaAlloc _ e _ | .typeofOperand _ e => Expr.namesLocal P e
   | .vlaObject _ t _ _ _ => typeNamesBound P t.ty
   | .vlaExit _ j => Stmt.namesLocal P j
@@ -163,7 +163,7 @@ def Stmt.namesGlobal (P : String → Bool) : Stmt → Bool
   | .for c st s _ => Expr.namesGlobalO P c || Expr.namesGlobalO P st || Stmt.namesGlobal P s
   | .case _ _ s | .default s | .label _ s => Stmt.namesGlobal P s
   | .ret e => Expr.namesGlobalO P e
-  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .pragma _ => false
+  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .typedef .. | .pragma _ => false
   | .vlaBound _ e | .vlaAlloc _ e _ | .typeofOperand _ e => Expr.namesGlobal P e
   | .vlaObject .. => false
   | .vlaExit _ j => Stmt.namesGlobal P j

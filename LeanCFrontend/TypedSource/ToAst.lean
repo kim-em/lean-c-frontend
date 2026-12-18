@@ -124,6 +124,13 @@ def initSteps (steps : Array RawStep) : Array Ast.InitStep := Id.run do
     | _, _ => out := out.push st
   return out
 
+/-- The statement of a position that holds one (a branch, a loop's body, a
+labelled statement): the statements lowering gives there, which are one
+(`Stmt.toAsts`; a block, should they not be). -/
+def singleStmt : Array Ast.Stmt → Ast.Stmt
+  | #[s] => s
+  | ss => .block #[] ss
+
 mutual
 
 /-- The AST expression of a typed expression. -/
@@ -132,7 +139,7 @@ def Expr.toAst (C : LowerCtx) : Expr → Ast.Expr
   | .mk (.sizeofExpr _ v) _ _ _ _ => (v.toAst C)
   | .mk (.generic _ x _ _ _) _ _ _ _ => (x.toAst C)
   | .mk (.vlaSizeofExpr x sz ev) ty _ loc _ => lowerVlaSizeof (x.toAst C) (sz.toAst C) ev ty loc
-  | .mk (.vmTypeName pre x) _ _ loc _ => lowerBounds (pre.attach.map fun ⟨s, _⟩ => s.toAst C) (x.toAst C) loc
+  | .mk (.vmTypeName pre x) _ _ loc _ => lowerBounds (pre.attach.foldl (fun acc ⟨s, _⟩ => acc ++ s.toAsts C) #[]) (x.toAst C) loc
   | .mk n ty cat loc _ => .mk (n.toAst C ty) ty cat loc
 termination_by x => sizeOf x
 
@@ -155,7 +162,7 @@ def ExprNode.toAst (C : LowerCtx) (ty : Ast.QualType) : ExprNode → Ast.ExprNod
   | .vlaSizeof operand size => .vlaSizeof operand (size.toAst C)
   | .vlaBoundExpr bound size rest => .vlaBoundExpr bound (size.toAst C) (rest.toAst C)
   -- (`Expr.toAst` lowers it with the node's position.)
-  | .vmTypeName pre x => (lowerBounds (pre.attach.map fun ⟨s, _⟩ => s.toAst C) (x.toAst C) x.loc).node
+  | .vmTypeName pre x => (lowerBounds (pre.attach.foldl (fun acc ⟨s, _⟩ => acc ++ s.toAsts C) #[]) (x.toAst C) x.loc).node
   | .conv kind e fromCast fenvAccess => .conv kind (e.toAst C) fromCast fenvAccess
   | .unary op kind e => .unary op kind (e.toAst C)
   | .logNot e => .logNot (e.toAst C)
@@ -186,7 +193,7 @@ def ExprNode.toAst (C : LowerCtx) (ty : Ast.QualType) : ExprNode → Ast.ExprNod
   | .builtin b args name fenvAccess => .builtin b (args.attach.map fun ⟨x, _⟩ => (x.toAst C)) name fenvAccess
   | .vaArg ap => .vaArg (ap.toAst C)
   | .compoundLit name init => .compoundLit name (initSteps (init.toSteps C ty #[]))
-  | .stmtExpr locals body value => .stmtExpr locals (body.attach.map fun ⟨x, _⟩ => (x.toAst C)) (value.attach.map fun ⟨x, _⟩ => (x.toAst C))
+  | .stmtExpr locals body value => .stmtExpr locals (body.attach.foldl (fun acc ⟨x, _⟩ => acc ++ x.toAsts C) #[]) (value.attach.map fun ⟨x, _⟩ => (x.toAst C))
   | .atomicLoad obj order buffer => .atomicLoad (obj.toAst C) order buffer
   | .atomicStore obj val order buffer => .atomicStore (obj.toAst C) (val.toAst C) order buffer
   | .atomicExchange obj val order buffer => .atomicExchange (obj.toAst C) (val.toAst C) order buffer
@@ -273,40 +280,48 @@ def InitStep.toAst (C : LowerCtx) : InitStep → Ast.InitStep
   | .string path units count => .string path units count
 termination_by x => sizeOf x
 
-def Stmt.toAst (C : LowerCtx) : Stmt → Ast.Stmt
-  | .expr e => .expr (e.toAst C)
-  | .init name steps => .init name (steps.attach.map fun ⟨x, _⟩ => (x.toAst C))
+/-- The AST statements of a typed statement: one, but for a statement
+that lowering removes (`typedef`), only ever among a block's (or
+statement expression's) items. -/
+def Stmt.toAsts (C : LowerCtx) : Stmt → Array Ast.Stmt
+  | .expr e => #[.expr (e.toAst C)]
+  | .init name steps => #[.init name (steps.attach.map fun ⟨x, _⟩ => (x.toAst C))]
   | .initObject name ty init =>
     -- (`init x #[]` is only ever a declaration without an initialiser.)
     let steps := initSteps (init.toSteps C ty #[])
-    .init name (if steps.isEmpty then #[.zero #[]] else steps)
-  | .block locals body => .block locals (body.attach.map fun ⟨x, _⟩ => (x.toAst C))
-  | .ite c t e => .ite (c.toAst C) (t.toAst C) (e.toAst C)
-  | .while c body => .while (c.toAst C) (body.toAst C)
-  | .doWhile body c => .doWhile (body.toAst C) (c.toAst C)
-  | .«for» cond step body init => .«for» (cond.attach.map fun ⟨x, _⟩ => (x.toAst C)) (step.attach.map fun ⟨x, _⟩ => (x.toAst C)) (body.toAst C) init
-  | .switch e body => .switch (e.toAst C) (body.toAst C)
-  | .case lo hi s => .case lo hi (s.toAst C)
-  | .default s => .default (s.toAst C)
-  | .label name s => .label name (s.toAst C)
-  | .goto name => .goto name
-  | .«break» => .«break»
-  | .«continue» => .«continue»
-  | .ret e => .ret (e.attach.map fun ⟨x, _⟩ => (x.toAst C))
-  | .null => .null
-  | .vlaBound bound size => .vlaBound bound (size.toAst C)
-  | .typeofOperand _ value => .expr (value.toAst C)
-  | .vlaAlloc name size align => .vlaAlloc name (size.toAst C) align
-  | .vlaObject name type elemSize align loc => .vlaAlloc name (vlaSizeAst C.target elemSize loc type.ty) align
-  | .vlaFree names => .vlaFree names
-  | .vlaExit names jump => .vlaExit names (jump.toAst C)
-  | .vmDecl name => .vmDecl name
-  | .vmStatic symbol type => .vmStatic symbol type
-  | .asm info outputs inputs => .asm info (outputs.attach.map fun ⟨x, _⟩ => (x.toAst C)) (inputs.attach.map fun ⟨x, _⟩ => (x.toAst C))
-  | .pragma directive => .pragma directive
+    #[.init name (if steps.isEmpty then #[.zero #[]] else steps)]
+  | .block locals body => #[.block locals (body.attach.foldl (fun acc ⟨x, _⟩ => acc ++ x.toAsts C) #[])]
+  | .ite c t e => #[.ite (c.toAst C) (singleStmt (t.toAsts C)) (singleStmt (e.toAsts C))]
+  | .while c body => #[.while (c.toAst C) (singleStmt (body.toAsts C))]
+  | .doWhile body c => #[.doWhile (singleStmt (body.toAsts C)) (c.toAst C)]
+  | .«for» cond step body init => #[.«for» (cond.attach.map fun ⟨x, _⟩ => (x.toAst C)) (step.attach.map fun ⟨x, _⟩ => (x.toAst C)) (singleStmt (body.toAsts C)) init]
+  | .switch e body => #[.switch (e.toAst C) (singleStmt (body.toAsts C))]
+  | .case lo hi s => #[.case lo hi (singleStmt (s.toAsts C))]
+  | .default s => #[.default (singleStmt (s.toAsts C))]
+  | .label name s => #[.label name (singleStmt (s.toAsts C))]
+  | .goto name => #[.goto name]
+  | .«break» => #[.«break»]
+  | .«continue» => #[.«continue»]
+  | .ret e => #[.ret (e.attach.map fun ⟨x, _⟩ => (x.toAst C))]
+  | .null => #[.null]
+  | .vlaBound bound size => #[.vlaBound bound (size.toAst C)]
+  | .typeofOperand _ value => #[.expr (value.toAst C)]
+  | .vlaAlloc name size align => #[.vlaAlloc name (size.toAst C) align]
+  | .vlaObject name type elemSize align loc => #[.vlaAlloc name (vlaSizeAst C.target elemSize loc type.ty) align]
+  | .vlaFree names => #[.vlaFree names]
+  | .vlaExit names jump => #[.vlaExit names (singleStmt (jump.toAsts C))]
+  | .vmDecl name => #[.vmDecl name]
+  | .vmStatic symbol type => #[.vmStatic symbol type]
+  | .typedef _ _ => #[]
+  | .asm info outputs inputs => #[.asm info (outputs.attach.map fun ⟨x, _⟩ => (x.toAst C)) (inputs.attach.map fun ⟨x, _⟩ => (x.toAst C))]
+  | .pragma directive => #[.pragma directive]
 termination_by x => sizeOf x
 
 end
+
+/-- The AST statement of a typed statement in a position that holds one
+(`Stmt.toAsts`). -/
+def Stmt.toAst (C : LowerCtx) (s : Stmt) : Ast.Stmt := singleStmt (s.toAsts C)
 
 mutual
 
@@ -425,7 +440,7 @@ partial def Expr.toAstConst : Expr → Ast.Expr
   | .mk (.sizeofExpr _ v) _ _ _ _ => v.toAstConst
   | .mk (.generic _ x _ _ _) _ _ _ _ => x.toAstConst
   | .mk (.vlaSizeofExpr x sz ev) ty _ loc _ => lowerVlaSizeof x.toAstConst sz.toAstConst ev ty loc
-  | .mk (.vmTypeName pre x) _ _ loc _ => lowerBounds (pre.map (·.toAst {})) x.toAstConst loc
+  | .mk (.vmTypeName pre x) _ _ loc _ => lowerBounds (pre.foldl (fun acc s => acc ++ s.toAsts {}) #[]) x.toAstConst loc
   | .mk n ty cat loc _ => .mk n.toAstConst ty cat loc
 
 partial def ExprNode.toAstConst : ExprNode → Ast.ExprNode
@@ -442,7 +457,7 @@ partial def ExprNode.toAstConst : ExprNode → Ast.ExprNode
   | .alignofType operand value => .alignofType operand value
   | .vlaSizeof operand size => .vlaSizeof operand (size.toAstConst)
   | .vlaBoundExpr bound size rest => .vlaBoundExpr bound (size.toAstConst) (rest.toAstConst)
-  | .vmTypeName pre x => (lowerBounds (pre.map (·.toAst {})) x.toAstConst x.loc).node
+  | .vmTypeName pre x => (lowerBounds (pre.foldl (fun acc s => acc ++ s.toAsts {}) #[]) x.toAstConst x.loc).node
   | .conv kind e fromCast fenvAccess => .conv kind (e.toAstConst) fromCast fenvAccess
   | .unary op kind e => .unary op kind (e.toAstConst)
   | .logNot e => .logNot (e.toAstConst)
