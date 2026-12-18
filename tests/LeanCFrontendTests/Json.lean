@@ -1062,6 +1062,21 @@ def notRegisterable : List TestCase :=
      (let src := "int f(int n) { return *(int (*)[n]){0} == 0; }"
       errorsOf src == [] && (((elabC src).functions.find? (·.name == "f")).bind (·.body)).map
         (fun b => b.locals.toList.filter (·.name.startsWith "__compound_literal") |>.map (·.notRegisterable)) == some [false]),
+   -- lean-verified-c-compiler's cases: the only address use is erased or folded.
+   check "_Alignof and _Alignas of type names, block-scope prototype and typedef bounds, __alignof__, __typeof__, __builtin_constant_p (also in an enumerator), __builtin_types_compatible_p, __builtin_expect's hint"
+     (let src := "int t1(void) { unsigned char c; (void)_Alignof(int (*)[(&c, 1)]); return c; }
+        int t2(void) { unsigned char c; _Alignas(int (*)[(&c, 1)]) long d = 0; return c + d; }
+        int t3a(void) { unsigned char c; int g(int x[(&c, 1)]); return c; }
+        int t3b(void) { unsigned char c; typedef int F(int x[(&c, 1)]); return c; }
+        int t4(void) { unsigned char c; (void)__alignof__(&c); return c; }
+        int t5(void) { unsigned char c; __typeof__(&c) p = 0; return c + (p == 0); }
+        int t6a(void) { unsigned char c; (void)__builtin_constant_p(&c); return c; }
+        int t6b(void) { unsigned char c; enum { K = __builtin_constant_p(&c) }; return c + K; }
+        int t7(void) { unsigned char c; (void)__builtin_types_compatible_p(int (*)[(&c, 1)], int (*)[1]); return c; }
+        int t8(void) { unsigned char c; (void)__builtin_expect(0, (long)&c); return c; }"
+      let q := elabC src
+      errorsOf src == [] &&
+        ["t1", "t2", "t3a", "t3b", "t4", "t5", "t6a", "t6b", "t7", "t8"].all (notRegOf q · "c" == some true)),
    errorIs "`notRegisterable` present but false"
      (match (JsonCodec.encode (elabC "int f(void) { int x = 0; return x; }")).toOption.getD .null with
       | .obj fs => .obj (fs.map fun (n, x) =>
