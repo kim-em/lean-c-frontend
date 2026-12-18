@@ -123,35 +123,16 @@ def rebind (ns : Names) (i : Nat) (n : String) (isTypedef : Bool) : Names :=
 
 end Names
 
-structure PState where
-  toks : Array Token
-  pos : Nat := 0
+/-- The parts of the parser's state (`PState.cold`) that do not change
+while parsing, or change only with `log`. They are kept apart from the rest
+so that rebuilding the state, which happens for every token, rebuilds fewer
+fields (the compiled code touches every field of a structure it rebuilds).
+`PState` reads them through functions of the same names. -/
+structure PCold where
   dialect : Dialect
-  /-- The bindings of ordinary identifiers in the open scopes. -/
-  names : Names := {}
-  /-- For each open scope, innermost last, the names bound in it, so that
-  closing it removes exactly their bindings. (After a rollback a name can be
-  listed twice; closing the scope then skips the second entry.) -/
-  scopeNames : Array (Array String) := #[#[]]
-  diags : Array Diagnostic := #[]
-  depth : Nat := 0
-  /-- The greatest effective depth reached since the last `measured` began:
-  nesting depth, plus the length of operator chains. See `measured`. -/
-  peak : Nat := 0
-  /-- The undo log of name bindings: the scope index, the name and its
-  previous binding in that scope. Recovery replays it backwards to roll
-  back bindings made by discarded syntax. -/
-  undo : Array (Nat × String × Option Bool) := #[]
-  /-- Inside `__extension__`: GNU-only syntax is allowed. -/
-  ext : Bool := false
-  /-- The source regions parsed under `__extension__`, first and last
-  token, for the elaborator's GNU checks (`TranslationUnit.extRegions`). -/
-  extRegions : Array (SrcPos × SrcPos) := #[]
   /-- Pragmas lifted out of the token stream (see `liftPragmas`), each with
   the index of the token that followed it, in order. -/
   lifted : Array (Nat × SrcPos × String) := #[]
-  /-- The first lifted pragma not yet placed in the tree. -/
-  liftedNext : Nat := 0
   /-- When pragmas were lifted out of the stream, the index of each token of
   `toks` in the stream as given (the one that `Loc.first` and `Loc.last`
   index); otherwise empty, and the indices are the same. -/
@@ -172,6 +153,44 @@ structure PState where
   or `[[...]]`, from its first token to its last (in the order read; a
   specifier read again after a rollback is there again). -/
   specifiers : Array Loc := #[]
+  deriving Inhabited
+
+structure PState where
+  cold : PCold
+  toks : Array Token
+  pos : Nat := 0
+  /-- The bindings of ordinary identifiers in the open scopes. -/
+  names : Names := {}
+  /-- For each open scope, innermost last, the names bound in it, so that
+  closing it removes exactly their bindings. (After a rollback a name can be
+  listed twice; closing the scope then skips the second entry.) -/
+  scopeNames : Array (Array String) := #[#[]]
+  diags : Array Diagnostic := #[]
+  depth : Nat := 0
+  /-- The greatest effective depth reached since the last `measured` began:
+  nesting depth, plus the length of operator chains. See `measured`. -/
+  peak : Nat := 0
+  /-- The undo log of name bindings: the scope index, the name and its
+  previous binding in that scope. Recovery replays it backwards to roll
+  back bindings made by discarded syntax. -/
+  undo : Array (Nat × String × Option Bool) := #[]
+  /-- Inside `__extension__`: GNU-only syntax is allowed. -/
+  ext : Bool := false
+  /-- The source regions parsed under `__extension__`, first and last
+  token, for the elaborator's GNU checks (`TranslationUnit.extRegions`). -/
+  extRegions : Array (SrcPos × SrcPos) := #[]
+  /-- The first lifted pragma not yet placed in the tree. -/
+  liftedNext : Nat := 0
+
+-- The fields of `PState.cold`, read as fields of `PState`.
+@[inline] def PState.dialect (s : PState) : Dialect := s.cold.dialect
+@[inline] def PState.lifted (s : PState) : Array (Nat × SrcPos × String) := s.cold.lifted
+@[inline] def PState.orig (s : PState) : Array Nat := s.cold.orig
+@[inline] def PState.liftedAt (s : PState) : Array Nat := s.cold.liftedAt
+@[inline] def PState.log (s : PState) : Bool := s.cold.log
+@[inline] def PState.nameLog (s : PState) : Array (String × Nat) := s.cold.nameLog
+@[inline] def PState.ctxAt (s : PState) : Array Nat := s.cold.ctxAt
+@[inline] def PState.specifiers (s : PState) : Array Loc := s.cold.specifiers
 
 /-- The binding of `n` in `names` as `PState.nameLog` records it. -/
 @[inline] def Names.logValue (names : Names) (n : String) : Nat :=
@@ -179,12 +198,17 @@ structure PState where
   | some v => v + 1
   | none => 0
 
-/-- Record the binding of `n` in `nameLog` (with `PState.log`). -/
-@[inline] def PState.logName (s : PState) (n : String) : PState :=
-  if !s.log then s else
+/-- `PState.logName` with `PState.log`. -/
+@[noinline] def PState.logNameCore (s : PState) (n : String) : PState :=
   let nl := s.nameLog
-  let s := { s with nameLog := #[] }
-  { s with nameLog := nl.push (n, s.names.logValue n) }
+  let s := { s with cold.nameLog := #[] }
+  { s with cold.nameLog := nl.push (n, s.names.logValue n) }
+
+/-- Record the binding of `n` in `nameLog` (with `PState.log`). The flag
+is tested apart from the update (`logNameCore`), which the compiler would
+otherwise begin before the test. -/
+@[inline] def PState.logName (s : PState) (n : String) : PState :=
+  if s.log then s.logNameCore n else s
 
 /-- The context of a token for the reconstruction test: the length of the
 name log (`PState.nameLog`) when it was consumed, the number of open
@@ -238,11 +262,12 @@ def fin (l : Loc) : P Loc := do
   return { l with last := origIdx s (s.pos - 1) }
 
 /-- Record an attribute specifier (with `PState.log`). -/
-def logSpecifier (l : Loc) : P Unit := modify fun s =>
-  if !s.log then s else
-  let sp := s.specifiers
-  let s := { s with specifiers := #[] }
-  { s with specifiers := sp.push l }
+def logSpecifier (l : Loc) : P Unit := do
+  if (← get).log then
+    modify fun s =>
+      let sp := s.specifiers
+      let s := { s with cold.specifiers := #[] }
+      { s with cold.specifiers := sp.push l }
 
 /-- `l`, for a node that starts at the first token of `start` and ends at
 the last token consumed (an operator node, at the operator, whose left
@@ -251,25 +276,38 @@ def span (start l : Loc) : P Loc := do
   let s ← get
   return { l with first := start.first, last := origIdx s (s.pos - 1) }
 
+/-- The diagnostic of a GNU spelling (`Token.gnuOnly`) consumed outside
+`__extension__` (`ext`) and system headers. Not inlined, as the helpers
+below: a branch between reading the state and rebuilding it would keep the
+compiler from rebuilding it in place. -/
+@[noinline] def gnuDiag (ext : Bool) (t : Token) (diags : Array Diagnostic) : Array Diagnostic :=
+  match t.gnuOnly with
+  | some (id, msg) =>
+    if ext || t.sysHeader then diags else diags.push (Diagnostic.error id msg (some ⟨t.pos, t.pos⟩))
+  | none => diags
+
+/-- The position after `pos` in a stream of `size` tokens: the end-of-file
+token is never passed. -/
+@[noinline] def nextPos (pos size : Nat) : Nat := if pos + 1 < size then pos + 1 else pos
+
+/-- Record the context of the token at `pos` (`PState.ctxAt`, with `log`). -/
+@[noinline] def logCtx (pos : Nat) (s : PState) : PState :=
+  let ctx := Context.pack { names := s.nameLog.size, scopes := s.scopeNames.size, ext := s.ext }
+  let i := origIdx s pos
+  let ca := s.ctxAt
+  let s := { s with cold.ctxAt := #[] }
+  { s with cold.ctxAt := if i < ca.size then ca.set! i ctx else ca }
+
 /-- Consume the current token. A GNU spelling that the lexer let through
 (see `Token.gnuOnly`) is reported here, unless GNU syntax is allowed at it:
 in a GNU dialect (the lexer tags nothing there), under `__extension__`, or
 in a system header. -/
 def advance : P Unit := modify fun s =>
   if h : s.pos < s.toks.size then
-    let t := s.toks[s.pos]
-    let s := match t.gnuOnly with
-      | some (id, msg) =>
-        if s.ext || t.sysHeader then s
-        else { s with diags := s.diags.push (Diagnostic.error id msg (some ⟨t.pos, t.pos⟩)) }
-      | none => s
-    let s := if !s.log then s else
-      let ctx := Context.pack { names := s.nameLog.size, scopes := s.scopeNames.size, ext := s.ext }
-      let i := origIdx s s.pos
-      let ca := s.ctxAt
-      let s := { s with ctxAt := #[] }
-      { s with ctxAt := if i < ca.size then ca.set! i ctx else ca }
-    if s.pos + 1 < s.toks.size then { s with pos := s.pos + 1 } else s
+    let pos := s.pos
+    let log := s.log
+    let s := { s with pos := nextPos pos s.toks.size, diags := gnuDiag s.ext s.toks[pos] s.diags }
+    if log then logCtx pos s else s
   else s
 
 def next : P Token := do
@@ -354,15 +392,20 @@ def expectIdent (ctx : String) : P (Loc × String) := do
   | .ident n => advance; return (l, n)
   | t => fail "parse.expected" s!"expected identifier {ctx}, found {describe t}"
 
+/-- `max`, not inlined (see `gnuDiag`). -/
+@[noinline] def maxN (a b : Nat) : Nat := max a b
+
 /-- Enter a nested construct; fails cleanly beyond `maxNesting`. -/
 def nest (x : P α) : P α := do
   let d := (← get).depth
+  -- The state is rebuilt in a branch of its own (see `gnuDiag`).
   if d ≥ maxNesting then
     fail "parse.too-deeply-nested" s!"too deeply nested (the limit is {maxNesting} levels)"
-  modify fun s => { s with depth := d + 1, peak := max s.peak (d + 1) }
-  let r ← x
-  modify fun s => { s with depth := s.depth - 1 }
-  return r
+  else
+    modify fun s => { s with depth := d + 1, peak := maxN s.peak (d + 1) }
+    let r ← x
+    modify fun s => { s with depth := s.depth - 1 }
+    return r
 
 /-- Run `x` and also return a bound on the height of what it built,
 relative to the current depth: the greatest effective depth it reached,
@@ -372,7 +415,7 @@ no deeper than `maxNesting` either. -/
 def measured (x : P α) : P (α × Nat) := do
   let (p0, d) ← modifyGet fun s => ((s.peak, s.depth), { s with peak := s.depth })
   let r ← x
-  let h ← modifyGet fun s => (s.peak - d, { s with peak := max p0 s.peak })
+  let h ← modifyGet fun s => (s.peak - d, { s with peak := maxN p0 s.peak })
   return (r, h)
 
 /-- Record that a chain at the current depth built a tree of relative
@@ -381,7 +424,7 @@ def chainHeight (h : Nat) (what : String) : P Unit := do
   let d := (← get).depth
   if d + h ≥ maxNesting then
     fail "parse.too-deeply-nested" s!"{what} too deeply nested (the limit is {maxNesting} levels)"
-  modify fun s => { s with peak := max s.peak (d + h) }
+  else modify fun s => { s with peak := maxN s.peak (d + h) }
 
 -- Scopes.
 
@@ -462,7 +505,7 @@ where
     let mut names := s.names
     let mut undo := s.undo
     let mut nameLog := s.nameLog
-    let s := { s with names := {}, undo := #[], nameLog := #[] }
+    let s := { s with names := {}, undo := #[], cold.nameLog := #[] }
     while undo.size > m.undo do
       let (k, n, old) := undo.back!
       undo := undo.pop
@@ -478,7 +521,7 @@ where
             names := names.unbind n
             if s.log then nameLog := nameLog.push (n, names.logValue n)
         | _, _ => pure ()
-    return { s with names, undo, nameLog, depth := m.depth, peak := m.depth, ext := m.ext }
+    return { s with names, undo, cold.nameLog := nameLog, depth := m.depth, peak := m.depth, ext := m.ext }
 
 /-- Run `x` with GNU-only syntax allowed (after `__extension__`). -/
 def withExt (x : P α) : P α := do
@@ -2206,7 +2249,7 @@ def parseFull (d : Dialect) (toks : Array Token) :
       else toks.push { t with kind := .eof, gnuOnly := none, stop := 0, pp := 0 }
     | none => #[{ kind := .eof, pos := { file := "<empty>", line := 1, col := 1 } }]
   let (out, lifted, orig, liftedAt) := liftPragmas toks
-  let s0 : PState := { toks := out, dialect := d, lifted, orig, liftedAt }
+  let s0 : PState := { toks := out, cold := { dialect := d, lifted, orig, liftedAt } }
   match translationUnit.run s0 with
   | .ok tu s => ({ tu with extRegions := s.extRegions }, s.diags, toks)
   | .error e s => ({ decls := #[] }, s.diags.push e.diag, toks)
@@ -2240,8 +2283,8 @@ def parseLogged (d : Dialect) (toks : Array Token) :
       else toks.push { t with kind := .eof, gnuOnly := none, stop := 0, pp := 0 }
     | none => #[{ kind := .eof, pos := { file := "<empty>", line := 1, col := 1 } }]
   let (out, lifted, orig, liftedAt) := liftPragmas toks
-  let s0 : PState := { toks := out, dialect := d, lifted, orig, liftedAt, log := true,
-                       ctxAt := Array.replicate toks.size 0 }
+  let s0 : PState := { toks := out, cold := { dialect := d, lifted, orig, liftedAt, log := true,
+                                                ctxAt := Array.replicate toks.size 0 } }
   match translationUnit.run s0 with
   | .ok tu s => ({ tu with extRegions := s.extRegions }, s.diags, toks,
                  { nameLog := s.nameLog, ctxAt := s.ctxAt, specifiers := sortSpecifiers s.specifiers })
@@ -2278,7 +2321,7 @@ def reparse (d : Dialect) (toks : Array Token) (entry : Entry) (top : HashMap St
     | none => #[{ kind := .eof, pos := { file := "<empty>", line := 1, col := 1 } }]
   -- The context's bindings are read, not written (`Names.base`): the
   -- caller keeps them for the next node.
-  let s0 : PState := { toks, dialect := d, names := { base := top }, scopeNames := Array.replicate (max scopes 1) #[],
+  let s0 : PState := { toks, cold := { dialect := d }, names := { base := top }, scopeNames := Array.replicate (max scopes 1) #[],
                        ext }
   let go : P Reparsed := do
     let r ← match entry with
