@@ -7,7 +7,8 @@ typed source tree*, says (the format name, a `span` member on every
 expression, the `paren`, `sizeofExpr` and `vlaSizeofExpr` nodes, the
 initialisers as written (`init`, in `compoundLit` and `initObject`), the
 variably modified declarators as written (`vmTypeName`, `vlaObject`), the
-evaluated `typeof` operands (`typeofOperand`), the
+evaluated `typeof` operands (`typeofOperand`), the generic selections
+(`generic`), the
 optional `globalInits` and `sharedGlobalInits` (typed static initialisers)
 and the optional `earlyAtomics`).
 
@@ -127,6 +128,16 @@ def derive(ast):
     for a in alts:
         if a["properties"]["kind"]["const"] == "compoundLit":
             a["properties"]["init"] = ini
+    # A generic selection as written.
+    gen_assoc = {"type": "object",
+                 "properties": {"type": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/typeRef"}]}, "e": ex},
+                 "required": ["type", "e"], "additionalProperties": False}
+    alts.insert(3, dict(expr_alt("generic", control=ex, associations={"type": "array", "items": gen_assoc},
+                                 selected=nat),
+                        description=("ExprNode.generic: a generic selection as written, its controlling "
+                                     "expression, each association's type (null for default) and "
+                                     "expression in order, and the index of the selected one, which "
+                                     "lowering keeps.")))
     # The bounds of a variably modified type name, as written.
     vb_at = next(i for i, a in enumerate(alts) if a["properties"]["kind"]["const"] == "vlaBoundExpr")
     alts.insert(vb_at + 1, dict(expr_alt("vmTypeName", bounds={"type": "array", "items": {"$ref": "#/$defs/stmt"}},

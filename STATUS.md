@@ -1267,11 +1267,12 @@ requirement `hardwarefloat`).
   object as the statement `vlaObject`, whose size lowering computes, and
   the bounds of a type name with its expression, `vmTypeName`, which
   lowering makes `vlaBoundExpr`s); the evaluated operand of a `typeof`
-  of variably modified type is kept as written (`typeofOperand`).
+  of variably modified type is kept as written (`typeofOperand`); a
+  `_Generic` selection is a `generic` node with its controlling
+  expression and every association, typed.
   Known gaps, still in their lowered forms in the tree, and to change
   (the per-construct steps that follow): atomic
-  builtin calls, `_Generic` selections (the tree has the selected
-  association, not a selection node), builtin calls that are not atomic
+  builtin calls, builtin calls that are not atomic
   (`__builtin_expect` and the like, kept only as what they lower to),
   compound assignment to an atomic object (its atomic expansion, not
   the operator), block-scope typedef declarations (no declaration node),

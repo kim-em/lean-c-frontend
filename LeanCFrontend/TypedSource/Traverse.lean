@@ -28,7 +28,7 @@ mutual
 def Expr.namesLocal (P : String → Bool) : Expr → Bool
   | .mk n _ _ _ _ => ExprNode.namesLocal P n
 def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
-  | .paren e _ | .sizeofExpr _ e => Expr.namesLocal P e
+  | .paren e _ | .sizeofExpr _ e | .generic _ e _ _ _ => Expr.namesLocal P e
   | .vlaSizeofExpr x sz ev => (ev && Expr.namesLocal P x) || Expr.namesLocal P sz
   | .var (.local n) => P n
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
@@ -104,7 +104,7 @@ compound literals included). -/
 def Expr.namesGlobal (P : String → Bool) : Expr → Bool
   | .mk n _ _ _ _ => ExprNode.namesGlobal P n
 def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
-  | .paren e _ | .sizeofExpr _ e => Expr.namesGlobal P e
+  | .paren e _ | .sizeofExpr _ e | .generic _ e _ _ _ => Expr.namesGlobal P e
   | .vlaSizeofExpr x sz ev => (ev && Expr.namesGlobal P x) || Expr.namesGlobal P sz
   | .var (.global n _) => P n
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
@@ -187,7 +187,7 @@ evaluated. `foldSrcE` is the source traversal. -/
   let acc := f acc e
   let r := foldE f g
   match e.node with
-  | .paren x _ | .sizeofExpr _ x => r acc x
+  | .paren x _ | .sizeofExpr _ x | .generic _ x _ _ _ => r acc x
   | .vlaSizeofExpr x sz ev => r (if ev then r acc x else acc) sz
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => acc
@@ -263,6 +263,7 @@ partial def foldSrcE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → �
   let r := foldSrcE f g
   match e.rawNode with
   | .paren x _ | .sizeofExpr x _ | .vlaSizeofExpr x _ _ => r acc x
+  | .generic c x _ os i => (os.extract i os.size).foldl r (r ((os.extract 0 i).foldl r (r acc c)) x)
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => acc
   | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
@@ -329,6 +330,7 @@ end
 `fillN` would give `n` itself (a statement expression or a compound
 literal: never, `fillN` fills their statements and steps). -/
 def ExprNode.operandsSpanned : ExprNode → Bool
+  | .generic c x _ os _ => c.span != {} && x.span != {} && os.all (·.span != {})
   | .paren e _ | .conv _ e _ _ | .vlaSizeof _ e | .unary _ _ e | .logNot e | .deref e _ | .addrOf e
   | .member e _ _ | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _
   | .vaArg e | .atomicLoad e _ _ => e.span != {}
@@ -359,6 +361,7 @@ partial def fillE (sp : Span) (e : Expr) : Expr :=
 partial def fillN (sp : Span) : ExprNode → ExprNode
   | .paren e ls => .paren (fillE sp e) ls
   | .sizeofExpr o v => .sizeofExpr (fillE sp o) (fillE sp v)
+  | .generic c x ts os i => .generic (fillE sp c) (fillE sp x) ts (os.map (fillE sp)) i
   | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (fillE sp o) (fillE sp sz) ev
   | n@(.var _) | n@(.stringLit _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst ..)
   | n@(.sizeofType ..) | n@(.alignofType ..) => n

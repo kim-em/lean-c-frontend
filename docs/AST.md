@@ -4481,6 +4481,16 @@ constructors, with the same fields and meaning, and in addition:
   (6.5.3.4p2; not when its evaluation would only read a pointer,
   `Elab.trivialSizeofOperand`). The operand is stored once: lowering
   builds its evaluation. Its type is `size_t`, an rvalue.
+- `generic (control selected types others index)`: a generic selection
+  (C11 6.5.1.1) as written: the controlling expression (typed, without
+  lvalue conversion, not evaluated), the selected association's
+  expression, whose type, category and position the node has, the type
+  of each association in order (`none` for `default`), the expressions of
+  the other associations in order, and the selected one's index among
+  all. The others are typed and checked (6.5.1.1p3) but not evaluated:
+  the objects, temporaries and string literals they would make are not
+  part of the program (the names in them may name others). `Expr.node`
+  looks through it to the selected expression, as through `paren`;
 
 - `compoundLit (name init)` and the statement `initObject (name type
   init)`: a compound literal, and the declaration of an automatic object
@@ -4542,7 +4552,8 @@ operand's span.
 `lower` is total and structural (`TypedSource.Expr.toAst` and the
 functions beside it, which read the program's composite table,
 `LowerCtx`): each node becomes the AST node of the same name; a
-`paren` node becomes its operand, a `sizeofExpr` node its `value`, and a
+`paren` node becomes its operand, a `sizeofExpr` node its `value`, a
+`generic` node its selected expression, and a
 `vlaSizeofExpr` node `vlaSizeof` of its size, after a comma that
 evaluates the operand (converted to `void`) when `evaluate` is set.
 
@@ -4614,6 +4625,9 @@ which `tests/json/run.sh` checks is up to date):
   `key`; `array` with `entries` of `lo`, `hi` and `init`; `struct` with
   `members`; `union` with `index` and `init`), and the statement
   `initObject` has `name`, `type` and `init`;
+- the kind `generic`, with members `control`, `associations` (each with
+  `type`, a type reference or `null` for `default`, and `e`, in order) and
+  `selected` (the index of the selected association);
 - the variably modified declarators as written: the kind `vmTypeName`
   (members `bounds`, an array of statements, and `e`), and the statement
   `vlaObject` (members `name`, `type`, `elemSize`, `align` and `loc`);

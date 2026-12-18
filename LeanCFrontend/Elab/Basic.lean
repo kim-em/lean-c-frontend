@@ -555,6 +555,20 @@ def checkOnly (x : ElabM α) : ElabM Unit := do
     restore (← get)
     throw e
 
+/-- `x`'s result, with the state then restored as `checkOnly` restores it
+(but for the diagnostics): for an expression typed and checked, but not
+evaluated, whose objects are not part of the program. -/
+def typedOnly (x : ElabM α) : ElabM α := do
+  let s ← get
+  let restore := fun (s' : State) => set (s.withDiagnosticsOf s')
+  try
+    let r ← x
+    restore (← get)
+    return r
+  catch e =>
+    restore (← get)
+    throw e
+
 /-- Run `x` with `enter` applied to the state, and `leave` applied after it,
 whether it succeeds or fails. -/
 def whileDefining (enter leave : State → State) (x : ElabM α) : ElabM α := do

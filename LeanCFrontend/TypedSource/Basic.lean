@@ -72,6 +72,16 @@ inductive ExprNode where
   the run costs no more than one pair (`Expr.paren`). Lowering drops it. -/
   | paren (e : Expr) (inner : Nat)
   | sizeofExpr (operand value : Expr)
+  /-- A generic selection (C11 6.5.1.1) as written: the controlling
+  expression (typed, without lvalue conversion, not evaluated), the
+  selected association's expression `selected`, whose type, category and
+  position the node has, the type of each association in order (`none`
+  for `default`), the expressions of the others, in order, and the index
+  `index` of the selected one among all. The others are typed and
+  checked, but not evaluated: the objects, temporaries and string
+  literals they would make are not part of the program. Lowering, and
+  `Expr.node`, see `selected`. -/
+  | generic (control selected : Expr) (types : Array (Option QualType)) (others : Array Expr) (index : Nat)
   | vlaSizeofExpr (operand size : Expr) (evaluate : Bool)
   | var (v : VarRef)
   | intConst (value : Int)
@@ -255,11 +265,13 @@ def cat : Expr → ValueCat | .mk _ _ c _ _ => c
 def loc : Expr → SrcPos | .mk _ _ _ l _ => l
 def span : Expr → Span | .mk _ _ _ _ s => s
 
-/-- The expression inside any parentheses, and the value of a `sizeof`
-expression: what the elaborator sees (`node`). -/
+/-- The expression inside any parentheses, the value of a `sizeof`
+expression and the selected association of a generic selection: what the
+elaborator sees (`node`). -/
 def unparen : Expr → Expr
   | .mk (.paren x _) _ _ _ _ => x.unparen
   | .mk (.sizeofExpr _ v) _ _ _ _ => v.unparen
+  | .mk (.generic _ x _ _ _) _ _ _ _ => x.unparen
   | e => e
 
 /-- The node inside any parentheses: what the expression is, for the
@@ -267,7 +279,7 @@ elaborator, which looks through `paren` nodes (`(e)` is `e` as a value, an
 lvalue, a function designator and a null pointer constant). -/
 @[inline] def node (e : Expr) : ExprNode :=
   match e.rawNode with
-  | .paren .. | .sizeofExpr .. => e.unparen.rawNode
+  | .paren .. | .sizeofExpr .. | .generic .. => e.unparen.rawNode
   | n => n
 
 /-- `e` with the span `s`. -/

@@ -78,6 +78,7 @@ partial def markE : Expr → Expr
 partial def markN : ExprNode → ExprNode
   | .paren e ls => .paren (markE e) ls
   | .sizeofExpr o v => .sizeofExpr o (markE v)
+  | .generic c x ts os i => .generic c (markE x) ts os i
   | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (if ev then markE o else o) (markE sz) ev
   | n@(.var _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst _ _) | n@(.stringLit _)
   | n@(.atomicFence _) | n@(.atomicSignalFence _) | n@(.sizeofType ..) | n@(.alignofType ..) => n
@@ -192,6 +193,7 @@ where
   nodeM (g : Array Stmt → m (Array Stmt)) (ob : String → m Unit) : ExprNode → m ExprNode
     | .paren e ls => return .paren (← exprM g ob e) ls
     | .sizeofExpr o v => return .sizeofExpr o (← exprM g ob v)
+    | .generic c x ts os i => return .generic c (← exprM g ob x) ts os i
     | .vlaSizeofExpr o sz ev => do
       let o ← if ev then exprM g ob o else pure o
       return .vlaSizeofExpr o (← exprM g ob sz) ev

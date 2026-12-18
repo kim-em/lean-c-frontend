@@ -719,12 +719,14 @@ partial def generic (pos : SrcPos) (ctrl : Syntax.Expr) (assocs : Array GenericA
   let mut chosen : Option Nat := none
   let mut dflt : Option Nat := none
   let mut seen : Array QualType := #[]
+  let mut types : Array (Option QualType) := #[]
   for h : i in [0:assocs.size] do
     let .mk l ty _ := assocs[i]
     match ty with
     | none =>
       if dflt.isSome then error l.pos "expr.generic-default" "duplicate default association"
       dflt := some i
+      types := types.push none
     | some tn =>
       let (t, _) ← withBounds (elabTypeName (hooks ()) tn)
       if (← isVMM t.ty) then
@@ -735,17 +737,21 @@ partial def generic (pos : SrcPos) (ctrl : Syntax.Expr) (assocs : Array GenericA
       if seen.any (fun u => compatibleQual s u t) then
         error l.pos "expr.generic-duplicate" "two associations have compatible types"
       seen := seen.push t
+      types := types.push (some t)
       if compatibleQual s ct t then chosen := some i
   let some sel := chosen <|> dflt
     | fail pos "expr.generic-no-match" s!"no association matches the type '{← showType ct}'"
   -- The other associations are not evaluated, but they are expressions,
-  -- so their constraints are checked (C17 6.5.1.1p3).
+  -- so their constraints are checked (C17 6.5.1.1p3); the tree keeps them
+  -- as typed.
+  let mut others : Array AExpr := #[]
   for h : i in [0:assocs.size] do
     if i != sel then
       let .mk _ _ x := assocs[i]
-      checkOnly (elabRaw x)
+      others := others.push (← typedOnly (elabRaw x))
   let some (.mk _ _ x) := assocs[sel]? | fail pos "expr.generic-no-match" "no association selected"
-  elabRaw x
+  let x ← elabRaw x
+  return mkE (.generic raw x types others sel) x.ty x.cat x.loc x.span
 
 partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : ElabM AExpr := do
   -- A parenthesised function designator is the designator: `(f)(x)` is

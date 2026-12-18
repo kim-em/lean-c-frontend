@@ -1853,6 +1853,70 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "generic"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            },
+            "control": {
+              "$ref": "#/$defs/expr"
+            },
+            "associations": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "oneOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "$ref": "#/$defs/typeRef"
+                      }
+                    ]
+                  },
+                  "e": {
+                    "$ref": "#/$defs/expr"
+                  }
+                },
+                "required": [
+                  "type",
+                  "e"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "selected": {
+              "$ref": "#/$defs/nat"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "span",
+            "control",
+            "associations",
+            "selected"
+          ],
+          "additionalProperties": false,
+          "description": "ExprNode.generic: a generic selection as written, its controlling expression, each association's type (null for default) and expression in order, and the index of the selected one, which lowering keeps."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "var"
             },
             "type": {

@@ -53,7 +53,7 @@ def decSpan (j : Json) : DecM Span := do
 
 /-- The constructor name of a node. -/
 def nodeKind : ExprNode → String
-  | .paren .. => "paren" | .sizeofExpr .. => "sizeofExpr" | .vlaSizeofExpr .. => "vlaSizeofExpr" | .var .. => "var" | .intConst .. => "intConst" | .floatConst .. => "floatConst"
+  | .paren .. => "paren" | .sizeofExpr .. => "sizeofExpr" | .generic .. => "generic" | .vlaSizeofExpr .. => "vlaSizeofExpr" | .var .. => "var" | .intConst .. => "intConst" | .floatConst .. => "floatConst"
   | .complexConst .. => "complexConst" | .complexPart .. => "complexPart"
   | .stringLit .. => "stringLit" | .sizeofType .. => "sizeofType"
   | .alignofType .. => "alignofType" | .vlaSizeof .. => "vlaSizeof" | .conv .. => "conv" | .unary .. => "unary"
@@ -98,6 +98,13 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   match n with
   | .paren x _ => e "e" x
   | .sizeofExpr o v => do e "operand" o; e "value" v
+  | .generic c x ts os i => do
+    e "control" c
+    -- Each association in order, the selected one at `i`.
+    let es := ((os.extract 0 i).push x) ++ os.extract i os.size
+    key "associations"
+    wArr (ts.zip es) fun (t, x) => do openObj "type"; wOpt typeRef t; key "e"; wExpr x; close
+    nat "selected" i
   | .vlaSizeofExpr o sz ev => do e "operand" o; e "size" sz; bool "evaluate" ev
   | .var v => do key "v"; wVarRef v
   | .intConst v => do key "value"; wInt v
@@ -357,6 +364,7 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "vmPtrIncDec" => fields j "an expression" (ks #["pre", "inc", "lhs", "elemSize"])
     | "vlaBoundExpr" => fields j "an expression" (ks #["bound", "size", "rest"])
     | "vmTypeName" => fields j "an expression" (ks #["bounds", "e"])
+    | "generic" => fields j "an expression" (ks #["control", "associations", "selected"])
     | "call" => fields j "an expression" (ks #["fn", "args", "fnType"])
     | "builtin" => fieldsOpt j "an expression" (ks #["b", "args"]) #["name", "fenvAccess"]
     | "vaArg" => fields j "an expression" (ks #["ap"])
@@ -472,6 +480,15 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
     let b ← fld fs "bound" decStr
     let x ← e "size"
     return .vlaBoundExpr b x (← e "rest")
+  | "generic" =>
+    let c ← e "control"
+    let assoc (j : Json) : DecM (Option QualType × Expr) := do
+      let fs ← fields j "a generic association" #["type", "e"]
+      return (← fld fs "type" (decOpt decTypeRef), ← fld fs "e" decExpr)
+    let as ← fld fs "associations" (decArrayOf assoc)
+    let i ← fld fs "selected" decNat
+    let some (_, x) := as[i]? | within ".selected" (fail "no such association")
+    return .generic c x (as.map (·.1)) ((as.extract 0 i) ++ as.extract (i + 1) as.size |>.map (·.2)) i
   | "vmTypeName" =>
     let pre ← fld fs "bounds" (decArrayOf decStmt)
     return .vmTypeName pre (← e "e")

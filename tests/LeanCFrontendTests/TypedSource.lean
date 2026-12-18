@@ -360,6 +360,22 @@ def typeofOperands : TestCase := asWritten "evaluated typeof operands are kept a
     if kinds != #[some (.str "vmPtrIncDec"), some (.str "deref")] then some "the operands are not as written"
     else none
 
+def genericSrc : String :=
+  "int f(int n) { return _Generic(n, long: (char *) \"l\", default: 2, int: n + 1); }\n"
+
+def genericSelections : TestCase := asWritten "generic selections are kept as written" genericSrc fun j =>
+  match (ofKind j "generic")[0]? with
+  | none => some "no generic node"
+  | some fs =>
+    match field fs "associations", field fs "selected", field fs "control" with
+    | some (.arr as), some (.num 2), some (.obj c) =>
+      if as.size != 3 then some "not three associations"
+      else if field c "kind" != some (.str "var") then some "the control is not the variable as written"
+      else match (as[1]? : Option Json) with
+        | some (.obj a) => if field a "type" == some .null then none else some "the default has a type"
+        | _ => some "no default association"
+    | _, _, _ => some "the selection's fields"
+
 /-- `elaborateFile` is typing then lowering, and its theorem holds. -/
 example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts file :=
   funext fun env => funext fun opts => funext fun file => elaborateFile_eq env opts file
@@ -367,6 +383,6 @@ example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts
 def suites : List (String × List TestCase) :=
   [("typed source tree", [parens, spans, sizeofOperands, constructs, typedefNames, roundTrip, ownFormat,
       lowers, noLoweringDiagnostics, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
-      traversals, designatedInits, vlaDeclarators, typeofOperands])]
+      traversals, designatedInits, vlaDeclarators, typeofOperands, genericSelections])]
 
 end LeanCFrontendTests.TypedSourceTests
