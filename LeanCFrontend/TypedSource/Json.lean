@@ -65,6 +65,7 @@ def nodeKind : ExprNode → String
   | .incDec .. => "incDec"
   | .ptrIncDec .. => "ptrIncDec" | .vmPtrCompoundAssign .. => "vmPtrCompoundAssign"
   | .vmPtrIncDec .. => "vmPtrIncDec" | .vlaBoundExpr .. => "vlaBoundExpr"
+  | .vmTypeName .. => "vmTypeName"
   | .call .. => "call" | .builtin .. => "builtin"
   | .vaArg .. => "vaArg" | .compoundLit .. => "compoundLit" | .stmtExpr .. => "stmtExpr"
   | .atomicLoad .. => "atomicLoad" | .atomicStore .. => "atomicStore"
@@ -135,6 +136,7 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   | .vmPtrCompoundAssign a i sz sub => do e "lhs" a; e "idx" i; e "elemSize" sz; bool "subtract" sub
   | .vmPtrIncDec pre inc a sz => do bool "pre" pre; bool "inc" inc; e "lhs" a; e "elemSize" sz
   | .vlaBoundExpr b x r => do key "bound"; wStr b; e "size" x; e "rest" r
+  | .vmTypeName pre x => do key "bounds"; wArr pre wStmt; e "e" x
   | .call f args ft => do e "fn" f; key "args"; wArr args wExpr; key "fnType"; funType ft
   | .builtin b args n fe => do key "b"; wBuiltin b; key "args"; wArr args wExpr; key "name"; wStr n; fenv fe
   | .vaArg ap => e "ap" ap
@@ -200,6 +202,9 @@ partial def wStmt : Stmt → EncM Unit
   | .vlaBound b e => do kindObj "vlaBound"; key "bound"; wStr b; key "size"; wExpr e; close
   | .vlaAlloc n e al => do
     kindObj "vlaAlloc"; key "name"; wStr n; key "size"; wExpr e; key "align"; wNat al; close
+  | .vlaObject n t sz al l => do
+    kindObj "vlaObject"; key "name"; wStr n; key "type"; typeRef t; key "elemSize"; wNat sz
+    key "align"; wNat al; key "loc"; wPos l; close
   | .vlaFree ns => do kindObj "vlaFree"; key "names"; wStrs ns; close
   | .vlaExit ns j => do kindObj "vlaExit"; key "names"; wStrs ns; key "jump"; wStmt j; close
   | .vmDecl n => do kindObj "vmDecl"; key "name"; wStr n; close
@@ -350,6 +355,7 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "vmPtrCompoundAssign" => fields j "an expression" (ks #["lhs", "idx", "elemSize", "subtract"])
     | "vmPtrIncDec" => fields j "an expression" (ks #["pre", "inc", "lhs", "elemSize"])
     | "vlaBoundExpr" => fields j "an expression" (ks #["bound", "size", "rest"])
+    | "vmTypeName" => fields j "an expression" (ks #["bounds", "e"])
     | "call" => fields j "an expression" (ks #["fn", "args", "fnType"])
     | "builtin" => fieldsOpt j "an expression" (ks #["b", "args"]) #["name", "fenvAccess"]
     | "vaArg" => fields j "an expression" (ks #["ap"])
@@ -465,6 +471,9 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
     let b ← fld fs "bound" decStr
     let x ← e "size"
     return .vlaBoundExpr b x (← e "rest")
+  | "vmTypeName" =>
+    let pre ← fld fs "bounds" (decArrayOf decStmt)
+    return .vmTypeName pre (← e "e")
   | "call" =>
     let f ← e "fn"
     let args ← fld fs "args" (decArrayOf decExpr)
@@ -586,6 +595,10 @@ partial def decStmt (j : Json) : DecM Stmt := do
   | "vlaAlloc" =>
     let fs ← fields j w #["kind", "name", "size", "align"]
     return .vlaAlloc (← fld fs "name" decStr) (← e fs "size") (← fld fs "align" decNat)
+  | "vlaObject" =>
+    let fs ← fields j w #["kind", "name", "type", "elemSize", "align", "loc"]
+    return .vlaObject (← fld fs "name" decStr) (← fld fs "type" decTypeRef) (← fld fs "elemSize" decNat)
+      (← fld fs "align" decNat) (← fld fs "loc" decPos)
   | "vlaFree" =>
     let fs ← fields j w #["kind", "names"]; return .vlaFree (← fld fs "names" (decArrayOf decStr))
   | "vlaExit" =>

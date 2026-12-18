@@ -2204,6 +2204,46 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "vmTypeName"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            },
+            "bounds": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/stmt"
+              }
+            },
+            "e": {
+              "$ref": "#/$defs/expr"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "span",
+            "bounds",
+            "e"
+          ],
+          "additionalProperties": false,
+          "description": "ExprNode.vmTypeName: e after the bounds of a variably modified type name as written (vlaBound and expr statements), which lowering makes vlaBoundExpr and comma nodes."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "conv"
             },
             "type": {
@@ -4226,6 +4266,39 @@
             "align"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "vlaObject"
+            },
+            "name": {
+              "type": "string"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "elemSize": {
+              "$ref": "#/$defs/nat"
+            },
+            "align": {
+              "$ref": "#/$defs/nat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "type",
+            "elemSize",
+            "align",
+            "loc"
+          ],
+          "additionalProperties": false,
+          "description": "Stmt.vlaObject: the declaration of a variable length array object, whose vlaAlloc and size lowering makes; elemSize is the size of its innermost element that is not a variable length array."
         },
         {
           "type": "object",

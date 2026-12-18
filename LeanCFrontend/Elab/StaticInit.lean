@@ -98,7 +98,7 @@ partial def hasSideEffects (e : AExpr) : Bool :=
   | .builtin (.popcount _) args _ _ | .builtin .complex args _ _ | .builtin (.overflowP ..) args _ _
   | .builtin .vaArgPackLen args _ _ => args.any hasSideEffects
   | .assign .. | .compoundAssign .. | .ptrCompoundAssign .. | .intPtrAddAssign .. | .incDec .. | .ptrIncDec ..
-  | .vmPtrCompoundAssign .. | .vmPtrIncDec .. | .vlaBoundExpr .. | .call .. | .builtin .. | .stmtExpr .. => true
+  | .vmPtrCompoundAssign .. | .vmPtrIncDec .. | .vlaBoundExpr .. | .vmTypeName .. | .call .. | .builtin .. | .stmtExpr .. => true
   | .atomicLoad .. | .atomicStore .. | .atomicExchange .. | .atomicRMW .. | .atomicCompareExchange ..
   | .atomicFence _ | .atomicSignalFence _ => true
   | .compoundLit _ init => initSideEffects init

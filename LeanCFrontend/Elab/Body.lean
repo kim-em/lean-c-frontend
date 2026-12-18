@@ -57,6 +57,8 @@ partial def hasRuntimeComplex (e : AExpr) : Bool :=
       hasRuntimeComplex l || hasRuntimeComplex r
   | .conv _ x _ _ | .unary _ _ x | .logNot x | .complexPart _ x => hasRuntimeComplex x
   | .cmp _ _ l r _ | .logAnd l r | .logOr l r | .comma l r => hasRuntimeComplex l || hasRuntimeComplex r
+  -- (As the commas and `vlaBoundExpr`s it lowers to.)
+  | .vmTypeName pre x => !pre.any (·.isVlaBound) && hasRuntimeComplex x
   | .cond c t f => hasRuntimeComplex c || hasRuntimeComplex t || hasRuntimeComplex f
   | .builtin _ args _ _ => args.any hasRuntimeComplex
   | _ => false
@@ -241,14 +243,11 @@ def declBounds (bs : Array (String × AExpr × SrcPos)) (pos : SrcPos) : ElabM (
   return out
 
 /-- An expression evaluating `x` after the statements `pre` (`boundStmts`)
-that set the bounds of a type name in it, in order: a `vlaBoundExpr` for
-each bound, whose size expression stays a subexpression of the enclosing
-expression (C11 6.5p2, p3; `docs/AST.md`, *Variably modified types*), and
-for the evaluation of a `typeof` operand, `(({ (void) y; })), rest`. -/
+that set the bounds of a type name in it, in order, as written
+(`ExprNode.vmTypeName`; lowering gives the `vlaBoundExpr`s, `docs/AST.md`,
+*Variably modified types*). -/
 def afterBounds (pre : Array TypedSource.Stmt) (x : AExpr) (pos : SrcPos) : AExpr :=
-  pre.foldr (init := x) fun s rest => match s with
-    | .vlaBound b e => mkE (.vlaBoundExpr b e rest) rest.ty .rvalue pos
-    | s => mkE (.comma (mkE (.stmtExpr #[] #[s] none) (.ofType .void) .rvalue pos) rest) rest.ty .rvalue pos
+  if pre.isEmpty then x else mkE (.vmTypeName pre x) x.ty .rvalue pos
 
 /-- The variable length arrays allocated since `vmLive` was `saved`
 (innermost first), for the `vlaFree` ending a block. -/
@@ -2235,6 +2234,8 @@ partial def lockFreeEvaluated (p : AExpr) : Bool :=
     | _ => false
   match p.node with
   | .comma .. => true
+  -- (As the comma or `vlaBoundExpr` it lowers to.)
+  | .vmTypeName pre _ => pre[0]?.any (!·.isVlaBound)
   | .conv .lvalue _ _ _ => false
   | .conv _ x _ _ => lockFreeEvaluated x
   | .ptrAdd x n _ _ => lockFreeEvaluated x || lockFreeEvaluated n
@@ -3402,7 +3403,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
       fail pos "init.vla" s!"variable-sized object '{name}' may not be initialized"
     let t := d.type
     let bstmts ← declBounds db pos
-    let some size ← vmSizeOf? t pos | fail pos "internal.vla" "no size for a variable length array"
+    let elemSize ← vlaElemSize t pos
     let align ← objectAlign t s a pos
     let un ← uniqueLocal name
     let v : Ast.LocalVar :=
@@ -3412,7 +3413,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
       modifyFn fun c => { c with registers := c.registers.insert un }
     bindOrdinary name (.local un t)
     pushLive un true
-    return bstmts.push (.vlaAlloc un size align)
+    return bstmts.push (.vlaObject un t elemSize align pos)
   let bstmts ← declBounds db pos
   let t ← completeFromInit H d.type init pos
   if t.ty.isVoid then fail pos "decl.void-object" s!"variable '{name}' declared void"
@@ -4074,6 +4075,8 @@ partial def asmMentionsAddress (e : AExpr) : Bool :=
   | .conv _ x _ _ | .unary _ _ x | .logNot x => asmMentionsAddress x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .logAnd a b | .logOr a b | .comma a b =>
     asmMentionsAddress a || asmMentionsAddress b
+  -- (As the commas and `vlaBoundExpr`s it lowers to.)
+  | .vmTypeName pre x => !pre.any (·.isVlaBound) && asmMentionsAddress x
   | .cond c a b => asmMentionsAddress c || asmMentionsAddress a || asmMentionsAddress b
   | _ => false
 

@@ -16,6 +16,12 @@ namespace LeanCFrontend.TypedSource
 
 open LeanCFrontend.Ast (VarRef)
 
+/-- Whether a variable length array type has a hidden bound `b` with
+`P b` (one its size reads, `vlaSizeAst`). -/
+def typeNamesBound (P : String → Bool) : Ast.CType → Bool
+  | .array (.mk e _ _) n => (match n with | .variable b => P b | _ => false) || typeNamesBound P e
+  | _ => false
+
 mutual
 /-- Whether an expression names a local `n` with `P n` anywhere in it
 (statement expressions and compound literals included). -/
@@ -46,6 +52,7 @@ def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
   | .builtin _ ⟨args⟩ _ _ => Expr.namesLocalL P args
   | .compoundLit _ init => Init.namesLocal P init
   | .stmtExpr _ ⟨body⟩ v => Stmt.namesLocalL P body || Expr.namesLocalO P v
+  | .vmTypeName ⟨pre⟩ x => Stmt.namesLocalL P pre || Expr.namesLocal P x
 def Expr.namesLocalO (P : String → Bool) : Option Expr → Bool
   | none => false
   | some e => Expr.namesLocal P e
@@ -82,6 +89,7 @@ def Stmt.namesLocal (P : String → Bool) : Stmt → Bool
   | .ret e => Expr.namesLocalO P e
   | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .pragma _ => false
   | .vlaBound _ e | .vlaAlloc _ e _ => Expr.namesLocal P e
+  | .vlaObject _ t _ _ _ => typeNamesBound P t.ty
   | .vlaExit _ j => Stmt.namesLocal P j
   | .asm _ ⟨outs⟩ ⟨ins⟩ => Expr.namesLocalL P outs || Expr.namesLocalL P ins
 def Stmt.namesLocalL (P : String → Bool) : List Stmt → Bool
@@ -120,6 +128,7 @@ def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
   | .builtin _ ⟨args⟩ _ _ => Expr.namesGlobalL P args
   | .compoundLit _ init => Init.namesGlobal P init
   | .stmtExpr _ ⟨body⟩ v => Stmt.namesGlobalL P body || Expr.namesGlobalO P v
+  | .vmTypeName ⟨pre⟩ x => Stmt.namesGlobalL P pre || Expr.namesGlobal P x
 def Expr.namesGlobalO (P : String → Bool) : Option Expr → Bool
   | none => false
   | some e => Expr.namesGlobal P e
@@ -156,6 +165,7 @@ def Stmt.namesGlobal (P : String → Bool) : Stmt → Bool
   | .ret e => Expr.namesGlobalO P e
   | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .pragma _ => false
   | .vlaBound _ e | .vlaAlloc _ e _ => Expr.namesGlobal P e
+  | .vlaObject .. => false
   | .vlaExit _ j => Stmt.namesGlobal P j
   | .asm _ ⟨outs⟩ ⟨ins⟩ => Expr.namesGlobalL P outs || Expr.namesGlobalL P ins
 def Stmt.namesGlobalL (P : String → Bool) : List Stmt → Bool
@@ -191,6 +201,7 @@ evaluated. `foldSrcE` is the source traversal. -/
   | .call fn args _ => args.foldl r (r acc fn)
   | .builtin _ args _ _ => args.foldl r acc
   | .compoundLit _ init => foldInit f g acc init
+  | .vmTypeName pre x => r (pre.foldl (foldS f g) acc) x
   | .stmtExpr _ body v =>
     let acc := body.foldl (foldS f g) acc
     match v with
@@ -264,6 +275,7 @@ partial def foldSrcE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → �
   | .call fn args _ => args.foldl r (r acc fn)
   | .builtin _ args _ _ => args.foldl r acc
   | .compoundLit _ init => foldSrcInit f g acc init
+  | .vmTypeName pre x => r (pre.foldl (foldSrcS f g) acc) x
   | .stmtExpr _ body v =>
     let acc := body.foldl (foldSrcS f g) acc
     match v with
@@ -331,7 +343,7 @@ def ExprNode.operandsSpanned : ExprNode → Bool
   | .builtin _ args _ _ => args.all (·.span != {})
   | .var _ | .stringLit _ | .intConst _ | .floatConst _ | .complexConst .. | .sizeofType ..
   | .alignofType .. | .atomicFence _ | .atomicSignalFence _ => true
-  | .compoundLit .. | .stmtExpr .. => false
+  | .compoundLit .. | .stmtExpr .. | .vmTypeName .. => false
 
 mutual
 /-- `e` with the span `sp` if it has none (it was made by the elaborator,
@@ -383,6 +395,7 @@ partial def fillN (sp : Span) : ExprNode → ExprNode
   | .vaArg e => .vaArg (fillE sp e)
   | .compoundLit n init => .compoundLit n (fillInit sp init)
   | .stmtExpr ls body v => .stmtExpr ls (body.map (fillS sp)) (v.map (fillE sp))
+  | .vmTypeName pre x => .vmTypeName (pre.map (fillS sp)) (fillE sp x)
   | .atomicLoad o m bf => .atomicLoad (fillE sp o) m bf
   | .atomicStore o v m bf => .atomicStore (fillE sp o) (fillE sp v) m bf
   | .atomicExchange o v m bf => .atomicExchange (fillE sp o) (fillE sp v) m bf

@@ -330,6 +330,21 @@ def designatedInits : TestCase := asWritten "automatic initialisers are kept as 
     | some (.obj fs) => if field fs "kind" == some (.str "array") then none else some "the literal's init"
     | _ => some "no compound literal with an initialiser"
 
+def vlaSrc : String :=
+  "int f(int n, int m) { int a[n][m][3]; int (*p)[n] = (int (*)[n]) 0;
+" ++
+  "  return (int) (sizeof (int[n + 1]) + sizeof a + (p != 0)); }\n"
+
+def vlaDeclarators : TestCase := asWritten "variably modified declarators are kept as written" vlaSrc fun j =>
+  let objs := kindObjs j "vlaObject"
+  if objs.size != 1 then some s!"expected 1 vlaObject statement, got {objs.size}"
+  else if (kindObjs j "vlaAlloc").size != 0 then some "a vlaAlloc in the tree"
+  else if objs.any (fun fs => field fs "elemSize" != some (.num 12)) then some "the element size is not 12"
+  else if (kindObjs j "vlaBoundExpr").size != 0 then some "a vlaBoundExpr in the tree"
+  else if (kindObjs j "vmTypeName").size != 2 then
+    some s!"expected 2 vmTypeName nodes, got {(kindObjs j "vmTypeName").size}"
+  else none
+
 /-- `elaborateFile` is typing then lowering, and its theorem holds. -/
 example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts file :=
   funext fun env => funext fun opts => funext fun file => elaborateFile_eq env opts file
@@ -337,6 +352,6 @@ example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts
 def suites : List (String × List TestCase) :=
   [("typed source tree", [parens, spans, sizeofOperands, constructs, typedefNames, roundTrip, ownFormat,
       lowers, noLoweringDiagnostics, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
-      traversals, designatedInits])]
+      traversals, designatedInits, vlaDeclarators])]
 
 end LeanCFrontendTests.TypedSourceTests

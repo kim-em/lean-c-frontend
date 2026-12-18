@@ -4499,6 +4499,21 @@ constructors, with the same fields and meaning, and in addition:
   statement `init` keeps the AST's meaning, with explicit steps: a
   declaration without an initialiser (no steps) and the objects typing
   makes (`__stmt_expr_value`, `__initv`).
+- the variably modified declarators as written (*Variably modified
+  types*). A declaration's bounds are its `vlaBound` statements, each the
+  promoted size expression of one of its declarator's (or specifiers')
+  variable lengths, in order, before the declaration, as in the AST. The
+  statement `vlaObject (name type elemSize align loc)` declares a variable
+  length array object of type `type`: its size is not in the tree, but
+  computed by lowering from the type, `elemSize` being the size of its
+  innermost element that is not a variable length array. `vmTypeName
+  (bounds e)` is an expression `e` (a cast, `sizeof`, `va_arg` or compound
+  literal) of a type name of variably modified type, after its bounds as
+  written: `vlaBound` statements, and the evaluations of `typeof` operands
+  as `expr` statements of `(void) y`. It has `e`'s type and is an rvalue.
+  The hidden bounds (`__vla_bound`) are named, and declared as locals of
+  the function, by typing, as every automatic object is (they share the
+  fresh-name counter).
 
 `Program.globalInits` and `sharedGlobalInits`, aligned with `globals` and
 `sharedGlobals`, keep each object's static initialiser typed, as written
@@ -4525,6 +4540,16 @@ functions beside it, which read the program's composite table,
 `vlaSizeofExpr` node `vlaSizeof` of its size, after a comma that
 evaluates the operand (converted to `void`) when `evaluate` is set.
 
+A `vlaObject` becomes the `vlaAlloc` of its size (`vlaSizeAst`, from the
+program's target): `len * size(elem)` in `size_t`, where `len` reads the
+hidden bound (or is the constant length) and `size(elem)` is the
+element's, computed the same way for a variable length array element and
+`elemSize` otherwise, each node at the declaration's position. A
+`vmTypeName` becomes `e` after its bounds (`lowerBounds`): a
+`vlaBoundExpr` for each `vlaBound`, whose size stays a subexpression of
+the enclosing expression, and `(({ s; })), rest` for each other
+statement, outermost first, each at the node's position.
+
 An initialiser (`compoundLit`, `initObject`) becomes its steps
 (`Init.toSteps`, `initSteps`; *Initialisers*): in layout order, the
 members and elements not explicitly initialised zero-filled (`zero` of
@@ -4547,11 +4572,10 @@ comes from typing, and `LowerError` (`internal.lower`, a frontend bug) is
 reserved for a tree that typing did not make. In this commit lowering
 never fails.
 
-The typed source tree still holds the lowered forms of variably modified declarators (the
-bound statements, hidden locals and `vlaAlloc`), `typeof` operands (in
-types) and the atomic builtin calls (their expansions, `__atomic_tmp`,
-`__atomic_val` and `libatomic` calls). Moving each to lowering is the
-rest of milestone 18 (`STATUS.md`).
+The typed source tree still holds the lowered forms of `typeof`
+operands (in types) and the atomic builtin calls (their expansions,
+`__atomic_tmp`, `__atomic_val` and `libatomic` calls). Moving each to
+lowering is the rest of milestone 18 (`STATUS.md`).
 
 Two traversals read the tree (`TypedSource/Traverse.lean`): the
 *evaluation traversal*, `foldE`, `foldI` and `foldS`, visits what
@@ -4583,6 +4607,9 @@ which `tests/json/run.sh` checks is up to date):
   `key`; `array` with `entries` of `lo`, `hi` and `init`; `struct` with
   `members`; `union` with `index` and `init`), and the statement
   `initObject` has `name`, `type` and `init`;
+- the variably modified declarators as written: the kind `vmTypeName`
+  (members `bounds`, an array of statements, and `e`), and the statement
+  `vlaObject` (members `name`, `type`, `elemSize`, `align` and `loc`);
 - `globalInits` and `sharedGlobalInits`, before `earlyAtomics`, when some
   object has a typed static initialiser: an array aligned with `globals`
   (`sharedGlobals`) of `null` or the initialiser (`kind` `zero`,

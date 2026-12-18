@@ -171,6 +171,7 @@ partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
   | .vaArg e => .vaArg (expr f e)
   | .compoundLit n init => .compoundLit n (initT f init)
   | .stmtExpr ls body v => .stmtExpr ls (body.map (stmt f)) (v.map (expr f))
+  | .vmTypeName pre x => .vmTypeName (pre.map (stmt f)) (expr f x)
   | .atomicLoad o m bf => .atomicLoad (expr f o) m bf
   | .atomicStore o v m bf => .atomicStore (expr f o) (expr f v) m bf
   | .atomicExchange o v m bf => .atomicExchange (expr f o) (expr f v) m bf

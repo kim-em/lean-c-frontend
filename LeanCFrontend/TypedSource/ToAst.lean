@@ -32,10 +32,43 @@ def lowerVlaSizeof (x sz : Ast.Expr) (evaluate : Bool) (ty : Ast.QualType) (loc 
 
 /-- What lowering reads from the program beside the node it lowers: the
 composite table, for the members of the structures that initialisers
-initialise. -/
+initialise, and the target, for `size_t`. -/
 structure LowerCtx where
   composites : Array Ast.Composite := #[]
+  target : Target := default
   deriving Inhabited
+
+/-- The AST of `x` (lowered) after the bounds `pre` (lowered) of a type
+name, at `loc` (`ExprNode.vmTypeName`): a `vlaBoundExpr` for each bound,
+whose size expression stays a subexpression of the enclosing expression
+(C11 6.5p2, p3), and for each evaluation of a `typeof` operand,
+`(({ (void) y; })), rest`. -/
+def lowerBounds (pre : Array Ast.Stmt) (x : Ast.Expr) (loc : SrcPos) : Ast.Expr :=
+  pre.foldr (init := x) fun s rest => match s with
+    | .vlaBound b e => .mk (.vlaBoundExpr b e rest) rest.ty .rvalue loc
+    | s => .mk (.comma (.mk (.stmtExpr #[] #[s] none) (.ofType .void) .rvalue loc) rest) rest.ty .rvalue loc
+
+/-- Whether a type is a variable length array type (C11 6.7.6.2p4). -/
+def isVlaType : Ast.CType → Bool
+  | .array (.mk e _ _) n => (match n with | .variable _ | .unspecified => true | _ => false) || isVlaType e
+  | _ => false
+
+/-- The size of a variable length array type `t` at `loc`, computed at run
+time from its hidden bounds (`docs/AST.md`, *Variably modified types*):
+`len * size(elem)` in `size_t`, where `len` reads the hidden bound (or is
+the constant length) and `size(elem)` is the element's, computed the same
+way for a variable length array element, and otherwise `elemSize`. -/
+def vlaSizeAst (tg : Target) (elemSize : Nat) (loc : SrcPos) : Ast.CType → Ast.Expr
+  | .array (.mk e _ _) n =>
+    let st : Ast.QualType := .ofType (.int tg.sizeT)
+    let len : Ast.Expr := match n with
+      | .variable b => .mk (.conv .lvalue (.mk (.var (.local b)) st .lvalue loc) false false) st .rvalue loc
+      | .fixed k => .mk (.intConst k) st .rvalue loc
+      -- (Not in a declaration: `[*]` is only in a prototype.)
+      | _ => .mk (.intConst 0) st .rvalue loc
+    let el := if isVlaType e then vlaSizeAst tg elemSize loc e else .mk (.intConst elemSize) st .rvalue loc
+    .mk (.arith .mul (.unsigned (tg.intWidth tg.sizeT)) len el false) st .rvalue loc
+  | _ => .mk (.intConst elemSize) (.ofType (.int tg.sizeT)) .rvalue loc
 
 /-- The element type and length of an array type of known length. -/
 def arrayElemOf (t : Ast.QualType) : Option (Ast.QualType × Nat) :=
@@ -98,6 +131,7 @@ def Expr.toAst (C : LowerCtx) : Expr → Ast.Expr
   | .mk (.paren x _) _ _ _ _ => (x.toAst C)
   | .mk (.sizeofExpr _ v) _ _ _ _ => (v.toAst C)
   | .mk (.vlaSizeofExpr x sz ev) ty _ loc _ => lowerVlaSizeof (x.toAst C) (sz.toAst C) ev ty loc
+  | .mk (.vmTypeName pre x) _ _ loc _ => lowerBounds (pre.attach.map fun ⟨s, _⟩ => s.toAst C) (x.toAst C) loc
   | .mk n ty cat loc _ => .mk (n.toAst C ty) ty cat loc
 termination_by x => sizeOf x
 
@@ -118,6 +152,8 @@ def ExprNode.toAst (C : LowerCtx) (ty : Ast.QualType) : ExprNode → Ast.ExprNod
   | .alignofType operand value => .alignofType operand value
   | .vlaSizeof operand size => .vlaSizeof operand (size.toAst C)
   | .vlaBoundExpr bound size rest => .vlaBoundExpr bound (size.toAst C) (rest.toAst C)
+  -- (`Expr.toAst` lowers it with the node's position.)
+  | .vmTypeName pre x => (lowerBounds (pre.attach.map fun ⟨s, _⟩ => s.toAst C) (x.toAst C) x.loc).node
   | .conv kind e fromCast fenvAccess => .conv kind (e.toAst C) fromCast fenvAccess
   | .unary op kind e => .unary op kind (e.toAst C)
   | .logNot e => .logNot (e.toAst C)
@@ -258,6 +294,7 @@ def Stmt.toAst (C : LowerCtx) : Stmt → Ast.Stmt
   | .null => .null
   | .vlaBound bound size => .vlaBound bound (size.toAst C)
   | .vlaAlloc name size align => .vlaAlloc name (size.toAst C) align
+  | .vlaObject name type elemSize align loc => .vlaAlloc name (vlaSizeAst C.target elemSize loc type.ty) align
   | .vlaFree names => .vlaFree names
   | .vlaExit names jump => .vlaExit names (jump.toAst C)
   | .vmDecl name => .vmDecl name
@@ -384,6 +421,7 @@ partial def Expr.toAstConst : Expr → Ast.Expr
   | .mk (.paren x _) _ _ _ _ => x.toAstConst
   | .mk (.sizeofExpr _ v) _ _ _ _ => v.toAstConst
   | .mk (.vlaSizeofExpr x sz ev) ty _ loc _ => lowerVlaSizeof x.toAstConst sz.toAstConst ev ty loc
+  | .mk (.vmTypeName pre x) _ _ loc _ => lowerBounds (pre.map (·.toAst {})) x.toAstConst loc
   | .mk n ty cat loc _ => .mk n.toAstConst ty cat loc
 
 partial def ExprNode.toAstConst : ExprNode → Ast.ExprNode
@@ -399,6 +437,7 @@ partial def ExprNode.toAstConst : ExprNode → Ast.ExprNode
   | .alignofType operand value => .alignofType operand value
   | .vlaSizeof operand size => .vlaSizeof operand (size.toAstConst)
   | .vlaBoundExpr bound size rest => .vlaBoundExpr bound (size.toAstConst) (rest.toAstConst)
+  | .vmTypeName pre x => (lowerBounds (pre.map (·.toAst {})) x.toAstConst x.loc).node
   | .conv kind e fromCast fenvAccess => .conv kind (e.toAstConst) fromCast fenvAccess
   | .unary op kind e => .unary op kind (e.toAstConst)
   | .logNot e => .logNot (e.toAstConst)

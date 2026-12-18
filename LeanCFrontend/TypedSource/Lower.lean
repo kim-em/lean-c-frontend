@@ -28,7 +28,7 @@ structure LowerError where
 
 /-- The elaborated AST of a typed translation unit. -/
 def lower (t : Program) : Except LowerError Ast.Program :=
-  let C : LowerCtx := { composites := t.composites }
+  let C : LowerCtx := { composites := t.composites, target := t.target }
   let p : Ast.Program :=
     { target := t.target.name, composites := t.composites, enums := t.enums,
       globals := t.globals, functions := t.functions.map (·.toAst C), strings := t.strings,

@@ -109,6 +109,7 @@ partial def markN : ExprNode → ExprNode
   | .vmPtrCompoundAssign a i sz sub => .vmPtrCompoundAssign (markE a) (markE i) (markE sz) sub
   | .vmPtrIncDec pre inc e sz => .vmPtrIncDec pre inc (markE e) (markE sz)
   | .vlaBoundExpr b x r => .vlaBoundExpr b (markE x) (markE r)
+  | .vmTypeName pre x => .vmTypeName (pre.map markS) (markE x)
   | .call fn args ft => .call (markE fn) (args.map markE) ft
   | .builtin b args n fe => .builtin b (args.map markE) n fe
   | .vaArg e => .vaArg (markE e)
@@ -175,7 +176,7 @@ abbrev Live := VLA.Live
 /-- The scope after statement `s` of a body. -/
 def after (live : Live) : Stmt → Live
   | .vlaBound b _ => (b, false) :: live
-  | .vlaAlloc x _ _ => (x, true) :: live
+  | .vlaAlloc x _ _ | .vlaObject x .. => (x, true) :: live
   | .vmDecl x => (x, false) :: live
   | .vmStatic x _ => (x, false) :: live
   | _ => live
@@ -224,6 +225,15 @@ where
       return .vmPtrCompoundAssign (← exprM g ob a) (← exprM g ob i) (← exprM g ob sz) sub
     | .vmPtrIncDec pre inc e sz => return .vmPtrIncDec pre inc (← exprM g ob e) (← exprM g ob sz)
     | .vlaBoundExpr b x r => do ob b; return .vlaBoundExpr b (← exprM g ob x) (← exprM g ob r)
+    | .vmTypeName pre x => do
+      -- In the order of the `vlaBoundExpr`s and statement expressions
+      -- that lowering makes of it.
+      let mut out := #[]
+      for s in pre do
+        match s with
+        | .vlaBound b e => ob b; out := out.push (.vlaBound b (← exprM g ob e))
+        | s => out := out ++ (← g #[s])
+      return .vmTypeName out (← exprM g ob x)
     | .call fn args ft => return .call (← exprM g ob fn) (← args.mapM (exprM g ob)) ft
     | .builtin b args n fa => return .builtin b (← args.mapM (exprM g ob)) n fa
     | .vaArg e => return .vaArg (← exprM g ob e)

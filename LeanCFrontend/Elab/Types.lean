@@ -45,6 +45,7 @@ partial def bitFieldValue? (s : State) (e : AExpr) : Option Member :=
   | .bitField _ c i => member c i
   | .assign l _ | .compoundAssign _ _ l .. | .incDec _ _ l .. => ofLvalue l
   | .comma _ r => bitFieldValue? s r
+  | .vmTypeName pre x => if pre.any (·.isVlaBound) then none else bitFieldValue? s x
   | .stmtExpr _ _ (some v) => bitFieldValue? s v
   | _ => none
 

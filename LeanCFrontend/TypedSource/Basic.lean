@@ -82,6 +82,15 @@ inductive ExprNode where
   | alignofType (operand : QualType) (value : Nat)
   | vlaSizeof (operand : QualType) (size : Expr)
   | vlaBoundExpr (bound : String) (size rest : Expr)
+  /-- An expression `e` of a type name of variably modified type (a cast,
+  `sizeof`, `va_arg` or compound literal operand, C11 6.7.7), after its
+  declarator's bounds as written (`bounds`, in order): the statements
+  `vlaBound` setting each hidden bound from its size, and the evaluations
+  of `typeof` operands, `(void) y` as `expr` statements (C11 6.5p2,
+  6.7.6.2p5). It has `e`'s type and is an rvalue. Lowering makes each
+  bound a `vlaBoundExpr` and each evaluation `(({ (void) y; })), rest`
+  around `e` (`docs/AST.md`, *Variably modified types*). -/
+  | vmTypeName (bounds : Array Stmt) (e : Expr)
   | conv (kind : ConvKind) (e : Expr) (fromCast : Bool) (fenvAccess : Bool)
   | unary (op : UnaryArith) (kind : ArithKind) (e : Expr)
   | logNot (e : Expr)
@@ -194,6 +203,13 @@ inductive Stmt where
   | null
   | vlaBound (bound : String) (size : Expr)
   | vlaAlloc (name : String) (size : Expr) (align : Nat)
+  /-- The declaration of the variable length array object `name` of type
+  `type` (C11 6.7.6.2p4), allocated with the alignment `align` when it is
+  reached, at the position `loc`: lowering gives the `vlaAlloc` of its size,
+  computed from the type's hidden bounds and lengths (`docs/AST.md`,
+  *Variably modified types*), its innermost element that is not a variable
+  length array having the size `elemSize`. -/
+  | vlaObject (name : String) (type : QualType) (elemSize align : Nat) (loc : SrcPos)
   | vlaFree (names : Array String)
   | vlaExit (names : Array String) (jump : Stmt)
   | vmDecl (name : String)
@@ -213,6 +229,12 @@ instance : Inhabited Init := ⟨.none⟩
 /-- Whether an initialiser is `none` (not explicitly initialised). -/
 def Init.isNone : Init → Bool
   | .none => true
+  | _ => false
+
+/-- Whether a statement is a `vlaBound` (which lowering makes a
+`vlaBoundExpr` in a `vmTypeName`; any other, a comma operator). -/
+def Stmt.isVlaBound : Stmt → Bool
+  | .vlaBound .. => true
   | _ => false
 
 def InitEntry.lo : InitEntry → Nat | .mk lo _ _ => lo

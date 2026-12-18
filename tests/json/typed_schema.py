@@ -6,6 +6,7 @@
 typed source tree*, says (the format name, a `span` member on every
 expression, the `paren`, `sizeofExpr` and `vlaSizeofExpr` nodes, the
 initialisers as written (`init`, in `compoundLit` and `initObject`), the
+variably modified declarators as written (`vmTypeName`, `vlaObject`), the
 optional `globalInits` and `sharedGlobalInits` (typed static initialisers)
 and the optional `earlyAtomics`).
 
@@ -125,7 +126,22 @@ def derive(ast):
     for a in alts:
         if a["properties"]["kind"]["const"] == "compoundLit":
             a["properties"]["init"] = ini
+    # The bounds of a variably modified type name, as written.
+    vb_at = next(i for i, a in enumerate(alts) if a["properties"]["kind"]["const"] == "vlaBoundExpr")
+    alts.insert(vb_at + 1, dict(expr_alt("vmTypeName", bounds={"type": "array", "items": {"$ref": "#/$defs/stmt"}},
+                                         e=ex),
+                                description=("ExprNode.vmTypeName: e after the bounds of a variably "
+                                             "modified type name as written (vlaBound and expr "
+                                             "statements), which lowering makes vlaBoundExpr and "
+                                             "comma nodes.")))
     stmts = defs["stmt"]["oneOf"]
+    va_at = next(i for i, a in enumerate(stmts) if a["properties"]["kind"]["const"] == "vlaAlloc")
+    stmts.insert(va_at + 1, dict(obj("vlaObject", name={"type": "string"}, type={"$ref": "#/$defs/typeRef"},
+                                     elemSize=nat, align=nat, loc={"$ref": "#/$defs/pos"}),
+                                 description=("Stmt.vlaObject: the declaration of a variable length "
+                                              "array object, whose vlaAlloc and size lowering makes; "
+                                              "elemSize is the size of its innermost element that "
+                                              "is not a variable length array.")))
     init_at = next(i for i, a in enumerate(stmts) if a["properties"]["kind"]["const"] == "init")
     stmts.insert(init_at + 1, dict(obj("initObject", name={"type": "string"},
                                        type={"$ref": "#/$defs/typeRef"}, init=ini),

@@ -1262,9 +1262,13 @@ requirement `hardwarefloat`).
   recorded from main before the split (tests/staged/oracle.txt).
   Moved to lowering since: automatic initialisers, designated ones
   included, are kept as written (`TypedSource.Init`, in `compoundLit` and
-  the statement `initObject`), and lowering makes their steps.
+  the statement `initObject`), and lowering makes their steps; variably
+  modified declarators are kept as written (a variable length array
+  object as the statement `vlaObject`, whose size lowering computes, and
+  the bounds of a type name with its expression, `vmTypeName`, which
+  lowering makes `vlaBoundExpr`s).
   Known gaps, still in their lowered forms in the tree, and to change
-  (the per-construct steps that follow): variably modified declarators, `typeof` operands, atomic
+  (the per-construct steps that follow): `typeof` operands, atomic
   builtin calls, `_Generic` selections (the tree has the selected
   association, not a selection node), builtin calls that are not atomic
   (`__builtin_expect` and the like, kept only as what they lower to),
