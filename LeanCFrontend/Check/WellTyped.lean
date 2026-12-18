@@ -2105,17 +2105,18 @@ def funTypeSameUnqual (a b : FunType) : Bool :=
 /-- The condition on a call's `generated` flag (`ExprNode.call`, #228), as
 a `Bool`, which a consumer may evaluate on its own: a call that is not
 generated is unconstrained; a generated one is a direct call
-(`Expr.directCallee?`) of one of the generic `libatomic` helpers
-(`generatedHelpers`), with that helper's type for `size_t` of kind
-`sizeT` (`libatomicType`, up to `funTypeSameUnqual`). -/
+(`Expr.directCallee?`: of the function, or of one declared without a
+prototype through the prototype) of one of the generic `libatomic`
+helpers (`generatedHelpers`), or of one as the linker renames an internal
+symbol (`generatedHelperOf?`), with that helper's type for `size_t` of
+kind `sizeT` (`libatomicType`, up to `funTypeSameUnqual`). -/
 def generatedCallOK (sizeT : IntKind) (fn : Expr) (ft : FunType) (generated : Bool) : Bool :=
   !generated ||
-    match fn.directCallee? with
+    match fn.directCallee?.bind generatedHelperOf? with
     | some h =>
-      generatedHelpers.contains h &&
-        match libatomicType sizeT h with
-        | some t => funTypeSameUnqual ft t
-        | none => false
+      match libatomicType sizeT h with
+      | some t => funTypeSameUnqual ft t
+      | none => false
     | none => false
 
 /-- `generatedCallOK` for the target's `size_t`. -/

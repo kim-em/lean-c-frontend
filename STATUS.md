@@ -835,12 +835,15 @@ requirement `hardwarefloat`).
   that the lowering of an atomic operation makes (`Ast.generatedHelpers`);
   a call the program writes, even of the same symbol through an `asm`
   label, is false. New: `Program.helperSites` (`Ast.HelperSite`: the
-  function's symbol, the helper and the call's position). JSON: the
+  function's symbol, the helper and the call's position; the bodies of
+  `functions` and `sharedFunctions`). JSON: the
   optional `"generated":true` on a `call` node, in both encodings, omitted
   when false, so older documents decode as before and the output of a
   program without such calls is unchanged. `WellTyped` change: a generated
-  call must be a direct call of one of the four helpers with that helper's
-  type (`ExprWT.call`'s new premise `GeneratedCallOK`); the condition is
+  call must be a direct call of one of the four helpers (or of one as the
+  linker renames an internal symbol, `h@N`; through a pointer conversion
+  only from a declaration without a prototype) with that helper's type
+  (`ExprWT.call`'s new premise `GeneratedCallOK`); the condition is
   also the `Bool` `Check.generatedCallOK`. `--emit=c` erases the flag (and
   so does the normalisation of *Idempotence*). The interpreter treats a
   flagged call as any other.
@@ -856,7 +859,10 @@ requirement `hardwarefloat`).
   `Pinned.checked` could accept an elaboration that differed only in such
   a width; they now report `pinned.equivalence`. `sameProgram` also
   compares the embedder builtins with `BEq`, as their encoding spells no
-  `bits` type. Documents written before decode as before; no output
+  `bits` type. `encodeChecked` (and `--emit=json`, as
+  `internal.json-width`) refuses a `bits` kind of a width the decoder
+  refuses, which a program built in Lean may have. Documents written
+  before decode as before; no output
   changes for a program without such a kind. No `WellTyped` change.
 - **Block-scope scope ends and per-member alignment specifiers** (#117;
   in place in version 1, from the commit that fixes #117; docs/AST.md,

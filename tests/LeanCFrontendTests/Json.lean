@@ -928,6 +928,14 @@ def intKinds : List TestCase :=
         == some #[.ulong] &&
       (JsonCodec.decode (withTableMember b40 "strings" "elemWidth" none)).toOption.map (·.strings.map (·.elem))
         == some #[.schar]),
+   -- Codex review of #276: a width the decoder refuses is not written.
+   check "encodeChecked refuses a kind of a width no bit-field type has"
+     (([kindProgram (.bits true 8) .char, kindProgram .int (.bits true 8), kindProgram (.bits false 128) .char,
+        kindProgram (.bits false 0) .char].all fun p =>
+         match JsonCodec.encodeChecked p with
+         | .error e => e.startsWith JsonCodec.badWidthPrefix
+         | .ok _ => false) &&
+       (JsonCodec.encodeChecked (kindProgram (.bits true 7) .char)).toOption.isSome),
    errorIs "a width that no type of the carrier has"
      (withTableMember b40 "enums" "compatibleWidth" (some (.num 20))) "json.decode" "no 20-bit integer type is carried by \"ulong\"",
    errorIs "a standard width"

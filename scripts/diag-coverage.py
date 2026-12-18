@@ -44,6 +44,10 @@ ALLOWLIST = {
     "internal.flexible-array": "a flexible array member that is not last is rejected first (decl.flexible-not-last)",
     "internal.json-roundtrip": "the JSON encoding of an elaborated program not decoding to itself",
     "internal.typed-json-roundtrip": "the JSON encoding of a typed program not decoding to itself",
+    "internal.json-width": "--emit=json given an integer kind of a width no bit-field type has "
+                           "(the elaborator makes IntKind.bits only of widths bitsWidthOK allows; "
+                           "JsonCodec.encodeChecked's refusal is unit-tested in "
+                           "tests/LeanCFrontendTests/Json.lean)",
     "internal.json-float": "--emit=json given an elaborated floating constant whose bit pattern "
                            "is not in its type's format (Float.literalConst and the folding give "
                            "every constant its type's format; JsonCodec.encodeChecked's refusal is "

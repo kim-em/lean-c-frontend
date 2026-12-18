@@ -588,6 +588,9 @@ structure EncState where
   /-- The first floating constant met whose format is not its type's,
   which the decoder would read back in the type's format. -/
   badFloat : Option String := none
+  /-- The first integer kind met of a width no `bits` kind has
+  (`IntKind.bitsWidthOK`), which the decoder refuses (`decIntKind`). -/
+  badWidth : Option String := none
   /-- The `long double` format of the program's target (`ldFormatOf`),
   in which the decoder reads a `long double` constant. -/
   ldFormat : FloatFormat := .binary64
@@ -657,7 +660,11 @@ the member `w` with the width: the value of the previous key, so that the
 caller writes the key of the kind first. -/
 def wIntKind (w : String) (k : IntKind) : EncM Unit := do
   wEnum k
-  if let .bits _ n := k then key w; wNat n
+  if let .bits _ n := k then
+    key w; wNat n
+    unless IntKind.bitsWidthOK n do
+      modify fun st => if st.badWidth.isSome then st else
+        { st with badWidth := some s!"an integer kind of {n} bits (as \"{JsonEnum.name k}\", member \"{w}\"), a width no bit-field type has" }
 def wOpt (f : α → EncM Unit) : Option α → EncM Unit | some a => f a | none => wNull
 def wStrOpt : Option String → EncM Unit := wOpt wStr
 
@@ -1569,7 +1576,8 @@ def wStringData (s : StringData) : EncM Unit := do
 
 /-- The encoding of a program as text (compact, with a final newline), its
 `textDepth`, and the first floating constant whose format is not its type's
-(`EncState.badFloat`). -/
+(`EncState.badFloat`), or else the first integer kind of a width no
+`bits` kind has (`EncState.badWidth`). -/
 def encodeStringAux (p : Program) : String × Nat × Option String :=
   let body : EncM Unit := do
     key "composites"; wArr p.composites wComposite
@@ -1597,7 +1605,7 @@ def encodeStringAux (p : Program) : String × Nat × Option String :=
     ("{\"format\":\"" ++ formatName ++ "\",\"version\":" ++ toString formatVersion ++ ",\"target\":")
     p.target
   let head := Json.renderTo (head ++ ",\"files\":") (.arr (st.files.map .str))
-  (head ++ ",\"types\":[" ++ st.types ++ "]" ++ st.out ++ "\n", st.deepest, st.badFloat)
+  (head ++ ",\"types\":[" ++ st.types ++ "]" ++ st.out ++ "\n", st.deepest, st.badFloat <|> st.badWidth)
 
 /-- The encoding of a program as text, compact, with a final newline, and
 its `textDepth`. -/
@@ -1634,10 +1642,15 @@ def textDepth (s : String) : Nat := textDepthAux s 0 0 0 false false
 /-- The start of `encodeChecked`'s error for a floating constant whose
 format is not its type's. -/
 def badFloatPrefix : String := "cannot encode a floating constant"
+/-- The start of `encodeChecked`'s refusal of an integer kind of a width
+no `bits` kind has (`EncState.badWidth`). -/
+def badWidthPrefix : String := "cannot encode an integer kind"
 
 /-- The encoding of a program as text, refused when it has a floating
 constant whose bit pattern's format is not its type's (the decoder would
-read it back in the type's format, `EncState.badFloat`), or when it nests
+read it back in the type's format, `EncState.badFloat`), or an integer
+kind of a width no `bits` kind has (which the decoder refuses,
+`EncState.badWidth`), or when it nests
 arrays and objects more deeply than the decoder accepts
 (`Json.Limits.maxDepth`): then the document could not be read back.
 Otherwise `decodeString` inverts it. -/

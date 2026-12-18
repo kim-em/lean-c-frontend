@@ -47,9 +47,11 @@ def libatomicType (sizeT : IntKind) (name : String) : Option FunType :=
   | _ => none
 
 /-- The symbol a direct call's callee names: the decayed designator of a
-function, `.var (.global s _)`, possibly converted to a pointer to another
-function type (the prototype of a call through a declaration without one,
-as the lowering makes it); none for any other callee. -/
+function, `.var (.global s _)`, or the decayed designator of a function
+declared without a prototype converted to a pointer to a prototype (as
+the lowering calls a helper the program declares so, `Elab.externCall`);
+none for any other callee, among them a function with a prototype
+converted to another. -/
 def Expr.directCallee? (fn : Expr) : Option String :=
   let designator (g : Expr) : Option String :=
     match g.node with
@@ -59,29 +61,50 @@ def Expr.directCallee? (fn : Expr) : Option String :=
   | .conv .functionDecay g _ _ => designator g
   | .conv .pointerToPointer h _ _ =>
     match h.node with
-    | .conv .functionDecay g _ _ => designator g
+    | .conv .functionDecay g _ _ =>
+      match g.ty.ty with
+      | .function f => if f.prototyped then none else designator g
+      | _ => none
     | _ => none
   | _ => none
+
+/-- Whether `s` is `h`, or `h` renamed by the linker as an identifier of
+internal linkage of a unit (`Link.link`: `h@N`, `N` decimal digits). -/
+def isLinkNameOf : List Char → List Char → Bool
+  | [], [] => true
+  | [], '@' :: ds => !ds.isEmpty && ds.all Char.isDigit
+  | c :: h, d :: s => c == d && isLinkNameOf h s
+  | _, _ => false
+
+/-- The helper of `generatedHelpers` that the symbol `s` is, itself or as
+the linker renames it (`isLinkNameOf`); none for any other symbol. -/
+def generatedHelperOf? (s : String) : Option String :=
+  generatedHelpers.find? fun h => isLinkNameOf h.toList s.toList
 
 /-- A call the lowering generated (`ExprNode.call` with `generated`). -/
 structure HelperSite where
   /-- The symbol of the function whose body has the call. -/
   function : String
-  /-- The helper the call names (`Expr.directCallee?`; empty for a callee
-  that is not a direct one, which `WellTyped` refuses). -/
+  /-- The helper the call names (`Expr.directCallee?`, as
+  `generatedHelperOf?` reads it after linking; empty for a callee that is
+  not a direct call of a helper, which `WellTyped` refuses). -/
   helper : String
   /-- The position of the call (`Expr.loc`). -/
   loc : SrcPos
   deriving Repr, Inhabited, BEq, DecidableEq
 
-/-- The calls the lowering generated, in the order of the functions and,
-in each body, outermost and leftmost first (`foldS`). -/
+/-- The calls the lowering generated: in the bodies of `functions`, then
+in those of `sharedFunctions` (the inline definitions under another name
+of a symbol), in order and, in each body, outermost and leftmost first
+(`foldS`). -/
 def Program.helperSites (p : Program) : Array HelperSite :=
-  p.functions.foldl (init := #[]) fun acc f =>
+  (p.functions ++ p.sharedFunctions).foldl (init := #[]) fun acc f =>
     match f.body with
     | some b =>
       foldS (fun acc e => match e.node with
-          | .call fn _ _ true => acc.push { function := f.symbol, helper := fn.directCallee?.getD "", loc := e.loc }
+          | .call fn _ _ true =>
+            acc.push { function := f.symbol, loc := e.loc,
+                       helper := (fn.directCallee?.bind generatedHelperOf?).getD "" }
           | _ => acc)
         (fun acc _ => acc) acc b.body
     | none => acc

@@ -897,6 +897,58 @@ def helperSiteTests : List TestCase :=
           ((TypedSource.JsonCodec.encodeString t.program).splitOn "\"generated\":true").length == 2 &&
           (TypedSource.JsonCodec.roundTrip t.program).toOption.isSome
       | _, _ => false),
+   -- Codex review of #228: the inline definition under another name of a
+   -- symbol keeps its body in `sharedFunctions`.
+   checkEq "a site in a shared inline definition"
+     (sitesOf ("struct S { long a, b, c; } x, out;\nvoid f(void) { }\n" ++
+        "inline void g(void) __asm__(\"f\");\ninline void g(void) { __atomic_load(&x, &out, 5); }\n"))
+     (some #[("f", "__atomic_load", 4)]),
+   -- The linker renames a unit's internal symbol `__atomic_load` (a
+   -- `static` function so named by an `asm` label, which the lowering
+   -- calls) `__atomic_load@0`: the checker reads it as the helper.
+   check "a generated call of a renamed internal helper passes the checker after linking"
+     (let st := "typedef unsigned long size_t;\n" ++
+        "static void my(size_t n, void *a, void *b, int o) __asm__(\"__atomic_load\");\n" ++
+        "static void my(size_t n, void *a, void *b, int o) { (void)n; (void)a; (void)b; (void)o; }\n" ++
+        "struct S { long a, b, c; } x, out;\nvoid f(void) { __atomic_load(&x, &out, 5); }\n"
+      match elaborate helperEnv st, elaborate helperEnv "int main(void) { return 0; }\n" with
+      | .ok a, .ok b =>
+        (Check.checkWellTyped Target.x86_64_linux a.program).toOption.isSome &&
+        match Link.link #[a.program, b.program] with
+        | .ok l =>
+          l.functions.any (·.symbol == "__atomic_load@0") &&
+            (Check.checkWellTyped Target.x86_64_linux l).toOption.isSome &&
+            l.helperSites.map (·.helper) == #["__atomic_load"]
+        | .error _ => false
+      | _, _ => false),
+   check "the link names of the helpers"
+     (generatedHelperOf? "__atomic_load@0" == some "__atomic_load" &&
+      generatedHelperOf? "__atomic_store@12" == some "__atomic_store" &&
+      generatedHelperOf? "__atomic_load@" == none && generatedHelperOf? "__atomic_load@x" == none &&
+      generatedHelperOf? "__atomic_load_n" == none && generatedHelperOf? "__atomic_is_lock_free" == none),
+   -- Through a pointer conversion, only a function declared without a
+   -- prototype, as the lowering calls one (`externCall`).
+   check "a generated call through a converted callee: only from an unprototyped declaration"
+     (let sz := Target.x86_64_linux.sizeT
+      let ht := (libatomicType sz "__atomic_load").getD default
+      let callee (f : FunType) : Expr :=
+        let fty : QualType := .ofType (.function f)
+        e (.conv .pointerToPointer
+            (e (.conv .functionDecay (lv (.var (.global "__atomic_load")) fty) false false) (ptr fty))
+            true false) (ptr (.ofType (.function ht)))
+      (libatomicType sz "__atomic_load").isSome &&
+      generatedCallOK sz (callee (.mk voidT [] false false)) ht true &&
+        !generatedCallOK sz (callee (.mk voidT [] false true)) ht true),
+   check "the checker refuses a generated call through a prototyped declaration converted to the helper's type"
+     (let src := "typedef unsigned long size_t;\n" ++
+        "extern void ld(void) __asm__(\"__atomic_load\");\n" ++
+        "struct S { long a, b, c; } x, out;\n" ++
+        "void g(void) { ((void (*)(size_t, void *, void *, int))ld)(sizeof x, &x, &out, 5); }\n"
+      match elaborate helperEnv src with
+      | .ok e =>
+        (Check.checkWellTyped Target.x86_64_linux e.program).toOption.isSome &&
+          (Check.checkWellTyped Target.x86_64_linux (setGenerated true e.program)).toOption.isNone
+      | .error _ => false),
    check "--emit=c erases the flag: its output elaborates to no sites"
      (match elaborate helperEnv load24 with
       | .ok e =>

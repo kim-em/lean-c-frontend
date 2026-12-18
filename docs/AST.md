@@ -2533,12 +2533,17 @@ lock-free, or an order known only at run time) has `generated` set
 it unset, among them one the program writes of the same symbol, through
 the name or an `asm` label (`extern void ld(size_t, void *, void *, int)
 __asm__("__atomic_load")`), and the lowering's calls of
-`__atomic_is_lock_free`. `Program.helperSites` lists the generated calls:
+`__atomic_is_lock_free`. `Program.helperSites` lists the generated calls, in the bodies of
+`functions` and then of `sharedFunctions`:
 for each, the symbol of the function whose body has it, the helper, and
 the call's position. `WellTyped` requires a generated call to be a
 direct call (`Expr.directCallee?`: the decayed designator of the
-function, possibly converted to a pointer to the prototype) of one of the
-four helpers, with that helper's type (`Ast.libatomicType`, with the
+function, or of a function declared without a prototype converted to a
+pointer to the prototype, as the lowering calls one; not a function with
+a prototype converted to another) of one of the four helpers, or of one
+as the linker renames an internal symbol (`h@N`, `generatedHelperOf?`:
+a `static` function the program names so with an `asm` label, which the
+lowering then calls), with that helper's type (`Ast.libatomicType`, with the
 target's `size_t`, up to typedef names and the qualifiers of the result
 and parameters); `Check.generatedCallOK` is that condition as a `Bool`,
 which a consumer can evaluate on a call itself. (It cannot tell a
@@ -4103,6 +4108,9 @@ decoder, may describe a different encoding.
   through the library, or by an elaborator bug, since the checker rejects
   one) with a floating constant whose pattern is not in its type's format
   (`internal.json-float`), which would otherwise decode as another program.
+  They refuse an integer kind `bits` of a width that `IntKind.bitsWidthOK`
+  does not allow, which the decoder refuses (`internal.json-width`; the
+  elaborator makes none).
 - **Types are interned.** Every `QualType` that occurs in the program is
   listed once in the top-level `types` table, and every type is written as
   its index in the table (a *type reference*, a JSON number). An entry

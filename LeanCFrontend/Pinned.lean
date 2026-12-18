@@ -1042,7 +1042,8 @@ positions included, and the widths of the `bits` integer kinds, #276; the
 test suite checks it, with `JsonCodec.roundTrip`, on every program it
 elaborates, so that two programs with the same encoding are equal),
 unless one has a floating constant that the encoding does not keep
-exactly (`EncState.badFloat`), which is compared with `BEq`. The embedder
+exactly (`EncState.badFloat`), or an integer kind of a width the decoder
+refuses (`EncState.badWidth`), which is compared with `BEq`. The embedder
 builtins are also compared with `BEq` (they share no types, so it is
 linear): the encoding spells their types in C (`BuiltinType.spelling`),
 which has no spelling for a `bits` integer kind, and an embedder that
