@@ -331,9 +331,11 @@ def hexFloatBodyX87 (x : FloatBits) (prec : Option Nat) (alt upper : Bool) : Str
 /-- Whether `printf` prints the floating value `x` with a minus sign: its
 sign bit, which glibc prints, also of a NaN; but of a NaN whose sign C
 leaves open (`signFree`, `Value.float`: from an operation with a free
-result, or an unspecified byte), both signs are explored (decision 73b). -/
+result, or an unspecified byte), both signs are explored (decision 73b),
+and of every NaN once a free sign may have been lost
+(`IState.signLost`). A number's sign is printed as computed. -/
 def printfNeg (x : FloatBits) (signFree : Bool) : M Bool := do
-  if signFree then return (← choose 2) == 1
+  if x.isNaN && (signFree || (← get).signLost) then return (← choose 2) == 1
   return x.signbit
 
 /-- The bytes `printf` writes for format `fmt` and the variadic arguments

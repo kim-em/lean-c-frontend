@@ -203,10 +203,13 @@ def setup : M Unit := do
       if let some id := (← get).symbols[target]? then
         modify fun s => { s with symbols := s.symbols.insert fd.symbol id }
   -- Initialisers. Their folding is part of the run: a free floating
-  -- result there (`GlobalInit.freeFloat`) is recorded first.
+  -- result there (`GlobalInit.freeFloat`) is recorded first. Its bytes do
+  -- not record a NaN's free sign, which is so lost (`IState.signLost`).
   for g in p.globals do
     if let some gi := g.init then
-      if let some loc := gi.freeFloat then noteFree loc
+      if let some loc := gi.freeFloat then
+        noteFree loc
+        loseSign
       let some (.addr id ..) := ((← get).symbols[g.symbol]?).map (Ptr.addr · 0) | pure ()
       let bs ← flatBytes gi.flat g.loc
       writeBytes id 0 (bs.extract 0 (if gi.flexCount == 0 then sizeOf p t g.type.ty else bs.size))

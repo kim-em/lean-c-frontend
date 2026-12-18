@@ -787,8 +787,15 @@ def writeBitField (lv : LVal) (bf : BitFieldLayout) (v : Value) (init : Bool) (l
   let nv := bits * 2 ^ sh
   let mut out : Array MByte := #[]
   for h : i in [0:bs.size] do
-    let (b, m) ← byteBits bs[i] loc
     let fm := mask / 2 ^ (8 * i) % 256
+    -- An unspecified byte stays so unless its top bit, where a floating
+    -- value's sign byte has the sign, is written: no value is read.
+    if let .unspec b := bs[i] then
+      if fm &&& 128 == 0 then
+        let b := b.toNat
+        out := out.push (.unspec (UInt8.ofNat (b - (b &&& fm) + (nv / 2 ^ (8 * i) % 256))))
+        continue
+    let (b, m) ← byteBits bs[i] loc
     let b' := b - (b &&& fm) + (nv / 2 ^ (8 * i) % 256)
     let m' := m ||| fm
     out := out.push (if m' == 255 then .lit (UInt8.ofNat b') else .bits (UInt8.ofNat b') (UInt8.ofNat m'))
@@ -984,13 +991,14 @@ def convert (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
     let a64 := t.isAArch64
     -- A conversion to the operand's own format is exact (`noteFloat`).
     let fmt := t.floatFormat k
-    -- The result and whether it is a NaN whose sign is free: an exact
-    -- conversion keeps the operand's (`Value.float`).
+    -- The result and whether its sign is free: a conversion keeps the
+    -- operand's sign, and so whether it is free (`Value.float`); a NaN
+    -- from an inexact one has a free sign.
     let cv (b : FloatBits) (f : Bool) : M (FloatBits × Bool) := do
       let r := b.convert a64 fmt
       let exact := r.format == b.format
       noteFloat loc exact [b] [r]
-      return (r, if exact then f else r.isNaN)
+      return (r, f || (!exact && r.isNaN))
     match v, src with
     | .float b f, .float _ => let (r, rf) ← cv b f; return .float r rf
     -- A complex value: its real part (C11 6.3.1.7p2).
@@ -1005,7 +1013,7 @@ def convert (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
       let r := b.convert a64 fmt
       let exact := r.format == b.format
       noteFloat loc exact [b] [r]
-      return (r, if exact then f else r.isNaN)
+      return (r, f || (!exact && r.isNaN))
     match v, src with
     | .complex re im fr fi, .complex _ =>
       let (r, rf) ← cv re fr
@@ -1026,7 +1034,9 @@ def convert (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
                    else return .int (wrapKind t k (← forceInt v (some sk) loc))
       | none => return .int (wrapKind t k (← forceInt v none loc))
     | .float b _ | .complex b _ _ _ =>
-      -- A complex value converts through its real part (C11 6.3.1.7p2).
+      -- A complex value converts through its real part (C11 6.3.1.7p2);
+      -- a free sign of a number is lost (`dropSign`).
+      dropSign v
       match b.toInt? (t.intMin k) (t.intMax k) with
       | some x => return .int x
       | none =>
@@ -1052,6 +1062,9 @@ complex values, and a real value divided by a complex one, are GCC's
 target. Each part computed is recorded if its result is free
 (`noteFloat`); a part copied from an operand is not an operation. -/
 def complexArith (op : ArithOp) (dbl : Bool) (a b : Value) (loc : SrcPos) : M Value := do
+  -- A part copied keeps its flag; but a number's free sign is lost
+  -- (`dropSign`).
+  dropSign a; dropSign b
   let a64 := (← tgt).isAArch64
   let cdiv (a b c d : FloatBits) : FloatBits × FloatBits :=
     if dbl then LeanCFrontend.Float.Complex.divDouble a64 a b c d
@@ -1301,6 +1314,7 @@ operands that are not all finite, whose results the algorithms' recovery
 computes, the exceptions are unknown. Without the flag, those make every
 exception unknown. -/
 def complexArithE (fe : Bool) (op : ArithOp) (dbl : Bool) (a b : Value) (loc : SrcPos) : M Value := do
+  dropSign a; dropSign b
   let bin (o : ArithOp) (x y : FloatBits) : M FloatBits := fenvBin fe o x y loc
   let neg (x : FloatBits) : M FloatBits := do
     noteFloat loc true [x] [x.neg]
@@ -1428,17 +1442,17 @@ def convertE (fe : Bool) (src dst : CType) (v : Value) (loc : SrcPos) : M Value 
       match r, im with
       | some (re, e1), some (imv, e2) =>
         raiseExc true (e1 ||| e2)
-        -- Each part converted, as `convert` records it; an exact conversion
-        -- keeps a NaN's free sign, another frees it (`Value.float`).
+        -- Each part converted, as `convert` records it; a conversion keeps a
+        -- free sign, and an inexact one frees a NaN's (`Value.float`).
         let (rf, imf) ← match v, src with
           | .float b f, .float _ =>
             noteFloat loc (re.format == b.format) [b] [re]
-            pure (if re.format == b.format then f else re.isNaN, false)
+            pure (f || (re.format != b.format && re.isNaN), false)
           | .complex x y fx fy, .complex _ =>
             noteFloat loc (re.format == x.format) [x] [re]
             if dst matches .complex _ then noteFloat loc (imv.format == y.format) [y] [imv]
-            pure (if re.format == x.format then fx else re.isNaN,
-              if imv.format == y.format then fy else imv.isNaN)
+            pure (fx || (re.format != x.format && re.isNaN),
+              fy || (imv.format != y.format && imv.isNaN))
           | _, _ => pure (false, false)
         match dst with
         | .complex _ => return .complex re imv rf imf
@@ -2737,7 +2751,8 @@ def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (n : String) (fe : Bool
     | some r => return .int r
     | none => ub "builtin-zero" loc s!"__builtin_{if b matches .clz _ then "clz" else "ctz"} of zero"
   | .fabs =>
-    let x ← asFloat vs[0]! loc
+    -- Its operand's sign is replaced, so not lost (`asFloatF`).
+    let (x, _) ← asFloatF vs[0]! loc
     noteFloat loc true [x] [x.fabs]
     -- Exact, and its sign is fixed (`Value.float`).
     return .float x.fabs false
@@ -2759,13 +2774,13 @@ def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (n : String) (fe : Bool
     return freeF r
   | .elementwise op => elementwise op n fe vs[0]! vs[1]! loc
   | .copysign =>
-    let x ← asFloat vs[0]! loc
+    let (x, _) ← asFloatF vs[0]! loc
     let (y, yf) ← asFloatF vs[1]! loc
     let r := x.copysign y
     noteFloat loc true [x, y] [r]
-    -- Exact: the result's sign is `y`'s, free if `y` is a NaN whose sign
-    -- is free (`Value.float`; a result that is a NaN).
-    return .float r (r.isNaN && yf)
+    -- Exact: the result's sign is `y`'s, free if `y`'s is (`Value.float`),
+    -- a NaN's or a number's.
+    return .float r yf
   | .toIntegral op => toIntegral op fe vs[0]! loc
   | .memcpy =>
     -- Its pointer arguments are passed as to the library's (with a count

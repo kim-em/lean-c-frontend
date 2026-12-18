@@ -385,7 +385,8 @@ theorem convert_float (fk : FloatKind) (dst : CType) (k : IntKind) (b : FloatBit
       split <;> simp_all
     · have hb' : (k == IntKind.bool) = false := by cases k <;> simp_all <;> rfl
       rw [floatToInt_int _ _ hfk _ hb] at h
-      simp only [hb', Bool.false_eq_true, ↓reduceIte, h, pure_apply]
+      simp only [hb', Bool.false_eq_true, ↓reduceIte, h, bind_apply, dropSign_float_false,
+        pure_apply]
   all_goals done
 
 
