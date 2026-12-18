@@ -82,8 +82,10 @@ partial def node (m : IdMap) : ExprNode → ExprNode
   | .builtinCall n as un l => .builtinCall n (as.map m.expr) (un.map m.expr) (match l with
     | .libCall s d c => .libCall s (m.fun d) (m.fun c)
     | .expansion v => .expansion (m.expr v)
+    | .atomic a => .atomic (m.atomic a)
     | l => l)
-  | .atomicCompound o l r v => .atomicCompound o (m.expr l) (r.map m.expr) (m.expr v)
+  | .atomicCompound o l r a => .atomicCompound o (m.expr l) (r.map m.expr) (m.atomic a)
+  | .atomicOp a => .atomicOp (m.atomic a)
   | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (m.expr o) (m.expr sz) ev
   | .var v => .var v
   | .intConst v => .intConst v
@@ -135,6 +137,9 @@ partial def node (m : IdMap) : ExprNode → ExprNode
     .atomicCompareExchange (m.expr o) (m.expr e) (m.expr d) w s f buf wb
   | .atomicFence o => .atomicFence o
   | .atomicSignalFence o => .atomicSignalFence o
+
+partial def atomic (m : IdMap) (a : AtomicLowering) : AtomicLowering :=
+  a.map m.expr (fun f => { f with declared := m.fun f.declared, called := m.fun f.called }) m.rmwOp
 
 partial def init (m : IdMap) : Init → Init
   | .none => .none

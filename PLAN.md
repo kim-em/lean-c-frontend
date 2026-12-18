@@ -1386,11 +1386,37 @@ for this repository go under `tests/` (Apache-2.0).
       with its project's flags, and on the projects' excluded files. Every
       project must hash all its units, or the run fails.
 
-    The real code's hashes depend on the host's system headers. So that
-    file records the host's GCC and C library, and on a different host the
-    check is skipped and says so. A deliberate change of output re-records
-    the hashes with `--update`, in a commit that lists the files whose
-    hashes change and why.
+    The hashes depend on the compiler's and the host's system headers,
+    and on the directory of the frontend's own headers: its path is in
+    the output, and its length moves every offset after an include of
+    one (offsets count the preprocessed text, line markers included). So
+    `run.sh` pins that directory (`XDG_CACHE_HOME`), in every mode and on
+    every host, to a path of one length, and replaces the path with
+    `@HDRCACHE@` before hashing: the hashes do not depend on `$HOME`.
+    Each file records the compiler and C library it was recorded with
+    (the host compiler for the default target and the real code, the
+    cross compiler for the second target), and marks each corpus entry
+    that includes a header of the host, directly or through the
+    frontend's own headers: found when recording, its preprocessed text
+    names one by its absolute path in a line marker (a header that
+    declares nothing the output names, such as `<stdbool.h>`, still
+    moves the offsets after it), or its hash changes with the length of
+    the path of the frontend's headers. With a different compiler, the
+    corpus checks compare only the entries not so marked in the oracle,
+    and the real-code check is skipped; each says so. A run of the
+    frontend counts only when it ends as the frontend ends (0, or 1 with
+    its diagnostics): a failure to launch it, a timeout, a crash, an
+    uncaught exception or a panic fails the check and any recording,
+    which is prepared in full and only then published.
+    `tests/staged/selftest.sh` and `tests/staged/rerecord.sh` check the
+    script's properties with stub binaries. A deliberate change of output
+    re-records the hashes, all of them with `--update` or only the
+    affected entries (corpus files and real-code units alike) with
+    `--rerecord NOTE ENTRY...` (each oracle that records an entry, where
+    this host has the compiler it was recorded with; `--rerecord-aarch64`
+    for the second target alone), which adds the line `# NOTE` to each
+    file changed, in a commit that lists the files whose hashes change
+    and why.
 
 ## Coordination between the four repositories
 

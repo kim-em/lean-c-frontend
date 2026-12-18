@@ -28,11 +28,14 @@ mutual
 def Expr.namesLocal (P : String → Bool) : Expr → Bool
   | .mk n _ _ _ _ => ExprNode.namesLocal P n
 def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
-  | .paren e _ | .sizeofExpr _ e | .offsetof _ _ _ e | .typesCompatible _ _ _ _ e | .generic _ e _ _ _
-  | .atomicCompound _ _ _ e =>
+  | .paren e _ | .sizeofExpr _ e | .offsetof _ _ _ e | .typesCompatible _ _ _ _ e | .generic _ e _ _ _ =>
     Expr.namesLocal P e
+  -- (The object, the operand and the operation.)
+  | .atomicCompound _ l r a => Expr.namesLocal P l || Expr.namesLocalO P r || AtomicLowering.namesLocal P a
+  | .atomicOp a => AtomicLowering.namesLocal P a
   -- (The evaluated arguments, and the rest of the value.)
   | .builtinCall _ ⟨args⟩ _ (.expansion e) => Expr.namesLocalL P args || Expr.namesLocal P e
+  | .builtinCall _ ⟨args⟩ _ (.atomic a) => Expr.namesLocalL P args || AtomicLowering.namesLocal P a
   | .builtinCall _ ⟨args⟩ _ _ => Expr.namesLocalL P args
   | .vlaSizeofExpr x sz ev => (ev && Expr.namesLocal P x) || Expr.namesLocal P sz
   | .var (.local n) => P n
@@ -58,6 +61,31 @@ def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
   | .compoundLit _ init => Init.namesLocal P init
   | .stmtExpr _ ⟨body⟩ v => Stmt.namesLocalL P body || Expr.namesLocalO P v
   | .vmTypeName ⟨pre⟩ x => Stmt.namesLocalL P pre || Expr.namesLocal P x
+/-- (`AtomicLowering`: its operands, and its temporaries.) -/
+def AtomicLowering.namesLocal (P : String → Bool) : AtomicLowering → Bool
+  | .native e => Expr.namesLocal P e
+  | .libCall f ⟨args⟩ => false || Expr.namesLocalL P args
+  | .load f p _ o t => false || P t || Expr.namesLocal P p || AtomicOrder.namesLocal P o
+  | .store f p v _ o t _ => false || P t || Expr.namesLocal P p || Expr.namesLocal P v ||
+    AtomicOrder.namesLocal P o
+  | .exchange f p v _ o t1 t2 => false || P t1 || P t2 || Expr.namesLocal P p || Expr.namesLocal P v ||
+    AtomicOrder.namesLocal P o
+  | .compareExchange f p e d _ so fo t => false || P t || Expr.namesLocal P p || Expr.namesLocal P e ||
+    Expr.namesLocal P d || AtomicOrder.namesLocal P so || AtomicOrder.namesLocal P fo
+  | .rmwLoop l c _ obj v _ o _ _ ot pt vt t1 t2 => false || ot.any P || pt.any P || vt.any P || P t1 || P t2 ||
+    Expr.namesLocal P obj || Expr.namesLocal P v || AtomicOrder.namesLocal P o
+  | .syncCas obj old new _ t lib => P t || (lib.any fun (_, _, t2) => P t2) ||
+    Expr.namesLocal P obj || Expr.namesLocal P old || Expr.namesLocal P new
+  | .syncValLoop l c p d _ dt v eq => false || dt.any P || P v || Expr.namesLocal P p ||
+    Expr.namesLocal P d || Expr.namesLocal P eq
+  | .unseq ⟨ops⟩ inner => AtomicLowering.namesLocalOps P ops || AtomicLowering.namesLocal P inner
+  | .withPre pre inner => Expr.namesLocal P pre || AtomicLowering.namesLocal P inner
+def AtomicLowering.namesLocalOps (P : String → Bool) : List (Expr × Option String) → Bool
+  | [] => false
+  | (e, t) :: ops => Expr.namesLocal P e || t.any P || AtomicLowering.namesLocalOps P ops
+def AtomicOrder.namesLocal (P : String → Bool) : AtomicOrder → Bool
+  | .const _ => false
+  | .runtime e => Expr.namesLocal P e
 def Expr.namesLocalO (P : String → Bool) : Option Expr → Bool
   | none => false
   | some e => Expr.namesLocal P e
@@ -104,6 +132,13 @@ def Stmt.namesLocalL (P : String → Bool) : List Stmt → Bool
   | s :: ss => Stmt.namesLocal P s || Stmt.namesLocalL P ss
 end
 
+/-- Whether a function called by an atomic operation is the global `s`
+with `P s`. -/
+def LibFn.namesGlobal (P : String → Bool) (f : LibFn) : Bool :=
+  match f.fn with
+  | .global s _ => P s
+  | _ => false
+
 mutual
 /-- Whether an expression names an object or function of static storage
 (`var (global n)`) with `P n` anywhere in it (statement expressions and
@@ -111,11 +146,14 @@ compound literals included). -/
 def Expr.namesGlobal (P : String → Bool) : Expr → Bool
   | .mk n _ _ _ _ => ExprNode.namesGlobal P n
 def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
-  | .paren e _ | .sizeofExpr _ e | .offsetof _ _ _ e | .typesCompatible _ _ _ _ e | .generic _ e _ _ _
-  | .atomicCompound _ _ _ e =>
+  | .paren e _ | .sizeofExpr _ e | .offsetof _ _ _ e | .typesCompatible _ _ _ _ e | .generic _ e _ _ _ =>
     Expr.namesGlobal P e
+  -- (The object, the operand and the operation.)
+  | .atomicCompound _ l r a => Expr.namesGlobal P l || Expr.namesGlobalO P r || AtomicLowering.namesGlobal P a
+  | .atomicOp a => AtomicLowering.namesGlobal P a
   -- (The evaluated arguments, and the rest of the value.)
   | .builtinCall _ ⟨args⟩ _ (.expansion e) => Expr.namesGlobalL P args || Expr.namesGlobal P e
+  | .builtinCall _ ⟨args⟩ _ (.atomic a) => Expr.namesGlobalL P args || AtomicLowering.namesGlobal P a
   -- (The library function called.)
   | .builtinCall _ ⟨args⟩ _ (.libCall (.global s _) _ _) => P s || Expr.namesGlobalL P args
   | .builtinCall _ ⟨args⟩ _ _ => Expr.namesGlobalL P args
@@ -143,6 +181,31 @@ def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
   | .compoundLit _ init => Init.namesGlobal P init
   | .stmtExpr _ ⟨body⟩ v => Stmt.namesGlobalL P body || Expr.namesGlobalO P v
   | .vmTypeName ⟨pre⟩ x => Stmt.namesGlobalL P pre || Expr.namesGlobal P x
+/-- (`AtomicLowering`: its operands, and the functions it calls.) -/
+def AtomicLowering.namesGlobal (P : String → Bool) : AtomicLowering → Bool
+  | .native e => Expr.namesGlobal P e
+  | .libCall f ⟨args⟩ => LibFn.namesGlobal P f || Expr.namesGlobalL P args
+  | .load f p _ o t => LibFn.namesGlobal P f || false || Expr.namesGlobal P p || AtomicOrder.namesGlobal P o
+  | .store f p v _ o t _ => LibFn.namesGlobal P f || false || Expr.namesGlobal P p || Expr.namesGlobal P v ||
+    AtomicOrder.namesGlobal P o
+  | .exchange f p v _ o t1 t2 => LibFn.namesGlobal P f || false || Expr.namesGlobal P p || Expr.namesGlobal P v ||
+    AtomicOrder.namesGlobal P o
+  | .compareExchange f p e d _ so fo t => LibFn.namesGlobal P f || false || Expr.namesGlobal P p || Expr.namesGlobal P e ||
+    Expr.namesGlobal P d || AtomicOrder.namesGlobal P so || AtomicOrder.namesGlobal P fo
+  | .rmwLoop l c _ obj v _ o _ _ ot pt vt t1 t2 => LibFn.namesGlobal P l || LibFn.namesGlobal P c || false || false ||
+    Expr.namesGlobal P obj || Expr.namesGlobal P v || AtomicOrder.namesGlobal P o
+  | .syncCas obj old new _ t lib => false || (lib.any fun (f, _, _) => LibFn.namesGlobal P f) ||
+    Expr.namesGlobal P obj || Expr.namesGlobal P old || Expr.namesGlobal P new
+  | .syncValLoop l c p d _ dt v eq => LibFn.namesGlobal P l || LibFn.namesGlobal P c || false || false || Expr.namesGlobal P p ||
+    Expr.namesGlobal P d || Expr.namesGlobal P eq
+  | .unseq ⟨ops⟩ inner => AtomicLowering.namesGlobalOps P ops || AtomicLowering.namesGlobal P inner
+  | .withPre pre inner => Expr.namesGlobal P pre || AtomicLowering.namesGlobal P inner
+def AtomicLowering.namesGlobalOps (P : String → Bool) : List (Expr × Option String) → Bool
+  | [] => false
+  | (e, t) :: ops => Expr.namesGlobal P e || false || AtomicLowering.namesGlobalOps P ops
+def AtomicOrder.namesGlobal (P : String → Bool) : AtomicOrder → Bool
+  | .const _ => false
+  | .runtime e => Expr.namesGlobal P e
 def Expr.namesGlobalO (P : String → Bool) : Option Expr → Bool
   | none => false
   | some e => Expr.namesGlobal P e
@@ -204,7 +267,12 @@ evaluated. `foldSrcE` is the source traversal. -/
   let r := foldE f g
   match e.node with
   | .paren x _ | .sizeofExpr _ x | .offsetof _ _ _ x | .typesCompatible _ _ _ _ x | .generic _ x _ _ _
-  | .atomicCompound _ _ _ x | .builtinCall _ _ _ (.expansion x) => r acc x
+  | .builtinCall _ _ _ (.expansion x) => r acc x
+  -- (An atomic operation lowering expands: its operands, and a reference
+  -- to each function it calls, as the expansion's calls have.)
+  | .builtinCall _ _ _ (.atomic a) | .atomicCompound _ _ _ a | .atomicOp a =>
+    a.libFns.foldl (fun acc fn => f acc (.mk (.var fn.fn) (.ofType (.function fn.declared)) .lvalue e.loc {}))
+      (a.operands.foldl r acc)
   | .builtinCall _ as _ _ => as.foldl r acc
   | .vlaSizeofExpr x sz ev => r (if ev then r acc x else acc) sz
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
@@ -285,11 +353,17 @@ partial def foldSrcE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → �
   | .offsetof _ _ xs _ => xs.foldl r acc
   | .typesCompatible _ _ ab bb _ => bb.foldl (fun acc (_, x) => r acc x) (ab.foldl (fun acc (_, x) => r acc x) acc)
   | .generic c x _ os i => (os.extract i os.size).foldl r (r ((os.extract 0 i).foldl r (r acc c)) x)
+  -- An atomic builtin has its operands in the operation typing resolved
+  -- alone (its `args` are empty, `Elab.atomicCallE`), as an `atomicOp`
+  -- does; an atomic compound assignment is visited as written, `lhs` and
+  -- `rhs`, which its `AtomicLowering` holds again (that is `foldE`'s).
+  | .builtinCall _ args un (.atomic a) => a.operands.foldl r (un.foldl r (args.foldl r acc))
   | .builtinCall _ args un _ => un.foldl r (args.foldl r acc)
   | .atomicCompound _ l rhs _ =>
     match rhs with
     | some x => r (r acc l) x
     | none => r acc l
+  | .atomicOp a => a.operands.foldl r acc
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. | .labelAddr .. => acc
   | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
@@ -358,11 +432,15 @@ end
 literal: never, `fillN` fills their statements and steps). -/
 def ExprNode.operandsSpanned : ExprNode → Bool
   | .generic c x _ os _ => c.span != {} && x.span != {} && os.all (·.span != {})
-  | .builtinCall _ args un l => (match l with | .expansion v => v.span != {} | _ => true) &&
+  | .builtinCall _ args un l => (match l with
+      | .expansion v => v.span != {}
+      | .atomic a => a.operands.all (·.span != {})
+      | _ => true) &&
     args.all (·.span != {}) && un.all (·.span != {})
+  | .atomicOp a => a.operands.all (·.span != {})
   | .offsetof _ _ xs v => v.span != {} && xs.all (·.span != {})
   | .typesCompatible _ _ ab bb v => v.span != {} && ab.all (·.2.span != {}) && bb.all (·.2.span != {})
-  | .atomicCompound _ l rhs v => v.span != {} && l.span != {} && rhs.all (·.span != {})
+  | .atomicCompound _ l rhs a => a.operands.all (·.span != {}) && l.span != {} && rhs.all (·.span != {})
   | .paren e _ | .conv _ e _ _ | .vlaSizeof _ e | .unary _ _ e | .logNot e | .deref e _ | .addrOf e
   | .member e _ _ | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _
   | .vaArg e | .atomicLoad e _ _ => e.span != {}
@@ -398,8 +476,12 @@ partial def fillN (sp : Span) : ExprNode → ExprNode
     .typesCompatible a b (ab.map fun (n, x) => (n, fillE sp x)) (bb.map fun (n, x) => (n, fillE sp x)) (fillE sp v)
   | .generic c x ts os i => .generic (fillE sp c) (fillE sp x) ts (os.map (fillE sp)) i
   | .builtinCall n as un l => .builtinCall n (as.map (fillE sp)) (un.map (fillE sp))
-    (match l with | .expansion v => .expansion (fillE sp v) | l => l)
-  | .atomicCompound o l r v => .atomicCompound o (fillE sp l) (r.map (fillE sp)) (fillE sp v)
+    (match l with
+      | .expansion v => .expansion (fillE sp v)
+      | .atomic a => .atomic (a.map (fillE sp))
+      | l => l)
+  | .atomicCompound o l r a => .atomicCompound o (fillE sp l) (r.map (fillE sp)) (a.map (fillE sp))
+  | .atomicOp a => .atomicOp (a.map (fillE sp))
   | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (fillE sp o) (fillE sp sz) ev
   | n@(.var _) | n@(.stringLit _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst ..)
   | n@(.sizeofType ..) | n@(.alignofType ..) | n@(.labelAddr ..) => n

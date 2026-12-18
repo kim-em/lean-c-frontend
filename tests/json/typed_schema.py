@@ -10,7 +10,9 @@ variably modified declarators as written (`vmTypeName`, `vlaObject`), the
 evaluated `typeof` operands (`typeofOperand`), the generic selections
 (`generic`), builtin calls (`builtinCall`), `__builtin_offsetof` and
 `__builtin_types_compatible_p` (`offsetof`, `typesCompatible`), the compound assignments of atomic
-objects (`atomicCompound`), block-scope typedef declarations (`typedef`), the
+objects (`atomicCompound`), the atomic operations typing resolved, which
+lowering expands (`atomic`, in `builtinCall`, `atomicCompound` and
+`atomicOp`), block-scope typedef declarations (`typedef`), the
 optional `globalInits` and `sharedGlobalInits` (typed static initialisers),
 the optional `earlyAtomics`, the optional `sourceOnly` storage and the
 optional `typeofOperands`, of the program and of a function body, that are
@@ -177,10 +179,55 @@ def derive(ast):
         low("floatConst", bits=copy.deepcopy(next(
             a for a in alts if a["properties"]["kind"]["const"] == "floatConst")["properties"]["bits"])),
         low("libCall", fn={"$ref": "#/$defs/varRef"}, declared=funt, called=funt),
-        low("expansion", value=ex)],
+        low("expansion", value=ex),
+        low("atomic", value={"$ref": "#/$defs/atomic"})],
         "description": ("TypedSource.BuiltinLowering: what the call lowers to, as typing chose it: "
                         "the first argument, or its conversion; an integer or floating constant; a "
-                        "call of a library function with the arguments; or typing's expansion.")}
+                        "call of a library function with the arguments; typing's expansion; or an "
+                        "atomic operation, which lowering expands.")}
+    # An atomic operation as typing resolved it (`TypedSource.AtomicLowering`).
+    at = {"$ref": "#/$defs/atomic"}
+    st = {"type": "string"}
+    bo = {"type": "boolean"}
+    libfn = {"type": "object", "properties": {"fn": {"$ref": "#/$defs/varRef"}, "declared": funt, "called": funt,
+                                               "generated": {"type": "boolean"}},
+             "required": ["fn", "declared", "called", "generated"], "additionalProperties": False}
+    order = {"oneOf": [low("const", order={"$ref": "#/$defs/memOrder"}), low("runtime", e=ex)],
+             "description": "TypedSource.AtomicOrder: a constant memory order, or an int expression."}
+
+    def opt(alt, *keys):
+        # Members written only when present.
+        alt["required"] = [k for k in alt["required"] if k not in keys]
+        return alt
+    defs["atomic"] = {
+        "description": ("TypedSource.AtomicLowering: an atomic operation as typing resolved it (native, "
+                        "or through the generic libatomic functions it declared, with the operands, "
+                        "sizes, orders and the names of the temporaries), which lowering expands."),
+        "oneOf": [
+            low("native", e=ex),
+            low("libCall", fn=libfn, args={"type": "array", "items": ex}),
+            low("load", fn=libfn, ptr=ex, size=nat, order=order, tmp=st),
+            low("store", fn=libfn, ptr=ex, val=ex, size=nat, order=order, temp=st, value=bo),
+            low("exchange", fn=libfn, ptr=ex, val=ex, size=nat, order=order, temp=st, tmp=st),
+            low("compareExchange", fn=libfn, ptr=ex, expected=ex, desired=ex, size=nat, success=order,
+                failure=order, temp=st),
+            # With a constant order, no `orderTmp`; with one known only at run
+            # time, its temporary `orderTmp` (`LowerAtomic.rmwLoop`).
+            opt(low("rmwLoop", load=libfn, cas=libfn, op={"$ref": "#/$defs/rmwOp"}, obj=ex, val=ex,
+                    fetchOld=bo, order=order["oneOf"][0], size=nat, byElements=bo, ptrTmp=st, valTmp=st,
+                    old=st, new=st), "ptrTmp", "valTmp"),
+            opt(low("rmwLoop", load=libfn, cas=libfn, op={"$ref": "#/$defs/rmwOp"}, obj=ex, val=ex,
+                    fetchOld=bo, order=order["oneOf"][1], size=nat, byElements=bo, orderTmp=st, ptrTmp=st,
+                    valTmp=st, old=st, new=st), "ptrTmp", "valTmp"),
+            opt(low("syncCas", obj=ex, old=ex, new=ex, writeBack=bo, temp=st,
+                    lib={"type": "object", "properties": {"size": nat, "fn": libfn, "temp": st},
+                         "required": ["size", "fn", "temp"], "additionalProperties": False}), "lib"),
+            opt(low("syncValLoop", load=libfn, cas=libfn, ptr=ex, desired=ex, size=nat, desiredTmp=st, tmp=st,
+                    eq=ex), "desiredTmp"),
+            low("unseq", ops={"type": "array", "items": {
+                "type": "object", "properties": {"e": ex, "tmp": st},
+                "required": ["e"], "additionalProperties": False}}, inner=at),
+            low("withPre", pre=ex, inner=at)]}
     alts.insert(4, dict(expr_alt("builtinCall", name={"type": "string"},
                                  args={"type": "array", "items": ex},
                                  unevaluated={"type": "array", "items": ex}, lowering=lowering),
@@ -219,10 +266,14 @@ def derive(ast):
                                      "lowering gives.")))
     # A compound assignment, increment or decrement of an atomic object.
     alts.insert(7, dict(expr_alt("atomicCompound", op={"type": "string"}, lhs=ex,
-                                 rhs={"oneOf": [{"type": "null"}, ex]}, value=ex),
+                                 rhs={"oneOf": [{"type": "null"}, ex]}, value=at),
                         description=("ExprNode.atomicCompound: a compound assignment, increment or "
                                      "decrement of an atomic object as written, with the atomic "
-                                     "read-modify-write typing made of it.")))
+                                     "read-modify-write typing resolved, which lowering expands.")))
+    alts.insert(8, dict(expr_alt("atomicOp", value=at),
+                        description=("ExprNode.atomicOp: the read or the assignment of an atomic object "
+                                     "that is not lock-free, as typing resolved it, which lowering "
+                                     "expands.")))
     # The bounds of a variably modified type name, as written.
     vb_at = next(i for i, a in enumerate(alts) if a["properties"]["kind"]["const"] == "vlaBoundExpr")
     alts.insert(vb_at + 1, dict(expr_alt("vmTypeName", bounds={"type": "array", "items": {"$ref": "#/$defs/stmt"}},

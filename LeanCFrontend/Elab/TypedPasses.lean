@@ -94,8 +94,12 @@ partial def markN : ExprNode → ExprNode
   | .typesCompatible a b ab bb v => .typesCompatible a b ab bb (markE v)
   | .generic c x ts os i => .generic c (markE x) ts os i
   | .builtinCall n as un l => .builtinCall n (as.map markE) un
-    (match l with | .expansion v => .expansion (markE v) | l => l)
-  | .atomicCompound o l r v => .atomicCompound o l r (markE v)
+    (match l with
+      | .expansion v => .expansion (markE v)
+      | .atomic a => .atomic (markA a)
+      | l => l)
+  | .atomicCompound o l r a => .atomicCompound o l r (markA a)
+  | .atomicOp a => .atomicOp (markA a)
   | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (if ev then markE o else o) (markE sz) ev
   | n@(.var _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst _ _) | n@(.stringLit _)
   | n@(.atomicFence _) | n@(.atomicSignalFence _) | n@(.sizeofType ..) | n@(.alignofType ..)
@@ -141,6 +145,15 @@ partial def markN : ExprNode → ExprNode
   | .atomicExchange o v mo bf => .atomicExchange (markE o) (markE v) mo bf
   | .atomicRMW op o v old mo => .atomicRMW op (markE o) (markE v) old mo
   | .atomicCompareExchange o e d w s f bf wb => .atomicCompareExchange (markE o) (markE e) (markE d) w s f bf wb
+
+/-- `markE` on the operands of an atomic operation, and the flag on the
+floating-point operation of a read-modify-write that lowering makes a
+compare-exchange loop of (its update is the `compoundAssign` the flag
+goes to, as `flagNode` sets it). -/
+partial def markA (a : AtomicLowering) : AtomicLowering :=
+  a.map markE (h := fun
+    | .arith op k ct tc fc fe => .arith op k ct tc fc (fe || floatingArith k)
+    | op => op)
 
 partial def markStep : InitStep → InitStep
   | .store p v => .store p (markE v)
@@ -219,9 +232,11 @@ where
     | .builtinCall n as un l => do
       let l : TypedSource.BuiltinLowering ← match l with
         | .expansion v => pure (.expansion (← exprM g ob v))
+        | .atomic a => pure (.atomic (← a.mapM (exprM g ob)))
         | l => pure l
       return .builtinCall n (← as.mapM (exprM g ob)) un l
-    | .atomicCompound o l r v => return .atomicCompound o l r (← exprM g ob v)
+    | .atomicCompound o l r a => return .atomicCompound o l r (← a.mapM (exprM g ob))
+    | .atomicOp a => return .atomicOp (← a.mapM (exprM g ob))
     | .vlaSizeofExpr o sz ev => do
       let o ← if ev then exprM g ob o else pure o
       return .vlaSizeofExpr o (← exprM g ob sz) ev

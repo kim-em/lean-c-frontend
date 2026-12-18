@@ -1,0 +1,210 @@
+#!/usr/bin/env bash
+# Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+# Released under the Apache License 2.0, see the file LICENSE.
+#
+# Self-test of tests/staged/run.sh, with stub binaries in place of the
+# frontend and the compilers, on a corpus and oracles of its own (no
+# frontend is built or run): each property run.sh's comments state, and
+# each way it was found to fail.
+#  - A run that fails (a missing binary, a crash, an exit the frontend
+#    does not make, an uncaught exception) fails the check, on this host
+#    and on another (where it once exempted itself: an absolute path in
+#    the failure's message flagged the entry `host`), and is never
+#    recorded: --update and --rerecord fail and change nothing.
+#  - A run that ends with the frontend's diagnostics (exit 1) is a hash.
+#  - The `host` flag comes from line markers, not from the output's text.
+#  - On another host, an oracle without `host` entries compares them all.
+#  - Keys are sorted and joined in the C locale, whatever the caller's.
+#  - A re-recording over two oracle files publishes both or neither.
+#  - The header directory is a fresh private one of one length, removed
+#    at the end.
+#  - A Clang host compiler is told apart by its version.
+#  - The real code's hashing (tests/realcode/lib.sh) fails on a failed run.
+# Usage: selftest.sh
+set -uo pipefail
+export LC_ALL=C
+HERE="$(cd "$(dirname "$0")" && pwd)"
+RUN="${STAGED_SELFTEST_RUN:-$HERE/run.sh}"
+T=$(mktemp -d) || exit 1
+trap 'chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"' EXIT
+pass=0; failed=0
+ok() { echo "ok $1"; pass=$((pass + 1)); }
+bad() { echo "FAIL $1"; shift; for l in "$@"; do echo "  $l"; done; failed=$((failed + 1)); }
+
+# The stub frontend: the file as its output (exit 1, with a diagnostic
+# naming an absolute path, for a file that says DIAG); with -E, line
+# markers, one for a host header for a file that says HOSTHDR. STUB_MODE
+# makes it fail; STUB_XDG_LOG records the header directory it is given.
+mkdir -p "$T/bin" "$T/corpus/tests/sub" "$T/o" "$T/o64"
+cat > "$T/bin/cf" <<'EOF'
+#!/usr/bin/env bash
+f="${@: -1}"; E=0
+for a; do [ "$a" = -E ] && E=1; done
+[ -n "${STUB_XDG_LOG:-}" ] && echo "$XDG_CACHE_HOME $(stat -c %a "$XDG_CACHE_HOME")" >> "$STUB_XDG_LOG"
+case ${STUB_MODE:-good} in
+  segv) kill -SEGV $$ ;;
+  exit2) exit 2 ;;
+  exception) echo "uncaught exception: boom"; exit 1 ;;
+esac
+if [ $E = 1 ]; then
+  echo "# 1 \"$f\""
+  if grep -q HOSTHDR "$f"; then echo "# 1 \"/usr/include/fake.h\" 1 3"; fi
+  exit 0
+fi
+cat "$f"
+if grep -q DIAG "$f"; then echo '{"severity":"error","message":"in /abs/path/x.h"}'; exit 1; fi
+exit 0
+EOF
+# A cross compiler, and a Clang `cc`.
+cat > "$T/bin/xcc" <<'EOF'
+#!/usr/bin/env bash
+case $1 in -dumpfullversion) echo 1.0 ;; --version) echo "xcc 1.0" ;; *) exit 1 ;; esac
+EOF
+mkdir -p "$T/clang"
+cat > "$T/clang/cc" <<'EOF'
+#!/usr/bin/env bash
+case $1 in --version) echo "clang version 15.0.7 (stub)"; echo "Target: x86_64-pc-linux-gnu" ;;
+  -dumpmachine) echo x86_64-pc-linux-gnu ;; *) echo "clang: error: unknown argument: '$1'" >&2; exit 1 ;; esac
+EOF
+chmod +x "$T/bin/cf" "$T/bin/xcc" "$T/clang/cc"
+# The corpus: names whose order differs between C and other locales.
+echo 'int a;' > "$T/corpus/tests/a.c"
+echo 'int B;' > "$T/corpus/tests/B.c"
+echo 'int u; /* HOSTHDR */' > "$T/corpus/tests/sub/_u.c"
+echo 'int d; /* DIAG */' > "$T/corpus/tests/sub/d.c"
+export STAGED_CORPUS_ROOT="$T/corpus" STAGED_ORACLE="$T/o/oracle.txt" STAGED_ORACLE64="$T/o64/oracle-aarch64.txt"
+export STAGED_ORACLERC="$T/o/oracle-realcode.txt" CFRONTEND_JOBS=2 AARCH64_CC=/nonexistent/xcc
+# run ARGS...: run.sh's output in $T/out, its status in rc.
+run() { bash "$RUN" "$@" > "$T/out" 2>&1; rc=$?; }
+has() { grep -q -F -- "$1" "$T/out"; }
+
+# Recording, with the stub.
+run --update "$T/bin/cf" 0000000
+if [ $rc = 0 ] && [ "$(grep -vc '^#' "$STAGED_ORACLE")" = 4 ]; then ok "--update records every file"
+else bad "--update records every file" "$(cat "$T/out")"; fi
+# The flag from line markers only (d.c names an absolute path in a
+# diagnostic, and has none).
+if grep -q '^tests/sub/_u.c [0-9a-f]* host$' "$STAGED_ORACLE" && grep -q '^tests/sub/d.c [0-9a-f]*$' "$STAGED_ORACLE"; then
+  ok "the host flag comes from line markers"
+else bad "the host flag comes from line markers" "$(cat "$STAGED_ORACLE")"; fi
+if grep -q '^tests/sub/d.c ' "$STAGED_ORACLE"; then ok "a run that ends with diagnostics (exit 1) is recorded"
+else bad "a run that ends with diagnostics (exit 1) is recorded"; fi
+cp "$STAGED_ORACLE" "$T/good"
+LEAN_CFRONT="$T/bin/cf" run
+if [ $rc = 0 ] && has "4 files compared, 0 different"; then ok "the check passes on its own recording"
+else bad "the check passes on its own recording" "$(cat "$T/out")"; fi
+
+# The same oracle as recorded on another host.
+other() { { sed '1s/native: .*; path sha256$/native: cc 0.0 other \/ none; path sha256/' "$T/good"; } > "$STAGED_ORACLE"; }
+for m in missing segv exit2 exception; do
+  for where in this other; do
+    cp "$T/good" "$STAGED_ORACLE"; [ $where = other ] && other
+    if [ $m = missing ]; then LEAN_CFRONT=/nonexistent/abs/lean-cfront run
+    else STUB_MODE=$m LEAN_CFRONT="$T/bin/cf" run; fi
+    if [ $rc != 0 ] && has "runs of the frontend failed"; then ok "a failed run ($m) fails the check on $where host"
+    else bad "a failed run ($m) fails the check on $where host" "$(cat "$T/out")"; fi
+  done
+done
+other
+LEAN_CFRONT="$T/bin/cf" run
+if [ $rc = 0 ] && has "host-independent files: 3 files compared, 0 different"; then
+  ok "on another host, the entries without host are compared"
+else bad "on another host, the entries without host are compared" "$(cat "$T/out")"; fi
+# No `host` entry at all: every entry is compared, and a change is found.
+grep -v '^tests/sub/_u.c ' "$STAGED_ORACLE" | sed 's/^\(tests\/a.c \)[0-9a-f]*/\1'"$(printf '0%.0s' {1..64})"'/' > "$T/x"
+cp "$T/x" "$STAGED_ORACLE"
+LEAN_CFRONT="$T/bin/cf" run
+if [ $rc != 0 ] && has "differs from the pre-split elaborator's on:" && has "3 files compared, 1 different"; then
+  ok "with no host entries, every entry is compared"
+else bad "with no host entries, every entry is compared" "$(cat "$T/out")"; fi
+
+# The caller's locale changes nothing.
+cp "$T/good" "$STAGED_ORACLE"
+for l in en_US.utf8 de_DE.utf8; do
+  locale -a 2>/dev/null | grep -qx "$l" || { echo "skip the locale $l: not installed"; continue; }
+  LC_ALL=$l LANG=$l LEAN_CFRONT="$T/bin/cf" bash "$RUN" > "$T/out" 2>&1; rc=$?
+  if [ $rc = 0 ] && has "4 files compared, 0 different"; then ok "the check sorts and joins in the C locale ($l)"
+  else bad "the check sorts and joins in the C locale ($l)" "$(cat "$T/out")"; fi
+done
+
+# A recording in another locale is in C order (`B.c` before `a.c`).
+for l in en_US.utf8; do
+  locale -a 2>/dev/null | grep -qx "$l" || { echo "skip the locale $l: not installed"; continue; }
+  LC_ALL=$l LANG=$l bash "$RUN" --update "$T/bin/cf" 0000000 > "$T/out" 2>&1; rc=$?
+  if [ $rc = 0 ] && grep -v '^#' "$STAGED_ORACLE" | cut -d' ' -f1 | LC_ALL=C sort -c 2>/dev/null &&
+     cmp -s "$T/good" "$STAGED_ORACLE"; then ok "a recording in the locale $l is in C order"
+  else bad "a recording in the locale $l is in C order" "$(cat "$STAGED_ORACLE")"; fi
+done
+
+# A failed run is never recorded.
+for m in segv exception; do
+  cp "$T/good" "$STAGED_ORACLE"
+  STUB_MODE=$m run --update "$T/bin/cf" 0000000
+  if [ $rc != 0 ] && cmp -s "$T/good" "$STAGED_ORACLE"; then ok "--update with a failed run ($m) changes nothing"
+  else bad "--update with a failed run ($m) changes nothing" "$(cat "$T/out")"; fi
+  STUB_MODE=$m LEAN_CFRONT="$T/bin/cf" run --rerecord test tests/a.c
+  if [ $rc != 0 ] && cmp -s "$T/good" "$STAGED_ORACLE"; then ok "--rerecord with a failed run ($m) changes nothing"
+  else bad "--rerecord with a failed run ($m) changes nothing" "$(cat "$T/out")"; fi
+done
+LEAN_CFRONT=/nonexistent/abs/lean-cfront run --rerecord test tests/a.c
+if [ $rc != 0 ] && cmp -s "$T/good" "$STAGED_ORACLE"; then ok "--rerecord with a missing binary changes nothing"
+else bad "--rerecord with a missing binary changes nothing" "$(cat "$T/out")"; fi
+
+# Two oracle files: both published, or neither.
+export AARCH64_CC="$T/bin/xcc"
+cp "$T/good" "$STAGED_ORACLE"
+run --update-aarch64 "$T/bin/cf" 0000000
+cp "$STAGED_ORACLE64" "$T/good64"
+LEAN_CFRONT="$T/bin/cf" run --rerecord test tests/a.c
+if [ $rc = 0 ] && [ "$(grep -cx '# test' "$STAGED_ORACLE")" = 1 ] && [ "$(grep -cx '# test' "$STAGED_ORACLE64")" = 1 ]; then
+  ok "--rerecord over both targets publishes both"
+else bad "--rerecord over both targets publishes both" "$(cat "$T/out")"; fi
+cp "$T/good" "$STAGED_ORACLE"; chmod u+w "$T/o64"; cp "$T/good64" "$STAGED_ORACLE64"
+chmod a-w "$T/o64"
+if [ -w "$T/o64" ]; then echo "skip the unwritable oracle: the directory stays writable (root?)"
+else
+  LEAN_CFRONT="$T/bin/cf" run --rerecord test tests/a.c
+  if [ $rc != 0 ] && cmp -s "$T/good" "$STAGED_ORACLE" && cmp -s "$T/good64" "$STAGED_ORACLE64"; then
+    ok "--rerecord that cannot write one oracle changes neither"
+  else bad "--rerecord that cannot write one oracle changes neither" "$(cat "$T/out")"; fi
+fi
+chmod u+w "$T/o64"
+export AARCH64_CC=/nonexistent/xcc
+
+# The header directory: private, fresh, of one length, removed.
+cp "$T/good" "$STAGED_ORACLE"
+: > "$T/xdg"
+STUB_XDG_LOG="$T/xdg" LEAN_CFRONT="$T/bin/cf" run
+dirs=$(cut -d' ' -f1 "$T/xdg" | sort -u)
+if [ $rc = 0 ] && [ "$(echo "$dirs" | wc -l)" = 1 ] && [[ $dirs =~ ^/tmp/cfrontend-staged\.[A-Za-z0-9]{10}$ ]] &&
+   [ "$(cut -d' ' -f2 "$T/xdg" | sort -u)" = 700 ] && [ ! -e "$dirs" ]; then
+  ok "the header directory is private, of one length, and removed"
+else bad "the header directory is private, of one length, and removed" "$(cat "$T/xdg")" "$(cat "$T/out")"; fi
+
+# A Clang `cc`.
+PATH="$T/clang:$PATH" run --fingerprints
+if has "native: cc clang version 15.0.7 (stub) x86_64-pc-linux-gnu"; then ok "a Clang host compiler is fingerprinted by its version"
+else bad "a Clang host compiler is fingerprinted by its version" "$(cat "$T/out")"; fi
+
+# The real code's hashing.
+(
+  export CFRONTEND_REALCODE_CACHE="$T/rc" STAGED_WORK="$T/corpus" GCC=gcc
+  # shellcheck source=../realcode/lib.sh
+  source "$HERE/../realcode/lib.sh"
+  BIN="$T/bin/cf"
+  l=$(staged_hash L "$T/corpus/tests" gnu17 a.c) && [[ $l =~ ^L/a\.c\ [0-9a-f]{64}$ ]] || exit 1
+  l=$(staged_hash L "$T/corpus/tests/sub" gnu17 d.c) && [[ $l =~ ^L/d\.c\ [0-9a-f]{64}$ ]] || exit 2
+  for m in segv exit2 exception; do
+    l=$(STUB_MODE=$m staged_hash L "$T/corpus/tests" gnu17 a.c 2>/dev/null) && exit 3
+    [ -z "$l" ] || exit 4
+  done
+  BIN=/nonexistent/abs/lean-cfront
+  l=$(staged_hash L "$T/corpus/tests" gnu17 a.c 2>/dev/null) && exit 5
+  exit 0
+)
+r=$?
+if [ $r = 0 ]; then ok "the real code's hashing fails on a failed run, and hashes the others"
+else bad "the real code's hashing fails on a failed run, and hashes the others" "case $r"; fi
+
+echo "staged self-test: $pass passed, $failed failed"
+[ $failed = 0 ]

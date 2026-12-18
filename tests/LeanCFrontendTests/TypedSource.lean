@@ -144,6 +144,26 @@ def ownFormat : TestCase :=
         else none
       | _, _ => some "does not elaborate" }
 
+/-- A read-modify-write loop whose order is known only at run time has
+the order's temporary (`orderTmp`), which the decoder requires. -/
+def rmwOrderTmp : TestCase :=
+  { name := "the typed decoder requires a run-time order's temporary",
+    run := pure <| match typeSource env
+        "_Atomic __int128 x;\n__int128 f(int o) { return __atomic_fetch_add(&x, 1, o); }\n" with
+      | .error _ => some "does not type"
+      | .ok t =>
+        let j := TypedSource.JsonCodec.encodeString t.program
+        match j.splitOn "\"orderTmp\":" with
+        | [pre, post] =>
+          -- Without the member (its string value and the comma after it).
+          let rest := (post.dropWhile (· != ',')).drop 1
+          let without := pre ++ rest.toString
+          if (TypedSource.JsonCodec.decodeString j).toOption.isNone then some "the encoding does not decode"
+          else if (TypedSource.JsonCodec.decodeString without).toOption.isSome then
+            some "a run-time order without its temporary decodes"
+          else none
+        | ps => some s!"{ps.length - 1} orderTmp members" }
+
 /-- `lower (typeSource ...)` is `elaborate`'s program (the theorem
 `elaborate_lower`, exercised), compared by its JSON. -/
 def lowers : TestCase :=
@@ -290,6 +310,24 @@ def traversals : TestCase :=
         if count true != (2, 2) then some s!"source traversal counts {count true}"
         else if count false != (1, 1) then some s!"evaluation traversal counts {count false}"
         else none }
+
+/-- The source traversal visits the operands of an atomic compound
+assignment and of an atomic builtin as written, once each, and not again
+in the operation typing resolved (which holds them too). -/
+def atomicSourceOperands : TestCase :=
+  { name := "the source traversal visits atomic operands once",
+    run := pure <| match typeSource env
+        ("int g(void);\n_Atomic int x, y; int z;\n" ++
+         "void f(void) { x += g(); x += (y -= g()); y++; __atomic_fetch_add(&z, g(), 5); }\n") with
+      | .error _ => some "does not type"
+      | .ok t =>
+        let calls := t.program.functions.foldl (init := 0) fun acc d => match d.body with
+          | some b => TypedSource.foldSrcS (fun n (e : TypedSource.Expr) => match e.rawNode with
+              | .call .. => n + 1
+              | _ => n) (fun n _ => n) acc b.body
+          | none => acc
+        -- `g()` is written three times.
+        if calls != 3 then some s!"the source traversal visits {calls} calls" else none }
 
 /-! The programs these fixtures lower to, as the elaborator before the
 split gave them (`lean-cfront --emit=decls` built at a7f1831, before
@@ -704,7 +742,44 @@ def atomicCompoundSrc : String :=
 def atomicCompounds : TestCase := asWritten "compound assignments of atomic objects are kept as written"
     atomicCompoundSrc atomicCompoundDecls fun j =>
   let ops := (ofKind j "atomicCompound").map (field · "op")
-  if ops != #["+=", "*=", "x++"].map (some ∘ Json.str) then some s!"the operators: {ops.size}" else none
+  -- The read-modify-writes typing resolved: native on the lock-free `int`,
+  -- a compare-exchange loop, which lowering makes, on the `long double`.
+  let kinds := (ofKind j "atomicCompound").map fun fs => (field fs "value").bind fun
+    | .obj kvs => field kvs "kind"
+    | _ => none
+  if ops != #["+=", "*=", "x++"].map (some ∘ Json.str) then some s!"the operators: {ops.size}"
+  else if kinds != #["native", "rmwLoop", "native"].map (some ∘ Json.str) then
+    some s!"the read-modify-writes: {kinds.size}"
+  else none
+
+def atomicAccessSrc : String :=
+  "_Atomic long double d;\nlong double g(long double x) { d = x; return d + __c11_atomic_exchange(&d, x, 2); }\n"
+
+def atomicAccessDecls : String :=
+  "object d external definition align 16 : _Atomic(long double)\n" ++
+  "function __atomic_exchange external no definition : fn(unsigned long, *void, *void, *void, int) -> void\n" ++
+  "function __atomic_load external no definition : fn(unsigned long, *void, *void, int) -> void\n" ++
+  "function __atomic_store external no definition : fn(unsigned long, *void, *void, int) -> void\n" ++
+  "function g external external definition : fn(long double) -> long double\n" ++
+  "body g (v1 : long double)\n" ++
+  "  (, (call @__atomic_store 16:unsigned long ((*void) (& @d)) ((*void) (& (* (, (= v2 v1) (& v2))))) 5:int) v2)\n" ++
+  "  return (+.ld (, (call @__atomic_load 16:unsigned long ((*void) (& @d)) ((*void) (& v3)) 5:int) v3) (, (call @__atomic_exchange 16:unsigned long ((*void) (& @d)) ((*void) (& (* (, (= v4 v1) (& v4))))) ((*void) (& v5)) 2:int) v5))\n" ++
+  "  locals v2 : long double align 16, v3 : long double align 16, v4 : long double align 16, v5 : long double align 16\n"
+
+def atomicAccesses : TestCase := asWritten "the accesses to an atomic object that is not lock-free are resolved, and lowered"
+    atomicAccessSrc atomicAccessDecls fun j =>
+  let kinds := fun (fs : Array (String × Json)) => (field fs "value").bind fun
+    | .obj kvs => field kvs "kind"
+    | _ => none
+  let ops := (ofKind j "atomicOp").map kinds
+  let calls := (ofKind j "builtinCall").filterMap fun fs => (field fs "lowering").bind fun
+    | .obj kvs => (field kvs "value").bind fun
+      | .obj vs => field vs "kind"
+      | _ => none
+    | _ => none
+  if ops != #["store", "load"].map (some ∘ Json.str) then some s!"the accesses: {ops.size}"
+  else if calls != #[Json.str "exchange"] then some s!"the builtin's operation: {calls.size}"
+  else none
 
 def atomicBuiltinSrc : String :=
   "int a; long f(int n) { __atomic_store_n(&a, n, 5); return __sync_fetch_and_add(&a, 1); }\n"
@@ -800,7 +875,7 @@ example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts
 def suites : List (String × List TestCase) :=
   [("typed source tree", [parens, spans, sizeofOperands, constructs, typedefNames, roundTrip, ownFormat,
       lowers, noLoweringDiagnostics, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
-      traversals, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicBuiltins,
+      traversals, atomicSourceOperands, rmwOrderTmp, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicAccesses, atomicBuiltins,
       sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce])]
 
 end LeanCFrontendTests.TypedSourceTests

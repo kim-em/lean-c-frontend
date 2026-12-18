@@ -76,8 +76,11 @@ partial def hasSideEffects (e : AExpr) : Bool :=
   e.ty.quals.volatile ||
   match e.node with
   | .paren x _ | .sizeofExpr _ x | .offsetof _ _ _ x | .typesCompatible _ _ _ _ x | .generic _ x _ _ _
-  | .builtinCall _ _ _ (.expansion x) | .atomicCompound _ _ _ x =>
+  | .builtinCall _ _ _ (.expansion x) =>
     hasSideEffects x
+  -- (An atomic operation, whose expansion lowering makes: a call, a
+  -- compare-exchange loop or an atomic node, each with a side effect.)
+  | .builtinCall _ _ _ (.atomic _) | .atomicCompound .. | .atomicOp _ => true
   -- (Not reached: `node` looks through a builtin call.)
   | .builtinCall _ as _ _ => as.any hasSideEffects
   | .vlaSizeofExpr x sz ev => (ev && hasSideEffects x) || hasSideEffects sz

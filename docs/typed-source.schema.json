@@ -2317,9 +2317,25 @@
                     "value"
                   ],
                   "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "atomic"
+                    },
+                    "value": {
+                      "$ref": "#/$defs/atomic"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "value"
+                  ],
+                  "additionalProperties": false
                 }
               ],
-              "description": "TypedSource.BuiltinLowering: what the call lowers to, as typing chose it: the first argument, or its conversion; an integer or floating constant; a call of a library function with the arguments; or typing's expansion."
+              "description": "TypedSource.BuiltinLowering: what the call lowers to, as typing chose it: the first argument, or its conversion; an integer or floating constant; a call of a library function with the arguments; typing's expansion; or an atomic operation, which lowering expands."
             }
           },
           "required": [
@@ -2371,7 +2387,7 @@
               ]
             },
             "value": {
-              "$ref": "#/$defs/expr"
+              "$ref": "#/$defs/atomic"
             }
           },
           "required": [
@@ -2386,7 +2402,40 @@
             "value"
           ],
           "additionalProperties": false,
-          "description": "ExprNode.atomicCompound: a compound assignment, increment or decrement of an atomic object as written, with the atomic read-modify-write typing made of it."
+          "description": "ExprNode.atomicCompound: a compound assignment, increment or decrement of an atomic object as written, with the atomic read-modify-write typing resolved, which lowering expands."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "atomicOp"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            },
+            "value": {
+              "$ref": "#/$defs/atomic"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "span",
+            "value"
+          ],
+          "additionalProperties": false,
+          "description": "ExprNode.atomicOp: the read or the assignment of an atomic object that is not lock-free, as typing resolved it, which lowering expands."
         },
         {
           "type": "object",
@@ -8814,6 +8863,932 @@
           ],
           "additionalProperties": false,
           "description": "Init.steps: steps already made, kept in order (a compound literal of an AST expression typing reads back)."
+        }
+      ]
+    },
+    "atomic": {
+      "description": "TypedSource.AtomicLowering: an atomic operation as typing resolved it (native, or through the generic libatomic functions it declared, with the operands, sizes, orders and the names of the temporaries), which lowering expands.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "native"
+            },
+            "e": {
+              "$ref": "#/$defs/expr"
+            }
+          },
+          "required": [
+            "kind",
+            "e"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "libCall"
+            },
+            "fn": {
+              "type": "object",
+              "properties": {
+                "fn": {
+                  "$ref": "#/$defs/varRef"
+                },
+                "declared": {
+                  "$ref": "#/$defs/funType"
+                },
+                "called": {
+                  "$ref": "#/$defs/funType"
+                },
+                "generated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "fn",
+                "declared",
+                "called",
+                "generated"
+              ],
+              "additionalProperties": false
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/expr"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "fn",
+            "args"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "load"
+            },
+            "fn": {
+              "type": "object",
+              "properties": {
+                "fn": {
+                  "$ref": "#/$defs/varRef"
+                },
+                "declared": {
+                  "$ref": "#/$defs/funType"
+                },
+                "called": {
+                  "$ref": "#/$defs/funType"
+                },
+                "generated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "fn",
+                "declared",
+                "called",
+                "generated"
+              ],
+              "additionalProperties": false
+            },
+            "ptr": {
+              "$ref": "#/$defs/expr"
+            },
+            "size": {
+              "$ref": "#/$defs/nat"
+            },
+            "order": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "const"
+                    },
+                    "order": {
+                      "$ref": "#/$defs/memOrder"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "order"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "runtime"
+                    },
+                    "e": {
+                      "$ref": "#/$defs/expr"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "e"
+                  ],
+                  "additionalProperties": false
+                }
+              ],
+              "description": "TypedSource.AtomicOrder: a constant memory order, or an int expression."
+            },
+            "tmp": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "fn",
+            "ptr",
+            "size",
+            "order",
+            "tmp"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "store"
+            },
+            "fn": {
+              "type": "object",
+              "properties": {
+                "fn": {
+                  "$ref": "#/$defs/varRef"
+                },
+                "declared": {
+                  "$ref": "#/$defs/funType"
+                },
+                "called": {
+                  "$ref": "#/$defs/funType"
+                },
+                "generated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "fn",
+                "declared",
+                "called",
+                "generated"
+              ],
+              "additionalProperties": false
+            },
+            "ptr": {
+              "$ref": "#/$defs/expr"
+            },
+            "val": {
+              "$ref": "#/$defs/expr"
+            },
+            "size": {
+              "$ref": "#/$defs/nat"
+            },
+            "order": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "const"
+                    },
+                    "order": {
+                      "$ref": "#/$defs/memOrder"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "order"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "runtime"
+                    },
+                    "e": {
+                      "$ref": "#/$defs/expr"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "e"
+                  ],
+                  "additionalProperties": false
+                }
+              ],
+              "description": "TypedSource.AtomicOrder: a constant memory order, or an int expression."
+            },
+            "temp": {
+              "type": "string"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "fn",
+            "ptr",
+            "val",
+            "size",
+            "order",
+            "temp",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "exchange"
+            },
+            "fn": {
+              "type": "object",
+              "properties": {
+                "fn": {
+                  "$ref": "#/$defs/varRef"
+                },
+                "declared": {
+                  "$ref": "#/$defs/funType"
+                },
+                "called": {
+                  "$ref": "#/$defs/funType"
+                },
+                "generated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "fn",
+                "declared",
+                "called",
+                "generated"
+              ],
+              "additionalProperties": false
+            },
+            "ptr": {
+              "$ref": "#/$defs/expr"
+            },
+            "val": {
+              "$ref": "#/$defs/expr"
+            },
+            "size": {
+              "$ref": "#/$defs/nat"
+            },
+            "order": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "const"
+                    },
+                    "order": {
+                      "$ref": "#/$defs/memOrder"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "order"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "runtime"
+                    },
+                    "e": {
+                      "$ref": "#/$defs/expr"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "e"
+                  ],
+                  "additionalProperties": false
+                }
+              ],
+              "description": "TypedSource.AtomicOrder: a constant memory order, or an int expression."
+            },
+            "temp": {
+              "type": "string"
+            },
+            "tmp": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "fn",
+            "ptr",
+            "val",
+            "size",
+            "order",
+            "temp",
+            "tmp"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "compareExchange"
+            },
+            "fn": {
+              "type": "object",
+              "properties": {
+                "fn": {
+                  "$ref": "#/$defs/varRef"
+                },
+                "declared": {
+                  "$ref": "#/$defs/funType"
+                },
+                "called": {
+                  "$ref": "#/$defs/funType"
+                },
+                "generated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "fn",
+                "declared",
+                "called",
+                "generated"
+              ],
+              "additionalProperties": false
+            },
+            "ptr": {
+              "$ref": "#/$defs/expr"
+            },
+            "expected": {
+              "$ref": "#/$defs/expr"
+            },
+            "desired": {
+              "$ref": "#/$defs/expr"
+            },
+            "size": {
+              "$ref": "#/$defs/nat"
+            },
+            "success": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "const"
+                    },
+                    "order": {
+                      "$ref": "#/$defs/memOrder"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "order"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "runtime"
+                    },
+                    "e": {
+                      "$ref": "#/$defs/expr"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "e"
+                  ],
+                  "additionalProperties": false
+                }
+              ],
+              "description": "TypedSource.AtomicOrder: a constant memory order, or an int expression."
+            },
+            "failure": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "const"
+                    },
+                    "order": {
+                      "$ref": "#/$defs/memOrder"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "order"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "runtime"
+                    },
+                    "e": {
+                      "$ref": "#/$defs/expr"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "e"
+                  ],
+                  "additionalProperties": false
+                }
+              ],
+              "description": "TypedSource.AtomicOrder: a constant memory order, or an int expression."
+            },
+            "temp": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "fn",
+            "ptr",
+            "expected",
+            "desired",
+            "size",
+            "success",
+            "failure",
+            "temp"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "rmwLoop"
+            },
+            "load": {
+              "type": "object",
+              "properties": {
+                "fn": {
+                  "$ref": "#/$defs/varRef"
+                },
+                "declared": {
+                  "$ref": "#/$defs/funType"
+                },
+                "called": {
+                  "$ref": "#/$defs/funType"
+                },
+                "generated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "fn",
+                "declared",
+                "called",
+                "generated"
+              ],
+              "additionalProperties": false
+            },
+            "cas": {
+              "type": "object",
+              "properties": {
+                "fn": {
+                  "$ref": "#/$defs/varRef"
+                },
+                "declared": {
+                  "$ref": "#/$defs/funType"
+                },
+                "called": {
+                  "$ref": "#/$defs/funType"
+                },
+                "generated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "fn",
+                "declared",
+                "called",
+                "generated"
+              ],
+              "additionalProperties": false
+            },
+            "op": {
+              "$ref": "#/$defs/rmwOp"
+            },
+            "obj": {
+              "$ref": "#/$defs/expr"
+            },
+            "val": {
+              "$ref": "#/$defs/expr"
+            },
+            "fetchOld": {
+              "type": "boolean"
+            },
+            "order": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "const"
+                },
+                "order": {
+                  "$ref": "#/$defs/memOrder"
+                }
+              },
+              "required": [
+                "kind",
+                "order"
+              ],
+              "additionalProperties": false
+            },
+            "size": {
+              "$ref": "#/$defs/nat"
+            },
+            "byElements": {
+              "type": "boolean"
+            },
+            "ptrTmp": {
+              "type": "string"
+            },
+            "valTmp": {
+              "type": "string"
+            },
+            "old": {
+              "type": "string"
+            },
+            "new": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "load",
+            "cas",
+            "op",
+            "obj",
+            "val",
+            "fetchOld",
+            "order",
+            "size",
+            "byElements",
+            "old",
+            "new"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "rmwLoop"
+            },
+            "load": {
+              "type": "object",
+              "properties": {
+                "fn": {
+                  "$ref": "#/$defs/varRef"
+                },
+                "declared": {
+                  "$ref": "#/$defs/funType"
+                },
+                "called": {
+                  "$ref": "#/$defs/funType"
+                },
+                "generated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "fn",
+                "declared",
+                "called",
+                "generated"
+              ],
+              "additionalProperties": false
+            },
+            "cas": {
+              "type": "object",
+              "properties": {
+                "fn": {
+                  "$ref": "#/$defs/varRef"
+                },
+                "declared": {
+                  "$ref": "#/$defs/funType"
+                },
+                "called": {
+                  "$ref": "#/$defs/funType"
+                },
+                "generated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "fn",
+                "declared",
+                "called",
+                "generated"
+              ],
+              "additionalProperties": false
+            },
+            "op": {
+              "$ref": "#/$defs/rmwOp"
+            },
+            "obj": {
+              "$ref": "#/$defs/expr"
+            },
+            "val": {
+              "$ref": "#/$defs/expr"
+            },
+            "fetchOld": {
+              "type": "boolean"
+            },
+            "order": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "runtime"
+                },
+                "e": {
+                  "$ref": "#/$defs/expr"
+                }
+              },
+              "required": [
+                "kind",
+                "e"
+              ],
+              "additionalProperties": false
+            },
+            "size": {
+              "$ref": "#/$defs/nat"
+            },
+            "byElements": {
+              "type": "boolean"
+            },
+            "orderTmp": {
+              "type": "string"
+            },
+            "ptrTmp": {
+              "type": "string"
+            },
+            "valTmp": {
+              "type": "string"
+            },
+            "old": {
+              "type": "string"
+            },
+            "new": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "load",
+            "cas",
+            "op",
+            "obj",
+            "val",
+            "fetchOld",
+            "order",
+            "size",
+            "byElements",
+            "orderTmp",
+            "old",
+            "new"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "syncCas"
+            },
+            "obj": {
+              "$ref": "#/$defs/expr"
+            },
+            "old": {
+              "$ref": "#/$defs/expr"
+            },
+            "new": {
+              "$ref": "#/$defs/expr"
+            },
+            "writeBack": {
+              "type": "boolean"
+            },
+            "temp": {
+              "type": "string"
+            },
+            "lib": {
+              "type": "object",
+              "properties": {
+                "size": {
+                  "$ref": "#/$defs/nat"
+                },
+                "fn": {
+                  "type": "object",
+                  "properties": {
+                    "fn": {
+                      "$ref": "#/$defs/varRef"
+                    },
+                    "declared": {
+                      "$ref": "#/$defs/funType"
+                    },
+                    "called": {
+                      "$ref": "#/$defs/funType"
+                    },
+                    "generated": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "fn",
+                    "declared",
+                    "called",
+                    "generated"
+                  ],
+                  "additionalProperties": false
+                },
+                "temp": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "size",
+                "fn",
+                "temp"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "kind",
+            "obj",
+            "old",
+            "new",
+            "writeBack",
+            "temp"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "syncValLoop"
+            },
+            "load": {
+              "type": "object",
+              "properties": {
+                "fn": {
+                  "$ref": "#/$defs/varRef"
+                },
+                "declared": {
+                  "$ref": "#/$defs/funType"
+                },
+                "called": {
+                  "$ref": "#/$defs/funType"
+                },
+                "generated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "fn",
+                "declared",
+                "called",
+                "generated"
+              ],
+              "additionalProperties": false
+            },
+            "cas": {
+              "type": "object",
+              "properties": {
+                "fn": {
+                  "$ref": "#/$defs/varRef"
+                },
+                "declared": {
+                  "$ref": "#/$defs/funType"
+                },
+                "called": {
+                  "$ref": "#/$defs/funType"
+                },
+                "generated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "fn",
+                "declared",
+                "called",
+                "generated"
+              ],
+              "additionalProperties": false
+            },
+            "ptr": {
+              "$ref": "#/$defs/expr"
+            },
+            "desired": {
+              "$ref": "#/$defs/expr"
+            },
+            "size": {
+              "$ref": "#/$defs/nat"
+            },
+            "desiredTmp": {
+              "type": "string"
+            },
+            "tmp": {
+              "type": "string"
+            },
+            "eq": {
+              "$ref": "#/$defs/expr"
+            }
+          },
+          "required": [
+            "kind",
+            "load",
+            "cas",
+            "ptr",
+            "desired",
+            "size",
+            "tmp",
+            "eq"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "unseq"
+            },
+            "ops": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "e": {
+                    "$ref": "#/$defs/expr"
+                  },
+                  "tmp": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "e"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "inner": {
+              "$ref": "#/$defs/atomic"
+            }
+          },
+          "required": [
+            "kind",
+            "ops",
+            "inner"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "withPre"
+            },
+            "pre": {
+              "$ref": "#/$defs/expr"
+            },
+            "inner": {
+              "$ref": "#/$defs/atomic"
+            }
+          },
+          "required": [
+            "kind",
+            "pre",
+            "inner"
+          ],
+          "additionalProperties": false
         }
       ]
     }

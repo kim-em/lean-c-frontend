@@ -174,12 +174,33 @@ def externCall (name what : String) (ft : FunType) (args : Array AExpr) (pos : S
     | .mk (.call fe xs t _) ty c l s => .mk (.call fe xs t generated) ty c l s
     | v => v
 
-/-- A call of a generic `libatomic` function (`externCall`), marked as
-generated (`ExprNode.call`) when it is one of `Ast.generatedHelpers`
-(#228). -/
-def libatomicCall (name : String) (args : Array AExpr) (pos : SrcPos) : ElabM AExpr := do
+/-- The generic `libatomic` function `name`, declared on first use
+(`externFunction`), for an atomic operation that calls it
+(`TypedSource.AtomicLowering`); its calls are generated
+(`ExprNode.call`) when it is one of `Ast.generatedHelpers` (#228). -/
+def libFn (name : String) (pos : SrcPos) : ElabM TypedSource.LibFn := do
   let some ft := libatomicType (← get) name | fail pos "internal.libatomic" s!"no libatomic function '{name}'"
-  externCall name "libatomic" ft args pos (generated := Ast.generatedHelpers.contains name)
+  let (sym, declared) ← externFunction name "libatomic" ft pos
+  return { fn := .global sym, declared, called := ft, generated := Ast.generatedHelpers.contains name }
+
+/-- The type of a call of a `libatomic` function. -/
+def libFnRet (f : TypedSource.LibFn) : QualType := (externCallType f.declared f.called).ret
+
+/-- An atomic operation that lowering expands, of type `ty` at `pos`. -/
+def atomicOpE (a : TypedSource.AtomicLowering) (ty : QualType) (pos : SrcPos) : AExpr :=
+  mkE (.atomicOp a) ty .rvalue pos
+
+/-- The atomic operation of an expression typing made of one: the one
+lowering expands (`atomicOpE`), or the expression itself, native. -/
+def atomicChoice : AExpr → TypedSource.AtomicLowering
+  | .mk (.atomicOp a) .. => a
+  | e => .native e
+
+/-- A call of a generic `libatomic` function (`libFn`) with arguments of
+its parameters' types. -/
+def libatomicCall (name : String) (args : Array AExpr) (pos : SrcPos) : ElabM AExpr := do
+  let f ← libFn name pos
+  return atomicOpE (.libCall f args) (libFnRet f) pos
 
 /-- Whether the temporaries of an atomic operation (`atomicTemp`,
 `valueTemp`) have somewhere to go: inside a function. At file scope the
@@ -196,28 +217,29 @@ def tempsAvailable (pos : SrcPos) : ElabM Bool := do
       "an atomic operation that needs a temporary object (a libatomic call or the operands of a __sync compare-and-swap) is not supported in a parameter declaration"
   return false
 
-/-- A fresh automatic object of type `t`, uninitialised, for the value a
-generic `libatomic` function reads or writes; the current function must
-exist. An lvalue. -/
-def atomicTemp (t : QualType) (pos : SrcPos) : ElabM AExpr := do
+/-- The name of a fresh automatic object of type `t`, uninitialised, for
+the value a generic `libatomic` function reads or writes
+(`TypedSource.AtomicLowering`), which lowering makes; the current
+function must exist. -/
+def reserveTemp (t : QualType) (pos : SrcPos) : ElabM String := do
   let some lay ← qualLayoutOf? t | fail pos "expr.incomplete" "atomic access to an object of incomplete type"
   let name ← freshName "__atomic_tmp"
   modifyFn fun c => { c with usedNames := c.usedNames.insert name }
   addLocal { name, type := t, align := lay.align, loc := pos }
-  return mkE (.var (.local name)) t .lvalue pos
+  return name
 
-/-- A fresh automatic object initialised with the rvalue `v`, for a value a
-generic `libatomic` function reads: a compound literal, so that `v` is
-evaluated as part of the call argument `&literal`, unsequenced with the
-other arguments, as the operands of the operation are (C11 6.5.2.2p10,
-6.5.16p3). Returns the literal and a later reference to its object. -/
-def valueTemp (v : AExpr) (pos : SrcPos) : ElabM (AExpr × AExpr) := do
+/-- The name of a fresh automatic object initialised with the rvalue `v`,
+for a value a generic `libatomic` function reads: a compound literal
+lowering makes, so that `v` is evaluated as part of the call argument
+`&literal`, unsequenced with the other arguments, as the operands of the
+operation are (C11 6.5.2.2p10, 6.5.16p3). -/
+def reserveVal (v : AExpr) (pos : SrcPos) : ElabM String := do
   let t := v.ty
   let some lay ← qualLayoutOf? t | fail pos "expr.incomplete" "atomic access to an object of incomplete type"
   let name ← freshName "__atomic_val"
   modifyFn fun c => { c with usedNames := c.usedNames.insert name }
   addLocal { name, type := t, align := lay.align, loc := pos }
-  return (mkE (.compoundLit name (.expr v 0)) t .lvalue pos, mkE (.var (.local name)) t .lvalue pos)
+  return name
 
 /-- `(void *)&x`, for an lvalue `x`. -/
 def voidAddr (x : AExpr) : AExpr :=
@@ -248,8 +270,39 @@ def OrderArg.expr (o : OrderArg) (pos : SrcPos) : AExpr :=
   | .const o => orderArg o pos
   | .runtime e => e
 
+/-- What is evaluated before an atomic operation: the operands bound
+unsequenced with each other (`bindUnseq` in `Body.lean`; each with the
+temporary it is stored in, if any), or an expression without temporaries,
+already converted to `void`. -/
+inductive AtomicPre where
+  | unseq (ops : Array (AExpr × Option String))
+  | expr (e : AExpr)
+
+/-- `pre, e`, with the value of `e`: when `e` is an atomic operation
+lowering expands, or `pre` binds operands, an operation lowering expands
+(`TypedSource.AtomicLowering.unseq`, `withPre`). -/
+def withPre (pre : Option AtomicPre) (e : AExpr) : AExpr :=
+  match pre with
+  | none => e
+  | some (.expr p) => match e with
+    | .mk (.atomicOp a) t c l s => .mk (.atomicOp (.withPre p a)) t c l s
+    | _ => mkE (.comma p e) e.ty .rvalue e.loc
+  | some (.unseq ops) => atomicOpE (.unseq ops (atomicChoice e)) e.ty e.loc
+
+/-- An order argument as an operand of an atomic operation lowering
+expands. -/
+def OrderArg.atomic : OrderArg → TypedSource.AtomicOrder
+  | .const o => .const o
+  | .runtime e => .runtime e
+
 /-- The plain rvalue read of an lvalue of non-atomic type. -/
 def readLvalue (x : AExpr) : AExpr := mkE (.conv .lvalue x false false) (x.ty.unqual.withWritten x.ty.written) .rvalue x.loc x.span
+
+/-- The read of the temporary `n` of type `t` (`reserveTemp`). -/
+def tempRead (n : String) (t : QualType) (pos : SrcPos) : AExpr := readLvalue (mkE (.var (.local n)) t .lvalue pos)
+
+/-- `&x`, for an lvalue `x`. -/
+def addrOfE (x : AExpr) : AExpr := mkE (.addrOf x) (.ofType (.pointer x.ty)) .rvalue x.loc
 
 /-- Lvalue conversion and decay (C11 6.3.2.1). The lvalue conversion of
 an atomic object is an atomic load, sequentially consistent (6.3.2.1p2,
@@ -278,10 +331,9 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
     if lockFreeObj (← get) e then
       return mkE (.atomicLoad e .seqCst false) vt .rvalue e.loc e.span
     if !(← tempsAvailable e.loc) then return mkE (.conv .lvalue e false false) vt .rvalue e.loc e.span
-    let tmp ← atomicTemp vt e.loc
-    let c ← libatomicCall "__atomic_load"
-      #[← sizeArg size e.loc, voidAddr e, voidAddr tmp, orderArg .seqCst e.loc] e.loc
-    return TypedSource.fillE e.span (mkE (.comma c (readLvalue tmp)) vt .rvalue e.loc)
+    let tmp ← reserveTemp vt e.loc
+    let f ← libFn "__atomic_load" e.loc
+    return TypedSource.fillE e.span (atomicOpE (.load f (addrOfE e) size (.const .seqCst) tmp) vt e.loc)
   | ty =>
     if e.cat == .lvalue then
       requireLongDouble e.loc ty
@@ -337,10 +389,9 @@ def atomicAssign (x v : AExpr) (pos : SrcPos) : ElabM AExpr := do
   -- Outside a function, the node of a lock-free object (`fileScopeObj` in
   -- `Body.lean`, #62).
   if !(← tempsAvailable pos) then return mkE (.atomicStore x v .seqCst false) vt .rvalue pos
-  let (lit, tmp) ← valueTemp v pos
-  let c ← libatomicCall "__atomic_store"
-    #[← sizeArg lay.size pos, voidAddr x, voidAddr lit, orderArg .seqCst pos] pos
-  return mkE (.comma c (readLvalue tmp)) vt .rvalue pos
+  let val ← reserveVal v pos
+  let f ← libFn "__atomic_store" pos
+  return atomicOpE (.store f (addrOfE x) v lay.size (.const .seqCst) val true) vt pos
 
 
 /-- The arithmetic of an arithmetic type (after promotion). -/

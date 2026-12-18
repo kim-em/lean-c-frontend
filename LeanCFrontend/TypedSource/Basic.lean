@@ -62,6 +62,19 @@ inductive OffsetofDesignator where
   | index (value : Int)
   deriving Repr, Inhabited, BEq
 
+/-- A generic `libatomic` function (`AtomicLowering`), as typing resolved
+it (`Elab.externFunction`): the reference to its declaration, the type the
+declaration has and the function's prototype in the libatomic ABI, which
+the call has (through a pointer to it when `declared` has none), as for
+`BuiltinLowering.libCall`, and whether its calls are `generated`
+(`Ast.ExprNode.call`: the helpers of `Ast.generatedHelpers`, #228). -/
+structure LibFn where
+  fn : VarRef
+  declared : FunType
+  called : FunType
+  generated : Bool
+  deriving Repr, BEq, Inhabited
+
 mutual
 
 /-- A typed expression: its node, type, value category and position (as
@@ -91,8 +104,93 @@ inductive BuiltinLowering where
   prototype, so that the arguments are passed as its parameters (the
   libc string and memory builtins and the object size checking ones). -/
   | libCall (fn : VarRef) (declared called : FunType)
-  /-- The expression typing made, `value` (the atomic builtins). -/
+  /-- The expression typing made, `value` (`__builtin_expect` of an
+  argument whose conversion is not one node). -/
   | expansion (value : Expr)
+  /-- The atomic operation typing resolved (the atomic builtins), which
+  lowering expands (`AtomicLowering`). -/
+  | atomic (a : AtomicLowering)
+  deriving Repr, BEq
+
+/-- A memory order operand of an atomic operation (`AtomicLowering`): a
+constant, or an `int` expression evaluated at run time, which only the
+generic `libatomic` functions take. -/
+inductive AtomicOrder where
+  | const (o : MemOrder)
+  | runtime (e : Expr)
+  deriving Repr, BEq
+
+/-- An atomic operation as typing resolved it (an atomic builtin call, a
+compound assignment, increment or decrement of an atomic object, the read
+and the assignment of one that is not lock-free), which lowering expands
+(`docs/AST.md`, *The typed source tree* and *Atomic operations*). Typing
+made the choices: whether the object is accessed by instructions (a
+native node) or through the generic `libatomic` functions (which it
+declared, `LibFn`), the conversions of the operands, the sizes and the
+orders, constant or computed at run time; and it reserved the names of
+the temporaries (`__atomic_tmp.N`, `__atomic_val.N`) lowering makes. In
+each the operands are typed expressions, stored once; the expansion has
+the type and position of the node that holds the choice, and is an
+rvalue. -/
+inductive AtomicLowering where
+  /-- An operation on a lock-free object with constant orders, or outside
+  a function, where there are no temporaries: the expression typing made
+  of the tree's atomic nodes (`atomicLoad` and the others, with the AST's
+  meaning) and its operands, which lowering keeps. -/
+  | native (e : Expr)
+  /-- A call of the generic `libatomic` function `fn` with the arguments
+  `args`, of its parameters' types, without temporaries (the generic
+  builtins with their own buffers, `__atomic_is_lock_free`). -/
+  | libCall (fn : LibFn) (args : Array Expr)
+  /-- A load through `fn` (`__atomic_load`) of the `size` bytes at the
+  pointer `p` into the temporary `tmp` of the node's type, whose value is
+  the result: `(__atomic_load (size, p, &tmp, order), tmp)`. -/
+  | load (fn : LibFn) (p : Expr) (size : Nat) (order : AtomicOrder) (tmp : String)
+  /-- A store through `fn` (`__atomic_store`) of the value `v` from the
+  compound literal `val` initialised with it: `__atomic_store (size, p,
+  &(T){v}, order)`, followed, when `value`, by a read of the literal (the
+  value of an assignment). -/
+  | store (fn : LibFn) (p v : Expr) (size : Nat) (order : AtomicOrder) (val : String) (value : Bool)
+  /-- An exchange through `fn` (`__atomic_exchange`): `(__atomic_exchange
+  (size, p, &(T){v}, &tmp, order), tmp)`, the literal named `val`. -/
+  | exchange (fn : LibFn) (p v : Expr) (size : Nat) (order : AtomicOrder) (val tmp : String)
+  /-- A compare-exchange through `fn` (`__atomic_compare_exchange`) with
+  the pointer `e` to the expected value: `__atomic_compare_exchange (size,
+  p, e, &(T){d}, success, failure)`, the literal named `val`. -/
+  | compareExchange (fn : LibFn) (p e d : Expr) (size : Nat) (success failure : AtomicOrder) (val : String)
+  /-- A read-modify-write `op` of an object that is not lock-free, `obj`,
+  with the operand `v`, as a compare-exchange loop through `load` and
+  `cas` (`__atomic_load`, `__atomic_compare_exchange`; `docs/AST.md`,
+  *Atomic operations*), with the temporaries `orderTmp` (for an order
+  computed at run time), `ptrTmp` (the object's address, when `obj` is not
+  a named object), `valTmp` (the operand, when it is not a constant),
+  `old` and `new`. `byElements`: for `ptrAdd` without `address`, the
+  update is `ptrCompoundAssign` (otherwise through `char *`). -/
+  | rmwLoop (load cas : LibFn) (op : AtomicRMWOp) (obj v : Expr) (fetchOld : Bool) (order : AtomicOrder)
+      (size : Nat) (byElements : Bool) (orderTmp ptrTmp valTmp : Option String) (old new : String)
+  /-- `__sync_bool_compare_and_swap (p, old, new)` (and, when `writeBack`,
+  `__sync_val_compare_and_swap`) on `obj`: a compare-exchange whose
+  expected value is the compound literal `val` initialised with `old`,
+  the native node, or (`lib`: the function, the size and the literal of
+  `new`) through `__atomic_compare_exchange`; with `writeBack`, followed
+  by the literal's value. -/
+  | syncCas (obj old new : Expr) (writeBack : Bool) (val : String) (lib : Option (LibFn × Nat × String))
+  /-- `__sync_val_compare_and_swap` on an object that is not lock-free: a
+  load, then a compare-exchange loop through `load` and `cas`, of the
+  object at `p` and the desired value `d` (stored into the temporary
+  `dTmp` unless it is one), reading into the temporary `v`, while `eq`
+  (`v == e`, for the expected value `e`, as typing made it) holds. -/
+  | syncValLoop (load cas : LibFn) (p d : Expr) (size : Nat) (dTmp : Option String) (v : String)
+      (eq : Expr)
+  /-- The operands `ops` evaluated unsequenced with each other, in the
+  order of the builtin's arguments, before `inner` (which reads them): each
+  with a temporary is stored into it, each other only evaluated:
+  `(void)(L1 + ... + Ln), inner`, the leaves in GCC's order of evaluation
+  of the target (`Elab.bindUnseq`). -/
+  | unseq (ops : Array (Expr × Option String)) (inner : AtomicLowering)
+  /-- `pre, inner`: an evaluation (already converted to `void`) before the
+  operation. -/
+  | withPre (pre : Expr) (inner : AtomicLowering)
   deriving Repr, BEq
 
 /-- The nodes of `Ast.ExprNode`, with the same meaning, and the source
@@ -141,16 +239,22 @@ inductive ExprNode where
   (`BuiltinLowering`), from which lowering builds the expression
   (`Expr.builtinValue`), whose type, category and position are the
   node's. Each argument is stored once. An atomic builtin has no
-  arguments here: they are in its expansion. Lowering, and `Expr.node`,
-  see that expression. -/
+  arguments here: they are in its `AtomicLowering`. Lowering, and
+  `Expr.node`, see that expression (for an atomic builtin, only a native
+  one's: `Expr.node` of another is the node itself). -/
   | builtinCall (name : String) (args unevaluated : Array Expr) (lowering : BuiltinLowering)
   /-- A compound assignment (`op` is `"+="` and the like) or an increment
   or decrement (`"++x"`, `"--x"`, `"x++"`, `"x--"`) of an atomic object,
   as written (C11 6.5.16.2p3, 6.5.2.4p2): the object `lhs` and the operand
   `rhs` (an rvalue; `none` for `++` and `--`), and `value`, the atomic
-  read-modify-write typing made of it, whose type, category and position
-  the node has. Lowering, and `Expr.node`, see `value`. -/
-  | atomicCompound (op : String) (lhs : Expr) (rhs : Option Expr) (value : Expr)
+  read-modify-write typing resolved (`AtomicLowering`), whose expansion
+  has the node's type, category and position. Lowering expands `value`;
+  `Expr.node` sees a native one's expression. -/
+  | atomicCompound (op : String) (lhs : Expr) (rhs : Option Expr) (value : AtomicLowering)
+  /-- The read (lvalue conversion) or the assignment of an atomic object
+  that is not lock-free, as typing resolved it, which lowering expands
+  (`AtomicLowering`: a `load` or a `store` with its value). -/
+  | atomicOp (a : AtomicLowering)
   | vlaSizeofExpr (operand size : Expr) (evaluate : Bool)
   | var (v : VarRef)
   | intConst (value : Int)
@@ -326,6 +430,7 @@ instance : Inhabited Expr := ⟨.mk default default .rvalue default {}⟩
 instance : Inhabited Stmt := ⟨.null⟩
 instance : Inhabited InitStep := ⟨.zero #[]⟩
 instance : Inhabited Init := ⟨.none⟩
+instance : Inhabited AtomicLowering := ⟨.native default⟩
 
 /-- Whether an initialiser is `none` (not explicitly initialised). -/
 def Init.isNone : Init → Bool
@@ -373,12 +478,16 @@ def builtinValue (l : BuiltinLowering) (args : Array Expr) (ty : QualType) (cat 
     -- the libatomic helpers it makes this way.
     .mk (.call fe args (if declared.prototyped then declared else called) false) ty cat loc span
   | .expansion v => v
+  | .atomic (.native v) => v
+  -- (Not reached: `unparen` stops at an atomic operation's node.)
+  | .atomic _ => .mk (.intConst 0) ty cat loc span
 
 /-- The expression inside any parentheses, the value of a `sizeof`
 expression, of `__builtin_offsetof` and of `__builtin_types_compatible_p`,
 the selected association of a generic selection, what a builtin call
-lowers to (`builtinValue`) and the value of an atomic compound
-assignment: what the elaborator sees (`node`). -/
+lowers to (`builtinValue`) and the expression of a native atomic
+operation: what the elaborator sees (`node`). An atomic operation that
+lowering expands is its own node. -/
 def unparen : Expr → Expr
   | .mk (.paren x _) _ _ _ _ => x.unparen
   | .mk (.sizeofExpr _ v) _ _ _ _ => v.unparen
@@ -387,8 +496,10 @@ def unparen : Expr → Expr
   | .mk (.generic _ x _ _ _) _ _ _ _ => x.unparen
   | e@(.mk (.builtinCall _ as _ (.arg none)) _ _ _ _) =>
     if h : 0 < as.size then as[0].unparen else e
+  | .mk (.builtinCall _ _ _ (.atomic (.native v))) _ _ _ _ => v.unparen
+  | e@(.mk (.builtinCall _ _ _ (.atomic _)) _ _ _ _) => e
   | .mk (.builtinCall _ as _ l) t c loc s => builtinValue l as t c loc s
-  | .mk (.atomicCompound _ _ _ v) _ _ _ _ => v.unparen
+  | .mk (.atomicCompound _ _ _ (.native v)) _ _ _ _ => v.unparen
   | e => e
 termination_by e => sizeOf e
 decreasing_by
@@ -427,6 +538,73 @@ def nestParens (e : Expr) (s : Span) (inner : Nat) : Expr :=
     (Span.ofPair (s.first + i + 1) (s.last - (i + 1)))) e
 
 end Expr
+
+/-- `o` with `f` applied to its expression, if it has one. -/
+def AtomicOrder.mapM {m : Type → Type} [Monad m] (f : Expr → m Expr) : AtomicOrder → m AtomicOrder
+  | .const o => pure (.const o)
+  | .runtime e => return .runtime (← f e)
+
+/-- An atomic operation with `f` applied to each of its operands (in the
+order of `AtomicLowering.operands`), `g` to each function it calls and
+`h` to its read-modify-write operation. -/
+def AtomicLowering.mapM {m : Type → Type} [Monad m] (f : Expr → m Expr) (g : LibFn → LibFn := id)
+    (h : AtomicRMWOp → AtomicRMWOp := id) : AtomicLowering → m AtomicLowering
+  | .native e => return .native (← f e)
+  | .libCall fn args => return .libCall (g fn) (← args.mapM f)
+  | .load fn p sz o t => return .load (g fn) (← f p) sz (← o.mapM f) t
+  | .store fn p v sz o val value => return .store (g fn) (← f p) (← f v) sz (← o.mapM f) val value
+  | .exchange fn p v sz o val t => return .exchange (g fn) (← f p) (← f v) sz (← o.mapM f) val t
+  | .compareExchange fn p e d sz s fo val =>
+    return .compareExchange (g fn) (← f p) (← f e) (← f d) sz (← s.mapM f) (← fo.mapM f) val
+  | .rmwLoop l c op obj v old o sz be ot pt vt oldT newT =>
+    return .rmwLoop (g l) (g c) (h op) (← f obj) (← f v) old (← o.mapM f) sz be ot pt vt oldT newT
+  | .syncCas obj old new wb val lib =>
+    return .syncCas (← f obj) (← f old) (← f new) wb val (lib.map fun (fn, sz, t) => (g fn, sz, t))
+  | .syncValLoop l c p d sz dt v eq =>
+    return .syncValLoop (g l) (g c) (← f p) (← f d) sz dt v (← f eq)
+  | .unseq ops inner => return .unseq (← ops.mapM fun (e, t) => return (← f e, t)) (← inner.mapM f g h)
+  | .withPre pre inner => return .withPre (← f pre) (← inner.mapM f g h)
+
+/-- `AtomicLowering.mapM`, pure. -/
+def AtomicLowering.map (f : Expr → Expr) (g : LibFn → LibFn := id) (h : AtomicRMWOp → AtomicRMWOp := id)
+    (a : AtomicLowering) : AtomicLowering :=
+  Id.run (a.mapM (m := Id) f g h)
+
+/-- The expression of a run-time order. -/
+def AtomicOrder.exprs : AtomicOrder → Array Expr
+  | .const _ => #[]
+  | .runtime e => #[e]
+
+/-- The operands of an atomic operation, in the order of its fields
+(`unseq`'s before the inner operation's). -/
+def AtomicLowering.operands : AtomicLowering → Array Expr
+  | .native e => #[e]
+  | .libCall _ args => args
+  | .load _ p _ o _ => #[p] ++ o.exprs
+  | .store _ p v _ o _ _ | .exchange _ p v _ o _ _ => #[p, v] ++ o.exprs
+  | .compareExchange _ p e d _ s fo _ => #[p, e, d] ++ s.exprs ++ fo.exprs
+  | .rmwLoop _ _ _ obj v _ o .. => #[obj, v] ++ o.exprs
+  | .syncCas obj old new .. => #[obj, old, new]
+  | .syncValLoop _ _ p d _ _ _ eq => #[p, d, eq]
+  | .unseq ops inner => ops.map (·.1) ++ inner.operands
+  | .withPre pre inner => #[pre] ++ inner.operands
+
+/-- Whether the expansion lowering makes of an atomic operation is a
+comma expression (`LowerAtomic`). -/
+def AtomicLowering.isComma : AtomicLowering → Bool
+  | .native (.mk (.comma ..) ..) => true
+  | .native _ | .libCall .. | .compareExchange .. | .rmwLoop .. | .syncValLoop .. => false
+  | .load .. | .exchange .. | .unseq .. | .withPre .. => true
+  | .store _ _ _ _ _ _ value => value
+  | .syncCas _ _ _ wb _ _ => wb
+
+/-- The functions an atomic operation calls. -/
+def AtomicLowering.libFns : AtomicLowering → Array LibFn
+  | .native _ => #[]
+  | .libCall fn _ | .load fn .. | .store fn .. | .exchange fn .. | .compareExchange fn .. => #[fn]
+  | .rmwLoop l c .. | .syncValLoop l c .. => #[l, c]
+  | .syncCas _ _ _ _ _ lib => (lib.map (·.1)).toArray
+  | .unseq _ inner | .withPre _ inner => inner.libFns
 
 /-- The initialiser of an object with static storage, typed as written
 (`Program.globalInits`): its structure is the initialiser with designators

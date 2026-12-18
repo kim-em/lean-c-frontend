@@ -4807,10 +4807,10 @@ constructors, with the same fields and meaning, and in addition:
   `__builtin_inf` and `__builtin_nan` and their variants, as constants; a
   library builtin, `__builtin_strlen` or `__builtin___memcpy_chk`, as the
   call of the library function; an atomic builtin, `__atomic_*`,
-  `__sync_*` and `__c11_atomic_*`, as typing's expansion: an atomic node,
-  or a `libatomic` call with its temporaries), as written: the builtin's
+  `__sync_*` and `__c11_atomic_*`, as the atomic operation typing
+  resolved, below), as written: the builtin's
   name, its typed evaluated arguments `args` (none for an atomic builtin,
-  whose arguments are in its expansion), the arguments written after them
+  whose operands are in its operation), the arguments written after them
   that are typed and checked but not evaluated, `unevaluated` (the hint of
   `__builtin_expect`, the operand of `__builtin_constant_p`, the payload
   string of `__builtin_nan` and its variants, as a generic selection's
@@ -4821,12 +4821,16 @@ constructors, with the same fields and meaning, and in addition:
   library function `fn` (a reference to it) with the arguments, `declared` being the type
   of its declaration and `called` the builtin's prototype (through a
   pointer to `called` when `declared` has none; the call is not
-  `generated`, as it is a libc builtin's); and `expansion`, the
-  expression typing made (the atomic builtins, whose calls of the
-  libatomic helpers are `generated`, *Calls the lowering generates*). Lowering builds the
+  `generated`, as it is a libc builtin's); `expansion`, the
+  expression typing made (`__builtin_expect` of an argument whose
+  conversion is not one node); and `atomic`, the atomic operation typing
+  resolved (`AtomicLowering`, below; its calls of the libatomic helpers
+  are `generated`, *Calls the lowering generates*). Lowering builds the
   expression, of the node's type, category and position, from the choice
   and the arguments (`lowerBuiltin`, as `Expr.builtinValue` builds it for
-  `Expr.node`, which looks through the node to it). Each argument is
+  `Expr.node`, which looks through the node to it; for an atomic
+  operation, `AtomicLowering.toAst`, and `Expr.node` looks through a
+  native one only). Each argument is
   stored once, and nested builtin calls cost what they are written as.
   The builtins the AST has as
   `builtin` nodes keep that node, which has the name as written;
@@ -4834,10 +4838,39 @@ constructors, with the same fields and meaning, and in addition:
   `"+="` and the like) or an increment or decrement (`"++x"`, `"--x"`,
   `"x++"`, `"x--"`) of an atomic object, as written (C11 6.5.16.2p3,
   6.5.2.4p2): the object, the operand (an rvalue, `none` for `++` and
-  `--`) and `value`, the atomic read-modify-write typing made of it (an
-  `atomicRMW` node, a compare-exchange loop or a `libatomic` call, with
-  its temporaries), whose type, category and position the node has.
-  `Expr.node` looks through it to `value`;
+  `--`) and `value`, the atomic read-modify-write typing resolved
+  (`AtomicLowering`: a native `atomicRMW` node, or a compare-exchange
+  loop), whose expansion has the node's type, category and position.
+  `Expr.node` looks through a native one to its node;
+- `atomicOp (value)`: the read (lvalue conversion) or the assignment of
+  an atomic object that is not lock-free, as typing resolved it
+  (`AtomicLowering`: a `load`, or a `store` with its value), which
+  lowering expands (*Atomic operations*). Its type is the object's value
+  type, and it is an rvalue;
+- an atomic operation as typing resolved it, `AtomicLowering`, which
+  lowering expands (`TypedSource/LowerAtomic.lean`, *Atomic
+  operations*): typing has chosen whether the object is accessed by
+  instructions or through the generic `libatomic` functions, declared
+  those functions (`LibFn`: the reference, the declaration's type and the
+  ABI prototype), converted the operands, computed the sizes, told
+  constant orders from those computed at run time (`AtomicOrder`), and
+  reserved the names of the temporaries (`__atomic_tmp.N` and
+  `__atomic_val.N`, declared as locals of the function). `native e`: an
+  operation on a lock-free object with constant orders, or outside a
+  function, the tree's atomic nodes as typing made them; `libCall`: a
+  call of a `libatomic` function with arguments of its parameters' types
+  (the generic builtins with their own buffers, `__atomic_is_lock_free`);
+  `load`, `store` (with `value`, the assignment's value after it),
+  `exchange` and `compareExchange`: the `libatomic` call with its
+  temporary (`tmp`) and compound literal of the value (`val`);
+  `rmwLoop`: a read-modify-write of an object that is not lock-free, as a
+  compare-exchange loop, with its temporaries (the order computed at run
+  time, the address unless the object is named, the operand unless it is
+  a constant, the old and new values); `syncCas` and `syncValLoop`:
+  `__sync_bool_compare_and_swap` and `__sync_val_compare_and_swap`;
+  `unseq`: operands evaluated unsequenced before the operation, each into
+  its temporary or only for its effects; `withPre`: an evaluation before
+  it. Each operand is a typed expression, stored once;
 - `generic (control selected types others index)`: a generic selection
   (C11 6.5.1.1) as written: the controlling expression (typed, without
   lvalue conversion, not evaluated), the selected association's
@@ -4926,7 +4959,8 @@ functions beside it, which read the program's composite table,
 `LowerCtx`): each node becomes the AST node of the same name; a
 `paren` node becomes its operand, a `sizeofExpr`, `offsetof` or
 `typesCompatible` node its `value`, a `generic` node its selected expression, a `builtinCall` what its
-`lowering` gives, an `atomicCompound` its `value`, and a
+`lowering` gives, an `atomicCompound` and an `atomicOp` the expansion of
+their atomic operation (`AtomicLowering.toAst`, below), and a
 `vlaSizeofExpr` node `vlaSizeof` of its size, after a comma that
 evaluates the operand (converted to `void`) when `evaluate` is set.
 
@@ -4968,12 +5002,21 @@ comes from typing, and `LowerError` (`internal.lower`, a frontend bug) is
 reserved for a tree that typing did not make. In this commit lowering
 never fails.
 
-The typed source tree still holds the expansions typing makes of the
-atomic builtin calls and of the compound assignments of atomic objects
-(in `builtinCall` and `atomicCompound`, with their `__atomic_tmp` and
-`__atomic_val` temporaries and `libatomic` calls), as the value of the
-node as written. Moving the expansions themselves to lowering is the
-rest of milestone 18 (`STATUS.md`).
+An atomic operation (`AtomicLowering`, in `builtinCall`, `atomicCompound`
+and `atomicOp`) becomes its expansion (`AtomicLowering.toAst`, with the
+builders of `TypedSource/LowerAtomic.lean`, from the program's target),
+at the node's position and of its type: a `native` one its expression;
+`libCall` the call; `load` and `exchange` `(call, tmp)`, `store` the call
+(then, with `value`, the literal's value) and `compareExchange` the
+call, each passing the compound literal of its value and its temporary
+by address (*Atomic operations*); `rmwLoop` the statement expression of
+the compare-exchange loop; `syncCas` the compare-exchange of the
+literal of the old value (native, or through `libatomic`), then, for the
+value form, the literal's value; `syncValLoop` the load and the loop;
+`unseq` `(void)(L1 + ... + Ln), inner`, the leaves in GCC's order of
+evaluation of the target's arguments (backwards on x86-64); `withPre`
+`pre, inner`. The temporaries are the ones typing named, which are
+still declared by typing as locals of the function.
 
 Two traversals read the tree (`TypedSource/Traverse.lean`): the
 *evaluation traversal*, `foldE`, `foldI` and `foldS`, visits what
@@ -5011,15 +5054,37 @@ which `tests/json/run.sh` checks is up to date):
 - the kind `builtinCall`, with members `name`, `args`, `unevaluated` and
   `lowering`, an object of `kind` `arg`, `conv` (with `convKind`,
   `fromCast` and `fenvAccess`), `intConst` (with `value`), `floatConst`
-  (with `bits`), `libCall` (with `fn`, a variable reference, `declared` and `called`) or
-  `expansion` (with `value`);
+  (with `bits`), `libCall` (with `fn`, a variable reference, `declared` and `called`),
+  `expansion` (with `value`) or `atomic` (with `value`, an atomic
+  operation);
+- an atomic operation (`AtomicLowering`) is an object of `kind`
+  `native` (`e`), `libCall` (`fn`, `args`), `load` (`fn`, `ptr`, `size`,
+  `order`, `tmp`), `store` (`fn`, `ptr`, `val`, `size`, `order`, `temp`,
+  `value`), `exchange` (`fn`, `ptr`, `val`, `size`, `order`, `temp`,
+  `tmp`), `compareExchange` (`fn`, `ptr`, `expected`, `desired`, `size`,
+  `success`, `failure`, `temp`), `rmwLoop` (`load`, `cas`, `op`, `obj`,
+  `val`, `fetchOld`, `order`, `size`, `byElements`, `orderTmp`, present
+  exactly when the order is `runtime`, the optional `ptrTmp` and
+  `valTmp`, `old`, `new`), `syncCas` (`obj`,
+  `old`, `new`, `writeBack`, `temp`, and optionally `lib`, with `size`,
+  `fn` and `temp`), `syncValLoop` (`load`, `cas`, `ptr`, `desired`,
+  `size`, the optional `desiredTmp`, `tmp`, `eq`), `unseq` (`ops`, each
+  with `e` and an optional `tmp`, and `inner`) or `withPre` (`pre`,
+  `inner`); a function (`fn`, `load`, `cas`) is an object with `fn` (a
+  variable reference), `declared` and `called` (the type its declaration
+  has, and its prototype in the libatomic ABI, which the call has), and
+  `generated` (a boolean: whether the calls of it that lowering makes
+  have the AST's `generated` flag, as those of `Ast.generatedHelpers` do,
+  *Calls the lowering generates*), and an order is an
+  object of `kind` `const` (with `order`) or `runtime` (with `e`);
 - the kind `offsetof`, with members `operand` (the type), `designators`
   (each `kind` `member` with `name` and `path`, of `composite` and
   `index`, or `kind` `index` with `value`), `indices` and `value`, and
   the kind `typesCompatible`, with members `a`, `b`, `aBounds` and
   `bBounds` (each an array of `bound` and `size`) and `value`;
 - the kind `atomicCompound`, with members `op`, `lhs`, `rhs` (`null` for
-  `++` and `--`) and `value`;
+  `++` and `--`) and `value`, an atomic operation, and the kind
+  `atomicOp`, with the member `value`, an atomic operation;
 - the kind `generic`, with members `control`, `associations` (each with
   `type`, a type reference or `null` for `default`, and `e`, in order) and
   `selected` (the index of the selected association);

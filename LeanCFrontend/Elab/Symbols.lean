@@ -124,6 +124,14 @@ end
 /-! The renaming of typed function bodies (`TypedSource`). -/
 namespace Typed
 
+/-- A function an atomic operation calls, renamed as a reference to it
+(`expr`) is. -/
+def libFn (f : Renaming) (l : TypedSource.LibFn) : TypedSource.LibFn :=
+  match l.fn with
+  | .global s none => { l with fn := (f.retarget s).getD (.global (f.sym s) none) }
+  | .global s n => { l with fn := .global (f.sym s) n }
+  | _ => l
+
 mutual
 partial def expr (f : Renaming) : TypedSource.Expr → TypedSource.Expr
   | .mk n@(.var (.global s none)) ty cat loc sp =>
@@ -145,8 +153,10 @@ partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
       -- The function called, as a reference to it (`expr`) is renamed.
       | .libCall (.global s none) d c => .libCall ((f.retarget s).getD (.global (f.sym s) none)) d c
       | .libCall (.global s n) d c => .libCall (.global (f.sym s) n) d c
+      | .atomic a => .atomic (atomic f a)
       | l => l)
-  | .atomicCompound o l r v => .atomicCompound o (expr f l) (r.map (expr f)) (expr f v)
+  | .atomicCompound o l r a => .atomicCompound o (expr f l) (r.map (expr f)) (atomic f a)
+  | .atomicOp a => .atomicOp (atomic f a)
   | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (expr f o) (expr f sz) ev
   | .var (.global s n) => .var (.global (f.sym s) n)
   | .stringLit s => .stringLit (f.sym s)
@@ -194,6 +204,9 @@ partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
   | .atomicCompareExchange o e d w s fl bf wb =>
     .atomicCompareExchange (expr f o) (expr f e) (expr f d) w s fl bf wb
   | n@(.atomicFence _) | n@(.atomicSignalFence _) => n
+
+partial def atomic (f : Renaming) (a : TypedSource.AtomicLowering) : TypedSource.AtomicLowering :=
+  a.map (expr f) (libFn f)
 
 partial def step (f : Renaming) : TypedSource.InitStep → TypedSource.InitStep
   | .store p v => .store p (expr f v)
