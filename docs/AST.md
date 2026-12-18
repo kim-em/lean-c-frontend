@@ -4504,8 +4504,9 @@ constructors, with the same fields and meaning, and in addition:
   name, its typed evaluated arguments `args` (none for an atomic builtin,
   whose arguments are in its expansion), the arguments written after them
   that are typed and checked but not evaluated, `unevaluated` (the hint of
-  `__builtin_expect`, the operand of `__builtin_constant_p`, as a generic
-  selection's other associations), and `value`, the expression it lowers
+  `__builtin_expect`, the operand of `__builtin_constant_p`, the payload
+  string of `__builtin_nan` and its variants, as a generic selection's
+  other associations), and `value`, the expression it lowers
   to, whose type, category and position the node has. In `value`,
   `builtinArg i` stands for `args[i]` (the conversion of
   `__builtin_expect`'s operand, the arguments of the library call), so

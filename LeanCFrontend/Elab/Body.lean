@@ -1748,7 +1748,12 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
       let (units, _) ← stringUnits pos lit
       if units.size != 1 then
         fail pos "unsupported.builtin" s!"{n} with a non-empty payload string is not supported"
-      return some (builtinCallE n #[] #[] (mkE (.floatConst (FloatBits.qNaN (t.floatFormat fk) false)) (.ofType (.float fk)) .rvalue pos))
+      -- The payload string is kept, typed but not evaluated; `stringUnits`
+      -- reported its diagnostics already, and they are not repeated.
+      let s0 ← get
+      let payload ← typedOnly (elabRaw args[0]!)
+      modify (·.withDiagnosticsOf s0)
+      return some (builtinCallE n #[] #[payload] (mkE (.floatConst (FloatBits.qNaN (t.floatFormat fk) false)) (.ofType (.float fk)) .rvalue pos))
     | _ => fail pos "expr.builtin-args" s!"the argument of {n} must be a string literal"
   | "__builtin_unreachable" => nargs 0; return some (mk .unreachable #[] voidT)
   | "__builtin_trap" => nargs 0; return some (mk .trap #[] voidT)

@@ -371,6 +371,11 @@ def builtinDecls : String :=
   "  end\n" ++
   "  return ((unsigned long) (+.d ((double) 0:int) f9218868437227405312:double))\n"
 
+def nanDecls : String :=
+  "function f external external definition : fn() -> double\n" ++
+  "body f ()\n" ++
+  "  return (+.d f9221120237041090560:double ((double) f2143289344:float))\n"
+
 def atomicCompoundDecls : String :=
   "object a external definition align 4 : _Atomic(int)\n" ++
   "object d external definition align 16 : _Atomic(long double)\n" ++
@@ -541,6 +546,17 @@ def builtinCalls : TestCase := asWritten "builtin calls are kept as written" bui
   let want := #["__builtin_expect", "__builtin_strlen", "__builtin_constant_p", "__builtin_inf"]
   if names != want.map (some ∘ Json.str) then some s!"the builtin calls: {names.size}" else none
 
+def nanSrc : String := "double f(void) { return __builtin_nan(\"\") + __builtin_nanf(\"\"); }\n"
+
+def nanPayloads : TestCase := asWritten "the payload strings of __builtin_nan are kept" nanSrc nanDecls fun j =>
+  let calls := ofKind j "builtinCall"
+  let payloads := calls.map fun fs => match field fs "unevaluated" with
+    | some (.arr #[p]) => (objects p).any fun o => field o "kind" == some (Json.str "stringLit")
+    | _ => false
+  if calls.size != 2 then some s!"the builtin calls: {calls.size}"
+  else if payloads.any (!·) then some "a payload string is missing"
+  else none
+
 def atomicCompoundSrc : String :=
   "_Atomic int a; _Atomic long double d; int f(int n) { a += n; d *= 2; return a++; }\n"
 
@@ -639,7 +655,7 @@ example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts
 def suites : List (String × List TestCase) :=
   [("typed source tree", [parens, spans, sizeofOperands, constructs, typedefNames, roundTrip, ownFormat,
       lowers, noLoweringDiagnostics, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
-      traversals, designatedInits, vlaDeclarators, typeofOperands, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, atomicCompounds, atomicBuiltins,
+      traversals, designatedInits, vlaDeclarators, typeofOperands, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicBuiltins,
       sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce])]
 
 end LeanCFrontendTests.TypedSourceTests

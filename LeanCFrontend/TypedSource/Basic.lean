@@ -87,7 +87,8 @@ inductive ExprNode where
   operation), as written: its evaluated arguments `args`, typed; the
   arguments written after them that are typed and checked but not
   evaluated, `unevaluated` (the hint of `__builtin_expect`, the operand of
-  `__builtin_constant_p`, as a generic selection's other associations);
+  `__builtin_constant_p`, the payload string of `__builtin_nan` and its
+  variants, as a generic selection's other associations);
   and `value`, the expression it lowers to, whose type, category and
   position the node has, in which `builtinArg i` stands for `args[i]`, so
   that each argument is stored once. An atomic builtin has no arguments

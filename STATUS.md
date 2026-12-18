@@ -1341,7 +1341,8 @@ requirement `hardwarefloat`).
   read-modify-write typing made of it; an atomic builtin call is a
   `builtinCall` node with its name and typing's expansion. What typing
   makes for the expressions it checks but does not evaluate (a generic
-  selection's other associations, the operand of `__builtin_constant_p`:
+  selection's other associations, the operand of `__builtin_constant_p`,
+  the payload string of `__builtin_nan`:
   composites, enumerations, strings, objects, functions and automatic
   objects) is kept in the tree's source-only storage
   (`Program.sourceOnly`, composite and enumeration ids from 2^32, names of
