@@ -1358,10 +1358,12 @@ for this repository go under `tests/` (Apache-2.0).
     `--emit=json --diagnostics=json --cpp=internal` and compares them with
     hashes recorded by a binary built before the split. It does this:
     - on every C file of the corpus, for the default target;
-    - on the same files for `--target=aarch64-linux`, with the cross
-      compiler;
+    - on the same files, but the x86-64 `-mlong-double-64` fixtures, for
+      `--target=aarch64-linux`, with the cross compiler (whose version
+      the file records);
     - with `--realcode`, on every translation unit of the real code, each
-      with its project's flags.
+      with its project's flags, and on the projects' excluded files. Every
+      project must hash all its units, or the run fails.
 
     The real code's hashes depend on the host's system headers. So that
     file records the host's GCC and C library, and on a different host the

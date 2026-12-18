@@ -154,6 +154,11 @@ units hdr_histogram "$D/hdr_histogram" "$o/hdr_histogram" c99 lib '-DHDR_MALLOC_
 [ $units_ok = 1 ] || ok=0
 units fpconv "$D/fpconv" "$o/fpconv" gnu17 lib -- fpconv_dtoa.c; [ $units_ok = 1 ] || ok=0
 
+if [ -n "${STAGED_HASHES:-}" ]; then
+  staged_hash_excluded valkey-excluded "$S" gnu11 "${vflags[@]}" -- "${excluded[@]}"
+  staged_finish valkey.sh
+fi
+
 # excluded_unit FILE FLAGS...: the frontend's diagnostics of an excluded file
 # (for excluded.py), and GCC's object of it.
 excluded_unit() {
