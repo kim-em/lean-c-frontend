@@ -206,7 +206,8 @@ def typeFull (opts : Options) (systemFiles : Std.HashSet String) (tu : Translati
       sharedGlobals := st.sharedGlobals, sharedFunctions := st.sharedFunctions,
       globalInits := (Array.range st.globals.size).map (st.typedInits[·]?),
       sharedGlobalInits := (Array.range st.sharedGlobals.size).map (st.sharedTypedInits[·]?),
-      earlyAtomics := !st.earlyAtomics.isEmpty, sourceOnly := st.sourceOnly }
+      earlyAtomics := !st.earlyAtomics.isEmpty, sourceOnly := st.sourceOnly,
+      typeofOperands := st.typeofOperands }
   (p, st.diags, { folds := st.folds, constants := st.constants })
 
 /-- Type a parsed translation unit (`typeFull`). -/

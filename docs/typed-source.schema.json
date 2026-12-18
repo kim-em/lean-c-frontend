@@ -223,6 +223,13 @@
         "locals"
       ],
       "additionalProperties": false
+    },
+    "typeofOperands": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/expr"
+      },
+      "description": "The operands of typeof written outside function bodies that are not evaluated, typed, in source order. Omitted when empty."
     }
   },
   "required": [
@@ -5237,6 +5244,13 @@
         },
         "body": {
           "$ref": "#/$defs/stmt"
+        },
+        "typeofOperands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/expr"
+          },
+          "description": "The operands of typeof written in the body that are not evaluated, typed, in source order. Omitted when empty."
         }
       },
       "required": [

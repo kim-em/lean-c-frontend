@@ -256,7 +256,10 @@ def wBody (b : FunctionBody) : EncM Unit := do
       if ob.static then key "static"; wBool true
       close
     close
-  key "locals"; wArr b.locals wLocal; key "knr"; wBool b.knr; key "body"; wStmt b.body; close
+  key "locals"; wArr b.locals wLocal; key "knr"; wBool b.knr; key "body"; wStmt b.body
+  -- Optional, omitted when empty.
+  if !b.typeofOperands.isEmpty then key "typeofOperands"; wArr b.typeofOperands wExpr
+  close
 
 def wFunction (f : FunctionDecl) : EncM Unit := do
   openObj "name"; wStr f.name; key "symbol"; wStr f.symbol; key "type"; funType f.type
@@ -299,6 +302,9 @@ def encodeStringAux (p : Program) : String × Nat × Option String :=
     if p.globalInits.any (·.isSome) then key "globalInits"; wArr p.globalInits (wOpt wTStaticInit)
     if p.sharedGlobalInits.any (·.isSome) then
       key "sharedGlobalInits"; wArr p.sharedGlobalInits (wOpt wTStaticInit)
+    -- Optional too, omitted when empty: the operands of `typeof` not
+    -- evaluated.
+    if !p.typeofOperands.isEmpty then key "typeofOperands"; wArr p.typeofOperands wExpr
     -- Optional too, omitted when empty: what typing made for expressions
     -- checked but not evaluated (`SourceOnly`).
     if !p.sourceOnly.isEmpty then
@@ -709,10 +715,11 @@ def decOptTStaticInit (j : Json) : DecM (Option StaticInit) :=
   | j => some <$> decTStaticInit j
 
 def decBody (j : Json) : DecM FunctionBody := do
-  let fs ← fields j "a function body" #["params", "locals", "knr", "body"]
+  let fs ← fieldsOpt j "a function body" #["params", "locals", "knr", "body"] #["typeofOperands"]
   return { params := ← fld fs "params" (decArrayOf decParam),
            locals := ← fld fs "locals" (decArrayOf decLocal), knr := ← fld fs "knr" decBool,
-           body := ← fld fs "body" decStmt }
+           body := ← fld fs "body" decStmt,
+           typeofOperands := ← fldD fs "typeofOperands" #[] (decArrayOf decExpr) }
 
 def decFunction (j : Json) : DecM FunctionDecl := do
   let fs ← fieldsOpt j "a function" #["name", "symbol", "type", "linkage", "definition", "isInline",
@@ -756,7 +763,8 @@ def decode (j : Json) : Except DecError Program := do
   let m : DecM Program := do
     let fs ← fieldsOpt j "a program" #["format", "version", "target", "files", "types", "composites",
       "enums", "globals", "functions", "strings", "typedefs"] #["fileAsms", "builtins", "pragmas",
-      "sharedGlobals", "sharedFunctions", "globalInits", "sharedGlobalInits", "earlyAtomics", "sourceOnly"]
+      "sharedGlobals", "sharedFunctions", "globalInits", "sharedGlobalInits", "earlyAtomics", "sourceOnly",
+      "typeofOperands"]
     let targetName ← fld fs "target" decStr
     let some target := Target.byName? targetName
       | within ".target" (fail s!"unknown target \"{targetName}\"")
@@ -819,7 +827,8 @@ def decode (j : Json) : Except DecError Program := do
                sharedFunctions := ← fldD fs "sharedFunctions" #[] (decArrayOf decFunction),
                globalInits := ← inits "globalInits" globals.size,
                sharedGlobalInits := ← inits "sharedGlobalInits" sharedGlobals.size,
-               earlyAtomics := ← fldD fs "earlyAtomics" false decBool, sourceOnly }
+               earlyAtomics := ← fldD fs "earlyAtomics" false decBool, sourceOnly,
+               typeofOperands := ← fldD fs "typeofOperands" #[] (decArrayOf decExpr) }
   m { types := #[], files := #[] }
 
 

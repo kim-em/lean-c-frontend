@@ -4577,8 +4577,12 @@ constructors, with the same fields and meaning, and in addition:
   of variably modified type (C23 6.7.2.5p2), among the bounds of the
   declaration or type name it is in, in order: the operand as written
   (typed, without lvalue conversion or decay) and `value`, `(void)
-  operand`. An operand of `typeof` that is not evaluated has no node: its
-  type is the declared type's.
+  operand`. An operand of `typeof` that is not evaluated (of a type that
+  is not variably modified, or that only names an object or designates
+  through a null pointer constant) is kept, typed, in the
+  `typeofOperands` of the function body it is written in, or of the
+  program when it is written outside a function body (at file scope, in
+  a member or in a parameter list), in source order; lowering drops it;
   The hidden bounds (`__vla_bound`) are named, and declared as locals of
   the function, by typing, as every automatic object is (they share the
   fresh-name counter).
@@ -4711,7 +4715,10 @@ which `tests/json/run.sh` checks is up to date):
   differs from the built-in target of its name in some fact
   (`Target.sameFacts`, as `Env.toJson` refuses such an environment);
 - `earlyAtomics: true` when it is set, absent otherwise;
-- `sourceOnly` as the last member when the source-only storage is not
+- `typeofOperands`, an array of expressions, in a function body after
+  `body` and in the program after the typed static initialisers, when
+  not empty;
+- `sourceOnly`, after them, when the source-only storage is not
   empty: an object of `composites`, `enums`, `strings`, `globals`,
   `globalInits` (aligned with `globals`), `functions` and `locals`, in the
   AST's encodings; a type entry may name a composite or enumeration from

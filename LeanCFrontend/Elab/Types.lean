@@ -1084,8 +1084,11 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
     -- `*(0 ? p : 0)` (`VLA.nullDesignator`), which `--emit=c` prints for a
     -- bound a later parameter shares with an earlier one, evaluates
     -- nothing (as `sizeof`'s, `trivialSizeofOperand`).
+    -- Any other operand is kept, not evaluated (`State.typeofOperands`).
     if (← isVMM x.ty.ty) && !(x.node matches .var _) && !VLA.nullDesignator (x.toAst (← get).lowerCtx) then
       modify fun s => { s with pendingBounds := s.pendingBounds.push ("", x, l.pos) }
+    else
+      modify fun s => { s with typeofOperands := s.typeofOperands.push x }
     let xt ← operandType x
     return if unqual then unqualDeep xt else xt.withWritten none
   | .typeofType _ unqual tn =>

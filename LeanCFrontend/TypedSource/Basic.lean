@@ -391,6 +391,12 @@ structure FunctionBody where
   locals : Array LocalVar
   knr : Bool := false
   body : Stmt
+  /-- The operands of `typeof` written in the definition's body (its
+  declarations and type names, an old-style definition's parameter
+  declarations too) that are not evaluated, typed, in source order. They
+  give their types only, and lowering drops them. (A variably modified
+  operand that is evaluated is the statement `typeofOperand`.) -/
+  typeofOperands : Array Expr := #[]
   deriving Repr, Inhabited, BEq
 
 /-- As `Ast.FunctionDecl`, with a typed body. -/
@@ -473,6 +479,10 @@ structure Program where
   /-- What typing made for expressions checked but not evaluated
   (`SourceOnly`). -/
   sourceOnly : SourceOnly := {}
+  /-- The operands of `typeof` written outside function bodies (at file
+  scope, in members, in parameter lists) that are not evaluated, typed, in
+  source order (as `FunctionBody.typeofOperands`). -/
+  typeofOperands : Array Expr := #[]
   deriving Inhabited
 
 end LeanCFrontend.TypedSource

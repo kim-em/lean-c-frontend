@@ -11,7 +11,9 @@ evaluated `typeof` operands (`typeofOperand`), the generic selections
 (`generic`), builtin calls (`builtinCall`), the compound assignments of atomic
 objects (`atomicCompound`), block-scope typedef declarations (`typedef`), the
 optional `globalInits` and `sharedGlobalInits` (typed static initialisers),
-the optional `earlyAtomics` and the optional `sourceOnly` storage).
+the optional `earlyAtomics`, the optional `sourceOnly` storage and the
+optional `typeofOperands`, of the program and of a function body, that are
+not evaluated).
 
 Usage: typed_schema.py AST_SCHEMA OUT     write the derived schema
        typed_schema.py --check AST_SCHEMA TYPED_SCHEMA
@@ -53,6 +55,12 @@ def derive(ast):
                        "locals": arr("local")},
         "required": ["composites", "enums", "strings", "globals", "globalInits", "functions", "locals"],
         "additionalProperties": False}
+    s["properties"]["typeofOperands"] = dict(arr("expr"), description=(
+        "The operands of typeof written outside function bodies that are not evaluated, typed, in "
+        "source order. Omitted when empty."))
+    defs["body"]["properties"]["typeofOperands"] = dict(arr("expr"), description=(
+        "The operands of typeof written in the body that are not evaluated, typed, in source "
+        "order. Omitted when empty."))
     # Static initialisers hold AST expressions (evaluated by typing): they
     # keep the AST's definitions, as astExpr, astInitStep and astStmt.
     ast_names = {"expr": "astExpr", "initStep": "astInitStep", "stmt": "astStmt"}

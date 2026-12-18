@@ -500,6 +500,35 @@ def typeofOperands : TestCase := asWritten "evaluated typeof operands are kept a
     if kinds != #[some (.str "vmPtrIncDec"), some (.str "deref")] then some "the operands are not as written"
     else none
 
+def typeofUnevalSrc : String :=
+  "int g;\ntypeof(g + 1) h;\nint f(int n) { typeof(n * 2) b = 2; return (int) sizeof(typeof(b)); }\n"
+
+def typeofUnevalDecls : String :=
+  "object g external definition align 4 : int\n" ++
+  "object h external definition align 4 : int\n" ++
+  "function f external external definition : fn(int) -> int\n" ++
+  "body f (v1 : int)\n" ++
+  "  (= v2 2:int)\n" ++
+  "  return ((int) (sizeof int 4))\n" ++
+  "  locals v2 : int align 4\n"
+
+/-- The kinds of the expressions of an array member `k` of `fs`. -/
+def kindsOf (fs : Array (String × Json)) (k : String) : Array (Option Json) :=
+  match field fs k with
+  | some (.arr xs) => xs.map fun x => match x with
+    | .obj o => field o "kind"
+    | _ => none
+  | _ => #[]
+
+def typeofUnevaluated : TestCase := asWritten "typeof operands not evaluated are kept, typed"
+    typeofUnevalSrc typeofUnevalDecls fun j =>
+  let top := match j with | .obj fs => fs | _ => #[]
+  let inBody := (objects j).filterMap fun fs =>
+    if (field fs "knr").isSome then some (kindsOf fs "typeofOperands") else none
+  if kindsOf top "typeofOperands" != #[some (.str "arith")] then some "the file-scope operand"
+  else if inBody != #[#[some (.str "arith"), some (.str "var")]] then some "the body's operands"
+  else none
+
 def genericSrc : String :=
   "int f(int n) { return _Generic(n, long: (char *) \"l\", default: 2, int: n + 1); }\n"
 
@@ -655,7 +684,7 @@ example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts
 def suites : List (String × List TestCase) :=
   [("typed source tree", [parens, spans, sizeofOperands, constructs, typedefNames, roundTrip, ownFormat,
       lowers, noLoweringDiagnostics, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
-      traversals, designatedInits, vlaDeclarators, typeofOperands, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicBuiltins,
+      traversals, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicBuiltins,
       sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce])]
 
 end LeanCFrontendTests.TypedSourceTests

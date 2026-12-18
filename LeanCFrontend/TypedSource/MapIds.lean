@@ -184,7 +184,9 @@ partial def staticInit (m : IdMap) : StaticInit → StaticInit
 
 def functionDecl (m : IdMap) (f : FunctionDecl) : FunctionDecl :=
   { f with type := m.fun f.type,
-           body := f.body.map fun b => { b with locals := b.locals.map m.localVar, body := m.stmt b.body } }
+           body := f.body.map fun b =>
+             { b with locals := b.locals.map m.localVar, body := m.stmt b.body,
+                      typeofOperands := b.typeofOperands.map m.expr } }
 
 /-- The source-only storage `so` with every entry mapped. -/
 def sourceOnly (m : IdMap) (so : SourceOnly) : SourceOnly :=

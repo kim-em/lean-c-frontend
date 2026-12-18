@@ -4497,12 +4497,15 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
     for (n, b) in ords do bindOrdinary n b
     for (n, b) in tags do bindTag n b
     let fc : FnCtx := { name, ret := ft.ret, variadic := ft.variadic, inlineDef, blocks := #[#[]] }
-    modify fun st => { st with fn := some fc }
+    -- The body's own unevaluated `typeof` operands go with it.
+    let typeofs0 := (← get).typeofOperands
+    modify fun st => { st with fn := some fc, typeofOperands := #[] }
     let r ← tryCatch (functionBody idx name ft d f) fun e => do
-      modify fun st => { st with fn := none }
+      modify fun st => { st with fn := none, typeofOperands := typeofs0 }
       throw e
-    modify fun st => { st with fn := none }
-    pure r
+    let typeofs := (← get).typeofOperands
+    modify fun st => { st with fn := none, typeofOperands := typeofs0 }
+    pure { r with typeofOperands := typeofs }
   modify fun st => { st with functions := st.functions.modify idx ({ · with body := some body }) }
 
 partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declared) (f : Syntax.FunctionDef) :
