@@ -60,7 +60,7 @@ def internName (s : String) : PPM ω Nat := do
   | some i => return i
   | none =>
     modifyGet fun st => (st.names.size,
-      { st with names := st.names.push s, nameIds := st.nameIds.insert s st.names.size })
+      { st with cold.names := st.names.push s, cold.nameIds := st.nameIds.insert s st.names.size })
 
 def nameOf (i : Nat) : PPM ω String := return (← get).names[i]?.getD ""
 
@@ -117,8 +117,8 @@ def report (sev : Severity) (id msg : String) (t? : Option Tok) (force := false)
     let expansion := match t? with
       | some t => expansionsOf st.exps st.names t.exp
       | none => []
-    { st with diags := st.diags.push { id, severity := sev, range, message := msg, notes, expansion },
-              errors := st.errors + (if sev == .error then 1 else 0) }
+    { st with cold.diags := st.diags.push { id, severity := sev, range, message := msg, notes, expansion },
+              cold.errors := st.errors + (if sev == .error then 1 else 0) }
 
 def err (id msg : String) (t? : Option Tok) : PPM ω Unit := report .error id msg t?
 def warn (id msg : String) (t? : Option Tok) : PPM ω Unit := report .warning id msg t?
@@ -155,7 +155,7 @@ def reportNonUtf8 (t : Tok) (file line col : Nat) : PPM ω Unit := do
     { id := Str.nonUtf8Id, severity := .error, range := some ⟨p, p⟩,
       message := Str.nonUtf8Message bs[off]!, notes,
       expansion := expansionsOf st.exps st.names t.exp }
-  set { st with diags := st.diags.push d, errors := st.errors + 1 }
+  set { st with cold.diags := st.diags.push d, cold.errors := st.errors + 1 }
 
 /-- `reportNonUtf8` at the token's own presumed line, for a token that is
 evaluated rather than written to the output (`#if`). -/
@@ -250,7 +250,7 @@ def logMacro (name : String) (m? : Option Macro) : PPM ω Unit := modify fun st 
     -- While looking for `(` after a name (`lookParen`), the name is
     -- written after the change, but its expansion was decided before it.
     let k := st.trackOuts.size + (if st.lookahead > 0 then 1 else 0)
-    { st with macroLog := st.macroLog.push (k, name, m?) }
+    { st with tr.macroLog := st.macroLog.push (k, name, m?) }
 
 def modifyFile (g : FileState → FileState) : PPM ω Unit :=
   modify fun st => { st with files := st.files.modify (st.files.size - 1) g }
@@ -294,14 +294,14 @@ def writeLine (text : String) (at_ : Tok) (src? : Option Tok := none) : PPM ω U
       -- A `#pragma` line between the arguments of an invocation: inside
       -- its range (`argLines`).
       let argLines := if st.inArgs > 0 && st.lookahead == 0 then st.argLines.push k else st.argLines
-      let st := { st with trackDirect := #[], argLines := #[] }
+      let st := { st with tr.trackDirect := #[], tr.argLines := #[] }
       -- The line, and its line break, end the text.
-      { st with trackCols := st.trackCols.push 0, trackExps := st.trackExps.push at_.exp,
-                trackSpellFiles := st.trackSpellFiles.push (packSpell src.ofile src.origin),
-                trackSpellBegs := st.trackSpellBegs.push src.obeg,
-                trackSpellEnds := st.trackSpellEnds.push src.oend,
-                trackOuts := st.trackOuts.push (packOut (w.buf.utf8ByteSize - len - 1) len),
-                trackSites := st.trackSites.push at_.site, trackDirect := direct, argLines }
+      { st with tr.trackCols := st.trackCols.push 0, tr.trackExps := st.trackExps.push at_.exp,
+                tr.trackSpellFiles := st.trackSpellFiles.push (packSpell src.ofile src.origin),
+                tr.trackSpellBegs := st.trackSpellBegs.push src.obeg,
+                tr.trackSpellEnds := st.trackSpellEnds.push src.oend,
+                tr.trackOuts := st.trackOuts.push (packOut (w.buf.utf8ByteSize - len - 1) len),
+                tr.trackSites := st.trackSites.push at_.site, tr.trackDirect := direct, tr.argLines := argLines }
     | none => st
   checkOutput (some at_)
 
@@ -310,44 +310,60 @@ looking ahead for the `(` of a macro invocation it is kept until the token
 before it has been written. -/
 def emitLine (text : String) (at_ : Tok) (src? : Option Tok := none) : PPM ω Unit := do
   if (← get).lookahead > 0 then
-    modify fun st => { st with deferred := st.deferred.push (text, at_, src?) }
+    modify fun st => { st with cold.deferred := st.deferred.push (text, at_, src?) }
   else writeLine text at_ src?
 
 /-- Write the directive lines kept by `emitLine`. -/
 def flushDeferred : PPM ω Unit := do
   let ds := (← get).deferred
   if ds.isEmpty then return
-  modify fun st => { st with deferred := #[] }
+  modify fun st => { st with cold.deferred := #[] }
   for (text, at_, src?) in ds do writeLine text at_ src?
+
+/-- `xs`, with `x` pushed when `b`. Not inlined, as the helpers below: a
+branch between reading the state and rebuilding it would keep the compiler
+from rebuilding it in place, and the state has many fields. -/
+@[noinline] def pushWhen (b : Bool) (xs : Array α) (x : α) : Array α :=
+  if b then xs.push x else xs
+
+/-- The regions of `#embed` directives (`St.trackEmbeds`), with the output
+entry `k` of the directive `embedAt`, if any. -/
+@[noinline] def pushEmbed (es : Array (Nat × Nat × Nat × Nat × Nat)) (embedAt : Option (Nat × Nat × Nat))
+    (k : Nat) : Array (Nat × Nat × Nat × Nat × Nat) :=
+  match embedAt with
+  | none => es
+  | some (f, b, e) =>
+    match es.back? with
+    | some (k0, k1, f', b', e') =>
+      if k1 == k && f' == f && b' == b && e' == e then es.set! (es.size - 1) (k0, k + 1, f, b, e)
+      else es.push (k, k + 1, f, b, e)
+    | none => es.push (k, k + 1, f, b, e)
+
+/-- `packOut`, not inlined (see `pushWhen`). -/
+@[noinline] def packOut' (offset len : Nat) : Nat := packOut offset len
+
+/-- With `track` (`Config.track`), `tr` with the provenance of the output
+token `t`, which ends at `stop` in the text; `embedAt` is `St.embedAt`. -/
+@[noinline] def trackEmit (track : Bool) (t : Tok) (stop : Nat) (embedAt : Option (Nat × Nat × Nat))
+    (tr : Track) : Track :=
+  if !track then tr else
+  let len := t.text.utf8ByteSize
+  let k := tr.trackOuts.size
+  { tr with trackCols := tr.trackCols.push t.pcol, trackExps := tr.trackExps.push t.exp,
+            trackSpellFiles := tr.trackSpellFiles.push (packSpell t.ofile t.origin),
+            trackSpellBegs := tr.trackSpellBegs.push t.obeg,
+            trackSpellEnds := tr.trackSpellEnds.push t.oend,
+            trackOuts := tr.trackOuts.push (packOut' (stop - len) len),
+            trackSites := tr.trackSites.push t.site,
+            trackDirect := pushWhen (t.brec != 0) tr.trackDirect (k, t.brec),
+            trackEmbeds := pushEmbed tr.trackEmbeds embedAt k }
 
 /-- Write a token to the output. -/
 def emit (t : Tok) : PPM ω Unit := do
   modify fun st =>
     let w := st.w.token st.names t
-    let st := { st with w, outToks := if st.cfg.collect then st.outToks.push t else st.outToks }
-    if !st.cfg.track then st
-    else
-      -- The token is the end of the text.
-      let len := t.text.utf8ByteSize
-      let k := st.trackOuts.size
-      let direct := if t.brec != 0 then st.trackDirect.push (k, t.brec) else st.trackDirect
-      -- The tokens of an `#embed` directive: one region for each.
-      let embeds := match st.embedAt with
-        | none => st.trackEmbeds
-        | some (f, b, e) =>
-          let es := st.trackEmbeds
-          match es.back? with
-          | some (k0, k1, f', b', e') =>
-            if k1 == k && f' == f && b' == b && e' == e then es.set! (es.size - 1) (k0, k + 1, f, b, e)
-            else es.push (k, k + 1, f, b, e)
-          | none => es.push (k, k + 1, f, b, e)
-      let st := { st with trackDirect := #[], trackEmbeds := #[] }
-      { st with trackCols := st.trackCols.push t.pcol, trackExps := st.trackExps.push t.exp,
-                trackSpellFiles := st.trackSpellFiles.push (packSpell t.ofile t.origin),
-                trackSpellBegs := st.trackSpellBegs.push t.obeg,
-                trackSpellEnds := st.trackSpellEnds.push t.oend,
-                trackOuts := st.trackOuts.push (packOut (w.buf.utf8ByteSize - len) len),
-                trackSites := st.trackSites.push t.site, trackDirect := direct, trackEmbeds := embeds }
+    { st with w, outToks := pushWhen st.cfg.collect st.outToks t,
+              tr := trackEmit st.cfg.track t w.buf.utf8ByteSize st.embedAt st.tr }
   -- At the output line the token was written on, as the external
   -- preprocessor's output is checked.
   if t.nonUtf8 then
@@ -483,7 +499,7 @@ def readFileCached (path : String) : PPM ω (Option ByteArray) := do
   let st ← get
   if let some r := st.contents.get? path then return r
   let r ← st.host.readFile path
-  modify fun st => { st with contents := st.contents.insert path r }
+  modify fun st => { st with cold.contents := st.contents.insert path r }
   return r
 
 def fileExists (path : String) : PPM ω Bool := do
@@ -495,7 +511,7 @@ def realKey (path : String) : PPM ω String := do
   let st ← get
   if let some k := st.realPaths.get? path then return k
   let k ← st.host.realPath path
-  modify fun st => { st with realPaths := st.realPaths.insert path k }
+  modify fun st => { st with cold.realPaths := st.realPaths.insert path k }
   return k
 
 /-- `dir/name`, as GCC spells it. -/
@@ -554,7 +570,7 @@ def findInclude (op name : String) (quoted next : Bool) :
 /-! ## Reading tokens -/
 
 /-- Apply the pending white space to a token. -/
-@[inline] def withPending (pend : Bool) (t : Tok) : Tok :=
+@[noinline] def withPending (pend : Bool) (t : Tok) : Tok :=
   if pend && !t.ws then { t with ws := true } else t
 
 def monthNames : Array String :=
@@ -582,20 +598,31 @@ inductive RawStep where
   | again
   | file
 
+/-- Whether the token `t`, taken from a context, is painted (C11
+6.10.3.4p2): an identifier naming a macro whose context is on the stack.
+Not inlined (see `pushWhen`). -/
+@[noinline] def paints (st : St ω) (t : Tok) : Bool :=
+  t.kind == .ident && !t.painted && st.macros.contains t.name && disabled st t.name
+
+/-- `t`, painted when `b`. -/
+@[noinline] def paintWhen (b : Bool) (t : Tok) : Tok :=
+  if b then { t with painted := true } else t
+
 /-- Take the next token from the innermost context. -/
 def rawStep (st : St ω) : RawStep × St ω :=
   let n := st.ctxs.size
   if n == 0 then (.file, st) else
   let top := st.ctxs[n - 1]!
   if top.pos < top.toks.size then
-    let t := withPending st.pending top.toks[top.pos]!
+    let t := top.toks[top.pos]!
+    let pend := st.pending
     -- An identifier naming a macro whose context is on the stack is
     -- painted (C11 6.10.3.4p2).
-    let paint := t.kind == .ident && !t.painted && st.macros.contains t.name &&
-      disabled st t.name
-    let t := if paint then { t with painted := true } else t
-    (.tok t, { st with ctxs := st.ctxs.modify (n - 1) (fun c => { c with pos := c.pos + 1 }),
-                       pending := false })
+    let paint := paints st t
+    -- The state is rebuilt before the token is (see `pushWhen`).
+    let st := { st with ctxs := st.ctxs.modify (n - 1) (fun c => { c with pos := c.pos + 1 }),
+                        pending := false }
+    (.tok (paintWhen paint (withPending pend t)), st)
   else if top.barrier then (.stop, st)
   else (.again, { st with ctxs := st.ctxs.pop, pending := st.pending || top.trail,
                           active := deactivate st.active top.macro_,
@@ -604,8 +631,12 @@ def rawStep (st : St ω) : RawStep × St ω :=
 /-- Take the next token of the line buffer. -/
 def lineStep (st : St ω) : Option Tok × St ω :=
   if st.lineIdx < st.line.size then
-    let t := withPending st.pending st.line[st.lineIdx]!
-    (some t, { st with lineIdx := st.lineIdx + 1, pending := false })
+    -- The state is rebuilt before the token is: a branch before the
+    -- update would keep the compiler from updating the state in place.
+    let t := st.line[st.lineIdx]!
+    let pend := st.pending
+    let st := { st with lineIdx := st.lineIdx + 1, pending := false }
+    (some (withPending pend t), st)
   else (none, st)
 
 mutual
@@ -710,12 +741,12 @@ partial def popFile : PPM ω Unit := do
   for c in f.conds.reverse do
     err "cpp.unterminated-conditional" s!"unterminated #{c.tok.text}" (some c.tok)
   if let .closed g := f.mi then
-    modify fun st => { st with guards := st.guards.insert f.key g }
+    modify fun st => { st with cold.guards := st.guards.insert f.key g }
   modify fun st => { st with files := st.files.pop, line := #[], lineIdx := 0 }
   let st ← get
   if let some g := st.files.back? then
     if st.cfg.track then
-      modify fun st => { st with trackIncls := st.trackIncls.push (st.trackOuts.size, g.ofid + 1, g.inst) }
+      modify fun st => { st with tr.trackIncls := st.trackIncls.push (st.trackOuts.size, g.ofid + 1, g.inst) }
     let line := (Int.ofNat g.lp.line + g.delta).toNat
     if f.kind != .preinclude || g.kind != .preinclude then
       modify fun st => { st with w := st.w.leave st.names g.fid line g.sys }
@@ -736,7 +767,7 @@ partial def nextExpanded : PPM ω (Option Tok) := do
       | none => continue
     if m.fnLike then
       if !(← lookParen) then return some t
-      modify fun st => { st with argLines := #[] }
+      modify fun st => { st with tr.argLines := #[] }
       match ← collectArgs m t with
       | some (args, omitted, close) =>
         extendOuter t close
@@ -748,11 +779,11 @@ partial def nextExpanded : PPM ω (Option Tok) := do
         if st.cfg.track && !st.argLines.isEmpty then
           let top := outermostRec st.exps k0
           let lines := st.argLines
-          modify fun st => { st with argLines := #[],
-                                     trackDirect := lines.foldl (init := st.trackDirect)
+          modify fun st => { st with tr.argLines := #[],
+                                     tr.trackDirect := lines.foldl (init := st.trackDirect)
                                        fun d k => d.push (k, top) }
       | none =>
-        modify fun st => { st with argLines := #[] }
+        modify fun st => { st with tr.argLines := #[] }
         return some t
     else expandObj m t
   return none
@@ -841,13 +872,13 @@ partial def expandList (ts : Array Tok) (at_ : Tok) : PPM ω (Array Tok × Bool)
       s!"macro arguments nested more than {st.cfg.limits.maxNesting} deep" (some at_)
   let savedPending := st.pending
   set { st with ctxs := st.ctxs.push { toks := ts, barrier := true }, pending := false,
-                nesting := st.nesting + 1 }
+                cold.nesting := st.nesting + 1 }
   let mut out : Array Tok := #[]
   repeat
     let some t ← nextExpanded | break
     out := out.push t
   let trail := (← get).pending
-  modify fun st => { st with ctxs := st.ctxs.pop, pending := savedPending, nesting := st.nesting - 1 }
+  modify fun st => { st with ctxs := st.ctxs.pop, pending := savedPending, cold.nesting := st.nesting - 1 }
   return (out, trail)
 
 /-- Push a replacement as a context. -/
@@ -1110,7 +1141,7 @@ partial def query (q : String) : PPM ω (Option Int) := do
   | none => return none
   | some f =>
     let r ← f q
-    modify fun st => { st with answers := st.answers.insert q r }
+    modify fun st => { st with cold.answers := st.answers.insert q r }
     return r
 
 /-- The operand of a `__has_*` operator: the tokens between the
@@ -1129,7 +1160,7 @@ partial def operand (t : Tok) : PPM ω (Option (Array Tok)) := do
     if b.isPunct "(" then depth := depth + 1
     if b.isPunct ")" then
       if depth == 0 then
-        modify fun st => { st with lastClose := some b }
+        modify fun st => { st with tr.lastClose := some b }
         break
       depth := depth - 1
     out := out.push b
@@ -1181,7 +1212,7 @@ partial def attrOperand (ts : Array Tok) (at_ : Tok) : PPM ω String := do
 /-- The macros that the preprocessor computes. `none` when the token is
 consumed (`_Pragma`). -/
 partial def builtin (m : Macro) (t : Tok) : PPM ω (Option Tok) := do
-  modify fun st => { st with lastClose := none }
+  modify fun st => { st with tr.lastClose := none }
   let r? ← builtinCore m t
   -- A computed token has a record of its own for its provenance
   -- (`Tok.brec`), not in `exp`: the diagnostics give no expansion note for
@@ -1199,7 +1230,7 @@ partial def builtinCore (m : Macro) (t : Tok) : PPM ω (Option Tok) := do
   | .file => return some (mkTok .string (quote (st.names[t.pfile]?.getD "")) t)
   | .line => return some (mkTok .number (toString t.pline) t)
   | .counter =>
-    modify fun st => { st with counter := st.counter + 1 }
+    modify fun st => { st with cold.counter := st.counter + 1 }
     return some (mkTok .number (toString st.counter) t)
   | .date => return some (mkTok .string st.cfg.date t)
   | .time => return some (mkTok .string st.cfg.time t)
@@ -1316,7 +1347,7 @@ partial def pragma (ts : Array Tok) (at_ : Tok) (src : Tok) : PPM ω Unit := do
   if w0 == "once" then
     if let some f := st.files.back? then
       if f.kind == .main then warn "cpp.pragma-once" "#pragma once in main file" (some at_)
-      modify fun st => { st with once := st.once.insert f.key }
+      modify fun st => { st with cold.once := st.once.insert f.key }
     return
   if w0 == "push_macro" || w0 == "pop_macro" then
     match ts[1]?, ts[2]?, ts[3]? with
@@ -1325,7 +1356,7 @@ partial def pragma (ts : Array Tok) (at_ : Tok) (src : Tok) : PPM ω Unit := do
         let n := stringContents s
         if w0 == "push_macro" then
           let cur := st.macros.get? n
-          modify fun st => { st with pushed := st.pushed.insert n ((st.pushed.getD n #[]).push cur) }
+          modify fun st => { st with cold.pushed := st.pushed.insert n ((st.pushed.getD n #[]).push cur) }
         else
           let stack := st.pushed.getD n #[]
           if let some prev := stack.back? then
@@ -1333,7 +1364,7 @@ partial def pragma (ts : Array Tok) (at_ : Tok) (src : Tok) : PPM ω Unit := do
               let ms := match prev with
                 | some m => st.macros.insert n m
                 | none => st.macros.erase n
-              { st with pushed := st.pushed.insert n stack.pop, macros := ms }
+              { st with cold.pushed := st.pushed.insert n stack.pop, cold.macros := ms }
             logMacro n prev
         return
     | _, _, _ => pure ()
@@ -1355,7 +1386,7 @@ partial def pragma (ts : Array Tok) (at_ : Tok) (src : Tok) : PPM ω Unit := do
           break
         if (← get).macros.contains x.name && !(← get).poisoned.contains x.name then
           warn "cpp.poisoned" s!"poisoning existing macro \"{x.text}\"" (some x)
-        modify fun st => { st with poisoned := st.poisoned.insert x.name }
+        modify fun st => { st with cold.poisoned := st.poisoned.insert x.name }
       return
     if w1 == "warning" || w1 == "error" then
       let msg := match ts[2]? with
@@ -1472,8 +1503,8 @@ partial def embedParams (ts : Array Tok) (at_ : Tok) (check := false) : PPM ω (
 is skipped, so only conditional directives matter. -/
 partial def directive (ts : Array Tok) (skipping : Bool) : PPM ω Unit := do
   let hash := ts[0]!
-  modify fun st => { st with directives := st.directives + 1,
-                             trackDirs := if st.cfg.track && hash.ofile != 0 then
+  modify fun st => { st with cold.directives := st.directives + 1,
+                             tr.trackDirs := if st.cfg.track && hash.ofile != 0 then
                                st.trackDirs.push (packDir hash.ofile hash.obeg) else st.trackDirs }
   let some d := ts[1]? | return  -- the null directive
   let st ← get
@@ -1683,7 +1714,7 @@ partial def undefDirective (rest : Array Tok) (d : Tok) : PPM ω Unit := do
   if rest.size > 1 then warn "cpp.extra-tokens" "extra tokens at end of #undef directive" (some rest[1]!)
   if let some m := (← get).macros.get? n.name then
     if m.builtin != .none then warn "cpp.undef-builtin" s!"undefining \"{n.text}\"" (some n)
-  modify fun st => { st with macros := st.macros.erase n.name }
+  modify fun st => { st with cold.macros := st.macros.erase n.name }
   logMacro n.name none
 
 /-- `#define` (C11 6.10.3). -/
@@ -1758,8 +1789,8 @@ partial def defineDirective (rest : Array Tok) (d : Tok) : PPM ω Unit := do
           { id := "cpp.macro-redefined", severity := .warning, range := some (tokRange st n),
             message := s!"\"{n.text}\" redefined",
             notes := [{ range := some ⟨p, p⟩, message := "this is the location of the previous definition" }] }
-        modify fun st => { st with diags := st.diags.push dg }
-  modify fun st => { st with macros := st.macros.insert n.name m }
+        modify fun st => { st with cold.diags := st.diags.push dg }
+  modify fun st => { st with cold.macros := st.macros.insert n.name m }
   logMacro n.name (some m)
 
 /-- C11 6.10.3p2: two definitions are the same if their parameters and
@@ -1894,7 +1925,7 @@ partial def includeDirective (rest : Array Tok) (d : Tok) (next once : Bool) : P
   if st.once.contains key then return
   if let some g := st.guards.get? key then
     if st.macros.contains g then return
-  if once then modify fun st => { st with once := st.once.insert key }
+  if once then modify fun st => { st with cold.once := st.once.insert key }
   let some bytes ← readFileCached path |
     fatal "cpp.include-not-found" s!"{name}: cannot read the file" (some d)
   pushFile path key bytes sys idx .include
@@ -1912,14 +1943,14 @@ partial def pushFile (path key : String) (bytes : ByteArray) (sys : Bool) (idx :
     | some i => (i, st)
     | none =>
       let i := st.trackSources.size
-      (i, { st with trackSources := st.trackSources.push (path, some bytes),
-                    trackSourceIds := st.trackSourceIds.insert path i })
+      (i, { st with tr.trackSources := st.trackSources.push (path, some bytes),
+                    tr.trackSourceIds := st.trackSourceIds.insert path i })
   set st
   let f : FileState := { src, lp := { pos := 0, line := 1 }, fid, ofid := fid, path, key, sys,
                          dirIdx := idx, kind, source, inst }
   modify fun st => { st with files := st.files.push f, line := #[], lineIdx := 0,
-                             w := st.w.enter st.names fid sys, nextInst := inst + 1,
-                             trackIncls := if st.cfg.track then
+                             w := st.w.enter st.names fid sys, tr.nextInst := inst + 1,
+                             tr.trackIncls := if st.cfg.track then
                                st.trackIncls.push (st.trackOuts.size, fid + 1, inst) else st.trackIncls }
   checkOutput none
 
