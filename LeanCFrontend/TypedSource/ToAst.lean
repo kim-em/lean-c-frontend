@@ -37,6 +37,9 @@ initialise, and the target, for `size_t`. -/
 structure LowerCtx where
   composites : Array Ast.Composite := #[]
   target : Target := default
+  /-- The names of the objects of each scope of the function being
+  lowered (`Collected.lists`), by `Stmt.block`'s `scope`. -/
+  scopeLocals : Array (Array String) := #[]
   deriving Inhabited
 
 /-- The AST of a builtin call with the lowered arguments `args`, of type
@@ -282,7 +285,7 @@ def ExprNode.toAst (C : LowerCtx) (ty : Ast.QualType) : ExprNode → Ast.ExprNod
   | .builtin b args name fenvAccess => .builtin b (args.attach.map fun ⟨x, _⟩ => (x.toAst C)) name fenvAccess
   | .vaArg ap => .vaArg (ap.toAst C)
   | .compoundLit name init _ => .compoundLit name (initSteps (init.toSteps C ty #[]))
-  | .stmtExpr body value => .stmtExpr (stmtExprLocals ty.ty body value) (body.attach.foldl (fun acc ⟨x, _⟩ => acc ++ x.toAsts C) #[]) (value.attach.map fun ⟨x, _⟩ => (x.toAst C))
+  | .stmtExpr sc body value => .stmtExpr (C.scopeLocals[sc]?.getD #[]) (body.attach.foldl (fun acc ⟨x, _⟩ => acc ++ x.toAsts C) #[]) (value.attach.map fun ⟨x, _⟩ => (x.toAst C))
   | .atomicLoad obj order buffer => .atomicLoad (obj.toAst C) order buffer
   | .atomicStore obj val order buffer => .atomicStore (obj.toAst C) (val.toAst C) order buffer
   | .atomicExchange obj val order buffer => .atomicExchange (obj.toAst C) (val.toAst C) order buffer
@@ -421,7 +424,7 @@ def Stmt.toAsts (C : LowerCtx) : Stmt → Array Ast.Stmt
     let steps := initSteps (init.toSteps C ty #[])
     let r := hoistSelfReads name (temps.map (·.name)) (if steps.isEmpty then #[.zero #[]] else steps)
     r.1.push (.init name r.2)
-  | .block body => #[.block (blockLocals body) (body.attach.foldl (fun acc ⟨x, _⟩ => acc ++ x.toAsts C) #[])]
+  | .block sc body => #[.block (C.scopeLocals[sc]?.getD #[]) (body.attach.foldl (fun acc ⟨x, _⟩ => acc ++ x.toAsts C) #[])]
   | .seq body => #[.block #[] (body.attach.foldl (fun acc ⟨x, _⟩ => acc ++ x.toAsts C) #[])]
   | .declare _ => #[]
   | .ite c t e => #[.ite (c.toAst C) (singleStmt (t.toAsts C)) (singleStmt (e.toAsts C))]
@@ -506,7 +509,7 @@ def ExprNode.ofAst : Ast.ExprNode → ExprNode
   | .vaArg ap => .vaArg (Expr.ofAst ap)
   -- (Its steps, already made: `Init.steps`.)
   | .compoundLit name steps => .compoundLit name (.steps (steps.attach.map fun ⟨x, _⟩ => InitStep.ofAst x)) none
-  | .stmtExpr _ body value => .stmtExpr (body.attach.map fun ⟨x, _⟩ => Stmt.ofAst x) (value.attach.map fun ⟨x, _⟩ => Expr.ofAst x)
+  | .stmtExpr _ body value => .stmtExpr 0 (body.attach.map fun ⟨x, _⟩ => Stmt.ofAst x) (value.attach.map fun ⟨x, _⟩ => Expr.ofAst x)
   | .atomicLoad obj order buffer => .atomicLoad (Expr.ofAst obj) order buffer
   | .atomicStore obj val order buffer => .atomicStore (Expr.ofAst obj) (Expr.ofAst val) order buffer
   | .atomicExchange obj val order buffer => .atomicExchange (Expr.ofAst obj) (Expr.ofAst val) order buffer
@@ -523,7 +526,7 @@ def InitStep.ofAst : Ast.InitStep → InitStep
 def Stmt.ofAst : Ast.Stmt → Stmt
   | .expr e => .expr (Expr.ofAst e)
   | .init name steps => .init name (steps.attach.map fun ⟨x, _⟩ => InitStep.ofAst x)
-  | .block _ body => .block (body.attach.map fun ⟨x, _⟩ => Stmt.ofAst x)
+  | .block _ body => .block 0 (body.attach.map fun ⟨x, _⟩ => Stmt.ofAst x)
   | .ite c t e => .ite (Expr.ofAst c) (Stmt.ofAst t) (Stmt.ofAst e)
   | .while c body => .while (Expr.ofAst c) (Stmt.ofAst body)
   | .doWhile body c => .doWhile (Stmt.ofAst body) (Expr.ofAst c)
@@ -550,12 +553,15 @@ def Stmt.ofAst : Ast.Stmt → Stmt
 end
 
 /-- The AST of a function body: its automatic objects are the declarations
-in it (`bodyDecls`), those whose address the source takes marked. -/
+in it (`collectBody`), those whose address the source takes marked, and
+each scope's list those of the scope (`Collected.lists`). -/
 def FunctionBody.toAst (C : LowerCtx) (b : FunctionBody) : Ast.FunctionBody :=
+  let (scopes, decls) := (collectBody b.body).lists
   let taken : Std.HashSet String := b.addressTaken.foldl (·.insert ·) {}
   let mark (v : Ast.LocalVar) : Ast.LocalVar :=
     if !taken.isEmpty && taken.contains v.name then { v with notRegisterable := true } else v
-  { params := b.params, locals := (bodyDecls b.body).map (mark ·.var), knr := b.knr, body := b.body.toAst C }
+  { params := b.params, locals := decls.map (mark ·.var), knr := b.knr,
+    body := b.body.toAst { C with scopeLocals := scopes } }
 
 def FunctionDecl.toAst (C : LowerCtx) (f : FunctionDecl) : Ast.FunctionDecl :=
   { name := f.name, symbol := f.symbol, type := f.type, linkage := f.linkage,
@@ -641,7 +647,7 @@ partial def ExprNode.toAstConst : ExprNode → Ast.ExprNode
   | .builtin b args name fenvAccess => .builtin b (args.map (·.toAst {})) name fenvAccess
   | .vaArg _ => .vaArg (default)
   | .compoundLit name _ _ => .compoundLit name #[]
-  | .stmtExpr _ _ => .stmtExpr #[] #[] none
+  | .stmtExpr .. => .stmtExpr #[] #[] none
   | .atomicLoad _ order buffer => .atomicLoad (default) order buffer
   | .atomicStore _ _ order buffer => .atomicStore (default) (default) order buffer
   | .atomicExchange _ _ order buffer => .atomicExchange (default) (default) order buffer

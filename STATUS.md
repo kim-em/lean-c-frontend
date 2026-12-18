@@ -1516,21 +1516,27 @@ requirement `hardwarefloat`).
   `stmtExpr`, are gone (in the JSON too; `SourceOnly.locals` stays). Each
   automatic object is a declaration, `TypedSource.LocalDecl` (`var`, the
   `LocalVar`; `index`, its place in the order typing made the function's
-  objects, which the AST's lists keep; `inBlock`, false for a variable
-  length array object), where typing made it: the new statement
+  objects, which the AST's lists keep; `inBlock`, false for an object
+  only the function's list has: a variable length array object, and an
+  object of a scope in code typing drops, `int a[sizeof ({ int x; x;
+  })];`), where typing made it: the new statement
   `declare`, and fields of the nodes that make temporaries
   (`compoundLit` and `vlaBound` have `decl : Option LocalDecl`;
   `Init.rangeValue`'s temporary, `initObject`'s `temps` and the
-  temporaries of `AtomicLowering` are `LocalDecl`s, not names). An object
-  made in an operand lowering drops (`int a[sizeof (int){1}];`) is
-  declared by a `declare` statement at the end of its scope. New: the
+  temporaries of `AtomicLowering` are `LocalDecl`s, not names). A
+  declaration may occur more than once (a value a split range copies): it
+  is one object. An object made in code typing drops (`int a[sizeof
+  (int){1}];`, an overridden initialiser) is declared by a `declare`
+  statement at the end of its scope, or of the body when its scope is
+  dropped too. `block` and `stmtExpr` have `scope`, the number of their
+  scope in the function, instead of `locals`. New: the
   statement `seq` (statements in sequence in the enclosing scope, such as
   a `#pragma` before a statement, which lowering makes a block without
   objects; the tree's `block` is now always a scope) and
   `FunctionBody.addressTaken` (the objects lowering marks
-  `notRegisterable`). Lowering builds every list
-  (`TypedSource/Locals.lean`: `bodyDecls`, `blockLocals`,
-  `stmtExprLocals`), each in the order of `index`.
+  `notRegisterable`). Lowering builds every list in one traversal
+  (`TypedSource/Locals.lean`, `collectBody`), each in the order of
+  `index`.
 - **Initialisation steps are in initialiser-list order** (#166; a change
   of meaning in place in version 1, from the commit that fixes #166; no
   new constructor or member). The steps of a `Stmt.init` and of a

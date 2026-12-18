@@ -59,7 +59,7 @@ def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
   | .call f ⟨args⟩ _ _ => Expr.namesLocal P f || Expr.namesLocalL P args
   | .builtin _ ⟨args⟩ _ _ => Expr.namesLocalL P args
   | .compoundLit _ init _ => Init.namesLocal P init
-  | .stmtExpr ⟨body⟩ v => Stmt.namesLocalL P body || Expr.namesLocalO P v
+  | .stmtExpr _ ⟨body⟩ v => Stmt.namesLocalL P body || Expr.namesLocalO P v
   | .vmTypeName ⟨pre⟩ x => Stmt.namesLocalL P pre || Expr.namesLocal P x
 /-- (`AtomicLowering`: its operands, and its temporaries.) -/
 def AtomicLowering.namesLocal (P : String → Bool) : AtomicLowering → Bool
@@ -115,7 +115,7 @@ def Stmt.namesLocal (P : String → Bool) : Stmt → Bool
   | .expr e => Expr.namesLocal P e
   | .init _ ⟨steps⟩ => InitStep.namesLocalL P steps
   | .initObject _ _ init ⟨temps⟩ => Init.namesLocal P init || temps.any (P ·.name)
-  | .block ⟨body⟩ | .seq ⟨body⟩ => Stmt.namesLocalL P body
+  | .block _ ⟨body⟩ | .seq ⟨body⟩ => Stmt.namesLocalL P body
   | .ite c a b => Expr.namesLocal P c || Stmt.namesLocal P a || Stmt.namesLocal P b
   | .while c s | .switch c s => Expr.namesLocal P c || Stmt.namesLocal P s
   | .doWhile s c => Stmt.namesLocal P s || Expr.namesLocal P c
@@ -181,7 +181,7 @@ def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
   | .call f ⟨args⟩ _ _ => Expr.namesGlobal P f || Expr.namesGlobalL P args
   | .builtin _ ⟨args⟩ _ _ => Expr.namesGlobalL P args
   | .compoundLit _ init _ => Init.namesGlobal P init
-  | .stmtExpr ⟨body⟩ v => Stmt.namesGlobalL P body || Expr.namesGlobalO P v
+  | .stmtExpr _ ⟨body⟩ v => Stmt.namesGlobalL P body || Expr.namesGlobalO P v
   | .vmTypeName ⟨pre⟩ x => Stmt.namesGlobalL P pre || Expr.namesGlobal P x
 /-- (`AtomicLowering`: its operands, and the functions it calls.) -/
 def AtomicLowering.namesGlobal (P : String → Bool) : AtomicLowering → Bool
@@ -236,7 +236,7 @@ def Stmt.namesGlobal (P : String → Bool) : Stmt → Bool
   | .expr e => Expr.namesGlobal P e
   | .init _ ⟨steps⟩ => InitStep.namesGlobalL P steps
   | .initObject _ _ init _ => Init.namesGlobal P init
-  | .block ⟨body⟩ | .seq ⟨body⟩ => Stmt.namesGlobalL P body
+  | .block _ ⟨body⟩ | .seq ⟨body⟩ => Stmt.namesGlobalL P body
   | .ite c a b => Expr.namesGlobal P c || Stmt.namesGlobal P a || Stmt.namesGlobal P b
   | .while c s | .switch c s => Expr.namesGlobal P c || Stmt.namesGlobal P s
   | .doWhile s c => Stmt.namesGlobal P s || Expr.namesGlobal P c
@@ -290,7 +290,7 @@ evaluated. `foldSrcE` is the source traversal. -/
   | .builtin _ args _ _ => args.foldl r acc
   | .compoundLit _ init _ => foldInit f g acc init
   | .vmTypeName pre x => r (pre.foldl (foldS f g) acc) x
-  | .stmtExpr body v =>
+  | .stmtExpr _ body v =>
     let acc := body.foldl (foldS f g) acc
     match v with
     | some v => r acc v
@@ -322,7 +322,7 @@ elements). -/
   | .expr x => e acc x
   | .init _ steps => steps.foldl (foldI f g) acc
   | .initObject _ _ init _ => foldInit f g acc init
-  | .block body | .seq body => body.foldl st acc
+  | .block _ body | .seq body => body.foldl st acc
   | .ite c t el => st (st (e acc c) t) el
   | .while c b | .doWhile b c => st (e acc c) b
   | .for c step b _ =>
@@ -379,7 +379,7 @@ partial def foldSrcE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → �
   | .builtin _ args _ _ => args.foldl r acc
   | .compoundLit _ init _ => foldSrcInit f g acc init
   | .vmTypeName pre x => r (pre.foldl (foldSrcS f g) acc) x
-  | .stmtExpr body v =>
+  | .stmtExpr _ body v =>
     let acc := body.foldl (foldSrcS f g) acc
     match v with
     | some v => r acc v
@@ -409,7 +409,7 @@ partial def foldSrcS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → �
   | .expr x => e acc x
   | .init _ steps => steps.foldl (foldSrcI f g) acc
   | .initObject _ _ init _ => foldSrcInit f g acc init
-  | .block body | .seq body => body.foldl st acc
+  | .block _ body | .seq body => body.foldl st acc
   | .ite c t el => st (st (e acc c) t) el
   | .while c b | .doWhile b c => st (e acc c) b
   | .for c step b _ =>
@@ -519,7 +519,7 @@ partial def fillN (sp : Span) : ExprNode → ExprNode
   | .builtin b args n fa => .builtin b (args.map (fillE sp)) n fa
   | .vaArg e => .vaArg (fillE sp e)
   | .compoundLit n init d => .compoundLit n (fillInit sp init) d
-  | .stmtExpr body v => .stmtExpr (body.map (fillS sp)) (v.map (fillE sp))
+  | .stmtExpr sc body v => .stmtExpr sc (body.map (fillS sp)) (v.map (fillE sp))
   | .vmTypeName pre x => .vmTypeName (pre.map (fillS sp)) (fillE sp x)
   | .atomicLoad o m bf => .atomicLoad (fillE sp o) m bf
   | .atomicStore o v m bf => .atomicStore (fillE sp o) (fillE sp v) m bf
@@ -546,7 +546,7 @@ partial def fillS (sp : Span) : Stmt → Stmt
   | .expr e => .expr (fillE sp e)
   | .init n steps => .init n (steps.map (fillI sp))
   | .initObject n t init ts => .initObject n t (fillInit sp init) ts
-  | .block body => .block (body.map (fillS sp))
+  | .block sc body => .block sc (body.map (fillS sp))
   | .seq body => .seq (body.map (fillS sp))
   | .ite c t e => .ite (fillE sp c) (fillS sp t) (fillS sp e)
   | .while c b => .while (fillE sp c) (fillS sp b)

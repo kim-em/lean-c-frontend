@@ -89,11 +89,12 @@ structure LocalDecl where
   of the tree is not that order (`int x = ({ int y; y; }) + (int){1};`
   makes `x`, `y`, then the literal). -/
   index : Nat
-  /-- Whether the object is in its scope's list: not for a variable length
-  array object, which only `FunctionBody.locals` has (its storage is
-  allocated by `vlaAlloc` and freed by `vlaFree`), nor for an object of a
-  statement expression in an operand that lowering drops, whose list is
-  dropped with it (a `declare` statement at the end of the body). -/
+  /-- Whether the object is in its scope's list. Two kinds of object are
+  in the function's list only (`Ast.FunctionBody.locals`): a variable
+  length array object (its storage is allocated by `vlaAlloc` and freed by
+  `vlaFree`), and an object of a scope that is itself in code typing
+  drops (`return sizeof ({ int x; x; });`: the statement expression goes
+  with the constant it gives), whose `declare` is at the end of the body. -/
   inBlock : Bool := true
   deriving Repr, Inhabited, BEq
 
@@ -339,10 +340,11 @@ inductive ExprNode where
   where it was made); lowering gives its steps. -/
   | compoundLit (name : String) (init : Init) (decl : Option LocalDecl)
   /-- A statement expression (GCC manual, *Statement Exprs*): a block of
-  its own, whose objects are the declarations in it (`LocalDecl`), but
-  for the hidden bounds of its value's variably modified type, which are
-  read after it and are in the enclosing block's list. -/
-  | stmtExpr (body : Array Stmt) (value : Option Expr)
+  its own, the scope `scope` of its function (`Stmt.block`), whose objects
+  are the declarations in it (`LocalDecl`), but for the hidden bounds of
+  its value's variably modified type, which are read after it and are in
+  the enclosing scope's list. -/
+  | stmtExpr (scope : Nat) (body : Array Stmt) (value : Option Expr)
   | atomicLoad (obj : Expr) (order : MemOrder) (buffer : Bool)
   | atomicStore (obj val : Expr) (order : MemOrder) (buffer : Bool)
   | atomicExchange (obj val : Expr) (order : MemOrder) (buffer : Bool)
@@ -419,8 +421,12 @@ inductive Stmt where
   | initObject (name : String) (type : QualType) (init : Init) (temps : Array LocalDecl)
   /-- A block (C11 6.8.2p2, and the blocks of 6.8.4p3 and 6.8.5p5): a
   scope, whose objects are the declarations in it, not in a block or
-  statement expression inside it (`LocalDecl`). -/
-  | block (body : Array Stmt)
+  statement expression inside it (`LocalDecl`). `scope` numbers the
+  scopes of a function, in the order typing opened them, from 1 (the
+  body's block; 0 for a block that typing reads back from the AST, which
+  has no objects): a block or statement expression in a value that the
+  tree holds more than once has its number at each copy. -/
+  | block (scope : Nat) (body : Array Stmt)
   /-- Statements in sequence where one statement is written, in the
   enclosing scope (the statements of a `return` that frees variable length
   arrays, a `#pragma` before a statement): lowering gives a block without
@@ -429,10 +435,12 @@ inductive Stmt where
   /-- The declaration of an automatic object (`LocalDecl`) that no node
   holds: an object declared by a declaration, a variable length array
   object (before its `vlaObject`), the value temporary of a statement
-  expression, a bound of a parameter's type name, and an object made in an
-  operand that lowering drops (of `sizeof` in a constant expression, of
-  `typeof`, an unused range temporary), declared in the scope it was made
-  in. Lowering removes it. -/
+  expression, a bound of a parameter's type name, and an object made in
+  code that typing drops (a constant expression, `int a[sizeof (int){1}];`,
+  an unevaluated `typeof` operand, an overridden initialiser, an unused
+  range temporary), declared at the end of the scope it was made in, or of
+  the body when that scope is dropped too (`LocalDecl.inBlock`). Lowering
+  removes it. -/
   | declare (d : LocalDecl)
   | ite (c : Expr) (t e : Stmt)
   | while (c : Expr) (body : Stmt)

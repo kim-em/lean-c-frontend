@@ -137,9 +137,9 @@ partial def markN : ExprNode → ExprNode
   | .builtin b args n fe => .builtin b (args.map markE) n fe
   | .vaArg e => .vaArg (markE e)
   | .compoundLit n init d => .compoundLit n (markInit init) d
-  | .stmtExpr body v =>
-    if body[0]?.any isOffSentinel then .stmtExpr (body.extract 1 body.size) v
-    else .stmtExpr (body.map markS) (v.map markE)
+  | .stmtExpr sc body v =>
+    if body[0]?.any isOffSentinel then .stmtExpr sc (body.extract 1 body.size) v
+    else .stmtExpr sc (body.map markS) (v.map markE)
   | .atomicLoad o mo bf => .atomicLoad (markE o) mo bf
   | .atomicStore o v mo bf => .atomicStore (markE o) (markE v) mo bf
   | .atomicExchange o v mo bf => .atomicExchange (markE o) (markE v) mo bf
@@ -174,8 +174,8 @@ partial def markS : Stmt → Stmt
   | .expr e => .expr (markE e)
   | .init n steps => .init n (steps.map markStep)
   | .initObject n t i ts => .initObject n t (markInit i) ts
-  | .block b =>
-    if b[0]?.any isOffSentinel then .block (b.extract 1 b.size) else .block (b.map markS)
+  | .block sc b =>
+    if b[0]?.any isOffSentinel then .block sc (b.extract 1 b.size) else .block sc (b.map markS)
   | .seq b =>
     if b[0]?.any isOffSentinel then .seq (b.extract 1 b.size) else .seq (b.map markS)
   | .ite c t e => .ite (markE c) (markS t) (markS e)
@@ -287,8 +287,8 @@ where
     | .builtin b args n fa => return .builtin b (← args.mapM (exprM g ob)) n fa
     | .vaArg e => return .vaArg (← exprM g ob e)
     | .compoundLit n init d => return .compoundLit n (← initM g ob init) d
-    | .stmtExpr body v =>
-      return .stmtExpr (← g body) (← v.mapM (exprM g ob))
+    | .stmtExpr sc body v =>
+      return .stmtExpr sc (← g body) (← v.mapM (exprM g ob))
     | .atomicLoad o mo bf => return .atomicLoad (← exprM g ob o) mo bf
     | .atomicStore o v mo bf => return .atomicStore (← exprM g ob o) (← exprM g ob v) mo bf
     | .atomicExchange o v mo bf => return .atomicExchange (← exprM g ob o) (← exprM g ob v) mo bf
@@ -314,7 +314,7 @@ partial def stmtM {m : Type → Type} [Monad m] (onLabel : String → Live → m
   | .expr e => return .expr (← ex live e)
   | .init n steps => return .init n (← steps.mapM (exprM.stepM (body live) (fun _ => pure ())))
   | .initObject n t i ts => return .initObject n t (← exprM.initM (body live) (fun _ => pure ()) i) ts
-  | .block b => return .block (← body live b)
+  | .block sc b => return .block sc (← body live b)
   | .seq b => return .seq (← body live b)
   | .ite c t e => return .ite (← ex live c) (← stmtM onLabel onGoto live t) (← stmtM onLabel onGoto live e)
   | .while c b => return .while (← ex live c) (← stmtM onLabel onGoto live b)

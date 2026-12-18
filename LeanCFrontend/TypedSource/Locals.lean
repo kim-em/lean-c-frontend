@@ -15,14 +15,20 @@ builds the AST's lists from them (`TypedSource.lower`): the function's
 expression the declarations in its scope, each in the order typing made the
 objects (`LocalDecl.index`).
 
-The traversal sees what lowering lowers, and only that: not the operands
-that lowering drops (the operand of `sizeof`, a generic selection's
-controlling expression and other associations, the arguments of a builtin
-call that lowers to a constant, the written operands of an atomic compound
-assignment, which its operation holds again). An object that typing made in
-a dropped operand is declared by a `declare` statement of its scope
-(`Elab.closeScope`). The functions are structural, so that a proof can
-unfold them.
+One traversal of the body collects them (`collectBody`): the declarations
+in what lowering lowers (not the operands it drops: the operand of
+`sizeof`, a generic selection's controlling expression and other
+associations, the arguments of a builtin call that lowers to a constant,
+the written operands of an atomic compound assignment, which its
+operation holds again), each object once (a value that a split range
+copies holds its literals at each copy), with the scope
+it is in: the innermost block or statement expression around its first
+occurrence (`Stmt.block`'s `scope`). The hidden bounds of a statement
+expression's value go to the enclosing scope, as typing moves them
+(`Elab.closeScope`): the traversal records each statement
+expression's bounds and enclosing scope once (`Collected.keeps`), and
+the lists follow them (`Collected.lists`). An object that typing made in code it drops
+is declared by a `declare` statement typing adds (`Elab.dropped`).
 -/
 
 namespace LeanCFrontend.TypedSource
@@ -38,170 +44,201 @@ def typeBounds : Ast.CType → List String
   | .atomic b _ _ => typeBounds b
   | _ => []
 
-/-- `acc` with the declaration `d`, which a scope's list has when it is in
-a block's (`deep`: the function's, which has every one). -/
-@[inline] def addDecl (deep : Bool) (acc : Array LocalDecl) (d : LocalDecl) : Array LocalDecl :=
-  if deep || d.inBlock then acc.push d else acc
+/-- The declarations of a function body (`collectBody`). -/
+structure Collected where
+  /-- By `LocalDecl.index`: each object's declaration, and the scope of
+  its first occurrence. -/
+  decls : Array (Option (LocalDecl × Nat)) := #[]
+  /-- By scope: for a statement expression whose value has hidden bounds,
+  the enclosing scope and the bounds (`typeBounds`), which move there. -/
+  keeps : Array (Option (Nat × List String)) := #[]
+  deriving Inhabited
 
-/-- `acc` with the declaration `d`, if any. -/
-@[inline] def addDeclO (deep : Bool) (acc : Array LocalDecl) : Option LocalDecl → Array LocalDecl
-  | some d => addDecl deep acc d
-  | none => acc
+/-- `c` with the declaration `d`, in scope `cur`, if no other has its
+index. -/
+def Collected.add (cur : Nat) (c : Collected) (d : LocalDecl) : Collected :=
+  match c with
+  | ⟨ds, ks⟩ =>
+    if h : d.index < ds.size then
+      if ds[d.index].isSome then ⟨ds, ks⟩ else ⟨ds.set d.index (some (d, cur)), ks⟩
+    else ⟨(ds ++ Array.replicate (d.index - ds.size) none).push (some (d, cur)), ks⟩
+
+/-- `Collected.add`, of a declaration if any. -/
+def Collected.addO (cur : Nat) (c : Collected) : Option LocalDecl → Collected
+  | some d => c.add cur d
+  | none => c
+
+/-- `c` with the statement expression `s` in the scope `cur`, of a value
+whose hidden bounds are `keep`. -/
+def Collected.keep (c : Collected) (s cur : Nat) (keep : List String) : Collected :=
+  if keep.isEmpty then c else
+  match c with
+  | ⟨ds, ks⟩ =>
+    if s < ks.size then ⟨ds, ks.set! s (some (cur, keep))⟩
+    else ⟨ds, (ks ++ Array.replicate (s - ks.size) none).push (some (cur, keep))⟩
 
 mutual
 
-/-- `acc` with the declarations in `e` (`deep`: all of them; otherwise those
-of the scope `e` is in, not in a block or statement expression inside it,
-but for the hidden bounds of such a statement expression's value, which are
-the enclosing scope's). -/
-def Expr.decls (deep : Bool) (acc : Array LocalDecl) : Expr → Array LocalDecl
-  | .mk n ty _ _ _ => ExprNode.decls deep ty.ty acc n
+/-- `c` with the declarations in `e`, which is in the scope `cur`. -/
+def Expr.collect (cur : Nat) (c : Collected) : Expr → Collected
+  | .mk n ty _ _ _ => ExprNode.collect cur ty.ty c n
+termination_by e => sizeOf e
 
-/-- `Expr.decls` of a node of type `ty`. -/
-def ExprNode.decls (deep : Bool) (ty : Ast.CType) (acc : Array LocalDecl) : ExprNode → Array LocalDecl
+/-- `Expr.collect` of a node of type `ty`. -/
+def ExprNode.collect (cur : Nat) (ty : Ast.CType) (c : Collected) : ExprNode → Collected
   | .paren e _ | .sizeofExpr _ e | .offsetof _ _ _ e | .typesCompatible _ _ _ _ e | .generic _ e _ _ _
-  | .builtinCall _ _ _ (.expansion e) => Expr.decls deep acc e
-  | .builtinCall _ _ _ (.atomic a) | .atomicCompound _ _ _ a | .atomicOp a => AtomicLowering.decls deep acc a
-  | .builtinCall _ ⟨args⟩ _ l =>
+  | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e
+  | .member e _ _ | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e
+  | .atomicLoad e _ _ =>
+    Expr.collect cur c e
+  | .vlaSizeofExpr x sz ev => Expr.collect cur (if ev then Expr.collect cur c x else c) sz
+  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _
+  | .logAnd a b | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _
+  | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ | .atomicStore a b _ _ | .atomicExchange a b _ _
+  | .atomicRMW _ a b _ _ | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
+    Expr.collect cur (Expr.collect cur c a) b
+  | .cond a b d | .atomicCompareExchange a b d _ _ _ _ _ | .vmPtrAdd a b d _ | .vmPtrDiff a b d
+  | .vmPtrCompoundAssign a b d _ =>
+    Expr.collect cur (Expr.collect cur (Expr.collect cur c a) b) d
+  | .builtinCall _ args _ l =>
     match l with
-    | .arg _ | .libCall .. => Expr.declsL deep acc args
-    | _ => acc
-  | .vlaSizeofExpr x sz ev => Expr.decls deep (if ev then Expr.decls deep acc x else acc) sz
+    | .arg _ | .libCall .. => args.attach.foldl (fun c ⟨x, _⟩ => Expr.collect cur c x) c
+    | .expansion e => Expr.collect cur c e
+    | .atomic a => AtomicLowering.collect cur c a
+    | _ => c
+  | .atomicCompound _ _ _ a => AtomicLowering.collect cur c a
+  | .atomicOp a => AtomicLowering.collect cur c a
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
-  | .alignofType .. | .labelAddr .. | .atomicFence _ | .atomicSignalFence _ => acc
-  | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
-  | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
-    Expr.decls deep acc e
-  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
-  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _
-  | .intPtrAddAssign a b _ _ | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _
-  | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
-    Expr.decls deep (Expr.decls deep acc a) b
-  | .cond a b c | .atomicCompareExchange a b c _ _ _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c
-  | .vmPtrCompoundAssign a b c _ =>
-    Expr.decls deep (Expr.decls deep (Expr.decls deep acc a) b) c
-  | .call f ⟨args⟩ _ _ => Expr.declsL deep (Expr.decls deep acc f) args
-  | .builtin _ ⟨args⟩ _ _ => Expr.declsL deep acc args
-  | .compoundLit _ init d => Init.decls deep (addDeclO deep acc d) init
-  | .vmTypeName ⟨pre⟩ x => Expr.decls deep (Stmt.declsL deep acc pre) x
-  | .stmtExpr ⟨body⟩ v =>
-    if deep then Expr.declsO deep (Stmt.declsL deep acc body) v else
-    match typeBounds ty with
-    | [] => acc
-    | keep =>
-      (Expr.declsO false (Stmt.declsL false #[] body) v).foldl (init := acc) fun acc d =>
-        if keep.contains d.name then acc.push d else acc
+  | .alignofType .. | .labelAddr .. | .atomicFence _ | .atomicSignalFence _ => c
+  | .call f args _ _ => args.attach.foldl (fun c ⟨x, _⟩ => Expr.collect cur c x) (Expr.collect cur c f)
+  | .builtin _ args _ _ => args.attach.foldl (fun c ⟨x, _⟩ => Expr.collect cur c x) c
+  | .compoundLit _ init d => Init.collect cur (c.addO cur d) init
+  | .vmTypeName pre x => Expr.collect cur (pre.attach.foldl (fun c ⟨s, _⟩ => Stmt.collect cur c s) c) x
+  | .stmtExpr s body v =>
+    let c := body.attach.foldl (fun c ⟨x, _⟩ => Stmt.collect s c x) c
+    let c := match v with
+      | some v => Expr.collect s c v
+      | none => c
+    c.keep s cur (typeBounds ty)
+termination_by n => sizeOf n
 
-def AtomicLowering.decls (deep : Bool) (acc : Array LocalDecl) : AtomicLowering → Array LocalDecl
-  | .native e => Expr.decls deep acc e
-  | .libCall _ ⟨args⟩ => Expr.declsL deep acc args
-  | .load _ p _ o t => AtomicOrder.decls deep (Expr.decls deep (addDecl deep acc t) p) o
-  | .store _ p v _ o t _ =>
-    AtomicOrder.decls deep (Expr.decls deep (Expr.decls deep (addDecl deep acc t) p) v) o
+def AtomicLowering.collect (cur : Nat) (c : Collected) : AtomicLowering → Collected
+  | .native e => Expr.collect cur c e
+  | .libCall _ args => args.attach.foldl (fun c ⟨x, _⟩ => Expr.collect cur c x) c
+  | .load _ p _ o t => AtomicOrder.collect cur (Expr.collect cur (c.add cur t) p) o
+  | .store _ p v _ o t _ => AtomicOrder.collect cur (Expr.collect cur (Expr.collect cur (c.add cur t) p) v) o
   | .exchange _ p v _ o t1 t2 =>
-    AtomicOrder.decls deep (Expr.decls deep (Expr.decls deep (addDecl deep (addDecl deep acc t1) t2) p) v) o
+    AtomicOrder.collect cur (Expr.collect cur (Expr.collect cur ((c.add cur t1).add cur t2) p) v) o
   | .compareExchange _ p e d _ so fo t =>
-    AtomicOrder.decls deep (AtomicOrder.decls deep
-      (Expr.decls deep (Expr.decls deep (Expr.decls deep (addDecl deep acc t) p) e) d) so) fo
+    AtomicOrder.collect cur (AtomicOrder.collect cur
+      (Expr.collect cur (Expr.collect cur (Expr.collect cur (c.add cur t) p) e) d) so) fo
   | .rmwLoop _ _ _ obj v _ o _ _ ot pt vt t1 t2 =>
-    let acc := addDecl deep (addDecl deep (addDeclO deep (addDeclO deep (addDeclO deep acc ot) pt) vt) t1) t2
-    AtomicOrder.decls deep (Expr.decls deep (Expr.decls deep acc obj) v) o
+    let c := ((((c.addO cur ot).addO cur pt).addO cur vt).add cur t1).add cur t2
+    AtomicOrder.collect cur (Expr.collect cur (Expr.collect cur c obj) v) o
   | .syncCas obj old new _ t lib =>
-    let acc := addDecl deep acc t
-    let acc := match lib with
-      | some (_, _, t2) => addDecl deep acc t2
-      | none => acc
-    Expr.decls deep (Expr.decls deep (Expr.decls deep acc obj) old) new
+    let c := c.add cur t
+    let c := match lib with
+      | some (_, _, t2) => c.add cur t2
+      | none => c
+    Expr.collect cur (Expr.collect cur (Expr.collect cur c obj) old) new
   | .syncValLoop _ _ p d _ dt v eq =>
-    Expr.decls deep (Expr.decls deep (Expr.decls deep (addDecl deep (addDeclO deep acc dt) v) p) d) eq
-  | .unseq ⟨ops⟩ inner => AtomicLowering.decls deep (AtomicLowering.declsOps deep acc ops) inner
-  | .withPre pre inner => AtomicLowering.decls deep (Expr.decls deep acc pre) inner
+    Expr.collect cur (Expr.collect cur (Expr.collect cur ((c.addO cur dt).add cur v) p) d) eq
+  | .unseq ops inner =>
+    AtomicLowering.collect cur (ops.attach.foldl (fun c ⟨⟨x, t⟩, h⟩ =>
+      have : sizeOf x < sizeOf ops := by
+        have := Array.sizeOf_lt_of_mem h; simp only [Prod.mk.sizeOf_spec] at this; omega
+      (Expr.collect cur c x).addO cur t) c) inner
+  | .withPre pre inner => AtomicLowering.collect cur (Expr.collect cur c pre) inner
+termination_by a => sizeOf a
 
-def AtomicLowering.declsOps (deep : Bool) (acc : Array LocalDecl) : List (Expr × Option LocalDecl) → Array LocalDecl
-  | [] => acc
-  | (e, t) :: ops => AtomicLowering.declsOps deep (addDeclO deep (Expr.decls deep acc e) t) ops
+def AtomicOrder.collect (cur : Nat) (c : Collected) : AtomicOrder → Collected
+  | .const _ => c
+  | .runtime e => Expr.collect cur c e
+termination_by o => sizeOf o
 
-def AtomicOrder.decls (deep : Bool) (acc : Array LocalDecl) : AtomicOrder → Array LocalDecl
-  | .const _ => acc
-  | .runtime e => Expr.decls deep acc e
+def InitStep.collect (cur : Nat) (c : Collected) : InitStep → Collected
+  | .store _ v => Expr.collect cur c v
+  | _ => c
+termination_by s => sizeOf s
 
-def Expr.declsO (deep : Bool) (acc : Array LocalDecl) : Option Expr → Array LocalDecl
-  | none => acc
-  | some e => Expr.decls deep acc e
+def Init.collect (cur : Nat) (c : Collected) : Init → Collected
+  | .none | .empty _ | .string .. => c
+  | .expr e _ => Expr.collect cur c e
+  | .rangeValue t e _ => Expr.collect cur (c.add cur t) e
+  | .steps ss => ss.attach.foldl (fun c ⟨x, _⟩ => InitStep.collect cur c x) c
+  | .array es => es.attach.foldl (fun c ⟨x, _⟩ => InitEntry.collect cur c x) c
+  | .struct ms => ms.attach.foldl (fun c ⟨x, _⟩ => Init.collect cur c x) c
+  | .union _ x => Init.collect cur c x
+termination_by i => sizeOf i
 
-def Expr.declsL (deep : Bool) (acc : Array LocalDecl) : List Expr → Array LocalDecl
-  | [] => acc
-  | e :: es => Expr.declsL deep (Expr.decls deep acc e) es
+def InitEntry.collect (cur : Nat) (c : Collected) : InitEntry → Collected
+  | .mk _ _ x => Init.collect cur c x
+termination_by e => sizeOf e
 
-def InitStep.declsL (deep : Bool) (acc : Array LocalDecl) : List InitStep → Array LocalDecl
-  | [] => acc
-  | .store _ v :: ss => InitStep.declsL deep (Expr.decls deep acc v) ss
-  | _ :: ss => InitStep.declsL deep acc ss
-
-def Init.decls (deep : Bool) (acc : Array LocalDecl) : Init → Array LocalDecl
-  | .none | .empty _ | .string .. => acc
-  | .expr e _ => Expr.decls deep acc e
-  | .rangeValue t e _ => Expr.decls deep (addDecl deep acc t) e
-  | .steps ⟨ss⟩ => InitStep.declsL deep acc ss
-  | .array ⟨es⟩ => InitEntry.declsL deep acc es
-  | .struct ⟨ms⟩ => Init.declsL deep acc ms
-  | .union _ x => Init.decls deep acc x
-
-def InitEntry.declsL (deep : Bool) (acc : Array LocalDecl) : List InitEntry → Array LocalDecl
-  | [] => acc
-  | .mk _ _ x :: es => InitEntry.declsL deep (Init.decls deep acc x) es
-
-def Init.declsL (deep : Bool) (acc : Array LocalDecl) : List Init → Array LocalDecl
-  | [] => acc
-  | x :: xs => Init.declsL deep (Init.decls deep acc x) xs
-
-/-- `acc` with the declarations in `s` (`Expr.decls`). -/
-def Stmt.decls (deep : Bool) (acc : Array LocalDecl) : Stmt → Array LocalDecl
-  | .expr e => Expr.decls deep acc e
-  | .declare d => addDecl deep acc d
-  | .init _ ⟨steps⟩ => InitStep.declsL deep acc steps
-  | .initObject _ _ init ⟨temps⟩ => Init.decls deep (temps.foldl (addDecl deep) acc) init
-  | .block ⟨body⟩ => if deep then Stmt.declsL deep acc body else acc
-  | .seq ⟨body⟩ => Stmt.declsL deep acc body
-  | .ite c a b => Stmt.decls deep (Stmt.decls deep (Expr.decls deep acc c) a) b
-  | .while c s | .switch c s => Stmt.decls deep (Expr.decls deep acc c) s
-  | .doWhile s c => Expr.decls deep (Stmt.decls deep acc s) c
-  | .for c st s _ => Stmt.decls deep (Expr.declsO deep (Expr.declsO deep acc c) st) s
-  | .case _ _ s | .default s | .label _ s | .vlaExit _ s => Stmt.decls deep acc s
-  | .ret e => Expr.declsO deep acc e
-  | .computedGoto e | .vlaAlloc _ e _ | .typeofOperand _ e => Expr.decls deep acc e
-  | .vlaBound _ e d => Expr.decls deep (addDeclO deep acc d) e
+/-- `c` with the declarations in `s`, which is in the scope `cur`. -/
+def Stmt.collect (cur : Nat) (c : Collected) : Stmt → Collected
+  | .expr e | .computedGoto e | .vlaAlloc _ e _ => Expr.collect cur c e
+  | .typeofOperand _ v => Expr.collect cur c v
+  | .declare d => c.add cur d
+  | .init _ steps => steps.attach.foldl (fun c ⟨x, _⟩ => InitStep.collect cur c x) c
+  | .initObject _ _ init temps => Init.collect cur (temps.foldl (Collected.add cur) c) init
+  | .block s body => body.attach.foldl (fun c ⟨x, _⟩ => Stmt.collect s c x) c
+  | .seq body => body.attach.foldl (fun c ⟨x, _⟩ => Stmt.collect cur c x) c
+  | .ite e a b => Stmt.collect cur (Stmt.collect cur (Expr.collect cur c e) a) b
+  | .while e s | .switch e s => Stmt.collect cur (Expr.collect cur c e) s
+  | .doWhile s e => Expr.collect cur (Stmt.collect cur c s) e
+  | .for e st s _ =>
+    let c := match e with
+      | some e => Expr.collect cur c e
+      | none => c
+    let c := match st with
+      | some e => Expr.collect cur c e
+      | none => c
+    Stmt.collect cur c s
+  | .case _ _ s | .default s | .label _ s | .vlaExit _ s => Stmt.collect cur c s
+  | .ret e =>
+    match e with
+    | some e => Expr.collect cur c e
+    | none => c
+  | .vlaBound _ e d => Expr.collect cur (c.addO cur d) e
   | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .typedef .. | .pragma _
-  | .vlaObject .. => acc
-  | .asm _ ⟨outs⟩ ⟨ins⟩ => Expr.declsL deep (Expr.declsL deep acc outs) ins
-
-def Stmt.declsL (deep : Bool) (acc : Array LocalDecl) : List Stmt → Array LocalDecl
-  | [] => acc
-  | s :: ss => Stmt.declsL deep (Stmt.decls deep acc s) ss
+  | .vlaObject .. => c
+  | .asm _ outs ins =>
+    ins.attach.foldl (fun c ⟨x, _⟩ => Expr.collect cur c x) (outs.attach.foldl (fun c ⟨x, _⟩ => Expr.collect cur c x) c)
+termination_by s => sizeOf s
 
 end
 
-/-- Declarations in the order typing made their objects (`LocalDecl.index`). -/
-def sortDecls (ds : Array LocalDecl) : Array LocalDecl :=
-  if ds.size ≤ 1 then ds else (ds.toList.mergeSort fun a b => a.index ≤ b.index).toArray
+/-- The scope whose list has an object `name` of the scope `s`: `s`, or,
+for a hidden bound of a statement expression's value, the enclosing scope's
+(`Collected.keeps`), through as many as keep it. -/
+def Collected.owner (c : Collected) (name : String) : Nat → Nat → Nat
+  | 0, s => s
+  | fuel + 1, s =>
+    match c.keeps[s]?.getD none with
+    | some (p, keep) => if keep.contains name then c.owner name fuel p else s
+    | none => s
 
-/-- The names of the objects of a block whose statements are `body`, in
-order (`Ast.Stmt.block`). -/
-def blockLocals (body : Array Stmt) : Array String :=
-  (sortDecls (Stmt.declsL false #[] body.toList)).map (·.name)
+/-- The lists of a function body's declarations `c`: the names in each
+scope's (by scope), and the function's declarations, each in the order
+typing made the objects. -/
+def Collected.lists (c : Collected) : Array (Array String) × Array LocalDecl :=
+  c.decls.foldl (init := (#[], #[])) fun (ls, all) e =>
+    match e with
+    | none => (ls, all)
+    | some (d, s) =>
+      if !d.inBlock then (ls, all.push d) else
+      let o := c.owner d.name c.keeps.size s
+      let ls := if o < ls.size then ls.modify o (·.push d.name)
+        else (ls ++ Array.replicate (o - ls.size) #[]).push #[d.name]
+      (ls, all.push d)
 
-/-- The names of the objects of a statement expression of type `ty` with
-the statements `body` and the value `v`, in order (`Ast.ExprNode.stmtExpr`):
-its scope's, but the hidden bounds of `ty`. -/
-def stmtExprLocals (ty : Ast.CType) (body : Array Stmt) (v : Option Expr) : Array String :=
-  let ds := Expr.declsO false (Stmt.declsL false #[] body.toList) v
-  let keep := typeBounds ty
-  let ds := if keep.isEmpty then ds else ds.filter fun d => !keep.contains d.name
-  (sortDecls ds).map (·.name)
+/-- The declarations of a function body (`Collected`). -/
+def collectBody (body : Stmt) : Collected := Stmt.collect 0 {} body
 
-/-- Every declaration of a function body, in order
-(`Ast.FunctionBody.locals`). -/
-def bodyDecls (body : Stmt) : Array LocalDecl :=
-  sortDecls (Stmt.decls true #[] body)
+/-- The declarations in `e`, each once, in the order typing made the
+objects. -/
+def Expr.decls (e : Expr) : Array LocalDecl :=
+  (Expr.collect 0 {} e).decls.filterMap (·.map (·.1))
 
 end LeanCFrontend.TypedSource

@@ -4075,6 +4075,10 @@
         {
           "type": "object",
           "properties": {
+            "scope": {
+              "$ref": "#/$defs/nat",
+              "description": "The number of the scope in its function, in the order typing opened them, from 1 (the body's block; 0 for a block read back from the AST)."
+            },
             "kind": {
               "const": "stmtExpr"
             },
@@ -4114,7 +4118,8 @@
             "loc",
             "span",
             "body",
-            "value"
+            "value",
+            "scope"
           ],
           "additionalProperties": false
         },
@@ -4569,6 +4574,10 @@
         {
           "type": "object",
           "properties": {
+            "scope": {
+              "$ref": "#/$defs/nat",
+              "description": "The number of the scope in its function, in the order typing opened them, from 1 (the body's block; 0 for a block read back from the AST)."
+            },
             "kind": {
               "const": "block"
             },
@@ -4581,7 +4590,8 @@
           },
           "required": [
             "kind",
-            "body"
+            "body",
+            "scope"
           ],
           "additionalProperties": false
         },
@@ -8701,7 +8711,7 @@
       "maxItems": 2
     },
     "localDecl": {
-      "description": "TypedSource.LocalDecl: the declaration of an automatic object, where typing made it: the object, its index in the order typing made the function's objects (the order of the AST's lists), and inBlock, written only when false (a variable length array object, only in the function's locals).",
+      "description": "TypedSource.LocalDecl: the declaration of an automatic object, where typing made it: the object, its index in the order typing made the function's objects (the order of the AST's lists), and inBlock, written only when false: the object is only in the function's locals (a variable length array object, or an object of a scope in code typing drops, whose declare is at the end of the body).",
       "type": "object",
       "properties": {
         "var": {

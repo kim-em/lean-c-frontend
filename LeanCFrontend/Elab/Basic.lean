@@ -178,6 +178,23 @@ structure FnCtx where
   /-- For each enclosing block, innermost last, the objects whose lifetime
   it bounds, by their declarations (`TypedSource.LocalDecl`). -/
   blocks : Array (Array TypedSource.LocalDecl) := #[]
+  /-- The numbers of the enclosing blocks (`TypedSource.Stmt.block`), as
+  `blocks`, and the next block's. -/
+  scopeIds : Array Nat := #[]
+  nextScope : Nat := 1
+  /-- By object (`locals`): the number of the block whose list has it, 0
+  for none (a variable length array object). -/
+  owners : Array Nat := #[]
+  /-- The declarations of the objects made in code typing dropped
+  (`declareDropped`), by the number of the block that declares them at its
+  end, 0 for the body's end (those whose own scope is dropped too); and
+  their indices (`TypedSource.LocalDecl.index`). -/
+  dropped : Std.HashMap Nat (Array TypedSource.LocalDecl) := {}
+  droppedIdx : Std.HashSet Nat := {}
+  /-- Whether an initialiser list is being typed (`Elab.initList`), and
+  whether one of its initialisers replaced another. -/
+  initDepth : Nat := 0
+  initGone : Bool := false
   loopDepth : Nat := 0
   breakDepth : Nat := 0
   switches : Array SwitchCtx := #[]
@@ -881,10 +898,46 @@ def addLocal (v : LocalVar) (inBlock : Bool := true) : ElabM TypedSource.LocalDe
   let index := (s.fn.map (·.locals.size)).getD 0
   let d : TypedSource.LocalDecl := { var := v, index, inBlock }
   modifyFn fun c =>
+    let listed := inBlock && !c.blocks.isEmpty
     { c with locals := c.locals.push v,
-             blocks := if c.blocks.isEmpty || !inBlock then c.blocks
-                       else c.blocks.modify (c.blocks.size - 1) (·.push d) }
+             owners := c.owners.push (if listed then c.scopeIds.back?.getD 0 else 0),
+             blocks := if !listed then c.blocks else c.blocks.modify (c.blocks.size - 1) (·.push d) }
   return d
+
+/-- Declare the objects `ds` (their declarations) of code that typing drops
+(`TypedSource.Stmt.declare`): a constant expression, an unevaluated
+`typeof` operand, an overridden initialiser. The AST lists them all the
+same, each where typing made it: at the end of its scope (when the
+tree keeps that scope: it is still open), otherwise at the end of the
+body, in the function's list only (`LocalDecl.inBlock`). Each is declared
+there unless the tree holds it after all (`Elab.closeScope`: a value
+that an override replaces in part of a range is still the rest's). -/
+def declareDropped (ds : Array TypedSource.LocalDecl) : ElabM Unit := do
+  if ds.isEmpty then return
+  modifyFn fun c => ds.foldl (init := c) fun c d =>
+    -- Only the function's objects: typing an operand that is not
+    -- evaluated may keep nothing it made (a generic selection's other
+    -- associations, `State.withDiagnosticsOf`).
+    if c.droppedIdx.contains d.index || (c.locals[d.index]?.map (·.name)) != some d.name then c else
+    let o := c.owners[d.index]?.getD 0
+    let (k, d) := if o != 0 && c.scopeIds.contains o then (o, d) else (0, { d with inBlock := false })
+    { c with droppedIdx := c.droppedIdx.insert d.index, dropped := c.dropped.insert k ((c.dropped.getD k #[]).push d) }
+
+/-- The declarations of `ds` (`declareDropped`) that the statements `ss`
+and the value `v` do not hold, as `declare` statements. -/
+def droppedDeclares (ds : Array TypedSource.LocalDecl) (ss : Array TypedSource.Stmt)
+    (v : Option TypedSource.Expr) : Array TypedSource.Stmt :=
+  if ds.isEmpty then #[] else
+  let c := ss.foldl (TypedSource.Stmt.collect 0) {}
+  let c := match v with
+    | some v => TypedSource.Expr.collect 0 c v
+    | none => c
+  ds.filterMap fun d => if (c.decls[d.index]?.getD none).isSome then none else some (.declare d)
+
+/-- `declareDropped`, of the objects of a typed expression typing drops. -/
+def dropped (e : TypedSource.Expr) : ElabM Unit := do
+  if (← get).fn.isNone then return
+  declareDropped e.decls
 
 /-- The automatic object (by unique name) that an lvalue designates, or a
 part of which it designates: through member selections, the real and
@@ -896,7 +949,7 @@ partial def designatedLocal? (e : AExpr) : Option String :=
   | .var (.local n) => some n
   | .compoundLit n _ _ => some n
   | .member b _ _ | .bitField b _ _ | .complexPart _ b => designatedLocal? b
-  | .stmtExpr _ (some v) => designatedLocal? v
+  | .stmtExpr _ _ (some v) => designatedLocal? v
   -- A compound literal of variably modified type after its bounds,
   -- `*(({ bounds }), &lit)` (`Elab/Body.lean`, `compoundLiteral`): that
   -- address is the elaborator's, not the source's.

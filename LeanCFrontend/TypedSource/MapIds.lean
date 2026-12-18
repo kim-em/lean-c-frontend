@@ -130,7 +130,7 @@ partial def node (m : IdMap) : ExprNode → ExprNode
   | .builtin b as n fa => .builtin b (as.map m.expr) n fa
   | .vaArg e => .vaArg (m.expr e)
   | .compoundLit n i d => .compoundLit n (m.init i) (d.map m.localDecl)
-  | .stmtExpr body v => .stmtExpr (body.map m.stmt) (v.map m.expr)
+  | .stmtExpr sc body v => .stmtExpr sc (body.map m.stmt) (v.map m.expr)
   | .atomicLoad o ord buf => .atomicLoad (m.expr o) ord buf
   | .atomicStore o v ord buf => .atomicStore (m.expr o) (m.expr v) ord buf
   | .atomicExchange o v ord buf => .atomicExchange (m.expr o) (m.expr v) ord buf
@@ -163,7 +163,7 @@ partial def stmt (m : IdMap) : Stmt → Stmt
   | .expr e => .expr (m.expr e)
   | .init n steps => .init n (steps.map m.step)
   | .initObject n t i temps => .initObject n (m.qt t) (m.init i) (temps.map m.localDecl)
-  | .block body => .block (body.map m.stmt)
+  | .block sc body => .block sc (body.map m.stmt)
   | .seq body => .seq (body.map m.stmt)
   | .declare d => .declare (m.localDecl d)
   | .ite c t e => .ite (m.expr c) (m.stmt t) (m.stmt e)

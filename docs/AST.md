@@ -4888,11 +4888,14 @@ constructors, with the same fields and meaning, and in addition:
   object (`Ast.LocalVar`), its `index`, its place in the order typing
   made the function's objects, which is the order of the AST's lists but
   not that of the tree (`int x = ({ int y; y; }) + (int){1};` makes `x`,
-  `y`, then the literal), and `inBlock`, false for a variable length
-  array object, which no block lists (only the function's `locals`). The
-  tree has no lists of objects: the statement `block (body)` and the
-  expression `stmtExpr (body value)` have no `locals`, nor has the
-  `FunctionBody`, which has instead `addressTaken`, the objects whose
+  `y`, then the literal), and `inBlock`, false for an object only the
+  function's `locals` lists: a variable length array object, and an
+  object of a scope in code typing drops (below). The
+  tree has no lists of objects: the statement `block (scope body)` and the
+  expression `stmtExpr (scope body value)` have the number of their
+  scope in the function instead (`scope`: from 1, the body's block, in
+  the order typing opened them; 0 for a block typing reads back from the
+  AST), nor has the `FunctionBody` a list, which has instead `addressTaken`, the objects whose
   address the source takes, by name in the order they were made, which
   lowering marks `notRegisterable` (a declaration's object has the flag
   only from an alignment specifier). Each declaration is where typing
@@ -4905,13 +4908,21 @@ constructors, with the same fields and meaning, and in addition:
   node that makes a temporary: `compoundLit`'s `decl` (a `va_list` copy,
   `__va_list`, included), `vlaBound`'s `decl` (a hidden bound), a
   `rangeValue`'s `temp` (`__range`), an `initObject`'s `temps`
-  (`__initv`) and the temporaries of an atomic operation. An object made
-  in an operand that lowering drops (of `sizeof` or `__alignof__` in a
-  constant expression, `int a[sizeof (int){1}];`, of `typeof`, a range
-  temporary whose range later designators override entirely) is declared
-  by a `declare` statement at the end of the scope it was made in, as
-  the AST lists it there; one made in an expression that is checked but
-  not evaluated is the source-only storage's (below), and its `index`
+  (`__initv`) and the temporaries of an atomic operation. A declaration
+  may be in the tree more than once (a value that a split GNU range
+  copies, `[0 ... 4] = &(int){1}, [2] = 0`, holds its literal at each
+  copy): it is one object. An object made in code that typing drops (a
+  constant expression, `int a[sizeof (int){1}];`, the operand of `sizeof`
+  or `__alignof__`, an unevaluated `typeof` operand, a generic
+  selection's controlling expression, an initialiser that a later
+  designator overrides, a range temporary whose range is overridden
+  entirely) is declared by a `declare` statement at the end of the scope
+  it was made in, as the AST lists it there; when that scope is in the
+  dropped code too (`int a[sizeof ({ int x; x; })];`), at the end of the
+  body, with `inBlock` false, as only the function's `locals` lists it.
+  One made in an expression that is checked but not evaluated, whose
+  objects typing does not keep (a generic selection's other
+  associations), is the source-only storage's (below), and its `index`
   means nothing. The statement `seq (body)` is statements in sequence
   where one is written, in the enclosing scope (a `return` that frees
   variable length arrays, a `#pragma` before a statement), which lowering
@@ -5052,19 +5063,22 @@ evaluation of the target's arguments (backwards on x86-64); `withPre`
 `pre, inner`. The temporaries are the ones typing declared.
 
 The AST's lists of automatic objects are built from the declarations
-(`TypedSource/Locals.lean`), each list in the order of `index`: a
-function body's `locals` has every declaration in it (`bodyDecls`), its
-objects whose address the source takes (`addressTaken`) marked
-`notRegisterable`; a block's, the declarations in it but not in a block or
-statement expression inside it (`blockLocals`); a statement expression's,
-those in it but the hidden bounds of its value's type (`typeBounds`),
-which are read after it and so are the enclosing scope's
-(`stmtExprLocals`). The declarations lowering reads are those of what it
-lowers, not of the operands it drops (a `sizeof`'s operand, a generic
-selection's controlling expression and other associations, the written
-operands of an atomic compound assignment, which its operation holds). A
-`declare` statement is removed, and a `seq` becomes a block without
-objects.
+(`TypedSource/Locals.lean`), in one traversal of the body
+(`collectBody`), each list in the order of `index`: a function body's
+`locals` has every declaration in it, each object once, its objects
+whose address the source takes (`addressTaken`) marked
+`notRegisterable`; the list of a block or statement expression (by its
+`scope`), the declarations in it but not in a block or statement
+expression inside it, where an object first occurs, and with `inBlock`.
+The hidden bounds of a statement expression's value's type
+(`typeBounds`) are read after it, and so are the enclosing scope's,
+through as many enclosing statement expressions as return them
+(`Collected.keeps`, recorded once for each statement expression). The
+declarations lowering reads are those of what it lowers, not of the
+operands it drops (a `sizeof`'s operand, a generic selection's
+controlling expression and other associations, the written operands of
+an atomic compound assignment, which its operation holds). A `declare`
+statement is removed, and a `seq` becomes a block without objects.
 
 Two traversals read the tree (`TypedSource/Traverse.lean`): the
 *evaluation traversal*, `foldE`, `foldI` and `foldS`, visits what
@@ -5147,8 +5161,8 @@ which `tests/json/run.sh` checks is up to date):
   operation (`tmp`, `temp`, `orderTmp`, `ptrTmp`, `valTmp`, `old`, `new`,
   `desiredTmp`, and an unsequenced operand's `tmp`); the statement
   `declare` has the member `decl`, and the statement `seq` the member
-  `body`. The statement `block` and the kind `stmtExpr` have no
-  `locals`, nor has a function body, which has `addressTaken`, an array
+  `body`. The statement `block` and the kind `stmtExpr` have `scope`
+  (before `body`) instead of `locals`, and a function body no `locals`; it which has `addressTaken`, an array
   of names, after `body` when not empty;
 - the statement `typeofOperand` (members `operand` and `value`);
 - the statement `typedef` (members `name` and `type`);

@@ -193,7 +193,7 @@ partial def wNode (n : ExprNode) : EncM Unit := do
     key "name"; wStr n; key "init"; wInit init
     -- Optional, omitted when absent.
     if let some d := d then key "decl"; wDecl d
-  | .stmtExpr body v => do key "body"; wArr body wStmt; key "value"; wOpt wExpr v
+  | .stmtExpr sc body v => do key "scope"; wNat sc; key "body"; wArr body wStmt; key "value"; wOpt wExpr v
   | .atomicLoad x o bf => do e "obj" x; key "order"; wEnum o; buffer bf
   | .atomicStore x v o bf | .atomicExchange x v o bf => do
     e "obj" x; e "val" v; key "order"; wEnum o; buffer bf
@@ -281,7 +281,7 @@ partial def wStmt : Stmt → EncM Unit
     -- Optional, omitted when there is none.
     if !ts.isEmpty then key "temps"; wArr ts wDecl
     close
-  | .block body => do kindObj "block"; key "body"; wArr body wStmt; close
+  | .block sc body => do kindObj "block"; key "scope"; wNat sc; key "body"; wArr body wStmt; close
   | .seq body => do kindObj "seq"; key "body"; wArr body wStmt; close
   | .declare d => do kindObj "declare"; key "decl"; wDecl d; close
   | .ite c t e => do kindObj "ite"; key "c"; wExpr c; key "t"; wStmt t; key "e"; wStmt e; close
@@ -714,8 +714,9 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
   | "atomicFence" => return .atomicFence (← ord "order")
   | "atomicSignalFence" => return .atomicSignalFence (← ord "order")
   | _ =>
+    let sc ← fld fs "scope" decNat
     let body ← fld fs "body" (decArrayOf decStmt)
-    return .stmtExpr body (← fld fs "value" (decOpt decExpr))
+    return .stmtExpr sc body (← fld fs "value" (decOpt decExpr))
 
 /-- An atomic operation as typing resolved it (`wAtomic`). -/
 partial def decAtomic (j : Json) : DecM AtomicLowering := do
@@ -855,7 +856,7 @@ partial def decStmt (j : Json) : DecM Stmt := do
       (← fldD fs "temps" #[] (decArrayOf decDecl))
   | "block" =>
     let fs ← fields j w #["kind", "body"]
-    return .block (← fld fs "body" (decArrayOf decStmt))
+    return .block (← fld fs "scope" decNat) (← fld fs "body" (decArrayOf decStmt))
   | "seq" =>
     let fs ← fields j w #["kind", "body"]
     return .seq (← fld fs "body" (decArrayOf decStmt))

@@ -729,7 +729,7 @@ def builtinFloatFormat : TestCase :=
           .mk (.builtinCall "__builtin_nan" #[] #[] (.floatConst b)) dbl .rvalue default {}
         let withBody (b : Ast.FloatBits) : TypedSource.Program :=
           { p with functions := p.functions.map fun fd => { fd with body := fd.body.map fun fb =>
-              { fb with body := .block #[.ret (some (call b))] } } }
+              { fb with body := .block 1 #[.ret (some (call b))] } } }
         if (TypedSource.JsonCodec.encodeChecked (withBody (.binary64 0x7ff8000000000000))).toOption.isNone then
           some "a constant of the type's format is refused"
         else if (TypedSource.JsonCodec.encodeChecked (withBody (.binary32 0x7fc00000))).toOption.isSome then
@@ -884,13 +884,13 @@ def declarations : TestCase :=
         | .error ds => return some s!"diagnostics: {ds.toList.map (·.render)}"
         | .ok t => pure t
       let some fb := t.program.functions.findSome? (·.body) | return some "no body"
-      let ds := TypedSource.bodyDecls fb.body
+      let ds := (TypedSource.collectBody fb.body).lists.2
       let names := ds.map (·.name)
       let orphan (s : TypedSource.Stmt) : Option String := match s with
         | .declare d => if d.var.source.isEmpty then some d.name else none
         | _ => none
       let orphans : Array String := match fb.body with
-        | .block ss => ss.filterMap orphan
+        | .block _ ss => ss.filterMap orphan
         | _ => #[]
       let p ← match TypedSource.lower t.program with
         | .error err => return some s!"lowering failed: {err.msg}"
@@ -908,6 +908,58 @@ def declarations : TestCase :=
       if (ds.filter (!·.inBlock)).map (·.name) != #["b"] then return some "b is in a block's list"
       return none }
 
+/-- The automatic objects of `src`'s first function body, its top block's
+list, and the declarations at the end of the body (`declare`). -/
+def lowered (src : String) : Except String (Array String × Array String × Array TypedSource.LocalDecl) := do
+  let t ← match typeSource env src with
+    | .error ds => throw s!"diagnostics: {ds.toList.map (·.render)}"
+    | .ok t => pure t
+  let some fb := t.program.functions.findSome? (·.body) | throw "no body"
+  let p ← match TypedSource.lower t.program with
+    | .error err => throw s!"lowering failed: {err.msg}"
+    | .ok p => pure p
+  let some ab := p.functions.findSome? (·.body) | throw "no lowered body"
+  let top := match ab.body with
+    | .block ls _ => ls
+    | _ => #[]
+  let declares : Array TypedSource.LocalDecl := match fb.body with
+    | .block _ ss => ss.filterMap fun s => match s with
+      | .declare d => some d
+      | _ => none
+    | _ => #[]
+  return (ab.locals.map (·.name), top, declares)
+
+/-- A value that a split GNU range copies holds its compound literal at
+each copy, the literal one object (Codex review of milestone 18 part 2b:
+`internal.locals`); and an overridden one is declared. -/
+def sharedDeclarations : TestCase :=
+  { name := "an object a split range copies is one object, an overridden one is declared",
+    run := pure <| Id.run do
+      match lowered "int f(void) { int *a[5] = { [0 ... 4] = &(int){1}, [2] = 0 }; return *a[0]; }\n" with
+      | .error e => return some e
+      | .ok (locals, top, ds) =>
+        if locals.size != 2 || top != locals then return some s!"locals {locals}, top block {top}"
+        if !ds.all (·.var.source == "a") then return some s!"declared {ds.map (·.name)}"
+      match lowered "int f(void) { int *a[2] = { [0] = &(int){1}, [0] = 0 }; return *a[1]; }\n" with
+      | .error e => return some e
+      | .ok (locals, top, ds) =>
+        if locals.size != 2 || top != locals then return some s!"locals {locals}, top block {top}"
+        if ds.size != 2 then return some s!"declared {ds.map (·.name)}"
+      return none }
+
+/-- The objects of a scope in code typing drops are in the function's list
+only, declared at the end of the body (`LocalDecl.inBlock`). -/
+def droppedScopes : TestCase :=
+  { name := "the objects of a dropped statement expression are in the function's list only",
+    run := pure <| Id.run do
+      match lowered "int f(void) { int a[sizeof ({ int x = 1; x; })]; return sizeof a; }\n" with
+      | .error e => return some e
+      | .ok (locals, top, ds) =>
+        if locals != #["x", "a"] || top != #["a"] then return some s!"locals {locals}, top block {top}"
+        if ds.map (fun d => (d.name, d.inBlock)) != #[("a", true), ("x", false)] then
+          return some s!"declared {ds.map (·.name)}"
+      return none }
+
 /-- `elaborateFile` is typing then lowering, and its theorem holds. -/
 example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts file :=
   funext fun env => funext fun opts => funext fun file => elaborateFile_eq env opts file
@@ -916,6 +968,6 @@ def suites : List (String × List TestCase) :=
   [("typed source tree", [parens, spans, sizeofOperands, constructs, typedefNames, roundTrip, ownFormat,
       lowers, noLoweringDiagnostics, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
       traversals, atomicSourceOperands, rmwOrderTmp, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicAccesses, atomicBuiltins,
-      sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce, declarations])]
+      sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce, declarations, sharedDeclarations, droppedScopes])]
 
 end LeanCFrontendTests.TypedSourceTests

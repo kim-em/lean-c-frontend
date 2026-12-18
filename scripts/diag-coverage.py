@@ -53,9 +53,6 @@ ALLOWLIST = {
                            "every constant its type's format; JsonCodec.encodeChecked's refusal is "
                            "unit-tested in tests/LeanCFrontendTests/Json.lean)",
     "internal.lower": "lowering failing on a typed program (it is total today; LowerError is reserved)",
-    "internal.locals": "typing's declarations of automatic objects disagreeing with its own lists "
-                       "(an object declared twice, or in another scope: Elab.scopeDeclares, "
-                       "droppedDeclares), a frontend bug the corpus never reaches",
     "internal.libatomic": "a libatomic call the elaborator generates having no signature",
     "internal.parse-roundtrip": "the printed syntax tree not parsing back to itself",
     "internal.stmt": "a statement elaborated outside a function",

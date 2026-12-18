@@ -46,7 +46,7 @@ partial def bitFieldValue? (s : State) (e : AExpr) : Option Member :=
   | .assign l _ | .compoundAssign _ _ l .. | .incDec _ _ l .. => ofLvalue l
   | .comma _ r => bitFieldValue? s r
   | .vmTypeName pre x => if pre.any (·.isVlaBound) then none else bitFieldValue? s x
-  | .stmtExpr _ (some v) => bitFieldValue? s v
+  | .stmtExpr _ _ (some v) => bitFieldValue? s v
   | _ => none
 
 /-- The type a bit-field's value promotes to (C11 6.3.1.1p2, as GCC applies
@@ -216,6 +216,8 @@ def recordFold (e : AExpr) (v : Int) : ElabM Unit := do
 
 /-- The value of an elaborated integer constant expression. -/
 def constValue (e : AExpr) (what : String) : ElabM Int := do
+  -- The expression gives its value only (`dropped`).
+  dropped e
   let s ← get
   if !e.ty.ty.isInteger then
     fail e.loc "const.not-integer" s!"{what} must have integer type"
@@ -1103,6 +1105,7 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
     if evaluated then
       modify fun s => { s with pendingBounds := s.pendingBounds.push ("", x, l.pos) }
     else
+      dropped x
       modify fun s => { s with typeofOperands := s.typeofOperands.set! slot (some x) }
     let xt ← operandType x
     return if unqual then unqualDeep xt else xt.withWritten none
@@ -1639,6 +1642,8 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
           fail pos "decl.array-size-overflow"
             "integer overflow in the array size, so it is not an integer constant expression"
         | .ok (v, false) =>
+          -- The size gives its value only (`dropped`).
+          dropped x
           recordFold x v
           if v < 0 then fail pos "decl.array-size-negative" "size of array is negative"
           if v == 0 && !(← gnuOk pos) then

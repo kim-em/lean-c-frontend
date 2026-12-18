@@ -479,6 +479,17 @@
     "split-range [json]": {
       "serialise": 0.2234203544973869
     },
+    "stmt-expr-vla-chain": {
+      "check": 0.5374785100286533,
+      "elaborate": 2.3383452722063036,
+      "lex": 1.162106017191977,
+      "parse": 3.145573065902579,
+      "preprocess": 3.4195487106017195,
+      "serialise": 0.03712750716332378
+    },
+    "stmt-expr-vla-chain [json]": {
+      "serialise": 1.3605139429848634
+    },
     "strings": {
       "check": 4.899430418719212,
       "elaborate": 3.204962393104454,
@@ -1220,6 +1231,17 @@
       },
       "reversed-typedef-pointers [json]": {
         "serialise": 7.635983730076405
+      },
+      "stmt-expr-vla-chain": {
+        "check": 0.5374785100286533,
+        "elaborate": 2.3383452722063036,
+        "lex": 1.162106017191977,
+        "parse": 3.145573065902579,
+        "preprocess": 3.4195487106017195,
+        "serialise": 0.03712750716332378
+      },
+      "stmt-expr-vla-chain [json]": {
+        "serialise": 1.3605139429848634
       },
       "typeof-derefs [json]": {
         "serialise": 8.452563615007836

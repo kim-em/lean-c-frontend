@@ -130,7 +130,9 @@ def derive(ast):
         "description": ("TypedSource.LocalDecl: the declaration of an automatic object, where typing "
                         "made it: the object, its index in the order typing made the function's "
                         "objects (the order of the AST's lists), and inBlock, written only when "
-                        "false (a variable length array object, only in the function's locals)."),
+                        "false: the object is only in the function's locals (a variable length "
+                        "array object, or an object of a scope in code typing drops, whose "
+                        "declare is at the end of the body)."),
         "type": "object",
         "properties": {"var": {"$ref": "#/$defs/local"}, "index": nat, "inBlock": {"const": False}},
         "required": ["var", "index"], "additionalProperties": False}
@@ -322,16 +324,25 @@ def derive(ast):
     def drop(alt, key):
         del alt["properties"][key]
         alt["required"].remove(key)
+    # Instead, a block and a statement expression have the number of their
+    # scope in the function, by which lowering lists its objects.
+    scope = dict(nat, description=("The number of the scope in its function, in the order typing "
+                                   "opened them, from 1 (the body's block; 0 for a block read back "
+                                   "from the AST)."))
+    def scoped(alt):
+        drop(alt, "locals")
+        alt["properties"] = {"scope": scope, **alt["properties"]}
+        alt["required"].append("scope")
     for a in alts:
         kind = a["properties"]["kind"]["const"]
         if kind == "compoundLit":
             a["properties"]["decl"] = decl
         elif kind == "stmtExpr":
-            drop(a, "locals")
+            scoped(a)
     for a in stmts:
         kind = a["properties"]["kind"]["const"]
         if kind == "block":
-            drop(a, "locals")
+            scoped(a)
             block = a
         elif kind == "vlaBound":
             a["properties"]["decl"] = decl
@@ -341,6 +352,7 @@ def derive(ast):
                                               "that no node holds, which lowering removes.")))
     seq = copy.deepcopy(block)
     seq["properties"]["kind"] = {"const": "seq"}
+    drop(seq, "scope")
     stmts.insert(bl_at + 1, dict(seq, description=("Stmt.seq: statements in sequence in the "
                                                    "enclosing scope, which lowering makes a block "
                                                    "without objects.")))
