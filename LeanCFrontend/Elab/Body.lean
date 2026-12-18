@@ -113,6 +113,11 @@ def foldComplexIn (s : State) (e : AExpr) : AExpr :=
     | _, _, _ => e
   | _, _ => e
 
+/-- A call of the builtin `name` with the typed arguments `args`, as
+written, that lowers to `value` (`TypedSource.ExprNode.builtinCall`). -/
+def builtinCallE (name : String) (args : Array AExpr) (value : AExpr) : AExpr :=
+  mkE (.builtinCall name args value) value.ty value.cat value.loc
+
 /-! ## Variable length array bounds -/
 
 /-- Run `x`, taking the hidden bounds of the variable length array
@@ -765,7 +770,7 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
         let a ← elabRValue args[0]
         let b ← elabRValue args[1]
         let _ ← convertAssign b (intType .long) "argument 2 of __builtin_expect"
-        return ← convertAssign a (intType .long) "argument 1 of __builtin_expect"
+        return builtinCallE n #[a, b] (← convertAssign a (intType .long) "argument 1 of __builtin_expect")
       else fail pos "expr.builtin-args" "__builtin_expect takes two arguments"
     | "__builtin_constant_p" =>
       if h : args.size = 1 then
@@ -790,7 +795,7 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
                 | .ok (.cpx re im, false) => re.isFinite && im.isFinite
                 | _ => false
         set (s0.withDiagnosticsOf s1)
-        return intConstE (if r then 1 else 0) .int pos
+        return builtinCallE n #[a] (intConstE (if r then 1 else 0) .int pos)
       else fail pos "expr.builtin-args" "__builtin_constant_p takes one argument"
     | _ =>
       if let some r ← builtinCall pos n args then return r
@@ -1697,7 +1702,7 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
       else if n == "__builtin_huge_vall" || n == "__builtin_infl" then .longDouble else .double
     requireLongDouble pos (.float fk)
     if !floatSupported t fk then fail pos "unsupported.float-format" "unsupported floating format"
-    return some (mkE (.floatConst (FloatBits.inf (t.floatFormat fk) false)) (.ofType (.float fk)) .rvalue pos)
+    return some (builtinCallE n #[] (mkE (.floatConst (FloatBits.inf (t.floatFormat fk) false)) (.ofType (.float fk)) .rvalue pos))
   | "__builtin_nan" | "__builtin_nanf" | "__builtin_nanl" =>
     -- glibc's `NAN` is `__builtin_nanf ("")`: the default quiet NaN.
     nargs 1
@@ -1709,7 +1714,7 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
       let (units, _) ← stringUnits pos lit
       if units.size != 1 then
         fail pos "unsupported.builtin" s!"{n} with a non-empty payload string is not supported"
-      return some (mkE (.floatConst (FloatBits.qNaN (t.floatFormat fk) false)) (.ofType (.float fk)) .rvalue pos)
+      return some (builtinCallE n #[] (mkE (.floatConst (FloatBits.qNaN (t.floatFormat fk) false)) (.ofType (.float fk)) .rvalue pos))
     | _ => fail pos "expr.builtin-args" s!"the argument of {n} must be a string literal"
   | "__builtin_unreachable" => nargs 0; return some (mk .unreachable #[] voidT)
   | "__builtin_trap" => nargs 0; return some (mk .trap #[] voidT)
@@ -1892,7 +1897,8 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
             if a.ty.ty.isVoid then
               fail (exprPos args[i]) "expr.void-argument" s!"argument {i + 1}: invalid use of a void expression"
             xs := xs.push (← defaultArgPromote a)
-        return some (← externCall f "libc" ft (xs ++ pack.toArray) pos "unsupported.builtin" (byName := true))
+        return some (builtinCallE n (xs ++ pack.toArray)
+          (← externCall f "libc" ft (xs ++ pack.toArray) pos "unsupported.builtin" (byName := true)))
     if n.startsWith "__atomic_" || n.startsWith "__sync_" then
       -- Before lowering, which can fail, so that the profile's error is
       -- reported whatever the arguments.
@@ -1913,8 +1919,8 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
         for h : i in [0:ps.length] do
           xs := xs.push (← argAs i ps[i])
         -- GCC calls an object of that symbol; not supported.
-        return some (← externCall (n.drop "__builtin_".length).toString "libc" ft xs pos
-          "unsupported.builtin" (byName := true))
+        return some (builtinCallE n xs (← externCall (n.drop "__builtin_".length).toString "libc" ft xs pos
+          "unsupported.builtin" (byName := true)))
     if n.startsWith "__builtin_" && (← lookupOrdinary n).isNone then
       fail pos "unsupported.builtin" s!"the builtin '{n}' is not supported"
     return none

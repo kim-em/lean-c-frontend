@@ -8,7 +8,7 @@ expression, the `paren`, `sizeofExpr` and `vlaSizeofExpr` nodes, the
 initialisers as written (`init`, in `compoundLit` and `initObject`), the
 variably modified declarators as written (`vmTypeName`, `vlaObject`), the
 evaluated `typeof` operands (`typeofOperand`), the generic selections
-(`generic`), block-scope typedef declarations (`typedef`), the
+(`generic`), builtin calls (`builtinCall`), block-scope typedef declarations (`typedef`), the
 optional `globalInits` and `sharedGlobalInits` (typed static initialisers)
 and the optional `earlyAtomics`).
 
@@ -138,6 +138,12 @@ def derive(ast):
                                      "expression, each association's type (null for default) and "
                                      "expression in order, and the index of the selected one, which "
                                      "lowering keeps.")))
+    # A builtin call as written, with what it lowers to.
+    alts.insert(4, dict(expr_alt("builtinCall", name={"type": "string"},
+                                 args={"type": "array", "items": ex}, value=ex),
+                        description=("ExprNode.builtinCall: a call of a builtin that the AST has as "
+                                     "another node, with its typed arguments and the expression it "
+                                     "lowers to.")))
     # The bounds of a variably modified type name, as written.
     vb_at = next(i for i, a in enumerate(alts) if a["properties"]["kind"]["const"] == "vlaBoundExpr")
     alts.insert(vb_at + 1, dict(expr_alt("vmTypeName", bounds={"type": "array", "items": {"$ref": "#/$defs/stmt"}},

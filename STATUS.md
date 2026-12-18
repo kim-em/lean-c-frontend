@@ -1272,12 +1272,13 @@ requirement `hardwarefloat`).
   expression and every association, typed; a block-scope typedef
   declaration is the statement `typedef`, which lowering removes; the
   values of an initialiser that names its object are hoisted into their
-  `__initv` temporaries by lowering (typing reserves them, `temps`).
+  `__initv` temporaries by lowering (typing reserves them, `temps`); a
+  call of a builtin that the AST has as another node (`__builtin_expect`,
+  `__builtin_constant_p`, the constants, the library builtins) is a
+  `builtinCall` node with its name, arguments and what it lowers to.
   Known gaps, still in their lowered forms in the tree, and to change
   (the per-construct steps that follow): atomic
-  builtin calls, builtin calls that are not atomic
-  (`__builtin_expect` and the like, kept only as what they lower to),
-  compound assignment to an atomic object (its atomic expansion, not
+  builtin calls and compound assignment to an atomic object (its atomic expansion, not
   the operator). Inside
   the library, `Elab.elaborateFull` is now `Elab.typeFull` then
   `Elab.lowerOrReport`; `Elab.AExpr` is `TypedSource.Expr` (the

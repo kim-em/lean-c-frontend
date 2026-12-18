@@ -163,6 +163,7 @@ def Expr.toAst (C : LowerCtx) : Expr → Ast.Expr
   | .mk (.paren x _) _ _ _ _ => (x.toAst C)
   | .mk (.sizeofExpr _ v) _ _ _ _ => (v.toAst C)
   | .mk (.generic _ x _ _ _) _ _ _ _ => (x.toAst C)
+  | .mk (.builtinCall _ _ v) _ _ _ _ => (v.toAst C)
   | .mk (.vlaSizeofExpr x sz ev) ty _ loc _ => lowerVlaSizeof (x.toAst C) (sz.toAst C) ev ty loc
   | .mk (.vmTypeName pre x) _ _ loc _ => lowerBounds (pre.attach.foldl (fun acc ⟨s, _⟩ => acc ++ s.toAsts C) #[]) (x.toAst C) loc
   | .mk n ty cat loc _ => .mk (n.toAst C ty) ty cat loc
@@ -174,6 +175,7 @@ def ExprNode.toAst (C : LowerCtx) (ty : Ast.QualType) : ExprNode → Ast.ExprNod
   | .paren x _ => (x.toAst C).node
   | .sizeofExpr _ v => (v.toAst C).node
   | .generic _ x _ _ _ => (x.toAst C).node
+  | .builtinCall _ _ v => (v.toAst C).node
   -- (`Expr.toAst` lowers it with the node's type and position, which are
   -- the size's.)
   | .vlaSizeofExpr x sz ev => (lowerVlaSizeof (x.toAst C) (sz.toAst C) ev sz.ty sz.loc).node
@@ -465,6 +467,7 @@ partial def Expr.toAstConst : Expr → Ast.Expr
   | .mk (.paren x _) _ _ _ _ => x.toAstConst
   | .mk (.sizeofExpr _ v) _ _ _ _ => v.toAstConst
   | .mk (.generic _ x _ _ _) _ _ _ _ => x.toAstConst
+  | .mk (.builtinCall _ _ v) _ _ _ _ => v.toAstConst
   | .mk (.vlaSizeofExpr x sz ev) ty _ loc _ => lowerVlaSizeof x.toAstConst sz.toAstConst ev ty loc
   | .mk (.vmTypeName pre x) _ _ loc _ => lowerBounds (pre.foldl (fun acc s => acc ++ s.toAsts {}) #[]) x.toAstConst loc
   | .mk n ty cat loc _ => .mk n.toAstConst ty cat loc
@@ -473,6 +476,7 @@ partial def ExprNode.toAstConst : ExprNode → Ast.ExprNode
   | .paren x _ => x.toAstConst.node
   | .sizeofExpr _ v => v.toAstConst.node
   | .generic _ x _ _ _ => x.toAstConst.node
+  | .builtinCall _ _ v => v.toAstConst.node
   | .vlaSizeofExpr x sz ev => (lowerVlaSizeof x.toAstConst sz.toAstConst ev sz.ty sz.loc).node
   | .var v => .var v
   | .intConst value => .intConst value

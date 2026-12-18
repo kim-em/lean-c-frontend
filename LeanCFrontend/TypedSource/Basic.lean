@@ -82,6 +82,13 @@ inductive ExprNode where
   literals they would make are not part of the program. Lowering, and
   `Expr.node`, see `selected`. -/
   | generic (control selected : Expr) (types : Array (Option QualType)) (others : Array Expr) (index : Nat)
+  /-- A call of the builtin `name` that the AST has as another node (a
+  constant, a conversion, a call of a library function), as written: its
+  arguments, typed (those of `__builtin_constant_p` typed and checked but
+  not evaluated, as a generic selection's other associations), and
+  `value`, the expression it lowers to, whose type, category and position
+  the node has. Lowering, and `Expr.node`, see `value`. -/
+  | builtinCall (name : String) (args : Array Expr) (value : Expr)
   | vlaSizeofExpr (operand size : Expr) (evaluate : Bool)
   | var (v : VarRef)
   | intConst (value : Int)
@@ -274,12 +281,13 @@ def loc : Expr → SrcPos | .mk _ _ _ l _ => l
 def span : Expr → Span | .mk _ _ _ _ s => s
 
 /-- The expression inside any parentheses, the value of a `sizeof`
-expression and the selected association of a generic selection: what the
-elaborator sees (`node`). -/
+expression, the selected association of a generic selection and the value
+of a builtin call: what the elaborator sees (`node`). -/
 def unparen : Expr → Expr
   | .mk (.paren x _) _ _ _ _ => x.unparen
   | .mk (.sizeofExpr _ v) _ _ _ _ => v.unparen
   | .mk (.generic _ x _ _ _) _ _ _ _ => x.unparen
+  | .mk (.builtinCall _ _ v) _ _ _ _ => v.unparen
   | e => e
 
 /-- The node inside any parentheses: what the expression is, for the
@@ -287,7 +295,7 @@ elaborator, which looks through `paren` nodes (`(e)` is `e` as a value, an
 lvalue, a function designator and a null pointer constant). -/
 @[inline] def node (e : Expr) : ExprNode :=
   match e.rawNode with
-  | .paren .. | .sizeofExpr .. | .generic .. => e.unparen.rawNode
+  | .paren .. | .sizeofExpr .. | .generic .. | .builtinCall .. => e.unparen.rawNode
   | n => n
 
 /-- `e` with the span `s`. -/

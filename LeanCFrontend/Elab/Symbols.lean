@@ -134,6 +134,7 @@ partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
   | .paren e ls => .paren (expr f e) ls
   | .sizeofExpr o v => .sizeofExpr (expr f o) (expr f v)
   | .generic c x ts os i => .generic (expr f c) (expr f x) ts (os.map (expr f)) i
+  | .builtinCall n as v => .builtinCall n (as.map (expr f)) (expr f v)
   | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (expr f o) (expr f sz) ev
   | .var (.global s n) => .var (.global (f.sym s) n)
   | .stringLit s => .stringLit (f.sym s)

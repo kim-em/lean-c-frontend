@@ -4481,6 +4481,17 @@ constructors, with the same fields and meaning, and in addition:
   (6.5.3.4p2; not when its evaluation would only read a pointer,
   `Elab.trivialSizeofOperand`). The operand is stored once: lowering
   builds its evaluation. Its type is `size_t`, an rvalue.
+- `builtinCall (name args value)`: a call of a builtin that the AST has
+  as another node (`__builtin_expect`, as its first argument converted to
+  `long`; `__builtin_constant_p`, `__builtin_huge_val`, `__builtin_inf`
+  and `__builtin_nan` and their variants, as constants; a library builtin,
+  `__builtin_strlen` or `__builtin___memcpy_chk`, as the call of the
+  library function), as written: the builtin's name, its typed arguments
+  (`__builtin_constant_p`'s typed and checked, not evaluated, as a generic
+  selection's other associations) and `value`, the expression it lowers
+  to, whose type, category and position the node has. `Expr.node` looks
+  through it to `value`. The builtins the AST has as `builtin` nodes keep
+  that node, which has the name as written;
 - `generic (control selected types others index)`: a generic selection
   (C11 6.5.1.1) as written: the controlling expression (typed, without
   lvalue conversion, not evaluated), the selected association's
@@ -4558,7 +4569,7 @@ operand's span.
 functions beside it, which read the program's composite table,
 `LowerCtx`): each node becomes the AST node of the same name; a
 `paren` node becomes its operand, a `sizeofExpr` node its `value`, a
-`generic` node its selected expression, and a
+`generic` node its selected expression, a `builtinCall` its `value`, and a
 `vlaSizeofExpr` node `vlaSizeof` of its size, after a comma that
 evaluates the operand (converted to `void`) when `evaluate` is set.
 
@@ -4635,6 +4646,7 @@ which `tests/json/run.sh` checks is up to date):
   `key`; `array` with `entries` of `lo`, `hi` and `init`; `struct` with
   `members`; `union` with `index` and `init`), and the statement
   `initObject` has `name`, `type`, `init` and, when it has some, `temps`;
+- the kind `builtinCall`, with members `name`, `args` and `value`;
 - the kind `generic`, with members `control`, `associations` (each with
   `type`, a type reference or `null` for `default`, and `e`, in order) and
   `selected` (the index of the selected association);

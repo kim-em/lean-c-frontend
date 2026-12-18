@@ -53,7 +53,7 @@ def decSpan (j : Json) : DecM Span := do
 
 /-- The constructor name of a node. -/
 def nodeKind : ExprNode → String
-  | .paren .. => "paren" | .sizeofExpr .. => "sizeofExpr" | .generic .. => "generic" | .vlaSizeofExpr .. => "vlaSizeofExpr" | .var .. => "var" | .intConst .. => "intConst" | .floatConst .. => "floatConst"
+  | .paren .. => "paren" | .sizeofExpr .. => "sizeofExpr" | .generic .. => "generic" | .builtinCall .. => "builtinCall" | .vlaSizeofExpr .. => "vlaSizeofExpr" | .var .. => "var" | .intConst .. => "intConst" | .floatConst .. => "floatConst"
   | .complexConst .. => "complexConst" | .complexPart .. => "complexPart"
   | .stringLit .. => "stringLit" | .sizeofType .. => "sizeofType"
   | .alignofType .. => "alignofType" | .vlaSizeof .. => "vlaSizeof" | .conv .. => "conv" | .unary .. => "unary"
@@ -105,6 +105,7 @@ partial def wNode (n : ExprNode) : EncM Unit := do
     key "associations"
     wArr (ts.zip es) fun (t, x) => do openObj "type"; wOpt typeRef t; key "e"; wExpr x; close
     nat "selected" i
+  | .builtinCall name args v => do key "name"; wStr name; key "args"; wArr args wExpr; e "value" v
   | .vlaSizeofExpr o sz ev => do e "operand" o; e "size" sz; bool "evaluate" ev
   | .var v => do key "v"; wVarRef v
   | .intConst v => do key "value"; wInt v
@@ -370,6 +371,7 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "vlaBoundExpr" => fields j "an expression" (ks #["bound", "size", "rest"])
     | "vmTypeName" => fields j "an expression" (ks #["bounds", "e"])
     | "generic" => fields j "an expression" (ks #["control", "associations", "selected"])
+    | "builtinCall" => fields j "an expression" (ks #["name", "args", "value"])
     | "call" => fields j "an expression" (ks #["fn", "args", "fnType"])
     | "builtin" => fieldsOpt j "an expression" (ks #["b", "args"]) #["name", "fenvAccess"]
     | "vaArg" => fields j "an expression" (ks #["ap"])
@@ -485,6 +487,10 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
     let b ← fld fs "bound" decStr
     let x ← e "size"
     return .vlaBoundExpr b x (← e "rest")
+  | "builtinCall" =>
+    let name ← fld fs "name" decStr
+    let args ← fld fs "args" (decArrayOf decExpr)
+    return .builtinCall name args (← e "value")
   | "generic" =>
     let c ← e "control"
     let assoc (j : Json) : DecM (Option QualType × Expr) := do

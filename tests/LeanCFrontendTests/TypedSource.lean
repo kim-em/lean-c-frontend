@@ -396,6 +396,16 @@ def selfReadingInits : TestCase := asWritten "self-reading initialisers are hois
     | some (.arr ts) => if ts.size == 1 && (kindObjs j "init").size == 0 then none else some "the temporaries"
     | _ => some "no temps"
 
+def builtinSrc : String :=
+  "unsigned long f(int n, const char *s) { if (__builtin_expect(n, 0)) return __builtin_strlen(s);
+" ++
+  "  return (unsigned long) (__builtin_constant_p(n) + __builtin_inf()); }\n"
+
+def builtinCalls : TestCase := asWritten "builtin calls are kept as written" builtinSrc fun j =>
+  let names := (ofKind j "builtinCall").map (field · "name")
+  let want := #["__builtin_expect", "__builtin_strlen", "__builtin_constant_p", "__builtin_inf"]
+  if names != want.map (some ∘ Json.str) then some s!"the builtin calls: {names.size}" else none
+
 /-- `elaborateFile` is typing then lowering, and its theorem holds. -/
 example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts file :=
   funext fun env => funext fun opts => funext fun file => elaborateFile_eq env opts file
@@ -403,6 +413,6 @@ example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts
 def suites : List (String × List TestCase) :=
   [("typed source tree", [parens, spans, sizeofOperands, constructs, typedefNames, roundTrip, ownFormat,
       lowers, noLoweringDiagnostics, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
-      traversals, designatedInits, vlaDeclarators, typeofOperands, genericSelections, blockTypedefs, selfReadingInits])]
+      traversals, designatedInits, vlaDeclarators, typeofOperands, genericSelections, blockTypedefs, selfReadingInits, builtinCalls])]
 
 end LeanCFrontendTests.TypedSourceTests

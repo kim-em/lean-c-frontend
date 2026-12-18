@@ -1917,6 +1917,50 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "builtinCall"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            },
+            "name": {
+              "type": "string"
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/expr"
+              }
+            },
+            "value": {
+              "$ref": "#/$defs/expr"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "span",
+            "name",
+            "args",
+            "value"
+          ],
+          "additionalProperties": false,
+          "description": "ExprNode.builtinCall: a call of a builtin that the AST has as another node, with its typed arguments and the expression it lowers to."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "var"
             },
             "type": {
