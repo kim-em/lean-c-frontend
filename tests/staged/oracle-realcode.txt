@@ -1,4 +1,5 @@
 # recorded by lean-cfront built at a7f1831, before the split; host: 14.2.1 / ldd (GNU libc) 2.34; unit sha256
+# Lua/lvm.c recorded with the #229 branch binary (jump table on: labelAddr, computedGoto and the code ljumptab.h's macros select)
 Lua/lapi.c 74de28d4989e5a509c75c86b77363678ace3338320e713d4bfa64b083b7922e0
 Lua/lauxlib.c a41f1eb641696a2b271f8d89fe866779e44839e7a1683b4525f712da37ccbf18
 Lua/lbaselib.c ea789f2a028ec05f3a6e1841d54049ef52d8b838e1dabd979a70553bc6eb37e2
@@ -31,7 +32,7 @@ Lua/lua.c 269f222f415cd8d716384d2dbedb5b99353cd3f3ae71ad7e82f4e0171fa3c192
 Lua/luac.c cb5b46e33ab73cafb98c135bd1177ae639d9d629f7d36db5e9fc15331f3e4935
 Lua/lundump.c c6e24dd07a02fca2e1f3973dd2c92318ec10eb2a2c0804a8ce4cde131631934c
 Lua/lutf8lib.c bf42d22ffd46397f0b8176eeefa9bd081345de787a1447e0e7a73ddf7a6f847a
-Lua/lvm.c 13aa18bae4186791de7df0bc16217530d6264a9bb98e070bdd3e27b983f11012
+Lua/lvm.c eec72268113a4002cd519e9d08ded28df8d412db5ef6ddee8f6fc322a696fb23
 Lua/lzio.c 51c0723e3073cffc1f3552fe85fa7481de17aba3f77558038cb5cb73a6dd168e
 SQLite/shell.c 20ebdc3e5fa29787b07d96d66327bbe93f53978236e24f9ffb6665634bf95f2b
 SQLite/sqlite3.c 56ff89785a5310a924e1eff65d1776d0e6d48a6981f7c21c8100953f27747db4
