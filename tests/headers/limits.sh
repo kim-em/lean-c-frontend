@@ -206,7 +206,8 @@ fail=0
 selfchecked=0
 for cc in $CCS; do
   family=gcc
-  "$cc" -dM -E -x c /dev/null | grep -q '^#define __clang__ ' && family=clang
+  macros=$("$cc" -dM -E -x c /dev/null)
+  grep -q '^#define __clang__ ' <<< "$macros" && family=clang
   for std in c11 gnu23; do
     for cpp in internal external; do
     if ! "$BIN" --target="$TARGET" --cc="$cc" --cpp=$cpp -std=$std -E "$WORK/has.c" > "$WORK/has.i" 2> "$WORK/err.txt" \

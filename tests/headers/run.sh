@@ -115,7 +115,7 @@ for std in c99 c11 c17 c23 gnu99 gnu11 gnu17 gnu23; do
         || [ -s "$WORK/err.txt" ]; then
       echo "FAIL [$std] preprocessing $h alone:"; head -5 "$WORK/err.txt"; fail=1; continue
     fi
-    if grep -v '^#' "$WORK/one.i" | grep -qE '\b_Imaginary\b'; then
+    if [ "$(grep -v '^#' "$WORK/one.i" | grep -cE '\b_Imaginary\b' || true)" != 0 ]; then
       echo "FAIL [$std] $h uses _Imaginary, which the frontend rejects"; fail=1
     fi
     c=$(grep -v '^#' "$WORK/one.i" | grep -cE '\b(_Complex|__complex__)\b' || true)

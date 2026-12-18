@@ -92,8 +92,11 @@ measure() {
     rss=$(sed -n 's/.*Maximum resident set size (kbytes): //p' "$WORK/$name.log")
     user=$(sed -n 's/.*User time (seconds): //p' "$WORK/$name.log")
     # A run that built anything but its own module timed that build too.
-    if grep -oE '(Built|Compiled) [^ ]+' "$WORK/$name.log" | awk '{ sub(/:.*/, "", $2); print $2 }' |
-        grep -qvxF -- "$mod"; then
+    # (The list is collected first: `grep -q` stopping early would end the
+    # pipeline with SIGPIPE, which `pipefail` reports as no match.)
+    local built
+    built=$(grep -oE '(Built|Compiled) [^ ]+' "$WORK/$name.log" | awk '{ sub(/:.*/, "", $2); print $2 }' || true)
+    if [ -n "$built" ] && grep -qvxF -- "$mod" <<< "$built"; then
       echo "FAIL $name: the run built other modules than $mod too (see $WORK/$name.log)"; exit 1
     fi
     echo "$name: wall $wall, user $user s, peak RSS $((rss / 1024)) MB"
