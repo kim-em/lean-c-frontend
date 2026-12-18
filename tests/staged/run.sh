@@ -6,15 +6,17 @@
 #  - on every C file of the corpus (tests/**/*.c but tests/aarch64 and
 #    tests/realcode), for the default target, as recorded in
 #    tests/staged/oracle.txt, whose header records the host compiler and C
-#    library (with others, only the entries that include no system header
-#    are compared, and the run says so: an entry whose output names a
-#    header of the host, by its absolute path, has a third field, `host`);
+#    library (with others, only the entries that depend on no header of
+#    the host are compared, and the run says so: an entry that includes a
+#    header of the host, directly or through the frontend's own headers,
+#    has a third field, `host`, found when recording: its output names one
+#    by its absolute path, or its preprocessed text does in a line marker,
+#    or its hash changes with the path of the frontend's own headers);
 #  - on the same files but tests/ldbl64 (x86-64 fixtures) for the second
 #    target (--target=aarch64-linux, with the cross compiler $AARCH64_CC,
 #    default aarch64-linux-gnu-gcc, as tests/aarch64/run.sh; skipped, and
 #    said so, without one), as recorded in tests/staged/oracle-aarch64.txt
-#    (with another cross compiler, the entries that include no system
-#    header);
+#    (with another cross compiler, the entries without `host`);
 #  - with --realcode, on every translation unit of the real code
 #    (tests/realcode/run.sh, musl.sh and valkey.sh, each unit with its
 #    project's flags, and the projects' excluded files), as recorded in
@@ -119,9 +121,21 @@ if [ $mode = rerecord ]; then
 fi
 export BIN
 # The directory of the frontend's own headers (`Headers.directory`: under
-# $XDG_CACHE_HOME, or $HOME/.cache), which the output names as the path of
-# each of them it includes, is replaced with `@HDRCACHE@` before hashing,
-# so that the hashes do not depend on $HOME.
+# $XDG_CACHE_HOME, or $HOME/.cache) is in the output twice over: by its
+# path, which the files table gives for each of them that it includes, and
+# by its length, which moves every offset after an include of one
+# (`loc.offset` counts the preprocessed translation unit, line markers
+# included), even where no path is given. So every mode pins
+# XDG_CACHE_HOME (and so the directory) to a path of one length on every
+# host, `staged_cache` (the user's id in ten digits, so that users do not
+# share it), and the path is replaced with `@HDRCACHE@` before hashing: the
+# hashes do not depend on $HOME, or on the user.
+staged_cache() { printf '/tmp/cfrontend-staged%s-%010d' "${1:-}" "$(id -u)"; }
+# (The real code's downloads stay where tests/realcode/lib.sh keeps them.)
+export CFRONTEND_REALCODE_CACHE="${CFRONTEND_REALCODE_CACHE:-${XDG_CACHE_HOME:-${HOME:-}/.cache}/cfrontend/realcode}"
+export -f staged_cache
+XDG_CACHE_HOME=$(staged_cache)
+export XDG_CACHE_HOME
 hdrcache() {
   local base=${XDG_CACHE_HOME:-${HOME:-}/.cache}
   base=$(printf '%s' "$base" | sed 's/[][\\.*^$#+?(){}|]/\\&/g')
@@ -134,13 +148,35 @@ one() {  # one FILE [FLAG...]: its relative path and hash
   case $f in */ldbl64/*) flags+=(-mlong-double-64) ;; esac
   local o h host=""
   o=$(mktemp)
-  (cd "$(dirname "$f")" && { timeout 120 "$BIN" -std="${std:-gnu17}" "${flags[@]}" "$@" --cpp=internal --emit=json \
-      --diagnostics=json "$(basename "$f")" 2>&1; echo "exit $?"; }) | hdrcache > "$o"
+  # run1 OUT: the output with the header directory under $XDG_CACHE_HOME.
+  run1() {
+    (cd "$(dirname "$f")" && { timeout 120 "$BIN" -std="${std:-gnu17}" "${flags[@]}" "$@" --cpp=internal --emit=json \
+        --diagnostics=json "$(basename "$f")" 2>&1; echo "exit $?"; }) | hdrcache > "$o"
+  }
+  run1 "$@"
   h=$(sha256sum < "$o" | cut -c1-64)
   # An absolute path in the output (the files table names the headers
   # included by theirs; the corpus file itself is named relatively, and the
   # frontend's own headers are @HDRCACHE@) means a header of the host.
   grep -q -E '"/[^"/]+/' "$o" && host=" host"
+  # When recording (STAGED_FLAGCHECK), so does a header of the host that
+  # the output does not name, because it declares nothing there (as
+  # <stdbool.h>), or that one of the frontend's own headers includes (as
+  # their <stdarg.h> does the compiler's): the preprocessed text names it,
+  # by its absolute path, in a line marker, and its path's length moves the
+  # offsets after it. And so does, to be safe, an output that changes with
+  # the length of the frontend's header directory.
+  if [ -z "$host" ] && [ -n "${STAGED_FLAGCHECK:-}" ]; then
+    # (The first marker only, by the output: with pipefail, `grep -q`'s
+    # early exit would fail the pipeline.)
+    [ -n "$( (cd "$(dirname "$f")" && timeout 120 "$BIN" -std="${std:-gnu17}" "${flags[@]}" "$@" --cpp=internal -E \
+        "$(basename "$f")" 2>/dev/null) | hdrcache | grep -m1 -E '^# [0-9]+ "/')" ] && host=" host"
+  fi
+  if [ -z "$host" ] && [ -n "${STAGED_FLAGCHECK:-}" ]; then
+    local h2
+    h2=$(XDG_CACHE_HOME=$(staged_cache -alt); export XDG_CACHE_HOME; run1 "$@"; sha256sum < "$o" | cut -c1-64)
+    [ "$h2" = "$h" ] || host=" host"
+  fi
   rm -f "$o"
   echo "${f#"$ROOT"/} $h$host"
 }
@@ -256,6 +292,8 @@ native() { echo "native: cc $(cc -dumpfullversion 2>/dev/null || echo none) $(cc
 export -f one64
 # The cross compiler, whose headers the second target's runs include.
 cross() { echo "cross: $(basename "$AARCH64_CC") $("$AARCH64_CC" -dumpfullversion 2>/dev/null || echo none)"; }
+# Recording finds the entries that change with the header directory.
+case $mode in update|update-aarch64|rerecord) export STAGED_FLAGCHECK=1 ;; esac
 if [ $mode = update ]; then
   files | xargs -P "${CFRONTEND_JOBS:-16}" -I{} bash -c 'one "$1"' _ {} | sort > "$work/now"
   { echo "# recorded by lean-cfront built at $REV, before the split; $(native); path sha256"; cat "$work/now"; } > "$ORACLE"

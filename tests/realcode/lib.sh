@@ -32,7 +32,10 @@
 # there): the directory a source archive is unpacked into is replaced with
 # `@SRC@` and the rest of the temporary directory with `@WORK@`, as literal
 # paths followed by `/`, and the directory of the frontend's own headers
-# with `@HDRCACHE@`, before hashing; each unit has 600 seconds.
+# with `@HDRCACHE@`, before hashing (tests/staged/run.sh pins that
+# directory, XDG_CACHE_HOME, so that its length, which moves the offsets
+# after the frontend's own headers, is the same everywhere, and keeps the
+# downloads in CFRONTEND_REALCODE_CACHE); each unit has 600 seconds.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"

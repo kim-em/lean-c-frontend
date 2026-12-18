@@ -1386,15 +1386,24 @@ for this repository go under `tests/` (Apache-2.0).
       with its project's flags, and on the projects' excluded files. Every
       project must hash all its units, or the run fails.
 
-    The hashes depend on the compiler's and the host's system headers
-    (the path of the frontend's own header cache is normalised, so they
-    do not depend on `$HOME`). So each file records the compiler and C
-    library it was recorded with (the host compiler for the default
-    target and the real code, the cross compiler for the second target),
-    and marks each corpus entry whose output names a header of the host.
-    With a different compiler, the corpus checks compare only the
-    unmarked entries (on the files that include no system header), and
-    the real-code check is skipped; each says so. A deliberate change of
+    The hashes depend on the compiler's and the host's system headers,
+    and on the directory of the frontend's own headers: its path is in
+    the output, and its length moves every offset after an include of
+    one (offsets count the preprocessed text, line markers included). So
+    `run.sh` pins that directory (`XDG_CACHE_HOME`), in every mode and on
+    every host, to a path of one length, and replaces the path with
+    `@HDRCACHE@` before hashing: the hashes do not depend on `$HOME`.
+    Each file records the compiler and C library it was recorded with
+    (the host compiler for the default target and the real code, the
+    cross compiler for the second target), and marks each corpus entry
+    that includes a header of the host, directly or through the
+    frontend's own headers: found when recording, its output names one
+    by its absolute path, its preprocessed text does in a line marker
+    (a header that declares nothing the output names, such as
+    `<stdbool.h>`, still moves the offsets after it), or its hash changes
+    with the path of the frontend's headers. With a different compiler,
+    the corpus checks compare only the unmarked entries, and the
+    real-code check is skipped; each says so. A deliberate change of
     output re-records the hashes, all of them with `--update` or only the
     affected entries (corpus files and real-code units alike) with
     `--rerecord`, which notes them in the file, in a commit that lists the
