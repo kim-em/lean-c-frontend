@@ -40,7 +40,16 @@ if ! run 4 b.tar.gz "$good" && grep -q '^FAIL fetching' "$t/out" && [ ! -e "$t/c
   echo "ok fetch: gives up after CFRONTEND_FETCH_TRIES attempts"
 else echo "FAIL fetch: the attempts are not bounded"; cat "$t/out"; bad=1; fi
 wrong=$(echo other | sha256sum | cut -d' ' -f1)
-if ! run 0 c.tar.gz "$wrong" && [ ! -e "$t/cache/c.tar.gz" ] && [ ! -e "$t/cache/c.tar.gz.tmp" ]; then
-  echo "ok fetch: a download with another hash is refused"
-else echo "FAIL fetch: a download with another hash is kept"; cat "$t/out"; bad=1; fi
+if ! run 0 c.tar.gz "$wrong" && [ ! -e "$t/cache/c.tar.gz" ] && [ ! -e "$t/cache/c.tar.gz.tmp" ] &&
+   [ "$(wc -l < "$t/calls")" = 4 ]; then
+  echo "ok fetch: a download with another hash is retried, then refused"
+else echo "FAIL fetch: a download with another hash is kept, or not retried"; cat "$t/out"; bad=1; fi
+# An invalid attempt count is refused at once, not retried without end.
+if ! CFRONTEND_FETCH_TRIES=many run 5 d.tar.gz "$good" && grep -q 'must be a positive integer' "$t/out" &&
+   [ "$(wc -l < "$t/calls")" = 0 ]; then
+  echo "ok fetch: an invalid CFRONTEND_FETCH_TRIES is refused"
+else echo "FAIL fetch: an invalid CFRONTEND_FETCH_TRIES is not refused"; cat "$t/out"; bad=1; fi
+if ! CFRONTEND_FETCH_TRIES=0 run 5 e.tar.gz "$good" && [ "$(wc -l < "$t/calls")" = 0 ]; then
+  echo "ok fetch: CFRONTEND_FETCH_TRIES=0 is refused"
+else echo "FAIL fetch: CFRONTEND_FETCH_TRIES=0 is not refused"; cat "$t/out"; bad=1; fi
 exit $bad

@@ -48,9 +48,14 @@ export BIN GCC NM
 # $CFRONTEND_FETCH_DELAY seconds (default 20), doubled after each: about 10
 # minutes in all, so that a server that is unreachable for a few minutes
 # (musl.libc.org, nightly run 49966678754: four attempts over 9 minutes
-# each timed out connecting) does not fail the run.
+# each timed out connecting) does not fail the run. Both must be integers,
+# the count positive.
 backoff() {
   local desc=$1 tries=${CFRONTEND_FETCH_TRIES:-6} delay=${CFRONTEND_FETCH_DELAY:-20} i; shift
+  if ! [[ $tries =~ ^[1-9][0-9]*$ && $delay =~ ^[0-9]+$ ]]; then
+    echo "$desc: CFRONTEND_FETCH_TRIES ($tries) must be a positive integer and CFRONTEND_FETCH_DELAY ($delay) an integer" >&2
+    return 1
+  fi
   for ((i = 1; ; i++)); do
     "$@" && return 0
     if [ "$i" -ge "$tries" ]; then echo "$desc: attempt $i of $tries failed, giving up" >&2; return 1; fi
