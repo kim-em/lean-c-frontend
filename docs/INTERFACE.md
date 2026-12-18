@@ -108,7 +108,10 @@ determines the result:
 
 The predefined macros follow from the target, the dialect and the profile
 (`Env.predefined`: the standard macros, then `predefinedMacros`), as for
-`lean-cfront`. The search list is used as given (`#include "..."` searches
+`lean-cfront`. `Env.predefines` gives the whole set that the built-in
+preprocessor has defined at the main file's first line, `-D` and `-U`
+applied, as `#define` lines (*The predefined macros* under *Embedding C in
+Lean*). The search list is used as given (`#include "..."` searches
 the including file's directory first, `#include_next` continues after the
 directory where the current file was found; a file found in a system
 directory is a system header). The preprocessor looks a file up by the
@@ -473,8 +476,9 @@ resource for `__has_embed` or `#embed` (its `limit` and whether every
 parameter is supported, and the answer). So `__has_embed("d.bin"
 limit(0))` and `limit(1)` are two records, with answers 2 and 1. The
 frontend's own headers are hashed like any file. The record also has the manifest's SHA-256 (of its canonical
-form, `Manifest.toJson`) and the primary file. Its JSON form,
-`{"format":"cfrontend/record","version":1,"manifest":H,"main":P,"events":[E...]}`,
+form, `Manifest.toJson`), the primary file, and the SHA-256 of the
+predefined-macro set (`predefines`, below; #279). Its JSON form,
+`{"format":"cfrontend/record","version":1,"manifest":H,"main":P,"predefines":H,"events":[E...]}`,
 has one event per line: `{"lookup":P,"found":B}`, `{"read":P,"sha256":H}`
 or `{"read":P,"readable":false}`, `{"identity":P,"canonical":P}`, and the
 queries `{"query":OP,"name":N,"quoted":B,"dir":D,"start":K,"found":P|null}`
@@ -537,6 +541,63 @@ compiles a unit that includes `<stddef.h>`, `<stdarg.h>`, `<float.h>` and
 `<limits.h>` with the Clang of the Lean toolchain this way, against the
 root `clang` (`"toolchain":"include/clang"`), and checks that Clang's
 dependency list is the set of files the record read.
+
+**The predefined macros** (#279). The macros that every unit of a manifest
+elaborates under, at the first line of its main file, are
+
+    lake exe lean-cfront-embed predefines M.json
+
+(`Pinned.Manifest.predefines` from Lean, `Env.predefines` for any `Env`):
+one `#define` line per macro, sorted by name (byte order), each ended by
+a line break, written as the frontend defines it: the name, a function-like
+macro's parameters (`(a, b)`, `...` for `__VA_ARGS__`), and the
+replacement list with one space where white space separated two tokens,
+nothing after the name when it is empty. The set is read from the
+built-in preprocessor's own macro table after it has defined everything
+it defines before the main file (on an empty main file), so it is the set
+it uses: the standard macros (`__STDC__`, `__STDC_VERSION__`, ...), the
+target's and the frontend's (`predefinedMacros`), the C23 `#embed` result
+macros where the dialect has `#embed` (C23 and the GNU dialects), the
+manifest's `-D` and `-U` options applied in order (a `-D` of a predefined
+macro replaces it, a `-U` removes it), and `__building_module(X)` (0). It
+follows from the manifest's target, dialect, `reject` list and `macros`,
+and from the frontend's version, not from the roots or the files. Not in
+it: the dynamic macros and operators, which have no definition
+(`__FILE__`, `__LINE__`, `__COUNTER__`, `__DATE__`, `__TIME__`,
+`__TIMESTAMP__`, `__INCLUDE_LEVEL__`, `__BASE_FILE__`, `__FILE_NAME__`,
+`_Pragma`, `__has_include`, `__has_include_next`, `__has_embed`,
+`__has_attribute`, `__has_c_attribute`, `__has_cpp_attribute`,
+`__has_builtin`, `__has_feature`, `__has_extension`; a manifest's fixed
+`date`, `time` and `timestamp` give the first ones' values). The command
+reads the manifest only; it binds no roots.
+
+The record keeps the SHA-256 of that text (`Record.predefines`, the
+member `predefines`), so a frontend whose set differs for the manifest (a
+new version, which changes `__LEAN_C_FRONTEND_MINOR__`, or a changed
+predefined macro) is a drift (`pinned.drift`, "the predefined macros
+differ"), as a changed header is; `replay` and `check` report it, and
+`check`'s digest has the current set's digest. A record written before
+#279 has no `predefines`: it is still read, in version 1, and compared
+without it, and the next `update` adds it (a reader older than #279
+refuses a record with the member, as an unknown member).
+
+A consumer that compiles a unit with a C compiler compares this set with
+the compiler's own (`clang -dM -E` at its flags: Clang at `-O2` defines
+`__OPTIMIZE__`, which the frontend does not, so a unit that tests it would
+be compiled down another `#if` branch than the one elaborated), or starts
+the compiler from exactly this set: `-undef`, which drops the compiler's
+target and optimisation macros, and the set as an `-include` file,
+
+    lake exe lean-cfront-embed predefines M.json > predefines.h
+    clang -O2 -fPIC -std=gnu17 -nostdinc -undef -include predefines.h \
+      -Wno-builtin-macro-redefined -isystem DIR ... -c src/f.c
+
+Clang warns there (`-Wbuiltin-macro-redefined`) that the set defines the
+standard macros it keeps under `-undef`, `__FLT_EVAL_METHOD__` and
+`__building_module`; the set's definitions are the ones that hold. `tests/embed/run.sh` checks with
+the Clang of the Lean toolchain that `clang -dM -E` so gives exactly the
+set (Clang writes a space after the name of an empty macro), and compiles
+the unit of the previous paragraph so.
 
 **Provenance.** Each declaration of an object or function records its
 provenance (`DeclLoc.provenance`, docs/AST.md, *Declaration provenance*,

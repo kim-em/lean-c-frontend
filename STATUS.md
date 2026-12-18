@@ -825,6 +825,25 @@ requirement `hardwarefloat`).
   and changes of meaning, is now made in place in version 1, and is
   listed here with the commit it starts at. Regenerate JSON documents
   with the commit you pin (docs/AST.md, *Versioning*).
+- **The predefined-macro set of a manifest** (#279; the record has a new
+  optional member, in place in version 1, from the commit that fixes
+  #279; docs/INTERFACE.md, *The predefined macros*). New:
+  `lake exe lean-cfront-embed predefines M.json` prints the macros that
+  every unit of the manifest elaborates under, one `#define` line each,
+  sorted by name, read from the built-in preprocessor's own table (target,
+  dialect, `reject` and the manifest's `-D`/`-U` applied); from Lean,
+  `Pinned.Manifest.predefines` and `Env.predefines` (and `…Digest`, the
+  SHA-256 of the text). A C compiler run with `-undef` and the set as an
+  `-include` file starts from exactly those macros (checked with the Lean
+  toolchain's Clang), or a consumer compares the set with `clang -dM -E`
+  at its own flags. Records now have `"predefines":H` after `main`
+  (`Record.predefines : Option String`), the set's digest, so a frontend
+  that predefines differently for the manifest is a `pinned.drift`, and
+  `check`'s digest changes with it. Records written before it have no
+  such member: they are read and accepted as before (compared without
+  it), and `update` adds it; a frontend from before #279 refuses a record
+  with it. The literals of `include_c` and `inline_c` change (the record
+  in them has the field).
 - **Labels as values** (#229, decision 57; in place in version 1, from
   the commit that fixes #229; docs/AST.md, *Labels as values*). New: the
   expression `ExprNode.labelAddr function label` (GNU `&&label`, of type

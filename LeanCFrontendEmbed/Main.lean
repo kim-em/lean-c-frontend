@@ -39,6 +39,15 @@ in Lean*):
   compiler run with `-nostdinc` and `DIR` where the manifest's search list
   has `frontend` compiles exactly the headers the frontend elaborated.
 
+* `lean-cfront-embed predefines MANIFEST` prints the predefined-macro set
+  that every unit of the manifest elaborates under (#279,
+  `Pinned.Manifest.predefines`): one `#define` line per macro, sorted by
+  name, exactly as the built-in preprocessor has defined them at the first
+  line of the main file, for the manifest's target, dialect, rejected
+  features and `-D`/`-U` options. Its SHA-256 is the `predefines` member
+  of each record made with the manifest. It reads the manifest only (no
+  roots are bound).
+
 The toolchain roots are bound under `--sysroot`, the Lean toolchain's
 directory: the lakefile passes Lake's (`getLeanSysroot`), the toolchain
 that elaborates the modules. `check` needs it for a manifest with a
@@ -49,7 +58,7 @@ toolchain root; `update`, run by hand through `lake exe`, defaults to
 open LeanCFrontend
 
 def usage : String :=
-  "usage: lean-cfront-embed update [--sysroot DIR] MANIFEST FILE...\n       lean-cfront-embed update-inline FILE.lean...\n       lean-cfront-embed check [--sysroot DIR] MANIFEST...\n       lean-cfront-embed headers --out DIR"
+  "usage: lean-cfront-embed update [--sysroot DIR] MANIFEST FILE...\n       lean-cfront-embed update-inline FILE.lean...\n       lean-cfront-embed check [--sysroot DIR] MANIFEST...\n       lean-cfront-embed headers --out DIR\n       lean-cfront-embed predefines MANIFEST"
 
 def loadOrFail (m : String) (sysroot : Option String) : IO Pinned.Loaded := do
   match ← Pinned.load m sysroot with
@@ -112,6 +121,10 @@ def check (sysroot : Option String) (manifests : List String) : IO UInt32 := do
     -- link above the manifest to an identical copy changes it, and so the
     -- line, and so the modules' traces.
     acc := acc ++ s!"locator {← locatorOf m}\n"
+    -- The predefined macros (#279), which a new frontend may change
+    -- without a change to the manifest.
+    let pre := l.manifest.predefinesDigest.toOption
+    acc := acc ++ s!"predefines {pre.getD "-"}\n"
     let recs := (← recordsOf m).map (fun rel => (Pinned.recordPath m rel, "record", rel)) ++
       (← recordsOf m (inline := true)).map fun f => (Pinned.inlineRecordPath m f, "inline-record", f)
     for (p, kind, rel) in recs do
@@ -122,6 +135,8 @@ def check (sysroot : Option String) (manifests : List String) : IO UInt32 := do
         | .error e => throw (IO.userError s!"{p}: {e}")
       if r.manifest != l.manifest.digest then
         IO.eprintln s!"{p}: the manifest differs from the one the expected record was made with"
+      if let some h := r.predefines then
+        if pre != some h then IO.eprintln s!"{p}: {Pinned.Record.predefinesChange h pre}"
       for e in r.events do
         let (now, errs) ← Pinned.observe l e
         -- A path the pinned environment now refuses changes the line too.
@@ -132,6 +147,15 @@ def check (sysroot : Option String) (manifests : List String) : IO UInt32 := do
         acc := acc ++ (now.toJson.render) ++ "\n"
   IO.println (Sha256.hexDigest acc.toUTF8)
   return 0
+
+/-- `predefines MANIFEST`: the manifest's predefined-macro set. -/
+def predefines (manifest : String) : IO UInt32 := do
+  let m ← match Pinned.Manifest.parse (← IO.FS.readFile manifest) with
+    | .ok m => pure m
+    | .error e => IO.eprintln s!"lean-cfront-embed: {manifest}: {e}"; return 1
+  match m.predefines with
+  | .ok s => IO.print s; return 0
+  | .error e => IO.eprintln s!"lean-cfront-embed: {e}"; return 1
 
 def headers (dir : String) : IO UInt32 := do
   match ← Pinned.writeFrontendHeaders dir with
@@ -154,6 +178,9 @@ def main (args : List String) : IO UInt32 := do
     | ["headers", "--out", d] =>
       if sysroot.isSome then do IO.eprintln usage; return 2
       headers d
+    | ["predefines", m] =>
+      if sysroot.isSome then do IO.eprintln usage; return 2
+      predefines m
     | _ => IO.eprintln usage; return 2
   catch e =>
     IO.eprintln s!"lean-cfront-embed: {e}"

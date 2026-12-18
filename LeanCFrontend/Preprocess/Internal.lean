@@ -7,6 +7,7 @@ import LeanCFrontend.Env
 import LeanCFrontend.Preprocess.External
 import LeanCFrontend.Options
 import Std.Time
+import LeanCFrontend.Util.Sha256
 
 /-!
 # The built-in preprocessor
@@ -627,3 +628,66 @@ def preprocessTokens (env : ExternalCpp.CppEnv) (opts : Options) (file : String)
     (queries := queries)
 
 end LeanCFrontend.InternalCpp
+
+/-! ## The predefined-macro set (#279) -/
+
+namespace LeanCFrontend.InternalCpp
+
+/-- The `#define` line of the macro `m` of the preprocessor's table: its
+name, its parameter list for a function-like macro (`, ` between the
+parameters, `...` for `__VA_ARGS__`, `name...` for a GNU named variable
+argument), and its replacement list as lexed, one space where white space
+separated two tokens. For a predefined macro this is
+`MacroDef.toDirective`. -/
+def Macro.directive (m : Macro) : String := Id.run do
+  let mut head := m.name
+  if m.fnLike then
+    let n := m.params.size
+    let ps := (List.range n).map fun i =>
+      let p := m.params[i]!
+      if m.variadic && i + 1 == n then (if p == "__VA_ARGS__" then "..." else p ++ "...") else p
+    head := head ++ "(" ++ ", ".intercalate ps ++ ")"
+  let mut body := ""
+  for h : i in [0:m.body.size] do
+    let t := m.body[i]
+    body := body ++ (if i > 0 && t.ws then " " else "") ++ t.text
+  return "#define " ++ head ++ (if body.isEmpty then "" else " " ++ body)
+
+/-- The ordinary macros defined when the built-in preprocessor reaches the
+first line of a main file in the environment `env`, before any `-include`
+file: the standard and predefined macros (`Env.predefined`), the C23
+`#embed` result macros where the dialect has `#embed`, the user's `-D` and
+`-U` in order, and `__building_module(X)`. The dynamic macros and
+operators (`builtinMacros`: `__FILE__`, `__has_include`, ...) are not
+among them: they have no definition. Found by running the preprocessor
+(`runCore`, the code every elaboration runs) on an empty main file and
+reading its macro table, so the set is the one it uses, by construction.
+Sorted by name. -/
+def initialMacros (env : Env) : Except String (Array Macro) :=
+  let cfg := env.config false false
+  match runEST fun _ => (fun (_, st) => st.macros) <$>
+      runCore env.host cfg env.predefined env.macros #[] "<predefines>" (some .empty) with
+  | .ok ms =>
+    let ms := ms.fold (init := #[]) fun acc _ m => if m.builtin == .none then acc.push m else acc
+    .ok (ms.qsort (·.name < ·.name))
+  | .error e => .error s!"internal error: {e}"
+
+end LeanCFrontend.InternalCpp
+
+namespace LeanCFrontend.Env
+
+/-- The predefined-macro set of the environment (#279): one `#define` line
+per macro of `InternalCpp.initialMacros`, sorted by name (`String`'s
+order, that of the bytes), each ended by a line break. This is exactly
+what the built-in preprocessor has defined at the first line of the main
+file, so a C compiler given `-undef` and these lines (with an `-include`)
+starts from the same macros, apart from its own dynamic ones. -/
+def predefines (env : Env) : Except String String := do
+  let ms ← InternalCpp.initialMacros env
+  return String.join (ms.toList.map (·.directive ++ "\n"))
+
+/-- The SHA-256 of `predefines`, in lower-case hexadecimal. -/
+def predefinesDigest (env : Env) : Except String String :=
+  (fun s => Sha256.hexDigest s.toUTF8) <$> env.predefines
+
+end LeanCFrontend.Env

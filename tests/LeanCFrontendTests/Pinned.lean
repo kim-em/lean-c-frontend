@@ -693,6 +693,148 @@ def inline : List TestCase :=
          "internal error: elaborateBytes on the recorded environment of 'src/u.c' gives another program"
      | .ok _ => return some "the check accepts a program of another width"]
 
+/-! ## The predefined-macro set (#279) -/
+
+/-- The name of the macro of a `#define` line. -/
+def defName (line : String) : String :=
+  String.ofList (((line.drop "#define ".length).toString.toList).takeWhile fun c => c.isAlphanum || c == '_')
+
+/-- The body of an object-like macro's line, or none for a function-like one. -/
+def objBody? (line : String) : Option String :=
+  let n := defName line
+  let rest := (line.drop ("#define ".length + n.length)).toString
+  if rest.startsWith "(" then none else some (rest.trimAscii.toString)
+
+/-- An integer constant that `#if` can compare: `0x7f`, `64`, `201710L`,
+`0U`, `(-125)`. -/
+def intBody (b : String) : Bool :=
+  let b := if b.startsWith "(" && b.endsWith ")" then (b.drop 1 |>.dropEnd 1).toString else b
+  let b := if b.startsWith "-" then (b.drop 1).toString else b
+  let digits := if b.startsWith "0x" then (b.drop 2).toString else b
+  let core := String.ofList (digits.toList.takeWhile fun c => c.isDigit || (b.startsWith "0x" && "abcdef".contains c))
+  let suffix := (digits.drop core.length).toString
+  !core.isEmpty && suffix.toList.all fun c => c == 'U' || c == 'L' || c == 'u' || c == 'l'
+
+/-- A unit that tests the set `set` (`Manifest.predefines`) with the
+preprocessor: every macro is defined, every object-like macro with an
+integer value has it (`#if`), with `bump` adding to the value of
+`__CHAR_BIT__` (a mutation the unit must catch), and none of `absent` is
+defined. -/
+def testUnit (set : String) (absent : List String) (bump : Nat := 0) : String := Id.run do
+  let mut out := ""
+  for line in set.splitOn "\n" do
+    if line.isEmpty then continue
+    let n := defName line
+    out := out ++ s!"#ifndef {n}\n#error \"{n} is not defined\"\n#endif\n"
+    if let some b := objBody? line then
+      if intBody b then
+        let b := if n == "__CHAR_BIT__" then s!"({b} + {bump})" else b
+        out := out ++ s!"#if ({n}) != ({b})\n#error \"{n} differs\"\n#endif\n"
+  for n in absent do
+    out := out ++ s!"#ifdef {n}\n#error \"{n} is defined\"\n#endif\n"
+  return out ++ "int predefines_checked;\n"
+
+/-- The number of `#if` value tests in a unit of `testUnit`. -/
+def valueTests (unit : String) : Nat := (unit.splitOn "#if (").length - 1
+
+/-- A manifest with every option that changes the set: another target and
+dialect, two rejected features, and `-D` and `-U` options, one of which
+redefines a predefined macro and one of which removes one. -/
+def optionsManifest : String :=
+  ((manifestText (",\"reject\":[\"vla\",\"int128\"],\"macros\":[{\"define\":\"FOO=3\"}," ++
+      "{\"define\":\"BAR(x)=x+1\"},{\"undef\":\"__linux__\"},{\"define\":\"__GNUC__=9\"},{\"define\":\"ONE\"}]")).replace
+    "\"target\":\"x86_64-linux\",\"dialect\":\"gnu23\"" "\"target\":\"aarch64-linux\",\"dialect\":\"c11\"")
+
+/-- The set of a manifest text. -/
+def setOf (text : String) : Except String String := do (← Manifest.parse text).predefines
+
+/-- Elaborate `testUnit` of the set of the manifest `text` in a pinned tree
+of it: none when it elaborates and its record has the set's digest. -/
+def unitPasses (text : String) (absent : List String) : IO (Option String) := do
+  let .ok set := setOf text | return some "no set"
+  let unit := testUnit set absent
+  if valueTests unit < 100 then return some s!"only {valueTests unit} value tests"
+  let m ← tree [("src/main.c", unit)] text
+  let l ← loadM m
+  let .ok r ← run l "main.c" | return some "no run"
+  match r.result with
+  | .error ds => return some s!"{ds.toList.map (·.render)}"
+  | .ok _ =>
+    let d := Sha256.hexDigest set.toUTF8
+    if r.record.predefines != some d then return some s!"the record's digest {r.record.predefines}, not {d}"
+    if l.manifest.predefinesDigest.toOption != some d then return some "Manifest.predefinesDigest"
+    -- A unit with a wrong value fails.
+    let m' ← tree [("src/main.c", testUnit set absent (bump := 1))] text
+    let .ok r' ← run (← loadM m') "main.c" | return some "no run of the mutated unit"
+    match r'.result with
+    | .ok _ => return some "a unit testing a wrong value of __CHAR_BIT__ elaborates"
+    | .error ds =>
+      return if ds.any (·.message.startsWith "\"__CHAR_BIT__ differs\"") || ds.any (has "__CHAR_BIT__ differs" [·.message]) then none
+        else some s!"the mutated unit: {ds.toList.map (·.render)}"
+
+def predefinesTests : List TestCase :=
+  let lines (s : String) : List String := (s.splitOn "\n").filter (!·.isEmpty)
+  [ioCheck "the predefined set: one sorted #define line per macro, stable, that of the preprocessor's inputs" do
+     let .ok a := setOf manifestText | return some "no set"
+     let .ok b := setOf manifestText | return some "no set"
+     if a != b then return some "two calls differ"
+     if !a.endsWith "\n" then return some "no final line break"
+     let ls := lines a
+     if !ls.all (·.startsWith "#define ") then return some "a line that is not a #define"
+     let names := ls.map defName
+     let sorted := (names.zip names.tail).all fun (x, y) => x < y
+     if !sorted then return some "not sorted by name, or a name twice"
+     -- An independent derivation: the predefined list, the C23 #embed
+     -- macros (gnu23 has #embed) and __building_module.
+     let some m := (Manifest.parse manifestText).toOption | return some "no manifest"
+     let want := (m.env.predefined.map MacroDef.toDirective) ++
+       ["#define __STDC_EMBED_NOT_FOUND__ 0", "#define __STDC_EMBED_FOUND__ 1",
+        "#define __STDC_EMBED_EMPTY__ 2", "#define __building_module(X) 0"]
+     let extra := ls.filter (!want.contains ·)
+     let missing := want.filter (!ls.contains ·)
+     if !extra.isEmpty || !missing.isEmpty then return some s!"extra {extra}, missing {missing}"
+     if ls.length != want.length then return some "a macro twice"
+     return none,
+   ioCheck "the predefined set is the one the preprocessor uses: a unit #if-testing it elaborates, and the record has its digest" do
+     unitPasses manifestText ["__OPTIMIZE__", "__clang__", "__STRICT_ANSI__", "__FILE__X"],
+   ioCheck "the manifest's options are honoured in the predefined set" do
+     let .ok d := setOf manifestText | return some "no set"
+     let .ok o := setOf optionsManifest | return some "no set"
+     let ls := lines o
+     for l in ["#define FOO 3", "#define BAR(x) x+1", "#define __GNUC__ 9", "#define ONE 1",
+         "#define __STDC_NO_VLA__ 1", "#define __STRICT_ANSI__ 1", "#define __aarch64__ 1",
+         "#define __STDC_VERSION__ 201112L", "#define __CHAR_UNSIGNED__ 1"] do
+       if !ls.contains l then return some s!"no '{l}'"
+     for n in ["__linux__", "__SIZEOF_INT128__", "__STDC_EMBED_FOUND__", "__x86_64__"] do
+       if ls.any (defName · == n) then return some s!"{n} is defined"
+     if (lines d).contains "#define __GNUC__ 9" || !(lines d).any (defName · == "__linux__") then
+       return some "the default set"
+     unitPasses optionsManifest ["__linux__", "__SIZEOF_INT128__", "__STDC_EMBED_FOUND__", "__x86_64__"],
+   ioCheck "the record keeps the set's digest; a record without it (before #279) is read and accepted; another digest is a drift" do
+     let m ← tree mainFiles
+     let l ← loadM m
+     let .ok r ← run l "main.c" | return some "no run"
+     let some d := r.record.predefines | return some "no digest in the record"
+     if !has s!"\"predefines\":\"{d}\"" [r.record.render] then return some "not rendered"
+     if (Record.parse r.record.render).toOption != some r.record then return some "no round trip"
+     let old := { r.record with predefines := none }
+     if has "predefines" [old.render] then return some "an old record renders the member"
+     if (Record.parse old.render).toOption != some old then return some "an old record does not round-trip"
+     if (old.firstDifference r.record).isSome then return some "an old record is not accepted"
+     if (← replay l old).isSome then return some "an old record does not replay"
+     if (← replay l r.record).isSome then return some "the record does not replay"
+     let other := { r.record with predefines := some "00" }
+     let some why := other.firstDifference r.record | return some "another digest is accepted"
+     if !has "the predefined macros differ" [why] then return some why
+     let some why ← replay l other | return some "another digest replays"
+     if !has "the predefined macros differ" [why] then return some why
+     match ← checked l "main.c" (some other) with
+     | .error ds => return expectDiag (ds.toList.map fun d => d.id ++ ": " ++ d.message) "pinned.drift" "the predefined macros differ"
+     | .ok _ => return some "checked accepts another digest",
+   checkEq "a record's digest must be a string"
+     ((Record.parse "{\"format\":\"cfrontend/record\",\"version\":1,\"manifest\":\"m\",\"main\":\"src/f.c\",\"predefines\":1,\"events\":[]}").toOption.isNone)
+     true]
+
 def cleanup : TestCase :=
   ioCheck "the temporary directories are removed" do
     for d in ← madeDirs.get do IO.FS.removeDirAll d
@@ -700,6 +842,6 @@ def cleanup : TestCase :=
     return none
 
 def suites : List (String × List TestCase) :=
-  [("pinned environments", manifests ++ paths ++ runs ++ provenance ++ frontendOnDisk ++ machineRoots ++ inline ++ [cleanup])]
+  [("pinned environments", manifests ++ paths ++ runs ++ provenance ++ frontendOnDisk ++ machineRoots ++ inline ++ predefinesTests ++ [cleanup])]
 
 end LeanCFrontendTests.PinnedTests

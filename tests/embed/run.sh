@@ -81,13 +81,17 @@
 #     declaration on one line get two names; two units of one
 #     declaration, and a Lean file in no package root of the manifest, are
 #     errors.
+# 10. the predefined-macro set (#279): `predefines` is stable, sorted, and
+#     the record's digest; the pinned Clang with -undef and the set starts
+#     from exactly it and compiles the unit; `check` reports another digest
+#     and accepts a record without one.
 # Every check runs: the suite fails unless all $EXPECTED pass.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 FIX="$ROOT/tests/embed/fixture"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-fail=0; pass=0; EXPECTED=73
+fail=0; pass=0; EXPECTED=81
 export CFRONTEND_ROOTS=
 ok() { pass=$((pass+1)); }
 bad() { echo "FAIL $*"; fail=1; }
@@ -562,6 +566,53 @@ elif grep -q "is in no package root of the manifest" "$WORK/it.log"; then ok
 else bad "a Lean file in no root of the manifest: $(head -3 "$WORK/it.log")"; fi
 rm Top.lean
 cd "$ROOT" || exit 1
+
+# 10. The predefined-macro set (#279). `predefines` prints the same set in
+# both checkouts, sorted by name, whose SHA-256 is the record's
+# `predefines`; the pinned Clang given -undef and the set, at the flags of a
+# consumer's facet, starts from exactly that set (its -dM output, but for
+# the trailing space of an empty body), and compiles the unit of section 7
+# so; without -undef it differs (__OPTIMIZE__). `check` reports a record
+# whose digest differs, and accepts a record written before #279, without
+# the member, which `update` rewrites with it.
+(cd "$A" && "$EXE" predefines c/embed.json > "$WORK/pre-a.h") || bad "predefines in a"
+(cd "$B" && "$EXE" predefines c/embed.json > "$WORK/pre-b.h") || bad "predefines in b"
+if [ -s "$WORK/pre-a.h" ] && cmp -s "$WORK/pre-a.h" "$WORK/pre-b.h" && LC_ALL=C sort -c -u "$WORK/pre-a.h" &&
+   [ "$(grep -vc '^#define ' "$WORK/pre-a.h")" = 0 ]; then ok
+else bad "predefines: not one stable sorted set of #define lines"; fi
+want=$(sha256sum < "$WORK/pre-a.h" | cut -d' ' -f1)
+got=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("predefines"))' "$A/$REC")
+[ "$want" = "$got" ] && ok || bad "the record's predefines ($got) is not the set's digest ($want)"
+"$EXE" predefines > /dev/null 2>&1; u1=$?
+(cd "$A" && "$EXE" predefines --sysroot "$SYSROOT" c/embed.json > /dev/null 2>&1); u2=$?
+[ $u1 = 2 ] && [ $u2 = 2 ] && ok || bad "predefines: the usage ($u1, $u2)"
+(cd "$H" && "$EXE" predefines c/h.json > "$WORK/pre-h.h") || bad "predefines of section 7's manifest"
+: > "$WORK/empty.c"
+FACET=(-O2 -fPIC -std=gnu17 -nostdinc)
+if [ -x "$CLANG" ]; then
+  cc_pinned "${FACET[@]}" -undef -include "$WORK/pre-h.h" -Wno-builtin-macro-redefined -dM -E "$WORK/empty.c" 2> /dev/null |
+    sed 's/ *$//' | LC_ALL=C sort > "$WORK/clang-undef.h"
+  cmp -s "$WORK/clang-undef.h" "$WORK/pre-h.h" && ok ||
+    bad "the pinned Clang with -undef and the set: $(diff "$WORK/pre-h.h" "$WORK/clang-undef.h" | head -5)"
+  if (cd "$H" && cc_pinned "${FACET[@]}" -undef -include "$WORK/pre-h.h" -Wno-builtin-macro-redefined \
+        -isystem fe -isystem "$SYSROOT/include/clang" -c c/src/unit.c -o undef.o 2> "$WORK/clang-u.log"); then ok
+  else bad "the pinned Clang with -undef and the set on the unit: $(head -5 "$WORK/clang-u.log")"; fi
+  cc_pinned "${FACET[@]}" -dM -E "$WORK/empty.c" 2> /dev/null | sed 's/ *$//' | LC_ALL=C sort > "$WORK/clang-own.h"
+  if grep -qx '#define __OPTIMIZE__ 1' "$WORK/clang-own.h" && ! grep -q '__OPTIMIZE__' "$WORK/pre-h.h"; then ok
+  else bad "the pinned Clang's own predefines at -O2: no __OPTIMIZE__, or the set has it"; fi
+else bad "no Clang in the Lean toolchain ($CLANG)"; bad "(again)"; bad "(again)"; fi
+HREC="$H/c/h.records/unit.c.json"
+d0=$(cd "$H" && "$EXE" check --sysroot "$SYSROOT" c/h.json 2> "$WORK/hc0.log")
+cp "$HREC" "$WORK/hrec.json"
+sed -i -E 's/"predefines":"[0-9a-f]*"/"predefines":"0000"/' "$HREC"
+d1=$(cd "$H" && "$EXE" check --sysroot "$SYSROOT" c/h.json 2> "$WORK/hc1.log")
+if [ ! -s "$WORK/hc0.log" ] && grep -q "the predefined macros differ" "$WORK/hc1.log" && [ "$d0" != "$d1" ]; then ok
+else bad "check of a record with another predefines digest: $(cat "$WORK/hc0.log" "$WORK/hc1.log")"; fi
+sed -E 's/,"predefines":"[0-9a-f]*"//' "$WORK/hrec.json" > "$HREC"
+if ! grep -q predefines "$HREC" && (cd "$H" && "$EXE" check --sysroot "$SYSROOT" c/h.json > /dev/null 2> "$WORK/hc2.log") &&
+   [ ! -s "$WORK/hc2.log" ] && (cd "$H" && "$EXE" update --sysroot "$SYSROOT" c/h.json unit.c > /dev/null) &&
+   cmp -s "$HREC" "$WORK/hrec.json"; then ok
+else bad "a record without predefines: $(cat "$WORK/hc2.log")"; fi
 
 if [ $fail = 0 ] && [ "$pass" -ne "$EXPECTED" ]; then
   bad "$pass checks passed, of $EXPECTED"

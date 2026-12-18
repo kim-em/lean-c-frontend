@@ -137,6 +137,18 @@ def env (m : Manifest) : Env :=
     frontendIncludeDir := frontendRoot, date := m.date, time := m.time,
     elementwiseBuiltins := m.elementwiseBuiltins }
 
+/-- The predefined-macro set the manifest elaborates under (#279,
+`Env.predefines`): one `#define` line per macro that the built-in
+preprocessor has defined at the first line of every primary file and
+inline unit, sorted by name. It follows from the target, the dialect, the
+rejected features, the `-D` and `-U` options (applied, in order) and the
+version of the frontend; the record keeps its digest
+(`Record.predefines`). -/
+def predefines (m : Manifest) : Except String String := m.env.predefines
+
+/-- The SHA-256 of `predefines`. -/
+def predefinesDigest (m : Manifest) : Except String String := m.env.predefinesDigest
+
 /-! ### JSON -/
 
 def jsonFormat : String := "cfrontend/manifest"
@@ -468,6 +480,11 @@ structure Record where
   manifest : String
   /-- The primary file, as a logical path. -/
   main : String
+  /-- The SHA-256 of the predefined-macro set (`Manifest.predefines`,
+  #279), which depends on the frontend's version as well as on the
+  manifest. Always written; none only in a record written before it was
+  (#279), which is still read, and compared without it. -/
+  predefines : Option String := none
   /-- The observations, in the order they were first made, each once: the
   primary file's read first. -/
   events : Array Event
@@ -481,14 +498,17 @@ def jsonVersion : Nat := 1
 /-- The JSON text: one event per line, so that a change to the record
 reads as a change to the lines of the files it concerns. -/
 def render (r : Record) : String :=
-  let head := s!"\{\"format\":\"{jsonFormat}\",\"version\":{jsonVersion},\"manifest\":{(Json.str r.manifest).render},\"main\":{(Json.str r.main).render},\"events\":["
+  let pre := match r.predefines with
+    | some h => s!",\"predefines\":{(Json.str h).render}"
+    | none => ""
+  let head := s!"\{\"format\":\"{jsonFormat}\",\"version\":{jsonVersion},\"manifest\":{(Json.str r.manifest).render},\"main\":{(Json.str r.main).render}{pre},\"events\":["
   let evs := r.events.toList.map (·.toJson.render)
   head ++ (if evs.isEmpty then "" else "\n" ++ ",\n".intercalate evs ++ "\n") ++ "]}\n"
 
 def ofJson (j : Json) : Except String Record := do
   let .obj fs := j | throw "a record must be a JSON object"
   for (k, _) in fs do
-    unless ["format", "version", "manifest", "main", "events"].contains k do
+    unless ["format", "version", "manifest", "main", "predefines", "events"].contains k do
       throw s!"unknown member '{k}' in a record"
   unless j.get? "format" == some (.str jsonFormat) do throw s!"not a '{jsonFormat}' document"
   match (j.get? "version").bind Json.int? with
@@ -497,7 +517,12 @@ def ofJson (j : Json) : Except String Record := do
   let some (.str manifest) := j.get? "manifest" | throw "member 'manifest' must be a string"
   let some (.str main) := j.get? "main" | throw "member 'main' must be a string"
   let some (.arr es) := j.get? "events" | throw "member 'events' must be an array"
-  return { manifest, main, events := ← es.mapM Event.ofJson }
+  -- Absent in the records written before #279.
+  let predefines ← match j.get? "predefines" with
+    | none => pure none
+    | some (.str h) => pure (some h)
+    | some _ => throw "member 'predefines' must be a string"
+  return { manifest, main, predefines, events := ← es.mapM Event.ofJson }
 
 def parse (s : String) : Except String Record := do ofJson (← Json.parse s)
 
@@ -517,6 +542,12 @@ def _root_.LeanCFrontend.Pinned.Event.change (was now : Event) : String :=
     s!"{was.path}: the query {Event.describeQuery q'} now, where the expected record has that {Event.describeQuery q}"
   | _, _ => s!"{now.path}: {now.describe}, where the expected record has that {was.describe}"
 
+/-- The predefined macros now have the digest `now`, where the expected
+record has `was`. -/
+def predefinesChange (was : String) (now : Option String) : String :=
+  s!"the predefined macros differ from those the expected record was made with (SHA-256 " ++
+    (now.getD "unknown") ++ s!", expected {was}); `lean-cfront-embed predefines` prints them"
+
 /-- The first difference between the expected record and the actual one,
 described with the file or lookup it concerns. -/
 def firstDifference (expected actual : Record) : Option String := Id.run do
@@ -524,6 +555,10 @@ def firstDifference (expected actual : Record) : Option String := Id.run do
     return some "the manifest differs from the one the expected record was made with"
   if expected.main != actual.main then
     return some s!"the expected record is of '{expected.main}', not '{actual.main}'"
+  -- A record written before #279 has no digest of the predefined macros.
+  if let some h := expected.predefines then
+    if actual.predefines != some h then
+      return some (predefinesChange h actual.predefines)
   let n := min expected.events.size actual.events.size
   for i in [0:n] do
     let e := expected.events[i]!
@@ -988,9 +1023,12 @@ def runFrom (l : Loaded) (ref : IO.Ref RunState) (file : String) (source : ByteA
     return reads.get?
   let result ← elaborateBytesWith h env source file digests
   let st ← ref.get
+  let (predefines, errors) := match env.predefinesDigest with
+    | .ok d => (some d, st.errors)
+    | .error e => (none, st.errors.push e)
   let env := { env with files := st.files }
-  return { file, source, env, record := { manifest := m.digest, main := file, events := st.events },
-           errors := st.errors, result }
+  return { file, source, env, record := { manifest := m.digest, main := file, predefines, events := st.events },
+           errors, result }
 
 /-- Elaborate the primary file `rel` (a path in the source root) in the
 pinned environment `l`, with the built-in preprocessor, recording what it
@@ -1147,6 +1185,9 @@ or that the pinned environment now refuses, if any, described as
 def replay (l : Loaded) (r : Record) : IO (Option String) := do
   if r.manifest != l.manifest.digest then
     return some "the manifest differs from the one the expected record was made with"
+  if let some h := r.predefines then
+    let now := l.manifest.predefinesDigest.toOption
+    if now != some h then return some (Record.predefinesChange h now)
   for e in r.events do
     let (now, errs) ← observe l e
     if let some err := errs[0]? then return some s!"{e.path}: {err}"
