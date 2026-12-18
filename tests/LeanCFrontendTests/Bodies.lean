@@ -788,6 +788,21 @@ def typeofFallbackTests : List TestCase :=
   let p2 := (elabC src2).1
   let o2 := out src2
   let (p2b, ds2b) := elabC o2
+  let o3 := out "struct E {}; int m(int);
+    static _Thread_local volatile unsigned long saved __asm__(\"__lcf_bound_s\");
+    int f(int n, void *p, __typeof__(*(struct E (*)[saved = m(n)])p) *q, int (*r)[saved = 7]) { return (int)sizeof *q; }"
+  let p3b := (elabC o3).1
+  let src4 := "struct E {}; int m(int);
+    int f(int n, void *p, __typeof__(*(struct E (*)[m(n)][m(n + 1)])p) *q, int (*r)[m(n)]) { return (int)sizeof *q; }"
+  let src5 := "static int o; static int m(int d, int v) { o = o * 10 + d; return v; }
+    int g(void *p, __typeof__(*(int (*)[m(1, 1)])p) a[1 + m(2, 2)], int (*r)[m(3, 3)]) { return a != 0; }
+    int main(void) { int x[8]; g(x, (void *)x, 0); return o; }"
+  let runs (q : Program) : List String :=
+    (Interp.run q Target.x86_64_linux {}).observations.toList.map (·.outcome.render)
+  let d4 := Emit.Normal.decls Target.x86_64_linux (elabC src4).1
+  let o4 := out src4
+  let swapFrom := "__vla_bound_1 = __lcf_bound_s;\n  __vla_bound_0 = __lcf_bound_s_1;"
+  let swapped := o4.replace swapFrom "__vla_bound_1 = __lcf_bound_s_1;\n  __vla_bound_0 = __lcf_bound_s;"
   [check "an operand before an outermost bound is printed in the declarator with it"
      (has o1 "__typeof__ (*((int (*)[(m(1))])p)) a_in[(1 + (m(2)))], int (*r)[(m(3))]" &&
       !has o1 "(void)(*((__vla_bound_0 = (m(1)))") o1,
@@ -797,7 +812,25 @@ def typeofFallbackTests : List TestCase :=
    checkEq "and the output elaborates without errors" (errorIds ds2b) [],
    checkEq "to the same declarations and bodies" (Emit.Normal.decls Target.x86_64_linux p2b)
      (Emit.Normal.decls Target.x86_64_linux p2),
-   checkEq "and is a fixed point" (Emit.emitC Target.x86_64_linux Dialect.default p2b) o2]
+   checkEq "and is a fixed point" (Emit.emitC Target.x86_64_linux Dialect.default p2b) o2,
+   -- An object of the program's own `__asm__`-labelled as a store is not
+   -- one: the body reads the bound from a store of its own, not from
+   -- `saved`, which the later bound changes (Codex review of #207).
+   check "a user object labelled as a store is not read back as the bound"
+     (has o3 "__lcf_bound_s_1 = (saved = " && has o3 "__vla_bound_0 = __lcf_bound_s_1;" &&
+      !has o3 "__vla_bound_0 = saved;") o3,
+   checkEq "and is a fixed point" (Emit.emitC Target.x86_64_linux Dialect.default p3b) o3,
+   -- Each bound's recomputation reads its own store: the output with the
+   -- two reads swapped is not the original (Codex review of #207).
+   -- The order of the evaluations: the operand, the outermost bound,
+   -- then the later parameter's bound, in the original and in the output,
+   -- as the interpreter runs them (Codex review of #207).
+   checkEq "the operand, the outer bound and the later bound run in order" (runs (elabC src5).1) ["exit 123"],
+   checkEq "and so in the output" (runs (elabC (out src5)).1) ["exit 123"],
+   checkEq "two stored bounds: the output has the original's declarations and bodies"
+     (Emit.Normal.decls Target.x86_64_linux (elabC o4).1) d4,
+   check "and with the stores' reads swapped it does not"
+     (has o4 swapFrom && Emit.Normal.decls Target.x86_64_linux (elabC swapped).1 != d4) o4]
 
 /-- Outermost parameter bounds with floating-point operations in the scope
 of `#pragma STDC FENV_ACCESS ON`, printed in their declarators, before the

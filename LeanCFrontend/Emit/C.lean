@@ -1968,7 +1968,7 @@ partial def declTypeName (a : Expr) (b? : Option Expr) : M (Option (String × Bo
           -- that printing the output again prints the same.)
           | none => match sz.node with
             | .assign l y =>
-              if (Elab.Fenv.boundStoreOf? sz.node).isSome then
+              if (Elab.Fenv.boundStoreOf? (Elab.Fenv.declSlot c.p.globals) sz.node).isSome then
                 match y.node with
                 | .conv .assign y' _ _ => mkE (.assign l y') sz.ty sz.cat
                 | _ => sz
@@ -3609,7 +3609,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
           for nb in Elab.vmBounds p.var.type.ty do
             if !zeroDim c p.var.type.ty nb then continue
             let some sz := boundSize? x nb | continue
-            match Elab.Fenv.boundStoreOf? sz.node with
+            match Elab.Fenv.boundStoreOf? (Elab.Fenv.declSlot c.p.globals) sz.node with
             | some g => replace := replace.insert nb (c.n.sym.getD g (mangle g))
             | none =>
               let g ← freshGlobal Elab.Fenv.boundStorePrefix

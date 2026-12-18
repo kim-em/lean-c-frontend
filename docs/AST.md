@@ -3829,12 +3829,15 @@ normalisation:
   globals, and the generated `__lcf_zeros` and `__lcf_init` arrays appear;
 - in the scope of `#pragma STDC FENV_ACCESS ON`, the statement expressions
   that store an operation to a `__lcf_fenv_r` object, and the assignments
-  of an operation to a `__lcf_fenv_s` object (internal-linkage globals, not
-  listed) in parameter declarators, are the operation, a store of a
-  parameter's bound to a `__lcf_bound_s` object (a split parameter's bound
+  of an operation to a `__lcf_fenv_s` object (internal-linkage
+  thread-local `volatile` globals without an initialiser, whose C name is
+  their symbol, not listed; an object `__asm__`-labelled so is the
+  program's own) in parameter declarators, are the operation, a store of a
+  parameter's bound to such a `__lcf_bound_s` object (a split parameter's bound
   over elements of size 0, *Variably modified types* in `--emit=c`) is its
   size expression, and the body's read of it is the recomputation of that
-  bound, a
+  bound (when an earlier statement stores that bound's size to it, not
+  another bound's), a
   constant expression operand of an operation with the flag is its value,
   and the constants the printer writes as `__lcf_fenv` objects (*The
   floating-point environment*) become

@@ -208,18 +208,34 @@ for the body to read back (a split parameter's bound over elements of size
 size expression. -/
 def boundStorePrefix : String := "__lcf_bound_s"
 
-/-- The object of an assignment to a `boundStorePrefix` object. -/
-def boundStoreOf? : ExprNode → Option String
-  | .assign (.mk (.var (.global s _)) _ _ _) _ => if s.startsWith boundStorePrefix then some s else none
+/-- Whether a file-scope object is one `--emit=c` generates for
+`declSinkOf?` (a `declSinkPrefix` or `boundStorePrefix` object): its C
+name, which is its symbol (an object with another name `__asm__`-labelled
+so is the program's own), has the prefix, and it is a thread-local
+`volatile` object with internal linkage and no initialiser. -/
+def isDeclSlot (g : GlobalVar) : Bool :=
+  g.name == g.symbol && (g.name.startsWith declSinkPrefix || g.name.startsWith boundStorePrefix) &&
+    g.linkage == .internal && g.threadLocal && g.type.quals.volatile && g.init.isNone
+
+/-- `isDeclSlot` of the object with the symbol `s` in `gs`. -/
+def declSlot (gs : Array GlobalVar) (s : String) : Bool :=
+  (s.startsWith declSinkPrefix || s.startsWith boundStorePrefix) && gs.any (fun g => g.symbol == s && isDeclSlot g)
+
+/-- The object of an assignment to a `boundStorePrefix` object that
+`slot` accepts (`declSlot`). -/
+def boundStoreOf? (slot : String → Bool) : ExprNode → Option String
+  | .assign (.mk (.var (.global s _)) _ _ _) _ =>
+    if s.startsWith boundStorePrefix && slot s then some s else none
   | _ => none
 
 /-- The operation of an assignment `(n = x)` to a file-scope `volatile`
-object `n` (a `declSinkPrefix` name) that `--emit=c` prints for the
-operation `x` in a parameter declarator, where a statement expression
-(`sinkOf?`) cannot be. -/
-def declSinkOf? : ExprNode → Option Expr
+object `n` (a `declSinkPrefix` name, or a `boundStorePrefix` one, that
+`slot` accepts, `declSlot`) that `--emit=c` prints for the operation `x`
+in a parameter declarator, where a statement expression (`sinkOf?`) cannot
+be. -/
+def declSinkOf? (slot : String → Bool) : ExprNode → Option Expr
   | .assign (.mk (.var (.global s _)) _ _ _) x =>
-    if s.startsWith declSinkPrefix || s.startsWith boundStorePrefix then
+    if (s.startsWith declSinkPrefix || s.startsWith boundStorePrefix) && slot s then
       match x.node with
       | .conv .assign y _ _ => some y
       | _ => some x
