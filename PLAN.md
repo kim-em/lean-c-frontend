@@ -1324,7 +1324,20 @@ for this repository go under `tests/` (Apache-2.0).
       serialisation separately, on inputs of doubling size (including deep
       typedef shadowing and large sparse initialisers). Fail the nightly
       run if doubling the input more than 2.5× a phase's time, or if a
-      phase is more than 25% slower than the stored baseline.
+      phase is more than 25% slower than the stored baseline. On a shared
+      CI runner these limits are measured as follows (decision 54,
+      `tests/perf/scaling.py`):
+      - Each time is the minimum of 5 runs. The runs are taken in rounds,
+        and each round measures every size of a shape and a calibration
+        workload. Baselines are in calibration units, one set per
+        processor model.
+      - The doubling factor is the median, over the rounds, of the factor
+        the round measured. It is taken over each window of two
+        consecutive doublings, as their geometric mean, or over a single
+        doubling when only two sizes are long enough to measure.
+      - Phases under 40 ms are not judged.
+      - A failing shape is measured again, up to 3 times, and fails only
+        if every measurement fails.
     - Techniques to use where profiling justifies them:
       - a lexer working directly on `ByteArray`;
       - a Pratt parser for expressions;
