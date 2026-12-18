@@ -221,18 +221,18 @@ directories that do not exist are dropped, a directory is searched once
 a system directory. Identity is the canonical path (`realpath`).
 Directories are named as GCC names them (`gccDirName`).
 
-`frontend` is the directory of the frontend's own headers, as the command
-line spells it (#288). When it is on the system list, it keeps that
-spelling and its own position there, and every other entry that is the
-same directory (a symbolic link to it, a spelling with `..`, the real path
-of a cache path that has a symbolic link in it) is dropped, before it or
-after it, so that the bundled headers are found exactly where they are
-without such an entry: the built-in preprocessor serves them under that
-spelling alone (`Env.lookup`), and refuses to read the directory from the
-disk under any other (`Env.onDiskIO`). Only what `realpath` resolves is
-seen: the same directory under a bind mount is another directory, kept
-(docs/PREPROCESSING.md, *The frontend's headers*). -/
-def dedupeSearchList (user sys : Array SearchDir) (frontend : String := "") :
+`frontendAt` is the position, in `sys`, of the entry of the directory of
+the frontend's own headers (#288). That entry keeps its place and
+spelling, and every other entry that is the same directory (a symbolic link
+to it, a spelling with `..` or `.`, its own name again, the real path of a
+name that has a symbolic link in it) is dropped, before it or after it, so
+that the bundled headers are found exactly where they are without such an
+entry, before the directories after it: the built-in preprocessor serves
+them under that spelling alone (`Env.lookup`), and refuses to read the
+directory from the disk under any other (`Env.onDiskIO`). Only what
+`realpath` resolves is seen: the same directory under a bind mount is
+another directory, kept (docs/PREPROCESSING.md, *The frontend's headers*). -/
+def dedupeSearchList (user sys : Array SearchDir) (frontendAt : Option Nat := none) :
     IO (Array SearchDir) := do
   let canon (d : SearchDir) : IO (Option String) := do
     try
@@ -243,12 +243,13 @@ def dedupeSearchList (user sys : Array SearchDir) (frontend : String := "") :
   let mut sysOut : Array SearchDir := #[]
   let user ← user.mapM fun d => return { d with path := ← gccDirName d }
   let sys ← sys.mapM fun d => return { d with path := ← gccDirName d }
-  let frontend ← if frontend.isEmpty then pure "" else gccDirName { path := frontend, sys := true }
-  let ownKey ← if frontend.isEmpty || !sys.any (·.path == frontend) then pure none
-    else canon { path := frontend, sys := true }
-  for d in sys do
+  let ownKey ← match frontendAt.bind (sys[·]?) with
+    | some d => canon d
+    | none => pure none
+  for h : i in [0:sys.size] do
+    let d := sys[i]
     if let some k ← canon d then
-      if ownKey == some k && d.path != frontend then continue
+      if ownKey == some k && frontendAt != some i then continue
       if !sysKeys.contains k then
         sysKeys := sysKeys.insert k
         sysOut := sysOut.push d
@@ -590,11 +591,15 @@ the external command line (`ExternalCpp.cppArgs`, with GCC's rules applied:
 `SOURCE_DATE_EPOCH`). The frontend's own headers are served from memory
 under the directory they were written to. -/
 def envOf (env : ExternalCpp.CppEnv) (opts : Options) : IO Env := do
+  let env ← env.forRun
   let (user, sys) := searchListOfArgs (ExternalCpp.cppArgs env opts "-")
-  let dirs ← dedupeSearchList user sys (ExternalCpp.protectAt env.frontendIncludeDir)
+  -- The command line has the `C_INCLUDE_PATH` directories, then the
+  -- directory of the frontend's headers, as its first `-isystem` operands.
+  let frontendAt := if env.frontendIncludeDir.isEmpty then none else some env.cIncludePathDirs.size
+  let dirs ← dedupeSearchList user sys frontendAt
   let (date, time) ← dateAndTime
   let frontendIncludeDir ← if env.frontendIncludeDir.isEmpty then pure ""
-    else gccDirName { path := env.frontendIncludeDir, sys := true }
+    else gccDirName { path := ExternalCpp.literalDir env.frontendIncludeDir, sys := true }
   return { target := opts.target, dialect := opts.dialect, profile := opts.profile,
            macros := opts.macros, preIncludes := opts.preIncludes, searchDirs := dirs,
            frontendIncludeDir, date, time, permissive := opts.permissive,

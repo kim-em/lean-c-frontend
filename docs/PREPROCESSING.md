@@ -69,11 +69,16 @@ explicitly, with GCC's documented semantics:
 - `C_INCLUDE_PATH` directories are searched as if given with `-isystem`,
   before the compiler's default system directories;
 - elements are separated by `:`, and an empty element means the current
-  directory (`.`); an empty value adds nothing.
+  directory (`.`); an empty value adds nothing;
+- a directory is the path as written: one that starts with `=` or
+  `$SYSROOT` is not under the sysroot, as GCC reads the variables (unlike
+  its `-I` and `-isystem` operands, GCC manual, *Directory Options*;
+  established with GCC and Clang as black boxes), so it is passed as
+  `./=...` or `./$SYSROOT...`, as is one that starts with `@` or `-`.
 
 A directory of either variable that is the directory of the frontend's own
-headers (see *The frontend's headers*) under any name is dropped
-(#288). `--print-cpp-env` lists the others as `cpath-dir` and
+headers (see *The frontend's headers*) under any name is dropped from each
+run (#288). `--print-cpp-env` lists them as written, as `cpath-dir` and
 `c-include-path-dir`.
 
 ### Standard macros
@@ -787,14 +792,21 @@ search list (as a compiler's builtin headers are), and is shown as
 `frontend-include-dir` by `--print-cpp-env`.
 
 The directory is on the search list once, under its own name and at its
-own place (#288). The probe drops every `CPATH` and `C_INCLUDE_PATH`
-directory with the same real path (`realpath`): a symbolic link to it, a
-spelling with `..`, the directory's own name again, and its real path when
-its own name goes through a symbolic link (`$HOME` itself a link, say).
+own place (#288). Each run (and `--print-cpp-command`) drops every `CPATH`
+and `C_INCLUDE_PATH` directory with the same real path (`realpath`), as it
+resolves then, in the working directory and through the symbolic links of
+that moment, so that an environment probed once and reused sees a
+relative directory or a retargeted link as it now is: a symbolic link to
+it, a spelling with `..` or `.`, the directory's own name again, and its
+real path when its own name goes through a symbolic link (`$HOME` itself
+a link, say). The probed environment keeps the directories as written.
 The built-in preprocessor's search list drops such a directory wherever it
-is, before the directory's own entry or after it, and a `-I` directory
-that is the same directory is dropped as any `-I` directory that is also a
-system directory. So the bundled headers are found exactly where they are
+is, before the directory's own entry or after it, and keeps the
+directory's own entry, by its position after the `C_INCLUDE_PATH`
+directories, so the directories before it are searched first, and an
+`#include_next` in a bundled header goes on with the directories after it.
+A `-I` directory that is the same directory is dropped as any `-I`
+directory that is also a system directory. So the bundled headers are found exactly where they are
 without such an entry, before the host's headers of the same names, and
 named by the directory's own name: the line markers, and the file table of
 `--emit=json`, are the same. The directory's own name is the one the probe

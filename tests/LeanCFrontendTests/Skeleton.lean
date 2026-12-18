@@ -630,15 +630,20 @@ def exclusiveHeaderCache : TestCase :=
 /-- Another name for the directory of the frontend's own headers on the
 search list (#288): a symbolic link to it, before the directory's own entry
 (`C_INCLUDE_PATH`, `CPATH`) or after it (the host's list), a spelling with
-`..`, and the real path when the directory's own name goes through a
-symbolic link. The search list of the built-in preprocessor (`envOf`) has
-the directory once, under its own name and at its own place, and a run
-(`runEnvIO`) finds the bundled headers there, before the host's headers of
-the same names. The probe drops such `CPATH` and `C_INCLUDE_PATH` entries
-for the external preprocessor (`dropOwnDir`). -/
+`..` or `.`, its own name again ahead of a directory that must come first,
+and the real path when the directory's own name goes through a symbolic
+link. The search list of the built-in preprocessor (`envOf`) has the
+directory once, under its own name and at its own place, and a run
+(`runEnvIO`) finds the bundled headers there: after the directories before
+it, before the host's headers of the same names, and their `#include_next`
+goes on after it. The probed environment keeps the variables' directories
+as written, and each run filters them against the working directory and
+the links of that moment (`CppEnv.forRun`); a directory spelled with `=`
+is the literal path, as GCC reads the variables. -/
 def headerCacheAliases : TestCase :=
   { name := "another name for the header cache on the search list (#288)", run := do
       let base ← IO.FS.createTempDir
+      let cwd ← IO.currentDir
       try
         let base := (← IO.FS.realPath base).toString
         let real := s!"{base}/include"
@@ -650,8 +655,12 @@ def headerCacheAliases : TestCase :=
         IO.FS.writeFile s!"{base}/host/math.h" "int host_math;\n"
         IO.FS.writeFile s!"{base}/host/complex.h" "int host_complex;\n"
         IO.FS.createDirAll s!"{base}/cip"
+        -- A directory searched before the frontend's: its <float.h> comes
+        -- first and goes on to the bundled one.
+        IO.FS.createDirAll s!"{base}/over"
+        IO.FS.writeFile s!"{base}/over/float.h" "int over_float;\n#include_next <float.h>\n"
         let ln (target name : String) : IO Bool := do
-          return (← IO.Process.output { cmd := "ln", args := #["-s", target, s!"{base}/{name}"] }).exitCode == 0
+          return (← IO.Process.output { cmd := "ln", args := #["-sfn", target, s!"{base}/{name}"] }).exitCode == 0
         unless ← ln real "alias" do return some "ln -s failed"
         -- A cache directory whose own name has a symbolic link in it.
         unless ← ln base "up" do return some "ln -s failed"
@@ -659,36 +668,99 @@ def headerCacheAliases : TestCase :=
         let alias := s!"{base}/alias"
         let host := s!"{base}/host"
         let cip := s!"{base}/cip"
-        -- (label, own name, CPATH, C_INCLUDE_PATH, host list, expected search list)
-        let cases : List (String × String × Array String × Array String × Array String × Array String) := [
-          ("a link before", real, #[], #[alias], #[host], #[real, host]),
-          ("a link and another directory before", real, #[], #[alias, cip], #[host], #[cip, real, host]),
-          ("the own name, then a link, before", real, #[], #[real, alias], #[host], #[real, host]),
-          ("a link after", real, #[], #[], #[alias, host], #[real, host]),
-          ("a link as CPATH", real, #[alias], #[], #[host], #[real, host]),
-          ("a spelling with ..", real, #[], #[s!"{alias}/../include"], #[host], #[real, host]),
-          ("the real path of a linked name", viaLink, #[], #[real], #[host], #[viaLink, host]),
-          ("a link, for a linked name", viaLink, #[], #[alias, cip], #[host], #[cip, viaLink, host])]
-        for (label, own, cpath, cipDirs, hostDirs, want) in cases do
-          let cenv : ExternalCpp.CppEnv :=
-            { env with systemIncludeDirs := hostDirs, cpathDirs := cpath, cIncludePathDirs := cipDirs,
-                       frontendIncludeDir := own }
+        let over := s!"{base}/over"
+        let main := "#include <tgmath.h>\n#include <float.h>\n".toUTF8
+        -- The search list of `cenv`, and the order of the files of a run.
+        let check (label own : String) (cenv : ExternalCpp.CppEnv) (want : Array String)
+            (first : Option String) : IO (Option String) := do
           let e ← InternalCpp.envOf cenv {}
           let got := e.searchDirs.map (·.path)
           if got != want then return some s!"{label}: search list {got}, expected {want}"
-          let r ← InternalCpp.runEnvIO e "t.c" (some "#include <tgmath.h>\n#include <float.h>\n".toUTF8)
+          let r ← InternalCpp.runEnvIO e "t.c" (some main)
           unless r.ok do return some s!"{label}: {r.diagnostics.map (·.message)}"
+          let at? (needle : String) : Option Nat :=
+            let parts := r.text.splitOn needle
+            if parts.length == 2 then some parts.head!.length else none
           for h in ["tgmath.h", "float.h"] do
-            unless (r.text.splitOn s!"\"{own}/{h}\"").length > 1 do
-              return some s!"{label}: the bundled {h} is not found under '{own}'"
-          unless (r.text.splitOn "host_float").length > 1 do
-            return some s!"{label}: the bundled float.h does not reach the host's"
-          -- The probe's filter, for the external preprocessor's command line.
-          let kept ← ExternalCpp.dropOwnDir own (cpath ++ cipDirs)
-          if kept != (cpath ++ cipDirs).filter (· == cip) then
-            return some s!"{label}: dropOwnDir kept {kept}"
+            if (at? s!"# 1 \"{own}/{h}\"").isNone then
+              return some s!"{label}: the bundled {h} is not found once under '{own}'"
+          let bundled := (at? s!"# 1 \"{own}/float.h\"").get!
+          let some hostAt := at? "host_float" | return some s!"{label}: host_float is not found once"
+          unless bundled < hostAt do return some s!"{label}: the host's float.h comes before the bundled one"
+          match first with
+          | some m =>
+            let some a := at? m | return some s!"{label}: {m} is not found once"
+            unless a < bundled do return some s!"{label}: the bundled float.h comes before {m}"
+          | none =>
+            if (r.text.splitOn "over_float").length > 1 then return some s!"{label}: over_float is found"
+          return none
+        let cenvOf (own : String) (cpath cipDirs hostDirs : Array String) : ExternalCpp.CppEnv :=
+          { env with systemIncludeDirs := hostDirs, cpathDirs := cpath, cIncludePathDirs := cipDirs,
+                     frontendIncludeDir := own }
+        -- (label, own name, CPATH, C_INCLUDE_PATH, host list, expected search list, first file)
+        let cases : List (String × String × Array String × Array String × Array String × Array String ×
+            Option String) := [
+          ("a link before", real, #[], #[alias], #[host], #[real, host], none),
+          ("a link and another directory before", real, #[], #[alias, cip], #[host], #[cip, real, host], none),
+          ("the own name, then a link, before", real, #[], #[real, alias], #[host], #[real, host], none),
+          ("the own name before a directory with a float.h", real, #[], #[real, over], #[host],
+            #[over, real, host], some "over_float"),
+          ("own/. before a directory with a float.h", real, #[], #[s!"{real}/.", over], #[host],
+            #[over, real, host], some "over_float"),
+          ("a link before a directory with a float.h", real, #[], #[alias, over], #[host],
+            #[over, real, host], some "over_float"),
+          ("a link after", real, #[], #[], #[alias, host], #[real, host], none),
+          ("a link as CPATH", real, #[alias], #[], #[host], #[real, host], none),
+          ("a spelling with ..", real, #[], #[s!"{alias}/../include"], #[host], #[real, host], none),
+          ("the real path of a linked name", viaLink, #[], #[real], #[host], #[viaLink, host], none),
+          ("a link, for a linked name", viaLink, #[], #[alias, cip], #[host], #[cip, viaLink, host], none)]
+        for (label, own, cpath, cipDirs, hostDirs, want, first) in cases do
+          if let some m ← check label own (cenvOf own cpath cipDirs hostDirs) want first then return some m
+          -- The external command line has the same directories.
+          let fr ← (cenvOf own cpath cipDirs hostDirs).forRun
+          let kept := fr.cpathDirs ++ fr.cIncludePathDirs
+          if kept != (cpath ++ cipDirs).filter (fun d => d == cip || d == over) then
+            return some s!"{label}: forRun kept {kept}"
+        -- A reused environment: a relative directory is resolved in the
+        -- working directory of each run, and a symbolic link where it points
+        -- then; the environment keeps the directory as written.
+        IO.FS.createDirAll s!"{base}/a"
+        IO.FS.createDirAll s!"{base}/b/hdr"
+        IO.FS.writeFile s!"{base}/b/hdr/float.h" "int b_float;\n#include_next <float.h>\n"
+        unless ← ln real "a/hdr" do return some "ln -s failed"
+        let reused := cenvOf real #[] #["hdr"] #[host]
+        IO.Process.setCurrentDir s!"{base}/a"
+        if let some m ← check "hdr, the cache here" real reused #[real, host] none then return some m
+        IO.Process.setCurrentDir s!"{base}/b"
+        if let some m ← check "hdr, a directory here" real reused #["hdr", real, host] (some "b_float") then
+          return some m
+        unless (ExternalCpp.cppArgs (← reused.forRun) {} "f.c").contains "hdr" do
+          return some "the command line in b lacks hdr"
+        IO.Process.setCurrentDir s!"{base}/a"
+        if (ExternalCpp.cppArgs (← reused.forRun) {} "f.c").contains "hdr" then
+          return some "the command line in a has hdr"
+        unless reused.cIncludePathDirs == #["hdr"] do return some "the environment changed"
+        unless ← ln over "moving" do return some "ln -s failed"
+        let moving := cenvOf real #[] #[s!"{base}/moving"] #[host]
+        if let some m ← check "a link to another directory" real moving #[s!"{base}/moving", real, host]
+            (some "over_float") then return some m
+        unless ← ln real "moving" do return some "ln -sfn failed"
+        if let some m ← check "the link retargeted to the cache" real moving #[real, host] none then
+          return some m
+        -- `=` is the literal path, for the filter and on the command line.
+        IO.Process.setCurrentDir base
+        IO.FS.createDirAll s!"{base}/=/plain"
+        unless ← ln real "=/own" do return some "ln -s failed"
+        let eq := cenvOf real #["=/plain"] #["=/own", "=/plain", "$SYSROOT/x"] #[host]
+        let fr ← eq.forRun
+        unless fr.cIncludePathDirs == #["=/plain", "$SYSROOT/x"] && fr.cpathDirs == #["=/plain"] do
+          return some s!"forRun with =: {fr.cIncludePathDirs} {fr.cpathDirs}"
+        let args := ExternalCpp.cppArgs fr {} "f.c"
+        unless args.contains "./=/plain" && args.contains "./$SYSROOT/x" && !args.contains "=/plain" do
+          return some s!"the command line with =: {args}"
         return none
       finally
+        IO.Process.setCurrentDir cwd
         try IO.FS.removeDirAll base catch _ => pure () }
 
 /-- The library path checks the ABI: for a host compiler that adds `-mx32`,

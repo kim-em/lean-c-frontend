@@ -668,7 +668,8 @@ expect tgmath-own 0 "" "# 1 \"$own/tgmath.h\"" -- -E tg.c
 # preprocessors still find the bundled headers there, before the host's
 # headers of the same names, under the directory's own name, so the file
 # table of --emit=json is the same as without the entry; the printed
-# command and environment do not have the entry.
+# command does not have the entry, and the printed environment has it as
+# written (each run filters it).
 ln -s "$own" ownlink
 printf '#include <math.h>\ndouble sq(double x) { return sqrt(x); }\n' > sq.c
 for cpp in internal external; do
@@ -685,10 +686,31 @@ for cpp in internal external; do
     cmp -s sq-$cpp.json sq-alias.json && pass=$((pass+1)) || { fail=1; echo "FAIL own-alias-json $cpp $v"; }
   done
 done
-for p in --print-cpp-command --print-cpp-env; do
-  C_INCLUDE_PATH=$WORK/ownlink CPATH=$WORK/ownlink "$BIN" $p tg.c > out.txt 2>&1
-  grep -q ownlink out.txt && { fail=1; echo "FAIL own-alias $p"; cat out.txt; } || pass=$((pass+1))
+C_INCLUDE_PATH=$WORK/ownlink CPATH=$WORK/ownlink "$BIN" --print-cpp-command tg.c > out.txt 2>&1
+grep -q ownlink out.txt && { fail=1; echo "FAIL own-alias --print-cpp-command"; cat out.txt; } || pass=$((pass+1))
+C_INCLUDE_PATH=$WORK/ownlink CPATH=$WORK/ownlink "$BIN" --print-cpp-env tg.c > out.txt 2>&1
+if grep -qx "c-include-path-dir: $WORK/ownlink" out.txt && grep -qx "cpath-dir: $WORK/ownlink" out.txt; then
+  pass=$((pass+1)); else fail=1; echo "FAIL own-alias --print-cpp-env"; cat out.txt; fi
+# A directory of the variables that starts with `=` (or `$SYSROOT`) is
+# that path, as GCC reads the variables, not one under the sysroot, with
+# either preprocessor and a host compiler that has a sysroot; a link so
+# spelled to the frontend's directory is dropped.
+mkdir -p "eqd/=/inc" eqd/sr/inc
+printf '#define WHERE 7\n' > "eqd/=/inc/w.h"
+printf '#define WHERE 8\n' > eqd/sr/inc/w.h
+ln -s "$own" "eqd/=/own"
+printf '#!/bin/sh\nexec cc --sysroot=%s "$@"\n' "$WORK/eqd/sr" > eqd/srcc; chmod +x eqd/srcc
+printf '#include <w.h>\n#if WHERE != 7\n#error wrong w.h\n#endif\n' > eqd/w7.c
+printf '#include <float.h>\n' > eqd/fl.c
+for cpp in internal external; do
+  (cd eqd && C_INCLUDE_PATH='=/inc' "$BIN" --cpp=$cpp --cc=./srcc w7.c > ../out.txt 2> ../err.txt)
+  [ $? = 0 ] && [ ! -s err.txt ] && pass=$((pass+1)) || { fail=1; echo "FAIL eq-literal $cpp"; cat err.txt; }
+  (cd eqd && C_INCLUDE_PATH='=/own' "$BIN" --cpp=$cpp --cc=./srcc -E fl.c > ../out.txt 2> ../err.txt)
+  grep -qF "# 1 \"$own/float.h\"" out.txt && ! grep -q '=/own' out.txt && pass=$((pass+1)) ||
+    { fail=1; echo "FAIL eq-own $cpp"; cat err.txt; grep '^# ' out.txt | head -3; }
 done
+(cd eqd && C_INCLUDE_PATH='=/inc' "$BIN" --cc=./srcc --print-cpp-command w7.c > ../out.txt 2>&1)
+grep -qF -- "-isystem ./=/inc" out.txt && pass=$((pass+1)) || { fail=1; echo "FAIL eq-printed"; cat out.txt; }
 mkdir xdgreal && ln -s xdgreal xdglink
 XDG_CACHE_HOME=$WORK/xdglink "$BIN" --print-cpp-env > out.txt 2>&1
 linked=$(sed -n 's/^frontend-include-dir: //p' out.txt)
