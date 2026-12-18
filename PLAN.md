@@ -1275,6 +1275,13 @@ for this repository go under `tests/` (Apache-2.0).
      spellings, which the printer expands. JSON and frozen literals keep
      exact equality of all of them. The printer has
      no special mode for this test.
+   - The output is linear in the size of the program's types in memory.
+     A type whose tree has more than 256 nodes is declared once, as a
+     generated `typedef ... __lcf_tN;`, and printed by that name; the
+     comparison lists it once, as `type Tk = ...`. The names are numbered
+     by structure and by order of first use, so the output stays a fixed
+     point and the round trip compares the same listing. Smaller types
+     print as before (`docs/AST.md`, *Generated type names*).
    - `decode (encode p) = p` on every corpus program.
    - The `--emit=c` output always re-parses without diagnostics.
 7. **Robustness.**

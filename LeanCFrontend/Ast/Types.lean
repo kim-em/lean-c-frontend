@@ -419,6 +419,14 @@ def QualType.sameFast (a b : QualType) : Bool := (QualType.sameP a b).1
   funext a b; exact (CType.sameP a b).2.symm
 @[csimp] theorem QualType.same_eq_sameFast : @QualType.same = @QualType.sameFast := by
   funext a b; exact (QualType.sameP a b).2.symm
+-- (`FunType.same` and `QualType.sameList` too: compiled before the theorems
+-- above, they call the structural `QualType.same`, exponential on equal types shared as DAGs.)
+def FunType.sameFast (f g : FunType) : Bool := (FunType.sameP f g).1
+@[csimp] theorem FunType.same_eq_sameFast : @FunType.same = @FunType.sameFast := by
+  funext f g; exact (FunType.sameP f g).2.symm
+def QualType.sameListFast (l l' : List QualType) : Bool := (QualType.sameListP l l').1
+@[csimp] theorem QualType.sameList_eq_sameListFast : @QualType.sameList = @QualType.sameListFast := by
+  funext l l'; exact (QualType.sameListP l l').2.symm
 
 /-! ## The composite table -/
 

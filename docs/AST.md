@@ -3357,7 +3357,9 @@ diagnostic` pragmas do not apply to the output (not to the output's own
 `GCC diagnostic ignored "-Wint-conversion"`, below, either).
 
 Typedefs are expanded: every type is printed from its structure. The
-typedef name a type was written with is not used.
+typedef name a type was written with is not used. A type too large to
+print in full is printed by a generated typedef name (*Generated type
+names*, below).
 
 ### Names
 
@@ -3433,10 +3435,71 @@ typedef without rounding its size up). It is printed as that typedef,
 named by it everywhere; composites that name it come after it.
 
 An object or local whose alignment is larger than its type's gets
-`__attribute__((aligned(N)))`. The output spells no typedef names, so the
+`__attribute__((aligned(N)))`. The output spells none of the program's
+typedef names (its own, *Generated type names*, have no alignment), so the
 alignment of an aligned type (*Types*) is not in the types it prints: the
 objects and members of such a type get it with `aligned`, as above, and
 the layouts are those of the original.
+
+### Generated type names
+
+The elaborator shares the components of types, so a type may be
+exponentially larger as a tree than in memory: in a chain of typedefs each
+a pointer to a function taking and returning the one before (`typedef T0
+(*T1)(T0);`, `typedef T1 (*T2)(T1);`, ...) the tree of `Tn` has about
+`2^n` nodes, and printed from its structure its text would too (issue
+#258). Such a type is printed by a name the output declares
+(`Emit.TypeNames`):
+
+- A type is *large* when its tree has more than 256 nodes
+  (`TypeNames.limit`), counting each pointer, array, function and atomic
+  node and each type without components (`int`, a composite, an enum)
+  wherever it occurs: sharing is not counted. A large type with no
+  variable length array anywhere in it (no `[n]` or `[*]` bound) is printed
+  by name. A large variably modified type is printed in full: its bounds
+  are the block-scope objects the printer recomputes them into, and it is
+  only declared where they are in scope; its large components without
+  such bounds are printed by name. A type of at most 256 nodes is never
+  printed by name, nor is any part of it, so the output for a program
+  without large types is what it was before names were generated.
+- Two types get the same name when they print the same: the name is
+  chosen by the type's *class*, a 128-bit hash of what the printer prints
+  for it (each node's kind, qualifiers, array length, prototype and
+  variadic flags, and its components' classes; an atomic type's size and
+  alignment). The typedef name a type was written with and the
+  alignments of aligned typedefs are not part of it, the qualifiers of an
+  array are those of its elements, and a function type's qualifiers
+  (which C cannot spell) are not.
+- Each class is declared once, by a file-scope `typedef ... __lcf_tN;`
+  printed from the class's structure, in which its large components are
+  themselves printed by name (so each typedef's text is small, and the
+  output is linear in the size of the program's types in memory). The
+  typedef comes before the first definition of a structure or union
+  (item 3 of *Layout of the output*) that prints the class, or, if none
+  does, before the function declarations (item 4), after the typedefs of
+  the classes it names; every composite is declared before it. The names
+  are `__lcf_t1`, `__lcf_t2`, ... in the order of the typedefs, skipping
+  the identifiers the output declares otherwise (a program's own
+  `__lcf_t1` keeps its name). A typedef of a type that a strict dialect
+  accepts only after `__extension__` (an array of zero elements, or a type
+  that mentions `_Atomic` in `c99`) is preceded by it, as a declaration of
+  an object of the type is.
+
+The names depend only on the order in which the output first prints the
+classes, and the classes only on what is printed, so the output is
+deterministic and a fixed point: elaborating it expands the generated
+typedefs (*Types*), and the elaborated program has the same types, which
+print with the same names in the same order. The output for the chain of
+typedefs above declares one name per link, `typedef __lcf_t8
+*__lcf_t9;`, `typedef __lcf_t9 __lcf_t10(__lcf_t9);`, ...
+
+`--emit=decls` (*Idempotence*, below) names large types in the same way,
+independently, with its own counting: there variable length array bounds
+are `*`, so a large variably modified type is named too, and function
+types keep their qualifiers. A named type is printed as `Tk`, the `k`-th
+class the listing reaches, and defined by a line `type Tk = ...` (its
+structure, with its large components by name) at the end of the listing,
+in the order of `k`.
 
 ### Expressions
 
@@ -3980,6 +4043,8 @@ normalisation:
   promotion of a bit-field's value to a `bits` kind (which the printer
   leaves implicit) is dropped under a conversion to another type;
 - the structure `__lcf_bits` that spells the `bits` kinds is not listed;
+- the generated typedefs `__lcf_tN` (*Generated type names*) leave nothing
+  in the AST: they are expanded, as every typedef is;
 - for a binary64 `long double` (`x86_64-linux-ldbl64`), a rounding of a
   `long double` (`toIntegral`), which the printer writes as the `double`
   one between conversions (`(long double)__builtin_round((double)x)`:
@@ -4055,6 +4120,10 @@ static data, and every function body, under the normalisation above:
   a reference through one of them as `@SYMBOL/NAME`; such a name without
   `--emit=c`'s `__lcf_kw_` prefix (a name like a GNU keyword in strict C); an entry's
   `ownAttrs` are not listed (its `attrs`, the symbol's, are);
+- types structurally, as in *Generated type names*: a large type by its
+  name `Tk`, numbered in the order the listing reaches the classes,
+  defined at the end; the names follow from what the types print, so they
+  are the same for the program and for the elaboration of its output;
 - bodies one statement per line, expressions as typed prefix terms
   (`(+.s32 v1 2:int)`, the arithmetic kind after the operator). Locals and
   parameters are named `v1`, `v2`, ... in the order of their first use

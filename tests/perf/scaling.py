@@ -454,6 +454,19 @@ def gen_block_chains(n):
     return "\n".join(out) + "\n"
 
 
+def gen_pointer_function_chain(n):
+    """A chain of n typedefs, each a pointer to a function taking and
+    returning the one before (`typedef-chain`, but n deep, so that the k-th
+    is about 2^k nodes as a tree), and an object of each: --emit=c and
+    --emit=decls print each type of more than `TypeNames.limit` nodes by a
+    generated name, defined once from the names of its components, so their
+    output and time are linear in n (issue #258: printed in full, exponential
+    from about 30)."""
+    out = ["typedef int T0;"] + [f"typedef T{i - 1} (*T{i})(T{i - 1});" for i in range(1, n + 1)]
+    out += [f"T{i} g{i};" for i in range(1, n + 1)]
+    return "\n".join(out) + "\n"
+
+
 def gen_block_statics(n):
     """n functions, each building the chain of `block-chains` and declaring
     static objects of pointers to its last type: the checker's memos of the
@@ -810,6 +823,16 @@ EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "reconstruct-declarations": ["--emit=reconstruct"],
         "reconstruct-attributes": ["--emit=reconstruct"], "function-typedefs": [],
         "sibling-typedefs": [], "array-typedefs": []}
+# --emit=c and --emit=decls on chains of types exponentially larger as trees
+# than in memory, and on long chains of pointers (issue #258: each type of
+# more than 256 nodes is printed by a generated name), by the shape whose
+# generator they use.
+TYPE_NAME_SHAPES = {"pointer-function-chain": gen_pointer_function_chain, "block-chains": gen_block_chains,
+                    "composite-chains": gen_composite_chains, "typedef-pointers": gen_typedef_pointers,
+                    "deep-typedef": gen_deep_typedef}
+for _shape in TYPE_NAME_SHAPES:
+    EMIT[f"emit-c-{_shape}"] = ["--emit=c"]
+    EMIT[f"decls-{_shape}"] = ["--emit=decls"]
 # The phases of the shapes run with --emit=reconstruct.
 RECONSTRUCT = {"reconstruct-directives", "reconstruct-declarations", "reconstruct-attributes"}
 
@@ -975,6 +998,19 @@ SHAPES = [
     ("reconstruct-directives", gen_reconstruct_directives, [1000000, 2000000]),
     ("reconstruct-declarations", gen_reconstruct_declarations, [16000, 32000, 64000]),
     ("reconstruct-attributes", gen_reconstruct_attributes, [16000, 32000, 64000]),
+    # --emit=c and --emit=decls on types larger as trees than in memory
+    # (TYPE_NAME_SHAPES, issue #258), each from where its serialise phase is
+    # past MIN_MS. Before the fix, block-chains and pointer-function-chain
+    # printed 2^24 and 2^n nodes for a type, and deep-typedef and
+    # typedef-pointers took time quadratic in n (--emit=c of deep-typedef,
+    # 49 s at 16000). composite-chains holds a chain of its own for each of
+    # its 200 conditionals, each walked once.
+    *[(f"{e}-{name}", TYPE_NAME_SHAPES[name], sizes) for name, sizes in [
+        ("pointer-function-chain", [8000, 16000, 32000]),
+        ("block-chains", [2000, 4000, 8000]),
+        ("composite-chains", [2000, 4000, 8000]),
+        ("typedef-pointers", [16000, 32000, 64000]),
+        ("deep-typedef", [32000, 64000, 128000])] for e in ["emit-c", "decls"]],
 ]
 # Shapes measured with --emit=json only: they test the JSON encoder.
 JSON_ONLY = {"chain-ends", "wide-function-arrays", "reversed-typedef-pointers", "typeof-derefs", "array-lengths", "block-deep-chains", "block-wide-params", "block-shared-chain",
@@ -1016,6 +1052,7 @@ COVERED = {
     "reconstruct-directives": {"reconstruct"},
     "reconstruct-declarations": {"reconstruct"},
     "reconstruct-attributes": {"reconstruct"},
+    **{f"{e}-{name}": {"serialise"} for name in TYPE_NAME_SHAPES for e in ["emit-c", "decls"]},
 }
 
 
