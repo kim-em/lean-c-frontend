@@ -692,9 +692,8 @@ Not yet complete, and what remains for each:
   library's specification on every format (`X86Float.X87.toInt?` for
   x87), and `LeanCFrontend/Float/X87.lean` that each `FENV_ACCESS` operation at
   round to nearest is the default one (`x87BinWith_add` …,
-  `x87SqrtWith_nearest` and the others), except the conversion to
-  binary128, which no target reaches (no target pairs the formats), and
-  whose statement the kernel does not yet check (#132). Tests in `tests/ldbl128/run.sh`,
+  `x87SqrtWith_nearest` and the others, and `x87ToBinary128With_nearest`
+  for the conversion to binary128, which no target reaches, #132). Tests in `tests/ldbl128/run.sh`,
   against `aarch64-linux-gnu-gcc` under qemu (`scripts/test.sh` runs it),
   and for x87 in the interpreter suite (`tests/interp/progs/x87_*.c`:
   arithmetic, conversions, comparisons, `printf`'s `%La`/`%Lg`, denormals

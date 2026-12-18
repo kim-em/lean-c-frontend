@@ -88,6 +88,15 @@ def x87SigExp (b : Bits Format.x87) : Option (Bool × Nat × Int) :=
 
 Each is `lean-hardware-float`'s (see the module documentation). -/
 
+/-- The first component of a pair, as a definition of regular height (a
+projection has an `abbrev` hint): the kernel compares `pairFst p` with a
+term of greater height by unfolding the other term first, so it never
+reduces the projection of a stuck x87 instruction (see
+`x87ToBinary128With_nearest`). -/
+def pairFst {α β : Type} (p : α × β) : α := p.1
+
+theorem pairFst_eq {α β : Type} (p : α × β) : pairFst p = p.1 := rfl
+
 namespace x87
 
 /-- Classification (an unsupported encoding is a NaN for `isNaN`, as the
@@ -126,7 +135,7 @@ def ofBinary128 (a : BitVec 128) : X87Bits := (X87.fldFrom Format.binary128 a).1
 one to binary128. -/
 def toBinary32 (b : X87Bits) : BitVec 32 := X86Float.C.LongDouble.toFloat b
 def toBinary64 (b : X87Bits) : BitVec 64 := X86Float.C.LongDouble.toDouble b
-def toBinary128 (b : X87Bits) : BitVec 128 := (X87.fstTo Format.binary128 .nearestEven b).1
+def toBinary128 (b : X87Bits) : BitVec 128 := pairFst (X87.fstTo Format.binary128 .nearestEven b)
 
 /-- An integer, of any magnitude (an `__int128` too), rounded. -/
 def ofInt (n : Int) : X87Bits := (X87.ofInt .nearestEven n).1
@@ -231,12 +240,12 @@ def x87OfIntWith (rm : RoundingMode) (n : Int) : X87Bits × Flags :=
 /-! ### At round to nearest
 
 Each of the operations above in `.nearestEven` gives the value of the
-default-environment operation of `x87`, all but the conversion to
-binary128, which no target pairs with the x87 format
-(lean-c-frontend#132). (The proofs rewrite until both sides are the same
+default-environment operation of `x87`. (The proofs rewrite until both sides are the same
 term: the kernel must never compare a pair, or a `BEq.beq` term, with a
 stuck x87 instruction, which makes it reduce the instruction on a
-variable operand without end.) -/
+variable operand without end; for the conversion to binary128, which no
+target pairs with the x87 format, `x87.toBinary128` is stated with
+`pairFst` for that reason, lean-c-frontend#132.) -/
 
 private theorem fst_pair {α β : Type} (a : α) (b : β) : (a, b).1 = a := rfl
 
@@ -303,5 +312,16 @@ theorem x87OfIntWith_nearest (n : Int) : (x87OfIntWith .nearestEven n).1 = x87.o
       ((X87.ofInt .nearestEven n).1, (X87.ofInt .nearestEven n).2.flags) := by
     unfold x87OfIntWith; rfl
   rewrite [e, fst_pair, x87.ofInt]; exact rfl
+
+theorem x87ToBinary128With_nearest (b : X87Bits) :
+    (x87ToBinary128With .nearestEven b).1 = x87.toBinary128 b := by
+  have e : x87ToBinary128With .nearestEven b =
+      ((X87.fstTo Format.binary128 .nearestEven b).1,
+        (X87.fstTo Format.binary128 .nearestEven b).2.flags) := by
+    unfold x87ToBinary128With; rfl
+  rewrite [e, fst_pair (α := BitVec 128) (β := Flags) (X87.fstTo Format.binary128 .nearestEven b).1
+      (X87.fstTo Format.binary128 .nearestEven b).2.flags,
+    ← pairFst_eq]
+  exact rfl
 
 end LeanCFrontend.Float
