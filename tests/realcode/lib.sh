@@ -43,10 +43,45 @@ mkdir -p "$CACHE"
 fail=0
 export BIN GCC NM
 
+# backoff DESC CMD...: runs CMD until it succeeds, up to
+# $CFRONTEND_FETCH_TRIES times (default 6), waiting between attempts
+# $CFRONTEND_FETCH_DELAY seconds (default 20), doubled after each: about 10
+# minutes in all, so that a server that is unreachable for a few minutes
+# (musl.libc.org, nightly run 49966678754: four attempts over 9 minutes
+# each timed out connecting) does not fail the run. Both must be integers,
+# the count positive.
+backoff() {
+  local desc=$1 tries=${CFRONTEND_FETCH_TRIES:-6} delay=${CFRONTEND_FETCH_DELAY:-20} i; shift
+  if ! [[ $tries =~ ^[1-9][0-9]*$ && $delay =~ ^[0-9]+$ ]]; then
+    echo "$desc: CFRONTEND_FETCH_TRIES ($tries) must be a positive integer and CFRONTEND_FETCH_DELAY ($delay) an integer" >&2
+    return 1
+  fi
+  for ((i = 1; ; i++)); do
+    "$@" && return 0
+    if [ "$i" -ge "$tries" ]; then echo "$desc: attempt $i of $tries failed, giving up" >&2; return 1; fi
+    echo "$desc: attempt $i of $tries failed, retrying in $delay s" >&2
+    sleep "$delay"; delay=$((delay * 2))
+  done
+}
+export -f backoff
+
+# fetch_once FILE URL SHA256: one download of URL to FILE, which must have
+# the SHA-256 (removed otherwise).
+fetch_once() {
+  curl -sSfL --connect-timeout 30 --max-time 900 -o "$1" "$2" &&
+    echo "$3  $1" | sha256sum -c --quiet - 2>/dev/null || { rm -f "$1"; return 1; }
+}
+
+# fetch NAME URL SHA256: the cached CACHE/NAME, downloaded from URL when it
+# is missing or does not have the pinned SHA-256 (with retries, `backoff`;
+# a download with another hash is an attempt that failed). The hash is
+# checked in every case.
 fetch() { # name url sha256
   local f="$CACHE/$1"
   if [ ! -f "$f" ] || ! echo "$3  $f" | sha256sum -c --quiet - 2>/dev/null; then
-    curl -sSfL --retry 3 -o "$f.tmp" "$2" || { echo "FAIL fetching $2"; return 1; }
+    # (Each attempt fails fast when the server does not answer: curl's own
+    # retries, a second apart, did not outlast an outage.)
+    backoff "fetching $2" fetch_once "$f.tmp" "$2" "$3" || { echo "FAIL fetching $2"; return 1; }
     mv "$f.tmp" "$f"
   fi
   echo "$3  $f" | sha256sum -c --quiet - || { echo "FAIL checksum of $1"; rm -f "$f"; return 1; }

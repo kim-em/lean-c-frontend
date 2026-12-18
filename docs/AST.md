@@ -2216,8 +2216,13 @@ optimisers (`-O1` and up) move and remove operations across calls of
   negation, an arm of a conditional or the right operand of a comma, which
   pass the use on), such as `(int)(a / b) * 0` or `a < b || 1`, as `({
   volatile T __lcf_fenv_rN; __lcf_fenv_rN = x; __lcf_fenv_rN; })`, which GCC
-  evaluates (but in a parameter's declarator, where a statement expression
-  is not allowed).
+  evaluates; in a parameter's declarator, where a statement expression is
+  not allowed, as an assignment to an internal thread-local `volatile`
+  object of its type, one per operation, `(__lcf_fenv_sN = x)`, which GCC
+  evaluates too (one per operation, so that two operations in unsequenced
+  operands do not write one object unsequenced, declared with the
+  definition that uses it; thread-local, so that calls in several threads
+  do not race on it; nothing reads it).
 
 The output then computes what the program does, in every mode, at every
 optimisation level (tests/interp/progs/fenv_round.c and fenv_flags.c, whose
@@ -3583,8 +3588,12 @@ the layouts are those of the original.
   name whose bounds it sets, `sizeof (*(int (*)[(n++)]) p)`) or
   `va_arg`, a type name with bounds in it is one the declarator prints
   with all of them (a cast's type, or a size, `sizeof (int (*[(n++)])[(m++)])`,
-  #227), no floating-point operation in the scope of
-  `FENV_ACCESS`, and no statement of the entry before its `vlaBound`
+  #227), no floating-point operation in the scope of `FENV_ACCESS` when
+  the definition is in the scope of a file-scope `FENV_ROUND FE_TONEAREST`
+  (where `FENV_ACCESS ON` cannot be printed before it; elsewhere such an
+  operation is printed as in the body, its discarded value stored to a
+  `__lcf_fenv_s` object, *The floating-point environment*, #227), and no
+  statement of the entry before its `vlaBound`
   stays in the body (other than those setting the bounds of variably
   modified parameters, which their declarators print), and the body does
   not refer to the bound. Otherwise, and for a K&R definition printed
@@ -3597,6 +3606,16 @@ the layouts are those of the original.
   assignment of the entry, as a statement or a `vlaBoundExpr`, or in a
   statement expression in it, so named links parameter `K` when it has no
   outer bound and is a pointer).
+  The output's declarators set the bounds in the order the elaborator gives
+  the entry's statements (the order of the parameters; C11 6.9.1p10 fixes none), which
+  the interpreter follows and GCC 14 (the oracle) does, for the original
+  and for the output alike. GCC 11 and older evaluate the outermost bounds
+  of a definition's parameters after the bounds of all the variably
+  modified ones (`int a[m (1)], int (*r)[m (2)]` calls `m (2)` first), the
+  original's as the output's, so that with them both differ from the
+  interpreter when such bounds have side effects (Codex review of #207;
+  the unit test `typeofFallbackTests` checks the interpreter's order on the
+  original and on the output).
 - A definition's variably modified parameter is printed with its bounds'
   expressions in the declarator, `int (*a)[(n)]`; in them, a bound of an
   earlier parameter is that parameter's dimension, `sizeof (*p) / sizeof
@@ -3622,24 +3641,43 @@ the layouts are those of the original.
   parameter's declarator not enclosed by a bound of another parameter's
   that the declarator prints, and comes after the statements of the
   operands before it, and has no floating-point operation in the scope of
-  `FENV_ACCESS`; the first operand that is not such a case, and
+  `FENV_ACCESS` when the definition is in the scope of a file-scope
+  `FENV_ROUND FE_TONEAREST` (elsewhere such an operation is printed as in
+  the body, a discarded value stored to a `__lcf_fenv_s` object, #207);
+  the first operand that is not such a case, and
   every one after it, stays in the body, as does one after every bound
   (which may then be evaluated after the bounds of later parameters,
   unlike in the original). A bound of a type name in a moved operand
   (`__typeof__ (p[m (sizeof (int[n]))]) *q`, `__typeof__ (*(int
   (*)[m (n)]) p) *q`, #207) is the declarator's; of a split parameter
   (below), the body sets those of its type from the incoming one's type,
-  where the operand was. Such an operand stays in the body (as one that
-  is not a simple case) when an outermost bound after it does, when it
-  sets a bound of elements of size 0 (which a split parameter's body
-  could not recompute), or when a conversion in it to a variably modified
+  where the operand was. An outermost bound after such operands is
+  printed in its declarator too when every one of them before it is: the
+  bounds are placed taking the operands as printed in declarators, and if
+  one before a bound so placed then is not, they are placed without them
+  (`__typeof__ (*(int (*)[m (1)]) p) a[1 + m (2)]`, the operand first in
+  the same declarator, #207). Such an operand stays in the body (as one that
+  is not a simple case) when an outermost bound after it does, or when a
+  conversion in it to a variably modified
   type is not a cast that sets every bound of its type (an implicit
   conversion of another operand to a cast's type has no name for the
   bound in a declarator; the same holds for an outermost bound's size).
   An operand that sets the outermost bound of a
   parameter declared with its type, `__typeof__ (*(int (*)[n++]) p) a`
   (whose pointer is not qualified and not `static`), is printed so, as
-  that parameter's declarator (#227). When the body refers to
+  that parameter's declarator (#227). A parameter with a bound over
+  elements of size 0 that the body refers to (whose dimension is 0 / 0, so
+  that the body could not recompute it from an incoming parameter's type)
+  is not split, when the body reads each of its bounds that it refers to
+  only in sizes (`b * s`, as the elaborator computes them): the body refers
+  to them through the parameter's own type, a type with one as
+  `__typeof__` of a designator through null pointers, `__typeof__ ((*(0 ?
+  q : 0))) *w`, and a size as `sizeof` of it, `sizeof (*(0 ? q : 0))`,
+  neither of which reads anything, so that each call has its own bounds,
+  in its parameter's type (#207 and its Codex review: a file-scope object
+  the declarator stored the bound to, for the body to read back, was
+  overwritten by a recursive call from a later bound, and an inline
+  definition's body may not refer to one). Otherwise, when the body refers to
   its bounds, the declarator names the incoming parameter `a_in`, and the
   body sets each bound from the incoming type, `__vla_bound_N = sizeof
   (*a_in) / sizeof (*a_in)[0];` (C evaluated the expression once, on
@@ -3806,7 +3844,11 @@ normalisation:
   statics (without file-scope `asm`) and file-scope compound literals become internal-linkage
   globals, and the generated `__lcf_zeros` and `__lcf_init` arrays appear;
 - in the scope of `#pragma STDC FENV_ACCESS ON`, the statement expressions
-  that store an operation to a `__lcf_fenv_r` object are the operation, a
+  that store an operation to a `__lcf_fenv_r` object, and the assignments
+  of an operation to a `__lcf_fenv_s` object (internal-linkage
+  thread-local `volatile` globals without an initialiser, whose C name is
+  their symbol, not listed; an object `__asm__`-labelled so is the
+  program's own) in parameter declarators, are the operation, a
   constant expression operand of an operation with the flag is its value,
   and the constants the printer writes as `__lcf_fenv` objects (*The
   floating-point environment*) become

@@ -774,17 +774,96 @@ check that the operand is not moved. -/
 def typeofFallbackTests : List TestCase :=
   let out (src : String) : String := Emit.emitC Target.x86_64_linux Dialect.default (elabC src).1
   let has (t s : String) : Bool := (t.splitOn s).length > 1
-  -- An outermost bound after the operand that stays in the body.
+  -- An outermost bound after the operand: both in the declarator, the
+  -- operand first (#207; it fell back to the body, which GCC rejected,
+  -- `int (*a_in)[__vla_bound_0]`).
   let o1 := out "int m(int);
     int g(void *p, __typeof__(*(int (*)[m(1)])p) a[1 + m(2)], int (*r)[m(3)]) { return a != 0; }"
-  -- A bound with elements of size 0, which the split parameter's body
-  -- could not recompute.
-  let o2 := out "struct E {}; int m(int);
-    int f(int n, void *p, __typeof__(*(struct E (*)[m(n)])p) *q, int (*r)[m(n)]) { return (int)sizeof *q; }"
-  [check "an operand before an outermost bound that stays in the body stays there too"
-     (has o1 "(void)(*((__vla_bound_0 = (m(1)))" && !has o1 "__typeof__ (*((int (*)[(m(1))])p))"),
-   check "an operand setting a bound of elements of size 0 stays in the body"
-     (has o2 "(void)(*((__vla_bound_0 = (m(n)))" && !has o2 "__typeof__ (*((struct E (*)[(m(n))])p))")]
+  -- A bound with elements of size 0, which a split parameter's body
+  -- could not recompute: the parameter is not split, and the body refers
+  -- to the bound through its type (#207 and its Codex review; it fell
+  -- back to the body, which GCC rejected, `struct E (*q_in)[__vla_bound_0]`,
+  -- and then stored it to a thread-local object, which a recursive call
+  -- overwrote).
+  let src2 := "struct E {}; int m(int);
+    int f(int n, void *p, __typeof__(*(struct E (*)[m(n)])p) *q, int (*r)[m(n)]) {
+      struct E (*z)[sizeof *q + 1] = 0; __typeof__ (*q) *w = q; return (int)sizeof *q + (z != 0) + (w != 0); }"
+  let p2 := (elabC src2).1
+  let o2 := out src2
+  let (p2b, ds2b) := elabC o2
+  -- Two such bounds.
+  let src4 := "struct E {}; int m(int);
+    int f(int n, void *p, __typeof__(*(struct E (*)[m(n)][m(n + 1)])p) *q, int (*r)[m(n)]) { return (int)sizeof *q; }"
+  let p4 := (elabC src4).1
+  let o4 := out src4
+  -- (A program's own object `__asm__`-labelled as a declarator sink is
+  -- not one: `--emit=decls` keeps the assignment to it.)
+  let d3 (bound : String) := Emit.Normal.decls Target.x86_64_linux (elabC ("static _Thread_local volatile int saved __asm__(\"__lcf_fenv_s\");
+    int f(int n, int (*r)[" ++ bound ++ "]) { return r != 0; }")).1
+  let src5 := "static int o; static int m(int d, int v) { o = o * 10 + d; return v; }
+    int g(void *p, __typeof__(*(int (*)[m(1, 1)])p) a[1 + m(2, 2)], int (*r)[m(3, 3)]) { return a != 0; }
+    int main(void) { int x[8]; g(x, (void *)x, 0); return o; }"
+  let runs (q : Program) : List String :=
+    (Interp.run q Target.x86_64_linux {}).observations.toList.map (·.outcome.render)
+  [check "an operand before an outermost bound is printed in the declarator with it"
+     (has o1 "__typeof__ (*((int (*)[(m(1))])p)) a_in[(1 + (m(2)))], int (*r)[(m(3))]" &&
+      !has o1 "(void)(*((__vla_bound_0 = (m(1)))") o1,
+   check "a parameter with a bound of elements of size 0 is not split; the body uses its type"
+     (has o2 "__typeof__ (*((struct E (*)[(m(n))])p)) *q, int (*r)[(m(n))]" && !has o2 "q_in" &&
+      has o2 "sizeof (*(0 ? q : 0))" && has o2 "__typeof__ ((*(0 ? q : 0))) *w" && !has o2 "__lcf_bound") o2,
+   checkEq "and the output elaborates without errors" (errorIds ds2b) [],
+   checkEq "to the same declarations and bodies" (Emit.Normal.decls Target.x86_64_linux p2b)
+     (Emit.Normal.decls Target.x86_64_linux p2),
+   checkEq "and is a fixed point" (Emit.emitC Target.x86_64_linux Dialect.default p2b) o2,
+   check "two bounds of elements of size 0: not split either" (!has o4 "q_in" && has o4 "sizeof (*(0 ? q : 0))") o4,
+   checkEq "and the output has the original's declarations and bodies"
+     (Emit.Normal.decls Target.x86_64_linux (elabC o4).1) (Emit.Normal.decls Target.x86_64_linux p4),
+   check "an object labelled as a declarator sink is the program's own" (d3 "saved = n" != d3 "n") (d3 "saved = n"),
+   -- The order of the evaluations: the operand, the outermost bound,
+   -- then the later parameter's bound, in the original and in the output,
+   -- as the interpreter runs them (Codex review of #207).
+   checkEq "the operand, the outer bound and the later bound run in order" (runs (elabC src5).1) ["exit 123"],
+   checkEq "and so in the output" (runs (elabC (out src5)).1) ["exit 123"]]
+
+/-- Outermost parameter bounds with floating-point operations in the scope
+of `#pragma STDC FENV_ACCESS ON`, printed in their declarators, before the
+bounds of later variably modified parameters (#227); a discarded
+operation is stored to a file-scope `volatile` object there
+(`Emit.fenvDeclSink`), which `--emit=decls` lists as the operation. -/
+def fenvDeclaratorTests : List TestCase :=
+  let src := "int m(int, int);\n#pragma STDC FENV_ACCESS ON\n" ++
+    "int k1(double d, int a[m(1, (int)(d * 2.0))], int (*r)[m(2, 1)]) { return a != 0; }\n" ++
+    "int k2(double d, int a[((void)(1.0 / d), m(1, 2))], int (*r)[m(2, 1)]) { return a != 0; }\n" ++
+    "int t1(double d, int n, int (*p)[m(1, n)], __typeof__(p[m(2, (int)(d * 0.5))]) *q, int (*r)[m(3, n)]) " ++
+    "{ return (int)sizeof *q; }\n"
+  let (p, ds) := elabC src
+  let out := Emit.emitC Target.x86_64_linux Dialect.default p
+  let (p2, ds2) := elabC out
+  let has (t s : String) : Bool := (t.splitOn s).length > 1
+  let p4 := (elabC ("#pragma STDC FENV_ACCESS ON\nstatic int two(int a, int b) { return a + b; }\n" ++
+    "int k(double d, int a[two(((void)(1.0 / d), 1), ((void)(2.0 / d), 2))], int (*r)[two(1, 1)]) " ++
+    "{ return a != 0; }\nint main(void) { int x[4]; return k(2.0, x, 0) + 4; }\n")).1
+  let out4 := Emit.emitC Target.x86_64_linux Dialect.default p4
+  let runs (q : Program) : List String :=
+    (Interp.run q Target.x86_64_linux {}).observations.toList.map (·.outcome.render)
+  [checkEq "no errors" (errorIds ds) [],
+   check "the outer bound with a floating-point operation is the declarator's"
+     (has out "int a[(m(1, ((int)(d * __lcf_fenv))))]" && !has out "__vla_bound_param1 =") out,
+   check "a discarded operation is stored to a volatile object in the declarator"
+     (has out "_Thread_local volatile double __lcf_fenv_s;" &&
+      has out "int a[(((void)(__lcf_fenv_s = (__lcf_fenv_1 / d))), (m(1, 2)))]") out,
+   check "a typeof operand with one is the declarator's too (#207)"
+     (has out "__typeof__ (p_in[(m(2, ((int)(d * __lcf_fenv_2))))]) *q_in") out,
+   checkEq "the output elaborates without errors" (errorIds ds2) [],
+   checkEq "to the same declarations and bodies" (Emit.Normal.decls Target.x86_64_linux p2)
+     (Emit.Normal.decls Target.x86_64_linux p),
+   checkEq "and is a fixed point" (Emit.emitC Target.x86_64_linux Dialect.default p2) out,
+   -- Two discarded operations in unsequenced arguments: each has its own
+   -- object, so the output does not write one object unsequenced (Codex
+   -- review of #227: it did, `ub unsequenced`, with one object per type).
+   check "two discarded operations in unsequenced operands have objects of their own"
+     (has out4 "__lcf_fenv_s = " && has out4 "__lcf_fenv_s_1 = ") out4,
+   checkEq "and the output runs as the original does" (runs (elabC out4).1) (runs p4)]
 
 /-- The conversions of cast expressions (`fromCast`, #77). -/
 def castFlagTests : List TestCase :=
@@ -1511,7 +1590,8 @@ def suites : List (String × List TestCase) :=
    ("parameter types", paramTests), ("va_list operands", vaListTests),
    ("variably modified statics", vmStaticTests), ("file-scope asm", fileAsmTests),
    ("type queries and identity casts", typeQueryTests), ("VLA pointer updates", vmPtrUpdateTests), ("embedder builtins", builtinTests),
-   ("cast expressions", castFlagTests), ("--emit=c typeof fallbacks", typeofFallbackTests), ("variadic embedder builtins", variadicBuiltinTests),
+   ("cast expressions", castFlagTests), ("--emit=c typeof fallbacks", typeofFallbackTests),
+   ("--emit=c FENV_ACCESS in declarators", fenvDeclaratorTests), ("variadic embedder builtins", variadicBuiltinTests),
    ("transparent unions", transparentTests), ("#pragma STDC FENV_ACCESS", fenvTests),
    ("source facts", sourceFactTests), ("declaration points", declPointTests),
    ("declaration listing", declListingTests), ("variably modified fixes", vlaFixTests),

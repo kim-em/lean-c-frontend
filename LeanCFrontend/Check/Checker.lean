@@ -1271,6 +1271,14 @@ def tyDag (t : Target) (p : Program) : DagProp where
   cheap := tyCheap
   leaf := TypeMemo.isLeaf
   leaf_children c h := by cases c <;> simp_all [TypeMemo.isLeaf, tyChildren]
+  chain
+    | .pointer _ | .array .. => true
+    | _ => false
+  chainChild
+    | .pointer q | .array q _ => q.ty
+    | c => c
+  chain_spec c h := by
+    cases c <;> simp_all [tyHere, tyChildren]
   children_lt c := by
     have hl : ∀ ps : List QualType, sizeSum (ps.map QualType.ty) < sizeOf ps := by
       intro ps
