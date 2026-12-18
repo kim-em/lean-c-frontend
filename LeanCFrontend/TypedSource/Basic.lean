@@ -34,9 +34,21 @@ open LeanCFrontend.Ast (QualType FunType ValueCat VarRef ConvKind UnaryArith Ari
 into the translation unit's token sequence (`Syntax.Loc.first` and
 `Syntax.Loc.last`). -/
 structure Span where
-  first : Nat := 0
-  last : Nat := 0
+  /-- `first * 2 ^ 32 + last` (`Span.first`, `Span.last`), one number, so
+  that a span takes no allocation of its own: the token indices of a
+  translation unit are below `2 ^ 32` (the JSON decoder refuses others). -/
+  packed : Nat := 0
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- The span from the token `first` to the token `last` (both below
+`2 ^ 32`). -/
+def Span.ofPair (first last : Nat) : Span := ⟨first * 2 ^ 32 + last % 2 ^ 32⟩
+
+/-- The index of the construct's first token. -/
+def Span.first (s : Span) : Nat := s.packed / 2 ^ 32
+
+/-- The index of the construct's last token. -/
+def Span.last (s : Span) : Nat := s.packed % 2 ^ 32
 
 mutual
 
@@ -51,9 +63,14 @@ inductive Expr where
 /-- The nodes of `Ast.ExprNode`, with the same meaning, and the source
 constructs that lowering removes. -/
 inductive ExprNode where
-  /-- Parentheses as written, `( e )`: the node has the type, category and
-  position of `e`, and lowering drops it. -/
-  | paren (e : Expr)
+  /-- Parentheses as written, `( e )`, and `inner` more pairs directly
+  inside them, `((( e )))` with `inner = 2`: the node has the type,
+  category and position of `e`, and its own span, `[a, b]`, is that of the
+  outermost pair; the pair `i` pairs inside it has the span `[a + i, b - i]`
+  (each `(` and `)` is one token). One node for a run of parentheses, so
+  that a reader that looks through them (`Expr.node`) takes one step and
+  the run costs no more than one pair (`Expr.paren`). Lowering drops it. -/
+  | paren (e : Expr) (inner : Nat)
   | sizeofExpr (operand value : Expr)
   | vlaSizeofExpr (operand size : Expr) (evaluate : Bool)
   | var (v : VarRef)
@@ -161,21 +178,37 @@ def span : Expr → Span | .mk _ _ _ _ s => s
 /-- The expression inside any parentheses, and the value of a `sizeof`
 expression: what the elaborator sees (`node`). -/
 def unparen : Expr → Expr
-  | .mk (.paren x) _ _ _ _ => x.unparen
+  | .mk (.paren x _) _ _ _ _ => x.unparen
   | .mk (.sizeofExpr _ v) _ _ _ _ => v.unparen
   | e => e
 
 /-- The node inside any parentheses: what the expression is, for the
 elaborator, which looks through `paren` nodes (`(e)` is `e` as a value, an
 lvalue, a function designator and a null pointer constant). -/
-def node (e : Expr) : ExprNode := e.unparen.rawNode
+@[inline] def node (e : Expr) : ExprNode :=
+  match e.rawNode with
+  | .paren .. | .sizeofExpr .. => e.unparen.rawNode
+  | n => n
 
 /-- `e` with the span `s`. -/
 def withSpan (s : Span) : Expr → Expr
   | .mk n t c l _ => .mk n t c l s
 
-/-- `( e )`, with the span `s` of the parentheses. -/
-def paren (e : Expr) (s : Span) : Expr := .mk (.paren e) e.ty e.cat e.loc s
+/-- `( e )`, with the span `s` of the parentheses: when `e` is itself a
+`paren` node directly inside them, its node, with one more pair. -/
+def paren (e : Expr) (s : Span) : Expr :=
+  match e with
+  | .mk (.paren x inner) t c l s0 =>
+    if s0.first == s.first + 1 && s0.last + 1 == s.last then .mk (.paren x (inner + 1)) t c l s
+    else .mk (.paren e 0) e.ty e.cat e.loc s
+  | _ => .mk (.paren e 0) e.ty e.cat e.loc s
+
+/-- The pairs inside the outermost of a `paren` node of span `s`, as
+nested `paren` nodes, one pair each, around `e`: what the JSON encoding
+writes. -/
+def nestParens (e : Expr) (s : Span) (inner : Nat) : Expr :=
+  (List.range inner).foldr (fun i x => .mk (.paren x 0) x.ty x.cat x.loc
+    (Span.ofPair (s.first + i + 1) (s.last - (i + 1)))) e
 
 end Expr
 

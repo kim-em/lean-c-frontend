@@ -131,7 +131,7 @@ partial def expr (f : Renaming) : TypedSource.Expr → TypedSource.Expr
   | .mk n ty cat loc sp => .mk (node f n) ty cat loc sp
 
 partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
-  | .paren e => .paren (expr f e)
+  | .paren e ls => .paren (expr f e) ls
   | .sizeofExpr o v => .sizeofExpr (expr f o) (expr f v)
   | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (expr f o) (expr f sz) ev
   | .var (.global s n) => .var (.global (f.sym s) n)

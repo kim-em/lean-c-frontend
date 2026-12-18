@@ -22,7 +22,7 @@ mutual
 def Expr.namesLocal (P : String → Bool) : Expr → Bool
   | .mk n _ _ _ _ => ExprNode.namesLocal P n
 def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
-  | .paren e | .sizeofExpr _ e => Expr.namesLocal P e
+  | .paren e _ | .sizeofExpr _ e => Expr.namesLocal P e
   | .vlaSizeofExpr x sz ev => (ev && Expr.namesLocal P x) || Expr.namesLocal P sz
   | .var (.local n) => P n
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
@@ -82,7 +82,7 @@ compound literals included). -/
 def Expr.namesGlobal (P : String → Bool) : Expr → Bool
   | .mk n _ _ _ _ => ExprNode.namesGlobal P n
 def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
-  | .paren e | .sizeofExpr _ e => Expr.namesGlobal P e
+  | .paren e _ | .sizeofExpr _ e => Expr.namesGlobal P e
   | .vlaSizeofExpr x sz ev => (ev && Expr.namesGlobal P x) || Expr.namesGlobal P sz
   | .var (.global n _) => P n
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
@@ -145,11 +145,11 @@ looks through parentheses (`f` sees a `paren` node but not the expression
 in it), visits the value of a `sizeof` but not its unevaluated operand,
 and the operand of a variable length array's `sizeof` only when it is
 evaluated. `foldSrcE` is the source traversal. -/
-partial def foldE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (e : Expr) : σ :=
+@[specialize] partial def foldE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (e : Expr) : σ :=
   let acc := f acc e
   let r := foldE f g
   match e.node with
-  | .paren x | .sizeofExpr _ x => r acc x
+  | .paren x _ | .sizeofExpr _ x => r acc x
   | .vlaSizeofExpr x sz ev => r (if ev then r acc x else acc) sz
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => acc
@@ -173,11 +173,11 @@ partial def foldE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) 
   | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ => r (r acc a) b
   | .atomicCompareExchange a b d .. => r (r (r acc a) b) d
 
-partial def foldI {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) : InitStep → σ
+@[specialize] partial def foldI {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) : InitStep → σ
   | .store _ v => foldE f g acc v
   | _ => acc
 
-partial def foldS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (s : Stmt) : σ :=
+@[specialize] partial def foldS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (s : Stmt) : σ :=
   let acc := g acc s
   let e := foldE f g
   let st := foldS f g
@@ -205,7 +205,7 @@ end
 mutual
 /-- Fold `f` over every expression and `g` over every statement in `e` as
 written, outermost first: the source traversal, for readers of the
-source (spans, typedef names). Each `paren` node and the expression in it
+source (spans, typedef names). Each `paren` node (a run of parentheses) and the expression in it
 are visited, and the operand of `sizeof` (`sizeofExpr`, `vlaSizeofExpr`),
 but not the value or size that typing computed for it. `foldE` is the
 evaluation traversal. -/
@@ -213,7 +213,7 @@ partial def foldSrcE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → �
   let acc := f acc e
   let r := foldSrcE f g
   match e.rawNode with
-  | .paren x | .sizeofExpr x _ | .vlaSizeofExpr x _ _ => r acc x
+  | .paren x _ | .sizeofExpr x _ | .vlaSizeofExpr x _ _ => r acc x
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => acc
   | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
@@ -267,6 +267,26 @@ end
 
 
 
+/-- Whether every expression directly in `n` has a span, so that
+`fillN` would give `n` itself (a statement expression or a compound
+literal: never, `fillN` fills their statements and steps). -/
+def ExprNode.operandsSpanned : ExprNode → Bool
+  | .paren e _ | .conv _ e _ _ | .vlaSizeof _ e | .unary _ _ e | .logNot e | .deref e _ | .addrOf e
+  | .member e _ _ | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _
+  | .vaArg e | .atomicLoad e _ _ => e.span != {}
+  | .sizeofExpr a b | .vlaSizeofExpr a b _ | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _
+  | .ptrDiff a b _ | .logAnd a b | .logOr a b | .comma a b | .assign a b
+  | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
+  | .vmPtrIncDec _ _ a b | .vlaBoundExpr _ a b | .atomicStore a b _ _ | .atomicExchange a b _ _
+  | .atomicRMW _ a b _ _ => a.span != {} && b.span != {}
+  | .vmPtrAdd a b c _ | .vmPtrDiff a b c | .cond a b c | .vmPtrCompoundAssign a b c _
+  | .atomicCompareExchange a b c .. => a.span != {} && b.span != {} && c.span != {}
+  | .call fn args _ => fn.span != {} && args.all (·.span != {})
+  | .builtin _ args _ _ => args.all (·.span != {})
+  | .var _ | .stringLit _ | .intConst _ | .floatConst _ | .complexConst .. | .sizeofType ..
+  | .alignofType .. | .atomicFence _ | .atomicSignalFence _ => true
+  | .compoundLit .. | .stmtExpr .. => false
+
 mutual
 /-- `e` with the span `sp` if it has none (it was made by the elaborator,
 not written: an implicit conversion, an expansion's temporary), and so
@@ -279,7 +299,7 @@ partial def fillE (sp : Span) (e : Expr) : Expr :=
   | .mk n t c l _ => .mk (fillN sp n) t c l sp
 
 partial def fillN (sp : Span) : ExprNode → ExprNode
-  | .paren e => .paren (fillE sp e)
+  | .paren e ls => .paren (fillE sp e) ls
   | .sizeofExpr o v => .sizeofExpr (fillE sp o) (fillE sp v)
   | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (fillE sp o) (fillE sp sz) ev
   | n@(.var _) | n@(.stringLit _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst ..)

@@ -45,7 +45,10 @@ def wSpan (s : Span) : EncM Unit := do
 def decSpan (j : Json) : DecM Span := do
   let a ← decArr j
   if h : a.size = 2 then
-    return { first := ← within "[0]" (decNat a[0]), last := ← within "[1]" (decNat a[1]) }
+    let first ← within "[0]" (decNat a[0])
+    let last ← within "[1]" (decNat a[1])
+    unless first < 2 ^ 32 && last < 2 ^ 32 do fail "a token index of a span is below 2^32"
+    return Span.ofPair first last
   else fail s!"expected a span [first, last], found an array of {a.size} elements"
 
 /-- The constructor name of a node. -/
@@ -78,7 +81,9 @@ partial def wExpr : Expr → EncM Unit
     | _ => pure ()
     kindObj (nodeKind node); key "type"; typeRef ty; key "cat"; wEnum cat; key "loc"; wPos loc
     key "span"; wSpan sp
-    wNode node
+    match node with
+    | .paren x inner => do key "e"; wExpr (x.nestParens sp inner)
+    | _ => wNode node
     close
 
 /-- The fields of a node. -/
@@ -90,7 +95,7 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   let fenv (v : Bool) : EncM Unit := if v then bool "fenvAccess" true else pure ()
   let buffer (v : Bool) : EncM Unit := if v then bool "buffer" true else pure ()
   match n with
-  | .paren x => e "e" x
+  | .paren x _ => e "e" x
   | .sizeofExpr o v => do e "operand" o; e "value" v
   | .vlaSizeofExpr o sz ev => do e "operand" o; e "size" sz; bool "evaluate" ev
   | .var v => do key "v"; wVarRef v
@@ -361,7 +366,18 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
   let fenv : DecM Bool := fldD fs "fenvAccess" false decBool
   let ord (key : String) : DecM MemOrder := fld fs key (decEnum "memory order")
   match k with
-  | "paren" => return .paren (← e "e")
+  | "paren" =>
+    -- A run of parentheses is one node (`ExprNode.paren`): a pair directly
+    -- inside this one, with its type, category and position, joins it.
+    let x ← e "e"
+    let span ← fld fs "span" decSpan
+    match x with
+    | .mk (.paren y inner) t c l s0 =>
+      if s0.first == span.first + 1 && s0.last + 1 == span.last && t == ty &&
+          c == (← fld fs "cat" (decEnum "value category")) && l == (← fld fs "loc" decPos) then
+        return .paren y (inner + 1)
+      else return .paren x 0
+    | _ => return .paren x 0
   | "sizeofExpr" => return .sizeofExpr (← e "operand") (← e "value")
   | "vlaSizeofExpr" => return .vlaSizeofExpr (← e "operand") (← e "size") (← bool "evaluate")
   | "var" => return .var (← fld fs "v" decVarRef)

@@ -299,7 +299,7 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
       if let .bitField _ c i := e.node then
         let s ← get
         if let some ot := (s.composites[c]?.bind (·.members[i]?)).bind (bitFieldOwnType s) then
-          let v? : Option Int := match namedConstant s e.toAstConst with
+          let v? : Option Int := match namedConstantT s e with
             | some (.scalar (.mk (.intConst v) _ _ _)) => some v
             | some .zero => some 0
             | _ => none
@@ -307,7 +307,7 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
             return mkE (.intConst v) (if ot == ty then vt else .ofType ot) .rvalue e.loc
       if (ty.isArithmetic || ty matches .nullptr) && !(e.node matches .bitField ..) then
         let s ← get
-        let n? : Option ExprNode := match namedConstant s e.toAstConst with
+        let n? : Option ExprNode := match namedConstantT s e with
           | some (.scalar (.mk n@(.intConst _) _ _ _))
           | some (.scalar (.mk n@(.floatConst _) _ _ _))
           | some (.scalar (.mk n@(.complexConst ..) _ _ _)) => some (TypedSource.ExprNode.ofAst n)

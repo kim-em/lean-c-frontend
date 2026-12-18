@@ -129,7 +129,13 @@ def withBounds (x : ElabM α) : ElabM (α × Array (String × AExpr × SrcPos)) 
 
 
 /-- The span of the tokens of `l`. -/
-def spanOf (l : Syntax.Loc) : TypedSource.Span := { first := l.first, last := l.last }
+def spanOf (l : Syntax.Loc) : TypedSource.Span := .ofPair l.first l.last
+
+/-- The expression inside the parentheses directly around `e`, and how
+many pairs they are, after `n`. -/
+def parenRun : Syntax.Expr → Nat → Syntax.Expr × Nat
+  | .paren _ x, n => parenRun x (n + 1)
+  | e, n => (e, n)
 
 /-- `e`, elaborated from the expression inside the parentheses of
 `written`, with those parentheses (`paren` nodes and their spans), and the
@@ -445,12 +451,18 @@ which only group: `(e)` is `e`, as a value, an lvalue, a function
 designator and a null pointer constant (`TypedSource.Expr.node` looks
 through them). -/
 partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
-  let sp := spanOf e.loc
   match e with
-  | .paren _ x => return (← elabRaw x).paren sp
+  | .paren l x =>
+    -- A run of parentheses at once: one `paren` node (each pair is one
+    -- token either side of the one outside it).
+    let (x, inner) := parenRun x 0
+    let x ← elabRaw x
+    return .mk (.paren x inner) x.ty x.cat x.loc (spanOf l)
   | .extension _ x => elabRaw x
   | _ => match ← elabRawNode e with
-    | .mk n t c l _ => return .mk (TypedSource.fillN sp n) t c l sp
+    | .mk n t c l _ =>
+      let sp := spanOf e.loc
+      return .mk (if n.operandsSpanned then n else TypedSource.fillN sp n) t c l sp
 
 /-- `elabRaw`, but for parentheses and `__extension__`. -/
 partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do

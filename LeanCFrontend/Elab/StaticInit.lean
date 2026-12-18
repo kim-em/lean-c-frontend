@@ -75,7 +75,7 @@ expression. -/
 partial def hasSideEffects (e : AExpr) : Bool :=
   e.ty.quals.volatile ||
   match e.node with
-  | .paren x | .sizeofExpr _ x => hasSideEffects x
+  | .paren x _ | .sizeofExpr _ x => hasSideEffects x
   | .vlaSizeofExpr x sz ev => (ev && hasSideEffects x) || hasSideEffects sz
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => false
@@ -478,7 +478,7 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
       let (im, _) := (← evalArith s y).toCpx f
       return .cpx re im
     | .conv .lvalue x _ _ =>
-      match namedConstant s x.toAstConst with
+      match namedConstantT s x with
       | some (.scalar v) => return ← evalArith s (.ofAst v)
       | some .zero => return .cpx (.zero f) (.zero f)
       | _ => notC "an object's value"
@@ -531,7 +531,7 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
   | .conv .lvalue x _ _ =>
     if let .complexPart imag y := x.node then
       -- A part of a `constexpr` complex object.
-      match namedConstant s y.toAstConst, ← fmtOf e.ty.ty with
+      match namedConstantT s y, ← fmtOf e.ty.ty with
       | some (.scalar v), _ =>
         match ← evalArith s (.ofAst v) with
         | .cpx re im => return .flt (if imag then im else re)
@@ -539,7 +539,7 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
       | some .zero, some f => return .flt (.zero f)
       | _, _ => notC "an object's value"
     else
-    match namedConstant s x.toAstConst, ← fmtOf e.ty.ty with
+    match namedConstantT s x, ← fmtOf e.ty.ty with
     | some (.scalar v), _ => evalArith s (.ofAst v)
     | some .zero, some f => return .flt (.zero f)
     | some .zero, none => if e.ty.ty.isInteger then return .int 0 else notC "an object's value"
@@ -692,7 +692,7 @@ partial def ptrConstP (s : State) (e : AExpr) : PEval PtrConst :=
   -- A named constant: a `constexpr` pointer object or member (C23 6.6p7),
   -- which is null.
   | .conv .lvalue x _ _ =>
-    match namedConstant s x.toAstConst with
+    match namedConstantT s x with
     | some (.scalar v) => ptrConstP s (.ofAst v)
     | some .zero => pure (.int 0)
     | _ => failure
@@ -780,7 +780,7 @@ partial def foldPtrConds (s : State) (e : AExpr) : AExpr :=
   | .addrOf x => re (.addrOf (foldLvalue x))
   | .conv .intToPointer x c fa => re (.conv .intToPointer (int x) c fa)
   | .conv .lvalue x _ _ =>
-    match namedConstant s x.toAstConst with
+    match namedConstantT s x with
     | some (.scalar v) => foldPtrConds s (.ofAst v)
     | some .zero => re (.conv .nullToPointer (.mk (.intConst 0) (.ofType (.int .int)) .rvalue e.loc e.span) false false)
     | _ => e

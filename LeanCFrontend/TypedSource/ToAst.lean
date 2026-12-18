@@ -33,7 +33,7 @@ mutual
 
 /-- The AST expression of a typed expression. -/
 def Expr.toAst : Expr → Ast.Expr
-  | .mk (.paren x) _ _ _ _ => x.toAst
+  | .mk (.paren x _) _ _ _ _ => x.toAst
   | .mk (.sizeofExpr _ v) _ _ _ _ => v.toAst
   | .mk (.vlaSizeofExpr x sz ev) ty _ loc _ => lowerVlaSizeof x.toAst sz.toAst ev ty loc
   | .mk n ty cat loc _ => .mk n.toAst ty cat loc
@@ -41,7 +41,7 @@ def Expr.toAst : Expr → Ast.Expr
 /-- The AST node of a typed node (other than `paren`, which `Expr.toAst`
 removes: here, the node of the expression inside it). -/
 def ExprNode.toAst : ExprNode → Ast.ExprNode
-  | .paren x => x.toAst.node
+  | .paren x _ => x.toAst.node
   | .sizeofExpr _ v => v.toAst.node
   -- (`Expr.toAst` lowers it with the node's type and position, which are
   -- the size's.)
@@ -237,13 +237,13 @@ constructor alone. -/
 
 mutual
 partial def Expr.toAstConst : Expr → Ast.Expr
-  | .mk (.paren x) _ _ _ _ => x.toAstConst
+  | .mk (.paren x _) _ _ _ _ => x.toAstConst
   | .mk (.sizeofExpr _ v) _ _ _ _ => v.toAstConst
   | .mk (.vlaSizeofExpr x sz ev) ty _ loc _ => lowerVlaSizeof x.toAstConst sz.toAstConst ev ty loc
   | .mk n ty cat loc _ => .mk n.toAstConst ty cat loc
 
 partial def ExprNode.toAstConst : ExprNode → Ast.ExprNode
-  | .paren x => x.toAstConst.node
+  | .paren x _ => x.toAstConst.node
   | .sizeofExpr _ v => v.toAstConst.node
   | .vlaSizeofExpr x sz ev => (lowerVlaSizeof x.toAstConst sz.toAstConst ev sz.ty sz.loc).node
   | .var v => .var v

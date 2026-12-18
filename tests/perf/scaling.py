@@ -756,7 +756,7 @@ def gen_nested_subscripts(n):
     """40 functions, each returning n nested subscripts `a[a[...a[x]...]]`:
     each subscript's lvalue conversion asks whether its operand is a named
     constant, which must look at the operand's root only, not lower the
-    whole operand again (`TypedSource.Expr.toAstConst`; the milestone 18
+    whole operand again (`Elab.namedConstantT`; the milestone 18
     review)."""
     out = []
     for k in range(40):

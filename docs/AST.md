@@ -4462,8 +4462,14 @@ constructors, with the same fields and meaning, and in addition:
   expression with no source is the `return 0` that ends `main`, whose
   span is `[0, 0]` (no expression is the first token of a translation
   unit alone);
-- `paren (e)`: parentheses as written, with the span from `(` to `)`.
-  Its type, category and position are `e`'s;
+- `paren (e inner)`: parentheses as written, with the span from `(` to `)`.
+  Its type, category and position are `e`'s. Directly nested pairs
+  (`((e))`, each pair's first and last token right inside the next's) are
+  one node: `inner` is the number of pairs inside the outermost, the
+  `i`-th of which has the span `[first + i, last - i]`, so a chain of
+  parentheses costs one node, and `Expr.node` looks through it in one
+  step. Spans are packed in one number (`Span.ofPair`; token indices
+  below 2^32);
 - `sizeofExpr (operand value)`: `sizeof` of an expression, with the
   operand as written (typed, not evaluated) and `value`, the AST
   expression `sizeof` gives (`sizeofType`, or `vlaSizeof` with the
@@ -4534,8 +4540,10 @@ which `tests/json/run.sh` checks is up to date):
 - `format` is `"cfrontend/typed-source"` (version 1, not frozen, as the
   AST's), and an AST decoder refuses the document, as the typed decoder
   refuses an AST document (`json.format`);
-- every expression has `span`, `[first, last]`, after `loc`;
-- the kinds `paren` (member `e`), `sizeofExpr` (members `operand` and
+- every expression has `span`, `[first, last]`, after `loc`
+  (indices below 2^32);
+- the kinds `paren` (member `e`; a run of directly nested pairs is
+  written as one `paren` per pair, and read back as one node), `sizeofExpr` (members `operand` and
   `value`) and `vlaSizeofExpr` (members `operand`, `size` and `evaluate`);
 - `globalInits` and `sharedGlobalInits`, before `earlyAtomics`, when some
   object has a typed static initialiser: an array aligned with `globals`

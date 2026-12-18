@@ -76,7 +76,7 @@ partial def markE : Expr → Expr
   | .mk n ty cat loc sp => .mk (flagNode ty (markN n)) ty cat loc sp
 
 partial def markN : ExprNode → ExprNode
-  | .paren e => .paren (markE e)
+  | .paren e ls => .paren (markE e) ls
   | .sizeofExpr o v => .sizeofExpr o (markE v)
   | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (if ev then markE o else o) (markE sz) ev
   | n@(.var _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst _ _) | n@(.stringLit _)
@@ -179,7 +179,7 @@ partial def exprM {m : Type → Type} [Monad m] (g : Array Stmt → m (Array Stm
   | .mk n ty cat loc sp => return .mk (← nodeM g ob n) ty cat loc sp
 where
   nodeM (g : Array Stmt → m (Array Stmt)) (ob : String → m Unit) : ExprNode → m ExprNode
-    | .paren e => return .paren (← exprM g ob e)
+    | .paren e ls => return .paren (← exprM g ob e) ls
     | .sizeofExpr o v => return .sizeofExpr o (← exprM g ob v)
     | .vlaSizeofExpr o sz ev => do
       let o ← if ev then exprM g ob o else pure o
