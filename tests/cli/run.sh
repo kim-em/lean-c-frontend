@@ -1194,5 +1194,23 @@ if command -v "${GCC:-gcc}" > /dev/null; then
   else fail=1; echo "FAIL FENV_ACCESS through --emit=c"; cat err.txt; fi
 fi
 
+# A pragma's U+0001 characters (its text is printed as it is) survive the
+# --emit=c round trip of a program with generated type names (#258), whose
+# placeholders are delimited by U+0001: the output keeps them, elaborates to
+# the same declarations and bodies, and is a fixed point.
+{ printf 'typedef int T0;\n'
+  for i in 1 2 3 4 5 6 7 8 9 10 11; do printf 'typedef T%d (*T%d)(T%d);\n' $((i - 1)) $i $((i - 1)); done
+  printf 'T11 g;\nvoid f(void) {\n#pragma foo "a\001b\001c"\n}\n#pragma bar "x\001y"\n'; } > ctl-pragma.c
+ok=1; : > err.txt
+"$BIN" -w --emit=c ctl-pragma.c > ctl-out.c 2>> err.txt || ok=0
+grep -q '__lcf_t1' ctl-out.c || { ok=0; echo "no generated type names" >> err.txt; }
+[ "$(grep -c "$(printf '\001')" ctl-out.c)" = 2 ] || { ok=0; echo "the U+0001 lines are not kept" >> err.txt; }
+"$BIN" -w --emit=decls ctl-pragma.c > ctl-a.txt 2>> err.txt || ok=0
+"$BIN" -w --emit=decls ctl-out.c > ctl-b.txt 2>> err.txt || ok=0
+cmp -s ctl-a.txt ctl-b.txt || { ok=0; echo "--emit=decls differs after the round trip" >> err.txt; }
+"$BIN" -w --emit=c ctl-out.c 2>> err.txt | cmp -s - ctl-out.c || { ok=0; echo "not a fixed point" >> err.txt; }
+if [ $ok = 1 ]; then pass=$((pass+1))
+else fail=1; echo "FAIL pragma U+0001 with generated type names"; cat -v err.txt; fi
+
 echo "$pass CLI checks passed"
 exit $fail

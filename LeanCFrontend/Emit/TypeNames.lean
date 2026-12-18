@@ -22,12 +22,13 @@ components (`docs/AST.md`, *Generated type names*):
   type of at most `limit` nodes is never named, nor is anything in it, so
   the output for every program without larger types is what it was before
   names were generated;
-- two types get the same name when they print the same: their *class* is a
-  128-bit hash (`Info.h1`, `Info.h2`) of exactly what the printer prints,
+- two types get the same name exactly when they print the same (`peC`),
   without the typedef names the types were written with or the alignments
   of aligned typedefs, with the qualifiers of an array on its elements (as
   both printers print them), and, for `--emit=decls`, variable length
-  array bounds as `*`.
+  array bounds as `*`. A 128-bit hash of what is printed (`Info.h1`,
+  `Info.h2`, `Info.classHex`) finds the candidates, and the printers check
+  each (`samePrint`) before giving its name.
 
 `infoC` is the specification, by structural recursion (exponential on such
 types). `query` computes it through a memo of the nodes it has met, keyed
@@ -35,7 +36,10 @@ by their address in memory (`withPtrAddr`) and the qualifiers they are
 met with, with an explicit stack, as `TypeMemo.walk` does, so that a type
 as deep as a long chain of pointers does not use the native stack. The
 memo is a `Squash` of a memo whose entries are correct, so that `query`'s
-result does not depend on the addresses (`query_eq`).
+result does not depend on the addresses (`query_eq`). `samePrint` decides
+`peC` in the same way, through a memo of pairs of nodes, so that two
+equal types built separately are compared in time linear in their size in
+memory.
 -/
 
 namespace LeanCFrontend.Emit.TypeNames
@@ -106,14 +110,29 @@ def node (k1 k2 : UInt64) (vmHere atHere : Bool) (kids : List Info) : Info :=
 array it is the element of (`extra`). -/
 @[inline] def qv (q extra : Quals) : Quals := (q.union extra).cvr
 
+/-- What a type is printed for: `--emit=c`; `--emit=decls`, which prints
+the qualifiers of a function type and every variable length array bound as
+`*`; and `--emit=decls`'s sorting keys (`Emit.Normal.shallowKey`), which are
+`decls` without the numbers of the composites and enums (those of the
+program's tables, which elaborating `--emit=c`'s output may renumber). -/
+inductive Mode where
+  | c | decls | key
+  deriving DecidableEq, Inhabited
+
+/-- Whether variable length array bounds print as `*` and function types
+with their qualifiers. -/
+@[inline] def Mode.normal : Mode → Bool
+  | .c => false
+  | _ => true
+
 /-- The key of a node, without its components: what the printer prints at
-it. `--emit=c` (`normal` false) prints no qualifiers on a function type, and
+it. `--emit=c` (`m` false) prints no qualifiers on a function type, and
 variable length array bounds by name; `--emit=decls` prints the qualifiers
 of a function type, and every variable length array bound as `*`. -/
-def nodeKey (normal : Bool) : CType → Quals → UInt64
+def nodeKey (m : Mode) : CType → Quals → UInt64
   | .void, q => mixHash 1 (qbits q)
   | .int k, q => mixHash (mixHash 2 (hash k)) (qbits q)
-  | .enum i, q => mixHash (mixHash 3 (hash i)) (qbits q)
+  | .enum i, q => mixHash (mixHash 3 (if m = .key then 0 else hash i)) (qbits q)
   | .float k, q => mixHash (mixHash 4 (hash k)) (qbits q)
   | .complex k, q => mixHash (mixHash 5 (hash k)) (qbits q)
   | .pointer _, q => mixHash 6 (qbits q)
@@ -121,11 +140,11 @@ def nodeKey (normal : Bool) : CType → Quals → UInt64
     mixHash 7 (match n with
       | .fixed k => mixHash 1 (hash k)
       | .incomplete => 2
-      | .variable b => if normal then 3 else mixHash 4 (hash b)
+      | .variable b => if m.normal then 3 else mixHash 4 (hash b)
       | .unspecified => 3)
   | .function (.mk _ _ v p), q =>
-    mixHash (mixHash (mixHash 8 (hash v)) (hash p)) (if normal then qbits q else 0)
-  | .composite i, q => mixHash (mixHash 9 (hash i)) (qbits q)
+    mixHash (mixHash (mixHash 8 (hash v)) (hash p)) (if m.normal then qbits q else 0)
+  | .composite i, q => mixHash (mixHash 9 (if m = .key then 0 else hash i)) (qbits q)
   | .nullptr, q => mixHash 10 (qbits q)
   | .atomic _ s a, q => mixHash (mixHash (mixHash 11 (hash s)) (hash a)) (qbits q)
 
@@ -150,39 +169,39 @@ def kids : CType → Quals → List (CType × Quals)
 mutual
 /-- The specification: a type met with the qualifiers `qs` (its own, and
 those of the arrays it is the element of). -/
-def infoC (normal : Bool) : CType → Quals → Info
-  | .pointer p, qs => node (nodeKey normal (.pointer p) qs) (nodeKey normal (.pointer p) qs * 31) false false
-      [infoQ normal p {}]
-  | .array e n, qs => node (nodeKey normal (.array e n) qs) (nodeKey normal (.array e n) qs * 31)
-      (vmHere (.array e n)) false [infoQ normal e qs]
-  | .function f, qs => infoF normal f qs
-  | .atomic b s a, qs => node (nodeKey normal (.atomic b s a) qs) (nodeKey normal (.atomic b s a) qs * 31)
-      false true [infoC normal b {}]
-  | c, qs => node (nodeKey normal c qs) (nodeKey normal c qs * 31) false false []
+def infoC (m : Mode) : CType → Quals → Info
+  | .pointer p, qs => node (nodeKey m (.pointer p) qs) (nodeKey m (.pointer p) qs * 31) false false
+      [infoQ m p {}]
+  | .array e n, qs => node (nodeKey m (.array e n) qs) (nodeKey m (.array e n) qs * 31)
+      (vmHere (.array e n)) false [infoQ m e qs]
+  | .function f, qs => infoF m f qs
+  | .atomic b s a, qs => node (nodeKey m (.atomic b s a) qs) (nodeKey m (.atomic b s a) qs * 31)
+      false true [infoC m b {}]
+  | c, qs => node (nodeKey m c qs) (nodeKey m c qs * 31) false false []
 termination_by structural c => c
-def infoQ (normal : Bool) : QualType → Quals → Info
-  | .mk t q _, extra => infoC normal t (qv q extra)
+def infoQ (m : Mode) : QualType → Quals → Info
+  | .mk t q _, extra => infoC m t (qv q extra)
 termination_by structural q => q
-def infoF (normal : Bool) : FunType → Quals → Info
+def infoF (m : Mode) : FunType → Quals → Info
   | .mk r ps v p, qs =>
-    node (nodeKey normal (.function (.mk r ps v p)) qs) (nodeKey normal (.function (.mk r ps v p)) qs * 31)
-      false false (infoQ normal r {} :: infoL normal ps)
+    node (nodeKey m (.function (.mk r ps v p)) qs) (nodeKey m (.function (.mk r ps v p)) qs * 31)
+      false false (infoQ m r {} :: infoL m ps)
 termination_by structural f => f
-def infoL (normal : Bool) : List QualType → List Info
+def infoL (m : Mode) : List QualType → List Info
   | [] => []
-  | p :: ps => infoQ normal p {} :: infoL normal ps
+  | p :: ps => infoQ m p {} :: infoL m ps
 termination_by structural l => l
 end
 
-theorem infoL_eq (normal : Bool) : ∀ ps : List QualType,
-    infoL normal ps = ps.map fun p => infoC normal p.ty (qv p.quals {})
+theorem infoL_eq (m : Mode) : ∀ ps : List QualType,
+    infoL m ps = ps.map fun p => infoC m p.ty (qv p.quals {})
   | [] => by simp [infoL]
-  | .mk t q w :: ps => by simp [infoL, infoQ, infoL_eq normal ps, QualType.ty, QualType.quals]
+  | .mk t q w :: ps => by simp [infoL, infoQ, infoL_eq m ps, QualType.ty, QualType.quals]
 
 /-- A node from its components (`kids`): every node is one. -/
-theorem infoC_eq (normal : Bool) (c : CType) (qs : Quals) :
-    infoC normal c qs = node (nodeKey normal c qs) (nodeKey normal c qs * 31) (vmHere c)
-      (atHere c) ((kids c qs).map fun d => infoC normal d.1 d.2) := by
+theorem infoC_eq (m : Mode) (c : CType) (qs : Quals) :
+    infoC m c qs = node (nodeKey m c qs) (nodeKey m c qs * 31) (vmHere c)
+      (atHere c) ((kids c qs).map fun d => infoC m d.1 d.2) := by
   cases c with
   | pointer p => obtain ⟨t, q, w⟩ := p; simp [infoC, infoQ, kids, vmHere, atHere]
   | array e n =>
@@ -213,15 +232,15 @@ def Raw.get (M : Raw) (k : UInt64) (c : CType) (qs : Quals) : Option Info :=
   | none => none
 
 /-- A memo whose entries are correct. -/
-def Memo (normal : Bool) :=
-  { M : Raw // ∀ (k : UInt64) (e : CType × Quals × Info), M.m[k]? = some e → e.2.2 = infoC normal e.1 e.2.1 }
+def Memo (m : Mode) :=
+  { M : Raw // ∀ (k : UInt64) (e : CType × Quals × Info), M.m[k]? = some e → e.2.2 = infoC m e.1 e.2.1 }
 
-def Memo.empty (normal : Bool) : Memo normal := ⟨{}, fun k e he => by simp at he⟩
+def Memo.empty (m : Mode) : Memo m := ⟨{}, fun k e he => by simp at he⟩
 
-instance (normal : Bool) : Inhabited (Squash (Memo normal)) := ⟨Squash.mk (Memo.empty normal)⟩
+instance (m : Mode) : Inhabited (Squash (Memo m)) := ⟨Squash.mk (Memo.empty m)⟩
 
-theorem Memo.get_eq {normal : Bool} (M : Memo normal) {k : UInt64} {c : CType} {qs : Quals} {i : Info}
-    (h : M.1.get k c qs = some i) : i = infoC normal c qs := by
+theorem Memo.get_eq {m : Mode} (M : Memo m) {k : UInt64} {c : CType} {qs : Quals} {i : Info}
+    (h : M.1.get k c qs = some i) : i = infoC m c qs := by
   simp only [Raw.get] at h
   split at h
   next e he =>
@@ -233,8 +252,8 @@ theorem Memo.get_eq {normal : Bool} (M : Memo normal) {k : UInt64} {c : CType} {
     next => simp at h
   next => simp at h
 
-def Memo.set {normal : Bool} (M : Memo normal) (k : UInt64) (c : CType) (qs : Quals) (i : Info)
-    (h : i = infoC normal c qs) : Memo normal :=
+def Memo.set {m : Mode} (M : Memo m) (k : UInt64) (c : CType) (qs : Quals) (i : Info)
+    (h : i = infoC m c qs) : Memo m :=
   ⟨⟨M.1.m.insert k (c, qs, i)⟩, fun k' e he => by
     simp only [Std.HashMap.getElem?_insert] at he
     split at he
@@ -253,8 +272,8 @@ are aligned to 8 bytes, so the low bits hold the qualifiers. -/
 /-- `infoC`, from the memo when it has the node (and otherwise computed
 directly: for the nodes without components, and as the fallback the
 proofs need for the others, which the walk does not take). -/
-def Memo.lookup {normal : Bool} (M : Memo normal) (c : CType) (qs : Quals) :
-    { i : Info // i = infoC normal c qs } :=
+def Memo.lookup {m : Mode} (M : Memo m) (c : CType) (qs : Quals) :
+    { i : Info // i = infoC m c qs } :=
   if leaf c then ⟨_, rfl⟩
   else withPtrAddr c (fun u =>
     match h : M.1.get (key u qs) c qs with
@@ -263,8 +282,8 @@ def Memo.lookup {normal : Bool} (M : Memo normal) (c : CType) (qs : Quals) :
     (fun _ _ => Subsingleton.elim _ _)
 
 /-- What `query` returns. -/
-abbrev Res (normal : Bool) (c : CType) (qs : Quals) :=
-  Squash (Memo normal) × { i : Info // i = infoC normal c qs }
+abbrev Res (m : Mode) (c : CType) (qs : Quals) :=
+  Squash (Memo m) × { i : Info // i = infoC m c qs }
 
 /-- A step of the walk: compute a node's components, then the node. -/
 inductive Item where
@@ -280,8 +299,8 @@ def pushEnters : List (CType × Quals) → List Item → List Item
 skipped, and otherwise its components are entered before its exit; at
 `exit`, its components are in the memo (or are leaves), and the node is
 computed from them and added. -/
-partial def walk {normal : Bool} (c0 : CType) (qs0 : Quals) (M : Memo normal) :
-    List Item → Res normal c0 qs0
+partial def walk {m : Mode} (c0 : CType) (qs0 : Quals) (M : Memo m) :
+    List Item → Res m c0 qs0
   | [] => (Squash.mk M, M.lookup c0 qs0)
   | .enter d dq :: S =>
     if leaf d then walk c0 qs0 M S
@@ -291,20 +310,249 @@ partial def walk {normal : Bool} (c0 : CType) (qs0 : Quals) (M : Memo normal) :
       (fun _ _ => Subsingleton.elim _ _)
   | .exit d dq :: S =>
     let ks := (kids d dq).map fun x => (M.lookup x.1 x.2).1
-    have hks : ks = (kids d dq).map fun x => infoC normal x.1 x.2 :=
+    have hks : ks = (kids d dq).map fun x => infoC m x.1 x.2 :=
       List.map_congr_left fun x _ => (M.lookup x.1 x.2).2
-    let i := node (nodeKey normal d dq) (nodeKey normal d dq * 31) (vmHere d) (atHere d) ks
-    have hi : i = infoC normal d dq := by rw [infoC_eq, ← hks]
+    let i := node (nodeKey m d dq) (nodeKey m d dq * 31) (vmHere d) (atHere d) ks
+    have hi : i = infoC m d dq := by rw [infoC_eq, ← hks]
     withPtrAddr d (fun u => walk c0 qs0 (M.set (key u dq) d dq i hi) S)
       (fun _ _ => Subsingleton.elim _ _)
 
-/-- `infoC normal c qs`, and the memo with `c` and the nodes below it. -/
-def query {normal : Bool} (S : Squash (Memo normal)) (c : CType) (qs : Quals) : Res normal c qs :=
+/-- `infoC m c qs`, and the memo with `c` and the nodes below it. -/
+def query {m : Mode} (S : Squash (Memo m)) (c : CType) (qs : Quals) : Res m c qs :=
   if leaf c then (S, ⟨_, rfl⟩)
   else Squash.lift S fun M => walk c qs M [.enter c qs]
 
-theorem query_eq {normal : Bool} (S : Squash (Memo normal)) (c : CType) (qs : Quals) :
-    (query S c qs).2.1 = infoC normal c qs := (query S c qs).2.2
+theorem query_eq {m : Mode} (S : Squash (Memo m)) (c : CType) (qs : Quals) :
+    (query S c qs).2.1 = infoC m c qs := (query S c qs).2.2
+
+/-! ## Printing the same
+
+The class (`Info.classHex`) is a hash: two types that print differently
+may have the same. A class is given to a type, then, only after checking
+that it prints as the type the class was first given to (`samePrint`). -/
+
+/-- Whether two array lengths print the same. -/
+def lenEq (normal : Bool) : ArrayLen → ArrayLen → Bool
+  | .fixed a, .fixed b => a == b
+  | .incomplete, .incomplete => true
+  | .variable a, .variable b => normal || a == b
+  | .variable _, .unspecified | .unspecified, .variable _ => normal
+  | .unspecified, .unspecified => true
+  | _, _ => false
+
+theorem lenEq_refl (normal : Bool) : ∀ n : ArrayLen, lenEq normal n n = true
+  | .fixed _ | .incomplete | .variable _ | .unspecified => by simp [lenEq]
+
+mutual
+/-- The specification: whether `a` met with the qualifiers `qa` prints as
+`b` met with `qb` (`normal` for `--emit=decls`). By structural recursion:
+exponential on types shared in memory. -/
+def peC (normal : Bool) : CType → Quals → CType → Quals → Bool
+  | .pointer x, qa, .pointer y, qb => qbits qa == qbits qb && peQ normal x {} y {}
+  | .array x n, qa, .array y n', qb => lenEq normal n n' && peQ normal x qa y qb
+  | .function f, qa, .function g, qb => peF normal f qa g qb
+  | .atomic x s a, qa, .atomic y s' a', qb =>
+    s == s' && a == a' && qbits qa == qbits qb && peC normal x {} y {}
+  | a, qa, b, qb => leaf a && CType.same a b && qbits qa == qbits qb
+termination_by structural a => a
+def peQ (normal : Bool) : QualType → Quals → QualType → Quals → Bool
+  | .mk t q _, ea, .mk t' q' _, eb => peC normal t (qv q ea) t' (qv q' eb)
+termination_by structural a => a
+def peF (normal : Bool) : FunType → Quals → FunType → Quals → Bool
+  | .mk r ps v p, qa, .mk r' ps' v' p', qb =>
+    v == v' && p == p' && (!normal || qbits qa == qbits qb) && peQ normal r {} r' {} && peL normal ps ps'
+termination_by structural f => f
+def peL (normal : Bool) : List QualType → List QualType → Bool
+  | [], [] => true
+  | a :: as, b :: bs => peQ normal a {} b {} && peL normal as bs
+  | _, _ => false
+termination_by structural l => l
+end
+
+mutual
+theorem peC_refl (normal : Bool) : ∀ (t : CType) (q : Quals), peC normal t q t q = true
+  | .pointer a, _ => by simp [peC, peQ_refl normal a]
+  | .array a n, _ => by simp [peC, peQ_refl normal a, lenEq_refl]
+  | .function f, _ => by simp [peC, peF_refl normal f]
+  | .atomic a _ _, _ => by simp [peC, peC_refl normal a]
+  | .void, _ | .int _, _ | .enum _, _ | .float _, _ | .complex _, _ | .composite _, _ | .nullptr, _ => by
+    simp [peC, leaf, TypeMemo.isLeaf, CType.same_refl]
+theorem peQ_refl (normal : Bool) : ∀ (a : QualType) (e : Quals), peQ normal a e a e = true
+  | .mk t _ _, _ => by simp [peQ, peC_refl normal t]
+theorem peF_refl (normal : Bool) : ∀ (f : FunType) (q : Quals), peF normal f q f q = true
+  | .mk r ps _ _, _ => by simp [peF, peQ_refl normal r, peL_refl normal ps]
+theorem peL_refl (normal : Bool) : ∀ l : List QualType, peL normal l l = true
+  | [] => by simp [peL]
+  | a :: as => by simp [peL, peQ_refl normal a, peL_refl normal as]
+end
+
+/-- Whether two nodes print the same, but for their components. -/
+def localEq (normal : Bool) : CType → Quals → CType → Quals → Bool
+  | .pointer _, qa, .pointer _, qb => qbits qa == qbits qb
+  | .array _ n, _, .array _ n', _ => lenEq normal n n'
+  | .function (.mk _ _ v p), qa, .function (.mk _ _ v' p'), qb =>
+    v == v' && p == p' && (!normal || qbits qa == qbits qb)
+  | .atomic _ s a, qa, .atomic _ s' a', qb => s == s' && a == a' && qbits qa == qbits qb
+  | a, qa, b, qb => leaf a && CType.same a b && qbits qa == qbits qb
+
+/-- Whether two lists of components print the same, pair by pair. -/
+def kidsEq (normal : Bool) (l l' : List (CType × Quals)) : Bool :=
+  l.length == l'.length && (l.zip l').all fun (x, y) => peC normal x.1 x.2 y.1 y.2
+
+theorem peL_eq (normal : Bool) : ∀ ps ps' : List QualType,
+    peL normal ps ps' = kidsEq normal (ps.map fun p => (p.ty, qv p.quals {}))
+      (ps'.map fun p => (p.ty, qv p.quals {}))
+  | [], [] => by simp [peL, kidsEq]
+  | [], _ :: _ | _ :: _, [] => by simp [peL, kidsEq]
+  | .mk t q w :: ps, .mk t' q' w' :: ps' => by
+    rw [peL, peL_eq normal ps ps']
+    simp [kidsEq, peQ, QualType.ty, QualType.quals, Bool.and_left_comm]
+
+/-- Two nodes print the same when they do but for their components, and
+their components (`kids`) print the same. -/
+theorem peC_eq (normal : Bool) (a : CType) (qa : Quals) (b : CType) (qb : Quals) :
+    peC normal a qa b qb = (localEq normal a qa b qb && kidsEq normal (kids a qa) (kids b qb)) := by
+  rw [peC.eq_def]
+  cases a <;> cases b
+  case pointer.pointer x y =>
+    obtain ⟨_, _, _⟩ := x; obtain ⟨_, _, _⟩ := y; simp [peQ, localEq, kids, kidsEq]
+  case array.array x n y n' =>
+    obtain ⟨_, _, _⟩ := x; obtain ⟨_, _, _⟩ := y; simp [peQ, localEq, kids, kidsEq]
+  case function.function f g =>
+    obtain ⟨⟨_, _, _⟩, _, _, _⟩ := f; obtain ⟨⟨_, _, _⟩, _, _, _⟩ := g
+    simp [peF, peQ, localEq, kids, kidsEq, peL_eq]
+    cases peC normal _ _ _ _ <;> simp
+  all_goals simp [localEq, kids, kidsEq, leaf, TypeMemo.isLeaf, CType.same]
+
+instance (x : Bool) : Subsingleton { r : Bool // r = x } :=
+  ⟨fun ⟨_, ha⟩ ⟨_, hb⟩ => by subst ha; subst hb; rfl⟩
+
+instance (x : Bool) : Inhabited { r : Bool // r = x } := ⟨⟨x, rfl⟩⟩
+
+/-- Pairs of nodes compared, and whether they print the same, by key (the
+keys of the two nodes, `key`). -/
+structure PRaw where
+  m : Std.HashMap (UInt64 × UInt64) (CType × Quals × CType × Quals × Bool) := {}
+
+def PRaw.get (M : PRaw) (k : UInt64 × UInt64) (a : CType) (qa : Quals) (b : CType) (qb : Quals) :
+    Option Bool :=
+  match M.m[k]? with
+  | some e =>
+    if TypeMemo.same e.1 a && decide (e.2.1 = qa) && TypeMemo.same e.2.2.1 b && decide (e.2.2.2.1 = qb)
+    then some e.2.2.2.2 else none
+  | none => none
+
+/-- A memo of pairs whose entries are correct. -/
+def PMemo (normal : Bool) :=
+  { M : PRaw // ∀ (k : UInt64 × UInt64) (e : CType × Quals × CType × Quals × Bool), M.m[k]? = some e →
+      e.2.2.2.2 = peC normal e.1 e.2.1 e.2.2.1 e.2.2.2.1 }
+
+def PMemo.empty (normal : Bool) : PMemo normal := ⟨{}, fun _ _ he => by simp at he⟩
+
+instance (normal : Bool) : Inhabited (Squash (PMemo normal)) := ⟨Squash.mk (PMemo.empty normal)⟩
+
+theorem PMemo.get_eq {normal : Bool} (M : PMemo normal) {k : UInt64 × UInt64} {a : CType} {qa : Quals}
+    {b : CType} {qb : Quals} {r : Bool}
+    (h : M.1.get k a qa b qb = some r) : r = peC normal a qa b qb := by
+  simp only [PRaw.get] at h
+  split at h
+  next e he =>
+    split at h
+    next hs =>
+      simp only [Option.some.injEq] at h
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hs
+      rw [← h, M.2 k e he, TypeMemo.same_eq hs.1.1.1, hs.1.1.2, TypeMemo.same_eq hs.1.2, hs.2]
+    next => simp at h
+  next => simp at h
+
+def PMemo.set {normal : Bool} (M : PMemo normal) (k : UInt64 × UInt64) (a : CType) (qa : Quals)
+    (b : CType) (qb : Quals) (r : Bool) (h : r = peC normal a qa b qb) : PMemo normal :=
+  ⟨⟨M.1.m.insert k (a, qa, b, qb, r)⟩, fun k' e he => by
+    simp only [Std.HashMap.getElem?_insert] at he
+    split at he
+    next =>
+      simp only [Option.some.injEq] at he
+      rw [← he]; exact h
+    next => exact M.2 k' e he⟩
+
+/-- The key of a pair: the keys of its nodes. -/
+@[inline] def pkey (u : USize) (qa : Quals) (v : USize) (qb : Quals) : UInt64 × UInt64 :=
+  (key u qa, key v qb)
+
+/-- `peC` from the memo, if it has the pair (and otherwise directly). -/
+def PMemo.fromMemo {normal : Bool} (M : PMemo normal) (a : CType) (qa : Quals) (b : CType) (qb : Quals) :
+    { r : Bool // r = peC normal a qa b qb } :=
+  withPtrAddr a (fun u => withPtrAddr b (fun v =>
+    match h : M.1.get (pkey u qa v qb) a qa b qb with
+    | some r => ⟨r, M.get_eq h⟩
+    | none => ⟨_, rfl⟩)
+    (fun _ _ => Subsingleton.elim _ _))
+    (fun _ _ => Subsingleton.elim _ _)
+
+/-- `peC`, decided directly: for a node without components, which `peC`
+compares without recursion, for the same node met with the same
+qualifiers (`peC_refl`), and from the memo for the other pairs it has
+(and otherwise directly, as the fallback the proofs need, which the walk
+does not take). -/
+def PMemo.lookup {normal : Bool} (M : PMemo normal) (a : CType) (qa : Quals) (b : CType) (qb : Quals) :
+    { r : Bool // r = peC normal a qa b qb } :=
+  if leaf a then ⟨_, rfl⟩
+  else if hq : qa = qb then
+    ptrEqOr (f := fun x y => peC normal x qa y qb) withPtrEq (fun _ _ _ _ => rfl)
+      (fun x => by subst hq; exact peC_refl normal x qa) a b fun _ => M.fromMemo a qa b qb
+  else M.fromMemo a qa b qb
+
+/-- A step of the walk of pairs. -/
+inductive PItem where
+  | enter (a : CType) (qa : Quals) (b : CType) (qb : Quals)
+  | exit (a : CType) (qa : Quals) (b : CType) (qb : Quals)
+
+/-- `enter` each pair of `l` and `l'` (in order: the last on top). -/
+def pushPairs : List (CType × Quals) → List (CType × Quals) → List PItem → List PItem
+  | x :: xs, y :: ys, S => pushPairs xs ys (.enter x.1 x.2 y.1 y.2 :: S)
+  | _, _, S => S
+
+/-- What `samePrint` returns. -/
+abbrev PRes (normal : Bool) (a : CType) (qa : Quals) (b : CType) (qb : Quals) :=
+  Squash (PMemo normal) × { r : Bool // r = peC normal a qa b qb }
+
+/-- The walk of pairs, with an explicit stack (as `walk`): at `enter`, a
+pair decided directly (a node without components, or the same node met
+with the same qualifiers) or in the memo is skipped, one whose nodes differ
+(`localEq`, or the numbers of their components) is added as not printing
+the same, and the components of the others are entered before its exit;
+at `exit`, the pairs of its components are in the memo (or decided
+directly), and the pair is decided from them (`peC_eq`) and added. -/
+partial def pwalk {normal : Bool} (a0 : CType) (qa0 : Quals) (b0 : CType) (qb0 : Quals) (M : PMemo normal) :
+    List PItem → PRes normal a0 qa0 b0 qb0
+  | [] => (Squash.mk M, M.lookup a0 qa0 b0 qb0)
+  | .enter a qa b qb :: S =>
+    if leaf a then pwalk a0 qa0 b0 qb0 M S
+    else withPtrAddr a (fun u => withPtrAddr b (fun v =>
+      -- (The same node met with the same qualifiers: decided directly,
+      -- `PMemo.lookup`.)
+      if (u == v && qa == qb) || (M.1.get (pkey u qa v qb) a qa b qb).isSome then pwalk a0 qa0 b0 qb0 M S
+      else if hc : (localEq normal a qa b qb && (kids a qa).length == (kids b qb).length) = false then
+        have h : false = peC normal a qa b qb := by rw [peC_eq, kidsEq, ← Bool.and_assoc, hc]; rfl
+        pwalk a0 qa0 b0 qb0 (M.set (pkey u qa v qb) a qa b qb false h) S
+      else pwalk a0 qa0 b0 qb0 M (pushPairs (kids a qa) (kids b qb) (.exit a qa b qb :: S)))
+      (fun _ _ => Subsingleton.elim _ _))
+      (fun _ _ => Subsingleton.elim _ _)
+  | .exit a qa b qb :: S =>
+    let r := localEq normal a qa b qb && ((kids a qa).length == (kids b qb).length &&
+      ((kids a qa).zip (kids b qb)).all fun (x, y) => (M.lookup x.1 x.2 y.1 y.2).1)
+    have hr : r = peC normal a qa b qb := by
+      rw [peC_eq]; simp only [r, kidsEq]
+      congr 2; congr 1; funext p; exact (M.lookup p.1.1 p.1.2 p.2.1 p.2.2).2
+    withPtrAddr a (fun u => withPtrAddr b (fun v => pwalk a0 qa0 b0 qb0 (M.set (pkey u qa v qb) a qa b qb r hr) S)
+      (fun _ _ => Subsingleton.elim _ _))
+      (fun _ _ => Subsingleton.elim _ _)
+
+/-- Whether `a` met with `qa` prints as `b` met with `qb` (`peC`), and the
+memo with the pairs compared. -/
+def samePrint {normal : Bool} (S : Squash (PMemo normal)) (a : CType) (qa : Quals) (b : CType) (qb : Quals) :
+    PRes normal a qa b qb :=
+  Squash.lift S fun M => pwalk a qa b qb M [.enter a qa b qb]
 
 /-- The text of a class, for the names of `--emit=c`'s typedefs before
 they are numbered: 32 hexadecimal digits. -/

@@ -1593,6 +1593,58 @@ def trapOrderTests : List TestCase :=
        int main(void) { return g() + (__builtin_trap(), 0); }")
      ["ub signed-overflow", "abort"]]
 
+/-- The round trip of `src` in the dialect `std`: the output elaborates
+without errors to the same declarations and bodies, and is a fixed point. -/
+def roundTripChecks (what src : String) (std : String := "gnu17") : List TestCase :=
+  let d := (Dialect.parse? std).getD Dialect.default
+  let (p, ds) := elabC src std
+  let out := Emit.emitC Target.x86_64_linux d p
+  let (p2, ds2) := elabC out std
+  [checkEq s!"{what}: no errors" (errorIds ds) [],
+   checkEq s!"{what}: the output elaborates without errors" (errorIds ds2) [],
+   checkEq s!"{what}: to the same declarations and bodies" (Emit.Normal.decls Target.x86_64_linux p2)
+     (Emit.Normal.decls Target.x86_64_linux p),
+   checkEq s!"{what}: as a fixed point" (Emit.emitC Target.x86_64_linux d p2) out]
+
+/-- Regressions from the review of the generated names (Codex, #258). (A
+pragma's U+0001 characters: tests/cli/run.sh.) -/
+def regressions : List TestCase :=
+  let chainFrom (pre base : String) (d : Nat) : String :=
+    s!"typedef {base}{pre}0;\n" ++
+      String.join ((List.range d).map fun i => s!"typedef {pre}{i} (*{pre}{i + 1})({pre}{i});\n")
+  let has (t s : String) : Bool := (t.splitOn s).length > 1
+  -- Two types whose 128-bit hashes are equal (the two halves of
+  -- `Info.classHex` come from one 64-bit node key): a volatile pointer to
+  -- `A`, and an array of 2124182947206603992 `A`; each is given its own
+  -- class (`TypeNames.samePrint`), and `q` is not printed as a pointer to a
+  -- pointer.
+  let coll := "typedef int T0;\n" ++
+    String.join ((List.range 11).map fun i => s!"typedef T{i} (*T{i + 1})(T{i});\n") ++
+    "typedef T11 A[0];\nA *volatile p;\nA (*q)[2124182947206603992UL];\n"
+  let outC := Emit.emitC Target.x86_64_linux Dialect.default (elabC coll).1
+  let dC := Emit.Normal.decls Target.x86_64_linux (elabC coll).1
+  -- In a strict dialect, a typedef that spells an array of zero elements
+  -- (here under pointers and in parameters) gets `__extension__`, as the
+  -- declaration it is taken out of had; and so does a declaration whose
+  -- type has one only under a pointer or in a parameter.
+  let ext := "__extension__ typedef int (*T0)[0];\n" ++
+    String.join ((List.range 9).map fun i => s!"typedef T{i} (*T{i + 1})(T{i});\n") ++
+    "__extension__ T9 x[0];\n__extension__ int (*p)[0];\n__extension__ int (*f)(int (*)[0]);\n"
+  let outE := Emit.emitC Target.x86_64_linux { std := .c17, gnu := false } (elabC ext "c17").1
+  -- The sorting keys of the composites the listing does not reach do not
+  -- depend on the numbers of the composites in the table, which the output
+  -- changes (the anonymous member is defined in its structure, after the
+  -- forward declarations).
+  let keys := "struct Outer { int k; struct { int a; }; };\nstruct A; struct B;\n" ++
+    chainFrom "A" "struct A *" 9 ++ chainFrom "B" "struct B *" 9 ++
+    "struct U1 { A9 m; };\nstruct U2 { B9 m; };\nstruct A { int x; };\nstruct B { long y; };\nstruct Outer o;\n"
+  roundTripChecks "a hash shared by two types" coll ++
+  [check "each is printed as itself" (has outC "__lcf_t13[2124182947206603992];" && has dC "[2124182947206603992]") outC] ++
+  roundTripChecks "zero-length arrays under pointers, strict" ext "c17" ++
+  [check "the typedef spelling them has __extension__" (has outE "__extension__ typedef int (*") outE,
+   check "and the declarations" (has outE "__extension__ int (*p)[0];" && has outE "__extension__ int (*f)(int (*)[0]);") outE] ++
+  roundTripChecks "unreached composites naming large types" keys
+
 /-- Generated type names (#258, docs/AST.md, *Generated type names*): a type
 of more than `TypeNames.limit` nodes as a tree is printed by a generated
 name, `--emit=c`'s `typedef ... __lcf_tN;` and `--emit=decls`' `Tk`, so
@@ -1644,7 +1696,8 @@ def typeNameTests : List TestCase :=
    checkEq "and elaborate again without errors" (errorIds dsw2) [],
    checkEq "to the same declarations" (Emit.Normal.decls Target.x86_64_linux pw2)
      (Emit.Normal.decls Target.x86_64_linux pw),
-   checkEq "as a fixed point" (Emit.emitC Target.x86_64_linux Dialect.default pw2) outW]
+   checkEq "as a fixed point" (Emit.emitC Target.x86_64_linux Dialect.default pw2) outW] ++
+  regressions
 
 def suites : List (String × List TestCase) :=
   [("initialiser-list order", initOrderTests), ("trap order", trapOrderTests),

@@ -3462,28 +3462,39 @@ a pointer to a function taking and returning the one before (`typedef T0
   such bounds are printed by name. A type of at most 256 nodes is never
   printed by name, nor is any part of it, so the output for a program
   without large types is what it was before names were generated.
-- Two types get the same name when they print the same: the name is
-  chosen by the type's *class*, a 128-bit hash of what the printer prints
-  for it (each node's kind, qualifiers, array length, prototype and
-  variadic flags, and its components' classes; an atomic type's size and
-  alignment). The typedef name a type was written with and the
-  alignments of aligned typedefs are not part of it, the qualifiers of an
-  array are those of its elements, and a function type's qualifiers
-  (which C cannot spell) are not.
+- Two types get the same name exactly when they print the same: each node
+  with the same kind, qualifiers, array length, prototype and variadic
+  flags (an atomic type with the same size and alignment, a type without
+  components the same type), and components that print the same. The
+  typedef name a type was written with and the alignments of aligned
+  typedefs are not part of it, the qualifiers of an array are those of its
+  elements, and a function type's qualifiers (which C cannot spell) are
+  not. A 128-bit hash of what is printed (`TypeNames.Info.classHex`)
+  finds the candidates, and a type is given the name of one only after
+  checking that the two print the same (`TypeNames.samePrint`, through a
+  memo of the pairs of nodes compared, so in time linear in their size
+  in memory): two types with the same hash that print differently get
+  different names.
 - Each class is declared once, by a file-scope `typedef ... __lcf_tN;`
   printed from the class's structure, in which its large components are
   themselves printed by name (so each typedef's text is small, and the
-  output is linear in the size of the program's types in memory). The
+  output is linear in the size of the program's types in memory, but for
+  the variably modified types above: a chain of them, each a function of
+  the one before with a `[n]` bound in each link, is printed in full, as
+  large as its tree). The
   typedef comes before the first definition of a structure or union
   (item 3 of *Layout of the output*) that prints the class, or, if none
   does, before the function declarations (item 4), after the typedefs of
   the classes it names; every composite is declared before it. The names
   are `__lcf_t1`, `__lcf_t2`, ... in the order of the typedefs, skipping
   the identifiers the output declares otherwise (a program's own
-  `__lcf_t1` keeps its name). A typedef of a type that a strict dialect
-  accepts only after `__extension__` (an array of zero elements, or a type
-  that mentions `_Atomic` in `c99`) is preceded by it, as a declaration of
-  an object of the type is.
+  `__lcf_t1` keeps its name). In a strict dialect, a typedef that spells a
+  construct accepted only after `__extension__` (an array of zero elements
+  or of structures with a flexible array member, or an atomic type in
+  `c99`), at any depth of what it prints (through pointers, arrays and
+  function types, their parameters included, down to the classes it
+  names), is preceded by it. So is the declaration of an object or member
+  whose type spells one so, `__extension__ int (*f)(int (*)[0]);`.
 
 The names depend only on the order in which the output first prints the
 classes, and the classes only on what is printed, so the output is
@@ -3499,7 +3510,12 @@ are `*`, so a large variably modified type is named too, and function
 types keep their qualifiers. A named type is printed as `Tk`, the `k`-th
 class the listing reaches, and defined by a line `type Tk = ...` (its
 structure, with its large components by name) at the end of the listing,
-in the order of `k`.
+in the order of `k`. In the sorting key of a composite the listing does
+not reach (*Idempotence*), a large type is its hash, computed without the
+numbers of the composites and enums in it, which elaborating the output
+may change; `--emit=decls` prints large variably modified types by name,
+so its listing is linear in the size of the types in memory for these
+too.
 
 ### Expressions
 
@@ -4043,8 +4059,11 @@ normalisation:
   promotion of a bit-field's value to a `bits` kind (which the printer
   leaves implicit) is dropped under a conversion to another type;
 - the structure `__lcf_bits` that spells the `bits` kinds is not listed;
-- the generated typedefs `__lcf_tN` (*Generated type names*) leave nothing
-  in the AST: they are expanded, as every typedef is;
+- the generated typedefs `__lcf_tN` (*Generated type names*) are expanded,
+  as every typedef is, so the types are the program's; but the elaborated
+  output has them as typedefs (`Program.typedefs`, in `--emit=json`), and
+  the types written with them record their names (`QualType.written`),
+  which `--emit=decls` does not list;
 - for a binary64 `long double` (`x86_64-linux-ldbl64`), a rounding of a
   `long double` (`toIntegral`), which the printer writes as the `double`
   one between conversions (`(long double)__builtin_round((double)x)`:
