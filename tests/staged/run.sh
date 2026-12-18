@@ -40,19 +40,32 @@
 #        run.sh --realcode PROJECT...       check only the real code of the
 #                                 projects named (their units' labels, such
 #                                 as Lua)
+#        run.sh --rerecord NOTE ENTRY...    re-record only the entries named,
+#                                 with the built lean-cfront (or
+#                                 $LEAN_CFRONT): a corpus file (its path
+#                                 from the repository's root, tests/...) in
+#                                 oracle.txt and oracle-aarch64.txt, where
+#                                 it is recorded (each skipped, and said so,
+#                                 when recorded with another compiler); a
+#                                 real-code unit (LABEL/FILE, as recorded,
+#                                 such as Lua/lvm.c) in oracle-realcode.txt,
+#                                 running only its projects (and failing on
+#                                 another host). Each file changed gets a
+#                                 line, after its header and earlier such
+#                                 lines, `# re-recorded by WHAT, after the
+#                                 split (NOTE): ENTRY...`, WHAT being
+#                                 `lean-cfront built at` the checkout's
+#                                 commit for the built binary, or the
+#                                 binary's file name
 #        run.sh --update-realcode-entries BIN NOTE ENTRY...
-#                                 re-record only the real-code entries named
-#                                 (LABEL/FILE), with BIN, and add the line
-#                                 `# NOTE` under the header
-#        run.sh --rerecord NOTE FILE...     re-record the entries of the
-#                                 corpus files FILE (paths from the
-#                                 repository's root) in oracle.txt and
-#                                 oracle-aarch64.txt with the built
-#                                 lean-cfront (or $LEAN_CFRONT), and say so
-#                                 in a header line with NOTE
-# An intended change of output re-records the oracle with --update, or the
-# affected entries only with --rerecord, in a commit that lists the files
-# whose hashes change and why.
+#                                 the same as `LEAN_CFRONT=BIN run.sh
+#                                 --rerecord NOTE ENTRY...` (the real-code
+#                                 interface, kept)
+# An intended change of output re-records the oracle with --update, in a
+# commit that lists the files whose hashes change and why; for an AST
+# change made on purpose, only the affected entries are re-recorded (with
+# --rerecord), with the branch's binary, once each file's change is checked
+# to be exactly the intended one.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 ORACLE="$ROOT/tests/staged/oracle.txt"
@@ -63,14 +76,47 @@ BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
 case "${1:-}" in
   --update) mode=update; BIN=$2; REV=$3 ;;
   --realcode) mode=realcode; shift; STAGED_PROJECTS="$*" ;;
-  --update-realcode-entries) mode=update-realcode-entries; BIN=$2; NOTE=$3; shift 3; ENTRIES=("$@")
-    STAGED_PROJECTS=$(printf '%s\n' "${ENTRIES[@]}" | sed 's#/.*##' | sort -u | paste -sd ' ' -) ;;
   --update-aarch64) mode=update-aarch64; BIN=$2; REV=$3 ;;
   --update-realcode) mode=update-realcode; BIN=$2; REV=$3 ;;
-  --rerecord) mode=rerecord; NOTE=$2; shift 2; RFILES=("$@") ;;
+  --rerecord) mode=rerecord; NOTE=$2; shift 2; RENTRIES=("$@") ;;
+  --update-realcode-entries) mode=rerecord; BIN=$2; NOTE=$3; shift 3; RENTRIES=("$@") ;;
 esac
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+# put_entry ORACLE LINE: LINE replaces the entry of its path in ORACLE.
+put_entry() {
+  awk -v l="$2" 'BEGIN { split(l, a, " ") } $1 == a[1] { print l; next } { print }' "$1" > "$work/o" && cat "$work/o" > "$1"
+}
+# note ORACLE LINE: LINE is added after ORACLE's recording header and the
+# earlier such lines.
+note() {
+  awk -v l="$2" 'NR > 1 && !done && !/^#/ { print l; done = 1 } { print } END { if (!done) print l }' "$1" > "$work/o" \
+    && cat "$work/o" > "$1"
+}
+if [ $mode = rerecord ]; then
+  # The entries, checked before anything is run: corpus files (tests/...)
+  # and real-code units.
+  [ ${#RENTRIES[@]} -gt 0 ] || { echo "FAIL --rerecord: no entries"; exit 1; }
+  RFILES=(); RCENTRIES=()
+  for e in "${RENTRIES[@]}"; do
+    case $e in
+      tests/*)
+        [ -f "$ROOT/$e" ] || { echo "FAIL --rerecord: no file $e"; exit 1; }
+        grep -q "^$e " "$ORACLE" "$ORACLE64" 2>/dev/null || { echo "FAIL --rerecord: $e is not recorded"; exit 1; }
+        RFILES+=("$e") ;;
+      *)
+        awk -v e="$e" '$1 == e { found = 1 } END { exit !found }' "$ORACLERC" || { echo "FAIL --rerecord: $e is not recorded"; exit 1; }
+        RCENTRIES+=("$e") ;;
+    esac
+  done
+  # The real code is run for the projects of its entries only.
+  [ ${#RCENTRIES[@]} = 0 ] || STAGED_PROJECTS=$(printf '%s\n' "${RCENTRIES[@]}" | sed 's#/.*##' | sort -u | paste -sd ' ' -)
+  if [ "$BIN" = "$ROOT/.lake/build/bin/lean-cfront" ]; then
+    by="lean-cfront built at $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+  else
+    by=$(basename "$BIN")
+  fi
+fi
 export BIN
 # The directory of the frontend's own headers (`Headers.directory`: under
 # $XDG_CACHE_HOME, or $HOME/.cache), which the output names as the path of
@@ -136,9 +182,9 @@ compare_independent() {
 host() { echo "host: $("${GCC:-gcc}" -dumpfullversion 2>/dev/null || echo none) / $(ldd --version 2>/dev/null | head -1)"; }
 
 export STAGED_PROJECTS="${STAGED_PROJECTS:-}"
-if [ $mode = realcode ] || [ $mode = update-realcode ] || [ $mode = update-realcode-entries ]; then
+if [ $mode = realcode ] || [ $mode = update-realcode ] || { [ $mode = rerecord ] && [ ${#RCENTRIES[@]} -gt 0 ]; }; then
   # The recorded host, checked before any project is run.
-  if [ $mode = realcode ] || [ $mode = update-realcode-entries ]; then
+  if [ $mode != update-realcode ]; then
     [ -f "$ORACLERC" ] || { echo "FAIL real code: no $ORACLERC"; exit 1; }
     recorded=$(head -1 "$ORACLERC" | sed -n -E 's/^# recorded by lean-cfront built at [0-9a-f]+, before the split; (host: .+); unit sha256$/\1/p')
     [ -n "$recorded" ] || { echo "FAIL real code: the first line of $ORACLERC is not the recording header"; exit 1; }
@@ -174,29 +220,26 @@ if [ $mode = realcode ] || [ $mode = update-realcode ] || [ $mode = update-realc
       cat "$work/now"; } > "$ORACLERC"
     echo "oracle: $(wc -l < "$work/now") real-code units recorded"; exit 0
   fi
-  if [ $mode = update-realcode-entries ]; then
-    [ $fail = 0 ] || { echo "FAIL real code: not recorded"; exit 1; }
-    cp "$ORACLERC" "$work/new"
-    for e in "${ENTRIES[@]}"; do
-      line=$(awk -v e="$e" '$1 == e' "$work/now")
-      [ -n "$line" ] || { echo "FAIL real code: no unit $e"; exit 1; }
-      awk -v e="$e" '$1 == e { found = 1 } END { exit !found }' "$work/new" || { echo "FAIL real code: $e is not recorded"; exit 1; }
-      awk -v e="$e" -v l="$line" '$1 == e { print l; next } { print }' "$work/new" > "$work/new2" && mv "$work/new2" "$work/new"
+  if [ $mode = rerecord ]; then
+    [ $fail = 0 ] || { echo "FAIL real code: not re-recorded"; exit 1; }
+    for e in "${RCENTRIES[@]}"; do
+      awk -v e="$e" '$1 == e { found = 1 } END { exit !found }' "$work/now" || { echo "FAIL real code: no unit $e"; exit 1; }
     done
-    # The note under the recording header (and any notes before it).
-    awk -v n="# $NOTE" 'NR == 1 { print; next } !done && !/^#/ { print n; done = 1 } { print }' "$work/new" > "$ORACLERC"
-    echo "oracle: ${#ENTRIES[@]} real-code entries re-recorded"; exit 0
+    for e in "${RCENTRIES[@]}"; do put_entry "$ORACLERC" "$(awk -v e="$e" '$1 == e' "$work/now")"; done
+    note "$ORACLERC" "# re-recorded by $by, after the split ($NOTE): ${RCENTRIES[*]}"
+    echo "real code: ${#RCENTRIES[@]} entries re-recorded"
+  else
+    grep -v '^#' "$ORACLERC" > "$work/want"
+    if [ -n "$STAGED_PROJECTS" ]; then
+      # Only the projects named.
+      for f in want now; do
+        awk -v ps=" $STAGED_PROJECTS " '{ split($1, a, "/"); if (index(ps, " " a[1] " ")) print }' "$work/$f" > "$work/$f.p"
+        mv "$work/$f.p" "$work/$f"
+      done
+    fi
+    compare "staged elaboration oracle, real code${STAGED_PROJECTS:+ ($STAGED_PROJECTS)}" "$work/want" "$work/now"
+    exit $fail
   fi
-  grep -v '^#' "$ORACLERC" > "$work/want"
-  if [ -n "$STAGED_PROJECTS" ]; then
-    # Only the projects named.
-    for f in want now; do
-      awk -v ps=" $STAGED_PROJECTS " '{ split($1, a, "/"); if (index(ps, " " a[1] " ")) print }' "$work/$f" > "$work/$f.p"
-      mv "$work/$f.p" "$work/$f"
-    done
-  fi
-  compare "staged elaboration oracle, real code${STAGED_PROJECTS:+ ($STAGED_PROJECTS)}" "$work/want" "$work/now"
-  exit $fail
 fi
 
 files() {
@@ -227,26 +270,20 @@ if [ $mode = update-aarch64 ]; then
   echo "oracle: $(wc -l < "$work/now64") files recorded for aarch64-linux"; exit 0
 fi
 if [ $mode = rerecord ]; then
+  [ ${#RFILES[@]} -gt 0 ] || exit 0
   # rerecord ORACLE FN HOW: replace the entry of each listed file that
-  # ORACLE records with FN's, and add a header line saying so (after the
-  # recording header and the earlier such lines).
+  # ORACLE records with FN's, and add a line saying so.
   rerecord() {
-    local oracle=$1 fn=$2 how=$3 f e changed=()
+    local oracle=$1 fn=$2 how=$3 f changed=()
     for f in "${RFILES[@]}"; do
       grep -q "^$f " "$oracle" || continue
-      e=$("$fn" "$ROOT/$f")
-      awk -v f="$f" -v e="$e" '$1 == f { print e; next } { print }' "$oracle" > "$work/o" && cat "$work/o" > "$oracle"
+      put_entry "$oracle" "$("$fn" "$ROOT/$f")"
       changed+=("$f")
     done
     [ ${#changed[@]} = 0 ] && return
-    local rev; rev=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)
-    awk -v l="# re-recorded by lean-cfront built at $rev, after the split ($NOTE): ${changed[*]}" \
-      'NR > 1 && !done && !/^#/ { print l; done = 1 } { print } END { if (!done) print l }' "$oracle" > "$work/o" \
-      && cat "$work/o" > "$oracle"
+    note "$oracle" "# re-recorded by $by, after the split ($NOTE): ${changed[*]}"
     echo "$how: ${#changed[@]} entries re-recorded"
   }
-  [ ${#RFILES[@]} -gt 0 ] || { echo "FAIL --rerecord: no files"; exit 1; }
-  for f in "${RFILES[@]}"; do [ -f "$ROOT/$f" ] || { echo "FAIL --rerecord: no file $f"; exit 1; }; done
   if [ "$(head -1 "$ORACLE" | sed -n -E 's/^# recorded by .*; (native: .+); path sha256$/\1/p')" = "$(native)" ]; then
     rerecord "$ORACLE" one "default target"
   else

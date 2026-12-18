@@ -1396,8 +1396,9 @@ for this repository go under `tests/` (Apache-2.0).
     unmarked entries (on the files that include no system header), and
     the real-code check is skipped; each says so. A deliberate change of
     output re-records the hashes, all of them with `--update` or only the
-    affected entries with `--rerecord`, in a commit that lists the files
-    whose hashes change and why.
+    affected entries (corpus files and real-code units alike) with
+    `--rerecord`, which notes them in the file, in a commit that lists the
+    files whose hashes change and why.
 
 ## Coordination between the four repositories
 
