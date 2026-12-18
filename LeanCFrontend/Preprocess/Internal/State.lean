@@ -261,29 +261,15 @@ structure EmbedParams where
   ifEmpty : Array Tok := #[]
   deriving Inhabited
 
-structure St (ω : Type) where
+/-- The parts of the preprocessor's state (`St.cold`) that change rarely
+(once a directive, a file or a diagnostic). They are kept apart from the
+rest so that rebuilding the state, which happens for every token, rebuilds
+fewer fields (the compiled code touches every field of a structure it
+rebuilds). `St` reads them through functions of the same names. -/
+structure Cold (ω : Type) where
   cfg : Config
   host : Host ω
   macros : HashMap String Macro := {}
-  ctxs : Array Ctx := #[]
-  /-- For each macro, how many of its contexts are on `ctxs` (so that
-  `disabled` does not search the stack, which a chain of macros makes as
-  long as the chain). -/
-  active : HashMap String Nat := {}
-  /-- White space to apply to the next token read. -/
-  pending : Bool := false
-  files : Array FileState := #[]
-  line : Array Tok := #[]
-  lineIdx : Nat := 0
-  /-- Collecting macro arguments or looking for `(`: do not leave the
-  current file at its end. -/
-  inArgs : Nat := 0
-  /-- Macro-replacing an argument before substitution: `_Pragma` is not
-  carried out but kept, so that it is carried out where the argument is
-  substituted and rescanned (as GCC does). -/
-  argPrescan : Nat := 0
-  /-- Looking past a function-like macro name for `(` (`lookParen`). -/
-  lookahead : Nat := 0
   /-- Directive lines written while looking ahead, to be written after the
   next token (they follow it in the source). -/
   deferred : Array (String × Tok × Option Tok) := #[]
@@ -292,19 +278,25 @@ structure St (ω : Type) where
   /-- Reading stops at the end of a file when no more than this many files
   are open (1: the main file; 2 while a `-include` file is read). -/
   floor : Nat := 1
-  /-- Expanding a `#if` line: `defined` and the `__has_include` operators
-  are evaluated. -/
-  inIf : Bool := false
   nesting : Nat := 0
   names : Array String := #[]
   nameIds : HashMap String Nat := {}
-  exps : Array ExpRec := #[default]
   diags : Array Diagnostic := #[]
   errors : Nat := 0
   counter : Nat := 0
-  work : Nat := 0
-  w : Writer := {}
-  outToks : Array Tok := #[]
+  once : HashSet String := {}
+  guards : HashMap String String := {}
+  contents : HashMap String (Option ByteArray) := {}
+  realPaths : HashMap String String := {}
+  poisoned : HashSet String := {}
+  pushed : HashMap String (Array (Option Macro)) := {}
+  answers : HashMap String (Option Int) := {}
+  baseFile : String := ""
+  deriving Inhabited
+
+/-- The provenance being recorded (`St.tr`, with `Config.track`), apart
+from the rest of the state as `Cold` is. -/
+structure Track where
   /-- With `Config.track`: for each output token, its column and its
   expansion record. -/
   trackCols : Array Nat := #[]
@@ -344,9 +336,6 @@ structure St (ω : Type) where
   trackIncls : Array (Nat × Nat × Nat) := #[]
   /-- The number of the next reading of a file. -/
   nextInst : Nat := 1
-  /-- With `Config.track`, while the tokens of an `#embed` directive are
-  read: the directive's physical range (file, start, stop). -/
-  embedAt : Option (Nat × Nat × Nat) := none
   /-- With `Config.track`: the output entries that an `#embed` directive
   made, `k0` to `k1` (exclusive), with the directive's physical range. -/
   trackEmbeds : Array (Nat × Nat × Nat × Nat × Nat) := #[]
@@ -356,17 +345,82 @@ structure St (ω : Type) where
   argLines : Array Nat := #[]
   /-- The `)` that ended the last operand read (`operand`). -/
   lastClose : Option Tok := none
-  once : HashSet String := {}
-  guards : HashMap String String := {}
-  contents : HashMap String (Option ByteArray) := {}
-  realPaths : HashMap String String := {}
-  poisoned : HashSet String := {}
-  pushed : HashMap String (Array (Option Macro)) := {}
-  answers : HashMap String (Option Int) := {}
-  baseFile : String := ""
+  deriving Inhabited
+
+structure St (ω : Type) where
+  cold : Cold ω
+  tr : Track := {}
+  ctxs : Array Ctx := #[]
+  /-- For each macro, how many of its contexts are on `ctxs` (so that
+  `disabled` does not search the stack, which a chain of macros makes as
+  long as the chain). -/
+  active : HashMap String Nat := {}
+  /-- White space to apply to the next token read. -/
+  pending : Bool := false
+  files : Array FileState := #[]
+  line : Array Tok := #[]
+  lineIdx : Nat := 0
+  /-- Collecting macro arguments or looking for `(`: do not leave the
+  current file at its end. -/
+  inArgs : Nat := 0
+  /-- Macro-replacing an argument before substitution: `_Pragma` is not
+  carried out but kept, so that it is carried out where the argument is
+  substituted and rescanned (as GCC does). -/
+  argPrescan : Nat := 0
+  /-- Looking past a function-like macro name for `(` (`lookParen`). -/
+  lookahead : Nat := 0
+  /-- Expanding a `#if` line: `defined` and the `__has_include` operators
+  are evaluated. -/
+  inIf : Bool := false
+  exps : Array ExpRec := #[default]
+  work : Nat := 0
+  w : Writer := {}
+  outToks : Array Tok := #[]
+  /-- With `Config.track`, while the tokens of an `#embed` directive are
+  read: the directive's physical range (file, start, stop). -/
+  embedAt : Option (Nat × Nat × Nat) := none
   /-- Preprocessing stopped (a fatal error or a resource limit). -/
   stopped : Bool := false
   deriving Inhabited
+
+-- The fields of `St.cold` and `St.tr`, read as fields of `St`.
+@[inline] def St.cfg (st : St ω) : Config := st.cold.cfg
+@[inline] def St.host (st : St ω) : Host ω := st.cold.host
+@[inline] def St.macros (st : St ω) : HashMap String Macro := st.cold.macros
+@[inline] def St.deferred (st : St ω) : Array (String × Tok × Option Tok) := st.cold.deferred
+@[inline] def St.directives (st : St ω) : Nat := st.cold.directives
+@[inline] def St.floor (st : St ω) : Nat := st.cold.floor
+@[inline] def St.nesting (st : St ω) : Nat := st.cold.nesting
+@[inline] def St.names (st : St ω) : Array String := st.cold.names
+@[inline] def St.nameIds (st : St ω) : HashMap String Nat := st.cold.nameIds
+@[inline] def St.diags (st : St ω) : Array Diagnostic := st.cold.diags
+@[inline] def St.errors (st : St ω) : Nat := st.cold.errors
+@[inline] def St.counter (st : St ω) : Nat := st.cold.counter
+@[inline] def St.once (st : St ω) : HashSet String := st.cold.once
+@[inline] def St.guards (st : St ω) : HashMap String String := st.cold.guards
+@[inline] def St.contents (st : St ω) : HashMap String (Option ByteArray) := st.cold.contents
+@[inline] def St.realPaths (st : St ω) : HashMap String String := st.cold.realPaths
+@[inline] def St.poisoned (st : St ω) : HashSet String := st.cold.poisoned
+@[inline] def St.pushed (st : St ω) : HashMap String (Array (Option Macro)) := st.cold.pushed
+@[inline] def St.answers (st : St ω) : HashMap String (Option Int) := st.cold.answers
+@[inline] def St.baseFile (st : St ω) : String := st.cold.baseFile
+@[inline] def St.trackCols (st : St ω) : Array Nat := st.tr.trackCols
+@[inline] def St.trackExps (st : St ω) : Array Nat := st.tr.trackExps
+@[inline] def St.trackSpellFiles (st : St ω) : Array Nat := st.tr.trackSpellFiles
+@[inline] def St.trackSpellBegs (st : St ω) : Array Nat := st.tr.trackSpellBegs
+@[inline] def St.trackSpellEnds (st : St ω) : Array Nat := st.tr.trackSpellEnds
+@[inline] def St.trackOuts (st : St ω) : Array Nat := st.tr.trackOuts
+@[inline] def St.trackSites (st : St ω) : Array Nat := st.tr.trackSites
+@[inline] def St.trackSources (st : St ω) : Array (String × Option ByteArray) := st.tr.trackSources
+@[inline] def St.trackSourceIds (st : St ω) : HashMap String Nat := st.tr.trackSourceIds
+@[inline] def St.trackDirect (st : St ω) : Array (Nat × Nat) := st.tr.trackDirect
+@[inline] def St.trackDirs (st : St ω) : Array Nat := st.tr.trackDirs
+@[inline] def St.macroLog (st : St ω) : Array (Nat × String × Option Macro) := st.tr.macroLog
+@[inline] def St.trackIncls (st : St ω) : Array (Nat × Nat × Nat) := st.tr.trackIncls
+@[inline] def St.nextInst (st : St ω) : Nat := st.tr.nextInst
+@[inline] def St.trackEmbeds (st : St ω) : Array (Nat × Nat × Nat × Nat × Nat) := st.tr.trackEmbeds
+@[inline] def St.argLines (st : St ω) : Array Nat := st.tr.argLines
+@[inline] def St.lastClose (st : St ω) : Option Tok := st.tr.lastClose
 
 /-- The preprocessor's monad. With `ω = IO.RealWorld` it is `StateRefT St IO`. -/
 abbrev PPM (ω : Type) := StateRefT' ω (St ω) (EST IO.Error ω)

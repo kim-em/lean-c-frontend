@@ -817,6 +817,17 @@ def ast : List TestCase :=
           at_ "f" == some [(some (2, 12), none)] && at_ "k" == some [(some (5, 18), none)] &&
           at_ "h" == some [(none, none)] && at_ "h2" == some [(none, none)] &&
           encodeDecode q == some q),
+   check "reannotating against other tokens keeps a declaration whose identifier is at no token"
+     (match elaborate { Env.x86_64LinuxGlibc #[] with permissive := true } "int a[1];\n" "t.c" with
+      | .error _ => false
+      | .ok e =>
+        let q := e.program
+        -- The identifier's offset, 4, is a space of `int  a[1];`.
+        let (toks, _) := Syntax.lex Dialect.default "t.c" "int  a[1];\n"
+        let (tu, _) := Syntax.parse Dialect.default toks
+        let scopes (p : Program) := p.globals.toList.map fun g =>
+          g.declLocs.toList.map fun d => (d.scopeStart, d.scopeEnd)
+        (scopes q).all (·.all (·.1.isSome)) && scopes (annotateScopes toks tu q) == scopes q),
    check "scope positions with line or column 0, or on an implicit declaration, are rejected (#117 review)"
      (match elaborate { Env.x86_64LinuxGlibc #[] with permissive := true }
         "int x;\nvoid f(void) { extern int x; g(); }\n" "t.c" with

@@ -344,7 +344,7 @@ macros and `-include` files, reading other files through `host`. -/
 def runCore {ω : Type} (host : Host ω) (cfg : Config) (predefined : List MacroDef)
     (userMacros : Array MacroOption) (preIncludes : Array String) (file : String)
     (main : Option ByteArray) : EST IO.Error ω (Result × St ω) := do
-  let st0 : St ω := { cfg, host, baseFile := if file == "-" then "<stdin>" else file }
+  let st0 : St ω := { cold := { cfg, host, baseFile := if file == "-" then "<stdin>" else file } }
   let go : PPM ω Unit := do
     let builtinFid ← internName "<built-in>"
     let cmdFid ← internName "<command-line>"
@@ -353,7 +353,7 @@ def runCore {ω : Type} (host : Host ω) (cfg : Config) (predefined : List Macro
     -- features header does (`Headers.features`, the first `-include`).
     let late (b : Builtin) := b == .hasBuiltin || b == .hasFeature || b == .hasExtension
     let install (n : String) (b : Builtin) : PPM ω Unit := do
-      modify fun st => { st with macros := st.macros.insert n { name := n, builtin := b, file := builtinFid } }
+      modify fun st => { st with cold.macros := st.macros.insert n { name := n, builtin := b, file := builtinFid } }
       logMacro n (some { name := n, builtin := b, file := builtinFid })
     for (n, b) in builtinMacros cfg do
       if !late b then install n b
@@ -394,7 +394,7 @@ def runCore {ω : Type} (host : Host ω) (cfg : Config) (predefined : List Macro
     -- The main file's buffer is the first source of bytes (none for the
     -- standard input), apart from any file of the same name.
     modify fun st => { st with files := #[mainState], w := st.w.marker st.names fid 1 false,
-                               trackSources := if cfg.track then #[(name, if file == "-" then none else some bytes)]
+                               tr.trackSources := if cfg.track then #[(name, if file == "-" then none else some bytes)]
                                  else #[] }
     -- Each `-include` file is read to its end, as if included by the main
     -- file before its first line, one after the other (so each is at
@@ -412,12 +412,12 @@ def runCore {ω : Type} (host : Host ω) (cfg : Config) (predefined : List Macro
       let some bytes ← readFileCached path |
         fatal "cpp.include-not-found" s!"{f}: cannot read the file" (some tok)
       pushFile path key bytes sys idx .preinclude
-      modify fun st => { st with floor := 2 }
+      modify fun st => { st with cold.floor := 2 }
       repeat
         let some t ← nextExpanded | break
         emit t
       flushDeferred
-      modify fun st => { st with floor := 1 }
+      modify fun st => { st with cold.floor := 1 }
       if (← get).files.size == 2 then popFile
     mainLoop
   let (_, st) ← (try go catch e =>
@@ -425,8 +425,8 @@ def runCore {ω : Type} (host : Host ω) (cfg : Config) (predefined : List Macro
   let text := st.w.finish
   -- The final line break counts too.
   let st := if !st.stopped && text.utf8ByteSize > cfg.limits.maxOutputBytes then
-      { st with stopped := true, errors := st.errors + 1,
-                diags := st.diags.push (Diagnostic.error "cpp.output-limit"
+      { st with stopped := true, cold.errors := st.errors + 1,
+                cold.diags := st.diags.push (Diagnostic.error "cpp.output-limit"
                   s!"the preprocessed text exceeds {cfg.limits.maxOutputBytes} bytes") }
     else st
   let ok := st.errors == 0 && !st.stopped
@@ -467,7 +467,7 @@ def preprocessFragment (cfg : Config) (macros : HashMap String Macro) (name : St
     (bytes : ByteArray) : Option String :=
   let cfg := { cfg with track := false, history := false, collect := false }
   let go {ω : Type} : EST IO.Error ω (Option String) := do
-    let st0 : St ω := { cfg, host := default, macros, baseFile := name }
+    let st0 : St ω := { cold := { cfg, host := default, macros, baseFile := name } }
     let body : PPM ω Unit := do
       let fid ← internName name
       let f : FileState := { src := Src.ofBytes bytes cfg.trigraphs, lp := { pos := 0, line := 1 },
