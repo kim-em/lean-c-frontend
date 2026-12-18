@@ -1240,7 +1240,8 @@ def updateRange (es : Array (Nat × Nat × ITree)) (lo hi : Nat)
     -- Past every range: the common case of initialisers in order.
     let (x, _) ← f .none
     return (es.push (lo, hi, x), false)
-  let mut out := es.extract 0 i
+  -- The entries from `i` to `j - 1` become `mid`.
+  let mut mid := #[]
   let mut lost := false
   let mut cur := lo
   let mut j := i
@@ -1249,19 +1250,26 @@ def updateRange (es : Array (Nat × Nat × ITree)) (lo hi : Nat)
     let a' := max a lo
     if cur < a' then
       let (y, _) ← f .none
-      out := out.push (cur, a' - 1, y)
-    if a < lo then out := out.push (a, lo - 1, x)
+      mid := mid.push (cur, a' - 1, y)
+    if a < lo then mid := mid.push (a, lo - 1, x)
     let b' := min b hi
     let (y, l) ← f x
     lost := lost || l
-    out := out.push (a', b', y)
-    if b > hi then out := out.push (hi + 1, b, x)
+    mid := mid.push (a', b', y)
+    if b > hi then mid := mid.push (hi + 1, b, x)
     cur := b' + 1
     j := j + 1
   if cur ≤ hi then
     let (y, _) ← f .none
-    out := out.push (cur, hi, y)
-  return (out ++ es.extract j es.size, lost)
+    mid := mid.push (cur, hi, y)
+  -- In place: the entries after `i` are removed and pushed back, so that
+  -- designators in increasing order (each splitting the last range, `int
+  -- a[N] = { [0 ... N - 1] = v, [1] = 0, [3] = 0, ... }`) cost the entries
+  -- after the one they split, not all of them.
+  let rest := es.extract j es.size
+  let mut out := es
+  while out.size > i do out := out.pop
+  return (out ++ mid ++ rest, lost)
 
 /-- Set the subobject at `path` to `v`; a step `(lo, hi)` names elements
 `lo..hi` of an array (or member `lo` when `lo = hi`). Returns the new tree
