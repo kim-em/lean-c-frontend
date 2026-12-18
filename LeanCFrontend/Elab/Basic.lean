@@ -12,6 +12,7 @@ import LeanCFrontend.Options
 import LeanCFrontend.Syntax.Cst
 import LeanCFrontend.TypedSource.ToAst
 import LeanCFrontend.TypedSource.Traverse
+import LeanCFrontend.TypedSource.MapIds
 
 /-!
 # The elaboration monad
@@ -303,6 +304,16 @@ structure State where
   #234). -/
   adjustedNames : Std.HashMap String (Array CType) := {}
   fresh : Nat := 0
+  /-- How many expressions checked but not evaluated (`typedOnly`) are
+  being typed: inside one, generated names are typing's own
+  (`sourceFresh`), and what it makes goes to `sourceOnly`. -/
+  sourceDepth : Nat := 0
+  /-- The counter of the generated names inside `typedOnly`, which a
+  rollback keeps. -/
+  sourceFresh : Nat := 0
+  /-- What `typedOnly` kept of the expressions it typed
+  (`TypedSource.Program.sourceOnly`). -/
+  sourceOnly : TypedSource.SourceOnly := {}
   /-- The next key of an initialiser (`ITree.expr`): keys increase in the
   order initialisers are elaborated, which is initialiser-list order. -/
   initKey : Nat := 0
@@ -555,19 +566,69 @@ def checkOnly (x : ElabM α) : ElabM Unit := do
     restore (← get)
     throw e
 
-/-- `x`'s result, with the state then restored as `checkOnly` restores it
-(but for the diagnostics): for an expression typed and checked, but not
-evaluated, whose objects are not part of the program. -/
-def typedOnly (x : ElabM α) : ElabM α := do
+/-- The expression `r` that `typedOnly` typed from the state `s0` to the
+state `s1`, and the source-only storage with what it made
+(`TypedSource.SourceOnly`): the composites and enumerations, renumbered
+from `TypedSource.sourceIdBase` on (in `r` and in what is kept), the string
+literals, objects with static storage and functions, and the automatic
+objects of the current function. -/
+def State.keepSourceOnly (s0 s1 : State) (r : AExpr) : AExpr × TypedSource.SourceOnly :=
+  let so := s1.sourceOnly
+  let (nc0, nc1, ne0, ne1) := (s0.composites.size, s1.composites.size, s0.enums.size, s1.enums.size)
+  let l0 := (s0.fn.map (·.locals.size)).getD 0
+  let ls := match s1.fn with
+    | some c => c.locals.extract l0 c.locals.size
+    | none => #[]
+  if nc1 == nc0 && ne1 == ne0 && s1.strings.size == s0.strings.size && s1.globals.size == s0.globals.size
+      && s1.functions.size == s0.functions.size && ls.isEmpty then (r, so) else
+  let cb := TypedSource.sourceIdBase + so.composites.size
+  let eb := TypedSource.sourceIdBase + so.enums.size
+  let m : TypedSource.IdMap :=
+    { comp := fun id => if nc0 ≤ id && id < nc1 then cb + (id - nc0) else id,
+      enum := fun id => if ne0 ≤ id && id < ne1 then eb + (id - ne0) else id }
+  -- What was kept inside `r` since `s0` may name them too.
+  let old := s0.sourceOnly
+  let mapFrom {β} (a : Array β) (k : Nat) (f : β → β) : Array β := a.extract 0 k ++ (a.extract k a.size).map f
+  let so : TypedSource.SourceOnly :=
+    { composites := mapFrom so.composites old.composites.size m.composite, enums := so.enums,
+      strings := so.strings, globals := mapFrom so.globals old.globals.size m.globalVar,
+      globalInits := mapFrom so.globalInits old.globalInits.size (·.map m.staticInit),
+      functions := mapFrom so.functions old.functions.size m.functionDecl,
+      locals := mapFrom so.locals old.locals.size m.localVar }
+  let so : TypedSource.SourceOnly :=
+    { composites := so.composites ++ (s1.composites.extract nc0 nc1).map m.composite,
+      enums := so.enums ++ s1.enums.extract ne0 ne1,
+      strings := so.strings ++ s1.strings.extract s0.strings.size s1.strings.size,
+      globals := so.globals ++ (s1.globals.extract s0.globals.size s1.globals.size).map m.globalVar,
+      globalInits := so.globalInits ++ (Array.range' s0.globals.size (s1.globals.size - s0.globals.size)).map
+        fun i => (s1.typedInits[i]?).map m.staticInit,
+      functions := so.functions ++ (s1.functions.extract s0.functions.size s1.functions.size).map m.functionDecl,
+      locals := so.locals ++ ls.map m.localVar }
+  (m.expr r, so)
+
+/-- `x`'s result, an expression typed and checked, but not evaluated,
+whose objects are not part of the program (and what else `x` gives), with the state then restored
+as `checkOnly` restores it (but for the diagnostics). What typing made for
+it is kept in the source-only storage (`State.keepSourceOnly`), and its
+generated names are typing's own (`freshName`), so that the expression
+refers to entries that exist and to no part of the program. -/
+def typedOnlyWith (x : ElabM (AExpr × β)) : ElabM (AExpr × β) := do
   let s ← get
-  let restore := fun (s' : State) => set (s.withDiagnosticsOf s')
+  set { s with sourceDepth := s.sourceDepth + 1 }
   try
-    let r ← x
-    restore (← get)
-    return r
+    let (r, b) ← x
+    let s1 ← get
+    let (r, so) := s.keepSourceOnly s1 r
+    set { s.withDiagnosticsOf s1 with sourceFresh := s1.sourceFresh, sourceOnly := so }
+    return (r, b)
   catch e =>
-    restore (← get)
+    let s1 ← get
+    set { s.withDiagnosticsOf s1 with sourceFresh := s1.sourceFresh }
     throw e
+
+/-- `typedOnlyWith` of an expression alone. -/
+def typedOnly (x : ElabM AExpr) : ElabM AExpr :=
+  return (← typedOnlyWith (return (← x, ()))).1
 
 /-- Run `x` with `enter` applied to the state, and `leave` applied after it,
 whether it succeeds or fails. -/
@@ -706,6 +767,11 @@ def State.lowerCtx (s : State) : TypedSource.LowerCtx := { composites := s.compo
 /-- A fresh name containing a `.`, which no C identifier contains. -/
 def freshName (base : String) : ElabM String := do
   let s ← get
+  -- Inside an expression checked but not evaluated, a name of typing's own,
+  -- which the rollback of `fresh` does not give again (`typedOnly`).
+  if s.sourceDepth > 0 then
+    set { s with sourceFresh := s.sourceFresh + 1 }
+    return s!"{base}.s{s.sourceFresh}"
   set { s with fresh := s.fresh + 1 }
   return s!"{base}.{s.fresh}"
 
@@ -726,7 +792,8 @@ def modifyFn (f : FnCtx → FnCtx) : ElabM Unit :=
 def uniqueLocal (base : String) : ElabM String := do
   let some c ← getFn | freshName base
   let mut n := if base.isEmpty then "__obj" else base
-  if c.usedNames.contains n then n ← freshName n
+  -- (Inside `typedOnly`, always: the rollback forgets the names used.)
+  if c.usedNames.contains n || (← get).sourceDepth > 0 then n ← freshName n
   modifyFn fun c => { c with usedNames := c.usedNames.insert n }
   return n
 

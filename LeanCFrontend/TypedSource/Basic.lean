@@ -84,13 +84,18 @@ inductive ExprNode where
   | generic (control selected : Expr) (types : Array (Option QualType)) (others : Array Expr) (index : Nat)
   /-- A call of the builtin `name` that the AST has as another node (a
   constant, a conversion, a call of a library function, an atomic
-  operation), as written: its arguments, typed (those of
-  `__builtin_constant_p` typed and checked but not evaluated, as a generic
-  selection's other associations; none for an atomic builtin, whose
-  arguments are in `value`), and `value`, the expression it lowers to,
-  whose type, category and position the node has. Lowering, and
-  `Expr.node`, see `value`. -/
-  | builtinCall (name : String) (args : Array Expr) (value : Expr)
+  operation), as written: its evaluated arguments `args`, typed; the
+  arguments written after them that are typed and checked but not
+  evaluated, `unevaluated` (the hint of `__builtin_expect`, the operand of
+  `__builtin_constant_p`, as a generic selection's other associations);
+  and `value`, the expression it lowers to, whose type, category and
+  position the node has, in which `builtinArg i` stands for `args[i]`, so
+  that each argument is stored once. An atomic builtin has no arguments
+  here: they are in `value`. Lowering, and `Expr.node`, see `value` with
+  the arguments in place (`expandArgs`). -/
+  | builtinCall (name : String) (args unevaluated : Array Expr) (value : Expr)
+  /-- In the `value` of a `builtinCall`, its evaluated argument `index`. -/
+  | builtinArg (index : Nat)
   /-- A compound assignment (`op` is `"+="` and the like) or an increment
   or decrement (`"++x"`, `"--x"`, `"x++"`, `"x--"`) of an atomic object,
   as written (C11 6.5.16.2p3, 6.5.2.4p2): the object `lhs` and the operand
@@ -178,7 +183,9 @@ inductive Init where
   /-- The value of a GNU range designator that has side effects
   (`[lo ... hi] = e`), evaluated once (GCC manual, *Designated Inits*) into
   the temporary `temp`, an automatic object typing made, which every
-  element of the range then reads. -/
+  element of the range then reads: at the first piece of the range in
+  layout order that later designators leave, the others being `expr` reads
+  of `temp`, so that `e` is stored once. -/
   | rangeValue (temp : String) (e : Expr) (key : Nat)
   /-- A character array initialised from a string literal's code units
   (with the terminating null character, which may not fit). -/
@@ -190,6 +197,10 @@ inductive Init where
   | struct (members : Array Init)
   /-- A union: the member initialised, by index, and its initialiser. -/
   | union (index : Nat) (init : Init)
+  /-- Steps already made, which lowering keeps, in order: the initialiser
+  of a compound literal of an AST expression that typing reads back
+  (`Expr.ofAst`, a named constant's value). -/
+  | steps (steps : Array InitStep)
   deriving Repr, BEq
 
 /-- The elements `lo` to `hi` of an array, each with the initialiser
@@ -289,17 +300,38 @@ def cat : Expr → ValueCat | .mk _ _ c _ _ => c
 def loc : Expr → SrcPos | .mk _ _ _ l _ => l
 def span : Expr → Span | .mk _ _ _ _ s => s
 
+/-- The `value` of a builtin call with the evaluated arguments `args` in
+place of its `builtinArg` nodes, which are at most a call's arguments
+below the root, below a conversion (what typing builds,
+`ExprNode.builtinCall`). -/
+def expandArgs (args : Array Expr) (v : Expr) : Expr :=
+  let arg (x : Expr) : Expr := match x with
+    | .mk (.builtinArg i) .. => args[i]?.getD x
+    | _ => x
+  match v with
+  | .mk (.conv k x f fa) t c l s => .mk (.conv k (arg x) f fa) t c l s
+  | .mk (.call fn xs ft) t c l s => .mk (.call fn (xs.map arg) ft) t c l s
+  | x => arg x
+
 /-- The expression inside any parentheses, the value of a `sizeof`
 expression, the selected association of a generic selection and the value
-of a builtin call or atomic compound assignment: what the elaborator sees
-(`node`). -/
+of a builtin call (with its arguments in place, `expandArgs`) or atomic
+compound assignment: what the elaborator sees (`node`). -/
 def unparen : Expr → Expr
   | .mk (.paren x _) _ _ _ _ => x.unparen
   | .mk (.sizeofExpr _ v) _ _ _ _ => v.unparen
   | .mk (.generic _ x _ _ _) _ _ _ _ => x.unparen
-  | .mk (.builtinCall _ _ v) _ _ _ _ => v.unparen
+  | e@(.mk (.builtinCall _ as _ (.mk (.builtinArg i) ..)) _ _ _ _) =>
+    if h : i < as.size then as[i].unparen else e
+  | .mk (.builtinCall _ as _ v) _ _ _ _ => expandArgs as v
   | .mk (.atomicCompound _ _ _ v) _ _ _ _ => v.unparen
   | e => e
+termination_by e => sizeOf e
+decreasing_by
+  all_goals simp_wf
+  all_goals first
+    | omega
+    | (have := Array.sizeOf_getElem as i h; omega)
 
 /-- The node inside any parentheses: what the expression is, for the
 elaborator, which looks through `paren` nodes (`(e)` is `e` as a value, an
@@ -380,6 +412,36 @@ structure FunctionDecl where
   ownAttrs : Option Ast.SymbolAttrs := none
   deriving Repr, Inhabited, BEq
 
+/-- The first id of a composite or enumeration of the source-only storage
+(`SourceOnly`): `sourceIdBase + i` is its entry `i`. -/
+def sourceIdBase : Nat := 2 ^ 32
+
+/-- What typing made while typing the expressions that are checked but not
+evaluated (a generic selection's other associations, the operand of
+`__builtin_constant_p`), which are not part of the program: lowering never
+reads them, and the elaborated AST does not have them. The tree keeps them
+so that those expressions, kept as written, refer to entries that exist:
+the composites and enumerations (whose ids are from `sourceIdBase` on),
+the string literals, the objects with static storage (with their
+initialisers) and functions they declared, and their automatic objects.
+Their generated names are typing's own (`base.sN`), so none is the name of
+a part of the program. -/
+structure SourceOnly where
+  composites : Array Ast.Composite := #[]
+  enums : Array Ast.EnumInfo := #[]
+  strings : Array Ast.StringData := #[]
+  globals : Array Ast.GlobalVar := #[]
+  /-- The typed initialiser of each object of `globals`, in order. -/
+  globalInits : Array (Option StaticInit) := #[]
+  functions : Array FunctionDecl := #[]
+  locals : Array LocalVar := #[]
+  deriving Inhabited, BEq
+
+/-- Whether `so` holds nothing. -/
+def SourceOnly.isEmpty (so : SourceOnly) : Bool :=
+  so.composites.isEmpty && so.enums.isEmpty && so.strings.isEmpty && so.globals.isEmpty &&
+    so.functions.isEmpty && so.locals.isEmpty
+
 /-- A typed translation unit: what `Ast.Program` has, with typed function
 bodies, and the target itself rather than its name, for the layout facts
 lowering and its readers need (sizes, alignments, lock-free sizes).
@@ -407,6 +469,9 @@ structure Program where
   base was incomplete: its layout is recorded as size and alignment 0, and
   lowering gives every such type its final layout (`Link.fixAtomics`). -/
   earlyAtomics : Bool := false
+  /-- What typing made for expressions checked but not evaluated
+  (`SourceOnly`). -/
+  sourceOnly : SourceOnly := {}
   deriving Inhabited
 
 end LeanCFrontend.TypedSource

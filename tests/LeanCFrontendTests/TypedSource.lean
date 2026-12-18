@@ -290,9 +290,141 @@ def traversals : TestCase :=
         else if count false != (1, 1) then some s!"evaluation traversal counts {count false}"
         else none }
 
+/-! The programs these fixtures lower to, as the elaborator before the
+split gave them (`lean-cfront --emit=decls` built at a7f1831, before
+#268): the declarations, tables and normalised bodies (`Emit.Normal.decls`),
+so that a change of lowering's steps, their order, an evaluation added or
+lost, or a temporary moved, shows here. -/
+
+def initDecls : String :=
+  "function f external external definition : fn(int) -> int\n" ++
+  "composite C1 struct size 8 align 4\n" ++
+  "  member x offset 0 align 4 : int\n" ++
+  "  member y offset 4 align 4 : int\n" ++
+  "body f (v1 : int)\n" ++
+  "  (= (* (ptr+ v2 0:int)) (= v3 (post++.s32 int v1)))\n" ++
+  "  (= (* (ptr+ v2 1:int)) v3)\n" ++
+  "  (= (* (ptr+ v2 2:int)) 7:int)\n" ++
+  "  (= (* (ptr+ v2 3:int)) 0:int)\n" ++
+  "  (= (. v4 C1#0) 0:int)\n" ++
+  "  (= (. v4 C1#1) 1:int)\n" ++
+  "  (= v5 (* (, (, (= (* (ptr+ v6 0:int)) 0:int) (= (* (ptr+ v6 1:int)) 2:int)) (& v6))))\n" ++
+  "  (string v7 [97, 98])\n" ++
+  "  return (+.s32 (+.s32 (+.s32 (* (ptr+ v2 0:int)) (. v4 C1#0)) (* (ptr+ v5 1:int))) ((int) (* (ptr+ v7 0:int))))\n" ++
+  "  locals v2 : [4]int align 4, v3 : int align 4, v4 : C1 align 4, v5 : *int align 8, v6 : [2]int align 4, v7 : [4]char align 1\n"
+
+def vlaDecls : String :=
+  "function f external external definition : fn(int, int) -> int\n" ++
+  "body f (v1 : int, v2 : int)\n" ++
+  "  vla-bound v3 v2\n" ++
+  "  vla-bound v4 v1\n" ++
+  "  vla-alloc v5 (*.u64 v4 (*.u64 v3 12:unsigned long)) align 4\n" ++
+  "  vla-bound v6 v1\n" ++
+  "  (= v7 ((*[*]int) (vla-bound v8 v1 ((*[*]int) 0:int))))\n" ++
+  "  vla-exit [v5]\n" ++
+  "  return ((int) (+.u64 (+.u64 (vla-bound v9 (+.s32 v1 1:int) (*.u64 v9 4:unsigned long)) (*.u64 v4 (*.u64 v3 12:unsigned long))) ((unsigned long) (!=.p v7 ((*[*]int) 0:int)))))\n" ++
+  "  vla-free [v5]\n" ++
+  "  locals v3 : unsigned long align 8, v4 : unsigned long align 8, v6 : unsigned long align 8, v7 : *[*]int align 8, v8 : unsigned long align 8, v9 : unsigned long align 8\n"
+
+def typeofDecls : String :=
+  "function f external external definition : fn(int) -> int\n" ++
+  "body f (v1 : int)\n" ++
+  "  vla-bound v2 v1\n" ++
+  "  (= v3 ((*[*]int) 0:int))\n" ++
+  "  ((void) (vmptrpost++ v3 (*.u64 v2 4:unsigned long)))\n" ++
+  "  (= v4 v3)\n" ++
+  "  (= v5 ((int) (, ({ ((void) (* (vmptrpost++ v3 (*.u64 v2 4:unsigned long)))) }) (*.u64 v2 4:unsigned long))))\n" ++
+  "  return (+.s32 v5 (!=.p v4 ((*[*]int) 0:int)))\n" ++
+  "  locals v2 : unsigned long align 8, v3 : *[*]int align 8, v4 : *[*]int align 8, v5 : int align 4\n"
+
+def genericDecls : String :=
+  "function f external external definition : fn(int) -> int\n" ++
+  "body f (v1 : int)\n" ++
+  "  return (+.s32 v1 1:int)\n"
+
+def typedefDecls : String :=
+  "function f external external definition : fn(int) -> int\n" ++
+  "body f (v1 : int)\n" ++
+  "  vla-bound v2 v1\n" ++
+  "  vla-alloc v3 (*.u64 v2 4:unsigned long) align 4\n" ++
+  "  (= v4 ((long) (*.u64 v2 4:unsigned long)))\n" ++
+  "  vla-exit [v3]\n" ++
+  "  return ((int) v4)\n" ++
+  "  vla-free [v3]\n" ++
+  "  locals v2 : unsigned long align 8, v4 : long align 8\n"
+
+def initvDecls : String :=
+  "function f external external definition : fn() -> int\n" ++
+  "body f ()\n" ++
+  "  (= v1 (, (= (* (ptr+ v2 1:int)) 9:int) 2:int))\n" ++
+  "  (= (* (ptr+ v2 1:int)) 1:int)\n" ++
+  "  (= (* (ptr+ v2 0:int)) v1)\n" ++
+  "  return (+.s32 (* (ptr+ v2 0:int)) (* (ptr+ v2 1:int)))\n" ++
+  "  locals v1 : int align 4, v2 : [2]int align 4\n"
+
+def builtinDecls : String :=
+  "function f external external definition : fn(int, *const char) -> unsigned long\n" ++
+  "function strlen external no definition : fn(*const char) -> unsigned long\n" ++
+  "body f (v1 : int, v2 : *const char)\n" ++
+  "  if ((long) v1)\n" ++
+  "    return (call @strlen v2)\n" ++
+  "  end\n" ++
+  "  return ((unsigned long) (+.d ((double) 0:int) f9218868437227405312:double))\n"
+
+def atomicCompoundDecls : String :=
+  "object a external definition align 4 : _Atomic(int)\n" ++
+  "object d external definition align 16 : _Atomic(long double)\n" ++
+  "function __atomic_compare_exchange external no definition : fn(unsigned long, *void, *void, *void, int, int) -> _Bool\n" ++
+  "function __atomic_load external no definition : fn(unsigned long, *void, *void, int) -> void\n" ++
+  "function f external external definition : fn(int) -> int\n" ++
+  "body f (v1 : int)\n" ++
+  "  (atomic-rmw +.s32 int.seq_cst @a v1)\n" ++
+  "  ({ (call @__atomic_load 16:unsigned long ((*void) (& @d)) ((*void) (& v2)) (, ((void) (= v3 ((long double) 2:int))) 5:int)); do;   (= v4 v2);   (*=.ld long double v4 v3); while (! (call @__atomic_compare_exchange 16:unsigned long ((*void) (& @d)) ((*void) (& v2)) ((*void) (& v4)) 5:int 5:int)); v4 })\n" ++
+  "  return (atomic-rmw +.s32 int fetch-old.seq_cst @a 1:int)\n" ++
+  "  locals v2 : long double align 16, v3 : long double align 16, v4 : long double align 16\n"
+
+def atomicBuiltinDecls : String :=
+  "object a external definition align 4 : int\n" ++
+  "function f external external definition : fn(int) -> long\n" ++
+  "body f (v1 : int)\n" ++
+  "  (atomic-store.seq_cst @a v1)\n" ++
+  "  return ((long) (atomic-rmw +.u32 unsigned int fetch-old.seq_cst @a 1:unsigned int))\n"
+
+def sourceOnlyDecls : String :=
+  "function f external external definition : fn(int) -> int\n" ++
+  "function g external external definition : fn() -> *const char\n" ++
+  "composite C1 struct size 4 align 4\n" ++
+  "  member b offset 0 align 4 : int\n" ++
+  "body f (v1 : int)\n" ++
+  "  (= v2 1:int)\n" ++
+  "  return (+.s32 (+.s32 v2 1:int) ((int) (sizeof C1 4)))\n" ++
+  "  locals v2 : int align 4\n" ++
+  "body g ()\n" ++
+  "  return @string char [108, 97, 116, 101, 114, 0]\n"
+
+def nestedBuiltinsDecls : String :=
+  "function f external external definition : fn(long, *char) -> *char\n" ++
+  "function strchr external no definition : fn(*const char, int) -> *char\n" ++
+  "body f (v1 : long, v2 : *char)\n" ++
+  "  return (ptr+ (call @strchr ((*const char) (call @strchr ((*const char) v2) 1:int)) 2:int) v1)\n"
+
+def splitRangeDecls : String :=
+  "function f external external definition : fn() -> int\n" ++
+  "function g external no definition : fn(int) -> int\n" ++
+  "body f ()\n" ++
+  "  (= (* (ptr+ v1 0:int)) (= v2 (call @g 1:int)))\n" ++
+  "  (= (* (ptr+ v1 2:int)) v2)\n" ++
+  "  (= (* (ptr+ v1 4:int)) v2)\n" ++
+  "  (= (* (ptr+ v1 5:int)) v2)\n" ++
+  "  (= (* (ptr+ v1 1:int)) 7:int)\n" ++
+  "  (= (* (ptr+ v1 3:int)) 8:int)\n" ++
+  "  return (+.s32 (* (ptr+ v1 0:int)) (* (ptr+ v1 5:int)))\n" ++
+  "  locals v1 : [6]int align 4, v2 : int align 4\n"
+
 /-- On `src`: the typed JSON passes `test`, round-trips, and lowering gives
-`elaborate`'s program. -/
-def asWritten (name src : String) (test : Json → Option String) : TestCase :=
+`elaborate`'s program, which is `expected` (`Emit.Normal.decls`, recorded
+before the split). -/
+def asWritten (name src expected : String) (test : Json → Option String) : TestCase :=
   { name, run := pure <| match typedJson src with
       | .error e => some e
       | .ok j => match test j with
@@ -302,8 +434,11 @@ def asWritten (name src : String) (test : Json → Option String) : TestCase :=
             | .error err, _ => some s!"round trip: {err}"
             | _, .error err => some s!"lowering failed: {err.msg}"
             | .ok _, .ok p =>
-              if Ast.JsonCodec.encodeString p == Ast.JsonCodec.encodeString e.program then none
-              else some "lowering is not the elaborated program"
+              if Ast.JsonCodec.encodeString p != Ast.JsonCodec.encodeString e.program then
+                some "lowering is not the elaborated program"
+              else
+                let got := Emit.Normal.decls t.program.target p
+                if got == expected then none else some s!"lowering gives\n{got}\nnot\n{expected}"
           | _, _ => some "does not elaborate" }
 
 /-- The objects of kind `k` (statements and initialisers included). -/
@@ -317,7 +452,7 @@ def initSrc : String :=
 " ++
   "  int *q = (int[]){ [1] = 2 }; char s[4] = \"ab\"; return a[0] + p.x + q[1] + s[0]; }\n"
 
-def designatedInits : TestCase := asWritten "automatic initialisers are kept as written" initSrc fun j =>
+def designatedInits : TestCase := asWritten "automatic initialisers are kept as written" initSrc initDecls fun j =>
   let objs := kindObjs j "initObject"
   let inits := (kindObjs j "init")
   let lits := ofKind j "compoundLit"
@@ -335,7 +470,7 @@ def vlaSrc : String :=
 " ++
   "  return (int) (sizeof (int[n + 1]) + sizeof a + (p != 0)); }\n"
 
-def vlaDeclarators : TestCase := asWritten "variably modified declarators are kept as written" vlaSrc fun j =>
+def vlaDeclarators : TestCase := asWritten "variably modified declarators are kept as written" vlaSrc vlaDecls fun j =>
   let objs := kindObjs j "vlaObject"
   if objs.size != 1 then some s!"expected 1 vlaObject statement, got {objs.size}"
   else if (kindObjs j "vlaAlloc").size != 0 then some "a vlaAlloc in the tree"
@@ -350,7 +485,7 @@ def typeofSrc : String :=
 " ++
   "  return (int) k + (q != 0); }\n"
 
-def typeofOperands : TestCase := asWritten "evaluated typeof operands are kept as written" typeofSrc fun j =>
+def typeofOperands : TestCase := asWritten "evaluated typeof operands are kept as written" typeofSrc typeofDecls fun j =>
   let ops := kindObjs j "typeofOperand"
   if ops.size != 2 then some s!"expected 2 typeofOperand statements, got {ops.size}"
   else
@@ -363,7 +498,7 @@ def typeofOperands : TestCase := asWritten "evaluated typeof operands are kept a
 def genericSrc : String :=
   "int f(int n) { return _Generic(n, long: (char *) \"l\", default: 2, int: n + 1); }\n"
 
-def genericSelections : TestCase := asWritten "generic selections are kept as written" genericSrc fun j =>
+def genericSelections : TestCase := asWritten "generic selections are kept as written" genericSrc genericDecls fun j =>
   match (ofKind j "generic")[0]? with
   | none => some "no generic node"
   | some fs =>
@@ -379,7 +514,7 @@ def genericSelections : TestCase := asWritten "generic selections are kept as wr
 def typedefSrc : String :=
   "int f(int n) { typedef int Row[n]; typedef long L; Row r; L k = sizeof r; return (int) k; }\n"
 
-def blockTypedefs : TestCase := asWritten "block-scope typedefs are kept as written" typedefSrc fun j =>
+def blockTypedefs : TestCase := asWritten "block-scope typedefs are kept as written" typedefSrc typedefDecls fun j =>
   let tds := kindObjs j "typedef"
   if tds.map (field · "name") != #[some (.str "Row"), some (.str "L")] then
     some s!"expected the typedefs Row and L, got {tds.size}"
@@ -388,7 +523,7 @@ def blockTypedefs : TestCase := asWritten "block-scope typedefs are kept as writ
 def initvSrc : String :=
   "int f(void) { int a[2] = { [1] = 1, [0] = (a[1] = 9, 2) }; return a[0] + a[1]; }\n"
 
-def selfReadingInits : TestCase := asWritten "self-reading initialisers are hoisted by lowering" initvSrc fun j =>
+def selfReadingInits : TestCase := asWritten "self-reading initialisers are hoisted by lowering" initvSrc initvDecls fun j =>
   match (kindObjs j "initObject")[0]? with
   | none => some "no initObject statement"
   | some fs =>
@@ -401,7 +536,7 @@ def builtinSrc : String :=
 " ++
   "  return (unsigned long) (__builtin_constant_p(n) + __builtin_inf()); }\n"
 
-def builtinCalls : TestCase := asWritten "builtin calls are kept as written" builtinSrc fun j =>
+def builtinCalls : TestCase := asWritten "builtin calls are kept as written" builtinSrc builtinDecls fun j =>
   let names := (ofKind j "builtinCall").map (field · "name")
   let want := #["__builtin_expect", "__builtin_strlen", "__builtin_constant_p", "__builtin_inf"]
   if names != want.map (some ∘ Json.str) then some s!"the builtin calls: {names.size}" else none
@@ -410,17 +545,91 @@ def atomicCompoundSrc : String :=
   "_Atomic int a; _Atomic long double d; int f(int n) { a += n; d *= 2; return a++; }\n"
 
 def atomicCompounds : TestCase := asWritten "compound assignments of atomic objects are kept as written"
-    atomicCompoundSrc fun j =>
+    atomicCompoundSrc atomicCompoundDecls fun j =>
   let ops := (ofKind j "atomicCompound").map (field · "op")
   if ops != #["+=", "*=", "x++"].map (some ∘ Json.str) then some s!"the operators: {ops.size}" else none
 
 def atomicBuiltinSrc : String :=
   "int a; long f(int n) { __atomic_store_n(&a, n, 5); return __sync_fetch_and_add(&a, 1); }\n"
 
-def atomicBuiltins : TestCase := asWritten "atomic builtin calls are kept as written" atomicBuiltinSrc fun j =>
+def atomicBuiltins : TestCase := asWritten "atomic builtin calls are kept as written" atomicBuiltinSrc atomicBuiltinDecls fun j =>
   let names := (ofKind j "builtinCall").map (field · "name")
   if names != #["__atomic_store_n", "__sync_fetch_and_add"].map (some ∘ Json.str) then
     some s!"the builtin calls: {names.size}"
+  else none
+
+def sourceOnlySrc : String :=
+  "struct T { int b; };\nint f(int x) { int y = 1; return _Generic(x, int: y,\n" ++
+  "  default: ({ int y = 2; y; }) + y + (int) sizeof((struct { int a; char *s; }){ 2, \"un\" }).a)\n" ++
+  "  + __builtin_constant_p(\"cp\") + (int) sizeof(struct T); }\nconst char *g(void) { return \"later\"; }\n"
+
+/-- The names of the strings, or of the objects, of a table. -/
+def namesOf (j : Option Json) (k : String) : Array String :=
+  match j with
+  | some (.arr xs) => xs.filterMap fun
+    | .obj fs => match field fs k with | some (.str n) => some n | _ => none
+    | _ => none
+  | _ => #[]
+
+def sourceOnlyStorage : TestCase := asWritten
+    "what typing makes for expressions not evaluated is kept apart, and names resolve in place"
+    sourceOnlySrc sourceOnlyDecls fun j =>
+  let top := match j with | .obj fs => fs | _ => #[]
+  let so := match field top "sourceOnly" with | some (.obj fs) => fs | _ => #[]
+  let progStrings := namesOf (field top "strings") "symbol"
+  let soStrings := namesOf (field so "strings") "symbol"
+  let soLocals := namesOf (field so "locals") "name"
+  let nComp := match field top "composites" with | some (.arr xs) => xs.size | _ => 0
+  let nSoComp := match field so "composites" with | some (.arr xs) => xs.size | _ => 0
+  let lits := (ofKind j "stringLit").filterMap fun fs => match field fs "symbol" with
+    | some (.str n) => some n | _ => none
+  let members := (ofKind j "member").filterMap fun fs => match field fs "composite" with
+    | some (.num n) => n.toNat? | _ => none
+  -- The locals named in the default association: the statement
+  -- expression's `y` (its own) and the function's `y`.
+  let dflt : Option Json := match (ofKind j "generic")[0]? >>= (field · "associations") with
+    | some (.arr as) => as.findSome? fun (x : Json) => match x with
+      | .obj a => if field a "type" == some .null then field a "e" else none
+      | _ => none
+    | _ => none
+  let named : Array String := (dflt.map fun d => (objects d).filterMap fun fs =>
+    if field fs "kind" == some (Json.str "local") then (match field fs "name" with
+      | some (.str n) => some n | _ => none) else none).getD #[]
+  if soStrings.size != 2 then some s!"expected 2 source-only strings, got {soStrings.size}"
+  else if soStrings.any progStrings.contains then some "a source-only string has a program string's symbol"
+  else if lits.any (fun n => !progStrings.contains n && !soStrings.contains n) then
+    some "a string literal names no string"
+  else if nSoComp != 1 then some s!"expected 1 source-only composite, got {nSoComp}"
+  else if members.any (fun c => !(c < nComp || (TypedSource.sourceIdBase ≤ c && c < TypedSource.sourceIdBase + nSoComp)))
+    then some "a member names no composite"
+  else if !members.contains TypedSource.sourceIdBase then some "no member of the source-only composite"
+  else match named with
+    | #[inner, outer] =>
+      if !soLocals.contains inner then some s!"the statement expression's y ({inner}) is not source-only"
+      else if outer != "y" then some s!"the function's y resolves to {outer}"
+      else none
+    | _ => some s!"expected two locals named in the default association, got {named}"
+
+def nestedBuiltinsSrc : String :=
+  "char *f(long a, char *s) { return __builtin_strchr(__builtin_strchr(s, 1), 2) + " ++
+  "__builtin_expect(__builtin_expect(a, 1), 0); }\n"
+
+def nestedBuiltinArgs : TestCase := asWritten "a builtin call's arguments are stored once"
+    nestedBuiltinsSrc nestedBuiltinsDecls fun j =>
+  let locals := (objects j).filter fun fs => field fs "kind" == some (.str "local")
+  let uses (n : String) := (locals.filter (field · "name" == some (.str n))).size
+  if (ofKind j "builtinCall").size != 4 then some "expected 4 builtin calls"
+  else if (ofKind j "builtinArg").size != 6 then s!"expected 6 argument placeholders, got {(ofKind j "builtinArg").size}"
+  else if uses "s" != 1 || uses "a" != 1 then some s!"the parameters are named {uses "s"} and {uses "a"} times"
+  else none
+
+def splitRangeSrc : String :=
+  "int g(int);\nint f(void) { int b[6] = { [0 ... 5] = g(1), [1] = 7, [3] = 8 }; return b[0] + b[5]; }\n"
+
+def splitRangeOnce : TestCase := asWritten "a split GNU range's value is stored once"
+    splitRangeSrc splitRangeDecls fun j =>
+  if (kindObjs j "rangeValue").size != 1 then some "the range's value is not stored once"
+  else if (ofKind j "call").size != 1 then some "the value's call is stored more than once"
   else none
 
 /-- `elaborateFile` is typing then lowering, and its theorem holds. -/
@@ -430,6 +639,7 @@ example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts
 def suites : List (String × List TestCase) :=
   [("typed source tree", [parens, spans, sizeofOperands, constructs, typedefNames, roundTrip, ownFormat,
       lowers, noLoweringDiagnostics, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
-      traversals, designatedInits, vlaDeclarators, typeofOperands, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, atomicCompounds, atomicBuiltins])]
+      traversals, designatedInits, vlaDeclarators, typeofOperands, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, atomicCompounds, atomicBuiltins,
+      sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce])]
 
 end LeanCFrontendTests.TypedSourceTests

@@ -134,7 +134,8 @@ partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
   | .paren e ls => .paren (expr f e) ls
   | .sizeofExpr o v => .sizeofExpr (expr f o) (expr f v)
   | .generic c x ts os i => .generic (expr f c) (expr f x) ts (os.map (expr f)) i
-  | .builtinCall n as v => .builtinCall n (as.map (expr f)) (expr f v)
+  | .builtinCall n as un v => .builtinCall n (as.map (expr f)) (un.map (expr f)) (expr f v)
+  | n@(.builtinArg _) => n
   | .atomicCompound o l r v => .atomicCompound o (expr f l) (r.map (expr f)) (expr f v)
   | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (expr f o) (expr f sz) ev
   | .var (.global s n) => .var (.global (f.sym s) n)
@@ -190,6 +191,7 @@ partial def step (f : Renaming) : TypedSource.InitStep → TypedSource.InitStep
 partial def initT (f : Renaming) : TypedSource.Init → TypedSource.Init
   | .expr e k => .expr (expr f e) k
   | .rangeValue t e k => .rangeValue t (expr f e) k
+  | .steps ss => .steps (ss.map (step f))
   | .array es => .array (es.map fun | .mk lo hi x => .mk lo hi (initT f x))
   | .struct ms => .struct (ms.map (initT f))
   | .union i x => .union i (initT f x)

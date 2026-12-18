@@ -36,6 +36,9 @@ initialise, and the target, for `size_t`. -/
 structure LowerCtx where
   composites : Array Ast.Composite := #[]
   target : Target := default
+  /-- The lowered evaluated arguments of the builtin call whose `value` is
+  being lowered, for its `builtinArg` nodes. -/
+  builtinArgs : Array Ast.Expr := #[]
   deriving Inhabited
 
 /-- The AST of `x` (lowered) after the bounds `pre` (lowered) of a type
@@ -164,7 +167,8 @@ def Expr.toAst (C : LowerCtx) : Expr → Ast.Expr
   | .mk (.paren x _) _ _ _ _ => (x.toAst C)
   | .mk (.sizeofExpr _ v) _ _ _ _ => (v.toAst C)
   | .mk (.generic _ x _ _ _) _ _ _ _ => (x.toAst C)
-  | .mk (.builtinCall _ _ v) _ _ _ _ => (v.toAst C)
+  | .mk (.builtinCall _ as _ v) _ _ _ _ => v.toAst { C with builtinArgs := as.attach.map fun ⟨x, _⟩ => x.toAst C }
+  | .mk (.builtinArg i) _ _ _ _ => C.builtinArgs[i]?.getD default
   | .mk (.atomicCompound _ _ _ v) _ _ _ _ => (v.toAst C)
   | .mk (.vlaSizeofExpr x sz ev) ty _ loc _ => lowerVlaSizeof (x.toAst C) (sz.toAst C) ev ty loc
   | .mk (.vmTypeName pre x) _ _ loc _ => lowerBounds (pre.attach.foldl (fun acc ⟨s, _⟩ => acc ++ s.toAsts C) #[]) (x.toAst C) loc
@@ -177,7 +181,8 @@ def ExprNode.toAst (C : LowerCtx) (ty : Ast.QualType) : ExprNode → Ast.ExprNod
   | .paren x _ => (x.toAst C).node
   | .sizeofExpr _ v => (v.toAst C).node
   | .generic _ x _ _ _ => (x.toAst C).node
-  | .builtinCall _ _ v => (v.toAst C).node
+  | .builtinCall _ as _ v => (v.toAst { C with builtinArgs := as.attach.map fun ⟨x, _⟩ => x.toAst C }).node
+  | .builtinArg i => (C.builtinArgs[i]?.getD default).node
   | .atomicCompound _ _ _ v => (v.toAst C).node
   -- (`Expr.toAst` lowers it with the node's type and position, which are
   -- the size's.)
@@ -253,6 +258,8 @@ def Init.toSteps (C : LowerCtx) (t : Ast.QualType) (path : Array Ast.SubobjectSt
   | .string units key =>
     let n := (arrayElemOf t).map (·.2) |>.getD units.size
     #[(.string path units (min n units.size), some key, false)]
+  -- (In order: one key, which `initSteps` keeps in layout order.)
+  | .steps ss => ss.attach.map fun ⟨x, _⟩ => prefixRawStep path (x.toAst C, some 0, false)
   | .array ⟨entries⟩ =>
     if entries.all (·.init.isNone) then #[(.zero path, none, false)]
     else match arrayElemOf t with
@@ -402,10 +409,8 @@ def ExprNode.ofAst : Ast.ExprNode → ExprNode
   | .call fn args fnType => .call (Expr.ofAst fn) (args.attach.map fun ⟨x, _⟩ => Expr.ofAst x) fnType
   | .builtin b args name fenvAccess => .builtin b (args.attach.map fun ⟨x, _⟩ => Expr.ofAst x) name fenvAccess
   | .vaArg ap => .vaArg (Expr.ofAst ap)
-  -- (A compound literal's steps are not an initialiser as written: never
-  -- in the values typing reads back, folded static scalars, where a
-  -- compound literal is an object of static storage, `var`.)
-  | .compoundLit name _ => .compoundLit name .none
+  -- (Its steps, already made: `Init.steps`.)
+  | .compoundLit name steps => .compoundLit name (.steps (steps.attach.map fun ⟨x, _⟩ => InitStep.ofAst x))
   | .stmtExpr locals body value => .stmtExpr locals (body.attach.map fun ⟨x, _⟩ => Stmt.ofAst x) (value.attach.map fun ⟨x, _⟩ => Expr.ofAst x)
   | .atomicLoad obj order buffer => .atomicLoad (Expr.ofAst obj) order buffer
   | .atomicStore obj val order buffer => .atomicStore (Expr.ofAst obj) (Expr.ofAst val) order buffer
@@ -472,7 +477,7 @@ partial def Expr.toAstConst : Expr → Ast.Expr
   | .mk (.paren x _) _ _ _ _ => x.toAstConst
   | .mk (.sizeofExpr _ v) _ _ _ _ => v.toAstConst
   | .mk (.generic _ x _ _ _) _ _ _ _ => x.toAstConst
-  | .mk (.builtinCall _ _ v) _ _ _ _ => v.toAstConst
+  | .mk (.builtinCall _ as _ v) _ _ _ _ => (Expr.expandArgs as v).toAstConst
   | .mk (.atomicCompound _ _ _ v) _ _ _ _ => v.toAstConst
   | .mk (.vlaSizeofExpr x sz ev) ty _ loc _ => lowerVlaSizeof x.toAstConst sz.toAstConst ev ty loc
   | .mk (.vmTypeName pre x) _ _ loc _ => lowerBounds (pre.foldl (fun acc s => acc ++ s.toAsts {}) #[]) x.toAstConst loc
@@ -482,7 +487,8 @@ partial def ExprNode.toAstConst : ExprNode → Ast.ExprNode
   | .paren x _ => x.toAstConst.node
   | .sizeofExpr _ v => v.toAstConst.node
   | .generic _ x _ _ _ => x.toAstConst.node
-  | .builtinCall _ _ v => v.toAstConst.node
+  | .builtinCall _ as _ v => (Expr.expandArgs as v).toAstConst.node
+  | .builtinArg _ => default
   | .atomicCompound _ _ _ v => v.toAstConst.node
   | .vlaSizeofExpr x sz ev => (lowerVlaSizeof x.toAstConst sz.toAstConst ev sz.ty sz.loc).node
   | .var v => .var v

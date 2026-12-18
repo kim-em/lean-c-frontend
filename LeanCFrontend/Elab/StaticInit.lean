@@ -75,8 +75,9 @@ expression. -/
 partial def hasSideEffects (e : AExpr) : Bool :=
   e.ty.quals.volatile ||
   match e.node with
-  | .paren x _ | .sizeofExpr _ x | .generic _ x _ _ _ | .builtinCall _ _ x | .atomicCompound _ _ _ x =>
+  | .paren x _ | .sizeofExpr _ x | .generic _ x _ _ _ | .builtinCall _ _ _ x | .atomicCompound _ _ _ x =>
     hasSideEffects x
+  | .builtinArg _ => false
   | .vlaSizeofExpr x sz ev => (ev && hasSideEffects x) || hasSideEffects sz
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => false
@@ -109,6 +110,7 @@ has one, or the assignment of a range temporary. -/
 partial def initSideEffects : TypedSource.Init → Bool
   | .expr e _ => hasSideEffects e
   | .rangeValue .. => true
+  | .steps ss => ss.any fun | .store _ v => hasSideEffects v | _ => false
   | .array es => es.any (initSideEffects ·.init)
   | .struct ms => ms.any initSideEffects
   | .union _ x => initSideEffects x
@@ -1325,27 +1327,37 @@ partial def advance (s : State) (t : QualType) (p : List (Nat × Nat)) : Option 
 /-! ## Automatic initialisers -/
 
 /-- The initialiser as written (`TypedSource.Init`) of a resolved
-automatic initialiser, from which lowering makes the steps: a read of a
-range temporary (`shareRangeValue` in `Body.lean`; `temps` maps each to
-the value it holds) is that range's value, which lowering evaluates once,
-at the first element in list order. -/
-partial def ITree.toInit (temps : Std.HashMap String AExpr) : ITree → TypedSource.Init
-  | .none => .none
-  | .empty k => .empty k
-  | .expr e _ k =>
+automatic initialiser, from which lowering makes the steps: the first read
+of a range temporary in layout order (`shareRangeValue` in `Body.lean`;
+`temps` maps each to the value it holds) is that range's value, which
+lowering evaluates once, there; the others stay reads of the temporary, so
+that the value is stored once however many pieces of the range later
+designators leave. (A range's elements have one key, and lowering keeps
+the steps of a key in layout order, so the first in layout order is the
+first in list order, `TypedSource.initSteps`.) -/
+partial def ITree.toInit (temps : Std.HashMap String AExpr) (t : ITree) : TypedSource.Init :=
+  (go t).run' {}
+where
+  go : ITree → StateM (Std.HashSet String) TypedSource.Init
+  | .none => pure .none
+  | .empty k => pure (.empty k)
+  | .expr e _ k => do
     match e.node with
     | .conv .lvalue x _ _ =>
       match x.node with
       | .var (.local n) =>
         match temps[n]? with
-        | some v => .rangeValue n v k
-        | Option.none => .expr e k
-      | _ => .expr e k
-    | _ => .expr e k
-  | .string us k => .string us k
-  | .arr es => .array (es.map fun (lo, hi, x) => .mk lo hi (x.toInit temps))
-  | .struct ms => .struct (ms.map (·.toInit temps))
-  | .uni i x => .union i (x.toInit temps)
+        | some v =>
+          if (← get).contains n then return .expr e k
+          modify (·.insert n)
+          return .rangeValue n v k
+        | Option.none => return .expr e k
+      | _ => return .expr e k
+    | _ => return .expr e k
+  | .string us k => pure (.string us k)
+  | .arr es => return .array (← es.mapM fun (lo, hi, x) => return .mk lo hi (← go x))
+  | .struct ms => return .struct (← ms.mapM go)
+  | .uni i x => return .union i (← go x)
 
 /-! ## `constexpr` objects (C23 6.7.1) -/
 

@@ -10,8 +10,8 @@ variably modified declarators as written (`vmTypeName`, `vlaObject`), the
 evaluated `typeof` operands (`typeofOperand`), the generic selections
 (`generic`), builtin calls (`builtinCall`), the compound assignments of atomic
 objects (`atomicCompound`), block-scope typedef declarations (`typedef`), the
-optional `globalInits` and `sharedGlobalInits` (typed static initialisers)
-and the optional `earlyAtomics`).
+optional `globalInits` and `sharedGlobalInits` (typed static initialisers),
+the optional `earlyAtomics` and the optional `sourceOnly` storage).
 
 Usage: typed_schema.py AST_SCHEMA OUT     write the derived schema
        typed_schema.py --check AST_SCHEMA TYPED_SCHEMA
@@ -40,6 +40,19 @@ def derive(ast):
     s["properties"]["sharedGlobalInits"] = dict(inits, description=(
         "The typed initialiser of each object of sharedGlobals, as globalInits."))
     s["properties"]["earlyAtomics"] = {"const": True}
+    arr = lambda d: {"type": "array", "items": {"$ref": f"#/$defs/{d}"}}
+    s["properties"]["sourceOnly"] = {
+        "description": ("TypedSource.SourceOnly: what typing made for the expressions checked but "
+                        "not evaluated (a generic selection's other associations, the operand of "
+                        "__builtin_constant_p), which lowering never reads: composites and enums, "
+                        "whose ids are from 2^32 on, strings, objects with static storage and their "
+                        "initialisers, functions and automatic objects. Omitted when empty."),
+        "type": "object",
+        "properties": {"composites": arr("composite"), "enums": arr("enum"), "strings": arr("string"),
+                       "globals": arr("global"), "globalInits": inits, "functions": arr("function"),
+                       "locals": arr("local")},
+        "required": ["composites", "enums", "strings", "globals", "globalInits", "functions", "locals"],
+        "additionalProperties": False}
     # Static initialisers hold AST expressions (evaluated by typing): they
     # keep the AST's definitions, as astExpr, astInitStep and astStmt.
     ast_names = {"expr": "astExpr", "initStep": "astInitStep", "stmt": "astStmt"}
@@ -125,7 +138,10 @@ def derive(ast):
                 "properties": {"lo": nat, "hi": nat, "init": ini},
                 "required": ["lo", "hi", "init"], "additionalProperties": False}}),
             obj("struct", members={"type": "array", "items": ini}),
-            obj("union", index=nat, init=ini)]}
+            obj("union", index=nat, init=ini),
+            dict(obj("steps", steps={"type": "array", "items": {"$ref": "#/$defs/initStep"}}),
+                 description=("Init.steps: steps already made, kept in order (a compound literal "
+                              "of an AST expression typing reads back)."))]}
     for a in alts:
         if a["properties"]["kind"]["const"] == "compoundLit":
             a["properties"]["init"] = ini
@@ -141,12 +157,18 @@ def derive(ast):
                                      "lowering keeps.")))
     # A builtin call as written, with what it lowers to.
     alts.insert(4, dict(expr_alt("builtinCall", name={"type": "string"},
-                                 args={"type": "array", "items": ex}, value=ex),
+                                 args={"type": "array", "items": ex},
+                                 unevaluated={"type": "array", "items": ex}, value=ex),
                         description=("ExprNode.builtinCall: a call of a builtin that the AST has as "
-                                     "another node, with its typed arguments and the expression it "
-                                     "lowers to.")))
+                                     "another node, with its typed evaluated arguments, the "
+                                     "arguments typed but not evaluated, and the expression it "
+                                     "lowers to, in which builtinArg nodes stand for the evaluated "
+                                     "arguments.")))
+    alts.insert(5, dict(expr_alt("builtinArg", index=nat),
+                        description=("ExprNode.builtinArg: in a builtinCall's value, its evaluated "
+                                     "argument index.")))
     # A compound assignment, increment or decrement of an atomic object.
-    alts.insert(5, dict(expr_alt("atomicCompound", op={"type": "string"}, lhs=ex,
+    alts.insert(6, dict(expr_alt("atomicCompound", op={"type": "string"}, lhs=ex,
                                  rhs={"oneOf": [{"type": "null"}, ex]}, value=ex),
                         description=("ExprNode.atomicCompound: a compound assignment, increment or "
                                      "decrement of an atomic object as written, with the atomic "

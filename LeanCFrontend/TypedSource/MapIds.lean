@@ -1,0 +1,198 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import LeanCFrontend.TypedSource.Basic
+
+/-!
+# Renumbering the composites and enumerations of the typed source tree
+
+Typing moves what it made while typing an expression that is checked but
+not evaluated (a generic selection's other associations, the operand of
+`__builtin_constant_p`) to the program's source-only storage
+(`Program.sourceOnly`), whose composites and enumerations have the ids from
+`sourceIdBase` on: `IdMap.apply` gives the expression and the entries those
+ids. Every type, composite id and subobject path in it is mapped.
+-/
+
+namespace LeanCFrontend.TypedSource
+
+open LeanCFrontend.Ast (CType QualType FunType Composite Member SubobjectStep AtomicRMWOp LocalVar)
+
+/-- A renumbering of composite and enumeration ids. -/
+structure IdMap where
+  comp : Nat → Nat
+  enum : Nat → Nat
+
+namespace IdMap
+
+mutual
+partial def ctype (m : IdMap) : CType → CType
+  | .void => .void
+  | .int k => .int k
+  | .enum id => .enum (m.enum id)
+  | .float k => .float k
+  | .complex k => .complex k
+  | .pointer q => .pointer (m.qt q)
+  | .array e n => .array (m.qt e) n
+  | .function f => .function (m.fun f)
+  | .composite id => .composite (m.comp id)
+  | .nullptr => .nullptr
+  | .atomic b size align => .atomic (m.ctype b) size align
+
+partial def qt (m : IdMap) : QualType → QualType
+  | .mk t q w => .mk (m.ctype t) q w
+
+partial def «fun» (m : IdMap) : FunType → FunType
+  | .mk r ps v p => .mk (m.qt r) (ps.map m.qt) v p
+end
+
+def composite (m : IdMap) (c : Composite) : Composite :=
+  { c with members := c.members.map fun (mem : Member) => { mem with type := m.qt mem.type } }
+
+def localVar (m : IdMap) (v : LocalVar) : LocalVar := { v with type := m.qt v.type }
+
+def globalVar (m : IdMap) (g : Ast.GlobalVar) : Ast.GlobalVar := { g with type := m.qt g.type }
+
+def path (m : IdMap) (p : Array SubobjectStep) : Array SubobjectStep :=
+  p.map fun
+    | .member c i => .member (m.comp c) i
+    | .element i => .element i
+
+def rmwOp (m : IdMap) : AtomicRMWOp → AtomicRMWOp
+  | .arith op k ct tc fc fa => .arith op k (m.qt ct) tc fc fa
+  | .nand k ct tc fc => .nand k (m.qt ct) tc fc
+  | .ptrAdd sz sub addr => .ptrAdd sz sub addr
+  | .intPtrAdd sz fc => .intPtrAdd sz fc
+
+mutual
+partial def expr (m : IdMap) : Expr → Expr
+  | .mk n t c l s => .mk (m.node n) (m.qt t) c l s
+
+partial def node (m : IdMap) : ExprNode → ExprNode
+  | .paren e i => .paren (m.expr e) i
+  | .sizeofExpr o v => .sizeofExpr (m.expr o) (m.expr v)
+  | .generic c x ts os i => .generic (m.expr c) (m.expr x) (ts.map (·.map m.qt)) (os.map m.expr) i
+  | .builtinCall n as un v => .builtinCall n (as.map m.expr) (un.map m.expr) (m.expr v)
+  | .builtinArg i => .builtinArg i
+  | .atomicCompound o l r v => .atomicCompound o (m.expr l) (r.map m.expr) (m.expr v)
+  | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (m.expr o) (m.expr sz) ev
+  | .var v => .var v
+  | .intConst v => .intConst v
+  | .floatConst v => .floatConst v
+  | .complexConst re im => .complexConst re im
+  | .stringLit s => .stringLit s
+  | .sizeofType t v => .sizeofType (m.qt t) v
+  | .alignofType t v => .alignofType (m.qt t) v
+  | .vlaSizeof t e => .vlaSizeof (m.qt t) (m.expr e)
+  | .vlaBoundExpr b sz r => .vlaBoundExpr b (m.expr sz) (m.expr r)
+  | .vmTypeName pre x => .vmTypeName (pre.map m.stmt) (m.expr x)
+  | .conv k e fc fa => .conv k (m.expr e) fc fa
+  | .unary op k e => .unary op k (m.expr e)
+  | .logNot e => .logNot (m.expr e)
+  | .arith op k a b fa => .arith op k (m.expr a) (m.expr b) fa
+  | .cmp op k a b fa => .cmp op k (m.expr a) (m.expr b) fa
+  | .ptrAdd p i sz sub => .ptrAdd (m.expr p) (m.expr i) sz sub
+  | .ptrDiff a b sz => .ptrDiff (m.expr a) (m.expr b) sz
+  | .vmPtrAdd p i sz sub => .vmPtrAdd (m.expr p) (m.expr i) (m.expr sz) sub
+  | .vmPtrDiff a b sz => .vmPtrDiff (m.expr a) (m.expr b) (m.expr sz)
+  | .logAnd a b => .logAnd (m.expr a) (m.expr b)
+  | .logOr a b => .logOr (m.expr a) (m.expr b)
+  | .cond c a b => .cond (m.expr c) (m.expr a) (m.expr b)
+  | .comma a b => .comma (m.expr a) (m.expr b)
+  | .deref e sub => .deref (m.expr e) sub
+  | .addrOf e => .addrOf (m.expr e)
+  | .member e c i => .member (m.expr e) (m.comp c) i
+  | .bitField e c i => .bitField (m.expr e) (m.comp c) i
+  | .complexPart im e => .complexPart im (m.expr e)
+  | .assign a b => .assign (m.expr a) (m.expr b)
+  | .compoundAssign op k a b ct tc fc fa => .compoundAssign op k (m.expr a) (m.expr b) (m.qt ct) tc fc fa
+  | .ptrCompoundAssign a i sz sub => .ptrCompoundAssign (m.expr a) (m.expr i) sz sub
+  | .intPtrAddAssign a p sz fc => .intPtrAddAssign (m.expr a) (m.expr p) sz fc
+  | .incDec pre inc a k ct fa => .incDec pre inc (m.expr a) k (m.qt ct) fa
+  | .ptrIncDec pre inc a sz => .ptrIncDec pre inc (m.expr a) sz
+  | .vmPtrCompoundAssign a i sz sub => .vmPtrCompoundAssign (m.expr a) (m.expr i) (m.expr sz) sub
+  | .vmPtrIncDec pre inc a sz => .vmPtrIncDec pre inc (m.expr a) (m.expr sz)
+  | .call f as ft => .call (m.expr f) (as.map m.expr) (m.fun ft)
+  | .builtin b as n fa => .builtin b (as.map m.expr) n fa
+  | .vaArg e => .vaArg (m.expr e)
+  | .compoundLit n i => .compoundLit n (m.init i)
+  | .stmtExpr ls body v => .stmtExpr ls (body.map m.stmt) (v.map m.expr)
+  | .atomicLoad o ord buf => .atomicLoad (m.expr o) ord buf
+  | .atomicStore o v ord buf => .atomicStore (m.expr o) (m.expr v) ord buf
+  | .atomicExchange o v ord buf => .atomicExchange (m.expr o) (m.expr v) ord buf
+  | .atomicRMW op o v fo ord => .atomicRMW (m.rmwOp op) (m.expr o) (m.expr v) fo ord
+  | .atomicCompareExchange o e d w s f buf wb =>
+    .atomicCompareExchange (m.expr o) (m.expr e) (m.expr d) w s f buf wb
+  | .atomicFence o => .atomicFence o
+  | .atomicSignalFence o => .atomicSignalFence o
+
+partial def init (m : IdMap) : Init → Init
+  | .none => .none
+  | .empty k => .empty k
+  | .expr e k => .expr (m.expr e) k
+  | .rangeValue t e k => .rangeValue t (m.expr e) k
+  | .steps ss => .steps (ss.map m.step)
+  | .string us k => .string us k
+  | .array es => .array (es.map fun (.mk lo hi x) => .mk lo hi (m.init x))
+  | .struct ms => .struct (ms.map m.init)
+  | .union i x => .union i (m.init x)
+
+partial def step (m : IdMap) : InitStep → InitStep
+  | .store p v => .store (m.path p) (m.expr v)
+  | .zero p => .zero (m.path p)
+  | .string p us n => .string (m.path p) us n
+
+partial def stmt (m : IdMap) : Stmt → Stmt
+  | .expr e => .expr (m.expr e)
+  | .init n steps => .init n (steps.map m.step)
+  | .initObject n t i temps => .initObject n (m.qt t) (m.init i) temps
+  | .block ls body => .block ls (body.map m.stmt)
+  | .ite c t e => .ite (m.expr c) (m.stmt t) (m.stmt e)
+  | .while c b => .while (m.expr c) (m.stmt b)
+  | .doWhile b c => .doWhile (m.stmt b) (m.expr c)
+  | .for c s b i => .for (c.map m.expr) (s.map m.expr) (m.stmt b) i
+  | .switch e b => .switch (m.expr e) (m.stmt b)
+  | .case lo hi s => .case lo hi (m.stmt s)
+  | .default s => .default (m.stmt s)
+  | .label n s => .label n (m.stmt s)
+  | .goto n => .goto n
+  | .break => .break
+  | .continue => .continue
+  | .ret e => .ret (e.map m.expr)
+  | .null => .null
+  | .vlaBound b e => .vlaBound b (m.expr e)
+  | .typeofOperand o v => .typeofOperand (m.expr o) (m.expr v)
+  | .vlaAlloc n e al => .vlaAlloc n (m.expr e) al
+  | .vlaObject n t sz al loc => .vlaObject n (m.qt t) sz al loc
+  | .vlaFree ns => .vlaFree ns
+  | .vlaExit ns j => .vlaExit ns (m.stmt j)
+  | .vmDecl n => .vmDecl n
+  | .vmStatic s t => .vmStatic s (m.qt t)
+  | .typedef n t => .typedef n (m.qt t)
+  | .asm a outs ins => .asm a (outs.map m.expr) (ins.map m.expr)
+  | .pragma d => .pragma d
+end
+
+partial def staticInit (m : IdMap) : StaticInit → StaticInit
+  | .zero => .zero
+  | .scalar e => .scalar (m.expr e)
+  | .string us => .string us
+  | .array es => .array (es.map fun (lo, hi, x) => (lo, hi, m.staticInit x))
+  | .struct ms => .struct (ms.map m.staticInit)
+  | .union i x => .union i (m.staticInit x)
+
+def functionDecl (m : IdMap) (f : FunctionDecl) : FunctionDecl :=
+  { f with type := m.fun f.type,
+           body := f.body.map fun b => { b with locals := b.locals.map m.localVar, body := m.stmt b.body } }
+
+/-- The source-only storage `so` with every entry mapped. -/
+def sourceOnly (m : IdMap) (so : SourceOnly) : SourceOnly :=
+  { composites := so.composites.map m.composite, enums := so.enums,
+    strings := so.strings, globals := so.globals.map m.globalVar,
+    globalInits := so.globalInits.map (·.map m.staticInit),
+    functions := so.functions.map m.functionDecl, locals := so.locals.map m.localVar }
+
+end IdMap
+
+end LeanCFrontend.TypedSource

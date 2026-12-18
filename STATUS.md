@@ -1275,11 +1275,19 @@ requirement `hardwarefloat`).
   `__initv` temporaries by lowering (typing reserves them, `temps`); a
   call of a builtin that the AST has as another node (`__builtin_expect`,
   `__builtin_constant_p`, the constants, the library builtins) is a
-  `builtinCall` node with its name, arguments and what it lowers to; a
+  `builtinCall` node with its name, arguments (each stored once: the
+  value refers to them by `builtinArg`) and what it lowers to; a
   compound assignment, increment or decrement of an atomic object is an
   `atomicCompound` node with the operator, its operands and the
   read-modify-write typing made of it; an atomic builtin call is a
-  `builtinCall` node with its name and typing's expansion.
+  `builtinCall` node with its name and typing's expansion. What typing
+  makes for the expressions it checks but does not evaluate (a generic
+  selection's other associations, the operand of `__builtin_constant_p`:
+  composites, enumerations, strings, objects, functions and automatic
+  objects) is kept in the tree's source-only storage
+  (`Program.sourceOnly`, composite and enumeration ids from 2^32, names of
+  typing's own), so the tree is self-contained and its JSON round-trips
+  while the AST is unchanged; a split GNU range's value is stored once.
   Known gap: the expansions of the atomic builtin calls and of compound
   assignment to an atomic object (atomic nodes, compare-exchange loops,
   `libatomic` calls and their `__atomic_tmp` and `__atomic_val`

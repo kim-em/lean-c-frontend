@@ -28,8 +28,11 @@ mutual
 def Expr.namesLocal (P : String → Bool) : Expr → Bool
   | .mk n _ _ _ _ => ExprNode.namesLocal P n
 def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
-  | .paren e _ | .sizeofExpr _ e | .generic _ e _ _ _ | .builtinCall _ _ e | .atomicCompound _ _ _ e =>
+  | .paren e _ | .sizeofExpr _ e | .generic _ e _ _ _ | .atomicCompound _ _ _ e =>
     Expr.namesLocal P e
+  -- (The evaluated arguments, and the rest of the value.)
+  | .builtinCall _ ⟨args⟩ _ e => Expr.namesLocalL P args || Expr.namesLocal P e
+  | .builtinArg _ => false
   | .vlaSizeofExpr x sz ev => (ev && Expr.namesLocal P x) || Expr.namesLocal P sz
   | .var (.local n) => P n
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
@@ -68,6 +71,7 @@ def Init.namesLocal (P : String → Bool) : Init → Bool
   | .none | .empty _ | .string .. => false
   | .expr e _ => Expr.namesLocal P e
   | .rangeValue t e _ => P t || Expr.namesLocal P e
+  | .steps ⟨ss⟩ => InitStep.namesLocalL P ss
   | .array ⟨es⟩ => InitEntry.namesLocalL P es
   | .struct ⟨ms⟩ => Init.namesLocalL P ms
   | .union _ x => Init.namesLocal P x
@@ -105,8 +109,11 @@ compound literals included). -/
 def Expr.namesGlobal (P : String → Bool) : Expr → Bool
   | .mk n _ _ _ _ => ExprNode.namesGlobal P n
 def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
-  | .paren e _ | .sizeofExpr _ e | .generic _ e _ _ _ | .builtinCall _ _ e | .atomicCompound _ _ _ e =>
+  | .paren e _ | .sizeofExpr _ e | .generic _ e _ _ _ | .atomicCompound _ _ _ e =>
     Expr.namesGlobal P e
+  -- (The evaluated arguments, and the rest of the value.)
+  | .builtinCall _ ⟨args⟩ _ e => Expr.namesGlobalL P args || Expr.namesGlobal P e
+  | .builtinArg _ => false
   | .vlaSizeofExpr x sz ev => (ev && Expr.namesGlobal P x) || Expr.namesGlobal P sz
   | .var (.global n _) => P n
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
@@ -145,6 +152,7 @@ def Init.namesGlobal (P : String → Bool) : Init → Bool
   | .none | .empty _ | .string .. => false
   | .expr e _ => Expr.namesGlobal P e
   | .rangeValue t e _ => Expr.namesGlobal P e
+  | .steps ⟨ss⟩ => InitStep.namesGlobalL P ss
   | .array ⟨es⟩ => InitEntry.namesGlobalL P es
   | .struct ⟨ms⟩ => Init.namesGlobalL P ms
   | .union _ x => Init.namesGlobal P x
@@ -189,7 +197,8 @@ evaluated. `foldSrcE` is the source traversal. -/
   let acc := f acc e
   let r := foldE f g
   match e.node with
-  | .paren x _ | .sizeofExpr _ x | .generic _ x _ _ _ | .builtinCall _ _ x | .atomicCompound _ _ _ x => r acc x
+  | .paren x _ | .sizeofExpr _ x | .generic _ x _ _ _ | .builtinCall _ _ _ x | .atomicCompound _ _ _ x => r acc x
+  | .builtinArg _ => acc
   | .vlaSizeofExpr x sz ev => r (if ev then r acc x else acc) sz
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => acc
@@ -222,6 +231,7 @@ evaluated. `foldSrcE` is the source traversal. -/
 elements). -/
 @[specialize] partial def foldInit {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) : Init → σ
   | .expr e _ | .rangeValue _ e _ => foldE f g acc e
+  | .steps ss => ss.foldl (fun acc st => match st with | .store _ v => foldE f g acc v | _ => acc) acc
   | .array es => es.foldl (fun acc x => foldInit f g acc x.init) acc
   | .struct ms => ms.foldl (foldInit f g) acc
   | .union _ x => foldInit f g acc x
@@ -266,7 +276,8 @@ partial def foldSrcE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → �
   match e.rawNode with
   | .paren x _ | .sizeofExpr x _ | .vlaSizeofExpr x _ _ => r acc x
   | .generic c x _ os i => (os.extract i os.size).foldl r (r ((os.extract 0 i).foldl r (r acc c)) x)
-  | .builtinCall _ args _ => args.foldl r acc
+  | .builtinCall _ args un _ => un.foldl r (args.foldl r acc)
+  | .builtinArg _ => acc
   | .atomicCompound _ l rhs _ =>
     match rhs with
     | some x => r (r acc l) x
@@ -300,6 +311,7 @@ partial def foldSrcI {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → �
 
 partial def foldSrcInit {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) : Init → σ
   | .expr e _ | .rangeValue _ e _ => foldSrcE f g acc e
+  | .steps ss => ss.foldl (foldSrcI f g) acc
   | .array es => es.foldl (fun acc x => foldSrcInit f g acc x.init) acc
   | .struct ms => ms.foldl (foldSrcInit f g) acc
   | .union _ x => foldSrcInit f g acc x
@@ -338,7 +350,8 @@ end
 literal: never, `fillN` fills their statements and steps). -/
 def ExprNode.operandsSpanned : ExprNode → Bool
   | .generic c x _ os _ => c.span != {} && x.span != {} && os.all (·.span != {})
-  | .builtinCall _ args v => v.span != {} && args.all (·.span != {})
+  | .builtinCall _ args un v => v.span != {} && args.all (·.span != {}) && un.all (·.span != {})
+  | .builtinArg _ => true
   | .atomicCompound _ l rhs v => v.span != {} && l.span != {} && rhs.all (·.span != {})
   | .paren e _ | .conv _ e _ _ | .vlaSizeof _ e | .unary _ _ e | .logNot e | .deref e _ | .addrOf e
   | .member e _ _ | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _
@@ -371,7 +384,8 @@ partial def fillN (sp : Span) : ExprNode → ExprNode
   | .paren e ls => .paren (fillE sp e) ls
   | .sizeofExpr o v => .sizeofExpr (fillE sp o) (fillE sp v)
   | .generic c x ts os i => .generic (fillE sp c) (fillE sp x) ts (os.map (fillE sp)) i
-  | .builtinCall n as v => .builtinCall n (as.map (fillE sp)) (fillE sp v)
+  | .builtinCall n as un v => .builtinCall n (as.map (fillE sp)) (un.map (fillE sp)) (fillE sp v)
+  | n@(.builtinArg _) => n
   | .atomicCompound o l r v => .atomicCompound o (fillE sp l) (r.map (fillE sp)) (fillE sp v)
   | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (fillE sp o) (fillE sp sz) ev
   | n@(.var _) | n@(.stringLit _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst ..)
@@ -425,6 +439,7 @@ partial def fillI (sp : Span) : InitStep → InitStep
 partial def fillInit (sp : Span) : Init → Init
   | .expr e k => .expr (fillE sp e) k
   | .rangeValue t e k => .rangeValue t (fillE sp e) k
+  | .steps ss => .steps (ss.map (fillI sp))
   | .array es => .array (es.map fun | .mk lo hi x => .mk lo hi (fillInit sp x))
   | .struct ms => .struct (ms.map (fillInit sp))
   | .union i x => .union i (fillInit sp x)

@@ -79,7 +79,8 @@ partial def markN : ExprNode → ExprNode
   | .paren e ls => .paren (markE e) ls
   | .sizeofExpr o v => .sizeofExpr o (markE v)
   | .generic c x ts os i => .generic c (markE x) ts os i
-  | .builtinCall n as v => .builtinCall n as (markE v)
+  | .builtinCall n as un v => .builtinCall n (as.map markE) un (markE v)
+  | n@(.builtinArg _) => n
   | .atomicCompound o l r v => .atomicCompound o l r (markE v)
   | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (if ev then markE o else o) (markE sz) ev
   | n@(.var _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst _ _) | n@(.stringLit _)
@@ -133,6 +134,7 @@ partial def markStep : InitStep → InitStep
 partial def markInit : Init → Init
   | .expr e k => .expr (markE e) k
   | .rangeValue t e k => .rangeValue t (markE e) k
+  | .steps ss => .steps (ss.map markStep)
   | .array es => .array (es.map fun | .mk lo hi x => .mk lo hi (markInit x))
   | .struct ms => .struct (ms.map markInit)
   | .union i x => .union i (markInit x)
@@ -196,7 +198,8 @@ where
     | .paren e ls => return .paren (← exprM g ob e) ls
     | .sizeofExpr o v => return .sizeofExpr o (← exprM g ob v)
     | .generic c x ts os i => return .generic c (← exprM g ob x) ts os i
-    | .builtinCall n as v => return .builtinCall n as (← exprM g ob v)
+    | .builtinCall n as un v => return .builtinCall n (← as.mapM (exprM g ob)) un (← exprM g ob v)
+    | n@(.builtinArg _) => pure n
     | .atomicCompound o l r v => return .atomicCompound o l r (← exprM g ob v)
     | .vlaSizeofExpr o sz ev => do
       let o ← if ev then exprM g ob o else pure o
@@ -259,6 +262,7 @@ where
   initM (g : Array Stmt → m (Array Stmt)) (ob : String → m Unit) : Init → m Init
     | .expr e k => return .expr (← exprM g ob e) k
     | .rangeValue t e k => return .rangeValue t (← exprM g ob e) k
+    | .steps ss => return .steps (← ss.mapM (stepM g ob))
     | .array es => return .array (← es.mapM fun | .mk lo hi x => return .mk lo hi (← initM g ob x))
     | .struct ms => return .struct (← ms.mapM (initM g ob))
     | .union i x => return .union i (← initM g ob x)

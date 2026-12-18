@@ -158,6 +158,71 @@
     },
     "earlyAtomics": {
       "const": true
+    },
+    "sourceOnly": {
+      "description": "TypedSource.SourceOnly: what typing made for the expressions checked but not evaluated (a generic selection's other associations, the operand of __builtin_constant_p), which lowering never reads: composites and enums, whose ids are from 2^32 on, strings, objects with static storage and their initialisers, functions and automatic objects. Omitted when empty.",
+      "type": "object",
+      "properties": {
+        "composites": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/composite"
+          }
+        },
+        "enums": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/enum"
+          }
+        },
+        "strings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/string"
+          }
+        },
+        "globals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/global"
+          }
+        },
+        "globalInits": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/typedStaticInit"
+              }
+            ]
+          }
+        },
+        "functions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/function"
+          }
+        },
+        "locals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/local"
+          }
+        }
+      },
+      "required": [
+        "composites",
+        "enums",
+        "strings",
+        "globals",
+        "globalInits",
+        "functions",
+        "locals"
+      ],
+      "additionalProperties": false
     }
   },
   "required": [
@@ -1940,6 +2005,12 @@
                 "$ref": "#/$defs/expr"
               }
             },
+            "unevaluated": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/expr"
+              }
+            },
             "value": {
               "$ref": "#/$defs/expr"
             }
@@ -1952,10 +2023,44 @@
             "span",
             "name",
             "args",
+            "unevaluated",
             "value"
           ],
           "additionalProperties": false,
-          "description": "ExprNode.builtinCall: a call of a builtin that the AST has as another node, with its typed arguments and the expression it lowers to."
+          "description": "ExprNode.builtinCall: a call of a builtin that the AST has as another node, with its typed evaluated arguments, the arguments typed but not evaluated, and the expression it lowers to, in which builtinArg nodes stand for the evaluated arguments."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "builtinArg"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            },
+            "index": {
+              "$ref": "#/$defs/nat"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "span",
+            "index"
+          ],
+          "additionalProperties": false,
+          "description": "ExprNode.builtinArg: in a builtinCall's value, its evaluated argument index."
         },
         {
           "type": "object",
@@ -8268,6 +8373,26 @@
             "init"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "steps"
+            },
+            "steps": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/initStep"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "steps"
+          ],
+          "additionalProperties": false,
+          "description": "Init.steps: steps already made, kept in order (a compound literal of an AST expression typing reads back)."
         }
       ]
     }

@@ -705,6 +705,34 @@ def gen_expressions(n):
     return "\n".join(out) + "\n"
 
 
+def gen_nested_builtins(n):
+    """n statements, each a call of `__builtin_expect` 32 deep in its first
+    argument, and one of `__builtin_strchr` 32 deep in its first: the typed
+    source tree stores each argument once (an argument stored again in the
+    builtin's value doubled the work at each level)."""
+    out = ["char *f(long a, char *s) {", "  long r = 0;"]
+    for i in range(n):
+        e = f"a + {i}"
+        p = "s"
+        for _ in range(32):
+            e = f"__builtin_expect({e}, 1)"
+            p = f"__builtin_strchr({p}, {i % 100})"
+        out.append(f"  r += {e}; s = {p};")
+    out += ["  return s + r;", "}"]
+    return "\n".join(out) + "\n"
+
+
+def gen_split_range(n):
+    """An automatic array of n elements initialised by a GNU range with a
+    value of n/4 arguments that has a side effect, split into n/2 pieces by the
+    designators of every other element after it: the value is stored once
+    (at its first piece), not once per piece."""
+    value = "g(" + ", ".join(f"a[{i % 7}]" for i in range(n // 4)) + ")"
+    over = ", ".join(f"[{i}] = {i}" for i in range(1, n, 2))
+    return (f"int g(int, ...);\nint f(int *a) {{ int b[{n}] = {{ [0 ... {n - 1}] = {value}, {over} }}; "
+            f"return b[0] + b[{n - 2}]; }}\n")
+
+
 def gen_macro_chain(n):
     """A chain of n object-like macros, each expanding to the next name, so
     that the replacement contexts are n deep when the last is replaced."""
@@ -798,6 +826,8 @@ SHAPES = [
     ("switch", gen_switch, [10000, 20000, 40000, 80000]),
     ("strings", gen_strings, [32768, 65536, 131072, 262144]),
     ("expressions", gen_expressions, [500, 1000, 2000, 4000]),
+    ("nested-builtins", gen_nested_builtins, [500, 1000, 2000, 4000]),
+    ("split-range", gen_split_range, [2000, 4000, 8000, 16000]),
     ("nested-subscripts", gen_nested_subscripts, [60, 120, 240, 480]),
     ("case-ranges", gen_case_ranges, [5000, 10000, 20000, 40000]),
     ("member-init", gen_member_init, [4000, 8000, 16000, 32000]),
