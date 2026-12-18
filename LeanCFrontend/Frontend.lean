@@ -604,6 +604,12 @@ def tokenAtIn (toks : Array Syntax.Token) (off : Nat) (lo hi : Nat) : Bool := Id
     if o < off then lo := mid + 1 else hi := mid
   return false
 
+/-- The entry of `scopeTable` for an identifier in no declarator of
+`toks`: 1 (no scope) when it is at a token, and 0 (the declaration left as
+it is) when it is not, as when the tree is annotated against other tokens. -/
+@[noinline] def scopeNone (toks : Array Syntax.Token) (off : Nat) : Nat :=
+  if tokenAtIn toks off 0 toks.size then 1 else 0
+
 /-- For the identifiers `keys[n]` to `keys[stop - 1]` (`scopeTable`: by
 offset), in an external declaration whose holders are the declarators
 `ds` from the `r`-th on, which do not nest, read in order: the start of
@@ -627,9 +633,14 @@ that contains it, where its identifier is one of its tokens. -/
         -- Usually the identifier is the declarator's own.
         let k1 := declaratorName1 dcl
         let own := k1 != 0 && k1 - 1 < toks.size && tokenOffset toks (k1 - 1) == off
-        let start := if own || (tokenOffset toks first ≤ off && tokenAtIn toks off first last1) then last1 + 1 else 1
-        scopesInOrder toks get ds keys m stop (n + 1) r (starts.set! j start) (ends.set! j 1)
-    else scopesInOrder toks get ds keys m stop (n + 1) r (starts.set! j 1) (ends.set! j 1)
+        if own || (tokenOffset toks first ≤ off && tokenAtIn toks off first last1) then
+          scopesInOrder toks get ds keys m stop (n + 1) r (starts.set! j (last1 + 1)) (ends.set! j 1)
+        else
+          let k := scopeNone toks off
+          scopesInOrder toks get ds keys m stop (n + 1) r (starts.set! j k) (ends.set! j k)
+    else
+      let k := scopeNone toks off
+      scopesInOrder toks get ds keys m stop (n + 1) r (starts.set! j k) (ends.set! j k)
   else (starts, ends)
 
 /-- The index of the token of `toks` at the offset `off`, if any. -/
@@ -693,9 +704,13 @@ declaration at block scope. -/
 partial def scopeAnyBlock (keys : Array Nat) (n stop : Nat) : Bool :=
   n < stop && (scopeKeyBlock keys[n]! || scopeAnyBlock keys (n + 1) stop)
 
-/-- `xs` with 1 (none) for the identifiers `keys[n]` to `keys[stop - 1]`. -/
-partial def scopeFillNone (keys : Array Nat) (m : Nat) (xs : Array Nat) (n stop : Nat) : Array Nat :=
-  if n < stop then scopeFillNone keys m (xs.set! (scopeKeyIndex m keys[n]!) 1) (n + 1) stop else xs
+/-- `xs` with `scopeNone` for the identifiers `keys[n]` to `keys[stop - 1]`. -/
+partial def scopeFillNone (toks : Array Syntax.Token) (keys : Array Nat) (m : Nat) (xs : Array Nat)
+    (n stop : Nat) : Array Nat :=
+  if n < stop then
+    let key := keys[n]!
+    scopeFillNone toks keys m (xs.set! (scopeKeyIndex m key) (scopeNone toks (scopeKeyOffset m key))) (n + 1) stop
+  else xs
 
 /-- `scopeTable` from the external declaration `di` and the identifier `q`
 on (`keys`, by offset). -/
@@ -714,8 +729,8 @@ partial def scopesFrom (toks : Array Syntax.Token) (decls : Array Syntax.Externa
     -- The identifiers before `d` are in no holder.
     let q0 := scopeKeyFrom keys m (tokenOffset toks l.first) q
     let qEnd := scopeKeyFrom keys m (tokenOffset toks l.last + 1) q0
-    let starts := scopeFillNone keys m starts q q0
-    let ends := scopeFillNone keys m ends q q0
+    let starts := scopeFillNone toks keys m starts q q0
+    let ends := scopeFillNone toks keys m ends q q0
     if qEnd == q0 then scopesFrom toks decls keys m (di + 1) q0 starts ends else
     let (starts, ends) := match d with
       | .func f =>
@@ -725,7 +740,7 @@ partial def scopesFrom (toks : Array Syntax.Token) (decls : Array Syntax.Externa
         scopesInOrder toks (fun | .mk _ _ dcl _ _ _ => dcl) is keys m qEnd q0 0 starts ends
       | _ => (starts, ends)
     scopesFrom toks decls keys m (di + 1) qEnd starts ends
-  else (scopeFillNone keys m starts q keys.size, scopeFillNone keys m ends q keys.size)
+  else (scopeFillNone toks keys m starts q keys.size, scopeFillNone toks keys m ends q keys.size)
 
 /-- The scopes `annotateScopes` gives (see there), for a program of `m`
 declaration locations (globals, functions, shared globals and shared
