@@ -1,15 +1,21 @@
-/* GNU labels as values: two labels on the same statement have the same
-   address, as GCC gives them. */
+/* GNU labels as values: the address of either of two labels on the same
+   statement jumps to that statement. Whether the two addresses compare
+   equal is unspecified (GCC 11 and 14 give one address, GCC 15 two), so
+   this program does not compare them; the interpreter's choice, one
+   address, is a unit test (LeanCFrontendTests/Bodies.lean, labelTests). */
 #include <stdio.h>
 
-static void *volatile pa, *volatile pb, *volatile pc;
+static int run(int k) {
+  static void *const tab[] = { &&A, &&B, &&C };
+  int r = 0;
+  goto *tab[k];
+A: B:
+  r += 1;
+C:
+  return r + 10;
+}
 
 int main(void) {
-  pa = &&A; pb = &&B; pc = &&C;
-  printf("%d %d\n", pa == pb, pa == pc);
-  goto *pb;
-A: B:
-  pa = 0;
-C:
-  return pa != 0;
+  printf("%d %d %d\n", run(0), run(1), run(2));
+  return 0;
 }
