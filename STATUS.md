@@ -837,8 +837,8 @@ requirement `hardwarefloat`).
   in. A consumer that matches the kinds exhaustively must handle them;
   programs that do not use the extension are unchanged. The interpreter
   makes label addresses allocations of their own (`docs/INTERP.md`,
-  *Labels as values*), with the UB reasons `computed-goto-target`,
-  `computed-goto-function` and `computed-goto-frame`. Lua's `lvm.c` is now
+  *Labels as values*), with the UB reasons `computed-goto-target` and
+  `computed-goto-function`. Lua's `lvm.c` is now
   elaborated with its jump table (`tests/realcode/run.sh` no longer
   passes `-DLUA_USE_JUMPTABLE=0`).
 - **Generated libatomic calls are flagged** (#228, decision 58; in place

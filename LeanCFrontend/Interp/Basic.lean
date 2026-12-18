@@ -110,14 +110,11 @@ inductive AllocKind where
   /-- An object declared but not defined in this translation unit. -/
   | external
   /-- The address of label `name` of the function of index `fn`
-  (`ExprNode.labelAddr`, GNU *Labels as Values*): of one activation of the
-  function (`perFrame`, an `&&name` evaluated in it, which dies when the
-  activation returns), or of any (`perFrame = false`, from a static
-  initialiser). It is no object: an access through it is undefined. All
-  the allocations of one label have the same numeric address (`base`,
-  `IState.labelBases`), as the label has one address in the code: they
-  compare equal, and convert to the same integer. -/
-  | label (fn : Nat) (name : String) (perFrame : Bool)
+  (`ExprNode.labelAddr`, GNU *Labels as Values*): one allocation per label
+  (`IState.labelAllocs`), a constant address in the code, valid in every
+  activation of the function; it never dies. It is no object: an access
+  through it is undefined. -/
+  | label (fn : Nat) (name : String)
   deriving BEq, Repr, Inhabited
 
 /-! Effective-type tags (one byte per byte of memory). -/
@@ -227,10 +224,6 @@ structure Frame where
   arrays, checked once the entry statements have set the bounds they wait
   for. -/
   staticChecks : Array StaticCheck := #[]
-  /-- The label addresses the activation has evaluated (`&&label`), by
-  label: allocations of kind `label` with `perFrame`, which die when it
-  returns. -/
-  labels : Std.HashMap String AllocId := {}
   deriving Inhabited
 
 structure Config where
@@ -317,13 +310,10 @@ structure IState where
   freeFloat : Option SrcPos := none
   /-- The floating-point environment. -/
   fenv : FenvState := {}
-  /-- The label addresses of static initialisers (`DataItem.labelAddr`), by
-  function symbol and label: allocations of kind `label` without
-  `perFrame`, created when first needed. -/
-  staticLabels : Std.HashMap (String × String) AllocId := {}
-  /-- The numeric address of each label whose address has been taken, by
-  function index and label (`AllocKind.label`). -/
-  labelBases : Std.HashMap (Nat × String) Nat := {}
+  /-- The addresses of labels (`&&label`, `DataItem.labelAddr`), by
+  function index and label: allocations of kind `label`, made when first
+  needed. -/
+  labelAllocs : Std.HashMap (Nat × String) AllocId := {}
   deriving Inhabited
 
 abbrev M := EStateM Stop IState
@@ -541,15 +531,13 @@ def newAlloc (name : String) (kind : AllocKind) (size align : Nat) (bytes : Arra
   set { s with mem := s.mem.push a, nextBase := base + size + 16 }
   return id
 
-/-- A new allocation for the address of the label `l` of the function of
-index `fn` (`AllocKind.label`), at the label's numeric address. -/
-def newLabelAlloc (name : String) (fn : Nat) (l : String) (perFrame : Bool) : M AllocId := do
-  let id ← newAlloc name (.label fn l perFrame) 1 1 #[.lit 0] none (readOnly := true)
-  let s ← get
-  match s.labelBases[(fn, l)]? with
-  | some b => set { s with mem := s.mem.modify id ({ · with base := b }) }
-  | none =>
-    if let some a := s.mem[id]? then set { s with labelBases := s.labelBases.insert (fn, l) a.base }
+/-- The address of the label `l` of the function of index `fn`
+(`AllocKind.label`): its allocation, made the first time. -/
+def labelAlloc (fn : Nat) (l : String) : M AllocId := do
+  if let some id := (← get).labelAllocs[(fn, l)]? then return id
+  let fnName := ((← get).ctx.prog.functions[fn]?.map (·.name)).getD "?"
+  let id ← newAlloc s!"&&{l} of {fnName}" (.label fn l) 1 1 #[.lit 0] none (readOnly := true)
+  modify fun s => { s with labelAllocs := s.labelAllocs.insert (fn, l) id }
   return id
 
 def getAlloc (id : AllocId) : M Alloc := do
@@ -694,7 +682,7 @@ def checkAccess (p : Ptr) (size align : Nat) (write : Bool) (loc : SrcPos)
     let a ← getAlloc id
     match a.kind with
     | .function _ => ub "invalid-pointer" loc "access to a function as an object"
-    | .label _ l _ => ub "invalid-pointer" loc s!"access to the address of the label '{l}' as an object"
+    | .label _ l => ub "invalid-pointer" loc s!"access to the address of the label '{l}' as an object"
     | .external => unsupported "external-object" loc s!"access to '{a.name}', which this translation unit does not define"
     | _ => pure ()
     if !a.live then

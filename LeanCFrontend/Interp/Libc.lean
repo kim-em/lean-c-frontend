@@ -120,7 +120,7 @@ def validPtr (p : Ptr) (loc : SrcPos) (what : String) : M Unit := do
   | .addr id o _ =>
     let a ← getAlloc id
     if let .function _ := a.kind then ub "invalid-pointer" loc s!"{what} with a pointer to a function"
-    if let .label _ l _ := a.kind then ub "invalid-pointer" loc s!"{what} with the address of the label '{l}'"
+    if let .label _ l := a.kind then ub "invalid-pointer" loc s!"{what} with the address of the label '{l}'"
     if !a.live then
       if a.kind == .heap then ub "use-after-free" loc s!"{what} with a pointer to freed memory"
       else ub "dead-object" loc s!"{what} with a pointer to '{a.name}' after the end of its lifetime"

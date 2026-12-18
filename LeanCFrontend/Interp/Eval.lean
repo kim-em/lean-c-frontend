@@ -1932,22 +1932,10 @@ def setBound (b : String) (n : Int) (loc : SrcPos) : M Unit := do
       if c.waits.isEmpty then
         if let .fixed k := c.len then checkStaticMin c.name k c.elem c.arg c.loc
 
-/-- The address of label `l` of the current activation (`&&l`,
-`ExprNode.labelAddr`): one allocation of kind `label` per activation and
-label (`Frame.labels`), made when first evaluated, which dies when the
-activation returns. -/
-def frameLabel (l : String) : M AllocId := do
-  let s ← get
-  if let some id := s.frame.labels[l]? then return id
-  let fnName := (s.ctx.prog.functions[s.frame.fn]?.map (·.name)).getD "?"
-  let id ← newLabelAlloc s!"&&{l} of {fnName}" s.frame.fn l true
-  modify fun s => { s with frame := { s.frame with labels := s.frame.labels.insert l id } }
-  return id
-
 /-- The label a computed goto (`goto *v`, `Stmt.computedGoto`) goes to: `v`
-must be the address of a label of the current function, made by this
-activation or by a static initialiser (`docs/INTERP.md`, *Labels as
-values*). -/
+must be the address of a label of the current function, taken in any
+activation of it or by a static initialiser; the jump continues in the
+current activation (`docs/INTERP.md`, *Labels as values*). -/
 def computedGotoLabel (v : Value) (loc : SrcPos) : M String := do
   let p ← asPtr v loc
   let s ← get
@@ -1956,17 +1944,12 @@ def computedGotoLabel (v : Value) (loc : SrcPos) : M String := do
   | .addr id off _ =>
     let a ← getAlloc id
     match a.kind with
-    | .label fn l perFrame =>
+    | .label fn l =>
       if off != 0 then
         ub "computed-goto-target" loc s!"goto * to an address {off} bytes from that of the label '{l}'"
       if fn != s.frame.fn then
         ub "computed-goto-function" loc
           s!"goto * to the label '{l}' of the function '{fnName fn}', in the function '{fnName s.frame.fn}'"
-      if perFrame then
-        if !a.live then
-          ub "computed-goto-frame" loc s!"goto * to the label '{l}' of a call of '{fnName fn}' that has returned"
-        if s.frame.labels[l]? != some id then
-          ub "computed-goto-frame" loc s!"goto * to the label '{l}' of another call of '{fnName fn}'"
       return l
     | _ => ub "computed-goto-target" loc s!"goto * to an address in '{a.name}', which is not the address of a label"
   | .null => ub "computed-goto-target" loc "goto * to a null pointer"
@@ -2164,7 +2147,7 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
   match e.node with
   | .intConst v => if e.ty.ty matches .nullptr then return .ptr .null else return .int v
   | .sizeofType _ v | .alignofType _ v => return .int v
-  | .labelAddr _ l => return .ptr (.addr (← frameLabel l) 0)
+  | .labelAddr _ l => return .ptr (.addr (← labelAlloc (← get).frame.fn l) 0)
   | .vlaSizeof _ x => evalRV dn x
   | .floatConst b => return .float b
   | .complexConst re im => return .complex re im
@@ -2729,7 +2712,6 @@ def callFunction (dn : Nat) (idx : Nat) (fnType : FunType) (args : Array (QualTy
         | _ => internal loc "break or continue outside a loop"
       let fr := (← get).frame
       for (_, id) in fr.locals.toList do killAlloc id
-      for (_, id) in fr.labels.toList do killAlloc id
       for id in (← get).temps do killAlloc id
       let d := (← get).depth
       modify fun s => { s with

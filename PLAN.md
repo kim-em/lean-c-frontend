@@ -472,7 +472,8 @@ GNU extensions required for glibc and common code:
   block-scope `static` objects, as Lua's jump table `disptab` uses it), and
   the computed `goto *e;`, with GCC's semantics as its manual documents
   them and as black-box tests of GCC establish. A jump to a label of
-  another function, or of another activation, is undefined; a computed
+  another function is undefined (a label's address is valid in every
+  call of its function, as threaded-code interpreters use it); a computed
   `goto` in a function with a variably modified declaration is refused
   as unsupported;
 - the builtins:

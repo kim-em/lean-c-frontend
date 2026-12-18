@@ -100,19 +100,15 @@ with each address item the eight fragments of a pointer to its symbol's
 allocation. -/
 def flatBytes (items : Array DataItem) (loc : SrcPos) : M (Array MByte) := do
   let syms := (← get).symbols
+  let mut labels : Std.HashMap (String × String) AllocId := {}
   for it in items do
     if let .addr sym _ := it then
       if !syms.contains sym then internal loc s!"unknown symbol '{sym}' in an initialiser"
-    -- A label address: the allocation of the label of any call of the
-    -- function, made when first needed.
+    -- A label address: the label's allocation (`labelAlloc`).
     if let .labelAddr f l := it then
-      if !(← get).staticLabels.contains (f, l) then
-        let some fn := (← get).ctx.funBySymbol[f]?
-          | internal loc s!"the label '{l}' of an unknown function '{f}' in an initialiser"
-        let fnName := ((← prog).functions[fn]?.map (·.name)).getD f
-        let id ← newLabelAlloc s!"&&{l} of {fnName}" fn l false
-        modify fun s => { s with staticLabels := s.staticLabels.insert (f, l) id }
-  let labels := (← get).staticLabels
+      let some fn := (← get).ctx.funBySymbol[f]?
+        | internal loc s!"the label '{l}' of an unknown function '{f}' in an initialiser"
+      labels := labels.insert (f, l) (← labelAlloc fn l)
   let addr (sym : String) (off : Int) : List MByte :=
     (List.range 8).map (MByte.frag (.addr (syms.getD sym 0) off))
   let label (f l : String) : List MByte :=

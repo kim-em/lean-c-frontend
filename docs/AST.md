@@ -1195,9 +1195,9 @@ dialects, in system headers and under `__extension__` (otherwise
   a null pointer; an operand of another type is `stmt.computed-goto-type`
   (GCC's "computed goto must be pointer type"). The
   jump goes to the label whose address `e` is; the program must have
-  taken it (`&&L`) in the same function and in the same activation of it,
-  or in a static initialiser of the function (`docs/INTERP.md`, *Labels
-  as values*). Since it may go to any label whose address is taken, a
+  taken it (`&&L`) in the same function, in any activation of it (the jump
+  continues in the current one), or in a static initialiser of the
+  function (`docs/INTERP.md`, *Labels as values*). Since it may go to any label whose address is taken, a
   computed `goto` in a function with any variably modified declaration
   (an object, typedef, type name or parameter) is refused
   (`unsupported.computed-goto`, recoverable: the rest of the unit is

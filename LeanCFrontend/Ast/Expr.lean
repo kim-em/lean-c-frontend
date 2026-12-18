@@ -1124,9 +1124,10 @@ inductive Stmt where
   | goto (name : String)
   /-- GNU `goto *target;` (GCC manual, *Labels as Values*): `target` is an
   rvalue of type `void *` (unqualified); control goes to the label of the
-  current function whose address (`labelAddr`) it is. Any other value is
-  undefined: an address from another function or from another activation
-  of this one, or one that is not a label's. A function with a computed
+  current function whose address (`labelAddr`) it is, taken in any
+  activation of the function, continuing in the current one. Any other
+  value is undefined: a label of another function, or an address that is
+  not a label's. A function with a computed
   goto has no variably modified declarations (`docs/AST.md`, *Labels as
   values*). -/
   | computedGoto (target : Expr)

@@ -164,10 +164,9 @@ without provenance is not checked),
 `fenv-access-off` (a floating-point operation
 translated with `FENV_ACCESS` off executed in a rounding mode other than to
 nearest, C11 7.6.1p2: *The floating-point environment*),
-`computed-goto-target`, `computed-goto-function` and `computed-goto-frame`
-(a GNU computed `goto *e` to an address that is not that of a label, to a
-label of another function, or to a label whose address another
-activation of the function took: *Labels as values*).
+`computed-goto-target` and `computed-goto-function` (a GNU computed
+`goto *e` to an address that is not that of a label, or to a label of
+another function: *Labels as values*).
 
 ### Unsupported
 
@@ -385,27 +384,22 @@ and `long long` are distinct (as ISO C says).
 The address of a label (GNU `&&L`, `ExprNode.labelAddr`, `docs/AST.md`,
 *Labels as values*) is a pointer to an allocation of its own, of kind
 `label`, of size 1 and read-only, which is no object: an access through
-it is `ub invalid-pointer`. Evaluating `&&L` in an activation of a
-function gives that activation's allocation for `L`, made the first time
-and dead once the activation returns; `&&L` in a static initialiser
-(`DataItem.labelAddr`) gives one allocation for `L`, shared by every
-activation, which never dies. All the allocations of one label have the
-same numeric address, as the label has one address in the code, so that
-they compare equal and convert to the same integer (and an integer
-converts back to the newest live one).
+it is `ub invalid-pointer`. A label has one allocation, a constant
+address in the code: `&&L` in any activation of the function, and `&&L`
+in a static initialiser (`DataItem.labelAddr`), give the same pointer,
+made the first time and never dead. It is valid in every activation of
+the function, as GCC documents for threaded-code interpreters that store
+label addresses (in a table filled by a first call, say) and dispatch
+through them later.
 
 `goto *e` (`Stmt.computedGoto`) jumps to the label `L` when the value of
-`e` is a pointer to an allocation of `L` with offset 0 that the current
-activation made, or the shared one of a static initialiser, and `L` is a
-label of the current function. Otherwise it is undefined: `ub
+`e` is the address of `L` (offset 0) and `L` is a label of the current
+function, whichever activation took the address; the jump is a `goto L`
+in the current activation. Otherwise it is undefined: `ub
 computed-goto-target` for a null pointer, an integer address, an address
-in an object or function, or an offset from a label's address;
-`ub computed-goto-function` for a label of another function (GCC: "You
-may not use this mechanism to jump to code in a different function");
-and `ub computed-goto-frame` for the address of a label taken by an
-activation that has returned, or by another, still live, activation of
-the same function (a recursive call). The jump itself is then a `goto
-L`. The frontend refuses a computed `goto` in a function with a variably
+in an object or function, or an offset from a label's address, and `ub
+computed-goto-function` for a label of another function (GCC: "You may
+not use this mechanism to jump to code in a different function"). The frontend refuses a computed `goto` in a function with a variably
 modified declaration, so no computed `goto` leaves or enters the scope of
 one.
 
