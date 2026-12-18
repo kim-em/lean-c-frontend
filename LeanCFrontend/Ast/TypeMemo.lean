@@ -74,6 +74,14 @@ structure DagProp where
   that the memos hold only the nodes with components. -/
   leaf : CType → Bool := fun _ => false
   leaf_children : ∀ c, leaf c = true → children c = [] := by intro c h; simp at h
+  /-- A node that holds `here` and has one component, told at once (without
+  building `children`): `Memo.peekS` walks a chain of such nodes directly. -/
+  chain : CType → Bool := fun _ => false
+  /-- The component of a `chain` node (a projection, which allocates
+  nothing). -/
+  chainChild : CType → CType := id
+  chain_spec : ∀ c, chain c = true → here c = true ∧ children c = [chainChild c] := by
+    intro c h; simp at h
 
 namespace DagProp
 
@@ -91,6 +99,18 @@ theorem holds_eq (c : CType) :
   congr 1
   rw [Bool.eq_iff_iff]
   simp only [List.all_eq_true, List.mem_attach, true_implies, Subtype.forall]
+
+/-- At a `chain` node, the property is its component's. -/
+theorem chain_holds {c : CType} (h : D.chain c = true) : D.holds c = D.holds (D.chainChild c) := by
+  obtain ⟨h1, h2⟩ := D.chain_spec c h
+  rw [D.holds_eq c, h1, h2]
+  simp
+
+theorem chain_lt {c : CType} (h : D.chain c = true) : sizeOf (D.chainChild c) < sizeOf c := by
+  have := D.children_lt c
+  rw [(D.chain_spec c h).2] at this
+  simp only [TypeMemo.sizeSum] at this
+  omega
 
 end DagProp
 
@@ -369,12 +389,48 @@ def Memo.peek (M N : Memo D) (c : CType) : { b : Bool // b = D.holds c } :=
 termination_by sizeOf c
 decreasing_by all_goals exact Nat.lt_of_le_of_lt (le_sizeSum d.2) (D.children_lt c)
 
+/-- How many nodes of a chain (`DagProp.chain`) `Memo.peekS` walks between
+two lookups. -/
+def peekStride : Nat := 16
+
+/-- `Memo.peek`, looking the memos up at a node of a chain of nodes with one
+component (`DagProp.chain`: pointers, for instance) only every
+`peekStride` levels (`k` the levels left before the next lookup), walking
+the others directly; every other node is looked up. A lookup, and a node
+walked through `children`, cost more than a chain node walked directly: a
+chain that the memos do not have (the type of an expression, built for it)
+was walked at about twice the cost of the checker's walk before it had
+memos (the composite-chains shape of tests/perf/scaling.py: its check phase
+1.9 times what it was before #151's memos). A chain that reaches a node the
+memos have is walked at most `peekStride` levels past it; a node with
+several components (a function type, whose tree may be exponentially
+larger than the graph) is always looked up. -/
+def Memo.peekS (M N : Memo D) (k : Nat) (c : CType) : { b : Bool // b = D.holds c } :=
+  match hc : D.chain c, k with
+  | true, k + 1 =>
+    let r := Memo.peekS M N k (D.chainChild c)
+    ⟨r.1, by rw [r.2]; exact (D.chain_holds hc).symm⟩
+  | _, _ =>
+    withPtrAddr c (fun u =>
+      match h : M.1.get (key u) c with
+      | some b => ⟨b, M.get_eq h⟩
+      | none =>
+        match h' : N.1.get (key u) c with
+        | some b => ⟨b, N.get_eq h'⟩
+        | none => ⟨_, D.holds_step c fun d => Memo.peekS M N (peekStride - 1) d.1⟩)
+      (fun _ _ => Subsingleton.elim _ _)
+termination_by sizeOf c
+decreasing_by
+  all_goals first
+    | exact D.chain_lt hc
+    | exact Nat.lt_of_le_of_lt (le_sizeSum d.2) (D.children_lt c)
+
 /-- `D.holds c`, through the memos `q` and `r` without adding to them
-(`Memo.peek`); a type of at most 16 nodes directly, as `ask`. -/
+(`Memo.peekS`); a type of at most 16 nodes directly, as `ask`. -/
 def peek (D : DagProp) (q r : Cache D) (c : CType) : { b : Bool // b = D.holds c } :=
   match h : D.shallow 16 [c] with
   | some b => ⟨b, by simpa using D.shallow_eq 16 [c] b h⟩
-  | none => Squash.lift q fun M => Squash.lift r fun N => M.peek N c
+  | none => Squash.lift q fun M => Squash.lift r fun N => M.peekS N 0 c
 
 theorem peek_eq (q r : Cache D) (c : CType) : (peek D q r c).1 = D.holds c := (peek D q r c).2
 
@@ -400,6 +456,14 @@ def vmDag : DagProp where
   children := vmChildren
   leaf := isLeaf
   leaf_children c h := by cases c <;> simp_all [isLeaf, vmChildren]
+  chain
+    | .pointer _ => true
+    | _ => false
+  chainChild
+    | .pointer q => q.ty
+    | c => c
+  chain_spec c h := by
+    cases c <;> simp_all [vmHere, vmChildren]
   children_lt c := by
     rcases c with _ | _ | _ | _ | _ | ⟨⟨t, _, _⟩⟩ | ⟨⟨t, _, _⟩, _⟩ | ⟨⟨⟨t, _, _⟩, _, _, _⟩⟩ | _ | _ | _
     all_goals simp [vmChildren, sizeSum, QualType.ty, FunType.ret] <;> omega
