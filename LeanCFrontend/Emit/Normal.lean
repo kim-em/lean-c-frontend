@@ -8,6 +8,7 @@ import LeanCFrontend.Elab.Fenv
 import LeanCFrontend.Float.CView
 import LeanCFrontend.Interp.Eval
 import LeanCFrontend.Emit.Elementwise
+import LeanCFrontend.Emit.TypeNames
 
 /-!
 # `--emit=decls`: the program's declarations, normalised
@@ -38,7 +39,12 @@ The normalisation:
   the operation stored. An address of a string literal in static data is printed
   as the literal's element type and code units;
 - types are printed structurally, without typedef names, with qualifiers
-  of an array on its elements. Composites and enums are numbered in the
+  of an array on its elements, except that a type of more than
+  `TypeNames.limit` nodes as a tree is printed by a generated name, `Tk`
+  (in the order the listing first reaches them), and defined by a line
+  `type Tk = ...` after the bodies (`docs/AST.md`, *Generated type names*);
+  as the names follow from what the types print, the listing is the same
+  for a program and for the elaboration of its output. Composites and enums are numbered in the
   order the listing first reaches them (`C1`, `E1`): from the objects and
   functions, the composites reached, then the bodies; the others follow,
   sorted by their contents (those with the same contents in their order in
@@ -78,6 +84,24 @@ structure St where
   compOrder : Array Nat := #[]
   enums : Std.HashMap Nat Nat := {}
   enumOrder : Array Nat := #[]
+  /-- The memo of the types printed by name (`TypeNames.query`). -/
+  tmemo : Squash (TypeNames.Memo .decls) := default
+  /-- The memo of the sorting keys' classes (`shallowKey`). -/
+  kmemo : Squash (TypeNames.Memo .key) := default
+  /-- The memo of the pairs of types compared (`TypeNames.samePrint`). -/
+  pmemo : Squash (TypeNames.PMemo true) := default
+  /-- The numbers of the types printed by name (`T1`, `T2`, ..., in the
+  order the listing first reaches them), by hash (`Info.classHex`): two
+  types with the same hash that print differently get different numbers. -/
+  tnums : Std.HashMap String (Array Nat) := {}
+  /-- Their definitions, `type Tk = ...`, by number (from 1): empty until
+printed (`decls`), and each type's representative, for printing it. -/
+  tdefs : Array String := #[]
+  treps : Array (CType × Quals) := #[]
+  /-- Printing a sorting key (`shallowKey`): a type printed by name is
+  printed as its hash without the numbers of the composites and enums in it
+  (`TypeNames.Mode.key`), and not numbered. -/
+  keyMode : Bool := false
 
 abbrev N := StateM St
 
@@ -104,8 +128,80 @@ def qualStr (q : Quals) : String :=
   (if q.const then "const " else "") ++ (if q.volatile then "volatile " else "") ++
     (if q.restrict then "restrict " else "")
 
+/-- The `TypeNames.Info` of `t` met with the qualifiers `qs`, through the
+memo `St.tmemo`. -/
+def typeInfo (t : CType) (qs : Quals) : N TypeNames.Info := do
+  let S ← modifyGet fun s => (s.tmemo, { s with tmemo := default })
+  let (S, i) := TypeNames.query S t qs
+  modify fun s => { s with tmemo := S }
+  return i.1
+
+/-- `typeInfo` for a sorting key (`St.keyMode`), through `St.kmemo`. -/
+def keyInfo (t : CType) (qs : Quals) : N TypeNames.Info := do
+  let S ← modifyGet fun s => (s.kmemo, { s with kmemo := default })
+  let (S, i) := TypeNames.query S t qs
+  modify fun s => { s with kmemo := S }
+  return i.1
+
+/-- Whether `a` met with `qa` prints as `b` met with `qb`, through the memo
+`St.pmemo`. -/
+def samePrint (a : CType) (qa : Quals) (b : CType) (qb : Quals) : N Bool := do
+  let S ← modifyGet fun s => (s.pmemo, { s with pmemo := default })
+  let (S, r) := TypeNames.samePrint S a qa b qb
+  modify fun s => { s with pmemo := S }
+  return r.1
+
 mutual
-partial def ty (q : QualType) (extra : Quals := {}) : N String := do
+/-- A type, structurally (`tyS`), except that a type whose tree has more
+than `TypeNames.limit` nodes that is named (`TypeNames.Info.named`) is printed by name, `Tk`, the `k`-th such type
+the listing reaches, defined by a line `type Tk = ...` after the listing
+(`docs/AST.md`, *Generated type names*). A type of at most
+`TypeNames.limit` nodes as a tree is printed by `tyS` alone. -/
+partial def ty (q : QualType) (extra : Quals := {}) : N String :=
+  if TypeNames.big q.ty then tyBig q extra false else tyS q extra
+
+/-- A type of more than `TypeNames.limit` nodes as a tree, by name if it
+is named (and not `root`, the type being defined). -/
+partial def tyBig (q : QualType) (extra : Quals) (root : Bool) : N String := do
+  let qs := q.quals.union extra
+  if !root then
+    let keyMode ← modifyGet fun s => (s.keyMode, s)
+    let i ← if keyMode then keyInfo q.ty qs.cvr else typeInfo q.ty qs.cvr
+    if i.tree ≤ TypeNames.limit then return ← tyS q extra
+    if i.named true then
+      let hex := i.classHex
+      if keyMode then return s!"T#{hex}"
+      let ks ← modifyGet fun s => (s.tnums.getD hex #[], s)
+      for k in ks do
+        if let some (t', qs') ← modifyGet (fun s => (s.treps[k - 1]?, s)) then
+          if ← samePrint t' qs' q.ty qs.cvr then return s!"T{k}"
+      -- (Its definition is printed later, `decls`: a chain of such types
+      -- may be as deep as the program's types.)
+      -- (Each table is taken out of the state before it is extended, so
+      -- that it is not shared, and copied.)
+      let (nums, defs, reps) ← modifyGet fun s =>
+        ((s.tnums, s.tdefs, s.treps), { s with tnums := {}, tdefs := #[], treps := #[] })
+      let k := defs.size + 1
+      modify fun s => { s with tnums := nums.insert hex (ks.push k), tdefs := defs.push "", treps := reps.push (q.ty, qs.cvr) }
+      return s!"T{k}"
+  match q.ty with
+  | .array e n =>
+    let len := match n with
+      | .fixed k => toString k
+      | .incomplete => ""
+      | .variable _ | .unspecified => "*"
+    return s!"[{len}]" ++ (← tyBig e qs false)
+  | .pointer p => return qualStr qs ++ "*" ++ (← tyBig p {} false)
+  | .function f =>
+    let ps ← f.params.mapM (tyBig · {} false)
+    let ps := ps ++ (if f.variadic then ["..."] else [])
+    let proto := if f.prototyped then "" else "unprototyped "
+    return qualStr qs ++ s!"{proto}fn({", ".intercalate ps}) -> {← tyBig f.ret {} false}"
+  | .atomic b _ _ => return qualStr qs ++ "_Atomic(" ++ (← tyBig (.ofType b) {} false) ++ ")"
+  | _ => tyS q extra
+
+/-- A type, structurally. -/
+partial def tyS (q : QualType) (extra : Quals := {}) : N String := do
   let qs := q.quals.union extra
   match q.ty with
   | .array e n =>
@@ -113,9 +209,9 @@ partial def ty (q : QualType) (extra : Quals := {}) : N String := do
       | .fixed k => toString k
       | .incomplete => ""
       | .variable _ | .unspecified => "*"
-    return s!"[{len}]" ++ (← ty e qs)
-  | .pointer p => return qualStr qs ++ "*" ++ (← ty p)
-  | .function f => return qualStr qs ++ (← funTy f)
+    return s!"[{len}]" ++ (← tyS e qs)
+  | .pointer p => return qualStr qs ++ "*" ++ (← tyS p)
+  | .function f => return qualStr qs ++ (← funTyS f)
   | .void => return qualStr qs ++ "void"
   | .int k => return qualStr qs ++ Elab.intKindSpelling k
   | .enum id => return qualStr qs ++ (← enumRef id)
@@ -127,13 +223,17 @@ partial def ty (q : QualType) (extra : Quals := {}) : N String := do
   | .complex .longDouble => return qualStr qs ++ "long double _Complex"
   | .composite id => return qualStr qs ++ (← compRef id)
   | .nullptr => return qualStr qs ++ "nullptr_t"
-  | .atomic b _ _ => return qualStr qs ++ "_Atomic(" ++ (← ty (.ofType b)) ++ ")"
+  | .atomic b _ _ => return qualStr qs ++ "_Atomic(" ++ (← tyS (.ofType b)) ++ ")"
 
-partial def funTy (f : FunType) : N String := do
-  let ps ← f.params.mapM (ty ·)
+partial def funTyS (f : FunType) : N String := do
+  let ps ← f.params.mapM (tyS ·)
   let ps := ps ++ (if f.variadic then ["..."] else [])
   let proto := if f.prototyped then "" else "unprototyped "
-  return s!"{proto}fn({", ".intercalate ps}) -> {← ty f.ret}"
+  return s!"{proto}fn({", ".intercalate ps}) -> {← tyS f.ret}"
+
+/-- A function type (`ty`). -/
+partial def funTy (f : FunType) : N String :=
+  ty (.ofType (.function f))
 end
 
 def symAttrs (a : SymbolAttrs) : String :=
@@ -346,11 +446,20 @@ def enumLines (e : EnumInfo) : Array String :=
   #[s!"enum {Elab.intKindSpelling e.compatible}{if e.fixedUnderlying then " fixed" else ""}{if e.constantsHaveEnumType then " typed-constants" else ""}{if e.complete then "" else " incomplete"} values {(e.enumerators.map (·.2)).toList}"]
 
 /-- A key for sorting the composites the listing does not reach: their
-contents, with the composites they refer to left unnamed. -/
-def shallowKey (c : Composite) : String :=
-  let shallow (q : QualType) : String := (((ty q).run {}).1)
-  s!"{c.isUnion} {c.size} {c.align} {c.packed} {c.transparentUnion} " ++
-    " ".intercalate (c.members.toList.map fun m => s!"{m.name} {m.offset} {m.bitField.map (·.bitPos)} {shallow m.type}")
+contents, with the composites they refer to left unnamed (numbered in the
+key's own order, and not by their numbers in the table, which elaborating
+`--emit=c`'s output may change; as are those in a type printed by name,
+`TypeNames.Mode.key`). With the memo of the keys' classes, which the keys
+share. -/
+def shallowKey (c : Composite) (K : Squash (TypeNames.Memo .key)) : String × Squash (TypeNames.Memo .key) :=
+  Id.run do
+    let mut K := K
+    let mut ms : Array String := #[]
+    for m in c.members do
+      let (t, st) := (ty m.type).run { keyMode := true, kmemo := K }
+      K := st.kmemo
+      ms := ms.push s!"{m.name} {m.offset} {m.bitField.map (·.bitPos)} {t}"
+    return (s!"{c.isUnion} {c.size} {c.align} {c.packed} {c.transparentUnion} " ++ " ".intercalate ms.toList, K)
 
 /-! ## Function bodies
 
@@ -444,10 +553,14 @@ def isMainRet (f : FunctionDecl) (s : Stmt) : Bool :=
      | _ => false)
 
 def sameLoose (a b : CType) : Bool :=
-  match a.dropAlign, b.dropAlign with
+  -- (`TypeNames.sameNoAlign`: the types without their alignments, compared
+  -- without building them, `CType.dropAlign`, which is exponential on
+  -- shared types.)
+  match a, b with
   | .pointer (.mk (.function (.mk r ps v p)) q _), .pointer (.mk (.function (.mk r' ps' v' p')) q' _) =>
-    q == q' && r.same r' && (!p || !p' || (ps.length == ps'.length && (ps.zip ps').all (fun (x, y) => x.same y) && v == v'))
-  | a, b => a.same b
+    q.cvr == q'.cvr && TypeNames.sameNoAlignQ r r' && (!p || !p' ||
+      (ps.length == ps'.length && (ps.zip ps').all (fun (x, y) => TypeNames.sameNoAlignQ x y) && v == v'))
+  | a, b => TypeNames.sameNoAlign a b
 
 structure BCtx where
   p : Program
@@ -469,9 +582,10 @@ structure BSt where
 abbrev B := ReaderT BCtx (StateM BSt)
 
 def liftN {α : Type} (x : N α) : B α := do
-  let s ← get
-  let (a, n) := x.run s.n
-  set { s with n }
+  -- (Taken out of the state, so that its memo is not shared and copied.)
+  let n ← modifyGet fun s => (s.n, { s with n := {} })
+  let (a, n) := x.run n
+  modify fun s => { s with n }
   return a
 
 /-- Whether a statement holds a label, a `case` or a `default` label: a
@@ -1216,7 +1330,14 @@ def decls (t : Target) (p : Program) : String := Id.run do
     -- contents that nothing references keep their order in the table:
     -- `qsort` is not stable, and would otherwise order them by their
     -- neighbours.
-    let keys := p.composites.map shallowKey
+    let keys := Id.run do
+      let mut K : Squash (TypeNames.Memo .key) := default
+      let mut ks : Array String := #[]
+      for c in p.composites do
+        let (k, K') := shallowKey c K
+        K := K'
+        ks := ks.push k
+      return ks
     let rest := (rest.toArray.qsort fun a b => keys[a]! > keys[b]! || (keys[a]! == keys[b]! && a < b))
     let ekeys := p.enums.map fun e => toString (e.enumerators.map (·.2)).toList
     let erest := ((List.range p.enums.size).toArray.qsort fun a b =>
@@ -1225,6 +1346,7 @@ def decls (t : Target) (p : Program) : String := Id.run do
     -- are listed, and then the next composite not reached joins it.
     let mut k := 0
     let mut r := 0
+    let mut tk := 0
     let mut bodies : Array String := #[]
     let mut bodiesDone := false
     while true do
@@ -1233,6 +1355,13 @@ def decls (t : Target) (p : Program) : String := Id.run do
         let ls ← compLines p.composites[id]!
         out := out.push s!"composite C{k + 1} {ls[0]!}" ++ ls.extract 1 ls.size
         k := k + 1
+      else if let some (t, qs) ← modifyGet (fun s => (s.treps[tk]?, s)) then
+        -- The definition of a type printed by name (`ty`), which may name
+        -- more of them, and reach composites.
+        let body ← tyBig (.mk t qs none) {} true
+        let defs ← modifyGet fun s => (s.tdefs, { s with tdefs := #[] })
+        modify fun s => { s with tdefs := defs.set! tk s!"type T{tk + 1} = {body}" }
+        tk := tk + 1
       else if !bodiesDone then
         bodiesDone := true
         for (sh, f) in fns.map (none, ·) ++ sharedF.map fun f => (some (unKw f.name), f) do
@@ -1252,6 +1381,8 @@ def decls (t : Target) (p : Program) : String := Id.run do
     for h : j in [0:order.size] do
       out := out ++ (enumLines p.enums[order[j]]!).map (s!"E{j + 1} " ++ ·)
     out := out ++ bodies
+    -- The types printed by name (`ty`), by number.
+    out := out ++ (← modifyGet fun s => (s.tdefs, { s with tdefs := #[] }))
     return out
   let (out, _) := run.run {}
   return "\n".intercalate out.toList ++ "\n"

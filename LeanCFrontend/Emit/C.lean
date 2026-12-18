@@ -11,6 +11,7 @@ import LeanCFrontend.Link
 import LeanCFrontend.Elab.VLA
 import LeanCFrontend.Elab.Fenv
 import LeanCFrontend.Emit.Elementwise
+import LeanCFrontend.Emit.TypeNames
 
 /-!
 # `--emit=c`: the elaborated AST printed as C
@@ -243,6 +244,17 @@ structure EState where
   /-- Per base of `freshGlobal`, the suffix after that of the last name it
   made from it: the candidates before are all in `used`. -/
   nextFresh : Std.HashMap String Nat := {}
+  /-- The memo of the types printed by name (`TypeNames.query`). -/
+  tmemo : Squash (TypeNames.Memo .c) := default
+  /-- The memo of the pairs of types compared (`TypeNames.samePrint`). -/
+  pmemo : Squash (TypeNames.PMemo false) := default
+  /-- The number of classes printed by name (`tyDeclM`) of each hash
+  (`Info.classHex`): two types with the same hash that print differently
+  get different classes, `HASH.0`, `HASH.1`, ... -/
+  tcount : Std.HashMap String Nat := {}
+  /-- A representative of each class (`HASH.j`), from which `nameTypes`
+  prints its typedef. -/
+  treps : Std.HashMap String (CType × Quals) := {}
 
 abbrev M := ReaderT Ctx (StateM EState)
 
@@ -391,6 +403,100 @@ where
 
 def typeName (c : Ctx) (q : QualType) : String := tyDecl c q ""
 
+/-- The `TypeNames.Info` of `t` met with the qualifiers `qs`, through the
+memo `EState.tmemo`. -/
+def typeInfo (t : CType) (qs : Quals) : M TypeNames.Info := do
+  let S ← modifyGet fun s => (s.tmemo, { s with tmemo := default })
+  let (S, i) := TypeNames.query S t qs
+  modify fun s => { s with tmemo := S }
+  return i.1
+
+/-- Whether `a` met with `qa` prints as `b` met with `qb`, through the memo
+`EState.pmemo`. -/
+def samePrint (a : CType) (qa : Quals) (b : CType) (qb : Quals) : M Bool := do
+  let S ← modifyGet fun s => (s.pmemo, { s with pmemo := default })
+  let (S, r) := TypeNames.samePrint S a qa b qb
+  modify fun s => { s with pmemo := S }
+  return r.1
+
+/-- The class of a type printed by name, with the hash `hex`: the first of
+those with that hash whose representative prints as it, or a new one. -/
+def classOf (hex : String) (t : CType) (qs : Quals) : M String := do
+  let n ← modifyGet fun s => (s.tcount.getD hex 0, s)
+  for j in [0:n] do
+    let id := s!"{hex}.{j}"
+    if let some (t', qs') ← modifyGet (fun s => (s.treps[id]?, s)) then
+      if ← samePrint t' qs' t qs then return id
+  let id := s!"{hex}.{n}"
+  let (cnt, reps) ← modifyGet fun s => ((s.tcount, s.treps), { s with tcount := {}, treps := {} })
+  modify fun s => { s with tcount := cnt.insert hex (n + 1), treps := reps.insert id (t, qs) }
+  return id
+
+/-- The placeholder of a type printed by name (`tyDeclM`): its class
+between two `U+0001` characters. A `U+0001` in the text of a pragma, the
+only text the output prints as it is, is printed doubled (`pragmaLine`):
+`nameTypes` replaces each placeholder by the name of its class's typedef,
+and each doubled `U+0001` by one. -/
+def typeToken (cls : String) : String := "\x01" ++ cls ++ "\x01"
+
+/-- `tyDecl`, with a type whose tree has more nodes than
+`TypeNames.limit` and that is named (`TypeNames.Info.named`) printed by name (`docs/AST.md`, *Generated type names*),
+and recorded with its class (`classOf`, `EState.treps`) for `nameTypes`, which
+defines and numbers the names: a placeholder here (`typeToken`). A type of
+at most `TypeNames.limit` nodes as a tree is printed by `tyDecl` itself, so
+its text is what it was before names were generated. With `root`, `q`
+itself is printed from its structure (the typedef of its class). -/
+partial def tyDeclM (q : QualType) (inner : String) (root : Bool := false) : M String := do
+  let c ← read
+  if !root && TypeNames.fuelC q.ty (TypeNames.limit + 1) != 0 then return tyDecl c q inner
+  go c q inner false root
+where
+  go (c : Ctx) (q : QualType) (inner : String) (ptr : Bool) (root : Bool) : M String := do
+    match (c.typeofs.find? (·.1.same q.ty)).map (·.2) with
+    | some _ => return tyDecl.go c q inner ptr
+    | none =>
+    if !root then
+      let i ← typeInfo q.ty q.quals.cvr
+      if i.tree ≤ TypeNames.limit then return tyDecl.go c q inner ptr
+      if i.named false then
+        let b := typeToken (← classOf i.classHex q.ty q.quals.cvr)
+        return if inner.isEmpty then b else b ++ " " ++ inner
+    let qs := " ".intercalate (qualWords q.quals)
+    match q.ty with
+    | .pointer p =>
+      let star := if qs.isEmpty then "*" else "*" ++ qs ++ (if inner.isEmpty then "" else " ")
+      go c p (star ++ inner) true false
+    | .array e n =>
+      let i := if ptr then "(" ++ inner ++ ")" else inner
+      let len := match n with
+        | .fixed k => toString k
+        | .incomplete => ""
+        | .variable b => c.locals.getD b (mangle b)
+        | .unspecified => "*"
+      go c (e.addQuals q.quals) (i ++ "[" ++ len ++ "]") false false
+    | .function f =>
+      let i := if ptr then "(" ++ inner ++ ")" else inner
+      let ps ←
+        if !f.prototyped then pure ""
+        else if f.params.isEmpty && !f.variadic then pure "void"
+        else do
+          let ps ← f.params.mapM (go c · "" false false)
+          pure (", ".intercalate (ps ++ (if f.variadic then ["..."] else [])))
+      go c f.ret (i ++ "(" ++ ps ++ ")") false false
+    | .atomic b _ _ =>
+      -- (The base of an atomic type has no components: only a pointer's
+      -- may be large, and it is printed as `tyDecl` prints it, inside
+      -- `_Atomic(...)`.)
+      match b with
+      | .pointer _ =>
+        let t ← go c (.ofType b) "" false false
+        let b := (if qs.isEmpty then "" else qs ++ " ") ++ "_Atomic(" ++ t ++ ")"
+        return if inner.isEmpty then b else b ++ " " ++ inner
+      | _ => return tyDecl.go c q inner ptr
+    | _ => return tyDecl.go c q inner ptr
+
+def typeNameM (q : QualType) : M String := tyDeclM q ""
+
 /-- The declarator of a definition's parameter named `name`: one with an
 outermost bound (`Param.outerBound`) whose size is printed as `len` (the
 constant, or the bound's size expression) is printed as the array
@@ -405,6 +511,16 @@ def paramDecl (c : Ctx) (p : Param) (t : QualType) (name : String) (len : Option
   | some n, .pointer e => arr e (qualWords t.quals) n
   | some n, .atomic (.pointer e) _ _ => arr e ("_Atomic" :: qualWords t.quals) n
   | _, _ => tyDecl c t name
+
+/-- `paramDecl`, with `tyDeclM`. -/
+def paramDeclM (p : Param) (t : QualType) (name : String) (len : Option String) : M String :=
+  let st := if p.outerBound.any (·.static) then ["static"] else []
+  let arr (e : QualType) (ws : List String) (n : String) : M String :=
+    tyDeclM e (name ++ "[" ++ String.join ((ws ++ st).map (· ++ " ")) ++ n ++ "]")
+  match len, t.ty with
+  | some n, .pointer e => arr e (qualWords t.quals) n
+  | some n, .atomic (.pointer e) _ _ => arr e ("_Atomic" :: qualWords t.quals) n
+  | _, _ => tyDeclM t name
 
 /-- The constant outermost length of a parameter (`Param.outerBound`), as
 `paramDecl` prints it. -/
@@ -742,12 +858,22 @@ def cmpOpStr : CmpOp → String
 
 /-- Whether a type mentions `_Atomic`, a C11 keyword that `c99` accepts
 only after `__extension__` (as GCC's `-pedantic` does). -/
-partial def mentionsAtomic : CType → Bool
+partial def mentionsAtomicTree : CType → Bool
   | .atomic .. => true
-  | .pointer q => mentionsAtomic q.ty
-  | .array e _ => mentionsAtomic e.ty
-  | .function f => mentionsAtomic f.ret.ty || f.params.any (mentionsAtomic ·.ty)
+  | .pointer q => mentionsAtomicTree q.ty
+  | .array e _ => mentionsAtomicTree e.ty
+  | .function f => mentionsAtomicTree f.ret.ty || f.params.any (mentionsAtomicTree ·.ty)
   | _ => false
+
+/-- The `TypeNames.Info` of a type, through a memo of its own: in time
+linear in the type's size in memory. -/
+def bigInfo (t : CType) : TypeNames.Info := (TypeNames.query (m := .c) default t {}).2.1
+
+/-- `mentionsAtomicTree`, for a type of more than `TypeNames.limit` nodes
+as a tree through `bigInfo` (a chain of typedefs of function types is
+exponentially larger as a tree). -/
+def mentionsAtomic (t : CType) : Bool :=
+  if TypeNames.big t then (bigInfo t).atomic else mentionsAtomicTree t
 
 /-- Whether a declaration of type `t` needs `__extension__` in `c99` (and
 not in `gnu99` or C11 and later): its type mentions `_Atomic`. -/
@@ -780,10 +906,58 @@ partial def typeNameNeedsExtension (c : Ctx) : CType → Bool
 def c11Ext (c : Ctx) : String :=
   if !c.dialect.hasC11 && !c.dialect.gnu then "__extension__ " else ""
 
+/-- Whether a node needs `__extension__` in a strict dialect
+(`needsExtension`): an array of zero elements or of structures with a
+flexible array member, or an atomic type in `c99`. -/
+def nodeNeedsExtension (c : Ctx) : CType → Bool
+  | .array e n =>
+    n == .fixed 0 ||
+    (match e.ty with
+     | .composite id => (c.p.composites[id]?.map (·.hasFlexibleArray)).getD false
+     | _ => false)
+  | .atomic .. => !c.dialect.hasC11
+  | _ => false
+
+/-- `needsExtension` at any depth of the tree of `t`: through pointers,
+arrays, function types (their parameters too) and atomic types, all of
+which a declaration spells (`int (*f)(int (*)[0])`). For a type of at most
+`TypeNames.limit` nodes; `spellsExtension` decides the larger ones. -/
+partial def needsExtensionDeep (c : Ctx) (t : CType) : Bool :=
+  nodeNeedsExtension c t || (TypeNames.kids t {}).any fun (x, _) => needsExtensionDeep c x
+
+/-- Whether what is printed for `t` met with `qs` needs `__extension__` in a
+strict dialect (`nodeNeedsExtension`): its structure, through pointers,
+arrays and function types, down to the classes it names (`tyDeclM`), whose
+typedefs are decided for themselves (`typedefExt`). With `root`, `t` is
+the class being defined, printed from its structure. -/
+def spellsExtension (t : CType) (qs : Quals) (root : Bool) : M Bool := do
+  let c ← read
+  let mut stack : List (CType × Quals × Bool) := [(t, qs, root)]
+  while true do
+    match stack with
+    | [] => break
+    | (x, xq, r) :: more =>
+      stack := more
+      if TypeNames.fuelC x (TypeNames.limit + 1) != 0 then
+        if needsExtensionDeep c x then return true
+        continue
+      if !r && (← typeInfo x xq).named false then continue
+      if nodeNeedsExtension c x then return true
+      stack := (TypeNames.kids x xq).map (fun (y, yq) => (y, yq, false)) ++ stack
+  return false
+
 /-- `__extension__ ` for a declaration of an object of type `t` that needs
 it outside the GNU dialects. -/
 def extFor (c : Ctx) (t : CType) : String :=
-  if !c.dialect.gnu && needsExtension c t then "__extension__ " else ""
+  if !c.dialect.gnu && (needsExtension c t ||
+      (TypeNames.fuelC t (TypeNames.limit + 1) != 0 && needsExtensionDeep c t)) then "__extension__ "
+  else ""
+
+/-- `extFor`, for any type (`spellsExtension`). -/
+def extForM (t : QualType) : M String := do
+  let c ← read
+  if c.dialect.gnu then return ""
+  return if needsExtension c t.ty || (← spellsExtension t.ty t.quals.cvr false) then "__extension__ " else ""
 
 /-- `__extension__ ` before an expression that spells the type `t` (a cast,
 a compound literal, `__builtin_va_arg`), when `t` mentions `_Atomic` in
@@ -814,6 +988,18 @@ def localDeclHead (c : Ctx) (v : LocalVar) : String :=
 
 def localDecl (c : Ctx) (v : LocalVar) : String :=
   localDeclHead c v ++ ";"
+
+/-- `localDeclHead`, with `tyDeclM`. -/
+def localDeclHeadM (v : LocalVar) : M String := do
+  let c ← read
+  let n := c.locals.getD v.name (mangle v.name)
+  let al := localAlignAttr c v
+  match v.asmRegister with
+  | some r => return (← extForM v.type) ++ "register " ++ (← tyDeclM v.type n) ++ s!" __asm__(\"{r}\")" ++ al
+  | none => return (← extForM v.type) ++ (← tyDeclM v.type n) ++ al
+
+def localDeclM (v : LocalVar) : M String := do
+  return (← localDeclHeadM v) ++ ";"
 
 /-! ## Static initialisers -/
 
@@ -1080,6 +1266,9 @@ def declaredAtInit (c : Ctx) (vars : Std.HashMap String LocalVar) (body : Stmt) 
 
 def localDeclWith (c : Ctx) (v : LocalVar) (init : String) : String :=
   localDeclHead c v ++ " = " ++ init ++ ";"
+
+def localDeclWithM (v : LocalVar) (init : String) : M String := do
+  return (← localDeclHeadM v) ++ " = " ++ init ++ ";"
 
 /-! ### Atomic operations -/
 
@@ -1453,6 +1642,8 @@ loop pragma before a loop); otherwise inert, after `Pragma.inertPrefix`. -/
 def pragmaLine (oneLine : Bool) (live : Bool) (p : Pragma) : String :=
   let live := live || Pragma.emitKind p.text == .asWritten
   let t := if live then p.text else Pragma.inertPrefix ++ p.text
+  -- (A `U+0001` doubled, as it is not a placeholder, `typeToken`.)
+  let t := t.replace "\x01" "\x01\x01"
   if oneLine then "_Pragma(" ++ pragmaString t ++ ")" else "#pragma " ++ t
 
 /-- The block static `x` that the reference `*(T *)&x` (as the elaborator
@@ -1584,7 +1775,7 @@ partial def fenvConst? (e : Expr) : M (Option String) := do
       | .error _ => e.node
   let e : Expr := .mk node ty .rvalue e.loc
   let text ← withReader ({ · with fenvOn := false, fenvParent := 0, inStaticInit := true }) (initStr cty (.scalar e))
-  let key := typeName c cty ++ "=" ++ text
+  let key := (← typeNameM cty) ++ "=" ++ text
   -- In the body of an inline definition, the objects are its own; in a
   -- parameter declarator (`Ctx.inDecl`), which cannot see them, at file
   -- scope.
@@ -1597,7 +1788,8 @@ partial def fenvConst? (e : Expr) : M (Option String) := do
   else
     modify fun s => { s with fenvConsts := s.fenvConsts.insert key name }
   if inBody then
-    modify fun s => { s with localStatics := s.localStatics.push ("static " ++ tyDecl c cty name ++ " = " ++ text ++ ";") }
+    let d ← tyDeclM cty name
+    modify fun s => { s with localStatics := s.localStatics.push ("static " ++ d ++ " = " ++ text ++ ";") }
   else
     let g : GlobalVar :=
       { name, symbol := name, type := cty, linkage := .internal, status := .definition,
@@ -1628,7 +1820,7 @@ partial def peNode (e : Expr) : M (String × Bool) := do
     if Elab.typeQuerySpelled al t then
       let ext := if (t.ty matches .void | .function _) || (!c.dialect.gnu && typeNameNeedsExtension c t.ty) ||
           needsC11Extension c t.ty then "__extension__ " else ""
-      wrap (ext ++ (if al then "__alignof__ (" else "sizeof (") ++ typeName c t ++ ")")
+      wrap (ext ++ (if al then "__alignof__ (" else "sizeof (") ++ (← typeNameM t) ++ ")")
     else return intConstStr c e.ty.ty v
   -- The size expression: `sizeof (T)` would make the bounds of `T` again.
   | .vlaSizeof _ sz => pe sz
@@ -1648,11 +1840,11 @@ partial def peNode (e : Expr) : M (String × Bool) := do
       | .stringLit sym, .array el _ =>
         let lit := (c.p.strings.find? (·.symbol == sym)).bind (stringLiteral c.t c.dialect)
         if (c.inlineOnly || c.literalStrings) && el.quals.const && lit.isSome then
-          return ← wrap (castExt c e.ty.ty ++ "(" ++ typeName c e.ty ++ ")" ++ (← pe x).1)
+          return ← wrap (castExt c e.ty.ty ++ "(" ++ (← typeNameM e.ty) ++ ")" ++ (← pe x).1)
         pe x
       | _, _ => pe x
     | .functionDecay =>
-      if (retypedFn c x).isSome then return ← wrap (castExt c e.ty.ty ++ "(" ++ typeName c e.ty ++ ")" ++ (← pe x).1)
+      if (retypedFn c x).isSome then return ← wrap (castExt c e.ty.ty ++ "(" ++ (← typeNameM e.ty) ++ ")" ++ (← pe x).1)
       pe x
     | .lvalue => pe x
     -- GCC chooses the member again from the argument's type. The operand
@@ -1716,7 +1908,7 @@ partial def peNode (e : Expr) : M (String × Bool) := do
       else if c.inStaticInit && isVoidPtr e.ty.ty && Elab.hasUnspecifiedBound x.ty.ty then pe x
       -- Between types that differ only in the alignments of aligned
       -- typedefs, which the output does not spell.
-      else if !e.ty.ty.same x.ty.ty && e.ty.ty.dropAlign.same x.ty.ty.dropAlign then pe x
+      else if !e.ty.ty.same x.ty.ty && TypeNames.sameNoAlign e.ty.ty x.ty.ty then pe x
       else match retypedFnPtr c x with
         | some pt =>
           if e.ty.ty.same (.pointer (.ofType (.function pt))) then
@@ -1724,8 +1916,8 @@ partial def peNode (e : Expr) : M (String × Bool) := do
             | .conv _ f _ _ => pe f
             | .addrOf f => wrap ("&" ++ (← pe f).1)
             | _ => pe x
-          else wrap (castExt c e.ty.ty ++ "(" ++ typeName c e.ty ++ ")" ++ (← pe x).1)
-        | none => wrap (castExt c e.ty.ty ++ "(" ++ typeName c e.ty ++ ")" ++ (← pe x).1)
+          else wrap (castExt c e.ty.ty ++ "(" ++ (← typeNameM e.ty) ++ ")" ++ (← pe x).1)
+        | none => wrap (castExt c e.ty.ty ++ "(" ++ (← typeNameM e.ty) ++ ")" ++ (← pe x).1)
   | .unary op _ x => wrap ((if op == .neg then "-" else "~") ++ (← pe x).1)
   | .logNot x => wrap ("!" ++ (← pe x).1)
   | .arith op _ a b _ =>
@@ -1789,7 +1981,7 @@ partial def peNode (e : Expr) : M (String × Bool) := do
   | .addrOf x =>
     -- `(T)(&f)`, as the cast of `&f` the output elaborates to prints.
     if (retypedFn c x).isSome then
-      return ← wrap (castExt c e.ty.ty ++ "(" ++ typeName c e.ty ++ ")" ++ (← wrap ("&" ++ (← pe x).1)).1)
+      return ← wrap (castExt c e.ty.ty ++ "(" ++ (← typeNameM e.ty) ++ ")" ++ (← wrap ("&" ++ (← pe x).1)).1)
     wrap ("&" ++ (← pe x).1)
   | .member x cid i | .bitField x cid i =>
     match (memberOf c cid i).bind (·.name) with
@@ -1829,11 +2021,11 @@ partial def peNode (e : Expr) : M (String × Bool) := do
       wrap (Elementwise.helperName h ++ "(" ++ ", ".intercalate as ++ ")")
     | _ => builtin (.elementwise op) args op.builtinName
   | .builtin b args n _ => builtin b args n
-  | .vaArg ap => wrap (castExt c e.ty.ty ++ "__builtin_va_arg(" ++ (← vaOperand ap) ++ ", " ++ typeName c e.ty ++ ")")
+  | .vaArg ap => wrap (castExt c e.ty.ty ++ "__builtin_va_arg(" ++ (← vaOperand ap) ++ ", " ++ (← typeNameM e.ty) ++ ")")
   | .compoundLit name steps =>
     if c.declAtInit.contains name then
       if let some items := initPlan c e.ty steps true then
-        return ("(" ++ castExt c e.ty.ty ++ "(" ++ typeName c e.ty ++ ")" ++ (← initFromPlan items true) ++ ")", true)
+        return ("(" ++ castExt c e.ty.ty ++ "(" ++ (← typeNameM e.ty) ++ ")" ++ (← initFromPlan items true) ++ ")", true)
     -- `(*(step, ..., &name))`: the steps, then the object as an lvalue.
     let root := mkE (.var (.local name)) e.ty .lvalue
     let mut acc : Option Expr := none
@@ -1912,7 +2104,7 @@ partial def peNode (e : Expr) : M (String × Bool) := do
       | none => acc) ({} : Std.HashSet String)
     for n in locals do
       if c.declAtInit.contains n || declared.contains n then continue
-      if let some v := c.localVars[n]? then lines := lines.push (localDecl c v)
+      if let some v := c.localVars[n]? then lines := lines.push ((← localDeclM v))
     let body := movePragmas c body
     let mut pending : Option Pragma := none
     for h : i in [0:body.size] do
@@ -2023,7 +2215,7 @@ partial def bufferOf (v : Expr) : M String := do
 where
   literal : M String := do
     let c ← read
-    return castExt c v.ty.ty ++ "&(" ++ typeName c (.ofType v.ty.ty) ++ "){" ++ (← argE v) ++ "}"
+    return castExt c v.ty.ty ++ "&(" ++ (← typeNameM (.ofType v.ty.ty)) ++ "){" ++ (← argE v) ++ "}"
 
 /-- A generic builtin whose result is written to a buffer, as a statement
 expression yielding the buffer's value: `call` gives the builtin's name and
@@ -2034,7 +2226,7 @@ partial def viaBuffer (t : QualType) (call : String → M (List String)) : M (St
   let args ← call ("&" ++ r)
   match args with
   | n :: as =>
-    let se := "({ " ++ tyDecl c (.ofType t.ty) r ++ "; " ++ n ++ "(" ++ ", ".intercalate as ++ "); " ++ r ++ "; })"
+    let se := "({ " ++ (← tyDeclM (.ofType t.ty) r) ++ "; " ++ n ++ "(" ++ ", ".intercalate as ++ "); " ++ r ++ "; })"
     if c.dialect.gnu then return (se, false) else wrap ("__extension__ " ++ se)
   | [] => return ("", false)
 
@@ -2102,7 +2294,7 @@ partial def atomicRMW (e : Expr) (op : AtomicRMWOp) (obj v : Expr) (fetchOld : B
     -- address arithmetic does.
     let n := if sub then "sub" else "add"
     if sz == 1 then return ← atomicCall (name n) [← addrE obj, ← argE (rmwOperand v vt), orderMacro o]
-    let st := typeName c (.ofType (.int c.t.sizeT))
+    let st := (← typeNameM (.ofType (.int c.t.sizeT)))
     atomicCall (name n) [← addrE obj, s!"({st})" ++ (← pe v).1 ++ s!" * {sz}", orderMacro o]
   | _, some n => atomicCall (name n) [← addrE obj, ← argE (rmwOperand v vt), orderMacro o]
   | .arith a .., none => wrap ((← pe obj).1 ++ " " ++ arithOpStr a ++ "= " ++ (← pe v).1)
@@ -2218,7 +2410,7 @@ partial def stepExprs (root : Expr) (st : InitStep) : M (Array Expr) := do
     let us := units.extract 0 count
     if c.inlineOnly || c.literalStrings then
       let cty : QualType := .ofType (.array (el.unqual.withQuals { const := true }) (.fixed n))
-      let line := "static " ++ tyDecl c cty name ++ " = " ++ (← initStr cty (.string us)) ++ ";"
+      let line := "static " ++ (← tyDeclM cty name) ++ " = " ++ (← initStr cty (.string us)) ++ ";"
       modify fun s => { s with localStatics := s.localStatics.push line }
       return #[memcpyTo tgt (mkE (.conv .arrayDecay (mkE (.var (.global name)) cty .lvalue) false false)
         (ptrTo (el.unqual.withQuals { const := true }))) (n * es)]
@@ -2292,8 +2484,8 @@ partial def blockLinesIn (ind : String) (locals : Array String) (body : Array St
         | some i => some (max i (m.getD 0))
         | none => m) none
       match pos with
-      | some i => later := later.push (i, localDecl c v)
-      | none => out := out.push (ind2 ++ localDecl c v)
+      | some i => later := later.push (i, (← localDeclM v))
+      | none => out := out.push (ind2 ++ (← localDeclM v))
   for l in preStmts do out := out.push (ind2 ++ l)
   -- A loop pragma, printed as written when a loop follows it.
   let mut pending : Option Pragma := none
@@ -2329,12 +2521,11 @@ partial def subBlock (ind : String) (s : Stmt) : M (Array String) := do
 /-- The header's first clause of a `for` statement with a first clause
 (`forHead?`), with its `;`. -/
 partial def forHeader (h : ForHead) : M String := do
-  let c ← read
   match h with
   | .expr e => return (← withReader (Ctx.fenv ({ · with fenvSafe := false })) (top e)) ++ ";"
-  | .decl v none => return localDecl c v
-  | .decl v (some (.inl items)) => return localDeclWith c v (← initFromPlan items false)
-  | .decl v (some (.inr val)) => return localDeclWith c v (← top val)
+  | .decl v none => return (← localDeclM v)
+  | .decl v (some (.inl items)) => return (← localDeclWithM v (← initFromPlan items false))
+  | .decl v (some (.inr val)) => return (← localDeclWithM v (← top val))
 
 /-- `head` and the statement `s` it labels (`L: `, `case 1: `): a
 statement whose first line is a directive (a pragma) goes on the next line,
@@ -2358,10 +2549,10 @@ partial def stmtLines (ind : String) (s : Stmt) : M (Array String) :=
     -- A declaration without an initialiser, where it was (its `vmDecl`
     -- declares a variably modified object).
     if steps.isEmpty then
-      return if c.declAtInit.contains name then #[localDecl c v] else #[]
+      if c.declAtInit.contains name then return #[← localDeclM v] else return #[]
     if c.declAtInit.contains name then
       if let some items := initPlan c v.type steps false then
-        return #[localDeclWith c v (← initFromPlan items false)]
+        return #[(← localDeclWithM v (← initFromPlan items false))]
     let root := mkE (.var (.local name)) v.type .lvalue
     let mut out : Array String := #[]
     for st in steps do
@@ -2426,7 +2617,7 @@ partial def stmtLines (ind : String) (s : Stmt) : M (Array String) :=
     return #[(c.locals.getD b (mangle b)) ++ " = " ++ rhs ++ ";"]
   | .vlaAlloc n _ _ =>
     let some v := c.localVars[n]? | return #[";"]
-    return #[localDecl c v]
+    return #[(← localDeclM v)]
   -- C frees variable length arrays when their scope is left.
   | .vlaFree _ => return #[]
   | .vlaExit _ j => stmtLines ind j
@@ -2435,7 +2626,7 @@ partial def stmtLines (ind : String) (s : Stmt) : M (Array String) :=
   | .vmDecl n =>
     let some v := c.localVars[n]? | return #[]
     if c.declAtInit.contains n then return #[]
-    return #[localDecl c v]
+    return #[(← localDeclM v)]
   -- A block-scope static whose type only its declaration can give (one
   -- with `[*]` bounds in the program) is declared in its block, followed by
   -- the lifted objects whose initialisers refer to it, each once all the
@@ -2513,10 +2704,10 @@ partial def initStr (t : QualType) (si : StaticInit) : M String := do
   match si with
   | .zero =>
     -- A null pointer is printed as the conversion elaborating `0` gives.
-    return if isAggregate t.ty then emptyInit c
-      else if t.ty matches .pointer _ && !Elab.hasUnspecifiedBound t.ty then
-        "(" ++ castExt c t.ty ++ "(" ++ typeName c t.unqual ++ ")0)"
-      else "0"
+    if isAggregate t.ty then return emptyInit c
+    else if t.ty matches .pointer _ && !Elab.hasUnspecifiedBound t.ty then
+      return "(" ++ castExt c t.ty ++ "(" ++ (← typeNameM t.unqual) ++ ")0)"
+    else return "0"
   | .scalar e => return (← pe (foldNamed c.p 10000 e)).1
   | .string units =>
     -- A flexible array member (#214): every unit, so that the output has
@@ -2605,8 +2796,8 @@ partial def globalLines (g : GlobalVar) (ty? : Option QualType := none) : M (Str
     (match g.tlsModel with
      | some m => [s!"tls_model(\"{tlsName m}\")"]
      | none => [])
-  let core := (if g.threadLocal then "_Thread_local " else "") ++ tyDecl c gty cname ++ label
-  let ext := if needsExtension c g.type.ty then "__extension__ "
+  let core := (if g.threadLocal then "_Thread_local " else "") ++ (← tyDeclM gty cname) ++ label
+  let ext := if needsExtension c g.type.ty || !(← extForM g.type).isEmpty then "__extension__ "
     else if g.threadLocal then c11Ext c else ""
   let storage := ext ++ if g.linkage == .external then "" else "static "
   let alias := attrList (attrs ++ aliasAttr g.attrs)
@@ -2803,12 +2994,21 @@ def knrConverted (p : Param) : Bool :=
 
 /-- Whether a type has, through pointers, arrays and function types, an
 atomic type whose base is variably modified (`int (*_Atomic *)[*]`). -/
-partial def hasAtomicVM : CType → Bool
-  | .atomic b _ _ => b.isVM || hasAtomicVM b
-  | .pointer q => hasAtomicVM q.ty
-  | .array e _ => hasAtomicVM e.ty
-  | .function f => hasAtomicVM f.ret.ty || f.params.any (hasAtomicVM ·.ty)
+partial def hasAtomicVMTree : CType → Bool
+  | .atomic b _ _ => b.isVM || hasAtomicVMTree b
+  | .pointer q => hasAtomicVMTree q.ty
+  | .array e _ => hasAtomicVMTree e.ty
+  | .function f => hasAtomicVMTree f.ret.ty || f.params.any (hasAtomicVMTree ·.ty)
   | _ => false
+
+/-- `hasAtomicVMTree`, which is false for a type without atomic and variable
+length array types: for a type of more than `TypeNames.limit` nodes as a
+tree, decided through `bigInfo` first. -/
+def hasAtomicVM (t : CType) : Bool :=
+  if TypeNames.big t then
+    let i := bigInfo t
+    i.atomic && i.vm && hasAtomicVMTree t
+  else hasAtomicVMTree t
 
 /-- Whether a type has an array of unknown length (`[]`), through
 pointers, arrays, function types and atomic types. -/
@@ -2873,7 +3073,7 @@ def functionDeclLine (f : FunctionDecl) (unproto : Bool := false) : M String := 
      | none => []) ++ symAttrs f.attrs ++ aliasAttr f.attrs
   let ext := if needsC11Extension c (.function (printedFunType f)) then "__extension__ " else ""
   let ft := if unproto then .mk f.type.ret [] false false else printedFunType f
-  return ext ++ storage ++ inl ++ tyDecl c (.ofType (.function ft)) cname ++
+  return ext ++ storage ++ inl ++ (← tyDeclM (.ofType (.function ft)) cname) ++
     asmLabel f.name f.symbol ++ attrList attrs ++ ";"
 
 /-- The value of bound `b` of the type `t` of object `x`, as C computes
@@ -3016,7 +3216,7 @@ def entryInitParts (v : LocalVar) (e : Expr) : M (Array String × Array String) 
   let c ← read
   let steps := #[InitStep.store #[] e]
   let atInit := hasConst c v.type && (initPlan c v.type steps false).isSome
-  let d := if atInit then #[] else #[localDecl c v]
+  let d ← if atInit then pure #[] else pure #[← localDeclM v]
   let ls ← withReader (fun c => { c with
       declAtInit := if atInit then c.declAtInit.insert v.name else c.declAtInit,
       localVars := c.localVars.insert v.name v })
@@ -3500,7 +3700,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
     if b.knr && !knrForm && knrConverted p then
       let inName := s!"{p.var.name}#in"
       let inc := Elab.knrIncoming p
-      ps := ps.push (tyDecl c inc (cn inName))
+      ps := ps.push ((← tyDeclM inc (cn inName)))
       let x := (p.var,
         -- (An atomic incoming parameter is read by an atomic load, and the
         -- conversion is to the declared type's value type, as elaborating
@@ -3518,10 +3718,10 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       -- no `aligned`, so it is declared with a typedef that has it.
       let t := s!"__lcf_param_align_{f.name}_{ps.size}"
       alignTypedefs := alignTypedefs ++
-        s!"{castExt c p.var.type.ty}typedef {tyDecl c (if b.knr && !knrForm then p.incoming else p.var.type) t} __attribute__((aligned({p.var.align})));\n"
+        s!"{castExt c p.var.type.ty}typedef {(← tyDeclM (if b.knr && !knrForm then p.incoming else p.var.type) t)} __attribute__((aligned({p.var.align})));\n"
       ps := ps.push s!"{t} {cn p.var.name}"
     else
-      ps := ps.push (paramDecl c p (if b.knr && !knrForm && !Elab.knrQualifiedArray p then p.incoming else p.var.type)
+      ps := ps.push (← paramDeclM p (if b.knr && !knrForm && !Elab.knrQualifiedArray p then p.incoming else p.var.type)
         (cn p.var.name) (fixedOuter p))
   let storage := if f.linkage == .internal then "static " else ""
   let inl := if f.isInline then "inline " else ""
@@ -3683,7 +3883,8 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
         match (own.find? (·.1 == bn)).map (·.2) <|> subst[bn]? with
         | some x => declLocals := declLocals.insert bn x
         | none => pure ()
-      ps := ps.set! k (paramDecl { c with locals := declLocals, typeofs := evalTypeofs ++ typeofs } p inTy (printedName k) len)
+      ps := ps.set! k (← withReader (fun c => { c with locals := declLocals, typeofs := evalTypeofs ++ typeofs })
+        (paramDeclM p inTy (printedName k) len))
       for bn in bs do
         if let some d := dimOf.dimDesignator p.var.type.ty bn (printedName k) then
           sizes := sizes.insert bn d
@@ -3750,7 +3951,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
     -- (In K&R form, the identifiers, then the declarations in `order`.)
     let plist := if knrForm then ", ".intercalate ((List.range b.params.size).map printedName) else plist
     let knrList := if knrForm then String.join (order.toList.map fun k => ps.getD k "" ++ "; ") else ""
-    let head := alignTypedefs ++ ext ++ storage ++ inl ++ tyDecl c f.type.ret (cname ++ "(" ++ plist ++ ")") ++ " " ++ knrList
+    let head := alignTypedefs ++ ext ++ storage ++ inl ++ (← tyDeclM f.type.ret (cname ++ "(" ++ plist ++ ")")) ++ " " ++ knrList
     let locals := locals.filter fun n => !droppedBounds.contains n
     let mut body' : Array Stmt := #[]
     let mut lastKept := 0
@@ -3901,7 +4102,8 @@ def compAttrs (c : Ctx) (comp : Composite) : String × Array MemberAttrs :=
   (if as.isEmpty then "" else "__attribute__((" ++ ", ".intercalate as ++ ")) ", attrs)
 
 /-- The lines of the body of a composite: `{`, members, `}`. -/
-partial def compBody (c : Ctx) (id : CompositeId) (ind : String) : Array String := Id.run do
+partial def compBody (id : CompositeId) (ind : String) : M (Array String) := do
+  let c ← read
   let comp := c.p.composites[id]!
   let (_, aligns) := compAttrs c comp
   let ind2 := ind ++ "  "
@@ -3911,8 +4113,8 @@ partial def compBody (c : Ctx) (id : CompositeId) (ind : String) : Array String 
     let al := attrList (aligns[i]?.getD {}).list
     match m.bitField, m.name with
     | some bf, n =>
-      out := out.push (ind2 ++ tyDecl c m.type (n.getD "") ++ s!" : {bf.width}" ++ al ++ ";")
-    | none, some n => out := out.push (ind2 ++ extFor c m.type.ty ++ tyDecl c m.type n ++ al ++ ";")
+      out := out.push (ind2 ++ (← tyDeclM m.type (n.getD "")) ++ s!" : {bf.width}" ++ al ++ ";")
+    | none, some n => out := out.push (ind2 ++ (← extForM m.type) ++ (← tyDeclM m.type n) ++ al ++ ";")
     | none, none =>
       match m.type.ty with
       | .composite sub =>
@@ -3921,10 +4123,10 @@ partial def compBody (c : Ctx) (id : CompositeId) (ind : String) : Array String 
         let qs := " ".intercalate (qualWords m.type.quals)
         let ext := if sc.members.isEmpty then "__extension__ " else c11Ext c
         let head := ext ++ (if qs.isEmpty then "" else qs ++ " ") ++ compKeyword c sub ++ " " ++ attrs
-        let body := compBody c sub ind2
+        let body ← compBody sub ind2
         out := out.push (ind2 ++ head ++ body[0]!) ++ (body.extract 1 body.size).pop
         out := out.push (body.back! ++ al ++ ";")
-      | _ => out := out.push (ind2 ++ tyDecl c m.type "" ++ al ++ ";")
+      | _ => out := out.push (ind2 ++ (← tyDeclM m.type "") ++ al ++ ";")
   return out.push (ind ++ "}")
 
 /-- The `offsetof` paths and offsets of the ordinary members, through
@@ -3940,9 +4142,43 @@ partial def ordinaryMembers (c : Ctx) (id : CompositeId) (base : Nat) : Array (S
       if let .composite sub := m.type.ty then out := out ++ ordinaryMembers c sub (base + m.offset)
   return out
 
+/-- `typedefRefs` of a type of more than `TypeNames.limit` nodes as a tree:
+a node that prints as one met before (`TypeNames.samePrint`, among those
+with its hash, `TypeNames.Info.classHex`) is not walked again. -/
+partial def typedefRefsBig (c : Ctx) (t : QualType) : Array CompositeId := Id.run do
+  if !c.p.composites.any typedefAligned then return #[]
+  let mut S : Squash (TypeNames.Memo .c) := default
+  let mut P : Squash (TypeNames.PMemo false) := default
+  let mut seen : Std.HashMap String (Array (CType × Quals)) := {}
+  let mut stack : List (CType × Quals) := [(t.ty, t.quals.cvr)]
+  let mut out := #[]
+  while true do
+    match stack with
+    | [] => break
+    | (x, qs) :: rest =>
+      stack := rest
+      let (S', i) := TypeNames.query S x qs
+      S := S'
+      -- (A node that prints as one met before names the same composites;
+      -- one with the same hash may not, `TypeNames.samePrint`.)
+      let h := i.1.classHex
+      let reps := seen.getD h #[]
+      let mut met := false
+      for (y, yq) in reps do
+        let (P', r) := TypeNames.samePrint P y yq x qs
+        P := P'
+        if r.1 then met := true; break
+      if met then continue
+      seen := seen.insert h (reps.push (x, qs))
+      match x with
+      | .composite d => if (c.p.composites[d]?.map typedefAligned).getD false then out := out.push d
+      | x => stack := TypeNames.kids x qs ++ stack
+  return out
+
 /-- The typedef-aligned composites a type names (through pointers, arrays
 and function types), whose typedefs must be declared before it. -/
 partial def typedefRefs (c : Ctx) (t : QualType) : Array CompositeId :=
+  if TypeNames.big t.ty then typedefRefsBig c t else
   match t.ty with
   | .pointer q | .array q _ => typedefRefs c q
   | .function (.mk r ps _ _) => ps.foldl (fun a q => a ++ typedefRefs c q) (typedefRefs c r)
@@ -3965,7 +4201,10 @@ partial def byValueDeps (c : Ctx) (id : CompositeId) : Array CompositeId := Id.r
       else out := out.push d
   return out
 
-partial def compositeDefs (c : Ctx) : Array String := Id.run do
+/-- The definitions of the composites, in dependency order, each with its
+static assertions. -/
+partial def compositeDefs : M (Array (Array String)) := do
+  let c ← read
   let n := c.p.composites.size
   let mut done : Array Bool := Array.replicate n false
   let mut order : Array CompositeId := #[]
@@ -3991,14 +4230,15 @@ partial def compositeDefs (c : Ctx) : Array String := Id.run do
         stack := stack.push (x, true)
         for d in (byValueDeps c x).reverse do
           if d != 0 && !done[d]! then stack := stack.push (d, false)
-  let mut out := #[]
+  let mut defs := #[]
   for id in order do
     let comp := c.p.composites[id]!
     if !comp.complete then continue
+    let mut out := #[]
     let (attrs, _) := compAttrs c comp
     let kw := compKeyword c id
     let tag := c.n.compTag[id]!
-    let body := compBody c id ""
+    let body ← compBody id ""
     -- An empty member list is a GNU extension.
     let ext := if comp.members.isEmpty then "__extension__ " else ""
     let td := (c.n.compTypedef[id]?).getD ""
@@ -4013,7 +4253,8 @@ partial def compositeDefs (c : Ctx) : Array String := Id.run do
     out := out.push s!"{c11Ext c}_Static_assert(_Alignof({ty}) == {comp.align}, \"alignment of {ty}\");"
     for (path, off) in ordinaryMembers c id 0 do
       out := out.push s!"{c11Ext c}_Static_assert(__builtin_offsetof({ty}, {path}) == {off}, \"offset of {ty}.{unKeywordName path}\");"
-  return out
+    defs := defs.push out
+  return defs
 
 def enumDefs (c : Ctx) : Array String := Id.run do
   let mut out := #[]
@@ -4492,6 +4733,77 @@ def fileScopeOrder (p : Program) (nStrings nHoisted : Nat) (strSyms : Std.HashMa
         out := out.push d
   return out
 
+/-! ## Generated type names -/
+
+/-- The classes of the types printed by name in `l` (`typeToken`), in
+order. (An empty one is a doubled `U+0001` of a pragma's text.) -/
+def tokensIn (l : String) : Array String := Id.run do
+  if !l.contains '\x01' then return #[]
+  let parts := (l.splitOn "\x01").toArray
+  let mut out := #[]
+  for h : k in [0:parts.size] do
+    if k % 2 == 1 && !parts[k].isEmpty then out := out.push parts[k]
+  return out
+
+/-- `l` with the placeholders of `typeToken` replaced by the names of their
+classes, and each doubled `U+0001` by one. -/
+def replaceTokens (names : Std.HashMap String String) (l : String) : String :=
+  if !l.contains '\x01' then l
+  else
+    let parts := l.splitOn "\x01"
+    String.join ((List.range parts.length).zip parts |>.map fun (k, x) =>
+      if k % 2 == 1 then (if x.isEmpty then "\x01" else names.getD x x) else x)
+
+/-- `__extension__ ` before the typedef of a class (`nameTypes`), when what
+the typedef spells needs it in a strict dialect (`spellsExtension`). -/
+def typedefExt (t : CType) (qs : Quals) : M String := do
+  if (← read).dialect.gnu then return ""
+  return if ← spellsExtension t qs true then "__extension__ " else ""
+
+/-- The typedefs of the types printed by name (`tyDeclM`, `docs/AST.md`,
+*Generated type names*), with the lines, and the names of the classes,
+by which `replaceTokens` replaces the placeholders. Each class is defined
+once, before the first composite definition (of `groups`) that names it,
+or before the declarations (`rest`) if they name it first, after the
+classes its definition names; the names are `__lcf_t1`, `__lcf_t2`, ... in
+the order of the definitions, skipping the identifiers the output
+declares. -/
+partial def nameTypes (groups : Array (Array String)) (rest : Array String) :
+    M (Array String × Std.HashMap String String) := do
+  let used ← modifyGet fun s => (s.used, s)
+  let mut names : Std.HashMap String String := {}
+  let mut k := 0
+  let mut out : Array String := #[]
+  for g in groups.push rest do
+    let mut defs := #[]
+    for l in g do
+      for cls in tokensIn l do
+        -- The classes to define, each with its typedef's text once the
+        -- classes it names are defined: an explicit stack, as a chain of
+        -- them may be as deep as the program's types.
+        let mut stack : List (String × Option (CType × Quals × String)) := [(cls, none)]
+        while true do
+          match stack with
+          | [] => break
+          | (h, todo) :: more =>
+            if names.contains h then stack := more; continue
+            match todo with
+            | none =>
+              let some (t, qs) ← modifyGet (fun s => (s.treps[h]?, s)) | stack := more; continue
+              let body ← tyDeclM (.mk t qs none) "\x02" (root := true)
+              let deps := (tokensIn body).toList.filter (!names.contains ·)
+              stack := deps.map (·, none) ++ (h, some (t, qs, body)) :: more
+            | some (t, qs, body) =>
+              k := k + 1
+              while used.contains s!"__lcf_t{k}" do k := k + 1
+              let n := s!"__lcf_t{k}"
+              names := names.insert h n
+              defs := defs.push ((← typedefExt t qs) ++ "typedef " ++
+                "".intercalate (body.splitOn "\x02" |>.intersperse n) ++ ";")
+              stack := more
+    out := out ++ defs ++ g
+  return (out, names)
+
 /-- The pragma the output begins with when it prints an integer `+=` a
 pointer. -/
 def intConversionPragma : String := "GCC diagnostic ignored \"-Wint-conversion\""
@@ -4637,7 +4949,7 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
       if let some b := f.body then
         seen := foldS nodeGlobals (fun acc _ => acc) seen b.body
     return out
-  let ((fdecls, lines, topFwd, fnPlacing), _) := (do
+  let ((fdecls, lines, topFwd, fnPlacing), s2) := (do
       let fdecls ← p.functions.mapIdxM fun i f =>
         if asmMode && f.body.isSome && f.attrs.sectionName.isSome then
           functionDeclLine { f with attrs := noSection f.attrs }
@@ -4717,7 +5029,8 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
   for h : i in [1:p.composites.size] do
     if !names.inlineComp[i]! && (names.compTypedef[i]?.getD "").isEmpty then
       out := out.push s!"{compKeyword ctx i} {names.compTag[i]!};"
-  let rest := compositeDefs ctx ++ fdecls ++ decls
+  -- (The types printed by name get their typedefs, `nameTypes`.)
+  let ((rest, typeNames), _) := ((do nameTypes (← compositeDefs) (fdecls ++ decls) : M _).run ctx).run s2
   out := out ++ atomicTypedefs ctx rest
   out := out ++ rest
   -- The members of the structure that spells GCC's types of widths
@@ -4734,6 +5047,9 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
     return acc.toList
   if !used.isEmpty then
     out := (out.extract 0 afterVa).push (bitsStructDef names.bitsTag used) ++ out.extract afterVa out.size
+  -- The placeholders of the types printed by name, and the doubled
+  -- `U+0001` of the pragmas' text (`typeToken`).
+  out := out.map (replaceTokens typeNames)
   let body := unKeywordText ("\n".intercalate (out.toList.drop 1))
   let pre := outputPrelude body
   return "\n".intercalate (out[0]! :: pre.toList) ++ "\n" ++ body ++ "\n"
