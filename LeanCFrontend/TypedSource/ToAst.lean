@@ -88,9 +88,10 @@ def prefixRawStep (base : Array Ast.SubobjectStep) (s : RawStep) : RawStep :=
   | (.zero p, k, r) => (.zero (base ++ p), k, r)
   | (.string p us n, k, r) => (.string (base ++ p) us n, k, r)
 
-/-- `zero` steps for the elements `lo` to `hi - 1` of the array at `path`. -/
-def zeroElements (path : Array Ast.SubobjectStep) (lo hi : Nat) : Array RawStep :=
-  (List.range' lo (hi - lo)).foldl (init := #[]) fun acc i => acc.push (.zero (path.push (.element i)), none, false)
+/-- `acc` followed by `zero` steps for the elements `lo` to `hi - 1` of
+the array at `path`. -/
+def zeroElements (acc : Array RawStep) (path : Array Ast.SubobjectStep) (lo hi : Nat) : Array RawStep :=
+  (List.range' lo (hi - lo)).foldl (init := acc) fun acc i => acc.push (.zero (path.push (.element i)), none, false)
 
 /-- Layout-order steps (`Init.toSteps`) in initialiser-list order (C11
 6.7.9p19), the order of the AST (`docs/AST.md`, *Initialisers*): by the
@@ -255,14 +256,14 @@ def Init.toSteps (C : LowerCtx) (t : Ast.QualType) (path : Array Ast.SubobjectSt
   | .array ⟨entries⟩ =>
     if entries.all (·.init.isNone) then #[(.zero path, none, false)]
     else match arrayElemOf t with
-      | some (et, n) => InitEntry.toStepsL C et path n 0 entries
+      | some (et, n) => InitEntry.toStepsL C et path n 0 #[] entries
       | none => #[]
   | .struct ⟨members⟩ =>
     if members.all (·.isNone) then #[(.zero path, none, false)]
     else match t.ty.nonAtomic with
       | .composite c =>
         let ms := (C.composites[c]?.map (·.members)).getD #[]
-        Init.membersSteps C c ms path 0 members
+        Init.membersSteps C c ms path 0 #[] members
       | _ => #[]
   | .union idx v =>
     match t.ty.nonAtomic with
@@ -273,25 +274,27 @@ def Init.toSteps (C : LowerCtx) (t : Ast.QualType) (path : Array Ast.SubobjectSt
     | _ => #[]
 termination_by x => sizeOf x
 
-/-- The steps of the entries of an array of `n` elements of type `et`,
-from the element `next` on: zero for the elements between the entries
-and after the last, and each entry's initialiser for each of its elements
-(lowered once, then placed at each element). -/
-def InitEntry.toStepsL (C : LowerCtx) (et : Ast.QualType) (path : Array Ast.SubobjectStep) (n next : Nat) :
-    List InitEntry → Array RawStep
-  | [] => zeroElements path next n
+/-- `acc` followed by the steps of the entries of an array of `n` elements
+of type `et`, from the element `next` on: zero for the elements between
+the entries and after the last, and each entry's initialiser for each of
+its elements (lowered once, then placed at each element). (`acc` keeps
+this linear in the number of entries.) -/
+def InitEntry.toStepsL (C : LowerCtx) (et : Ast.QualType) (path : Array Ast.SubobjectStep) (n next : Nat)
+    (acc : Array RawStep) : List InitEntry → Array RawStep
+  | [] => zeroElements acc path next n
   | .mk lo hi x :: rest =>
     let rel := x.toSteps C et #[]
-    let elems := (List.range' lo (hi + 1 - lo)).foldl (init := zeroElements path next lo) fun acc i =>
-      acc ++ rel.map (prefixRawStep (path.push (.element i)))
-    elems ++ InitEntry.toStepsL C et path n (hi + 1) rest
+    let elems := (List.range' lo (hi + 1 - lo)).foldl (init := zeroElements acc path next lo) fun acc i =>
+      rel.foldl (init := acc) fun acc s => acc.push (prefixRawStep (path.push (.element i)) s)
+    InitEntry.toStepsL C et path n (hi + 1) elems rest
 termination_by x => sizeOf x
 
-/-- The steps of the members `i` onwards of the structure `c` with the
-members `ms`. -/
+/-- `acc` followed by the steps of the members `i` onwards of the
+structure `c` with the members `ms`. (`acc` keeps this linear in the
+number of members.) -/
 def Init.membersSteps (C : LowerCtx) (c : Nat) (ms : Array Ast.Member) (path : Array Ast.SubobjectStep)
-    (i : Nat) : List Init → Array RawStep
-  | [] => #[]
+    (i : Nat) (acc : Array RawStep) : List Init → Array RawStep
+  | [] => acc
   | x :: rest =>
     let here : Array RawStep := match ms[i]? with
       | none => #[]
@@ -300,7 +303,7 @@ def Init.membersSteps (C : LowerCtx) (c : Nat) (ms : Array Ast.Member) (path : A
         -- A flexible array member has no elements to zero (C11 6.7.2.1p18).
         else if x.isNone && m.type.ty matches .array _ .incomplete then #[]
         else x.toSteps C m.type (path.push (.member c i))
-    if i < ms.size then here ++ Init.membersSteps C c ms path (i + 1) rest else #[]
+    if i < ms.size then Init.membersSteps C c ms path (i + 1) (acc ++ here) rest else acc
 termination_by x => sizeOf x
 
 def InitStep.toAst (C : LowerCtx) : InitStep → Ast.InitStep
