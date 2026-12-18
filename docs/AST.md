@@ -3606,6 +3606,16 @@ the layouts are those of the original.
   assignment of the entry, as a statement or a `vlaBoundExpr`, or in a
   statement expression in it, so named links parameter `K` when it has no
   outer bound and is a pointer).
+  The output's declarators set the bounds in the order the elaborator gives
+  the entry's statements (the order of the parameters; C11 6.9.1p10 fixes none), which
+  the interpreter follows and GCC 14 (the oracle) does, for the original
+  and for the output alike. GCC 11 and older evaluate the outermost bounds
+  of a definition's parameters after the bounds of all the variably
+  modified ones (`int a[m (1)], int (*r)[m (2)]` calls `m (2)` first), the
+  original's as the output's, so that with them both differ from the
+  interpreter when such bounds have side effects (Codex review of #207;
+  the unit test `typeofFallbackTests` checks the interpreter's order on the
+  original and on the output).
 - A definition's variably modified parameter is printed with its bounds'
   expressions in the declarator, `int (*a)[(n)]`; in them, a bound of an
   earlier parameter is that parameter's dimension, `sizeof (*p) / sizeof
@@ -3646,13 +3656,7 @@ the layouts are those of the original.
   bounds are placed taking the operands as printed in declarators, and if
   one before a bound so placed then is not, they are placed without them
   (`__typeof__ (*(int (*)[m (1)]) p) a[1 + m (2)]`, the operand first in
-  the same declarator, #207). A bound such an operand sets for a split
-  parameter over elements of size 0, whose dimension is 0 / 0 and which
-  the body therefore cannot recompute, is stored by the declarator to an
-  internal thread-local `volatile size_t` object, `__typeof__ (*((struct E
-  (*)[(__lcf_bound_s = (m (n)))]) p)) *q_in`, which the body reads back,
-  `__vla_bound_N = __lcf_bound_s;` (#207; printing the output again prints
-  the store as it is). Such an operand stays in the body (as one that
+  the same declarator, #207). Such an operand stays in the body (as one that
   is not a simple case) when an outermost bound after it does, or when a
   conversion in it to a variably modified
   type is not a cast that sets every bound of its type (an implicit
@@ -3661,7 +3665,19 @@ the layouts are those of the original.
   An operand that sets the outermost bound of a
   parameter declared with its type, `__typeof__ (*(int (*)[n++]) p) a`
   (whose pointer is not qualified and not `static`), is printed so, as
-  that parameter's declarator (#227). When the body refers to
+  that parameter's declarator (#227). A parameter with a bound over
+  elements of size 0 that the body refers to (whose dimension is 0 / 0, so
+  that the body could not recompute it from an incoming parameter's type)
+  is not split, when the body reads each of its bounds that it refers to
+  only in sizes (`b * s`, as the elaborator computes them): the body refers
+  to them through the parameter's own type, a type with one as
+  `__typeof__` of a designator through null pointers, `__typeof__ ((*(0 ?
+  q : 0))) *w`, and a size as `sizeof` of it, `sizeof (*(0 ? q : 0))`,
+  neither of which reads anything, so that each call has its own bounds,
+  in its parameter's type (#207 and its Codex review: a file-scope object
+  the declarator stored the bound to, for the body to read back, was
+  overwritten by a recursive call from a later bound, and an inline
+  definition's body may not refer to one). Otherwise, when the body refers to
   its bounds, the declarator names the incoming parameter `a_in`, and the
   body sets each bound from the incoming type, `__vla_bound_N = sizeof
   (*a_in) / sizeof (*a_in)[0];` (C evaluated the expression once, on
@@ -3832,12 +3848,7 @@ normalisation:
   of an operation to a `__lcf_fenv_s` object (internal-linkage
   thread-local `volatile` globals without an initialiser, whose C name is
   their symbol, not listed; an object `__asm__`-labelled so is the
-  program's own) in parameter declarators, are the operation, a store of a
-  parameter's bound to such a `__lcf_bound_s` object (a split parameter's bound
-  over elements of size 0, *Variably modified types* in `--emit=c`) is its
-  size expression, and the body's read of it is the recomputation of that
-  bound (when an earlier statement stores that bound's size to it, not
-  another bound's), a
+  program's own) in parameter declarators, are the operation, a
   constant expression operand of an operation with the flag is its value,
   and the constants the printer writes as `__lcf_fenv` objects (*The
   floating-point environment*) become

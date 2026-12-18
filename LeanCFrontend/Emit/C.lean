@@ -137,11 +137,6 @@ structure Ctx where
   dimension of it whose length it is (`(*p)`), whose size is printed as
   `sizeof`. -/
   sizeOfBound : Std.HashMap String String := {}
-  /-- In a parameter declarator: the bounds whose size expressions are
-  stored to a `__lcf_bound_s` object (`Elab.Fenv.boundStorePrefix`), by
-  that object's name, for the body to read back (a split parameter's bound
-  over elements of size 0, which no dimension gives, #207). -/
-  boundStores : Std.HashMap String String := {}
   /-- In a parameter declarator: array types printed as a type specifier,
   `__typeof__ (D)` for a designator `D` of an earlier parameter's
   dimension (`sharedDesignator`), so that the type shares its bound. -/
@@ -1959,21 +1954,6 @@ partial def declTypeName (a : Expr) (b? : Option Expr) : M (Option (String × Bo
     while true do
       match x.node with
       | .vlaBoundExpr bn sz r =>
-        let sz := match c.boundStores[bn]? with
-          | some g =>
-            mkE (.assign (mkE (.var (.global g none)) (.mk (.int .ulong) { volatile := true } none) .lvalue) sz)
-              (.ofType (.int .ulong)) .rvalue
-          -- (A store the output printed: without the conversion its
-          -- elaboration adds to the assignment, which the store implies, so
-          -- that printing the output again prints the same.)
-          | none => match sz.node with
-            | .assign l y =>
-              if (Elab.Fenv.boundStoreOf? (Elab.Fenv.declSlot c.p.globals) sz.node).isSome then
-                match y.node with
-                | .conv .assign y' _ _ => mkE (.assign l y') sz.ty sz.cat
-                | _ => sz
-              else sz
-            | _ => sz
         m := m.insert bn ("(" ++ (← top sz) ++ ")")
         x := r
       | _ => break
@@ -3365,10 +3345,9 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
                 (Elab.VLA.boundsIn #[.expr x]).contains bn
             | _, _, _ => false
           -- (Nor, for the outermost bound, one the rest of the body refers
-          -- to, which it would no longer declare. A bound of the parameter's
-          -- type whose dimension has elements of size 0, which a split
-          -- parameter's body cannot recompute, the declarator stores to a
-          -- `__lcf_bound_s` object, below, #207.)
+          -- to, which it would no longer declare. A parameter with a bound
+          -- of elements of size 0, which a split parameter's body could not
+          -- recompute, is not split, `zeroShared`, #207.)
           let elsewhere := (Elab.vmBounds x.ty.ty).any fun bn =>
             (List.range topBody.size).any fun i' => i' != i && (topBody[i']?.any fun st =>
               foldS (fun acc y => acc || (match y.node with
@@ -3447,9 +3426,49 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
             (i + 1) fuel
         else acc
     go acc 0 topBody.size
+  -- A parameter with a bound the body refers to over elements of size 0
+  -- is not split: the body could not recompute it
+  -- from an incoming parameter's type (their dimensions are 0 / 0), and no
+  -- object of the function's can hold them from the declarator, which sets
+  -- them, to the body (#207, Codex review). They are used only through
+  -- types and sizes, so the body refers to them through the parameter's
+  -- own type: a type with one is printed as `__typeof__` of a designator of
+  -- the parameter's dimension through null pointers (`sharedDesignator`,
+  -- `__typeof__ (*(0 ? q : 0))`), and a size `b * s` as `sizeof` of it
+  -- (`Ctx.sizeOfBound`); neither reads anything. Only when every read in
+  -- the body of each of its bounds that it refers to is such a size (its
+  -- other bounds are then referred to so too).
+  let bodyReads : Std.HashMap String (Nat × Nat) := Id.run do
+    let mut m : Std.HashMap String (Nat × Nat) := {}
+    for h : i in [0:topBody.size] do
+      if skip.contains i || evalAt.contains i then continue
+      m := foldS (fun (m : Std.HashMap String (Nat × Nat)) x => match x.node with
+          | .var (.local n) => let (r, s) := m.getD n (0, 0); m.insert n (r + 1, s)
+          | .arith .mul _ (.mk (.conv .lvalue (.mk (.var (.local n)) _ _ _) _ _) _ _ _) _ _ =>
+            let (r, s) := m.getD n (0, 0); m.insert n (r, s + 1)
+          | _ => m) (fun m _ => m) m topBody[i]
+    return m
+  let zeroShared (k : Nat) : List (String × CType × String) := match b.params[k]? with
+    | some p => Id.run do
+      if !vmParam p then return []
+      let bs := (Elab.vmBounds p.var.type.ty).filter referenced.contains
+      if bs.isEmpty then return []
+      if !bs.any (zeroDim c p.var.type.ty) then return []
+      let mut out := []
+      for bn in bs do
+        let (r, sz) := bodyReads.getD bn (0, 0)
+        if r != sz then return []
+        let some (t, d) := sharedDesignator p.var.type.ty bn (cn p.var.name) | return []
+        out := out ++ [(bn, t, d)]
+      return out
+    | none => []
   let split (k : Nat) : Bool := match b.params[k]? with
-    | some p => vmParam p && (Elab.vmBounds p.var.type.ty).any referenced.contains
+    | some p => vmParam p && (Elab.vmBounds p.var.type.ty).any referenced.contains && (zeroShared k).isEmpty
     | none => false
+  let (bodyTypeofs, bodySizes) := (List.range b.params.size).foldl (fun (ts, ss) k =>
+      (zeroShared k).foldl (fun (ts, (ss : Std.HashMap String String)) (bn, t, d) =>
+        ((t, s!"__typeof__ ({d})") :: ts, ss.insert bn d)) (ts, ss))
+    (([] : List (CType × String)), ({} : Std.HashMap String String))
   -- An argument of a call that is not evaluated, in a dimension behind a
   -- function type (`dimOf`): an lvalue through a null pointer.
   let nullArg (q : QualType) : String := s!"(*({typeName c (.ofType (.pointer q))})0)"
@@ -3600,27 +3619,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       let mut evalBounds : Std.HashMap String Nat := {}
       for (i, x, t, qs) in (typeofEvals[k]?).toList do
         for nb in Elab.VLA.boundsIn #[.expr x] do evalBounds := evalBounds.insert nb i
-        -- (A bound of a split parameter's type over elements of size 0,
-        -- whose dimension is 0 / 0: the declarator stores its size to a
-        -- thread-local object, which the body reads back, #207; one the
-        -- output stored so already is read from its object again.)
-        let mut stores : Std.HashMap String String := {}
-        if split k then
-          for nb in Elab.vmBounds p.var.type.ty do
-            if !zeroDim c p.var.type.ty nb then continue
-            let some sz := boundSize? x nb | continue
-            match Elab.Fenv.boundStoreOf? (Elab.Fenv.declSlot c.p.globals) sz.node with
-            | some g => replace := replace.insert nb (c.n.sym.getD g (mangle g))
-            | none =>
-              let g ← freshGlobal Elab.Fenv.boundStorePrefix
-              let gt : QualType := .mk (.int .ulong) { volatile := true } none
-              let gv : GlobalVar :=
-                { name := g, symbol := g, type := gt, linkage := .internal, status := .tentative,
-                  threadLocal := true, align := staticAlign c gt.ty, init := none, loc := default }
-              modify fun s => { s with extras := s.extras.push gv }
-              stores := stores.insert nb g
-              replace := replace.insert nb g
-        let xs ← withReader (fun c => { c with locals := subst, sizeOfBound := sizes, inDecl := true, boundStores := stores }) (top x)
+        let xs ← withReader (fun c => { c with locals := subst, sizeOfBound := sizes, inDecl := true }) (top x)
         let qw := " ".intercalate (qualWords qs)
         evalTypeofs := evalTypeofs ++ [(t, (if qw.isEmpty then "" else qw ++ " ") ++ s!"__typeof__ ({xs})")]
         dropped := dropped.insert i
@@ -3799,7 +3798,8 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
     let bodyOn := fenvFn && Elab.Fenv.scopeState topOn bodySs
     -- (Objects of the body, in an inline definition, are not shared.)
     modify fun s => { s with fenvLocalConsts := {} }
-    let ls ← withReader (fun c => { c with boundText := replace, fenvOn := topOn }) do
+    let ls ← withReader (fun c =>
+        { c with boundText := replace, fenvOn := topOn, typeofs := bodyTypeofs, sizeOfBound := bodySizes }) do
       blockLines "" locals body knrDecls knrInits (after := inBody.map fun (o, l) =>
         ((match o with | some i => keptTo.getD i lastEntry | none => lastEntry) - 1, l)) (state := some bodyOn)
     let pre := (statics ++ (← get).localStatics).map ("  " ++ ·)

@@ -779,58 +779,51 @@ def typeofFallbackTests : List TestCase :=
   -- `int (*a_in)[__vla_bound_0]`).
   let o1 := out "int m(int);
     int g(void *p, __typeof__(*(int (*)[m(1)])p) a[1 + m(2)], int (*r)[m(3)]) { return a != 0; }"
-  -- A bound with elements of size 0, which the split parameter's body
-  -- cannot recompute: the declarator stores it to a `__lcf_bound_s`
-  -- object, which the body reads back (#207; it fell back to the body,
-  -- which GCC rejected, `struct E (*q_in)[__vla_bound_0]`).
+  -- A bound with elements of size 0, which a split parameter's body
+  -- could not recompute: the parameter is not split, and the body refers
+  -- to the bound through its type (#207 and its Codex review; it fell
+  -- back to the body, which GCC rejected, `struct E (*q_in)[__vla_bound_0]`,
+  -- and then stored it to a thread-local object, which a recursive call
+  -- overwrote).
   let src2 := "struct E {}; int m(int);
-    int f(int n, void *p, __typeof__(*(struct E (*)[m(n)])p) *q, int (*r)[m(n)]) { return (int)sizeof *q; }"
+    int f(int n, void *p, __typeof__(*(struct E (*)[m(n)])p) *q, int (*r)[m(n)]) {
+      struct E (*z)[sizeof *q + 1] = 0; __typeof__ (*q) *w = q; return (int)sizeof *q + (z != 0) + (w != 0); }"
   let p2 := (elabC src2).1
   let o2 := out src2
   let (p2b, ds2b) := elabC o2
-  let o3 := out "struct E {}; int m(int);
-    static _Thread_local volatile unsigned long saved __asm__(\"__lcf_bound_s\");
-    int f(int n, void *p, __typeof__(*(struct E (*)[saved = m(n)])p) *q, int (*r)[saved = 7]) { return (int)sizeof *q; }"
-  let p3b := (elabC o3).1
+  -- Two such bounds.
   let src4 := "struct E {}; int m(int);
     int f(int n, void *p, __typeof__(*(struct E (*)[m(n)][m(n + 1)])p) *q, int (*r)[m(n)]) { return (int)sizeof *q; }"
+  let p4 := (elabC src4).1
+  let o4 := out src4
+  -- (A program's own object `__asm__`-labelled as a declarator sink is
+  -- not one: `--emit=decls` keeps the assignment to it.)
+  let d3 (bound : String) := Emit.Normal.decls Target.x86_64_linux (elabC ("static _Thread_local volatile int saved __asm__(\"__lcf_fenv_s\");
+    int f(int n, int (*r)[" ++ bound ++ "]) { return r != 0; }")).1
   let src5 := "static int o; static int m(int d, int v) { o = o * 10 + d; return v; }
     int g(void *p, __typeof__(*(int (*)[m(1, 1)])p) a[1 + m(2, 2)], int (*r)[m(3, 3)]) { return a != 0; }
     int main(void) { int x[8]; g(x, (void *)x, 0); return o; }"
   let runs (q : Program) : List String :=
     (Interp.run q Target.x86_64_linux {}).observations.toList.map (·.outcome.render)
-  let d4 := Emit.Normal.decls Target.x86_64_linux (elabC src4).1
-  let o4 := out src4
-  let swapFrom := "__vla_bound_1 = __lcf_bound_s;\n  __vla_bound_0 = __lcf_bound_s_1;"
-  let swapped := o4.replace swapFrom "__vla_bound_1 = __lcf_bound_s_1;\n  __vla_bound_0 = __lcf_bound_s;"
   [check "an operand before an outermost bound is printed in the declarator with it"
      (has o1 "__typeof__ (*((int (*)[(m(1))])p)) a_in[(1 + (m(2)))], int (*r)[(m(3))]" &&
       !has o1 "(void)(*((__vla_bound_0 = (m(1)))") o1,
-   check "an operand setting a bound of elements of size 0 stores it in the declarator"
-     (has o2 "__typeof__ (*((struct E (*)[(__lcf_bound_s = (m(n)))])p)) *q_in" &&
-      has o2 "__vla_bound_0 = __lcf_bound_s;" && has o2 "_Thread_local volatile unsigned long __lcf_bound_s;") o2,
+   check "a parameter with a bound of elements of size 0 is not split; the body uses its type"
+     (has o2 "__typeof__ (*((struct E (*)[(m(n))])p)) *q, int (*r)[(m(n))]" && !has o2 "q_in" &&
+      has o2 "sizeof (*(0 ? q : 0))" && has o2 "__typeof__ ((*(0 ? q : 0))) *w" && !has o2 "__lcf_bound") o2,
    checkEq "and the output elaborates without errors" (errorIds ds2b) [],
    checkEq "to the same declarations and bodies" (Emit.Normal.decls Target.x86_64_linux p2b)
      (Emit.Normal.decls Target.x86_64_linux p2),
    checkEq "and is a fixed point" (Emit.emitC Target.x86_64_linux Dialect.default p2b) o2,
-   -- An object of the program's own `__asm__`-labelled as a store is not
-   -- one: the body reads the bound from a store of its own, not from
-   -- `saved`, which the later bound changes (Codex review of #207).
-   check "a user object labelled as a store is not read back as the bound"
-     (has o3 "__lcf_bound_s_1 = (saved = " && has o3 "__vla_bound_0 = __lcf_bound_s_1;" &&
-      !has o3 "__vla_bound_0 = saved;") o3,
-   checkEq "and is a fixed point" (Emit.emitC Target.x86_64_linux Dialect.default p3b) o3,
-   -- Each bound's recomputation reads its own store: the output with the
-   -- two reads swapped is not the original (Codex review of #207).
+   check "two bounds of elements of size 0: not split either" (!has o4 "q_in" && has o4 "sizeof (*(0 ? q : 0))") o4,
+   checkEq "and the output has the original's declarations and bodies"
+     (Emit.Normal.decls Target.x86_64_linux (elabC o4).1) (Emit.Normal.decls Target.x86_64_linux p4),
+   check "an object labelled as a declarator sink is the program's own" (d3 "saved = n" != d3 "n") (d3 "saved = n"),
    -- The order of the evaluations: the operand, the outermost bound,
    -- then the later parameter's bound, in the original and in the output,
    -- as the interpreter runs them (Codex review of #207).
    checkEq "the operand, the outer bound and the later bound run in order" (runs (elabC src5).1) ["exit 123"],
-   checkEq "and so in the output" (runs (elabC (out src5)).1) ["exit 123"],
-   checkEq "two stored bounds: the output has the original's declarations and bodies"
-     (Emit.Normal.decls Target.x86_64_linux (elabC o4).1) d4,
-   check "and with the stores' reads swapped it does not"
-     (has o4 swapFrom && Emit.Normal.decls Target.x86_64_linux (elabC swapped).1 != d4) o4]
+   checkEq "and so in the output" (runs (elabC (out src5)).1) ["exit 123"]]
 
 /-- Outermost parameter bounds with floating-point operations in the scope
 of `#pragma STDC FENV_ACCESS ON`, printed in their declarators, before the

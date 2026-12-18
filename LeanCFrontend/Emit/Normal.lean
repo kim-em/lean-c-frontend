@@ -158,7 +158,7 @@ structure Strings where
 def isGenerated (g : GlobalVar) : Bool :=
   g.linkage != .external &&
   (g.name.startsWith "__str_" || g.name.startsWith "__lcf_init" || g.name.startsWith "__lcf_zeros" ||
-    g.name.startsWith "__lcf_fenv" || g.name.startsWith Elab.Fenv.boundStorePrefix)
+    g.name.startsWith "__lcf_fenv")
 
 /-- The constant of a `__lcf_fenv` object (`Emit.fenvConst?`). -/
 def fenvConstOf (p : Program) (sym : String) : Option Expr :=
@@ -1004,7 +1004,7 @@ parameter's type, are those of `P`'s type at the same positions. Only
 the output's pattern is collapsed: each such bound is set, before the
 initialisation, to exactly the recomputation (`recomputedBound`). The
 aliases, and the statements and locals to drop. -/
-def splitParams (slot : String → Bool) (vars : Std.HashMap String LocalVar) (params : Std.HashSet String) (ss : Array Stmt) :
+def splitParams (vars : Std.HashMap String LocalVar) (params : Std.HashSet String) (ss : Array Stmt) :
     Std.HashMap String String × Array Stmt := Id.run do
   -- Every reference to `prm` in the statements that `skip` does not skip
   -- is in a volatile view of it.
@@ -1076,24 +1076,9 @@ def splitParams (slot : String → Bool) (vars : Std.HashMap String LocalVar) (p
               | some (.init l' #[]) => if vs.contains l' then return false
               | _ => return false
             return found
-          -- (Or read from the object that an earlier statement stores
-          -- `w`'s size to, as the declarator does for elements of size 0
-          -- (`Elab.Fenv.boundStoreOf?`, #207): a generated object, and the
-          -- one of `w`, not of another bound.)
-          let stored (w : String) (e : Expr) : Bool := match (stripConvs e).node with
-            | .var (.global g _) =>
-              (ss.extract 0 i).any fun st =>
-                let setsW (n : String) (sz : Expr) : Bool := n == w && Elab.Fenv.boundStoreOf? slot sz.node == some g
-                (match st with
-                 | .vlaBound n sz => setsW n sz
-                 | _ => false) ||
-                (Interp.exprsOfStmt st #[]).any fun x => match x.node with
-                  | .vlaBoundExpr n sz _ => setsW n sz
-                  | _ => false
-            | _ => false
           let recomputed := bounds.all fun (u, w) =>
             (ss.extract 0 i).any (fun
-              | .vlaBound n e => n == u && (recomputedBound w e || stored w e)
+              | .vlaBound n e => n == u && recomputedBound w e
               | _ => false) || again u w
           -- A split parameter stands for a volatile one when the local is
           -- volatile and the incoming one is not: only when every other
@@ -1137,7 +1122,7 @@ def bodyLines (f : FunctionDecl) (b : FunctionBody) : B (Array String) := do
   let body := match body.back? with
     | some s => if isMainRet f s then body.pop else body
     | none => body
-  let (alias, body) := splitParams (Elab.Fenv.declSlot c.p.globals) vars (b.params.foldl (fun acc p => acc.insert p.var.name) {}) body
+  let (alias, body) := splitParams vars (b.params.foldl (fun acc p => acc.insert p.var.name) {}) body
   -- The qualifiers of the parameter a split one stands for: the output's
   -- incoming parameter is not volatile (`--emit=c`, *Variably modified
   -- types*), the parameter it initialises is.

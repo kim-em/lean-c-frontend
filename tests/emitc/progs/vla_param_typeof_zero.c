@@ -1,10 +1,10 @@
 /* A typeof operand that sets a bound of a parameter's type over elements
    of size 0, when the body refers to the bound, so that the parameter is
-   split (#207): the body cannot recompute the bound from the incoming
-   parameter's type (its dimension is 0 / 0), so the declarator stores the
-   bound's size to a thread-local object, which the body reads back. The
-   output named a bound of the body in the declarator, which GCC
-   rejected. */
+   would be split (#207): the body could not recompute the bound from an
+   incoming parameter's type (its dimension is 0 / 0), so the parameter is
+   not split, and the body refers to the bound through its type,
+   `sizeof (*(0 ? q : 0))`. The output named a bound of the body in the
+   declarator, which GCC rejected. */
 #include <stdio.h>
 struct E {};
 static char log_[32];
