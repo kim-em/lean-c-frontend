@@ -54,7 +54,9 @@ def lowerBuiltin (l : BuiltinLowering) (args : Array Ast.Expr) (ty : Ast.QualTyp
       (.ofType (.pointer fty)) .rvalue loc
     let fe := if declared.prototyped then fe else
       .mk (.conv .pointerToPointer fe true false) (.ofType (.pointer (.ofType (.function called)))) .rvalue loc
-    .mk (.call fe args (if declared.prototyped then declared else called)) ty cat loc
+    -- A `libCall` lowering is a libc builtin's (`Elab.libCallE`), never a
+    -- libatomic helper call the lowering makes (#228): not generated.
+    .mk (.call fe args (if declared.prototyped then declared else called) false) ty cat loc
   | .expansion _ => .mk (.intConst 0) ty cat loc
 
 /-- The AST of `x` (lowered) after the bounds `pre` (lowered) of a type
@@ -244,7 +246,7 @@ def ExprNode.toAst (C : LowerCtx) (ty : Ast.QualType) : ExprNode → Ast.ExprNod
   | .ptrIncDec pre inc lhs elemSize => .ptrIncDec pre inc (lhs.toAst C) elemSize
   | .vmPtrCompoundAssign lhs idx elemSize subtract => .vmPtrCompoundAssign (lhs.toAst C) (idx.toAst C) (elemSize.toAst C) subtract
   | .vmPtrIncDec pre inc lhs elemSize => .vmPtrIncDec pre inc (lhs.toAst C) (elemSize.toAst C)
-  | .call fn args fnType => .call (fn.toAst C) (args.attach.map fun ⟨x, _⟩ => (x.toAst C)) fnType
+  | .call fn args fnType g => .call (fn.toAst C) (args.attach.map fun ⟨x, _⟩ => (x.toAst C)) fnType g
   | .builtin b args name fenvAccess => .builtin b (args.attach.map fun ⟨x, _⟩ => (x.toAst C)) name fenvAccess
   | .vaArg ap => .vaArg (ap.toAst C)
   | .compoundLit name init => .compoundLit name (initSteps (init.toSteps C ty #[]))
@@ -426,7 +428,7 @@ def ExprNode.ofAst : Ast.ExprNode → ExprNode
   | .ptrIncDec pre inc lhs elemSize => .ptrIncDec pre inc (Expr.ofAst lhs) elemSize
   | .vmPtrCompoundAssign lhs idx elemSize subtract => .vmPtrCompoundAssign (Expr.ofAst lhs) (Expr.ofAst idx) (Expr.ofAst elemSize) subtract
   | .vmPtrIncDec pre inc lhs elemSize => .vmPtrIncDec pre inc (Expr.ofAst lhs) (Expr.ofAst elemSize)
-  | .call fn args fnType => .call (Expr.ofAst fn) (args.attach.map fun ⟨x, _⟩ => Expr.ofAst x) fnType
+  | .call fn args fnType g => .call (Expr.ofAst fn) (args.attach.map fun ⟨x, _⟩ => Expr.ofAst x) fnType g
   | .builtin b args name fenvAccess => .builtin b (args.attach.map fun ⟨x, _⟩ => Expr.ofAst x) name fenvAccess
   | .vaArg ap => .vaArg (Expr.ofAst ap)
   -- (Its steps, already made: `Init.steps`.)
@@ -552,7 +554,7 @@ partial def ExprNode.toAstConst : ExprNode → Ast.ExprNode
   | .ptrIncDec pre inc _ elemSize => .ptrIncDec pre inc (default) elemSize
   | .vmPtrCompoundAssign _ _ _ subtract => .vmPtrCompoundAssign (default) (default) (default) subtract
   | .vmPtrIncDec pre inc _ _ => .vmPtrIncDec pre inc (default) (default)
-  | .call _ _ fnType => .call (default) #[] fnType
+  | .call _ _ fnType g => .call (default) #[] fnType g
   | .builtin b args name fenvAccess => .builtin b (args.map (·.toAst {})) name fenvAccess
   | .vaArg _ => .vaArg (default)
   | .compoundLit name _ => .compoundLit name #[]

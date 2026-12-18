@@ -138,7 +138,7 @@ mutual
 effects could be observed: calls of functions in `pure` don't count. -/
 def mayCall (pure : Std.HashSet String) (ex : Expr) : Bool :=
   match _h : ex.node with
-  | .call fn args _ =>
+  | .call fn args _ _ =>
     (match directCallee? fn with
       | some s => !pure.contains s
       | none => true) || args.attach.any fun ⟨x, _⟩ => mayCall pure x
@@ -191,7 +191,7 @@ def touchesUnion (comps : Array Composite) (ex : Expr) : Bool :=
   match _h : ex.node with
   | .member x c _ => (comps[c]?.any (·.isUnion)) || touchesUnion comps x
   | .bitField .. => true
-  | .call fn args _ => touchesUnion comps fn || args.attach.any fun ⟨x, _⟩ => touchesUnion comps x
+  | .call fn args _ _ => touchesUnion comps fn || args.attach.any fun ⟨x, _⟩ => touchesUnion comps x
   -- The operands that are not evaluated (`Fuel.builtin`): that of
   -- `objectSize`, and the third of `overflowP` when it has no effect.
   | .builtin (.overflowP ..) ⟨[a, b, c]⟩ _ _ =>
@@ -252,7 +252,7 @@ partial def exprPure (pure : Std.HashSet String) (e : Expr) : Bool :=
   | .var (.global _ _) => (e.ty.ty matches .function _)
   | .var (.local _) | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => true
   | .deref p _ => localAddr pure p
-  | .call fn args _ =>
+  | .call fn args _ _ =>
     (match directCallee? fn with
       | some s => pure.contains s
       | none => false) && args.all (exprPure pure)
@@ -332,7 +332,7 @@ partial def exprsOfExpr (e : Expr) (acc : Array Expr) : Array Expr :=
   | .vmPtrIncDec _ _ a b => exprsOfExpr b (exprsOfExpr a acc)
   | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b | .vmPtrCompoundAssign c a b _ =>
     exprsOfExpr b (exprsOfExpr a (exprsOfExpr c acc))
-  | .call f args _ => args.foldl (fun acc x => exprsOfExpr x acc) (exprsOfExpr f acc)
+  | .call f args _ _ => args.foldl (fun acc x => exprsOfExpr x acc) (exprsOfExpr f acc)
   | .builtin _ args _ _ => args.foldl (fun acc x => exprsOfExpr x acc) acc
   | .compoundLit _ steps => steps.foldl (fun acc s => exprsOfStep s acc) acc
   | .stmtExpr _ body v =>
@@ -431,7 +431,7 @@ partial def hasEffect (ro : Std.HashSet String) (e : Expr) : Bool :=
   match e.node with
   | .assign .. | .compoundAssign .. | .ptrCompoundAssign .. | .intPtrAddAssign .. | .incDec .. | .ptrIncDec ..
   | .vmPtrCompoundAssign .. | .vmPtrIncDec .. | .vlaBoundExpr .. | .vaArg _ | .stmtExpr .. => true
-  | .call fn args _ =>
+  | .call fn args _ _ =>
     (match directCallee? fn with
       | some s => !ro.contains s
       | none => true) || args.any (hasEffect ro)
@@ -485,7 +485,7 @@ partial def exprReadOnly (pure ro : Std.HashSet String) (e : Expr) : Bool :=
   -- The store to the hidden bound, an automatic object of the function.
   | .vlaBoundExpr _ x r => ex x && ex r
   | .vaArg _ => false
-  | .call fn args _ =>
+  | .call fn args _ _ =>
     (match directCallee? fn with
       | some s => ro.contains s
       | none => false) && args.all ex
@@ -2295,7 +2295,8 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     setBound bd (← forceInt (← evalRV dn se) none se.loc) se.loc
     settle st
     evalRV dn rest
-  | .call fn args fnType =>
+  -- A generated call (#228) has the meaning of any other.
+  | .call fn args fnType _ =>
     -- `__builtin_va_arg_pack()` as the last argument: the variadic
     -- arguments of the enclosing function's call are passed in its place.
     let (args, pack) := match args.back? with

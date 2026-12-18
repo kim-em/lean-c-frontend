@@ -39,7 +39,7 @@ partial def exprNodes (e : Expr) : Array Expr :=
   | .vlaBoundExpr _ a b => exprNodes a ++ exprNodes b
   | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b | .vmPtrCompoundAssign c a b _ =>
     exprNodes c ++ exprNodes a ++ exprNodes b
-  | .call f args _ => exprNodes f ++ args.flatMap exprNodes
+  | .call f args _ _ => exprNodes f ++ args.flatMap exprNodes
   | .builtin _ args _ _ => args.flatMap exprNodes
   | .compoundLit _ steps => steps.flatMap stepNodes
   | .stmtExpr _ body v => body.flatMap stmtNodes ++ (v.map exprNodes).getD #[]

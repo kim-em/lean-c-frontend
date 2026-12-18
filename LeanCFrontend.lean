@@ -34,6 +34,7 @@ import LeanCFrontend.Layout.Proofs
 import LeanCFrontend.Layout.Theorems
 import LeanCFrontend.Ast.Expr
 import LeanCFrontend.Ast.Json
+import LeanCFrontend.Ast.HelperSites
 import LeanCFrontend.TypedSource.Basic
 import LeanCFrontend.TypedSource.ToAst
 import LeanCFrontend.TypedSource.Traverse

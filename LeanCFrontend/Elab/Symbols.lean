@@ -81,7 +81,7 @@ partial def node (f : Renaming) : ExprNode → ExprNode
   | .vmPtrCompoundAssign a i sz sub => .vmPtrCompoundAssign (expr f a) (expr f i) (expr f sz) sub
   | .vmPtrIncDec pre inc e sz => .vmPtrIncDec pre inc (expr f e) (expr f sz)
   | .vlaBoundExpr b x r => .vlaBoundExpr b (expr f x) (expr f r)
-  | .call fn args ft => .call (expr f fn) (args.map (expr f)) ft
+  | .call fn args ft g => .call (expr f fn) (args.map (expr f)) ft g
   | .builtin b args n fa => .builtin b (args.map (expr f)) n fa
   | .vaArg e => .vaArg (expr f e)
   | .compoundLit n steps => .compoundLit n (steps.map (step f))
@@ -178,7 +178,7 @@ partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
   | .vmPtrCompoundAssign a i sz sub => .vmPtrCompoundAssign (expr f a) (expr f i) (expr f sz) sub
   | .vmPtrIncDec pre inc e sz => .vmPtrIncDec pre inc (expr f e) (expr f sz)
   | .vlaBoundExpr b x r => .vlaBoundExpr b (expr f x) (expr f r)
-  | .call fn args ft => .call (expr f fn) (args.map (expr f)) ft
+  | .call fn args ft g => .call (expr f fn) (args.map (expr f)) ft g
   | .builtin b args n fa => .builtin b (args.map (expr f)) n fa
   | .vaArg e => .vaArg (expr f e)
   | .compoundLit n init => .compoundLit n (initT f init)

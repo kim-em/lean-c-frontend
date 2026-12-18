@@ -2523,6 +2523,32 @@ holding the function's name: one `strings` entry per function that uses
 it, with `func` true (`StringData.func`, false for every string literal),
 so that each `stringLit` of its symbol is a use of `__func__`.
 
+### Calls the lowering generates
+
+A call of `__atomic_load`, `__atomic_store`, `__atomic_exchange` or
+`__atomic_compare_exchange` (`Ast.generatedHelpers`) that the lowering of
+an atomic operation makes (*Atomic operations*: an object that is not
+lock-free, or an order known only at run time) has `generated` set
+(`ExprNode.call`'s last field; #228, decision 58); every other call has
+it unset, among them one the program writes of the same symbol, through
+the name or an `asm` label (`extern void ld(size_t, void *, void *, int)
+__asm__("__atomic_load")`), and the lowering's calls of
+`__atomic_is_lock_free`. `Program.helperSites` lists the generated calls:
+for each, the symbol of the function whose body has it, the helper, and
+the call's position. `WellTyped` requires a generated call to be a
+direct call (`Expr.directCallee?`: the decayed designator of the
+function, possibly converted to a pointer to the prototype) of one of the
+four helpers, with that helper's type (`Ast.libatomicType`, with the
+target's `size_t`, up to typedef names and the qualifiers of the result
+and parameters); `Check.generatedCallOK` is that condition as a `Bool`,
+which a consumer can evaluate on a call itself. (It cannot tell a
+generated call from the same call the program writes, which the flag
+alone tells apart: that the lowering made a call is the elaborator's
+record, not a fact the AST shows otherwise.) The flag changes nothing
+else: a generated call means what the same call without it means, in the
+interpreter too. `--emit=c` cannot write it, so its output's calls are all
+the program's own (*Idempotence*).
+
 ### Builtins
 
 | `Builtin` | C | operands | type |
@@ -3837,6 +3863,10 @@ normalisation:
   are recomputed from the incoming parameter's type (*Variably modified
   types*);
 - the static assertions are checked and leave nothing in the AST;
+- the `generated` flag of a call (*Calls the lowering generates*) is
+  erased: the output calls the helpers as the program's own calls, so
+  elaborating it gives none with the flag (`Program.helperSites` is
+  empty), and the round trip does not claim identity across it;
 - an atomic load, store, exchange or compare-exchange with an order on an
   object of neither integer nor pointer type (`__c11_atomic_store` on an
   `_Atomic float`) is printed as the generic builtin, a `buffer` form
@@ -4251,7 +4281,7 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 | `incDec` | `pre`: B; `inc`: B; `lhs`; `arithKind`; `computeType`: T; `fenvAccess` |
 | `ptrIncDec` | `pre`; `inc`; `lhs`; `elemSize` |
 | `vmPtrIncDec` | `pre`; `inc`; `lhs`; `elemSize`: E |
-| `call` | `fn`: E; `args`: [E...]; `fnType`: function type |
+| `call` | `fn`: E; `args`: [E...]; `fnType`: function type; then the optional `"generated":true` (absent means false; *Calls the lowering generates*) |
 | `builtin` | `b`: builtin; `args`: [E...]; `name`: S, the callee's spelling (always written; optional on reading, where its absence means the builtin's usual spelling, `__builtin_clz` for `clz w`); `fenvAccess` |
 | `vaArg` | `ap`: E |
 | `compoundLit` | `name`: S; `init`: [initialisation step...] |

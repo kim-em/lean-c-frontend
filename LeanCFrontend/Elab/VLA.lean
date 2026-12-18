@@ -76,7 +76,7 @@ where
       return .vmPtrCompoundAssign (← exprM g ob a) (← exprM g ob i) (← exprM g ob sz) sub
     | .vmPtrIncDec pre inc e sz => return .vmPtrIncDec pre inc (← exprM g ob e) (← exprM g ob sz)
     | .vlaBoundExpr b x r => do ob b; return .vlaBoundExpr b (← exprM g ob x) (← exprM g ob r)
-    | .call fn args ft => return .call (← exprM g ob fn) (← args.mapM (exprM g ob)) ft
+    | .call fn args ft gen => return .call (← exprM g ob fn) (← args.mapM (exprM g ob)) ft gen
     | .builtin b args n fa => return .builtin b (← args.mapM (exprM g ob)) n fa
     | .vaArg e => return .vaArg (← exprM g ob e)
     | .compoundLit n steps => return .compoundLit n (← steps.mapM (stepM g ob))

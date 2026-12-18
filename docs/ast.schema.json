@@ -2994,6 +2994,10 @@
             },
             "fnType": {
               "$ref": "#/$defs/funType"
+            },
+            "generated": {
+              "description": "A call of a generic libatomic helper that the builtin lowering made (ExprNode.call's generated, #228); optional, written only when true.",
+              "type": "boolean"
             }
           },
           "required": [

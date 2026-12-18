@@ -53,7 +53,7 @@ def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
   | .vmPtrCompoundAssign a b c _ =>
     Expr.namesLocal P a || Expr.namesLocal P b || Expr.namesLocal P c
   | .atomicFence _ | .atomicSignalFence _ => false
-  | .call f ⟨args⟩ _ => Expr.namesLocal P f || Expr.namesLocalL P args
+  | .call f ⟨args⟩ _ _ => Expr.namesLocal P f || Expr.namesLocalL P args
   | .builtin _ ⟨args⟩ _ _ => Expr.namesLocalL P args
   | .compoundLit _ init => Init.namesLocal P init
   | .stmtExpr _ ⟨body⟩ v => Stmt.namesLocalL P body || Expr.namesLocalO P v
@@ -137,7 +137,7 @@ def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
   | .vmPtrCompoundAssign a b c _ =>
     Expr.namesGlobal P a || Expr.namesGlobal P b || Expr.namesGlobal P c
   | .atomicFence _ | .atomicSignalFence _ => false
-  | .call f ⟨args⟩ _ => Expr.namesGlobal P f || Expr.namesGlobalL P args
+  | .call f ⟨args⟩ _ _ => Expr.namesGlobal P f || Expr.namesGlobalL P args
   | .builtin _ ⟨args⟩ _ _ => Expr.namesGlobalL P args
   | .compoundLit _ init => Init.namesGlobal P init
   | .stmtExpr _ ⟨body⟩ v => Stmt.namesGlobalL P body || Expr.namesGlobalO P v
@@ -214,7 +214,7 @@ evaluated. `foldSrcE` is the source traversal. -/
   | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
     r (r acc a) b
   | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b | .vmPtrCompoundAssign x a b _ => r (r (r acc x) a) b
-  | .call fn args _ => args.foldl r (r acc fn)
+  | .call fn args _ _ => args.foldl r (r acc fn)
   | .builtin _ args _ _ => args.foldl r acc
   | .compoundLit _ init => foldInit f g acc init
   | .vmTypeName pre x => r (pre.foldl (foldS f g) acc) x
@@ -297,7 +297,7 @@ partial def foldSrcE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → �
   | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
     r (r acc a) b
   | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b | .vmPtrCompoundAssign x a b _ => r (r (r acc x) a) b
-  | .call fn args _ => args.foldl r (r acc fn)
+  | .call fn args _ _ => args.foldl r (r acc fn)
   | .builtin _ args _ _ => args.foldl r acc
   | .compoundLit _ init => foldSrcInit f g acc init
   | .vmTypeName pre x => r (pre.foldl (foldSrcS f g) acc) x
@@ -371,7 +371,7 @@ def ExprNode.operandsSpanned : ExprNode → Bool
   | .atomicRMW _ a b _ _ => a.span != {} && b.span != {}
   | .vmPtrAdd a b c _ | .vmPtrDiff a b c | .cond a b c | .vmPtrCompoundAssign a b c _
   | .atomicCompareExchange a b c .. => a.span != {} && b.span != {} && c.span != {}
-  | .call fn args _ => fn.span != {} && args.all (·.span != {})
+  | .call fn args _ _ => fn.span != {} && args.all (·.span != {})
   | .builtin _ args _ _ => args.all (·.span != {})
   | .var _ | .stringLit _ | .intConst _ | .floatConst _ | .complexConst .. | .sizeofType ..
   | .alignofType .. | .atomicFence _ | .atomicSignalFence _ => true
@@ -429,7 +429,7 @@ partial def fillN (sp : Span) : ExprNode → ExprNode
   | .vmPtrCompoundAssign a i sz sub => .vmPtrCompoundAssign (fillE sp a) (fillE sp i) (fillE sp sz) sub
   | .vmPtrIncDec pre inc e sz => .vmPtrIncDec pre inc (fillE sp e) (fillE sp sz)
   | .vlaBoundExpr b x r => .vlaBoundExpr b (fillE sp x) (fillE sp r)
-  | .call fn args ft => .call (fillE sp fn) (args.map (fillE sp)) ft
+  | .call fn args ft g => .call (fillE sp fn) (args.map (fillE sp)) ft g
   | .builtin b args n fa => .builtin b (args.map (fillE sp)) n fa
   | .vaArg e => .vaArg (fillE sp e)
   | .compoundLit n init => .compoundLit n (fillInit sp init)

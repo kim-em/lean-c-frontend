@@ -987,8 +987,14 @@ inductive ExprNode where
   | vmPtrIncDec (pre inc : Bool) (lhs : Expr) (elemSize : Expr)
   /-- A call. `fnType` is the callee's function type; arguments are
   converted to the parameter types, and arguments from position
-  `fnType.params.length` on are variadic, already default-promoted. -/
-  | call (fn : Expr) (args : Array Expr) (fnType : FunType)
+  `fnType.params.length` on are variadic, already default-promoted.
+  `generated` marks a call the builtin lowering made, on the program's
+  behalf, of one of the generic `libatomic` helpers (`generatedHelpers`:
+  `__atomic_load`, `__atomic_store`, `__atomic_exchange`,
+  `__atomic_compare_exchange`), as opposed to one the program writes, even
+  of the same symbol (docs/AST.md, *Calls the lowering generates*; #228).
+  It has no effect on the meaning of the call. -/
+  | call (fn : Expr) (args : Array Expr) (fnType : FunType) (generated : Bool)
   /-- A builtin, applied to its arguments. `name` is the callee as
   written (`__builtin_clzl` and `__builtin_clzll` are both `clz 64` on
   LP64 targets); for an `embedder` builtin, the name of its declaration.
@@ -1271,7 +1277,7 @@ def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
   | .vmPtrCompoundAssign a b c _ =>
     Expr.namesLocal P a || Expr.namesLocal P b || Expr.namesLocal P c
   | .atomicFence _ | .atomicSignalFence _ => false
-  | .call f ⟨args⟩ _ => Expr.namesLocal P f || Expr.namesLocalL P args
+  | .call f ⟨args⟩ _ _ => Expr.namesLocal P f || Expr.namesLocalL P args
   | .builtin _ ⟨args⟩ _ _ => Expr.namesLocalL P args
   | .compoundLit _ ⟨steps⟩ => InitStep.namesLocalL P steps
   | .stmtExpr _ ⟨body⟩ v => Stmt.namesLocalL P body || Expr.namesLocalO P v
@@ -1329,7 +1335,7 @@ def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
   | .vmPtrCompoundAssign a b c _ =>
     Expr.namesGlobal P a || Expr.namesGlobal P b || Expr.namesGlobal P c
   | .atomicFence _ | .atomicSignalFence _ => false
-  | .call f ⟨args⟩ _ => Expr.namesGlobal P f || Expr.namesGlobalL P args
+  | .call f ⟨args⟩ _ _ => Expr.namesGlobal P f || Expr.namesGlobalL P args
   | .builtin _ ⟨args⟩ _ _ => Expr.namesGlobalL P args
   | .compoundLit _ ⟨steps⟩ => InitStep.namesGlobalL P steps
   | .stmtExpr _ ⟨body⟩ v => Stmt.namesGlobalL P body || Expr.namesGlobalO P v
@@ -1380,7 +1386,7 @@ partial def foldE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) 
   | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
     r (r acc a) b
   | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b | .vmPtrCompoundAssign x a b _ => r (r (r acc x) a) b
-  | .call fn args _ => args.foldl r (r acc fn)
+  | .call fn args _ _ => args.foldl r (r acc fn)
   | .builtin _ args _ _ => args.foldl r acc
   | .compoundLit _ steps => steps.foldl (foldI f g) acc
   | .stmtExpr _ body v =>

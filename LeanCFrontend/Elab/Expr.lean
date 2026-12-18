@@ -6,6 +6,7 @@ import LeanCFrontend.Elab.Types
 import LeanCFrontend.Elab.Symbols
 import LeanCFrontend.Float.Literal
 import LeanCFrontend.Ast.LibcBuiltins
+import LeanCFrontend.Ast.HelperSites
 
 /-!
 # Elaboration of expressions
@@ -96,26 +97,10 @@ def lockFreeObj (s : State) (x : AExpr) : Bool :=
   lockFreeType s x.ty.ty && !underAligned s underAlignedFuel x
 
 
-/-- The generic `libatomic` functions (GCC manual, *__atomic Builtins*, and
-the libatomic ABI): every argument after the size is a pointer, the orders
-are `int`s.
-* `void __atomic_load (size_t, void *obj, void *ret, int order)`
-* `void __atomic_store (size_t, void *obj, void *val, int order)`
-* `void __atomic_exchange (size_t, void *obj, void *val, void *ret, int order)`
-* `_Bool __atomic_compare_exchange (size_t, void *obj, void *expected, void *desired, int success, int failure)`
-* `_Bool __atomic_is_lock_free (size_t, void *obj)` -/
+/-- The generic `libatomic` functions (`Ast.libatomicType`), with the
+target's `size_t`. -/
 def libatomicType (s : State) (name : String) : Option FunType :=
-  let sz := intType s.target.sizeT
-  let vp : QualType := .ofType (.pointer (.ofType .void))
-  let i := intType .int
-  let v : QualType := .ofType .void
-  let b := intType .bool
-  match name with
-  | "__atomic_load" | "__atomic_store" => some (.mk v [sz, vp, vp, i] false true)
-  | "__atomic_exchange" => some (.mk v [sz, vp, vp, vp, i] false true)
-  | "__atomic_compare_exchange" => some (.mk b [sz, vp, vp, vp, i, i] false true)
-  | "__atomic_is_lock_free" => some (.mk b [sz, vp] false true)
-  | _ => none
+  Ast.libatomicType s.target.sizeT name
 
 /-- A call of the external function `name` of type `ft`, which the
 frontend calls on the program's behalf (a generic `libatomic` function, or
@@ -178,16 +163,23 @@ def externCallType (declared ft : FunType) : FunType := if declared.prototyped t
 
 /-- A call of the external function `name` (declared, as `what`'s, with
 the prototype `ft` if the program does not declare it,
-`externFunction`), with the arguments `args`. -/
+`externFunction`), with the arguments `args`; `generated` is the call's
+flag (`ExprNode.call`, #228). -/
 def externCall (name what : String) (ft : FunType) (args : Array AExpr) (pos : SrcPos)
-    (inUseId : String := "unsupported.libatomic-name") (byName : Bool := false) : ElabM AExpr := do
+    (inUseId : String := "unsupported.libatomic-name") (byName : Bool := false)
+    (generated : Bool := false) : ElabM AExpr := do
   let (sym, declared) ← externFunction name what ft pos inUseId byName
-  return TypedSource.Expr.builtinValue (.libCall (.global sym) declared ft) args (externCallType declared ft).ret .rvalue pos {}
+  return match TypedSource.Expr.builtinValue (.libCall (.global sym) declared ft) args
+      (externCallType declared ft).ret .rvalue pos {} with
+    | .mk (.call fe xs t _) ty c l s => .mk (.call fe xs t generated) ty c l s
+    | v => v
 
-/-- A call of a generic `libatomic` function (`externCall`). -/
+/-- A call of a generic `libatomic` function (`externCall`), marked as
+generated (`ExprNode.call`) when it is one of `Ast.generatedHelpers`
+(#228). -/
 def libatomicCall (name : String) (args : Array AExpr) (pos : SrcPos) : ElabM AExpr := do
   let some ft := libatomicType (← get) name | fail pos "internal.libatomic" s!"no libatomic function '{name}'"
-  externCall name "libatomic" ft args pos
+  externCall name "libatomic" ft args pos (generated := Ast.generatedHelpers.contains name)
 
 /-- Whether the temporaries of an atomic operation (`atomicTemp`,
 `valueTemp`) have somewhere to go: inside a function. At file scope the

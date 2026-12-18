@@ -348,7 +348,7 @@ def asmNames : List TestCase :=
         | e => e
       let rec rw : Ast.Expr → Ast.Expr
         | .mk (.conv k x a b) t c l => .mk (.conv k (rw x) a b) t c l
-        | .mk (.call fn args ft) t c l => .mk (.call (rw fn) args ft) t c l
+        | .mk (.call fn args ft g) t c l => .mk (.call (rw fn) args ft g) t c l
         | e => ren e
       let fixS : Ast.Stmt → Ast.Stmt
         | .block ls ss => .block ls (ss.map fun | .ret (some e) => .ret (some (rw e)) | s => s)

@@ -573,6 +573,7 @@ instance : Decidable (TransparentArgOK Γ a P) := by
 instance : Decidable (VaArgPackOK Γ ft n pack) := by
   unfold VaArgPackOK; repeat' (first | infer_instance | split)
 instance : Decidable (CallOK Γ fn args ft T cat) := by unfold CallOK; infer_instance
+instance : Decidable (GeneratedCallOK Γ fn ft g) := by unfold GeneratedCallOK; infer_instance
 instance : Decidable (MemcpyConstSizeOK Γ n) := by
   unfold MemcpyConstSizeOK; repeat' (first | infer_instance | split)
 instance : Decidable (BuiltinOK Γ b args name T cat) := by
@@ -1887,10 +1888,12 @@ def checkExpr (C : Ctx) : Expr → Check
       checkExpr C e
       checkExpr C rest
     | none => failAt loc (C.fnMsg s!"bound of an unknown object '{b}'")
-  | .mk (.call fn ⟨args⟩ ft) T cat loc => do
+  | .mk (.call fn ⟨args⟩ ft g) T cat loc => do
     common C T cat loc
     req (decide (CallOK C.env fn ⟨args⟩ ft T cat)) loc
       (C.fnMsg "call: callee type, argument count or argument types wrong (6.5.2.2)")
+    req (decide (GeneratedCallOK C.env fn ft g)) loc
+      (C.fnMsg "generated call: not a direct call of a generic libatomic helper of its type")
     checkExpr C fn
     checkArgs C args
   | .mk (.builtin b ⟨args⟩ name _) T cat loc => do

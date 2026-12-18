@@ -101,7 +101,7 @@ partial def markN : ExprNode → ExprNode
   | .vmPtrCompoundAssign a i sz sub => .vmPtrCompoundAssign (markE a) (markE i) (markE sz) sub
   | .vmPtrIncDec pre inc e sz => .vmPtrIncDec pre inc (markE e) (markE sz)
   | .vlaBoundExpr b x r => .vlaBoundExpr b (markE x) (markE r)
-  | .call fn args ft => .call (markE fn) (args.map markE) ft
+  | .call fn args ft g => .call (markE fn) (args.map markE) ft g
   | .builtin b args n fe => .builtin b (args.map markE) n fe
   | .vaArg e => .vaArg (markE e)
   | .compoundLit n steps => .compoundLit n (steps.map markStep)
@@ -238,7 +238,7 @@ partial def evE (deep : Bool) (e : Expr) (acc : Evidence) : Evidence :=
   | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b => evE deep b (evE deep a acc)
   | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b | .vmPtrCompoundAssign c a b _
   | .atomicCompareExchange c a b .. => evE deep b (evE deep a (evE deep c acc))
-  | .call f args _ => args.foldl (fun acc x => evE deep x acc) (evE deep f acc)
+  | .call f args _ _ => args.foldl (fun acc x => evE deep x acc) (evE deep f acc)
   | .builtin _ args _ _ => args.foldl (fun acc x => evE deep x acc) acc
   | .compoundLit _ steps => steps.foldl (fun acc s => evStep deep s acc) acc
   | .stmtExpr _ body v =>

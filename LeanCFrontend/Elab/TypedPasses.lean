@@ -128,7 +128,7 @@ partial def markN : ExprNode → ExprNode
   | .vmPtrIncDec pre inc e sz => .vmPtrIncDec pre inc (markE e) (markE sz)
   | .vlaBoundExpr b x r => .vlaBoundExpr b (markE x) (markE r)
   | .vmTypeName pre x => .vmTypeName (pre.map markS) (markE x)
-  | .call fn args ft => .call (markE fn) (args.map markE) ft
+  | .call fn args ft g => .call (markE fn) (args.map markE) ft g
   | .builtin b args n fe => .builtin b (args.map markE) n fe
   | .vaArg e => .vaArg (markE e)
   | .compoundLit n init => .compoundLit n (markInit init)
@@ -263,7 +263,7 @@ where
         | .vlaBound b e => ob b; out := out.push (.vlaBound b (← exprM g ob e))
         | s => out := out ++ (← g #[s])
       return .vmTypeName out (← exprM g ob x)
-    | .call fn args ft => return .call (← exprM g ob fn) (← args.mapM (exprM g ob)) ft
+    | .call fn args ft gen => return .call (← exprM g ob fn) (← args.mapM (exprM g ob)) ft gen
     | .builtin b args n fa => return .builtin b (← args.mapM (exprM g ob)) n fa
     | .vaArg e => return .vaArg (← exprM g ob e)
     | .compoundLit n init => return .compoundLit n (← initM g ob init)

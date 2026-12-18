@@ -825,6 +825,25 @@ requirement `hardwarefloat`).
   and changes of meaning, is now made in place in version 1, and is
   listed here with the commit it starts at. Regenerate JSON documents
   with the commit you pin (docs/AST.md, *Versioning*).
+- **Generated libatomic calls are flagged** (#228, decision 58; in place
+  in version 1, from the commit that fixes #228; docs/AST.md, *Calls the
+  lowering generates*). Breaking: `ExprNode.call` (and the typed source
+  tree's `TypedSource.ExprNode.call`) has a new required last field
+  `generated : Bool`, with no default, so every match on `.call` needs one
+  more argument. It is true exactly for the calls of `__atomic_load`,
+  `__atomic_store`, `__atomic_exchange` and `__atomic_compare_exchange`
+  that the lowering of an atomic operation makes (`Ast.generatedHelpers`);
+  a call the program writes, even of the same symbol through an `asm`
+  label, is false. New: `Program.helperSites` (`Ast.HelperSite`: the
+  function's symbol, the helper and the call's position). JSON: the
+  optional `"generated":true` on a `call` node, in both encodings, omitted
+  when false, so older documents decode as before and the output of a
+  program without such calls is unchanged. `WellTyped` change: a generated
+  call must be a direct call of one of the four helpers with that helper's
+  type (`ExprWT.call`'s new premise `GeneratedCallOK`); the condition is
+  also the `Bool` `Check.generatedCallOK`. `--emit=c` erases the flag (and
+  so does the normalisation of *Idempotence*). The interpreter treats a
+  flagged call as any other.
 - **The widths of `bits` integer kinds outside the type table are
   encoded** (#276; in place in version 1, from the commit that fixes #276;
   docs/AST.md, *Types* and *The tables*). New optional JSON members
