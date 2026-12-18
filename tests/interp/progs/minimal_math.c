@@ -7,9 +7,8 @@
    denormals, infinities; for x87 long double also pseudo-denormals),
    signbit also on NaNs (quiet and signalling, both signs, several
    payloads) and on the x87 encodings no operation produces, against GCC's
-   builtins (glibc's macros). isnan of a NaN reads its payload, which the
-   interpreter does not allow (unsupported nan-payload): it is
-   tests/emitc/progs/minimal_math_nan.c, which the --emit=c round trip runs. */
+   builtins (glibc's macros). isnan of NaNs, which reads their payloads,
+   is tests/emitc/progs/minimal_math_nan.c. */
 #include <math.h>
 #include <stdio.h>
 

@@ -3490,6 +3490,18 @@ partial def autoTypeOf (s : Specs) (decl : Declarator) (d : Declared) (init : Op
   checkRestrict ty pos
   return ({ d with type := ty }, some v)
 
+/-- The scalar initialisers of `t` with their member paths, reversed
+(`FnCtx.freeConstants`). -/
+partial def freeConstantLeaves (t : ITree) (p : List Nat := []) : Array (List Nat × AExpr) :=
+  match t with
+  | .expr e _ _ => #[(p.reverse, e)]
+  | .struct ms => Id.run do
+    let mut out := #[]
+    for h : i in [0:ms.size] do out := out ++ freeConstantLeaves ms[i] (i :: p)
+    return out
+  | .uni i m => freeConstantLeaves m (i :: p)
+  | _ => #[]
+
 /-- An object declared `constexpr` (C23 6.7.1): `const`, initialised by
 constant expressions that its member types represent exactly, and usable as
 a named constant. At file scope it has internal linkage; at block scope it
@@ -3553,6 +3565,8 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
   if s.storage == some .register then
     modifyFn fun c => { c with registers := c.registers.insert un }
   modifyFn fun c => { c with constants := c.constants.insert un si }
+  if free.isSome then
+    modifyFn fun c => { c with freeConstants := c.freeConstants.insert un (freeConstantLeaves tree) }
   bindOrdinary name (.local un t)
   return #[.initObject un t (← autoInit pos t tree) #[]]
 

@@ -19,8 +19,8 @@ Unit tests for the minimal variant of the frontend's `<math.h>` (#296;
 * `isnan` and `signbit` through the interpreter on `x86_64-linux` (x87
   `long double`) and `aarch64-linux` (binary128): zeros, denormals, normal
   numbers, infinities and x87 pseudo-denormals, and `signbit` of NaNs and
-  of x87 unnormals; `isnan` of a NaN reads its payload, which the
-  interpreter does not allow (`unsupported nan-payload`).
+  of x87 unnormals; `isnan` of a NaN, which reads its payload bytes, on
+  the four formats (binary64 `long double` on `x86_64-linux-ldbl64`).
 
 The manifest's member and the record are in `PinnedTests`; GCC's builtins
 are compared with the variant in `tests/interp/progs/minimal_math.c` and
@@ -251,7 +251,7 @@ def observe (t : Target) (src : String) : List String :=
 /-- `isnan` of a NaN of type `ty` built from the bits `init`. -/
 def nanSrc (ty init : String) : String :=
   "#include <math.h>\n" ++
-  s!"int main(void) \{ union \{ {ty} f; unsigned char c[sizeof({ty})]; } v; {init} volatile {ty} x = v.f; return isnan(x); }\n"
+  s!"int main(void) \{ union \{ {ty} f; unsigned char c[sizeof({ty})]; } v; {init} volatile {ty} x = v.f; return isnan(x) != 0; }\n"
 
 def interp : List TestCase :=
   [checkEq "x86-64: isnan and signbit of numbers, signbit of NaNs (x87 long double)"
@@ -277,15 +277,14 @@ def interp : List TestCase :=
     ("double", "double", "for (int i = 0; i < 6; i++) v.c[i] = 0; v.c[6] = 0xf8; v.c[7] = 0x7f;"),
     ("x87 long double", "long double", "for (int i = 0; i < 16; i++) v.c[i] = 0; v.c[7] = 0xc0; v.c[8] = 0xff; v.c[9] = 0x7f;")].map
     fun (n, ty, init) =>
-      check s!"isnan of a {n} NaN reads its payload: unsupported nan-payload"
-        (match observe Target.x86_64_linux (nanSrc ty init) with
-         | [o] => o.startsWith "unsupported nan-payload"
-         | _ => false)) ++
-  [check "isnan of a binary128 NaN reads its payload: unsupported nan-payload"
-     (match observe Target.aarch64_linux (nanSrc "long double"
-        "for (int i = 0; i < 16; i++) v.c[i] = 0; v.c[0] = 1; v.c[14] = 0xff; v.c[15] = 0x7f;") with
-      | [o] => o.startsWith "unsupported nan-payload"
-      | _ => false)]
+      checkEq s!"isnan of a {n} NaN reads its payload bytes"
+        (observe Target.x86_64_linux (nanSrc ty init)) ["exit 1|"]) ++
+  [checkEq "isnan of a binary128 NaN reads its payload bytes"
+     (observe Target.aarch64_linux (nanSrc "long double"
+        "for (int i = 0; i < 16; i++) v.c[i] = 0; v.c[0] = 1; v.c[14] = 0xff; v.c[15] = 0x7f;")) ["exit 1|"],
+   checkEq "isnan of a binary64 long double NaN reads its payload bytes (x86_64-linux-ldbl64)"
+     (observe Target.x86_64_linux_ldbl64 (nanSrc "long double"
+        "for (int i = 0; i < 8; i++) v.c[i] = 0; v.c[0] = 1; v.c[6] = 0xf0; v.c[7] = 0xff;")) ["exit 1|"]]
 
 def suites : List (String × List TestCase) :=
   [("minimal math.h", setting ++ header ++ elaboration ++ interp)]
