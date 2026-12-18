@@ -34,6 +34,14 @@ def mkE (node : ExprNode) (ty : QualType) (cat : ValueCat) (pos : SrcPos) (span 
     AExpr :=
   .mk node ty cat pos span
 
+/-- The local object and the member path a designator `x.m.n` names
+(`FnCtx.freeConstants`). -/
+partial def localMemberPath (x : AExpr) : Option (String × List Nat) :=
+  match x.node with
+  | .var (.local n) => some (n, [])
+  | .member y _ i => (localMemberPath y).map fun (n, p) => (n, p ++ [i])
+  | _ => none
+
 def intConstE (v : Int) (k : IntKind) (pos : SrcPos) : AExpr :=
   mkE (.intConst v) (intType k) .rvalue pos
 
@@ -359,6 +367,13 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
             return mkE (.intConst v) (if ot == ty then vt else .ofType ot) .rvalue e.loc
       if (ty.isArithmetic || ty matches .nullptr) && !(e.node matches .bitField ..) then
         let s ← get
+        -- A constant whose folding had a free floating result: its
+        -- initialiser, left for the run (`FnCtx.freeConstants`).
+        if let some (n, p) := localMemberPath e then
+          if let some leaves := s.fn.bind (·.freeConstants[n]?) then
+            match leaves.find? (·.1 == p) with
+            | some (_, .mk node _ _ loc span) => return .mk node vt .rvalue loc span
+            | none => return mkE (.conv .lvalue e false false) vt .rvalue e.loc e.span
         let n? : Option ExprNode := match namedConstantT s e with
           | some (.scalar (.mk n@(.intConst _) _ _ _))
           | some (.scalar (.mk n@(.floatConst _) _ _ _))

@@ -184,6 +184,13 @@ structure FnCtx where
   /-- The values of this function's automatic `constexpr` objects, by
   unique name (C23 6.7.1). -/
   constants : Std.HashMap String StaticInit := {}
+  /-- Of those whose folding evaluated an operation with a free floating
+  result (`GlobalInit.freeFloat`), the initialisers of their scalar
+  subobjects, by member path: a read of one is that initialiser, left for
+  the run, which reports it (docs/INTERP.md, *Free floating results*), as
+  a jump past the declaration would otherwise hide it; a read of another
+  subobject reads the object. -/
+  freeConstants : Std.HashMap String (Array (List Nat × TypedSource.Expr)) := {}
   /-- The temporaries holding the shared value of a GNU range initialiser,
   with the expression each holds (`Elab/Body.lean`, `shareRangeValue`). -/
   rangeTemps : Std.HashMap String TypedSource.Expr := {}
