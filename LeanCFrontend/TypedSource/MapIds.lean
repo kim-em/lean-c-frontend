@@ -72,6 +72,11 @@ partial def expr (m : IdMap) : Expr → Expr
 partial def node (m : IdMap) : ExprNode → ExprNode
   | .paren e i => .paren (m.expr e) i
   | .sizeofExpr o v => .sizeofExpr (m.expr o) (m.expr v)
+  | .offsetof t ds xs v =>
+    .offsetof (m.qt t) (ds.map fun d => match d with
+      | .member n p => .member n (p.map fun (c, i) => (m.comp c, i))
+      | .index i => .index i) (xs.map m.expr) (m.expr v)
+  | .typesCompatible a b v => .typesCompatible (m.qt a) (m.qt b) (m.expr v)
   | .generic c x ts os i => .generic (m.expr c) (m.expr x) (ts.map (·.map m.qt)) (os.map m.expr) i
   | .builtinCall n as un v => .builtinCall n (as.map m.expr) (un.map m.expr) (m.expr v)
   | .builtinArg i => .builtinArg i

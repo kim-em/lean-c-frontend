@@ -8,7 +8,8 @@ expression, the `paren`, `sizeofExpr` and `vlaSizeofExpr` nodes, the
 initialisers as written (`init`, in `compoundLit` and `initObject`), the
 variably modified declarators as written (`vmTypeName`, `vlaObject`), the
 evaluated `typeof` operands (`typeofOperand`), the generic selections
-(`generic`), builtin calls (`builtinCall`), the compound assignments of atomic
+(`generic`), builtin calls (`builtinCall`), `__builtin_offsetof` and
+`__builtin_types_compatible_p` (`offsetof`, `typesCompatible`), the compound assignments of atomic
 objects (`atomicCompound`), block-scope typedef declarations (`typedef`), the
 optional `globalInits` and `sharedGlobalInits` (typed static initialisers),
 the optional `earlyAtomics`, the optional `sourceOnly` storage and the
@@ -172,11 +173,35 @@ def derive(ast):
                                      "arguments typed but not evaluated, and the expression it "
                                      "lowers to, in which builtinArg nodes stand for the evaluated "
                                      "arguments.")))
-    alts.insert(5, dict(expr_alt("builtinArg", index=nat),
+    # `__builtin_offsetof` and `__builtin_types_compatible_p` as written.
+    tref = {"$ref": "#/$defs/typeRef"}
+    od_member = {"type": "object",
+                 "properties": {"kind": {"const": "member"}, "name": {"type": "string"},
+                                "path": {"type": "array", "items": {
+                                    "type": "object",
+                                    "properties": {"composite": nat, "index": nat},
+                                    "required": ["composite", "index"], "additionalProperties": False}}},
+                 "required": ["kind", "name", "path"], "additionalProperties": False}
+    od_index = {"type": "object",
+                "properties": {"kind": {"const": "index"}, "value": {"$ref": "#/$defs/int"}},
+                "required": ["kind", "value"], "additionalProperties": False}
+    alts.insert(4, dict(expr_alt("offsetof", operand=tref,
+                                 designators={"type": "array", "items": {"oneOf": [od_member, od_index]}},
+                                 indices={"type": "array", "items": ex}, value=ex),
+                        description=("ExprNode.offsetof: __builtin_offsetof as written, its type, "
+                                     "its designators resolved (a member with the composites and "
+                                     "member indices that reach it, an index with its value), the "
+                                     "index expressions in order, and the offset, a size_t "
+                                     "constant, which lowering gives.")))
+    alts.insert(5, dict(expr_alt("typesCompatible", a=tref, b=tref, value=ex),
+                        description=("ExprNode.typesCompatible: __builtin_types_compatible_p as "
+                                     "written, its two types and the int constant 1 or 0, which "
+                                     "lowering gives.")))
+    alts.insert(7, dict(expr_alt("builtinArg", index=nat),
                         description=("ExprNode.builtinArg: in a builtinCall's value, its evaluated "
                                      "argument index.")))
     # A compound assignment, increment or decrement of an atomic object.
-    alts.insert(6, dict(expr_alt("atomicCompound", op={"type": "string"}, lhs=ex,
+    alts.insert(8, dict(expr_alt("atomicCompound", op={"type": "string"}, lhs=ex,
                                  rhs={"oneOf": [{"type": "null"}, ex]}, value=ex),
                         description=("ExprNode.atomicCompound: a compound assignment, increment or "
                                      "decrement of an atomic object as written, with the atomic "

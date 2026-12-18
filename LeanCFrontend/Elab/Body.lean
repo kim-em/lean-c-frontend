@@ -634,7 +634,8 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     let (a, _) ← withBounds (elabTypeName (hooks ()) a)
     let (b, _) ← withBounds (elabTypeName (hooks ()) b)
     let r := compatibleType (← get) a.ty b.ty
-    return intConstE (if r then 1 else 0) .int l.pos
+    let v := intConstE (if r then 1 else 0) .int l.pos
+    return mkE (.typesCompatible a b v) v.ty v.cat v.loc
   | .extension _ x => elabRaw x
   | .realImag l imag x => complexPart l.pos imag x
 
@@ -1543,6 +1544,8 @@ partial def offsetof (pos : SrcPos) (tn : TypeName) (path : Array Designator) : 
   let (t, _) ← withBounds (elabTypeName (hooks ()) tn)
   let mut cur := t
   let mut off : Nat := 0
+  let mut ds : Array TypedSource.OffsetofDesignator := #[]
+  let mut xs : Array AExpr := #[]
   for d in path do
     match d with
     | .field l name =>
@@ -1555,16 +1558,21 @@ partial def offsetof (pos : SrcPos) (tn : TypeName) (path : Array Designator) : 
         if m.bitField.isSome then fail l.pos "expr.offsetof-bitfield" "offsetof of a bit-field"
         off := off + m.offset
         cur := m.type
+      ds := ds.push (.member name p.toArray)
     | .index l e =>
       let .array el _ := cur.ty | fail l.pos "expr.offsetof" "offsetof index into a non-array type"
-      let v ← constInt (hooks ()) e "the offsetof index"
+      let x ← (hooks ()).rvalue e
+      let v ← constValue x "the offsetof index"
+      xs := xs.push x
+      ds := ds.push (.index v)
       let some lay ← layoutOf? el.ty | fail l.pos "expr.incomplete" "incomplete element type"
       let o : Int := off + v * lay.size
       if o < 0 then fail l.pos "expr.offsetof" "negative offset"
       off := o.toNat
       cur := el
     | .range l _ _ => fail l.pos "expr.offsetof" "range designator in offsetof"
-  return intConstE off (← target).sizeT pos
+  let v := intConstE off (← target).sizeT pos
+  return mkE (.offsetof t ds xs v) v.ty v.cat v.loc
 
 -- Builtins
 

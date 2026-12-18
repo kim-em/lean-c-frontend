@@ -78,6 +78,8 @@ partial def markE : Expr → Expr
 partial def markN : ExprNode → ExprNode
   | .paren e ls => .paren (markE e) ls
   | .sizeofExpr o v => .sizeofExpr o (markE v)
+  | .offsetof t ds xs v => .offsetof t ds xs (markE v)
+  | .typesCompatible a b v => .typesCompatible a b (markE v)
   | .generic c x ts os i => .generic c (markE x) ts os i
   | .builtinCall n as un v => .builtinCall n (as.map markE) un (markE v)
   | n@(.builtinArg _) => n
@@ -197,6 +199,8 @@ where
   nodeM (g : Array Stmt → m (Array Stmt)) (ob : String → m Unit) : ExprNode → m ExprNode
     | .paren e ls => return .paren (← exprM g ob e) ls
     | .sizeofExpr o v => return .sizeofExpr o (← exprM g ob v)
+    | .offsetof t ds xs v => return .offsetof t ds xs (← exprM g ob v)
+    | .typesCompatible a b v => return .typesCompatible a b (← exprM g ob v)
     | .generic c x ts os i => return .generic c (← exprM g ob x) ts os i
     | .builtinCall n as un v => return .builtinCall n (← as.mapM (exprM g ob)) un (← exprM g ob v)
     | n@(.builtinArg _) => pure n

@@ -1328,7 +1328,10 @@ requirement `hardwarefloat`).
   lowering makes `vlaBoundExpr`s); the evaluated operand of a `typeof`
   of variably modified type is kept as written (`typeofOperand`), and
   every other operand of `typeof`, not evaluated, is kept typed in the
-  `typeofOperands` of its function body or of the program; a
+  `typeofOperands` of its function body or of the program;
+  `__builtin_offsetof` and `__builtin_types_compatible_p` are the nodes
+  `offsetof` (the type, the designators resolved, the index expressions
+  and the offset) and `typesCompatible` (the two types and the result); a
   `_Generic` selection is a `generic` node with its controlling
   expression and every association, typed; a block-scope typedef
   declaration is the statement `typedef`, which lowering removes; the

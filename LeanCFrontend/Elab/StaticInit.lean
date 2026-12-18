@@ -75,7 +75,8 @@ expression. -/
 partial def hasSideEffects (e : AExpr) : Bool :=
   e.ty.quals.volatile ||
   match e.node with
-  | .paren x _ | .sizeofExpr _ x | .generic _ x _ _ _ | .builtinCall _ _ _ x | .atomicCompound _ _ _ x =>
+  | .paren x _ | .sizeofExpr _ x | .offsetof _ _ _ x | .typesCompatible _ _ x | .generic _ x _ _ _
+  | .builtinCall _ _ _ x | .atomicCompound _ _ _ x =>
     hasSideEffects x
   | .builtinArg _ => false
   | .vlaSizeofExpr x sz ev => (ev && hasSideEffects x) || hasSideEffects sz

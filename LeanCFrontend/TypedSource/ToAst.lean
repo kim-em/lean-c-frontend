@@ -166,6 +166,8 @@ mutual
 def Expr.toAst (C : LowerCtx) : Expr → Ast.Expr
   | .mk (.paren x _) _ _ _ _ => (x.toAst C)
   | .mk (.sizeofExpr _ v) _ _ _ _ => (v.toAst C)
+  | .mk (.offsetof _ _ _ v) _ _ _ _ => (v.toAst C)
+  | .mk (.typesCompatible _ _ v) _ _ _ _ => (v.toAst C)
   | .mk (.generic _ x _ _ _) _ _ _ _ => (x.toAst C)
   | .mk (.builtinCall _ as _ v) _ _ _ _ => v.toAst { C with builtinArgs := as.attach.map fun ⟨x, _⟩ => x.toAst C }
   | .mk (.builtinArg i) _ _ _ _ => C.builtinArgs[i]?.getD default
@@ -180,6 +182,8 @@ removes: here, the node of the expression inside it). -/
 def ExprNode.toAst (C : LowerCtx) (ty : Ast.QualType) : ExprNode → Ast.ExprNode
   | .paren x _ => (x.toAst C).node
   | .sizeofExpr _ v => (v.toAst C).node
+  | .offsetof _ _ _ v => (v.toAst C).node
+  | .typesCompatible _ _ v => (v.toAst C).node
   | .generic _ x _ _ _ => (x.toAst C).node
   | .builtinCall _ as _ v => (v.toAst { C with builtinArgs := as.attach.map fun ⟨x, _⟩ => x.toAst C }).node
   | .builtinArg i => (C.builtinArgs[i]?.getD default).node
@@ -476,6 +480,8 @@ mutual
 partial def Expr.toAstConst : Expr → Ast.Expr
   | .mk (.paren x _) _ _ _ _ => x.toAstConst
   | .mk (.sizeofExpr _ v) _ _ _ _ => v.toAstConst
+  | .mk (.offsetof _ _ _ v) _ _ _ _ => v.toAstConst
+  | .mk (.typesCompatible _ _ v) _ _ _ _ => v.toAstConst
   | .mk (.generic _ x _ _ _) _ _ _ _ => x.toAstConst
   | .mk (.builtinCall _ as _ v) _ _ _ _ => (Expr.expandArgs as v).toAstConst
   | .mk (.atomicCompound _ _ _ v) _ _ _ _ => v.toAstConst
@@ -486,6 +492,8 @@ partial def Expr.toAstConst : Expr → Ast.Expr
 partial def ExprNode.toAstConst : ExprNode → Ast.ExprNode
   | .paren x _ => x.toAstConst.node
   | .sizeofExpr _ v => v.toAstConst.node
+  | .offsetof _ _ _ v => v.toAstConst.node
+  | .typesCompatible _ _ v => v.toAstConst.node
   | .generic _ x _ _ _ => x.toAstConst.node
   | .builtinCall _ as _ v => (Expr.expandArgs as v).toAstConst.node
   | .builtinArg _ => default

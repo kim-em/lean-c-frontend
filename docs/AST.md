@@ -4487,6 +4487,16 @@ constructors, with the same fields and meaning, and in addition:
   expression `sizeof` gives (`sizeofType`, or `vlaSizeof` with the
   operand's evaluation where 6.5.3.4p2 needs it), whose type, category and
   position the node has (a `sizeof` of an expression of fixed size);
+- `offsetof (type designators indices value)`: `__builtin_offsetof` as
+  written: the type, each designator resolved (`OffsetofDesignator`: a
+  member, `member name path`, with the composites and member indices
+  that reach it, the anonymous members containing it first, or an index,
+  `index value`, with its value), the typed index expressions in order,
+  and `value`, the offset, a `size_t` constant, whose type, category and
+  position the node has;
+- `typesCompatible (a b value)`: `__builtin_types_compatible_p` as
+  written: its two types and `value`, the `int` constant 1 or 0, whose
+  type, category and position the node has;
 - `vlaSizeofExpr (operand size evaluate)`: `sizeof` of an expression of
   variable length array type, with the operand as written (typed), the
   size expression (as `vlaSizeof`'s) and whether the operand is evaluated
@@ -4608,8 +4618,8 @@ operand's span.
 `lower` is total and structural (`TypedSource.Expr.toAst` and the
 functions beside it, which read the program's composite table,
 `LowerCtx`): each node becomes the AST node of the same name; a
-`paren` node becomes its operand, a `sizeofExpr` node its `value`, a
-`generic` node its selected expression, a `builtinCall` and an
+`paren` node becomes its operand, a `sizeofExpr`, `offsetof` or
+`typesCompatible` node its `value`, a `generic` node its selected expression, a `builtinCall` and an
 `atomicCompound` their `value`, and a
 `vlaSizeofExpr` node `vlaSizeof` of its size, after a comma that
 evaluates the operand (converted to `void`) when `evaluate` is set.
@@ -4694,6 +4704,10 @@ which `tests/json/run.sh` checks is up to date):
   `Expr.ofAst`, which lowering keeps in order);
 - the kind `builtinCall`, with members `name`, `args`, `unevaluated` and
   `value`, and the kind `builtinArg`, with member `index`;
+- the kind `offsetof`, with members `operand` (the type), `designators`
+  (each `kind` `member` with `name` and `path`, of `composite` and
+  `index`, or `kind` `index` with `value`), `indices` and `value`, and
+  the kind `typesCompatible`, with members `a`, `b` and `value`;
 - the kind `atomicCompound`, with members `op`, `lhs`, `rhs` (`null` for
   `++` and `--`) and `value`;
 - the kind `generic`, with members `control`, `associations` (each with

@@ -529,6 +529,35 @@ def typeofUnevaluated : TestCase := asWritten "typeof operands not evaluated are
   else if inBody != #[#[some (.str "arith"), some (.str "var")]] then some "the body's operands"
   else none
 
+def offsetofSrc : String :=
+  "struct S { int a; struct { char c[4]; }; };\n" ++
+  "unsigned long f(void) { return __builtin_offsetof(struct S, c[2]) + __builtin_types_compatible_p(int, const int); }\n"
+
+def offsetofDecls : String :=
+  "function f external external definition : fn() -> unsigned long\n" ++
+  "composite C1 struct size 8 align 4\n" ++
+  "  member a offset 0 align 4 : int\n" ++
+  "  member - offset 4 align 1 : C2\n" ++
+  "composite C2 struct size 4 align 1\n" ++
+  "  member c offset 0 align 1 : [4]char\n" ++
+  "body f ()\n" ++
+  "  return (+.u64 6:unsigned long 1:unsigned long)\n"
+
+def offsetofNodes : TestCase := asWritten "offsetof and types_compatible_p are kept as written"
+    offsetofSrc offsetofDecls fun j =>
+  match (ofKind j "offsetof")[0]?, (ofKind j "typesCompatible")[0]? with
+  | some o, some t =>
+    let desigs := match field o "designators" with
+      | some (.arr ds) => ds.map fun d => match d with
+        | .obj fs => (field fs "kind", match field fs "path" with | some (.arr p) => p.size | _ => 0)
+        | _ => (none, 0)
+      | _ => #[]
+    if desigs != #[(some (.str "member"), 2), (some (.str "index"), 0)] then some "the designators"
+    else if kindsOf o "indices" != #[some (.str "intConst")] then some "the index expressions"
+    else if (field t "a").isNone || (field t "b").isNone then some "the types"
+    else none
+  | _, _ => some "no offsetof or typesCompatible node"
+
 def genericSrc : String :=
   "int f(int n) { return _Generic(n, long: (char *) \"l\", default: 2, int: n + 1); }\n"
 
@@ -684,7 +713,7 @@ example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts
 def suites : List (String × List TestCase) :=
   [("typed source tree", [parens, spans, sizeofOperands, constructs, typedefNames, roundTrip, ownFormat,
       lowers, noLoweringDiagnostics, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
-      traversals, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicBuiltins,
+      traversals, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, offsetofNodes, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicBuiltins,
       sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce])]
 
 end LeanCFrontendTests.TypedSourceTests

@@ -50,6 +50,18 @@ def Span.first (s : Span) : Nat := s.packed / 2 ^ 32
 /-- The index of the construct's last token. -/
 def Span.last (s : Span) : Nat := s.packed % 2 ^ 32
 
+/-- A designator of `__builtin_offsetof` as written, resolved
+(`ExprNode.offsetof`). -/
+inductive OffsetofDesignator where
+  /-- `.name` (or the first, `name`): the member `name`, reached through
+  the members `path`, each a composite and a member index, the anonymous
+  members containing it first. -/
+  | member (name : String) (path : Array (Nat × Nat))
+  /-- `[e]`: an index of value `value`, whose expression is the next of
+  the node's `indices`. -/
+  | index (value : Int)
+  deriving Repr, Inhabited, BEq
+
 mutual
 
 /-- A typed expression: its node, type, value category and position (as
@@ -72,6 +84,16 @@ inductive ExprNode where
   the run costs no more than one pair (`Expr.paren`). Lowering drops it. -/
   | paren (e : Expr) (inner : Nat)
   | sizeofExpr (operand value : Expr)
+  /-- `__builtin_offsetof (type, designators)` as written: the type, the
+  designators resolved, the typed index expressions of the `index`
+  designators in order, and `value`, the offset as a constant of type
+  `size_t`, whose type, category and position the node has. Lowering
+  gives `value`. -/
+  | offsetof (type : QualType) (designators : Array OffsetofDesignator) (indices : Array Expr) (value : Expr)
+  /-- `__builtin_types_compatible_p (a, b)` as written: the two types and
+  `value`, the result, the `int` constant 1 or 0, whose type, category and
+  position the node has. Lowering gives `value`. -/
+  | typesCompatible (a b : QualType) (value : Expr)
   /-- A generic selection (C11 6.5.1.1) as written: the controlling
   expression (typed, without lvalue conversion, not evaluated), the
   selected association's expression `selected`, whose type, category and
@@ -315,12 +337,14 @@ def expandArgs (args : Array Expr) (v : Expr) : Expr :=
   | x => arg x
 
 /-- The expression inside any parentheses, the value of a `sizeof`
-expression, the selected association of a generic selection and the value
+expression, of `__builtin_offsetof` and of `__builtin_types_compatible_p`, the selected association of a generic selection and the value
 of a builtin call (with its arguments in place, `expandArgs`) or atomic
 compound assignment: what the elaborator sees (`node`). -/
 def unparen : Expr → Expr
   | .mk (.paren x _) _ _ _ _ => x.unparen
   | .mk (.sizeofExpr _ v) _ _ _ _ => v.unparen
+  | .mk (.offsetof _ _ _ v) _ _ _ _ => v.unparen
+  | .mk (.typesCompatible _ _ v) _ _ _ _ => v.unparen
   | .mk (.generic _ x _ _ _) _ _ _ _ => x.unparen
   | e@(.mk (.builtinCall _ as _ (.mk (.builtinArg i) ..)) _ _ _ _) =>
     if h : i < as.size then as[i].unparen else e
@@ -339,7 +363,8 @@ elaborator, which looks through `paren` nodes (`(e)` is `e` as a value, an
 lvalue, a function designator and a null pointer constant). -/
 @[inline] def node (e : Expr) : ExprNode :=
   match e.rawNode with
-  | .paren .. | .sizeofExpr .. | .generic .. | .builtinCall .. | .atomicCompound .. => e.unparen.rawNode
+  | .paren .. | .sizeofExpr .. | .offsetof .. | .typesCompatible .. | .generic .. | .builtinCall ..
+  | .atomicCompound .. => e.unparen.rawNode
   | n => n
 
 /-- `e` with the span `s`. -/

@@ -53,7 +53,8 @@ def decSpan (j : Json) : DecM Span := do
 
 /-- The constructor name of a node. -/
 def nodeKind : ExprNode → String
-  | .paren .. => "paren" | .sizeofExpr .. => "sizeofExpr" | .generic .. => "generic" | .builtinCall .. => "builtinCall" | .builtinArg .. => "builtinArg" | .atomicCompound .. => "atomicCompound" | .vlaSizeofExpr .. => "vlaSizeofExpr" | .var .. => "var" | .intConst .. => "intConst" | .floatConst .. => "floatConst"
+  | .paren .. => "paren" | .sizeofExpr .. => "sizeofExpr" | .offsetof .. => "offsetof"
+  | .typesCompatible .. => "typesCompatible" | .generic .. => "generic" | .builtinCall .. => "builtinCall" | .builtinArg .. => "builtinArg" | .atomicCompound .. => "atomicCompound" | .vlaSizeofExpr .. => "vlaSizeofExpr" | .var .. => "var" | .intConst .. => "intConst" | .floatConst .. => "floatConst"
   | .complexConst .. => "complexConst" | .complexPart .. => "complexPart"
   | .stringLit .. => "stringLit" | .sizeofType .. => "sizeofType"
   | .alignofType .. => "alignofType" | .vlaSizeof .. => "vlaSizeof" | .conv .. => "conv" | .unary .. => "unary"
@@ -98,6 +99,16 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   match n with
   | .paren x _ => e "e" x
   | .sizeofExpr o v => do e "operand" o; e "value" v
+  | .offsetof t ds xs v => do
+    key "operand"; typeRef t
+    key "designators"; wArr ds fun d => match d with
+      | .member n p => do
+        kindObj "member"; key "name"; wStr n
+        key "path"; wArr p fun (c, i) => do openObj "composite"; wNat c; key "index"; wNat i; close
+        close
+      | .index i => do kindObj "index"; key "value"; wInt i; close
+    key "indices"; wArr xs wExpr; e "value" v
+  | .typesCompatible a b v => do key "a"; typeRef a; key "b"; typeRef b; e "value" v
   | .generic c x ts os i => do
     e "control" c
     -- Each association in order, the selected one at `i`.
@@ -360,6 +371,8 @@ partial def decExpr (j : Json) : DecM Expr := do
   let fs ← match k with
     | "paren" => fields j "an expression" (ks #["e"])
     | "sizeofExpr" => fields j "an expression" (ks #["operand", "value"])
+    | "offsetof" => fields j "an expression" (ks #["operand", "designators", "indices", "value"])
+    | "typesCompatible" => fields j "an expression" (ks #["a", "b", "value"])
     | "vlaSizeofExpr" => fields j "an expression" (ks #["operand", "size", "evaluate"])
     | "var" => fields j "an expression" (ks #["v"])
     | "intConst" => fields j "an expression" (ks #["value"])
@@ -441,6 +454,25 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
       else return .paren x 0
     | _ => return .paren x 0
   | "sizeofExpr" => return .sizeofExpr (← e "operand") (← e "value")
+  | "offsetof" =>
+    let step (j : Json) : DecM (Nat × Nat) := do
+      let fs ← fields j "a member of a path" #["composite", "index"]
+      return (← fld fs "composite" decNat, ← fld fs "index" decNat)
+    let desig (j : Json) : DecM OffsetofDesignator := do
+      match ← kindOf j "an offsetof designator" with
+      | "member" =>
+        let fs ← fields j "an offsetof designator" #["kind", "name", "path"]
+        return .member (← fld fs "name" decStr) (← fld fs "path" (decArrayOf step))
+      | "index" =>
+        let fs ← fields j "an offsetof designator" #["kind", "value"]
+        return .index (← fld fs "value" decInt)
+      | k => fail s!"unknown offsetof designator kind \"{k}\""
+    let ds ← fld fs "designators" (decArrayOf desig)
+    let xs ← fld fs "indices" (decArrayOf decExpr)
+    if xs.size != (ds.filter (· matches .index _)).size then
+      within ".indices" (fail s!"{xs.size} index expressions for {(ds.filter (· matches .index _)).size} index designators")
+    return .offsetof (← fld fs "operand" decTypeRef) ds xs (← e "value")
+  | "typesCompatible" => return .typesCompatible (← fld fs "a" decTypeRef) (← fld fs "b" decTypeRef) (← e "value")
   | "vlaSizeofExpr" => return .vlaSizeofExpr (← e "operand") (← e "size") (← bool "evaluate")
   | "var" => return .var (← fld fs "v" decVarRef)
   | "intConst" => return .intConst (← fld fs "value" decInt)

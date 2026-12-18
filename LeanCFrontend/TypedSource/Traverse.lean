@@ -28,7 +28,8 @@ mutual
 def Expr.namesLocal (P : String → Bool) : Expr → Bool
   | .mk n _ _ _ _ => ExprNode.namesLocal P n
 def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
-  | .paren e _ | .sizeofExpr _ e | .generic _ e _ _ _ | .atomicCompound _ _ _ e =>
+  | .paren e _ | .sizeofExpr _ e | .offsetof _ _ _ e | .typesCompatible _ _ e | .generic _ e _ _ _
+  | .atomicCompound _ _ _ e =>
     Expr.namesLocal P e
   -- (The evaluated arguments, and the rest of the value.)
   | .builtinCall _ ⟨args⟩ _ e => Expr.namesLocalL P args || Expr.namesLocal P e
@@ -109,7 +110,8 @@ compound literals included). -/
 def Expr.namesGlobal (P : String → Bool) : Expr → Bool
   | .mk n _ _ _ _ => ExprNode.namesGlobal P n
 def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
-  | .paren e _ | .sizeofExpr _ e | .generic _ e _ _ _ | .atomicCompound _ _ _ e =>
+  | .paren e _ | .sizeofExpr _ e | .offsetof _ _ _ e | .typesCompatible _ _ e | .generic _ e _ _ _
+  | .atomicCompound _ _ _ e =>
     Expr.namesGlobal P e
   -- (The evaluated arguments, and the rest of the value.)
   | .builtinCall _ ⟨args⟩ _ e => Expr.namesGlobalL P args || Expr.namesGlobal P e
@@ -197,7 +199,8 @@ evaluated. `foldSrcE` is the source traversal. -/
   let acc := f acc e
   let r := foldE f g
   match e.node with
-  | .paren x _ | .sizeofExpr _ x | .generic _ x _ _ _ | .builtinCall _ _ _ x | .atomicCompound _ _ _ x => r acc x
+  | .paren x _ | .sizeofExpr _ x | .offsetof _ _ _ x | .typesCompatible _ _ x | .generic _ x _ _ _
+  | .builtinCall _ _ _ x | .atomicCompound _ _ _ x => r acc x
   | .builtinArg _ => acc
   | .vlaSizeofExpr x sz ev => r (if ev then r acc x else acc) sz
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
@@ -275,6 +278,8 @@ partial def foldSrcE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → �
   let r := foldSrcE f g
   match e.rawNode with
   | .paren x _ | .sizeofExpr x _ | .vlaSizeofExpr x _ _ => r acc x
+  | .offsetof _ _ xs _ => xs.foldl r acc
+  | .typesCompatible .. => acc
   | .generic c x _ os i => (os.extract i os.size).foldl r (r ((os.extract 0 i).foldl r (r acc c)) x)
   | .builtinCall _ args un _ => un.foldl r (args.foldl r acc)
   | .builtinArg _ => acc
@@ -352,6 +357,8 @@ def ExprNode.operandsSpanned : ExprNode → Bool
   | .generic c x _ os _ => c.span != {} && x.span != {} && os.all (·.span != {})
   | .builtinCall _ args un v => v.span != {} && args.all (·.span != {}) && un.all (·.span != {})
   | .builtinArg _ => true
+  | .offsetof _ _ xs v => v.span != {} && xs.all (·.span != {})
+  | .typesCompatible _ _ v => v.span != {}
   | .atomicCompound _ l rhs v => v.span != {} && l.span != {} && rhs.all (·.span != {})
   | .paren e _ | .conv _ e _ _ | .vlaSizeof _ e | .unary _ _ e | .logNot e | .deref e _ | .addrOf e
   | .member e _ _ | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _
@@ -383,6 +390,8 @@ partial def fillE (sp : Span) (e : Expr) : Expr :=
 partial def fillN (sp : Span) : ExprNode → ExprNode
   | .paren e ls => .paren (fillE sp e) ls
   | .sizeofExpr o v => .sizeofExpr (fillE sp o) (fillE sp v)
+  | .offsetof t ds xs v => .offsetof t ds (xs.map (fillE sp)) (fillE sp v)
+  | .typesCompatible a b v => .typesCompatible a b (fillE sp v)
   | .generic c x ts os i => .generic (fillE sp c) (fillE sp x) ts (os.map (fillE sp)) i
   | .builtinCall n as un v => .builtinCall n (as.map (fillE sp)) (un.map (fillE sp)) (fillE sp v)
   | n@(.builtinArg _) => n
