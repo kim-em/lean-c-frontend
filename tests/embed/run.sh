@@ -20,7 +20,8 @@
 #     sysroot); and the consumer builds as a dependency of another package
 #     (the lakefile's check runs in the consumer's directory); a file of
 #     shared types (chains of typedefs 2^40 nodes deep as trees) freezes
-#     to a literal of linear size, each distinct type once;
+#     to a literal of linear size, each distinct type once; the literal
+#     has the manifest's locator relative to the package root (#247);
 #  3. a changed byte of a header, changed line endings, and a file added
 #     earlier in the search list are each reported with that file's name,
 #     on the build after the change and on a second incremental build;
@@ -57,13 +58,16 @@
 #     directory whose <stddef.h> fails), reading exactly the files the record read (its dependency
 #     list, mapped to logical paths); with Clang's own headers in place of
 #     the frontend's, it does not (FLT_ROUNDS is not a constant there).
+#  8. `check`'s digest has each manifest's locator (#247): it changes
+#     when a symbolic link above the manifest is retargeted to an identical
+#     copy, and is the same in two checkouts at different paths.
 # Every check runs: the suite fails unless all $EXPECTED pass.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 FIX="$ROOT/tests/embed/fixture"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-fail=0; pass=0; EXPECTED=45
+fail=0; pass=0; EXPECTED=48
 export CFRONTEND_ROOTS=
 ok() { pass=$((pass+1)); }
 bad() { echo "FAIL $*"; fail=1; }
@@ -130,6 +134,9 @@ grep -q "provenance-frozen true" "$WORK/a2.log" && ok || bad "the literal lacks 
 grep -q "kernel-decided true" "$WORK/a2.log" && ok || bad "decide +kernel on the literal (WellTyped) failed or used another axiom"
 [ "$(digest "$WORK/b2.log")" = "$da" ] && ok || bad "the literals of the two checkouts differ"
 grep -q "decoded-equals true" "$WORK/b2.log" && ok || bad "the decoded literal differs from elaborateBytes in b"
+# The manifest's locator (#247), relative to each checkout's package root.
+grep -q "manifest-path c/embed.json" "$WORK/a2.log" && grep -q "manifest-path c/embed.json" "$WORK/b2.log" && ok ||
+  bad "the literal's manifest locator is not c/embed.json in both checkouts"
 # Shared types: each distinct type once in the literal (2 x 40 typedefs of
 # chains 2^40 nodes deep as trees): a few hundred thousand characters.
 # (lean on the module: a build that restores it from the artifact cache
@@ -393,6 +400,25 @@ unset CPATH C_INCLUDE_PATH
 mkdir -p "$WORK/nonempty"; touch "$WORK/nonempty/x.h"
 if "$EXE" headers --out "$WORK/nonempty" > /dev/null 2>&1; then bad "headers --out into a nonempty directory"
 else ok; fi
+
+# 8. The manifest's locator in `check`'s digest (#247): retargeting a
+# symbolic link above the manifest to an identical copy changes the digest,
+# which is the same in two checkouts at different paths.
+L="$WORK/loc/pkg"
+mkdir -p "$L/c1/src"
+touch "$L/lakefile.toml"
+printf '{"format":"cfrontend/manifest","version":1,"target":"x86_64-linux","dialect":"gnu17","roots":[{"name":"src","package":"src","search":false},{"name":"frontend"}],"source":"src"}\n' > "$L/c1/m.json"
+echo 'int f;' > "$L/c1/src/f.c"
+(cd "$L" && "$EXE" update c1/m.json f.c > /dev/null) || bad "update of the locator's package"
+cp -r "$L/c1" "$L/c2"
+ln -s c1 "$L/c"
+d1=$(cd "$L" && "$EXE" check c/m.json 2> /dev/null)
+cp -a "$WORK/loc" "$WORK/loc-elsewhere"
+d1b=$(cd "$WORK/loc-elsewhere/pkg" && "$EXE" check c/m.json 2> /dev/null)
+ln -sfn c2 "$L/c"
+d2=$(cd "$L" && "$EXE" check c/m.json 2> /dev/null)
+[ -n "$d1" ] && [ "$d1" = "$d1b" ] && ok || bad "check's digest differs between two checkouts ('$d1', '$d1b')"
+[ -n "$d2" ] && [ "$d1" != "$d2" ] && ok || bad "retargeting the manifest's directory leaves check's digest unchanged"
 
 if [ $fail = 0 ] && [ "$pass" -ne "$EXPECTED" ]; then
   bad "$pass checks passed, of $EXPECTED"

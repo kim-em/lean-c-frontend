@@ -576,8 +576,23 @@ elaborates the primary file `f.c` (in the source root) with the manifest
 roots bound under the running Lean's sysroot (the directory above its
 executable's, not the `lean` on the `PATH` or `LEAN_SYSROOT`), with
 `Pinned.checked`, and gives a literal of type `Embed.Included`: `elaborated
-: Elaborated` (the checked program and its warnings) and `record :
-Pinned.Record`. Its errors are the diagnostics above. The literal is the
+: Elaborated` (the checked program and its warnings), `record :
+Pinned.Record` and `manifestPath : String`, the manifest's locator (#247):
+its real path relative to the real path of the root of the Lean file's
+Lake package (the nearest directory, from the file's, with a
+`lakefile.lean` or `lakefile.toml`), `/`-separated, with no `.` or `..`
+(`c/M.json`, however `using` spells it). So from the constant alone a
+consumer (a Lake facet that compiles the unit, say) finds the manifest in
+the module's package, checks it against `record.manifest`, finds the
+expected record (`Pinned.recordPath`, `c/M.records/f.c.json`) and the
+package roots, and checks every hash. A manifest outside the Lean file's
+package, and a Lean file in no Lake package, are errors of `include_c`,
+since their location would depend on the checkout; so is a manifest named
+through a symbolic link to it (`using "c/alias.json"`), since its package
+roots and expected records are found from the path that names it, and
+the locator would name another file (a symbolic link among the
+directories above it is fine: the system resolves it alike for all). Its errors are the
+diagnostics above. The literal is the
 freeze of the value (`LeanCFrontendEmbed/Freeze.lean`, `Embed.freezeLit`): a
 `let` for each distinct type, in the order the freeze first meets it, each
 built from earlier ones, around the value's literal, which refers to its
@@ -660,8 +675,11 @@ lookup (misses included), every canonical identity, the raw bytes of
 every recorded file (SHA-256, no newline normalization) and every query
 (recomputing its answer), with the path errors that gives (a recorded
 miss that has become a symbolic link out of every root), and prints a
-SHA-256 over the manifests' bytes, the records' bytes and the
-observations. Lake mixes a library's `extraDepTargets` traces into each of
+SHA-256 over the manifests' bytes, each manifest's locator (the path
+relative to its package's root that `include_c` freezes, #247: no
+absolute path, so the digest is the same in every checkout, and
+retargeting a symbolic link above the manifest to an identical copy
+changes it), the records' bytes and the observations. Lake mixes a library's `extraDepTargets` traces into each of
 its modules' traces, which key both the build directory and the artifact
 cache: so the manifest, the expected records and every recorded file are
 inputs of the module, and a drift (a header that shadows another, added

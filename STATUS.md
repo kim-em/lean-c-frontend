@@ -905,6 +905,21 @@ requirement `hardwarefloat`).
   (the `l` forms where `long double` values are accepted), with both
   preprocessors. `Ast.mathBuiltin?` and `Ast.mathBuiltinNames` give the
   spellings.
+- **The manifest's locator in `include_c`'s value** (#247; no change to the
+  manifest or the record, whose digests stay valid; the literal of every
+  `include_c` changes). `Embed.Included` has a third field, `manifestPath :
+  String`: the manifest's path relative to the root of the Lake package of
+  the Lean file (`Embed.packageRoot`, `Embed.manifestLocator`; real paths,
+  `/`-separated, normalized), so a consumer goes from the constant to the
+  manifest, its records and its roots. New errors of `include_c`: a
+  manifest outside the Lean file's package, a Lean file in no Lake
+  package (no `lakefile.lean` or `lakefile.toml` above it), and a manifest
+  file that is a symbolic link. `lean-cfront-embed check` hashes each
+  manifest's locator too, so its digest (the lakefile pattern's trace)
+  changes when a symbolic link above the manifest is retargeted; the
+  digests of earlier commits' `check` differ.
+  `Embed.includeIO` now takes the Lean file, the manifest as written
+  after `using`, and the primary file. docs/INTERFACE.md, *`include_c`*.
 - **The frontend root on the disk** (#248; no change to the manifest or
   the record). `lean-cfront-embed headers --out DIR` writes the files of
   the root `frontend` into an empty directory and prints their SHA-256s,

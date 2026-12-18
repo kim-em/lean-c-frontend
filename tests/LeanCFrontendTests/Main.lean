@@ -26,6 +26,7 @@ import LeanCFrontendTests.Elementwise
 import LeanCFrontendTests.Kernel
 import LeanCFrontendTests.Compat
 import LeanCFrontendTests.TypedSource
+import LeanCFrontendTests.Embed
 
 def main : IO UInt32 :=
   LeanCFrontendTests.runAll (LeanCFrontendTests.KernelTests.memorySuites ++
@@ -40,4 +41,5 @@ def main : IO UInt32 :=
     LeanCFrontendTests.PinnedTests.suites ++ LeanCFrontendTests.ProvenanceTests.suites ++
     LeanCFrontendTests.ElementwiseTests.suites ++ LeanCFrontendTests.CompatTests.suites ++
     LeanCFrontendTests.KernelTests.suites ++
-    LeanCFrontendTests.TypedSourceTests.suites)
+    LeanCFrontendTests.TypedSourceTests.suites ++
+    LeanCFrontendTests.EmbedTests.suites)
