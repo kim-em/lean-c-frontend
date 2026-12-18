@@ -49,7 +49,8 @@ The main points:
 * Integers are JSON numbers when their magnitude is at most `2^53 - 1`
   (exactly representable as an IEEE double, so every JSON consumer reads
   them exactly), and decimal strings otherwise. Floating-point bit patterns
-  are hexadecimal strings, `0x` and 8 digits (binary32) or 16 (binary64).
+  are hexadecimal strings, `0x` and 8 digits (binary32), 16 (binary64), 20
+  (x87 extended) or 32 (binary128).
 
 The encoding is total and deterministic: object keys are in a fixed order,
 and the tables are in order of first use in a fixed traversal. The encoder
@@ -650,6 +651,13 @@ def wHex (digits : Nat) (n : Nat) : EncM Unit :=
   let h := Nat.toDigits 16 n
   raw ("\"0x" ++ String.ofList (List.replicate (digits - h.length) '0' ++ h) ++ "\"")
 def wEnum [JsonEnum α] (a : α) : EncM Unit := do raw "\""; raw (JsonEnum.name a); raw "\""
+/-- An integer kind, by name, then, for GCC's type of a bit-field width
+(`IntKind.bits`), whose name is its carrier's (which has its signedness),
+the member `w` with the width: the value of the previous key, so that the
+caller writes the key of the kind first. -/
+def wIntKind (w : String) (k : IntKind) : EncM Unit := do
+  wEnum k
+  if let .bits _ n := k then key w; wNat n
 def wOpt (f : α → EncM Unit) : Option α → EncM Unit | some a => f a | none => wNull
 def wStrOpt : Option String → EncM Unit := wOpt wStr
 
@@ -1080,9 +1088,7 @@ partial def internIdx (q : QualType) (qi : QInfo q) : EncM Nat := do
     intern q none (#[r] ++ ps) do kindObj "function"; key "f"; wFunTypeIdx f r ps
   | q@(.mk .void _ _), _ => intern q none #[] (kindObj "void")
   | q@(.mk (.int k) _ _), _ => intern q none #[] do
-    kindObj "int"; key "k"; wEnum k
-    -- GCC's type of a bit-field width: its carrier's kind and the width.
-    if let .bits _ w := k then key "width"; wNat w
+    kindObj "int"; key "k"; wIntKind "width" k
   | q@(.mk (.enum id) _ _), _ => intern q (packedKey 5 q id 0) #[] do kindObj "enum"; key "id"; wNat id
   | q@(.mk (.float k) _ _), _ => intern q none #[] do kindObj "float"; key "k"; wEnum k
   | q@(.mk (.complex k) _ _), _ => intern q none #[] do kindObj "complex"; key "k"; wEnum k
@@ -1432,7 +1438,7 @@ def wComposite (c : Composite) : EncM Unit := do
   close
 
 def wEnumInfo (e : EnumInfo) : EncM Unit := do
-  openObj "tag"; wStrOpt e.tag; key "compatible"; wEnum e.compatible
+  openObj "tag"; wStrOpt e.tag; key "compatible"; wIntKind "compatibleWidth" e.compatible
   key "fixedUnderlying"; wBool e.fixedUnderlying
   key "enumerators"; wArr e.enumerators fun (n, v) => do openObj "name"; wStr n; key "value"; wInt v; close
   key "constantsHaveEnumType"; wBool e.constantsHaveEnumType; key "complete"; wBool e.complete
@@ -1553,7 +1559,7 @@ def wFunction (f : FunctionDecl) : EncM Unit := do
   close
 
 def wStringData (s : StringData) : EncM Unit := do
-  openObj "symbol"; wStr s.symbol; key "elem"; wEnum s.elem; key "units"; wUnits s.units
+  openObj "symbol"; wStr s.symbol; key "elem"; wIntKind "elemWidth" s.elem; key "units"; wUnits s.units
   -- Optional, written only when true.
   if s.func then key "func"; wBool true
   close
@@ -1865,6 +1871,19 @@ def decArrayLen (j : Json) : DecM ArrayLen := do
   | "unspecified" => let _ ← fields j "an array length" #["kind"]; return .unspecified
   | k => fail s!"unknown array length kind \"{k}\""
 
+/-- The integer kind `k` of the member `kk` of `fs`, and the width of the
+member `w`, which GCC's type of a bit-field's width (`IntKind.bits`) has:
+the kind of its carrier, and the width (`wIntKind`). -/
+def decIntKind (fs : Array (String × Json)) (kk w : String) : DecM IntKind := do
+  let k : IntKind ← fld fs kk (decEnum "integer kind")
+  match ← fldD fs w none (fun v => some <$> decNat v) with
+  | none => pure k
+  | some n =>
+    let b := IntKind.bits ([IntKind.schar, .short, .int, .long, .int128].contains k) n
+    unless IntKind.bitsWidthOK n && b.carrier == k do
+      within s!".{w}" (fail s!"no {n}-bit integer type is carried by \"{JsonEnum.name k}\"")
+    pure b
+
 /-- A type table entry. -/
 def decTypeEntry (j : Json) : DecM QualType := do
   let k ← kindOf j "a type"
@@ -1873,16 +1892,7 @@ def decTypeEntry (j : Json) : DecM QualType := do
     | "void" => do let fs ← fields j "a type" (ks #[]); pure (fs, CType.void)
     | "int" => do
       let fs ← fieldsOpt j "a type" (ks #["k"]) #["width"]
-      let k : IntKind ← fld fs "k" (decEnum "integer kind")
-      -- GCC's type of a bit-field's width (`IntKind.bits`): the kind of its
-      -- carrier, and the width.
-      match ← fldD fs "width" none (fun v => some <$> decNat v) with
-      | none => pure (fs, .int k)
-      | some w =>
-        let b := IntKind.bits ([IntKind.schar, .short, .int, .long, .int128].contains k) w
-        unless IntKind.bitsWidthOK w && b.carrier == k do
-          within ".width" (fail s!"no {w}-bit integer type is carried by \"{JsonEnum.name k}\"")
-        pure (fs, .int b)
+      pure (fs, .int (← decIntKind fs "k" "width"))
     | "enum" => do let fs ← fields j "a type" (ks #["id"]); pure (fs, .enum (← fld fs "id" decNat))
     | "float" => do let fs ← fields j "a type" (ks #["k"]); pure (fs, .float (← fld fs "k" (decEnum "floating kind")))
     | "complex" => do let fs ← fields j "a type" (ks #["k"]); pure (fs, .complex (← fld fs "k" (decEnum "floating kind")))
@@ -2409,9 +2419,9 @@ def decEnumerator (j : Json) : DecM (String × Int) := do
 
 def decEnumInfo (j : Json) : DecM EnumInfo := do
   let fs ← fieldsOpt j "an enum" #["tag", "compatible", "fixedUnderlying", "enumerators",
-    "constantsHaveEnumType", "complete", "fileScope", "inFunction"] #["defRange"]
+    "constantsHaveEnumType", "complete", "fileScope", "inFunction"] #["compatibleWidth", "defRange"]
   return { tag := ← fld fs "tag" (decOpt decStr),
-           compatible := ← fld fs "compatible" (decEnum "integer kind"),
+           compatible := ← decIntKind fs "compatible" "compatibleWidth",
            fixedUnderlying := ← fld fs "fixedUnderlying" decBool,
            enumerators := ← fld fs "enumerators" (decArrayOf decEnumerator),
            constantsHaveEnumType := ← fld fs "constantsHaveEnumType" decBool,
@@ -2645,8 +2655,8 @@ def decTypedef (j : Json) : DecM (String × QualType) := do
   return (← fld fs "name" decStr, ← fld fs "type" decTypeRef)
 
 def decStringData (j : Json) : DecM StringData := do
-  let fs ← fieldsOpt j "a string literal object" #["symbol", "elem", "units"] #["func"]
-  return { symbol := ← fld fs "symbol" decStr, elem := ← fld fs "elem" (decEnum "integer kind"),
+  let fs ← fieldsOpt j "a string literal object" #["symbol", "elem", "units"] #["elemWidth", "func"]
+  return { symbol := ← fld fs "symbol" decStr, elem := ← decIntKind fs "elem" "elemWidth",
            units := ← fld fs "units" (decArrayOf decNat), func := ← fldD fs "func" false decBool }
 
 /-- Decode a program. The format and version are checked first, so a

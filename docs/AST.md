@@ -4028,10 +4028,15 @@ decoder, may describe a different encoding.
   the same bytes. Object members appear in the order this section gives,
   which is the order of the fields in the Lean definitions.
 - **Structures** (`Composite`, `GlobalVar`, ...) are objects whose keys are
-  the Lean field names, every field always present.
+  the Lean field names, every field present except the optional members
+  this section names, which are omitted exactly when they have their
+  default (or are none), and which the decoder then restores.
 - **Inductive types whose constructors all lack arguments** (`IntKind`,
   `ConvKind`, `Linkage`, ...) are strings: the constructor name, exactly as
-  in Lean (so `Visibility.protectedVis` is `"protectedVis"`).
+  in Lean (so `Visibility.protectedVis` is `"protectedVis"`). `IntKind`'s
+  one constructor with arguments, `bits`, is written as its carrier's name
+  with a sibling width member (`width`, `compatibleWidth` or `elemWidth`;
+  *Types*).
 - **Other inductive types** are objects whose first member is `"kind"`, the
   constructor name, followed by the constructor's arguments under their
   Lean names. A constructor without arguments is then an object with only
@@ -4143,7 +4148,10 @@ An integer kind is one of `"bool"`, `"char"`, `"schar"`, `"uchar"`,
 written as its carrier (`"schar"`, `"uchar"`, `"short"`, `"ushort"`, `"int"`, `"uint"`, `"long"`, `"ulong"`, `"int128"` or `"uint128"`)
 with a member `"width"`, N, after `k` (`{"kind":"int","k":"ulong","width":40,...}`);
 `width` is absent for every other kind, so older documents decode
-unchanged, and a reader that ignores it sees the carrier type.
+unchanged, and a reader that ignores it sees the carrier type. An integer
+kind outside the type table, `EnumInfo.compatible` and `StringData.elem`,
+is written the same way, with its width in the member `compatibleWidth` or
+`elemWidth` after it (#276); the decoder checks it as it checks `width`.
 
 A function type (`FunType`) is not interned on its own: it is the object
 `{"ret":T,"params":[T...],"variadic":B,"prototyped":B}` with type
@@ -4159,7 +4167,8 @@ elsewhere (`FunctionDecl.type`, `call`'s `fnType`).
 - `Member`: `name` (string or null), `type` (type reference), `offset`,
   `bitField` (null, or `{"unitOffset","unitSize","bitPos","width",
   "signed"}`), `align`.
-- `EnumInfo`: `tag`, `compatible` (integer kind), `fixedUnderlying`,
+- `EnumInfo`: `tag`, `compatible` (integer kind), the optional
+  `"compatibleWidth":N` (the width of a `bits` kind; absent for any other), `fixedUnderlying`,
   `enumerators` (array of `{"name":S,"value":I}`), `constantsHaveEnumType`,
   `complete`, `fileScope`, `inFunction`, and the optional
   `"defRange":[P,P]`.
@@ -4390,7 +4399,8 @@ that the indices increase and are indices of `clobbers`).
   the optional `"explicitAlign":N` (absent means none; a power of 2, at
   most `align`) and the optional `asmRegister` (S, the register of an
   explicit register variable; absent when none).
-- `StringData`: `symbol`, `elem` (integer kind), `units` (array of N),
+- `StringData`: `symbol`, `elem` (integer kind), the optional
+  `"elemWidth":N` (as `compatibleWidth`), `units` (array of N),
   then the optional `"func":true` for a function's `__func__` (absent
   means false).
 

@@ -825,6 +825,20 @@ requirement `hardwarefloat`).
   and changes of meaning, is now made in place in version 1, and is
   listed here with the commit it starts at. Regenerate JSON documents
   with the commit you pin (docs/AST.md, *Versioning*).
+- **The widths of `bits` integer kinds outside the type table are
+  encoded** (#276; in place in version 1, from the commit that fixes #276;
+  docs/AST.md, *Types* and *The tables*). New optional JSON members
+  `EnumInfo`'s `"compatibleWidth":N` and `StringData`'s `"elemWidth":N`,
+  after `compatible` and `elem`, written only when the kind is
+  `IntKind.bits` (whose name the encoder writes as its carrier's, as in
+  the type table's `width`). Before, such a kind decoded as its carrier
+  (`.bits false 40` as `.ulong`), so two programs could have the same
+  encoding, and `Pinned.sameProgram`, `sameElaborated` and
+  `Pinned.checked` could accept an elaboration that differed only in such
+  a width; they now report `pinned.equivalence`. `sameProgram` also
+  compares the embedder builtins with `BEq`, as their encoding spells no
+  `bits` type. Documents written before decode as before; no output
+  changes for a program without such a kind. No `WellTyped` change.
 - **Block-scope scope ends and per-member alignment specifiers** (#117;
   in place in version 1, from the commit that fixes #117; docs/AST.md,
   *Objects* and *The composite table*). New: `DeclLoc.scopeStart` and

@@ -1038,9 +1038,17 @@ def runInline (l : Loaded) (file : String) (source : ByteArray) : IO (Except Str
 shared types, where the derived `BEq`, which walks the tree, takes
 exponential time (`Ast.TypeIntern`): by their JSON encodings, which are
 exact (the decoder inverts the encoder: typedef names, spellings and
-positions included), unless one has a floating constant that the encoding
-does not keep exactly (`EncState.badFloat`), which is compared with `BEq`. -/
+positions included, and the widths of the `bits` integer kinds, #276; the
+test suite checks it, with `JsonCodec.roundTrip`, on every program it
+elaborates, so that two programs with the same encoding are equal),
+unless one has a floating constant that the encoding does not keep
+exactly (`EncState.badFloat`), which is compared with `BEq`. The embedder
+builtins are also compared with `BEq` (they share no types, so it is
+linear): the encoding spells their types in C (`BuiltinType.spelling`),
+which has no spelling for a `bits` integer kind, and an embedder that
+builds an `Env` in Lean may give one. -/
 def sameProgram (a b : Ast.Program) : Bool :=
+  a.builtins == b.builtins &&
   match Ast.JsonCodec.encodeStringAux a, Ast.JsonCodec.encodeStringAux b with
   | (s, _, none), (t, _, none) => s == t
   | _, _ => a == b

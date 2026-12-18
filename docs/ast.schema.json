@@ -973,6 +973,10 @@
         "compatible": {
           "$ref": "#/$defs/intKind"
         },
+        "compatibleWidth": {
+          "description": "The width of a compatible type that is GCC's type of a bit-field width (IntKind.bits), whose name compatible is its carrier's; optional, written only for such a type.",
+          "$ref": "#/$defs/nat"
+        },
         "fixedUnderlying": {
           "type": "boolean"
         },
@@ -4614,6 +4618,10 @@
         },
         "elem": {
           "$ref": "#/$defs/intKind"
+        },
+        "elemWidth": {
+          "description": "The width of an element type that is GCC's type of a bit-field width (IntKind.bits), whose name elem is its carrier's; optional, written only for such a type.",
+          "$ref": "#/$defs/nat"
         },
         "units": {
           "type": "array",
