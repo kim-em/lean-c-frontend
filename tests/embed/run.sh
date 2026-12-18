@@ -43,7 +43,11 @@
 #     gone and with CFRONTEND_ROOTS binding the root elsewhere, and report
 #     the drift after rebinding to another header; each build after
 #     undoing the change succeeds. The suite runs with CFRONTEND_ROOTS
-#     empty;
+#     empty. Every Lake workspace of the suite has its own clean checkout
+#     of each of this checkout's Git dependencies at the revision its
+#     lake-manifest.json pins, cloned from this checkout's without the
+#     network (so no build of those workspaces fetches them), and a clone
+#     from a dirty source has the pinned commit's tree only;
 #  6. the frontend's header cache is exclusive (#243): with a file placed in
 #     it (site-length.h), every compile through lean-cfront, with either
 #     preprocessor, fails naming the file, and after its removal the
@@ -111,7 +115,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 FIX="$ROOT/tests/embed/fixture"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-fail=0; pass=0; EXPECTED=92
+fail=0; pass=0; EXPECTED=94
 export CFRONTEND_ROOTS=
 ok() { pass=$((pass+1)); }
 bad() { echo "FAIL $*"; fail=1; }
@@ -121,6 +125,46 @@ bad() { echo "FAIL $*"; fail=1; }
 EXE="$ROOT/.lake/build/bin/lean-cfront-embed"
 SYSROOT="$(cd "$ROOT" && lake env printenv LEAN_SYSROOT)"
 [ -d "$SYSROOT/include/lean" ] || { echo "FAIL no Lean sysroot ('$SYSROOT')"; exit 1; }
+
+# This checkout's Git dependencies (hardwarefloat), "name rev url" per
+# line, from its lake-manifest.json. Every Lake workspace of the suite (a,
+# b, outer, top) starts with a checkout of each at the pinned revision,
+# cloned without the network from this checkout's repository of it (which
+# the build above provisioned): Lake, finding each at the revision the
+# manifests pin, does not fetch it, so once this checkout's toolchain and
+# Git dependencies are in place those four workspaces need no network, and
+# a failed fetch from GitHub cannot fail them (nightly run 50349699687:
+# four builds failed fetching hardwarefloat during GitHub's Git incident of
+# 2026-12-18). The build above may itself fetch them, or the toolchain, on
+# a fresh checkout; top's fetch of the suite's own `dep` is from a local
+# path. Each clone is a repository of its own (whatever the source's layout:
+# a symbolic link, a linked worktree) whose tree is the pinned commit's,
+# without the source's local changes, untracked files or build directory;
+# the checks after section 5 confirm that each workspace's checkout is at
+# the pinned revision and clean, and that a dirty source does not leak.
+GITDEPS=$(python3 -I -c '
+import json, sys
+for p in json.load(open(sys.argv[1]))["packages"]:
+    if p["type"] == "git": print(p["name"], p["rev"], p["url"])' "$ROOT/lake-manifest.json")
+[ -n "$GITDEPS" ] || { echo "FAIL no Git dependencies in $ROOT/lake-manifest.json"; exit 1; }
+clone_at() {  # clone_at <source checkout> <destination> <rev> <url>
+  local src
+  src=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2> /dev/null) &&
+    src=$(realpath "$src") || return 1
+  git clone -q --no-checkout --no-hardlinks "$src" "$2" 2> /dev/null || return 1
+  # As Lake's own checkout of it: a partial clone (tree:0) of the manifest's URL.
+  git -C "$2" config remote.origin.url "$4" && git -C "$2" config remote.origin.promisor true &&
+    git -C "$2" config remote.origin.partialclonefilter tree:0 &&
+    git -C "$2" checkout -q --detach "$3" -- 2> /dev/null
+}
+seed() {  # seed <workspace>: checkouts of this checkout's Git dependencies
+  local n rev url
+  mkdir -p "$1/.lake/packages"
+  while read -r n rev url; do
+    clone_at "$ROOT/.lake/packages/$n" "$1/.lake/packages/$n" "$rev" "$url" ||
+      { echo "FAIL a clone of $ROOT/.lake/packages/$n at $rev in $1"; exit 1; }
+  done <<< "$GITDEPS"
+}
 
 # A checkout of the consumer at $1.
 instantiate() {
@@ -134,6 +178,7 @@ instantiate() {
   cp "$FIX/inline.json" "$1/inline.json"
   sed "s|@ROOT@|$ROOT|" "$FIX/lakefile.lean.in" > "$1/lakefile.lean"
   cp "$ROOT/lean-toolchain" "$1/"
+  seed "$1"
 }
 A="$WORK/a/consumer"
 B="$WORK/b/elsewhere/deeper/consumer"
@@ -210,6 +255,7 @@ rm -rf "$t"
 O="$WORK/outer"
 mkdir -p "$O"
 cp "$ROOT/lean-toolchain" "$O/"
+seed "$O"
 printf 'import Lake\nopen Lake DSL\npackage outer\nrequire consumer from "%s"\nlean_lib Outer\n' "$A" > "$O/lakefile.lean"
 echo 'import Consumer.T' > "$O/Outer.lean"
 if (cd "$O" && lake build Outer > "$WORK/o.log" 2>&1); then ok
@@ -271,6 +317,7 @@ echo '#define M 7' > "$WORK/machine-a/include/m.h"; echo '#define M 7' > "$WORK/
 echo '#define M 8' > "$WORK/machine-c/include/m.h"
 mkdir -p "$D/c/src" "$D/Dep" "$T"
 cp "$ROOT/lean-toolchain" "$D/"; cp "$ROOT/lean-toolchain" "$T/"
+seed "$T"
 cat > "$D/lakefile.lean" <<EOF
 import Lake
 open Lake DSL
@@ -340,6 +387,35 @@ elif grep "pinned.drift" "$WORK/t5.log" | grep -q "fixmach/m.h"; then ok
 else bad "rebinding to another header: $(grep -i error "$WORK/t5.log" | head -3)"; fi
 roots "$T/cfrontend-roots.local.json" ../machine-b/include
 top_build "$WORK/t6.log" && ok || { bad "the build after rebinding back"; grep -i error "$WORK/t6.log" | head -3; }
+# Each workspace's Git dependencies: repositories of their own, at the
+# revisions this checkout's manifest pins, with no local change and no
+# untracked file (outside the build directory, which .gitignore covers).
+pins=ok
+for w in "$A" "$B" "$O" "$T"; do
+  while read -r n rev _; do
+    d="$w/.lake/packages/$n"
+    got=$(git -C "$d" rev-parse HEAD 2> /dev/null)
+    [ "$got" = "$rev" ] || { pins=bad; echo "FAIL $d is at '$got', not $rev"; }
+    [ ! -L "$d" ] && [ -d "$d/.git" ] && [ ! -L "$d/.git" ] || { pins=bad; echo "FAIL $d is not a repository of its own"; }
+    [ -z "$(git -C "$d" status --porcelain 2> /dev/null)" ] || { pins=bad; echo "FAIL $d has local changes"; }
+  done <<< "$GITDEPS"
+done
+[ $pins = ok ] && ok || bad "a workspace's Git dependency is not a clean checkout at the pinned revision"
+# A dirty source does not leak: from a linked worktree, reached through a
+# symbolic link, with a changed tracked file and an untracked one, the
+# clone has the pinned commit's tree only, and its own repository.
+read -r n rev url <<< "$(head -1 <<< "$GITDEPS")"
+S="$WORK/dirty-src"
+if clone_at "$ROOT/.lake/packages/$n" "$S/repo" "$rev" "$url" &&
+   git -C "$S/repo" worktree add -q --detach "$S/wt" "$rev" 2> /dev/null && ln -s wt "$S/link" &&
+   echo '# a local change' >> "$S/wt/lakefile.toml" && echo 'untracked' > "$S/wt/Untracked.lean" &&
+   clone_at "$S/link" "$WORK/dirty-dst" "$rev" "$url"; then
+  if [ "$(git -C "$WORK/dirty-dst" rev-parse HEAD)" = "$rev" ] && [ ! -e "$WORK/dirty-dst/Untracked.lean" ] &&
+     git -C "$WORK/dirty-dst" show "$rev:lakefile.toml" | cmp -s - "$WORK/dirty-dst/lakefile.toml" &&
+     [ -z "$(git -C "$WORK/dirty-dst" status --porcelain)" ] && [ -d "$WORK/dirty-dst/.git" ] &&
+     [ "$(git -C "$WORK/dirty-dst" rev-parse --path-format=absolute --git-common-dir)" = "$(cd "$WORK/dirty-dst/.git" && pwd -P)" ]; then ok
+  else bad "a clone from a dirty source has its changes or shares its repository"; fi
+else bad "the clone from a dirty source (a linked worktree through a symbolic link)"; fi
 
 # 6. The header cache (#243), in a cache home of the suite's own.
 CF="$ROOT/.lake/build/bin/lean-cfront"
