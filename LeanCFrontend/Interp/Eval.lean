@@ -199,7 +199,8 @@ def touchesUnion (comps : Array Composite) (ex : Expr) : Bool :=
   | .builtin b args _ _ => !(b matches .objectSize ..) && args.attach.any fun ⟨x, _⟩ =>
       touchesUnion comps x
   | .stmtExpr .. => false
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => false
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType ..
+  | .labelAddr .. => false
   | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x
   | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ =>
     touchesUnion comps x
