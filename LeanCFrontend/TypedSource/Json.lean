@@ -172,7 +172,10 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   | .vmPtrIncDec pre inc a sz => do bool "pre" pre; bool "inc" inc; e "lhs" a; e "elemSize" sz
   | .vlaBoundExpr b x r => do key "bound"; wStr b; e "size" x; e "rest" r
   | .vmTypeName pre x => do key "bounds"; wArr pre wStmt; e "e" x
-  | .call f args ft => do e "fn" f; key "args"; wArr args wExpr; key "fnType"; funType ft
+  | .call f args ft g => do
+    e "fn" f; key "args"; wArr args wExpr; key "fnType"; funType ft
+    -- Optional, written only when true (#228).
+    if g then bool "generated" true
   | .builtin b args n fe => do key "b"; wBuiltin b; key "args"; wArr args wExpr; key "name"; wStr n; fenv fe
   | .vaArg ap => e "ap" ap
   | .compoundLit n init => do key "name"; wStr n; key "init"; wInit init
@@ -349,7 +352,7 @@ def encodeStringAux (p : Program) : String × Nat × Option String :=
     ("{\"format\":\"" ++ formatName ++ "\",\"version\":" ++ toString formatVersion ++ ",\"target\":")
     p.target.name
   let head := Json.renderTo (head ++ ",\"files\":") (.arr (st.files.map .str))
-  (head ++ ",\"types\":[" ++ st.types ++ "]" ++ st.out ++ "\n", st.deepest, st.badFloat)
+  (head ++ ",\"types\":[" ++ st.types ++ "]" ++ st.out ++ "\n", st.deepest, st.badFloat <|> st.badWidth)
 
 
 /-- The encoding of a typed source tree as text, refused as
@@ -422,7 +425,7 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "generic" => fields j "an expression" (ks #["control", "associations", "selected"])
     | "builtinCall" => fields j "an expression" (ks #["name", "args", "unevaluated", "lowering"])
     | "atomicCompound" => fields j "an expression" (ks #["op", "lhs", "rhs", "value"])
-    | "call" => fields j "an expression" (ks #["fn", "args", "fnType"])
+    | "call" => fieldsOpt j "an expression" (ks #["fn", "args", "fnType"]) #["generated"]
     | "builtin" => fieldsOpt j "an expression" (ks #["b", "args"]) #["name", "fenvAccess"]
     | "vaArg" => fields j "an expression" (ks #["ap"])
     | "compoundLit" => fields j "an expression" (ks #["name", "init"])
@@ -602,7 +605,8 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
   | "call" =>
     let f ← e "fn"
     let args ← fld fs "args" (decArrayOf decExpr)
-    return .call f args (← fld fs "fnType" decFunType)
+    let ft ← fld fs "fnType" decFunType
+    return .call f args ft (← fldD fs "generated" false decBool)
   | "builtin" =>
     let b ← fld fs "b" decBuiltin
     -- Absent in the documents written before the spelling was kept.

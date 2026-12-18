@@ -198,7 +198,8 @@ inductive ExprNode where
   | ptrIncDec (pre inc : Bool) (lhs : Expr) (elemSize : Nat)
   | vmPtrCompoundAssign (lhs idx : Expr) (elemSize : Expr) (subtract : Bool)
   | vmPtrIncDec (pre inc : Bool) (lhs : Expr) (elemSize : Expr)
-  | call (fn : Expr) (args : Array Expr) (fnType : FunType)
+  /-- As `Ast.ExprNode.call`, `generated` included. -/
+  | call (fn : Expr) (args : Array Expr) (fnType : FunType) (generated : Bool)
   | builtin (b : Builtin) (args : Array Expr) (name : String) (fenvAccess : Bool)
   | vaArg (ap : Expr)
   /-- A compound literal (C11 6.5.2.5), the automatic object `name` with
@@ -366,7 +367,9 @@ def builtinValue (l : BuiltinLowering) (args : Array Expr) (ty : QualType) (cat 
       (.ofType (.pointer fty)) .rvalue loc {}
     let fe := if declared.prototyped then fe else
       .mk (.conv .pointerToPointer fe true false) (.ofType (.pointer (.ofType (.function called)))) .rvalue loc {}
-    .mk (.call fe args (if declared.prototyped then declared else called)) ty cat loc span
+    -- Not generated (#228): `Elab.externCall` sets the flag on the calls of
+    -- the libatomic helpers it makes this way.
+    .mk (.call fe args (if declared.prototyped then declared else called) false) ty cat loc span
   | .expansion v => v
 
 /-- The expression inside any parentheses, the value of a `sizeof`

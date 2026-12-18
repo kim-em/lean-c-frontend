@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Ast.Program
+import LeanCFrontend.Ast.HelperSites
 import LeanCFrontend.Float.CView
 
 /-!
@@ -724,7 +725,7 @@ def bindersN (acc : List String × List String) : ExprNode → List String × Li
   | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
     bindersE (bindersE acc a) b
   | .atomicFence _ | .atomicSignalFence _ => acc
-  | .call f ⟨args⟩ _ => bindersEs (bindersE acc f) args
+  | .call f ⟨args⟩ _ _ => bindersEs (bindersE acc f) args
   | .builtin _ ⟨args⟩ _ _ => bindersEs acc args
   | .compoundLit _ ⟨steps⟩ => bindersIs acc steps
   | .stmtExpr ls ⟨body⟩ v => bindersO (bindersSs (ls.toList ++ acc.1, acc.2) body) v
@@ -784,7 +785,7 @@ def vmStaticsN (acc : List String) : ExprNode → List String
   | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
     vmStaticsE (vmStaticsE acc a) b
   | .atomicFence _ | .atomicSignalFence _ => acc
-  | .call f ⟨args⟩ _ => vmStaticsEs (vmStaticsE acc f) args
+  | .call f ⟨args⟩ _ _ => vmStaticsEs (vmStaticsE acc f) args
   | .builtin _ ⟨args⟩ _ _ => vmStaticsEs acc args
   | .compoundLit _ ⟨steps⟩ => vmStaticsIs acc steps
   | .stmtExpr _ ⟨body⟩ v => vmStaticsO (vmStaticsSs acc body) v
@@ -897,7 +898,7 @@ def forInitsN : ExprNode → Bool
   | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
     forInitsE a && forInitsE b
   | .atomicFence _ | .atomicSignalFence _ => true
-  | .call f ⟨args⟩ _ => forInitsE f && forInitsEs args
+  | .call f ⟨args⟩ _ _ => forInitsE f && forInitsEs args
   | .builtin _ ⟨args⟩ _ _ => forInitsEs args
   | .compoundLit _ ⟨steps⟩ => forInitsIs steps
   | .stmtExpr _ ⟨body⟩ v => forInitsSs body && forInitsO v
@@ -968,7 +969,7 @@ def bufferFormsN : ExprNode → Bool
   | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
     bufferFormsE a && bufferFormsE b
   | .atomicFence _ | .atomicSignalFence _ => true
-  | .call f ⟨args⟩ _ => bufferFormsE f && bufferFormsEs args
+  | .call f ⟨args⟩ _ _ => bufferFormsE f && bufferFormsEs args
   | .builtin _ ⟨args⟩ _ _ => bufferFormsEs args
   | .compoundLit _ ⟨steps⟩ => bufferFormsIs steps
   | .stmtExpr _ ⟨body⟩ v => bufferFormsSs body && bufferFormsO v
@@ -2094,6 +2095,34 @@ def VaArgPackOK (ft : FunType) (n : Nat) (pack : Expr) : Prop :=
     | .builtin .vaArgPack args _ _ => args.size = 0
     | _ => False
 
+/-- Whether the function types `a` and `b` are the same but for typedef
+names and the qualifiers of the result and the parameters (which a
+compatible redeclaration may add, 6.7.6.3p15). -/
+def funTypeSameUnqual (a b : FunType) : Bool :=
+  a.ret.ty.erase == b.ret.ty.erase && a.params.map (·.ty.erase) == b.params.map (·.ty.erase) &&
+    a.variadic == b.variadic && a.prototyped == b.prototyped
+
+/-- The condition on a call's `generated` flag (`ExprNode.call`, #228), as
+a `Bool`, which a consumer may evaluate on its own: a call that is not
+generated is unconstrained; a generated one is a direct call
+(`Expr.directCallee?`: of the function, or of one declared without a
+prototype through the prototype) of one of the generic `libatomic`
+helpers (`generatedHelpers`), or of one as the linker renames an internal
+symbol (`generatedHelperOf?`), with that helper's type for `size_t` of
+kind `sizeT` (`libatomicType`, up to `funTypeSameUnqual`). -/
+def generatedCallOK (sizeT : IntKind) (fn : Expr) (ft : FunType) (generated : Bool) : Bool :=
+  !generated ||
+    match fn.directCallee?.bind generatedHelperOf? with
+    | some h =>
+      match libatomicType sizeT h with
+      | some t => funTypeSameUnqual ft t
+      | none => false
+    | none => false
+
+/-- `generatedCallOK` for the target's `size_t`. -/
+def GeneratedCallOK (fn : Expr) (ft : FunType) (generated : Bool) : Prop :=
+  generatedCallOK Γ.target.sizeT fn ft generated = true
+
 /-- A function call (6.5.2.2): the callee is a pointer-to-function rvalue
 whose function type is the recorded one; the return type is `void` or a
 complete non-array object type, and its non-atomic version is the
@@ -2874,10 +2903,11 @@ inductive ExprWT : Env → Expr → Prop
   | vlaBoundExpr : Common Γ T cat → b ∈ Γ.scope → v ∈ Γ.vars → VlaBoundExprOK Γ v b e rest T cat →
       ExprWT Γ e → ExprWT Γ rest → ExprWT Γ (.mk (.vlaBoundExpr b e rest) T cat loc)
   /-- The arguments are well typed, but for one converted into a
-  transparent union, whose conversion `CallOK` checks, its operand. -/
-  | call : Common Γ T cat → CallOK Γ fn args ft T cat → ExprWT Γ fn →
+  transparent union, whose conversion `CallOK` checks, its operand. A
+  generated call is one of a `libatomic` helper (`GeneratedCallOK`). -/
+  | call : Common Γ T cat → CallOK Γ fn args ft T cat → GeneratedCallOK Γ fn ft g → ExprWT Γ fn →
       (∀ a ∈ args.toList, a.isVaArgPack = false → ExprWT Γ a.argOperand) →
-      ExprWT Γ (.mk (.call fn args ft) T cat loc)
+      ExprWT Γ (.mk (.call fn args ft g) T cat loc)
   | builtin : Common Γ T cat → BuiltinOK Γ b args name T cat → (∀ a ∈ args.toList, ExprWT Γ a) →
       ExprWT Γ (.mk (.builtin b args name fe) T cat loc)
   | vaArg : Common Γ T cat → VaArgOK Γ ap T cat → ExprWT Γ ap → ExprWT Γ (.mk (.vaArg ap) T cat loc)
@@ -3643,7 +3673,7 @@ def entryInfoN (acc : List String × List String) : ExprNode → List String × 
   -- A type name's bound, set by the comma.
   | .vlaBoundExpr x a b => let (r, w) := entryInfoE acc a; entryInfoE (r, x :: w) b
   | .atomicFence _ | .atomicSignalFence _ => acc
-  | .call f ⟨args⟩ _ => entryInfoEs (entryInfoE acc f) args
+  | .call f ⟨args⟩ _ _ => entryInfoEs (entryInfoE acc f) args
   | .builtin _ ⟨args⟩ _ _ => entryInfoEs acc args
   | .compoundLit _ ⟨steps⟩ => entryInfoIs acc steps
   | .stmtExpr _ ⟨body⟩ v => entryInfoO (entryInfoSs acc body) v

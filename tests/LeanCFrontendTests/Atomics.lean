@@ -36,7 +36,7 @@ partial def exprs (x : Expr) : List Expr :=
     | .vmPtrIncDec _ _ a b | .vlaBoundExpr _ a b => [a, b]
     | .cond a b c | .atomicCompareExchange a b c .. | .vmPtrAdd a b c _ | .vmPtrDiff a b c
     | .vmPtrCompoundAssign a b c _ => [a, b, c]
-    | .call f args _ => f :: args.toList
+    | .call f args _ _ => f :: args.toList
     | .builtin _ args _ _ => args.toList
     | .stmtExpr _ body v => body.toList.flatMap stmtExprs ++ v.toList
     | _ => []
@@ -127,7 +127,7 @@ def sharedComposites : String :=
 /-- A call of the function `f`. -/
 def calls (f : String) (x : Expr) : Bool :=
   match x.node with
-  | .call (.mk (.conv .functionDecay (.mk (.var (.global g _)) _ _ _) _ _) _ _ _) _ _ => g == f
+  | .call (.mk (.conv .functionDecay (.mk (.var (.global g _)) _ _ _) _ _) _ _ _) _ _ _ => g == f
   | _ => false
 
 /-- A comma expression whose left operand is a call. -/
@@ -139,7 +139,7 @@ def callFirst (x : Expr) : Bool :=
 /-- A call of the generic `__atomic_compare_exchange` whose orders are not
 both constants. -/
 def casRuntimeOrders : ExprNode → Bool
-  | .call (.mk (.conv .functionDecay (.mk (.var (.global g _)) _ _ _) _ _) _ _ _) args _ =>
+  | .call (.mk (.conv .functionDecay (.mk (.var (.global g _)) _ _ _) _ _) _ _ _) args _ _ =>
     g == "__atomic_compare_exchange" &&
       !(args[4]?.any (·.node matches .intConst _)) && !(args[5]?.any (·.node matches .intConst _))
   | _ => false
@@ -664,7 +664,7 @@ def elabTests : List TestCase :=
    shape "a 3-byte atomic structure is read through __atomic_load"
      "struct S { char c[3]; }; _Atomic struct S s; struct S f(void) { return s; }" "f" isCall fun x =>
        match x.node with
-       | .call fe args _ => (match fe.node with
+       | .call fe args _ _ => (match fe.node with
            | .conv .functionDecay v _ _ => v.node == .var (.global "__atomic_load")
            | _ => false) && args.size == 4 && args[0]!.node == .intConst 3 && args[3]!.node == .intConst 5
        | _ => false,
@@ -816,7 +816,184 @@ def checkTests : List TestCase :=
    reject "TLS model on an object that is not thread-local"
      (withGlobals #[{ gvar "t" intT none with tlsModel := some .localExec }])]
 
+/-! ## The calls the lowering generates (#228) -/
+
+def helperEnv : LeanCFrontend.Env := LeanCFrontend.Env.x86_64LinuxGlibc #[]
+
+/-- A generic `__atomic_load` of a 24-byte structure, which the lowering
+makes a call of the libatomic `__atomic_load`. -/
+def load24 : String :=
+  "struct S { long a, b, c; } x, out;\nvoid f(void) { __atomic_load(&x, &out, 5); }\n"
+
+/-- A call of `__atomic_load` the program writes, through a declaration
+with that assembler name. -/
+def handLoad : String :=
+  "typedef unsigned long size_t;\n" ++
+  "extern void ld(size_t, void *, void *, int) __asm__(\"__atomic_load\");\n" ++
+  "struct S { long a, b, c; } x, out;\nvoid g(void) { ld(sizeof x, &x, &out, 5); }\n"
+
+/-- The helper sites of `src`, elaborated (and so checked), or none. -/
+def sitesOf (src : String) : Option (Array (String × String × Nat)) :=
+  match elaborate helperEnv src with
+  | .ok e => some (e.program.helperSites.map fun s => (s.function, s.helper, s.loc.line))
+  | .error _ => none
+
+/-- `x` with the `generated` flag of its calls set to `g`, in the
+expressions the tests have (calls, commas). -/
+partial def setGeneratedE (g : Bool) : Expr → Expr
+  | .mk (.call fn args ft _) t c l => .mk (.call (setGeneratedE g fn) (args.map (setGeneratedE g)) ft g) t c l
+  | .mk (.comma a b) t c l => .mk (.comma (setGeneratedE g a) (setGeneratedE g b)) t c l
+  | x => x
+
+/-- `setGeneratedE` on the expression statements of blocks. -/
+partial def setGeneratedS (g : Bool) : Stmt → Stmt
+  | .expr x => .expr (setGeneratedE g x)
+  | .block ls ss => .block ls (ss.map (setGeneratedS g))
+  | s => s
+
+/-- `p` with the `generated` flag of its calls set to `g` (`setGeneratedS`). -/
+def setGenerated (g : Bool) (p : Program) : Program :=
+  { p with functions := p.functions.map fun f =>
+      { f with body := f.body.map fun b => { b with body := setGeneratedS g b.body } } }
+
+/-- Every object in `j`, as its members, outermost first. -/
+partial def jsonObjects (j : Json) : Array (Array (String × Json)) :=
+  match j with
+  | .obj fs => fs.foldl (fun acc (_, v) => acc ++ jsonObjects v) #[fs]
+  | .arr xs => xs.foldl (fun acc v => acc ++ jsonObjects v) #[]
+  | _ => #[]
+
+def helperSiteTests : List TestCase :=
+  let flagged (p : Program) : Nat := (JsonCodec.encodeString p).splitOn "\"generated\":true" |>.length |> (· - 1)
+  [checkEq "a builtin __atomic_load of a 24-byte structure is one site"
+     (sitesOf load24) (some #[("f", "__atomic_load", 2)]),
+   checkEq "a call of __atomic_load written through an asm label is none" (sitesOf handLoad) (some #[]),
+   checkEq "both in one unit: only the lowering's call"
+     (sitesOf (handLoad ++ "void f(void) { __atomic_load(&x, &out, 5); }\n")) (some #[("f", "__atomic_load", 5)]),
+   checkEq "every generic helper the lowering calls is a site; __atomic_is_lock_free is not"
+     (sitesOf ("struct S { long a, b, c; } x, y, z;\n" ++
+        "_Bool f(void) { __atomic_load(&x, &y, 5); __atomic_store(&x, &y, 5); __atomic_exchange(&x, &y, &z, 5);\n" ++
+        "  return __atomic_compare_exchange(&x, &y, &z, 0, 5, 5) + __atomic_is_lock_free(sizeof x, &x); }\n")
+      |>.map (·.map (·.2.1)))
+     (some #["__atomic_load", "__atomic_store", "__atomic_exchange", "__atomic_compare_exchange"]),
+   check "the sites' calls pass generatedCallOK; another helper or type fails it"
+     (match elaborate helperEnv load24 with
+      | .ok e =>
+        let calls := (e.program.functions.toList.filterMap (·.body)).flatMap fun b =>
+          foldS (fun acc x => match x.node with
+            | .call fn _ ft true => acc ++ [(fn, ft)]
+            | _ => acc) (fun acc _ => acc) [] b.body
+        let sz := Target.x86_64_linux.sizeT
+        calls.length == 1 && calls.all (fun (fn, ft) => generatedCallOK sz fn ft true) &&
+          calls.all (fun (fn, ft) => generatedCallOK sz fn ft false) &&
+          calls.all (fun (fn, _) => !generatedCallOK sz fn ((libatomicType sz "__atomic_exchange").getD default) true) &&
+          calls.all (fun (_, ft) => !generatedCallOK sz (ic 0) ft true)
+      | .error _ => false),
+   check "the checker refuses the flag on a call of a function other than the helpers"
+     (match elaborate helperEnv (handLoad.replace "__asm__(\"__atomic_load\")" "__asm__(\"my_load\")") with
+      | .ok e => (Check.checkWellTyped Target.x86_64_linux e.program).toOption.isSome &&
+          (Check.checkWellTyped Target.x86_64_linux (setGenerated true e.program)).toOption.isNone
+      | .error _ => false),
+   check "the JSON and typed-JSON encodings carry the flag exactly"
+     (match elaborate helperEnv load24, typeSource helperEnv load24 with
+      | .ok e, .ok t =>
+        let p := e.program
+        flagged p == 1 && flagged (setGenerated false p) == 0 &&
+          JsonCodec.encodeString p != JsonCodec.encodeString (setGenerated false p) &&
+          (JsonCodec.roundTrip p).toOption.isSome && (JsonCodec.roundTrip (setGenerated false p)).toOption.isSome &&
+          ((TypedSource.JsonCodec.encodeString t.program).splitOn "\"generated\":true").length == 2 &&
+          (TypedSource.JsonCodec.roundTrip t.program).toOption.isSome
+      | _, _ => false),
+   -- Codex review of #228: the inline definition under another name of a
+   -- symbol keeps its body in `sharedFunctions`.
+   checkEq "a site in a shared inline definition"
+     (sitesOf ("struct S { long a, b, c; } x, out;\nvoid f(void) { }\n" ++
+        "inline void g(void) __asm__(\"f\");\ninline void g(void) { __atomic_load(&x, &out, 5); }\n"))
+     (some #[("f", "__atomic_load", 4)]),
+   -- The linker renames a unit's internal symbol `__atomic_load` (a
+   -- `static` function so named by an `asm` label, which the lowering
+   -- calls) `__atomic_load@0`: the checker reads it as the helper.
+   check "a generated call of a renamed internal helper passes the checker after linking"
+     (let st := "typedef unsigned long size_t;\n" ++
+        "static void my(size_t n, void *a, void *b, int o) __asm__(\"__atomic_load\");\n" ++
+        "static void my(size_t n, void *a, void *b, int o) { (void)n; (void)a; (void)b; (void)o; }\n" ++
+        "struct S { long a, b, c; } x, out;\nvoid f(void) { __atomic_load(&x, &out, 5); }\n"
+      match elaborate helperEnv st, elaborate helperEnv "int main(void) { return 0; }\n" with
+      | .ok a, .ok b =>
+        (Check.checkWellTyped Target.x86_64_linux a.program).toOption.isSome &&
+        match Link.link #[a.program, b.program] with
+        | .ok l =>
+          l.functions.any (·.symbol == "__atomic_load@0") &&
+            (Check.checkWellTyped Target.x86_64_linux l).toOption.isSome &&
+            l.helperSites.map (·.helper) == #["__atomic_load"]
+        | .error _ => false
+      | _, _ => false),
+   check "the link names of the helpers"
+     (generatedHelperOf? "__atomic_load@0" == some "__atomic_load" &&
+      generatedHelperOf? "__atomic_store@12" == some "__atomic_store" &&
+      generatedHelperOf? "__atomic_load@" == none && generatedHelperOf? "__atomic_load@x" == none &&
+      generatedHelperOf? "__atomic_load_n" == none && generatedHelperOf? "__atomic_is_lock_free" == none),
+   -- Through a pointer conversion, only a function declared without a
+   -- prototype, as the lowering calls one (`externCall`).
+   check "a generated call through a converted callee: only from an unprototyped declaration"
+     (let sz := Target.x86_64_linux.sizeT
+      let ht := (libatomicType sz "__atomic_load").getD default
+      let callee (f : FunType) : Expr :=
+        let fty : QualType := .ofType (.function f)
+        e (.conv .pointerToPointer
+            (e (.conv .functionDecay (lv (.var (.global "__atomic_load")) fty) false false) (ptr fty))
+            true false) (ptr (.ofType (.function ht)))
+      (libatomicType sz "__atomic_load").isSome &&
+      generatedCallOK sz (callee (.mk voidT [] false false)) ht true &&
+        !generatedCallOK sz (callee (.mk voidT [] false true)) ht true),
+   check "the checker refuses a generated call through a prototyped declaration converted to the helper's type"
+     (let src := "typedef unsigned long size_t;\n" ++
+        "extern void ld(void) __asm__(\"__atomic_load\");\n" ++
+        "struct S { long a, b, c; } x, out;\n" ++
+        "void g(void) { ((void (*)(size_t, void *, void *, int))ld)(sizeof x, &x, &out, 5); }\n"
+      match elaborate helperEnv src with
+      | .ok e =>
+        (Check.checkWellTyped Target.x86_64_linux e.program).toOption.isSome &&
+          (Check.checkWellTyped Target.x86_64_linux (setGenerated true e.program)).toOption.isNone
+      | .error _ => false),
+   -- Milestone 18 phase 3 (#280): typing records an atomic builtin as a
+   -- `builtinCall` whose lowering is its expansion, which has the
+   -- generated call; a libc builtin's lowering (`libCall`) makes none.
+   check "the typed tree's builtinCall of __atomic_load expands to the generated call"
+     (match typeSource helperEnv load24 with
+      | .ok t =>
+        match Json.parse (TypedSource.JsonCodec.encodeString t.program) with
+        | .ok j =>
+          let calls := jsonObjects j |>.filter fun fs =>
+            fs.any (· == ("kind", .str "builtinCall")) && fs.any (· == ("name", .str "__atomic_load"))
+          calls.size == 1 && calls.all fun fs =>
+            ((Json.obj fs).render.splitOn "\"generated\":true").length == 2
+        | .error _ => false
+      | .error _ => false),
+   checkEq "a libc builtin whose declaration is named __atomic_load by an asm label is no site"
+     (match elaborate helperEnv ("typedef unsigned long size_t;\n" ++
+        "void *memmove(void *, const void *, size_t) __asm__(\"__atomic_load\");\n" ++
+        "char a[4], b[4];\nvoid f(void) { __builtin_memmove(a, b, 4); }\n") with
+      | .ok e =>
+        let callees := (e.program.functions.toList.filterMap (·.body)).flatMap fun b =>
+          foldS (fun acc x => match x.node with
+            | .call fn _ _ g => acc ++ [(fn.directCallee?, g)]
+            | _ => acc) (fun acc _ => acc) [] b.body
+        some (e.program.helperSites.size, callees)
+      | .error _ => none)
+     (some (0, [(some "__atomic_load", false)])),
+   check "--emit=c erases the flag: its output elaborates to no sites"
+     (match elaborate helperEnv load24 with
+      | .ok e =>
+        let out := Emit.emitC Target.x86_64_linux Dialect.default e.program
+        e.program.helperSites.size == 1 &&
+          (match elaborate helperEnv out with
+           | .ok e' => e'.program.helperSites.isEmpty
+           | .error _ => false)
+      | .error _ => false)]
+
 def suites : List (String × List TestCase) :=
-  [("atomic elaboration", elabTests), ("atomic checker", checkTests)]
+  [("atomic elaboration", elabTests), ("atomic checker", checkTests),
+   ("generated libatomic calls", helperSiteTests)]
 
 end LeanCFrontendTests.AtomicTests

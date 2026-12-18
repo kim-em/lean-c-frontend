@@ -876,7 +876,7 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
   requireLongDouble pos ret.ty
   -- The value of a call has the unqualified, non-atomic return type
   -- (6.5.2.2p5, 6.7.6.3p5 as GCC reads it).
-  return mkE (.call f (out ++ pack.toArray) ft) ret.unqualNonAtomic .rvalue pos
+  return mkE (.call f (out ++ pack.toArray) ft false) ret.unqualNonAtomic .rvalue pos
 
 /-- Whether the current function may use `__builtin_va_arg_pack` and
 `__builtin_va_arg_pack_len` (`name`): it is a variadic inline definition

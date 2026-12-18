@@ -1076,6 +1076,10 @@
         "compatible": {
           "$ref": "#/$defs/intKind"
         },
+        "compatibleWidth": {
+          "description": "The width of a compatible type that is GCC's type of a bit-field width (IntKind.bits), whose name compatible is its carrier's; optional, written only for such a type.",
+          "$ref": "#/$defs/nat"
+        },
         "fixedUnderlying": {
           "type": "boolean"
         },
@@ -3847,6 +3851,10 @@
             },
             "fnType": {
               "$ref": "#/$defs/funType"
+            },
+            "generated": {
+              "description": "A call of a generic libatomic helper that the builtin lowering made (ExprNode.call's generated, #228); optional, written only when true.",
+              "type": "boolean"
             }
           },
           "required": [
@@ -5627,6 +5635,10 @@
         "elem": {
           "$ref": "#/$defs/intKind"
         },
+        "elemWidth": {
+          "description": "The width of an element type that is GCC's type of a bit-field width (IntKind.bits), whose name elem is its carrier's; optional, written only for such a type.",
+          "$ref": "#/$defs/nat"
+        },
         "units": {
           "type": "array",
           "items": {
@@ -7323,6 +7335,10 @@
             },
             "fnType": {
               "$ref": "#/$defs/funType"
+            },
+            "generated": {
+              "description": "A call of a generic libatomic helper that the builtin lowering made (ExprNode.call's generated, #228); optional, written only when true.",
+              "type": "boolean"
             }
           },
           "required": [

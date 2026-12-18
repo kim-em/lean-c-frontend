@@ -2523,6 +2523,37 @@ holding the function's name: one `strings` entry per function that uses
 it, with `func` true (`StringData.func`, false for every string literal),
 so that each `stringLit` of its symbol is a use of `__func__`.
 
+### Calls the lowering generates
+
+A call of `__atomic_load`, `__atomic_store`, `__atomic_exchange` or
+`__atomic_compare_exchange` (`Ast.generatedHelpers`) that the lowering of
+an atomic operation makes (*Atomic operations*: an object that is not
+lock-free, or an order known only at run time) has `generated` set
+(`ExprNode.call`'s last field; #228, decision 58); every other call has
+it unset, among them one the program writes of the same symbol, through
+the name or an `asm` label (`extern void ld(size_t, void *, void *, int)
+__asm__("__atomic_load")`), and the lowering's calls of
+`__atomic_is_lock_free`. `Program.helperSites` lists the generated calls, in the bodies of
+`functions` and then of `sharedFunctions`:
+for each, the symbol of the function whose body has it, the helper, and
+the call's position. `WellTyped` requires a generated call to be a
+direct call (`Expr.directCallee?`: the decayed designator of the
+function, or of a function declared without a prototype converted to a
+pointer to the prototype, as the lowering calls one; not a function with
+a prototype converted to another) of one of the four helpers, or of one
+as the linker renames an internal symbol (`h@N`, `generatedHelperOf?`:
+a `static` function the program names so with an `asm` label, which the
+lowering then calls), with that helper's type (`Ast.libatomicType`, with the
+target's `size_t`, up to typedef names and the qualifiers of the result
+and parameters); `Check.generatedCallOK` is that condition as a `Bool`,
+which a consumer can evaluate on a call itself. (It cannot tell a
+generated call from the same call the program writes, which the flag
+alone tells apart: that the lowering made a call is the elaborator's
+record, not a fact the AST shows otherwise.) The flag changes nothing
+else: a generated call means what the same call without it means, in the
+interpreter too. `--emit=c` cannot write it, so its output's calls are all
+the program's own (*Idempotence*).
+
 ### Builtins
 
 | `Builtin` | C | operands | type |
@@ -3837,6 +3868,10 @@ normalisation:
   are recomputed from the incoming parameter's type (*Variably modified
   types*);
 - the static assertions are checked and leave nothing in the AST;
+- the `generated` flag of a call (*Calls the lowering generates*) is
+  erased: the output calls the helpers as the program's own calls, so
+  elaborating it gives none with the flag (`Program.helperSites` is
+  empty), and the round trip does not claim identity across it;
 - an atomic load, store, exchange or compare-exchange with an order on an
   object of neither integer nor pointer type (`__c11_atomic_store` on an
   `_Atomic float`) is printed as the generic builtin, a `buffer` form
@@ -4028,10 +4063,15 @@ decoder, may describe a different encoding.
   the same bytes. Object members appear in the order this section gives,
   which is the order of the fields in the Lean definitions.
 - **Structures** (`Composite`, `GlobalVar`, ...) are objects whose keys are
-  the Lean field names, every field always present.
+  the Lean field names, every field present except the optional members
+  this section names, which are omitted exactly when they have their
+  default (or are none), and which the decoder then restores.
 - **Inductive types whose constructors all lack arguments** (`IntKind`,
   `ConvKind`, `Linkage`, ...) are strings: the constructor name, exactly as
-  in Lean (so `Visibility.protectedVis` is `"protectedVis"`).
+  in Lean (so `Visibility.protectedVis` is `"protectedVis"`). `IntKind`'s
+  one constructor with arguments, `bits`, is written as its carrier's name
+  with a sibling width member (`width`, `compatibleWidth` or `elemWidth`;
+  *Types*).
 - **Other inductive types** are objects whose first member is `"kind"`, the
   constructor name, followed by the constructor's arguments under their
   Lean names. A constructor without arguments is then an object with only
@@ -4068,6 +4108,9 @@ decoder, may describe a different encoding.
   through the library, or by an elaborator bug, since the checker rejects
   one) with a floating constant whose pattern is not in its type's format
   (`internal.json-float`), which would otherwise decode as another program.
+  They refuse an integer kind `bits` of a width that `IntKind.bitsWidthOK`
+  does not allow, which the decoder refuses (`internal.json-width`; the
+  elaborator makes none).
 - **Types are interned.** Every `QualType` that occurs in the program is
   listed once in the top-level `types` table, and every type is written as
   its index in the table (a *type reference*, a JSON number). An entry
@@ -4143,7 +4186,10 @@ An integer kind is one of `"bool"`, `"char"`, `"schar"`, `"uchar"`,
 written as its carrier (`"schar"`, `"uchar"`, `"short"`, `"ushort"`, `"int"`, `"uint"`, `"long"`, `"ulong"`, `"int128"` or `"uint128"`)
 with a member `"width"`, N, after `k` (`{"kind":"int","k":"ulong","width":40,...}`);
 `width` is absent for every other kind, so older documents decode
-unchanged, and a reader that ignores it sees the carrier type.
+unchanged, and a reader that ignores it sees the carrier type. An integer
+kind outside the type table, `EnumInfo.compatible` and `StringData.elem`,
+is written the same way, with its width in the member `compatibleWidth` or
+`elemWidth` after it (#276); the decoder checks it as it checks `width`.
 
 A function type (`FunType`) is not interned on its own: it is the object
 `{"ret":T,"params":[T...],"variadic":B,"prototyped":B}` with type
@@ -4159,7 +4205,8 @@ elsewhere (`FunctionDecl.type`, `call`'s `fnType`).
 - `Member`: `name` (string or null), `type` (type reference), `offset`,
   `bitField` (null, or `{"unitOffset","unitSize","bitPos","width",
   "signed"}`), `align`.
-- `EnumInfo`: `tag`, `compatible` (integer kind), `fixedUnderlying`,
+- `EnumInfo`: `tag`, `compatible` (integer kind), the optional
+  `"compatibleWidth":N` (the width of a `bits` kind; absent for any other), `fixedUnderlying`,
   `enumerators` (array of `{"name":S,"value":I}`), `constantsHaveEnumType`,
   `complete`, `fileScope`, `inFunction`, and the optional
   `"defRange":[P,P]`.
@@ -4242,7 +4289,7 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 | `incDec` | `pre`: B; `inc`: B; `lhs`; `arithKind`; `computeType`: T; `fenvAccess` |
 | `ptrIncDec` | `pre`; `inc`; `lhs`; `elemSize` |
 | `vmPtrIncDec` | `pre`; `inc`; `lhs`; `elemSize`: E |
-| `call` | `fn`: E; `args`: [E...]; `fnType`: function type |
+| `call` | `fn`: E; `args`: [E...]; `fnType`: function type; then the optional `"generated":true` (absent means false; *Calls the lowering generates*) |
 | `builtin` | `b`: builtin; `args`: [E...]; `name`: S, the callee's spelling (always written; optional on reading, where its absence means the builtin's usual spelling, `__builtin_clz` for `clz w`); `fenvAccess` |
 | `vaArg` | `ap`: E |
 | `compoundLit` | `name`: S; `init`: [initialisation step...] |
@@ -4390,7 +4437,8 @@ that the indices increase and are indices of `clobbers`).
   the optional `"explicitAlign":N` (absent means none; a power of 2, at
   most `align`) and the optional `asmRegister` (S, the register of an
   explicit register variable; absent when none).
-- `StringData`: `symbol`, `elem` (integer kind), `units` (array of N),
+- `StringData`: `symbol`, `elem` (integer kind), the optional
+  `"elemWidth":N` (as `compatibleWidth`), `units` (array of N),
   then the optional `"func":true` for a function's `__func__` (absent
   means false).
 
@@ -4525,8 +4573,10 @@ constructors, with the same fields and meaning, and in addition:
   `intConst` and `floatConst`, a constant; `libCall`, the call of the
   library function `fn` (a reference to it) with the arguments, `declared` being the type
   of its declaration and `called` the builtin's prototype (through a
-  pointer to `called` when `declared` has none); and `expansion`, the
-  expression typing made (the atomic builtins). Lowering builds the
+  pointer to `called` when `declared` has none; the call is not
+  `generated`, as it is a libc builtin's); and `expansion`, the
+  expression typing made (the atomic builtins, whose calls of the
+  libatomic helpers are `generated`, *Calls the lowering generates*). Lowering builds the
   expression, of the node's type, category and position, from the choice
   and the arguments (`lowerBuiltin`, as `Expr.builtinValue` builds it for
   `Expr.node`, which looks through the node to it). Each argument is

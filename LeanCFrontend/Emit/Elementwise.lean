@@ -102,7 +102,7 @@ def raise (p : Program) : Program := Id.run do
   let defined : List Helper := (p.functions ++ p.sharedFunctions).toList.filterMap helperDef?
   if defined.isEmpty then return p
   let rw (e : Expr) : Option Expr := match e.node with
-    | .call f args _ =>
+    | .call f args _ _ =>
       match calledHelper? f with
       | some h@(op, k, fe) =>
         if defined.contains h && args.size == 2 && e.ty.ty == .float k then

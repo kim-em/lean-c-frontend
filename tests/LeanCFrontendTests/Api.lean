@@ -467,7 +467,7 @@ part of the lowering of atomics, not a statement expression of the
 source. -/
 def casLoopOnly (body : Array Stmt) : Bool :=
   let callOf (g : String) (x : Expr) : Bool := match x.node with
-    | .call (.mk (.conv .functionDecay (.mk (.var (.global f _)) _ _ _) _ _) _ _ _) _ _ => f == g
+    | .call (.mk (.conv .functionDecay (.mk (.var (.global f _)) _ _ _) _ _) _ _ _) _ _ _ => f == g
     | _ => false
   let loadAt (i : Nat) : Bool := match body[i]? with
     | some (.expr x) => callOf "__atomic_load" x
@@ -507,7 +507,7 @@ partial def exprF (x : Expr) : List ProfileFeature :=
     | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ =>
       exprF a ++ exprF b
     | .cond a b c => exprF a ++ exprF b ++ exprF c
-    | .call f args ft => exprF f ++ args.toList.flatMap exprF ++ funF ft
+    | .call f args ft _ => exprF f ++ args.toList.flatMap exprF ++ funF ft
     | .builtin _ args _ _ => args.toList.flatMap exprF
     | .compoundLit _ init => init.toList.flatMap initF
     | _ => []

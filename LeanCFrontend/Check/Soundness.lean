@@ -590,9 +590,9 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
       exact .vlaBoundExpr hc ((hC.scope b).1 hs) (hC.vars b v hv).1 hok
         (checkExpr_sound C hC e he) (checkExpr_sound C hC rest hr)
     · simp at h
-  | C, hC, .mk (.call fn ⟨args⟩ ft) T cat loc, h => by
+  | C, hC, .mk (.call fn ⟨args⟩ ft g) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
-    exact .call h.1 h.2.1 (checkExpr_sound C hC fn h.2.2.1) (checkArgs_sound C hC args h.2.2.2)
+    exact .call h.1 h.2.1 h.2.2.1 (checkExpr_sound C hC fn h.2.2.2.1) (checkArgs_sound C hC args h.2.2.2.2)
   | C, hC, .mk (.builtin b ⟨args⟩ name _) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
     exact .builtin h.1 h.2.1 (checkExprs_sound C hC args h.2.2)

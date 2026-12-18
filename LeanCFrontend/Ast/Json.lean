@@ -49,7 +49,8 @@ The main points:
 * Integers are JSON numbers when their magnitude is at most `2^53 - 1`
   (exactly representable as an IEEE double, so every JSON consumer reads
   them exactly), and decimal strings otherwise. Floating-point bit patterns
-  are hexadecimal strings, `0x` and 8 digits (binary32) or 16 (binary64).
+  are hexadecimal strings, `0x` and 8 digits (binary32), 16 (binary64), 20
+  (x87 extended) or 32 (binary128).
 
 The encoding is total and deterministic: object keys are in a fixed order,
 and the tables are in order of first use in a fixed traversal. The encoder
@@ -587,6 +588,9 @@ structure EncState where
   /-- The first floating constant met whose format is not its type's,
   which the decoder would read back in the type's format. -/
   badFloat : Option String := none
+  /-- The first integer kind met of a width no `bits` kind has
+  (`IntKind.bitsWidthOK`), which the decoder refuses (`decIntKind`). -/
+  badWidth : Option String := none
   /-- The `long double` format of the program's target (`ldFormatOf`),
   in which the decoder reads a `long double` constant. -/
   ldFormat : FloatFormat := .binary64
@@ -650,6 +654,17 @@ def wHex (digits : Nat) (n : Nat) : EncM Unit :=
   let h := Nat.toDigits 16 n
   raw ("\"0x" ++ String.ofList (List.replicate (digits - h.length) '0' ++ h) ++ "\"")
 def wEnum [JsonEnum α] (a : α) : EncM Unit := do raw "\""; raw (JsonEnum.name a); raw "\""
+/-- An integer kind, by name, then, for GCC's type of a bit-field width
+(`IntKind.bits`), whose name is its carrier's (which has its signedness),
+the member `w` with the width: the value of the previous key, so that the
+caller writes the key of the kind first. -/
+def wIntKind (w : String) (k : IntKind) : EncM Unit := do
+  wEnum k
+  if let .bits _ n := k then
+    key w; wNat n
+    unless IntKind.bitsWidthOK n do
+      modify fun st => if st.badWidth.isSome then st else
+        { st with badWidth := some s!"an integer kind of {n} bits (as \"{JsonEnum.name k}\", member \"{w}\"), a width no bit-field type has" }
 def wOpt (f : α → EncM Unit) : Option α → EncM Unit | some a => f a | none => wNull
 def wStrOpt : Option String → EncM Unit := wOpt wStr
 
@@ -1080,9 +1095,7 @@ partial def internIdx (q : QualType) (qi : QInfo q) : EncM Nat := do
     intern q none (#[r] ++ ps) do kindObj "function"; key "f"; wFunTypeIdx f r ps
   | q@(.mk .void _ _), _ => intern q none #[] (kindObj "void")
   | q@(.mk (.int k) _ _), _ => intern q none #[] do
-    kindObj "int"; key "k"; wEnum k
-    -- GCC's type of a bit-field width: its carrier's kind and the width.
-    if let .bits _ w := k then key "width"; wNat w
+    kindObj "int"; key "k"; wIntKind "width" k
   | q@(.mk (.enum id) _ _), _ => intern q (packedKey 5 q id 0) #[] do kindObj "enum"; key "id"; wNat id
   | q@(.mk (.float k) _ _), _ => intern q none #[] do kindObj "float"; key "k"; wEnum k
   | q@(.mk (.complex k) _ _), _ => intern q none #[] do kindObj "complex"; key "k"; wEnum k
@@ -1348,7 +1361,10 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   | .vmPtrCompoundAssign a i sz sub => do e "lhs" a; e "idx" i; e "elemSize" sz; bool "subtract" sub
   | .vmPtrIncDec pre inc a sz => do bool "pre" pre; bool "inc" inc; e "lhs" a; e "elemSize" sz
   | .vlaBoundExpr b x r => do key "bound"; wStr b; e "size" x; e "rest" r
-  | .call f args ft => do e "fn" f; key "args"; wArr args wExpr; key "fnType"; funType ft
+  | .call f args ft g => do
+    e "fn" f; key "args"; wArr args wExpr; key "fnType"; funType ft
+    -- Optional, written only when true (#228).
+    if g then bool "generated" true
   | .builtin b args n fe => do key "b"; wBuiltin b; key "args"; wArr args wExpr; key "name"; wStr n; fenv fe
   | .vaArg ap => e "ap" ap
   | .compoundLit n init => do key "name"; wStr n; key "init"; wArr init wInitStep
@@ -1432,7 +1448,7 @@ def wComposite (c : Composite) : EncM Unit := do
   close
 
 def wEnumInfo (e : EnumInfo) : EncM Unit := do
-  openObj "tag"; wStrOpt e.tag; key "compatible"; wEnum e.compatible
+  openObj "tag"; wStrOpt e.tag; key "compatible"; wIntKind "compatibleWidth" e.compatible
   key "fixedUnderlying"; wBool e.fixedUnderlying
   key "enumerators"; wArr e.enumerators fun (n, v) => do openObj "name"; wStr n; key "value"; wInt v; close
   key "constantsHaveEnumType"; wBool e.constantsHaveEnumType; key "complete"; wBool e.complete
@@ -1553,14 +1569,15 @@ def wFunction (f : FunctionDecl) : EncM Unit := do
   close
 
 def wStringData (s : StringData) : EncM Unit := do
-  openObj "symbol"; wStr s.symbol; key "elem"; wEnum s.elem; key "units"; wUnits s.units
+  openObj "symbol"; wStr s.symbol; key "elem"; wIntKind "elemWidth" s.elem; key "units"; wUnits s.units
   -- Optional, written only when true.
   if s.func then key "func"; wBool true
   close
 
 /-- The encoding of a program as text (compact, with a final newline), its
 `textDepth`, and the first floating constant whose format is not its type's
-(`EncState.badFloat`). -/
+(`EncState.badFloat`), or else the first integer kind of a width no
+`bits` kind has (`EncState.badWidth`). -/
 def encodeStringAux (p : Program) : String × Nat × Option String :=
   let body : EncM Unit := do
     key "composites"; wArr p.composites wComposite
@@ -1588,7 +1605,7 @@ def encodeStringAux (p : Program) : String × Nat × Option String :=
     ("{\"format\":\"" ++ formatName ++ "\",\"version\":" ++ toString formatVersion ++ ",\"target\":")
     p.target
   let head := Json.renderTo (head ++ ",\"files\":") (.arr (st.files.map .str))
-  (head ++ ",\"types\":[" ++ st.types ++ "]" ++ st.out ++ "\n", st.deepest, st.badFloat)
+  (head ++ ",\"types\":[" ++ st.types ++ "]" ++ st.out ++ "\n", st.deepest, st.badFloat <|> st.badWidth)
 
 /-- The encoding of a program as text, compact, with a final newline, and
 its `textDepth`. -/
@@ -1625,10 +1642,15 @@ def textDepth (s : String) : Nat := textDepthAux s 0 0 0 false false
 /-- The start of `encodeChecked`'s error for a floating constant whose
 format is not its type's. -/
 def badFloatPrefix : String := "cannot encode a floating constant"
+/-- The start of `encodeChecked`'s refusal of an integer kind of a width
+no `bits` kind has (`EncState.badWidth`). -/
+def badWidthPrefix : String := "cannot encode an integer kind"
 
 /-- The encoding of a program as text, refused when it has a floating
 constant whose bit pattern's format is not its type's (the decoder would
-read it back in the type's format, `EncState.badFloat`), or when it nests
+read it back in the type's format, `EncState.badFloat`), or an integer
+kind of a width no `bits` kind has (which the decoder refuses,
+`EncState.badWidth`), or when it nests
 arrays and objects more deeply than the decoder accepts
 (`Json.Limits.maxDepth`): then the document could not be read back.
 Otherwise `decodeString` inverts it. -/
@@ -1865,6 +1887,19 @@ def decArrayLen (j : Json) : DecM ArrayLen := do
   | "unspecified" => let _ ← fields j "an array length" #["kind"]; return .unspecified
   | k => fail s!"unknown array length kind \"{k}\""
 
+/-- The integer kind `k` of the member `kk` of `fs`, and the width of the
+member `w`, which GCC's type of a bit-field's width (`IntKind.bits`) has:
+the kind of its carrier, and the width (`wIntKind`). -/
+def decIntKind (fs : Array (String × Json)) (kk w : String) : DecM IntKind := do
+  let k : IntKind ← fld fs kk (decEnum "integer kind")
+  match ← fldD fs w none (fun v => some <$> decNat v) with
+  | none => pure k
+  | some n =>
+    let b := IntKind.bits ([IntKind.schar, .short, .int, .long, .int128].contains k) n
+    unless IntKind.bitsWidthOK n && b.carrier == k do
+      within s!".{w}" (fail s!"no {n}-bit integer type is carried by \"{JsonEnum.name k}\"")
+    pure b
+
 /-- A type table entry. -/
 def decTypeEntry (j : Json) : DecM QualType := do
   let k ← kindOf j "a type"
@@ -1873,16 +1908,7 @@ def decTypeEntry (j : Json) : DecM QualType := do
     | "void" => do let fs ← fields j "a type" (ks #[]); pure (fs, CType.void)
     | "int" => do
       let fs ← fieldsOpt j "a type" (ks #["k"]) #["width"]
-      let k : IntKind ← fld fs "k" (decEnum "integer kind")
-      -- GCC's type of a bit-field's width (`IntKind.bits`): the kind of its
-      -- carrier, and the width.
-      match ← fldD fs "width" none (fun v => some <$> decNat v) with
-      | none => pure (fs, .int k)
-      | some w =>
-        let b := IntKind.bits ([IntKind.schar, .short, .int, .long, .int128].contains k) w
-        unless IntKind.bitsWidthOK w && b.carrier == k do
-          within ".width" (fail s!"no {w}-bit integer type is carried by \"{JsonEnum.name k}\"")
-        pure (fs, .int b)
+      pure (fs, .int (← decIntKind fs "k" "width"))
     | "enum" => do let fs ← fields j "a type" (ks #["id"]); pure (fs, .enum (← fld fs "id" decNat))
     | "float" => do let fs ← fields j "a type" (ks #["k"]); pure (fs, .float (← fld fs "k" (decEnum "floating kind")))
     | "complex" => do let fs ← fields j "a type" (ks #["k"]); pure (fs, .complex (← fld fs "k" (decEnum "floating kind")))
@@ -2129,7 +2155,7 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "vmPtrCompoundAssign" => fields j "an expression" (ks #["lhs", "idx", "elemSize", "subtract"])
     | "vmPtrIncDec" => fields j "an expression" (ks #["pre", "inc", "lhs", "elemSize"])
     | "vlaBoundExpr" => fields j "an expression" (ks #["bound", "size", "rest"])
-    | "call" => fields j "an expression" (ks #["fn", "args", "fnType"])
+    | "call" => fieldsOpt j "an expression" (ks #["fn", "args", "fnType"]) #["generated"]
     | "builtin" => fieldsOpt j "an expression" (ks #["b", "args"]) #["name", "fenvAccess"]
     | "vaArg" => fields j "an expression" (ks #["ap"])
     | "compoundLit" => fields j "an expression" (ks #["name", "init"])
@@ -2232,7 +2258,8 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
   | "call" =>
     let f ← e "fn"
     let args ← fld fs "args" (decArrayOf decExpr)
-    return .call f args (← fld fs "fnType" decFunType)
+    let ft ← fld fs "fnType" decFunType
+    return .call f args ft (← fldD fs "generated" false decBool)
   | "builtin" =>
     let b ← fld fs "b" decBuiltin
     -- Absent in the documents written before the spelling was kept.
@@ -2409,9 +2436,9 @@ def decEnumerator (j : Json) : DecM (String × Int) := do
 
 def decEnumInfo (j : Json) : DecM EnumInfo := do
   let fs ← fieldsOpt j "an enum" #["tag", "compatible", "fixedUnderlying", "enumerators",
-    "constantsHaveEnumType", "complete", "fileScope", "inFunction"] #["defRange"]
+    "constantsHaveEnumType", "complete", "fileScope", "inFunction"] #["compatibleWidth", "defRange"]
   return { tag := ← fld fs "tag" (decOpt decStr),
-           compatible := ← fld fs "compatible" (decEnum "integer kind"),
+           compatible := ← decIntKind fs "compatible" "compatibleWidth",
            fixedUnderlying := ← fld fs "fixedUnderlying" decBool,
            enumerators := ← fld fs "enumerators" (decArrayOf decEnumerator),
            constantsHaveEnumType := ← fld fs "constantsHaveEnumType" decBool,
@@ -2645,8 +2672,8 @@ def decTypedef (j : Json) : DecM (String × QualType) := do
   return (← fld fs "name" decStr, ← fld fs "type" decTypeRef)
 
 def decStringData (j : Json) : DecM StringData := do
-  let fs ← fieldsOpt j "a string literal object" #["symbol", "elem", "units"] #["func"]
-  return { symbol := ← fld fs "symbol" decStr, elem := ← fld fs "elem" (decEnum "integer kind"),
+  let fs ← fieldsOpt j "a string literal object" #["symbol", "elem", "units"] #["elemWidth", "func"]
+  return { symbol := ← fld fs "symbol" decStr, elem := ← decIntKind fs "elem" "elemWidth",
            units := ← fld fs "units" (decArrayOf decNat), func := ← fldD fs "func" false decBool }
 
 /-- Decode a program. The format and version are checked first, so a

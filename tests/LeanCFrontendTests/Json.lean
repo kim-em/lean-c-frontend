@@ -872,6 +872,75 @@ def ast : List TestCase :=
      (match enc with | .obj fs => .obj ((fs.push ("fileAsms", .arr #[])).push ("fileAsms", .arr #[])) | j => j)
      "json.decode" "duplicate member"]
 
+/-! ## Integer kinds outside the type table (#276) -/
+
+/-- Every integer kind: the standard ones and every `bits` kind that
+occurs (`IntKind.bitsWidthOK`), of both signednesses. -/
+def everyIntKind : List IntKind :=
+  IntKind.all ++ ([false, true].flatMap fun s =>
+    ((List.range 128).filter IntKind.bitsWidthOK).map (IntKind.bits s))
+
+/-- A program with an enum of compatible type `c` and a string literal
+object of element type `e`, neither used. -/
+def kindProgram (c e : IntKind) : Program :=
+  { target := "x86_64-linux", composites := #[], globals := #[], functions := #[],
+    enums := #[{ tag := some "E", compatible := c, fixedUnderlying := true,
+                 enumerators := #[("A", 0)], constantsHaveEnumType := true, complete := true }],
+    strings := #[{ symbol := ".str", elem := e, units := #[0] }] }
+
+/-- `p`'s encoding with the member `k` of its first enum (`enums`) or
+string (`strings`), `table`, replaced by `v`, or removed when `v` is
+none. -/
+def withTableMember (p : Program) (table k : String) (v : Option Json) : Json :=
+  let edit : Json → Json
+    | .obj fs => .obj (match v with
+        | some v => if fs.any (·.1 == k) then fs.map fun (k', w) => (k', if k' == k then v else w)
+                    else fs.push (k, v)
+        | none => fs.filter (·.1 != k))
+    | j => j
+  match (JsonCodec.encode p).toOption.getD .null with
+  | .obj fs => .obj (fs.map fun (k', w) => (k', if k' == table then
+      (match w with | .arr xs => .arr (xs.modify 0 edit) | w => w) else w))
+  | j => j
+
+def intKinds : List TestCase :=
+  let ks := everyIntKind
+  let texts := ks.map fun k => JsonCodec.encodeString (kindProgram k k)
+  let b40 := kindProgram (.bits false 40) (.bits true 7)
+  [check "every integer kind: 14 standard ones and 238 of bit-field widths" (ks.length == 14 + 2 * 123),
+   -- decode (encode p) = p, with the derived (structural) `BEq`, for each
+   -- kind as an enum's compatible type and as a string's element type.
+   check "decode (encode p) = p for an enum's compatible type and a string's element type of every kind"
+     (ks.all fun k => encodeDecode (kindProgram k .char) == some (kindProgram k .char) &&
+       encodeDecode (kindProgram .int k) == some (kindProgram .int k) &&
+       (JsonCodec.roundTrip (kindProgram k k)).toOption.isSome),
+   check "programs that differ only in such a kind encode differently"
+     (texts.eraseDups.length == texts.length),
+   check "a bits kind is its carrier with a width member"
+     (let t := JsonCodec.encodeString b40
+      (t.splitOn "\"compatible\":\"ulong\",\"compatibleWidth\":40,").length == 2 &&
+        (t.splitOn "\"elem\":\"schar\",\"elemWidth\":7,").length == 2),
+   check "no width member for a standard kind"
+     (let t := JsonCodec.encodeString (kindProgram .ulong .char)
+      (t.splitOn "Width").length == 1),
+   check "a document without the width members decodes as the carrier"
+     ((JsonCodec.decode (withTableMember b40 "enums" "compatibleWidth" none)).toOption.map (·.enums.map (·.compatible))
+        == some #[.ulong] &&
+      (JsonCodec.decode (withTableMember b40 "strings" "elemWidth" none)).toOption.map (·.strings.map (·.elem))
+        == some #[.schar]),
+   -- Codex review of #276: a width the decoder refuses is not written.
+   check "encodeChecked refuses a kind of a width no bit-field type has"
+     (([kindProgram (.bits true 8) .char, kindProgram .int (.bits true 8), kindProgram (.bits false 128) .char,
+        kindProgram (.bits false 0) .char].all fun p =>
+         match JsonCodec.encodeChecked p with
+         | .error e => e.startsWith JsonCodec.badWidthPrefix
+         | .ok _ => false) &&
+       (JsonCodec.encodeChecked (kindProgram (.bits true 7) .char)).toOption.isSome),
+   errorIs "a width that no type of the carrier has"
+     (withTableMember b40 "enums" "compatibleWidth" (some (.num 20))) "json.decode" "no 20-bit integer type is carried by \"ulong\"",
+   errorIs "a standard width"
+     (withTableMember b40 "strings" "elemWidth" (some (.num 8))) "json.decode" "no 8-bit integer type is carried by \"schar\""]
+
 /-! ## Diagnostics -/
 
 def diagnostics : List TestCase :=
@@ -892,6 +961,7 @@ def diagnostics : List TestCase :=
 
 def suites : List (String × List TestCase) :=
   [("JSON printer", printing), ("JSON parser", parsing), ("JSON limits", limits),
-   ("AST JSON encoding", ast), ("JSON diagnostics", diagnostics)]
+   ("AST JSON encoding", ast), ("AST JSON integer kinds", intKinds),
+   ("JSON diagnostics", diagnostics)]
 
 end LeanCFrontendTests.JsonTests

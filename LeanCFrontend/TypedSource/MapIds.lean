@@ -121,7 +121,7 @@ partial def node (m : IdMap) : ExprNode → ExprNode
   | .ptrIncDec pre inc a sz => .ptrIncDec pre inc (m.expr a) sz
   | .vmPtrCompoundAssign a i sz sub => .vmPtrCompoundAssign (m.expr a) (m.expr i) (m.expr sz) sub
   | .vmPtrIncDec pre inc a sz => .vmPtrIncDec pre inc (m.expr a) (m.expr sz)
-  | .call f as ft => .call (m.expr f) (as.map m.expr) (m.fun ft)
+  | .call f as ft g => .call (m.expr f) (as.map m.expr) (m.fun ft) g
   | .builtin b as n fa => .builtin b (as.map m.expr) n fa
   | .vaArg e => .vaArg (m.expr e)
   | .compoundLit n i => .compoundLit n (m.init i)

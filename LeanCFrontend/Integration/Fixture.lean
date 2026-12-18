@@ -79,7 +79,7 @@ def dbl (bits : BitVec 64) (l : SrcPos) : Expr := rv (.floatConst (.binary64 bit
 `(`, where the call is, and `fnAt` that of the function's name. -/
 def call (sym : String) (ft : FunType) (args : Array Expr) (fnAt at_ : SrcPos) : Expr :=
   let callee := conv .functionDecay (ptrT (q (.function ft))) (glob sym (q (.function ft)) fnAt)
-  rv (.call callee args ft) ft.ret at_
+  rv (.call callee args ft false) ft.ret at_
 
 /-- The parameter `name` of type `t`, declared at `l`. -/
 def param (name : String) (t : QualType) (align : Nat) (l : SrcPos) : Param :=

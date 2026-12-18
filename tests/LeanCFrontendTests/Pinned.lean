@@ -658,7 +658,40 @@ def inline : List TestCase :=
        let xs := (a ++ b).toList.map fun d => d.id ++ ": " ++ d.message
        return (expectDiag xs "pinned.equivalence" "internal error: elaborateBytes on the recorded environment of 'src/u.c' gives another program").orElse fun _ =>
          expectDiag xs "pinned.equivalence" "internal error: elaborateBytes on the recorded environment of 'src/main.c' fails"
-     | _, _ => return some "the check accepts a recorded environment that does not reproduce the run"]
+     | _, _ => return some "the check accepts a recorded environment that does not reproduce the run",
+   -- #276: the encoding wrote an enum's compatible type and a string's
+   -- element type by their carrier's name, so that a `bits` kind of
+   -- another width compared equal.
+   checkEq "programs that differ only in the width of an enum's compatible type or a string's element type differ"
+     (match elaborate (Env.x86_64LinuxGlibc #[]) "enum E { A = 0x100000000 }; const char *s = \"x\";" with
+      | .ok a =>
+        let p := a.program
+        let en (k : IntKind) : Ast.Program := { p with enums := p.enums.map ({ · with compatible := k }) }
+        let st (k : IntKind) : Ast.Program := { p with strings := p.strings.map ({ · with elem := k }) }
+        [p.enums.map (·.compatible) == #[.ulong], p.strings.size == 1, sameProgram p p,
+         !sameProgram p (en (.bits false 40)), !sameProgram (en (.bits false 40)) (en (.bits false 41)),
+         sameProgram (en (.bits false 40)) (en (.bits false 40)),
+         !sameProgram (st (.bits true 7)) (st (.bits true 6)),
+         !sameElaborated a { a with program := en (.bits false 40) },
+         -- Builtin types without a C spelling, which the encoding cannot tell apart.
+         let bi (k : IntKind) : Ast.Program :=
+           { p with builtins := #[{ name := "__b", params := #[.typed (.int k)], result := .common }] }
+         !sameProgram (bi (.bits false 40)) (bi (.bits false 41)) && sameProgram (bi (.bits false 40)) (bi (.bits false 40))]
+      | .error _ => [])
+     (List.replicate 9 true),
+   ioCheck "the equivalence check fails on a run whose enum's compatible type differs only in its width" do
+     let l ← loadM (← tree mainFiles)
+     let .ok r ← runInline l "src/u.c" "enum E : unsigned long { A };\n".toUTF8 | return some "no run"
+     let .ok e := r.result | return some "not elaborated"
+     if (e.program.enums.map (·.compatible)) != #[.ulong] then return some "not one enum of unsigned long"
+     -- The recorded result has the type of a 40-bit bit-field, whose
+     -- carrier is `unsigned long`: `elaborateBytes` does not reproduce it.
+     let p := { e.program with enums := e.program.enums.map ({ · with compatible := .bits false 40 }) }
+     match ← checkRun { r with result := .ok { e with program := p } } "rec.json" "update" (some r.record) with
+     | .error ds =>
+       return expectDiag (ds.toList.map fun d => d.id ++ ": " ++ d.message) "pinned.equivalence"
+         "internal error: elaborateBytes on the recorded environment of 'src/u.c' gives another program"
+     | .ok _ => return some "the check accepts a program of another width"]
 
 def cleanup : TestCase :=
   ioCheck "the temporary directories are removed" do

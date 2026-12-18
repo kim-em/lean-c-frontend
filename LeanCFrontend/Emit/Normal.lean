@@ -753,7 +753,9 @@ partial def px (e : Expr) : B String := do
   | .vmPtrIncDec pre inc l n =>
     return s!"(vmptr{if pre then "pre" else "post"}{if inc then "++" else "--"} {← px l} {← px n})"
   | .vlaBoundExpr b x r => return s!"(vla-bound {← localName b} {← px x} {← px r})"
-  | .call f args ft =>
+  -- `generated` is erased, as `--emit=c` does not write it (docs/AST.md,
+  -- *Calls the lowering generates*).
+  | .call f args ft _ =>
     let args := callArgs c.p f args ft
     let f' := match f.node with
       | .conv .functionDecay g _ _ => g

@@ -825,6 +825,45 @@ requirement `hardwarefloat`).
   and changes of meaning, is now made in place in version 1, and is
   listed here with the commit it starts at. Regenerate JSON documents
   with the commit you pin (docs/AST.md, *Versioning*).
+- **Generated libatomic calls are flagged** (#228, decision 58; in place
+  in version 1, from the commit that fixes #228; docs/AST.md, *Calls the
+  lowering generates*). Breaking: `ExprNode.call` (and the typed source
+  tree's `TypedSource.ExprNode.call`) has a new required last field
+  `generated : Bool`, with no default, so every match on `.call` needs one
+  more argument. It is true exactly for the calls of `__atomic_load`,
+  `__atomic_store`, `__atomic_exchange` and `__atomic_compare_exchange`
+  that the lowering of an atomic operation makes (`Ast.generatedHelpers`);
+  a call the program writes, even of the same symbol through an `asm`
+  label, is false. New: `Program.helperSites` (`Ast.HelperSite`: the
+  function's symbol, the helper and the call's position; the bodies of
+  `functions` and `sharedFunctions`). JSON: the
+  optional `"generated":true` on a `call` node, in both encodings, omitted
+  when false, so older documents decode as before and the output of a
+  program without such calls is unchanged. `WellTyped` change: a generated
+  call must be a direct call of one of the four helpers (or of one as the
+  linker renames an internal symbol, `h@N`; through a pointer conversion
+  only from a declaration without a prototype) with that helper's type
+  (`ExprWT.call`'s new premise `GeneratedCallOK`); the condition is
+  also the `Bool` `Check.generatedCallOK`. `--emit=c` erases the flag (and
+  so does the normalisation of *Idempotence*). The interpreter treats a
+  flagged call as any other.
+- **The widths of `bits` integer kinds outside the type table are
+  encoded** (#276; in place in version 1, from the commit that fixes #276;
+  docs/AST.md, *Types* and *The tables*). New optional JSON members
+  `EnumInfo`'s `"compatibleWidth":N` and `StringData`'s `"elemWidth":N`,
+  after `compatible` and `elem`, written only when the kind is
+  `IntKind.bits` (whose name the encoder writes as its carrier's, as in
+  the type table's `width`). Before, such a kind decoded as its carrier
+  (`.bits false 40` as `.ulong`), so two programs could have the same
+  encoding, and `Pinned.sameProgram`, `sameElaborated` and
+  `Pinned.checked` could accept an elaboration that differed only in such
+  a width; they now report `pinned.equivalence`. `sameProgram` also
+  compares the embedder builtins with `BEq`, as their encoding spells no
+  `bits` type. `encodeChecked` (and `--emit=json`, as
+  `internal.json-width`) refuses a `bits` kind of a width the decoder
+  refuses, which a program built in Lean may have. Documents written
+  before decode as before; no output
+  changes for a program without such a kind. No `WellTyped` change.
 - **Block-scope scope ends and per-member alignment specifiers** (#117;
   in place in version 1, from the commit that fixes #117; docs/AST.md,
   *Objects* and *The composite table*). New: `DeclLoc.scopeStart` and

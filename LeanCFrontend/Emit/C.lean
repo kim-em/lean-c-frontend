@@ -1776,7 +1776,9 @@ partial def peNode (e : Expr) : M (String × Bool) := do
     let op := if inc then "++" else "--"
     let l := (← pe l).1
     wrap (if pre then op ++ l else l ++ op)
-  | .call f args ft =>
+  -- `generated` is not written: the output's calls are the program's own
+  -- (docs/AST.md, *Calls the lowering generates*).
+  | .call f args ft _ =>
     let as ← (callArgs c f args ft).toList.mapM fun a => return (← pe a).1
     -- A direct call names the function, whatever its printed type.
     let callee ← match f.node with
@@ -4091,7 +4093,7 @@ partial def constStringsE (acc : Std.HashSet String) (e : Expr) : Std.HashSet St
     constStringsE (constStringsE acc a) b
   | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b | .vmPtrCompoundAssign x a b _ =>
     constStringsE (constStringsE (constStringsE acc x) a) b
-  | .call f args _ => args.foldl constStringsE (constStringsE acc f)
+  | .call f args _ _ => args.foldl constStringsE (constStringsE acc f)
   | .builtin _ args _ _ => args.foldl constStringsE acc
   | .compoundLit _ steps => steps.foldl constStringsI acc
   | .stmtExpr _ body v =>

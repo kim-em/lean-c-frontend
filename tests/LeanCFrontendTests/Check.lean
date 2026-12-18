@@ -346,10 +346,10 @@ def printfFn : Expr :=
   e (.conv .functionDecay (lv (.var (.global "printf")) (ty (.function printfT))) false false) (ptr (ty (.function printfT)))
 
 /-- `void h(char c) { printf("%d", c); }` with the given arguments. -/
-def callP (args : Array Expr) (ft : FunType := printfT) : Program :=
+def callP (args : Array Expr) (ft : FunType := printfT) (generated := false) : Program :=
   prog #[fn "printf" printfT,
          fn "h" (.mk voidT [charT] false true) #[param "c" charT] #[]
-           (some (.block #[] #[.expr (e (.call printfFn args ft) intT), .ret none]))]
+           (some (.block #[] #[.expr (e (.call printfFn args ft generated) intT), .ret none]))]
     #[] #[] #[fmt]
 
 def promotedC : Expr := e (.conv .defaultArgPromotion (rd (local_ "c" charT)) false false) intT
@@ -357,6 +357,8 @@ def promotedC : Expr := e (.conv .defaultArgPromotion (rd (local_ "c" charT)) fa
 def callTests : List TestCase :=
   [pass "printf(\"%d\", c)" (callP #[fmtArg, promotedC]),
    reject "variadic argument not promoted" (callP #[fmtArg, rd (local_ "c" charT)]),
+   reject "a generated call of a function that is not a libatomic helper (#228)"
+     (callP #[fmtArg, promotedC] (generated := true)),
    reject "a void variadic argument" (callP #[fmtArg, e (.conv .toVoid (ic 0) false false) voidT]),
    reject "too few arguments" (callP #[]),
    reject "argument of the wrong type" (callP #[promotedC, promotedC]),
@@ -364,7 +366,7 @@ def callTests : List TestCase :=
      (callP #[fmtArg, promotedC] (.mk intT [ptr constCharT] false true)),
    reject "call of an undeclared symbol"
      (prog #[fn "h" (.mk voidT [charT] false true) #[param "c" charT] #[]
-       (some (.block #[] #[.expr (e (.call printfFn #[fmtArg] printfT) intT), .ret none]))] #[] #[] #[fmt])]
+       (some (.block #[] #[.expr (e (.call printfFn #[fmtArg] printfT false) intT), .ret none]))] #[] #[] #[fmt])]
 
 /-! ## Bit-field promotion by width (6.3.1.1p2, as GCC) -/
 
@@ -398,7 +400,7 @@ def onB (ss : Array Stmt) : Program :=
     #[] #[bitB] #[fmt]
 
 /-- `printf("%d", arg);` -/
-def printArg (arg : Expr) : Stmt := .expr (e (.call printfFn #[fmtArg, arg] printfT) intT)
+def printArg (arg : Expr) : Stmt := .expr (e (.call printfFn #[fmtArg, arg] printfT false) intT)
 def promoteArg (x : Expr) (q : QualType) : Stmt := printArg (e (.conv .defaultArgPromotion (rd x) false false) q)
 def exprS (n : ExprNode) (q : QualType) : Stmt := .expr (e n q)
 
@@ -407,7 +409,7 @@ the read of the bit-field of the rvalue promoted to `q`. -/
 def rvalueBitField (q : QualType) (k : ArithKind) : Program :=
   let mk : FunType := .mk bT [] false true
   let call := e (.call (e (.conv .functionDecay (lv (.var (.global "make")) (ty (.function mk))) false false)
-    (ptr (ty (.function mk)))) #[] mk) bT
+    (ptr (ty (.function mk)))) #[] mk false) bT
   let rd := e (.bitField call 0 0) uintT
   prog #[fn "make" mk,
          fn "h" (.mk q [] false true) #[] #[]
@@ -875,7 +877,7 @@ def tuCall (c : Composite) (argT : QualType := ptr intT) (k : ConvKind := .toTra
     (fc : Bool := false) : Program :=
   prog #[fn "g" gT,
          fn "f" (.mk voidT [argT] false true) #[param "x" argT] #[]
-           (some (.block #[] #[.expr (e (.call gFn #[e (.conv k (rd (local_ "x" argT)) fc false) tuT] gT) voidT),
+           (some (.block #[] #[.expr (e (.call gFn #[e (.conv k (rd (local_ "x" argT)) fc false) tuT] gT false) voidT),
              .ret none]))]
     #[] #[c]
 /-- `f` with the body `stmts`, its parameter `x : int *`, and `g` of type `gt`. -/
@@ -909,13 +911,13 @@ def transparentTests : List TestCase :=
      (tuBody gT voidT #[.expr tuX, .ret none]),
    reject "toTransparentUnion as a variadic argument"
      (let gt : FunType := .mk voidT [intT] true true
-      tuBody gt voidT #[.expr (e (.call (gFnOf gt) #[ic 1, tuX] gt) voidT), .ret none]),
+      tuBody gt voidT #[.expr (e (.call (gFnOf gt) #[ic 1, tuX] gt false) voidT), .ret none]),
    reject "toTransparentUnion as an argument of an unprototyped callee"
      (let gt : FunType := .mk voidT [] false false
-      tuBody gt voidT #[.expr (e (.call (gFnOf gt) #[tuX] gt) voidT), .ret none]),
+      tuBody gt voidT #[.expr (e (.call (gFnOf gt) #[tuX] gt false) voidT), .ret none]),
    pass "toTransparentUnion for an _Atomic(U) parameter"
      (let gt : FunType := .mk voidT [ty (.atomic (.composite 0) 8 8)] false true
-      tuBody gt voidT #[.expr (e (.call (gFnOf gt) #[tuX] gt) voidT), .ret none]),
+      tuBody gt voidT #[.expr (e (.call (gFnOf gt) #[tuX] gt false) voidT), .ret none]),
    pass "an unsigned char for a bit-field member of width 8" (tuCall (tuLong bf8) ucharT),
    reject "an unsigned int for a bit-field member of width 8" (tuCall (tuLong bf8) uintT),
    pass "an int for an _Atomic(int) member"

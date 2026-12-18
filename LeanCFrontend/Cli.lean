@@ -609,6 +609,7 @@ def main (args : List String) : IO UInt32 := do
       return ← exitKeeping (text, toks, tu, t, out, origins, diags)
     | .error e =>
       let code := if e.startsWith Ast.JsonCodec.badFloatPrefix then "internal.json-float"
+        else if e.startsWith Ast.JsonCodec.badWidthPrefix then "internal.json-width"
         else "unsupported.json-depth"
       printDiagnostics cfg #[Diagnostic.error code s!"{displayName file}: {e}"]
       return 1
@@ -651,6 +652,7 @@ def main (args : List String) : IO UInt32 := do
         -- A floating constant whose format is not its type's comes only
         -- from an elaborator bug (the checker rejects it).
         let code := if e.startsWith Ast.JsonCodec.badFloatPrefix then "internal.json-float"
+          else if e.startsWith Ast.JsonCodec.badWidthPrefix then "internal.json-width"
           else "unsupported.json-depth"
         printDiagnostics cfg #[Diagnostic.error code s!"{displayName file}: {e}"]
         return 1
