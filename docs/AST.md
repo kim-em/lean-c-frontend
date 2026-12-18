@@ -1327,7 +1327,7 @@ left:
   operand size` node, whose `size` is that expression (6.5.3.4p2),
   evaluated at run time, and `operand` the type (*Operators*); the operand of `sizeof expr` is
   evaluated (as `(void)` in a comma before the size) unless it is a named
-  object, or `*(0 ? x : 0)`, `(*(0 ? x : 0))[0]` and so on, a null
+  object, or `*(0 ? x : 0)`, `(*(0 ? x : 0))[0]`, `(*(*(0 ? x : 0)))` and so on, a null
   pointer constant a conditional with a constant condition selects, whose
   evaluation reads nothing (the `--emit=c` output's form of a dimension
   behind a pointer, *The C output*). `*p` for a named pointer `p` is
@@ -3718,8 +3718,12 @@ the layouts are those of the original.
 - A definition's variably modified parameter is printed with its bounds'
   expressions in the declarator, `int (*a)[(n)]`; in them, a bound of an
   earlier parameter is that parameter's dimension through a null pointer,
-  `sizeof (*(0 ? p : 0)) / sizeof (*(0 ? p : 0))[0]` (or `sizeof (*(0 ? p
-  : 0))` for an element size), which reads nothing. A bound the parameter
+  `sizeof (*(0 ? p : 0)) / sizeof (*(*(0 ? p : 0)))` (or `sizeof (*(0 ? p
+  : 0))` for an element size), which reads nothing; the element is `*D`,
+  not `D[0]`, whose subscript `sizeof` would evaluate, as arithmetic on a
+  null pointer, when it is a variable length array (#219 review). A
+  dimension through an array is reached so too, `(*(*(0 ? p : 0)))` for
+  `(*p)[0]`. A bound the parameter
   shares with an earlier one (`__typeof__ (*p) *q`) is not printed by its
   size expression again: the array type with it is printed as
   `__typeof__` of a designator of the earlier parameter's dimension
@@ -3780,7 +3784,7 @@ the layouts are those of the original.
   definition's body may not refer to one). Otherwise, when the body refers to
   its bounds, the declarator names the incoming parameter `a_in`, and the
   body sets each bound from the incoming type, `__vla_bound_N = sizeof
-  (*(0 ? a_in : 0)) / sizeof (*(0 ? a_in : 0))[0];`, which does not read
+  (*(0 ? a_in : 0)) / sizeof (*(*(0 ? a_in : 0)));`, which does not read
   `a_in` (C evaluated the expression once, on
   entry), then declares `T a = a_in;`; for elements of size 0, whose
   dimension that is 0 / 0, it sets the bound from its size expression

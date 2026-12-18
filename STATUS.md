@@ -1511,10 +1511,13 @@ requirement `hardwarefloat`).
   now read `p` before its initialisation, which the interpreter reports
   as `ub indeterminate-read` (docs/INTERP.md); `sizeof (int[n])` reads
   nothing. `--emit=c` now prints every dimension of a parameter through
-  a null pointer, `sizeof (*(0 ? a_in : 0)) / sizeof (*(0 ? a_in :
-  0))[0]` (was `sizeof (*a_in) / sizeof (*a_in)[0]` for a pointer that
-  is not atomic), so its output adds no reads; it is still a fixed point
-  (docs/AST.md, *Variably modified types* and *The C output*).
+  a null pointer, `sizeof (*(0 ? a_in : 0)) / sizeof (*(*(0 ? a_in :
+  0)))` (was `sizeof (*a_in) / sizeof (*a_in)[0]` for a pointer that is
+  not atomic), so its output adds no reads, and an element or a dimension
+  through an array as `*D`, not `D[0]` (whose subscript, evaluated when
+  `D[0]` is a variable length array, was arithmetic on a null pointer);
+  it is still a fixed point (docs/AST.md, *Variably modified types* and
+  *The C output*).
 - **A `typeof` operand designated through null pointers is not
   evaluated** (#164; in place in version 1, from the commit that fixes
   #164's review; no new constructor or member). An operand of

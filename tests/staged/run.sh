@@ -75,16 +75,19 @@ esac
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 export BIN
-one() {  # one FILE [FLAG...]: its relative path and hash
+invoke() {  # invoke FILE [FLAG...]: the frontend on FILE, with its exit status
   local f=$1 std flags=(); shift
   std=$(head -1 "$f" | grep -o -- '-std=[a-z0-9]*' | head -1 | sed 's/-std=//')
   case $f in */ldbl64/*) flags+=(-mlong-double-64) ;; esac
-  local out
-  out=$(cd "$(dirname "$f")" && { timeout 120 "$BIN" -std="${std:-gnu17}" "${flags[@]}" "$@" --cpp=internal --emit=json \
-      --diagnostics=json "$(basename "$f")" 2>&1; echo "exit $?"; } | sha256sum | cut -c1-64)
+  (cd "$(dirname "$f")" && timeout 120 "$BIN" -std="${std:-gnu17}" "${flags[@]}" "$@" --cpp=internal --emit=json \
+      --diagnostics=json "$(basename "$f")")
+}
+one() {  # one FILE [FLAG...]: its relative path and hash
+  local f=$1 out; shift
+  out=$({ invoke "$f" "$@" 2>&1; echo "exit $?"; } | sha256sum | cut -c1-64)
   echo "${f#"$ROOT"/} $out"
 }
-export -f one
+export -f invoke one
 export ROOT
 AARCH64_CC="${AARCH64_CC:-aarch64-linux-gnu-gcc}"
 
@@ -106,22 +109,43 @@ compare() {
   echo "$name: $n files compared, $(echo -n "$diffs" | grep -c . ) different, $new newer than the oracle"
 }
 
-# rerecord ORACLE NOW: replaces the entries of ORACLE named in PICK by
-# those of NOW (every name must be in both), and adds `# NOTE` to the
-# header after its comment lines.
+# rerecord ORACLE FLAG...: re-records the entries of ORACLE named in PICK
+# (each once, however it is spelt) with the built frontend and FLAG..., and
+# adds `# NOTE` to the header after its comment lines. Nothing is replaced
+# unless every file exists, is recorded, and the frontend ran on it to an
+# end, with or without diagnostics (exit 0 or 1: not a launch failure, a
+# timeout or a crash), and the merged oracle keeps every entry once, in
+# bytewise order.
 rerecord() {
-  local oracle=$1 now=$2 name
+  local oracle=$1 name st n; shift
+  export LC_ALL=C
+  local -A seen=()
   : > "$work/pick"
   for name in "${PICK[@]}"; do
-    name=${name#"$ROOT"/}
-    grep -q "^$name " "$oracle" || { echo "run.sh --$mode: $name is not in $oracle" >&2; exit 2; }
-    grep "^$name " "$now" >> "$work/pick" || { echo "run.sh --$mode: $name was not hashed" >&2; exit 2; }
+    name=${name#"$ROOT"/}; name=${name#./}
+    [ -n "${seen[$name]:-}" ] && continue
+    seen[$name]=1
+    [ -f "$ROOT/$name" ] || { echo "FAIL run.sh --$mode: no file $name" >&2; exit 2; }
+    grep -q "^$name " "$oracle" || { echo "FAIL run.sh --$mode: $name is not in $(basename "$oracle")" >&2; exit 2; }
+    invoke "$ROOT/$name" "$@" > /dev/null 2>&1; st=$?
+    case $st in
+      0|1) ;;
+      *) echo "FAIL run.sh --$mode: $name: the frontend exited $st (a launch failure, a timeout or a crash)" >&2; exit 2 ;;
+    esac
+    one "$ROOT/$name" "$@" >> "$work/pick"
   done
-  sort -o "$work/pick" "$work/pick"
-  { grep '^#' "$oracle"; echo "# $NOTE"
-    join -a1 <(grep -v '^#' "$oracle") "$work/pick" | awk 'NF == 3 { print $1, $3; next } { print }'
-  } > "$work/oracle"
-  mv "$work/oracle" "$oracle"
+  sort -o "$work/pick" "$work/pick" || exit 2
+  grep -v '^#' "$oracle" > "$work/entries"
+  sort -c "$work/entries" 2> /dev/null || { echo "FAIL run.sh --$mode: $(basename "$oracle") is not in bytewise order" >&2; exit 2; }
+  join -a1 "$work/entries" "$work/pick" > "$work/joined" || { echo "FAIL run.sh --$mode: merging failed" >&2; exit 2; }
+  awk 'NF == 3 { print $1, $3; next } { print }' "$work/joined" > "$work/merged" || exit 2
+  # (Every entry once, and those picked with their new hashes.)
+  n=$(wc -l < "$work/entries")
+  [ "$(wc -l < "$work/merged")" = "$n" ] && [ "$(cut -d' ' -f1 "$work/merged" | sort -u | wc -l)" = "$n" ] &&
+    [ -z "$(comm -23 "$work/pick" "$work/merged")" ] ||
+    { echo "FAIL run.sh --$mode: the merged oracle lost or repeated entries" >&2; exit 2; }
+  { grep '^#' "$oracle"; echo "# $NOTE"; cat "$work/merged"; } > "$work/oracle" &&
+    mv "$work/oracle" "$oracle" || { echo "FAIL run.sh --$mode: $(basename "$oracle") not replaced" >&2; exit 2; }
   echo "oracle: $(wc -l < "$work/pick") entries of $(basename "$oracle") re-recorded"
 }
 
@@ -208,15 +232,21 @@ if [ $mode = update ]; then
   { echo "# recorded by lean-cfront built at $REV, before the split; path sha256"; cat "$work/now"; } > "$ORACLE"
   echo "oracle: $(wc -l < "$work/now") files recorded"; exit 0
 fi
+# The cross compiler the second target's oracle was recorded with.
+recorded_cross() {
+  head -1 "$ORACLE64" | sed -n -E 's/^# recorded by lean-cfront built at [0-9a-f]+, before the split, with --target=aarch64-linux; (cross: .+); path sha256$/\1/p'
+}
 if [ $mode = rerecord ]; then
-  for f in "${PICK[@]}"; do one "$ROOT/${f#"$ROOT"/}"; done | sort > "$work/now"
-  rerecord "$ORACLE" "$work/now"; exit 0
+  rerecord "$ORACLE"; exit 0
 fi
 if [ $mode = rerecord-aarch64 ]; then
   command -v "$AARCH64_CC" > /dev/null || { echo "FAIL no cross compiler $AARCH64_CC (AARCH64_CC)"; exit 1; }
+  rec64=$(recorded_cross)
+  [ -n "$rec64" ] || { echo "FAIL aarch64-linux: the first line of $ORACLE64 is not the recording header"; exit 1; }
+  [ "$rec64" = "$(cross)" ] ||
+    { echo "FAIL aarch64-linux: recorded with another cross compiler ($rec64; this is $(cross)): not re-recorded"; exit 1; }
   export AARCH64_CC
-  for f in "${PICK[@]}"; do one64 "$ROOT/${f#"$ROOT"/}"; done | sort > "$work/now64"
-  rerecord "$ORACLE64" "$work/now64"; exit 0
+  rerecord "$ORACLE64" --target=aarch64-linux --cc="$AARCH64_CC"; exit 0
 fi
 if [ $mode = update-aarch64 ]; then
   command -v "$AARCH64_CC" > /dev/null || { echo "FAIL no cross compiler $AARCH64_CC (AARCH64_CC)"; exit 1; }

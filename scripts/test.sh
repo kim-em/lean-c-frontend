@@ -78,6 +78,7 @@ run "floating literals against strtof and strtod" tests/floatlit/run.sh
 run "elaboration profiles" tests/profile/run.sh
 full "reconstruction (source fidelity)" tests/reconstruct/run.sh
 full "--emit=c round trips" tests/emitc/run.sh
+run "--emit=c under the sanitizers" tests/emitc/ubsan.sh
 run "interpreter" tests/interp/run.sh
 run "host floating-point environment" tests/interp/host-fenv.sh
 run "exact operations on NaNs against GCC" tests/interp/exact-nan.sh
@@ -89,6 +90,7 @@ run "64-bit long double (x86_64-linux-ldbl64)" tests/ldbl64/run.sh
 full "binary128 long double (aarch64-linux)" tests/ldbl128/run.sh
 run "JSON interface" tests/json/run.sh
 run "staged elaboration against the pre-split oracle" tests/staged/run.sh
+run "staged oracle re-recording" tests/staged/rerecord.sh
 run "Clang's elementwise builtins" tests/elementwise/run.sh
 full "real code" tests/realcode/run.sh
 full "musl and libc-test" tests/realcode/musl.sh

@@ -201,7 +201,7 @@ mutual
 (`docs/AST.md`), because its evaluation would read nothing: a named object
 (`sizeof a`), or one reached by `*` and subscripts by zero from a null
 pointer constant that a conditional with a constant condition selects
-(`*(0 ? p : 0)`, `(*(0 ? *p : 0))[0]`, which `--emit=c` prints for the
+(`*(0 ? p : 0)`, `(*(*(0 ? p : 0)))`, which `--emit=c` prints for the
 dimensions it recomputes, #182). Every other operand is evaluated (C17
 6.5.3.4p2), the read of a named pointer included: `sizeof *p` reads `p`
 (decision 55, #219; before, only a `volatile` pointer's read was kept,

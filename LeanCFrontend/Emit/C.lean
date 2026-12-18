@@ -2877,15 +2877,19 @@ def functionDeclLine (f : FunctionDecl) (unproto : Bool := false) : M String := 
     asmLabel f.name f.symbol ++ attrList attrs ++ ";"
 
 /-- The value of bound `b` of the type `t` of object `x`, as C computes
-it from `x`'s type: `sizeof (D) / sizeof ((D)[0])` for the dimension `D`
-it bounds (`dimDesignator`, through null pointers). -/
+it from `x`'s type: `sizeof (D) / sizeof (*D)` for the dimension `D` it
+bounds (`dimDesignator`, through null pointers). The element is `*D`, not
+`D[0]`: when it is a variable length array, `sizeof` evaluates its
+operand, and the subscript would be arithmetic on a null pointer (which
+Clang's sanitizer reports), where `*D` only designates (#219 review). -/
 partial def dimOf (t : CType) (b : String) (x : String) (arg? : Option (QualType → String) := none) :
     Option String :=
-  (dimDesignator t b x arg?).map fun d => s!"sizeof {d} / sizeof {d}[0]"
+  (dimDesignator t b x arg?).map fun d => s!"sizeof {d} / sizeof (*{d})"
 where
   /-- The dimension bound `b` is the length of, designated through null
   pointers only: `*(0 ? x : 0)` for `*x`, `*(0 ? *(0 ? x : 0) : 0)` for
-  `**x`, `(*(0 ? x : 0))[0]` for `(*x)[0]`. The elaborator does not
+  `**x`, `(*(*(0 ? x : 0)))` for `(*x)[0]` (through an array, its first
+  element as `*D`, without a subscript). The elaborator does not
   evaluate such a `sizeof` operand (`Elab.trivialSizeofOperand`), so the
   output reads nothing that the original did not: not `x` itself, whose
   read `sizeof (*x)` would evaluate (decision 55, #219), nor a pointer `x`
@@ -2913,12 +2917,13 @@ where
         dimDesignator ret.ty b (x ++ "(" ++ ", ".intercalate args ++ ")") arg?
     | .array e n =>
       if n == .variable b then some x
-      else dimDesignator e.ty b (x ++ "[0]") arg?
+      else dimDesignator e.ty b ("(*" ++ x ++ ")") arg?
     | _ => none
 
 /-- The array type with bound `b` in the type `t` of an object `x`, and
 a designator of an lvalue of that type that reads nothing: `*(0 ? x : 0)`
-through each pointer, `(D)[0]` through each array (the elaborator
+through each pointer, `(*D)` through each array, which does no pointer
+arithmetic (the elaborator
 evaluates neither `__typeof__` operand, `Elab.VLA.nullDesignator`).
 `none` behind a function type. -/
 partial def sharedDesignator (t : CType) (b : String) (x : String) : Option (CType × String) :=
@@ -2926,7 +2931,7 @@ partial def sharedDesignator (t : CType) (b : String) (x : String) : Option (CTy
   | .pointer q | .atomic (.pointer q) _ _ => sharedDesignator q.ty b ("(*(0 ? " ++ x ++ " : 0))")
   | .array e n =>
     if n == .variable b then some (t, x)
-    else sharedDesignator e.ty b (x ++ "[0]")
+    else sharedDesignator e.ty b ("(*" ++ x ++ ")")
   | _ => none
 
 /-- Whether objects of type `t` have size 0 (a GNU zero-length array, or
@@ -3223,7 +3228,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
         if !owner.contains bn then owner := owner.insert bn k
     let mut entry : Std.HashMap String (Nat × Expr) := {}
     -- Bounds set from a parameter's dimension (`sizeof (*(0 ? p : 0)) /
-    -- sizeof (*(0 ? p : 0))[0]`, as printed below), by their parameter bound.
+    -- sizeof (*(*(0 ? p : 0)))`, as printed below), by their parameter bound.
     let mut quotient : Std.HashMap String String := {}
     let mut skip : Std.HashSet Nat := {}
     for h : i in [0:topBody.size] do
