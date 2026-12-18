@@ -721,6 +721,13 @@ Not yet complete, and what remains for each:
   for such results. Documented in
   `docs/INTERP.md`, *Free floating results*; tests in
   `tests/interp/floating`.
+- The host's floating-point environment (#128): the binary32 and binary64
+  arithmetic is `lean-hardware-float`'s integer implementation, never the
+  host FPU, so results do not depend on the host's rounding mode or
+  flush-to-zero controls (`LeanCFrontend/Float/Host.lean`). Documented in
+  `docs/INTERP.md`, *The host's floating-point environment*; tested by
+  `tests/interp/host-fenv.sh` under an `LD_PRELOAD` that sets each other
+  mode, flush to zero and denormals-are-zero.
 - `const.overflow` (a constant expression whose folding overflowed,
   C17 6.6p4) is reported even where the constant comes from a system
   header; other warnings in system headers are still not reported
@@ -1071,6 +1078,17 @@ requirement `hardwarefloat`).
   `neg64_forced`, `fabs32_forced`, `fabs64_forced`, `convertSelf_forced`
   and `unOp_exact_forced` lost their `isFree` or not-signalling
   hypotheses (docs/INTERP.md, *Free floating results*).
+- **The host's floating-point environment** (#128; no AST, JSON or
+  `WellTyped` change, and no change of results in a process started
+  normally). New module `LeanCFrontend.Float.Host` (imported by
+  `LeanCFrontend.Float.CView`): its `@[csimp]` lemmas make the binary32 and
+  binary64 operations of the C views (`X86Float.C.Double.add` … and
+  `AArch64Float.C.Double.add` …) run `lean-hardware-float`'s integer
+  implementation instead of the host's `Float` in every module that
+  imports it, so a process whose rounding mode or flush-to-zero controls
+  were changed gets the model's results (docs/INTERP.md, *The host's
+  floating-point environment*). The unit-test runner takes
+  `--suite NAME` to run one suite.
 - **Tokens and CST nodes carry source spans** (milestone 17, first slice;
   the CST and `Syntax.Token` are not stable interfaces, but the changes
   are listed here). The AST and its JSON are unchanged: `--emit=json`,

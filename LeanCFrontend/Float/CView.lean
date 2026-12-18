@@ -6,6 +6,7 @@ import X86Float
 import AArch64Float
 import LeanCFrontend.Ast.Types
 import LeanCFrontend.Float.X87
+import LeanCFrontend.Float.Host
 
 /-!
 # Floating-point operations

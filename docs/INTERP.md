@@ -765,6 +765,40 @@ operation on it that is not exact counts as free (*Free floating results*:
 C leaves the encoding outside its model). Every NaN result of an operation that is not
 exact is free, as for `double`.
 
+### The host's floating-point environment
+
+In compiled code, `lean-hardware-float` can compute binary32 and binary64
+arithmetic in the default environment (`+ - * /`, `sqrt`, `fma` and the
+conversions from integers) on the host FPU, through Lean core's `Float` and
+`Float32` (its "native path"), behind `@[csimp]` lemmas that prove the
+host's results are the model's bits. Those proofs assume the host rounds to
+nearest and keeps subnormal results and operands. That is the state in
+which Linux starts a process, but the controls belong to the process and
+to each of its threads, not to the frontend: an `LD_PRELOAD` constructor
+calling `fesetround`, a library built with `-ffast-math` (which sets flush
+to zero), or an embedding process with native code changes them, and the
+results would then follow the host's mode while being reported as the
+model's (#128). The controls cannot be read without `@[extern]`, and
+testing them by computing would raise the caller's exception flags, or
+trap where it has enabled inexact traps.
+
+So the frontend never uses the native path: `@[csimp]` lemmas in
+`LeanCFrontend/Float/Host.lean`, which `LeanCFrontend/Float/CView.lean`
+imports, send every C-view operation it calls that has one (on both
+targets) to `lean-hardware-float`'s integer implementation
+(`X86Float.Fast`, `AArch64Float.FastAPI`), which reads no host state. They
+are the library's own lemmas that each C-view operation is the integer
+one, so nothing proved changes. This covers the interpreter and the
+elaborator's constant folding alike; the x87 `long double`, binary128 and
+`FENV_ACCESS` operations never used the host FPU. The cost: the programs
+of the interpreter suite take the same time (the interpreter's own work
+dominates), and a loop of 1.4 million `double` and `float` operations runs
+7% slower than on the native path. `tests/interp/host-fenv.sh` runs a
+program, and the unit suite `host floating-point environment` (known
+answers of every such operation, `fma` included, on both targets), under
+an `LD_PRELOAD` library that sets each other rounding mode, flush to zero
+and (on x86-64) denormals-are-zero, and requires the default results.
+
 ### The floating-point environment
 
 The interpreter models the dynamic rounding mode and the exception flags of
