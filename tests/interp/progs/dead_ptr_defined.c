@@ -7,6 +7,8 @@
 
 struct S { int *p; int v; };
 struct T { int a[2]; };
+typedef union { int *ip; const void *vp; } __attribute__((transparent_union)) TU;
+static int take(TU u) { (void)u; return 1; }
 
 static int *dangle(void) { int x = 3; return &x; }
 static int *keep_static(void) { static int s = 5; return &s; }
@@ -42,6 +44,12 @@ int main(void) {
   (void)(y ? dangle() : 0);
   (void)(y ? dangle() : (const int *)0);
   (void)(dangle(), 0);
+  /* &*e is e, neither operator evaluated: discarded, the value is unused. */
+  (void)&*dangle();
+  /* A union holding a dead pointer, passed whole: its representation. */
+  TU tu;
+  { int x = 1; tu.ip = &x; }
+  printf("union %d\n", take(tu));
   /* A pointer into a temporary, used within its full expression. */
   if (mk().a) printf("temp %d\n", mk().a[1]);
   printf("temp arg %d\n", first(mk().a));

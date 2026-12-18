@@ -12,8 +12,12 @@ usage:
       Python string literal), GCC's result must be one of them, and the
       interpreter's observations must be exactly those results when its
       exploration is complete, and some of them otherwise.
-  compare.py ub RUN_OUTPUT REASON
-      PASS iff every observation is `ub REASON`.
+  compare.py ub RUN_OUTPUT REASON [N...]
+      PASS iff every observation is `ub REASON`. With exit statuses N, for
+      a program undefined in some orders of evaluation only: every
+      observation is `ub REASON` or `exit N` for one of them, some
+      observation is `ub REASON`, and a complete exploration finds each
+      `exit N` too.
   compare.py unsupported RUN_OUTPUT WHAT
       PASS iff every observation is `unsupported WHAT`.
   compare.py expect EXPECT STDOUT STATUS
@@ -158,6 +162,21 @@ def main():
               % (g, gout[:120], summary(obs), obs[0][1][:120]))
         return 1
     expect = sys.argv[3]
+    exits = {"exit %s" % n for n in sys.argv[4:]}
+    if exits:
+        found = {o for o, _ in obs}
+        other = [o for o in found if o not in exits and (kind(o) != mode or word(o, 1) != expect)]
+        if other:
+            print("expected every observation to be '%s %s' or one of %s, got: %s"
+                  % (mode, expect, sorted(exits), summary(obs)))
+            return 1
+        if not any(kind(o) == mode for o in found):
+            print("expected some observation to be '%s %s', got: %s" % (mode, expect, summary(obs)))
+            return 1
+        if complete(data) and not exits <= found:
+            print("complete exploration missed %s: %s" % (sorted(exits - found), summary(obs)))
+            return 1
+        return 0
     for o, _ in obs:
         if kind(o) != mode or word(o, 1) != expect:
             print("expected every observation to be '%s %s', got: %s" % (mode, expect, summary(obs)))

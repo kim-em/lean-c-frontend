@@ -490,10 +490,11 @@ memory (`checkLivePtr`), at:
   (`readLV`, atomic loads included): `{ int x; p = &x; } if (p)` is
   reported at the read of `p`, whatever the read is for, a copy `q = p`
   included. One read is let through: that of the argument of the libc
-  model's `free` when it is a pointer object (`free(p)`, `free((void *)
-  p)`), holding a pointer to freed memory, so that `free` reports the
-  more helpful `double-free` (`freeArg?`); `if (p) free(p)` after a
-  `free(p)` is still `use-after-free`, at the read in the test;
+  model's `free` when it is a pointer object, atomic or not (`free(p)`,
+  `free((void *) p)`), holding a pointer to freed memory, so that `free`
+  reports the more helpful `double-free` (`freeArg?`; the call costs the
+  steps of any other); `if (p) free(p)` after a `free(p)` is still
+  `use-after-free`, at the read in the test;
 - every use of such a value, however it was obtained (the result of a
   call that returned the address of one of its own objects, a statement
   expression's, a pointer into a temporary after its full expression):
@@ -501,11 +502,22 @@ memory (`checkLivePtr`), at:
   `||` and `?:`, and its conversion to `_Bool` (`truthy`); its
   conversion to an integer or to another pointer type (`convert`); an
   equality or relational comparison (`compare`); pointer arithmetic and
-  subtraction (`ptrAddBytes`, `ptrDiff`); passing it as an argument,
-  variadic or not (the call); returning it (the `return` statement,
-  before the temporaries of its full expression end, as a condition's
-  truth value is taken before they do); and storing it, by assignment
-  or initialisation (`writeLV`).
+  subtraction (`ptrAddBytes`, `ptrDiff`), the address arithmetic of an
+  atomic fetch-and-add included; designating an object through it
+  (`*p`, `p->m`, `&p->m`, `p->a` of an array member: `evalLV`), but not
+  `&*p`, which evaluates neither operator (C11 6.5.3.2p3); a call
+  through it (`callPtr`) and `goto *` to it; passing it as an argument,
+  variadic or not, in a transparent union (`toTransparent`), forwarded
+  by `__builtin_va_arg_pack()`, or to `__builtin_memcpy`, with a count
+  of zero too; returning it (the `return` statement, before the
+  temporaries of its full expression end, as a condition's truth value
+  is taken before they do); and storing it, by assignment or
+  initialisation (`writeLV`), or as the desired value of a
+  compare-exchange, which uses it whether or not it is stored. A value
+  of an initialiser list is checked when it is computed, not when the
+  subobjects are written: the store may come then, before a later
+  initialiser's call frees what it points to (6.7.9p23), and `{ p,
+  release() }` has that order.
 
 A value that is not used is not reported: the result of `f()` discarded,
 cast to `void` or the left operand of a comma, and the arm of a
@@ -518,6 +530,26 @@ back as a pointer is then an lvalue conversion as above. A null pointer, an
 address without provenance, and a pointer to a live object or one past
 its end are not affected. The libc model has neither `realloc` nor
 `setjmp`/`longjmp`.
+
+A call can free memory, so a pointer's liveness depends on where its use
+falls among the calls of sibling operands (*Unspecified orders*): in
+`(p != 0) + release()`, where `release` frees what `p` points to, the
+comparison may come before the call (defined, exit 1) or after it
+(undefined), and the exploration finds both. A node that uses a pointer
+value (a comparison, arithmetic, `!` or a conversion of a pointer,
+`ptrEvent`) gives the same value before a call as after it unless the call
+frees memory one of its pointers points to: it is evaluated before the
+first call it is ready for, and the choice whether it came after a call
+instead (then undefined) is made only once a call has freed such memory
+(`evalInterleaved`), so that the exploration has no more runs where no
+call frees anything it uses. (One that makes a pointer of an integer,
+whose provenance depends on what is alive, is placed by a choice before
+each call, as a floating-point environment event is.) The trivial
+operands it waits for (a constant, a read of an automatic object no call
+can reach) are evaluated early for it, their values being the same in any
+order, so that the null pointer of `p != 0` does not hold the comparison
+back past the call. Across tests/interp/progs and tests/emitc/progs the
+exploration makes the same number of runs as without these choices.
 
 lean-verified-c-compiler's semantics (at `dffe33d9b`) agrees on a
 condition and the operands of `!`, `&&`, `||` and `?:` (`truth`:
@@ -724,7 +756,10 @@ expressions of one initialisation (6.7.9p23) — the order is a *choice*.
 - A *trivial* operand has no effect and reads no memory that another
   evaluation could change: a constant, an address computed from constants
   and named objects, or a read of an automatic object whose address is
-  never taken in its function (no called function can reach it).
+  never taken in its function (no called function can reach it). (Of
+  pointer type too: a call may free what it points to, but the value read
+  is the same, and its uses are placed among the calls: *Pointers to dead
+  objects*.)
 - A *pure* function is a defined function whose body (and every function
   it calls directly) touches only its own automatic objects and string
   literals and produces no output. Calls of pure functions can neither
