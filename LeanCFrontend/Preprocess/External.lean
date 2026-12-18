@@ -82,9 +82,12 @@ structure CppEnv where
   predefined macros of this frontend (GCC 15's `__STDC_EMBED_FOUND__`, for
   example): the command line undefines them. -/
   hostOnlyMacros : Array String := #[]
-  /-- The directories of `CPATH` from the frontend's environment. -/
+  /-- The directories of `CPATH` from the frontend's environment, but the
+  directory of the frontend's own headers under any name (`dropOwnDir`). -/
   cpathDirs : Array String := #[]
-  /-- The directories of `C_INCLUDE_PATH` from the frontend's environment. -/
+  /-- The directories of `C_INCLUDE_PATH` from the frontend's environment,
+  but the directory of the frontend's own headers under any name
+  (`dropOwnDir`). -/
   cIncludePathDirs : Array String := #[]
   /-- The directory of the frontend's own headers (`Headers.materialise`);
   empty for none. -/
@@ -135,6 +138,25 @@ current directory. An empty value contributes nothing. -/
 def splitSearchPath (v : String) : Array String :=
   if v.isEmpty then #[] else
   (v.splitOn ":").toArray.map fun d => if d.isEmpty then "." else d
+
+/-- The directories of `dirs` (from `CPATH` or `C_INCLUDE_PATH`) but those
+that are the directory `own` of the frontend's own headers (#288): by real
+path (`realpath`), so a symbolic link to it, a spelling with `..`, the
+directory under its own name, and its real path when its own name has a
+symbolic link in it, are all dropped. The command line passes the
+directory once, under its own name and at its own place (`cppArgs`), so
+that the bundled headers are found there and named by it, as without such
+an entry. A directory that `realpath` does not show to be the same (under
+a bind mount) is kept. -/
+def dropOwnDir (own : String) (dirs : Array String) : IO (Array String) := do
+  let real (p : String) : IO (Option String) := do
+    try
+      if ← System.FilePath.isDir p then return some (← IO.FS.realPath p).toString
+      return none
+    catch _ => return none
+  if own.isEmpty then return dirs
+  let some r ← real own | return dirs
+  dirs.filterM fun d => return (← real d) != some r
 
 /-- The marker that starts each output line of the `-undef` probe. -/
 def probeMarker : String := "__lean_cfront_probe__"
@@ -359,9 +381,9 @@ def probe (opts : Options) : IO (Except String CppEnv) := do
     let kept := parseUndefProbe undefOut
     let hostOnly := (parseDefines hostOnlyOut).filterMap fun (n, _) =>
       if names.contains n then none else some n
-    let cpath := splitSearchPath ((← IO.getEnv "CPATH").getD "")
-    let cip := splitSearchPath ((← IO.getEnv "C_INCLUDE_PATH").getD "")
     let own ← ExceptT.mk Headers.materialise
+    let cpath ← dropOwnDir own (splitSearchPath ((← IO.getEnv "CPATH").getD ""))
+    let cip ← dropOwnDir own (splitSearchPath ((← IO.getEnv "C_INCLUDE_PATH").getD ""))
     return { compiler := cc, version, family, majorVersion, triple, sysroot,
              builtinIncludeDir := builtin, systemIncludeDirs := dirs, nativeMacros := native,
              dialect := opts.dialect, stdFlag, undefKept := kept, hostOnlyMacros := hostOnly,

@@ -627,6 +627,70 @@ def exclusiveHeaderCache : TestCase :=
       finally
         try IO.FS.removeDirAll base catch _ => pure () }
 
+/-- Another name for the directory of the frontend's own headers on the
+search list (#288): a symbolic link to it, before the directory's own entry
+(`C_INCLUDE_PATH`, `CPATH`) or after it (the host's list), a spelling with
+`..`, and the real path when the directory's own name goes through a
+symbolic link. The search list of the built-in preprocessor (`envOf`) has
+the directory once, under its own name and at its own place, and a run
+(`runEnvIO`) finds the bundled headers there, before the host's headers of
+the same names. The probe drops such `CPATH` and `C_INCLUDE_PATH` entries
+for the external preprocessor (`dropOwnDir`). -/
+def headerCacheAliases : TestCase :=
+  { name := "another name for the header cache on the search list (#288)", run := do
+      let base ← IO.FS.createTempDir
+      try
+        let base := (← IO.FS.realPath base).toString
+        let real := s!"{base}/include"
+        let .ok _ ← Headers.materialiseIn real | return some "cannot write the headers"
+        -- The host's headers of the same names: found first, they fail.
+        IO.FS.createDirAll s!"{base}/host"
+        IO.FS.writeFile s!"{base}/host/tgmath.h" "#error host tgmath.h\n"
+        IO.FS.writeFile s!"{base}/host/float.h" "int host_float;\n"
+        IO.FS.writeFile s!"{base}/host/math.h" "int host_math;\n"
+        IO.FS.writeFile s!"{base}/host/complex.h" "int host_complex;\n"
+        IO.FS.createDirAll s!"{base}/cip"
+        let ln (target name : String) : IO Bool := do
+          return (← IO.Process.output { cmd := "ln", args := #["-s", target, s!"{base}/{name}"] }).exitCode == 0
+        unless ← ln real "alias" do return some "ln -s failed"
+        -- A cache directory whose own name has a symbolic link in it.
+        unless ← ln base "up" do return some "ln -s failed"
+        let viaLink := s!"{base}/up/include"
+        let alias := s!"{base}/alias"
+        let host := s!"{base}/host"
+        let cip := s!"{base}/cip"
+        -- (label, own name, CPATH, C_INCLUDE_PATH, host list, expected search list)
+        let cases : List (String × String × Array String × Array String × Array String × Array String) := [
+          ("a link before", real, #[], #[alias], #[host], #[real, host]),
+          ("a link and another directory before", real, #[], #[alias, cip], #[host], #[cip, real, host]),
+          ("the own name, then a link, before", real, #[], #[real, alias], #[host], #[real, host]),
+          ("a link after", real, #[], #[], #[alias, host], #[real, host]),
+          ("a link as CPATH", real, #[alias], #[], #[host], #[real, host]),
+          ("a spelling with ..", real, #[], #[s!"{alias}/../include"], #[host], #[real, host]),
+          ("the real path of a linked name", viaLink, #[], #[real], #[host], #[viaLink, host]),
+          ("a link, for a linked name", viaLink, #[], #[alias, cip], #[host], #[cip, viaLink, host])]
+        for (label, own, cpath, cipDirs, hostDirs, want) in cases do
+          let cenv : ExternalCpp.CppEnv :=
+            { env with systemIncludeDirs := hostDirs, cpathDirs := cpath, cIncludePathDirs := cipDirs,
+                       frontendIncludeDir := own }
+          let e ← InternalCpp.envOf cenv {}
+          let got := e.searchDirs.map (·.path)
+          if got != want then return some s!"{label}: search list {got}, expected {want}"
+          let r ← InternalCpp.runEnvIO e "t.c" (some "#include <tgmath.h>\n#include <float.h>\n".toUTF8)
+          unless r.ok do return some s!"{label}: {r.diagnostics.map (·.message)}"
+          for h in ["tgmath.h", "float.h"] do
+            unless (r.text.splitOn s!"\"{own}/{h}\"").length > 1 do
+              return some s!"{label}: the bundled {h} is not found under '{own}'"
+          unless (r.text.splitOn "host_float").length > 1 do
+            return some s!"{label}: the bundled float.h does not reach the host's"
+          -- The probe's filter, for the external preprocessor's command line.
+          let kept ← ExternalCpp.dropOwnDir own (cpath ++ cipDirs)
+          if kept != (cpath ++ cipDirs).filter (· == cip) then
+            return some s!"{label}: dropOwnDir kept {kept}"
+        return none
+      finally
+        try IO.FS.removeDirAll base catch _ => pure () }
+
 /-- The library path checks the ABI: for a host compiler that adds `-mx32`,
 `probeChecked` gives `cpp.target` and no `CheckedEnv`, and `preprocessFile`
 and `parseFile` take nothing else (see `LeanCFrontendTests.CheckedEnv`). So
@@ -742,7 +806,7 @@ def longDiagnosticLines : TestCase :=
       return if ms < 3000 then none else some s!"took {ms} ms" }
 
 def headerTests : List TestCase :=
-  [concurrentMaterialise, exclusiveHeaderCache, libraryAbiCheck, libraryMismatch, libraryMismatchInternal, limitedStderr,
+  [concurrentMaterialise, exclusiveHeaderCache, headerCacheAliases, libraryAbiCheck, libraryMismatch, libraryMismatchInternal, limitedStderr,
    longDiagnosticLines,
    { name := "unique suffixes differ", run := do
        let a ← Headers.uniqueSuffix

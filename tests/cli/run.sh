@@ -662,6 +662,44 @@ expect tgmath-env 0 "" "frontend-include-dir: " -- --print-cpp-env
 own=$(sed -n 's/^frontend-include-dir: //p' out.txt)
 expect tgmath-own 0 "" "# 1 \"$own/tgmath.h\"" -- -E tg.c
 
+# Another name for that directory in C_INCLUDE_PATH or CPATH (#288): a
+# symbolic link to it, before or after its own name, a spelling with `..`,
+# and its real path when its own name goes through a symbolic link. Both
+# preprocessors still find the bundled headers there, before the host's
+# headers of the same names, under the directory's own name, so the file
+# table of --emit=json is the same as without the entry; the printed
+# command and environment do not have the entry.
+ln -s "$own" ownlink
+printf '#include <math.h>\ndouble sq(double x) { return sqrt(x); }\n' > sq.c
+for cpp in internal external; do
+  "$BIN" --cpp=$cpp --emit=json sq.c > sq-$cpp.json 2>&1
+  grep -qF "\"$own/math.h\"" sq-$cpp.json || { fail=1; echo "FAIL own-alias $cpp: no $own/math.h in the file table"; }
+  for v in "C_INCLUDE_PATH=$WORK/ownlink" "C_INCLUDE_PATH=$own:$WORK/ownlink" \
+      "C_INCLUDE_PATH=$WORK/ownlink:$own" "C_INCLUDE_PATH=$WORK/inc/../ownlink" \
+      "C_INCLUDE_PATH=$WORK/ownlink/../$(basename "$own")" "CPATH=$WORK/ownlink" \
+      "C_INCLUDE_PATH=$WORK/cip:$WORK/ownlink"; do
+    env "$v" "$BIN" --cpp=$cpp -E tg.c > out.txt 2> err.txt
+    if grep -qF "# 1 \"$own/tgmath.h\"" out.txt && ! grep -q ownlink out.txt && [ ! -s err.txt ]; then
+      pass=$((pass+1)); else fail=1; echo "FAIL own-alias $cpp $v"; head -3 err.txt; grep '^# ' out.txt | head -3; fi
+    env "$v" "$BIN" --cpp=$cpp --emit=json sq.c > sq-alias.json 2>&1
+    cmp -s sq-$cpp.json sq-alias.json && pass=$((pass+1)) || { fail=1; echo "FAIL own-alias-json $cpp $v"; }
+  done
+done
+for p in --print-cpp-command --print-cpp-env; do
+  C_INCLUDE_PATH=$WORK/ownlink CPATH=$WORK/ownlink "$BIN" $p tg.c > out.txt 2>&1
+  grep -q ownlink out.txt && { fail=1; echo "FAIL own-alias $p"; cat out.txt; } || pass=$((pass+1))
+done
+mkdir xdgreal && ln -s xdgreal xdglink
+XDG_CACHE_HOME=$WORK/xdglink "$BIN" --print-cpp-env > out.txt 2>&1
+linked=$(sed -n 's/^frontend-include-dir: //p' out.txt)
+real=$WORK/xdgreal/${linked#"$WORK/xdglink/"}
+for cpp in internal external; do
+  XDG_CACHE_HOME=$WORK/xdglink C_INCLUDE_PATH=$real "$BIN" --cpp=$cpp -E tg.c > out.txt 2> err.txt
+  if [ -n "$linked" ] && [ "$linked" != "$real" ] && grep -qF "# 1 \"$linked/tgmath.h\"" out.txt &&
+      ! grep -q xdgreal out.txt; then
+    pass=$((pass+1)); else fail=1; echo "FAIL own-real-path $cpp ($linked, $real)"; head -3 err.txt; fi
+done
+
 # The host's diagnostics are bounded (16 MiB by default), with -w too: a
 # flood of warnings stops the host preprocessor with cpp.diagnostic-limit,
 # however small the preprocessed text.

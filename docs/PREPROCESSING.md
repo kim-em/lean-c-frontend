@@ -71,7 +71,10 @@ explicitly, with GCC's documented semantics:
 - elements are separated by `:`, and an empty element means the current
   directory (`.`); an empty value adds nothing.
 
-`--print-cpp-env` lists them as `cpath-dir` and `c-include-path-dir`.
+A directory of either variable that is the directory of the frontend's own
+headers (see *The frontend's headers*) under any name is dropped
+(#288). `--print-cpp-env` lists the others as `cpath-dir` and
+`c-include-path-dir`.
 
 ### Standard macros
 
@@ -783,6 +786,33 @@ after the `C_INCLUDE_PATH` directories and before the host compiler's own
 search list (as a compiler's builtin headers are), and is shown as
 `frontend-include-dir` by `--print-cpp-env`.
 
+The directory is on the search list once, under its own name and at its
+own place (#288). The probe drops every `CPATH` and `C_INCLUDE_PATH`
+directory with the same real path (`realpath`): a symbolic link to it, a
+spelling with `..`, the directory's own name again, and its real path when
+its own name goes through a symbolic link (`$HOME` itself a link, say).
+The built-in preprocessor's search list drops such a directory wherever it
+is, before the directory's own entry or after it, and a `-I` directory
+that is the same directory is dropped as any `-I` directory that is also a
+system directory. So the bundled headers are found exactly where they are
+without such an entry, before the host's headers of the same names, and
+named by the directory's own name: the line markers, and the file table of
+`--emit=json`, are the same. The directory's own name is the one the probe
+wrote the headers to (`$XDG_CACHE_HOME` or `$HOME` as set); it is not
+replaced by its real path, so that the names in the output do not depend on
+how the cache's parents are linked. Only what `realpath` shows is seen:
+
+- the same directory under another mount (a bind mount) has another real
+  path, and stays on the list as another directory. The built-in
+  preprocessor then reads the bundled headers' files from the disk through
+  it, as files of a host directory, and the external preprocessor finds
+  them there, under that name, if it comes first;
+- the directory has no subdirectories (the probe refuses one, above), so a
+  link to a subdirectory of it names nothing that the frontend serves;
+- a directory that holds the frontend's directory (`$XDG_CACHE_HOME/cfrontend`)
+  is another directory: `#include <include-VERSION-HASH/math.h>` through it
+  is outside what the frontend supports.
+
 - `<complex.h>`. The host's, through `#include_next`, with C11's `CMPLX`,
   `CMPLXF` and `CMPLXL` (7.3.9.3) where the host's header does not define
   them: glibc defines them only for GCC 4.7 and later, and the frontend
@@ -1024,7 +1054,9 @@ from exactly the command line that `--cpp=external` would run
 `C_INCLUDE_PATH` and the host's directories come in the same order. Like
 GCC, it then drops directories that do not exist, keeps only the first of
 directories that are the same directory (by real path), and drops a `-I`
-directory that is also a system directory. The search order is the
+directory that is also a system directory; for the directory of the
+frontend's own headers it keeps that directory's own entry instead of the
+first (*The frontend's headers*, #288). The search order is the
 external one: for `#include "..."` the directory of the including file
 (which keeps the including file's system-header flag), then the `-I`
 directories, then the system ones; for `#include <...>` the `-I` and then
