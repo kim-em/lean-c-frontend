@@ -7,7 +7,6 @@ import LeanCFrontend.Ast.TypeIntern
 import LeanCFrontend.Ast.TypeMemo
 import Std.Data.HashMap
 import Std.Data.HashSet
-import Std.Data.TreeSet
 import LeanCFrontend.Util.KMap
 
 /-!
@@ -33,6 +32,12 @@ names the enclosing function and the nearest expression's position.
 namespace LeanCFrontend.Check
 
 open LeanCFrontend.Ast
+
+/-- String equality in this file is `strEqK` (`decEqK`), which the kernel
+decides by comparing one number per string (issue #269), where
+`String.decEq` walks lists of `UInt8`; the compiled code compares natively
+(`strEqK_eq_fast`). -/
+local instance (priority := high) instDecidableEqStringK : DecidableEq String := decEqK
 
 /-! ## Integer bounds from tables
 
@@ -635,11 +640,6 @@ def insertFresh (s : KSet) : List String → Option KSet
 def firstDup (s : KSet) : List String → Option String
   | [] => none
   | x :: xs => if s.contains x then some x else firstDup (s.insert x) xs
-
-/-- `insertFresh` for the persistent sets of names in scope. -/
-def insertFreshT (s : Std.TreeSet String compare) : List String → Option (Std.TreeSet String compare)
-  | [] => some s
-  | x :: xs => if s.contains x then none else insertFreshT (s.insert x) xs
 
 /-- Check every element of a list. -/
 def forAllL (f : α → Check) : List α → Check
@@ -1542,9 +1542,9 @@ structure Ctx where
   `Program.sharedFunctions`), by name. -/
   shared : KMap Sym := {}
   vars : KMap LocalVar := {}
-  /-- A persistent set: blocks extend it without copying the enclosing
-  block's. -/
-  scope : Std.TreeSet String compare := ∅
+  /-- A persistent set (a tree in the compiled code, `KSet.emptyTree`):
+  blocks extend it without copying the enclosing block's. -/
+  scope : KSet := KSet.emptyTree
   /-- `Env.blockLocals`, as a set. -/
   blockSet : KSet := {}
   labels : KSet := {}
@@ -1600,10 +1600,10 @@ def buildVars (vs : List LocalVar) : KMap LocalVar :=
 
 /-- The locals of a block or statement expression: fresh in scope, distinct,
 and objects of the function. Returns the new scope set. -/
-def localsFresh (C : Ctx) (locals : Array String) : Option (Std.TreeSet String compare) :=
+def localsFresh (C : Ctx) (locals : Array String) : Option KSet :=
   if locals.toList.all (fun x => match C.vars[x]? with
       | some v => isCompleteObj C.env.target C.env.prog v.type.ty
-      | none => false) then insertFreshT C.scope locals.toList
+      | none => false) then insertFresh C.scope locals.toList
   else none
 
 /-! ## Expressions and statements -/
@@ -2423,7 +2423,7 @@ def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
       s!"function '{f.name}': a local bound by two blocks or statement expressions"
     req (insertFresh {} bb.2).isSome f.loc
       s!"function '{f.name}': duplicate label (6.8.1p3)"
-    match insertFreshT ∅ Γ.scope, insertFresh {} (Γ.labels.map Prod.fst) with
+    match insertFresh KSet.emptyTree Γ.scope, insertFresh {} (Γ.labels.map Prod.fst) with
     | some sc, some ls =>
       checkStmt { env := Γ, syms := C0.syms, shared := C0.shared, consts := C0.consts, vars := buildVars Γ.vars, scope := sc, labels := ls,
                   labelLive := Γ.labels.foldl (fun m x => m.insert x.1 x.2) {},
@@ -2431,11 +2431,6 @@ def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
         f.loc b.body
     | some _, none => failAt f.loc s!"function '{f.name}': duplicate label (6.8.1p3)"
     | none, _ => failAt f.loc s!"function '{f.name}': duplicate parameter name"
-
-/-- Check every element of an array, from `i` on. -/
-def forAllA (f : α → Check) (xs : Array α) (i : Nat) : Check :=
-  if h : i < xs.size then do f xs[i]; forAllA f xs (i + 1) else .ok ()
-termination_by xs.size - i
 
 /-- Decide `CompositeWF` over the members in place (`compositeWFB_sound`). -/
 def compositeWFB (t : Target) (p : Program) (C : Composite) : Bool :=
@@ -2450,7 +2445,18 @@ def enumWFB (t : Target) (e : EnumInfo) : Bool :=
 once. -/
 def stringWFB (t : Target) (s : StringData) : Bool :=
   let b := 2 ^ t.intWidth s.elem
+  -- (Over the list: the kernel reduces `Array.all` by indexing, in time
+  -- quadratic in the length. The compiled code walks the array, without
+  -- copying it: `stringWFBFast`.)
+  s.units.toList.all fun u => decide (u < b)
+
+/-- `stringWFB`, for the compiled code: over the array itself. -/
+def stringWFBFast (t : Target) (s : StringData) : Bool :=
+  let b := 2 ^ t.intWidth s.elem
   s.units.all fun u => decide (u < b)
+
+@[csimp] theorem stringWFB_eq_fast : @stringWFB = @stringWFBFast := by
+  funext t s; simp only [stringWFB, stringWFBFast, Array.all_toList]
 
 /-- Decide `WellTyped.vmStatics`, collecting the `vmStatic` statements only
 when there is an object of variably modified type. -/
@@ -2459,47 +2465,76 @@ def vmStaticsOK (p : Program) (vms : TypeMemo.Cache TypeMemo.vmDag) : Bool :=
   let vs := programVMStatics p
   p.globals.all fun g => !isVMTyQ vms g.type || vs.count g.symbol == 1
 
-/-- Decide `WellTyped t p`. -/
-def checkWellTyped (t : Target) (p : Program) : Except CheckError Unit := do
+/-! ## Programs
+
+`checkWellTyped` is the facts about the program as a whole
+(`checkProgramPre`, `checkSharedNames`, `checkProgramPost`) and the check
+of each object and function, in `programCtx`; `LeanCFrontend.Check.Parts`
+decides each part on its own, for proofs by reduction in many small steps
+(issue #269). -/
+
+/-- The facts checked before the objects and functions: the target, the
+symbols, the composites, enums and strings. -/
+def checkProgramPre (t : Target) (p : Program) : Check := do
   req (decide (p.target = t.name)) none s!"the program is for target '{p.target}', not '{t.name}'"
   reqL (insertFresh {} (allSymbols p)).isSome none fun _ =>
     s!"two entities with the same symbol '{(firstDup {} (allSymbols p)).getD ""}'"
-  forAllA (fun c => req (compositeWFB t p c) none
-    s!"composite '{c.tag.getD "<anonymous>"}': a member does not agree with the layout table") p.composites 0
+  forAllL (fun c => req (compositeWFB t p c) none
+    s!"composite '{c.tag.getD "<anonymous>"}': a member does not agree with the layout table") p.composites.toList
   req (acyclicB p (compositeRanks p).rank) none
     "a composite contains itself by value (6.7.2.1p3)"
-  forAllA (fun e => req (enumWFB t e) none
-    s!"enum '{e.tag.getD "<anonymous>"}': an enumerator is not representable in the compatible type") p.enums 0
-  forAllA (fun s => req (stringWFB t s) none
-    s!"string literal '{s.symbol}': a code unit does not fit the element type") p.strings 0
+  forAllL (fun e => req (enumWFB t e) none
+    s!"enum '{e.tag.getD "<anonymous>"}': an enumerator is not representable in the compatible type") p.enums.toList
+  forAllL (fun s => req (stringWFB t s) none
+    s!"string literal '{s.symbol}': a code unit does not fit the element type") p.strings.toList
+
+/-- The other names of the symbols (`Program.sharedGlobals`,
+`Program.sharedFunctions`) are distinct. -/
+def checkSharedNames (p : Program) : Check :=
+  let names := p.sharedGlobals.toList.map (·.name) ++ p.sharedFunctions.toList.map (·.name)
+  reqL (insertFresh {} names).isSome none fun _ =>
+    s!"two other names of symbols are both '{(firstDup {} names).getD ""}'"
+
+/-- The facts checked after the objects and functions, given the memos of
+the program's types (`globalTypes`, `nonVMTypes`, which any memo may
+stand for). -/
+def checkProgramPost (t : Target) (p : Program) (tys : TypeMemo.Cache (tyDag t p))
+    (vms : TypeMemo.Cache TypeMemo.vmDag) : Check := do
+  forAllL (fun g => req (sharedGlobalOK p g) g.loc
+    s!"'{g.name}' (another name of the symbol '{g.symbol}'): no object has the symbol, it is not a declaration only, or its name is an entry's") p.sharedGlobals.toList
+  forAllL (fun f => req (sharedFunctionOK p f) f.loc
+    s!"'{f.name}' (another name of the symbol '{f.symbol}'): no function has the symbol, it defines the symbol, or its name is an entry's") p.sharedFunctions.toList
+  forAllL (fun td => req (tyOKQ tys td.2) none
+    s!"typedef '{td.1}': its type refers to a missing composite or enum") p.typedefs.toList
+  req (vmStaticsOK p vms) none
+    "an object of variably modified type is not declared by exactly one vmStatic statement"
+  forAllL (fun a => req (asmBytesOK a.template a.bytes) a.loc
+    "file-scope asm: templateHex is UTF-8 or does not decode to the template") p.fileAsms.toList
+
+/-- The context the program's objects and functions are checked in. -/
+def programCtx (t : Target) (p : Program) (tys : TypeMemo.Cache (tyDag t p))
+    (vms : TypeMemo.Cache TypeMemo.vmDag) : Ctx :=
+  { env := Env.global t p, syms := buildSyms p, shared := buildShared p, consts := constTable p,
+    gtys := tys, gvms := vms }
+
+/-- Decide `WellTyped t p`. -/
+def checkWellTyped (t : Target) (p : Program) : Except CheckError Unit := do
+  checkProgramPre t p
   let tys := globalTypes t p
   let vms := nonVMTypes p
-  let C0 : Ctx := { env := Env.global t p, syms := buildSyms p, shared := buildShared p, consts := constTable p,
-                    gtys := tys, gvms := vms }
+  let C0 := programCtx t p tys vms
   let tls := threadLocalSymbols p
   -- (Sets, so that each initialiser's check takes constant time per
   -- symbol, whatever the number of thread-local and weak symbols.)
   let tlsSet := KSet.ofList tls
   let weak := KSet.ofList (weakUndefinedSymbols p)
-  forAllA (checkGlobal C0 tls tlsSet weak tys vms) p.globals 0
-  forAllA (checkFunction C0) p.functions 0
-  -- The other names of the symbols (`Program.sharedGlobals`,
-  -- `Program.sharedFunctions`): distinct, and their types, and the bodies
-  -- of inline definitions, are checked as the entries' are.
-  let names := p.sharedGlobals.toList.map (·.name) ++ p.sharedFunctions.toList.map (·.name)
-  reqL (insertFresh {} names).isSome none fun _ =>
-    s!"two other names of symbols are both '{(firstDup {} names).getD ""}'"
-  forAllA (checkGlobal C0 tls tlsSet weak tys vms) p.sharedGlobals 0
-  forAllA (checkFunction C0) p.sharedFunctions 0
-  forAllA (fun g => req (sharedGlobalOK p g) g.loc
-    s!"'{g.name}' (another name of the symbol '{g.symbol}'): no object has the symbol, it is not a declaration only, or its name is an entry's") p.sharedGlobals 0
-  forAllA (fun f => req (sharedFunctionOK p f) f.loc
-    s!"'{f.name}' (another name of the symbol '{f.symbol}'): no function has the symbol, it defines the symbol, or its name is an entry's") p.sharedFunctions 0
-  forAllA (fun td => req (tyOKQ tys td.2) none
-    s!"typedef '{td.1}': its type refers to a missing composite or enum") p.typedefs 0
-  req (vmStaticsOK p vms) none
-    "an object of variably modified type is not declared by exactly one vmStatic statement"
-  forAllA (fun a => req (asmBytesOK a.template a.bytes) a.loc
-    "file-scope asm: templateHex is UTF-8 or does not decode to the template") p.fileAsms 0
+  forAllL (checkGlobal C0 tls tlsSet weak tys vms) p.globals.toList
+  forAllL (checkFunction C0) p.functions.toList
+  -- The other names of the symbols: distinct, and their types, and the
+  -- bodies of inline definitions, are checked as the entries' are.
+  checkSharedNames p
+  forAllL (checkGlobal C0 tls tlsSet weak tys vms) p.sharedGlobals.toList
+  forAllL (checkFunction C0) p.sharedFunctions.toList
+  checkProgramPost t p tys vms
 
 end LeanCFrontend.Check

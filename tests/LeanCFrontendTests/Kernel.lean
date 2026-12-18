@@ -290,6 +290,35 @@ set_option maxHeartbeats 4000 in
 theorem flexString_wellTyped : WellTyped .x86_64_linux flexString :=
   wellTyped_of_isOk (by decide +kernel)
 
+/-! The compositional entry (`Check.wellTyped_of_parts`): the example of
+docs/INTERFACE.md, *Proofs by reduction*, as it is there, for `P := rich`
+(the second chunk of functions empty). -/
+
+namespace PartsExample
+
+abbrev P : Program := rich
+
+open LeanCFrontend.Check
+
+-- For a frozen program `P` of at most 64 objects and 128 functions:
+theorem facts : checkProgramFacts .x86_64_linux P = true := by decide +kernel
+theorem g0 : checkGlobalsFrom .x86_64_linux P 0 64 = true := by decide +kernel
+theorem f0 : checkFunctionsFrom .x86_64_linux P 0 64 = true := by decide +kernel
+theorem f1 : checkFunctionsFrom .x86_64_linux P 64 64 = true := by decide +kernel
+theorem wt : WellTyped .x86_64_linux P :=
+  wellTyped_of_parts facts
+    (globalsFrom_step g0 (globalsFrom_done (by decide +kernel)))
+    (functionsFrom_step f0 (functionsFrom_step f1 (functionsFrom_done (by decide +kernel))))
+    (sharedGlobalsFrom_done (by decide +kernel)) (sharedFunctionsFrom_done (by decide +kernel))
+
+/-- A part fails on the mutated program the checker rejects below. -/
+example : checkFunctionsFrom .x86_64_linux { tiny with
+    functions := tiny.functions.modify 0 fun f => { f with type := .mk f.type.ret [] false true } } 0 64 =
+    false := by
+  decide +kernel
+
+end PartsExample
+
 set_option maxHeartbeats 1000 in
 /-- The checker's rejection reduces as well: the program is not for
 aarch64. -/
@@ -328,7 +357,7 @@ is `KMap.emptyFast` there). Building a `KSet` of 500000 names takes the
 memory of a `Std.HashSet` of them (26 MB measured, x86_64), not also that
 of a deferred trie (a thunk per insertion holding the previous one, as at
 6f9746b: 62 MB); and building it and looking up every name takes the time
-of a hash set (140 ms), not of a trie's buckets of about 500 names each
+of a hash set (140 ms), not of the kernel's tree of buckets
 (without the `@[csimp]` on `KMap.empty`: 2.7 to 3.6 s). -/
 def ksetMemory : TestCase :=
   { name := "a compiled KSet is a hash set only"

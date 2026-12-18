@@ -561,9 +561,55 @@ theorem ok : LeanCFrontend.Check.WellTyped .x86_64_linux prog.elaborated.program
 and `==`) of types and of the declarations' parts reduces; `==` of
 expressions, statements and static initialisers (and so of whole
 functions and programs) is a derived `partial` function, which does not.
-The checker's time in the kernel grows faster than linearly with the
-program: well under a second for a few functions, 6 s for 100 one-line
-functions and 22 s (6 GB) for 300 (`STATUS.md`, *Notes for consumers*).
+
+A large program can be proved in parts instead
+(`LeanCFrontend.Check.Parts`, #269): `Check.checkProgramFacts t p` checks
+everything but the objects and functions, `Check.checkGlobalsFrom t p i n`
+and `Check.checkFunctionsFrom t p i n` the objects and functions `i` to
+`i + n - 1` (and `checkSharedGlobalsFrom`, `checkSharedFunctionsFrom` the
+other names of the symbols), and `Check.wellTyped_of_parts` assembles
+`WellTyped` from them, a chunk at a time (`functionsFrom_step`, ending
+with `functionsFrom_done` once `i` reaches the size). Each part is a
+`decide +kernel` of its own, so the parts can go in separate
+declarations or modules, which Lean checks in parallel:
+
+```lean
+open LeanCFrontend.Check
+
+-- For a frozen program `P` of at most 64 objects and 128 functions:
+theorem facts : checkProgramFacts .x86_64_linux P = true := by decide +kernel
+theorem g0 : checkGlobalsFrom .x86_64_linux P 0 64 = true := by decide +kernel
+theorem f0 : checkFunctionsFrom .x86_64_linux P 0 64 = true := by decide +kernel
+theorem f1 : checkFunctionsFrom .x86_64_linux P 64 64 = true := by decide +kernel
+theorem wt : WellTyped .x86_64_linux P :=
+  wellTyped_of_parts facts
+    (globalsFrom_step g0 (globalsFrom_done (by decide +kernel)))
+    (functionsFrom_step f0 (functionsFrom_step f1 (functionsFrom_done (by decide +kernel))))
+    (sharedGlobalsFrom_done (by decide +kernel)) (sharedFunctionsFrom_done (by decide +kernel))
+```
+
+(`tests/LeanCFrontendTests/Kernel.lean` compiles this example, for a
+program of 6 functions.)
+
+Each part builds the program's symbol table again in the kernel, which
+costs a second or so for a program the size of the one below (the
+compiled code builds it once for each chunk). `tests/perf/kernel-wt.sh`
+measures both entries on a unit that includes `<lean/lean.h>` (1534
+functions, 650 of them with bodies, 236 string literals) and defines
+FNV-1a, each run alone under a 32 GB cap (x86_64, a shared 192-core host;
+the wall time varies with the load, the user time less):
+
+| entry | wall | user | peak RSS |
+|---|---|---|---|
+| one `decide +kernel` (`wellTyped_of_isOk`), before #269 | 149 s | 138 s | 23.6 GB |
+| one `decide +kernel` (`wellTyped_of_isOk`) | 40 s | 39 s | 7.5 GB |
+| in parts of 64 functions (`wellTyped_of_parts`): the largest part | 7.0 s | 6.3 s | 1.8 GB |
+| in parts of 64 functions: the sum of the 26 modules | 94 s | | |
+
+The time of one `decide +kernel` grows about linearly with the functions'
+bodies (about 3 ms a statement or expression node), and its memory with
+the time: the kernel keeps every reduction it caches until the
+declaration is checked, which is what the parts bound.
 A false property and one that does not reduce give the same error (the
 kernel's "application type mismatch", or `decide`'s "failed to reduce"),
 so evaluate it (`#eval`) first. `tests/LeanCFrontendTests/Kernel.lean`

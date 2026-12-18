@@ -5,7 +5,6 @@ Released under the Apache License 2.0, see the file LICENSE.
 import LeanCFrontend.Check.Checker
 import Std.Data.HashMap.Lemmas
 import Std.Data.HashSet.Lemmas
-import Std.Data.TreeSet.Lemmas
 
 /-!
 # Soundness of the checker
@@ -80,37 +79,6 @@ theorem insertFresh_spec : ∀ (s : KSet) (l : List String) (s' : KSet),
       · intro y
         rw [h3]
         simp only [KSet.contains_insert, Bool.or_eq_true, beq_iff_eq, List.mem_cons]
-        constructor
-        · rintro (h | rfl | h) <;> simp_all
-        · rintro ((rfl | h) | h) <;> simp_all
-
-theorem insertFreshT_spec : ∀ (s : Std.TreeSet String compare) (l : List String)
-    (s' : Std.TreeSet String compare), insertFreshT s l = some s' →
-    l.Nodup ∧ (∀ x ∈ l, s.contains x = false) ∧ ∀ y, s'.contains y = true ↔ (y ∈ l ∨ s.contains y = true)
-  | s, [], s', h => by
-    simp only [insertFreshT, Option.some.injEq] at h
-    subst h; simp
-  | s, x :: xs, s', h => by
-    simp only [insertFreshT] at h
-    split at h
-    · simp at h
-    next hx =>
-      obtain ⟨h1, h2, h3⟩ := insertFreshT_spec _ xs s' h
-      refine ⟨List.nodup_cons.2 ⟨?_, h1⟩, ?_, ?_⟩
-      · intro hm
-        have := h2 x hm
-        simp [Std.TreeSet.contains_insert] at this
-      · intro y hy
-        rcases List.mem_cons.1 hy with rfl | hy
-        · exact Bool.eq_false_iff.2 hx
-        · have := h2 y hy
-          simp only [Std.TreeSet.contains_insert, Bool.or_eq_false_iff] at this
-          exact this.2
-      · intro y
-        rw [h3]
-        simp only [Std.TreeSet.contains_insert, Bool.or_eq_true, List.mem_cons]
-        have : (compare x y == Ordering.eq) = true ↔ x = y := by simp
-        rw [this]
         constructor
         · rintro (h | rfl | h) <;> simp_all
         · rintro ((rfl | h) | h) <;> simp_all
@@ -244,7 +212,7 @@ theorem localsFresh_spec {C : Ctx} (hC : C.Valid) {locals : Array String} {sc}
   unfold localsFresh at h
   split at h
   next hall =>
-    obtain ⟨h1, h2, h3⟩ := insertFreshT_spec _ _ _ h
+    obtain ⟨h1, h2, h3⟩ := insertFresh_spec _ _ _ h
     refine ⟨⟨h1, fun x hx => ⟨?_, ?_⟩⟩, ?_⟩
     · intro hs
       have := h2 x hx
@@ -822,7 +790,7 @@ theorem checkStmt_sound : ∀ (C : Ctx), C.Valid → ∀ (loc : SrcPos) (s : Stm
     next k hk =>
       simp only [bind_ok, req_ok, decide_eq_true_eq] at h
       obtain ⟨hcat, he, hcases, hvm, hs⟩ := h
-      exact .switch hcat hk (checkExpr_sound C hC e he) (casesOK_of _ _ hcases hvm)
+      exact .switch hcat hk (checkExpr_sound C hC e he) (casesOK_of _ _ hcases (by simpa using hvm))
         (checkStmt_sound _ (hC.enterSwitch k) _ s hs)
     · simp at h
   | C, hC, loc, .case lo hi s, h => by
@@ -1637,7 +1605,7 @@ theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
     next sc ls hsc hls =>
       obtain ⟨s', hs'⟩ := Option.isSome_iff_exists.1 hn
       obtain ⟨hn', -, -⟩ := insertFresh_spec _ _ _ hs'
-      obtain ⟨-, -, hsc'⟩ := insertFreshT_spec _ _ _ hsc
+      obtain ⟨-, -, hsc'⟩ := insertFresh_spec _ _ _ hsc
       obtain ⟨hln, -, hls'⟩ := insertFresh_spec _ _ _ hls
       have hV : Ctx.Valid
           { env := Env.ofFunction C.env.target C.env.prog f b, syms := C.syms, shared := C.shared, consts := C.consts,
@@ -1668,26 +1636,6 @@ theorem global_valid (t : Target) (p : Program) (G : TypeMemo.Cache (tyDag t p))
   ⟨fun s x h => buildSyms_ok p s x h, fun n x h => buildShared_ok p n x h, fun n v h => by simp at h, fun x => by simp [Env.global],
     fun x => by simp [Env.global], fun x => by simp [Env.global], by simp [Env.global], constTable_stable p, fun n T h => by simp at h⟩
 
-/-- **Soundness of the checker.** -/
-theorem forAllA_ok {f : α → Check} {xs : Array α} : ∀ {i : Nat}, forAllA f xs i = .ok () →
-    ∀ (j : Nat) (hj : j < xs.size), i ≤ j → f xs[j] = .ok ()
-  | i, h, j, hj, hij => by
-    rw [forAllA] at h
-    split at h
-    · next hi =>
-      simp only [bind_ok] at h
-      by_cases e : i = j
-      · subst e; exact h.1
-      · exact forAllA_ok h.2 j hj (by omega)
-    · omega
-termination_by i => xs.size - i
-
-theorem forAllA_mem {f : α → Check} {xs : Array α} (h : forAllA f xs 0 = .ok ()) :
-    ∀ x ∈ xs.toList, f x = .ok () := by
-  intro x hx
-  obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hx
-  simpa using forAllA_ok h j (by simpa using hj) (Nat.zero_le _)
-
 theorem compositeWFB_sound {t : Target} {p : Program} {C : Composite}
     (h : compositeWFB t p C = true) : CompositeWF t p C := by
   unfold compositeWFB at h
@@ -1703,7 +1651,7 @@ theorem enumWFB_sound {t : Target} {e : EnumInfo} (h : enumWFB t e = true) : Enu
 
 theorem stringWFB_sound {t : Target} {s : StringData} (h : stringWFB t s = true) : StringWF t s := by
   intro u hm
-  have := Array.all_eq_true_iff_forall_mem.1 h u (by simpa using hm)
+  have := List.all_eq_true.1 h u hm
   simpa using this
 
 theorem acyclicB_sound {p : Program} {rank : Nat → Nat} (h : acyclicB p rank = true) :
@@ -1731,29 +1679,54 @@ theorem vmStaticsOK_sound {p : Program} {vms : TypeMemo.Cache TypeMemo.vmDag}
   · have := Array.all_eq_true_iff_forall_mem.1 h g (by simpa using hm)
     simpa [hvm] using this
 
-theorem checkWellTyped_sound {t : Target} {p : Program} (h : checkWellTyped t p = .ok ()) :
+/-- `WellTyped`, from the facts about the program as a whole
+(`checkProgramPre`, `checkSharedNames`, `checkProgramPost`, with any memos)
+and the judgements of its objects and functions, however they were
+established. -/
+theorem wellTyped_of_facts {t : Target} {p : Program} {tys : TypeMemo.Cache (tyDag t p)}
+    {vms : TypeMemo.Cache TypeMemo.vmDag}
+    (hpre : checkProgramPre t p = .ok ()) (hnames : checkSharedNames p = .ok ())
+    (hpost : checkProgramPost t p tys vms = .ok ())
+    (hg : ∀ g ∈ p.globals.toList, GlobalWT t p g) (hf : ∀ f ∈ p.functions.toList, FunctionWT t p f)
+    (hsg : ∀ g ∈ p.sharedGlobals.toList, GlobalWT t p g)
+    (hsf : ∀ f ∈ p.sharedFunctions.toList, FunctionWT t p f) :
     WellTyped t p := by
-  simp only [checkWellTyped, bind_ok, req_ok, reqL_ok, decide_eq_true_eq] at h
-  obtain ⟨ht, hs, hc, hac, he, hstr, hg, hf, hn, hsg, hsf, hsgo, hsfo, htd, hvs, hfa⟩ := h
-  have hV := global_valid t p (globalTypes t p) (nonVMTypes p)
-  refine ⟨ht, ?_, fun C hm => ?_, acyclicB_sound hac, fun e hm => ?_, fun s hm => ?_, fun g hm => ?_, fun f hm => ?_,
-    ?_, fun g hm => ?_, fun f hm => ?_, fun g hm => ?_, fun f hm => ?_, fun td hm => ?_,
+  simp only [checkProgramPre, bind_ok, req_ok, reqL_ok, decide_eq_true_eq] at hpre
+  simp only [checkSharedNames, reqL_ok] at hnames
+  simp only [checkProgramPost, bind_ok, req_ok] at hpost
+  obtain ⟨ht, hs, hc, hac, he, hstr⟩ := hpre
+  obtain ⟨hsgo, hsfo, htd, hvs, hfa⟩ := hpost
+  refine ⟨ht, ?_, fun C hm => ?_, acyclicB_sound hac, fun e hm => ?_, fun s hm => ?_, hg, hf,
+    ?_, hsg, hsf, fun g hm => ?_, fun f hm => ?_, fun td hm => ?_,
     vmStaticsOK_sound hvs, fun a hm => ?_⟩
   · obtain ⟨s', hs'⟩ := Option.isSome_iff_exists.1 hs
     exact (insertFresh_spec _ _ _ hs').1
-  · exact compositeWFB_sound (by simpa using forAllA_mem hc C hm)
-  · exact enumWFB_sound (by simpa using forAllA_mem he e hm)
-  · exact stringWFB_sound (by simpa using forAllA_mem hstr s hm)
-  · exact checkGlobal_sound hV rfl g (forAllA_mem hg g hm)
-  · exact checkFunction_sound hV f (forAllA_mem hf f hm)
-  · obtain ⟨s', hs'⟩ := Option.isSome_iff_exists.1 hn
+  · exact compositeWFB_sound (by simpa using forAllL_ok hc C hm)
+  · exact enumWFB_sound (by simpa using forAllL_ok he e hm)
+  · exact stringWFB_sound (by simpa using forAllL_ok hstr s hm)
+  · obtain ⟨s', hs'⟩ := Option.isSome_iff_exists.1 hnames
     exact (insertFresh_spec _ _ _ hs').1
-  · exact checkGlobal_sound hV rfl g (forAllA_mem hsg g hm)
-  · exact checkFunction_sound hV f (forAllA_mem hsf f hm)
-  · simpa using forAllA_mem hsgo g hm
-  · simpa using forAllA_mem hsfo f hm
-  · simpa [tyOKQ_eq] using forAllA_mem htd td hm
-  · simpa using forAllA_mem hfa a hm
+  · simpa using forAllL_ok hsgo g hm
+  · simpa using forAllL_ok hsfo f hm
+  · simpa [tyOKQ_eq] using forAllL_ok htd td hm
+  · simpa using forAllL_ok hfa a hm
+
+/-- The validity of the context of the program's objects and functions. -/
+theorem programCtx_valid (t : Target) (p : Program) (tys : TypeMemo.Cache (tyDag t p))
+    (vms : TypeMemo.Cache TypeMemo.vmDag) : (programCtx t p tys vms).Valid :=
+  global_valid t p tys vms
+
+/-- **Soundness of the checker.** -/
+theorem checkWellTyped_sound {t : Target} {p : Program} (h : checkWellTyped t p = .ok ()) :
+    WellTyped t p := by
+  simp only [checkWellTyped, bind_ok] at h
+  obtain ⟨hpre, hg, hf, hn, hsg, hsf, hpost⟩ := h
+  have hV := programCtx_valid t p (globalTypes t p) (nonVMTypes p)
+  exact wellTyped_of_facts hpre hn hpost
+    (fun g hm => checkGlobal_sound hV rfl g (forAllL_ok hg g hm))
+    (fun f hm => checkFunction_sound hV f (forAllL_ok hf f hm))
+    (fun g hm => checkGlobal_sound hV rfl g (forAllL_ok hsg g hm))
+    (fun f hm => checkFunction_sound hV f (forAllL_ok hsf f hm))
 
 /-- `checkWellTyped_sound`, from the Boolean result: the form for
 `decide +kernel`, which reduces the checker on a frozen program (issue
