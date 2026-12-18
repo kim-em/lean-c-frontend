@@ -16,28 +16,34 @@ same kind of literal, an `Embed.Included`. See `docs/INTERFACE.md`,
 *Embedding C in Lean*, *`inline_c`*.
 
 * The unit's logical name is the file `S.D.c` in the logical directory of
-  the Lean file `S.lean`, which must be in a root of the manifest (the
-  first, in manifest order, that contains its real directory; a package
-  root stays inside the manifest's directory, so such a manifest is at the
-  package's root, with a root `Consumer` for the directory `Consumer` of
-  the Lean files), with `D` the declaration's name
-  (`Consumer/T.unit.c` for `def unit` in `Consumer/T.lean`), or
-  `lineN`, the line of
-  `inline_c`, outside a named declaration. So a quoted include searches
-  the Lean file's directory first, through the pinned host, recorded as
-  every other lookup; `__FILE__` and source locations are that logical
-  name, whatever the checkout's path.
-* Its expected record is `M.records/L.json` for the logical name `L`,
-  written only by `lean-cfront-embed update-inline FILE.lean`, which
-  elaborates the Lean file with the variable `reportVar` naming it, so
-  that each unit reports its record in an error, and writes the records
-  reported: the elaborator itself writes nothing. The record has no read
-  of the unit (its bytes are in the Lean file, which Lake tracks), only
-  what it observes of the disk.
+  the Lean file `S.lean` in a package root of the manifest (the first, in
+  manifest order, whose directory contains the file's real directory: a
+  package root is relative to the manifest, so the name does not depend on
+  the checkout; it stays inside the manifest's directory, so such a
+  manifest is at the package's root, with a root `Consumer` for the
+  directory `Consumer` of the Lean files), with `D` the declaration's name
+  (`Consumer/T.unit.c` for `def unit` in `Consumer/T.lean`), or `_LnCm`,
+  the line and column of `inline_c`, outside a named declaration (a
+  declaration's name never has that form: it would be internal). So a
+  quoted include searches the Lean file's directory first, through the
+  pinned host, recorded as every other lookup; `__FILE__` and source
+  locations are that logical name, whatever the checkout's path.
+* Its expected record is `M.inline-records/L.json` for the logical name
+  `L` (`Pinned.inlineRecordPath`, apart from the primary files' records;
+  the manifest is not a symbolic link, as for `include_c`), written only by
+  `lean-cfront-embed update-inline FILE.lean`, which elaborates the Lean
+  file with the variable `reportVar` naming it, so that each unit reports
+  its record in an error, and writes the records reported: the
+  elaborator itself writes nothing. The record has no read of the unit
+  (its bytes are in the Lean file, which Lake tracks), only what it
+  observes of the disk.
+* The unit's bytes are those of the literal as Lean reads the file, so
+  with its line endings normalized to LF.
 * A C diagnostic in the unit is reported at its place in the Lean file
   when the literal's text is the source as written (`⸨c| … ⸩`, a raw
-  string literal, or a string literal without escapes), and at the
-  literal otherwise.
+  string literal, or a string literal without escapes) and the unit has
+  no `#line` directive (the diagnostic's position is the presumed one),
+  and at `inline_c` otherwise.
 -/
 
 namespace LeanCFrontend.Embed
@@ -110,11 +116,13 @@ def inlineSource? (s : Syntax) : Option (String × Option Nat) :=
 /-- The environment variable that names the Lean file whose inline units
 `update-inline` reports the records of: when it is the real path of the
 Lean file, each `inline_c` there runs every check against its own record
-instead of the expected one, and then fails with the error
-`reportMarker`, which carries the record and where it goes. So the
-elaborator never writes a record, and never succeeds without the
-expected one: a `lake build` with the variable set fails, writing nothing;
-only `update-inline` writes what it reports. -/
+instead of the expected one, and then logs the error `reportMarker`,
+which carries the record and where it goes (the value is still given, so
+that the rest of the file elaborates as it would, and its own errors are
+seen). So the elaborator never writes a record, and never elaborates a
+file without an error unless every unit has its expected record: a `lake
+build` with the variable set fails, writing nothing; only `update-inline`
+writes what it reports. -/
 def reportVar : String := "CFRONTEND_INLINE_REPORT"
 
 /-- The start of the error that reports a record: then the record's path,
@@ -122,17 +130,27 @@ a newline and its text (`Pinned.Record.render`). -/
 def reportMarker : String := "inline_c: the record for update-inline, not elaborated: "
 
 /-- The logical name of the inline unit `unit` (`D` above) of the Lean
-file `leanFile`, in the pinned environment `l`. -/
+file `leanFile`, in the pinned environment `l`: in its first package root
+whose directory contains the Lean file's real directory. -/
 def inlineName (l : Pinned.Loaded) (leanFile unit : String) : IO (Except String String) := do
   let real ← try pure (← IO.FS.realPath leanFile).toString
     catch e => return .error s!"cannot resolve the Lean file '{leanFile}': {e}"
   let base := (System.FilePath.mk real).fileStem.getD "unit"
-  let some dir := l.logicalOf (Pinned.dirName real) |
-    return .error s!"the directory of the Lean file ('{Pinned.dirName real}') is in no root of \
-      the manifest {l.path}, so its inline units have no logical name: add a root that contains \
-      it (a package root, such as {"{"}\"name\":\"Lib\",\"package\":\"Lib\",\"search\":false} \
-      in a manifest at the package's root for the directory Lib of the Lean files)"
-  return .ok s!"{dir}/{base}.{unit}.c"
+  let dir := Pinned.dirName real
+  let found := l.realDirs.findSome? fun
+    | (r, some d) =>
+      if !(r.kind matches .package _) then none
+      else if dir == d then some r.name
+      else if Pinned.within d dir then
+        some (r.name ++ "/" ++ (dir.drop (if d.endsWith "/" then d.length else d.length + 1)).toString)
+      else none
+    | _ => none
+  let some ldir := found |
+    return .error s!"the directory of the Lean file ('{dir}') is in no package root of \
+      the manifest {l.path}, so its inline units have no logical name: add a package root that \
+      contains it (such as {"{"}\"name\":\"Lib\",\"package\":\"Lib\",\"search\":false} \
+      in a manifest at the package's root, for the directory Lib of the Lean files)"
+  return .ok s!"{ldir}/{base}.{unit}.c"
 
 /-- What `inlineIO` fails with: an error before elaboration, or the
 diagnostics of `Pinned.checkRun`. -/
@@ -149,11 +167,14 @@ value, and with `report` the record's path and text. -/
 def inlineIO (leanFile man unit : String) (source : ByteArray) (report : Bool) :
     IO (Except InlineError (Included × Option (String × String))) := do
   let manifest := (System.FilePath.mk (Pinned.dirName leanFile) / man).toString
-  let l ← match ← Pinned.load manifest (some (← sysroot)) with
-    | .ok l => pure l
-    | .error e => return .error (.text e)
+  -- The locator first: as for `include_c`, a manifest named through a
+  -- symbolic link to it is refused, so that its roots, its records and
+  -- its locator are those of one file.
   let manifestPath ← match ← manifestLocator leanFile manifest with
     | .ok p => pure p
+    | .error e => return .error (.text e)
+  let l ← match ← Pinned.load manifest (some (← sysroot)) with
+    | .ok l => pure l
     | .error e => return .error (.text e)
   let file ← match ← inlineName l leanFile unit with
     | .ok f => pure f
@@ -161,11 +182,12 @@ def inlineIO (leanFile man unit : String) (source : ByteArray) (report : Bool) :
   let r ← match ← Pinned.runInline l file source with
     | .ok r => pure r
     | .error e => return .error (.diagnostics file #[Pinned.diag "pinned.path" e])
-  let recPath := Pinned.recordPath l.path file
-  let expected ← if report then pure (.ok (some r.record)) else Pinned.readExpected l file
-  let expected ← match expected with
-    | .ok e => pure e
-    | .error e => return .error (.text e)
+  let recPath := Pinned.inlineRecordPath l.path file
+  let expected ← if report then pure (some r.record) else
+    if !(← System.FilePath.pathExists recPath) then pure none
+    else match Pinned.Record.parse (← IO.FS.readFile recPath) with
+      | .ok r => pure (some r)
+      | .error e => return .error (.text s!"{recPath}: {e}")
   match ← Pinned.checkRun r recPath s!"`lake exe lean-cfront-embed update-inline {leanFile}`" expected with
   | .error ds => return .error (.diagnostics file ds)
   | .ok (e, r) =>
@@ -174,18 +196,24 @@ def inlineIO (leanFile man unit : String) (source : ByteArray) (report : Bool) :
 
 /-- The names of the inline units already elaborated in this file, which
 must differ (so must their logical names and their records). -/
-initialize inlineUnitsExt : EnvExtension (Std.HashSet String) ← registerEnvExtension (pure {})
+initialize inlineUnitsExt : EnvExtension (Std.HashSet String) ←
+  -- Local to each branch of the environment: `inline_c` may be in a proof,
+  -- which Lean elaborates asynchronously. Units in different branches are
+  -- in different declarations, so have different names.
+  registerEnvExtension (pure {}) (asyncMode := .local)
 
 /-- The name `D` of the inline unit at `stx`: the declaration's, or
-`lineN`. -/
+`_LnCm` (its line and column), which no declaration's name gives, since
+such a name is internal. -/
 def unitName (stx : Syntax) : TermElabM String := do
-  let line := s!"line{(← getFileMap).toPosition (stx.getPos?.getD 0) |>.line}"
+  let p := (← getFileMap).toPosition (stx.getPos?.getD 0)
+  let pos := s!"_L{p.line}C{p.column}"
   match ← getDeclName? with
-  | none => return line
+  | none => return pos
   | some n =>
     let n := privateToUserName n.eraseMacroScopes
-    if n.isAnonymous || n.isInternal then return line
-    let s := n.toString (escape := false)
+    if n.isAnonymous || n.isInternal then return pos
+    let s := n.toString
     if s.contains '/' || s.contains '\\' then
       throwErrorAt stx "inline_c: the declaration's name '{s}' cannot be part of a file name"
     return s
@@ -213,6 +241,18 @@ def mapRange (file : String) (src : ByteArray) (base : Nat) (r : SrcRange) : Opt
     return b
   return Syntax.ofRange ⟨⟨base + a⟩, ⟨base + b⟩⟩
 
+/-- Whether the unit `src` may have a `#line` directive (a line whose first
+token is `#` or `%:`, then `line` or a digit), after which its
+diagnostics' positions are presumed ones, not places in the literal. -/
+def hasLineDirective (src : String) : Bool :=
+  (src.splitOn "\n").any fun l =>
+    let t := (l.trimAsciiStart).toString
+    let rest? := if t.startsWith "#" then some (t.drop 1).toString
+      else if t.startsWith "%:" then some (t.drop 2).toString else none
+    rest?.any fun r =>
+      let r := r.trimAsciiStart.toString
+      r.startsWith "line" || (r.front.isDigit)
+
 /-- `inline_c ⸨c| … ⸩ using "m.json"`, or with a string literal. -/
 syntax (name := inlineC) "inline_c " (cBlock <|> str) " using " str : term
 
@@ -234,7 +274,8 @@ syntax (name := inlineC) "inline_c " (cBlock <|> str) " using " str : term
   match ← inlineIO leanFile man unit bytes report with
   | .error (.text e) => throwError "inline_c: {e}"
   | .error (.diagnostics file ds) =>
-    let base := (lit.getPos?.map (·.byteIdx)).bind fun p => k?.map (p + ·)
+    let base := if hasLineDirective src then none
+      else (lit.getPos?.map (·.byteIdx)).bind fun p => k?.map (p + ·)
     let mut anyError := false
     for d in ds do
       let ref := ((base.bind fun b => d.range.bind (mapRange file bytes b))).getD stx
@@ -245,7 +286,9 @@ syntax (name := inlineC) "inline_c " (cBlock <|> str) " using " str : term
       | .note => logInfoAt ref msg
     unless anyError do throwError "inline_c: the unit was not elaborated"
     throwAbortTerm
-  | .ok (_, some (path, text)) => throwError (reportMarker ++ path ++ "\n" ++ text)
+  | .ok (v, some (path, text)) =>
+    logError (reportMarker ++ path ++ "\n" ++ text)
+    return freezeLit v
   | .ok (v, none) => return freezeLit v
 
 /-- The messages of `lean --json` in the text `out`: severity, position
@@ -265,8 +308,9 @@ def jsonMessages (out : String) : Array (String × String × String) :=
 `lake lean FILE -- --json` (Lake's `LAKE`, or `lake` on the `PATH`, in the
 current directory, which builds the file's imports first) with `reportVar`
 naming it, and writes each record its inline units report
-(`reportMarker`). It prints the other errors of `inline_c` (a C
-diagnostic, at its place in the Lean file), and fails if there is one. -/
+(`reportMarker`), unless Lean reports any other error (a C diagnostic, at
+its place in the Lean file, or any error of the file), which it prints:
+then it writes nothing for that file and fails. -/
 def updateInline (files : List String) : IO UInt32 := do
   let lake := ((← IO.getEnv "LAKE").filter (!·.isEmpty)).getD "lake"
   let mut status : UInt32 := 0
@@ -276,28 +320,43 @@ def updateInline (files : List String) : IO UInt32 := do
     let out ← IO.Process.output
       { cmd := lake, args := #["lean", f, "--", "--json"], env := #[(reportVar, some real)] }
     let msgs := jsonMessages out.stdout
-    let mut seen := false
+    let mut reports : Array (String × String) := #[]
+    let mut failed := false
     for (sev, pos, data) in msgs do
-      if data.startsWith reportMarker then
-        seen := true
+      if sev == "error" && data.startsWith reportMarker then
         let rest := (data.drop reportMarker.length).toString
         let (path, text) := match rest.splitOn "\n" with
           | p :: t => (p, "\n".intercalate t)
           | [] => ("", "")
-        unless path.endsWith ".json" && (path.splitOn ".records/").length > 1 &&
-            (Pinned.Record.parse text).isOk do
+        if !(path.endsWith ".json" && (path.splitOn ".inline-records/").length > 1 &&
+            (Pinned.Record.parse text).isOk) then
           IO.eprintln s!"{pos}: not a record reported by inline_c: {path}"
-          status := 1; continue
-        if let some d := (System.FilePath.mk path).parent then IO.FS.createDirAll d
-        IO.FS.writeFile path text
-        IO.println s!"wrote {path}"
+          failed := true
+        else if reports.any (·.1 == path) then
+          IO.eprintln s!"{pos}: two inline units report the record {path}"
+          failed := true
+        else reports := reports.push (path, text)
+      else if sev == "error" then
+        IO.eprintln s!"{pos}: error: {data}"
+        failed := true
       else if data.startsWith "inline_c:" then
         IO.eprintln s!"{pos}: {sev}: {data}"
-        if sev == "error" then status := 1
-    if !seen && out.exitCode != 0 then
+    -- Lean failed with no error message to say why (a crash, or imports
+    -- that do not build).
+    if out.exitCode != 0 && reports.isEmpty && !failed then
       IO.eprintln out.stdout; IO.eprintln out.stderr
-      IO.eprintln s!"{f}: not elaborated"
+      failed := true
+    if out.exitCode == 0 && !reports.isEmpty then
+      IO.eprintln s!"{f}: lean succeeded although inline units reported their records"
+      failed := true
+    if failed then
+      IO.eprintln s!"{f}: not every unit is elaborated without errors, so no record is written"
       status := 1
+      continue
+    for (path, text) in reports do
+      if let some d := (System.FilePath.mk path).parent then IO.FS.createDirAll d
+      IO.FS.writeFile path text
+      IO.println s!"wrote {path}"
   return status
 
 end LeanCFrontend.Embed

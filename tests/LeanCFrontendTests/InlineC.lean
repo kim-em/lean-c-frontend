@@ -84,9 +84,47 @@ def values : List TestCase :=
          pure <|
          if v.source != bytes then some "the bytes differ"
          else if v.record.main != "Lib/T.u.c" then some s!"main {v.record.main}"
-         else if path != some (Pinned.recordPath (top ++ "/Lib/../m.json") "Lib/T.u.c") then some s!"{path}"
+         else if path != some (Pinned.inlineRecordPath (top ++ "/Lib/../m.json") "Lib/T.u.c") then some s!"{path}"
          else if v.manifestPath != "m.json" then some v.manifestPath
          else none
+     IO.FS.removeDirAll top
+     return out,
+   ioCheck "the logical name is in a package root, not in a machine root before it" do
+     let top ← package [("Lib/T.lean", ""), ("src/x.c", "")]
+     let mach := "{\"format\":\"cfrontend/manifest\",\"version\":1,\"target\":\"x86_64-linux\",\"dialect\":\"gnu17\"," ++
+       "\"roots\":[{\"name\":\"mach\",\"search\":false},{\"name\":\"src\",\"package\":\"src\",\"search\":false}," ++
+       "{\"name\":\"Lib\",\"package\":\"Lib\",\"search\":false},{\"name\":\"frontend\"}],\"source\":\"src\"}"
+     IO.FS.writeFile (top ++ "/m.json") mach
+     -- The machine root binds the whole checkout, Lib/ included.
+     IO.FS.writeFile (top ++ "/m.local.json") s!"\{\"format\":\"cfrontend/roots\",\"version\":1,\"roots\":\{\"mach\":\"{top}\"}}"
+     let out ← match ← inlineIO (top ++ "/Lib/T.lean") "../m.json" "u" "int x;".toUTF8 true with
+       | .error (.text e) => pure (some e)
+       | .error (.diagnostics _ ds) => pure (some s!"{ds.toList.map (·.render)}")
+       | .ok (v, _) => pure (if v.record.main == "Lib/T.u.c" then none else some s!"main {v.record.main}")
+     IO.FS.removeDirAll top
+     return out,
+   ioCheck "a symbolic link to the manifest is refused; one to a directory above it is resolved alike for all" do
+     let top ← package [("m.json", manifestText), ("Lib/T.lean", ""), ("src/x.c", "")]
+     IO.FS.createDirAll (top ++ "/Lib/alias")
+     let r ← IO.Process.output { cmd := "ln", args := #["-s", "../../m.json", top ++ "/Lib/alias/link.json"] }
+     if r.exitCode != 0 then return some "ln"
+     let linked ← match ← inlineIO (top ++ "/Lib/T.lean") "alias/link.json" "u" "int x;".toUTF8 true with
+       | .error (.text e) => pure (if (e.splitOn "is a symbolic link").length > 1 then none else some e)
+       | _ => pure (some "a symbolic link to the manifest is accepted")
+     -- The package's directory through a link: the manifest's own name.
+     let r ← IO.Process.output { cmd := "ln", args := #["-s", top, top ++ "-link"] }
+     if r.exitCode != 0 then return some "ln"
+     let out ← match ← inlineIO (top ++ "-link/Lib/T.lean") "../m.json" "u" "int x;".toUTF8 true with
+       | .error (.text e) => pure (some e)
+       | .error (.diagnostics _ ds) => pure (some s!"{ds.toList.map (·.render)}")
+       | .ok (v, rep) =>
+         let path := rep.map Prod.fst
+         pure <| if linked.isSome then linked
+           else if v.manifestPath != "m.json" then some s!"locator {v.manifestPath}"
+           else if path != some (Pinned.inlineRecordPath (top ++ "-link/Lib/../m.json") "Lib/T.u.c") then some s!"{path}"
+           else if v.record.main != "Lib/T.u.c" then some s!"main {v.record.main}"
+           else none
+     IO.FS.removeFile (top ++ "-link")
      IO.FS.removeDirAll top
      return out]
 
@@ -124,6 +162,9 @@ def tests : List TestCase :=
      (mapped "int x;" (range 1 1 1 3 (file := "inc/a.h"))) none,
    checkEq "a line past the end is not mapped"
      (mapped "int x;" (range 3 1 3 1)) none,
+   check "a #line directive is seen, as # line, %:line and # 3, not in other text"
+     (hasLineDirective "int x;\n  #line 3\n" && hasLineDirective "%: line 3 \"f.c\"\n" &&
+      hasLineDirective "# 3\n" && !hasLineDirective "int line;\n#include <a.h>\n#define L 1\n"),
    checkEq "lean --json messages: severity, position and text"
      (jsonMessages "✔ [1/2] Built X\n{\"severity\":\"error\",\"pos\":{\"line\":3,\"column\":21},\"fileName\":\"F.lean\",\"data\":\"inline_c: e\"}\n")
      #[("error", "F.lean:3:21", "inline_c: e")]]

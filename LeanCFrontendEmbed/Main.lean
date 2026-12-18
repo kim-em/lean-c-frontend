@@ -21,7 +21,8 @@ in Lean*):
   units write their records).
 * `lean-cfront-embed check [--sysroot DIR] MANIFEST...` replays every expected record of
   each manifest against the disk (every lookup, misses included, and the
-  raw bytes of every file read, every query with its answer), and prints
+  raw bytes of every file read, every query with its answer), those of
+  its inline units too (`M.inline-records`), and prints
   one line, a SHA-256 over the manifests, their locators (#247), the records, what the replay
   observed and the paths it found that the pinned environment refuses. The lakefile
   pattern makes that line the trace of a target that the modules using
@@ -81,9 +82,9 @@ def update (sysroot : Option String) (manifest : String) (files : List String) :
   return status
 
 /-- The expected records of a manifest, by their primary files' relative
-paths, sorted. -/
-partial def recordsOf (manifest : String) : IO (Array String) := do
-  let dir := Pinned.recordPath manifest ""
+paths (with `inline`, of its inline units, by their logical names), sorted. -/
+partial def recordsOf (manifest : String) (inline := false) : IO (Array String) := do
+  let dir := if inline then Pinned.inlineRecordPath manifest "" else Pinned.recordPath manifest ""
   let dir := (dir.dropEnd ".json".length).toString
   if !(← System.FilePath.isDir dir) then return #[]
   let files ← System.FilePath.walkDir dir
@@ -111,10 +112,11 @@ def check (sysroot : Option String) (manifests : List String) : IO UInt32 := do
     -- link above the manifest to an identical copy changes it, and so the
     -- line, and so the modules' traces.
     acc := acc ++ s!"locator {← locatorOf m}\n"
-    for rel in ← recordsOf m do
-      let p := Pinned.recordPath m rel
+    let recs := (← recordsOf m).map (fun rel => (Pinned.recordPath m rel, "record", rel)) ++
+      (← recordsOf m (inline := true)).map fun f => (Pinned.inlineRecordPath m f, "inline-record", f)
+    for (p, kind, rel) in recs do
       let bytes ← IO.FS.readBinFile p
-      acc := acc ++ s!"record {rel} {Sha256.hexDigest bytes}\n"
+      acc := acc ++ s!"{kind} {rel} {Sha256.hexDigest bytes}\n"
       let r ← match Pinned.Record.parse (String.fromUTF8! bytes) with
         | .ok r => pure r
         | .error e => throw (IO.userError s!"{p}: {e}")

@@ -921,18 +921,23 @@ requirement `hardwarefloat`).
   string literal) is `include_c` with the C source in the Lean file, and
   gives an `Embed.Included`. The choices (docs/INTERFACE.md,
   *`inline_c`*): the unit's logical name is `S.D.c` in the logical
-  directory of the Lean file `S.lean`, with `D` the declaration's name or
-  `lineN`, so the manifest needs a root containing the Lean file's
-  directory (a package root, so the manifest at the package's root:
-  `{"name":"Lib","package":"Lib","search":false}` gives
+  directory of the Lean file `S.lean` in a package root of the manifest,
+  with `D` the declaration's name or `_LnCm` (line and column), so the
+  manifest is at the package's root
+  (`{"name":"Lib","package":"Lib","search":false}` gives
   `Lib/Foo.unit.c`); quoted includes search the Lean file's directory;
-  the expected record is `M.records/<logical name>.json`, without a read
-  of the unit, replayed by the same `check`, and written only by
-  `lake exe lean-cfront-embed update-inline F.lean` (which sets
-  `CFRONTEND_INLINE_REPORT` for its own `lake lean` only; the elaborator
-  never writes, and a build with that variable fails); C diagnostics in
-  the unit are reported at their place in the Lean file. The value
-  carries the unit's bytes (`source`, below).
+  the expected record is `M.inline-records/<logical name>.json` (a
+  directory of its own; the manifest not a symbolic link, as for
+  `include_c`), without an
+  observation of the unit, replayed by the same `check`, and written only
+  by `lake exe lean-cfront-embed update-inline F.lean` (which sets
+  `CFRONTEND_INLINE_REPORT` for its own `lake lean` only, and writes
+  nothing if Lean reports any other error; the elaborator never writes,
+  and a build with that variable fails); the unit's bytes are those Lean
+  reads, with LF line endings; its `__TIMESTAMP__` is the unknown
+  timestamp; C diagnostics in the unit are reported at their place in the
+  Lean file, unless it has a `#line` directive. The value carries the
+  unit's bytes (`source`, below).
 - **The manifest's locator in `include_c`'s value** (#247; no change to the
   manifest or the record, whose digests stay valid; the literal of every
   `include_c` changes). `Embed.Included` has a third field, `manifestPath :

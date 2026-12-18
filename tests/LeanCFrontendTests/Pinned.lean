@@ -615,6 +615,26 @@ def inline : List TestCase :=
      match ← checkRun r "rec.json" "update" (some r.record) with
      | .ok (e', _) => return if e'.program == e.program then none else some "checkRun changed the program"
      | .error ds => return some s!"{ds.toList.map (·.render)}",
+   ioCheck "a file on the disk at an inline unit's name changes nothing the unit does not look up" do
+     let m ← tree mainFiles
+     let .ok r1 ← runInline (← loadM m) "src/u.c" src.toUTF8 | return some "no run"
+     IO.FS.writeFile ((System.FilePath.mk m).parent.get! / "src/u.c") "int other;\n"
+     let .ok r2 ← runInline (← loadM m) "src/u.c" src.toUTF8 | return some "no run"
+     if r1.record != r2.record then return some s!"the records differ: {repr r2.record.events}"
+     if r2.env.files.contains "src/u.c" then return some "the environment has the disk file"
+     return none,
+   ioCheck "__TIMESTAMP__ in an inline unit, with the manifest's timestamp, passes the equivalence check" do
+     let m ← tree mainFiles (manifestText ",\"timestamp\":\"\\\"Mon Jan  1 00:00:00 2024\\\"\"")
+     let l ← loadM m
+     if l.manifest.timestamp == InternalCpp.unknownTimestamp then return some "the manifest's timestamp is not set"
+     let .ok r ← runInline l "src/u.c" "const char *t = __TIMESTAMP__;\n#include \"local.h\"\n".toUTF8 | return some "no run"
+     match ← checkRun r "rec.json" "update" (some r.record) with
+     | .ok _ => return none
+     | .error ds => return some s!"{ds.toList.map (·.render)}",
+   ioCheck "an inline unit's record is apart from the primary files' records" do
+     return if inlineRecordPath "c/m.json" "src/u.c" != recordPath "c/m.json" "u.c" &&
+         inlineRecordPath "c/m.json" "src/u.c" == "c/m.inline-records/src/u.c.json" then none
+       else some (inlineRecordPath "c/m.json" "src/u.c"),
    ioCheck "an inline unit's name must be in a root other than frontend" do
      let l ← loadM (← tree mainFiles)
      let a ← runInline l "nowhere/u.c" "int x;".toUTF8

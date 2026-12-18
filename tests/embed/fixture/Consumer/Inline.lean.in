@@ -28,6 +28,11 @@ def raw : Embed.Included := inline_c r#"
 int r(void) { return 1; }
 "# using "../inline.json"
 
+/-- A unit inside a proof, which Lean elaborates asynchronously. -/
+theorem inProof : True := by
+  have _ := inline_c ⸨c|int q;⸩ using "../inline.json"
+  trivial
+
 -- The literals, as text, for the comparison of two checkouts.
 #eval show CommandElabM Unit from do
   for n in [``unit, ``raw] do
@@ -48,8 +53,9 @@ int r(void) { return 1; }
 
 -- The units' bytes, exactly as written, which the kernel reduces too.
 #eval show CommandElabM Unit from do
-  let u := "\n#include <stdint.h>\n#include \"inline.h\"\n"
-  logInfo m!"inline-source {raw.source == rawSource.toUTF8 && (String.fromUTF8? unit.source).any (·.startsWith u)}"
+  let u := "\n#include <stdint.h>\n#include \"inline.h\"\n" ++
+    "uint64_t vx_double(uint64_t x) { return x + x + K; }\nconst char *name = __FILE__;\n"
+  logInfo m!"inline-source {raw.source == rawSource.toUTF8 && unit.source == u.toUTF8}"
 example : raw.source.size = 27 := by decide +kernel
 
 -- The decoded literal equals `elaborateBytes` on the same input.

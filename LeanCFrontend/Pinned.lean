@@ -548,6 +548,14 @@ def recordPath (manifestPath rel : String) : String :=
   (if manifestPath.endsWith ".json" then (manifestPath.dropEnd 5).toString else manifestPath) ++
     ".records/" ++ rel ++ ".json"
 
+/-- The path of the expected record of the inline unit with the logical
+name `file` (#220, `inline_c`) of the manifest at `manifestPath`:
+`M.inline-records/file.json` for `M.json`, apart from the primary files'
+records, so that the two never share a path. -/
+def inlineRecordPath (manifestPath file : String) : String :=
+  (if manifestPath.endsWith ".json" then (manifestPath.dropEnd 5).toString else manifestPath) ++
+    ".inline-records/" ++ file ++ ".json"
+
 /-! ## Elaboration -/
 
 /-- A loaded pinned environment: the manifest, where it is, and its
@@ -964,7 +972,8 @@ structure Run where
 /-- The elaboration of `run` and `runInline`, after the primary file's
 observations (in `ref`): `source`, the bytes of the primary file `file`, in
 the pinned environment `l`, through its host. -/
-def runFrom (l : Loaded) (ref : IO.Ref RunState) (file : String) (source : ByteArray) : IO Run := do
+def runFrom (l : Loaded) (ref : IO.Ref RunState) (file : String) (source : ByteArray)
+    (h : Host IO.RealWorld := host l ref) : IO Run := do
   let m := l.manifest
   let env := m.env
   -- The declarations' provenance takes the record's digests of the files
@@ -977,7 +986,7 @@ def runFrom (l : Loaded) (ref : IO.Ref RunState) (file : String) (source : ByteA
       | .read p (some h) => if p == file then m else m.insert p h
       | _ => m
     return reads.get?
-  let result ← elaborateBytesWith (host l ref) env source file digests
+  let result ← elaborateBytesWith h env source file digests
   let st ← ref.get
   let env := { env with files := st.files }
   return { file, source, env, record := { manifest := m.digest, main := file, events := st.events },
@@ -1006,15 +1015,24 @@ def run (l : Loaded) (rel : String) : IO (Except String Run) := do
   return .ok (← runFrom l ref file source)
 
 /-- Elaborate the inline unit `source`, whose logical name is `file` (#220,
-`inline_c`): as `run`, but its bytes are given, not read, so the record has
-no read of the primary file, and the returned environment does not have it
-(a lookup of `file` is one of the disk, recorded like any other). `file`
-must be a path in a root of `l` other than `frontend`. -/
+`inline_c`): as `run`, but its bytes are given, not read. The unit is not a
+file: the record has no observation of it, the returned environment does
+not have it, its canonical identity is its logical name (whatever the disk
+has there), and its `__TIMESTAMP__` is the unknown timestamp, which
+`elaborateBytes` gives a name the environment lacks. A lookup of `file`
+by the C (`#include __FILE__`) is one of the disk, recorded like any
+other. `file` must be a path in a root of `l` other than `frontend`. -/
 def runInline (l : Loaded) (file : String) (source : ByteArray) : IO (Except String Run) := do
   match resolve l.manifest l.dirs file with
   | .error e => return .error e
   | .ok (.frontend _) => return .error s!"the inline unit '{file}' cannot be in the root '{frontendRoot}'"
-  | .ok (.disk _) => return .ok (← runFrom l (← IO.mkRef {}) file source)
+  | .ok (.disk _) =>
+    let ref ← IO.mkRef {}
+    let h := host l ref
+    let h := { h with
+      realPath := fun p => if p == file then pure file else h.realPath p
+      timestamp := fun p => if p == file then pure InternalCpp.unknownTimestamp else h.timestamp p }
+    return .ok (← runFrom l ref file source h)
 
 /-- Whether two programs are equal, in time linear in the size of their
 shared types, where the derived `BEq`, which walks the tree, takes

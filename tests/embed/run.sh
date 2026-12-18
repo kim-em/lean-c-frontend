@@ -76,15 +76,18 @@
 #     a drift, on two builds, and an edit of the unit that observes the
 #     same files is not; a C error is reported at its place in the Lean
 #     file, by update-inline (writing no record) and by the build, in both
-#     forms of literal; two units of one declaration, and a Lean file in no
-#     root of the manifest, are errors.
+#     forms of literal (at inline_c after a #line directive); update-inline
+#     writes nothing for a file with another error; two units outside a
+#     declaration on one line get two names; two units of one
+#     declaration, and a Lean file in no package root of the manifest, are
+#     errors.
 # Every check runs: the suite fails unless all $EXPECTED pass.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 FIX="$ROOT/tests/embed/fixture"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-fail=0; pass=0; EXPECTED=71
+fail=0; pass=0; EXPECTED=73
 export CFRONTEND_ROOTS=
 ok() { pass=$((pass+1)); }
 bad() { echo "FAIL $*"; fail=1; }
@@ -450,7 +453,7 @@ lean_inl() {  # lean_inl <dir> <log> <file>: lean on a file, with its own TMPDIR
   (cd "$1" && TMPDIR="$t" lake lean "$3" > "$2" 2>&1); rc=$?
   rm -rf "$t"; return $rc
 }
-IREC=inline.records/Consumer/Inline.unit.c.json
+IREC=inline.inline-records/Consumer/Inline.unit.c.json
 if build_inl "$A" "$WORK/i0.log"; then bad "an inline unit without an expected record builds"
 elif grep -q "pinned.record-missing" "$WORK/i0.log" && grep -q "lean-cfront-embed update-inline" "$WORK/i0.log"; then ok
 else bad "an inline unit without an expected record: $(grep -i error "$WORK/i0.log" | head -3)"; fi
@@ -458,14 +461,14 @@ else bad "an inline unit without an expected record: $(grep -i error "$WORK/i0.l
 # fails with the report, and nothing is written.
 if (export CFRONTEND_INLINE_REPORT="$(cd "$A" && pwd -P)/Consumer/Inline.lean"; build_inl "$A" "$WORK/i1.log"); then
   bad "a build with CFRONTEND_INLINE_REPORT succeeds"
-elif grep -q "the record for update-inline, not elaborated" "$WORK/i1.log" && [ ! -e "$A/inline.records" ]; then ok
+elif grep -q "the record for update-inline, not elaborated" "$WORK/i1.log" && [ ! -e "$A/inline.inline-records" ]; then ok
 else bad "a build with CFRONTEND_INLINE_REPORT: $(grep -i error "$WORK/i1.log" | head -3)"; fi
 for d in "$A" "$B"; do
   (cd "$d" && lake exe lean-cfront-embed update-inline Consumer/Inline.lean > "$WORK/iu.log" 2>&1) ||
     { bad "update-inline in $d"; tail -5 "$WORK/iu.log"; }
 done
 [ -s "$A/$IREC" ] && cmp -s "$A/$IREC" "$B/$IREC" &&
-  cmp -s "$A/inline.records/Consumer/Inline.raw.c.json" "$B/inline.records/Consumer/Inline.raw.c.json" &&
+  cmp -s "$A/inline.inline-records/Consumer/Inline.raw.c.json" "$B/inline.inline-records/Consumer/Inline.raw.c.json" &&
   ok || bad "the inline units' records of the two checkouts differ"
 build_inl "$A" "$WORK/i2.log" && build_inl "$B" "$WORK/i3.log" && ok ||
   { bad "the builds of the inline units"; grep -i error "$WORK/i2.log" "$WORK/i3.log" | head -5; }
@@ -501,23 +504,48 @@ int f(void) { return zz; }
 def badRaw : LeanCFrontend.Embed.Included := inline_c r#"
 int g(void) { return yy; }
 "# using "../inline.json"
+def badLine : LeanCFrontend.Embed.Included := inline_c ⸨c|
+#line 1
+int h(void) { return ww; }
+⸩ using "../inline.json"
 LEAN
-cerr() {  # cerr <log>: both C errors at their places
+cerr() {  # cerr <log>: the C errors at their places; after #line, at inline_c
   grep -q "Bad.lean:3:21: error: inline_c: Consumer/Bad.bad.c:2:22: error: .*zz.*\[expr.undeclared\]" "$1" &&
-    grep -q "Bad.lean:6:21: error: inline_c: Consumer/Bad.badRaw.c:2:22: error: .*yy.*\[expr.undeclared\]" "$1"
+    grep -q "Bad.lean:6:21: error: inline_c: Consumer/Bad.badRaw.c:2:22: error: .*yy.*\[expr.undeclared\]" "$1" &&
+    grep -q "Bad.lean:8:46: error: inline_c: Consumer/Bad.badLine.c:1:22: error: .*ww.*\[expr.undeclared\]" "$1"
 }
 if lake exe lean-cfront-embed update-inline Consumer/Bad.lean > "$WORK/ib.log" 2>&1; then
   bad "update-inline of units with C errors succeeds"
-elif cerr "$WORK/ib.log" && [ ! -e inline.records/Consumer/Bad.bad.c.json ]; then ok
+elif cerr "$WORK/ib.log" && [ ! -e inline.inline-records/Consumer/Bad.bad.c.json ]; then ok
 else bad "update-inline of units with C errors: $(head -5 "$WORK/ib.log")"; fi
-sed -i 's/return zz;/return 0;/; s/return yy;/return 1;/' Consumer/Bad.lean
+sed -i 's/return zz;/return 0;/; s/return yy;/return 1;/; s/return ww;/return 2;/' Consumer/Bad.lean
 lake exe lean-cfront-embed update-inline Consumer/Bad.lean > "$WORK/ib.log" 2>&1 &&
-  [ -e inline.records/Consumer/Bad.bad.c.json ] && ok || { bad "update-inline of Consumer/Bad.lean"; head -5 "$WORK/ib.log"; }
-sed -i 's/return 0;/return zz;/; s/return 1;/return yy;/' Consumer/Bad.lean
+  [ -e inline.inline-records/Consumer/Bad.bad.c.json ] && ok || { bad "update-inline of Consumer/Bad.lean"; head -5 "$WORK/ib.log"; }
+sed -i 's/return 0;/return zz;/; s/return 1;/return yy;/; s/return 2;/return ww;/' Consumer/Bad.lean
 if lean_inl "$A" "$WORK/ib.log" Consumer/Bad.lean; then bad "units with C errors elaborate"
 elif cerr "$WORK/ib.log"; then ok
 else bad "C errors of inline units: $(head -5 "$WORK/ib.log")"; fi
-rm -f Consumer/Bad.lean inline.records/Consumer/Bad.*
+rm -f Consumer/Bad.lean inline.inline-records/Consumer/Bad.*
+# Another error after a unit that reports its record: update-inline fails
+# and writes nothing.
+cat > Consumer/Partial.lean <<'LEAN'
+import LeanCFrontendEmbed
+def good : LeanCFrontend.Embed.Included := inline_c ⸨c|int g;⸩ using "../inline.json"
+def broken : LeanCFrontend.Embed.Included := inline_c ⸨c|int b;
+LEAN
+if lake exe lean-cfront-embed update-inline Consumer/Partial.lean > "$WORK/ip.log" 2>&1; then
+  bad "update-inline of a file with a parse error succeeds"
+elif grep -q "not closed" "$WORK/ip.log" && [ ! -e inline.inline-records/Consumer/Partial.good.c.json ]; then ok
+else bad "update-inline of a file with a parse error: $(head -5 "$WORK/ip.log")"; fi
+rm -f Consumer/Partial.lean inline.inline-records/Consumer/Partial.*
+# Units outside a declaration, two #check on one line: two names, two records.
+printf 'import LeanCFrontendEmbed
+#check (inline_c ⸨c|int a;⸩ using "../inline.json") #check (inline_c ⸨c|int b;⸩ using "../inline.json")
+' > Consumer/Checks.lean
+if lake exe lean-cfront-embed update-inline Consumer/Checks.lean > "$WORK/ic.log" 2>&1 &&
+   [ "$(ls inline.inline-records/Consumer/ | grep -c '^Checks\._L2C[0-9]*\.c\.json$')" = 2 ]; then ok
+else bad "two units outside a declaration on one line: $(head -5 "$WORK/ic.log"; ls inline.inline-records/Consumer/)"; fi
+rm -f Consumer/Checks.lean inline.inline-records/Consumer/Checks.*
 # Two units of one declaration; a Lean file in no root of the manifest.
 cat > Consumer/Dup.lean <<'LEAN'
 import LeanCFrontendEmbed
@@ -527,10 +555,10 @@ LEAN
 if lake exe lean-cfront-embed update-inline Consumer/Dup.lean > "$WORK/iq.log" 2>&1; then bad "two inline units of one declaration"
 elif grep -q "a second inline unit of this file is named 'two'" "$WORK/iq.log"; then ok
 else bad "two inline units of one declaration: $(head -3 "$WORK/iq.log")"; fi
-rm -f Consumer/Dup.lean inline.records/Consumer/Dup.*
+rm -f Consumer/Dup.lean inline.inline-records/Consumer/Dup.*
 printf 'import LeanCFrontendEmbed\ndef top : LeanCFrontend.Embed.Included := inline_c ⸨c|int t;⸩ using "inline.json"\n' > Top.lean
 if lean_inl "$A" "$WORK/it.log" Top.lean; then bad "a Lean file in no root of the manifest"
-elif grep -q "is in no root of the manifest" "$WORK/it.log"; then ok
+elif grep -q "is in no package root of the manifest" "$WORK/it.log"; then ok
 else bad "a Lean file in no root of the manifest: $(head -3 "$WORK/it.log")"; fi
 rm Top.lean
 cd "$ROOT" || exit 1
