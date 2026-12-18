@@ -1412,7 +1412,7 @@ def ExprNode.takesLabel (P : String → String → Bool) : ExprNode → Bool
   | .vmPtrCompoundAssign a b c _ =>
     Expr.takesLabel P a || Expr.takesLabel P b || Expr.takesLabel P c
   | .atomicFence _ | .atomicSignalFence _ => false
-  | .call f ⟨args⟩ _ => Expr.takesLabel P f || Expr.takesLabelL P args
+  | .call f ⟨args⟩ _ _ => Expr.takesLabel P f || Expr.takesLabelL P args
   | .builtin _ ⟨args⟩ _ _ => Expr.takesLabelL P args
   | .compoundLit _ ⟨steps⟩ => InitStep.takesLabelL P steps
   | .stmtExpr _ ⟨body⟩ v => Stmt.takesLabelL P body || Expr.takesLabelO P v
