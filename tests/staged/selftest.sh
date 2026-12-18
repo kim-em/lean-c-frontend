@@ -156,7 +156,7 @@ cp "$T/good" "$STAGED_ORACLE"
 run --update-aarch64 "$T/bin/cf" 0000000
 cp "$STAGED_ORACLE64" "$T/good64"
 LEAN_CFRONT="$T/bin/cf" run --rerecord test tests/a.c
-if [ $rc = 0 ] && [ "$(grep -c '^# re-recorded' "$STAGED_ORACLE")" = 1 ] && [ "$(grep -c '^# re-recorded' "$STAGED_ORACLE64")" = 1 ]; then
+if [ $rc = 0 ] && [ "$(grep -cx '# test' "$STAGED_ORACLE")" = 1 ] && [ "$(grep -cx '# test' "$STAGED_ORACLE64")" = 1 ]; then
   ok "--rerecord over both targets publishes both"
 else bad "--rerecord over both targets publishes both" "$(cat "$T/out")"; fi
 cp "$T/good" "$STAGED_ORACLE"; chmod u+w "$T/o64"; cp "$T/good64" "$STAGED_ORACLE64"

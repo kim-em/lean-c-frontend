@@ -92,6 +92,7 @@ full "binary128 long double (aarch64-linux)" tests/ldbl128/run.sh
 run "JSON interface" tests/json/run.sh
 run "staged elaboration against the pre-split oracle" tests/staged/run.sh
 run "staged oracle re-recording" tests/staged/rerecord.sh
+run "staged oracle script self-test" tests/staged/selftest.sh
 run "Clang's elementwise builtins" tests/elementwise/run.sh
 full "real code" tests/realcode/run.sh
 full "musl and libc-test" tests/realcode/musl.sh

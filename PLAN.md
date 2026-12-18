@@ -1408,11 +1408,15 @@ for this repository go under `tests/` (Apache-2.0).
     its diagnostics): a failure to launch it, a timeout, a crash, an
     uncaught exception or a panic fails the check and any recording,
     which is prepared in full and only then published.
-    `tests/staged/selftest.sh` checks the script's properties with stub
-    binaries. A deliberate change of output re-records the hashes, all of
-    them with `--update` or only the affected entries (corpus files and
-    real-code units alike) with `--rerecord`, which notes them in the
-    file, in a commit that lists the files whose hashes change and why.
+    `tests/staged/selftest.sh` and `tests/staged/rerecord.sh` check the
+    script's properties with stub binaries. A deliberate change of output
+    re-records the hashes, all of them with `--update` or only the
+    affected entries (corpus files and real-code units alike) with
+    `--rerecord NOTE ENTRY...` (each oracle that records an entry, where
+    this host has the compiler it was recorded with; `--rerecord-aarch64`
+    for the second target alone), which adds the line `# NOTE` to each
+    file changed, in a commit that lists the files whose hashes change
+    and why.
 
 ## Coordination between the four repositories
 

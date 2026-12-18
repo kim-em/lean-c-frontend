@@ -54,21 +54,26 @@
 #                                 as Lua)
 #        run.sh --rerecord NOTE ENTRY...    re-record only the entries named,
 #                                 with the built lean-cfront (or
-#                                 $LEAN_CFRONT): a corpus file (its path
-#                                 from the repository's root, tests/...) in
-#                                 oracle.txt and oracle-aarch64.txt, where
-#                                 it is recorded (each skipped, and said so,
-#                                 when recorded with another compiler); a
-#                                 real-code unit (LABEL/FILE, as recorded,
-#                                 such as Lua/lvm.c) in oracle-realcode.txt,
+#                                 $LEAN_CFRONT): a corpus file (its path,
+#                                 from the repository's root or absolute,
+#                                 such as tests/elab/ok/vla.c) in oracle.txt
+#                                 and oracle-aarch64.txt, where it is
+#                                 recorded and this host has the compiler
+#                                 the header records (each other skipped,
+#                                 and said so; an entry re-recorded in
+#                                 neither fails); a real-code unit
+#                                 (LABEL/FILE, as recorded, such as
+#                                 Lua/lvm.c) in oracle-realcode.txt,
 #                                 running only its projects (and failing on
-#                                 another host). Each file changed gets a
-#                                 line, after its header and earlier such
-#                                 lines, `# re-recorded by WHAT, after the
-#                                 split (NOTE): ENTRY...`, WHAT being
-#                                 `lean-cfront built at` the checkout's
-#                                 commit for the built binary, or the
-#                                 binary's file name
+#                                 another host). Each entry once, however
+#                                 it is spelt. Each file changed gets the
+#                                 line `# NOTE`, after its header and the
+#                                 earlier such lines: NOTE says which
+#                                 binary, and why
+#        run.sh --rerecord-aarch64 NOTE FILE...
+#                                 the same, for the second target only
+#                                 (failing without the cross compiler the
+#                                 header records)
 #        run.sh --update-realcode-entries BIN NOTE ENTRY...
 #                                 the same as `LEAN_CFRONT=BIN run.sh
 #                                 --rerecord NOTE ENTRY...` (the real-code
@@ -100,8 +105,9 @@ case "${1:-}" in
   --realcode) mode=realcode; shift; STAGED_PROJECTS="$*" ;;
   --update-aarch64) mode=update-aarch64; BIN=$2; REV=$3 ;;
   --update-realcode) mode=update-realcode; BIN=$2; REV=$3 ;;
-  --rerecord) mode=rerecord; NOTE=$2; shift 2; RENTRIES=("$@") ;;
-  --update-realcode-entries) mode=rerecord; BIN=$2; NOTE=$3; shift 3; RENTRIES=("$@") ;;
+  --rerecord) mode=rerecord; RTARGETS=all; NOTE=${2:-}; RENTRIES=("${@:3}") ;;
+  --rerecord-aarch64) mode=rerecord; RTARGETS=aarch64; NOTE=${2:-}; RENTRIES=("${@:3}") ;;
+  --update-realcode-entries) mode=rerecord; RTARGETS=all; BIN=${2:-}; NOTE=${3:-}; RENTRIES=("${@:4}") ;;
   --fingerprints) mode=fingerprints ;;
 esac
 work="$(mktemp -d)" || { echo "FAIL: no temporary directory"; exit 1; }
@@ -135,6 +141,8 @@ if [ $mode = fingerprints ]; then native; cross; host; exit 0; fi
 # ($work), made from ORACLE the first time (an empty file if there is
 # none); publish: every staged copy into place.
 staged=()
+# (What a re-recording changed, said once it is published.)
+rdone=()
 stage() {
   STAGEFILE="$work/stage.$(basename "$1")"
   if [ ! -e "$STAGEFILE" ]; then
@@ -172,29 +180,32 @@ note() {
     cat "$work/o" > "$1"
 }
 if [ $mode = rerecord ]; then
-  # The entries, checked before anything is run: corpus files (tests/...)
-  # and real-code units.
+  # The note and the entries, checked before anything is run: corpus files
+  # (tests/..., or absolute, or ./tests/...: each once) and real-code units.
+  [ -n "$NOTE" ] || { echo "FAIL --rerecord: no note"; exit 1; }
   [ ${#RENTRIES[@]} -gt 0 ] || { echo "FAIL --rerecord: no entries"; exit 1; }
   RFILES=(); RCENTRIES=()
+  declare -A rseen=()
   for e in "${RENTRIES[@]}"; do
+    e=${e#"$CROOT"/}; while [ "${e#./}" != "$e" ]; do e=${e#./}; done
+    [ -n "${rseen[$e]:-}" ] && continue
+    rseen[$e]=1
     case $e in
       tests/*)
         [ -f "$CROOT/$e" ] || { echo "FAIL --rerecord: no file $e"; exit 1; }
-        awk -v e="$e" '$1 == e { found = 1 } END { exit !found }' "$ORACLE" "$ORACLE64" 2>/dev/null ||
+        if [ $RTARGETS = aarch64 ]; then ros=("$ORACLE64"); else ros=("$ORACLE" "$ORACLE64"); fi
+        awk -v e="$e" '!/^#/ && $1 == e { found = 1 } END { exit !found }' "${ros[@]}" 2>/dev/null ||
           { echo "FAIL --rerecord: $e is not recorded"; exit 1; }
         RFILES+=("$e") ;;
       *)
-        awk -v e="$e" '$1 == e { found = 1 } END { exit !found }' "$ORACLERC" || { echo "FAIL --rerecord: $e is not recorded"; exit 1; }
+        [ $RTARGETS = all ] || { echo "FAIL --rerecord-aarch64: $e is not a corpus file (tests/...)"; exit 1; }
+        awk -v e="$e" '!/^#/ && $1 == e { found = 1 } END { exit !found }' "$ORACLERC" 2>/dev/null ||
+          { echo "FAIL --rerecord: $e is not recorded"; exit 1; }
         RCENTRIES+=("$e") ;;
     esac
   done
   # The real code is run for the projects of its entries only.
   [ ${#RCENTRIES[@]} = 0 ] || STAGED_PROJECTS=$(printf '%s\n' "${RCENTRIES[@]}" | sed 's#/.*##' | sort -u | paste -sd ' ' -)
-  if [ "$BIN" = "$ROOT/.lake/build/bin/lean-cfront" ]; then
-    by="lean-cfront built at $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
-  else
-    by=$(basename "$BIN")
-  fi
 fi
 export BIN
 # The directory of the frontend's own headers (`Headers.directory`: under
@@ -383,8 +394,8 @@ if [ $mode = realcode ] || [ $mode = update-realcode ] || { [ $mode = rerecord ]
     for e in "${RCENTRIES[@]}"; do
       put_entry "$s" "$(awk -v e="$e" '$1 == e' "$work/now")" || { echo "FAIL real code: not re-recorded"; exit 1; }
     done
-    note "$s" "# re-recorded by $by, after the split ($NOTE): ${RCENTRIES[*]}" || { echo "FAIL real code: not re-recorded"; exit 1; }
-    echo "real code: ${#RCENTRIES[@]} entries staged"
+    note "$s" "# $NOTE" || { echo "FAIL real code: not re-recorded"; exit 1; }
+    rdone+=("oracle: ${#RCENTRIES[@]} entries of $(basename "$ORACLERC") re-recorded")
   else
     grep -v '^#' "$ORACLERC" > "$work/want"
     if [ -n "$STAGED_PROJECTS" ]; then
@@ -438,36 +449,58 @@ if [ $mode = update-aarch64 ]; then
 fi
 if [ $mode = rerecord ]; then
   # rerecord ORACLE FN HOW: stage the entry of each listed file that ORACLE
-  # records, by FN, and a line saying so; fails if a run failed.
+  # records, by FN, and the note; fails if a run failed, or gave no entry
+  # of the file.
   rerecord() {
-    local oracle=$1 fn=$2 how=$3 f e s changed=()
+    local oracle=$1 fn=$2 how=$3 f e s n=0
     stage "$oracle" || return 1
     s=$STAGEFILE
     for f in "${RFILES[@]}"; do
-      awk -v f="$f" '$1 == f { found = 1 } END { exit !found }' "$oracle" || continue
+      awk -v f="$f" '!/^#/ && $1 == f { found = 1 } END { exit !found }' "$oracle" || continue
       e=$("$fn" "$CROOT/$f")
       case $e in *" FAILED "*) echo "FAIL $how: the run of the frontend failed: $e"; return 1 ;; esac
+      printf '%s\n' "$e" | grep -q -x -E "$(printf '%s' "$f" | sed 's/[][\\.*^$+?(){}|]/\\&/g') [0-9a-f]{64}( host)?" ||
+        { echo "FAIL $how: no entry for $f: $e"; return 1; }
       put_entry "$s" "$e" || return 1
-      changed+=("$f")
+      redone[$f]=1; n=$((n + 1))
     done
-    [ ${#changed[@]} = 0 ] && return 0
-    note "$s" "# re-recorded by $by, after the split ($NOTE): ${changed[*]}" || return 1
-    echo "$how: ${#changed[@]} entries staged"
+    [ $n = 0 ] && return 0
+    note "$s" "# $NOTE" || return 1
+    rdone+=("oracle: $n entries of $(basename "$oracle") re-recorded")
   }
+  declare -A redone=()
   if [ ${#RFILES[@]} -gt 0 ]; then
-    if [ "$(head -1 "$ORACLE" | sed -n -E 's/^# recorded by .*; (native: .+); path sha256$/\1/p')" = "$(native)" ]; then
-      rerecord "$ORACLE" one "default target" || { echo "FAIL --rerecord: nothing re-recorded"; exit 1; }
-    else
-      echo "skip the default target: recorded with another host compiler"
+    if [ $RTARGETS = all ]; then
+      recn=$(head -1 "$ORACLE" | sed -n -E 's/^# recorded by .*; (native: .+); path sha256$/\1/p')
+      if [ -n "$recn" ] && [ "$recn" = "$(native)" ]; then
+        rerecord "$ORACLE" one "the default target" || { echo "FAIL --rerecord: nothing re-recorded"; exit 1; }
+      else
+        echo "skip the default target: recorded with another host compiler (${recn:-no recording header}; this is $(native))"
+      fi
     fi
-    if command -v "$AARCH64_CC" > /dev/null && [ "$(head -1 "$ORACLE64" | sed -n -E 's/^# recorded by .*; (cross: .+); path sha256$/\1/p')" = "$(cross)" ]; then
+    rec64=$(head -1 "$ORACLE64" 2>/dev/null | sed -n -E 's/^# recorded by .*; (cross: .+); path sha256$/\1/p')
+    if ! command -v "$AARCH64_CC" > /dev/null; then
+      why="no cross compiler $AARCH64_CC (AARCH64_CC)"
+    elif [ -z "$rec64" ] || [ "$rec64" != "$(cross)" ]; then
+      why="recorded with another cross compiler (${rec64:-no recording header}; this is $(cross))"
+    else
+      why=
+    fi
+    if [ -z "$why" ]; then
       export AARCH64_CC; rerecord "$ORACLE64" one64 "aarch64-linux" || { echo "FAIL --rerecord: nothing re-recorded"; exit 1; }
+    elif [ $RTARGETS = aarch64 ]; then
+      echo "FAIL --rerecord-aarch64: $why: nothing re-recorded"; exit 1
     else
-      echo "skip aarch64-linux: no cross compiler $AARCH64_CC (AARCH64_CC), or recorded with another"
+      echo "skip aarch64-linux: $why"
     fi
+    # Every file named is re-recorded somewhere.
+    for f in "${RFILES[@]}"; do
+      [ -n "${redone[$f]:-}" ] ||
+        { echo "FAIL --rerecord: $f is recorded only with compilers this host does not have: nothing re-recorded"; exit 1; }
+    done
   fi
   publish || { echo "FAIL --rerecord: not published"; exit 1; }
-  echo "re-recorded: ${#staged[@]} oracle files written"
+  printf '%s\n' "${rdone[@]}"
   exit 0
 fi
 recn=$(head -1 "$ORACLE" | sed -n -E 's/^# recorded by lean-cfront built at [0-9a-f]+, before the split; (native: .+); path sha256$/\1/p')
