@@ -109,8 +109,8 @@ determines the result:
 The predefined macros follow from the target, the dialect and the profile
 (`Env.predefined`: the standard macros, then `predefinedMacros`), as for
 `lean-cfront`. `Env.predefines` gives the whole set that the built-in
-preprocessor has defined at the main file's first line, `-D` and `-U`
-applied, as `#define` lines (*The predefined macros* under *Embedding C in
+preprocessor has defined at the main file's first line, before any
+`-include` file, `-D` and `-U` applied, as directives (*The predefined macros* under *Embedding C in
 Lean*). The search list is used as given (`#include "..."` searches
 the including file's directory first, `#include_next` continues after the
 directory where the current file was found; a file found in a system
@@ -547,56 +547,96 @@ elaborates under, at the first line of its main file, are
 
     lake exe lean-cfront-embed predefines M.json
 
-(`Pinned.Manifest.predefines` from Lean, `Env.predefines` for any `Env`):
-one `#define` line per macro, sorted by name (byte order), each ended by
-a line break, written as the frontend defines it: the name, a function-like
-macro's parameters (`(a, b)`, `...` for `__VA_ARGS__`), and the
-replacement list with one space where white space separated two tokens,
-nothing after the name when it is empty. The set is read from the
-built-in preprocessor's own macro table after it has defined everything
-it defines before the main file (on an empty main file), so it is the set
-it uses: the standard macros (`__STDC__`, `__STDC_VERSION__`, ...), the
-target's and the frontend's (`predefinedMacros`), the C23 `#embed` result
-macros where the dialect has `#embed` (C23 and the GNU dialects), the
-manifest's `-D` and `-U` options applied in order (a `-D` of a predefined
-macro replaces it, a `-U` removes it), and `__building_module(X)` (0). It
-follows from the manifest's target, dialect, `reject` list and `macros`,
-and from the frontend's version, not from the roots or the files. Not in
-it: the dynamic macros and operators, which have no definition
-(`__FILE__`, `__LINE__`, `__COUNTER__`, `__DATE__`, `__TIME__`,
-`__TIMESTAMP__`, `__INCLUDE_LEVEL__`, `__BASE_FILE__`, `__FILE_NAME__`,
-`_Pragma`, `__has_include`, `__has_include_next`, `__has_embed`,
-`__has_attribute`, `__has_c_attribute`, `__has_cpp_attribute`,
-`__has_builtin`, `__has_feature`, `__has_extension`; a manifest's fixed
-`date`, `time` and `timestamp` give the first ones' values). The command
-reads the manifest only; it binds no roots.
+(`Pinned.Manifest.predefines` from Lean, `Env.predefines` for any `Env`),
+as directives, each ended by a line break:
+
+- first one `#define` line per macro, sorted by name (by the name's
+  lookup key, in byte order), written as the frontend defines it: the
+  name, a function-like macro's parameters (`(a, b)`, `...` for
+  `__VA_ARGS__`), and the replacement list as spelled, one space where
+  white space separated two tokens, nothing after the name when it is
+  empty. A name is written with its ASCII letters, digits, `_` and `$` as
+  themselves and every other character as a universal character name
+  (`-DA\u000AB=7` gives `#define A\u000aB 7`);
+- then one `#undef` line, sorted, for each macro name that the C standard
+  reserves for the implementation (C11 6.10.8, C23 6.10.10: `__STDC__`,
+  `__STDC_VERSION__`, `__STDC_UTF_16__`, `__STDC_EMBED_FOUND__`,
+  `__STDC_NO_VLA__`, ...; `InternalCpp.standardMacroNames`) or that a `-U`
+  option of the manifest names, and that the set does not define. A C
+  compiler may keep those defined even under `-undef` (Clang keeps
+  `__STDC__`, `__STDC_HOSTED__`, `__STDC_VERSION__`, `__STDC_UTF_16__`,
+  `__STDC_UTF_32__` and the `#embed` macros in every dialect, and
+  `__FLT_EVAL_METHOD__`, which its `-dM` does not list), so a consumer
+  that starts a compiler from the set must remove them; these lines do.
+
+The set is read from the built-in preprocessor's own macro table after it
+has defined everything it defines before the main file (on an empty main
+file), so it is the set it uses: the standard macros, the target's and the
+frontend's (`predefinedMacros`), the C23 `#embed` result macros where the
+dialect has `#embed` (C23 and the GNU dialects), the manifest's `-D` and
+`-U` options applied in order (a `-D` of a predefined macro replaces it, a
+`-U` removes it, a later `-D` of the same name defines it again), and
+`__building_module(X)` (0). It is the set before any `-include` file:
+`Env.predefines` does not read `Env.preIncludes`, whose files may define
+more (a manifest has none). It follows from the manifest's target,
+dialect, `reject` list and `macros`, and from the frontend's version, not
+from the roots or the files. Not in it: the dynamic macros and operators,
+which have no definition (`__FILE__`, `__LINE__`, `__COUNTER__`,
+`__DATE__`, `__TIME__`, `__TIMESTAMP__`, `__INCLUDE_LEVEL__`,
+`__BASE_FILE__`, `__FILE_NAME__`, `_Pragma`, `__has_include`,
+`__has_include_next`, `__has_embed`, `__has_attribute`,
+`__has_c_attribute`, `__has_cpp_attribute`, `__has_builtin`,
+`__has_feature`, `__has_extension`; a manifest's fixed `date`, `time` and
+`timestamp` give the first ones' values). The command reads the manifest
+only; it binds no roots.
+
+The text is checked to read back as the same set: the frontend's
+preprocessor, with no predefined macros and no options, reads it as a main
+file in the manifest's dialect and must end with the same macros, each
+with the same parameters and replacement list, spellings and white space
+included. A set that does not is refused, naming the macros, and no text
+or digest is given: in a dialect with trigraphs (`c99`, `c11`, `c17`), a
+`-D` whose text has one (`-DTRI="??="`, which a `-D` keeps and a header
+would read as `"#"`); a replacement list ending in `\`, which would splice
+the next line; a name that is not UTF-8. So is a manifest whose `-D` the
+preprocessor refuses (`BAD(x=3`, `cpp.macro-params`), which no unit of it
+elaborates. A unit of a manifest whose set cannot be written is refused
+(`pinned.predefines`; the preprocessor's own errors when it has some), and
+`update` writes no record for it.
 
 The record keeps the SHA-256 of that text (`Record.predefines`, the
 member `predefines`), so a frontend whose set differs for the manifest (a
 new version, which changes `__LEAN_C_FRONTEND_MINOR__`, or a changed
 predefined macro) is a drift (`pinned.drift`, "the predefined macros
-differ"), as a changed header is; `replay` and `check` report it, and
-`check`'s digest has the current set's digest. A record written before
-#279 has no `predefines`: it is still read, in version 1, and compared
-without it, and the next `update` adds it (a reader older than #279
-refuses a record with the member, as an unknown member).
+differ"), as a changed header is; `replay` and `check` report it. `check`'s
+line hashes the digest of each manifest's set computed now (`check --text`
+prints the text it hashes, with a line `predefines H`), so the lakefile
+pattern's trace changes with the set. A record written before #279 has no
+`predefines`: it is still read, in version 1, and compared without it,
+and the next `update` adds it (a reader older than #279 refuses a record
+with the member, as an unknown member).
 
-A consumer that compiles a unit with a C compiler compares this set with
+A consumer that compiles a unit with a C compiler compares the set with
 the compiler's own (`clang -dM -E` at its flags: Clang at `-O2` defines
 `__OPTIMIZE__`, which the frontend does not, so a unit that tests it would
 be compiled down another `#if` branch than the one elaborated), or starts
 the compiler from exactly this set: `-undef`, which drops the compiler's
-target and optimisation macros, and the set as an `-include` file,
+target and optimisation macros, and the set as an `-include` file, whose
+`#undef` lines remove the macros that `-undef` keeps and the set lacks,
 
     lake exe lean-cfront-embed predefines M.json > predefines.h
     clang -O2 -fPIC -std=gnu17 -nostdinc -undef -include predefines.h \
       -Wno-builtin-macro-redefined -isystem DIR ... -c src/f.c
 
-Clang warns there (`-Wbuiltin-macro-redefined`) that the set defines the
-standard macros it keeps under `-undef`, `__FLT_EVAL_METHOD__` and
-`__building_module`; the set's definitions are the ones that hold. `tests/embed/run.sh` checks with
-the Clang of the Lean toolchain that `clang -dM -E` so gives exactly the
-set (Clang writes a space after the name of an empty macro), and compiles
+Clang warns there (`-Wbuiltin-macro-redefined`) that the set redefines or
+undefines the standard macros it keeps under `-undef`,
+`__FLT_EVAL_METHOD__` and `__building_module`; the set's definitions are
+the ones that hold. A consumer that writes its own header from the set
+must keep the `#undef` lines, and must `#undef` any other macro its
+compiler keeps under `-undef` that the set lacks. `tests/embed/run.sh`
+checks with the Clang of the Lean toolchain that `clang -dM -E` so gives
+exactly the set's `#define` lines (Clang writes a space after the name of
+an empty macro), in `gnu17`, in `c99` and with `-U__STDC__`, and compiles
 the unit of the previous paragraph so.
 
 **Provenance.** Each declaration of an object or function records its

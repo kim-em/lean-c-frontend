@@ -30,6 +30,10 @@ in Lean*):
   in the search list) changes the trace and refuses the module's reuse,
   from the build directory or from Lake's artifact cache. A drift is also
   described on the standard error; the module's rebuild reports it.
+  The line also has the digest of each manifest's predefined-macro set
+  (#279), computed now, so a frontend that predefines otherwise changes
+  it. With `--text`, `check` prints the text it hashes instead of its
+  SHA-256.
 
 * `lean-cfront-embed headers --out DIR` writes the files of the root
   `frontend` (`Pinned.frontendHeaders`, the bytes the pinned host serves)
@@ -44,9 +48,11 @@ in Lean*):
   `Pinned.Manifest.predefines`): one `#define` line per macro, sorted by
   name, exactly as the built-in preprocessor has defined them at the first
   line of the main file, for the manifest's target, dialect, rejected
-  features and `-D`/`-U` options. Its SHA-256 is the `predefines` member
-  of each record made with the manifest. It reads the manifest only (no
-  roots are bound).
+  features and `-D`/`-U` options, then an `#undef` line for each standard
+  macro (or `-U` name) the set lacks. It fails, printing nothing, for a
+  set that would not read back the same and for a malformed `-D`. Its
+  SHA-256 is the `predefines` member of each record made with the
+  manifest. It reads the manifest only (no roots are bound).
 
 The toolchain roots are bound under `--sysroot`, the Lean toolchain's
 directory: the lakefile passes Lake's (`getLeanSysroot`), the toolchain
@@ -58,7 +64,7 @@ toolchain root; `update`, run by hand through `lake exe`, defaults to
 open LeanCFrontend
 
 def usage : String :=
-  "usage: lean-cfront-embed update [--sysroot DIR] MANIFEST FILE...\n       lean-cfront-embed update-inline FILE.lean...\n       lean-cfront-embed check [--sysroot DIR] MANIFEST...\n       lean-cfront-embed headers --out DIR\n       lean-cfront-embed predefines MANIFEST"
+  "usage: lean-cfront-embed update [--sysroot DIR] MANIFEST FILE...\n       lean-cfront-embed update-inline FILE.lean...\n       lean-cfront-embed check [--sysroot DIR] [--text] MANIFEST...\n       lean-cfront-embed headers --out DIR\n       lean-cfront-embed predefines MANIFEST"
 
 def loadOrFail (m : String) (sysroot : Option String) : IO Pinned.Loaded := do
   match ← Pinned.load m sysroot with
@@ -77,6 +83,10 @@ def update (sysroot : Option String) (manifest : String) (files : List String) :
     | .ok r =>
       if !r.errors.isEmpty then
         for e in r.errors do IO.eprintln s!"{r.file}: {e}"
+        status := 1
+      else if let (some e, .ok _) := (r.predefinesError, r.result) then
+        IO.eprintln s!"{r.file}: the predefined macros of the manifest cannot be pinned: {e}"
+        IO.eprintln s!"{r.file}: not pinned, so no record written"
         status := 1
       else match r.result with
         | .error ds =>
@@ -112,7 +122,7 @@ def locatorOf (m : String) : IO String := do
   | .ok p => return p
   | .error _ => return "-"
 
-def check (sysroot : Option String) (manifests : List String) : IO UInt32 := do
+def check (sysroot : Option String) (manifests : List String) (text := false) : IO UInt32 := do
   let mut acc : String := ""
   for m in manifests do
     let l ← loadOrFail m sysroot
@@ -145,7 +155,7 @@ def check (sysroot : Option String) (manifests : List String) : IO UInt32 := do
           acc := acc ++ s!"error {err}\n"
         if now != e then IO.eprintln s!"{p}: {e.change now}"
         acc := acc ++ (now.toJson.render) ++ "\n"
-  IO.println (Sha256.hexDigest acc.toUTF8)
+  if text then IO.print acc else IO.println (Sha256.hexDigest acc.toUTF8)
   return 0
 
 /-- `predefines MANIFEST`: the manifest's predefined-macro set. -/
@@ -171,6 +181,7 @@ def main (args : List String) : IO UInt32 := do
       | _ => (none, args)
     match rest with
     | "update" :: m :: files@(_ :: _) => update sysroot m files
+    | "check" :: "--text" :: ms@(_ :: _) => check sysroot ms (text := true)
     | "check" :: ms@(_ :: _) => check sysroot ms
     | "update-inline" :: fs@(_ :: _) =>
       if sysroot.isSome then do IO.eprintln usage; return 2

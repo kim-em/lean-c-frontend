@@ -633,58 +633,138 @@ end LeanCFrontend.InternalCpp
 
 namespace LeanCFrontend.InternalCpp
 
+/-- The macro names that the C standard reserves for the implementation to
+predefine (C11 6.10.8, C23 6.10.10): those a C compiler may keep defined
+under `-undef`. `Env.predefines` writes an `#undef` line for each that the
+set lacks. -/
+def standardMacroNames : List String :=
+  ["__STDC__", "__STDC_HOSTED__", "__STDC_VERSION__", "__STDC_ISO_10646__",
+   "__STDC_MB_MIGHT_NEQ_WC__", "__STDC_UTF_16__", "__STDC_UTF_32__", "__STDC_ANALYZABLE__",
+   "__STDC_IEC_559__", "__STDC_IEC_559_COMPLEX__", "__STDC_LIB_EXT1__", "__STDC_NO_ATOMICS__",
+   "__STDC_NO_COMPLEX__", "__STDC_NO_THREADS__", "__STDC_NO_VLA__",
+   "__STDC_EMBED_NOT_FOUND__", "__STDC_EMBED_FOUND__", "__STDC_EMBED_EMPTY__",
+   "__STDC_IEC_60559_BFP__", "__STDC_IEC_60559_DFP__", "__STDC_IEC_60559_COMPLEX__",
+   "__STDC_IEC_60559_TYPES__"]
+
+/-- A spelling of the identifier whose lookup key is `key` (`Tok.name`):
+ASCII letters, digits, `_` and `$` as themselves, every other character as
+a universal character name (`\uXXXX`, or `\UXXXXXXXX` above U+FFFF), which
+the preprocessor decodes to the same key. None for a name that is not
+UTF-8 (`Enc.nonUtf8`), which has no spelling in a directive. -/
+def identSpelling? (key : String) : Option String :=
+  if key.startsWith "\x00" then none
+  else some (String.join (key.toList.map fun c =>
+    if (c.isAlphanum && c.toNat < 128) || c == '_' || c == '$' then c.toString
+    else
+      let hex (w n : Nat) : String :=
+        let ds := Nat.toDigits 16 n
+        String.ofList (List.replicate (w - ds.length) '0' ++ ds)
+      if c.toNat < 0x10000 then "\\u" ++ hex 4 c.toNat else "\\U" ++ hex 8 c.toNat))
+
 /-- The `#define` line of the macro `m` of the preprocessor's table: its
 name, its parameter list for a function-like macro (`, ` between the
 parameters, `...` for `__VA_ARGS__`, `name...` for a GNU named variable
-argument), and its replacement list as lexed, one space where white space
-separated two tokens. For a predefined macro this is
-`MacroDef.toDirective`. -/
-def Macro.directive (m : Macro) : String := Id.run do
-  let mut head := m.name
+argument), and its replacement list as spelled, one space where white
+space separated two tokens; names as `identSpelling?` writes them. For a
+predefined macro this is `MacroDef.toDirective`. None when a name has no
+spelling. Whether the line reads back as the same definition is checked by
+`Env.predefines`. -/
+def Macro.directive? (m : Macro) : Option String := do
+  let mut head ← identSpelling? m.name
   if m.fnLike then
     let n := m.params.size
-    let ps := (List.range n).map fun i =>
-      let p := m.params[i]!
-      if m.variadic && i + 1 == n then (if p == "__VA_ARGS__" then "..." else p ++ "...") else p
-    head := head ++ "(" ++ ", ".intercalate ps ++ ")"
+    let mut ps : Array String := #[]
+    for h : i in [0:n] do
+      let p := m.params[i]
+      let last := m.variadic && i + 1 == n
+      if last && p == "__VA_ARGS__" then ps := ps.push "..."
+      else
+        let sp ← identSpelling? p
+        ps := ps.push (if last then sp ++ "..." else sp)
+    head := head ++ "(" ++ ", ".intercalate ps.toList ++ ")"
   let mut body := ""
   for h : i in [0:m.body.size] do
     let t := m.body[i]
     body := body ++ (if i > 0 && t.ws then " " else "") ++ t.text
   return "#define " ++ head ++ (if body.isEmpty then "" else " " ++ body)
 
+/-- The errors among `ds`, rendered, one per line. -/
+private def errorText (ds : Array Diagnostic) : String :=
+  "\n".intercalate ((ds.filter (·.severity == .error)).toList.map (·.render))
+
+/-- The ordinary macros of the built-in preprocessor's table after it has
+read `text` as the main file, in the configuration of `env`, from the
+predefined macros `predefined` and the user's `userMacros` (no `-include`
+files), sorted by their keys; or the errors it reported. The dynamic macros
+and operators (`builtinMacros`) are not among them. -/
+def macroTable (env : Env) (predefined : List MacroDef) (userMacros : Array MacroOption)
+    (text : String) : Except String (Array Macro) :=
+  let cfg := env.config false false
+  match runEST fun _ => (fun (r, st) => (r, st.macros)) <$>
+      runCore env.host cfg predefined userMacros #[] "<predefines>" (some text.toUTF8) with
+  | .ok (r, ms) =>
+    if !r.ok then .error (errorText r.diagnostics)
+    else
+      let ms := ms.fold (init := #[]) fun acc _ m => if m.builtin == .none then acc.push m else acc
+      .ok (ms.qsort (·.name < ·.name))
+  | .error e => .error s!"internal error: {e}"
+
 /-- The ordinary macros defined when the built-in preprocessor reaches the
 first line of a main file in the environment `env`, before any `-include`
-file: the standard and predefined macros (`Env.predefined`), the C23
-`#embed` result macros where the dialect has `#embed`, the user's `-D` and
-`-U` in order, and `__building_module(X)`. The dynamic macros and
-operators (`builtinMacros`: `__FILE__`, `__has_include`, ...) are not
-among them: they have no definition. Found by running the preprocessor
-(`runCore`, the code every elaboration runs) on an empty main file and
-reading its macro table, so the set is the one it uses, by construction.
-Sorted by name. -/
+file (`env.preIncludes` is not read): the standard and predefined macros
+(`Env.predefined`), the C23 `#embed` result macros where the dialect has
+`#embed`, the user's `-D` and `-U` in order, and `__building_module(X)`.
+Found by running the preprocessor (`runCore`, the code every elaboration
+runs) on an empty main file and reading its macro table, so the set is the
+one it uses, by construction. An error the preprocessor reports there (a
+malformed `-D`) is an error here too, as it is of every elaboration in
+`env`. Sorted by key. -/
 def initialMacros (env : Env) : Except String (Array Macro) :=
-  let cfg := env.config false false
-  match runEST fun _ => (fun (_, st) => st.macros) <$>
-      runCore env.host cfg env.predefined env.macros #[] "<predefines>" (some .empty) with
-  | .ok ms =>
-    let ms := ms.fold (init := #[]) fun acc _ m => if m.builtin == .none then acc.push m else acc
-    .ok (ms.qsort (·.name < ·.name))
-  | .error e => .error s!"internal error: {e}"
+  macroTable env env.predefined env.macros ""
 
 end LeanCFrontend.InternalCpp
 
 namespace LeanCFrontend.Env
 
-/-- The predefined-macro set of the environment (#279): one `#define` line
-per macro of `InternalCpp.initialMacros`, sorted by name (`String`'s
-order, that of the bytes), each ended by a line break. This is exactly
-what the built-in preprocessor has defined at the first line of the main
-file, so a C compiler given `-undef` and these lines (with an `-include`)
-starts from the same macros, apart from its own dynamic ones. -/
+open InternalCpp in
+/-- The predefined-macro set of the environment (#279), as directives,
+each ended by a line break: first one `#define` line per macro of
+`InternalCpp.initialMacros` (what the built-in preprocessor has defined at
+the first line of the main file, before any `-include` file), sorted by
+name; then one `#undef` line, sorted, for each name of
+`standardMacroNames` or of a `-U` option that the set lacks, which a C
+compiler may define even under `-undef`. The text is checked to read back
+as the same set: the preprocessor, given no predefined macros and no
+options, reads it as a main file, and must end with the same macros, by
+`sameDefinition` (the same parameters and replacement list, spellings and
+white space included). A definition that does not (in a dialect with
+trigraphs, a spelling with one, which the `-D` text kept; a replacement
+list ending in `\`, which would splice the next line; a name that is not
+UTF-8) is an error naming it, so no set is given that a compiler would read
+otherwise. -/
 def predefines (env : Env) : Except String String := do
-  let ms ← InternalCpp.initialMacros env
-  return String.join (ms.toList.map (·.directive ++ "\n"))
+  let ms ← initialMacros env
+  let mut defs : Array String := #[]
+  for m in ms do
+    match m.directive? with
+    | some l => defs := defs.push l
+    | none => throw s!"the macro '{String.ofList (m.name.toList.filter (· != '\x00'))}' has a name that no directive can spell"
+  let names := ms.map (·.name)
+  let undefNames := standardMacroNames ++ env.macros.toList.filterMap fun
+    | .undef n => some n
+    | .define _ => none
+  let undefs := ((undefNames.filter (!names.contains ·)).eraseDups.toArray.qsort (· < ·)).filterMap fun n =>
+    (identSpelling? n).map ("#undef " ++ ·)
+  let text := String.join ((defs ++ undefs).toList.map (· ++ "\n"))
+  -- The text reads back as the same set.
+  let back ← match macroTable env [] #[] text with
+    | .ok b => pure b
+    | .error e => throw s!"the predefined macros cannot be written as directives that read back the same: reading them back fails:\n{e}"
+  let bad := (ms.filter fun m => !(back.any fun b => b.name == m.name && sameDefinition (ω := Unit) b m)).map (·.name) ++
+    (back.filter fun b => !names.contains b.name).map (·.name)
+  unless bad.isEmpty do
+    throw s!"the predefined macros cannot be written as directives that read back the same: {", ".intercalate bad.toList} (a trigraph, a final backslash or another spelling that the translation phases change)"
+  return text
 
 /-- The SHA-256 of `predefines`, in lower-case hexadecimal. -/
 def predefinesDigest (env : Env) : Except String String :=

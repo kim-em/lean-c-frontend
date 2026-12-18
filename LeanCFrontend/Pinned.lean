@@ -140,7 +140,9 @@ def env (m : Manifest) : Env :=
 /-- The predefined-macro set the manifest elaborates under (#279,
 `Env.predefines`): one `#define` line per macro that the built-in
 preprocessor has defined at the first line of every primary file and
-inline unit, sorted by name. It follows from the target, the dialect, the
+inline unit, sorted by name, then the `#undef` lines of the standard
+macros (and `-U` names) it lacks; an error for a set that would not read
+back the same, or a malformed `-D`. It follows from the target, the dialect, the
 rejected features, the `-D` and `-U` options (applied, in order) and the
 version of the frontend; the record keeps its digest
 (`Record.predefines`). -/
@@ -482,8 +484,9 @@ structure Record where
   main : String
   /-- The SHA-256 of the predefined-macro set (`Manifest.predefines`,
   #279), which depends on the frontend's version as well as on the
-  manifest. Always written; none only in a record written before it was
-  (#279), which is still read, and compared without it. -/
+  manifest. Always written by a run that `checkRun` accepts; none in a
+  record written before it was (#279), which is still read, and compared
+  without it. -/
   predefines : Option String := none
   /-- The observations, in the order they were first made, each once: the
   primary file's read first. -/
@@ -1002,6 +1005,10 @@ structure Run where
   /-- The errors of the pinned environment: absolute names and paths that
   leave every root. -/
   errors : Array String
+  /-- Why the predefined-macro set (`Manifest.predefines`) could not be
+  written, when it could not: then the record has no digest of it, and
+  `checkRun` refuses the run (`pinned.predefines`). -/
+  predefinesError : Option String := none
   result : Except (Array Diagnostic) Elaborated
 
 /-- The elaboration of `run` and `runInline`, after the primary file's
@@ -1023,12 +1030,12 @@ def runFrom (l : Loaded) (ref : IO.Ref RunState) (file : String) (source : ByteA
     return reads.get?
   let result ← elaborateBytesWith h env source file digests
   let st ← ref.get
-  let (predefines, errors) := match env.predefinesDigest with
-    | .ok d => (some d, st.errors)
-    | .error e => (none, st.errors.push e)
+  let (predefines, predefinesError) := match env.predefinesDigest with
+    | .ok d => (some d, none)
+    | .error e => (none, some e)
   let env := { env with files := st.files }
   return { file, source, env, record := { manifest := m.digest, main := file, predefines, events := st.events },
-           errors, result }
+           errors := st.errors, predefinesError, result }
 
 /-- Elaborate the primary file `rel` (a path in the source root) in the
 pinned environment `l`, with the built-in preprocessor, recording what it
@@ -1107,6 +1114,12 @@ def checkRun (r : Run) (recPath update : String) (expected : Option Record) :
     return .error (r.errors.map (diag "pinned.path") ++ match r.result with
       | .error ds => ds
       | .ok _ => #[])
+  -- A set that cannot be written (#279): the program's own errors when it
+  -- has some (a malformed `-D` is one of every unit), and otherwise this.
+  if let some e := r.predefinesError then
+    return .error (match r.result with
+      | .error ds => ds
+      | .ok _ => #[diag "pinned.predefines" s!"the predefined macros of the manifest cannot be pinned: {e}"])
   let some exp := expected |
     return .error #[diag "pinned.record-missing"
       s!"{recPath}: there is no expected record of '{r.file}'; write it with {update}"]

@@ -695,9 +695,11 @@ def inline : List TestCase :=
 
 /-! ## The predefined-macro set (#279) -/
 
-/-- The name of the macro of a `#define` line. -/
+/-- The name of the macro of a `#define` or `#undef` line. -/
 def defName (line : String) : String :=
-  String.ofList (((line.drop "#define ".length).toString.toList).takeWhile fun c => c.isAlphanum || c == '_')
+  let rest := if line.startsWith "#undef " then (line.drop "#undef ".length).toString
+    else (line.drop "#define ".length).toString
+  String.ofList (rest.toList.takeWhile fun c => c != ' ' && c != '(')
 
 /-- The body of an object-like macro's line, or none for a function-like one. -/
 def objBody? (line : String) : Option String :=
@@ -715,16 +717,20 @@ def intBody (b : String) : Bool :=
   let suffix := (digits.drop core.length).toString
   !core.isEmpty && suffix.toList.all fun c => c == 'U' || c == 'L' || c == 'u' || c == 'l'
 
+def lines (s : String) : List String := (s.splitOn "\n").filter (!·.isEmpty)
+
 /-- A unit that tests the set `set` (`Manifest.predefines`) with the
-preprocessor: every macro is defined, every object-like macro with an
-integer value has it (`#if`), with `bump` adding to the value of
-`__CHAR_BIT__` (a mutation the unit must catch), and none of `absent` is
-defined. -/
-def testUnit (set : String) (absent : List String) (bump : Nat := 0) : String := Id.run do
+preprocessor: every macro of a `#define` line is defined, every object-like
+one with an integer value has it (`#if`), with `bump` adding to the value
+of `__CHAR_BIT__` (a mutation the unit must catch); no name of an `#undef`
+line, and none of `absent`, is defined; and then `extra`. -/
+def testUnit (set : String) (absent : List String) (bump : Nat := 0) (extra := "") : String := Id.run do
   let mut out := ""
-  for line in set.splitOn "\n" do
-    if line.isEmpty then continue
+  for line in lines set do
     let n := defName line
+    if line.startsWith "#undef " then
+      out := out ++ s!"#ifdef {n}\n#error \"{n} is defined\"\n#endif\n"
+      continue
     out := out ++ s!"#ifndef {n}\n#error \"{n} is not defined\"\n#endif\n"
     if let some b := objBody? line then
       if intBody b then
@@ -732,27 +738,42 @@ def testUnit (set : String) (absent : List String) (bump : Nat := 0) : String :=
         out := out ++ s!"#if ({n}) != ({b})\n#error \"{n} differs\"\n#endif\n"
   for n in absent do
     out := out ++ s!"#ifdef {n}\n#error \"{n} is defined\"\n#endif\n"
-  return out ++ "int predefines_checked;\n"
+  return out ++ extra ++ "int predefines_checked;\n"
 
 /-- The number of `#if` value tests in a unit of `testUnit`. -/
 def valueTests (unit : String) : Nat := (unit.splitOn "#if (").length - 1
 
 /-- A manifest with every option that changes the set: another target and
-dialect, two rejected features, and `-D` and `-U` options, one of which
-redefines a predefined macro and one of which removes one. -/
+dialect, two rejected features, and `-D` and `-U` options: one redefines a
+predefined macro and one removes one, `X` is defined, removed and defined
+again, `Y` defined and removed, and `-U__STDC__` removes a macro that a C
+compiler keeps under `-undef`. -/
 def optionsManifest : String :=
   ((manifestText (",\"reject\":[\"vla\",\"int128\"],\"macros\":[{\"define\":\"FOO=3\"}," ++
-      "{\"define\":\"BAR(x)=x+1\"},{\"undef\":\"__linux__\"},{\"define\":\"__GNUC__=9\"},{\"define\":\"ONE\"}]")).replace
+      "{\"define\":\"BAR(x)=x+1\"},{\"undef\":\"__linux__\"},{\"define\":\"__GNUC__=9\"},{\"define\":\"ONE\"}," ++
+      "{\"define\":\"X=1\"},{\"undef\":\"X\"},{\"define\":\"X=2\"},{\"define\":\"Y=1\"},{\"undef\":\"Y\"}," ++
+      "{\"undef\":\"__STDC__\"}]")).replace
     "\"target\":\"x86_64-linux\",\"dialect\":\"gnu23\"" "\"target\":\"aarch64-linux\",\"dialect\":\"c11\"")
+
+/-- A gnu23 manifest that overrides one `#embed` result macro and removes
+another. -/
+def embedManifest : String :=
+  manifestText ",\"macros\":[{\"define\":\"__STDC_EMBED_FOUND__=7\"},{\"undef\":\"__STDC_EMBED_EMPTY__\"}]"
+
+/-- A manifest with names that are spelled with universal character
+names. -/
+def ucnManifest : String :=
+  manifestText ",\"macros\":[{\"define\":\"A\\\\u000AB=7\"},{\"define\":\"F(\\\\u00e9)=\\\\u00e9+1\"},{\"define\":\"G\\\\U0001F600=5\"}]"
 
 /-- The set of a manifest text. -/
 def setOf (text : String) : Except String String := do (← Manifest.parse text).predefines
 
 /-- Elaborate `testUnit` of the set of the manifest `text` in a pinned tree
-of it: none when it elaborates and its record has the set's digest. -/
-def unitPasses (text : String) (absent : List String) : IO (Option String) := do
+of it: none when it elaborates and its record has the set's digest, and a
+unit testing a wrong value does not elaborate. -/
+def unitPasses (text : String) (absent : List String) (extra := "") : IO (Option String) := do
   let .ok set := setOf text | return some "no set"
-  let unit := testUnit set absent
+  let unit := testUnit set absent (extra := extra)
   if valueTests unit < 100 then return some s!"only {valueTests unit} value tests"
   let m ← tree [("src/main.c", unit)] text
   let l ← loadM m
@@ -764,52 +785,122 @@ def unitPasses (text : String) (absent : List String) : IO (Option String) := do
     if r.record.predefines != some d then return some s!"the record's digest {r.record.predefines}, not {d}"
     if l.manifest.predefinesDigest.toOption != some d then return some "Manifest.predefinesDigest"
     -- A unit with a wrong value fails.
-    let m' ← tree [("src/main.c", testUnit set absent (bump := 1))] text
+    let m' ← tree [("src/main.c", testUnit set absent (bump := 1) (extra := extra))] text
     let .ok r' ← run (← loadM m') "main.c" | return some "no run of the mutated unit"
     match r'.result with
     | .ok _ => return some "a unit testing a wrong value of __CHAR_BIT__ elaborates"
     | .error ds =>
-      return if ds.any (·.message.startsWith "\"__CHAR_BIT__ differs\"") || ds.any (has "__CHAR_BIT__ differs" [·.message]) then none
+      return if ds.any (has "__CHAR_BIT__ differs" [·.message]) then none
         else some s!"the mutated unit: {ds.toList.map (·.render)}"
 
+/-- The set of `text`, included as a header by the frontend's own
+preprocessor with no predefined macros and no options, gives the same
+macro table as the environment's (the same names, and the same
+definitions by `sameDefinition`). -/
+def rereads (text : String) : Option String := Id.run do
+  let some m := (Manifest.parse text).toOption | return some "no manifest"
+  let .ok set := m.predefines | return some "no set"
+  let env := m.env.addTextFile "/hdr/predefines.h" set
+  let .ok ours := InternalCpp.initialMacros m.env | return some "no table"
+  let .ok back := InternalCpp.macroTable env [] #[] "#include \"/hdr/predefines.h\"\n" | return some "the header does not read"
+  if ours.map (·.name) != back.map (·.name) then
+    return some s!"other names: {(back.map (·.name)).toList.filter (!(ours.map (·.name)).contains ·)}, {(ours.map (·.name)).toList.filter (!(back.map (·.name)).contains ·)}"
+  for (a, b) in ours.zip back do
+    unless InternalCpp.sameDefinition (ω := Unit) a b do return some s!"{a.name} reads back otherwise"
+  return none
+
 def predefinesTests : List TestCase :=
-  let lines (s : String) : List String := (s.splitOn "\n").filter (!·.isEmpty)
-  [ioCheck "the predefined set: one sorted #define line per macro, stable, that of the preprocessor's inputs" do
+  [ioCheck "the predefined set: sorted #define lines, then the absent standard macros' #undef lines, stable, that of the preprocessor's inputs" do
      let .ok a := setOf manifestText | return some "no set"
      let .ok b := setOf manifestText | return some "no set"
      if a != b then return some "two calls differ"
      if !a.endsWith "\n" then return some "no final line break"
      let ls := lines a
-     if !ls.all (·.startsWith "#define ") then return some "a line that is not a #define"
-     let names := ls.map defName
-     let sorted := (names.zip names.tail).all fun (x, y) => x < y
-     if !sorted then return some "not sorted by name, or a name twice"
+     let defs := ls.filter (·.startsWith "#define ")
+     let undefs := ls.filter (·.startsWith "#undef ")
+     if ls != defs ++ undefs then return some "not the #define lines, then the #undef lines"
+     let sorted (xs : List String) := (xs.zip xs.tail).all fun (x, y) => x < y
+     if !sorted (defs.map defName) || !sorted (undefs.map defName) then return some "not sorted by name, or a name twice"
      -- An independent derivation: the predefined list, the C23 #embed
-     -- macros (gnu23 has #embed) and __building_module.
+     -- macros (gnu23 has #embed) and __building_module; the standard
+     -- names it lacks.
      let some m := (Manifest.parse manifestText).toOption | return some "no manifest"
      let want := (m.env.predefined.map MacroDef.toDirective) ++
        ["#define __STDC_EMBED_NOT_FOUND__ 0", "#define __STDC_EMBED_FOUND__ 1",
         "#define __STDC_EMBED_EMPTY__ 2", "#define __building_module(X) 0"]
-     let extra := ls.filter (!want.contains ·)
-     let missing := want.filter (!ls.contains ·)
+     let extra := defs.filter (!want.contains ·)
+     let missing := want.filter (!defs.contains ·)
      if !extra.isEmpty || !missing.isEmpty then return some s!"extra {extra}, missing {missing}"
-     if ls.length != want.length then return some "a macro twice"
+     if defs.length != want.length then return some "a macro twice"
+     let wantU := InternalCpp.standardMacroNames.filter fun n => !(defs.map defName).contains n
+     if (undefs.map defName).toArray.qsort (· < ·) != wantU.toArray.qsort (· < ·) then return some s!"#undef lines {undefs}"
+     if !undefs.contains "#undef __STDC_NO_VLA__" then return some "no #undef __STDC_NO_VLA__"
      return none,
    ioCheck "the predefined set is the one the preprocessor uses: a unit #if-testing it elaborates, and the record has its digest" do
      unitPasses manifestText ["__OPTIMIZE__", "__clang__", "__STRICT_ANSI__", "__FILE__X"],
-   ioCheck "the manifest's options are honoured in the predefined set" do
+   ioCheck "the manifest's options are honoured in the predefined set, in order, and its function-like macros expand" do
      let .ok d := setOf manifestText | return some "no set"
      let .ok o := setOf optionsManifest | return some "no set"
      let ls := lines o
-     for l in ["#define FOO 3", "#define BAR(x) x+1", "#define __GNUC__ 9", "#define ONE 1",
+     for l in ["#define FOO 3", "#define BAR(x) x+1", "#define __GNUC__ 9", "#define ONE 1", "#define X 2",
          "#define __STDC_NO_VLA__ 1", "#define __STRICT_ANSI__ 1", "#define __aarch64__ 1",
-         "#define __STDC_VERSION__ 201112L", "#define __CHAR_UNSIGNED__ 1"] do
+         "#define __STDC_VERSION__ 201112L", "#define __CHAR_UNSIGNED__ 1", "#undef Y", "#undef __STDC__",
+         "#undef __linux__"] do
        if !ls.contains l then return some s!"no '{l}'"
-     for n in ["__linux__", "__SIZEOF_INT128__", "__STDC_EMBED_FOUND__", "__x86_64__"] do
-       if ls.any (defName · == n) then return some s!"{n} is defined"
+     for n in ["__linux__", "__SIZEOF_INT128__", "__STDC_EMBED_FOUND__", "__x86_64__", "Y", "__STDC__"] do
+       if ls.any (fun l => l.startsWith "#define " && defName l == n) then return some s!"{n} is defined"
      if (lines d).contains "#define __GNUC__ 9" || !(lines d).any (defName · == "__linux__") then
        return some "the default set"
-     unitPasses optionsManifest ["__linux__", "__SIZEOF_INT128__", "__STDC_EMBED_FOUND__", "__x86_64__"],
+     unitPasses optionsManifest ["__SIZEOF_INT128__", "__STDC_EMBED_FOUND__", "__x86_64__"]
+       (extra := "#if BAR(2) != 3 || BAR(BAR(1)) != 3 || X != 2\n#error \"BAR or X\"\n#endif\n" ++
+         "_Static_assert(BAR(40) == 41, \"BAR\");\n"),
+   ioCheck "an #embed result macro overridden and removed by the manifest, in a dialect with #embed" do
+     let .ok e := setOf embedManifest | return some "no set"
+     let ls := lines e
+     for l in ["#define __STDC_EMBED_FOUND__ 7", "#define __STDC_EMBED_NOT_FOUND__ 0", "#undef __STDC_EMBED_EMPTY__"] do
+       if !ls.contains l then return some s!"no '{l}'"
+     unitPasses embedManifest [] (extra := "#if __STDC_EMBED_FOUND__ != 7\n#error\n#endif\n"),
+   ioCheck "names spelled with universal character names are written so, and expand" do
+     let .ok u := setOf ucnManifest | return some "no set"
+     let ls := lines u
+     for l in ["#define A\\u000aB 7", "#define F(\\u00e9) \\u00e9+1", "#define G\\U0001f600 5"] do
+       if !ls.contains l then return some s!"no '{l}' in {ls.filter (!·.startsWith "#define __")}"
+     unitPasses ucnManifest [] (extra := "#if F(1) != 2 || G\\U0001F600 != 5\n#error\n#endif\n"),
+   ioCheck "the set read back by the frontend from a header gives the same macro table" do
+     for t in [manifestText, optionsManifest, embedManifest, ucnManifest,
+         (manifestText).replace "\"dialect\":\"gnu23\"" "\"dialect\":\"c99\""] do
+       if let some e := rereads t then return some e
+     return none,
+   ioCheck "a set that does not read back the same is refused: a trigraph in a dialect with trigraphs, a final backslash" do
+     let tri := (manifestText ",\"macros\":[{\"define\":\"TRI=\\\"??=\\\"\"}]").replace "\"dialect\":\"gnu23\"" "\"dialect\":\"c11\""
+     let triGnu := (manifestText ",\"macros\":[{\"define\":\"TRI=\\\"??=\\\"\"}]").replace "\"dialect\":\"gnu23\"" "\"dialect\":\"gnu11\""
+     let bs := manifestText ",\"macros\":[{\"define\":\"X=a\\\\\"}]"
+     match setOf tri, setOf bs, setOf triGnu with
+     | .error a, .error b, .ok g =>
+       if !has "cannot be written as directives that read back the same: TRI" [a] then return some a
+       if !has "read back the same: X" [b] then return some b
+       if !(lines g).contains "#define TRI \"??=\"" then return some "gnu11 (no trigraphs)"
+       -- The unit is refused (pinned.predefines), and so is its record.
+       let m ← tree [("src/main.c", "int x;\n")] tri
+       let .ok r ← run (← loadM m) "main.c" | return some "no run"
+       if r.record.predefines.isSome then return some "a digest of a set that cannot be written"
+       let c ← checked (← loadM m) "main.c" (some r.record)
+       let .error ds := c | return some "a unit whose set cannot be written is accepted"
+       return expectDiag (ds.toList.map fun d => d.id ++ ": " ++ d.message) "pinned.predefines"
+         "the predefined macros of the manifest cannot be pinned"
+     | _, _, _ => return some "accepted",
+   ioCheck "a manifest whose -D the preprocessor refuses has no set, and its units report the preprocessor's error" do
+     let bad := manifestText ",\"macros\":[{\"define\":\"BAD(x=3\"}]"
+     let .error e := setOf bad | return some "a set for a malformed -D"
+     if !has "cpp.macro-params" [e] then return some e
+     let m ← tree [("src/main.c", "int x;\n")] bad
+     let .ok r ← run (← loadM m) "main.c" | return some "no run"
+     match ← checked (← loadM m) "main.c" (some r.record) with
+     | .error ds =>
+       let xs := ds.toList.map fun d => d.id ++ ": " ++ d.message
+       if has "pinned.predefines" xs then return some s!"{xs}"
+       return expectHas "diagnostics" xs "cpp.macro-params"
+     | .ok _ => return some "accepted",
    ioCheck "the record keeps the set's digest; a record without it (before #279) is read and accepted; another digest is a drift" do
      let m ← tree mainFiles
      let l ← loadM m
