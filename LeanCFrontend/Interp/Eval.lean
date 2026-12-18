@@ -818,11 +818,17 @@ def readLV (lv : LVal) (loc : SrcPos) : M Value := do
       let (id, o) ← checkAccess lv.ptr n lv.align false loc (lvForm lv ty)
       refinePart lv ty id o n
       if isScalar ty then effCheck id o n ty loc
-      decode ty (← readBytes id o n) loc
+      let v ← decode ty (← readBytes id o n) loc
+      -- The lvalue conversion of a pointer object that holds a pointer to
+      -- a dead object reads an indeterminate value (C17 6.2.4p2).
+      if ty matches .pointer _ then checkLiveValue v loc "read of"
+      return v
 
 /-- Store `v` into the object; returns the value it then holds. `init`
 allows the initialisation of a `const` object. -/
 def writeLV (lv : LVal) (v : Value) (loc : SrcPos) (init : Bool := false) : M Value := do
+  -- Storing a pointer to a dead object uses its value (C17 6.2.4p2).
+  checkLiveValue v loc "store of"
   match lv.bf with
   | some bf => writeBitField lv bf v init loc
   | none =>
@@ -869,7 +875,7 @@ def truthy (v : Value) (loc : SrcPos) : M Bool := do
   | .raw _ => return (← forceInt v none loc) != 0
   | .float b => return !b.isZero
   | .complex re im => return !re.isZero || !im.isZero
-  | .ptr p => return p != .null
+  | .ptr p => checkLivePtr p loc "test of"; return p != .null
   | .missing => ub "no-return-value" loc "use of the value of a function that returned without one"
   | _ => internal loc "a condition that is not scalar"
 
@@ -921,6 +927,7 @@ def convert (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
   | .pointer pt =>
     match v with
     | .ptr q =>
+      checkLivePtr q loc "conversion of"
       -- A pointer to a character type or `void` may reach every byte of
       -- the object (C11 6.3.2.3p7): converted to one, a pointer is not
       -- limited to a subarray, unless it already pointed to characters
@@ -988,7 +995,9 @@ def convert (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
         else ub "float-to-int-overflow" loc "conversion of an infinite or NaN value to an integer type"
     -- The address, sign-extended to a wider integer type, as GCC converts
     -- on both targets (`(__int128)(void *)-1` is -1).
-    | .ptr q => return .int (wrapKind t k (ofBitsSigned (8 * t.pointer.size) (← ptrAddress q)))
+    | .ptr q =>
+      checkLivePtr q loc "conversion to an integer of"
+      return .int (wrapKind t k (ofBitsSigned (8 * t.pointer.size) (← ptrAddress q)))
     | _ => internal loc s!"conversion of {repr v} to an integer type"
 
 def opName : ArithOp → String
@@ -1151,6 +1160,8 @@ def compare (op : CmpOp) (kind : CmpKind) (a b : Value) (loc : SrcPos) : M Bool 
   | .pointer =>
     let p ← match a with | .ptr p => pure p | _ => pure (Ptr.int (toBits 64 (← forceInt a none loc)))
     let q ← match b with | .ptr q => pure q | _ => pure (Ptr.int (toBits 64 (← forceInt b none loc)))
+    checkLivePtr p loc "comparison of"
+    checkLivePtr q loc "comparison of"
     if op == .eq || op == .ne then
       let x ← ptrAddress p
       let y ← ptrAddress q
@@ -1466,6 +1477,8 @@ def checkStaticMin (name : String) (n : Nat) (pointee : CType) (v : Value) (loc 
   | _ => pure ()
 
 def ptrDiff (p q : Ptr) (elemSize : Nat) (loc : SrcPos) : M Int := do
+  checkLivePtr p loc "subtraction of"
+  checkLivePtr q loc "subtraction of"
   let d ← match p, q with
     | .addr i o .., .addr j o' .. =>
       if i != j then ub "pointer-subtract" loc "subtraction of pointers to different objects"
@@ -2035,7 +2048,9 @@ def condConv (dn : Nat) (a : Expr) : M Value := do
   match a.node with
   | .conv _ x _ fe =>
     let v ← if armCarries x then condConv dn x else evalRV dn x
-    if v == .missing then return .missing
+    -- A pointer to a dead object passes as a missing value does: only a
+    -- use of the conditional's result uses it.
+    if v == .missing || (← isDeadPtr v) then return v
     if runtimeFloatConv x a.ty.ty then convertE fe x.ty.ty a.ty.ty v a.loc
     else convert x.ty.ty a.ty.ty v a.loc
   | _ => internal a.loc "a conditional arm that is not a conversion"
@@ -2333,9 +2348,11 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     let (vs, st, _) ← evalOperands dn loc (#[fn] ++ args)
     -- Passing a missing value uses it (C11 6.9.1p12), even as a variadic
     -- argument the callee never reads.
+    -- So does passing a pointer to a dead object (C17 6.2.4p2).
     for h : i in [0:args.size] do
       if vs[i + 1]? == some .missing then
         ub "no-return-value" args[i].loc "use of the value of a function that returned without one"
+      checkLiveValue (vs[i + 1]?.getD .void) args[i].loc "passing"
     -- A sequence point before the call (C11 6.5.2.2p10).
     settle st
     let fp ← asPtr vs[0]! loc
@@ -2859,20 +2876,29 @@ def runInit (dn : Nat) (lv : LVal) (steps : Array InitStep) (loc : SrcPos) : M U
 termination_by structural dn
 
 /-- A full expression (C11 6.8p4): a fresh access log; temporaries end
-with it. -/
-def fullExpr (dn : Nat) (e : Expr) : M Value := do
+with it. `use` is the statement's use of the value (a `return`'s), made
+while they are alive: a pointer into one (`f().a`) is not dead yet. -/
+def fullExpr (dn : Nat) (e : Expr) (use : Value → M Unit := fun _ => pure ()) : M Value := do
   let dn + 1 := dn | outOfDepth
   modify fun s => { s with log := #[] }
   let v ← evalRV dn e
+  use v
   let ts := (← get).temps
   for id in ts do killAlloc id
   modify fun s => { s with temps := #[], log := #[] }
   return v
 termination_by structural dn
 
+/-- A controlling expression's truth value, taken before the temporaries
+of the full expression end (`fullExpr`). -/
 def condition (dn : Nat) (e : Expr) : M Bool := do
   let dn + 1 := dn | outOfDepth
-  truthOfE e.ty.ty (← fullExpr dn e) e.loc
+  modify fun s => { s with log := #[] }
+  let b ← truthOfE e.ty.ty (← evalRV dn e) e.loc
+  let ts := (← get).temps
+  for id in ts do killAlloc id
+  modify fun s => { s with temps := #[], log := #[] }
+  return b
 termination_by structural dn
 
 def execSeq (dn : Nat) (body : Array Stmt) (start : Nat) : M Flow := do
@@ -2981,7 +3007,9 @@ def exec (dn : Nat) (st : Stmt) : M Flow := do
   | .continue => return .cont
   | .ret none => return .ret .void
   | .ret (some e) =>
-    let v ← fullExpr dn e
+    -- Returning a pointer to a dead object uses it (C17 6.2.4p2); a
+    -- pointer to this function's own objects is still alive here.
+    let v ← fullExpr dn e (checkLiveValue · e.loc "return of")
     -- Returning the value of a call that reached its callee's `}` uses
     -- it (C11 6.9.1p12, 6.8.6.4p3), whatever this function's caller then
     -- does with the result.

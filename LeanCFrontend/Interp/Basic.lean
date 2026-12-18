@@ -558,6 +558,39 @@ def killAlloc (id : AllocId) : M Unit :=
   modify fun s => { s with mem := s.mem.modify id fun a =>
     { a with live := false, bytes := #[], tags := .empty } }
 
+/-- The report of a use (`what`, such as "read of") of a pointer to the
+dead allocation `a`: `use-after-free` for freed memory, `dead-object`
+otherwise, as for an access through it (`checkAccess`). -/
+def deadPtrUB (a : Alloc) (loc : SrcPos) (what : String) : M α :=
+  if a.kind == .heap then ub "use-after-free" loc s!"{what} a pointer to freed memory"
+  else ub "dead-object" loc s!"{what} a pointer to '{a.name}' after the end of its lifetime"
+
+/-- Using the value of a pointer to an object whose lifetime has ended,
+freed memory included, is undefined: the value is indeterminate (C17
+6.2.4p2, 7.22.3p1; J.2). Checked at every lvalue conversion of a pointer
+and every use of a pointer value (docs/INTERP.md, *Pointers to dead
+objects*); a null pointer, an address without provenance, and a pointer to
+a live object or one past its end pass. -/
+@[inline] def checkLivePtr (p : Ptr) (loc : SrcPos) (what : String) : M Unit :=
+  match p with
+  | .addr id .. => do
+    match (← get).mem[id]? with
+    | some a => if !a.live then deadPtrUB a loc what
+    | none => pure ()
+  | _ => pure ()
+
+/-- `checkLivePtr` of a pointer value; other values pass. -/
+@[inline] def checkLiveValue (v : Value) (loc : SrcPos) (what : String) : M Unit :=
+  match v with
+  | .ptr p => checkLivePtr p loc what
+  | _ => pure ()
+
+/-- Whether `v` is a pointer to a dead allocation. -/
+def isDeadPtr (v : Value) : M Bool :=
+  match v with
+  | .ptr (.addr id ..) => return !(((← get).mem[id]?.map (·.live)).getD true)
+  | _ => return false
+
 /-- The numeric address of a pointer. -/
 def ptrAddress (p : Ptr) : M Nat := do
   match p with
