@@ -925,6 +925,39 @@ partial def primary : P Expr := do
     return .typesCompatible (← fin l) t1 t2
   | k => fail "parse.expected-expression" s!"expected an expression, found {describe k}"
 
+/-- The postfix operator applied to `e` at the current token, if there is
+one: the expression it makes and the relative height of its operand
+(`postfixOps`). -/
+partial def postfixOp (e : Expr) : P (Option (Expr × Nat)) := do
+  -- The location only at a postfix operator (`loc` in each arm): it is a
+  -- new object.
+  match (← peek) with
+  | .punct .lbracket =>
+    let l ← loc
+    advance
+    let (i, hi) ← measured (nest expr)
+    expectPunct .rbracket
+    return some (Expr.index (← span e.loc l) e i, hi)
+  | .punct .lparen =>
+    let l ← loc
+    advance
+    let (args, ha) ← if (← isPunct .rparen) then pure (#[], 0) else measured (nest exprList)
+    expectPunct .rparen "to close the argument list"
+    return some (.call (← span e.loc l) e args, ha)
+  | .punct .dot =>
+    let l ← loc
+    advance
+    let (_, n) ← expectIdent "after '.'"
+    return some (.member (← span e.loc l) e n, 0)
+  | .punct .arrow =>
+    let l ← loc
+    advance
+    let (_, n) ← expectIdent "after '->'"
+    return some (.arrow (← span e.loc l) e n, 0)
+  | .punct .inc => let l ← loc; advance; return some (.postInc (← span e.loc l) e, 0)
+  | .punct .dec => let l ← loc; advance; return some (.postDec (← span e.loc l) e, 0)
+  | _ => return none
+
 /-- Postfix operators applied to `e0`, whose relative height is `h0` (see
 `measured`). The chain is built iteratively; its height counts towards the
 nesting bound. -/
@@ -932,34 +965,7 @@ partial def postfixOps (e0 : Expr) (h0 : Nat) : P Expr := do
   let mut e := e0
   let mut h := h0
   repeat
-    let t ← peek
-    -- The location only at a postfix operator: it is a new object.
-    unless t matches .punct .lbracket | .punct .lparen | .punct .dot | .punct .arrow | .punct .inc |
-        .punct .dec do break
-    let l ← loc
-    let e' ← match t with
-      | .punct .lbracket =>
-        advance
-        let (i, hi) ← measured (nest expr)
-        expectPunct .rbracket
-        pure (some (Expr.index (← span e.loc l) e i, hi))
-      | .punct .lparen =>
-        advance
-        let (args, ha) ← if (← isPunct .rparen) then pure (#[], 0) else measured (nest exprList)
-        expectPunct .rparen "to close the argument list"
-        pure (some (.call (← span e.loc l) e args, ha))
-      | .punct .dot =>
-        advance
-        let (_, n) ← expectIdent "after '.'"
-        pure (some (.member (← span e.loc l) e n, 0))
-      | .punct .arrow =>
-        advance
-        let (_, n) ← expectIdent "after '->'"
-        pure (some (.arrow (← span e.loc l) e n, 0))
-      | .punct .inc => advance; pure (some (.postInc (← span e.loc l) e, 0))
-      | .punct .dec => advance; pure (some (.postDec (← span e.loc l) e, 0))
-      | _ => pure none
-    match e' with
+    match ← postfixOp e with
     | some (x, hx) =>
       h := max h hx + 1
       chainHeight h "expression"
@@ -1005,46 +1011,45 @@ partial def typeOrUnary : P (Sum TypeName Expr) := do
   return .inr (← nest unary)
 
 partial def unary : P Expr := do
-  let t ← peek
-  -- The location only at a unary operator: it is a new object.
-  unless t matches .punct .inc | .punct .dec | .punct .amp | .punct .star | .punct .plus |
-      .punct .minus | .punct .tilde | .punct .bang | .punct .ampamp | .kw .sizeof | .kw .alignof |
-      .kw .gnuAlignof | .kw .extension | .kw .real | .kw .imag do
-    return ← postfixExpr
-  let l ← loc
-  match t with
-  | .punct .inc => advance; let x ← nest unary; return .unary (← fin l) .preInc x
-  | .punct .dec => advance; let x ← nest unary; return .unary (← fin l) .preDec x
-  | .punct .amp => advance; let x ← nest castExpr; return .unary (← fin l) .addrOf x
-  | .punct .star => advance; let x ← nest castExpr; return .unary (← fin l) .deref x
-  | .punct .plus => advance; let x ← nest castExpr; return .unary (← fin l) .plus x
-  | .punct .minus => advance; let x ← nest castExpr; return .unary (← fin l) .neg x
-  | .punct .tilde => advance; let x ← nest castExpr; return .unary (← fin l) .bitNot x
-  | .punct .bang => advance; let x ← nest castExpr; return .unary (← fin l) .lognot x
+  -- The location only at a unary operator (`loc` in each arm): it is a
+  -- new object.
+  match (← peek) with
+  | .punct .inc => let l ← loc; advance; let x ← nest unary; return .unary (← fin l) .preInc x
+  | .punct .dec => let l ← loc; advance; let x ← nest unary; return .unary (← fin l) .preDec x
+  | .punct .amp => let l ← loc; advance; let x ← nest castExpr; return .unary (← fin l) .addrOf x
+  | .punct .star => let l ← loc; advance; let x ← nest castExpr; return .unary (← fin l) .deref x
+  | .punct .plus => let l ← loc; advance; let x ← nest castExpr; return .unary (← fin l) .plus x
+  | .punct .minus => let l ← loc; advance; let x ← nest castExpr; return .unary (← fin l) .neg x
+  | .punct .tilde => let l ← loc; advance; let x ← nest castExpr; return .unary (← fin l) .bitNot x
+  | .punct .bang => let l ← loc; advance; let x ← nest castExpr; return .unary (← fin l) .lognot x
   | .punct .ampamp =>
+    let l ← loc
     gnuOnly "taking the address of a label ('&&label')"
     advance
     let (_, n) ← expectIdent "after '&&'"
     return .labelAddr (← fin l) n
   | .kw .sizeof =>
+    let l ← loc
     advance
     match ← typeOrUnary with
     | .inl ty => return .sizeofType (← fin l) ty
     | .inr e => return .sizeofExpr (← fin l) e
   | .kw .alignof =>
+    let l ← loc
     advance
     expectPunct .lparen "after '_Alignof'"
     let ty ← typeName
     expectPunct .rparen
     return .alignofType (← fin l) false ty
   | .kw .gnuAlignof =>
+    let l ← loc
     advance
     match ← typeOrUnary with
     | .inl ty => return .alignofType (← fin l) true ty
     | .inr e => return .alignofExpr (← fin l) e
-  | .kw .extension => advance; let x ← withExt (nest castExpr); return .extension (← fin l) x
-  | .kw .real => advance; let x ← nest castExpr; return .realImag (← fin l) false x
-  | .kw .imag => advance; let x ← nest castExpr; return .realImag (← fin l) true x
+  | .kw .extension => let l ← loc; advance; let x ← withExt (nest castExpr); return .extension (← fin l) x
+  | .kw .real => let l ← loc; advance; let x ← nest castExpr; return .realImag (← fin l) false x
+  | .kw .imag => let l ← loc; advance; let x ← nest castExpr; return .realImag (← fin l) true x
   | _ => postfixExpr
 
 partial def castExpr : P Expr := do
@@ -2037,8 +2042,6 @@ partial def labeledBody : P Stmt := do
   if (← isPunct .rbrace) then
     fail "parse.label-at-end" "a label must be followed by a statement"
   statement
-
-partial def exprStatement : P Stmt := do exprStatementAt (← loc)
 
 /-- An expression statement that starts at `l`, the current token. -/
 partial def exprStatementAt (l : Loc) : P Stmt := do
