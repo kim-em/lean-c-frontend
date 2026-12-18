@@ -183,7 +183,7 @@ from missing the processor's caches at every node. -/
 @[inline] def key (u : USize) : UInt64 := u.toUInt64 >>> 3
 
 /-- `D.holds c`, through the memo where it has `c`. -/
-def Memo.lookup (M : Memo D) (c : CType) : Bool :=
+@[specialize D] def Memo.lookup (M : Memo D) (c : CType) : Bool :=
   withPtrAddr c (fun u => (M.1.get (key u) c).getD (D.holds c)) fun u₁ u₂ => by
     have hk : ∀ u : USize, (M.1.get (key u) c).getD (D.holds c) = D.holds c := fun u => by
       cases h : M.1.get (key u) c
@@ -223,7 +223,7 @@ theorem DagProp.holds_leaf (D : DagProp) {c : CType} (h : D.leaf c = true) : D.h
 
 /-- `D.holds c`: at once at a leaf (`DagProp.leaf`), and otherwise through
 the memo `M` where it has `c`, and otherwise through `G`. -/
-def Memo.lookup2 (M G : Memo D) (c : CType) : Bool :=
+@[inline] def Memo.lookup2 (M G : Memo D) (c : CType) : Bool :=
   if D.leaf c then D.here c
   else withPtrAddr c (fun u => M.get2 G (key u) c) fun u₁ u₂ => by rw [Memo.get2_eq, Memo.get2_eq]
 
@@ -271,25 +271,50 @@ instance (c : CType) : Subsingleton (Res D c) :=
     cases Subsingleton.elim x y
     rfl⟩
 
+/-! The walks take the fields of a `DagProp` as arguments (`D₀`; `walk`,
+`DagProp.shallow` and `Memo.peekS` pass them), so that the compiler
+specialises them for the functions of each `DagProp` they are called with
+(`tyDag t p` and `vmDag`, inlined), which they then call directly, not as
+closures. (It would not specialise them for `D` itself: `tyDag t p` depends
+on `t` and `p`.) -/
+
+section Walk
+variable (here : CType → Bool) (children : CType → List CType)
+  (children_lt : ∀ c, sizeSum (children c) < sizeOf c) (cheap leaf : CType → Bool)
+  (leaf_children : ∀ c, leaf c = true → children c = []) (chain : CType → Bool)
+  (chainChild : CType → CType)
+  (chain_spec : ∀ c, chain c = true → here c = true ∧ children c = [chainChild c])
+
+/-- The `DagProp` of these fields. -/
+local notation "D₀" => DagProp.mk here children children_lt cheap leaf leaf_children chain chainChild chain_spec
+
 /-- The walk, with an explicit stack: at `enter d`, a node in the memo `M`,
 or in the memo `G`, which the walk only reads, is skipped, and otherwise its
 children are entered before its exit; at `exit d`, its children are in one
-of the memos, and `d` is decided from them and added to `M`. -/
-def walk (D : DagProp) (c : CType) (M G : Memo D) : List Item → Res D c
-  | [] => ⟨(M.lookup2 G c, Squash.mk M), M.lookup2_eq G c⟩
+of the memos, and `d` is decided from them and added to `M`. A `chain`
+node's one component is entered, and its result read, directly, without
+the list of its children. -/
+@[specialize] def walkF (c : CType) (M G : Memo D₀) : List Item → Res D₀ c
+  | [] => ⟨(Memo.lookup2 (D := D₀) M G c, Squash.mk M), M.lookup2_eq G c⟩
   | .enter d :: S =>
-    if D.leaf d then walk D c M G S
+    if (D₀).leaf d then walkF c M G S
     else withPtrAddr d (fun u =>
-      if (M.1.get (key u) d).isSome || (G.1.get (key u) d).isSome then walk D c M G S
-      else walk D c M G (pushEnters (D.children d) (.exit d :: S)))
+      if (M.1.get (key u) d).isSome || (G.1.get (key u) d).isSome then walkF c M G S
+      else if hc : (D₀).chain d then walkF c M G (.enter ((D₀).chainChild d) :: .exit d :: S)
+      else walkF c M G (pushEnters ((D₀).children d) (.exit d :: S)))
       (fun _ _ => Subsingleton.elim _ _)
   | .exit d :: S =>
-    let b := D.here d && (D.children d).all (M.lookup2 G)
-    have hb : b = D.holds d := by
-      simp only [b, D.holds_eq d]
-      congr 1
-      exact List.all_congr rfl fun e => M.lookup2_eq G e
-    withPtrAddr d (fun u => walk D c (M.set (key u) d b hb) G S)
+    let b := if (D₀).chain d then Memo.lookup2 (D := D₀) M G ((D₀).chainChild d)
+      else (D₀).here d && ((D₀).children d).all (Memo.lookup2 (D := D₀) M G)
+    have hb : b = (D₀).holds d := by
+      simp only [b]
+      split
+      next hc => rw [M.lookup2_eq G, (D₀).chain_holds hc]
+      next =>
+        rw [(D₀).holds_eq d]
+        congr 1
+        exact List.all_congr rfl fun e => M.lookup2_eq G e
+    withPtrAddr d (fun u => walkF c (Memo.set (D := D₀) M (key u) d b hb) G S)
       (fun _ _ => Subsingleton.elim _ _)
 termination_by S => weightSum S
 decreasing_by
@@ -297,51 +322,101 @@ decreasing_by
   all_goals first
     | omega
     | (have := sizeOf_pos d; omega)
-    | (rw [weightSum_pushEnters]; simp only [weightSum, Item.weight]; have := D.children_lt d; omega)
+    | (have := children_lt d; rw [(chain_spec d hc).2] at this; simp only [sizeSum] at this; omega)
+    | (rw [weightSum_pushEnters]; simp only [weightSum, Item.weight]; have := children_lt d; omega)
+
+end Walk
+
+/-- `walkF`, for `D`. -/
+@[inline] def walk (D : DagProp) (c : CType) (M G : Memo D) (S : List Item) : Res D c :=
+  walkF D.here D.children D.children_lt D.cheap D.leaf D.leaf_children D.chain D.chainChild D.chain_spec c M G S
 
 /-- `D.holds c`, and the memo with `c` and the nodes below it. -/
-def query (D : DagProp) (q : Cache D) (c : CType) : Res D c :=
+@[inline] def query (D : DagProp) (q : Cache D) (c : CType) : Res D c :=
   Squash.lift q fun M => walk D c M .empty [.enter c]
 
 /-- `D.holds c`, and the memo `q` with the nodes of `c` that neither `q` nor
 `g` has; `g` is only read. For a memo `q` of one part of a program (a
 function) over a memo `g` of the whole program, which adding to would copy
 (the program's typedefs, issue #245). -/
-def query2 (D : DagProp) (q g : Cache D) (c : CType) : Res D c :=
+@[inline] def query2 (D : DagProp) (q g : Cache D) (c : CType) : Res D c :=
   Squash.lift q fun M => Squash.lift g fun G => walk D c M G [.enter c]
 
 theorem query2_eq (q g : Cache D) (c : CType) : (query2 D q g c).1.1 = D.holds c := (query2 D q g c).2
 
 theorem query_eq (q : Cache D) (c : CType) : (query D q c).1.1 = D.holds c := (query D q c).2
 
-/-- `D.holds` of every type of `S`, when decided within `n` nodes (counted
-with repetition), without the memo. -/
-def DagProp.shallow (D : DagProp) : Nat → List CType → Option Bool
-  | _, [] => some true
-  | 0, _ :: _ => none
-  | n + 1, d :: S =>
-    if !D.cheap d then none
-    else if D.here d then D.shallow n (D.children d ++ S) else some false
+section Shallow
+variable (here : CType → Bool) (children : CType → List CType)
+  (children_lt : ∀ c, sizeSum (children c) < sizeOf c) (cheap leaf : CType → Bool)
+  (leaf_children : ∀ c, leaf c = true → children c = []) (chain : CType → Bool)
+  (chainChild : CType → CType)
+  (chain_spec : ∀ c, chain c = true → here c = true ∧ children c = [chainChild c])
 
-theorem DagProp.shallow_eq (D : DagProp) :
-    ∀ (n : Nat) (S : List CType) (b : Bool), D.shallow n S = some b → b = S.all D.holds
-  | _, [], b, h => by simp only [shallow, Option.some.injEq] at h; simp [← h]
-  | 0, _ :: _, _, h => by simp [shallow] at h
-  | n + 1, d :: S, b, h => by
-    simp only [shallow] at h
-    rw [List.all_cons, D.holds_eq d]
+/-- The `DagProp` of these fields. -/
+local notation "D₀" => DagProp.mk here children children_lt cheap leaf leaf_children chain chainChild chain_spec
+
+/-- `D.holds` of `d` and of every type of `S`, when decided within `n` nodes
+(counted with repetition), without the memo. A leaf and a `chain` node are
+walked without a list of their children, and the node walked is not on the
+list. -/
+@[specialize] def shallowF : Nat → CType → List CType → Option Bool
+  | 0, _, _ => none
+  | n + 1, d, S =>
+    if !cheap d then none
+    else if chain d then shallowF n (chainChild d) S
+    else if here d then
+      match if leaf d then S else children d ++ S with
+      | [] => some true
+      | e :: S' => shallowF n e S'
+    else some false
+
+theorem shallowF_eq :
+    ∀ (n : Nat) (d : CType) (S : List CType) (b : Bool),
+      shallowF here children cheap leaf chain chainChild n d S = some b → b = (d :: S).all (D₀).holds
+  | 0, _, _, _, h => by simp [shallowF] at h
+  | n + 1, d, S, b, h => by
+    simp only [shallowF] at h
     split at h
     next => simp at h
     split at h
+    next hc =>
+      rw [shallowF_eq n _ S b h, List.all_cons, List.all_cons, (D₀).chain_holds hc]
+    rw [List.all_cons, (D₀).holds_eq d]
+    dsimp only
+    split at h
     next hd =>
-      rw [D.shallow_eq n _ b h, List.all_append, hd, Bool.true_and]
+      have hl : (if leaf d then S else children d ++ S).all (D₀).holds =
+          ((children d).all (D₀).holds && S.all (D₀).holds) := by
+        split
+        next hl => rw [leaf_children d hl]; simp
+        next => rw [List.all_append]
+      rw [hd, Bool.true_and, ← hl]
+      split at h
+      next he => simp only [Option.some.injEq] at h; rw [he, ← h]; rfl
+      next e S' he => rw [he, shallowF_eq n e S' b h]
     next hd =>
       simp only [Option.some.injEq] at h
       simp [← h, hd]
 
+end Shallow
+
+/-- `D.holds` of every type of `S`, when decided within `n` nodes (counted
+with repetition), without the memo (`shallowF`). -/
+@[inline] def DagProp.shallow (D : DagProp) (n : Nat) : List CType → Option Bool
+  | [] => some true
+  | d :: S => shallowF D.here D.children D.cheap D.leaf D.chain D.chainChild n d S
+
+theorem DagProp.shallow_eq (D : DagProp) (n : Nat) :
+    ∀ (S : List CType) (b : Bool), D.shallow n S = some b → b = S.all D.holds
+  | [], b, h => by simp only [shallow, Option.some.injEq] at h; simp [← h]
+  | d :: S, b, h =>
+    shallowF_eq D.here D.children D.children_lt D.cheap D.leaf D.leaf_children D.chain D.chainChild
+      D.chain_spec n d S b h
+
 /-- `query`, deciding a type of at most 16 nodes (most types) directly,
 without the memo. -/
-def ask (D : DagProp) (q : Cache D) (c : CType) : Res D c :=
+@[inline] def ask (D : DagProp) (q : Cache D) (c : CType) : Res D c :=
   match h : D.shallow 16 [c] with
   | some b => ⟨(b, q), by simpa using D.shallow_eq 16 [c] b h⟩
   | none => query D q c
@@ -349,7 +424,7 @@ def ask (D : DagProp) (q : Cache D) (c : CType) : Res D c :=
 theorem ask_eq (q : Cache D) (c : CType) : (ask D q c).1.1 = D.holds c := (ask D q c).2
 
 /-- `query2`, deciding a type of at most 16 nodes directly, as `ask`. -/
-def ask2 (D : DagProp) (q g : Cache D) (c : CType) : Res D c :=
+@[inline] def ask2 (D : DagProp) (q g : Cache D) (c : CType) : Res D c :=
   match h : D.shallow 16 [c] with
   | some b => ⟨(b, q), by simpa using D.shallow_eq 16 [c] b h⟩
   | none => query2 D q g c
@@ -393,6 +468,16 @@ decreasing_by all_goals exact Nat.lt_of_le_of_lt (le_sizeSum d.2) (D.children_lt
 two lookups. -/
 def peekStride : Nat := 16
 
+section PeekS
+variable (here : CType → Bool) (children : CType → List CType)
+  (children_lt : ∀ c, sizeSum (children c) < sizeOf c) (cheap leaf : CType → Bool)
+  (leaf_children : ∀ c, leaf c = true → children c = []) (chain : CType → Bool)
+  (chainChild : CType → CType)
+  (chain_spec : ∀ c, chain c = true → here c = true ∧ children c = [chainChild c])
+
+/-- The `DagProp` of these fields. -/
+local notation "D₀" => DagProp.mk here children children_lt cheap leaf leaf_children chain chainChild chain_spec
+
 /-- `Memo.peek`, looking the memos up at a node of a chain of nodes with one
 component (`DagProp.chain`: pointers, for instance) only every
 `peekStride` levels (`k` the levels left before the next lookup), walking
@@ -405,11 +490,11 @@ memos (the composite-chains shape of tests/perf/scaling.py: its check phase
 memos have is walked at most `peekStride` levels past it; a node with
 several components (a function type, whose tree may be exponentially
 larger than the graph) is always looked up. -/
-def Memo.peekS (M N : Memo D) (k : Nat) (c : CType) : { b : Bool // b = D.holds c } :=
-  match hc : D.chain c, k with
+@[specialize] def peekSF (M N : Memo D₀) (k : Nat) (c : CType) : { b : Bool // b = (D₀).holds c } :=
+  match hc : (D₀).chain c, k with
   | true, k + 1 =>
-    let r := Memo.peekS M N k (D.chainChild c)
-    ⟨r.1, by rw [r.2]; exact (D.chain_holds hc).symm⟩
+    let r := peekSF M N k ((D₀).chainChild c)
+    ⟨r.1, by rw [r.2]; exact ((D₀).chain_holds hc).symm⟩
   | _, _ =>
     withPtrAddr c (fun u =>
       match h : M.1.get (key u) c with
@@ -417,17 +502,24 @@ def Memo.peekS (M N : Memo D) (k : Nat) (c : CType) : { b : Bool // b = D.holds 
       | none =>
         match h' : N.1.get (key u) c with
         | some b => ⟨b, N.get_eq h'⟩
-        | none => ⟨_, D.holds_step c fun d => Memo.peekS M N (peekStride - 1) d.1⟩)
+        | none => ⟨_, (D₀).holds_step c fun d => peekSF M N (peekStride - 1) d.1⟩)
       (fun _ _ => Subsingleton.elim _ _)
 termination_by sizeOf c
 decreasing_by
   all_goals first
-    | exact D.chain_lt hc
-    | exact Nat.lt_of_le_of_lt (le_sizeSum d.2) (D.children_lt c)
+    | (have := children_lt c; rw [(chain_spec c hc).2] at this; simp only [sizeSum] at this; omega)
+    | exact Nat.lt_of_le_of_lt (le_sizeSum d.2) (children_lt c)
+
+end PeekS
+
+/-- `peekSF`, for `D`. -/
+@[inline] def Memo.peekS (M N : Memo D) (k : Nat) (c : CType) : { b : Bool // b = D.holds c } :=
+  peekSF D.here D.children D.children_lt D.cheap D.leaf D.leaf_children D.chain D.chainChild D.chain_spec
+    M N k c
 
 /-- `D.holds c`, through the memos `q` and `r` without adding to them
 (`Memo.peekS`); a type of at most 16 nodes directly, as `ask`. -/
-def peek (D : DagProp) (q r : Cache D) (c : CType) : { b : Bool // b = D.holds c } :=
+@[inline] def peek (D : DagProp) (q r : Cache D) (c : CType) : { b : Bool // b = D.holds c } :=
   match h : D.shallow 16 [c] with
   | some b => ⟨b, by simpa using D.shallow_eq 16 [c] b h⟩
   | none => Squash.lift q fun M => Squash.lift r fun N => M.peekS N 0 c
@@ -450,8 +542,9 @@ def vmChildren : CType → List CType
   | .atomic b _ _ => [b]
   | _ => []
 
-/-- Not variably modified, node by node (`vmHere`, `vmChildren`). -/
-def vmDag : DagProp where
+/-- Not variably modified, node by node (`vmHere`, `vmChildren`). (Inlined,
+so that the functions specialised for it call these directly.) -/
+@[inline] def vmDag : DagProp where
   here := vmHere
   children := vmChildren
   leaf := isLeaf
