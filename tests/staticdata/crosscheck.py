@@ -197,7 +197,8 @@ def elf(path):
         if len(w) >= 7 and w[0].endswith(":") and w[0][:-1].isdigit():
             name = w[7] if len(w) >= 8 else ""
             ndx = w[6]
-            symbols.append({"value": int(w[1], 16), "size": int(w[2]), "type": w[3],
+            # (readelf prints a size of 100000 or more in hexadecimal, `0x186a00`.)
+            symbols.append({"value": int(w[1], 16), "size": int(w[2], 0), "type": w[3],
                             "bind": w[4], "ndx": ndx, "name": name,
                             "section": sections.get(int(ndx)) if ndx.isdigit() else None})
     relocs = {}
