@@ -31,8 +31,11 @@ The normalisation:
 - the string literals, and the objects `--emit=c` generates for them and
   for automatic initialisers (`__str_*`, `__lcf_init*`, `__lcf_zeros*`),
   and the `static const volatile` objects holding constants in the scope of
-  `#pragma STDC FENV_ACCESS ON` (`__lcf_fenv*`, `Emit.fenvConst?`), are
-  not listed; a read of one of the latter is printed as its constant. An address of a string literal in static data is printed
+  `#pragma STDC FENV_ACCESS ON` (`__lcf_fenv*`, `Emit.fenvConst?`), and
+  the `volatile` objects that operations in parameter declarators are
+  stored to (`Emit.fenvDeclSink`), are not listed; a read of one of the
+  constants is printed as its constant, and a store to one of the others as
+  the operation stored. An address of a string literal in static data is printed
   as the literal's element type and code units;
 - types are printed structurally, without typedef names, with qualifiers
   of an array on its elements. Composites and enums are numbered in the
@@ -704,6 +707,7 @@ partial def px (e : Expr) : B String := do
   let e := simp c e
   -- The operation `--emit=c` stores to a `volatile` object.
   if let some x := Elab.Fenv.sinkOf? e.node then return ← px x
+  if let some x := Elab.Fenv.declSinkOf? e.node then return ← px x
   let pf (fe : Bool) (x : Expr) : B String := if fe then px (fenvOperand c.p c.t x) else px x
   match e.node with
   | .var (.local n) => localName n

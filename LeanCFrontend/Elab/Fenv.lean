@@ -159,7 +159,8 @@ its exceptions. So `--emit=c` prints a constant operand of an operation with
 the flag as the read of a `static const volatile` object (`pureConst`),
 and an operation with the flag whose value is discarded or used where GCC
 may fold it away as a statement expression storing it to a `volatile`
-object and reading it back (`sinkOf?`). -/
+object and reading it back (`sinkOf?`), or, in a parameter declarator, as
+an assignment to a file-scope `volatile` object (`declSinkOf?`). -/
 
 /-- Whether an expression is a constant of arithmetic type computed
 without floating-point operations with the flag, reads, calls or side
@@ -190,6 +191,23 @@ def sinkOf? : ExprNode → Option Expr
   | .stmtExpr #[n] #[.init d #[], .expr (.mk (.assign (.mk (.var (.local m)) _ _ _) x) _ _ _)]
       (some (.mk (.conv .lvalue (.mk (.var (.local k)) _ _ _) _ _) _ _ _)) =>
     if n == d && n == m && m == k && n.startsWith sinkPrefix then
+      match x.node with
+      | .conv .assign y _ _ => some y
+      | _ => some x
+    else none
+  | _ => none
+
+/-- The prefix of the names of the file-scope `volatile` objects of
+`declSinkOf?`. -/
+def declSinkPrefix : String := "__lcf_fenv_s"
+
+/-- The operation of an assignment `(n = x)` to a file-scope `volatile`
+object `n` (a `declSinkPrefix` name) that `--emit=c` prints for the
+operation `x` in a parameter declarator, where a statement expression
+(`sinkOf?`) cannot be. -/
+def declSinkOf? : ExprNode → Option Expr
+  | .assign (.mk (.var (.global s _)) _ _ _) x =>
+    if s.startsWith declSinkPrefix then
       match x.node with
       | .conv .assign y _ _ => some y
       | _ => some x

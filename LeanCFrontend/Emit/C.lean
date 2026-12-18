@@ -234,6 +234,10 @@ structure EState where
   /-- Those declared in the body of the function being printed (an inline
   definition, or with file-scope asm, `Ctx.literalStrings`). -/
   fenvLocalConsts : Std.HashMap String String := {}
+  /-- The file-scope thread-local `volatile` objects that operations with
+  the `fenvAccess` flag in parameter declarators are stored to
+  (`fenvDeclSink`), by type. -/
+  fenvSinks : Std.HashMap String String := {}
   /-- Per base of `freshGlobal`, the suffix after that of the last name it
   made from it: the candidates before are all in `used`. -/
   nextFresh : Std.HashMap String Nat := {}
@@ -1470,8 +1474,8 @@ partial def pe (e : Expr) : M (String × Bool) := do
   if c.fenvOn || c.fenvParent != 0 then
     if let some r ← fenvConst? e then return (r, false)
   let fl := Elab.Fenv.flagged e.node
-  if fl && !c.fenvSafe && !(e.node matches .compoundAssign .. | .incDec .. | .atomicRMW ..) && !c.inDecl then
-    return ← fenvSink e
+  if fl && !c.fenvSafe && !(e.node matches .compoundAssign .. | .incDec .. | .atomicRMW ..) then
+    return ← (if c.inDecl then fenvDeclSink e else fenvSink e)
   let fp := if fl then (if e.node matches .conv .. then 2 else 1) else 0
   let safe := fenvChildSafe c.fenvSafe e.node
   if fp != c.fenvParent || safe != c.fenvSafe then
@@ -1495,6 +1499,29 @@ partial def fenvSink (e : Expr) : M (String × Bool) := do
   let localVars := c.localVars.insert name v
   let declAtInit := c.declAtInit.insert name
   withReader (fun c => { c with locals, localVars, declAtInit, fenvSafe := true, fenvParent := 0 }) (pe se)
+
+/-- An operation with the `fenvAccess` flag that `fenvSink` would store,
+in a parameter declarator, where a statement expression cannot be: an
+assignment to a file-scope `volatile` object of its type, `(__lcf_fenv_s =
+x)` (`Elab.Fenv.declSinkOf?`), which GCC evaluates too. The object is
+thread-local, so that calls in several threads do not race on it; nothing
+reads it. -/
+partial def fenvDeclSink (e : Expr) : M (String × Bool) := do
+  let c ← read
+  let ty := e.ty.unqual
+  let vty := ty.withQuals { volatile := true }
+  let key := typeName c vty
+  let name ← match (← get).fenvSinks[key]? with
+    | some n => pure n
+    | none => do
+      let n ← freshGlobal Elab.Fenv.declSinkPrefix
+      let g : GlobalVar :=
+        { name := n, symbol := n, type := vty, linkage := .internal, status := .tentative,
+          threadLocal := true, align := staticAlign c vty.ty, init := none, loc := default }
+      modify fun s => { s with fenvSinks := s.fenvSinks.insert key n, extras := s.extras.push g }
+      pure n
+  let lv : Expr := .mk (.var (.global name none)) vty .lvalue e.loc
+  withReader (fun c => { c with fenvSafe := true, fenvParent := 0 }) (pe (.mk (.assign lv e) ty .rvalue e.loc))
 
 /-- `Ctx.fenvSafe` for the operands of a node, printed where it is
 `safe`: those of an operation with the flag, an assignment, a call or a
@@ -3020,12 +3047,15 @@ declarator with every evaluation it makes (`functionDef`): no statement
 expression, compound literal or conversion to a variably modified type
 other than to a type name whose bounds it sets (`(int (*)[(m (n))]) p`,
 which the declarator prints with the bounds' expressions, as it does the
-type names with bounds, `sizeof (int[(n)])`, #227), and no floating-point
-operation in the scope of `FENV_ACCESS` (which the body's printing keeps,
-with its volatile sinks, and a declarator's does not). -/
-def declaratorSafe (s : Stmt) (e : Expr) : Bool :=
+type names with bounds, `sizeof (int[(n)])`, #227). An operation with
+the `fenvAccess` flag is printed as in the body, with its constants read
+from `volatile` objects and, where its value is discarded, stored to one
+(`fenvDeclSink`, #227); but not in the scope of a file-scope `FENV_ROUND
+FE_TONEAREST` (`roundNearest`), where `FENV_ACCESS ON` cannot be printed
+before the definition, for its declarators. -/
+def declaratorSafe (roundNearest : Bool) (s : Stmt) (e : Expr) : Bool :=
   let own := Elab.VLA.boundsIn #[.expr e]
-  !Elab.Fenv.anyFlagged #[s] &&
+  !(roundNearest && Elab.Fenv.anyFlagged #[s]) &&
   !foldE (fun acc x => acc || match x.node with
       | .stmtExpr .. | .compoundLit .. | .vaArg _ => true
       -- (The bounds of a type name, printed as that type name by
@@ -3117,7 +3147,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       match s with
       | .vlaBound bn e =>
         if inner.contains bn then continue
-        if outers.contains bn && !refs.contains bn && declaratorSafe s e then
+        if outers.contains bn && !refs.contains bn && declaratorSafe c.fileRoundNearest s e then
           out := out.insert bn
           continue
       | _ => pure ()

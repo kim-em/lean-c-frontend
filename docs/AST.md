@@ -2216,8 +2216,11 @@ optimisers (`-O1` and up) move and remove operations across calls of
   negation, an arm of a conditional or the right operand of a comma, which
   pass the use on), such as `(int)(a / b) * 0` or `a < b || 1`, as `({
   volatile T __lcf_fenv_rN; __lcf_fenv_rN = x; __lcf_fenv_rN; })`, which GCC
-  evaluates (but in a parameter's declarator, where a statement expression
-  is not allowed).
+  evaluates; in a parameter's declarator, where a statement expression is
+  not allowed, as an assignment to an internal thread-local `volatile`
+  object of its type, one per type, `(__lcf_fenv_sN = x)`, which GCC
+  evaluates too (thread-local, so that calls in several threads do not
+  race on it; nothing reads it).
 
 The output then computes what the program does, in every mode, at every
 optimisation level (tests/interp/progs/fenv_round.c and fenv_flags.c, whose
@@ -3583,8 +3586,12 @@ the layouts are those of the original.
   name whose bounds it sets, `sizeof (*(int (*)[(n++)]) p)`) or
   `va_arg`, a type name with bounds in it is one the declarator prints
   with all of them (a cast's type, or a size, `sizeof (int (*[(n++)])[(m++)])`,
-  #227), no floating-point operation in the scope of
-  `FENV_ACCESS`, and no statement of the entry before its `vlaBound`
+  #227), no floating-point operation in the scope of `FENV_ACCESS` when
+  the definition is in the scope of a file-scope `FENV_ROUND FE_TONEAREST`
+  (where `FENV_ACCESS ON` cannot be printed before it; elsewhere such an
+  operation is printed as in the body, its discarded value stored to a
+  `__lcf_fenv_s` object, *The floating-point environment*, #227), and no
+  statement of the entry before its `vlaBound`
   stays in the body (other than those setting the bounds of variably
   modified parameters, which their declarators print), and the body does
   not refer to the bound. Otherwise, and for a K&R definition printed
@@ -3806,7 +3813,9 @@ normalisation:
   statics (without file-scope `asm`) and file-scope compound literals become internal-linkage
   globals, and the generated `__lcf_zeros` and `__lcf_init` arrays appear;
 - in the scope of `#pragma STDC FENV_ACCESS ON`, the statement expressions
-  that store an operation to a `__lcf_fenv_r` object are the operation, a
+  that store an operation to a `__lcf_fenv_r` object, and the assignments
+  of an operation to a `__lcf_fenv_s` object (internal-linkage globals, not
+  listed) in parameter declarators, are the operation, a
   constant expression operand of an operation with the flag is its value,
   and the constants the printer writes as `__lcf_fenv` objects (*The
   floating-point environment*) become

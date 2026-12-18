@@ -786,6 +786,30 @@ def typeofFallbackTests : List TestCase :=
    check "an operand setting a bound of elements of size 0 stays in the body"
      (has o2 "(void)(*((__vla_bound_0 = (m(n)))" && !has o2 "__typeof__ (*((struct E (*)[(m(n))])p))")]
 
+/-- Outermost parameter bounds with floating-point operations in the scope
+of `#pragma STDC FENV_ACCESS ON`, printed in their declarators, before the
+bounds of later variably modified parameters (#227); a discarded
+operation is stored to a file-scope `volatile` object there
+(`Emit.fenvDeclSink`), which `--emit=decls` lists as the operation. -/
+def fenvDeclaratorTests : List TestCase :=
+  let src := "int m(int, int);\n#pragma STDC FENV_ACCESS ON\n" ++
+    "int k1(double d, int a[m(1, (int)(d * 2.0))], int (*r)[m(2, 1)]) { return a != 0; }\n" ++
+    "int k2(double d, int a[((void)(1.0 / d), m(1, 2))], int (*r)[m(2, 1)]) { return a != 0; }\n"
+  let (p, ds) := elabC src
+  let out := Emit.emitC Target.x86_64_linux Dialect.default p
+  let (p2, ds2) := elabC out
+  let has (t s : String) : Bool := (t.splitOn s).length > 1
+  [checkEq "no errors" (errorIds ds) [],
+   check "the outer bound with a floating-point operation is the declarator's"
+     (has out "int a[(m(1, ((int)(d * __lcf_fenv))))]" && !has out "__vla_bound_param1 =") out,
+   check "a discarded operation is stored to a volatile object in the declarator"
+     (has out "_Thread_local volatile double __lcf_fenv_s;" &&
+      has out "int a[(((void)(__lcf_fenv_s = (__lcf_fenv_1 / d))), (m(1, 2)))]") out,
+   checkEq "the output elaborates without errors" (errorIds ds2) [],
+   checkEq "to the same declarations and bodies" (Emit.Normal.decls Target.x86_64_linux p2)
+     (Emit.Normal.decls Target.x86_64_linux p),
+   checkEq "and is a fixed point" (Emit.emitC Target.x86_64_linux Dialect.default p2) out]
+
 /-- The conversions of cast expressions (`fromCast`, #77). -/
 def castFlagTests : List TestCase :=
   let ok (q : Program) : Bool := (Check.checkWellTyped Target.x86_64_linux q).isOk
@@ -1511,7 +1535,8 @@ def suites : List (String × List TestCase) :=
    ("parameter types", paramTests), ("va_list operands", vaListTests),
    ("variably modified statics", vmStaticTests), ("file-scope asm", fileAsmTests),
    ("type queries and identity casts", typeQueryTests), ("VLA pointer updates", vmPtrUpdateTests), ("embedder builtins", builtinTests),
-   ("cast expressions", castFlagTests), ("--emit=c typeof fallbacks", typeofFallbackTests), ("variadic embedder builtins", variadicBuiltinTests),
+   ("cast expressions", castFlagTests), ("--emit=c typeof fallbacks", typeofFallbackTests),
+   ("--emit=c FENV_ACCESS in declarators", fenvDeclaratorTests), ("variadic embedder builtins", variadicBuiltinTests),
    ("transparent unions", transparentTests), ("#pragma STDC FENV_ACCESS", fenvTests),
    ("source facts", sourceFactTests), ("declaration points", declPointTests),
    ("declaration listing", declListingTests), ("variably modified fixes", vlaFixTests),
