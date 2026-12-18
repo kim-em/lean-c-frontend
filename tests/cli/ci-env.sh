@@ -24,8 +24,8 @@
 #
 # The environment check runs only when CI=true (as GitHub Actions sets it);
 # elsewhere the host environment is the developer's own. Everywhere, the
-# CI and nightly workflows must run in the same container image, pinned by
-# digest.
+# CI and nightly workflows (every job of theirs) must run in the same
+# container image, pinned by digest.
 #
 # For the second target, CFRONTEND_TARGET=aarch64-linux and CC=aarch64-linux-gnu-gcc
 # pin the cross compiler's environment, in tests/ci/cpp-env.aarch64-linux.expected,
@@ -48,8 +48,8 @@ images=$(for w in ci nightly; do
 done)
 if [ "$(printf '%s\n' "$images" | awk '{ print $2 }' | sort -u | grep -c '@sha256:[0-9a-f]\{64\}$')" != 1 ] ||
     [ "$(printf '%s\n' "$images" | awk '{ print $2 }' | sort -u | wc -l)" != 1 ] ||
-    [ "$(printf '%s\n' "$images" | wc -l)" != 2 ]; then
-  echo "FAIL: ci.yml and nightly.yml must each run in one container image, the same one, pinned by digest:"
+    [ "$(printf '%s\n' "$images" | awk '{ print $1 }' | sort -u | paste -sd' ' -)" != "ci nightly" ]; then
+  echo "FAIL: ci.yml and nightly.yml must run in one container image (every job of theirs), the same one, pinned by digest:"
   printf '%s\n' "$images" | sed 's/^/  /'; exit 1
 fi
 if [ "${CI:-}" != true ]; then

@@ -12,6 +12,11 @@ on:
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
+    inputs:
+      perf_baselines:
+        description: "Also run tests/perf/run.sh on 6 runners at once, for per-model baselines (perf-baselines)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -132,3 +137,73 @@ jobs:
 
       - name: Audit
         run: scripts/audit.sh
+
+  # Per-model perf baselines (tests/perf/scaling.py, "Baselines per
+  # machine"; issue #242). Only on a manual dispatch with perf_baselines:
+  # `gh workflow run nightly.yml --ref BRANCH -f perf_baselines=true`.
+  # Six copies of tests/perf/run.sh, each on whatever runner it is given,
+  # so that one dispatch is likely to measure several processor models;
+  # each log prints its `machine:` and `measured:` lines, for
+  # `scaling.py --from-logs` (`gh run view RUN --log`). A copy that fails
+  # does not stop the others. Same image and toolchain as the nightly job;
+  # the caches are only restored (the nightly job saves them).
+  perf-baselines:
+    if: github.event_name == 'workflow_dispatch' && inputs.perf_baselines
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+    env:
+      CI: "true"
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore the apt cache
+        uses: actions/cache/restore@v4
+        with:
+          path: /var/cache/cfrontend-apt
+          key: apt-full-${{ hashFiles('scripts/ci-toolchain.sh', 'tests/ci/*.expected') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: apt-full-${{ hashFiles('scripts/ci-toolchain.sh', 'tests/ci/*.expected') }}-
+
+      - name: Install the pinned toolchain
+        run: bash scripts/ci-toolchain.sh
+
+      - name: Install zstd (for the other caches)
+        run: bash scripts/ci-toolchain.sh --zstd
+
+      - uses: actions/checkout@v4
+
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Restore elan toolchain
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}
+
+      - name: Install elan
+        run: |
+          if [ ! -x "$HOME/.elan/bin/elan" ]; then
+            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+              | sh -s -- -y --default-toolchain none
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Restore Lake build
+        uses: actions/cache/restore@v4
+        with:
+          path: .lake
+          key: lake-${{ runner.os }}-pinned-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'scripts/ci-toolchain.sh', 'tests/ci/*.expected') }}-${{ github.sha }}
+          restore-keys: |
+            lake-${{ runner.os }}-pinned-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'scripts/ci-toolchain.sh', 'tests/ci/*.expected') }}-
+
+      - name: Build
+        run: lake build lean-cfront
+
+      - name: Performance (copy ${{ matrix.copy }})
+        run: bash tests/perf/run.sh
