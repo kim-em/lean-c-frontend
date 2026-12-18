@@ -2891,7 +2891,7 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) : ElabM (Option Ini
   let same := match ct.ty, t.ty with
     | .array a .incomplete, .array b _ => compatibleType s0 a.ty b.ty
     | x, y => compatibleType s0 x y
-  if same then set (s0.withProfileErrorsOf s1)
+  if same then set (s0.withErrorsOf s1)
   return if same then some (.list l items) else none
 
 /-- Elaborate the initialiser of an object of type `t` (C11 6.7.9). -/
@@ -4551,6 +4551,14 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
   match d.krNames with
   | some names =>
     knr := true
+    -- The parameters keep their names, reserved before their declarations
+    -- are typed: an object declared in one (in a statement expression) may
+    -- not take one (`LocalVar.notRegisterable` is by name).
+    let mut reserved : Std.HashSet String := {}
+    for (n, _) in names do
+      if !(← getFn).any (·.usedNames.contains n) then
+        modifyFn fun c => { c with usedNames := c.usedNames.insert n }
+        reserved := reserved.insert n
     let (declared, kb, own) ← krParamTypes f.krDecls names
     -- (A type that is not variably modified has no bounds, #206.)
     let used ← declared.toList.mapM fun (_, (_, _, t, _)) => do
@@ -4580,7 +4588,9 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
             else ((atomicOf? st b').map .ofType).getD ty.unqual
           | none => ty.unqual
         | t' => ((promote t').map .ofType).getD ty.unqual
-      let un ← uniqueLocal n
+      -- (Its reserved name, the first time.)
+      let un ← if reserved.contains n then pure n else uniqueLocal n
+      reserved := reserved.erase n
       if (← lookupOrdinaryHere n).isSome then error p "decl.param-duplicate" s!"redefinition of parameter '{n}'"
       bindOrdinary n (.local un ty)
       if reg then

@@ -1036,6 +1036,32 @@ def notRegisterable : List TestCase :=
      (let q := elabC "void h(int n, char (*p)[sizeof &n]);
         int g(int n) { int c = 0; return _Generic(1, int: n, default: &c) + c; }"
       notRegOf q "g" "n" == some false && notRegOf q "g" "c" == some true),
+   -- The review of #285: objects by identity, not by a name another may take.
+   check "a prototype's register parameter, and a local of its name in a later declarator"
+     (let src := "int g(void) { void (*h)(register int x, char (*p)[sizeof ({ int x; &x; })]); h = 0; return h == 0; }
+        int k(void) { void (*h)(int x, char (*p)[sizeof ({ int x; &x; })]); h = 0; return h == 0; }"
+      let q := elabC src
+      errorsOf src == [] && notRegOf q "g" "x" == some true && notRegOf q "k" "x" == some true),
+   check "an address taken in a discarded compound literal type name is not a later object's"
+     (let src := "int f(void) { int a = (typeof(({ int x; &x; 0; }))){0}; int x = a; return x; }"
+      errorsOf src == [] && notRegOf (elabC src) "f" "x" == some false),
+   check "so a later explicit register variable of that name passes the checker"
+     (let src := "int f(void) { int a = (typeof(({ int x; &x; 0; }))){0};
+        register int x __asm__(\"r12\") = a; return x; }"
+      let q := elabC src
+      errorsOf src == [] && notRegOf q "f" "x" == some false &&
+        (Check.checkWellTyped Target.x86_64_linux q).toOption.isSome),
+   check "an address taken in a discarded type name of an object that remains is kept"
+     (let src := "int f(void) { int c = 0; int a = (typeof(({ (void)&c; 0; }))){0}; return a + c; }"
+      errorsOf src == [] && notRegOf (elabC src) "f" "c" == some true),
+   check "the address of a compound literal of variably modified type"
+     (let src := "void f(int n) { (void)&(int (*)[n]){0}; }"
+      errorsOf src == [] && (((elabC src).functions.find? (·.name == "f")).bind (·.body)).map
+        (fun b => b.locals.toList.filter (·.name.startsWith "__compound_literal") |>.map (·.notRegisterable)) == some [true]),
+   check "a compound literal of variably modified type whose address the source does not take"
+     (let src := "int f(int n) { return *(int (*)[n]){0} == 0; }"
+      errorsOf src == [] && (((elabC src).functions.find? (·.name == "f")).bind (·.body)).map
+        (fun b => b.locals.toList.filter (·.name.startsWith "__compound_literal") |>.map (·.notRegisterable)) == some [false]),
    errorIs "`notRegisterable` present but false"
      (match (JsonCodec.encode (elabC "int f(void) { int x = 0; return x; }")).toOption.getD .null with
       | .obj fs => .obj (fs.map fun (n, x) =>

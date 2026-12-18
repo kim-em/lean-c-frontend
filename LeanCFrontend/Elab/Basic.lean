@@ -553,18 +553,29 @@ def failAsmLabel (pos : SrcPos) (id msg : String) : ElabM α := do
 def errorUnsupported (pos : SrcPos) (f : ProfileFeature) (id msg : String) : ElabM Unit := do
   if (← rejects f) then profileError pos f else error pos id msg
 
+/-- The addresses taken (`State.addrTaken`) in `s0`, and those of the later
+state `s1` that are of objects `s0` has: a rollback forgets the objects
+declared since (their unique names may be given again, `uniqueLocal`), and
+must forget the addresses taken of them. -/
+def State.survivingAddrs (s0 s1 : State) : Std.HashSet String :=
+  if s1.addrTaken.size == s0.addrTaken.size then s0.addrTaken else
+  match s0.fn with
+  | none => s0.addrTaken
+  | some c => s1.addrTaken.fold (init := s0.addrTaken) fun acc n =>
+      if c.usedNames.contains n then acc.insert n else acc
+
 /-- The state `s0` with the diagnostics of the later state `s1`: a
 rollback that keeps diagnostics, for code that is checked but not part of
 the program (an unselected `_Generic` association). The record of the
 profile errors reported (`profileReported`) is kept with them, so that a
 system header still gets one error per class, and so are the positions of
 redeclarations (`declLocs`) and the alignments they give objects and
-functions, and the addresses of automatic objects taken (`addrTaken`, and
-in the prototype scopes open, `protoParams`). -/
+functions, and the addresses taken of the objects that `s0` has
+(`survivingAddrs`, and in the prototype scopes open, `protoParams`). -/
 def State.withDiagnosticsOf (s0 s1 : State) : State :=
   let s := { s0 with diags := s1.diags, errors := s1.errors, profileReported := s1.profileReported,
                      -- And the addresses taken (`State.addrTaken`).
-                     addrTaken := s1.addrTaken, protoParams := s1.protoParams }
+                     addrTaken := s0.survivingAddrs s1, protoParams := s1.protoParams }
   -- The positions of the redeclarations of objects and functions declared
   -- before (`declLocs`, every declaration) are kept too: a declaration in
   -- an unselected `_Generic` association still declares the entity.
@@ -581,16 +592,18 @@ def State.withDiagnosticsOf (s0 s1 : State) : State :=
       | none => f,
     redeclarations := s1.redeclarations }
 
-/-- The state `s0` with the profile errors (`profile.*`) that the later state
-`s1` added: a rollback that discards the other diagnostics of work done
-again or abandoned, but must keep the rejection of a class whose use is not
-elaborated again (as with a compound literal's type name, `compoundAsList?`),
-and for the same reason the addresses taken (`addrTaken`, `protoParams`). -/
-def State.withProfileErrorsOf (s0 s1 : State) : State :=
-  let added := (s1.diags.extract s0.diags.size s1.diags.size).filter
-    (fun d => d.severity == .error && d.id.startsWith "profile.")
+/-- The state `s0` with the errors that the later state `s1` added: a
+rollback of work that is not done again (a compound literal's type name,
+`compoundAsList?`), which discards its other effects but must keep its
+errors (the rejection of a profile class, or a constraint violation in a
+statement expression that recovered, such as `expr.register-address`), the
+record of the profile errors reported, and, for the same reason, the
+addresses taken of the objects that `s0` has (`survivingAddrs`,
+`protoParams`). -/
+def State.withErrorsOf (s0 s1 : State) : State :=
+  let added := (s1.diags.extract s0.diags.size s1.diags.size).filter (·.severity == .error)
   { s0 with diags := s0.diags ++ added, errors := s0.errors + added.size,
-            profileReported := s1.profileReported, addrTaken := s1.addrTaken,
+            profileReported := s1.profileReported, addrTaken := s0.survivingAddrs s1,
             protoParams := s1.protoParams }
 
 /-- Run `x`; if it fails, run `recover`. Diagnostics are kept. -/
@@ -842,7 +855,12 @@ def uniqueLocal (base : String) : ElabM String := do
   let some c ← getFn | freshName base
   let mut n := if base.isEmpty then "__obj" else base
   -- (Inside `typedOnly`, always: the rollback forgets the names used.)
-  if c.usedNames.contains n || (← get).sourceDepth > 0 then n ← freshName n
+  -- A parameter of an open prototype scope keeps its C name
+  -- (`ProtoParams`), which an object declared in a later parameter's
+  -- declarator (in a statement expression) may not take.
+  let s ← get
+  if c.usedNames.contains n || s.sourceDepth > 0 || s.protoParams.any (·.declared.contains n) then
+    n ← freshName n
   modifyFn fun c => { c with usedNames := c.usedNames.insert n }
   return n
 
@@ -864,6 +882,18 @@ partial def designatedLocal? (e : AExpr) : Option String :=
   | .compoundLit n _ => some n
   | .member b _ _ | .bitField b _ _ | .complexPart _ b => designatedLocal? b
   | .stmtExpr _ _ (some v) => designatedLocal? v
+  -- A compound literal of variably modified type after its bounds,
+  -- `*(({ bounds }), &lit)` (`Elab/Body.lean`, `compoundLiteral`): that
+  -- address is the elaborator's, not the source's.
+  | .deref p false =>
+    match p.node with
+    | .vmTypeName _ a =>
+      match a.node with
+      | .addrOf x => match x.node with
+        | .compoundLit n _ => some n
+        | _ => none
+      | _ => none
+    | _ => none
   | _ => none
 
 /-- The source takes the address of the object `e` designates, by `&`, or

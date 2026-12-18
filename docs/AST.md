@@ -1087,7 +1087,10 @@ A defined function's `FunctionBody` has:
   labels, enumerators, `_Alignas`, the bounds of block-scope static
   objects); for a parameter, also in a later parameter's declarator
   (`int f(int n, char (*p)[sizeof &n])`). `asm` operands, in memory or not,
-  do not set it. An object declared `register` never has it: `&` of (a
+  do not set it: an evaluated `asm` statement is in the tree, where a
+  consumer sees its operands, but one in a statement expression that is
+  not evaluated (`sizeof ({ __asm__ ("" : "=m" (x)); 0; })`) leaves no
+  trace there, nor in the flag. An object declared `register` never has it: `&` of (a
   part of) one is rejected (`expr.register-address`, in unevaluated
   operands too, as GCC rejects it), as is an alignment specifier on its
   declaration (`decl.alignas-register`), and the decay of a `register`
