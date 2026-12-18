@@ -3989,6 +3989,12 @@
             },
             "init": {
               "$ref": "#/$defs/init"
+            },
+            "temps": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           },
           "required": [

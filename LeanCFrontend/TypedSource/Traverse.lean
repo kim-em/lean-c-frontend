@@ -79,7 +79,7 @@ def Init.namesLocalL (P : String → Bool) : List Init → Bool
 def Stmt.namesLocal (P : String → Bool) : Stmt → Bool
   | .expr e => Expr.namesLocal P e
   | .init _ ⟨steps⟩ => InitStep.namesLocalL P steps
-  | .initObject _ _ init => Init.namesLocal P init
+  | .initObject _ _ init ⟨temps⟩ => Init.namesLocal P init || temps.any P
   | .block _ ⟨body⟩ => Stmt.namesLocalL P body
   | .ite c a b => Expr.namesLocal P c || Stmt.namesLocal P a || Stmt.namesLocal P b
   | .while c s | .switch c s => Expr.namesLocal P c || Stmt.namesLocal P s
@@ -155,7 +155,7 @@ def Init.namesGlobalL (P : String → Bool) : List Init → Bool
 def Stmt.namesGlobal (P : String → Bool) : Stmt → Bool
   | .expr e => Expr.namesGlobal P e
   | .init _ ⟨steps⟩ => InitStep.namesGlobalL P steps
-  | .initObject _ _ init => Init.namesGlobal P init
+  | .initObject _ _ init _ => Init.namesGlobal P init
   | .block _ ⟨body⟩ => Stmt.namesGlobalL P body
   | .ite c a b => Expr.namesGlobal P c || Stmt.namesGlobal P a || Stmt.namesGlobal P b
   | .while c s | .switch c s => Expr.namesGlobal P c || Stmt.namesGlobal P s
@@ -232,7 +232,7 @@ elements). -/
   match s with
   | .expr x => e acc x
   | .init _ steps => steps.foldl (foldI f g) acc
-  | .initObject _ _ init => foldInit f g acc init
+  | .initObject _ _ init _ => foldInit f g acc init
   | .block _ body => body.foldl st acc
   | .ite c t el => st (st (e acc c) t) el
   | .while c b | .doWhile b c => st (e acc c) b
@@ -305,7 +305,7 @@ partial def foldSrcS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → �
   match s with
   | .expr x => e acc x
   | .init _ steps => steps.foldl (foldSrcI f g) acc
-  | .initObject _ _ init => foldSrcInit f g acc init
+  | .initObject _ _ init _ => foldSrcInit f g acc init
   | .block _ body => body.foldl st acc
   | .ite c t el => st (st (e acc c) t) el
   | .while c b | .doWhile b c => st (e acc c) b
@@ -422,7 +422,7 @@ partial def fillInit (sp : Span) : Init → Init
 partial def fillS (sp : Span) : Stmt → Stmt
   | .expr e => .expr (fillE sp e)
   | .init n steps => .init n (steps.map (fillI sp))
-  | .initObject n t init => .initObject n t (fillInit sp init)
+  | .initObject n t init ts => .initObject n t (fillInit sp init) ts
   | .block ls body => .block ls (body.map (fillS sp))
   | .ite c t e => .ite (fillE sp c) (fillS sp t) (fillS sp e)
   | .while c b => .while (fillE sp c) (fillS sp b)

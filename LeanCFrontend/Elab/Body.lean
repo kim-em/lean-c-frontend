@@ -154,7 +154,7 @@ it (a variable length array's size, the value of an `asm` immediate). -/
 def fillTop (sp : TypedSource.Span) : TypedSource.Stmt → TypedSource.Stmt
   | .expr e => .expr (TypedSource.fillE sp e)
   | .init n steps => .init n (steps.map (TypedSource.fillI sp))
-  | .initObject n t i => .initObject n t (TypedSource.fillInit sp i)
+  | .initObject n t i ts => .initObject n t (TypedSource.fillInit sp i) ts
   | .ite c t e => .ite (TypedSource.fillE sp c) t e
   | .while c b => .while (TypedSource.fillE sp c) b
   | .doWhile b c => .doWhile b (TypedSource.fillE sp c)
@@ -317,12 +317,6 @@ def unstructuredLabels (body : Syntax.Stmt) : Array SrcPos :=
       | .decl _ => none
     | s => #[s]
   tops.foldl (fun acc s => caseLabelsIn acc (afterLabels s)) #[]
-
-/-- The steps of an initialiser, never none (`zero []` stands for none,
-which a well-formed initialiser does not give): `init x #[]` is only ever
-a declaration without an initialiser (`Stmt.init`). -/
-def nonEmptySteps (steps : Array TypedSource.InitStep) : Array TypedSource.InitStep :=
-  if steps.isEmpty then #[.zero #[]] else steps
 
 /-- A labelled expression statement (`L: case 1: e;`, labels of every
 kind), as the same labels on a null statement and the expression `e`;
@@ -2962,29 +2956,6 @@ partial def shareRangeValue (v : ITree) : ElabM ITree := do
   | .uni i x => return .uni i (← shareRangeValue x)
   | .none | .empty _ | .string .. => return v
 
-/-- The steps of an automatic initialiser, in initialiser-list order
-(`inListOrder`). The first store that reads a range temporary assigns it
-instead: the shared expression is evaluated once, before the elements that
-use it, and not at all when every element it initialised was overridden
-(6.7.9p19). -/
-partial def autoSteps (pos : SrcPos) (t : QualType) (tree : ITree) : ElabM (Array TypedSource.InitStep) := do
-  let s ← get
-  if denseTooLarge s t tree then
-    fail pos "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
-  let steps := inListOrder (toSteps s t #[] tree)
-  let some c := s.fn | return steps
-  if c.rangeTemps.isEmpty then return steps
-  let mut temps := c.rangeTemps
-  let mut out := steps
-  for h : i in [0:steps.size] do
-    if let .store p v := steps[i] then
-      if let .conv .lvalue x _ _ := v.node then
-        if let .var (.local n) := x.node then
-          if let some e := temps[n]? then
-            temps := temps.erase n
-            out := out.set! i (.store p (mkE (.assign x e) v.ty .rvalue v.loc))
-  return out
-
 /-- The initialiser as written of an automatic object or compound literal
 (`TypedSource.Init`), whose steps lowering makes: the initialiser with
 designators and brace elision resolved, a read of a range temporary
@@ -2994,32 +2965,6 @@ partial def autoInit (pos : SrcPos) (t : QualType) (tree : ITree) : ElabM TypedS
   if denseTooLarge s t tree then
     fail pos "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
   return tree.toInit ((s.fn.map (·.rangeTemps)).getD {})
-
-/-- The steps of the initialisation of the automatic object `name`, with
-each value after the first step that names the object evaluated first
-into a temporary (an automatic object `__initv.N` of the enclosing block),
-by the `init` statements returned. The value expressions are evaluated before the
-stores that follow them in the steps would be performed one by one (they
-are indeterminately sequenced, 6.7.9p23, and the interpreter evaluates
-them all before the stores), so a value that writes or reads the object
-(`int a[2] = { [1] = 1, [0] = (a[1] = 9, 2) };`) does so before every store,
-in the steps performed in order as well (docs/AST.md, *Initialisers*). -/
-partial def hoistSelfReads (name : String) (steps : Array TypedSource.InitStep) :
-    ElabM (Array TypedSource.Stmt × Array TypedSource.InitStep) := do
-  let mut pre : Array TypedSource.Stmt := #[]
-  let mut out := steps
-  for h : i in [1:steps.size] do
-    let .store p v := steps[i] | continue
-    if !TypedSource.Expr.namesLocal (· == name) v then continue
-    let tmp ← freshName "__initv"
-    let ty := v.ty.unqual
-    let align := ((← layoutOf? ty.ty).map (·.align)).getD 1
-    modifyFn fun c => { c with usedNames := c.usedNames.insert tmp }
-    addLocal { name := tmp, type := ty, align, loc := v.loc }
-    let lv := mkE (.var (.local tmp)) ty .lvalue v.loc
-    pre := pre.push (.init tmp #[.store #[] v])
-    out := out.set! i (.store p (mkE (.conv .lvalue lv false false) ty .rvalue v.loc v.span))
-  return (pre, out)
 
 /-- Initialise the subobject at `p` from one list element; an expression
 for an aggregate subobject descends into its first subobject (brace
@@ -3474,11 +3419,21 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     let tree ← elabInitializer t i pre
     let init ← autoInit pos t tree
     -- An initialiser that names the object: its values after the first
-    -- step that do are evaluated first (`hoistSelfReads`).
+    -- step that do are evaluated first, each into a temporary
+    -- (`TypedSource.hoistSelfReads`), which is reserved here.
+    let mut temps : Array String := #[]
     if init.namesLocal (· == un) then
-      let (pre, steps) ← hoistSelfReads un (nonEmptySteps (← autoSteps pos t tree))
-      if !pre.isEmpty then return bstmts ++ pre |>.push (.init un steps)
-    return bstmts.push (.initObject un t init)
+      let steps := TypedSource.initSteps (init.toSteps (← get).lowerCtx t #[])
+      for h : i in [1:steps.size] do
+        let .store _ v := steps[i] | continue
+        if !v.namesLocal (· == un) then continue
+        let tmp ← freshName "__initv"
+        let ty := v.ty.unqual
+        let align := ((← layoutOf? ty.ty).map (·.align)).getD 1
+        modifyFn fun c => { c with usedNames := c.usedNames.insert tmp }
+        addLocal { name := tmp, type := ty, align, loc := v.loc }
+        temps := temps.push tmp
+    return bstmts.push (.initObject un t init temps)
 
 /-- A block-scope static object of variably modified type `t`: a global of
 type `gt` (`staticVMType?`), referred to with type `t` (`FnCtx.staticViews`),
@@ -3604,7 +3559,7 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
     modifyFn fun c => { c with registers := c.registers.insert un }
   modifyFn fun c => { c with constants := c.constants.insert un si }
   bindOrdinary name (.local un t)
-  return #[.initObject un t (← autoInit pos t tree)]
+  return #[.initObject un t (← autoInit pos t tree) #[]]
 
 -- Statements
 
@@ -3826,10 +3781,9 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
                       if !objs.contains u then objs := objs.push u
               -- And the temporaries of their initialisers (`hoistSelfReads`).
               for st in ss do
-                if let .init x _ := st then
-                  if x.startsWith "__initv" && !objs.contains x then objs := objs.push x
-                if let .initObject x .. := st then
-                  if x.startsWith "__initv" && !objs.contains x then objs := objs.push x
+                if let .initObject _ _ _ temps := st then
+                  for x in temps do
+                    if !objs.contains x then objs := objs.push x
               -- C11 6.8.5p3: it declares objects (GCC rejects one that
               -- declares only a tag).
               if objs.isEmpty then
@@ -4733,10 +4687,12 @@ where
       let j := { j with nextBlock := b + 1 }
       -- (A declaration without an initialiser, `init x #[]`, has none to
       -- skip.)
-      let inits := ((List.range items.size).filterMap fun i => match items[i]! with
-        | .init x steps => if steps.isEmpty then none else some (i, x)
-        | .initObject x .. => some (i, x)
-        | _ => none).toArray
+      -- (The temporaries of an `initObject` are initialised before it, at
+      -- the same item.)
+      let inits := (List.range items.size).foldl (init := #[]) fun acc i => match items[i]! with
+        | .init x steps => if steps.isEmpty then acc else acc.push (i, x)
+        | .initObject x _ _ temps => (temps.foldl (fun a t => a.push (i, t)) acc).push (i, x)
+        | _ => acc
       let j := { j with inits := j.inits.insert b inits }
       let j := Id.run do
         let mut j := j

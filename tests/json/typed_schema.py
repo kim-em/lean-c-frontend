@@ -164,8 +164,9 @@ def derive(ast):
                                               "elemSize is the size of its innermost element that "
                                               "is not a variable length array.")))
     init_at = next(i for i, a in enumerate(stmts) if a["properties"]["kind"]["const"] == "init")
-    stmts.insert(init_at + 1, dict(obj("initObject", name={"type": "string"},
-                                       type={"$ref": "#/$defs/typeRef"}, init=ini),
+    init_object = obj("initObject", name={"type": "string"}, type={"$ref": "#/$defs/typeRef"}, init=ini)
+    init_object["properties"]["temps"] = {"type": "array", "items": {"type": "string"}}
+    stmts.insert(init_at + 1, dict(init_object,
                                    description=("Stmt.initObject: the declaration of an automatic "
                                                 "object with its initialiser as written, whose "
                                                 "init statement lowering makes.")))

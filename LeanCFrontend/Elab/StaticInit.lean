@@ -1323,56 +1323,6 @@ partial def advance (s : State) (t : QualType) (p : List (Nat × Nat)) : Option 
 
 /-! ## Automatic initialisers -/
 
-/-- The initialisation steps for an automatic object of type `t` from a
-resolved initialiser, in layout order, each explicit one with the key of
-its initialiser (`ITree.expr`). Members not explicitly initialised are
-zero-initialised (C11 6.7.9p21); unnamed bit-fields are left alone
-(6.7.9p9), and so is a flexible array member. -/
-partial def toSteps (s : State) (t : QualType) (path : Array SubobjectStep) :
-    ITree → Array (InitStep × Option Nat)
-  | .none => #[(.zero path, none)]
-  | .empty key => #[(.zero path, some key)]
-  | .expr e _ key => #[(.store path e, some key)]
-  | .string units key =>
-    let n := (arrayElem t).map (·.2) |>.getD units.size
-    #[(.string path units (min n units.size), some key)]
-  | .arr entries =>
-    if entries.all (·.2.2.isNone) then #[(.zero path, none)]
-    else match arrayElem t with
-      | some (et, n) => Id.run do
-        let mut out := #[]
-        let mut next := 0
-        for (lo, hi, x) in entries do
-          for i in [next:lo] do out := out.push (.zero (path.push (.element i)), none)
-          for i in [lo:hi + 1] do out := out ++ toSteps s et (path.push (.element i)) x
-          next := hi + 1
-        for i in [next:n] do out := out.push (.zero (path.push (.element i)), none)
-        return out
-      | none => #[]
-  | .struct members =>
-    if members.all (·.isNone) then #[(.zero path, none)]
-    else match t.ty.nonAtomic with
-      | .composite c =>
-        let ms := (s.composites[c]?.map (·.members)).getD #[]
-        Id.run do
-          let mut out := #[]
-          for h : i in [0:min ms.size members.size] do
-            let m := ms[i]!
-            if m.name.isNone && m.bitField.isSome then continue
-            -- A flexible array member has no elements to zero (C11
-            -- 6.7.2.1p18).
-            if members[i]!.isNone && m.type.ty matches .array _ .incomplete then continue
-            out := out ++ toSteps s m.type (path.push (.member c i)) members[i]!
-          return out
-      | _ => #[]
-  | .uni idx v =>
-    match t.ty.nonAtomic with
-    | .composite c =>
-      match s.composites[c]?.bind (·.members[idx]?) with
-      | some m => toSteps s m.type (path.push (.member c idx)) v
-      | none => #[]
-    | _ => #[]
-
 /-- The initialiser as written (`TypedSource.Init`) of a resolved
 automatic initialiser, from which lowering makes the steps: a read of a
 range temporary (`shareRangeValue` in `Body.lean`; `temps` maps each to
@@ -1395,22 +1345,6 @@ partial def ITree.toInit (temps : Std.HashMap String AExpr) : ITree → TypedSou
   | .arr es => .array (es.map fun (lo, hi, x) => .mk lo hi (x.toInit temps))
   | .struct ms => .struct (ms.map (·.toInit temps))
   | .uni i x => .union i (x.toInit temps)
-
-/-- Keyed layout-order steps (`toSteps`) in initialiser-list order (C11
-6.7.9p19), the order of the AST (`docs/AST.md`, *Initialisers*): by the
-key of each explicit step's initialiser, a `zero` step immediately after
-the explicit step that precedes it in layout (first, when none does), and
-steps with the same key (the elements of a GNU range) in layout order. -/
-def inListOrder (steps : Array (InitStep × Option Nat)) : Array InitStep := Id.run do
-  -- The sort key: 0 before every explicit step, `k + 1` for key `k`.
-  let mut keyed : Array (Nat × InitStep) := #[]
-  let mut last := 0
-  for (st, k) in steps do
-    if let some k := k then last := k + 1
-    keyed := keyed.push (last, st)
-  -- A stable merge sort: worst case O(n log n), also for the long runs of
-  -- equal keys that zero fills give (`int a[N] = { [N - 1] = 1, [0] = 2 }`).
-  return (keyed.toList.mergeSort fun a b => a.1 ≤ b.1).toArray.map (·.2)
 
 /-! ## `constexpr` objects (C23 6.7.1) -/
 

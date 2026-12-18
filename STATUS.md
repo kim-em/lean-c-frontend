@@ -1270,14 +1270,15 @@ requirement `hardwarefloat`).
   of variably modified type is kept as written (`typeofOperand`); a
   `_Generic` selection is a `generic` node with its controlling
   expression and every association, typed; a block-scope typedef
-  declaration is the statement `typedef`, which lowering removes.
+  declaration is the statement `typedef`, which lowering removes; the
+  values of an initialiser that names its object are hoisted into their
+  `__initv` temporaries by lowering (typing reserves them, `temps`).
   Known gaps, still in their lowered forms in the tree, and to change
   (the per-construct steps that follow): atomic
   builtin calls, builtin calls that are not atomic
   (`__builtin_expect` and the like, kept only as what they lower to),
   compound assignment to an atomic object (its atomic expansion, not
-  the operator), and positional initialisers (their `__initv` temporaries made at
-  typing, not deferred to lowering). Inside
+  the operator). Inside
   the library, `Elab.elaborateFull` is now `Elab.typeFull` then
   `Elab.lowerOrReport`; `Elab.AExpr` is `TypedSource.Expr` (the
   elaborator's state holds typed bodies), and the `elaborate` phase of

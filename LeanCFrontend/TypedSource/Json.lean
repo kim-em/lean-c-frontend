@@ -184,7 +184,11 @@ partial def wInitStep : InitStep → EncM Unit
 partial def wStmt : Stmt → EncM Unit
   | .expr e => do kindObj "expr"; key "e"; wExpr e; close
   | .init n steps => do kindObj "init"; key "name"; wStr n; key "steps"; wArr steps wInitStep; close
-  | .initObject n t i => do kindObj "initObject"; key "name"; wStr n; key "type"; typeRef t; key "init"; wInit i; close
+  | .initObject n t i ts => do
+    kindObj "initObject"; key "name"; wStr n; key "type"; typeRef t; key "init"; wInit i
+    -- Optional, omitted when there is none.
+    if !ts.isEmpty then key "temps"; wStrs ts
+    close
   | .block locals body => do kindObj "block"; key "locals"; wStrs locals; key "body"; wArr body wStmt; close
   | .ite c t e => do kindObj "ite"; key "c"; wExpr c; key "t"; wStmt t; key "e"; wStmt e; close
   | .while c b => do kindObj "while"; key "c"; wExpr c; key "body"; wStmt b; close
@@ -578,8 +582,9 @@ partial def decStmt (j : Json) : DecM Stmt := do
     let fs ← fields j w #["kind", "name", "steps"]
     return .init (← fld fs "name" decStr) (← fld fs "steps" (decArrayOf decInitStep))
   | "initObject" =>
-    let fs ← fields j w #["kind", "name", "type", "init"]
+    let fs ← fieldsOpt j w #["kind", "name", "type", "init"] #["temps"]
     return .initObject (← fld fs "name" decStr) (← fld fs "type" decTypeRef) (← fld fs "init" decInit)
+      (← fldD fs "temps" #[] (decArrayOf decStr))
   | "block" =>
     let fs ← fields j w #["kind", "locals", "body"]
     return .block (← fld fs "locals" (decArrayOf decStr)) (← fld fs "body" (decArrayOf decStmt))

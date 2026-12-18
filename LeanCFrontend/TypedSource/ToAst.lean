@@ -124,6 +124,31 @@ def initSteps (steps : Array RawStep) : Array Ast.InitStep := Id.run do
     | _, _ => out := out.push st
   return out
 
+/-- The steps of the initialisation of the automatic object `name`, with
+each value after the first step that names the object evaluated first
+into the next of the temporaries `temps` (`Stmt.initObject`), by the
+`init` statements returned. The value expressions are evaluated before the
+stores that follow them in the steps would be performed one by one (they
+are indeterminately sequenced, 6.7.9p23, and the interpreter evaluates
+them all before the stores), so a value that writes or reads the object
+(`int a[2] = { [1] = 1, [0] = (a[1] = 9, 2) };`) does so before every store,
+in the steps performed in order as well (docs/AST.md, *Initialisers*). -/
+def hoistSelfReads (name : String) (temps : Array String) (steps : Array Ast.InitStep) :
+    Array Ast.Stmt × Array Ast.InitStep := Id.run do
+  if temps.isEmpty then return (#[], steps)
+  let mut pre : Array Ast.Stmt := #[]
+  let mut out := steps
+  let mut k := 0
+  for h : i in [1:steps.size] do
+    let .store p v := steps[i] | continue
+    if !v.namesLocal (· == name) then continue
+    let some tmp := temps[k]? | break
+    k := k + 1
+    let ty := v.ty.unqual
+    pre := pre.push (.init tmp #[.store #[] v])
+    out := out.set! i (.store p (.mk (.conv .lvalue (.mk (.var (.local tmp)) ty .lvalue v.loc) false false) ty .rvalue v.loc))
+  return (pre, out)
+
 /-- The statement of a position that holds one (a branch, a loop's body, a
 labelled statement): the statements lowering gives there, which are one
 (`Stmt.toAsts`; a block, should they not be). -/
@@ -286,10 +311,11 @@ statement expression's) items. -/
 def Stmt.toAsts (C : LowerCtx) : Stmt → Array Ast.Stmt
   | .expr e => #[.expr (e.toAst C)]
   | .init name steps => #[.init name (steps.attach.map fun ⟨x, _⟩ => (x.toAst C))]
-  | .initObject name ty init =>
+  | .initObject name ty init temps =>
     -- (`init x #[]` is only ever a declaration without an initialiser.)
     let steps := initSteps (init.toSteps C ty #[])
-    #[.init name (if steps.isEmpty then #[.zero #[]] else steps)]
+    let r := hoistSelfReads name temps (if steps.isEmpty then #[.zero #[]] else steps)
+    r.1.push (.init name r.2)
   | .block locals body => #[.block locals (body.attach.foldl (fun acc ⟨x, _⟩ => acc ++ x.toAsts C) #[])]
   | .ite c t e => #[.ite (c.toAst C) (singleStmt (t.toAsts C)) (singleStmt (e.toAsts C))]
   | .while c body => #[.while (c.toAst C) (singleStmt (body.toAsts C))]

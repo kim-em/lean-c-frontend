@@ -4508,7 +4508,9 @@ constructors, with the same fields and meaning, and in addition:
   position in the initialiser list (increasing in list order). The
   statement `init` keeps the AST's meaning, with explicit steps: a
   declaration without an initialiser (no steps) and the objects typing
-  makes (`__stmt_expr_value`, `__initv`).
+  makes (`__stmt_expr_value`). An `initObject` whose initialiser has a
+  value after its first step that names the object has `temps`, the
+  temporaries (`__initv`) typing reserved for those values, in step order;
 - the variably modified declarators as written (*Variably modified
   types*). A declaration's bounds are its `vlaBound` statements, each the
   promoted size expression of one of its declarator's (or specifiers')
@@ -4566,7 +4568,9 @@ hidden bound (or is the constant length) and `size(elem)` is the
 element's, computed the same way for a variable length array element and
 `elemSize` otherwise, each node at the declaration's position. A
 `typeofOperand` becomes the expression statement of its `value`, and a
-`typedef` statement is removed (the statements of a block or statement
+`typedef` statement is removed, and an `initObject` with `temps` becomes,
+before its `init` statement, the `init` of each temporary from its value,
+which the object's step then reads (`hoistSelfReads`, *Initialisers*) (the statements of a block or statement
 expression are lowered by `Stmt.toAsts`, which gives each statement's,
 none for a `typedef`). A
 `vmTypeName` becomes `e` after its bounds (`lowerBounds`): a
@@ -4630,7 +4634,7 @@ which `tests/json/run.sh` checks is up to date):
   `rangeValue` with `temp`, `e` and `key`; `string` with `units` and
   `key`; `array` with `entries` of `lo`, `hi` and `init`; `struct` with
   `members`; `union` with `index` and `init`), and the statement
-  `initObject` has `name`, `type` and `init`;
+  `initObject` has `name`, `type`, `init` and, when it has some, `temps`;
 - the kind `generic`, with members `control`, `associations` (each with
   `type`, a type reference or `null` for `default`, and `e`, in order) and
   `selected` (the index of the selected association);

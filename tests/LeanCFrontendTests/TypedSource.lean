@@ -385,6 +385,17 @@ def blockTypedefs : TestCase := asWritten "block-scope typedefs are kept as writ
     some s!"expected the typedefs Row and L, got {tds.size}"
   else none
 
+def initvSrc : String :=
+  "int f(void) { int a[2] = { [1] = 1, [0] = (a[1] = 9, 2) }; return a[0] + a[1]; }\n"
+
+def selfReadingInits : TestCase := asWritten "self-reading initialisers are hoisted by lowering" initvSrc fun j =>
+  match (kindObjs j "initObject")[0]? with
+  | none => some "no initObject statement"
+  | some fs =>
+    match field fs "temps" with
+    | some (.arr ts) => if ts.size == 1 && (kindObjs j "init").size == 0 then none else some "the temporaries"
+    | _ => some "no temps"
+
 /-- `elaborateFile` is typing then lowering, and its theorem holds. -/
 example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts file :=
   funext fun env => funext fun opts => funext fun file => elaborateFile_eq env opts file
@@ -392,6 +403,6 @@ example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts
 def suites : List (String × List TestCase) :=
   [("typed source tree", [parens, spans, sizeofOperands, constructs, typedefNames, roundTrip, ownFormat,
       lowers, noLoweringDiagnostics, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
-      traversals, designatedInits, vlaDeclarators, typeofOperands, genericSelections, blockTypedefs])]
+      traversals, designatedInits, vlaDeclarators, typeofOperands, genericSelections, blockTypedefs, selfReadingInits])]
 
 end LeanCFrontendTests.TypedSourceTests
