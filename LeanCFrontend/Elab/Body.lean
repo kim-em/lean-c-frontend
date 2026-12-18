@@ -162,6 +162,7 @@ def fillTop (sp : TypedSource.Span) : TypedSource.Stmt → TypedSource.Stmt
   | .switch e b => .switch (TypedSource.fillE sp e) b
   | .ret e => .ret (e.map (TypedSource.fillE sp))
   | .vlaBound b e => .vlaBound b (TypedSource.fillE sp e)
+  | .typeofOperand o v => .typeofOperand (TypedSource.fillE sp o) (TypedSource.fillE sp v)
   | .vlaAlloc n e al => .vlaAlloc n (TypedSource.fillE sp e) al
   | .asm a outs ins => .asm a (outs.map (TypedSource.fillE sp)) (ins.map (TypedSource.fillE sp))
   | s => s
@@ -222,7 +223,7 @@ def boundStmts (bs : Array (String × AExpr × SrcPos)) (pos : SrcPos) : ElabM (
   bs.mapM fun (b, e, p) => do
     -- An operand of `typeof` evaluated for its effects.
     if b.isEmpty then
-      return .expr (mkE (.conv .toVoid (← lvalueConv e) false false) (.ofType .void) .rvalue p e.span)
+      return .typeofOperand e (mkE (.conv .toVoid (← lvalueConv e) false false) (.ofType .void) .rvalue p e.span)
     if proto then
       modify fun s => { s with protoLocals := s.protoLocals.push { name := b, type := st, align := al, loc := p } }
     else
@@ -360,7 +361,7 @@ def entrySetBounds (params : List String) (ss : Array TypedSource.Stmt) : Std.Ha
   let mut declared : Std.HashSet String := {}
   for s in ss do
     match s with
-    | .vlaBound .. => pre := pre.push s
+    | .vlaBound .. | .typeofOperand .. => pre := pre.push s
     | .expr e =>
       match e.node with
       | .conv .toVoid .. => pre := pre.push s

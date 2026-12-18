@@ -1266,9 +1266,10 @@ requirement `hardwarefloat`).
   modified declarators are kept as written (a variable length array
   object as the statement `vlaObject`, whose size lowering computes, and
   the bounds of a type name with its expression, `vmTypeName`, which
-  lowering makes `vlaBoundExpr`s).
+  lowering makes `vlaBoundExpr`s); the evaluated operand of a `typeof`
+  of variably modified type is kept as written (`typeofOperand`).
   Known gaps, still in their lowered forms in the tree, and to change
-  (the per-construct steps that follow): `typeof` operands, atomic
+  (the per-construct steps that follow): atomic
   builtin calls, `_Generic` selections (the tree has the selected
   association, not a selection node), builtin calls that are not atomic
   (`__builtin_expect` and the like, kept only as what they lower to),

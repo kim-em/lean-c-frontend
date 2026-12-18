@@ -4510,7 +4510,13 @@ constructors, with the same fields and meaning, and in addition:
   (bounds e)` is an expression `e` (a cast, `sizeof`, `va_arg` or compound
   literal) of a type name of variably modified type, after its bounds as
   written: `vlaBound` statements, and the evaluations of `typeof` operands
-  as `expr` statements of `(void) y`. It has `e`'s type and is an rvalue.
+  (`typeofOperand`). It has `e`'s type and is an rvalue.
+- `typeofOperand (operand value)`: the evaluation of an operand of `typeof`
+  of variably modified type (C23 6.7.2.5p2), among the bounds of the
+  declaration or type name it is in, in order: the operand as written
+  (typed, without lvalue conversion or decay) and `value`, `(void)
+  operand`. An operand of `typeof` that is not evaluated has no node: its
+  type is the declared type's.
   The hidden bounds (`__vla_bound`) are named, and declared as locals of
   the function, by typing, as every automatic object is (they share the
   fresh-name counter).
@@ -4545,6 +4551,7 @@ program's target): `len * size(elem)` in `size_t`, where `len` reads the
 hidden bound (or is the constant length) and `size(elem)` is the
 element's, computed the same way for a variable length array element and
 `elemSize` otherwise, each node at the declaration's position. A
+`typeofOperand` becomes the expression statement of its `value`. A
 `vmTypeName` becomes `e` after its bounds (`lowerBounds`): a
 `vlaBoundExpr` for each `vlaBound`, whose size stays a subexpression of
 the enclosing expression, and `(({ s; })), rest` for each other
@@ -4572,8 +4579,8 @@ comes from typing, and `LowerError` (`internal.lower`, a frontend bug) is
 reserved for a tree that typing did not make. In this commit lowering
 never fails.
 
-The typed source tree still holds the lowered forms of `typeof`
-operands (in types) and the atomic builtin calls (their expansions,
+The typed source tree still holds the lowered forms of the atomic
+builtin calls (their expansions,
 `__atomic_tmp`, `__atomic_val` and `libatomic` calls). Moving each to
 lowering is the rest of milestone 18 (`STATUS.md`).
 
@@ -4610,6 +4617,7 @@ which `tests/json/run.sh` checks is up to date):
 - the variably modified declarators as written: the kind `vmTypeName`
   (members `bounds`, an array of statements, and `e`), and the statement
   `vlaObject` (members `name`, `type`, `elemSize`, `align` and `loc`);
+- the statement `typeofOperand` (members `operand` and `value`);
 - `globalInits` and `sharedGlobalInits`, before `earlyAtomics`, when some
   object has a typed static initialiser: an array aligned with `globals`
   (`sharedGlobals`) of `null` or the initialiser (`kind` `zero`,

@@ -202,6 +202,11 @@ inductive Stmt where
   | ret (e : Option Expr)
   | null
   | vlaBound (bound : String) (size : Expr)
+  /-- The evaluation of the operand of `typeof` of variably modified type
+  (C23 6.7.2.5p2), among the bounds of the declaration or type name it is
+  in: the operand as written (typed, without lvalue conversion or decay),
+  and `value`, `(void) operand`, the expression lowering evaluates. -/
+  | typeofOperand (operand value : Expr)
   | vlaAlloc (name : String) (size : Expr) (align : Nat)
   /-- The declaration of the variable length array object `name` of type
   `type` (C11 6.7.6.2p4), allocated with the alignment `align` when it is

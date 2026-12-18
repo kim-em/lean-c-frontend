@@ -293,6 +293,7 @@ def Stmt.toAst (C : LowerCtx) : Stmt → Ast.Stmt
   | .ret e => .ret (e.attach.map fun ⟨x, _⟩ => (x.toAst C))
   | .null => .null
   | .vlaBound bound size => .vlaBound bound (size.toAst C)
+  | .typeofOperand _ value => .expr (value.toAst C)
   | .vlaAlloc name size align => .vlaAlloc name (size.toAst C) align
   | .vlaObject name type elemSize align loc => .vlaAlloc name (vlaSizeAst C.target elemSize loc type.ty) align
   | .vlaFree names => .vlaFree names

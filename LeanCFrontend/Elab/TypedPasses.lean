@@ -153,6 +153,7 @@ partial def markS : Stmt → Stmt
   | .label n s => .label n (markS s)
   | .ret e => .ret (e.map markE)
   | .vlaBound b e => .vlaBound b (markE e)
+  | .typeofOperand o v => .typeofOperand o (markE v)
   | .vlaAlloc x e al => .vlaAlloc x (markE e) al
   | .vlaExit ns j => .vlaExit ns (markS j)
   | .asm info outs ins => .asm info (outs.map markE) (ins.map markE)
@@ -277,6 +278,7 @@ partial def stmtM {m : Type → Type} [Monad m] (onLabel : String → Live → m
   | .goto n => onGoto live n
   | .ret e => return .ret (← e.mapM (ex live))
   | .vlaBound b e => return .vlaBound b (← ex live e)
+  | .typeofOperand o v => return .typeofOperand o (← ex live v)
   | .vlaAlloc x e al => return .vlaAlloc x (← ex live e) al
   | .vlaExit ns j => return .vlaExit ns (← stmtM onLabel onGoto live j)
   | .asm info outs ins => return .asm info (← outs.mapM (ex live)) (← ins.mapM (ex live))
@@ -317,7 +319,7 @@ where
     for s in ss do
       match s with
       | .vlaBound b e => ob b; let _ ← exprM go ob e
-      | .expr e => let _ ← exprM go ob e
+      | .expr e | .typeofOperand _ e => let _ ← exprM go ob e
       | _ => pure ()
     return ss
 

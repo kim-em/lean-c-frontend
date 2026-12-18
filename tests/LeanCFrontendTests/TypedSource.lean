@@ -345,6 +345,21 @@ def vlaDeclarators : TestCase := asWritten "variably modified declarators are ke
     some s!"expected 2 vmTypeName nodes, got {(kindObjs j "vmTypeName").size}"
   else none
 
+def typeofSrc : String :=
+  "int f(int n) { int (*p)[n] = 0; __typeof__ (p++) q = p; int k = sizeof (__typeof__ (*p++));
+" ++
+  "  return (int) k + (q != 0); }\n"
+
+def typeofOperands : TestCase := asWritten "evaluated typeof operands are kept as written" typeofSrc fun j =>
+  let ops := kindObjs j "typeofOperand"
+  if ops.size != 2 then some s!"expected 2 typeofOperand statements, got {ops.size}"
+  else
+    let kinds := ops.map fun fs => match field fs "operand" with
+      | some (.obj o) => field o "kind"
+      | _ => none
+    if kinds != #[some (.str "vmPtrIncDec"), some (.str "deref")] then some "the operands are not as written"
+    else none
+
 /-- `elaborateFile` is typing then lowering, and its theorem holds. -/
 example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts file :=
   funext fun env => funext fun opts => funext fun file => elaborateFile_eq env opts file
@@ -352,6 +367,6 @@ example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts
 def suites : List (String × List TestCase) :=
   [("typed source tree", [parens, spans, sizeofOperands, constructs, typedefNames, roundTrip, ownFormat,
       lowers, noLoweringDiagnostics, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
-      traversals, designatedInits, vlaDeclarators])]
+      traversals, designatedInits, vlaDeclarators, typeofOperands])]
 
 end LeanCFrontendTests.TypedSourceTests

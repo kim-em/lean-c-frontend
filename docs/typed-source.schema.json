@@ -4247,6 +4247,27 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "typeofOperand"
+            },
+            "operand": {
+              "$ref": "#/$defs/expr"
+            },
+            "value": {
+              "$ref": "#/$defs/expr"
+            }
+          },
+          "required": [
+            "kind",
+            "operand",
+            "value"
+          ],
+          "additionalProperties": false,
+          "description": "Stmt.typeofOperand: the evaluation of a typeof operand of variably modified type, the operand as written and (void) operand, which lowering makes an expr statement."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "vlaAlloc"
             },
             "name": {

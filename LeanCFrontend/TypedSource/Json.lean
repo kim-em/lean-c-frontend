@@ -200,6 +200,7 @@ partial def wStmt : Stmt → EncM Unit
   | .ret e => do kindObj "ret"; key "e"; wOpt wExpr e; close
   | .null => kindOnly "null"
   | .vlaBound b e => do kindObj "vlaBound"; key "bound"; wStr b; key "size"; wExpr e; close
+  | .typeofOperand o v => do kindObj "typeofOperand"; key "operand"; wExpr o; key "value"; wExpr v; close
   | .vlaAlloc n e al => do
     kindObj "vlaAlloc"; key "name"; wStr n; key "size"; wExpr e; key "align"; wNat al; close
   | .vlaObject n t sz al l => do
@@ -592,6 +593,9 @@ partial def decStmt (j : Json) : DecM Stmt := do
   | "vlaBound" =>
     let fs ← fields j w #["kind", "bound", "size"]
     return .vlaBound (← fld fs "bound" decStr) (← e fs "size")
+  | "typeofOperand" =>
+    let fs ← fields j w #["kind", "operand", "value"]
+    return .typeofOperand (← e fs "operand") (← e fs "value")
   | "vlaAlloc" =>
     let fs ← fields j w #["kind", "name", "size", "align"]
     return .vlaAlloc (← fld fs "name" decStr) (← e fs "size") (← fld fs "align" decNat)
