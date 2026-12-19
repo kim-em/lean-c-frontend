@@ -1297,6 +1297,28 @@ requirement `hardwarefloat`).
   `programCtx`, `checkSharedNames` and `checkProgramPost`, with the same
   results; and the checker decides `String` equality by `decEqK` (a local
   instance, the same decision).
+- **Units that share a header** (#273; new, from the commit that fixes
+  #273; `WellTyped` and the AST are unchanged). `LeanCFrontend.Check.Extends`
+  (imported by `LeanCFrontend`): `p ≤ q` (`Check.Extends`: equal type
+  tables, `p`'s symbol tables prefixes of `q`'s, nothing thread-local or
+  weak undefined added) makes the judgements monotone
+  (`FunctionWT.extend`; `GlobalWT.extend`, with `ConstsExtend p q`),
+  `checkExtends` and `checkConstsExtend` decide the two by reduction,
+  and `wellTyped_of_extends` assembles `WellTyped` of a unit from the
+  parts of a header program, proved once, and the unit's own parts.
+  `LeanCFrontend.Check.Same` (imported by `LeanCFrontend`) has the
+  structural equalities `same` (with `same_sound`) of expressions,
+  statements, static initialisers and declarations, which the kernel
+  reduces, and `DecidableEq` instances for `OuterBound`, `StringData` and
+  `EnumInfo`. A unit extends the header program only if the header's
+  declarations are elaborated alike, positions included, whose offsets
+  count bytes of the preprocessed unit: the header first, after text of
+  the same length (the primary file's name among it). docs/INTERFACE.md,
+  *Proofs by reduction*, has the use and the conditions, and the times
+  on `<lean/lean.h>` (`checkExtends` 16 s and 3.5 GB; the unit with it
+  about 21 s, against 94 s for all its parts);
+  `tests/LeanCFrontendTests/KernelExtends.lean` is a kernel-checked
+  example with two units.
 - **The exact floating operations are never free** (#127; a change of
   meaning in place in version 1, from the commit that fixes #127; no AST,
   JSON or `WellTyped` change). `FloatBits.isFree exact ops rs` is now

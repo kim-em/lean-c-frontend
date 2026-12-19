@@ -860,7 +860,9 @@ theorem ok : LeanCFrontend.Check.WellTyped .x86_64_linux prog.elaborated.program
 `set_option maxHeartbeats N in` bounds the kernel's work. Equality (`=`
 and `==`) of types and of the declarations' parts reduces; `==` of
 expressions, statements and static initialisers (and so of whole
-functions and programs) is a derived `partial` function, which does not.
+functions and programs) is a derived `partial` function, which does not;
+the structural equalities `same` of `LeanCFrontend.Check.Same` (#273) do,
+with `same_sound : same a b = true → a = b`.
 
 A large program can be proved in parts instead
 (`LeanCFrontend.Check.Parts`, #269): `Check.checkProgramFacts t p` checks
@@ -910,6 +912,70 @@ The time of one `decide +kernel` grows about linearly with the functions'
 bodies (about 3 ms a statement or expression node), and its memory with
 the time: the kernel keeps every reduction it caches until the
 declaration is checked, which is what the parts bound.
+
+Units that include the same header can share the proof of the header's
+parts (`LeanCFrontend.Check.Extends`, #273). `p ≤ q` (`Check.Extends p q`)
+says that `q` extends `p`: the same type tables (composites, enums and
+embedder builtins), `p`'s objects, functions, string literals and other
+names of symbols as prefixes of `q`'s, and nothing that `q` adds is
+thread-local or an undefined weak symbol. The judgements are monotone
+under it: `FunctionWT.extend : FunctionWT t p f → p ≤ q → FunctionWT t q
+f`, and `GlobalWT.extend`, which needs `Check.ConstsExtend p q` too (no
+added object is a `const` one with an initialiser, which an address
+constant of `p`'s could read). `Check.checkExtends p q` and
+`Check.checkConstsExtend p q` decide the two by reduction
+(`extends_of_check`, `constsExtend_of_check`). The parts follow
+(`globalsFrom_extend` and so on): a consumer proves the parts of a
+*header program* `H` (a unit that only includes the header) once, and
+for each unit `U`:
+
+```lean
+open LeanCFrontend.Check
+
+-- Once, for the header program `H` (here of at most 64 objects and 64
+-- functions):
+theorem hg : GlobalsFrom .x86_64_linux H 0 :=
+  globalsFrom_step (n := 64) (by decide +kernel) (globalsFrom_done (by decide +kernel))
+theorem hf : FunctionsFrom .x86_64_linux H 0 :=
+  functionsFrom_step (n := 64) (by decide +kernel) (functionsFrom_done (by decide +kernel))
+theorem hsg : SharedGlobalsFrom .x86_64_linux H 0 := sharedGlobalsFrom_done (by decide +kernel)
+theorem hsf : SharedFunctionsFrom .x86_64_linux H 0 := sharedFunctionsFrom_done (by decide +kernel)
+
+-- For each unit `U`: its parts after the end of `H`'s lists (`i` is
+-- `H.globals.size` and so on), here at most 64 more functions.
+theorem wtU : WellTyped .x86_64_linux U :=
+  wellTyped_of_extends (extends_of_check (by decide +kernel))
+    (constsExtend_of_check (by decide +kernel)) (by decide +kernel) hg hf hsg hsf
+    (globalsFrom_done (by decide +kernel))
+    (functionsFrom_step (n := 64) (by decide +kernel) (functionsFrom_done (by decide +kernel)))
+    (sharedGlobalsFrom_done (by decide +kernel)) (sharedFunctionsFrom_done (by decide +kernel))
+```
+
+(`tests/LeanCFrontendTests/KernelExtends.lean` does this for two units,
+and has units that do not extend the header program.) `U` extends `H`
+only if the header's declarations are elaborated alike in both, source
+positions included, and nothing in `U` changes them:
+* `U` includes the header first. A position's `offset` counts bytes of
+  the preprocessed unit, which starts with a line marker naming the
+  primary file, so the primary files' names must have the same length
+  and the text before the header the same length (in practice: the same
+  lines). `U` elaborated as `unit1.c` does not extend `H` elaborated as
+  `hdr.c`; as `unit_1c` it does.
+* `U` declares no struct, union or enum of its own (the type tables are
+  equal, not extended: the judgements rely on facts about every
+  composite, some negative, such as an incomplete type, which a unit
+  could change by completing or adding one), and defines nothing the
+  header declares (a definition replaces the declaration in the
+  program's lists).
+
+The kernel decides `checkExtends` in time linear in the program (it
+compares every declaration of `H` with `U`'s): on the unit above that
+includes `<lean/lean.h>` (as `fnv.c`, against `H` as `hdr.c`), alone
+under a 32 GB cap (user time and peak RSS of each `lean` run),
+`checkExtends` takes 16 s and 3.5 GB, `checkConstsExtend` 0.6 s, the
+unit's `checkProgramFacts` 3.0 s and 1.2 GB, and its one chunk of
+functions 1.5 s and 1.0 GB: about 21 s for the unit, once `H`'s parts
+are proved, against the 94 s (wall) of the 26 modules of all its parts.
 A false property and one that does not reduce give the same error (the
 kernel's "application type mismatch", or `decide`'s "failed to reduce"),
 so evaluate it (`#eval`) first. `tests/LeanCFrontendTests/Kernel.lean`
