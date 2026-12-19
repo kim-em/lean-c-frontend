@@ -69,9 +69,9 @@ def printfFormatting : List TestCase :=
      (dblT, .float 0x3FF0800000000000 false), (dblT, .float 0x3FF1800000000000 false),
      (dblT, .float 0x7FEFFFFFFFFFFFFF false)]) "0x0.0000000000001p-1022 0x1.0p+0 0x1.2p+0 0x2.0p+1023"]
 
-/-- The program of tests/emitc/progs/typedef_chains.c at depth `n` (which
-that file keeps at 14, for the JSON round trip of tests/json): a chain of
-`n` typedefs, each a pointer to a function taking and returning the one
+/-- The program of tests/emitc/progs/typedef_chains.c at depth `n`, without
+its `#include` (the unit tests do not preprocess): a chain of `n`
+typedefs, each a pointer to a function taking and returning the one
 before, so that `T{n}` is about `2^n` nodes as a tree. -/
 def chainProgram (n : Nat) : String :=
   let r (a b : Nat) : List Nat := (List.range (b + 1 - a)).map (· + a)
@@ -94,24 +94,38 @@ def chainProgram (n : Nat) : String :=
   s!"         sizeof (T{n}) == sizeof (void (*)(void)), (int)((T{n - 3})0 == 0));\n" ++
   "  return p1(0) - 1;\n}\n"
 
-/-- The interpreter on types exponentially larger as trees than in memory
-(#298): it finds the pointer types within each type walking each node once
+/-- `chainProgram n`, elaborated, or its errors. -/
+def chainElab (n : Nat) : Except String Ast.Program :=
+  let opts : Options := { target := t }
+  let (tu, ds, sys) := Syntax.parseTextFull opts.dialect "t.c" (chainProgram n)
+  let (p, ds2) := Elab.elaborate opts sys tu
+  let ds := (ds ++ ds2).filter (·.severity == .error)
+  if ds.isEmpty then .ok p else .error s!"diagnostics: {ds.toList.map (·.message)}"
+
+/-- Types exponentially larger as trees than in memory (#298). The
+interpreter finds the pointer types within each type walking each node once
 (`PtrTypes`), and a call through a pointer of the function's own type
-compares the types by their components' addresses (`compatCP`), so that a
-chain 64 deep runs at once. -/
+compares the types by their components' addresses (`compatCP`); the JSON
+round trip compares the decoded program with the original through a memo
+of the pairs of type nodes compared (`Ast.ProgramEq`). So a chain 64 deep
+runs, and round-trips, at once. -/
 def sharedTypes : List TestCase :=
   [{ name := "a chain of 64 typedefs of function types runs",
      run := pure <|
-       let opts : Options := { target := t }
-       let (tu, ds, sys) := Syntax.parseTextFull opts.dialect "t.c" (chainProgram 64)
-       let (p, ds2) := Elab.elaborate opts sys tu
-       let ds := (ds ++ ds2).filter (·.severity == .error)
-       if !ds.isEmpty then some s!"diagnostics: {ds.toList.map (·.message)}"
-       else match (Interp.run p t {}).observations.toList with
+       match chainElab 64 with
+       | .error e => some e
+       | .ok p => match (Interp.run p t {}).observations.toList with
          | [o] =>
            if o.outcome.render == "exit 0" && String.fromUTF8! o.stdout == "42 1 1 1 1\n" then none
            else some s!"{o.outcome.render}: {String.fromUTF8! o.stdout}"
-         | os => some s!"observations {os.map (·.outcome.render)}" }]
+         | os => some s!"observations {os.map (·.outcome.render)}" },
+   { name := "and its JSON round trip",
+     run := pure <|
+       match chainElab 64 with
+       | .error e => some e
+       | .ok p => match Ast.JsonCodec.roundTrip p with
+         | .ok _ => none
+         | .error e => some e }]
 
 def suites : List (String × List TestCase) :=
   [("interpreter exploration", exploration), ("interpreter representations", representations),

@@ -425,31 +425,41 @@ def profileCases : List TestCase :=
 
 /-! ## The feature classes in an elaborated program -/
 
-mutual
-partial def typeF : CType → List ProfileFeature
+/-- The feature classes of a type node itself (not of its components). -/
+def nodeF : CType → List ProfileFeature
   | .int .int128 | .int .uint128 => [.int128]
+  | .int (.bits ..) => [.bitFieldType]
   | .complex _ => [.complex]
-  | .atomic b _ _ => .atomics :: typeF b
-  | .pointer p => typeF p.ty
-  | .array e n => (if n matches .variable _ | .unspecified then [.vla] else []) ++ typeF e.ty
-  | .function f => funF f
+  | .atomic .. => [.atomics]
+  | .array _ (.variable _) | .array _ .unspecified => [.vla]
   | _ => []
 
-partial def funF (f : FunType) : List ProfileFeature :=
-  typeF f.ret.ty ++ f.params.flatMap (typeF ·.ty)
-end
+/-- No node of a type, through its pointees, elements, atomic bases, and
+return and parameter types (`Check.tyChildren`), has the class `f`:
+decided node by node through a memo of the nodes met (`TypeMemo.query`),
+so that a type exponentially larger as a tree than in memory (the chains
+of tests/emitc/progs/typedef_chains.c, #298) is walked once per node. -/
+def featDag (f : ProfileFeature) : TypeMemo.DagProp :=
+  { here := fun c => !(nodeF c).contains f, children := Check.tyChildren,
+    children_lt := (Check.tyDag Target.x86_64_linux default).children_lt }
+
+/-- Whether a node of `c` has the class `f`. -/
+def hasF (f : ProfileFeature) (c : CType) : Bool :=
+  !(TypeMemo.query (featDag f) (TypeMemo.Cache.empty _) c).1.1
+
+/-- The feature classes in a type (but GCC's types of bit-field widths,
+`bitsF`). -/
+def typeF (c : CType) : List ProfileFeature :=
+  [ProfileFeature.int128, .complex, .atomics, .vla].filter (hasF · c)
+
+def funF (f : FunType) : List ProfileFeature := typeF (.function f)
 
 /-- GCC's types of bit-field widths (`IntKind.bits`) in a type that is
 declared (of an object, member, typedef or function), which only `typeof`
 and `__auto_type` give (the type of an expression may be one: the
 promotion of a bit-field's value, which the profile does not reject). -/
-partial def bitsF : CType → List ProfileFeature
-  | .int (.bits ..) => [.bitFieldType]
-  | .atomic b _ _ => bitsF b
-  | .pointer p => bitsF p.ty
-  | .array e _ => bitsF e.ty
-  | .function f => bitsF f.ret.ty ++ f.params.flatMap (bitsF ·.ty)
-  | _ => []
+def bitsF (c : CType) : List ProfileFeature :=
+  if hasF .bitFieldType c then [.bitFieldType] else []
 
 /-- A `stmtExpr` that only evaluates the operand of a `typeof` in a
 variably modified type name (`(({ (void) y; })), x`, `Elab/Body.lean`,
