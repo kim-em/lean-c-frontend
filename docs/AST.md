@@ -3164,9 +3164,21 @@ agree:
   nested one is an integer constant, `int x = (&g == 0) + 3;` is
   `intConst 3`). The frontend folds only what it knows. An address is
   *known* when it is in its object or just past its end (6.5.6p8: the
-  object's size from its type, a string literal's from its code units),
-  or is the address of a function or of an object of incomplete type
-  itself (offset 0). Then:
+  object's extent from its type, with the elements a GNU initialiser gives
+  its flexible array member, a string literal's from its code units), or
+  is the address of a function or of an object of incomplete type itself
+  (offset 0), and so is every address the pointer arithmetic on its path
+  starts from or gives (`Elab.ptrArith`: `a + 5 - 4` is not known for
+  `int a[4]`); arithmetic on a null or integer-valued pointer must add
+  nothing (`(char *)0 + 5` points to no object). The same check applies
+  when an integer-valued pointer is converted to an integer narrower than
+  a pointer, which folds to an integer constant (`(int)((char *)0 + 5)`
+  is `init.not-constant`, #334; one as wide as a pointer keeps
+  `pointerToInt` of the pointer, as above), and an integer constant on the
+  path of a pointer constant whose signed arithmetic overflowed (an index,
+  or an integer converted to a pointer: `(int)(void *)(INT_MAX + 1)`) is
+  warned about (`const.overflow`), as in arithmetic, also in a pointer
+  object's initialiser. Then:
   - an integer-valued pointer is true unless 0 (a null pointer), and two
     compare equal as their values; a label's address is true and equal to
     itself;

@@ -867,7 +867,8 @@ requirement `hardwarefloat`).
   a conversion C17 does not have. The JSON changes at these conversions'
   kinds only; diagnostics are unchanged.
 - **The truth and comparisons of pointer constants in static
-  initialisers** (#332, #333; a change of meaning in place in version 1,
+  initialisers, and integer folds of pointer values** (#332, #333, #334;
+  a change of meaning in place in version 1,
   from the commit that makes it; docs/AST.md, *Static and thread
   storage*). One rule (`Elab.ptrTruthE`, `Elab.ptrCompare`) folds the
   truth of a pointer constant (`(_Bool)p`, `!p`, `&&`, `||`, `?:`) and
@@ -887,7 +888,13 @@ requirement `hardwarefloat`).
   end of an object and another's start, an alias, two string literals
   that may share storage) are `init.not-constant`. So is a `_Bool`
   object's `(_Bool)(a - 1)` or `a + 3`, which was accepted with its
-  operand kept. The checker is unchanged: what is newly folded is an
+  operand kept. The pointer arithmetic on a folded pointer's path is
+  checked at each step (`Elab.ptrArith`, 6.5.6p8), and arithmetic on a
+  null or integer-valued pointer must add nothing: `(int)((char *)0 + 5)`
+  and `(int)((a - 1) ? (void *)1 : (void *)0)` are `init.not-constant`
+  (#334). An overflow of an integer on a pointer constant's path
+  (`(int)(void *)(INT_MAX + 1)`) is now warned about (`const.overflow`),
+  as in arithmetic. The checker is unchanged: what is newly folded is an
   integer constant.
 - **Members have the range of their declaration** (decision 36; a new
   member in place in version 1, from the commit that adds it;

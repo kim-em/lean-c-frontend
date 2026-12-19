@@ -18,7 +18,8 @@ Unit tests for the requests from lean-verified-c-compiler:
   the extent, the dialect and storage rules, and the checker's rule
   (`FlexInitAgrees`), which rejects initialisers whose forms disagree;
 * the truth and comparisons of pointer constants in static initialisers
-  (#332, #333): their folded values, and the forms refused.
+  (#332, #333), and integer folds of pointer values (#334): their folded
+  values, the forms refused and the overflows flagged.
 -/
 
 namespace LeanCFrontendTests.CompatTests
@@ -379,7 +380,37 @@ def pointerTruth : List TestCase :=
    no "an address and an integer value" "int x = &g == (int *)4;",
    no "a thread-local object" "_Thread_local int t; int x = &t == 0;"]
 
+/-- Whether `src` elaborates with the warning `id`, to a program the
+checker accepts. -/
+def warnsWith (src id : String) : Bool :=
+  match elaborate env src with
+  | .ok r => checks r.program && r.diagnostics.any (·.id == id)
+  | .error _ => false
+
+/-- Integer folds of pointer values (#334): the pointer arithmetic on the
+path of a pointer constant is checked (C11 6.5.6p8, `Elab.ptrArith`), and
+an overflow of an integer on it is flagged (`const.overflow`), as in
+arithmetic. -/
+def pointerArith : List TestCase :=
+  let no (name src : String) := failsWith name src "init.not-constant"
+  [no "#334: (int)((char *)0 + 5)" "int x = (int)((char *)0 + 5);",
+   no "#334: a condition outside its object" "int a[2]; int x = (int)((a - 1) ? (void *)1 : (void *)0);",
+   no "arithmetic on a null pointer, compared" "int x = (char *)0 + 5 == 0;",
+   no "arithmetic on an integer-valued pointer, truth" "int x = (_Bool)((int *)4 + 1);",
+   no "a step outside its object, back inside" "int a[4]; int x = a + 5 - 4 != 0;",
+   no "an element past the end, its address" "int a[4]; int x = (_Bool)&(&a[5])[-2];",
+   check "#334: the overflow in (int)(void *)(I + 1) is flagged"
+     (warnsWith "enum { I = 2147483647 }; int x = (int)(void *)(I + 1);" "const.overflow"),
+   check "an overflow on a pointer's path is flagged in its truth"
+     (warnsWith "enum { I = 2147483647 }; int x = (void *)(I + 1) != 0;" "const.overflow"),
+   check "an overflow on a pointer initialiser's path is flagged"
+     (warnsWith "enum { I = 2147483647 }; int *p = (void *)(I + 1);" "const.overflow"),
+   checkEq "adding nothing to a null pointer, and the end of an array"
+     (folded "int a[4]; int x = (int)((char *)0 + 0), y = (_Bool)&a[4], z = (int)(void *)5;" ["x", "y", "z"])
+     (some [0, 1, 5])]
+
 def suites : List (String × List TestCase) :=
-  [("lean-verified-c-compiler requests", mathBuiltins ++ returnVoid ++ flexInit ++ pointerTruth)]
+  [("lean-verified-c-compiler requests",
+    mathBuiltins ++ returnVoid ++ flexInit ++ pointerTruth ++ pointerArith)]
 
 end LeanCFrontendTests.CompatTests

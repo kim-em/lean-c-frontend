@@ -647,8 +647,8 @@ def isConst (w : Nat) (a : AddrSum) (c : Int) : Bool :=
 /-- Whether the addresses of `a` (its witnesses) are each in its object or
 just past its end (`addrOutside?`), so that an integer computed from them
 is one C defines. -/
-def inBounds (s : State) (a : AddrSum) : Bool :=
-  a.wits.all fun ((sym, l), _, o) => l.isSome || (addrOutside? s sym o).isNone
+def inBounds (s : State) (a : AddrSum) (arith : AExpr → Bool) : Bool :=
+  a.wits.all fun ((sym, l), w, o) => l.isSome || ((addrOutside? s sym o).isNone && arith w)
 
 /-- The pointer constant whose value is the address `key` plus `off`
 bytes: its witness, or, at another offset, the witness converted to `char
@@ -727,8 +727,13 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
     noteFree e.loc true [x] [x.neg]; pure x.neg
   -- The value of a pointer constant operand (`ptrConstP`).
   let ptrA (x : AExpr) : AEval PtrConst := do
-    match (ptrConstP s x).run (← get) with
-    | some (v, f) => set f; pure v
+    match (knownPtrP s x).run (← get) with
+    | some (.ok (v, ovf), f) =>
+      set f
+      -- (An overflow on its path is flagged as in arithmetic.)
+      if ovf then monadLift (set true : CEval Unit)
+      pure v
+    | some (.error why, _) => notC why
     | none => notC "a pointer that is not an address constant"
   -- The truth of a scalar operand: of a pointer constant by `ptrTruthE`,
   -- the rule for every pointer truth in a static initialiser.
@@ -970,7 +975,7 @@ partial def ptrConstP (s : State) (e : AExpr) : PEval PtrConst :=
   | .cond c a b => do
     let nz : Bool ←
       if c.ty.ty.isPointer || c.ty.ty matches .nullptr then do
-        match ptrTruthE s (← ptrConstP s c) with
+        match (← knownPtrP s c).bind fun (v, _) => ptrTruthE s v with
         | .ok v => pure v
         | .error _ => failure
       else do
@@ -1051,7 +1056,8 @@ partial def addrSum (s : State) (e : AExpr) : PEval AddrSum := do
   | .conv .pointerToInt a _ _ =>
     if !ptrWide e.ty.ty then failure
     match ← ptrConstP s a with
-    | .int v => res { off := v }
+    -- (An integer value from arithmetic C defines, `ptrArith`.)
+    | .int v => if (ptrArith s a).isOk then res { off := v } else failure
     | .addr sym o =>
       pure { off := o % m, terms := [((sym, none), 1)], wits := [((sym, none), a, o)] }
     | .label f l =>
@@ -1070,7 +1076,8 @@ partial def addrSum (s : State) (e : AExpr) : PEval AddrSum := do
     match ← ptrConstP s l, ← ptrConstP s r with
     | .addr a o₁, .addr b o₂ =>
       if a == b && sz != 0 && (o₁ - o₂) % (sz : Int) == 0 &&
-          (addrOutside? s a o₁).isNone && (addrOutside? s b o₂).isNone then
+          (addrOutside? s a o₁).isNone && (addrOutside? s b o₂).isNone &&
+          (ptrArith s l).isOk && (ptrArith s r).isOk then
         res { off := (o₁ - o₂) / (sz : Int) }
       else failure
     | _, _ => failure
@@ -1142,7 +1149,7 @@ partial def addrSum (s : State) (e : AExpr) : PEval AddrSum := do
       -- A difference that is an integer (`(unsigned long)&x + 1 !=
       -- (unsigned long)&x`), of addresses C defines.
       if d.terms.isEmpty && (op matches .eq | .ne) then
-        if a.inBounds s && b.inBounds s then bool ((d.off != 0) == (op == .ne)) else failure
+        if a.inBounds s (ptrArith s · |>.isOk) && b.inBounds s (ptrArith s · |>.isOk) then bool ((d.off != 0) == (op == .ne)) else failure
       -- An address against 0: true if not null; unsigned, it is greater.
       else if b.isConst w 0 then
         match op with
@@ -1163,12 +1170,84 @@ partial def addrSum (s : State) (e : AExpr) : PEval AddrSum := do
       else failure
   | _ => failure
 
+/-- The pointer arithmetic of the pointer constant `e` (C11 6.5.6p8), on
+the path `ptrConstP` evaluates: each `ptrAdd` must start from and give an
+address in its object or just past its end (`addrOutside?`), and one on a
+null or integer-valued pointer must add nothing (it points to no object).
+`ok` with whether an integer constant on the path (an index, or an
+integer converted to a pointer) overflowed, which the folder flags as for
+an arithmetic constant (`const.overflow`); `error` with the reason the
+arithmetic is one C does not define. The value of a pointer constant is
+*known* (`knownPtr`) only with this check, which every fold of a pointer
+value to an integer applies (its truth, comparisons, its conversion to an
+integer, #332, #333, #334). -/
+partial def ptrArith (s : State) (e : AExpr) : Except String Bool :=
+  let ice (x : AExpr) : Option (Int × Bool) :=
+    match (evalIntConst s x.toAstConst).run false with
+    | .ok r => some r
+    | .error _ => none
+  match e.node with
+  | .addrOf x =>
+    match x.node with
+    | .deref q _ => ptrArith s q
+    | _ => lvalArith x
+  | .conv .arrayDecay x _ _ | .conv .functionDecay x _ _ => lvalArith x
+  | .conv .pointerToPointer x _ _ | .conv .cast x _ _ => ptrArith s x
+  | .conv .lvalue x _ _ =>
+    match namedConstantT s x with
+    | some (.scalar v) => ptrArith s (.ofAst v)
+    | _ => .ok false
+  | .cond c a b =>
+    let nz : Option Bool :=
+      if c.ty.ty.isPointer || c.ty.ty matches .nullptr then
+        match ptrArith s c, (ptrConstP s c).run' none with
+        | .ok _, some v => (ptrTruthE s v).toOption
+        | _, _ => none
+      else match ((evalArith s c).run' none).run false with
+        | .ok (v, _) => some !v.isZero
+        | .error _ => none
+    match nz with
+    | some t => do
+      let o₁ ← if c.ty.ty.isPointer || c.ty.ty matches .nullptr then ptrArith s c else pure false
+      let o₂ ← ptrArith s (if t then a else b)
+      pure (o₁ || o₂)
+    | none => .ok false
+  | .conv .intToPointer x _ _ => .ok ((ice x).any (·.2))
+  | .ptrAdd q i sz sub => do
+    let o ← ptrArith s q
+    match (ptrConstP s q).run' none, ice i with
+    | some (.addr sym off), some (k, ovf) =>
+      let off' := if sub then off - k * sz else off + k * sz
+      match addrOutside? s sym off <|> addrOutside? s sym off' with
+      | some why => .error why
+      | none => pure (o || ovf)
+    | some (.int _), some (k, ovf) =>
+      if k * sz != 0 then
+        .error "arithmetic on a null or integer-valued pointer, which points to no object (6.5.6p8)"
+      else pure (o || ovf)
+    | _, some (_, ovf) => pure (o || ovf)
+    | _, none => pure o
+  | _ => .ok false
+where
+  lvalArith (x : AExpr) : Except String Bool :=
+    match x.node with
+    | .member y _ _ => lvalArith y
+    | .deref q _ => ptrArith s q
+    | _ => .ok false
+
+/-- The value of the pointer constant `x` when it is known: `ptrConstP`,
+with its arithmetic one C defines (`ptrArith`, giving whether an integer
+on its path overflowed). -/
+partial def knownPtrP (s : State) (x : AExpr) : PEval (Except String (PtrConst × Bool)) := do
+  let v ← ptrConstP s x
+  return (ptrArith s x).map (v, ·)
+
 /-- The truth of the scalar `x` (a condition) whose value is a constant
 computed from addresses: a pointer constant (as `ptrConstP`), or an
 integer (`addrSum`, `AddrSum.truth`). -/
 partial def truthP (s : State) (x : AExpr) : PEval Bool := do
   if x.ty.ty.isPointer || x.ty.ty matches .nullptr then
-    match ptrTruthE s (← ptrConstP s x) with
+    match (← knownPtrP s x).bind fun (v, _) => ptrTruthE s v with
     | .ok v => pure v
     | .error _ => failure
   else
@@ -1254,7 +1333,7 @@ partial def foldPtrConds (s : State) (e : AExpr) : AExpr :=
     -- conditional, and otherwise with the other arm a null pointer.
     let truth : Option Bool :=
       if c.ty.ty.isPointer || c.ty.ty matches .nullptr then
-        (ptrConst s c).bind fun v => (ptrTruthE s v).toOption
+        (ptrConst s c).bind fun v => if (ptrArith s c).isOk then (ptrTruthE s v).toOption else none
       else match (evalArithV s c).run false with
         | .ok (v, _) => some !v.isZero
         | .error _ => none
@@ -1287,7 +1366,7 @@ unless the address may be null (that of an undefined weak symbol). -/
 def ptrTruth (s : State) (x : AExpr) : Option (Nat × Option SrcPos) :=
   match ptrConstF s x with
   | some (v, free) =>
-    match ptrTruthE s v with
+    match (ptrArith s x).bind fun _ => ptrTruthE s v with
     | .ok b => some (if b then 1 else 0, free)
     | .error _ => none
   | none => none
@@ -1319,16 +1398,21 @@ where
   -- A pointer constant converted to `_Bool` keeps its operand (as one
   -- converted to an integer does), with the conditions on its path folded
   -- (`foldPtrConds`); its value is 0 or 1 (`ptrTruth`).
+  -- The overflow of an integer on the path of a pointer constant
+  -- (`ptrArith`), flagged as in arithmetic.
+  let noteOvf (x : AExpr) : StaticM Unit :=
+    if (ptrArith s x) matches .ok true then modify fun (o, f) => (o.push e.loc, f) else pure ()
   if let .conv .toBool x c _ := e.node then
     if ty.ty == .int .bool && (x.ty.ty.isPointer || x.ty.ty matches .nullptr) then
       match ptrTruth s x with
       | some (_, free) =>
+        noteOvf x
         noteStaticFree free
         return mk (.conv .toBool (foldPtrConds s x) c false)
       | none =>
         match ptrConst s x with
         | some v =>
-          let why := match ptrTruthE s v with
+          let why := match (ptrArith s x).bind fun _ => ptrTruthE s v with
             | .error why => why
             | .ok _ => "a pointer whose truth is not known"
           throw (e.loc, "init.not-constant", s!"initializer element is not constant: {why}")
@@ -1349,13 +1433,19 @@ where
       -- pointer width, as GCC accepts.
       if let .conv .pointerToInt a c _ := e.node then
         if (typeLayout s t.ty.nonAtomic).map (·.size) == some s.target.pointer.size then
-          if (ptrConst s a).isSome then return mk (.conv .pointerToInt (foldPtrConds s a) c false)
+          if (ptrConst s a).isSome then
+            noteOvf a
+            return mk (.conv .pointerToInt (foldPtrConds s a) c false)
         -- An integer-valued pointer constant (`(int)(void *)0`, or the
         -- implicit conversion `-fpermissive` allows): its bits, converted
         -- to the integer type as GCC does, sign-extended to a wider one
         -- (`(__int128)(void *)-1` is -1) on both targets.
         if let some (.int v, free) := ptrConstF s a then
           if let some k := intKindOf? s ty.ty then
+            -- (From arithmetic C defines: `ptrArith`, #334.)
+            if let .error why := ptrArith s a then
+              throw (e.loc, "init.not-constant", s!"initializer element is not constant: {why}")
+            noteOvf a
             noteStaticFree free
             let w := 8 * s.target.pointer.size
             let sv : Int := if v ≥ 2 ^ (w - 1) then v - (2 ^ w : Nat) else v
@@ -1376,7 +1466,7 @@ where
         match a.terms, intKindOf? s ty.ty with
         | [], some k =>
           -- (An integer from addresses C defines: `AddrSum.inBounds`.)
-          if !a.inBounds s then
+          if !a.inBounds s (ptrArith s · |>.isOk) then
             throw (p, "init.not-constant", s!"initializer element is not constant: {outsideWhy}")
           noteStaticFree free
           return mk (.intConst (wrapTo s.target k a.off))
@@ -1390,7 +1480,7 @@ where
     | .error (.divByZero p) => throw (p, "init.not-constant", "division by zero in a constant expression")
   else if t.ty.nonAtomic.isPointer || t.ty.nonAtomic matches .nullptr then
     match ptrConstF s e with
-    | some (_, free) => noteStaticFree free; return foldPtrConds s e
+    | some (_, free) => noteOvf e; noteStaticFree free; return foldPtrConds s e
     | none => throw (e.loc, "init.not-constant", "initializer element is not constant")
   else
     throw (e.loc, "init.not-constant", "initializer element is not a constant")
