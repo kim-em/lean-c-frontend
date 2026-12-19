@@ -1903,7 +1903,7 @@ Every conversion is a `conv kind e fromCast` node whose type is the target
 type. The kinds are `intPromotion`, `usualArith`, `lvalue` (lvalue
 conversion: the value of the object, of the unqualified type), `arrayDecay`,
 `functionDecay`, `toBool`, `nullToPointer` (a null pointer constant,
-including `nullptr`), `pointerToInt`, `intToPointer`, `pointerToPointer`,
+including `nullptr`, to a pointer type other than its own: 6.3.2.3p3), `pointerToInt`, `intToPointer`, `pointerToPointer`,
 `defaultArgPromotion`, `assign` (as if by assignment: initialisation,
 argument passing, `return`), `cast` (an arithmetic conversion with the
 semantics of a cast, or an identity cast, below), `toVoid` and
@@ -1953,6 +1953,16 @@ of a cast (6.6p6): of a `cast` or `toBool` conversion with `fromCast`
 pointer constant of type `void *` to `void *` is still a null pointer
 constant, as GCC folds it. Implicit conversions to the same type are
 never nodes. Nested casts are nested nodes: `(long)(char)i` has two.
+
+A null pointer constant that converts to another pointer type is always
+converted by `nullToPointer` (6.3.2.3p3), for function pointers as for
+object pointers: as if by assignment, in a cast, as an operand of a
+comparison with a pointer (6.5.8, 6.5.9) and as an arm of a conditional
+with a pointer arm (6.5.15p6), where it takes the other operand's type
+and the other operand is not converted. So with `typedef int (*F)(int);
+F p;`, `p == (void *)0` is `cmp p (conv nullToPointer ((void *)0) : F)`,
+`(F)(void *)0` is `conv nullToPointer ((void *)0) true : F`, and no
+function pointer converts to `void *` (#327).
 
 ### Transparent unions
 
