@@ -53,9 +53,7 @@
 # scope of `#pragma STDC FENV_ACCESS ON`, which GCC ignores; their --emit=c
 # output needs none).
 # `--no-check` on one of the first two lines of a test: the frontend runs
-# without the checker; `--minimal-math` there: with the minimal <math.h>;
-# `lean-cfront-flags: -fpermissive` there: with -fpermissive (and GCC with
-# it too, by `gcc-flags: -fpermissive`).
+# without the checker; `--minimal-math` there: with the minimal <math.h>.
 # The dialect of a program is given on its first line: `lean-cfront: -std=STD`
 # (default gnu17); C23 programs are skipped when the host GCC lacks the gnu2x
 # features they need (GCC < 13), as in tests/emitc/run.sh.
@@ -94,7 +92,6 @@ dialect() { local s; s=$(head -1 "$1" | sed -n 's|.*lean-cfront: -std=\([a-z0-9]
 feflags() {
   if head -2 "$1" | grep -q -- '--no-check'; then echo --no-check; fi
   if head -2 "$1" | grep -q -- '--minimal-math'; then echo --minimal-math; fi
-  if head -2 "$1" | grep -q -- 'lean-cfront-flags: -fpermissive'; then echo -fpermissive; fi
 }
 gccstd() { case $1 in c23|gnu23) echo gnu2x ;; *) echo gnu17 ;; esac; }
 # The dialect GCC compiles the original in: its own (a strict C program may
