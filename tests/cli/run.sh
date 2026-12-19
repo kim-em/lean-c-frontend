@@ -271,7 +271,8 @@ for cpp in internal external; do
   expect "line-escapes-error-$cpp" 1 "dABC.c:6:10: error: division by zero" - -- --cpp=$cpp le-hex.c
   expect "line-escapes-newline-$cpp" 0 '"range":{"start":{"file":"a\n.c","line":5,"col":2}' - -- \
     --cpp=$cpp --diagnostics=json le-nl.c
-  expect "line-escapes-no-hex-digit-$cpp" 1 '\x used with no following hex digits' - -- --cpp=$cpp le-bad.c
+  # GCC 11 and 14 write `\x used ...`; the GCC on CI's runner quotes it, `'\x' used ...`.
+  expect "line-escapes-no-hex-digit-$cpp" 1 'used with no following hex digits' - -- --cpp=$cpp le-bad.c
   # A character U+10FF80 in the source is itself, not a byte (the
   # built-in preprocessor's spelling of bytes that are not UTF-8).
   expect "line-escapes-private-use-$cpp" 1 "$(printf 'a\364\217\276\200.c'):5:2: warning: #warning w" - -- \
