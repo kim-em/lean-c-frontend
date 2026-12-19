@@ -1,0 +1,11 @@
+object x: int, external linkage, definition, align 4
+  data: int4 5
+object a: int [4], external linkage, definition, align 16
+  data: int4 1 int4 2 int4 13 int4 4
+object y: int, external linkage, definition, align 4
+  data: int4 7
+function f: int (void), external linkage, external definition
+function g: int (void), external linkage, external definition
+function h: int (void), external linkage, external definition
+function k: int (void), external linkage, external definition
+function m: int (void), external linkage, external definition

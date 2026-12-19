@@ -83,17 +83,15 @@ def mergeSymbolAttrs (pos : SrcPos) (name : String) (old new : SymbolAttrs) : El
            used := old.used || new.used }
 
 /-- The prior declaration of `name` with linkage that a new declaration
-refers to (C11 6.2.2p4): the visible one, or one recorded with linkage. -/
-def priorLinked (name : String) : ElabM (Option OrdBinding) := do
-  match ← lookupOrdinary name with
-  | some b@(.global idx) =>
-    -- A block-scope `static` object has no linkage, so it does not count
-    -- (6.2.2p4).
-    if ((← get).globals[idx]?.map (·.linkage)) == some .none then return (← get).linked[name]?
-    return some b
-  | some b@(.function _) => return some b
-  | some _ => return none
-  | none => return (← get).linked[name]?
+with linkage refers to, and whether no declaration of `name` with linkage
+is visible, so that the new one has external linkage (`linkedDecl`, C11
+6.2.2p4). When a declaration of `name` without linkage is in this very
+scope, none: the new declaration conflicts with it (6.7p3), as the caller
+reports, whatever other declaration of `name` has linkage. -/
+def priorLinked (name : String) : ElabM (Option OrdBinding × Bool) := do
+  let (prior, external) ← linkedDecl name
+  if external && (← lookupOrdinaryHere name).isSome then return (none, true)
+  return (prior, external)
 
 /-- Record `o` as the entity of symbol `new` (formerly `old`), for a later
 declaration whose assembler label renames an earlier unlabelled one. Other
@@ -344,7 +342,7 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
   -- The prior declaration is found by name only: a declaration of another
   -- name with the same assembler name declares an entity of its own
   -- (`resolveSymbols`).
-  let prior ← priorLinked name
+  let (prior, hidden) ← priorLinked name
   let st ← get
   -- A libc builtin called earlier gave `name` its prototype
   -- (`externCall`), with which GCC checks every declaration of it.
@@ -365,6 +363,11 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
     let f := st.functions[idx]!
     if s.storage == some .static && f.linkage == .external then
       error pos "decl.linkage-conflict" s!"static declaration of '{name}' follows non-static declaration"
+    -- With no declaration of `name` with linkage visible (a local object
+    -- hides the function), the declaration has external linkage
+    -- (6.2.2p4, p5), unlike the hidden one (6.2.2p7).
+    if hidden && s.storage != some .static && f.linkage == .internal then
+      error pos "decl.linkage-conflict" s!"function '{name}' previously declared 'static' redeclared 'extern'"
     if !compatibleFun st f.type ft then
       if transparentParamsDiffer st (.function f.type) (.function ft) then
         fail pos "unsupported.transparent-union"
@@ -566,18 +569,22 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (
   -- A libc builtin called earlier made `name` a function (`externCall`).
   if (file || s.storage == some .extern) && (← get).builtinProtos.contains name then
     fail pos "decl.conflicting-types" s!"'{name}' is declared as an object, but its builtin '__builtin_{name}' was called as a function"
-  let prior ← priorLinked name
+  let (prior, hidden) ← priorLinked name
   let st ← get
   match prior with
   | some (.global idx) =>
     let g := st.globals[idx]!
+    -- An `extern` declaration takes the linkage of the visible one, if it
+    -- has linkage, and else has external linkage (6.2.2p4): when a local
+    -- object hides a `static` one, the two conflict (6.2.2p7).
     let linkage :=
       if s.storage == some .static then Linkage.internal
-      else if s.storage == some .extern then g.linkage
+      else if s.storage == some .extern && !hidden then g.linkage
       else .external
     if linkage != g.linkage then
       error pos "decl.linkage-conflict"
         (if linkage == .internal then s!"static declaration of '{name}' follows non-static declaration"
+         else if s.storage == some .extern then s!"variable '{name}' previously declared 'static' redeclared 'extern'"
          else s!"non-static declaration of '{name}' follows static declaration")
     if !compatibleQual st g.type t then
       if transparentParamsDiffer st g.type.ty t.ty then
@@ -636,8 +643,12 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (
   | some (.function _) => fail pos "decl.redeclared" s!"'{name}' redeclared as a different kind of symbol"
   | _ =>
     if let some b ← lookupOrdinaryHere name then
-      if !(b matches .global _) then
-        fail pos "decl.redeclared" s!"'{name}' redeclared as a different kind of symbol"
+      match b with
+      | .global i =>
+        -- A block-scope `static` object of this scope (6.7p3).
+        if (st.globals[i]?.map (·.linkage)) == some .none then
+          fail pos "decl.linkage-conflict" s!"extern declaration of '{name}' follows declaration with no linkage"
+      | _ => fail pos "decl.redeclared" s!"'{name}' redeclared as a different kind of symbol"
     let linkage : Linkage := if s.storage == some .static then .internal else .external
     -- A thread-local object declared first at block scope is output
     -- before the function definition the declaration is in

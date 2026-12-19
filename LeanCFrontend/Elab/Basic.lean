@@ -912,6 +912,26 @@ def lookupOrdinaryHere (name : String) : ElabM (Option OrdBinding) := do
   let s ← get
   return s.ordinary.findAt? (s.scopes.size - 1) name
 
+/-- The declaration with linkage of `name` that a declaration of `name`
+with linkage made here refers to, and whether no declaration of `name`
+with linkage is visible. When the visible declaration of `name` has
+linkage, it is that one, whose linkage an `extern` declaration takes
+(C11 6.2.2p4). Otherwise (none is visible, or the visible one has none: an
+object without linkage, a typedef name or an enumeration constant), the
+new declaration has external linkage (6.2.2p4, 6.2.2p5), and denotes the
+entity of every other declaration of `name` with external linkage
+(6.2.2p2), visible or not: the one recorded in `State.linked`, such as a
+file-scope object that a local object hides. A block-scope `static`
+object has no linkage, so it does not count. -/
+def linkedDecl (name : String) : ElabM (Option OrdBinding × Bool) := do
+  let st ← get
+  match ← lookupOrdinary name with
+  | some b@(.global idx) =>
+    if (st.globals[idx]?.map (·.linkage)) == some .none then return (st.linked[name]?, true)
+    return (some b, false)
+  | some b@(.function _) => return (some b, false)
+  | _ => return (st.linked[name]?, true)
+
 /-- Bind `name` in the scope at `depth`. -/
 def bindOrdinaryIn (depth : Nat) (name : String) (b : OrdBinding) : ElabM Unit :=
   modify fun s =>

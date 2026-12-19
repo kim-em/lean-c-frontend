@@ -921,6 +921,18 @@ requirement `hardwarefloat`).
   (`decl.constexpr-tag-definition`), as GCC does. An `aligned` attribute
   on a typedef that lowers the alignment of a type stays unsupported
   (`unsupported.attribute`, #359), where GCC lowers it.
+- **Block-scope `extern` of a hidden identifier** (#363, a regression
+  from #184; no format change). A block-scope declaration with linkage of
+  `x` where a local declaration hides the file-scope `x` (`int x = 5; int
+  f(void) { int x = 3; { extern int x; return x; } }`) has external
+  linkage (C17 6.2.2p4) and denotes the file-scope entity (6.2.2p2): its
+  references are `VarRef.global "x"` with no `name`, as for a visible
+  declaration, and it adds no entry to `globals`, `functions`,
+  `sharedGlobals` or `sharedFunctions`. Such units failed with
+  `internal.check` since #184. With the hidden declaration `static`, the
+  unit is now rejected (`decl.linkage-conflict`, 6.2.2p7, as GCC does),
+  and so is an `extern` declaration in the scope of a block-scope `static`
+  object of the same name (6.7p3), which was accepted.
 - **Declarations in `_Generic` and `__builtin_constant_p` stay in scope**
   (#344, a miscompile of defined C17; in place in version 1, from the
   commit that fixes it). A tag or an enumerator declared in an

@@ -702,7 +702,9 @@ Each `GlobalVar` records:
   made before it too. Several C names may share a symbol through labels
   (glibc's `__REDIRECT`). Each C identifier with linkage is one entity,
   with its own declarations, type, label and attributes, as in GCC (#153,
-  decision 39). `globals` has one entry per symbol: the entity that defines
+  decision 39): every declaration of the identifier with external linkage
+  is of it (C11 6.2.2p2), a block-scope `extern` one included when a local
+  declaration hides the file-scope one (6.2.2p4, #363). `globals` has one entry per symbol: the entity that defines
   it, or else the first declared. The others are in `sharedGlobals`, each
   with that entry's `symbol` (so a consumer finds the entry by the symbol),
   status `declaration`, no initialiser, and its own `attrs`; its name is
