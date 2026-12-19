@@ -26,6 +26,7 @@
 # lean-c-frontend#345: #line file-name escapes (snapshot of line-escapes-345)
 # nested-tag-stopgap 3aadccf9: the nested-tag-body profile tests (outputs without the profile identical to main d8177860's)
 # nested-tag-stopgap: tests/profile/fail/nested-tag-body-positions.c changed (a __builtin_constant_p argument); its output is main d8177860's
+# nested-tag-stopgap 8d71b58f: lvcc's #347 cases 5-7 as profile tests (outputs without the profile identical to main d8177860's)
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 65c8d7b6533e90406885723f346ce41f1f5c9797044d6806b2b8f06215b0b418
@@ -1635,6 +1636,7 @@ tests/parse/ok/pragma.c eada7511fd8df62223adff972c92f7bd4513764c41b39125baf108ea
 tests/parse/ok/regressions.c 0e1092dbf4ee9e494e751d3ec99d29e86741bc769716e85be3de940a8ac40970
 tests/parse/ok/statements.c dc61ce67303b31e3a64a73eaa9c8226331fd3a2274596b70e406aa58d2823d3d
 tests/parse/ok/typedefs.c 9a55cab2be717a5734351e80a4263f82effd21d6a3024e8f0a9383d7636d6ede
+tests/profile/fail/array-self-init.c 6d9a0740bfcb20ae91d3a598364541defb0f5fe03e0783f3a01ff752d84b210a
 tests/profile/fail/asm-label-block-extern.c 75bd3b11e6f18e46a3f7fef5bf11a7d5ae54cf9ee5d07eb3cb91e2b97e447eb3
 tests/profile/fail/asm-label-block-static.c 5c48d6fbb59c52e077ebd0bb5edab9fc5aed1a2d153af2be4aa9305109f99824
 tests/profile/fail/asm-label-definition.c 886a16c278fb5ed186c5db2acbe0bb308fe166e9d493d8a37951005ccc243522
@@ -1705,6 +1707,8 @@ tests/profile/fail/mode-unknown.c 4f1d4eb0cd5fefc4e8d71d670a4ef69b4627024825bb3b
 tests/profile/fail/mode.c d494f250193e6b5446f10151fae48bb27761c0e9a791529218dfbb999a3fd899
 tests/profile/fail/nested-tag-body-array-bound.c 3e664fff96ddf49a821bc84300e04f4acb0f3d56641b6fef3f509193b5ca07c8
 tests/profile/fail/nested-tag-body-attribute-before.c 5e6ac29cc1b804d5fd7eb8dec5c547d3a7c81f16e961fcb0cf3378d7d7586b9f host
+tests/profile/fail/nested-tag-body-attributed-enum.c 9b53fb88e8b76fde7d6906152cbb6f4fa74d69ebf531adce9e51cb7fffb3fea5
+tests/profile/fail/nested-tag-body-constant-p-forward.c 5c9ec0a38e75d709cca860eb18fe7c02fe25a97619adfddbf65f0d4178ff915f
 tests/profile/fail/nested-tag-body-constant-p.c 298ad6314875416e4f6ded34d7f01a46e2868f798951aefeb267e168d2e2f67c
 tests/profile/fail/nested-tag-body-generic-default.c b5c1e4e0ef841e2e069166bdb98215196c336a6325f4007e5e5fa173813524da
 tests/profile/fail/nested-tag-body-generic-offsetof.c 73333089698dd69a9983c12d0a17049f7d5b299086933097a9b2a086c7da4a3c host
