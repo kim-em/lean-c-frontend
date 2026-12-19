@@ -4739,7 +4739,7 @@ same as before the split, byte for byte.
 ### Shape
 
 The tree is the AST with typed bodies: `Program` has the AST's tables,
-objects (`Ast.GlobalVar`, with their static initialisers evaluated),
+objects (`Ast.GlobalVar`, without their `init`: see `globalInits` below),
 strings, typedefs, file-scope `asm`, builtins, pragmas and shared
 declarations, the full `Target` (with its layout facts and lock-free
 sizes), `earlyAtomics` (lowering then applies `Link.fixAtomics`, as
@@ -4987,8 +4987,33 @@ constructors, with the same fields and meaning, and in addition:
 disjoint index ranges `(lo, hi, init)`, `struct`, `union`; designators and
 brace elision resolved, each scalar the typed expression converted to its
 subobject's type, with its parentheses, `sizeof` operands and typedef
-names), beside the `Ast.GlobalInit` typing evaluated from it (`none` for
-an object with no initialiser). Lowering reads only the evaluated form.
+names), with the value typing folded it to (`value`, an AST expression:
+the arithmetic constant, or the address constant with the conditions on
+its path folded, that `Ast.StaticInit.scalar` holds) and the pointer
+constant the object's bytes hold for it (`pointer`, `TypedSource.PtrConst`:
+`int`, `addr` or `label`, as the data item that holds it; that of the
+operand of a conversion to `_Bool` or of a pointer to an integer, of
+which the bytes hold the truth or the bits; `none` for an arithmetic
+constant)), in `TypedSource.StaticObjInit` with where the folding first
+evaluated a floating operation whose result is free (`freeFloat`) and the
+number of elements of a flexible array member it gives (`flexCount`);
+`none` for an object with no initialiser (a block-scope `static` object
+without one has the initialiser `zero`). The tree's objects themselves
+have no `init` (`Ast.GlobalVar.init` is `none`). Typing folds each scalar
+once (it reports the diagnostics of the folding); lowering makes the
+object's `Ast.GlobalInit` from the tree (`TypedSource/StaticData.lean`,
+`StaticObjInit.lower`): `typed`, with every element of each array
+(`StaticInit.dense`), and `flat`, the bytes, from the values and the
+pointer constants and the program's layout facts (`StaticCtx`; with the
+flexible array member given its `flexCount` elements), evaluating
+nothing. It first checks that the initialiser is one typing builds for
+the object's type (`StaticInit.check`: each part of its type's shape, an
+array's ranges disjoint, in increasing order and within its bounds, a
+structure's initialiser per member, a union's member one of its own, a
+bit-field's value an integer constant, and a pointer constant for every
+scalar whose value is not an arithmetic constant), and refuses any other
+(a `LowerError`), as it does an object of the tree with an `init`. A `constexpr` object's value, which typing
+reads, is `StaticInit.dense` of its initialiser too.
 
 Typedef names are kept as the AST keeps them (`QualType.written`,
 *Typedef names*). Compound assignments, increments and decrements and
@@ -5168,10 +5193,19 @@ which `tests/json/run.sh` checks is up to date):
 - the statement `typedef` (members `name` and `type`);
 - `globalInits` and `sharedGlobalInits`, before `earlyAtomics`, when some
   object has a typed static initialiser: an array aligned with `globals`
-  (`sharedGlobals`) of `null` or the initialiser (`kind` `zero`,
-  `scalar` with `e`, `string` with `units`, `array` with `entries` of
-  `lo`, `hi` and `init`, `struct` with `members`, `union` with `index` and
-  `init`);
+  (`sharedGlobals`) of `null` or the object's initialiser
+  (`StaticObjInit`: `init`, and `freeFloat` and `flexCount`, as in the
+  AST's `init`, each omitted when absent), whose `init` is the typed
+  initialiser (`kind` `zero`, `scalar` with `e`, `value` (an AST
+  expression) and `pointer` (omitted when absent: `kind` `int` with
+  `value`, `addr` with `symbol` and `offset`, or `labelAddr` with
+  `function` and `label`, as the data items), `string` with `units`,
+  `array` with `entries` of `lo`, `hi` and `init`, `struct` with
+  `members`, `union` with `index` and `init`); a scalar whose `value` is
+  not an `intConst`, `floatConst` or `complexConst` has a `pointer`, or
+  the decoder refuses it; the tree's objects have no initialiser of their
+  own: each object's `init` is `null` (written, not omitted), and the
+  decoder refuses any other;
 - `target` is the target's name (`Target.byName?`), as in the AST's; so
   `encodeChecked` refuses a tree whose target is not a built-in one, or
   differs from the built-in target of its name in some fact

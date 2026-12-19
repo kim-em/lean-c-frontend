@@ -2663,14 +2663,14 @@ partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array Init
     let addr := mkE (.addrOf lit) pt .rvalue pos
     return mkE (.deref (afterBounds pre addr pos) false) t .lvalue pos
   | none =>
-    let (gi, ti) ← elabStaticInit t init
+    let oi ← elabStaticInit t init
     let sym ← freshName "__compound_literal"
     let g : Ast.GlobalVar :=
       { name := sym, symbol := sym, type := t, linkage := .none, status := .definition,
-        threadLocal := false, align := lay.align, init := some gi,
+        threadLocal := false, align := lay.align,
         readOnly := isReadOnlyObject (← get) t, loc := pos }
     addSymbol sym (.global (← get).globals.size)
-    modify fun st => { st with typedInits := st.typedInits.insert st.globals.size ti, globals := st.globals.push g }
+    modify fun st => { st with typedInits := st.typedInits.insert st.globals.size oi, globals := st.globals.push g }
     return mkE (.var (.global sym)) t .lvalue pos
 
 /-- A GNU statement expression: its value is that of the last expression
@@ -3078,23 +3078,6 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
     fail pos "unsupported.init-depth"
       "brace elision through more than 4096 levels of subobjects is not supported"
 
-/-- The structure with a flexible array member `E m[]` (C11 6.7.2.1p18)
-that `t` is: its composite, the member's index and `E`. -/
-partial def flexibleMember? (s : State) (t : QualType) : Option (Nat × Nat × QualType) :=
-  match t.ty with
-  | .composite c =>
-    match s.composites[c]? with
-    | some C =>
-      if C.isUnion || !C.complete || !C.hasFlexibleArray || C.members.isEmpty then none
-      else
-        let i := C.members.size - 1
-        let m := C.members[i]!
-        match m.bitField, m.type.ty with
-        | none, .array e .incomplete => some (c, i, e)
-        | _, _ => none
-    | none => none
-  | _ => none
-
 /-- The initialiser of an object with static or thread storage: both forms.
 With `flexOK` (a declared object, not a compound literal), the object's
 flexible array member may be initialised, as GCC allows as an extension
@@ -3102,7 +3085,7 @@ flexible array member may be initialised, as GCC allows as an extension
 follow the structure, whose extent is then `sizeof` the structure plus
 `n` elements (`GlobalInit.flexCount`), as GCC lays it out. -/
 partial def elabStaticInit (t : QualType) (init : Initializer) (pre : Option AExpr := none)
-    (flexOK : Bool := false) : ElabM (Ast.GlobalInit × TypedSource.StaticInit) := do
+    (flexOK : Bool := false) : ElabM TypedSource.StaticObjInit := do
   -- While the initialiser is resolved, its traversal sees the member as an
   -- array long enough for any initialiser (`State.initFlex`; expressions
   -- inside it see the declared type); the conversion to the typed form
@@ -3110,7 +3093,7 @@ partial def elabStaticInit (t : QualType) (init : Initializer) (pre : Option AEx
   -- kept. The composite cannot contain itself, so only this object's
   -- initialiser is affected.
   let st0 ← get
-  let flex := if flexOK && pre.isNone && init matches .list .. then flexibleMember? st0 t else none
+  let flex := if flexOK && pre.isNone && init matches .list .. then TypedSource.flexibleMember? st0.composites t else none
   let declared := match flex with
     | some (c, i, _) => st0.composites[c]!.members[i]!.type
     | none => default
@@ -3135,12 +3118,11 @@ partial def elabStaticInit (t : QualType) (init : Initializer) (pre : Option AEx
       let s ← get
       if denseTooLarge s t tree then
         fail (initPos init) "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
-      match (toStatic s t tree).run (#[], none) with
+      match (staticTyped s t tree).run (#[], none) with
       | .ok (si, overflows, free) =>
         for p in overflows do
           warn p "const.overflow" "integer overflow in constant expression"
-        let size := ((typeLayout s t.ty).map (·.size)).getD 0
-        return ({ typed := si, flat := flatten s t size si, freeFloat := free }, tree.typed)
+        return { init := si, freeFloat := free }
       | .error (p, id, msg) => fail p id msg
   -- GCC's `-pedantic` diagnoses it.
   if !(← gnuOk (initPos init)) then
@@ -3158,12 +3140,11 @@ partial def elabStaticInit (t : QualType) (init : Initializer) (pre : Option AEx
       | none => s0
     if denseTooLarge s t tree then
       fail (initPos init) "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
-    match (toStatic s t tree).run (#[], none) with
+    match (staticTyped s t tree).run (#[], none) with
     | .ok (si, overflows, free) =>
       for p in overflows do
         warn p "const.overflow" "integer overflow in constant expression"
-      return ({ typed := si, flat := flatten s t (size + n * esz) si, freeFloat := free, flexCount := n },
-        tree.typed)
+      return { init := si, freeFloat := free, flexCount := n }
     | .error (p, id, msg) => fail p id msg
 
 -- Declarations
@@ -3362,10 +3343,10 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     if let some i := init then
       if file then
         let g := (← get).globals[idx]!
-        let (gi, ti) ← elabStaticInit g.type i pre (flexOK := true)
+        let oi ← elabStaticInit g.type i pre (flexOK := true)
         let ro := isReadOnlyObject (← get) g.type
-        modify fun st => { st with globals := st.globals.modify idx ({ · with init := some gi, readOnly := ro }),
-                                   typedInits := st.typedInits.insert idx ti }
+        modify fun st => { st with globals := st.globals.modify idx ({ · with readOnly := ro }),
+                                   typedInits := st.typedInits.insert idx oi }
     return #[]
   -- A local explicit register variable (GCC manual, *Local Register
   -- Variables*). GCC ignores the label, with a warning, on an automatic
@@ -3440,12 +3421,13 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     modify fun st => { st with globals := st.globals.push g }
     addSymbol sym (.global idx)
     bindOrdinary name (.global idx)
-    let (gi, ti) ← match init with
-      | some i => do let (gi, ti) ← elabStaticInit t i pre (flexOK := true); pure (gi, some ti)
-      | none => pure ({ typed := .zero, flat := pushZeros #[] lay.size }, none)
+    -- Without an initialiser, it is zero.
+    let oi ← match init with
+      | some i => elabStaticInit t i pre (flexOK := true)
+      | none => pure { init := .zero }
     let ro := isReadOnlyObject (← get) t
-    modify fun st => { st with globals := st.globals.modify idx ({ · with init := some gi, readOnly := ro }),
-                               typedInits := match ti with | some ti => st.typedInits.insert idx ti | none => st.typedInits }
+    modify fun st => { st with globals := st.globals.modify idx ({ · with readOnly := ro }),
+                               typedInits := st.typedInits.insert idx oi }
     return #[]
   -- An automatic object. Its scope begins at the end of its declarator, so
   -- the initialiser can refer to it (6.2.1p7).
@@ -3510,12 +3492,13 @@ partial def staticVMObject (s : Specs) (a : AttrInfo) (name : String) (pos : Src
   addSymbol sym (.global idx)
   bindOrdinary name (.global idx)
   modifyFn fun c => { c with staticViews := c.staticViews.insert idx t }
-  let (gi, ti) ← match init with
-    | some i => do let (gi, ti) ← elabStaticInit gq i pre; pure (gi, some ti)
-    | none => pure ({ typed := .zero, flat := pushZeros #[] lay.size }, none)
+  -- Without an initialiser, it is zero.
+  let oi ← match init with
+    | some i => elabStaticInit gq i pre
+    | none => pure { init := .zero }
   let ro := isReadOnlyObject (← get) gq
-  modify fun st => { st with globals := st.globals.modify idx ({ · with init := some gi, readOnly := ro }),
-                             typedInits := match ti with | some ti => st.typedInits.insert idx ti | none => st.typedInits }
+  modify fun st => { st with globals := st.globals.modify idx ({ · with readOnly := ro }),
+                             typedInits := st.typedInits.insert idx oi }
   -- The scope of the identifier begins here, for the jump rules.
   pushLive (linkKey false idx) false
   return bstmts.push (.vmStatic (linkKey false idx) t)
@@ -3589,31 +3572,31 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
   let st ← get
   if denseTooLarge st t tree then
     fail pos "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
-  let (si, free) ← match (toStatic st t tree).run (#[], none) with
-    | .ok (si, overflows, free) =>
+  let (ti, free) ← match (staticTyped st t tree).run (#[], none) with
+    | .ok (ti, overflows, free) =>
       -- The value checks come first: an overflow in an integer member is an
       -- error, not the warning of an ordinary static initialiser.
       if let some (p, msg) := constexprProblem st t none tree then fail p "decl.constexpr-value" msg
       for p in overflows do warn p "const.overflow" "integer overflow in constant expression"
-      pure (si, free)
+      pure (ti, free)
     | .error (p, id, msg) =>
       fail p (if id == "init.not-constant" then "decl.constexpr-not-constant" else id) msg
+  -- Its value, which named constants read (as lowering makes it).
+  let si := ti.dense st.staticCtx t
   let file ← atFileScope
   if file || s.storage == some .static then
     let sym ← if file then pure name else freshName name
     let idx := (← get).globals.size
-    let gi : Ast.GlobalInit :=
-      { typed := si, flat := flatten st t lay.size si, freeFloat := free }
     let g : Ast.GlobalVar :=
       { name, symbol := sym, type := t, linkage := if file then .internal else .none,
         status := .definition, threadLocal := false, tlsModel := a.tlsModel, align,
         explicitAlign := explicitAlignOf s a,
-        attrs := symbolAttrs a, loc := pos, init := some gi, readOnly := true,
+        attrs := symbolAttrs a, loc := pos, readOnly := true,
         declLocs := #[withAlignSpecs { loc := pos, scope := if file then .file else .block,
                                         status := .definition, storage := declStorage s,
                                         spelling := .ofObject t } s a] }
     modify fun st => { st with globals := st.globals.push g, constants := st.constants.insert (linkKey false idx) si,
-                               typedInits := st.typedInits.insert idx tree.typed }
+                               typedInits := st.typedInits.insert idx { init := ti, freeFloat := free } }
     if file then
       modify fun st => { st with linked := st.linked.insert name (.global idx) }
     bindOrdinary name (.global idx)
@@ -4773,6 +4756,12 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
   let (id, _, top) ← closeScope [] stmts
   let body : TypedSource.Stmt := .block id (top ++ droppedDeclares (c.dropped.getD 0 #[]) top none)
   let body := if c.gotoFrees then TVLA.placeGotoFrees body else body
+  -- A test aid only (`Options.checkLocals`), while there is no error
+  -- (after which typing may drop what it made, and nothing is lowered).
+  if (← get).opts.checkLocals && !(← get).diags.any (·.severity == .error) then
+    if let some why := TypedSource.checkDecls c.locals c.owners body then
+      error f.loc.pos "internal.locals"
+        s!"internal error: the typed body of '{name}' does not declare its objects as typing made them ({why}); this is a bug in lean-cfront"
   warnJumpsPastInit f.loc.pos body
   -- The objects whose address the source takes (`LocalVar.notRegisterable`).
   let taken := (← get).addrTaken

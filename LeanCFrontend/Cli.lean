@@ -52,6 +52,9 @@ inductive Emit where
   | run
   /-- The constant-folding property test on the program (a test aid). -/
   | constfoldCheck
+  /-- Check that every function's typed body declares the automatic
+  objects typing made (`Options.checkLocals`, a test aid). -/
+  | localsCheck
   /-- The declarations, tables and static data, normalised for comparing a
   program with the elaboration of its `--emit=c` output (a test aid). -/
   | decls
@@ -118,6 +121,8 @@ options:
   --emit=typed-json       the typed source tree (before lowering), as JSON
   --emit=typed-json-roundtrip
                           check that its JSON encoding decodes to the same tree
+  --emit=locals-check     check that each typed body declares the automatic objects
+                          typing made (testing aid)
   --decode-json           read FILE as an encoded program (--emit=json output),
                           check its round trip and write it (summary or json)
   --emit=parse            the syntax tree, printed as C (debugging aid)
@@ -234,6 +239,7 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
     else if a == "--emit=data" then parseArgs rest { cfg with emit := .data }
     else if a == "--emit=run" || a == "--run" then parseArgs rest { cfg with emit := .run }
     else if a == "--emit=constfold-check" then parseArgs rest { cfg with emit := .constfoldCheck }
+    else if a == "--emit=locals-check" then parseArgs rest { cfg with emit := .localsCheck }
     else if a == "--fuel" || a == "--seed" || a == "--max-runs" || a == "--max-depth" then
       needArg fun v => match v.toNat? with
         | none => .error s!"option '{a}' needs a number"
@@ -595,7 +601,8 @@ def main (args : List String) : IO UInt32 := do
     (lexDiags.map (lexDiagnostic cfg.opts) ++ parseDiags)
   if frontDiags.any (·.severity == .error) then
     printDiagnostics cfg frontDiags; return 1
-  let elabOpts := if cfg.emit == .constfoldCheck then { cfg.opts with recordFolds := true } else cfg.opts
+  let elabOpts := if cfg.emit == .constfoldCheck then { cfg.opts with recordFolds := true }
+    else if cfg.emit == .localsCheck then { cfg.opts with checkLocals := true } else cfg.opts
   -- Only the JSON outputs show the declarations' provenance, so only they
   -- pay for hashing the files (`annotateProvenance`).
   let withProvenance := cfg.emit == .json || cfg.emit == .jsonRoundTrip
@@ -686,6 +693,7 @@ def main (args : List String) : IO UInt32 := do
   | .summary => writeOutput cfg (Elab.summary cfg.opts (displayName file) tu.decls.size p); return 0
   | .layout => writeOutput cfg (Elab.layout cfg.opts p); return 0
   | .run => writeRun cfg (Interp.run p cfg.opts.target cfg.interp)
+  | .localsCheck => writeOutput cfg s!"locals check ok: {p.functions.size} functions\n"; return 0
   | .constfoldCheck =>
     let r := Interp.checkConstFold cfg.opts p folds
     for m in r.mismatches do

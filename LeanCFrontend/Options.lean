@@ -65,6 +65,11 @@ structure Options where
   /-- Record every integer constant expression the elaborator folds, with
   its value (`--emit=constfold-check`). -/
   recordFolds : Bool := false
+  /-- Check, at the end of each function body, that its typed tree
+  declares every automatic object typing made, each in its scope
+  (`TypedSource.checkDecls`; `--emit=locals-check`, a test aid): a
+  mismatch is the error `internal.locals`. -/
+  checkLocals : Bool := false
   /-- The elaboration profile (`--reject=`): the feature classes rejected
   with `profile.*` diagnostics, whose predefined macros both preprocessors
   see. -/

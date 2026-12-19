@@ -41,6 +41,7 @@ import LeanCFrontend.TypedSource.Locals
 import LeanCFrontend.TypedSource.ToAst
 import LeanCFrontend.TypedSource.Traverse
 import LeanCFrontend.TypedSource.MapIds
+import LeanCFrontend.TypedSource.StaticData
 import LeanCFrontend.TypedSource.Lower
 import LeanCFrontend.TypedSource.Json
 import LeanCFrontend.Ast.TypeIntern

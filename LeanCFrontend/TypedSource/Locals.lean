@@ -52,16 +52,19 @@ structure Collected where
   /-- By scope: for a statement expression whose value has hidden bounds,
   the enclosing scope and the bounds (`typeBounds`), which move there. -/
   keeps : Array (Option (Nat × List String)) := #[]
+  /-- By scope: whether the body has the block or statement expression of
+  the scope (`checkDecls`). -/
+  scopes : Array Bool := #[]
   deriving Inhabited
 
 /-- `c` with the declaration `d`, in scope `cur`, if no other has its
 index. -/
 def Collected.add (cur : Nat) (c : Collected) (d : LocalDecl) : Collected :=
   match c with
-  | ⟨ds, ks⟩ =>
+  | ⟨ds, ks, sc⟩ =>
     if h : d.index < ds.size then
-      if ds[d.index].isSome then ⟨ds, ks⟩ else ⟨ds.set d.index (some (d, cur)), ks⟩
-    else ⟨(ds ++ Array.replicate (d.index - ds.size) none).push (some (d, cur)), ks⟩
+      if ds[d.index].isSome then ⟨ds, ks, sc⟩ else ⟨ds.set d.index (some (d, cur)), ks, sc⟩
+    else ⟨(ds ++ Array.replicate (d.index - ds.size) none).push (some (d, cur)), ks, sc⟩
 
 /-- `Collected.add`, of a declaration if any. -/
 def Collected.addO (cur : Nat) (c : Collected) : Option LocalDecl → Collected
@@ -73,9 +76,16 @@ whose hidden bounds are `keep`. -/
 def Collected.keep (c : Collected) (s cur : Nat) (keep : List String) : Collected :=
   if keep.isEmpty then c else
   match c with
-  | ⟨ds, ks⟩ =>
-    if s < ks.size then ⟨ds, ks.set! s (some (cur, keep))⟩
-    else ⟨ds, (ks ++ Array.replicate (s - ks.size) none).push (some (cur, keep))⟩
+  | ⟨ds, ks, sc⟩ =>
+    if s < ks.size then ⟨ds, ks.set! s (some (cur, keep)), sc⟩
+    else ⟨ds, (ks ++ Array.replicate (s - ks.size) none).push (some (cur, keep)), sc⟩
+
+/-- `c` with the block or statement expression of the scope `s`. -/
+def Collected.enter (c : Collected) (s : Nat) : Collected :=
+  match c with
+  | ⟨ds, ks, sc⟩ =>
+    if s < sc.size then ⟨ds, ks, sc.set! s true⟩
+    else ⟨ds, ks, (sc ++ Array.replicate (s - sc.size) false).push true⟩
 
 mutual
 
@@ -115,7 +125,7 @@ def ExprNode.collect (cur : Nat) (ty : Ast.CType) (c : Collected) : ExprNode →
   | .compoundLit _ init d => Init.collect cur (c.addO cur d) init
   | .vmTypeName pre x => Expr.collect cur (pre.attach.foldl (fun c ⟨s, _⟩ => Stmt.collect cur c s) c) x
   | .stmtExpr s body v =>
-    let c := body.attach.foldl (fun c ⟨x, _⟩ => Stmt.collect s c x) c
+    let c := body.attach.foldl (fun c ⟨x, _⟩ => Stmt.collect s c x) (c.enter s)
     let c := match v with
       | some v => Expr.collect s c v
       | none => c
@@ -182,7 +192,7 @@ def Stmt.collect (cur : Nat) (c : Collected) : Stmt → Collected
   | .declare d => c.add cur d
   | .init _ steps => steps.attach.foldl (fun c ⟨x, _⟩ => InitStep.collect cur c x) c
   | .initObject _ _ init temps => Init.collect cur (temps.foldl (Collected.add cur) c) init
-  | .block s body => body.attach.foldl (fun c ⟨x, _⟩ => Stmt.collect s c x) c
+  | .block s body => body.attach.foldl (fun c ⟨x, _⟩ => Stmt.collect s c x) (c.enter s)
   | .seq body => body.attach.foldl (fun c ⟨x, _⟩ => Stmt.collect cur c x) c
   | .ite e a b => Stmt.collect cur (Stmt.collect cur (Expr.collect cur c e) a) b
   | .while e s | .switch e s => Stmt.collect cur (Expr.collect cur c e) s
@@ -235,6 +245,37 @@ def Collected.lists (c : Collected) : Array (Array String) × Array LocalDecl :=
 
 /-- The declarations of a function body (`Collected`). -/
 def collectBody (body : Stmt) : Collected := Stmt.collect 0 {} body
+
+/-- A test aid (`Options.checkLocals`, `--emit=locals-check`): whether the
+declarations of a function body agree with the objects typing made,
+`locals` (in the order typing made them) and `owners` (by object, the
+number of the scope whose list has it, 0 for none). `none` if they do,
+otherwise what differs: an object with no declaration (code typing drops
+without declaring what it made: lowering would leave the object out of
+the AST's lists), a declaration of no object or of another one, or an
+object listed in another scope, or listed in none (a declaration not in
+the block's list, `LocalDecl.inBlock` false) though the body has its
+scope's block: only the objects of a scope that typing dropped are listed
+in none. -/
+def checkDecls (locals : Array Ast.LocalVar) (owners : Array Nat) (body : Stmt) : Option String := Id.run do
+  let c := collectBody body
+  if c.decls.size > locals.size then
+    return some s!"{c.decls.size} declarations for {locals.size} objects"
+  for h : i in [0:locals.size] do
+    let v := locals[i]
+    match c.decls[i]?.getD none with
+    | none => return some s!"the object '{v.name}' (number {i}) is not declared"
+    | some (d, s) =>
+      if d.name != v.name then
+        return some s!"declaration {i} is of '{d.name}', not '{v.name}'"
+      let o' := owners[i]?.getD 0
+      if d.inBlock then
+        let o := c.owner d.name c.keeps.size s
+        if o != o' then
+          return some s!"the object '{v.name}' is listed in scope {o}, not {o'}"
+      else if o' != 0 && c.scopes[o']?.getD false then
+        return some s!"the object '{v.name}' is listed in no scope, though the body has its scope {o'}"
+  return none
 
 /-- The declarations in `e`, each once, in the order typing made the
 objects. -/

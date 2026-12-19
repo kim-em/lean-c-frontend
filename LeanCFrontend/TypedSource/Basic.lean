@@ -670,16 +670,36 @@ def AtomicLowering.libFns : AtomicLowering → Array LibFn
   | .syncCas _ _ _ _ _ lib => (lib.map (·.1)).toArray
   | .unseq _ inner | .withPre _ inner => inner.libFns
 
+/-- The value of a pointer constant (C11 6.6p9): what an object's bytes
+hold for it (`Ast.DataItem`). -/
+inductive PtrConst where
+  /-- An integer value (0 for a null pointer). -/
+  | int (v : Int)
+  /-- The address of `symbol` plus `offset` bytes. -/
+  | addr (symbol : String) (offset : Int)
+  /-- The address of label `label` of the function whose symbol (or key,
+  `linkKey`) is `fn` (`ExprNode.labelAddr`). -/
+  | label (fn label : String)
+  deriving Repr, Inhabited, BEq
+
 /-- The initialiser of an object with static storage, typed as written
 (`Program.globalInits`): its structure is the initialiser with designators
 and brace elision resolved, and each scalar is the typed expression
-(converted to the subobject's type) whose value typing evaluates into the
-object's `Ast.GlobalInit`. -/
+(converted to the subobject's type), with the value typing folded it to.
+Lowering makes the object's `Ast.GlobalInit` from it: the initialiser of
+every element and member (`StaticInit.dense`) and the bytes
+(`StaticInit.flatten`). -/
 inductive StaticInit where
   /-- Not explicitly initialised, or by empty braces. -/
   | zero
-  /-- A scalar, or a whole structure or union, as written. -/
-  | scalar (e : Expr)
+  /-- A scalar, or a whole structure or union, as written (`e`), and the
+  value typing folded it to (C11 6.6), the AST's scalar
+  (`Ast.StaticInit.scalar`): an arithmetic constant, or an address
+  constant with the conditions on its path folded. `pointer` is the value
+  of the address constant the object stores (for a pointer, an integer
+  of pointer width converted from one, or a pointer converted to `_Bool`),
+  `none` for an arithmetic constant. -/
+  | scalar (e : Expr) (value : Ast.Expr) (pointer : Option PtrConst)
   /-- A character array initialised from a string literal's code units. -/
   | string (units : Array Nat)
   /-- An array: the initialised elements, as disjoint inclusive ranges
@@ -689,6 +709,17 @@ inductive StaticInit where
   | struct (members : Array StaticInit)
   /-- A union: the member initialised, by index, and its initialiser. -/
   | union (index : Nat) (init : StaticInit)
+  deriving Repr, Inhabited, BEq
+
+/-- The initialiser of an object with static storage (`Program.globalInits`),
+from which lowering makes its `Ast.GlobalInit`: the initialiser as written
+(`init`), where typing's folding first evaluated a floating operation whose
+result is free (`Ast.GlobalInit.freeFloat`), and the number of elements of
+a flexible array member it gives (`Ast.GlobalInit.flexCount`). -/
+structure StaticObjInit where
+  init : StaticInit
+  freeFloat : Option SrcPos := none
+  flexCount : Nat := 0
   deriving Repr, Inhabited, BEq
 
 /-- As `Ast.FunctionBody`, with a typed body, whose declarations
@@ -749,7 +780,7 @@ structure SourceOnly where
   strings : Array Ast.StringData := #[]
   globals : Array Ast.GlobalVar := #[]
   /-- The typed initialiser of each object of `globals`, in order. -/
-  globalInits : Array (Option StaticInit) := #[]
+  globalInits : Array (Option StaticObjInit) := #[]
   functions : Array FunctionDecl := #[]
   locals : Array LocalVar := #[]
   deriving Inhabited, BEq
@@ -762,8 +793,10 @@ def SourceOnly.isEmpty (so : SourceOnly) : Bool :=
 /-- A typed translation unit: what `Ast.Program` has, with typed function
 bodies, and the target itself rather than its name, for the layout facts
 lowering and its readers need (sizes, alignments, lock-free sizes).
-Objects with static storage keep their evaluated initialisers
-(`Ast.GlobalInit`): typing evaluates constant expressions. -/
+Objects with static storage have no `Ast.GlobalInit`: their
+initialisers are `globalInits`, typed as written with the values typing
+folded (typing evaluates constant expressions), from which lowering makes
+them. -/
 structure Program where
   target : Target
   composites : Array Ast.Composite
@@ -778,10 +811,10 @@ structure Program where
   sharedGlobals : Array Ast.GlobalVar := #[]
   sharedFunctions : Array FunctionDecl := #[]
   /-- The typed initialiser of each object of `globals`, in order (`none`
-  for an object without one). -/
-  globalInits : Array (Option StaticInit) := #[]
+  for an object without one, which has no `Ast.GlobalInit`). -/
+  globalInits : Array (Option StaticObjInit) := #[]
   /-- The typed initialiser of each object of `sharedGlobals`, in order. -/
-  sharedGlobalInits : Array (Option StaticInit) := #[]
+  sharedGlobalInits : Array (Option StaticObjInit) := #[]
   /-- Whether some atomic structure or union type was formed while its
   base was incomplete: its layout is recorded as size and alignment 0, and
   lowering gives every such type its final layout (`Link.fixAtomics`). -/

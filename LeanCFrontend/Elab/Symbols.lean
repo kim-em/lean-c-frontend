@@ -246,9 +246,17 @@ partial def stmt (f : Renaming) : TypedSource.Stmt → TypedSource.Stmt
   | s => s
 end
 
-/-- `Symbols.staticInit`, on a typed initialiser. -/
+/-- The symbol of a pointer constant renamed (`Symbols.dataItem`). -/
+def ptrConst (f : Renaming) : TypedSource.PtrConst → TypedSource.PtrConst
+  | .addr s o => .addr (f.sym s) o
+  | .label fn l => .label (f.sym fn) l
+  | x => x
+
+/-- `Symbols.staticInit`, on a typed initialiser: the expression as
+written, its value, and the pointer constant stored, as `Symbols.dataItem`
+renames the object's bytes. -/
 partial def staticInit (f : Renaming) : TypedSource.StaticInit → TypedSource.StaticInit
-  | .scalar e => .scalar (expr f e)
+  | .scalar e v p => .scalar (expr f e) (Symbols.expr f v) (p.map (ptrConst f))
   | .array es => .array (es.map fun (lo, hi, x) => (lo, hi, staticInit f x))
   | .struct ms => .struct (ms.map (staticInit f))
   | .union i x => .union i (staticInit f x)
@@ -283,7 +291,8 @@ C names that are referenced, for the symbol attributes (`symbolAttrsOf`).
 The body of an inline definition (`inlineOnly`) does not count, as GCC (at
 `-O0`) does not output it, unless it is `always_inline` and referenced from
 code that counts: GCC inlines a call of it even at `-O0`. -/
-def referencedKeys (globals : Array GlobalVar) (functions : Array TypedSource.FunctionDecl) : Std.HashSet String := Id.run do
+def referencedKeys (inits : Std.HashMap Nat TypedSource.StaticObjInit)
+    (functions : Array TypedSource.FunctionDecl) : Std.HashSet String := Id.run do
   let onExpr (acc : Std.HashSet String) (e : Expr) : Std.HashSet String :=
     match e.node with
     | .var (.global s _) => if s.startsWith "\x00" then acc.insert s else acc
@@ -292,16 +301,15 @@ def referencedKeys (globals : Array GlobalVar) (functions : Array TypedSource.Fu
     match e.node with
     | .var (.global s _) => if s.startsWith "\x00" then acc.insert s else acc
     | _ => acc
-  let rec si (acc : Std.HashSet String) : StaticInit → Std.HashSet String
-    | .scalar e => foldE onExpr (fun a _ => a) acc e
-    | .array es | .struct es => es.attach.foldl (fun a ⟨x, _⟩ => si a x) acc
-    | .union _ v => si acc v
-    | _ => acc
-  let mut acc := globals.foldl (fun acc g => match g.init with
-    | some gi => gi.flat.foldl (fun a it => match it with
-        | .addr s _ => if s.startsWith "\x00" then a.insert s else a
-        | _ => a) (si acc gi.typed)
-    | none => acc) {}
+  -- An initialiser's values, and the addresses its bytes hold.
+  let si (acc : Std.HashSet String) (v : Expr) (p : Option TypedSource.PtrConst) : Std.HashSet String :=
+    let acc := foldE onExpr (fun a _ => a) acc v
+    -- (A pointer converted to `_Bool` stores its truth, not the address.)
+    match v.node, p with
+    | .conv .toBool .., _ => acc
+    | _, some (.addr s _) => if s.startsWith "\x00" then acc.insert s else acc
+    | _, _ => acc
+  let mut acc := inits.fold (fun acc _ oi => oi.init.foldScalars si acc) {}
   -- The inline definitions not counted (yet), by index.
   let mut pending : Array Nat := #[]
   for h : i in [0:functions.size] do
@@ -396,7 +404,7 @@ def resolveSymbols : ElabM Unit := do
   let mut globals := globals
   let mut functions := functions
   -- The C names the program refers to, by key.
-  let refs := referencedKeys globals functions
+  let refs := referencedKeys (← get).typedInits functions
   -- Non-owner entity (by key) ↦ its owner's index and type.
   let mut ownerOf : Std.HashMap String (Nat × String) := {}
   let mut dropG : Std.HashSet Nat := {}
@@ -496,20 +504,18 @@ def resolveSymbols : ElabM Unit := do
     let isF := s.startsWith "\x00f"
     some (.global (sym (linkKey isF o)) (some name))
   let f : Symbols.Renaming := { sym, retarget }
-  let fixInit (gi : GlobalInit) : GlobalInit :=
-    { gi with typed := Symbols.staticInit f gi.typed, flat := gi.flat.map (Symbols.dataItem sym) }
   -- Generated block-scope objects keep a `.var (.global symbol)` reference
   -- only through their key, so renaming the object is enough for them.
   -- An object whose initialiser takes the address of a label (a
   -- block-scope static of the function, `&&L` naming it by its key)
   -- records the C name of that definition (`GlobalVar.labelOwner`).
-  let labelOwnerOf (g : GlobalVar) : Option String := do
-    let gi ← g.init
-    let k ← (gi.typed.labelFunctions #[])[0]?
+  let labelOwnerOf (oi : TypedSource.StaticObjInit) : Option String := do
+    let k ← (oi.init.labelFunctions #[])[0]?
     let i ← (k.drop 2).toNat?
     if k.startsWith "\x00f" then (functions[i]?.map (·.name)) else none
-  globals := globals.map fun g =>
-    { g with labelOwner := (labelOwnerOf g).orElse fun _ => g.labelOwner, init := g.init.map fixInit }
+  let inits0 := (← get).typedInits
+  globals := globals.mapIdx fun i g =>
+    { g with labelOwner := ((inits0[i]?).bind labelOwnerOf).orElse fun _ => g.labelOwner }
   functions := functions.map fun fd =>
     { fd with body := fd.body.map fun b =>
         { b with body := Symbols.Typed.stmt f b.body,
@@ -523,9 +529,9 @@ def resolveSymbols : ElabM Unit := do
   let mut sharedGlobals := #[]
   let mut sharedFunctions := #[]
   -- The typed initialisers follow their objects.
-  let typedInits := (← get).typedInits.fold (init := ({} : Std.HashMap Nat TypedSource.StaticInit))
-    fun m i ti => m.insert i (Symbols.Typed.staticInit f ti)
-  let mut sharedTypedInits : Std.HashMap Nat TypedSource.StaticInit := {}
+  let typedInits := inits0.fold (init := ({} : Std.HashMap Nat TypedSource.StaticObjInit))
+    fun m i oi => m.insert i { oi with init := Symbols.Typed.staticInit f oi.init }
+  let mut sharedTypedInits : Std.HashMap Nat TypedSource.StaticObjInit := {}
   let mut keptTypedInits := typedInits
   if !dropG.isEmpty then
     keptTypedInits := {}

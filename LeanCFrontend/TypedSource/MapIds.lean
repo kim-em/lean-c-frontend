@@ -195,11 +195,15 @@ end
 
 partial def staticInit (m : IdMap) : StaticInit → StaticInit
   | .zero => .zero
-  | .scalar e => .scalar (m.expr e)
+  -- (The value, an AST expression, is kept as typing folded it, as the
+  -- objects' `Ast.GlobalVar`s are.)
+  | .scalar e v p => .scalar (m.expr e) v p
   | .string us => .string us
   | .array es => .array (es.map fun (lo, hi, x) => (lo, hi, m.staticInit x))
   | .struct ms => .struct (ms.map m.staticInit)
   | .union i x => .union i (m.staticInit x)
+
+def staticObjInit (m : IdMap) (oi : StaticObjInit) : StaticObjInit := { oi with init := m.staticInit oi.init }
 
 def functionDecl (m : IdMap) (f : FunctionDecl) : FunctionDecl :=
   { f with type := m.fun f.type,
@@ -211,7 +215,7 @@ def functionDecl (m : IdMap) (f : FunctionDecl) : FunctionDecl :=
 def sourceOnly (m : IdMap) (so : SourceOnly) : SourceOnly :=
   { composites := so.composites.map m.composite, enums := so.enums,
     strings := so.strings, globals := so.globals.map m.globalVar,
-    globalInits := so.globalInits.map (·.map m.staticInit),
+    globalInits := so.globalInits.map (·.map m.staticObjInit),
     functions := so.functions.map m.functionDecl, locals := so.locals.map m.localVar }
 
 end IdMap

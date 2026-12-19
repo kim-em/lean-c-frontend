@@ -14,8 +14,8 @@ objects (`atomicCompound`), the atomic operations typing resolved, which
 lowering expands (`atomic`, in `builtinCall`, `atomicCompound` and
 `atomicOp`), block-scope typedef declarations (`typedef`), the
 optional `globalInits` and `sharedGlobalInits` (typed static initialisers),
-the optional `earlyAtomics`, the optional `sourceOnly` storage and the
-optional `typeofOperands`, of the program and of a function body, that are
+with every object's `init` `null`, the optional `earlyAtomics`, the
+optional `sourceOnly` storage and the optional `typeofOperands`, of the program and of a function body, that are
 not evaluated).
 
 Usage: typed_schema.py AST_SCHEMA OUT     write the derived schema
@@ -38,7 +38,7 @@ def derive(ast):
         "version 1 is not frozen.")
     s["properties"]["format"] = {"const": "cfrontend/typed-source"}
     defs = s["$defs"]
-    inits = {"type": "array", "items": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/typedStaticInit"}]}}
+    inits = {"type": "array", "items": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/staticObjInit"}]}}
     s["properties"]["globalInits"] = dict(inits, description=(
         "The typed initialiser of each object of globals, in order (null for one without), "
         "omitted when no object has one."))
@@ -91,7 +91,18 @@ def derive(ast):
                         "increasing order."),
         "oneOf": [
             obj("zero"),
-            obj("scalar", e={"$ref": "#/$defs/expr"}),
+            # A scalar whose value is an arithmetic constant, which its
+            # bytes hold, or any other with the pointer constant they hold.
+            {"type": "object",
+             "properties": {"kind": {"const": "scalar"}, "e": {"$ref": "#/$defs/expr"},
+                            "value": {"$ref": "#/$defs/astExpr", "properties": {
+                                "kind": {"enum": ["intConst", "floatConst", "complexConst"]}}}},
+             "required": ["kind", "e", "value"], "additionalProperties": False},
+            {"type": "object",
+             "properties": {"kind": {"const": "scalar"}, "e": {"$ref": "#/$defs/expr"},
+                            "value": {"$ref": "#/$defs/astExpr"},
+                            "pointer": {"$ref": "#/$defs/ptrConst"}},
+             "required": ["kind", "e", "value", "pointer"], "additionalProperties": False},
             copy.deepcopy(alt_of["string"]),
             obj("array", entries={"type": "array", "items": {
                 "type": "object",
@@ -99,6 +110,25 @@ def derive(ast):
                 "required": ["lo", "hi", "init"], "additionalProperties": False}}),
             obj("struct", members={"type": "array", "items": tsi}),
             obj("union", index={"$ref": "#/$defs/nat"}, init=tsi)]}
+    data_alt = {a["properties"]["kind"]["const"]: a for a in defs["dataItem"]["oneOf"]}
+    defs["ptrConst"] = {
+        "description": ("TypedSource.PtrConst: the pointer constant an object's bytes hold for a "
+                        "scalar of a static initialiser, as the data item that holds it."),
+        "oneOf": [obj("int", value={"$ref": "#/$defs/int"}),
+                  copy.deepcopy(data_alt["addr"]), copy.deepcopy(data_alt["labelAddr"])]}
+    ginit = s["$defs"]["global"]["properties"]["init"]["oneOf"][1]["properties"]
+    defs["staticObjInit"] = {
+        "description": ("TypedSource.StaticObjInit: the initialiser of an object with static storage, "
+                        "from which lowering makes its init."),
+        "type": "object",
+        "properties": {"init": tsi, "freeFloat": copy.deepcopy(ginit["freeFloat"]),
+                       "flexCount": copy.deepcopy(ginit["flexCount"])},
+        "required": ["init"], "additionalProperties": False}
+    # The tree's objects have their initialisers in globalInits
+    # (sharedGlobalInits): their init is null.
+    defs["global"]["properties"]["init"] = {
+        "description": "Always null: the object's initialiser is its entry of globalInits (sharedGlobalInits).",
+        "type": "null"}
     defs["span"] = {
         "description": "The first and last token of the construct, as indices into the translation unit's tokens.",
         "type": "array", "prefixItems": [{"$ref": "#/$defs/nat"}, {"$ref": "#/$defs/nat"}],

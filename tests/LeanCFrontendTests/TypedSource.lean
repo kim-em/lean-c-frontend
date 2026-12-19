@@ -277,6 +277,19 @@ def staticInits : TestCase := onJson "static initialisers are kept typed, as wri
       else if !has "sizeofExpr" then some "no sizeofExpr in z's initialiser"
       else if !(inner.any fun o => field o "kind" == some (.str "conv") && field o "fromCast" == some (.bool true))
         then some "no cast in z's initialiser"
+      -- The value typing folded, from which lowering makes the object's
+      -- initialiser, which the tree's objects do not have.
+      else if !(inner.any fun o => field o "kind" == some (.str "scalar") &&
+          (match field o "value" with
+           | some (.obj v) => field v "kind" == some (.str "intConst")
+           | _ => false)) then some "no folded value in z's initialiser"
+      else if (match field fs "globals" with
+          | some (.arr gs) => gs.any fun g => match g with
+            | .obj g => match field g "init" with
+              | some .null | none => false
+              | some _ => true
+            | _ => false
+          | _ => true : Bool) then some "an object of the tree has an evaluated initialiser"
       else match typeSource env staticInitSrc with
         | .ok t => match TypedSource.JsonCodec.roundTrip t.program with
           | .ok _ => none
@@ -960,6 +973,160 @@ def droppedScopes : TestCase :=
           return some s!"declared {ds.map (·.name)}"
       return none }
 
+/-- Programs whose typing drops code that makes automatic objects, or
+holds an object more than once: each drop site of typing. -/
+def dropSites : List String :=
+  [ "int f(void) { int a[sizeof (int){1}]; return sizeof a; }",
+    "int f(void) { int a[sizeof ({ int x = 1; x; })]; return sizeof a; }",
+    "int f(void) { return sizeof ({ int x; x; }); }",
+    "int f(void) { return __alignof__ ((int){1}); }",
+    "int f(void) { __typeof__ ((int){1}) x = 0; return x; }",
+    "int f(int n) { __typeof__ (({ int y = n; (int (*)[y]) 0; })) p = 0; return p == 0; }",
+    "int f(void) { return _Generic ((int){1}, int: 2, default: 3); }",
+    "int f(void) { return _Generic (0, int: 2, default: (int){3}); }",
+    "int f(void) { return __builtin_types_compatible_p (__typeof__ ((int){1}), int); }",
+    "long f(long a) { return __builtin_expect (a, (long){1}); }",
+    "int f(void) { return __builtin_constant_p ((int){1}); }",
+    "int f(void) { int *a[2] = { [0] = &(int){1}, [0] = 0 }; return a[1] == 0; }",
+    "int f(void) { int *a[5] = { [0 ... 4] = &(int){1}, [2] = 0 }; return *a[0]; }",
+    "int g(int); int f(void) { int b[6] = { [0 ... 5] = g((int){1}), [1] = 7, [3] = 8 }; return b[0]; }",
+    "int f(void) { _Atomic int x = 0; x += (int){1}; return x; }",
+    "int f(int n) { int b[n]; int (*p)[n] = &b; return ({ int k = 1; (int (*)[n]) p; }) == p; }",
+    "int f(void) { enum { A = sizeof ({ int z; z; }) }; return A; }" ]
+
+/-- Typing declares every automatic object it makes, at each drop site
+(`Options.checkLocals`, `TypedSource.checkDecls`), and the check finds an
+object whose declaration is missing. -/
+def localsChecked : TestCase :=
+  { name := "typed bodies declare every automatic object typing made (locals check)",
+    run := pure <| Id.run do
+      let opts := { env.toOptions with checkLocals := true }
+      for src in dropSites do
+        match typePreprocessed opts "<input>" (src ++ "\n") none with
+        | .error ds => return some s!"{src}: {ds.toList.map (·.render)}"
+        | .ok t =>
+          if t.diagnostics.any (·.id == "internal.locals") then
+            return some s!"{src}: {t.diagnostics.toList.map (·.render)}"
+      -- Without the declaration of `x`, the check fails.
+      let src := "int f(void) { int x = 1; int y = x; return y; }\n"
+      let t ← match typeSource env src with
+        | .error ds => return some s!"diagnostics: {ds.toList.map (·.render)}"
+        | .ok t => pure t
+      let some fb := t.program.functions.findSome? (·.body) | return some "no body"
+      let p ← match TypedSource.lower t.program with
+        | .error err => return some s!"lowering failed: {err.msg}"
+        | .ok p => pure p
+      let some ab := p.functions.findSome? (·.body) | return some "no lowered body"
+      let ls := ab.locals
+      let owners := ls.map fun _ => match fb.body with
+        | .block s _ => s
+        | _ => 0
+      if let some why := TypedSource.checkDecls ls owners fb.body then
+        return some s!"the typed body fails the check: {why}"
+      let strip : TypedSource.Stmt → TypedSource.Stmt
+        | .block s ss => .block s (ss.filter fun st => match st with
+          | .declare d => d.name != "x"
+          | _ => true)
+        | st => st
+      if (TypedSource.checkDecls ls owners (strip fb.body)).isNone then
+        return some "the check misses an undeclared object"
+      -- With `x` left out of its block's list, whose block the body has,
+      -- the check fails too.
+      let unlist : TypedSource.Stmt → TypedSource.Stmt
+        | .block s ss => .block s (ss.map fun st => match st with
+          | .declare d => if d.name == "x" then .declare { d with inBlock := false } else st
+          | st => st)
+        | st => st
+      if (TypedSource.checkDecls ls owners (unlist fb.body)).isNone then
+        return some "the check misses an object left out of a surviving scope's list"
+      return none }
+
+/-- The typed source tree of `src`, with `change` made to it, encoded and
+decoded (crafted typed JSON): the decoded tree, or why it is refused. -/
+def crafted (src : String) (change : TypedSource.Program → TypedSource.Program) :
+    Except String (TypedSource.Program × Except String TypedSource.Program) := do
+  let t ← match typeSource env src with
+    | .error ds => .error s!"diagnostics: {ds.toList.map (·.render)}"
+    | .ok t => pure t
+  let p := change t.program
+  return (p, match TypedSource.JsonCodec.decodeString (TypedSource.JsonCodec.encodeString p) with
+    | .ok q => .ok q
+    | .error e => .error e.msg)
+
+/-- `f` on the initialiser of the first object of the tree that has one. -/
+def changeFirstInit (f : TypedSource.StaticInit → TypedSource.StaticInit) (p : TypedSource.Program) :
+    TypedSource.Program :=
+  match p.globalInits.findIdx? (·.isSome) with
+  | some i => { p with globalInits := p.globalInits.modify i (·.map fun oi => { oi with init := f oi.init }) }
+  | none => p
+
+/-- An array initialiser's range outside the array (`int a[2]` with an
+element 2) decodes (the decoder has no types), and lowering refuses it,
+not writing past the object. -/
+def staticRangeBounds : TestCase :=
+  { name := "lowering refuses a static initialiser's range outside its array",
+    run := pure <| Id.run do
+      let widen : TypedSource.StaticInit → TypedSource.StaticInit
+        | .array es => .array (es.map fun (lo, _, x) => (lo, 2, x))
+        | si => si
+      let reorder : TypedSource.StaticInit → TypedSource.StaticInit
+        | .array es => .array es.reverse
+        | si => si
+      for (what, f) in [("an element past the end", widen), ("ranges out of order", reorder)] do
+        match crafted "int a[2] = { 1, 2 };\n" (changeFirstInit f) with
+        | .error e => return some e
+        | .ok (_, .error e) => return some s!"{what}: the decoder refuses it ({e})"
+        | .ok (_, .ok q) =>
+          match TypedSource.lower q with
+          | .ok _ => return some s!"{what}: lowered"
+          | .error e =>
+            unless e.msg.startsWith "the initialiser of 'a'" do return some s!"{what}: {e.msg}"
+      -- The tree typing made lowers.
+      match crafted "int a[2] = { 1, 2 };\n" id with
+      | .ok (_, .ok q) => if (TypedSource.lower q).toOption.isNone then return some "the typed tree fails to lower"
+      | _ => return some "the typed tree does not round-trip"
+      return none }
+
+/-- An object of the tree with an `init` (as the AST has) is refused by the
+decoder, and by lowering, which would otherwise replace it. -/
+def treeGlobalInitNull : TestCase :=
+  { name := "an object of the typed tree with an init is refused",
+    run := pure <| Id.run do
+      let src := "int g = 7;\n"
+      let t ← match typeSource env src with
+        | .error ds => return some s!"diagnostics: {ds.toList.map (·.render)}"
+        | .ok t => pure t
+      let some gi := (TypedSource.lower t.program).toOption.bind (·.globals[0]?.bind (·.init))
+        | return some "g has no lowered initialiser"
+      let move (p : TypedSource.Program) : TypedSource.Program :=
+        { p with globals := p.globals.modify 0 ({ · with init := some gi }), globalInits := #[] }
+      match crafted src move with
+      | .error e => return some e
+      | .ok (_, .ok _) => return some "the decoder accepts an object with an init"
+      | .ok (p, .error e) =>
+        unless (e.splitOn "init is null").length > 1 do return some s!"refused for another reason: {e}"
+        if (TypedSource.lower p).toOption.isSome then return some "lowering drops the object's init"
+      return none }
+
+/-- A scalar whose value is an address constant with no pointer constant is
+refused by the decoder, and by lowering, which would otherwise store zeros. -/
+def staticPointerRequired : TestCase :=
+  { name := "a static address constant without its pointer constant is refused",
+    run := pure <| Id.run do
+      let drop : TypedSource.StaticInit → TypedSource.StaticInit
+        | .scalar e v _ => .scalar e v none
+        | si => si
+      match crafted "int x;\nint *p = &x;\n" (changeFirstInit drop) with
+      | .error e => return some e
+      | .ok (_, .ok _) => return some "the decoder accepts it"
+      | .ok (p, .error e) =>
+        unless (e.splitOn "no \"pointer\"").length > 1 do return some s!"refused for another reason: {e}"
+        match TypedSource.lower p with
+        | .ok _ => return some "lowered"
+        | .error e =>
+          unless (e.msg.splitOn "no pointer constant").length > 1 do return some s!"lowering: {e.msg}"
+      return none }
+
 /-- `elaborateFile` is typing then lowering, and its theorem holds. -/
 example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts file :=
   funext fun env => funext fun opts => funext fun file => elaborateFile_eq env opts file
@@ -968,6 +1135,7 @@ def suites : List (String × List TestCase) :=
   [("typed source tree", [parens, spans, sizeofOperands, constructs, typedefNames, roundTrip, ownFormat,
       lowers, noLoweringDiagnostics, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
       traversals, atomicSourceOperands, rmwOrderTmp, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicAccesses, atomicBuiltins,
-      sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce, declarations, sharedDeclarations, droppedScopes])]
+      sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce, declarations, sharedDeclarations, droppedScopes,
+      localsChecked, staticRangeBounds, treeGlobalInitNull, staticPointerRequired])]
 
 end LeanCFrontendTests.TypedSourceTests

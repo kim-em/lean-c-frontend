@@ -14,9 +14,11 @@ turns an `ITree` into the AST's forms:
 
 - for automatic objects, a designator-free sequence of `InitStep`s in
   initialiser-list order (C11 6.7.9p19), with zero-filling explicit;
-- for static and thread storage, a typed `StaticInit` whose scalars are
-  folded constants or address constants, and the flattened `DataItem`
-  list.
+- for static and thread storage, the typed initialiser as written, each
+  scalar with the folded constant or address constant it gives and the
+  pointer constant stored (`TypedSource.StaticInit`), from which lowering
+  makes the AST's `StaticInit` and the flattened `DataItem` list
+  (`TypedSource/StaticData.lean`).
 
 Arithmetic constant expressions are folded exactly: integers with the
 target's wrap-around, floating values on rationals and rounded once.
@@ -401,15 +403,9 @@ def CVal.toCpx (fk : FloatFormat) : CVal → FloatBits × FloatBits
 /-! ## Address constants -/
 
 /-- The value of a pointer constant (C11 6.6p9). -/
-inductive PtrConst where
-  /-- An integer value (0 for a null pointer). -/
-  | int (v : Int)
-  /-- The address of `symbol` plus `offset` bytes. -/
-  | addr (symbol : String) (offset : Int)
-  /-- The address of label `label` of the function whose symbol (or key,
-  `linkKey`) is `fn` (`ExprNode.labelAddr`). -/
-  | label (fn label : String)
-  deriving Inhabited, BEq
+abbrev PtrConst := TypedSource.PtrConst
+
+export TypedSource (arrayElem pushZeros)
 
 def memberOffset (s : State) (c : Nat) (i : Nat) : Nat :=
   ((s.composites[c]?.bind (·.members[i]?)).map (·.offset)).getD 0
@@ -767,12 +763,6 @@ def ptrConstF (s : State) (e : AExpr) : Option (PtrConst × Option SrcPos) := (p
 
 /-! ## Static initialisers -/
 
-/-- The element and member types an `ITree` follows. -/
-def arrayElem (t : QualType) : Option (QualType × Nat) :=
-  match t.ty.nonAtomic with
-  | .array e (.fixed n) => some (e, n)
-  | _ => none
-
 /-- Folding static initialisers: errors, the positions of the constant
 expressions whose signed arithmetic overflowed (folded modulo 2^width, as
 GCC does; the caller warns), and the first floating operation evaluated
@@ -933,216 +923,46 @@ where
   else
     throw (e.loc, "init.not-constant", "initializer element is not a constant")
 
-/-- A resolved initialiser as written, typed (`TypedSource.StaticInit`). -/
-partial def ITree.typed : ITree → TypedSource.StaticInit
-  | .none | .empty _ => .zero
-  | .expr e _ _ => .scalar e
-  | .string units _ => .string units
-  | .arr entries => .array (entries.map fun (lo, hi, t) => (lo, hi, t.typed))
-  | .struct members => .struct (members.map (·.typed))
-  | .uni idx v => .union idx v.typed
+/-- The pointer constant an object's bytes hold for the folded scalar `v`
+(`TypedSource.StaticInit.scalar`): that of the operand of a conversion to
+`_Bool` or of a pointer to an integer, or of `v` itself; `none` for an
+arithmetic constant. -/
+def storedPointer (s : State) (v : Ast.Expr) : Option PtrConst :=
+  match v.node with
+  | .intConst _ | .floatConst _ | .complexConst .. => none
+  | .conv .toBool x _ _ | .conv .pointerToInt x _ _ => ptrConst s (.ofAst x)
+  | _ => ptrConst s (.ofAst v)
 
-/-- Convert a resolved initialiser of an object of type `t` with static
-storage to the typed form, folding every scalar. -/
-partial def toStatic (s : State) (t : QualType) : ITree → StaticM StaticInit
+/-- Type a resolved initialiser of an object of type `t` with static
+storage as written (`TypedSource.StaticInit`), folding every scalar
+(`staticScalar`): the value of each, from which lowering makes the
+object's initialiser (`TypedSource.StaticObjInit.lower`). -/
+partial def staticTyped (s : State) (t : QualType) : ITree → StaticM TypedSource.StaticInit
   | .none | .empty _ => return .zero
   | .expr e _ _ =>
     match t.ty.nonAtomic with
     | .composite _ | .array .. => throw (e.loc, "init.not-constant", "initializer element is not constant")
-    | _ => return .scalar ((← staticScalar s t e).toAst s.lowerCtx)
-  | .string units _ =>
-    -- The terminating null is stored only if there is room (6.7.9p14).
-    match arrayElem t with
-    | some (_, n) => return .string (units.extract 0 n)
-    | none => return .string units
+    | _ => do
+      let v := (← staticScalar s t e).toAst s.lowerCtx
+      return .scalar e v (storedPointer s v)
+  | .string units _ => return .string units
   | .arr entries =>
     match arrayElem t with
-    | some (et, n) => do
-      if entries.isEmpty then return .zero
-      -- The typed form lists every element (`denseTooLarge` bounds `n`).
-      let mut out := Array.replicate n StaticInit.zero
-      for (lo, hi, sub) in entries do
-        let si ← toStatic s et sub
-        for k in [lo:hi + 1] do out := out.set! k si
-      return .array out
+    | some (et, _) => return .array (← entries.mapM fun (lo, hi, sub) => return (lo, hi, ← staticTyped s et sub))
     | none => return .zero
   | .struct members =>
     match t.ty.nonAtomic with
     | .composite c =>
       let ms := (s.composites[c]?.map (·.members)).getD #[]
-      return .struct (← (members.zip ms).mapM fun (m, mem) => toStatic s mem.type m)
+      return .struct (← (members.zip ms).mapM fun (m, mem) => staticTyped s mem.type m)
     | _ => return .zero
   | .uni idx v =>
     match t.ty.nonAtomic with
     | .composite c =>
       match s.composites[c]?.bind (·.members[idx]?) with
-      | some mem => return .union idx (← toStatic s mem.type v)
+      | some mem => return .union idx (← staticTyped s mem.type v)
       | none => return .zero
     | _ => return .zero
-
-/-! ## Flattening -/
-
-/-- A piece of static data at a byte offset. -/
-inductive Piece where
-  | int (width : Nat) (value : Nat)
-  | f32 (bits : BitVec 32)
-  | f64 (bits : BitVec 64)
-  | f80 (bits : BitVec 80)
-  | f128 (bits : BitVec 128)
-  | addr (symbol : String) (offset : Int)
-  | label (fn label : String)
-  deriving Inhabited
-
-structure FlatState where
-  pieces : Array (Nat × Piece) := #[]
-  /-- Bytes of bit-field storage units, by offset. -/
-  bitBytes : Std.HashMap Nat Nat := {}
-
-/-- The unsigned representation of `v` in `w` bits. -/
-def toBits (w : Nat) (v : Int) : Nat := (v % ((2 ^ w : Nat) : Int)).toNat
-
-partial def flattenInto (s : State) (t : QualType) (off : Nat) (si : StaticInit)
-    (st : FlatState) : FlatState :=
-  match si with
-  | .zero => st
-  | .scalar e =>
-    let size := ((typeLayout s t.ty.nonAtomic).map (·.size)).getD 0
-    let push (p : Piece) := { st with pieces := st.pieces.push (off, p) }
-    -- An integer wider than 8 bytes (`__int128`) is stored as 8-byte
-    -- items, least significant first, as `DataItem.int` has at most 8.
-    let pushInt (bits : Nat) : FlatState := Id.run do
-      if size ≤ 8 then return push (.int size bits)
-      let mut st := st
-      for i in [0:(size + 7) / 8] do
-        st := { st with pieces := st.pieces.push (off + 8 * i, .int 8 (bits / 2 ^ (64 * i) % 2 ^ 64)) }
-      return st
-    match e.node, t.ty.nonAtomic with
-    | .intConst v, _ => pushInt (toBits (8 * size) v)
-    | .floatConst (.binary32 b), .float _ => push (.f32 b)
-    | .floatConst (.binary64 b), .float _ => push (.f64 b)
-    | .floatConst (.x87Extended b), .float _ => push (.f80 b)
-    | .floatConst (.binary128 b), .float _ => push (.f128 b)
-    | .complexConst (.binary32 re) (.binary32 im), .complex _ =>
-      let st := push (.f32 re)
-      { st with pieces := st.pieces.push (off + 4, .f32 im) }
-    | .complexConst (.binary64 re) (.binary64 im), .complex _ =>
-      let st := push (.f64 re)
-      { st with pieces := st.pieces.push (off + 8, .f64 im) }
-    | _, _ =>
-      match e.node with
-      | .conv .toBool .. => match boolInitValue s (.ofAst e) with
-        | some v => pushInt v
-        | none => st
-      | _ =>
-      let a := match e.node with
-        | .conv .pointerToInt a _ _ => a
-        | _ => e
-      match ptrConst s (.ofAst a) with
-      | some (.int v) => pushInt (toBits (8 * size) v)
-      | some (.addr sym o) => push (.addr sym o)
-      | some (.label f l) => push (.label f l)
-      | none => st
-  | .string units =>
-    match arrayElem t with
-    | some (et, n) =>
-      let es := ((typeLayout s et.ty).map (·.size)).getD 1
-      Id.run do
-        let mut st := st
-        for h : i in [0:min n units.size] do
-          st := { st with pieces := st.pieces.push (off + i * es, .int es (toBits (8 * es) units[i]!)) }
-        return st
-    | none => st
-  | .array elems =>
-    match arrayElem t with
-    | some (et, _) =>
-      let es := ((typeLayout s et.ty).map (·.size)).getD 0
-      Id.run do
-        let mut st := st
-        for h : i in [0:elems.size] do
-          st := flattenInto s et (off + i * es) elems[i] st
-        return st
-    | none => st
-  | .struct members =>
-    match t.ty.nonAtomic with
-    | .composite c =>
-      let ms := (s.composites[c]?.map (·.members)).getD #[]
-      Id.run do
-        let mut st := st
-        for h : i in [0:min ms.size members.size] do
-          let m := ms[i]!
-          match m.bitField, members[i]! with
-          | some bf, .scalar e =>
-            if let .intConst v := e.node then
-              st := writeBits st (off + bf.unitOffset) bf.bitPos bf.width (toBits bf.width v)
-            else if let some v := boolInitValue s (.ofAst e) then
-              st := writeBits st (off + bf.unitOffset) bf.bitPos bf.width v
-          | some _, _ => pure ()
-          | none, mi => st := flattenInto s m.type (off + m.offset) mi st
-        return st
-    | _ => st
-  | .union idx v =>
-    match t.ty.nonAtomic with
-    | .composite c =>
-      match s.composites[c]?.bind (·.members[idx]?) with
-      | some m =>
-        match m.bitField, v with
-        | some bf, .scalar e =>
-          match e.node, boolInitValue s (.ofAst e) with
-          | .intConst x, _ => writeBits st (off + bf.unitOffset) bf.bitPos bf.width (toBits bf.width x)
-          | _, some v => writeBits st (off + bf.unitOffset) bf.bitPos bf.width v
-          | _, _ => st
-        | _, _ => flattenInto s m.type (off + m.offset) v st
-      | none => st
-    | _ => st
-where
-  /-- Or `value` (of `width` bits) into the bytes from `base`, at bit
-  `pos`, little-endian. -/
-  writeBits (st : FlatState) (base pos width value : Nat) : FlatState := Id.run do
-    let mut st := st
-    for i in [0:width] do
-      if value / 2 ^ i % 2 == 1 then
-        let bit := pos + i
-        let b := base + bit / 8
-        let old := st.bitBytes.getD b 0
-        st := { st with bitBytes := st.bitBytes.insert b (old ||| (2 ^ (bit % 8))) }
-    return st
-
-/-- Append a zero run, merging it with a preceding one. -/
-def pushZeros (out : Array DataItem) (n : Nat) : Array DataItem :=
-  if n == 0 then out
-  else match out.back? with
-    | some (.zeros m) => out.pop.push (.zeros (m + n))
-    | _ => out.push (.zeros n)
-
-/-- The flattened form of a static initialiser of an object of `size`
-bytes: items in offset order covering the object exactly, padding as
-zeros, adjacent zero runs merged. -/
-def flatten (s : State) (t : QualType) (size : Nat) (si : StaticInit) : Array DataItem := Id.run do
-  let st := flattenInto s t 0 si {}
-  let mut pieces := st.pieces
-  for (b, v) in st.bitBytes.toList do
-    pieces := pieces.push (b, .int 1 v)
-  let sorted := pieces.qsort (fun a b => a.1 < b.1)
-  let mut out : Array DataItem := #[]
-  let mut pos := 0
-  for (o, p) in sorted do
-    if o < pos then continue
-    out := pushZeros out (o - pos)
-    let (item, w) : DataItem × Nat := match p with
-      | .int w v => (if v == 0 then .zeros w else .int w v, w)
-      | .f32 b => (if b == 0 then .zeros 4 else .float32 b, 4)
-      | .f64 b => (if b == 0 then .zeros 8 else .float64 b, 8)
-      -- The x87 pattern's 10 bytes and the 6 of padding.
-      | .f80 b => (if b == 0 then .zeros 16 else .float80 b, 16)
-      | .f128 b => (if b == 0 then .zeros 16 else .float128 b, 16)
-      | .addr sym off => (.addr sym off, s.target.pointer.size)
-      | .label f l => (.labelAddr f l, s.target.pointer.size)
-    out := match item with
-      | .zeros n => pushZeros out n
-      | it => out.push it
-    pos := o + w
-  if pos < size then out := pushZeros out (size - pos)
-  return out
 
 /-! ## Navigating initialised objects -/
 
