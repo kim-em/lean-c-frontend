@@ -494,6 +494,16 @@ structure Record where
   record written before it was (#279), which is still read, and compared
   without it. -/
   predefines : Option String := none
+  /-- The SHA-256 of the feature-query table (`Env.featureQueries`, #330):
+  the answers of `__has_builtin`, `__has_attribute`, `__has_c_attribute`
+  and `__has_extension`, which are not macros, and so not in the
+  predefined-macro set, and which depend on the frontend's version as well
+  as on the manifest. Always written by a run; none in a record written
+  before #330, which is still read, and compared as made with the table of
+  then (`Env.legacyFeatureQueriesDigest`: `__has_extension(c_atomic)` 1
+  whatever the profile), so such a record of a manifest that rejects
+  atomics is a drift. -/
+  queries : Option String := none
   /-- The observations, in the order they were first made, each once: the
   primary file's read first. -/
   events : Array Event
@@ -510,14 +520,17 @@ def render (r : Record) : String :=
   let pre := match r.predefines with
     | some h => s!",\"predefines\":{(Json.str h).render}"
     | none => ""
-  let head := s!"\{\"format\":\"{jsonFormat}\",\"version\":{jsonVersion},\"manifest\":{(Json.str r.manifest).render},\"main\":{(Json.str r.main).render}{pre},\"events\":["
+  let qs := match r.queries with
+    | some h => s!",\"queries\":{(Json.str h).render}"
+    | none => ""
+  let head := s!"\{\"format\":\"{jsonFormat}\",\"version\":{jsonVersion},\"manifest\":{(Json.str r.manifest).render},\"main\":{(Json.str r.main).render}{pre}{qs},\"events\":["
   let evs := r.events.toList.map (·.toJson.render)
   head ++ (if evs.isEmpty then "" else "\n" ++ ",\n".intercalate evs ++ "\n") ++ "]}\n"
 
 def ofJson (j : Json) : Except String Record := do
   let .obj fs := j | throw "a record must be a JSON object"
   for (k, _) in fs do
-    unless ["format", "version", "manifest", "main", "predefines", "events"].contains k do
+    unless ["format", "version", "manifest", "main", "predefines", "queries", "events"].contains k do
       throw s!"unknown member '{k}' in a record"
   unless j.get? "format" == some (.str jsonFormat) do throw s!"not a '{jsonFormat}' document"
   match (j.get? "version").bind Json.int? with
@@ -531,7 +544,12 @@ def ofJson (j : Json) : Except String Record := do
     | none => pure none
     | some (.str h) => pure (some h)
     | some _ => throw "member 'predefines' must be a string"
-  return { manifest, main, predefines, events := ← es.mapM Event.ofJson }
+  -- Absent in the records written before #330.
+  let queries ← match j.get? "queries" with
+    | none => pure none
+    | some (.str h) => pure (some h)
+    | some _ => throw "member 'queries' must be a string"
+  return { manifest, main, predefines, queries, events := ← es.mapM Event.ofJson }
 
 def parse (s : String) : Except String Record := do ofJson (← Json.parse s)
 
@@ -557,9 +575,27 @@ def predefinesChange (was : String) (now : Option String) : String :=
   s!"the predefined macros differ from those the expected record was made with (SHA-256 " ++
     (now.getD "unknown") ++ s!", expected {was}); `lean-cfront-embed predefines` prints them"
 
+/-- The feature queries now have the digest `now`, where the expected
+record has `was` (#330). -/
+def queriesChange (was : String) (now : Option String) : String :=
+  s!"the answers of the feature queries (__has_builtin, __has_extension and the like) differ from those the expected record was made with (SHA-256 " ++
+    (now.getD "unknown") ++ s!", expected {was})"
+
+/-- The digest of the feature-query table that the expected record `r` was
+made with: its own, or for a record written before #330, which has none,
+`legacy` (`Env.legacyFeatureQueriesDigest` of its environment), when
+given. -/
+def queriesOf (r : Record) (legacy : Option String) : Option String :=
+  match r.queries with
+  | some h => some h
+  | none => legacy
+
 /-- The first difference between the expected record and the actual one,
-described with the file or lookup it concerns. -/
-def firstDifference (expected actual : Record) : Option String := Id.run do
+described with the file or lookup it concerns. A record written before
+#330 is compared with the feature-query table `legacyQueries`, when
+given. -/
+def firstDifference (expected actual : Record) (legacyQueries : Option String := none) :
+    Option String := Id.run do
   if expected.manifest != actual.manifest then
     return some "the manifest differs from the one the expected record was made with"
   if expected.main != actual.main then
@@ -568,6 +604,9 @@ def firstDifference (expected actual : Record) : Option String := Id.run do
   if let some h := expected.predefines then
     if actual.predefines != some h then
       return some (predefinesChange h actual.predefines)
+  if let some h := expected.queriesOf legacyQueries then
+    if actual.queries != some h then
+      return some (queriesChange h actual.queries)
   let n := min expected.events.size actual.events.size
   for i in [0:n] do
     let e := expected.events[i]!
@@ -1048,8 +1087,9 @@ def runFrom (l : Loaded) (ref : IO.Ref RunState) (file : String) (source : ByteA
   let (predefines, predefinesError) := match env.predefinesDigest with
     | .ok d => (some d, none)
     | .error e => (none, some e)
+  let queries := some env.featureQueriesDigest
   let env := { env with files := st.files }
-  return { file, source, env, record := { manifest := m.digest, main := file, predefines, events := st.events },
+  return { file, source, env, record := { manifest := m.digest, main := file, predefines, queries, events := st.events },
            errors := st.errors, predefinesError, result }
 
 /-- Elaborate the primary file `rel` (a path in the source root) in the
@@ -1138,7 +1178,7 @@ def checkRun (r : Run) (recPath update : String) (expected : Option Record) :
   let some exp := expected |
     return .error #[diag "pinned.record-missing"
       s!"{recPath}: there is no expected record of '{r.file}'; write it with {update}"]
-  if let some d := exp.firstDifference r.record then
+  if let some d := exp.firstDifference r.record (some r.env.legacyFeatureQueriesDigest) then
     return .error #[diag "pinned.drift" s!"{d} (the expected record is {recPath})"]
   match r.result with
   | .error ds => return .error ds
@@ -1216,6 +1256,9 @@ def replay (l : Loaded) (r : Record) : IO (Option String) := do
   if let some h := r.predefines then
     let now := l.manifest.predefinesDigest.toOption
     if now != some h then return some (Record.predefinesChange h now)
+  if let some h := r.queriesOf (some l.manifest.env.legacyFeatureQueriesDigest) then
+    let now := l.manifest.env.featureQueriesDigest
+    if now != h then return some (Record.queriesChange h (some now))
   for e in r.events do
     let (now, errs) ← observe l e
     if let some err := errs[0]? then return some s!"{e.path}: {err}"
@@ -1352,7 +1395,7 @@ theorem checkRun_lower {r : Run} {recPath update : String} {expected : Option Re
       cases expected with
       | none => simp [hpe, io_pure_run] at h
       | some exp =>
-        cases hd : exp.firstDifference r.record with
+        cases hd : exp.firstDifference r.record (some r.env.legacyFeatureQueriesDigest) with
         | some _ => simp [hpe, hd, io_pure_run] at h
         | none =>
           cases hr : r.result with

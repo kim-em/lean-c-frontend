@@ -412,6 +412,31 @@ def profileCases : List TestCase :=
     elabOk "no profile macros by default" (env [])
       ("#if defined(__STDC_NO_VLA__) || defined(__STDC_NO_ATOMICS__) || " ++
        "defined(__STDC_NO_COMPLEX__) || !defined(__SIZEOF_INT128__)\n#error wrong\n#endif\n"),
+    -- #330: what a program can detect of atomics follows the class.
+    elabOk "the atomics class withdraws the atomics feature tests" (env [.atomics])
+      ("#if __has_extension(c_atomic) || __has_feature(c_atomic) || " ++
+       "defined(__GCC_ATOMIC_INT_LOCK_FREE) || defined(__GCC_ATOMIC_POINTER_LOCK_FREE) || " ++
+       "defined(__GCC_ATOMIC_TEST_AND_SET_TRUEVAL) || defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4) || " ++
+       "!defined(__ATOMIC_SEQ_CST)\n#error wrong\n#endif\n"),
+    elabOk "the atomics feature tests by default" (env [])
+      ("#if !__has_extension(c_atomic) || __has_feature(c_atomic) || " ++
+       "__GCC_ATOMIC_INT_LOCK_FREE != 2 || __GCC_ATOMIC_POINTER_LOCK_FREE != 2 || " ++
+       "!defined(__GCC_ATOMIC_TEST_AND_SET_TRUEVAL) || !defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4) || " ++
+       "!defined(__ATOMIC_SEQ_CST)\n#error wrong\n#endif\n"),
+    -- The predefined-macro set, and so the record's digest of it, has the
+    -- class's macros; the `__has_extension` answer follows the manifest's
+    -- `reject` list, which is in its digest.
+    check "the atomics class in the predefined-macro set"
+      (match (env [.atomics]).predefines, (env []).predefines with
+       | .ok a, .ok d =>
+         (a.splitOn "#define __GCC_HAVE_SYNC_COMPARE_AND_SWAP_").length == 1 &&
+         (a.splitOn "#define __GCC_ATOMIC_").length == 1 &&
+         (a.splitOn "#define __STDC_NO_ATOMICS__ 1\n").length == 2 &&
+         (a.splitOn "#define __ATOMIC_SEQ_CST 5\n").length == 2 &&
+         (d.splitOn "#define __GCC_HAVE_SYNC_COMPARE_AND_SWAP_4 1\n").length == 2 &&
+         (d.splitOn "#define __GCC_ATOMIC_INT_LOCK_FREE 2\n").length == 2 &&
+         (env [.atomics]).predefinesDigest.toOption != (env []).predefinesDigest.toOption
+       | _, _ => false),
     elabOk "rejecting thread-local storage leaves __STDC_NO_THREADS__ undefined" (env [.threadLocal])
       "#ifdef __STDC_NO_THREADS__\n#error wrong\n#endif\n",
     check "--reject= names" ((Profile.parseNames "vla,switch").toOption == some [.vla, .unstructuredSwitch]),

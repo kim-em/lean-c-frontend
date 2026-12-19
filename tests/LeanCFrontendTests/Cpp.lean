@@ -618,6 +618,11 @@ def differences : List TestCase := [
   pp "-U and -D do not change __building_module" "__building_module(x)" "0"
     { userMacros := #[.undef "__building_module", .define "__building_module=1"] },
   pp "__has_feature is 0, __has_extension is 1 for c_atomic only" "#if defined(__has_feature) && defined(__has_extension) && !__has_feature(c_alignas) && !__has_feature(c_atomic) && __has_extension(c_atomic) && !__has_extension(c_alignas)\nyes\n#endif" "yes",
+  -- Under `--reject=atomics` (`Config.noAtomics`), 0 for `c_atomic` too (#330).
+  { name := "__has_extension(c_atomic) is 0 when atomics are rejected", run := pure <|
+      if hasExtension "c_atomic" (noAtomics := true) == 0 && hasExtension "c_atomic" == 1 &&
+         hasExtension "c_alignas" (noAtomics := true) == 0 then none
+      else some "wrong answers" },
   custom "__TIMESTAMP__" "__TIMESTAMP__" fun r =>
     match texts r with
     | [t] => if t.length == 26 && !(t.startsWith "\"???") then none else some t

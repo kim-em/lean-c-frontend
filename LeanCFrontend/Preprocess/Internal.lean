@@ -372,6 +372,13 @@ def runCore {ω : Type} (host : Host ω) (cfg : Config) (predefined : List Macro
       | .undef n =>
         let t : Tok := { kind := .ident, text := n, sfile := cmdFid, sline := 1 }
         undefDirective #[t] { t with text := "undef" }
+    -- The frontend's private flags (`Headers.privateFlags`), which the
+    -- external preprocessor's features header removes: a user's `-D` of
+    -- one is removed too, so no source sees them.
+    for n in Headers.privateFlags do
+      if (← get).macros.contains n then
+        let t : Tok := { kind := .ident, text := n, sfile := cmdFid, sline := 1 }
+        undefDirective #[t] { t with text := "undef" }
     for (n, b) in builtinMacros cfg do
       if late b then install n b
     -- Clang's `__building_module(X)`, which Clang's own headers test in
@@ -799,5 +806,41 @@ def predefines (env : Env) : Except String String := do
 /-- The SHA-256 of `predefines`, in lower-case hexadecimal. -/
 def predefinesDigest (env : Env) : Except String String :=
   (fun s => Sha256.hexDigest s.toUTF8) <$> env.predefines
+
+/-- The feature-query table of the environment (#330), with
+`__has_extension(c_atomic)` 0 when `noAtomics`: what the built-in
+preprocessor answers from itself, for this frontend, one line per name
+that is not 0, each ended by a line break: `__has_builtin(B) 1` for each
+builtin it accepts (`Headers.acceptedBuiltinsFor` the target, the
+profile's `libc-builtin` and the option `elementwiseBuiltins`), sorted;
+`__has_attribute(A) 1` for each GNU attribute it honours and
+`__has_c_attribute(A) 202311` for each standard attribute; then
+`__has_extension(c_atomic)` with its answer, also when 0. `__has_feature`
+is 0 for every name. Like the predefined-macro set, it follows from the
+manifest and the frontend's version; it is not a macro, so a record keeps
+its digest apart (`Pinned.Record.queries`). -/
+def featureQueriesWith (env : Env) (noAtomics : Bool) : String :=
+  let bs := (InternalCpp.supportedBuiltins env.target (env.profile.rejects .libcBuiltin)
+    env.elementwiseBuiltins).toArray.qsort (· < ·)
+  let lines := bs.toList.map (s!"__has_builtin({·}) 1") ++
+    InternalCpp.supportedGnuAttributes.map (s!"__has_attribute({·}) 1") ++
+    InternalCpp.standardAttributes.map (s!"__has_c_attribute({·}) 202311") ++
+    [s!"__has_extension(c_atomic) {InternalCpp.hasExtension "c_atomic" noAtomics}"]
+  String.join (lines.map (· ++ "\n"))
+
+/-- The feature-query table of the environment (`featureQueriesWith`,
+answering from its profile). -/
+def featureQueries (env : Env) : String :=
+  env.featureQueriesWith (env.profile.rejects .atomics)
+
+/-- The SHA-256 of `featureQueries`, in lower-case hexadecimal. -/
+def featureQueriesDigest (env : Env) : String :=
+  Sha256.hexDigest env.featureQueries.toUTF8
+
+/-- The digest of the table that a frontend before #330 answered in this
+environment, which records written before then were made with: the same,
+but `__has_extension(c_atomic)` 1 whatever the profile. -/
+def legacyFeatureQueriesDigest (env : Env) : String :=
+  Sha256.hexDigest (env.featureQueriesWith false).toUTF8
 
 end LeanCFrontend.Env

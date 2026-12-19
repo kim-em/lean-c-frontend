@@ -1293,7 +1293,7 @@ partial def builtinCore (m : Macro) (t : Tok) : PPM ω (Option Tok) := do
       | .hasCAttribute => hasCAttribute a
       | .hasBuiltin => hasBuiltin st.cfg.target a st.cfg.noLibcBuiltins st.cfg.elementwiseBuiltins
       | .hasFeature => hasFeature a
-      | .hasExtension => hasExtension a
+      | .hasExtension => hasExtension a st.cfg.noAtomics
       | _ => 0
     let v ← match st.host.query? with
       | some _ =>
@@ -1929,6 +1929,8 @@ partial def includeDirective (rest : Array Tok) (d : Tok) (next once : Bool) : P
   let key ← realKey path
   let st ← get
   if st.once.contains key then return
+  -- The frontend's features header: the queries are answered already.
+  if !st.cfg.featuresKey.isEmpty && key == st.cfg.featuresKey then return
   if let some g := st.guards.get? key then
     if st.macros.contains g then return
   if once then modify fun st => { st with cold.once := st.once.insert key }

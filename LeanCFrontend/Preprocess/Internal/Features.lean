@@ -26,9 +26,10 @@ preprocessor's answers describe the host; see `docs/PREPROCESSING.md`).
   `__lean_cfront_features.h` (`Headers.features`; docs/PREPROCESSING.md,
   *Feature queries*): `__has_builtin` is 1 exactly for
   `Headers.acceptedBuiltinsFor` the target (without the libc builtins under
-  `--reject=libc-builtin`), and the other two are 0, as the frontend
-  claims no extension or feature through them. As there, the operand is
-  not macro-replaced.
+  `--reject=libc-builtin`), `__has_extension` is 1 for `c_atomic` alone
+  (and for nothing under `--reject=atomics`), and `__has_feature` is 0, as
+  the frontend claims no feature through it. As there, the operand is not
+  macro-replaced.
 
 Clang's `__building_module(X)` is not a query here: both preprocessors
 define it as the function-like macro `__building_module(X) 0` (#213;
@@ -79,8 +80,10 @@ claims no feature through it). -/
 def hasFeature (_name : String) : Nat := 0
 
 /-- `__has_extension`: 1 for `c_atomic` (`_Atomic` and the `__c11_atomic`
-builtins, milestone 9) and 0 for any other name, as with the external
+builtins, milestone 9) unless the profile rejects atomics (`noAtomics`,
+`--reject=atomics`), and 0 for any other name, as with the external
 preprocessor's features header. -/
-def hasExtension (name : String) : Nat := if name == "c_atomic" then 1 else 0
+def hasExtension (name : String) (noAtomics : Bool := false) : Nat :=
+  if name == "c_atomic" && !noAtomics then 1 else 0
 
 end LeanCFrontend.InternalCpp

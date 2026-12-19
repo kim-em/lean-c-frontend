@@ -184,6 +184,17 @@ structure Config where
   (`--reject=libc-builtin`), so `__has_builtin` is 0 for them, as in the
   external preprocessor's features header. -/
   noLibcBuiltins : Bool := false
+  /-- The elaboration profile rejects atomics (`--reject=atomics`), so
+  `__has_extension(c_atomic)` is 0, as in the external preprocessor's
+  features header. -/
+  noAtomics : Bool := false
+  /-- The canonical identity of the frontend's features header
+  (`Headers.featuresName` in the directory of the frontend's headers), or
+  empty for none. The built-in preprocessor answers the feature queries
+  itself, so an `#include` of that header is skipped, as if it had been
+  read before (`#pragma once`), as the external preprocessor, which has
+  read it through `-include`, skips it. -/
+  featuresKey : String := ""
   /-- Clang's elementwise minimum and maximum builtins are accepted
   (`Env.elementwiseBuiltins`), so `__has_builtin` is 1 for them
   (`Headers.elementwiseBuiltins`), as in the external preprocessor's

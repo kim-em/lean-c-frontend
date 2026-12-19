@@ -115,7 +115,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 FIX="$ROOT/tests/embed/fixture"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-fail=0; pass=0; EXPECTED=94
+fail=0; pass=0; EXPECTED=97
 export CFRONTEND_ROOTS=
 ok() { pass=$((pass+1)); }
 bad() { echo "FAIL $*"; fail=1; }
@@ -733,6 +733,21 @@ if ! grep -q predefines "$HREC" && (cd "$H" && "$EXE" check --sysroot "$SYSROOT"
    [ ! -s "$WORK/hc2.log" ] && (cd "$H" && "$EXE" update --sysroot "$SYSROOT" c/h.json unit.c > /dev/null) &&
    cmp -s "$HREC" "$WORK/hrec.json"; then ok
 else bad "a record without predefines: $(cat "$WORK/hc2.log")"; fi
+# The feature-query table's digest (#330): in check's text, in the record,
+# and a drift when it differs; a record without it (before #330) of a
+# manifest that does not reject atomics is accepted.
+qd=$(cd "$H" && "$EXE" check --sysroot "$SYSROOT" --text c/h.json 2> /dev/null | sed -n 's/^queries \([0-9a-f]*\)$/\1/p')
+if [ -n "$qd" ] && grep -q "\"queries\":\"$qd\"" "$WORK/hrec.json"; then ok
+else bad "check's text has no 'queries' line ($qd) that is the record's"; fi
+sed -E 's/"queries":"[0-9a-f]*"/"queries":"0000"/' "$WORK/hrec.json" > "$HREC"
+(cd "$H" && "$EXE" check --sysroot "$SYSROOT" c/h.json > /dev/null 2> "$WORK/hc3.log")
+if grep -q "the answers of the feature queries" "$WORK/hc3.log"; then ok
+else bad "check of a record with another queries digest: $(cat "$WORK/hc3.log")"; fi
+sed -E 's/,"queries":"[0-9a-f]*"//' "$WORK/hrec.json" > "$HREC"
+if ! grep -q queries "$HREC" && (cd "$H" && "$EXE" check --sysroot "$SYSROOT" c/h.json > /dev/null 2> "$WORK/hc4.log") &&
+   [ ! -s "$WORK/hc4.log" ] && (cd "$H" && "$EXE" update --sysroot "$SYSROOT" c/h.json unit.c > /dev/null) &&
+   cmp -s "$HREC" "$WORK/hrec.json"; then ok
+else bad "a record without queries: $(cat "$WORK/hc4.log")"; fi
 # A manifest whose set cannot be written (a trigraph in c11) or whose -D
 # is malformed: `predefines` fails, printing nothing, and so does `update`.
 sed 's/"dialect":"gnu17",/"dialect":"c11","macros":[{"define":"TRI=\\"??=\\""}],/' "$H/c/h.json" > "$H/c/h-tri.json"

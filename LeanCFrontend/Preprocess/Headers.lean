@@ -791,6 +791,12 @@ leaves them out of `__has_builtin`, and undefines it. The profile decides,
 not `__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__`, which the user may undefine. -/
 def noLibcBuiltinsMacro : String := "__lean_cfront_no_libc_builtins"
 
+/-- The macro the external preprocessor gets, after the user's `-D` and
+`-U`, when the profile rejects atomics (`--reject=atomics`): the features
+header then leaves `__has_extension(c_atomic)` 0, and undefines it. The
+profile decides, not `__STDC_NO_ATOMICS__`, which the user may undefine. -/
+def noAtomicsMacro : String := "__lean_cfront_no_atomics"
+
 /-- The `long double` constants, and the `l` variants of the math builtins
 (`__builtin_fabsl`, `__builtin_floorl`, ...), which the frontend accepts only on a target
 whose `long double` values it has (`Target.longDoubleValues`: binary64, x87 extended or
@@ -812,6 +818,14 @@ def elementwiseBuiltins : List String :=
 includes the elementwise builtins in `__has_builtin`, and undefines it.
 The option decides, whatever the user defines. -/
 def elementwiseBuiltinsMacro : String := "__lean_cfront_elementwise_builtins"
+
+/-- The macros through which the external preprocessor's command line
+tells the features header the profile's and the options' answers
+(`noLibcBuiltinsMacro`, `noAtomicsMacro`, `elementwiseBuiltinsMacro`).
+They are private to the frontend: the header removes them, and the
+built-in preprocessor removes a user's `-D` of them after the user's
+options, so no source sees them with either preprocessor. -/
+def privateFlags : List String := [noLibcBuiltinsMacro, noAtomicsMacro, elementwiseBuiltinsMacro]
 
 /-- The builtins that the frontend accepts for target `t`, without the libc
 builtins when the profile rejects them (`noLibc`), and with the elementwise
@@ -841,21 +855,24 @@ def features : String :=
    - __has_builtin(B) is 1 exactly for the builtins that the frontend
      accepts (Builtins in header macros), and 0 for any other name;
    - __has_extension(X) is 1 for c_atomic (_Atomic and the __c11_atomic
-     builtins, milestone 9) and 0 for any other name;
+     builtins, milestone 9), unless the profile rejects atomics, and 0 for
+     any other name;
    - __has_feature(X) is 0: the frontend claims no feature through it;
    - __building_module(X) is 0: Clang's operator (1 only while Clang
      builds module X), which Clang's own headers test in #if; the
      frontend builds no modules.
 
    It is a system header, so that the host does not warn about the
-   redefinitions. */
+   redefinitions, and it is read once: an explicit #include of it after
+   the -include is skipped, so that the answers stay the profile's (the
+   built-in preprocessor skips it too). */
 #pragma GCC system_header
+#pragma once
 
 #undef __has_builtin
 #define __has_builtin(B) __lean_cfront_has_builtin_##B
 #undef __has_extension
 #define __has_extension(X) __lean_cfront_has_extension_##X
-#define __lean_cfront_has_extension_c_atomic 1
 #undef __has_feature
 #define __has_feature(X) 0
 #undef __building_module
@@ -870,6 +887,18 @@ def features : String :=
 " ++ String.join (libcBuiltins.map fun b => s!"#define __lean_cfront_has_builtin_{b} 1\n") ++
   "#endif
 #undef " ++ noLibcBuiltinsMacro ++ "
+" ++
+  "/* c_atomic is 1, and 0 when the profile rejects atomics
+   (--reject=atomics): the frontend then passes " ++ noAtomicsMacro ++ "
+   after the user's -D and -U options, so that the profile alone decides,
+   and it is removed here. */
+#undef __lean_cfront_has_extension_c_atomic
+#ifndef " ++ noAtomicsMacro ++ "
+#define __lean_cfront_has_extension_c_atomic 1
+#else
+#define __lean_cfront_has_extension_c_atomic 0
+#endif
+#undef " ++ noAtomicsMacro ++ "
 " ++
   "/* Clang's elementwise minimum and maximum builtins, with the option that
    accepts them (--elementwise-builtins): the frontend then passes

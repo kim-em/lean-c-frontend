@@ -593,9 +593,10 @@ resource for `__has_embed` or `#embed` (its `limit` and whether every
 parameter is supported, and the answer). So `__has_embed("d.bin"
 limit(0))` and `limit(1)` are two records, with answers 2 and 1. The
 frontend's own headers are hashed like any file. The record also has the manifest's SHA-256 (of its canonical
-form, `Manifest.toJson`), the primary file, and the SHA-256 of the
-predefined-macro set (`predefines`, below; #279). Its JSON form,
-`{"format":"cfrontend/record","version":1,"manifest":H,"main":P,"predefines":H,"events":[E...]}`,
+form, `Manifest.toJson`), the primary file, the SHA-256 of the
+predefined-macro set (`predefines`, below; #279), and the SHA-256 of the
+feature-query table (`queries`, below; #330). Its JSON form,
+`{"format":"cfrontend/record","version":1,"manifest":H,"main":P,"predefines":H,"queries":H,"events":[E...]}`,
 has one event per line: `{"lookup":P,"found":B}`, `{"read":P,"sha256":H}`
 or `{"read":P,"readable":false}`, `{"identity":P,"canonical":P}`, and the
 queries `{"query":OP,"name":N,"quoted":B,"dir":D,"start":K,"found":P|null}`
@@ -706,7 +707,10 @@ which have no definition (`__FILE__`, `__LINE__`, `__COUNTER__`,
 `__has_include_next`, `__has_embed`, `__has_attribute`,
 `__has_c_attribute`, `__has_cpp_attribute`, `__has_builtin`,
 `__has_feature`, `__has_extension`; a manifest's fixed `date`, `time` and
-`timestamp` give the first ones' values). The command reads the manifest
+`timestamp` give the first ones' values; the answers of `__has_builtin`
+and `__has_extension` follow the target, the `reject` list (`libc-builtin`,
+`atomics`) and `elementwiseBuiltins`, which are in the manifest and so in
+its digest). The command reads the manifest
 only; it binds no roots.
 
 The text is checked to read back as the same set: the frontend's
@@ -734,6 +738,27 @@ pattern's trace changes with the set. A record written before #279 has no
 `predefines`: it is still read, in version 1, and compared without it,
 and the next `update` adds it (a reader older than #279 refuses a record
 with the member, as an unknown member).
+
+**The feature queries** (#330). The answers that the built-in
+preprocessor gives from itself, `__has_builtin`, `__has_attribute`,
+`__has_c_attribute`, `__has_feature` and `__has_extension`, are not
+macros, so not in the set; they follow from the manifest's target, its
+`reject` list (`libc-builtin`, `atomics`) and `elementwiseBuiltins`, and
+from the frontend's version. Their table (`Env.featureQueries`: one line
+per name whose answer is not 0, `__has_builtin(B) 1`,
+`__has_attribute(A) 1`, `__has_c_attribute(A) 202311`, then
+`__has_extension(c_atomic)` with its answer, also when 0) has its SHA-256
+in the record (`Record.queries`, the member `queries`), so a frontend that
+answers otherwise for the manifest is a drift (`pinned.drift`, "the
+answers of the feature queries ... differ"); `check`'s line hashes the digest
+computed now (`check --text` prints a line `queries H`). A record written
+before #330 has no `queries`: it is read, and compared as made with the
+table of then (`Env.legacyFeatureQueriesDigest`, the same but
+`__has_extension(c_atomic)` 1 whatever the profile), so a record of a
+manifest that rejects atomics is a drift then, even when the manifest
+removes GCC's atomics macros with `-U` and so has the predefined-macro
+set of then, and the next `update` writes the member; a record of any
+other manifest is accepted as it is.
 
 A consumer that compiles a unit with a C compiler compares the set with
 the compiler's own (`clang -dM -E` at its flags: Clang at `-O2` defines
@@ -1182,7 +1207,7 @@ system_header`.
 | `stmt-expr` | GNU statement expressions `({ ... })` written in the source, including one that disappears from the program (as in the type name of a compound literal that initialises an object as a braced list) | |
 | `switch` | a `case` or `default` label that is not directly in the top-level statement list of its `switch` body: the body's block items when it is a compound statement, or else the body itself. A top-level statement may be a chain of labels (`case 1: case 2: L: s`), and `#pragma` lines before the body's `{` are skipped; a label anywhere else (in a nested block, loop or `if`, as in Duff's device) is rejected. The labels of a nested `switch` are its own | |
 | `vla` | variable length arrays and every variably modified type (C11 6.7.6.2): each array declarator with a size that is not an integer constant expression, `[*]`, and the assignment to a `__vla_bound` object that `--emit=c` writes for a bound | `__STDC_NO_VLA__` 1 |
-| `atomics` | `_Atomic` as a qualifier and a specifier, and every atomic builtin (`__atomic_*`, `__c11_atomic_*`, `__sync_*`; reported whatever the arguments, also when the builtin's lowering then fails), so also `<stdatomic.h>` | `__STDC_NO_ATOMICS__` 1 |
+| `atomics` | `_Atomic` as a qualifier and a specifier, and every atomic builtin (`__atomic_*`, `__c11_atomic_*`, `__sync_*`; reported whatever the arguments, also when the builtin's lowering then fails), so also `<stdatomic.h>` | `__STDC_NO_ATOMICS__` 1; GCC's `__GCC_ATOMIC_*_LOCK_FREE`, `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL` and `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_N` not defined (the memory orders `__ATOMIC_RELAXED` ... `__ATOMIC_SEQ_CST` stay); and `__has_extension(c_atomic)` 0 (1 otherwise), with both preprocessors, from the class alone, whatever the user's `-D` and `-U` (`__has_feature(c_atomic)` is always 0), so that code choosing atomic builtins by these tests (SQLite's `SQLITE_ATOMIC_INTRINSICS`, GLib's `<glib/gatomic.h>`) takes its plain path (#330) |
 | `thread-local` | `_Thread_local`, C23 `thread_local` and `__thread` | |
 | `complex` | `_Complex` and `_Imaginary`, imaginary constants (`2.0i`; also the integer and `long double` ones, `2i` and `2.0Li`, which are never supported: `unsupported.complex` without the profile) and `__builtin_complex`, so also `<complex.h>` and `<tgmath.h>` | `__STDC_NO_COMPLEX__` 1, and `__GCC_IEC_559_COMPLEX` 0 (2 otherwise) |
 | `int128` | `__int128` (signed and unsigned), `__int128_t`, `__uint128_t`, `mode(TI)`, a decimal constant too large for `long long` (which GCC gives the type `__int128`), and an enumeration or enumerator that needs a 128-bit type | `__SIZEOF_INT128__` not defined |
@@ -1205,7 +1230,11 @@ the predefined macros, and the external one gets them on the command line
 the host compiler keeps them under `-undef`). GCC
 itself defines none of the `__STDC_NO_*__` macros and accepts them as
 `-D` options without a warning; the user's own `-D` and `-U` still come
-after them. The headers stay consistent with the macros: glibc's
+after them. The answers of `__has_builtin` under `libc-builtin` and of
+`__has_extension(c_atomic)` under `atomics` follow the class itself, with
+both preprocessors (the external one gets a macro of its own after the
+user's options, which the frontend's features header reads and removes;
+docs/PREPROCESSING.md, *Feature queries*). The headers stay consistent with the macros: glibc's
 `<complex.h>` (and so `<tgmath.h>`) and GCC's `<stdatomic.h>` do not test
 them, and are rejected through the profile's diagnostic at their first
 complex or atomic declaration; every other standard header elaborates

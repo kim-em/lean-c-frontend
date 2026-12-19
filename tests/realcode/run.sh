@@ -124,7 +124,8 @@ else fail=1; fi
 # thread-safe configuration (pthread mutexes, __sync_synchronize), with its
 # atomic intrinsics (__atomic_load_n and __atomic_store_n, which it uses
 # because __has_extension(c_atomic) is 1; docs/PREPROCESSING.md, Feature
-# queries).
+# queries); and sqlite3.c under the profile that rejects atomics, where
+# that answer is 0.
 if staged_skipped SQLite; then :
 elif fetch sqlite-amalgamation-3470200.zip https://www.sqlite.org/2024/sqlite-amalgamation-3470200.zip \
     aa73d8748095808471deaa8e6f34aa700e37f2f787f4425744f53fdd15a89c40; then
@@ -163,6 +164,30 @@ elif fetch sqlite-amalgamation-3470200.zip https://www.sqlite.org/2024/sqlite-am
     echo -n "sqlite3.c budget with --emit=json: "
     python3 -I "$ROOT/tests/perf/budget.py" 3 1024 \
       "$BIN" -std=gnu17 -w --emit=json -o "$work/sqlite3.json" "$d/sqlite3.c" || fail=1
+    # Under the profile that rejects atomics (#330), with both
+    # preprocessors: __has_extension(c_atomic) is 0, so SQLite takes its
+    # plain loads and stores (SQLITE_ATOMIC_INTRINSICS 0), and the one
+    # rejection left is sqlite3MemoryBarrier's __sync_synchronize, which
+    # SQLite chooses by its GCC_VERSION (the frontend's __GNUC__ is 4.2.1),
+    # not by a feature test; with its own override, SQLITE_MEMORY_BARRIER
+    # defined empty, sqlite3.c elaborates without errors.
+    for cpp in internal external; do
+      "$BIN" --cpp=$cpp -std=gnu17 -w --reject=atomics "$d/sqlite3.c" > "$work/sqlite-atomics.out" 2>&1
+      st=$?; errs=$(grep -c ': error: ' "$work/sqlite-atomics.out")
+      if [ $st = 1 ] && [ "$errs" = 1 ] &&
+          grep -q 'sqlite3\.c:29650:[0-9]*: error: .*(__sync_synchronize) \[profile\.atomics\]' "$work/sqlite-atomics.out"; then
+        echo "ok SQLite: under --reject=atomics [--cpp=$cpp], only __sync_synchronize is rejected"
+      else
+        echo "FAIL SQLite: under --reject=atomics [--cpp=$cpp], exit $st with $errs errors, expected one, at __sync_synchronize:"
+        grep ': error: ' "$work/sqlite-atomics.out" | head -5 | sed 's/^/  /'; fail=1
+      fi
+      if "$BIN" --cpp=$cpp -std=gnu17 -w --reject=atomics -DSQLITE_MEMORY_BARRIER= "$d/sqlite3.c" > "$work/sqlite-atomics.out" 2>&1; then
+        echo "ok SQLite: sqlite3.c elaborates under --reject=atomics with -DSQLITE_MEMORY_BARRIER= [--cpp=$cpp]"
+      else
+        echo "FAIL SQLite: sqlite3.c under --reject=atomics with -DSQLITE_MEMORY_BARRIER= [--cpp=$cpp]:"
+        grep ': error: ' "$work/sqlite-atomics.out" | head -5 | sed 's/^/  /'; fail=1
+      fi
+    done
   fi
 else fail=1; fi
 

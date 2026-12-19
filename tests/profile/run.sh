@@ -50,8 +50,18 @@
 #            __STDC_IEC_60559_BFP__ and __STDC_IEC_60559_COMPLEX__ are never
 #            defined, nor in any dialect __STDC_IEC_559_COMPLEX__, even after
 #            an explicit #include <stdc-predef.h>), and
-#            __STDC_NO_THREADS__ is never defined. Each preprocessor run must
-#            succeed.
+#            __STDC_NO_THREADS__ is never defined; __has_extension(c_atomic)
+#            is 0 and GCC's __GCC_ATOMIC_*_LOCK_FREE,
+#            __GCC_ATOMIC_TEST_AND_SET_TRUEVAL and
+#            __GCC_HAVE_SYNC_COMPARE_AND_SWAP_N are undefined exactly when
+#            atomics are rejected (1 and defined otherwise; __has_feature
+#            (c_atomic) is always 0, and the memory orders, __ATOMIC_RELAXED
+#            and the rest, are always defined), from the class alone,
+#            whatever the user's -D and -U, and after an explicit #include
+#            of the frontend's features header; the frontend's private flag
+#            (__lean_cfront_no_atomics) is never defined in the source, even
+#            after the user's -D of it, and the frontend's own -D does not
+#            redefine the user's. Each preprocessor run must succeed.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -290,6 +300,18 @@ has_builtin_wrong
 #if __GCC_IEC_559_COMPLEX != 2
 iec_559_complex __GCC_IEC_559_COMPLEX
 #endif
+#if __has_extension(c_atomic) == defined __STDC_NO_ATOMICS__ || __has_feature(c_atomic)
+c_atomic_wrong
+#endif
+#if defined __GCC_ATOMIC_BOOL_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_CHAR_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_CHAR16_T_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_CHAR32_T_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_WCHAR_T_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_SHORT_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_INT_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_LONG_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_LLONG_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_POINTER_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_TEST_AND_SET_TRUEVAL == defined __STDC_NO_ATOMICS__
+gcc_atomic_wrong
+#endif
+#if defined __GCC_HAVE_SYNC_COMPARE_AND_SWAP_1 == defined __STDC_NO_ATOMICS__ || defined __GCC_HAVE_SYNC_COMPARE_AND_SWAP_2 == defined __STDC_NO_ATOMICS__ || defined __GCC_HAVE_SYNC_COMPARE_AND_SWAP_4 == defined __STDC_NO_ATOMICS__ || defined __GCC_HAVE_SYNC_COMPARE_AND_SWAP_8 == defined __STDC_NO_ATOMICS__ || (defined __STDC_NO_ATOMICS__ && defined __GCC_HAVE_SYNC_COMPARE_AND_SWAP_16)
+gcc_sync_wrong
+#endif
+#if !defined __ATOMIC_RELAXED || !defined __ATOMIC_SEQ_CST
+no_memory_orders
+#endif
 #ifndef __STDC_IEC_559__
 no_iec_559
 #elif __STDC_IEC_559__ != 1
@@ -351,6 +373,29 @@ for cpp in internal external; do
   [ "$got" = "" ] && ok || bad "-U__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__ after --reject=libc-builtin [--cpp=$cpp]: got '$got'"
   got=$("$BIN" --cpp=$cpp -E "$WORK/hb.c" 2>&1 | grep -v '^#' | tr -d ' \n')
   [ "$got" = "has_strlen" ] && ok || bad "__has_builtin(__builtin_strlen) without a profile [--cpp=$cpp]: got '$got'"
+done
+# __has_extension(c_atomic) follows the atomics class alone (#330), not
+# __STDC_NO_ATOMICS__ nor the features header's macros, which the user may
+# define or undefine: 0 under the profile and 1 without it, with both
+# preprocessors.
+# The frontend's private flag is never in the source's macro table, and
+# the frontend's own -D of it does not redefine the user's (no warning).
+# An explicit #include of the features header keeps the answers.
+printf '#if __has_extension(c_atomic)\nhas_c_atomic\n#endif\n#ifdef __lean_cfront_no_atomics\nflag_seen\n#endif\n' > "$WORK/he.c"
+{ echo '#include <__lean_cfront_features.h>'; cat "$WORK/he.c"; } > "$WORK/he-inc.c"
+for cpp in internal external; do
+  got=$("$BIN" --cpp=$cpp --reject=atomics -U__STDC_NO_ATOMICS__ -U__lean_cfront_no_atomics \
+    -D__lean_cfront_has_extension_c_atomic=1 -E "$WORK/he.c" 2>&1 | grep -v '^#' | grep -v 'warning: .*undefining' | tr -d ' \n')
+  [ "$got" = "" ] && ok || bad "__has_extension(c_atomic) with --reject=atomics and the user's -D and -U [--cpp=$cpp]: got '$got'"
+  got=$("$BIN" --cpp=$cpp -D__lean_cfront_no_atomics -D__STDC_NO_ATOMICS__ -E "$WORK/he.c" 2>&1 | grep -v '^#' | tr -d ' \n')
+  [ "$got" = "has_c_atomic" ] && ok || bad "__has_extension(c_atomic) without a profile [--cpp=$cpp]: got '$got'"
+  for opt in "" --reject=atomics; do
+    got=$("$BIN" --cpp=$cpp $opt -D__lean_cfront_no_atomics=0 -E "$WORK/he.c" 2>&1 | grep -v '^#' | tr -d ' \n')
+    want=has_c_atomic; [ -n "$opt" ] && want=""
+    [ "$got" = "$want" ] && ok || bad "-D__lean_cfront_no_atomics=0 ${opt:-without a profile} [--cpp=$cpp]: got '$got', expected '$want'"
+    got=$("$BIN" --cpp=$cpp $opt -E "$WORK/he-inc.c" 2>&1 | grep -v '^#' | tr -d ' \n')
+    [ "$got" = "$want" ] && ok || bad "#include <__lean_cfront_features.h> ${opt:-without a profile} [--cpp=$cpp]: got '$got', expected '$want'"
+  done
 done
 # An unknown class is a usage error.
 if "$BIN" --reject=vla,bogus "$WORK/macros.c" > /dev/null 2>&1; then bad "--reject=bogus accepted"; else ok; fi
