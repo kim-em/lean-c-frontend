@@ -31,6 +31,7 @@
 # #342 review fixes, recorded with the branch binary at 8678467: new files
 # #350: aligned lowers the alignment of objects, branch attr-builtins-350 binary at febc9b49, in the lcf-aarch64 container; the entry differs from main d8177860 only by the align of lit and str (int * and const char * with aligned(4)), 8 to 4, as GCC aligns them
 # #350 #351 #352: new tests, branch attr-builtins-350 binary at febc9b49, in the lcf-aarch64 container
+# #350 #351 review: new tests, branch attr-builtins-350 binary at dd53c505, in the lcf-aarch64 container
 tests/asm/aarch64-linux/basics.c e507ce2cf65cd2a5d8545bd6670432d61a1955fdadc4abef1c03489519cd694a host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -1144,6 +1145,8 @@ tests/interp/listorder/issue166.c 08d70a407c39f94be034cb8cbdb6a2c5ee9eea4abbe5a5
 tests/interp/listorder/volatile_literal_override.c e1043e942ab759bc9f4bd73a64db38bebb93493e6baad87efca5413f4236c514
 tests/interp/progs/abort.c f3b7ad4354dcb25c9444843087184725d7f090e7ab15e8623af92938af2e4356 host
 tests/interp/progs/aligned_lower.c 46a3747e3c3c29cacd2ba635ac1391ca5ff3f18265bc813dd71f86da3863bceb host
+tests/interp/progs/aligned_lower_access.c 856876cb2a8bce3937490a260ace8579e554a1b4820821b9019670c4181b57be host
+tests/interp/progs/aligned_lower_arrays.c 7d51389fb65a537e967661ca4ad297c02db7741ffec45ab5a0f5125edb29f183 host
 tests/interp/progs/aligned_typedef_query.c a67f42898a63c6ff44dddef909c2f0ae8429cbc07d63da4e2a9a7875de3c2435 host
 tests/interp/progs/array_params.c c8a9e671365b91c1d13fb9a07ad561c81dae477d55c76f922313af94181fc4cf host
 tests/interp/progs/atomic_bool_buffers.c 32ec4033d9ef6e5c7c91ca86c3436ff05a19be92eddf793a3a0feb51341a1dcf host
@@ -1259,8 +1262,10 @@ tests/interp/progs/math_builtins_fenv.c 077c49bf9370e399454d33ec42ae9876800658e2
 tests/interp/progs/math_builtins_fenv_order.c 00091b3b062f7072012dcb916e4eb81ffd234ffa3a72eed5575274f91a5869e3 host
 tests/interp/progs/matrix.c 106a02e3b86ab2861c34aa547a0f5326f327ae595b92ad5f00f26bc8e8501775 host
 tests/interp/progs/minimal_math.c 2a79a6445100a13880ddac610169975b5278a4d736f8b7283ddc5f446077ea47 host
+tests/interp/progs/mode_atomic.c 351f787ab2be702a43e85bb1bf0037a0249f3fa371eed056718b6d6fe6b1e5c8 host
 tests/interp/progs/mode_param.c 5dd3fb43b16fb6107644a2a2f93efd0b129782c71532d865a0c3bb7ffcea6e1f host
 tests/interp/progs/mode_type_name.c a5ce51c722fb09b4b4c6ad3444f1e49c3c436cbf41a0c085281606b59d50344d host
+tests/interp/progs/mode_type_name_placement.c d31d8adcf0de9d41cf501f40440f0968b33f85c55237af7d3a89714285e42ebe host
 tests/interp/progs/nan_bytes.c 95161614d7a30a3361fdab090905198ab4b416bf0cb851cb06f7339bd651f3c3 host
 tests/interp/progs/nan_copies.c da8165235c81f06ffa9fad5459948ed3eb0cc1c93222003dac87c7f42d11ac51 host
 tests/interp/progs/nan_printf.c d82c53e7c0150f420cfe578b519a1e0a80a004972209fce9b3741a3e995758c4 host
