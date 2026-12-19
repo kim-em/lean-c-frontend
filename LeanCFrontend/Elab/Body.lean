@@ -1085,6 +1085,8 @@ partial def implicitDeclaration (pos : SrcPos) (tok : Nat) (n : String)
     { name := n, symbol := n, type := ft, linkage := .external, definition := .none,
       isInline := false, noreturn := false, loc := pos, declLocs := #[dl] }
   modify fun s => { s with functions := s.functions.push fd }
+  if let some aux := builtinFunAux? (← dialect) n then
+    modify fun s => { s with funAux := s.funAux.insert idx aux }
   addSymbol n (.function idx)
   bindOrdinaryAtFile n (.function idx)
   modify fun s => { s with linked := s.linked.insert n (.function idx) }
@@ -3782,8 +3784,15 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   -- `common` and `nocommon`: GCC takes the declarator's and those after
   -- it first, then those before the declarator, then the specifiers'; the
   -- first wins, and a later conflicting one is ignored with a warning.
+  let before := ((s.attrs.merge la).merge d.attrs).noreturns.size
   let a0 ← processAttrs H .decl attrs0
     { ((s.attrs.merge la).merge d.attrs) with common := d.attrs.common, modes := #[] }
+  -- The `noreturn` attributes and those conflicting with it, in the order
+  -- GCC 14 applies them (the first of conflicting ones wins): the
+  -- declarator's (`Declared.addNoreturns`), those after it, those before
+  -- it, then the specifiers' (`elabSpecs`).
+  let a0 := { a0 with noreturns := d.attrs.noreturns ++
+    a0.noreturns.extract before a0.noreturns.size ++ la.noreturns ++ s.attrs.noreturns }
   let mut common := a0.common
   for c in [la.common, s.attrs.common] do
     match common, c with
@@ -4394,7 +4403,9 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
       modifyFn fun c => { c with vmLive := live }
       let (id, _, body) ← closeScope [] body
       return .block id body
-  | .expr _ _ none => return .null
+  | .expr _ as none =>
+    checkStmtAttrArities as
+    return .null
   | .expr _ _ (some e) =>
     -- Setting a `__vla_bound` object (in the reserved name space) of the
     -- --emit=c output sets a bound.
@@ -5123,6 +5134,9 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   if !f.krDecls.isEmpty && d.krNames.isNone then
     error pos "decl.kr-declarations" "old-style parameter declarations in a prototyped definition"
   let a ← processAttrs H .decl #[] (s.attrs.merge d.attrs)
+  -- The declarator's `noreturn`-related attributes apply before the
+  -- specifiers' (as in `declOne`).
+  let a := { a with noreturns := d.attrs.noreturns ++ s.attrs.noreturns }
   -- `mode` applies to the function, as on its declarations (GCC rejects a
   -- floating mode there).
   let _ ← applyMode (.ofType (.function ft)) (declModes s.attrs d.attrs)

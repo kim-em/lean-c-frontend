@@ -313,6 +313,218 @@ def respellFun (t src : FunType) : FunType :=
     else ps
   .mk (r.withWritten src.ret.written) ps v p
 
+/-- Whether an attribute that conflicts with GNU `noreturn` applies to a
+function of type `ft` (`NoreturnRivalCond`). -/
+def rivalApplies (ft : FunType) : NoreturnRivalCond → Bool
+  | .always => true
+  | .nonVoid => !(ft.ret.ty matches .void)
+  | .pointer => (ft.ret.ty matches .pointer _)
+  | .params idx =>
+    let .mk _ ps _ _ := ft
+    (ft.ret.ty matches .pointer _) && idx.all fun
+      | some i => i ≥ 1 && i ≤ ps.length && (match ps[(i - 1).toNat]?.map (fun (q : QualType) => q.ty) with
+        | some (.int k) => k != .bool
+        | some (.enum _) => true
+        | _ => false)
+      | none => false
+  | .dealloc ps idx =>
+    (ft.ret.ty matches .pointer _) && match idx, ps with
+      | none, _ | _, none => true
+      | some none, _ => false
+      | some (some i), some ps =>
+        i ≥ 1 && i ≤ ps.length && (ps[(i - 1).toNat]?.map (fun (q : QualType) => q.ty) matches some (.pointer _))
+
+/-- A type as GCC spells it in its diagnostics, for the types of its
+built-in functions (`builtinRivalTable`): arithmetic types, and pointers
+to them and to `void`, with their qualifiers; `none` for any other. -/
+def gccTypeSpelling (t : QualType) : Option String :=
+  let q (s : String) : String :=
+    (if t.quals.const then "const " else "") ++ (if t.quals.volatile then "volatile " else "") ++ s
+  match t.ty with
+  | .void => some (q "void")
+  | .int k =>
+    let s := match k with
+      | .bool => some "_Bool" | .char => some "char" | .schar => some "signed char"
+      | .uchar => some "unsigned char" | .short => some "short int"
+      | .ushort => some "short unsigned int" | .int => some "int" | .uint => some "unsigned int"
+      | .long => some "long int" | .ulong => some "long unsigned int"
+      | .llong => some "long long int" | .ullong => some "long long unsigned int"
+      | _ => none
+    s.map q
+  | .float k => some (q (fk k))
+  | .complex k => some (q ("_Complex " ++ fk k))
+  | .pointer p =>
+    if p.ty matches .pointer _ then none
+    else (gccTypeSpelling' p).map fun s =>
+      s ++ " *" ++ (if t.quals.const then " const" else "") ++ (if t.quals.restrict then " restrict" else "")
+  | _ => none
+where
+  fk : FloatKind → String
+    | .float => "float" | .double => "double" | .longDouble => "long double"
+  /-- The pointee, which is not a pointer. -/
+  gccTypeSpelling' (p : QualType) : Option String :=
+    let q (s : String) : String :=
+      (if p.quals.const then "const " else "") ++ (if p.quals.volatile then "volatile " else "") ++ s
+    match p.ty with
+    | .void => some (q "void")
+    | .int .char => some (q "char")
+    | _ => none
+
+/-- A function type as GCC spells it (`int(int)`, `char *(const char *,
+int)`, `int(void)`, `int()`), the parameters without their own
+qualifiers, which do not take part in its type. -/
+def gccFunSpelling (ft : FunType) : Option String := do
+  let .mk r ps v proto := ft
+  let r ← gccTypeSpelling r
+  let ps ← ps.mapM fun p => gccTypeSpelling (.mk p.ty {} none)
+  let args := if !proto then "" else if ps.isEmpty && !v then "void"
+    else ", ".intercalate (ps ++ (if v then ["..."] else []))
+  return s!"{r}({args})"
+
+/-- The state of the conflict between GNU `noreturn` and GCC's built-in
+function `name` (`builtinRival?`) for its first declaration, of type
+`ft`, with the specifiers `s` and attributes `a`
+(`FunAux.noreturnFirst`, `FunAux.builtinRival`, `FunAux.builtinUnknown`).
+GCC 14 (black-box tests) applies the built-in's attributes before the
+first declaration's, whatever its type, and then keeps them only if it
+has external linkage and a type matching the built-in's: so the
+built-in's attribute comes first when that declaration has a GNU
+`noreturn` or that type, and not at all when it is `static`. GCC's
+matching is looser than type compatibility in ways not modelled (it
+accepts `long strlen(char *)`, not `strlen(void *)`); a declaration of
+another type than the built-in's leaves it unknown. -/
+def builtinFirst (name : String) (ft : FunType) (s : Specs) (a : AttrInfo) :
+    ElabM (Option (Option String) × Bool × Option String) := do
+  let some (r, ty) := builtinRival? (← dialect) name | return (none, false, none)
+  if a.noreturns.any (·.kind matches .gnu) then return (some (some r), true, none)
+  if s.storage == some .static then return (none, false, none)
+  if gccFunSpelling ft == some ty || unprototypedMatch ft ty || sameSizes ft ty then
+    return (some (some r), true, none)
+  if clearlyOther ft ty then return (none, false, none)
+  return (none, false, some r)
+where
+  /-- The class (integer, `float`, `double`, `long double`, `void`) and
+  size of an arithmetic type or `void` spelt as GCC spells it, on the
+  LP64 targets. -/
+  arith (t : String) : Option (Nat × Nat) :=
+    match t with
+    | "void" => some (0, 0) | "_Bool" => some (1, 1)
+    | "char" | "signed char" | "unsigned char" => some (1, 1)
+    | "short int" | "short unsigned int" => some (1, 2)
+    | "int" | "unsigned int" => some (1, 4)
+    | "long int" | "long unsigned int" | "long long int" | "long long unsigned int" => some (1, 8)
+    | "float" => some (2, 4) | "double" => some (3, 8) | "long double" => some (4, 16)
+    | _ => none
+  /-- Whether two spelt types certainly differ for GCC's matching of a
+  declaration with a built-in (black-box tests: an integer type of
+  another size, `_Bool` for `int`, another floating type or `void`, as in
+  `long abs(long);` or `float fabs(double);`). -/
+  differ (a b : String) : Bool :=
+    match arith a, arith b with
+    | some x, some y => x != y
+    | _, _ => false
+  /-- Whether two spelt types are the same, or integer types of the same
+size other than `_Bool`, which GCC's matching with a built-in accepts
+(black-box tests: `unsigned abs(int);`, `long labs(long long);`). -/
+  alike (a b : String) : Bool :=
+    a == b || (a != "_Bool" && b != "_Bool" && match arith a, arith b with
+      | some (1, x), some (1, y) => x == y
+      | _, _ => false)
+  /-- Whether a prototyped type `ft` matches the built-in's `ty` up to
+  `alike`. -/
+  sameSizes (ft : FunType) (ty : String) : Bool := Id.run do
+    let .mk r ps v proto := ft
+    if !proto || v then return false
+    let some open_ := ty.toList.findIdx? (· == '(') | return false
+    let bret := String.ofList (ty.toList.take open_)
+    let inner := String.ofList ((ty.toList.drop (open_ + 1)).dropLast)
+    if inner == "" then return false
+    let bps := if inner == "void" then [] else inner.splitOn ", "
+    let some ret := gccTypeSpelling r | return false
+    if !alike ret bret || ps.length != bps.length then return false
+    return (ps.zip bps).all fun (p, b) =>
+      (gccTypeSpelling (.mk p.ty {} none)).any (alike · b)
+  /-- Whether GCC 14 certainly drops the built-in's attributes for a first
+  declaration of type `ft`: a return type or parameter type that
+  certainly differs (`differ`), or another number of parameters. -/
+  clearlyOther (ft : FunType) (ty : String) : Bool := Id.run do
+    let .mk r ps v proto := ft
+    let some open_ := ty.toList.findIdx? (· == '(') | return false
+    let bret := String.ofList (ty.toList.take open_)
+    let inner := String.ofList ((ty.toList.drop (open_ + 1)).dropLast)
+    let some ret := gccTypeSpelling r | return false
+    if differ ret bret then return true
+    -- A built-in without a prototype (`isinf`) takes the promoted types
+    -- only (`int isinf(float);` drops it).
+    if proto && inner == "" then
+      return v || ps.any fun p => (gccTypeSpelling (.mk p.ty {} none)).any fun a =>
+        ["float", "_Bool", "char", "signed char", "unsigned char", "short int",
+         "short unsigned int"].contains a
+    if !proto || inner == "" then return false
+    let bps := if inner == "void" then [] else inner.splitOn ", "
+    if v || ps.length != bps.length then return true
+    return (ps.zip bps).any fun (p, b) =>
+      match gccTypeSpelling (.mk p.ty {} none) with
+      | some a => differ a b
+      | none => false
+  /-- C11 6.7.6.3p15: a function type without a prototype is compatible
+  with one with a prototype, of the same return type, whose parameter
+  types are those of the default argument promotions (GCC 14 keeps the
+  built-in's attributes then: `int abs();` in C17, `int isinf(double);`
+  for its built-in `int()`). -/
+  unprototypedMatch (ft : FunType) (ty : String) : Bool := Id.run do
+    let .mk r ps v proto := ft
+    let some open_ := ty.toList.findIdx? (· == '(') | return false
+    let bret := String.ofList (ty.toList.take open_)
+    let inner := String.ofList ((ty.toList.drop (open_ + 1)).dropLast)
+    let promoted (p : String) : Bool :=
+      !["float", "_Bool", "char", "signed char", "unsigned char", "short int",
+        "short unsigned int"].contains p
+    if gccTypeSpelling r != some bret then return false
+    if !proto then
+      return inner == "void" || inner == "" || (inner.splitOn ", ").all promoted
+    if inner != "" || v then return false
+    return ps.all fun p => (gccTypeSpelling (.mk p.ty {} none)).any promoted
+
+/-- Whether a function is `noreturn` after a declaration of type `ft` with
+the specifiers `s` and the attributes `a` (`AttrInfo.noreturns`, in the
+order GCC applies them), and which of GNU `noreturn` and the attributes
+conflicting with it now applies first (`FunAux.noreturnFirst`, `first`
+before the declaration). GCC 14 (black-box tests, with
+`__builtin_has_attribute` and the behaviour at `-O0` and `-O2`) applies
+the first of them, over all the declarations, and ignores, with a
+warning, a GNU `noreturn` after a conflicting attribute that applied, and
+a conflicting attribute after `noreturn` (`pure`, `const`,
+`returns_twice`, `warn_unused_result`, `malloc`, `alloc_size` and
+`alloc_align`; each applies only where `rivalApplies`). `_Noreturn`,
+`[[noreturn]]` and `[[_Noreturn]]` always apply (docs/AST.md,
+*Attributes*; #379). -/
+def resolveNoreturn (name : String) (ft : FunType) (s : Specs) (a : AttrInfo)
+    (first : Option (Option String)) (builtin : Bool) (unknown : Option String) :
+    ElabM (Bool × Option (Option String)) := do
+  let mut first := first
+  let mut std := s.noreturn
+  for x in a.noreturns do
+    match x.kind with
+    | .std _ => std := true
+    | .gnu =>
+      match first with
+      | none =>
+        if let some r := unknown then
+          fail x.pos "unsupported.attribute"
+            s!"'noreturn' on '{name}', which GCC declares as a built-in function with attribute '{r}', first declared here with another type than the built-in's, is not supported"
+        first := some none
+      | some (some r) =>
+        if builtin then
+          warn x.pos "attr.ignored"
+            s!"ignoring attribute 'noreturn' in declaration of a built-in function '{name}' because it conflicts with attribute '{r}'"
+        else
+          warn x.pos "attr.ignored" s!"ignoring attribute 'noreturn' because it conflicts with attribute '{r}'"
+      | some none => pure ()
+    | .rival r cond =>
+      if first.isNone && rivalApplies ft cond then first := some (some r)
+  return (std || first == some none, first)
+
 /-- Declare or redeclare a function. Returns its index. `written` is the
 typedef name the declarator is, for a function declared through a typedef
 of function type (`F f;`). -/
@@ -349,7 +561,6 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
   if let some bp := st.builtinProtos[name]? then
     if !compatibleFun st bp ft then
       fail pos "decl.conflicting-types" s!"conflicting types for '{name}', whose builtin '__builtin_{name}' has another type"
-  let noreturn := s.noreturn || a.noreturn
   -- With `gnu_inline`, `extern inline` gives an inline definition only and
   -- plain `inline` an external definition (GCC manual, "Common Function
   -- Attributes").
@@ -378,6 +589,8 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
       if ft.prototyped && !protoMatchesKr st ft promoted then
         fail pos "decl.conflicting-types" s!"prototype for '{name}' does not match its old-style definition"
     let aux := st.funAux[idx]?.getD {}
+    let (noreturn, noreturnFirst) ←
+      resolveNoreturn name ft s a aux.noreturnFirst aux.builtinRival aux.builtinUnknown
     -- GCC requires the `inline` declarations to agree on `gnu_inline`.
     if s.isInline then
       if let some g := aux.gnuInline then
@@ -432,7 +645,8 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
         defined := aux.defined || isDefinition,
         gnuDef := if replacesInlineOnly then gnuDef else gnuDef <|> aux.gnuDef,
         gnuInline := aux.gnuInline <|> (if s.isInline then some a.gnuInline else none),
-        asmLabeled := aux.asmLabeled || asmLabel.isSome }
+        asmLabeled := aux.asmLabeled || asmLabel.isSome, noreturnFirst,
+        builtinRival := aux.builtinRival, builtinUnknown := aux.builtinUnknown }
     modify fun st =>
       { st with functions := st.functions.set! idx f', funAux := st.funAux.insert idx aux',
                 redeclarations := st.redeclarations + 1 }
@@ -453,6 +667,8 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
       if !(b matches .function _) then
         fail pos "decl.redeclared" s!"'{name}' redeclared as a different kind of symbol"
     let linkage : Linkage := if s.storage == some .static then .internal else .external
+    let (first0, builtinRival, builtinUnknown) ← builtinFirst name ft s a
+    let (noreturn, noreturnFirst) ← resolveNoreturn name ft s a first0 builtinRival builtinUnknown
     let f : FunctionDecl :=
       { name, symbol := asmLabel.getD name, type := ft, linkage, definition := .none,
         isInline := s.isInline, noreturn, alwaysInline := a.alwaysInline, noinline := a.noinline,
@@ -461,7 +677,7 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
     let aux : FunAux :=
       { externOrNonInline, defined := isDefinition, gnuDef,
         gnuInline := if s.isInline then some a.gnuInline else none,
-        asmLabeled := asmLabel.isSome }
+        asmLabeled := asmLabel.isSome, noreturnFirst, builtinRival, builtinUnknown }
     modify fun st =>
       { st with
         functions := st.functions.push f,

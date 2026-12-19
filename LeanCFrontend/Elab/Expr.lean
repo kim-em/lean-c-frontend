@@ -159,6 +159,8 @@ def externFunction (name what : String) (ft : FunType) (pos : SrcPos)
           { name, symbol := name, type := ft, linkage := .external, definition := .none,
             isInline := false, noreturn := false, loc := pos }
         modify fun s => { s with functions := s.functions.push fd }
+        if let some aux := builtinFunAux? (← dialect) name then
+          modify fun s => { s with funAux := s.funAux.insert idx aux }
         addSymbol name (.function idx)
         pure idx
   if byName then modify fun s => { s with builtinProtos := s.builtinProtos.insert name ft }

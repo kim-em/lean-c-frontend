@@ -1280,5 +1280,31 @@ cmp -s ctl-a.txt ctl-b.txt || { ok=0; echo "--emit=decls differs after the round
 if [ $ok = 1 ]; then pass=$((pass+1))
 else fail=1; echo "FAIL pragma U+0001 with generated type names"; cat -v err.txt; fi
 
+# The noreturn GCC applies (#379): in each file of tests/cli/noreturn, the
+# functions nr_* and those its `noreturn:` line names are noreturn in the
+# summary, and nr_* and those its `returning:` line names are not; GCC
+# agrees (`__builtin_has_attribute`).
+for nf in "$ROOT"/tests/cli/noreturn/*.c; do
+  std=$(sed -n '1s|.*-std=\([a-z0-9]*\).*|\1|p' "$nf")
+  ok=1; : > err.txt
+  "$BIN" -std="$std" -w --emit=summary "$nf" > nr-out.txt 2>> err.txt || ok=0
+  nrs="$(grep -oE '\bnr_[a-z0-9_]+\b' "$nf" | sort -u) $(sed -n 's|^/\* noreturn:\(.*\)\*/$|\1|p' "$nf")"
+  rts="$(grep -oE '\brt_[a-z0-9_]+\b' "$nf" | sort -u) $(sed -n 's|^/\* returning:\(.*\)\*/$|\1|p' "$nf")"
+  cp "$nf" nr-gcc.c
+  for n in $nrs; do
+    grep -qE "^function $n: .*, noreturn\$" nr-out.txt || { ok=0; echo "$n is not noreturn" >> err.txt; }
+    printf '_Static_assert(__builtin_has_attribute(%s, noreturn), "%s");\n' "$n" "$n" >> nr-gcc.c
+  done
+  for n in $rts; do
+    grep -qE "^function $n: " nr-out.txt && ! grep -qE "^function $n: .*, noreturn\$" nr-out.txt \
+      || { ok=0; echo "$n is noreturn, or not declared" >> err.txt; }
+    printf '_Static_assert(!__builtin_has_attribute(%s, noreturn), "%s");\n' "$n" "$n" >> nr-gcc.c
+  done
+  gstd=$std; case $std in c23) gstd=c2x ;; gnu23) gstd=gnu2x ;; esac
+  "${GCC:-gcc}" -std="$gstd" -w -fsyntax-only nr-gcc.c 2>> err.txt || { ok=0; echo "GCC disagrees" >> err.txt; }
+  if [ $ok = 1 ]; then pass=$((pass+1))
+  else fail=1; echo "FAIL noreturn $(basename "$nf")"; cat err.txt; fi
+done
+
 echo "$pass CLI checks passed"
 exit $fail

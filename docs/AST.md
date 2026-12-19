@@ -3694,6 +3694,73 @@ These attributes are honoured:
 - `transparent_union`, on a union's definition or glibc's typedef of an
   untagged union (*Transparent unions*).
 
+`FunctionDecl.noreturn` records the `noreturn` that GCC 14 applies
+(black-box tests with `__builtin_has_attribute`, the warnings and the
+behaviour at `-O0` and `-O2`; #379). `_Noreturn`, `[[noreturn]]` and
+`[[_Noreturn]]` (also spelt `[[__noreturn__]]`) always apply where they
+appertain to the function. A GNU `noreturn` (`__attribute__((noreturn))`,
+`[[gnu::noreturn]]`) conflicts with `pure`, `const`, `returns_twice`,
+`warn_unused_result`, `malloc`, `alloc_size` and `alloc_align`: of these
+attributes and `noreturn`, the first one that applies to the function,
+over all its declarations, wins, and GCC ignores the other with a warning
+(`attr.ignored`: "ignoring attribute 'noreturn' because it conflicts with
+attribute 'pure'"). Each conflicting attribute applies only where GCC
+does not ignore it: `warn_unused_result` not on a function returning
+`void`, `malloc`, `alloc_size` and `alloc_align` only on one returning a
+pointer, and `alloc_size` and `alloc_align` only when each argument is an
+integer constant that is the position of a parameter of an integer type
+other than `_Bool`; a `malloc` deallocator's position argument must be
+that of a pointer parameter of the deallocator. Within one declaration
+GCC applies the attributes in this order: the C23 attributes after the
+declared name; those of the declarator, from its outermost part to its
+innermost; those after the declarator; those before a declarator other
+than the first; the GNU ones among the declaration specifiers, from the
+last run of consecutive attributes to the first; and last the C23
+attributes at the start of the declaration (so `[[gnu::pure]]
+__attribute__((noreturn)) int f(void);` is `noreturn`). A GNU attribute
+of the declarator appertains to a type, which GCC ignores `noreturn` and
+the conflicting attributes on (with the warning "'noreturn' attribute
+does not apply to types"), when the declarator it precedes, inside any
+parentheses, derives a pointer: `int (__attribute__((noreturn)) *f(void));`
+and `int *__attribute__((noreturn)) *f(void);` are not `noreturn`, but
+`int *__attribute__((noreturn)) f(void);` and `int
+(*__attribute__((noreturn)) f(void));` are. A C23 attribute after a
+pointer, the parameters, the brackets of an array or a type specifier
+appertains to a type (`int f(void) [[gnu::noreturn]];` is not
+`noreturn`; `[[noreturn]]` there gets "'noreturn' attribute ignored").
+GCC's built-in functions carry their own attributes, before any
+declaration's: the 464 functions of `Elab/BuiltinRivals.lean` (in the
+GNU dialects; fewer in the ISO ones, `strdup` from C23 only), found by
+black-box tests of GCC 14 with `scripts/probe-builtin-rivals.sh`, which
+regenerates the table, have one that conflicts with `noreturn` (`abs` is
+`const`, `strlen` `pure`, `calloc` `malloc`), so `__attribute__((noreturn))
+int abs(int);` is not `noreturn` ("ignoring attribute 'noreturn' in
+declaration of a built-in function 'abs' because it conflicts with
+attribute 'const'"). As in GCC, the built-in's attribute applies to the
+first declaration of the name whatever its type, and stays for the later
+ones if that declaration has external linkage and the built-in's type (or
+one GCC matches with it: an integer type of the same size, a declaration
+without a prototype compatible with it); after a `static` first
+declaration, or one of a certainly different type (another number of
+parameters, an arithmetic type of another size or kind), a later
+`noreturn` applies. For a first declaration of another type that GCC's
+matching may or may not accept (other pointer types, enumerations,
+`_Float128` and the like), a later GNU `noreturn` is rejected
+(`unsupported.attribute`). (The frontend has no `-fno-builtin` or
+`-ffreestanding`, under which GCC has no such built-in functions; it
+behaves as GCC does without them.)
+
+The numbers of arguments of the GNU attributes GCC knows on every target
+are checked as GCC 14 checks them, wherever the attribute is
+(`gnuAttrArities` in `Elab/Types.lean`; #376): `noreturn(1)` and
+`format(printf, 1)` are rejected (`attr.bad-argument`, "wrong number of
+arguments specified for 'noreturn' attribute"), also spelt `__noreturn__`
+and `[[gnu::noreturn]]`. In C23 syntax GCC also rejects parentheses around
+nothing (`[[gnu::aligned()]]`) and any for an attribute that takes no
+arguments (`[[gnu::noreturn()]]`), and so arguments to `[[noreturn]]`,
+`[[_Noreturn]]`, `[[maybe_unused]]` and `[[fallthrough]]`, and anything
+but one string literal to `[[deprecated]]` and `[[nodiscard]]`.
+
 Attributes that change the ABI, the type system or the program's behaviour
 are rejected with `unsupported.attribute`. This includes `vector_size`,
 `ms_abi`, `regparm`, `cleanup`, `constructor`,

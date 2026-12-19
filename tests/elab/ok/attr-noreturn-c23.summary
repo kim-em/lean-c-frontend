@@ -1,0 +1,4 @@
+function nr_spelled: void (void), external linkage, no definition, noreturn
+function nr_spelled2: void (void), external linkage, no definition, noreturn
+function nr_name: int (void), external linkage, no definition, noreturn
+function nr_name2: int (void), external linkage, no definition, noreturn

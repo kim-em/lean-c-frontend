@@ -14,6 +14,7 @@ import LeanCFrontend.TypedSource.ToAst
 import LeanCFrontend.TypedSource.Traverse
 import LeanCFrontend.TypedSource.MapIds
 import LeanCFrontend.TypedSource.StaticData
+import LeanCFrontend.Elab.BuiltinRivals
 
 /-!
 # The elaboration monad
@@ -279,7 +280,42 @@ structure FunAux where
   /-- Whether some declaration gave it an assembler name, even one equal to
   its C name. -/
   asmLabeled : Bool := false
+  /-- Of GNU `noreturn` and the attributes that conflict with it, the
+  first that applied to it, over its declarations so far: `some none`
+  for `noreturn`, `some (some NAME)` for the conflicting `NAME`. GCC
+  ignores the others (`Elab/Declare.lean`, `resolveNoreturn`). -/
+  noreturnFirst : Option (Option String) := none
+  /-- Whether that first is the attribute of GCC's built-in function of
+  the name (`builtinRival?`), which applies before any declaration's. -/
+  builtinRival : Bool := false
+  /-- The attribute of GCC's built-in function of the name, when its first
+  declaration has another type than GCC's spelling of the built-in's
+  (`gccFunSpelling`), and no GNU `noreturn`: whether GCC then keeps the
+  built-in's attributes depends on rules of its own for such types, which
+  are not modelled, so a later GNU `noreturn` is not supported. -/
+  builtinUnknown : Option String := none
   deriving Inhabited
+
+/-- `builtinRivalTable` by name. -/
+def builtinRivalMap : Std.HashMap String (String × String × Option Standard) :=
+  builtinRivalTable.foldl (fun m (n, a, t, d) => m.insert n (a, t, d)) {}
+
+/-- The attribute conflicting with GNU `noreturn` that GCC 14's built-in
+function `name` has in dialect `d`, and the built-in's type as GCC spells
+it (`builtinRivalTable`). -/
+def builtinRival? (d : Dialect) (name : String) : Option (String × String) :=
+  match builtinRivalMap[name]? with
+  | some (a, t, iso) =>
+    if d.gnu || iso.any (fun s => compare s d.std != .gt) then some (a, t) else none
+  | none => none
+
+/-- The record of a function `name` that the frontend declares itself, as
+GCC's built-in function of the name, when that has an attribute
+conflicting with GNU `noreturn` (`builtinRival?`): an implicit declaration
+(`-fpermissive`), or the declaration of a library function that a builtin
+calls (`externFunction`). GCC keeps the built-in's attributes then. -/
+def builtinFunAux? (d : Dialect) (name : String) : Option FunAux :=
+  (builtinRival? d name).map fun (r, _) => { noreturnFirst := some (some r), builtinRival := true }
 
 /-- The parameters of a prototype (C11 6.2.1p4, function prototype scope)
 being elaborated, for `LocalVar.notRegisterable`: the names of those
