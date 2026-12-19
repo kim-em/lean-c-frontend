@@ -702,12 +702,21 @@ Each `GlobalVar` records:
   made before it too. Several C names may share a symbol through labels
   (glibc's `__REDIRECT`). Each C identifier with linkage is one entity,
   with its own declarations, type, label and attributes, as in GCC (#153,
-  decision 39). `globals` has one entry per symbol: the entity that defines
+  decision 39): every declaration of the identifier with external linkage
+  is of it (C11 6.2.2p2), a block-scope `extern` one included when a local
+  declaration hides the file-scope one (6.2.2p4, #363). `globals` has one entry per symbol: the entity that defines
   it, or else the first declared. The others are in `sharedGlobals`, each
   with that entry's `symbol` (so a consumer finds the entry by the symbol),
   status `declaration`, no initialiser, and its own `attrs`; its name is
   not that of an entry of `globals` with linkage or of `functions`
-  (`WellTyped` requires all of this, `sharedGlobalOK`). A reference
+  (`WellTyped` requires all of this, `sharedGlobalOK`). A reference has
+  the type the identifier has where it is made (C11 6.2.7p4): the
+  composite of the types of the declarations of the chain visible there
+  (each the composite with the visible prior one's, if that has linkage,
+  else its own), compatible with the entity's `type`, the composite of all
+  its declarations. So a block-scope `extern int a[4];` completes `a` in
+  its block only, and one whose prior declaration a local hides has its
+  own type (#363, #369). A reference
   records the C identifier it was made through: `var (global s none)`
   through the entry's own name, and `var (global s (some n))` through the
   other name `n`, with the type it was made with, compatible with `n`'s

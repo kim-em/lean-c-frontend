@@ -27,6 +27,14 @@ for m in int addr size string string-addend string-end; do
     echo "FAIL mutation '$m' was not detected"; fail=1
   else echo "ok mutation '$m' detected"; fi
 done
+# The address of a file-scope object taken for that of a block-scope
+# static of its name (#363): detected as that address.
+out=$(CFRONTEND_MUTATE=static-target python3 "$DIR/crosscheck.py" "$BIN" gnu17 "$DIR/static-shadow.c")
+if [ $? = 1 ] && printf '%s\n' "$out" | grep -qE ': address x\.[0-9]+\+0, GCC x\+0$'; then
+  echo "ok mutation 'static-target' detected"
+else
+  echo "FAIL mutation 'static-target' was not detected as expected:"; printf '%s\n' "$out" | head -5 | sed 's/^/  /'; fail=1
+fi
 # Each common-symbol mutation must be detected as the mismatch it makes,
 # for the object it changed (crosscheck.py prints `mutated NAME`), with
 # the corpus exemptions too.
