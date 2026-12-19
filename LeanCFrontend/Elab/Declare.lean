@@ -159,13 +159,15 @@ def completeArrayTo (t : QualType) (n : Nat) (pos : SrcPos) : ElabM QualType := 
   return .mk (.array e (.fixed n)) t.quals t.written
 
 /-- The type an array of unknown size `t` is typed against when a braced
-list completes it (C11 6.7.9p22): one long enough for any initialiser, so
+list completes it (C11 6.7.9p22): one long enough for any initialiser
+(longer than any designator the target's objects allow, so that a length
+too large is `decl.array-too-large` once it is known), so
 that the list is typed once, in source order, the length being that of
 the result (`ITree.arrayLength`). `none` for any other type or
 initialiser. -/
 def unboundedFor? (t : QualType) (init : Initializer) : Option QualType :=
   match t.ty, init with
-  | .array e .incomplete, .list .. => some (.mk (.array e (.fixed (2 ^ 62))) t.quals none)
+  | .array e .incomplete, .list .. => some (.mk (.array e (.fixed (2 ^ 64))) t.quals none)
   | _, _ => none
 
 /-- The type an object definition has once its initialiser completes an

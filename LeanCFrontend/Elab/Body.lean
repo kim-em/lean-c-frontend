@@ -2745,7 +2745,11 @@ partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array Init
   let t := t0
   if t.ty.isFunction || t.ty.isVoid then
     fail pos "expr.compound-literal-type" "compound literal of function or void type"
-  let some lay ← qualLayoutOf? (unbounded.getD t)
+  -- (An array of unknown size has its element's alignment.)
+  let probe := match t.ty, unbounded with
+    | .array e _, some _ => QualType.mk (.array e (.fixed 1)) t.quals none
+    | _, _ => t
+  let some lay ← qualLayoutOf? probe
     | fail pos "expr.compound-literal-type" "compound literal has an incomplete type"
   match ← getFn with
   | some _ =>
