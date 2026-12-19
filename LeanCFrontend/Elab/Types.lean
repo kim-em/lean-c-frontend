@@ -2120,6 +2120,8 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
     | _ => pure ()
     let ret := t.unqual.withWritten t.written
     let (ft, infos, kr, scope) ← funParams H ret ps pos
+    if t.quals.align > 0 then
+      modify fun s => { s with alignedResults := s.alignedResults.push (ft, t.quals.align) }
     -- C11 6.7.6.3p3: an identifier list only in the declarator of a
     -- function definition, so never in a nested function declarator.
     if let some ns := kr then

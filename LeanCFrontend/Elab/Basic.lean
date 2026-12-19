@@ -488,6 +488,12 @@ structure State where
   `__builtin_va_arg_pack_len`, with the first use: each must end up an
   inline definition only (`finish`). -/
   vaArgPackUses : Array (String × String × SrcPos) := #[]
+  /-- The function types declared with a result of an aligned type (`L f
+  (void)` for `typedef long L __attribute__((aligned(16)))`), with that
+  alignment, which the function type does not keep (its result type is
+  unqualified) and GCC gives the value of a call (`__alignof__ (f ())`,
+  `Elab/Alignof.lean`). -/
+  alignedResults : Array (Ast.FunType × Nat) := #[]
   /-- Files that the preprocessor marked as system headers; warnings in
   them are not reported. -/
   systemFiles : Std.HashSet String := {}

@@ -587,6 +587,28 @@ Not yet complete, and what remains for each:
   `tests/interp/progs/alloca*.c`, `tests/interp/ub/alloca_*.c`,
   `tests/elab/ok/alloca*.c`, `tests/elab/fail/alloca-*.c`,
   `tests/profile/fail/alloca*.c` and `tests/profile/ok/alloca.c`.
+- GNU `__alignof__` of an expression as GCC 14 folds it (#356): the
+  alignment of the object or member it designates, also through the
+  indirections GCC folds (`*&x`, `(&x)[0]`, `*(&x + 1 - 1)`, `*&s.m`),
+  with the object's redeclarations, assembler names, system-header and
+  block-scope declarations as for `x` itself; an indirection that does
+  not fold gives the larger of its type's alignment and that of the
+  pointer its operand converts (`*(char *)p` is 8 for `long *p`); GCC's
+  function alignment, 4 on AArch64, for function types and designators;
+  and of an rvalue, the alignment of an aligned type GCC gives it (`(0,
+  t)`, `-t`, `t = 1`, `t++` are 16 for `L16 t` of an aligned typedef
+  `L16`). Where GCC's folding depends on what the AST does not record (the
+  typedef names of a cast to the object's own type, `*(long *)&x`) or the
+  frontend does not follow (offsets that are not constants, constant
+  offsets on either side of a conversion; whether GCC gives an
+  arithmetic or conditional expression an operand's aligned type, or a
+  call the aligned result type of a function compatible with its own),
+  and the readings differ, the query is rejected, `unsupported.alignof-expr` (class `alignof-expr`,
+  also in `--reject=all`, `profile.alignof-expr`). Documented in
+  `docs/AST.md`, *Operators* (`alignofType`), and `docs/INTERFACE.md`,
+  *Elaboration profiles*; tests in `tests/elab/ok/alignof-object.c`,
+  `tests/elab/fail/alignof-expr-*.c`, `tests/interp/progs/alignof_object.c`
+  and `tests/profile/fail/alignof-expr.c`.
 - GNU compatibility (#45):
   - `aligned` on a typedef of any complete type, and at a pointer
     declarator, as in GCC: the type keeps its size and gets the alignment
@@ -841,6 +863,23 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **`__alignof__` of an expression follows GCC 14 further** (#356; a change of
+  meaning in place in AST version 1, from the commit that makes it;
+  docs/AST.md, *Operators*, `alignofType`). The value of `__alignof__ e`,
+  an `intConst` when it is not the alignment of `e`'s type, now looks
+  through the indirections GCC folds: `__alignof__(*&a)` for `extern long
+  a __attribute__((aligned(4)))` is 4, as `__alignof__(a)` is (it was 8),
+  and through casts and pointer additions GCC strips (`*(char *)p` is 8
+  for `long *p`; it was 1). Function types and designators have GCC's
+  function alignment, 4 on AArch64 (`Target.functionAlign`; it was 1), in
+  `alignofType` nodes too, and the checker's `alignofValue` agrees. An
+  rvalue has the alignment of an aligned type GCC gives its value: `(0,
+  t)`, `-t`, `t = 1` and `t++` are 16 for `L16 t`, with `typedef long L16
+  __attribute__((aligned(16)))` (they were 8). A
+  query whose value depends on GCC's folding in ways the AST does not
+  record is rejected, `unsupported.alignof-expr`, and the new profile
+  class `alignof-expr` (in `--reject=all`) gives those
+  `profile.alignof-expr`; it rejects nothing else.
 - **`FunctionDecl.noreturn` is the `noreturn` GCC applies** (#379; a
   change of meaning in place in AST version 1, from the commit that makes
   it; docs/AST.md, *Attributes*). It used to be set by every `_Noreturn`,

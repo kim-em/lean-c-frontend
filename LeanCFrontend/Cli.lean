@@ -161,7 +161,8 @@ options:
   --reject=CLASS,...      the elaboration profile: reject these feature classes
                           (stmt-expr, switch, vla, atomics, thread-local, complex,
                           int128, long-double, bitint, memcpy, annex-f,
-                          nested-tag-body, array-self-init, alloca, or all)
+                          nested-tag-body, array-self-init, alloca, alignof-expr,
+                          or all)
                           with profile.CLASS errors, and set their macros
                           (docs/INTERFACE.md, Elaboration profiles)
   --elementwise-builtins  accept Clang's __builtin_elementwise_{minimum,maximum,

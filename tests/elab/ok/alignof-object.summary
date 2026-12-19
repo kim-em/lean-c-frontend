@@ -1,0 +1,53 @@
+composite #1 struct S: size 32, align 8
+  c: char at byte 0
+  m: long at byte 8
+  arr: int [4] at byte 16
+composite #2 struct SM: size 64, align 32
+  c: char at byte 0
+  m: long at byte 32
+composite #3 struct SP: size 9, align 1, packed
+  c: char at byte 0
+  m: long at byte 1
+composite #4 struct T: size 16, align 16
+  m: L16 at byte 0
+object a4: long, external linkage, declaration, align 8
+object a16: long, external linkage, declaration, align 16
+object g32: long, external linkage, tentative definition, align 32
+object o64: L32, external linkage, tentative definition, align 64
+object pt: L16 *, external linkage, tentative definition, align 8
+object pl: long *, external linkage, tentative definition, align 8
+object cp: char *, external linkage, tentative definition, align 8
+object vp: void *, external linkage, tentative definition, align 8
+object idx: int, external linkage, tentative definition, align 4
+object s16: struct S, external linkage, tentative definition, align 16
+object sarr16: struct S [3], external linkage, tentative definition, align 16
+object sm: struct SM, external linkage, tentative definition, align 32
+object psm: struct SM *, external linkage, tentative definition, align 8
+object sp: struct SP, external linkage, tentative definition, align 1
+object arr16: long [4], external linkage, tentative definition, align 16
+object arr4: long [4], external linkage, tentative definition, align 4
+object m2: long [2][3], external linkage, tentative definition, align 32
+object __compound_literal.0: struct S, none linkage, definition, align 8
+  data: zeros 32
+object r1: long, external linkage, declaration, align 16
+object r5: long, external linkage, declaration, align 8
+object r6: long, external linkage, declaration, align 16
+object x1: long, external linkage, declaration, align 16, symbol lcf_sym1
+object t16: L16, external linkage, tentative definition, align 16
+object s16v: S16, external linkage, tentative definition, align 16
+object i16: I16, external linkage, tentative definition, align 16
+object g8: long, external linkage, tentative definition, align 8
+object st: struct T, external linkage, tentative definition, align 16
+object sa: SA, external linkage, tentative definition, align 32
+object __compound_literal.3: L16, none linkage, definition, align 16
+  data: zeros 8
+object sl32: long, none linkage, definition, align 32, symbol sl32.4
+  data: zeros 8
+object r7: long, external linkage, declaration, align 16
+string .str.1: 4 units of char
+string .str.2: 4 units of char
+function f: int (void), external linkage, no definition
+function h: long (void), external linkage, no definition
+function g: void (int), external linkage, external definition
+  variable length arrays: vla32: long [*]
+shared object x2: long, external linkage, declaration, align 8, symbol lcf_sym1

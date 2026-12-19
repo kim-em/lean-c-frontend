@@ -119,6 +119,12 @@ inductive ProfileFeature where
   `alloca` as `__builtin_alloca`): storage that lives until the function
   returns (#365). `__has_builtin` is 0 for the three builtins. -/
   | alloca
+  /-- GNU `__alignof__` of an indirection whose value depends on how GCC
+  folds its pointer operand, or of an expression whose value depends on
+  whether GCC gives it an aligned type, in ways the frontend does not
+  follow (#356): always rejected, with `unsupported.alignof-expr` (docs/AST.md,
+  *Operators*, `alignofType`). -/
+  | alignofExpr
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 namespace ProfileFeature
@@ -127,7 +133,8 @@ namespace ProfileFeature
 def all : Array ProfileFeature :=
   #[.stmtExpr, .unstructuredSwitch, .vla, .atomics, .threadLocal, .complex, .int128, .longDouble,
     .bitInt, .memcpyNonConstant, .asmLabel, .registerVariable, .nonscalarCast, .bitFieldType,
-    .modeAttr, .machineConstraint, .libcBuiltin, .annexF, .nestedTagBody, .arraySelfInit, .alloca]
+    .modeAttr, .machineConstraint, .libcBuiltin, .annexF, .nestedTagBody, .arraySelfInit, .alloca,
+    .alignofExpr]
 
 /-- The class's name: in `--reject=`, in the JSON form of an environment,
 and in its diagnostic's identifier (`profile.NAME`). -/
@@ -153,6 +160,7 @@ def name : ProfileFeature → String
   | .nestedTagBody => "nested-tag-body"
   | .arraySelfInit => "array-self-init"
   | .alloca => "alloca"
+  | .alignofExpr => "alignof-expr"
 
 instance : ToString ProfileFeature := ⟨name⟩
 
@@ -184,6 +192,7 @@ def description : ProfileFeature → String
   | .nestedTagBody => "structure, union and enumeration bodies in nested positions"
   | .arraySelfInit => "nothing (formerly arrays of inferred length whose initializer names the array)"
   | .alloca => "__builtin_alloca and its variants"
+  | .alignofExpr => "__alignof__ whose value depends on how GCC folds or types its operand"
 
 end ProfileFeature
 
