@@ -44,6 +44,8 @@
 # recorded by scope-order-347 at 37db09c2 (#347 review): new tests
 # #367, branch fold-cond-367 binary at a1adf9a3: a static conditional with a constant condition keeps it (a pointer condition as its pointer constant, an arithmetic one as intConst 1 or 0, where the selected arm alone was kept), with the condition's types in the type table; flat unchanged
 # #367: new tests (kept conditions of static conditionals), branch fold-cond-367 binary at a1adf9a3
+# #367 review, branch fold-cond-367 binary at 370ad44d: tests/staticdata/kept-conditions.c extended (integers computed from addresses keep the pointer conditions of the address written back)
+# #367 review: new tests (nested and late weak conditions, nullptr_t operands), branch fold-cond-367 binary at 370ad44d
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 65c8d7b6533e90406885723f346ce41f1f5c9797044d6806b2b8f06215b0b418
@@ -1002,6 +1004,7 @@ tests/emitc/progs/block_statics.c 2a565bef1d1829caf139fd23897dcf46cd28f670b2607e
 tests/emitc/progs/builtins.c 397f225624875a343e7df8e20139c3cc3667f137ced3b172c893f5535539cc54 host
 tests/emitc/progs/c23_constexpr_ptr.c 15f9f8e241be3eb90e070c4a4529261737c3d11759778225a539e1c2007b90f1 host
 tests/emitc/progs/c23_features.c 55cdae7b949536362a497ebb6afdc61d51a85c50d269f80faea282a85b9187b1 host
+tests/emitc/progs/c23_kept_nullptr_conditions.c fe8d5f6a50ec45a8d44dbc118cdaf60060b5daab5455449ac5c1fe316e21e0be host
 tests/emitc/progs/c23_varargs.c 79a0dd6d1994db6384a4553a477ad2389e915543e06cc9eeb220e2f87afb3e11 host
 tests/emitc/progs/c99_zero_statics.c 6f0825dc64e195315ba169c269143b05c0db27adecce83d4505164fc4aafd41f host
 tests/emitc/progs/char_ops.c 371e3e7a9d64a9c46355404667287e25720631ca9abc0fb9ddf21bd9a6dac678 host
@@ -1065,6 +1068,7 @@ tests/emitc/progs/source_facts.c bba4f8eb1397c80520db916669b551b2137ccc71f0a377a
 tests/emitc/progs/static_addr.c 987ec2b1f9501e4c39488cb501123d89052350d33b3f3c3ec2a850f6eb2246d6 host
 tests/emitc/progs/static_data.c e04e56d3fea849c85649fe53a740d43674d9be3ff8955ba921c8692c783002b0 host
 tests/emitc/progs/static_kept_conditions.c 3182feeb2b3607756732cddd89313b92f1044f36218a8fc92e4549647f544eaa host
+tests/emitc/progs/static_kept_conditions_weak.c 6d42b64c1702b6c810e77971f4cf373f7a211f8384fba216341dbcd37cfe1348 host
 tests/emitc/progs/stmt_expr.c 9cc4194d4a0562aa0e72550c77363c5206442e99374ad0789a9799b080f7711b host
 tests/emitc/progs/stmt_expr_void_vla.c ffde380ed5076632f880805ff17afd482d86aa8f1dc03a3c1f0439116cd65204 host
 tests/emitc/progs/strict_type_queries.c 521db0a6e934396bc3c21b38fb33b4c25aae49d846fd53c93e2e6efa8b228d95 host
@@ -1796,7 +1800,7 @@ tests/staticdata/flexible-init.c 5e33e20a51d6ed6ff381a538f03c44e9de62e607afdba2b
 tests/staticdata/float-casts.c 61bdb2b0fcde7ca7c2cc6d3fec2fccf76e39777e167578b2fc3062f3b888b5fe
 tests/staticdata/gnu.c c9eda91267c8893c71e8488d5177ab67f4614351264a3940ffe5835f21e37aff
 tests/staticdata/int128.c 609cd5a645c6dcc745956f64d8eb3d2e799c5867bbc96a2311ee69263a63a5c7
-tests/staticdata/kept-conditions.c 602ad53b246297ed9bb7172d4103448f6cf52539c01e92eea8bf106cbc6b1878
+tests/staticdata/kept-conditions.c 25b86224745ef13ef37e4a8ddd3a8c0bd40cbca230b658d7de3ab817d078d679
 tests/staticdata/long-double.c 1725ed84bf28d5597ab6526446138ec58b65802c02f7a8e7e3aa359eeddd73e4 host
 tests/staticdata/math.c 4720f52627825d469cf9d8c8b6067239b44f188cd05b4658f545da3f3035cfc3 host
 tests/staticdata/pointer-truth.c 0bed7909a66aabb27f16ce5130dbbac9a6d6c612b57ba4a11bdca16c300b1ebd
