@@ -288,33 +288,54 @@ variable (here : CType → Bool) (children : CType → List CType)
 /-- The `DagProp` of these fields. -/
 local notation "D₀" => DagProp.mk here children children_lt cheap leaf leaf_children chain chainChild chain_spec
 
+/-- `Memo.lookup2` for `D₀`, whose fallback (which the walk never takes)
+decides `D.holds` for a `D` equal to `D₀` passed in: the walk specialised
+for `D₀`'s fields would otherwise build `D₀` (a closure for each field that
+depends on the walk's arguments, and the structure) at every step, only to
+drop it (allocations per node walked, most of block-chain-params' check). -/
+@[inline] def lookupF (D : DagProp) (hD : D = D₀) (M G : Memo D₀) (c : CType) : Bool :=
+  if leaf c then here c
+  else withPtrAddr c (fun u => Memo.get2 (D := D) (hD ▸ M) (hD ▸ G) (key u) c)
+    fun _ _ => by rw [Memo.get2_eq, Memo.get2_eq]
+
+theorem lookupF_eq (D : DagProp) (hD : D = D₀) (M G : Memo D₀) (c : CType) :
+    lookupF here children children_lt cheap leaf leaf_children chain chainChild chain_spec D hD M G c =
+      (D₀).holds c := by
+  subst hD
+  exact M.lookup2_eq G c
+
 /-- The walk, with an explicit stack: at `enter d`, a node in the memo `M`,
 or in the memo `G`, which the walk only reads, is skipped, and otherwise its
 children are entered before its exit; at `exit d`, its children are in one
 of the memos, and `d` is decided from them and added to `M`. A `chain`
 node's one component is entered, and its result read, directly, without
-the list of its children. -/
-@[specialize] def walkF (c : CType) (M G : Memo D₀) : List Item → Res D₀ c
-  | [] => ⟨(Memo.lookup2 (D := D₀) M G c, Squash.mk M), M.lookup2_eq G c⟩
+the list of its children. `D` is `D₀`, passed as it is, for the lookups'
+fallback (`lookupF`). -/
+@[specialize] def walkF (D : DagProp) (hD : D = D₀) (c : CType) (M G : Memo D₀) :
+    List Item → Res D₀ c
+  | [] => ⟨(lookupF here children children_lt cheap leaf leaf_children chain chainChild chain_spec
+      D hD M G c, Squash.mk M), lookupF_eq _ _ _ _ _ _ _ _ _ D hD M G c⟩
   | .enter d :: S =>
-    if (D₀).leaf d then walkF c M G S
+    if (D₀).leaf d then walkF D hD c M G S
     else withPtrAddr d (fun u =>
-      if (M.1.get (key u) d).isSome || (G.1.get (key u) d).isSome then walkF c M G S
-      else if hc : (D₀).chain d then walkF c M G (.enter ((D₀).chainChild d) :: .exit d :: S)
-      else walkF c M G (pushEnters ((D₀).children d) (.exit d :: S)))
+      if (M.1.get (key u) d).isSome || (G.1.get (key u) d).isSome then walkF D hD c M G S
+      else if hc : (D₀).chain d then walkF D hD c M G (.enter ((D₀).chainChild d) :: .exit d :: S)
+      else walkF D hD c M G (pushEnters ((D₀).children d) (.exit d :: S)))
       (fun _ _ => Subsingleton.elim _ _)
   | .exit d :: S =>
-    let b := if (D₀).chain d then Memo.lookup2 (D := D₀) M G ((D₀).chainChild d)
-      else (D₀).here d && ((D₀).children d).all (Memo.lookup2 (D := D₀) M G)
+    let look := lookupF here children children_lt cheap leaf leaf_children chain chainChild chain_spec
+      D hD M G
+    let b := if (D₀).chain d then look ((D₀).chainChild d)
+      else (D₀).here d && ((D₀).children d).all look
     have hb : b = (D₀).holds d := by
-      simp only [b]
+      simp only [b, look]
       split
-      next hc => rw [M.lookup2_eq G, (D₀).chain_holds hc]
+      next hc => rw [lookupF_eq, (D₀).chain_holds hc]
       next =>
         rw [(D₀).holds_eq d]
         congr 1
-        exact List.all_congr rfl fun e => M.lookup2_eq G e
-    withPtrAddr d (fun u => walkF c (Memo.set (D := D₀) M (key u) d b hb) G S)
+        exact List.all_congr rfl fun e => lookupF_eq _ _ _ _ _ _ _ _ _ D hD M G e
+    withPtrAddr d (fun u => walkF D hD c (Memo.set (D := D₀) M (key u) d b hb) G S)
       (fun _ _ => Subsingleton.elim _ _)
 termination_by S => weightSum S
 decreasing_by
@@ -329,7 +350,8 @@ end Walk
 
 /-- `walkF`, for `D`. -/
 @[inline] def walk (D : DagProp) (c : CType) (M G : Memo D) (S : List Item) : Res D c :=
-  walkF D.here D.children D.children_lt D.cheap D.leaf D.leaf_children D.chain D.chainChild D.chain_spec c M G S
+  walkF D.here D.children D.children_lt D.cheap D.leaf D.leaf_children D.chain D.chainChild D.chain_spec D rfl
+    c M G S
 
 /-- `D.holds c`, and the memo with `c` and the nodes below it. -/
 @[inline] def query (D : DagProp) (q : Cache D) (c : CType) : Res D c :=
