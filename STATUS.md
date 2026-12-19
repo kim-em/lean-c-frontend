@@ -859,7 +859,17 @@ requirement `hardwarefloat`).
   `Init.scalar` (`--emit=typed-json`). A kept condition on the address of
   a symbol only a later declaration makes an undefined weak one is
   `intConst 1` (its truth where the initialiser was, as for `_Bool`,
-  `Elab.foldWeakInit`). `asm` immediates are unchanged (only the selected
+  `Elab.foldWeakInit`, repaired from the innermost condition out). A
+  `nullptr_t` operand of `nullToPointer` is folded as a pointer constant,
+  and one that is not constant (a `nullptr_t` object read, `(int *)n`) is
+  `intConst 0` of type `nullptr_t` (which was an internal error before, also
+  as a whole initialiser). An integer of pointer width computed from
+  addresses whose value is an address (`pointerToInt` of the address
+  written back, `Elab.addrSum`) keeps, around that address, the pointer
+  conditions it was selected through (`long a = &x ? (long)&y : (long)&z;`
+  is `pointerToInt` of `&x ? &y : (int *)0`), not its integer arithmetic.
+  `--emit=c` prints a kept condition naming a weak symbol as its truth,
+  `1` or `0`. `asm` immediates are unchanged (only the selected
   arm, as GCC places them by it). `--emit=c` prints the conditional (with
   one arm cast when both are null pointers, `(F)1 ? 0 : (F)0`). The JSON
   changes at these initialisers only (and the type table, with the

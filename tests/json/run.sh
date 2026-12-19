@@ -155,7 +155,9 @@ else bad "tests/json/init_order.c: the steps are not in initialiser-list order";
 # its condition (tests/staticdata/kept-conditions.c, #367): a pointer one
 # as the pointer constant it is (its kind, and the symbols it names), an
 # arithmetic one as an integer constant; each object's conditionals in
-# order, nested ones included.
+# order, nested ones included; an integer of pointer width computed from
+# addresses keeps the pointer conditions its address was selected through
+# (a1 to a6), and none for an arithmetic one (a7).
 if python3 -I -c '
 import json, sys
 d = json.load(open(sys.argv[1]))
@@ -186,7 +188,9 @@ want = {"p1": ["addrOf:f"], "p2": ["pointerToPointer:f"], "p3": ["intToPointer:"
         "q8": ["arrayDecay:str"], "b1": ["addrOf:f"], "b2": ["intToPointer:"], "l1": ["addrOf:obj"],
         "l2": ["intToPointer:"], "fa": ["addrOf:f", "intToPointer:", "pointerToPointer:f2"],
         "st": ["pointerToPointer:obj", "addrOf:s"], "k1": ["addrOf:f"], "k2": ["intToPointer:"],
-        "k3": ["nullToPointer:"], "k4": ["pointerToPointer:obj"]}
+        "k3": ["nullToPointer:"], "k4": ["pointerToPointer:obj"],
+        "a1": ["addrOf:obj"], "a2": ["nullToPointer:"], "a3": ["addrOf:obj"],
+        "a4": ["addrOf:obj", "addrOf:f"], "a5": ["addrOf:obj"], "a6": ["addrOf:f"]}
 sys.exit(0 if got == want else print(got) or 1)' "$WORK/staticdata-kept-conditions-gnu17.json"; then ok
 else bad "tests/staticdata/kept-conditions.c: the conditions are not kept as expected"; fi
 

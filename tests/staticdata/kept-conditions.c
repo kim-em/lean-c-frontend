@@ -40,3 +40,14 @@ F blk(int k) {
   static int *k4 = (void *)&obj ? &obj : 0;
   return k == 1 ? k1 : k == 2 ? k2 : k4 ? k3 : 0;
 }
+
+/* Integers of pointer width computed from addresses (`AddrSum`): the
+   address written back keeps the pointer conditions it was selected
+   through (an arithmetic condition is its value). */
+long a1 = &obj ? (long)&arr[1] : (long)&s;
+long a2 = (int *)0 ? (long)&obj : (long)&s.n;
+unsigned long a3 = (&obj ? (unsigned long)&arr[1] : 0) + 4;
+long a4 = (&obj ? (long)&s : 0) - (&f ? (long)&s : 0) + (long)&obj;
+int *a5 = (int *)(&obj ? (long)&arr[2] : (long)&obj);
+int *a6 = (int *)((&f ? (long)arr : 0) + 8);
+long a7 = (long)&obj ? (long)&arr[3] : 0;

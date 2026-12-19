@@ -82,8 +82,11 @@ partial def foldWeakConds (st : State) (e : Ast.Expr) : Ast.Expr :=
   let re (n : Ast.ExprNode) : Ast.Expr := .mk n e.ty e.cat e.loc
   match e.node with
   | .cond c a b =>
+    -- (Bottom up: the condition's own conditions first, so that its
+    -- address is known, `(&g ? &h : 0) ? &x : 0` with both made weak.)
+    let c := foldWeakConds st c
     let c := if c.ty.ty.isPointer && weakAddr st c then .mk (.intConst 1) (.ofType (.int .int)) .rvalue c.loc
-      else foldWeakConds st c
+      else c
     re (.cond c (foldWeakConds st a) (foldWeakConds st b))
   | .conv k x c fa => re (.conv k (foldWeakConds st x) c fa)
   | .addrOf x => re (.addrOf (foldWeakConds st x))
@@ -114,11 +117,13 @@ def foldWeakInit (st : State) (i : TypedSource.Init) : TypedSource.Init :=
     | .scalar _ v .. => v.node matches .conv .toBool .. || hasCond v
     | _ => false) false
   if !any then i else
-  i.map id id (live := true) (v := fun e p => match e.node with
+  i.map id id (live := true) (v := fun e p =>
+    -- (Bottom up, as `foldWeakConds`: the operand's conditions first.)
+    let e := foldWeakConds st e
+    match e.node with
     | .conv .toBool y _ _ =>
-      if weakAddr st y then (.mk (.intConst 1) e.ty .rvalue e.loc, none)
-      else (foldWeakConds st e, p)
-    | _ => (foldWeakConds st e, p))
+      if weakAddr st y then (.mk (.intConst 1) e.ty .rvalue e.loc, none) else (e, p)
+    | _ => (e, p))
 
 def foldWeakTruths : ElabM Unit := do
   let st : State ← get

@@ -3316,12 +3316,41 @@ agree:
   `init.not-constant`, and so does the frontend.) A consumer that needs
   what an arithmetic part was computed from reads the typed source tree,
   whose static scalar keeps the expression as written next to its value
-  (`Init.scalar e value pointer key`, *Lowering*). A kept condition on the
+  (`Init.scalar e value pointer key`, *Lowering*). A `nullptr_t` value
+  converted to a pointer (`nullToPointer` of an operand of type
+  `nullptr_t`) has its operand folded as a pointer constant (`(int *)(1 ?
+  nullptr : n)` keeps `cond 1 nullptr nullptr`, without the arm `n`, which
+  is not evaluated); an operand that is not constant, a `nullptr_t` object
+  read (`(int *)n`, which GCC accepts, every such value being null, C23
+  6.3.2.4), is replaced by its value, `intConst 0` of type `nullptr_t`.
+  An integer of pointer width computed from addresses (`Elab.addrSum`,
+  above) whose value is an address is written back as `pointerToInt` of a
+  pointer constant of that address (and a pointer converted from one, `(int
+  *)((long)&x + 4)`, as that pointer constant): the operand of the
+  `pointerToInt` the address came from, folded, or, at another offset, that
+  operand converted to `char *` plus the offset; the integer arithmetic and
+  conversions it was computed with are not kept (arithmetic, by the rule).
+  The pointer conditions of the conditionals it selected an operand of are
+  kept around it, in the order evaluated, the first outermost: `c ? q :
+  (T)0` for a true condition `c`, `c ? (T)0 : q` for a false one, with `q`
+  the pointer constant and `T` its type (`long a = &x ? (long)&y :
+  (long)&z;` is `pointerToInt` of `&x ? &y : (int *)0`; `(&x ? (long)&s :
+  0) - (&f ? (long)&s : 0) + (long)&y` keeps `&x` and `&f` around `&y`,
+  although `&s` cancels out). An integer computed from addresses whose
+  value is an integer is that integer (`intConst`), its conditions not
+  kept, by the rule. A kept condition on the
   address of a symbol that only a later declaration makes an undefined
   weak one (`extern int g; int *p = &g ? &x : 0; extern int g
   __attribute__((weak));`, whose address GCC took as not null where the
   initialiser was) is the integer constant 1 instead, as a `_Bool`
-  object's `toBool` of it is (above). An `asm` immediate
+  object's `toBool` of it is (above); the conditions are repaired from the
+  innermost out, so that a condition whose own condition was such an
+  address is known (`(&g ? &h : 0) ? &x : 0`, with `g` and `h` both made
+  weak later, is `cond 1 &x null`). `--emit=c` prints a kept condition
+  that names a symbol the program declares weak as its truth, `1` or `0`:
+  the output declares the symbol weak before the initialiser (`void
+  f(void); int *p = f ? &x : 0; __attribute__((weak)) void f(void) {}`),
+  where GCC would refuse its address in a condition as not constant. An `asm` immediate
   (*Inline assembly*), which is not a static initialiser, keeps the
   earlier form: its pointer conditions folded to 1 or 0 too, and the
   conditional, when its selected arm has its type, that arm alone, since
