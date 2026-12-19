@@ -127,6 +127,17 @@
     "composite-chains [json]": {
       "serialise": 1.3004916358569585
     },
+    "compound-scalar-inits": {
+      "check": 1.1242898807137822,
+      "elaborate": 3.4344133136135575,
+      "lex": 1.264178196746237,
+      "parse": 1.5602443777903716,
+      "preprocess": 1.8098400762989482,
+      "serialise": 0.2019987007063182
+    },
+    "compound-scalar-inits [json]": {
+      "serialise": 1.5615975465060608
+    },
     "const-chain": {
       "check": 0.05283304756967981,
       "elaborate": 0.6763558034984964,
@@ -1167,6 +1178,17 @@
       },
       "chain-ends [json]": {
         "serialise": 4.689288729848979
+      },
+      "compound-scalar-inits": {
+        "check": 1.1242898807137822,
+        "elaborate": 3.4344133136135575,
+        "lex": 1.264178196746237,
+        "parse": 1.5602443777903716,
+        "preprocess": 1.8098400762989482,
+        "serialise": 0.2019987007063182
+      },
+      "compound-scalar-inits [json]": {
+        "serialise": 1.5615975465060608
       },
       "decls-block-chains": {
         "check": 1.6454684552193355,

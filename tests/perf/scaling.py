@@ -356,6 +356,22 @@ def gen_wide_function_arrays(n):
     return "\n".join(out) + "\n"
 
 
+def gen_compound_scalar_inits(n):
+    """n structure definitions, then n scalar objects each initialised by a
+    compound literal of its type, which GNU C takes as the braced list
+    (`compoundAsList?`): whether the literal's type name declared anything
+    is told in constant time, not by comparing the composite table (#344
+    review: 105 ms against 1016 ms at 8000 with the comparison)."""
+    out = [f"struct s{i} {{ int a; }};" for i in range(n)]
+    out.append("int f(void) {")
+    out.append("  int acc = 0;")
+    for i in range(n):
+        out.append(f"  int v{i} = (int){{ {i} }}; acc += v{i};")
+    out.append("  return acc;")
+    out.append("}")
+    return "\n".join(out) + "\n"
+
+
 def gen_deep_typedef(n):
     """One typedef of a pointer type n deep, and n objects of it: the JSON
     encoder, the elaborator and the checker find the type of each in a
@@ -996,6 +1012,7 @@ SHAPES = [
     # (32 MB of level 3 per core complex). At 512000 it takes 1.4 GB.
     ("typedef-pointers", gen_typedef_pointers, [128000, 256000]),
     ("deep-typedef", gen_deep_typedef, [128000, 256000, 512000]),
+    ("compound-scalar-inits", gen_compound_scalar_inits, [4000, 8000, 16000, 32000]),
     # JSON only (the summary spells each type in full, quadratic output).
     # Their encodings take 180, 445 and 990 ms (reversed-typedef-pointers)
     # and 215, 470 and 1250 ms (typeof-derefs) at 32000, 64000 and 128000

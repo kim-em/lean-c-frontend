@@ -588,6 +588,18 @@ def ast : List TestCase :=
    check "a redeclaration in an unselected _Generic association has a position"
      (let q := elabC "int x;\nint f(void) { return _Generic(0, long: ({ extern int x; x; }), default: 1); }\nextern int x;"
       (((q.globals.find? (·.name == "x")).map (·.declLocs.toList.map (·.loc.line))) == some [1, 2, 3])),
+   -- #344 review: what typing makes for code not evaluated is not the
+   -- program's, but for what declares something in scope.
+   check "a default before the matching association makes no string of the program (#344)"
+     (let q := elabC "const char *f(void) { return _Generic(0, default: \"dead\", int: \"live\"); }\nconst char *g(void) { return \"after\"; }"
+      q.strings.toList.map (fun d => (d.symbol, d.units.toList)) ==
+        [(".str.0", [108, 105, 118, 101, 0]), (".str.1", [97, 102, 116, 101, 114, 0])]),
+   check "an extern declared in an unselected association keeps its strings out of the program (#344)"
+     (let q := elabC "int f(void) { return sizeof(_Generic(0, int: 0, long: ({ extern int external; \"only in unselected\"; }))); }"
+      q.strings.isEmpty && !q.globals.any (·.name == "external")),
+   check "a static object made in an unselected association is not the program's (#344)"
+     (let q := elabC "extern int missing;\nint probe = _Generic(0, int: 0, long: sizeof((int *[]){ &missing }));\nint f(void) { return _Generic(0, int: 1, long: ({ static int *q = &missing; 0; })) + __builtin_constant_p(({ static int *r = &missing; 0; })); }"
+      q.globals.toList.map (·.name) == ["missing", "probe"]),
    check "a block-scope thread-local's outputLoc is the function's, not a declaration"
      (let q := elabC "int f(void) { extern _Thread_local int x; return x; }\n_Thread_local int x = 1;"
       match q.globals.find? (·.name == "x"), q.functions.find? (·.name == "f") with

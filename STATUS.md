@@ -820,6 +820,36 @@ requirement `hardwarefloat`).
   library that also declares `namespace LeanCFrontend`. The repository, the
   CLI (`lean-cfront`), the `CFRONTEND_*` environment variables, the cache
   directories and the JSON format tag `cfrontend/ast` keep their names.
+- **Declarations in `_Generic` and `__builtin_constant_p` stay in scope**
+  (#344, a miscompile of defined C17; in place in version 1, from the
+  commit that fixes it). A tag or an enumerator declared in an
+  association that is not selected, in an association's type name, in the
+  controlling expression or in the operand of `__builtin_constant_p` is in
+  scope from its declaration on (C17 6.2.1p4, p7), as one in the operand
+  of `sizeof` is: these used to be rolled back (`enum { N = 1 }; ...
+  (void)_Generic(0, int: 0, default: sizeof(enum { N = 2 })); return N;`
+  returned 1, not 2), and the association type names were typed before
+  the controlling and selected expressions (`_Generic(0, int: N, enum { N
+  = 2 }: 3)` was 2, not 1). Typing now goes in source order: the
+  controlling expression, then each association, its type name and then
+  its expression, selected or not (a `default` before an association with
+  a type is typed as selected only when it is). So the composites,
+  enumerations, functions and automatic objects those operands make are
+  the program's, in the AST and its JSON (an automatic object as one in a
+  `sizeof` operand is: listed in the function's `locals`, never
+  initialised, with a generated name of typing's own, `y.s0`); their
+  string literals and objects with static storage (compound literals,
+  block-scope `static` and `extern` objects in statement expressions) stay
+  in the typed source tree's `sourceOnly` storage, as before, and set no
+  flag for code generation (a variable length array there does not make
+  a computed `goto` unsupported; `Elab.State.discarding`), and the
+  program's other generated names are unchanged; a second definition of such a tag
+  in the same scope is now an error, as in GCC (`decl.redefinition`,
+  `decl.redeclared`). Likewise, a compound literal that GCC takes as the
+  braced list of an object's initialiser (`compoundAsList?`) keeps what its
+  type name declares, in the same way (and when it declares nothing, it
+  is rolled back as before). Lowering drops the unevaluated operands as before.
+  No `WellTyped` or checker change.
 - **The AST is no longer frozen** (decision 36, which replaces the freeze
   of #39 at 884c64b): every change, including new constructors and kinds
   and changes of meaning, is now made in place in version 1, and is
@@ -1718,11 +1748,11 @@ requirement `hardwarefloat`).
   `atomicCompound` node with the operator, its operands and the
   read-modify-write typing made of it; an atomic builtin call is a
   `builtinCall` node with its name and typing's expansion. What typing
-  makes for the expressions it checks but does not evaluate (a generic
-  selection's other associations, the operand of `__builtin_constant_p`,
-  the payload string of `__builtin_nan`:
-  composites, enumerations, strings, objects, functions and automatic
-  objects) is kept in the tree's source-only storage
+  makes for the expressions it checks but does not evaluate and whose
+  effects it does not keep (the payload string of `__builtin_nan`, and the
+  string literals of a generic selection's other associations and of the
+  operand of `__builtin_constant_p`, whose other effects are the
+  program's since #344) is kept in the tree's source-only storage
   (`Program.sourceOnly`, composite and enumeration ids from 2^32, names of
   typing's own), so the tree is self-contained and its JSON round-trips
   while the AST is unchanged; a split GNU range's value is stored once.

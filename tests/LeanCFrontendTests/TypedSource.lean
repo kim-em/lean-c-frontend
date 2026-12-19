@@ -451,10 +451,13 @@ def sourceOnlyDecls : String :=
   "function g external external definition : fn() -> *const char\n" ++
   "composite C1 struct size 4 align 4\n" ++
   "  member b offset 0 align 4 : int\n" ++
+  "composite C2 struct size 16 align 8\n" ++
+  "  member a offset 0 align 4 : int\n" ++
+  "  member s offset 8 align 8 : *char\n" ++
   "body f (v1 : int)\n" ++
   "  (= v2 1:int)\n" ++
   "  return (+.s32 (+.s32 v2 1:int) ((int) (sizeof C1 4)))\n" ++
-  "  locals v2 : int align 4\n" ++
+  "  locals v2 : int align 4, v3 : C2 align 8\n" ++
   "body g ()\n" ++
   "  return @string char [108, 97, 116, 101, 114, 0]\n"
 
@@ -817,16 +820,24 @@ def namesOf (j : Option Json) (k : String) : Array String :=
     | _ => none
   | _ => #[]
 
+/-- The expressions typing checks but does not evaluate (a generic
+selection's other associations, the operand of `__builtin_constant_p`) are
+typed in place, as the operand of `sizeof` is (#344): their composites and
+automatic objects are the program's, as a tag or an enumerator they
+declare is in scope after them, and the names in them resolve in place;
+their string literals, which nothing the program keeps refers to, are kept
+apart, in the source-only storage, and their generated names are typing's
+own. Lowering drops them. -/
 def sourceOnlyStorage : TestCase := asWritten
-    "what typing makes for expressions not evaluated is kept apart, and names resolve in place"
+    "what typing makes for expressions not evaluated is the program's but for their strings, and names resolve in place"
     sourceOnlySrc sourceOnlyDecls fun j =>
   let top := match j with | .obj fs => fs | _ => #[]
   let so := match field top "sourceOnly" with | some (.obj fs) => fs | _ => #[]
   let progStrings := namesOf (field top "strings") "symbol"
   let soStrings := namesOf (field so "strings") "symbol"
-  let soLocals := namesOf (field so "locals") "name"
   let nComp := match field top "composites" with | some (.arr xs) => xs.size | _ => 0
   let nSoComp := match field so "composites" with | some (.arr xs) => xs.size | _ => 0
+  let nSoLocals := match field so "locals" with | some (.arr xs) => xs.size | _ => 0
   let lits := (ofKind j "stringLit").filterMap fun fs => match field fs "symbol" with
     | some (.str n) => some n | _ => none
   let members := (ofKind j "member").filterMap fun fs => match field fs "composite" with
@@ -842,16 +853,17 @@ def sourceOnlyStorage : TestCase := asWritten
     if field fs "kind" == some (Json.str "local") then (match field fs "name" with
       | some (.str n) => some n | _ => none) else none).getD #[]
   if soStrings.size != 2 then some s!"expected 2 source-only strings, got {soStrings.size}"
+  else if progStrings.size != 1 then some s!"expected 1 program string, got {progStrings.size}"
   else if soStrings.any progStrings.contains then some "a source-only string has a program string's symbol"
   else if lits.any (fun n => !progStrings.contains n && !soStrings.contains n) then
     some "a string literal names no string"
-  else if nSoComp != 1 then some s!"expected 1 source-only composite, got {nSoComp}"
-  else if members.any (fun c => !(c < nComp || (TypedSource.sourceIdBase ≤ c && c < TypedSource.sourceIdBase + nSoComp)))
-    then some "a member names no composite"
-  else if !members.contains TypedSource.sourceIdBase then some "no member of the source-only composite"
+  -- (`__va_list_tag`, `struct T` and the literal's.)
+  else if nComp != 3 || nSoComp != 0 then some s!"expected 3 composites and no source-only one, got {nComp}, {nSoComp}"
+  else if nSoLocals != 0 then some s!"expected no source-only local, got {nSoLocals}"
+  else if members.any (· ≥ nComp) then some "a member names no composite"
   else match named with
     | #[inner, outer] =>
-      if !soLocals.contains inner then some s!"the statement expression's y ({inner}) is not source-only"
+      if inner == "y" then some "the statement expression's y is the function's"
       else if outer != "y" then some s!"the function's y resolves to {outer}"
       else none
     | _ => some s!"expected two locals named in the default association, got {named}"

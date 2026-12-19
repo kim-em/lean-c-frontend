@@ -8,8 +8,8 @@ import LeanCFrontend.TypedSource.Basic
 # Renumbering the composites and enumerations of the typed source tree
 
 Typing moves what it made while typing an expression that is checked but
-not evaluated (a generic selection's other associations, the operand of
-`__builtin_constant_p`) to the program's source-only storage
+not evaluated and that typing does not keep (`Elab.typedOnly`: the
+payload string of `__builtin_nan`) to the program's source-only storage
 (`Program.sourceOnly`), whose composites and enumerations have the ids from
 `sourceIdBase` on: `IdMap.apply` gives the expression and the entries those
 ids. Every type, composite id and subobject path in it is mapped.

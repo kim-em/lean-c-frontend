@@ -19,6 +19,8 @@
 # #327: null pointer constants convert by nullToPointer, branch null-ptr-327 binary at 8f43f121, in the lcf-aarch64 container; the entry differs from main ebc4cb54 only by a null pointer constant's conversion kind (pointerToPointer to nullToPointer)
 # #327: new test null_pointer_constants.c, branch null-ptr-327 binary at 8f43f121, in the lcf-aarch64 container
 # milestone 18 (#210): new test init_range_nested.c (nested GNU range temporaries), branch staged-18j binary at eb0b380f
+# recorded by generic-scope-344 at ebe609cc (#344): new tests
+# recorded by generic-scope-344 at 98ec04c3 (#344 review): new tests
 tests/asm/aarch64-linux/basics.c e507ce2cf65cd2a5d8545bd6670432d61a1955fdadc4abef1c03489519cd694a host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -342,6 +344,7 @@ tests/elab/fail/conflicting-types.c 589bb7992ed08afe1e5688795a5684e7220bfde43ee0
 tests/elab/fail/const-float-in-cast.c 5dcd531cf16a33fdf9aae900d63a4d5f23924ceb2cb739487651199288dcebb4
 tests/elab/fail/const-unevaluated-float.c 977d67ea6cb7f27997b7132432cf1a0806b06cf6cf1134676c3e69e73d85d7d0
 tests/elab/fail/const-unevaluated-variable.c 98e26b5ae4db53fc017aac7fb1ecf6859f3b160105fa33cd7a7c04e84028fc4c
+tests/elab/fail/constant-p-redeclared.c 9dd9c871164f65608a6554d773b457ee737608b0a53659071155406e3d498322
 tests/elab/fail/constexpr-after-extern.c c437bb8cc6ac546555ecfdeb0838f97c4c558e3e9f1d6fdc04dbe9c7cf96fb84
 tests/elab/fail/constexpr-array-element-not-ice.c d09d9b98260dddb8e8046a64ea41e97e38ca5c7b9badbba44e8c34369b589264
 tests/elab/fail/constexpr-assign.c f6d81268e4c9a2965d18581cf5aca578caeb8297e2162c0fa1966bf4082cf820
@@ -449,6 +452,8 @@ tests/elab/fail/generic-duplicate-default.c f7f7ccd40a0a666881603d6b43d18d4acd9a
 tests/elab/fail/generic-duplicate-type.c f1dc8824898bcc3b08aae12bdc2accce59a615f3bbf13b4d7e4f6be4d1fe4bd3
 tests/elab/fail/generic-incomplete-type.c 04fa0248a5710096cb2e00be505a6ee231b3bc1c4401d450223d5038eccd0909
 tests/elab/fail/generic-no-match.c 7b33713567f4708e4d6b986d60ed22e40efe22f0a837ff3bfcc474026fdbc441
+tests/elab/fail/generic-unselected-redeclared.c b6614c0bf85229d3d3c23599cf8369a9b353bb8b92d662ec8383d2aaa0d0d876
+tests/elab/fail/generic-unselected-redefinition.c c423c8318d7f21b8376fade82f84f7475a0136680225c07c2bb883e0acf51e24
 tests/elab/fail/generic-unselected.c 2e87de22b1d26567d48da803286a2955cf42a0b6abaec4efdea70795908de3c9
 tests/elab/fail/generic-vm-type.c 3731c4453444a9a9b5b581f0ee8624aba9ec3107b135f5097eb90727d900a3eb
 tests/elab/fail/gnu-inline-mismatch-later.c d2b98667b1d834760e51f810f155355c7126785fec6db0741fd30e9747d6a3da
@@ -1195,6 +1200,9 @@ tests/interp/progs/float_conv.c 3f61b7955741ebe241aeb2ed5dc4adbd984c7bbde54f5f68
 tests/interp/progs/floats.c 07e0eb150c4c6795c66594d7dc3da0babb9e04319452a69ff842a2ada44c8187 host
 tests/interp/progs/funptr.c 93250d807ddba323daab720de6066688cf90f237983c99362133380e3779652f host
 tests/interp/progs/gcd_collatz.c 8bea95d2569bd55441646f226f63de6513d837fddf7822a8aea80cf1cbfbddc8 host
+tests/interp/progs/generic_discarded.c 79fa9b0e1444f5f79f350e6fee9b0bdf14a0034997379095c4e74651cd94cc38 host
+tests/interp/progs/generic_discarded_goto.c ee49944473a0ff8acd5d1d339ff9f0513fb6916e3be5c1c837904ba9c636c7fa
+tests/interp/progs/generic_scope.c b73a0260f7b21fb127ee2f7509f0468d5676de3cb113e51645f71b7a37dd44cc host
 tests/interp/progs/global_addrs.c 209e4ed270df568a0070caec22f2eefc1b46579f42de87f503ed1c10eb6e3794 host
 tests/interp/progs/gotos.c 66badcffec89d106b1faa4e95323fe1ce9879b13a7139773b2fa15e6b3052e51 host
 tests/interp/progs/hanoi.c c6fc0afe57b108d1012d9bd2ae3b332c1ac8b2ddc7b15c95f7fe87356f78350d host
