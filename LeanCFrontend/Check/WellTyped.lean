@@ -73,30 +73,6 @@ def QualType.eraseList : List QualType → List QualType
   | q :: qs => q.erase :: QualType.eraseList qs
 end
 
-mutual
-theorem CType.beqS_iff : (a b : CType) → (CType.beqS a b = true ↔ a = b)
-  | .void, b => by cases b <;> simp [CType.beqS]
-  | .int x, b => by cases b <;> simp [CType.beqS]
-  | .enum x, b => by cases b <;> simp [CType.beqS]
-  | .float x, b => by cases b <;> simp [CType.beqS]
-  | .complex x, b => by cases b <;> simp [CType.beqS]
-  | .pointer x, b => by cases b <;> simp [CType.beqS, QualType.beqS_iff x]
-  | .array x n, b => by cases b <;> simp [CType.beqS, QualType.beqS_iff x]
-  | .function f, b => by cases b <;> simp [CType.beqS, FunType.beqS_iff f]
-  | .composite x, b => by cases b <;> simp [CType.beqS]
-  | .nullptr, b => by cases b <;> simp [CType.beqS]
-  | .atomic x s a, b => by cases b <;> simp [CType.beqS, CType.beqS_iff x, and_assoc]
-theorem QualType.beqS_iff : (a b : QualType) → (QualType.beqS a b = true ↔ a = b)
-  | .mk t q w, .mk t' q' w' => by simp [QualType.beqS, CType.beqS_iff t t', and_assoc]
-theorem FunType.beqS_iff : (a b : FunType) → (FunType.beqS a b = true ↔ a = b)
-  | .mk r ps v p, .mk r' ps' v' p' => by
-    simp [FunType.beqS, QualType.beqS_iff r r', QualType.beqListS_iff ps ps', and_assoc]
-theorem QualType.beqListS_iff : (a b : List QualType) → (QualType.beqListS a b = true ↔ a = b)
-  | [], b => by cases b <;> simp [QualType.beqListS]
-  | x :: xs, b => by
-    cases b <;> simp [QualType.beqListS, QualType.beqS_iff x, QualType.beqListS_iff xs]
-end
-
 instance : DecidableEq CType := fun a b => decidable_of_iff _ (CType.beqS_iff a b)
 instance : DecidableEq QualType := fun a b => decidable_of_iff _ (QualType.beqS_iff a b)
 instance : DecidableEq FunType := fun a b => decidable_of_iff _ (FunType.beqS_iff a b)

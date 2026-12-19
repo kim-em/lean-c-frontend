@@ -568,7 +568,9 @@ def Info.classHex (i : Info) : String :=
 (`CType.dropAlign`), without building them: `dropAlign` builds a tree,
 exponentially larger than the type in memory for a chain of typedefs of
 function types, where `sameNoAlign` takes the pointer-equality shortcut
-at every level (as `CType.sameP` does). -/
+at every level and compares each pair of the components of function types
+once, through a memo (`naCM`, as `CType.sameM` does: two such types built
+separately share nothing, issue #329). -/
 
 mutual
 def naC : CType → CType → Bool
@@ -608,39 +610,82 @@ theorem naL_refl : ∀ l : List QualType, naL l l = true
   | a :: as => by simp [naL, naQ_refl a, naL_refl as]
 end
 
+/-- What the walks of `naCM` return. -/
+abbrev NaRes (x : Bool) := PairRes naC x
+
 mutual
-def naCP (a b : CType) : { r : Bool // r = naC a b } :=
-  ptrEqOr withPtrEq (fun _ _ _ _ => rfl) naC_refl a b fun _ =>
+/-- `naC`, with the pointer-equality shortcut at every type, and each pair
+of the components of function types through the memo (`PairMemo.part`).
+(Each a `partial def` whose result carries its proof.) -/
+partial def naCM (S : Squash (PairMemo naC)) (a b : CType) : NaRes (naC a b) :=
+  PairMemo.sameOr (fun _ => true) naC_refl S a b fun _ =>
     match a, b with
-    | .pointer x, .pointer y => ⟨(naQP x y).1, by simp [naC, (naQP x y).2]⟩
-    | .array x n, .array y m => ⟨(naQP x y).1 && n == m, by simp [naC, (naQP x y).2]⟩
-    | .function f, .function g => ⟨(naFP f g).1, by simp [naC, (naFP f g).2]⟩
+    | .pointer x, .pointer y =>
+      let r := naQM S x y
+      ⟨r.1, by simp [naC, r.2]⟩
+    | .array x n, .array y m =>
+      if h : (n == m) = true then
+        let r := naQM S x y
+        ⟨r.1, by simp [naC, r.2, h]⟩
+      else ⟨(S, false), by simp [naC, h]⟩
+    | .function f, .function g =>
+      let r := naFM S f g
+      ⟨r.1, by simp [naC, r.2]⟩
     | .atomic x s a, .atomic y s' a' =>
-      ⟨(naCP x y).1 && s == s' && a == a', by simp [naC, (naCP x y).2]⟩
-    | a, b => ⟨naC a b, rfl⟩
-termination_by structural a
-def naQP (a b : QualType) : { r : Bool // r = naQ a b } :=
-  ptrEqOr withPtrEq (fun _ _ _ _ => rfl) naQ_refl a b fun _ =>
-    match a, b with
-    | .mk t q _, .mk t' q' _ => ⟨(naCP t t').1 && q.cvr == q'.cvr, by simp [naQ, (naCP t t').2]⟩
-termination_by structural a
-def naFP : (f g : FunType) → { r : Bool // r = naF f g }
+      if h : (s == s' && a == a') = true then
+        let r := naCM S x y
+        ⟨r.1, by simp only [Bool.and_eq_true] at h; simp [naC, r.2, h]⟩
+      else ⟨(S, false), by
+        simp only [Bool.and_eq_true, not_and] at h
+        simp only [naC]
+        by_cases hs : (s == s') = true <;> simp_all⟩
+    | a, b => ⟨(S, naC a b), rfl⟩
+
+/-- `naQM`, its unqualified type through the memo when `part`. -/
+partial def naQM' (part : Bool) (S : Squash (PairMemo naC)) (a b : QualType) : NaRes (naQ a b) :=
+  match a, b with
+  | .mk t q _, .mk t' q' _ =>
+    if h : (q.cvr == q'.cvr) = true then
+      let r := if part then PairMemo.part (fun _ => true) naC_refl S t t'
+          (fun _ => ⟨naC t t', rfl⟩) fun S => naCM S t t'
+        else naCM S t t'
+      ⟨r.1, by simp [naQ, r.2, h]⟩
+    else ⟨(S, false), by simp [naQ, h]⟩
+
+partial def naQM (S : Squash (PairMemo naC)) (a b : QualType) : NaRes (naQ a b) :=
+  naQM' false S a b
+
+partial def naFM (S : Squash (PairMemo naC)) (f g : FunType) : NaRes (naF f g) :=
+  match f, g with
   | .mk r ps v p, .mk r' ps' v' p' =>
-    ⟨(naQP r r').1 && (naLP ps ps').1 && v == v' && p == p', by
-      simp [naF, (naQP r r').2, (naLP ps ps').2]⟩
-termination_by structural f => f
-def naLP : (l l' : List QualType) → { r : Bool // r = naL l l' }
-  | [], [] => ⟨true, by simp [naL]⟩
-  | a :: as, b :: bs => ⟨(naQP a b).1 && (naLP as bs).1, by simp [naL, (naQP a b).2, (naLP as bs).2]⟩
-  | [], _ :: _ | _ :: _, [] => ⟨false, by simp [naL]⟩
-termination_by structural l => l
+    if h : (v == v' && p == p') = true then
+      let rr := naQM' true S r r'
+      if hr : rr.1.2 = true then
+        let rl := naLM rr.1.1 ps ps'
+        ⟨rl.1, by simp only [Bool.and_eq_true] at h; simp [naF, ← rr.2, hr, rl.2, h]⟩
+      else ⟨(rr.1.1, false), by simp [naF, ← rr.2, hr]⟩
+    else ⟨(S, false), by
+      simp only [Bool.and_eq_true, not_and] at h
+      simp only [naF]
+      by_cases hv : (v == v') = true <;> simp_all⟩
+
+partial def naLM (S : Squash (PairMemo naC)) (l l' : List QualType) : NaRes (naL l l') :=
+  match l, l' with
+  | [], [] => ⟨(S, true), by simp [naL]⟩
+  | a :: as, b :: bs =>
+    let r := naQM' true S a b
+    if hr : r.1.2 = true then
+      let rs := naLM r.1.1 as bs
+      ⟨rs.1, by simp [naL, ← r.2, hr, rs.2]⟩
+    else ⟨(r.1.1, false), by simp [naL, ← r.2, hr]⟩
+  | [], _ :: _ | _ :: _, [] => ⟨(S, false), by simp [naL]⟩
 end
 
 /-- Whether two types are the same without the alignments of aligned
 typedefs (`(a.dropAlign).same b.dropAlign`). -/
-def sameNoAlign (a b : CType) : Bool := (naCP a b).1
+def sameNoAlign (a b : CType) : Bool := (naCM default a b).1.2
 
 /-- `sameNoAlign` of two qualified types (`(a.dropAlign).same b.dropAlign`). -/
-def sameNoAlignQ (a b : QualType) : Bool := (naQP a b).1
+def sameNoAlignQ (a b : QualType) : Bool := (naQM default a b).1.2
 
 end LeanCFrontend.Emit.TypeNames

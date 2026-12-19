@@ -2969,8 +2969,9 @@ requirement `hardwarefloat`).
   compared with a pointer-equality shortcut at every level (`withPtrEq`,
   through `Ast.ptrEqOr`), and otherwise with one structural step, so no part
   of a type is compared twice: `CType.same`, and in the checker `eqEraseC`
-  and `eqEraseQ`, run compiled as `CType.sameP` and `Check.eqEraseCP`
-  (`@[csimp]`), each of which returns its result with the proof that it is
+  and `eqEraseQ`, run compiled as `CType.sameP` (`@[csimp]`; `eqEraseC`
+  and `eqEraseQ` are proved equal to `CType.same` and `QualType.same`),
+  which returns its result with the proof that it is
   the structural comparison's, so the shortcut needs only that comparison's
   reflexivity, and no proof about the checker changes. The checker's
   `scalarWrites` (static initialisers of pointers to such a type),
@@ -2980,9 +2981,30 @@ requirement `hardwarefloat`).
   compatibility is now total and structural (`compatSpecC`, reflexive:
   `compatSpecC_refl`) and walked the same way (`compatCP`), qualifiers
   first; the composite type is computed together with whether the two
-  types are equal (`compC`, `Ast.ptrEqOrPair`), so the composite of two
+  types are equal (`compCM`), so the composite of two
   equal types is the first, shared as it was (with an unprototyped
   function type without parameters, as the elaborator builds every one).
+  Types built separately share nothing, though: two chains of typedefs of
+  the same function types, `T{k}` and `U{k}`, took time exponential in k
+  wherever they met (issue #329: a cast `(U27)g` of a `T26 g(T26)`, 2.7 s
+  to elaborate and 5.4 s to check; conditionals, assignments, calls,
+  equalities, `_Generic`, redeclarations, `--emit=decls` and the JSON and
+  C output too; the interpreter's case was issue #328). Now these
+  comparisons (`CType.same`, the elaborator's compatibility and composite
+  type, the checker's `compatB`, and `TypeNames.sameNoAlign`) compare the
+  components of function types through a memo of the pairs of nodes
+  compared so far, by address (`Ast.PairMemo`), so each pair is compared
+  once, proved equal to the structural specifications as before (the
+  checker's `compatB` is compiled as `compatBP`, `@[csimp]`); a composite
+  whose components are the first type's own is the first type's node
+  (`Ast.preferOld`), so the checker's memos of types find it. Measured
+  (ms, elaborate and check): a conditional between the chains at k = 16
+  and 18, before 39.5 and 30.6, 209 and 198; now, every use and
+  redeclaration at k = 128, 1.9 and 0.75. The `separate-chains` scaling
+  shape (250 to 1000 deep, 64 functions of uses) and the unit tests of
+  `SeparateChains.lean` (64 deep) test them; sqlite3.c and the
+  `declarations` and `functions` shapes execute at most 0.08% more
+  user-space instructions.
   A parameter's type in a function type is no longer copied along its
   pointers and return types unless it is variably modified (a copy
   defeated the shortcut, and made the checker's `tyOK` on the k-th such

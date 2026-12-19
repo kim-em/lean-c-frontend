@@ -32,6 +32,7 @@ import LeanCFrontendTests.TypedSource
 import LeanCFrontendTests.Embed
 import LeanCFrontendTests.HostFenv
 import LeanCFrontendTests.LowerTotal
+import LeanCFrontendTests.SeparateChains
 
 /-- Every suite; `tests --suite NAME` runs only the suite `NAME` (as
 `tests/interp/host-fenv.sh` does). -/
@@ -51,7 +52,8 @@ def main (args : List String) : IO UInt32 := do
     LeanCFrontendTests.CompatTests.suites ++
     LeanCFrontendTests.KernelTests.suites ++ LeanCFrontendTests.KernelExtendsTests.suites ++
     LeanCFrontendTests.TypedSourceTests.suites ++ LeanCFrontendTests.LowerTotal.suites ++
-    LeanCFrontendTests.EmbedTests.suites ++ LeanCFrontendTests.HostFenvTests.suites
+    LeanCFrontendTests.EmbedTests.suites ++ LeanCFrontendTests.HostFenvTests.suites ++
+    LeanCFrontendTests.SeparateChainTests.suites
   match args with
   | [] => LeanCFrontendTests.runAll all
   | ["--suite", name] =>

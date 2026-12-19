@@ -478,6 +478,32 @@ def gen_pointer_function_chain(n):
     return "\n".join(out) + "\n"
 
 
+def gen_separate_chains(n):
+    """Two chains of n typedefs declared separately, each a pointer to a
+    function taking and returning the one before (`pointer-function-chain`,
+    twice: T and U, equal types sharing no node), the redeclarations of an
+    object and of a function with the two, and 64 functions each comparing
+    them in a cast, assignments, a call, a conditional, an equality and a
+    generic selection: the elaborator's compatibility and composite types,
+    the checker's compatibility and type identity compare each pair of
+    nodes once (issue #329: exponential in n, 2.7 s to elaborate and 5.4 s
+    to check one cast at 27)."""
+    out = []
+    for c in "TU":
+        out += [f"typedef int {c}0;"] + [f"typedef {c}{i - 1} (*{c}{i})({c}{i - 1});" for i in range(1, n + 1)]
+    m = n - 1
+    out += [f"static T{m} g(T{m} x) {{ (void)x; return 0; }}",
+            f"extern T{n} v;", f"extern U{n} v;", f"T{n} v;",
+            f"T{n} f(T{n});", f"U{n} f(U{n});", f"T{n} f(T{n} x) {{ return x; }}"]
+    for k in range(64):
+        out += [f"int h{k}(int c) {{",
+                f"  T{n} pt = g; U{n} pu = (U{n})g; T{m} a = 0;",
+                "  pu = pt; pt = pu; pu(a); (c ? pt : pu)(a);",
+                "  if (pt != pu) return 1;",
+                f"  return _Generic(pt, U{n}: 1, default: 0);", "}"]
+    return "\n".join(out) + "\n"
+
+
 def gen_block_statics(n):
     """n functions, each building the chain of `block-chains` and declaring
     static objects of pointers to its last type: the checker's memos of the
@@ -854,7 +880,7 @@ def gen_stmt_expr_vla_chain(n):
 # whose types block-shared-chain [json] tests the JSON encoder on,
 # global-refs and block-vla-sizeof, which test the checker, and
 # def-chain-params, sibling-typedefs, array-typedefs and late-definition, which test the
-# elaborator, and
+# elaborator, separate-chains, which tests the elaborator and the checker, and
 # function-typedefs, which tests the elaborator and the summary).
 EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "emit-c-fenv": ["--emit=c"], "block-chain-params": [], "global-refs": [],
@@ -862,7 +888,8 @@ EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "emit-c-knr-params": ["--emit=c"], "reconstruct-directives": ["--emit=reconstruct"],
         "reconstruct-declarations": ["--emit=reconstruct"],
         "reconstruct-attributes": ["--emit=reconstruct"], "function-typedefs": [],
-        "sibling-typedefs": [], "array-typedefs": [], "late-definition": []}
+        "sibling-typedefs": [], "array-typedefs": [], "late-definition": [],
+        "separate-chains": []}
 # --emit=c and --emit=decls on chains of types exponentially larger as trees
 # than in memory, and on long chains of pointers (issue #258: each type of
 # more than 256 nodes is printed by a generated name), by the shape whose
@@ -1063,6 +1090,14 @@ SHAPES = [
     # recorded at these sizes; the CI runners' come from the next
     # perf-baselines dispatch.
     ("global-refs", gen_global_refs, [64000, 128000, 256000]),
+    # separate-chains: summary only (its JSON encoding, 6.5, 10 and 12 ms,
+    # is pointer-function-chain's case). Its elaboration takes 110, 243 and
+    # 501 ms and its check 68, 143 and 307 ms at 250, 500 and 1000 on a
+    # loaded AMD EPYC 9R14 host (2.07 to 2.2 per doubling); on df9af04, before
+    # the fix for issue #329, 39.5 and 209 ms to elaborate one conditional
+    # between chains 16 and 18 deep. Only the 9R14's baseline is recorded;
+    # the CI runners' come from the next perf-baselines dispatch.
+    ("separate-chains", gen_separate_chains, [250, 500, 1000]),
     ("block-vla-sizeof", gen_block_vla_sizeof, [32000, 64000, 128000]),
     # def-chain-params from 32000: its elaboration is under MIN_MS below
     # that (56 ms at 32000 on an AMD EPYC 9R14 host).
@@ -1124,6 +1159,7 @@ COVERED = {
     "emit-c-fenv": {"serialise"},
     "block-chain-params": {"check"},
     "global-refs": {"check"},
+    "separate-chains": {"elaborate", "check"},
     "block-vla-sizeof": {"check"},
     "def-chain-params": {"elaborate"},
     "emit-c-typeof-params": {"serialise"},

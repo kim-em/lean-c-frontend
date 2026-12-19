@@ -1786,58 +1786,18 @@ theorem compatSpecL_refl (p : Program) : ∀ l : List QualType, compatSpecL p l 
 end
 
 /-- Pairs of function types found compatible or not, by the pair of their
-addresses (`TypeMemo.key`), each with the two types (which keep the
-addresses from being reused) and its result. -/
-structure CompatMemo (p : Program) where
-  m : Std.HashMap (UInt64 × UInt64) (CType × CType × Bool)
-  ok : ∀ (k : UInt64 × UInt64) (e : CType × CType × Bool), m[k]? = some e → e.2.2 = compatSpecC p e.1 e.2.1
-
-def CompatMemo.empty (p : Program) : CompatMemo p := ⟨{}, fun k e he => by simp at he⟩
-
-instance (p : Program) : Inhabited (Squash (CompatMemo p)) := ⟨Squash.mk (CompatMemo.empty p)⟩
-
-/-- The result recorded for `a` and `b` under key `k`, with its proof. -/
-def CompatMemo.get {p : Program} (M : CompatMemo p) (k : UInt64 × UInt64) (a b : CType) :
-    Option { r : Bool // r = compatSpecC p a b } :=
-  match h : M.m[k]? with
-  | some e =>
-    if hs : TypeMemo.same e.1 a && TypeMemo.same e.2.1 b then
-      some ⟨e.2.2, by
-        simp only [Bool.and_eq_true] at hs
-        rw [M.ok k e h, TypeMemo.same_eq hs.1, TypeMemo.same_eq hs.2]⟩
-    else none
-  | none => none
-
-def CompatMemo.set {p : Program} (M : CompatMemo p) (k : UInt64 × UInt64) (a b : CType) (r : Bool)
-    (h : r = compatSpecC p a b) : CompatMemo p :=
-  ⟨M.m.insert k (a, b, r), fun k' e he => by
-    simp only [Std.HashMap.getElem?_insert] at he
-    split at he
-    next => simp only [Option.some.injEq] at he; rw [← he]; exact h
-    next => exact M.ok k' e he⟩
+addresses (`PairMemo`). -/
+abbrev CompatMemo (p : Program) := PairMemo (compatSpecC p)
 
 /-- What the comparisons return: the memo, and the result with its proof. -/
-abbrev CompatRes (p : Program) (x : Bool) := { r : Squash (CompatMemo p) × Bool // r.2 = x }
-
-instance (p : Program) (x : Bool) : Subsingleton (CompatRes p x) :=
-  ⟨fun ⟨⟨a, b⟩, ha⟩ ⟨⟨c, d⟩, hc⟩ => by
-    simp only at ha hc; subst ha; subst hc; rw [Subsingleton.elim a c]⟩
-
-instance (p : Program) (x : Bool) : Inhabited (CompatRes p x) := ⟨⟨(default, x), rfl⟩⟩
+abbrev CompatRes (p : Program) (x : Bool) := PairRes (compatSpecC p) x
 
 /-- Compatible at once when `a` and `b` are the same value in memory
 (where `TypeIntern.typeEqC` returns at once, and `compatSpecC` is
-reflexive), otherwise `k`. Unlike `ptrEqOrPair`, which returns its own
-memo when `k` finds them compatible, this keeps what `k` adds to the memo. -/
+reflexive), otherwise `k` (`Ast.PairMemo.sameOr`). -/
 @[inline] def sameOr (p : Program) (S : Squash (CompatMemo p)) (a b : CType)
     (k : Unit → CompatRes p (compatSpecC p a b)) : CompatRes p (compatSpecC p a b) :=
-  withPtrAddr a (fun ua => withPtrAddr b (fun ub =>
-    if ua = ub then
-      if h : TypeIntern.typeEqC a b = true then
-        ⟨(S, true), by rw [TypeIntern.typeEqC_iff.1 h, compatSpecC_refl]⟩
-      else k ()
-    else k ())
-    (fun _ _ => Subsingleton.elim _ _)) (fun _ _ => Subsingleton.elim _ _)
+  PairMemo.sameOr (fun _ => true) (compatSpecC_refl p) S a b k
 
 mutual
 /-- `compatSpecC`, with the pointer-equality shortcut at every type
@@ -1868,15 +1828,10 @@ partial def compatCM (p : Program) (S : Squash (CompatMemo p)) (a b : CType) :
 /-- Two function types, the nodes `a` and `b`, through the memo. -/
 partial def compatFunNode (p : Program) (S : Squash (CompatMemo p)) (a b : CType) (f g : FunType)
     (hab : compatSpecC p a b = compatSpecF p f g) : CompatRes p (compatSpecF p f g) :=
-  withPtrAddr a (fun ua => withPtrAddr b (fun ub =>
-    let k := (TypeMemo.key ua, TypeMemo.key ub)
-    Squash.lift S fun M =>
-      match M.get k a b with
-      | some r => ⟨(S, r.1), by rw [r.2, hab]⟩
-      | none =>
-        let r := compatFM p S f g
-        ⟨(Squash.lift r.1.1 fun M' => Squash.mk (M'.set k a b r.1.2 (by rw [r.2, hab])), r.1.2), r.2⟩)
-    (fun _ _ => Subsingleton.elim _ _)) (fun _ _ => Subsingleton.elim _ _)
+  let r := PairMemo.through S a b fun S =>
+    let r := compatFM p S f g
+    ⟨r.1, by rw [r.2, hab]⟩
+  ⟨r.1, by rw [r.2, hab]⟩
 
 partial def compatQM (p : Program) (S : Squash (CompatMemo p)) (a b : QualType) :
     CompatRes p (compatSpecQ p a b) :=

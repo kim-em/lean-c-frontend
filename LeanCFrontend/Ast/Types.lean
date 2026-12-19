@@ -4,6 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Target
 import LeanCFrontend.Diagnostic
+import Std.Data.HashMap
 
 /-!
 # Types of the elaborated AST
@@ -233,6 +234,30 @@ instance : BEq CType := ⟨CType.beqS⟩
 instance : BEq QualType := ⟨QualType.beqS⟩
 instance : BEq FunType := ⟨FunType.beqS⟩
 
+mutual
+theorem CType.beqS_iff : (a b : CType) → (CType.beqS a b = true ↔ a = b)
+  | .void, b => by cases b <;> simp [CType.beqS]
+  | .int x, b => by cases b <;> simp [CType.beqS]
+  | .enum x, b => by cases b <;> simp [CType.beqS]
+  | .float x, b => by cases b <;> simp [CType.beqS]
+  | .complex x, b => by cases b <;> simp [CType.beqS]
+  | .pointer x, b => by cases b <;> simp [CType.beqS, QualType.beqS_iff x]
+  | .array x n, b => by cases b <;> simp [CType.beqS, QualType.beqS_iff x]
+  | .function f, b => by cases b <;> simp [CType.beqS, FunType.beqS_iff f]
+  | .composite x, b => by cases b <;> simp [CType.beqS]
+  | .nullptr, b => by cases b <;> simp [CType.beqS]
+  | .atomic x s a, b => by cases b <;> simp [CType.beqS, CType.beqS_iff x, and_assoc]
+theorem QualType.beqS_iff : (a b : QualType) → (QualType.beqS a b = true ↔ a = b)
+  | .mk t q w, .mk t' q' w' => by simp [QualType.beqS, CType.beqS_iff t t', and_assoc]
+theorem FunType.beqS_iff : (a b : FunType) → (FunType.beqS a b = true ↔ a = b)
+  | .mk r ps v p, .mk r' ps' v' p' => by
+    simp [FunType.beqS, QualType.beqS_iff r r', QualType.beqListS_iff ps ps', and_assoc]
+theorem QualType.beqListS_iff : (a b : List QualType) → (QualType.beqListS a b = true ↔ a = b)
+  | [], b => by cases b <;> simp [QualType.beqListS]
+  | x :: xs, b => by
+    cases b <;> simp [QualType.beqListS, QualType.beqS_iff x, QualType.beqListS_iff xs]
+end
+
 namespace QualType
 def ty : QualType → CType | .mk t _ _ => t
 def quals : QualType → Quals | .mk _ q _ => q
@@ -335,8 +360,18 @@ types. The compiled code compares types with a shortcut where the two are
 the same value in memory (`withPtrEq`), at every level: `ptrEqOr` takes the
 shortcut for any reflexive comparison `f`, and returns `f a b` together
 with the proof that it is `f a b`, so that the shortcut's own correctness
-needs only `f`'s reflexivity, not its own (`CType.sameP` below,
-`Check.eqEraseCP`). -/
+needs only `f`'s reflexivity, not its own.
+
+Two types built separately share no component, though (two chains of
+typedefs, `T{k}` and `U{k}`, of the same types, issue #329), and neither do
+the composite and the components of a type of the program and of a type
+built from it. Where the shortcut fails, the comparisons of such types
+(`CType.same`, compiled as `CType.sameP` below; in the elaborator
+compatibility and the composite type, `Elab.compatCP` and `Elab.compCM`;
+in the checker compatibility, `Check.compatBP`, and `eqEraseC`, compiled as
+`CType.same`; in the printer `Emit.TypeNames.sameNoAlign`) compare the
+components of function types through a memo of the pairs of nodes compared
+so far (`PairMemo`), by their addresses, so each pair is compared once. -/
 
 /-- `k ()`, or `true` without evaluating it where `a` and `b` are the same
 value in memory. `w` is `withPtrEq` (at a type without erased components,
@@ -347,19 +382,6 @@ polymorphic); `f` is reflexive, so the result is `f a b` either way. -/
     (hw : ∀ a b k h, w a b k h = k ()) (hf : ∀ a, f a a = true) (a b : α)
     (k : Unit → { r : Bool // r = f a b }) : { r : Bool // r = f a b } :=
   ⟨w a b (fun _ => (k ()).1) (fun h => by rw [(k ()).2, h]; exact hf b), by rw [hw]; exact (k ()).2⟩
-
-/-- `ptrEqOr` for a computation that returns a value besides the comparison:
-`(same, true)` without evaluating `k` where `a` and `b` are the same value in
-memory, and `k ()` otherwise (evaluated once, through a `Thunk`). Only the
-comparison is specified; `same` is the value for equal arguments. -/
-@[inline] def ptrEqOrPair {α β : Type} {f : α → α → Bool}
-    (w : (a b : α) → (k : Unit → Bool) → (a = b → k () = true) → Bool)
-    (hw : ∀ a b k h, w a b k h = k ()) (hf : ∀ a, f a a = true) (a b : α) (same : β)
-    (k : Unit → { r : β × Bool // r.2 = f a b }) : { r : β × Bool // r.2 = f a b } :=
-  let t : Thunk { r : β × Bool // r.2 = f a b } := Thunk.mk k
-  if he : w a b (fun _ => t.get.1.2) (fun h => by rw [t.get.2, h]; exact hf b) = true then
-    ⟨(same, true), by rw [hw] at he; rw [← t.get.2]; exact he.symm⟩
-  else t.get
 
 deriving instance ReflBEq for Quals, ArrayLen, IntKind, FloatKind
 
@@ -380,8 +402,263 @@ theorem QualType.sameList_refl : ∀ l : List QualType, QualType.sameList l l = 
   | a :: as => by simp [QualType.sameList, QualType.same_refl a, QualType.sameList_refl as]
 end
 
+/-! ### Functions of pairs of shared types
+
+A function of two types defined by structural recursion (`CType.same`,
+type compatibility, the composite type) takes time proportional to their
+trees, and on two types built separately, which share nothing, the
+pointer-equality shortcut does not help: on two chains of typedefs of
+function types, each taking and returning the one before, the same two
+nodes are met once per path to them, exponentially many times (issue
+#329). `PairMemo` records its results by the pair of the nodes' addresses,
+with the two nodes, which keep the addresses from being reused;
+`PairMemo.through` looks a pair up there, and otherwise computes and
+records it. The walks record the pairs of the components of function types
+(those with components of their own): those are the nodes reached along
+several paths. The memo is a `Squash`, passed on linearly, so that what
+the walks return does not depend on the addresses: their results carry
+their specification (`PairRes`), and any two are equal. -/
+
+/-- Equality of types by their address in memory, with structural equality
+as the fallback the proofs need (never taken by `PairMemo.get`). -/
+@[inline] def CType.ptrSame (e c : CType) : Bool :=
+  withPtrEq e c (fun _ => CType.beqS e c) (fun h => h ▸ (CType.beqS_iff e e).2 rfl)
+
+theorem CType.ptrSame_eq {e c : CType} (h : CType.ptrSame e c = true) : e = c := by
+  simp only [CType.ptrSame, withPtrEq] at h
+  exact (CType.beqS_iff e c).1 h
+
+/-- Whether an unqualified type has no component type. -/
+@[inline] def CType.isLeaf : CType → Bool
+  | .pointer _ | .array .. | .function _ | .atomic .. => false
+  | _ => true
+
+/-- Results of `f` on pairs of types, by the pair of their addresses. -/
+structure PairMemo {β : Type} (f : CType → CType → β) where
+  m : Std.HashMap (UInt64 × UInt64) (CType × CType × β)
+  ok : ∀ (k : UInt64 × UInt64) (e : CType × CType × β), m[k]? = some e → e.2.2 = f e.1 e.2.1
+
+section PairMemo
+variable {β : Type} {f : CType → CType → β}
+
+def PairMemo.empty : PairMemo f := ⟨{}, fun k e he => by simp at he⟩
+
+instance : Inhabited (Squash (PairMemo f)) := ⟨Squash.mk .empty⟩
+
+/-- The key of a node: its address. -/
+@[inline] def PairMemo.key (u : USize) : UInt64 := u.toUInt64 >>> 3
+
+/-- The result recorded for `a` and `b` under key `k`, with its proof. The
+entry there is checked to be `a` and `b` by the pointer-equality shortcut
+of `ptrSame`, which holds at once: an entry is recorded under the key of
+its own addresses, and the memo keeps its nodes alive. -/
+def PairMemo.get (M : PairMemo f) (k : UInt64 × UInt64) (a b : CType) :
+    Option { r : β // r = f a b } :=
+  match h : M.m[k]? with
+  | some e =>
+    if hs : CType.ptrSame e.1 a && CType.ptrSame e.2.1 b then
+      some ⟨e.2.2, by
+        simp only [Bool.and_eq_true] at hs
+        rw [M.ok k e h, CType.ptrSame_eq hs.1, CType.ptrSame_eq hs.2]⟩
+    else none
+  | none => none
+
+/-- Record `r`, which is `f a b`, under key `k`. -/
+def PairMemo.set (M : PairMemo f) (k : UInt64 × UInt64) (a b : CType) (r : β)
+    (h : r = f a b) : PairMemo f :=
+  ⟨M.m.insert k (a, b, r), fun k' e he => by
+    simp only [Std.HashMap.getElem?_insert] at he
+    split at he
+    next => simp only [Option.some.injEq] at he; rw [← he]; exact h
+    next => exact M.ok k' e he⟩
+
+end PairMemo
+
+/-- What a walk through a `PairMemo f` returns: the memo, and a result
+that is `x`. -/
+abbrev PairRes {β γ : Type} (f : CType → CType → β) (x : γ) :=
+  { r : Squash (PairMemo f) × γ // r.2 = x }
+
+instance {β γ : Type} (f : CType → CType → β) (x : γ) : Subsingleton (PairRes f x) :=
+  ⟨fun ⟨⟨a, b⟩, ha⟩ ⟨⟨c, d⟩, hc⟩ => by
+    simp only at ha hc; subst ha; subst hc; rw [Subsingleton.elim a c]⟩
+
+instance {β γ : Type} (f : CType → CType → β) (x : γ) : Inhabited (PairRes f x) :=
+  ⟨⟨(default, x), rfl⟩⟩
+
+/-- `f a b`: as recorded in the memo `S` for the nodes `a` and `b`, and
+otherwise by `k`, recorded. -/
+@[inline] def PairMemo.through {β : Type} {f : CType → CType → β} (S : Squash (PairMemo f))
+    (a b : CType) (k : Squash (PairMemo f) → PairRes f (f a b)) : PairRes f (f a b) :=
+  withPtrAddr a (fun ua => withPtrAddr b (fun ub =>
+    let kk := (PairMemo.key ua, PairMemo.key ub)
+    Squash.lift S fun M =>
+      match M.get kk a b with
+      | some r => ⟨(S, r.1), r.2⟩
+      | none =>
+        let r := k S
+        ⟨(Squash.lift r.1.1 fun M' => Squash.mk (M'.set kk a b r.1.2 r.2), r.1.2), r.2⟩)
+    (fun _ _ => Subsingleton.elim _ _)) (fun _ _ => Subsingleton.elim _ _)
+
+/-- `v a` at once where `a` and `b` are the same value in memory, `g`
+being `v` on equal types; otherwise `k`. -/
+@[inline] def PairMemo.sameOr {β γ : Type} {f : CType → CType → β} {g : CType → CType → γ}
+    (v : CType → γ) (hv : ∀ a, g a a = v a) (S : Squash (PairMemo f)) (a b : CType)
+    (k : Unit → PairRes f (g a b)) : PairRes f (g a b) :=
+  withPtrAddr a (fun ua => withPtrAddr b (fun ub =>
+    if ua = ub then
+      if h : CType.ptrSame a b = true then
+        ⟨(S, v a), by rw [← CType.ptrSame_eq h, hv]⟩
+      else k ()
+    else k ())
+    (fun _ _ => Subsingleton.elim _ _)) (fun _ _ => Subsingleton.elim _ _)
+
+/-- Whether a type has no components with components of their own (`int`,
+`char *`): reached along several paths or not, comparing it directly
+costs less than looking it up in a memo. -/
+@[inline] def CType.isFlat : CType → Bool
+  | .pointer q | .array q _ => q.ty.isLeaf
+  | .atomic b _ _ => b.isLeaf
+  | .function _ => false
+  | _ => true
+
+/-- `f a b` for a component of a function type: at once where `a` and `b`
+are the same value in memory, directly (`d`) where `a` has no components
+with components of their own (`CType.isFlat`), and otherwise through the
+memo, by `k`. -/
+@[inline] def PairMemo.part {β : Type} {f : CType → CType → β}
+    (v : CType → β) (hv : ∀ a, f a a = v a) (S : Squash (PairMemo f)) (a b : CType)
+    (d : Unit → { r : β // r = f a b })
+    (k : Squash (PairMemo f) → PairRes f (f a b)) : PairRes f (f a b) :=
+  PairMemo.sameOr v hv S a b fun _ =>
+    if a.isFlat then ⟨(S, (d ()).1), (d ()).2⟩ else PairMemo.through S a b k
+
+/-- `new`, or `old` where `x` and `p` are the same value in memory (and
+then `old` is `new`): so that a type built from components of another,
+which turn out to be that one's own, is that one, with its nodes, rather
+than a copy (the composite type of two equal types built separately).
+`w` is `withPtrEq` (at a type the compiler checks where `w` is given, as
+for `ptrEqOr`), with `beq` deciding equality as its fallback, which is
+never taken: it is only asked of two values at the same address. -/
+@[inline] def preferOld {α β : Type}
+    (w : (a b : β) → (k : Unit → Bool) → (a = b → k () = true) → Bool)
+    (hw : ∀ a b k h, w a b k h = k ()) (beq : β → β → Bool) (hb : ∀ a b, beq a b = true ↔ a = b)
+    (x p : β) (old new : α) (h : x = p → old = new) : α :=
+  have hs : (if w x p (fun _ => beq x p) (fun e => e ▸ (hb x x).2 rfl) then old else new) = new := by
+    rw [hw]; by_cases hx : beq x p = true
+    · simp [hx, h ((hb x p).1 hx)]
+    · simp [hx]
+  withPtrAddr x (fun u => withPtrAddr p (fun v =>
+    if u = v then
+      if w x p (fun _ => beq x p) (fun e => e ▸ (hb x x).2 rfl) then old else new
+    else new)
+    (fun _ _ => by simp only [hs, ite_self]))
+    (fun _ _ => by simp only [withPtrAddr, hs, ite_self])
+
+theorem preferOld_eq {α β : Type}
+    (w : (a b : β) → (k : Unit → Bool) → (a = b → k () = true) → Bool)
+    (hw : ∀ a b k h, w a b k h = k ()) (beq : β → β → Bool) (hb : ∀ a b, beq a b = true ↔ a = b)
+    (x p : β) (old new : α) (h : x = p → old = new) : preferOld w hw beq hb x p old new h = new := by
+  simp only [preferOld, withPtrAddr]
+  split
+  · rw [hw]; by_cases hx : beq x p = true
+    · simp [hx, h ((hb x p).1 hx)]
+    · simp [hx]
+  · rfl
+
+/-! ### Type identity, through the memo -/
+
+/-- What the walks of `CType.sameM` return. -/
+abbrev SameRes (x : Bool) := PairRes CType.same x
+
 mutual
-/-- `CType.same`, with the pointer-equality shortcut at every type. -/
+/-- `CType.same`, with the pointer-equality shortcut at every type, and
+each pair of the components of function types through the memo
+(`PairMemo.part`). (Each a `partial def` whose result carries its proof.) -/
+partial def CType.sameM (S : Squash (PairMemo CType.same)) (a b : CType) :
+    SameRes (CType.same a b) :=
+  PairMemo.sameOr (fun _ => true) CType.same_refl S a b fun _ =>
+    match a, b with
+    | .pointer x, .pointer y =>
+      let r := QualType.sameM S x y
+      ⟨r.1, by simp [CType.same, r.2]⟩
+    | .array x n, .array y m =>
+      if h : (n == m) = true then
+        let r := QualType.sameM S x y
+        ⟨r.1, by simp [CType.same, r.2, h]⟩
+      else ⟨(S, false), by simp [CType.same, h]⟩
+    | .function f, .function g =>
+      let r := FunType.sameM S f g
+      ⟨r.1, by simp [CType.same, r.2]⟩
+    | .atomic x s a, .atomic y s' a' =>
+      if h : (s == s' && a == a') = true then
+        let r := CType.sameM S x y
+        ⟨r.1, by simp only [Bool.and_eq_true] at h; simp [CType.same, r.2, h]⟩
+      else ⟨(S, false), by
+        simp only [Bool.and_eq_true, not_and] at h
+        simp only [CType.same]
+        by_cases hs : (s == s') = true <;> simp_all⟩
+    | a, b => ⟨(S, CType.same a b), rfl⟩
+
+partial def QualType.sameM (S : Squash (PairMemo CType.same)) (a b : QualType) :
+    SameRes (QualType.same a b) :=
+  match a, b with
+  | .mk t q _, .mk t' q' _ =>
+    if h : (q == q') = true then
+      let r := CType.sameM S t t'
+      ⟨r.1, by simp [QualType.same, r.2, h]⟩
+    else ⟨(S, false), by simp [QualType.same, h]⟩
+
+/-- `QualType.sameM` of a component of a function type. -/
+partial def QualType.samePartM (S : Squash (PairMemo CType.same)) (a b : QualType) :
+    SameRes (QualType.same a b) :=
+  match a, b with
+  | .mk t q _, .mk t' q' _ =>
+    if h : (q == q') = true then
+      let r := PairMemo.part (fun _ => true) CType.same_refl S t t'
+        (fun _ => ⟨CType.same t t', rfl⟩) fun S => CType.sameM S t t'
+      ⟨r.1, by simp [QualType.same, r.2, h]⟩
+    else ⟨(S, false), by simp [QualType.same, h]⟩
+
+partial def FunType.sameM (S : Squash (PairMemo CType.same)) (f g : FunType) :
+    SameRes (FunType.same f g) :=
+  match f, g with
+  | .mk r ps v p, .mk r' ps' v' p' =>
+    if h : (v == v' && p == p') = true then
+      let rr := QualType.samePartM S r r'
+      if hr : rr.1.2 = true then
+        let rl := QualType.sameListM rr.1.1 ps ps'
+        ⟨rl.1, by simp only [Bool.and_eq_true] at h; simp [FunType.same, ← rr.2, hr, rl.2, h]⟩
+      else ⟨(rr.1.1, false), by simp [FunType.same, ← rr.2, hr]⟩
+    else ⟨(S, false), by
+      simp only [Bool.and_eq_true, not_and] at h
+      simp only [FunType.same]
+      by_cases hv : (v == v') = true <;> simp_all⟩
+
+partial def QualType.sameListM (S : Squash (PairMemo CType.same)) (l l' : List QualType) :
+    SameRes (QualType.sameList l l') :=
+  match l, l' with
+  | [], [] => ⟨(S, true), by simp [QualType.sameList]⟩
+  | a :: as, b :: bs =>
+    let r := QualType.samePartM S a b
+    if hr : r.1.2 = true then
+      let rs := QualType.sameListM r.1.1 as bs
+      ⟨rs.1, by simp [QualType.sameList, ← r.2, hr, rs.2]⟩
+    else ⟨(r.1.1, false), by simp [QualType.sameList, ← r.2, hr]⟩
+  | [], _ :: _ | _ :: _, [] => ⟨(S, false), by simp [QualType.sameList]⟩
+end
+
+/-- A component of a function type, through the memo (`QualType.samePartM`). -/
+def QualType.samePartF (a b : QualType) : { r : Bool // r = QualType.same a b } :=
+  ⟨(QualType.samePartM default a b).1.2, (QualType.samePartM default a b).2⟩
+
+mutual
+/-- `CType.same`, with the pointer-equality shortcut at every type, and
+each pair of the components of function types that have components and
+are not the same value in memory through the memo (`QualType.samePartM`),
+from there on: most types are small, and compared directly (without
+building the memo's results); two types built separately from shared
+components are compared once per pair of their nodes. -/
 def CType.sameP (a b : CType) : { r : Bool // r = CType.same a b } :=
   ptrEqOr withPtrEq (fun _ _ _ _ => rfl) CType.same_refl a b fun _ =>
     match a, b with
@@ -401,30 +678,40 @@ def QualType.sameP (a b : QualType) : { r : Bool // r = QualType.same a b } :=
 termination_by structural a
 def FunType.sameP : (f g : FunType) → { r : Bool // r = FunType.same f g }
   | .mk r ps v p, .mk r' ps' v' p' =>
-    ⟨(QualType.sameP r r').1 && (QualType.sameListP ps ps').1 && v == v' && p == p', by
-      simp [FunType.same, (QualType.sameP r r').2, (QualType.sameListP ps ps').2]⟩
+    -- A component through the memo where it has components.
+    let x : { b : Bool // b = QualType.same r r' } :=
+      if r.ty.isFlat then QualType.sameP r r' else QualType.samePartF r r'
+    ⟨x.1 && (QualType.sameListP ps ps').1 && v == v' && p == p', by
+      simp [FunType.same, x.2, (QualType.sameListP ps ps').2]⟩
 termination_by structural f => f
 def QualType.sameListP : (l l' : List QualType) → { r : Bool // r = QualType.sameList l l' }
   | [], [] => ⟨true, by simp [QualType.sameList]⟩
-  | a :: as, b :: bs => ⟨(QualType.sameP a b).1 && (QualType.sameListP as bs).1, by
-      simp [QualType.sameList, (QualType.sameP a b).2, (QualType.sameListP as bs).2]⟩
+  | a :: as, b :: bs =>
+    let x : { b' : Bool // b' = QualType.same a b } :=
+      if a.ty.isFlat then QualType.sameP a b else QualType.samePartF a b
+    ⟨x.1 && (QualType.sameListP as bs).1, by
+      simp [QualType.sameList, x.2, (QualType.sameListP as bs).2]⟩
   | [], _ :: _ | _ :: _, [] => ⟨false, by simp [QualType.sameList]⟩
 termination_by structural l => l
 end
 
+/-! The compiled code computes `CType.same` and the others by
+`CType.sameP` (`@[csimp]`), and so through the memo where types have
+components shared along several paths. (`FunType.same` and
+`QualType.sameList` too: compiled before the theorems below, they call the
+structural `QualType.same`.) -/
+
 def CType.sameFast (a b : CType) : Bool := (CType.sameP a b).1
 def QualType.sameFast (a b : QualType) : Bool := (QualType.sameP a b).1
+def FunType.sameFast (f g : FunType) : Bool := (FunType.sameP f g).1
+def QualType.sameListFast (l l' : List QualType) : Bool := (QualType.sameListP l l').1
 
 @[csimp] theorem CType.same_eq_sameFast : @CType.same = @CType.sameFast := by
   funext a b; exact (CType.sameP a b).2.symm
 @[csimp] theorem QualType.same_eq_sameFast : @QualType.same = @QualType.sameFast := by
   funext a b; exact (QualType.sameP a b).2.symm
--- (`FunType.same` and `QualType.sameList` too: compiled before the theorems
--- above, they call the structural `QualType.same`, exponential on equal types shared as DAGs.)
-def FunType.sameFast (f g : FunType) : Bool := (FunType.sameP f g).1
 @[csimp] theorem FunType.same_eq_sameFast : @FunType.same = @FunType.sameFast := by
   funext f g; exact (FunType.sameP f g).2.symm
-def QualType.sameListFast (l l' : List QualType) : Bool := (QualType.sameListP l l').1
 @[csimp] theorem QualType.sameList_eq_sameListFast : @QualType.sameList = @QualType.sameListFast := by
   funext l l'; exact (QualType.sameListP l l').2.symm
 

@@ -1475,16 +1475,25 @@ Types share their components (a typedef used twice in the type it names is
 the same value twice), so a type can be exponentially larger as a tree than
 in memory (issue #19). Both walks take a pointer-equality shortcut at every
 level (`withPtrEq`), and otherwise take one structural step, so a shared
-component costs constant time and no part of a type is compared twice.
+component costs constant time. Two types built separately share nothing
+(two chains of typedefs of the same function types, issue #329), so the
+walks compare the components of function types through a memo of the
+pairs of nodes compared so far, by their addresses (`Ast.PairMemo`), and
+no pair of parts of the two types is compared twice.
 
 Compatibility is `compatSpecC`, structural and total, and reflexive
 (`compatSpecC_refl`); the walk is `compatCP`, which returns it with the
-proof (`Ast.ptrEqOr`). The composite type is computed by `compC` together
-with whether the two types are equal (`TypeIntern.eqC`, typedef names
-included); two equal types are their own composite (with the qualifiers
-and typedef names of the first, and an unprototyped function type
-without parameters, as the elaborator builds every one), which the
-shortcut returns as it is, shared. -/
+proof (`Ast.ptrEqOr`): structural where a function type's components have
+no components of their own (`CType.isFlat`), and otherwise `compatCM`,
+through the memo. The composite type is `compSpecC`, computed by `compCM`
+(through the memo of its pairs, `compPair`) together with whether the two
+types are equal (`TypeIntern.eqC`, typedef names included); two equal types
+are their own composite (with the qualifiers and typedef names of the
+first, and an unprototyped function type without parameters, as the
+elaborator builds every one), which the shortcut returns as it is, shared,
+and a composite whose components are the first type's own is the first
+type's node (`Ast.preferOld`), so that it shares the first type's nodes
+and the checker's memos of types find them. -/
 
 /-- A parameter type compatible with an unprototyped declaration must be
 compatible with its default argument promotion (6.7.6.3p15). An atomic
@@ -1581,8 +1590,101 @@ theorem compatSpecL_refl (s : State) : ∀ l : List QualType, compatSpecL s l l 
   | .mk t _ _ :: as => by simp [compatSpecL, compatSpecC_refl s t, compatSpecL_refl s as]
 end
 
+/-- Pairs of types found compatible or not, by the pair of their addresses
+(`PairMemo`). -/
+abbrev CompatMemo (s : State) := PairMemo (compatSpecC s)
+
+/-- What the walks of `compatCM` return: the memo, and the result. -/
+abbrev CompatRes (s : State) (x : Bool) := PairRes (compatSpecC s) x
+
 mutual
-/-- `compatSpecC`, with the pointer-equality shortcut at every type. -/
+/-- `compatSpecC`, with the pointer-equality shortcut at every type
+(`PairMemo.sameOr`), and each pair of the components of function
+types (`compatPartM`) through the memo. (Each a `partial def` whose result
+carries its proof.) -/
+partial def compatCM (s : State) (S : Squash (CompatMemo s)) (a b : CType) :
+    CompatRes s (compatSpecC s a b) :=
+  PairMemo.sameOr (fun _ => true) (compatSpecC_refl s) S a b fun _ =>
+    match a, b with
+    | .pointer p, .pointer q =>
+      let r := compatQM s S p q
+      ⟨r.1, by simp [compatSpecC, r.2]⟩
+    | .array e n, .array f m =>
+      if hl : lenCompat n m = true then
+        let r := compatQM s S e f
+        ⟨r.1, by simp [compatSpecC, r.2, hl]⟩
+      else ⟨(S, false), by simp [compatSpecC, hl]⟩
+    | .function f, .function g =>
+      let r := compatFM s S f g
+      ⟨r.1, by simp [compatSpecC, r.2]⟩
+    | .atomic x _ _, .atomic y _ _ =>
+      let r := compatCM s S x y
+      ⟨r.1, by simp [compatSpecC, r.2]⟩
+    | a, b => ⟨(S, compatSpecC s a b), rfl⟩
+
+/-- A component of a function type: types without components directly,
+others through the memo (the return type and the parameters of one level
+of two chains of typedefs built separately are the same pair of nodes). -/
+partial def compatPartM (s : State) (S : Squash (CompatMemo s)) (a b : CType) :
+    CompatRes s (compatSpecC s a b) :=
+  PairMemo.part (fun _ => true) (compatSpecC_refl s) S a b (fun _ => ⟨compatSpecC s a b, rfl⟩)
+    fun S => compatCM s S a b
+
+partial def compatQM (s : State) (S : Squash (CompatMemo s)) (a b : QualType) :
+    CompatRes s (compatSpecQ s a b) :=
+  match a, b with
+  | .mk t q _, .mk t' q' _ =>
+    -- The qualifiers first: a mismatch there ends the walk.
+    if hq : (q.cvr == q'.cvr) = true then
+      let r := compatCM s S t t'
+      ⟨r.1, by simp only [compatSpecQ, r.2, hq, Bool.true_and]⟩
+    else ⟨(S, false), by simp only [compatSpecQ]; simp [hq]⟩
+
+partial def compatFM (s : State) (S : Squash (CompatMemo s)) (f g : FunType) :
+    CompatRes s (compatSpecF s f g) :=
+  match f, g with
+  | .mk (.mk r rq rw) ps v p, .mk (.mk r' rq' rw') ps' v' p' =>
+    if hq : (rq.cvr == rq'.cvr) = true then
+      let rr := compatPartM s S r r'
+      if hr : rr.1.2 = true then
+        match p, p' with
+        | true, true =>
+          if hv : (v == v') = true then
+            let rl := compatLM s rr.1.1 ps ps'
+            ⟨rl.1, by simp [compatSpecF, compatSpecQ, ← rr.2, hr, hq, rl.2, hv]⟩
+          else ⟨(rr.1.1, false), by simp [compatSpecF, compatSpecQ] at hv ⊢; simp [hv]⟩
+        | true, false =>
+          ⟨(rr.1.1, !v && ps.all (fun q => selfPromoting s q.ty)), by
+            simp [compatSpecF, compatSpecQ, ← rr.2, hr, hq]⟩
+        | false, true =>
+          ⟨(rr.1.1, !v' && ps'.all (fun q => selfPromoting s q.ty)), by
+            simp [compatSpecF, compatSpecQ, ← rr.2, hr, hq]⟩
+        | false, false => ⟨(rr.1.1, true), by simp [compatSpecF, compatSpecQ, ← rr.2, hr, hq]⟩
+      else ⟨(rr.1.1, false), by simp [compatSpecF, compatSpecQ, ← rr.2, hr]⟩
+    else ⟨(S, false), by simp [compatSpecF, compatSpecQ] at hq ⊢; simp [hq]⟩
+
+partial def compatLM (s : State) (S : Squash (CompatMemo s)) (l l' : List QualType) :
+    CompatRes s (compatSpecL s l l') :=
+  match l, l' with
+  | [], [] => ⟨(S, true), by simp [compatSpecL]⟩
+  | .mk t _ _ :: as, .mk t' _ _ :: bs =>
+    let r := compatPartM s S t t'
+    if hr : r.1.2 = true then
+      let rs := compatLM s r.1.1 as bs
+      ⟨rs.1, by simp [compatSpecL, ← r.2, hr, rs.2]⟩
+    else ⟨(r.1.1, false), by simp [compatSpecL, ← r.2, hr]⟩
+  | [], _ :: _ | _ :: _, [] => ⟨(S, false), by simp [compatSpecL]⟩
+end
+
+/-- A component of a function type, through the memo (`compatPartM`). -/
+def compatPartF (s : State) (a b : CType) : { r : Bool // r = compatSpecC s a b } :=
+  ⟨(compatPartM s default a b).1.2, (compatPartM s default a b).2⟩
+
+mutual
+/-- `compatSpecC`, with the pointer-equality shortcut at every type, and
+each pair of the components of function types that have components
+through the memo (`compatPartM`), from there on: most types are small, and
+compared directly. -/
 def compatCP (s : State) (a b : CType) : { r : Bool // r = compatSpecC s a b } :=
   ptrEqOr withPtrEq (fun _ _ _ _ => rfl) (compatSpecC_refl s) a b fun _ =>
     match a, b with
@@ -1604,20 +1706,24 @@ def compatQP (s : State) (a b : QualType) : { r : Bool // r = compatSpecQ s a b 
       ⟨q.cvr == q'.cvr && (compatCP s t t').1, by simp [compatSpecQ, (compatCP s t t').2]⟩
 termination_by structural a
 def compatFP (s : State) : (f g : FunType) → { r : Bool // r = compatSpecF s f g }
-  | .mk r ps v p, .mk r' ps' v' p' =>
-    ⟨(compatQP s r r').1 &&
+  | .mk (.mk r rq rw) ps v p, .mk (.mk r' rq' rw') ps' v' p' =>
+    -- The return type through the memo where it has components.
+    let x : { b : Bool // b = compatSpecC s r r' } :=
+      if r.isFlat then compatCP s r r' else compatPartF s r r'
+    ⟨rq.cvr == rq'.cvr && x.1 &&
       (match p, p' with
        | true, true => v == v' && (compatLP s ps ps').1
        | true, false => !v && ps.all (fun q => selfPromoting s q.ty)
        | false, true => !v' && ps'.all (fun q => selfPromoting s q.ty)
        | false, false => true), by
-      cases p <;> cases p' <;> simp [compatSpecF, (compatQP s r r').2, (compatLP s ps ps').2]⟩
+      cases p <;> cases p' <;> simp [compatSpecF, compatSpecQ, x.2, (compatLP s ps ps').2]⟩
 termination_by structural f => f
 def compatLP (s : State) : (l l' : List QualType) → { r : Bool // r = compatSpecL s l l' }
   | [], [] => ⟨true, by simp [compatSpecL]⟩
   | .mk t _ _ :: as, .mk t' _ _ :: bs =>
-    ⟨(compatCP s t t').1 && (compatLP s as bs).1, by
-      simp [compatSpecL, (compatCP s t t').2, (compatLP s as bs).2]⟩
+    let x : { b : Bool // b = compatSpecC s t t' } :=
+      if t.isFlat then compatCP s t t' else compatPartF s t t'
+    ⟨x.1 && (compatLP s as bs).1, by simp [compatSpecL, x.2, (compatLP s as bs).2]⟩
   | [], _ :: _ | _ :: _, [] => ⟨false, by simp [compatSpecL]⟩
 termination_by structural l => l
 end
@@ -1652,72 +1758,264 @@ where
       | none => false
     | _ => false
 
+/-- The length of the composite of two array types: a known constant size
+wins over a variable length one (6.2.7p3). -/
+def compLen (n m : ArrayLen) : ArrayLen :=
+  match n, m with
+  | .fixed _, _ => n
+  | _, .fixed _ => m
+  | .incomplete, _ => m
+  | _, _ => n
+
 open TypeIntern in
 mutual
-/-- The composite type of two compatible types (C11 6.2.7p3), and whether
-the two are equal (`TypeIntern.eqC`). -/
-def compC (s : State) (a b : CType) : { r : CType × Bool // r.2 = eqC a b } :=
-  ptrEqOrPair withPtrEq (fun _ _ _ _ => rfl) eqC_refl a b a fun _ =>
-    match a, b with
-    | .pointer p, .pointer q =>
-      let x := compQ s p q
-      ⟨(.pointer x.1.1, x.1.2), by simp only [eqC]; exact x.2⟩
-    | .array e n, .array f m =>
-      let x := compQ s e f
-      -- An array of known constant size wins over a variable length one
-      -- (6.2.7p3).
-      let len := match n, m with
-        | .fixed _, _ => n
-        | _, .fixed _ => m
-        | .incomplete, _ => m
-        | _, _ => n
-      ⟨(.array x.1.1 len, x.1.2 && decide (n = m)), by simp only [eqC]; rw [x.2]⟩
-    | .function f, .function g =>
-      let x := compF s f g
-      ⟨(.function x.1.1, x.1.2), by simp only [eqC]; exact x.2⟩
-    | .atomic x sz al, .atomic y sz' al' =>
-      let r := compC s x y
-      ⟨(.atomic r.1.1 sz al, r.1.2 && decide (sz = sz') && decide (al = al')), by
-        simp only [eqC]; rw [r.2]⟩
-    | a, b => ⟨(a, eqC a b), rfl⟩
+/-- The composite type of two compatible types (C11 6.2.7p3): the first
+where the two are equal (`TypeIntern.eqC`, typedef names included), which
+is then its own composite (with the qualifiers and typedef names of the
+first, and an unprototyped function type without parameters, as the
+elaborator builds every one); otherwise of the composites of their
+components. The specification, by structural recursion. -/
+def compSpecC (a b : CType) : CType :=
+  if eqC a b then a else
+  match a, b with
+  | .pointer p, .pointer q => .pointer (compSpecQ p q)
+  | .array e n, .array f m => .array (compSpecQ e f) (compLen n m)
+  | .function f, .function g => .function (compSpecF f g)
+  | .atomic x sz al, .atomic y _ _ => .atomic (compSpecC x y) sz al
+  | a, _ => a
 termination_by structural a
-def compQ (s : State) (a b : QualType) : { r : QualType × Bool // r.2 = eqQ a b } :=
-  ptrEqOrPair withPtrEq (fun _ _ _ _ => rfl) eqQ_refl a b a fun _ =>
-    match a, b with
-    | .mk t q w, .mk t' q' w' =>
-      let x := compC s t t'
-      ⟨(.mk x.1.1 q (w <|> w'), x.1.2 && decide (q = q') && decide (w = w')), by
-        simp only [eqQ]; rw [x.2]⟩
+def compSpecQ (a b : QualType) : QualType :=
+  if eqQ a b then a else
+  match a, b with
+  | .mk t q w, .mk t' _ w' => .mk (compSpecC t t') q (w <|> w')
 termination_by structural a
-def compF (s : State) : (f g : FunType) → { r : FunType × Bool // r.2 = eqF f g }
+def compSpecF : FunType → FunType → FunType
   | .mk r ps v p, .mk r' ps' v' p' =>
-    let x := compQ s r r'
-    let l := compL s ps ps'
-    let f : FunType := match p, p' with
-      | true, true => .mk x.1.1 l.1.1 v true
-      | true, false => .mk x.1.1 ps v true
-      | false, true => .mk x.1.1 ps' v' true
-      | false, false => .mk x.1.1 [] false false
-    ⟨(f, x.1.2 && l.1.2 && decide (v = v') && decide (p = p')), by
-      simp only [eqF]; rw [x.2, l.2]⟩
+    match p, p' with
+    | true, true => .mk (compSpecQ r r') (compSpecL ps ps') v true
+    | true, false => .mk (compSpecQ r r') ps v true
+    | false, true => .mk (compSpecQ r r') ps' v' true
+    | false, false => .mk (compSpecQ r r') [] false false
 termination_by structural f => f
 /-- The pairwise composites of two parameter lists (as far as the shorter
-goes), and whether the two are equal. -/
-def compL (s : State) : (l l' : List QualType) → { r : List QualType × Bool // r.2 = eqL l l' }
-  | [], [] => ⟨([], true), by simp [eqL]⟩
-  | a :: as, b :: bs =>
-    let x := compQ s a b
-    let y := compL s as bs
-    ⟨(x.1.1 :: y.1.1, x.1.2 && y.1.2), by simp only [eqL]; rw [x.2, y.2]⟩
-  | [], _ :: _ => ⟨([], false), by simp [eqL]⟩
-  | _ :: _, [] => ⟨([], false), by simp [eqL]⟩
+goes). -/
+def compSpecL : List QualType → List QualType → List QualType
+  | a :: as, b :: bs => compSpecQ a b :: compSpecL as bs
+  | _, _ => []
 termination_by structural l => l
 end
 
+/-- The composite of two types and whether they are equal: what the memo
+of `compCM` records. -/
+def compPair (a b : CType) : CType × Bool := (compSpecC a b, TypeIntern.eqC a b)
+
+theorem compPair_refl (a : CType) : compPair a a = (a, true) := by
+  unfold compPair compSpecC; simp [TypeIntern.eqC_refl]
+
+/-- Pairs of types and their composites, by the pair of their addresses
+(`PairMemo`). -/
+abbrev CompMemo := PairMemo compPair
+
+/-- What the walks of `compCM` return: the memo, and the result. -/
+abbrev CompRes {γ : Type} (x : γ) := PairRes compPair x
+
+/-- `new`, or `old` where the component `x` of `new` is the component `p`
+of `old` in memory (`Ast.preferOld`): a composite type that is the first
+of the two types keeps its nodes, so that the memos of nodes that have the
+first type's (the checker's, the JSON encoder's) have the composite's. -/
+@[inline] def keepC {α : Type} (x p : CType) (old new : α) (h : x = p → old = new) : α :=
+  preferOld withPtrEq (fun _ _ _ _ => rfl) CType.beqS CType.beqS_iff x p old new h
+@[inline] def keepQ {α : Type} (x p : QualType) (old new : α) (h : x = p → old = new) : α :=
+  preferOld withPtrEq (fun _ _ _ _ => rfl) QualType.beqS QualType.beqS_iff x p old new h
+@[inline] def keepF {α : Type} (x p : FunType) (old new : α) (h : x = p → old = new) : α :=
+  preferOld withPtrEq (fun _ _ _ _ => rfl) FunType.beqS FunType.beqS_iff x p old new h
+@[inline] def keepL {α : Type} (x p : List QualType) (old new : α) (h : x = p → old = new) : α :=
+  preferOld withPtrEq (fun _ _ _ _ => rfl) QualType.beqListS QualType.beqListS_iff x p old new h
+
+theorem keepC_eq {α : Type} (x p : CType) (old new : α) (h : x = p → old = new) :
+    keepC x p old new h = new := preferOld_eq ..
+theorem keepQ_eq {α : Type} (x p : QualType) (old new : α) (h : x = p → old = new) :
+    keepQ x p old new h = new := preferOld_eq ..
+theorem keepF_eq {α : Type} (x p : FunType) (old new : α) (h : x = p → old = new) :
+    keepF x p old new h = new := preferOld_eq ..
+theorem keepL_eq {α : Type} (x p : List QualType) (old new : α) (h : x = p → old = new) :
+    keepL x p old new h = new := preferOld_eq ..
+
+open TypeIntern in
+/-- One level of a qualified type, from the composite of the unqualified
+types `x`. -/
+@[inline] def compQStep (a b : QualType) (x : CType × Bool)
+    (hx : x = compPair a.ty b.ty) : { r : QualType × Bool // r = (compSpecQ a b, eqQ a b) } :=
+  match ha : a, b with
+  | .mk t q w, .mk t' q' w' =>
+    let e := x.2 && decide (q = q') && decide (w = w')
+    if he : e = true then
+      ⟨(a, true), by
+        simp only [e, hx, compPair, Bool.and_eq_true, decide_eq_true_eq, QualType.ty] at he
+        simp [compSpecQ, eqQ, he, ha]⟩
+    else
+      let n : QualType := .mk x.1 q (w <|> w')
+      let r := if hw : (w <|> w') = w then keepC x.1 t a n (by intro h; rw [ha]; simp [n, h, hw])
+        else n
+      have hr : r = n := by simp only [r]; split <;> simp [keepC_eq]
+      ⟨(r, false), by
+        simp only [e, hx, compPair, QualType.ty] at he
+        have : eqQ (.mk t q w) (.mk t' q' w') = false := by simpa [eqQ] using he
+        simp [hr, n, compSpecQ, this, hx, compPair, QualType.ty]⟩
+
+/-- The composite of two function types, from the composite `x` of their
+return types and `l` of their parameter lists, the first `f` and the
+second's parameters, variadicity and prototype `ps'`, `v'` and `p'`. -/
+def compFNew : FunType → QualType → List QualType → List QualType → Bool → Bool → FunType
+  | .mk _ ps v p, x, l, ps', v', p' =>
+    match p, p' with
+    | true, true => .mk x l v true
+    | true, false => .mk x ps v true
+    | false, true => .mk x ps' v' true
+    | false, false => .mk x [] false false
+
+/-- `compFNew`, as `f` itself, with its nodes, where it is `f`. -/
+@[inline] def compFKeep (f : FunType) (x : QualType) (l ps' : List QualType) (v' p' : Bool) :
+    { r : FunType // r = compFNew f x l ps' v' p' } :=
+  match hf : f, p' with
+  | .mk r ps v true, true =>
+    ⟨keepQ x r (keepL l ps f (.mk r l v true) (by intro e; rw [hf, e]))
+      (.mk x l v true) (by intro e; rw [keepL_eq, e]), by simp [compFNew, keepQ_eq]⟩
+  | .mk r ps v true, false =>
+    ⟨keepQ x r f (.mk x ps v true) (by intro e; rw [hf, e]), by simp [compFNew, keepQ_eq]⟩
+  | .mk _ _ _ false, true => ⟨.mk x ps' v' true, by simp [compFNew]⟩
+  | .mk r ps v false, false =>
+    if hv : ps = [] ∧ v = false then
+      ⟨keepQ x r f (.mk x [] false false) (by intro e; rw [hf, e, hv.1, hv.2]), by
+        simp [compFNew, keepQ_eq]⟩
+    else ⟨.mk x [] false false, by simp [compFNew]⟩
+
+open TypeIntern in
+mutual
+/-- `compPair`, with the pointer-equality shortcut at every type
+(`PairMemo.sameOr`), and each pair of the components of function types
+(`compPartM`) through the memo: the composite of two types built
+separately from shared components is built once per pair of their nodes,
+and shares its components as they do. A composite that is the first type
+is that type, with its nodes (`keepC` and the others). (Each a `partial
+def` whose result carries its proof.) -/
+partial def compCM (S : Squash CompMemo) (a b : CType) : CompRes (compPair a b) :=
+  PairMemo.sameOr (fun a => (a, true)) compPair_refl S a b fun _ =>
+    match ha : a, hb : b with
+    | .pointer p, .pointer q =>
+      let r := compQM S p q
+      have h := Prod.ext_iff.1 r.2
+      if he : r.1.2.2 = true then
+        ⟨(r.1.1, (a, true)), by
+          have he : eqQ p q = true := by simpa [h.2] using he
+          show (a, true) = compPair _ _
+          rw [ha]; unfold compPair compSpecC; simp [eqC, he]⟩
+      else
+        ⟨(r.1.1, (keepQ r.1.2.1 p a (.pointer r.1.2.1) (by intro e; rw [ha, e]), false)), by
+          have he : eqQ p q = false := by simpa [h.2] using he
+          show (_, false) = compPair _ _
+          unfold compPair compSpecC; simp [keepQ_eq, eqC, he, h.1]⟩
+    | .array e n, .array f m =>
+      let r := compQM S e f
+      have h := Prod.ext_iff.1 r.2
+      if he : (r.1.2.2 && decide (n = m)) = true then
+        ⟨(r.1.1, (a, true)), by
+          have he : (eqQ e f && decide (n = m)) = true := by simpa [h.2] using he
+          show (a, true) = compPair _ _
+          rw [ha]; unfold compPair compSpecC; simp only [eqC, he]; simp⟩
+      else
+        let nw : CType := .array r.1.2.1 (compLen n m)
+        let res := if hl : compLen n m = n then keepQ r.1.2.1 e a nw (by intro x; rw [ha]; simp [nw, x, hl])
+          else nw
+        have hres : res = nw := by simp only [res]; split <;> simp [keepQ_eq]
+        ⟨(r.1.1, (res, false)), by
+          have he : (eqQ e f && decide (n = m)) = false := by simpa [h.2] using he
+          show (_, false) = compPair _ _
+          rw [hres]; unfold compPair compSpecC; simp only [nw, eqC, he, h.1]; simp⟩
+    | .function f, .function g =>
+      let r := compFM S f g
+      have h := Prod.ext_iff.1 r.2
+      if he : r.1.2.2 = true then
+        ⟨(r.1.1, (a, true)), by
+          have he : eqF f g = true := by simpa [h.2] using he
+          show (a, true) = compPair _ _
+          rw [ha]; unfold compPair compSpecC; simp [eqC, he]⟩
+      else
+        ⟨(r.1.1, (keepF r.1.2.1 f a (.function r.1.2.1) (by intro e; rw [ha, e]), false)), by
+          have he : eqF f g = false := by simpa [h.2] using he
+          show (_, false) = compPair _ _
+          unfold compPair compSpecC; simp [keepF_eq, eqC, he, h.1]⟩
+    | .atomic x sz al, .atomic y sz' al' =>
+      let r := compCM S x y
+      have h := Prod.ext_iff.1 r.2
+      if he : (r.1.2.2 && decide (sz = sz') && decide (al = al')) = true then
+        ⟨(r.1.1, (a, true)), by
+          have he : (eqC x y && decide (sz = sz') && decide (al = al')) = true := by
+            simpa [compPair, h.2] using he
+          show (a, true) = compPair _ _
+          rw [ha]; unfold compPair compSpecC; simp only [eqC, he]; simp⟩
+      else
+        ⟨(r.1.1, (keepC r.1.2.1 x a (.atomic r.1.2.1 sz al) (by intro e; rw [ha, e]), false)), by
+          have he : (eqC x y && decide (sz = sz') && decide (al = al')) = false := by
+            simpa [compPair, h.2] using he
+          have h1 : r.1.2.1 = compSpecC x y := by simpa [compPair] using h.1
+          show (_, false) = compPair _ _
+          rw [keepC_eq]; unfold compPair compSpecC; simp only [eqC, he, h1]; simp⟩
+    | a, b => ⟨(S, compPair a b), rfl⟩
+
+/-- A component of a function type: types without components directly,
+others through the memo (the return type and the parameters of one level
+of two chains of typedefs built separately are the same pair of nodes). -/
+partial def compPartM (S : Squash CompMemo) (a b : CType) : CompRes (compPair a b) :=
+  PairMemo.part (fun a => (a, true)) compPair_refl S a b (fun _ => ⟨compPair a b, rfl⟩)
+    fun S => compCM S a b
+
+partial def compQM (S : Squash CompMemo) (a b : QualType) : CompRes (compSpecQ a b, eqQ a b) :=
+  let r := compCM S a.ty b.ty
+  let x := compQStep a b r.1.2 r.2
+  ⟨(r.1.1, x.1), x.2⟩
+
+/-- `compQM`, of a component of a function type (`compPartM`). -/
+partial def compPartQM (S : Squash CompMemo) (a b : QualType) : CompRes (compSpecQ a b, eqQ a b) :=
+  let r := compPartM S a.ty b.ty
+  let x := compQStep a b r.1.2 r.2
+  ⟨(r.1.1, x.1), x.2⟩
+
+partial def compFM (S : Squash CompMemo) (f g : FunType) : CompRes (compSpecF f g, eqF f g) :=
+  match f, g with
+  | .mk r ps v p, .mk r' ps' v' p' =>
+    let x := compPartQM S r r'
+    let l := compLM x.1.1 ps ps'
+    let res := compFKeep (.mk r ps v p) x.1.2.1 l.1.2.1 ps' v' p'
+    ⟨(l.1.1, (res.1, x.1.2.2 && l.1.2.2 && decide (v = v') && decide (p = p'))), by
+      have hx := Prod.ext_iff.1 x.2; have hl := Prod.ext_iff.1 l.2
+      simp only at hx hl
+      rw [res.2]
+      cases p <;> cases p' <;> simp [compFNew, compSpecF, eqF, hx.1, hx.2, hl.1, hl.2]⟩
+
+partial def compLM (S : Squash CompMemo) (l l' : List QualType) :
+    CompRes (compSpecL l l', eqL l l') :=
+  match hl : l, l' with
+  | [], [] => ⟨(S, ([], true)), by simp [compSpecL, eqL]⟩
+  | a :: as, b :: bs =>
+    let x := compPartQM S a b
+    let y := compLM x.1.1 as bs
+    let n := x.1.2.1 :: y.1.2.1
+    -- `l` itself where `n` is `l`, with its nodes.
+    let res := keepQ x.1.2.1 a (keepL y.1.2.1 as l (a :: y.1.2.1) (by intro e; rw [hl, e]))
+      n (by intro e; rw [keepL_eq]; simp [n, e])
+    ⟨(y.1.1, (res, x.1.2.2 && y.1.2.2)), by
+      have hx := Prod.ext_iff.1 x.2; have hy := Prod.ext_iff.1 y.2
+      simp only at hx hy
+      simp [res, n, keepQ_eq, compSpecL, eqL, hx.1, hx.2, hy.1, hy.2]⟩
+  | [], _ :: _ => ⟨(S, ([], false)), by simp [compSpecL, eqL]⟩
+  | _ :: _, [] => ⟨(S, ([], false)), by simp [compSpecL, eqL]⟩
+end
+
 /-- The composite type of two compatible types (C11 6.2.7p3). -/
-def compositeType (s : State) (a b : CType) : CType := (compC s a b).1.1
-def compositeQual (s : State) (a b : QualType) : QualType := (compQ s a b).1.1
-def compositeFun (s : State) (f g : FunType) : FunType := (compF s f g).1.1
+def compositeType (_s : State) (a b : CType) : CType := (compCM default a b).1.2.1
+def compositeQual (_s : State) (a b : QualType) : QualType := (compQM default a b).1.2.1
+def compositeFun (_s : State) (f g : FunType) : FunType := (compFM default f g).1.2.1
 
 /-- Whether a prototype agrees with a K&R definition whose parameters have
 the promoted types `promoted` (C11 6.7.6.3p15): the same number of
