@@ -437,7 +437,13 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
                 out := out.push v.toUInt8
                 q := r
               else
-                out := out.push c
+                -- GCC writes a newline as `\n` (and `\\`, `\"`); Clang
+                -- writes other characters as C escapes too. As
+                -- `External.lineMarkerFile?` decodes them.
+                let v : UInt8 := match c with
+                  | 97 => 7 | 98 => 8 | 102 => 12 | 110 => 10 | 114 => 13
+                  | 116 => 9 | 118 => 11 | c => c
+                out := out.push v
                 q := q + 2
             else
               out := out.push (get q)

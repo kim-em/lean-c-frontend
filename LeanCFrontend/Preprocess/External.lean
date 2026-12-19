@@ -682,9 +682,10 @@ def isExcerpt (s : String) : Bool :=
 kept verbatim, including leading spaces (GCC and Clang print a relative
 name such as `' leading.c'` as it was given), but a source-excerpt line is
 not a location unless `excerptOk` (for a file name known from the line
-markers, such as `'  27 | warn.c'`). -/
+markers, such as `'  27 | warn.c'`), and neither is an empty name, unless
+`excerptOk` (`#line 5 "\0.c"` names the empty file, as GCC reads it). -/
 def parseLocation? (s : String) (excerptOk := false) : Option SrcPos :=
-  let ok (f : String) := !f.isEmpty && (excerptOk || !isExcerpt f)
+  let ok (f : String) := excerptOk || (!f.isEmpty && !isExcerpt f)
   match (s.splitOn ":").reverse with
   | c :: l :: fileRev =>
     let f := ":".intercalate fileRev.reverse
@@ -713,11 +714,12 @@ def isDriverName (compiler s : String) : Bool :=
 /-- The base name of a command. -/
 def baseName (cmd : String) : String := ((cmd.splitOn "/").getLast?).getD cmd
 
-/-- The file name of a line marker of the preprocessed text (`# 20 "name"`,
-optionally followed by flags), with its escapes undone: GCC escapes `"` and
-`\`, and Clang also writes other characters as C escapes (`\t`, octal).
-`none` for any other line. -/
-def lineMarkerFile? (line : String) : Option String := do
+/-- The bytes of the file name of a line marker of the preprocessed text
+(`# 20 "name"`, optionally followed by flags), with its escapes undone:
+GCC escapes `"`, `\` and a newline, and Clang also writes other characters
+as C escapes (`\t`, octal: `"f\351.c"` for the byte 0xE9). `none` for any
+other line. -/
+def lineMarkerBytes? (line : String) : Option ByteArray := do
   -- Every other line is rejected before it is decoded: a line can be as long
   -- as the whole preprocessed text (a string literal of many megabytes).
   if !line.startsWith "# " then none
@@ -743,8 +745,11 @@ def lineMarkerFile? (line : String) : Option String := do
           | 't' => '\t' | 'v' => '\x0b' | c => c
         go fuel rest (acc ++ e.toString.toUTF8)
     | fuel + 1, c :: rest => go fuel rest (acc ++ c.toString.toUTF8)
-  let bytes ← go (cs.length + 1) cs ByteArray.empty
-  String.fromUTF8? bytes
+  go (cs.length + 1) cs ByteArray.empty
+
+/-- The file name of a line marker (`lineMarkerBytes?`), if it is UTF-8. -/
+def lineMarkerFile? (line : String) : Option String :=
+  (lineMarkerBytes? line).bind String.fromUTF8?
 
 /-- The file names of the line markers of preprocessed text: the presumed
 names of every file that the host preprocessor was in. -/
@@ -849,15 +854,24 @@ def nonUtf8Diagnostics (bs : ByteArray) : Array Diagnostic := Id.run do
       let pos : SrcPos := { file, line, col := p - start + 1 }
       diags := diags.push (Diagnostic.error Str.nonUtf8Id (Str.nonUtf8Message bs[p]!)
         (some ⟨pos, pos⟩))
-    -- A line marker (not inside a raw string literal).
+    -- A line marker (not inside a raw string literal), whose name is
+    -- decoded: an escape can make it not UTF-8 (Clang's `"f\351.c"`).
     let marker := if raw.isSome || stop - start < 3 || bs[start]! != 35 || bs[start + 1]! != 32
       then none else
       let text := String.fromUTF8Lossy (bs.extract start stop)
-      match lineMarkerLine? text, lineMarkerFile? text with
+      match lineMarkerLine? text, lineMarkerBytes? text with
       | some n, some f => some (n, f)
       | _, _ => none
     match marker with
-    | some (n, f) => file := f; line := n
+    | some (n, f) =>
+      if bad.isNone then
+        if let some q := Str.firstNonUtf8 f 0 f.size then
+          -- At the name's first character.
+          let col := ((List.range (stop - start)).find? (bs[start + ·]! == 34)).getD 0 + 2
+          let pos : SrcPos := { file, line, col }
+          diags := diags.push (Diagnostic.error Str.nonUtf8Id (Str.nonUtf8Message f[q]!)
+            (some ⟨pos, pos⟩))
+      file := String.fromUTF8Lossy f; line := n
     | none =>
       raw := rawStringOpen bs start stop raw
       line := line + 1
@@ -1010,6 +1024,69 @@ def parseHostDiagnostic (line : String) (compiler := "cc") (knownFiles : KnownFi
   | some (.diag d) => some d
   | _ => none
 
+/-- The lines of the host's standard error, with each diagnostic in a file
+whose presumed name has line breaks (`#line 1 "a\n.c"`, which the host
+prints as they are) joined again into one line, so that it keeps its
+location: a run of lines that are the parts of one of `names` before its
+last line break is joined with the line after it when the result is a
+diagnostic located in such a file, as `parseHostLine` reads it with
+`compiler` and `known` (so a line that merely starts with the last part and
+`:` is not joined). The names are indexed by their parts, so a line that
+starts none of them costs one lookup; a run is followed only as long as its
+lines are parts of some name, with one reading of the joined line where a
+name can end. The lines are unchanged when no name has a line break. -/
+def joinSplitNames (names : Array String) (lines : List String) (compiler := "cc")
+    (known : KnownFiles := {}) : List String := Id.run do
+  let split := names.filter (·.contains '\n')
+  if split.isEmpty then return lines
+  -- A trie of the parts before the last line break: node 0 is the root; a
+  -- node is `terminal` when a name's last part follows it.
+  let mut children : Std.HashMap (Nat × String) Nat := {}
+  let mut terminal : Std.HashSet Nat := {}
+  let mut count := 1
+  for f in split do
+    let parts := (f.splitOn "\n").toArray
+    let mut node := 0
+    for part in parts.extract 0 (parts.size - 1) do
+      match children.get? (node, part) with
+      | some c => node := c
+      | none =>
+        children := children.insert (node, part) count
+        node := count
+        count := count + 1
+    terminal := terminal.insert node
+  let located (l : String) : Bool :=
+    match parseHostLine l compiler known with
+    | some (.diag d) => (d.range.map fun r => r.start.file.contains '\n').getD false
+    | _ => false
+  let ls := lines.toArray
+  let mut out : Array String := Array.mkEmpty ls.size
+  let mut i := 0
+  -- Each step consumes at least one line.
+  for _ in [0:ls.size] do
+    if i ≥ ls.size then break
+    let mut found : Option Nat := none
+    if let some first := children.get? (0, ls[i]!) then
+      let mut node := first
+      let mut t := 1
+      for _ in [0:ls.size] do
+        if i + t ≥ ls.size then break
+        if terminal.contains node &&
+            located ("\n".intercalate (ls.extract i (i + t + 1)).toList) then
+          found := some t
+          break
+        match children.get? (node, ls[i + t]!) with
+        | some c => node := c; t := t + 1
+        | none => break
+    match found with
+    | some t =>
+      out := out.push ("\n".intercalate (ls.extract i (i + t + 1)).toList)
+      i := i + t + 1
+    | none =>
+      out := out.push ls[i]!
+      i := i + 1
+  return out.toList
+
 /-- Whether an unlocated host diagnostic (`parseHostLine`) is the driver's
 report that a compiler pass died: its message mentions `signal terminated
 program`, `got fatal signal` or `frontend command failed` (Clang). -/
@@ -1138,14 +1215,24 @@ def run (checked : CheckedEnv) (opts : Options) (file : String) : IO Result := d
       (filterRedefinitions (redefinedMacros env opts) (out.stderr.splitOn "\n"))
     let rest := Str.trim ("\n".intercalate lines)
     -- The line markers locate diagnostics; without any, they are not read.
-    let known := KnownFiles.ofArray (if rest.isEmpty then #[] else lineMarkerFiles out.stdout)
+    let files := if rest.isEmpty then #[] else lineMarkerFiles out.stdout
+    let known := KnownFiles.ofArray files
+    let lines := joinSplitNames files lines (baseName env.compiler) known
     let mut diags : Array Diagnostic :=
       lines.toArray.filterMap (parseHostDiagnostic · (baseName env.compiler) known)
     -- Unrecognised output is kept whole, so nothing is lost.
     if diags.isEmpty && !rest.isEmpty then
       diags := #[Diagnostic.warning "cpp.output" rest]
-    -- Output that is not UTF-8 is refused, at each line with such a byte.
-    let nonUtf8 := (out.stdoutBytes.map nonUtf8Diagnostics).getD #[]
+    -- Output that is not UTF-8 is refused, at each line with such a byte,
+    -- and so is a line marker whose name an escape makes not UTF-8 (as a
+    -- Clang host writes it), even in output that is UTF-8.
+    let escapedBad := out.stdoutBytes.isNone &&
+      (out.stdout.split '\n').any fun l =>
+        l.startsWith "# " && l.contains '\\' &&
+          ((lineMarkerBytes? l.toString).map fun f => (Str.firstNonUtf8 f 0 f.size).isSome).getD false
+    let nonUtf8 := match out.stdoutBytes with
+      | some bs => nonUtf8Diagnostics bs
+      | none => if escapedBad then nonUtf8Diagnostics out.stdout.toUTF8 else #[]
     let ok := out.exitCode == 0
     -- A crash of the host tool is reported even after a located error
     -- (lean-c-frontend#237): GCC's `cc1` can fail internally after a source
@@ -1174,7 +1261,7 @@ def run (checked : CheckedEnv) (opts : Options) (file : String) : IO Result := d
     if out.stdoutBytes.isSome && nonUtf8.isEmpty then
       diags := diags.push (Diagnostic.error Str.nonUtf8Id
         "the output of the external preprocessor is not UTF-8")
-    let ok := ok && out.stdoutBytes.isNone
+    let ok := ok && out.stdoutBytes.isNone && !escapedBad
     return { text := if ok then out.stdout else "", diagnostics := diags, ok }
 
 end LeanCFrontend.ExternalCpp

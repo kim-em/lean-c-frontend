@@ -292,6 +292,11 @@ structure Cold (ω : Type) where
   nesting : Nat := 0
   names : Array String := #[]
   nameIds : HashMap String Nat := {}
+  /-- The bytes of the presumed file names (of `names`) that are not UTF-8
+  (a `#line` file name), as `Str.encodeNonUtf8` spells them: `__FILE__`
+  in such a file is a string literal with these bytes, which the output
+  check refuses, as the host's is. -/
+  nonUtf8Names : HashMap Nat String := {}
   diags : Array Diagnostic := #[]
   errors : Nat := 0
   counter : Nat := 0

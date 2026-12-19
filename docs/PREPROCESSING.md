@@ -367,7 +367,49 @@ column 1, `# `, a decimal line number, and then the end of the line or a
 space and a `"`-quoted file name, optionally followed by flags. A `#` that
 comes from macro expansion is never written in column 1 (GCC and Clang
 write `#define H #` / `H 123 foo` as ` # 123 foo`), so it is never taken
-for a marker.
+for a marker. GCC writes `\\`, `\"` and a newline (`\n`) as escapes and
+every other byte as it is; the built-in preprocessor writes control
+characters as octal escapes. The frontend's lexer and the reader of the
+host's diagnostics decode the simple escapes and octal ones. A diagnostic
+in a file whose presumed name has a line break, which the host prints over
+several lines, is joined again and keeps its location.
+
+The file name of a `#line` directive (or of a line marker in the source) is
+a string literal whose escapes the built-in preprocessor interprets as GCC
+14 does (lean-c-frontend#345), so that both preprocessors give the same
+name in line markers, `__FILE__`, `__FILE_NAME__`, AST positions and
+diagnostics:
+
+- the simple escapes, GNU `\e` and `\E` (ESC), and `\(`, `\{`, `\[` and
+  `\%`, which are their characters, silently;
+- octal escapes of one to three digits, hexadecimal escapes of any number
+  of digits, and their delimited forms `\o{...}` and `\x{...}` (which GCC
+  14 accepts in every dialect): a value above 0xFF keeps its low eight bits,
+  with the warning `cpp.line` (GCC: `hex escape sequence out of range`); an
+  empty or unterminated delimited escape, `\x` without a hexadecimal digit
+  and `\o` without `{` are errors (`cpp.line`, as GCC's);
+- universal character names, `\u`, `\U` and `\u{...}`, as UTF-8: one that
+  is incomplete or not valid (`\u0041`) is an error and gives the byte
+  0x01, as GCC's does (so later diagnostics name the same file); one above
+  U+10FFFF, up to 0x7FFFFFFF, is a warning, in GCC's extended UTF-8 (which
+  is not UTF-8, below);
+- named universal characters, `\N{...}`, are not supported (they need the
+  names of Unicode): the error `unsupported.named-escape`;
+- any other escape is its character, with a warning (a byte that is not a
+  printable character is shown in octal, as GCC shows it);
+- the name ends at its first NUL byte (`"a\0b.c"` names `a`; `"\0.c"` the
+  empty name, which locates diagnostics with both preprocessors);
+- a name that is not UTF-8, also through an escape (`"\xE9.c"`), is refused
+  as output text (*Source bytes*), at the marker's line, and so is
+  `__FILE__` in such a file, and `__FILE_NAME__` when its own bytes are
+  not UTF-8. Such a name is known by its bytes, not by its spelling in
+  diagnostics (U+FFFD for each such byte). With `--cpp=external`, a marker
+  whose name an escape makes not UTF-8 (Clang writes `"f\351.c"`) is
+  refused alike.
+
+The diagnostics about these escapes are at the operand where the directive
+uses it (the macro name, for a name from a macro), as GCC's, so a warning
+about a macro of a system header used in the program is given.
 
 ## Source bytes
 
@@ -1475,7 +1517,7 @@ token concerned (spelling location, with the expansion chain as notes):
 `cpp.unterminated-conditional`, `cpp.unterminated-comment`,
 `cpp.unterminated-literal`, `cpp.line`, `cpp.ident`, `cpp.pragma`,
 `cpp.pragma-once`, `cpp.pragma-operator`, `cpp.pragma-system-header`,
-`cpp.poisoned`, `unsupported.cpp-assert` and `unsupported.non-utf8` (at
+`cpp.poisoned`, `unsupported.cpp-assert`, `unsupported.named-escape` and `unsupported.non-utf8` (at
 its line of the preprocessed text, *Source bytes*). Warnings in system headers
 are not reported, as in GCC (except `#warning`).
 
@@ -1491,6 +1533,8 @@ Where the built-in preprocessor knowingly differs from GCC:
 - A byte that is not UTF-8 in the preprocessed text, or in an evaluated
   `#if` operand or a header name, is refused (`unsupported.non-utf8`,
   *Source bytes*); GCC keeps it in a literal.
+- Named universal characters (`\N{...}`) in a `#line` file name are
+  refused (`unsupported.named-escape`); GCC 14 accepts them.
 - Raw string literals (`R"(...)"`, which GCC accepts in GNU C dialects)
   are not supported; they lex as an identifier and a string.
 - Trigraphs in C23 modes: replaced by GCC 11 (`-std=c2x`), not by GCC 15

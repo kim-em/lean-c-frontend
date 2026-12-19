@@ -22,6 +22,7 @@
 # recorded by generic-scope-344 at ebe609cc (#344): new tests
 # recorded by generic-scope-344 at 98ec04c3 (#344 review): new tests
 # static-ptr-fold 08c5f5b7: new files for #332, #333, #334
+# lean-c-frontend#345: #line file-name escapes (snapshot of line-escapes-345)
 tests/asm/aarch64-linux/basics.c e507ce2cf65cd2a5d8545bd6670432d61a1955fdadc4abef1c03489519cd694a host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -396,6 +397,8 @@ tests/elab/fail/cpp-ident-not-string.c 2bddfbf01200e118fe766bc5233a821fddae4a0fa
 tests/elab/fail/cpp-if-char-too-long.c 28655ad4662fb49e0ba9ec7b5fe21c758ab2ef243db90782426f1241dcdcab6f
 tests/elab/fail/cpp-include-syntax.c ad423d685cdb1d652c697e227fc04edaf2ddf6a84b330b90c76295269032f23a
 tests/elab/fail/cpp-invalid-directive.c 52dfaf4e9aa6d9fbb34dd7906badc12bab33037e9a999e479939163d307504cb
+tests/elab/fail/cpp-line-bad-ucn.c dd7c58031adc31921b66d5b32f51e388217715ad8b9a4f0005a4ff788852f9cf
+tests/elab/fail/cpp-line-hex-no-digits.c 7056fe08bc6fd482ad6ce2fafafd9a5cd6b1bbe89f6295f97557510cc9a3d655
 tests/elab/fail/cpp-line-not-integer.c ccd3646a2d20ddd943f9b6bb20a4e9c00c6f541a8cdd336a1f6854c03b156873
 tests/elab/fail/cpp-macro-params.c 171c215dcd3cd818303c12f74bfa30e1608e470953aec8401964143177ce73b4
 tests/elab/fail/cpp-missing-name.c 21f342597bbfb780b250c004c1eea30016839bbc10aa00a32fe164305780270b
@@ -826,6 +829,7 @@ tests/elab/warn/cpp-extra-tokens.c 7effbb389b3fb46f8aa30821a8d7747605147305653bb
 tests/elab/warn/cpp-if-char-too-long.c 3748030ba3bafc1007a7c63dc9e372b1c7abb8375df56208e74b8ab606cb7e63
 tests/elab/warn/cpp-if-escape.c 6192e8422dff046dbf4f6df6bc1d70a551f21a51f8b9e7998677b207b18f792f
 tests/elab/warn/cpp-if-unsigned.c 1e73c3ec4f7cbf8b68eb2af0772c4f8212c3f39b5fbafb0576f476aacdd99e51
+tests/elab/warn/cpp-line-escape-out-of-range.c 024d1bdb6fb357460f58e025d8945d9de680269673928ae71b0da52c182fed03
 tests/elab/warn/cpp-line-out-of-range.c 50fd83ec8872b7ebb0cc38c47c7b0dd86341fc5a624b000e3afb8476c54c2ef0
 tests/elab/warn/cpp-missing-whitespace.c 700af23b8037ac8c143b3258aaf81a5d101d215ec60744b741aeb9f8b770dd61
 tests/elab/warn/cpp-multichar.c f0ca9d78818b14e2dbe860a8b34693f3351e7cb8c051fc0e9dbbce6009f223be
@@ -1228,6 +1232,7 @@ tests/interp/progs/libc_builtin_old_style.c e1504fb449513c6445c2de8d21ba479e7877
 tests/interp/progs/libc_compare_early_stop.c 7385471729890854946430af877b928a62a255b9e9108e4819ebeb94f8fbec51
 tests/interp/progs/libc_model.c baed7e5b36916f8df2621d230bce7157b7b6dfd627a522a6a2c4eea69f41d120 host
 tests/interp/progs/lifetimes.c aa3aec85d4348a0d76c8ee055a20b536dd9d9697e572c9cae5696c6ae837aa37 host
+tests/interp/progs/line_escapes.c 368ebcd39b884ee88d672505b9bca27177fb1753f55b1c3bb86f3ecd4a09f7f7 host
 tests/interp/progs/linked_list.c 9f7665c2ca969ee87422ca23ede7adf0ee12d8b2bd6d36389afe36c54de0fb68 host
 tests/interp/progs/loops.c 596109f3042c87515491a129a4c73f05720770763b91fb4e5f2b6e628b50a54d host
 tests/interp/progs/main_falls_off.c 8f22a2a2fd410db1e2a7a86df2324bcd108973437bd5cc52d9d1354a4b179690 host

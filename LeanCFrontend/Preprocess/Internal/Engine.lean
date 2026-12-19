@@ -55,12 +55,15 @@ variable {ω : Type}
 
 /-! ## Basic operations -/
 
-def internName (s : String) : PPM ω Nat := do
-  match (← get).nameIds.get? s with
+/-- The id of the presumed file name `name`, known by the key `key`. -/
+def internNameAs (key name : String) : PPM ω Nat := do
+  match (← get).nameIds.get? key with
   | some i => return i
   | none =>
     modifyGet fun st => (st.names.size,
-      { st with cold.names := st.names.push s, cold.nameIds := st.nameIds.insert s st.names.size })
+      { st with cold.names := st.names.push name, cold.nameIds := st.nameIds.insert key st.names.size })
+
+def internName (s : String) : PPM ω Nat := internNameAs s s
 
 def nameOf (i : Nat) : PPM ω String := return (← get).names[i]?.getD ""
 
@@ -133,8 +136,11 @@ def fatal (id msg : String) (t? : Option Tok) : PPM ω α := do
 at the line `line` of the presumed file `file` (an output line, for a
 token that reaches the output): once per line, and at most
 `Str.nonUtf8Limit` times. The column is that of the byte for a token
-spelled in the source, `col` otherwise. -/
-def reportNonUtf8 (t : Tok) (file line col : Nat) : PPM ω Unit := do
+spelled in the source, `col` otherwise. With `bytes?`, the bytes are those
+that the token denotes (a `#line` file name with its escapes interpreted),
+and the column of a spelled token is its own. -/
+def reportNonUtf8 (t : Tok) (file line col : Nat) (bytes? : Option ByteArray := none) :
+    PPM ω Unit := do
   let st ← get
   -- The count and the last line come from the diagnostics (they are rare,
   -- and the state has no fields for them, which every token would copy).
@@ -144,9 +150,12 @@ def reportNonUtf8 (t : Tok) (file line col : Nat) : PPM ω Unit := do
   if let some d := mine.back? then
     if let some r := d.range then
       if r.start.file == fname && r.start.line == line then return
-  let bs := Str.decodeNonUtf8 t.text
+  let bs := bytes?.getD (Str.decodeNonUtf8 t.text)
   let off := (Str.firstNonUtf8 bs 0 bs.size).getD 0
-  let col := if t.exp == 0 && t.origin == .spelled then t.col + off else col
+  -- Bytes made by escapes (`bytes?`, a `#line` file name) are not the
+  -- token's spelling: the column is the token's.
+  let col := if t.exp == 0 && t.origin == .spelled then t.col + (if bytes?.isSome then 0 else off)
+    else col
   let p : SrcPos := { file := fname, line, col }
   let n := mine.size + 1
   let notes := expansionNotes st t.exp ++
@@ -446,37 +455,194 @@ def destringise (s : String) : String := Id.run do
   if esc then o := o.push '\\'
   return o
 
-/-- Interpret the escape sequences of a `#line` file name (as a string
-literal without its quotes). -/
-def unescapeFileName (s : String) : String := Id.run do
-  let cs := s.toList.toArray
+/-- A problem in the escape sequences of a `#line` file name: an error
+(`true`) or a warning, its identifier and its message (GCC's). -/
+abbrev EscapeProblem := Bool × String × String
+
+/-- The bytes of a code point in UTF-8, extended as GCC extends it to the
+values above U+10FFFF that it accepts (up to 0x7FFFFFFF, in five or six
+bytes). -/
+def extendedUtf8 (v : Nat) : List UInt8 :=
+  if v < 0x200000 then Syntax.encodeUtf8 v
+  else
+    let cont (k : Nat) : UInt8 := (0x80 ||| ((v >>> (6 * k)) &&& 0x3F)).toUInt8
+    if v < 0x4000000 then [(0xF8 ||| (v >>> 24)).toUInt8, cont 3, cont 2, cont 1, cont 0]
+    else [(0xFC ||| ((v >>> 30) &&& 1)).toUInt8, cont 4, cont 3, cont 2, cont 1, cont 0]
+
+/-- Interpret the escape sequences of a `#line` file name, given as the bytes
+of a string literal without its quotes, as GCC 14 does in every dialect
+(black-box tested, lean-c-frontend#345):
+* the simple escapes (C11 6.4.4.4), GNU `\e` and `\E` (ESC), and `\(`,
+  `\{`, `\[` and `\%`, which are their characters, silently;
+* octal escapes of one to three digits and hexadecimal escapes of any
+  number of digits, and their delimited forms `\o{...}` and `\x{...}`:
+  a value above 0xFF keeps its low eight bits, with a warning; an empty or
+  unterminated delimited escape, and `\o` not followed by `{`, are errors;
+* universal character names, `\u`, `\U` and `\u{...}`, as UTF-8: one that
+  is incomplete or not valid (C11 6.4.3p2) is an error and gives the byte
+  0x01, as GCC's does; one above U+10FFFF (up to 0x7FFFFFFF) is a warning,
+  in GCC's extended UTF-8;
+* named universal characters, `\N{...}`, which are not supported (they
+  need the names of Unicode): an error, `unsupported.named-escape`;
+* any other escape is its character, with a warning.
+The name ends at its first NUL byte, as GCC's does (`"a\0b.c"` names
+`a`). -/
+def unescapeFileName (bs : ByteArray) : ByteArray × Array EscapeProblem := Id.run do
+  let isOct (b : UInt8) := b ≥ 48 && b ≤ 55
+  let isHex (b : UInt8) := (b ≥ 48 && b ≤ 57) || (b ≥ 65 && b ≤ 70) || (b ≥ 97 && b ≤ 102)
+  let hexVal (b : UInt8) : Nat :=
+    if b ≤ 57 then (b - 48).toNat else if b ≥ 97 then (b - 87).toNat else (b - 55).toNat
+  let n := bs.size
+  let get (j : Nat) : UInt8 := if j < n then bs[j]! else 0
+  let spell (i j : Nat) : String := String.fromUTF8Lossy (bs.extract i j)
+  let error (msg : String) : EscapeProblem := (true, "cpp.line", msg)
+  let warning (msg : String) : EscapeProblem := (false, "cpp.line", msg)
   let mut o : ByteArray := .empty
+  let mut probs : Array EscapeProblem := #[]
   let mut i := 0
-  for _ in [0:cs.size + 1] do
-    if i ≥ cs.size then break
-    let c := cs[i]!
-    if c == '\\' && i + 1 < cs.size then
-      let d := cs[i+1]!
-      if d.isDigit && d.toNat < 56 then
-        let mut v := 0
-        let mut j := i + 1
-        let mut k := 0
-        while k < 3 && j < cs.size && cs[j]!.isDigit && cs[j]!.toNat < 56 do
-          v := v * 8 + (cs[j]!.toNat - 48)
-          j := j + 1
-          k := k + 1
+  -- Each step consumes at least one byte.
+  for _ in [0:n] do
+    if i ≥ n then break
+    let c := bs[i]!
+    if c != 92 || i + 1 ≥ n then
+      o := o.push c
+      i := i + 1
+      continue
+    let e := bs[i+1]!
+    let simple : Option UInt8 := match e with
+      | 39 => some 39 | 34 => some 34 | 63 => some 63 | 92 => some 92
+      | 97 => some 7 | 98 => some 8 | 102 => some 12 | 110 => some 10
+      | 114 => some 13 | 116 => some 9 | 118 => some 11
+      | 101 | 69 => some 27
+      | 40 | 123 | 91 | 37 => some e
+      | _ => none
+    if let some v := simple then
+      o := o.push v
+      i := i + 2
+    else if isOct e || ((e == 120 || e == 111) && get (i + 2) == 123) then
+      -- Octal or hexadecimal, plain or delimited. The value is kept modulo
+      -- 256, with whether it ever exceeded 0xFF.
+      let hex := e == 120
+      let delimited := !isOct e
+      let digit (b : UInt8) := if hex then isHex b else isOct b
+      let start := if delimited then i + 3 else i + 1
+      let limit := if delimited || hex then n else min n (i + 4)
+      let mut v := 0
+      let mut big := false
+      let mut j := start
+      while j < limit && digit bs[j]! do
+        let w := v * (if hex then 16 else 8) + hexVal bs[j]!
+        if w > 0xFF then big := true
+        v := w % 256
+        j := j + 1
+      let what := if hex then "hex" else "octal"
+      if delimited && get j != 125 then
+        probs := probs.push (error s!"'\\{Char.ofNat e.toNat}\{' not terminated with '}' after {spell i j}")
+        i := j
+      else if delimited && j == start then
+        probs := probs.push (error "empty delimited escape sequence")
+        i := j + 1
+      else
+        if big then probs := probs.push (warning s!"{what} escape sequence out of range")
         o := o.push v.toUInt8
+        i := if delimited then j + 1 else j
+    else if e == 120 then
+      let mut v := 0
+      let mut big := false
+      let mut j := i + 2
+      while j < n && isHex bs[j]! do
+        let w := v * 16 + hexVal bs[j]!
+        if w > 0xFF then big := true
+        v := w % 256
+        j := j + 1
+      if j == i + 2 then
+        probs := probs.push (error "\\x used with no following hex digits")
+      else
+        if big then probs := probs.push (warning "hex escape sequence out of range")
+        o := o.push v.toUInt8
+      i := j
+    else if e == 111 then
+      -- `\o` without `{`: GCC gives a NUL byte, which ends the name.
+      probs := probs.push (error "'\\o' not followed by '{'")
+      o := o.push 0
+      i := i + 2
+    else if e == 117 || e == 85 then
+      let s0 := i
+      let delimited := e == 117 && get (i + 2) == 123
+      let start := if delimited then i + 3 else i + 2
+      let limit := if delimited then n else min n (start + (if e == 117 then 4 else 8))
+      let mut v := 0
+      let mut j := start
+      while j < limit && isHex bs[j]! do
+        v := v * 16 + hexVal bs[j]!
+        j := j + 1
+      -- The value, or an error (and the byte 0x01).
+      let mut value : Option Nat := none
+      if delimited then
+        if get j != 125 then
+          probs := probs.push (error s!"'\\u\{' not terminated with '}' after {spell i j}")
+          i := j
+        else
+          if j == start then probs := probs.push (error "empty delimited escape sequence")
+          value := if j == start then none else some v
+          if j == start then
+            probs := probs.push (error s!"{spell i (j + 1)} is not a valid universal character")
+          i := j + 1
+      else if j < start + (if e == 117 then 4 else 8) then
+        probs := probs.push (error s!"incomplete universal character name {spell i j}")
         i := j
       else
-        let v := match d with
-          | 'n' => '\n' | 't' => '\t' | 'r' => '\r' | 'a' => (Char.ofNat 7) | 'b' => (Char.ofNat 8)
-          | 'f' => (Char.ofNat 12) | 'v' => (Char.ofNat 11) | c => c
-        o := o ++ v.toString.toUTF8
+        value := some v
+        i := j
+      match value with
+      | none => o := o.push 1
+      | some cp =>
+        let sp := spell s0 i
+        if cp > 0x7FFFFFFF then
+          probs := probs.push (error s!"{sp} is not a valid universal character")
+          o := o.push 1
+        else if cp > 0x10FFFF then
+          probs := probs.push (warning s!"{sp} is outside the UCS codespace")
+          for b in extendedUtf8 cp do o := o.push b
+        else if !Syntax.validUcn cp then
+          probs := probs.push (error s!"{sp} is not a valid universal character")
+          o := o.push 1
+        else
+          for b in Syntax.encodeUtf8 cp do o := o.push b
+    else if e == 78 then
+      if get (i + 2) == 123 then
+        -- The characters of a name (GCC also reads lower case letters).
+        let nameChar (b : UInt8) := (b ≥ 65 && b ≤ 90) || (b ≥ 97 && b ≤ 122) ||
+          (b ≥ 48 && b ≤ 57) || b == 32 || b == 45
+        let mut j := i + 3
+        while j < n && nameChar bs[j]! do j := j + 1
+        if get j != 125 then
+          probs := probs.push (error s!"'\\N\{' not terminated with '}' after {spell i j}")
+          probs := probs.push (error s!"{spell i j} is not a valid universal character")
+          i := j
+        else
+          if j == i + 3 then
+            probs := probs.push (error "empty named universal character escape sequence")
+          else
+            probs := probs.push (true, "unsupported.named-escape",
+              s!"the named universal character {spell i (j + 1)} is not supported")
+          i := j + 1
+      else
+        probs := probs.push (error "'\\N' not followed by '{'")
+        probs := probs.push (error "incomplete universal character name \\N")
         i := i + 2
+      o := o.push 1
     else
-      o := o ++ c.toString.toUTF8
-      i := i + 1
-  return bytesToString o
+      -- GCC spells a byte that is not a printable character in octal.
+      let shown := if e > 32 && e < 127 then s!"\\{Char.ofNat e.toNat}" else
+        let d := Nat.toDigits 8 e.toNat
+        "\\" ++ String.ofList (List.replicate (3 - d.length) '0' ++ d)
+      probs := probs.push (warning s!"unknown escape sequence: '{shown}'")
+      o := o.push e
+      i := i + 2
+  -- The name ends at its first NUL byte.
+  let stop := ((List.range o.size).find? (o[·]! == 0)).getD o.size
+  return (o.extract 0 stop, probs)
 
 /-- A token that the preprocessor computes (`__LINE__`, `__has_include`),
 with the spelling range of `at_`, the name it replaces. -/
@@ -1233,7 +1399,11 @@ partial def builtin (m : Macro) (t : Tok) : PPM ω (Option Tok) := do
 partial def builtinCore (m : Macro) (t : Tok) : PPM ω (Option Tok) := do
   let st ← get
   match m.builtin with
-  | .file => return some (mkTok .string (quote (st.names[t.pfile]?.getD "")) t)
+  | .file =>
+    -- A name that is not UTF-8 keeps its bytes (`Cold.nonUtf8Names`).
+    match st.cold.nonUtf8Names.get? t.pfile with
+    | some raw => return some { mkTok .string (quote raw) t with enc := .nonUtf8 }
+    | none => return some (mkTok .string (quote (st.names[t.pfile]?.getD "")) t)
   | .line => return some (mkTok .number (toString t.pline) t)
   | .counter =>
     modify fun st => { st with cold.counter := st.counter + 1 }
@@ -1248,11 +1418,20 @@ partial def builtinCore (m : Macro) (t : Tok) : PPM ω (Option Tok) := do
     return some (mkTok .number (toString lvl) t)
   | .baseFile => return some (mkTok .string (quote st.baseFile) t)
   | .fileName =>
-    let n := st.names[t.pfile]?.getD ""
+    let raw? := st.cold.nonUtf8Names.get? t.pfile
+    let n := raw?.getD (st.names[t.pfile]?.getD "")
     let base := match n.revFind? (· == '/') with
       | some p => n.extract (p.next?.getD p) n.endPos
       | none => n
-    return some (mkTok .string (quote base) t)
+    -- In a name that is not UTF-8, the base name's own bytes decide
+    -- (`"\xE9/\u00E9.c"` gives `"é.c"`).
+    match raw? with
+    | some _ =>
+      let bytes := Str.decodeNonUtf8 base
+      match String.fromUTF8? bytes with
+      | some b => return some (mkTok .string (quote b) t)
+      | none => return some { mkTok .string (quote base) t with enc := .nonUtf8 }
+    | none => return some (mkTok .string (quote base) t)
   | .pragma =>
     -- In an argument being replaced before substitution, `_Pragma` is
     -- kept, and carried out where the argument is rescanned (GCC: once for
@@ -1681,15 +1860,33 @@ partial def lineDirective (ts : Array Tok) (marker : Bool) : PPM ω Unit := do
   let v := n.text.toNat!
   if v > 2147483647 then warn "cpp.line" "line number out of range" (some n)
   let mut fname : Option String := none
+  let mut fbytes : Option ByteArray := none
   let mut sys : Option Bool := none
   if let some s := rest[1]? then
     if s.kind == .string && s.text.startsWith "\"" then
+      -- Only a token marked as not UTF-8 spells its bytes with the
+      -- private-use characters of `Str.encodeNonUtf8`; in any other, such a
+      -- character is itself.
+      let body := stringContents s
+      let (bytes, probs) := unescapeFileName
+        (if s.nonUtf8 then Str.decodeNonUtf8 body else body.toUTF8)
+      -- As GCC, at the operand where the directive uses it (the macro name
+      -- for a name from a macro), in the directive's file.
+      let at_ := if s.exp == 0 then s else
+        { s with sfile := s.pfile, sline := s.pline, col := s.pcol, exp := 0, sys := d.sys,
+                 text := "" }
+      for (isErr, id, msg) in probs do
+        if isErr then err id msg (some at_) else warn id msg (some at_)
       -- The name is output text, in the line marker below: as the external
-      -- preprocessor's output is checked, at the marker's line.
-      if s.nonUtf8 then
+      -- preprocessor's output is checked, at the marker's line. Its bytes
+      -- are those of the decoded name, which an escape (`"\xE9.c"`) can
+      -- make not UTF-8, and which ends at a NUL byte, as the host's does.
+      if (Str.firstNonUtf8 bytes 0 bytes.size).isSome then
         let w := (← get).w
         reportNonUtf8 s w.curFile (if w.atBol then w.curLine else w.curLine + 1) d.pcol
-      fname := some (unescapeFileName (stringContents s))
+          (some bytes)
+      fname := some (bytesToString bytes)
+      fbytes := some bytes
       if marker then
         let flags := (rest.extract 2 rest.size).map (·.text)
         sys := some (flags.contains "3")
@@ -1698,9 +1895,19 @@ partial def lineDirective (ts : Array Tok) (marker : Bool) : PPM ω Unit := do
     else
       err "cpp.line" s!"invalid filename \"{s.text}\"" (some s)
       return
-  let fid? ← match fname with
-    | some f => some <$> internName f
-    | none => pure none
+  let fid? ← match fname, fbytes with
+    | some f, some bytes =>
+      if (Str.firstNonUtf8 bytes 0 bytes.size).isSome then
+        -- A name that is not UTF-8 is known by its bytes, not by its lossy
+        -- spelling (`"\xE9.c"` and `"\uFFFD.c"` are different files): its
+        -- key starts with a NUL, which no name has.
+        let raw := Str.encodeNonUtf8 bytes 0 bytes.size
+        let fid ← internNameAs ("\x00" ++ raw) f
+        modify fun st => { st with cold.nonUtf8Names := st.cold.nonUtf8Names.insert fid raw }
+        pure (some fid)
+      else some <$> internName f
+    | some f, none => some <$> internName f
+    | none, _ => pure none
   modifyFile fun f =>
     { f with delta := Int.ofNat v - Int.ofNat f.lp.line, fid := fid?.getD f.fid,
              sys := sys.getD f.sys }
