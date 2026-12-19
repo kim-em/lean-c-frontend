@@ -883,6 +883,19 @@ requirement `hardwarefloat`).
   K&R), both `expr.register-address`, and an alignment specifier on a
   `register` declaration (`decl.alignas-register`, new; C11 6.7.5p2).
   `--emit=c` does not print the flag (*Idempotence*).
+- **`notRegisterable` from memory `asm` operands** (#312, for
+  lean-verified-c-compiler's c17-148; docs/AST.md, *Function bodies*).
+  An `asm` operand whose constraint allows memory only (`"m"` inputs,
+  `"=m"` and `"+m"` outputs) sets `LocalVar.notRegisterable` of the
+  object it designates (through members, `__real__`/`__imag__` and
+  statement-expression results, as `&` does), in an `asm` evaluated or
+  not: one in an unevaluated statement expression (under `sizeof`,
+  `_Alignof`, `typeof`, `__builtin_constant_p`, a generic selection, or
+  in an integer constant expression that folds away) set nothing before.
+  Operands whose constraint allows a register too (`"rm"`, `"=rm"`) do
+  not, as GCC accepts them of a `register` object. Newly rejected, as GCC
+  rejects it: a memory-only operand that is a part of a complex `register`
+  object (`"=m" (__real__ z)`, `expr.register-address`).
 - **The minimal `<math.h>`** (#296; docs/PREPROCESSING.md, *The
   frontend's headers*). New: the setting `minimalMath` (`Options` and
   `Env.minimalMath`, the environment's JSON member `"minimalMath"`, the

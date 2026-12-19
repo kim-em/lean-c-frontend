@@ -1088,6 +1088,45 @@ def notRegisterable : List TestCase :=
       let q := elabC src
       errorsOf src == [] &&
         ["t1", "t2", "t3a", "t3b", "t4", "t5", "t6a", "t6b", "t7", "t8"].all (notRegOf q · "c" == some true)),
+   -- #312: memory-only `asm` operands take the object's address, erased or not.
+   check "a memory-only asm operand (=m, +m, m) in an erased statement expression: sizeof, _Alignof's and __builtin_types_compatible_p's type names, __alignof__, typeof, __builtin_constant_p, _Generic's unselected association and controlling expression, an array bound, a case label, an enumerator, _Alignas, a block-scope static's bound; through a member, a statement expression's result, a complex part; evaluated"
+     (let src := "struct S { char m; char n; };
+        int issue(void) { char c; (void) sizeof ({ __asm__ (\"\" : \"=m\" (c)); 0; }); return c + 1; }
+        int rw(void) { char c; (void) sizeof ({ __asm__ (\"\" : \"+m\" (c)); 0; }); return c + 1; }
+        int in(void) { char c; (void) sizeof ({ __asm__ (\"\" : : \"m\" (c)); 0; }); return c + 1; }
+        int alignof1(void) { char c; (void) _Alignof (int (*)[sizeof ({ __asm__ (\"\" : \"=m\" (c)); 0; })]); return c + 1; }
+        int alignof2(void) { char c; (void) __alignof__ (({ __asm__ (\"\" : \"=m\" (c)); 0; })); return c + 1; }
+        int typeof1(void) { char c; typeof (({ __asm__ (\"\" : \"=m\" (c)); 0; })) d = 0; return c + d; }
+        int constp(void) { char c; int k = __builtin_constant_p (({ __asm__ (\"\" : \"=m\" (c)); 0; })); return c + k; }
+        int gen(void) { char c; int k = _Generic (1, int: 0, default: ({ __asm__ (\"\" : \"=m\" (c)); 0; })); return c + k; }
+        int genc(void) { char c; int k = _Generic (({ __asm__ (\"\" : \"=m\" (c)); 0; }), int: 0, default: 1); return c + k; }
+        int bound(void) { char c; char b[sizeof ({ __asm__ (\"\" : \"=m\" (c)); 0; })] = {0}; return c + b[0]; }
+        int caselab(int x) { char c; switch (x) { case sizeof ({ __asm__ (\"\" : \"=m\" (c)); 0; }): return c + 1; } return 0; }
+        int enumer(void) { char c; enum { K = sizeof ({ __asm__ (\"\" : \"=m\" (c)); 0; }) }; return c + K; }
+        int alignas1(void) { char c; _Alignas (sizeof ({ __asm__ (\"\" : \"=m\" (c)); 0; })) char d = 0; return c + d; }
+        int lifted(void) { char c; static char b[sizeof ({ __asm__ (\"\" : \"=m\" (c)); 0; })]; return c + b[0]; }
+        int typesc(void) { char c; return __builtin_types_compatible_p (int (*)[sizeof ({ __asm__ (\"\" : \"=m\" (c)); 0; })], int (*)[4]) + c; }
+        int member(void) { struct S c; (void) sizeof ({ __asm__ (\"\" : \"=m\" (c.m)); 0; }); return c.m + 1; }
+        int stmtres(void) { char c; (void) sizeof ({ __asm__ (\"\" : \"=m\" (({ c; }))); 0; }); return c + 1; }
+        int cpx(void) { _Complex double c; (void) sizeof ({ __asm__ (\"\" : \"=m\" (__real__ c)); 0; }); return (int)__real__ c + 1; }
+        int evald(void) { char c; __asm__ (\"\" : \"=m\" (c)); return c + 1; }
+        int evaldin(void) { char c = 0; __asm__ (\"\" : : \"m\" (c)); return c + 1; }"
+      let q := elabC src
+      errorsOf src == [] &&
+        ["issue", "rw", "in", "alignof1", "alignof2", "typeof1", "constp", "gen", "genc", "bound",
+         "caselab", "enumer", "alignas1", "lifted", "typesc", "member", "stmtres", "cpx", "evald",
+         "evaldin"].all (notRegOf q · "c" == some true) &&
+        notRegOf q "typeof1" "d" == some false && notRegOf q "constp" "k" == some false &&
+        notRegOf q "caselab" "x" == some false),
+   check "asm operands whose constraint allows a register do not set it (GCC accepts them of a register object), in memory or not"
+     (let src := "struct Big { long a, b, c, d, e; };
+        int rm(void) { char c; (void) sizeof ({ __asm__ (\"\" : \"=rm\" (c)); 0; }); return c + 1; }
+        int r(void) { char c = 0; __asm__ (\"\" : : \"r\" (c)); return c + 1; }
+        int rw(void) { char c = 0; __asm__ (\"\" : \"+rm\" (c)); return c + 1; }
+        int bigin(void) { struct Big c; (void) sizeof ({ __asm__ (\"\" : : \"rm\" (c)); 0; }); return (int)c.a + 1; }
+        int bigout(void) { struct Big c; __asm__ (\"\" : \"=rm\" (c)); return (int)c.a + 1; }"
+      let q := elabC src
+      errorsOf src == [] && ["rm", "r", "rw", "bigin", "bigout"].all (notRegOf q · "c" == some false)),
    errorIs "`notRegisterable` present but false"
      (match (JsonCodec.encode (elabC "int f(void) { int x = 0; return x; }")).toOption.getD .null with
       | .obj fs => .obj (fs.map fun (n, x) =>
@@ -1108,6 +1147,6 @@ def notRegisterable : List TestCase :=
 def suites : List (String × List TestCase) :=
   [("JSON printer", printing), ("JSON parser", parsing), ("JSON limits", limits),
    ("AST JSON encoding", ast), ("AST JSON integer kinds", intKinds),
-   ("JSON diagnostics", diagnostics), ("AST notRegisterable (#285)", notRegisterable)]
+   ("JSON diagnostics", diagnostics), ("AST notRegisterable (#285, #312)", notRegisterable)]
 
 end LeanCFrontendTests.JsonTests
