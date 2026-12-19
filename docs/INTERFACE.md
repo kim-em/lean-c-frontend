@@ -860,7 +860,9 @@ theorem ok : LeanCFrontend.Check.WellTyped .x86_64_linux prog.elaborated.program
 `set_option maxHeartbeats N in` bounds the kernel's work. Equality (`=`
 and `==`) of types and of the declarations' parts reduces; `==` of
 expressions, statements and static initialisers (and so of whole
-functions and programs) is a derived `partial` function, which does not.
+functions and programs) is a derived `partial` function, which does not;
+the structural equalities `same` of `LeanCFrontend.Check.Same` (#273) do,
+with `same_sound : same a b = true → a = b`.
 
 A large program can be proved in parts instead
 (`LeanCFrontend.Check.Parts`, #269): `Check.checkProgramFacts t p` checks
@@ -910,6 +912,91 @@ The time of one `decide +kernel` grows about linearly with the functions'
 bodies (about 3 ms a statement or expression node), and its memory with
 the time: the kernel keeps every reduction it caches until the
 declaration is checked, which is what the parts bound.
+
+Units that include the same header can share the proof of the header's
+parts (`LeanCFrontend.Check.Extends`, #273). `p ≤ q` (`Check.Extends p q`)
+says that `q` extends `p`: the same type tables (composites, enums and
+embedder builtins), `p`'s objects, functions, string literals and other
+names of symbols as prefixes of `q`'s, and nothing that `q` adds is
+thread-local or an undefined weak symbol. The judgements are monotone
+under it: `FunctionWT.extend : FunctionWT t p f → p ≤ q → FunctionWT t q
+f`, and `GlobalWT.extend`, which needs `Check.ConstsExtend p q` too (no
+added object is a `const` one with an initialiser, which an address
+constant of `p`'s could read). `Check.checkExtends p q` and
+`Check.checkConstsExtend p q` decide the two by reduction
+(`extends_of_check`, `constsExtend_of_check`). The parts follow
+(`globalsFrom_extend` and so on): a consumer proves the parts of a
+*header program* `H` (a unit that only includes the header) once, and
+for each unit `U`:
+
+```lean
+open LeanCFrontend.Check
+
+-- Once, for the header program `H` (here of at most 64 objects and 64
+-- functions):
+theorem hg : GlobalsFrom .x86_64_linux H 0 :=
+  globalsFrom_step (n := 64) (by decide +kernel) (globalsFrom_done (by decide +kernel))
+theorem hf : FunctionsFrom .x86_64_linux H 0 :=
+  functionsFrom_step (n := 64) (by decide +kernel) (functionsFrom_done (by decide +kernel))
+theorem hsg : SharedGlobalsFrom .x86_64_linux H 0 := sharedGlobalsFrom_done (by decide +kernel)
+theorem hsf : SharedFunctionsFrom .x86_64_linux H 0 := sharedFunctionsFrom_done (by decide +kernel)
+
+-- For each unit `U`: its parts after the end of `H`'s lists (`i` is
+-- `H.globals.size` and so on), here at most 64 more functions.
+theorem wtU : WellTyped .x86_64_linux U :=
+  wellTyped_of_extends (extends_of_check (by decide +kernel))
+    (constsExtend_of_check (by decide +kernel)) (by decide +kernel) hg hf hsg hsf
+    (globalsFrom_done (by decide +kernel))
+    (functionsFrom_step (n := 64) (by decide +kernel) (functionsFrom_done (by decide +kernel)))
+    (sharedGlobalsFrom_done (by decide +kernel)) (sharedFunctionsFrom_done (by decide +kernel))
+```
+
+(`tests/LeanCFrontendTests/KernelExtends.lean` does this for two units,
+and has units that do not extend the header program.) What `checkExtends
+H U` asks is of the two elaborated programs:
+* the type tables are equal: the same composites, enums and embedder
+  builtins, in the same order, their recorded positions (`defRange`)
+  included. They are equal, not extended, because the judgements rely
+  on facts about every composite and enum, some negative (an incomplete
+  type, a type with no `const` member), which an added or completed one
+  could change;
+* `H`'s lists of objects, functions, string literals and other names of
+  symbols are prefixes of `U`'s: each of `H`'s declarations is in `U`
+  unchanged, at the same index, with its recorded positions (`loc`,
+  `declLocs`, and the positions within its type and body) and its
+  declaration list (`declLocs`, one entry per declaration);
+* nothing `U` adds to those lists is thread-local or an undefined weak
+  symbol (and, for `GlobalWT.extend`, `checkConstsExtend`: no `const`
+  object with an initialiser).
+
+A unit gets there when the header's declarations are elaborated alike in
+both and nothing in the unit changes them. One way, which the tests and
+the measurements below use:
+* `U` includes the header before any declaration of its own, from a
+  primary file whose name has the same length as `H`'s: a position's
+  `offset` counts bytes of the preprocessed unit, which starts with a
+  line marker naming the primary file. `U` elaborated as `u1.c` does not
+  extend `H` elaborated as `hdr.c`; as `fnv.c` it does. Comments, blank
+  lines and a `#define` before the include leave the header's positions
+  as they are (in the test's header; a macro the header uses may of
+  course change it), and a declaration there (even `typedef int T;`)
+  does not.
+* After the header, `U` adds no struct, union or enum and completes none
+  (a redeclaration such as `struct pair;` of a complete one changes
+  nothing), and does not redeclare what the header declares: a
+  definition replaces the declaration in the program's lists, and a
+  second declaration such as `int ext(int);` adds an entry to its
+  `declLocs`.
+
+The kernel decides `checkExtends` in time linear in the program (it
+compares every declaration of `H` with `U`'s, and arrays through their
+lists, a string of 6400 code units in 0.26 s): on the unit above that
+includes `<lean/lean.h>` (as `fnv.c`, against `H` as `hdr.c`), alone
+under a 32 GB cap (user time and peak RSS of each `lean` run),
+`checkExtends` takes 12.5 s and 2.5 GB, `checkConstsExtend` 0.7 s, the
+unit's `checkProgramFacts` 2.9 s and 1.2 GB, and its one chunk of
+functions 1.5 s and 1.0 GB: about 18 s for the unit, once `H`'s parts
+are proved, against the 94 s (wall) of the 26 modules of all its parts.
 A false property and one that does not reduce give the same error (the
 kernel's "application type mismatch", or `decide`'s "failed to reduce"),
 so evaluate it (`#eval`) first. `tests/LeanCFrontendTests/Kernel.lean`

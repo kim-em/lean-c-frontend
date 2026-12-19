@@ -1297,6 +1297,32 @@ requirement `hardwarefloat`).
   `programCtx`, `checkSharedNames` and `checkProgramPost`, with the same
   results; and the checker decides `String` equality by `decEqK` (a local
   instance, the same decision).
+- **Units that share a header** (#273; new, from the commit that fixes
+  #273; `WellTyped` and the AST are unchanged). `LeanCFrontend.Check.Extends`
+  (imported by `LeanCFrontend`): `p ≤ q` (`Check.Extends`: equal type
+  tables, `p`'s symbol tables prefixes of `q`'s, nothing thread-local or
+  weak undefined added) makes the judgements monotone
+  (`FunctionWT.extend`; `GlobalWT.extend`, with `ConstsExtend p q`),
+  `checkExtends` and `checkConstsExtend` decide the two by reduction,
+  and `wellTyped_of_extends` assembles `WellTyped` of a unit from the
+  parts of a header program, proved once, and the unit's own parts.
+  `LeanCFrontend.Check.Same` (imported by `LeanCFrontend`) has the
+  structural equalities `same` (with `same_sound`) of expressions,
+  statements, static initialisers and declarations, which the kernel
+  reduces, and `DecidableEq` instances for `OuterBound`, `StringData` and
+  `EnumInfo` (arrays compared through their lists), and the type
+  equalities `qtSame` and `ftSame` (compiled as `TypeMemo.typeEqDag`,
+  `@[csimp]`). A unit extends the header program when the elaborated
+  programs have equal type tables and the header's declarations
+  unchanged as prefixes of the unit's, recorded positions included,
+  whose offsets count bytes of the preprocessed unit: one way is the
+  header before any declaration, from a primary file whose name has the
+  same length. docs/INTERFACE.md,
+  *Proofs by reduction*, has the use and the conditions, and the times
+  on `<lean/lean.h>` (`checkExtends` 12.5 s and 2.5 GB; the unit with
+  it about 18 s, against 94 s for all its parts);
+  `tests/LeanCFrontendTests/KernelExtends.lean` is a kernel-checked
+  example with two units.
 - **The exact floating operations are never free** (#127; a change of
   meaning in place in version 1, from the commit that fixes #127; no AST,
   JSON or `WellTyped` change). `FloatBits.isFree exact ops rs` is now

@@ -52,6 +52,8 @@ import LeanCFrontend.Check.WellTyped
 import LeanCFrontend.Check.Checker
 import LeanCFrontend.Check.Soundness
 import LeanCFrontend.Check.Parts
+import LeanCFrontend.Check.Same
+import LeanCFrontend.Check.Extends
 import LeanCFrontend.Float.CView
 import LeanCFrontend.Float.Exact
 import LeanCFrontend.Float.Free

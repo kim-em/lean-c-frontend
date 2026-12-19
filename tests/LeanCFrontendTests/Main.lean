@@ -26,6 +26,7 @@ import LeanCFrontendTests.Provenance
 import LeanCFrontendTests.Elementwise
 import LeanCFrontendTests.MinimalMath
 import LeanCFrontendTests.Kernel
+import LeanCFrontendTests.KernelExtends
 import LeanCFrontendTests.Compat
 import LeanCFrontendTests.TypedSource
 import LeanCFrontendTests.Embed
@@ -48,7 +49,7 @@ def main (args : List String) : IO UInt32 := do
     LeanCFrontendTests.ProvenanceTests.suites ++
     LeanCFrontendTests.ElementwiseTests.suites ++ LeanCFrontendTests.MinimalMathTests.suites ++
     LeanCFrontendTests.CompatTests.suites ++
-    LeanCFrontendTests.KernelTests.suites ++
+    LeanCFrontendTests.KernelTests.suites ++ LeanCFrontendTests.KernelExtendsTests.suites ++
     LeanCFrontendTests.TypedSourceTests.suites ++ LeanCFrontendTests.LowerTotal.suites ++
     LeanCFrontendTests.EmbedTests.suites ++ LeanCFrontendTests.HostFenvTests.suites
   match args with
