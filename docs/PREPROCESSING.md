@@ -1602,11 +1602,13 @@ too. A difference that
 depends on the version of the external GCC, where the built-in
 preprocessor keeps the behaviour of GCC 14 (the frontend's reference), is
 listed in `VERSION_DEPENDENT` in `tests/cpp/agree.sh`, with the first GCC
-version that shows it, the error the built-in preprocessor gives and the
-reason (*Known differences between hosts*); with such a GCC, its
-translation unit must differ exactly so in 1 and 5 below (the external
-preprocessor accepts it, and the built-in one gives that error), and the
-test lists it. The test covers:
+version that shows it, the one diagnostic the built-in preprocessor
+gives (an error, at its line and column), the summary that the
+external preprocessor's text elaborates to, and the reason (*Known
+differences between hosts*); with such a GCC, its translation unit must
+differ exactly so in 1 and 5 below (the external preprocessor accepts it
+without a diagnostic, and the built-in one gives that diagnostic and no
+other), and the test lists it. The test covers:
 
 1. every `.c` file under `tests/`, in its dialect (`-std=` on its first
    line, `gnu17` otherwise), also elaborating both texts (`--elaborate`):
@@ -1640,6 +1642,10 @@ CI images, all with the real code cached: every translation unit agrees,
 in normal use or (the ones listed above) with `--host-queries`, and
 elaborates the same with either preprocessor; so does every one for
 `aarch64-linux` with the cross compiler (GCC 15) of the AArch64 image.
+With GCC 15 (native and cross), the exception is
+`tests/elab/fail/cpp-line-bad-ucn.c`, the one entry of
+`VERSION_DEPENDENT`, which differs as recorded there, with
+`--host-queries` too.
 On GCC 11: corpus 340 files (23 775 tokens), headers 186 translation units
 (215 233 tokens), zlib 17 files (258 724 tokens), Lua 34 (569 564), SQLite 2
 (844 489, with `--host-queries`), c-testsuite 220 (210 260).

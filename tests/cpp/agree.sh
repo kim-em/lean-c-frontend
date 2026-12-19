@@ -72,14 +72,18 @@ stdof() {
 # Known differences that depend on the version of the external GCC. The
 # frontend follows GCC 14, its reference, so the built-in preprocessor keeps
 # GCC 14's behaviour, and from some later version on the external
-# preprocessor has that GCC's. Each entry is FILE|MAJOR|DIAGNOSTIC|REASON:
-# with an external GCC of major version MAJOR or later, the corpus file FILE
-# (relative to the root) is accepted by the external preprocessor and
-# rejected by the built-in one with the error DIAGNOSTIC, and it must differ
-# exactly so, in 1 and 5 (otherwise the entry is stale, and the run fails);
-# with an older GCC, or another compiler, it is checked as any other file.
+# preprocessor has that GCC's. Each entry is FILE|MAJOR|DIAGNOSTIC|SUMMARY|
+# REASON: with an external GCC of major version MAJOR or later, the corpus
+# file FILE (relative to the root) is accepted by the external preprocessor,
+# without a diagnostic, and elaborates to SUMMARY (the output of
+# --emit=summary after `translation unit FILE: `, `\n` between its
+# lines), and the built-in
+# preprocessor rejects it with the one diagnostic DIAGNOSTIC (LINE:COL:
+# error: MESSAGE). It must differ exactly so, in 1 and 5 (otherwise the
+# entry is stale, and the run fails); with an older GCC, or another
+# compiler, it is checked as any other file.
 VERSION_DEPENDENT=(
-  'tests/elab/fail/cpp-line-bad-ucn.c|15|\u0041 is not a valid universal character [cpp.line]|GCC 15 accepts a universal character name of the basic character set (\u0041) before C23, with only a -Wpedantic warning, where GCC 14 rejects it in every dialect (C11 6.4.3p2)'
+  'tests/elab/fail/cpp-line-bad-ucn.c|15|4:10: error: \u0041 is not a valid universal character [cpp.line]|1 external declarations\nobject x: int, external linkage, tentative definition, align 4|GCC 15 accepts a universal character name of the basic character set (\u0041) before C23, with only a -Wpedantic warning, where GCC 14 rejects it in every dialect (C11 6.4.3p2)'
 )
 # The external preprocessor's compiler, and its GCC major version (empty if
 # it is not GCC: Clang also defines __GNUC__).
@@ -87,12 +91,12 @@ EXT_CC=cc; [ -n "${CFRONTEND_TARGET:-}" ] && EXT_CC=${CC:-cc}
 EXT_GCC=$(printf '__clang__ __GNUC__\n' | "$EXT_CC" -E -P -x c - 2> /dev/null | tr -d ' \t\n')
 case $EXT_GCC in __clang__[0-9]*) EXT_GCC=${EXT_GCC#__clang__} ;; *) EXT_GCC="" ;; esac
 # version_dependent DIR FILE: FILE is a known version-dependent difference
-# with this external GCC; sets vd_since, vd_diag and vd_reason.
+# with this external GCC; sets vd_since, vd_diag, vd_summary and vd_reason.
 version_dependent() {
   local e
   [ "$1" = "$ROOT" ] && [ -n "$EXT_GCC" ] || return 1
   for e in "${VERSION_DEPENDENT[@]}"; do
-    IFS='|' read -r vd_file vd_since vd_diag vd_reason <<< "$e"
+    IFS='|' read -r vd_file vd_since vd_diag vd_summary vd_reason <<< "$e"
     [ "$vd_file" = "$2" ] && [ "$EXT_GCC" -ge "$vd_since" ] && return 0
   done
   return 1
@@ -113,7 +117,7 @@ agree() {
     if ! version_dependent "$dir" "$f"; then rest+=("$f"); continue; fi
     (cd "$dir" && "$AGREE" "${flags[@]}" "$f") > "$WORK/agree1.txt" 2>&1; local c1=$?
     line=$(grep '^MISMATCH ' "$WORK/agree1.txt")
-    if [ $c1 = 1 ] && [[ $line == "MISMATCH $f: external succeeded (), internal failed ($f:"*": error: $vd_diag)" ]]; then
+    if [ $c1 = 1 ] && [ "$line" = "MISMATCH $f: external succeeded (), internal failed ($f:$vd_diag)" ]; then
       notes+=$(known_note "$f")
     else
       echo "FAIL $f: not the known difference with GCC $EXT_GCC (external accepts, internal: $vd_diag), exit $c1:"
@@ -160,11 +164,11 @@ same() {
     if [ $ce -ge 126 ] || [ $ci -ge 126 ]; then
       echo "FAIL elaboration of $f ${flags[*]}: exit $ce external, $ci internal"; bad=1
     elif version_dependent "$dir" "$f"; then
-      # The external preprocessor accepts it, the built-in one gives the
-      # error, and there is no other diagnostic.
-      if [ $ce = 0 ] && [ $ci = 1 ] && grep -qF "error: $vd_diag" "$WORK/i.err" \
-          && [ "$(grep -c ': error: ' "$WORK/i.err")" = 1 ] \
-          && [ "$(diags "$WORK/e.err")" = "$(diags "$WORK/i.err")" ]; then
+      # The external preprocessor accepts it, without a diagnostic, and it
+      # elaborates as recorded; the built-in one gives the one diagnostic.
+      if [ $ce = 0 ] && [ $ci = 1 ] && ! [ -s "$WORK/e.err" ] \
+          && cmp -s "$WORK/e.out" <(printf 'translation unit %s: %b\n' "$f" "$vd_summary") \
+          && [ "$(grep -E ': (error|warning|note): ' "$WORK/i.err")" = "$f:$vd_diag" ]; then
         notes+=$(known_note "$f")
       else
         echo "FAIL elaboration of $f ${flags[*]}: not the known difference with GCC $EXT_GCC" \
