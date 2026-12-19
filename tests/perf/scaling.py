@@ -86,7 +86,8 @@ Usage: scaling.py EXE BASELINE [--update] [--self-test] [--shape=NAME]...
                (repeatable), keeping BASELINE's values for the others.
                Each `measured:` line records the size of each shape's
                times, and a log whose size for a shape is not its largest
-               size now (or that records no sizes) is refused.
+               size now (or that records no sizes) is refused; with
+               --shape=NAME, only for the shapes taken.
 """
 import json
 import math
@@ -992,6 +993,25 @@ RECONSTRUCT = {"reconstruct-directives", "reconstruct-declarations", "reconstruc
 
 SHAPES = [
     # name, generator, sizes (doubling)
+    # perf-baselines run 50488425876 (the first under decision 75; 4
+    # models, 6 runners) moved these up by a size, for a phase too short
+    # to measure at three sizes on the fastest runners, or one judged on a
+    # single pair (or every pair) in the step of the caches; each with
+    # exactly twice the instructions per doubling (`perf stat -e
+    # instructions:u`, on an AMD EPYC 9R14 host, the checker's alone from a
+    # run with --no-check subtracted): shared-types, late-definition, array-typedefs, wide-prototypes, typeof-arities,
+    # block-chains (from 1000), block-pointer-locals, block-wide-params,
+    # shared-tails, block-chain-params, global-refs, emit-c-typeof-params,
+    # reconstruct-attributes, and the emit-c- and decls- shapes of
+    # deep-typedef and pointer-function-chain (from 32000: its check grew
+    # by 3.4, 2.9 and 2.5 per doubling from 16000 to 128000 on AMD EPYC
+    # 9V45 runners, for 1.94 to 2.02 times the checker's instructions).
+    # reconstruct-directives from 3000000: its reconstruct phase took 12 to
+    # 78 ms from 500000 to 2000000. Their baselines come from the next
+    # perf-baselines dispatch. (typedef-exprs keeps its sizes, its
+    # elaborate phase judged on one pair on the fastest runners (2.51 once
+    # on a 9V45): its elaborate baselines are held for ledger 72, and
+    # resizing it would replace them.)
     ("functions", gen_functions, [1000, 2000, 4000, 8000]),
     ("typedef-shadowing", gen_typedef_shadowing, [60, 120, 240, 480]),
     ("sparse-init", gen_sparse_init, [4000, 8000, 16000, 32000]),
@@ -1016,7 +1036,7 @@ SHAPES = [
     ("case-ranges", gen_case_ranges, [5000, 10000, 20000, 40000]),
     ("member-init", gen_member_init, [4000, 8000, 16000, 32000]),
     ("jumps", gen_jumps, [2000, 4000, 8000, 16000]),
-    ("shared-types", gen_shared_types, [2000, 4000, 8000, 16000]),
+    ("shared-types", gen_shared_types, [2000, 4000, 8000, 16000, 32000]),
     ("const-chain", gen_const_chain, [2000, 4000, 8000, 16000]),
     ("arith-chains", gen_arith_chains, [96, 192, 384, 768]),
     ("float-chains", gen_float_chains, [96, 192, 384, 768]),
@@ -1027,7 +1047,7 @@ SHAPES = [
     ("emit-c-fenv", gen_fenv_constants, [8000, 16000, 32000]),
     ("typedef-chain", gen_typedef_chain, [1000, 2000, 4000, 8000]),
     ("typedef-exprs", gen_typedef_exprs, [4000, 8000, 16000, 32000]),
-    ("late-definition", gen_late_definition, [8000, 16000, 32000, 64000]),
+    ("late-definition", gen_late_definition, [8000, 16000, 32000, 64000, 128000]),
     # Three sizes: the parser refuses nesting deeper than 1024 levels.
     ("pointer-conditions", gen_pointer_conditions, [250, 500, 1000]),
     ("composite-chains", gen_composite_chains, [1000, 2000, 4000, 8000]),
@@ -1106,7 +1126,7 @@ SHAPES = [
     # (1.26, 2.43 and 4.77 billion instructions for the whole run); before
     # the fix for issue #239, 0.07 s at 2000, 0.32 s at 4000 and 8.4 s at
     # 8000.
-    ("array-typedefs", gen_array_typedefs, [8000, 16000, 32000]),
+    ("array-typedefs", gen_array_typedefs, [16000, 32000, 64000, 128000]),
     # qualified-array-typedefs from 64000: below that its checker is in the
     # step of the program outgrowing the caches. At 16000 to 256000 on a
     # loaded AMD EPYC 9R14 host its check takes 32, 92, 228, 565 and 1165
@@ -1140,14 +1160,14 @@ SHAPES = [
     # the checker's time grows by 2.4 to 2.9 per doubling from 32000 on for
     # exactly twice the instructions, as on as many plain prototypes: the
     # step of the symbol tables outgrowing the caches.)
-    ("wide-prototypes", gen_wide_prototypes, [32000, 64000, 128000]),
+    ("wide-prototypes", gen_wide_prototypes, [32000, 64000, 128000, 256000]),
     # typeof-arities: JSON only (its summary prints every parameter of every
     # object's type, quadratic output). Its encoding takes 44, 91 and 186
     # ms at 16000, 32000 and 64000 on an AMD EPYC 9R14 host; with the
     # number of parameters left out of the cache's hash beyond 9, 10 s at
     # 8000; on 38562b9, which counted it at each lookup, 86, 270 and 848 ms.
-    ("typeof-arities", gen_typeof_arities, [16000, 32000, 64000]),
-    ("block-chains", gen_block_chains, [500, 1000, 2000, 4000]),
+    ("typeof-arities", gen_typeof_arities, [16000, 32000, 64000, 128000]),
+    ("block-chains", gen_block_chains, [1000, 2000, 4000, 8000]),
     # block-statics from 4000: below that its checker phase is under the
     # step of the program outgrowing the caches (issue #256: on an AMD EPYC
     # 9R14 host its check takes 41, 104, 306, 772 and 1693 ms from 1000 to
@@ -1174,7 +1194,7 @@ SHAPES = [
     ("block-deep-chains", gen_block_deep_chains, [4000, 8000, 16000]),
     # block-pointer-locals from 16000: 55, 123 and 254 ms elaborating at
     # 16000, 32000 and 64000 on a development host.
-    ("block-pointer-locals", gen_block_pointer_locals, [16000, 32000, 64000]),
+    ("block-pointer-locals", gen_block_pointer_locals, [16000, 32000, 64000, 128000]),
     # block-wide-params, block-shared-chain and shared-tails one doubling up
     # from where they were: their JSON encodings took 48.5, 56.0 and 47.6 ms
     # at their second sizes (8000, 64000 and 4000) on an Intel Xeon 6973P-C
@@ -1182,14 +1202,14 @@ SHAPES = [
     # faster one (the 6975P-C runs most phases 10% faster). At the largest
     # sizes now, 1.9, 1.0 and 1.8 s and 0.4, 0.4 and 0.3 GB per run on an
     # AMD EPYC 9R14 host.
-    ("block-wide-params", gen_block_wide_params, [8000, 16000, 32000]),
+    ("block-wide-params", gen_block_wide_params, [8000, 16000, 32000, 64000]),
     ("block-shared-chain", gen_block_shared_chain, [64000, 128000, 256000]),
-    ("shared-tails", gen_shared_tails, [4000, 8000, 16000]),
+    ("shared-tails", gen_shared_tails, [4000, 8000, 16000, 32000]),
     # From 256000: the checker's phase is under MIN_MS below that (34 ms
     # at 128000 on an AMD EPYC 9R14 host, 20.2 and 41.0 ms at 128000 and
     # 256000 on an Intel Xeon 6973P-C CI runner). 4.3 s and 1.2 GB per run
     # at 1024000 on the 9R14.
-    ("block-chain-params", gen_block_chain_params, [256000, 512000, 1024000]),
+    ("block-chain-params", gen_block_chain_params, [256000, 512000, 1024000, 2048000]),
     # global-refs from 64000: since the checker's memos are walked without
     # closures (issue #309) its check takes 12.5, 24 and 59 ms at 16000,
     # 32000 and 64000 on a loaded AMD EPYC 9R14 host, under MIN_MS at all
@@ -1199,7 +1219,7 @@ SHAPES = [
     # 2.1 s per run at 256000 on the 9R14. Only the 9R14's baseline is
     # recorded at these sizes; the CI runners' come from the next
     # perf-baselines dispatch.
-    ("global-refs", gen_global_refs, [64000, 128000, 256000]),
+    ("global-refs", gen_global_refs, [64000, 128000, 256000, 512000]),
     # separate-chains: summary only (its JSON encoding is
     # pointer-function-chain's case). Its elaboration takes 122, 263 and
     # 553 ms and its check 85, 181 and 383 ms at 500, 1000 and 2000 on a
@@ -1216,15 +1236,15 @@ SHAPES = [
     ("def-chain-params", gen_def_chain_params, [32000, 64000, 128000]),
     # From where --emit=c's phase is past MIN_MS (89 and 80 ms at their
     # first sizes on an AMD EPYC 9R14 host).
-    ("emit-c-typeof-params", gen_typeof_params, [6400, 12800, 25600]),
+    ("emit-c-typeof-params", gen_typeof_params, [6400, 12800, 25600, 51200]),
     ("emit-c-knr-params", gen_knr_params, [51200, 102400, 204800]),
     # The reconstruction test (Codex review of milestone 17's second
     # slice): its directive index copied each file's array once for each
     # directive (8 s at 120000 directives), each re-parse copied the names
     # bound before it, and each attribute scanned its whole specifier.
-    ("reconstruct-directives", gen_reconstruct_directives, [500000, 1000000, 2000000]),
+    ("reconstruct-directives", gen_reconstruct_directives, [3000000, 6000000, 12000000]),
     ("reconstruct-declarations", gen_reconstruct_declarations, [16000, 32000, 64000]),
-    ("reconstruct-attributes", gen_reconstruct_attributes, [16000, 32000, 64000]),
+    ("reconstruct-attributes", gen_reconstruct_attributes, [16000, 32000, 64000, 128000]),
     # --emit=c and --emit=decls on types larger as trees than in memory
     # (TYPE_NAME_SHAPES, issue #258), each from where its serialise phase is
     # past MIN_MS. Before the fix, block-chains and pointer-function-chain
@@ -1246,18 +1266,19 @@ SHAPES = [
     # baselines are recorded at these sizes for the four shapes; the CI
     # runners' come from the next perf-baselines dispatch.
     *[(f"{e}-{name}", TYPE_NAME_SHAPES[name], sizes) for name, sizes in [
-        ("pointer-function-chain", [16000, 32000, 64000, 128000]),
+        ("pointer-function-chain", [32000, 64000, 128000, 256000]),
         ("block-chains", [2000, 4000, 8000]),
         ("composite-chains", [2000, 4000, 8000]),
         ("typedef-pointers", [64000, 128000, 256000]),
-        ("deep-typedef", [32000, 64000, 128000])] for e in ["emit-c", "decls"]],
+        ("deep-typedef", [32000, 64000, 128000, 256000])] for e in ["emit-c", "decls"]],
 ]
 # Shapes measured with --emit=json only: they test the JSON encoder.
 JSON_ONLY = {"chain-ends", "wide-function-arrays", "reversed-typedef-pointers", "typeof-derefs", "array-lengths", "block-deep-chains", "block-wide-params", "block-shared-chain",
              "shared-tails", "typeof-arities"}
 # The phases each of these shapes is for, which must be long enough to
-# measure (MIN_MS) at two sizes at least, so that their scaling is checked
-# and not skipped as too short (`scaling_failures`).
+# measure (MIN_MS) at MIN_SIZES sizes at least, so that their scaling is
+# checked over two pairs at least, and not skipped as too short or judged
+# on one pair (`scaling_failures`).
 COVERED = {
     "typedef-pointers": {"elaborate", "check"},
     "deep-typedef": {"elaborate", "check"},
@@ -1441,7 +1462,8 @@ def scaling_failures(results, rounds=None):
     the times of `results` are taken as one round.
 
     A phase a shape is for (COVERED) fails when it is long enough to
-    measure at fewer than two sizes. A shape with fewer than MIN_SIZES
+    measure at fewer than MIN_SIZES sizes (one pair could not tell a knee
+    from superlinear growth). A shape with fewer than MIN_SIZES
     sizes is an error (ValueError)."""
     fails = []
     for name, rows in results.items():
@@ -1449,7 +1471,7 @@ def scaling_failures(results, rounds=None):
             raise ValueError(f"{name}: {len(rows)} sizes, the scaling check needs {MIN_SIZES} at least")
         for phase in sorted(COVERED.get(name, set())):
             k = sum(1 for _, ps in rows if ps.get(phase, 0.0) >= MIN_MS)
-            if k < 2:
+            if k < MIN_SIZES:
                 times = ", ".join(f"{ps.get(phase, 0.0):.1f}" for _, ps in rows)
                 fails.append(f"{name}: phase {phase} takes {MIN_MS:.0f} ms or more at {k} "
                              f"size(s) only, so its scaling is not checked ({times} ms)")
@@ -1597,14 +1619,16 @@ def self_test():
     assert scaling_failures(res, rnd), "a quadratic phase with one linear round passed"
     short = {"s": [(100, {"parse": 1.0}), (200, {"parse": 2.0}), (400, {"parse": 20.0})]}
     assert not scaling_failures(short), "a phase too short to measure was compared"
-    # A phase a shape is for must be measured at two sizes at least.
+    # A phase a shape is for must be measured at three sizes at least.
     name = next(iter(COVERED))
     phase = sorted(COVERED[name])[0]
-    one = {name: [(n, {phase: t}) for n, t in ((100, 3.0), (200, 30.0), (400, 101.0))]}
-    assert scaling_failures(one), "a covered phase measurable at one size only passed"
-    both = {name: [(n, {p: t for p in COVERED[name]}) for n, t in ((100, 25.0), (200, 50.0),
-                                                                   (400, 100.0))]}
-    assert not scaling_failures(both), "a covered phase measured at two sizes failed"
+    for ts in ((3.0, 30.0, 101.0), (25.0, 50.0, 100.0)):
+        one = {name: [(n, {phase: t}) for n, t in zip((100, 200, 400), ts)]}
+        fails = scaling_failures(one)
+        assert fails and "is not checked" in fails[0], f"a covered phase measurable at too few sizes passed: {ts}"
+    three = {name: [(n, {p: t for p in COVERED[name]}) for n, t in ((100, 45.0), (200, 90.0),
+                                                                    (400, 180.0))]}
+    assert not scaling_failures(three), "a covered phase measured at three sizes failed"
     full = "".join(f"phase {p} 1.000 ms\n" for p in PHASES)
     assert set(parse_phases(full, PHASES)) == set(PHASES) - UNMEASURED
     for bad in (full.replace("phase elaborate 1.000 ms\n", ""),
@@ -1656,7 +1680,7 @@ def self_test():
             pass
     # A shape the current SHAPES do not have is not checked.
     assert merge_measured([mline({"gone": {"parse": 1.0}}, size=7)], {"s": 400}) == {"gone": {"parse": 1.0}}
-    assert largest_sizes()["emit-c-pointer-function-chain"] == 128000
+    assert largest_sizes()["emit-c-pointer-function-chain"] == 256000
     f, fj, a, aj, b = "functions", "functions [json]", "array-lengths", "array-lengths [json]", "emit-c-members"
     old = {f: {"parse": 9.0}, fj: {"serialise": 9.0}, aj: {"serialise": 9.0}, b: {"parse": 9.0},
            "u": {"lex": 3.0}}
@@ -1885,8 +1909,15 @@ def main():
             sys.exit("no measured: line after a machine: line in the logs")
         # Parsed before BASELINE is opened for writing, so that a bad log
         # leaves it be.
+        # With --shape=, only the shapes taken are checked against their
+        # sizes: a log measured before other shapes were resized still
+        # gives the shapes that were not.
+        largest = largest_sizes()
+        if names:
+            taken = {shape for shape, name, *_ in variants() if name in names}
+            largest = {k: v for k, v in largest.items() if k in taken}
         try:
-            machines = {m: merge_measured(ls, largest_sizes()) for m, ls in by.items()}
+            machines = {m: merge_measured(ls, largest) for m, ls in by.items()}
         except ValueError as e:
             sys.exit(str(e))
         if names:

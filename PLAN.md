@@ -1376,8 +1376,10 @@ for this repository go under `tests/` (Apache-2.0).
         slowdown at the largest size is left to the baseline check.
       - Phases under 40 ms are not judged. A phase a shape is for (its
         target phases, `COVERED` in `scaling.py`) must be at least 40 ms
-        at two sizes or more, or the shape fails, also when all its
-        sizes are under 40 ms.
+        at three sizes or more, so that it is judged on two pairs at
+        least, or the shape fails, also when all its sizes are under
+        40 ms. Other phases long enough at only two sizes are judged on
+        their one pair.
       - Each baseline is taken at the shape's largest size, and each
         `measured:` line records that size: a log taken at other sizes
         is refused when the baseline is imported.
