@@ -23,6 +23,18 @@ encoding*).
   Integers beyond 2^53 - 1 in magnitude are decimal strings and floating
   bit patterns are hexadecimal strings, so a consumer whose JSON library
   reads numbers as doubles still gets every value exactly.
+- **Without enumerated types.** `lean-cfront --emit=json --erase-enums`
+  writes the program with every complete enumerated type replaced by its
+  compatible integer type (`LeanCFrontend.Ast.Program.eraseEnums`, from
+  the Lean API), for a core whose semantics of types has no enum table.
+  The erased program is checked again before it is written (it is well
+  typed: `Check.WellTyped.eraseEnums`), and has the same layout and
+  static data; an incomplete enumerated type stays, and so does one with
+  underlying type `bool`. The flag is accepted with `--emit=json`,
+  `--emit=data` and `--run` only. With `--run`, undefined behaviour that
+  only the identity of two enumerated types with the same compatible type
+  shows (an incompatible call, say) is no longer reported (docs/AST.md,
+  *Erasing enumerated types*).
 - **The adapter** that turns the elaborated AST into the core's input
   language lives in the core's repository. Nothing in this repository's
   public types depends on the core.

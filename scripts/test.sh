@@ -90,6 +90,7 @@ run "static data cross-checks" tests/staticdata/run.sh
 run "64-bit long double (x86_64-linux-ldbl64)" tests/ldbl64/run.sh
 full "binary128 long double (aarch64-linux)" tests/ldbl128/run.sh
 run "JSON interface" tests/json/run.sh
+full "erasing enumerated types" tests/eraseenums/run.sh
 run "staged elaboration against the pre-split oracle" tests/staged/run.sh
 run "staged oracle re-recording" tests/staged/rerecord.sh
 run "staged oracle script self-test" tests/staged/selftest.sh

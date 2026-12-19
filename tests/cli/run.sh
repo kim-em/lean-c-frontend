@@ -908,6 +908,19 @@ printf 'int clash = 4;\n' > tu_obj.c
 printf 'int clash(void) { return 1; }\nint main(void) { return 0; }\n' > tu_fn.c
 expect run-link-object-function 1 "multiple definition of 'clash'" - -- --run tu_obj.c tu_fn.c
 expect run-link-function-object 1 "multiple definition of 'clash'" - -- --run tu_fn.c tu_obj.c
+# --erase-enums (docs/AST.md, *Erasing enumerated types*): the erased
+# program, checked, for --emit=json, --emit=data and --run, linked units
+# included; an enumerated type with underlying type bool stays, so that
+# `e += p` still converts the pointer by testing it.
+printf 'enum E { A, B = 7 };\nenum E get(void);\nint main(void) { enum E e = get(); return e; }\n' > ee_a.c
+printf 'enum E { A, B = 7 };\nenum E get(void) { return B; }\n' > ee_b.c
+printf 'enum E : _Bool { F, T };\nint x;\nint main(void) { enum E e = F; e += &x; return e; }\n' > ee_bool.c
+expect erase-enums-json 0 "" '{"format":"cfrontend/ast"' -- --emit=json --erase-enums ee_b.c
+expect erase-enums-linked 7 "" "observation 1: exit 7" -- --run --erase-enums ee_a.c ee_b.c
+expect erase-enums-bool-json 0 - '{"format":"cfrontend/ast"' -- -std=gnu23 -fpermissive -w --emit=json --erase-enums ee_bool.c
+expect erase-enums-bool-run 1 - "observation 1: exit 1" -- -std=gnu23 -fpermissive -w --run --erase-enums ee_bool.c
+expect erase-enums-bool-linked 1 - "observation 1: exit 1" -- -std=gnu23 -fpermissive -w --run --erase-enums ee_bool.c tu_a.c
+expect erase-enums-emit-c 1 "--erase-enums applies to --emit=json, --emit=data and --run only" - -- --emit=c --erase-enums ee_b.c
 # The output may not be any of the inputs (by name, symbolic or hard link).
 cp tu_a.c tu_out.c; cp tu_a.c tu_out.orig; ln -s tu_out.c tu_out-sym.c; ln tu_out.c tu_out-hard.c
 for o in tu_out.c tu_out-sym.c tu_out-hard.c; do
