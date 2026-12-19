@@ -259,7 +259,7 @@ between them.
   names written.
 - **Lowering** produces the elaborated AST from the typed source tree:
   initialiser steps, VLA bound statements and hidden locals, the atomic
-  and builtin expansions, the `__vla_bound` and `__initv` temporaries, and
+  and builtin expansions, the `__vla_bound` temporaries, and
   every other rewrite the AST documents. Every error and warning that
   elaboration reports about the program comes from typing; lowering
   reports none. Diagnostics from preprocessing, parsing and the checker
@@ -267,7 +267,7 @@ between them.
   frontend bug.
 
 The elaborated AST, its JSON, `elaborate` and `WellTyped` are unchanged by
-the split. The typed source tree is a public Lean data type
+the split, but for decision 56's change (milestone 18's exit criteria). The typed source tree is a public Lean data type
 (`TypedSource.Program`, with its `paren` nodes kept). It carries the
 target and the layout facts lowering needs (sizes, alignments and the
 lock-free sizes), and typing records each resolved choice, such as native
@@ -768,7 +768,11 @@ operand evaluations are:
   arguments of a call with respect to each other;
 - **indeterminately sequenced**: function calls with respect to other
   evaluations in the calling expression that are not otherwise
-  sequenced, and the initialiser-list expressions of C11 6.7.9p23.
+  sequenced.
+
+The one order it chooses is that of the initialiser-list expressions of
+C11 6.7.9p23, which C leaves indeterminately sequenced: each is evaluated
+at its own step, in step order (decision 56).
 
 The store of an assignment, or of a compound assignment, `++` or `--`, is
 sequenced after the value computations of both operands, and that is
@@ -811,8 +815,9 @@ AST permits, and the interpreter can detect unsequenced conflicts (see
   designators and string literals.
 - **Automatic-storage initialisers** become an explicit, designator-free
   sequence of member and element initialisations in initialiser-list
-  order (C11 6.7.9p19), with zero-filling made explicit. The sequencing of the initialiser
-  expressions follows C11 6.7.9p23.
+  order (C11 6.7.9p19), with zero-filling made explicit. Each initialiser
+  expression is evaluated at its own step, in step order (decision 56),
+  one of the orders C11 6.7.9p23 permits.
 - **Overridden initialisers.** When a designated initialiser overrides an
   earlier one for the same subobject, C11 6.7.9p19 allows the overridden
   expression not to be evaluated at all. The frontend does not evaluate
@@ -1658,7 +1663,10 @@ work in other repositories, so they take priority within its plan.
 18. **Staged elaboration** (see *Pipeline*): typing and lowering as
     separate stages, `typeSource`, and `--emit=typed-json`. Exit
     criteria: on the whole corpus and real code, every accepted input
-    gives byte-identical AST JSON before and after the split, and every
+    gives byte-identical AST JSON before and after the split (but for
+    decision 56's deliberate change: no `__initv` temporaries, each
+    initialiser value at its own step, and the later temporaries and
+    objects numbered without them), and every
     rejected or warning fixture gives the same diagnostic IDs, severities
     and locations; lowering reports no source diagnostics; and the typed
     source tree's JSON round-trips and keeps typedef names, spans and the

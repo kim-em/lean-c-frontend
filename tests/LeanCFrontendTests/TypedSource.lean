@@ -408,11 +408,10 @@ def typedefDecls : String :=
 def initvDecls : String :=
   "function f external external definition : fn() -> int\n" ++
   "body f ()\n" ++
-  "  (= v1 (, (= (* (ptr+ v2 1:int)) 9:int) 2:int))\n" ++
-  "  (= (* (ptr+ v2 1:int)) 1:int)\n" ++
-  "  (= (* (ptr+ v2 0:int)) v1)\n" ++
-  "  return (+.s32 (* (ptr+ v2 0:int)) (* (ptr+ v2 1:int)))\n" ++
-  "  locals v1 : int align 4, v2 : [2]int align 4\n"
+  "  (= (* (ptr+ v1 1:int)) 1:int)\n" ++
+  "  (= (* (ptr+ v1 0:int)) (, (= (* (ptr+ v1 1:int)) 9:int) 2:int))\n" ++
+  "  return (+.s32 (* (ptr+ v1 0:int)) (* (ptr+ v1 1:int)))\n" ++
+  "  locals v1 : [2]int align 4\n"
 
 def builtinDecls : String :=
   "function f external external definition : fn(int, *const char) -> unsigned long\n" ++
@@ -700,13 +699,15 @@ def blockTypedefs : TestCase := asWritten "block-scope typedefs are kept as writ
 def initvSrc : String :=
   "int f(void) { int a[2] = { [1] = 1, [0] = (a[1] = 9, 2) }; return a[0] + a[1]; }\n"
 
-def selfReadingInits : TestCase := asWritten "self-reading initialisers are hoisted by lowering" initvSrc initvDecls fun j =>
+/-- A value that names the object stays in its step (decision 56): no
+temporary, and lowering evaluates it at its store. -/
+def selfReadingInits : TestCase := asWritten "self-reading initialisers stay in their steps" initvSrc initvDecls fun j =>
   match (kindObjs j "initObject")[0]? with
   | none => some "no initObject statement"
   | some fs =>
-    match field fs "temps" with
-    | some (.arr ts) => if ts.size == 1 && (kindObjs j "init").size == 0 then none else some "the temporaries"
-    | _ => some "no temps"
+    if (field fs "temps").isSome then some "a temps member"
+    else if (kindObjs j "init").size != 0 then some "an init statement"
+    else none
 
 def builtinSrc : String :=
   "unsigned long f(int n, const char *s) { if (__builtin_expect(n, 0)) return __builtin_strlen(s);
@@ -1108,6 +1109,23 @@ def treeGlobalInitNull : TestCase :=
         if (TypedSource.lower p).toOption.isSome then return some "lowering drops the object's init"
       return none }
 
+/-- An `initObject` with the `temps` it had before decision 56 is refused
+by the decoder, not decoded without them. -/
+def initObjectTempsRefused : TestCase :=
+  { name := "the typed decoder refuses an initObject's temps",
+    run := pure <| match typeSource env "int f(void) { int a[2] = { 1, a[0] }; return a[1]; }\n" with
+      | .error _ => some "does not type"
+      | .ok t =>
+        let j := TypedSource.JsonCodec.encodeString t.program
+        match j.splitOn "\"kind\":\"initObject\"" with
+        | [pre, post] =>
+          let with_ := pre ++ "\"kind\":\"initObject\",\"temps\":[]" ++ post
+          if (TypedSource.JsonCodec.decodeString j).toOption.isNone then some "the encoding does not decode"
+          else match TypedSource.JsonCodec.decodeString with_ with
+            | .ok _ => some "an initObject with temps decodes"
+            | .error e => if (e.msg.splitOn "no temps").length > 1 then none else some s!"refused for another reason: {e}"
+        | ps => some s!"{ps.length - 1} initObject statements" }
+
 /-- A scalar whose value is an address constant with no pointer constant is
 refused by the decoder, and by lowering, which would otherwise store zeros. -/
 def staticPointerRequired : TestCase :=
@@ -1136,6 +1154,6 @@ def suites : List (String × List TestCase) :=
       lowers, noLoweringDiagnostics, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
       traversals, atomicSourceOperands, rmwOrderTmp, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicAccesses, atomicBuiltins,
       sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce, declarations, sharedDeclarations, droppedScopes,
-      localsChecked, staticRangeBounds, treeGlobalInitNull, staticPointerRequired])]
+      localsChecked, staticRangeBounds, treeGlobalInitNull, staticPointerRequired, initObjectTempsRefused])]
 
 end LeanCFrontendTests.TypedSourceTests

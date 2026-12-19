@@ -1538,21 +1538,35 @@ def initOrderTests : List TestCase :=
    checkEq "list order: empty braces then an implicit zero"
      (shapes "struct P { int x, y; }; void f(void) { struct P p[2] = { [1] = {}, [0].y = 1 }; }" "f" "p")
      ["z0.m0", "z1", "s0.m1"],
-   -- A value that names the object, after the first step, is evaluated
-   -- into a temporary first, so that the steps performed one by one (as
-   -- the --emit=c output does) evaluate it before every store, as the
-   -- interpreter does.
-   checkEq "a value naming the object is evaluated first"
-     (shapes "int f(void) { int a[2] = { [1] = 1, [0] = (a[1] = 9, 2) }; return a[1]; }" "f" "__initv.0")
-     ["s"],
-   checkEq "a value naming the object, in the interpreter"
+   -- Each value is evaluated at its own step, after the stores before it
+   -- (decision 56): a value that names the object stays in its step, and
+   -- the body has no temporary for it.
+   (let src := "int f(void) { int a[2] = { [1] = 1, [0] = (a[1] = 9, 2) }; return a[1]; }"
+    let locals := ((((elabC src).1.functions.find? (·.name == "f")).bind (·.body)).map (·.locals.map (·.name))).getD #[]
+    checkEq "a value naming the object stays in its step"
+      (shapes src "f" "a", locals.toList) (["s1", "s0"], ["a"])),
+   checkEq "a value naming the object, in the interpreter: after the store before it"
      (exits "int main(void) { int a[2] = { [1] = 1, [0] = (a[1] = 9, 2) }; return a[1]; }")
+     ["exit 9"],
+   checkEq "a value reading the object, in the interpreter: an earlier step's store"
+     (exits "int main(void) { int a[2] = { 1, a[0] }; return a[1]; }")
      ["exit 1"],
+   checkEq "a value writing the object, in the interpreter: after the zero step before it"
+     (exits "int main(void) { int a[3] = { [0] = 1, [2] = (a[1] = 9, 2) }; return a[1]; }")
+     ["exit 9"],
    checkEq "a value naming the object in a for clause, in the interpreter"
-     (exits "int main(void) { int r = 0;
+     (exits "int main(void) { int r = 5;
                for (int b[2] = { [1] = 1, [0] = (b[1] = 7, 2) }; b[1] == 1; b[1] = 0) r = b[1];
                return r; }")
+     ["exit 5"],
+   checkEq "values with effects are evaluated in step order only, in the interpreter"
+     (exits "int main(void) { int i = 0; int a[2] = { i++, i++ }; return a[0] * 10 + a[1]; }")
      ["exit 1"],
+   checkEq "a nested aggregate reads its earlier members, in the interpreter"
+     (exits "struct P { int x, y; }; struct Q { struct P p; int a[2]; int z; };
+             int main(void) { struct Q q = { { 1, q.p.x + 1 }, { q.p.y * 10, q.a[0] + 1 }, q.a[1] + q.p.x };
+               return q.p.y * 100 + q.a[1] - q.z; }")
+     ["exit 199"],
    -- The example of issue #166: `a[1]`'s initialiser writes 9 into `a[0]`,
    -- whose own initialisation, later in the list, gives it 1.
    checkEq "list order in the interpreter: the issue's example"

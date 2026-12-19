@@ -412,13 +412,10 @@ inductive Stmt where
   | init (name : String) (steps : Array InitStep)
   /-- The declaration of the automatic object `name` of type `type` with
   the initialiser `init` as written: lowering gives the `init` statement
-  with its steps. When a value after the first step names the object
-  (`int a[2] = { [1] = 1, [0] = a[1] }`), each such value is evaluated
-  first, before every store, into a temporary of `temps` (in step order:
-  automatic objects typing made, `__initv`, with their declarations), by
-  an `init` statement of its own before the object's (`docs/AST.md`,
-  *Initialisers*). -/
-  | initObject (name : String) (type : QualType) (init : Init) (temps : Array LocalDecl)
+  with its steps, each of which evaluates its value where it stands, a
+  value that names the object (`int a[2] = { 1, a[0] }`) included
+  (`docs/AST.md`, *Initialisers*). -/
+  | initObject (name : String) (type : QualType) (init : Init)
   /-- A block (C11 6.8.2p2, and the blocks of 6.8.4p3 and 6.8.5p5): a
   scope, whose objects are the declarations in it, not in a block or
   statement expression inside it (`LocalDecl`). `scope` numbers the

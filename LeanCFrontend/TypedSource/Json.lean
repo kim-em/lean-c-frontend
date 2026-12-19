@@ -276,11 +276,8 @@ partial def wInitStep : InitStep → EncM Unit
 partial def wStmt : Stmt → EncM Unit
   | .expr e => do kindObj "expr"; key "e"; wExpr e; close
   | .init n steps => do kindObj "init"; key "name"; wStr n; key "steps"; wArr steps wInitStep; close
-  | .initObject n t i ts => do
-    kindObj "initObject"; key "name"; wStr n; key "type"; typeRef t; key "init"; wInit i
-    -- Optional, omitted when there is none.
-    if !ts.isEmpty then key "temps"; wArr ts wDecl
-    close
+  | .initObject n t i => do
+    kindObj "initObject"; key "name"; wStr n; key "type"; typeRef t; key "init"; wInit i; close
   | .block sc body => do kindObj "block"; key "scope"; wNat sc; key "body"; wArr body wStmt; close
   | .seq body => do kindObj "seq"; key "body"; wArr body wStmt; close
   | .declare d => do kindObj "declare"; key "decl"; wDecl d; close
@@ -869,9 +866,13 @@ partial def decStmt (j : Json) : DecM Stmt := do
     let fs ← fields j w #["kind", "name", "steps"]
     return .init (← fld fs "name" decStr) (← fld fs "steps" (decArrayOf decInitStep))
   | "initObject" =>
-    let fs ← fieldsOpt j w #["kind", "name", "type", "init"] #["temps"]
+    let fs ← fields j w #["kind", "name", "type", "init"]
+    -- The temporaries of an initialiser that named its object, which the
+    -- tree had before decision 56: refused, not ignored, since a document
+    -- with them evaluates the values elsewhere.
+    if fs.any (·.1 == "temps") then
+      within ".temps" (fail "initObject has no temps: each initialiser value is evaluated at its own step (decision 56)")
     return .initObject (← fld fs "name" decStr) (← fld fs "type" decTypeRef) (← fld fs "init" decInit)
-      (← fldD fs "temps" #[] (decArrayOf decDecl))
   | "block" =>
     let fs ← fields j w #["kind", "body"]
     return .block (← fld fs "scope" decNat) (← fld fs "body" (decArrayOf decStmt))

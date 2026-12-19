@@ -593,9 +593,9 @@ theorem any_touchesUnion_false (es : Array Expr) (cs : Array Composite)
 theorem chooseOrder_pure (es : Array Expr) (nt : Array Bool) (s : IState)
     (h : ∀ x ∈ es, mayCall s.ctx.pureFns x = false)
     (hu : ∀ x ∈ es, touchesUnion s.ctx.prog.composites x = false) :
-    chooseOrder es nt false s = .ok (List.range es.size).toArray s := by
+    chooseOrder es nt s = .ok (List.range es.size).toArray s := by
   unfold chooseOrder
-  simp only [bind_apply, get_apply, any_touchesUnion_false es _ hu, Bool.not_false, Bool.and_false,
+  simp only [bind_apply, get_apply, any_touchesUnion_false es _ hu,
     Bool.false_eq_true, ↓reduceIte]
   split
   · rfl

@@ -1,6 +1,7 @@
 /* A GNU range initialiser's value is evaluated once, into a temporary that
-   the range's other elements read; the initialiser's calls may come in
-   either order (C11 6.7.9p23). */
+   the range's other elements read. The initialiser's calls are
+   indeterminately sequenced (C11 6.7.9p23), and each value is evaluated
+   at its own step, in step order (decision 56): `f()` before `g()`. */
 #include <stdio.h>
 static int n;
 static int f(void) { return ++n; }

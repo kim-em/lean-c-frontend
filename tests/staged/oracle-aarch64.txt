@@ -3,6 +3,9 @@
 # 23 entries re-recorded with the #219 branch binary: decision 55, the operand of sizeof of a variably modified type evaluates the read of a named pointer (each file's AST differs from main's only by ((void) D, vlaSizeof) where it had vlaSizeof, for D a designator through a named pointer)
 # re-recorded by main-92db491, after the split (the header directory pinned, XDG_CACHE_HOME, and the host flags from line markers: each output differs from the recorded one only by offsets after the frontend's own headers, or not at all where only the flag is new): tests/asm/aarch64-linux/basics.c tests/asm/aarch64-linux/forms.c tests/asm/aarch64-linux/macro.c tests/asm/aarch64-linux/regvars.c tests/asm/x86_64-linux/bits.c tests/asm/x86_64-linux/byteimm.c tests/asm/x86_64-linux/forms.c tests/asm/x86_64-linux/macro.c tests/elab/fail/atomic-invalid-store-order.c tests/elab/fail/va-arg-array.c tests/elab/fail/va-start-fixed.c tests/elab/fail/vla-va-arg.c tests/elab/ok/atomic-complex.c tests/elab/ok/builtins-fortify.c tests/elab/ok/complex.c tests/elab/ok/libc-builtins.c tests/elab/ok/typedef-aligned.c tests/elab/ok/vla.c tests/elab/warn/warning-after-system-macro.c tests/elementwise/progs/flags.c tests/elementwise/progs/inline.c tests/elementwise/progs/nans.c tests/elementwise/progs/numbers.c tests/elementwise/progs/order.c tests/elementwise/progs/shared.c tests/emitc/multi/anon_typedefs/a.c tests/emitc/multi/asm_shared/main.c tests/emitc/multi/atomic_incomplete/main.c tests/emitc/multi/atomic_struct_ptr/main.c tests/emitc/multi/atomics/main.c tests/emitc/multi/bitfields/main.c tests/emitc/multi/common-remap/main.c tests/emitc/multi/common/main.c tests/emitc/multi/complex_values/main.c tests/emitc/multi/compound_literals/main.c tests/emitc/multi/enum_forward/main.c tests/emitc/multi/enums_typedefs/main.c tests/emitc/multi/extern_types/main.c tests/emitc/multi/function_pointers/main.c tests/emitc/multi/gnu_inline/main.c tests/emitc/multi/inline/main.c tests/emitc/multi/inline_c99/main.c tests/emitc/multi/internal_names/main.c tests/emitc/multi/knr_calls/main.c tests/emitc/multi/link_completion/main.c tests/emitc/multi/mutual_recursion/main.c tests/emitc/multi/nested_private/b.c tests/emitc/multi/objects/main.c tests/emitc/multi/opaque/main.c tests/emitc/multi/opaque_choice/b_main.c tests/emitc/multi/static_locals/main.c tests/emitc/multi/static_main/start.c tests/emitc/multi/struct_values/main.c tests/emitc/multi/tentative/main.c tests/emitc/multi/thread_local/main.c tests/emitc/multi/tls_threads/main.c tests/emitc/multi/transparent_pointer/b.c tests/emitc/multi/varargs/fmt.c tests/emitc/multi/varargs/main.c tests/emitc/multi/vla_params/main.c tests/emitc/multi/vla_params/matrix.c tests/emitc/multi/vm_statics/main.c tests/emitc/multi/weak_alias/main.c tests/emitc/multi/weak_alias_own/strong.c tests/emitc/progs/anon_member_order.c tests/emitc/progs/anon_members.c tests/emitc/progs/arrays.c tests/emitc/progs/asm_file_order.c tests/emitc/progs/asm_file_order_float.c tests/emitc/progs/asm_keyword_names.c tests/emitc/progs/asm_regvars_x86.c tests/emitc/progs/asm_shared_keyword.c tests/emitc/progs/asm_shared_names.c tests/emitc/progs/asm_symbols.c tests/emitc/progs/asm_x86.c tests/emitc/progs/asm_x86_forms.c tests/emitc/progs/atomic_builtins.c tests/emitc/progs/atomic_ops.c tests/emitc/progs/atomic_order_effects.c tests/emitc/progs/attr_escapes.c tests/emitc/progs/attributes.c tests/emitc/progs/bitfield_attrs.c tests/emitc/progs/bitfield_values.c tests/emitc/progs/bitfield_wide.c tests/emitc/progs/bitfield_width_types.c tests/emitc/progs/bitfields.c tests/emitc/progs/block_statics.c tests/emitc/progs/builtins.c tests/emitc/progs/c23_constexpr_ptr.c tests/emitc/progs/c23_features.c tests/emitc/progs/c23_varargs.c tests/emitc/progs/c99_zero_statics.c tests/emitc/progs/char_ops.c tests/emitc/progs/common_symbols.c tests/emitc/progs/complex.c tests/emitc/progs/compound_literals.c tests/emitc/progs/cond_compound_literals.c tests/emitc/progs/const_init.c tests/emitc/progs/const_members.c tests/emitc/progs/conversions.c tests/emitc/progs/duff.c tests/emitc/progs/empty_parens_address.c tests/emitc/progs/enum_outside_int.c tests/emitc/progs/enums.c tests/emitc/progs/extension_c17.c tests/emitc/progs/flexible.c tests/emitc/progs/float_arith.c tests/emitc/progs/float_special_print.c tests/emitc/progs/fresh_names.c tests/emitc/progs/function_pointers.c tests/emitc/progs/generic.c tests/emitc/progs/goto_loops.c tests/emitc/progs/incdec.c tests/emitc/progs/init_designated.c tests/emitc/progs/init_self_reference.c tests/emitc/progs/int128.c tests/emitc/progs/int_arith.c tests/emitc/progs/int_constants.c tests/emitc/progs/knr.c tests/emitc/progs/knr_array_param_qualifiers.c tests/emitc/progs/knr_atomic_pointer_param.c tests/emitc/progs/knr_const.c tests/emitc/progs/knr_enum_prototype.c tests/emitc/progs/knr_vm_params.c tests/emitc/progs/libc_builtins.c tests/emitc/progs/lifetimes_jumps.c tests/emitc/progs/limits.c tests/emitc/progs/linkage_inline.c tests/emitc/progs/logic_cond.c tests/emitc/progs/long_chains.c tests/emitc/progs/macros_misc.c tests/emitc/progs/matrix.c tests/emitc/progs/mode_float.c tests/emitc/progs/nested_static_init.c tests/emitc/progs/packed_aligned.c tests/emitc/progs/param_attrs.c tests/emitc/progs/pointer_conv_cond.c tests/emitc/progs/pointers.c tests/emitc/progs/qualifiers.c tests/emitc/progs/recursion.c tests/emitc/progs/register_volatile.c tests/emitc/progs/regvars_plain_x86.c tests/emitc/progs/same_anon_structs.c tests/emitc/progs/sort_strings.c tests/emitc/progs/source_facts.c tests/emitc/progs/static_addr.c tests/emitc/progs/static_data.c tests/emitc/progs/stmt_expr.c tests/emitc/progs/stmt_expr_void_vla.c tests/emitc/progs/strict_type_queries.c tests/emitc/progs/strings.c tests/emitc/progs/struct_cond_assign.c tests/emitc/progs/struct_copy_return.c tests/emitc/progs/structs.c tests/emitc/progs/switch_case.c tests/emitc/progs/sys_socket_gnu.c tests/emitc/progs/sys_socket_transparent.c tests/emitc/progs/thread_local.c tests/emitc/progs/threads_pthread.c tests/emitc/progs/threads_tls.c tests/emitc/progs/transparent_union.c tests/emitc/progs/typedef_aligned.c tests/emitc/progs/typedef_aligned_scalar.c tests/emitc/progs/typedefs.c tests/emitc/progs/union_zero.c tests/emitc/progs/unions.c tests/emitc/progs/unobserved.c tests/emitc/progs/usual_arith.c tests/emitc/progs/varargs.c tests/emitc/progs/varargs_once.c tests/emitc/progs/vla.c tests/emitc/progs/vla_bound_quotients.c tests/emitc/progs/vla_emit_forms.c tests/emitc/progs/vla_gaps.c tests/emitc/progs/vla_param_atomic_ptr_ptr.c tests/emitc/progs/vla_param_bounds.c tests/emitc/progs/vla_param_bounds_entry.c tests/emitc/progs/vla_param_deep.c tests/emitc/progs/vla_param_outer_order.c tests/emitc/progs/vla_param_split_fn_atomic.c tests/emitc/progs/vla_param_typeof_general.c tests/emitc/progs/vla_param_typeof_local.c tests/emitc/progs/vla_param_typeof_narrow.c tests/emitc/progs/vla_param_typeof_order.c tests/emitc/progs/vla_param_typeof_shared.c tests/emitc/progs/vla_param_typeof_shared_forms.c tests/emitc/progs/vla_param_zero_split.c tests/emitc/progs/vla_params.c tests/emitc/progs/vla_review.c tests/emitc/progs/vla_rmw_bounds.c tests/emitc/progs/vla_static_params.c tests/emitc/progs/vla_volatile_typedef.c tests/emitc/progs/wide_strings.c tests/emitc/progs/zero_init.c tests/floatlit/oracle.c tests/interp/constfold/overflow-predicates.c tests/interp/fenvemit/sink_assign_conv.c tests/interp/fenvemit/vla_bound_discarded.c tests/interp/fenvemit/vla_param_bound_fenv.c tests/interp/floating/snan_convert.c tests/interp/floating/va_arg_snan.c tests/interp/progs/abort.c tests/interp/progs/aligned_typedef_query.c tests/interp/progs/array_params.c tests/interp/progs/atomic_bool_buffers.c tests/interp/progs/atomic_buffer_bytes.c tests/interp/progs/atomic_calls.c tests/interp/progs/atomic_cas_pointer_bytes.c tests/interp/progs/atomic_comma_operands.c tests/interp/progs/atomic_complex.c tests/interp/progs/atomic_flag_void_ptr.c tests/interp/progs/atomic_incomplete.c tests/interp/progs/atomic_is_lock_free_effects.c tests/interp/progs/atomic_knr_param.c tests/interp/progs/atomic_libatomic.c tests/interp/progs/atomic_libatomic_effects.c tests/interp/progs/atomic_param_bounds_lockfree.c tests/interp/progs/atomic_ptr_address.c tests/interp/progs/atomic_ptr_address_packed.c tests/interp/progs/atomic_rmw_libatomic.c tests/interp/progs/atomic_sync_val_cas_provenance.c tests/interp/progs/atomic_sync_val_cas_provenance_packed.c tests/interp/progs/atomic_variant_compat.c tests/interp/progs/atomic_variants.c tests/interp/progs/atomic_vla_ptr_negative.c tests/interp/progs/bitfield_enum_wide.c tests/interp/progs/bitfield_partial.c tests/interp/progs/bitfield_typeof_c23.c tests/interp/progs/bitfield_unseq.c tests/interp/progs/bitfield_value_types.c tests/interp/progs/bitfields.c tests/interp/progs/bool_static_addresses.c tests/interp/progs/bools.c tests/interp/progs/braced_string_init.c tests/interp/progs/builtin_bits_overflow.c tests/interp/progs/builtin_chk_abort.c tests/interp/progs/builtin_dynamic_object_size.c tests/interp/progs/builtin_object_size.c tests/interp/progs/builtin_overflow_p_operand.c tests/interp/progs/builtin_strcat_chk_unterminated.c tests/interp/progs/builtin_va_arg_pack.c tests/interp/progs/builtins.c tests/interp/progs/call_interleave.c tests/interp/progs/char_copy_indeterminate.c tests/interp/progs/compat_one_prototype.c tests/interp/progs/complex_basic.c tests/interp/progs/complex_constant_p.c tests/interp/progs/complex_efftype.c tests/interp/progs/complex_fold.c tests/interp/progs/complex_fold_nested.c tests/interp/progs/complex_fold_tiny.c tests/interp/progs/complex_long_double_parts.c tests/interp/progs/complex_muldiv.c tests/interp/progs/complex_nan_sign.c tests/interp/progs/compound_lit.c tests/interp/progs/conversions.c tests/interp/progs/decl_points.c tests/interp/progs/dowhile_cont.c tests/interp/progs/efftype_heap_struct.c tests/interp/progs/efftype_pointer_ok.c tests/interp/progs/enums.c tests/interp/progs/exit_nested.c tests/interp/progs/fenv_access_off_round_nearest.c tests/interp/progs/fenv_atomic.c tests/interp/progs/fenv_complex.c tests/interp/progs/fenv_flags.c tests/interp/progs/fenv_knr.c tests/interp/progs/fenv_math_macros.c tests/interp/progs/fenv_round.c tests/interp/progs/fenv_round_math.c tests/interp/progs/fenv_round_math_after.c tests/interp/progs/fenv_round_nearest_blocks.c tests/interp/progs/flexible.c tests/interp/progs/flexible_init.c tests/interp/progs/float_conv.c tests/interp/progs/floats.c tests/interp/progs/funptr.c tests/interp/progs/gcd_collatz.c tests/interp/progs/global_addrs.c tests/interp/progs/gotos.c tests/interp/progs/hanoi.c tests/interp/progs/iconst1.c tests/interp/progs/iconst2.c tests/interp/progs/init_list_order.c tests/interp/progs/init_order_effects.c tests/interp/progs/init_range_order.c tests/interp/progs/initialisers.c tests/interp/progs/int128.c tests/interp/progs/int_arith.c tests/interp/progs/knr.c tests/interp/progs/knr_exceptions.c tests/interp/progs/libc_builtin_asm_name.c tests/interp/progs/libc_builtin_old_style.c tests/interp/progs/libc_model.c tests/interp/progs/lifetimes.c tests/interp/progs/linked_list.c tests/interp/progs/loops.c tests/interp/progs/main_falls_off.c tests/interp/progs/math_builtins.c tests/interp/progs/math_builtins_fenv.c tests/interp/progs/math_builtins_fenv_order.c tests/interp/progs/matrix.c tests/interp/progs/mode_param.c tests/interp/progs/nan_copies.c tests/interp/progs/no_return_discarded.c tests/interp/progs/no_return_unused.c tests/interp/progs/order_args.c tests/interp/progs/order_operands.c tests/interp/progs/packed_access.c tests/interp/progs/pointers.c tests/interp/progs/printf_flags.c tests/interp/progs/printf_prec_array.c tests/interp/progs/promotions.c tests/interp/progs/ptr_bytes.c tests/interp/progs/ptr_frag_string.c tests/interp/progs/recursion.c tests/interp/progs/return_void_expression.c tests/interp/progs/ring_buffer.c tests/interp/progs/shadowing.c tests/interp/progs/side_effects.c tests/interp/progs/sieve.c tests/interp/progs/sorting.c tests/interp/progs/state_machine.c tests/interp/progs/static_array_ok.c tests/interp/progs/static_locals.c tests/interp/progs/stmt_expr.c tests/interp/progs/string_init_designator_high.c tests/interp/progs/string_ops.c tests/interp/progs/strings.c tests/interp/progs/struct_bytes.c tests/interp/progs/structs.c tests/interp/progs/subarrays.c tests/interp/progs/switch_odd.c tests/interp/progs/unions.c tests/interp/progs/va_arg_void_char.c tests/interp/progs/varargs.c tests/interp/progs/vla_basic.c tests/interp/progs/vla_bound_interleave.c tests/interp/progs/vla_call_interleave.c tests/interp/progs/vla_params.c tests/interp/progs/vla_ptr_rhs_call.c tests/interp/progs/vla_ptr_single_eval.c tests/interp/progs/vla_scopes.c tests/interp/progs/x87_arith.c tests/interp/progs/x87_cmp.c tests/interp/progs/x87_conv.c tests/interp/progs/x87_denormal.c tests/interp/progs/x87_fenv.c tests/interp/progs/x87_nan.c tests/interp/progs/x87_printf.c tests/interp/ub/add_overflow.c tests/interp/ub/atomic_c11_order_read_unseq.c tests/interp/ub/atomic_cas_weak_read_unseq.c tests/interp/ub/atomic_compound_overflow.c tests/interp/ub/atomic_flag_order_read_unseq.c tests/interp/ub/atomic_order_read_unseq.c tests/interp/ub/bad_call.c tests/interp/ub/bitfield_after_free.c tests/interp/ub/bitfield_uninit.c tests/interp/ub/bitfield_wide_increment.c tests/interp/ub/bitfield_wide_overflow.c tests/interp/ub/bitfield_wide_shift.c tests/interp/ub/char_array_as_int.c tests/interp/ub/clz_zero.c tests/interp/ub/complex_fold_overflow.c tests/interp/ub/ctype_domain.c tests/interp/ub/dead_block.c tests/interp/ub/dead_return.c tests/interp/ub/div_zero.c tests/interp/ub/double_free.c tests/interp/ub/efftype_complex_array.c tests/interp/ub/efftype_decl.c tests/interp/ub/efftype_heap.c tests/interp/ub/efftype_heap_struct.c tests/interp/ub/float_to_int.c tests/interp/ub/free_stack.c tests/interp/ub/funptr_args.c tests/interp/ub/indeterminate_char.c tests/interp/ub/intmin_div.c tests/interp/ub/invalid_bool.c tests/interp/ub/invalid_pointer.c tests/interp/ub/jump_past_init.c tests/interp/ub/knr_pointer_mismatch.c tests/interp/ub/knr_unsigned_range.c tests/interp/ub/memcpy_overlap.c tests/interp/ub/misaligned.c tests/interp/ub/mul_overflow.c tests/interp/ub/neg_overflow.c tests/interp/ub/no_return.c tests/interp/ub/null_deref.c tests/interp/ub/oob_heap.c tests/interp/ub/oob_stack_read.c tests/interp/ub/oob_stack_write.c tests/interp/ub/printf_mismatch.c tests/interp/ub/printf_prec_oob.c tests/interp/ub/ptr_after_free_arith.c tests/interp/ub/ptr_arith.c tests/interp/ub/ptr_compare.c tests/interp/ub/ptr_subtract.c tests/interp/ub/ptr_subtract_freed.c tests/interp/ub/rem_zero.c tests/interp/ub/shift_32.c tests/interp/ub/shift_neg.c tests/interp/ub/shift_negative_lhs.c tests/interp/ub/shl_overflow.c tests/interp/ub/string_literal_write.c tests/interp/ub/sub_overflow.c tests/interp/ub/uninit_local_direct.c tests/interp/ub/uninit_read.c tests/interp/ub/unproto_args.c tests/interp/ub/unreachable.c tests/interp/ub/unseq_assign.c tests/interp/ub/unseq_compound.c tests/interp/ub/unseq_index.c tests/interp/ub/unseq_postinc.c tests/interp/ub/unseq_two_writes.c tests/interp/ub/use_after_free.c tests/interp/ub/va_arg_end.c tests/interp/ub/va_arg_ptr_type.c tests/interp/ub/va_arg_type.c tests/interp/ub/vla_bound_unsequenced.c tests/interp/ub/vla_dead.c tests/interp/ub/vla_negative.c tests/interp/ub/vla_negative_typedef.c tests/interp/ub/vla_oob.c tests/interp/ub/vla_overflow.c tests/interp/ub/vla_zero.c tests/interp/unsupported/asm.c tests/interp/unsupported/atoi.c tests/interp/unsupported/extern_fn_ptr.c tests/interp/unsupported/extern_strlen.c tests/interp/unsupported/fenv_flags_unknown.c tests/interp/unsupported/fenv_printf.c tests/interp/unsupported/file_asm.c tests/interp/unsupported/file_object.c tests/interp/unsupported/getenv.c tests/interp/unsupported/nan_payload.c tests/interp/unsupported/printf_wide.c tests/interp/unsupported/vla_large.c tests/layout/aggregates.c tests/ldbl128/progs/arith.c tests/ldbl128/progs/calls.c tests/ldbl128/progs/fenv.c tests/ldbl128/progs/generic.c tests/ldbl128/progs/int128.c tests/ldbl128/progs/printf.c tests/ldbl128/progs/signbit.c tests/ldbl128/progs/static.c tests/profile/fail/asm-label-system-macro.c tests/profile/fail/complex-h.c tests/profile/fail/complex-tgmath.c tests/profile/fail/long-double-header-value.c tests/profile/fail/long-double-macro-argument.c tests/profile/fail/long-double-system-macro.c tests/profile/ok/asm-label-system.c tests/profile/ok/headers.c tests/profile/ok/math-classify.c tests/profile/ok/mode-system.c tests/staticdata/flexible-init.c tests/staticdata/long-double.c tests/staticdata/math.c tests/staticdata/target.c
 # 20 entries re-recorded with main's binary at 95117f8 (#293), the header directory pinned: of decision 55's 23 entries (#219), each output differs from main's recording only by offsets after the frontend's own headers (the other 3 are unchanged): tests/elab/ok/vla.c tests/emitc/multi/vla_params/matrix.c tests/emitc/progs/knr_vm_params.c tests/emitc/progs/vla.c tests/emitc/progs/vla_bound_quotients.c tests/emitc/progs/vla_emit_forms.c tests/emitc/progs/vla_gaps.c tests/emitc/progs/vla_param_bounds.c tests/emitc/progs/vla_param_deep.c tests/emitc/progs/vla_param_typeof_general.c tests/emitc/progs/vla_param_typeof_local.c tests/emitc/progs/vla_param_typeof_order.c tests/emitc/progs/vla_param_typeof_shared.c tests/emitc/progs/vla_param_zero_split.c tests/emitc/progs/vla_params.c tests/emitc/progs/vla_review.c tests/emitc/progs/vla_volatile_typedef.c tests/interp/progs/atomic_param_bounds_lockfree.c tests/interp/progs/vla_params.c tests/interp/progs/vla_scopes.c
+# step 4 (decision 56): values evaluated at their steps, no __initv; a8f78297 (tests/emitc/progs/init_self_reference.c rewritten: its output differs from main's at 50c82456 only by the __initv values inlined at their steps and the later generated names renumbered; init_order_effects.c, init_range_order.c and order_operands.c: comments changed, output identical to main's)
+# 137 entries added (newer than the oracle) with the branch binary at a8f78297 (step 4, decision 56): each output is main's at 50c82456 but tests/interp/listorder/init_self_reference.c, new in step 4, whose output differs from main's only by the __initv values inlined at their steps and the later generated names renumbered
+# 1 entry added with the branch binary at 415905fc: tests/interp/progs/init_range_read_once.c, new in the review of step 4 (its output differs from main's at 50c82456 by step 4's __initv change and the range's reading value held in its __range temporary)
 tests/asm/aarch64-linux/basics.c 56e7f49aaf9e4409e22eddbc6e3fa58a9dab8aecc877b9ae40082dd7a1efe01f host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -46,7 +49,10 @@ tests/elab/fail/alignas-bitfield.c ec4bdf24a5137a9cc7f16cf1ef952ed31bd50549f240c
 tests/elab/fail/alignas-flexible-member.c 60ce16ccde2508dd98b9ed67d64a4c977d7f125de2946f3a97082eca71c57c86
 tests/elab/fail/alignas-function.c aba5cdcc29bb84118063bebf69a91363ffec944c32d989765140c841a2cf31c5
 tests/elab/fail/alignas-member.c 396f31c44b06bc0c34e023d3c1d39e272a0bc2837d3743a2f37273021f647974
+tests/elab/fail/alignas-register-compound-type.c 0a01b8dd8420ed8fa0532498b9a499fd3317d2716373f79def59ef6a650fc42a
+tests/elab/fail/alignas-register.c 85d5079decc097a065e447911f9e022ccf4fe5d7013b3d69a860d020f39d1e8d
 tests/elab/fail/alignas-small.c 8a67ce0a360f023b69b23a1f73c45e17932a6cf3f59d224e4c940c1809672994
+tests/elab/fail/alignas-zero-register.c c0ac303738c7f2726ffe67c8958bdcb064ac2e082f8ad45a91d01a088a62fcb2
 tests/elab/fail/alignof-bitfield.c e487d2ce015456376d1b2e6eec42d40e0be91d3086ef97a06acb8095c1ffc3a2
 tests/elab/fail/alignof-incomplete.c 4d4790a065af744bb579dcb27670cee4f62aa8dd62824cf46b4156c8cdf976a6
 tests/elab/fail/alignof-void-iso.c 885fdbf63276a1c28761f85fed12ddf63d761c27efb78ae1f9195624730edaa0
@@ -304,6 +310,10 @@ tests/elab/fail/compound-int-minus-pointer-permissive.c 9af00ae653adf9e58840f5e6
 tests/elab/fail/compound-literal-void.c a1857e0f5cbb67f4eafd4abe1249883117f1fa1e0c91ae3ff134f9a4157b6ec8
 tests/elab/fail/compound-pointer-to-int-vla.c 44ec3ce9d1b33a2f94520cfb41544fe4058b3619f9d1b6890cc4de57a9566f5c
 tests/elab/fail/compound-pointer-to-int.c 240c70632394892368c5aede8f2383ea649796d55203f8d6fd00ca6d6358f6a9
+tests/elab/fail/computed-goto-non-pointer.c d410e1c7630f287a844a1a9c0fccd5fecac4f86a37c8cfb0af5752d86c9f1c0c
+tests/elab/fail/computed-goto-vla.c a517f50b09ce4aedb2fded3e2973c9b56480eb712ac338ff9a7d428115abcb2e
+tests/elab/fail/computed-goto-vm-param.c 0e9debc3a91660231e90aa3b170fd6c2251bba2e8a57ba3e45b53b081dd79f75
+tests/elab/fail/computed-goto-vm-typename.c e4888c047edcaaf801505714bb78fea7548b4aace97d3503f2a7344944416cfd
 tests/elab/fail/cond-one-void-iso.c e49cbb0ff48c6af6e2868c99288f99ab9225e94e07a852d25749cf51fb660874
 tests/elab/fail/conflicting-object.c b475b362c1bac07aab49cd9a751c37b9163024122680c5f12401b198b79c6248
 tests/elab/fail/conflicting-types.c 589bb7992ed08afe1e5688795a5684e7220bfde43ee04e1749670ebb15aeb1fc
@@ -475,6 +485,10 @@ tests/elab/fail/kr-prototype-after.c 938e1be3a979fc64d23233c003c054b9f936b0afb75
 tests/elab/fail/kr-prototype-before.c 55ccdc20d4dd85bc5640e50cdc3d46d1d8cd24da1919e49030a6421a52583886
 tests/elab/fail/kr-prototype-then-empty.c 8084c51068f4fd0522a2274d0849c30f9f5215657d0e1c25977325ee2eaf223f
 tests/elab/fail/kr-static-assert.c 8e3991178084e985999ac579c0629104848e7c9f8a8091bb7861b7e1e30db9ee
+tests/elab/fail/label-address-file-scope.c b31af697b6a0dfe62bac67127696a5e7c97e3978ba3f2731e13fb1e72d1bedf0
+tests/elab/fail/label-address-static-offset.c 8befc91d675eb1dd7e2839497831120f142ed1abdab0f4da4ec8419ed40dd01f
+tests/elab/fail/label-address-stmt-expr.c 894f962d25d50557db76c91b175c20d5303b4f2c2113de36719c6888712bfb0f
+tests/elab/fail/label-address-undefined.c ad71d4fb32427d94fab3649cd4f82927b17a71f47d5ac727d026d2054adab4b4
 tests/elab/fail/linkage-nonstatic-after.c 7381a2d2abb5e6e877f888947c0a83765beaa2392004267569a622b5a8e01d18
 tests/elab/fail/linkage-static-after.c e8d3d982f30d5c4d69657378b041f39d87fcd3f27517e8fa2665e7e13bdae47c
 tests/elab/fail/local-incomplete.c 7685ede502e4bba7928f017197822e0931dce8aa01c907c8233be215e8b8ed7d
@@ -525,9 +539,16 @@ tests/elab/fail/redeclared-kind.c 4311c4f1c839f642602a560cd0de1005b2282e5f693f28
 tests/elab/fail/redefinition-function.c 40986ccb057cbef20b7cc52cb6844f3127e83062778c10e5f2154b7072ffb1dd
 tests/elab/fail/redefinition-object.c e853bf454851cafaaa1ed5c6e295b19a760b568aeac3f22b83b054bb010792c8
 tests/elab/fail/redefinition-struct.c 79ebcf9c70d4d27e442e63bb69b4421907ffc818c2f9a3c343924889382e1e5b
+tests/elab/fail/register-address-compound-type.c b99de0de43b156a4897e9fd01335c461b9019a7f2c49465466483b5063673bb0
 tests/elab/fail/register-address.c 0f68589b0fd747f860667e654b80acf1f253d361201b54f1f552c3be62a115ab
+tests/elab/fail/register-generic-address.c da728639a817cfb8f275c46e49f3f833d0b8014635b65a8acb8dcd235a425230
 tests/elab/fail/register-kr-param-address.c 0edca895738530a121d8fafda7770f5a439583a7421a93a9b32923bc815ddf4a
+tests/elab/fail/register-kr-param-decl-address.c 43c8196bed853b21235ed981b5b6b4d6b129271d138d1b17f885767f3466a8e1
+tests/elab/fail/register-kr-param-shadowed-address.c 5d0b49e585ba6043ead6b1fe2a1afd647db4077de6ec171916549c8d4ade2a5b
+tests/elab/fail/register-member-address.c c1dd1c659603dff500cb3f9caadf4f4dadf7d014d125cd68b42de26be6e6df64
 tests/elab/fail/register-param-address.c d8d9dadd8ee5a6e867fc2e08017e31c735305aeb8d49f71a5828654754607c7a
+tests/elab/fail/register-param-prototype-address.c 5f3d94ad23159b6fb70b8a7183dc9ec844d1ddc85aad9c4fb08a637072dd97ad
+tests/elab/fail/register-sizeof-address.c 25b55bb46583921549715bbdea239d2c1e4a81ab9b4296c274aefc9901bf6d7f
 tests/elab/fail/restrict-array-typedef.c fb26f4b2f03e174bcef1327142caffe93eabf45fcbedff58d8de75c844657e14
 tests/elab/fail/restrict-int.c a6e012d281a86dc055d77f02e3e5dac103f478275cc72e9dcc8e31ee5119b1c4
 tests/elab/fail/return-void-expression-c17.c 19fb3f188b94c9329571f3709b5adce5f63bc539343afec27611f6d4efffce69
@@ -709,6 +730,7 @@ tests/elab/ok/int128-declarations.c d084237551f50248981601e4d30e13dd07e838fd92c9
 tests/elab/ok/int128.c dd81c18c36974a597787c03a5a11c5894a925a236f59a871664537c5d443a53a
 tests/elab/ok/kr-array-param-qualifiers.c c2be999f5651b005010bf466bd87ef1f6a39dc603f3dac33f875400be85b8dce
 tests/elab/ok/kr-param-scope.c 87d721231e7c16f97aeeca337069952de52e93b015e0942415309f5838b87ee0
+tests/elab/ok/labels-as-values.c d75b7940b8ad14b5ff83e5a0def4ecb8db3908ddcf76a3950889bac896a977d2
 tests/elab/ok/libc-builtins.c c9dba04c24a55368c1954284116706c35ec3191f9a408113c8040daf9d21da6c host
 tests/elab/ok/linkage.c af076ac80f6a9f5a3991047f9492848122c4d3ffc73a575f3568e7640fa373ca
 tests/elab/ok/long-double-sizeof-value.c 5c6350a3130209f89a146566b3fbbff1f4fe2821b39175e5a16280f108421fc9
@@ -871,6 +893,8 @@ tests/emitc/multi/weak_alias/b.c 1dc0fca859e122dae0f8ca221a38cfdfc573a40e5281370
 tests/emitc/multi/weak_alias/main.c 782ad519eb4e83c18e4cc6d4d2074a1a51984b70d5c983fbbd485c98eaf8e7c3 host
 tests/emitc/multi/weak_alias_own/strong.c 76a9ff6d7cc8d1f5d690e359be7578a6b4010bfb1cc53d9e9d33bdb7baa22608 host
 tests/emitc/multi/weak_alias_own/weak.c 4d0d0ac91b0ffa68b994321a6fe62df13fe3daa582637b36d48e1d22f08c49cf
+tests/emitc/multi/weak_labels/strong.c 901425900837baefe60c54a88aa5067e0e14e24f7a3c686da29408e3c8f4d6e3 host
+tests/emitc/multi/weak_labels/weak.c 5d3d042086ea673078c1312ea12f047192a943bd6067b442061198bcb3c6107c
 tests/emitc/progs/anon_member_order.c 0a11cfe15a3c1ddfedf2fd9243afd945b549d096ba39e1474a453047f61f3382 host
 tests/emitc/progs/anon_members.c 41b36eeb336ae9f5d2c60e7692912dfbfbea95efc600ed81548c5740a4c66050 host
 tests/emitc/progs/arrays.c 37231528a706f23343f72741bd0c45b5929f4c225a5e4dec3bb76edab6f9f5ec host
@@ -921,7 +945,7 @@ tests/emitc/progs/generic.c ae8a971c76e95962ebb634077380c9a9bd409e14c1db65eacf95
 tests/emitc/progs/goto_loops.c 2d4d75fa72e54a8cca4df56a2a23090c9e77dad7bbf8537d068d022188057351 host
 tests/emitc/progs/incdec.c 29b26f75bfd919b2d8e3eeeb9b38580df3c838bb755ff961b30015ef899f507b host
 tests/emitc/progs/init_designated.c 5e27ec7d8c027357a22a691c22c98a4f7bbfa6c8e05885f26c6e5f31148ea4e4 host
-tests/emitc/progs/init_self_reference.c 16de3615f00de7dc58b8b00fa2fb1a39a7400fd624ed522dbf5cdfb447ff9c9a host
+tests/emitc/progs/init_self_reference.c e80bea656174cc8371f2b06f75a00398e2a27f8bff051932bdbe44aef54ead24 host
 tests/emitc/progs/int128.c 6aecdc9b2c7242f957658d96b8b5f1dbb992f8ca0dcad5e5f9fd794daae7de85 host
 tests/emitc/progs/int_arith.c 32eaa0345d13d05c76b4974c6d51027ce9849060c2b29f76c32049f78feb39ca host
 tests/emitc/progs/int_constants.c cd0e7e17561cf50706a3e846f160eaa224c9694e01e3ea4539f1020763728607 host
@@ -931,6 +955,9 @@ tests/emitc/progs/knr_atomic_pointer_param.c 8b0f9626e2383069d97f53fae5ff926720d
 tests/emitc/progs/knr_const.c 8cecf97ae254b4c6c3e3a5f0a086d13a6209bf755ff9ae761e4f28b354a46f51 host
 tests/emitc/progs/knr_enum_prototype.c 5f74ca8813301f3abe7912240ff110d95b4498489f9a612e4404c0d0c9a06f17 host
 tests/emitc/progs/knr_vm_params.c 7f62f36a4df751502a896e6108bac22758c8a5152f6136bc83d35cd8299d52bb host
+tests/emitc/progs/label_inline_shared.c 60040d768603dc65cfaca945c7ecc88d8a8658b8d41368a837129369cc182586 host
+tests/emitc/progs/label_statics.c 604f4dfa6e346730c5b74846e65143cd726a43b43cb9fed9e6c43bd0325c099d host
+tests/emitc/progs/labels_as_values.c 5611d8b4fe83a323be28ce7f85ee6cfa57442b1049021e95b98d5abe5ff3fdf1 host
 tests/emitc/progs/libc_builtins.c 56867006866a4c65d74d7cad60910196d771580b743d4969372b52de9a550f6d host
 tests/emitc/progs/lifetimes_jumps.c e54e1fdc4f4f9d98eb3a381ccd845b0d68850f93148903c6bb796e3f46e4cbdf host
 tests/emitc/progs/limits.c 55ad2edbf41da62ad3bcd861a96215cc1ecf4b359b2788acf8af2cb86d1c1053 host
@@ -939,6 +966,7 @@ tests/emitc/progs/logic_cond.c 83cc1aa04edf8cf9d8505e9c7eec301872addae7964d840c5
 tests/emitc/progs/long_chains.c c7b46a5ed8ff2e0a48ed428c9972ca50e1f13850034f4baf9610a9d10d366394 host
 tests/emitc/progs/macros_misc.c 7c7842069a452a01934442a492c211a43ace4fbc5b984195fabb310bfaff7f6b host
 tests/emitc/progs/matrix.c bc81b039f26fdd71d03f93fa08d283ec35f0aae39713ca5070d3fac16ed89283 host
+tests/emitc/progs/minimal_math_nan.c ea79f4d676803d3d98225596396c044bfcec010c3ff7e58a856fe8b699fb6cd5 host
 tests/emitc/progs/mode_float.c 227a6406809cf8fbc3723379feead78d242ba258b4063234f604e96e62c7ef74 host
 tests/emitc/progs/nested_static_init.c a113aa27635727e73cc1f786f4fd99fae36cc048dc8fd73d18a8b147941abce2 host
 tests/emitc/progs/packed_aligned.c 3513da457ab51fd229000cb03e9c4928bc9c4d6ec8ab24b6e5511be2350f68d7 host
@@ -970,6 +998,7 @@ tests/emitc/progs/threads_tls.c 66a9c64d48bd24f32bac23c1f30c55f6e954e0c88b965098
 tests/emitc/progs/transparent_union.c 6c5aa6dae6f59b9c2bf36447e4770658b296ece0dbdca9ed17b88f9d6de11e54 host
 tests/emitc/progs/typedef_aligned.c aef78ca4b66b4a9398bee4c676f8ba54b35d5152a7a476fef2744a81c62f7e97 host
 tests/emitc/progs/typedef_aligned_scalar.c 50ccde67b37a49bd6d5d2d77ab7f36f4969ad6a6a2cb463e4f890fc6c2a5ecdc host
+tests/emitc/progs/typedef_chains.c 88923a71fd8a0eaf69ad3ce4db74b135a720bd09135c4cda7ae02b2ae93f9290 host
 tests/emitc/progs/typedefs.c 202e0f7b740611e9608e4301f596f11a2657de391e2205335717c0d3b11686e4 host
 tests/emitc/progs/union_zero.c 0f7a6b98abdc58d018d29da3d82e749802fa1163a94663b3961f4b7b6fc2cae3 host
 tests/emitc/progs/unions.c c7975e2f428818d8cd97af7765bd845021a5b33365afd00d7315d0354b6731c5 host
@@ -985,14 +1014,21 @@ tests/emitc/progs/vla_param_atomic_ptr_ptr.c 60632b54444ee0022903ebbc78421d53c57
 tests/emitc/progs/vla_param_bounds.c e83cda194872b3c3f28c30d21afa6297b74c89fb39cd943b583fe94ded6b1964 host
 tests/emitc/progs/vla_param_bounds_entry.c e2dd455701b5e773f080794c66f1143b12a06fe222109b3ad9b93b41ec1d60ea host
 tests/emitc/progs/vla_param_deep.c c1f93d1d9b04566c8b5adc0fe022fe5aaa75833cacebfd8429a07369369779b2 host
+tests/emitc/progs/vla_param_dims_2d.c 4b49a19df26b8162b1bb89665516d54d918a58ae9762d13a65f89ad087b276ea host
+tests/emitc/progs/vla_param_fenv_asm.c a3c6a1678e9d5c819873f605a6b69453fa2d296052430e3470cab0013378cc19 host
+tests/emitc/progs/vla_param_outer_fenv.c 22539ef21530def270301afec0d83ae064ec34a56b9e87f3b485f2705d889f73 host
 tests/emitc/progs/vla_param_outer_order.c 54a2d9f96e548e7f76cc94f4e8c6b929de8150f3d21d6a4e4dbb0b06dd85db31 host
 tests/emitc/progs/vla_param_split_fn_atomic.c 3584d69ad2f49d76c0f6c1777528dfbbd3af2252e597a198adfb1a1019867df4 host
 tests/emitc/progs/vla_param_typeof_general.c fc54feed49e48b6e268306a9bd23ebae58f9f19374cbc0bbe1787358b808d0e0 host
 tests/emitc/progs/vla_param_typeof_local.c 05c273584b0b469fe2ad4c12e0382844445d7a9ceb9f4204e4b56c66719d065f host
 tests/emitc/progs/vla_param_typeof_narrow.c 01a062a25d333dedeee2add0550f7d22040b5980ff38e679ddf2cb4c639aa051 host
 tests/emitc/progs/vla_param_typeof_order.c 87b3c1af005520c25312f92e6343e858c44492e70ed31f2f566f1100d7a87931 host
+tests/emitc/progs/vla_param_typeof_outer.c a48e5bf872d310dc4a9530c6117ceb0a4175005026e7d4fb5893881d10118e56 host
 tests/emitc/progs/vla_param_typeof_shared.c 338d861afd8dc19539dcfb7137d4d093f540f408bf7e159e6978cc5f04cd2e71 host
 tests/emitc/progs/vla_param_typeof_shared_forms.c 9b4123b39c7a73bb2e0409e7ba70461eaef6e4b908796dc3b2b8762a44c3ed88 host
+tests/emitc/progs/vla_param_typeof_zero.c 9376debdf673c8b21ed7ef61aa7dd7d7a62325a887a13772dc5b3678cb217a4f host
+tests/emitc/progs/vla_param_zero_inline.c 88d87974d6a740aaf99f7cab3a4549989638a1b4aea6cac395271302b243476a host
+tests/emitc/progs/vla_param_zero_recursive.c 75c17f06e411f5bea713d1af29a417cbfd7aa7fc19303bc7caa86c2caac35652 host
 tests/emitc/progs/vla_param_zero_split.c 6f55c5a9b1f52d9f9a9d4ff7696e5142f36e820c8704404f0652545bf0a57d11 host
 tests/emitc/progs/vla_params.c f2c4daa9fd76b209b9e3538a2508127271c13d699b1f9823e29825238e3d664f host
 tests/emitc/progs/vla_review.c e0afdc7b2d9d038076fac74a7167b7847d4df97c18064f18da096390456f6c19 host
@@ -1019,16 +1055,24 @@ tests/interp/fenvemit/vla_bound_discarded.c 5c7a346cb6fe5049413e043455cad85b48bf
 tests/interp/fenvemit/vla_param_bound_fenv.c 8c8c22df52a7fb8c9e4a88ac1dc4184110c35593ce4d3cb496476c4f13d42001 host
 tests/interp/floating/complex_auto.c 01eb36a223ad45c680046afdf7bb7db9c3ea110b0f27a371208cba3286e85c69
 tests/interp/floating/complex_static.c 3cf68324d8e8d5fb7707f6e9ae05de81e8902ea0dbbcdcbbd73fff790b70f751
+tests/interp/floating/constexpr_skipped.c 8fd358683287cc35887f4e3454bd0b2f9486dcd6aafddcc5a6f2d5b587177302 host
 tests/interp/floating/forced.c 980af2d6b93efbef4f1404cb653a01ab1dfd3f59e9b590e7dbc6922b26a4089b
 tests/interp/floating/mixed_copy.c fc705573513fea0b5802757f06df4c56dfdbdd00091278f2f6f8abc658316430
+tests/interp/floating/nan_payload.c e48a142e73b049dc24c6ef4d343051320483919baebdf0710e2b1b9ba57a6dd4 host
+tests/interp/floating/nan_payload_convert.c 432e3d6401bb5c97a1125a03131f92e3a436911eded553ea8b11a4fe4c422277 host
 tests/interp/floating/ptr_cond_static.c 2e099a80839c6ba0a604454caf9034abbda0a7d06ace9f82f2c95fc63cd2ac77
 tests/interp/floating/qnan_exact.c 30a494f09c0dbb1bcd2acf7918e2246bfc23e716ddea0bb93fc37d57544ef085
 tests/interp/floating/runtime_nan.c 83ba1409d9a5b05ab7155ce06ff80080fc1f7cde293be920356abe0e194622fd
+tests/interp/floating/snan_arith.c 7d2af3105643f5f141adc2aa90029a86e1c13f9aa6f13700c8b004a66b1af2bb host
 tests/interp/floating/snan_convert.c 0cce593d2fb1cef4967800d1aa06283767c1345ce17f5da0b4b07ea9be08f240 host
+tests/interp/floating/snan_exact.c 6fafb2035fcab749bc64ccd625e86e87c23f8c3d8620374631a13da28c78ffa5 host
+tests/interp/floating/snan_exact_ld.c 76faf177886514bc6a2e1ee751f905054806a60517135a39c1170855b3609b2e host
 tests/interp/floating/sqrt_neg.c be9f007143dd6f36889a5eafe93b04a05f7664b536830405b86b91475a332a3a
 tests/interp/floating/static_local.c 40d89022d462ec56b017bcd3e6905f385a9884a52a6c3842ee0d7f680f425fcf
 tests/interp/floating/static_nan.c e1f90deab6721e3424a38532dcd02a33a54a61feee84b66c2c9272148281173b
 tests/interp/floating/va_arg_snan.c 8f9014d7e8efa938add50fd74299829e818ddf25784dcab20cd2217c2233f6e2 host
+tests/interp/floating/x87_padding.c 625de36b79dbd708b62fc8f25285fbcc6ad14620e5fbdd2f9c545d50063bb7a1 host
+tests/interp/listorder/init_self_reference.c ee9590c751018f8639b531555815fc385d5014fb8ff425b9583027b16f74ff24
 tests/interp/listorder/issue166.c 8a2525da948b736b88613846ef757f35613002b749431692949f19601b1ffb29
 tests/interp/progs/abort.c d9f5ff6fb3ab84a50856fa8eb1d2f16405f3eb8015dbb865dfb3bda36785b739 host
 tests/interp/progs/aligned_typedef_query.c f4f6edc16181e1d4275fbbc694f78d9017c30228ea4ade18f29aa0007b378463 host
@@ -1086,6 +1130,8 @@ tests/interp/progs/complex_muldiv.c 8c9533a65fadc447b193b4c2d666ad2c6f27645bd751
 tests/interp/progs/complex_nan_sign.c ad13c8285609dd7337b3227a3ee23b900b582ee45e6844aef8dca579a92211fe host
 tests/interp/progs/compound_lit.c 8901517cd6aa6e7e7015187c05076e82b27bd2e0cc3496acca8861c6377cbdf5 host
 tests/interp/progs/conversions.c 665b18030c190ab145ef5e3cf37a746adda90c32bd6e17d3926ee0ec993641bf host
+tests/interp/progs/dead_ptr_defined.c 37827a2ca3bf6d01ac68e181fa75ee33bb0c833f68307afa04c3fb2bf4d7b6e8 host
+tests/interp/progs/dead_ptr_order_init.c 5036976571c7601e8f0cde5e2ba9c740b634c25d0d4d5d9e6e4842546055586b host
 tests/interp/progs/decl_points.c cd0f9379c32b77f8167fe1c6113b6065e99cf67e55f230f9120d788fcfddcea4 host
 tests/interp/progs/dowhile_cont.c 455dcaf6be6c7e25638bd57ac7d7bf913e7d951e29c3186a9b17fe1f70752dc4 host
 tests/interp/progs/efftype_heap_struct.c 8562ed93811ae206ea15b4f68ffbf354f326da8c3ea73146db284e8a6d048dc0 host
@@ -1114,13 +1160,18 @@ tests/interp/progs/hanoi.c b75f572d77e1d2adee2b70c7ff9b31a3fff592feba053047ac26a
 tests/interp/progs/iconst1.c a2840734a0974ddb354459e3319b41c76e3aabc728d3b94848330586462cf250 host
 tests/interp/progs/iconst2.c 4c0bdcc0af1c388514f26ed6660d50d697eac5a05a5edc9c7b8ba3d4bf483f6f host
 tests/interp/progs/init_list_order.c 0023746e30d321262ed4a1e573880ef88ee9e3f95e6972c7000b035df315bfa8 host
-tests/interp/progs/init_order_effects.c e9c1739a26ee6901cde6e3ea742dbaaf02384cfd8cb1c8f6e26e13dbb6ae80cb host
-tests/interp/progs/init_range_order.c 75f0486507611631e27fb196091c2e9fbaa62ccc4d30bfeef3dfca338ee70016 host
+tests/interp/progs/init_order_effects.c 0d95b5833e26b096a34890daa67d6d7fe54bf05395258659ed5ba588112cba32 host
+tests/interp/progs/init_range_order.c 752b67e60d4bcb58a43e7aae6d18ab8d81ab70b58d0fad11fbbbdf038a7ab7d5 host
+tests/interp/progs/init_range_read_once.c f45b49a8af8092d1fb2790eb49a54867ce1aa6f5d0b27fe178b377976ddabc63 host
 tests/interp/progs/initialisers.c 2ea6f9058721a438d3078f83e200979a4c127b866d0752e2851573d4b739e1ba host
 tests/interp/progs/int128.c bc0d1e3cd14ae157d7692dfa73a6be5124df0eb00780007f212aa39b2cb7f184 host
 tests/interp/progs/int_arith.c a0fb45007ea692e932fd1f9e8f7abaf897a4fca48fa2a38132e4ae6063435b3c host
 tests/interp/progs/knr.c 60c9fea048e0f3e8598a487f66acfdbd310a8770e7350879aa8c0afb1ad05e74 host
 tests/interp/progs/knr_exceptions.c 005626ef54c92ff6319a1ae5297dce6d24c95ebf2c8b9d96d929f6589b113d8a host
+tests/interp/progs/label_recursion_outer.c 62352a387d4a595837fb3b99bc03422595f32c09e2222788bdffbbf587f63615 host
+tests/interp/progs/label_stacked.c 3281c14a5bd881b5d532c7e6b4e54308f74737355ed956cd0d2a93c7fccc0c17 host
+tests/interp/progs/label_table_later_call.c a03fd64b16eaf92b10fccfdda4ea40f02922590d699e1b7c26fd2d3d24750fc6 host
+tests/interp/progs/label_trivial_init.c c5bea6b31837fa43173fc0b7699a1bb7dd25e3b23181ca30361618ea4a0f2f49 host
 tests/interp/progs/libc_builtin_asm_name.c 45656877695b7bca508e8f98815def886903389b918f0b25571fd9474cd975fb host
 tests/interp/progs/libc_builtin_old_style.c 0f7096e84a22f3aea1e8e10a2cca0d3024f39af2778f4c1617a220959caf1a18 host
 tests/interp/progs/libc_compare_early_stop.c 7385471729890854946430af877b928a62a255b9e9108e4819ebeb94f8fbec51
@@ -1133,13 +1184,21 @@ tests/interp/progs/math_builtins.c 153f24f6740b14ed229e6d3335948d372d6c5064b6953
 tests/interp/progs/math_builtins_fenv.c bf2c58d46dedebe52e7839ccefd600a78146f7d26e58b31e644aff121a87f39f host
 tests/interp/progs/math_builtins_fenv_order.c 136fbb90a1420e0f4fe4a40af41b4cd433741e8d8c26f81199e2368b79bf28e0 host
 tests/interp/progs/matrix.c ada3cb08ced623f1eaba179872242473133b247d44ce7bcb10bf3666408b3508 host
+tests/interp/progs/minimal_math.c 843612156a75fb0dfefeb04be56f4b776c9797017d9ede3c82a08f8d5c36b585 host
 tests/interp/progs/mode_param.c 1fee6ba72719cba484b0a6d8151c7fae3f41a3ffbf7ad70cf616845d407cc781 host
+tests/interp/progs/nan_bytes.c d18a7aa3f747b3f82962e5aa262d9ca0a5b189b57cc9781d0bdf083ce7b65b9d host
 tests/interp/progs/nan_copies.c 257285ec0e16d63f9a7221f50daa44b552d3d779a4955f8a538365a3be131fe8 host
+tests/interp/progs/nan_printf.c 85c0bf7afac3c97ecfb1ca7c342dff317256d11628f3a6fb248291fcad14c85f host
+tests/interp/progs/nan_sign_bitfield.c 1a943357f65d493010e6391a1d7f42610ec0e2aaf78c9c73564312df1684719f host
+tests/interp/progs/nan_sign_copysign.c f29d333dea88f6372790fe0becee386e700de954d52f35b67c3dfdaba4002e8e host
+tests/interp/progs/nan_sign_inf_edit.c d9496e184eef01c9290a76cb8f28bff6c71c348cf619903507c300af3daee620 host
+tests/interp/progs/nan_sign_int_copy.c d8548424f52b94d132e7d0d2307cf5b60f7b34d56f586a2d8a94d87ebc08f9cc host
+tests/interp/progs/nan_sign_static.c 3edbfcd1a1e6ab721869f3b3839d2d32814d44e2f1ff35c2620b55cd964d51b1 host
 tests/interp/progs/no_return_discarded.c c710f32f0f7d77df13d3414516252e62e440e9e5f19d050dad1669a9038c239b host
 tests/interp/progs/no_return_unused.c 4fac6294584b05fd3e16ab147f628c2b08db1d7abe51461960a891b752762ebb host
 tests/interp/progs/no_return_void_cast.c f99b4c7ecff95f4f203a77739befada8d0cd21d28e25414627d1710f432de352
 tests/interp/progs/order_args.c 2dd4f5e0fa726f26d7f0f65aed8d72fbc790dcba0e6c75e7d850808fd18d1ede host
-tests/interp/progs/order_operands.c 1560e294f56a148de578045f8819e0592485715b0c53c80cfa6267ce3f8a31e3 host
+tests/interp/progs/order_operands.c 2989d582d4cf0fc140021aa52593036c9bd79f577f7a957efcdfaa87b894080a host
 tests/interp/progs/packed_access.c 6e3339058b69eab51d57acc6ba2cc7e6b6c3845b4c22841b2f1ca1de1bc326fd host
 tests/interp/progs/pointer_to_int128.c 701064b3b6ac74eb29a1ce9a4a6cb8aefbb0d42acd38d04c20c583d8e7755fbb
 tests/interp/progs/pointers.c 0acaf7f5292ef2eeaafaf08542275c4c4ae39f5d1fd9c36967ac10eb35a8b1af host
@@ -1154,6 +1213,7 @@ tests/interp/progs/ring_buffer.c eacce04dea4cf57a415b4d4d04bdcc83c52970ec2eda737
 tests/interp/progs/shadowing.c d39c6ae95f1cf448a0e834d2a02afc254f6374cd391167fa93b4857afb3c26ac host
 tests/interp/progs/side_effects.c 5e05658ce6210d6e689066e4af43bc021a9c4b79ff09b371c2850d3f0d8bc829 host
 tests/interp/progs/sieve.c c14511800f7b9c1422faf90a897c7670385af7095521d34af1581435395b177b host
+tests/interp/progs/snan_exact.c ff14c5be041f3ef05637aab8fe793fc0c03d4d93d583dc495dc65f8bcdc2330d host
 tests/interp/progs/sorting.c 59efaedb456fbaf346306de588e6997e4b23bc6b9c2cf35de3d9112c51965108 host
 tests/interp/progs/state_machine.c be15f46830a8158ac47b086067ce28aaf0f11e903beae36aede7d614ea3c319b host
 tests/interp/progs/static_array_ok.c 2948f3efdcbd5a0c31342dcfe9edb4868fd7cd71b6cd7f9ca03fce4894589158 host
@@ -1170,6 +1230,15 @@ tests/interp/progs/structs.c 087f15a50379471aa7c4f829632046972f1398d21db503fdcd8
 tests/interp/progs/subarrays.c ec053c77a20d6b51a8af09982565f35894ac5cd5125de00f27a81ed7cb1965fc host
 tests/interp/progs/switch_odd.c e6e9ded213e95c77a39f826baffc200ffc54f70be614577bfbf38976d47a07cb host
 tests/interp/progs/unions.c 58e57c9442dc2099e3749371d4305cdece83325d6d9a061c289b0d5d74a43294 host
+tests/interp/progs/unseq_bitfield_orders.c 2bb1a6123943a613bf1f0d166a16621e775485a950ce25a0c946d6ba9b4b6fd6
+tests/interp/progs/unseq_complex_zero_large.c 15283b096dff2087d6682b6730aaca358346eefc3eaa592eea66f4f5c4579314
+tests/interp/progs/unseq_distinct_objects.c 7b10a100e37af8f6c1b4351cb9d5b4f3073ceb1b95f37b13322125dd38c36bb5 host
+tests/interp/progs/unseq_literal_union_order.c b6cff1a3359d2a2c6c08ffa04d35f24d66cbe6940ae9403e3235b81fd432cb5d
+tests/interp/progs/unseq_overflow_p_order.c 6d801f1c46dae1320bd74cf057d44e8438d6d97ee421c268a09ad938d90bcc35
+tests/interp/progs/unseq_union_members.c 6471604b4389302d5e36159784bc86b13e8f180f006c74e00904f8517490b88a host
+tests/interp/progs/unseq_union_orders.c 5eb10bf73219261f80a67221614ac4121ca3fa41e356a63c7b2dbb0bfaffb301
+tests/interp/progs/unseq_union_orders_budget.c ebb7e4da51ab2a5b28a8dc067a52d901ab3a196a22c8dc11796ab19c5e0f9aca
+tests/interp/progs/unseq_union_wide.c 0e8b55959b2826736df6848d7cfff53ccf8ee5f4f5405bad7d3c11172e442b30 host
 tests/interp/progs/va_arg_void_char.c e827ef145deba567269b93f0a25a16c50b6d2410d32b60893c881752efdb484f host
 tests/interp/progs/varargs.c bcfa664546d0ac7ac1f4c723db02542a45e84d0cf2c7de6ee44d5987b2cf3db6 host
 tests/interp/progs/vla_basic.c ca20ddf1436f9fadca91805ed5ac2596287f20ede11c1b94457067c907f4be71 host
@@ -1215,11 +1284,66 @@ tests/interp/ub/char_array_as_int.c 57f5bb4c71c881c17bf8f4c05fcbc06f7cede03ac5e6
 tests/interp/ub/clz_zero.c b400bb11f527049e8207e59a42cdd4a943adf69c024a5e513fc62d12996bdb5a host
 tests/interp/ub/compat_one_prototype.c 0a8882e32dbf9d48940177432be29dba84aa754f2a935cb63c48d2f2c9f9cddd
 tests/interp/ub/complex_fold_overflow.c 444415f79822552201720970415862a9f45382119695a24d0b8775e6df349ce6 host
+tests/interp/ub/computed_goto_function.c a8817d8cec8cc6e4e3595975b2d1380e5112ea4339d402b14f8578409818e67b
+tests/interp/ub/computed_goto_function_static.c 274d6a8890aec4d5e1c86bf3cd7717ef88304e356172551112eaf646177d6fb3
+tests/interp/ub/computed_goto_null.c 6301d8481f3e056d4de7a0edbdf650587eba9663c8f57e7838f95bb76ef73472
+tests/interp/ub/computed_goto_object.c e80fa4079529a1bc91723bf0349238b7695dc614d365b7d56cc90215f00e7ccf
+tests/interp/ub/computed_goto_offset.c 62ba54a6bdf45ca2e9d39d14ca553024e8b276ec8ae4f185a32e0672867894f1
 tests/interp/ub/ctype_domain.c cd6dcae96d38003e7d63421dc65068b71d99a4be058bf48ffa8bbd6646f64c44 host
 tests/interp/ub/dead_block.c 1f885a3117fc14063d1f0f6386a2a0f62f746ca9b336e5b1b05933800b2392af host
+tests/interp/ub/dead_ptr_and.c 20aae2eeddc184cc8d4a15167a3d312ab5b23a8440d8483eaac07ad958834e7a
+tests/interp/ub/dead_ptr_arg.c 82db6a2480ca2b4140ed0e09dbc9f3422cbaa9668a6d77bd5b4132dd5a3f8891
+tests/interp/ub/dead_ptr_arg_variadic.c d8f74b6dca5df077a11111f204bfacd5f99776c4dccc1127b1072625380ef461
+tests/interp/ub/dead_ptr_arith.c 4fbd20685ea735b35071f711d018a3ff9b04dcfeaa50f8dac9b86b890742ca84
+tests/interp/ub/dead_ptr_atomic.c 55d6038f25e5265e7e6aa1fdfd08567b2a7e6fbfac742b205ff165bd3479d75a host
+tests/interp/ub/dead_ptr_block.c df1e3fe57f5735484dfa1c8af0a1992b33b6eddc7d49b4acdb5f0a10d5ddb2bf
+tests/interp/ub/dead_ptr_block_copy.c 6d31d1eaaf321cf88b2ff66c3f43818367bbd70dacd3407c3063a0b69145e13d
+tests/interp/ub/dead_ptr_bool.c 5d6a4f2262673eea83e3a26f2a6dcaf86b4f524765f7d5ded50cb0107f77640f
+tests/interp/ub/dead_ptr_builtin_memcpy.c f3ae1056b4aa1ab5cee0cb1cc596387bf414b5352b52cd518ad33106bd93074c
+tests/interp/ub/dead_ptr_call_through.c 856f38269393fb0d9abc4854af1dafbaeb7bbcdf726e0ec57fe77c7017c146e7
+tests/interp/ub/dead_ptr_cmpxchg_desired.c 59d4de288930bb2c70aaebd1070824f83d9c367f97fcbc322751749fc5d87563
+tests/interp/ub/dead_ptr_cond.c b3fd43f2d9303b8834972d7f7c03844ea1d99b520a7cb50f73207988c6a3bbb5
+tests/interp/ub/dead_ptr_cond_arm.c bd25b65d321ee6798dee4c80eea77ad1f8aef3e64a2d7a898f7bebe6e1b2336e
+tests/interp/ub/dead_ptr_designator_addr.c a3c5cc8cbae0d6b3ee0e7f3c74dfef015ca34aead4b550e4c603369a36d4fd96
+tests/interp/ub/dead_ptr_designator_array.c ac612f9b8ed701503e7ecb6383e679fece6bdb3f081e61aed67bb631770e898b
+tests/interp/ub/dead_ptr_do.c 7d83e66d45e8f6c4fcaee5435694de4fcbce6e328ce925e83fcc6e443b8452e8
+tests/interp/ub/dead_ptr_eq.c 293b5cf5f94d1cdeb341898d752ddcbef2343af95b53016c05982e5766b6a5ab
+tests/interp/ub/dead_ptr_eq_live.c ebfaa3e4bba24f595cea8147ab8701014f45dd8b87997b16a88011c2b4cef652
+tests/interp/ub/dead_ptr_fetch_add.c 86bedf926df931849cc5e3f4ffe4c88137e2f9f588411cccec6bc29e15769cf4 host
+tests/interp/ub/dead_ptr_for.c 22a68232f57a2671179611550146a9d34883b3f69a4469735f83c71e465d4143
+tests/interp/ub/dead_ptr_free_auto.c 63e449ff68cc77f604d75def7405be5970fbde3c45f9acf9ba446d36e7082dd3 host
+tests/interp/ub/dead_ptr_freed_eq.c 34ce9903247e98fac8ed7be330fd16ca76a98ae7ed1efb0af1260c4a4847f8e0 host
+tests/interp/ub/dead_ptr_freed_if.c 938123917d816bd05682f4a125be20b7690e88a8a781844cd3605f6adbd00d79 host
+tests/interp/ub/dead_ptr_freed_if_free.c cc967a711afee0a93616858a7bf4ec2cd6e7c98a3c9722f2e97a17bdf5bc3951 host
+tests/interp/ub/dead_ptr_freed_passed.c dea116aec9c4b41434f174a5af99773df100918ba2a7391f9521c8969de0c608 host
+tests/interp/ub/dead_ptr_goto.c 139f77b16e688b6c5dbf49eec9a9811cf451bd8136ffb51f82b51fde1ae20eaa
+tests/interp/ub/dead_ptr_if.c 7b0842db68af0ded739fa9aa481c5187fa94059c41c0713ec5787ec7fc19ba11
+tests/interp/ub/dead_ptr_issue292.c 5c28a10b01674427adda7e04b670a82e1f932d93fd134951ed20b64b3fa37bfd
+tests/interp/ub/dead_ptr_loop_iter.c 635a3aa35a9ba91c41ecdaebf15b044b19eba32d61c61ad2435b3e1643c0aeee
+tests/interp/ub/dead_ptr_member.c 981b485b695beb649594b5aeb78190afef58b1521329ab049577b30756ded0d4
+tests/interp/ub/dead_ptr_memcpy_back.c b0431adbbf3c5769739fb0c7741de4c927a637a2ed13d1c86eaea8b0a005340e host
+tests/interp/ub/dead_ptr_not.c 2c15c10f2810b1767b8f58c1d7035d02b78be3c908277cf335252a3f59e9ed38
+tests/interp/ub/dead_ptr_or.c 32a20c838dd05cc53cca6a9ef3c2817b44f677b9504681352cb812e5724aef64
+tests/interp/ub/dead_ptr_order_cmp.c 8ecf8d653b47e2b3b55662993dfde22b7d36074c4ab9bc67ad847672b9300917 host
+tests/interp/ub/dead_ptr_order_local.c 34590559c7767697c741d089bf5a442cde042a5a500596cdfd7f88d1c449bb45 host
+tests/interp/ub/dead_ptr_rel.c 2eb7f03a2ac93e186bfc50196a7311b24144033bc9ead8748494dc3cbcece335
+tests/interp/ub/dead_ptr_return.c e34ea21cb050301b7360a671d208c0171af02472f4cfa7d3c384cd985bca82c5
+tests/interp/ub/dead_ptr_stmt_expr.c 8d03a301528b0886ddeea3fa3febfc47355746d69bed8fc697f19dc8d403b1ef
+tests/interp/ub/dead_ptr_store.c 9fde43e3f28ea4ba1d846c839c869a2bfdbceb163cee3bc9b2349180bfa28066
+tests/interp/ub/dead_ptr_sub.c 11a38e71a2c94a8dd74433a3a29871435efbcc39588039f0c45dd2378442f09f
+tests/interp/ub/dead_ptr_temp.c 7c9fa4778c1850f1e6cc8214eb8508ac20dee65fc76eb31544ca1e9ac573b0b9
+tests/interp/ub/dead_ptr_to_int.c ba723183f1985534849ebe50a771f9e7cb2096ded008359a1714efb7f499cf84
+tests/interp/ub/dead_ptr_to_ptr.c 3c38a30263167a31b2f43c2e1927732507b4f44f5d47d5a0d38acf7b926b490c
+tests/interp/ub/dead_ptr_transparent.c 9f5f0440ff6172bd95621ae4d084bf51930c8105a3223ad6ee1c7dda7b7413cf
+tests/interp/ub/dead_ptr_va_arg_pack.c 511045e06d875f2b2533040955c60be8208d2668ed2517890774fc28001d0ce0 host
+tests/interp/ub/dead_ptr_vla.c 347b6742b4888ed0c02a26fabf37b4ce977c36ac26246196ed9f9d1363e27d61
+tests/interp/ub/dead_ptr_while.c 9b19ae663020cab58406e9d81198f4e5080ff69de237556560bb34d288f0b3c6
+tests/interp/ub/dead_ptr_while_cond.c 9522d9ed54e4a992fdf004a22d694a5a772c1cdd840767fdd8f54698a7f3bead
 tests/interp/ub/dead_return.c 779451759a9bf0928d3b24b4a9c7c79ea498b4b7e141f2034f0327f042920a71 host
 tests/interp/ub/div_zero.c 3beb25778bdb2414dadaf1be81291b4e6570ad6a5c111e16e55b9ee4ed809d71 host
 tests/interp/ub/double_free.c 6d208a7aa122644b6ffb96b0ad63b62c427eb5191adb4b06af6edda0ab8b1224 host
+tests/interp/ub/double_free_atomic.c 4ea1543b23508203ffe1dd18db850b1f3873a57309d6add7a3e883c8691c388e host
+tests/interp/ub/double_free_copy.c 0338cfa16093304d5878bde65d41a38b8d179126fd310a79b4641cff96e8d805 host
 tests/interp/ub/efftype_complex_array.c 28db02037197bf7b13ff3938861b6860e52fcf19731f3155b05ca22b2e6f7c0b host
 tests/interp/ub/efftype_decl.c 4021ff8454d31d62ee2f090db79f4558127a843b326b2b72b49975be168962d0 host
 tests/interp/ub/efftype_heap.c ee3aa05b79fd15d26a61fcfee370ebef640ed45fe54ee1d1dde8f4caf33bc400 host
@@ -1241,6 +1365,7 @@ tests/interp/ub/invalid_pointer.c e06848b70b2fddb2be4b9f9ce2e022823d15136363ffce
 tests/interp/ub/jump_past_init.c 933a646f022d0c2b033d306286a780d714deb845248114f72008b033e7faaa11 host
 tests/interp/ub/knr_pointer_mismatch.c aff287e8c956d0f3567b7480fc656d3676045ffaee0cbb09bb5e530ef355e3ce host
 tests/interp/ub/knr_unsigned_range.c 9e1e5ff281a77cff098650850cdb3ef22fdf2ec7674687042b7a91edaa438b68 host
+tests/interp/ub/label_address_access.c a93a54705abef241f0a9b7f478d0d45f100d3a05406e916d711cfa77488d7410
 tests/interp/ub/math_builtins_rint_off.c 9d9e2fcb766e95951efe7462613ed65f826bc7ffc80429dbae3f4b7197a8e3a4 host
 tests/interp/ub/memcpy_overlap.c da3ee885a7bedb7d13648e2fe045dcee666f839b15e3c6bea887a46ac5a92c63 host
 tests/interp/ub/misaligned.c ac57d355db7dc3341bd45e801d8a04c8b208657f662875d3a73fe0f8e681ad5d host
@@ -1293,12 +1418,23 @@ tests/interp/ub/unproto_call_proto_def.c 186a7983f92df4641d49db41647ca840030d7f3
 tests/interp/ub/unproto_empty_def.c 74b67239439b37b5ed6781c7b6768c7efcd57da70131c38cc660d94d6482d0b8
 tests/interp/ub/unreachable.c af0f91dedf5a04296e006ec58e8b46e0a915c899df5c6b805499596383d58e14 host
 tests/interp/ub/unseq_assign.c fbbf9d2d4e5c8936c7a9588cc2e792828fa18f4675c587a855de486dfdcafa4f host
+tests/interp/ub/unseq_atomic_buffer_bitfield.c 6cad5fcc156a38902a7ddd355aa866a3420547e382a5ee14398705996dd729fb
 tests/interp/ub/unseq_bitfield.c d9642c828d5ea49ce27d3bdb0d979f4f8c1f02d971d5161a21c228abe6a202f4
 tests/interp/ub/unseq_bitfield_struct.c 8e7867c29fcb9e3f963ab9a6e9ec3082039f75300bf29af1028c6be7af9a9635
+tests/interp/ub/unseq_complex_part.c 0785b3802716b4719ad847a7f5eea5e771642142f21afb8fcae307950a71919b
+tests/interp/ub/unseq_complex_part_ptr.c 03caef5efb4604ab20251d53832a54eca5023913d79e71cec77ac613e236491b
 tests/interp/ub/unseq_compound.c 14238cbfe23768f8eeaca3e5b90ad4be1b870f65c992a777798a9559910a4ec3 host
 tests/interp/ub/unseq_index.c 96e866ea499866ce962f1f41b20adadb74825a40ccbbcf6903b0903821f86ba3 host
+tests/interp/ub/unseq_literal_zero_bitfield.c 1a262983c36cf2e0656080207a5f13e927bfbd02dfe54799576d468b383c9e9e
 tests/interp/ub/unseq_postinc.c bb39816fb33974185916d3e9ed603c11b3c879b1b6f32d89ec6fb22e3ddca90b host
+tests/interp/ub/unseq_struct_store_member.c bfe638ac8f13e9c6b7fd046c546e6bef48d186ecbe41f5cca2bb08c5070f51d9
 tests/interp/ub/unseq_two_writes.c 2e7013fc497a930e0f9a9953da7fdaaa388c49826a0a52ed68e5ddf85493cfcb host
+tests/interp/ub/unseq_union_bitfield_same.c 6f06c09f9038ddf3401786fc95396e0ea1d3d5e6e27a2c16cabf1f2c85235e49
+tests/interp/ub/unseq_union_cast_member.c c2c5486915e1c4eacbe7ae17f37e9bc8f65309c3f45cd76d1f195365a69f55eb
+tests/interp/ub/unseq_union_member_ptr.c f0680516fc5ef802f2624edd406d25162b3516843c27dc1dc98ca7c783526fd4
+tests/interp/ub/unseq_union_repr_ptr.c 6b618bee179c9a2de23a5786e1eec83db57053f5ef4654dca12004f97770db88
+tests/interp/ub/unseq_union_same_member.c bd3a9d7be352466fc4a3032875e0b2276139db9887da52b6fb8ad1448ff17e4d
+tests/interp/ub/unseq_union_same_size.c b3473f9c23843dc3eb7af4175d8290207aabaf44cf554876b5020223f76d71aa
 tests/interp/ub/use_after_free.c 80883652fda0ca18c2d054fde298763b075cfd801d8e06140e33a8f873137b0f host
 tests/interp/ub/va_arg_end.c e2b3e7dcf461ac92b4ece614fe7e8c7cad1f773b3a13de9ac79e7ede86771f01 host
 tests/interp/ub/va_arg_ptr_type.c a23922a871c30bf9d2ae121e4facb9dfca473be25ffbb41d030c5842c510bfd8 host
@@ -1319,6 +1455,8 @@ tests/interp/ub/vla_param_bound_zero.c dbbb6981cdfea9e567335c3dff275fb17a4e062f6
 tests/interp/ub/vla_param_static_quotient.c c09366ae5b897dd306e2390cd128b6a53034fadc018067d42d63619dc60532e2
 tests/interp/ub/vla_param_zero_quotient.c d0ed2efa4b64bc0e00a8631637f53bd8d44fa9ca39e2d0c2a7536be545c67681
 tests/interp/ub/vla_sizeof_oob.c eeb2fb61fffdb1f262dd7899f471e66eef4e374646aba8c521fb7fbb83904d75
+tests/interp/ub/vla_sizeof_uninit_pointer.c 25f0bafa66bcc15cd0101a5e77f0eba75dd4ebf95c73cc7b6729297580df5056 host
+tests/interp/ub/vla_sizeof_uninit_pointer_init.c 2f20a400204fd8071adaf9ae033bb24befb7ad786b32814d1c5e44aa35c6daab host
 tests/interp/ub/vla_static_typeof_bound.c b298afeb16e21e86f67a6f4458ef8b1067db53ff9da3435c2c3f2f65101d9983
 tests/interp/ub/vla_zero.c 6599ad0c5eba7e97cc5bec067531ba04b954e360a53e44cbc6d70b9952e6a3fe host
 tests/interp/unsupported/asm.c 2ac521dc0edecfdd70920dbe0ffe342afce09f884196aec60f44e04fd00ba9fd host
@@ -1337,6 +1475,7 @@ tests/interp/unsupported/undefined_fn.c 2e51be412fd150e00df537b6a7c0f774a6594fe3
 tests/interp/unsupported/vla_large.c 8db8a3b3e2ec8a72f70fd2d5f4153fa9381e33219ab517d8c625c8e680ad073f host
 tests/json/align.c 834bbb09863812086b5b9ff6f3fa10c3b2423d1f719c6c5866778fe5888f3606
 tests/json/atomics.c 4d9311307ac108e54ed64de9f01df3cc8cd6e4de718949b5469c022a395a40be host
+tests/json/bits_enum.c 019b7b7ad3d3b676fda17bcf8f9ed1807d2106c50b34815e3b736ee0b036518f
 tests/json/init_order.c 2c2a4d2dd39e782732c38b3e404a27d874fd5cca291d532d533fab964c51e473
 tests/json/permissive/int_ptr_add.c 4231111fa238450f6c61c177a4cf56395c01131dddc0435a818524d4fe92124b
 tests/json/regvars.c eb3eceb029fdbdea5895a3ddb872ceff2a76eaf2cdd308cafcb9e6e98ec79b85
@@ -1379,6 +1518,7 @@ tests/parse/fail/bad-escape.c e6fd9c28dd07a9ec561bdc04d24f2180e3855b25e238235157
 tests/parse/fail/bad-suffix.c 8f063272082920efaebfba6e1e8b827d7dbe260a8bb16de4da67ae20a8e23836
 tests/parse/fail/binary-c17.c d1d165848d61f25ae911281f8281b82ca5dc3da904146deef2b5c9216c752532
 tests/parse/fail/cast-after-increment.c 5f8172f0132681e24bac50be540873bf215938971efb555034c5fa5a543e33a7
+tests/parse/fail/computed-goto-c17.c 273cafe9a3bcb750196c64656d708c95a4bb4db5b8364a89801b40088e960ce1
 tests/parse/fail/elvis.c 8c5b3aa461de3e422ef0b8f857a824ec5db864d9a6a88e58aa5bfc49a3e65342
 tests/parse/fail/empty-enum.c 5377f73dd196e2f742c13409f01c932ff270b78a873d142c766d7cf07918d447
 tests/parse/fail/empty-init-c11.c 8e1a7df8da163b55f5df7f2a33b4b31b516a3fa86bc52ce8e905f976edd53dd3
@@ -1392,6 +1532,7 @@ tests/parse/fail/gnu-member-semicolon-c17.c 186f6d92a8ead8c981ddaaf941f1f4d77089
 tests/parse/fail/gnu-range-designator-c17.c 3d2a9a6ec4f0d9b12a004f94323301d057533077dbf9d4608ed0b6c6f7b16758
 tests/parse/fail/gnu-statement-expression-c17.c ad05786dc046b6e1a5a7cf405b10164782d026ae9c3963757912e4351f697d5b
 tests/parse/fail/imaginary.c 1335109fda1c4111fd2e4b187969cb41b2a4cca192b79b6c27bda29a82a1429d
+tests/parse/fail/label-address-c17.c 7a8ee0b0a196bb07b9a5d57057b0685a3519026e5f549d2e708175903089193b
 tests/parse/fail/label-at-end.c 3a375ffa330208bc51a20189dc18a16cb38131d2dd4c6385a64a137d48661545
 tests/parse/fail/macro-hash-line.c 166f62d752db72c533505b95cdcfd4453db157143250c4c057d158002df72552
 tests/parse/fail/missing-expr.c 862aaea0f87bafa0b428f02aa16d649cc741429cc32e6803e7d2430091cb9bc3

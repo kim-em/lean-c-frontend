@@ -16,6 +16,8 @@
 #  - On another host, an oracle without `host` entries compares them all.
 #  - Keys are sorted and joined in the C locale, whatever the caller's.
 #  - A re-recording over two oracle files publishes both or neither.
+#  - --record-new adds only files not yet recorded, keeps every other
+#    line as it was, and changes nothing when it refuses.
 #  - The header directory is a fresh private one of one length, removed
 #    at the end.
 #  - A Clang host compiler is told apart by its version.
@@ -150,6 +152,41 @@ LEAN_CFRONT=/nonexistent/abs/lean-cfront run --rerecord test tests/a.c
 if [ $rc != 0 ] && cmp -s "$T/good" "$STAGED_ORACLE"; then ok "--rerecord with a missing binary changes nothing"
 else bad "--rerecord with a missing binary changes nothing" "$(cat "$T/out")"; fi
 
+# Adding entries newer than the oracle.
+cp "$T/good" "$STAGED_ORACLE"
+echo 'int n;' > "$T/corpus/tests/sub/new.c"
+echo 'int m;' > "$T/corpus/tests/aaa.c"
+LEAN_CFRONT="$T/bin/cf" run --record-new test tests/a.c
+if [ $rc != 0 ] && has "already recorded" && cmp -s "$T/good" "$STAGED_ORACLE"; then ok "--record-new refuses a recorded file"
+else bad "--record-new refuses a recorded file" "$(cat "$T/out")"; fi
+LEAN_CFRONT="$T/bin/cf" run --record-new test tests/sub/../a.c
+if [ $rc != 0 ] && has "already recorded" && cmp -s "$T/good" "$STAGED_ORACLE"; then
+  ok "--record-new refuses a recorded file however it is spelt"
+else bad "--record-new refuses a recorded file however it is spelt" "$(cat "$T/out")"; fi
+echo 'int x;' > "$T/corpus/tests/x.h"
+LEAN_CFRONT="$T/bin/cf" run --record-new test tests/x.h
+if [ $rc != 0 ] && cmp -s "$T/good" "$STAGED_ORACLE"; then ok "--record-new refuses a file outside the corpus"
+else bad "--record-new refuses a file outside the corpus" "$(cat "$T/out")"; fi
+rm -f "$T/corpus/tests/x.h"
+LEAN_CFRONT="$T/bin/cf" run --record-new test tests/sub/new.c tests/a.c
+if [ $rc != 0 ] && cmp -s "$T/good" "$STAGED_ORACLE"; then ok "--record-new with a recorded file among new ones changes nothing"
+else bad "--record-new with a recorded file among new ones changes nothing" "$(cat "$T/out")"; fi
+LEAN_CFRONT="$T/bin/cf" run --record-new test Lua/lvm.c
+if [ $rc != 0 ] && cmp -s "$T/good" "$STAGED_ORACLE"; then ok "--record-new refuses a real-code unit"
+else bad "--record-new refuses a real-code unit" "$(cat "$T/out")"; fi
+STUB_MODE=segv LEAN_CFRONT="$T/bin/cf" run --record-new test tests/sub/new.c
+if [ $rc != 0 ] && cmp -s "$T/good" "$STAGED_ORACLE"; then ok "--record-new with a failed run changes nothing"
+else bad "--record-new with a failed run changes nothing" "$(cat "$T/out")"; fi
+LEAN_CFRONT="$T/bin/cf" run --record-new test tests/sub/../sub/new.c ./tests/aaa.c
+if [ $rc = 0 ] && grep -v -x -e '# test' -e 'tests/sub/new.c [0-9a-f]*' -e 'tests/aaa.c [0-9a-f]*' "$STAGED_ORACLE" | cmp -s - "$T/good" &&
+   [ "$(grep -vc '^#' "$STAGED_ORACLE")" = 6 ] && grep -v '^#' "$STAGED_ORACLE" | cut -d' ' -f1 | sort -c 2>/dev/null; then
+  ok "--record-new adds the new files in order and keeps every other line"
+else bad "--record-new adds the new files in order and keeps every other line" "$(cat "$T/out")" "$(cat "$STAGED_ORACLE")"; fi
+LEAN_CFRONT="$T/bin/cf" run
+if [ $rc = 0 ] && has "6 files compared, 0 different, 0 newer"; then ok "the check passes after --record-new"
+else bad "the check passes after --record-new" "$(cat "$T/out")"; fi
+rm -f "$T/corpus/tests/sub/new.c" "$T/corpus/tests/aaa.c"
+
 # Two oracle files: both published, or neither.
 export AARCH64_CC="$T/bin/xcc"
 cp "$T/good" "$STAGED_ORACLE"
@@ -169,6 +206,27 @@ else
   else bad "--rerecord that cannot write one oracle changes neither" "$(cat "$T/out")"; fi
 fi
 chmod u+w "$T/o64"
+cp "$T/good" "$STAGED_ORACLE"; cp "$T/good64" "$STAGED_ORACLE64"
+echo 'int n;' > "$T/corpus/tests/sub/new.c"
+LEAN_CFRONT="$T/bin/cf" run --record-new test tests/sub/new.c
+if [ $rc = 0 ] && grep -q '^tests/sub/new.c ' "$STAGED_ORACLE" && grep -q '^tests/sub/new.c ' "$STAGED_ORACLE64"; then
+  ok "--record-new over both targets adds to both"
+else bad "--record-new over both targets adds to both" "$(cat "$T/out")"; fi
+cp "$STAGED_ORACLE" "$T/x"
+LEAN_CFRONT="$T/bin/cf" run --record-new-aarch64 test tests/sub/new.c
+if [ $rc != 0 ] && has "already recorded in" && cmp -s "$T/x" "$STAGED_ORACLE"; then
+  ok "--record-new-aarch64 refuses a file the second target records"
+else bad "--record-new-aarch64 refuses a file the second target records" "$(cat "$T/out")"; fi
+# Two oracles of the same basename are staged apart.
+mkdir -p "$T/o64same"
+cp "$T/good" "$STAGED_ORACLE"; cp "$T/good64" "$T/o64same/oracle.txt"
+STAGED_ORACLE64="$T/o64same/oracle.txt" LEAN_CFRONT="$T/bin/cf" run --record-new test tests/sub/new.c
+if [ $rc = 0 ] && [ "$(grep -c '^tests/sub/new.c ' "$STAGED_ORACLE")" = 1 ] &&
+   [ "$(grep -c '^tests/sub/new.c ' "$T/o64same/oracle.txt")" = 1 ] &&
+   [ "$(head -1 "$T/o64same/oracle.txt")" = "$(head -1 "$T/good64")" ]; then
+  ok "--record-new with two oracles of one basename adds to each"
+else bad "--record-new with two oracles of one basename adds to each" "$(cat "$T/out")"; fi
+rm -f "$T/corpus/tests/sub/new.c"
 export AARCH64_CC=/nonexistent/xcc
 
 # The header directory: private, fresh, of one length, removed.

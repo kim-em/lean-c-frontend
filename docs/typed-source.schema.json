@@ -4554,12 +4554,6 @@
             },
             "init": {
               "$ref": "#/$defs/init"
-            },
-            "temps": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/localDecl"
-              }
             }
           },
           "required": [
