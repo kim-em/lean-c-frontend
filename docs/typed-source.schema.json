@@ -363,11 +363,11 @@
           "additionalProperties": false
         },
         "scopeStart": {
-          "description": "The position of the last token of the declarator that declares the identifier (that of an init-declarator or a function definition): its scope begins just after it (C11 6.2.1p7; #117; docs/AST.md, Objects). Absent for an implicit declaration and where no token gave it; its offset is at least the identifier's.",
+          "description": "The position of the last token of the declarator that declares the identifier (that of an init-declarator or a function definition): its scope begins just after it (C11 6.2.1p7; #117; docs/AST.md, Objects). Absent for an implicit declaration and where no token gave it; its offset is at least the identifier's. Typing sets it as it declares the declaration (docs/AST.md, The typed source tree).",
           "$ref": "#/$defs/pos"
         },
         "scopeEnd": {
-          "description": "For a block-scope declaration, the position of the last token of the innermost block that contains its identifier, where the identifier's scope ends (C11 6.2.1p4; #117; docs/AST.md, Objects): the closing brace of a compound statement, or the last token of a selection or iteration statement or of one of their sub-statements. Absent at file scope, for an implicit declaration (bound at file scope) and where no token gave it; its offset is above the identifier's and scopeStart's.",
+          "description": "For a block-scope declaration, the position of the last token of the innermost block that contains its identifier, where the identifier's scope ends (C11 6.2.1p4; #117; docs/AST.md, Objects): the closing brace of a compound statement, or the last token of a selection or iteration statement or of one of their sub-statements. Absent at file scope, for an implicit declaration (bound at file scope) and where no token gave it; its offset is above the identifier's and scopeStart's. Typing sets it as it declares the declaration, from the block being typed (docs/AST.md, The typed source tree).",
           "$ref": "#/$defs/pos"
         },
         "provenance": {

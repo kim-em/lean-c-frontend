@@ -452,7 +452,7 @@ partial def initArrayLength (elem : QualType) (init : Initializer) : ElabM (Opti
   let unbounded : QualType := .ofType (.array elem (.fixed (2 ^ 62)))
   let r ← tryCatch (some <$> elabInitializer unbounded init) fun _ => pure none
   let ok := (← get).errors == s0.errors
-  set s0
+  modify s0.withDigestsOf
   match r with
   | some (.arr es) => return if ok then some ((es.back?.map (·.2.1 + 1)).getD 0) else none
   | some .none | some (.empty _) => return if ok then some 0 else none
@@ -858,7 +858,7 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
       | none =>
         -- The implicit declaration's designator, with the parentheses
         -- written around the name.
-        match ← implicitDeclaration l.pos n with
+        match ← implicitDeclaration l.pos l.first n with
         | .mk (.conv .functionDecay d fc fa) t c pl sp =>
           let d := parensOf written d
           pure (.mk (.conv .functionDecay d fc fa) t c pl d.span)
@@ -951,8 +951,9 @@ partial def vaArgPackArg (args : Array Syntax.Expr) (ft : FunType) :
   | _ => return (args, none)
 
 /-- An implicit function declaration (C89): an error, or with
-`-fpermissive` a warning and the declaration `extern int f();`. -/
-partial def implicitDeclaration (pos : SrcPos) (n : String) : ElabM AExpr := do
+`-fpermissive` a warning and the declaration `extern int f();`, whose
+identifier is the token `tok` (`DeclTokens`). -/
+partial def implicitDeclaration (pos : SrcPos) (tok : Nat) (n : String) : ElabM AExpr := do
   if !(← get).opts.permissive then
     fail pos "decl.implicit-function" s!"implicit declaration of function '{n}'"
   warn pos "decl.implicit-function" s!"implicit declaration of function '{n}'"
@@ -962,10 +963,11 @@ partial def implicitDeclaration (pos : SrcPos) (n : String) : ElabM AExpr := do
   let idx := (← get).functions.size
   -- At file scope only in a type (`__typeof__(f()) x;`, with `-fpermissive`).
   let scope : Ast.DeclScope := if ← atFileScope then .file else .block
+  let dl ← declaredAt { name := tok, last := none }
+    { loc := pos, scope, status := .declaration, storage := .none, implicit := true }
   let fd : TypedSource.FunctionDecl :=
     { name := n, symbol := n, type := ft, linkage := .external, definition := .none,
-      isInline := false, noreturn := false, loc := pos,
-      declLocs := #[{ loc := pos, scope, status := .declaration, storage := .none, implicit := true }] }
+      isInline := false, noreturn := false, loc := pos, declLocs := #[dl] }
   modify fun s => { s with functions := s.functions.push fd }
   addSymbol n (.function idx)
   bindOrdinaryAtFile n (.function idx)
@@ -1698,7 +1700,7 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
       -- reported its diagnostics already, and they are not repeated.
       let s0 ← get
       let payload ← typedOnly (elabRaw args[0]!)
-      modify (·.withDiagnosticsOf s0)
+      modify fun s1 => (s1.withDiagnosticsOf s0).withDigestsOf s1
       return some (builtinCallE n #[] #[payload] (.floatConst (FloatBits.qNaN (t.floatFormat fk) false)) (.ofType (.float fk)) .rvalue pos)
     | _ => fail pos "expr.builtin-args" s!"the argument of {n} must be a string literal"
   | "__builtin_unreachable" => nargs 0; return some (mk .unreachable #[] voidT)
@@ -2679,20 +2681,20 @@ partial def statementExpression (pos : SrcPos) (body : Syntax.Stmt) : ElabM AExp
   profileCheck pos .stmtExpr
   if (← getFn).isNone then
     fail pos "expr.stmt-expr-scope" "statement expressions are allowed only inside functions"
-  let .compound _ items := body | fail pos "expr.stmt-expr" "malformed statement expression"
+  let .compound bl items := body | fail pos "expr.stmt-expr" "malformed statement expression"
   let saved := (← getFn).map (·.stmtExprs) |>.getD []
   modifyFn fun c => { c with stmtExprs := c.nextStmtExpr :: c.stmtExprs, nextStmtExpr := c.nextStmtExpr + 1 }
   let off (e : AExpr) : AExpr := match e.node with
     | .stmtExpr sc b v => .mk (.stmtExpr sc (#[TFenv.offSentinel] ++ b) v) e.ty e.cat e.loc e.span
     | _ => e
-  let r ← tryCatch (withFenvScope (stmtExprBody pos items) TFenv.markE off) fun e => do
+  let r ← tryCatch (withFenvScope (stmtExprBody pos bl items) TFenv.markE off) fun e => do
     modifyFn fun c => { c with stmtExprs := saved }
     throw e
   modifyFn fun c => { c with stmtExprs := saved }
   return r
 
-partial def stmtExprBody (pos : SrcPos) (items : Array BlockItem) : ElabM AExpr := do
-  withScope .block do
+partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockItem) : ElabM AExpr := do
+  withScope .block (block := bl.last + 1) do
     pushBlock
     let live := ((← getFn).map (·.vmLive)).getD []
     let (init, last) := if items.isEmpty then (items, none) else (items.pop, items.back?)
@@ -2829,7 +2831,7 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) : ElabM (Option Ini
   let s0 ← get
   let ct ← tryCatch (some <$> withoutInitFlex (elabTypeName (hooks ()) tn)) fun _ => pure none
   let s1 ← get
-  set s0
+  set (s0.withDigestsOf s1)
   let some ct := ct | return none
   let same := match ct.ty, t.ty with
     | .array a .incomplete, .array b _ => compatibleType s0 a.ty b.ty
@@ -3334,7 +3336,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     if s.constexpr then fail pos "decl.constexpr-function" s!"function '{name}' declared constexpr"
     if init.isSome then fail pos "decl.function-init" s!"function '{name}' is initialized like a variable"
     if asmLabel.isSome then asmLabelCheck pos
-    let _ ← declareFunction name pos ft s a (asmName asmLabel) false d.type.written
+    let _ ← declareFunction name pos (declTokens decl) ft s a (asmName asmLabel) false d.type.written
     return #[]
   | _ =>
   if s.isInline || s.noreturn then
@@ -3351,13 +3353,13 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   if !file && s.storage != some .static && a.sectionName.isSome then
     fail pos "attr.section-not-allowed" s!"section attribute cannot be specified for the local variable '{name}'"
   if s.constexpr then
-    return ← constexprObject s d.type a name pos (asmName asmLabel) init pre
+    return ← constexprObject s d.type a name pos (declTokens decl) (asmName asmLabel) init pre
   if file && s.storage == some .register && asmLabel.isSome then
     failUnsupported pos .registerVariable "unsupported.global-register" s!"the global register variable '{name}' is not supported (GCC manual, Global Register Variables)"
   if file || s.storage == some .extern then
     if (← isVMM d.type.ty) then vmLinkage
     if asmLabel.isSome then asmLabelCheck pos
-    let idx ← declareObject H name pos d.type s a (asmName asmLabel) init
+    let idx ← declareObject H name pos (declTokens decl) d.type s a (asmName asmLabel) init
     if let some i := init then
       if file then
         let g := (← get).globals[idx]!
@@ -3398,7 +3400,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     -- variable length arrays incomplete (`staticVMType?`), or where that
     -- is no type (`int (*)[n][m]`) of unspecified size, `[*]`.
     let gt := (staticVMType? d.type.ty).getD (eraseBoundsT d.type.ty)
-    return ← staticVMObject s a name pos d.type gt db init pre
+    return ← staticVMObject s a name pos (declTokens decl) d.type gt db init pre
   if d.type.ty.isVLA then
     -- A variable length array object (6.7.6.2p4), allocated when the
     -- declaration is reached (6.2.4p7). It has no initialiser (6.7.9p3).
@@ -3429,13 +3431,13 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   if s.storage == some .static then
     -- A block-scope static object is lifted to a global with a fresh name.
     let sym ← freshName name
+    let dl ← declaredAt (declTokens decl) <| withAlignSpecs
+      { loc := pos, scope := .block, status := .definition, storage := .static, spelling := .ofObject t } s a
     let idx := (← get).globals.size
     let g : Ast.GlobalVar :=
       { name, symbol := sym, type := t, linkage := .none, status := .definition,
         threadLocal := s.threadLocal, tlsModel := a.tlsModel, align, explicitAlign := explicitAlignOf s a,
-        attrs := symbolAttrs a, loc := pos,
-        declLocs := #[withAlignSpecs { loc := pos, scope := .block, status := .definition,
-                                        storage := .static, spelling := .ofObject t } s a] }
+        attrs := symbolAttrs a, loc := pos, declLocs := #[dl] }
     modify fun st => { st with globals := st.globals.push g }
     addSymbol sym (.global idx)
     bindOrdinary name (.global idx)
@@ -3477,8 +3479,9 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
 
 /-- A block-scope static object of variably modified type `t`: a global of
 type `gt` (`staticVMType?`), referred to with type `t` (`FnCtx.staticViews`),
-whose bounds `db` are set when the declaration is reached. -/
-partial def staticVMObject (s : Specs) (a : AttrInfo) (name : String) (pos : SrcPos) (t : QualType)
+whose bounds `db` are set when the declaration is reached. Its tokens
+are `dt`. -/
+partial def staticVMObject (s : Specs) (a : AttrInfo) (name : String) (pos : SrcPos) (dt : DeclTokens) (t : QualType)
     (gt : CType) (db : Array (String × AExpr × SrcPos)) (init : Option Initializer)
     (pre : Option AExpr) : ElabM (Array TypedSource.Stmt) := do
   let bstmts ← declBounds db pos
@@ -3486,13 +3489,13 @@ partial def staticVMObject (s : Specs) (a : AttrInfo) (name : String) (pos : Src
   let some lay ← layoutOf? gt | fail pos "internal.vla" "no layout for a static pointer"
   let align ← objectAlign gq s a pos
   let sym ← freshName name
+  let dl ← declaredAt dt <| withAlignSpecs
+    { loc := pos, scope := .block, status := .definition, storage := .static, spelling := .ofObject t } s a
   let idx := (← get).globals.size
   let g : Ast.GlobalVar :=
     { name, symbol := sym, type := gq, linkage := .none, status := .definition,
       threadLocal := s.threadLocal, tlsModel := a.tlsModel, align, explicitAlign := explicitAlignOf s a,
-        attrs := symbolAttrs a, loc := pos,
-        declLocs := #[withAlignSpecs { loc := pos, scope := .block, status := .definition,
-                                        storage := .static, spelling := .ofObject t } s a] }
+        attrs := symbolAttrs a, loc := pos, declLocs := #[dl] }
   modify fun st => { st with globals := st.globals.push g }
   addSymbol sym (.global idx)
   bindOrdinary name (.global idx)
@@ -3554,7 +3557,7 @@ constant expressions that its member types represent exactly, and usable as
 a named constant. At file scope it has internal linkage; at block scope it
 is automatic unless also `static`. -/
 partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : String)
-    (pos : SrcPos) (asmLabel : Option String) (init : Option Initializer)
+    (pos : SrcPos) (dt : DeclTokens) (asmLabel : Option String) (init : Option Initializer)
     (pre : Option AExpr := none) : ElabM (Array TypedSource.Stmt) := do
   let H := hooks ()
   if asmLabel.isSome then
@@ -3591,15 +3594,15 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
   let file ← atFileScope
   if file || s.storage == some .static then
     let sym ← if file then pure name else freshName name
+    let dl ← declaredAt dt <| withAlignSpecs
+      { loc := pos, scope := if file then .file else .block, status := .definition,
+        storage := declStorage s, spelling := .ofObject t } s a
     let idx := (← get).globals.size
     let g : Ast.GlobalVar :=
       { name, symbol := sym, type := t, linkage := if file then .internal else .none,
         status := .definition, threadLocal := false, tlsModel := a.tlsModel, align,
         explicitAlign := explicitAlignOf s a,
-        attrs := symbolAttrs a, loc := pos, readOnly := true,
-        declLocs := #[withAlignSpecs { loc := pos, scope := if file then .file else .block,
-                                        status := .definition, storage := declStorage s,
-                                        spelling := .ofObject t } s a] }
+        attrs := symbolAttrs a, loc := pos, readOnly := true, declLocs := #[dl] }
     modify fun st => { st with globals := st.globals.push g, constants := st.constants.insert (linkKey false idx) si,
                                typedInits := st.typedInits.insert idx { init := ti, freeFloat := free } }
     if file then
@@ -3769,11 +3772,11 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
       modifyFn fun c => { c with switches := c.switches.modify (c.switches.size - 1) upd }
     caseLabelAt l.pos
     return .default (← elabStmt s)
-  | .compound _ items =>
+  | .compound l items =>
     -- `c` is read before `pushBlock`, so that it is no longer shared when
     -- the context is modified (sharing would copy its arrays at each block).
     let live := c.vmLive
-    withScope .block do
+    withScope .block (block := l.last + 1) do
       pushBlock
       let body ← tryCatch (blockScope (blockItems items)) fun e => do
         popBlock; throw e
@@ -3824,7 +3827,7 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
       return .doWhile b (← condition cnd)
   | .for l init cnd step body =>
     let live := c.vmLive
-    withScope .block do
+    withScope .block (block := l.last + 1) do
       pushBlock
       let r ← tryCatch (do
           let (initStmts, kind) ← match init with
@@ -4027,7 +4030,7 @@ partial def asmByteImm (pos : SrcPos) (text : String) (input : Option (Nat × Sy
   let s0 ← get
   let x? ← tryCatch (some <$> elabRaw e) fun _ => pure none
   let s1 ← get
-  set s0
+  set (s0.withDigestsOf s1)
   let fitsOf (x : AExpr) : Bool :=
     x.cat != .lvalue && x.ty.ty.isInteger && match (evalIntConstExpr s1 x.toAstConst).run false with
     | .ok (v, false) =>
@@ -4521,12 +4524,13 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   let _ ← applyMode (.ofType (.function ft)) (declModes s.attrs d.attrs)
   if let some tp := a.transparentUnion then
     fail tp "unsupported.attribute" "attribute 'transparent_union' is only supported on a union definition or a typedef (GCC ignores it here)"
-  let idx ← declareFunction name pos ft s a none true
+  let idx ← declareFunction name pos (declTokens f.decl) ft s a none true
   -- An inline definition that may be one only: `gnu_inline` with `extern`,
   -- or C99's, depending on the other declarations (`finish`).
   let inlineDef := s.isInline && ((← get).functions[idx]?.map (·.linkage)) == some .external &&
     (!a.gnuInline || s.storage == some .extern)
-  let body ← withScope .block do
+  -- The parameters' and the body's scope, the body's block (C11 6.2.1p4).
+  let body ← withScope .block (block := f.body.loc.last + 1) do
     let (ords, tags) := d.paramScope
     for (n, b) in ords do bindOrdinary n b
     for (n, b) in tags do bindTag n b

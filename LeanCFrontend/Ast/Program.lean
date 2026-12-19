@@ -157,10 +157,10 @@ structure DeclLoc where
   declaration keeps its own; the entity's type has those of its definition,
   or else of its first declaration (`docs/AST.md`, *Typedef names*). -/
   spelling : Spelling := {}
-  /-- Where this declaration comes from (#194): set by the frontend's
-  entry points from the preprocessor's record of the identifier's token;
-  none where no token gave it (an elaborator run on a tree without the
-  tokens). -/
+  /-- Where this declaration comes from (#194): set by typing as it
+  declares it, from the preprocessor's record of the identifier's token
+  (`Elab.DeclSource`, which the frontend's entry points give); none where
+  no token gave it (an elaborator run on a tree without the tokens). -/
   provenance : Option DeclProvenance := none
   /-- Where its identifier's scope begins (C11 6.2.1p7, #117): the
   position of the last token of the declarator that declares it (the
@@ -168,7 +168,8 @@ structure DeclLoc where
   the scope begins just after it, so in `extern int x[sizeof x];` the `x`
   of `sizeof x` is not in this declaration's scope. None for an implicit
   declaration (no declarator declares it), and where no token gave it (an
-  elaborator run on a tree without the tokens). -/
+  elaborator run on a tree without the tokens). Set by typing as it
+  declares it (`Elab.declaredAt`). -/
   scopeStart : Option SrcPos := none
   /-- For a declaration at block scope, where its identifier's scope ends
   (C11 6.2.1p4, #117): the position of the last token of the innermost
@@ -178,11 +179,11 @@ structure DeclLoc where
   whose `loc.offset` is above `scopeStart.offset` and at most this one's
   is in the declaration's scope, unless an inner declaration hides it. So
   a reference after the block to an object that a block-scope `extern`
-  redeclares resolves to another declaration again. Set by the frontend's
-  entry points from the tokens and the syntax tree; always none at file
-  scope and for an implicit declaration of a function, whose binding is at
-  file scope as in GCC (`implicit`; its scope begins at the call), and
-  none where no token gave it. -/
+  redeclares resolves to another declaration again. Set by typing as it
+  declares it, from the block being typed (`Elab.Scope.blockLast`);
+  always none at file scope and for an implicit declaration of a
+  function, whose binding is at file scope as in GCC (`implicit`; its
+  scope begins at the call), and none where no token gave it. -/
   scopeEnd : Option SrcPos := none
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 

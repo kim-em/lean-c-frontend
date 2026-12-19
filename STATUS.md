@@ -825,6 +825,29 @@ requirement `hardwarefloat`).
   and changes of meaning, is now made in place in version 1, and is
   listed here with the commit it starts at. Regenerate JSON documents
   with the commit you pin (docs/AST.md, *Versioning*).
+- **Typing gives the declarations their scopes and provenance** (#305,
+  decision 71b; in place in version 1, from the commit that makes it;
+  docs/AST.md, *The typed source tree*). `DeclLoc.scopeStart`,
+  `scopeEnd` and `provenance` are now set by typing as it declares each
+  declaration, from the tokens the tree was parsed from and the
+  preprocessor's record (`Elab.DeclSource`, made by
+  `Frontend.declSource`), instead of by passes over the finished tree
+  that found each identifier's token again by its offset
+  (`annotateScopes`, `annotateScopesTyped`, `annotateProvenance` and
+  `annotateProvenanceTyped`, which are gone); `lower` copies them. The
+  AST and its JSON are unchanged, byte for byte, but for a bug fix in one
+  construct the passes missed: a declaration in a statement expression in
+  an old-style definition's parameter declarations (`int f(a) int a[({
+  static int s; 1; })]; { ... }`) wrongly had no `scopeStart` and
+  `scopeEnd`, because the passes never read those declarations; it now
+  has them (its declarator's last token, and the statement expression's
+  `}`). The typed source tree's `sourceOnly` declarations, which the
+  passes did not visit, now have them too (in `--emit=typed-json`).
+  `Elab.typeFull`, `typeTranslationUnit`, `elaborateFull` and `elaborate`
+  take an optional `DeclSource` (by default none, which gives no scopes
+  or provenance, as before): code that called `Elab.elaborate` and then
+  `annotateProvenance toks origins` passes `declSource toks origins`
+  instead. No `WellTyped` change.
 - **Initialiser values are evaluated at their own steps** (#233, #178,
   decision 56; a change of meaning in place in version 1, from the commit
   that makes it; no new constructor or member; docs/AST.md,
@@ -1026,7 +1049,7 @@ requirement `hardwarefloat`).
   (its binding is at file scope, as in GCC). The entry points set it from the tokens and the
   syntax tree (`annotateScopes`, after `annotateProvenance`; since the
   staged split, `annotateScopesTyped` on the typed source tree, at the end
-  of typing); `lean-cfront`
+  of typing; since #305, typing itself, as it declares each declaration); `lean-cfront`
   sets it for every output. None at file scope, and in a program from
   `Elab.elaborate` alone. New: `Member.alignas` and `Member.gnuAligned :
   Option Nat` (JSON `"alignas":N`, `"gnuAligned":N`, omitted when none),
@@ -1393,8 +1416,9 @@ requirement `hardwarefloat`).
   document written before it decodes as declarations without it). It is
   set by `elaborate`, `elaborateBytes` (and the `IO` and `With` forms),
   `elaborateFile`, `include_c` and `lean-cfront --emit=json`, from the
-  identifier's token (the new `Frontend.annotateProvenance`), and is none
-  after `Elab.elaborate` alone. `system` is the expansion site's
+  identifier's token (the new `Frontend.annotateProvenance`; since #305,
+  typing, from `Elab.DeclSource`), and is none after `Elab.elaborate`
+  alone. `system` is the expansion site's
   system-header context: unlike `Token.sysHeader` it does not follow a
   token's spelling, and unlike the profiles' rule (`Syntax.systemFiles`)
   it counts the rest of a file after `#pragma GCC system_header` on the

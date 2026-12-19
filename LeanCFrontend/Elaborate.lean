@@ -83,8 +83,8 @@ def finishTyped (r : Except (Array Diagnostic) Typed) : Except (Array Diagnostic
 
 /-- Lex, parse and type preprocessed text (`name` is the main file's
 name), after the preprocessor's diagnostics `cppDiags`. The declarations
-get their provenance (`annotateProvenanceTyped`, with the digests `known`
-of the files read, when the caller has them). -/
+get their scopes and provenance as typing declares them (`declSource`,
+with the digests `known` of the files read, when the caller has them). -/
 def typePreprocessed (opts : Options) (name text : String)
     (prov? : Option InternalCpp.Provenance) (cppDiags : Array Diagnostic := #[])
     (known : String → Option String := fun _ => none) :
@@ -95,8 +95,7 @@ def typePreprocessed (opts : Options) (name text : String)
   let (tu, parseDiags) := Syntax.parse opts.dialect toks
   let front := cppDiags ++ TokenOrigins.annotate origins (lexDiags.map (lexDiagnostic opts) ++ parseDiags)
   if front.any (·.severity == .error) then .error (shown front) else
-  let (t, ds) := Elab.typeTranslationUnit opts sys tu
-  let t := annotateScopesTyped toks tu (annotateProvenanceTyped toks origins t known)
+  let (t, ds) := Elab.typeTranslationUnit opts sys tu (declSource toks origins known)
   let diags := front ++ TokenOrigins.annotate origins ds
   if diags.any (·.severity == .error) then .error (shown diags) else
   .ok { program := t, diagnostics := shown diags }
@@ -147,7 +146,7 @@ def elaborate (env : Env) (source : String) (file : String := "<input>") :
 `host` instead of `env.files` (`env` still gives everything else). After
 preprocessing, `digests` may give the SHA-256 of the bytes `host` gave for
 each file name, which the declarations' provenance then uses instead of
-hashing them again (`annotateProvenanceTyped`). -/
+hashing them again (`declSource`). -/
 def typeSourceBytesWith (host : InternalCpp.Host IO.RealWorld) (env : Env) (source : ByteArray)
     (file : String := "<input>") (digests : IO (String → Option String) := pure fun _ => none) :
     IO (Except (Array Diagnostic) Typed) := do
@@ -555,35 +554,35 @@ theorem elaborateFile_lower_ok {env : ExternalCpp.CheckedEnv} {opts : Options} {
   · rw [hds] at he; cases he
 
 theorem Elab.elaborateFull_eq (opts : Options) (systemFiles : Std.HashSet String)
-    (tu : Syntax.TranslationUnit) :
-    ((Elab.elaborateFull opts systemFiles tu).1, (Elab.elaborateFull opts systemFiles tu).2.1) =
-      Elab.lowerOrReport (Elab.typeFull opts systemFiles tu).1 (Elab.typeFull opts systemFiles tu).2.1 := rfl
+    (tu : Syntax.TranslationUnit) (src : Elab.DeclSource) :
+    ((Elab.elaborateFull opts systemFiles tu src).1, (Elab.elaborateFull opts systemFiles tu src).2.1) =
+      Elab.lowerOrReport (Elab.typeFull opts systemFiles tu src).1 (Elab.typeFull opts systemFiles tu src).2.1 := rfl
 
 theorem Elab.elaborate_eq (opts : Options) (systemFiles : Std.HashSet String)
-    (tu : Syntax.TranslationUnit) :
-    Elab.elaborate opts systemFiles tu =
-      Elab.lowerOrReport (Elab.typeTranslationUnit opts systemFiles tu).1
-        (Elab.typeTranslationUnit opts systemFiles tu).2 := rfl
+    (tu : Syntax.TranslationUnit) (src : Elab.DeclSource) :
+    Elab.elaborate opts systemFiles tu src =
+      Elab.lowerOrReport (Elab.typeTranslationUnit opts systemFiles tu src).1
+        (Elab.typeTranslationUnit opts systemFiles tu src).2 := rfl
 
 /-- **The elaborator's program lowers its typed source tree**
 (`Elab.elaborateFull`, on a parsed translation unit): the program is the
 lowering of the tree that `Elab.typeFull` gives, with its diagnostics,
 unless lowering failed, and then the diagnostics have an error. -/
 theorem Elab.elaborateFull_lower (opts : Options) (systemFiles : Std.HashSet String)
-    (tu : Syntax.TranslationUnit) :
-    (TypedSource.lower (Elab.typeFull opts systemFiles tu).1 = .ok (Elab.elaborateFull opts systemFiles tu).1 ∧
-      (Elab.elaborateFull opts systemFiles tu).2.1 = (Elab.typeFull opts systemFiles tu).2.1) ∨
-    ∃ e, TypedSource.lower (Elab.typeFull opts systemFiles tu).1 = .error e ∧
-      (Elab.elaborateFull opts systemFiles tu).2.1.any (·.severity == .error) = true :=
-  Elab.lowerOrReport_lower (Elab.elaborateFull_eq opts systemFiles tu).symm
+    (tu : Syntax.TranslationUnit) (src : Elab.DeclSource) :
+    (TypedSource.lower (Elab.typeFull opts systemFiles tu src).1 = .ok (Elab.elaborateFull opts systemFiles tu src).1 ∧
+      (Elab.elaborateFull opts systemFiles tu src).2.1 = (Elab.typeFull opts systemFiles tu src).2.1) ∨
+    ∃ e, TypedSource.lower (Elab.typeFull opts systemFiles tu src).1 = .error e ∧
+      (Elab.elaborateFull opts systemFiles tu src).2.1.any (·.severity == .error) = true :=
+  Elab.lowerOrReport_lower (Elab.elaborateFull_eq opts systemFiles tu src).symm
 
 /-- `Elab.elaborateFull_lower` for a result without an error. -/
 theorem Elab.elaborateFull_lower_ok {opts : Options} {systemFiles : Std.HashSet String}
-    {tu : Syntax.TranslationUnit}
-    (hds : (Elab.elaborateFull opts systemFiles tu).2.1.any (·.severity == .error) = false) :
-    TypedSource.lower (Elab.typeFull opts systemFiles tu).1 = .ok (Elab.elaborateFull opts systemFiles tu).1 ∧
-      (Elab.elaborateFull opts systemFiles tu).2.1 = (Elab.typeFull opts systemFiles tu).2.1 :=
-  Elab.lowerOrReport_ok (Elab.elaborateFull_eq opts systemFiles tu).symm hds
+    {tu : Syntax.TranslationUnit} {src : Elab.DeclSource}
+    (hds : (Elab.elaborateFull opts systemFiles tu src).2.1.any (·.severity == .error) = false) :
+    TypedSource.lower (Elab.typeFull opts systemFiles tu src).1 = .ok (Elab.elaborateFull opts systemFiles tu src).1 ∧
+      (Elab.elaborateFull opts systemFiles tu src).2.1 = (Elab.typeFull opts systemFiles tu src).2.1 :=
+  Elab.lowerOrReport_ok (Elab.elaborateFull_eq opts systemFiles tu src).symm hds
 
 /-- **The elaborator's program lowers its typed source tree**
 (`Elab.elaborate`, on a parsed translation unit): the program is the
@@ -591,22 +590,22 @@ lowering of the tree that `Elab.typeTranslationUnit` gives, with its
 diagnostics, unless lowering failed, and then the diagnostics have an
 error. -/
 theorem Elab.elaborate_lower (opts : Options) (systemFiles : Std.HashSet String)
-    (tu : Syntax.TranslationUnit) :
-    (TypedSource.lower (Elab.typeTranslationUnit opts systemFiles tu).1 =
-        .ok (Elab.elaborate opts systemFiles tu).1 ∧
-      (Elab.elaborate opts systemFiles tu).2 = (Elab.typeTranslationUnit opts systemFiles tu).2) ∨
-    ∃ e, TypedSource.lower (Elab.typeTranslationUnit opts systemFiles tu).1 = .error e ∧
-      (Elab.elaborate opts systemFiles tu).2.any (·.severity == .error) = true :=
-  Elab.lowerOrReport_lower (Elab.elaborate_eq opts systemFiles tu).symm
+    (tu : Syntax.TranslationUnit) (src : Elab.DeclSource) :
+    (TypedSource.lower (Elab.typeTranslationUnit opts systemFiles tu src).1 =
+        .ok (Elab.elaborate opts systemFiles tu src).1 ∧
+      (Elab.elaborate opts systemFiles tu src).2 = (Elab.typeTranslationUnit opts systemFiles tu src).2) ∨
+    ∃ e, TypedSource.lower (Elab.typeTranslationUnit opts systemFiles tu src).1 = .error e ∧
+      (Elab.elaborate opts systemFiles tu src).2.any (·.severity == .error) = true :=
+  Elab.lowerOrReport_lower (Elab.elaborate_eq opts systemFiles tu src).symm
 
 /-- `Elab.elaborate_lower` for a result without an error. -/
 theorem Elab.elaborate_lower_ok {opts : Options} {systemFiles : Std.HashSet String}
-    {tu : Syntax.TranslationUnit}
-    (hds : (Elab.elaborate opts systemFiles tu).2.any (·.severity == .error) = false) :
-    TypedSource.lower (Elab.typeTranslationUnit opts systemFiles tu).1 =
-        .ok (Elab.elaborate opts systemFiles tu).1 ∧
-      (Elab.elaborate opts systemFiles tu).2 = (Elab.typeTranslationUnit opts systemFiles tu).2 :=
-  Elab.lowerOrReport_ok (Elab.elaborate_eq opts systemFiles tu).symm hds
+    {tu : Syntax.TranslationUnit} {src : Elab.DeclSource}
+    (hds : (Elab.elaborate opts systemFiles tu src).2.any (·.severity == .error) = false) :
+    TypedSource.lower (Elab.typeTranslationUnit opts systemFiles tu src).1 =
+        .ok (Elab.elaborate opts systemFiles tu src).1 ∧
+      (Elab.elaborate opts systemFiles tu src).2 = (Elab.typeTranslationUnit opts systemFiles tu src).2 :=
+  Elab.lowerOrReport_ok (Elab.elaborate_eq opts systemFiles tu src).symm hds
 
 /-- The diagnostic of `elaborateOpts` for options that select the external
 preprocessor. -/

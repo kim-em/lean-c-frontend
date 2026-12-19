@@ -265,11 +265,11 @@ def gen_typedef_exprs(n):
 
 def gen_late_definition(n):
     """A function declared, then n objects, then the function defined:
-    the identifiers' scopes are found from their offsets taken by
-    declaration (`Frontend.scopeTable`), the objects' a sorted run and the
-    function's after it, smaller. `Array.qsort` takes time quadratic in n
-    to sort that (issue #309: 0.08, 0.2 and 0.6 s elaborating at 16000,
-    32000 and 64000)."""
+    the identifiers' scopes were found from their offsets taken by
+    declaration (`Frontend.scopeTable`, before typing gave them, #305),
+    the objects' a sorted run and the function's after it, smaller.
+    `Array.qsort` took time quadratic in n to sort that (issue #309: 0.08,
+    0.2 and 0.6 s elaborating at 16000, 32000 and 64000)."""
     out = ["int f(void);"] + [f"int g{i};" for i in range(n)] + ["int f(void) { return 0; }"]
     return "\n".join(out) + "\n"
 

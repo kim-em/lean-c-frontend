@@ -858,8 +858,10 @@ Each `GlobalVar` records:
   file-scope declarations again. An implicit declaration of a function has
   neither: no declarator declares it, its binding is at file scope (as in
   GCC: later calls anywhere resolve to it), and its scope begins at the
-  call. Both are none, as `provenance` is, only in a program elaborated
-  from a syntax tree without its tokens (`Elab.elaborate`).
+  call. Typing gives both as it declares each declaration (*The typed
+  source tree*); they are none only in a program elaborated from a
+  syntax tree without its tokens (`Elab.elaborate` without a
+  `DeclSource`; *The typed source tree* lists what each caller gives).
   The object's `loc` is among them, and so is `outputLoc`,
   except for the one position that is not a declaration of the object: a
   thread-local object (or one with a `section`) first declared at block
@@ -879,9 +881,12 @@ object's type. C23's `auto` type inference is not supported.
 **Declaration provenance** (#194). Every `DeclLoc` of an object or a
 function has a `provenance` (`DeclProvenance`), which the frontend's entry
 points (`elaborate`, `elaborateBytes`, `elaborateFile`, `include_c`, and
-`lean-cfront --emit=json`) set from the preprocessor's record of the
-identifier's token; it is none only in a program elaborated from a syntax
-tree without its tokens (`Elab.elaborate`). It describes the identifier's
+`lean-cfront --emit=json`) have typing set from the preprocessor's record
+of the identifier's token as it declares it (*The typed source tree*); it
+is none only in a program elaborated from a syntax tree without its
+tokens or without the provenance (`Elab.elaborate` without a
+`DeclSource`, or with one whose `provenance?` is none), and in the
+outputs of `lean-cfront` that do not show it. It describes the identifier's
 *expansion site*: the identifier itself, or for one produced by macro
 replacement the outermost invocation that produced it. Its presumed file
 and line are those of `loc`. It records:
@@ -5079,6 +5084,45 @@ statement expressions are the AST's nodes, as written.
 
 `__extension__` is not a node: its expression is the operand's, with the
 operand's span.
+
+The declarations of objects and functions (`Ast.DeclLoc`, in each
+object's and function's `declLocs`, the shared ones' and the
+`sourceOnly` ones' included) are the AST's, with the fields each
+declaration's typing gives it where it declares it (#305, decision 71b):
+`scopeStart`, the position of the last token of the declarator, after
+which the scope begins (C11 6.2.1p7); at block scope `scopeEnd`, the
+position of the last token of the innermost block being typed, where it
+ends (6.2.1p4: a compound statement, function bodies and statement
+expressions' included, or a `for` statement, whose first clause is in
+it; the other selection and iteration statements and their
+sub-statements hold a declaration only inside one of these); and
+`provenance`, from the preprocessor's record of the identifier's token
+(*Declaration provenance*). An implicit declaration of a function (with
+`-fpermissive`) has neither position, though its identifier is bound at
+file scope from the call on (*Objects*); its provenance is that of the
+call's identifier. Typing reads the tokens the syntax tree was parsed
+from, and the preprocessor's record, from `Elab.DeclSource`, which
+`Frontend.declSource` makes; its `provenance?` decides the provenance
+alone, so the scopes need only the tokens. Which callers give what:
+
+- every entry point of the library (`elaborate`, `elaborateBytes`,
+  `typeSource`, `typeSourceBytes`, their `IO` and `With` forms,
+  `typePreprocessed`, `elaborateFile` and `typeFile`) and `include_c`
+  give both, so their declarations have scopes and provenance;
+- `lean-cfront` on one file gives the tokens for every output, and the
+  provenance only for the outputs that show it: `--emit=json`,
+  `--emit=typed-json` and their round trips (the others, which do not
+  print it, are spared the hashing); `--run` on several files elaborates
+  each with `elaborateFile`, so with both;
+- a caller of `Elab.typeFull`, `typeTranslationUnit`, `elaborateFull` or
+  `elaborate` gives what it passes: by default nothing, so neither scopes
+  nor provenance; `declSource toks origins (provenance := false)`, the
+  scopes without provenance.
+
+`lower` copies the
+declarations as they are, so the AST's are the tree's, and no pass after
+typing reads the tokens or the syntax tree again. The JSON encoding
+writes them as the AST's does (*JSON*, `declLoc`).
 
 ### Lowering
 

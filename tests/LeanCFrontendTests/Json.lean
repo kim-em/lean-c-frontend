@@ -817,17 +817,28 @@ def ast : List TestCase :=
           at_ "f" == some [(some (2, 12), none)] && at_ "k" == some [(some (5, 18), none)] &&
           at_ "h" == some [(none, none)] && at_ "h2" == some [(none, none)] &&
           encodeDecode q == some q),
-   check "reannotating against other tokens keeps a declaration whose identifier is at no token"
-     (match elaborate { Env.x86_64LinuxGlibc #[] with permissive := true } "int a[1];\n" "t.c" with
+   check "typing gives the scopes from the tokens it is given, and none without them (#305)"
+     (let src := "int a[1];\nint f(void) { static int s; return s + a[0]; }\n"
+      let (toks, _) := Syntax.lex Dialect.default "t.c" src
+      let (tu, _) := Syntax.parse Dialect.default toks
+      let scopes (p : Program) := p.globals.toList.map fun g =>
+        g.declLocs.toList.map fun d => (d.scopeStart.map fun p => (p.line, p.col), d.scopeEnd.map fun p => (p.line, p.col))
+      let without := (Elab.elaborate {} {} tu).1
+      let with_ := (Elab.elaborate {} {} tu (declSource toks none (provenance := false))).1
+      scopes without == [[(none, none)], [(none, none)]] &&
+        scopes with_ == [[(some (1, 8), none)], [(some (2, 26), some (2, 46))]]),
+   -- #305: a declaration in a statement expression in an old-style
+   -- parameter declaration, which the pass before typing gave none, has
+   -- the scope of its declarator and of the statement expression's block.
+   check "a declaration in an old-style parameter declaration's statement expression (#305)"
+     (match elaborate { Env.x86_64LinuxGlibc #[] with permissive := true }
+        "int f(a) int a[({ static int s; 1; })]; { return 0; }\n" "t.c" with
       | .error _ => false
       | .ok e =>
         let q := e.program
-        -- The identifier's offset, 4, is a space of `int  a[1];`.
-        let (toks, _) := Syntax.lex Dialect.default "t.c" "int  a[1];\n"
-        let (tu, _) := Syntax.parse Dialect.default toks
-        let scopes (p : Program) := p.globals.toList.map fun g =>
-          g.declLocs.toList.map fun d => (d.scopeStart, d.scopeEnd)
-        (scopes q).all (·.all (·.1.isSome)) && scopes (annotateScopes toks tu q) == scopes q),
+        let at_ := (q.globals.find? (·.name == "s")).map fun g => g.declLocs.toList.map fun d =>
+          (d.scopeStart.map fun p => (p.line, p.col), d.scopeEnd.map fun p => (p.line, p.col))
+        at_ == some [(some (1, 30), some (1, 36))] && encodeDecode q == some q),
    check "scope positions with line or column 0, or on an implicit declaration, are rejected (#117 review)"
      (match elaborate { Env.x86_64LinuxGlibc #[] with permissive := true }
         "int x;\nvoid f(void) { extern int x; g(); }\n" "t.c" with

@@ -164,8 +164,8 @@ without the built-in preprocessor's record (as the external route's). -/
 def markerProvenance (text n : String) : List (Option DeclProvenance) :=
   let (toks, _) := Syntax.lex Dialect.default "m.c" text
   let (tu, _) := Syntax.parse Dialect.default toks
-  let (p, _) := Elab.elaborate {} (Syntax.systemFiles toks) tu
-  (declsOf (annotateProvenance toks none p) n).toList.map (·.provenance)
+  let (p, _) := Elab.elaborate {} (Syntax.systemFiles toks) tu (declSource toks none)
+  (declsOf p n).toList.map (·.provenance)
 
 def markers : List TestCase :=
   let text := "# 1 \"m.c\"\n# 1 \"same.h\" 1 3\nint a;\n# 10 \"same.h\"\nint b;\n# 20 \"same.h\" 3\nint c;\n"
@@ -250,7 +250,54 @@ def bothRoutes : TestCase :=
         return some "the header's hash"
       return none }
 
+/-! ## Speculative typing -/
+
+/-- The digests computed while an initialiser is typed to find the length
+of an array of aggregates (`Elab.initArrayLength`), which then discards
+what it typed, are kept (#305 review): the file of the declaration in it
+is hashed once, though the initialiser is typed twice. The provenance
+function counts its hashes in the digests, under the source 1000 (each
+miss of the source 1 adds one). -/
+def speculativeDigests : TestCase :=
+  let src := "void f(void) { int x[][2] = { 1, ({ static int s; 2; }), 3 }; }\n"
+  let (toks, _) := Syntax.lex Dialect.default "t.c" src
+  let (tu, _) := Syntax.parse Dialect.default toks
+  let counting : Elab.ProvenanceOf := fun m _ =>
+    let m := if m.contains 1 then m else
+      let n := ((m.getD 1000 none).bind String.toNat?).getD 0
+      (m.insert 1 none).insert 1000 (some (toString (n + 1)))
+    ({ system := false, origin := .marker }, m)
+  let hashes (st : Elab.State) : Option String := st.declScopes.digests.getD 1000 none
+  let row : QualType := .ofType (.array (Elab.intType .int) (.fixed 2))
+  let init? : Option Syntax.Initializer := match (tu.decls[0]? : Option Syntax.ExternalDecl) with
+    | some (.func f) => match f.body with
+      | .compound _ items => match (items[0]? : Option Syntax.BlockItem) with
+        | some (.decl (.mk _ _ ds)) => match (ds[0]? : Option Syntax.InitDeclarator) with
+          | some (.mk _ _ _ _ _ i) => i
+          | none => none
+        | _ => none
+      | _ => none
+    | _ => none
+  let st : Elab.State :=
+    { Elab.initState {} {} with
+      declScopes := { source := { tokens := toks, provenance? := some counting } },
+      fn := some { name := "f", ret := Elab.intType .int, variadic := false, blocks := #[#[]],
+                   scopeIds := #[1], nextScope := 2, index := 0 } }
+  let run : Elab.ElabM (Option Nat × Option String) := do
+    let some init := init? | return (none, none)
+    Elab.withScope .block do
+      let n ← Elab.initArrayLength row init
+      let afterLength := hashes (← get)
+      let _ ← Elab.elabInitializer (.ofType (.array row (.fixed (n.getD 0)))) init
+      return (n, afterLength)
+  { name := "speculative typing keeps the digests it computed (#305 review)", run := pure <|
+      match run.run st with
+      | .ok (n, afterLength) s =>
+        if n == some 2 && afterLength == some "1" && hashes s == some "1" then none
+        else some s!"length {n}, hashes after it {afterLength}, at the end {hashes s}, init {init?.isSome}"
+      | .error _ s => some s!"typing failed: {s.diags.toList.map (·.render)}" }
+
 def suites : List (String × List TestCase) :=
-  [("declaration provenance", knownAnswers ++ builtIn ++ markers ++ jsonTests ++ [bothRoutes])]
+  [("declaration provenance", knownAnswers ++ builtIn ++ markers ++ jsonTests ++ [bothRoutes, speculativeDigests])]
 
 end LeanCFrontendTests.ProvenanceTests

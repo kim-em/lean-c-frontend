@@ -282,13 +282,13 @@ is the rest: an error from typing is returned as it is; otherwise
 `lower`, whose failure is the internal diagnostic `internal.lower` (a
 frontend bug) after the warnings, then `Check.checkWellTyped`, whose
 failure is `internal.check` as before; on success the program, with
-typing's warnings. Lowering reports no diagnostic of its own. The
-declarations' provenance and scopes (`Ast.DeclLoc.provenance`,
-`scopeStart`, `scopeEnd`) are typing's last step, on the tree
-(`annotateProvenanceTyped`, `annotateScopesTyped`, from the tokens and the
-syntax tree), and `lower` copies declaration locations as they are: so
-the program the theorems below speak of is the annotated one, the program
-an entry point returns. By
+typing's warnings. Lowering reports no diagnostic of its own. Typing
+gives each declaration its provenance and scope (`Ast.DeclLoc.provenance`,
+`scopeStart`, `scopeEnd`) as it declares it, from the tokens and the
+preprocessor's record (`Elab.DeclSource`, `Frontend.declSource`; docs/AST.md,
+*The typed source tree*), and `lower` copies declaration locations as
+they are: so the program the theorems below speak of is the program an
+entry point returns. By
 definition (`elaborate_eq`, `elaborateBytes_eq`, `elaborateIO_eq`,
 `elaborateBytesIO_eq`, `elaborateBytesWith_eq`, `elaboratePreprocessed_eq`)
 each `elaborate` form is `finishTyped` of its `typeSource` form, and the
@@ -324,7 +324,9 @@ environment's configuration, macros and `-include` files, on `source`)
 from `w` succeeded with a result `r`, the digests' action then gave
 `known`, ending in `w'`, and `t` is `typePreprocessed env.toOptions
 (displayName file) r.1.text r.1.provenance r.1.diagnostics known`, the
-pure typing of that run's output. `RecordedRun` adds, for the recording
+pure typing of that run's output (which gives the declarations their
+scopes and provenance from the tokens it lexes, and `known`:
+`declSource`, so `TypedRun` needs no other argument). `RecordedRun` adds, for the recording
 forms, the record they made, the run of `typeSourceBytesWith` through the
 disk host recording into it (`InternalCpp.ioHost`, as a `TypedRun`), the
 record read at the end, and the returned environment, `env` with the
@@ -418,7 +420,9 @@ adding that a lowering failure leaves an error among the diagnostics
 (typing's, or `internal.lower`); so for a result without an error,
 `elaborateFile_lower_ok` gives `lower t = .ok p`. `Elab.elaborate` and
 `Elab.elaborateFull` (on a parsed translation unit, typing then
-`Elab.lowerOrReport`) have the same statements in `Elab.elaborate_lower`,
+`Elab.lowerOrReport`) have the same statements, for every `Elab.DeclSource`
+the caller passes (the tokens and provenance typing gives the declarations
+from), in `Elab.elaborate_lower`,
 `Elab.elaborateFull_lower` and `Elab.lowerOrReport_lower`, and their
 error-free forms `Elab.elaborate_lower_ok`, `Elab.elaborateFull_lower_ok`
 and `Elab.lowerOrReport_ok`. Also `LeanCFrontend.parseFile`, `LeanCFrontend.preprocessFile`, and
