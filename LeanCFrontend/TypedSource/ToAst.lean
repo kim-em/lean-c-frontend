@@ -465,8 +465,9 @@ termination_by x => sizeOf x
 
 /-- The initialiser as written `i` of an object of type `t`, resolved
 (`TypedSource.Resolve`), each leaf lowered: the items of each list applied
-in order to the subobjects typing resolved them to, so that what a later
-item overrides is not lowered (C11 6.7.9p19). -/
+in order to the subobjects typing resolved them to (C11 6.7.9p19), but
+for those later ones override entirely (`InitItem.overridden`), which are
+not lowered, so that a value overridden costs nothing to lower. -/
 def Init.resolveAst (C : LowerCtx) (t : Ast.QualType) : Init → Resolved ALeaf
   | .none => .none
   | .empty k => .leaf (.empty k)
@@ -479,11 +480,13 @@ def Init.resolveAst (C : LowerCtx) (t : Ast.QualType) : Init → Resolved ALeaf
     let L := C.initCtx
     items.attach.foldl (init := L.empty t) fun tree ⟨it, h⟩ =>
       match it, h with
-      | .mk _ path init _, h =>
+      | .mk _ path init overridden, h =>
         have : sizeOf init < sizeOf items := by
           have := Array.sizeOf_lt_of_mem h
           simp only [InitItem.mk.sizeOf_spec] at this
           omega
+        -- (An item later ones override entirely is not lowered.)
+        if overridden then tree else
         match L.typeAt t path with
         | some st => tree.setAt L ALeaf.ops t path 0 (Init.resolveAst C st init)
         | none => tree

@@ -1136,6 +1136,47 @@ def staticOnePass : TestCase :=
         return some s!"{direct} of {lowered} initialisers lowered in one pass"
       return none }
 
+/-- The first item of each list marked overridden (`InitItem.overridden`). -/
+def markFirstOverridden : TypedSource.Init → TypedSource.Init
+  | .list items => .list (items.modify 0 fun (.mk ds p x _) => .mk ds p x true)
+  | i => i
+
+/-- `f` on the initialiser of each `initObject` among the statements of a
+block, one level deep. -/
+def changeInitObjects (f : TypedSource.Init → TypedSource.Init) : TypedSource.Stmt → TypedSource.Stmt
+  | .block sc ss => .block sc (ss.map fun
+      | .initObject n ty i => .initObject n ty (f i)
+      | s => s)
+  | s => s
+
+/-- Lowering leaves out an item marked overridden, automatic and static
+(so that one later items override costs nothing to lower, Codex review of
+30fab01b, 3): the items are marked so here, where they are not. -/
+def overriddenNotLowered : TestCase :=
+  { name := "lowering leaves out an item marked overridden",
+    run := pure <| Id.run do
+      let .ok t := typeSource env "int f(void) { int a[2] = { 7, 8 }; return a[1]; }\nint g[2] = { 7, 8 };\n"
+        | return some "does not type"
+      let p := t.program
+      let p := { p with
+        functions := p.functions.map fun fd =>
+          { fd with body := fd.body.map fun b => { b with body := changeInitObjects markFirstOverridden b.body } },
+        globalInits := p.globalInits.map (·.map fun oi => { oi with init := markFirstOverridden oi.init }) }
+      let .ok q := TypedSource.lower p | return some "does not lower"
+      let sevens (e : Ast.Expr) : Bool := Ast.foldE (fun b x => b || x.node matches .intConst 7) (fun b _ => b) false e
+      let some fb := (q.functions.find? (·.name == "f")).bind (·.body) | return some "no body of f"
+      let stores : Array Ast.InitStep := match fb.body with
+        | .block _ ss => ss.foldl (fun acc s => match s with | .init _ steps => acc ++ steps | _ => acc) #[]
+        | _ => #[]
+      if stores.isEmpty then return some "no init statement"
+      if stores.any fun | .store _ v => sevens v | _ => false then return some "the automatic item is lowered"
+      match q.globals.find? (·.name == "g") with
+      | some { init := some gi, .. } =>
+        match gi.typed with
+        | .array #[.zero, .scalar _] => return none
+        | _ => return some "the static item is lowered"
+      | _ => return some "no initialiser of g" }
+
 /-- An object of the tree with an `init` (as the AST has) is refused by the
 decoder, and by lowering, which would otherwise replace it. -/
 def treeGlobalInitNull : TestCase :=
@@ -1422,7 +1463,7 @@ example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts
 
 def suites : List (String × List TestCase) :=
   [("typed source tree", [parens, spans, sizeofOperands, constructs, typedefNames, roundTrip, ownFormat,
-      lowers, noLoweringDiagnostics, staticOnePass, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
+      lowers, noLoweringDiagnostics, staticOnePass, overriddenNotLowered, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
       traversals, atomicSourceOperands, rmwOrderTmp, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicAccesses, atomicBuiltins,
       sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce, declarations, sharedDeclarations, droppedScopes,
       localsChecked, staticRangeBounds, treeGlobalInitNull, staticPointerRequired, initObjectTempsRefused,

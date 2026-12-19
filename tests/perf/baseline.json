@@ -411,6 +411,17 @@
     "nested-subscripts [json]": {
       "serialise": 5.486722141601915
     },
+    "overridden-compound": {
+      "check": 0.1163732371182892,
+      "elaborate": 1.6679527352539238,
+      "lex": 0.5255028091050896,
+      "parse": 0.5559474345347377,
+      "preprocess": 0.8661526711526053,
+      "serialise": 0.0025085263559868846
+    },
+    "overridden-compound [json]": {
+      "serialise": 0.11883831339898283
+    },
     "pointer-arrays": {
       "check": 0.3011235779472434,
       "elaborate": 0.8715542567820979,
@@ -1244,6 +1255,17 @@
         "parse": 2.564960085151676,
         "preprocess": 3.736455561468866,
         "serialise": 0.023956004967181123
+      },
+      "overridden-compound": {
+        "check": 0.1163732371182892,
+        "elaborate": 1.6679527352539238,
+        "lex": 0.5255028091050896,
+        "parse": 0.5559474345347377,
+        "preprocess": 0.8661526711526053,
+        "serialise": 0.0025085263559868846
+      },
+      "overridden-compound [json]": {
+        "serialise": 0.11883831339898283
       },
       "qualified-array-typedefs": {
         "check": 7.461474428343653,

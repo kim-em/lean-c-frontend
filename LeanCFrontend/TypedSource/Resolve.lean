@@ -235,21 +235,24 @@ termination_by path.size - d
 /-- The initialiser `i` as written of an object (or subobject, `t`) with
 static storage, resolved, or why its items do not name subobjects of it
 (`InitCtx.pathType`): what lowering checks of a static initialiser, which
-typing builds. At the outermost list of an object whose structure ends
-with a flexible array member (its index, `flex`), empty braces for the
-member give it no elements, and override nothing, as typing resolves them
-(`Elab.placeItem`). -/
+typing builds. An item later ones override entirely
+(`InitItem.overridden`) is left out. At the outermost list of an object
+whose structure ends with a flexible array member (its index, `flex`),
+empty braces for the member give it no elements, and override nothing, as
+typing resolves them (`Elab.placeItem`). -/
 def Init.resolveStatic (L : InitCtx) (t : QualType) (flex : Option Nat) :
     Init → Except String (Resolved Init)
   | .none => pure .none
   | .list items =>
     items.attach.foldlM (init := L.empty t) fun tree ⟨it, h⟩ =>
       match it, h with
-      | .mk _ path init _, h => do
+      | .mk _ path init overridden, h => do
         have : sizeOf init < sizeOf items := by
           have := Array.sizeOf_lt_of_mem h
           simp only [InitItem.mk.sizeOf_spec] at this
           omega
+        -- (An item later ones override entirely is left out.)
+        if overridden then return tree
         let st ← L.pathType t path
         let skip : Bool := match init, flex with
           | .empty _, some m => path.size == 1 && path[0]!.1 == m
