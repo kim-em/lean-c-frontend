@@ -1174,8 +1174,8 @@ inexact; initially none) and the set of unknown ones.
   and complex addition and subtraction, and multiplication and division by
   a real value, which are those operations on the parts) rounds in the
   mode, through `lean-hardware-float`'s operations with a rounding mode
-  (`X86Float.F32/F64.addWith` and the others, and `AArch64Float`'s with the
-  environment's `rmode`; for binary128 and the integers outside the 64-bit
+  (`X86Float.F32/F64.addWith` and the others, and `AArch64Float`'s, in the
+  mode of an FPCR whose only non-zero field is the rounding mode; for binary128 and the integers outside the 64-bit
   range, which GCC converts in its run-time library, the reference
   operations `IEEEFloat.Ref` at the policy of `long double` arithmetic;
   for x87 extended, the x87 instructions with the rounding control set to
