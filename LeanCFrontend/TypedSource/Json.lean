@@ -259,11 +259,15 @@ partial def wAtomic (a : AtomicLowering) : EncM Unit := do
   close
 
 /-- An initialiser as written (`Init`): a list's items with their
-designators, paths and initialisers, `overridden` written only when true,
-a folded scalar's pointer constant omitted when absent. -/
+designators, paths and initialisers, `overridden` and `noop` each
+written only when true (`ItemUse`), a folded scalar's pointer constant
+omitted when absent. -/
 partial def wInit : Init → EncM Unit
   | .none => kindOnly "none"
-  | .empty k => do kindObj "empty"; key "key"; wNat k; close
+  | .empty k l sp => do kindObj "empty"; key "key"; wNat k; key "loc"; wPos l; key "span"; wSpan sp; close
+  | .compound t l sp i => do
+    kindObj "compound"; key "type"; typeRef t; key "loc"; wPos l; key "span"; wSpan sp
+    key "init"; wInit i; close
   | .expr e k => do kindObj "expr"; key "e"; wExpr e; key "key"; wNat k; close
   | .scalar e v p k => do
     kindObj "scalar"; key "e"; wExpr e; key "value"; Ast.JsonCodec.wExpr v
@@ -272,8 +276,8 @@ partial def wInit : Init → EncM Unit
   | .rangeValue t e k => do kindObj "rangeValue"; key "temp"; wDecl t; key "e"; wExpr e; key "key"; wNat k; close
   | .steps ss => do kindObj "steps"; key "steps"; wArr ss wInitStep; close
   | .string us k => do kindObj "string"; key "units"; wUnits us; key "key"; wNat k; close
-  | .list items => do
-    kindObj "list"; key "items"
+  | .list items l sp => do
+    kindObj "list"; key "loc"; wPos l; key "span"; wSpan sp; key "items"
     wArr items fun (.mk ds p x o) => do
       openObj "designators"
       wArr ds fun
@@ -284,7 +288,10 @@ partial def wInit : Init → EncM Unit
           key "hiValue"; wNat b; close
       key "path"; wArr p fun (lo, hi) => do openObj "lo"; wNat lo; key "hi"; wNat hi; close
       key "init"; wInit x
-      if o then key "overridden"; wBool true
+      match o with
+      | .live => pure ()
+      | .overridden => key "overridden"; wBool true
+      | .noop => key "noop"; wBool true
       close
     close
 
@@ -825,7 +832,14 @@ partial def decInit (j : Json) : DecM Init := do
   let w := "an initialiser"
   match ← kindOf j w with
   | "none" => let _ ← fields j w #["kind"]; return .none
-  | "empty" => let fs ← fields j w #["kind", "key"]; return .empty (← fld fs "key" decNat)
+  | "empty" =>
+    let fs ← fields j w #["kind", "key", "loc", "span"]
+    return .empty (← fld fs "key" decNat) (← fld fs "loc" decPos) (← fld fs "span" decSpan)
+  | "compound" =>
+    let fs ← fields j w #["kind", "type", "loc", "span", "init"]
+    let i ← fld fs "init" decInit
+    if !(i matches .list ..) then within ".init" (fail "a compound literal as an initialiser whose initialiser is not a list")
+    return .compound (← fld fs "type" decTypeRef) (← fld fs "loc" decPos) (← fld fs "span" decSpan) i
   | "expr" =>
     let fs ← fields j w #["kind", "e", "key"]
     return .expr (← fld fs "e" decExpr) (← fld fs "key" decNat)
@@ -849,7 +863,7 @@ partial def decInit (j : Json) : DecM Init := do
     let fs ← fields j w #["kind", "units", "key"]
     return .string (← fld fs "units" (decArrayOf decNat)) (← fld fs "key" decNat)
   | "list" =>
-    let fs ← fields j w #["kind", "items"]
+    let fs ← fields j w #["kind", "loc", "span", "items"]
     let desig (j : Json) : DecM Designator := do
       let w := "a designator"
       match ← kindOf j w with
@@ -873,15 +887,20 @@ partial def decInit (j : Json) : DecM Init := do
       if hi < lo then fail "an empty range in an item's path"
       return (lo, hi)
     let item (j : Json) : DecM InitItem := do
-      let fs ← fieldsOpt j "an initialiser list's item" #["designators", "path", "init"] #["overridden"]
+      let fs ← fieldsOpt j "an initialiser list's item" #["designators", "path", "init"] #["overridden", "noop"]
       let o ← fldD fs "overridden" false fun v => do
         if !(← decBool v) then fail "overridden is omitted when false"
         return true
+      let n ← fldD fs "noop" false fun v => do
+        if !(← decBool v) then fail "noop is omitted when false"
+        return true
+      if o && n then fail "an item both overridden and noop"
+      let u : ItemUse := if o then .overridden else if n then .noop else .live
       return .mk (← fld fs "designators" (decArrayOf desig)) (← fld fs "path" (decArrayOf step))
-        (← fld fs "init" decInit) o
+        (← fld fs "init" decInit) u
     let items ← fld fs "items" (decArrayOf item)
     if items.isEmpty then within ".items" (fail "an initialiser list without items (empty braces are \"empty\")")
-    return .list items
+    return .list items (← fld fs "loc" decPos) (← fld fs "span" decSpan)
   | k => within ".kind" (fail s!"unknown initialiser kind \"{k}\"")
 
 partial def decInitStep (j : Json) : DecM InitStep := do

@@ -119,6 +119,17 @@ inductive PtrConst where
   | label (fn label : String)
   deriving Repr, Inhabited, BEq
 
+/-- What lowering makes of an item of a braced list (`InitItem.use`): it
+lowers it (`live`), or leaves it out, as later items override every part
+of it (`overridden`, C11 6.7.9p19), or as it initialises nothing and
+overrides nothing (`noop`: empty braces for a flexible array member of
+an object with static storage, which GCC ignores). -/
+inductive ItemUse where
+  | live
+  | overridden
+  | noop
+  deriving Repr, BEq, DecidableEq, Inhabited
+
 mutual
 
 /-- A typed expression: its node, type, value category and position (as
@@ -392,8 +403,9 @@ gave the same subobject, and so never evaluates an overridden one. -/
 inductive Init where
   /-- No initialiser: zero (a block-scope `static` object without one). -/
   | none
-  /-- Empty braces (C23 6.7.10p11): zero, at their place in the list. -/
-  | empty (key : Nat)
+  /-- Empty braces (C23 6.7.10p11): zero, at their place in the list; the
+  position and span of the braces. -/
+  | empty (key : Nat) (loc : SrcPos) (span : Span)
   /-- A scalar, or a whole structure or union: the value, converted to the
   subobject's unqualified type. -/
   | expr (e : Expr) (key : Nat)
@@ -420,8 +432,15 @@ inductive Init where
   | string (units : Array Nat) (key : Nat)
   /-- A braced list (`{ ... }`, not empty) for an aggregate, or for a
   scalar or a character array from a string literal in braces: its items in
-  list order. -/
-  | list (items : Array InitItem)
+  list order, and the position and span of the braces. -/
+  | list (items : Array InitItem) (loc : SrcPos) (span : Span)
+  /-- A compound literal of the object's type as its initialiser
+  (`T s = (T){ .x = 1 };`), which GCC takes as the literal's braced list,
+  an extension: the literal's type name (`type`, the typedef names in it
+  kept, `QualType.written`), its position and span, and the list as an
+  initialiser of the object (`init`), which lowering lowers as if it were
+  written alone. -/
+  | compound (type : QualType) (loc : SrcPos) (span : Span) (init : Init)
   /-- Steps already made, which lowering keeps, in order: the initialiser
   of a compound literal of an AST expression that typing reads back
   (`Expr.ofAst`, a named constant's value). -/
@@ -434,10 +453,10 @@ subobject typing resolved it to (`path`: from the list's object, a step
 `(lo, hi)` naming the elements `lo` to `hi` of an array, or the member `lo`
 of a structure or union, `lo = hi`; deeper than the designators where
 braces are elided, 6.7.9p20, and anonymous members are crossed), its
-initialiser, and whether later items override every part of it
-(`overridden`, 6.7.9p19), so that nothing of it is lowered. -/
+initialiser, and whether lowering lowers it (`use`), so that nothing of an
+item left out is lowered. -/
 inductive InitItem where
-  | mk (designators : Array Designator) (path : Array (Nat × Nat)) (init : Init) (overridden : Bool)
+  | mk (designators : Array Designator) (path : Array (Nat × Nat)) (init : Init) (use : ItemUse)
   deriving Repr, BEq
 
 /-- As `Ast.InitStep`. -/
@@ -538,7 +557,9 @@ instance : Inhabited AtomicLowering := ⟨.native default⟩
 def InitItem.designators : InitItem → Array Designator | .mk ds _ _ _ => ds
 def InitItem.path : InitItem → Array (Nat × Nat) | .mk _ p _ _ => p
 def InitItem.init : InitItem → Init | .mk _ _ i _ => i
-def InitItem.overridden : InitItem → Bool | .mk _ _ _ o => o
+def InitItem.use : InitItem → ItemUse | .mk _ _ _ u => u
+/-- Whether lowering leaves the item out (`ItemUse`). -/
+def InitItem.leftOut (it : InitItem) : Bool := it.use != .live
 
 /-- Whether an initialiser is `none` (not explicitly initialised). -/
 def Init.isNone : Init → Bool
@@ -547,14 +568,15 @@ def Init.isNone : Init → Bool
 
 /-- `i` with `f` applied to each of its expressions (`g` to its steps,
 `v` to each folded value and pointer constant, `d` to each range
-temporary's declaration), those of its designators and of the items later
-ones override included; with `live`, only those lowering lowers, the
-designators and the overridden items being kept as they are. -/
+temporary's declaration, `q` to a compound literal's type), those of its
+designators and of the items lowering leaves out included; with `live`,
+only those lowering lowers, the designators and the items left out being
+kept as they are. -/
 partial def Init.mapM {m : Type → Type} [Monad m] (f : Expr → m Expr) (g : InitStep → m InitStep)
     (v : Ast.Expr → Option PtrConst → m (Ast.Expr × Option PtrConst) := fun x p => pure (x, p))
-    (d : LocalDecl → LocalDecl := id) (live : Bool := false) : Init → m Init
+    (d : LocalDecl → LocalDecl := id) (live : Bool := false) (q : QualType → QualType := id) : Init → m Init
   | .none => pure .none
-  | .empty k => pure (.empty k)
+  | .empty k l s => pure (.empty k l s)
   | .expr e k => return .expr (← f e) k
   | .scalar e x p k => do
     let e ← f e
@@ -563,26 +585,36 @@ partial def Init.mapM {m : Type → Type} [Monad m] (f : Expr → m Expr) (g : I
   | .rangeValue t e k => return .rangeValue (d t) (← f e) k
   | .string us k => pure (.string us k)
   | .steps ss => return .steps (← ss.mapM g)
-  | .list items => return .list (← items.mapM fun it@(.mk ds p i o) => do
+  | .list items l s => return .list (← items.mapM fun it@(.mk ds p i o) => do
       if live then
-        if o then return it
-        return .mk ds p (← Init.mapM f g v d live i) o
+        if o != .live then return it
+        return .mk ds p (← Init.mapM f g v d live q i) o
       let ds ← ds.mapM fun
         | .member n l => pure (.member n l)
         | .index e k => return .index (← f e) k
         | .range lo hi a b => return .range (← f lo) (← f hi) a b
-      return .mk ds p (← Init.mapM f g v d live i) o)
+      return .mk ds p (← Init.mapM f g v d live q i) o) l s
+  | .compound t l s i => return .compound (q t) l s (← Init.mapM f g v d live q i)
+
+/-- `i` with the position and span of its braces `loc` and `span`, if it
+is a braced list or empty braces: those of a compound literal's list,
+which typing types as the literal's (`Init.compound`). -/
+def Init.atBraces (loc : SrcPos) (span : Span) : Init → Init
+  | .list items _ _ => .list items loc span
+  | .empty k _ _ => .empty k loc span
+  | i => i
 
 /-- `Init.mapM` in `Id`. -/
 @[inline] def Init.map (f : Expr → Expr) (g : InitStep → InitStep)
     (v : Ast.Expr → Option PtrConst → Ast.Expr × Option PtrConst := fun x p => (x, p))
-    (d : LocalDecl → LocalDecl := id) (live : Bool := false) (i : Init) : Init :=
-  Id.run (i.mapM (pure ∘ f) (pure ∘ g) (fun x p => pure (v x p)) d live)
+    (d : LocalDecl → LocalDecl := id) (live : Bool := false) (q : QualType → QualType := id) (i : Init) : Init :=
+  Id.run (i.mapM (pure ∘ f) (pure ∘ g) (fun x p => pure (v x p)) d live q)
 
 /-- Fold `f` over the leaves of `i` that lowering lowers (not those of
-the items later ones override entirely), in list order. -/
+the items it leaves out), in list order. -/
 partial def Init.foldLive {σ : Type} (f : σ → Init → σ) (acc : σ) : Init → σ
-  | .list items => items.foldl (fun acc it => if it.overridden then acc else Init.foldLive f acc it.init) acc
+  | .list items _ _ => items.foldl (fun acc it => if it.leftOut then acc else Init.foldLive f acc it.init) acc
+  | .compound _ _ _ i => Init.foldLive f acc i
   | i => f acc i
 
 /-- Whether a statement is a `vlaBound` (which lowering makes a

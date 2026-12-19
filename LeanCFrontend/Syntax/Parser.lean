@@ -993,8 +993,10 @@ partial def postfixOps (e0 : Expr) (h0 : Nat) : P Expr := do
 postfix operators applied to it. `h` is the relative height of the type
 name. -/
 partial def compoundLitOps (l : Loc) (ty : TypeName) (h : Nat) : P Expr := do
+  let b ← loc
   let (init, hi) ← measured initList
-  postfixOps (.compoundLit (← fin l) ty init) (max h hi + 1)
+  let b ← fin b
+  postfixOps (.compoundLit (← fin l) ty init b) (max h hi + 1)
 
 /-- A postfix expression. A parenthesised type name here starts a compound
 literal (for example the operand of prefix `++`); a cast is not a postfix

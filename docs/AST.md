@@ -5052,7 +5052,8 @@ constructors, with the same fields and meaning, and in addition:
   with an initialiser, with the initialiser as written (`Init`), from
   which lowering makes the steps. `Init` is the initialiser as written,
   the same for an object with static storage (below): `none` (not
-  explicitly initialised), `empty key` (empty braces), `expr e key` (a
+  explicitly initialised), `empty key loc span` (empty braces, with
+  their position and span), `expr e key` (a
   value converted to the subobject's unqualified type), `scalar e value
   pointer key` (the same, folded: only in a static initialiser, below),
   `rangeValue temp e key` (the value of a GNU range designator that has
@@ -5060,10 +5061,15 @@ constructors, with the same fields and meaning, and in addition:
   from the temporary `temp`, an automatic object of the function: at the
   first piece of the range in layout order that later designators leave,
   the other pieces reading `temp`, so that `e` is stored once), `string
-  units key`, `list items` (a braced list, or a scalar's or string
-  literal's braces) and `steps` (steps already made, which lowering keeps
-  in order: the compound literal of an AST expression typing reads back,
-  `Expr.ofAst`). Each item of a list (`InitItem`, in list order) has its
+  units key`, `list items loc span` (a braced list, or a scalar's or
+  string literal's braces, with the position and span of its braces),
+  `compound type loc span init` (a compound literal of the object's type
+  as its initialiser, `T s = (T){ .x = 1 };`, which GCC takes as the
+  literal's list, an extension: the literal's type name as written, with
+  its typedef names, its position and span, and its list, `init`, which
+  lowering lowers as if written alone) and `steps` (steps already made,
+  which lowering keeps in order: the compound literal of an AST
+  expression typing reads back, `Expr.ofAst`). Each item of a list (`InitItem`, in list order) has its
   `designators` as written (`member name loc`; `index e value` and `range
   lo hi loValue hiValue`, each index typed, with the value typing folded
   it to), the subobject typing resolved it to (`path`, from the list's
@@ -5071,13 +5077,17 @@ constructors, with the same fields and meaning, and in addition:
   the member `lo` of a structure or union; brace elision makes it longer
   than the designators, and an item without designators has the path of
   the subobject after the previous one, C11 6.7.9p17), its initialiser,
-  and `overridden`, when later items override all of what it initialises
+  and what lowering makes of it (`use`, `ItemUse`): `live`, lowered;
+  `overridden`, when later items override all of what it initialises
   (6.7.9p19; the diagnostics, the `init.override` warning among them, are
-  typing's). Each explicit initialiser's `key` is its position in the
+  typing's); or `noop`, when it initialises and overrides nothing (empty
+  braces for the whole of a flexible array member of an object with
+  static storage, which GCC ignores). Lowering lowers nothing of an item
+  that is not `live`. Each explicit initialiser's `key` is its position in the
   initialiser list (increasing in list order). Lowering resolves the
   initialiser (`TypedSource/Resolve.lean`): it applies the items of each
   list in order, each replacing what earlier ones gave the parts it
-  initialises (as typing did, `overridden` aside), so that it lowers no
+  initialises (as typing did, the items not `live` aside), so that it lowers no
   expression of an initialiser a later one overrides, and makes the steps
   of what is left, a designator-free sequence in layout order with
   explicit zero fills (`Resolved.toSteps`), in list order (`initSteps`;
@@ -5146,8 +5156,10 @@ object's `Ast.GlobalInit` from the tree (`TypedSource/StaticData.lean`,
 `StaticObjInit.lower`), evaluating nothing. It resolves the initialiser
 as for an automatic object (`Init.resolveStatic`: the items applied in
 order, each path naming a subobject of the object, with the flexible
-array member given its `flexCount` elements; empty braces for the whole
-member give it none, and override nothing, as typing resolves them) into
+array member given as many elements as typing allowed, `maxInitElements`,
+so that an item replays as typing placed it, whatever extent later
+items give the member; empty braces for the whole member give it none,
+and override nothing, as typing resolves them) into
 the typed initialiser `TypedSource.StaticInit`, which follows the object's
 type (`zero`, `scalar e value pointer`, `string`, `array` of disjoint
 index ranges `(lo, hi, init)` in increasing order, `struct`, `union`),
@@ -5163,7 +5175,15 @@ bit-field's value an integer constant, and a pointer constant for every
 scalar whose value is not an arithmetic constant), and refuses any other
 (a `LowerError`), as it does an object of the tree with an `init`. A
 `constexpr` object's value, which typing reads, is `StaticInit.dense` of
-its typed initialiser too (`Elab.staticTyped`).
+its typed initialiser too (`Elab.staticTyped`). The layout uses the
+member's `flexCount` elements. When no part of the object is initialised
+twice by the items lowering lowers (the common case: typing marks the
+items later ones override entirely), lowering makes `typed` and `flat`
+in one pass over the items instead, in list order, placing each leaf
+straight at its subobject (`Init.lowerDirect`); the result is the same
+(the tests compare the two), and a part initialised twice (a GNU range a
+later designator splits, a string literal into which one designates, a
+union whose member changes) makes it resolve the initialiser.
 
 Typedef names are kept as the AST keeps them (`QualType.written`,
 *Typedef names*). Compound assignments, increments and decrements and
@@ -5461,11 +5481,13 @@ which `tests/json/run.sh` checks is up to date):
   absent: `kind` `int` with `value`, `addr` with `symbol` and `offset`,
   or `labelAddr` with `function` and `label`, as the data items) and
   `key`; `rangeValue` with `temp`, `e` and `key`; `string` with `units`
-  and `key`; `list` with `items`, not empty, each with `designators`
+  and `key`; `list` with `loc`, `span` and `items`, not empty, each with `designators`
   (each `kind` `member` with `name` and `loc`, `index` with `e` and
   `value`, or `range` with `lo`, `hi`, `loValue` and `hiValue`, not
   below `loValue`), `path` (each step with `lo` and `hi`, not below
-  `lo`), `init` and, only when true, `overridden`), and the statement
+  `lo`), `init` and, only when true, `overridden` or `noop`, never both;
+  `empty` also has `loc` and `span`, after `key`; `compound` has `type`,
+  `loc`, `span` and `init`, a `list`), and the statement
   `initObject` has `name`, `type` and `init` (and `steps`, with `steps`, for steps already made: `Init.steps`, a
   compound literal of an AST expression that typing reads back,
   `Expr.ofAst`, which lowering keeps in order);

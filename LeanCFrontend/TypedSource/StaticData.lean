@@ -494,7 +494,7 @@ where
 
 An initialiser none of whose parts a later item overrides in part (the
 common case: typing marks the items later ones override entirely,
-`InitItem.overridden`, which are left out) is lowered in one pass over its
+`InitItem.leftOut`, which are left out) is lowered in one pass over its
 items, in list order: each live item's leaves are placed at the
 subobject its path names, straight into the typed form
 (`Ast.StaticInit`, with every element) and the bytes (`flattenInto`), as
@@ -508,7 +508,7 @@ the initialiser. -/
 /-- The resolved leaf (`StaticInit`) of a leaf of an initialiser as
 written: empty braces, a folded scalar or a string literal. -/
 def Init.staticLeaf? : Init → Option StaticInit
-  | .none | .empty _ => some .zero
+  | .none | .empty .. => some .zero
   | .scalar e v p _ => some (.scalar e v p)
   | .string us _ => some (.string us)
   | _ => Option.none
@@ -530,7 +530,7 @@ union at offset `off`, not yet initialised (`StaticInit.check.member`,
 def directBitField (s : StaticCtx) (bf : Ast.BitFieldLayout) (off : Nat) (init : Init) (st : FlatState) :
     Option (Ast.StaticInit × FlatState) :=
   match init with
-  | .none | .empty _ => some (.zero, st)
+  | .none | .empty .. => some (.zero, st)
   | .scalar _ v p _ =>
     match bitFieldValue v p, bitFieldAddr s bf v p with
     | some y, _ => some (.scalar v, flattenInto.writeBits st (off + bf.unitOffset) bf.bitPos bf.width (toBits bf.width y))
@@ -596,7 +596,9 @@ def directPlace (s : StaticCtx) (t : QualType) (off : Nat) (out : Ast.StaticInit
     | _ => none
   else
     match out, init with
-    | .zero, .list items => directItems s t off none (s.emptyDense t) items st
+    | .zero, .list items _ _ => directItems s t off none (s.emptyDense t) items st
+    -- (A compound literal as the initialiser: its list.)
+    | .zero, .compound _ _ _ i => directPlace s t off .zero path d i st
     -- (A scalar, the common case, as `StaticInit.check`, `dense` and
     -- `flattenInto` take it.)
     | .zero, .scalar _ v p _ =>
@@ -619,13 +621,13 @@ def directItems (s : StaticCtx) (t : QualType) (off : Nat) (flex : Option Nat) (
     (items : Array InitItem) (st : FlatState) : Option (Ast.StaticInit × FlatState) :=
   items.attach.foldlM (init := (out, st)) fun (out, st) ⟨it, h⟩ =>
     match it, h with
-    | .mk _ path init overridden, h =>
+    | .mk _ path init use, h =>
       have : sizeOf init < sizeOf items := by
         have := Array.sizeOf_lt_of_mem h
         simp only [InitItem.mk.sizeOf_spec] at this
         omega
-      let skip : Bool := overridden || match init, flex with
-        | .empty _, some m => path.size == 1 && path[0]!.1 == m
+      let skip : Bool := use != .live || match init, flex with
+        | .empty .., some m => path.size == 1 && path[0]!.1 == m
         | _, _ => false
       if skip then some (out, st) else directPlace s t off out path 0 init st
 termination_by (sizeOf items, 0)
@@ -637,7 +639,8 @@ initialised twice. -/
 def Init.lowerDirect (s : StaticCtx) (t : QualType) (flex : Option Nat) (init : Init) :
     Option (Ast.StaticInit × FlatState) :=
   match init with
-  | .list items => directItems s t 0 flex (s.emptyDense t) items {}
+  | .list items _ _ => directItems s t 0 flex (s.emptyDense t) items {}
+  | .compound _ _ _ i => Init.lowerDirect s t flex i
   | i => directPlace s t 0 .zero #[] 0 i {}
 
 /-- The `Ast.GlobalInit` of an object of type `t` with the initialiser

@@ -466,27 +466,29 @@ termination_by x => sizeOf x
 /-- The initialiser as written `i` of an object of type `t`, resolved
 (`TypedSource.Resolve`), each leaf lowered: the items of each list applied
 in order to the subobjects typing resolved them to (C11 6.7.9p19), but
-for those later ones override entirely (`InitItem.overridden`), which are
-not lowered, so that a value overridden costs nothing to lower. -/
+for those lowering leaves out (`InitItem.leftOut`), which are not
+lowered, so that a value overridden costs nothing to lower; a compound
+literal as the initialiser is its list. -/
 def Init.resolveAst (C : LowerCtx) (t : Ast.QualType) : Init → Resolved ALeaf
   | .none => .none
-  | .empty k => .leaf (.empty k)
+  | .empty k .. => .leaf (.empty k)
   | .expr e k => .leaf (.store (e.toAst C) k)
   | .scalar e _ _ k => .leaf (.store (e.toAst C) k)
   | .rangeValue tmp e k => .leaf (.range tmp.name e.ty.unqual e.loc (e.toAst C) k)
   | .string us k => .leaf (.string us k)
   | .steps ss => .leaf (.steps (ss.attach.map fun ⟨x, _⟩ => x.toAst C))
-  | .list items =>
+  | .compound _ _ _ i => Init.resolveAst C t i
+  | .list items _ _ =>
     let L := C.initCtx
     items.attach.foldl (init := L.empty t) fun tree ⟨it, h⟩ =>
       match it, h with
-      | .mk _ path init overridden, h =>
+      | .mk _ path init use, h =>
         have : sizeOf init < sizeOf items := by
           have := Array.sizeOf_lt_of_mem h
           simp only [InitItem.mk.sizeOf_spec] at this
           omega
-        -- (An item later ones override entirely is not lowered.)
-        if overridden then tree else
+        -- (An item lowering leaves out is not lowered.)
+        if use != .live then tree else
         match L.typeAt t path with
         | some st => tree.setAt L ALeaf.ops t path 0 (Init.resolveAst C st init)
         | none => tree

@@ -118,8 +118,9 @@ partial def initSideEffects : TypedSource.Init → Bool
   | .expr e _ | .scalar e _ _ _ => hasSideEffects e
   | .rangeValue .. => true
   | .steps ss => ss.any fun | .store _ v => hasSideEffects v | _ => false
-  | .list items => items.any fun it => !it.overridden && initSideEffects it.init
-  | .none | .empty _ | .string .. => false
+  | .list items _ _ => items.any fun it => !it.leftOut && initSideEffects it.init
+  | .compound _ _ _ i => initSideEffects i
+  | .none | .empty .. | .string .. => false
 
 /-- The side effects of designating the lvalue `x` without accessing it:
 those of its subexpressions, not a volatile access of `x` itself. -/
@@ -1648,7 +1649,8 @@ partial def withValues (k0 : Nat) (vals : Array TypedSource.Init) :
   | i@(.expr _ k) => match vals.getD (k - k0) .none with
     | x@(.scalar ..) => x
     | _ => i
-  | .list items => .list (items.map fun (.mk ds p x o) => .mk ds p (withValues k0 vals x) o)
+  | .list items l sp => .list (items.map fun (.mk ds p x o) => .mk ds p (withValues k0 vals x) o) l sp
+  | .compound ty l sp i => .compound ty l sp (withValues k0 vals i)
   | i => i
 
 /-- The type and bit-field layout of the subobject at `path` of an object
@@ -1671,10 +1673,11 @@ whose items are in order, `InitMarks.ordered`). -/
 partial def staticFoldWritten (s : State) (t : QualType) (bf? : Option Ast.BitFieldLayout) :
     TypedSource.Init → StaticM TypedSource.Init
   | .expr e k => staticScalarInit s t bf? e k
-  | .list items => return .list (← items.mapM fun it@(.mk ds p x o) =>
+  | .list items l sp => return .list (← items.mapM fun it@(.mk ds p x o) =>
       match leafAt s t p with
       | some (st, bf) => return .mk ds p (← staticFoldWritten s st bf x) o
-      | none => return it)
+      | none => return it) l sp
+  | .compound ty l sp i => return .compound ty l sp (← staticFoldWritten s t bf? i)
   -- (A GNU range's value read from a temporary, or steps: not these.)
   | .rangeValue .. | .steps _ => throw (default, foldWrittenFallback, "")
   | i => return i

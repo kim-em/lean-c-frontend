@@ -144,7 +144,7 @@ partial def atomic (m : IdMap) (a : AtomicLowering) : AtomicLowering :=
 
 -- (A folded value, an AST expression, is kept as typing folded it, as the
 -- objects' `Ast.GlobalVar`s are.)
-partial def init (m : IdMap) (i : Init) : Init := i.map m.expr m.step (d := m.localDecl)
+partial def init (m : IdMap) (i : Init) : Init := i.map m.expr m.step (d := m.localDecl) (q := m.qt)
 
 partial def step (m : IdMap) : InitStep → InitStep
   | .store p v => .store (m.path p) (m.expr v)

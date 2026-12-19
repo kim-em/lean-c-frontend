@@ -162,22 +162,30 @@ def derive(ast):
         "description": ("TypedSource.InitItem: an item of a braced list, in list order: its designators "
                         "as written, the subobject typing resolved it to (path, from the list's object: "
                         "each step the elements lo..hi of an array, hi not below lo, or the member lo of "
-                        "a structure or union), its initialiser, and overridden, written only when true: "
-                        "later items override all of what it initialises."),
-        "type": "object",
-        "properties": {"designators": {"type": "array", "items": designator},
-                       "path": {"type": "array", "items": {
-                           "type": "object", "properties": {"lo": nat, "hi": nat},
-                           "required": ["lo", "hi"], "additionalProperties": False}},
-                       "init": ini, "overridden": {"const": True}},
-        "required": ["designators", "path", "init"], "additionalProperties": False}
+                        "a structure or union), its initialiser, and what lowering makes of it "
+                        "(TypedSource.ItemUse), written only when not lowered: overridden, later items "
+                        "override all of what it initialises, or noop, it initialises and overrides "
+                        "nothing (empty braces for a flexible array member of an object with static "
+                        "storage); never both."),
+        # (Two forms, so that an item is never both overridden and noop.)
+        "oneOf": [
+            {"type": "object",
+             "properties": {"designators": {"type": "array", "items": designator},
+                            "path": {"type": "array", "items": {
+                                "type": "object", "properties": {"lo": nat, "hi": nat},
+                                "required": ["lo", "hi"], "additionalProperties": False}},
+                            "init": ini, **use},
+             "required": ["designators", "path", "init", *req], "additionalProperties": False}
+            for use, req in [({"overridden": {"const": True}}, []), ({"noop": {"const": True}}, ["noop"])]]}
+    span = {"$ref": "#/$defs/span"}
     defs["init"] = {
         "description": ("TypedSource.Init: an initialiser as written, of an automatic object or of one "
                         "with static storage; key is the initialiser's position in the list. In a static "
                         "initialiser, each scalar that a later item does not override is folded (scalar)."),
         "oneOf": [
             obj("none"),
-            obj("empty", key=nat),
+            dict(obj("empty", key=nat, loc=pos, span=span),
+                 description="Empty braces, with their position and span."),
             obj("expr", e=ex, key=nat),
             # A scalar whose value is an arithmetic constant, which its
             # bytes hold, or any other with the pointer constant they hold.
@@ -194,7 +202,14 @@ def derive(ast):
              "required": ["kind", "e", "value", "pointer", "key"], "additionalProperties": False},
             obj("rangeValue", temp=decl, e=ex, key=nat),
             obj("string", units={"type": "array", "items": nat}, key=nat),
-            obj("list", items={"type": "array", "items": item, "minItems": 1}),
+            dict(obj("list", loc=pos, span=span, items={"type": "array", "items": item, "minItems": 1}),
+                 description="A braced list: its position and span (its braces'), and its items."),
+            dict(obj("compound", type={"$ref": "#/$defs/typeRef"}, loc=pos, span=span,
+                     init={"$ref": "#/$defs/init", "properties": {"kind": {"const": "list"}}}),
+                 description=("Init.compound: a compound literal of the object's type as its "
+                              "initialiser (GNU, T s = (T){ ... }): the literal's type name as written, "
+                              "its position and span, and its list (a list), which lowering lowers "
+                              "as if written alone.")),
             dict(obj("steps", steps={"type": "array", "items": {"$ref": "#/$defs/initStep"}}),
                  description=("Init.steps: steps already made, kept in order (a compound literal "
                               "of an AST expression typing reads back)."))]}

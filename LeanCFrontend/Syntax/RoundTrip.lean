@@ -34,7 +34,7 @@ partial def eExpr : Expr → Expr
   | .arrow l p f => .arrow l (eExpr p) f
   | .postInc l e => .postInc l (eExpr e)
   | .postDec l e => .postDec l (eExpr e)
-  | .compoundLit l t is => .compoundLit l (eTypeName t) (is.map eInitItem)
+  | .compoundLit l t is b => .compoundLit l (eTypeName t) (is.map eInitItem) b
   | .unary l op e => .unary l op (eExpr e)
   | .sizeofExpr l e => .sizeofExpr l (eExpr e)
   | .sizeofType l t => .sizeofType l (eTypeName t)

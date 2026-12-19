@@ -200,7 +200,7 @@ partial def expr : Expr → String
   | .arrow _ p f => postfixOperand p ++ "->" ++ f
   | .postInc _ e => postfixOperand e ++ "++"
   | .postDec _ e => postfixOperand e ++ "--"
-  | .compoundLit _ t init => "(" ++ typeName t ++ ")" ++ initList init
+  | .compoundLit _ t init _ => "(" ++ typeName t ++ ")" ++ initList init
   | .unary _ op e =>
     -- `++` and `--` take a unary expression, the others a cast expression.
     let k := match op with | .preInc | .preDec => 14 | _ => 13

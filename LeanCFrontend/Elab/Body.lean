@@ -166,6 +166,12 @@ def withBounds (x : ElabM α) : ElabM (α × Array (String × AExpr × SrcPos)) 
 /-- The span of the tokens of `l`. -/
 def spanOf (l : Syntax.Loc) : TypedSource.Span := .ofPair l.first l.last
 
+/-- The initialiser as written of a compound literal as an initialiser
+(`compoundAsList?`, of type `ct`, at `l`, its braces at `b`), from that
+of its list `w`. -/
+def compoundWritten (ct : QualType) (l b : Syntax.Loc) (w : TypedSource.Init) : TypedSource.Init :=
+  .compound ct l.pos (spanOf l) (w.atBraces b.pos (spanOf b))
+
 /-- The expression inside the parentheses directly around `e`, and how
 many pairs they are, after `n`. -/
 def parenRun : Syntax.Expr → Nat → Syntax.Expr × Nat
@@ -570,7 +576,7 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     memberAccess (mkE (.deref p false) pt .lvalue l.pos) path l.pos
   | .postInc l x => incDec l.pos false true x
   | .postDec l x => incDec l.pos false false x
-  | .compoundLit l tn items => compoundLiteral l tn items
+  | .compoundLit l tn items b => compoundLiteral l tn items b
   | .unary l op x => unary l.pos op x
   | .sizeofExpr l x =>
     let x ← elabRaw x
@@ -2680,8 +2686,8 @@ partial def c11Builtin (pos : SrcPos) (n : String) (args : Array Syntax.Expr) : 
 
 /-- A compound literal (C11 6.5.2.5): an automatic object of the enclosing
 block inside a function, a static object at file scope. -/
-partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array InitItem) :
-    ElabM AExpr := do
+partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array InitItem)
+    (braces : Syntax.Loc) : ElabM AExpr := do
   let pos := l.pos
   let (t0, bs) ← withBounds (elabTypeName (hooks ()) tn)
   -- C11 6.5.2.5p1.
@@ -2704,6 +2710,9 @@ partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array Init
     modifyFn fun c => { c with usedNames := c.usedNames.insert name }
     let d ← addLocal { name, type := t, align := lay.align, loc := pos }
     let (tree, w, m) ← elabInitializerW t init
+    -- (The list's braces, not the literal's position, which its
+    -- diagnostics are at.)
+    let w := w.atBraces braces.pos (spanOf braces)
     let lit := mkE (.compoundLit name (← autoInit pos t tree w m) (some d)) t .lvalue pos
     if pre.isEmpty then return lit
     -- An lvalue: the bounds are set by a statement expression before it,
@@ -2713,6 +2722,7 @@ partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array Init
     return mkE (.deref (afterBounds pre addr pos) false) t .lvalue pos
   | none =>
     let oi ← elabStaticInit t init
+    let oi := { oi with init := oi.init.atBraces braces.pos (spanOf braces) }
     let sym ← freshName "__compound_literal"
     let g : Ast.GlobalVar :=
       { name := sym, symbol := sym, type := t, linkage := .none, status := .definition,
@@ -2868,8 +2878,9 @@ partial def flexibleInitError {α} (pos : SrcPos) : ElabM α := do
 /-- GCC lets a compound literal of the object's type initialise it as if
 it were the braced list (an extension, which makes such initialisers
 constant). Returns the list when `e` is such a literal. -/
-partial def compoundAsList? (t : QualType) (e : Syntax.Expr) : ElabM (Option Initializer) := do
-  let .compoundLit l tn items := e.unparen | return none
+partial def compoundAsList? (t : QualType) (e : Syntax.Expr) :
+    ElabM (Option (QualType × Syntax.Loc × Syntax.Loc × Initializer)) := do
+  let .compoundLit l tn items b := e.unparen | return none
   if !(← isGnu) then return none
   -- Elaborate the type name without keeping its effects; the literal is
   -- elaborated again, as an initialiser list or as itself. As a list, its
@@ -2883,7 +2894,10 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) : ElabM (Option Ini
     | .array a .incomplete, .array b _ => compatibleType s0 a.ty b.ty
     | x, y => compatibleType s0 x y
   if same then set (s0.withErrorsOf s1)
-  return if same then some (.list l items) else none
+  -- (The literal's type as written, unless it declares a tag, which the
+  -- rollback discards: then the object's.)
+  let ct := if s1.composites.size == s0.composites.size && s1.enums.size == s0.enums.size then ct else t
+  return if same then some (ct, l, b, .list l items) else none
 
 /-- Elaborate the initialiser of an object of type `t` (C11 6.7.9):
 resolved (`ITree`), and as written (`TypedSource.Init`), its items not yet
@@ -2898,7 +2912,9 @@ partial def elabInitializer (t : QualType) (init : Initializer) (pre : Option AE
     let k ← exprInitKey c
     return (.expr c v k, .expr c k)
   if let .expr e := init then
-    if let some i ← compoundAsList? t e then return ← elabInitializer t i
+    if let some (ct, l, b, i) ← compoundAsList? t e then
+      let (tree, w) ← elabInitializer t i
+      return (tree, compoundWritten ct l b w)
   if let .array _ .incomplete := t.ty then flexibleInitError (initPos init)
   match init with
   | .expr e =>
@@ -2927,22 +2943,22 @@ partial def elabInitializer (t : QualType) (init : Initializer) (pre : Option AE
       if !(← isC23) && !(← gnuOk l.pos) then
         error l.pos "init.empty" "empty initializer braces are a C23 feature"
       let k ← nextInitKey
-      return (.empty k, .empty k)
+      return (.empty k, .empty k l.pos (spanOf l))
     -- A character array from a string literal in braces (6.7.9p14).
     if h : items.size = 1 then
       if let .mk #[] (.expr e) := items[0] then
         if let some units ← stringInitFor? t e then
           let k ← nextInitKey
-          return (.string units k, .list #[.mk #[] #[] (.string units k) false])
+          return (.string units k, .list #[.mk #[] #[] (.string units k) .live] l.pos (spanOf l))
     match aggKind (← get) t with
-    | some _ => initList t items
+    | some _ => initList t l items
     | none =>
       if !(← isComplete t.ty) then fail l.pos "init.incomplete" "variable has an incomplete type"
       let .mk ds i := items[0]!
       if !ds.isEmpty then fail l.pos "init.designator" "designator in a scalar initializer"
       if items.size > 1 then error l.pos "init.excess" "excess elements in scalar initializer"
       let (tree, w) ← elabInitializer t i
-      return (tree, .list #[.mk #[] #[] w false])
+      return (tree, .list #[.mk #[] #[] w .live] l.pos (spanOf l))
 
 /-- `elabInitializer`, with what its form as written needs (`InitMarks`). -/
 partial def elabInitializerW (t : QualType) (init : Initializer) (pre : Option AExpr := none) :
@@ -2987,12 +3003,13 @@ designators (6.7.9p17–19) and brace elision (6.7.9p20). An initialiser
 that a later one overrides is dropped, and so are the objects made in it
 (`declareDropped`): those made while typing the outermost list that its
 tree does not hold. -/
-partial def initList (t : QualType) (items : Array InitItem) : ElabM (ITree × TypedSource.Init) := do
-  let some c ← getFn | initListItems t items
-  if c.initDepth > 0 then return ← initListItems t items
+partial def initList (t : QualType) (l : Syntax.Loc) (items : Array InitItem) :
+    ElabM (ITree × TypedSource.Init) := do
+  let some c ← getFn | initListItems t l items
+  if c.initDepth > 0 then return ← initListItems t l items
   let n0 := c.locals.size
   modifyFn fun c => { c with initDepth := 1, initGone := false }
-  let (tree, w) ← tryCatch (initListItems t items) fun e => do
+  let (tree, w) ← tryCatch (initListItems t l items) fun e => do
     modifyFn fun c => { c with initDepth := 0 }
     throw e
   modifyFn fun c => { c with initDepth := 0 }
@@ -3006,8 +3023,9 @@ partial def initList (t : QualType) (items : Array InitItem) : ElabM (ITree × T
   return (tree, w)
 
 /-- `initList`, its items: the tree, and the list as written, each item
-with its designators and the subobject it initialises. -/
-partial def initListItems (t : QualType) (items : Array InitItem) : ElabM (ITree × TypedSource.Init) := do
+with its designators and the subobject it initialises, at `l`. -/
+partial def initListItems (t : QualType) (l : Syntax.Loc) (items : Array InitItem) :
+    ElabM (ITree × TypedSource.Init) := do
   let mut tree := emptyTree (← get) t
   let mut cursor : Option (List (Nat × Nat)) := (firstChild (← get) t).map fun i => [(i, i)]
   let mut written : Array TypedSource.InitItem := Array.mkEmpty items.size
@@ -3035,12 +3053,20 @@ partial def initListItems (t : QualType) (items : Array InitItem) : ElabM (ITree
       | .error msg => fail pos "unsupported.init-override" msg
       w := rangeWritten temps w
       modify fun s => { s with initSymbols := s.initSymbols + 1 }
-    written := written.push (.mk wds placed.toArray w false)
+    -- Empty braces for the whole of a flexible array member, which
+    -- `placeItem` does not place, initialise nothing and override nothing.
+    let use : TypedSource.ItemUse ← do
+      if init matches .list .. && v matches .empty _ then
+        if let some (c, ms) := (← get).initFlex then
+          if t.ty == .composite c && placed.map (·.1) == [ms.size - 1] then pure .noop else pure .live
+        else pure .live
+      else pure .live
+    written := written.push (.mk wds placed.toArray w use)
     if let some q := prev then
       if !pathAfter q placed then modify fun s => { s with initDisorder := s.initDisorder + 1 }
     prev := some placed
     cursor := advance (← get) t placed
-  return (tree, .list written)
+  return (tree, .list written l.pos (spanOf l))
 
 /-- The initialiser as written `w` of a GNU range's value, with each
 expression that `shareRangeValue` evaluates into a temporary (by key,
@@ -3049,7 +3075,8 @@ partial def rangeWritten (temps : Std.HashMap Nat TypedSource.LocalDecl) : Typed
   | i@(.expr e k) => match temps[k]? with
     | some d => .rangeValue d e k
     | none => i
-  | .list items => .list (items.map fun (.mk ds p x o) => .mk ds p (rangeWritten temps x) o)
+  | .list items l sp => .list (items.map fun (.mk ds p x o) => .mk ds p (rangeWritten temps x) o) l sp
+  | .compound ty l sp i => .compound ty l sp (rangeWritten temps i)
   | i => i
 
 /-- The subobject path a designator list names; a GNU range is one step
@@ -3175,7 +3202,7 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
     if v matches .empty _ then
       if let some (c, ms) := (← get).initFlex then
         if t.ty == .composite c && p.map (·.1) == [ms.size - 1] then
-          -- Not placed, the braces are marked overridden (`markWritten`).
+          -- Not placed, the braces are marked `noop` (`initListItems`).
           modify fun s => { s with initOverrides := s.initOverrides + 1 }
           return (tree, p, v, w)
     set tree p (v, w)
@@ -3192,8 +3219,9 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
       if let some units ← stringInitFor? st e then
         let k ← nextInitKey
         return ← set tree path.toList (.string units k, .string units k)
-      if let some i ← compoundAsList? st e then
-        return ← set tree path.toList (← elabInitializer st i)
+      if let some (ct, l, b, i) ← compoundAsList? st e then
+        let (v, w) ← elabInitializer st i
+        return ← set tree path.toList (v, compoundWritten ct l b w)
       let s ← get
       match aggKind s st with
       | none =>

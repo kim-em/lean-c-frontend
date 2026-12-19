@@ -207,7 +207,7 @@ initialiser as written (`Init.resolveStatic`): a code unit of a string
 literal that a designator splits is the integer constant of its value in
 the element type, as typing folds it (`Elab.staticScalar`). -/
 def Init.staticOps : LeafOps Init where
-  isEmpty := fun | .empty _ => true | _ => false
+  isEmpty := fun | .empty .. => true | _ => false
   string? := fun | .string us k => some (us, k) | _ => Option.none
   unit := fun et v k =>
     .scalar (.mk (.intConst v) et.unqual .rvalue default {})
@@ -236,29 +236,31 @@ termination_by path.size - d
 static storage, resolved, or why its items do not name subobjects of it
 (`InitCtx.pathType`): what lowering checks of a static initialiser, which
 typing builds. An item later ones override entirely
-(`InitItem.overridden`) is left out. At the outermost list of an object
+(`InitItem.leftOut`) is left out. At the outermost list of an object
 whose structure ends with a flexible array member (its index, `flex`),
 empty braces for the member give it no elements, and override nothing, as
-typing resolves them (`Elab.placeItem`). -/
+typing resolves them (`Elab.placeItem`, which marks them `ItemUse.noop`).
+A compound literal as the initialiser is its list. -/
 def Init.resolveStatic (L : InitCtx) (t : QualType) (flex : Option Nat) :
     Init → Except String (Resolved Init)
   | .none => pure .none
-  | .list items =>
+  | .list items _ _ =>
     items.attach.foldlM (init := L.empty t) fun tree ⟨it, h⟩ =>
       match it, h with
-      | .mk _ path init overridden, h => do
+      | .mk _ path init use, h => do
         have : sizeOf init < sizeOf items := by
           have := Array.sizeOf_lt_of_mem h
           simp only [InitItem.mk.sizeOf_spec] at this
           omega
         -- (An item later ones override entirely is left out.)
-        if overridden then return tree
+        if use != .live then return tree
         let st ← L.pathType t path
         let skip : Bool := match init, flex with
-          | .empty _, some m => path.size == 1 && path[0]!.1 == m
+          | .empty .., some m => path.size == 1 && path[0]!.1 == m
           | _, _ => false
         if skip then return tree
         return tree.setAt L Init.staticOps t path 0 (← Init.resolveStatic L st Option.none init)
+  | .compound _ _ _ i => Init.resolveStatic L t flex i
   | i => pure (.leaf i)
 termination_by i => sizeOf i
 
@@ -266,7 +268,7 @@ termination_by i => sizeOf i
 or why it is not one typing builds: a part initialised by an expression
 typing did not fold. -/
 def Resolved.toStatic : Resolved Init → Except String StaticInit
-  | .none | .leaf (.empty _) => pure .zero
+  | .none | .leaf (.empty ..) => pure .zero
   | .leaf (.scalar e v p _) => pure (.scalar e v p)
   | .leaf (.string us _) => pure (.string us)
   | .leaf _ => throw "a part of the object is initialised by an expression typing did not fold"
@@ -285,20 +287,27 @@ termination_by r => sizeOf r
 /-- Whether the initialiser of a part of an object (an item's) has an
 explicit initialiser whose key is in `live`, or steps (`Init.steps`),
 with the items of its lists marked `overridden` when none of theirs is
-(`InitItem.overridden`): typing marks the items of an initialiser it has
-resolved, with the keys of the initialisers in the result. -/
+(`ItemUse.overridden`), an item typing marked `noop` kept so: typing
+marks the items of an initialiser it has resolved, with the keys of the
+initialisers in the result. -/
 partial def Init.markOverridden (live : Nat → Bool) : Init → Init × Bool
   | i@(.none) => (i, false)
-  | i@(.empty k) | i@(.expr _ k) | i@(.scalar _ _ _ k) | i@(.rangeValue _ _ k) | i@(.string _ k) => (i, live k)
+  | i@(.empty k ..) | i@(.expr _ k) | i@(.scalar _ _ _ k) | i@(.rangeValue _ _ k) | i@(.string _ k) => (i, live k)
   | i@(.steps _) => (i, true)
-  | .list items => Id.run do
+  | .list items loc span => Id.run do
     let mut out := Array.mkEmpty items.size
     let mut any := false
-    for .mk ds p x _ in items do
+    for it@(.mk ds p x u) in items do
+      if u == .noop then
+        out := out.push it
+        continue
       let (x, l) := x.markOverridden live
-      out := out.push (.mk ds p x !l)
+      out := out.push (.mk ds p x (if l then .live else .overridden))
       any := any || l
-    return (.list out, any)
+    return (.list out loc span, any)
+  | .compound ty loc span i =>
+    let (i, l) := i.markOverridden live
+    (.compound ty loc span i, l)
 
 /-- Whether `e` computes a constant from constants only (no object,
 function, string literal or label named in it). -/
@@ -313,8 +322,9 @@ partial def Expr.constantOnly : Expr → Bool
 
 /-- The key of the first explicit initialiser of `i`, in list order. -/
 def Init.firstKey? : Init → Option Nat
-  | .empty k | .expr _ k | .scalar _ _ _ k | .rangeValue _ _ k | .string _ k => some k
-  | .list items =>
+  | .empty k .. | .expr _ k | .scalar _ _ _ k | .rangeValue _ _ k | .string _ k => some k
+  | .compound _ _ _ i => i.firstKey?
+  | .list items _ _ =>
     if h : 0 < items.size then
       match items[0], Array.sizeOf_getElem items 0 h with
       | .mk _ _ init _, h' =>
