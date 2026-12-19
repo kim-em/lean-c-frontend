@@ -389,6 +389,10 @@ structure State where
   #234). -/
   adjustedNames : Std.HashMap String (Array CType) := {}
   fresh : Nat := 0
+  /-- How many times an entry of the composite or enum table has been
+  replaced (`setComposite`, `setEnum`): a tag defined or completed, for
+  a probe to tell whether it declared anything (`compoundAsList?`). -/
+  tableEdits : Nat := 0
   /-- How many expressions checked but not evaluated (`typedOnly`) are
   being typed: inside one, generated names are typing's own
   (`sourceFresh`), and what it makes goes to `sourceOnly`. -/
@@ -1022,39 +1026,74 @@ def dropped (e : TypedSource.Expr) : ElabM Unit := do
   if (← get).fn.isNone then return
   declareDropped e.decls
 
-/-- `x`'s result, an expression typed and checked in place but not
-evaluated (a generic selection's other associations, the operand of
-`__builtin_constant_p`), which lowering drops (`dropped`). Unlike
-`typedOnly`, it keeps what typing does to the state, so that a tag or an
-enumerator declared there is in scope after it (C17 6.2.1p4, p7; #344),
-and its composites, enumerations, objects and functions are the
-program's, as those of the operand of `sizeof` are. Its generated names
-are typing's own (`freshName`), so the program's other generated names are
-as without it, and its string literals, to which nothing the program keeps
-refers, are kept in the source-only storage, as `typedOnly` keeps them
-(with the string of `__func__`, which a later use makes again): unless it
-made an object with static storage or a `constexpr` object, whose
-initialiser may refer to them, when they are the program's. -/
-def typedInPlace (x : ElabM TypedSource.Expr) : ElabM TypedSource.Expr := do
+/-- The state `s1` that typing code that is checked but not evaluated
+(`typedInPlace`) reached from `s0`, with `fresh` names its own
+(`sourceDepth`), less what is part of the program only to be run or
+emitted: it keeps the scope effects (the tags, enumerators and members
+declared, the functions declared, the labels, the redeclarations, the
+diagnostics) and moves the string literals and the objects with static
+storage it made, with their initialisers, to the source-only storage
+(`TypedSource.SourceOnly`), where the typed tree, which keeps the code,
+finds them; no object the program keeps refers to them, as their scopes
+ended in that code (a block-scope `static` or `extern` object in a
+statement expression) or they have none (a compound literal). The flags
+for code generation that the code set are those of `s0`: a variable length
+array in it (`FnCtx.hasVM`), a use of `__builtin_va_arg_pack`
+(`vaArgPackUses`), the string of `__func__` (`FnCtx.funcName`, made again
+by a later use). -/
+def State.discarding (s0 s1 : State) : State :=
+  let n0 := s0.strings.size
+  let g0 := s0.globals.size
+  let movedS := s1.strings.extract n0 s1.strings.size
+  let movedG := s1.globals.extract g0 s1.globals.size
+  let fn := match s0.fn, s1.fn with
+    | some c0, some c1 => some { c1 with hasVM := c0.hasVM, funcName := c0.funcName }
+    | _, f => f
+  let s := { s1 with sourceDepth := s0.sourceDepth, vaArgPackUses := s0.vaArgPackUses, fn }
+  if movedS.isEmpty && movedG.isEmpty then s else
+  let so := s1.sourceOnly
+  let so := { so with strings := so.strings ++ movedS, globals := so.globals ++ movedG,
+                      globalInits := so.globalInits ++
+                        (Array.range' g0 movedG.size).map fun i => s1.typedInits[i]? }
+  let gone := (movedS.map (·.symbol) ++ movedG.map (·.symbol)).filter (!s0.symbols.contains ·)
+  let symbols := gone.foldl (fun m sym => m.erase sym) s1.symbols
+  if movedG.isEmpty then
+    { s with strings := s1.strings.extract 0 n0, symbols, sourceOnly := so }
+  else
+    -- What refers to the objects by index: as in `s0`, for those that
+    -- remain (whose entries the code may have changed, `declLocs`).
+    let fn := fn.map fun c => { c with staticViews := c.staticViews.filter fun k _ => k < g0 }
+    { s with strings := s1.strings.extract 0 n0, globals := s1.globals.extract 0 g0, symbols,
+             sourceOnly := so, fn,
+             typedInits := s1.typedInits.filter fun k _ => k < g0,
+             linked := s1.linked.filter fun _ b => match b with
+               | .global i => i < g0
+               | _ => true,
+             constants := s0.constants,
+             asmLabeledGlobals := s1.asmLabeledGlobals.filter (· < g0),
+             commonSeen := s1.commonSeen.filter (· < g0),
+             nocommonSeen := s1.nocommonSeen.filter (· < g0) }
+
+/-- `x`'s result, typed and checked in place but not evaluated (a generic
+selection's other associations, the operand of `__builtin_constant_p`, a
+type name that is not typed again), as for `State.discarding`: unlike
+`typedOnly`, a tag or an enumerator declared there is in scope after it
+(C17 6.2.1p4, p7; #344), and its composites, enumerations, functions and
+automatic objects are the program's, as those of the operand of `sizeof`
+are; its generated names are typing's own (`freshName`), so the program's
+other generated names are as without it. -/
+def discarded (x : ElabM α) : ElabM α := do
   let s ← get
   set { s with sourceDepth := s.sourceDepth + 1 }
   let r ← try x catch e =>
     modify fun s1 => { s1 with sourceDepth := s.sourceDepth }
     throw e
-  let s1 ← get
-  let n0 := s.strings.size
-  let fnSame := match s.fn, s1.fn with
-    | some c0, some c1 => c0.constants.size == c1.constants.size
-    | _, _ => true
-  if n0 < s1.strings.size && s1.globals.size == s.globals.size &&
-      s1.constants.size == s.constants.size && fnSame then
-    let moved := s1.strings.extract n0 s1.strings.size
-    set { s1 with sourceDepth := s.sourceDepth, strings := s1.strings.extract 0 n0,
-                  symbols := moved.foldl (fun m (d : StringData) => m.erase d.symbol) s1.symbols,
-                  sourceOnly := { s1.sourceOnly with strings := s1.sourceOnly.strings ++ moved },
-                  fn := s1.fn.map fun (c : FnCtx) => { c with funcName := s.fn.bind (·.funcName) } }
-  else
-    set { s1 with sourceDepth := s.sourceDepth }
+  modify s.discarding
+  return r
+
+/-- `discarded x`, an expression, which lowering drops (`dropped`). -/
+def typedInPlace (x : ElabM TypedSource.Expr) : ElabM TypedSource.Expr := do
+  let r ← discarded x
   dropped r
   return r
 
@@ -1129,7 +1168,7 @@ def getComposite (id : CompositeId) : ElabM Composite := do
 def setComposite (id : CompositeId) (c : Composite) : ElabM Unit :=
   modify fun s =>
     let keep := fun (old : Composite) => { c with fileScope := old.fileScope, inFunction := old.inFunction }
-    { s with composites := s.composites.modify id keep }
+    { s with composites := s.composites.modify id keep, tableEdits := s.tableEdits + 1 }
 
 def newComposite (c : Composite) : ElabM CompositeId := do
   let c := { c with fileScope := ← atFileScope, inFunction := ← inFunctionScope }
@@ -1142,7 +1181,7 @@ def getEnum (id : EnumId) : ElabM EnumInfo := return (← get).enums[id]!
 def setEnum (id : EnumId) (e : EnumInfo) : ElabM Unit :=
   modify fun s =>
     let keep := fun (old : EnumInfo) => { e with fileScope := old.fileScope, inFunction := old.inFunction }
-    { s with enums := s.enums.modify id keep }
+    { s with enums := s.enums.modify id keep, tableEdits := s.tableEdits + 1 }
 
 def newEnum (e : EnumInfo) : ElabM EnumId := do
   let e := { e with fileScope := ← atFileScope, inFunction := ← inFunctionScope }

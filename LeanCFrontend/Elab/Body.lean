@@ -761,8 +761,23 @@ partial def identifier (pos : SrcPos) (n : String) : ElabM AExpr := do
       throw ()
     fail pos "expr.undeclared" s!"'{n}' undeclared"
 
-partial def generic (pos : SrcPos) (ctrl : Syntax.Expr) (assocs : Array GenericAssoc) :
-    ElabM AExpr := do
+partial def generic (pos : SrcPos) (ctrl : Syntax.Expr) (assocs : Array GenericAssoc)
+    (known : Option Nat := none) : ElabM AExpr := do
+  -- Which association is selected is known once every type before the
+  -- matching one is; the default is selected when none matches, so when an
+  -- association with a type follows it, the selection is found first, by
+  -- typing the whole selection with every effect then undone, as
+  -- `initArrayLength` does, so that the default is typed as selected only
+  -- when it is.
+  let early := match assocs.findIdx? (fun | .mk _ none _ => true | _ => false) with
+    | some d => (assocs.extract (d + 1) assocs.size).any fun | .mk _ (some _) _ => true | _ => false
+    | none => false
+  if early && known.isNone then
+    let s0 ← get
+    let r ← tryCatch (some <$> generic pos ctrl assocs (some assocs.size)) fun _ => pure none
+    set (s0.withDigestsOf (← get))
+    if let some (.mk (.generic _ _ _ _ k) _ _ _ _) := r then
+      return ← generic pos ctrl assocs (some k)
   -- The controlling expression is not evaluated; its type after lvalue
   -- conversion selects the association (C17 6.5.1.1p2). The value of a
   -- bit-field has GCC's type of the field (`bitFieldOwnType`).
@@ -786,9 +801,8 @@ partial def generic (pos : SrcPos) (ctrl : Syntax.Expr) (assocs : Array GenericA
   let mut types : Array (Option QualType) := #[]
   let mut exprs : Array AExpr := #[]
   -- The expressions typed as the selected one: the one whose type matches,
-  -- and the default when none before it does. (A later one may match: the
-  -- default is then dropped, `dropped`, with its string literals the
-  -- program's.)
+  -- or the default when none does (`known`, or none before it; the probe,
+  -- `known` past the end, types it as selected, which nothing keeps).
   let mut asSelected : Array Bool := #[]
   for h : i in [0:assocs.size] do
     let .mk l ty x := assocs[i]
@@ -809,7 +823,9 @@ partial def generic (pos : SrcPos) (ctrl : Syntax.Expr) (assocs : Array GenericA
       seen := seen.push t
       types := types.push (some t)
       if chosen.isNone && compatibleQual s ct t then chosen := some i
-    let sel := if ty.isSome then chosen == some i else chosen.isNone
+    let sel := match known with
+      | some k => if k < assocs.size then k == i else if ty.isSome then chosen == some i else chosen.isNone
+      | none => if ty.isSome then chosen == some i else chosen.isNone
     asSelected := asSelected.push sel
     exprs := exprs.push (← if sel then elabRaw x else typedInPlace (elabRaw x))
   let some sel := chosen <|> dflt
@@ -2898,11 +2914,17 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) :
   -- Elaborate the type name without keeping its effects; the literal is
   -- elaborated again, as an initialiser list or as itself. As a list, its
   -- type name is not elaborated again, so its profile errors are kept,
-  -- and, when it declares a tag, an enumerator or a function (implicitly),
-  -- which is in scope from there on (C17 6.2.1p4, p7; #344), every effect
-  -- but the bounds of a variably modified type (`pendingBounds`), which
-  -- nothing evaluates.
+  -- and, when it declares a tag, an enumerator, a function (implicitly)
+  -- or a label, which is in scope from there on (C17 6.2.1p4, p7; #344),
+  -- its effects as for code checked but not evaluated (`State.discarding`:
+  -- not the objects it made), but for the bounds of a variably modified
+  -- type (`pendingBounds`), which nothing evaluates, and whose automatic
+  -- objects are then declared as dropped. It is typed with names of
+  -- typing's own (`sourceDepth`). Whether it declares anything is told by
+  -- the sizes of the tables and their edits (`tableEdits`), in constant
+  -- time.
   let s0 ← get
+  set { s0 with sourceDepth := s0.sourceDepth + 1 }
   let ct ← tryCatch (some <$> withoutInitFlex (elabTypeName (hooks ()) tn)) fun _ => pure none
   let s1 ← get
   set (s0.withDigestsOf s1)
@@ -2911,11 +2933,15 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) :
     | .array a .incomplete, .array b _ => compatibleType s0 a.ty b.ty
     | x, y => compatibleType s0 x y
   if same then
+    let labels := fun (s : State) => (s.fn.map (·.labels.size)).getD 0
     let declares := s1.composites.size != s0.composites.size || s1.enums.size != s0.enums.size ||
-      s1.functions.size != s0.functions.size ||
-      (s0.composites.zip s1.composites).any (fun (a, b) => a.complete != b.complete) ||
-      (s0.enums.zip s1.enums).any fun (a, b) => a.enumerators.size != b.enumerators.size
-    set (if declares then { s1 with pendingBounds := s0.pendingBounds } else s0.withErrorsOf s1)
+      s1.functions.size != s0.functions.size || s1.tableEdits != s0.tableEdits ||
+      labels s1 != labels s0
+    if declares then
+      set { s0.discarding s1 with pendingBounds := s0.pendingBounds }
+      for (_, x, _) in s1.pendingBounds.extract s0.pendingBounds.size s1.pendingBounds.size do
+        dropped x
+    else set (s0.withErrorsOf s1)
   -- (The literal's type as written: what it declares is kept, and when it
   -- declares nothing, the tables it names are as before.)
   return if same then some (ct, l, b, .list l items) else none
