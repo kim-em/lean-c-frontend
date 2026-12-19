@@ -690,6 +690,50 @@ parameter's type after all the arguments of the call are evaluated, as
 in GCC, so a later argument may complete the type (`g(1, sizeof(enum E {
 A }))`, where `enum E` and `g` were declared in the same block).
 
+### Erasing enumerated types
+
+`Ast.Program.eraseEnums` (module `LeanCFrontend.Ast.EraseEnums`, which
+imports only the AST; issue #374) is the program with every complete
+enumerated type `enum id` replaced by `int k`, `k` being the entry's
+`compatible` (the C23 fixed underlying type, when there is one), for
+consumers whose semantics of types has no enum table. `lean-cfront
+--emit=json --erase-enums` writes it (`--emit=data` and `--run` accept the
+flag too, for the cross-checks), after checking it.
+
+- It replaces the type wherever a type occurs: nested in pointer, array,
+  function and atomic types; in the member types of the composite table;
+  in the types of objects, functions, parameters and locals; in the type
+  of every expression and in the types the nodes carry (the operands of
+  `sizeof` and `_Alignof`, casts, compound literals, a call's function
+  type, the computation types of compound assignments, increments and
+  atomic read-modify-writes, a `vmStatic` declaration's type); in static
+  initialisers; and in the typedef table.
+- An incomplete enumerated type (a GNU forward declaration never
+  completed) stays as it is, and so does the enum table, so that it still
+  resolves; nothing else changes (names, values, positions, the written
+  typedef names of `QualType`, the flattened static data).
+- An enumeration constant (an `intConst` node) keeps its value. Its type is
+  `int` when the frontend gives it `int` (C17 6.7.2.2p3), and the
+  compatible type where it gives it the enumerated type (a C23 fixed
+  underlying type, or GNU values outside `int`: `constantsHaveEnumType`).
+
+`Check.WellTyped.eraseEnums` proves that the erasure of a well-typed
+program is well typed, given `Check.EnumsErasable p`: the compatible type
+of each complete enum is a valid integer kind (`IntKind.wf`) other than
+`_Bool`, as the elaborator always makes it (an object of an enumerated
+type is not a `_Bool`, which has its own conversion rules). The erasure
+keeps the size and alignment of every type on every target
+(`Check.sizeOfTy_eraseEnums`, `Check.alignOfTy_eraseEnums`,
+`Check.sizeofValue_eraseEnums`, `Check.alignofValue_eraseEnums`; and the
+erased program's tables give the same answers, `Check.sizeOfTy_pe`), so
+the static data are the same bytes. The erasure is plain structural
+recursion; the compiled code runs `Program.eraseEnumsFast` (`@[csimp]`,
+proved equal), which erases each node of the program's shared types once,
+through one memo for the whole program, and keeps a type that mentions no
+complete enumerated type as the same value: so a type exponentially larger
+as a tree than in memory (#258) costs no more to erase than to store, and
+the erased types are shared as the original ones are.
+
 ## Declarations
 
 ### Objects

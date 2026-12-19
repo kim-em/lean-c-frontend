@@ -7,6 +7,7 @@ import LeanCFrontend.Elab.Dump
 import LeanCFrontend.Check.Checker
 import LeanCFrontend.Emit.C
 import LeanCFrontend.Ast.Json
+import LeanCFrontend.Ast.EraseEnums
 import LeanCFrontend.TypedSource.Json
 import LeanCFrontend.Emit.Normal
 import LeanCFrontend.Link
@@ -84,6 +85,10 @@ structure Config where
   diagFormat : DiagFormat := .text
   output : Option String := none
   noCheck : Bool := false
+  /-- `--erase-enums`: replace each complete enumerated type by its
+  compatible integer type (`Ast.Program.eraseEnums`) before writing the
+  program (`--emit=json`) or running it (`--run`, `--emit=data`). -/
+  eraseEnums : Bool := false
   /-- Report the time of each phase on standard error. -/
   timePhases : Bool := false
   /-- Run the calibration workload of this size (a test aid). -/
@@ -148,6 +153,10 @@ options:
   --diagnostics=text|json diagnostic format (default text)
   -fpermissive            downgrade seven common errors to warnings
   --no-check              do not run the checker on the output
+  --erase-enums           with --emit=json, --emit=data or --run: replace each
+                          complete enumerated type by its compatible integer
+                          type, and check the result (docs/AST.md, Erasing
+                          enumerated types)
   -w                      suppress warnings
   --reject=CLASS,...      the elaboration profile: reject these feature classes
                           (stmt-expr, switch, vla, atomics, thread-local, complex,
@@ -256,6 +265,7 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
     else if a == "--diagnostics=json" then parseArgs rest { cfg with diagFormat := .json }
     else if a == "-fpermissive" then parseArgs rest (withOpts fun o => { o with permissive := true })
     else if a == "--no-check" then parseArgs rest { cfg with noCheck := true }
+    else if a == "--erase-enums" then parseArgs rest { cfg with eraseEnums := true }
     else if a == "--time-phases" then parseArgs rest { cfg with timePhases := true }
     else if a.startsWith "--calibrate=" then
       match (value "--calibrate=").toNat? with
@@ -498,7 +508,9 @@ def runLinked (env : ExternalCpp.CheckedEnv) (cfg : Config) : IO UInt32 := do
     units := units.push p
   match ← timedPure cfg "link" fun _ => Link.link units with
   | .error e => printDiagnostics cfg #[Diagnostic.error "link.error" e]; return 1
-  | .ok p => writeRun cfg (← timedPure cfg "run" fun _ => Interp.run p cfg.opts.target cfg.interp)
+  | .ok p =>
+    let p := if cfg.eraseEnums then p.eraseEnums else p
+    writeRun cfg (← timedPure cfg "run" fun _ => Interp.run p cfg.opts.target cfg.interp)
 
 def main (args : List String) : IO UInt32 := do
   let stderr ← IO.getStderr
@@ -512,6 +524,10 @@ def main (args : List String) : IO UInt32 := do
     let r ← timedPure { cfg with timePhases := true } "calibrate" fun _ => calibration n
     IO.println s!"calibration {n}: {r}"
     return 0
+  if cfg.eraseEnums && !(cfg.action == .help || cfg.action == .version) &&
+      !(cfg.action == .run && (cfg.emit == .json || cfg.emit == .data || cfg.emit == .run)) then
+    stderr.putStrLn "lean-cfront: error: --erase-enums applies to --emit=json, --emit=data and --run only"
+    return 1
   match cfg.action with
   | .help => IO.print usage; return 0
   | .version => IO.println s!"lean-cfront {versionString}"; return 0
@@ -650,6 +666,17 @@ def main (args : List String) : IO UInt32 := do
         s!"internal error: the elaborated program is not well typed ({e.msg}); this is a bug in lean-cfront"
         (e.loc.map fun l => ⟨l, l⟩)]
       return 1
+  -- `--erase-enums`: the erased program, checked again (unless
+  -- `--no-check`): `Check.WellTyped.eraseEnums` says it is well typed.
+  let p ← if !cfg.eraseEnums then pure p else do
+    let p ← timedPure cfg "erase-enums" fun _ => p.eraseEnums
+    if !cfg.noCheck then
+      if let .error e := ← timedPure cfg "check" fun _ => Check.checkWellTyped cfg.opts.target p then
+        printDiagnostics cfg #[Diagnostic.error "internal.check"
+          s!"internal error: the program with its enumerated types erased is not well typed ({e.msg}); this is a bug in lean-cfront"
+          (e.loc.map fun l => ⟨l, l⟩)]
+        return 1
+    pure p
   let empty := p.globals.isEmpty && p.functions.isEmpty && p.composites.size ≤ 1 && p.enums.isEmpty
   let out? ← match cfg.emit with
     | .summary => some <$> timedPure cfg "serialise" fun _ =>

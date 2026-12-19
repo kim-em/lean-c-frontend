@@ -848,6 +848,20 @@ requirement `hardwarefloat`).
   library that also declares `namespace LeanCFrontend`. The repository, the
   CLI (`lean-cfront`), the `CFRONTEND_*` environment variables, the cache
   directories and the JSON format tag `cfrontend/ast` keep their names.
+- **Erasing enumerated types (#374; new, the AST is unchanged):**
+  `Ast.Program.eraseEnums` (`LeanCFrontend.Ast.EraseEnums`, light imports)
+  replaces every complete enumerated type by its compatible integer type,
+  everywhere a type occurs, for consumers without an enum table; an
+  incomplete one stays, and enumeration constants keep their values (with
+  the compatible type where they had the enumerated type). `lean-cfront
+  --emit=json --erase-enums` writes the erased program, checked. Proved:
+  `Check.WellTyped.eraseEnums : WellTyped t p → EnumsErasable p →
+  WellTyped t p.eraseEnums` (every complete enum's compatible type a valid
+  integer kind other than `_Bool`, as the elaborator makes it), and that
+  sizes and alignments are unchanged on every target (docs/AST.md,
+  *Erasing enumerated types*). `tests/eraseenums/run.sh` erases every
+  program of the elaborator's and interpreter's corpora and checks that
+  it is well typed, has the same static data and runs to the same report.
 - **Static initialisers keep the condition of a folded conditional**
   (#367; a change of meaning in place in AST version 1, from the commit
   that makes it; docs/AST.md, *Static and thread storage*). A conditional

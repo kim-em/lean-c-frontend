@@ -2,238 +2,428 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
-import LeanCFrontend.Ast.Program
+import LeanCFrontend.Ast.EraseEnums.Defs
+import LeanCFrontend.Ast.EraseEnums.Memo
 
 /-!
 # Erasing enumerated types (issue #374)
 
-`Program.eraseEnums p` is `p` with every complete enumerated type
-`.enum id` replaced by its compatible integer type `.int k`, `k` being the
-enum table's `compatible` (C11 6.7.2.2p4; a C23 fixed underlying type is
-the compatible type too), wherever a type occurs in the program: nested in
-pointer, array, function and atomic types; in the member types of the
-composite table; in the types of objects, functions, parameters and
-locals; in the type of every expression node and the types nodes carry
-(the operand of `sizeof` and `_Alignof`, a function call's function type,
-the computation type of a compound assignment, an increment or an atomic
-read-modify-write, a `vmStatic` declaration's type); in static
-initialisers; and in the typedef table. An incomplete enumerated type (a
-GNU forward declaration `enum E;` never completed) stays as it is. Nothing
-else changes: the enum table itself, names, values, positions.
+`Program.eraseEnums` (`LeanCFrontend.Ast.EraseEnums.Defs`, which has the
+definitions and their documentation) replaces every complete enumerated
+type of a program by its compatible integer type. This module makes the
+compiled code fast on shared types: `Program.eraseEnumsFast`, which the
+compiled code runs instead (`@[csimp]`, proved equal), walks the program
+as `Program.eraseEnums` does, threading one memo of erased type nodes
+(`EraseEnumsMemo.Cache`) through the whole program, so that each node of
+the program's shared types is erased once, and erased types share their
+nodes as the original types do (a type that mentions no complete
+enumerated type is kept, the same value). A type exponentially larger as
+a tree than in memory (a chain of typedefs, #258) is then erased in time
+linear in its size in memory, and the erased program shares it as the
+original does, which the checker and the JSON encoder need.
 
-So an enumeration constant (an `intConst` node) keeps its value, and its
-type becomes the type it has in C: `int` (C17 6.7.2.2p3), which it has
-already, or, where the frontend gives it the enumerated type (a C23 fixed
-underlying type, or GNU values outside `int`, as GCC 13 and later type
-them: `EnumInfo.constantsHaveEnumType`), the compatible type.
-
-It is meant for consumers whose semantics of types has no enum table: it
-runs on an elaborated program, after every compatibility check, so the
-types it identifies (an enumerated type and its compatible type) have
-already done their work. `LeanCFrontend.Check.EraseEnums` proves that it
-keeps the program well typed and keeps the size and alignment of every
-type.
-
-Every function here is plain structural recursion, with the lists of the
-nodes' arrays (`⟨args⟩`) recursed through by companion list functions.
+Each function returns its result with the proof that it is the
+erasure (`EraseEnumsMemo.Res`).
 -/
 
-namespace LeanCFrontend.Ast
+namespace LeanCFrontend.Ast.EraseEnumsMemo
 
-/-- The compatible integer type of enumerated type `id` of the enum table
-`es`, if that type is complete. -/
-def enumCompat? (es : Array EnumInfo) (id : EnumId) : Option IntKind :=
-  match es[id]? with
-  | some e => if e.complete then some e.compatible else none
-  | none => none
+open LeanCFrontend.Ast
 
-mutual
-/-- `ty` with each complete enumerated type replaced by its compatible
-integer type (`enumCompat?`), at any depth. -/
-def CType.eraseEnums (es : Array EnumInfo) : CType → CType
-  | .enum id =>
-    match enumCompat? es id with
-    | some k => .int k
-    | none => .enum id
-  | .pointer q => .pointer (QualType.eraseEnums es q)
-  | .array q n => .array (QualType.eraseEnums es q) n
-  | .function f => .function (FunType.eraseEnums es f)
-  | .atomic b sz al => .atomic (CType.eraseEnums es b) sz al
-  | .void => .void
-  | .int k => .int k
-  | .float k => .float k
-  | .complex k => .complex k
-  | .composite id => .composite id
-  | .nullptr => .nullptr
-def QualType.eraseEnums (es : Array EnumInfo) : QualType → QualType
-  | .mk t q w => .mk (CType.eraseEnums es t) q w
-def FunType.eraseEnums (es : Array EnumInfo) : FunType → FunType
-  | .mk r ps v p => .mk (QualType.eraseEnums es r) (QualType.eraseEnumsList es ps) v p
-def QualType.eraseEnumsList (es : Array EnumInfo) : List QualType → List QualType
-  | [] => []
-  | q :: qs => QualType.eraseEnums es q :: QualType.eraseEnumsList es qs
-end
-
-/-- The operation of an atomic read-modify-write, with its computation
-type erased. -/
-def AtomicRMWOp.eraseEnums (es : Array EnumInfo) : AtomicRMWOp → AtomicRMWOp
-  | .arith op k ct toC fromC fe => .arith op k (ct.eraseEnums es) toC fromC fe
-  | .nand k ct toC fromC => .nand k (ct.eraseEnums es) toC fromC
-  | .ptrAdd sz sub addr => .ptrAdd sz sub addr
-  | .intPtrAdd sz fromC => .intPtrAdd sz fromC
+def fOp (es : Array EnumInfo) (q : Cache es) : (o : AtomicRMWOp) → Res es (AtomicRMWOp.eraseEnums es) o
+  | .arith op k ct toC fromC fe =>
+    let r1 := fQ es q ct
+    ⟨(.arith op k (r1.1.1) toC fromC fe, r1.1.2), by rw [r1.2]; rfl⟩
+  | .nand k ct toC fromC =>
+    let r1 := fQ es q ct
+    ⟨(.nand k (r1.1.1) toC fromC, r1.1.2), by rw [r1.2]; rfl⟩
+  | .ptrAdd sz sub addr => ⟨(.ptrAdd sz sub addr, q), rfl⟩
+  | .intPtrAdd sz fromC => ⟨(.intPtrAdd sz fromC, q), rfl⟩
 
 mutual
-def Expr.eraseEnums (es : Array EnumInfo) : Expr → Expr
-  | .mk n T cat loc => .mk (ExprNode.eraseEnums es n) (T.eraseEnums es) cat loc
-def ExprNode.eraseEnums (es : Array EnumInfo) : ExprNode → ExprNode
-  | .var v => .var v
-  | .intConst v => .intConst v
-  | .floatConst v => .floatConst v
-  | .complexConst re im => .complexConst re im
-  | .stringLit s => .stringLit s
-  | .sizeofType A v => .sizeofType (A.eraseEnums es) v
-  | .alignofType A v => .alignofType (A.eraseEnums es) v
-  | .vlaSizeof A sz => .vlaSizeof (A.eraseEnums es) (Expr.eraseEnums es sz)
-  | .vlaBoundExpr b sz rest => .vlaBoundExpr b (Expr.eraseEnums es sz) (Expr.eraseEnums es rest)
-  | .conv k x fc fe => .conv k (Expr.eraseEnums es x) fc fe
-  | .unary op k x => .unary op k (Expr.eraseEnums es x)
-  | .logNot x => .logNot (Expr.eraseEnums es x)
-  | .arith op k a b fe => .arith op k (Expr.eraseEnums es a) (Expr.eraseEnums es b) fe
-  | .cmp op k a b fe => .cmp op k (Expr.eraseEnums es a) (Expr.eraseEnums es b) fe
-  | .ptrAdd a b sz sub => .ptrAdd (Expr.eraseEnums es a) (Expr.eraseEnums es b) sz sub
-  | .ptrDiff a b sz => .ptrDiff (Expr.eraseEnums es a) (Expr.eraseEnums es b) sz
+def fE (es : Array EnumInfo) (q : Cache es) : (e : Expr) → Res es (Expr.eraseEnums es) e
+  | .mk n T cat loc =>
+    let r1 := fN es q n
+    let r2 := fQ es r1.1.2 T
+    ⟨(.mk r1.1.1 r2.1.1 cat loc, r2.1.2), by rw [r1.2, r2.2]; rfl⟩
+def fN (es : Array EnumInfo) (q : Cache es) : (n : ExprNode) → Res es (ExprNode.eraseEnums es) n
+  | .var v => ⟨(.var v, q), rfl⟩
+  | .intConst v => ⟨(.intConst v, q), rfl⟩
+  | .floatConst v => ⟨(.floatConst v, q), rfl⟩
+  | .complexConst re im => ⟨(.complexConst re im, q), rfl⟩
+  | .stringLit s => ⟨(.stringLit s, q), rfl⟩
+  | .sizeofType A v =>
+    let r1 := fQ es q A
+    ⟨(.sizeofType (r1.1.1) v, r1.1.2), by rw [r1.2]; rfl⟩
+  | .alignofType A v =>
+    let r1 := fQ es q A
+    ⟨(.alignofType (r1.1.1) v, r1.1.2), by rw [r1.2]; rfl⟩
+  | .vlaSizeof A sz =>
+    let r1 := fQ es q A
+    let r2 := fE es r1.1.2 sz
+    ⟨(.vlaSizeof (r1.1.1) (r2.1.1), r2.1.2), by rw [r1.2, r2.2]; rfl⟩
+  | .vlaBoundExpr b sz rest =>
+    let r1 := fE es q sz
+    let r2 := fE es r1.1.2 rest
+    ⟨(.vlaBoundExpr b (r1.1.1) (r2.1.1), r2.1.2), by rw [r1.2, r2.2]; rfl⟩
+  | .conv k x fc fe =>
+    let r1 := fE es q x
+    ⟨(.conv k (r1.1.1) fc fe, r1.1.2), by rw [r1.2]; rfl⟩
+  | .unary op k x =>
+    let r1 := fE es q x
+    ⟨(.unary op k (r1.1.1), r1.1.2), by rw [r1.2]; rfl⟩
+  | .logNot x =>
+    let r1 := fE es q x
+    ⟨(.logNot (r1.1.1), r1.1.2), by rw [r1.2]; rfl⟩
+  | .arith op k a b fe =>
+    let r1 := fE es q a
+    let r2 := fE es r1.1.2 b
+    ⟨(.arith op k (r1.1.1) (r2.1.1) fe, r2.1.2), by rw [r1.2, r2.2]; rfl⟩
+  | .cmp op k a b fe =>
+    let r1 := fE es q a
+    let r2 := fE es r1.1.2 b
+    ⟨(.cmp op k (r1.1.1) (r2.1.1) fe, r2.1.2), by rw [r1.2, r2.2]; rfl⟩
+  | .ptrAdd a b sz sub =>
+    let r1 := fE es q a
+    let r2 := fE es r1.1.2 b
+    ⟨(.ptrAdd (r1.1.1) (r2.1.1) sz sub, r2.1.2), by rw [r1.2, r2.2]; rfl⟩
+  | .ptrDiff a b sz =>
+    let r1 := fE es q a
+    let r2 := fE es r1.1.2 b
+    ⟨(.ptrDiff (r1.1.1) (r2.1.1) sz, r2.1.2), by rw [r1.2, r2.2]; rfl⟩
   | .vmPtrAdd a b sz sub =>
-    .vmPtrAdd (Expr.eraseEnums es a) (Expr.eraseEnums es b) (Expr.eraseEnums es sz) sub
-  | .vmPtrDiff a b sz => .vmPtrDiff (Expr.eraseEnums es a) (Expr.eraseEnums es b) (Expr.eraseEnums es sz)
-  | .logAnd a b => .logAnd (Expr.eraseEnums es a) (Expr.eraseEnums es b)
-  | .logOr a b => .logOr (Expr.eraseEnums es a) (Expr.eraseEnums es b)
-  | .cond c a b => .cond (Expr.eraseEnums es c) (Expr.eraseEnums es a) (Expr.eraseEnums es b)
-  | .comma a b => .comma (Expr.eraseEnums es a) (Expr.eraseEnums es b)
-  | .deref x sub => .deref (Expr.eraseEnums es x) sub
-  | .addrOf x => .addrOf (Expr.eraseEnums es x)
-  | .labelAddr f l => .labelAddr f l
-  | .member x c i => .member (Expr.eraseEnums es x) c i
-  | .bitField x c i => .bitField (Expr.eraseEnums es x) c i
-  | .complexPart im x => .complexPart im (Expr.eraseEnums es x)
-  | .assign a b => .assign (Expr.eraseEnums es a) (Expr.eraseEnums es b)
+    let r1 := fE es q a
+    let r2 := fE es r1.1.2 b
+    let r3 := fE es r2.1.2 sz
+    ⟨(.vmPtrAdd (r1.1.1) (r2.1.1) (r3.1.1) sub, r3.1.2), by rw [r1.2, r2.2, r3.2]; rfl⟩
+  | .vmPtrDiff a b sz =>
+    let r1 := fE es q a
+    let r2 := fE es r1.1.2 b
+    let r3 := fE es r2.1.2 sz
+    ⟨(.vmPtrDiff (r1.1.1) (r2.1.1) (r3.1.1), r3.1.2), by rw [r1.2, r2.2, r3.2]; rfl⟩
+  | .logAnd a b =>
+    let r1 := fE es q a
+    let r2 := fE es r1.1.2 b
+    ⟨(.logAnd (r1.1.1) (r2.1.1), r2.1.2), by rw [r1.2, r2.2]; rfl⟩
+  | .logOr a b =>
+    let r1 := fE es q a
+    let r2 := fE es r1.1.2 b
+    ⟨(.logOr (r1.1.1) (r2.1.1), r2.1.2), by rw [r1.2, r2.2]; rfl⟩
+  | .cond c a b =>
+    let r1 := fE es q c
+    let r2 := fE es r1.1.2 a
+    let r3 := fE es r2.1.2 b
+    ⟨(.cond (r1.1.1) (r2.1.1) (r3.1.1), r3.1.2), by rw [r1.2, r2.2, r3.2]; rfl⟩
+  | .comma a b =>
+    let r1 := fE es q a
+    let r2 := fE es r1.1.2 b
+    ⟨(.comma (r1.1.1) (r2.1.1), r2.1.2), by rw [r1.2, r2.2]; rfl⟩
+  | .deref x sub =>
+    let r1 := fE es q x
+    ⟨(.deref (r1.1.1) sub, r1.1.2), by rw [r1.2]; rfl⟩
+  | .addrOf x =>
+    let r1 := fE es q x
+    ⟨(.addrOf (r1.1.1), r1.1.2), by rw [r1.2]; rfl⟩
+  | .labelAddr f l => ⟨(.labelAddr f l, q), rfl⟩
+  | .member x c i =>
+    let r1 := fE es q x
+    ⟨(.member (r1.1.1) c i, r1.1.2), by rw [r1.2]; rfl⟩
+  | .bitField x c i =>
+    let r1 := fE es q x
+    ⟨(.bitField (r1.1.1) c i, r1.1.2), by rw [r1.2]; rfl⟩
+  | .complexPart im x =>
+    let r1 := fE es q x
+    ⟨(.complexPart im (r1.1.1), r1.1.2), by rw [r1.2]; rfl⟩
+  | .assign a b =>
+    let r1 := fE es q a
+    let r2 := fE es r1.1.2 b
+    ⟨(.assign (r1.1.1) (r2.1.1), r2.1.2), by rw [r1.2, r2.2]; rfl⟩
   | .compoundAssign op k a b ct toC fromC fe =>
-    .compoundAssign op k (Expr.eraseEnums es a) (Expr.eraseEnums es b) (ct.eraseEnums es) toC fromC fe
-  | .ptrCompoundAssign a b sz sub => .ptrCompoundAssign (Expr.eraseEnums es a) (Expr.eraseEnums es b) sz sub
-  | .intPtrAddAssign a b sz fromC => .intPtrAddAssign (Expr.eraseEnums es a) (Expr.eraseEnums es b) sz fromC
-  | .incDec pre inc x k ct fe => .incDec pre inc (Expr.eraseEnums es x) k (ct.eraseEnums es) fe
-  | .ptrIncDec pre inc x sz => .ptrIncDec pre inc (Expr.eraseEnums es x) sz
+    let r1 := fE es q a
+    let r2 := fE es r1.1.2 b
+    let r3 := fQ es r2.1.2 ct
+    ⟨(.compoundAssign op k (r1.1.1) (r2.1.1) (r3.1.1) toC fromC fe, r3.1.2), by rw [r1.2, r2.2, r3.2]; rfl⟩
+  | .ptrCompoundAssign a b sz sub =>
+    let r1 := fE es q a
+    let r2 := fE es r1.1.2 b
+    ⟨(.ptrCompoundAssign (r1.1.1) (r2.1.1) sz sub, r2.1.2), by rw [r1.2, r2.2]; rfl⟩
+  | .intPtrAddAssign a b sz fromC =>
+    let r1 := fE es q a
+    let r2 := fE es r1.1.2 b
+    ⟨(.intPtrAddAssign (r1.1.1) (r2.1.1) sz fromC, r2.1.2), by rw [r1.2, r2.2]; rfl⟩
+  | .incDec pre inc x k ct fe =>
+    let r1 := fE es q x
+    let r2 := fQ es r1.1.2 ct
+    ⟨(.incDec pre inc (r1.1.1) k (r2.1.1) fe, r2.1.2), by rw [r1.2, r2.2]; rfl⟩
+  | .ptrIncDec pre inc x sz =>
+    let r1 := fE es q x
+    ⟨(.ptrIncDec pre inc (r1.1.1) sz, r1.1.2), by rw [r1.2]; rfl⟩
   | .vmPtrCompoundAssign a b sz sub =>
-    .vmPtrCompoundAssign (Expr.eraseEnums es a) (Expr.eraseEnums es b) (Expr.eraseEnums es sz) sub
-  | .vmPtrIncDec pre inc a sz => .vmPtrIncDec pre inc (Expr.eraseEnums es a) (Expr.eraseEnums es sz)
-  | .call f ⟨args⟩ ft g => .call (Expr.eraseEnums es f) ⟨Expr.eraseEnumsList es args⟩ (ft.eraseEnums es) g
-  | .builtin b ⟨args⟩ name fe => .builtin b ⟨Expr.eraseEnumsList es args⟩ name fe
-  | .vaArg x => .vaArg (Expr.eraseEnums es x)
-  | .compoundLit n ⟨steps⟩ => .compoundLit n ⟨InitStep.eraseEnumsList es steps⟩
-  | .stmtExpr locals ⟨body⟩ v => .stmtExpr locals ⟨Stmt.eraseEnumsList es body⟩ (Expr.eraseEnumsO es v)
-  | .atomicLoad x o buf => .atomicLoad (Expr.eraseEnums es x) o buf
-  | .atomicStore x v o buf => .atomicStore (Expr.eraseEnums es x) (Expr.eraseEnums es v) o buf
-  | .atomicExchange x v o buf => .atomicExchange (Expr.eraseEnums es x) (Expr.eraseEnums es v) o buf
+    let r1 := fE es q a
+    let r2 := fE es r1.1.2 b
+    let r3 := fE es r2.1.2 sz
+    ⟨(.vmPtrCompoundAssign (r1.1.1) (r2.1.1) (r3.1.1) sub, r3.1.2), by rw [r1.2, r2.2, r3.2]; rfl⟩
+  | .vmPtrIncDec pre inc a sz =>
+    let r1 := fE es q a
+    let r2 := fE es r1.1.2 sz
+    ⟨(.vmPtrIncDec pre inc (r1.1.1) (r2.1.1), r2.1.2), by rw [r1.2, r2.2]; rfl⟩
+  | .call f ⟨args⟩ ft g =>
+    let r1 := fE es q f
+    let r2 := fEL es r1.1.2 args
+    let r3 := fF es r2.1.2 ft
+    ⟨(.call (r1.1.1) ⟨r2.1.1⟩ (r3.1.1) g, r3.1.2), by rw [r1.2, r2.2, r3.2]; rfl⟩
+  | .builtin b ⟨args⟩ name fe =>
+    let r1 := fEL es q args
+    ⟨(.builtin b ⟨r1.1.1⟩ name fe, r1.1.2), by rw [r1.2]; rfl⟩
+  | .vaArg x =>
+    let r1 := fE es q x
+    ⟨(.vaArg (r1.1.1), r1.1.2), by rw [r1.2]; rfl⟩
+  | .compoundLit n ⟨steps⟩ =>
+    let r1 := fIL es q steps
+    ⟨(.compoundLit n ⟨r1.1.1⟩, r1.1.2), by rw [r1.2]; rfl⟩
+  | .stmtExpr locals ⟨body⟩ v =>
+    let r1 := fSL es q body
+    let r2 := fEO es r1.1.2 v
+    ⟨(.stmtExpr locals ⟨r1.1.1⟩ (r2.1.1), r2.1.2), by rw [r1.2, r2.2]; rfl⟩
+  | .atomicLoad x o buf =>
+    let r1 := fE es q x
+    ⟨(.atomicLoad (r1.1.1) o buf, r1.1.2), by rw [r1.2]; rfl⟩
+  | .atomicStore x v o buf =>
+    let r1 := fE es q x
+    let r2 := fE es r1.1.2 v
+    ⟨(.atomicStore (r1.1.1) (r2.1.1) o buf, r2.1.2), by rw [r1.2, r2.2]; rfl⟩
+  | .atomicExchange x v o buf =>
+    let r1 := fE es q x
+    let r2 := fE es r1.1.2 v
+    ⟨(.atomicExchange (r1.1.1) (r2.1.1) o buf, r2.1.2), by rw [r1.2, r2.2]; rfl⟩
   | .atomicRMW op x v old o =>
-    .atomicRMW (op.eraseEnums es) (Expr.eraseEnums es x) (Expr.eraseEnums es v) old o
+    let r1 := fOp es q op
+    let r2 := fE es r1.1.2 x
+    let r3 := fE es r2.1.2 v
+    ⟨(.atomicRMW (r1.1.1) (r2.1.1) (r3.1.1) old o, r3.1.2), by rw [r1.2, r2.2, r3.2]; rfl⟩
   | .atomicCompareExchange x e d weak s f buf wb =>
-    .atomicCompareExchange (Expr.eraseEnums es x) (Expr.eraseEnums es e) (Expr.eraseEnums es d)
-      weak s f buf wb
-  | .atomicFence o => .atomicFence o
-  | .atomicSignalFence o => .atomicSignalFence o
-def Expr.eraseEnumsO (es : Array EnumInfo) : Option Expr → Option Expr
-  | none => none
-  | some e => some (Expr.eraseEnums es e)
-def Expr.eraseEnumsList (es : Array EnumInfo) : List Expr → List Expr
-  | [] => []
-  | e :: rest => Expr.eraseEnums es e :: Expr.eraseEnumsList es rest
-def InitStep.eraseEnums (es : Array EnumInfo) : InitStep → InitStep
-  | .store path v => .store path (Expr.eraseEnums es v)
-  | .zero path => .zero path
-  | .string path units count => .string path units count
-def InitStep.eraseEnumsList (es : Array EnumInfo) : List InitStep → List InitStep
-  | [] => []
-  | s :: rest => InitStep.eraseEnums es s :: InitStep.eraseEnumsList es rest
-def Stmt.eraseEnums (es : Array EnumInfo) : Stmt → Stmt
-  | .expr e => .expr (Expr.eraseEnums es e)
-  | .init n ⟨steps⟩ => .init n ⟨InitStep.eraseEnumsList es steps⟩
-  | .block locals ⟨body⟩ => .block locals ⟨Stmt.eraseEnumsList es body⟩
-  | .ite c a b => .ite (Expr.eraseEnums es c) (Stmt.eraseEnums es a) (Stmt.eraseEnums es b)
-  | .while c s => .while (Expr.eraseEnums es c) (Stmt.eraseEnums es s)
-  | .doWhile s c => .doWhile (Stmt.eraseEnums es s) (Expr.eraseEnums es c)
-  | .for c step s init => .for (Expr.eraseEnumsO es c) (Expr.eraseEnumsO es step) (Stmt.eraseEnums es s) init
-  | .switch e s => .switch (Expr.eraseEnums es e) (Stmt.eraseEnums es s)
-  | .case lo hi s => .case lo hi (Stmt.eraseEnums es s)
-  | .default s => .default (Stmt.eraseEnums es s)
-  | .label n s => .label n (Stmt.eraseEnums es s)
-  | .goto n => .goto n
-  | .computedGoto e => .computedGoto (Expr.eraseEnums es e)
-  | .break => .break
-  | .continue => .continue
-  | .ret e => .ret (Expr.eraseEnumsO es e)
-  | .null => .null
-  | .vlaBound b e => .vlaBound b (Expr.eraseEnums es e)
-  | .vlaAlloc x e al => .vlaAlloc x (Expr.eraseEnums es e) al
-  | .vlaFree names => .vlaFree names
-  | .vlaExit names j => .vlaExit names (Stmt.eraseEnums es j)
-  | .vmDecl x => .vmDecl x
-  | .vmStatic x T => .vmStatic x (T.eraseEnums es)
-  | .asm info ⟨outs⟩ ⟨ins⟩ => .asm info ⟨Expr.eraseEnumsList es outs⟩ ⟨Expr.eraseEnumsList es ins⟩
-  | .pragma d => .pragma d
-def Stmt.eraseEnumsList (es : Array EnumInfo) : List Stmt → List Stmt
-  | [] => []
-  | s :: rest => Stmt.eraseEnums es s :: Stmt.eraseEnumsList es rest
+    let r1 := fE es q x
+    let r2 := fE es r1.1.2 e
+    let r3 := fE es r2.1.2 d
+    ⟨(.atomicCompareExchange (r1.1.1) (r2.1.1) (r3.1.1) weak s f buf wb, r3.1.2), by rw [r1.2, r2.2, r3.2]; rfl⟩
+  | .atomicFence o => ⟨(.atomicFence o, q), rfl⟩
+  | .atomicSignalFence o => ⟨(.atomicSignalFence o, q), rfl⟩
+def fEO (es : Array EnumInfo) (q : Cache es) : (o : Option Expr) → Res es (Expr.eraseEnumsO es) o
+  | none => ⟨(none, q), rfl⟩
+  | some e =>
+    let r1 := fE es q e
+    ⟨(some r1.1.1, r1.1.2), by rw [r1.2]; rfl⟩
+def fEL (es : Array EnumInfo) (q : Cache es) : (l : List Expr) → Res es (Expr.eraseEnumsList es) l
+  | [] => ⟨([], q), rfl⟩
+  | e :: rest =>
+    let r1 := fE es q e
+    let r2 := fEL es r1.1.2 rest
+    ⟨(r1.1.1 :: r2.1.1, r2.1.2), by rw [r1.2, r2.2]; rfl⟩
+def fI (es : Array EnumInfo) (q : Cache es) : (s : InitStep) → Res es (InitStep.eraseEnums es) s
+  | .store path v =>
+    let r1 := fE es q v
+    ⟨(.store path (r1.1.1), r1.1.2), by rw [r1.2]; rfl⟩
+  | .zero path => ⟨(.zero path, q), rfl⟩
+  | .string path units count => ⟨(.string path units count, q), rfl⟩
+def fIL (es : Array EnumInfo) (q : Cache es) : (l : List InitStep) → Res es (InitStep.eraseEnumsList es) l
+  | [] => ⟨([], q), rfl⟩
+  | s :: rest =>
+    let r1 := fI es q s
+    let r2 := fIL es r1.1.2 rest
+    ⟨(r1.1.1 :: r2.1.1, r2.1.2), by rw [r1.2, r2.2]; rfl⟩
+def fS (es : Array EnumInfo) (q : Cache es) : (s : Stmt) → Res es (Stmt.eraseEnums es) s
+  | .expr e =>
+    let r1 := fE es q e
+    ⟨(.expr (r1.1.1), r1.1.2), by rw [r1.2]; rfl⟩
+  | .init n ⟨steps⟩ =>
+    let r1 := fIL es q steps
+    ⟨(.init n ⟨r1.1.1⟩, r1.1.2), by rw [r1.2]; rfl⟩
+  | .block locals ⟨body⟩ =>
+    let r1 := fSL es q body
+    ⟨(.block locals ⟨r1.1.1⟩, r1.1.2), by rw [r1.2]; rfl⟩
+  | .ite c a b =>
+    let r1 := fE es q c
+    let r2 := fS es r1.1.2 a
+    let r3 := fS es r2.1.2 b
+    ⟨(.ite (r1.1.1) (r2.1.1) (r3.1.1), r3.1.2), by rw [r1.2, r2.2, r3.2]; rfl⟩
+  | .while c s =>
+    let r1 := fE es q c
+    let r2 := fS es r1.1.2 s
+    ⟨(.while (r1.1.1) (r2.1.1), r2.1.2), by rw [r1.2, r2.2]; rfl⟩
+  | .doWhile s c =>
+    let r1 := fS es q s
+    let r2 := fE es r1.1.2 c
+    ⟨(.doWhile (r1.1.1) (r2.1.1), r2.1.2), by rw [r1.2, r2.2]; rfl⟩
+  | .for c step s init =>
+    let r1 := fEO es q c
+    let r2 := fEO es r1.1.2 step
+    let r3 := fS es r2.1.2 s
+    ⟨(.for (r1.1.1) (r2.1.1) (r3.1.1) init, r3.1.2), by rw [r1.2, r2.2, r3.2]; rfl⟩
+  | .switch e s =>
+    let r1 := fE es q e
+    let r2 := fS es r1.1.2 s
+    ⟨(.switch (r1.1.1) (r2.1.1), r2.1.2), by rw [r1.2, r2.2]; rfl⟩
+  | .case lo hi s =>
+    let r1 := fS es q s
+    ⟨(.case lo hi (r1.1.1), r1.1.2), by rw [r1.2]; rfl⟩
+  | .default s =>
+    let r1 := fS es q s
+    ⟨(.default (r1.1.1), r1.1.2), by rw [r1.2]; rfl⟩
+  | .label n s =>
+    let r1 := fS es q s
+    ⟨(.label n (r1.1.1), r1.1.2), by rw [r1.2]; rfl⟩
+  | .goto n => ⟨(.goto n, q), rfl⟩
+  | .computedGoto e =>
+    let r1 := fE es q e
+    ⟨(.computedGoto (r1.1.1), r1.1.2), by rw [r1.2]; rfl⟩
+  | .break => ⟨(.break, q), rfl⟩
+  | .continue => ⟨(.continue, q), rfl⟩
+  | .ret e =>
+    let r1 := fEO es q e
+    ⟨(.ret (r1.1.1), r1.1.2), by rw [r1.2]; rfl⟩
+  | .null => ⟨(.null, q), rfl⟩
+  | .vlaBound b e =>
+    let r1 := fE es q e
+    ⟨(.vlaBound b (r1.1.1), r1.1.2), by rw [r1.2]; rfl⟩
+  | .vlaAlloc x e al =>
+    let r1 := fE es q e
+    ⟨(.vlaAlloc x (r1.1.1) al, r1.1.2), by rw [r1.2]; rfl⟩
+  | .vlaFree names => ⟨(.vlaFree names, q), rfl⟩
+  | .vlaExit names j =>
+    let r1 := fS es q j
+    ⟨(.vlaExit names (r1.1.1), r1.1.2), by rw [r1.2]; rfl⟩
+  | .vmDecl x => ⟨(.vmDecl x, q), rfl⟩
+  | .vmStatic x T =>
+    let r1 := fQ es q T
+    ⟨(.vmStatic x (r1.1.1), r1.1.2), by rw [r1.2]; rfl⟩
+  | .asm info ⟨outs⟩ ⟨ins⟩ =>
+    let r1 := fEL es q outs
+    let r2 := fEL es r1.1.2 ins
+    ⟨(.asm info ⟨r1.1.1⟩ ⟨r2.1.1⟩, r2.1.2), by rw [r1.2, r2.2]; rfl⟩
+  | .pragma d => ⟨(.pragma d, q), rfl⟩
+def fSL (es : Array EnumInfo) (q : Cache es) : (l : List Stmt) → Res es (Stmt.eraseEnumsList es) l
+  | [] => ⟨([], q), rfl⟩
+  | s :: rest =>
+    let r1 := fS es q s
+    let r2 := fSL es r1.1.2 rest
+    ⟨(r1.1.1 :: r2.1.1, r2.1.2), by rw [r1.2, r2.2]; rfl⟩
 end
 
 mutual
-/-- A static initialiser, its scalar expressions erased. -/
-def StaticInit.eraseEnums (es : Array EnumInfo) : StaticInit → StaticInit
-  | .scalar e => .scalar (e.eraseEnums es)
-  | .array ⟨xs⟩ => .array ⟨StaticInit.eraseEnumsList es xs⟩
-  | .string units => .string units
-  | .struct ⟨xs⟩ => .struct ⟨StaticInit.eraseEnumsList es xs⟩
-  | .union i x => .union i (StaticInit.eraseEnums es x)
-  | .zero => .zero
-def StaticInit.eraseEnumsList (es : Array EnumInfo) : List StaticInit → List StaticInit
-  | [] => []
-  | x :: xs => StaticInit.eraseEnums es x :: StaticInit.eraseEnumsList es xs
+def fSI (es : Array EnumInfo) (q : Cache es) : (x : StaticInit) → Res es (StaticInit.eraseEnums es) x
+  | .scalar e =>
+    let r1 := fE es q e
+    ⟨(.scalar (r1.1.1), r1.1.2), by rw [r1.2]; rfl⟩
+  | .array ⟨xs⟩ =>
+    let r1 := fSIL es q xs
+    ⟨(.array ⟨r1.1.1⟩, r1.1.2), by rw [r1.2]; rfl⟩
+  | .string units => ⟨(.string units, q), rfl⟩
+  | .struct ⟨xs⟩ =>
+    let r1 := fSIL es q xs
+    ⟨(.struct ⟨r1.1.1⟩, r1.1.2), by rw [r1.2]; rfl⟩
+  | .union i x =>
+    let r1 := fSI es q x
+    ⟨(.union i (r1.1.1), r1.1.2), by rw [r1.2]; rfl⟩
+  | .zero => ⟨(.zero, q), rfl⟩
+def fSIL (es : Array EnumInfo) (q : Cache es) :
+    (l : List StaticInit) → Res es (StaticInit.eraseEnumsList es) l
+  | [] => ⟨([], q), rfl⟩
+  | x :: xs =>
+    let r1 := fSI es q x
+    let r2 := fSIL es r1.1.2 xs
+    ⟨(r1.1.1 :: r2.1.1, r2.1.2), by rw [r1.2, r2.2]; rfl⟩
 end
 
-def Member.eraseEnums (es : Array EnumInfo) (m : Member) : Member :=
-  { m with type := m.type.eraseEnums es }
+section
+variable {α : Type} {es : Array EnumInfo} {g : α → α}
 
-def Composite.eraseEnums (es : Array EnumInfo) (c : Composite) : Composite :=
-  { c with members := c.members.map (Member.eraseEnums es) }
+/-- `List.map g`, by `f`, threading the memo. -/
+def mapL (f : Cache es → (x : α) → Res es g x) (q : Cache es) : (l : List α) → Res es (List.map g) l
+  | [] => ⟨([], q), rfl⟩
+  | x :: xs =>
+    let r1 := f q x
+    let r2 := mapL f r1.1.2 xs
+    ⟨(r1.1.1 :: r2.1.1, r2.1.2), by rw [r1.2, r2.2]; rfl⟩
 
-def LocalVar.eraseEnums (es : Array EnumInfo) (v : LocalVar) : LocalVar :=
-  { v with type := v.type.eraseEnums es }
+/-- `Array.map g`, by `f`, threading the memo. -/
+def mapA (f : Cache es → (x : α) → Res es g x) (q : Cache es) (xs : Array α) : Res es (Array.map g) xs :=
+  let r := mapL f q xs.toList
+  ⟨(r.1.1.toArray, r.1.2), by rw [r.2]; cases xs; simp⟩
 
-def GlobalInit.eraseEnums (es : Array EnumInfo) (gi : GlobalInit) : GlobalInit :=
-  { gi with typed := gi.typed.eraseEnums es }
+/-- `Option.map g`, by `f`, threading the memo. -/
+def mapO (f : Cache es → (x : α) → Res es g x) (q : Cache es) : (o : Option α) → Res es (Option.map g) o
+  | none => ⟨(none, q), rfl⟩
+  | some x =>
+    let r := f q x
+    ⟨(some r.1.1, r.1.2), by rw [r.2]; rfl⟩
+end
 
-def GlobalVar.eraseEnums (es : Array EnumInfo) (g : GlobalVar) : GlobalVar :=
-  { g with type := g.type.eraseEnums es, init := g.init.map (GlobalInit.eraseEnums es) }
+def fMember (es : Array EnumInfo) (q : Cache es) (m : Member) : Res es (Member.eraseEnums es) m :=
+  let r := fQ es q m.type
+  ⟨({ m with type := r.1.1 }, r.1.2), by rw [r.2]; rfl⟩
 
-def Param.eraseEnums (es : Array EnumInfo) (pa : Param) : Param :=
-  { pa with var := pa.var.eraseEnums es, incoming := pa.incoming.eraseEnums es }
+def fComposite (es : Array EnumInfo) (q : Cache es) (c : Composite) : Res es (Composite.eraseEnums es) c :=
+  let r := mapA (fMember es) q c.members
+  ⟨({ c with members := r.1.1 }, r.1.2), by rw [r.2]; rfl⟩
 
-def FunctionBody.eraseEnums (es : Array EnumInfo) (b : FunctionBody) : FunctionBody :=
-  { b with params := b.params.map (Param.eraseEnums es), locals := b.locals.map (LocalVar.eraseEnums es),
-           body := b.body.eraseEnums es }
+def fLocal (es : Array EnumInfo) (q : Cache es) (v : LocalVar) : Res es (LocalVar.eraseEnums es) v :=
+  let r := fQ es q v.type
+  ⟨({ v with type := r.1.1 }, r.1.2), by rw [r.2]; rfl⟩
 
-def FunctionDecl.eraseEnums (es : Array EnumInfo) (f : FunctionDecl) : FunctionDecl :=
-  { f with type := f.type.eraseEnums es, body := f.body.map (FunctionBody.eraseEnums es) }
+def fGlobalInit (es : Array EnumInfo) (q : Cache es) (gi : GlobalInit) :
+    Res es (GlobalInit.eraseEnums es) gi :=
+  let r := fSI es q gi.typed
+  ⟨({ gi with typed := r.1.1 }, r.1.2), by rw [r.2]; rfl⟩
 
-/-- The program with each complete enumerated type replaced by its
-compatible integer type, everywhere (see the module documentation). The
-enum table is kept, unchanged. -/
-def Program.eraseEnums (p : Program) : Program :=
-  let es := p.enums
-  { p with
-    composites := p.composites.map (Composite.eraseEnums es)
-    globals := p.globals.map (GlobalVar.eraseEnums es)
-    functions := p.functions.map (FunctionDecl.eraseEnums es)
-    typedefs := p.typedefs.map fun (n, q) => (n, q.eraseEnums es)
-    sharedGlobals := p.sharedGlobals.map (GlobalVar.eraseEnums es)
-    sharedFunctions := p.sharedFunctions.map (FunctionDecl.eraseEnums es) }
+def fGlobal (es : Array EnumInfo) (q : Cache es) (g : GlobalVar) : Res es (GlobalVar.eraseEnums es) g :=
+  let r1 := fQ es q g.type
+  let r2 := mapO (fGlobalInit es) r1.1.2 g.init
+  ⟨({ g with type := r1.1.1, init := r2.1.1 }, r2.1.2), by rw [r1.2, r2.2]; rfl⟩
+
+def fParam (es : Array EnumInfo) (q : Cache es) (pa : Param) : Res es (Param.eraseEnums es) pa :=
+  let r1 := fLocal es q pa.var
+  let r2 := fQ es r1.1.2 pa.incoming
+  ⟨({ pa with var := r1.1.1, incoming := r2.1.1 }, r2.1.2), by rw [r1.2, r2.2]; rfl⟩
+
+def fBody (es : Array EnumInfo) (q : Cache es) (b : FunctionBody) : Res es (FunctionBody.eraseEnums es) b :=
+  let r1 := mapA (fParam es) q b.params
+  let r2 := mapA (fLocal es) r1.1.2 b.locals
+  let r3 := fS es r2.1.2 b.body
+  ⟨({ b with params := r1.1.1, locals := r2.1.1, body := r3.1.1 }, r3.1.2), by rw [r1.2, r2.2, r3.2]; rfl⟩
+
+def fFunction (es : Array EnumInfo) (q : Cache es) (f : FunctionDecl) : Res es (FunctionDecl.eraseEnums es) f :=
+  let r1 := fF es q f.type
+  let r2 := mapO (fBody es) r1.1.2 f.body
+  ⟨({ f with type := r1.1.1, body := r2.1.1 }, r2.1.2), by rw [r1.2, r2.2]; rfl⟩
+
+def fTypedef (es : Array EnumInfo) (q : Cache es) :
+    (x : String × QualType) → Res es (fun (n, q) => (n, q.eraseEnums es)) x
+  | (n, t) =>
+    let r := fQ es q t
+    ⟨((n, r.1.1), r.1.2), by rw [r.2]⟩
+
+end EraseEnumsMemo
+
+open EraseEnumsMemo
+
+/-- `Program.eraseEnums`, with one memo of erased type nodes for the whole
+program. -/
+def Program.eraseEnumsFast (p : Program) : Program :=
+  (go p).1
+where
+  go (p : Program) : { r : Program // r = p.eraseEnums } :=
+    let es := p.enums
+    let r1 := mapA (fComposite es) (Cache.empty es) p.composites
+    let r2 := mapA (fGlobal es) r1.1.2 p.globals
+    let r3 := mapA (fFunction es) r2.1.2 p.functions
+    let r4 := mapA (fTypedef es) r3.1.2 p.typedefs
+    let r5 := mapA (fGlobal es) r4.1.2 p.sharedGlobals
+    let r6 := mapA (fFunction es) r5.1.2 p.sharedFunctions
+    ⟨{ p with composites := r1.1.1, globals := r2.1.1, functions := r3.1.1, typedefs := r4.1.1,
+              sharedGlobals := r5.1.1, sharedFunctions := r6.1.1 },
+      by rw [r1.2, r2.2, r3.2, r4.2, r5.2, r6.2]; rfl⟩
+
+@[csimp] theorem Program.eraseEnums_eq_fast : @Program.eraseEnums = @Program.eraseEnumsFast := by
+  funext p; exact (Program.eraseEnumsFast.go p).2.symm
 
 end LeanCFrontend.Ast
