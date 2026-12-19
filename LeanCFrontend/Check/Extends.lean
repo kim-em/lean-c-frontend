@@ -7,8 +7,49 @@ import LeanCFrontend.Check.Same
 
 namespace LeanCFrontend.Check
 
-open LeanCFrontend.Ast
+/-!
+# Monotonicity of the judgements, and shared headers (issue #273)
 
+`p ≤ q` (`Extends p q`) says that `q` extends `p`: the same type tables
+(composites, enums, embedder builtins); `p`'s objects, functions, string
+literals and other names of symbols are prefixes of `q`'s lists; and what
+`q` adds is neither thread-local nor an undefined weak symbol. Then the
+judgements of `WellTyped` are monotone (`FunctionWT.extend`,
+`GlobalWT.extend`, the latter where `q` adds no named constant,
+`ConstsExtend`). `checkExtends p q` and `checkConstsExtend p q` decide
+these by reduction (`extends_of_check`, `constsExtend_of_check`).
+
+A unit that includes a header extends the *header program* (a unit that
+only includes the header), when the header's declarations are elaborated
+alike in both, source positions included. A position's `offset` counts
+bytes of the preprocessed translation unit, so the text before the header
+there (which starts with a line marker naming the primary file) must have
+the same length in both: the same file name, or one of the same length,
+and the same lines before the `#include`. The parts of the header
+program (`Check.Parts`) are proved once, and `wellTyped_of_extends`
+assembles `WellTyped` of each unit from them, `p ≤ q`, and the parts of
+the unit after the end of the header's lists.
+
+Why these conditions:
+* the type tables are equal, not extended: the judgements rely on facts
+  about every composite and enum, some negative (an incomplete type, a
+  type with no `const` member, `ConstWithin`), which a unit could change
+  by completing or adding one;
+* the lists are prefixes, so every index and every symbol of `p` keeps
+  its meaning in `q` (a unit that defines a function the header declares
+  replaces the declaration, and does not extend the header program);
+* the added objects and functions are not thread-local or undefined weak
+  symbols, which the judgements of `p`'s declarations rule out by name
+  (`asmSymbolicImm`, `weakUndefined`);
+* an added named constant could change the value of an address constant
+  of `p`'s (`namedInit`), hence `ConstsExtend` for the objects.
+
+The transport goes through `withTypes q p`, `q` with `p`'s type tables:
+the judgements of `p` and of `withTypes q p` read the type tables alike,
+and the symbol tables of the latter extend those of `p`.
+-/
+
+open LeanCFrontend.Ast
 
 /-- `q` with the type tables of `p`: its composites, enums and embedder
 builtins. -/
@@ -705,5 +746,18 @@ theorem sharedGlobalsFrom_extend (hx : p ≤ q) (hc : ConstsExtend p q) (hp : Sh
 theorem sharedFunctionsFrom_extend (hx : p ≤ q) (hp : SharedFunctionsFrom t p 0) {i : Nat}
     (hi : p.sharedFunctions.size = i) (hq : SharedFunctionsFrom t q i) : SharedFunctionsFrom t q 0 :=
   AllFrom.extend (fun _ h => h.extend hx) hx.sharedFunctions hp (by simpa using hi) hq
+
+/-- **`WellTyped` of a unit `q` extending a header program `p`**, from the
+parts of `p` (proved once, for every unit) and the parts of `q` after the
+end of `p`'s lists. -/
+theorem wellTyped_of_extends (hx : p ≤ q) (hc : ConstsExtend p q)
+    (hF : checkProgramFacts t q = true)
+    (hg : GlobalsFrom t p 0) (hf : FunctionsFrom t p 0)
+    (hsg : SharedGlobalsFrom t p 0) (hsf : SharedFunctionsFrom t p 0)
+    (hg' : GlobalsFrom t q p.globals.size) (hf' : FunctionsFrom t q p.functions.size)
+    (hsg' : SharedGlobalsFrom t q p.sharedGlobals.size)
+    (hsf' : SharedFunctionsFrom t q p.sharedFunctions.size) : WellTyped t q :=
+  wellTyped_of_parts hF (globalsFrom_extend hx hc hg rfl hg') (functionsFrom_extend hx hf rfl hf')
+    (sharedGlobalsFrom_extend hx hc hsg rfl hsg') (sharedFunctionsFrom_extend hx hsf rfl hsf')
 
 end LeanCFrontend.Check
