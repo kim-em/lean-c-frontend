@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Check.WellTyped
+import LeanCFrontend.Ast.TypeMemo
 
 /-!
 # Equality of declarations, by reduction
@@ -20,17 +21,60 @@ namespace LeanCFrontend.Check
 
 open LeanCFrontend.Ast
 
+/-- Equality of arrays through their lists. `Array`'s own decision
+indexes the array, which in the kernel walks its list each time
+(quadratic); this one walks the two lists once. -/
+def arrayDecEq {α : Type} [DecidableEq α] (a b : Array α) : Decidable (a = b) :=
+  decidable_of_iff (a.toList = b.toList) Array.toList_inj
+
+/-- Here, and in the instances derived below, arrays are compared through
+their lists (`arrayDecEq`). -/
+local instance (priority := high) {α : Type} [DecidableEq α] : DecidableEq (Array α) := arrayDecEq
+
 deriving instance DecidableEq for OuterBound
 deriving instance DecidableEq for StringData
 deriving instance DecidableEq for EnumInfo
 
+/-! Types are compared by `qtSame` and `ftSame`: in the kernel, by
+structural recursion (`QualType.beqS`); in compiled code, by
+`TypeMemo.typeEqDag` (`@[csimp]`), the same exact equality (typedef
+spellings included) in time linear in the nodes of the two types as
+stored, which share their components, where a tree walk can take time
+exponential in them (`typedef T0 (*T1)(T0); typedef T1 (*T2)(T1); ...`). -/
+
+/-- Equality of qualified types (`qtSame_iff`). -/
+def qtSame (a b : QualType) : Bool := QualType.beqS a b
+
+/-- Equality of function types (`ftSame_iff`). -/
+def ftSame (a b : FunType) : Bool := FunType.beqS a b
+
+theorem qtSame_iff (a b : QualType) : qtSame a b = true ↔ a = b := QualType.beqS_iff a b
+
+theorem ftSame_iff (a b : FunType) : ftSame a b = true ↔ a = b := FunType.beqS_iff a b
+
+/-- `ftSame` in compiled code: `typeEqDag` on the two function types. -/
+def ftSameC (a b : FunType) : Bool :=
+  TypeMemo.typeEqDag (.mk (.function a) {} none) (.mk (.function b) {} none)
+
+@[csimp] theorem qtSame_eq_typeEqDag : @qtSame = @TypeMemo.typeEqDag := by
+  funext a b
+  exact Bool.eq_iff_iff.2 ((qtSame_iff a b).trans TypeMemo.typeEqDag_iff.symm)
+
+@[csimp] theorem ftSame_eq_ftSameC : @ftSame = @ftSameC := by
+  funext a b
+  refine Bool.eq_iff_iff.2 ((ftSame_iff a b).trans ?_)
+  rw [ftSameC, TypeMemo.typeEqDag_iff]
+  constructor
+  · intro h; rw [h]
+  · intro h; cases h; rfl
+
 /-- Structural equality of `AtomicRMWOp`, whose types are `QualType`s. -/
 def AtomicRMWOp.same : AtomicRMWOp → AtomicRMWOp → Bool
   | .arith o k c t f e, .arith o' k' c' t' f' e' =>
-    decide (o = o') && decide (k = k') && QualType.beqS c c' && decide (t = t') && decide (f = f') &&
+    decide (o = o') && decide (k = k') && qtSame c c' && decide (t = t') && decide (f = f') &&
       decide (e = e')
   | .nand k c t f, .nand k' c' t' f' =>
-    decide (k = k') && QualType.beqS c c' && decide (t = t') && decide (f = f')
+    decide (k = k') && qtSame c c' && decide (t = t') && decide (f = f')
   | .ptrAdd e s a, .ptrAdd e' s' a' => decide (e = e') && decide (s = s') && decide (a = a')
   | .intPtrAdd e f, .intPtrAdd e' f' => decide (e = e') && decide (f = f')
   | _, _ => false
@@ -38,13 +82,13 @@ def AtomicRMWOp.same : AtomicRMWOp → AtomicRMWOp → Bool
 theorem AtomicRMWOp.same_sound : ∀ a b : AtomicRMWOp, AtomicRMWOp.same a b = true → a = b := by
   intro a b h
   cases a <;> cases b <;>
-    simp only [AtomicRMWOp.same, Bool.and_eq_true, decide_eq_true_eq, QualType.beqS_iff,
+    simp only [AtomicRMWOp.same, Bool.and_eq_true, decide_eq_true_eq, qtSame_iff,
       Bool.false_eq_true] at h <;> simp_all
 
 mutual
 def Expr.same : Expr → Expr → Bool
   | .mk x0 x1 x2 x3, b => match b with
-    | .mk y0 y1 y2 y3 => ExprNode.same x0 y0 && QualType.beqS x1 y1 && decide (x2 = y2) && decide (x3 = y3)
+    | .mk y0 y1 y2 y3 => ExprNode.same x0 y0 && qtSame x1 y1 && decide (x2 = y2) && decide (x3 = y3)
 def ExprNode.same : ExprNode → ExprNode → Bool
   | .var x0, b => match b with
     | .var y0 => decide (x0 = y0)
@@ -62,13 +106,13 @@ def ExprNode.same : ExprNode → ExprNode → Bool
     | .stringLit y0 => decide (x0 = y0)
     | _ => false
   | .sizeofType x0 x1, b => match b with
-    | .sizeofType y0 y1 => QualType.beqS x0 y0 && decide (x1 = y1)
+    | .sizeofType y0 y1 => qtSame x0 y0 && decide (x1 = y1)
     | _ => false
   | .alignofType x0 x1, b => match b with
-    | .alignofType y0 y1 => QualType.beqS x0 y0 && decide (x1 = y1)
+    | .alignofType y0 y1 => qtSame x0 y0 && decide (x1 = y1)
     | _ => false
   | .vlaSizeof x0 x1, b => match b with
-    | .vlaSizeof y0 y1 => QualType.beqS x0 y0 && Expr.same x1 y1
+    | .vlaSizeof y0 y1 => qtSame x0 y0 && Expr.same x1 y1
     | _ => false
   | .vlaBoundExpr x0 x1 x2, b => match b with
     | .vlaBoundExpr y0 y1 y2 => decide (x0 = y0) && Expr.same x1 y1 && Expr.same x2 y2
@@ -134,7 +178,7 @@ def ExprNode.same : ExprNode → ExprNode → Bool
     | .assign y0 y1 => Expr.same x0 y0 && Expr.same x1 y1
     | _ => false
   | .compoundAssign x0 x1 x2 x3 x4 x5 x6 x7, b => match b with
-    | .compoundAssign y0 y1 y2 y3 y4 y5 y6 y7 => decide (x0 = y0) && decide (x1 = y1) && Expr.same x2 y2 && Expr.same x3 y3 && QualType.beqS x4 y4 && decide (x5 = y5) && decide (x6 = y6) && decide (x7 = y7)
+    | .compoundAssign y0 y1 y2 y3 y4 y5 y6 y7 => decide (x0 = y0) && decide (x1 = y1) && Expr.same x2 y2 && Expr.same x3 y3 && qtSame x4 y4 && decide (x5 = y5) && decide (x6 = y6) && decide (x7 = y7)
     | _ => false
   | .ptrCompoundAssign x0 x1 x2 x3, b => match b with
     | .ptrCompoundAssign y0 y1 y2 y3 => Expr.same x0 y0 && Expr.same x1 y1 && decide (x2 = y2) && decide (x3 = y3)
@@ -143,7 +187,7 @@ def ExprNode.same : ExprNode → ExprNode → Bool
     | .intPtrAddAssign y0 y1 y2 y3 => Expr.same x0 y0 && Expr.same x1 y1 && decide (x2 = y2) && decide (x3 = y3)
     | _ => false
   | .incDec x0 x1 x2 x3 x4 x5, b => match b with
-    | .incDec y0 y1 y2 y3 y4 y5 => decide (x0 = y0) && decide (x1 = y1) && Expr.same x2 y2 && decide (x3 = y3) && QualType.beqS x4 y4 && decide (x5 = y5)
+    | .incDec y0 y1 y2 y3 y4 y5 => decide (x0 = y0) && decide (x1 = y1) && Expr.same x2 y2 && decide (x3 = y3) && qtSame x4 y4 && decide (x5 = y5)
     | _ => false
   | .ptrIncDec x0 x1 x2 x3, b => match b with
     | .ptrIncDec y0 y1 y2 y3 => decide (x0 = y0) && decide (x1 = y1) && Expr.same x2 y2 && decide (x3 = y3)
@@ -155,7 +199,7 @@ def ExprNode.same : ExprNode → ExprNode → Bool
     | .vmPtrIncDec y0 y1 y2 y3 => decide (x0 = y0) && decide (x1 = y1) && Expr.same x2 y2 && Expr.same x3 y3
     | _ => false
   | .call x0 ⟨x1⟩ x2 x3, b => match b with
-    | .call y0 ⟨y1⟩ y2 y3 => Expr.same x0 y0 && Expr.sameL x1 y1 && FunType.beqS x2 y2 && decide (x3 = y3)
+    | .call y0 ⟨y1⟩ y2 y3 => Expr.same x0 y0 && Expr.sameL x1 y1 && ftSame x2 y2 && decide (x3 = y3)
     | _ => false
   | .builtin x0 ⟨x1⟩ x2 x3, b => match b with
     | .builtin y0 ⟨y1⟩ y2 y3 => decide (x0 = y0) && Expr.sameL x1 y1 && decide (x2 = y2) && decide (x3 = y3)
@@ -258,7 +302,7 @@ def Stmt.same : Stmt → Stmt → Bool
     | .vmDecl y0 => decide (x0 = y0)
     | _ => false
   | .vmStatic x0 x1, b => match b with
-    | .vmStatic y0 y1 => decide (x0 = y0) && QualType.beqS x1 y1
+    | .vmStatic y0 y1 => decide (x0 = y0) && qtSame x1 y1
     | _ => false
   | .asm x0 ⟨x1⟩ ⟨x2⟩, b => match b with
     | .asm y0 ⟨y1⟩ ⟨y2⟩ => decide (x0 = y0) && Expr.sameL x1 y1 && Expr.sameL x2 y2
@@ -295,7 +339,7 @@ theorem Expr.same_sound : ∀ a b : Expr, Expr.same a b = true → a = b
     simp only [Expr.same, Bool.and_eq_true] at h
     obtain ⟨⟨⟨h0, h1⟩, h2⟩, h3⟩ := h
     have e0 := ExprNode.same_sound _ _ h0
-    have e1 := (QualType.beqS_iff _ _).1 h1
+    have e1 := (qtSame_iff _ _).1 h1
     have e2 := of_decide_eq_true h2
     have e3 := of_decide_eq_true h3
     subst e0 e1 e2 e3
@@ -360,7 +404,7 @@ theorem ExprNode.same_sound : ∀ a b : ExprNode, ExprNode.same a b = true → a
     next y0 y1 =>
       simp only [Bool.and_eq_true] at h
       obtain ⟨h0, h1⟩ := h
-      have e0 := (QualType.beqS_iff _ _).1 h0
+      have e0 := (qtSame_iff _ _).1 h0
       have e1 := of_decide_eq_true h1
       subst e0 e1
       rfl
@@ -372,7 +416,7 @@ theorem ExprNode.same_sound : ∀ a b : ExprNode, ExprNode.same a b = true → a
     next y0 y1 =>
       simp only [Bool.and_eq_true] at h
       obtain ⟨h0, h1⟩ := h
-      have e0 := (QualType.beqS_iff _ _).1 h0
+      have e0 := (qtSame_iff _ _).1 h0
       have e1 := of_decide_eq_true h1
       subst e0 e1
       rfl
@@ -384,7 +428,7 @@ theorem ExprNode.same_sound : ∀ a b : ExprNode, ExprNode.same a b = true → a
     next y0 y1 =>
       simp only [Bool.and_eq_true] at h
       obtain ⟨h0, h1⟩ := h
-      have e0 := (QualType.beqS_iff _ _).1 h0
+      have e0 := (qtSame_iff _ _).1 h0
       have e1 := Expr.same_sound _ _ h1
       subst e0 e1
       rfl
@@ -667,7 +711,7 @@ theorem ExprNode.same_sound : ∀ a b : ExprNode, ExprNode.same a b = true → a
       have e1 := of_decide_eq_true h1
       have e2 := Expr.same_sound _ _ h2
       have e3 := Expr.same_sound _ _ h3
-      have e4 := (QualType.beqS_iff _ _).1 h4
+      have e4 := (qtSame_iff _ _).1 h4
       have e5 := of_decide_eq_true h5
       have e6 := of_decide_eq_true h6
       have e7 := of_decide_eq_true h7
@@ -713,7 +757,7 @@ theorem ExprNode.same_sound : ∀ a b : ExprNode, ExprNode.same a b = true → a
       have e1 := of_decide_eq_true h1
       have e2 := Expr.same_sound _ _ h2
       have e3 := of_decide_eq_true h3
-      have e4 := (QualType.beqS_iff _ _).1 h4
+      have e4 := (qtSame_iff _ _).1 h4
       have e5 := of_decide_eq_true h5
       subst e0 e1 e2 e3 e4 e5
       rfl
@@ -769,7 +813,7 @@ theorem ExprNode.same_sound : ∀ a b : ExprNode, ExprNode.same a b = true → a
       obtain ⟨⟨⟨h0, h1⟩, h2⟩, h3⟩ := h
       have e0 := Expr.same_sound _ _ h0
       have e1 := Expr.sameL_sound _ _ h1
-      have e2 := (FunType.beqS_iff _ _).1 h2
+      have e2 := (ftSame_iff _ _).1 h2
       have e3 := of_decide_eq_true h3
       subst e0 e1 e2 e3
       rfl
@@ -1163,7 +1207,7 @@ theorem Stmt.same_sound : ∀ a b : Stmt, Stmt.same a b = true → a = b
       simp only [Bool.and_eq_true] at h
       obtain ⟨h0, h1⟩ := h
       have e0 := of_decide_eq_true h0
-      have e1 := (QualType.beqS_iff _ _).1 h1
+      have e1 := (qtSame_iff _ _).1 h1
       subst e0 e1
       rfl
     · exact absurd h Bool.false_ne_true
@@ -1304,7 +1348,7 @@ end
 def LocalVar.same (a b : LocalVar) : Bool :=
   decide (a.name = b.name) &&
     decide (a.source = b.source) &&
-    QualType.beqS a.type b.type &&
+    qtSame a.type b.type &&
     decide (a.align = b.align) &&
     decide (a.explicitAlign = b.explicitAlign) &&
     decide (a.loc = b.loc) &&
@@ -1317,7 +1361,7 @@ theorem LocalVar.same_sound (a b : LocalVar) (h : LocalVar.same a b = true) : a 
   obtain ⟨⟨⟨⟨⟨⟨⟨h0, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩ := h
   have e0 := of_decide_eq_true h0
   have e1 := of_decide_eq_true h1
-  have e2 := (QualType.beqS_iff _ _).1 h2
+  have e2 := (qtSame_iff _ _).1 h2
   have e3 := of_decide_eq_true h3
   have e4 := of_decide_eq_true h4
   have e5 := of_decide_eq_true h5
@@ -1329,7 +1373,7 @@ theorem LocalVar.same_sound (a b : LocalVar) (h : LocalVar.same a b = true) : a 
 /-- Structural equality of `Param`. -/
 def Param.same (a b : Param) : Bool :=
   LocalVar.same a.var b.var &&
-    QualType.beqS a.incoming b.incoming &&
+    qtSame a.incoming b.incoming &&
     decide (a.fenvAccess = b.fenvAccess) &&
     decide (a.outerBound = b.outerBound)
 
@@ -1338,7 +1382,7 @@ theorem Param.same_sound (a b : Param) (h : Param.same a b = true) : a = b := by
   simp only [Param.same, Bool.and_eq_true] at h
   obtain ⟨⟨⟨h0, h1⟩, h2⟩, h3⟩ := h
   have e0 := LocalVar.same_sound _ _ h0
-  have e1 := (QualType.beqS_iff _ _).1 h1
+  have e1 := (qtSame_iff _ _).1 h1
   have e2 := of_decide_eq_true h2
   have e3 := of_decide_eq_true h3
   subst e0 e1 e2 e3
@@ -1366,7 +1410,7 @@ theorem FunctionBody.same_sound (a b : FunctionBody) (h : FunctionBody.same a b 
 def FunctionDecl.same (a b : FunctionDecl) : Bool :=
   decide (a.name = b.name) &&
     decide (a.symbol = b.symbol) &&
-    FunType.beqS a.type b.type &&
+    ftSame a.type b.type &&
     decide (a.linkage = b.linkage) &&
     decide (a.definition = b.definition) &&
     decide (a.isInline = b.isInline) &&
@@ -1387,7 +1431,7 @@ theorem FunctionDecl.same_sound (a b : FunctionDecl) (h : FunctionDecl.same a b 
   obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h0, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, h13⟩, h14⟩, h15⟩ := h
   have e0 := of_decide_eq_true h0
   have e1 := of_decide_eq_true h1
-  have e2 := (FunType.beqS_iff _ _).1 h2
+  have e2 := (ftSame_iff _ _).1 h2
   have e3 := of_decide_eq_true h3
   have e4 := of_decide_eq_true h4
   have e5 := of_decide_eq_true h5
@@ -1426,7 +1470,7 @@ theorem GlobalInit.same_sound (a b : GlobalInit) (h : GlobalInit.same a b = true
 def GlobalVar.same (a b : GlobalVar) : Bool :=
   decide (a.name = b.name) &&
     decide (a.symbol = b.symbol) &&
-    QualType.beqS a.type b.type &&
+    qtSame a.type b.type &&
     decide (a.linkage = b.linkage) &&
     decide (a.status = b.status) &&
     decide (a.threadLocal = b.threadLocal) &&
@@ -1449,7 +1493,7 @@ theorem GlobalVar.same_sound (a b : GlobalVar) (h : GlobalVar.same a b = true) :
   obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h0, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, h13⟩, h14⟩, h15⟩, h16⟩, h17⟩ := h
   have e0 := of_decide_eq_true h0
   have e1 := of_decide_eq_true h1
-  have e2 := (QualType.beqS_iff _ _).1 h2
+  have e2 := (qtSame_iff _ _).1 h2
   have e3 := of_decide_eq_true h3
   have e4 := of_decide_eq_true h4
   have e5 := of_decide_eq_true h5
@@ -1471,7 +1515,7 @@ theorem GlobalVar.same_sound (a b : GlobalVar) (h : GlobalVar.same a b = true) :
 /-- Structural equality of `Member`. -/
 def Member.same (a b : Member) : Bool :=
   decide (a.name = b.name) &&
-    QualType.beqS a.type b.type &&
+    qtSame a.type b.type &&
     decide (a.offset = b.offset) &&
     decide (a.bitField = b.bitField) &&
     decide (a.align = b.align) &&
@@ -1483,7 +1527,7 @@ theorem Member.same_sound (a b : Member) (h : Member.same a b = true) : a = b :=
   simp only [Member.same, Bool.and_eq_true] at h
   obtain ⟨⟨⟨⟨⟨⟨h0, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩ := h
   have e0 := of_decide_eq_true h0
-  have e1 := (QualType.beqS_iff _ _).1 h1
+  have e1 := (qtSame_iff _ _).1 h1
   have e2 := of_decide_eq_true h2
   have e3 := of_decide_eq_true h3
   have e4 := of_decide_eq_true h4

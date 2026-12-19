@@ -20,24 +20,31 @@ judgements of `WellTyped` are monotone (`FunctionWT.extend`,
 these by reduction (`extends_of_check`, `constsExtend_of_check`).
 
 A unit that includes a header extends the *header program* (a unit that
-only includes the header), when the header's declarations are elaborated
-alike in both, source positions included. A position's `offset` counts
-bytes of the preprocessed translation unit, so the text before the header
-there (which starts with a line marker naming the primary file) must have
-the same length in both: the same file name, or one of the same length,
-and the same lines before the `#include`. The parts of the header
-program (`Check.Parts`) are proved once, and `wellTyped_of_extends`
-assembles `WellTyped` of each unit from them, `p ≤ q`, and the parts of
-the unit after the end of the header's lists.
+only includes the header) when the two elaborated programs have equal
+type tables and the header's declarations are unchanged prefixes of the
+unit's, their recorded positions included. A position's `offset` counts
+bytes of the preprocessed translation unit, which starts with a line
+marker naming the primary file; one way to keep the positions is to
+include the header before any declaration, from a primary file whose name
+has the same length (docs/INTERFACE.md, *Proofs by reduction*). The
+parts of the header program (`Check.Parts`) are proved once, and
+`wellTyped_of_extends` assembles `WellTyped` of each unit from them,
+`p ≤ q`, and the parts of the unit after the end of the header's lists.
 
 Why these conditions:
 * the type tables are equal, not extended: the judgements rely on facts
   about every composite and enum, some negative (an incomplete type, a
   type with no `const` member, `ConstWithin`), which a unit could change
   by completing or adding one;
-* the lists are prefixes, so every index and every symbol of `p` keeps
-  its meaning in `q` (a unit that defines a function the header declares
-  replaces the declaration, and does not extend the header program);
+* the lists are prefixes, so every entry of `p`'s is in `q`'s, at the
+  same index (a unit that defines a function the header declares
+  replaces the declaration, and does not extend the header program). The
+  judgements ask only that an entry of the symbol be in the list. A
+  prefix does not make the symbols of `q` unique: `q` may add an object
+  or function with a symbol of `p`'s, which the checker's symbol table
+  would then resolve to the new entry. That `WellTyped` rules out, by
+  `checkProgramFacts` (unique symbols), which `wellTyped_of_extends`
+  requires of `q` itself, not by `p ≤ q`;
 * the added objects and functions are not thread-local or undefined weak
   symbols, which the judgements of `p`'s declarations rule out by name
   (`asmSymbolicImm`, `weakUndefined`);
@@ -79,7 +86,8 @@ def weakFunction (f : FunctionDecl) : Bool :=
 /-- The symbol tables of `q` extend those of `p`: each of `p`'s lists of
 objects, functions, string literals and other names is a prefix of
 `q`'s, and the objects and functions `q` adds are not thread-local and
-not undefined weak symbols. -/
+not undefined weak symbols. It does not say that `q`'s symbols are
+unique (`checkProgramFacts` checks that of `q`). -/
 structure SymsExtend (p q : Program) : Prop where
   globals : p.globals.toList <+: q.globals.toList
   functions : p.functions.toList <+: q.functions.toList
@@ -676,10 +684,12 @@ theorem prefixBy_sound {α : Type} {f : α → α → Bool} (hf : ∀ a b, f a b
     simp only [prefixBy, Bool.and_eq_true] at h
     exact List.cons_prefix_cons.2 ⟨hf a b h.1, prefixBy_sound hf as bs h.2⟩
 
-/-- The check of `p ≤ q`, by reduction (`extends_of_check`). -/
+/-- The check of `p ≤ q`, by reduction (`extends_of_check`). Arrays are
+compared through their lists, which the kernel walks once (`arrayDecEq`),
+so the check takes time linear in the two programs. -/
 def checkExtends (p q : Program) : Bool :=
   listSame Composite.same q.composites.toList p.composites.toList &&
-    decide (q.enums = p.enums) && decide (q.builtins = p.builtins) &&
+    decide (q.enums.toList = p.enums.toList) && decide (q.builtins.toList = p.builtins.toList) &&
     prefixBy GlobalVar.same p.globals.toList q.globals.toList &&
     prefixBy FunctionDecl.same p.functions.toList q.functions.toList &&
     prefixBy (fun a b => decide (a = b)) p.strings.toList q.strings.toList &&
@@ -700,8 +710,8 @@ theorem extends_of_check {p q : Program} (h : checkExtends p q = true) : p ≤ q
           newGlobals := fun g hm => by simpa using hng g hm
           newFunctions := hnf
           composites := Array.toList_inj.1 (listSame_sound Composite.same_sound _ _ hc)
-          enums := he
-          builtins := hb }
+          enums := Array.toList_inj.1 he
+          builtins := Array.toList_inj.1 hb }
 
 /-- The check of `ConstsExtend p q`, by reduction. -/
 def checkConstsExtend (p q : Program) : Bool :=
