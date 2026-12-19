@@ -46,6 +46,7 @@
 # #367: new tests (kept conditions of static conditionals), branch fold-cond-367 binary at a1adf9a3
 # #367 review, branch fold-cond-367 binary at 370ad44d: tests/staticdata/kept-conditions.c extended (integers computed from addresses keep the pointer conditions of the address written back)
 # #367 review: new tests (nested and late weak conditions, nullptr_t operands), branch fold-cond-367 binary at 370ad44d
+# lean-cfront at 87820b35: new tests of #363 and its review (block-scope extern of a hidden identifier, scoped types #369, aligned, static data identity)
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 65c8d7b6533e90406885723f346ce41f1f5c9797044d6806b2b8f06215b0b418
@@ -459,6 +460,13 @@ tests/elab/fail/enum-range-iso.c 272d0f26fe40841f26385f776e09ad0ae5192fa7ac20e56
 tests/elab/fail/enum-redeclared.c 39bc5af2bd53664a9a0b9c1cc4fbbd9a6280d6ba01be0a5ef2e968297c54c652
 tests/elab/fail/enum-value-not-integer.c 9c7bac39618a03a968c17dd48741415658fa780c7b39d5cfe1841791ad591e2f
 tests/elab/fail/extension-line-alias.c c18bbc73ddd35e2789451ac73866a397f184b016198305abbc2609c2d352bb1d
+tests/elab/fail/extern-after-block-static.c 1e58c27c000347705c4a23e7c6b2606cf4946683dc9fd620751a354f026c45bc
+tests/elab/fail/extern-block-complete-later.c 2ed04cd25050cf8f001841ae21f9419c62751808f35609039339da00af78e51b
+tests/elab/fail/extern-block-complete-scope.c 147c956333d094fdc4bca4dba1bede03b07973972b94d62fa9e1be37e8ac9716
+tests/elab/fail/extern-hidden-block-static.c 715d21ed80835b9a99e8485fbdc4489d04245214656f16030d5e0de8752c8efb
+tests/elab/fail/extern-hidden-conflicting.c d606c79e63b6d680a948f6bbfcb786cf473aadee9336746f907cb72985ba0877
+tests/elab/fail/extern-hidden-static-function.c a36104b77916db429db25b22eca4703bc8900765f25bf72fa5fd3887d260b51e
+tests/elab/fail/extern-hidden-static.c ef1fd697c27def3c42a7306b6577cf6f43c474a2e1ad670ce8f6aeb34155c845
 tests/elab/fail/file-asm-goto.c 06bd6faf36c43fdd33b3947ac6abbc6314f6dea72ba68407818b0903b1bda4b7
 tests/elab/fail/file-asm-volatile.c c56218e765c4473745f534a6d0ddbdcdad91137635ae05433135f6d5cc95e10c
 tests/elab/fail/file-asm-wide.c 684bdfd6d76761149322f26564b1dc13b8ccb14a209cf75c9d10b6c6a806e306
@@ -800,6 +808,8 @@ tests/elab/ok/constexpr.c bd6a3d9179806c38435a88821baba49a044a02f028d74b78e71f61
 tests/elab/ok/enum-packed.c ae81fa9d107f6d5175a6ea47e1cb319786b6d9972c8ad75eaa87831f26d8e441
 tests/elab/ok/enum-range-extension.c dd4c49af6005c46da4c96c1772822e0de8a49c8356f42aff9b864a0bb6e855c7
 tests/elab/ok/extension-empty-init-c99.c 600360ecb3eaea6873da87c5962a25b1f5de875d44bb70ba3d10a306fd76e991
+tests/elab/ok/extern-hidden-aligned.c 70aa400c4f0ebf7f3f506b816dc5f8eb439845c580564d0c3611ac044c296471
+tests/elab/ok/extern-hidden.c 761a1bd2a13cc911547a5db50c21eb19eb24761c5f35fc94bda8ad331262b9b3
 tests/elab/ok/flexible-init.c 60b103b15552acc35d3df82a98cb932481547e42c88313ae98542b1b4f06b401
 tests/elab/ok/gnu-inline-redefinition.c e9603af96e97882d0b6f73dbadec09cd6514b562b20b6a4fd1f141b327d3aba3
 tests/elab/ok/gnu_keywords-c17.c 1340cdd1e2cd6d0946edcfbb2b7fe3f59a80829bcfdb2793797da59aed657be8
@@ -919,6 +929,8 @@ tests/emitc/multi/enum_forward/main.c 01e994cc5594aa494d583f03768b3cf67c1aad9618
 tests/emitc/multi/enum_forward/values.c e47cf91cf5cdc27b57b4e43ff08219c2f1013d2ffda8b1744689ba47afc76b07
 tests/emitc/multi/enums_typedefs/main.c c1bf3143c918f901d6fb08633bc5a1e43e7073b9af6b39cb6084e50be9971ed1 host
 tests/emitc/multi/enums_typedefs/shapes.c 9195410029be192d833ae376afa223117953a202291b448daa69ec3b72f05c0a
+tests/emitc/multi/extern_hidden/main.c 799c9d72d2467630962f3cfcf14e1eada6b2a38cf7cc240dc244ae24696d4d17 host
+tests/emitc/multi/extern_hidden/other.c d2b829af6c50778ad3c1c8f9d7d647a767182485ffe367c61e7bf7822f24e274
 tests/emitc/multi/extern_types/data.c be486a3241c98a5e11e5b3a04698ae9ad6e5148438f1986526f51885e798a8e6
 tests/emitc/multi/extern_types/main.c 8a873442e427426e0a06d994b66cd3aaad217826c8e4bd7eea3feca44c3ea825 host
 tests/emitc/multi/function_pointers/main.c 82b0e4d7ac13c6fba35cabc480100d5ebde61a2318ef5d487df05e5bcaa9ba78 host
@@ -1231,6 +1243,9 @@ tests/interp/progs/efftype_heap_struct.c 3e2858536274ec262ae2ebc7f8303ff51124ca3
 tests/interp/progs/efftype_pointer_ok.c 8e3f36a5d9b8a8c68cca1b1e336a10d54783dc01a666d0e8d478983de9e91288 host
 tests/interp/progs/enums.c 30c1d49dcc8d10ed585b7a76bc66a1c9a136c0c8107e277c91bd1062d2f73479 host
 tests/interp/progs/exit_nested.c 0d95907d7292373ee5890fc56511ad3621160d9883cc150f8d1b990a38d246fa host
+tests/interp/progs/extern_hidden.c 1532cc375f68a2d5cd78563de458d77a12531a230d5a2bc5608f47eec2f28574 host
+tests/interp/progs/extern_scoped_init.c b9f42e1b8a1e01c772e5deceb851275823ecf031dd3d09fbbe794c447090db63 host
+tests/interp/progs/extern_scoped_types.c 657d18301befa09f80f57109898c59afd9155af13e6181a504f11b875f17eb28 host
 tests/interp/progs/fenv_access_off_round_nearest.c 01a4fe6c951da38cf33e86c3fd9edd2f5f98c8a29ccb8032185c26dd27ec6797 host
 tests/interp/progs/fenv_atomic.c 0c78f4242e2ba601ccc654916647ae19c007529a2994572d655187cc8e4cdfd8 host
 tests/interp/progs/fenv_complex.c 0d08d79c80d7fb9fffaea125f006a63c5addb6c0e380c0caad52c70c3ce580e8 host
@@ -1807,5 +1822,6 @@ tests/staticdata/pointer-truth.c 0bed7909a66aabb27f16ce5130dbbac9a6d6c612b57ba4a
 tests/staticdata/pointer-values.c 1e33ad385594da861403c09c14cb1aa0376031a4f6c3bbdb9e3f2b7781f63fc2
 tests/staticdata/qualifiers.c 7819b3bbe01e65580b1d0961e008aff0dd79e7804659815c3fd7288d82953966
 tests/staticdata/scalars.c 8adacbed1b82398ac7bc0d1a900b7dd3292d04bfeba2586e1f64364dea28e211
+tests/staticdata/static-shadow.c 03253f282a317eb91ec35a813005aae27d98ad7eaee5fc62a1f1d3455d930e72
 tests/staticdata/target.c 7611966d393be39678cb77a4763ed9d61bf420710a9bc015232bc80da67756b9 host
 tests/staticdata/threads.c 1fc28b927f0f55409a09c89cec44a044a26d6405850eb6b68a388083ef85c9c3
