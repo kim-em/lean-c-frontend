@@ -271,40 +271,33 @@ theorem compatB_sound_aux (t : Target) (p : Program) : ∀ (n : Nat),
     have ih := compatB_sound_aux t p n
     refine ⟨fun a b hn h => ?_, fun ps qs hn h => ?_⟩
     · unfold compatB at h
-      rw [Bool.or_eq_true] at h
-      rcases h with h | h
-      · exact .same (of_decide_eq_true h)
-      · cases a <;> cases b <;> (try simp at h)
-        · exact .intEnum h
-        · exact .enumInt h
-        · rename_i x y
-          obtain ⟨x, xq, xw⟩ := x
-          obtain ⟨y, yq, yw⟩ := y
-          simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-          exact .pointer h.1 (ih.1 x y (by simp at hn; omega) h.2)
-        · rename_i x l y m
-          obtain ⟨x, xq, xw⟩ := x
-          obtain ⟨y, yq, yw⟩ := y
-          simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true] at h
-          exact .array h.1.1 (ih.1 x y (by simp at hn; omega) h.1.2) h.2
-        · rename_i f g
-          obtain ⟨⟨r, rq, rw⟩, ps, v, pr⟩ := f
-          obtain ⟨⟨r', rq', rw'⟩, qs, v', pr'⟩ := g
-          simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-          obtain ⟨⟨hq, hr⟩, h⟩ := h
-          have hr := ih.1 r r' (by simp at hn; omega) hr
-          cases pr <;> cases pr' <;> simp only [Bool.and_eq_true, decide_eq_true_eq,
-            Bool.not_eq_true', List.all_eq_true] at h
-          · exact .funOld hq hr
-          · obtain ⟨rfl, h⟩ := h
-            exact .funOldProto hq hr h
-          · obtain ⟨rfl, h⟩ := h
-            exact .funProtoOld hq hr h
-          · obtain ⟨rfl, h⟩ := h
-            exact .funProto hq hr (ih.2 ps qs (by simp at hn; omega) h)
-        · rename_i x xs xa y ys ya
-          obtain ⟨rfl, h⟩ := h
-          exact .atomic (ih.1 x y (by simp at hn; omega) h)
+      split at h
+      · exact .enumInt (of_decide_eq_true h)
+      · exact .intEnum (of_decide_eq_true h)
+      · rename_i x xq _ y yq _
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+        exact .pointer h.1 (ih.1 x y (by simp at hn; omega) h.2)
+      · rename_i x xq _ l y yq _ m
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+        exact .array h.1.1 (ih.1 x y (by simp at hn; omega) h.1.2) h.2
+      · rename_i x xs _ y ys _
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+        obtain ⟨rfl, h⟩ := h
+        exact .atomic (ih.1 x y (by simp at hn; omega) h)
+      · rename_i r rq _ ps v pr r' rq' _ qs v' pr'
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+        obtain ⟨⟨hq, hr⟩, h⟩ := h
+        have hr := ih.1 r r' (by simp at hn; omega) hr
+        cases pr <;> cases pr' <;> simp only [Bool.and_eq_true, decide_eq_true_eq,
+          Bool.not_eq_true', List.all_eq_true] at h
+        · exact .funOld hq hr
+        · obtain ⟨rfl, h⟩ := h
+          exact .funOldProto hq hr h
+        · obtain ⟨rfl, h⟩ := h
+          exact .funProtoOld hq hr h
+        · obtain ⟨rfl, h⟩ := h
+          exact .funProto hq hr (ih.2 ps qs (by simp at hn; omega) h)
+      · exact .same ((eqEraseC_iff _ _).1 h)
     · match ps, qs, h with
       | [], [], _ => exact .nil
       | .mk a aq aw :: as, .mk b bq bw :: bs, h =>

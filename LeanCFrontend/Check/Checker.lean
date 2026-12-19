@@ -139,54 +139,51 @@ theorem eqEraseL_iff : (a b : List QualType) →
 end
 
 /-! The elaborator shares the components of types, so a type can be
-exponentially larger as a tree than in memory (issue #19). The compiled
-checker compares types with `eqEraseCP` and `eqEraseQP` (`@[csimp]`), which
-take a pointer-equality shortcut at every level (`Ast.ptrEqOr`): sound
-because `eqEraseC` and `eqEraseQ` are reflexive, and each returns the proof
-that it computes them. -/
+exponentially larger as a tree than in memory (issue #19), and two types
+built separately share nothing (issue #329). `eqEraseC` is `CType.same`
+(`eqEraseC_eq_same`), which the compiled code computes with a
+pointer-equality shortcut at every level and through a memo of the pairs
+of nodes it has compared (`Ast.CType.sameM`), so the compiled checker
+compares types with it (`@[csimp]`). -/
 
 theorem eqEraseC_refl (a : CType) : eqEraseC a a = true := (eqEraseC_iff a a).2 rfl
 theorem eqEraseQ_refl (a : QualType) : eqEraseQ a a = true := (eqEraseQ_iff a a).2 rfl
 
+deriving instance LawfulBEq for Quals, ArrayLen, IntKind, FloatKind
+
+theorem beq_eq_decide' {α : Type} [BEq α] [LawfulBEq α] [DecidableEq α] (a b : α) :
+    (a == b) = decide (a = b) := Bool.eq_iff_iff.2 (by simp)
+
 mutual
-def eqEraseCP (a b : CType) : { r : Bool // r = eqEraseC a b } :=
-  ptrEqOr withPtrEq (fun _ _ _ _ => rfl) eqEraseC_refl a b fun _ =>
-    match a, b with
-    | .pointer x, .pointer y => ⟨(eqEraseQP x y).1, by simp [eqEraseC, (eqEraseQP x y).2]⟩
-    | .array x n, .array y m =>
-      ⟨(eqEraseQP x y).1 && decide (n = m), by simp [eqEraseC, (eqEraseQP x y).2]⟩
-    | .function f, .function g => ⟨(eqEraseFP f g).1, by simp [eqEraseC, (eqEraseFP f g).2]⟩
-    | .atomic x s1 a1, .atomic y s2 a2 =>
-      ⟨(eqEraseCP x y).1 && decide (s1 = s2) && decide (a1 = a2), by
-        simp [eqEraseC, (eqEraseCP x y).2]⟩
-    | a, b => ⟨eqEraseC a b, rfl⟩
-termination_by structural a
-def eqEraseQP (a b : QualType) : { r : Bool // r = eqEraseQ a b } :=
-  ptrEqOr withPtrEq (fun _ _ _ _ => rfl) eqEraseQ_refl a b fun _ =>
-    match a, b with
-    | .mk t q _, .mk t' q' _ =>
-      ⟨(eqEraseCP t t').1 && decide (q = q'), by simp [eqEraseQ, (eqEraseCP t t').2]⟩
-termination_by structural a
-def eqEraseFP : (f g : FunType) → { r : Bool // r = eqEraseF f g }
-  | .mk r ps v p, .mk r' ps' v' p' =>
-    ⟨(eqEraseQP r r').1 && (eqEraseLP ps ps').1 && decide (v = v') && decide (p = p'), by
-      simp [eqEraseF, (eqEraseQP r r').2, (eqEraseLP ps ps').2]⟩
-termination_by structural f => f
-def eqEraseLP : (l l' : List QualType) → { r : Bool // r = eqEraseL l l' }
-  | [], [] => ⟨true, by simp [eqEraseL]⟩
-  | a :: as, b :: bs => ⟨(eqEraseQP a b).1 && (eqEraseLP as bs).1, by
-      simp [eqEraseL, (eqEraseQP a b).2, (eqEraseLP as bs).2]⟩
-  | [], _ :: _ | _ :: _, [] => ⟨false, by simp [eqEraseL]⟩
-termination_by structural l => l
+theorem eqEraseC_eq_same : ∀ a b : CType, eqEraseC a b = CType.same a b
+  | .pointer x, b => by cases b <;> simp [eqEraseC, CType.same, CType.beqS, eqEraseQ_eq_same x]
+  | .array x n, b => by
+    cases b <;> simp [beq_eq_decide', eqEraseC, CType.same, CType.beqS, eqEraseQ_eq_same x]
+  | .function f, b => by cases b <;> simp [eqEraseC, CType.same, CType.beqS, eqEraseF_eq_same f]
+  | .atomic x s a, b => by
+    cases b <;> simp [beq_eq_decide', eqEraseC, CType.same, CType.beqS, eqEraseC_eq_same x]
+  | .void, b | .int _, b | .enum _, b | .float _, b | .complex _, b | .composite _, b
+  | .nullptr, b => by
+    cases b <;> simp [beq_eq_decide', eqEraseC, CType.same, CType.beqS]
+theorem eqEraseQ_eq_same : ∀ a b : QualType, eqEraseQ a b = QualType.same a b
+  | .mk t q w, .mk t' q' w' => by
+    simp [beq_eq_decide', eqEraseQ, QualType.same, eqEraseC_eq_same t t']
+theorem eqEraseF_eq_same : ∀ a b : FunType, eqEraseF a b = FunType.same a b
+  | .mk r ps v p, .mk r' ps' v' p' => by
+    simp [beq_eq_decide', eqEraseF, FunType.same, eqEraseQ_eq_same r r', eqEraseL_eq_same ps ps']
+theorem eqEraseL_eq_same : ∀ a b : List QualType, eqEraseL a b = QualType.sameList a b
+  | [], b => by cases b <;> simp [eqEraseL, QualType.sameList]
+  | x :: xs, b => by
+    cases b <;> simp [eqEraseL, QualType.sameList, eqEraseQ_eq_same x, eqEraseL_eq_same xs]
 end
 
-def eqEraseCFast (a b : CType) : Bool := (eqEraseCP a b).1
-def eqEraseQFast (a b : QualType) : Bool := (eqEraseQP a b).1
+def eqEraseCFast (a b : CType) : Bool := CType.same a b
+def eqEraseQFast (a b : QualType) : Bool := QualType.same a b
 
 @[csimp] theorem eqEraseC_eq_fast : @eqEraseC = @eqEraseCFast := by
-  funext a b; exact (eqEraseCP a b).2.symm
+  funext a b; exact eqEraseC_eq_same a b
 @[csimp] theorem eqEraseQ_eq_fast : @eqEraseQ = @eqEraseQFast := by
-  funext a b; exact (eqEraseQP a b).2.symm
+  funext a b; exact eqEraseQ_eq_same a b
 
 /-- `isDefaultPromoted`, comparing in place: the promoted type of a type
 the promotions leave unchanged is the type itself, so the shortcut finds
@@ -728,26 +725,27 @@ def constTable (p : Program) : Array Bool :=
   if constStep p T == T then T else Array.replicate p.composites.size true
 
 mutual
-/-- Decide `Compatible` (sound: `compatB_sound`). -/
+/-- Decide `Compatible` (sound: `compatB_sound`): two types with
+components are compatible when their components are (which two types of
+the same erasure are, `Compatible.same`), and two without when they have
+the same erasure or are an enumerated type and its compatible integer
+type. -/
 def compatB (t : Target) (p : Program) : CType → CType → Bool
-  | a, b =>
-    decide (a.erase = b.erase) ||
-    match a, b with
-    | .enum e, .int k => decide (intKindOf p (.enum e) = some k)
-    | .int k, .enum e => decide (intKindOf p (.enum e) = some k)
-    | .pointer (.mk x xq _), .pointer (.mk y yq _) => decide (xq.cvr = yq.cvr) && compatB t p x y
-    | .array (.mk x xq _) n, .array (.mk y yq _) m =>
-      decide (xq.cvr = yq.cvr) && compatB t p x y &&
-        decide (n = m ∨ n = .incomplete ∨ m = .incomplete ∨ n.nonConst ∨ m.nonConst)
-    | .atomic x xs _, .atomic y ys _ => decide (xs = ys) && compatB t p x y
-    | .function (.mk (.mk r rq _) ps v pr), .function (.mk (.mk r' rq' _) qs v' pr') =>
-      decide (rq.cvr = rq'.cvr) && compatB t p r r' &&
-      match pr, pr' with
-      | true, true => decide (v = v') && compatParamsB t p ps qs
-      | false, false => true
-      | true, false => !v && ps.all fun q => decide (SelfPromoting t p q.ty)
-      | false, true => !v' && qs.all fun q => decide (SelfPromoting t p q.ty)
-    | _, _ => false
+  | .enum e, .int k => decide (intKindOf p (.enum e) = some k)
+  | .int k, .enum e => decide (intKindOf p (.enum e) = some k)
+  | .pointer (.mk x xq _), .pointer (.mk y yq _) => decide (xq.cvr = yq.cvr) && compatB t p x y
+  | .array (.mk x xq _) n, .array (.mk y yq _) m =>
+    decide (xq.cvr = yq.cvr) && compatB t p x y &&
+      decide (n = m ∨ n = .incomplete ∨ m = .incomplete ∨ n.nonConst ∨ m.nonConst)
+  | .atomic x xs _, .atomic y ys _ => decide (xs = ys) && compatB t p x y
+  | .function (.mk (.mk r rq _) ps v pr), .function (.mk (.mk r' rq' _) qs v' pr') =>
+    decide (rq.cvr = rq'.cvr) && compatB t p r r' &&
+    match pr, pr' with
+    | true, true => decide (v = v') && compatParamsB t p ps qs
+    | false, false => true
+    | true, false => !v && ps.all fun q => decide (SelfPromoting t p q.ty)
+    | false, true => !v' && qs.all fun q => decide (SelfPromoting t p q.ty)
+  | a, b => eqEraseC a b
 
 /-- Decide `ParamsCompatible`. -/
 def compatParamsB (t : Target) (p : Program) : List QualType → List QualType → Bool
@@ -755,6 +753,147 @@ def compatParamsB (t : Target) (p : Program) : List QualType → List QualType �
   | .mk a _ _ :: as, .mk b _ _ :: bs => compatB t p a b && compatParamsB t p as bs
   | _, _ => false
 end
+
+mutual
+theorem compatB_refl (t : Target) (p : Program) : ∀ a : CType, compatB t p a a = true
+  | .void | .int _ | .enum _ | .float _ | .complex _ | .composite _ | .nullptr => by
+    simp [compatB, eqEraseC_refl]
+  | .pointer (.mk x _ _) => by simp [compatB, compatB_refl t p x]
+  | .array (.mk x _ _) _ => by simp [compatB, compatB_refl t p x]
+  | .atomic x _ _ => by simp [compatB, compatB_refl t p x]
+  | .function (.mk (.mk r _ _) ps _ pr) => by
+    cases pr <;> simp [compatB, compatB_refl t p r, compatParamsB_refl t p ps]
+theorem compatParamsB_refl (t : Target) (p : Program) :
+    ∀ l : List QualType, compatParamsB t p l l = true
+  | [] => by simp [compatParamsB]
+  | .mk a _ _ :: as => by simp [compatParamsB, compatB_refl t p a, compatParamsB_refl t p as]
+end
+
+/-- What the walks of `compatBM` return: the memo, and the result. -/
+abbrev CompatBRes (t : Target) (p : Program) (x : Bool) := PairRes (compatB t p) x
+
+mutual
+/-- `compatB`, with the pointer-equality shortcut at every type
+(`PairMemo.sameOr`), and each pair of the components of function types
+through the memo (`PairMemo.part`): on two chains of typedefs built
+separately, the return type and the parameters of one level are the same
+pair of nodes (issue #329). (Each a `partial def` whose result carries its
+proof.) -/
+partial def compatBM (t : Target) (p : Program) (S : Squash (PairMemo (compatB t p)))
+    (a b : CType) : CompatBRes t p (compatB t p a b) :=
+  PairMemo.sameOr (fun _ => true) (compatB_refl t p) S a b fun _ =>
+    match a, b with
+    | .pointer (.mk x xq xw), .pointer (.mk y yq yw) =>
+      if h : xq.cvr = yq.cvr then
+        let r := compatBM t p S x y
+        ⟨r.1, by simp [compatB, r.2, h]⟩
+      else ⟨(S, false), by simp [compatB, h]⟩
+    | .array (.mk x xq xw) n, .array (.mk y yq yw) m =>
+      if h : xq.cvr = yq.cvr ∧ (n = m ∨ n = .incomplete ∨ m = .incomplete ∨ n.nonConst ∨ m.nonConst) then
+        let r := compatBM t p S x y
+        ⟨r.1, by simp only [compatB, r.2, h, decide_true, Bool.true_and, Bool.and_true]⟩
+      else ⟨(S, false), by
+        simp only [compatB]
+        by_cases h1 : xq.cvr = yq.cvr <;> simp_all⟩
+    | .atomic x xs xa, .atomic y ys ya =>
+      if h : xs = ys then
+        let r := compatBM t p S x y
+        ⟨r.1, by simp [compatB, r.2, h]⟩
+      else ⟨(S, false), by simp [compatB, h]⟩
+    | .function (.mk (.mk r rq rw) ps v pr), .function (.mk (.mk r' rq' rw') qs v' pr') =>
+      if h : rq.cvr = rq'.cvr then
+        let rr := compatBPart t p S r r'
+        if hr : rr.1.2 = true then
+          match pr, pr' with
+          | true, true =>
+            if hv : v = v' then
+              let rl := compatParamsBM t p rr.1.1 ps qs
+              ⟨rl.1, by simp [compatB, ← rr.2, hr, h, hv, rl.2]⟩
+            else ⟨(rr.1.1, false), by simp [compatB, hv]⟩
+          | false, false => ⟨(rr.1.1, true), by simp [compatB, ← rr.2, hr, h]⟩
+          | true, false =>
+            ⟨(rr.1.1, !v && ps.all fun q => decide (SelfPromoting t p q.ty)), by
+              simp [compatB, ← rr.2, hr, h]⟩
+          | false, true =>
+            ⟨(rr.1.1, !v' && qs.all fun q => decide (SelfPromoting t p q.ty)), by
+              simp [compatB, ← rr.2, hr, h]⟩
+        else ⟨(rr.1.1, false), by simp [compatB, ← rr.2, hr]⟩
+      else ⟨(S, false), by simp [compatB, h]⟩
+    | a, b => ⟨(S, compatB t p a b), rfl⟩
+
+/-- A component of a function type: types without components directly,
+others through the memo. -/
+partial def compatBPart (t : Target) (p : Program) (S : Squash (PairMemo (compatB t p)))
+    (a b : CType) : CompatBRes t p (compatB t p a b) :=
+  PairMemo.part (fun _ => true) (compatB_refl t p) S a b (fun _ => ⟨compatB t p a b, rfl⟩)
+    fun S => compatBM t p S a b
+
+partial def compatParamsBM (t : Target) (p : Program) (S : Squash (PairMemo (compatB t p)))
+    (l l' : List QualType) : CompatBRes t p (compatParamsB t p l l') :=
+  match l, l' with
+  | [], [] => ⟨(S, true), by simp [compatParamsB]⟩
+  | .mk a _ _ :: as, .mk b _ _ :: bs =>
+    let r := compatBPart t p S a b
+    if hr : r.1.2 = true then
+      let rs := compatParamsBM t p r.1.1 as bs
+      ⟨rs.1, by simp [compatParamsB, ← r.2, hr, rs.2]⟩
+    else ⟨(r.1.1, false), by simp [compatParamsB, ← r.2, hr]⟩
+  | [], _ :: _ | _ :: _, [] => ⟨(S, false), by simp [compatParamsB]⟩
+end
+
+/-- `compatB`, through a memo of its own (`compatBM`). -/
+def compatBF (t : Target) (p : Program) (a b : CType) : { r : Bool // r = compatB t p a b } :=
+  ⟨(compatBM t p default a b).1.2, (compatBM t p default a b).2⟩
+
+/-- Whether a type is a function type whose components are not all flat
+(`FunType.isFlatParts`). -/
+@[inline] def isDeepFun : CType → Bool
+  | .function f => !f.isFlatParts
+  | _ => false
+
+mutual
+/-- `compatB`, with the pointer-equality shortcut at every type, and the
+function types whose components are not all flat through the memo, one
+for each (`compatBF`), from there on: most types are small, and compared
+directly. -/
+def compatBP (t : Target) (p : Program) (a b : CType) : { r : Bool // r = compatB t p a b } :=
+  ptrEqOr withPtrEq (fun _ _ _ _ => rfl) (compatB_refl t p) a b fun _ =>
+    if isDeepFun a then compatBF t p a b else
+    match a, b with
+    | .pointer (.mk x xq _), .pointer (.mk y yq _) =>
+      ⟨decide (xq.cvr = yq.cvr) && (compatBP t p x y).1, by simp [compatB, (compatBP t p x y).2]⟩
+    | .array (.mk x xq _) n, .array (.mk y yq _) m =>
+      ⟨decide (xq.cvr = yq.cvr) && (compatBP t p x y).1 &&
+        decide (n = m ∨ n = .incomplete ∨ m = .incomplete ∨ n.nonConst ∨ m.nonConst), by
+        simp [compatB, (compatBP t p x y).2]⟩
+    | .atomic x xs _, .atomic y ys _ =>
+      ⟨decide (xs = ys) && (compatBP t p x y).1, by simp [compatB, (compatBP t p x y).2]⟩
+    | .function (.mk (.mk r rq _) ps v pr), .function (.mk (.mk r' rq' _) qs v' pr') =>
+      ⟨decide (rq.cvr = rq'.cvr) && (compatBP t p r r').1 &&
+        (match pr, pr' with
+         | true, true => decide (v = v') && (compatParamsBP t p ps qs).1
+         | false, false => true
+         | true, false => !v && ps.all fun q => decide (SelfPromoting t p q.ty)
+         | false, true => !v' && qs.all fun q => decide (SelfPromoting t p q.ty)), by
+        cases pr <;> cases pr' <;> simp [compatB, (compatBP t p r r').2, (compatParamsBP t p ps qs).2]⟩
+    | a, b => ⟨compatB t p a b, rfl⟩
+termination_by structural a
+def compatParamsBP (t : Target) (p : Program) :
+    (l l' : List QualType) → { r : Bool // r = compatParamsB t p l l' }
+  | [], [] => ⟨true, by simp [compatParamsB]⟩
+  | .mk a _ _ :: as, .mk b _ _ :: bs =>
+    ⟨(compatBP t p a b).1 && (compatParamsBP t p as bs).1, by
+      simp [compatParamsB, (compatBP t p a b).2, (compatParamsBP t p as bs).2]⟩
+  | [], _ :: _ | _ :: _, [] => ⟨false, by simp [compatParamsB]⟩
+termination_by structural l => l
+end
+
+/-- `compatB` by `compatBP`: what the compiled checker computes
+(`@[csimp]`). -/
+def compatBFast (t : Target) (p : Program) (a b : CType) : Bool := (compatBP t p a b).1
+
+@[csimp] theorem compatB_eq_fast : @compatB = @compatBFast := by
+  funext t p a b; exact (compatBP t p a b).2.symm
 
 /-- Decide `PointeesCompatible`. -/
 def ptrPairCompat (t : Target) (p : Program) : CType → CType → Bool
