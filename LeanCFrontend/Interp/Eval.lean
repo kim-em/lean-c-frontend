@@ -1698,50 +1698,139 @@ partial def Plan.extractEvents (used : Bool) (base : Nat) (pl : Plan) (evs : Arr
 
 /-! ## Functions -/
 
-mutual
-partial def compatQ (p : Program) (a b : QualType) : Bool :=
-  a.quals.cvr == b.quals.cvr && compatT p a.ty b.ty
+/-! ### Type compatibility
 
-/-- Type compatibility (C11 6.2.7), within one translation unit. -/
-partial def compatT (p : Program) : CType → CType → Bool
-  | .enum e, .int k | .int k, .enum e => intKindOf? p (.enum e) == some k
-  | .pointer a, .pointer b => compatQ p a b
-  | .array a n, .array b m =>
-    -- 6.7.6.2p6: arrays whose sizes are not both constant are compatible
-    -- (they must have the same size when used together: not checked).
-    let notConst (l : ArrayLen) := l matches .incomplete | .variable _ | .unspecified
-    compatQ p a b && (n == m || notConst n || notConst m)
-  | .function f, .function g => compatFn p f g
-  -- Atomic versions of compatible types of the same size, whatever their
-  -- alignments (`Check.Compatible`): those of a structure formed before
-  -- and after its completion are compatible, as in GCC.
-  | .atomic a sz _, .atomic b sz' _ => sz == sz' && compatT p a b
-  | a, b => a.same b
+`compatT` is decided by `compatCP`, which takes the pointer-equality
+shortcut of `CType.sameP` (`ptrEqOr`) at every component: the elaborator
+shares the components of types, so that a type may be exponentially larger
+as a tree than in memory (a chain of typedefs, each a pointer to a function
+taking and returning the one before, issue #298), and a structural walk of
+a type compared with itself, as a call through a pointer of the function's
+own type is, would take time exponential in its depth. Its specification,
+by structural recursion, is `compatSpecC`, reflexive (`compatSpecC_refl`),
+as the shortcut needs. -/
 
-/-- Function type compatibility (C11 6.7.6.3p15). When only one type has a
-prototype, it must not be variadic, and each parameter type must be
-unchanged by the default argument promotions. -/
-partial def compatFn (p : Program) (f g : FunType) : Bool :=
-  compatQ p f.ret.unqual g.ret.unqual &&
-  if f.prototyped && g.prototyped then
-    f.params.length == g.params.length && f.variadic == g.variadic &&
-      (f.params.zip g.params).all fun (a, b) => compatQ p a.unqual b.unqual
-  else if f.prototyped || g.prototyped then
-    let pr := if f.prototyped then f else g
-    !pr.variadic && pr.params.all (promotionInvariant p ·.ty)
-  else true
+/-- An array length that is not a constant. -/
+def notConstLen (l : ArrayLen) : Bool := l matches .incomplete | .variable _ | .unspecified
 
 /-- Whether the default argument promotions (C11 6.5.2.2p6) leave `t`
 unchanged (for an atomic type, its base). -/
-partial def promotionInvariant (p : Program) (t : CType) : Bool :=
-  match t with
+def promotionInvariant (p : Program) : CType → Bool
   | .float .float => false
   -- An atomic type is as its base (`Elab.selfPromoting`).
   | .atomic b _ _ => promotionInvariant p b
-  | _ => match intKindOf? p t with
+  | t => match intKindOf? p t with
     | some k => !(k matches .bool | .char | .schar | .uchar | .short | .ushort)
     | none => true
+
+mutual
+/-- Type compatibility (C11 6.2.7), within one translation unit: the
+specification, by structural recursion. -/
+def compatSpecC (p : Program) : CType → CType → Bool
+  | .enum e, .int k | .int k, .enum e => intKindOf? p (.enum e) == some k
+  | .pointer a, .pointer b => compatSpecQ p a b
+  -- 6.7.6.2p6: arrays whose sizes are not both constant are compatible
+  -- (they must have the same size when used together: not checked).
+  | .array a n, .array b m => compatSpecQ p a b && (n == m || notConstLen n || notConstLen m)
+  | .function f, .function g => compatSpecF p f g
+  -- Atomic versions of compatible types of the same size, whatever their
+  -- alignments (`Check.Compatible`): those of a structure formed before
+  -- and after its completion are compatible, as in GCC.
+  | .atomic a sz _, .atomic b sz' _ => sz == sz' && compatSpecC p a b
+  | a, b => a.same b
+termination_by structural a => a
+def compatSpecQ (p : Program) : QualType → QualType → Bool
+  | .mk t q _, .mk t' q' _ => q.cvr == q'.cvr && compatSpecC p t t'
+termination_by structural a => a
+/-- Function type compatibility (C11 6.7.6.3p15), of the unqualified
+return and parameter types. When only one type has a prototype, it must
+not be variadic, and each parameter type must be unchanged by the default
+argument promotions. -/
+def compatSpecF (p : Program) : FunType → FunType → Bool
+  | .mk (.mk r _ _) ps v pr, .mk (.mk r' _ _) ps' v' pr' =>
+    compatSpecC p r r' &&
+    match pr, pr' with
+    | true, true => compatSpecL p ps ps' && v == v'
+    | true, false => !v && ps.all (promotionInvariant p ·.ty)
+    | false, true => !v' && ps'.all (promotionInvariant p ·.ty)
+    | false, false => true
+termination_by structural f => f
+/-- Parameter lists of the same length whose unqualified types are
+pairwise compatible. -/
+def compatSpecL (p : Program) : List QualType → List QualType → Bool
+  | [], [] => true
+  | .mk t _ _ :: as, .mk t' _ _ :: bs => compatSpecC p t t' && compatSpecL p as bs
+  | _, _ => false
+termination_by structural l => l
 end
+
+mutual
+theorem compatSpecC_refl (p : Program) : ∀ t : CType, compatSpecC p t t = true
+  | .void | .int _ | .enum _ | .float _ | .complex _ | .composite _ | .nullptr => by
+    simp [compatSpecC, CType.same_refl]
+  | .pointer a => by simp [compatSpecC, compatSpecQ_refl p a]
+  | .array a n => by simp [compatSpecC, compatSpecQ_refl p a]
+  | .function f => by simp [compatSpecC, compatSpecF_refl p f]
+  | .atomic a _ _ => by simp [compatSpecC, compatSpecC_refl p a]
+theorem compatSpecQ_refl (p : Program) : ∀ a : QualType, compatSpecQ p a a = true
+  | .mk t _ _ => by simp [compatSpecQ, compatSpecC_refl p t]
+theorem compatSpecF_refl (p : Program) : ∀ f : FunType, compatSpecF p f f = true
+  | .mk (.mk r _ _) ps _ pr => by
+    cases pr <;> simp [compatSpecF, compatSpecC_refl p r, compatSpecL_refl p ps]
+theorem compatSpecL_refl (p : Program) : ∀ l : List QualType, compatSpecL p l l = true
+  | [] => by simp [compatSpecL]
+  | .mk t _ _ :: as => by simp [compatSpecL, compatSpecC_refl p t, compatSpecL_refl p as]
+end
+
+mutual
+/-- `compatSpecC`, with the pointer-equality shortcut at every type. -/
+def compatCP (p : Program) (a b : CType) : { r : Bool // r = compatSpecC p a b } :=
+  ptrEqOr withPtrEq (fun _ _ _ _ => rfl) (compatSpecC_refl p) a b fun _ =>
+    match a, b with
+    | .pointer x, .pointer y => ⟨(compatQP p x y).1, by simp [compatSpecC, (compatQP p x y).2]⟩
+    | .array x n, .array y m =>
+      ⟨(compatQP p x y).1 && (n == m || notConstLen n || notConstLen m), by
+        simp [compatSpecC, (compatQP p x y).2]⟩
+    | .function f, .function g => ⟨(compatFP p f g).1, by simp [compatSpecC, (compatFP p f g).2]⟩
+    | .atomic x sz _, .atomic y sz' _ =>
+      ⟨sz == sz' && (compatCP p x y).1, by simp [compatSpecC, (compatCP p x y).2]⟩
+    | a, b => ⟨compatSpecC p a b, rfl⟩
+termination_by structural a
+def compatQP (p : Program) (a b : QualType) : { r : Bool // r = compatSpecQ p a b } :=
+  ptrEqOr withPtrEq (fun _ _ _ _ => rfl) (compatSpecQ_refl p) a b fun _ =>
+    match a, b with
+    | .mk t q _, .mk t' q' _ =>
+      ⟨q.cvr == q'.cvr && (compatCP p t t').1, by simp [compatSpecQ, (compatCP p t t').2]⟩
+termination_by structural a
+def compatFP (p : Program) : (f g : FunType) → { r : Bool // r = compatSpecF p f g }
+  | .mk (.mk r rq rw) ps v pr, .mk (.mk r' rq' rw') ps' v' pr' =>
+    ⟨(compatCP p r r').1 &&
+      (match pr, pr' with
+       | true, true => (compatLP p ps ps').1 && v == v'
+       | true, false => !v && ps.all (promotionInvariant p ·.ty)
+       | false, true => !v' && ps'.all (promotionInvariant p ·.ty)
+       | false, false => true), by
+      cases pr <;> cases pr' <;> simp [compatSpecF, (compatCP p r r').2, (compatLP p ps ps').2]⟩
+termination_by structural f => f
+def compatLP (p : Program) : (l l' : List QualType) → { r : Bool // r = compatSpecL p l l' }
+  | [], [] => ⟨true, by simp [compatSpecL]⟩
+  | .mk t _ _ :: as, .mk t' _ _ :: bs =>
+    ⟨(compatCP p t t').1 && (compatLP p as bs).1, by
+      simp [compatSpecL, (compatCP p t t').2, (compatLP p as bs).2]⟩
+  | [], _ :: _ | _ :: _, [] => ⟨false, by simp [compatSpecL]⟩
+termination_by structural l => l
+end
+
+/-- Type compatibility (C11 6.2.7), within one translation unit
+(`compatSpecC`). -/
+def compatT (p : Program) (a b : CType) : Bool := (compatCP p a b).1
+
+/-- Compatibility of qualified types: the same qualifiers, and compatible
+types (`compatSpecQ`). -/
+def compatQ (p : Program) (a b : QualType) : Bool := (compatQP p a b).1
+
+/-- Function type compatibility (C11 6.7.6.3p15, `compatSpecF`). -/
+def compatFn (p : Program) (f g : FunType) : Bool := (compatFP p f g).1
 
 /-- Argument and parameter types agree for a call without a prototype
 (C11 6.5.2.2p6): compatible; or one is a signed integer type and the other

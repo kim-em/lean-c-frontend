@@ -4,6 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Interp.Eval
 import LeanCFrontend.Interp.FlatInit
+import LeanCFrontend.Interp.PtrTypes
 
 /-!
 # Running a program
@@ -19,26 +20,38 @@ namespace LeanCFrontend.Interp
 
 open Ast
 
-/-- The pointer types within `ty` (its own, and those of its pointees,
-elements and members), by `typeKey`, appended to `acc`. -/
-partial def ptrTypesIn (p : Program) (ty : CType) (seen : Std.HashSet Nat) (acc : Array (String × CType)) :
-    Std.HashSet Nat × Array (String × CType) :=
-  match ty with
-  | .pointer q =>
-    let k := typeKey p ty
-    let acc := if acc.any (·.1 == k) then acc else acc.push (k, ty)
-    if acc.size > 512 then (seen, acc) else ptrTypesIn p q.ty seen acc
-  | .array e _ => ptrTypesIn p e.ty seen acc
-  | .atomic b _ _ => ptrTypesIn p b seen acc
-  | .composite id =>
-    if seen.contains id then (seen, acc)
-    else
-      let seen := seen.insert id
-      ((p.composites[id]?.map (·.members)).getD #[]).foldl
-        (fun (sn, a) m => ptrTypesIn p m.type.ty sn a) (seen, acc)
-  | .function f =>
-    (f.ret :: f.params).foldl (fun (sn, a) q => ptrTypesIn p q.ty sn a) (seen, acc)
-  | _ => (seen, acc)
+/-- The number of pointer types with their own tags (from `Tag.firstPtr`). -/
+def ptrTagCount : Nat := 256 - Tag.firstPtr.toNat
+
+/-- The state of `pointerTags`: the memo of `PtrTypes.query`, the
+composites met, and the keys of the pointer types met, in order. -/
+abbrev PtrState (p : Program) := Squash (PtrTypes.Memo p) × Std.HashSet Nat × Array String
+
+mutual
+/-- The keys of the pointer types `evs` meets (`PtrTypes.evC`), appended to
+the state's, with the members of each composite it meets for the first
+time walked where it meets it; up to `ptrTagCount` keys, the rest having
+no tags of their own. -/
+partial def addPtrEvents (p : Program) (evs : Array PtrTypes.Ev) (st : PtrState p) : PtrState p :=
+  evs.foldl (init := st) fun st e =>
+    if st.2.2.size ≥ ptrTagCount then st
+    else match e with
+      | .key k => if st.2.2.contains k then st else (st.1, st.2.1, st.2.2.push k)
+      | .comp id =>
+        if st.2.1.contains id then st
+        else ((p.composites[id]?.map (·.members)).getD #[]).foldl
+          (fun st m => addPtrType p m.type.ty st) (st.1, st.2.1.insert id, st.2.2)
+
+/-- The keys of the pointer types within `ty` (its own, and those of its
+pointees, elements, members, and return and parameter types), in the order
+a walk down it meets them, appended to the state's. Each node of `ty` is
+walked once (`PtrTypes.query`): a walk down its tree would take time
+exponential in its depth on a type whose components are shared (issue
+#298). -/
+partial def addPtrType (p : Program) (ty : CType) (st : PtrState p) : PtrState p :=
+  let (S, evs) := PtrTypes.query st.1 ty
+  addPtrEvents p evs.1 (S, st.2.1, st.2.2)
+end
 
 /-- An effective-type tag for each object pointer type of the program (the
 types of its objects, members and expressions), so that an object of one
@@ -46,20 +59,20 @@ pointer type read through an lvalue of an incompatible one is detected
 (C11 6.5p7). Past the tags available, the rest share `Tag.ptr`, which
 agrees with every pointer tag. -/
 def pointerTags (p : Program) : PtrTags × Std.HashMap UInt8 String := Id.run do
-  let mut st : Std.HashSet Nat × Array (String × CType) := ({}, #[])
-  for g in p.globals do st := ptrTypesIn p g.type.ty st.1 st.2
+  let mut st : PtrState p := (default, {}, #[])
+  for g in p.globals do st := addPtrType p g.type.ty st
   for c in p.composites do
-    for m in c.members do st := ptrTypesIn p m.type.ty st.1 st.2
+    for m in c.members do st := addPtrType p m.type.ty st
   for fd in p.functions do
-    st := ptrTypesIn p (.function fd.type) st.1 st.2
+    st := addPtrType p (.function fd.type) st
     if let some b := fd.body then
-      for prm in b.params do st := ptrTypesIn p prm.var.type.ty st.1 st.2
-      for l in b.locals do st := ptrTypesIn p l.type.ty st.1 st.2
-      for e in exprsOfStmt b.body #[] do st := ptrTypesIn p e.ty.ty st.1 st.2
+      for prm in b.params do st := addPtrType p prm.var.type.ty st
+      for l in b.locals do st := addPtrType p l.type.ty st
+      for e in exprsOfStmt b.body #[] do st := addPtrType p e.ty.ty st
   let mut tags : PtrTags := {}
   let mut names : Std.HashMap UInt8 String := {}
   let mut next := Tag.firstPtr.toNat
-  for (k, _) in st.2 do
+  for k in st.2.2 do
     if next > 255 then break
     tags := tags.insert k (UInt8.ofNat next)
     names := names.insert (UInt8.ofNat next) s!"'{k}'"

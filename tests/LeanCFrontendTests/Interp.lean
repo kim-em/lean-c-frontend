@@ -69,8 +69,52 @@ def printfFormatting : List TestCase :=
      (dblT, .float 0x3FF0800000000000 false), (dblT, .float 0x3FF1800000000000 false),
      (dblT, .float 0x7FEFFFFFFFFFFFFF false)]) "0x0.0000000000001p-1022 0x1.0p+0 0x1.2p+0 0x2.0p+1023"]
 
+/-- The program of tests/emitc/progs/typedef_chains.c at depth `n` (which
+that file keeps at 14, for the JSON round trip of tests/json): a chain of
+`n` typedefs, each a pointer to a function taking and returning the one
+before, so that `T{n}` is about `2^n` nodes as a tree. -/
+def chainProgram (n : Nat) : String :=
+  let r (a b : Nat) : List Nat := (List.range (b + 1 - a)).map (· + a)
+  "int printf(const char *, ...);\ntypedef int T0;\n" ++
+  String.join ((r 1 n).map fun k => s!"typedef T{k - 1} (*T{k})(T{k - 1});\n") ++
+  "static int __lcf_t1 = 1;\nstatic int inc(int x) { return x + __lcf_t1; }\n" ++
+  String.join ((r 2 n).map fun k => s!"static T{k - 1} id{k}(T{k - 1} x) \{ return x; }\n") ++
+  s!"struct S \{ T{n} top; T{n - 1} pair[2]; const T{n - 2} *ptr; };\n" ++
+  s!"static struct S s = \{ id{n}, \{ id{n - 1}, id{n - 1} }, 0 };\n" ++
+  s!"static T4 down(T{n} p, int n) \{\n  typedef int U0;\n" ++
+  String.join ((r 1 n).map fun k => s!"  typedef U{k - 1} (*U{k})(U{k - 1});\n") ++
+  s!"  U{n} u = 0;\n  (void)u;\n  T{n - 1} a[n];\n" ++
+  s!"  for (int k = 0; k < n; k++) a[k] = p(id{n - 1});\n  T{n - 1} (*vla)[n] = &a;\n" ++
+  "  return (T4)(*vla)[n - 1]" ++ String.join (((r 4 (n - 2)).reverse).map fun k => s!"(id{k})") ++
+  ";\n}\nint main(void) {\n" ++ s!"  T{n} p{n} = s.top;\n" ++
+  String.join (((r 2 (n - 1)).reverse).map fun k => s!"  T{k} p{k} = p{k + 1}(id{k});\n") ++
+  s!"  T1 p1 = p2(inc);\n  T{n - 2} c = s.pair[1](id{n - 2});\n  s.ptr = &c;\n" ++
+  "  T4 d = down(s.top, 3);\n  T3 e = d(id3);\n" ++
+  s!"  printf(\"%d %d %d %d %d\\n\", p1(41), (*s.ptr)(id{n - 3}) == id{n - 3}, e == id3,\n" ++
+  s!"         sizeof (T{n}) == sizeof (void (*)(void)), (int)((T{n - 3})0 == 0));\n" ++
+  "  return p1(0) - 1;\n}\n"
+
+/-- The interpreter on types exponentially larger as trees than in memory
+(#298): it finds the pointer types within each type walking each node once
+(`PtrTypes`), and a call through a pointer of the function's own type
+compares the types by their components' addresses (`compatCP`), so that a
+chain 64 deep runs at once. -/
+def sharedTypes : List TestCase :=
+  [{ name := "a chain of 64 typedefs of function types runs",
+     run := pure <|
+       let opts : Options := { target := t }
+       let (tu, ds, sys) := Syntax.parseTextFull opts.dialect "t.c" (chainProgram 64)
+       let (p, ds2) := Elab.elaborate opts sys tu
+       let ds := (ds ++ ds2).filter (·.severity == .error)
+       if !ds.isEmpty then some s!"diagnostics: {ds.toList.map (·.message)}"
+       else match (Interp.run p t {}).observations.toList with
+         | [o] =>
+           if o.outcome.render == "exit 0" && String.fromUTF8! o.stdout == "42 1 1 1 1\n" then none
+           else some s!"{o.outcome.render}: {String.fromUTF8! o.stdout}"
+         | os => some s!"observations {os.map (·.outcome.render)}" }]
+
 def suites : List (String × List TestCase) :=
   [("interpreter exploration", exploration), ("interpreter representations", representations),
-   ("interpreter printf", printfFormatting)]
+   ("interpreter printf", printfFormatting), ("interpreter on shared types", sharedTypes)]
 
 end LeanCFrontendTests.InterpTests
