@@ -23,35 +23,14 @@ open Ast
 /-- The number of pointer types with their own tags (from `Tag.firstPtr`). -/
 def ptrTagCount : Nat := 256 - Tag.firstPtr.toNat
 
-/-- The state of `pointerTags`: the memo of `PtrTypes.query`, the
-composites met, and the keys of the pointer types met, in order. -/
-abbrev PtrState (p : Program) := Squash (PtrTypes.Memo p) × Std.HashSet Nat × Array String
-
-mutual
-/-- The keys of the pointer types `evs` meets (`PtrTypes.evC`), appended to
-the state's, with the members of each composite it meets for the first
-time walked where it meets it; up to `ptrTagCount` keys, the rest having
-no tags of their own. -/
-partial def addPtrEvents (p : Program) (evs : Array PtrTypes.Ev) (st : PtrState p) : PtrState p :=
-  evs.foldl (init := st) fun st e =>
-    if st.2.2.size ≥ ptrTagCount then st
-    else match e with
-      | .key k => if st.2.2.contains k then st else (st.1, st.2.1, st.2.2.push k)
-      | .comp id =>
-        if st.2.1.contains id then st
-        else ((p.composites[id]?.map (·.members)).getD #[]).foldl
-          (fun st m => addPtrType p m.type.ty st) (st.1, st.2.1.insert id, st.2.2)
-
-/-- The keys of the pointer types within `ty` (its own, and those of its
-pointees, elements, members, and return and parameter types), in the order
-a walk down it meets them, appended to the state's. Each node of `ty` is
-walked once (`PtrTypes.query`): a walk down its tree would take time
+/-- The pointer types within `ty` (its own, and those of its pointees,
+elements, members, and return and parameter types), in the order a walk
+down it meets them, after those of the state, up to `ptrTagCount`; each
+node once (`PtrTypes.walk`): a walk down its tree would take time
 exponential in its depth on a type whose components are shared (issue
 #298). -/
-partial def addPtrType (p : Program) (ty : CType) (st : PtrState p) : PtrState p :=
-  let (S, evs) := PtrTypes.query st.1 ty
-  addPtrEvents p evs.1 (S, st.2.1, st.2.2)
-end
+def addPtrType (p : Program) (ty : CType) (st : PtrTypes.State) : PtrTypes.State :=
+  PtrTypes.add p ptrTagCount ty st
 
 /-- An effective-type tag for each object pointer type of the program (the
 types of its objects, members and expressions), so that an object of one
@@ -59,7 +38,7 @@ pointer type read through an lvalue of an incompatible one is detected
 (C11 6.5p7). Past the tags available, the rest share `Tag.ptr`, which
 agrees with every pointer tag. -/
 def pointerTags (p : Program) : PtrTags × Std.HashMap UInt8 String := Id.run do
-  let mut st : PtrState p := (default, {}, #[])
+  let mut st : PtrTypes.State := {}
   for g in p.globals do st := addPtrType p g.type.ty st
   for c in p.composites do
     for m in c.members do st := addPtrType p m.type.ty st
@@ -72,7 +51,7 @@ def pointerTags (p : Program) : PtrTags × Std.HashMap UInt8 String := Id.run do
   let mut tags : PtrTags := {}
   let mut names : Std.HashMap UInt8 String := {}
   let mut next := Tag.firstPtr.toNat
-  for k in st.2.2 do
+  for k in st.keys do
     if next > 255 then break
     tags := tags.insert k (UInt8.ofNat next)
     names := names.insert (UInt8.ofNat next) s!"'{k}'"

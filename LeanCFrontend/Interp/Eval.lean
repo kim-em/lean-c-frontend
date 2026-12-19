@@ -4,6 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Interp.Libc
 import LeanCFrontend.Float.Complex
+import LeanCFrontend.Ast.TypeMemo
 
 /-!
 # The interpreter: expressions, statements and calls
@@ -1700,15 +1701,17 @@ partial def Plan.extractEvents (used : Bool) (base : Nat) (pl : Plan) (evs : Arr
 
 /-! ### Type compatibility
 
-`compatT` is decided by `compatCP`, which takes the pointer-equality
-shortcut of `CType.sameP` (`ptrEqOr`) at every component: the elaborator
-shares the components of types, so that a type may be exponentially larger
-as a tree than in memory (a chain of typedefs, each a pointer to a function
-taking and returning the one before, issue #298), and a structural walk of
-a type compared with itself, as a call through a pointer of the function's
-own type is, would take time exponential in its depth. Its specification,
-by structural recursion, is `compatSpecC`, reflexive (`compatSpecC_refl`),
-as the shortcut needs. -/
+`compatT` is decided by `compatCM`, which takes the pointer-equality
+shortcut (`sameOr`) at every component, and compares
+each pair of function types once, through a memo of the pairs met
+(`CompatMemo`): the elaborator shares the components of types, so that a
+type may be exponentially larger as a tree than in memory (a chain of
+typedefs, each a pointer to a function taking and returning the one
+before, issue #298), and a structural walk of a type compared with itself,
+as a call through a pointer of the function's own type is, or with an equal
+type built from another chain, would take time exponential in its depth.
+Its specification, by structural recursion, is `compatSpecC`, reflexive
+(`compatSpecC_refl`), as the shortcut needs. -/
 
 /-- An array length that is not a constant. -/
 def notConstLen (l : ArrayLen) : Bool := l matches .incomplete | .variable _ | .unspecified
@@ -1782,55 +1785,149 @@ theorem compatSpecL_refl (p : Program) : ∀ l : List QualType, compatSpecL p l 
   | .mk t _ _ :: as => by simp [compatSpecL, compatSpecC_refl p t, compatSpecL_refl p as]
 end
 
+/-- Pairs of function types found compatible or not, by the pair of their
+addresses (`TypeMemo.key`), each with the two types (which keep the
+addresses from being reused) and its result. -/
+structure CompatMemo (p : Program) where
+  m : Std.HashMap (UInt64 × UInt64) (CType × CType × Bool)
+  ok : ∀ (k : UInt64 × UInt64) (e : CType × CType × Bool), m[k]? = some e → e.2.2 = compatSpecC p e.1 e.2.1
+
+def CompatMemo.empty (p : Program) : CompatMemo p := ⟨{}, fun k e he => by simp at he⟩
+
+instance (p : Program) : Inhabited (Squash (CompatMemo p)) := ⟨Squash.mk (CompatMemo.empty p)⟩
+
+/-- The result recorded for `a` and `b` under key `k`, with its proof. -/
+def CompatMemo.get {p : Program} (M : CompatMemo p) (k : UInt64 × UInt64) (a b : CType) :
+    Option { r : Bool // r = compatSpecC p a b } :=
+  match h : M.m[k]? with
+  | some e =>
+    if hs : TypeMemo.same e.1 a && TypeMemo.same e.2.1 b then
+      some ⟨e.2.2, by
+        simp only [Bool.and_eq_true] at hs
+        rw [M.ok k e h, TypeMemo.same_eq hs.1, TypeMemo.same_eq hs.2]⟩
+    else none
+  | none => none
+
+def CompatMemo.set {p : Program} (M : CompatMemo p) (k : UInt64 × UInt64) (a b : CType) (r : Bool)
+    (h : r = compatSpecC p a b) : CompatMemo p :=
+  ⟨M.m.insert k (a, b, r), fun k' e he => by
+    simp only [Std.HashMap.getElem?_insert] at he
+    split at he
+    next => simp only [Option.some.injEq] at he; rw [← he]; exact h
+    next => exact M.ok k' e he⟩
+
+/-- What the comparisons return: the memo, and the result with its proof. -/
+abbrev CompatRes (p : Program) (x : Bool) := { r : Squash (CompatMemo p) × Bool // r.2 = x }
+
+instance (p : Program) (x : Bool) : Subsingleton (CompatRes p x) :=
+  ⟨fun ⟨⟨a, b⟩, ha⟩ ⟨⟨c, d⟩, hc⟩ => by
+    simp only at ha hc; subst ha; subst hc; rw [Subsingleton.elim a c]⟩
+
+instance (p : Program) (x : Bool) : Inhabited (CompatRes p x) := ⟨⟨(default, x), rfl⟩⟩
+
+/-- Compatible at once when `a` and `b` are the same value in memory
+(where `TypeIntern.typeEqC` returns at once, and `compatSpecC` is
+reflexive), otherwise `k`. Unlike `ptrEqOrPair`, which returns its own
+memo when `k` finds them compatible, this keeps what `k` adds to the memo. -/
+@[inline] def sameOr (p : Program) (S : Squash (CompatMemo p)) (a b : CType)
+    (k : Unit → CompatRes p (compatSpecC p a b)) : CompatRes p (compatSpecC p a b) :=
+  withPtrAddr a (fun ua => withPtrAddr b (fun ub =>
+    if ua = ub then
+      if h : TypeIntern.typeEqC a b = true then
+        ⟨(S, true), by rw [TypeIntern.typeEqC_iff.1 h, compatSpecC_refl]⟩
+      else k ()
+    else k ())
+    (fun _ _ => Subsingleton.elim _ _)) (fun _ _ => Subsingleton.elim _ _)
+
 mutual
-/-- `compatSpecC`, with the pointer-equality shortcut at every type. -/
-def compatCP (p : Program) (a b : CType) : { r : Bool // r = compatSpecC p a b } :=
-  ptrEqOr withPtrEq (fun _ _ _ _ => rfl) (compatSpecC_refl p) a b fun _ =>
-    match a, b with
-    | .pointer x, .pointer y => ⟨(compatQP p x y).1, by simp [compatSpecC, (compatQP p x y).2]⟩
+/-- `compatSpecC`, with the pointer-equality shortcut at every type
+(`sameOr`), and through the memo of pairs of function types: each
+pair of function types met again, as the return type and as a parameter
+of the next level of two chains of typedefs built separately, is compared
+once. (Each a `partial def` whose result carries its proof.) -/
+partial def compatCM (p : Program) (S : Squash (CompatMemo p)) (a b : CType) :
+    CompatRes p (compatSpecC p a b) :=
+  sameOr p S a b fun _ =>
+    match ha : a, hb : b with
+    | .pointer x, .pointer y =>
+      let r := compatQM p S x y
+      ⟨r.1, by simp [compatSpecC, r.2]⟩
     | .array x n, .array y m =>
-      ⟨(compatQP p x y).1 && (n == m || notConstLen n || notConstLen m), by
-        simp [compatSpecC, (compatQP p x y).2]⟩
-    | .function f, .function g => ⟨(compatFP p f g).1, by simp [compatSpecC, (compatFP p f g).2]⟩
+      let r := compatQM p S x y
+      ⟨(r.1.1, r.1.2 && (n == m || notConstLen n || notConstLen m)), by simp [compatSpecC, r.2]⟩
+    | .function f, .function g =>
+      let r := compatFunNode p S a b f g (by rw [ha, hb]; simp [compatSpecC])
+      ⟨r.1, by simp [compatSpecC, r.2]⟩
     | .atomic x sz _, .atomic y sz' _ =>
-      ⟨sz == sz' && (compatCP p x y).1, by simp [compatSpecC, (compatCP p x y).2]⟩
-    | a, b => ⟨compatSpecC p a b, rfl⟩
-termination_by structural a
-def compatQP (p : Program) (a b : QualType) : { r : Bool // r = compatSpecQ p a b } :=
-  ptrEqOr withPtrEq (fun _ _ _ _ => rfl) (compatSpecQ_refl p) a b fun _ =>
-    match a, b with
-    | .mk t q _, .mk t' q' _ =>
-      ⟨q.cvr == q'.cvr && (compatCP p t t').1, by simp [compatSpecQ, (compatCP p t t').2]⟩
-termination_by structural a
-def compatFP (p : Program) : (f g : FunType) → { r : Bool // r = compatSpecF p f g }
+      if hsz : (sz == sz') = true then
+        let r := compatCM p S x y
+        ⟨r.1, by simp only [compatSpecC, r.2, hsz, Bool.true_and]⟩
+      else ⟨(S, false), by simp only [compatSpecC]; simp [hsz]⟩
+    | a, b => ⟨(S, compatSpecC p a b), rfl⟩
+
+/-- Two function types, the nodes `a` and `b`, through the memo. -/
+partial def compatFunNode (p : Program) (S : Squash (CompatMemo p)) (a b : CType) (f g : FunType)
+    (hab : compatSpecC p a b = compatSpecF p f g) : CompatRes p (compatSpecF p f g) :=
+  withPtrAddr a (fun ua => withPtrAddr b (fun ub =>
+    let k := (TypeMemo.key ua, TypeMemo.key ub)
+    Squash.lift S fun M =>
+      match M.get k a b with
+      | some r => ⟨(S, r.1), by rw [r.2, hab]⟩
+      | none =>
+        let r := compatFM p S f g
+        ⟨(Squash.lift r.1.1 fun M' => Squash.mk (M'.set k a b r.1.2 (by rw [r.2, hab])), r.1.2), r.2⟩)
+    (fun _ _ => Subsingleton.elim _ _)) (fun _ _ => Subsingleton.elim _ _)
+
+partial def compatQM (p : Program) (S : Squash (CompatMemo p)) (a b : QualType) :
+    CompatRes p (compatSpecQ p a b) :=
+  match a, b with
+  | .mk t q _, .mk t' q' _ =>
+    -- The qualifiers first: a mismatch there ends the walk.
+    if hq : (q.cvr == q'.cvr) = true then
+      let r := compatCM p S t t'
+      ⟨r.1, by simp only [compatSpecQ, r.2, hq, Bool.true_and]⟩
+    else ⟨(S, false), by simp only [compatSpecQ]; simp [hq]⟩
+
+partial def compatFM (p : Program) (S : Squash (CompatMemo p)) (f g : FunType) :
+    CompatRes p (compatSpecF p f g) :=
+  match f, g with
   | .mk (.mk r rq rw) ps v pr, .mk (.mk r' rq' rw') ps' v' pr' =>
-    ⟨(compatCP p r r').1 &&
-      (match pr, pr' with
-       | true, true => (compatLP p ps ps').1 && v == v'
-       | true, false => !v && ps.all (promotionInvariant p ·.ty)
-       | false, true => !v' && ps'.all (promotionInvariant p ·.ty)
-       | false, false => true), by
-      cases pr <;> cases pr' <;> simp [compatSpecF, (compatCP p r r').2, (compatLP p ps ps').2]⟩
-termination_by structural f => f
-def compatLP (p : Program) : (l l' : List QualType) → { r : Bool // r = compatSpecL p l l' }
-  | [], [] => ⟨true, by simp [compatSpecL]⟩
+    let rr := compatCM p S r r'
+    if hr : rr.1.2 = true then
+      match pr, pr' with
+      | true, true =>
+        let rl := compatLM p rr.1.1 ps ps'
+        ⟨(rl.1.1, rl.1.2 && v == v'), by simp [compatSpecF, ← rr.2, hr, rl.2]⟩
+      | true, false =>
+        ⟨(rr.1.1, !v && ps.all (promotionInvariant p ·.ty)), by simp [compatSpecF, ← rr.2, hr]⟩
+      | false, true =>
+        ⟨(rr.1.1, !v' && ps'.all (promotionInvariant p ·.ty)), by simp [compatSpecF, ← rr.2, hr]⟩
+      | false, false => ⟨(rr.1.1, true), by simp [compatSpecF, ← rr.2, hr]⟩
+    else ⟨(rr.1.1, false), by simp [compatSpecF, ← rr.2, hr]⟩
+
+partial def compatLM (p : Program) (S : Squash (CompatMemo p)) (l l' : List QualType) :
+    CompatRes p (compatSpecL p l l') :=
+  match l, l' with
+  | [], [] => ⟨(S, true), by simp [compatSpecL]⟩
   | .mk t _ _ :: as, .mk t' _ _ :: bs =>
-    ⟨(compatCP p t t').1 && (compatLP p as bs).1, by
-      simp [compatSpecL, (compatCP p t t').2, (compatLP p as bs).2]⟩
-  | [], _ :: _ | _ :: _, [] => ⟨false, by simp [compatSpecL]⟩
-termination_by structural l => l
+    let r := compatCM p S t t'
+    if hr : r.1.2 = true then
+      let rs := compatLM p r.1.1 as bs
+      ⟨rs.1, by simp [compatSpecL, ← r.2, hr, rs.2]⟩
+    else ⟨(r.1.1, false), by simp [compatSpecL, ← r.2, hr]⟩
+  | [], _ :: _ | _ :: _, [] => ⟨(S, false), by simp [compatSpecL]⟩
 end
 
 /-- Type compatibility (C11 6.2.7), within one translation unit
 (`compatSpecC`). -/
-def compatT (p : Program) (a b : CType) : Bool := (compatCP p a b).1
+def compatT (p : Program) (a b : CType) : Bool := (compatCM p default a b).1.2
 
 /-- Compatibility of qualified types: the same qualifiers, and compatible
 types (`compatSpecQ`). -/
-def compatQ (p : Program) (a b : QualType) : Bool := (compatQP p a b).1
+def compatQ (p : Program) (a b : QualType) : Bool := (compatQM p default a b).1.2
 
 /-- Function type compatibility (C11 6.7.6.3p15, `compatSpecF`). -/
-def compatFn (p : Program) (f g : FunType) : Bool := (compatFP p f g).1
+def compatFn (p : Program) (f g : FunType) : Bool := (compatFM p default f g).1.2
 
 /-- Argument and parameter types agree for a call without a prototype
 (C11 6.5.2.2p6): compatible; or one is a signed integer type and the other
