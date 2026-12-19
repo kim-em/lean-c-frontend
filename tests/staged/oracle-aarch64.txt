@@ -35,6 +35,8 @@
 # #350 after rebase on ab199b58: branch attr-builtins-350 binary at 82c54e4c; the only change is local v's align 4 to 2 and __alignof__(v) folding to 2: the frontend resolves aligned(N) to the inner N = 2 (#347, the out-of-order case this test's profile class rejects; GCC 14 uses the outer N = 32), and #350 now applies an aligned(2) on a variable as written, as GCC does (in the lcf-aarch64 container)
 # recorded by scope-order-347 at a75d2b6d (#347): new test
 # scope-order-347 (#347): the entries of the 12 stopgap fail tests that #347 makes correct dropped (the files removed)
+# scope-order-347 at 37db09c2 (#347 review): ok/nested-tag-body.c gains the retired stopgap cases; string-escape-location-braced.c reports its escape error once (the length pass no longer types the string again); scope_order.c's outer a5 is no longer notRegisterable (the first round's length pass bound a name that was its unique name)
+# recorded by scope-order-347 at 37db09c2 (#347 review): new tests
 tests/asm/aarch64-linux/basics.c e507ce2cf65cd2a5d8545bd6670432d61a1955fdadc4abef1c03489519cd694a host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -379,6 +381,10 @@ tests/elab/fail/constexpr-float-to-infinity.c 74aee6abccbf3d0426ccf8c738f82b5c6e
 tests/elab/fail/constexpr-from-named-negative.c 7f638c04fdc0bd412e9b4fa8b2cecfbf8d316a4cf80fac060429d0553500d0ad
 tests/elab/fail/constexpr-function-definition.c cbd378152180fdd77082c47337900442a23bd89793f635915b03e67b34f58fa7
 tests/elab/fail/constexpr-function.c 0edf8f4db11484fc5521eedd9af76bd4e28b077f545072da2c648796cee6c52a
+tests/elab/fail/constexpr-init-compound-struct.c 65ba6bb941fe01eee10a62a9ad211f26c056488b2621f9cc61e999fb1f9a06ad
+tests/elab/fail/constexpr-init-enum-definition.c 03653156994dbb4a971723fe90caa12db674bfd866f0d302e89cbd5b4e0cba3f
+tests/elab/fail/constexpr-init-stmt-expr-struct.c 205722924d8fad1c58da7fa588c6740c2b0ea9e42f2692313dcf571c09fd8e5f
+tests/elab/fail/constexpr-init-struct-declared.c 8927e80b390803c27ec1056d90e7354e147094fbcf07f440a2f0af71efcaeedf
 tests/elab/fail/constexpr-int-from-float.c f6b37c1def743859fb6f83c7bb0a127ac506b34fd9cb5b45de792faf6799102b
 tests/elab/fail/constexpr-member-pointer.c 1f54d88dd49371fb06009cc9f922e2f53bb452ab69db44dafadb2fc541284015
 tests/elab/fail/constexpr-not-constant.c 3d245a5336ce052e2941ae38f05ae2d28bb86be61c0740f8eb8b34a5c0eeaaae
@@ -645,7 +651,7 @@ tests/elab/fail/stmt-return-no-value.c 32e91a33d3cc9576b16b10d760eb1bf4b01ffda59
 tests/elab/fail/stmt-return-value.c 4972b8ac37bfdfeb603c3a4971f05185ec0662034ab0c35785bfc722f4d6d962
 tests/elab/fail/stmt-switch-type.c 6f4560b3de542a4eee9c29b4fe29666e702245039e3f4b74d37fda32a4d7025c
 tests/elab/fail/stmt-undefined-label.c 6f2e37386afb1ee045d50b3da9c72ff7cade97ca0676b63ff34034f04478d3b8
-tests/elab/fail/string-escape-location-braced.c 4326cb612427b296531693f54f5f2c0d9293dc8f683a1ac0c232bef3bdf288a6
+tests/elab/fail/string-escape-location-braced.c facf84152b07153393238aff4940f10e20162d5111cc1b9c34ed9349f68011fe
 tests/elab/fail/string-escape-location.c 91fcae8c3f94f77e61f895c9fe494ae4bcca860f58dd489c9074acaf5353e148
 tests/elab/fail/string-escape-out-of-range-u16.c 6741068188cab8d4b901b4fc89f0e33aebd2fa6ab341b49e4b05510f82f642e9
 tests/elab/fail/struct-nested-redefinition.c 3dfe5737b0d04061d30c98426e7cd59822abe01529722ba943c10420335c3f7e
@@ -1294,7 +1300,8 @@ tests/interp/progs/ptr_frag_string.c 438590a74b93e0beb6cb9454d4c52a1c2ec41369d26
 tests/interp/progs/recursion.c 15ab8ad7866d6830082f3ddc7dafe28251f7e3ed3e72e81b02c21f936efbbb1f host
 tests/interp/progs/return_void_expression.c 41a6460dbbf54aa2b10bc20b84ebfdd80258eefdbf7319589cf0e9822ee6516d host
 tests/interp/progs/ring_buffer.c 79b20276e6ef5d64ac4a35a016bbd03fa39452ae6396fe8e488dabc051ea2fdb host
-tests/interp/progs/scope_order.c 5185303012d4f55c27541e82aace5e5ecb1654f96694625f690bbe7f2c65ea33 host
+tests/interp/progs/scope_order.c 178615bee97b136bfa683c88acc34c7b8543f8886f8ded9f6790372839fbc99a host
+tests/interp/progs/scope_order_init.c 09f1cdb70bc75c7b5929d685087fa7a822f21d654048f33116e43edcff9c1263 host
 tests/interp/progs/shadowing.c e3dde87bef8386b1831351811387ddb426bd8657a2fa3b801efe2a6aaf1e4b29 host
 tests/interp/progs/side_effects.c b876d609e75beff6ece355ecdd7ce09f2ace9a7b8ee3c194bca5dd60b19513e7 host
 tests/interp/progs/sieve.c eb2376b4e845b1e425bf1c9e0ced2a71e6aa7159638dbb600ed501851e03f977 host
@@ -1747,7 +1754,7 @@ tests/profile/ok/math-classify.c 135739707321e6a0800d7e65a0ad01bf265058c46e46890
 tests/profile/ok/memcpy.c f6b0ba60cad57b4bcf1f4a650dfd587bdbabf4b9630b5b44f39e3cca754fe2bf
 tests/profile/ok/mode-asm-builtins.c bbfa7b710695115efbc9f89249ce79be95f659fbce6c1b0a91f19dbe9d204fcf
 tests/profile/ok/mode-system.c b6910dac2a9466aa275c42811d68d3f41c6ad4aaa2d2664ee4ee46f26f7c9e64 host
-tests/profile/ok/nested-tag-body.c 8c94da12b851f6862a0091d4806f1ea3791e74ae4380f374eb4b2b41aa2df2ec host
+tests/profile/ok/nested-tag-body.c 1cd37c04aa7e7f1610fcba9d416f5a4ea976d674c9d2f9d1cc49ccd306b81024 host
 tests/profile/ok/switch-pragma.c 312ccad22f74b0791d870af18eb22ce1c3df9bffeacf1517727e745a55c8289c
 tests/profile/ok/switch.c 8a2c0d1fa416d11ff8759eb500edca1084246cec0580deb98eb91f0190eb8a31
 tests/reconstruct/fidelity.c e15b5c9ff97fc239b6993c5cda0e172df8cd47b9ec02d4312e608d1ca8d9e1a4
