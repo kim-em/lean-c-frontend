@@ -33,7 +33,7 @@ it and writes the preprocessed text. In order, the words are:
 | `-isystem DIR` … | the host compiler's own `#include <...>` search list, in its order, as probed (below) |
 | `-DNAME=BODY` … | the standard macros whose host value differs from this frontend's (see *Standard macros*), then the predefined macros, from `predefinedMacros` (`LeanCFrontend/Preprocess/Predefined.lean`), except those the host already defines identically under `-undef` |
 | `-UNAME` … | the host's own macros that `-undef` keeps and that are neither standard macros nor predefined macros of this frontend: GCC 15 keeps `__STDC_EMBED_NOT_FOUND__`, `__STDC_EMBED_FOUND__` and `__STDC_EMBED_EMPTY__` in every dialect, which describe the host's `#embed`, whereas `#embed` belongs to the built-in preprocessor (PLAN.md). GCC warns `undefining "NAME"` for each; that warning is removed from its diagnostics |
-| `-U_FORTIFY_SOURCE` | no fortification wrappers by default, whatever a distribution's defaults are. The user's `-D` options come later, so `-D_FORTIFY_SOURCE=N` overrides it; glibc's wrappers also need `-D__OPTIMIZE__`, which the frontend does not predefine (see *Fortification*) |
+| `-U_FORTIFY_SOURCE` | no fortification wrappers by default, whatever a distribution's defaults are. The user's `-D` options come later, so `-D_FORTIFY_SOURCE=N` overrides it; glibc's wrappers also need a positive `__OPTIMIZE__` (`-D__OPTIMIZE__` defines it as 1), which the frontend does not predefine (see *Fortification*) |
 | `-I DIR` … | the user's `-I` options, in order, each as two words, so that an empty operand is kept |
 | `-I DIR` … | the directories of `CPATH`, in order |
 | `-DNAME[=BODY]`, `-UNAME` … | the user's `-D` and `-U` options, in command-line order, after the predefined macros (so the user can override or remove any of them); an empty operand is passed as a separate word |
@@ -637,7 +637,8 @@ against this list, and `tests/headers/stdarg-stddef.sh` those of
 
 glibc's fortification wrappers (`<bits/string_fortified.h>`,
 `<bits/stdio2.h>`, ...) are enabled when `_FORTIFY_SOURCE` is positive
-and `__OPTIMIZE__` is defined. The external command passes
+and `__OPTIMIZE__` is positive (glibc's `<features.h>` warns that fortification needs `-O`, and
+leaves it off, when `!defined __OPTIMIZE__ || __OPTIMIZE__ <= 0`). The external command passes
 `-U_FORTIFY_SOURCE`, so a distribution's default never enables them, and
 the frontend does not predefine `__OPTIMIZE__` (it does not optimise).
 Both are only defaults: the user's `-D` options come after them, so
