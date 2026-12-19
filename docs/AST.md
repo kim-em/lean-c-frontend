@@ -4951,7 +4951,10 @@ constructors, with the same fields and meaning, and in addition:
   not that of the tree (`int x = ({ int y; y; }) + (int){1};` makes `x`,
   `y`, then the literal), and `inBlock`, false for an object only the
   function's `locals` lists: a variable length array object, and an
-  object of a scope in code typing drops (below). The
+  object of a scope in code typing drops (below), and `vmScope`, true
+  for an object of variably modified type, other than a variable length
+  array, that a declaration declares, whose scope there begins for the
+  jump rules (C11 6.8.6.1p1, as typing classified its type). The
   tree has no lists of objects: the statement `block (scope body)` and the
   expression `stmtExpr (scope body value)` have the number of their
   scope in the function instead (`scope`: from 1, the body's block, in
@@ -4959,9 +4962,10 @@ constructors, with the same fields and meaning, and in addition:
   AST), nor has the `FunctionBody` a list, which has instead `addressTaken`, the objects whose
   address the source takes, by name in the order they were made, which
   lowering marks `notRegisterable` (a declaration's object has the flag
-  only from an alignment specifier), and `start`, the position of the
+  only from an alignment specifier), `start`, the position of the
   definition's first token, that of the `return 0` that lowering ends
-  `main`'s body with. Each declaration is where typing
+  `main`'s body with, and `ret`, the return type as the definition
+  declares it. Each declaration is where typing
   made its object: the statement `declare d`, for an object a
   declaration declares (after its bounds, before its `init` or
   `initObject`), a variable length array object (before its
@@ -5244,12 +5248,15 @@ each in the scope the statements before it leave (`LowerCtx.after`: a
   refused every jump into the scope of a variably modified declaration,
   so that the arrays in scope at the target are the outermost ones at
   the jump;
-- the `declare` of an automatic object that a declaration declares (its
-  `source` name is the identifier's) of variably modified type, other
-  than a variable length array, becomes `vmDecl` (`declareAst`), where
-  its scope begins; every other `declare` is removed.
+- the `declare` of an automatic object with `vmScope` (one that a
+  declaration declares of variably modified type, other than a variable
+  length array) becomes `vmDecl` (`declareAst`), where its scope begins;
+  every other `declare` is removed.
 
-The body of `main`, when it returns `int`, ends with `return 0` (C11
+The body of `main`, when its definition declares it to return `int` (the
+body's `ret`: not the function's type, which composes it with the other
+declarations', so that `enum E main(void) {}` after `int main(void);`
+gets none), ends with `return 0` (C11
 5.1.2.2.3: reaching its closing brace returns 0; `bodyBlockAst`): after
 the body's statements, before its `vlaFree`, at the body's `start` (the
 position of the definition's first token), the `int` constant 0, wrapped,
@@ -5288,7 +5295,13 @@ Choices typing resolves, which lowering reads and does not remake:
   as the kind of a conversion is;
 - `vmStatic` and the `*(T*)&g` view of a block-scope static object of
   variably modified type (*Shape*), which are name resolution and
-  layout.
+  layout;
+- `LocalDecl.vmScope`, which declarations begin the scope of a variably
+  modified object, from typing's classification of their types (shared
+  and memoised, so that lowering does not walk each type again), the
+  one its jump checks read;
+- `FunctionBody.ret`, the return type the definition of `main` declares,
+  which decides its `return 0`.
 
 The generated names, which stay typing's. Typing numbers what it makes
 from the translation unit's one counter (`Elab.freshName`, `.N`), which
@@ -5409,7 +5422,8 @@ which `tests/json/run.sh` checks is up to date):
   (members `bounds`, an array of statements, and `e`), and the statement
   `vlaObject` (members `name`, `type`, `elemSize`, `align` and `loc`);
 - a declaration (`LocalDecl`) is an object with `var` (the object, in the
-  AST's encoding of a local), `index` and, only when false, `inBlock`:
+  AST's encoding of a local), `index` and, only when false, `inBlock`,
+  and only when true, `vmScope`:
   the optional `decl` of `compoundLit` (after `init`) and of the
   statement `vlaBound` (after `size`), the `temp` of `rangeValue`, and
   the temporaries of an atomic operation (`tmp`, `temp`, `orderTmp`,
@@ -5418,7 +5432,7 @@ which `tests/json/run.sh` checks is up to date):
   `declare` has the member `decl`, and the statement `seq` the member
   `body`. The statement `block` and the kind `stmtExpr` have `scope`
   (before `body`) instead of `locals`, and a function body no `locals`; it has `start`, a
-  position, after `body`, then `addressTaken`, an array of names, when not empty;
+  position, and `ret`, a type, after `body`, then `addressTaken`, an array of names, when not empty;
 - the statement `typeofOperand` (members `operand` and `value`);
 - the statement `typedef` (members `name` and `type`);
 - `globalInits` and `sharedGlobalInits`, before `earlyAtomics`, when some

@@ -3440,7 +3440,8 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   -- that could not be declared `register` (C17 6.7.5p2).
   let d ← addLocal { name := un, source := name, type := t, align, explicitAlign := explicitAlignOf s a, loc := pos,
                      asmRegister := asmReg, notRegisterable := s.alignas.isSome }
-  let bstmts := bstmts.push (.declare d)
+  let vm ← isVMM t.ty
+  let bstmts := bstmts.push (.declare { d with vmScope := vm })
   if s.storage == some .register then
     modifyFn fun c => { c with registers := c.registers.insert un }
   if let some r := asmReg then
@@ -3448,8 +3449,9 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   bindOrdinary name (.local un t)
   -- The scope of a variably modified object begins here, for the jump
   -- rules (6.8.6.1p1), whether or not its declarator set bounds.
-  -- (Lowering gives its `vmDecl`, `TypedSource.declareAst`.)
-  if (← isVMM t.ty) then pushLive un false
+  -- (Lowering gives its `vmDecl`, `TypedSource.declareAst`, from
+  -- `LocalDecl.vmScope`.)
+  if vm then pushLive un false
   -- The declaration point (6.8p3): reaching it initialises the object, or,
   -- without an initialiser, makes its value indeterminate (6.7.9p10), so
   -- it is an `init` statement either way, with no steps for the latter.
@@ -3553,6 +3555,12 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
     fail pos "decl.constexpr-redeclared" s!"constexpr object '{name}' is already declared in this scope"
   let t ← completeFromInit H t0 init pos
   if t.ty.isVoid then fail pos "decl.void-object" s!"variable '{name}' declared void"
+  -- No part of it is variably modified (C23 6.7.1). As GCC does, the
+  -- declaration is still typed, its scope beginning below, so that a jump
+  -- into it is diagnosed too.
+  let vm ← isVMM t.ty
+  if vm then
+    error pos "decl.constexpr-variably-modified" s!"constexpr object '{name}' has variably modified type"
   if hasForbiddenConstexprQual (← get) t then
     fail pos "decl.constexpr-qualifier" s!"invalid qualifiers for constexpr object '{name}'"
   let t ← qualifyShared t { const := true }
@@ -3602,7 +3610,9 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
   if free.isSome then
     modifyFn fun c => { c with freeConstants := c.freeConstants.insert un (freeConstantLeaves tree) }
   bindOrdinary name (.local un t)
-  return #[.declare d, .initObject un t (← autoInit pos t tree)]
+  -- (As `autoObject`: the jump rules, 6.8.6.1p1.)
+  if vm then pushLive un false
+  return #[.declare { d with vmScope := vm }, .initObject un t (← autoInit pos t tree)]
 
 -- Statements
 
@@ -4751,7 +4761,7 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
   let taken := (← get).addrTaken
   let mark (v : Ast.LocalVar) : Ast.LocalVar :=
     if taken.contains v.name then { v with notRegisterable := true } else v
-  return { params := ps.map fun pa => { pa with var := mark pa.var }, knr, body, start := f.loc.pos,
+  return { params := ps.map fun pa => { pa with var := mark pa.var }, knr, body, start := f.loc.pos, ret := ft.ret,
            addressTaken := (c.locals.filter (taken.contains ·.name)).map (·.name) }
 
 /-- Warn about each `goto` or `case` label that jumps into the scope of an
@@ -4762,11 +4772,18 @@ partial def warnJumpsPastInit (_pos : SrcPos) (body : TypedSource.Stmt) : ElabM 
   let j := collectJumps body
   let names : Std.HashMap String String :=
     c.locals.foldl (fun m v => m.insert v.name (if v.source.isEmpty then v.name else v.source)) {}
-  -- `goto`s, in source order, against their labels.
+  -- `goto`s, in source order, against their labels: those `collectJumps`
+  -- reads, which are not in a statement expression, are those of
+  -- `c.gotos` outside one, in the same order.
+  let gotoPos : Array SrcPos := Id.run do
+    let mut out := #[]
+    for h : k in [0:c.gotos.size] do
+      if (c.gotoStmtExprs[k]?.getD []).isEmpty then out := out.push c.gotos[k].2
+    return out
   for h : k in [0:j.gotos.size] do
     let (lbl, from_) := j.gotos[k]
     let some to := j.labels[lbl]? | continue
-    let pos := (c.gotos[k]?.map (·.2)).getD _pos
+    let pos := gotoPos[k]?.getD _pos
     for x in skippedInits j from_ to do
       warn pos "stmt.jump-past-init" s!"jump to label '{lbl}' skips the initialization of '{names.getD x x}'"
   -- `case` and `default` labels, against their `switch`.

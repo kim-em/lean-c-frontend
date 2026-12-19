@@ -204,7 +204,7 @@ def staticObjInit (m : IdMap) (oi : StaticObjInit) : StaticObjInit := { oi with 
 def functionDecl (m : IdMap) (f : FunctionDecl) : FunctionDecl :=
   { f with type := m.fun f.type,
            body := f.body.map fun b =>
-             { b with body := m.stmt b.body,
+             { b with body := m.stmt b.body, ret := m.qt b.ret,
                       typeofOperands := b.typeofOperands.map m.expr } }
 
 /-- The source-only storage `so` with every entry mapped. -/

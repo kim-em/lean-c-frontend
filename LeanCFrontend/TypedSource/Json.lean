@@ -76,10 +76,11 @@ def nodeKind : ExprNode → String
   | .atomicSignalFence .. => "atomicSignalFence"
 
 /-- The declaration of an automatic object (`LocalDecl`): the object, its
-index and, only when false, `inBlock`. -/
+index and, only when false, `inBlock`, and only when true, `vmScope`. -/
 def wDecl (d : LocalDecl) : EncM Unit := do
   openObj "var"; wLocal d.var; key "index"; wNat d.index
   if !d.inBlock then key "inBlock"; wBool false
+  if d.vmScope then key "vmScope"; wBool true
   close
 
 mutual
@@ -361,7 +362,7 @@ def wBody (b : FunctionBody) : EncM Unit := do
       if ob.static then key "static"; wBool true
       close
     close
-  key "knr"; wBool b.knr; key "body"; wStmt b.body; key "start"; wPos b.start
+  key "knr"; wBool b.knr; key "body"; wStmt b.body; key "start"; wPos b.start; key "ret"; typeRef b.ret
   -- Optional, omitted when empty.
   if !b.addressTaken.isEmpty then key "addressTaken"; wStrs b.addressTaken
   if !b.typeofOperands.isEmpty then key "typeofOperands"; wArr b.typeofOperands wExpr
@@ -461,9 +462,9 @@ def encodeString (t : Program) : String := (encodeStringAux t).1
 
 /-- The declaration of an automatic object (`wDecl`). -/
 def decDecl (j : Json) : DecM LocalDecl := do
-  let fs ← fieldsOpt j "a declaration" #["var", "index"] #["inBlock"]
+  let fs ← fieldsOpt j "a declaration" #["var", "index"] #["inBlock", "vmScope"]
   return { var := ← fld fs "var" decLocal, index := ← fld fs "index" decNat,
-           inBlock := ← fldD fs "inBlock" true decBool }
+           inBlock := ← fldD fs "inBlock" true decBool, vmScope := ← fldD fs "vmScope" false decBool }
 
 mutual
 partial def decExpr (j : Json) : DecM Expr := do
@@ -999,9 +1000,9 @@ def decOptTStaticInit (j : Json) : DecM (Option StaticObjInit) :=
   | j => some <$> decStaticObjInit j
 
 def decBody (j : Json) : DecM FunctionBody := do
-  let fs ← fieldsOpt j "a function body" #["params", "knr", "body", "start"] #["typeofOperands", "addressTaken"]
+  let fs ← fieldsOpt j "a function body" #["params", "knr", "body", "start", "ret"] #["typeofOperands", "addressTaken"]
   return { params := ← fld fs "params" (decArrayOf decParam), knr := ← fld fs "knr" decBool,
-           body := ← fld fs "body" decStmt, start := ← fld fs "start" decPos,
+           body := ← fld fs "body" decStmt, start := ← fld fs "start" decPos, ret := ← fld fs "ret" decTypeRef,
            addressTaken := ← fldD fs "addressTaken" #[] (decArrayOf decStr),
            typeofOperands := ← fldD fs "typeofOperands" #[] (decArrayOf decExpr) }
 

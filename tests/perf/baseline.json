@@ -44,6 +44,17 @@
     "block-deep-chains [json]": {
       "serialise": 17.93579102509405
     },
+    "block-pointer-locals": {
+      "check": 1.502338336112655,
+      "elaborate": 1.9411376690754123,
+      "lex": 0.41006485084306094,
+      "parse": 0.7611043172132665,
+      "preprocess": 0.7939447841393367,
+      "serialise": 0.011799147674634056
+    },
+    "block-pointer-locals [json]": {
+      "serialise": 1.02352438291059
+    },
     "block-shared-chain [json]": {
       "serialise": 2.3981328375331303
     },
@@ -1124,6 +1135,17 @@
       }
     },
     "AMD EPYC 9R14": {
+      "block-pointer-locals": {
+        "check": 1.502338336112655,
+        "elaborate": 1.9411376690754123,
+        "lex": 0.41006485084306094,
+        "parse": 0.7611043172132665,
+        "preprocess": 0.7939447841393367,
+        "serialise": 0.011799147674634056
+      },
+      "block-pointer-locals [json]": {
+        "serialise": 1.02352438291059
+      },
       "chain-ends [json]": {
         "serialise": 4.689288729848979
       },

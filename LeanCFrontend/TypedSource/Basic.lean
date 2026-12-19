@@ -96,6 +96,12 @@ structure LocalDecl where
   drops (`return sizeof ({ int x; x; });`: the statement expression goes
   with the constant it gives), whose `declare` is at the end of the body. -/
   inBlock : Bool := true
+  /-- Whether the declaration begins the scope of a variably modified
+  identifier other than a variable length array, for the jump rules (C11
+  6.8.6.1p1): an object of variably modified type that a declaration
+  declares, as typing classified its type. Lowering marks it, `vmDecl`
+  (`declareAst`). -/
+  vmScope : Bool := false
   deriving Repr, Inhabited, BEq
 
 /-- The name of the object a declaration declares. -/
@@ -738,6 +744,11 @@ structure FunctionBody where
   specifiers): that of the `return 0` that lowering ends `main`'s body
   with (C11 5.1.2.2.3, `FunctionBody.toAst`). -/
   start : SrcPos := default
+  /-- The return type as the definition declares it, which may differ from
+  the function's (`FunctionDecl.type`, composed with the other
+  declarations: `enum E main(void) {}` after `int main(void);`): the body
+  of `main` ends with `return 0` when it is `int` (`FunctionBody.toAst`). -/
+  ret : QualType := default
   deriving Repr, Inhabited, BEq
 
 /-- As `Ast.FunctionDecl`, with a typed body. -/

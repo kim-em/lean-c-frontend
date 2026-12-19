@@ -833,7 +833,19 @@ requirement `hardwarefloat`).
   function body has the new field `start` (in `--emit=typed-json`, the
   required member `start`, a position, after `body`), the position of the
   definition's first token, which is that `return`'s and its constant's.
-  The AST and its JSON are unchanged.
+  The AST and its JSON are unchanged. A function body also has `ret` (in
+  `--emit=typed-json`, the required member `ret`, a type, after `start`),
+  the return type as the definition declares it, which decides that
+  `return`: `enum E main(void) {}` after `int main(void);` has none, as
+  before. A declaration (`LocalDecl`) has `vmScope` (written only when
+  true), set when it begins the scope of a variably modified object that
+  is not a variable length array, which lowering marks `vmDecl`. One
+  diagnostic change: an automatic `constexpr` object of variably modified
+  type is an error, `decl.constexpr-variably-modified` (C23 6.7.1, as GCC
+  rejects it), and a jump into its scope is `stmt.jump-into-vm-scope`
+  (before, it was accepted, and a jump into its scope gave
+  `internal.check`); and a `goto` after one in a statement expression is
+  warned of at its own position.
 - **No `expansion` lowering of a builtin call** (milestone 18; in place
   in typed source tree version 1, from the commit that makes it;
   docs/AST.md, *The typed source tree*). `BuiltinLowering` no longer has

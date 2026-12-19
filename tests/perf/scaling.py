@@ -503,6 +503,18 @@ def gen_block_deep_chains(n):
     return "\n".join(out) + "\n"
 
 
+def gen_block_pointer_locals(n):
+    """A typedef of a pointer type n deep and a function with n automatic
+    objects of it: lowering tells the declarations of variably modified
+    objects from typing's classification (`LocalDecl.vmScope`), without
+    walking down the n levels of each object's type (quadratic when it did,
+    the review of milestone 18: 56 ms to 1.6 s elaborating at 16000)."""
+    out = [f"typedef int {'*' * n}T;", "void f(void) {"]
+    out += [f"  T x{i};" for i in range(n)]
+    out.append("}")
+    return "\n".join(out) + "\n"
+
+
 def gen_block_wide_params(n):
     """Two functions, each declaring a typedef of a pointer to a function
     with n parameters, each a pointer to a distinct function type: the JSON
@@ -1023,6 +1035,9 @@ SHAPES = [
     # the encoder's memo of equal pairs); 2.4 per doubling from 4000 to
     # 16000 there. 0.9 GB at 8000, 1.9 GB at 16000.
     ("block-deep-chains", gen_block_deep_chains, [4000, 8000, 16000]),
+    # block-pointer-locals from 16000: 55, 123 and 254 ms elaborating at
+    # 16000, 32000 and 64000 on a development host.
+    ("block-pointer-locals", gen_block_pointer_locals, [16000, 32000, 64000]),
     # block-wide-params, block-shared-chain and shared-tails one doubling up
     # from where they were: their JSON encodings took 48.5, 56.0 and 47.6 ms
     # at their second sizes (8000, 64000 and 4000) on an Intel Xeon 6973P-C
@@ -1104,6 +1119,7 @@ COVERED = {
     "typeof-derefs [json]": {"serialise"},
     "block-chains": {"elaborate"},
     "block-statics": {"check"},
+    "block-pointer-locals": {"elaborate"},
     "callback-globals": {"check"},
     "emit-c-fenv": {"serialise"},
     "block-chain-params": {"check"},

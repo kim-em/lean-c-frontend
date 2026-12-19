@@ -163,9 +163,12 @@ def derive(ast):
                         "objects (the order of the AST's lists), and inBlock, written only when "
                         "false: the object is only in the function's locals (a variable length "
                         "array object, or an object of a scope in code typing drops, whose "
-                        "declare is at the end of the body)."),
+                        "declare is at the end of the body); and vmScope, written only when true: "
+                        "the declaration begins the scope of a variably modified object that is "
+                        "not a variable length array, which lowering marks vmDecl."),
         "type": "object",
-        "properties": {"var": {"$ref": "#/$defs/local"}, "index": nat, "inBlock": {"const": False}},
+        "properties": {"var": {"$ref": "#/$defs/local"}, "index": nat, "inBlock": {"const": False},
+                       "vmScope": {"const": True}},
         "required": ["var", "index"], "additionalProperties": False}
 
     def expr_alt(kind, **props):
@@ -395,9 +398,13 @@ def derive(ast):
     bitems.insert(bi, ("start", {"$ref": "#/$defs/pos", "description": (
         "The position of the definition's first token: that of the `return 0` that lowering "
         "ends main's body with (C11 5.1.2.2.3).")}))
+    bitems.insert(bi + 1, ("ret", {"$ref": "#/$defs/typeRef", "description": (
+        "The return type as the definition declares it (the function's type composes it with "
+        "the other declarations'): main's body ends with return 0 when it is int.")}))
     defs["body"]["properties"] = dict(bitems)
     breq = defs["body"]["required"]
     breq.insert(breq.index("body") + 1, "start")
+    breq.insert(breq.index("start") + 1, "ret")
     defs["body"]["properties"]["addressTaken"] = {
         "type": "array", "items": {"type": "string"},
         "description": ("The automatic objects whose address the source takes, by name, which "

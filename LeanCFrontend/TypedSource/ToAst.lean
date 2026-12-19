@@ -79,26 +79,16 @@ def LowerCtx.freeing (C C' : LowerCtx) (ss : Array Ast.Stmt) : Array Ast.Stmt :=
 /-- `C` in the body of a loop: `break` and `continue` jump to its end. -/
 def LowerCtx.loop (C : LowerCtx) : LowerCtx := { C with breakDepth := C.depth, contDepth := C.depth }
 
-/-- Whether a type is variably modified (C11 6.7.6p3): a variable length
-array type, or derived from one through arrays, pointers, function return
-types and atomic types. -/
-def typeIsVM : Ast.CType → Bool
-  | .array (.mk e _ _) n => (match n with | .variable _ | .unspecified => true | _ => false) || typeIsVM e
-  | .pointer (.mk e _ _) => typeIsVM e
-  | .function (.mk (.mk r _ _) _ _ _) => typeIsVM r
-  | .atomic b _ _ => typeIsVM b
-  | _ => false
-
 /-- The AST statements of the declaration `d` (`Stmt.declare`): none, but
-`vmDecl` for an object that a declaration declares (its `source` name is
-the declared identifier's) of variably modified type, not a variable
-length array (whose `vlaObject` is its declaration, and which is in no
-block's list): its scope begins there (`docs/AST.md`, *Variably modified
+`vmDecl` for an object that a declaration declares of variably modified
+type, not a variable length array (`LocalDecl.vmScope`, as typing
+classified its type; a variable length array's `vlaObject` is its
+declaration): its scope begins there (`docs/AST.md`, *Variably modified
 types*). The other declarations (temporaries, hidden bounds, objects in
 code typing drops, which is in no block's list when it declares them) are
 of no statement. -/
 def declareAst (d : LocalDecl) : Array Ast.Stmt :=
-  if d.inBlock && !d.var.source.isEmpty && typeIsVM d.var.type.ty then #[.vmDecl d.var.name] else #[]
+  if d.inBlock && d.vmScope then #[.vmDecl d.var.name] else #[]
 
 /-- The AST of a builtin call with the lowered arguments `args`, of type
 `ty`, category `cat` and position `loc`, for typing's choice `l` but an
@@ -623,7 +613,7 @@ def FunctionDecl.toAst (C : LowerCtx) (f : FunctionDecl) : Ast.FunctionDecl :=
   { name := f.name, symbol := f.symbol, type := f.type, linkage := f.linkage,
     definition := f.definition, isInline := f.isInline, noreturn := f.noreturn,
     alwaysInline := f.alwaysInline, noinline := f.noinline, attrs := f.attrs,
-    body := f.body.map (·.toAst C (f.name == "main" && f.type.ret.ty == .int .int)), align := f.align, loc := f.loc, outputLoc := f.outputLoc,
+    body := f.body.map (fun b => b.toAst C (f.name == "main" && b.ret.ty == .int .int)), align := f.align, loc := f.loc, outputLoc := f.outputLoc,
     declLocs := f.declLocs, ownAttrs := f.ownAttrs }
 
 

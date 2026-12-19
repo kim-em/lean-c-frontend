@@ -5571,6 +5571,10 @@
           "$ref": "#/$defs/pos",
           "description": "The position of the definition's first token: that of the `return 0` that lowering ends main's body with (C11 5.1.2.2.3)."
         },
+        "ret": {
+          "$ref": "#/$defs/typeRef",
+          "description": "The return type as the definition declares it (the function's type composes it with the other declarations'): main's body ends with return 0 when it is int."
+        },
         "typeofOperands": {
           "type": "array",
           "items": {
@@ -5590,7 +5594,8 @@
         "params",
         "knr",
         "body",
-        "start"
+        "start",
+        "ret"
       ],
       "additionalProperties": false
     },
@@ -8725,7 +8730,7 @@
       "maxItems": 2
     },
     "localDecl": {
-      "description": "TypedSource.LocalDecl: the declaration of an automatic object, where typing made it: the object, its index in the order typing made the function's objects (the order of the AST's lists), and inBlock, written only when false: the object is only in the function's locals (a variable length array object, or an object of a scope in code typing drops, whose declare is at the end of the body).",
+      "description": "TypedSource.LocalDecl: the declaration of an automatic object, where typing made it: the object, its index in the order typing made the function's objects (the order of the AST's lists), and inBlock, written only when false: the object is only in the function's locals (a variable length array object, or an object of a scope in code typing drops, whose declare is at the end of the body); and vmScope, written only when true: the declaration begins the scope of a variably modified object that is not a variable length array, which lowering marks vmDecl.",
       "type": "object",
       "properties": {
         "var": {
@@ -8736,6 +8741,9 @@
         },
         "inBlock": {
           "const": false
+        },
+        "vmScope": {
+          "const": true
         }
       },
       "required": [
