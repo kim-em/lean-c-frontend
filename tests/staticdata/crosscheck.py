@@ -264,6 +264,11 @@ def check_file(binary, std, path):
 
         def gcc_symbol(ours):
             c = by_name.get(base_name(ours), [])
+            # A file-scope `x` and a block-scope static `x.N` (one that
+            # hides it): the one of the same kind.
+            if len(c) > 1:
+                c = [s for s in c if (s["name"] == ours) or
+                     ("." in ours and base_name(s["name"]) != s["name"])]
             return c[0] if len(c) == 1 else None
 
         def gcc_absolute(r):
