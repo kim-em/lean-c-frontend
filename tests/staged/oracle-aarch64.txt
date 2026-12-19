@@ -23,6 +23,7 @@
 # recorded by generic-scope-344 at 98ec04c3 (#344 review): new tests
 # static-ptr-fold 08c5f5b7: new files for #332, #333, #334
 # lean-c-frontend#345: #line file-name escapes (snapshot of line-escapes-345)
+# nested-tag-stopgap 1cf9f101: the nested-tag-body and array-self-init profile tests (each output is main 03cfdea2's)
 tests/asm/aarch64-linux/basics.c e507ce2cf65cd2a5d8545bd6670432d61a1955fdadc4abef1c03489519cd694a host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -1618,6 +1619,7 @@ tests/parse/ok/pragma.c 3973a44cdb949b3a7ddf7c351e861f511a521967169db278b0a75eb1
 tests/parse/ok/regressions.c 8fbca27f11053c999729a7343f3c4059a4df9c6c6f787f5b29fd13fbefc12f60
 tests/parse/ok/statements.c 23b34cac93bd12d790fec910448409e7655d4ed6fc5a8feea31d1c62e98865aa
 tests/parse/ok/typedefs.c 81d10d7c57260c1fb4265fd89f25e15f4747f4a8d697ff2c71b4754c4079db89
+tests/profile/fail/array-self-init.c f4e03d815c02bb55559771e79702d8c5f9e49c89c5cb1ce6b5bd2674772693fc
 tests/profile/fail/asm-label-block-extern.c 7152983652c47ed959b607b71c48e72e4ebcd2e1b080f802608ebaef5cbed573
 tests/profile/fail/asm-label-block-static.c 5c48d6fbb59c52e077ebd0bb5edab9fc5aed1a2d153af2be4aa9305109f99824
 tests/profile/fail/asm-label-definition.c b1a90b985366150547facc51be4b32b960bb7fb1eb088ec09ac9090d05f7dfea
@@ -1686,6 +1688,17 @@ tests/profile/fail/mode-same-size.c f11e716fc409c3ba55c8ba0112823e888fc969c9722d
 tests/profile/fail/mode-typedef.c 671b106e4319f214164816f58ff00fc014275ccee2e8b2f6111c92a2ca89bd38
 tests/profile/fail/mode-unknown.c 4f1d4eb0cd5fefc4e8d71d670a4ef69b4627024825bb3bc2b61c61cc6eb5c2bb
 tests/profile/fail/mode.c a0bd9c9b86bea833189c7aa2d047c73213a708ccd3d822b0850d33edcf7b79d2
+tests/profile/fail/nested-tag-body-array-bound.c eb508e7f6d38f09abf39ce226fd8f0746b46bda4a3f89f2cdedb21462bee36c4
+tests/profile/fail/nested-tag-body-attribute-before.c 934e6e0b573a54c973e0998ac4fc6281b25afc1f6fde566b6f1c2a7f56b9f92f host
+tests/profile/fail/nested-tag-body-attributed-enum.c 47545176bd998db0c832e2fd01f789484a1cad2361a9c37b3ba773a37cb3220b
+tests/profile/fail/nested-tag-body-constant-p-forward.c 0e6d92f61322abfa1e8056396eb4815aa0a9bb2213fdc69668fbb56735358b5e
+tests/profile/fail/nested-tag-body-constant-p.c 09db0b927c0272493b6f2b1b3aef7eca7e5732d092832027263d8ab6dead0027
+tests/profile/fail/nested-tag-body-generic-default.c 4e42e66069e2944106c5a673c76542d8b39ef96f28c51caab0c8f03cb7eb75df
+tests/profile/fail/nested-tag-body-generic-offsetof.c 73333089698dd69a9983c12d0a17049f7d5b299086933097a9b2a086c7da4a3c host
+tests/profile/fail/nested-tag-body-generic-type.c 7e782ff3f36499e0ea82073e5d25f2745c6e5550dba3076597a9399f8177b39c
+tests/profile/fail/nested-tag-body-init-length.c 0accca88bbaf8f6eeddba3fa3087e7618fb73b4eb4853c5e4efd3d757f0013fc
+tests/profile/fail/nested-tag-body-positions.c c814a248532172fe230d644a85c2d7070d94eddf5fbfb809b3016dfb35fcb833
+tests/profile/fail/nested-tag-body-typeof-compound-literal.c 5ce02b496a130e244d162534087b495c447e2bf94947af19f938a107835b710d
 tests/profile/fail/nonscalar-cast-to-union.c f5019d06675640696b74ad3455cebe390d950c325208741e493246f65c87a109
 tests/profile/fail/nonscalar-cast-union.c b1556c13d6db2260403f8da6e680c145cc650620d81e63b30d20b72a8b4ff018
 tests/profile/fail/nonscalar-cast.c 47e22b21ea9942c3262831b2cb2f7397c2095028feb579a551ae878e0e902b4e
@@ -1715,6 +1728,7 @@ tests/profile/ok/math-classify.c 135739707321e6a0800d7e65a0ad01bf265058c46e46890
 tests/profile/ok/memcpy.c f6b0ba60cad57b4bcf1f4a650dfd587bdbabf4b9630b5b44f39e3cca754fe2bf
 tests/profile/ok/mode-asm-builtins.c bbfa7b710695115efbc9f89249ce79be95f659fbce6c1b0a91f19dbe9d204fcf
 tests/profile/ok/mode-system.c b6910dac2a9466aa275c42811d68d3f41c6ad4aaa2d2664ee4ee46f26f7c9e64 host
+tests/profile/ok/nested-tag-body.c 63eba53861049221d7ee1441ecc68346a2c489c4688a006e517792c23dffe3e4
 tests/profile/ok/switch-pragma.c 312ccad22f74b0791d870af18eb22ce1c3df9bffeacf1517727e745a55c8289c
 tests/profile/ok/switch.c 8a2c0d1fa416d11ff8759eb500edca1084246cec0580deb98eb91f0190eb8a31
 tests/reconstruct/fidelity.c e15b5c9ff97fc239b6993c5cda0e172df8cd47b9ec02d4312e608d1ca8d9e1a4
