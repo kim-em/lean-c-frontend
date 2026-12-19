@@ -256,6 +256,21 @@ for cpp in internal external; do
   nu8 "non-utf8-in-header-$cpp" 1 1 '.*/non-utf8-header\.h:3:20' -- --cpp=$cpp \
     "$ROOT/tests/elab/fail/non-utf8-header.c"
 done
+# The escapes of a #line file name are decoded as GCC does, so both
+# preprocessors give the same name in diagnostics and positions
+# (lean-c-frontend#345): hexadecimal with any number of digits and octal.
+# GCC writes a newline in the name as `\n` in its line markers, and prints
+# the name over two lines in its diagnostics, which keep their location.
+printf '#line 5 "d\\x41\\x0042\\103.c"\n#warning w\nint e = 1/0;\n' > le-hex.c
+printf '#line 5 "a\\n.c"\n#warning w\n' > le-nl.c
+printf '#line 5 "a\\x.c"\nint x;\n' > le-bad.c
+for cpp in internal external; do
+  expect "line-escapes-warning-$cpp" 1 "dABC.c:5:2: warning: #warning w" - -- --cpp=$cpp le-hex.c
+  expect "line-escapes-error-$cpp" 1 "dABC.c:6:10: error: division by zero" - -- --cpp=$cpp le-hex.c
+  expect "line-escapes-newline-$cpp" 0 '"range":{"start":{"file":"a\n.c","line":5,"col":2}' - -- \
+    --cpp=$cpp --diagnostics=json le-nl.c
+  expect "line-escapes-no-hex-digit-$cpp" 1 '\x used with no following hex digits' - -- --cpp=$cpp le-bad.c
+done
 expect diag-json 1 '"id":"cpp.error"' - -- --diagnostics=json needfoo.c
 expect diag-json-loc 1 '"line":2' - -- --diagnostics=json needfoo.c
 expect diag-json-format 1 '{"format":"cfrontend/diagnostic","version":1,"id":"cpp.error","severity":"error",' - -- --diagnostics=json needfoo.c
