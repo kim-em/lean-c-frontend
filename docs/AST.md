@@ -789,7 +789,12 @@ Each `GlobalVar` records:
   except that, as in GCC 14 (#350), `aligned` on a declaration where the
   type is complete may lower the alignment below the type's (`_Alignas`
   may not, 6.7.5p4): the type's alignment counts only when a declaration
-  has no `aligned` attribute or has one where the type is incomplete, so
+  has no `aligned` attribute or has one where the type is incomplete
+  (before an initialiser gives an array its bound, and after an earlier
+  declaration has: `long b[] __attribute__((aligned(2))) = {1};` is
+  aligned to 8, at any scope, `extern long c[2]
+  __attribute__((aligned(2))); long c[] __attribute__((aligned(2)));` to
+  2), so
   `long a __attribute__((aligned(4)));` is aligned to 4, and to 8 with
   `extern long a;` before or after it, and `struct S s
   __attribute__((aligned(2))); struct S { double d; };` to 8 (not on a
@@ -3391,7 +3396,17 @@ These attributes are honoured:
   parameter); on a function, declared or defined, it applies to the
   function. In a type name (of a cast, `sizeof`, `_Alignof`, a compound
   literal, a `_Generic` association, `typeof`, ...) it applies as in a
-  declaration (#351): `sizeof(int __attribute__((mode(QI))))` is 1. With several modes on one declaration, each applies to the
+  declaration (#351): `sizeof(int __attribute__((mode(QI))))` is 1. A mode
+  applies to the type it annotates, as in GCC 14: one among C23 attributes
+  after the type specifiers to the type they specify, before any
+  declarator derives from it (`int [[gnu::mode(QI)]] a[2]` is a `signed
+  char [2]`), and a GNU one at the start of a parenthesised declarator to
+  the type that declarator derives from (`int (__attribute__((mode(QI)))
+  *p)` is a `signed char *`, `sizeof(int (__attribute__((mode(QI)))
+  [2]))` is 2); the others apply to the declared type, so on an array or
+  pointer they are rejected, as GCC rejects them. On an atomic integer
+  type a mode applies to the integer and the result is atomic (`_Atomic
+  int __attribute__((mode(QI)))` is `_Atomic signed char`). With several modes on one declaration, each applies to the
   type the ones before it give, in GCC's order (GCC 11 and 15, checked
   with `_Generic`): those of C23 attributes after the type specifiers,
   then the declarator's, then those after it, then those before a

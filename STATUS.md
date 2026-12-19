@@ -911,7 +911,9 @@ requirement `hardwarefloat`).
   at the one that has it; `__alignof__ a` folds to that alignment, and the
   `--emit=c` output spells it. A `mode` attribute in a type name (casts,
   `sizeof`, `_Alignof`, compound literals, `_Generic` associations,
-  `typeof`) now gives the type it gives in a declaration, so those nodes'
+  `typeof`) now gives the type it gives in a declaration, applied to the
+  type it annotates (a C23 `[[gnu::mode]]` after the specifiers to their
+  type, also in declarations), so those nodes'
   types change (`sizeof(int __attribute__((mode(QI))))` is a
   `sizeofType` of `signed char`, value 1); `--reject=mode` rejects it
   there too. `__builtin_types_compatible_p` now compares its types
