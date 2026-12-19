@@ -3744,6 +3744,14 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
         let ro := isReadOnlyObject (← get) t
         modify fun st => { st with globals := st.globals.modify idx ({ · with type := t, align, readOnly := ro }),
                                    typedInits := st.typedInits.insert idx oi }
+        -- Completed in this scope too, after its initialiser
+        -- (`Scope.linkedTypes`).
+        if let some v ← visibleLinkedType? name (.global idx) then
+          let st ← get
+          -- (The object's own type, as such, when the declaration gave the
+          -- object its type here.)
+          setLinkedType name (.global idx)
+            (if v == g.type || !compatibleQual st v t then t else compositeQual st v t)
     return #[]
   -- A local explicit register variable (GCC manual, *Local Register
   -- Variables*). GCC ignores the label, with a warning, on an automatic
