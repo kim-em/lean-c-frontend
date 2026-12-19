@@ -173,17 +173,17 @@ def literalsEvaluate : TestCase :=
       | _, _, _, _, _ => some "elaboration failed" }
 
 /-- The header's positions count bytes of the preprocessed unit, which
-starts with a line marker naming the primary file: a unit named
-`unit1.c` does not extend the header program of `<input>`, one whose name
-has the same length does. -/
+starts with a line marker naming the primary file: a unit named `u1.c`
+does not extend the header program of `<input>`, one named `unit1.c` (of
+the same length) does. -/
 def positionsCount : TestCase :=
   { name := "a unit extends the header program only if the header's positions agree"
     run := pure <|
-      match (·.program) <$> elaborate pairEnv unit1Src (file := "unit1.c"),
-          (·.program) <$> elaborate pairEnv unit1Src (file := "unit_1c") with
+      match (·.program) <$> elaborate pairEnv unit1Src (file := "u1.c"),
+          (·.program) <$> elaborate pairEnv unit1Src (file := "unit1.c") with
       | .ok a, .ok b =>
-        if checkExtends hdr a then some "the unit named unit1.c extends the header program"
-        else if !checkExtends hdr b then some "the unit named unit_1c does not extend the header program"
+        if checkExtends hdr a then some "the unit named u1.c extends the header program"
+        else if !checkExtends hdr b then some "the unit named unit1.c does not extend the header program"
         else none
       | _, _ => some "elaboration failed" }
 

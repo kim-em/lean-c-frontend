@@ -959,8 +959,8 @@ positions included, and nothing in `U` changes them:
   the preprocessed unit, which starts with a line marker naming the
   primary file, so the primary files' names must have the same length
   and the text before the header the same length (in practice: the same
-  lines). `U` elaborated as `unit1.c` does not extend `H` elaborated as
-  `hdr.c`; as `unit_1c` it does.
+  lines). `U` elaborated as `u1.c` does not extend `H` elaborated as
+  `hdr.c`; as `fnv.c` it does.
 * `U` declares no struct, union or enum of its own (the type tables are
   equal, not extended: the judgements rely on facts about every
   composite, some negative, such as an incomplete type, which a unit
