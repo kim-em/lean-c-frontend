@@ -776,7 +776,7 @@ partial def simp (c : BCtx) (e : Expr) : Expr :=
     .mk (.cmp op k (Emit.implicitNull a b.ty.ty) (Emit.implicitNull b a.ty.ty) fa) ty cat loc
   | .mk (.cond x a b) ty cat loc =>
     let a' := if b.ty.ty.same ty.ty then Emit.implicitNull a b.ty.ty else a
-    let b' := if a.ty.ty.same ty.ty then Emit.implicitNull b a.ty.ty else b
+    let b' := if a'.ty.ty.same ty.ty then Emit.implicitNull b a'.ty.ty else b
     .mk (.cond x a' b') ty cat loc
   | e => e
 

@@ -1415,8 +1415,13 @@ its path folded to the integer constant 1 or 0 (`ptrConst`), so that the
 condition is an integer constant expression whatever its type (`1.0i ? &a :
 &b`), its integer operands folded to integer constants, and the named
 constants it reads (C23 `constexpr`) replaced by their values: a constant
-that reads no object (`Check.asmSymbolicImm`). -/
-partial def foldPtrConds (s : State) (e : AExpr) : AExpr :=
+that reads no object (`Check.asmSymbolicImm`). A constant condition stays
+in its conditional (below), as a static initialiser keeps it (#367); with
+`keepConds` false (an `asm` immediate, whose place GCC chooses from the
+selected arm alone, `Expr.plainAddress`), a pointer condition is folded to
+1 or 0 too, and a conditional whose selected arm has its type is that
+arm. -/
+partial def foldPtrConds (s : State) (e : AExpr) (keepConds : Bool := true) : AExpr :=
   let re (n : ExprNode) : AExpr := .mk n e.ty e.cat e.loc e.span
   let int (x : AExpr) : AExpr := match (evalIntConst s x.toAstConst).run false with
     | .ok (v, _) => .mk (.intConst v) x.ty.unqual .rvalue x.loc x.span
@@ -1437,27 +1442,33 @@ partial def foldPtrConds (s : State) (e : AExpr) : AExpr :=
         match a.terms with
         | [(key, 1)] =>
           match a.ptrExpr s key (a.signedOff s.target) e.loc e.span with
-          | some q => re (.conv .pointerToPointer (foldPtrConds s q) c false)
+          | some q => re (.conv .pointerToPointer (foldPtrConds s q keepConds) c false)
           | none => e
         | _ => e
       | none => e
   | .conv .lvalue x _ _ =>
     match namedConstantT s x with
-    | some (.scalar v) => foldPtrConds s (.ofAst v)
+    | some (.scalar v) => foldPtrConds s (.ofAst v) keepConds
     | some .zero => re (.conv .nullToPointer (.mk (.intConst 0) (.ofType (.int .int)) .rvalue e.loc e.span) false false)
     | _ => e
   | .conv k x c _ =>
     if k matches .pointerToPointer || (k matches .cast && e.ty.ty.isPointer) then
-      re (.conv k (foldPtrConds s x) c false)
+      re (.conv k (foldPtrConds s x keepConds) c false)
     else e
-  | .ptrAdd p i sz sub => re (.ptrAdd (foldPtrConds s p) (int i) sz sub)
+  | .ptrAdd p i sz sub => re (.ptrAdd (foldPtrConds s p keepConds) (int i) sz sub)
   | .cond c a b =>
-    -- The truth of a constant condition: then only the selected arm is
-    -- kept (the other need not be constant, nor refer to no automatic
-    -- object: `1 ? &g : p`), as the arm itself when it has the type of the
-    -- conditional, and otherwise with the other arm a null pointer.
+    -- A constant condition: the conditional stays, with its condition
+    -- (evaluated, 6.5.15p4) and the selected arm, and a null pointer of
+    -- its type for the other arm, which is not evaluated (it need not be
+    -- constant, nor refer to no automatic object: `1 ? &g : p`). A
+    -- pointer condition is kept as the pointer constant it is, its own
+    -- conditions folded (`&f ? f : 0`, `(F)1 ? f : 0`: a consumer walking
+    -- the initialiser sees it, #367); an arithmetic one, as the integer
+    -- constant 1 or 0 (its value: arithmetic in a static initialiser is
+    -- folded, `1.0i ? &a : &b`).
+    let ptrC := c.ty.ty.isPointer || c.ty.ty matches .nullptr
     let truth : Option Bool :=
-      if c.ty.ty.isPointer || c.ty.ty matches .nullptr then
+      if ptrC then
         ((ptrEval s c).run' none).bind fun v => (ptrTruthE s v).toOption
       else match (evalArithV s c).run false with
         | .ok (v, _) => some !v.isZero
@@ -1465,15 +1476,15 @@ partial def foldPtrConds (s : State) (e : AExpr) : AExpr :=
     match truth with
     | some t =>
       let (sel, dead) := if t then (a, b) else (b, a)
-      let sel := foldPtrConds s sel
-      if sel.ty.ty == e.ty.ty then sel
-      else
-        let zero : AExpr := .mk (.intConst 0) (.ofType (.int .int)) .rvalue dead.loc dead.span
-        let null : AExpr := if dead.ty.ty matches .nullptr then .mk (.intConst 0) dead.ty .rvalue dead.loc dead.span
-          else .mk (.conv .nullToPointer zero false false) dead.ty .rvalue dead.loc dead.span
-        let c' : AExpr := .mk (.intConst (if t then 1 else 0)) (.ofType (.int .int)) .rvalue c.loc c.span
-        re (if t then .cond c' sel null else .cond c' null sel)
-    | none => re (.cond (foldPtrConds s c) (foldPtrConds s a) (foldPtrConds s b))
+      let sel := foldPtrConds s sel keepConds
+      let zero : AExpr := .mk (.intConst 0) (.ofType (.int .int)) .rvalue dead.loc dead.span
+      let null : AExpr := if dead.ty.ty matches .nullptr then .mk (.intConst 0) dead.ty .rvalue dead.loc dead.span
+        else .mk (.conv .nullToPointer zero false false) dead.ty .rvalue dead.loc dead.span
+      if !keepConds && sel.ty.ty == e.ty.ty then sel else
+      let c' : AExpr := if ptrC && keepConds then foldPtrConds s c
+        else .mk (.intConst (if t then 1 else 0)) (.ofType (.int .int)) .rvalue c.loc c.span
+      re (if t then .cond c' sel null else .cond c' null sel)
+    | none => re (.cond (foldPtrConds s c keepConds) (foldPtrConds s a keepConds) (foldPtrConds s b keepConds))
   | _ => e
 where
   /-- The lvalue `x` (`lvalueAddr`) with the conditions of the pointer
@@ -1482,7 +1493,7 @@ where
     let re (n : ExprNode) : AExpr := .mk n x.ty x.cat x.loc x.span
     match x.node with
     | .member y c i => re (.member (foldLvalue y) c i)
-    | .deref p sb => re (.deref (foldPtrConds s p) sb)
+    | .deref p sb => re (.deref (foldPtrConds s p keepConds) sb)
     | _ => x
 
 /-- The truth value of a pointer constant converted to `_Bool` that a

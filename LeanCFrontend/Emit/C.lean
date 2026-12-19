@@ -1939,8 +1939,10 @@ partial def peNode (e : Expr) : M (String × Bool) := do
   | .logAnd a b => wrap ((← peLeft e.node a) ++ " && " ++ (← pe b).1)
   | .logOr a b => wrap ((← peLeft e.node a) ++ " || " ++ (← pe b).1)
   | .cond x a b =>
+    -- (At most one arm bare: both null pointers, `c ? (T)0 : (T)0`, as
+    -- a folded static conditional may have, #367, would be `int`.)
     let a' := if b.ty.ty.same e.ty.ty then implicitNull a b.ty.ty else a
-    let b' := if a.ty.ty.same e.ty.ty then implicitNull b a.ty.ty else b
+    let b' := if a'.ty.ty.same e.ty.ty then implicitNull b a'.ty.ty else b
     wrap ((← withReader (Ctx.fenv ({ · with fenvSafe := false })) (pe x)).1 ++ " ? " ++ (← pe a').1 ++ " : " ++ (← pe b').1)
   -- The bound of a type name, as the assignment to its `__vla_bound`
   -- object in a comma, `((__vla_bound_N = e), rest)`, which elaborates to

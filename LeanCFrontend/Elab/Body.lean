@@ -4553,7 +4553,7 @@ partial def asmImmediate (pos : SrcPos) (n : Nat) (symbolic : Bool) (x : AExpr) 
       match ptrConst s x with
       | some (.label ..) =>
         fail pos "unsupported.asm-immediate" s!"asm operand {n} has an immediate-only constraint, and is the address of a label"
-      | some _ => return foldPtrConds s x
+      | some _ => return foldPtrConds s x (keepConds := false)
       | none =>
         if asmThreadLocalAddr s x then
           fail pos "unsupported.asm-immediate" s!"asm operand {n} has an immediate-only constraint, and is the address of a thread-local object (which GCC accepts only without PIE or PIC)"
@@ -4562,7 +4562,7 @@ partial def asmImmediate (pos : SrcPos) (n : Nat) (symbolic : Bool) (x : AExpr) 
       if let .conv .pointerToInt a c _ := x.node then
         if (typeLayout s x.ty.ty).map (·.size) == some t.pointer.size then
           if (ptrConst s a).any (!· matches .label ..) then
-            return .mk (.conv .pointerToInt (foldPtrConds s a) c false) x.ty x.cat x.loc x.span
+            return .mk (.conv .pointerToInt (foldPtrConds s a (keepConds := false)) c false) x.ty x.cat x.loc x.span
   if t.asm.symbolicImm && symbolic && x.ty.ty.isInteger && asmMentionsAddress x then
     if let .error (.notConstant ..) := (evalIntConstExpr s x.toAstConst).run false then
       fail pos "unsupported.asm-immediate" s!"asm operand {n} has an immediate-only constraint, and is an integer computed from an address other than its conversion to an integer of pointer size"
@@ -4738,7 +4738,7 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM TypedSource.Stmt := do
           if t.asm.symbolicImm && c.places.contains .imm && x.ty.ty.isPointer then
             let s ← get
             if (ptrConst s x).isSome && !asmThreadLocalAddr s x then
-              let x' := foldPtrConds s x
+              let x' := foldPtrConds s x (keepConds := false)
               if (x'.toAst (← get).lowerCtx).plainAddress then
                 inEs := inEs.set! (k - outs.size) x'
                 continue
