@@ -15,9 +15,14 @@ input's runs (maximal stretches in which no element is less than the one
 before) and merges adjacent runs pairwise, between the array and one
 buffer, each updated in place, specialised for its comparison. An input
 already sorted is one run and is returned as it is, after one scan; one of
-r runs takes about log2 r passes. It is stable, so its result is the one
-sorted order where elements that compare equal (neither less than the
-other) keep their order.
+r runs takes about log2 r passes, each of which leaves at most half the
+runs it found, rounded up (`mergePass_size`, which proves the passes
+terminate). The bounds of the runs are one table, which each pass
+overwrites with the bounds of the runs it leaves and cuts in place, so that
+the scratch space is the buffer and that table (at most one entry per
+element and one more, for a reverse-sorted input). It is stable, so its
+result is the one sorted order where elements that compare equal (neither
+less than the other) keep their order.
 
 The loops are recursive functions of their indices, not `for` loops over
 mutable variables: those box their state at each iteration (an allocation
@@ -55,32 +60,64 @@ started before. -/
   else starts
 termination_by a.size - i
 
+/-- `a` cut to its first `k` elements, in place (`Array.pop`; `Array.take`
+copies them). -/
+def popTo (a : Array Nat) (k : Nat) : Array Nat :=
+  if k < a.size then popTo a.pop k else a
+termination_by a.size
+decreasing_by simp only [Array.size_pop]; omega
+
+theorem popTo_size (a : Array Nat) (k : Nat) : (popTo a k).size ≤ k := by
+  rw [popTo]
+  split
+  next => exact popTo_size a.pop k
+  next => omega
+termination_by a.size
+decreasing_by simp only [Array.size_pop]; omega
+
 /-- One pass: `dst` with the runs of `src` starting at `bounds[r]`,
 `bounds[r + 2]`, ... merged each with the next (the last alone, copied,
-when there is no next), and `out` followed by the bounds of the merged
-runs. `bounds` holds the starts of the runs and then `src.size`. -/
+when there is no next), and `bounds` with the bounds of the merged runs
+written over its first entries (the `w` before `r` written already, each
+before the entries it is written over are read) and cut after them, so
+that the passes need no table of bounds but the one they are given.
+`bounds` holds the starts of the runs and then `src.size`. -/
 @[specialize] def mergePass {α : Type} [Inhabited α] (lt : α → α → Bool) (src : Array α)
-    (bounds : Array Nat) (dst : Array α) (out : Array Nat) (r : Nat) : Array α × Array Nat :=
+    (bounds : Array Nat) (dst : Array α) (w r : Nat) : Array α × Array Nat :=
   if r + 1 < bounds.size then
     let lo := bounds[r]!
     let mid := bounds[r + 1]!
     let hi := if r + 2 < bounds.size then bounds[r + 2]! else mid
-    mergePass lt src bounds (mergeRuns lt src dst lo mid hi) (out.push lo) (r + 2)
-  else (dst, out.push src.size)
+    mergePass lt src (bounds.set! w lo) (mergeRuns lt src dst lo mid hi) (w + 1) (r + 2)
+  else (dst, popTo (bounds.set! w src.size) (w + 1))
 termination_by bounds.size - r
+decreasing_by simp only [Array.set!_eq_setIfInBounds, Array.size_setIfInBounds]; omega
+
+/-- A pass leaves at most half the runs it found (rounded up), as bounds. -/
+theorem mergePass_size {α : Type} [Inhabited α] (lt : α → α → Bool) (src : Array α)
+    (bounds : Array Nat) (dst : Array α) (w r : Nat) :
+    (mergePass lt src bounds dst w r).2.size ≤ w + (bounds.size - r) / 2 + 1 := by
+  rw [mergePass]
+  split
+  next h =>
+    refine Nat.le_trans (mergePass_size lt src _ _ (w + 1) (r + 2)) ?_
+    simp only [Array.set!_eq_setIfInBounds, Array.size_setIfInBounds]
+    omega
+  next => exact Nat.le_trans (popTo_size _ _) (by omega)
+termination_by bounds.size - r
+decreasing_by simp only [Array.set!_eq_setIfInBounds, Array.size_setIfInBounds]; omega
 
 /-- Passes until one run is left, between `src` and the buffer `dst` (of
 the same size), `bounds` the starts of `src`'s runs and then its size.
-Each pass leaves fewer runs than it found, so `fuel`, at least
-`bounds.size`, does not run out. -/
+Each pass leaves fewer runs than it found (`mergePass_size`). -/
 @[specialize] def mergeAll {α : Type} [Inhabited α] (lt : α → α → Bool) (src dst : Array α)
-    (bounds : Array Nat) : (fuel : Nat) → Array α
-  | 0 => src
-  | fuel + 1 =>
-    if 2 < bounds.size then
-      let (merged, bounds') := mergePass lt src bounds dst #[] 0
-      mergeAll lt merged src bounds' fuel
-    else src
+    (bounds : Array Nat) : Array α :=
+  if 2 < bounds.size then
+    let r := mergePass lt src bounds dst 0 0
+    mergeAll lt r.1 src r.2
+  else src
+termination_by bounds.size
+decreasing_by have := mergePass_size lt src bounds dst 0 0; omega
 
 /-- `a` sorted by `lt` (a strict order), stably: its runs merged pairwise
 from `a` into a buffer and back. -/
@@ -89,6 +126,6 @@ from `a` into a buffer and back. -/
   if a.size < 2 then a
   else
     let bounds := (runStartsFrom lt a #[0] 1).push a.size
-    if bounds.size ≤ 2 then a else mergeAll lt a a bounds bounds.size
+    if bounds.size ≤ 2 then a else mergeAll lt a a bounds
 
 end LeanCFrontend.ArraySort
