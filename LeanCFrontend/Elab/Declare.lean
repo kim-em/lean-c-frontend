@@ -172,7 +172,8 @@ def completeFromInit (H : Hooks) (t : QualType) (init : Option Initializer) (pos
     | none => return t
   | _, _ => return t
 
-def objectAlign (t : QualType) (s : Specs) (a : AttrInfo) (pos : SrcPos) : ElabM Nat := do
+def objectAlign (t : QualType) (s : Specs) (a : AttrInfo) (pos : SrcPos)
+    (incompleteAt : Bool := false) : ElabM Nat := do
   let st ← get
   -- With the alignment of an aligned typedef (`Quals.align`).
   let natural := (qualAlign? st t).getD
@@ -184,6 +185,10 @@ def objectAlign (t : QualType) (s : Specs) (a : AttrInfo) (pos : SrcPos) : ElabM
       error pos "decl.alignas-too-small" "_Alignas cannot reduce the alignment of an object"
   match a.aligned with
   | some v =>
+    -- Not where the declaration's type was incomplete, its array bound
+    -- given by the initialiser (`incompleteAt`): GCC 14 aligns `long a[]
+    -- __attribute__((aligned(2))) = {1};` to 8, at any scope (#350 review).
+    if incompleteAt then return max natural (max (s.alignas.getD 1) v)
     -- GCC lets `aligned` on an object (not on a type or a member) lower its
     -- alignment below its type's (#350, GCC 14 on x86-64 and AArch64): `long
     -- a __attribute__((aligned(4)));` is aligned to 4. `_Alignas` may not
@@ -495,6 +500,22 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (
   -- 6.2.1p7), so its initialiser may name it (`int a[] = { [sizeof a[0]] =
   -- 7 };`): while the initialiser completes the type, the name denotes the
   -- object with its incomplete type, unless it already denotes it.
+  -- Whether the type is incomplete at this declaration, before its
+  -- initialiser completes it: the composite type with an earlier
+  -- declaration's, which may give the bound (`extern long a[2]; long a[];`;
+  -- `State.typeAlignedGlobals`, #350 review).
+  let incompleteHere ← do
+    let st ← get
+    -- (Only an `aligned` attribute needs it, and only for an incomplete
+    -- type.)
+    if a.aligned.isNone || (qualAlign? st t).isSome then pure (qualAlign? st t).isNone
+    else
+      let ct := match ← priorLinked name with
+        | some (.global idx) => match st.globals[idx]? with
+          | some g => if compatibleQual st g.type t then compositeQual st g.type t else t
+          | none => t
+        | _ => t
+      pure (qualAlign? st ct).isNone
   let t ← if init.isSome && !(← isComplete t.ty) then
       match ← lookupOrdinary name with
       | some (.global _) => completeFromInit H t init pos
@@ -526,10 +547,10 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (
       !(← isComplete t.ty) && !(← gnuOk pos) then
     error pos "decl.tentative-incomplete"
       s!"array size missing in '{name}': a tentative definition with internal linkage must have a complete type"
-  let align ← objectAlign t s a pos
+  let align ← objectAlign t s a pos incompleteHere
   -- Whether this declaration gives the object at least its final type's
   -- alignment (`State.typeAlignedGlobals`).
-  let typeAligned := a.aligned.isNone || (qualAlign? (← get) t).isNone
+  let typeAligned := a.aligned.isNone || incompleteHere
   let markAligned (idx : Nat) : ElabM Unit := do
     if typeAligned then
       modify fun st => { st with typeAlignedGlobals := st.typeAlignedGlobals.insert idx }

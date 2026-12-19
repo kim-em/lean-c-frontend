@@ -179,6 +179,9 @@ structure Alloc where
   /-- Whether anything has been stored into it (C11 6.3.2.1p2 needs to
   know whether an automatic object is uninitialised). -/
   written : Bool := false
+  /-- The alignment it was allocated with: for a declared object, its own,
+  which an `aligned` attribute may make less than its type's (#350). -/
+  align : Nat := 1
   deriving Inhabited
 
 /-- One memory access of the current full expression, for detecting
@@ -553,7 +556,7 @@ def newAlloc (name : String) (kind : AllocKind) (size align : Nat) (bytes : Arra
   let tags := match declaredType with
     | some ty => declTags s.ctx.prog s.ctx.target s.ctx.ptrTags ty 0 tags0
     | none => tags0
-  let a : Alloc := { name, kind, base, size, bytes, tags, readOnly, declared := declaredType.isSome }
+  let a : Alloc := { name, kind, base, size, bytes, tags, readOnly, declared := declaredType.isSome, align }
   let id := s.mem.size
   set { s with mem := s.mem.push a, nextBase := base + size + 16 }
   return id

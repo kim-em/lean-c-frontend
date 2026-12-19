@@ -67,6 +67,8 @@ obj "_Alignas(8) long lae __attribute__((aligned(2)));" lae 8 8 8
 obj "extern long rd1; long rd1 __attribute__((aligned(4)));" rd1 8 8 0
 obj "long rd2 __attribute__((aligned(4))); extern long rd2 __attribute__((aligned(2)));" rd2 8 8 4
 obj "struct si sinc __attribute__((aligned(2))); struct si { double d; };" sinc 8 8 0
+obj "long ia[] __attribute__((aligned(2))) = {1};" ia 8 8 0
+obj "extern long ib[2] __attribute__((aligned(2))); long ib[] __attribute__((aligned(2)));" ib 16 8 2
 sort -o "$WORK/expected.txt" "$WORK/expected.txt"
 
 if ! "$BIN" --target="$TARGET" --cc="$GCC" --emit=summary "$WORK/a.c" > "$WORK/summary.txt" 2> "$WORK/err.txt"; then

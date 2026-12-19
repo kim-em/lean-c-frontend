@@ -492,11 +492,20 @@ the integer type of that width with the same signedness, as GCC chooses it
 plain `char` has the target's signedness); `SF` and `DF` give `float` and
 `double`, from any real floating type. GCC rejects a floating mode on any
 other type, and an integer mode on a floating type (`attr.mode-type`). -/
-def modeType (t : QualType) (mode : MachineMode × String × SrcPos) : ElabM QualType := do
+partial def modeType (t : QualType) (mode : MachineMode × String × SrcPos) : ElabM QualType := do
   let (mm, name, pos) := mode
   let tg ← target
   let inappropriate : ElabM QualType :=
     fail pos "attr.mode-type" s!"mode '{name}' applied to inappropriate type"
+  -- On an atomic scalar type the mode applies to the scalar, and the result
+  -- is atomic (GCC 14: `_Atomic int __attribute__((mode(QI)))` is `_Atomic
+  -- signed char`).
+  if let .atomic b _ _ := t.ty then
+    if !(b matches .composite _) then
+      let r ← modeType (.mk b {} none) mode
+      match atomicOf? (← get) r.ty with
+      | some a => return .mk a t.quals none
+      | none => fail pos "unsupported.attribute" "attribute 'mode' on this atomic type is not supported"
   match mm with
   | .float k =>
     match t.ty with
@@ -983,6 +992,13 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
   -- `typeof` taken as it is) is the variant GCC keeps for its qualifiers.
   let ty ← if atomicQual.isSome || !q.isNone || other.isEmpty then atomicVariant ty true pos else pure ty
   checkRestrict ty pos
+  -- The modes of C23 attributes after the type specifiers appertain to the
+  -- type they specify (C23 6.7.2p5), so they apply to it before any
+  -- declarator derives from it (GCC 14: `int [[gnu::mode(QI)]] a[2]` is a
+  -- `signed char [2]`, `int [[gnu::mode(QI)]] *` a `signed char *`; #351
+  -- review). `declModes` applies the others after.
+  let ty ← applyMode ty attrs.typeModes
+  let attrs := { attrs with typeModes := #[] }
   return { storage, threadLocal, constexpr, isInline, noreturn, type := ty, autoType, alignas, attrs, pos }
 
 /-- The type denoted by a list of type specifiers (C11 6.7.2p2). -/
@@ -1600,8 +1616,13 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
   | .abstract => return { name := none, type := t }
   | .paren _ attrs d =>
     let ai ← processAttrs H site attrs
+    -- A `mode` at the start of a parenthesised declarator applies to the
+    -- type the declarator derives from (GCC 14: `int (__attribute__((mode(QI)))
+    -- *p)` is a `signed char *`, and `sizeof(int (__attribute__((mode(QI)))
+    -- [2]))` is 2; #351 review).
+    let t ← applyMode t ai.modes
     let r ← declarator H t d site
-    return { r with attrs := r.attrs.merge ai }
+    return { r with attrs := r.attrs.merge { ai with modes := #[] } }
   | .array l inner qs isStatic size attrs =>
     if (← processAttrs H .pointer attrs).aligned.isSome then
       fail l.pos "unsupported.attribute" "attribute 'aligned' is not supported here"

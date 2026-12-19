@@ -103,6 +103,15 @@ def typeAlign (ty : CType) : M Nat := do
   let s ← get
   return alignOf s.ctx.prog s.ctx.target ty
 
+/-- The alignment an access through a named object, the allocation `id`,
+of type `ty` requires: its type's, or the object's own when an `aligned`
+attribute lowered it below that (#350), as GCC accesses the object. -/
+def varAlign (id : AllocId) (ty : CType) : M Nat := do
+  let a ← typeAlign ty
+  match (← get).mem[id]? with
+  | some al => return min a (max al.align 1)
+  | none => return a
+
 def getComposite (id : CompositeId) (loc : SrcPos) : M Composite := do
   match (← prog).composites[id]? with
   | some c => return c
@@ -2221,10 +2230,10 @@ def evalLV (dn : Nat) (e : Expr) : M LVal := do
   | .var (.local n) =>
     let s ← get
     let some id := s.frame.locals[n]? | internal loc s!"local object '{n}' is not live"
-    return { ptr := .addr id 0, ty := e.ty, align := ← typeAlign e.ty.ty, repr, part }
+    return { ptr := .addr id 0, ty := e.ty, align := ← varAlign id e.ty.ty, repr, part }
   | .var (.global sym _) | .stringLit sym =>
     let some id := (← get).symbols[sym]? | internal loc s!"unknown symbol '{sym}'"
-    return { ptr := .addr id 0, ty := e.ty, align := ← typeAlign e.ty.ty, repr, part }
+    return { ptr := .addr id 0, ty := e.ty, align := ← varAlign id e.ty.ty, repr, part }
   | .deref x _ =>
     let p ← asPtr (← evalRV dn x) loc
     -- Designating an object through a pointer to a dead one uses it
