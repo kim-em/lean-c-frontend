@@ -216,6 +216,8 @@ def recordFold (e : AExpr) (v : Int) : ElabM Unit := do
 
 /-- The value of an elaborated integer constant expression. -/
 def constValue (e : AExpr) (what : String) : ElabM Int := do
+  -- The expression gives its value only (`dropped`).
+  dropped e
   let s ← get
   if !e.ty.ty.isInteger then
     fail e.loc "const.not-integer" s!"{what} must have integer type"
@@ -1103,6 +1105,7 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
     if evaluated then
       modify fun s => { s with pendingBounds := s.pendingBounds.push ("", x, l.pos) }
     else
+      dropped x
       modify fun s => { s with typeofOperands := s.typeofOperands.set! slot (some x) }
     let xt ← operandType x
     return if unqual then unqualDeep xt else xt.withWritten none
@@ -1639,6 +1642,8 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
           fail pos "decl.array-size-overflow"
             "integer overflow in the array size, so it is not an integer constant expression"
         | .ok (v, false) =>
+          -- The size gives its value only (`dropped`).
+          dropped x
           recordFold x v
           if v < 0 then fail pos "decl.array-size-negative" "size of array is negative"
           if v == 0 && !(← gnuOk pos) then

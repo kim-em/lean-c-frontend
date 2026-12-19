@@ -108,7 +108,7 @@ partial def hasSideEffects (e : AExpr) : Bool :=
   | .vmPtrCompoundAssign .. | .vmPtrIncDec .. | .vlaBoundExpr .. | .vmTypeName .. | .call .. | .builtin .. | .stmtExpr .. => true
   | .atomicLoad .. | .atomicStore .. | .atomicExchange .. | .atomicRMW .. | .atomicCompareExchange ..
   | .atomicFence _ | .atomicSignalFence _ => true
-  | .compoundLit _ init => initSideEffects init
+  | .compoundLit _ init _ => initSideEffects init
 
 /-- Whether initialising from `i` may have a side effect: a value that
 has one, or the assignment of a range temporary. -/
@@ -1258,18 +1258,20 @@ def firstEntryFrom (es : Array (Nat × Nat × ITree)) (lo : Nat) : Nat := Id.run
 
 /-- Apply `f` to the elements `lo..hi` of a sparse array: to the parts of
 existing ranges that overlap, split at the boundaries, and to `none` for
-the gaps. Returns the new entries and whether `f` reported overriding an
-initialiser with side effects. -/
+the gaps. Returns the new entries, whether `f` reported overriding an
+initialiser with side effects, and the initialisers it reported replacing. -/
 def updateRange (es : Array (Nat × Nat × ITree)) (lo hi : Nat)
-    (f : ITree → Except String (ITree × Bool)) : Except String (Array (Nat × Nat × ITree) × Bool) := do
+    (f : ITree → Except String (ITree × Bool × Array ITree)) :
+    Except String (Array (Nat × Nat × ITree) × Bool × Array ITree) := do
   let i := firstEntryFrom es lo
   if i == es.size then
     -- Past every range: the common case of initialisers in order.
     let (x, _) ← f .none
-    return (es.push (lo, hi, x), false)
+    return (es.push (lo, hi, x), false, #[])
   -- The entries from `i` to `j - 1` become `mid`.
   let mut mid := #[]
   let mut lost := false
+  let mut gone := #[]
   let mut cur := lo
   let mut j := i
   while j < es.size && es[j]!.1 ≤ hi do
@@ -1280,8 +1282,10 @@ def updateRange (es : Array (Nat × Nat × ITree)) (lo hi : Nat)
       mid := mid.push (cur, a' - 1, y)
     if a < lo then mid := mid.push (a, lo - 1, x)
     let b' := min b hi
-    let (y, l) ← f x
+    let (y, l, g) ← f x
     lost := lost || l
+    -- An entry the elements only cover in part is still the rest's.
+    if lo ≤ a && b ≤ hi then gone := gone ++ g
     mid := mid.push (a', b', y)
     if b > hi then mid := mid.push (hi + 1, b, x)
     cur := b' + 1
@@ -1296,15 +1300,16 @@ def updateRange (es : Array (Nat × Nat × ITree)) (lo hi : Nat)
   let rest := es.extract j es.size
   let mut out := es
   while out.size > i do out := out.pop
-  return (out ++ mid ++ rest, lost)
+  return (out ++ mid ++ rest, lost, gone)
 
 /-- Set the subobject at `path` to `v`; a step `(lo, hi)` names elements
-`lo..hi` of an array (or member `lo` when `lo = hi`). Returns the new tree
-and whether the initialiser it overrode had side effects. -/
+`lo..hi` of an array (or member `lo` when `lo = hi`). Returns the new tree,
+whether the initialiser it overrode had side effects, and the initialisers
+it replaced (one in part of a range is still the rest's). -/
 partial def ITree.setAt (s : State) (t : QualType) (tree : ITree) (path : List (Nat × Nat)) (v : ITree) :
-    Except String (ITree × Bool) :=
+    Except String (ITree × Bool × Array ITree) :=
   match path with
-  | [] => return (v, tree.anySideEffects)
+  | [] => return (v, tree.anySideEffects, if tree.isNone then #[] else #[tree])
   | (i, hi) :: rest => do
     let some ct := childType s t i | throw "designator outside the object"
     -- (A designator into empty braces initialises the rest implicitly.)
@@ -1323,20 +1328,20 @@ partial def ITree.setAt (s : State) (t : QualType) (tree : ITree) (path : List (
       | x, _ => x
     match tree, aggKind s t with
     | .arr es, _ =>
-      let (es', lost) ← updateRange es i hi fun x => x.setAt s ct rest v
-      return (.arr es', lost)
+      let (es', lost, gone) ← updateRange es i hi fun x => x.setAt s ct rest v
+      return (.arr es', lost, gone)
     | .struct es, _ =>
-      let (c, lost) ← es[i]!.setAt s ct rest v
-      return (.struct (es.set! i c), lost)
+      let (c, lost, gone) ← es[i]!.setAt s ct rest v
+      return (.struct (es.set! i c), lost, gone)
     | .uni j cur, _ =>
       if j == i then
-        let (c, lost) ← cur.setAt s ct rest v
-        return (.uni i c, lost)
+        let (c, lost, gone) ← cur.setAt s ct rest v
+        return (.uni i c, lost, gone)
       let (c, _) ← ITree.none.setAt s ct rest v
-      return (.uni i c, cur.anySideEffects)
+      return (.uni i c, cur.anySideEffects, #[cur])
     | .none, some (.union ..) =>
-      let (c, lost) ← ITree.none.setAt s ct rest v
-      return (.uni i c, lost)
+      let (c, lost, gone) ← ITree.none.setAt s ct rest v
+      return (.uni i c, lost, gone)
     | _, _ =>
       throw "a designator into a subobject that was initialised as a whole is not supported"
 
@@ -1364,13 +1369,15 @@ partial def advance (s : State) (t : QualType) (p : List (Nat × Nat)) : Option 
 /-- The initialiser as written (`TypedSource.Init`) of a resolved
 automatic initialiser, from which lowering makes the steps: the first read
 of a range temporary in layout order (`shareRangeValue` in `Body.lean`;
-`temps` maps each to the value it holds) is that range's value, which
+`temps` maps each to the value it holds and its declaration) is that
+range's value, which
 lowering evaluates once, there; the others stay reads of the temporary, so
 that the value is stored once however many pieces of the range later
 designators leave. (A range's elements have one key, and lowering keeps
 the steps of a key in layout order, so the first in layout order is the
 first in list order, `TypedSource.initSteps`.) -/
-partial def ITree.toInit (temps : Std.HashMap String AExpr) (t : ITree) : TypedSource.Init :=
+partial def ITree.toInit (temps : Std.HashMap String (AExpr × TypedSource.LocalDecl)) (t : ITree) :
+    TypedSource.Init :=
   (go t).run' {}
 where
   go : ITree → StateM (Std.HashSet String) TypedSource.Init
@@ -1382,10 +1389,10 @@ where
       match x.node with
       | .var (.local n) =>
         match temps[n]? with
-        | some v =>
+        | some (v, d) =>
           if (← get).contains n then return .expr e k
           modify (·.insert n)
-          return .rangeValue n v k
+          return .rangeValue d v k
         | Option.none => return .expr e k
       | _ => return .expr e k
     | _ => return .expr e k

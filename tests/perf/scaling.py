@@ -810,6 +810,22 @@ def gen_nested_subscripts(n):
     return "\n".join(out) + "\n"
 
 
+def gen_stmt_expr_vla_chain(n):
+    """512 functions, each taking sizeof the array that a statement
+    expression n deep returns a pointer to, which the innermost declares:
+    its hidden bound is an object of the outermost scope, through every
+    statement expression's (`TypedSource.Collected.keeps`, recorded once
+    for each; finding it again from each enclosing scope was quadratic in
+    the depth, the review of milestone 18 part 2b)."""
+    out = []
+    for k in range(512):
+        e = "({ int (*p)[m] = 0; p; })"
+        for _ in range(n):
+            e = f"({{ {e}; }})"
+        out.append(f"int f{k}(int m) {{ return sizeof *{e}; }}")
+    return "\n".join(out) + "\n"
+
+
 # Shapes measured with an option other than the default emit, by name (or
 # with the default emit only, without a [json] variant: block-chain-params,
 # whose types block-shared-chain [json] tests the JSON encoder on,
@@ -854,6 +870,7 @@ SHAPES = [
     ("nested-builtins", gen_nested_builtins, [500, 1000, 2000, 4000]),
     ("split-range", gen_split_range, [2000, 4000, 8000, 16000]),
     ("nested-subscripts", gen_nested_subscripts, [60, 120, 240, 480]),
+    ("stmt-expr-vla-chain", gen_stmt_expr_vla_chain, [60, 120, 240, 480]),
     ("case-ranges", gen_case_ranges, [5000, 10000, 20000, 40000]),
     ("member-init", gen_member_init, [4000, 8000, 16000, 32000]),
     ("jumps", gen_jumps, [2000, 4000, 8000, 16000]),
@@ -1035,6 +1052,7 @@ COVERED = {
     "function-typedefs": {"elaborate", "serialise"},
     "nested-subscripts": {"elaborate"},
     "nested-subscripts [json]": {"serialise"},
+    "stmt-expr-vla-chain": {"elaborate"},
     "sibling-typedefs": {"elaborate"},
     "array-typedefs": {"elaborate"},
     "qualified-array-typedefs": {"elaborate", "check"},

@@ -197,7 +197,7 @@ def fillTop (sp : TypedSource.Span) : TypedSource.Stmt → TypedSource.Stmt
   | .switch e b => .switch (TypedSource.fillE sp e) b
   | .ret e => .ret (e.map (TypedSource.fillE sp))
   | .computedGoto e => .computedGoto (TypedSource.fillE sp e)
-  | .vlaBound b e => .vlaBound b (TypedSource.fillE sp e)
+  | .vlaBound b e d => .vlaBound b (TypedSource.fillE sp e) d
   | .typeofOperand o v => .typeofOperand (TypedSource.fillE sp o) (TypedSource.fillE sp v)
   | .vlaAlloc n e al => .vlaAlloc n (TypedSource.fillE sp e) al
   | .asm a outs ins => .asm a (outs.map (TypedSource.fillE sp)) (ins.map (TypedSource.fillE sp))
@@ -264,10 +264,10 @@ def boundStmts (bs : Array (String × AExpr × SrcPos)) (pos : SrcPos) : ElabM (
       return .typeofOperand e (mkE (.conv .toVoid (← lvalueConv e) false false) (.ofType .void) .rvalue p e.span)
     if proto then
       modify fun s => { s with protoLocals := s.protoLocals.push { name := b, type := st, align := al, loc := p } }
-    else
-      modifyFn fun c => { c with usedNames := c.usedNames.insert b }
-      addLocal { name := b, type := st, align := al, loc := p }
-    return .vlaBound b (← promote e)
+      return .vlaBound b (← promote e) none
+    modifyFn fun c => { c with usedNames := c.usedNames.insert b }
+    let d ← addLocal { name := b, type := st, align := al, loc := p }
+    return .vlaBound b (← promote e) (some d)
 
 /-- Enter the scope of a variably modified declaration (`FnCtx.vmLive`). -/
 def pushLive (name : String) (vla : Bool) : ElabM Unit :=
@@ -413,7 +413,7 @@ def entrySetBounds (params : List String) (ss : Array TypedSource.Stmt) : Std.Ha
       | _ => break
     | .init x steps => if steps.isEmpty then declared := declared.insert x else break
     | .vmDecl x => declared := declared.insert x
-    | .typedef .. => pure ()
+    | .typedef .. | .declare _ => pure ()
     | _ => break
   return TVLA.boundsIn pre
 
@@ -589,6 +589,8 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     return ← sizeConstE .alignofType t (← alignOfType t l.pos) l.pos
   | .alignofExpr l x =>
     let x ← elabRaw x
+    -- The operand gives its alignment only (`dropped`).
+    dropped x
     if isBitField x then fail l.pos "expr.alignof-bitfield" "__alignof__ applied to a bit-field"
     bitFieldTypeCheck l.pos x "the operand of _Alignof"
     -- GNU `__alignof__` of a declared object or a member is the alignment
@@ -653,6 +655,8 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     let (b, bb) ← withBounds (elabTypeName (hooks ()) b)
     let r := compatibleType (← get) a.ty b.ty
     let v := intConstE (if r then 1 else 0) .int l.pos
+    -- (Lowering drops the bounds, `dropped`.)
+    for (_, x, _) in ab ++ bb do dropped x
     return mkE (.typesCompatible a b (ab.map fun (n, x, _) => (n, x)) (bb.map fun (n, x, _) => (n, x)) v) v.ty v.cat v.loc
   | .extension _ x => elabRaw x
   | .realImag l imag x => complexPart l.pos imag x
@@ -670,11 +674,15 @@ partial def sizeofValue (l : Syntax.Loc) (x : AExpr) : ElabM AExpr := do
   -- (decision 55, #219; `trivialSizeofOperand`).
   -- The operand is an array (`vmSizeOf?`), whose evaluation lowering
   -- makes (`TypedSource.lowerVlaSizeof`).
+  -- An operand lowering does not evaluate it drops (`dropped`).
   if let some sz ← vmSizeOf? x.ty l.pos then
-    return mkE (.vlaSizeofExpr x sz !(trivialSizeofOperand x)) sz.ty .rvalue l.pos
+    let ev := !(trivialSizeofOperand x)
+    if !ev then dropped x
+    return mkE (.vlaSizeofExpr x sz ev) sz.ty .rvalue l.pos
   let xt ← operandType x
   let n ← sizeOfType xt l.pos "sizeof"
   let r ← sizeConstE .sizeofType xt n l.pos
+  dropped x
   return mkE (.sizeofExpr x r) r.ty r.cat r.loc
 
 /-- GNU `__real__ x` and `__imag__ x` (`docs/AST.md`, *Complex
@@ -792,6 +800,9 @@ partial def generic (pos : SrcPos) (ctrl : Syntax.Expr) (assocs : Array GenericA
       others := others.push (← typedOnly (elabRaw x))
   let some (.mk _ _ x) := assocs[sel]? | fail pos "expr.generic-no-match" "no association selected"
   let x ← elabRaw x
+  -- Lowering drops the controlling expression (`dropped`); typing keeps
+  -- nothing it made for the other associations (`typedOnly`).
+  dropped raw
   return mkE (.generic raw x types others sel) x.ty x.cat x.loc x.span
 
 partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : ElabM AExpr := do
@@ -811,6 +822,8 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
         let a ← elabRValue args[0]
         let b ← elabRValue args[1]
         let _ ← convertAssign b (intType .long) "argument 2 of __builtin_expect"
+        -- (Lowering drops the expected value, `dropped`.)
+        dropped b
         return expectCall n a b (← convertAssign a (intType .long) "argument 1 of __builtin_expect")
       else fail pos "expr.builtin-args" "__builtin_expect takes two arguments"
     | "__builtin_constant_p" =>
@@ -1051,7 +1064,7 @@ last to the first on x86-64 (black-box tests, GCC 11 to 15), in which GCC evalua
 the `--emit=c` output keeps GCC's order), and the operands: the
 temporaries' values, and the constants as they are. -/
 partial def bindUnseq (pos : SrcPos) (ops : Array (AExpr × Bool)) : ElabM (AtomicPre × Array AExpr) := do
-  let mut out : Array (AExpr × Option String) := #[]
+  let mut out : Array (AExpr × Option TypedSource.LocalDecl) := #[]
   let mut refs : Array AExpr := #[]
   for (e, keep) in ops do
     if keep && e.node matches .intConst _ | .floatConst _ | .complexConst .. then
@@ -1533,8 +1546,8 @@ partial def vaListPtr (ap : Syntax.Expr) (modifies : Bool) : ElabM AExpr := do
     let ty := raw.ty.unqual
     let align := ((← layoutOf? ty.ty).map (·.align)).getD 1
     modifyFn fun c => { c with usedNames := c.usedNames.insert name }
-    addLocal { name, type := ty, align, loc := raw.loc }
-    return ptrTo (mkE (.compoundLit name (.expr raw 0)) ty .lvalue raw.loc)
+    let d ← addLocal { name, type := ty, align, loc := raw.loc }
+    return ptrTo (mkE (.compoundLit name (.expr raw 0) (some d)) ty .lvalue raw.loc)
 
 /-- A call of the embedder builtin `d` (`Env.builtins`): each argument is
 converted to its parameter's type (`typed`, as by assignment), must be a
@@ -2640,9 +2653,9 @@ partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array Init
   | some _ =>
     let name ← freshName "__compound_literal"
     modifyFn fun c => { c with usedNames := c.usedNames.insert name }
-    addLocal { name, type := t, align := lay.align, loc := pos }
+    let d ← addLocal { name, type := t, align := lay.align, loc := pos }
     let tree ← elabInitializer t init
-    let lit := mkE (.compoundLit name (← autoInit pos t tree)) t .lvalue pos
+    let lit := mkE (.compoundLit name (← autoInit pos t tree) (some d)) t .lvalue pos
     if pre.isEmpty then return lit
     -- An lvalue: the bounds are set by a statement expression before it,
     -- `*(({ pre }), &lit)`.
@@ -2670,7 +2683,7 @@ partial def statementExpression (pos : SrcPos) (body : Syntax.Stmt) : ElabM AExp
   let saved := (← getFn).map (·.stmtExprs) |>.getD []
   modifyFn fun c => { c with stmtExprs := c.nextStmtExpr :: c.stmtExprs, nextStmtExpr := c.nextStmtExpr + 1 }
   let off (e : AExpr) : AExpr := match e.node with
-    | .stmtExpr ls b v => .mk (.stmtExpr ls (#[TFenv.offSentinel] ++ b) v) e.ty e.cat e.loc e.span
+    | .stmtExpr sc b v => .mk (.stmtExpr sc (#[TFenv.offSentinel] ++ b) v) e.ty e.cat e.loc e.span
     | _ => e
   let r ← tryCatch (withFenvScope (stmtExprBody pos items) TFenv.markE off) fun e => do
     modifyFn fun c => { c with stmtExprs := saved }
@@ -2744,8 +2757,8 @@ partial def stmtExprBody (pos : SrcPos) (items : Array BlockItem) : ElabM AExpr 
         if plain then
           value := some v
           stmts := stmts.push (.vlaFree vlas)
-          let locals ← popBlockKeeping (vmBounds v.ty.ty)
-          return mkE (.stmtExpr locals stmts value) v.ty.unqual cat pos
+          let (id, _, out) ← closeScope (vmBounds v.ty.ty) stmts value
+          return mkE (.stmtExpr id out value) v.ty.unqual cat pos
         -- The value of a bit-field is kept with GCC's type of the field
         -- (`bitFieldOwnType`), which promotes as the field's value does.
         let s ← get
@@ -2755,14 +2768,14 @@ partial def stmtExprBody (pos : SrcPos) (items : Array BlockItem) : ElabM AExpr 
         let tmpName ← freshName "__stmt_expr_value"
         modifyFn fun c => { c with usedNames := c.usedNames.insert tmpName }
         let al := (typeAlign? (← get) vt.ty).getD 1
-        addLocal { name := tmpName, type := vt, align := al, loc := pos }
+        let d ← addLocal { name := tmpName, type := vt, align := al, loc := pos }
         let tmp := mkE (.var (.local tmpName)) vt .lvalue pos
-        stmts := stmts.push (.init tmpName #[.store #[] v])
+        stmts := (stmts.push (.declare d)).push (.init tmpName #[.store #[] v])
         value := some (readLvalue tmp)
       stmts := stmts.push (.vlaFree vlas)
     let ty := (value.map fun v => if cat == .lvalue then v.ty else v.ty.unqual).getD (.ofType .void)
-    let locals ← popBlockKeeping (vmBounds ty.ty)
-    return mkE (.stmtExpr locals stmts value) ty cat pos
+    let (id, _, out) ← closeScope (vmBounds ty.ty) stmts value
+    return mkE (.stmtExpr id out value) ty cat pos
 
 -- Initialisers
 
@@ -2869,9 +2882,53 @@ partial def elabInitializer (t : QualType) (init : Initializer) (pre : Option AE
       if items.size > 1 then error l.pos "init.excess" "excess elements in scalar initializer"
       elabInitializer t i
 
+/-- `c` with the declarations an initialiser `ITree` holds: a read of a
+range temporary (`shareRangeValue`) holds the temporary and its value. -/
+partial def ITree.held (temps : Std.HashMap String (AExpr × TypedSource.LocalDecl))
+    (c : TypedSource.Collected) : ITree → TypedSource.Collected
+  | .expr e src _ =>
+    let c := TypedSource.Expr.collect 0 (TypedSource.Expr.collect 0 c e) src
+    match e.node with
+    | .conv .lvalue x _ _ =>
+      match x.node with
+      | .var (.local n) =>
+        match temps[n]? with
+        | some (v, d) =>
+          -- The value once, however many elements read it.
+          if (c.decls[d.index]?.getD none).isSome then c else TypedSource.Expr.collect 0 (c.add 0 d) v
+        | none => c
+      | _ => c
+    | _ => c
+  | .arr es => es.foldl (fun c (_, _, x) => x.held temps c) c
+  | .struct ms => ms.foldl (fun c x => x.held temps c) c
+  | .uni _ x => x.held temps c
+  | .none | .empty _ | .string .. => c
+
 /-- A braced initialiser list for an aggregate of type `t`, with
-designators (6.7.9p17–19) and brace elision (6.7.9p20). -/
+designators (6.7.9p17–19) and brace elision (6.7.9p20). An initialiser
+that a later one overrides is dropped, and so are the objects made in it
+(`declareDropped`): those made while typing the outermost list that its
+tree does not hold. -/
 partial def initList (t : QualType) (items : Array InitItem) : ElabM ITree := do
+  let some c ← getFn | initListItems t items
+  if c.initDepth > 0 then return ← initListItems t items
+  let n0 := c.locals.size
+  modifyFn fun c => { c with initDepth := 1, initGone := false }
+  let tree ← tryCatch (initListItems t items) fun e => do
+    modifyFn fun c => { c with initDepth := 0 }
+    throw e
+  modifyFn fun c => { c with initDepth := 0 }
+  let some c ← getFn | return tree
+  if c.initGone then
+    let held := tree.held c.rangeTemps {}
+    declareDropped <| (Array.range (c.locals.size - n0)).filterMap fun k =>
+      let i := n0 + k
+      if (held.decls[i]?.getD none).isSome then none
+      else c.locals[i]?.map fun v => { var := v, index := i, inBlock := (c.owners[i]?.getD 0) != 0 }
+  return tree
+
+/-- `initList`, its items. -/
+partial def initListItems (t : QualType) (items : Array InitItem) : ElabM ITree := do
   let mut tree := emptyTree (← get) t
   let mut cursor : Option (List (Nat × Nat)) := (firstChild (← get) t).map fun i => [(i, i)]
   for it in items do
@@ -2890,7 +2947,7 @@ partial def initList (t : QualType) (items : Array InitItem) : ElabM ITree := do
     if placed.any (fun (lo, hi) => lo < hi) && v.anySideEffects && (← getFn).isSome then
       let shared ← shareRangeValue v
       match tree.setAt (← get) t placed shared with
-      | .ok (tree', _) => tree := tree'
+      | .ok (tree', _, _) => tree := tree'
       | .error msg => fail pos "unsupported.init-override" msg
     cursor := advance (← get) t placed
   return tree
@@ -2934,8 +2991,8 @@ partial def shareRangeValue (v : ITree) : ElabM ITree := do
     let name ← freshName "__range"
     let ty := e.ty.unqual
     let align := ((← layoutOf? ty.ty).map (·.align)).getD 1
-    modifyFn fun c => { c with usedNames := c.usedNames.insert name, rangeTemps := c.rangeTemps.insert name e }
-    addLocal { name, type := ty, align, loc := e.loc }
+    let d ← addLocal { name, type := ty, align, loc := e.loc }
+    modifyFn fun c => { c with usedNames := c.usedNames.insert name, rangeTemps := c.rangeTemps.insert name (e, d) }
     let read := mkE (.conv .lvalue (mkE (.var (.local name)) ty .lvalue e.loc) false false) ty .rvalue e.loc
     return .expr read read key
   | .arr es => return .arr (← es.mapM fun (lo, hi, x) => do return (lo, hi, ← shareRangeValue x))
@@ -2962,9 +3019,10 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
   let pos := initPos init
   let set (tree : ITree) (p : List (Nat × Nat)) (v : ITree) : ElabM (ITree × List (Nat × Nat) × ITree) := do
     match tree.setAt (← get) t p v with
-    | .ok (tree', lost) =>
+    | .ok (tree', lost, gone) =>
       if lost then
         warn pos "init.override" "initialized field with side effects overwritten"
+      if !gone.isEmpty then modifyFn fun c => { c with initGone := true }
       return (tree', p, v)
     | .error msg => fail pos "unsupported.init-override" msg
   match init with
@@ -3355,12 +3413,13 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     let v : Ast.LocalVar :=
       { name := un, source := name, type := t, align, explicitAlign := explicitAlignOf s a, loc := pos,
         notRegisterable := s.alignas.isSome }
-    modifyFn fun c => { c with locals := c.locals.push v }
+    -- (Not in its block's list: `vlaAlloc` and `vlaFree` manage it.)
+    let d ← addLocal v (inBlock := false)
     if s.storage == some .register then
       modifyFn fun c => { c with registers := c.registers.insert un }
     bindOrdinary name (.local un t)
     pushLive un true
-    return bstmts.push (.vlaObject un t elemSize align pos)
+    return (bstmts.push (.declare d)).push (.vlaObject un t elemSize align pos)
   let bstmts ← declBounds db pos
   let t ← completeFromInit H d.type init pos
   if t.ty.isVoid then fail pos "decl.void-object" s!"variable '{name}' declared void"
@@ -3393,8 +3452,9 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   let un ← uniqueLocal name
   -- An alignment specifier, `_Alignas(0)` included, makes it an object
   -- that could not be declared `register` (C17 6.7.5p2).
-  addLocal { name := un, source := name, type := t, align, explicitAlign := explicitAlignOf s a, loc := pos,
-             asmRegister := asmReg, notRegisterable := s.alignas.isSome }
+  let d ← addLocal { name := un, source := name, type := t, align, explicitAlign := explicitAlignOf s a, loc := pos,
+                     asmRegister := asmReg, notRegisterable := s.alignas.isSome }
+  let bstmts := bstmts.push (.declare d)
   if s.storage == some .register then
     modifyFn fun c => { c with registers := c.registers.insert un }
   if let some r := asmReg then
@@ -3415,7 +3475,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     -- An initialiser that names the object: its values after the first
     -- step that do are evaluated first, each into a temporary
     -- (`TypedSource.hoistSelfReads`), which is reserved here.
-    let mut temps : Array String := #[]
+    let mut temps : Array TypedSource.LocalDecl := #[]
     if init.namesLocal (· == un) then
       let steps := TypedSource.initSteps (init.toSteps (← get).lowerCtx t #[])
       for h : i in [1:steps.size] do
@@ -3425,8 +3485,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
         let ty := v.ty.unqual
         let align := ((← layoutOf? ty.ty).map (·.align)).getD 1
         modifyFn fun c => { c with usedNames := c.usedNames.insert tmp }
-        addLocal { name := tmp, type := ty, align, loc := v.loc }
-        temps := temps.push tmp
+        temps := temps.push (← addLocal { name := tmp, type := ty, align, loc := v.loc })
     return bstmts.push (.initObject un t init temps)
 
 /-- A block-scope static object of variably modified type `t`: a global of
@@ -3560,48 +3619,59 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
     bindOrdinary name (.global idx)
     return #[]
   let un ← uniqueLocal name
-  addLocal { name := un, source := name, type := t, align, explicitAlign := explicitAlignOf s a, loc := pos,
-             notRegisterable := s.alignas.isSome }
+  let d ← addLocal { name := un, source := name, type := t, align, explicitAlign := explicitAlignOf s a,
+                     loc := pos, notRegisterable := s.alignas.isSome }
   if s.storage == some .register then
     modifyFn fun c => { c with registers := c.registers.insert un }
   modifyFn fun c => { c with constants := c.constants.insert un si }
   if free.isSome then
     modifyFn fun c => { c with freeConstants := c.freeConstants.insert un (freeConstantLeaves tree) }
   bindOrdinary name (.local un t)
-  return #[.initObject un t (← autoInit pos t tree) #[]]
+  return #[.declare d, .initObject un t (← autoInit pos t tree) #[]]
 
 -- Statements
 
-partial def pushBlock : ElabM Unit := modifyFn fun c => { c with blocks := c.blocks.push #[] }
+partial def pushBlock : ElabM Unit := modifyFn fun c =>
+  { c with blocks := c.blocks.push #[], scopeIds := c.scopeIds.push c.nextScope, nextScope := c.nextScope + 1 }
 
-/-- `popBlock`, keeping the locals `keep` in the enclosing block: the
-bounds of a statement expression's variably modified result type, which
-are read after it. -/
-partial def popBlockKeeping (keep : List String) : ElabM (Array String) := do
-  let names ← popBlock
-  if keep.isEmpty then return names
-  let (kept, rest) := names.partition keep.contains
-  modifyFn fun c =>
-    let bs := if c.blocks.isEmpty then c.blocks else c.blocks.modify (c.blocks.size - 1) (· ++ kept)
-    { c with blocks := bs }
-  return rest
+/-- Close the innermost scope, whose statements are `ss`, keeping the
+objects `keep` (by name: the hidden bounds of a statement expression's
+value, read after it) in the enclosing one. Returns its number
+(`TypedSource.Stmt.block`), whether it has objects, and its statements,
+with a `declare` for each object made in code typing dropped
+(`declareDropped`) that `ss` and the value `v` do not hold. -/
+partial def closeScope (keep : List String) (ss : Array TypedSource.Stmt) (v : Option AExpr := none) :
+    ElabM (Nat × Bool × Array TypedSource.Stmt) := do
+  -- Take what is needed before popping, so that the context is not shared
+  -- while it is modified (sharing would copy it).
+  let some c ← getFn | return (0, false, ss)
+  let id := c.scopeIds.back?.getD 0
+  let decls := c.blocks.back?.getD #[]
+  let ds := c.dropped.getD id #[]
+  modifyFn fun c => { c with blocks := c.blocks.pop, scopeIds := c.scopeIds.pop,
+                             dropped := if ds.isEmpty then c.dropped else c.dropped.erase id }
+  let ss := ss ++ droppedDeclares ds ss v
+  if !keep.isEmpty then
+    let kept := decls.filter (keep.contains ·.name)
+    if !kept.isEmpty then
+      modifyFn fun c =>
+        let p := c.scopeIds.back?.getD 0
+        { c with blocks := if c.blocks.isEmpty then c.blocks else c.blocks.modify (c.blocks.size - 1) (· ++ kept),
+                 owners := kept.foldl (fun o d => o.set! d.index p) c.owners }
+  return (id, !decls.isEmpty, ss)
 
-partial def popBlock : ElabM (Array String) := do
-  -- Take the names before popping, so that the context is not shared while
-  -- it is modified (sharing would copy it).
-  let some c ← getFn | return #[]
-  let names := c.blocks.back?.getD #[]
-  modifyFn fun c => { c with blocks := c.blocks.pop }
-  return names
+/-- Drop the innermost scope (on an error). -/
+partial def popBlock : ElabM Unit :=
+  modifyFn fun c => { c with blocks := c.blocks.pop, scopeIds := c.scopeIds.pop }
 
 /-- Run `x` as a block of its own (C11 6.8.2p2, 6.8.4p3, 6.8.5p5): a new
 scope, and the lifetime of any compound literal in it. -/
 partial def asBlock (x : ElabM TypedSource.Stmt) : ElabM TypedSource.Stmt := do
   withScope .block do
     pushBlock
-    let r ← tryCatch x fun e => do let _ ← popBlock; throw e
-    let locals ← popBlock
-    return if locals.isEmpty then r else .block locals #[r]
+    let r ← tryCatch x fun e => do popBlock; throw e
+    let (id, has, ss) ← closeScope [] #[r]
+    return if has then .block id ss else r
 
 /-- The items of a compound statement. `leading`: the items start the
 compound statement, so that its pragmas before the first declaration or
@@ -3718,20 +3788,20 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
     withScope .block do
       pushBlock
       let body ← tryCatch (blockScope (blockItems items)) fun e => do
-        let _ ← popBlock; throw e
-      let locals ← popBlock
+        popBlock; throw e
       -- The end of the block ends the lifetimes of the variable length
       -- arrays it allocated (6.2.4p7).
       let vlas ← vlasSince live
       modifyFn fun c => { c with vmLive := live }
-      return .block locals (if vlas.isEmpty then body else body.push (.vlaFree vlas))
+      let (id, _, body) ← closeScope [] (if vlas.isEmpty then body else body.push (.vlaFree vlas))
+      return .block id body
   | .expr _ _ none => return .null
   | .expr _ _ (some e) =>
     -- Setting a `__vla_bound` object (in the reserved name space) of the
     -- --emit=c output sets a bound.
     if let some (u, r) ← reservedBoundAssign? e then
       pushLive u false
-      return .vlaBound u r
+      return .vlaBound u r none
     return .expr (← elabRValue e)
   | .if _ cnd t e =>
     asBlock do
@@ -3792,7 +3862,7 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
               for st in ss do
                 if let .initObject _ _ _ temps := st then
                   for x in temps do
-                    if !objs.contains x then objs := objs.push x
+                    if !objs.contains x.name then objs := objs.push x.name
               -- C11 6.8.5p3: it declares objects (GCC rejects one that
               -- declares only a tag).
               if objs.isEmpty then
@@ -3803,16 +3873,16 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
           let step ← step.mapM elabRValue
           let b ← loopBody body
           pure (initStmts, TypedSource.Stmt.for cnd step b kind))
-        fun e => do let _ ← popBlock; throw e
-      let locals ← popBlock
+        fun e => do popBlock; throw e
       let (initStmts, loop) := r
       let vlas ← vlasSince live
       modifyFn fun c => { c with vmLive := live }
       -- A loop with a first clause has its block, which holds the clause
       -- (`Ast.ForInit`).
       let body := initStmts.push loop
-      if initStmts.isEmpty && locals.isEmpty && init matches .none then return loop
-      return .block locals (if vlas.isEmpty then body else body.push (.vlaFree vlas))
+      let (id, has, body) ← closeScope [] (if vlas.isEmpty then body else body.push (.vlaFree vlas))
+      if initStmts.isEmpty && !has && init matches .none then return loop
+      return .block id body
   | .goto l name =>
     modifyFn fun c => { c with gotos := c.gotos.push (name, l.pos), gotoStmtExprs := c.gotoStmtExprs.push c.stmtExprs,
                                gotoLives := c.gotoLives.push c.vmLive }
@@ -3854,7 +3924,7 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
         if !(← gnuOk l.pos) then
           fail l.pos "stmt.return-value"
             "ISO C forbids 'return' with an expression, in a function returning void (a void expression requires a gnu* dialect)"
-        return .block #[] #[.expr v, jumpFreeing frees (.ret none)]
+        return .seq #[.expr v, jumpFreeing frees (.ret none)]
       return jumpFreeing frees (.ret (some (← convertAssign v c.ret.unqual "return")))
   | .asm a => asmStatement a
   | .pragma l text =>
@@ -3865,7 +3935,7 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
     -- and kept before it.
     pragma l text
     let s ← stmt s
-    return .block #[] #[.pragma { text, loc := l.pos }, s]
+    return .seq #[.pragma { text, loc := l.pos }, s]
 
 /-- An operand of an `asm` statement in a register: a scalar of at most the
 target's register size (not `long double`, whose values are unsupported). -/
@@ -4468,7 +4538,7 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
     let (ords, tags) := d.paramScope
     for (n, b) in ords do bindOrdinary n b
     for (n, b) in tags do bindTag n b
-    let fc : FnCtx := { name, ret := ft.ret, variadic := ft.variadic, inlineDef, blocks := #[#[]], index := idx }
+    let fc : FnCtx := { name, ret := ft.ret, variadic := ft.variadic, inlineDef, blocks := #[#[]], scopeIds := #[1], nextScope := 2, index := idx }
     -- The body's own unevaluated `typeof` operands go with it.
     let typeofs0 := (← get).typeofOperands
     modify fun st => { st with fn := some fc, typeofOperands := #[], addrTaken := {} }
@@ -4625,10 +4695,12 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
   -- The bounds of type names in the parameters' size expressions that the
   -- entry evaluates (`State.protoLocals`) are locals of the body.
   let nested := TVLA.boundsIn entry
+  -- They are declared at the start of the body.
+  let mut protoDecls : Array TypedSource.Stmt := #[]
   for v in (← get).protoLocals do
     if nested.contains v.name then
       modifyFn fun c => { c with usedNames := c.usedNames.insert v.name }
-      addLocal v
+      protoDecls := protoDecls.push (.declare (← addLocal v))
   modify fun st => { st with protoLocals := #[] }
   -- The parameters' size expressions are in the scope of the file's
   -- `FENV_ACCESS` pragmas, the body in that of its own (`withFenvScope`).
@@ -4648,7 +4720,7 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
   let items' ← tryCatch (blockItems items) fun e => do restore; throw e
   let items' := if (← get).fenvOn then TFenv.mark items' else items'
   restore
-  let mut stmts := entry ++ items'
+  let mut stmts := protoDecls ++ entry ++ items'
   let some c ← getFn | fail f.loc.pos "internal.body" "lost the function context"
   -- The outermost bounds the `--emit=c` output sets in the body, under
   -- its naming convention (`FnCtx.outerLinks`), when the entry sets them.
@@ -4696,14 +4768,18 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
     stmts := stmts.push (jumpFreeing vlas (.ret (some (intConstE 0 .int f.loc.pos))))
   if !vlas.isEmpty then stmts := stmts.push (.vlaFree vlas)
   let some c ← getFn | fail f.loc.pos "internal.body" "lost the function context"
-  let body : TypedSource.Stmt := .block (c.blocks[0]?.getD #[]) stmts
+  -- The body's block, with the objects of code typing dropped whose own
+  -- scope it dropped too, which only the function's list has.
+  let (id, _, top) ← closeScope [] stmts
+  let body : TypedSource.Stmt := .block id (top ++ droppedDeclares (c.dropped.getD 0 #[]) top none)
   let body := if c.gotoFrees then TVLA.placeGotoFrees body else body
   warnJumpsPastInit f.loc.pos body
   -- The objects whose address the source takes (`LocalVar.notRegisterable`).
   let taken := (← get).addrTaken
   let mark (v : Ast.LocalVar) : Ast.LocalVar :=
     if taken.contains v.name then { v with notRegisterable := true } else v
-  return { params := ps.map fun pa => { pa with var := mark pa.var }, locals := c.locals.map mark, knr, body }
+  return { params := ps.map fun pa => { pa with var := mark pa.var }, knr, body,
+           addressTaken := (c.locals.filter (taken.contains ·.name)).map (·.name) }
 
 /-- Warn about each `goto` or `case` label that jumps into the scope of an
 automatic object past its initialisation (C11 6.8.6.1 allows this; the
@@ -4737,7 +4813,7 @@ where
   -- time; the recorded paths are put back in order.
   go (st : TypedSource.Stmt) (rpath : List (Nat × Nat)) (j : Jumps) : Unit × Jumps :=
     match st with
-    | .block _ items =>
+    | .block _ items | .seq items =>
       let b := j.nextBlock
       let j := { j with nextBlock := b + 1 }
       -- (A declaration without an initialiser, `init x #[]`, has none to
@@ -4746,7 +4822,7 @@ where
       -- the same item.)
       let inits := (List.range items.size).foldl (init := #[]) fun acc i => match items[i]! with
         | .init x steps => if steps.isEmpty then acc else acc.push (i, x)
-        | .initObject x _ _ temps => (temps.foldl (fun a t => a.push (i, t)) acc).push (i, x)
+        | .initObject x _ _ temps => (temps.foldl (fun a t => a.push (i, t.name)) acc).push (i, x)
         | _ => acc
       let j := { j with inits := j.inits.insert b inits }
       let j := Id.run do

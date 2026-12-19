@@ -37,6 +37,7 @@ import LeanCFrontend.Ast.Json
 import LeanCFrontend.Ast.HelperSites
 import LeanCFrontend.TypedSource.Basic
 import LeanCFrontend.TypedSource.LowerAtomic
+import LeanCFrontend.TypedSource.Locals
 import LeanCFrontend.TypedSource.ToAst
 import LeanCFrontend.TypedSource.Traverse
 import LeanCFrontend.TypedSource.MapIds

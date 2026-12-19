@@ -194,8 +194,8 @@ partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
   | .call fn args ft g => .call (expr f fn) (args.map (expr f)) ft g
   | .builtin b args n fa => .builtin b (args.map (expr f)) n fa
   | .vaArg e => .vaArg (expr f e)
-  | .compoundLit n init => .compoundLit n (initT f init)
-  | .stmtExpr ls body v => .stmtExpr ls (body.map (stmt f)) (v.map (expr f))
+  | .compoundLit n init d => .compoundLit n (initT f init) d
+  | .stmtExpr sc body v => .stmtExpr sc (body.map (stmt f)) (v.map (expr f))
   | .vmTypeName pre x => .vmTypeName (pre.map (stmt f)) (expr f x)
   | .atomicLoad o m bf => .atomicLoad (expr f o) m bf
   | .atomicStore o v m bf => .atomicStore (expr f o) (expr f v) m bf
@@ -225,7 +225,8 @@ partial def stmt (f : Renaming) : TypedSource.Stmt → TypedSource.Stmt
   | .expr e => .expr (expr f e)
   | .init n steps => .init n (steps.map (step f))
   | .initObject n t i ts => .initObject n t (initT f i) ts
-  | .block ls body => .block ls (body.map (stmt f))
+  | .block sc body => .block sc (body.map (stmt f))
+  | .seq body => .seq (body.map (stmt f))
   | .ite c t e => .ite (expr f c) (stmt f t) (stmt f e)
   | .while c b => .while (expr f c) (stmt f b)
   | .doWhile b c => .doWhile (stmt f b) (expr f c)
@@ -236,7 +237,7 @@ partial def stmt (f : Renaming) : TypedSource.Stmt → TypedSource.Stmt
   | .label n s => .label n (stmt f s)
   | .ret e => .ret (e.map (expr f))
   | .computedGoto e => .computedGoto (expr f e)
-  | .vlaBound b e => .vlaBound b (expr f e)
+  | .vlaBound b e d => .vlaBound b (expr f e) d
   | .typeofOperand o v => .typeofOperand (expr f o) (expr f v)
   | .vlaAlloc n e al => .vlaAlloc n (expr f e) al
   | .vlaExit ns j => .vlaExit ns (stmt f j)

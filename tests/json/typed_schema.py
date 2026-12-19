@@ -124,6 +124,18 @@ def derive(ast):
     nat = {"$ref": "#/$defs/nat"}
     ex = {"$ref": "#/$defs/expr"}
     ini = {"$ref": "#/$defs/init"}
+    # The declaration of an automatic object (`TypedSource.LocalDecl`).
+    decl = {"$ref": "#/$defs/localDecl"}
+    defs["localDecl"] = {
+        "description": ("TypedSource.LocalDecl: the declaration of an automatic object, where typing "
+                        "made it: the object, its index in the order typing made the function's "
+                        "objects (the order of the AST's lists), and inBlock, written only when "
+                        "false: the object is only in the function's locals (a variable length "
+                        "array object, or an object of a scope in code typing drops, whose "
+                        "declare is at the end of the body)."),
+        "type": "object",
+        "properties": {"var": {"$ref": "#/$defs/local"}, "index": nat, "inBlock": {"const": False}},
+        "required": ["var", "index"], "additionalProperties": False}
 
     def expr_alt(kind, **props):
         # The members every expression has; `span` is added below.
@@ -142,7 +154,7 @@ def derive(ast):
             obj("none"),
             obj("empty", key=nat),
             obj("expr", e=ex, key=nat),
-            obj("rangeValue", temp={"type": "string"}, e=ex, key=nat),
+            obj("rangeValue", temp=decl, e=ex, key=nat),
             obj("string", units={"type": "array", "items": nat}, key=nat),
             obj("array", entries={"type": "array", "items": {
                 "type": "object",
@@ -187,7 +199,7 @@ def derive(ast):
                         "atomic operation, which lowering expands.")}
     # An atomic operation as typing resolved it (`TypedSource.AtomicLowering`).
     at = {"$ref": "#/$defs/atomic"}
-    st = {"type": "string"}
+    st = decl
     bo = {"type": "boolean"}
     libfn = {"type": "object", "properties": {"fn": {"$ref": "#/$defs/varRef"}, "declared": funt, "called": funt,
                                                "generated": {"type": "boolean"}},
@@ -202,7 +214,8 @@ def derive(ast):
     defs["atomic"] = {
         "description": ("TypedSource.AtomicLowering: an atomic operation as typing resolved it (native, "
                         "or through the generic libatomic functions it declared, with the operands, "
-                        "sizes, orders and the names of the temporaries), which lowering expands."),
+                        "sizes, orders and the declarations of the temporaries), which lowering "
+                        "expands."),
         "oneOf": [
             low("native", e=ex),
             low("libCall", fn=libfn, args={"type": "array", "items": ex}),
@@ -301,11 +314,53 @@ def derive(ast):
                                               "is not a variable length array.")))
     init_at = next(i for i, a in enumerate(stmts) if a["properties"]["kind"]["const"] == "init")
     init_object = obj("initObject", name={"type": "string"}, type={"$ref": "#/$defs/typeRef"}, init=ini)
-    init_object["properties"]["temps"] = {"type": "array", "items": {"type": "string"}}
+    init_object["properties"]["temps"] = {"type": "array", "items": decl}
     stmts.insert(init_at + 1, dict(init_object,
                                    description=("Stmt.initObject: the declaration of an automatic "
                                                 "object with its initialiser as written, whose "
                                                 "init statement lowering makes.")))
+    # The objects of a block, a statement expression and a function body
+    # are the declarations in them (docs/AST.md, The typed source tree).
+    def drop(alt, key):
+        del alt["properties"][key]
+        alt["required"].remove(key)
+    # Instead, a block and a statement expression have the number of their
+    # scope in the function, by which lowering lists its objects.
+    scope = dict(nat, description=("The number of the scope in its function, in the order typing "
+                                   "opened them, from 1 (the body's block; 0 for a block read back "
+                                   "from the AST)."))
+    def scoped(alt):
+        drop(alt, "locals")
+        alt["properties"] = {"scope": scope, **alt["properties"]}
+        alt["required"].append("scope")
+    for a in alts:
+        kind = a["properties"]["kind"]["const"]
+        if kind == "compoundLit":
+            a["properties"]["decl"] = decl
+        elif kind == "stmtExpr":
+            scoped(a)
+    for a in stmts:
+        kind = a["properties"]["kind"]["const"]
+        if kind == "block":
+            scoped(a)
+            block = a
+        elif kind == "vlaBound":
+            a["properties"]["decl"] = decl
+    bl_at = stmts.index(block)
+    stmts.insert(bl_at + 1, dict(obj("declare", decl=decl),
+                                 description=("Stmt.declare: the declaration of an automatic object "
+                                              "that no node holds, which lowering removes.")))
+    seq = copy.deepcopy(block)
+    seq["properties"]["kind"] = {"const": "seq"}
+    drop(seq, "scope")
+    stmts.insert(bl_at + 1, dict(seq, description=("Stmt.seq: statements in sequence in the "
+                                                   "enclosing scope, which lowering makes a block "
+                                                   "without objects.")))
+    drop(defs["body"], "locals")
+    defs["body"]["properties"]["addressTaken"] = {
+        "type": "array", "items": {"type": "string"},
+        "description": ("The automatic objects whose address the source takes, by name, which "
+                        "lowering marks notRegisterable. Omitted when empty.")}
     for a in alts:
         props = a["properties"]
         # `span` after `loc`, as the encoder writes it.
