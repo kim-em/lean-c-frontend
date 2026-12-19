@@ -173,7 +173,7 @@ those of the compound statements in it whose state is off. -/
 partial def markS : Stmt → Stmt
   | .expr e => .expr (markE e)
   | .init n steps => .init n (steps.map markStep)
-  | .initObject n t i ts => .initObject n t (markInit i) ts
+  | .initObject n t i => .initObject n t (markInit i)
   | .block sc b =>
     if b[0]?.any isOffSentinel then .block sc (b.extract 1 b.size) else .block sc (b.map markS)
   | .seq b =>
@@ -313,7 +313,7 @@ partial def stmtM {m : Type → Type} [Monad m] (onLabel : String → Live → m
     (onGoto : Live → String → m Stmt) (live : Live) : Stmt → m Stmt
   | .expr e => return .expr (← ex live e)
   | .init n steps => return .init n (← steps.mapM (exprM.stepM (body live) (fun _ => pure ())))
-  | .initObject n t i ts => return .initObject n t (← exprM.initM (body live) (fun _ => pure ()) i) ts
+  | .initObject n t i => return .initObject n t (← exprM.initM (body live) (fun _ => pure ()) i)
   | .block sc b => return .block sc (← body live b)
   | .seq b => return .seq (← body live b)
   | .ite c t e => return .ite (← ex live c) (← stmtM onLabel onGoto live t) (← stmtM onLabel onGoto live e)

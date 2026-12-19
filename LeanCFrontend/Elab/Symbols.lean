@@ -224,7 +224,7 @@ partial def initT (f : Renaming) : TypedSource.Init → TypedSource.Init
 partial def stmt (f : Renaming) : TypedSource.Stmt → TypedSource.Stmt
   | .expr e => .expr (expr f e)
   | .init n steps => .init n (steps.map (step f))
-  | .initObject n t i ts => .initObject n t (initT f i) ts
+  | .initObject n t i => .initObject n t (initT f i)
   | .block sc body => .block sc (body.map (stmt f))
   | .seq body => .seq (body.map (stmt f))
   | .ite c t e => .ite (expr f c) (stmt f t) (stmt f e)

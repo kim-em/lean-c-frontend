@@ -838,10 +838,8 @@ inductive ForInit where
   evaluates it. -/
   | expr
   /-- A declaration of the automatic objects `objects`, in order (C11
-  6.8.5p3), then the temporaries of their initialisers (`__initv.N`,
-  `docs/AST.md`, *Initialisers*): the statements before the loop in its
-  block are the declaration's (initialisations, variably modified
-  declarations). -/
+  6.8.5p3): the statements before the loop in its block are the
+  declaration's (initialisations, variably modified declarations). -/
   | decl (objects : Array String)
   deriving DecidableEq, Repr, Inhabited, BEq
 

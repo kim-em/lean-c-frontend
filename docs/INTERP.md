@@ -513,10 +513,10 @@ memory (`checkLivePtr`), at:
   is taken before they do); and storing it, by assignment or
   initialisation (`writeLV`), or as the desired value of a
   compare-exchange, which uses it whether or not it is stored. A value
-  of an initialiser list is checked when it is computed, not when the
-  subobjects are written: the store may come then, before a later
-  initialiser's call frees what it points to (6.7.9p23), and `{ p,
-  release() }` has that order.
+  of an initialiser list is checked when it is computed, at its step,
+  just before its store (*Unspecified orders*): `{ p, release() }`
+  stores `p` before the later initialiser's call frees what it points
+  to, which is defined.
 
 A value that is not used is not reported: the result of `f()` discarded,
 cast to `void` or the left operand of a comma, and the arm of a
@@ -700,8 +700,9 @@ docs/C-SEMANTICS.md, *Known imprecisions*):
 ### Unspecified orders
 
 Where the AST leaves an order open — the operands of the unsequenced
-operators above, a call's designator and arguments, and the value
-expressions of one initialisation (6.7.9p23) — the order is a *choice*.
+operators above, and a call's designator and arguments — the order is a
+*choice*. (The value expressions of one initialisation, which 6.7.9p23
+leaves open too, are evaluated in the one order of the steps: below.)
 
 - A call is indeterminately sequenced with every evaluation of a sibling
   operand, not with the operand as a whole: in `(i * 10 + i) + f()` the
@@ -745,12 +746,15 @@ expressions of one initialisation (6.7.9p23) — the order is a *choice*.
   those of every leaf with an effect (`privateFootprint`), so that such
   choices do not use up the runs (`tests/interp/progs/unseq_union_orders_budget.c`).
 - The value expressions of one initialisation are indeterminately
-  sequenced, never unsequenced, so any effect among them makes their
-  order a choice, with or without a call (`{i++, i++}` gives `{0, 1}` and
-  `{1, 0}`), and only constants and addresses are trivial there. They are
-  evaluated in the chosen order, then the subobjects are written in
-  the order of the steps, which is initialiser-list order (C11 6.7.9p19). A read of a GNU range temporary is evaluated with the
-  writes, after the store that assigns it.
+  sequenced (C11 6.7.9p23), and their order is not a choice: the steps
+  are performed in order, initialiser-list order (6.7.9p19), each
+  evaluating its value and then storing it, after the steps before it
+  (decision 56; docs/AST.md, *Initialisers*). That is one permitted
+  order, GCC's at -O0 whenever the step order is layout order, and the
+  only one the interpreter takes: `{i++, i++}` gives `{0, 1}` only. A
+  value that names the object reads or writes it in place: `int a[2] =
+  {1, a[0]}` reads the stored 1. A read of a GNU range temporary comes
+  after the store that assigns it, as any later step does.
 
 - A *trivial* operand has no effect and reads no memory that another
   evaluation could change: a constant, an address computed from constants

@@ -1168,8 +1168,7 @@ loop's own block, and `init` (`ForInit`) says what it is:
   whose other statement is the expression's, `expr e`, just before it;
 - `decl objects`: a declaration, of the automatic objects `objects` (their
   unique names, in order: each is a local of the block, or a variable
-  length array its `vlaAlloc` allocates), then the temporaries of their
-  initialisers (`__initv.N`, *Initialisers*). The `for` is the last statement
+  length array its `vlaAlloc` allocates). The `for` is the last statement
   of a `block`, or the last before its final `vlaFree`, and the
   statements before it are the declaration's: initialisations,
   allocations and variably modified declarations of the declared objects,
@@ -2927,9 +2926,12 @@ The sequencing of operand evaluations is fixed per node kind:
   other and to the function designator.
 - **Indeterminately sequenced**: a function call with respect to every
   evaluation in the calling expression that is not otherwise sequenced
-  with it (C11 6.5.2.2p10); the value expressions of an initialiser list
-  (6.7.9p23), that is the `store` values of one `init` statement or
-  `compoundLit`.
+  with it (C11 6.5.2.2p10).
+- **In step order**: the value expressions of an initialiser list, which
+  C leaves indeterminately sequenced (6.7.9p23), that is the `store`
+  values of one `init` statement or `compoundLit`: each is evaluated at
+  its own step, after the steps before it and before its store
+  (*Initialisers*; decision 56).
 - The store of `assign`, `compoundAssign`, `ptrCompoundAssign`, `incDec`,
   `ptrIncDec`, `vmPtrCompoundAssign` and `vmPtrIncDec` is sequenced after
   the value computations of the operands (6.5.16p3); for postfix `++`/`--`
@@ -3002,19 +3004,16 @@ without designators gives them in layout order. GCC (11 and 15, at -O0)
 initialises in layout order instead, so it gives `a[0]` as 9 in the
 example.
 
-The value expressions are indeterminately sequenced (6.7.9p23); the
-interpreter evaluates them all before the stores (docs/INTERP.md). So that
-performing the steps one by one, each value evaluated at its store (as the
-`--emit=c` output does), gives the same results, a value after the first
-step that names the object being initialised is evaluated first into a
-temporary: an automatic object `__initv.N` of the enclosing block, with an
-`init __initv.N [store [] value]` statement just before the object's
-`init`, whose step reads it. So `int a[2] = { [1] = 1, [0] = (a[1] = 9, 2)
-};` is `init __initv.0 [store [] (a[1] = 9, 2)]` then `init a [store [1]
-1, store [0] __initv.0]`, and leaves `a[1]` as 1. In the first clause of a
-`for` statement the temporaries are among the declared objects
-(`ForInit.decl`). Since the stores write disjoint subobjects, their order
-is then observable only through volatile accesses.
+The value expressions are indeterminately sequenced (6.7.9p23). The steps
+are performed one by one, in order, and a `store` step evaluates its value
+at that step, after the steps before it and before its own store: the
+interpreter does so (docs/INTERP.md), and so does the `--emit=c` output.
+That is one permitted order, and GCC's (11 and 15, at -O0) whenever the
+step order is layout order. A value that names the object being
+initialised reads or writes it there, in place: `int a[2] = { 1, a[0] };`
+leaves `a[1]` as 1, and `int a[3] = { [0] = 1, [2] = (a[1] = 9, 2) };`,
+whose steps are `store [0] 1`, `zero [1]` and `store [2] (a[1] = 9, 2)`,
+leaves `a[1]` as 9.
 
 A GNU range designator (`[lo ... hi] = x`) evaluates `x` once, as in GCC:
 an expression in it with side effects is held in a temporary, an automatic
@@ -3690,7 +3689,10 @@ too.
   for a single store of the whole object, otherwise a braced list of
   designated elements (`{ .a = v, [2] = w }`, a character array from a
   string as for static data). A `zero` step is left implicit (C11
-  6.7.9p21) unless an earlier element overlaps it. A compound literal of
+  6.7.9p21) unless an earlier element overlaps it. Its values are then
+  evaluated in the order the compiler of the output chooses (6.7.9p23),
+  not necessarily the steps' (*Initialisers*): they agree when the steps
+  are in layout order and GCC is that compiler. A compound literal of
   such a type is printed as a compound literal, `((const T){ ... })`. In a
   dialect without empty initialiser braces (C99, C11 and C17 without GNU
   extensions), an all-zero aggregate is `{0}` rather than `{}`, here and in
@@ -4907,8 +4909,8 @@ constructors, with the same fields and meaning, and in addition:
   a parameter's declarator (at the start of the body); and a field of the
   node that makes a temporary: `compoundLit`'s `decl` (a `va_list` copy,
   `__va_list`, included), `vlaBound`'s `decl` (a hidden bound), a
-  `rangeValue`'s `temp` (`__range`), an `initObject`'s `temps`
-  (`__initv`) and the temporaries of an atomic operation. A declaration
+  `rangeValue`'s `temp` (`__range`) and the temporaries of an atomic
+  operation. A declaration
   may be in the tree more than once (a value that a split GNU range
   copies, `[0 ... 4] = &(int){1}, [2] = 0`, holds its literal at each
   copy): it is one object. An object made in code that typing drops (a
@@ -4947,9 +4949,7 @@ constructors, with the same fields and meaning, and in addition:
   position in the initialiser list (increasing in list order). The
   statement `init` keeps the AST's meaning, with explicit steps: a
   declaration without an initialiser (no steps) and the objects typing
-  makes (`__stmt_expr_value`). An `initObject` whose initialiser has a
-  value after its first step that names the object has `temps`, the
-  temporaries (`__initv`) typing declared for those values, in step order;
+  makes (`__stmt_expr_value`);
 - the variably modified declarators as written (*Variably modified
   types*). A declaration's bounds are its `vlaBound` statements, each the
   promoted size expression of one of its declarator's (or specifiers')
@@ -5040,9 +5040,8 @@ hidden bound (or is the constant length) and `size(elem)` is the
 element's, computed the same way for a variable length array element and
 `elemSize` otherwise, each node at the declaration's position. A
 `typeofOperand` becomes the expression statement of its `value`, and a
-`typedef` statement is removed, and an `initObject` with `temps` becomes,
-before its `init` statement, the `init` of each temporary from its value,
-which the object's step then reads (`hoistSelfReads`, *Initialisers*) (the statements of a block or statement
+`typedef` statement is removed, and an `initObject` becomes the `init`
+statement of its steps (below) (the statements of a block or statement
 expression are lowered by `Stmt.toAsts`, which gives each statement's,
 none for a `typedef`). A
 `vmTypeName` becomes `e` after its bounds (`lowerBounds`): a
@@ -5134,8 +5133,7 @@ which `tests/json/run.sh` checks is up to date):
   `rangeValue` with `temp`, `e` and `key`; `string` with `units` and
   `key`; `array` with `entries` of `lo`, `hi` and `init`; `struct` with
   `members`; `union` with `index` and `init`), and the statement
-  `initObject` has `name`, `type`, `init` and, when it has some, `temps`
-  (and `steps`, with `steps`, for steps already made: `Init.steps`, a
+  `initObject` has `name`, `type` and `init` (and `steps`, with `steps`, for steps already made: `Init.steps`, a
   compound literal of an AST expression that typing reads back,
   `Expr.ofAst`, which lowering keeps in order);
 - the kind `builtinCall`, with members `name`, `args`, `unevaluated` and
@@ -5181,9 +5179,9 @@ which `tests/json/run.sh` checks is up to date):
 - a declaration (`LocalDecl`) is an object with `var` (the object, in the
   AST's encoding of a local), `index` and, only when false, `inBlock`:
   the optional `decl` of `compoundLit` (after `init`) and of the
-  statement `vlaBound` (after `size`), the `temp` of `rangeValue`, the
-  items of an `initObject`'s `temps`, and the temporaries of an atomic
-  operation (`tmp`, `temp`, `orderTmp`, `ptrTmp`, `valTmp`, `old`, `new`,
+  statement `vlaBound` (after `size`), the `temp` of `rangeValue`, and
+  the temporaries of an atomic operation (`tmp`, `temp`, `orderTmp`,
+  `ptrTmp`, `valTmp`, `old`, `new`,
   `desiredTmp`, and an unsequenced operand's `tmp`); the statement
   `declare` has the member `decl`, and the statement `seq` the member
   `body`. The statement `block` and the kind `stmtExpr` have `scope`

@@ -189,7 +189,7 @@ it (a variable length array's size, the value of an `asm` immediate). -/
 def fillTop (sp : TypedSource.Span) : TypedSource.Stmt → TypedSource.Stmt
   | .expr e => .expr (TypedSource.fillE sp e)
   | .init n steps => .init n (steps.map (TypedSource.fillI sp))
-  | .initObject n t i ts => .initObject n t (TypedSource.fillInit sp i) ts
+  | .initObject n t i => .initObject n t (TypedSource.fillInit sp i)
   | .ite c t e => .ite (TypedSource.fillE sp c) t e
   | .while c b => .while (TypedSource.fillE sp c) b
   | .doWhile b c => .doWhile b (TypedSource.fillE sp c)
@@ -3453,22 +3453,9 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   | none => return bstmts.push (.init un #[])
   | some i =>
     let tree ← elabInitializer t i pre
-    let init ← autoInit pos t tree
-    -- An initialiser that names the object: its values after the first
-    -- step that do are evaluated first, each into a temporary
-    -- (`TypedSource.hoistSelfReads`), which is reserved here.
-    let mut temps : Array TypedSource.LocalDecl := #[]
-    if init.namesLocal (· == un) then
-      let steps := TypedSource.initSteps (init.toSteps (← get).lowerCtx t #[])
-      for h : i in [1:steps.size] do
-        let .store _ v := steps[i] | continue
-        if !v.namesLocal (· == un) then continue
-        let tmp ← freshName "__initv"
-        let ty := v.ty.unqual
-        let align := ((← layoutOf? ty.ty).map (·.align)).getD 1
-        modifyFn fun c => { c with usedNames := c.usedNames.insert tmp }
-        temps := temps.push (← addLocal { name := tmp, type := ty, align, loc := v.loc })
-    return bstmts.push (.initObject un t init temps)
+    -- Each value is evaluated at its own step, in step order, one that
+    -- names the object included (docs/AST.md, *Initialisers*).
+    return bstmts.push (.initObject un t (← autoInit pos t tree))
 
 /-- A block-scope static object of variably modified type `t`: a global of
 type `gt` (`staticVMType?`), referred to with type `t` (`FnCtx.staticViews`),
@@ -3610,7 +3597,7 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
   if free.isSome then
     modifyFn fun c => { c with freeConstants := c.freeConstants.insert un (freeConstantLeaves tree) }
   bindOrdinary name (.local un t)
-  return #[.declare d, .initObject un t (← autoInit pos t tree) #[]]
+  return #[.declare d, .initObject un t (← autoInit pos t tree)]
 
 -- Statements
 
@@ -3841,11 +3828,6 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
                   if let some nm := declaratorName decl then
                     if let some (.local u _) ← lookupOrdinary nm then
                       if !objs.contains u then objs := objs.push u
-              -- And the temporaries of their initialisers (`hoistSelfReads`).
-              for st in ss do
-                if let .initObject _ _ _ temps := st then
-                  for x in temps do
-                    if !objs.contains x.name then objs := objs.push x.name
               -- C11 6.8.5p3: it declares objects (GCC rejects one that
               -- declares only a tag).
               if objs.isEmpty then
@@ -4807,11 +4789,9 @@ where
       let j := { j with nextBlock := b + 1 }
       -- (A declaration without an initialiser, `init x #[]`, has none to
       -- skip.)
-      -- (The temporaries of an `initObject` are initialised before it, at
-      -- the same item.)
       let inits := (List.range items.size).foldl (init := #[]) fun acc i => match items[i]! with
         | .init x steps => if steps.isEmpty then acc else acc.push (i, x)
-        | .initObject x _ _ temps => (temps.foldl (fun a t => a.push (i, t.name)) acc).push (i, x)
+        | .initObject x _ _ => acc.push (i, x)
         | _ => acc
       let j := { j with inits := j.inits.insert b inits }
       let j := Id.run do

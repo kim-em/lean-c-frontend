@@ -344,7 +344,6 @@ def derive(ast):
                                               "is not a variable length array.")))
     init_at = next(i for i, a in enumerate(stmts) if a["properties"]["kind"]["const"] == "init")
     init_object = obj("initObject", name={"type": "string"}, type={"$ref": "#/$defs/typeRef"}, init=ini)
-    init_object["properties"]["temps"] = {"type": "array", "items": decl}
     stmts.insert(init_at + 1, dict(init_object,
                                    description=("Stmt.initObject: the declaration of an automatic "
                                                 "object with its initialiser as written, whose "

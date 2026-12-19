@@ -191,7 +191,7 @@ def Stmt.collect (cur : Nat) (c : Collected) : Stmt → Collected
   | .typeofOperand _ v => Expr.collect cur c v
   | .declare d => c.add cur d
   | .init _ steps => steps.attach.foldl (fun c ⟨x, _⟩ => InitStep.collect cur c x) c
-  | .initObject _ _ init temps => Init.collect cur (temps.foldl (Collected.add cur) c) init
+  | .initObject _ _ init => Init.collect cur c init
   | .block s body => body.attach.foldl (fun c ⟨x, _⟩ => Stmt.collect s c x) (c.enter s)
   | .seq body => body.attach.foldl (fun c ⟨x, _⟩ => Stmt.collect cur c x) c
   | .ite e a b => Stmt.collect cur (Stmt.collect cur (Expr.collect cur c e) a) b

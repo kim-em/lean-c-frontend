@@ -408,11 +408,10 @@ def typedefDecls : String :=
 def initvDecls : String :=
   "function f external external definition : fn() -> int\n" ++
   "body f ()\n" ++
-  "  (= v1 (, (= (* (ptr+ v2 1:int)) 9:int) 2:int))\n" ++
-  "  (= (* (ptr+ v2 1:int)) 1:int)\n" ++
-  "  (= (* (ptr+ v2 0:int)) v1)\n" ++
-  "  return (+.s32 (* (ptr+ v2 0:int)) (* (ptr+ v2 1:int)))\n" ++
-  "  locals v1 : int align 4, v2 : [2]int align 4\n"
+  "  (= (* (ptr+ v1 1:int)) 1:int)\n" ++
+  "  (= (* (ptr+ v1 0:int)) (, (= (* (ptr+ v1 1:int)) 9:int) 2:int))\n" ++
+  "  return (+.s32 (* (ptr+ v1 0:int)) (* (ptr+ v1 1:int)))\n" ++
+  "  locals v1 : [2]int align 4\n"
 
 def builtinDecls : String :=
   "function f external external definition : fn(int, *const char) -> unsigned long\n" ++
@@ -700,13 +699,15 @@ def blockTypedefs : TestCase := asWritten "block-scope typedefs are kept as writ
 def initvSrc : String :=
   "int f(void) { int a[2] = { [1] = 1, [0] = (a[1] = 9, 2) }; return a[0] + a[1]; }\n"
 
-def selfReadingInits : TestCase := asWritten "self-reading initialisers are hoisted by lowering" initvSrc initvDecls fun j =>
+/-- A value that names the object stays in its step (decision 56): no
+temporary, and lowering evaluates it at its store. -/
+def selfReadingInits : TestCase := asWritten "self-reading initialisers stay in their steps" initvSrc initvDecls fun j =>
   match (kindObjs j "initObject")[0]? with
   | none => some "no initObject statement"
   | some fs =>
-    match field fs "temps" with
-    | some (.arr ts) => if ts.size == 1 && (kindObjs j "init").size == 0 then none else some "the temporaries"
-    | _ => some "no temps"
+    if (field fs "temps").isSome then some "a temps member"
+    else if (kindObjs j "init").size != 0 then some "an init statement"
+    else none
 
 def builtinSrc : String :=
   "unsigned long f(int n, const char *s) { if (__builtin_expect(n, 0)) return __builtin_strlen(s);

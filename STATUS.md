@@ -825,6 +825,30 @@ requirement `hardwarefloat`).
   and changes of meaning, is now made in place in version 1, and is
   listed here with the commit it starts at. Regenerate JSON documents
   with the commit you pin (docs/AST.md, *Versioning*).
+- **Initialiser values are evaluated at their own steps** (#233, #178,
+  decision 56; a change of meaning in place in version 1, from the commit
+  that makes it; no new constructor or member; docs/AST.md,
+  *Initialisers*). The `__initv.N` temporaries are gone: a value after the
+  first step of an automatic object's initialiser that names the object
+  is no longer evaluated first, into a temporary with an `init` statement
+  of its own before the object's, but stays in its step. Each step's
+  value is evaluated at that step, after the steps before it, the steps
+  being performed in array order (initialiser-list order) as before. So
+  `int a[2] = { 1, a[0] };` leaves `a[1]` as 1 (the value used to be read
+  before any store, an indeterminate read), and `int a[3] = { [0] = 1,
+  [2] = (a[1] = 9, 2) };` leaves `a[1]` as 9 (was 0), as GCC 11 and 15 do
+  at -O0 whenever the step order is layout order. A function's `locals`,
+  its blocks' and a `for` statement's `ForInit.decl` objects no longer
+  list the temporaries, and the temporaries typing names after one in
+  the same translation unit (`__range.N`, `__stmt_expr_value.N`, ...) and
+  the objects' indices are numbered without it. The typed source tree's
+  `Stmt.initObject` loses `temps` (in the JSON, the optional member
+  `temps`, which the typed decoder now rejects). The interpreter
+  (docs/INTERP.md) evaluates the values of an automatic object's and a
+  compound literal's steps in that one order, instead of exploring their
+  orders: `int i = 0, a[2] = { i++, i++ };` gives `{ 0, 1 }` only. This is
+  the one deliberate exception to milestone 18's byte-identical AST
+  (PLAN.md); the staged oracle is re-recorded for the programs it changes.
 - **Objects that could not be declared `register`** (#285, for
   lean-verified-c-compiler's c17-140; in place in version 1, from the
   commit that fixes #285; docs/AST.md, *Function bodies*). New:
@@ -1432,7 +1456,9 @@ requirement `hardwarefloat`).
   (milestone 18, in progress; PLAN.md, *Staged elaboration*; docs/AST.md,
   *The typed source tree*; docs/INTERFACE.md, *Staged elaboration*). The
   AST, its JSON, diagnostics and every other output are unchanged, byte for
-  byte, on the corpus and real code; `Elaborated`, `elaborate` and its
+  byte, on the corpus and real code, but for decision 56's deliberate
+  change (*Initialiser values are evaluated at their own steps*, above);
+  `Elaborated`, `elaborate` and its
   forms keep their signatures. New public API: `TypedSource.Program`
   (with `Expr`, `ExprNode`, `InitStep`, `Stmt`, `Span`, `FunctionBody`,
   `FunctionDecl`), `TypedSource.lower` and `LowerError`, `Typed`,
@@ -1471,9 +1497,7 @@ requirement `hardwarefloat`).
   and the offset) and `typesCompatible` (the two types and the result); a
   `_Generic` selection is a `generic` node with its controlling
   expression and every association, typed; a block-scope typedef
-  declaration is the statement `typedef`, which lowering removes; the
-  values of an initialiser that names its object are hoisted into their
-  `__initv` temporaries by lowering (typing reserves them, `temps`); a
+  declaration is the statement `typedef`, which lowering removes; a
   call of a builtin that the AST has as another node (`__builtin_expect`,
   `__builtin_constant_p`, the constants, the library builtins) is a
   `builtinCall` node with its name, arguments (each stored once) and what
@@ -1522,8 +1546,8 @@ requirement `hardwarefloat`).
   })];`), where typing made it: the new statement
   `declare`, and fields of the nodes that make temporaries
   (`compoundLit` and `vlaBound` have `decl : Option LocalDecl`;
-  `Init.rangeValue`'s temporary, `initObject`'s `temps` and the
-  temporaries of `AtomicLowering` are `LocalDecl`s, not names). A
+  `Init.rangeValue`'s temporary and the temporaries of `AtomicLowering`
+  are `LocalDecl`s, not names). A
   declaration may occur more than once (a value a split range copies): it
   is one object. An object made in code typing drops (`int a[sizeof
   (int){1}];`, an overridden initialiser) is declared by a `declare`
@@ -1591,7 +1615,8 @@ requirement `hardwarefloat`).
   `init` statement just before the object's (in a `for` statement's first
   clause, one of the `ForInit.decl` objects), so that performing the steps
   one by one, each value at its store, gives the results of evaluating
-  all the values before the stores.
+  all the values before the stores. (Undone by decision 56, above:
+  *Initialiser values are evaluated at their own steps*.)
 - **`sizeof *p` reads `p`** (#219, decision 55; a change of meaning in
   place in version 1, from the commit that fixes #219; no new constructor
   or member). The operand of `sizeof` of variably modified type is now

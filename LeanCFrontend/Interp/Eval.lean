@@ -646,24 +646,21 @@ ones are permuted. An operand that touches a member of a union or a
 bit-field is not trivial here: a read of a private object can see a store
 to an overlapping member of it; and for that reason alone, only operands
 that may observe each other are permuted. -/
-def chooseOrder (es : Array Expr) (nontrivial : Array Bool) (indeterminate : Bool := false) :
+def chooseOrder (es : Array Expr) (nontrivial : Array Bool) :
     M (Array Nat) := do
   let s ← get
   let ctx := s.ctx
   let n := es.size
   let ident := (List.range n).toArray
   let cs := ctx.prog.composites
-  let uni := !indeterminate && es.any (touchesUnion cs)
+  let uni := es.any (touchesUnion cs)
   let idx := if uni then ident.filter (fun i => nontrivial[i]! || touchesUnion cs es[i]!)
     else ident.filter (nontrivial[·]!)
   if idx.size < 2 then return ident
   let eff := idx.map fun i => hasEffect ctx.readOnlyFns es[i]!
   let calls := idx.map fun i => mayCall ctx.pureFns es[i]!
-  -- Indeterminately sequenced evaluations (6.7.9p23) never conflict, so any
-  -- effect makes the order observable.
-  let byCall := if indeterminate then eff.any id
-    else (List.range idx.size).any fun a => calls[a]! &&
-      (eff[a]! || (List.range idx.size).any fun b => b != a && eff[b]!)
+  let byCall := (List.range idx.size).any fun a => calls[a]! &&
+    (eff[a]! || (List.range idx.size).any fun b => b != a && eff[b]!)
   -- Or, without a call, some operand touches a member of a union or a
   -- bit-field and one has an effect: distinct overlapping objects
   -- (`touchesUnion`, `sameObject`). Only the operands that may observe an
@@ -2979,59 +2976,24 @@ def callExternal (dn : Nat) (name : String) (args : Array (QualType × Value)) (
 termination_by structural dn
 
 /-- Run the initialisation steps of an automatic object or compound literal
-(C11 6.7.9). The value expressions are indeterminately sequenced
-(6.7.9p23): when one of them has an effect, their order is a choice. They
-are evaluated first, in the chosen order, and the subobjects are then
-written in the order of the steps, initialiser-list order (6.7.9p19). A read of a GNU range temporary (`docs/AST.md`,
-*Initialisers*) depends on the store that assigns it, so it is evaluated
-with the writes, after every chosen evaluation. -/
+(C11 6.7.9), in order: initialiser-list order (6.7.9p19). A step evaluates
+its value and then stores it, so each value is evaluated at its own step,
+after the stores before it (docs/AST.md, *Initialisers*). The value
+expressions are indeterminately sequenced (6.7.9p23), and this is the one
+order the interpreter takes; a GNU range temporary is assigned by the
+first step of its range and read by the others, after it. -/
 def runInit (dn : Nat) (lv : LVal) (steps : Array InitStep) (loc : SrcPos) : M Unit := do
   let dn + 1 := dn | outOfDepth
-  let values := steps.map fun
-    | .store _ v => v
-    | _ => default
-  -- The range temporaries assigned by these steps.
-  let assigned : Std.HashSet String := steps.foldl (init := {}) fun acc st =>
-    match st with
-    | .store _ v => match v.node with
-      | .assign x _ => match x.node with
-        | .var (.local n) => acc.insert n
-        | _ => acc
-      | _ => acc
-    | _ => acc
-  let rangeRead (v : Expr) : Bool := match v.node with
-    | .conv .lvalue x _ _ => match x.node with
-      | .var (.local n) => assigned.contains n
-      | _ => false
-    | _ => false
-  -- Only constants and addresses are trivial here: unlike unsequenced
-  -- operands, indeterminately sequenced evaluations may read and write the
-  -- same object in either order.
-  let early := steps.map fun
-    | .store _ v => !rangeRead v && !trivialExpr {} v
-    | _ => false
-  let order ← chooseOrder values early (indeterminate := true)
-  let mut vals : Array (Option Value) := Array.replicate steps.size none
-  -- A pointer value is checked to be alive when it is computed: its store
-  -- may come right then, before the evaluation of a later initialiser
-  -- frees what it points to (6.7.9p23), though the stores are made below.
-  for i in order do
-    if early[i]! then
-      let v ← evalRV dn values[i]!
-      checkLiveValue v values[i]!.loc "store of"
-      vals := vals.set! i (some v)
   for h : i in [0:steps.size] do
     match steps[i] with
     | .store path value =>
+      let v ← evalRV dn value
+      -- A pointer value is checked to be alive when it is computed, before
+      -- its store (C17 6.2.4p2).
+      checkLiveValue v value.loc "store of"
       -- The store designates the declared subobject (`Red.litStore`: not
       -- a representation access).
       let sub := { (← subobject lv path loc) with repr := false, part := false }
-      let v ← match vals[i]! with
-        | some v => pure v
-        | none => do
-          let v ← evalRV dn value
-          checkLiveValue v value.loc "store of"
-          pure v
       let _ ← writeLV sub v value.loc (init := true) (checkLive := false)
     | .zero path =>
       let sub ← subobject lv path loc

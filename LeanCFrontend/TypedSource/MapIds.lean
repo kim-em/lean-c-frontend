@@ -162,7 +162,7 @@ partial def step (m : IdMap) : InitStep → InitStep
 partial def stmt (m : IdMap) : Stmt → Stmt
   | .expr e => .expr (m.expr e)
   | .init n steps => .init n (steps.map m.step)
-  | .initObject n t i temps => .initObject n (m.qt t) (m.init i) (temps.map m.localDecl)
+  | .initObject n t i => .initObject n (m.qt t) (m.init i)
   | .block sc body => .block sc (body.map m.stmt)
   | .seq body => .seq (body.map m.stmt)
   | .declare d => .declare (m.localDecl d)
