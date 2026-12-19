@@ -14,6 +14,9 @@
 # #298: typedef_chains.c's comment updated (its depth kept at 14: --emit=json-roundtrip is exponential in it), lean-cfront at dcce931d
 # #298: typedef_chains.c raised to depth 64 (the interpreter and the JSON round trip linear in it), lean-cfront at dbd93d4a
 # 642 entries re-recorded with the member-ranges branch binary at 59da6e0a: Member.declRange (each file's output differs from main's at df9af04 only by added "declRange" members of composite members, checked with the member stripped)
+# 15 entries added with the #336 branch binary (offsetof bounds): the two accepted files' outputs equal main's at cd0ea7c; the 13 tests/elab/fail/offsetof-bounds-*.c are expr.offsetof-bounds where main accepted them (offsetof-bounds-flexible-size.c was internal.check)
+# tests/interp/progs/offsetof_bounds.c re-recorded with the #336 review branch binary: the test itself changed (a union-alternative zero-length array; no pointer subtraction across objects)
+# 2 entries added with the #336 review branch binary: expr.offsetof-bounds (offset past size_t after a member; a zero-length array in a union that does not end the structure)
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 65c8d7b6533e90406885723f346ce41f1f5c9797044d6806b2b8f06215b0b418
@@ -530,6 +533,21 @@ tests/elab/fail/nullptr-pre-c23.c d6ece7f284472adfad59d59d5672ceeb19afbefe549cc3
 tests/elab/fail/object-size-nonconstant.c 960f829f4df1cde549f7ea6b2f62984a067b13eb7f1e1721c31605d02ebede31
 tests/elab/fail/object-size-type.c e434f86066eec6b68da0bb0494e71503358d19a15170f6de05a1165e6ba092b2
 tests/elab/fail/offsetof-bitfield.c cf62fbff5c7ba0fa1f5fb6c512d69be769a731dac2a48cb7dfc84ba63564439c
+tests/elab/fail/offsetof-bounds-enum.c 16bfe6f063c57b7651aad12df6c09c7691269afa00d23d78b6383e16a667b3e0 host
+tests/elab/fail/offsetof-bounds-flexible-member-size.c 258c74e022c8239363fba069f3fd074d0ab59f6e0f645faa7b52d0ea06d7aca1 host
+tests/elab/fail/offsetof-bounds-flexible-negative.c a8225f4e8aad1b4cb182a104be701fca5b6b84e56b9eacf80912bd5cf491f04e host
+tests/elab/fail/offsetof-bounds-flexible-size.c 335cd770be20b82b3fe51e7e385539f85239b28a666343bd04a414be714b9506 host
+tests/elab/fail/offsetof-bounds-negative.c 3e13c3d4955fa036ab71f1f538104d892dad741e908d6082ce7fd70af8468367 host
+tests/elab/fail/offsetof-bounds-nested-negative.c 7b847d90333f39cd14e03327403d0b968c5408806c3e1c8f5f87b939b976ed71 host
+tests/elab/fail/offsetof-bounds-nested.c c46b1850e402c1b7cdea150ac3f0f9a272c9e8a1a31043694842653e1fb55b3c host
+tests/elab/fail/offsetof-bounds-one-past-member.c d13145460a2515ba512d2805b1700a485e234603c644dcea5a280f9e39cfaa09 host
+tests/elab/fail/offsetof-bounds-one-past-then.c f993e3860f0f50302dbca603fb7df6d540fe89ec85752e7919638fb830e1bd95 host
+tests/elab/fail/offsetof-bounds-past-builtin.c 39abcbbf35e7aa837c21eb2e1ff411143adaced2256a454ba7501a1be2b5bdf1
+tests/elab/fail/offsetof-bounds-past.c 53a53fb222c156650200436ada190592fa16a3b57eb8d125b184438f02733b86 host
+tests/elab/fail/offsetof-bounds-row.c 774bae38c4a876fcdbafaac589cea630e3a30d2e368026f1f50cc6e997ec511c host
+tests/elab/fail/offsetof-bounds-zero-length-inner.c f8dcb140d96bc956ed9d42d009982af9e5839dd000b95099f16234d34ab0c005 host
+tests/elab/fail/offsetof-bounds-zero-length-union.c f9dc2c60347f2e9d6de9ea81e508e1ff9f60bfdcac22b1f2411757113223bb32 host
+tests/elab/fail/offsetof-bounds-zero-length.c b5b430f7bc57cc0ef7bb19b4722a6ea876d2d98169f871a18c9643d78e627c57 host
 tests/elab/fail/offsetof-index-non-array.c db5cee04b19cb93d47c06c9c5ea1c6414330431a24615543570e9d26bdef77c7
 tests/elab/fail/offsetof-non-struct.c f03d58e042fda56d713d79732c529d5cc4f69ffb1622320925dd64d019124bc2
 tests/elab/fail/overflow-p-bool.c eac66c86040582b2a1923296b37274ed7e8e2165ac5798f40298217a5a149927
@@ -757,6 +775,7 @@ tests/elab/ok/math-builtins.c e9c57ec6fd4ed6fa473c14adb8735d821ac746ab32f681f94c
 tests/elab/ok/memcpy-folded-size.c 833e2793f19e566c6ea2320a85d229336dfaff238b2bf0aea5afb14d3ac56fe5
 tests/elab/ok/non-utf8-comments.c 6f1ad7dc19631a0064368869403b68e4a992476b32dbc9f0aab882c44d0d9c88
 tests/elab/ok/non-utf8-not-output.c 016320bdd3e8f99fadba2016b744a44f1723f253199876f7c3cdc6b111cc203d
+tests/elab/ok/offsetof-bounds.c 6a754f792bcc31f09b785b7a44a5efba90781b3d94d6928985eccf94839bfa68 host
 tests/elab/ok/pragma-fenv-access.c 305a1783dd65c60c5118c2a328f66fa13d30311f3f819404ef47a03db9c2b16b
 tests/elab/ok/pragma-stdc.c 2c9237f4c2f99220e13862d87fc6f0fb61140a4b020cba7034f1030c1d183736
 tests/elab/ok/return-void-expression.c d0490d5be10ac7d7bbe50605ddd38fac51f9d66bbebed85657423b8f7ffbf7d9
@@ -1216,6 +1235,7 @@ tests/interp/progs/nan_sign_static.c 1be0778f2c826052b603295115282cd7dc73f36d398
 tests/interp/progs/no_return_discarded.c ab5aa3b1dacc51fe9bf3df2ae08f5061350ee55de536c48adeb78456933ed619 host
 tests/interp/progs/no_return_unused.c fbb577237398a6f1a7768c00f77316e5a29b53721caff459eccffe1776425b37 host
 tests/interp/progs/no_return_void_cast.c 877af8d67af0c691cca797ea5141f044caa28ef772ef893a8e7d385036da04a4
+tests/interp/progs/offsetof_bounds.c b09cf23441086247d3b83ca6e3396d769fe994b8f20e352b94213024b927cc1d host
 tests/interp/progs/order_args.c 561bd63fc1bde4c5c6a3ae2a2c63635adddc8f5552fc73c7749dcd4dcba343b7 host
 tests/interp/progs/order_operands.c 581d4498ec30482d35d34ccf65d1eb116086361ac373b235c4847c4c600bf17f host
 tests/interp/progs/packed_access.c 313f722a94a29d7efe806468f7f8e1fc4736c3f2b2d2e49abaf30ccc964b75f4 host
