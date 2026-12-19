@@ -1,5 +1,6 @@
-/* expect: profile.nested-tag-body at 9:13 count 13 also=stmt-expr */
-/* Every other nested position: a cast, a compound literal, _Alignof, typeof
+/* expect: profile.nested-tag-body at 10:13 count 13 also=stmt-expr */
+/* Every other nested position: a cast, a compound literal in an array of
+   inferred length's initialiser, _Alignof, typeof
    of a type, an attribute argument, _Alignas, __builtin_va_arg,
    __builtin_offsetof, __builtin_types_compatible_p, the argument of a
    builtin that does not evaluate it (here in a statement expression),
@@ -7,7 +8,7 @@
    attributes with literal arguments alone (aligned(16)) are accepted. */
 int f(void *p, __builtin_va_list ap) {
   int a = ((struct P { int x; } *)p)->x;
-  int b = (struct { int x; }){1}.x;
+  int bs[] = { (struct { int x; }){1}.x }, b = bs[0];
   int c = _Alignof(struct { char c; long l; });
   __typeof__(struct Q { int x; }) d = {1};
   int e __attribute__((aligned(sizeof(struct { long x; })))) = 0;

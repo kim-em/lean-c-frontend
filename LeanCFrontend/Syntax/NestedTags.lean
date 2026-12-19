@@ -16,7 +16,7 @@ declarations of such a body are rolled back or elaborated out of source
 order. A body is *nested* when it is anywhere inside
 
 * the operand of `sizeof` or `_Alignof`/`__alignof__` (a type name or an
-  expression), the type name of a cast or a compound literal, the operand
+  expression), the type name of a cast, the operand
   of `typeof` (and `typeof_unqual`, `__typeof__`) or of `_Atomic(T)`, the
   operand of `_Alignas`;
 * a `_Generic` selection (its controlling expression, its association type
@@ -27,10 +27,16 @@ order. A body is *nested* when it is anywhere inside
   `__builtin_offsetof` and `__builtin_types_compatible_p`;
 * an array declarator's bound;
 * an attribute's arguments;
+* the braced initialiser of an array of inferred length (`a[] = { ... }`,
+  `(int[]){ ... }`), whose length the elaborator finds first;
 
 or in a declaration's specifiers after an attribute or `_Alignas` whose
 arguments are not only literals (`typedef __attribute__((aligned(N))) enum
-{ N = 16 } T;`). Everything inside a nested position is nested, statement
+{ N = 16 } T;`). A compound literal's type name is a nested position only
+inside one of these (`(__typeof__((union { int i; }){0}))`, or
+`int a[] = { (enum { N = 2 }){0}, [N] = 9 };`); elsewhere it is elaborated
+in source order, so musl's `((union { float f; uint32_t i; }){x}).i` is
+accepted. Everything inside a nested position is nested, statement
 expressions included. In a `_Generic` association's expression and the
 arguments of those builtins, whose declarations the elaborator rolls back, a named tag
 reference without a body (`struct S *`) is rejected too: it declares the
@@ -56,6 +62,9 @@ association's expression, the argument of an `unevaluatedBuiltins` call). -/
 structure Ctx where
   nested : Bool := false
   rollback : Bool := false
+  /-- In the braced initialiser of an array whose length it gives, whose
+  length the elaborator finds before elaborating it (#347). -/
+  inferredInit : Bool := false
 
 /-- Whether a tag specifier is rejected here: a body in a nested position,
 and also a named reference in a position whose declarations are rolled
@@ -68,6 +77,11 @@ def Ctx.nest (n : Ctx) : Ctx := { n with nested := true }
 
 /-- The context inside a position whose declarations are rolled back. -/
 def Ctx.roll (n : Ctx) : Ctx := { n with nested := true, rollback := true }
+
+/-- The context of a compound literal's type name: nested only when the
+literal is in a nested position or in the braced initialiser of an array of
+inferred length (elsewhere it is elaborated in source order). -/
+def Ctx.literalType (n : Ctx) : Ctx := if n.inferredInit then n.nest else n
 
 /-- Whether an expression is made of literals and operators only, so that
 its value cannot depend on the scope (an attribute argument such as
@@ -107,6 +121,16 @@ where
     | .array _ d _ _ _ _ => go d
     | _ => none
 
+/-- Whether a type name is an array of inferred length (`int[]`, `int[][2]`,
+as written), as in a compound literal whose initialiser gives its length. -/
+def inferredArrayType : TypeName → Bool
+  | .mk _ _ (.mk _ d) => go d
+where
+  go : DirectDecl → Bool
+    | .array _ .abstract _ _ .none _ => true
+    | .array _ d _ _ _ _ => go d
+    | _ => false
+
 /-- Whether an initialiser names the identifier `x` anywhere (in `sizeof`
 too; a member designator does not count). -/
 def mentions (x : String) (i : Initializer) : Bool :=
@@ -133,7 +157,9 @@ partial def cExpr (n : Ctx) (acc : Acc) (e : Expr) : Acc :=
       | .ident _ name => unevaluatedBuiltins.contains name
       | _ => false
     as.foldl (cExpr (if b then n.roll else n)) (cExpr n acc f)
-  | .compoundLit _ t is => is.foldl (cInitItem n) (cTypeName n.nest acc t)
+  | .compoundLit _ t is =>
+    let ni := if inferredArrayType t then { n with inferredInit := true } else n
+    is.foldl (cInitItem ni) (cTypeName n.literalType acc t)
   | .sizeofType _ t | .alignofType _ _ t => cTypeName n.nest acc t
   | .cast _ t e => cExpr n (cTypeName n.nest acc t) e
   | .binary _ _ a b | .assign _ _ a b | .comma _ a b => cExpr n (cExpr n acc a) b
@@ -253,6 +279,8 @@ partial def cInitDeclarator (n : Ctx) (acc : Acc) : InitDeclarator → Acc
     let acc := lead.foldl (cAttribute n) acc
     let acc := as.foldl (cAttribute n) (cDeclarator n acc d)
     match i with
+    | some i@(.list ..) =>
+      cInitializer (if (inferredArrayName? d).isSome then { n with inferredInit := true } else n) acc i
     | some i => cInitializer n acc i
     | none => acc
 

@@ -16,3 +16,6 @@ int f(void *p) {
 }
 /* Named tags in _Generic association type names (c-testsuite 00219). */
 int gen(struct T x) { return _Generic(x, struct T: 1, struct U: 2, default: 0); }
+/* Compound literals outside nested positions, as in musl's asuint. */
+unsigned bits(float x) { return ((union { float f; unsigned i; }){x}).i; }
+int fixed(void) { int a[2] = { (struct { int x; }){1}.x, 2 }; return a[0]; }

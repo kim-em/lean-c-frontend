@@ -103,7 +103,8 @@ inductive ProfileFeature where
   | annexF
   /-- A tag body (`struct`, `union` or `enum` with `{`) in a nested
   position: the operands of `sizeof`, `_Alignof`, `typeof` and `_Generic`,
-  cast and compound-literal type names, the arguments of the builtins
+  cast type names, compound-literal type names inside those positions or
+  in an array of inferred length's initialiser, the arguments of the builtins
   that do not evaluate them (`__builtin_constant_p`, ...), array bounds, attribute arguments, and a declaration's
   specifiers after an attribute or `_Alignas` with arguments
   (`Syntax.ExternalDecl.nestedTagBodies`). A stopgap for #344 and #347,
