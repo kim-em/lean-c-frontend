@@ -327,10 +327,20 @@ partial def wStmt : Stmt → EncM Unit
   | .pragma p => do kindObj "pragma"; key "directive"; wPragma p; close
 end
 
-/-- A typed static initialiser (`StaticInit`). -/
+/-- A pointer constant (`PtrConst`), as the data item that holds it. -/
+def wPtrConst : PtrConst → EncM Unit
+  | .int v => do kindObj "int"; key "value"; wInt v; close
+  | .addr s off => do kindObj "addr"; key "symbol"; wStr s; key "offset"; wInt off; close
+  | .label f l => do kindObj "labelAddr"; key "function"; wStr f; key "label"; wStr l; close
+
+/-- A typed static initialiser (`StaticInit`): a scalar's value is an AST
+expression, and its pointer constant is omitted when absent. -/
 partial def wTStaticInit : StaticInit → EncM Unit
   | .zero => kindOnly "zero"
-  | .scalar e => do kindObj "scalar"; key "e"; wExpr e; close
+  | .scalar e v p => do
+    kindObj "scalar"; key "e"; wExpr e; key "value"; Ast.JsonCodec.wExpr v
+    if let some p := p then key "pointer"; wPtrConst p
+    close
   | .string us => do kindObj "string"; key "units"; wUnits us; close
   | .array es => do
     kindObj "array"; key "entries"
@@ -338,6 +348,14 @@ partial def wTStaticInit : StaticInit → EncM Unit
     close
   | .struct ms => do kindObj "struct"; key "members"; wArr ms wTStaticInit; close
   | .union i x => do kindObj "union"; key "index"; wNat i; key "init"; wTStaticInit x; close
+
+/-- The initialiser of an object with static storage (`StaticObjInit`):
+`freeFloat` and `flexCount` are omitted when absent. -/
+def wStaticObjInit (oi : StaticObjInit) : EncM Unit := do
+  openObj "init"; wTStaticInit oi.init
+  if let some l := oi.freeFloat then key "freeFloat"; wPos l
+  if oi.flexCount != 0 then key "flexCount"; wNat oi.flexCount
+  close
 
 def wBody (b : FunctionBody) : EncM Unit := do
   openObj "params"
@@ -394,9 +412,9 @@ def encodeStringAux (p : Program) : String × Nat × Option String :=
     if !p.sharedGlobals.isEmpty then key "sharedGlobals"; wArr p.sharedGlobals wGlobal
     if !p.sharedFunctions.isEmpty then key "sharedFunctions"; wArr p.sharedFunctions wFunction
     -- Optional too, omitted when no object has an initialiser.
-    if p.globalInits.any (·.isSome) then key "globalInits"; wArr p.globalInits (wOpt wTStaticInit)
+    if p.globalInits.any (·.isSome) then key "globalInits"; wArr p.globalInits (wOpt wStaticObjInit)
     if p.sharedGlobalInits.any (·.isSome) then
-      key "sharedGlobalInits"; wArr p.sharedGlobalInits (wOpt wTStaticInit)
+      key "sharedGlobalInits"; wArr p.sharedGlobalInits (wOpt wStaticObjInit)
     -- Optional too, omitted when empty: the operands of `typeof` not
     -- evaluated.
     if !p.typeofOperands.isEmpty then key "typeofOperands"; wArr p.typeofOperands wExpr
@@ -409,7 +427,7 @@ def encodeStringAux (p : Program) : String × Nat × Option String :=
       key "enums"; wArr so.enums wEnumInfo
       key "strings"; wArr so.strings wStringData
       key "globals"; wArr so.globals wGlobal
-      key "globalInits"; wArr so.globalInits (wOpt wTStaticInit)
+      key "globalInits"; wArr so.globalInits (wOpt wStaticObjInit)
       key "functions"; wArr so.functions wFunction
       key "locals"; wArr so.locals wLocal
       close
@@ -924,12 +942,28 @@ partial def decStmt (j : Json) : DecM Stmt := do
   | k => within ".kind" (fail s!"unknown statement kind \"{k}\"")
 end
 
+/-- A pointer constant (`wPtrConst`). -/
+def decPtrConst (j : Json) : DecM PtrConst := do
+  let w := "a pointer constant"
+  match ← kindOf j w with
+  | "int" => let fs ← fields j w #["kind", "value"]; return .int (← fld fs "value" decInt)
+  | "addr" =>
+    let fs ← fields j w #["kind", "symbol", "offset"]
+    return .addr (← fld fs "symbol" decStr) (← fld fs "offset" decInt)
+  | "labelAddr" =>
+    let fs ← fields j w #["kind", "function", "label"]
+    return .label (← fld fs "function" decStr) (← fld fs "label" decStr)
+  | k => within ".kind" (fail s!"unknown pointer constant kind \"{k}\"")
+
 /-- A typed static initialiser (`wTStaticInit`). -/
 partial def decTStaticInit (j : Json) : DecM StaticInit := do
   let w := "a typed static initialiser"
   match ← kindOf j w with
   | "zero" => let _ ← fields j w #["kind"]; return .zero
-  | "scalar" => let fs ← fields j w #["kind", "e"]; return .scalar (← fld fs "e" decExpr)
+  | "scalar" =>
+    let fs ← fieldsOpt j w #["kind", "e", "value"] #["pointer"]
+    return .scalar (← fld fs "e" decExpr) (← fld fs "value" Ast.JsonCodec.decExpr)
+      (← fldD fs "pointer" none fun p => some <$> decPtrConst p)
   | "string" => let fs ← fields j w #["kind", "units"]; return .string (← fld fs "units" (decArrayOf decNat))
   | "array" =>
     let fs ← fields j w #["kind", "entries"]
@@ -943,11 +977,22 @@ partial def decTStaticInit (j : Json) : DecM StaticInit := do
     return .union (← fld fs "index" decNat) (← fld fs "init" decTStaticInit)
   | k => within ".kind" (fail s!"unknown typed static initialiser kind \"{k}\"")
 
-/-- An optional typed static initialiser: `null` or one. -/
-def decOptTStaticInit (j : Json) : DecM (Option StaticInit) :=
+/-- The initialiser of an object with static storage (`wStaticObjInit`). -/
+def decStaticObjInit (j : Json) : DecM StaticObjInit := do
+  let fs ← fieldsOpt j "an object's initialiser" #["init"] #["freeFloat", "flexCount"]
+  return { init := ← fld fs "init" decTStaticInit,
+           freeFloat := ← fldD fs "freeFloat" none fun p => some <$> decPos p,
+           flexCount := ← fldD fs "flexCount" 0 fun v => do
+             let n ← decNat v
+             if n == 0 then fail "flexCount is omitted when 0"
+             return n }
+
+/-- An optional initialiser of an object with static storage: `null` or
+one. -/
+def decOptTStaticInit (j : Json) : DecM (Option StaticObjInit) :=
   match j with
   | .null => pure none
-  | j => some <$> decTStaticInit j
+  | j => some <$> decStaticObjInit j
 
 def decBody (j : Json) : DecM FunctionBody := do
   let fs ← fieldsOpt j "a function body" #["params", "knr", "body"] #["typeofOperands", "addressTaken"]
@@ -1045,7 +1090,7 @@ def decode (j : Json) : Except DecError Program := do
       let sharedGlobals ← fldD fs "sharedGlobals" #[] (decArrayOf decGlobal)
       -- One initialiser (or `null`) per object, or none at all when no
       -- object has one.
-      let inits (k : String) (n : Nat) : DecM (Array (Option StaticInit)) := do
+      let inits (k : String) (n : Nat) : DecM (Array (Option StaticObjInit)) := do
         let is ← fldD fs k #[] (decArrayOf decOptTStaticInit)
         if is.isEmpty then return Array.replicate n none
         if is.size != n then within s!".{k}" (fail s!"{is.size} initialisers for {n} objects")

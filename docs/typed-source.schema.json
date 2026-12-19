@@ -136,7 +136,7 @@
             "type": "null"
           },
           {
-            "$ref": "#/$defs/typedStaticInit"
+            "$ref": "#/$defs/staticObjInit"
           }
         ]
       },
@@ -150,7 +150,7 @@
             "type": "null"
           },
           {
-            "$ref": "#/$defs/typedStaticInit"
+            "$ref": "#/$defs/staticObjInit"
           }
         ]
       },
@@ -195,7 +195,7 @@
                 "type": "null"
               },
               {
-                "$ref": "#/$defs/typedStaticInit"
+                "$ref": "#/$defs/staticObjInit"
               }
             ]
           }
@@ -8592,11 +8592,18 @@
             },
             "e": {
               "$ref": "#/$defs/expr"
+            },
+            "value": {
+              "$ref": "#/$defs/astExpr"
+            },
+            "pointer": {
+              "$ref": "#/$defs/ptrConst"
             }
           },
           "required": [
             "kind",
-            "e"
+            "e",
+            "value"
           ],
           "additionalProperties": false
         },
@@ -8695,6 +8702,89 @@
           "additionalProperties": false
         }
       ]
+    },
+    "ptrConst": {
+      "description": "TypedSource.PtrConst: the pointer constant an object's bytes hold for a scalar of a static initialiser, as the data item that holds it.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "int"
+            },
+            "value": {
+              "$ref": "#/$defs/int"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "addr"
+            },
+            "symbol": {
+              "type": "string"
+            },
+            "offset": {
+              "$ref": "#/$defs/int"
+            }
+          },
+          "required": [
+            "kind",
+            "symbol",
+            "offset"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "labelAddr"
+            },
+            "function": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "function",
+            "label"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "staticObjInit": {
+      "description": "TypedSource.StaticObjInit: the initialiser of an object with static storage, from which lowering makes its init.",
+      "type": "object",
+      "properties": {
+        "init": {
+          "$ref": "#/$defs/typedStaticInit"
+        },
+        "freeFloat": {
+          "description": "The first floating operation of the typed initialiser whose result C does not determine (docs/INTERP.md, Free floating results); optional, absent when there is none.",
+          "$ref": "#/$defs/pos"
+        },
+        "flexCount": {
+          "description": "The number of elements of the flexible array member that a GNU static initialiser gives (docs/AST.md, Static and thread storage); optional, absent when 0.",
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "init"
+      ],
+      "additionalProperties": false
     },
     "span": {
       "description": "The first and last token of the construct, as indices into the translation unit's tokens.",

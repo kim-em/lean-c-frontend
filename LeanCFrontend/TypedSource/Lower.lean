@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.TypedSource.ToAst
+import LeanCFrontend.TypedSource.StaticData
 import LeanCFrontend.Link
 
 /-!
@@ -29,11 +30,15 @@ structure LowerError where
 /-- The elaborated AST of a typed translation unit. -/
 def lower (t : Program) : Except LowerError Ast.Program :=
   let C : LowerCtx := { composites := t.composites, target := t.target }
+  -- The static initialisers (`StaticObjInit.lower`).
+  let S : StaticCtx := { target := t.target, composites := t.composites, enums := t.enums }
+  let inits (gs : Array Ast.GlobalVar) (is : Array (Option StaticObjInit)) : Array Ast.GlobalVar :=
+    gs.mapIdx fun i g => { g with init := (is[i]?.getD none).map (·.lower S g.type) }
   let p : Ast.Program :=
     { target := t.target.name, composites := t.composites, enums := t.enums,
-      globals := t.globals, functions := t.functions.map (·.toAst C), strings := t.strings,
-      typedefs := t.typedefs, fileAsms := t.fileAsms, builtins := t.builtins,
-      pragmas := t.pragmas, sharedGlobals := t.sharedGlobals,
+      globals := inits t.globals t.globalInits, functions := t.functions.map (·.toAst C),
+      strings := t.strings, typedefs := t.typedefs, fileAsms := t.fileAsms, builtins := t.builtins,
+      pragmas := t.pragmas, sharedGlobals := inits t.sharedGlobals t.sharedGlobalInits,
       sharedFunctions := t.sharedFunctions.map (·.toAst C) }
   -- The atomic types formed while their bases were incomplete get their
   -- layouts (`Link.fixAtomics`).

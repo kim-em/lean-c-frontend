@@ -13,6 +13,7 @@ import LeanCFrontend.Syntax.Cst
 import LeanCFrontend.TypedSource.ToAst
 import LeanCFrontend.TypedSource.Traverse
 import LeanCFrontend.TypedSource.MapIds
+import LeanCFrontend.TypedSource.StaticData
 
 /-!
 # The elaboration monad
@@ -299,9 +300,9 @@ structure State where
   sharedGlobals : Array GlobalVar := #[]
   /-- The typed initialiser of each object of `globals` that has one, by
   index (`TypedSource.Program.globalInits`). -/
-  typedInits : Std.HashMap Nat TypedSource.StaticInit := {}
+  typedInits : Std.HashMap Nat TypedSource.StaticObjInit := {}
   /-- The typed initialisers of `sharedGlobals`, by index. -/
-  sharedTypedInits : Std.HashMap Nat TypedSource.StaticInit := {}
+  sharedTypedInits : Std.HashMap Nat TypedSource.StaticObjInit := {}
   sharedFunctions : Array TypedSource.FunctionDecl := #[]
   /-- The file-scope `asm` statements, in order. -/
   fileAsms : Array Ast.FileAsm := #[]
@@ -675,7 +676,7 @@ def State.keepSourceOnly (s0 s1 : State) (r : AExpr) : AExpr × TypedSource.Sour
   let so : TypedSource.SourceOnly :=
     { composites := mapFrom so.composites old.composites.size m.composite, enums := so.enums,
       strings := so.strings, globals := mapFrom so.globals old.globals.size m.globalVar,
-      globalInits := mapFrom so.globalInits old.globalInits.size (·.map m.staticInit),
+      globalInits := mapFrom so.globalInits old.globalInits.size (·.map m.staticObjInit),
       functions := mapFrom so.functions old.functions.size m.functionDecl,
       locals := mapFrom so.locals old.locals.size m.localVar }
   let so : TypedSource.SourceOnly :=
@@ -684,7 +685,7 @@ def State.keepSourceOnly (s0 s1 : State) (r : AExpr) : AExpr × TypedSource.Sour
       strings := so.strings ++ s1.strings.extract s0.strings.size s1.strings.size,
       globals := so.globals ++ (s1.globals.extract s0.globals.size s1.globals.size).map m.globalVar,
       globalInits := so.globalInits ++ (Array.range' s0.globals.size (s1.globals.size - s0.globals.size)).map
-        fun i => (s1.typedInits[i]?).map m.staticInit,
+        fun i => (s1.typedInits[i]?).map m.staticObjInit,
       functions := so.functions ++ (s1.functions.extract s0.functions.size s1.functions.size).map m.functionDecl,
       -- (With the addresses taken: all inside `r`, which declares them.)
       locals := so.locals ++ ls.map fun v =>
@@ -1034,37 +1035,13 @@ def newEnum (e : EnumInfo) : ElabM EnumId := do
 
 /-- Size and alignment of a complete object type, or `none` for incomplete
 and function types. -/
-partial def typeLayout (s : State) : CType → Option ScalarLayout
-  | .void => none
-  | .int k => some (s.target.intLayout k)
-  | .enum id =>
-    match s.enums[id]? with
-    | some e => if e.complete then some (s.target.intLayout e.compatible) else none
-    | none => none
-  | .float k => some (s.target.floatLayout k)
-  | .complex k => some (s.target.complexLayout k)
-  | .pointer _ | .nullptr => some s.target.pointer
-  -- An element type's alignment includes that of an aligned typedef
-  -- (`Quals.align`); the size is a multiple of it (`checkArrayElement`).
-  -- That is, over a chain of arrays of fixed length, the product of the
-  -- lengths times the size of the type below them, and the largest of
-  -- the alignments; through the memo of the array types formed
-  -- (`State.chains`), which has them in constant time, not in time
-  -- proportional to the chain (issue #239).
-  | c@(.array _ (.fixed _)) =>
-    let i := TypeMemo.chainOf s.chains c
-    (typeLayout s i.leaf).map fun l => ⟨i.mult * l.size, max l.align i.align⟩
-  -- A variable length array has no constant size (`vmTypeAlign?`).
-  | .array _ _ => none
-  | .function _ => none
-  | .composite id =>
-    match s.composites[id]? with
-    | some c => if c.complete then some ⟨c.size, c.align⟩ else none
-    | none => none
-  -- An atomic type formed while its base was incomplete has the base's
-  -- layout (`makeAtomic`).
-  | .atomic b 0 0 => typeLayout s b
-  | .atomic _ size align => some ⟨size, align⟩
+def typeLayout (s : State) (t : CType) : Option ScalarLayout :=
+  TypedSource.layoutWith s.target s.enums s.composites s.chains t
+
+/-- The layout facts of the program typed so far, for the static
+initialisers (`TypedSource.StaticCtx`). -/
+def State.staticCtx (s : State) : TypedSource.StaticCtx :=
+  { target := s.target, composites := s.composites, enums := s.enums, chains := s.chains }
 
 /-! ## Variably modified types -/
 

@@ -277,6 +277,19 @@ def staticInits : TestCase := onJson "static initialisers are kept typed, as wri
       else if !has "sizeofExpr" then some "no sizeofExpr in z's initialiser"
       else if !(inner.any fun o => field o "kind" == some (.str "conv") && field o "fromCast" == some (.bool true))
         then some "no cast in z's initialiser"
+      -- The value typing folded, from which lowering makes the object's
+      -- initialiser, which the tree's objects do not have.
+      else if !(inner.any fun o => field o "kind" == some (.str "scalar") &&
+          (match field o "value" with
+           | some (.obj v) => field v "kind" == some (.str "intConst")
+           | _ => false)) then some "no folded value in z's initialiser"
+      else if (match field fs "globals" with
+          | some (.arr gs) => gs.any fun g => match g with
+            | .obj g => match field g "init" with
+              | some .null | none => false
+              | some _ => true
+            | _ => false
+          | _ => true : Bool) then some "an object of the tree has an evaluated initialiser"
       else match typeSource env staticInitSrc with
         | .ok t => match TypedSource.JsonCodec.roundTrip t.program with
           | .ok _ => none

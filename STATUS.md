@@ -1542,6 +1542,23 @@ requirement `hardwarefloat`).
   a mismatch is `internal.locals`, a frontend bug), which the elaborator
   suite runs over the corpus and a unit test over each kind of code typing
   drops. Elaboration does not run it otherwise.
+- **Typed source tree: static initialisers are lowered** (milestone 18;
+  in place, from the commit that adds `StaticObjInit`; the AST is
+  unchanged; docs/AST.md, *The typed source tree*). The tree's objects
+  with static storage no longer have their evaluated initialiser
+  (`Ast.GlobalVar.init` is `none` in the tree): lowering makes each
+  object's `Ast.GlobalInit` from its typed initialiser
+  (`TypedSource/StaticData.lean`, `StaticObjInit.lower`: the dense
+  `typed` form and the bytes, `flat`, with the program's layout facts,
+  `StaticCtx`). `Program.globalInits`, `sharedGlobalInits` and
+  `SourceOnly.globalInits` hold a `TypedSource.StaticObjInit` (`init`,
+  `freeFloat`, `flexCount`; in the JSON, an object with those members)
+  instead of a `StaticInit`, and a `StaticInit.scalar` has, besides the
+  expression as written, the value typing folded it to (`value`, an AST
+  expression) and the pointer constant the bytes hold (`pointer`,
+  `TypedSource.PtrConst`, optional in the JSON). A block-scope `static`
+  object without an initialiser has the initialiser `zero`. Typing
+  still folds each scalar, once, and reports what folding finds.
 - **Initialisation steps are in initialiser-list order** (#166; a change
   of meaning in place in version 1, from the commit that fixes #166; no
   new constructor or member). The steps of a `Stmt.init` and of a

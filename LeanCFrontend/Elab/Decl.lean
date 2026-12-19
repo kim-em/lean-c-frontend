@@ -70,23 +70,23 @@ weak one (`extern int g; _Bool b = (_Bool)&g; extern int g
 __attribute__((weak));`): GCC folded it to 1 where the initialiser was, but
 the program, whose declarations are merged, says the address may be null.
 It is kept as that value, an integer constant (`staticScalar`). -/
-partial def foldWeakInit (st : State) : Ast.StaticInit → Ast.StaticInit
-  | .scalar e => match e.node with
-    | .conv .toBool x _ _ => match ptrConst st (.ofAst x) with
+partial def foldWeakInit (st : State) : TypedSource.StaticInit → TypedSource.StaticInit
+  | .scalar x e p => match e.node with
+    | .conv .toBool y _ _ => match ptrConst st (.ofAst y) with
       | some (.addr sym _) =>
-        if weakUndefined st sym then .scalar (.mk (.intConst 1) e.ty .rvalue e.loc) else .scalar e
-      | _ => .scalar e
-    | _ => .scalar e
-  | .array xs => .array (xs.map (foldWeakInit st))
+        if weakUndefined st sym then .scalar x (.mk (.intConst 1) e.ty .rvalue e.loc) none else .scalar x e p
+      | _ => .scalar x e p
+    | _ => .scalar x e p
+  | .array xs => .array (xs.map fun (lo, hi, y) => (lo, hi, foldWeakInit st y))
   | .struct xs => .struct (xs.map (foldWeakInit st))
-  | .union i x => .union i (foldWeakInit st x)
+  | .union i y => .union i (foldWeakInit st y)
   | si => si
 
 def foldWeakTruths : ElabM Unit := do
   let st : State ← get
-  let globals := st.globals.map fun (g : Ast.GlobalVar) =>
-    { g with init := g.init.map fun (gi : Ast.GlobalInit) => { gi with typed := foldWeakInit st gi.typed } }
-  set { st with globals }
+  let typedInits := st.typedInits.map fun _ (oi : TypedSource.StaticObjInit) =>
+    { oi with init := foldWeakInit st oi.init }
+  set { st with typedInits }
 
 /-- Final steps at the end of a translation unit: tentative definitions
 (6.9.2p2), the final alignment of each object, the kind of definition each

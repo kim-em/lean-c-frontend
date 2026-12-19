@@ -1,0 +1,353 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import LeanCFrontend.TypedSource.Basic
+import LeanCFrontend.Ast.TypeMemo
+
+/-!
+# Lowering static initialisers
+
+An object with static storage keeps its initialiser in the typed source
+tree as written (`StaticInit`, in `Program.globalInits`), each scalar with
+the value typing folded it to. Lowering makes its `Ast.GlobalInit` from it
+(`StaticObjInit.lower`): the initialiser of every element and member
+(`StaticInit.dense`) and the object's bytes (`StaticInit.flatten`), from
+the layout facts of the program (`StaticCtx`). It evaluates nothing: the
+values, and the pointer constants the bytes hold, are typing's. Typing uses
+the same functions for the values of `constexpr` objects, which it reads.
+-/
+
+namespace LeanCFrontend.TypedSource
+
+open Ast (CType QualType Composite EnumInfo DataItem)
+
+/-- What lowering a static initialiser reads: the target and the tables of
+the program (typing's own while it types, `Elab.State.staticCtx`). -/
+structure StaticCtx where
+  target : Target
+  composites : Array Composite
+  enums : Array EnumInfo
+  /-- A memo of the array types (`TypeMemo.ChainMemo`), which only makes
+  `layout` faster. -/
+  chains : Squash Ast.TypeMemo.ChainMemo := Squash.mk .empty
+
+/-- Size and alignment of a complete object type, or `none` for incomplete
+and function types, with the target `T`, the enumerations, the composites
+and the memo of array types `chains` (which only makes it faster):
+`StaticCtx.layout`, and `Elab.typeLayout` while typing. -/
+partial def layoutWith (T : Target) (enums : Array EnumInfo) (composites : Array Composite)
+    (chains : Squash Ast.TypeMemo.ChainMemo) : CType → Option ScalarLayout
+  | .void => none
+  | .int k => some (T.intLayout k)
+  | .enum id =>
+    match enums[id]? with
+    | some e => if e.complete then some (T.intLayout e.compatible) else none
+    | none => none
+  | .float k => some (T.floatLayout k)
+  | .complex k => some (T.complexLayout k)
+  | .pointer _ | .nullptr => some T.pointer
+  -- An element type's alignment includes that of an aligned typedef
+  -- (`Quals.align`); the size is a multiple of it (`checkArrayElement`).
+  -- That is, over a chain of arrays of fixed length, the product of the
+  -- lengths times the size of the type below them, and the largest of
+  -- the alignments; through the memo of the array types formed
+  -- (`Elab.State.chains`), which has them in constant time, not in time
+  -- proportional to the chain (issue #239).
+  | c@(.array _ (.fixed _)) =>
+    let i := Ast.TypeMemo.chainOf chains c
+    (layoutWith T enums composites chains i.leaf).map fun l => ⟨i.mult * l.size, max l.align i.align⟩
+  -- A variable length array has no constant size (`vmTypeAlign?`).
+  | .array _ _ => none
+  | .function _ => none
+  | .composite id =>
+    match composites[id]? with
+    | some c => if c.complete then some ⟨c.size, c.align⟩ else none
+    | none => none
+  -- An atomic type formed while its base was incomplete has the base's
+  -- layout (`makeAtomic`).
+  | .atomic b 0 0 => layoutWith T enums composites chains b
+  | .atomic _ size align => some ⟨size, align⟩
+
+/-- `layoutWith` of the context's facts. -/
+@[inline] def StaticCtx.layout (s : StaticCtx) (t : CType) : Option ScalarLayout :=
+  layoutWith s.target s.enums s.composites s.chains t
+
+/-- The element type and length of an array of fixed length. -/
+def arrayElem (t : QualType) : Option (QualType × Nat) :=
+  match t.ty.nonAtomic with
+  | .array e (.fixed n) => some (e, n)
+  | _ => none
+
+/-- The structure with a flexible array member `E m[]` (C11 6.7.2.1p18)
+that `t` is: its composite, the member's index and `E`. -/
+def flexibleMember? (composites : Array Composite) (t : QualType) : Option (Nat × Nat × QualType) :=
+  match t.ty with
+  | .composite c =>
+    match composites[c]? with
+    | some C =>
+      if C.isUnion || !C.complete || !C.hasFlexibleArray || C.members.isEmpty then none
+      else
+        let i := C.members.size - 1
+        let m := C.members[i]!
+        match m.bitField, m.type.ty with
+        | none, .array e .incomplete => some (c, i, e)
+        | _, _ => none
+    | none => none
+  | _ => none
+
+/-- The composites with the flexible array member of the structure `t`
+given `n` elements (`flexibleMember?`), as the initialiser of an object of
+type `t` that gives them sees it (GCC's static initialisation of a flexible
+array member, #214). -/
+def withFlexCount (composites : Array Composite) (t : QualType) (n : Nat) : Array Composite :=
+  match flexibleMember? composites t with
+  | some (c, i, e) =>
+    composites.modify c fun C => { C with members := C.members.modify i fun m =>
+      { m with type := .mk (.array e (.fixed n)) m.type.quals m.type.written } }
+  | none => composites
+
+/-- The initialiser of every element and member of an object of type `t`
+(`Ast.StaticInit`): each array with every element, a character array's
+code units as far as it has room for them (the terminating null is stored
+only if there is room, 6.7.9p14), and each scalar its value. -/
+partial def StaticInit.dense (s : StaticCtx) (t : QualType) : StaticInit → Ast.StaticInit
+  | .zero => .zero
+  | .scalar _ v _ => .scalar v
+  | .string units =>
+    match arrayElem t with
+    | some (_, n) => .string (units.extract 0 n)
+    | none => .string units
+  | .array entries =>
+    match arrayElem t with
+    | some (et, n) => Id.run do
+      if entries.isEmpty then return .zero
+      let mut out := Array.replicate n Ast.StaticInit.zero
+      for (lo, hi, sub) in entries do
+        let si := sub.dense s et
+        for k in [lo:hi + 1] do out := out.set! k si
+      return .array out
+    | none => .zero
+  | .struct members =>
+    match t.ty.nonAtomic with
+    | .composite c =>
+      let ms := (s.composites[c]?.map (·.members)).getD #[]
+      .struct ((members.zip ms).map fun (m, mem) => m.dense s mem.type)
+    | _ => .zero
+  | .union idx v =>
+    match t.ty.nonAtomic with
+    | .composite c =>
+      match s.composites[c]?.bind (·.members[idx]?) with
+      | some mem => .union idx (v.dense s mem.type)
+      | none => .zero
+    | _ => .zero
+
+/-- `f` over the value and pointer constant of each scalar of `si`, in
+order. -/
+partial def StaticInit.foldScalars {α} (f : α → Ast.Expr → Option PtrConst → α) (acc : α) : StaticInit → α
+  | .scalar _ v p => f acc v p
+  | .array es => es.foldl (fun a (_, _, x) => x.foldScalars f a) acc
+  | .struct es => es.foldl (fun a x => x.foldScalars f a) acc
+  | .union _ v => v.foldScalars f acc
+  | _ => acc
+
+/-- The functions, by symbol, whose labels the values of `si` take the
+address of, onto `acc`, each once (`Ast.StaticInit.labelFunctions` of its
+`dense` form). -/
+partial def StaticInit.labelFunctions (acc : Array String) : StaticInit → Array String
+  | .scalar _ v _ => Ast.StaticInit.labelFunctions acc (.scalar v)
+  | .array es => es.foldl (fun a (_, _, x) => x.labelFunctions a) acc
+  | .struct es => es.foldl (fun a x => x.labelFunctions a) acc
+  | .union _ v => v.labelFunctions acc
+  | _ => acc
+
+/-! ## Flattening -/
+
+/-- A piece of static data at a byte offset. -/
+inductive Piece where
+  | int (width : Nat) (value : Nat)
+  | f32 (bits : BitVec 32)
+  | f64 (bits : BitVec 64)
+  | f80 (bits : BitVec 80)
+  | f128 (bits : BitVec 128)
+  | addr (symbol : String) (offset : Int)
+  | label (fn label : String)
+  deriving Inhabited
+
+structure FlatState where
+  pieces : Array (Nat × Piece) := #[]
+  /-- Bytes of bit-field storage units, by offset. -/
+  bitBytes : Std.HashMap Nat Nat := {}
+
+/-- The unsigned representation of `v` in `w` bits. -/
+def toBits (w : Nat) (v : Int) : Nat := (v % ((2 ^ w : Nat) : Int)).toNat
+
+/-- The truth of a pointer constant converted to `_Bool` (the address of
+an object or a label is not null: typing refuses one that may be, and
+gives the value of one that a later declaration makes an undefined weak
+symbol, `Elab.foldWeakInit`). -/
+def PtrConst.truth : PtrConst → Nat
+  | .int v => if v == 0 then 0 else 1
+  | .addr .. | .label .. => 1
+
+/-- The value of a scalar `v` (with its pointer constant `p`) stored in a
+bit-field: an integer constant, or the truth of a pointer converted to
+`_Bool`. -/
+def bitFieldValue (v : Ast.Expr) (p : Option PtrConst) : Option Int :=
+  match v.node with
+  | .intConst x => some x
+  | .conv .toBool .. => p.map (·.truth)
+  | _ => none
+
+partial def flattenInto (s : StaticCtx) (t : QualType) (off : Nat) (si : StaticInit)
+    (st : FlatState) : FlatState :=
+  match si with
+  | .zero => st
+  | .scalar _ v p =>
+    let size := ((s.layout t.ty.nonAtomic).map (·.size)).getD 0
+    let push (p : Piece) := { st with pieces := st.pieces.push (off, p) }
+    -- An integer wider than 8 bytes (`__int128`) is stored as 8-byte
+    -- items, least significant first, as `DataItem.int` has at most 8.
+    let pushInt (bits : Nat) : FlatState := Id.run do
+      if size ≤ 8 then return push (.int size bits)
+      let mut st := st
+      for i in [0:(size + 7) / 8] do
+        st := { st with pieces := st.pieces.push (off + 8 * i, .int 8 (bits / 2 ^ (64 * i) % 2 ^ 64)) }
+      return st
+    match v.node, t.ty.nonAtomic with
+    | .intConst v, _ => pushInt (toBits (8 * size) v)
+    | .floatConst (.binary32 b), .float _ => push (.f32 b)
+    | .floatConst (.binary64 b), .float _ => push (.f64 b)
+    | .floatConst (.x87Extended b), .float _ => push (.f80 b)
+    | .floatConst (.binary128 b), .float _ => push (.f128 b)
+    | .complexConst (.binary32 re) (.binary32 im), .complex _ =>
+      let st := push (.f32 re)
+      { st with pieces := st.pieces.push (off + 4, .f32 im) }
+    | .complexConst (.binary64 re) (.binary64 im), .complex _ =>
+      let st := push (.f64 re)
+      { st with pieces := st.pieces.push (off + 8, .f64 im) }
+    | _, _ =>
+      match v.node, p with
+      | .conv .toBool .., some p => pushInt p.truth
+      | .conv .toBool .., none => st
+      | _, some (.int x) => pushInt (toBits (8 * size) x)
+      | _, some (.addr sym o) => push (.addr sym o)
+      | _, some (.label f l) => push (.label f l)
+      | _, none => st
+  | .string units =>
+    match arrayElem t with
+    | some (et, n) =>
+      let es := ((s.layout et.ty).map (·.size)).getD 1
+      Id.run do
+        let mut st := st
+        for h : i in [0:min n units.size] do
+          st := { st with pieces := st.pieces.push (off + i * es, .int es (toBits (8 * es) units[i]!)) }
+        return st
+    | none => st
+  | .array entries =>
+    match arrayElem t with
+    | some (et, _) =>
+      let es := ((s.layout et.ty).map (·.size)).getD 0
+      Id.run do
+        let mut st := st
+        for (lo, hi, sub) in entries do
+          for i in [lo:hi + 1] do
+            st := flattenInto s et (off + i * es) sub st
+        return st
+    | none => st
+  | .struct members =>
+    match t.ty.nonAtomic with
+    | .composite c =>
+      let ms := (s.composites[c]?.map (·.members)).getD #[]
+      Id.run do
+        let mut st := st
+        for h : i in [0:min ms.size members.size] do
+          let m := ms[i]!
+          match m.bitField, members[i]! with
+          | some bf, .scalar _ v p =>
+            if let some x := bitFieldValue v p then
+              st := writeBits st (off + bf.unitOffset) bf.bitPos bf.width (toBits bf.width x)
+          | some _, _ => pure ()
+          | none, mi => st := flattenInto s m.type (off + m.offset) mi st
+        return st
+    | _ => st
+  | .union idx v =>
+    match t.ty.nonAtomic with
+    | .composite c =>
+      match s.composites[c]?.bind (·.members[idx]?) with
+      | some m =>
+        match m.bitField, v with
+        | some bf, .scalar _ x p =>
+          match bitFieldValue x p with
+          | some y => writeBits st (off + bf.unitOffset) bf.bitPos bf.width (toBits bf.width y)
+          | none => st
+        | _, _ => flattenInto s m.type (off + m.offset) v st
+      | none => st
+    | _ => st
+where
+  /-- Or `value` (of `width` bits) into the bytes from `base`, at bit
+  `pos`, little-endian. -/
+  writeBits (st : FlatState) (base pos width value : Nat) : FlatState := Id.run do
+    let mut st := st
+    for i in [0:width] do
+      if value / 2 ^ i % 2 == 1 then
+        let bit := pos + i
+        let b := base + bit / 8
+        let old := st.bitBytes.getD b 0
+        st := { st with bitBytes := st.bitBytes.insert b (old ||| (2 ^ (bit % 8))) }
+    return st
+
+/-- Append a zero run, merging it with a preceding one. -/
+def pushZeros (out : Array DataItem) (n : Nat) : Array DataItem :=
+  if n == 0 then out
+  else match out.back? with
+    | some (.zeros m) => out.pop.push (.zeros (m + n))
+    | _ => out.push (.zeros n)
+
+/-- The bytes of an object of type `t` and `size` bytes with the static
+initialiser `si` (`Ast.GlobalInit.flat`): items in offset order covering
+the object exactly, padding as zeros, adjacent zero runs merged. -/
+def StaticInit.flatten (s : StaticCtx) (t : QualType) (size : Nat) (si : StaticInit) : Array DataItem := Id.run do
+  let st := flattenInto s t 0 si {}
+  let mut pieces := st.pieces
+  for (b, v) in st.bitBytes.toList do
+    pieces := pieces.push (b, .int 1 v)
+  let sorted := pieces.qsort (fun a b => a.1 < b.1)
+  let mut out : Array DataItem := #[]
+  let mut pos := 0
+  for (o, p) in sorted do
+    if o < pos then continue
+    out := pushZeros out (o - pos)
+    let (item, w) : DataItem × Nat := match p with
+      | .int w v => (if v == 0 then .zeros w else .int w v, w)
+      | .f32 b => (if b == 0 then .zeros 4 else .float32 b, 4)
+      | .f64 b => (if b == 0 then .zeros 8 else .float64 b, 8)
+      -- The x87 pattern's 10 bytes and the 6 of padding.
+      | .f80 b => (if b == 0 then .zeros 16 else .float80 b, 16)
+      | .f128 b => (if b == 0 then .zeros 16 else .float128 b, 16)
+      | .addr sym off => (.addr sym off, s.target.pointer.size)
+      | .label f l => (.labelAddr f l, s.target.pointer.size)
+    out := match item with
+      | .zeros n => pushZeros out n
+      | it => out.push it
+    pos := o + w
+  if pos < size then out := pushZeros out (size - pos)
+  return out
+
+/-- The `Ast.GlobalInit` of an object of type `t` with the initialiser
+`oi`: as the initialiser lays it out, with a flexible array member of
+`oi.flexCount` elements, whose extent is `sizeof` the structure plus
+theirs (`Ast.GlobalInit.flexCount`). -/
+def StaticObjInit.lower (s : StaticCtx) (t : QualType) (oi : StaticObjInit) : Ast.GlobalInit :=
+  let size := ((s.layout t.ty).map (·.size)).getD 0
+  let n := oi.flexCount
+  let (s, size) := if n == 0 then (s, size) else
+    match flexibleMember? s.composites t with
+    | some (_, _, e) =>
+      ({ s with composites := withFlexCount s.composites t n },
+        size + n * ((s.layout e.ty).map (·.size)).getD 0)
+    | none => (s, size)
+  { typed := oi.init.dense s t, flat := oi.init.flatten s t size, freeFloat := oi.freeFloat,
+    flexCount := n }
+
+end LeanCFrontend.TypedSource
