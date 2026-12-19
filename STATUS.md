@@ -562,7 +562,8 @@ Not yet complete, and what remains for each:
 - A stopgap profile class for #344 and #347, `--reject=nested-tag-body`
   (`ProfileFeature.nestedTagBody`, also in `--reject=all`): a tag body in
   the operands of `sizeof`, `_Alignof`, `typeof` and `_Generic`, cast and
-  compound-literal type names, `__builtin_` arguments, array bounds and
+  compound-literal type names, the arguments of `__builtin_constant_p`
+  and the other builtins that do not evaluate them, array bounds and
   attribute arguments, or after an attribute or `_Alignas` whose arguments
   are not only literals, is `profile.nested-tag-body`. It is a scan of the
   syntax tree (`Syntax.ExternalDecl.nestedTagBodies`); without the profile

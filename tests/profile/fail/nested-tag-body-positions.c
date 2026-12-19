@@ -1,7 +1,8 @@
-/* expect: profile.nested-tag-body at 8:13 count 13 */
+/* expect: profile.nested-tag-body at 9:13 count 13 also=stmt-expr */
 /* Every other nested position: a cast, a compound literal, _Alignof, typeof
    of a type, an attribute argument, _Alignas, __builtin_va_arg,
-   __builtin_offsetof, __builtin_types_compatible_p, a builtin's argument,
+   __builtin_offsetof, __builtin_types_compatible_p, the argument of a
+   builtin that does not evaluate it (here in a statement expression),
    an array bound in a declaration and a body inside one; _Alignas and
    attributes with literal arguments alone (aligned(16)) are accepted. */
 int f(void *p, __builtin_va_list ap) {
@@ -14,7 +15,7 @@ int f(void *p, __builtin_va_list ap) {
   int h = __builtin_va_arg(ap, struct { int x; }).x;
   int i = __builtin_offsetof(struct { int x; int y; }, y);
   int j = __builtin_types_compatible_p(struct { int x; }, int);
-  int k = __builtin_expect(sizeof(union { int x; }) == 4, 1);
+  int k = __builtin_constant_p(({ union { int x; } u = {1}; u.x; }));
   char l[sizeof(struct { char c[3]; })];
   int m = sizeof(struct { enum { M = 1 } e; });
   return a + b + c + d.x + e + g.x + h + i + j + k + (int)sizeof l + m + M;

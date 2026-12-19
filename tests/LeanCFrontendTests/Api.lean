@@ -410,6 +410,9 @@ def profileCases : List TestCase :=
       "int a[sizeof(struct S { int x; })];",
     elabOk "tag bodies in declarations under nested-tag-body" (env [.nestedTagBody])
       "__attribute__((aligned(16))) struct S { enum { A } e; } s; int n = sizeof(struct S);",
+    elabOk "a tag body in the argument of __builtin_expect under nested-tag-body"
+      (env [.nestedTagBody])
+      "int f(void) { return __builtin_expect(({ struct R { int x; } r = {1}; r.x; }), 1); }",
     { name := "one nested-tag-body error in a system header", run := pure <|
         let e := { envWith [("/sys/h.h", "int a = sizeof(struct A { int x; });\n" ++
             "int b = _Generic(0, default: sizeof(enum { B }));\n")] with

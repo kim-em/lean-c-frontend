@@ -25,6 +25,7 @@
 # static-ptr-fold 08c5f5b7: new files for #332, #333, #334
 # lean-c-frontend#345: #line file-name escapes (snapshot of line-escapes-345)
 # nested-tag-stopgap 3aadccf9: the nested-tag-body profile tests (outputs without the profile identical to main d8177860's)
+# nested-tag-stopgap: tests/profile/fail/nested-tag-body-positions.c changed (a __builtin_constant_p argument); its output is main d8177860's
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 65c8d7b6533e90406885723f346ce41f1f5c9797044d6806b2b8f06215b0b418
@@ -1709,7 +1710,7 @@ tests/profile/fail/nested-tag-body-generic-default.c b5c1e4e0ef841e2e069166bdb98
 tests/profile/fail/nested-tag-body-generic-offsetof.c 73333089698dd69a9983c12d0a17049f7d5b299086933097a9b2a086c7da4a3c host
 tests/profile/fail/nested-tag-body-generic-type.c fc6751cd2c1e36ab1ecbd0f6e90b956c89c5109788b428219ddec7b43cb58ef8
 tests/profile/fail/nested-tag-body-init-length.c 0accca88bbaf8f6eeddba3fa3087e7618fb73b4eb4853c5e4efd3d757f0013fc
-tests/profile/fail/nested-tag-body-positions.c b1ae596a3d97c0c316e06f13b8968d8713e6525540cf1b5b9bb96b5d50cbcb8a
+tests/profile/fail/nested-tag-body-positions.c 6535df196f806d18a15da748a2bcd71d2a1477793863b8ba5a36e01a86dba9df
 tests/profile/fail/nested-tag-body-typeof-compound-literal.c c0a4ee13c6826ad02f78ad16093e3e24fce6712e57cf4383691f6b5e04a82bc1
 tests/profile/fail/nonscalar-cast-to-union.c f5019d06675640696b74ad3455cebe390d950c325208741e493246f65c87a109
 tests/profile/fail/nonscalar-cast-union.c 59af77f18b9bdc09c3cd042260d2347955d1c612d9196aef5389c83f7660517b

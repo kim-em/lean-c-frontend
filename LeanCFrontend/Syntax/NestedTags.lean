@@ -19,10 +19,10 @@ order. A body is *nested* when it is anywhere inside
   operand of `_Alignas`;
 * a `_Generic` selection (its controlling expression, its association type
   names and its association expressions);
-* the arguments of a call of a `__builtin_` function (`__builtin_constant_p`,
-  `__builtin_choose_expr`, `__builtin_object_size`, ...) and the operands of
-  `__builtin_va_arg`, `__builtin_offsetof` and
-  `__builtin_types_compatible_p`;
+* the arguments of the builtins whose arguments are not evaluated
+  (`unevaluatedBuiltins`: `__builtin_constant_p`, `__builtin_choose_expr`,
+  `__builtin_object_size`, ...) and the operands of `__builtin_va_arg`,
+  `__builtin_offsetof` and `__builtin_types_compatible_p`;
 * an array declarator's bound;
 * an attribute's arguments;
 
@@ -58,6 +58,14 @@ def attrHasNamedArgs : Attribute → Bool
     -- An unknown C23 attribute's tokens, which the elaborator ignores.
     | .tokens _ => false
 
+/-- The builtins whose arguments are not evaluated (or only typed), so
+that they are elaborated apart from the program (`typedOnly`, #344) or
+not at all. -/
+def unevaluatedBuiltins : List String :=
+  ["__builtin_constant_p", "__builtin_choose_expr", "__builtin_object_size",
+   "__builtin_dynamic_object_size", "__builtin_classify_type", "__builtin_add_overflow_p",
+   "__builtin_sub_overflow_p", "__builtin_mul_overflow_p"]
+
 mutual
 
 partial def cExpr (n : Bool) (acc : Acc) (e : Expr) : Acc :=
@@ -74,7 +82,7 @@ partial def cExpr (n : Bool) (acc : Acc) (e : Expr) : Acc :=
   | .index _ a i => cExpr n (cExpr n acc a) i
   | .call _ f as =>
     let b := match f.unparen with
-      | .ident _ name => name.startsWith "__builtin_"
+      | .ident _ name => unevaluatedBuiltins.contains name
       | _ => false
     as.foldl (cExpr (n || b)) (cExpr n acc f)
   | .compoundLit _ t is => is.foldl (cInitItem n) (cTypeName true acc t)
