@@ -3116,6 +3116,12 @@ partial def shareRangeValue (v : ITree) : StateT (Std.HashMap Nat TypedSource.Lo
   match v with
   | .expr e _ key =>
     if !hasSideEffects e && !readsObject e then return v
+    -- A read of an inner range's temporary (`[0 ... 1] = { [0 ... 1] = x }`)
+    -- is already evaluated once: as the initialiser as written keeps it
+    -- (`rangeWritten`, which leaves an `Init.rangeValue` as it is).
+    if let .conv .lvalue x _ _ := e.node then
+      if let .var (.local n) := x.node then
+        if ((← getFn).map (·.rangeTemps.contains n)).getD false then return v
     let name ← freshName "__range"
     let ty := e.ty.unqual
     let align := ((← layoutOf? ty.ty).map (·.align)).getD 1

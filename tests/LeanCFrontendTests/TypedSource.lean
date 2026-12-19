@@ -993,7 +993,9 @@ def dropSites : List String :=
     "int g(int); int f(void) { int b[6] = { [0 ... 5] = g((int){1}), [1] = 7, [3] = 8 }; return b[0]; }",
     "int f(void) { _Atomic int x = 0; x += (int){1}; return x; }",
     "int f(int n) { int b[n]; int (*p)[n] = &b; return ({ int k = 1; (int (*)[n]) p; }) == p; }",
-    "int f(void) { enum { A = sizeof ({ int z; z; }) }; return A; }" ]
+    "int f(void) { enum { A = sizeof ({ int z; z; }) }; return A; }",
+    -- A GNU range whose value holds one (Codex review of 30fab01b, 2).
+    "int x; int f(void) { int a[2][3] = { [0 ... 1] = { [2] = 0, [0 ... 1] = x, [2] = 1 } }; return a[1][1]; }" ]
 
 /-- Typing declares every automatic object it makes, at each drop site
 (`Options.checkLocals`, `TypedSource.checkDecls`), and the check finds an
