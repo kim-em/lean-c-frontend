@@ -14,3 +14,5 @@ int f(void *p) {
   a[0] = ((struct S *)p)->x + l.y;
   return a[0] + (int)sizeof(struct T) + _Alignof(struct U) + N + B;
 }
+/* Named tags in _Generic association type names (c-testsuite 00219). */
+int gen(struct T x) { return _Generic(x, struct T: 1, struct U: 2, default: 0); }

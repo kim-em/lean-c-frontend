@@ -566,8 +566,9 @@ Not yet complete, and what remains for each:
   and the other builtins that do not evaluate them, array bounds and
   attribute arguments, or after an attribute or `_Alignas` whose arguments
   are not only literals, is `profile.nested-tag-body`. It is a scan of the
-  syntax tree (`Syntax.ExternalDecl.stopgapUses`); in `_Generic` and those
-  builtins' arguments a named tag reference is rejected too. A sibling
+  syntax tree (`Syntax.ExternalDecl.stopgapUses`); in `_Generic` association
+  expressions and those builtins' arguments a named tag reference is
+  rejected too. A sibling
   class, `--reject=array-self-init` (`ProfileFeature.arraySelfInit`),
   rejects an array of inferred length whose initialiser names it
   (`static char a[] = { [sizeof a[0]] = 1 };`). Without the profile

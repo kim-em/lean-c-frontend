@@ -31,8 +31,8 @@ order. A body is *nested* when it is anywhere inside
 or in a declaration's specifiers after an attribute or `_Alignas` whose
 arguments are not only literals (`typedef __attribute__((aligned(N))) enum
 { N = 16 } T;`). Everything inside a nested position is nested, statement
-expressions included. In a `_Generic` selection and the arguments of those
-builtins, whose declarations the elaborator rolls back, a named tag
+expressions included. In a `_Generic` association's expression and the
+arguments of those builtins, whose declarations the elaborator rolls back, a named tag
 reference without a body (`struct S *`) is rejected too: it declares the
 tag when none is visible (C11 6.7.2.3p8).
 
@@ -51,8 +51,8 @@ namespace NestedTags
 abbrev Acc := Array (SrcPos × ProfileFeature)
 
 /-- Where the walk is: in a nested position (`nested`), and in one whose
-declarations the elaborator rolls back (`rollback`: a `_Generic` selection,
-the argument of an `unevaluatedBuiltins` call). -/
+declarations the elaborator rolls back (`rollback`: a `_Generic`
+association's expression, the argument of an `unevaluatedBuiltins` call). -/
 structure Ctx where
   nested : Bool := false
   rollback : Bool := false
@@ -125,7 +125,7 @@ partial def cExpr (n : Ctx) (acc : Acc) (e : Expr) : Acc :=
   | .sizeofExpr _ e | .alignofExpr _ e => cExpr n.nest acc e
   | .generic _ c as =>
     as.foldl (fun acc (.mk _ t e) =>
-      cExpr n.roll (match t with | some t => cTypeName n.roll acc t | none => acc) e) (cExpr n.roll acc c)
+      cExpr n.roll (match t with | some t => cTypeName n.nest acc t | none => acc) e) (cExpr n.nest acc c)
   | .stmtExpr _ b => cStmt n acc b
   | .index _ a i => cExpr n (cExpr n acc a) i
   | .call _ f as =>
