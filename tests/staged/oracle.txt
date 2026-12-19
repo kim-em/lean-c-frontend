@@ -11,6 +11,8 @@
 # #312: new tests (memory asm operands of register objects, rejected), branch fix-312 binary
 # lean-cfront at 3b111a2a (staged-18h): fixtures for addresses in bit-fields and integers computed from addresses
 # lean-cfront at 423a9fea (milestone 18 review fixes): new tests jumps_vla.c, constexpr-variably-modified.c and constexpr-vm-jump.c
+# #298: typedef_chains.c's comment updated (its depth kept at 14: --emit=json-roundtrip is exponential in it), lean-cfront at dcce931d
+# #298: typedef_chains.c raised to depth 64 (the interpreter and the JSON round trip linear in it), lean-cfront at dbd93d4a
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 65c8d7b6533e90406885723f346ce41f1f5c9797044d6806b2b8f06215b0b418
@@ -1014,7 +1016,7 @@ tests/emitc/progs/threads_tls.c 286f58d1930a864f87e1baa2cb0f4b462742da2b4b3a00bd
 tests/emitc/progs/transparent_union.c 8b4564d9aef3de20a100fe4b0d292e803f3c01291ccd6f612e8790804eba5c7f host
 tests/emitc/progs/typedef_aligned.c 02be1b85a0ee583524e3da449fbf9614c8a4962d9ed760116467786722032b70 host
 tests/emitc/progs/typedef_aligned_scalar.c fb8f55cf41d00366cb6dc0ec3964bd955a4b2b12a905687bf20883d34b1abf35 host
-tests/emitc/progs/typedef_chains.c 83ba7794e7cd31af17b99f8c8feb247b80484853b6bc80dbc0f70c910da11c8f host
+tests/emitc/progs/typedef_chains.c 6ad4a6e9aa5e53f76341bba2453651eed6f0a6929e6a5892d07e7b5eedadc441 host
 tests/emitc/progs/typedefs.c e2ef6dfaeec9fca97d0bb709b530fd67cbe652b4ebe803c22651aef58f1b937e host
 tests/emitc/progs/union_zero.c 19508d1fe390c8ae724bc9c39166ae93454057b2a46f08af8a4b35ced14a400d host
 tests/emitc/progs/unions.c 449956b1542c8dcf8b9ebbfc5d5afd9b61aabf5ae887ca73bcc0456d3b61b0c8 host
