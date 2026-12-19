@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Ast.TypeMemo
+import LeanCFrontend.Ast.Expr
 import Std.Data.HashMap
 
 /-!
@@ -699,3 +700,23 @@ def sameNoAlignQFast (a b : QualType) : Bool := (naQM default a b).1.2
   funext a b; exact (naQM default a b).2.symm
 
 end LeanCFrontend.Emit.TypeNames
+
+namespace LeanCFrontend.Emit
+
+open LeanCFrontend.Ast
+
+/-- The operand of an implicit `nullToPointer` conversion of an operand of
+a comparison or an arm of a conditional to the type `other` of the other
+operand: C converts the null pointer constant to that type implicitly
+(6.5.9p5, 6.5.15p6), so it is printed bare, `p == (void *)0`, not cast. A
+cast would name the type as the program has it at this point, which the
+output may not: a bound that the other operand sets (`(void *)0 != (int
+(*)[n++])0`, unsequenced with it), or an array type a later declaration
+completes (`(void *)0 == &a` before `int a[2];`, #327). `--emit=decls`
+drops the conversion likewise (`Normal.simp`). -/
+def implicitNull (x : Ast.Expr) (other : CType) : Ast.Expr :=
+  match x.node with
+  | .conv .nullToPointer y false _ => if x.ty.ty.same other then y else x
+  | _ => x
+
+end LeanCFrontend.Emit

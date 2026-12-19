@@ -1713,6 +1713,123 @@ def typeNameTests : List TestCase :=
    checkEq "as a fixed point" (Emit.emitC Target.x86_64_linux Dialect.default pw2) outW] ++
   regressions
 
+/-- The expression of the `return` statement of `fn`. -/
+def retOf (p : Program) (fn : String) : Option Expr := do
+  let b ← body? p fn
+  (stmts b).findSome? fun
+    | .ret (some e) => some e
+    | _ => none
+
+/-- A null pointer constant converts to another pointer type by
+`nullToPointer` (C17 6.3.2.3p3), in a comparison, a cast and a conditional
+as by assignment; the other operand is not converted (#327). -/
+def nullPointerTests : List TestCase :=
+  let ok (q : Program) : Bool := (Check.checkWellTyped Target.x86_64_linux q).isOk
+  let src := "typedef int (*F)(int);
+    F p; int *ip; const void *cvp; void *vp; int c;
+    int f1(void) { return p == (void *)0; }
+    int f2(void) { return (void *)0 != p; }
+    F f3(void) { return (F)(void *)0; }
+    F f4(void) { return c ? p : (void *)0; }
+    F f5(void) { return c ? (void *)0 : p; }
+    int g1(void) { return ip == (void *)0; }
+    int g2(void) { return (void *)0 != ip; }
+    int *g3(void) { return (int *)(void *)0; }
+    int *g4(void) { return c ? ip : (void *)0; }
+    int *g5(void) { return c ? (void *)0 : ip; }
+    const void *h1(void) { return c ? cvp : (void *)0; }
+    const void *h2(void) { return (const void *)(void *)0; }
+    int h3(void) { return vp == (void *)0; }
+    int h4(void) { return (void *)0 == cvp; }
+    int h5(void) { const void *q = (void *)0; return q == 0; }
+    static F sf = (F)(void *)0;
+    static int *sip = (int *)(void *)0;
+    int main(void) {
+      return f1() + f2() + (f3() == 0) + (f4() == 0) + (f5() == 0) + g1() + g2() + !g3() + !g4() + !g5()
+        + !h1() + !h2() + h3() + h4() + h5() + (sf == 0) + (sip == 0) - 15;
+    }"
+  let (pr, ds) := elabC src
+  let fT : CType := match pr.globals.find? (·.name == "p") with
+    | some g => g.type.ty
+    | none => .void
+  let intP : CType := .pointer (.ofType (.int .int))
+  let cvoidP : CType := .pointer (.mk .void { const := true } none)
+  -- `nullToPointer` of `(void *)0` at `t`, with the cast flag `c`.
+  let nullAt (t : CType) (c : Bool) (e : Expr) : Bool :=
+    match e.node with
+    | .conv .nullToPointer x c' _ =>
+      c' == c && e.ty.ty.same t && x.ty.ty.same (.pointer (.ofType .void)) &&
+        (x.node matches .conv .nullToPointer (.mk (.intConst 0) ..) true _)
+    | _ => false
+  -- The value of a named pointer, not converted.
+  let read (t : CType) (e : Expr) : Bool := (e.node matches .conv .lvalue ..) && e.ty.ty.same t
+  let cmp (fn : String) (l r : Expr → Bool) : Bool :=
+    match retOf pr fn with
+    | some (.mk (.cmp _ .pointer a b _) ..) => l a && r b
+    | _ => false
+  let cond (fn : String) (l r : Expr → Bool) : Bool :=
+    match retOf pr fn with
+    | some (.mk (.cond _ a b) ..) => l a && r b
+    | _ => false
+  let ret (fn : String) (f : Expr → Bool) : Bool := ((retOf pr fn).map f).getD false
+  let ptrToPtr := count (pr.functions.flatMap fun f =>
+      ((f.body.map (·.body)).map stmtNodes).getD #[]) fun e => e.node matches .conv .pointerToPointer ..
+  let out := Emit.emitC Target.x86_64_linux Dialect.default pr
+  let (pr2, ds2) := elabC out
+  let flat (q : Program) (n : String) := ((q.globals.find? (·.name == n)).bind (·.init)).map (·.flat)
+  [checkEq "no errors" (errorIds ds) [],
+   check "the checker accepts it" (ok pr),
+   check "F is a function pointer" (fT matches .pointer (.mk (.function _) ..)),
+   check "p == (void *)0: the constant converts to F, p is not converted"
+     (cmp "f1" (read fT) (nullAt fT false)),
+   check "(void *)0 != p: likewise" (cmp "f2" (nullAt fT false) (read fT)),
+   check "(F)(void *)0 is a cast by nullToPointer" (ret "f3" (nullAt fT true)),
+   check "c ? p : (void *)0" (cond "f4" (read fT) (nullAt fT false)),
+   check "c ? (void *)0 : p" (cond "f5" (nullAt fT false) (read fT)),
+   check "ip == (void *)0" (cmp "g1" (read intP) (nullAt intP false)),
+   check "(void *)0 != ip" (cmp "g2" (nullAt intP false) (read intP)),
+   check "(int *)(void *)0" (ret "g3" (nullAt intP true)),
+   check "c ? ip : (void *)0" (cond "g4" (read intP) (nullAt intP false)),
+   check "c ? (void *)0 : ip" (cond "g5" (nullAt intP false) (read intP)),
+   check "c ? cvp : (void *)0, to a differently qualified void *"
+     (cond "h1" (read cvoidP) (nullAt cvoidP false)),
+   check "(const void *)(void *)0" (ret "h2" (nullAt cvoidP true)),
+   check "vp == (void *)0 converts nothing"
+     (cmp "h3" (read (.pointer (.ofType .void))) (fun e => e.node matches .conv .nullToPointer (.mk (.intConst 0) ..) true _)),
+   check "(void *)0 == cvp" (cmp "h4" (nullAt cvoidP false) (read cvoidP)),
+   check "const void *q = (void *)0"
+     (match ((initOf pr "h5" "q")[0]? : Option InitStep) with
+      | some (.store _ v) => nullAt cvoidP false v
+      | _ => false),
+   checkEq "no pointerToPointer conversion" ptrToPtr 0,
+   checkEq "static F sf = (F)(void *)0 is a null pointer" (flat pr "sf") (some #[.zeros 8]),
+   checkEq "and static int *sip = (int *)(void *)0" (flat pr "sip") (some #[.zeros 8]),
+   checkEq "the interpreter runs it" (exits src) ["exit 0"],
+   checkEq "--emit=c output elaborates without errors" (errorIds ds2) [],
+   check "and the checker accepts it" (ok pr2),
+   checkEq "and runs the same" ((Interp.run pr2 Target.x86_64_linux {}).observations.toList.map (·.outcome.render))
+     ["exit 0"],
+   checkEq "as a fixed point" (Emit.emitC Target.x86_64_linux Dialect.default pr2) out,
+   check "the JSON round trip" ((JsonCodec.roundTrip pr).toOption.isSome)] ++
+  -- `--emit=c` prints the implicit conversion as the bare constant: a cast
+  -- would read a bound that only the other operand sets, or name an array
+  -- type that the output completes before the comparison.
+  let roundTrip (name src : String) (want : List String) : List TestCase :=
+    let (q, dq) := elabC src
+    let o := Emit.emitC Target.x86_64_linux Dialect.default q
+    let (q2, dq2) := elabC o
+    [checkEq s!"{name}: no errors" (errorIds dq ++ errorIds dq2) [],
+     check s!"{name}: the constant is printed bare" (want.all fun w => (o.splitOn w).length > 1) o,
+     checkEq s!"{name}: the same declarations" (Emit.Normal.decls Target.x86_64_linux q2)
+       (Emit.Normal.decls Target.x86_64_linux q),
+     checkEq s!"{name}: a fixed point" (Emit.emitC Target.x86_64_linux Dialect.default q2) o]
+  roundTrip "a bound the other operand sets"
+    "int f(int n) { return (void *)0 != (int (*)[n++])0; } int g(int n) { return (int (*)[n++])0 == (void *)0; }"
+    ["return ((void *)0) != (", "== ((void *)0);"] ++
+  roundTrip "an array type completed later"
+    "extern int a[]; int f(void) { return (void *)0 == &a; } int g(int c) { return (c ? &a : (void *)0) != 0; } int a[2];"
+    ["return ((void *)0) == (&a);", ": ((void *)0)) != 0;"]
+
 def suites : List (String × List TestCase) :=
   [("initialiser-list order", initOrderTests), ("trap order", trapOrderTests),
    ("labels as values", labelTests),
@@ -1731,6 +1848,7 @@ def suites : List (String × List TestCase) :=
    ("transparent unions", transparentTests), ("#pragma STDC FENV_ACCESS", fenvTests),
    ("source facts", sourceFactTests), ("declaration points", declPointTests),
    ("declaration listing", declListingTests), ("variably modified fixes", vlaFixTests),
-   ("outermost parameter bounds", outerBoundTests), ("generated type names", typeNameTests)]
+   ("outermost parameter bounds", outerBoundTests), ("generated type names", typeNameTests),
+   ("null pointer constants", nullPointerTests)]
 
 end LeanCFrontendTests.BodyTests

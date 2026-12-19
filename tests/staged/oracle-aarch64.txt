@@ -16,6 +16,8 @@
 # 15 entries added with the #336 branch binary (offsetof bounds): the two accepted files' outputs equal main's at cd0ea7c; the 13 tests/elab/fail/offsetof-bounds-*.c are expr.offsetof-bounds where main accepted them (offsetof-bounds-flexible-size.c was internal.check)
 # tests/interp/progs/offsetof_bounds.c re-recorded with the #336 review branch binary: the test itself changed (a union-alternative zero-length array; no pointer subtraction across objects)
 # 2 entries added with the #336 review branch binary: expr.offsetof-bounds (offset past size_t after a member; a zero-length array in a union that does not end the structure)
+# #327: null pointer constants convert by nullToPointer, branch null-ptr-327 binary at 8f43f121, in the lcf-aarch64 container; the entry differs from main ebc4cb54 only by a null pointer constant's conversion kind (pointerToPointer to nullToPointer)
+# #327: new test null_pointer_constants.c, branch null-ptr-327 binary at 8f43f121, in the lcf-aarch64 container
 tests/asm/aarch64-linux/basics.c e507ce2cf65cd2a5d8545bd6670432d61a1955fdadc4abef1c03489519cd694a host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -1006,6 +1008,7 @@ tests/emitc/progs/matrix.c db90b6770573b61fd93a7deead2b9abc2d111d10fb312680ddf63
 tests/emitc/progs/minimal_math_nan.c 408c8ae5f00493a5db047f22b06899b995b298f32f9fc3de609a7efefe1b35b5 host
 tests/emitc/progs/mode_float.c e1ee8701bb338a1ea1602f2180c4efece08f745711c1a3647d885f1489c98fb7 host
 tests/emitc/progs/nested_static_init.c ad6ff070bc2668a5774d7da843f9b29e040953ca7141c3b7258d8ed803d355ce host
+tests/emitc/progs/null_pointer_constants.c 2aafe620188633b3fffa20ccac00af35c3b00efbac2be47b59bc455f1813f15d host
 tests/emitc/progs/packed_aligned.c 144557e1b70312d93edf5a4dea29d67b566da1d20d35083d43a2f5d988dccbd3 host
 tests/emitc/progs/param_attrs.c 70612dcae20e6ea9ea3f8340202f29656bb335e71389236f61837f11aa1675da host
 tests/emitc/progs/pointer_conv_cond.c 2ddbdcc63ba726d6a5b062b726efe1a7e5a5bec60b6e515a999cd33299ed7a50 host
@@ -1212,7 +1215,7 @@ tests/interp/progs/label_trivial_init.c b54d245d3aef9079ae24cb3de9310d17d298199c
 tests/interp/progs/libc_builtin_asm_name.c 8e355d7473be8ce32311cc039c72bf3f47acec57d3d1a8e859f0311ba76bd0b7 host
 tests/interp/progs/libc_builtin_old_style.c e1504fb449513c6445c2de8d21ba479e78775e80ada6095f612ceb1c8a082ee4 host
 tests/interp/progs/libc_compare_early_stop.c 7385471729890854946430af877b928a62a255b9e9108e4819ebeb94f8fbec51
-tests/interp/progs/libc_model.c abfbf23a877aba15877fc9c2f31eaadd4d529cf8435927f4805ea62c3ad6a736 host
+tests/interp/progs/libc_model.c baed7e5b36916f8df2621d230bce7157b7b6dfd627a522a6a2c4eea69f41d120 host
 tests/interp/progs/lifetimes.c aa3aec85d4348a0d76c8ee055a20b536dd9d9697e572c9cae5696c6ae837aa37 host
 tests/interp/progs/linked_list.c 9f7665c2ca969ee87422ca23ede7adf0ee12d8b2bd6d36389afe36c54de0fb68 host
 tests/interp/progs/loops.c 596109f3042c87515491a129a4c73f05720770763b91fb4e5f2b6e628b50a54d host

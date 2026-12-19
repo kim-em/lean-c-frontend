@@ -1287,7 +1287,12 @@ partial def castConv (pos : SrcPos) (t : QualType) (e : AExpr) (explicit : Bool)
     if tt.isPointer then return conv .nullToPointer e res
     if tt == .int .bool then return conv .toBool e res
     fail pos "expr.cast" "nullptr_t converts only to pointer types, bool and void"
-  | .pointer _, .pointer _ => return if tt.same et then same else conv .pointerToPointer e res
+  | .pointer _, .pointer _ =>
+    if tt.same et then return same
+    -- A null pointer constant converts to every pointer type, function
+    -- pointers included (6.3.2.3p3, #327).
+    if ← isNullPointerConstant e then return conv .nullToPointer e res
+    return conv .pointerToPointer e res
   | .pointer _, .float _ | .float _, .pointer _ | .pointer _, .complex _ | .complex _, .pointer _ =>
     fail pos "expr.cast" "cannot convert between pointer and floating types"
   | .pointer _, _ =>
@@ -1361,9 +1366,14 @@ partial def conditional (pos : SrcPos) (c a b : Syntax.Expr) : ElabM AExpr := do
           atomicVariant (pt.withWritten none) true pos
         else pure pt
       let t := QualType.ofType (.pointer pt)
-      return mk (convTo .pointerToPointer a t.ty) (convTo .pointerToPointer b t.ty) t
-    if ← isNullPointerConstant b then return mk a (conv .nullToPointer b a.ty.unqual) a.ty.unqual
-    if ← isNullPointerConstant a then return mk (conv .nullToPointer a b.ty.unqual) b b.ty.unqual
+      -- A null pointer constant (`c ? cvp : (void *)0`, `const void *`
+      -- and `void *`) converts by `nullToPointer` (6.3.2.3p3).
+      let arm (x : AExpr) : ElabM AExpr := do
+        if ← isNullPointerConstant x then return nullTo x t
+        return convTo .pointerToPointer x t.ty
+      return mk (← arm a) (← arm b) t
+    if ← isNullPointerConstant b then return mk a (nullTo b a.ty.unqual) a.ty.unqual
+    if ← isNullPointerConstant a then return mk (nullTo a b.ty.unqual) b b.ty.unqual
     -- C11 6.5.15p3, 6: `void *` and a pointer to an object; `void *` and a
     -- function pointer is a GNU extension.
     if voidAndObject p q || (voidAndFunction p q && (← gnuOk pos)) then

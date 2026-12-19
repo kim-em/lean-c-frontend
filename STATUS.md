@@ -825,6 +825,17 @@ requirement `hardwarefloat`).
   and changes of meaning, is now made in place in version 1, and is
   listed here with the commit it starts at. Regenerate JSON documents
   with the commit you pin (docs/AST.md, *Versioning*).
+- **A null pointer constant converts by `nullToPointer` wherever it
+  converts to another pointer type** (#327; in place in AST version 1,
+  from the commit that makes it; docs/AST.md, *Conversions*). In a
+  comparison with a pointer and as an arm of a conditional with a pointer
+  arm, the constant converts to the other operand's type, and that operand
+  is not converted; a cast of one to a pointer type is a `nullToPointer`
+  cast; and so is the conversion as if by assignment to a differently
+  qualified `void *`. Before, these were `pointerToPointer`, and
+  `(void *)0 == p`, for a function pointer `p`, converted `p` to `void *`,
+  a conversion C17 does not have. The JSON changes at these conversions'
+  kinds only; diagnostics are unchanged.
 - **Members have the range of their declaration** (decision 36; a new
   member in place in version 1, from the commit that adds it;
   docs/AST.md, *The composite table*). `Member.declRange : Option

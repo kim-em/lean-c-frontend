@@ -545,6 +545,11 @@ def isNullPointerConstant (e : AExpr) : ElabM Bool := do
   | .conv .nullToPointer x _ _, .pointer p => return p.ty.isVoid && p.quals.isNone && isZero x
   | _, _ => return false
 
+/-- The conversion of a null pointer constant `e` to the pointer type `t`
+(6.3.2.3p3): none when it has that type already. -/
+def nullTo (e : AExpr) (t : QualType) : AExpr :=
+  if e.ty.ty.same t.ty then e else conv .nullToPointer e t
+
 /-- Pointees of which one is `void` and the other an object type. -/
 def voidAndObject (p q : QualType) : Bool :=
   (p.ty.isVoid && !q.ty.isFunction) || (q.ty.isVoid && !p.ty.isFunction)
@@ -590,7 +595,9 @@ def convertAssign (e : AExpr) (target : QualType) (what : String) : ElabM AExpr 
   | .pointer p, .pointer q =>
     -- `(void *)0` is a null pointer constant, which converts to every
     -- pointer type, including function pointers (6.3.2.3p3).
-    if q.ty.isVoid && !p.ty.isVoid then
+    -- Also to a differently qualified `void *`: every conversion of a null
+    -- pointer constant to another pointer type is `nullToPointer`.
+    if !et.same tt then
       if ← isNullPointerConstant e then return conv .nullToPointer e t
     -- Between `void *` and a function pointer is a GNU extension (ISO C
     -- 6.5.16.1p1 allows `void *` only with object pointers).
@@ -986,6 +993,14 @@ def comparison (op : CmpOp) (a b : AExpr) (pos : SrcPos) : ElabM AExpr := do
       error pos "conv.incompatible-pointer" "comparison of distinct pointer types"
     if !eq && (p.ty.isFunction || q.ty.isFunction) then
       error pos "expr.type" "ordered comparison of function pointers"
+    -- A null pointer constant converts to the other operand's type
+    -- (6.3.2.3p3), which is not converted: so a function pointer compared
+    -- with `(void *)0` stays one (C17 has no conversion between function
+    -- pointers and `void *`, #327).
+    if ← isNullPointerConstant b then
+      return mkE (.cmp op .pointer a (nullTo b a.ty.unqual) false) res .rvalue pos
+    if ← isNullPointerConstant a then
+      return mkE (.cmp op .pointer (nullTo a b.ty.unqual) b false) res .rvalue pos
     -- Convert both to a common pointer type when they differ.
     let b := if bt.same at_ then b else conv .pointerToPointer b a.ty.unqual
     return mkE (.cmp op .pointer a b false) res .rvalue pos

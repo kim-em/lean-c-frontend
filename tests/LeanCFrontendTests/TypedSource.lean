@@ -374,7 +374,7 @@ def vlaDecls : String :=
   "  vla-bound v6 v1\n" ++
   "  (= v7 ((*[*]int) (vla-bound v8 v1 ((*[*]int) 0:int))))\n" ++
   "  vla-exit [v5]\n" ++
-  "  return ((int) (+.u64 (+.u64 (vla-bound v9 (+.s32 v1 1:int) (*.u64 v9 4:unsigned long)) (*.u64 v4 (*.u64 v3 12:unsigned long))) ((unsigned long) (!=.p v7 ((*[*]int) 0:int)))))\n" ++
+  "  return ((int) (+.u64 (+.u64 (vla-bound v9 (+.s32 v1 1:int) (*.u64 v9 4:unsigned long)) (*.u64 v4 (*.u64 v3 12:unsigned long))) ((unsigned long) (!=.p v7 0:int))))\n" ++
   "  vla-free [v5]\n" ++
   "  locals v3 : unsigned long align 8, v4 : unsigned long align 8, v6 : unsigned long align 8, v7 : *[*]int align 8, v8 : unsigned long align 8, v9 : unsigned long align 8\n"
 
@@ -386,7 +386,7 @@ def typeofDecls : String :=
   "  ((void) (vmptrpost++ v3 (*.u64 v2 4:unsigned long)))\n" ++
   "  (= v4 v3)\n" ++
   "  (= v5 ((int) (, ({ ((void) (* (vmptrpost++ v3 (*.u64 v2 4:unsigned long)))) }) (*.u64 v2 4:unsigned long))))\n" ++
-  "  return (+.s32 v5 (!=.p v4 ((*[*]int) 0:int)))\n" ++
+  "  return (+.s32 v5 (!=.p v4 0:int))\n" ++
   "  locals v2 : unsigned long align 8, v3 : *[*]int align 8, v4 : *[*]int align 8, v5 : int align 4\n"
 
 def genericDecls : String :=
