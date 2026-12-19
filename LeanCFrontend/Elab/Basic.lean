@@ -426,7 +426,8 @@ structure State where
   split into pieces that each hold it). A literal not here is read by one
   entry of the tree, which an override that replaces it entirely removes,
   so that `placeItem` looks for its other reads in the tree only for the
-  literals here (#380). -/
+  literals here (#380). Those of the object whose initialiser is being
+  elaborated (`elabInitializerW`). -/
   initMultiReads : Std.HashSet String := {}
   /-- The number of times an item of an initialiser list initialised a
   subobject not after the previous item's (`pathAfter`): an initialiser

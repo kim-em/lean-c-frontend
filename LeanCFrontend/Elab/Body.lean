@@ -3207,7 +3207,16 @@ partial def elabInitializerW (t : QualType) (init : Initializer) (pre : Option A
   let o0 := (← get).initOverrides
   let d0 := (← get).initDisorder
   let n0 := (← get).initSymbols
-  let (tree, w) ← elabInitializer t init pre
+  -- The literals that the tree may read in more than one place are this
+  -- object's (`State.initMultiReads`): an initialiser elaborated inside
+  -- another (a compound literal's, or a declaration's in a statement
+  -- expression) is another object's, and the enclosing one's are kept for
+  -- it. (Kept for every initialiser, the set grew with the translation
+  -- unit, and a state held while it grew copied it at each insertion.)
+  let saved := (← get).initMultiReads
+  modify fun s => { s with initMultiReads := {} }
+  let (tree, w) ← try elabInitializer t init pre
+    finally modify fun s => { s with initMultiReads := saved }
   let k1 := (← get).initKey
   let o1 := (← get).initOverrides
   let d1 := (← get).initDisorder
