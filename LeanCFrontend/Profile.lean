@@ -101,6 +101,15 @@ inductive ProfileFeature where
   undefined, C11 6.3.1.4p1, rather than unspecified with `FE_INVALID`,
   F.4). -/
   | annexF
+  /-- A tag body (`struct`, `union` or `enum` with `{`) in a nested
+  position: the operands of `sizeof`, `_Alignof`, `typeof` and `_Generic`,
+  cast and compound-literal type names, the arguments of `__builtin_`
+  functions, array bounds, attribute arguments, and a declaration's
+  specifiers after an attribute or `_Alignas` with arguments
+  (`Syntax.ExternalDecl.nestedTagBodies`). A stopgap for #344 and #347,
+  where the declarations of such a body are rolled back or elaborated out
+  of source order. -/
+  | nestedTagBody
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 namespace ProfileFeature
@@ -109,7 +118,7 @@ namespace ProfileFeature
 def all : Array ProfileFeature :=
   #[.stmtExpr, .unstructuredSwitch, .vla, .atomics, .threadLocal, .complex, .int128, .longDouble,
     .bitInt, .memcpyNonConstant, .asmLabel, .registerVariable, .nonscalarCast, .bitFieldType,
-    .modeAttr, .machineConstraint, .libcBuiltin, .annexF]
+    .modeAttr, .machineConstraint, .libcBuiltin, .annexF, .nestedTagBody]
 
 /-- The class's name: in `--reject=`, in the JSON form of an environment,
 and in its diagnostic's identifier (`profile.NAME`). -/
@@ -132,6 +141,7 @@ def name : ProfileFeature → String
   | .machineConstraint => "machine-constraint"
   | .libcBuiltin => "libc-builtin"
   | .annexF => "annex-f"
+  | .nestedTagBody => "nested-tag-body"
 
 instance : ToString ProfileFeature := ⟨name⟩
 
@@ -160,6 +170,7 @@ def description : ProfileFeature → String
   | .machineConstraint => "machine-specific asm constraint letters"
   | .libcBuiltin => "GCC's libc string, memory and checking builtins"
   | .annexF => "conformance to Annex F (IEC 60559 floating-point arithmetic)"
+  | .nestedTagBody => "structure, union and enumeration bodies in nested positions"
 
 end ProfileFeature
 

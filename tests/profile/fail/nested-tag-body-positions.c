@@ -1,0 +1,21 @@
+/* expect: profile.nested-tag-body at 8:13 count 13 */
+/* Every other nested position: a cast, a compound literal, _Alignof, typeof
+   of a type, an attribute argument, _Alignas, __builtin_va_arg,
+   __builtin_offsetof, __builtin_types_compatible_p, a builtin's argument,
+   an array bound in a declaration and a body inside one; _Alignas and
+   attributes with literal arguments alone (aligned(16)) are accepted. */
+int f(void *p, __builtin_va_list ap) {
+  int a = ((struct P { int x; } *)p)->x;
+  int b = (struct { int x; }){1}.x;
+  int c = _Alignof(struct { char c; long l; });
+  __typeof__(struct Q { int x; }) d = {1};
+  int e __attribute__((aligned(sizeof(struct { long x; })))) = 0;
+  _Alignas(sizeof(long)) struct { int x; } g = {1};
+  int h = __builtin_va_arg(ap, struct { int x; }).x;
+  int i = __builtin_offsetof(struct { int x; int y; }, y);
+  int j = __builtin_types_compatible_p(struct { int x; }, int);
+  int k = __builtin_expect(sizeof(union { int x; }) == 4, 1);
+  char l[sizeof(struct { char c[3]; })];
+  int m = sizeof(struct { enum { M = 1 } e; });
+  return a + b + c + d.x + e + g.x + h + i + j + k + (int)sizeof l + m + M;
+}

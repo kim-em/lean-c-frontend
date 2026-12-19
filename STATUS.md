@@ -559,6 +559,16 @@ Not yet complete, and what remains for each:
   *Elaboration profiles*, and `docs/PREPROCESSING.md`, *Library
   conformance*; tests in `tests/profile/run.sh` and
   `tests/LeanCFrontendTests/Api.lean`.
+- A stopgap profile class for #344 and #347, `--reject=nested-tag-body`
+  (`ProfileFeature.nestedTagBody`, also in `--reject=all`): a tag body in
+  the operands of `sizeof`, `_Alignof`, `typeof` and `_Generic`, cast and
+  compound-literal type names, `__builtin_` arguments, array bounds and
+  attribute arguments, or after an attribute or `_Alignas` whose arguments
+  are not only literals, is `profile.nested-tag-body`. It is a scan of the
+  syntax tree (`Syntax.ExternalDecl.nestedTagBodies`); without the profile
+  nothing changes. Documented in `docs/INTERFACE.md`, *Elaboration
+  profiles*; tests in `tests/profile/fail/nested-tag-body-*.c` and
+  `tests/profile/ok/nested-tag-body.c`.
 - GNU compatibility (#45):
   - `aligned` on a typedef of any complete type, and at a pointer
     declarator, as in GCC: the type keeps its size and gets the alignment
@@ -855,6 +865,14 @@ requirement `hardwarefloat`).
   and changes of meaning, is now made in place in version 1, and is
   listed here with the commit it starts at. Regenerate JSON documents
   with the commit you pin (docs/AST.md, *Versioning*).
+- **A new profile class, `nested-tag-body`** (a stopgap for #344 and
+  #347; new, from the commit that adds it). A consumer that cannot rely on
+  the scope effects of tag bodies in parenthesised positions (in
+  `sizeof`, `_Generic`, `__typeof__`, casts, array bounds, attribute
+  arguments and the rest: docs/INTERFACE.md, *Elaboration profiles*)
+  rejects them with `--reject=nested-tag-body`. `--reject=all` now
+  includes it, and a `match` on `ProfileFeature` needs the new case.
+  Nothing changes without the profile.
 - **A null pointer constant converts by `nullToPointer` wherever it
   converts to another pointer type** (#327; in place in AST version 1,
   from the commit that makes it; docs/AST.md, *Conversions*). In a

@@ -6,6 +6,7 @@ import LeanCFrontend.Elab.Body
 import LeanCFrontend.Link
 import LeanCFrontend.TypedSource.Lower
 import LeanCFrontend.Util.Str
+import LeanCFrontend.Syntax.NestedTags
 
 /-!
 # Declarations and translation units
@@ -177,7 +178,13 @@ def finish : ElabM Unit := do
 
 
 def elabTranslationUnit (tu : TranslationUnit) : ElabM Unit := do
-  for x in tu.decls do elabExternal x
+  let nested ← rejects .nestedTagBody
+  for x in tu.decls do
+    -- A scan of the syntax tree alone, so the profile does not change how
+    -- the declaration is elaborated.
+    if nested then
+      for p in x.nestedTagBodies do profileError p .nestedTagBody
+    elabExternal x
   finish
 
 /-- What `elaborateFull` returns besides the program and diagnostics: the

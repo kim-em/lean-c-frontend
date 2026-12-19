@@ -402,6 +402,20 @@ def profileCases : List TestCase :=
     elabOk "the Annex F claim by default" (env [])
       "#if __STDC_IEC_559__ != 1 || __GCC_IEC_559 != 2\n#error wrong\n#endif\n",
     check "the annex-f class" ((Profile.parseNames "annex-f").toOption == some [.annexF]),
+    check "the nested-tag-body class"
+      ((Profile.parseNames "nested-tag-body").toOption == some [.nestedTagBody]),
+    elabFails "a tag body in an array bound under nested-tag-body" (env [.nestedTagBody])
+      "int a[sizeof(struct S { int x; })];" "profile.nested-tag-body",
+    elabOk "a tag body in an array bound without the profile" (env [])
+      "int a[sizeof(struct S { int x; })];",
+    elabOk "tag bodies in declarations under nested-tag-body" (env [.nestedTagBody])
+      "__attribute__((aligned(16))) struct S { enum { A } e; } s; int n = sizeof(struct S);",
+    { name := "one nested-tag-body error in a system header", run := pure <|
+        let e := { envWith [("/sys/h.h", "int a = sizeof(struct A { int x; });\n" ++
+            "int b = _Generic(0, default: sizeof(enum { B }));\n")] with
+            profile := Profile.ofList [.nestedTagBody] }
+        let n := (ids (elaborate e "#include <h.h>\n")).filter (· == "profile.nested-tag-body") |>.length
+        if n == 1 then none else some s!"{n} errors" },
     elabOk "a profile rejects only its classes" (env (ProfileFeature.all.toList.filter (· != .vla)))
       "void f(int n) { int a[n]; (void)a; }",
     elabOk "the profile's macros"
@@ -641,8 +655,9 @@ def libcBuiltinsIn (text : String) : Bool :=
       !((parts[i]!.toList.getLast?).any identChar) && !((parts[i + 1]!.toList.head?).any identChar)
 
 /-- The feature classes that occur in a program, except `asm-label`
-(`asmLabelsIn`), `libc-builtin` (`libcBuiltinsIn`) and `mode`, which leaves
-no trace in the AST but the type it gives. -/
+(`asmLabelsIn`), `libc-builtin` (`libcBuiltinsIn`), `mode`, which leaves
+no trace in the AST but the type it gives, and `nested-tag-body`, which
+leaves none (the elaborator's check is itself a scan of the syntax tree). -/
 def featuresIn (p : Program) : List ProfileFeature :=
   let declT (t : CType) := typeF t ++ bitsF t
   let fs := p.composites.toList.flatMap (fun c => c.members.toList.flatMap (declT ·.type.ty)) ++
