@@ -10,6 +10,7 @@
 # #312: memory-only asm operands set notRegisterable, branch fix-312 binary; each entry differs from main 2dc641ba only by added notRegisterable
 # #312: new tests (memory asm operands of register objects, rejected), branch fix-312 binary
 # lean-cfront at 3b111a2a (staged-18h): fixtures for addresses in bit-fields and integers computed from addresses
+# lean-cfront at 423a9fea (milestone 18 review fixes): new tests jumps_vla.c, constexpr-variably-modified.c and constexpr-vm-jump.c
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 65c8d7b6533e90406885723f346ce41f1f5c9797044d6806b2b8f06215b0b418
@@ -38,6 +39,7 @@ tests/asm/x86_64-linux/fail/stack-pointer-clobber.c a0aa2bc9421f062be3619c0b8eac
 tests/asm/x86_64-linux/forms.c ef649be49d9cb6a219702b3c8203384e337350cfc6e1aa937a2424405133121c host
 tests/asm/x86_64-linux/macro.c 3e51d388c1addf418fe864a835d230775b01c12c173e0dbbdb4ebd9939ac4034 host
 tests/cli/jumps.c b188e2c85b132435dcf7a09f91ce63163d195ab6563702dec99f21b281ae6dea
+tests/cli/jumps_vla.c 9ce6b1e5cf029b13181a355b22af8249c6436867d57ff3b9fdbd92e000b2ab24
 tests/cli/overflow.c 5747b3f87bcae5b5ccf3655890f0e17cd2825d17e0c849a03d25583fcd38f74f
 tests/elab/fail/address-arith-bool.c f719a29e10ca12a21685b87418e91f36562dffc392185384e2ad28e6aace6ae8
 tests/elab/fail/address-arith-offset-truth.c b6cf91e3eb8f8767128cef4b841223f3be62f22afc1feb5e53b0a5f5aac8feb1
@@ -363,6 +365,8 @@ tests/elab/fail/constexpr-uninitialized.c eae02df87af3373ecb366500a9e25c178b1b52
 tests/elab/fail/constexpr-union-inactive-int.c ffb32b564e4a84156fd36b5efb7c42bd340f934c02872e77c0c5975bdd67c9a9
 tests/elab/fail/constexpr-union-inactive.c a9690b38af728a8fd4347abd9a5ad5037bed0e32a74e284aeafa5f73973b5c31
 tests/elab/fail/constexpr-unsigned-negative.c 7c4d9177d743eb0fe97e8ec310d838f9e9b9116c5c2d5528dab64e78fed004dd
+tests/elab/fail/constexpr-variably-modified.c 0f52ad2822aa2d7aad2f45caf9338ea5dd34a239761cbe5bf128e1239c3c7177
+tests/elab/fail/constexpr-vm-jump.c f7e006402544e0de1e3196b630541e1d99e55f584fe799109ce748dfc4654abf
 tests/elab/fail/constexpr-volatile-member.c e58235d031bc24f541dc67c0736f2567248dc7dc95d3d3843e640fcd04f2ee44
 tests/elab/fail/constexpr-volatile.c 248e009f67d4eede1f441a485109a99d45eb22e8ef1388cf7d1bd9315f0d7c9e
 tests/elab/fail/conv-incomplete-enum-argument-block.c 7a27a2979fee9819894b1b6657a614e93b8e3c31d2004e8a87e9ffa2d878a024
