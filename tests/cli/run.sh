@@ -182,6 +182,15 @@ expect max-size 1 "[cpp.output-limit]" - -- --cpp=external --max-preprocessed-si
 expect max-size-ok 0 "" - -- --cpp=external --max-preprocessed-size=100000 empty.c
 expect max-size-internal 1 "[cpp.output-limit]" - -- --cpp=internal --max-preprocessed-size=10 decl.c
 expect max-size-internal-ok 0 "" - -- --cpp=internal --max-preprocessed-size=100000 decl.c
+# offsetof's subscripts are bounds-checked (#336) whichever preprocessor
+# expands the macro (both give `__builtin_offsetof`); one past the end is
+# within bounds.
+printf '#include <stddef.h>\nstruct s { int a[2]; };\nunsigned long o = offsetof(struct s, a[%s]);\n' 7 > offsetof-past.c
+printf '#include <stddef.h>\nstruct s { int a[2]; };\nunsigned long o = offsetof(struct s, a[%s]);\n' 2 > offsetof-end.c
+for cpp in internal external; do
+  expect offsetof-past-$cpp 1 "[expr.offsetof-bounds]" - -- --cpp=$cpp offsetof-past.c
+  expect offsetof-end-$cpp 0 "" "unsigned long o = 8UL;" -- --cpp=$cpp --emit=c offsetof-end.c
+done
 # `#pragma STDC FENV_ACCESS` out of place, and `FENV_ROUND` other than to
 # nearest or dynamic, are rejected with both preprocessors (both pass
 # pragmas through, keeping their positions); the other STDC pragmas, and

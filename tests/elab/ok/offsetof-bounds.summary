@@ -1,0 +1,13 @@
+translation unit tests/elab/ok/offsetof-bounds.c: 16 external declarations
+composite #1 struct <anonymous>: size 32, align 16
+  __max_align_ll: long long at byte 0
+  __max_align_ld: long double at byte 16
+composite #2 struct s: size 56, align 4
+  a: int [2] at byte 0
+  n: struct <anonymous> [2] at byte 8
+  m: int [2][3] at byte 32
+composite #3 struct <anonymous>: size 12, align 4
+  b: int [3] at byte 0
+composite #4 struct f: size 4, align 4, flexible array member
+  k: int at byte 0
+  fl: int [] at byte 4

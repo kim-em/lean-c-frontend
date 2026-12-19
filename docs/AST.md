@@ -4886,7 +4886,13 @@ constructors, with the same fields and meaning, and in addition:
   that reach it, the anonymous members containing it first, or an index,
   `index value`, with its value), the typed index expressions in order,
   and `value`, the offset, a `size_t` constant, whose type, category and
-  position the node has;
+  position the node has. Each index is within its array (C11 7.19p3:
+  `&(t.designators)`, with `static type t;`, is an address constant): from
+  0 to the element count, which only the last designator may reach (one
+  past the end), with no upper bound for a flexible array member or a
+  zero-length array that ends the type (GNU's flexible array); the offset
+  fits in `size_t`. GCC folds any index; the frontend rejects one out of
+  bounds (`expr.offsetof-bounds`, #336);
 - `typesCompatible (a b aBounds bBounds value)`:
   `__builtin_types_compatible_p` as written: its two types, the hidden
   bounds of the variable length array declarators of each (name and size
