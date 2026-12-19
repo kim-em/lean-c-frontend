@@ -837,7 +837,14 @@ requirement `hardwarefloat`).
   `int a[2] = { 1, a[0] };` leaves `a[1]` as 1 (the value used to be read
   before any store, an indeterminate read), and `int a[3] = { [0] = 1,
   [2] = (a[1] = 9, 2) };` leaves `a[1]` as 9 (was 0), as GCC 11 and 15 do
-  at -O0 whenever the step order is layout order. A function's `locals`,
+  at -O0 whenever the step order is layout order and the object is not
+  volatile (GCC evaluates a volatile object's values before its stores).
+  `--emit=c` prints the steps of an object with a `const` part as a
+  braced initialiser, whose order GCC chooses: where a value reads or
+  writes the object, the output can then behave otherwise (docs/AST.md,
+  *Statements and automatic initialisers*). A GNU range's value that
+  reads an object is now held in a `__range.N` temporary too, as one with
+  side effects was, so that the range evaluates it once. A function's `locals`,
   its blocks' and a `for` statement's `ForInit.decl` objects no longer
   list the temporaries, and the temporaries typing names after one in
   the same translation unit (`__range.N`, `__stmt_expr_value.N`, ...) and

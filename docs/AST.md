@@ -3007,16 +3007,22 @@ example.
 The value expressions are indeterminately sequenced (6.7.9p23). The steps
 are performed one by one, in order, and a `store` step evaluates its value
 at that step, after the steps before it and before its own store: the
-interpreter does so (docs/INTERP.md), and so does the `--emit=c` output.
-That is one permitted order, and GCC's (11 and 15, at -O0) whenever the
-step order is layout order. A value that names the object being
+interpreter does so (docs/INTERP.md), and so does the `--emit=c` output,
+but for an object with a `const` part (*Statements and automatic
+initialisers*, below). That is one permitted order, and GCC's (11 and 15,
+at -O0) whenever the step order is layout order and the object is not
+volatile: for a `volatile` object, GCC (11 and 14 at -O0) evaluates every
+value before the stores, so `volatile int a[2] = { 5, a[0] + 1 };` reads
+`a[0]` before its store there, after it in the AST. A value that names the object being
 initialised reads or writes it there, in place: `int a[2] = { 1, a[0] };`
 leaves `a[1]` as 1, and `int a[3] = { [0] = 1, [2] = (a[1] = 9, 2) };`,
 whose steps are `store [0] 1`, `zero [1]` and `store [2] (a[1] = 9, 2)`,
 leaves `a[1]` as 9.
 
 A GNU range designator (`[lo ... hi] = x`) evaluates `x` once, as in GCC:
-an expression in it with side effects is held in a temporary, an automatic
+an expression in it with side effects, or that reads an object (an
+lvalue conversion, which the range's earlier stores could write: each
+step is evaluated at its place), is held in a temporary, an automatic
 object `__range.N` of the enclosing block. The first store (in step order,
 so the range's first element that is not overridden) that uses the value
 assigns the temporary (`assign`, whose value is the one stored); the later
@@ -3690,9 +3696,18 @@ too.
   designated elements (`{ .a = v, [2] = w }`, a character array from a
   string as for static data). A `zero` step is left implicit (C11
   6.7.9p21) unless an earlier element overlaps it. Its values are then
-  evaluated in the order the compiler of the output chooses (6.7.9p23),
-  not necessarily the steps' (*Initialisers*): they agree when the steps
-  are in layout order and GCC is that compiler. A compound literal of
+  evaluated, and its subobjects stored, in the order the compiler of the
+  output chooses (6.7.9p23), not necessarily the steps' (*Initialisers*),
+  so where a value reads or writes the object (by name or through a
+  pointer), the output can behave otherwise than the AST: with GCC 11 or
+  14 at -O0, when the steps are not in layout order, and for a `volatile`
+  object even when they are (its values are all evaluated before the
+  stores): `volatile struct S { int a; const int b; } s = { (s.a = 9, 1),
+  s.a };` gives `s.b` 1 in the AST and the interpreter, 9 compiled from
+  the output (or from the source). This is a limit of the output, a
+  debugging and differential-testing aid (above), not of the AST; the
+  round-trip suites (`tests/emitc`, `tests/interp`) have no such program.
+  A compound literal of
   such a type is printed as a compound literal, `((const T){ ... })`. In a
   dialect without empty initialiser braces (C99, C11 and C17 without GNU
   extensions), an all-zero aggregate is `{0}` rather than `{}`, here and in
@@ -4937,7 +4952,7 @@ constructors, with the same fields and meaning, and in addition:
   a static initialiser does: `none` (not explicitly initialised), `empty
   key` (empty braces), `expr e key` (a value converted to the
   subobject's unqualified type), `rangeValue temp e key` (the value of a
-  GNU range designator that has side effects, which every element of the
+  GNU range designator that has side effects or reads an object, which every element of the
   range reads from the temporary `temp`, an automatic object of the
   function: at the first piece of the range in layout order that later
   designators leave, the other pieces being `expr` reads of `temp`, so

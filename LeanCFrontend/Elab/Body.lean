@@ -2943,8 +2943,10 @@ partial def initListItems (t : QualType) (items : Array InitItem) : ElabM ITree 
     tree := tree'
     -- A GNU range evaluates its initialiser once, the result going to
     -- every element (GCC manual, "Designated Inits"): its expressions with
-    -- side effects are evaluated into temporaries, which the elements read.
-    if placed.any (fun (lo, hi) => lo < hi) && v.anySideEffects && (← getFn).isSome then
+    -- side effects, or that read an object (which the range's earlier
+    -- stores may write, as each step is evaluated at its place), are
+    -- evaluated into temporaries, which the elements read.
+    if placed.any (fun (lo, hi) => lo < hi) && v.anyNotConstant && (← getFn).isSome then
       let shared ← shareRangeValue v
       match tree.setAt (← get) t placed shared with
       | .ok (tree', _, _) => tree := tree'
@@ -2981,13 +2983,29 @@ partial def resolveDesignators (t : QualType) (ds : Array Designator) : ElabM (L
       path := path.push (a.toNat, b.toNat)
   return path.toList
 
-/-- The initialiser `v` with each expression that has side effects
-replaced by a read of a fresh temporary, recorded in the function context
-with the expression it holds (see `assignRangeTemps`). -/
+/-- Whether evaluating `e` reads an object (an lvalue conversion), besides
+what it computes from constants and addresses. -/
+partial def readsObject (e : AExpr) : Bool :=
+  TypedSource.foldE (fun b x => b || x.node matches .conv .lvalue ..) (fun b _ => b) false e
+
+/-- Whether the initialiser has an expression that has side effects or
+reads an object (`readsObject`): one a GNU range evaluates once. -/
+partial def ITree.anyNotConstant : ITree → Bool
+  | .expr e _ _ => hasSideEffects e || readsObject e
+  | .arr es => es.any (·.2.2.anyNotConstant)
+  | .struct es => es.any (·.anyNotConstant)
+  | .uni _ t => t.anyNotConstant
+  | _ => false
+
+/-- The initialiser `v` with each expression that has side effects or
+reads an object (`readsObject`) replaced by a read of a fresh temporary,
+recorded in the function context with the expression it holds (see
+`assignRangeTemps`), so that a GNU range evaluates it once, at its first
+store. -/
 partial def shareRangeValue (v : ITree) : ElabM ITree := do
   match v with
   | .expr e _ key =>
-    if !hasSideEffects e then return v
+    if !hasSideEffects e && !readsObject e then return v
     let name ← freshName "__range"
     let ty := e.ty.unqual
     let align := ((← layoutOf? ty.ty).map (·.align)).getD 1

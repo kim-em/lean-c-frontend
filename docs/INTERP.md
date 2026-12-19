@@ -750,7 +750,8 @@ leaves open too, are evaluated in the one order of the steps: below.)
   are performed in order, initialiser-list order (6.7.9p19), each
   evaluating its value and then storing it, after the steps before it
   (decision 56; docs/AST.md, *Initialisers*). That is one permitted
-  order, GCC's at -O0 whenever the step order is layout order, and the
+  order, GCC's at -O0 whenever the step order is layout order and the
+  object is not volatile (docs/AST.md, *Initialisers*), and the
   only one the interpreter takes: `{i++, i++}` gives `{0, 1}` only. A
   value that names the object reads or writes it in place: `int a[2] =
   {1, a[0]}` reads the stored 1. A read of a GNU range temporary comes
