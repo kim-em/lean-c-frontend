@@ -794,14 +794,18 @@ Each `GlobalVar` records:
   __asm__("s"); extern int b __asm__("s");`) are distinct objects, as in
   GCC 14 (black-box tests, x86-64 and AArch64; #382), though they name
   one storage. A static initialiser folds `&a == &b` to 0 and `&a != &b`
-  to 1, as it does for any two objects (`Elab.ptrCompare`), also through
+  to 1, as it does for the addresses of any two objects at the same
+  offset unless both may be null, as two undefined weak symbols' may
+  (`Elab.ptrCompare`, which refuses those), also through
   integers (`(unsigned long)&a == (unsigned long)&b`) and in a
   conditional's condition (`&a == &b ? &x : &y` is `&y`). Like the
   comparison of any two objects with static storage, `&a == &b` is not
   constant for `__builtin_constant_p` (*Builtins*), which is 0 for it, as
   in GCC 14. Each has its own definition status: after the declarations
   above, `__builtin_constant_p(&a == 0)` is 1 (`a` is a tentative
-  definition) and `__builtin_constant_p(&b == 0)` is 0. At run time the
+  definition) and `__builtin_constant_p(&b == 0)` is 0 (`b` is not
+  defined, and GCC 14 folds that comparison only after other comparisons
+  of `&b`; the frontend follows a unit without them). At run time the
   program keeps the comparison, of one address with itself: the
   interpreter gives 1, as GCC does for the two addresses passed through
   pointers, but GCC folds a comparison written `&a == &b` in a function

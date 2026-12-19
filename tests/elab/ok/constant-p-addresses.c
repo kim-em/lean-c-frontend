@@ -1,3 +1,4 @@
+/* gcc-since: 14, emitc-needs-gcc: 14 */
 /* __builtin_constant_p of the truths and comparisons of addresses, as GCC 14
    folds them where it reads the builtin (#382): two declarations sharing an
    asm label are distinct objects, but their comparison is not counted as
@@ -13,6 +14,7 @@ extern int ex;
 extern int later;
 extern int w __attribute__((weak));
 int wd __attribute__((weak));
+int wi __attribute__((weak)) = 1;
 void f(void);
 void fd(void) {}
 __thread int tl;
@@ -27,6 +29,9 @@ K(f == 0, 0);
 K(&w == 0, 0);
 K(&wd == 0, 0);
 K(!&w, 0);
+/* The first truth of such an address at file scope is known. */
+K(!&ex, 1);
+K(!f, 1);
 
 /* Two objects with static storage: never constant. */
 K(&a == &b, 0);
@@ -82,7 +87,20 @@ K(&arr[1] == 0, 1);
 K(&x + 1 == 0, 1);
 K("a" == 0, 1);
 K(fd == 0, 1);
+K(&wi == 0, 1);
 K((unsigned long)&x == 0, 1);
+K((unsigned long)&x > 0, 1);
+K((unsigned long)&x >= 0, 1);
+K((unsigned long)&x < 0, 1);
+K((long)&x > 0, 0);
+K(((unsigned long)&arr[0] - (unsigned long)&arr[1]) > 0 ? 1 : x, 1);
+K((int *)(long)&x == &x, 1);
+K((int *)(int)(long)&x == &x, 0);
+K((1 ? &x : &y) == &x, 1);
+K((x ? &x : &y) == &x, 0);
+K(&arr[&x == 0] == arr, 1);
+K(!(arr + x), 0);
+K(&arr[x] == 0, 1);
 K(!&x, 1);
 K(&x ? 1 : x, 1);
 K(&x == 0 ? x : 1, 1);
@@ -103,11 +121,15 @@ K("a" == "ab", 1);
 K(&"ab"[1] == (char *)&x, 1);
 K("a" + 1 == (char *)&x, 0);
 K("b" == "ab" + 1, 0);
+K(&"ab"[1] == &"cb"[1], 1);
+K("ab" + 1 == "cd" + 1, 1);
+K("ab" + 1 == "cd" + 2, 0);
 
 /* Integer-valued pointers. */
 K((int *)4 == (int *)4, 1);
 K((int *)0 < (int *)4, 1);
 K(&((struct S *)0)->n == 0, 1);
+K((int *)8 - (int *)4 == 1, 1);
 
 int g(int p) {
   int l1 = 0, l2 = 0, la[4] = {0};
@@ -125,7 +147,15 @@ int g(int p) {
   K(&la[1] - &la[0], 1);
   K(&la[p] == 0, 1);
   K(&la[p] == &l1, 0);
+  K(&la[p++] == 0, 0);
+  K(!(la + p), 0);
+  K((la + 1) - 1 == &l2, 1);
+  K(&la[2] - 1 == &l2, 0);
+  K(&l1 == &l2 + (p++, 0), 0);
+  K(__builtin_add_overflow_p(1, 2, (int)(la + p == la)), 1);
+  K(__builtin_add_overflow_p(1, 2, (int)(la + p++ == la)), 0);
   /* A block-scope static, an object defined so far, the function itself. */
+  K(&bs ? 1 : 2, 1);
   K(&bs == 0, 0);
   K(&bs == &bs, 1);
   K(&x == 0, 1);

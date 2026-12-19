@@ -11,6 +11,8 @@ object ex: int, external linkage, declaration, align 4
 object later: int, external linkage, tentative definition, align 4
 object w: int, external linkage, declaration, align 4, weak
 object wd: int, external linkage, tentative definition, align 4, weak
+object wi: int, external linkage, definition, align 4, weak
+  data: int4 1
 object tl: int, external linkage, tentative definition, align 4, thread-local
 object bs: int, none linkage, definition, align 4, symbol bs.0
   data: zeros 4

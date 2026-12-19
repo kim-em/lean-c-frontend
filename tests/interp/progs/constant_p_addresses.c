@@ -1,3 +1,4 @@
+/* needs-gcc: 14 emitc-needs-gcc: 14 */
 /* __builtin_constant_p of the truths and comparisons of addresses, as GCC 14
    at -O0 (#382): in a static initialiser, a block-scope static's, at run
    time and as an if's condition. Two declarations sharing an asm label are
@@ -14,6 +15,10 @@ extern int later;
 extern int w __attribute__((weak));
 void fd(void) {}
 void f(void);
+void wf(void) __attribute__((weak));
+void wfd(void) __attribute__((weak));
+void wfd(void) {}
+int wi __attribute__((weak)) = 1;
 
 #define CP(e) __builtin_constant_p(e)
 /* Before any other comparison of `later` and `b` (GCC's folding of an
@@ -26,6 +31,8 @@ static int fs[] = {
   CP((unsigned long)&x == 0), CP((unsigned long)&a == (unsigned long)&b), CP(&arr[3] - &arr[1]),
   CP(&x == &x ? (double)x : 1.0), CP(&x != &x ? (double)x : 1.0), CP((&x == &y) && x),
   CP((&x == 0) && x), CP((&x != 0) || x), CP(&x), CP(&x + 1 == &y), CP(&arr[4] == &y),
+  CP((void *)&w == (void *)wf), CP((void *)wf == (void *)&x), CP(wfd == 0), CP(&wi == 0),
+  CP((1 ? &x : &y) == &x), CP((unsigned long)&x > 0), CP("ab" + 1 == "cd" + 1), CP(!&later),
 };
 /* The static initialisers of #382: the addresses of a and b are unequal. */
 static struct T { int n; } st = { &a == &b };
@@ -41,6 +48,7 @@ int main(void) {
     CP(&a == &b), CP((&a == &b) ? (double)x : 1.0), CP(&x == &y), CP(&x == &x), CP(&l1 == &l2),
     CP(&l1 == &x), CP(&l1 == 0), CP(&la[4] == &l2), CP(&l1 + 1 == &l2), CP(&l1 < &l2),
     CP(&la[l1] == 0), CP(&la[l1] == &l2), CP(&la[2] - &la[0]), CP(&later == 0), CP(main == 0),
+    CP(&la[l1++] == 0), CP(!(la + l2)), CP((la + 1) - 1 == &l2), CP(&bs ? 1 : 2),
   };
   for (unsigned i = 0; i < sizeof first / sizeof *first; i++) printf("%d", first[i]);
   printf("\n");
