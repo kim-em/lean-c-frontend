@@ -122,10 +122,6 @@ def builtinCallE (name : String) (args unevaluated : Array AExpr) (l : TypedSour
     (ty : QualType) (cat : ValueCat) (pos : SrcPos) : AExpr :=
   mkE (.builtinCall name args unevaluated l) ty cat pos
 
-/-- A call of the builtin `name` that lowers to typing's expansion `v`. -/
-def expansionE (name : String) (unevaluated : Array AExpr) (v : AExpr) : AExpr :=
-  builtinCallE name #[] unevaluated (.expansion v) v.ty v.cat v.loc
-
 /-- A call of the atomic builtin `name`, the operation `r` typing resolved
 (an operation lowering expands, `atomicOpE`, or a native one). -/
 def atomicCallE (name : String) (r : AExpr) : AExpr :=
@@ -135,12 +131,14 @@ def atomicCallE (name : String) (r : AExpr) : AExpr :=
 
 /-- `__builtin_expect (a, b)` (named `n`), from `convertAssign a t`'s
 result `v`: `a` itself, or one conversion of it (which changes its type),
-recorded as the choice; any other result is kept as typing's expansion. -/
+recorded as the choice. (`convertAssign` to `long` gives no other result:
+`a`, or `conv` of `a`, or a failure; were it another, the call would be
+`a`, as for `a` itself.) -/
 def expectCall (n : String) (a b v : AExpr) : AExpr :=
   if v.ty == a.ty && v.cat == a.cat then builtinCallE n #[a] #[b] (.arg none) a.ty a.cat a.loc else
   match v with
   | .mk (.conv k _ f fa) t c l _ => builtinCallE n #[a] #[b] (.arg (some (k, f, fa))) t c l
-  | _ => expansionE n #[b] v
+  | _ => builtinCallE n #[a] #[b] (.arg none) a.ty a.cat a.loc
 
 /-- A builtin `n` that is a call, with the arguments `xs`, of the library
 function `name` with the prototype `ft` (`externFunction`), at `pos`. -/
@@ -289,23 +287,11 @@ def afterBounds (pre : Array TypedSource.Stmt) (x : AExpr) (pos : SrcPos) : AExp
   if pre.isEmpty then x else mkE (.vmTypeName pre x) x.ty .rvalue pos
 
 /-- The variable length arrays allocated since `vmLive` was `saved`
-(innermost first), for the `vlaFree` ending a block. -/
+(innermost first): those a statement expression's body allocates, before
+whose `vlaFree` (`TypedSource.LowerCtx.freeing`) its value is computed. -/
 def vlasSince (saved : List (String × Bool)) : ElabM (Array String) := do
   let some c ← getFn | return #[]
   return (((c.vmLive.take (c.vmLive.length - saved.length)).filter (·.2)).toArray.map (·.1))
-
-/-- The variable length arrays a jump from the current point to a point
-where `vmLive` is `target` leaves, innermost first: `none` if the jump
-enters the scope of a variably modified declaration. -/
-def leavesTo (target : List (String × Bool)) : ElabM (Option (Array String)) := do
-  let some c ← getFn | return some #[]
-  let cur := c.vmLive
-  if target.length > cur.length || cur.drop (cur.length - target.length) != target then return none
-  return some (((cur.take (cur.length - target.length)).filter (·.2)).toArray.map (·.1))
-
-/-- A jump that leaves the variable length arrays `frees`. -/
-def jumpFreeing (frees : Array String) (j : TypedSource.Stmt) : TypedSource.Stmt :=
-  if frees.isEmpty then j else .vlaExit frees j
 
 /-- The name a declarator declares, if any. -/
 partial def declaratorName : Syntax.Declarator → Option String
@@ -412,7 +398,6 @@ def entrySetBounds (params : List String) (ss : Array TypedSource.Stmt) : Std.Ha
         | _, _ => break
       | _ => break
     | .init x steps => if steps.isEmpty then declared := declared.insert x else break
-    | .vmDecl x => declared := declared.insert x
     | .typedef .. | .declare _ => pure ()
     | _ => break
   return TVLA.boundsIn pre
@@ -2733,9 +2718,10 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
     | none => pure ()
     -- The pragmas in the value's type names are statements before it.
     stmts := stmts ++ (← takePragmasSince n).map .pragma
-    -- The variable length arrays of the body are freed at its end, after
-    -- the value is computed: into a temporary of the statement
-    -- expression, when there is one.
+    -- The variable length arrays of the body are freed at its end (by
+    -- lowering, `TypedSource.LowerCtx.freeing`), after the value is
+    -- computed: into a temporary of the statement expression, when there is
+    -- one.
     let vlas ← vlasSince live
     modifyFn fun c => { c with vmLive := live }
     -- A `void` value (`({ int a[n]; L: (void)f(a); })`) is evaluated for
@@ -2758,7 +2744,6 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
           | _ => false
         if plain then
           value := some v
-          stmts := stmts.push (.vlaFree vlas)
           let (id, _, out) ← closeScope (vmBounds v.ty.ty) stmts value
           return mkE (.stmtExpr id out value) v.ty.unqual cat pos
         -- The value of a bit-field is kept with GCC's type of the field
@@ -2774,7 +2759,6 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
         let tmp := mkE (.var (.local tmpName)) vt .lvalue pos
         stmts := (stmts.push (.declare d)).push (.init tmpName #[.store #[] v])
         value := some (readLvalue tmp)
-      stmts := stmts.push (.vlaFree vlas)
     let ty := (value.map fun v => if cat == .lvalue then v.ty else v.ty.unqual).getD (.ofType .void)
     let (id, _, out) ← closeScope (vmBounds ty.ty) stmts value
     return mkE (.stmtExpr id out value) ty cat pos
@@ -3456,7 +3440,8 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   -- that could not be declared `register` (C17 6.7.5p2).
   let d ← addLocal { name := un, source := name, type := t, align, explicitAlign := explicitAlignOf s a, loc := pos,
                      asmRegister := asmReg, notRegisterable := s.alignas.isSome }
-  let bstmts := bstmts.push (.declare d)
+  let vm ← isVMM t.ty
+  let bstmts := bstmts.push (.declare { d with vmScope := vm })
   if s.storage == some .register then
     modifyFn fun c => { c with registers := c.registers.insert un }
   if let some r := asmReg then
@@ -3464,8 +3449,9 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   bindOrdinary name (.local un t)
   -- The scope of a variably modified object begins here, for the jump
   -- rules (6.8.6.1p1), whether or not its declarator set bounds.
-  let bstmts ← if (← isVMM t.ty) then do pushLive un false; pure (bstmts.push (.vmDecl un))
-    else pure bstmts
+  -- (Lowering gives its `vmDecl`, `TypedSource.declareAst`, from
+  -- `LocalDecl.vmScope`.)
+  if vm then pushLive un false
   -- The declaration point (6.8p3): reaching it initialises the object, or,
   -- without an initialiser, makes its value indeterminate (6.7.9p10), so
   -- it is an `init` statement either way, with no steps for the latter.
@@ -3569,6 +3555,12 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
     fail pos "decl.constexpr-redeclared" s!"constexpr object '{name}' is already declared in this scope"
   let t ← completeFromInit H t0 init pos
   if t.ty.isVoid then fail pos "decl.void-object" s!"variable '{name}' declared void"
+  -- No part of it is variably modified (C23 6.7.1). As GCC does, the
+  -- declaration is still typed, its scope beginning below, so that a jump
+  -- into it is diagnosed too.
+  let vm ← isVMM t.ty
+  if vm then
+    error pos "decl.constexpr-variably-modified" s!"constexpr object '{name}' has variably modified type"
   if hasForbiddenConstexprQual (← get) t then
     fail pos "decl.constexpr-qualifier" s!"invalid qualifiers for constexpr object '{name}'"
   let t ← qualifyShared t { const := true }
@@ -3618,7 +3610,9 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
   if free.isSome then
     modifyFn fun c => { c with freeConstants := c.freeConstants.insert un (freeConstantLeaves tree) }
   bindOrdinary name (.local un t)
-  return #[.declare d, .initObject un t (← autoInit pos t tree)]
+  -- (As `autoObject`: the jump rules, 6.8.6.1p1.)
+  if vm then pushLive un false
+  return #[.declare { d with vmScope := vm }, .initObject un t (← autoInit pos t tree)]
 
 -- Statements
 
@@ -3719,11 +3713,8 @@ partial def elabStmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt :=
   recovering (return fillTop (spanOf st.loc) (← stmt st)) (pure .null)
 
 partial def loopBody (body : Syntax.Stmt) : ElabM TypedSource.Stmt := do
-  modifyFn fun c => { c with loopDepth := c.loopDepth + 1, breakDepth := c.breakDepth + 1,
-                             breakLives := c.vmLive :: c.breakLives,
-                             continueLives := c.vmLive :: c.continueLives }
-  let restore := modifyFn fun c => { c with loopDepth := c.loopDepth - 1, breakDepth := c.breakDepth - 1,
-                                            breakLives := c.breakLives.tail, continueLives := c.continueLives.tail }
+  modifyFn fun c => { c with loopDepth := c.loopDepth + 1, breakDepth := c.breakDepth + 1 }
+  let restore := modifyFn fun c => { c with loopDepth := c.loopDepth - 1, breakDepth := c.breakDepth - 1 }
   let r ← tryCatch (asBlock (elabStmt body)) fun e => do
     restore
     throw e
@@ -3781,10 +3772,10 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
       let body ← tryCatch (blockScope (blockItems items)) fun e => do
         popBlock; throw e
       -- The end of the block ends the lifetimes of the variable length
-      -- arrays it allocated (6.2.4p7).
-      let vlas ← vlasSince live
+      -- arrays it allocated (6.2.4p7; lowering frees them,
+      -- `TypedSource.LowerCtx.freeing`).
       modifyFn fun c => { c with vmLive := live }
-      let (id, _, body) ← closeScope [] (if vlas.isEmpty then body else body.push (.vlaFree vlas))
+      let (id, _, body) ← closeScope [] body
       return .block id body
   | .expr _ _ none => return .null
   | .expr _ _ (some e) =>
@@ -3811,9 +3802,8 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
       let v ← promote v
       let some k := intKindOf? (← get) v.ty.ty | fail l.pos "stmt.switch-type" "switch quantity not an integer"
       modifyFn fun c => { c with switches := c.switches.push { kind := k, stmtExprs := c.stmtExprs, live := c.vmLive },
-                                 breakDepth := c.breakDepth + 1, breakLives := c.vmLive :: c.breakLives }
-      let restore := modifyFn fun c => { c with switches := c.switches.pop, breakDepth := c.breakDepth - 1,
-                                                breakLives := c.breakLives.tail }
+                                 breakDepth := c.breakDepth + 1 }
+      let restore := modifyFn fun c => { c with switches := c.switches.pop, breakDepth := c.breakDepth - 1 }
       let b ← tryCatch (asBlock (elabStmt body)) fun ex => do restore; throw ex
       restore
       return .switch v b
@@ -3861,12 +3851,10 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
           pure (initStmts, TypedSource.Stmt.for cnd step b kind))
         fun e => do popBlock; throw e
       let (initStmts, loop) := r
-      let vlas ← vlasSince live
       modifyFn fun c => { c with vmLive := live }
       -- A loop with a first clause has its block, which holds the clause
       -- (`Ast.ForInit`).
-      let body := initStmts.push loop
-      let (id, has, body) ← closeScope [] (if vlas.isEmpty then body else body.push (.vlaFree vlas))
+      let (id, has, body) ← closeScope [] (initStmts.push loop)
       if initStmts.isEmpty && !has && init matches .none then return loop
       return .block id body
   | .goto l name =>
@@ -3884,19 +3872,18 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
     return .computedGoto t
   | .continue l =>
     if c.loopDepth == 0 then fail l.pos "stmt.continue-outside" "continue statement not within a loop"
-    let frees := (← leavesTo (c.continueLives.headD [])).getD #[]
-    return jumpFreeing frees .continue
+    -- (Lowering frees the variable length arrays a jump leaves,
+    -- `TypedSource.LowerCtx.exit`.)
+    return .continue
   | .break l =>
     if c.breakDepth == 0 then fail l.pos "stmt.break-outside" "break statement not within loop or switch"
-    let frees := (← leavesTo (c.breakLives.headD [])).getD #[]
-    return jumpFreeing frees .break
+    return .break
   | .return l e =>
-    let frees := (← leavesTo []).getD #[]
     match e with
     | none =>
       if !c.ret.ty.isVoid then
         error l.pos "stmt.return-no-value" "'return' with no value, in function returning non-void"
-      return jumpFreeing frees (.ret none)
+      return .ret none
     | some e =>
       let v ← elabRValue e
       if c.ret.ty.isVoid then
@@ -3910,8 +3897,8 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
         if !(← gnuOk l.pos) then
           fail l.pos "stmt.return-value"
             "ISO C forbids 'return' with an expression, in a function returning void (a void expression requires a gnu* dialect)"
-        return .seq #[.expr v, jumpFreeing frees (.ret none)]
-      return jumpFreeing frees (.ret (some (← convertAssign v c.ret.unqual "return")))
+        return .seq #[.expr v, .ret none]
+      return .ret (some (← convertAssign v c.ret.unqual "return"))
   | .asm a => asmStatement a
   | .pragma l text =>
     pragma l text
@@ -4744,8 +4731,6 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
         if !(L.length ≤ G.length && G.drop (G.length - L.length) == L) then
           error p "stmt.jump-into-vm-scope"
             s!"jump into the scope of an identifier with variably modified type (to label '{n}')"
-        else if (G.take (G.length - L.length)).any (·.2) then
-          modifyFn fun c => { c with gotoFrees := true }
   -- Labels as values: each label whose address is taken is this
   -- function's, outside every statement expression (whose labels a jump
   -- from outside could not reach); a computed `goto` may jump to any of
@@ -4758,17 +4743,13 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
   if c.hasVM || vmParam then
     for p in c.computedGotos do
       error p "unsupported.computed-goto" "a computed goto in a function with a variably modified declaration"
-  -- Reaching the end of `main` returns 0 (C11 5.1.2.2.3).
-  let vlas ← vlasSince []
-  if name == "main" && ft.ret.ty == .int .int then
-    stmts := stmts.push (jumpFreeing vlas (.ret (some (intConstE 0 .int f.loc.pos))))
-  if !vlas.isEmpty then stmts := stmts.push (.vlaFree vlas)
+  -- (Reaching the end of `main` returns 0, C11 5.1.2.2.3: lowering ends
+  -- its body so, `TypedSource.FunctionBody.toAst`, at `start`.)
   let some c ← getFn | fail f.loc.pos "internal.body" "lost the function context"
   -- The body's block, with the objects of code typing dropped whose own
   -- scope it dropped too, which only the function's list has.
   let (id, _, top) ← closeScope [] stmts
   let body : TypedSource.Stmt := .block id (top ++ droppedDeclares (c.dropped.getD 0 #[]) top none)
-  let body := if c.gotoFrees then TVLA.placeGotoFrees body else body
   -- A test aid only (`Options.checkLocals`), while there is no error
   -- (after which typing may drop what it made, and nothing is lowered).
   if (← get).opts.checkLocals && !(← get).diags.any (·.severity == .error) then
@@ -4780,7 +4761,7 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
   let taken := (← get).addrTaken
   let mark (v : Ast.LocalVar) : Ast.LocalVar :=
     if taken.contains v.name then { v with notRegisterable := true } else v
-  return { params := ps.map fun pa => { pa with var := mark pa.var }, knr, body,
+  return { params := ps.map fun pa => { pa with var := mark pa.var }, knr, body, start := f.loc.pos, ret := ft.ret,
            addressTaken := (c.locals.filter (taken.contains ·.name)).map (·.name) }
 
 /-- Warn about each `goto` or `case` label that jumps into the scope of an
@@ -4791,11 +4772,18 @@ partial def warnJumpsPastInit (_pos : SrcPos) (body : TypedSource.Stmt) : ElabM 
   let j := collectJumps body
   let names : Std.HashMap String String :=
     c.locals.foldl (fun m v => m.insert v.name (if v.source.isEmpty then v.name else v.source)) {}
-  -- `goto`s, in source order, against their labels.
+  -- `goto`s, in source order, against their labels: those `collectJumps`
+  -- reads, which are not in a statement expression, are those of
+  -- `c.gotos` outside one, in the same order.
+  let gotoPos : Array SrcPos := Id.run do
+    let mut out := #[]
+    for h : k in [0:c.gotos.size] do
+      if (c.gotoStmtExprs[k]?.getD []).isEmpty then out := out.push c.gotos[k].2
+    return out
   for h : k in [0:j.gotos.size] do
     let (lbl, from_) := j.gotos[k]
     let some to := j.labels[lbl]? | continue
-    let pos := (c.gotos[k]?.map (·.2)).getD _pos
+    let pos := gotoPos[k]?.getD _pos
     for x in skippedInits j from_ to do
       warn pos "stmt.jump-past-init" s!"jump to label '{lbl}' skips the initialization of '{names.getD x x}'"
   -- `case` and `default` labels, against their `switch`.

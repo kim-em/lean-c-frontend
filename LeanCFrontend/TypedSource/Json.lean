@@ -76,10 +76,11 @@ def nodeKind : ExprNode → String
   | .atomicSignalFence .. => "atomicSignalFence"
 
 /-- The declaration of an automatic object (`LocalDecl`): the object, its
-index and, only when false, `inBlock`. -/
+index and, only when false, `inBlock`, and only when true, `vmScope`. -/
 def wDecl (d : LocalDecl) : EncM Unit := do
   openObj "var"; wLocal d.var; key "index"; wNat d.index
   if !d.inBlock then key "inBlock"; wBool false
+  if d.vmScope then key "vmScope"; wBool true
   close
 
 mutual
@@ -139,7 +140,6 @@ partial def wNode (n : ExprNode) : EncM Unit := do
     | .floatConst b => do kindObj "floatConst"; key "bits"; wFloatBits b; close
     | .libCall v d c => do
       kindObj "libCall"; key "fn"; wVarRef v; key "declared"; funType d; key "called"; funType c; close
-    | .expansion v => do kindObj "expansion"; key "value"; wExpr v; close
     | .atomic a => do kindObj "atomic"; key "value"; wAtomic a; close
   | .atomicCompound o l r a => do key "op"; wStr o; e "lhs" l; key "rhs"; wOpt wExpr r; key "value"; wAtomic a
   | .atomicOp a => do key "value"; wAtomic a
@@ -313,9 +313,6 @@ partial def wStmt : Stmt → EncM Unit
   | .vlaObject n t sz al l => do
     kindObj "vlaObject"; key "name"; wStr n; key "type"; typeRef t; key "elemSize"; wNat sz
     key "align"; wNat al; key "loc"; wPos l; close
-  | .vlaFree ns => do kindObj "vlaFree"; key "names"; wStrs ns; close
-  | .vlaExit ns j => do kindObj "vlaExit"; key "names"; wStrs ns; key "jump"; wStmt j; close
-  | .vmDecl n => do kindObj "vmDecl"; key "name"; wStr n; close
   | .vmStatic n t => do kindObj "vmStatic"; key "symbol"; wStr n; key "type"; typeRef t; close
   | .typedef n t => do kindObj "typedef"; key "name"; wStr n; key "type"; typeRef t; close
   | .asm a outs ins => do
@@ -365,7 +362,7 @@ def wBody (b : FunctionBody) : EncM Unit := do
       if ob.static then key "static"; wBool true
       close
     close
-  key "knr"; wBool b.knr; key "body"; wStmt b.body
+  key "knr"; wBool b.knr; key "body"; wStmt b.body; key "start"; wPos b.start; key "ret"; typeRef b.ret
   -- Optional, omitted when empty.
   if !b.addressTaken.isEmpty then key "addressTaken"; wStrs b.addressTaken
   if !b.typeofOperands.isEmpty then key "typeofOperands"; wArr b.typeofOperands wExpr
@@ -465,9 +462,9 @@ def encodeString (t : Program) : String := (encodeStringAux t).1
 
 /-- The declaration of an automatic object (`wDecl`). -/
 def decDecl (j : Json) : DecM LocalDecl := do
-  let fs ← fieldsOpt j "a declaration" #["var", "index"] #["inBlock"]
+  let fs ← fieldsOpt j "a declaration" #["var", "index"] #["inBlock", "vmScope"]
   return { var := ← fld fs "var" decLocal, index := ← fld fs "index" decNat,
-           inBlock := ← fldD fs "inBlock" true decBool }
+           inBlock := ← fldD fs "inBlock" true decBool, vmScope := ← fldD fs "vmScope" false decBool }
 
 mutual
 partial def decExpr (j : Json) : DecM Expr := do
@@ -680,7 +677,6 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
       | "libCall" =>
         let fs ← fields j what #["kind", "fn", "declared", "called"]
         return .libCall (← fld fs "fn" decVarRef) (← fld fs "declared" decFunType) (← fld fs "called" decFunType)
-      | "expansion" => let fs ← fields j what #["kind", "value"]; return .expansion (← fld fs "value" decExpr)
       | "atomic" => let fs ← fields j what #["kind", "value"]; return .atomic (← fld fs "value" decAtomic)
       | k => fail s!"unknown builtin lowering kind \"{k}\""
     return .builtinCall name args un (← fld fs "lowering" lowering)
@@ -921,12 +917,6 @@ partial def decStmt (j : Json) : DecM Stmt := do
     let fs ← fields j w #["kind", "name", "type", "elemSize", "align", "loc"]
     return .vlaObject (← fld fs "name" decStr) (← fld fs "type" decTypeRef) (← fld fs "elemSize" decNat)
       (← fld fs "align" decNat) (← fld fs "loc" decPos)
-  | "vlaFree" =>
-    let fs ← fields j w #["kind", "names"]; return .vlaFree (← fld fs "names" (decArrayOf decStr))
-  | "vlaExit" =>
-    let fs ← fields j w #["kind", "names", "jump"]
-    return .vlaExit (← fld fs "names" (decArrayOf decStr)) (← s fs "jump")
-  | "vmDecl" => let fs ← fields j w #["kind", "name"]; return .vmDecl (← fld fs "name" decStr)
   | "vmStatic" =>
     let fs ← fields j w #["kind", "symbol", "type"]
     return .vmStatic (← fld fs "symbol" decStr) (← fld fs "type" decTypeRef)
@@ -1010,9 +1000,9 @@ def decOptTStaticInit (j : Json) : DecM (Option StaticObjInit) :=
   | j => some <$> decStaticObjInit j
 
 def decBody (j : Json) : DecM FunctionBody := do
-  let fs ← fieldsOpt j "a function body" #["params", "knr", "body"] #["typeofOperands", "addressTaken"]
+  let fs ← fieldsOpt j "a function body" #["params", "knr", "body", "start", "ret"] #["typeofOperands", "addressTaken"]
   return { params := ← fld fs "params" (decArrayOf decParam), knr := ← fld fs "knr" decBool,
-           body := ← fld fs "body" decStmt,
+           body := ← fld fs "body" decStmt, start := ← fld fs "start" decPos, ret := ← fld fs "ret" decTypeRef,
            addressTaken := ← fldD fs "addressTaken" #[] (decArrayOf decStr),
            typeofOperands := ← fldD fs "typeofOperands" #[] (decArrayOf decExpr) }
 

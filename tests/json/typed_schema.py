@@ -6,7 +6,8 @@
 typed source tree*, says (the format name, a `span` member on every
 expression, the `paren`, `sizeofExpr` and `vlaSizeofExpr` nodes, the
 initialisers as written (`init`, in `compoundLit` and `initObject`), the
-variably modified declarators as written (`vmTypeName`, `vlaObject`), the
+variably modified declarators as written (`vmTypeName`, `vlaObject`, and
+no `vlaFree`, `vlaExit` and `vmDecl` statements, which lowering makes), the
 evaluated `typeof` operands (`typeofOperand`), the generic selections
 (`generic`), builtin calls (`builtinCall`), `__builtin_offsetof` and
 `__builtin_types_compatible_p` (`offsetof`, `typesCompatible`), the compound assignments of atomic
@@ -162,9 +163,12 @@ def derive(ast):
                         "objects (the order of the AST's lists), and inBlock, written only when "
                         "false: the object is only in the function's locals (a variable length "
                         "array object, or an object of a scope in code typing drops, whose "
-                        "declare is at the end of the body)."),
+                        "declare is at the end of the body); and vmScope, written only when true: "
+                        "the declaration begins the scope of a variably modified object that is "
+                        "not a variable length array, which lowering marks vmDecl."),
         "type": "object",
-        "properties": {"var": {"$ref": "#/$defs/local"}, "index": nat, "inBlock": {"const": False}},
+        "properties": {"var": {"$ref": "#/$defs/local"}, "index": nat, "inBlock": {"const": False},
+                       "vmScope": {"const": True}},
         "required": ["var", "index"], "additionalProperties": False}
 
     def expr_alt(kind, **props):
@@ -221,12 +225,11 @@ def derive(ast):
         low("floatConst", bits=copy.deepcopy(next(
             a for a in alts if a["properties"]["kind"]["const"] == "floatConst")["properties"]["bits"])),
         low("libCall", fn={"$ref": "#/$defs/varRef"}, declared=funt, called=funt),
-        low("expansion", value=ex),
         low("atomic", value={"$ref": "#/$defs/atomic"})],
         "description": ("TypedSource.BuiltinLowering: what the call lowers to, as typing chose it: "
                         "the first argument, or its conversion; an integer or floating constant; a "
-                        "call of a library function with the arguments; typing's expansion; or an "
-                        "atomic operation, which lowering expands.")}
+                        "call of a library function with the arguments; or an atomic operation, "
+                        "which lowering expands.")}
     # An atomic operation as typing resolved it (`TypedSource.AtomicLowering`).
     at = {"$ref": "#/$defs/atomic"}
     st = decl
@@ -342,6 +345,9 @@ def derive(ast):
                                               "array object, whose vlaAlloc and size lowering makes; "
                                               "elemSize is the size of its innermost element that "
                                               "is not a variable length array.")))
+    # Lowering makes the frees of variable length arrays and the vmDecl
+    # statements (docs/AST.md, The typed source tree, Lowering).
+    stmts[:] = [a for a in stmts if a["properties"]["kind"]["const"] not in ("vlaFree", "vlaExit", "vmDecl")]
     init_at = next(i for i, a in enumerate(stmts) if a["properties"]["kind"]["const"] == "init")
     init_object = obj("initObject", name={"type": "string"}, type={"$ref": "#/$defs/typeRef"}, init=ini)
     stmts.insert(init_at + 1, dict(init_object,
@@ -386,6 +392,19 @@ def derive(ast):
                                                    "enclosing scope, which lowering makes a block "
                                                    "without objects.")))
     drop(defs["body"], "locals")
+    # `start` after `body`, as the encoder writes it.
+    bitems = list(defs["body"]["properties"].items())
+    bi = [k for k, _ in bitems].index("body") + 1
+    bitems.insert(bi, ("start", {"$ref": "#/$defs/pos", "description": (
+        "The position of the definition's first token: that of the `return 0` that lowering "
+        "ends main's body with (C11 5.1.2.2.3).")}))
+    bitems.insert(bi + 1, ("ret", {"$ref": "#/$defs/typeRef", "description": (
+        "The return type as the definition declares it (the function's type composes it with "
+        "the other declarations'): main's body ends with return 0 when it is int.")}))
+    defs["body"]["properties"] = dict(bitems)
+    breq = defs["body"]["required"]
+    breq.insert(breq.index("body") + 1, "start")
+    breq.insert(breq.index("start") + 1, "ret")
     defs["body"]["properties"]["addressTaken"] = {
         "type": "array", "items": {"type": "string"},
         "description": ("The automatic objects whose address the source takes, by name, which "

@@ -83,7 +83,6 @@ partial def node (m : IdMap) : ExprNode → ExprNode
   | .generic c x ts os i => .generic (m.expr c) (m.expr x) (ts.map (·.map m.qt)) (os.map m.expr) i
   | .builtinCall n as un l => .builtinCall n (as.map m.expr) (un.map m.expr) (match l with
     | .libCall s d c => .libCall s (m.fun d) (m.fun c)
-    | .expansion v => .expansion (m.expr v)
     | .atomic a => .atomic (m.atomic a)
     | l => l)
   | .atomicCompound o l r a => .atomicCompound o (m.expr l) (r.map m.expr) (m.atomic a)
@@ -184,9 +183,6 @@ partial def stmt (m : IdMap) : Stmt → Stmt
   | .typeofOperand o v => .typeofOperand (m.expr o) (m.expr v)
   | .vlaAlloc n e al => .vlaAlloc n (m.expr e) al
   | .vlaObject n t sz al loc => .vlaObject n (m.qt t) sz al loc
-  | .vlaFree ns => .vlaFree ns
-  | .vlaExit ns j => .vlaExit ns (m.stmt j)
-  | .vmDecl n => .vmDecl n
   | .vmStatic s t => .vmStatic s (m.qt t)
   | .typedef n t => .typedef n (m.qt t)
   | .asm a outs ins => .asm a (outs.map m.expr) (ins.map m.expr)
@@ -208,7 +204,7 @@ def staticObjInit (m : IdMap) (oi : StaticObjInit) : StaticObjInit := { oi with 
 def functionDecl (m : IdMap) (f : FunctionDecl) : FunctionDecl :=
   { f with type := m.fun f.type,
            body := f.body.map fun b =>
-             { b with body := m.stmt b.body,
+             { b with body := m.stmt b.body, ret := m.qt b.ret,
                       typeofOperands := b.typeofOperands.map m.expr } }
 
 /-- The source-only storage `so` with every entry mapped. -/

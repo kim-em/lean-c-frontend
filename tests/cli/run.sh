@@ -125,6 +125,21 @@ expect jump-goto 0 "jumps.c:4:3: warning: jump to label 'L' skips the initializa
 expect jump-block 0 "jumps.c:13:3: warning: jump to label 'M' skips the initialization of 'c'" - -- jumps.c
 expect jump-switch 0 "jumps.c:9:3: warning: switch jumps into the scope of 'b'" - -- jumps.c
 [ "$(grep -c 'stmt.jump-past-init' err.txt)" = 3 ] || { fail=1; echo "FAIL jump-count: expected exactly 3 warnings"; cat err.txt; }
+# A goto that leaves variable length arrays is checked too, at its own
+# position (lowering frees the arrays).
+cp "$ROOT/tests/cli/jumps_vla.c" jumps_vla.c
+expect jump-vla 0 "jumps_vla.c:4:32: warning: jump to label 'L' skips the initialization of 'x' [stmt.jump-past-init]" - -- jumps_vla.c
+expect jump-vla-next 0 "jumps_vla.c:5:12: warning: jump to label 'M' skips the initialization of 'y'" - -- jumps_vla.c
+# (After a goto in a statement expression, which the check does not read.)
+expect jump-vla-stmt-expr 0 "jumps_vla.c:15:32: warning: jump to label 'L' skips the initialization of 'x'" - -- jumps_vla.c
+[ "$(grep -c 'stmt.jump-past-init' err.txt)" = 4 ] || { fail=1; echo "FAIL jump-vla-count: expected exactly 4 warnings"; cat err.txt; }
+# The end of `main` returns 0 only when its definition returns `int`
+# (C11 5.1.2.2.3), whatever the other declarations say.
+printf 'enum E { Neg = -1 };\nint main(void);\nenum E main(void) {}\n' > main_enum.c
+printf 'int main(void) {}\n' > main_int.c
+expect main-return-int 0 "" '"kind":"ret"' -- --emit=json main_int.c
+expect main-return-enum 0 "" '"name":"main"' -- --emit=json main_enum.c
+grep -qF '"kind":"ret"' out.txt && { fail=1; echo "FAIL main-return-enum: a return in the body of enum E main"; }
 expect decl-parse 0 "" "int x;" -- --emit=parse decl.c
 # Phase timing (PLAN.md, Testing 11), used by tests/perf.
 for ph in lex parse elaborate serialise; do

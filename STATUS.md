@@ -825,6 +825,53 @@ requirement `hardwarefloat`).
   and changes of meaning, is now made in place in version 1, and is
   listed here with the commit it starts at. Regenerate JSON documents
   with the commit you pin (docs/AST.md, *Versioning*).
+- **Lowering ends `main` with `return 0`** (milestone 18; in place in
+  typed source tree version 1, from the commit that makes it; docs/AST.md,
+  *The typed source tree*, *Lowering*). The typed source tree no longer
+  has the `return 0` that ends the body of `main` returning `int` (C11
+  5.1.2.2.3), which the source does not write: lowering adds it. A
+  function body has the new field `start` (in `--emit=typed-json`, the
+  required member `start`, a position, after `body`), the position of the
+  definition's first token, which is that `return`'s and its constant's.
+  The AST and its JSON are unchanged. A function body also has `ret` (in
+  `--emit=typed-json`, the required member `ret`, a type, after `start`),
+  the return type as the definition declares it, which decides that
+  `return`: `enum E main(void) {}` after `int main(void);` has none, as
+  before. A declaration (`LocalDecl`) has `vmScope` (written only when
+  true), set when it begins the scope of a variably modified object that
+  is not a variable length array, which lowering marks `vmDecl`. One
+  diagnostic change: an automatic `constexpr` object of variably modified
+  type is an error, `decl.constexpr-variably-modified` (C23 6.7.1, as GCC
+  rejects it), and a jump into its scope is `stmt.jump-into-vm-scope`
+  (before, it was accepted, and a jump into its scope gave
+  `internal.check`); and a `goto` after one in a statement expression is
+  warned of at its own position.
+- **No `expansion` lowering of a builtin call** (milestone 18; in place
+  in typed source tree version 1, from the commit that makes it;
+  docs/AST.md, *The typed source tree*). `BuiltinLowering` no longer has
+  `expansion` (in `--emit=typed-json`, the `lowering` kind `expansion`,
+  which the typed decoder now rejects): typing never made it, as
+  `__builtin_expect`'s first argument converts to `long` as itself or
+  through one conversion, which are `arg`. The AST and its JSON are
+  unchanged.
+- **Lowering frees variable length arrays and marks variably modified
+  declarations** (milestone 18; in place in typed source tree version 1,
+  from the commit that makes it; docs/AST.md, *The typed source tree*,
+  *Lowering*). The typed source tree no longer has the statements
+  `vlaFree`, `vlaExit` and `vmDecl` (in `--emit=typed-json`, the kinds
+  `vlaFree`, `vlaExit` and `vmDecl`, which the typed decoder now
+  rejects): lowering ends each body that allocates variable length arrays
+  with their `vlaFree`, wraps each `goto`, `break`, `continue` and
+  `return` that leaves their scope in its `vlaExit`, and makes a `vmDecl`
+  of the `declare` of each declared automatic object of variably
+  modified type that is not a variable length array. The AST and its
+  JSON are unchanged. One diagnostic change: a `goto` that leaves the
+  scope of variable length arrays is now checked for jumping past an
+  initialisation (`stmt.jump-past-init`), and the warnings of the `goto`s
+  after it in the function are at their own positions (before, typing
+  checked the tree after it had wrapped such a `goto` in its `vlaExit`,
+  so that it skipped it, and the later `goto`s took the positions of the
+  ones before them; `tests/cli/jumps_vla.c`).
 - **Typing gives the declarations their scopes and provenance** (#305,
   decision 71b; in place in version 1, from the commit that makes it;
   docs/AST.md, *The typed source tree*). `DeclLoc.scopeStart`,

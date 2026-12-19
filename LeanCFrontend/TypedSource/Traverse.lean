@@ -34,7 +34,6 @@ def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
   | .atomicCompound _ l r a => Expr.namesLocal P l || Expr.namesLocalO P r || AtomicLowering.namesLocal P a
   | .atomicOp a => AtomicLowering.namesLocal P a
   -- (The evaluated arguments, and the rest of the value.)
-  | .builtinCall _ ⟨args⟩ _ (.expansion e) => Expr.namesLocalL P args || Expr.namesLocal P e
   | .builtinCall _ ⟨args⟩ _ (.atomic a) => Expr.namesLocalL P args || AtomicLowering.namesLocal P a
   | .builtinCall _ ⟨args⟩ _ _ => Expr.namesLocalL P args
   | .vlaSizeofExpr x sz ev => (ev && Expr.namesLocal P x) || Expr.namesLocal P sz
@@ -123,11 +122,10 @@ def Stmt.namesLocal (P : String → Bool) : Stmt → Bool
   | .case _ _ s | .default s | .label _ s => Stmt.namesLocal P s
   | .ret e => Expr.namesLocalO P e
   | .computedGoto e => Expr.namesLocal P e
-  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .typedef .. | .pragma _
+  | .goto _ | .break | .continue | .null | .vmStatic .. | .typedef .. | .pragma _
   | .declare _ => false
   | .vlaBound _ e _ | .vlaAlloc _ e _ | .typeofOperand _ e => Expr.namesLocal P e
   | .vlaObject _ t _ _ _ => typeNamesBound P t.ty
-  | .vlaExit _ j => Stmt.namesLocal P j
   | .asm _ ⟨outs⟩ ⟨ins⟩ => Expr.namesLocalL P outs || Expr.namesLocalL P ins
 def Stmt.namesLocalL (P : String → Bool) : List Stmt → Bool
   | [] => false
@@ -154,7 +152,6 @@ def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
   | .atomicCompound _ l r a => Expr.namesGlobal P l || Expr.namesGlobalO P r || AtomicLowering.namesGlobal P a
   | .atomicOp a => AtomicLowering.namesGlobal P a
   -- (The evaluated arguments, and the rest of the value.)
-  | .builtinCall _ ⟨args⟩ _ (.expansion e) => Expr.namesGlobalL P args || Expr.namesGlobal P e
   | .builtinCall _ ⟨args⟩ _ (.atomic a) => Expr.namesGlobalL P args || AtomicLowering.namesGlobal P a
   -- (The library function called.)
   | .builtinCall _ ⟨args⟩ _ (.libCall (.global s _) _ _) => P s || Expr.namesGlobalL P args
@@ -244,10 +241,9 @@ def Stmt.namesGlobal (P : String → Bool) : Stmt → Bool
   | .case _ _ s | .default s | .label _ s => Stmt.namesGlobal P s
   | .ret e => Expr.namesGlobalO P e
   | .computedGoto e => Expr.namesGlobal P e
-  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .typedef .. | .pragma _ => false
+  | .goto _ | .break | .continue | .null | .vmStatic .. | .typedef .. | .pragma _ => false
   | .vlaBound _ e _ | .vlaAlloc _ e _ | .typeofOperand _ e => Expr.namesGlobal P e
   | .vlaObject .. | .declare _ => false
-  | .vlaExit _ j => Stmt.namesGlobal P j
   | .asm _ ⟨outs⟩ ⟨ins⟩ => Expr.namesGlobalL P outs || Expr.namesGlobalL P ins
 def Stmt.namesGlobalL (P : String → Bool) : List Stmt → Bool
   | [] => false
@@ -268,8 +264,7 @@ evaluated. `foldSrcE` is the source traversal. -/
   let acc := f acc e
   let r := foldE f g
   match e.node with
-  | .paren x _ | .sizeofExpr _ x | .offsetof _ _ _ x | .typesCompatible _ _ _ _ x | .generic _ x _ _ _
-  | .builtinCall _ _ _ (.expansion x) => r acc x
+  | .paren x _ | .sizeofExpr _ x | .offsetof _ _ _ x | .typesCompatible _ _ _ _ x | .generic _ x _ _ _ => r acc x
   -- (An atomic operation lowering expands: its operands, and a reference
   -- to each function it calls, as the expansion's calls have.)
   | .builtinCall _ _ _ (.atomic a) | .atomicCompound _ _ _ a | .atomicOp a =>
@@ -334,7 +329,7 @@ elements). -/
       | none => acc
     st acc b
   | .switch x b => st (e acc x) b
-  | .case _ _ b | .default b | .label _ b | .vlaExit _ b => st acc b
+  | .case _ _ b | .default b | .label _ b => st acc b
   | .ret (some x) | .vlaBound _ x _ | .vlaAlloc _ x _ | .typeofOperand _ x | .computedGoto x => e acc x
   | .asm _ outs ins => ins.foldl e (outs.foldl e acc)
   | _ => acc
@@ -421,7 +416,7 @@ partial def foldSrcS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → �
       | none => acc
     st acc b
   | .switch x b => st (e acc x) b
-  | .case _ _ b | .default b | .label _ b | .vlaExit _ b => st acc b
+  | .case _ _ b | .default b | .label _ b => st acc b
   | .ret (some x) | .vlaBound _ x _ | .vlaAlloc _ x _ | .typeofOperand x _ | .computedGoto x => e acc x
   | .asm _ outs ins => ins.foldl e (outs.foldl e acc)
   | _ => acc
@@ -435,7 +430,6 @@ literal: never, `fillN` fills their statements and steps). -/
 def ExprNode.operandsSpanned : ExprNode → Bool
   | .generic c x _ os _ => c.span != {} && x.span != {} && os.all (·.span != {})
   | .builtinCall _ args un l => (match l with
-      | .expansion v => v.span != {}
       | .atomic a => a.operands.all (·.span != {})
       | _ => true) &&
     args.all (·.span != {}) && un.all (·.span != {})
@@ -479,7 +473,6 @@ partial def fillN (sp : Span) : ExprNode → ExprNode
   | .generic c x ts os i => .generic (fillE sp c) (fillE sp x) ts (os.map (fillE sp)) i
   | .builtinCall n as un l => .builtinCall n (as.map (fillE sp)) (un.map (fillE sp))
     (match l with
-      | .expansion v => .expansion (fillE sp v)
       | .atomic a => .atomic (a.map (fillE sp))
       | l => l)
   | .atomicCompound o l r a => .atomicCompound o (fillE sp l) (r.map (fillE sp)) (a.map (fillE sp))
@@ -561,7 +554,6 @@ partial def fillS (sp : Span) : Stmt → Stmt
   | .vlaBound b e d => .vlaBound b (fillE sp e) d
   | .typeofOperand o v => .typeofOperand (fillE sp o) (fillE sp v)
   | .vlaAlloc n e al => .vlaAlloc n (fillE sp e) al
-  | .vlaExit ns j => .vlaExit ns (fillS sp j)
   | .asm a outs ins => .asm a (outs.map (fillE sp)) (ins.map (fillE sp))
   | s => s
 end

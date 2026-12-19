@@ -4828,12 +4828,10 @@ constructors, with the same fields and meaning, and in addition:
   (`Syntax.Loc.first` and `last`; `FrontendResult.tokens`, and
   `TokenOrigins.pieces` for the source text). An expression the
   elaborator makes rather than reads (an implicit conversion, a
-  temporary of an atomic or builtin expansion, a variable length array's
+  temporary of an atomic operation, a variable length array's
   size, an `asm` immediate) has the span of the source expression, or
-  failing that the statement or declaration, it comes from. The only
-  expression with no source is the `return 0` that ends `main`, whose
-  span is `[0, 0]` (no expression is the first token of a translation
-  unit alone);
+  failing that the statement or declaration, it comes from (the
+  `return 0` that ends `main` is lowering's, not the tree's: *Lowering*);
 - `paren (e inner)`: parentheses as written, with the span from `(` to `)`.
   Its type, category and position are `e`'s. Directly nested pairs
   (`((e))`, each pair's first and last token right inside the next's) are
@@ -4886,9 +4884,7 @@ constructors, with the same fields and meaning, and in addition:
   library function `fn` (a reference to it) with the arguments, `declared` being the type
   of its declaration and `called` the builtin's prototype (through a
   pointer to `called` when `declared` has none; the call is not
-  `generated`, as it is a libc builtin's); `expansion`, the
-  expression typing made (`__builtin_expect` of an argument whose
-  conversion is not one node); and `atomic`, the atomic operation typing
+  `generated`, as it is a libc builtin's); and `atomic`, the atomic operation typing
   resolved (`AtomicLowering`, below; its calls of the libatomic helpers
   are `generated`, *Calls the lowering generates*). Lowering builds the
   expression, of the node's type, category and position, from the choice
@@ -4955,7 +4951,10 @@ constructors, with the same fields and meaning, and in addition:
   not that of the tree (`int x = ({ int y; y; }) + (int){1};` makes `x`,
   `y`, then the literal), and `inBlock`, false for an object only the
   function's `locals` lists: a variable length array object, and an
-  object of a scope in code typing drops (below). The
+  object of a scope in code typing drops (below), and `vmScope`, true
+  for an object of variably modified type, other than a variable length
+  array, that a declaration declares, whose scope there begins for the
+  jump rules (C11 6.8.6.1p1, as typing classified its type). The
   tree has no lists of objects: the statement `block (scope body)` and the
   expression `stmtExpr (scope body value)` have the number of their
   scope in the function instead (`scope`: from 1, the body's block, in
@@ -4963,7 +4962,10 @@ constructors, with the same fields and meaning, and in addition:
   AST), nor has the `FunctionBody` a list, which has instead `addressTaken`, the objects whose
   address the source takes, by name in the order they were made, which
   lowering marks `notRegisterable` (a declaration's object has the flag
-  only from an alignment specifier). Each declaration is where typing
+  only from an alignment specifier), `start`, the position of the
+  definition's first token, that of the `return 0` that lowering ends
+  `main`'s body with, and `ret`, the return type as the definition
+  declares it. Each declaration is where typing
   made its object: the statement `declare d`, for an object a
   declaration declares (after its bounds, before its `init` or
   `initObject`), a variable length array object (before its
@@ -4989,9 +4991,10 @@ constructors, with the same fields and meaning, and in addition:
   objects typing does not keep (a generic selection's other
   associations), is the source-only storage's (below), and its `index`
   means nothing. The statement `seq (body)` is statements in sequence
-  where one is written, in the enclosing scope (a `return` that frees
-  variable length arrays, a `#pragma` before a statement), which lowering
-  makes a block without objects;
+  where one is written, in the enclosing scope (`e; return;` for a
+  `return` of a `void` expression in a function returning `void`, a
+  `#pragma` before a statement), which lowering makes a block without
+  objects;
 - `compoundLit (name init decl)` and the statement `initObject (name type
   init)`: a compound literal, and the declaration of an automatic object
   with an initialiser, with the initialiser as written (`Init`), from
@@ -5042,7 +5045,13 @@ constructors, with the same fields and meaning, and in addition:
   fresh-name counter), and each is declared by its `vlaBound` statement
   (`decl`; `none` for a bound of a type name in a parameter's
   declarator, which a `declare` statement at the start of the body
-  declares).
+  declares). The tree has no `vlaFree`, `vlaExit` or `vmDecl` statement:
+  lowering makes them (*Lowering*). A block-scope `static` object of
+  variably modified type is declared by its `vmStatic` statement, as in
+  the AST: its global, with the type lowered, is typing's (its layout
+  and its static initialiser are typed against it), and so is the
+  reference to it as declared, `*(T *)&g`, which is what its name
+  denotes in the function.
 
 `Program.globalInits` and `sharedGlobalInits`, aligned with `globals` and
 `sharedGlobals`, keep each object's static initialiser typed, as written
@@ -5218,6 +5227,128 @@ controlling expression and other associations, the written operands of
 an atomic compound assignment, which its operation holds). A `declare`
 statement is removed, and a `seq` becomes a block without objects.
 
+Lowering makes the statements that end the lifetimes of variable length
+arrays and that mark the declarations of variably modified objects
+(*Variably modified types*), from the scopes of the tree: the statements
+of a body (a block's or a statement expression's) are lowered in turn,
+each in the scope the statements before it leave (`LowerCtx.after`: a
+`vlaObject` puts its array in scope), and
+
+- a body that allocates variable length arrays ends with the `vlaFree`
+  of them, innermost first (`LowerCtx.freeing`): a statement
+  expression's after its statements (typing has stored a value computed
+  in that scope in its temporary, `__stmt_expr_value`, before it), and
+  the function body's after the `return 0` that ends `main` (below);
+- a `goto`, `break`, `continue` or `return` that leaves the scope of
+  variable length arrays is wrapped in the `vlaExit` that frees them,
+  innermost first (`LowerCtx.exit`): those in scope where it is but not
+  where it jumps to, the label (whose number of arrays in scope the
+  traversal of the declarations records, `Collected.labels`), the end of
+  the innermost loop or `switch`, or out of the function. Typing has
+  refused every jump into the scope of a variably modified declaration,
+  so that the arrays in scope at the target are the outermost ones at
+  the jump;
+- the `declare` of an automatic object with `vmScope` (one that a
+  declaration declares of variably modified type, other than a variable
+  length array) becomes `vmDecl` (`declareAst`), where its scope begins;
+  every other `declare` is removed.
+
+The body of `main`, when its definition declares it to return `int` (the
+body's `ret`: not the function's type, which composes it with the other
+declarations', so that `enum E main(void) {}` after `int main(void);`
+gets none), ends with `return 0` (C11
+5.1.2.2.3: reaching its closing brace returns 0; `bodyBlockAst`): after
+the body's statements, before its `vlaFree`, at the body's `start` (the
+position of the definition's first token), the `int` constant 0, wrapped,
+as any `return`, in the `vlaExit` of the arrays in scope at the end of
+the body. The tree does not have it: the source does not write it.
+
+### What typing makes
+
+The tree records what the source wrote and the choices typing resolved,
+and lowering makes the rewrites (PLAN.md, *Staged elaboration*): the
+`vlaFree`, `vlaExit` and `vmDecl` statements and the `return 0` that
+ends `main` (*Lowering*), the expansions of builtin calls (`lowerBuiltin`)
+and of atomic operations (`AtomicLowering.toAst`), the `vlaAlloc` of
+each `vlaObject` and the steps of each initialiser. What typing makes
+besides is of three kinds.
+
+Choices typing resolves, which lowering reads and does not remake:
+
+- the `fenvAccess` flag of the floating operations and conversions in
+  the scope of `#pragma STDC FENV_ACCESS ON` (`TFenv.mark`, with
+  `TFenv.offSentinel` at the start of a compound statement where it is
+  off again). The flag adds no node: it is the meaning of a node the
+  source wrote, or of a conversion typing resolved, fixed by the state
+  of the pragma where the operation is written (C11 7.6.1p2), which
+  depends on the pragmas before it in the translation unit, at file
+  scope and in the enclosing compound statements, and which typing
+  tracks as it reads the tokens (`withFenvScope`), as it resolves a
+  name;
+- `AtomicLowering.native`: an atomic operation on an object that the
+  target accesses by instructions (`lockFreeType`, from the layout of
+  its type and the target's lock-free sizes), with constant orders, or
+  outside a function. Its expression is the tree's own atomic nodes
+  (`atomicLoad` and the others, with the AST's meaning) on the operands
+  as written and converted, which lowering keeps; the choice between it
+  and the `libatomic` forms, which lowering expands, is the target's,
+  as the kind of a conversion is;
+- `vmStatic` and the `*(T*)&g` view of a block-scope static object of
+  variably modified type (*Shape*), which are name resolution and
+  layout;
+- `LocalDecl.vmScope`, which declarations begin the scope of a variably
+  modified object, from typing's classification of their types (shared
+  and memoised, so that lowering does not walk each type again), the
+  one its jump checks read;
+- `FunctionBody.ret`, the return type the definition of `main` declares,
+  which decides its `return 0`.
+
+The generated names, which stay typing's. Typing numbers what it makes
+from the translation unit's one counter (`Elab.freshName`, `.N`), which
+numbers in order the string literals (`.str.N`), compound literals,
+renamed block-scope objects (`x.N`) and block-scope static objects as
+well as the hidden objects below, so that each name typing draws
+depends on how many it drew before: in
+
+```c
+int g(int n) {
+  char *s = "ab";
+  int a[n];
+  int x = 3;
+  int b[n + x];
+  { int x = 1; int c[x]; return sizeof c + s[0]; }
+}
+```
+
+the names are `.str.0`, `__vla_bound.1`, `__vla_bound.2`, `x.3` and
+`__vla_bound.4`, and with the bounds named later the inner `x` would
+not be `x.3`. Lowering cannot draw these names
+without the tree recording each one's place in the counter (the name by
+another name) or without rewriting the types: a hidden bound's name is
+in every type that holds it (`array q (variable "__vla_bound.N")`),
+which typing compares, lays out and checks. So typing makes, with their
+names and their `LocalDecl`s (whose `index` is typing's order):
+
+- the hidden bounds `__vla_bound.N` of variably modified types, and the
+  `vlaBound` statements that set them;
+- the temporary `__stmt_expr_value.N` that holds the value of a
+  statement expression computed in the scope of variable length arrays,
+  and its initialisation;
+- the temporary `__va_list.N` that holds a `va_list` operand that is
+  not an lvalue, whose address the builtin passes;
+- the temporary `__range.N` of the value of a range designator that has
+  side effects or reads an object (`rangeValue`), which is evaluated
+  once;
+- the temporaries `__atomic_tmp.N` and `__atomic_val.N` of an atomic
+  operation, which lowering's expansion uses.
+
+What is typing's own and not in the tree: the scope markers
+`__vm_typedef.N` of variably modified typedefs that set no bound, where
+their scope begins, which typing's check of
+jumps into the scope of a variably modified declaration
+(`stmt.jump-into-vm-scope`) reads, and which take a number from the
+counter.
+
 Two traversals read the tree (`TypedSource/Traverse.lean`): the
 *evaluation traversal*, `foldE`, `foldI` and `foldS`, visits what
 lowering keeps (through parentheses, a `sizeof`'s value and not its
@@ -5253,8 +5384,8 @@ which `tests/json/run.sh` checks is up to date):
 - the kind `builtinCall`, with members `name`, `args`, `unevaluated` and
   `lowering`, an object of `kind` `arg`, `conv` (with `convKind`,
   `fromCast` and `fenvAccess`), `intConst` (with `value`), `floatConst`
-  (with `bits`), `libCall` (with `fn`, a variable reference, `declared` and `called`),
-  `expansion` (with `value`) or `atomic` (with `value`, an atomic
+  (with `bits`), `libCall` (with `fn`, a variable reference, `declared` and `called`)
+  or `atomic` (with `value`, an atomic
   operation);
 - an atomic operation (`AtomicLowering`) is an object of `kind`
   `native` (`e`), `libCall` (`fn`, `args`), `load` (`fn`, `ptr`, `size`,
@@ -5291,7 +5422,8 @@ which `tests/json/run.sh` checks is up to date):
   (members `bounds`, an array of statements, and `e`), and the statement
   `vlaObject` (members `name`, `type`, `elemSize`, `align` and `loc`);
 - a declaration (`LocalDecl`) is an object with `var` (the object, in the
-  AST's encoding of a local), `index` and, only when false, `inBlock`:
+  AST's encoding of a local), `index` and, only when false, `inBlock`,
+  and only when true, `vmScope`:
   the optional `decl` of `compoundLit` (after `init`) and of the
   statement `vlaBound` (after `size`), the `temp` of `rangeValue`, and
   the temporaries of an atomic operation (`tmp`, `temp`, `orderTmp`,
@@ -5299,8 +5431,8 @@ which `tests/json/run.sh` checks is up to date):
   `desiredTmp`, and an unsequenced operand's `tmp`); the statement
   `declare` has the member `decl`, and the statement `seq` the member
   `body`. The statement `block` and the kind `stmtExpr` have `scope`
-  (before `body`) instead of `locals`, and a function body no `locals`; it which has `addressTaken`, an array
-  of names, after `body` when not empty;
+  (before `body`) instead of `locals`, and a function body no `locals`; it has `start`, a
+  position, and `ret`, a type, after `body`, then `addressTaken`, an array of names, when not empty;
 - the statement `typeofOperand` (members `operand` and `value`);
 - the statement `typedef` (members `name` and `type`);
 - `globalInits` and `sharedGlobalInits`, before `earlyAtomics`, when some

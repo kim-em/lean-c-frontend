@@ -2306,22 +2306,6 @@
                   "type": "object",
                   "properties": {
                     "kind": {
-                      "const": "expansion"
-                    },
-                    "value": {
-                      "$ref": "#/$defs/expr"
-                    }
-                  },
-                  "required": [
-                    "kind",
-                    "value"
-                  ],
-                  "additionalProperties": false
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "kind": {
                       "const": "atomic"
                     },
                     "value": {
@@ -2335,7 +2319,7 @@
                   "additionalProperties": false
                 }
               ],
-              "description": "TypedSource.BuiltinLowering: what the call lowers to, as typing chose it: the first argument, or its conversion; an integer or floating constant; a call of a library function with the arguments; typing's expansion; or an atomic operation, which lowering expands."
+              "description": "TypedSource.BuiltinLowering: what the call lowers to, as typing chose it: the first argument, or its conversion; an integer or floating constant; a call of a library function with the arguments; or an atomic operation, which lowering expands."
             }
           },
           "required": [
@@ -5008,22 +4992,6 @@
           "type": "object",
           "properties": {
             "kind": {
-              "const": "vmDecl"
-            },
-            "name": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "name"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
               "const": "vmStatic"
             },
             "symbol": {
@@ -5060,48 +5028,6 @@
           ],
           "additionalProperties": false,
           "description": "Stmt.typedef: a typedef declaration at block scope, which lowering removes."
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "const": "vlaFree"
-            },
-            "names": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            }
-          },
-          "required": [
-            "kind",
-            "names"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "const": "vlaExit"
-            },
-            "names": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            },
-            "jump": {
-              "$ref": "#/$defs/stmt"
-            }
-          },
-          "required": [
-            "kind",
-            "names",
-            "jump"
-          ],
-          "additionalProperties": false
         },
         {
           "type": "object",
@@ -5641,6 +5567,14 @@
         "body": {
           "$ref": "#/$defs/stmt"
         },
+        "start": {
+          "$ref": "#/$defs/pos",
+          "description": "The position of the definition's first token: that of the `return 0` that lowering ends main's body with (C11 5.1.2.2.3)."
+        },
+        "ret": {
+          "$ref": "#/$defs/typeRef",
+          "description": "The return type as the definition declares it (the function's type composes it with the other declarations'): main's body ends with return 0 when it is int."
+        },
         "typeofOperands": {
           "type": "array",
           "items": {
@@ -5659,7 +5593,9 @@
       "required": [
         "params",
         "knr",
-        "body"
+        "body",
+        "start",
+        "ret"
       ],
       "additionalProperties": false
     },
@@ -8794,7 +8730,7 @@
       "maxItems": 2
     },
     "localDecl": {
-      "description": "TypedSource.LocalDecl: the declaration of an automatic object, where typing made it: the object, its index in the order typing made the function's objects (the order of the AST's lists), and inBlock, written only when false: the object is only in the function's locals (a variable length array object, or an object of a scope in code typing drops, whose declare is at the end of the body).",
+      "description": "TypedSource.LocalDecl: the declaration of an automatic object, where typing made it: the object, its index in the order typing made the function's objects (the order of the AST's lists), and inBlock, written only when false: the object is only in the function's locals (a variable length array object, or an object of a scope in code typing drops, whose declare is at the end of the body); and vmScope, written only when true: the declaration begins the scope of a variably modified object that is not a variable length array, which lowering marks vmDecl.",
       "type": "object",
       "properties": {
         "var": {
@@ -8805,6 +8741,9 @@
         },
         "inBlock": {
           "const": false
+        },
+        "vmScope": {
+          "const": true
         }
       },
       "required": [

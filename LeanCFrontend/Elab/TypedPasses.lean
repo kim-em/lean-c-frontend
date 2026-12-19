@@ -9,11 +9,12 @@ import LeanCFrontend.TypedSource.Basic
 /-!
 # The passes over function bodies, on the typed source tree
 
-Typing runs the `FENV_ACCESS` marking (`Elab/Fenv.lean`) and the placement
-of the frees of `goto`s that leave variable length arrays (`Elab/VLA.lean`)
-on the bodies it builds, which are typed source trees: these are those
-passes, as they are for the AST, on `TypedSource`'s nodes (which look
-through `paren` nodes). `--emit=c` uses the AST versions.
+Typing runs the `FENV_ACCESS` marking (`Elab/Fenv.lean`) on the bodies it
+builds, which are typed source trees, and reads the bounds that statements
+set (`TVLA.boundsIn`, as `VLA.boundsIn`): these are those passes, as they
+are for the AST, on `TypedSource`'s nodes (which look through `paren`
+nodes). `--emit=c` uses the AST versions. (Lowering frees the variable
+length arrays that blocks and jumps leave, `TypedSource.LowerCtx`.)
 -/
 
 namespace LeanCFrontend.Elab.TFenv
@@ -95,7 +96,6 @@ partial def markN : ExprNode → ExprNode
   | .generic c x ts os i => .generic c (markE x) ts os i
   | .builtinCall n as un l => .builtinCall n (as.map markE) un
     (match l with
-      | .expansion v => .expansion (markE v)
       | .atomic a => .atomic (markA a)
       | l => l)
   | .atomicCompound o l r a => .atomicCompound o l r (markA a)
@@ -191,7 +191,6 @@ partial def markS : Stmt → Stmt
   | .vlaBound b e d => .vlaBound b (markE e) d
   | .typeofOperand o v => .typeofOperand o (markE v)
   | .vlaAlloc x e al => .vlaAlloc x (markE e) al
-  | .vlaExit ns j => .vlaExit ns (markS j)
   | .asm info outs ins => .asm info (outs.map markE) (ins.map markE)
   | s => s
 end
@@ -206,17 +205,6 @@ end LeanCFrontend.Elab.TFenv
 namespace LeanCFrontend.Elab.TVLA
 
 open LeanCFrontend.TypedSource
-
-/-- As `VLA.Live`. -/
-abbrev Live := VLA.Live
-
-/-- The scope after statement `s` of a body. -/
-def after (live : Live) : Stmt → Live
-  | .vlaBound b _ _ => (b, false) :: live
-  | .vlaAlloc x _ _ | .vlaObject x .. => (x, true) :: live
-  | .vmDecl x => (x, false) :: live
-  | .vmStatic x _ => (x, false) :: live
-  | _ => live
 
 /-- Apply `g` to the body of every statement expression in an expression
 (not inside the bodies themselves: `g` handles those), in evaluation-tree
@@ -233,7 +221,6 @@ where
     | .generic c x ts os i => return .generic c (← exprM g ob x) ts os i
     | .builtinCall n as un l => do
       let l : TypedSource.BuiltinLowering ← match l with
-        | .expansion v => pure (.expansion (← exprM g ob v))
         | .atomic a => pure (.atomic (← a.mapM (exprM g ob)))
         | l => pure l
       return .builtinCall n (← as.mapM (exprM g ob)) un l
@@ -306,59 +293,6 @@ where
     | .struct ms => return .struct (← ms.mapM (initM g ob))
     | .union i x => return .union i (← initM g ob x)
     | i => pure i
-
-/-- Rewrite the statements of a body, threading the scope: `jump live s`
-rewrites a `goto` (the only statement it is given) at scope `live`. -/
-partial def stmtM {m : Type → Type} [Monad m] (onLabel : String → Live → m Unit)
-    (onGoto : Live → String → m Stmt) (live : Live) : Stmt → m Stmt
-  | .expr e => return .expr (← ex live e)
-  | .init n steps => return .init n (← steps.mapM (exprM.stepM (body live) (fun _ => pure ())))
-  | .initObject n t i => return .initObject n t (← exprM.initM (body live) (fun _ => pure ()) i)
-  | .block sc b => return .block sc (← body live b)
-  | .seq b => return .seq (← body live b)
-  | .ite c t e => return .ite (← ex live c) (← stmtM onLabel onGoto live t) (← stmtM onLabel onGoto live e)
-  | .while c b => return .while (← ex live c) (← stmtM onLabel onGoto live b)
-  | .doWhile b c => return .doWhile (← stmtM onLabel onGoto live b) (← ex live c)
-  | .for c st b i =>
-    return .for (← c.mapM (ex live)) (← st.mapM (ex live)) (← stmtM onLabel onGoto live b) i
-  | .switch e b => return .switch (← ex live e) (← stmtM onLabel onGoto live b)
-  | .case lo hi s => return .case lo hi (← stmtM onLabel onGoto live s)
-  | .default s => return .default (← stmtM onLabel onGoto live s)
-  | .label n s => do onLabel n live; return .label n (← stmtM onLabel onGoto live s)
-  | .goto n => onGoto live n
-  | .ret e => return .ret (← e.mapM (ex live))
-  | .computedGoto e => return .computedGoto (← ex live e)
-  | .vlaBound b e d => return .vlaBound b (← ex live e) d
-  | .typeofOperand o v => return .typeofOperand o (← ex live v)
-  | .vlaAlloc x e al => return .vlaAlloc x (← ex live e) al
-  | .vlaExit ns j => return .vlaExit ns (← stmtM onLabel onGoto live j)
-  | .asm info outs ins => return .asm info (← outs.mapM (ex live)) (← ins.mapM (ex live))
-  | s => pure s
-where
-  ex (live : Live) (e : Expr) : m Expr := exprM (body live) (fun _ => pure ()) e
-  body (live : Live) (ss : Array Stmt) : m (Array Stmt) := do
-    let mut out := #[]
-    let mut l := live
-    for s in ss do
-      out := out.push (← stmtM onLabel onGoto l s)
-      l := after l s
-    return out
-
-/-- The scope at each label of a function body. -/
-def labelLives (body : Stmt) : Std.HashMap String Live :=
-  let r : StateM (Std.HashMap String Live) Stmt :=
-    stmtM (fun n l => modify (·.insert n l)) (fun _ n => pure (.goto n)) [] body
-  (r.run {}).2
-
-/-- Wrap every `goto` that leaves variable length arrays in a `vlaExit`
-freeing them, innermost first. -/
-def placeGotoFrees (body : Stmt) : Stmt :=
-  let labels := labelLives body
-  let onGoto (live : Live) (n : String) : Id Stmt :=
-    let target := labels.getD n []
-    let frees := ((live.take (live.length - target.length)).filter (·.2)).toArray.map (·.1)
-    if frees.isEmpty then .goto n else .vlaExit frees (.goto n)
-  Id.run (stmtM (fun _ _ => pure ()) onGoto [] body)
 
 /-- The bounds that statements set, in them, in the `vlaBoundExpr`s of
 their expressions and in the statement expressions inside those. -/

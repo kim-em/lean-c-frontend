@@ -149,7 +149,6 @@ partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
   | .generic c x ts os i => .generic (expr f c) (expr f x) ts (os.map (expr f)) i
   | .builtinCall n as un l => .builtinCall n (as.map (expr f)) (un.map (expr f))
     (match l with
-      | .expansion v => .expansion (expr f v)
       -- The function called, as a reference to it (`expr`) is renamed.
       | .libCall (.global s none) d c => .libCall ((f.retarget s).getD (.global (f.sym s) none)) d c
       | .libCall (.global s n) d c => .libCall (.global (f.sym s) n) d c
@@ -240,7 +239,6 @@ partial def stmt (f : Renaming) : TypedSource.Stmt → TypedSource.Stmt
   | .vlaBound b e d => .vlaBound b (expr f e) d
   | .typeofOperand o v => .typeofOperand (expr f o) (expr f v)
   | .vlaAlloc n e al => .vlaAlloc n (expr f e) al
-  | .vlaExit ns j => .vlaExit ns (stmt f j)
   | .vmStatic x t => .vmStatic (f.sym x) t
   | .asm a outs ins => .asm a (outs.map (expr f)) (ins.map (expr f))
   | s => s

@@ -96,6 +96,12 @@ structure LocalDecl where
   drops (`return sizeof ({ int x; x; });`: the statement expression goes
   with the constant it gives), whose `declare` is at the end of the body. -/
   inBlock : Bool := true
+  /-- Whether the declaration begins the scope of a variably modified
+  identifier other than a variable length array, for the jump rules (C11
+  6.8.6.1p1): an object of variably modified type that a declaration
+  declares, as typing classified its type. Lowering marks it, `vmDecl`
+  (`declareAst`). -/
+  vmScope : Bool := false
   deriving Repr, Inhabited, BEq
 
 /-- The name of the object a declaration declares. -/
@@ -130,9 +136,6 @@ inductive BuiltinLowering where
   prototype, so that the arguments are passed as its parameters (the
   libc string and memory builtins and the object size checking ones). -/
   | libCall (fn : VarRef) (declared called : FunType)
-  /-- The expression typing made, `value` (`__builtin_expect` of an
-  argument whose conversion is not one node). -/
-  | expansion (value : Expr)
   /-- The atomic operation typing resolved (the atomic builtins), which
   lowering expands (`AtomicLowering`). -/
   | atomic (a : AtomicLowering)
@@ -425,9 +428,9 @@ inductive Stmt where
   tree holds more than once has its number at each copy. -/
   | block (scope : Nat) (body : Array Stmt)
   /-- Statements in sequence where one statement is written, in the
-  enclosing scope (the statements of a `return` that frees variable length
-  arrays, a `#pragma` before a statement): lowering gives a block without
-  objects. -/
+  enclosing scope (`e; return;` for a `return` of a `void` expression `e`
+  in a function returning `void`, a `#pragma` before a statement):
+  lowering gives a block without objects. -/
   | seq (body : Array Stmt)
   /-- The declaration of an automatic object (`LocalDecl`) that no node
   holds: an object declared by a declaration, a variable length array
@@ -462,6 +465,8 @@ inductive Stmt where
   in: the operand as written (typed, without lvalue conversion or decay),
   and `value`, `(void) operand`, the expression lowering evaluates. -/
   | typeofOperand (operand value : Expr)
+  /-- As `Ast.Stmt.vlaAlloc` (only in a block typing reads back from the
+  AST, `Stmt.ofAst`: typing gives `vlaObject`). -/
   | vlaAlloc (name : String) (size : Expr) (align : Nat)
   /-- The declaration of the variable length array object `name` of type
   `type` (C11 6.7.6.2p4), allocated with the alignment `align` when it is
@@ -470,9 +475,10 @@ inductive Stmt where
   *Variably modified types*), its innermost element that is not a variable
   length array having the size `elemSize`. -/
   | vlaObject (name : String) (type : QualType) (elemSize align : Nat) (loc : SrcPos)
-  | vlaFree (names : Array String)
-  | vlaExit (names : Array String) (jump : Stmt)
-  | vmDecl (name : String)
+  /-- As `Ast.Stmt.vmStatic`: the declaration of a block-scope `static`
+  object of variably modified type, whose global (`symbol`, of linkage
+  none) typing made with the type lowered (`docs/AST.md`, *Variably
+  modified types*), with the type `type` as declared. -/
   | vmStatic (symbol : String) (type : QualType)
   /-- A typedef declaration at block scope, of the name `name` for the type
   `type` (C11 6.7.8): after the statements setting its bounds, if it is
@@ -536,7 +542,6 @@ def builtinValue (l : BuiltinLowering) (args : Array Expr) (ty : QualType) (cat 
     -- Not generated (#228): `Elab.externCall` sets the flag on the calls of
     -- the libatomic helpers it makes this way.
     .mk (.call fe args (if declared.prototyped then declared else called) false) ty cat loc span
-  | .expansion v => v
   | .atomic (.native v) => v
   -- (Not reached: `unparen` stops at an atomic operation's node.)
   | .atomic _ => .mk (.intConst 0) ty cat loc span
@@ -735,6 +740,15 @@ structure FunctionBody where
   give their types only, and lowering drops them. (A variably modified
   operand that is evaluated is the statement `typeofOperand`.) -/
   typeofOperands : Array Expr := #[]
+  /-- The position of the definition's first token (its declaration
+  specifiers): that of the `return 0` that lowering ends `main`'s body
+  with (C11 5.1.2.2.3, `FunctionBody.toAst`). -/
+  start : SrcPos := default
+  /-- The return type as the definition declares it, which may differ from
+  the function's (`FunctionDecl.type`, composed with the other
+  declarations: `enum E main(void) {}` after `int main(void);`): the body
+  of `main` ends with `return 0` when it is `int` (`FunctionBody.toAst`). -/
+  ret : QualType := default
   deriving Repr, Inhabited, BEq
 
 /-- As `Ast.FunctionDecl`, with a typed body. -/

@@ -5,6 +5,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 import LeanCFrontend.TypedSource.LowerAtomic
 import LeanCFrontend.TypedSource.Locals
 import Std.Data.HashSet
+import Std.Data.HashMap
 
 /-!
 # Lowering of expressions and statements
@@ -40,11 +41,58 @@ structure LowerCtx where
   /-- The names of the objects of each scope of the function being
   lowered (`Collected.lists`), by `Stmt.block`'s `scope`. -/
   scopeLocals : Array (Array String) := #[]
+  /-- The variable length array objects in scope where lowering is
+  (allocated by the `vlaObject` statements of the enclosing bodies before
+  it), innermost first, and their number. -/
+  live : List String := []
+  depth : Nat := 0
+  /-- `depth` at the innermost loop or `switch`, to which a `break` jumps,
+  and at the innermost loop, for `continue`. -/
+  breakDepth : Nat := 0
+  contDepth : Nat := 0
+  /-- `depth` at each label of the function (`Collected.labels`; empty when
+  the function allocates no variable length array). -/
+  labels : Std.HashMap String Nat := {}
   deriving Inhabited
+
+/-- The context after the statement `s` of a body: the variable length
+array that `s` allocates, if any, is in scope (C11 6.2.1p4, 6.2.4p7). -/
+def LowerCtx.after (C : LowerCtx) : Stmt → LowerCtx
+  | .vlaObject x .. | .vlaAlloc x .. => { C with live := x :: C.live, depth := C.depth + 1 }
+  | _ => C
+
+/-- The jump `j` from where lowering is to a point where `target` variable
+length arrays are in scope: wrapped in the `vlaExit` that frees the others,
+innermost first, when there are any (`docs/AST.md`, *Variably modified
+types*). Typing has refused a jump into the scope of a variably modified
+declaration, so that those in scope at the target are the outermost here. -/
+def LowerCtx.exit (C : LowerCtx) (target : Nat) (j : Ast.Stmt) : Ast.Stmt :=
+  if C.depth ≤ target then j else .vlaExit (C.live.take (C.depth - target)).toArray j
+
+/-- The statements `ss` of a body lowered from the context `C`, ending, when
+the body allocates variable length arrays (`C'` is the context after its
+last statement), with the `vlaFree` that ends their lifetimes, innermost
+first (C11 6.2.4p7). -/
+def LowerCtx.freeing (C C' : LowerCtx) (ss : Array Ast.Stmt) : Array Ast.Stmt :=
+  if C'.depth ≤ C.depth then ss else ss.push (.vlaFree (C'.live.take (C'.depth - C.depth)).toArray)
+
+/-- `C` in the body of a loop: `break` and `continue` jump to its end. -/
+def LowerCtx.loop (C : LowerCtx) : LowerCtx := { C with breakDepth := C.depth, contDepth := C.depth }
+
+/-- The AST statements of the declaration `d` (`Stmt.declare`): none, but
+`vmDecl` for an object that a declaration declares of variably modified
+type, not a variable length array (`LocalDecl.vmScope`, as typing
+classified its type; a variable length array's `vlaObject` is its
+declaration): its scope begins there (`docs/AST.md`, *Variably modified
+types*). The other declarations (temporaries, hidden bounds, objects in
+code typing drops, which is in no block's list when it declares them) are
+of no statement. -/
+def declareAst (d : LocalDecl) : Array Ast.Stmt :=
+  if d.inBlock && d.vmScope then #[.vmDecl d.var.name] else #[]
 
 /-- The AST of a builtin call with the lowered arguments `args`, of type
 `ty`, category `cat` and position `loc`, for typing's choice `l` but an
-expansion (`Expr.builtinValue`, which this lowers). -/
+atomic operation (`AtomicLowering.toAst`, which `Expr.toAst` applies). -/
 def lowerBuiltin (l : BuiltinLowering) (args : Array Ast.Expr) (ty : Ast.QualType) (cat : Ast.ValueCat)
     (loc : SrcPos) : Ast.Expr :=
   match l with
@@ -55,7 +103,7 @@ def lowerBuiltin (l : BuiltinLowering) (args : Array Ast.Expr) (ty : Ast.QualTyp
   -- A `libCall` lowering is a libc builtin's (`Elab.libCallE`), never a
   -- libatomic helper call the lowering makes (#228): not generated.
   | .libCall fn declared called => LowerAtomic.libCallAst fn declared called false args ty cat loc
-  | .expansion _ | .atomic _ => .mk (.intConst 0) ty cat loc
+  | .atomic _ => .mk (.intConst 0) ty cat loc
 
 /-- The AST of an atomic operation (`AtomicLowering`) for the node of
 type `ty` at `loc`, with `f` lowering its operands: the expansion of
@@ -191,7 +239,6 @@ def Expr.toAst (C : LowerCtx) : Expr → Ast.Expr
   | .mk (.offsetof _ _ _ v) _ _ _ _ => (v.toAst C)
   | .mk (.typesCompatible _ _ _ _ v) _ _ _ _ => (v.toAst C)
   | .mk (.generic _ x _ _ _) _ _ _ _ => (x.toAst C)
-  | .mk (.builtinCall _ _ _ (.expansion v)) _ _ _ _ => v.toAst C
   | .mk (.builtinCall _ _ _ (.atomic a)) ty _ loc _ => a.toAst C ty loc
   | .mk (.builtinCall _ as _ l) ty cat loc _ => lowerBuiltin l (as.attach.map fun ⟨x, _⟩ => x.toAst C) ty cat loc
   | .mk (.atomicCompound _ _ _ a) ty _ loc _ => a.toAst C ty loc
@@ -209,7 +256,6 @@ def ExprNode.toAst (C : LowerCtx) (ty : Ast.QualType) : ExprNode → Ast.ExprNod
   | .offsetof _ _ _ v => (v.toAst C).node
   | .typesCompatible _ _ _ _ v => (v.toAst C).node
   | .generic _ x _ _ _ => (x.toAst C).node
-  | .builtinCall _ _ _ (.expansion v) => (v.toAst C).node
   -- (`Expr.toAst` lowers it with the node's position.)
   | .builtinCall _ _ _ (.atomic a) => (a.toAst C ty default).node
   | .builtinCall _ as _ l => (lowerBuiltin l (as.attach.map fun ⟨x, _⟩ => x.toAst C) ty .rvalue default).node
@@ -260,7 +306,9 @@ def ExprNode.toAst (C : LowerCtx) (ty : Ast.QualType) : ExprNode → Ast.ExprNod
   | .builtin b args name fenvAccess => .builtin b (args.attach.map fun ⟨x, _⟩ => (x.toAst C)) name fenvAccess
   | .vaArg ap => .vaArg (ap.toAst C)
   | .compoundLit name init _ => .compoundLit name (initSteps (init.toSteps C ty #[]))
-  | .stmtExpr sc body value => .stmtExpr (C.scopeLocals[sc]?.getD #[]) (body.attach.foldl (fun acc ⟨x, _⟩ => acc ++ x.toAsts C) #[]) (value.attach.map fun ⟨x, _⟩ => (x.toAst C))
+  | .stmtExpr sc body value =>
+    let (ss, C') := Stmt.bodyToAsts C body
+    .stmtExpr (C.scopeLocals[sc]?.getD #[]) (C.freeing C' ss) (value.attach.map fun ⟨x, _⟩ => (x.toAst C'))
   | .atomicLoad obj order buffer => .atomicLoad (obj.toAst C) order buffer
   | .atomicStore obj val order buffer => .atomicStore (obj.toAst C) (val.toAst C) order buffer
   | .atomicExchange obj val order buffer => .atomicExchange (obj.toAst C) (val.toAst C) order buffer
@@ -398,35 +446,43 @@ def Stmt.toAsts (C : LowerCtx) : Stmt → Array Ast.Stmt
     -- (`init x #[]` is only ever a declaration without an initialiser.)
     let steps := initSteps (init.toSteps C ty #[])
     #[.init name (if steps.isEmpty then #[.zero #[]] else steps)]
-  | .block sc body => #[.block (C.scopeLocals[sc]?.getD #[]) (body.attach.foldl (fun acc ⟨x, _⟩ => acc ++ x.toAsts C) #[])]
-  | .seq body => #[.block #[] (body.attach.foldl (fun acc ⟨x, _⟩ => acc ++ x.toAsts C) #[])]
-  | .declare _ => #[]
+  | .block sc body =>
+    let (ss, C') := Stmt.bodyToAsts C body
+    #[.block (C.scopeLocals[sc]?.getD #[]) (C.freeing C' ss)]
+  -- (In the enclosing scope: it allocates no variable length array.)
+  | .seq body => #[.block #[] (Stmt.bodyToAsts C body).1]
+  | .declare d => declareAst d
   | .ite c t e => #[.ite (c.toAst C) (singleStmt (t.toAsts C)) (singleStmt (e.toAsts C))]
-  | .while c body => #[.while (c.toAst C) (singleStmt (body.toAsts C))]
-  | .doWhile body c => #[.doWhile (singleStmt (body.toAsts C)) (c.toAst C)]
-  | .«for» cond step body init => #[.«for» (cond.attach.map fun ⟨x, _⟩ => (x.toAst C)) (step.attach.map fun ⟨x, _⟩ => (x.toAst C)) (singleStmt (body.toAsts C)) init]
-  | .switch e body => #[.switch (e.toAst C) (singleStmt (body.toAsts C))]
+  | .while c body => #[.while (c.toAst C) (singleStmt (body.toAsts C.loop))]
+  | .doWhile body c => #[.doWhile (singleStmt (body.toAsts C.loop)) (c.toAst C)]
+  | .«for» cond step body init => #[.«for» (cond.attach.map fun ⟨x, _⟩ => (x.toAst C)) (step.attach.map fun ⟨x, _⟩ => (x.toAst C)) (singleStmt (body.toAsts C.loop)) init]
+  | .switch e body => #[.switch (e.toAst C) (singleStmt (body.toAsts { C with breakDepth := C.depth }))]
   | .case lo hi s => #[.case lo hi (singleStmt (s.toAsts C))]
   | .default s => #[.default (singleStmt (s.toAsts C))]
   | .label name s => #[.label name (singleStmt (s.toAsts C))]
-  | .goto name => #[.goto name]
+  | .goto name => #[C.exit (C.labels.getD name C.depth) (.goto name)]
   | .computedGoto e => #[.computedGoto (e.toAst C)]
-  | .«break» => #[.«break»]
-  | .«continue» => #[.«continue»]
-  | .ret e => #[.ret (e.attach.map fun ⟨x, _⟩ => (x.toAst C))]
+  | .«break» => #[C.exit C.breakDepth .«break»]
+  | .«continue» => #[C.exit C.contDepth .«continue»]
+  | .ret e => #[C.exit 0 (.ret (e.attach.map fun ⟨x, _⟩ => (x.toAst C)))]
   | .null => #[.null]
   | .vlaBound bound size _ => #[.vlaBound bound (size.toAst C)]
   | .typeofOperand _ value => #[.expr (value.toAst C)]
   | .vlaAlloc name size align => #[.vlaAlloc name (size.toAst C) align]
   | .vlaObject name type elemSize align loc => #[.vlaAlloc name (vlaSizeAst C.target elemSize loc type.ty) align]
-  | .vlaFree names => #[.vlaFree names]
-  | .vlaExit names jump => #[.vlaExit names (singleStmt (jump.toAsts C))]
-  | .vmDecl name => #[.vmDecl name]
   | .vmStatic symbol type => #[.vmStatic symbol type]
   | .typedef _ _ => #[]
   | .asm info outputs inputs => #[.asm info (outputs.attach.map fun ⟨x, _⟩ => (x.toAst C)) (inputs.attach.map fun ⟨x, _⟩ => (x.toAst C))]
   | .pragma directive => #[.pragma directive]
 termination_by x => sizeOf x
+
+/-- The AST statements of the statements `ss` of a body (a block's, a
+statement expression's), each lowered in the scope the statements before
+it leave (`LowerCtx.after`: the variable length arrays they allocate), and
+the context after the last. -/
+def Stmt.bodyToAsts (C : LowerCtx) (ss : Array Stmt) : Array Ast.Stmt × LowerCtx :=
+  ss.attach.foldl (fun (acc, C) ⟨x, _⟩ => (acc ++ x.toAsts C, C.after x)) (#[], C)
+termination_by sizeOf ss
 
 end
 
@@ -517,31 +573,47 @@ def Stmt.ofAst : Ast.Stmt → Stmt
   | .null => .null
   | .vlaBound bound size => .vlaBound bound (Expr.ofAst size) none
   | .vlaAlloc name size align => .vlaAlloc name (Expr.ofAst size) align
-  | .vlaFree names => .vlaFree names
-  | .vlaExit names jump => .vlaExit names (Stmt.ofAst jump)
-  | .vmDecl name => .vmDecl name
+  -- (Lowering makes these again from the `vlaAlloc` statements: a
+  -- statement read back is a constant's, which has none.)
+  | .vlaFree _ | .vmDecl _ => .null
+  | .vlaExit _ jump => Stmt.ofAst jump
   | .vmStatic symbol type => .vmStatic symbol type
   | .asm info outputs inputs => .asm info (outputs.attach.map fun ⟨x, _⟩ => Expr.ofAst x) (inputs.attach.map fun ⟨x, _⟩ => Expr.ofAst x)
   | .pragma directive => .pragma directive
 
 end
 
+/-- The AST of the block of a function's body, `s`: for `main` (`isMain`)
+of return type `int`, its statements end with `return 0` at `start`
+(C11 5.1.2.2.3: reaching the end of `main` returns 0), before the
+`vlaFree` of its variable length arrays, which that `return` frees. -/
+def bodyBlockAst (C : LowerCtx) (isMain : Bool) (start : SrcPos) (s : Stmt) : Ast.Stmt :=
+  match isMain, s with
+  | true, .block sc ss =>
+    let (out, C') := Stmt.bodyToAsts C ss
+    let zero : Ast.Expr := .mk (.intConst 0) (.ofType (.int .int)) .rvalue start
+    .block (C.scopeLocals[sc]?.getD #[]) (C.freeing C' (out.push (C'.exit 0 (.ret (some zero)))))
+  | _, s => s.toAst C
+
 /-- The AST of a function body: its automatic objects are the declarations
 in it (`collectBody`), those whose address the source takes marked, and
-each scope's list those of the scope (`Collected.lists`). -/
-def FunctionBody.toAst (C : LowerCtx) (b : FunctionBody) : Ast.FunctionBody :=
-  let (scopes, decls) := (collectBody b.body).lists
+each scope's list those of the scope (`Collected.lists`); `isMain` for the
+body of `main` returning `int` (`bodyBlockAst`). -/
+def FunctionBody.toAst (C : LowerCtx) (b : FunctionBody) (isMain : Bool := false) : Ast.FunctionBody :=
+  let c := collectBody b.body
+  let labels := if c.vla then c.labels else {}
+  let (scopes, decls) := c.lists
   let taken : Std.HashSet String := b.addressTaken.foldl (·.insert ·) {}
   let mark (v : Ast.LocalVar) : Ast.LocalVar :=
     if !taken.isEmpty && taken.contains v.name then { v with notRegisterable := true } else v
   { params := b.params, locals := decls.map (mark ·.var), knr := b.knr,
-    body := b.body.toAst { C with scopeLocals := scopes } }
+    body := bodyBlockAst { C with scopeLocals := scopes, labels } isMain b.start b.body }
 
 def FunctionDecl.toAst (C : LowerCtx) (f : FunctionDecl) : Ast.FunctionDecl :=
   { name := f.name, symbol := f.symbol, type := f.type, linkage := f.linkage,
     definition := f.definition, isInline := f.isInline, noreturn := f.noreturn,
     alwaysInline := f.alwaysInline, noinline := f.noinline, attrs := f.attrs,
-    body := f.body.map (·.toAst C), align := f.align, loc := f.loc, outputLoc := f.outputLoc,
+    body := f.body.map (fun b => b.toAst C (f.name == "main" && b.ret.ty == .int .int)), align := f.align, loc := f.loc, outputLoc := f.outputLoc,
     declLocs := f.declLocs, ownAttrs := f.ownAttrs }
 
 
@@ -560,7 +632,6 @@ partial def Expr.toAstConst : Expr → Ast.Expr
   | .mk (.offsetof _ _ _ v) _ _ _ _ => v.toAstConst
   | .mk (.typesCompatible _ _ _ _ v) _ _ _ _ => v.toAstConst
   | .mk (.generic _ x _ _ _) _ _ _ _ => x.toAstConst
-  | .mk (.builtinCall _ _ _ (.expansion v)) _ _ _ _ => v.toAstConst
   | .mk (.builtinCall _ _ _ (.atomic a)) ty _ loc _ => a.lowerWith default Expr.toAstConst ty loc
   | .mk (.builtinCall _ as _ l) ty cat loc _ => lowerBuiltin l (as.map Expr.toAstConst) ty cat loc
   | .mk (.atomicCompound _ _ _ a) ty _ loc _ => a.lowerWith default Expr.toAstConst ty loc
@@ -575,7 +646,6 @@ partial def ExprNode.toAstConst : ExprNode → Ast.ExprNode
   | .offsetof _ _ _ v => v.toAstConst.node
   | .typesCompatible _ _ _ _ v => v.toAstConst.node
   | .generic _ x _ _ _ => x.toAstConst.node
-  | .builtinCall _ _ _ (.expansion v) => v.toAstConst.node
   | .builtinCall _ _ _ (.atomic a) | .atomicCompound _ _ _ a | .atomicOp a =>
     (a.lowerWith default Expr.toAstConst default default).node
   | .builtinCall _ as _ l => (lowerBuiltin l (as.map Expr.toAstConst) default .rvalue default).node

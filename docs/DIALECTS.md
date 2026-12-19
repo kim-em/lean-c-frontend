@@ -139,7 +139,8 @@ Its declaration must meet these constraints:
   a floating value.
 - A pointer member's initialiser is a null pointer constant.
 - No part of the object is `volatile` or `restrict` qualified
-  (`decl.constexpr-qualifier`).
+  (`decl.constexpr-qualifier`), and its type is not variably modified
+  (`decl.constexpr-variably-modified`).
 - The declaration is *underspecified* (6.7.1p12): it defines no structure,
   union or enumeration (`decl.constexpr-tag-definition`). It may not
   redeclare an identifier already declared in the same scope
