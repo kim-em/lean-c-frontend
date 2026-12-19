@@ -819,6 +819,577 @@ theorem CallOK.eraseEnums (H : EnumsErasable Γ.prog) {fn : Expr} {args : Array 
     ee_simp
     exact isDefaultPromoted_eraseEnums (p := Γ.prog) g1
 
+theorem isVaPtr_eraseEnums (ap : Expr) : isVaPtr (ap.eraseEnums Γ.prog.enums) = isVaPtr ap := by
+  unfold isVaPtr
+  simp only [Expr.eraseEnums_cat, Expr.eraseEnums_ty, QualType.eraseEnums_ty]
+  congr 1
+  generalize ap.ty.ty = X
+  cases X
+  case pointer q => simp
+  case enum id =>
+    rcases CType.eraseEnums_enum_cases (es := Γ.prog.enums) id with ⟨_, h'⟩ | ⟨_, _, _, h'⟩ <;> simp only [h']
+  all_goals rfl
+
+theorem isUnsignedOfWidth_eraseEnums (w : Nat) (ty : CType) :
+    isUnsignedOfWidth Γ.eraseEnums w (ty.eraseEnums Γ.prog.enums) = isUnsignedOfWidth Γ w ty := by
+  simp only [isUnsignedOfWidth, Env.eraseEnums_prog, Env.eraseEnums_target, intKindOf_pe, intKindOf_eraseEnums]
+  cases intKindOf Γ.prog ty <;> rfl
+
+theorem builtinCommonArgs_eraseEnums (d : BuiltinDecl) (args : Array Expr) :
+    builtinCommonArgs d (args.map (Expr.eraseEnums Γ.prog.enums)) =
+      (builtinCommonArgs d args).map (Expr.eraseEnums Γ.prog.enums) := by
+  simp only [builtinCommonArgs, Array.toList_map]
+  generalize d.params.toList = ps
+  generalize args.toList = as
+  induction ps generalizing as with
+  | nil => simp
+  | cons p ps ih =>
+    cases as with
+    | nil => simp
+    | cons a as =>
+      simp only [List.map_cons, List.zip_cons_cons, List.filterMap_cons]
+      cases p <;> simp [ih]
+
+theorem isCommonTy_eraseEnums {ty : CType} (h : isCommonTy Γ ty = true) :
+    isCommonTy Γ.eraseEnums (ty.eraseEnums Γ.prog.enums) = true := by
+  unfold isCommonTy at h ⊢
+  simp only [Env.eraseEnums_target, Env.eraseEnums_prog, isComplexTy_eraseEnums, isPointerTy_eraseEnums,
+    isRealTy_pe, isRealTy_eraseEnums, commonReal_pe, commonReal_eraseEnums, Bool.or_eq_true,
+    Bool.and_eq_true, beq_iff_eq] at h ⊢
+  rcases h with (h | h) | ⟨h1, h2⟩
+  · exact .inl (.inl h)
+  · exact .inl (.inr h)
+  · exact .inr ⟨h1, by rw [h2, commonReal_fixed h2]⟩
+
+theorem BuiltinType.toQualType_eraseEnums (t : BuiltinType) :
+    t.toQualType.ty.eraseEnums es = t.toQualType.ty := by
+  induction t with
+  | pointer p q ih => simp [BuiltinType.toQualType, QualType.ofType, ih]
+  | _ => rfl
+
+theorem BuiltinType.toQualType_erase_eraseEnums (t : BuiltinType) :
+    t.toQualType.ty.erase.eraseEnums es = t.toQualType.ty.erase := by
+  rw [← CType.erase_eraseEnums, BuiltinType.toQualType_eraseEnums]
+
+theorem embedderOK_eraseEnums {d : BuiltinDecl} {args : Array Expr} {T : QualType} (h : embedderOK Γ d args T = true) :
+    embedderOK Γ.eraseEnums d (args.map (Expr.eraseEnums Γ.prog.enums)) (T.eraseEnums Γ.prog.enums) = true := by
+  unfold embedderOK at h ⊢
+  simp only [builtinCommonArgs_eraseEnums] at h ⊢
+  simp only [Bool.and_eq_true] at h ⊢
+  obtain ⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩ := h
+  refine ⟨⟨⟨⟨⟨⟨by simpa using h1, by simpa using h2⟩, ?_⟩, ?_⟩, ?_⟩, ?_⟩, ?_⟩
+  · rw [Array.all_map]
+    refine Eq.trans ?_ h3
+    congr 1
+    funext a
+    simp only [Function.comp_def]
+    ee_simp
+  · simp only [List.all_eq_true, Array.toList_map, ← List.map_drop, List.mem_map, Array.size_map] at h4 ⊢
+    rintro _ ⟨a, ha, rfl⟩
+    have := h4 a ha
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at this ⊢
+    ee_simp
+    exact ⟨isDefaultPromoted_eraseEnums (p := Γ.prog) this.1, NoPendingPromotion.eraseEnums Γ this.2⟩
+  · simp only [List.all_eq_true, Array.toList_map] at h5 ⊢
+    intro pa hpa
+    have hz : d.params.toList.zip (args.toList.map (Expr.eraseEnums Γ.prog.enums)) =
+        (d.params.toList.zip args.toList).map (Prod.map id (Expr.eraseEnums Γ.prog.enums)) := by
+      rw [← List.zip_map, List.map_id]
+    rw [hz, List.mem_map] at hpa
+    obtain ⟨⟨q, a⟩, hm, rfl⟩ := hpa
+    have := h5 _ hm
+    simp only [Prod.map_fst, Prod.map_snd, id] at this ⊢
+    cases q
+    case typed t =>
+      simp only [decide_eq_true_eq] at this ⊢
+      ee_simp
+      rw [this, BuiltinType.toQualType_erase_eraseEnums]
+    case scalar => ee_simp; exact this
+    case common => rfl
+  · revert h6
+    cases builtinCommonArgs d args with
+    | nil => simp
+    | cons c cs =>
+      simp only [List.map_cons, Bool.and_eq_true, List.all_eq_true, List.mem_map, decide_eq_true_eq]
+      rintro ⟨h6, h6'⟩
+      refine ⟨by simpa using isCommonTy_eraseEnums Γ h6, ?_⟩
+      rintro _ ⟨a, ha, rfl⟩
+      ee_simp
+      rw [h6' a ha]
+  · revert h7
+    cases d.result with
+    | typed t =>
+      simp only [decide_eq_true_eq]
+      intro h7; ee_simp; rw [h7, BuiltinType.toQualType_erase_eraseEnums]
+    | common =>
+      cases builtinCommonArgs d args with
+      | nil => simp
+      | cons c cs => simp only [List.map_cons, decide_eq_true_eq]; intro h7; ee_simp; rw [h7]
+
+theorem MemcpyConstSizeOK.eraseEnums {n : Expr} (h : MemcpyConstSizeOK Γ n) :
+    MemcpyConstSizeOK Γ.eraseEnums (n.eraseEnums Γ.prog.enums) := by
+  unfold MemcpyConstSizeOK at h ⊢
+  rcases n with ⟨nd, T, c, l⟩
+  cases nd
+  case conv k x fc fe =>
+    rcases x with ⟨nx, X, cx, lx⟩
+    cases nx
+    case intConst v => simpa [intKindOf_pe, isIntegerTy_pe] using h
+    all_goals simp
+  all_goals simp
+
+theorem bitFieldOwnTy_int {m : Member} {k : IntKind} (h : bitFieldOwnTy Γ.target Γ.prog m = some (.int k)) :
+    bitFieldOwnTy Γ.eraseEnums.target Γ.eraseEnums.prog (m.eraseEnums Γ.prog.enums) = some (.int k) := by
+  rw [Env.eraseEnums_target, Env.eraseEnums_prog, bitFieldOwnTy_eraseEnums, h]; rfl
+
+set_option maxHeartbeats 1000000 in
+theorem BuiltinOK.eraseEnums {b : Builtin} {args : Array Expr} {name : String} {T : QualType} {cat : ValueCat}
+    (h : BuiltinOK Γ b args name T cat) :
+    BuiltinOK Γ.eraseEnums b (args.map (Expr.eraseEnums Γ.prog.enums)) name (T.eraseEnums Γ.prog.enums) cat := by
+  unfold BuiltinOK at h ⊢
+  obtain ⟨h1, h2, h3⟩ := h
+  refine ⟨h1, by simpa using h2, ?_⟩
+  rcases args with ⟨l⟩
+  simp only [List.map_toArray, Array.toList_map] at h3 ⊢
+  cases b
+  case embedder =>
+    simp only [Env.eraseEnums_prog, Program.eraseEnums_builtins] at h3 ⊢
+    split at h3
+    · rename_i d hd
+      try simp only [hd]
+      simpa using embedderOK_eraseEnums Γ h3
+    · exact h3.elim
+  all_goals
+    rcases l with _ | ⟨x, _ | ⟨y, _ | ⟨z, _ | ⟨w, rest⟩⟩⟩⟩ <;>
+      simp only [List.map_cons, List.map_nil] at h3 ⊢ <;> (try exact h3.elim)
+  all_goals try
+      (try simp only [isVaPtr_eraseEnums Γ])
+      (try ee_simp)
+      (try simp only [isUnsignedOfWidth_eraseEnums Γ])
+      (try ee_close')
+      done
+  case memcpy.cons.cons.cons.nil =>
+    obtain ⟨g1, g2, g3, g4, g5, g6⟩ := h3
+    have g6' := MemcpyConstSizeOK.eraseEnums Γ g6
+    ee_simp
+    refine ⟨?_, by simp [g2], by rw [g3], g4, g5, g6'⟩
+    generalize x.ty.ty = X at g1 ⊢
+    generalize y.ty.ty = Y at g1 ⊢
+    split at g1
+    · simp only [CType.eraseEnums_pointer, QualType.eraseEnums_ty]
+      exact ⟨by simp [g1.1], by simp [g1.2]⟩
+    · exact g1.elim
+  case overflow.cons.cons.cons.nil =>
+    obtain ⟨g1, g2, g3, g4, g5⟩ := h3
+    ee_simp
+    refine ⟨g1, g2, ?_⟩
+    generalize z.ty.ty = Z at g3 g4 ⊢
+    cases Z
+    case pointer q =>
+      rcases q with ⟨qt, qq, qw⟩
+      refine ⟨?_, ?_, by simp [g5]⟩
+      · cases qt
+        case enum id => exact g3.2.elim
+        all_goals simpa using g3
+      · split at g4
+        · obtain ⟨g6, g7, g8, g9⟩ := g4
+          simp only [CType.eraseEnums_pointer, QualType.eraseEnums_mk] at g9 ⊢
+          exact ⟨g6, by simp [g7], by simp [g8], by simp at g9 ⊢; simp [g9]⟩
+        · trivial
+    all_goals exact g3.elim
+  case overflowP.cons.cons.cons.nil =>
+    obtain ⟨g1, g2, g3, g4, g5⟩ := h3
+    refine ⟨by ee_simp; exact g1, by ee_simp; exact g2, by ee_simp; exact g3, ?_, by simp [g5]⟩
+    rw [bitFieldRead?_eraseEnums]
+    cases hb : bitFieldRead? Γ z with
+    | some m =>
+      simp only [hb] at g4
+      simp only [Option.map_some]
+      obtain ⟨g6, g7⟩ := g4
+      refine ⟨?_, by simpa using g7⟩
+      split at g6
+      · rename_i k heq
+        rw [bitFieldOwnTy_int Γ heq]
+        exact g6
+      · exact g6.elim
+    | none =>
+      simp only [hb] at g4
+      simp only [Option.map_none, Expr.eraseEnums_ty, QualType.eraseEnums_ty, Env.eraseEnums_target]
+      generalize z.ty.ty = Z at g4 ⊢
+      cases Z
+      case int k => exact g4
+      all_goals exact g4.elim
+
+theorem SizeofOK.eraseEnums (H : EnumsErasable Γ.prog) {A : QualType} {v : Nat} {T : QualType} {cat : ValueCat}
+    (h : SizeofOK Γ A v T cat) :
+    SizeofOK Γ.eraseEnums (A.eraseEnums Γ.prog.enums) v (T.eraseEnums Γ.prog.enums) cat := by
+  unfold SizeofOK at h ⊢
+  obtain ⟨h1, h2, h3, h4, h5, h6⟩ := h
+  ee_simp
+  exact ⟨h1, by simp [h2], by rw [qtyOK_eraseEnums H]; exact h3, h4, h5, h6⟩
+
+theorem AlignofOK.eraseEnums (H : EnumsErasable Γ.prog) {A : QualType} {v : Nat} {T : QualType} {cat : ValueCat}
+    (h : AlignofOK Γ A v T cat) :
+    AlignofOK Γ.eraseEnums (A.eraseEnums Γ.prog.enums) v (T.eraseEnums Γ.prog.enums) cat := by
+  unfold AlignofOK at h ⊢
+  obtain ⟨h1, h2, h3, h4, h5, h6⟩ := h
+  ee_simp
+  exact ⟨h1, by simp [h2], by rw [qtyOK_eraseEnums H]; exact h3, h4, h5, h6⟩
+
+theorem VlaSizeofOK.eraseEnums (H : EnumsErasable Γ.prog) {A : QualType} {sz : Expr} {T : QualType}
+    {cat : ValueCat} (h : VlaSizeofOK Γ A sz T cat) :
+    VlaSizeofOK Γ.eraseEnums (A.eraseEnums Γ.prog.enums) (sz.eraseEnums Γ.prog.enums) (T.eraseEnums Γ.prog.enums)
+      cat := by
+  unfold VlaSizeofOK at h ⊢
+  obtain ⟨h1, h2, h3, h4, h5, h6⟩ := h
+  have h6' := vlaSizeB_eraseEnums Γ.target Γ.prog _ _ h6
+  ee_simp
+  exact ⟨h1, by simp [h2], by rw [qtyOK_eraseEnums H]; exact h3, h4, h5, h6'⟩
+
+theorem VaArgOK.eraseEnums {ap : Expr} {T : QualType} {cat : ValueCat} (h : VaArgOK Γ ap T cat) :
+    VaArgOK Γ.eraseEnums (ap.eraseEnums Γ.prog.enums) (T.eraseEnums Γ.prog.enums) cat := by
+  unfold VaArgOK at h ⊢
+  rw [isVaPtr_eraseEnums]
+  ee_simp
+  exact h
+
+theorem AtomicObjOK.eraseEnums {x : Expr} (h : AtomicObjOK Γ x) :
+    AtomicObjOK Γ.eraseEnums (x.eraseEnums Γ.prog.enums) := by
+  unfold AtomicObjOK at h ⊢
+  rw [isRegVarExpr_eraseEnums, Env.eraseEnums_target, Env.eraseEnums_prog,
+    (underAligned_eraseEnums Γ.target Γ.prog 64).1]
+  ee_simp
+  exact h
+
+theorem AtomicLoadOK.eraseEnums {x : Expr} {o : MemOrder} {T : QualType} {cat : ValueCat}
+    (h : AtomicLoadOK Γ x o T cat) :
+    AtomicLoadOK Γ.eraseEnums (x.eraseEnums Γ.prog.enums) o (T.eraseEnums Γ.prog.enums) cat := by
+  unfold AtomicLoadOK at h ⊢
+  obtain ⟨h1, h2, h3, h4, h5⟩ := h
+  have h2' := AtomicObjOK.eraseEnums Γ h2
+  ee_simp
+  exact ⟨h1, h2', h3, h4, by rw [h5]⟩
+
+theorem bufferOperandB_eraseEnums (v : Expr) :
+    bufferOperandB Γ.eraseEnums (v.eraseEnums Γ.prog.enums) = bufferOperandB Γ v := by
+  rcases v with ⟨nd, T, c, l⟩
+  cases nd
+  case conv k x fc fe =>
+    cases k <;> simp [bufferOperandB, isBitFieldB_eraseEnums, isRegVarExpr_eraseEnums]
+  all_goals simp [bufferOperandB]
+
+theorem AtomicStoreOK.eraseEnums {x v : Expr} {o : MemOrder} {buf : Bool} {T : QualType} {cat : ValueCat}
+    (h : AtomicStoreOK Γ x v o buf T cat) :
+    AtomicStoreOK Γ.eraseEnums (x.eraseEnums Γ.prog.enums) (v.eraseEnums Γ.prog.enums) o buf
+      (T.eraseEnums Γ.prog.enums) cat := by
+  unfold AtomicStoreOK at h ⊢
+  obtain ⟨h0, h1, h2, h3, h4, h5, h6, h7⟩ := h
+  have h2' := AtomicObjOK.eraseEnums Γ h2
+  rw [bufferOperandB_eraseEnums]
+  ee_simp
+  refine ⟨h0, h1, h2', h3, h4, by rw [h5], h6, ?_⟩
+  rcases h7 with h7 | h7
+  · exact .inl h7
+  · exact .inr (by rw [h7])
+
+theorem AtomicExchangeOK.eraseEnums {x v : Expr} {buf : Bool} {T : QualType} {cat : ValueCat}
+    (h : AtomicExchangeOK Γ x v buf T cat) :
+    AtomicExchangeOK Γ.eraseEnums (x.eraseEnums Γ.prog.enums) (v.eraseEnums Γ.prog.enums) buf
+      (T.eraseEnums Γ.prog.enums) cat := by
+  unfold AtomicExchangeOK at h ⊢
+  obtain ⟨h0, h1, h2, h3, h4, h5, h6⟩ := h
+  have h2' := AtomicObjOK.eraseEnums Γ h2
+  rw [bufferOperandB_eraseEnums]
+  ee_simp
+  exact ⟨h0, h1, h2', h3, by rw [h4], h5, by rw [h6]⟩
+
+theorem RMWOpOK.eraseEnums (H : EnumsErasable Γ.prog) {op : AtomicRMWOp} {A : CType} {v : Expr}
+    (h : RMWOpOK Γ op A v) :
+    RMWOpOK Γ.eraseEnums (op.eraseEnums Γ.prog.enums) (A.eraseEnums Γ.prog.enums) (v.eraseEnums Γ.prog.enums) := by
+  cases op with
+  | arith o k ct toC fromC fe =>
+    unfold RMWOpOK at h ⊢
+    simp only [AtomicRMWOp.eraseEnums_arith] at h ⊢
+    split at h
+    · rename_i fk heq
+      obtain ⟨g1, g2, g3, g4, g5, g6, g7, g8, g9, g10, g11⟩ := h
+      have g9' := ConvPairOK.eraseEnums Γ g9
+      have g11' := ConvPairOK.eraseEnums Γ g11
+      try simp only [heq]
+      ee_simp
+      refine ⟨g1, g2, g3, by simpa using g4, by simpa using g5, ?_, g7, g8, g9', g10, g11'⟩
+      rcases g6 with g6 | g6 <;> simp [g6]
+    · rename_i heq
+      obtain ⟨g1, g2, g3, g4, g5, g6, g7, g8⟩ := h
+      have g7' := ConvPairOK.eraseEnums Γ g7
+      have g8' := ConvPairOK.eraseEnums Γ g8
+      try simp only [heq]
+      ee_simp
+      refine ⟨g1, g2, isPromotedArith_eraseEnums (p := Γ.prog) g3, g4, ?_, g6, g7', g8'⟩
+      split
+      · rename_i hs; simp only [hs, ↓reduceIte] at g5
+        obtain ⟨g5a, g5b, g5c⟩ := g5
+        refine ⟨isPromotedArith_eraseEnums (p := Γ.prog) g5a, g5b, ?_⟩
+        rw [g5c]
+        simp only [Option.map_eq_some_iff] at g5c
+        obtain ⟨k, _, hk⟩ := g5c
+        rw [← hk]; rfl
+      · rename_i hs; simp only [hs, Bool.false_eq_true, ↓reduceIte] at g5; rw [g5]
+  | nand k ct toC fromC =>
+    unfold RMWOpOK at h ⊢
+    simp only [AtomicRMWOp.eraseEnums_nand] at h ⊢
+    obtain ⟨g1, g2, g3, g4, g5, g6, g7⟩ := h
+    have g6' := ConvPairOK.eraseEnums Γ g6
+    have g7' := ConvPairOK.eraseEnums Γ g7
+    ee_simp
+    exact ⟨g1, g2, isPromotedArith_eraseEnums (p := Γ.prog) g3, g4, by rw [g5], g6', g7'⟩
+  | ptrAdd sz s fe =>
+    unfold RMWOpOK at h ⊢
+    simp only [AtomicRMWOp.eraseEnums_ptrAdd] at h ⊢
+    obtain ⟨g1, g2, g3⟩ := h
+    ee_simp
+    exact ⟨g1, g2, isPromotedArith_eraseEnums (p := Γ.prog) g3⟩
+  | intPtrAdd sz fromC =>
+    unfold RMWOpOK at h ⊢
+    simp only [AtomicRMWOp.eraseEnums_intPtrAdd] at h ⊢
+    obtain ⟨g1, g2, g3⟩ := h
+    have g3' := IntPtrFromOK.eraseEnums Γ H g3
+    ee_simp
+    exact ⟨g1, g2, g3'⟩
+
+theorem AtomicRMWOK.eraseEnums (H : EnumsErasable Γ.prog) {op : AtomicRMWOp} {x v : Expr} {T : QualType}
+    {cat : ValueCat} (h : AtomicRMWOK Γ op x v T cat) :
+    AtomicRMWOK Γ.eraseEnums (op.eraseEnums Γ.prog.enums) (x.eraseEnums Γ.prog.enums) (v.eraseEnums Γ.prog.enums)
+      (T.eraseEnums Γ.prog.enums) cat := by
+  unfold AtomicRMWOK at h ⊢
+  obtain ⟨h1, h2, h3, h4, h5, h6⟩ := h
+  have h2' := AtomicObjOK.eraseEnums Γ h2
+  have h4' := RMWOpOK.eraseEnums Γ H h4
+  ee_simp
+  exact ⟨h1, h2', h3, h4', h5, by rw [h6]⟩
+
+theorem AtomicCmpxchgOK.eraseEnums {x e d : Expr} {s f : MemOrder} {buf wb : Bool} {T : QualType}
+    {cat : ValueCat} (h : AtomicCmpxchgOK Γ x e d s f buf wb T cat) :
+    AtomicCmpxchgOK Γ.eraseEnums (x.eraseEnums Γ.prog.enums) (e.eraseEnums Γ.prog.enums)
+      (d.eraseEnums Γ.prog.enums) s f buf wb (T.eraseEnums Γ.prog.enums) cat := by
+  unfold AtomicCmpxchgOK at h ⊢
+  obtain ⟨h0, h0', h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12⟩ := h
+  have h2' := AtomicObjOK.eraseEnums Γ h2
+  rw [bufferOperandB_eraseEnums]
+  ee_simp
+  exact ⟨h0, h0', h1, h2', h3, h4, h5, by rw [h6], h7, by rw [h8], h9, h10, h11, by simp [h12]⟩
+
+theorem FenceOK.eraseEnums {T : QualType} {cat : ValueCat} (h : FenceOK T cat) :
+    FenceOK (T.eraseEnums es) cat := by
+  unfold FenceOK at h ⊢
+  simpa using h
+
+theorem StmtExprValueOK.eraseEnums {value : Option Expr} {T : QualType} {cat : ValueCat}
+    (h : StmtExprValueOK value T cat) :
+    StmtExprValueOK (value.map (Expr.eraseEnums es)) (T.eraseEnums es) cat := by
+  unfold StmtExprValueOK at h ⊢
+  refine ⟨h.1, ?_⟩
+  rcases value with _ | v
+  · simpa using h.2
+  · obtain ⟨h1, h2⟩ := h.2
+    simp only [Option.map_some, Expr.eraseEnums_cat, Expr.eraseEnums_ty, QualType.eraseEnums_ty,
+      CType.erase_eraseEnums]
+    exact ⟨h1, by rw [h2]⟩
+
+theorem LabelsFreshOK.eraseEnums {body : Array Stmt} (h : LabelsFreshOK Γ body) :
+    LabelsFreshOK Γ.eraseEnums (body.map (Stmt.eraseEnums Γ.prog.enums)) := by
+  unfold LabelsFreshOK at h ⊢
+  simpa [labelsOf_eraseEnums] using h
+
+theorem StoreOK.eraseEnums {O : CType} {path : Array SubobjectStep} {v : Expr} (h : StoreOK Γ O path v) :
+    StoreOK Γ.eraseEnums (O.eraseEnums Γ.prog.enums) path (v.eraseEnums Γ.prog.enums) := by
+  unfold StoreOK at h ⊢
+  simp only [Env.eraseEnums_prog, pathType_pe]
+  cases hp : pathType Γ.prog O path.toList with
+  | none => simp [hp] at h
+  | some S =>
+    simp only [hp] at h
+    obtain ⟨h1, h2, h3, h4⟩ := h
+    simp only [Option.map_some]
+    ee_simp
+    exact ⟨h1, by rw [h2], h3, h4⟩
+
+theorem StringStepOK.eraseEnums {O : CType} {path : Array SubobjectStep} {units : Array Nat} {count : Nat}
+    (h : StringStepOK Γ O path units count) :
+    StringStepOK Γ.eraseEnums (O.eraseEnums Γ.prog.enums) path units count := by
+  unfold StringStepOK at h ⊢
+  simp only [Env.eraseEnums_prog, pathType_pe, Env.eraseEnums_target]
+  cases hp : pathType Γ.prog O path.toList with
+  | none => simp [hp] at h
+  | some S =>
+    simp only [hp] at h
+    simp only [Option.map_some]
+    cases S
+    case array e n =>
+      cases n
+      case fixed n =>
+        simp only [CType.eraseEnums_array, QualType.eraseEnums_ty, intKindOf_pe, intKindOf_eraseEnums]
+        exact h
+      all_goals exact h.elim
+    case enum id =>
+      rcases CType.eraseEnums_enum_cases (es := Γ.prog.enums) id with ⟨_, h'⟩ | ⟨_, _, _, h'⟩ <;>
+        simp only [h'] <;> exact h.elim
+    all_goals exact h.elim
+
+theorem CondExprOK.eraseEnums {c : Expr} (h : CondExprOK Γ c) :
+    CondExprOK Γ.eraseEnums (c.eraseEnums Γ.prog.enums) := by
+  unfold CondExprOK at h ⊢
+  ee_simp
+  exact h
+
+theorem LeavesOK.eraseEnums {target : Live} {fs : List String} (h : LeavesOK Γ target fs) :
+    LeavesOK Γ.eraseEnums target fs := h
+
+theorem CasesOK.eraseEnums {cs : List (CaseLabel × Live)} (h : CasesOK Γ cs) : CasesOK Γ.eraseEnums cs :=
+  ⟨h.distinct, h.oneDefault, h.vm⟩
+
+theorem BlockLocalsOK.eraseEnums {locals : Array String} (h : BlockLocalsOK Γ locals) :
+    BlockLocalsOK Γ.eraseEnums locals := by
+  obtain ⟨h1, h2⟩ := h
+  refine ⟨h1, fun x hx => ?_⟩
+  obtain ⟨h3, v, hv, h4, h5⟩ := h2 x hx
+  refine ⟨h3, v.eraseEnums Γ.prog.enums, by simpa using ⟨v, hv, rfl⟩, by simpa using h4, ?_⟩
+  ee_simp
+  simpa using h5
+
+@[simp] theorem GlobalVar.eraseEnums_symbol (g : GlobalVar) : (g.eraseEnums es).symbol = g.symbol := rfl
+@[simp] theorem GlobalVar.eraseEnums_threadLocal (g : GlobalVar) :
+    (g.eraseEnums es).threadLocal = g.threadLocal := rfl
+
+theorem AsmRegTyOK_eraseEnums (ty : CType) :
+    AsmRegTyOK Γ.eraseEnums (ty.eraseEnums Γ.prog.enums) ↔ AsmRegTyOK Γ ty := by
+  unfold AsmRegTyOK
+  ee_simp
+  exact Iff.rfl
+
+theorem asmMemOperand_eraseEnums (x : Expr) : asmMemOperand (x.eraseEnums es) = asmMemOperand x := by
+  simp [asmMemOperand, isBitFieldB_eraseEnums]
+
+theorem asmMemAggregate_eraseEnums (ty : CType) :
+    asmMemAggregate Γ.eraseEnums (ty.eraseEnums Γ.prog.enums) = asmMemAggregate Γ ty := by
+  unfold asmMemAggregate
+  ee_simp
+  congr 1
+  cases ty
+  case enum id =>
+    rcases CType.eraseEnums_enum_cases (es := Γ.prog.enums) id with ⟨_, h'⟩ | ⟨_, _, _, h'⟩ <;> simp only [h']
+  all_goals rfl
+
+theorem AsmOutputOK.eraseEnums {o : AsmOutput} {x : Expr} (h : AsmOutputOK Γ o x) :
+    AsmOutputOK Γ.eraseEnums o (x.eraseEnums Γ.prog.enums) := by
+  unfold AsmOutputOK at h ⊢
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
+  refine ⟨by simpa using h1, by ee_simp; exact h2, by ee_simp; exact h3, h4, h5, fun hr => ?_,
+    by simpa [isBitFieldB_eraseEnums] using h7⟩
+  rcases h6 hr with ⟨g1, g2⟩ | ⟨g1, g2, g3⟩
+  · exact .inl ⟨LvalueShapeOK.eraseEnums Γ g1, by simpa using (AsmRegTyOK_eraseEnums Γ _).2 g2⟩
+  · exact .inr ⟨g1, g2, by simpa using (asmMemAggregate_eraseEnums Γ _).symm ▸ g3⟩
+
+/-- Whether `asmSymbolicImm` accepts the pointer constant `y`. -/
+def asmSymbolicOK (y : Expr) : Bool :=
+  match ptrVal Γ.target Γ.prog false addrFuel y with
+  | some (.addr s _) => (Γ.prog.globals.find? (·.symbol == s)).all (!·.threadLocal)
+  | some (.int _) => true
+  | some (.label ..) | none => false
+
+theorem asmSymbolicImm_def (x : Expr) :
+    asmSymbolicImm Γ x = (Γ.target.asm.symbolicImm &&
+      if isPointerTy x.ty.ty then asmSymbolicOK Γ x
+      else match x.node with
+        | .conv .pointerToInt y _ _ =>
+          isIntegerTy Γ.prog x.ty.ty && sizeOfTy Γ.target Γ.prog x.ty.ty == some Γ.target.pointer.size &&
+            asmSymbolicOK Γ y
+        | _ => false) := by
+  unfold asmSymbolicImm asmSymbolicOK
+  rcases x with ⟨nd, ⟨Tt, q, w⟩, c, l⟩
+  cases Tt <;> simp only [isPointerTy, Expr.mk_ty, Expr.mk_node, QualType.mk_ty, ↓reduceIte,
+    Bool.false_eq_true] <;> cases nd <;> (try cases ‹ConvKind›) <;> rfl
+
+theorem asmSymbolicOK_eraseEnums (y : Expr) :
+    asmSymbolicOK Γ.eraseEnums (y.eraseEnums Γ.prog.enums) = asmSymbolicOK Γ y := by
+  have hp := (lvalAddr_ptrVal_eraseEnums Γ.target Γ.prog false addrFuel).2
+  have hg : ∀ s, (Γ.prog.eraseEnums.globals.find? (·.symbol == s)) =
+      (Γ.prog.globals.find? (·.symbol == s)).map (GlobalVar.eraseEnums Γ.prog.enums) := by
+    intro s
+    rw [Program.eraseEnums_globals, Array.find?_map]
+    rfl
+  unfold asmSymbolicOK
+  simp only [Env.eraseEnums_target, Env.eraseEnums_prog, hp, hg]
+  cases ptrVal Γ.target Γ.prog false addrFuel y with
+  | none => rfl
+  | some v => cases v <;> simp [Option.all_map]
+
+theorem asmSymbolicImm_eraseEnums (x : Expr) :
+    asmSymbolicImm Γ.eraseEnums (x.eraseEnums Γ.prog.enums) = asmSymbolicImm Γ x := by
+  rw [asmSymbolicImm_def, asmSymbolicImm_def]
+  simp only [Env.eraseEnums_target, Env.eraseEnums_prog, Expr.eraseEnums_ty, QualType.eraseEnums_ty,
+    isPointerTy_eraseEnums, asmSymbolicOK_eraseEnums, Expr.eraseEnums_node, isIntegerTy_pe,
+    isIntegerTy_eraseEnums, sizeOfTy_pe, sizeOfTy_eraseEnums]
+  congr 1
+  split
+  · rfl
+  · cases x.node <;> (try cases ‹ConvKind›) <;> simp [asmSymbolicOK_eraseEnums]
+
+theorem AsmInputOK.eraseEnums {outs : Array AsmOutput} {i : AsmInput} {x : Expr} (h : AsmInputOK Γ outs i x) :
+    AsmInputOK Γ.eraseEnums outs i (x.eraseEnums Γ.prog.enums) := by
+  unfold AsmInputOK at h ⊢
+  obtain ⟨h1, h2, h3⟩ := h
+  refine ⟨h1, h2, ?_⟩
+  split at h3
+  · obtain ⟨g1, g2, g3⟩ := h3
+    exact ⟨g1, by simpa using g2, by simpa using (AsmRegTyOK_eraseEnums Γ _).2 g3⟩
+  · obtain ⟨g1, g2⟩ := h3
+    refine ⟨g1, ?_⟩
+    simp only [asmMemOperand_eraseEnums, Expr.eraseEnums_cat, Expr.eraseEnums_ty, QualType.eraseEnums_ty,
+      isArrayTy_eraseEnums]
+    split at g2
+    · rename_i hc; simp only [hc, ↓reduceIte]; exact g2
+    · rename_i hc; simp only [hc, Bool.false_eq_true, ↓reduceIte]
+      split at g2
+      · rename_i hc'; simp only [hc', ↓reduceIte]; exact g2
+      · rename_i hc'; simp only [hc', Bool.false_eq_true, ↓reduceIte]
+        obtain ⟨g3, g4, g5⟩ := g2
+        refine ⟨g3, by simpa using (AsmRegTyOK_eraseEnums Γ _).2 g4, fun hr => ?_⟩
+        rcases g5 hr with ⟨g6, g7⟩ | ⟨g6, g7⟩
+        · exact .inl ⟨by ee_simp; exact g6, by simpa [isIntConstB_eraseEnums] using g7⟩
+        · exact .inr ⟨g6, by rw [asmSymbolicImm_eraseEnums]; exact g7⟩
+
+theorem AsmOK.eraseEnums {a : AsmInfo} {outs ins : Array Expr} (h : AsmOK Γ a outs ins) :
+    AsmOK Γ.eraseEnums a (outs.map (Expr.eraseEnums Γ.prog.enums)) (ins.map (Expr.eraseEnums Γ.prog.enums)) := by
+  unfold AsmOK at h ⊢
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17⟩ := h
+  have hz : ∀ {α : Type} (l : List α) (xs : Array Expr),
+      l.zip (xs.map (Expr.eraseEnums Γ.prog.enums)).toList =
+        (l.zip xs.toList).map (Prod.map id (Expr.eraseEnums Γ.prog.enums)) := by
+    intro α l xs
+    rw [Array.toList_map, ← List.zip_map, List.map_id]
+  refine ⟨h1, h2, by simpa using h3, by simpa using h4, h5, h6, h7, h8, h9, ?_, ?_, h12, ?_, h14, ?_, h16, ?_⟩
+  · rw [hz]
+    simp only [List.mem_map]
+    rintro _ ⟨⟨o, x⟩, hm, rfl⟩
+    exact AsmOutputOK.eraseEnums Γ (h10 _ hm)
+  · rw [hz]
+    simp only [List.mem_map]
+    rintro _ ⟨⟨i, x⟩, hm, rfl⟩
+    exact AsmInputOK.eraseEnums Γ (h11 _ hm)
+  · intro m hm x hx
+    simp only [Array.getElem?_map, Option.mem_def, Option.map_eq_some_iff] at hx
+    obtain ⟨x, hx, rfl⟩ := hx
+    simpa using (AsmRegTyOK_eraseEnums Γ _).2 (h13 m hm x hx)
+  · rw [asmPinOutputs_eraseEnums, asmPinInputs_eraseEnums]; exact h15
+  · rw [hz]
+    simp only [List.mem_map]
+    rintro _ ⟨⟨i, x⟩, hm, rfl⟩ hr
+    rcases h17 _ hm hr with ⟨g1, g2, g3⟩ | ⟨g1, g2, g3, g4⟩
+    · exact .inl ⟨g1, by simpa [isIntegerTy_pe] using g2, by simpa [isIntConstB_eraseEnums] using g3⟩
+    · exact .inr ⟨g1, by simpa using g2, by simpa [asmSymbolicImm_eraseEnums] using g3,
+        by simpa [plainAddress_eraseEnums] using g4⟩
+
 end
 
 end LeanCFrontend.Check
