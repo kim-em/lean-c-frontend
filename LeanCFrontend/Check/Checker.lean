@@ -1267,8 +1267,9 @@ def tyCheap : CType → Bool
   | _ => true
 
 open TypeMemo in
-/-- `tyOK`, node by node. -/
-def tyDag (t : Target) (p : Program) : DagProp where
+/-- `tyOK`, node by node. (Inlined, so that the functions of `TypeMemo`
+specialised for it call these directly.) -/
+@[inline] def tyDag (t : Target) (p : Program) : DagProp where
   here := tyHere t p
   children := tyChildren
   cheap := tyCheap

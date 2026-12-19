@@ -8,6 +8,7 @@ import LeanCFrontend.Syntax.Parser
 import LeanCFrontend.Syntax.Nodes
 import LeanCFrontend.Elab.Decl
 import LeanCFrontend.Util.Str
+import LeanCFrontend.Util.Sort
 import LeanCFrontend.Util.Sha256
 
 /-!
@@ -105,7 +106,7 @@ def TokenOrigins.ofProvenance (prov : InternalCpp.Provenance) (byOffset : Std.Ha
   { prov, byOffset,
     direct := Thunk.mk fun _ => prov.direct.foldl (init := {}) fun m (k, r) => m.insert k r,
     dirs := Thunk.mk fun _ => groupBy prov.dirs (fun d => (d % 16777216, d / 16777216))
-      |>.fold (init := {}) fun acc f offs => acc.insert f (offs.qsort (· < ·)),
+      |>.fold (init := {}) fun acc f offs => acc.insert f (ArraySort.mergeSortBy (· < ·) offs),
     incls := Thunk.mk fun _ => groupBy prov.incls fun (k, f, i) => (f, (k, i)) }
 
 /-- The outcome of running the frontend on a file. -/
@@ -283,9 +284,12 @@ structure ScopeRanges where
   declarators : Array (Nat × Nat) := #[]
 
 /-- Sort ranges by first token and, for ranges with the same first token,
-outermost first. -/
+outermost first. (By merge sort, `ArraySort.mergeSortBy`: `Array.qsort` is
+quadratic on the shapes these arrays have, a sorted run with a few smaller
+ranges after it and runs of equal ranges; ranges that compare equal are
+equal.) -/
 def sortRanges (rs : Array (Nat × Nat)) : Array (Nat × Nat) :=
-  rs.qsort fun a b => a.1 < b.1 || (a.1 == b.1 && a.2 > b.2)
+  ArraySort.mergeSortBy (fun a b => a.1 < b.1 || (a.1 == b.1 && a.2 > b.2)) rs
 
 /-! The ranges of `ScopeRanges` in a statement: of the nodes of
 `Syntax.Nodes` (the same walk) that are blocks, init-declarators and
@@ -766,7 +770,9 @@ def scopeTable (toks : Array Syntax.Token) (tu : Syntax.TranslationUnit) (m : Na
     for h : n in [1:keys.size] do
       if keys[n]! < keys[n - 1]! then return false
     return true
-  let keys := if sorted then keys else keys.qsort (· < ·)
+  -- By merge sort: the keys are a sorted run with the keys of a few
+  -- declarations after it, on which `Array.qsort` is quadratic.
+  let keys := if sorted then keys else ArraySort.mergeSortBy (· < ·) keys
   return scopesFrom toks tu.decls keys m 0 0 starts ends
 
 /-- The number of declaration locations of `xs` (`get`). -/

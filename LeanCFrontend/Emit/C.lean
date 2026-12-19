@@ -7,6 +7,7 @@ import LeanCFrontend.Elab.ConstEval
 import LeanCFrontend.Elab.StaticInit
 import LeanCFrontend.Layout
 import LeanCFrontend.Util.Str
+import LeanCFrontend.Util.Sort
 import LeanCFrontend.Link
 import LeanCFrontend.Elab.VLA
 import LeanCFrontend.Elab.Fenv
@@ -2861,13 +2862,15 @@ def isIdentByte (b : UInt8) : Bool :=
   (b ≥ 48 && b ≤ 57) || (b ≥ 65 && b ≤ 90) || (b ≥ 97 && b ≤ 122) || b == 95
 
 /-- `close found start stop` on each identifier `bytes[start:stop]` from
-position `i`, where the identifier being read starts at `start`. -/
-def preludeScan (bytes : ByteArray) (close : Std.HashSet String → Nat → Nat → Std.HashSet String)
+position `i`, where the identifier being read starts at `start` (not on the
+empty ones between two bytes that are not of identifiers). Specialised for
+its `close`. -/
+@[specialize] def preludeScan (bytes : ByteArray) (close : Std.HashSet String → Nat → Nat → Std.HashSet String)
     (i start : Nat) (found : Std.HashSet String) : Std.HashSet String :=
   if h : i < bytes.size then
     if isIdentByte bytes[i] then preludeScan bytes close (i + 1) start found
-    else preludeScan bytes close (i + 1) (i + 1) (close found start i)
-  else close found start bytes.size
+    else preludeScan bytes close (i + 1) (i + 1) (if start < i then close found start i else found)
+  else if start < bytes.size then close found start bytes.size else found
 termination_by bytes.size - i
 
 /-- The lines that make the identifiers of `outputKeywords` and
@@ -2876,13 +2879,14 @@ macro, a macro renaming a keyword. Uses in string literals are counted too,
 which is harmless. -/
 def outputPrelude (text : String) : Array String := Id.run do
   let words : Std.HashSet String := Std.HashSet.ofList (outputKeywords ++ outputMacros)
-  let lens := (outputKeywords ++ outputMacros).map String.length
+  -- The lengths of the words, as the bits of a number.
+  let lens : Nat := (outputKeywords ++ outputMacros).foldl (fun m w => m ||| 1 <<< w.length) 0
   let bytes := text.toUTF8
   -- Over the bytes (an identifier is ASCII: `Char.isAlphanum` is), with
   -- the start of the identifier being read; a String is built only for an
   -- identifier as long as one of the words.
   let close (found : Std.HashSet String) (start stop : Nat) : Std.HashSet String :=
-    if lens.contains (stop - start) then
+    if lens.testBit (stop - start) then
       match String.fromUTF8? (bytes.extract start stop) with
       | some w => if words.contains w then found.insert w else found
       | none => found
@@ -4654,8 +4658,10 @@ def fileScopeOrder (p : Program) (nStrings nHoisted : Nat) (strSyms : Std.HashMa
     items := items.push (((f?).map (·.loc.offset)).getD 0, 3, k)
     if let some l := f?.bind (·.outputLoc) then
       if (fnPlacing[k]?).join.isSome then items := items.push (l.offset, 2, k)
-  items := items.qsort fun (a, ka, ia) (b, kb, ib) =>
-    a < b || (a == b && (ka < kb || (ka == kb && ia < ib)))
+  -- By merge sort (`ArraySort.mergeSortBy`): the items are pushed as
+  -- sorted runs, on which `Array.qsort` is quadratic. No two compare equal.
+  items := ArraySort.mergeSortBy (fun (a, ka, ia) (b, kb, ib) =>
+    a < b || (a == b && (ka < kb || (ka == kb && ia < ib)))) items
   let nLead := (items.toList.takeWhile (·.2.1 == 0)).length
   let mut out : Array String := #[]
   for (_, _, k) in items.extract 0 nLead do out := out ++ #["", asms[k]!]
@@ -4735,10 +4741,19 @@ def fileScopeOrder (p : Program) (nStrings nHoisted : Nat) (strSyms : Std.HashMa
 
 /-! ## Generated type names -/
 
+/-- Whether `l` has a byte 1 from its `i`-th on: whether it has `U+0001`
+(in UTF-8, the byte 1 is that character and is in no other's encoding).
+Read byte by byte, without decoding the characters. -/
+def hasSohFrom (l : String) (i : Nat) : Bool :=
+  if h : (⟨i⟩ : String.Pos.Raw) < l.rawEndPos then l.getUTF8Byte ⟨i⟩ h == 1 || hasSohFrom l (i + 1)
+  else false
+termination_by l.utf8ByteSize - i
+decreasing_by have : i < l.utf8ByteSize := h; omega
+
 /-- The classes of the types printed by name in `l` (`typeToken`), in
 order. (An empty one is a doubled `U+0001` of a pragma's text.) -/
 def tokensIn (l : String) : Array String := Id.run do
-  if !l.contains '\x01' then return #[]
+  if !hasSohFrom l 0 then return #[]
   let parts := (l.splitOn "\x01").toArray
   let mut out := #[]
   for h : k in [0:parts.size] do
@@ -4748,7 +4763,7 @@ def tokensIn (l : String) : Array String := Id.run do
 /-- `l` with the placeholders of `typeToken` replaced by the names of their
 classes, and each doubled `U+0001` by one. -/
 def replaceTokens (names : Std.HashMap String String) (l : String) : String :=
-  if !l.contains '\x01' then l
+  if !hasSohFrom l 0 then l
   else
     let parts := l.splitOn "\x01"
     String.join ((List.range parts.length).zip parts |>.map fun (k, x) =>

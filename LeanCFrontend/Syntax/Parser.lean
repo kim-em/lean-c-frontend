@@ -6,6 +6,7 @@ import Std.Data.HashSet
 import LeanCFrontend.Syntax.Cst
 import LeanCFrontend.Syntax.Lexer
 import LeanCFrontend.Dialect
+import LeanCFrontend.Util.Sort
 
 /-!
 # The parser
@@ -2304,9 +2305,14 @@ structure ParseLog where
   specifiers : Array Loc := #[]
   deriving Inhabited
 
-/-- The specifiers of `PState.specifiers`, sorted, each once. -/
+/-- The specifiers of `PState.specifiers`, sorted, each once. (By merge
+sort, `ArraySort.mergeSortBy`: they are recorded in order, with those
+parsed again after backtracking repeated, and `Array.qsort` is quadratic
+on sorted runs and on runs of equal elements. Specifiers with the same
+first and last tokens are equal.) -/
 def sortSpecifiers (ls : Array Loc) : Array Loc :=
-  let ls := ls.qsort fun a b => a.first < b.first || (a.first == b.first && a.last < b.last)
+  let ls := ArraySort.mergeSortBy
+    (fun a b => a.first < b.first || (a.first == b.first && a.last < b.last)) ls
   ls.foldl (init := #[]) fun acc l =>
     match acc.back? with
     | some p => if p.first == l.first && p.last == l.last then acc else acc.push l

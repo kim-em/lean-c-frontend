@@ -263,6 +263,17 @@ def gen_typedef_exprs(n):
     return "\n".join(out) + "\n"
 
 
+def gen_late_definition(n):
+    """A function declared, then n objects, then the function defined:
+    the identifiers' scopes are found from their offsets taken by
+    declaration (`Frontend.scopeTable`), the objects' a sorted run and the
+    function's after it, smaller. `Array.qsort` takes time quadratic in n
+    to sort that (issue #309: 0.08, 0.2 and 0.6 s elaborating at 16000,
+    32000 and 64000)."""
+    out = ["int f(void);"] + [f"int g{i};" for i in range(n)] + ["int f(void) { return 0; }"]
+    return "\n".join(out) + "\n"
+
+
 def gen_composite_chains(n):
     """Pointers n deep to an enumerated type and to its compatible integer
     type, and conditionals between them: compatibility and the composite
@@ -830,7 +841,8 @@ def gen_stmt_expr_vla_chain(n):
 # with the default emit only, without a [json] variant: block-chain-params,
 # whose types block-shared-chain [json] tests the JSON encoder on,
 # global-refs and block-vla-sizeof, which test the checker, and
-# def-chain-params, sibling-typedefs and array-typedefs, which test the elaborator, and
+# def-chain-params, sibling-typedefs, array-typedefs and late-definition, which test the
+# elaborator, and
 # function-typedefs, which tests the elaborator and the summary).
 EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "emit-c-fenv": ["--emit=c"], "block-chain-params": [], "global-refs": [],
@@ -838,7 +850,7 @@ EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "emit-c-knr-params": ["--emit=c"], "reconstruct-directives": ["--emit=reconstruct"],
         "reconstruct-declarations": ["--emit=reconstruct"],
         "reconstruct-attributes": ["--emit=reconstruct"], "function-typedefs": [],
-        "sibling-typedefs": [], "array-typedefs": []}
+        "sibling-typedefs": [], "array-typedefs": [], "late-definition": []}
 # --emit=c and --emit=decls on chains of types exponentially larger as trees
 # than in memory, and on long chains of pointers (issue #258: each type of
 # more than 256 nodes is printed by a generated name), by the shape whose
@@ -885,6 +897,7 @@ SHAPES = [
     ("emit-c-fenv", gen_fenv_constants, [8000, 16000, 32000]),
     ("typedef-chain", gen_typedef_chain, [1000, 2000, 4000, 8000]),
     ("typedef-exprs", gen_typedef_exprs, [4000, 8000, 16000, 32000]),
+    ("late-definition", gen_late_definition, [8000, 16000, 32000, 64000]),
     ("composite-chains", gen_composite_chains, [1000, 2000, 4000, 8000]),
     ("pointer-arrays", gen_pointer_arrays, [2000, 4000, 8000, 16000]),
     ("callback-params", gen_callback_params, [500, 1000, 2000, 4000]),
@@ -1010,7 +1023,16 @@ SHAPES = [
     # 256000 on an Intel Xeon 6973P-C CI runner). 4.3 s and 1.2 GB per run
     # at 1024000 on the 9R14.
     ("block-chain-params", gen_block_chain_params, [256000, 512000, 1024000]),
-    ("global-refs", gen_global_refs, [16000, 32000, 64000]),
+    # global-refs from 64000: since the checker's memos are walked without
+    # closures (issue #309) its check takes 12.5, 24 and 59 ms at 16000,
+    # 32000 and 64000 on a loaded AMD EPYC 9R14 host, under MIN_MS at all
+    # but one size; at 64000, 128000 and 256000 it takes 50, 108 and 245
+    # ms (2.21 per doubling; 2.12 billion user-space instructions for the
+    # whole run at 256000, twice those at 128000 to within 3%). 0.54 GB and
+    # 2.1 s per run at 256000 on the 9R14. Only the 9R14's baseline is
+    # recorded at these sizes; the CI runners' come from the next
+    # perf-baselines dispatch.
+    ("global-refs", gen_global_refs, [64000, 128000, 256000]),
     ("block-vla-sizeof", gen_block_vla_sizeof, [32000, 64000, 128000]),
     # def-chain-params from 32000: its elaboration is under MIN_MS below
     # that (56 ms at 32000 on an AMD EPYC 9R14 host).
@@ -1054,6 +1076,7 @@ COVERED = {
     "nested-subscripts [json]": {"serialise"},
     "stmt-expr-vla-chain": {"elaborate"},
     "sibling-typedefs": {"elaborate"},
+    "late-definition": {"elaborate"},
     "array-typedefs": {"elaborate"},
     "qualified-array-typedefs": {"elaborate", "check"},
     "qualified-array-typedefs [json]": {"serialise"},
