@@ -287,7 +287,7 @@ inductive ExprNode where
   arguments written after them that are typed and checked but not
   evaluated, `unevaluated` (the hint of `__builtin_expect`, the operand of
   `__builtin_constant_p`, the payload string of `__builtin_nan` and its
-  variants, as a generic selection's other associations);
+  variants, as a generic selection's other associations are);
   and what typing chose that it lowers to, `lowering`
   (`BuiltinLowering`), from which lowering builds the expression
   (`Expr.builtinValue`), whose type, category and position are the
@@ -879,8 +879,8 @@ structure FunctionDecl where
 def sourceIdBase : Nat := 2 ^ 32
 
 /-- What typing made while typing the expressions that are checked but not
-evaluated (a generic selection's other associations, the operand of
-`__builtin_constant_p`), which are not part of the program: lowering never
+evaluated and whose effects typing does not keep (`Elab.typedOnly`: the
+payload string of `__builtin_nan`), which are not part of the program: lowering never
 reads them, and the elaborated AST does not have them. The tree keeps them
 so that those expressions, kept as written, refer to entries that exist:
 the composites and enumerations (whose ids are from `sourceIdBase` on),

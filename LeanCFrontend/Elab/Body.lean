@@ -773,12 +773,20 @@ partial def generic (pos : SrcPos) (ctrl : Syntax.Expr) (assocs : Array GenericA
   let ct : QualType := match (bitFieldValue? s0 raw).bind (bitFieldOwnType s0) with
     | some t => QualType.ofType t
     | none => c.ty.unqual
+  -- Each association in source order, its type name and then its
+  -- expression, whether or not it is selected: a tag or an enumerator
+  -- declared in either is in scope from its declaration on (C17 6.2.1p4,
+  -- p7), for the later associations and after the selection (#344). The
+  -- expressions of the associations not selected are typed and checked
+  -- (6.5.1.1p3) but not evaluated: lowering drops them (`dropped`), as it
+  -- drops the operand of `sizeof`.
   let mut chosen : Option Nat := none
   let mut dflt : Option Nat := none
   let mut seen : Array QualType := #[]
   let mut types : Array (Option QualType) := #[]
+  let mut exprs : Array AExpr := #[]
   for h : i in [0:assocs.size] do
-    let .mk l ty _ := assocs[i]
+    let .mk l ty x := assocs[i]
     match ty with
     | none =>
       if dflt.isSome then error l.pos "expr.generic-default" "duplicate default association"
@@ -796,21 +804,18 @@ partial def generic (pos : SrcPos) (ctrl : Syntax.Expr) (assocs : Array GenericA
       seen := seen.push t
       types := types.push (some t)
       if compatibleQual s ct t then chosen := some i
+    exprs := exprs.push (← elabRaw x)
   let some sel := chosen <|> dflt
     | fail pos "expr.generic-no-match" s!"no association matches the type '{← showType ct}'"
-  -- The other associations are not evaluated, but they are expressions,
-  -- so their constraints are checked (C17 6.5.1.1p3); the tree keeps them
-  -- as typed.
-  let mut others : Array AExpr := #[]
-  for h : i in [0:assocs.size] do
-    if i != sel then
-      let .mk _ _ x := assocs[i]
-      others := others.push (← typedOnly (elabRaw x))
-  let some (.mk _ _ x) := assocs[sel]? | fail pos "expr.generic-no-match" "no association selected"
-  let x ← elabRaw x
-  -- Lowering drops the controlling expression (`dropped`); typing keeps
-  -- nothing it made for the other associations (`typedOnly`).
+  let some x := exprs[sel]? | fail pos "expr.generic-no-match" "no association selected"
+  -- Lowering drops the controlling expression and the other associations
+  -- (`dropped`); the tree keeps them as typed.
   dropped raw
+  let mut others : Array AExpr := #[]
+  for h : i in [0:exprs.size] do
+    if i != sel then
+      dropped exprs[i]
+      others := others.push exprs[i]
   return mkE (.generic raw x types others sel) x.ty x.cat x.loc x.span
 
 partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : ElabM AExpr := do
@@ -838,13 +843,15 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
       if h : args.size = 1 then
         -- The argument is not evaluated, but it must be a valid
         -- expression; a valid one that is not constant folds to 0. GCC
-        -- also counts a string literal (whose decayed address is constant). What
-        -- elaborating it adds to the state, apart from diagnostics, is not
-        -- part of the program (`typedOnlyWith`).
-        let (a, r) ← typedOnlyWith do
+        -- also counts a string literal (whose decayed address is constant).
+        -- A tag or an enumerator it declares is in scope from there on
+        -- (C17 6.2.1p4, p7; #344); lowering drops the argument (`dropped`),
+        -- as it drops the operand of `sizeof`.
+        let (a, r) ← do
           let a ← elabRValue args[0]
+          dropped a
           let s1 ← get
-          return (a, match (evalIntConst s1 a.toAstConst).run false with
+          pure (a, match (evalIntConst s1 a.toAstConst).run false with
             | .ok _ => true
             | .error _ => match a.node with
               | .conv .arrayDecay y _ _ => (y.node matches .stringLit _)
@@ -2884,7 +2891,10 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) :
   if !(← isGnu) then return none
   -- Elaborate the type name without keeping its effects; the literal is
   -- elaborated again, as an initialiser list or as itself. As a list, its
-  -- type name is not elaborated again, so its profile errors are kept.
+  -- type name is not elaborated again, so its effects are kept: its
+  -- profile errors, and the tags and enumerators it declares, which are in
+  -- scope from there on (C17 6.2.1p4, p7; #344), but not the bounds of a
+  -- variably modified type (`pendingBounds`), which nothing evaluates.
   let s0 ← get
   let ct ← tryCatch (some <$> withoutInitFlex (elabTypeName (hooks ()) tn)) fun _ => pure none
   let s1 ← get
@@ -2893,10 +2903,8 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) :
   let same := match ct.ty, t.ty with
     | .array a .incomplete, .array b _ => compatibleType s0 a.ty b.ty
     | x, y => compatibleType s0 x y
-  if same then set (s0.withErrorsOf s1)
-  -- (The literal's type as written, unless it declares a tag, which the
-  -- rollback discards: then the object's.)
-  let ct := if s1.composites.size == s0.composites.size && s1.enums.size == s0.enums.size then ct else t
+  if same then set { s1 with pendingBounds := s0.pendingBounds }
+  -- (The literal's type as written: the tags it declares are kept.)
   return if same then some (ct, l, b, .list l items) else none
 
 /-- Elaborate the initialiser of an object of type `t` (C11 6.7.9):

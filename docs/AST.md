@@ -901,10 +901,9 @@ Each `GlobalVar` records:
   thread-local object (or one with a `section`) first declared at block
   scope has the enclosing function definition's position as its
   `outputLoc`. A declaration in code that is checked but not part of the
-  program (an unselected `_Generic` association, the operand of
-  `__builtin_constant_p`) counts when it redeclares an object or function
-  declared before it; one that declares a new entity declares nothing
-  that the program keeps.
+  program (the operand of `sizeof`, an unselected `_Generic` association,
+  the operand of `__builtin_constant_p`) counts when it redeclares an
+  object or function declared before it.
 
 GCC's `__auto_type x = e;` declares `x` with the type of `e` after lvalue
 conversion and decay (so without qualifiers or atomicity), plus the
@@ -4856,8 +4855,8 @@ sizes), `earlyAtomics` (lowering then applies `Link.fixAtomics`, as
 `elaborate` always did for such a unit) and `functions`, each an
 `Ast.FunctionDecl` whose body's statements are `TypedSource.Stmt`, and
 `sourceOnly` (`SourceOnly`): what typing made for the expressions it
-checks but does not evaluate (a generic selection's other associations,
-the operand of `__builtin_constant_p`), which lowering never reads and the
+checks but does not evaluate and whose effects it does not keep (the
+payload string of `__builtin_nan`), which lowering never reads and the
 AST does not have, so that those expressions, kept as written, refer to
 entries that exist: their composites and enumerations, whose ids are
 `sourceIdBase` (2^32) and up (renumbered by `TypedSource.IdMap` when the
@@ -4990,11 +4989,15 @@ constructors, with the same fields and meaning, and in addition:
   expression, whose type, category and position the node has, the type
   of each association in order (`none` for `default`), the expressions of
   the other associations in order, and the selected one's index among
-  all. The others are typed and checked (6.5.1.1p3) but not evaluated:
-  the names in them resolve as they do in place, and the composites,
-  enumerations, string literals, objects and functions they make are not
-  part of the program but are kept in the program's source-only storage
-  (`Program.sourceOnly`, below). `Expr.node` looks through it to the
+  all. The controlling expression and then each association, its type
+  name and then its expression, are typed in source order, and the others
+  are typed and checked (6.5.1.1p3) but not evaluated, as the operand of
+  `sizeof` is: the names in them resolve as they do in place, a tag or an
+  enumerator they declare is in scope from there on (C17 6.2.1p4, p7;
+  #344), and the composites, enumerations, string literals, objects and
+  functions they make are the program's (lowering drops the expressions,
+  and declares their automatic objects as it does those of code typing
+  drops, below). `Expr.node` looks through it to the
   selected expression, as through `paren`;
 
 - the **declarations** of the automatic objects (`LocalDecl`): the
@@ -5040,9 +5043,8 @@ constructors, with the same fields and meaning, and in addition:
   dropped code too (`int a[sizeof ({ int x; x; })];`), at the end of the
   body, with `inBlock` false, as only the function's `locals` lists it.
   One made in an expression that is checked but not evaluated, whose
-  objects typing does not keep (a generic selection's other
-  associations), is the source-only storage's (below), and its `index`
-  means nothing. The statement `seq (body)` is statements in sequence
+  objects typing does not keep (`Elab.typedOnly`), is the source-only
+  storage's (below), and its `index` means nothing. The statement `seq (body)` is statements in sequence
   where one is written, in the enclosing scope (`e; return;` for a
   `return` of a `void` expression in a function returning `void`, a
   `#pragma` before a statement), which lowering makes a block without

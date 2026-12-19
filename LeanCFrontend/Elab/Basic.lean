@@ -656,7 +656,7 @@ def State.withDigestsOf (s0 s1 : State) : State :=
 
 /-- The state `s0` with the diagnostics of the later state `s1`: a
 rollback that keeps diagnostics, for code that is checked but not part of
-the program (an unselected `_Generic` association). The record of the
+the program (`typedOnly`: the payload string of `__builtin_nan`). The record of the
 profile errors reported (`profileReported`) is kept with them, so that a
 system header still gets one error per class, and so are the positions of
 redeclarations (`declLocs`) and the alignments they give objects and
@@ -671,7 +671,7 @@ def State.withDiagnosticsOf (s0 s1 : State) : State :=
                      declScopes := { s0.declScopes with digests := s1.declScopes.digests } }
   -- The positions of the redeclarations of objects and functions declared
   -- before (`declLocs`, every declaration) are kept too: a declaration in
-  -- an unselected `_Generic` association still declares the entity.
+  -- code that is checked but not part of the program still declares the entity.
   if s1.redeclarations == s0.redeclarations then s else
   { s with
     -- So are the alignments they give (GCC applies them).
@@ -684,22 +684,6 @@ def State.withDiagnosticsOf (s0 s1 : State) : State :=
       | some f1 => { f with declLocs := f1.declLocs, align := f1.align }
       | none => f,
     redeclarations := s1.redeclarations }
-
-/-- The state `s0` with the errors that the later state `s1` added: a
-rollback of work that is not done again (a compound literal's type name,
-`compoundAsList?`), which discards its other effects but must keep its
-errors (the rejection of a profile class, or a constraint violation in a
-statement expression that recovered, such as `expr.register-address`), the
-record of the profile errors reported, and, for the same reason, the
-addresses taken of the objects that `s0` has (`survivingAddrs`,
-`protoParams`); and the digests computed (`DeclScopes.digests`), as
-`withDiagnosticsOf` keeps them. -/
-def State.withErrorsOf (s0 s1 : State) : State :=
-  let added := (s1.diags.extract s0.diags.size s1.diags.size).filter (·.severity == .error)
-  { s0 with diags := s0.diags ++ added, errors := s0.errors + added.size,
-            profileReported := s1.profileReported, addrTaken := s0.survivingAddrs s1,
-            protoParams := s1.protoParams,
-            declScopes := { s0.declScopes with digests := s1.declScopes.digests } }
 
 /-- Run `x`; if it fails, run `recover`. Diagnostics are kept. -/
 def recovering (x : ElabM α) (recover : ElabM α) : ElabM α :=
@@ -766,7 +750,13 @@ whose objects are not part of the program (and what else `x` gives), with the st
 as `checkOnly` restores it (but for the diagnostics). What typing made for
 it is kept in the source-only storage (`State.keepSourceOnly`), and its
 generated names are typing's own (`freshName`), so that the expression
-refers to entries that exist and to no part of the program. -/
+refers to entries that exist and to no part of the program. The rollback
+undoes declarations too, so this is only for an operand that declares
+nothing (the payload string of `__builtin_nan`): a tag or an enumerator
+declared in an operand that is not evaluated is in scope after it all the
+same (C17 6.2.1p4, p7), so such an operand (a generic selection's other
+associations, the operand of `__builtin_constant_p` or `sizeof`) is typed
+in place, and lowering drops it (`dropped`; #344). -/
 def typedOnlyWith (x : ElabM (AExpr × β)) : ElabM (AExpr × β) := do
   let s ← get
   set { s with sourceDepth := s.sourceDepth + 1 }
@@ -993,8 +983,8 @@ def declareDropped (ds : Array TypedSource.LocalDecl) : ElabM Unit := do
   if ds.isEmpty then return
   modifyFn fun c => ds.foldl (init := c) fun c d =>
     -- Only the function's objects: typing an operand that is not
-    -- evaluated may keep nothing it made (a generic selection's other
-    -- associations, `State.withDiagnosticsOf`).
+    -- evaluated may keep nothing it made (`typedOnly`,
+    -- `State.withDiagnosticsOf`).
     if c.droppedIdx.contains d.index || (c.locals[d.index]?.map (·.name)) != some d.name then c else
     let o := c.owners[d.index]?.getD 0
     let (k, d) := if o != 0 && c.scopeIds.contains o then (o, d) else (0, { d with inBlock := false })
