@@ -1086,16 +1086,27 @@ A defined function's `FunctionBody` has:
   constant expressions that fold to a constant (array bounds, `case`
   labels, enumerators, `_Alignas`, the bounds of block-scope static
   objects); for a parameter, also in a later parameter's declarator
-  (`int f(int n, char (*p)[sizeof &n])`). `asm` operands, in memory or not,
-  do not set it: an evaluated `asm` statement is in the tree, where a
-  consumer sees its operands, but one in a statement expression that is
-  not evaluated (`sizeof ({ __asm__ ("" : "=m" (x)); 0; })`) leaves no
-  trace there, nor in the flag. An object declared `register` never has it: `&` of (a
-  part of) one is rejected (`expr.register-address`, in unevaluated
-  operands too, as GCC rejects it), as is an alignment specifier on its
+  (`int f(int n, char (*p)[sizeof &n])`). An `asm` operand whose
+  constraint allows memory only (`"m"`, `"=m"`, `"+m"`) takes the address
+  of the object it designates (as `&` does) and sets it too, in an `asm`
+  evaluated or not: one in a statement expression that is not evaluated
+  (`sizeof ({ __asm__ ("" : "=m" (x)); 0; })`) leaves no trace in the
+  tree, but does in the flag (#312). A constraint that allows a register
+  as well (`"rm"`, `"=rm"`, `"+rm"`) does not set it by itself, even when
+  the operand is in memory because it is too big for a register (GCC
+  accepts such an operand of a `register` object), but evaluating the
+  operand still can: `"rm" (a)` of a local array `a` is its decay, which
+  sets it (GCC rejects that operand of a `register` array; this
+  elaborator accepts it, #319). An object declared `register` never has
+  it: `&` of (a part of) one is rejected (`expr.register-address`, in
+  unevaluated operands too, as GCC rejects it), and so is a memory-only
+  `asm` operand that designates one through member selections, the
+  real and imaginary parts and statement-expression results (but not
+  through a subscript: `"=m" (a[0])` of a `register` array `a` is
+  accepted, which GCC rejects, #319), as is an alignment specifier on its
   declaration (`decl.alignas-register`), and the decay of a `register`
-  array, which is undefined (6.3.2.1p3) and which GCC accepts, does not set
-  it. The elaborator sets it while typing, before anything is folded;
+  array, which is undefined (6.3.2.1p3) and which GCC accepts outside
+  `asm` operands, does not set it. The elaborator sets it while typing, before anything is folded;
   `--emit=c` does not print it (*Idempotence*);
 - `body`: a `block` statement. Reaching the closing brace of `main`
   returns 0 (5.1.2.2.3); this is an explicit `return 0` at the end.
@@ -4064,7 +4075,8 @@ normalisation:
   with no steps;
 - a constant `sizeof` or `_Alignof` that the printer writes as its value
   (*Expressions* above) becomes that integer constant;
-- `notRegisterable` is kept where the output takes the object's address,
+- `notRegisterable` is kept where the output takes the object's address
+  (by `&`, an array's decay or a memory-only `asm` operand),
   and is otherwise unset: the printer does not write what the tree does
   not keep (an address taken in an operand that is not evaluated or that
   folds, or `_Alignas(0)`; *Function bodies*), and it writes an explicit

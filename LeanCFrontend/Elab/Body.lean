@@ -4091,8 +4091,16 @@ partial def asmConstWithin (q : Ast.QualType) : ElabM Bool := do
 
 /-- Check an operand in memory (`asmMemOperand` of `LeanCFrontend.Check`): an
 lvalue designating an object, not a bit-field, not atomic, and not declared
-`register`. -/
-partial def asmMemoryOperand (pos : SrcPos) (what : String) (x : AExpr) : ElabM Unit := do
+`register`. If its constraint allows only memory (`memOnly`), the operand
+takes the address of the object it designates, which then could not have
+been declared `register` (`noteAddress`, `LocalVar.notRegisterable`), in an
+`asm` evaluated or not (in an unevaluated statement expression too). GCC
+rejects such an operand of a `register` object ("address of register
+variable requested"), and accepts one whose constraint allows a register,
+`"=rm"` of an aggregate too big for one included (which this elaborator
+rejects, above). -/
+partial def asmMemoryOperand (pos : SrcPos) (what : String) (x : AExpr) (memOnly : Bool) :
+    ElabM Unit := do
   if x.cat != .lvalue || x.ty.ty.isFunction then
     fail pos "asm.memory-input" s!"{what} is in memory, but is not directly addressable (not an lvalue)"
   if isBitField x then
@@ -4101,6 +4109,7 @@ partial def asmMemoryOperand (pos : SrcPos) (what : String) (x : AExpr) : ElabM 
     fail pos "unsupported.asm-atomic" s!"{what} is an atomic object"
   if ← asmInRegister x then
     fail pos "expr.register-address" s!"{what} is in memory, but is a register variable, whose address cannot be taken"
+  if memOnly then noteAddress pos x false
 
 /-- Whether an expression converts a pointer to an integer (so it may be
 an address that GCC folds, `(long)&g + 4`). -/
@@ -4212,7 +4221,7 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM TypedSource.Stmt := do
       fail opos "unsupported.asm-operand" s!"asm output {k} cannot be in a register: its type is not a scalar of at most {regSize} bytes{if c.hasMem then " (nor, written only, an aggregate whose size is not 1, 2, 4, 8 or 16 bytes, which is in memory)" else ""}"
     if c.hasMem && isBitField x then
       fail opos "asm.bit-field" s!"asm output {k} is a bit-field, which has no address for a memory constraint"
-    if !inReg then asmMemoryOperand opos s!"asm output {k}" x
+    if !inReg then asmMemoryOperand opos s!"asm output {k}" x (!c.hasReg)
     outInfo := outInfo.push { name, mode, constraint := c,
                               written := if written == c.renderOutput mode then none else some written }
     outEs := outEs.push x
@@ -4249,7 +4258,7 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM TypedSource.Stmt := do
         asmPlacesOnTarget ipos text c
         if c.hasMem && !c.hasReg then
           let x ← elabRaw e
-          asmMemoryOperand ipos s!"memory input {n}" x
+          asmMemoryOperand ipos s!"memory input {n}" x true
           pure x
         else
           let raw ← elabRaw e

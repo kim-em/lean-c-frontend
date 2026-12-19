@@ -7,6 +7,8 @@
 # step 4 (decision 56): values evaluated at their steps, no __initv; a8f78297 (tests/emitc/progs/init_self_reference.c rewritten: its output differs from main's at 50c82456 only by the __initv values inlined at their steps and the later generated names renumbered; init_order_effects.c, init_range_order.c and order_operands.c: comments changed, output identical to main's)
 # 114 entries added (newer than the oracle) with the branch binary at a8f78297 (step 4, decision 56): each output is main's at 50c82456 but tests/interp/listorder/init_self_reference.c, new in step 4, whose output differs from main's only by the __initv values inlined at their steps and the later generated names renumbered
 # 1 entry added with the branch binary at 415905fc: tests/interp/progs/init_range_read_once.c, new in the review of step 4 (its output differs from main's at 50c82456 by step 4's __initv change and the range's reading value held in its __range temporary)
+# #312: memory-only asm operands set notRegisterable, branch fix-312 binary; each entry differs from main 2dc641ba only by added notRegisterable
+# #312: new tests (memory asm operands of register objects, rejected), branch fix-312 binary
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 65c8d7b6533e90406885723f346ce41f1f5c9797044d6806b2b8f06215b0b418
@@ -32,7 +34,7 @@ tests/asm/x86_64-linux/fail/int128-register.c ea7520651fc746a93e7a5d4e0609dabdcb
 tests/asm/x86_64-linux/fail/long-double-register.c 19c17462a3b612c6853b931e40a8b4f73dd95a10154395251883da5fd8b07fd0
 tests/asm/x86_64-linux/fail/regvar-aarch64-name.c 24884361121e2b485ca227da4a336be55810610f63f5b2146932aaf15e5fa001
 tests/asm/x86_64-linux/fail/stack-pointer-clobber.c a0aa2bc9421f062be3619c0b8eac16ed1861c6bb093f1991fbef5a444846366e
-tests/asm/x86_64-linux/forms.c 4ac68516f26c319ef665a9928785af55e2b19966adac9054fdf3517c704827e4 host
+tests/asm/x86_64-linux/forms.c ef649be49d9cb6a219702b3c8203384e337350cfc6e1aa937a2424405133121c host
 tests/asm/x86_64-linux/macro.c 3e51d388c1addf418fe864a835d230775b01c12c173e0dbbdb4ebd9939ac4034 host
 tests/cli/jumps.c b188e2c85b132435dcf7a09f91ce63163d195ab6563702dec99f21b281ae6dea
 tests/cli/overflow.c 5747b3f87bcae5b5ccf3655890f0e17cd2825d17e0c849a03d25583fcd38f74f
@@ -118,6 +120,7 @@ tests/elab/fail/asm-register-aligned.c 4ae988988063f575cf704930e53e7f7d44dddb124
 tests/elab/fail/asm-register-cast.c 31249e106b0b289f68f95b13687b8a63bf22feeae2655208c3c85d0813c953de
 tests/elab/fail/asm-register-clobber-output.c 19b2e69201376e5915430df136d5a59a7ab1cb5445fc7198a27bf482faaa9547
 tests/elab/fail/asm-register-clobber.c 5e1a78e7074d242cb4354806564e759749107dcd1592bc38e5e778552be896fc
+tests/elab/fail/asm-register-complex-part-memory.c 746040347f075b3a4dad363c6e57713ee254d84e3d3cade6ce7e0e167ab22b70
 tests/elab/fail/asm-register-conflict-class-output.c 6e4e6f32f672fb784b900f643cbe597b7be18ae3e1d6f8c14b3670b0c21ad4a1
 tests/elab/fail/asm-register-conflict-class.c e8e9c6d94c8d238fbcf8b8b935de1c0677cf26aaf71ac0abaccb14750fe6f3d0
 tests/elab/fail/asm-register-conflict-early-clobber.c eda814cfcc2bdbb04a0fe5f52531e438dcfb6e1fc8e4c96191ae14f9463d3e46
@@ -143,6 +146,7 @@ tests/elab/fail/asm-register-name-wide.c f8a1c729165536c0478dbda261d454245ba54ee
 tests/elab/fail/asm-register-operand-class.c a8edb49c1b0179fcee121f200c3644c72eee40f94bce184a6e57de11634de122
 tests/elab/fail/asm-register-operand-shared-output.c 11e879d6f840416094aa2ab25fadf6c6d0b0ce2423befd2ec72955d3ab0f480f
 tests/elab/fail/asm-register-operand-shared.c c070eaa83c5be12f13885b4e05ab96eaf515d9010d7bd9f74667593437a7a85e
+tests/elab/fail/asm-register-sizeof-memory.c 522571ed76351abd1e443d1f42e61adb0180fe4d1b03ca25916e8ecd08180edb
 tests/elab/fail/asm-register-stack-pointer.c b58332cb87f87897a96c24393a4acd186674ae7fc9374b57b64838d1adac9d41
 tests/elab/fail/asm-register-type.c 6f0f4085f7ce94d33d9176884cfc54c0887f8b868da47f6668b576faf021d234
 tests/elab/fail/asm-register-volatile.c 56a927e623de1fdd239085636bc59fb8beefac793bfc64e727021ed149996c59
@@ -906,8 +910,8 @@ tests/emitc/progs/asm_regvars_x86.c 5bf672353e4da26e2e0f672e8eaeeffd396045e01ed8
 tests/emitc/progs/asm_shared_keyword.c 86badca7713ba2527a9f72d5b593e31fa8749c150aabb268d153034784a71531 host
 tests/emitc/progs/asm_shared_names.c e51765d64ca41324ab13d861de478f3c09c9cd638726c1d8a9d884421ee76ba0 host
 tests/emitc/progs/asm_symbols.c 2713e8ab787bda40215b70f90f8e8a90820fe76703425e1d50c725b7bc2fabaf host
-tests/emitc/progs/asm_x86.c de0cafcba71e21bfe9bb0b4d618e5c1f9765c398d8e05ddb15f2c088ff7f134e host
-tests/emitc/progs/asm_x86_forms.c 368faa34ebbc456f9f729c97d6af5a3db91f8da13e3aea20960cdfdfebe69874 host
+tests/emitc/progs/asm_x86.c 205854e58c18f32f2dac79a89b40adceca346621249bb622636dcf2d5f516bb7 host
+tests/emitc/progs/asm_x86_forms.c 53a7a3ddd3cdec48d25da20140fd721247a1c0a7e83f69af33bf0a441c8e0906 host
 tests/emitc/progs/atomic_builtins.c a4a8588f8a5701970e4c5fb86dd64332a7073c1ad417a8044946f690ae56679b host
 tests/emitc/progs/atomic_ops.c 0abfa01548577a67b5cadf8cac638404216df62f06bfdc7a8630d9cb5b5fe875 host
 tests/emitc/progs/atomic_order_effects.c d2b79437a891a836699dc227f2bc8d924103f2636ddad8e8c07d5c8bebaf9145 host
@@ -1670,7 +1674,7 @@ tests/profile/ok/cast-and-bit-field.c 29763b1fb7d612bc2b9ae3b3e5bd09484a99a9f236
 tests/profile/ok/headers.c 7dd5035b945118e0ca106baaf74a6e16b41675a169fb56b3b5e596fc145e3427 host
 tests/profile/ok/math-classify.c 5cb94a9ad61fe76318924965f535b2e15518377b765adb01536c62da9f3af6ad host
 tests/profile/ok/memcpy.c f854d50c6c8159fc933353cc37940891c9aa1e4e3e3e75692f05b6bf0446ebef
-tests/profile/ok/mode-asm-builtins.c 9c44d950bc3faace2a9fe792fa96f66a0ac75092ccd8c544ee8dbddb851e579a
+tests/profile/ok/mode-asm-builtins.c cf9fd050ce78385ac9ad7c61ff32ce4c32fe60cf7bd3e99038dbb6ce8cb89837
 tests/profile/ok/mode-system.c 1b4d81d0ac2965aa9d00cdfe6f0a29f773e22985665ac8c8b0a6a492aaa800a8 host
 tests/profile/ok/switch-pragma.c 36f1987a2cba3f4f0922539ec4c0ebaf876f43767b36a073d4e344e689c18528
 tests/profile/ok/switch.c 0773fe800dba386649f036dc5899a4b03835377672b79b597cfa6794f951a45c

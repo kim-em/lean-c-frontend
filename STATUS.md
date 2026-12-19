@@ -883,6 +883,24 @@ requirement `hardwarefloat`).
   K&R), both `expr.register-address`, and an alignment specifier on a
   `register` declaration (`decl.alignas-register`, new; C11 6.7.5p2).
   `--emit=c` does not print the flag (*Idempotence*).
+- **`notRegisterable` from memory `asm` operands** (#312, for
+  lean-verified-c-compiler's c17-148; docs/AST.md, *Function bodies*).
+  An `asm` operand whose constraint allows memory only (`"m"` inputs,
+  `"=m"` and `"+m"` outputs) sets `LocalVar.notRegisterable` of the
+  object it designates (through members, `__real__`/`__imag__` and
+  statement-expression results, as `&` does), in an `asm` evaluated or
+  not: one in an unevaluated statement expression (under `sizeof`,
+  `_Alignof`, `typeof`, `__builtin_constant_p`, a generic selection, or
+  in an integer constant expression that folds away) set nothing before.
+  A constraint that allows a register too (`"rm"`, `"=rm"`) does not set
+  it by itself, as GCC accepts such an operand of a `register` object,
+  but evaluating the operand still can (`"rm" (a)` of a local array `a`
+  decays it, which sets it). Newly rejected, as GCC rejects it: a
+  memory-only operand that is a part of a complex `register` object
+  (`"=m" (__real__ z)`, `expr.register-address`). Still accepted, which
+  GCC rejects (#319): a memory-only operand that is an element of a
+  `register` array (`"=m" (a[0])`), and an `asm` operand that decays a
+  `register` array (`"rm" (a)`).
 - **The minimal `<math.h>`** (#296; docs/PREPROCESSING.md, *The
   frontend's headers*). New: the setting `minimalMath` (`Options` and
   `Env.minimalMath`, the environment's JSON member `"minimalMath"`, the
