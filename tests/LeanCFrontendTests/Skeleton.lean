@@ -388,6 +388,17 @@ def cppTests : List TestCase :=
      (ExternalCpp.lineMarkerFile? "# 5 \"q\\\"x\\\\y\\tz.c\" 1 3") (some "q\"x\\y\tz.c"),
    checkEq "line marker file with octal escapes"
      (ExternalCpp.lineMarkerFile? "# 1 \"\\344\\270\\255.c\"") (some "中.c"),
+   checkEq "line marker file with a newline (GCC's \\n)"
+     (ExternalCpp.lineMarkerFile? "# 1 \"a\\n.c\"") (some "a\n.c"),
+   -- A diagnostic in a file whose name has a line break, which the host
+   -- prints over two lines, keeps its location (lean-c-frontend#345).
+   checkEq "split file names are joined"
+     (ExternalCpp.joinSplitNames #["a\nb\nc.c", "x.c"]
+       ["a", "b", "c.c:6:2: warning: #warning hi", "a", "x.c:1:1: error: e", "c.c:1:1: note: n"])
+     ["a\nb\nc.c:6:2: warning: #warning hi", "a", "x.c:1:1: error: e", "c.c:1:1: note: n"],
+   checkEq "a joined line keeps its location"
+     ((ExternalCpp.parseHostDiagnostic "a\n.c:6:2: warning: hi" "cc" #["a\n.c"]).bind
+       (·.range.map (·.start))) (some { file := "a\n.c", line := 6, col := 2 }),
    checkEq "not a line marker" (ExternalCpp.lineMarkerFile? " # 1 \"a.c\"") none,
    -- Bytes that are not UTF-8 (lean-c-frontend#264): the first one, as
    -- `String.fromUTF8?` decodes (stray, truncated, overlong, surrogate).

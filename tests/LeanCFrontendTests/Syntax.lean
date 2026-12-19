@@ -153,7 +153,13 @@ def lexerTests : List TestCase :=
    checkEq "line marker with a bad number"
      (errId "# 5x \"f.c\"\nx") (some "lex.bad-line-marker"),
    checkEq "escaped file name"
-     (((lex Dialect.default "t.c" "# 2 \"a\\\\b\\\"c\"\nx").1[0]?).map (·.pos.file)) (some "a\\b\"c")]
+     (((lex Dialect.default "t.c" "# 2 \"a\\\\b\\\"c\"\nx").1[0]?).map (·.pos.file)) (some "a\\b\"c"),
+   -- GCC writes a newline in a file name as `\n` (lean-c-frontend#345),
+   -- other bytes as they are; the built-in preprocessor writes octal.
+   checkEq "file name with a simple escape"
+     (((lex Dialect.default "t.c" "# 2 \"a\\n\\tb\"\nx").1[0]?).map (·.pos.file)) (some "a\n\tb"),
+   checkEq "file name with an octal escape"
+     (((lex Dialect.default "t.c" "# 2 \"a\\012\\033b\"\nx").1[0]?).map (·.pos.file)) (some "a\n\x1bb")]
 
 def parse1 (s : String) (d : Dialect := Dialect.default) : Option ExternalDecl :=
   let (tu, ds) := parseText d "t.c" s

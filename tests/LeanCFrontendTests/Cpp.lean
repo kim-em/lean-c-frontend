@@ -283,6 +283,39 @@ def builtins : List TestCase := [
   -- is written as a number (and, as in GCC, in a line marker too).
   pp "#line with a macro file name" "#define F \"mapped.c\"\n#define N 30\n#line 20 F\n__FILE__ __LINE__\n#line N\n__LINE__\n# 40 F\n__LINE__"
     "\"mapped.c\" 20 30 40",
+  -- The escapes of a #line file name are interpreted as GCC 14 does
+  -- (lean-c-frontend#345): hexadecimal with any number of digits, octal,
+  -- the simple escapes, GNU \e and universal character names.
+  pp "#line with a hexadecimal escape" "#line 1 \"a\\x41.c\"\n__FILE__" "\"aA.c\"",
+  pp "#line with leading zeros in a hexadecimal escape" "#line 1 \"a\\x0041\\x00b.c\"\n__FILE__"
+    "\"aA\u000b.c\"",
+  pp "#line with octal and simple escapes"
+    "#line 1 \"\\101\\\\\\\"\\'\\?\\n\\t\\e.c\"\n__FILE__" "\"A\\\\\\\"'?\\n\t\u001b.c\"",
+  pp "#line with universal character names" "#line 1 \"\\u00e9\\U0001F600$.c\"\n__FILE__"
+    "\"é😀$.c\"",
+  pp "#line: the name ends at a NUL byte" "#line 1 \"a\\0b.c\"\n__FILE__" "\"a\"",
+  custom "#line: escapes above 0xFF keep their low bits, with a warning"
+    "#line 1 \"a\\x141\\x00000000000000000042\\503.c\"\n__FILE__" fun r =>
+      if r.ok && texts r == ["\"aABC.c\""] && ids r == ["cpp.line", "cpp.line"] then none
+      else some s!"{texts r} {ids r}",
+  custom "#line: an unknown escape is its character, with a warning"
+    "#line 1 \"a\\qb.c\"\n__FILE__" fun r =>
+      if r.ok && texts r == ["\"aqb.c\""] && ids r == ["cpp.line"] then none
+      else some s!"{texts r} {ids r}",
+  fails "#line: \\x without hexadecimal digits" "#line 1 \"a\\xg.c\"\n__FILE__" ["cpp.line"],
+  fails "#line: an incomplete universal character name" "#line 1 \"a\\u12.c\"" ["cpp.line"],
+  fails "#line: a universal character name that is not valid" "#line 1 \"a\\u0041.c\""
+    ["cpp.line"],
+  -- A name made not UTF-8 by an escape is refused, at the marker's line,
+  -- and so is `__FILE__` there, as with the external preprocessor.
+  fails "#line: an escape that is not UTF-8" "#line 1 \"a\\xE9.c\"\nint x;"
+    ["unsupported.non-utf8"],
+  fails "#line: __FILE__ that is not UTF-8" "#line 1 \"a\\351.c\"\n__FILE__\n__FILE_NAME__"
+    ["unsupported.non-utf8", "unsupported.non-utf8", "unsupported.non-utf8"],
+  custom "#line: the name is in the diagnostics" "#line 7 \"a\\x41.c\"\n#warning w" fun r =>
+    match r.diagnostics.toList.map (·.range.map (·.start)) with
+    | [some p] => if p.file == "aA.c" && p.line == 7 then none else some s!"{p.file}:{p.line}"
+    | ds => some s!"{ds.length} diagnostics",
   -- Every #line gives a line marker, as with GCC, even one that names the
   -- line the text is already on: the next token starts a line of its own.
   custom "#line to the same line" "a b;\n#line 1\nc;\n#line 1\n" fun r =>

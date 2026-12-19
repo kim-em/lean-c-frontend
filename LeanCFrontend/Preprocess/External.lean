@@ -1010,6 +1010,33 @@ def parseHostDiagnostic (line : String) (compiler := "cc") (knownFiles : KnownFi
   | some (.diag d) => some d
   | _ => none
 
+/-- The lines of the host's standard error, with each line that a presumed
+file name with line breaks (`#line 1 "a\n.c"`, which the host prints as
+they are) split joined again: the parts of one of `names` before its last
+line break, each a whole line, and a line that starts with its last part
+and `:` become one line, so that a diagnostic in such a file keeps its
+location (`parseHostLine`). The lines are unchanged when no name has a line
+break. -/
+def joinSplitNames (names : Array String) (lines : List String) : List String := Id.run do
+  let split := (names.filter (·.contains '\n')).map fun f => (f.splitOn "\n").toArray
+  if split.isEmpty then return lines
+  let ls := lines.toArray
+  let mut out : Array String := #[]
+  let mut i := 0
+  -- Each step consumes at least one line.
+  for _ in [0:ls.size] do
+    if i ≥ ls.size then break
+    let joined := split.findSome? fun parts =>
+      let k := parts.size - 1
+      if i + k < ls.size && (List.range k).all (fun j => ls[i + j]! == parts[j]!) &&
+          ls[i + k]!.startsWith (parts[k]! ++ ":") then
+        some ("\n".intercalate (ls.extract i (i + k + 1)).toList, k + 1)
+      else none
+    match joined with
+    | some (l, m) => out := out.push l; i := i + m
+    | none => out := out.push ls[i]!; i := i + 1
+  return out.toList
+
 /-- Whether an unlocated host diagnostic (`parseHostLine`) is the driver's
 report that a compiler pass died: its message mentions `signal terminated
 program`, `got fatal signal` or `frontend command failed` (Clang). -/
@@ -1138,7 +1165,9 @@ def run (checked : CheckedEnv) (opts : Options) (file : String) : IO Result := d
       (filterRedefinitions (redefinedMacros env opts) (out.stderr.splitOn "\n"))
     let rest := Str.trim ("\n".intercalate lines)
     -- The line markers locate diagnostics; without any, they are not read.
-    let known := KnownFiles.ofArray (if rest.isEmpty then #[] else lineMarkerFiles out.stdout)
+    let files := if rest.isEmpty then #[] else lineMarkerFiles out.stdout
+    let known := KnownFiles.ofArray files
+    let lines := joinSplitNames files lines
     let mut diags : Array Diagnostic :=
       lines.toArray.filterMap (parseHostDiagnostic · (baseName env.compiler) known)
     -- Unrecognised output is kept whole, so nothing is lost.
