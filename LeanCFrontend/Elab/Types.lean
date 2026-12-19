@@ -1834,7 +1834,9 @@ partial def elabTypeName (H : Hooks) (tn : TypeName) : ElabM QualType := do
   if let some ns := d.krNames then
     if !ns.isEmpty then
       error l.pos "decl.identifier-list" "parameter names (without types) in a type name"
-  return d.type
+  -- `mode` applies in a type name as in a declaration (#351):
+  -- `sizeof(int __attribute__((mode(QI))))` is 1.
+  applyMode d.type (declModes s.attrs d.attrs)
 
 end
 

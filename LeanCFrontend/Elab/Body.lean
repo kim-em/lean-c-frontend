@@ -441,6 +441,18 @@ def outerBoundOf (t : CType) (own : Array String) (static : Bool) : Option Ast.O
   | .array _ (.variable b) => if own.contains b then some { len := .variable b, static } else none
   | _ => none
 
+/-- The type `__builtin_types_compatible_p` compares for the unqualified
+type `t` (GCC manual, *Other Builtins*: top-level qualifiers are ignored,
+probed against GCC 14): without `_Atomic`, which GCC ignores there too
+(`_Atomic int` and `int` are compatible), and, for an array type, without
+the qualifiers and `_Atomic` of its elements at every array level, which
+are the array's own (C17 6.7.3p9, #352): `const int[2][3]` and `int[2][3]`
+are compatible. Below a pointer nothing is dropped (`const int *` and `int
+*` are not). -/
+partial def typesCompatibleStrip : CType → CType
+  | .array e n => .array (.mk (typesCompatibleStrip e.ty) {} none) n
+  | t => t.nonAtomic
+
 mutual
 
 partial def hooks (_ : Unit) : Hooks := { raw := elabRaw, rvalue := elabRValue, arrayLength := initArrayLength }
@@ -608,9 +620,8 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     let declared := match x.node with
       | .var (.global sym _) =>
         let byKey := (List.range st.globals.size).find? (linkKey false · == sym)
-        match byKey with
-        | some i => st.globals[i]?.map (·.align)
-        | none => (st.globals.find? (·.symbol == sym)).map (·.align)
+        let i? := byKey <|> (List.range st.globals.size).find? (fun i => st.globals[i]!.symbol == sym)
+        i?.bind fun i => st.globals[i]?.map (declaredGlobalAlign st i)
       | .var (.local n) => (st.fn.bind fun c => c.locals.find? (·.name == n)).map (·.align)
       | .member _ cid i => (st.composites[cid]?.bind (·.members[i]?)).map (·.align)
       | _ => none
@@ -661,7 +672,7 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     -- The bounds are kept, not evaluated.
     let (a, ab) ← withBounds (elabTypeName (hooks ()) a)
     let (b, bb) ← withBounds (elabTypeName (hooks ()) b)
-    let r := compatibleType (← get) a.ty b.ty
+    let r := compatibleType (← get) (typesCompatibleStrip a.ty) (typesCompatibleStrip b.ty)
     let v := intConstE (if r then 1 else 0) .int l.pos
     -- (Lowering drops the bounds, `dropped`.)
     for (_, x, _) in ab ++ bb do dropped x

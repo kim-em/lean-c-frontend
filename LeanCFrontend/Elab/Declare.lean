@@ -182,7 +182,40 @@ def objectAlign (t : QualType) (s : Specs) (a : AttrInfo) (pos : SrcPos) : ElabM
   if let some al := s.alignas then
     if al != 0 && al < natural then
       error pos "decl.alignas-too-small" "_Alignas cannot reduce the alignment of an object"
-  return max natural (max (s.alignas.getD 1) (a.aligned.getD 1))
+  match a.aligned with
+  | some v =>
+    -- GCC lets `aligned` on an object (not on a type or a member) lower its
+    -- alignment below its type's (#350, GCC 14 on x86-64 and AArch64): `long
+    -- a __attribute__((aligned(4)));` is aligned to 4. `_Alignas` may not
+    -- lower it (C17 6.7.5p4, above), and the larger of the two applies.
+    let al := max (s.alignas.getD 1) v
+    if al < natural && t.ty.isVLA then
+      fail pos "unsupported.attribute"
+        s!"attribute 'aligned' lowering the alignment of a variable length array to {al} is not supported"
+    return al
+  | none => return max natural (s.alignas.getD 1)
+
+/-- Whether the object of index `i` has at least its final type's
+alignment: unless every declaration of it has an `aligned` attribute where
+its type is complete, which may lower it (#350; `State.typeAlignedGlobals`,
+for declarations with linkage: a block-scope static has one declaration,
+with a complete type, and a compound literal none). -/
+def typeAlignedGlobal (st : State) (i : Nat) (g : GlobalVar) : Bool :=
+  st.typeAlignedGlobals.contains i || g.declLocs.isEmpty || g.declLocs.any (·.gnuAligned.isNone)
+
+/-- The alignment `__alignof__` gives the object `g` of index `i` (GCC
+14): the one it was declared with, raised to its type's when that counts
+(`typeAlignedGlobal`) and the type has become complete since (`struct S
+s; struct S { double d; };`, or an array of unknown size), as `Decl.finish`
+raises it, but without the ABI's minimum for array objects. -/
+def declaredGlobalAlign (st : State) (i : Nat) (g : GlobalVar) : Nat :=
+  if !typeAlignedGlobal st i g then g.align
+  else
+    let natural := (qualAlign? st g.type).getD
+      (match g.type.ty with
+       | .array e _ => (qualAlign? st e).getD 1
+       | _ => 1)
+    max g.align natural
 
 /-- A `tls_model` attribute applies only to a thread-local object; GCC
 ignores it, with a warning, on any other. -/
@@ -494,6 +527,12 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (
     error pos "decl.tentative-incomplete"
       s!"array size missing in '{name}': a tentative definition with internal linkage must have a complete type"
   let align ← objectAlign t s a pos
+  -- Whether this declaration gives the object at least its final type's
+  -- alignment (`State.typeAlignedGlobals`).
+  let typeAligned := a.aligned.isNone || (qualAlign? (← get) t).isNone
+  let markAligned (idx : Nat) : ElabM Unit := do
+    if typeAligned then
+      modify fun st => { st with typeAlignedGlobals := st.typeAlignedGlobals.insert idx }
   let a ← tlsModelCheck s a pos
   let dl ← declaredAt dt <| withAlignSpecs
     { loc := pos, scope := if file then .file else .block, status, storage := declStorage s,
@@ -566,6 +605,7 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (
     modify fun st => { st with globals := st.globals.set! idx g', redeclarations := st.redeclarations + 1 }
     if (← lookupOrdinaryHere name) != some (.global idx) then
       bindOrdinary name (.global idx)
+    markAligned idx
     return idx
   | some (.function _) => fail pos "decl.redeclared" s!"'{name}' redeclared as a different kind of symbol"
   | _ =>
@@ -598,6 +638,7 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (
         asmLabeledGlobals := if asmLabel.isSome then st.asmLabeledGlobals.insert idx
           else st.asmLabeledGlobals }
     bindOrdinary name (.global idx)
+    markAligned idx
     return idx
 
 /-- Whether a declaration's specifiers declare a tag or enumeration

@@ -627,6 +627,7 @@ def ast : List TestCase :=
       ((q.functions.find? (·.name == "h")).map (·.declLocs.toList.map fun d =>
           (d.scope, d.status, d.storage, d.implicit))) == some [(.block, .declaration, .none, true)] &&
         encodeDecode q == some q),
+   -- (`k`'s `aligned(2)` lowers its alignment, as in GCC 14, #350.)
    check "explicit object alignments are recorded, even when they are the ABI's (#77)"
      (let q := elabC alignSrc
       let gal (n : String) := (q.globals.find? (·.name == n)).map fun g => (g.align, g.explicitAlign)
@@ -635,7 +636,7 @@ def ast : List TestCase :=
       gal "g" == some (16, some 16) && gal "h" == some (16, none) && gal "a" == some (8, some 8) &&
         gal "z" == some (4, none) && gal "w" == some (8, some 8) && gal "v" == some (8, some 8) &&
         gal "t" == some (16, none) && gal "c" == some (4, some 4) && gal "s" == some (8, some 8) &&
-        lal "l" == some (32, some 32) && lal "m" == some (4, none) && lal "k" == some (4, some 2) &&
+        lal "l" == some (32, some 32) && lal "m" == some (4, none) && lal "k" == some (2, some 2) &&
         encodeDecode q == some q &&
         (JsonCodec.encodeString q |>.splitOn "\"explicitAlign\"").length == 9),
    check "explicit alignments survive the --emit=c round trip"

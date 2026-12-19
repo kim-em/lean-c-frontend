@@ -475,6 +475,14 @@ structure State where
   /-- The objects (by index into `globals`) that some declaration gave an
   assembler name, even one equal to the C name. -/
   asmLabeledGlobals : Std.HashSet Nat := {}
+  /-- The objects (by index into `globals`) whose alignment is at least
+  their final type's (`Decl.finish`): some declaration of them has no
+  `aligned` attribute, or has one where their type is incomplete. GCC
+  lowers the alignment of the others to their `aligned` attributes'
+  (#350): `long a __attribute__((aligned(4)));` is aligned to 4, while
+  `struct S s __attribute__((aligned(2))); struct S { double d; };` is
+  aligned to 8. -/
+  typeAlignedGlobals : Std.HashSet Nat := {}
   /-- The prototypes of the libc builtins called so far, by C name: a
   declaration of the name must be compatible with it (`externCall`). -/
   builtinProtos : Std.HashMap String Ast.FunType := {}

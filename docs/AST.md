@@ -786,7 +786,15 @@ Each `GlobalVar` records:
 - its alignment in bytes: the largest of the type's alignment (of the
   final type, so a tentative definition of a structure completed later has
   that structure's alignment), any `_Alignas` and any `aligned` attribute,
-  and, on x86-64, for an object of array type of at least 16 bytes that
+  except that, as in GCC 14 (#350), `aligned` on a declaration where the
+  type is complete may lower the alignment below the type's (`_Alignas`
+  may not, 6.7.5p4): the type's alignment counts only when a declaration
+  has no `aligned` attribute or has one where the type is incomplete, so
+  `long a __attribute__((aligned(4)));` is aligned to 4, and to 8 with
+  `extern long a;` before or after it, and `struct S s
+  __attribute__((aligned(2))); struct S { double d; };` to 8 (not on a
+  variable length array, `unsupported.attribute`; on a member `aligned`
+  never lowers the alignment, as in GCC); and, on x86-64, for an object of array type of at least 16 bytes that
   no declaration gives an explicit alignment, 16 (System V AMD64 ABI
   §3.1.2, `Target.arrayObjectAlign`; with `_Alignas` or `aligned`, GCC uses
   that alignment instead, so `_Alignas(4) char a[16]` is aligned to 4;
@@ -800,9 +808,10 @@ Each `GlobalVar` records:
   has 16 and `char h[16];` none. An aligned typedef in the type is not one
   (it is the type's, `Quals.align`). With one, the ABI's array minimum
   does not apply (above, block-scope `static` objects included); `align`
-  is at least `explicitAlign`, and more
-  when the type needs more (`int k __attribute__((aligned(2)))` has
-  `align` 4 and `explicitAlign` 2);
+  is at least `explicitAlign`, and more when the type's alignment counts
+  and needs more (`extern int k __attribute__((aligned(2))); int k;` has
+  `align` 4 and `explicitAlign` 2, while `int k
+  __attribute__((aligned(2)));` alone has `align` 2, #350);
 - its `section`, `alias`, `weak`, `visibility` and `used` attributes
   (`section` on a parameter, a member, a typedef or an automatic object
   is an error, `attr.section-not-allowed`, as in GCC; a C23
@@ -2127,8 +2136,11 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   is not a variable length array, whose bounds are not evaluated, is
   recorded with them `[*]` (`sizeof (int (*)[n])`, `_Alignof (int[n])`).
   `__alignof__` of an object or member declared with an alignment that is
-  not its type's (`_Alignas`, `aligned`, `packed`, or the 16 bytes x86-64
-  gives an array object) is that alignment, as an `intConst`. Both nodes
+  not its type's (`_Alignas`, `aligned`, which may lower it, #350,
+  `packed`, or the 16 bytes x86-64 gives an array object) is that
+  alignment, as an `intConst`; of an object whose type was incomplete
+  where it was declared, the alignment of the type it has there counts
+  too (*Objects*). Both nodes
   are integer constant expressions, folded wherever one is required (array
   sizes, `case` labels, static initialisers, which hold their values).
   `sizeof` of a variable length array type is `vlaSizeof operand size`
@@ -2674,7 +2686,11 @@ order other than 0 to 5 on a fence is not supported
 
 `offsetof`, enumeration constants, `__builtin_types_compatible_p`,
 `__builtin_constant_p` and `_Generic` are resolved to constants or to the
-selected expression; `sizeof` and `_Alignof` are the nodes of *Operators*,
+selected expression (`__builtin_types_compatible_p` compares its types
+without their top-level qualifiers and `_Atomic`, nor those of the
+elements of an array type at every array level, as GCC 14 does, #352:
+`const int[2][3]` and `int[2][3]` are compatible, `const int *` and `int
+*` are not); `sizeof` and `_Alignof` are the nodes of *Operators*,
 which keep their operand type with the value. String literals are
 `stringLit symbol`, lvalues of array type referring to an entry of
 `strings`, except where they initialise a character array.
@@ -3373,7 +3389,9 @@ These attributes are honoured:
   gives the declared type, before its adjustment, so it changes the
   prototype (`double __attribute__((mode(SF))) x` is a `float`
   parameter); on a function, declared or defined, it applies to the
-  function. With several modes on one declaration, each applies to the
+  function. In a type name (of a cast, `sizeof`, `_Alignof`, a compound
+  literal, a `_Generic` association, `typeof`, ...) it applies as in a
+  declaration (#351): `sizeof(int __attribute__((mode(QI))))` is 1. With several modes on one declaration, each applies to the
   type the ones before it give, in GCC's order (GCC 11 and 15, checked
   with `_Generic`): those of C23 attributes after the type specifiers,
   then the declarator's, then those after it, then those before a
