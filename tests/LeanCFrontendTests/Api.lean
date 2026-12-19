@@ -404,6 +404,10 @@ def profileCases : List TestCase :=
     check "the annex-f class" ((Profile.parseNames "annex-f").toOption == some [.annexF]),
     check "the nested-tag-body class"
       ((Profile.parseNames "nested-tag-body").toOption == some [.nestedTagBody]),
+    check "the array-self-init class"
+      ((Profile.parseNames "array-self-init").toOption == some [.arraySelfInit]),
+    elabOk "an array of inferred length whose initialiser names another object" (env [.arraySelfInit])
+      "int n = 2; int a[] = { 1, 2 }; int f(void) { int b[] = { n, sizeof a }; return b[0]; }",
     elabFails "a tag body in an array bound under nested-tag-body" (env [.nestedTagBody])
       "int a[sizeof(struct S { int x; })];" "profile.nested-tag-body",
     elabOk "a tag body in an array bound without the profile" (env [])
@@ -659,8 +663,9 @@ def libcBuiltinsIn (text : String) : Bool :=
 
 /-- The feature classes that occur in a program, except `asm-label`
 (`asmLabelsIn`), `libc-builtin` (`libcBuiltinsIn`), `mode`, which leaves
-no trace in the AST but the type it gives, and `nested-tag-body`, which
-leaves none (the elaborator's check is itself a scan of the syntax tree). -/
+no trace in the AST but the type it gives, and `nested-tag-body` and
+`array-self-init`, which leave none (the elaborator's checks are
+themselves a scan of the syntax tree). -/
 def featuresIn (p : Program) : List ProfileFeature :=
   let declT (t : CType) := typeF t ++ bitsF t
   let fs := p.composites.toList.flatMap (fun c => c.members.toList.flatMap (declT ·.type.ty)) ++

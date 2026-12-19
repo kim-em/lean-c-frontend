@@ -110,6 +110,13 @@ inductive ProfileFeature where
   where the declarations of such a body are rolled back or elaborated out
   of source order. -/
   | nestedTagBody
+  /-- An array whose length its initialiser gives (`a[]`), whose
+  initialiser names the identifier being declared
+  (`static char a[] = { [sizeof a[0]] = 1 };`, where `a` is the array
+  being declared, in scope from the end of its declarator, C11 6.2.1p7): a
+  stopgap for #347, where the elaborator finds the length before declaring
+  the array, so the initialiser sees an outer `a`. -/
+  | arraySelfInit
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 namespace ProfileFeature
@@ -118,7 +125,7 @@ namespace ProfileFeature
 def all : Array ProfileFeature :=
   #[.stmtExpr, .unstructuredSwitch, .vla, .atomics, .threadLocal, .complex, .int128, .longDouble,
     .bitInt, .memcpyNonConstant, .asmLabel, .registerVariable, .nonscalarCast, .bitFieldType,
-    .modeAttr, .machineConstraint, .libcBuiltin, .annexF, .nestedTagBody]
+    .modeAttr, .machineConstraint, .libcBuiltin, .annexF, .nestedTagBody, .arraySelfInit]
 
 /-- The class's name: in `--reject=`, in the JSON form of an environment,
 and in its diagnostic's identifier (`profile.NAME`). -/
@@ -142,6 +149,7 @@ def name : ProfileFeature → String
   | .libcBuiltin => "libc-builtin"
   | .annexF => "annex-f"
   | .nestedTagBody => "nested-tag-body"
+  | .arraySelfInit => "array-self-init"
 
 instance : ToString ProfileFeature := ⟨name⟩
 
@@ -171,6 +179,7 @@ def description : ProfileFeature → String
   | .libcBuiltin => "GCC's libc string, memory and checking builtins"
   | .annexF => "conformance to Annex F (IEC 60559 floating-point arithmetic)"
   | .nestedTagBody => "structure, union and enumeration bodies in nested positions"
+  | .arraySelfInit => "arrays of inferred length whose initializer names the array"
 
 end ProfileFeature
 

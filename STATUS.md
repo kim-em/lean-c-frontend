@@ -566,10 +566,14 @@ Not yet complete, and what remains for each:
   and the other builtins that do not evaluate them, array bounds and
   attribute arguments, or after an attribute or `_Alignas` whose arguments
   are not only literals, is `profile.nested-tag-body`. It is a scan of the
-  syntax tree (`Syntax.ExternalDecl.nestedTagBodies`); without the profile
+  syntax tree (`Syntax.ExternalDecl.stopgapUses`); in `_Generic` and those
+  builtins' arguments a named tag reference is rejected too. A sibling
+  class, `--reject=array-self-init` (`ProfileFeature.arraySelfInit`),
+  rejects an array of inferred length whose initialiser names it
+  (`static char a[] = { [sizeof a[0]] = 1 };`). Without the profile
   nothing changes. Documented in `docs/INTERFACE.md`, *Elaboration
   profiles*; tests in `tests/profile/fail/nested-tag-body-*.c` and
-  `tests/profile/ok/nested-tag-body.c`.
+  `tests/profile/ok/nested-tag-body.c`, and `tests/profile/fail/array-self-init.c`.
 - GNU compatibility (#45):
   - `aligned` on a typedef of any complete type, and at a pointer
     declarator, as in GCC: the type keeps its size and gets the alignment
@@ -866,13 +870,15 @@ requirement `hardwarefloat`).
   and changes of meaning, is now made in place in version 1, and is
   listed here with the commit it starts at. Regenerate JSON documents
   with the commit you pin (docs/AST.md, *Versioning*).
-- **A new profile class, `nested-tag-body`** (a stopgap for #344 and
+- **New profile classes, `nested-tag-body` and `array-self-init`** (stopgaps for #344 and
   #347; new, from the commit that adds it). A consumer that cannot rely on
   the scope effects of tag bodies in parenthesised positions (in
   `sizeof`, `_Generic`, `__typeof__`, casts, array bounds, attribute
   arguments and the rest: docs/INTERFACE.md, *Elaboration profiles*)
-  rejects them with `--reject=nested-tag-body`. `--reject=all` now
-  includes it, and a `match` on `ProfileFeature` needs the new case.
+  rejects them with `--reject=nested-tag-body`, and an array of inferred
+  length whose initialiser names it with `--reject=array-self-init`.
+  `--reject=all` now includes both, and a `match` on `ProfileFeature`
+  needs the new cases.
   Nothing changes without the profile.
 - **A null pointer constant converts by `nullToPointer` wherever it
   converts to another pointer type** (#327; in place in AST version 1,

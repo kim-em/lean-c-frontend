@@ -178,12 +178,12 @@ def finish : ElabM Unit := do
 
 
 def elabTranslationUnit (tu : TranslationUnit) : ElabM Unit := do
-  let nested ← rejects .nestedTagBody
+  let scan := (← rejects .nestedTagBody) || (← rejects .arraySelfInit)
   for x in tu.decls do
     -- A scan of the syntax tree alone, so the profile does not change how
     -- the declaration is elaborated.
-    if nested then
-      for p in x.nestedTagBodies do profileError p .nestedTagBody
+    if scan then
+      for (p, f) in x.stopgapUses do profileCheck p f
     elabExternal x
   finish
 
