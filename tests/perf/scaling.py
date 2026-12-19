@@ -83,7 +83,10 @@ Usage: scaling.py EXE BASELINE [--update] [--self-test] [--shape=NAME]...
                it (CI logs, `gh run view --log`: the model is the `machine:`
                line before them), and "default" from all of them; with
                --shape=NAME, only the shapes NAME and NAME [json]
-               (repeatable), keeping BASELINE's values for the others
+               (repeatable), keeping BASELINE's values for the others.
+               Each `measured:` line records the size of each shape's
+               times, and a log whose size for a shape is not its largest
+               size now (or that records no sizes) is refused.
 """
 import json
 import math
@@ -1421,8 +1424,10 @@ def scaling_failures(results, rounds=None):
     outgrows a level of the processor's caches (a knee). That affects only
     the pair that straddles it; a superlinear phase exceeds the limit at
     every pair (n^1.5 and quadratic phases are caught; n log n is not at
-    these sizes, nor a phase that becomes quadratic at the last doubling
-    only). Hence every shape has three sizes at least (SHAPES), so that two
+    these sizes, nor a phase that becomes quadratic after a pair within
+    the limit, even over several doublings: factors 2, 4 and 4 pass, and
+    such a slowdown at the largest size is left to the baseline check).
+    Hence every shape has three sizes at least (SHAPES), so that two
     pairs can tell a knee from superlinear growth; where only two sizes are
     long enough to measure, their one pair decides. A noisy measurement is
     dealt with by measuring again (`main`).
@@ -1523,9 +1528,13 @@ def self_test():
     assert not scaling_failures(lin), "a linear phase was reported"
     n15 = {"s": [(n, {"parse": 30.0 * (n / 100) ** 1.5}) for n in (100, 200, 400, 800)]}
     assert scaling_failures(n15), "an n^1.5 phase was not caught"
-    # A phase that becomes quadratic at the last doubling only: one pair
-    # over the limit, which is what a knee in the caches looks like, so it
-    # passes (decision 75); at the last two doublings it fails.
+    # What decision 75 misses, on purpose: a phase that becomes quadratic
+    # passes as long as one measurable pair is within the limit, at the
+    # last doubling only (one pair over the limit, which is what a knee in
+    # the caches looks like) and at the last two (factors 2, 4 and 4: the
+    # first pair passes the shape). Superlinear growth is caught only if
+    # every pair exceeds the limit; a slowdown at the largest size is the
+    # baseline check's (`baseline_failures`) to catch.
     turn = {"s": [(n, {"parse": t}) for n, t in ((100, 50.0), (200, 100.0), (400, 200.0),
                                                  (800, 800.0))]}
     assert not scaling_failures(turn), "one pair over the limit failed"
@@ -1552,6 +1561,10 @@ def self_test():
     # 10 and 600 ms are 3.46 per doubling from 100 to 400.
     gap = {"s": [(n, {"parse": t}) for n, t in ((100, 50.0), (200, 10.0), (400, 600.0))]}
     assert scaling_failures(gap), "a pair past a short size was not compared per doubling"
+    # And passes when that is within the limit: 50, 10 and 300 ms are a
+    # factor of 6 from 100 to 400, 2.45 per doubling.
+    gap = {"s": [(n, {"parse": t}) for n, t in ((100, 50.0), (200, 10.0), (400, 300.0))]}
+    assert not scaling_failures(gap), "a pair past a short size was not taken per doubling"
     # Fewer than three sizes is an error, whatever the times.
     for few in ([(100, {"parse": 50.0}), (200, {"parse": 100.0})], [(100, {"parse": 50.0})]):
         try:
@@ -1607,6 +1620,10 @@ def self_test():
     def bfails(results, base):
         return baseline_failures(normalised(results, cal), base, long_phases(results))
     base = normalised(lin, cal)
+    # The late quadratic that the scaling check passes (`turn2`) is 4 times
+    # the baseline of the linear phase it was.
+    lin4 = {"s": [(n, {"parse": 50.0 * n / 100}) for n in (100, 200, 400, 800)]}
+    assert bfails(turn2, normalised(lin4, cal)), "the baseline check missed a late quadratic"
     slow = {"s": [(n, {"parse": 1.3 * t}) for n, ps in lin["s"] for t in ps.values()]}
     assert bfails(slow, base), "a 30% slowdown was not caught"
     ok = {"s": [(n, {"parse": 1.1 * t}) for n, ps in lin["s"] for t in ps.values()]}
@@ -1623,9 +1640,23 @@ def self_test():
     # A phase missing from its shape's baseline is not compared.
     two = {"s": [(400, {"parse": 120.0, "lex": 80.0})]}
     assert not bfails(two, {"s": {"parse": 1.2}}), "a phase missing from the baseline failed"
-    merged = merge_measured(['x measured: {"s": {"parse": 1.0, "lex": 2.0}}',
-                             'y measured: {"s": {"parse": 1.5}, "t": {}}'])
+    def mline(times, size=400):
+        return "x " + measured_line(times, {k: [(size, {})] for k in times})
+    merged = merge_measured([mline({"s": {"parse": 1.0, "lex": 2.0}}),
+                             mline({"s": {"parse": 1.5}, "t": {}})], {"s": 400, "t": 400})
     assert merged == {"s": {"parse": 1.5, "lex": 2.0}, "t": {}}, merged
+    # A log taken at another largest size, or before sizes were recorded,
+    # is refused (Codex review of decision 75's change: a baseline taken
+    # at 32000 was installed for a shape now measured up to 128000).
+    for lines in ([mline({"s": {"parse": 1.0}}, size=200)], ['x measured: {"s": {"parse": 1.0}}']):
+        try:
+            merge_measured(lines, {"s": 400})
+            raise AssertionError(f"a log at other sizes was accepted: {lines}")
+        except ValueError:
+            pass
+    # A shape the current SHAPES do not have is not checked.
+    assert merge_measured([mline({"gone": {"parse": 1.0}}, size=7)], {"s": 400}) == {"gone": {"parse": 1.0}}
+    assert largest_sizes()["emit-c-pointer-function-chain"] == 128000
     f, fj, a, aj, b = "functions", "functions [json]", "array-lengths", "array-lengths [json]", "emit-c-members"
     old = {f: {"parse": 9.0}, fj: {"serialise": 9.0}, aj: {"serialise": 9.0}, b: {"parse": 9.0},
            "u": {"lex": 3.0}}
@@ -1644,12 +1675,12 @@ def self_test():
     except ValueError:
         pass
     # One baseline per machine model, and the default for the others.
-    log = ['t machine: CPU A, 4 processors', 't measured: {"s": {"parse": 1.0}}',
-           't machine: CPU B, 4 processors', 't measured: {"s": {"parse": 1.4}}',
-           't measured: {"s": {"parse": 1.2}}']
+    log = ['t machine: CPU A, 4 processors', mline({"s": {"parse": 1.0}}),
+           't machine: CPU B, 4 processors', mline({"s": {"parse": 1.4}}),
+           mline({"s": {"parse": 1.2}})]
     by = measured_by_machine(log)
     assert sorted(by) == ["CPU A", "CPU B"] and len(by["CPU B"]) == 2, by
-    file = with_default({m: merge_measured(ls) for m, ls in by.items()})
+    file = with_default({m: merge_measured(ls, {"s": 400}) for m, ls in by.items()})
     def cmp(results, model):
         return compare_baseline(normalised(results, cal), file, model, long_phases(results))
     assert file["machines"]["CPU A"] == {"s": {"parse": 1.0}}, file
@@ -1762,14 +1793,44 @@ def measured_by_machine(lines):
     return out
 
 
-def merge_measured(lines):
-    """The largest value of each phase over the `measured:` lines."""
+def largest_sizes():
+    """The largest size of each measured shape (`variants`), at which its
+    baseline is taken."""
+    return {shape: sizes[-1] for shape, _, _, sizes, _, _ in variants()}
+
+
+def measured_line(norm, results):
+    """The `measured:` line: the normalised times `norm` and the size each
+    was measured at (the largest of its shape in `results`), so that
+    `merge_measured` can refuse a log taken at other sizes."""
+    sizes = {name: rows[-1][0] for name, rows in results.items() if name in norm}
+    return "measured: " + json.dumps({"sizes": sizes, "times": norm}, sort_keys=True)
+
+
+def merge_measured(lines, largest=None):
+    """The largest value of each phase over the `measured:` lines. With
+    `largest` ({shape: size}, `largest_sizes`), a shape of it measured at
+    another size, and a line that records no sizes (one printed before
+    they were), are a ValueError: a baseline holds the times at the largest
+    size, and one taken at a smaller size would be compared with times at
+    the larger. Shapes not in `largest` are not checked."""
     base = {}
     for line in lines:
         _, sep, rest = line.partition("measured: ")
         if not sep:
             continue
-        for name, phases in json.loads(rest).items():
+        payload = json.loads(rest)
+        if set(payload) == {"sizes", "times"}:
+            sizes, times = payload["sizes"], payload["times"]
+        elif largest is not None:
+            raise ValueError("a measured: line records no sizes (printed before they were "
+                             "recorded): its baselines cannot be checked against the shapes' sizes")
+        else:
+            sizes, times = {}, payload
+        for name, phases in times.items():
+            if largest is not None and name in largest and sizes.get(name) != largest[name]:
+                raise ValueError(f"{name}: measured at size {sizes.get(name)}, but its largest "
+                                 f"size is {largest[name]}: the log was taken at other sizes")
             shape = base.setdefault(name, {})
             for phase, v in phases.items():
                 shape[phase] = max(v, shape.get(phase, v))
@@ -1824,7 +1885,10 @@ def main():
             sys.exit("no measured: line after a machine: line in the logs")
         # Parsed before BASELINE is opened for writing, so that a bad log
         # leaves it be.
-        machines = {m: merge_measured(ls) for m, ls in by.items()}
+        try:
+            machines = {m: merge_measured(ls, largest_sizes()) for m, ls in by.items()}
+        except ValueError as e:
+            sys.exit(str(e))
         if names:
             with open(args[1]) as f:
                 old = json.load(f).get("machines", {})
@@ -1893,7 +1957,7 @@ def main():
             fails, notes = compare_baseline(norm, baseline, model, long)
         # The times the verdict used (after any re-measuring), printed so
         # that a baseline can be taken from a CI log.
-        print("measured: " + json.dumps(norm, sort_keys=True))
+        print(measured_line(norm, results))
         # The baseline was measured on CI runners, so it is enforced there
         # (or when CFRONTEND_PERF_STRICT is set); elsewhere, a slowdown is
         # only reported. A busy shared machine slows the frontend's
