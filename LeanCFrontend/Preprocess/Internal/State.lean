@@ -184,6 +184,10 @@ structure Config where
   (`--reject=libc-builtin`), so `__has_builtin` is 0 for them, as in the
   external preprocessor's features header. -/
   noLibcBuiltins : Bool := false
+  /-- The elaboration profile rejects atomics (`--reject=atomics`), so
+  `__has_extension(c_atomic)` is 0, as in the external preprocessor's
+  features header. -/
+  noAtomics : Bool := false
   /-- Clang's elementwise minimum and maximum builtins are accepted
   (`Env.elementwiseBuiltins`), so `__has_builtin` is 1 for them
   (`Headers.elementwiseBuiltins`), as in the external preprocessor's

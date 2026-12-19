@@ -131,7 +131,11 @@ def minimalMathMacro : String := "__LEAN_C_FRONTEND_MINIMAL_MATH__"
 profile, in the order they are defined. A profile that rejects variable
 length arrays, atomics or complex types adds `__STDC_NO_VLA__`,
 `__STDC_NO_ATOMICS__` or `__STDC_NO_COMPLEX__` (C11 6.10.8.3), the last with
-`__GCC_IEC_559_COMPLEX` 0 (no Annex G complex arithmetic), and one that
+`__GCC_IEC_559_COMPLEX` 0 (no Annex G complex arithmetic); one that rejects
+atomics also omits GCC's `__GCC_ATOMIC_*_LOCK_FREE`,
+`__GCC_ATOMIC_TEST_AND_SET_TRUEVAL` and `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_N`,
+which advertise the atomic builtins and types it rejects (the memory orders,
+`__ATOMIC_RELAXED` and the rest, stay); and one that
 rejects `__int128` omits `__SIZEOF_INT128__`, as GCC does on targets without
 it. One that rejects `long double` defines `__LEAN_C_FRONTEND_NO_LONG_DOUBLE__`
 (1), for the frontend's `<math.h>`, whose `long double` functions are then
@@ -303,7 +307,9 @@ def predefinedMacros (t : Target) (d : Dialect) (f : Features := Features.curren
   ms := ms ++ #[obj "__ATOMIC_RELAXED" "0", obj "__ATOMIC_CONSUME" "1",
     obj "__ATOMIC_ACQUIRE" "2", obj "__ATOMIC_RELEASE" "3", obj "__ATOMIC_ACQ_REL" "4",
     obj "__ATOMIC_SEQ_CST" "5"]
-  if f.atomics then
+  -- GCC's advertisements of its atomic builtins and lock-free atomic
+  -- types: not with a profile that rejects them, as without the feature.
+  if f.atomics && !p.rejects .atomics then
     let lf (k : IntKind) := if t.isLockFree (t.intLayout k).size then "2" else "1"
     ms := ms ++ #[obj "__GCC_ATOMIC_BOOL_LOCK_FREE" (lf .bool),
       obj "__GCC_ATOMIC_CHAR_LOCK_FREE" (lf .char),

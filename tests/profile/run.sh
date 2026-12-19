@@ -50,7 +50,14 @@
 #            __STDC_IEC_60559_BFP__ and __STDC_IEC_60559_COMPLEX__ are never
 #            defined, nor in any dialect __STDC_IEC_559_COMPLEX__, even after
 #            an explicit #include <stdc-predef.h>), and
-#            __STDC_NO_THREADS__ is never defined. Each preprocessor run must
+#            __STDC_NO_THREADS__ is never defined; __has_extension(c_atomic)
+#            is 0 and GCC's __GCC_ATOMIC_*_LOCK_FREE,
+#            __GCC_ATOMIC_TEST_AND_SET_TRUEVAL and
+#            __GCC_HAVE_SYNC_COMPARE_AND_SWAP_N are undefined exactly when
+#            atomics are rejected (1 and defined otherwise; __has_feature
+#            (c_atomic) is always 0, and the memory orders, __ATOMIC_RELAXED
+#            and the rest, are always defined), from the class alone,
+#            whatever the user's -D and -U. Each preprocessor run must
 #            succeed.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -290,6 +297,18 @@ has_builtin_wrong
 #if __GCC_IEC_559_COMPLEX != 2
 iec_559_complex __GCC_IEC_559_COMPLEX
 #endif
+#if __has_extension(c_atomic) == defined __STDC_NO_ATOMICS__ || __has_feature(c_atomic)
+c_atomic_wrong
+#endif
+#if defined __GCC_ATOMIC_BOOL_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_CHAR_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_CHAR16_T_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_CHAR32_T_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_WCHAR_T_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_SHORT_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_INT_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_LONG_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_LLONG_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_POINTER_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_TEST_AND_SET_TRUEVAL == defined __STDC_NO_ATOMICS__
+gcc_atomic_wrong
+#endif
+#if defined __GCC_HAVE_SYNC_COMPARE_AND_SWAP_1 == defined __STDC_NO_ATOMICS__ || defined __GCC_HAVE_SYNC_COMPARE_AND_SWAP_2 == defined __STDC_NO_ATOMICS__ || defined __GCC_HAVE_SYNC_COMPARE_AND_SWAP_4 == defined __STDC_NO_ATOMICS__ || defined __GCC_HAVE_SYNC_COMPARE_AND_SWAP_8 == defined __STDC_NO_ATOMICS__ || (defined __STDC_NO_ATOMICS__ && defined __GCC_HAVE_SYNC_COMPARE_AND_SWAP_16)
+gcc_sync_wrong
+#endif
+#if !defined __ATOMIC_RELAXED || !defined __ATOMIC_SEQ_CST
+no_memory_orders
+#endif
 #ifndef __STDC_IEC_559__
 no_iec_559
 #elif __STDC_IEC_559__ != 1
@@ -351,6 +370,18 @@ for cpp in internal external; do
   [ "$got" = "" ] && ok || bad "-U__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__ after --reject=libc-builtin [--cpp=$cpp]: got '$got'"
   got=$("$BIN" --cpp=$cpp -E "$WORK/hb.c" 2>&1 | grep -v '^#' | tr -d ' \n')
   [ "$got" = "has_strlen" ] && ok || bad "__has_builtin(__builtin_strlen) without a profile [--cpp=$cpp]: got '$got'"
+done
+# __has_extension(c_atomic) follows the atomics class alone (#330), not
+# __STDC_NO_ATOMICS__ nor the features header's macros, which the user may
+# define or undefine: 0 under the profile and 1 without it, with both
+# preprocessors.
+printf '#if __has_extension(c_atomic)\nhas_c_atomic\n#endif\n' > "$WORK/he.c"
+for cpp in internal external; do
+  got=$("$BIN" --cpp=$cpp --reject=atomics -U__STDC_NO_ATOMICS__ -U__lean_cfront_no_atomics \
+    -D__lean_cfront_has_extension_c_atomic=1 -E "$WORK/he.c" 2>&1 | grep -v '^#' | grep -v 'warning: .*undefining' | tr -d ' \n')
+  [ "$got" = "" ] && ok || bad "__has_extension(c_atomic) with --reject=atomics and the user's -D and -U [--cpp=$cpp]: got '$got'"
+  got=$("$BIN" --cpp=$cpp -D__lean_cfront_no_atomics -D__STDC_NO_ATOMICS__ -E "$WORK/he.c" 2>&1 | grep -v '^#' | tr -d ' \n')
+  [ "$got" = "has_c_atomic" ] && ok || bad "__has_extension(c_atomic) without a profile [--cpp=$cpp]: got '$got'"
 done
 # An unknown class is a usage error.
 if "$BIN" --reject=vla,bogus "$WORK/macros.c" > /dev/null 2>&1; then bad "--reject=bogus accepted"; else ok; fi

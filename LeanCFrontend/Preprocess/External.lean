@@ -605,6 +605,10 @@ def cppArgs (env : CppEnv) (opts : Options) (file : String) : Array String := Id
   -- cannot change the answers.
   if !env.frontendIncludeDir.isEmpty then
     args := args.push ((if opts.profile.rejects .libcBuiltin then "-D" else "-U") ++ Headers.noLibcBuiltinsMacro)
+  -- So does `__has_extension(c_atomic)`, from the atomics class alone, in
+  -- the same way (`InternalCpp.Config.noAtomics`).
+  if !env.frontendIncludeDir.isEmpty then
+    args := args.push ((if opts.profile.rejects .atomics then "-D" else "-U") ++ Headers.noAtomicsMacro)
   -- So do the elementwise builtins, from the option alone, in the same way
   -- (`InternalCpp.Config.elementwiseBuiltins`).
   if !env.frontendIncludeDir.isEmpty then

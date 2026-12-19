@@ -37,7 +37,7 @@ it and writes the preprocessed text. In order, the words are:
 | `-I DIR` … | the user's `-I` options, in order, each as two words, so that an empty operand is kept |
 | `-I DIR` … | the directories of `CPATH`, in order |
 | `-DNAME[=BODY]`, `-UNAME` … | the user's `-D` and `-U` options, in command-line order, after the predefined macros (so the user can override or remove any of them); an empty operand is passed as a separate word |
-| `-D__lean_cfront_no_libc_builtins` or `-U__lean_cfront_no_libc_builtins`, `-D__lean_cfront_elementwise_builtins` or `-U__lean_cfront_elementwise_builtins` | `-D` under `--reject=libc-builtin`, and with `--elementwise-builtins`, respectively, and `-U` otherwise, after the user's options, so that they cannot change it: what `__has_builtin` answers for those builtins (see *Feature queries*) |
+| `-D__lean_cfront_no_libc_builtins` or `-U__lean_cfront_no_libc_builtins`, `-D__lean_cfront_no_atomics` or `-U__lean_cfront_no_atomics`, `-D__lean_cfront_elementwise_builtins` or `-U__lean_cfront_elementwise_builtins` | `-D` under `--reject=libc-builtin`, under `--reject=atomics`, and with `--elementwise-builtins`, respectively, and `-U` otherwise, after the user's options, so that they cannot change it: what `__has_builtin` answers for those builtins, and `__has_extension` for `c_atomic` (see *Feature queries*) |
 | `-include DIR/__lean_cfront_features.h` | the frontend's feature queries (see *Feature queries*), in the directory of its own headers |
 | `-include FILE` … | the user's `-include` options, in order |
 | `file.c` | the input; the output goes to standard output. `-` is the frontend's standard input, which is passed on to the host preprocessor; its locations are reported as `<stdin>` |
@@ -520,7 +520,12 @@ it is taken from the host compiler. Groups:
   `__GCC_ATOMIC_*_LOCK_FREE` and `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL` for the
   target's lock-free sizes, and `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_N` for its
   `__sync` compare-and-swap sizes (`Target.syncCasSizes`: on AArch64 also
-  16, which is not lock-free).
+  16, which is not lock-free). Under a profile that rejects atomics
+  (`--reject=atomics`; docs/INTERFACE.md, *Elaboration profiles*) the
+  `__GCC_ATOMIC_*` and `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_N` macros are not
+  defined, as they advertise the atomic types and builtins it rejects
+  (GLib's `<glib/gatomic.h>` chooses the `__atomic` and `__sync` builtins
+  by `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4`); the memory orders stay.
 
 `__SIZEOF_INT128__` (16) is defined, as `__int128` is a type here, and is
 one of the ABI macros the host compiler must agree on.
@@ -720,7 +725,17 @@ redefines them, as a system header so that the host does not warn:
   (Lean's `lean.h`) take their fallbacks without the option;
 - `__has_extension(X)` is `__lean_cfront_has_extension_##X`, defined as 1
   only for `c_atomic` (milestone 9: `_Atomic` and the `__c11_atomic`
-  builtins), so it is 0 for any other name;
+  builtins), so it is 0 for any other name. When the profile rejects
+  atomics (`--reject=atomics`) it is 0 for `c_atomic` too, as the profile
+  then rejects `_Atomic` and the atomic builtins: the frontend passes
+  `-D__lean_cfront_no_atomics` (and otherwise `-U__lean_cfront_no_atomics`)
+  after the user's `-D` and `-U` options, and the header then defines
+  `__lean_cfront_has_extension_c_atomic` as 0, and undefines the macro, so
+  the profile decides, whatever the user does with `__STDC_NO_ATOMICS__`,
+  as in the built-in preprocessor, which answers from the profile
+  (`InternalCpp.Config.noAtomics`). Code that tests it, such as SQLite's
+  choice of `__atomic_load_n` and `__atomic_store_n`
+  (`SQLITE_ATOMIC_INTRINSICS`), takes its plain path (#330);
 - `__has_feature(X)` is 0: the frontend claims no feature through it (code
   that tests it takes its portable path).
 - `__building_module(X)` is the function-like macro `__building_module(X) 0`. It stands for Clang's operator, 1 only while Clang
@@ -733,7 +748,9 @@ later and Clang (for `__building_module`, Clang only). `tests/headers/limits.sh`
 `__has_builtin` is 1 for every accepted builtin and 0 for builtins only the
 hosts have (`__builtin_assume`, `__builtin_c23_va_start`,
 `__builtin_isgreater` and others), that `__has_extension` is 1 for
-`c_atomic` only, and that `__has_feature` is 0.
+`c_atomic` only, and that `__has_feature` is 0; `tests/profile/run.sh`
+checks with both preprocessors that `__has_extension(c_atomic)` is 0
+exactly under `--reject=atomics`, whatever the user's `-D` and `-U`.
 
 ## Header coverage
 
@@ -1280,7 +1297,9 @@ The answers describe this frontend, not the host compiler:
 - `__has_builtin`, `__has_feature` and `__has_extension`: the same answers
   as the external preprocessor's (*Feature queries*): `__has_builtin` is 1
   exactly for `Headers.acceptedBuiltins` (with the profile's and the
-  option's exceptions, `Headers.acceptedBuiltinsFor`), the other two are 0, and their
+  option's exceptions, `Headers.acceptedBuiltinsFor`), `__has_extension`
+  is 1 for `c_atomic` alone, and 0 for it too under `--reject=atomics`
+  (`Config.noAtomics`), `__has_feature` is 0, and their
   operand is not macro-replaced (the features header pastes it).
 - `__building_module(X)`: the function-like macro `__building_module(X) 0`,
   defined after `-D` and `-U`, as the external preprocessor's features

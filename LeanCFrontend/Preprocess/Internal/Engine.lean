@@ -1293,7 +1293,7 @@ partial def builtinCore (m : Macro) (t : Tok) : PPM ω (Option Tok) := do
       | .hasCAttribute => hasCAttribute a
       | .hasBuiltin => hasBuiltin st.cfg.target a st.cfg.noLibcBuiltins st.cfg.elementwiseBuiltins
       | .hasFeature => hasFeature a
-      | .hasExtension => hasExtension a
+      | .hasExtension => hasExtension a st.cfg.noAtomics
       | _ => 0
     let v ← match st.host.query? with
       | some _ =>

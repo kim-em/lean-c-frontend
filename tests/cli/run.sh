@@ -381,8 +381,9 @@ expect cpp-internal-print-env 0 "" "system-include-dir:" -- --cpp=internal --pri
 expect cpp-internal-print-command 0 "" "-undef -nostdinc" -- --cpp=internal --print-cpp-command empty.c
 expect bad-cc 1 "cannot run" - -- --cc=/nonexistent/cc empty.c
 expect print-cpp-command 0 "" "-undef -nostdinc" -- --print-cpp-command -Iinc -DX=1 empty.c
-expect print-cpp-command-user 0 "" "-I inc -DX=1 -U__lean_cfront_no_libc_builtins -U__lean_cfront_elementwise_builtins -include " -- --print-cpp-command -Iinc -DX=1 empty.c
-expect print-cpp-command-elementwise 0 "" "-U__lean_cfront_elementwise_builtins -U__lean_cfront_no_libc_builtins -D__lean_cfront_elementwise_builtins -include " -- --elementwise-builtins --print-cpp-command -U__lean_cfront_elementwise_builtins empty.c
+expect print-cpp-command-user 0 "" "-I inc -DX=1 -U__lean_cfront_no_libc_builtins -U__lean_cfront_no_atomics -U__lean_cfront_elementwise_builtins -include " -- --print-cpp-command -Iinc -DX=1 empty.c
+expect print-cpp-command-elementwise 0 "" "-U__lean_cfront_elementwise_builtins -U__lean_cfront_no_libc_builtins -U__lean_cfront_no_atomics -D__lean_cfront_elementwise_builtins -include " -- --elementwise-builtins --print-cpp-command -U__lean_cfront_elementwise_builtins empty.c
+expect print-cpp-command-no-atomics 0 "" "-U__lean_cfront_no_libc_builtins -D__lean_cfront_no_atomics -U__lean_cfront_elementwise_builtins -include " -- --reject=atomics --print-cpp-command empty.c
 expect print-cpp-command-features 0 "" "/__lean_cfront_features.h empty.c" -- --print-cpp-command -Iinc -DX=1 empty.c
 # The minimal <math.h> (#296): its macro, in both preprocessors, a -D on
 # the external command line with the option and none without it, and the

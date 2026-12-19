@@ -10,9 +10,11 @@ A profile names feature classes that a consumer does not support. The
 elaborator rejects each use of a rejected class with an ordinary error
 diagnostic, `profile.NAME`, and the preprocessors (both of them) see the
 matching predefined macros (`__STDC_NO_VLA__`, `__STDC_NO_ATOMICS__`,
-`__STDC_NO_COMPLEX__`, no `__SIZEOF_INT128__`, no `__STDC_IEC_559__`, and the
+`__STDC_NO_COMPLEX__`, no `__SIZEOF_INT128__`, no `__STDC_IEC_559__`, no
+`__GCC_ATOMIC_*` and `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_N`, and the
 frontend's own `__LEAN_C_FRONTEND_NO_LONG_DOUBLE__` and
-`__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__`). One
+`__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__`) and feature queries (`__has_builtin`
+0 for the libc builtins, `__has_extension(c_atomic)` 0). One
 class, `annex-f`, has no construct to reject and changes only the macros. `docs/INTERFACE.md`,
 *Elaboration profiles*, says exactly what each class covers.
 -/
