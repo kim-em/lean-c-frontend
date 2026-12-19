@@ -84,7 +84,7 @@ structure Remap where
   rewrite : Option (Expr → Option Expr) := none
 
 mutual
-partial def mapCT (r : Remap) : CType → CType
+def mapCT (r : Remap) : CType → CType
   | .pointer q => .pointer (mapQT r q)
   | .array e n => .array (mapQT r e) n
   | .function f => .function (mapFT r f)
@@ -100,11 +100,16 @@ partial def mapCT (r : Remap) : CType → CType
     | _, _, _ => .atomic b sz al
   | t => t
 
-partial def mapQT (r : Remap) : QualType → QualType
+def mapQT (r : Remap) : QualType → QualType
   | .mk t q w => .mk (mapCT r t) q w
 
-partial def mapFT (r : Remap) : FunType → FunType
-  | .mk ret ps v p => .mk (mapQT r ret) (ps.map (mapQT r)) v p
+def mapFT (r : Remap) : FunType → FunType
+  | .mk ret ps v p => .mk (mapQT r ret) (mapQTs r ps) v p
+
+/-- `mapQT` of each type of a list (`List.map`, by structural recursion). -/
+def mapQTs (r : Remap) : List QualType → List QualType
+  | [] => []
+  | q :: qs => mapQT r q :: mapQTs r qs
 end
 
 def mapStep (r : Remap) : SubobjectStep → SubobjectStep
@@ -128,7 +133,7 @@ def lowerShared (isFunction : Bool) (sym : String) (own T : QualType) (loc : Src
   .mk (.deref (.mk (.conv .pointerToPointer addr false false) (.ofType (.pointer T)) .rvalue loc) false) T .lvalue loc
 
 mutual
-partial def mapE (r : Remap) : Expr → Expr
+def mapE (r : Remap) : Expr → Expr
   -- Through another name of the symbol, which the linked program does not
   -- keep: the entry, through the type the reference was made with.
   -- (`fixAtomics`, within one unit, has no `owners` and keeps the name.)
@@ -141,91 +146,93 @@ partial def mapE (r : Remap) : Expr → Expr
     match r.rewrite with
     | some f => (f x).getD x
     | none => x
+termination_by e => sizeOf e
 
-partial def mapN (r : Remap) (n : ExprNode) : ExprNode :=
-  let e := mapE r
+def mapN (r : Remap) (n : ExprNode) : ExprNode :=
   match n with
   | .var (.global s n) => .var (.global (r.sym s) n)
   | .stringLit s => .stringLit (r.sym s)
   | .labelAddr f l => .labelAddr (r.sym f) l
   | .sizeofType t v => .sizeofType (mapQT r t) v
   | .alignofType t v => .alignofType (mapQT r t) v
-  | .vlaSizeof t x => .vlaSizeof (mapQT r t) (e x)
-  | .conv k x c fa => .conv k (e x) c fa
-  | .unary op k x => .unary op k (e x)
-  | .logNot x => .logNot (e x)
-  | .arith op k a b fa => .arith op k (e a) (e b) fa
-  | .cmp op k a b fa => .cmp op k (e a) (e b) fa
-  | .ptrAdd a i n s => .ptrAdd (e a) (e i) n s
-  | .ptrDiff a b n => .ptrDiff (e a) (e b) n
-  | .vmPtrAdd a i n s => .vmPtrAdd (e a) (e i) (e n) s
-  | .vmPtrDiff a b n => .vmPtrDiff (e a) (e b) (e n)
-  | .logAnd a b => .logAnd (e a) (e b)
-  | .logOr a b => .logOr (e a) (e b)
-  | .cond x a b => .cond (e x) (e a) (e b)
-  | .comma a b => .comma (e a) (e b)
-  | .deref x sb => .deref (e x) sb
-  | .addrOf x => .addrOf (e x)
-  | .member x c i => .member (e x) (r.comp[c]?.getD c) i
-  | .bitField x c i => .bitField (e x) (r.comp[c]?.getD c) i
-  | .complexPart im x => .complexPart im (e x)
-  | .assign a b => .assign (e a) (e b)
-  | .compoundAssign op k a b ct tc fc fa => .compoundAssign op k (e a) (e b) (mapQT r ct) tc fc fa
-  | .ptrCompoundAssign a i n s => .ptrCompoundAssign (e a) (e i) n s
-  | .intPtrAddAssign a p n c => .intPtrAddAssign (e a) (e p) n c
-  | .incDec pre inc a k ct fa => .incDec pre inc (e a) k (mapQT r ct) fa
-  | .ptrIncDec pre inc a n => .ptrIncDec pre inc (e a) n
-  | .vmPtrCompoundAssign a i n s => .vmPtrCompoundAssign (e a) (e i) (e n) s
-  | .vmPtrIncDec pre inc a n => .vmPtrIncDec pre inc (e a) (e n)
-  | .vlaBoundExpr b x rest => .vlaBoundExpr b (e x) (e rest)
-  | .call f args ft g => .call (e f) (args.map e) (mapFT r ft) g
-  | .builtin b args n fa => .builtin b (args.map e) n fa
-  | .vaArg ap => .vaArg (e ap)
-  | .compoundLit n steps => .compoundLit n (steps.map (mapI r))
-  | .stmtExpr ls body v => .stmtExpr ls (body.map (mapS r)) (v.map e)
-  | .atomicLoad x o bf => .atomicLoad (e x) o bf
-  | .atomicStore x v o bf => .atomicStore (e x) (e v) o bf
-  | .atomicExchange x v o bf => .atomicExchange (e x) (e v) o bf
-  | .atomicRMW op x v old o => .atomicRMW (mapRMW r op) (e x) (e v) old o
-  | .atomicCompareExchange x ex d w s f bf wb => .atomicCompareExchange (e x) (e ex) (e d) w s f bf wb
+  | .vlaSizeof t x => .vlaSizeof (mapQT r t) (mapE r x)
+  | .conv k x c fa => .conv k (mapE r x) c fa
+  | .unary op k x => .unary op k (mapE r x)
+  | .logNot x => .logNot (mapE r x)
+  | .arith op k a b fa => .arith op k (mapE r a) (mapE r b) fa
+  | .cmp op k a b fa => .cmp op k (mapE r a) (mapE r b) fa
+  | .ptrAdd a i n s => .ptrAdd (mapE r a) (mapE r i) n s
+  | .ptrDiff a b n => .ptrDiff (mapE r a) (mapE r b) n
+  | .vmPtrAdd a i n s => .vmPtrAdd (mapE r a) (mapE r i) (mapE r n) s
+  | .vmPtrDiff a b n => .vmPtrDiff (mapE r a) (mapE r b) (mapE r n)
+  | .logAnd a b => .logAnd (mapE r a) (mapE r b)
+  | .logOr a b => .logOr (mapE r a) (mapE r b)
+  | .cond x a b => .cond (mapE r x) (mapE r a) (mapE r b)
+  | .comma a b => .comma (mapE r a) (mapE r b)
+  | .deref x sb => .deref (mapE r x) sb
+  | .addrOf x => .addrOf (mapE r x)
+  | .member x c i => .member (mapE r x) (r.comp[c]?.getD c) i
+  | .bitField x c i => .bitField (mapE r x) (r.comp[c]?.getD c) i
+  | .complexPart im x => .complexPart im (mapE r x)
+  | .assign a b => .assign (mapE r a) (mapE r b)
+  | .compoundAssign op k a b ct tc fc fa => .compoundAssign op k (mapE r a) (mapE r b) (mapQT r ct) tc fc fa
+  | .ptrCompoundAssign a i n s => .ptrCompoundAssign (mapE r a) (mapE r i) n s
+  | .intPtrAddAssign a p n c => .intPtrAddAssign (mapE r a) (mapE r p) n c
+  | .incDec pre inc a k ct fa => .incDec pre inc (mapE r a) k (mapQT r ct) fa
+  | .ptrIncDec pre inc a n => .ptrIncDec pre inc (mapE r a) n
+  | .vmPtrCompoundAssign a i n s => .vmPtrCompoundAssign (mapE r a) (mapE r i) (mapE r n) s
+  | .vmPtrIncDec pre inc a n => .vmPtrIncDec pre inc (mapE r a) (mapE r n)
+  | .vlaBoundExpr b x rest => .vlaBoundExpr b (mapE r x) (mapE r rest)
+  | .call f args ft g => .call (mapE r f) (args.attach.map fun ⟨x, _⟩ => mapE r x) (mapFT r ft) g
+  | .builtin b args n fa => .builtin b (args.attach.map fun ⟨x, _⟩ => mapE r x) n fa
+  | .vaArg ap => .vaArg (mapE r ap)
+  | .compoundLit n steps => .compoundLit n (steps.attach.map fun ⟨x, _⟩ => mapI r x)
+  | .stmtExpr ls body v => .stmtExpr ls (body.attach.map fun ⟨x, _⟩ => mapS r x) (v.attach.map fun ⟨x, _⟩ => mapE r x)
+  | .atomicLoad x o bf => .atomicLoad (mapE r x) o bf
+  | .atomicStore x v o bf => .atomicStore (mapE r x) (mapE r v) o bf
+  | .atomicExchange x v o bf => .atomicExchange (mapE r x) (mapE r v) o bf
+  | .atomicRMW op x v old o => .atomicRMW (mapRMW r op) (mapE r x) (mapE r v) old o
+  | .atomicCompareExchange x ex d w s f bf wb => .atomicCompareExchange (mapE r x) (mapE r ex) (mapE r d) w s f bf wb
   | n => n
+termination_by sizeOf n
 
-partial def mapI (r : Remap) : InitStep → InitStep
+def mapI (r : Remap) : InitStep → InitStep
   | .store p v => .store (p.map (mapStep r)) (mapE r v)
   | .zero p => .zero (p.map (mapStep r))
   | .string p us n => .string (p.map (mapStep r)) us n
+termination_by i => sizeOf i
 
-partial def mapS (r : Remap) (s : Stmt) : Stmt :=
-  let e := mapE r
-  let st := mapS r
+def mapS (r : Remap) (s : Stmt) : Stmt :=
   match s with
-  | .expr x => .expr (e x)
-  | .init n steps => .init n (steps.map (mapI r))
-  | .block ls body => .block ls (body.map st)
-  | .ite c t el => .ite (e c) (st t) (st el)
-  | .while c b => .while (e c) (st b)
-  | .doWhile b c => .doWhile (st b) (e c)
-  | .for c step b i => .for (c.map e) (step.map e) (st b) i
-  | .switch x b => .switch (e x) (st b)
-  | .case lo hi b => .case lo hi (st b)
-  | .default b => .default (st b)
-  | .label n b => .label n (st b)
-  | .ret x => .ret (x.map e)
-  | .computedGoto x => .computedGoto (e x)
-  | .vlaBound b x => .vlaBound b (e x)
-  | .vlaAlloc n x al => .vlaAlloc n (e x) al
-  | .vlaExit ns j => .vlaExit ns (st j)
-  | .asm info outs ins => .asm info (outs.map e) (ins.map e)
+  | .expr x => .expr (mapE r x)
+  | .init n steps => .init n (steps.attach.map fun ⟨x, _⟩ => mapI r x)
+  | .block ls body => .block ls (body.attach.map fun ⟨x, _⟩ => mapS r x)
+  | .ite c t el => .ite (mapE r c) (mapS r t) (mapS r el)
+  | .while c b => .while (mapE r c) (mapS r b)
+  | .doWhile b c => .doWhile (mapS r b) (mapE r c)
+  | .for c step b i => .for (c.attach.map fun ⟨x, _⟩ => mapE r x) (step.attach.map fun ⟨x, _⟩ => mapE r x) (mapS r b) i
+  | .switch x b => .switch (mapE r x) (mapS r b)
+  | .case lo hi b => .case lo hi (mapS r b)
+  | .default b => .default (mapS r b)
+  | .label n b => .label n (mapS r b)
+  | .ret x => .ret (x.attach.map fun ⟨x, _⟩ => mapE r x)
+  | .computedGoto x => .computedGoto (mapE r x)
+  | .vlaBound b x => .vlaBound b (mapE r x)
+  | .vlaAlloc n x al => .vlaAlloc n (mapE r x) al
+  | .vlaExit ns j => .vlaExit ns (mapS r j)
+  | .asm info outs ins => .asm info (outs.attach.map fun ⟨x, _⟩ => mapE r x) (ins.attach.map fun ⟨x, _⟩ => mapE r x)
   | .vmStatic x t => .vmStatic (r.sym x) (mapQT r t)
   | s => s
+termination_by sizeOf s
 end
 
-partial def mapSI (r : Remap) : StaticInit → StaticInit
+def mapSI (r : Remap) : StaticInit → StaticInit
   | .scalar e => .scalar (mapE r e)
-  | .array es => .array (es.map (mapSI r))
-  | .struct ms => .struct (ms.map (mapSI r))
+  | .array es => .array (es.attach.map fun ⟨x, _⟩ => mapSI r x)
+  | .struct ms => .struct (ms.attach.map fun ⟨x, _⟩ => mapSI r x)
   | .union i v => .union i (mapSI r v)
   | si => si
+termination_by si => sizeOf si
 
 def mapItem (r : Remap) : DataItem → DataItem
   | .addr s o => .addr (r.sym s) o

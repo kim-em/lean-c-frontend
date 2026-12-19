@@ -30,6 +30,7 @@ import LeanCFrontendTests.Compat
 import LeanCFrontendTests.TypedSource
 import LeanCFrontendTests.Embed
 import LeanCFrontendTests.HostFenv
+import LeanCFrontendTests.LowerTotal
 
 /-- Every suite; `tests --suite NAME` runs only the suite `NAME` (as
 `tests/interp/host-fenv.sh` does). -/
