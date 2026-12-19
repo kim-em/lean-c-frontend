@@ -1,0 +1,24 @@
+composite #1 struct S: size 8, align 4
+  m: int at byte 0
+  n: int at byte 4
+object a: int, external linkage, tentative definition, align 4, symbol shared
+object x: int, external linkage, tentative definition, align 4
+object y: int, external linkage, tentative definition, align 4
+object arr: int [4], external linkage, tentative definition, align 16
+object s: struct S, external linkage, tentative definition, align 4
+object sx: int, internal linkage, tentative definition, align 4
+object ex: int, external linkage, declaration, align 4
+object later: int, external linkage, tentative definition, align 4
+object w: int, external linkage, declaration, align 4, weak
+object wd: int, external linkage, tentative definition, align 4, weak
+object tl: int, external linkage, tentative definition, align 4, thread-local
+object bs: int, none linkage, definition, align 4, symbol bs.0
+  data: zeros 4
+object k1: int, none linkage, definition, align 4, symbol k1.1
+  data: zeros 4
+object k2: int, none linkage, definition, align 4, symbol k2.2
+  data: int4 1
+function f: void (void), external linkage, no definition
+function fd: void (void), external linkage, external definition
+function g: int (int), external linkage, external definition
+shared object b: int, external linkage, declaration, align 4, symbol shared

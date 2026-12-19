@@ -790,6 +790,24 @@ Each `GlobalVar` records:
   one symbol are an error (`decl.redefinition`), and so is a symbol shared
   by an object and a function (`decl.redeclared`).
 
+  Two C identifiers that share a symbol through `__asm__` labels (`int a
+  __asm__("s"); extern int b __asm__("s");`) are distinct objects, as in
+  GCC 14 (black-box tests, x86-64 and AArch64; #382), though they name
+  one storage. A static initialiser folds `&a == &b` to 0 and `&a != &b`
+  to 1, as it does for any two objects (`Elab.ptrCompare`), also through
+  integers (`(unsigned long)&a == (unsigned long)&b`) and in a
+  conditional's condition (`&a == &b ? &x : &y` is `&y`). Like the
+  comparison of any two objects with static storage, `&a == &b` is not
+  constant for `__builtin_constant_p` (*Builtins*), which is 0 for it, as
+  in GCC 14. Each has its own definition status: after the declarations
+  above, `__builtin_constant_p(&a == 0)` is 1 (`a` is a tentative
+  definition) and `__builtin_constant_p(&b == 0)` is 0. At run time the
+  program keeps the comparison, of one address with itself: the
+  interpreter gives 1, as GCC does for the two addresses passed through
+  pointers, but GCC folds a comparison written `&a == &b` in a function
+  to 0, even at `-O0`; `--emit=c` writes both declarations with the
+  label, so the C it emits behaves as the source does under GCC.
+
   The entry's `attrs` are the symbol's (GCC 11, 13 and 15 as a black box).
   When an entity defines the symbol, they are its own, and `weak` also
   when another name with `weak` is referenced: `extern int wx
@@ -2771,7 +2789,13 @@ order other than 0 to 5 on a fence is not supported
 
 `offsetof`, enumeration constants, `__builtin_types_compatible_p`,
 `__builtin_constant_p` and `_Generic` are resolved to constants or to the
-selected expression (`__builtin_types_compatible_p` compares its types
+selected expression (`__builtin_constant_p` is 1 for an operand GCC 14
+folds to a constant where it reads the builtin, at `-O0` or in a constant
+expression: the truths and comparisons of addresses it counts are those
+of `Elab/ConstantP.lean`, not the wider set a static initialiser folds,
+so `__builtin_constant_p(&x == &y)` is 0 for two objects `x` and `y` with
+static storage, and `__builtin_constant_p(&x == 0)` is 1 for a defined
+object `x` that is not weak, #382; `__builtin_types_compatible_p` compares its types
 without their top-level qualifiers and `_Atomic`, nor those of the
 elements of an array type at every array level, as GCC 14 does, #352:
 `const int[2][3]` and `int[2][3]` are compatible, `const int *` and `int
