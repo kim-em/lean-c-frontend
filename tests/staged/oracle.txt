@@ -21,6 +21,7 @@
 # #327: new test null_pointer_constants.c, branch null-ptr-327 binary at 8f43f121
 # milestone 18 (#210): new test init_range_nested.c (nested GNU range temporaries), branch staged-18j binary at eb0b380f
 # recorded by generic-scope-344 at ebe609cc (#344): new tests
+# recorded by generic-scope-344 at 98ec04c3 (#344 review): new tests
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 65c8d7b6533e90406885723f346ce41f1f5c9797044d6806b2b8f06215b0b418
@@ -1200,6 +1201,8 @@ tests/interp/progs/float_conv.c e5bf9f06a21169d485a0ca940ea7c9c20f7419be2cd10d44
 tests/interp/progs/floats.c d661bee0a0795aa0eb2679958411281e4ba53f375cd8d9c543440cf4b4994a3e host
 tests/interp/progs/funptr.c bdf825dd2c37c098d9726e58a3759ca3292c4df06489eecf1df63ec5946aa43b host
 tests/interp/progs/gcd_collatz.c 106c286ff6e253d900fe9cf0b5a075f8ecbdbfc28c9e83f5f6f2d9bca78c4828 host
+tests/interp/progs/generic_discarded.c 9f3240796088509af9a1dfaba99b963352be738f7df5ea35fdecdff8df64110c host
+tests/interp/progs/generic_discarded_goto.c f49aa17e49c9d28b2d7585463aec6a7313c15bb94f7842b0037493b79dab6f3a
 tests/interp/progs/generic_scope.c 2348657bf16d3f39bd10ce3bbd46c223a30ffe79ceb084460cca0086958ffc61 host
 tests/interp/progs/global_addrs.c ead16db0db03a70848c702def5c260ff5bdf653146bec26c2e6dc4ada98ae601 host
 tests/interp/progs/gotos.c 348bc8ea46d2ec67d4dec17e68d09c84ae1c148efc97d01a1b0bbc14efc8c240 host
