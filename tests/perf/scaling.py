@@ -289,7 +289,10 @@ def gen_pointer_conditions(n):
     """Static initialisers of each kind (an integer, a `_Bool` and a
     pointer object, and an integer computed from an address) whose
     pointer-valued conditionals nest n deep in their conditions
-    (`((&g ? &g : 0) ? &g : 0) != 0`), 16 of each. The folder evaluates
+    (`((&g ? &g : 0) ? &g : 0) != 0`), 48 of each (16 until perf-baselines
+    run 50503609767: then its elaboration took 30 ms at 250 on an AMD EPYC
+    9R14 host, too short to measure at three sizes, and the parser's
+    nesting limit keeps n at 1000 or less). The folder evaluates
     each step of a pointer constant once (`Elab.ptrEval`); evaluating its
     value and the validity of its arithmetic in separate passes, each
     evaluating the conditions again, took time exponential in n (more than
@@ -298,7 +301,7 @@ def gen_pointer_conditions(n):
     for _ in range(n):
         e = f"({e} ? &g : 0)"
     out = ["int g;"]
-    for k in range(16):
+    for k in range(48):
         out += [f"int x{k} = {e} != 0;", f"_Bool b{k} = {e};", f"int *p{k} = {e};",
                 f"int y{k} = (long){e} != 0;"]
     return "\n".join(out) + "\n"
@@ -992,6 +995,16 @@ SHAPES = [
     # elaborate phase judged on one pair on the fastest runners (2.51 once
     # on a 9V45): its elaborate baselines are held for ledger 72, and
     # resizing it would replace them.)
+    # perf-baselines run 50503609767 then moved up: function-typedefs (to
+    # 256000) and the emit-c- and decls- shapes of composite-chains (8000
+    # to 32000), whose serialise phase was under MIN_MS at their first two
+    # sizes on the fastest runners; array-typedefs (to 256000),
+    # late-definition (16000 to 256000) and shared-types (4000 to 64000),
+    # whose check (elaborate, for shared-types) the added size had made
+    # long enough to measure at two sizes, in a knee (2.63 to 3.48 per
+    # doubling on one or two runners; on a 9R14 host, 1.97 to 2.05 times
+    # the checker's instructions per doubling, and 1.93 to 1.98 times the
+    # whole run's for shared-types).
     ("functions", gen_functions, [1000, 2000, 4000, 8000]),
     ("typedef-shadowing", gen_typedef_shadowing, [60, 120, 240, 480]),
     ("sparse-init", gen_sparse_init, [4000, 8000, 16000, 32000]),
@@ -1016,7 +1029,7 @@ SHAPES = [
     ("case-ranges", gen_case_ranges, [5000, 10000, 20000, 40000]),
     ("member-init", gen_member_init, [4000, 8000, 16000, 32000]),
     ("jumps", gen_jumps, [2000, 4000, 8000, 16000]),
-    ("shared-types", gen_shared_types, [2000, 4000, 8000, 16000, 32000]),
+    ("shared-types", gen_shared_types, [4000, 8000, 16000, 32000, 64000]),
     ("const-chain", gen_const_chain, [2000, 4000, 8000, 16000]),
     ("arith-chains", gen_arith_chains, [96, 192, 384, 768]),
     ("float-chains", gen_float_chains, [96, 192, 384, 768]),
@@ -1027,7 +1040,7 @@ SHAPES = [
     ("emit-c-fenv", gen_fenv_constants, [8000, 16000, 32000]),
     ("typedef-chain", gen_typedef_chain, [1000, 2000, 4000, 8000]),
     ("typedef-exprs", gen_typedef_exprs, [4000, 8000, 16000, 32000]),
-    ("late-definition", gen_late_definition, [8000, 16000, 32000, 64000, 128000]),
+    ("late-definition", gen_late_definition, [16000, 32000, 64000, 128000, 256000]),
     # Three sizes: the parser refuses nesting deeper than 1024 levels.
     ("pointer-conditions", gen_pointer_conditions, [250, 500, 1000]),
     ("composite-chains", gen_composite_chains, [1000, 2000, 4000, 8000]),
@@ -1097,7 +1110,7 @@ SHAPES = [
     # (issue #234). From 32000: at 16000 and 32000 it takes 17.5 and 38.7 ms
     # on an Intel Xeon 6973P-C CI runner, so that only one size was long
     # enough to measure (5.9 s and 0.9 GB per run at 128000 on the 9R14).
-    ("function-typedefs", gen_function_typedefs, [32000, 64000, 128000]),
+    ("function-typedefs", gen_function_typedefs, [64000, 128000, 256000]),
     ("sibling-typedefs", gen_sibling_typedefs, [4000, 8000, 16000]),
     # array-typedefs: summary only (the JSON encoding of a chain of
     # pointer typedefs is typedef-pointers' case). Its elaboration takes
@@ -1105,7 +1118,7 @@ SHAPES = [
     # (1.26, 2.43 and 4.77 billion instructions for the whole run); before
     # the fix for issue #239, 0.07 s at 2000, 0.32 s at 4000 and 8.4 s at
     # 8000.
-    ("array-typedefs", gen_array_typedefs, [16000, 32000, 64000, 128000]),
+    ("array-typedefs", gen_array_typedefs, [32000, 64000, 128000, 256000]),
     # qualified-array-typedefs from 64000: below that its checker is in the
     # step of the program outgrowing the caches. At 16000 to 256000 on a
     # loaded AMD EPYC 9R14 host its check takes 32, 92, 228, 565 and 1165
@@ -1247,7 +1260,7 @@ SHAPES = [
     *[(f"{e}-{name}", TYPE_NAME_SHAPES[name], sizes) for name, sizes in [
         ("pointer-function-chain", [32000, 64000, 128000, 256000]),
         ("block-chains", [2000, 4000, 8000]),
-        ("composite-chains", [2000, 4000, 8000]),
+        ("composite-chains", [8000, 16000, 32000]),
         ("typedef-pointers", [64000, 128000, 256000]),
         ("deep-typedef", [32000, 64000, 128000, 256000])] for e in ["emit-c", "decls"]],
 ]
