@@ -491,6 +491,10 @@ The bodies of the functions a program defines, under the normalisation of
   alignment of an aligned type), and then as that integer constant; a
   `sizeof` of a variable length array type with its operand type and size
   expression;
+- a null pointer constant's implicit conversion to the type of the other
+  operand of a comparison or arm of a conditional is dropped, as
+  `--emit=c` prints the bare constant (whose type may be completed
+  earlier in the output: `(void *)0 == &a` before `int a[2];`);
 - conversions are printed as casts to their type, without their kind, and
   a conversion to the operand's own type (ignoring qualifiers, alignments
   of aligned types and whether a function type has a prototype) is dropped,
@@ -764,6 +768,16 @@ partial def simp (c : BCtx) (e : Expr) : Expr :=
     match (simp c x).node with
     | .addrOf y => y
     | _ => .mk (.deref x sb) ty cat loc
+  -- A null pointer constant's implicit conversion to the type of the other
+  -- operand of a comparison or arm of a conditional, which `--emit=c`
+  -- prints as the bare constant (`Emit.implicitNull`): the type is the
+  -- other operand's, which the output may complete earlier.
+  | .mk (.cmp op k a b fa) ty cat loc =>
+    .mk (.cmp op k (Emit.implicitNull a b.ty.ty) (Emit.implicitNull b a.ty.ty) fa) ty cat loc
+  | .mk (.cond x a b) ty cat loc =>
+    let a' := if b.ty.ty.same ty.ty then Emit.implicitNull a b.ty.ty else a
+    let b' := if a.ty.ty.same ty.ty then Emit.implicitNull b a.ty.ty else b
+    .mk (.cond x a' b') ty cat loc
   | e => e
 
 def arithKindStr : ArithKind → String

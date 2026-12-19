@@ -1929,7 +1929,8 @@ partial def peNode (e : Expr) : M (String × Bool) := do
       | some d => wrap ("sizeof " ++ d)
       | none => wrap ((← peLeft e.node a) ++ " " ++ arithOpStr op ++ " " ++ (← pe b).1)
     | _, _ => wrap ((← peLeft e.node a) ++ " " ++ arithOpStr op ++ " " ++ (← pe b).1)
-  | .cmp op _ a b _ => wrap ((← peLeft e.node a) ++ " " ++ cmpOpStr op ++ " " ++ (← pe b).1)
+  | .cmp op _ a b _ =>
+    wrap ((← peLeft e.node (implicitNull a b.ty.ty)) ++ " " ++ cmpOpStr op ++ " " ++ (← pe (implicitNull b a.ty.ty)).1)
   | .ptrAdd p i _ sub => wrap ((← peLeft e.node p) ++ (if sub then " - " else " + ") ++ (← pe i).1)
   | .ptrDiff a b _ => wrap ((← peLeft e.node a) ++ " - " ++ (← pe b).1)
   -- C scales by the variably modified pointee's size itself.
@@ -1938,7 +1939,9 @@ partial def peNode (e : Expr) : M (String × Bool) := do
   | .logAnd a b => wrap ((← peLeft e.node a) ++ " && " ++ (← pe b).1)
   | .logOr a b => wrap ((← peLeft e.node a) ++ " || " ++ (← pe b).1)
   | .cond x a b =>
-    wrap ((← withReader (Ctx.fenv ({ · with fenvSafe := false })) (pe x)).1 ++ " ? " ++ (← pe a).1 ++ " : " ++ (← pe b).1)
+    let a' := if b.ty.ty.same e.ty.ty then implicitNull a b.ty.ty else a
+    let b' := if a.ty.ty.same e.ty.ty then implicitNull b a.ty.ty else b
+    wrap ((← withReader (Ctx.fenv ({ · with fenvSafe := false })) (pe x)).1 ++ " ? " ++ (← pe a').1 ++ " : " ++ (← pe b').1)
   -- The bound of a type name, as the assignment to its `__vla_bound`
   -- object in a comma, `((__vla_bound_N = e), rest)`, which elaborates to
   -- it again; in a parameter declarator, the type name with the bounds'

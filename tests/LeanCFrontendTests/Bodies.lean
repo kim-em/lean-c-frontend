@@ -1810,7 +1810,25 @@ def nullPointerTests : List TestCase :=
    checkEq "and runs the same" ((Interp.run pr2 Target.x86_64_linux {}).observations.toList.map (·.outcome.render))
      ["exit 0"],
    checkEq "as a fixed point" (Emit.emitC Target.x86_64_linux Dialect.default pr2) out,
-   check "the JSON round trip" ((JsonCodec.roundTrip pr).toOption.isSome)]
+   check "the JSON round trip" ((JsonCodec.roundTrip pr).toOption.isSome)] ++
+  -- `--emit=c` prints the implicit conversion as the bare constant: a cast
+  -- would read a bound that only the other operand sets, or name an array
+  -- type that the output completes before the comparison.
+  let roundTrip (name src : String) (want : List String) : List TestCase :=
+    let (q, dq) := elabC src
+    let o := Emit.emitC Target.x86_64_linux Dialect.default q
+    let (q2, dq2) := elabC o
+    [checkEq s!"{name}: no errors" (errorIds dq ++ errorIds dq2) [],
+     check s!"{name}: the constant is printed bare" (want.all fun w => (o.splitOn w).length > 1) o,
+     checkEq s!"{name}: the same declarations" (Emit.Normal.decls Target.x86_64_linux q2)
+       (Emit.Normal.decls Target.x86_64_linux q),
+     checkEq s!"{name}: a fixed point" (Emit.emitC Target.x86_64_linux Dialect.default q2) o]
+  roundTrip "a bound the other operand sets"
+    "int f(int n) { return (void *)0 != (int (*)[n++])0; } int g(int n) { return (int (*)[n++])0 == (void *)0; }"
+    ["return ((void *)0) != (", "== ((void *)0);"] ++
+  roundTrip "an array type completed later"
+    "extern int a[]; int f(void) { return (void *)0 == &a; } int g(int c) { return (c ? &a : (void *)0) != 0; } int a[2];"
+    ["return ((void *)0) == (&a);", ": ((void *)0)) != 0;"]
 
 def suites : List (String × List TestCase) :=
   [("initialiser-list order", initOrderTests), ("trap order", trapOrderTests),
