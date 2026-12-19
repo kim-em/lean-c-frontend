@@ -159,6 +159,15 @@ echo 'int m;' > "$T/corpus/tests/aaa.c"
 LEAN_CFRONT="$T/bin/cf" run --record-new test tests/a.c
 if [ $rc != 0 ] && has "already recorded" && cmp -s "$T/good" "$STAGED_ORACLE"; then ok "--record-new refuses a recorded file"
 else bad "--record-new refuses a recorded file" "$(cat "$T/out")"; fi
+LEAN_CFRONT="$T/bin/cf" run --record-new test tests/sub/../a.c
+if [ $rc != 0 ] && has "already recorded" && cmp -s "$T/good" "$STAGED_ORACLE"; then
+  ok "--record-new refuses a recorded file however it is spelt"
+else bad "--record-new refuses a recorded file however it is spelt" "$(cat "$T/out")"; fi
+echo 'int x;' > "$T/corpus/tests/x.h"
+LEAN_CFRONT="$T/bin/cf" run --record-new test tests/x.h
+if [ $rc != 0 ] && cmp -s "$T/good" "$STAGED_ORACLE"; then ok "--record-new refuses a file outside the corpus"
+else bad "--record-new refuses a file outside the corpus" "$(cat "$T/out")"; fi
+rm -f "$T/corpus/tests/x.h"
 LEAN_CFRONT="$T/bin/cf" run --record-new test tests/sub/new.c tests/a.c
 if [ $rc != 0 ] && cmp -s "$T/good" "$STAGED_ORACLE"; then ok "--record-new with a recorded file among new ones changes nothing"
 else bad "--record-new with a recorded file among new ones changes nothing" "$(cat "$T/out")"; fi
@@ -168,7 +177,7 @@ else bad "--record-new refuses a real-code unit" "$(cat "$T/out")"; fi
 STUB_MODE=segv LEAN_CFRONT="$T/bin/cf" run --record-new test tests/sub/new.c
 if [ $rc != 0 ] && cmp -s "$T/good" "$STAGED_ORACLE"; then ok "--record-new with a failed run changes nothing"
 else bad "--record-new with a failed run changes nothing" "$(cat "$T/out")"; fi
-LEAN_CFRONT="$T/bin/cf" run --record-new test tests/sub/new.c tests/aaa.c
+LEAN_CFRONT="$T/bin/cf" run --record-new test tests/sub/../sub/new.c ./tests/aaa.c
 if [ $rc = 0 ] && grep -v -x -e '# test' -e 'tests/sub/new.c [0-9a-f]*' -e 'tests/aaa.c [0-9a-f]*' "$STAGED_ORACLE" | cmp -s - "$T/good" &&
    [ "$(grep -vc '^#' "$STAGED_ORACLE")" = 6 ] && grep -v '^#' "$STAGED_ORACLE" | cut -d' ' -f1 | sort -c 2>/dev/null; then
   ok "--record-new adds the new files in order and keeps every other line"
@@ -208,6 +217,15 @@ LEAN_CFRONT="$T/bin/cf" run --record-new-aarch64 test tests/sub/new.c
 if [ $rc != 0 ] && has "already recorded in" && cmp -s "$T/x" "$STAGED_ORACLE"; then
   ok "--record-new-aarch64 refuses a file the second target records"
 else bad "--record-new-aarch64 refuses a file the second target records" "$(cat "$T/out")"; fi
+# Two oracles of the same basename are staged apart.
+mkdir -p "$T/o64same"
+cp "$T/good" "$STAGED_ORACLE"; cp "$T/good64" "$T/o64same/oracle.txt"
+STAGED_ORACLE64="$T/o64same/oracle.txt" LEAN_CFRONT="$T/bin/cf" run --record-new test tests/sub/new.c
+if [ $rc = 0 ] && [ "$(grep -c '^tests/sub/new.c ' "$STAGED_ORACLE")" = 1 ] &&
+   [ "$(grep -c '^tests/sub/new.c ' "$T/o64same/oracle.txt")" = 1 ] &&
+   [ "$(head -1 "$T/o64same/oracle.txt")" = "$(head -1 "$T/good64")" ]; then
+  ok "--record-new with two oracles of one basename adds to each"
+else bad "--record-new with two oracles of one basename adds to each" "$(cat "$T/out")"; fi
 rm -f "$T/corpus/tests/sub/new.c"
 export AARCH64_CC=/nonexistent/xcc
 

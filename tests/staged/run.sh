@@ -171,10 +171,13 @@ if [ $mode = fingerprints ]; then native; cross; host; exit 0; fi
 # ($work), made from ORACLE the first time (an empty file if there is
 # none); publish: every staged copy into place.
 staged=()
+# stagefile ORACLE: its staged copy, named by ORACLE's whole path (two
+# oracles may share a basename).
+stagefile() { echo "$work/stage.$(printf '%s' "$1" | sha256sum | cut -c1-16)"; }
 # (What a re-recording changed, said once it is published.)
 rdone=()
 stage() {
-  STAGEFILE="$work/stage.$(basename "$1")"
+  STAGEFILE=$(stagefile "$1")
   if [ ! -e "$STAGEFILE" ]; then
     if [ -e "$1" ]; then cp "$1" "$STAGEFILE" || { echo "FAIL: cannot read $1"; return 1; }
     else : > "$STAGEFILE" || return 1
@@ -188,7 +191,7 @@ stage() {
 publish() {
   local o t tmps=()
   for o in "${staged[@]}"; do
-    t=$(mktemp "$o.XXXXXX") && cat "$work/stage.$(basename "$o")" > "$t" && chmod 644 "$t" ||
+    t=$(mktemp "$o.XXXXXX") && cat "$(stagefile "$o")" > "$t" && chmod 644 "$t" ||
       { echo "FAIL: cannot write beside $o"; rm -f "${tmps[@]}" "$t"; return 1; }
     tmps+=("$t")
   done
@@ -216,6 +219,14 @@ note() {
   awk -v l="$2" 'NR > 1 && !done && !/^#/ { print l; done = 1 } { print } END { if (!done) print l }' "$1" > "$work/o" &&
     cat "$work/o" > "$1"
 }
+# The corpus files the oracle records (by absolute path).
+files() {
+  find "$CROOT/tests" -name '*.c' -not -path '*/aarch64/*' -not -path '*/realcode/*' | sort
+}
+# The files of the second target: the corpus but tests/ldbl64, whose
+# fixtures are for x86-64's -mlong-double-64, which aarch64-linux refuses
+# before reading the input (so their hashes would not test elaboration).
+files64() { files | grep -v '/ldbl64/'; }
 if [ $mode = rerecord ]; then
   # The option, in messages.
   ropt=--rerecord; [ -n "$RNEW" ] && ropt=--record-new
@@ -227,8 +238,20 @@ if [ $mode = rerecord ]; then
   [ ${#RENTRIES[@]} -gt 0 ] || { echo "FAIL $ropt: no entries"; exit 1; }
   RFILES=(); RCENTRIES=()
   declare -A rseen=()
+  # (--record-new: the corpus keys of the target, `files` or `files64`.)
+  if [ -n "$RNEW" ]; then
+    if [ $RTARGETS = aarch64 ]; then files64; else files; fi |
+      awk -v r="$CROOT/" 'index($0, r) == 1 { print substr($0, length(r) + 1) }' > "$work/keys" ||
+      { echo "FAIL $ropt: cannot list the corpus"; exit 1; }
+  fi
   for e in "${RENTRIES[@]}"; do
     e=${e#"$CROOT"/}; while [ "${e#./}" != "$e" ]; do e=${e#./}; done
+    # A corpus file by its key: its path from the root, `..` and `.`
+    # resolved (without following links), so that each is named once.
+    case $e in
+      tests/*)
+        e=$(realpath -m -s --relative-to="$CROOT" "$CROOT/$e") || { echo "FAIL $ropt: cannot resolve $e"; exit 1; } ;;
+    esac
     [ -n "${rseen[$e]:-}" ] && continue
     rseen[$e]=1
     case $e in
@@ -238,16 +261,8 @@ if [ $mode = rerecord ]; then
         if [ -n "$RNEW" ]; then
           # A file of the corpus (`files`; for the second target only,
           # `files64`), recorded in no oracle concerned.
-          case $e in
-            *.c) ;;
-            *) echo "FAIL $ropt: $e is not a C file of the corpus"; exit 1 ;;
-          esac
-          case /$e in
-            */aarch64/*|*/realcode/*) echo "FAIL $ropt: $e is not in the corpus the oracle records"; exit 1 ;;
-          esac
-          case $RTARGETS,/$e in
-            aarch64,*/ldbl64/*) echo "FAIL $ropt: $e is not in the second target's corpus"; exit 1 ;;
-          esac
+          grep -q -x -F -- "$e" "$work/keys" ||
+            { echo "FAIL $ropt: $e is not a file of the corpus the oracle records"; exit 1; }
           for o in "${ros[@]}"; do
             [ -e "$o" ] || continue
             awk -v e="$e" '!/^#/ && $1 == e { found = 1 } END { exit !found }' "$o" &&
@@ -472,13 +487,6 @@ if [ $mode = realcode ] || [ $mode = update-realcode ] || { [ $mode = rerecord ]
   fi
 fi
 
-files() {
-  find "$CROOT/tests" -name '*.c' -not -path '*/aarch64/*' -not -path '*/realcode/*' | sort
-}
-# The files of the second target: the corpus but tests/ldbl64, whose
-# fixtures are for x86-64's -mlong-double-64, which aarch64-linux refuses
-# before reading the input (so their hashes would not test elaboration).
-files64() { files | grep -v '/ldbl64/'; }
 one64() { one "$1" --target=aarch64-linux --cc="$AARCH64_CC"; }
 export -f one64
 # Recording finds the entries that depend on a header of the host.
