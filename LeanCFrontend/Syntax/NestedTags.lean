@@ -157,7 +157,7 @@ partial def cExpr (n : Ctx) (acc : Acc) (e : Expr) : Acc :=
       | .ident _ name => unevaluatedBuiltins.contains name
       | _ => false
     as.foldl (cExpr (if b then n.roll else n)) (cExpr n acc f)
-  | .compoundLit _ t is =>
+  | .compoundLit _ t is _ =>
     let ni := if inferredArrayType t then { n with inferredInit := true } else n
     is.foldl (cInitItem ni) (cTypeName n.literalType acc t)
   | .sizeofType _ t | .alignofType _ _ t => cTypeName n.nest acc t
