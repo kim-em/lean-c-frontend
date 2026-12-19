@@ -954,10 +954,14 @@ def headersFor (minimal : Bool) : List (String × String) :=
   else headers
 
 /-- The name of the cache subdirectory for this version and the headers
-`hs`: a different text gives a different directory. -/
+`hs`: a different text gives a different directory. The hash has 16
+hexadecimal digits, leading zeros included, so that the directory's path,
+which every offset after an include of one of the headers counts, has one
+length whatever the text (#365). -/
 def dirNameOf (hs : List (String × String)) : String :=
   let h := hash (String.join (hs.map fun (n, t) => n ++ "\x00" ++ t ++ "\x00"))
-  let hex := String.ofList (Nat.toDigits 16 h.toNat)
+  let digits := Nat.toDigits 16 h.toNat
+  let hex := String.ofList (List.replicate (16 - digits.length) '0' ++ digits)
   s!"include-{versionString}-{hex}"
 
 /-- The name of the cache subdirectory for this version and these headers:

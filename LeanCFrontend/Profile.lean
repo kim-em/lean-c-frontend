@@ -14,7 +14,8 @@ matching predefined macros (`__STDC_NO_VLA__`, `__STDC_NO_ATOMICS__`,
 `__GCC_ATOMIC_*` and `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_N`, and the
 frontend's own `__LEAN_C_FRONTEND_NO_LONG_DOUBLE__` and
 `__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__`) and feature queries (`__has_builtin`
-0 for the libc builtins, `__has_extension(c_atomic)` 0). One
+0 for the libc builtins and for the alloca builtins,
+`__has_extension(c_atomic)` 0). One
 class, `annex-f`, has no construct to reject and changes only the macros. `docs/INTERFACE.md`,
 *Elaboration profiles*, says exactly what each class covers.
 -/

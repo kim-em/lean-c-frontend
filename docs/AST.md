@@ -2952,8 +2952,10 @@ every dialect. Without the macro, as in GCC 14:
   its call an ordinary call of the external function `alloca` (which
   glibc does not define, so GCC's program does not link).
 
-`__builtin_alloca` and its variants name no function: a use other than a
-call is `expr.undeclared`. Under `--reject=alloca` each of these calls,
+`__builtin_alloca` and its variants name no function here: a use other
+than a call is `expr.undeclared`, as for the other builtins (GCC takes the
+address of `__builtin_alloca` as that of an external `alloca`, which glibc
+does not define). Under `--reject=alloca` each of these calls,
 the `alloca` spelling of the GNU dialects included, is `profile.alloca`,
 and `__has_builtin` is 0 for the three builtins (docs/INTERFACE.md,
 *Elaboration profiles*). The interpreter supports neither `setjmp` nor

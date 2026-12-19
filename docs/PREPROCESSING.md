@@ -831,7 +831,9 @@ preprocessed for it. These headers are part of the frontend
 (`LeanCFrontend/Preprocess/Headers.lean`), written from the C standard, and
 are written at probe time into
 `$XDG_CACHE_HOME/cfrontend/include-VERSION-HASH` (or
-`$HOME/.cache/...`), where `HASH` identifies their text; an existing file
+`$HOME/.cache/...`), where `HASH` identifies their text (16 hexadecimal
+digits, leading zeros included, so that the path has one length whatever
+the text: offsets count it); an existing file
 with the right text is left alone. A file is written under a temporary name
 of its own (the process identifier and 64 random bits) and then renamed, so
 concurrent runs, and concurrent library calls in one process, never see a
