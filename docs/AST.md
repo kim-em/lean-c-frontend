@@ -3124,9 +3124,7 @@ agree:
   `-` and `~`, a conditional with a constant condition, an address
   converted back to a pointer (`(int *)((unsigned long)&x + 4)`), the
   difference of two pointers into one object, and the truth of an
-  address (`!`, `&&`, `||`, a cast to `_Bool`, a comparison with 0, and
-  the comparison of two addresses, in one object by their offsets, of two
-  objects as different). The value is an integer (`intConst`: `(unsigned
+  address and the comparison of two (below). The value is an integer (`intConst`: `(unsigned
   long)&a[3] - (unsigned long)a`) or an address plus an offset, as
   `pointerToInt` of the pointer constant of that address (`(unsigned
   long)&x + 3` is `pointerToInt` of `(char *)&x + 3`); any other result
@@ -3155,7 +3153,94 @@ agree:
   makes weak (`extern int g; _Bool b = &g; extern int g
   __attribute__((weak));`), whose address GCC took as not null where the
   initialiser was, gives `intConst 1` instead, since the program's merged
-  declarations say it may be null;
+  declarations say it may be null. The truth of a pointer constant
+  (`(_Bool)p`, `!p`, `p && q`, `p || q`, `p ? x : y`) and the comparison
+  of two (`==`, `!=`, `<`, `<=`, `>`, `>=`, on pointers or on addresses
+  converted to integers of pointer width) are folded by one rule wherever
+  a static initialiser has them, nested in arithmetic, in a member, element
+  or bit-field and in the condition of a pointer constant
+  (`Elab.ptrTruthE`, `Elab.ptrCompare`), to the
+  values GCC folds them to (black-box tests, GCC 14; the result of a
+  nested one is an integer constant, `int x = (&g == 0) + 3;` is
+  `intConst 3`). The frontend folds only what it knows. A pointer
+  constant is evaluated once (`Elab.ptrEval`), giving together its value,
+  the first operation on its path that C does not define, and whether an
+  integer constant on its path overflowed; every fold below consumes
+  that one result (an integer computed from addresses carries those of
+  every pointer it is computed from, `AddrSum`). The evaluation tracks
+  the array each pointer points into, and the aggregate: an object, a
+  member that is not an array, and a string literal are arrays of one
+  element (6.5.6p7); an array that decays, a row of an array of arrays
+  (`a[1]` of `int a[2][2]`) and an array member are their own arrays,
+  the last member of a structure reaching the end of the object it is a
+  member of (a flexible array member, with the elements a GNU initialiser
+  gives it, also in the object's own initialiser: `struct F f = {
+  (_Bool)(f.d + 2), { 2, 3 } };`); an element (`*p`, `p[i]`) is in
+  `p`'s array and must lie in it; a pointer converted to a pointer to a
+  character type or `void` from another, and one converted from an
+  integer computed from an address (`(int *)(long)a`), may reach every
+  byte of its object (6.3.2.3p7, as the interpreter has it). An address
+  is *known* when every step of pointer arithmetic on its path gives an
+  address in its array or just past its end (6.5.6p8: `a + 5 - 4` is not
+  known for `int a[4]`, nor `a[0] + 3` for `int a[2][2]`, nor `(int
+  *)((long)(a + 3) - 4)`), the address of a function or of an object of
+  incomplete type only itself (offset 0); arithmetic on a null or
+  integer-valued pointer must add nothing (`(char *)0 + 5` points to no
+  object); and a pointer converted from an integer computed from an
+  address is the address converted, not at an offset from it (`(int
+  *)((long)a + 4)` is not an address constant, 6.6p9: a pointer object
+  keeps it, as GCC does, but no fold knows it, nor a `_Bool` object's own
+  conversion, which GCC refuses as not computable at load time; `(int
+  *)((long)a + 4 - 4)` is `a`). The same check applies
+  when an integer-valued pointer is converted to an integer narrower than
+  a pointer, which folds to an integer constant (`(int)((char *)0 + 5)`
+  is `init.not-constant`, #334; one as wide as a pointer keeps
+  `pointerToInt` of the pointer, as above), and an integer constant on the
+  path of a pointer constant whose signed arithmetic overflowed (an index,
+  or an integer converted to a pointer: `(int)(void *)(INT_MAX + 1)`) is
+  warned about (`const.overflow`), as in arithmetic, also in a pointer
+  object's initialiser. Then:
+  - an integer-valued pointer is true unless 0 (a null pointer), and two
+    compare equal as their values; a label's address is true and equal to
+    itself;
+  - a known address is true, unless it is that of an undefined weak
+    symbol (`weakUndefined`, which may be null: `!&w` is
+    `init.not-constant`, as GCC says), and so is unequal to a null pointer;
+  - two known addresses in one object (the same symbol, a weak one too:
+    `&w == &w`) compare equal as their offsets; they are ordered by their
+    offsets when they point into one array or aggregate (6.5.8p5: two
+    elements of one array, two members of one structure, the bytes of an
+    object as `char *`; not `a[0] < a[1]` of `int a[2][2]`, elements of
+    two rows); as integers of pointer width (`(long)&a[0][1] < (long)&a[1][0]`)
+    they are ordered by their offsets;
+  - the known addresses of two objects or functions are unequal when they
+    are at the same offset in each (`&g + 1 != &h + 1`), unless both are
+    undefined weak symbols, either is an alias, or both are string
+    literals one of which begins with the other's code units (which may
+    share storage, 6.4.5p7: `"a" == "a"`, which GCC folds to 1, but the
+    frontend gives them two objects); at different offsets they may be
+    equal (one just past the end of an object may be the start of
+    another, 6.5.9p6: `&g + 1 == &h`), as GCC refuses them;
+  - anything else is `init.not-constant`: an address that is not known
+    (`(_Bool)(a - 1)`, `a + 3 == 0`, `(_Bool)(f + 1)`, `ext + 1` of an
+    incomplete array, which GCC folds as if C defined them); an ordered
+    comparison of pointers not into one object (`&g < &h`, `&g > (int
+    *)0`, `(int *)4 < (int *)8`; 6.5.8p5); an address against an integer
+    value other than 0; the address of a thread-local object (6.6p9). The
+    difference of two pointers (`&a[3] - a`) and an integer computed from
+    addresses that cancel out (`(long)(a - 1) - (long)a`, `(long)a -
+    (long)(a + 3)`) need known addresses too, as does an integer-valued
+    pointer whose value an integer bit-field holds (`(unsigned long)((char
+    *)0 + 5)`). A `_Bool` object's, element's or bit-field's own
+    conversion `toBool p` (above) is not folded away: `p` is kept, and
+    its arithmetic is the consumer's to check, as for a pointer object,
+    so it is refused only for an address that may be null
+    (`Elab.ptrTruthKept`; `_Bool b = (_Bool)(a - 1);` holds `toBool` of
+    `a - 1`, and 1 in `flat`, GCC's value). Integer constant expressions (`case` labels,
+    enumerators, array sizes, `_Static_assert`) do not fold them: they are
+    not integer constant expressions (6.6p6), which GCC accepts only as an
+    extension (with a `-pedantic` warning); nor does a `constexpr` object
+    (`decl.constexpr-value`), as GCC refuses it;
 - `flat`, a list of `DataItem`s laid out consecutively from offset 0,
   covering the object exactly: `zeros n`, `int width value` (1, 2, 4 or 8
   bytes, little-endian), `float32 bits`, `float64 bits`, `float80 bits`

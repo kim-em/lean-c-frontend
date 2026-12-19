@@ -866,6 +866,46 @@ requirement `hardwarefloat`).
   `(void *)0 == p`, for a function pointer `p`, converted `p` to `void *`,
   a conversion C17 does not have. The JSON changes at these conversions'
   kinds only; diagnostics are unchanged.
+- **The truth and comparisons of pointer constants in static
+  initialisers, and integer folds of pointer values** (#332, #333, #334;
+  a change of meaning in place in version 1,
+  from the commit that makes it; docs/AST.md, *Static and thread
+  storage*). One rule (`Elab.ptrTruthE`, `Elab.ptrCompare`) folds the
+  truth of a pointer constant (`(_Bool)p`, `!p`, `&&`, `||`, `?:`) and
+  the comparison of two, wherever a static initialiser has them: nested
+  in arithmetic, in members, elements and bit-fields, in the condition of
+  a pointer constant. It
+  folds what the frontend knows, to GCC's values: an address in its
+  object or just past its end, not of an undefined weak symbol, is not
+  null; two addresses in one object compare as their offsets; the
+  addresses of two objects at the same offset differ. Comparisons with a
+  null pointer, of addresses in one object, of different objects
+  (`static int x = (p == 0);` with `p` an address constant) were
+  `init.not-constant` and are now folded, to an integer constant (#332).
+  An address outside its object (`int x = (_Bool)(a - 1);`, which was
+  folded to 1 unchecked, #333), an ordered comparison of pointers into
+  different objects, two addresses that may be equal (one just past the
+  end of an object and another's start, an alias, two string literals
+  that may share storage) are `init.not-constant`. A `_Bool` object's own
+  conversion (#68) is unchanged: it keeps its pointer, whose arithmetic is
+  the consumer's to check (`_Bool b = (_Bool)(a - 1);` is still accepted,
+  with GCC's value 1), and only an undefined weak symbol is refused. The
+  pointer arithmetic on a folded pointer's path is
+  checked at each step against the array it points into (a row of an
+  array of arrays, an array member, an object as an array of one;
+  `Elab.ptrEval`, 6.5.6p8), through integer round trips and in an integer
+  bit-field's value too, and arithmetic on a
+  null or integer-valued pointer must add nothing: `(int)((char *)0 + 5)`
+  and `(int)((a - 1) ? (void *)1 : (void *)0)` are `init.not-constant`
+  (#334), as are `int a[2][2]; int x = a[0] + 3 != 0;` and the ordered
+  comparison of elements of two rows (`a[0] < a[1]`, 6.5.8p5). A pointer
+  converted from an address converted to an integer at an offset from it
+  (`(int *)((long)a + 4)`, not an address constant, 6.6p9) is kept in a
+  pointer object, as before, but folds and a `_Bool` object's own
+  conversion refuse it, as GCC does. An overflow of an integer on a pointer constant's path
+  (`(int)(void *)(INT_MAX + 1)`) is now warned about (`const.overflow`),
+  as in arithmetic. The checker is unchanged: what is newly folded is an
+  integer constant.
 - **Members have the range of their declaration** (decision 36; a new
   member in place in version 1, from the commit that adds it;
   docs/AST.md, *The composite table*). `Member.declRange : Option

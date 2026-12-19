@@ -22,6 +22,7 @@
 # milestone 18 (#210): new test init_range_nested.c (nested GNU range temporaries), branch staged-18j binary at eb0b380f
 # recorded by generic-scope-344 at ebe609cc (#344): new tests
 # recorded by generic-scope-344 at 98ec04c3 (#344 review): new tests
+# static-ptr-fold 08c5f5b7: new files for #332, #333, #334
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 65c8d7b6533e90406885723f346ce41f1f5c9797044d6806b2b8f06215b0b418
@@ -1270,6 +1271,7 @@ tests/interp/progs/sorting.c c261ec694b8e91b4eadb9c7fa64c82ad3377aeada78334a2976
 tests/interp/progs/state_machine.c b170ce276bde08be8c0e32a73f31e125868de71910b778796bb63fc1ba51e0ab host
 tests/interp/progs/static_array_ok.c c21e87731792ee8e065a9da57dc9c350e4d13d75255235ca7d319a92f6aadd7e host
 tests/interp/progs/static_locals.c 5348fda2b298bfbd43da9aaaed2b640de554e9b291a68c9995f6df9592608bce host
+tests/interp/progs/static_pointer_truth.c 9355b3a1618ba96e08495b244d4e9be5e293738e7634f207dd89404bd567f15a host
 tests/interp/progs/stmt_expr.c 57202a6a4810c1e1214aa8f635a3508685c598e08ad64578dd1c74892e77754e host
 tests/interp/progs/stmt_expr_labelled_value.c 9442a35a5a71d881edf125bba8391565d97212573358d2ea03cc525d5869243e
 tests/interp/progs/stmt_expr_labelled_void_vla.c f24fe7f7eea04cfa87cd1489888a4352454287bda341a75c5b3172cd888aacb8
@@ -1744,6 +1746,7 @@ tests/staticdata/gnu.c c9eda91267c8893c71e8488d5177ab67f4614351264a3940ffe5835f2
 tests/staticdata/int128.c 609cd5a645c6dcc745956f64d8eb3d2e799c5867bbc96a2311ee69263a63a5c7
 tests/staticdata/long-double.c 1725ed84bf28d5597ab6526446138ec58b65802c02f7a8e7e3aa359eeddd73e4 host
 tests/staticdata/math.c 4720f52627825d469cf9d8c8b6067239b44f188cd05b4658f545da3f3035cfc3 host
+tests/staticdata/pointer-truth.c ce2ea0ebdf33f830aaa08b85c9d434082e3367fd993733506b7408729a7a360c
 tests/staticdata/pointer-values.c cb37616239a6f06b88960f4bf12d4ddc6417018ebb98e37f5079ec82e1738b06
 tests/staticdata/qualifiers.c 7819b3bbe01e65580b1d0961e008aff0dd79e7804659815c3fd7288d82953966
 tests/staticdata/scalars.c 8adacbed1b82398ac7bc0d1a900b7dd3292d04bfeba2586e1f64364dea28e211
