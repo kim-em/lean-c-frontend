@@ -1109,6 +1109,23 @@ def treeGlobalInitNull : TestCase :=
         if (TypedSource.lower p).toOption.isSome then return some "lowering drops the object's init"
       return none }
 
+/-- An `initObject` with the `temps` it had before decision 56 is refused
+by the decoder, not decoded without them. -/
+def initObjectTempsRefused : TestCase :=
+  { name := "the typed decoder refuses an initObject's temps",
+    run := pure <| match typeSource env "int f(void) { int a[2] = { 1, a[0] }; return a[1]; }\n" with
+      | .error _ => some "does not type"
+      | .ok t =>
+        let j := TypedSource.JsonCodec.encodeString t.program
+        match j.splitOn "\"kind\":\"initObject\"" with
+        | [pre, post] =>
+          let with_ := pre ++ "\"kind\":\"initObject\",\"temps\":[]" ++ post
+          if (TypedSource.JsonCodec.decodeString j).toOption.isNone then some "the encoding does not decode"
+          else match TypedSource.JsonCodec.decodeString with_ with
+            | .ok _ => some "an initObject with temps decodes"
+            | .error e => if (e.msg.splitOn "no temps").length > 1 then none else some s!"refused for another reason: {e}"
+        | ps => some s!"{ps.length - 1} initObject statements" }
+
 /-- A scalar whose value is an address constant with no pointer constant is
 refused by the decoder, and by lowering, which would otherwise store zeros. -/
 def staticPointerRequired : TestCase :=
@@ -1137,6 +1154,6 @@ def suites : List (String × List TestCase) :=
       lowers, noLoweringDiagnostics, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
       traversals, atomicSourceOperands, rmwOrderTmp, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicAccesses, atomicBuiltins,
       sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce, declarations, sharedDeclarations, droppedScopes,
-      localsChecked, staticRangeBounds, treeGlobalInitNull, staticPointerRequired])]
+      localsChecked, staticRangeBounds, treeGlobalInitNull, staticPointerRequired, initObjectTempsRefused])]
 
 end LeanCFrontendTests.TypedSourceTests

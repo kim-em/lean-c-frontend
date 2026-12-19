@@ -867,6 +867,11 @@ partial def decStmt (j : Json) : DecM Stmt := do
     return .init (← fld fs "name" decStr) (← fld fs "steps" (decArrayOf decInitStep))
   | "initObject" =>
     let fs ← fields j w #["kind", "name", "type", "init"]
+    -- The temporaries of an initialiser that named its object, which the
+    -- tree had before decision 56: refused, not ignored, since a document
+    -- with them evaluates the values elsewhere.
+    if fs.any (·.1 == "temps") then
+      within ".temps" (fail "initObject has no temps: each initialiser value is evaluated at its own step (decision 56)")
     return .initObject (← fld fs "name" decStr) (← fld fs "type" decTypeRef) (← fld fs "init" decInit)
   | "block" =>
     let fs ← fields j w #["kind", "body"]
