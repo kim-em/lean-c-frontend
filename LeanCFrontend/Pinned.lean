@@ -1222,4 +1222,69 @@ def replay (l : Loaded) (r : Record) : IO (Option String) := do
     if now != e then return some (e.change now)
   return none
 
+
+/-- **A checked run lowers its typed source tree** (`checkRun`): a run
+that the checks accept has elaborated, and `elaborateBytes` on the
+environment it recorded, with its bytes and file name, gives an equal
+elaboration (`sameElaborated`: the same diagnostics, and programs with the
+same encoding, `sameProgram`), which is the lowering of the tree that
+`typeSourceBytes` gives on the same input, with typing's warnings
+(`elaborateBytes_lower`). -/
+theorem checkRun_lower {r : Run} {recPath update : String} {expected : Option Record}
+    {w w' : ST.Internal.Void IO.RealWorld} {e : Elaborated} {r' : Run}
+    (h : checkRun r recPath update expected w = .ok (.ok (e, r')) w') :
+    r' = r ∧ r.result = .ok e ∧
+      ∃ e' t, elaborateBytes r.env r.source r.file = .ok e' ∧ sameElaborated e' e = true ∧
+        typeSourceBytes r.env r.source r.file = .ok t ∧
+        TypedSource.lower t.program = .ok e'.program ∧ e'.diagnostics = t.diagnostics := by
+  unfold checkRun at h
+  split at h
+  · simp [io_pure_run] at h
+  · cases hpe : r.predefinesError with
+    | some _ => simp [hpe, io_pure_run] at h
+    | none =>
+      cases expected with
+      | none => simp [hpe, io_pure_run] at h
+      | some exp =>
+        cases hd : exp.firstDifference r.record with
+        | some _ => simp [hpe, hd, io_pure_run] at h
+        | none =>
+          cases hr : r.result with
+          | error _ => simp [hpe, hd, hr, io_pure_run] at h
+          | ok e₀ =>
+            cases he : elaborateBytes r.env r.source r.file with
+            | error _ => simp [hpe, hd, hr, he, io_pure_run] at h
+            | ok e' =>
+              by_cases hs : sameElaborated e' e₀ = true
+              · simp only [hpe, hd, hr, he, hs, ↓reduceIte, io_pure_run, EST.Out.ok.injEq,
+                  Except.ok.injEq, Prod.mk.injEq] at h
+                obtain ⟨⟨rfl, rfl⟩, -⟩ := h
+                obtain ⟨t, ht, hl, hdg⟩ := elaborateBytes_lower he
+                exact ⟨rfl, rfl, e', t, rfl, hs, ht, hl, hdg⟩
+              · simp [hpe, hd, hr, he, hs, io_pure_run] at h
+
+/-- **A checked elaboration lowers its typed source tree** (`checked`, the
+entry point of `include_c` and `inline_c`): for a successful run, the run
+of `run` from the same state gave the run `r`, and the result is as
+`checkRun_lower` states: `elaborateBytes` on the environment `r` recorded,
+with its bytes and file name, gives an equal elaboration, the lowering of
+the tree that `typeSourceBytes` gives on the same input. -/
+theorem checked_lower {l : Loaded} {rel : String} {expected : Option Record}
+    {w w' : ST.Internal.Void IO.RealWorld} {e : Elaborated} {r : Run}
+    (h : checked l rel expected w = .ok (.ok (e, r)) w') :
+    (∃ w₁, run l rel w = .ok (.ok r) w₁) ∧ r.result = .ok e ∧
+      ∃ e' t, elaborateBytes r.env r.source r.file = .ok e' ∧ sameElaborated e' e = true ∧
+        typeSourceBytes r.env r.source r.file = .ok t ∧
+        TypedSource.lower t.program = .ok e'.program ∧ e'.diagnostics = t.diagnostics := by
+  unfold checked at h
+  obtain ⟨x, w₁, hx, h⟩ := io_bind_ok h
+  cases x with
+  | error _ => simp [io_pure_run] at h
+  | ok r₀ =>
+    obtain ⟨r₁, w₂, h1, h⟩ := io_bind_ok h
+    simp only [io_pure_run, EST.Out.ok.injEq] at h1
+    obtain ⟨rfl, rfl⟩ := h1
+    obtain ⟨rfl, hres, rest⟩ := checkRun_lower h
+    exact ⟨⟨w₁, hx⟩, hres, rest⟩
+
 end LeanCFrontend.Pinned

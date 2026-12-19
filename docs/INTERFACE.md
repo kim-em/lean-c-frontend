@@ -305,10 +305,53 @@ theorem elaborate_lower {env : Env} {source : String} {file : String} {e : Elabo
 
 (and so for the others, with `typeSourceBytes` and `typePreprocessed`;
 `elaborateOpts_lower` has no diagnostics, which `elaborateOpts` drops).
-For the IO forms, `elaborateIO_eq` and `elaborateBytesIO_eq` give the
-result as `finishTyped` of the typing result of the same run, with the
-same environment. `lean-cfront --emit=typed-json` prints the tree
-(`TypedSource.JsonCodec`, `docs/typed-source.schema.json`).
+`finishTyped_error`, `finishTyped_lowerError`, `finishTyped_checkError`
+(the checker's failure, `internal.check` after the warnings,
+`checkErrorDiagnostic`) and `finishTyped_checked` give `finishTyped` on
+each outcome, and `finishTyped_ok` the converse used above.
+
+What an IO form returns depends on what it reads from the disk, through
+opaque IO primitives, so no theorem can say that it equals a pure
+function of its arguments. Its theorem is about a *run* instead: the
+action applied to a state of the world `w` (`IO α` is a function from the
+state, `EST IO.Error IO.RealWorld α`), ending in `w'`. For a successful
+run, the run of the typing form from the same state ends in the same
+state, with the same recorded environment, with a tree `t` whose lowering
+is the program, with typing's warnings; and `t` is the pure typing
+(`typePreprocessed`) of what the preprocessor gave, on the recorded
+inputs: its text, provenance and diagnostics, and the digests of the
+files it read:
+
+```lean
+theorem elaborateBytesIO_lower {env env' : Env} {source : ByteArray} {file : String}
+    {w w' : ST.Internal.Void IO.RealWorld} {e : Elaborated}
+    (h : elaborateBytesIO env source file w = .ok (.ok e, env') w') :
+    ∃ t, typeSourceBytesIO env source file w = .ok (.ok t, env') w' ∧
+      TypedSource.lower t.program = .ok e.program ∧ e.diagnostics = t.diagnostics ∧
+      ∃ text prov? cppDiags known,
+        typePreprocessed env.toOptions (displayName file) text prov? cppDiags known = .ok t
+```
+
+(`elaborateIO_lower` is the same with `typeSourceIO`, and
+`elaborateBytesWith_lower` with `typeSourceBytesWith`, without the
+environment). That `t` is also `typeSourceBytes` on the returned
+environment, with the same bytes and file name (the recording forms'
+contract above), is not proved: it depends on what the disk gave, and is
+tested: by the unit tests of the IO forms (`tests/LeanCFrontendTests/Api.lean`),
+and by `Pinned.checked` on every run in a pinned environment, which
+`Pinned.checked_lower` and `Pinned.checkRun_lower` state: the elaboration
+it returns is `sameElaborated` with `elaborateBytes` on the recorded
+environment, the lowering of `typeSourceBytes`'s tree. `lean-cfront
+--emit=typed-json` prints the tree (`TypedSource.JsonCodec`,
+`docs/typed-source.schema.json`).
+
+A proof can unfold `lower`: every constant it depends on has a definition
+(no `partial def` or `opaque` of this repository), which the test module
+`tests/LeanCFrontendTests/LowerTotal.lean` checks when it is compiled, by
+walking the constants that `lower` reaches. The only `opaque` constants
+reached are three primitives of core, listed there: `String.Internal.append`
+(string concatenation), `String.hash` and `System.Platform.getNumBits` (of
+the hash maps of `Link.fixAtomics`).
 
 **Lower-level entry points.** `LeanCFrontend.elaborateFile` (a probed
 `ExternalCpp.CheckedEnv`, options and a file name; it runs either
@@ -318,7 +361,12 @@ diagnostics and the typed source tree) then `LeanCFrontend.finishFile`
 (lowering, `internal.lower` on failure), by `elaborateFile_eq`; the
 theorem `finishFile_lower` states that a program `finishFile` gives is
 `lower` of the tree, with typing's diagnostics, unless lowering failed,
-`LeanCFrontend.parseFile`, `LeanCFrontend.preprocessFile`, and
+and `elaborateFile_lower` the same of a run of `elaborateFile`, with the
+run of `typeFile` from the same state; `Elab.elaborate` and
+`Elab.elaborateFull` (on a parsed translation unit, typing then
+`Elab.lowerOrReport`), with the same statement in
+`Elab.elaborate_lower`, `Elab.elaborateFull_lower` and
+`Elab.lowerOrReport_lower`; `LeanCFrontend.parseFile`, `LeanCFrontend.preprocessFile`, and
 `InternalCpp.runPure` (the built-in preprocessor alone on an `Env`).
 
 **Bytes.** Files are bytes, and the built-in preprocessor reads them as
