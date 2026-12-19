@@ -26,6 +26,9 @@
 # nested-tag-stopgap 1cf9f101: the nested-tag-body and array-self-init profile tests (each output is main 03cfdea2's)
 # nested-tag-stopgap 68f97fa9: two profile tests changed; each output is main e12b0f56's
 # nested-tag-stopgap 68f97fa9: the new stopgap tests of the Codex review (outputs main e12b0f56's)
+# new file of #342 (volatile compound literals), recorded with the branch binary at 26a9fe0
+# #342 review fixes, recorded with the branch binary at 8678467: tests/emitc/progs/volatile_compound_init.c extended
+# #342 review fixes, recorded with the branch binary at 8678467: new files
 tests/asm/aarch64-linux/basics.c e507ce2cf65cd2a5d8545bd6670432d61a1955fdadc4abef1c03489519cd694a host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -477,6 +480,8 @@ tests/elab/fail/incomplete-object.c 917fda6649fc7c3bb1623f33a0a7b12491e692041fcf
 tests/elab/fail/incomplete-param.c 8150cda3ab9970e19e4656b53c4ebd09c030f88a59ae52928e4abc729328a333
 tests/elab/fail/incomplete-return.c 69c1e9d9fe35ed3d735dd34d0ad2abbdc2b17cb8c88a57379b4bf59f4f06087d
 tests/elab/fail/init-array-from-expr.c 29ba41d092de43121893148196a6e3afd7a10993f6506c9f4a1fc2bc094c684d
+tests/elab/fail/init-array-volatile-literal-member.c 03077685e7b14ca431c3f36eecbb996f26e97a3f8e56dcebf27cf532ae9bebac
+tests/elab/fail/init-array-volatile-literal.c f4b8fa05c240fb44ebac2857d24a738c4116d99878f66fddc6ae571f8821680f
 tests/elab/fail/init-designator-bounds.c 6d78d91034ce563d40c81e02fbc16bf015a5378ad1154f2399988db00b4fb9a7
 tests/elab/fail/init-designator-scalar.c 56b47af4dc66ce81c01fe9d65ebb0a774b4080f302245095de90f0567ec49bb8
 tests/elab/fail/init-designator-unknown.c b5debe0b1c44b3e17b29d85bc86e069fc3e913e17f81b98e0fd29713ce5d3e38
@@ -1089,6 +1094,8 @@ tests/emitc/progs/vla_review.c 9c3739fdfad5cd5b485e5a13f1cad11d1de873ab4ffaa2940
 tests/emitc/progs/vla_rmw_bounds.c 74c90980b1d6493303698dca806d5656ad49ed86c55363e37bb395dd2a4b5d36 host
 tests/emitc/progs/vla_static_params.c 54219d842c7fbc55c99d8771ff163c8e1b30265ad077bca5d5e5c2a5154929ee host
 tests/emitc/progs/vla_volatile_typedef.c a24b75297c1b60cab44f0bc5e7b806d725f9df16d353620a7927dc0a5a7afa33 host
+tests/emitc/progs/volatile_compound_constexpr.c 5c2d8af7b92f4a10854b84fcbb111afa249d67151cc873d81a23db4a887350d7 host
+tests/emitc/progs/volatile_compound_init.c 8092cec9eace1efa32b7a7c4a680fdc3d6539a2f43351ec949046b08403fa760 host
 tests/emitc/progs/wide_strings.c a0ce7546fc36f05e7294173b9705acb0048355b282e5bea8548d9211801bb41e host
 tests/emitc/progs/zero_init.c 7952a2f81edb114e2e661ba07dd023f31baf8275159959be38c5122be2b5e663 host
 tests/floatlit/oracle.c af63d163f4fe2ef3edbb943a208480c6e425af8117b028d4ad0415240ea8a52e host
@@ -1128,6 +1135,7 @@ tests/interp/floating/va_arg_snan.c c3388de906d75cf10744873bfdfc0f62999649e2761a
 tests/interp/floating/x87_padding.c e3315dfde68c3e37c153b3eb9e5f4dd64c4010c7149e240d65fc0ef92a9c1b3b host
 tests/interp/listorder/init_self_reference.c e180bf7a372a821efb720d07794e4a6ce0ad8ae293904903926bbf59a4ad0d15
 tests/interp/listorder/issue166.c 08d70a407c39f94be034cb8cbdb6a2c5ee9eea4abbe5a5481f9f4ef9a5fbf3e6
+tests/interp/listorder/volatile_literal_override.c e1043e942ab759bc9f4bd73a64db38bebb93493e6baad87efca5413f4236c514
 tests/interp/progs/abort.c f3b7ad4354dcb25c9444843087184725d7f090e7ab15e8623af92938af2e4356 host
 tests/interp/progs/aligned_typedef_query.c a67f42898a63c6ff44dddef909c2f0ae8429cbc07d63da4e2a9a7875de3c2435 host
 tests/interp/progs/array_params.c c8a9e671365b91c1d13fb9a07ad561c81dae477d55c76f922313af94181fc4cf host

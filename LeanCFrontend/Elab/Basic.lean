@@ -410,6 +410,10 @@ structure State where
   braces (`ITree.setAt`'s `gone`): an initialiser as written whose typing
   left it unchanged has no item later ones override (`InitMarks`). -/
   initOverrides : Nat := 0
+  /-- The reads of compound literals that `splitAlong` split, with their
+  keys and their split form as written, which `initListItems` puts in place
+  of them in the initialiser as written. -/
+  initSplits : Array (TypedSource.Expr × Nat × TypedSource.Init) := #[]
   /-- The number of times an item of an initialiser list initialised a
   subobject not after the previous item's (`pathAfter`): an initialiser
   without one, nor overrides, has its explicit initialisers in layout
@@ -506,6 +510,10 @@ structure State where
   it is lifted to, without the bounds of its declared type
   (`FnCtx.staticViews`). Only its address can be used there. -/
   inStaticInit : Bool := false
+  /-- In the initialiser of a `constexpr` object (`constexprObject`), which is
+  constant like a static one, whatever the object's storage
+  (`compoundAsList?`). -/
+  inConstexprInit : Bool := false
   /-- While a static initialiser of a structure with a flexible array
   member is resolved (`elabStaticInit`): the structure's composite and its
   members with that member as an array long enough for any initialiser.

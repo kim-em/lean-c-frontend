@@ -1803,6 +1803,47 @@ def emptyTree (s : State) (t : QualType) : ITree :=
   | some (.struct _ ms) => .struct (Array.replicate ms.size .none)
   | _ => .none
 
+/-- The compound literal at the base of `x`, an lvalue made of member
+accesses and subscripts of it: the reads into which `splitLiteralRead?`
+(in `Body.lean`) splits the read of a literal (`TypedSource.literalReadAst?`
+after lowering). -/
+partial def literalBase? (x : AExpr) : Option String :=
+  match x.node with
+  | .compoundLit n _ _ => some n
+  | .member y _ _ | .bitField y _ _ | .paren y _ => literalBase? y
+  | .deref p true =>
+    match p.node with
+    | .ptrAdd q _ _ _ =>
+      match q.node with
+      | .conv .arrayDecay y _ _ => literalBase? y
+      | _ => none
+    | _ => none
+  | _ => none
+
+/-- The compound literal that `e` reads a part of, or the whole of
+(`literalBase?`). -/
+def literalRead? (e : AExpr) : Option String :=
+  match e.node with
+  | .conv .lvalue x _ _ => literalBase? x
+  | _ => none
+
+/-- The compound literals that the tree's expressions read (`literalRead?`). -/
+partial def ITree.literalsRead : ITree → Array String
+  | .expr e _ _ => (literalRead? e).toArray
+  | .arr es => es.foldl (fun acc (_, _, x) => acc ++ x.literalsRead) #[]
+  | .struct es => es.foldl (fun acc x => acc ++ x.literalsRead) #[]
+  | .uni _ t => t.literalsRead
+  | _ => #[]
+
+/-- Whether every expression of the tree reads a compound literal
+(`literalRead?`). -/
+partial def ITree.onlyLiteralReads : ITree → Bool
+  | .expr e _ _ => (literalRead? e).isSome
+  | .arr es => es.all (·.2.2.onlyLiteralReads)
+  | .struct es => es.all (·.onlyLiteralReads)
+  | .uni _ t => t.onlyLiteralReads
+  | _ => true
+
 /-- Whether any expression in a tree may have side effects. -/
 partial def ITree.anySideEffects : ITree → Bool
   | .expr e _ _ => hasSideEffects e

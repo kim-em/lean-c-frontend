@@ -966,9 +966,18 @@ partial def stepStrs (root : Expr) (st : InitStep) : B (Array String) := do
         | .pointer _ => .mk (.conv .nullToPointer (.mk (.intConst 0) (.ofType (.int .int)) .rvalue default) false false) t.unqual .rvalue default
         | _ => .mk (.intConst 0) t.unqual .rvalue default
       return #[s!"(= {← px lv} {← px z})"]
+    -- With a volatile part, as the output's byte stores (`volatileByteStores`).
+    if volatileAtPath c.p.composites root.ty path then
+      let size := ((Elab.typeLayout (Elab.layoutState { target := c.t } c.p) t.ty).map (·.size)).getD 0
+      return ← (volatileByteStores lv (Array.replicate size 0)).mapM px
     return #[s!"(zero {← px lv})"]
   | .string path units count =>
     let lv := pathLv c.p root path
+    if volatileAtPath c.p.composites root.ty path then
+      let st := Elab.layoutState { target := c.t } c.p
+      if let .array el (.fixed n) := (pathType c.p root.ty path).ty then
+        let es := ((Elab.typeLayout st el.ty).map (·.size)).getD 0
+        return ← (volatileByteStores lv (stringStepBytes units count n es)).mapM px
     return #[s!"(string {← px lv} {(trimZeros (units.extract 0 count)).toList})"]
 
 partial def localsLine (locals : Array String) : B (Array String) := do

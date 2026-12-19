@@ -719,4 +719,61 @@ def implicitNull (x : Ast.Expr) (other : CType) : Ast.Expr :=
   | .conv .nullToPointer y false _ => if x.ty.ty.same other then y else x
   | _ => x
 
+
+/-! ### Volatile zero and string steps
+
+Shared by `--emit=c` and its normalisation (`Normal.lean`), which must
+print them alike. -/
+
+/-- Whether some part of an object of type `t` (the type, an element or a
+member, recursively, through `_Atomic`) is volatile. -/
+partial def hasVolatilePartIn (comps : Array Composite) (t : QualType) : Bool :=
+  t.quals.volatile ||
+  match t.ty.nonAtomic with
+  | .array e _ => hasVolatilePartIn comps e
+  | .composite id => (comps[id]?.map fun c => c.members.any (hasVolatilePartIn comps ·.type)).getD false
+  | _ => false
+
+/-- Whether the subobject at `path` of an object of type `t` has a volatile
+part, a qualifier of the object or of a member on the way included. -/
+def volatileAtPath (comps : Array Composite) (t : QualType) (path : Array SubobjectStep) : Bool := Id.run do
+  let mut q := t
+  let mut vol := t.quals.volatile
+  for st in path do
+    match st, q.ty with
+    | .member cid i, _ =>
+      match comps[cid]? >>= (·.members[i]?) with
+      | some m => q := m.type
+      | none => pure ()
+    | .element _, .array e _ => q := e
+    | _, _ => pure ()
+    vol := vol || q.quals.volatile
+  return vol || hasVolatilePartIn comps q
+
+/-- The bytes a string step writes: each of the first `count` code units,
+little-endian in `size` bytes (both targets are little-endian), then zeros
+to the `n` elements. -/
+def stringStepBytes (units : Array Nat) (count n size : Nat) : Array Nat := Id.run do
+  let mut out := #[]
+  for k in [0:n] do
+    let u := if k < count then units[k]?.getD 0 else 0
+    for b in [0:size] do out := out.push ((u >>> (8 * b)) % 256)
+  return out
+
+/-- The writes of `bytes` into the object `tgt` one by one, through
+`volatile unsigned char` lvalues: `*((volatile unsigned char *)&tgt + k) =
+(unsigned char)b`. How `--emit=c` performs a zero or string step of a
+subobject with a volatile part, whose writes GCC may drop from a
+`__builtin_memcpy` with the volatility cast away (#342). -/
+def volatileByteStores (tgt : Expr) (bytes : Array Nat) : Array Expr :=
+  let uc : QualType := .ofType (.int .uchar)
+  let vuc : QualType := .mk (.int .uchar) { volatile := true } none
+  let pt : QualType := .ofType (.pointer vuc)
+  let addr : Expr := .mk (.addrOf tgt) (.ofType (.pointer tgt.ty)) .rvalue default
+  let p : Expr := .mk (.conv .pointerToPointer addr true false) pt .rvalue default
+  (bytes.zipIdx).map fun (b, k) =>
+    let sum : Expr := .mk (.ptrAdd p (.mk (.intConst k) (.ofType (.int .int)) .rvalue default) 1 false) pt .rvalue default
+    let lv : Expr := .mk (.deref sum false) vuc .lvalue default
+    .mk (.assign lv (.mk (.intConst b) uc .rvalue default)) uc .rvalue default
+
 end LeanCFrontend.Emit

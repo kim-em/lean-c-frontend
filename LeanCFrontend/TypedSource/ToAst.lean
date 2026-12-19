@@ -195,6 +195,31 @@ the array at `path`. -/
 def zeroElements (acc : Array RawStep) (path : Array Ast.SubobjectStep) (lo hi : Nat) : Array RawStep :=
   (List.range' lo (hi - lo)).foldl (init := acc) fun acc i => acc.push (.zero (path.push (.element i)), none, false)
 
+/-- The compound literal at the base of the lvalue `x`, made of member
+accesses and subscripts of it: the split read of a literal
+(`Elab.splitLiteralRead?`). -/
+def literalBaseAst? : Ast.Expr → Option String
+  | .mk (.compoundLit n _) .. => some n
+  | .mk (.member y _ _) .. | .mk (.bitField y _ _) .. => literalBaseAst? y
+  | .mk (.deref (.mk (.ptrAdd (.mk (.conv .arrayDecay y _ _) ..) _ _ _) ..) _) .. => literalBaseAst? y
+  | _ => none
+
+/-- The compound literal whose part (or whole) the value `v` reads. -/
+def literalReadAst? : Ast.Expr → Option String
+  | .mk (.conv .lvalue x _ _) .. => literalBaseAst? x
+  | _ => none
+
+/-- The read `v` of a part of a compound literal (`literalReadAst?`), from
+the literal's object rather than the literal. -/
+def literalAsObjectAst : Ast.Expr → Ast.Expr
+  | .mk (.compoundLit n _) ty _ loc => .mk (.var (.local n)) ty .lvalue loc
+  | .mk (.conv k y a b) ty c loc => .mk (.conv k (literalAsObjectAst y) a b) ty c loc
+  | .mk (.member y ci i) ty c loc => .mk (.member (literalAsObjectAst y) ci i) ty c loc
+  | .mk (.bitField y ci i) ty c loc => .mk (.bitField (literalAsObjectAst y) ci i) ty c loc
+  | .mk (.deref p sub) ty c loc => .mk (.deref (literalAsObjectAst p) sub) ty c loc
+  | .mk (.ptrAdd q i sz sub) ty c loc => .mk (.ptrAdd (literalAsObjectAst q) i sz sub) ty c loc
+  | x => x
+
 /-- Layout-order steps (`Resolved.toSteps`) in initialiser-list order (C11
 6.7.9p19), the order of the AST (`docs/AST.md`, *Initialisers*): by the
 key of each explicit step's initialiser, a `zero` step immediately after
@@ -203,7 +228,10 @@ steps with the same key (the elements of a GNU range) in layout order.
 The first step in that order that assigns a range temporary keeps the
 assignment; the later ones read the temporary, so that the value is
 evaluated once, before the elements that use it, and not at all when
-every element it initialised was overridden (6.7.9p19). -/
+every element it initialised was overridden (6.7.9p19). Likewise the
+first of the reads of the parts of a compound literal (a split read,
+`Elab.splitLiteralRead?`, whose parts share its key) evaluates the
+literal, and the others read its object. -/
 def initSteps (steps : Array RawStep) : Array Ast.InitStep := Id.run do
   -- The sort key: 0 before every explicit step, `k + 1` for key `k`.
   let mut keyed : Array (Nat × Ast.InitStep × Bool) := #[]
@@ -214,7 +242,10 @@ def initSteps (steps : Array RawStep) : Array Ast.InitStep := Id.run do
   -- A stable merge sort: worst case O(n log n), also for the long runs of
   -- equal keys that zero fills give (`int a[N] = { [N - 1] = 1, [0] = 2 }`).
   let sorted := (keyed.toList.mergeSort fun a b => a.1 ≤ b.1).toArray
-  if !sorted.any (·.2.2) then return sorted.map (·.2.1)
+  let reads := sorted.any fun (_, st, _) => match st with
+    | .store _ v => (literalReadAst? v).isSome
+    | _ => false
+  if !sorted.any (·.2.2) && !reads then return sorted.map (·.2.1)
   let mut assigned : Std.HashSet String := {}
   let mut out := Array.mkEmpty sorted.size
   for (_, st, r) in sorted do
@@ -224,6 +255,15 @@ def initSteps (steps : Array RawStep) : Array Ast.InitStep := Id.run do
       else
         assigned := assigned.insert tmp
         out := out.push (.store p v)
+    | _, .store p v =>
+      match literalReadAst? v with
+      | some n =>
+        -- (Literal names are not range temporaries' names.)
+        if assigned.contains n then out := out.push (.store p (literalAsObjectAst v))
+        else
+          assigned := assigned.insert n
+          out := out.push st
+      | none => out := out.push st
     | _, _ => out := out.push st
   return out
 

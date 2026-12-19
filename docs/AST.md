@@ -3093,6 +3093,28 @@ beyond), since both forms list every element. Brace elision descends through at 
 4096 levels of subobjects for one initializer (`unsupported.init-depth`
 beyond; GCC has no such limit).
 
+In GNU C, a compound literal of the type of the object (or subobject) it
+initialises is taken as the braced list it holds, as GCC does: `struct S
+s = (struct S){ 1, 2 };` has the steps of `{ 1, 2 }`, and no literal
+object. Not when the literal has a volatile part (its type, or an element
+or member type, qualified as written, through a typedef or inside
+`_Atomic`): its accesses are observable (C11 5.1.2.3p6), so `int x =
+(volatile int){ b };` is a `compoundLit`, whose store to the literal comes
+before the read of it. GCC (14, at -O0 too) makes neither access. In a
+static or `constexpr` initialiser, which makes no accesses, such a literal
+is still the list, as in GCC. An array is not initialised from such a
+literal (`init.array`), as GCC, which never takes an array's automatic
+initialiser as the list, rejects it. A later designator into a structure
+initialised from such a literal (`{ .s = (struct S){ v, 2 }, .s.a = 3 }`)
+splits its read into the reads of its members (an array member's element
+by element), all at the literal's place: the first that is left reads
+the `compoundLit`, which evaluates it, and the others read its object
+(`var` of the literal's name); the designator overrides only the member it
+names (6.7.9p19), so `s.b` is 2. (In the typed source tree the split read
+is written as the list of those reads, each with the literal, at its
+position: lowering keeps the first.) GCC (11 and 14) zeroes `s.b` instead,
+with or without `volatile`.
+
 ### Static and thread storage
 
 A defined object's `GlobalInit` has two forms, which the checker verifies
@@ -4361,7 +4383,10 @@ static data, and every function body, under the normalisation above:
   lv)`, which the output's `__builtin_memcpy` from a `__lcf_zeros` object
   also is, and a string step as `(string lv units)` without trailing zeros,
   which the output's `__builtin_memcpy` from its `__lcf_init` object also
-  is. Such a copy is collapsed only when its byte count is a constant equal
+  is; for a subobject with a volatile part (the object's qualifiers, and
+  those of the members on the way, included) both are the output's stores
+  of their bytes, one by one through `volatile unsigned char` lvalues,
+  which GCC does not drop as it may a `__builtin_memcpy`. Such a copy is collapsed only when its byte count is a constant equal
   to the size of the destination and the source is a `__lcf_zeros` object
   at least that large whose initialiser is all zero bytes, or the
   `__lcf_init` object of exactly that size; any other `__builtin_memcpy`

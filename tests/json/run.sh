@@ -151,6 +151,89 @@ want = [["s1", "s0"], ["s4", "s0", "s2", "z3", "s1"], ["s1", "s0"], ["s2", "s0",
 sys.exit(0 if got == want else print(got) or 1)' "$WORK/json-init_order-gnu17.json"; then ok
 else bad "tests/json/init_order.c: the steps are not in initialiser-list order"; fi
 
+# A compound literal with a volatile part in an automatic initialiser is a
+# compound literal object, written and then read, not the braced list it
+# holds; in a static initialiser it is still the list, with no literal
+# object (tests/emitc/progs/volatile_compound_init.c, #342). With a later
+# designator into it (tests/interp/listorder/volatile_literal_override.c),
+# the first read of it left evaluates it and the others read its object.
+# The events, in evaluation order: `lit` for the literal; `wPATH`, `zPATH`
+# and `sPATH` for its store, zero and string steps of a volatile part; and
+# `rPATH` and `oPATH` for a read of a volatile part of it, through the
+# literal or its object.
+VCL="$ROOT/tests/emitc/progs/volatile_compound_init.c"
+VCO="$ROOT/tests/interp/listorder/volatile_literal_override.c"
+if "$BIN" --emit=json -o "$WORK/vcl.json" "$VCL" 2> /dev/null &&
+   "$BIN" --emit=json -o "$WORK/vco.json" "$VCO" 2> /dev/null && python3 -I -c '
+import json, sys
+def load(f):
+    d = json.load(open(f))
+    return d, d["types"], d["composites"]
+def volpart(ty, comps, t, seen=()):
+    x = ty[t]
+    if x["quals"]["volatile"]: return True
+    if x["kind"] == "array": return volpart(ty, comps, x["elem"], seen)
+    if x["kind"] == "atomic": return volpart(ty, comps, x["base"], seen)
+    if x["kind"] == "composite" and x["id"] not in seen:
+        return any(volpart(ty, comps, m["type"], seen + (x["id"],)) for m in comps[x["id"]]["members"])
+    return False
+def events(d, ty, comps, body):
+    def at(t, path):
+        v = False
+        for p in path:
+            x = ty[t]; v = v or x["quals"]["volatile"]
+            if x["kind"] == "atomic": x = ty[x["base"]]
+            t = x["elem"] if x["kind"] == "array" else comps[x["id"]]["members"][p["index"]]["type"]
+        return v or volpart(ty, comps, t)
+    # The literal (or its object) an lvalue is a part of, and the part.
+    def base(x):
+        k = x.get("kind")
+        if k == "compoundLit" or (k == "var" and x["v"].get("name", x["v"].get("symbol", "")).startswith("__compound_literal")): return x, []
+        if k in ("member", "bitField"):
+            r = base(x["e"]); return r and (r[0], r[1] + [str(x["index"])])
+        if k == "deref" and x["e"].get("kind") == "ptrAdd" and x["e"]["ptr"].get("convKind") == "arrayDecay":
+            r = base(x["e"]["ptr"]["e"]); return r and (r[0], r[1] + [str(x["e"]["idx"]["value"])])
+        return None
+    out = []
+    def ev(x):
+        if isinstance(x, list):
+            for v in x: ev(v)
+        elif isinstance(x, dict):
+            k = x.get("kind")
+            if k == "compoundLit":
+                out.append("lit")
+                for s in x["init"]:
+                    ev(s.get("value"))
+                    if at(x["type"], s["path"]):
+                        out.append({"store": "w", "zero": "z", "string": "s"}[s["kind"]] + ".".join(str(p["index"]) for p in s["path"]))
+            elif (k == "conv" and x.get("convKind") == "lvalue") or k == "atomicLoad":
+                lv = x["e"] if k == "conv" else x["obj"]
+                ev(lv)
+                b = base(lv)
+                if b and volpart(ty, comps, lv["type"]):
+                    out.append(("r" if b[0]["kind"] == "compoundLit" else "o") + ".".join(b[1]))
+            else:
+                for v in x.values(): ev(v)
+    ev(body)
+    return out
+def got(f):
+    d, ty, comps = load(f)
+    g = {fn["name"]: events(d, ty, comps, fn["body"]["body"]) for fn in d["functions"] if fn["body"]}
+    return g, [x["name"] for x in d["globals"] if x["name"].startswith("__compound_literal")]
+g1, s1 = got(sys.argv[1])
+want1 = {"scalar": ["lit", "w", "r"], "element": ["lit", "w", "r"], "self": ["lit", "w", "r"],
+         "typedefed": ["lit", "w", "r"], "vstruct": ["lit", "w0", "w1", "r"],
+         "member": ["lit", "w0", "r"], "atomic": ["lit", "w0", "r"], "cvolatile": ["lit", "w", "r"],
+         "vatomic": ["lit", "w", "r"], "zero": ["lit", "z0", "r"], "string": ["lit", "s0", "r"], "plain": [], "main": []}
+g2, s2 = got(sys.argv[2])
+# The first read left evaluates the literal; the others read its object.
+want2 = {"one": ["lit", "w0", "w1", "r1"],
+         "deep": ["lit", "w1", "o1"], "main": []}
+ok = g1 == want1 and not s1 and g2 == want2
+sys.exit(0 if ok else print(g1, s1, g2) or 1)
+' "$WORK/vcl.json" "$WORK/vco.json"; then ok
+else bad "volatile_compound_init.c, volatile_literal_override.c: not the literals and volatile accesses expected"; fi
+
 # The positions in the examples of docs/AST.md have the four elements the
 # schema requires.
 if grep -o '"loc":\[[0-9,]*\]' "$ROOT/docs/AST.md" | grep -qvE '^"loc":\[[0-9]+,[0-9]+,[0-9]+,[0-9]+\]$'; then
