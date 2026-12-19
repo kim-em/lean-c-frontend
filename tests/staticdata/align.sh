@@ -28,7 +28,7 @@ trap 'rm -rf "$WORK"' EXIT
 # Objects around the x86-64 threshold, of several element types, arrays
 # and not, initialised and zero, plus explicit alignments. Each is listed
 # in expected.txt with the alignment the frontend must give it: its type's
-# (or its explicit one), raised on x86-64 to 16 for an array of 16 bytes or
+# (or its explicit one, or the one an `aligned` attribute lowers it to), raised on x86-64 to 16 for an array of 16 bytes or
 # more without an explicit alignment (_Alignas(0) is none).
 x86=0; [ "${TARGET%-ldbl64}" = x86_64-linux ] && x86=1
 : > "$WORK/expected.txt"
@@ -55,6 +55,20 @@ obj "struct { char c; } u3[16];" u3 16 1 0
 obj "_Alignas(4) char e16[16] = {1};" e16 16 1 4
 obj "_Alignas(32) char e8[8] = {1};" e8 8 1 32
 obj "_Alignas(0) char e0[16] = {1};" e0 16 1 0
+# `aligned` on an object may lower its alignment below its type's (#350),
+# where the type is complete and unless another declaration has none;
+# `_Alignas` beside it gives the larger.
+obj "long la4 __attribute__((aligned(4)));" la4 8 8 4
+obj "__attribute__((aligned(4))) long lsp;" lsp 8 8 4
+obj "long double lda2 __attribute__((aligned(2))) = 1;" lda2 16 16 2
+obj "long lar[10] __attribute__((aligned(4))) = {1};" lar 80 8 4
+obj "struct sl { long x; } sla __attribute__((aligned(2))) = {1};" sla 8 8 2
+obj "_Alignas(8) long lae __attribute__((aligned(2)));" lae 8 8 8
+obj "extern long rd1; long rd1 __attribute__((aligned(4)));" rd1 8 8 0
+obj "long rd2 __attribute__((aligned(4))); extern long rd2 __attribute__((aligned(2)));" rd2 8 8 4
+obj "struct si sinc __attribute__((aligned(2))); struct si { double d; };" sinc 8 8 0
+obj "long ia[] __attribute__((aligned(2))) = {1};" ia 8 8 0
+obj "extern long ib[2] __attribute__((aligned(2))); long ib[] __attribute__((aligned(2)));" ib 16 8 2
 sort -o "$WORK/expected.txt" "$WORK/expected.txt"
 
 if ! "$BIN" --target="$TARGET" --cc="$GCC" --emit=summary "$WORK/a.c" > "$WORK/summary.txt" 2> "$WORK/err.txt"; then

@@ -121,10 +121,14 @@ def finish : ElabM Unit := do
       -- least its minimum (System V AMD64 ABI §3.1.2), for the final type,
       -- unless a declaration gives it an explicit alignment, which GCC
       -- uses instead (`_Alignas(4) char a[16]` is aligned to 4).
+      -- The type's alignment counts unless every declaration has an
+      -- `aligned` attribute where the type is complete, which may lower
+      -- the alignment (#350, `typeAlignedGlobal`).
+      let natural := typeAlignedGlobal st i g
       let (minSize, arrAlign) := st.target.arrayObjectAlign
       let al := if g.type.ty.isArray && l.size ≥ minSize && g.explicitAlign.isNone then
         max l.align arrAlign else l.align
-      if al > g.align then globals := globals.set! i { g with align := al }
+      if natural && al > g.align then globals := globals.set! i { g with align := al }
   let mut functions := st.functions
   for i in [0:functions.size] do
     let f := functions[i]!

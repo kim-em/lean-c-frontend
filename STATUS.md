@@ -900,6 +900,27 @@ requirement `hardwarefloat`).
   `--reject=array-self-init`. `--reject=all` now includes both, and a
   `match` on `ProfileFeature` needs the new cases. Nothing changes
   without the profiles.
+- **`aligned` may lower an object's alignment, `mode` applies in type
+  names, and `__builtin_types_compatible_p` ignores array element
+  qualifiers** (#350, #351, #352; in place in AST version 1, from the
+  commit that makes them; docs/AST.md, *Objects*, *Attributes*).
+  An object's `align` (`GlobalVar`, `LocalVar`) may now be below its
+  type's alignment, as GCC 14 gives it on x86-64 and AArch64: `long a
+  __attribute__((aligned(4)));` has `align` 4 (before, 8), unless another
+  declaration of it has no `aligned` attribute or the type was incomplete
+  at the one that has it; `__alignof__ a` folds to that alignment, and the
+  `--emit=c` output spells it. A `mode` attribute in a type name (casts,
+  `sizeof`, `_Alignof`, compound literals, `_Generic` associations,
+  `typeof`) now gives the type it gives in a declaration, applied to the
+  type it annotates (a C23 `[[gnu::mode]]` after the specifiers to their
+  type, also in declarations), so those nodes'
+  types change (`sizeof(int __attribute__((mode(QI))))` is a
+  `sizeofType` of `signed char`, value 1); `--reject=mode` rejects it
+  there too. `__builtin_types_compatible_p` now compares its types
+  without `_Atomic` and without the qualifiers of array elements at every
+  level, so `typesCompatible` nodes may have the value 1 where they had 0
+  (`const int[3]` against `int[3]`; `const int *` against `int *` stays
+  0). The JSON format is unchanged; only these values and types change.
 - **A null pointer constant converts by `nullToPointer` wherever it
   converts to another pointer type** (#327; in place in AST version 1,
   from the commit that makes it; docs/AST.md, *Conversions*). In a
