@@ -18,6 +18,7 @@
 # 2 entries added with the #336 review branch binary: expr.offsetof-bounds (offset past size_t after a member; a zero-length array in a union that does not end the structure)
 # #327: null pointer constants convert by nullToPointer, branch null-ptr-327 binary at 8f43f121, in the lcf-aarch64 container; the entry differs from main ebc4cb54 only by a null pointer constant's conversion kind (pointerToPointer to nullToPointer)
 # #327: new test null_pointer_constants.c, branch null-ptr-327 binary at 8f43f121, in the lcf-aarch64 container
+# milestone 18 (#210): new test init_range_nested.c (nested GNU range temporaries), branch staged-18j binary at eb0b380f
 tests/asm/aarch64-linux/basics.c e507ce2cf65cd2a5d8545bd6670432d61a1955fdadc4abef1c03489519cd694a host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -1201,6 +1202,7 @@ tests/interp/progs/iconst1.c 5a45908e034de1bd54887fae0b9097825f0ba3e32982e79d9d8
 tests/interp/progs/iconst2.c aab63b665def6b4fe98c93a45d2f276ddd46881056230f82c25effefea9f443f host
 tests/interp/progs/init_list_order.c 532d53d8ab386a908faa48a1beaabe775c2ddcf56ef9da62dc68a70d1c8554d9 host
 tests/interp/progs/init_order_effects.c 18b34b14a12d7f21b6b0515ee695bba8523aa76582c0c96afd625de6882eaccf host
+tests/interp/progs/init_range_nested.c 5e50201be69e5b2b38e084ffec8728e08d595dfb43fae2abc90306856e7044cf host
 tests/interp/progs/init_range_order.c 1632e7e629df91a12de89b3b22bd55c0d538c4bbc58b2220ec78100a5b0a67cd host
 tests/interp/progs/init_range_read_once.c bb20b51a627f290757a3975f3d0d697e724557e5b55a869b4df46d9f2149fa41 host
 tests/interp/progs/initialisers.c 0e0ef04f924dc3c4fcb4d1ad123c9b3f026e4eccc28dfbb5d8daf368588b707f host
