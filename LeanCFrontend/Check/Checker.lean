@@ -841,17 +841,24 @@ partial def compatParamsBM (t : Target) (p : Program) (S : Squash (PairMemo (com
   | [], _ :: _ | _ :: _, [] => ⟨(S, false), by simp [compatParamsB]⟩
 end
 
-/-- A component of a function type, through the memo (`compatBPart`). -/
-def compatBPartF (t : Target) (p : Program) (a b : CType) : { r : Bool // r = compatB t p a b } :=
-  ⟨(compatBPart t p default a b).1.2, (compatBPart t p default a b).2⟩
+/-- `compatB`, through a memo of its own (`compatBM`). -/
+def compatBF (t : Target) (p : Program) (a b : CType) : { r : Bool // r = compatB t p a b } :=
+  ⟨(compatBM t p default a b).1.2, (compatBM t p default a b).2⟩
+
+/-- Whether a type is a function type whose components are not all flat
+(`FunType.isFlatParts`). -/
+@[inline] def isDeepFun : CType → Bool
+  | .function f => !f.isFlatParts
+  | _ => false
 
 mutual
-/-- `compatB`, with the pointer-equality shortcut at every type, and each
-pair of the components of function types that have components through the
-memo (`compatBPart`), from there on: most types are small, and compared
+/-- `compatB`, with the pointer-equality shortcut at every type, and the
+function types whose components are not all flat through the memo, one
+for each (`compatBF`), from there on: most types are small, and compared
 directly. -/
 def compatBP (t : Target) (p : Program) (a b : CType) : { r : Bool // r = compatB t p a b } :=
   ptrEqOr withPtrEq (fun _ _ _ _ => rfl) (compatB_refl t p) a b fun _ =>
+    if isDeepFun a then compatBF t p a b else
     match a, b with
     | .pointer (.mk x xq _), .pointer (.mk y yq _) =>
       ⟨decide (xq.cvr = yq.cvr) && (compatBP t p x y).1, by simp [compatB, (compatBP t p x y).2]⟩
@@ -862,25 +869,21 @@ def compatBP (t : Target) (p : Program) (a b : CType) : { r : Bool // r = compat
     | .atomic x xs _, .atomic y ys _ =>
       ⟨decide (xs = ys) && (compatBP t p x y).1, by simp [compatB, (compatBP t p x y).2]⟩
     | .function (.mk (.mk r rq _) ps v pr), .function (.mk (.mk r' rq' _) qs v' pr') =>
-      -- The return type through the memo where it has components.
-      let x : { b : Bool // b = compatB t p r r' } :=
-        if r.isFlat then compatBP t p r r' else compatBPartF t p r r'
-      ⟨decide (rq.cvr = rq'.cvr) && x.1 &&
+      ⟨decide (rq.cvr = rq'.cvr) && (compatBP t p r r').1 &&
         (match pr, pr' with
          | true, true => decide (v = v') && (compatParamsBP t p ps qs).1
          | false, false => true
          | true, false => !v && ps.all fun q => decide (SelfPromoting t p q.ty)
          | false, true => !v' && qs.all fun q => decide (SelfPromoting t p q.ty)), by
-        cases pr <;> cases pr' <;> simp [compatB, x.2, (compatParamsBP t p ps qs).2]⟩
+        cases pr <;> cases pr' <;> simp [compatB, (compatBP t p r r').2, (compatParamsBP t p ps qs).2]⟩
     | a, b => ⟨compatB t p a b, rfl⟩
 termination_by structural a
 def compatParamsBP (t : Target) (p : Program) :
     (l l' : List QualType) → { r : Bool // r = compatParamsB t p l l' }
   | [], [] => ⟨true, by simp [compatParamsB]⟩
   | .mk a _ _ :: as, .mk b _ _ :: bs =>
-    let x : { r : Bool // r = compatB t p a b } :=
-      if a.isFlat then compatBP t p a b else compatBPartF t p a b
-    ⟨x.1 && (compatParamsBP t p as bs).1, by simp [compatParamsB, x.2, (compatParamsBP t p as bs).2]⟩
+    ⟨(compatBP t p a b).1 && (compatParamsBP t p as bs).1, by
+      simp [compatParamsB, (compatBP t p a b).2, (compatParamsBP t p as bs).2]⟩
   | [], _ :: _ | _ :: _, [] => ⟨false, by simp [compatParamsB]⟩
 termination_by structural l => l
 end

@@ -2995,15 +2995,21 @@ requirement `hardwarefloat`).
   components of function types through a memo of the pairs of nodes
   compared so far, by address (`Ast.PairMemo`), so each pair is compared
   once, proved equal to the structural specifications as before (the
-  checker's `compatB` is compiled as `compatBP`, `@[csimp]`); a composite
-  whose components are the first type's own is the first type's node
-  (`Ast.preferOld`), so the checker's memos of types find it. Measured
+  checker's `compatB` is compiled as `compatBP`, `@[csimp]`, and the
+  elaborator's `compatibleType`, `compositeType` and the printer's
+  `sameNoAlign` are their structural specifications, compiled as the
+  walks), one memo for each function type whose components are not all
+  flat, so that parameters repeating a pair of nodes compare it once; a
+  composite whose components are the first type's own, flat ones included,
+  is the first type's node (`Ast.preferOld`), so the checker's memos of
+  types find it. Measured
   (ms, elaborate and check): a conditional between the chains at k = 16
   and 18, before 39.5 and 30.6, 209 and 198; now, every use and
   redeclaration at k = 128, 1.9 and 0.75. The `separate-chains` scaling
-  shape (250 to 1000 deep, 64 functions of uses) and the unit tests of
+  shape (500 to 2000 deep, from `TI *` and `UI *`, with function types of
+  as many parameters, 64 functions of uses) and the unit tests of
   `SeparateChains.lean` (64 deep) test them; sqlite3.c and the
-  `declarations` and `functions` shapes execute at most 0.08% more
+  `declarations` and `functions` shapes execute at most 0.09% more
   user-space instructions.
   A parameter's type in a function type is no longer copied along its
   pointers and return types unless it is variably modified (a copy

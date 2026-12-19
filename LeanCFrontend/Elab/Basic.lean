@@ -1484,8 +1484,10 @@ no pair of parts of the two types is compared twice.
 Compatibility is `compatSpecC`, structural and total, and reflexive
 (`compatSpecC_refl`); the walk is `compatCP`, which returns it with the
 proof (`Ast.ptrEqOr`): structural where a function type's components have
-no components of their own (`CType.isFlat`), and otherwise `compatCM`,
-through the memo. The composite type is `compSpecC`, computed by `compCM`
+no components of their own (`FunType.isFlatParts`), and otherwise
+`compatFM`, through one memo for the whole function type (its parameters
+can repeat one pair of nodes). The composite type is `compSpecC`, computed
+by `compCM`
 (through the memo of its pairs, `compPair`) together with whether the two
 types are equal (`TypeIntern.eqC`, typedef names included); two equal types
 are their own composite (with the qualifiers and typedef names of the
@@ -1493,7 +1495,10 @@ first, and an unprototyped function type without parameters, as the
 elaborator builds every one), which the shortcut returns as it is, shared,
 and a composite whose components are the first type's own is the first
 type's node (`Ast.preferOld`), so that it shares the first type's nodes
-and the checker's memos of types find them. -/
+and the checker's memos of types find them (flat components too, which
+are not recorded in the memo). The public functions (`compatibleType`,
+`compositeType` and the others) are the structural specifications, which
+the kernel reduces, computed by the walks in compiled code (`@[csimp]`). -/
 
 /-- A parameter type compatible with an unprototyped declaration must be
 compatible with its default argument promotion (6.7.6.3p15). An atomic
@@ -1676,15 +1681,15 @@ partial def compatLM (s : State) (S : Squash (CompatMemo s)) (l l' : List QualTy
   | [], _ :: _ | _ :: _, [] => ⟨(S, false), by simp [compatSpecL]⟩
 end
 
-/-- A component of a function type, through the memo (`compatPartM`). -/
-def compatPartF (s : State) (a b : CType) : { r : Bool // r = compatSpecC s a b } :=
-  ⟨(compatPartM s default a b).1.2, (compatPartM s default a b).2⟩
+/-- `compatSpecF`, through a memo of its own (`compatFM`). -/
+def compatFF (s : State) (f g : FunType) : { r : Bool // r = compatSpecF s f g } :=
+  ⟨(compatFM s default f g).1.2, (compatFM s default f g).2⟩
 
 mutual
 /-- `compatSpecC`, with the pointer-equality shortcut at every type, and
-each pair of the components of function types that have components
-through the memo (`compatPartM`), from there on: most types are small, and
-compared directly. -/
+the function types whose components are not all flat
+(`FunType.isFlatParts`) through the memo, one for each (`compatFF`), from
+there on: most types are small, and compared directly. -/
 def compatCP (s : State) (a b : CType) : { r : Bool // r = compatSpecC s a b } :=
   ptrEqOr withPtrEq (fun _ _ _ _ => rfl) (compatSpecC_refl s) a b fun _ =>
     match a, b with
@@ -1705,32 +1710,45 @@ def compatQP (s : State) (a b : QualType) : { r : Bool // r = compatSpecQ s a b 
       -- The qualifiers first: a mismatch there ends the walk.
       ⟨q.cvr == q'.cvr && (compatCP s t t').1, by simp [compatSpecQ, (compatCP s t t').2]⟩
 termination_by structural a
-def compatFP (s : State) : (f g : FunType) → { r : Bool // r = compatSpecF s f g }
-  | .mk (.mk r rq rw) ps v p, .mk (.mk r' rq' rw') ps' v' p' =>
-    -- The return type through the memo where it has components.
-    let x : { b : Bool // b = compatSpecC s r r' } :=
-      if r.isFlat then compatCP s r r' else compatPartF s r r'
-    ⟨rq.cvr == rq'.cvr && x.1 &&
-      (match p, p' with
-       | true, true => v == v' && (compatLP s ps ps').1
-       | true, false => !v && ps.all (fun q => selfPromoting s q.ty)
-       | false, true => !v' && ps'.all (fun q => selfPromoting s q.ty)
-       | false, false => true), by
-      cases p <;> cases p' <;> simp [compatSpecF, compatSpecQ, x.2, (compatLP s ps ps').2]⟩
-termination_by structural f => f
+def compatFP (s : State) (f g : FunType) : { r : Bool // r = compatSpecF s f g } :=
+  if f.isFlatParts then
+    match f, g with
+    | .mk (.mk r rq rw) ps v p, .mk (.mk r' rq' rw') ps' v' p' =>
+      ⟨rq.cvr == rq'.cvr && (compatCP s r r').1 &&
+        (match p, p' with
+         | true, true => v == v' && (compatLP s ps ps').1
+         | true, false => !v && ps.all (fun q => selfPromoting s q.ty)
+         | false, true => !v' && ps'.all (fun q => selfPromoting s q.ty)
+         | false, false => true), by
+        cases p <;> cases p' <;> simp [compatSpecF, compatSpecQ, (compatCP s r r').2, (compatLP s ps ps').2]⟩
+  else compatFF s f g
+termination_by structural f
 def compatLP (s : State) : (l l' : List QualType) → { r : Bool // r = compatSpecL s l l' }
   | [], [] => ⟨true, by simp [compatSpecL]⟩
   | .mk t _ _ :: as, .mk t' _ _ :: bs =>
-    let x : { b : Bool // b = compatSpecC s t t' } :=
-      if t.isFlat then compatCP s t t' else compatPartF s t t'
-    ⟨x.1 && (compatLP s as bs).1, by simp [compatSpecL, x.2, (compatLP s as bs).2]⟩
+    ⟨(compatCP s t t').1 && (compatLP s as bs).1, by
+      simp [compatSpecL, (compatCP s t t').2, (compatLP s as bs).2]⟩
   | [], _ :: _ | _ :: _, [] => ⟨false, by simp [compatSpecL]⟩
 termination_by structural l => l
 end
 
-def compatibleType (s : State) (a b : CType) : Bool := (compatCP s a b).1
-def compatibleQual (s : State) (a b : QualType) : Bool := (compatQP s a b).1
-def compatibleFun (s : State) (f g : FunType) : Bool := (compatFP s f g).1
+/-- Whether two types are compatible (C11 6.2.7). By the structural
+specification, so that the kernel reduces it; the compiled code computes
+it by `compatCP` (`@[csimp]`), and the others likewise. -/
+def compatibleType (s : State) (a b : CType) : Bool := compatSpecC s a b
+def compatibleQual (s : State) (a b : QualType) : Bool := compatSpecQ s a b
+def compatibleFun (s : State) (f g : FunType) : Bool := compatSpecF s f g
+
+def compatibleTypeFast (s : State) (a b : CType) : Bool := (compatCP s a b).1
+def compatibleQualFast (s : State) (a b : QualType) : Bool := (compatQP s a b).1
+def compatibleFunFast (s : State) (f g : FunType) : Bool := (compatFP s f g).1
+
+@[csimp] theorem compatibleType_eq_fast : @compatibleType = @compatibleTypeFast := by
+  funext s a b; exact (compatCP s a b).2.symm
+@[csimp] theorem compatibleQual_eq_fast : @compatibleQual = @compatibleQualFast := by
+  funext s a b; exact (compatQP s a b).2.symm
+@[csimp] theorem compatibleFun_eq_fast : @compatibleFun = @compatibleFunFast := by
+  funext s f g; exact (compatFP s f g).2.symm
 
 /-- Whether two (incompatible) types differ where GCC treats a parameter of
 a transparent union type as compatible with one of a member's type (GCC's
@@ -1967,8 +1985,10 @@ partial def compCM (S : Squash CompMemo) (a b : CType) : CompRes (compPair a b) 
 others through the memo (the return type and the parameters of one level
 of two chains of typedefs built separately are the same pair of nodes). -/
 partial def compPartM (S : Squash CompMemo) (a b : CType) : CompRes (compPair a b) :=
-  PairMemo.part (fun a => (a, true)) compPair_refl S a b (fun _ => ⟨compPair a b, rfl⟩)
-    fun S => compCM S a b
+  -- A flat type by `compCM` too, not recorded, so that its composite keeps
+  -- the first type's nodes where it can (`keepC`), as at every level.
+  PairMemo.part (fun a => (a, true)) compPair_refl S a b
+    (fun _ => let r := compCM S a b; ⟨r.1.2, r.2⟩) fun S => compCM S a b
 
 partial def compQM (S : Squash CompMemo) (a b : QualType) : CompRes (compSpecQ a b, eqQ a b) :=
   let r := compCM S a.ty b.ty
@@ -2012,10 +2032,29 @@ partial def compLM (S : Squash CompMemo) (l l' : List QualType) :
   | _ :: _, [] => ⟨(S, ([], false)), by simp [compSpecL, eqL]⟩
 end
 
-/-- The composite type of two compatible types (C11 6.2.7p3). -/
-def compositeType (_s : State) (a b : CType) : CType := (compCM default a b).1.2.1
-def compositeQual (_s : State) (a b : QualType) : QualType := (compQM default a b).1.2.1
-def compositeFun (_s : State) (f g : FunType) : FunType := (compFM default f g).1.2.1
+/-- The composite type of two compatible types (C11 6.2.7p3). By the
+structural specification, so that the kernel reduces it; the compiled code
+computes it by `compCM` (`@[csimp]`), and the others likewise. -/
+def compositeType (_s : State) (a b : CType) : CType := compSpecC a b
+def compositeQual (_s : State) (a b : QualType) : QualType := compSpecQ a b
+def compositeFun (_s : State) (f g : FunType) : FunType := compSpecF f g
+
+def compositeTypeFast (_s : State) (a b : CType) : CType := (compCM default a b).1.2.1
+def compositeQualFast (_s : State) (a b : QualType) : QualType := (compQM default a b).1.2.1
+def compositeFunFast (_s : State) (f g : FunType) : FunType := (compFM default f g).1.2.1
+
+@[csimp] theorem compositeType_eq_fast : @compositeType = @compositeTypeFast := by
+  funext s a b
+  have h := Prod.ext_iff.1 (compCM default a b).2
+  simp only [compositeType, compositeTypeFast, h.1, compPair]
+@[csimp] theorem compositeQual_eq_fast : @compositeQual = @compositeQualFast := by
+  funext s a b
+  have h := Prod.ext_iff.1 (compQM default a b).2
+  simp only [compositeQual, compositeQualFast, h.1]
+@[csimp] theorem compositeFun_eq_fast : @compositeFun = @compositeFunFast := by
+  funext s f g
+  have h := Prod.ext_iff.1 (compFM default f g).2
+  simp only [compositeFun, compositeFunFast, h.1]
 
 /-- Whether a prototype agrees with a K&R definition whose parameters have
 the promoted types `promoted` (C11 6.7.6.3p15): the same number of

@@ -682,10 +682,20 @@ partial def naLM (S : Squash (PairMemo naC)) (l l' : List QualType) : NaRes (naL
 end
 
 /-- Whether two types are the same without the alignments of aligned
-typedefs (`(a.dropAlign).same b.dropAlign`). -/
-def sameNoAlign (a b : CType) : Bool := (naCM default a b).1.2
+typedefs (`(a.dropAlign).same b.dropAlign`). By the structural `naC`, so
+that the kernel reduces it; the compiled code computes it by `naCM`
+(`@[csimp]`). -/
+def sameNoAlign (a b : CType) : Bool := naC a b
 
 /-- `sameNoAlign` of two qualified types (`(a.dropAlign).same b.dropAlign`). -/
-def sameNoAlignQ (a b : QualType) : Bool := (naQM default a b).1.2
+def sameNoAlignQ (a b : QualType) : Bool := naQ a b
+
+def sameNoAlignFast (a b : CType) : Bool := (naCM default a b).1.2
+def sameNoAlignQFast (a b : QualType) : Bool := (naQM default a b).1.2
+
+@[csimp] theorem sameNoAlign_eq_fast : @sameNoAlign = @sameNoAlignFast := by
+  funext a b; exact (naCM default a b).2.symm
+@[csimp] theorem sameNoAlignQ_eq_fast : @sameNoAlignQ = @sameNoAlignQFast := by
+  funext a b; exact (naQM default a b).2.symm
 
 end LeanCFrontend.Emit.TypeNames

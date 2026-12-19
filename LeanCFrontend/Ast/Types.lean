@@ -522,6 +522,13 @@ costs less than looking it up in a memo. -/
   | .function _ => false
   | _ => true
 
+/-- Whether every component of a function type, its return type and its
+parameters, is flat (`CType.isFlat`): then comparing it directly costs
+less than a memo, which a function type with other components needs, one
+for the whole type (its parameters can repeat the same pair of nodes). -/
+@[inline] def FunType.isFlatParts : FunType → Bool
+  | .mk r ps _ _ => r.ty.isFlat && ps.all (·.ty.isFlat)
+
 /-- `f a b` for a component of a function type: at once where `a` and `b`
 are the same value in memory, directly (`d`) where `a` has no components
 with components of their own (`CType.isFlat`), and otherwise through the
@@ -648,17 +655,21 @@ partial def QualType.sameListM (S : Squash (PairMemo CType.same)) (l l' : List Q
   | [], _ :: _ | _ :: _, [] => ⟨(S, false), by simp [QualType.sameList]⟩
 end
 
-/-- A component of a function type, through the memo (`QualType.samePartM`). -/
-def QualType.samePartF (a b : QualType) : { r : Bool // r = QualType.same a b } :=
-  ⟨(QualType.samePartM default a b).1.2, (QualType.samePartM default a b).2⟩
+/-- `FunType.same`, through a memo of its own (`FunType.sameM`). -/
+def FunType.sameF (f g : FunType) : { r : Bool // r = FunType.same f g } :=
+  ⟨(FunType.sameM default f g).1.2, (FunType.sameM default f g).2⟩
+
+/-- `QualType.sameList`, through a memo of its own (`QualType.sameListM`). -/
+def QualType.sameListF (l l' : List QualType) : { r : Bool // r = QualType.sameList l l' } :=
+  ⟨(QualType.sameListM default l l').1.2, (QualType.sameListM default l l').2⟩
 
 mutual
 /-- `CType.same`, with the pointer-equality shortcut at every type, and
-each pair of the components of function types that have components and
-are not the same value in memory through the memo (`QualType.samePartM`),
-from there on: most types are small, and compared directly (without
-building the memo's results); two types built separately from shared
-components are compared once per pair of their nodes. -/
+the function types whose components are not all flat through the memo,
+one for each (`FunType.sameF`), from there on: most types are small, and
+compared directly (without building the memo's results); two types built
+separately from shared components are compared once per pair of their
+nodes. -/
 def CType.sameP (a b : CType) : { r : Bool // r = CType.same a b } :=
   ptrEqOr withPtrEq (fun _ _ _ _ => rfl) CType.same_refl a b fun _ =>
     match a, b with
@@ -676,24 +687,28 @@ def QualType.sameP (a b : QualType) : { r : Bool // r = QualType.same a b } :=
     | .mk t q _, .mk t' q' _ =>
       ⟨(CType.sameP t t').1 && q == q', by simp [QualType.same, (CType.sameP t t').2]⟩
 termination_by structural a
-def FunType.sameP : (f g : FunType) → { r : Bool // r = FunType.same f g }
-  | .mk r ps v p, .mk r' ps' v' p' =>
-    -- A component through the memo where it has components.
-    let x : { b : Bool // b = QualType.same r r' } :=
-      if r.ty.isFlat then QualType.sameP r r' else QualType.samePartF r r'
-    ⟨x.1 && (QualType.sameListP ps ps').1 && v == v' && p == p', by
-      simp [FunType.same, x.2, (QualType.sameListP ps ps').2]⟩
-termination_by structural f => f
-def QualType.sameListP : (l l' : List QualType) → { r : Bool // r = QualType.sameList l l' }
+def FunType.sameP (f g : FunType) : { r : Bool // r = FunType.same f g } :=
+  if f.isFlatParts then
+    match f, g with
+    | .mk r ps v p, .mk r' ps' v' p' =>
+      ⟨(QualType.sameP r r').1 && (QualType.sameListD ps ps').1 && v == v' && p == p', by
+        simp [FunType.same, (QualType.sameP r r').2, (QualType.sameListD ps ps').2]⟩
+  else FunType.sameF f g
+termination_by structural f
+/-- `QualType.sameList`, directly. -/
+def QualType.sameListD : (l l' : List QualType) → { r : Bool // r = QualType.sameList l l' }
   | [], [] => ⟨true, by simp [QualType.sameList]⟩
   | a :: as, b :: bs =>
-    let x : { b' : Bool // b' = QualType.same a b } :=
-      if a.ty.isFlat then QualType.sameP a b else QualType.samePartF a b
-    ⟨x.1 && (QualType.sameListP as bs).1, by
-      simp [QualType.sameList, x.2, (QualType.sameListP as bs).2]⟩
+    ⟨(QualType.sameP a b).1 && (QualType.sameListD as bs).1, by
+      simp [QualType.sameList, (QualType.sameP a b).2, (QualType.sameListD as bs).2]⟩
   | [], _ :: _ | _ :: _, [] => ⟨false, by simp [QualType.sameList]⟩
 termination_by structural l => l
 end
+
+/-- `QualType.sameList`: directly where every type is flat, and otherwise
+through one memo (`QualType.sameListF`). -/
+def QualType.sameListP (l l' : List QualType) : { r : Bool // r = QualType.sameList l l' } :=
+  if l.all (·.ty.isFlat) then QualType.sameListD l l' else QualType.sameListF l l'
 
 /-! The compiled code computes `CType.same` and the others by
 `CType.sameP` (`@[csimp]`), and so through the memo where types have

@@ -185,8 +185,71 @@ def linear : TestCase :=
         if tb < 16 * ta + 20000000 then return none
         else return some s!"32 deep: {ta / 1000} us; 128 deep: {tb / 1000} us" }
 
+/-- Two chains `n` deep from `TI *` and `UI *`, with `TI` and `UI` both
+`int`, the function `g`, and a `main` of `uses` conditionals between them:
+the composite of the two chains' first levels is `TI *` (the first's
+spelling), and must be the first's node, so that every level above shares
+it and the checker's memos of types find it (Codex review of #329: a new
+node there made checking one conditional 1.1 s at 24 deep). -/
+def flatBaseProgram (n uses : Nat) : String :=
+  "typedef int TI;\ntypedef int UI;\n" ++
+  String.join (["T", "U"].map fun c =>
+    s!"typedef {c}I *{c}0;\n" ++
+      String.join (((List.range n).map (· + 1)).map fun k =>
+        s!"typedef {c}{k - 1} (*{c}{k})({c}{k - 1});\n")) ++
+  s!"static T{n - 1} g(T{n - 1} x) \{ (void)x; return 0; }\n" ++
+  s!"int main(void) \{\n  T{n} pt = g; U{n} pu = g; int c = 1;\n" ++
+  String.join (List.replicate uses s!"  (void)(c ? pt : pu);\n") ++ "  return 0;\n}\n"
+
+/-- Two chains `n` deep and two function pointer types with `w` parameters
+of the two chains' last types, each, and `uses` generic selections between
+them: the comparisons of the two function types share one memo, so that
+each pair of nodes is compared once and not once per parameter (Codex
+review of #329: a fresh memo per parameter, O(w × n)). -/
+def wideProgram (n w uses : Nat) : String :=
+  let ps (c : String) := ", ".intercalate (List.replicate w s!"{c}{n}")
+  chains n ++ s!"typedef void (*TW)({ps "T"});\ntypedef void (*UW)({ps "U"});\n" ++
+  s!"void tw({ps "T"});\nvoid tw({ps "U"});\n" ++
+  "int main(void) {\n  TW x = tw; UW y = tw;\n" ++
+  String.join (List.replicate uses "  if (!_Generic(x, UW: 1, default: 0)) return 1;\n") ++
+  "  (void)y;\n  return 0;\n}\n"
+
+/-- The time of `prog small` and of `prog large`, four times as large,
+within `factor` (the quadratic times grow by 16). -/
+def scales (name : String) (prog : Nat → String) (small : Nat) (factor : Nat) : TestCase :=
+  { name, run := do
+      let (ta, ea) ← elabTime (prog small)
+      let (tb, eb) ← elabTime (prog (4 * small))
+      match ea, eb with
+      | some e, _ | _, some e => return some e
+      | none, none =>
+        if tb < factor * ta + 20000000 then return none
+        else return some s!"{small}: {ta / 1000} us; {4 * small}: {tb / 1000} us" }
+
+def reviewed : List TestCase :=
+  [onProg "a conditional between chains from typedefs of int * 64 deep"
+     (flatBaseProgram 64 1) exitsZero,
+   scales "conditionals between chains from typedefs of int *, in time linear in the depth"
+     (flatBaseProgram · 16) 32 16,
+   onProg "a generic selection between function types of 64 parameters of chains 64 deep"
+     (wideProgram 64 64 1) exitsZero,
+   scales "generic selections between function types of n parameters of chains n deep, in linear time"
+     (fun n => wideProgram n n 32) 64 8]
+
+/-! The entry points are the structural specifications, which the kernel
+reduces (the compiled code computes them through the memos, `@[csimp]`). -/
+
+example (s : Elab.State) : Elab.compositeType s (.int .int) (.int .int) = .int .int := rfl
+example (s : Elab.State) :
+    Elab.compositeType s (.pointer (.mk (.int .int) {} (some "TI")))
+      (.pointer (.mk (.int .int) {} (some "UI"))) = .pointer (.mk (.int .int) {} (some "TI")) := rfl
+example (s : Elab.State) : Elab.compatibleType s (.int .int) (.int .int) = true := rfl
+example : Emit.TypeNames.sameNoAlign (.int .int) (.int .int) = true := rfl
+example : CType.same (.int .int) (.int .int) = true := rfl
+
 def suites : List (String × List TestCase) :=
   [("separately declared typedef chains",
-    compatibleUses ++ compatibleRedeclarations ++ incompatible ++ comparisons ++ [linear])]
+    compatibleUses ++ compatibleRedeclarations ++ incompatible ++ comparisons ++ [linear] ++
+      reviewed)]
 
 end LeanCFrontendTests.SeparateChainTests
