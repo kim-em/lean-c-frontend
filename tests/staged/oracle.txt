@@ -48,6 +48,7 @@
 # #367 review: new tests (nested and late weak conditions, nullptr_t operands), branch fold-cond-367 binary at 370ad44d
 # lean-cfront at 87820b35: new tests of #363 and its review (block-scope extern of a hidden identifier, scoped types #369, aligned, static data identity)
 # #365: new tests, branch alloca-365 binary at d7194595
+# #365: 4 new entries re-recorded with the branch binary at 972aad29, whose header directory has a 16-digit hash (the d7194595 recording's was 15 digits, which moved the offsets after the frontend's headers by one)
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 65c8d7b6533e90406885723f346ce41f1f5c9797044d6806b2b8f06215b0b418
@@ -1199,8 +1200,8 @@ tests/interp/progs/aligned_lower.c eabefb20f7a3dc1bc38feac2116bd682f77fc284d25af
 tests/interp/progs/aligned_lower_access.c 2e20d401c4d70dca28ec37cc4cd6d2d34f8581202ddb4d56e886ee7420f1c3e0 host
 tests/interp/progs/aligned_lower_arrays.c b691bd80fe1dd3cb58c63974e4e6b6a5316ec877044e68ee28e6f4def36fa64b host
 tests/interp/progs/aligned_typedef_query.c 1a2078ccdd0d3a76eee689dfb40643744a292f60aaf8f4287167510820d158c4 host
-tests/interp/progs/alloca.c 46619d24dea12fc3ce56b23815dfca64c42b97febd94e43e1a1874e0588f4588 host
-tests/interp/progs/alloca_declared.c adf73f25b31b8fed8367d543e838f36d13daa002a95cdd690be3651d0d457832 host
+tests/interp/progs/alloca.c e1796722ece9289db26632ae0ef2aa66c7f74d56fa9005f9d417a8c5cf5cdff5 host
+tests/interp/progs/alloca_declared.c df72e499d40218294f10604b7a9d9149ecfcaa26b19c5a35de7b64fbfebd065c host
 tests/interp/progs/array_params.c 05516da76c1f82a00174d587f86d3fdc958bd214d02243f54808c1994af89652 host
 tests/interp/progs/atomic_bool_buffers.c 54b5c91d4401497838482909d98433b3bd030b81db0b3f1e654c6b9fa62e7a70 host
 tests/interp/progs/atomic_buffer_bytes.c 1ab3ff2ad72bfc1a29574e535534666ff92bba861d7f50d72522645ed5a8c15e host
@@ -1398,7 +1399,7 @@ tests/interp/progs/x87_nan.c c6f6fdaba1fb37a83de3e3be2c857f0253b3c9c5c3f9851e2df
 tests/interp/progs/x87_printf.c d93cc118fe0b258fe550ac69bc9b475472506ff8585cebdbc13fe980911bd060 host
 tests/interp/ub/add_overflow.c 86a807716788b4fe6a1f49e65737173b3c992a06b1bf0e7997bfc08463fde5d6 host
 tests/interp/ub/alloca_after_return.c 32955c844e6b9400eacf787ffb29f7a0f20fb4f8b84569bc6a22cd3bf50d34ec
-tests/interp/ub/alloca_free.c 1d1533d0622e9997d6033664a5e622661037389215a0d46696052c774e9a6635 host
+tests/interp/ub/alloca_free.c 4e0b71db6a43f013ec870fb2dc08dd2d65b43732c3c79dbdadb1ec16e31492d0 host
 tests/interp/ub/alloca_indeterminate.c 4913510fadd78b7bf17101ff49eb810b9b754b7541e86c1a029cd995db6a4c82
 tests/interp/ub/alloca_out_of_bounds.c 778a9ac4094bd997e44a210b3f16a5d2d0a33ffce6b5b599ac9c5bbe88333f74
 tests/interp/ub/alloca_zero_access.c 9ea48491d8ebe7fd9e0d83ad514b7504a5180febedd137d4b7ac77f1701bf922
@@ -1722,7 +1723,7 @@ tests/parse/ok/regressions.c 0e1092dbf4ee9e494e751d3ec99d29e86741bc769716e85be3d
 tests/parse/ok/statements.c dc61ce67303b31e3a64a73eaa9c8226331fd3a2274596b70e406aa58d2823d3d
 tests/parse/ok/typedefs.c 9a55cab2be717a5734351e80a4263f82effd21d6a3024e8f0a9383d7636d6ede
 tests/profile/fail/alloca-declared.c 91a0af181201de0da010c77739a2add70c712eb79ca0c9501bd895145050e32b
-tests/profile/fail/alloca-header.c c3bc70cd8e1cd1a10e119d3ecd54556a1934556580ea17145d2b146c266a07a9 host
+tests/profile/fail/alloca-header.c 48322d61f0ebc71599d48147a214e8220802d539a3601098a0661d919c33f403 host
 tests/profile/fail/alloca-with-align.c dfc6c756e046d9c8ff4e341cf88cd1bd90ca356db6d709ac101697cc7c066208
 tests/profile/fail/alloca.c def8196ef65b088cda5d17a298a54c438a4e9656a33ee9096d868d5cb218acd9
 tests/profile/fail/asm-label-block-extern.c 75bd3b11e6f18e46a3f7fef5bf11a7d5ae54cf9ee5d07eb3cb91e2b97e447eb3
