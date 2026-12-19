@@ -1665,22 +1665,24 @@ def leafAt (s : State) (t : QualType) (path : Array (Nat × Nat)) : Option (Qual
 /-- The error by which `staticFoldWritten` gives way to `staticValuesAt`. -/
 def foldWrittenFallback : String := "internal.fold-written"
 
-/-- The initialiser as written `w` of an object with static storage (of
-type `t`, a bit-field of the layout `bf?`) none of whose items is
-overridden, with its scalars folded, in list order: as `staticValuesAt`
-folds them (in layout order, which is list order for an initialiser
-whose items are in order, `InitMarks.ordered`). -/
-partial def staticFoldWritten (s : State) (t : QualType) (bf? : Option Ast.BitFieldLayout) :
-    TypedSource.Init → StaticM TypedSource.Init
-  | .expr e k => staticScalarInit s t bf? e k
-  | .list items l sp => return .list (← items.mapM fun it@(.mk ds p x o) =>
+/-- The scalars of the initialiser as written `w` of an object with
+static storage (of type `t`, a bit-field of the layout `bf?`) none of whose
+items is overridden, folded (`TypedSource.Init.scalar`, by key, from `k0`,
+into `vals`), in list order: as `staticValuesAt` folds them (in layout
+order, which is list order for an initialiser whose items are in order,
+`InitMarks.ordered`). Only read, `w` is then given the values
+(`withValues`) in place. -/
+partial def staticFoldWritten (s : State) (k0 : Nat) (t : QualType) (bf? : Option Ast.BitFieldLayout)
+    (vals : Array TypedSource.Init) : TypedSource.Init → StaticM (Array TypedSource.Init)
+  | .expr e k => return vals.set! (k - k0) (← staticScalarInit s t bf? e k)
+  | .list items _ _ => items.foldlM (init := vals) fun vals (.mk _ p x _) =>
       match leafAt s t p with
-      | some (st, bf) => return .mk ds p (← staticFoldWritten s st bf x) o
-      | none => return it) l sp
-  | .compound ty l sp i => return .compound ty l sp (← staticFoldWritten s t bf? i)
+      | some (st, bf) => staticFoldWritten s k0 st bf vals x
+      | none => return vals
+  | .compound _ _ _ i => staticFoldWritten s k0 t bf? vals i
   -- (A GNU range's value read from a temporary, or steps: not these.)
   | .rangeValue .. | .steps _ => throw (default, foldWrittenFallback, "")
-  | i => return i
+  | _ => return vals
 
 /-- The initialiser as written `w` of an object with static storage, from
 its resolved tree `t` (`markWritten`), with the scalars given the values
@@ -1700,12 +1702,17 @@ def staticWritten (s : State) (m : InitMarks) (ty : QualType) (t : ITree) (w : T
     -- order or there are none.)
     if !m.overrides then
       let saved ← get
-      try
-        let w' ← staticFoldWritten s ty none w
-        let (overflows, free) ← get
-        if m.ordered || (overflows.size == saved.1.size && free == saved.2) then return w'
-        set saved
-      catch e => if m.ordered && e.2.1 != foldWrittenFallback then throw e
+      let vals? ← try
+          let vals ← staticFoldWritten s m.k0 ty none (Array.replicate (m.k1 - m.k0) .none) w
+          let (overflows, free) ← get
+          if m.ordered || (overflows.size == saved.1.size && free == saved.2) then pure (some vals)
+          else
+            set saved
+            pure none
+        catch e =>
+          if m.ordered && e.2.1 != foldWrittenFallback then throw e
+          pure none
+      if let some vals := vals? then return withValues m.k0 vals w
     let vals ← staticValuesAt s m.k0 ty none (Array.replicate (m.k1 - m.k0) .none) t
     return markWritten m t (withValues m.k0 vals w)
 
