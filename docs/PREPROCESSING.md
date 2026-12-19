@@ -717,6 +717,13 @@ declare, instead.
   preprocessors. `__has_builtin`, `__has_extension` and `__has_feature`
   describe the frontend on every host and with both preprocessors
   (*Feature queries*, below).
+- GCC 15 accepts a universal character name of the basic character set
+  (`\u0041`) before C23, with only a `-Wpedantic` warning (C23 allows it),
+  in string literals and `#line` file names; GCC 11 and 14 reject it in
+  every dialect (C11 6.4.3p2). The built-in preprocessor follows GCC 14,
+  the frontend's reference, so with GCC 15 `#line 10 "a\u0041.c"`
+  (`tests/elab/fail/cpp-line-bad-ucn.c`) is an error (`cpp.line`) only
+  with `--cpp=internal`.
 - With `-std=c2x`, GCC 11, GCC 13 and Clang 15 set `__STDC_VERSION__` to
   `202000L`, and they do not accept `-std=c23`. The external
   preprocessor redefines it to `202311L` (see *Standard macros*), and the
@@ -1587,7 +1594,19 @@ uses only where `__GNUC__`, which this frontend gives as 4, is too old),
 so every translation unit that includes them differs; SQLite tests
 `__has_attribute(fallthrough)`, so GCC's text has
 `__attribute__((fallthrough));` where the built-in preprocessor's has an
-empty statement. The test covers:
+empty statement. glibc 2.43 declares `perror` with `__COLD`, which is
+`__attribute__ ((__cold__))` from GCC 4.3 on or if
+`__has_attribute (__cold__)` (the frontend gives GCC 4.2.1), so with it
+the translation units that include `<stdio.h>` differ for that reason
+too. A difference that
+depends on the version of the external GCC, where the built-in
+preprocessor keeps the behaviour of GCC 14 (the frontend's reference), is
+listed in `VERSION_DEPENDENT` in `tests/cpp/agree.sh`, with the first GCC
+version that shows it, the error the built-in preprocessor gives and the
+reason (*Known differences between hosts*); with such a GCC, its
+translation unit must differ exactly so in 1 and 5 below (the external
+preprocessor accepts it, and the built-in one gives that error), and the
+test lists it. The test covers:
 
 1. every `.c` file under `tests/`, in its dialect (`-std=` on its first
    line, `gnu17` otherwise), also elaborating both texts (`--elaborate`):
