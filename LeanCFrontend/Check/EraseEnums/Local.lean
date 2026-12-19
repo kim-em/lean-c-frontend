@@ -694,7 +694,7 @@ theorem VaArgPackOK.eraseEnums {ft : FunType} {n : Nat} {pack : Expr} (h : VaArg
   refine ⟨h1, h2, h3, h4, by simpa using h5, by simpa using h6, by simpa using h7, ?_⟩
   rcases pack with ⟨nd, T, c, l⟩
   cases nd
-  case builtin b args name fe => cases b <;> simpa using h8
+  case builtin b args name fe => cases b <;> simp_all
   all_goals exact h8.elim
 
 theorem libatomicType_eraseEnums {sizeT : IntKind} {name : String} {ft : FunType}
@@ -990,7 +990,7 @@ theorem BuiltinOK.eraseEnums {b : Builtin} {args : Array Expr} {name : String} {
       refine ⟨?_, ?_, by simp [g5]⟩
       · cases qt
         case enum id => exact g3.2.elim
-        all_goals simpa using g3
+        all_goals first | (simp at g3; done) | simpa using g3
       · split at g4
         · obtain ⟨g6, g7, g8, g9⟩ := g4
           simp only [CType.eraseEnums_pointer, QualType.eraseEnums_mk] at g9 ⊢
