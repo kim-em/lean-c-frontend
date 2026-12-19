@@ -1464,6 +1464,8 @@ def wMember (m : Member) : EncM Unit := do
   -- Optional, omitted when absent (#117).
   if let some n := m.alignas then key "alignas"; wNat n
   if let some n := m.gnuAligned then key "gnuAligned"; wNat n
+  -- Optional, omitted when absent.
+  if let some r := m.declRange then key "declRange"; wRange r
   close
 
 def wComposite (c : Composite) : EncM Unit := do
@@ -2438,13 +2440,14 @@ where
 
 def decMember (j : Json) : DecM Member := do
   let fs ← fieldsOpt j "a member" #["name", "type", "offset", "bitField", "align"]
-    #["alignas", "gnuAligned"]
+    #["alignas", "gnuAligned", "declRange"]
   let m : Member :=
     { name := ← fld fs "name" (decOpt decStr), type := ← fld fs "type" decTypeRef,
       offset := ← fld fs "offset" decNat, bitField := ← fld fs "bitField" (decOpt decBitField),
       align := ← fld fs "align" decNat,
       alignas := ← fldD fs "alignas" none decExplicitAlign,
-      gnuAligned := ← fldD fs "gnuAligned" none decExplicitAlign }
+      gnuAligned := ← fldD fs "gnuAligned" none decExplicitAlign,
+      declRange := ← fldD fs "declRange" none (some <$> decRange ·) }
   -- C11 6.7.5p2: no alignment specifier on a bit-field. A member is placed
   -- at least as aligned as its specifiers ask, packed or not (#117).
   if m.bitField.isSome && m.alignas.isSome then fail "a bit-field has an alignment specifier (alignas)"

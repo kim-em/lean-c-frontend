@@ -825,6 +825,26 @@ requirement `hardwarefloat`).
   and changes of meaning, is now made in place in version 1, and is
   listed here with the commit it starts at. Regenerate JSON documents
   with the commit you pin (docs/AST.md, *Versioning*).
+- **Members have the range of their declaration** (decision 36; a new
+  member in place in version 1, from the commit that adds it;
+  docs/AST.md, *The composite table*). `Member.declRange : Option
+  SrcRange` (in JSON, the optional `"declRange":[P,P]` of a member, after
+  `gnuAligned`; absent means none) is the member declaration it comes
+  from, from its first specifier to its `;`: the members of one
+  declaration share it (`int a, b;`), and an anonymous structure or union
+  member has its own. A structure, union or enum defined inside a member's
+  declaration (`struct outer { struct inner *p; struct inner { int a; }
+  in; };`) has its `defRange` inside that member's range, so that a
+  nested definition can be placed in the member list of the composite
+  around it; a declaration that declares no member (`struct inner { int a;
+  };` alone, which declares nothing) has no range. Typing sets it, from the
+  tokens it has (`Elab.DeclSource`; none without them, as `scopeStart`, and in the structures the frontend
+  declares itself, such as `__va_list_tag`);
+  the typed source tree's composites are the AST's, so it is in
+  `--emit=typed-json` too. Every program with a structure or union now
+  has these members in its JSON; nothing else changes, and no diagnostic.
+  No `WellTyped` or checker change (ranges are unconstrained);
+  `Check.Member.same` compares it.
 - **Lowering ends `main` with `return 0`** (milestone 18; in place in
   typed source tree version 1, from the commit that makes it; docs/AST.md,
   *The typed source tree*, *Lowering*). The typed source tree no longer

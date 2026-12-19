@@ -817,6 +817,34 @@ def ast : List TestCase :=
           at_ "f" == some [(some (2, 12), none)] && at_ "k" == some [(some (5, 18), none)] &&
           at_ "h" == some [(none, none)] && at_ "h2" == some [(none, none)] &&
           encodeDecode q == some q),
+   check "each member has the range of its declaration, which round-trips"
+     (let src := "struct outer { struct inner *p; struct inner { int a; } in; };\n" ++
+        "struct m { int a, b; union { int u; float f; }; __extension__ struct { int x; } ; };\n"
+      match elaborate (Env.x86_64LinuxGlibc #[]) src "t.c" with
+      | .error _ => false
+      | .ok e =>
+        let q := e.program
+        let lc (p : SrcPos) := (p.line, p.col)
+        let ranges (t : String) := (q.composites.find? (·.tag == some t)).map fun c =>
+          c.members.toList.map fun m => (m.name, m.declRange.map fun r => (lc r.start, lc r.stop))
+        let within (r s : SrcRange) := s.start.offset ≤ r.start.offset && r.stop.offset ≤ s.stop.offset
+        let outer := (q.composites.find? (·.tag == some "outer")).map (·.members)
+        let inner := (q.composites.find? (·.tag == some "inner")).bind (·.defRange)
+        -- Both members of `outer`; `inner`, defined in the second, is
+        -- inside that member's range only.
+        ranges "outer" == some [(some "p", some ((1, 16), (1, 31))), (some "in", some ((1, 33), (1, 59)))] &&
+          (match outer, inner with
+           | some #[p, i], some d =>
+             d.start == (i.declRange.map (·.start)).getD d.stop &&
+               (i.declRange.map (within d)) == some true && (p.declRange.map (within d)) == some false
+           | _, _ => false) &&
+          -- One range for `int a, b;`; the anonymous members have theirs
+          -- (the second without its `__extension__`).
+          ranges "m" == some [(some "a", some ((2, 12), (2, 20))), (some "b", some ((2, 12), (2, 20))),
+                              (none, some ((2, 22), (2, 47))), (none, some ((2, 63), (2, 81)))] &&
+          ((JsonCodec.encodeString q).splitOn "\"declRange\"").length == 11 && encodeDecode q == some q),
+   check "a member has no range when typing has no tokens"
+     ((elabC "struct s { int a; };").composites.all fun c => c.members.all (·.declRange.isNone)),
    check "typing gives the scopes from the tokens it is given, and none without them (#305)"
      (let src := "int a[1];\nint f(void) { static int s; return s + a[0]; }\n"
       let (toks, _) := Syntax.lex Dialect.default "t.c" src

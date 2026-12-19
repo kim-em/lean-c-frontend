@@ -474,6 +474,15 @@ structure Member where
   not one (`Quals.align`). The analogue for members of `DeclLoc.gnuAligned`
   (#117). -/
   gnuAligned : Option Nat := none
+  /-- The member declaration (struct-declaration, C11 6.7.2.1p1) it comes
+  from, from its first specifier to its `;`, whose position
+  (`declRange.stop`) is the `;`'s. The members that the declarators of one
+  declaration declare (`int a, b;`) share it; an anonymous structure or
+  union member has its own. None when typing had no tokens to place the
+  `;` (`Elab.DeclSource`), as `DeclLoc.scopeStart`. A structure or union
+  defined inside the declaration (`struct inner { int a; } in;`) has its
+  `Composite.defRange` inside this range. -/
+  declRange : Option SrcRange := none
   deriving Repr, Inhabited, BEq
 
 /-- An entry of the composite table. -/
