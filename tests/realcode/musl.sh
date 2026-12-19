@@ -146,7 +146,14 @@ M="$src/musl-1.2.5"
 . "$HERE/musl-setup.sh"
 gen="$work/musl-gen"
 musl_gen "$M" "$gen" || { echo "FAIL musl: the generated headers"; exit 1; }
-musl_flags "$gen"; flags=("${musl_flags[@]}")
+# The generated headers' -I paths relative to M, where every run of the
+# frontend and of GCC with these flags starts: an absolute path names the
+# temporary directory in the line markers of the preprocessed text, and the
+# staged oracle's hashes (`staged_hash`, which replaces the path but cannot
+# undo the offsets after it) would depend on the length of TMPDIR (#337).
+rgen=$(realpath --relative-to="$M" "$gen") && [ -d "$M/$rgen/obj/include" ] ||
+  { echo "FAIL musl: no path to the generated headers from $M"; exit 1; }
+musl_flags "$rgen"; flags=("${musl_flags[@]}")
 export UNIT_GCC_FLAGS="-ffreestanding -nostdinc -fno-stack-protector -frounding-math -fexcess-precision=standard -fno-strict-aliasing"
 export UNIT_KEEP_DIRS=1
 
