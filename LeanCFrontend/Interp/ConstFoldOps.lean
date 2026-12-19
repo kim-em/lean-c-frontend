@@ -547,7 +547,7 @@ theorem kind_beq_bool (k : IntKind) : (k == IntKind.bool) = decide (k = .bool) :
 
 theorem wrapTo_eq (t : Target) (k : IntKind) (v : Int) :
     wrapTo t k v = Check.convertInt t k v := by
-  simp only [wrapTo, Check.convertInt, kind_beq_bool]
+  simp only [wrapTo, Target.wrapInt, Check.convertInt, kind_beq_bool]
   by_cases hb : k = .bool
   · subst hb; by_cases hv : v = 0 <;> simp [hv]
   · simp only [hb, decide_false, Bool.false_eq_true, ↓reduceIte, two_pow_cast]

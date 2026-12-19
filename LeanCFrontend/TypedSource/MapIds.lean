@@ -142,16 +142,9 @@ partial def node (m : IdMap) : ExprNode → ExprNode
 partial def atomic (m : IdMap) (a : AtomicLowering) : AtomicLowering :=
   a.map m.expr (fun f => { f with declared := m.fun f.declared, called := m.fun f.called }) m.rmwOp m.localDecl
 
-partial def init (m : IdMap) : Init → Init
-  | .none => .none
-  | .empty k => .empty k
-  | .expr e k => .expr (m.expr e) k
-  | .rangeValue t e k => .rangeValue (m.localDecl t) (m.expr e) k
-  | .steps ss => .steps (ss.map m.step)
-  | .string us k => .string us k
-  | .array es => .array (es.map fun (.mk lo hi x) => .mk lo hi (m.init x))
-  | .struct ms => .struct (ms.map m.init)
-  | .union i x => .union i (m.init x)
+-- (A folded value, an AST expression, is kept as typing folded it, as the
+-- objects' `Ast.GlobalVar`s are.)
+partial def init (m : IdMap) (i : Init) : Init := i.map m.expr m.step (d := m.localDecl) (q := m.qt)
 
 partial def step (m : IdMap) : InitStep → InitStep
   | .store p v => .store (m.path p) (m.expr v)
@@ -189,17 +182,7 @@ partial def stmt (m : IdMap) : Stmt → Stmt
   | .pragma d => .pragma d
 end
 
-partial def staticInit (m : IdMap) : StaticInit → StaticInit
-  | .zero => .zero
-  -- (The value, an AST expression, is kept as typing folded it, as the
-  -- objects' `Ast.GlobalVar`s are.)
-  | .scalar e v p => .scalar (m.expr e) v p
-  | .string us => .string us
-  | .array es => .array (es.map fun (lo, hi, x) => (lo, hi, m.staticInit x))
-  | .struct ms => .struct (ms.map m.staticInit)
-  | .union i x => .union i (m.staticInit x)
-
-def staticObjInit (m : IdMap) (oi : StaticObjInit) : StaticObjInit := { oi with init := m.staticInit oi.init }
+def staticObjInit (m : IdMap) (oi : StaticObjInit) : StaticObjInit := { oi with init := m.init oi.init }
 
 def functionDecl (m : IdMap) (f : FunctionDecl) : FunctionDecl :=
   { f with type := m.fun f.type,

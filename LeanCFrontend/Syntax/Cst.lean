@@ -101,7 +101,8 @@ inductive Expr where
   | arrow (loc : Loc) (ptr : Expr) (field : String)
   | postInc (loc : Loc) (e : Expr)
   | postDec (loc : Loc) (e : Expr)
-  | compoundLit (loc : Loc) (ty : TypeName) (init : Array InitItem)
+  /-- `braces`: the location of the braced list. -/
+  | compoundLit (loc : Loc) (ty : TypeName) (init : Array InitItem) (braces : Loc)
   | unary (loc : Loc) (op : UnaryOp) (e : Expr)
   | sizeofExpr (loc : Loc) (e : Expr)
   | sizeofType (loc : Loc) (ty : TypeName)
@@ -388,7 +389,7 @@ def Loc.upTo (a b : Loc) : Loc := { a with last := b.last }
 def Expr.loc : Expr → Loc
   | .ident l _ | .int l _ | .float l _ | .char l _ | .string l _ | .bool l _ | .nullptr l
   | .generic l _ _ | .stmtExpr l _ | .index l _ _ | .call l _ _ | .member l _ _ | .arrow l _ _
-  | .postInc l _ | .postDec l _ | .compoundLit l _ _ | .unary l _ _ | .sizeofExpr l _
+  | .postInc l _ | .postDec l _ | .compoundLit l .. | .unary l _ _ | .sizeofExpr l _
   | .sizeofType l _ | .alignofType l _ _ | .alignofExpr l _ | .cast l _ _ | .binary l _ _ _
   | .cond l _ _ _ | .assign l _ _ _ | .comma l _ _ | .vaArg l _ _ | .offsetof l _ _
   | .typesCompatible l _ _ | .extension l _ | .realImag l _ _ | .labelAddr l _ | .paren l _ => l

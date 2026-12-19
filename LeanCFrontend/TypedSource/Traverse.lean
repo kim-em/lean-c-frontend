@@ -97,19 +97,16 @@ def InitStep.namesLocalL (P : String → Bool) : List InitStep → Bool
   | .store _ v :: ss => Expr.namesLocal P v || InitStep.namesLocalL P ss
   | _ :: ss => InitStep.namesLocalL P ss
 def Init.namesLocal (P : String → Bool) : Init → Bool
-  | .none | .empty _ | .string .. => false
-  | .expr e _ => Expr.namesLocal P e
+  | .none | .empty .. | .string .. => false
+  | .expr e _ | .scalar e _ _ _ => Expr.namesLocal P e
   | .rangeValue t e _ => P t.name || Expr.namesLocal P e
   | .steps ⟨ss⟩ => InitStep.namesLocalL P ss
-  | .array ⟨es⟩ => InitEntry.namesLocalL P es
-  | .struct ⟨ms⟩ => Init.namesLocalL P ms
-  | .union _ x => Init.namesLocal P x
-def InitEntry.namesLocalL (P : String → Bool) : List InitEntry → Bool
+  | .list ⟨items⟩ _ _ => InitItem.namesLocalL P items
+  | .compound _ _ _ i => Init.namesLocal P i
+/-- (The items lowering lowers: not those later ones override.) -/
+def InitItem.namesLocalL (P : String → Bool) : List InitItem → Bool
   | [] => false
-  | .mk _ _ x :: es => Init.namesLocal P x || InitEntry.namesLocalL P es
-def Init.namesLocalL (P : String → Bool) : List Init → Bool
-  | [] => false
-  | x :: xs => Init.namesLocal P x || Init.namesLocalL P xs
+  | .mk _ _ x o :: is => (o == .live && Init.namesLocal P x) || InitItem.namesLocalL P is
 def Stmt.namesLocal (P : String → Bool) : Stmt → Bool
   | .expr e => Expr.namesLocal P e
   | .init _ ⟨steps⟩ => InitStep.namesLocalL P steps
@@ -216,19 +213,16 @@ def InitStep.namesGlobalL (P : String → Bool) : List InitStep → Bool
   | .store _ v :: ss => Expr.namesGlobal P v || InitStep.namesGlobalL P ss
   | _ :: ss => InitStep.namesGlobalL P ss
 def Init.namesGlobal (P : String → Bool) : Init → Bool
-  | .none | .empty _ | .string .. => false
-  | .expr e _ => Expr.namesGlobal P e
+  | .none | .empty .. | .string .. => false
+  | .expr e _ | .scalar e _ _ _ => Expr.namesGlobal P e
   | .rangeValue t e _ => Expr.namesGlobal P e
   | .steps ⟨ss⟩ => InitStep.namesGlobalL P ss
-  | .array ⟨es⟩ => InitEntry.namesGlobalL P es
-  | .struct ⟨ms⟩ => Init.namesGlobalL P ms
-  | .union _ x => Init.namesGlobal P x
-def InitEntry.namesGlobalL (P : String → Bool) : List InitEntry → Bool
+  | .list ⟨items⟩ _ _ => InitItem.namesGlobalL P items
+  | .compound _ _ _ i => Init.namesGlobal P i
+/-- (The items lowering lowers: not those later ones override.) -/
+def InitItem.namesGlobalL (P : String → Bool) : List InitItem → Bool
   | [] => false
-  | .mk _ _ x :: es => Init.namesGlobal P x || InitEntry.namesGlobalL P es
-def Init.namesGlobalL (P : String → Bool) : List Init → Bool
-  | [] => false
-  | x :: xs => Init.namesGlobal P x || Init.namesGlobalL P xs
+  | .mk _ _ x o :: is => (o == .live && Init.namesGlobal P x) || InitItem.namesGlobalL P is
 def Stmt.namesGlobal (P : String → Bool) : Stmt → Bool
   | .expr e => Expr.namesGlobal P e
   | .init _ ⟨steps⟩ => InitStep.namesGlobalL P steps
@@ -299,15 +293,15 @@ evaluated. `foldSrcE` is the source traversal. -/
   | .store _ v => foldE f g acc v
   | _ => acc
 
-/-- The values of an initialiser, each once (a range's for all of its
-elements). -/
+/-- The values of an initialiser that lowering lowers, each once (a
+range's for all of its elements): not those of the items later ones
+override, nor its designators. -/
 @[specialize] partial def foldInit {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) : Init → σ
-  | .expr e _ | .rangeValue _ e _ => foldE f g acc e
+  | .expr e _ | .scalar e _ _ _ | .rangeValue _ e _ => foldE f g acc e
   | .steps ss => ss.foldl (fun acc st => match st with | .store _ v => foldE f g acc v | _ => acc) acc
-  | .array es => es.foldl (fun acc x => foldInit f g acc x.init) acc
-  | .struct ms => ms.foldl (foldInit f g) acc
-  | .union _ x => foldInit f g acc x
-  | .none | .empty _ | .string .. => acc
+  | .list items _ _ => items.foldl (fun acc it => if it.leftOut then acc else foldInit f g acc it.init) acc
+  | .compound _ _ _ i => foldInit f g acc i
+  | .none | .empty .. | .string .. => acc
 
 @[specialize] partial def foldS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (s : Stmt) : σ :=
   let acc := g acc s
@@ -388,13 +382,19 @@ partial def foldSrcI {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → �
   | .store _ v => foldSrcE f g acc v
   | _ => acc
 
+/-- (Every item, those later ones override included, and its designators'
+expressions, before its initialiser.) -/
 partial def foldSrcInit {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) : Init → σ
-  | .expr e _ | .rangeValue _ e _ => foldSrcE f g acc e
+  | .expr e _ | .scalar e _ _ _ | .rangeValue _ e _ => foldSrcE f g acc e
   | .steps ss => ss.foldl (foldSrcI f g) acc
-  | .array es => es.foldl (fun acc x => foldSrcInit f g acc x.init) acc
-  | .struct ms => ms.foldl (foldSrcInit f g) acc
-  | .union _ x => foldSrcInit f g acc x
-  | .none | .empty _ | .string .. => acc
+  | .compound _ _ _ i => foldSrcInit f g acc i
+  | .list items _ _ => items.foldl (init := acc) fun acc it =>
+    let acc := it.designators.foldl (init := acc) fun acc d => match d with
+      | .member .. => acc
+      | .index e _ => foldSrcE f g acc e
+      | .range lo hi _ _ => foldSrcE f g (foldSrcE f g acc lo) hi
+    foldSrcInit f g acc it.init
+  | .none | .empty .. | .string .. => acc
 
 partial def foldSrcS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (s : Stmt) : σ :=
   let acc := g acc s
@@ -526,14 +526,7 @@ partial def fillI (sp : Span) : InitStep → InitStep
   | .store p v => .store p (fillE sp v)
   | s => s
 
-partial def fillInit (sp : Span) : Init → Init
-  | .expr e k => .expr (fillE sp e) k
-  | .rangeValue t e k => .rangeValue t (fillE sp e) k
-  | .steps ss => .steps (ss.map (fillI sp))
-  | .array es => .array (es.map fun | .mk lo hi x => .mk lo hi (fillInit sp x))
-  | .struct ms => .struct (ms.map (fillInit sp))
-  | .union i x => .union i (fillInit sp x)
-  | i => i
+partial def fillInit (sp : Span) (i : Init) : Init := i.map (fillE sp) (fillI sp)
 
 partial def fillS (sp : Span) : Stmt → Stmt
   | .expr e => .expr (fillE sp e)

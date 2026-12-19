@@ -36,6 +36,7 @@ import LeanCFrontend.Ast.Expr
 import LeanCFrontend.Ast.Json
 import LeanCFrontend.Ast.HelperSites
 import LeanCFrontend.TypedSource.Basic
+import LeanCFrontend.TypedSource.Resolve
 import LeanCFrontend.TypedSource.LowerAtomic
 import LeanCFrontend.TypedSource.Locals
 import LeanCFrontend.TypedSource.ToAst

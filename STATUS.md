@@ -858,6 +858,41 @@ requirement `hardwarefloat`).
   has these members in its JSON; nothing else changes, and no diagnostic.
   No `WellTyped` or checker change (ranges are unconstrained);
   `Check.Member.same` compares it.
+- **Typed source tree: initialisers as written** (milestone 18; in place
+  in typed source tree version 1, from the commit that makes it;
+  docs/AST.md, *The typed source tree*, *Lowering*). The AST and its JSON
+  are unchanged. An initialiser of the tree, automatic (`compoundLit`,
+  `initObject`) and static (`StaticObjInit.init`, now a
+  `TypedSource.Init`) alike, is kept as written: a braced list is
+  `Init.list`, its items in order, each with its designators as written
+  (`member`, and `index` and `range` with their typed index expressions
+  and values), the subobject typing resolved it to (`path`), its
+  initialiser and what lowering makes of it (`InitItem.use`, an
+  `ItemUse`: `live`; `overridden`, when later items override all of it;
+  or `noop`, empty braces for a static object's flexible array member,
+  which initialise and override nothing); the items later ones override
+  are kept. Braces, a list's and empty ones, have their position and
+  span (`Init.list items loc span`, `Init.empty key loc span`). A GNU
+  compound literal as an object's initialiser (`T s = (T){ .x = 1 };`) is
+  `Init.compound` (the literal's type name as written, its position and
+  span, and its list). A static
+  scalar is `Init.scalar` (the expression, the folded value and the
+  pointer constant), unless overridden. Lowering resolves each
+  initialiser (`TypedSource/Resolve.lean`), lowering no expression a
+  later item overrides; a static one in one pass over its items when no
+  part of it is initialised twice (`Init.lowerDirect`); typing still
+  resolves it too and reports every diagnostic. Gone: the kinds `array`, `struct` and `union` of `Init`,
+  and the `StaticInit` of `StaticObjInit` (`StaticInit` is now lowering's
+  resolved form only, which `constexpr` folding also uses). In
+  `--emit=typed-json`: the initialiser kinds `scalar` (`e`, `value`,
+  `pointer` when present, `key`), `list` (`loc`, `span`, `items`, each
+  with `designators`, `path`, `init`, and `overridden` or `noop` only
+  when true) and `compound` (`type`, `loc`, `span`, `init`), `empty` has
+  `loc` and `span` after `key`, and a
+  `globalInits` entry's `init` is an initialiser object; the kinds
+  `array`, `struct`, `union` and `zero` are gone. A block-scope `static`
+  object without an initialiser has the initialiser `none` (it was
+  `zero`).
 - **Lowering ends `main` with `return 0`** (milestone 18; in place in
   typed source tree version 1, from the commit that makes it; docs/AST.md,
   *The typed source tree*, *Lowering*). The typed source tree no longer
@@ -1655,9 +1690,11 @@ requirement `hardwarefloat`).
   (`elaborateFile_eq`, `finishFile_lower`). `tests/staged/run.sh` checks
   the AST JSON, diagnostics and exit status on the corpus against hashes
   recorded from main before the split (tests/staged/oracle.txt).
-  Moved to lowering since: automatic initialisers, designated ones
-  included, are kept as written (`TypedSource.Init`, in `compoundLit` and
-  the statement `initObject`), and lowering makes their steps; variably
+  Moved to lowering since: initialisers, automatic and static, are kept
+  as written (`TypedSource.Init`, in `compoundLit`, the statement
+  `initObject` and `globalInits`: designators, braces and overridden
+  items included), and lowering resolves them and makes their steps and
+  static data; variably
   modified declarators are kept as written (a variable length array
   object as the statement `vlaObject`, whose size lowering computes, and
   the bounds of a type name with its expression, `vmTypeName`, which

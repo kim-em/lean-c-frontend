@@ -42,6 +42,8 @@ structure Renaming where
 
 mutual
 partial def expr (f : Renaming) : Expr → Expr
+  -- (A constant is kept as it is, not rebuilt.)
+  | e@(.mk (.intConst _) ..) | e@(.mk (.floatConst _) ..) => e
   | .mk n@(.var (.global s none)) ty cat loc =>
     match f.retarget s with
     | some v => .mk (.var v) ty .lvalue loc
@@ -132,8 +134,16 @@ def libFn (f : Renaming) (l : TypedSource.LibFn) : TypedSource.LibFn :=
   | .global s n => { l with fn := .global (f.sym s) n }
   | _ => l
 
+/-- The symbol of a pointer constant renamed (`Symbols.dataItem`). -/
+def ptrConst (f : Renaming) : TypedSource.PtrConst → TypedSource.PtrConst
+  | .addr s o => .addr (f.sym s) o
+  | .label fn l => .label (f.sym fn) l
+  | x => x
+
 mutual
 partial def expr (f : Renaming) : TypedSource.Expr → TypedSource.Expr
+  -- (A constant is kept as it is, not rebuilt.)
+  | e@(.mk (.intConst _) ..) | e@(.mk (.floatConst _) ..) => e
   | .mk n@(.var (.global s none)) ty cat loc sp =>
     match f.retarget s with
     | some v => .mk (.var v) ty .lvalue loc sp
@@ -211,14 +221,8 @@ partial def step (f : Renaming) : TypedSource.InitStep → TypedSource.InitStep
   | .store p v => .store p (expr f v)
   | s => s
 
-partial def initT (f : Renaming) : TypedSource.Init → TypedSource.Init
-  | .expr e k => .expr (expr f e) k
-  | .rangeValue t e k => .rangeValue t (expr f e) k
-  | .steps ss => .steps (ss.map (step f))
-  | .array es => .array (es.map fun | .mk lo hi x => .mk lo hi (initT f x))
-  | .struct ms => .struct (ms.map (initT f))
-  | .union i x => .union i (initT f x)
-  | i => i
+partial def initT (f : Renaming) (i : TypedSource.Init) : TypedSource.Init :=
+  i.map (expr f) (step f) (v := fun x p => (Symbols.expr f x, p.map (ptrConst f)))
 
 partial def stmt (f : Renaming) : TypedSource.Stmt → TypedSource.Stmt
   | .expr e => .expr (expr f e)
@@ -243,22 +247,6 @@ partial def stmt (f : Renaming) : TypedSource.Stmt → TypedSource.Stmt
   | .asm a outs ins => .asm a (outs.map (expr f)) (ins.map (expr f))
   | s => s
 end
-
-/-- The symbol of a pointer constant renamed (`Symbols.dataItem`). -/
-def ptrConst (f : Renaming) : TypedSource.PtrConst → TypedSource.PtrConst
-  | .addr s o => .addr (f.sym s) o
-  | .label fn l => .label (f.sym fn) l
-  | x => x
-
-/-- `Symbols.staticInit`, on a typed initialiser: the expression as
-written, its value, and the pointer constant stored, as `Symbols.dataItem`
-renames the object's bytes. -/
-partial def staticInit (f : Renaming) : TypedSource.StaticInit → TypedSource.StaticInit
-  | .scalar e v p => .scalar (expr f e) (Symbols.expr f v) (p.map (ptrConst f))
-  | .array es => .array (es.map fun (lo, hi, x) => (lo, hi, staticInit f x))
-  | .struct ms => .struct (ms.map (staticInit f))
-  | .union i x => .union i (staticInit f x)
-  | x => x
 
 end Typed
 
@@ -290,7 +278,7 @@ The body of an inline definition (`inlineOnly`) does not count, as GCC (at
 `-O0`) does not output it, unless it is `always_inline` and referenced from
 code that counts: GCC inlines a call of it even at `-O0`. -/
 def referencedKeys (inits : Std.HashMap Nat TypedSource.StaticObjInit)
-    (functions : Array TypedSource.FunctionDecl) : Std.HashSet String := Id.run do
+    (functions : Array TypedSource.FunctionDecl) (free : Std.HashSet Nat := {}) : Std.HashSet String := Id.run do
   let onExpr (acc : Std.HashSet String) (e : Expr) : Std.HashSet String :=
     match e.node with
     | .var (.global s _) => if s.startsWith "\x00" then acc.insert s else acc
@@ -307,7 +295,7 @@ def referencedKeys (inits : Std.HashMap Nat TypedSource.StaticObjInit)
     | .conv .toBool .., _ => acc
     | _, some (.addr s _) => if s.startsWith "\x00" then acc.insert s else acc
     | _, _ => acc
-  let mut acc := inits.fold (fun acc _ oi => oi.init.foldScalars si acc) {}
+  let mut acc := inits.fold (fun acc i oi => if free.contains i then acc else oi.init.foldScalars si acc) {}
   -- The inline definitions not counted (yet), by index.
   let mut pending : Array Nat := #[]
   for h : i in [0:functions.size] do
@@ -402,7 +390,16 @@ def resolveSymbols : ElabM Unit := do
   let mut globals := globals
   let mut functions := functions
   -- The C names the program refers to, by key.
-  let refs := referencedKeys (← get).typedInits functions
+  -- The objects whose initialisers name no symbol (`symbolFreeInits`),
+  -- which renaming leaves as they are.
+  let freeKeys := (← get).symbolFreeInits
+  let inits0 := (← get).typedInits
+  let free := if freeKeys.isEmpty then {} else
+    inits0.fold (init := ({} : Std.HashSet Nat)) fun acc i oi =>
+      match oi.init.firstKey? with
+      | some k => if freeKeys.contains k then acc.insert i else acc
+      | Option.none => acc
+  let refs := referencedKeys (← get).typedInits functions free
   -- Non-owner entity (by key) ↦ its owner's index and type.
   let mut ownerOf : Std.HashMap String (Nat × String) := {}
   let mut dropG : Std.HashSet Nat := {}
@@ -507,13 +504,14 @@ def resolveSymbols : ElabM Unit := do
   -- An object whose initialiser takes the address of a label (a
   -- block-scope static of the function, `&&L` naming it by its key)
   -- records the C name of that definition (`GlobalVar.labelOwner`).
-  let labelOwnerOf (oi : TypedSource.StaticObjInit) : Option String := do
+  let labelOwnerOf (i : Nat) (oi : TypedSource.StaticObjInit) : Option String := do
+    guard (!free.contains i)
     let k ← (oi.init.labelFunctions #[])[0]?
     let i ← (k.drop 2).toNat?
     if k.startsWith "\x00f" then (functions[i]?.map (·.name)) else none
   let inits0 := (← get).typedInits
   globals := globals.mapIdx fun i g =>
-    { g with labelOwner := ((inits0[i]?).bind labelOwnerOf).orElse fun _ => g.labelOwner }
+    { g with labelOwner := ((inits0[i]?).bind (labelOwnerOf i)).orElse fun _ => g.labelOwner }
   functions := functions.map fun fd =>
     { fd with body := fd.body.map fun b =>
         { b with body := Symbols.Typed.stmt f b.body,
@@ -528,7 +526,7 @@ def resolveSymbols : ElabM Unit := do
   let mut sharedFunctions := #[]
   -- The typed initialisers follow their objects.
   let typedInits := inits0.fold (init := ({} : Std.HashMap Nat TypedSource.StaticObjInit))
-    fun m i oi => m.insert i { oi with init := Symbols.Typed.staticInit f oi.init }
+    fun m i oi => m.insert i (if free.contains i then oi else { oi with init := Symbols.Typed.initT f oi.init })
   let mut sharedTypedInits : Std.HashMap Nat TypedSource.StaticObjInit := {}
   let mut keptTypedInits := typedInits
   if !dropG.isEmpty then

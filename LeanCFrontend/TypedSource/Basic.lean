@@ -107,6 +107,29 @@ structure LocalDecl where
 /-- The name of the object a declaration declares. -/
 def LocalDecl.name (d : LocalDecl) : String := d.var.name
 
+/-- The value of a pointer constant (C11 6.6p9): what an object's bytes
+hold for it (`Ast.DataItem`). -/
+inductive PtrConst where
+  /-- An integer value (0 for a null pointer). -/
+  | int (v : Int)
+  /-- The address of `symbol` plus `offset` bytes. -/
+  | addr (symbol : String) (offset : Int)
+  /-- The address of label `label` of the function whose symbol (or key,
+  `linkKey`) is `fn` (`ExprNode.labelAddr`). -/
+  | label (fn label : String)
+  deriving Repr, Inhabited, BEq
+
+/-- What lowering makes of an item of a braced list (`InitItem.use`): it
+lowers it (`live`), or leaves it out, as later items override every part
+of it (`overridden`, C11 6.7.9p19), or as it initialises nothing and
+overrides nothing (`noop`: empty braces for a flexible array member of
+an object with static storage, which GCC ignores). -/
+inductive ItemUse where
+  | live
+  | overridden
+  | noop
+  deriving Repr, BEq, DecidableEq, Inhabited
+
 mutual
 
 /-- A typed expression: its node, type, value category and position (as
@@ -357,49 +380,83 @@ inductive ExprNode where
   | atomicFence (order : MemOrder)
   | atomicSignalFence (order : MemOrder)
   deriving Repr, BEq
-/-- The initialiser of an automatic object as written (C11 6.7.9), its
-designators and brace elision resolved, as for a static one
-(`StaticInit`): the tree follows the object's type. Each explicit
-initialiser has its position in the initialiser list (`key`, increasing in
-list order), from which lowering orders the steps (`docs/AST.md`,
-*Initialisers*). -/
+/-- A designator as written (C11 6.7.9p6–7; a GNU range, GCC manual,
+*Designated Inits*), in an initialiser list's item (`InitItem`). -/
+inductive Designator where
+  /-- `.name`, at `loc`. -/
+  | member (name : String) (loc : SrcPos)
+  /-- `[e]`: the constant expression, typed, and its value. -/
+  | index (e : Expr) (value : Nat)
+  /-- `[lo ... hi]`: the constant expressions, typed, and their values. -/
+  | range (lo hi : Expr) (loValue hiValue : Nat)
+  deriving Repr, BEq
+
+/-- An initialiser as written (C11 6.7.9), of an automatic object, a
+compound literal or an object with static storage: its braced lists with
+their items in order, each with its designators and the subobject typing
+resolved it to, the items that later ones override included (6.7.9p19).
+Each explicit initialiser has its position in the initialiser list (`key`,
+increasing in list order), from which lowering orders the steps
+(`docs/AST.md`, *Initialisers*). Lowering resolves it (`TypedSource.Resolve`):
+it applies the items in order, a later one replacing what an earlier one
+gave the same subobject, and so never evaluates an overridden one. -/
 inductive Init where
-  /-- Not explicitly initialised: zero. -/
+  /-- No initialiser: zero (a block-scope `static` object without one). -/
   | none
-  /-- Empty braces (C23 6.7.10p11): zero, at their place in the list. -/
-  | empty (key : Nat)
+  /-- Empty braces (C23 6.7.10p11): zero, at their place in the list; the
+  position and span of the braces. -/
+  | empty (key : Nat) (loc : SrcPos) (span : Span)
   /-- A scalar, or a whole structure or union: the value, converted to the
   subobject's unqualified type. -/
   | expr (e : Expr) (key : Nat)
-  /-- The value of a GNU range designator that has side effects
-  (`[lo ... hi] = e`), evaluated once (GCC manual, *Designated Inits*) into
-  the temporary `temp`, an automatic object typing made (its declaration;
-  the declaration of one whose range later designators override entirely
-  is a `Stmt.declare` of the block), which every
-  element of the range then reads: at the first piece of the range in
-  layout order that later designators leave, the others being `expr` reads
-  of `temp`, so that `e` is stored once. -/
+  /-- In the initialiser of an object with static storage, a scalar that
+  initialises a part of the object, as `expr`, with the value typing
+  folded it to (C11 6.6), the AST's scalar (`Ast.StaticInit.scalar`): an
+  arithmetic constant, or an address constant with the conditions on its
+  path folded. `pointer` is the value of the address constant the object
+  stores (for a pointer, an integer of pointer width converted from one,
+  or a pointer converted to `_Bool`), `none` for an arithmetic constant. An
+  overridden scalar is not folded: it is an `expr`. -/
+  | scalar (e : Expr) (value : Ast.Expr) (pointer : Option PtrConst) (key : Nat)
+  /-- The value of a GNU range designator that has side effects or reads
+  an object (`[lo ... hi] = e`), evaluated once (GCC manual, *Designated
+  Inits*) into the temporary `temp`, an automatic object typing made (its
+  declaration; the declaration of one whose range later designators
+  override entirely is a `Stmt.declare` of the block), which every element
+  of the range then reads: lowering assigns it at the first piece of the
+  range in layout order that later designators leave, and reads it at the
+  others, so that `e` is stored once. -/
   | rangeValue (temp : LocalDecl) (e : Expr) (key : Nat)
   /-- A character array initialised from a string literal's code units
   (with the terminating null character, which may not fit). -/
   | string (units : Array Nat) (key : Nat)
-  /-- An array: the initialised elements, as disjoint inclusive ranges in
-  increasing order (a GNU range gives one entry for its elements). -/
-  | array (entries : Array InitEntry)
-  /-- A structure: one initialiser per member, in member order. -/
-  | struct (members : Array Init)
-  /-- A union: the member initialised, by index, and its initialiser. -/
-  | union (index : Nat) (init : Init)
+  /-- A braced list (`{ ... }`, not empty) for an aggregate, or for a
+  scalar or a character array from a string literal in braces: its items in
+  list order, and the position and span of the braces. -/
+  | list (items : Array InitItem) (loc : SrcPos) (span : Span)
+  /-- A compound literal of the object's type as its initialiser
+  (`T s = (T){ .x = 1 };`), which GCC takes as the literal's braced list,
+  an extension: the literal's type name (`type`, the typedef names in it
+  kept, `QualType.written`), its position and span, and the list as an
+  initialiser of the object (`init`), which lowering lowers as if it were
+  written alone. -/
+  | compound (type : QualType) (loc : SrcPos) (span : Span) (init : Init)
   /-- Steps already made, which lowering keeps, in order: the initialiser
   of a compound literal of an AST expression that typing reads back
   (`Expr.ofAst`, a named constant's value). -/
   | steps (steps : Array InitStep)
   deriving Repr, BEq
 
-/-- The elements `lo` to `hi` of an array, each with the initialiser
-`init` (`Init.array`). -/
-inductive InitEntry where
-  | mk (lo hi : Nat) (init : Init)
+/-- An item of a braced list (`Init.list`): its designators as written
+(none for an item placed by the list's cursor, C11 6.7.9p17), the
+subobject typing resolved it to (`path`: from the list's object, a step
+`(lo, hi)` naming the elements `lo` to `hi` of an array, or the member `lo`
+of a structure or union, `lo = hi`; deeper than the designators where
+braces are elided, 6.7.9p20, and anonymous members are crossed), its
+initialiser, and whether lowering lowers it (`use`), so that nothing of an
+item left out is lowered. -/
+inductive InitItem where
+  | mk (designators : Array Designator) (path : Array (Nat × Nat)) (init : Init) (use : ItemUse)
   deriving Repr, BEq
 
 /-- As `Ast.InitStep`. -/
@@ -497,10 +554,68 @@ instance : Inhabited InitStep := ⟨.zero #[]⟩
 instance : Inhabited Init := ⟨.none⟩
 instance : Inhabited AtomicLowering := ⟨.native default⟩
 
+def InitItem.designators : InitItem → Array Designator | .mk ds _ _ _ => ds
+def InitItem.path : InitItem → Array (Nat × Nat) | .mk _ p _ _ => p
+def InitItem.init : InitItem → Init | .mk _ _ i _ => i
+def InitItem.use : InitItem → ItemUse | .mk _ _ _ u => u
+/-- Whether lowering leaves the item out (`ItemUse`). -/
+def InitItem.leftOut (it : InitItem) : Bool := it.use != .live
+
 /-- Whether an initialiser is `none` (not explicitly initialised). -/
 def Init.isNone : Init → Bool
   | .none => true
   | _ => false
+
+/-- `i` with `f` applied to each of its expressions (`g` to its steps,
+`v` to each folded value and pointer constant, `d` to each range
+temporary's declaration, `q` to a compound literal's type), those of its
+designators and of the items lowering leaves out included; with `live`,
+only those lowering lowers, the designators and the items left out being
+kept as they are. -/
+partial def Init.mapM {m : Type → Type} [Monad m] (f : Expr → m Expr) (g : InitStep → m InitStep)
+    (v : Ast.Expr → Option PtrConst → m (Ast.Expr × Option PtrConst) := fun x p => pure (x, p))
+    (d : LocalDecl → LocalDecl := id) (live : Bool := false) (q : QualType → QualType := id) : Init → m Init
+  | .none => pure .none
+  | .empty k l s => pure (.empty k l s)
+  | .expr e k => return .expr (← f e) k
+  | .scalar e x p k => do
+    let e ← f e
+    let (x, p) ← v x p
+    return .scalar e x p k
+  | .rangeValue t e k => return .rangeValue (d t) (← f e) k
+  | .string us k => pure (.string us k)
+  | .steps ss => return .steps (← ss.mapM g)
+  | .list items l s => return .list (← items.mapM fun it@(.mk ds p i o) => do
+      if live then
+        if o != .live then return it
+        return .mk ds p (← Init.mapM f g v d live q i) o
+      let ds ← ds.mapM fun
+        | .member n l => pure (.member n l)
+        | .index e k => return .index (← f e) k
+        | .range lo hi a b => return .range (← f lo) (← f hi) a b
+      return .mk ds p (← Init.mapM f g v d live q i) o) l s
+  | .compound t l s i => return .compound (q t) l s (← Init.mapM f g v d live q i)
+
+/-- `i` with the position and span of its braces `loc` and `span`, if it
+is a braced list or empty braces: those of a compound literal's list,
+which typing types as the literal's (`Init.compound`). -/
+def Init.atBraces (loc : SrcPos) (span : Span) : Init → Init
+  | .list items _ _ => .list items loc span
+  | .empty k _ _ => .empty k loc span
+  | i => i
+
+/-- `Init.mapM` in `Id`. -/
+@[inline] def Init.map (f : Expr → Expr) (g : InitStep → InitStep)
+    (v : Ast.Expr → Option PtrConst → Ast.Expr × Option PtrConst := fun x p => (x, p))
+    (d : LocalDecl → LocalDecl := id) (live : Bool := false) (q : QualType → QualType := id) (i : Init) : Init :=
+  Id.run (i.mapM (pure ∘ f) (pure ∘ g) (fun x p => pure (v x p)) d live q)
+
+/-- Fold `f` over the leaves of `i` that lowering lowers (not those of
+the items it leaves out), in list order. -/
+partial def Init.foldLive {σ : Type} (f : σ → Init → σ) (acc : σ) : Init → σ
+  | .list items _ _ => items.foldl (fun acc it => if it.leftOut then acc else Init.foldLive f acc it.init) acc
+  | .compound _ _ _ i => Init.foldLive f acc i
+  | i => f acc i
 
 /-- Whether a statement is a `vlaBound` (which lowering makes a
 `vlaBoundExpr` in a `vmTypeName`; any other, a comma operator). -/
@@ -508,9 +623,6 @@ def Stmt.isVlaBound : Stmt → Bool
   | .vlaBound .. => true
   | _ => false
 
-def InitEntry.lo : InitEntry → Nat | .mk lo _ _ => lo
-def InitEntry.hi : InitEntry → Nat | .mk _ hi _ => hi
-def InitEntry.init : InitEntry → Init | .mk _ _ i => i
 
 namespace Expr
 
@@ -672,25 +784,15 @@ def AtomicLowering.libFns : AtomicLowering → Array LibFn
   | .syncCas _ _ _ _ _ lib => (lib.map (·.1)).toArray
   | .unseq _ inner | .withPre _ inner => inner.libFns
 
-/-- The value of a pointer constant (C11 6.6p9): what an object's bytes
-hold for it (`Ast.DataItem`). -/
-inductive PtrConst where
-  /-- An integer value (0 for a null pointer). -/
-  | int (v : Int)
-  /-- The address of `symbol` plus `offset` bytes. -/
-  | addr (symbol : String) (offset : Int)
-  /-- The address of label `label` of the function whose symbol (or key,
-  `linkKey`) is `fn` (`ExprNode.labelAddr`). -/
-  | label (fn label : String)
-  deriving Repr, Inhabited, BEq
-
-/-- The initialiser of an object with static storage, typed as written
-(`Program.globalInits`): its structure is the initialiser with designators
-and brace elision resolved, and each scalar is the typed expression
-(converted to the subobject's type), with the value typing folded it to.
-Lowering makes the object's `Ast.GlobalInit` from it: the initialiser of
-every element and member (`StaticInit.dense`) and the bytes
-(`StaticInit.flatten`). -/
+/-- The initialiser of an object with static storage resolved: designators,
+brace elision and overrides applied, each scalar the typed expression
+(converted to the subobject's type) with the value typing folded it to.
+Typing builds it to fold the scalars and to give a `constexpr` object its
+value, and lowering resolves the tree's initialiser as written
+(`StaticObjInit.init`) to it (`Init.resolveStatic`), from which it makes
+the object's `Ast.GlobalInit`: the initialiser of every element and member
+(`StaticInit.dense`) and the bytes (`StaticInit.flatten`). It is not part
+of the tree. -/
 inductive StaticInit where
   /-- Not explicitly initialised, or by empty braces. -/
   | zero
@@ -715,11 +817,12 @@ inductive StaticInit where
 
 /-- The initialiser of an object with static storage (`Program.globalInits`),
 from which lowering makes its `Ast.GlobalInit`: the initialiser as written
-(`init`), where typing's folding first evaluated a floating operation whose
-result is free (`Ast.GlobalInit.freeFloat`), and the number of elements of
-a flexible array member it gives (`Ast.GlobalInit.flexCount`). -/
+(`init`, with each scalar that initialises a part of the object folded,
+`Init.scalar`), where typing's folding first evaluated a floating operation
+whose result is free (`Ast.GlobalInit.freeFloat`), and the number of
+elements of a flexible array member it gives (`Ast.GlobalInit.flexCount`). -/
 structure StaticObjInit where
-  init : StaticInit
+  init : Init
   freeFloat : Option SrcPos := none
   flexCount : Nat := 0
   deriving Repr, Inhabited, BEq

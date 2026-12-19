@@ -806,6 +806,16 @@ def gen_split_range(n):
             f"return b[0] + b[{n - 2}]; }}\n")
 
 
+def gen_overridden_compound(n):
+    """An automatic array of n elements, each initialised first by a read
+    from a compound literal of 32 x 32 elements written with two GNU ranges,
+    then again: an overridden initialiser is not lowered, so the literals'
+    1024 stores each are not made."""
+    lit = "((int[32][32]){ [0 ... 31] = { [0 ... 31] = 1 } })[1][2]"
+    items = ", ".join(f"[{i}] = {lit}, [{i}] = {i}" for i in range(n))
+    return f"int f(void) {{ int b[{n}] = {{ {items} }}; return b[0]; }}\n"
+
+
 def gen_macro_chain(n):
     """A chain of n object-like macros, each expanding to the next name, so
     that the replacement contexts are n deep when the last is replaced."""
@@ -931,6 +941,7 @@ SHAPES = [
     ("expressions", gen_expressions, [500, 1000, 2000, 4000]),
     ("nested-builtins", gen_nested_builtins, [500, 1000, 2000, 4000]),
     ("split-range", gen_split_range, [2000, 4000, 8000, 16000]),
+    ("overridden-compound", gen_overridden_compound, [1000, 2000, 4000, 8000]),
     ("nested-subscripts", gen_nested_subscripts, [60, 120, 240, 480]),
     ("stmt-expr-vla-chain", gen_stmt_expr_vla_chain, [60, 120, 240, 480]),
     ("case-ranges", gen_case_ranges, [5000, 10000, 20000, 40000]),

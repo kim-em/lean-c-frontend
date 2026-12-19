@@ -83,6 +83,12 @@ def wDecl (d : LocalDecl) : EncM Unit := do
   if d.vmScope then key "vmScope"; wBool true
   close
 
+/-- A pointer constant (`PtrConst`), as the data item that holds it. -/
+def wPtrConst : PtrConst → EncM Unit
+  | .int v => do kindObj "int"; key "value"; wInt v; close
+  | .addr s off => do kindObj "addr"; key "symbol"; wStr s; key "offset"; wInt off; close
+  | .label f l => do kindObj "labelAddr"; key "function"; wStr f; key "label"; wStr l; close
+
 mutual
 partial def wExpr : Expr → EncM Unit
   | .mk node ty cat loc sp => do
@@ -252,20 +258,42 @@ partial def wAtomic (a : AtomicLowering) : EncM Unit := do
   | .withPre pre inner => do kindObj "withPre"; e "pre" pre; key "inner"; wAtomic inner
   close
 
-/-- An initialiser as written (`Init`). -/
+/-- An initialiser as written (`Init`): a list's items with their
+designators, paths and initialisers, `overridden` and `noop` each
+written only when true (`ItemUse`), a folded scalar's pointer constant
+omitted when absent. -/
 partial def wInit : Init → EncM Unit
   | .none => kindOnly "none"
-  | .empty k => do kindObj "empty"; key "key"; wNat k; close
+  | .empty k l sp => do kindObj "empty"; key "key"; wNat k; key "loc"; wPos l; key "span"; wSpan sp; close
+  | .compound t l sp i => do
+    kindObj "compound"; key "type"; typeRef t; key "loc"; wPos l; key "span"; wSpan sp
+    key "init"; wInit i; close
   | .expr e k => do kindObj "expr"; key "e"; wExpr e; key "key"; wNat k; close
+  | .scalar e v p k => do
+    kindObj "scalar"; key "e"; wExpr e; key "value"; Ast.JsonCodec.wExpr v
+    if let some p := p then key "pointer"; wPtrConst p
+    key "key"; wNat k; close
   | .rangeValue t e k => do kindObj "rangeValue"; key "temp"; wDecl t; key "e"; wExpr e; key "key"; wNat k; close
   | .steps ss => do kindObj "steps"; key "steps"; wArr ss wInitStep; close
   | .string us k => do kindObj "string"; key "units"; wUnits us; key "key"; wNat k; close
-  | .array es => do
-    kindObj "array"; key "entries"
-    wArr es fun (.mk lo hi x) => do openObj "lo"; wNat lo; key "hi"; wNat hi; key "init"; wInit x; close
+  | .list items l sp => do
+    kindObj "list"; key "loc"; wPos l; key "span"; wSpan sp; key "items"
+    wArr items fun (.mk ds p x o) => do
+      openObj "designators"
+      wArr ds fun
+        | .member n l => do kindObj "member"; key "name"; wStr n; key "loc"; wPos l; close
+        | .index e v => do kindObj "index"; key "e"; wExpr e; key "value"; wNat v; close
+        | .range lo hi a b => do
+          kindObj "range"; key "lo"; wExpr lo; key "hi"; wExpr hi; key "loValue"; wNat a
+          key "hiValue"; wNat b; close
+      key "path"; wArr p fun (lo, hi) => do openObj "lo"; wNat lo; key "hi"; wNat hi; close
+      key "init"; wInit x
+      match o with
+      | .live => pure ()
+      | .overridden => key "overridden"; wBool true
+      | .noop => key "noop"; wBool true
+      close
     close
-  | .struct ms => do kindObj "struct"; key "members"; wArr ms wInit; close
-  | .union i x => do kindObj "union"; key "index"; wNat i; key "init"; wInit x; close
 
 partial def wInitStep : InitStep → EncM Unit
   | .store p v => do kindObj "store"; key "path"; wPath p; key "value"; wExpr v; close
@@ -321,32 +349,10 @@ partial def wStmt : Stmt → EncM Unit
   | .pragma p => do kindObj "pragma"; key "directive"; wPragma p; close
 end
 
-/-- A pointer constant (`PtrConst`), as the data item that holds it. -/
-def wPtrConst : PtrConst → EncM Unit
-  | .int v => do kindObj "int"; key "value"; wInt v; close
-  | .addr s off => do kindObj "addr"; key "symbol"; wStr s; key "offset"; wInt off; close
-  | .label f l => do kindObj "labelAddr"; key "function"; wStr f; key "label"; wStr l; close
-
-/-- A typed static initialiser (`StaticInit`): a scalar's value is an AST
-expression, and its pointer constant is omitted when absent. -/
-partial def wTStaticInit : StaticInit → EncM Unit
-  | .zero => kindOnly "zero"
-  | .scalar e v p => do
-    kindObj "scalar"; key "e"; wExpr e; key "value"; Ast.JsonCodec.wExpr v
-    if let some p := p then key "pointer"; wPtrConst p
-    close
-  | .string us => do kindObj "string"; key "units"; wUnits us; close
-  | .array es => do
-    kindObj "array"; key "entries"
-    wArr es fun (lo, hi, x) => do openObj "lo"; wNat lo; key "hi"; wNat hi; key "init"; wTStaticInit x; close
-    close
-  | .struct ms => do kindObj "struct"; key "members"; wArr ms wTStaticInit; close
-  | .union i x => do kindObj "union"; key "index"; wNat i; key "init"; wTStaticInit x; close
-
 /-- The initialiser of an object with static storage (`StaticObjInit`):
 `freeFloat` and `flexCount` are omitted when absent. -/
 def wStaticObjInit (oi : StaticObjInit) : EncM Unit := do
-  openObj "init"; wTStaticInit oi.init
+  openObj "init"; wInit oi.init
   if let some l := oi.freeFloat then key "freeFloat"; wPos l
   if oi.flexCount != 0 then key "flexCount"; wNat oi.flexCount
   close
@@ -465,6 +471,19 @@ def decDecl (j : Json) : DecM LocalDecl := do
   let fs ← fieldsOpt j "a declaration" #["var", "index"] #["inBlock", "vmScope"]
   return { var := ← fld fs "var" decLocal, index := ← fld fs "index" decNat,
            inBlock := ← fldD fs "inBlock" true decBool, vmScope := ← fldD fs "vmScope" false decBool }
+
+/-- A pointer constant (`wPtrConst`). -/
+def decPtrConst (j : Json) : DecM PtrConst := do
+  let w := "a pointer constant"
+  match ← kindOf j w with
+  | "int" => let fs ← fields j w #["kind", "value"]; return .int (← fld fs "value" decInt)
+  | "addr" =>
+    let fs ← fields j w #["kind", "symbol", "offset"]
+    return .addr (← fld fs "symbol" decStr) (← fld fs "offset" decInt)
+  | "labelAddr" =>
+    let fs ← fields j w #["kind", "function", "label"]
+    return .label (← fld fs "function" decStr) (← fld fs "label" decStr)
+  | k => within ".kind" (fail s!"unknown pointer constant kind \"{k}\"")
 
 mutual
 partial def decExpr (j : Json) : DecM Expr := do
@@ -813,10 +832,27 @@ partial def decInit (j : Json) : DecM Init := do
   let w := "an initialiser"
   match ← kindOf j w with
   | "none" => let _ ← fields j w #["kind"]; return .none
-  | "empty" => let fs ← fields j w #["kind", "key"]; return .empty (← fld fs "key" decNat)
+  | "empty" =>
+    let fs ← fields j w #["kind", "key", "loc", "span"]
+    return .empty (← fld fs "key" decNat) (← fld fs "loc" decPos) (← fld fs "span" decSpan)
+  | "compound" =>
+    let fs ← fields j w #["kind", "type", "loc", "span", "init"]
+    let i ← fld fs "init" decInit
+    if !(i matches .list ..) then within ".init" (fail "a compound literal as an initialiser whose initialiser is not a list")
+    return .compound (← fld fs "type" decTypeRef) (← fld fs "loc" decPos) (← fld fs "span" decSpan) i
   | "expr" =>
     let fs ← fields j w #["kind", "e", "key"]
     return .expr (← fld fs "e" decExpr) (← fld fs "key" decNat)
+  | "scalar" =>
+    let fs ← fieldsOpt j w #["kind", "e", "value", "key"] #["pointer"]
+    let v ← fld fs "value" Ast.JsonCodec.decExpr
+    let p ← fldD fs "pointer" none fun p => some <$> decPtrConst p
+    -- A value that is not an arithmetic constant is an address constant,
+    -- whose bytes are its pointer constant.
+    match v.node, p with
+    | .intConst _, _ | .floatConst _, _ | .complexConst .., _ | _, some _ => pure ()
+    | _, none => fail "a scalar whose value is an address constant has no \"pointer\""
+    return .scalar (← fld fs "e" decExpr) v p (← fld fs "key" decNat)
   | "rangeValue" =>
     let fs ← fields j w #["kind", "temp", "e", "key"]
     return .rangeValue (← fld fs "temp" decDecl) (← fld fs "e" decExpr) (← fld fs "key" decNat)
@@ -826,16 +862,45 @@ partial def decInit (j : Json) : DecM Init := do
   | "string" =>
     let fs ← fields j w #["kind", "units", "key"]
     return .string (← fld fs "units" (decArrayOf decNat)) (← fld fs "key" decNat)
-  | "array" =>
-    let fs ← fields j w #["kind", "entries"]
-    let entry (j : Json) : DecM InitEntry := do
-      let fs ← fields j "an initialiser's array entry" #["lo", "hi", "init"]
-      return .mk (← fld fs "lo" decNat) (← fld fs "hi" decNat) (← fld fs "init" decInit)
-    return .array (← fld fs "entries" (decArrayOf entry))
-  | "struct" => let fs ← fields j w #["kind", "members"]; return .struct (← fld fs "members" (decArrayOf decInit))
-  | "union" =>
-    let fs ← fields j w #["kind", "index", "init"]
-    return .union (← fld fs "index" decNat) (← fld fs "init" decInit)
+  | "list" =>
+    let fs ← fields j w #["kind", "loc", "span", "items"]
+    let desig (j : Json) : DecM Designator := do
+      let w := "a designator"
+      match ← kindOf j w with
+      | "member" =>
+        let fs ← fields j w #["kind", "name", "loc"]
+        return .member (← fld fs "name" decStr) (← fld fs "loc" decPos)
+      | "index" =>
+        let fs ← fields j w #["kind", "e", "value"]
+        return .index (← fld fs "e" decExpr) (← fld fs "value" decNat)
+      | "range" =>
+        let fs ← fields j w #["kind", "lo", "hi", "loValue", "hiValue"]
+        let a ← fld fs "loValue" decNat
+        let b ← fld fs "hiValue" decNat
+        if b < a then fail "an empty range designator"
+        return .range (← fld fs "lo" decExpr) (← fld fs "hi" decExpr) a b
+      | k => within ".kind" (fail s!"unknown designator kind \"{k}\"")
+    let step (j : Json) : DecM (Nat × Nat) := do
+      let fs ← fields j "a step of an item's path" #["lo", "hi"]
+      let lo ← fld fs "lo" decNat
+      let hi ← fld fs "hi" decNat
+      if hi < lo then fail "an empty range in an item's path"
+      return (lo, hi)
+    let item (j : Json) : DecM InitItem := do
+      let fs ← fieldsOpt j "an initialiser list's item" #["designators", "path", "init"] #["overridden", "noop"]
+      let o ← fldD fs "overridden" false fun v => do
+        if !(← decBool v) then fail "overridden is omitted when false"
+        return true
+      let n ← fldD fs "noop" false fun v => do
+        if !(← decBool v) then fail "noop is omitted when false"
+        return true
+      if o && n then fail "an item both overridden and noop"
+      let u : ItemUse := if o then .overridden else if n then .noop else .live
+      return .mk (← fld fs "designators" (decArrayOf desig)) (← fld fs "path" (decArrayOf step))
+        (← fld fs "init" decInit) u
+    let items ← fld fs "items" (decArrayOf item)
+    if items.isEmpty then within ".items" (fail "an initialiser list without items (empty braces are \"empty\")")
+    return .list items (← fld fs "loc" decPos) (← fld fs "span" decSpan)
   | k => within ".kind" (fail s!"unknown initialiser kind \"{k}\"")
 
 partial def decInitStep (j : Json) : DecM InitStep := do
@@ -933,19 +998,6 @@ partial def decStmt (j : Json) : DecM Stmt := do
   | k => within ".kind" (fail s!"unknown statement kind \"{k}\"")
 end
 
-/-- A pointer constant (`wPtrConst`). -/
-def decPtrConst (j : Json) : DecM PtrConst := do
-  let w := "a pointer constant"
-  match ← kindOf j w with
-  | "int" => let fs ← fields j w #["kind", "value"]; return .int (← fld fs "value" decInt)
-  | "addr" =>
-    let fs ← fields j w #["kind", "symbol", "offset"]
-    return .addr (← fld fs "symbol" decStr) (← fld fs "offset" decInt)
-  | "labelAddr" =>
-    let fs ← fields j w #["kind", "function", "label"]
-    return .label (← fld fs "function" decStr) (← fld fs "label" decStr)
-  | k => within ".kind" (fail s!"unknown pointer constant kind \"{k}\"")
-
 /-- An object of the tree (`Ast.GlobalVar`), whose initialiser is in
 `globalInits` (`sharedGlobalInits`): its `init` is `null`. -/
 def decTreeGlobal (j : Json) : DecM Ast.GlobalVar := do
@@ -954,38 +1006,10 @@ def decTreeGlobal (j : Json) : DecM Ast.GlobalVar := do
     within ".init" (fail "an object of the typed tree has its initialiser in globalInits; its init is null")
   return g
 
-/-- A typed static initialiser (`wTStaticInit`). -/
-partial def decTStaticInit (j : Json) : DecM StaticInit := do
-  let w := "a typed static initialiser"
-  match ← kindOf j w with
-  | "zero" => let _ ← fields j w #["kind"]; return .zero
-  | "scalar" =>
-    let fs ← fieldsOpt j w #["kind", "e", "value"] #["pointer"]
-    let v ← fld fs "value" Ast.JsonCodec.decExpr
-    let p ← fldD fs "pointer" none fun p => some <$> decPtrConst p
-    -- A value that is not an arithmetic constant is an address constant,
-    -- whose bytes are its pointer constant.
-    match v.node, p with
-    | .intConst _, _ | .floatConst _, _ | .complexConst .., _ | _, some _ => pure ()
-    | _, none => fail "a scalar whose value is an address constant has no \"pointer\""
-    return .scalar (← fld fs "e" decExpr) v p
-  | "string" => let fs ← fields j w #["kind", "units"]; return .string (← fld fs "units" (decArrayOf decNat))
-  | "array" =>
-    let fs ← fields j w #["kind", "entries"]
-    return .array (← fld fs "entries" (decArrayOf fun e => do
-      let es ← fields e "an array entry" #["lo", "hi", "init"]
-      return (← fld es "lo" decNat, ← fld es "hi" decNat, ← fld es "init" decTStaticInit)))
-  | "struct" =>
-    let fs ← fields j w #["kind", "members"]; return .struct (← fld fs "members" (decArrayOf decTStaticInit))
-  | "union" =>
-    let fs ← fields j w #["kind", "index", "init"]
-    return .union (← fld fs "index" decNat) (← fld fs "init" decTStaticInit)
-  | k => within ".kind" (fail s!"unknown typed static initialiser kind \"{k}\"")
-
 /-- The initialiser of an object with static storage (`wStaticObjInit`). -/
 def decStaticObjInit (j : Json) : DecM StaticObjInit := do
   let fs ← fieldsOpt j "an object's initialiser" #["init"] #["freeFloat", "flexCount"]
-  return { init := ← fld fs "init" decTStaticInit,
+  return { init := ← fld fs "init" decInit,
            freeFloat := ← fldD fs "freeFloat" none fun p => some <$> decPos p,
            flexCount := ← fldD fs "flexCount" 0 fun v => do
              let n ← decNat v
@@ -994,7 +1018,7 @@ def decStaticObjInit (j : Json) : DecM StaticObjInit := do
 
 /-- An optional initialiser of an object with static storage: `null` or
 one. -/
-def decOptTStaticInit (j : Json) : DecM (Option StaticObjInit) :=
+def decOptStaticObjInit (j : Json) : DecM (Option StaticObjInit) :=
   match j with
   | .null => pure none
   | j => some <$> decStaticObjInit j
@@ -1068,7 +1092,7 @@ def decode (j : Json) : Except DecError Program := do
         let fs ← fields j "the source-only storage"
           #["composites", "enums", "strings", "globals", "globalInits", "functions", "locals"]
         let globals ← fld fs "globals" (decArrayOf decTreeGlobal)
-        let globalInits ← fld fs "globalInits" (decArrayOf decOptTStaticInit)
+        let globalInits ← fld fs "globalInits" (decArrayOf decOptStaticObjInit)
         if globalInits.size != globals.size then
           within ".globalInits" (fail s!"{globalInits.size} initialisers for {globals.size} objects")
         return ({ composites := ← fld fs "composites" (decArrayOf decComposite),
@@ -1096,7 +1120,7 @@ def decode (j : Json) : Except DecError Program := do
       -- One initialiser (or `null`) per object, or none at all when no
       -- object has one.
       let inits (k : String) (n : Nat) : DecM (Array (Option StaticObjInit)) := do
-        let is ← fldD fs k #[] (decArrayOf decOptTStaticInit)
+        let is ← fldD fs k #[] (decArrayOf decOptStaticObjInit)
         if is.isEmpty then return Array.replicate n none
         if is.size != n then within s!".{k}" (fail s!"{is.size} initialisers for {n} objects")
         return is

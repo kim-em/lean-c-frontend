@@ -630,10 +630,12 @@ def main (args : List String) : IO UInt32 := do
       printDiagnostics cfg #[Diagnostic.error code s!"{displayName file}: {e}"]
       return 1
   -- Typing, then lowering (PLAN.md, *Staged elaboration*), one phase.
-  let (p, ds, folds) ← timedPure cfg "elaborate" fun _ =>
+  -- (The typed tree is kept, as the other phases' results are, so that it
+  -- is not freed inside the measured phase: `exitKeeping`.)
+  let (t, p, ds, folds) ← timedPure cfg "elaborate" fun _ =>
     let (t, ds, folds) := Elab.typeFull elabOpts sys tu (declSource toks origins (provenance := withProvenance))
     let (p, ds) := Elab.lowerOrReport t ds
-    (p, ds, folds)
+    (t, p, ds, folds)
   let diags := frontDiags ++ TokenOrigins.annotate origins ds
   printDiagnostics cfg diags
   if diags.any (·.severity == .error) then return 1
@@ -686,7 +688,7 @@ def main (args : List String) : IO UInt32 := do
         s!"{p.functions.size} functions")
     -- This holds what every phase built, so none of it is freed inside a
     -- measured phase, nor at all.
-    return ← exitKeeping (text, toks, tu, p, out, origins, diags)
+    return ← exitKeeping (text, toks, tu, t, p, out, origins, diags)
   match cfg.emit with
   | .summary => writeOutput cfg (Elab.summary cfg.opts (displayName file) tu.decls.size p); return 0
   | .layout => writeOutput cfg (Elab.layout cfg.opts p); return 0
@@ -704,6 +706,6 @@ def main (args : List String) : IO UInt32 := do
       if empty then s!"/* elaborated by lean-cfront {versionString}: empty translation unit */\n"
       else Emit.emitC cfg.opts.target cfg.opts.dialect p
     writeOutput cfg out
-    exitKeeping (text, toks, tu, p, out, origins, diags)
+    exitKeeping (text, toks, tu, t, p, out, origins, diags)
 
 end LeanCFrontend.Cli
