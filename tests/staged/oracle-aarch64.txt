@@ -37,6 +37,10 @@
 # scope-order-347 (#347): the entries of the 12 stopgap fail tests that #347 makes correct dropped (the files removed)
 # scope-order-347 at 37db09c2 (#347 review): ok/nested-tag-body.c gains the retired stopgap cases; string-escape-location-braced.c reports its escape error once (the length pass no longer types the string again); scope_order.c's outer a5 is no longer notRegisterable (the first round's length pass bound a name that was its unique name)
 # recorded by scope-order-347 at 37db09c2 (#347 review): new tests
+# #367, branch fold-cond-367 binary at a1adf9a3: a static conditional with a constant condition keeps it (a pointer condition as its pointer constant, an arithmetic one as intConst 1 or 0, where the selected arm alone was kept), with the condition's types in the type table; flat unchanged
+# #367: new tests (kept conditions of static conditionals), branch fold-cond-367 binary at a1adf9a3
+# #367 review, branch fold-cond-367 binary at 370ad44d: tests/staticdata/kept-conditions.c extended (integers computed from addresses keep the pointer conditions of the address written back)
+# #367 review: new tests (nested and late weak conditions, nullptr_t operands), branch fold-cond-367 binary at 370ad44d
 tests/asm/aarch64-linux/basics.c e507ce2cf65cd2a5d8545bd6670432d61a1955fdadc4abef1c03489519cd694a host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -995,6 +999,7 @@ tests/emitc/progs/block_statics.c c61fe6de51b87b5df5394b7a450158bde13e732fa385d1
 tests/emitc/progs/builtins.c d6a01ed86bcb58adf5b6b392fc2b3d086e3dace73ad09a2987412f5f0a28a0b8 host
 tests/emitc/progs/c23_constexpr_ptr.c 9f1f2f47ac8f908e769923c892a56fe750f5b45447396fde781050d3ff2c2cad host
 tests/emitc/progs/c23_features.c 7c64bc7c51a2efd4ad75593510e832d6387437c4459c41ac4d13898223410499 host
+tests/emitc/progs/c23_kept_nullptr_conditions.c 5b512bb42be35529b9c929ee046ca7dd352851c453b2f5a47cbf872917bf3417 host
 tests/emitc/progs/c23_varargs.c 485598d10b5028ac3b45218b0798012217e4bf6d843daba805bdd53157b990fc host
 tests/emitc/progs/c99_zero_statics.c 175ff8d7bb3c8ed5451738058ceb8c5eebeabcdf08e244c18aab60ee85b58fab host
 tests/emitc/progs/char_ops.c dd4c7d5ab35847973928656338ed9008c4986b8b98f78404a0defe40de4f386d host
@@ -1057,6 +1062,8 @@ tests/emitc/progs/sort_strings.c d03a5a457bb39d4b8272ab8bb025673e22c1abc46e03085
 tests/emitc/progs/source_facts.c 9041b8a6abc35b9541a29e3c68dc2ba995eb90aa6cfa7bd6640db02428dfbd47 host
 tests/emitc/progs/static_addr.c 85c93f755e810369d8716336d8a7c40080e76845cab506c8cd1e165fb5e29aa3 host
 tests/emitc/progs/static_data.c 7e6c9aa2c3d6f85bb3b7bc9478fed6c1f94dc0802764bcfce3ab5ef5c8af11c6 host
+tests/emitc/progs/static_kept_conditions.c 15956247103caef40fc7a31f7ec74a9c44003369a678dfa6418ef6170f9157b8 host
+tests/emitc/progs/static_kept_conditions_weak.c e9faea3f95803ae2a4cd0b65163ce862e5a2ce287c02df371c4e49124a0aed9a host
 tests/emitc/progs/stmt_expr.c 7fdf0080f1cd6b293bddc73f24cf317dc22339cd87eabcaf5560832053b071c5 host
 tests/emitc/progs/stmt_expr_void_vla.c 7b46d71dca1e827c932a02c50b9def44c8cbd23ff2e9cab69e49c36f7ef95263 host
 tests/emitc/progs/strict_type_queries.c 40b8a761de28bb0ab0c4f23b92222a501b80b7bcf4dca7efe7dcadb8b0a2a0c0 host
@@ -1137,7 +1144,7 @@ tests/interp/floating/forced.c 980af2d6b93efbef4f1404cb653a01ab1dfd3f59e9b590e7d
 tests/interp/floating/mixed_copy.c fc705573513fea0b5802757f06df4c56dfdbdd00091278f2f6f8abc658316430
 tests/interp/floating/nan_payload.c ea4ad5e4cb973d841645920ca76243b77f80fca81eb956fd2a22e414ce5283ba host
 tests/interp/floating/nan_payload_convert.c 83daa3b71e9bd103e00228235cb096ad5f1a6f5c24d99fa19319c3c688ad15d8 host
-tests/interp/floating/ptr_cond_static.c 2e099a80839c6ba0a604454caf9034abbda0a7d06ace9f82f2c95fc63cd2ac77
+tests/interp/floating/ptr_cond_static.c 38978d87db12cb3fc8f8fac33998596cd321f3edc0f07a51be6c5a60c8802adf
 tests/interp/floating/qnan_exact.c 30a494f09c0dbb1bcd2acf7918e2246bfc23e716ddea0bb93fc37d57544ef085
 tests/interp/floating/runtime_nan.c 83ba1409d9a5b05ab7155ce06ff80080fc1f7cde293be920356abe0e194622fd
 tests/interp/floating/snan_arith.c 6320f489f911101bd232ff415cd0b9d83f55672ee8fc0a04b3bf8d21181c8512 host
@@ -1185,7 +1192,7 @@ tests/interp/progs/bitfield_typeof_c23.c b460ed64e8c86fa004c45d40efa69a5a1e7c22f
 tests/interp/progs/bitfield_unseq.c 2998eed7e821602bf44811fe7b6f8c976d80c316f279bdd39c79942acf7b4a54 host
 tests/interp/progs/bitfield_value_types.c 46313396611609779dfa82fa87540f6ce0ccf041b1acc022b3a3366d8db754e0 host
 tests/interp/progs/bitfields.c 5b76b604703b121f5849e1faa677695b986f5dac2a08632cbac966fc676657cc host
-tests/interp/progs/bool_static_addresses.c 77e35c546eb3ffa25192afaa70cfdbb763a5f3b50497f4acfdf9992ebabddbb6 host
+tests/interp/progs/bool_static_addresses.c 7f3fac2415f8886ca65eb23f9d5d738995b4e980573e6797d9f6d4e7139df11e host
 tests/interp/progs/bools.c b83731f20cb55ae3f371af5599001ebd876a162ada2ab09e53dffe1347e8f893 host
 tests/interp/progs/braced_string_init.c 85930be987f41027274e0b452363461e6352680ab89364aba6c014f9e7ee6eb5 host
 tests/interp/progs/builtin_bits_overflow.c 31586cc877a96dab1641f9d3781f2bddee32d4030dc141b65481f94854578ca5 host
@@ -1310,7 +1317,7 @@ tests/interp/progs/sorting.c b343f8bbb720bcb2877bd5ee36cf2566088123f4b54a51d4c65
 tests/interp/progs/state_machine.c 072050b104061bd49400e5ed38e621001ca4fec5fa670b37bece4013008875f5 host
 tests/interp/progs/static_array_ok.c b4204dd9ce842d92a327e8bb45379041ad4c1556bb8bfafb320cb2239a17e136 host
 tests/interp/progs/static_locals.c 8e1c381544dfa2e36e7bfaa514d43584c3b4face8ea2728726e5f326d496dcba host
-tests/interp/progs/static_pointer_truth.c eb86ad9061ddbe5c7f7f9e4270baa78c787a77ccb4f05a1ad7e772ac2282f42d host
+tests/interp/progs/static_pointer_truth.c 00baafbe8e7cee675fe31dbf1190cf5ea8f3181b8b03c39c5cb0eaf8e0dd4649 host
 tests/interp/progs/stmt_expr.c 0b759b9527ec41e31d3011363f8e7ab01a296a974ef02f8b84e2aec88ff30bac host
 tests/interp/progs/stmt_expr_labelled_value.c 7bd86b8ac19680f801528b574b72dbe4d6594dda179e8cb3cf8233674d0f9eeb
 tests/interp/progs/stmt_expr_labelled_void_vla.c 5b804710425366d5c93ce169cc4b49bb74b93cced183a26a81a92836b1e35f7a
@@ -1759,7 +1766,7 @@ tests/profile/ok/switch-pragma.c 312ccad22f74b0791d870af18eb22ce1c3df9bffeacf151
 tests/profile/ok/switch.c 8a2c0d1fa416d11ff8759eb500edca1084246cec0580deb98eb91f0190eb8a31
 tests/reconstruct/fidelity.c e15b5c9ff97fc239b6993c5cda0e172df8cd47b9ec02d4312e608d1ca8d9e1a4
 tests/staticdata/address-arithmetic.c 60f240863895145a061e9105f0f2d3d31f46c054f30042b0d169597a992c40f7
-tests/staticdata/addresses.c 261ca40a0e4cb818f77068ab94a958a09faff1083460333cd8f223d07d768684
+tests/staticdata/addresses.c b1edeed344278f36466a89ac6eda18da55fa9acba1ae3cbb889694242a48f899
 tests/staticdata/aggregates.c 9ecbb6f658879d566c17b37e99dde987fb3acc0affad9c6dc6550877fd0cbb1a
 tests/staticdata/asm-labels.c 2a4dad985178a9e137171cbe9bca3fa9f9ed687e1fc8d9a2d3a87c3f1e5b70fc
 tests/staticdata/atomics.c b128d6bc7c2c2e805d418c6648f4a7b6ded2b3d850a386bc2e203989b1b8f8d0
@@ -1769,15 +1776,16 @@ tests/staticdata/common.c c99ea484e4a28ea1f2cefb0a3af46739cef1471ae9e82eb97788cf
 tests/staticdata/complex-fold.c ef56a359b7aec49fdc8b95a3307ee5c2abd4668c21d1fc10e4afbba83ed61326
 tests/staticdata/complex-nonfinite.c 50328ec211dca364633645f441618a89a75c376b9b2462f7e84f09e21b7db296
 tests/staticdata/complex-opposed-inf.c 589002b37cae3a94d13f4111eb1ac85d1ee7d20e69310bf4866969477c68849a
-tests/staticdata/complex.c ce9120bb678f80656321b186b1d7a0d2c1aafd91641ec1ef0ed2a7326d3ec548
+tests/staticdata/complex.c 8bb54926d518074f0eb676d6ec051d18defcfb85bdc64702ad211cc8674336d4
 tests/staticdata/flexible-init.c db034dfa9daa539bba772eea83cfd7f6188b7456d0f63cf1e449e54c93f06999 host
-tests/staticdata/float-casts.c 512a0f79319628b38c80abcd894181e8019e8d9511c342221811c9a3d6fad60e
+tests/staticdata/float-casts.c e7bf7b1d0929b643ecb0a6b254c45726df1501013495fffed12c1aaef8ec115d
 tests/staticdata/gnu.c 410df1e0e14769726e95f4be2268cc743344a8e381df52eaf01df34b3f20369f
 tests/staticdata/int128.c 2fc737edb82810836d4f3c5f867bf7da5049d31dfec209ddcd7b02937084c711
+tests/staticdata/kept-conditions.c 59f754898ca9f80a7d8d08910449e95b3b0850812fafc8a46ad64681f74579bd
 tests/staticdata/long-double.c 57f527094c7b885e4a2f4fb2275bca9f69c186a6de8f570f4411578759917f6d host
 tests/staticdata/math.c 3803067a5960bc8457c45aef88ccb98311e6e4ad617c0b77fee5b83cab2efd50 host
-tests/staticdata/pointer-truth.c 0e21e772d2f56f6588f7927e32ecb96732b4dffae7fede17d77ce0858247373e
-tests/staticdata/pointer-values.c a5ccafb21819ccb6d335f1b91e0dc6067359fd9a1833ae242bd181396a7d60ba
+tests/staticdata/pointer-truth.c db820be851e1fd6a3c1703a4c639814130fa3d93a3e94cbe97eeddfea876d44a
+tests/staticdata/pointer-values.c c49a50150ac2432819de08d77f2f69dc1cf5ce0f1b34312e2d187b617ff6e946
 tests/staticdata/qualifiers.c 3467cf1622a4c1a7393cdbb6302661a54944f42bf6669148d3f843b171e22f36
 tests/staticdata/scalars.c 46e63f9ebae9f76ef0d053fc66b7d1f8eaf75d48e02e1468b98eb0f90abab9e5
 tests/staticdata/target.c 9eed9cb970517d9f91331bab5ba50944202f988b0d9fe6f5a7be1ec2927386c0 host

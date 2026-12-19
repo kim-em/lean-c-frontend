@@ -1420,6 +1420,14 @@ def tlsName : TlsModel → String
   | .globalDynamic => "global-dynamic" | .localDynamic => "local-dynamic"
   | .initialExec => "initial-exec" | .localExec => "local-exec"
 
+/-- Whether `e` names a symbol that the program declares weak. -/
+def namesWeak (p : Program) (e : Expr) : Bool :=
+  foldE (fun b x => b || match x.node with
+    | .var (.global s _) =>
+      p.globals.any (fun g => g.symbol == s && g.attrs.weak) ||
+        p.functions.any fun f => f.symbol == s && f.attrs.weak
+    | _ => false) (fun b _ => b) false e
+
 def symAttrs (a : SymbolAttrs) : List String :=
   (match a.sectionName with
    | some s => [s!"section(\"{strEscape s}\")"]
@@ -1939,8 +1947,22 @@ partial def peNode (e : Expr) : M (String × Bool) := do
   | .logAnd a b => wrap ((← peLeft e.node a) ++ " && " ++ (← pe b).1)
   | .logOr a b => wrap ((← peLeft e.node a) ++ " || " ++ (← pe b).1)
   | .cond x a b =>
+    -- (At most one arm bare: both null pointers, `c ? (T)0 : (T)0`, as
+    -- a folded static conditional may have, #367, would be `int`.)
     let a' := if b.ty.ty.same e.ty.ty then implicitNull a b.ty.ty else a
-    let b' := if a.ty.ty.same e.ty.ty then implicitNull b a.ty.ty else b
+    let b' := if a'.ty.ty.same e.ty.ty then implicitNull b a'.ty.ty else b
+    -- The kept pointer condition of a static initialiser's conditional
+    -- (#367) that names a weak symbol is printed as its truth, 1 or 0: the
+    -- output declares the symbol weak before the initialiser (a function
+    -- defined weak later, `void f(void); int *p = f ? &x : 0; __attribute__((weak))
+    -- void f(void) {}`), where GCC would not take its address as constant.
+    let x : Expr :=
+      if c.inStaticInit && (x.ty.ty.isPointer || x.ty.ty matches .nullptr) && namesWeak c.p x then
+        match Elab.ptrConst c.st (.ofAst x) with
+        | some (.int v) => .mk (.intConst (if v == 0 then 0 else 1)) (.ofType (.int .int)) .rvalue x.loc
+        | some _ => .mk (.intConst 1) (.ofType (.int .int)) .rvalue x.loc
+        | none => x
+      else x
     wrap ((← withReader (Ctx.fenv ({ · with fenvSafe := false })) (pe x)).1 ++ " ? " ++ (← pe a').1 ++ " : " ++ (← pe b').1)
   -- The bound of a type name, as the assignment to its `__vla_bound`
   -- object in a comma, `((__vla_bound_N = e), rest)`, which elaborates to

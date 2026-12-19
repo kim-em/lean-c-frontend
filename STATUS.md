@@ -834,6 +834,48 @@ requirement `hardwarefloat`).
   library that also declares `namespace LeanCFrontend`. The repository, the
   CLI (`lean-cfront`), the `CFRONTEND_*` environment variables, the cache
   directories and the JSON format tag `cfrontend/ast` keep their names.
+- **Static initialisers keep the condition of a folded conditional**
+  (#367; a change of meaning in place in AST version 1, from the commit
+  that makes it; docs/AST.md, *Static and thread storage*). A conditional
+  with a constant condition in a static initialiser stays a conditional,
+  `cond c sel null` (or `cond c null sel`): the selected arm, folded; the
+  arm not evaluated (C17 6.5.15p4) a null pointer of its type, as before;
+  and the condition, which used to be dropped (the selected arm alone when
+  it had the conditional's type, otherwise with the condition `intConst 1`
+  or `0`). A pointer condition is now kept as the pointer constant it is,
+  its own conditions folded likewise (`static F p = &f ? f : 0;` keeps
+  `&f`; so do `(void *)f`, `(F)1`, `(F)&obj` and `(F)(void *)0 ? 0 : f`, at
+  file and block scope, in members and elements, under `toBool` and
+  `pointerToInt`), so that a consumer walking the typed initialiser sees
+  what the condition is built from and can refuse it; an arithmetic
+  condition is `intConst 1` or `0` (`int`), its value. The one rule: a
+  pointer constant the folding evaluates is kept where it is evaluated,
+  and arithmetic it evaluates is replaced by its value wherever it is (an
+  arithmetic scalar, a `ptrAdd` offset, an `intToPointer` operand, an
+  arithmetic condition: the operands of `!`, `&&`, `||`, comparisons and
+  casts there are not kept; the comma operator is refused in a static
+  initialiser, as GCC refuses it). The expression as written, with what
+  arithmetic was computed from, stays in the typed source tree's
+  `Init.scalar` (`--emit=typed-json`). A kept condition on the address of
+  a symbol only a later declaration makes an undefined weak one is
+  `intConst 1` (its truth where the initialiser was, as for `_Bool`,
+  `Elab.foldWeakInit`, repaired from the innermost condition out). A
+  `nullptr_t` operand of `nullToPointer` is folded as a pointer constant,
+  and one that is not constant (a `nullptr_t` object read, `(int *)n`) is
+  `intConst 0` of type `nullptr_t` (which was an internal error before, also
+  as a whole initialiser). An integer of pointer width computed from
+  addresses whose value is an address (`pointerToInt` of the address
+  written back, `Elab.addrSum`) keeps, around that address, the pointer
+  conditions it was selected through (`long a = &x ? (long)&y : (long)&z;`
+  is `pointerToInt` of `&x ? &y : (int *)0`), not its integer arithmetic.
+  `--emit=c` prints a kept condition naming a weak symbol as its truth,
+  `1` or `0`. `asm` immediates are unchanged (only the selected
+  arm, as GCC places them by it). `--emit=c` prints the conditional (with
+  one arm cast when both are null pointers, `(F)1 ? 0 : (F)0`). The JSON
+  changes at these initialisers only (and the type table, with the
+  condition's types); `flat`, the interpreter's results and the data GCC
+  makes of `--emit=c` are unchanged. No `WellTyped` or checker change: the
+  checker evaluates a pointer condition as it always has (`ptrVal`).
 - **New light module `LeanCFrontend.Pinned.Types`** (#355; no change to
   any name, the manifest, the record or the outputs). It holds
   `Pinned.RootKind`, `Root`, `frontendRoot`, `Manifest` (with `root?`,

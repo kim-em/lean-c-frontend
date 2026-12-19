@@ -3158,11 +3158,7 @@ agree:
   `member`, `deref`, `ptrAdd` by a constant and `pointerToPointer`, as
   well as the forms GCC folds: a conditional whose condition is constant
   (only the selected arm counts; a condition on the address of a weak
-  symbol the unit does not define, which may be null, is not; the
-  elaborator keeps only the selected arm, as the pointer itself when it has
-  the conditional's type, otherwise in a conditional with the integer
-  constant condition and a null pointer for the other arm, so that the
-  other arm, which need not be constant, `1 ? &g : p`, is gone), the lvalue conversion of a named
+  symbol the unit does not define, which may be null, is not), the lvalue conversion of a named
   constant (a const object with a static initialiser, or a member of one)
   and a null or integer-valued pointer plus a constant. An integer object
   as wide as a pointer may hold `pointerToInt` of such a pointer constant,
@@ -3291,7 +3287,77 @@ agree:
     enumerators, array sizes, `_Static_assert`) do not fold them: they are
     not integer constant expressions (6.6p6), which GCC accepts only as an
     extension (with a `-pedantic` warning); nor does a `constexpr` object
-    (`decl.constexpr-value`), as GCC refuses it;
+    (`decl.constexpr-value`), as GCC refuses it.
+
+  What the folding evaluates stays in the typed initialiser by one rule
+  (#367): a pointer constant it evaluates is kept, as a pointer constant
+  (with the conditions on its path folded likewise, its integer operands
+  folded to integer constants and its named constants replaced by their
+  values), where it is evaluated; arithmetic it evaluates is replaced by
+  its value, an arithmetic constant, wherever it is. So a conditional
+  whose condition is constant (6.5.15p4: the condition is evaluated, and
+  only the selected arm) stays a conditional, `cond c sel null` or `cond
+  c null sel`: `sel` the selected arm, folded; the other arm, which is not
+  evaluated and need not be constant (`1 ? &g : p`), replaced by a null
+  pointer of its type (`nullToPointer` of `intConst 0`, or `intConst 0` of
+  type `nullptr_t`), at its position; and `c` the condition, kept as the
+  pointer constant it is when it has a pointer type or `nullptr_t` (`static
+  F p = &f ? f : 0;` keeps `&f`, and `(void *)f`, `(F)1`, `(F)&obj` and
+  `(F)(void *)0 ? 0 : f` their conditions, at file and block scope, in
+  members and elements, and under `toBool` and `pointerToInt`), so that a
+  consumer walking the initialiser sees it, and as the integer constant 1
+  or 0 (of type `int`) when it is arithmetic (`1.0i ? &a : &b`, `!f ? 0 :
+  &x`, `(&x && &y) ? &x : 0`). Arithmetic is folded the same way
+  everywhere else: an arithmetic scalar is its value (`int x = (&g == 0) +
+  3;` is `intConst 3`, `int y = (F)1 != 0;` is `intConst 1`), as are the
+  offset of a `ptrAdd` and the operand of an `intToPointer`, and the
+  operands of `!`, `&&`, `||`, comparisons and conversions in them are not
+  kept. (The comma operator is not in a static initialiser: GCC refuses it,
+  `init.not-constant`, and so does the frontend.) A consumer that needs
+  what an arithmetic part was computed from reads the typed source tree,
+  whose static scalar keeps the expression as written next to its value
+  (`Init.scalar e value pointer key`, *Lowering*). A `nullptr_t` value
+  converted to a pointer (`nullToPointer` of an operand of type
+  `nullptr_t`) has its operand folded as a pointer constant (`(int *)(1 ?
+  nullptr : n)` keeps `cond 1 nullptr nullptr`, without the arm `n`, which
+  is not evaluated); an operand that is not constant, a `nullptr_t` object
+  read (`(int *)n`, which GCC accepts, every such value being null, C23
+  6.3.2.4), is replaced by its value, `intConst 0` of type `nullptr_t`.
+  An integer of pointer width computed from addresses (`Elab.addrSum`,
+  above) whose value is an address is written back as `pointerToInt` of a
+  pointer constant of that address (and a pointer converted from one, `(int
+  *)((long)&x + 4)`, as that pointer constant): the operand of the
+  `pointerToInt` the address came from, folded, or, at another offset, that
+  operand converted to `char *` plus the offset; the integer arithmetic and
+  conversions it was computed with are not kept (arithmetic, by the rule).
+  The pointer conditions of the conditionals it selected an operand of are
+  kept around it, in the order evaluated, the first outermost: `c ? q :
+  (T)0` for a true condition `c`, `c ? (T)0 : q` for a false one, with `q`
+  the pointer constant and `T` its type (`long a = &x ? (long)&y :
+  (long)&z;` is `pointerToInt` of `&x ? &y : (int *)0`; `(&x ? (long)&s :
+  0) - (&f ? (long)&s : 0) + (long)&y` keeps `&x` and `&f` around `&y`,
+  although `&s` cancels out). An integer computed from addresses whose
+  value is an integer is that integer (`intConst`), its conditions not
+  kept, by the rule. A kept condition on the
+  address of a symbol that only a later declaration makes an undefined
+  weak one (`extern int g; int *p = &g ? &x : 0; extern int g
+  __attribute__((weak));`, whose address GCC took as not null where the
+  initialiser was) is the integer constant 1 instead, as a `_Bool`
+  object's `toBool` of it is (above); the conditions are repaired from the
+  innermost out, so that a condition whose own condition was such an
+  address is known (`(&g ? &h : 0) ? &x : 0`, with `g` and `h` both made
+  weak later, is `cond 1 &x null`). `--emit=c` prints a kept condition
+  that names a symbol the program declares weak as its truth, `1` or `0`:
+  the output declares the symbol weak before the initialiser (`void
+  f(void); int *p = f ? &x : 0; __attribute__((weak)) void f(void) {}`),
+  where GCC would refuse its address in a condition as not constant. An `asm` immediate
+  (*Inline assembly*), which is not a static initialiser, keeps the
+  earlier form: its pointer conditions folded to 1 or 0 too, and the
+  conditional, when its selected arm has its type, that arm alone, since
+  GCC takes the operand as an immediate by its selected arm
+  (`Expr.plainAddress`). The checker evaluates a kept condition as it does
+  any condition of a pointer constant (`ptrVal`); lowering, the
+  interpreter and `--emit=c` give the same data as before;
 - `flat`, a list of `DataItem`s laid out consecutively from offset 0,
   covering the object exactly: `zeros n`, `int width value` (1, 2, 4 or 8
   bytes, little-endian), `float32 bits`, `float64 bits`, `float80 bits`

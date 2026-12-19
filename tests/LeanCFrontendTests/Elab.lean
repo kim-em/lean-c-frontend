@@ -377,11 +377,61 @@ def asmNames : List TestCase :=
    check "the other names survive the JSON round trip"
      ((JsonCodec.roundTrip (progOf "int g(void) __asm__(\"f\") __attribute__((weak)); inline int f(void) { return 1; } int h(void) { return g(); }")).toOption.isSome)]
 
+/-! ## Kept conditions (#367) -/
+
+/-- The typed scalar of the object `n` of `text`. -/
+def typedScalar (text n : String) : Option Ast.Expr :=
+  match ((progOf text).globals.find? (·.name == n)).bind (·.init) with
+  | some { typed := .scalar e, .. } => some e
+  | _ => none
+
+/-- The global symbols an expression names, in order. -/
+def namedSyms (e : Ast.Expr) : Array String :=
+  Ast.foldE (fun a x => match x.node with
+    | .var (.global s _) => a.push s
+    | _ => a) (fun a _ => a) #[] e
+
+/-- A conditional with a constant condition in a static initialiser keeps
+its condition: a pointer one as the pointer constant (`&f`, `(F)1`), at
+file and block scope; an arithmetic one as 1 or 0. One whose address only
+a later declaration makes an undefined weak one is kept as 1, the truth
+it had where the initialiser was, so that the checker accepts the program
+(`Elab.foldWeakInit`). -/
+def keptConditions : List TestCase :=
+  let fp := "typedef void (*F)(void); void f(void) {} int obj; "
+  let condOf (e : Option Ast.Expr) : Option Ast.Expr := e.bind fun e => match e.node with
+    | .cond c _ _ => some c
+    | _ => none
+  [checkEq "&f ? f : 0 keeps &f"
+     ((condOf (typedScalar (fp ++ "F p = &f ? f : 0;") "p")).map fun c => (c.node matches .addrOf .., namedSyms c))
+     (some (true, #["f"])),
+   checkEq "(F)&obj ? 0 : f keeps (F)&obj"
+     ((condOf (typedScalar (fp ++ "F p = (F)&obj ? 0 : f;") "p")).map namedSyms) (some #["obj"]),
+   checkEq "(F)1 ? f : 0 keeps (F)1"
+     ((condOf (typedScalar (fp ++ "F p = (F)1 ? f : 0;") "p")).map fun c => match c.node with
+       | .conv .intToPointer (.mk (.intConst 1) ..) .. => true
+       | _ => false) (some true),
+   checkEq "a block-scope static keeps its condition"
+     ((condOf (typedScalar (fp ++ "F g(void) { static F b = (void *)f ? f : 0; return b; }") "b")).map namedSyms)
+     (some #["f"]),
+   checkEq "an arithmetic condition is its value"
+     ((condOf (typedScalar (fp ++ "int *p = !f ? 0 : &obj;") "p")).map (·.node matches .intConst 0))
+     (some true),
+   check "a condition only a later declaration makes weak is kept as 1, and checks"
+     (let p := progOf "int x; extern int g; int *p = &g ? &x : 0; extern int g __attribute__((weak));"
+      let c := match (p.globals.find? (·.name == "p")).bind (·.init) with
+        | some { typed := .scalar (.mk (.cond c _ _) ..), flat, .. } => some (c.node, flat)
+        | _ => none
+      (match c with
+       | some (.intConst 1, #[.addr "x" 0]) => true
+       | _ => false) && (Check.checkWellTyped Target.x86_64_linux p).toOption.isSome)]
+
 def suites : List (String × List TestCase) :=
   [("integer constant types", intTyping), ("float literals", floats), ("float literals from source", sourceLiterals),
    ("integer conversions", wrapping),
    ("nullptr comparisons", nullptrs), ("__int128", int128), ("__int128 on aarch64", int128Aarch64),
    ("second review of milestone 3", review2), ("type identity", sameCases),
-   ("scoped bindings", scopedMaps), ("names that share a symbol", asmNames)]
+   ("scoped bindings", scopedMaps), ("names that share a symbol", asmNames),
+   ("kept conditions", keptConditions)]
 
 end LeanCFrontendTests.ElabTests

@@ -65,23 +65,64 @@ def aliasChainEnd (aliases : Std.HashMap String String) (sym target : String) :
     | none => return .ok cur
   return .error ()
 
+/-- Whether the pointer constant `y` is the address of a symbol that the
+program, whose declarations are merged, says may be null (an undefined
+weak one, `weakUndefined`). -/
+def weakAddr (st : State) (y : Ast.Expr) : Bool :=
+  match ptrConst st (.ofAst y) with
+  | some (.addr sym _) => weakUndefined st sym
+  | _ => false
+
+/-- The kept pointer condition of each conditional of the folded pointer
+constant `e` (`foldPtrConds`, #367) whose address is that of a symbol only
+a later declaration made an undefined weak one: GCC folded it as not null
+where the initialiser was, and it is kept as that truth, the integer
+constant 1, as an arithmetic condition is (`foldWeakInit`). -/
+partial def foldWeakConds (st : State) (e : Ast.Expr) : Ast.Expr :=
+  let re (n : Ast.ExprNode) : Ast.Expr := .mk n e.ty e.cat e.loc
+  match e.node with
+  | .cond c a b =>
+    -- (Bottom up: the condition's own conditions first, so that its
+    -- address is known, `(&g ? &h : 0) ? &x : 0` with both made weak.)
+    let c := foldWeakConds st c
+    let c := if c.ty.ty.isPointer && weakAddr st c then .mk (.intConst 1) (.ofType (.int .int)) .rvalue c.loc
+      else c
+    re (.cond c (foldWeakConds st a) (foldWeakConds st b))
+  | .conv k x c fa => re (.conv k (foldWeakConds st x) c fa)
+  | .addrOf x => re (.addrOf (foldWeakConds st x))
+  | .ptrAdd p i sz sub => re (.ptrAdd (foldWeakConds st p) i sz sub)
+  | .member y c i => re (.member (foldWeakConds st y) c i)
+  | .deref p sb => re (.deref (foldWeakConds st p) sb)
+  | _ => e
+
+/-- Whether the folded scalar `e` has a conditional (`foldWeakConds`). -/
+partial def hasCond (e : Ast.Expr) : Bool :=
+  match e.node with
+  | .cond .. => true
+  | .conv _ x _ _ | .addrOf x | .member x _ _ => hasCond x
+  | .ptrAdd p .. | .deref p _ => hasCond p
+  | _ => false
+
 /-- A pointer constant converted to `_Bool` in a static initialiser whose
 address is that of a symbol only a later declaration made an undefined
 weak one (`extern int g; _Bool b = (_Bool)&g; extern int g
 __attribute__((weak));`): GCC folded it to 1 where the initialiser was, but
 the program, whose declarations are merged, says the address may be null.
-It is kept as that value, an integer constant (`staticScalar`). -/
+It is kept as that value, an integer constant (`staticScalar`). So is such
+an address as the kept condition of a conditional (`foldWeakConds`). -/
 def foldWeakInit (st : State) (i : TypedSource.Init) : TypedSource.Init :=
-  -- (Rebuilt only when some scalar is such a conversion.)
+  -- (Rebuilt only when some scalar is such a conversion or has a
+  -- conditional.)
   let any := i.foldLive (fun acc x => acc || match x with
-    | .scalar _ (.mk (.conv .toBool ..) ..) .. => true
+    | .scalar _ v .. => v.node matches .conv .toBool .. || hasCond v
     | _ => false) false
   if !any then i else
-  i.map id id (live := true) (v := fun e p => match e.node with
-    | .conv .toBool y _ _ => match ptrConst st (.ofAst y) with
-      | some (.addr sym _) =>
-        if weakUndefined st sym then (.mk (.intConst 1) e.ty .rvalue e.loc, none) else (e, p)
-      | _ => (e, p)
+  i.map id id (live := true) (v := fun e p =>
+    -- (Bottom up, as `foldWeakConds`: the operand's conditions first.)
+    let e := foldWeakConds st e
+    match e.node with
+    | .conv .toBool y _ _ =>
+      if weakAddr st y then (.mk (.intConst 1) e.ty .rvalue e.loc, none) else (e, p)
     | _ => (e, p))
 
 def foldWeakTruths : ElabM Unit := do

@@ -151,6 +151,49 @@ want = [["s1", "s0"], ["s4", "s0", "s2", "z3", "s1"], ["s1", "s0"], ["s2", "s0",
 sys.exit(0 if got == want else print(got) or 1)' "$WORK/json-init_order-gnu17.json"; then ok
 else bad "tests/json/init_order.c: the steps are not in initialiser-list order"; fi
 
+# A conditional with a constant condition in a static initialiser keeps
+# its condition (tests/staticdata/kept-conditions.c, #367): a pointer one
+# as the pointer constant it is (its kind, and the symbols it names), an
+# arithmetic one as an integer constant; each object's conditionals in
+# order, nested ones included; an integer of pointer width computed from
+# addresses keeps the pointer conditions its address was selected through
+# (a1 to a6), and none for an arithmetic one (a7).
+if python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+def syms(x, acc):
+    if isinstance(x, dict):
+        if x.get("kind") == "var": acc.append(x["v"]["symbol"]); return acc
+        if x.get("kind") == "stringLit": acc.append("str"); return acc
+        for v in x.values(): syms(v, acc)
+    elif isinstance(x, list):
+        for v in x: syms(v, acc)
+    return acc
+def conds(x, acc):
+    if isinstance(x, dict):
+        if x.get("kind") == "cond":
+            c = x["c"]
+            acc.append(c.get("convKind", c["kind"]) + ":" + ",".join(syms(c, [])))
+        for v in x.values(): conds(v, acc)
+    elif isinstance(x, list):
+        for v in x: conds(v, acc)
+    return acc
+got = {g["name"]: conds(g["init"]["typed"], []) for g in d["globals"] if g.get("init")}
+got = {k: v for k, v in got.items() if v}
+want = {"p1": ["addrOf:f"], "p2": ["pointerToPointer:f"], "p3": ["intToPointer:"],
+        "p4": ["pointerToPointer:obj"], "p5": ["nullToPointer:"], "p6": ["pointerToPointer:obj"],
+        "p7": ["intToPointer:"], "p8": ["functionDecay:f"], "q1": ["addrOf:arr"],
+        "q2": ["nullToPointer:"], "q3": ["addrOf:s"], "q4": ["addrOf:obj"],
+        "q5": ["cond:f", "addrOf:f"], "q6": ["intConst:"], "q7": ["intConst:"],
+        "q8": ["arrayDecay:str"], "b1": ["addrOf:f"], "b2": ["intToPointer:"], "l1": ["addrOf:obj"],
+        "l2": ["intToPointer:"], "fa": ["addrOf:f", "intToPointer:", "pointerToPointer:f2"],
+        "st": ["pointerToPointer:obj", "addrOf:s"], "k1": ["addrOf:f"], "k2": ["intToPointer:"],
+        "k3": ["nullToPointer:"], "k4": ["pointerToPointer:obj"],
+        "a1": ["addrOf:obj"], "a2": ["nullToPointer:"], "a3": ["addrOf:obj"],
+        "a4": ["addrOf:obj", "addrOf:f"], "a5": ["addrOf:obj"], "a6": ["addrOf:f"]}
+sys.exit(0 if got == want else print(got) or 1)' "$WORK/staticdata-kept-conditions-gnu17.json"; then ok
+else bad "tests/staticdata/kept-conditions.c: the conditions are not kept as expected"; fi
+
 # A compound literal with a volatile part in an automatic initialiser is a
 # compound literal object, written and then read, not the braced list it
 # holds; in a static initialiser it is still the list, with no literal
