@@ -14,6 +14,8 @@
 # #298: typedef_chains.c raised to depth 64 (the interpreter and the JSON round trip linear in it), lean-cfront at dbd93d4a
 # 632 entries re-recorded with the member-ranges branch binary at 59da6e0a: Member.declRange (each file's output differs from main's at df9af04 only by added "declRange" members of composite members, checked with the member stripped)
 # 15 entries added with the #336 branch binary (offsetof bounds): the two accepted files' outputs equal main's at cd0ea7c; the 13 tests/elab/fail/offsetof-bounds-*.c are expr.offsetof-bounds where main accepted them (offsetof-bounds-flexible-size.c was internal.check)
+# tests/interp/progs/offsetof_bounds.c re-recorded with the #336 review branch binary: the test itself changed (a union-alternative zero-length array; no pointer subtraction across objects)
+# 2 entries added with the #336 review branch binary: expr.offsetof-bounds (offset past size_t after a member; a zero-length array in a union that does not end the structure)
 tests/asm/aarch64-linux/basics.c e507ce2cf65cd2a5d8545bd6670432d61a1955fdadc4abef1c03489519cd694a host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -531,6 +533,7 @@ tests/elab/fail/object-size-nonconstant.c 960f829f4df1cde549f7ea6b2f62984a067b13
 tests/elab/fail/object-size-type.c e434f86066eec6b68da0bb0494e71503358d19a15170f6de05a1165e6ba092b2
 tests/elab/fail/offsetof-bitfield.c cf62fbff5c7ba0fa1f5fb6c512d69be769a731dac2a48cb7dfc84ba63564439c
 tests/elab/fail/offsetof-bounds-enum.c 16bfe6f063c57b7651aad12df6c09c7691269afa00d23d78b6383e16a667b3e0 host
+tests/elab/fail/offsetof-bounds-flexible-member-size.c 258c74e022c8239363fba069f3fd074d0ab59f6e0f645faa7b52d0ea06d7aca1 host
 tests/elab/fail/offsetof-bounds-flexible-negative.c a8225f4e8aad1b4cb182a104be701fca5b6b84e56b9eacf80912bd5cf491f04e host
 tests/elab/fail/offsetof-bounds-flexible-size.c 335cd770be20b82b3fe51e7e385539f85239b28a666343bd04a414be714b9506 host
 tests/elab/fail/offsetof-bounds-negative.c 3e13c3d4955fa036ab71f1f538104d892dad741e908d6082ce7fd70af8468367 host
@@ -542,6 +545,7 @@ tests/elab/fail/offsetof-bounds-past-builtin.c 39abcbbf35e7aa837c21eb2e1ff411143
 tests/elab/fail/offsetof-bounds-past.c 53a53fb222c156650200436ada190592fa16a3b57eb8d125b184438f02733b86 host
 tests/elab/fail/offsetof-bounds-row.c 774bae38c4a876fcdbafaac589cea630e3a30d2e368026f1f50cc6e997ec511c host
 tests/elab/fail/offsetof-bounds-zero-length-inner.c f8dcb140d96bc956ed9d42d009982af9e5839dd000b95099f16234d34ab0c005 host
+tests/elab/fail/offsetof-bounds-zero-length-union.c f9dc2c60347f2e9d6de9ea81e508e1ff9f60bfdcac22b1f2411757113223bb32 host
 tests/elab/fail/offsetof-bounds-zero-length.c b5b430f7bc57cc0ef7bb19b4722a6ea876d2d98169f871a18c9643d78e627c57 host
 tests/elab/fail/offsetof-index-non-array.c db5cee04b19cb93d47c06c9c5ea1c6414330431a24615543570e9d26bdef77c7
 tests/elab/fail/offsetof-non-struct.c f03d58e042fda56d713d79732c529d5cc4f69ffb1622320925dd64d019124bc2
@@ -1230,7 +1234,7 @@ tests/interp/progs/nan_sign_static.c 89c05a3defef92cc4c7d0a6af7dd81a8cb1c19e77b8
 tests/interp/progs/no_return_discarded.c 992c3aabf293be37cd3881719f4f2c38818e790724dd7bc32272493f90715a5e host
 tests/interp/progs/no_return_unused.c 844a06ee0e00fd25a844f1b497fe00ee2345fdc7cbddc56f2ef3cb1aa6605ba4 host
 tests/interp/progs/no_return_void_cast.c f99b4c7ecff95f4f203a77739befada8d0cd21d28e25414627d1710f432de352
-tests/interp/progs/offsetof_bounds.c 84378f2cd870112fd417bd83e8e3e7b83c36230ba4df3eb2e0f2e8881f3fd61b host
+tests/interp/progs/offsetof_bounds.c 07b026c4cfa785f598f25a3dc18d77818e5f600ce575481c975de4ac55a999c8 host
 tests/interp/progs/order_args.c ca94e204e09ec55f56496ede4fd0714012da0beba874b0c72b4d10f476b3b542 host
 tests/interp/progs/order_operands.c 1491baf60b680f4045aa88d91b18bf3aba8a802accd521c5a4e110845cb501e3 host
 tests/interp/progs/packed_access.c 6c8d278301940f043f6a5388870f3fd888946e050473af6b14f50d0bff4874e3 host
