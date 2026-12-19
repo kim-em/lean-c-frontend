@@ -819,6 +819,14 @@ includes the elementwise builtins in `__has_builtin`, and undefines it.
 The option decides, whatever the user defines. -/
 def elementwiseBuiltinsMacro : String := "__lean_cfront_elementwise_builtins"
 
+/-- The macros through which the external preprocessor's command line
+tells the features header the profile's and the options' answers
+(`noLibcBuiltinsMacro`, `noAtomicsMacro`, `elementwiseBuiltinsMacro`).
+They are private to the frontend: the header removes them, and the
+built-in preprocessor removes a user's `-D` of them after the user's
+options, so no source sees them with either preprocessor. -/
+def privateFlags : List String := [noLibcBuiltinsMacro, noAtomicsMacro, elementwiseBuiltinsMacro]
+
 /-- The builtins that the frontend accepts for target `t`, without the libc
 builtins when the profile rejects them (`noLibc`), and with the elementwise
 builtins when the option accepts them (`elementwise`). -/
@@ -855,8 +863,11 @@ def features : String :=
      frontend builds no modules.
 
    It is a system header, so that the host does not warn about the
-   redefinitions. */
+   redefinitions, and it is read once: an explicit #include of it after
+   the -include is skipped, so that the answers stay the profile's (the
+   built-in preprocessor skips it too). */
 #pragma GCC system_header
+#pragma once
 
 #undef __has_builtin
 #define __has_builtin(B) __lean_cfront_has_builtin_##B

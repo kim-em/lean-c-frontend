@@ -593,9 +593,10 @@ resource for `__has_embed` or `#embed` (its `limit` and whether every
 parameter is supported, and the answer). So `__has_embed("d.bin"
 limit(0))` and `limit(1)` are two records, with answers 2 and 1. The
 frontend's own headers are hashed like any file. The record also has the manifest's SHA-256 (of its canonical
-form, `Manifest.toJson`), the primary file, and the SHA-256 of the
-predefined-macro set (`predefines`, below; #279). Its JSON form,
-`{"format":"cfrontend/record","version":1,"manifest":H,"main":P,"predefines":H,"events":[E...]}`,
+form, `Manifest.toJson`), the primary file, the SHA-256 of the
+predefined-macro set (`predefines`, below; #279), and the SHA-256 of the
+feature-query table (`queries`, below; #330). Its JSON form,
+`{"format":"cfrontend/record","version":1,"manifest":H,"main":P,"predefines":H,"queries":H,"events":[E...]}`,
 has one event per line: `{"lookup":P,"found":B}`, `{"read":P,"sha256":H}`
 or `{"read":P,"readable":false}`, `{"identity":P,"canonical":P}`, and the
 queries `{"query":OP,"name":N,"quoted":B,"dir":D,"start":K,"found":P|null}`
@@ -737,6 +738,27 @@ pattern's trace changes with the set. A record written before #279 has no
 `predefines`: it is still read, in version 1, and compared without it,
 and the next `update` adds it (a reader older than #279 refuses a record
 with the member, as an unknown member).
+
+**The feature queries** (#330). The answers that the built-in
+preprocessor gives from itself, `__has_builtin`, `__has_attribute`,
+`__has_c_attribute`, `__has_feature` and `__has_extension`, are not
+macros, so not in the set; they follow from the manifest's target, its
+`reject` list (`libc-builtin`, `atomics`) and `elementwiseBuiltins`, and
+from the frontend's version. Their table (`Env.featureQueries`: one line
+per name whose answer is not 0, `__has_builtin(B) 1`,
+`__has_attribute(A) 1`, `__has_c_attribute(A) 202311`, then
+`__has_extension(c_atomic)` with its answer, also when 0) has its SHA-256
+in the record (`Record.queries`, the member `queries`), so a frontend that
+answers otherwise for the manifest is a drift (`pinned.drift`, "the
+answers of the feature queries ... differ"); `check`'s line hashes the digest
+computed now (`check --text` prints a line `queries H`). A record written
+before #330 has no `queries`: it is read, and compared as made with the
+table of then (`Env.legacyFeatureQueriesDigest`, the same but
+`__has_extension(c_atomic)` 1 whatever the profile), so a record of a
+manifest that rejects atomics is a drift then, even when the manifest
+removes GCC's atomics macros with `-U` and so has the predefined-macro
+set of then, and the next `update` writes the member; a record of any
+other manifest is accepted as it is.
 
 A consumer that compiles a unit with a C compiler compares the set with
 the compiler's own (`clang -dM -E` at its flags: Clang at `-O2` defines

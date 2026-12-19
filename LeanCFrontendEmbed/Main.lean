@@ -32,7 +32,9 @@ in Lean*):
   described on the standard error; the module's rebuild reports it.
   The line also has the digest of each manifest's predefined-macro set
   (#279), computed now, so a frontend that predefines otherwise changes
-  it. With `--text`, `check` prints the text it hashes instead of its
+  it, and that of its feature-query table (#330, `Env.featureQueries`),
+  so does a frontend that answers `__has_extension` and the like
+  otherwise. With `--text`, `check` prints the text it hashes instead of its
   SHA-256.
 
 * `lean-cfront-embed headers [--minimal-math] --out DIR` writes the files
@@ -137,6 +139,9 @@ def check (sysroot : Option String) (manifests : List String) (text := false) : 
     -- without a change to the manifest.
     let pre := l.manifest.predefinesDigest.toOption
     acc := acc ++ s!"predefines {pre.getD "-"}\n"
+    -- The feature queries (#330), which are not macros.
+    let qs := l.manifest.env.featureQueriesDigest
+    acc := acc ++ s!"queries {qs}\n"
     let recs := (← recordsOf m).map (fun rel => (Pinned.recordPath m rel, "record", rel)) ++
       (← recordsOf m (inline := true)).map fun f => (Pinned.inlineRecordPath m f, "inline-record", f)
     for (p, kind, rel) in recs do
@@ -149,6 +154,11 @@ def check (sysroot : Option String) (manifests : List String) (text := false) : 
         IO.eprintln s!"{p}: the manifest differs from the one the expected record was made with"
       if let some h := r.predefines then
         if pre != some h then IO.eprintln s!"{p}: {Pinned.Record.predefinesChange h pre}"
+      -- A record written before #330 was made with the table of then.
+      if let some h := r.queriesOf (some l.manifest.env.legacyFeatureQueriesDigest) then
+        if qs != h then
+          IO.eprintln s!"{p}: {Pinned.Record.queriesChange h (some qs)}"
+          acc := acc ++ s!"drift queries {h}\n"
       for e in r.events do
         let (now, errs) ← Pinned.observe l e
         -- A path the pinned environment now refuses changes the line too.

@@ -979,6 +979,87 @@ def predefinesTests : List TestCase :=
      ((Record.parse "{\"format\":\"cfrontend/record\",\"version\":1,\"manifest\":\"m\",\"main\":\"src/f.c\",\"predefines\":1,\"events\":[]}").toOption.isNone)
      true]
 
+/-- #330: the answers of the feature queries are pinned. A manifest that
+rejects atomics and removes GCC's atomics macros with `-U` has the same
+predefined-macro set as before #330, so only the record's digest of the
+feature-query table tells a record of then, made with
+`__has_extension(c_atomic)` 1, from one of now. -/
+def queriesTests : List TestCase :=
+  let gccAtomics := ["BOOL", "CHAR", "CHAR16_T", "CHAR32_T", "WCHAR_T", "SHORT", "INT", "LONG",
+    "LLONG", "POINTER"].map (s!"__GCC_ATOMIC_{·}_LOCK_FREE") ++ ["__GCC_ATOMIC_TEST_AND_SET_TRUEVAL"] ++
+    ["1", "2", "4", "8"].map (s!"__GCC_HAVE_SYNC_COMPARE_AND_SWAP_{·}")
+  let undefs := ",".intercalate (gccAtomics.map fun n => s!"\{\"undef\":\"{n}\"}")
+  let rejecting := manifestText s!",\"reject\":[\"atomics\"],\"macros\":[{undefs}]"
+  let plain := manifestText s!",\"macros\":[{undefs}]"
+  let src := [("src/main.c", "int v = __has_extension(c_atomic);\n")]
+  [ ioCheck "the record keeps the feature queries' digest, and it follows the profile" do
+      let l ← loadM (← tree src rejecting)
+      let .ok r ← run l "main.c" | return some "no run"
+      let some q := r.record.queries | return some "no digest in the record"
+      if !has s!"\"queries\":\"{q}\"" [r.record.render] then return some "not rendered"
+      if (Record.parse r.record.render).toOption != some r.record then return some "no round trip"
+      if q != l.manifest.env.featureQueriesDigest then return some "not the table's digest"
+      if q == l.manifest.env.legacyFeatureQueriesDigest then return some "the profile does not change the table"
+      if !has "__has_extension(c_atomic) 0\n" [l.manifest.env.featureQueries] then
+        return some l.manifest.env.featureQueries
+      let lp ← loadM (← tree src plain)
+      if !has "__has_extension(c_atomic) 1\n" [lp.manifest.env.featureQueries] then
+        return some lp.manifest.env.featureQueries
+      if lp.manifest.env.featureQueriesDigest != lp.manifest.env.legacyFeatureQueriesDigest then
+        return some "the table changed without the profile"
+      return none,
+    ioCheck "a record from before #330 of a manifest that rejects atomics, with the same predefined macros, is a drift" do
+      let l ← loadM (← tree src rejecting)
+      let .ok r ← run l "main.c" | return some "no run"
+      -- The ordinary macro set is that of before #330: the manifest removes
+      -- every macro #330 stopped defining.
+      let some set := l.manifest.predefines.toOption | return some "no set"
+      if has "#define __GCC_ATOMIC_" [set] || has "#define __GCC_HAVE_SYNC_" [set] then return some "GCC's atomics macros in the set"
+      let old := { r.record with queries := none }
+      if has "queries" [old.render] then return some "an old record renders the member"
+      if (Record.parse old.render).toOption != some old then return some "an old record does not round-trip"
+      let some why := old.firstDifference r.record (some r.env.legacyFeatureQueriesDigest)
+        | return some "an old record is accepted"
+      if !has "the answers of the feature queries" [why] then return some why
+      let some why ← replay l old | return some "an old record replays"
+      if !has "the answers of the feature queries" [why] then return some why
+      if (← replay l r.record).isSome then return some "the record does not replay"
+      match ← checked l "main.c" (some old) with
+      | .error ds =>
+        let xs := ds.toList.map fun d => d.id ++ ": " ++ d.message
+        return expectDiag xs "pinned.drift" "the answers of the feature queries"
+      | .ok _ => return some "checked accepts an old record",
+    ioCheck "a record from before #330 without the profile is accepted" do
+      let l ← loadM (← tree src plain)
+      let .ok r ← run l "main.c" | return some "no run"
+      let old := { r.record with queries := none }
+      if (old.firstDifference r.record (some r.env.legacyFeatureQueriesDigest)).isSome then
+        return some "an old record is not accepted"
+      if (← replay l old).isSome then return some "an old record does not replay"
+      match ← checked l "main.c" (some old) with
+      | .ok _ => return none
+      | .error ds => return some s!"{ds.toList.map (·.message)}",
+    ioCheck "another digest of the feature queries is a drift" do
+      let l ← loadM (← tree src plain)
+      let .ok r ← run l "main.c" | return some "no run"
+      let other := { r.record with queries := some "00" }
+      let some why := other.firstDifference r.record | return some "another digest is accepted"
+      if !has "the answers of the feature queries" [why] then return some why
+      let some why ← replay l other | return some "another digest replays"
+      if !has "the answers of the feature queries" [why] then return some why
+      return none,
+    -- The features header is skipped when included: the answers stay the
+    -- profile's.
+    ioCheck "an #include of the features header keeps the profile's answer" do
+      let l ← loadM (← tree [("src/main.c", "#include <__lean_cfront_features.h>\n#if __has_extension(c_atomic)\n#error the header's answer\n#endif\nint v;\n")] rejecting)
+      let .ok r ← run l "main.c" | return some "no run"
+      match r.result with
+      | .ok _ => return none
+      | .error ds => return some s!"{ds.toList.map (·.message)}",
+    checkEq "a record's feature-query digest must be a string"
+      ((Record.parse "{\"format\":\"cfrontend/record\",\"version\":1,\"manifest\":\"m\",\"main\":\"src/f.c\",\"queries\":1,\"events\":[]}").toOption.isNone)
+      true]
+
 def cleanup : TestCase :=
   ioCheck "the temporary directories are removed" do
     for d in ← madeDirs.get do IO.FS.removeDirAll d
@@ -986,6 +1067,6 @@ def cleanup : TestCase :=
     return none
 
 def suites : List (String × List TestCase) :=
-  [("pinned environments", manifests ++ paths ++ runs ++ provenance ++ frontendOnDisk ++ machineRoots ++ inline ++ predefinesTests ++ [cleanup])]
+  [("pinned environments", manifests ++ paths ++ runs ++ provenance ++ frontendOnDisk ++ machineRoots ++ inline ++ predefinesTests ++ queriesTests ++ [cleanup])]
 
 end LeanCFrontendTests.PinnedTests

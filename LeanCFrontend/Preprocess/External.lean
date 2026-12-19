@@ -601,18 +601,24 @@ def cppArgs (env : CppEnv) (opts : Options) (file : String) : Array String := Id
   -- through a macro after the user's `-D` and `-U`, which the features
   -- header removes (`Headers.features`), as the built-in preprocessor
   -- answers from the profile (`InternalCpp.Config.noLibcBuiltins`).
-  -- The macro is defined or removed, so that a user's `-D` or `-U` of it
-  -- cannot change the answers.
+  -- The macro is removed, then defined when the profile says so, so that
+  -- a user's `-D` or `-U` of it cannot change the answers, and its `-D`
+  -- never redefines the user's (which the host would warn about). The
+  -- header removes it, so the source never sees it, as with the built-in
+  -- preprocessor, which removes the user's (`Headers.privateFlags`).
+  let flag (on : Bool) (m : String) (args : Array String) : Array String :=
+    let args := args.push ("-U" ++ m)
+    if on then args.push ("-D" ++ m) else args
   if !env.frontendIncludeDir.isEmpty then
-    args := args.push ((if opts.profile.rejects .libcBuiltin then "-D" else "-U") ++ Headers.noLibcBuiltinsMacro)
+    args := flag (opts.profile.rejects .libcBuiltin) Headers.noLibcBuiltinsMacro args
   -- So does `__has_extension(c_atomic)`, from the atomics class alone, in
   -- the same way (`InternalCpp.Config.noAtomics`).
   if !env.frontendIncludeDir.isEmpty then
-    args := args.push ((if opts.profile.rejects .atomics then "-D" else "-U") ++ Headers.noAtomicsMacro)
+    args := flag (opts.profile.rejects .atomics) Headers.noAtomicsMacro args
   -- So do the elementwise builtins, from the option alone, in the same way
   -- (`InternalCpp.Config.elementwiseBuiltins`).
   if !env.frontendIncludeDir.isEmpty then
-    args := args.push ((if opts.elementwiseBuiltins then "-D" else "-U") ++ Headers.elementwiseBuiltinsMacro)
+    args := flag opts.elementwiseBuiltins Headers.elementwiseBuiltinsMacro args
   if !env.frontendIncludeDir.isEmpty then
     args := args ++ #["-include", protectAt (env.frontendIncludeDir ++ "/" ++ Headers.featuresName)]
   for f in opts.preIncludes do

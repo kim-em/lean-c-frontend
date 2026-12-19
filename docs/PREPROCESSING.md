@@ -37,7 +37,7 @@ it and writes the preprocessed text. In order, the words are:
 | `-I DIR` … | the user's `-I` options, in order, each as two words, so that an empty operand is kept |
 | `-I DIR` … | the directories of `CPATH`, in order |
 | `-DNAME[=BODY]`, `-UNAME` … | the user's `-D` and `-U` options, in command-line order, after the predefined macros (so the user can override or remove any of them); an empty operand is passed as a separate word |
-| `-D__lean_cfront_no_libc_builtins` or `-U__lean_cfront_no_libc_builtins`, `-D__lean_cfront_no_atomics` or `-U__lean_cfront_no_atomics`, `-D__lean_cfront_elementwise_builtins` or `-U__lean_cfront_elementwise_builtins` | `-D` under `--reject=libc-builtin`, under `--reject=atomics`, and with `--elementwise-builtins`, respectively, and `-U` otherwise, after the user's options, so that they cannot change it: what `__has_builtin` answers for those builtins, and `__has_extension` for `c_atomic` (see *Feature queries*) |
+| `-U__lean_cfront_no_libc_builtins`, `-U__lean_cfront_no_atomics`, `-U__lean_cfront_elementwise_builtins`, each followed by its `-D` under `--reject=libc-builtin`, under `--reject=atomics`, and with `--elementwise-builtins`, respectively | after the user's options, so that they cannot change it, and the `-D` never redefines the user's (which the host would warn about): what `__has_builtin` answers for those builtins, and `__has_extension` for `c_atomic` (see *Feature queries*). These flags are private: the features header removes them, and the built-in preprocessor removes a user's `-D` of them, so no source sees them with either preprocessor (`Headers.privateFlags`) |
 | `-include DIR/__lean_cfront_features.h` | the frontend's feature queries (see *Feature queries*), in the directory of its own headers |
 | `-include FILE` … | the user's `-include` options, in order |
 | `file.c` | the input; the output goes to standard output. `-` is the frontend's standard input, which is passed on to the host preprocessor; its locations are reported as `<stdin>` |
@@ -733,7 +733,10 @@ redefines them, as a system header so that the host does not warn:
   `__lean_cfront_has_extension_c_atomic` as 0, and undefines the macro, so
   the profile decides, whatever the user does with `__STDC_NO_ATOMICS__`,
   as in the built-in preprocessor, which answers from the profile
-  (`InternalCpp.Config.noAtomics`). Code that tests it, such as SQLite's
+  (`InternalCpp.Config.noAtomics`). The header is read once (`#pragma
+  once`), and the built-in preprocessor skips an `#include` of it
+  (`InternalCpp.Config.featuresKey`), so a program that includes it
+  keeps the profile's answers with both preprocessors. Code that tests it, such as SQLite's
   choice of `__atomic_load_n` and `__atomic_store_n`
   (`SQLITE_ATOMIC_INTRINSICS`), takes its plain path (#330);
 - `__has_feature(X)` is 0: the frontend claims no feature through it (code

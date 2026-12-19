@@ -57,8 +57,11 @@
 #            atomics are rejected (1 and defined otherwise; __has_feature
 #            (c_atomic) is always 0, and the memory orders, __ATOMIC_RELAXED
 #            and the rest, are always defined), from the class alone,
-#            whatever the user's -D and -U. Each preprocessor run must
-#            succeed.
+#            whatever the user's -D and -U, and after an explicit #include
+#            of the frontend's features header; the frontend's private flag
+#            (__lean_cfront_no_atomics) is never defined in the source, even
+#            after the user's -D of it, and the frontend's own -D does not
+#            redefine the user's. Each preprocessor run must succeed.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -375,13 +378,24 @@ done
 # __STDC_NO_ATOMICS__ nor the features header's macros, which the user may
 # define or undefine: 0 under the profile and 1 without it, with both
 # preprocessors.
-printf '#if __has_extension(c_atomic)\nhas_c_atomic\n#endif\n' > "$WORK/he.c"
+# The frontend's private flag is never in the source's macro table, and
+# the frontend's own -D of it does not redefine the user's (no warning).
+# An explicit #include of the features header keeps the answers.
+printf '#if __has_extension(c_atomic)\nhas_c_atomic\n#endif\n#ifdef __lean_cfront_no_atomics\nflag_seen\n#endif\n' > "$WORK/he.c"
+{ echo '#include <__lean_cfront_features.h>'; cat "$WORK/he.c"; } > "$WORK/he-inc.c"
 for cpp in internal external; do
   got=$("$BIN" --cpp=$cpp --reject=atomics -U__STDC_NO_ATOMICS__ -U__lean_cfront_no_atomics \
     -D__lean_cfront_has_extension_c_atomic=1 -E "$WORK/he.c" 2>&1 | grep -v '^#' | grep -v 'warning: .*undefining' | tr -d ' \n')
   [ "$got" = "" ] && ok || bad "__has_extension(c_atomic) with --reject=atomics and the user's -D and -U [--cpp=$cpp]: got '$got'"
   got=$("$BIN" --cpp=$cpp -D__lean_cfront_no_atomics -D__STDC_NO_ATOMICS__ -E "$WORK/he.c" 2>&1 | grep -v '^#' | tr -d ' \n')
   [ "$got" = "has_c_atomic" ] && ok || bad "__has_extension(c_atomic) without a profile [--cpp=$cpp]: got '$got'"
+  for opt in "" --reject=atomics; do
+    got=$("$BIN" --cpp=$cpp $opt -D__lean_cfront_no_atomics=0 -E "$WORK/he.c" 2>&1 | grep -v '^#' | tr -d ' \n')
+    want=has_c_atomic; [ -n "$opt" ] && want=""
+    [ "$got" = "$want" ] && ok || bad "-D__lean_cfront_no_atomics=0 ${opt:-without a profile} [--cpp=$cpp]: got '$got', expected '$want'"
+    got=$("$BIN" --cpp=$cpp $opt -E "$WORK/he-inc.c" 2>&1 | grep -v '^#' | tr -d ' \n')
+    [ "$got" = "$want" ] && ok || bad "#include <__lean_cfront_features.h> ${opt:-without a profile} [--cpp=$cpp]: got '$got', expected '$want'"
+  done
 done
 # An unknown class is a usage error.
 if "$BIN" --reject=vla,bogus "$WORK/macros.c" > /dev/null 2>&1; then bad "--reject=bogus accepted"; else ok; fi

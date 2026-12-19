@@ -254,6 +254,8 @@ def config (env : Env) (track collect : Bool) (limits : InternalCpp.Limits := {}
   { dialect := env.dialect, target := env.target, dirs := env.searchDirs, date := env.date,
     time := env.time, collect, track, history := track && history, noLibcBuiltins := env.profile.rejects .libcBuiltin,
     noAtomics := env.profile.rejects .atomics,
+    featuresKey := if env.frontendIncludeDir.isEmpty then ""
+      else InternalCpp.joinPath env.frontendIncludeDir Headers.featuresName,
     elementwiseBuiltins := env.elementwiseBuiltins,
     limits := { limits with maxOutputBytes := env.maxPreprocessedBytes } }
 
