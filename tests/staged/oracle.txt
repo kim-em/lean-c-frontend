@@ -37,6 +37,7 @@
 # #350: aligned lowers the alignment of objects, branch attr-builtins-350 binary at febc9b49; the entry differs from main d8177860 only by the align of lit and str (int * and const char * with aligned(4)), 8 to 4, as GCC 14 aligns them
 # #350 #351 #352: new tests, branch attr-builtins-350 binary at febc9b49
 # #350 #351 review: new tests, branch attr-builtins-350 binary at dd53c505
+# #350 after rebase on ab199b58: branch attr-builtins-350 binary at 82c54e4c; the only change is local v's align 4 to 2 and __alignof__(v) folding to 2: the frontend resolves aligned(N) to the inner N = 2 (#347, the out-of-order case this test's profile class rejects; GCC 14 uses the outer N = 32), and #350 now applies an aligned(2) on a variable as written, as GCC does
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 65c8d7b6533e90406885723f346ce41f1f5c9797044d6806b2b8f06215b0b418
@@ -1735,7 +1736,7 @@ tests/profile/fail/mode-type-name.c 3e85f60d5bad58de0604bdace1636140d0f83f7e9b10
 tests/profile/fail/mode-typedef.c 1483252cfe89e5075422ee679ee773beef15064644d6d88360d75eb4173081e3
 tests/profile/fail/mode-unknown.c 4f1d4eb0cd5fefc4e8d71d670a4ef69b4627024825bb3bc2b61c61cc6eb5c2bb
 tests/profile/fail/mode.c d494f250193e6b5446f10151fae48bb27761c0e9a791529218dfbb999a3fd899
-tests/profile/fail/nested-tag-body-aligned-argument.c 810f6626d170baadbcf69aa4037be80f26b010a0d3ebe2a41691f6bde1cff88f
+tests/profile/fail/nested-tag-body-aligned-argument.c 09a0fe86b5bf4a74b47774659ec537978ed078f0226d1547b8150addd523945f
 tests/profile/fail/nested-tag-body-array-bound-second.c cfa393bef2592ce27b60c36b7fe4b9fc258184438b6b0e974b711669cb6e6629
 tests/profile/fail/nested-tag-body-array-bound.c 3e664fff96ddf49a821bc84300e04f4acb0f3d56641b6fef3f509193b5ca07c8
 tests/profile/fail/nested-tag-body-atomic.c eb90ce86a2c384decca9f1143285bad29a16a9f4aa788e7c411df793bbd420b1

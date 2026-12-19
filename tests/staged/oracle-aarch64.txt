@@ -32,6 +32,7 @@
 # #350: aligned lowers the alignment of objects, branch attr-builtins-350 binary at febc9b49, in the lcf-aarch64 container; the entry differs from main d8177860 only by the align of lit and str (int * and const char * with aligned(4)), 8 to 4, as GCC aligns them
 # #350 #351 #352: new tests, branch attr-builtins-350 binary at febc9b49, in the lcf-aarch64 container
 # #350 #351 review: new tests, branch attr-builtins-350 binary at dd53c505, in the lcf-aarch64 container
+# #350 after rebase on ab199b58: branch attr-builtins-350 binary at 82c54e4c; the only change is local v's align 4 to 2 and __alignof__(v) folding to 2: the frontend resolves aligned(N) to the inner N = 2 (#347, the out-of-order case this test's profile class rejects; GCC 14 uses the outer N = 32), and #350 now applies an aligned(2) on a variable as written, as GCC does (in the lcf-aarch64 container)
 tests/asm/aarch64-linux/basics.c e507ce2cf65cd2a5d8545bd6670432d61a1955fdadc4abef1c03489519cd694a host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -1716,7 +1717,7 @@ tests/profile/fail/mode-type-name.c 36b5c58e10ae52fa28a27f8a0eaed91a553e5863478a
 tests/profile/fail/mode-typedef.c 671b106e4319f214164816f58ff00fc014275ccee2e8b2f6111c92a2ca89bd38
 tests/profile/fail/mode-unknown.c 4f1d4eb0cd5fefc4e8d71d670a4ef69b4627024825bb3bc2b61c61cc6eb5c2bb
 tests/profile/fail/mode.c a0bd9c9b86bea833189c7aa2d047c73213a708ccd3d822b0850d33edcf7b79d2
-tests/profile/fail/nested-tag-body-aligned-argument.c bf35afab57e74e62c5a6e13b093a2fdb0a4846616790803ba9d80d79764bcc9a
+tests/profile/fail/nested-tag-body-aligned-argument.c 0ddae58ff8b3a9f80f96bf84659cac56a1012aeb38ae5bcbd1ccea57e9841d3b
 tests/profile/fail/nested-tag-body-array-bound-second.c 428ee7e8ec35c73fde0d85346ee0d0dc2e62199f04f61f2fa5e2cac10cc55267
 tests/profile/fail/nested-tag-body-array-bound.c eb508e7f6d38f09abf39ce226fd8f0746b46bda4a3f89f2cdedb21462bee36c4
 tests/profile/fail/nested-tag-body-atomic.c 8e3a4a40f3507ecf99168ac5407be8a75d2455651394b4f8a094fd168c709233
