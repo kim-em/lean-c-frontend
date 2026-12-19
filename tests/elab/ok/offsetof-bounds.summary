@@ -1,4 +1,3 @@
-translation unit tests/elab/ok/offsetof-bounds.c: 16 external declarations
 composite #1 struct <anonymous>: size 32, align 16
   __max_align_ll: long long at byte 0
   __max_align_ld: long double at byte 16
