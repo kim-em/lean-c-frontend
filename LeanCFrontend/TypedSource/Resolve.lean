@@ -120,7 +120,7 @@ end InitCtx
 /-- The index of the first entry whose range ends at or after `lo`
 (`Elab.firstEntryFrom`): a binary search between `a` and `b`, which
 `fuel` bounds. -/
-def firstEntryFromR {α : Type} (es : Array (Nat × Nat × Resolved α)) (lo : Nat) : Nat :=
+def firstEntryFromR {β : Type} (es : Array (Nat × Nat × β)) (lo : Nat) : Nat :=
   -- (Past the last range, the common case, without the search.)
   match es.back? with
   | some (_, hi, _) => if hi < lo then es.size else go 0 es.size (es.size + 1)
@@ -135,29 +135,29 @@ where
       else a
 
 /-- Apply `f` to the elements `lo..hi` of a sparse array: to the parts of
-existing ranges that overlap, split at the boundaries, and to `none` for
-the gaps (`Elab.updateRange`). -/
-def updateRangeR {α : Type} (es : Array (Nat × Nat × Resolved α)) (lo hi : Nat)
-    (f : Resolved α → Resolved α) : Array (Nat × Nat × Resolved α) := Id.run do
+existing ranges that overlap, split at the boundaries, and to `none` (an
+element not initialised) for the gaps (`Elab.updateRange`). -/
+def updateRangeR {β : Type} (none : β) (es : Array (Nat × Nat × β)) (lo hi : Nat)
+    (f : β → β) : Array (Nat × Nat × β) := Id.run do
   let i := firstEntryFromR es lo
   if i == es.size then
     -- Past every range: the common case of initialisers in order.
-    return es.push (lo, hi, f .none)
+    return es.push (lo, hi, f none)
   let mut mid := #[]
   let mut cur := lo
   let mut j := i
   for k in [i:es.size] do
-    let (a, b, x) := es[k]?.getD (0, 0, .none)
+    let (a, b, x) := es[k]?.getD (0, 0, none)
     if a > hi then break
     let a' := max a lo
-    if cur < a' then mid := mid.push (cur, a' - 1, f .none)
+    if cur < a' then mid := mid.push (cur, a' - 1, f none)
     if a < lo then mid := mid.push (a, lo - 1, x)
     let b' := min b hi
     mid := mid.push (a', b', f x)
     if b > hi then mid := mid.push (hi + 1, b, x)
     cur := b' + 1
     j := k + 1
-  if cur ≤ hi then mid := mid.push (cur, hi, f .none)
+  if cur ≤ hi then mid := mid.push (cur, hi, f none)
   -- In place, as `Elab.updateRange`: the entries after `i` are removed and
   -- pushed back.
   let rest := es.extract j es.size
@@ -190,7 +190,7 @@ def Resolved.setAt {α : Type} (L : InitCtx) (ops : LeafOps α) (t : QualType) (
           | Option.none => tree
         | x, _ => x
       match tree with
-      | .arr es => .arr (updateRangeR es i hi fun x => x.setAt L ops ct path (d + 1) v)
+      | .arr es => .arr (updateRangeR .none es i hi fun x => x.setAt L ops ct path (d + 1) v)
       | .struct es => .struct (es.modify i fun x => x.setAt L ops ct path (d + 1) v)
       | .uni j cur =>
         if j == i then .uni i (cur.setAt L ops ct path (d + 1) v)
@@ -257,6 +257,90 @@ def Init.resolveStatic (L : InitCtx) (t : QualType) (flex : Option Nat) :
         if skip then return tree
         return tree.setAt L Init.staticOps t path 0 (← Init.resolveStatic L st Option.none init)
   | i => pure (.leaf i)
+termination_by i => sizeOf i
+
+/-- Whether every leaf of `i`, the items later ones override included, is
+one a resolved static initialiser holds (`StaticInit`): empty braces, a
+folded scalar or a string literal, none an expression typing did not fold
+(`Init.resolveStaticInit`). -/
+def Init.allFolded : Init → Bool
+  | .none | .empty _ | .scalar .. | .string .. => true
+  | .list items => items.attach.all fun ⟨it, h⟩ =>
+    match it, h with
+    | .mk _ _ init _, h =>
+      have : sizeOf init < sizeOf items := by
+        have := Array.sizeOf_lt_of_mem h
+        simp only [InitItem.mk.sizeOf_spec] at this
+        omega
+      init.allFolded
+  | _ => false
+termination_by i => sizeOf i
+
+/-- An uninitialised `StaticInit` of the shape of `t` (`InitCtx.empty`). -/
+def InitCtx.emptyStatic (L : InitCtx) (t : QualType) : StaticInit :=
+  match t.ty.nonAtomic with
+  | .array _ (.fixed _) => .array #[]
+  | .composite c =>
+    match L.composites[c]? with
+    | some C => if C.isUnion then .zero else .struct (Array.replicate C.members.size .zero)
+    | Option.none => .zero
+  | _ => .zero
+
+/-- `Resolved.setAt`, on a `StaticInit` (whose `zero` is both a part not
+initialised and empty braces, which a designator into them treats alike):
+the subobject at `path`, from its step `d`, of the object of type `t`
+initialised as `tree` set to `v`. -/
+def StaticInit.setAt (L : InitCtx) (t : QualType) (tree : StaticInit)
+    (path : Array (Nat × Nat)) (d : Nat) (v : StaticInit) : StaticInit :=
+  if h : d < path.size then
+    let (i, hi) := path[d]
+    match L.child t i with
+    | Option.none => tree
+    | some ct =>
+      let tree : StaticInit := match tree with
+        | .zero => L.emptyStatic t
+        | x => x
+      let tree : StaticInit := match tree, InitCtx.fixedArray t with
+        | .string units, some (et, n) =>
+          .array ((List.range (min n units.size)).toArray.map fun k =>
+            let u := L.unitValue et (units[k]?.getD 0)
+            (k, k, .scalar (.mk (.intConst u) et.unqual .rvalue default {})
+              (.mk (.intConst u) et.unqualNonAtomic .rvalue default) Option.none))
+        | x, _ => x
+      match tree with
+      | .array es => .array (updateRangeR .zero es i hi fun x => x.setAt L ct path (d + 1) v)
+      | .struct es => .struct (es.modify i fun x => x.setAt L ct path (d + 1) v)
+      | .union j cur =>
+        if j == i then .union i (cur.setAt L ct path (d + 1) v)
+        else .union i (StaticInit.zero.setAt L ct path (d + 1) v)
+      | .zero => if L.isUnion t then .union i (StaticInit.zero.setAt L ct path (d + 1) v) else .zero
+      | x => x
+  else v
+termination_by path.size - d
+
+/-- `Init.resolveStatic` then `Resolved.toStatic`, for an initialiser all
+of whose leaves are folded (`Init.allFolded`), without the intermediate
+tree: the same result, or the same error. -/
+def Init.resolveStaticInit (L : InitCtx) (t : QualType) (flex : Option Nat) :
+    Init → Except String StaticInit
+  | .list items =>
+    items.attach.foldlM (init := L.emptyStatic t) fun tree ⟨it, h⟩ =>
+      match it, h with
+      | .mk _ path init _, h => do
+        have : sizeOf init < sizeOf items := by
+          have := Array.sizeOf_lt_of_mem h
+          simp only [InitItem.mk.sizeOf_spec] at this
+          omega
+        let st ← L.pathType t path
+        let skip : Bool := match init, flex with
+          | .empty _, some m => path.size == 1 && path[0]!.1 == m
+          | _, _ => false
+        if skip then return tree
+        return tree.setAt L t path 0 (← Init.resolveStaticInit L st Option.none init)
+  | .scalar e v p _ => pure (.scalar e v p)
+  | .string us _ => pure (.string us)
+  | .none | .empty _ => pure .zero
+  | _ => throw "a part of the object is initialised by an expression typing did not fold"
 termination_by i => sizeOf i
 
 /-- The typed initialiser (`StaticInit`) of a resolved static initialiser,

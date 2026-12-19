@@ -476,7 +476,8 @@ def StaticObjInit.lower (s : StaticCtx) (t : QualType) (oi : StaticObjInit) : Ex
   -- The initialiser as written, resolved (`Init.resolveStatic`), with
   -- the flexible array member given its elements.
   let L : InitCtx := { composites := s.composites, enums := s.enums, target := s.target }
-  let si ← (← oi.init.resolveStatic L t flex).toStatic
+  let si ← if oi.init.allFolded then oi.init.resolveStaticInit L t flex
+    else (← oi.init.resolveStatic L t flex).toStatic
   si.check s t
   return { typed := si.dense s t, flat := si.flatten s t size,
            freeFloat := oi.freeFloat, flexCount := n }
