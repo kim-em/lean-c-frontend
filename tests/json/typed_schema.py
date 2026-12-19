@@ -48,11 +48,13 @@ def derive(ast):
     s["properties"]["earlyAtomics"] = {"const": True}
     arr = lambda d: {"type": "array", "items": {"$ref": f"#/$defs/{d}"}}
     s["properties"]["sourceOnly"] = {
-        "description": ("TypedSource.SourceOnly: what typing made for the expressions checked but "
-                        "not evaluated (a generic selection's other associations, the operand of "
-                        "__builtin_constant_p), which lowering never reads: composites and enums, "
-                        "whose ids are from 2^32 on, strings, objects with static storage and their "
-                        "initialisers, functions and automatic objects. Omitted when empty."),
+        "description": ("TypedSource.SourceOnly: what typing made for the expressions checked but not evaluated "
+                        "that it does not keep (the payload string of __builtin_nan, and the string literals "
+                        "and objects with static storage of a generic selection's other associations, of the "
+                        "operand of __builtin_constant_p and of a compound literal's type name taken as a "
+                        "list), which lowering never reads: composites and enums, whose ids are from 2^32 on, "
+                        "strings, objects with static storage and their initialisers, functions and automatic "
+                        "objects. Omitted when empty."),
         "type": "object",
         "properties": {"composites": arr("composite"), "enums": arr("enum"), "strings": arr("string"),
                        "globals": arr("global"), "globalInits": inits, "functions": arr("function"),
