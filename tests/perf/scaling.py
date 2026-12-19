@@ -1023,7 +1023,16 @@ SHAPES = [
     # 256000 on an Intel Xeon 6973P-C CI runner). 4.3 s and 1.2 GB per run
     # at 1024000 on the 9R14.
     ("block-chain-params", gen_block_chain_params, [256000, 512000, 1024000]),
-    ("global-refs", gen_global_refs, [16000, 32000, 64000]),
+    # global-refs from 64000: since the checker's memos are walked without
+    # closures (issue #309) its check takes 12.5, 24 and 59 ms at 16000,
+    # 32000 and 64000 on a loaded AMD EPYC 9R14 host, under MIN_MS at all
+    # but one size; at 64000, 128000 and 256000 it takes 50, 108 and 245
+    # ms (2.21 per doubling; 2.12 billion user-space instructions for the
+    # whole run at 256000, twice those at 128000 to within 3%). 0.54 GB and
+    # 2.1 s per run at 256000 on the 9R14. Only the 9R14's baseline is
+    # recorded at these sizes; the CI runners' come from the next
+    # perf-baselines dispatch.
+    ("global-refs", gen_global_refs, [64000, 128000, 256000]),
     ("block-vla-sizeof", gen_block_vla_sizeof, [32000, 64000, 128000]),
     # def-chain-params from 32000: its elaboration is under MIN_MS below
     # that (56 ms at 32000 on an AMD EPYC 9R14 host).
