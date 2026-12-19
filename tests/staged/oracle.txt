@@ -38,6 +38,7 @@
 # #350 #351 #352: new tests, branch attr-builtins-350 binary at febc9b49
 # #350 #351 review: new tests, branch attr-builtins-350 binary at dd53c505
 # #350 after rebase on ab199b58: branch attr-builtins-350 binary at 82c54e4c; the only change is local v's align 4 to 2 and __alignof__(v) folding to 2: the frontend resolves aligned(N) to the inner N = 2 (#347, the out-of-order case this test's profile class rejects; GCC 14 uses the outer N = 32), and #350 now applies an aligned(2) on a variable as written, as GCC does
+# recorded by scope-order-347 at a75d2b6d (#347): new test
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 65c8d7b6533e90406885723f346ce41f1f5c9797044d6806b2b8f06215b0b418
@@ -1297,6 +1298,7 @@ tests/interp/progs/ptr_frag_string.c 33fe5d642f588a84266aef05da23312979878e6ff2e
 tests/interp/progs/recursion.c 79319c76258678fa04eafc7e314c782fcba3b77b77a02561fd656cebbc8dbe2f host
 tests/interp/progs/return_void_expression.c 1c63f4f4110b1d83c1d09bcbe640fdbca4bbb96dee15b3e9109eb2b94a6dd2e9 host
 tests/interp/progs/ring_buffer.c c541132e880e920b621be61000420be9861a3ee0bba7725791bb9310746ff3a0 host
+tests/interp/progs/scope_order.c 624cc832eafc3c9ba5775e4c6544261977d0d3e285062c382cac6e61d2cb4a2e host
 tests/interp/progs/shadowing.c 225ef6a6110ca651e82a82dbf57d2d0400d1827be0e9263583bf73e9c0b019ba host
 tests/interp/progs/side_effects.c 3a6054442ec99fc1109ba836154647b326a3ab209d7e512b822f685bf603452f host
 tests/interp/progs/sieve.c a8fc1c405dc87e49a7e66c6658212c2eee7b2ec745948a7095c5f5c072e010e5 host
