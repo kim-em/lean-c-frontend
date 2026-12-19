@@ -93,6 +93,12 @@ static const int k = 3;
 int h(void) { return k + ext(k); }
 "
 
+-- A unit with a struct of its own.
+frozen_pair unit5 := "#include \"pair.h\"
+struct other { int z; };
+int k(struct other *o) { return o->z + ext(o->z); }
+"
+
 /-! ## The header's parts, once -/
 
 set_option maxHeartbeats 4000 in
@@ -144,9 +150,13 @@ set_option maxHeartbeats 4000 in
 example : checkExtends hdr unit3 = false := by decide +kernel
 
 set_option maxHeartbeats 4000 in
-/-- And a unit with the header's types but a struct of its own: the type
-tables must be equal. -/
-example : checkExtends hdr { unit1 with composites := unit1.composites.pop } = false := by
+/-- A unit that adds a struct of its own: its composites extend the
+header program's, but the type tables must be equal. With the header's
+composites, the rest of it extends the header program. -/
+example : listSame Composite.same (unit5.composites.toList.take hdr.composites.size)
+      hdr.composites.toList = true ∧
+    hdr.composites.size < unit5.composites.size ∧ checkExtends hdr unit5 = false ∧
+    checkExtends hdr { unit5 with composites := hdr.composites } = true := by
   decide +kernel
 
 set_option maxHeartbeats 4000 in
@@ -163,14 +173,15 @@ def literalsEvaluate : TestCase :=
   { name := "the units' literals evaluate to their programs, and the check agrees"
     run := pure <|
       match elabPair hdrSrc, elabPair unit1Src, elabPair unit2Src, elabPair unit3Src,
-          elabPair unit4Src with
-      | .ok h, .ok a, .ok b, .ok c, .ok d =>
-        if !(h == hdr && a == unit1 && b == unit2 && c == unit3 && d == unit4) then
+          elabPair unit4Src, elabPair unit5Src with
+      | .ok h, .ok a, .ok b, .ok c, .ok d, .ok e =>
+        if !(h == hdr && a == unit1 && b == unit2 && c == unit3 && d == unit4 && e == unit5) then
           some "a literal differs from its value"
-        else if !(checkExtends h a && checkExtends h b && !checkExtends h c && checkExtends h d) then
+        else if !(checkExtends h a && checkExtends h b && !checkExtends h c && checkExtends h d &&
+            !checkExtends h e) then
           some "checkExtends differs from the kernel's value"
         else none
-      | _, _, _, _, _ => some "elaboration failed" }
+      | _, _, _, _, _, _ => some "elaboration failed" }
 
 /-- The header's positions count bytes of the preprocessed unit, which
 starts with a line marker naming the primary file: a unit named `u1.c`
