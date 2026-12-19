@@ -62,6 +62,13 @@ inductive ITree where
 
 namespace ITree
 
+/-- The number of elements an initialiser typed against an unbounded array
+(`unboundedFor?`) gives it. -/
+def arrayLength : ITree → Nat
+  | .arr es => (es.back?.map (·.2.1 + 1)).getD 0
+  | .string us _ => us.size
+  | _ => 0
+
 def isNone : ITree → Bool
   | .none => true
   | _ => false

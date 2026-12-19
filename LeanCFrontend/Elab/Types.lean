@@ -850,6 +850,23 @@ def makeTransparent (id : CompositeId) (pos : SrcPos) : ElabM Unit := do
         "a transparent union with a member of structure, union or array type is not supported"
   setComposite id { c with transparentUnion := true }
 
+/-- What typing the parts of a direct declarator gives, in source order,
+before its type is built from the outermost derivation in
+(`declaratorPre`, `directDecl`): the attributes of each part and the size
+of each array declarator. A function declarator's parameters are typed
+where its type is built, in their own scope. -/
+inductive DirectPre where
+  | name (attrs : AttrInfo)
+  | abstract
+  | paren (attrs : AttrInfo) (ptrs : Array AttrInfo) (d : DirectPre)
+  | array (inner : DirectPre) (size : Option AExpr) (attrs : AttrInfo)
+  | func (inner : DirectPre) (attrs : AttrInfo)
+  deriving Inhabited
+
+/-- The pointers' attributes of a declarator, and what its direct
+declarator gives (`DirectPre`). -/
+abbrev DeclaratorPre := Array AttrInfo × DirectPre
+
 mutual
 
 /-- Elaborate declaration specifiers. `declOnly` is set when the
@@ -1158,6 +1175,12 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
     let c ← getComposite id
     if c.isUnion != isUnion then
       fail pos "decl.tag-kind" s!"'{tag.getD ""}' defined as the wrong kind of tag"
+  -- No tag is declared in the initialiser of a `constexpr` object, an
+  -- underspecified declaration (C23 6.7.1p12, 6.7.2.3), as in GCC.
+  let underspecified (what : String) : ElabM Unit := do
+    if (← get).inConstexprInit then
+      fail pos "decl.constexpr-tag-definition"
+        s!"'{kw}{(tag.map (" " ++ ·)).getD " <anonymous>"}' {what} in the initializer of a constexpr object"
   match members with
   | none =>
     if let some p := ai.transparentUnion then
@@ -1168,10 +1191,12 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
     | some (.composite id) => checkKind id; return .composite id
     | some (.enum _) => fail pos "decl.tag-kind" s!"'{n}' defined as the wrong kind of tag"
     | none =>
+      underspecified "declared"
       let id ← newIncomplete
       bindTag n (.composite id)
       return .composite id
   | some ms =>
+    underspecified "defined"
     let id ← match tag with
       | some n =>
         match ← lookupTagHere n with
@@ -1443,6 +1468,10 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
       match ut.ty with
       | .int k => pure (some k)
       | _ => fail pos "decl.enum-underlying" "the underlying type of an enum must be an integer type"
+  let underspecified (what : String) : ElabM Unit := do
+    if (← get).inConstexprInit then
+      fail pos "decl.constexpr-tag-definition"
+        s!"'enum{(tag.map (" " ++ ·)).getD " <anonymous>"}' {what} in the initializer of a constexpr object"
   match enumerators with
   | none =>
     let some n := tag | fail pos "decl.invalid-type-spec" "enum without a tag or enumerators"
@@ -1456,6 +1485,7 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
       return .enum id
     | some (.composite _) => fail pos "decl.tag-kind" s!"'{n}' defined as the wrong kind of tag"
     | none =>
+      underspecified "declared"
       if let some k := fixed then
         let id ← newEnum { tag, compatible := k, fixedUnderlying := true, enumerators := #[],
                            complete := true }
@@ -1468,6 +1498,7 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
       bindTag n (.enum id)
       return .enum id
   | some list =>
+    underspecified "defined"
     let id ← match tag with
       | some n =>
         match ← lookupTagHere n with
@@ -1591,26 +1622,50 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
 
 -- ### Declarators
 
-/-- The size expressions of the array declarators of `dd`, in source order,
-through parentheses, when no function declarator is among them. -/
-partial def arraySizesIn : DirectDecl → Option (Array Syntax.Expr)
-  | .name .. | .abstract => some #[]
-  | .paren _ _ (.mk _ d) => arraySizesIn d
-  | .array _ inner _ _ size _ =>
-    (arraySizesIn inner).map fun es => match size with
-      | .expr e => es.push e
-      | _ => es
-  | .func .. => none
+/-- Type the parts of a declarator in source order (`DirectPre`), so that
+each sees the tags and constants the parts before it declare, and not
+those after it: `char (* __attribute__((aligned(N))) p[sizeof(enum { N =
+16 })])[1]` aligns the pointers with the outer `N`, and in
+`char[sizeof(enum { N = 2 })][N]` the second size is 2 (#347). -/
+partial def declaratorPre (H : Hooks) (site : AttrSite) (d : Declarator) : ElabM DeclaratorPre := do
+  let .mk ptrs dd := d
+  let mut pas := #[]
+  for p in ptrs do
+    let .mk _ _ pattrs := p
+    pas := pas.push (← processAttrs H .pointer pattrs)
+  return (pas, ← directPre H site dd)
 
-/-- Apply a declarator to a type. `pre` holds the sizes of its array
-declarators already typed, outermost first (`directDecl`). -/
-partial def declarator (H : Hooks) (t : QualType) (d : Declarator) (site : AttrSite)
-    (pre : List AExpr := []) : ElabM Declared := do
+partial def directPre (H : Hooks) (site : AttrSite) : DirectDecl → ElabM DirectPre
+  | .name _ _ attrs => return .name (← processAttrs H site attrs)
+  | .abstract => return .abstract
+  | .paren _ attrs d => do
+    let ai ← processAttrs H site attrs
+    let (pas, dp) ← declaratorPre H site d
+    return .paren ai pas dp
+  | .array _ inner _ _ size attrs => do
+    let ip ← directPre H site inner
+    let x ← match size with
+      | .expr e => some <$> H.rvalue e
+      | _ => pure none
+    return .array ip x (← processAttrs H .pointer attrs)
+  | .func _ inner _ attrs => do
+    let ip ← directPre H site inner
+    return .func ip (← processAttrs H .decl attrs)
+
+/-- Apply a declarator to a type, its parts typed first in source order
+(`declaratorPre`). -/
+partial def declarator (H : Hooks) (t : QualType) (d : Declarator) (site : AttrSite) :
+    ElabM Declared := do
+  declaratorWith H t d site (← declaratorPre H site d)
+
+/-- `declarator`, with what its parts give (`declaratorPre`). -/
+partial def declaratorWith (H : Hooks) (t : QualType) (d : Declarator) (site : AttrSite)
+    (pre : DeclaratorPre) : ElabM Declared := do
   let .mk ptrs dd := d
   let mut t := t
-  for p in ptrs do
-    let .mk l qs pattrs := p
-    let pa ← processAttrs H .pointer pattrs
+  for h : i in [0:ptrs.size] do
+    let .mk l qs _ := ptrs[i]
+    let pa := pre.1[i]?.getD {}
     let (q, a) := quals qs
     t := .mk (.pointer t) {} none
     if a then t ← makeAtomic t l.pos
@@ -1624,46 +1679,24 @@ partial def declarator (H : Hooks) (t : QualType) (d : Declarator) (site : AttrS
         fail l.pos "unsupported.attribute"
           s!"attribute 'aligned' lowering the alignment of a pointer to {al} is not supported"
       if al > natural then t := t.withAlign al
-  directDecl H t dd site pre
+  directDecl H t dd site pre.2
 
 partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : AttrSite)
-    (pre : List AExpr := []) : ElabM Declared := do
-  match dd with
-  | .name l n attrs =>
-    let ai ← processAttrs H site attrs
+    (pre : DirectPre) : ElabM Declared := do
+  match dd, pre with
+  | .name l n _, .name ai =>
     return { name := some (n, l.pos), type := t, attrs := ai }
-  | .abstract => return { name := none, type := t }
-  | .paren _ attrs d =>
-    let ai ← processAttrs H site attrs
+  | .abstract, _ => return { name := none, type := t }
+  | .paren _ _ d, .paren ai pas dp =>
     -- A `mode` at the start of a parenthesised declarator applies to the
     -- type the declarator derives from (GCC 14: `int (__attribute__((mode(QI)))
     -- *p)` is a `signed char *`, and `sizeof(int (__attribute__((mode(QI)))
     -- [2]))` is 2; #351 review).
     let t ← applyMode t ai.modes
-    let r ← declarator H t d site pre
+    let r ← declaratorWith H t d site (pas, dp)
     return { r with attrs := r.attrs.merge { ai with modes := #[] } }
-  | .array l inner qs isStatic size attrs =>
-    -- The type is built from the outermost array declarator in, but the
-    -- sizes are typed in source order, from the innermost out, so that a
-    -- size sees the tags and constants an earlier one declares
-    -- (`char[sizeof(enum { N = 2 })][N]`; #347): the first array declarator
-    -- of a run of them types the run's sizes, and passes the others in
-    -- (`pre`).
-    let (sizeX, pre) ← match size with
-      | .expr e =>
-        match pre with
-        | x :: rest => pure (some x, rest)
-        | [] =>
-          match arraySizesIn inner with
-          | some es =>
-            if es.isEmpty then pure (none, [])
-            else
-              let xs ← es.mapM H.rvalue
-              let x ← H.rvalue e
-              pure (some x, xs.toList.reverse)
-          | none => pure (none, [])
-      | _ => pure (none, pre)
-    if (← processAttrs H .pointer attrs).aligned.isSome then
+  | .array l inner qs isStatic size _, .array innerPre sizeX arrAttrs =>
+    if arrAttrs.aligned.isSome then
       fail l.pos "unsupported.attribute" "attribute 'aligned' is not supported here"
     let pos := l.pos
     match t.ty with
@@ -1701,10 +1734,10 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
         if (← currentScopeKind) != .prototype then
           fail pos "decl.vla-star" "'[*]' not allowed in other than function prototype scope"
         pure ArrayLen.unspecified
-      | .expr e =>
+      | .expr _ =>
         let x ← match sizeX with
           | some x => pure x
-          | none => H.rvalue e
+          | none => fail pos "internal.declarator" "internal error: an array size not typed"
         if !x.ty.ty.isInteger then
           fail pos "decl.array-size-type" "size of array has non-integer type"
         let s ← get
@@ -1745,13 +1778,12 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
       error pos "decl.array-qualifier" "qualifiers or 'static' in an array declarator outside a parameter"
     let a := CType.array t len
     recordArray t len a rfl
-    let r ← directDecl H (.ofType a) inner site pre
+    let r ← directDecl H (.ofType a) inner site innerPre
     return if outer then
       { r with arrayQuals := aq, arrayAtomic := if aa then some pos else none, arrayStatic := isStatic }
     else r
-  | .func l inner ps attrs =>
+  | .func l inner ps _, .func innerPre ai =>
     let pos := l.pos
-    let ai ← processAttrs H .decl attrs
     match t.ty with
     | .function _ => fail pos "decl.function-returning-function" "function cannot return a function"
     | .array .. => fail pos "decl.function-returning-array" "function cannot return an array"
@@ -1763,11 +1795,12 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
     if let some ns := kr then
       if !ns.isEmpty && !isDirectName inner then
         error pos "decl.identifier-list" "parameter names (without types) in a function declaration"
-    let r ← directDecl H (.ofType (.function ft)) inner site
+    let r ← directDecl H (.ofType (.function ft)) inner site innerPre
     let r := { r with attrs := r.attrs.merge ai }
     if isDirectName inner then
       return { r with params := some infos, krNames := kr, paramScope := scope }
     return r
+  | _, _ => fail default "internal.declarator" "internal error: a declarator typed as another"
 
 /-- A variable length array declarator with the (non-constant) size
 expression `x`: a fresh hidden bound, whose size expression is pending

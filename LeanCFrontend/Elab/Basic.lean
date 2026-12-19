@@ -520,7 +520,9 @@ structure State where
   inStaticInit : Bool := false
   /-- In the initialiser of a `constexpr` object (`constexprObject`), which is
   constant like a static one, whatever the object's storage
-  (`compoundAsList?`). -/
+  (`compoundAsList?`), and where, the declaration being underspecified, no
+  tag may be declared (C23 6.7.1p12, 6.7.2.3;
+  `decl.constexpr-tag-definition`). -/
   inConstexprInit : Bool := false
   /-- While a static initialiser of a structure with a flexible array
   member is resolved (`elabStaticInit`): the structure's composite and its
@@ -1006,6 +1008,19 @@ def addLocal (v : LocalVar) (inBlock : Bool := true) : ElabM TypedSource.LocalDe
              owners := c.owners.push (if listed then c.scopeIds.back?.getD 0 else 0),
              blocks := if !listed then c.blocks else c.blocks.modify (c.blocks.size - 1) (·.push d) }
   return d
+
+/-- The local `d` (`addLocal`), declared with the incomplete type of an
+array of unknown size, with the type `t` and alignment `align` that its
+initialiser, typed since, completes it to (C11 6.7.9p22). It is in the
+innermost block, if any lists it. -/
+def completeLocal (d : TypedSource.LocalDecl) (t : QualType) (align : Nat) :
+    ElabM TypedSource.LocalDecl := do
+  let v := { d.var with type := t, align }
+  modifyFn fun c =>
+    { c with locals := c.locals.modify d.index fun _ => v,
+             blocks := c.blocks.modify (c.blocks.size - 1)
+               (·.map fun e => if e.index == d.index then { e with var := v } else e) }
+  return { d with var := v }
 
 /-- Declare the objects `ds` (their declarations) of code that typing drops
 (`TypedSource.Stmt.declare`): a constant expression, an unevaluated

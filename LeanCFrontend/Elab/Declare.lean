@@ -149,6 +149,26 @@ partial def initializerLength (H : Hooks) (elem : QualType) (init : Initializer)
       len := max len next
     return some len
 
+/-- `t`, an array of unknown size, with the `n` elements its initialiser
+gives it. -/
+def completeArrayTo (t : QualType) (n : Nat) (pos : SrcPos) : ElabM QualType := do
+  let .array e _ := t.ty | return t
+  let tg ← target
+  if let some el ← layoutOf? e.ty then
+    if n * el.size > tg.intMax tg.ptrdiffT then
+      fail pos "decl.array-too-large" "size of array exceeds the maximum object size"
+  return .mk (.array e (.fixed n)) t.quals t.written
+
+/-- The type an array of unknown size `t` is typed against when a braced
+list completes it (C11 6.7.9p22): one long enough for any initialiser, so
+that the list is typed once, in source order, the length being that of
+the result (`ITree.arrayLength`). `none` for any other type or
+initialiser. -/
+def unboundedFor? (t : QualType) (init : Initializer) : Option QualType :=
+  match t.ty, init with
+  | .array e .incomplete, .list .. => some (.mk (.array e (.fixed (2 ^ 62))) t.quals none)
+  | _, _ => none
+
 /-- The type an object definition has once its initialiser completes an
 array of unknown size. `self` is the block-scope object being declared,
 whose name the initialiser's designators see as whatever it denoted before
@@ -163,12 +183,7 @@ def completeFromInit (H : Hooks) (t : QualType) (init : Option Initializer) (pos
     if (← rejects .nestedTagBody) || (← rejects .arraySelfInit) then
       for (p, f) in i.initStopgapUses self do profileCheck p f
     match ← initializerLength H e i with
-    | some n =>
-      let tg ← target
-      if let some el ← layoutOf? e.ty then
-        if n * el.size > tg.intMax tg.ptrdiffT then
-          fail pos "decl.array-too-large" "size of array exceeds the maximum object size"
-      return .mk (.array e (.fixed n)) t.quals t.written
+    | some n => completeArrayTo t n pos
     | none => return t
   | _, _ => return t
 
@@ -483,19 +498,6 @@ def commonAfter (name : String) (pos : SrcPos) (status thisStatus : DefStatus) (
     fail pos "unsupported.attribute" s!"attribute 'common' on the thread-local object '{name}' is not supported"
   return c
 
-/-- `completeFromInit` of the declaration of `name`, whose identifier is in
-scope from the end of its declarator (C11 6.2.1p7), so that its
-initialiser may name it (`static char a[] = { [sizeof a[0]] = 1 };`, #347):
-while the initialiser completes the type, the name denotes the object with
-its incomplete type (in a scope of its own, which typing the length leaves
-as it was). -/
-def completeNamed (H : Hooks) (name : String) (t : QualType) (init : Option Initializer)
-    (pos : SrcPos) : ElabM QualType := do
-  if init.isNone || (← isComplete t.ty) then return t
-  withScope .block do
-    bindOrdinary name (.local name t)
-    completeFromInit H t init pos (self := some name)
-
 /-- Declare or redeclare an object with linkage: at file scope, or `extern`
 at block scope. Returns its index in the globals. -/
 def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (t : QualType) (s : Specs)
@@ -509,10 +511,6 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (
   | _ => pure ()
   if t.ty.isVoid && (init.isSome || s.storage != some .extern) then
     fail pos "decl.void-object" s!"variable '{name}' declared void"
-  -- The identifier is in scope from the end of its declarator (C11
-  -- 6.2.1p7), so its initialiser may name it (`int a[] = { [sizeof a[0]] =
-  -- 7 };`): while the initialiser completes the type, the name denotes the
-  -- object with its incomplete type, unless it already denotes it.
   -- Whether the type is incomplete at this declaration, before its
   -- initialiser completes it: the composite type with an earlier
   -- declaration's, which may give the bound (`extern long a[2]; long a[];`;
@@ -529,12 +527,12 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (
           | none => t
         | _ => t
       pure (qualAlign? st ct).isNone
-  let t ← if init.isSome && !(← isComplete t.ty) then
-      match ← lookupOrdinary name with
-      | some (.global _) => completeFromInit H t init pos
-      | _ => withScope .block do
-          bindOrdinary name (.local name t)
-          completeFromInit H t init pos
+  -- An array of unknown size that a braced list completes is declared
+  -- with its incomplete type, which it has in its initialiser (C11
+  -- 6.2.1p7, 6.7.9p22): the caller types the list once and completes it
+  -- (`unboundedFor?`, `completeGlobal`). A string completes it here.
+  let sized := (init.bind (unboundedFor? t)).isSome
+  let t ← if init.isSome && !sized && !(← isComplete t.ty) then completeFromInit H t init pos
     else pure t
   -- An alias is a definition of the symbol (GCC manual, "Common Variable
   -- Attributes"); it cannot also be defined normally, tentatively or not.
@@ -551,7 +549,7 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (
     warn pos "decl.extern-initialized" s!"'{name}' initialized and declared 'extern'"
   if !file && init.isSome then
     fail pos "decl.block-extern-init" s!"'{name}' has both 'extern' and an initializer"
-  if init.isSome && !(← isComplete t.ty) then
+  if init.isSome && !sized && !(← isComplete t.ty) then
     fail pos "decl.incomplete-object" s!"storage size of '{name}' isn't known"
   -- C11 6.9.2p3: a tentative definition with internal linkage has a
   -- complete type. GCC accepts an incomplete array as an extension (it gets

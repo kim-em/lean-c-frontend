@@ -1840,7 +1840,8 @@ def checkExpr (C : Ctx) : Expr → Check
     common C T cat loc
     match C.vars[n]? with
     | some v =>
-      req (decide (cat = .lvalue ∧ v.name = n ∧ T.erase = v.type.erase) &&
+      req (decide (cat = .lvalue ∧ v.name = n ∧
+            (T.erase = v.type.erase ∨ v.type.incompleteView.map QualType.erase = some T.erase)) &&
           (C.scope.contains n || decide ((n, true) ∈ C.env.vmLive))) loc
         (C.fnMsg s!"local '{n}': not in scope, not an lvalue, or wrong type (6.5.1)")
     | none => failAt loc (C.fnMsg s!"reference to an unknown local '{n}'")
