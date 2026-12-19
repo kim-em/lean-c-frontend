@@ -952,29 +952,50 @@ theorem wtU : WellTyped .x86_64_linux U :=
 ```
 
 (`tests/LeanCFrontendTests/KernelExtends.lean` does this for two units,
-and has units that do not extend the header program.) `U` extends `H`
-only if the header's declarations are elaborated alike in both, source
-positions included, and nothing in `U` changes them:
-* `U` includes the header first. A position's `offset` counts bytes of
-  the preprocessed unit, which starts with a line marker naming the
-  primary file, so the primary files' names must have the same length
-  and the text before the header the same length (in practice: the same
-  lines). `U` elaborated as `u1.c` does not extend `H` elaborated as
-  `hdr.c`; as `fnv.c` it does.
-* `U` declares no struct, union or enum of its own (the type tables are
-  equal, not extended: the judgements rely on facts about every
-  composite, some negative, such as an incomplete type, which a unit
-  could change by completing or adding one), and defines nothing the
-  header declares (a definition replaces the declaration in the
-  program's lists).
+and has units that do not extend the header program.) What `checkExtends
+H U` asks is of the two elaborated programs:
+* the type tables are equal: the same composites, enums and embedder
+  builtins, in the same order, their recorded positions (`defRange`)
+  included. They are equal, not extended, because the judgements rely
+  on facts about every composite and enum, some negative (an incomplete
+  type, a type with no `const` member), which an added or completed one
+  could change;
+* `H`'s lists of objects, functions, string literals and other names of
+  symbols are prefixes of `U`'s: each of `H`'s declarations is in `U`
+  unchanged, at the same index, with its recorded positions (`loc`,
+  `declLocs`, and the positions within its type and body) and its
+  declaration list (`declLocs`, one entry per declaration);
+* nothing `U` adds to those lists is thread-local or an undefined weak
+  symbol (and, for `GlobalWT.extend`, `checkConstsExtend`: no `const`
+  object with an initialiser).
+
+A unit gets there when the header's declarations are elaborated alike in
+both and nothing in the unit changes them. One way, which the tests and
+the measurements below use:
+* `U` includes the header before any declaration of its own, from a
+  primary file whose name has the same length as `H`'s: a position's
+  `offset` counts bytes of the preprocessed unit, which starts with a
+  line marker naming the primary file. `U` elaborated as `u1.c` does not
+  extend `H` elaborated as `hdr.c`; as `fnv.c` it does. Comments, blank
+  lines and a `#define` before the include leave the header's positions
+  as they are (in the test's header; a macro the header uses may of
+  course change it), and a declaration there (even `typedef int T;`)
+  does not.
+* After the header, `U` adds no struct, union or enum and completes none
+  (a redeclaration such as `struct pair;` of a complete one changes
+  nothing), and does not redeclare what the header declares: a
+  definition replaces the declaration in the program's lists, and a
+  second declaration such as `int ext(int);` adds an entry to its
+  `declLocs`.
 
 The kernel decides `checkExtends` in time linear in the program (it
-compares every declaration of `H` with `U`'s): on the unit above that
+compares every declaration of `H` with `U`'s, and arrays through their
+lists, a string of 6400 code units in 0.26 s): on the unit above that
 includes `<lean/lean.h>` (as `fnv.c`, against `H` as `hdr.c`), alone
 under a 32 GB cap (user time and peak RSS of each `lean` run),
-`checkExtends` takes 16 s and 3.5 GB, `checkConstsExtend` 0.6 s, the
-unit's `checkProgramFacts` 3.0 s and 1.2 GB, and its one chunk of
-functions 1.5 s and 1.0 GB: about 21 s for the unit, once `H`'s parts
+`checkExtends` takes 12.5 s and 2.5 GB, `checkConstsExtend` 0.7 s, the
+unit's `checkProgramFacts` 2.9 s and 1.2 GB, and its one chunk of
+functions 1.5 s and 1.0 GB: about 18 s for the unit, once `H`'s parts
 are proved, against the 94 s (wall) of the 26 modules of all its parts.
 A false property and one that does not reduce give the same error (the
 kernel's "application type mismatch", or `decide`'s "failed to reduce"),

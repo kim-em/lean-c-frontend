@@ -1310,13 +1310,17 @@ requirement `hardwarefloat`).
   structural equalities `same` (with `same_sound`) of expressions,
   statements, static initialisers and declarations, which the kernel
   reduces, and `DecidableEq` instances for `OuterBound`, `StringData` and
-  `EnumInfo`. A unit extends the header program only if the header's
-  declarations are elaborated alike, positions included, whose offsets
-  count bytes of the preprocessed unit: the header first, after text of
-  the same length (the primary file's name among it). docs/INTERFACE.md,
+  `EnumInfo` (arrays compared through their lists), and the type
+  equalities `qtSame` and `ftSame` (compiled as `TypeMemo.typeEqDag`,
+  `@[csimp]`). A unit extends the header program when the elaborated
+  programs have equal type tables and the header's declarations
+  unchanged as prefixes of the unit's, recorded positions included,
+  whose offsets count bytes of the preprocessed unit: one way is the
+  header before any declaration, from a primary file whose name has the
+  same length. docs/INTERFACE.md,
   *Proofs by reduction*, has the use and the conditions, and the times
-  on `<lean/lean.h>` (`checkExtends` 16 s and 3.5 GB; the unit with it
-  about 21 s, against 94 s for all its parts);
+  on `<lean/lean.h>` (`checkExtends` 12.5 s and 2.5 GB; the unit with
+  it about 18 s, against 94 s for all its parts);
   `tests/LeanCFrontendTests/KernelExtends.lean` is a kernel-checked
   example with two units.
 - **The exact floating operations are never free** (#127; a change of
