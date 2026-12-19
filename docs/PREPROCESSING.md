@@ -367,7 +367,32 @@ column 1, `# `, a decimal line number, and then the end of the line or a
 space and a `"`-quoted file name, optionally followed by flags. A `#` that
 comes from macro expansion is never written in column 1 (GCC and Clang
 write `#define H #` / `H 123 foo` as ` # 123 foo`), so it is never taken
-for a marker.
+for a marker. GCC writes `\\`, `\"` and a newline (`\n`) as escapes and
+every other byte as it is; the built-in preprocessor writes control
+characters as octal escapes. The frontend's lexer and the reader of the
+host's diagnostics decode the simple escapes and octal ones. A diagnostic
+in a file whose presumed name has a line break, which the host prints over
+several lines, is joined again and keeps its location.
+
+The file name of a `#line` directive (or of a line marker in the source) is
+a string literal whose escapes the built-in preprocessor interprets as GCC
+14 does (lean-c-frontend#345), so that both preprocessors give the same
+name in line markers, `__FILE__`, `__FILE_NAME__`, AST positions and
+diagnostics:
+
+- the simple escapes, GNU `\e` and `\E` (ESC), octal escapes of one to
+  three digits, hexadecimal escapes of any number of digits, and universal
+  character names (as UTF-8);
+- an octal or hexadecimal escape above 0xFF keeps its low eight bits, with
+  the warning `cpp.line` (GCC: `hex escape sequence out of range`), and an
+  unknown escape (`\q`) is its character, with a warning;
+- `\x` without a hexadecimal digit, an incomplete universal character name
+  and one that is not valid (`\u0041`) are errors (`cpp.line`; GCC rejects
+  them too);
+- the name ends at its first NUL byte (`"a\0b.c"` names `a`);
+- a name that is not UTF-8, also through an escape (`"\xE9.c"`), is refused
+  as output text (*Source bytes*), at the marker's line, and so is
+  `__FILE__` in such a file.
 
 ## Source bytes
 
