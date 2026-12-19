@@ -29,8 +29,11 @@ encoding*).
   the Lean API), for a core whose semantics of types has no enum table.
   The erased program is checked again before it is written (it is well
   typed: `Check.WellTyped.eraseEnums`), and has the same layout and
-  static data; an incomplete enumerated type stays. The flag is accepted
-  with `--emit=json`, `--emit=data` and `--run` only (docs/AST.md,
+  static data; an incomplete enumerated type stays, and so does one with
+  underlying type `bool`. The flag is accepted with `--emit=json`,
+  `--emit=data` and `--run` only. With `--run`, undefined behaviour that
+  only the identity of two enumerated types with the same compatible type
+  shows (an incompatible call, say) is no longer reported (docs/AST.md,
   *Erasing enumerated types*).
 - **The adapter** that turns the elaborated AST into the core's input
   language lives in the core's repository. Nothing in this repository's

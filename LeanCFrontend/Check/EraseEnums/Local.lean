@@ -495,24 +495,25 @@ macro "ee_close'" : tactic => `(tactic| (repeat' split) <;> simp_all [isComplexO
 section
 variable (Γ : Env)
 
-/-- Under `EnumsErasable`, `_Bool` is the erasure of `_Bool` only. -/
-theorem CType.eraseEnums_eq_bool (H : EnumsErasable Γ.prog) {ty : CType} :
+/-- `_Bool` is the erasure of `_Bool` only (`enumCompat?` does not erase an
+enumerated type whose compatible type is `_Bool`). -/
+theorem CType.eraseEnums_eq_bool {ty : CType} :
     ty.eraseEnums Γ.prog.enums = .int .bool ↔ ty = .int .bool := by
   rw [CType.eraseEnums_eq_int]
   constructor
   · rintro (h | ⟨id, rfl, h⟩)
     · exact h
-    · obtain ⟨e, he, hc, h2⟩ := enumCompat?_eq_some.1 h
-      exact absurd h2 (H.compat he hc).2
+    · obtain ⟨e, _, _, hb, h2⟩ := enumCompat?_eq_some.1 h
+      exact absurd h2 hb
   · exact .inl
 
-theorem IntPtrFromOK.eraseEnums (H : EnumsErasable Γ.prog) {fromC : ConvKind} {A : CType}
+theorem IntPtrFromOK.eraseEnums {fromC : ConvKind} {A : CType}
     (h : IntPtrFromOK fromC A) : IntPtrFromOK fromC (A.eraseEnums Γ.prog.enums) := by
   unfold IntPtrFromOK at h ⊢
   rw [CType.erase_eraseEnums]
   rcases h with ⟨h1, h2⟩ | ⟨h1, h2⟩
   · exact .inl ⟨h1, by rw [h2]; rfl⟩
-  · exact .inr ⟨h1, fun h3 => h2 ((CType.eraseEnums_eq_bool Γ H).1 h3)⟩
+  · exact .inr ⟨h1, fun h3 => h2 ((CType.eraseEnums_eq_bool Γ).1 h3)⟩
 
 theorem bitFieldOperandTy?_int {l : Expr} {bt : CType} (h : bitFieldOperandTy? Γ l = some bt) :
     ∃ k, bt = .int k := by
@@ -603,13 +604,13 @@ theorem PtrCompoundAssignOK.eraseEnums {l idx : Expr} {sz : Nat} {T : QualType} 
   ee_simp
   exact ⟨h3, h4, isPromotedArith_eraseEnums (p := Γ.prog) h5, h6, h7, by rw [h8]⟩
 
-theorem IntPtrAddAssignOK.eraseEnums (H : EnumsErasable Γ.prog) {l q : Expr} {sz : Nat} {fromC : ConvKind}
+theorem IntPtrAddAssignOK.eraseEnums {l q : Expr} {sz : Nat} {fromC : ConvKind}
     {T : QualType} {cat : ValueCat} (h : IntPtrAddAssignOK Γ l q sz fromC T cat) :
     IntPtrAddAssignOK Γ.eraseEnums (l.eraseEnums Γ.prog.enums) (q.eraseEnums Γ.prog.enums) sz fromC
       (T.eraseEnums Γ.prog.enums) cat := by
   unfold IntPtrAddAssignOK at h ⊢
   obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩ := h
-  have h6' := IntPtrFromOK.eraseEnums Γ H h6
+  have h6' := IntPtrFromOK.eraseEnums Γ h6
   refine ⟨h1, LvalueShapeOK.eraseEnums Γ h2, ?_⟩
   ee_simp
   exact ⟨h3, h4, h5, h6', h7, by rw [h8]⟩
@@ -1103,7 +1104,7 @@ theorem AtomicExchangeOK.eraseEnums {x v : Expr} {buf : Bool} {T : QualType} {ca
   ee_simp
   exact ⟨h0, h1, h2', h3, by rw [h4], h5, by rw [h6]⟩
 
-theorem RMWOpOK.eraseEnums (H : EnumsErasable Γ.prog) {op : AtomicRMWOp} {A : CType} {v : Expr}
+theorem RMWOpOK.eraseEnums {op : AtomicRMWOp} {A : CType} {v : Expr}
     (h : RMWOpOK Γ op A v) :
     RMWOpOK Γ.eraseEnums (op.eraseEnums Γ.prog.enums) (A.eraseEnums Γ.prog.enums) (v.eraseEnums Γ.prog.enums) := by
   cases op with
@@ -1153,18 +1154,18 @@ theorem RMWOpOK.eraseEnums (H : EnumsErasable Γ.prog) {op : AtomicRMWOp} {A : C
     unfold RMWOpOK at h ⊢
     simp only [AtomicRMWOp.eraseEnums_intPtrAdd] at h ⊢
     obtain ⟨g1, g2, g3⟩ := h
-    have g3' := IntPtrFromOK.eraseEnums Γ H g3
+    have g3' := IntPtrFromOK.eraseEnums Γ g3
     ee_simp
     exact ⟨g1, g2, g3'⟩
 
-theorem AtomicRMWOK.eraseEnums (H : EnumsErasable Γ.prog) {op : AtomicRMWOp} {x v : Expr} {T : QualType}
+theorem AtomicRMWOK.eraseEnums {op : AtomicRMWOp} {x v : Expr} {T : QualType}
     {cat : ValueCat} (h : AtomicRMWOK Γ op x v T cat) :
     AtomicRMWOK Γ.eraseEnums (op.eraseEnums Γ.prog.enums) (x.eraseEnums Γ.prog.enums) (v.eraseEnums Γ.prog.enums)
       (T.eraseEnums Γ.prog.enums) cat := by
   unfold AtomicRMWOK at h ⊢
   obtain ⟨h1, h2, h3, h4, h5, h6⟩ := h
   have h2' := AtomicObjOK.eraseEnums Γ h2
-  have h4' := RMWOpOK.eraseEnums Γ H h4
+  have h4' := RMWOpOK.eraseEnums Γ h4
   ee_simp
   exact ⟨h1, h2', h3, h4', h5, by rw [h6]⟩
 

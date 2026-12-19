@@ -39,9 +39,10 @@ def expect [BEq α] [Repr α] (what : String) (actual expected : α) : Option St
 def ensure (what : String) (b : Bool) : Option String := if b then none else some what
 
 mutual
-/-- Whether `ty` mentions a complete enumerated type of `es`. -/
+/-- Whether `ty` mentions a complete enumerated type of `es` other than one
+whose compatible type is `_Bool` (which the erasure keeps). -/
 def CType.hasCompleteEnum (es : Array EnumInfo) : CType → Bool
-  | .enum id => (es[id]?.map (·.complete)).getD false
+  | .enum id => (es[id]?.map fun e => e.complete && e.compatible != .bool).getD false
   | .pointer q | .array q _ => QualType.hasCompleteEnum es q
   | .function f => FunType.hasCompleteEnum es f
   | .atomic b _ _ => CType.hasCompleteEnum es b
@@ -55,10 +56,50 @@ def QualType.hasCompleteEnumList (es : Array EnumInfo) : List QualType → Bool
   | q :: qs => QualType.hasCompleteEnum es q || QualType.hasCompleteEnumList es qs
 end
 
-/-- The types of the expressions of the function bodies. -/
+/-- The types an expression node carries besides its own type: the operand
+of `sizeof` and `_Alignof`, a call's function type, the computation types
+of compound assignments, increments and atomic read-modify-writes. -/
+def nodeTypes (x : Expr) : List QualType :=
+  match x.node with
+  | .sizeofType A _ | .alignofType A _ | .vlaSizeof A _ => [A]
+  | .compoundAssign _ _ _ _ ct _ _ _ | .incDec _ _ _ _ ct _ => [ct]
+  | .call _ _ ft _ => [QualType.ofType (.function ft)]
+  | .atomicRMW (.arith _ _ ct _ _ _) _ _ _ _ | .atomicRMW (.nand _ ct _ _) _ _ _ _ => [ct]
+  | _ => []
+
+/-- The types a statement carries (a `vmStatic` declaration's). -/
+def stmtTypes : Stmt → List QualType
+  | .vmStatic _ T => [T]
+  | _ => []
+
+/-- The expressions of a static initialiser. -/
+partial def staticExprs : StaticInit → List Expr
+  | .scalar e => [e]
+  | .array xs | .struct xs => xs.toList.flatMap staticExprs
+  | .union _ x => staticExprs x
+  | .string _ | .zero => []
+
+/-- The types of the expressions of the function bodies and of the static
+initialisers, the types their nodes carry, and those statements carry. -/
 def exprTypes (p : Program) : Array QualType :=
+  let ex (a : Array QualType) (x : Expr) : Array QualType :=
+    foldE (fun a (x : Expr) => (a.push x.ty).append (nodeTypes x).toArray)
+      (fun a s => a.append (stmtTypes s).toArray) a x
+  let inBodies := p.functions.foldl (fun acc f => match f.body with
+    | some b => foldS (fun a (x : Expr) => (a.push x.ty).append (nodeTypes x).toArray)
+        (fun a s => a.append (stmtTypes s).toArray) acc b.body
+    | none => acc) #[]
+  p.globals.foldl (fun acc g => match g.init with
+    | some gi => (staticExprs gi.typed).foldl ex acc
+    | none => acc) inBodies
+
+/-- The types `exprTypes` finds that only nodes carry: those of the
+operands of `sizeof` and `_Alignof`, calls, compound assignments,
+increments and atomic read-modify-writes. -/
+def carriedTypes (p : Program) : Array QualType :=
   p.functions.foldl (fun acc f => match f.body with
-    | some b => foldS (fun a (x : Expr) => a.push x.ty) (fun a _ => a) acc b.body
+    | some b => foldS (fun a (x : Expr) => a.append (nodeTypes x).toArray)
+        (fun a s => a.append (stmtTypes s).toArray) acc b.body
     | none => acc) #[]
 
 /-- The integer constants of the function bodies, with their types. -/
@@ -196,7 +237,47 @@ def runs : TestCase :=
              expect "the exit status" r0.exitCode 3]
       | .error e => some e }
 
+/-- The types nodes carry are erased: the operands of `sizeof` and
+`_Alignof`, a call's function type, the computation types of compound
+assignments, increments and atomic read-modify-writes. -/
+def carried : TestCase :=
+  onProg "the types expression nodes carry"
+    ("enum E { A, B = 5 };\n" ++
+     "enum E id(enum E x) { return x; }\n" ++
+     "_Atomic enum E ae;\n" ++
+     "int main(void) {\n" ++
+     "  enum E e = A; enum E (*f)(enum E) = id;\n" ++
+     "  e += 1; e++; ae += 1; e = f(e);\n" ++
+     "  return (int)sizeof(enum E) + (int)_Alignof(enum E *) + (int)sizeof(enum E (*)[2]) + e;\n" ++
+     "}\n")
+    fun p =>
+      let es := p.enums
+      let q := p.eraseEnums
+      all [ensure "no carried type mentions the enumerated type"
+             ((carriedTypes p).any (QualType.hasCompleteEnum es)),
+           expect "carried types left" ((carriedTypes q).toList.filter (QualType.hasCompleteEnum es)).length 0]
+
+/-- A C23 enumerated type with underlying type `bool` stays: `_Bool`
+converts differently from the other integer types (`e += p`). -/
+def boolBacked : TestCase :=
+  onProg "an enumerated type with underlying type bool stays"
+    ("enum B : bool { NO, YES }; enum B b = YES; enum B *pb = &b;\n" ++
+     "enum E { A } e = A;\n" ++
+     "int main(void) { enum B c = b; return c + (int)sizeof(enum B) + e; }\n")
+    (std := .c23) (gnu := false)
+    fun p =>
+      let q := p.eraseEnums
+      match ((obj p "b").map (·.type.ty) : Option CType) with
+      | some (.enum id) =>
+        all [ensure "B's compatible type is bool" ((p.enums[id]?.map (·.compatible)) == some .bool),
+             expect "b" ((obj q "b").map (·.type.ty)) (some (.enum id)),
+             expect "pb" ((obj q "pb").map (·.type.ty)) (some (.pointer (.mk (.enum id) {} none))),
+             ensure "e is not erased"
+               (match ((obj q "e").map (·.type.ty) : Option CType) with | some (.int _) => true | _ => false)]
+      | _ => some "b is not of an enumerated type"
+
 def suites : List (String × List TestCase) :=
-  [("erase-enums", [nested, incomplete, fixedUnderlying, gnuOutsideInt, chain, runs])]
+  [("erase-enums", [nested, incomplete, fixedUnderlying, gnuOutsideInt, chain, runs, carried,
+    boolBacked])]
 
 end LeanCFrontendTests.EraseEnumTests

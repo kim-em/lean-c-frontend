@@ -484,6 +484,22 @@ def writeRun (cfg : Config) (r : Interp.Result) : IO UInt32 := do
     out.flush
   return r.exitCode
 
+/-- `--erase-enums`: the program with its enumerated types erased
+(`Ast.Program.eraseEnums`), checked again unless `--no-check`
+(`Check.WellTyped.eraseEnums` says it is well typed when the program is);
+the program itself without `--erase-enums`. `none`, with the error
+reported, when the erased program fails the checker. -/
+def eraseEnumsChecked (cfg : Config) (p : Ast.Program) : IO (Option Ast.Program) := do
+  if !cfg.eraseEnums then return some p
+  let p ← timedPure cfg "erase-enums" fun _ => p.eraseEnums
+  if !cfg.noCheck then
+    if let .error e := ← timedPure cfg "check" fun _ => Check.checkWellTyped cfg.opts.target p then
+      printDiagnostics cfg #[Diagnostic.error "internal.check"
+        s!"internal error: the program with its enumerated types erased is not well typed ({e.msg}); this is a bug in lean-cfront"
+        (e.loc.map fun l => ⟨l, l⟩)]
+      return none
+  return some p
+
 /-- `--run` with several files: each is elaborated (and checked) as its own
 translation unit, and the units are linked (`Link.link`) and run. -/
 def runLinked (env : ExternalCpp.CheckedEnv) (cfg : Config) : IO UInt32 := do
@@ -509,7 +525,7 @@ def runLinked (env : ExternalCpp.CheckedEnv) (cfg : Config) : IO UInt32 := do
   match ← timedPure cfg "link" fun _ => Link.link units with
   | .error e => printDiagnostics cfg #[Diagnostic.error "link.error" e]; return 1
   | .ok p =>
-    let p := if cfg.eraseEnums then p.eraseEnums else p
+    let some p ← eraseEnumsChecked cfg p | return 1
     writeRun cfg (← timedPure cfg "run" fun _ => Interp.run p cfg.opts.target cfg.interp)
 
 def main (args : List String) : IO UInt32 := do
@@ -666,17 +682,7 @@ def main (args : List String) : IO UInt32 := do
         s!"internal error: the elaborated program is not well typed ({e.msg}); this is a bug in lean-cfront"
         (e.loc.map fun l => ⟨l, l⟩)]
       return 1
-  -- `--erase-enums`: the erased program, checked again (unless
-  -- `--no-check`): `Check.WellTyped.eraseEnums` says it is well typed.
-  let p ← if !cfg.eraseEnums then pure p else do
-    let p ← timedPure cfg "erase-enums" fun _ => p.eraseEnums
-    if !cfg.noCheck then
-      if let .error e := ← timedPure cfg "check" fun _ => Check.checkWellTyped cfg.opts.target p then
-        printDiagnostics cfg #[Diagnostic.error "internal.check"
-          s!"internal error: the program with its enumerated types erased is not well typed ({e.msg}); this is a bug in lean-cfront"
-          (e.loc.map fun l => ⟨l, l⟩)]
-        return 1
-    pure p
+  let some p ← eraseEnumsChecked cfg p | return 1
   let empty := p.globals.isEmpty && p.functions.isEmpty && p.composites.size ≤ 1 && p.enums.isEmpty
   let out? ← match cfg.emit with
     | .summary => some <$> timedPure cfg "serialise" fun _ =>

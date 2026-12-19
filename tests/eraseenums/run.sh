@@ -5,13 +5,16 @@
 # listorder,fenvemit,constfold} and tests/emitc/progs, with the flags its
 # suite gives it (the dialect its first line names; -fpermissive, --no-check
 # and --minimal-math where its first two lines ask for them):
-#  * the erased program is well typed: `--emit=json --erase-enums` succeeds,
-#    which runs the checker on the erased program (it succeeds exactly when
-#    `--emit=json` does);
+#  * the erased program is well typed: `--emit=json` and `--emit=json
+#    --erase-enums`, which runs the checker on the erased program, both
+#    succeed;
 #  * its static data are the same bytes: `--emit=data` and `--emit=data
-#    --erase-enums` write the same output, with the same status;
+#    --erase-enums` both succeed and write the same output;
 #  * for the interpreter's corpora, it runs the same: `--run` and `--run
-#    --erase-enums` write the same report, with the same status.
+#    --erase-enums` both write a report (`run: ...`), the same one, with
+#    the same status.
+# Every program of these corpora elaborates and has its static data
+# written, so a failure on both sides is a failure too.
 # The count of programs whose encoding the erasure changes (those with a
 # complete enumerated type) is reported, and must not be zero.
 # JOBS (default 8) programs are checked at once.
@@ -38,13 +41,13 @@ check_one() {
   {
   "$BIN" "${flags[@]}" --emit=json "$f" > "$d/j0" 2> "$d/e0"; local r0=$?
   "$BIN" "${flags[@]}" --emit=json --erase-enums "$f" > "$d/j1" 2> "$d/e1"; local r1=$?
-  if [ $r0 != $r1 ]; then
-    echo "FAIL $name: --emit=json exits $r0, with --erase-enums $r1:"; head -5 "$d/e1"; res=fail
+  if [ $r0 != 0 ] || [ $r1 != 0 ]; then
+    echo "FAIL $name: --emit=json exits $r0, with --erase-enums $r1:"; head -5 "$d/e0" "$d/e1"; res=fail
   fi
   if [ $r0 = 0 ] && [ $r1 = 0 ] && ! cmp -s "$d/j0" "$d/j1"; then echo "CHANGED $name"; fi
   "$BIN" "${flags[@]}" --emit=data "$f" > "$d/d0" 2> /dev/null; r0=$?
   "$BIN" "${flags[@]}" --emit=data --erase-enums "$f" > "$d/d1" 2> /dev/null; r1=$?
-  if [ $r0 != $r1 ] || ! cmp -s "$d/d0" "$d/d1"; then
+  if [ $r0 != 0 ] || [ $r1 != 0 ] || ! cmp -s "$d/d0" "$d/d1"; then
     echo "FAIL $name: the static data differ (status $r0, with --erase-enums $r1)"; res=fail
   fi
   if [ "$kind" = interp ]; then
@@ -52,6 +55,8 @@ check_one() {
     timeout "$tl" "$BIN" "${flags[@]}" --run --erase-enums "$f" > "$d/r1" 2> /dev/null; r1=$?
     if [ $r0 = 124 ] || [ $r1 = 124 ]; then
       echo "FAIL $name: --run timed out (status $r0, with --erase-enums $r1)"; res=fail
+    elif ! head -1 "$d/r0" | grep -q '^run: ' || ! head -1 "$d/r1" | grep -q '^run: '; then
+      echo "FAIL $name: --run writes no report (status $r0, with --erase-enums $r1)"; res=fail
     elif [ $r0 != $r1 ] || ! cmp -s "$d/r0" "$d/r1"; then
       echo "FAIL $name: the interpreter's reports differ (status $r0, with --erase-enums $r1):"
       diff "$d/r0" "$d/r1" | head -6; res=fail

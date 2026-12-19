@@ -19,8 +19,11 @@ locals; in the type of every expression node and the types nodes carry
 the computation type of a compound assignment, an increment or an atomic
 read-modify-write, a `vmStatic` declaration's type); in static
 initialisers; and in the typedef table. An incomplete enumerated type (a
-GNU forward declaration `enum E;` never completed) stays as it is. Nothing
-else changes: the enum table itself, names, values, positions.
+GNU forward declaration `enum E;` never completed) stays as it is, and so
+does a C23 enumerated type with underlying type `bool` (`enumCompat?`:
+`_Bool` is told apart from the other integer types where an enumerated
+type is not, so erasing it would change the program). Nothing else
+changes: the enum table itself, names, values, positions.
 
 So an enumeration constant (an `intConst` node) keeps its value, and its
 type becomes the type it has in C: `int` (C17 6.7.2.2p3), which it has
@@ -28,12 +31,21 @@ already, or, where the frontend gives it the enumerated type (a C23 fixed
 underlying type, or GNU values outside `int`, as GCC 13 and later type
 them: `EnumInfo.constantsHaveEnumType`), the compatible type.
 
-It is meant for consumers whose semantics of types has no enum table: it
-runs on an elaborated program, after every compatibility check, so the
-types it identifies (an enumerated type and its compatible type) have
-already done their work. `LeanCFrontend.Check.EraseEnums` proves that it
-keeps the program well typed and keeps the size and alignment of every
-type.
+It is meant for consumers whose semantics of types has no enum table. It
+runs on an elaborated program, after the elaborator's compatibility
+checks, so the types it identifies (an enumerated type and its compatible
+type, and two enumerated types with the same compatible type) have
+already done their work there. `LeanCFrontend.Check.EraseEnums` proves
+that it keeps the program well typed and keeps the size and alignment of
+every type. It does not keep what the interpreter decides at run time
+from the identity of types: two distinct enumerated types with the same
+compatible type are not compatible (C11 6.2.7p1), so a call through a
+function pointer whose type differs from the function's only in them is
+undefined (6.5.2.2p9), as are a `va_arg` of one of them for an argument of
+the other (7.16.1.1p2) and an access to a stored `enum E *` through an
+lvalue of type `enum F *` (6.5p7), and the interpreter reports these; after
+erasure the two types are the same, and the program runs on. A program
+without such undefined behaviour runs the same.
 
 Every function here is plain structural recursion, with the lists of the
 nodes' arrays (`⟨args⟩`) recursed through by companion list functions

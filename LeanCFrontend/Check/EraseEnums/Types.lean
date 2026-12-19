@@ -25,14 +25,14 @@ open LeanCFrontend.Ast
 
 /-- The hypothesis of `WellTyped.eraseEnums` on the enum table: the
 compatible type of each complete enumerated type is a well-formed integer
-kind (`IntKind.wf`, which `tyOK` asks of `.int k` but not of `.enum id`),
-and not `_Bool`. A C23 enumerated type with underlying type `bool` is
-excluded because `IntPtrFromOK` tells `_Bool` apart from every other
-integer type (an `x += p` on a `_Bool` converts with `toBool`, on any
-other integer type with `pointerToInt`, which an enumerated type takes
-whatever its underlying type). -/
+kind (`IntKind.wf`, which `tyOK` asks of `.int k` but not of `.enum id`).
+(An enumerated type whose compatible type is `_Bool` is not erased,
+`enumCompat?`, because `IntPtrFromOK` tells `_Bool` apart from every other
+integer type: an `x += p` on a `_Bool` converts with `toBool`, on any other
+integer type with `pointerToInt`, which an enumerated type takes whatever
+its underlying type.) -/
 def EnumsErasable (p : Program) : Prop :=
-  ∀ e ∈ p.enums.toList, e.complete = true → e.compatible.wf = true ∧ e.compatible ≠ .bool
+  ∀ e ∈ p.enums.toList, e.complete = true → e.compatible.wf = true
 
 instance : Decidable (EnumsErasable p) := by unfold EnumsErasable; infer_instance
 
@@ -56,11 +56,13 @@ variable {es : Array EnumInfo}
     (CType.atomic b sz al).eraseEnums es = .atomic (b.eraseEnums es) sz al := rfl
 
 theorem enumCompat?_eq_some {id : EnumId} {k : IntKind} :
-    enumCompat? es id = some k ↔ ∃ e, es[id]? = some e ∧ e.complete = true ∧ e.compatible = k := by
+    enumCompat? es id = some k ↔
+      ∃ e, es[id]? = some e ∧ e.complete = true ∧ e.compatible ≠ .bool ∧ e.compatible = k := by
   unfold enumCompat?
   cases h : es[id]? with
   | none => simp
-  | some e => cases hc : e.complete <;> simp [hc]
+  | some e =>
+    by_cases hc : e.complete = true <;> by_cases hb : e.compatible = .bool <;> simp [hc, hb] <;> simp_all
 
 /-! ### Projections and lists -/
 
@@ -321,7 +323,7 @@ theorem CType.eraseEnums_enum_cases (id : EnumId) :
   cases h : enumCompat? es id with
   | none => exact .inl ⟨rfl, by simp [CType.eraseEnums_enum, h]⟩
   | some k =>
-    obtain ⟨e, he, hc, rfl⟩ := enumCompat?_eq_some.1 h
+    obtain ⟨e, he, hc, _, rfl⟩ := enumCompat?_eq_some.1 h
     exact .inr ⟨e, he, hc, by simp [CType.eraseEnums_enum, h]⟩
 
 mutual
@@ -494,7 +496,7 @@ section
 variable {t : Target} {p : Program}
 
 theorem EnumsErasable.compat {p : Program} (H : EnumsErasable p) {id : EnumId} {e : EnumInfo}
-    (he : p.enums[id]? = some e) (hc : e.complete = true) : e.compatible.wf = true ∧ e.compatible ≠ .bool :=
+    (he : p.enums[id]? = some e) (hc : e.complete = true) : e.compatible.wf = true :=
   H e (Array.mem_toList_iff.2 (Array.mem_of_getElem? he)) hc
 
 theorem atomicTyOK_eraseEnums (b : CType) (sz al : Nat) :
@@ -508,7 +510,7 @@ theorem tyOK_eraseEnums (H : EnumsErasable p) : ∀ ty : CType, tyOK t p (ty.era
     · rw [h]
     · rw [h]
       have hl : id < p.enums.size := (Array.getElem?_eq_some_iff.1 he).1
-      simp [tyOK, hl, (H.compat he hc).1]
+      simp [tyOK, hl, H.compat he hc]
   | .pointer q => by simp only [CType.eraseEnums_pointer, tyOK]; exact qtyOK_eraseEnums H q
   | .array q _ => by simp only [CType.eraseEnums_array, tyOK]; exact qtyOK_eraseEnums H q
   | .function f => by simp only [CType.eraseEnums_function, tyOK]; exact funTyOK_eraseEnums H f

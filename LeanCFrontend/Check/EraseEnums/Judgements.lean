@@ -122,7 +122,7 @@ theorem ExprWT.eraseEnums : ∀ {Γ : Env} {e : Expr}, ExprWT Γ e → EnumsEras
     .ptrCompoundAssign (Common.eraseEnums Γ H h0) (PtrCompoundAssignOK.eraseEnums Γ h1)
       (by simpa using not_constWithin_eraseEnums h2) (ExprWT.eraseEnums h3 H) (ExprWT.eraseEnums h4 H)
   | Γ, _, .intPtrAddAssign h0 h1 h2 h3 h4, H =>
-    .intPtrAddAssign (Common.eraseEnums Γ H h0) (IntPtrAddAssignOK.eraseEnums Γ H h1)
+    .intPtrAddAssign (Common.eraseEnums Γ H h0) (IntPtrAddAssignOK.eraseEnums Γ h1)
       (by simpa using not_constWithin_eraseEnums h2) (ExprWT.eraseEnums h3 H) (ExprWT.eraseEnums h4 H)
   | Γ, _, .incDec h0 h1 h2 h3, H =>
     .incDec (Common.eraseEnums Γ H h0) (IncDecOK.eraseEnums Γ h1) (by simpa using not_constWithin_eraseEnums h2)
@@ -186,7 +186,7 @@ theorem ExprWT.eraseEnums : ∀ {Γ : Env} {e : Expr}, ExprWT Γ e → EnumsEras
     .atomicExchange (Common.eraseEnums Γ H h0) (AtomicExchangeOK.eraseEnums Γ h1)
       (by simpa using not_constWithin_eraseEnums h2) (ExprWT.eraseEnums h3 H) (ExprWT.eraseEnums h4 H)
   | Γ, _, .atomicRMW h0 h1 h2 h3 h4, H =>
-    .atomicRMW (Common.eraseEnums Γ H h0) (AtomicRMWOK.eraseEnums Γ H h1)
+    .atomicRMW (Common.eraseEnums Γ H h0) (AtomicRMWOK.eraseEnums Γ h1)
       (by simpa using not_constWithin_eraseEnums h2) (ExprWT.eraseEnums h3 H) (ExprWT.eraseEnums h4 H)
   | Γ, _, .atomicCompareExchange h0 h1 h2 h3 h4 h5 h6, H =>
     .atomicCompareExchange (Common.eraseEnums Γ H h0) (AtomicCmpxchgOK.eraseEnums Γ h1)

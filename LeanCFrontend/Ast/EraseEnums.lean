@@ -169,20 +169,20 @@ def fN (es : Array EnumInfo) (q : Cache es) : (n : ExprNode) → Res es (ExprNod
     ⟨(.vmPtrIncDec pre inc (r1.1.1) (r2.1.1), r2.1.2), by rw [r1.2, r2.2]; rfl⟩
   | .call f ⟨args⟩ ft g =>
     let r1 := fE es q f
-    let r2 := fEL es r1.1.2 args
+    let r2 := fEL es r1.1.2 args []
     let r3 := fF es r2.1.2 ft
     ⟨(.call (r1.1.1) ⟨r2.1.1⟩ (r3.1.1) g, r3.1.2), by rw [r1.2, r2.2, r3.2]; rfl⟩
   | .builtin b ⟨args⟩ name fe =>
-    let r1 := fEL es q args
+    let r1 := fEL es q args []
     ⟨(.builtin b ⟨r1.1.1⟩ name fe, r1.1.2), by rw [r1.2]; rfl⟩
   | .vaArg x =>
     let r1 := fE es q x
     ⟨(.vaArg (r1.1.1), r1.1.2), by rw [r1.2]; rfl⟩
   | .compoundLit n ⟨steps⟩ =>
-    let r1 := fIL es q steps
+    let r1 := fIL es q steps []
     ⟨(.compoundLit n ⟨r1.1.1⟩, r1.1.2), by rw [r1.2]; rfl⟩
   | .stmtExpr locals ⟨body⟩ v =>
-    let r1 := fSL es q body
+    let r1 := fSL es q body []
     let r2 := fEO es r1.1.2 v
     ⟨(.stmtExpr locals ⟨r1.1.1⟩ (r2.1.1), r2.1.2), by rw [r1.2, r2.2]; rfl⟩
   | .atomicLoad x o buf =>
@@ -213,33 +213,35 @@ def fEO (es : Array EnumInfo) (q : Cache es) : (o : Option Expr) → Res es (Exp
   | some e =>
     let r1 := fE es q e
     ⟨(some r1.1.1, r1.1.2), by rw [r1.2]; rfl⟩
-def fEL (es : Array EnumInfo) (q : Cache es) : (l : List Expr) → Res es (Expr.eraseEnumsList es) l
-  | [] => ⟨([], q), rfl⟩
-  | e :: rest =>
+def fEL (es : Array EnumInfo) (q : Cache es) :
+    (l acc : List Expr) → Out es (acc.reverse ++ Expr.eraseEnumsList es l)
+  | [], acc => ⟨(acc.reverse, q), by simp [Expr.eraseEnumsList]⟩
+  | e :: rest, acc =>
     let r1 := fE es q e
-    let r2 := fEL es r1.1.2 rest
-    ⟨(r1.1.1 :: r2.1.1, r2.1.2), by rw [r1.2, r2.2]; rfl⟩
+    let r2 := fEL es r1.1.2 rest (r1.1.1 :: acc)
+    ⟨r2.1, by rw [r2.2, r1.2]; simp [Expr.eraseEnumsList]⟩
 def fI (es : Array EnumInfo) (q : Cache es) : (s : InitStep) → Res es (InitStep.eraseEnums es) s
   | .store path v =>
     let r1 := fE es q v
     ⟨(.store path (r1.1.1), r1.1.2), by rw [r1.2]; rfl⟩
   | .zero path => ⟨(.zero path, q), rfl⟩
   | .string path units count => ⟨(.string path units count, q), rfl⟩
-def fIL (es : Array EnumInfo) (q : Cache es) : (l : List InitStep) → Res es (InitStep.eraseEnumsList es) l
-  | [] => ⟨([], q), rfl⟩
-  | s :: rest =>
+def fIL (es : Array EnumInfo) (q : Cache es) :
+    (l acc : List InitStep) → Out es (acc.reverse ++ InitStep.eraseEnumsList es l)
+  | [], acc => ⟨(acc.reverse, q), by simp [InitStep.eraseEnumsList]⟩
+  | s :: rest, acc =>
     let r1 := fI es q s
-    let r2 := fIL es r1.1.2 rest
-    ⟨(r1.1.1 :: r2.1.1, r2.1.2), by rw [r1.2, r2.2]; rfl⟩
+    let r2 := fIL es r1.1.2 rest (r1.1.1 :: acc)
+    ⟨r2.1, by rw [r2.2, r1.2]; simp [InitStep.eraseEnumsList]⟩
 def fS (es : Array EnumInfo) (q : Cache es) : (s : Stmt) → Res es (Stmt.eraseEnums es) s
   | .expr e =>
     let r1 := fE es q e
     ⟨(.expr (r1.1.1), r1.1.2), by rw [r1.2]; rfl⟩
   | .init n ⟨steps⟩ =>
-    let r1 := fIL es q steps
+    let r1 := fIL es q steps []
     ⟨(.init n ⟨r1.1.1⟩, r1.1.2), by rw [r1.2]; rfl⟩
   | .block locals ⟨body⟩ =>
-    let r1 := fSL es q body
+    let r1 := fSL es q body []
     ⟨(.block locals ⟨r1.1.1⟩, r1.1.2), by rw [r1.2]; rfl⟩
   | .ite c a b =>
     let r1 := fE es q c
@@ -297,16 +299,17 @@ def fS (es : Array EnumInfo) (q : Cache es) : (s : Stmt) → Res es (Stmt.eraseE
     let r1 := fQ es q T
     ⟨(.vmStatic x (r1.1.1), r1.1.2), by rw [r1.2]; rfl⟩
   | .asm info ⟨outs⟩ ⟨ins⟩ =>
-    let r1 := fEL es q outs
-    let r2 := fEL es r1.1.2 ins
+    let r1 := fEL es q outs []
+    let r2 := fEL es r1.1.2 ins []
     ⟨(.asm info ⟨r1.1.1⟩ ⟨r2.1.1⟩, r2.1.2), by rw [r1.2, r2.2]; rfl⟩
   | .pragma d => ⟨(.pragma d, q), rfl⟩
-def fSL (es : Array EnumInfo) (q : Cache es) : (l : List Stmt) → Res es (Stmt.eraseEnumsList es) l
-  | [] => ⟨([], q), rfl⟩
-  | s :: rest =>
+def fSL (es : Array EnumInfo) (q : Cache es) :
+    (l acc : List Stmt) → Out es (acc.reverse ++ Stmt.eraseEnumsList es l)
+  | [], acc => ⟨(acc.reverse, q), by simp [Stmt.eraseEnumsList]⟩
+  | s :: rest, acc =>
     let r1 := fS es q s
-    let r2 := fSL es r1.1.2 rest
-    ⟨(r1.1.1 :: r2.1.1, r2.1.2), by rw [r1.2, r2.2]; rfl⟩
+    let r2 := fSL es r1.1.2 rest (r1.1.1 :: acc)
+    ⟨r2.1, by rw [r2.2, r1.2]; simp [Stmt.eraseEnumsList]⟩
 end
 
 mutual
@@ -315,39 +318,41 @@ def fSI (es : Array EnumInfo) (q : Cache es) : (x : StaticInit) → Res es (Stat
     let r1 := fE es q e
     ⟨(.scalar (r1.1.1), r1.1.2), by rw [r1.2]; rfl⟩
   | .array ⟨xs⟩ =>
-    let r1 := fSIL es q xs
+    let r1 := fSIL es q xs []
     ⟨(.array ⟨r1.1.1⟩, r1.1.2), by rw [r1.2]; rfl⟩
   | .string units => ⟨(.string units, q), rfl⟩
   | .struct ⟨xs⟩ =>
-    let r1 := fSIL es q xs
+    let r1 := fSIL es q xs []
     ⟨(.struct ⟨r1.1.1⟩, r1.1.2), by rw [r1.2]; rfl⟩
   | .union i x =>
     let r1 := fSI es q x
     ⟨(.union i (r1.1.1), r1.1.2), by rw [r1.2]; rfl⟩
   | .zero => ⟨(.zero, q), rfl⟩
 def fSIL (es : Array EnumInfo) (q : Cache es) :
-    (l : List StaticInit) → Res es (StaticInit.eraseEnumsList es) l
-  | [] => ⟨([], q), rfl⟩
-  | x :: xs =>
+    (l acc : List StaticInit) → Out es (acc.reverse ++ StaticInit.eraseEnumsList es l)
+  | [], acc => ⟨(acc.reverse, q), by simp [StaticInit.eraseEnumsList]⟩
+  | x :: xs, acc =>
     let r1 := fSI es q x
-    let r2 := fSIL es r1.1.2 xs
-    ⟨(r1.1.1 :: r2.1.1, r2.1.2), by rw [r1.2, r2.2]; rfl⟩
+    let r2 := fSIL es r1.1.2 xs (r1.1.1 :: acc)
+    ⟨r2.1, by rw [r2.2, r1.2]; simp [StaticInit.eraseEnumsList]⟩
 end
 
 section
 variable {α : Type} {es : Array EnumInfo} {g : α → α}
 
-/-- `List.map g`, by `f`, threading the memo. -/
-def mapL (f : Cache es → (x : α) → Res es g x) (q : Cache es) : (l : List α) → Res es (List.map g) l
-  | [] => ⟨([], q), rfl⟩
-  | x :: xs =>
+/-- `List.map g` after `acc` reversed, by `f`, threading the memo (tail
+recursively, so that a long list does not use the native stack). -/
+def mapL (f : Cache es → (x : α) → Res es g x) (q : Cache es) :
+    (l acc : List α) → Out es (acc.reverse ++ l.map g)
+  | [], acc => ⟨(acc.reverse, q), by simp⟩
+  | x :: xs, acc =>
     let r1 := f q x
-    let r2 := mapL f r1.1.2 xs
-    ⟨(r1.1.1 :: r2.1.1, r2.1.2), by rw [r1.2, r2.2]; rfl⟩
+    let r2 := mapL f r1.1.2 xs (r1.1.1 :: acc)
+    ⟨r2.1, by rw [r2.2, r1.2]; simp⟩
 
 /-- `Array.map g`, by `f`, threading the memo. -/
 def mapA (f : Cache es → (x : α) → Res es g x) (q : Cache es) (xs : Array α) : Res es (Array.map g) xs :=
-  let r := mapL f q xs.toList
+  let r := mapL f q xs.toList []
   ⟨(r.1.1.toArray, r.1.2), by rw [r.2]; cases xs; simp⟩
 
 /-- `Option.map g`, by `f`, threading the memo. -/
