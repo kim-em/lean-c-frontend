@@ -49,7 +49,7 @@ def main (args : List String) : IO UInt32 := do
     LeanCFrontendTests.ElementwiseTests.suites ++ LeanCFrontendTests.MinimalMathTests.suites ++
     LeanCFrontendTests.CompatTests.suites ++
     LeanCFrontendTests.KernelTests.suites ++
-    LeanCFrontendTests.TypedSourceTests.suites ++
+    LeanCFrontendTests.TypedSourceTests.suites ++ LeanCFrontendTests.LowerTotal.suites ++
     LeanCFrontendTests.EmbedTests.suites ++ LeanCFrontendTests.HostFenvTests.suites
   match args with
   | [] => LeanCFrontendTests.runAll all

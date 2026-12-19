@@ -99,17 +99,20 @@ def mapCT (r : Remap) : CType → CType
       | none => .atomic b 0 0
     | _, _, _ => .atomic b sz al
   | t => t
+termination_by t => sizeOf t
 
 def mapQT (r : Remap) : QualType → QualType
   | .mk t q w => .mk (mapCT r t) q w
+termination_by q => sizeOf q
 
+-- (`List.map` runs as the tail-recursive `List.mapTR`: a prototype may have
+-- very many parameters.)
 def mapFT (r : Remap) : FunType → FunType
-  | .mk ret ps v p => .mk (mapQT r ret) (mapQTs r ps) v p
-
-/-- `mapQT` of each type of a list (`List.map`, by structural recursion). -/
-def mapQTs (r : Remap) : List QualType → List QualType
-  | [] => []
-  | q :: qs => mapQT r q :: mapQTs r qs
+  | .mk ret ps v p => .mk (mapQT r ret) (ps.attach.map fun ⟨q, _⟩ => mapQT r q) v p
+termination_by f => sizeOf f
+decreasing_by
+  all_goals simp_wf
+  all_goals first | omega | (have := List.sizeOf_lt_of_mem ‹_›; omega)
 end
 
 def mapStep (r : Remap) : SubobjectStep → SubobjectStep

@@ -2,6 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
+import LeanCFrontendTests.Harness
 import LeanCFrontend
 import Lean
 
@@ -120,5 +121,44 @@ run_meta do
   let bad ← problems ``LeanCFrontend.TypedSource.lower
   unless bad.isEmpty do
     throwError "TypedSource.lower reaches constants that a proof cannot unfold:\n{"\n".intercalate bad.toList}"
+
+/-! ## Lowering stays stack-safe
+
+`Link.fixAtomics` (which `lower` runs when `earlyAtomics` is set) maps the
+parameter types of every prototype: a very long one must not use a stack
+frame per parameter (`Link.mapFT`, through `List.map`, which runs as the
+tail-recursive `List.mapTR`). -/
+
+/-- The C source of a prototype with `n` parameters, after an atomic type
+formed while its base was incomplete (so `earlyAtomics` is set). -/
+def longPrototype (n : Nat) : String :=
+  "struct S; _Atomic struct S *p; struct S { int x; };\n" ++
+  "void f(" ++ ", ".intercalate (List.replicate n "int") ++ ");\n"
+
+def env : LeanCFrontend.Env := LeanCFrontend.Env.x86_64LinuxGlibc #[]
+
+def longParams : TestCase :=
+  { name := "Link.mapFT maps a function type of 4000000 parameters", run := do
+      let n := 4000000
+      let int : LeanCFrontend.Ast.QualType := .ofType (.int .int)
+      let r : LeanCFrontend.Link.Remap := { comp := #[], enum := #[], sym := id }
+      match LeanCFrontend.Link.mapFT r (.mk int (List.replicate n int) false true) with
+      | .mk _ ps _ _ => return if ps.length == n then none else some s!"{ps.length} parameters" }
+
+def longPrototypeLowers : TestCase :=
+  { name := "a prototype of 100000 parameters lowers with earlyAtomics", run := do
+      match LeanCFrontend.typeSource env (longPrototype 100000) with
+      | .error ds => return some s!"typing failed: {ds.toList.map (·.render)}"
+      | .ok t =>
+        unless t.program.earlyAtomics do return some "earlyAtomics is not set"
+        match LeanCFrontend.TypedSource.lower t.program with
+        | .error e => return some s!"lowering failed: {e.msg}"
+        | .ok p =>
+          let some f := p.functions.find? (·.name == "f") | return some "no function f"
+          return if f.type.params.length == 100000 then none
+            else some s!"{f.type.params.length} parameters" }
+
+def suites : List (String × List TestCase) :=
+  [("lowering stack", [longParams, longPrototypeLowers])]
 
 end LeanCFrontendTests.LowerTotal
