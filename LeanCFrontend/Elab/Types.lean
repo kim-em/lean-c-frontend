@@ -878,9 +878,16 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
   -- were written: those appertain to the type.
   let mut typeAttrs : Array SrcPos := #[]
   let mut sawSpec := false
+  -- Each run of attributes, processed where it ends, before the specifiers
+  -- after it: its arguments see the tags and constants declared before it,
+  -- and not those declared after it (`aligned(N)` before `enum { N = 16 }`;
+  -- #347).
+  let mut runInfos : Array AttrInfo := #[]
   for s in specs do
     if s matches .attr _ then
       if !prevAttr then runStarts := runStarts.push attrList.size
+    else if prevAttr then
+      runInfos := runInfos.push (← processAttrs H site (attrList.extract (runStarts.back?.getD 0) attrList.size))
     prevAttr := s matches .attr _
     if let .attr (.mk l _ _ _ true) := s then
       if sawSpec then typeAttrs := typeAttrs.push l.pos
@@ -924,6 +931,8 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
         error l.pos "decl.bad-alignment" "requested alignment is not a power of 2"
       else alignas := some (max v.toNat (alignas.getD 0))
     | .attr a => attrList := attrList.push a
+  if prevAttr then
+    runInfos := runInfos.push (← processAttrs H site (attrList.extract (runStarts.back?.getD 0) attrList.size))
   if constexpr then
     -- C23 6.7.1p2: only `auto` (not supported in C23's sense), `register`
     -- and `static` may accompany `constexpr`.
@@ -960,9 +969,7 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
   let mut attrs0 : AttrInfo := {}
   let mut firstAligned : Option Nat := none
   let mut modes := #[]
-  for h : k in [0:runStarts.size] do
-    let stop := runStarts[k + 1]?.getD attrList.size
-    let ai ← processAttrs H site (attrList.extract runStarts[k] stop)
+  for ai in runInfos do
     -- A C23 `section` attribute after the type specifiers appertains to the
     -- type, which it does not apply to: GCC ignores it with a warning, on a
     -- typedef as on an object (#140 review).
@@ -1584,9 +1591,21 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
 
 -- ### Declarators
 
-/-- Apply a declarator to a type. -/
-partial def declarator (H : Hooks) (t : QualType) (d : Declarator) (site : AttrSite) :
-    ElabM Declared := do
+/-- The size expressions of the array declarators of `dd`, in source order,
+through parentheses, when no function declarator is among them. -/
+partial def arraySizesIn : DirectDecl → Option (Array Syntax.Expr)
+  | .name .. | .abstract => some #[]
+  | .paren _ _ (.mk _ d) => arraySizesIn d
+  | .array _ inner _ _ size _ =>
+    (arraySizesIn inner).map fun es => match size with
+      | .expr e => es.push e
+      | _ => es
+  | .func .. => none
+
+/-- Apply a declarator to a type. `pre` holds the sizes of its array
+declarators already typed, outermost first (`directDecl`). -/
+partial def declarator (H : Hooks) (t : QualType) (d : Declarator) (site : AttrSite)
+    (pre : List AExpr := []) : ElabM Declared := do
   let .mk ptrs dd := d
   let mut t := t
   for p in ptrs do
@@ -1605,10 +1624,10 @@ partial def declarator (H : Hooks) (t : QualType) (d : Declarator) (site : AttrS
         fail l.pos "unsupported.attribute"
           s!"attribute 'aligned' lowering the alignment of a pointer to {al} is not supported"
       if al > natural then t := t.withAlign al
-  directDecl H t dd site
+  directDecl H t dd site pre
 
-partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : AttrSite) :
-    ElabM Declared := do
+partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : AttrSite)
+    (pre : List AExpr := []) : ElabM Declared := do
   match dd with
   | .name l n attrs =>
     let ai ← processAttrs H site attrs
@@ -1621,9 +1640,29 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
     -- *p)` is a `signed char *`, and `sizeof(int (__attribute__((mode(QI)))
     -- [2]))` is 2; #351 review).
     let t ← applyMode t ai.modes
-    let r ← declarator H t d site
+    let r ← declarator H t d site pre
     return { r with attrs := r.attrs.merge { ai with modes := #[] } }
   | .array l inner qs isStatic size attrs =>
+    -- The type is built from the outermost array declarator in, but the
+    -- sizes are typed in source order, from the innermost out, so that a
+    -- size sees the tags and constants an earlier one declares
+    -- (`char[sizeof(enum { N = 2 })][N]`; #347): the first array declarator
+    -- of a run of them types the run's sizes, and passes the others in
+    -- (`pre`).
+    let (sizeX, pre) ← match size with
+      | .expr e =>
+        match pre with
+        | x :: rest => pure (some x, rest)
+        | [] =>
+          match arraySizesIn inner with
+          | some es =>
+            if es.isEmpty then pure (none, [])
+            else
+              let xs ← es.mapM H.rvalue
+              let x ← H.rvalue e
+              pure (some x, xs.toList.reverse)
+          | none => pure (none, [])
+      | _ => pure (none, pre)
     if (← processAttrs H .pointer attrs).aligned.isSome then
       fail l.pos "unsupported.attribute" "attribute 'aligned' is not supported here"
     let pos := l.pos
@@ -1663,7 +1702,9 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
           fail pos "decl.vla-star" "'[*]' not allowed in other than function prototype scope"
         pure ArrayLen.unspecified
       | .expr e =>
-        let x ← H.rvalue e
+        let x ← match sizeX with
+          | some x => pure x
+          | none => H.rvalue e
         if !x.ty.ty.isInteger then
           fail pos "decl.array-size-type" "size of array has non-integer type"
         let s ← get
@@ -1704,7 +1745,7 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
       error pos "decl.array-qualifier" "qualifiers or 'static' in an array declarator outside a parameter"
     let a := CType.array t len
     recordArray t len a rfl
-    let r ← directDecl H (.ofType a) inner site
+    let r ← directDecl H (.ofType a) inner site pre
     return if outer then
       { r with arrayQuals := aq, arrayAtomic := if aa then some pos else none, arrayStatic := isStatic }
     else r

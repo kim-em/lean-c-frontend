@@ -854,6 +854,26 @@ requirement `hardwarefloat`).
   `LeanCFrontend.Pinned.Types`. `InternalCpp.dirOf` is now defined by
   structural recursion over the path's characters (`dirOfGo`), with the
   same results, so `decide +kernel` evaluates it and `joinPath`.
+- **More declarations are in scope in source order** (#347, the same
+  family as #344; in place in version 1, from the commit that fixes it).
+  The sizes of a run of array declarators are typed from the first
+  written to the last (`sizeof(char[sizeof(enum { N = 2 })][N])` is 8,
+  not 4), through parentheses, but not across a function declarator. A
+  run of attributes in declaration specifiers is processed where it ends,
+  so its arguments see the constants declared before it and not a later
+  tag's (`__attribute__((aligned(N))) enum { N = 16 }`). An array of
+  unknown size whose initialiser may declare something (a type specifier
+  or a statement expression in it) gets its length from the initialiser
+  typed in source order, its effects then undone (`initArrayLength`), so a
+  designator sees the constants earlier values declare (`{ sizeof(enum {
+  N = 2 }), [N] = 9 }` has 3 elements, not 6); and the object's own name
+  denotes it, with its incomplete type, while its length is found, at
+  block scope as at file scope (`static char a[] = { [sizeof a[0]] = 1 };`
+  with an outer `int a[4]` has 2 elements, not 5). Programs without such
+  declarations are typed as before (the staged oracles are unchanged). An
+  `aligned` attribute on a typedef that lowers the alignment of a type
+  stays unsupported (`unsupported.attribute`), where GCC lowers it. No
+  `WellTyped` or checker change.
 - **Declarations in `_Generic` and `__builtin_constant_p` stay in scope**
   (#344, a miscompile of defined C17; in place in version 1, from the
   commit that fixes it). A tag or an enumerator declared in an

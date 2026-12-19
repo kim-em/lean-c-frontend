@@ -483,6 +483,19 @@ def commonAfter (name : String) (pos : SrcPos) (status thisStatus : DefStatus) (
     fail pos "unsupported.attribute" s!"attribute 'common' on the thread-local object '{name}' is not supported"
   return c
 
+/-- `completeFromInit` of the declaration of `name`, whose identifier is in
+scope from the end of its declarator (C11 6.2.1p7), so that its
+initialiser may name it (`static char a[] = { [sizeof a[0]] = 1 };`, #347):
+while the initialiser completes the type, the name denotes the object with
+its incomplete type (in a scope of its own, which typing the length leaves
+as it was). -/
+def completeNamed (H : Hooks) (name : String) (t : QualType) (init : Option Initializer)
+    (pos : SrcPos) : ElabM QualType := do
+  if init.isNone || (← isComplete t.ty) then return t
+  withScope .block do
+    bindOrdinary name (.local name t)
+    completeFromInit H t init pos (self := some name)
+
 /-- Declare or redeclare an object with linkage: at file scope, or `extern`
 at block scope. Returns its index in the globals. -/
 def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (t : QualType) (s : Specs)

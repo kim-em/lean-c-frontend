@@ -7,6 +7,7 @@ import LeanCFrontend.Elab.VLA
 import LeanCFrontend.Elab.Fenv
 import LeanCFrontend.Elab.TypedPasses
 import LeanCFrontend.Syntax.Print
+import LeanCFrontend.Syntax.Nodes
 
 /-!
 # Elaboration of expressions, initialisers, declarations and statements
@@ -468,7 +469,14 @@ partial def initArrayLength (elem : QualType) (init : Initializer) : ElabM (Opti
   let s0 ← get
   let simple := (aggKind s0 elem).isNone ||
     items.all fun | .mk ds (.list ..) => ds.size ≤ 1 | _ => false
-  if simple then return none
+  -- Counting is not exact either when the list may declare a tag or a
+  -- constant that a later designator names (`{ sizeof(enum { N = 2 }),
+  -- [N] = 9 }`, #347): its designators would be typed before the values
+  -- that come before them. The list is then resolved in source order too.
+  let declares := (Syntax.Nodes.cInitializer #[] init).any fun
+    | (_, .other "type specifier") | (_, .expr (.stmtExpr ..)) => true
+    | _ => false
+  if simple && !declares then return none
   let unbounded : QualType := .ofType (.array elem (.fixed (2 ^ 62)))
   let r ← tryCatch (some <$> elabInitializer unbounded init) fun _ => pure none
   let ok := (← get).errors == s0.errors
@@ -3753,7 +3761,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     return (bstmts.push (.declare d)).push (.vlaObject un t elemSize align pos)
   let bstmts ← declBounds db pos
   let incompleteAt := !(← isComplete d.type.ty)
-  let t ← completeFromInit H d.type init pos (self := some name)
+  let t ← completeNamed H name d.type init pos
   if t.ty.isVoid then fail pos "decl.void-object" s!"variable '{name}' declared void"
   let some lay ← layoutOf? t.ty
     | fail pos "decl.incomplete-object" s!"storage size of '{name}' isn't known"
@@ -3901,7 +3909,7 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
   if (← lookupOrdinaryHere name).isSome then
     fail pos "decl.constexpr-redeclared" s!"constexpr object '{name}' is already declared in this scope"
   let incompleteAt := !(← isComplete t0.ty)
-  let t ← completeFromInit H t0 init pos (self := some name)
+  let t ← completeNamed H name t0 init pos
   if t.ty.isVoid then fail pos "decl.void-object" s!"variable '{name}' declared void"
   -- No part of it is variably modified (C23 6.7.1). As GCC does, the
   -- declaration is still typed, its scope beginning below, so that a jump
