@@ -44,10 +44,11 @@ inductive ProfileFeature where
   /-- `long double` in every type position written in the program
   (declarations, casts, `sizeof` and `_Alignof` operands, compound
   literals, `_Generic` associations), on every target, and every value of
-  type `long double` (#79). Values are supported only on a target whose
-  `long double` is binary64 (`x86_64-linux-ldbl64`, GCC's
-  `-mlong-double-64`); on the others they are always rejected, with
-  `unsupported.long-double`. -/
+  type `long double` (#79). Without the profile, values are supported on a
+  target whose `long double` is binary64 (`x86_64-linux-ldbl64`, GCC's
+  `-mlong-double-64`), x87 extended (`x86_64-linux`) or binary128
+  (`aarch64-linux`) (`Target.floatSupported`); on any other they are
+  always rejected, with `unsupported.long-double`. -/
   | longDouble
   /-- `_BitInt` (always rejected, with `unsupported.bitint`, until it is
   supported). -/
