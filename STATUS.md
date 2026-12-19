@@ -3101,8 +3101,11 @@ requirement `hardwarefloat`).
   program outgrows the caches affects one pair (on some CI runners two:
   hence the sizes of `qualified-array-typedefs`, `typedef-pointers` and
   the `emit-c-`/`decls-` shapes of `typedef-pointers` and
-  `pointer-function-chain`); every shape has at least three sizes. The
-  checker on `declarations` executes exactly twice the instructions for
+  `pointer-function-chain`); every shape has at least three sizes, and
+  the phases a shape is for (`COVERED`) must be measurable at three
+  (perf-baselines run 50488425876 resized 18 shapes for this, each with
+  exactly twice the instructions per doubling). The checker on
+  `declarations` executes exactly twice the instructions for
   twice the input, but between 4000 and 32000 declarations its time grows
   by 2.1 to 2.8 per doubling on AMD Zen 4 (2.66 from 8000 to 16000 on one
   CI runner type; 2.0 to 2.1 per doubling from 32000 to 128000 on a
