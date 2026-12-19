@@ -1,0 +1,8 @@
+composite #1 struct S: size 8, align 4
+  a: volatile int at byte 0
+  b: volatile int at byte 4
+composite #2 struct T: size 8, align 4
+  x: int at byte 0
+  y: volatile int at byte 4
+function g: int (void), external linkage, no definition
+function f: void (void), external linkage, external definition
