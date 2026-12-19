@@ -102,20 +102,15 @@ inductive ProfileFeature where
   F.4). -/
   | annexF
   /-- A tag body (`struct`, `union` or `enum` with `{`) that the
-  elaborator declares out of source order (#347): in the bound of one of
-  several adjacent array dimensions, in an `aligned` attribute's arguments
-  or in a declaration's specifiers after one that names something, in the
-  arguments of the atomic builtins, in the operands of `__builtin_va_start`
-  after the first (which C23 discards), and in the initialiser of an array
-  of unknown size that has an index designator (`Syntax.NestedTags`). A
-  stopgap until #347 is fixed. -/
+  elaborator declares out of source order: in the arguments of the atomic
+  builtins, and in the operands of `__builtin_va_start` after the first
+  (which C23 discards) (`Syntax.NestedTags`). A stopgap of #347, whose
+  other positions the elaborator now gets right. -/
   | nestedTagBody
-  /-- A block-scope array of unknown size (through any declarator or
-  typedef) whose initialiser's designators name the identifier being
-  declared (`static char a[] = { [sizeof a[0]] = 1 };`, where `a` is the
-  array being declared, in scope from the end of its declarator, C11
-  6.2.1p7): a stopgap for #347, where the elaborator finds the length from
-  the designators before declaring the array, so they see an outer `a`. -/
+  /-- Formerly a stopgap of #347: a block-scope array of unknown size whose
+  initialiser's designators name it. The elaborator now types such an
+  initialiser with the array in scope (C11 6.2.1p7), so the class rejects
+  nothing; it is kept so that `--reject=array-self-init` still parses. -/
   | arraySelfInit
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
@@ -179,7 +174,7 @@ def description : ProfileFeature → String
   | .libcBuiltin => "GCC's libc string, memory and checking builtins"
   | .annexF => "conformance to Annex F (IEC 60559 floating-point arithmetic)"
   | .nestedTagBody => "structure, union and enumeration bodies in nested positions"
-  | .arraySelfInit => "arrays of inferred length whose initializer names the array"
+  | .arraySelfInit => "nothing (formerly arrays of inferred length whose initializer names the array)"
 
 end ProfileFeature
 

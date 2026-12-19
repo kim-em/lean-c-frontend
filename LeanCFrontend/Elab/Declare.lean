@@ -4,7 +4,6 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Elab.Expr
 import LeanCFrontend.Util.Str
-import LeanCFrontend.Syntax.NestedTags
 
 /-!
 # Declaring objects and functions
@@ -170,18 +169,11 @@ def unboundedFor? (t : QualType) (init : Initializer) : Option QualType :=
   | _, _ => none
 
 /-- The type an object definition has once its initialiser completes an
-array of unknown size. `self` is the block-scope object being declared,
-whose name the initialiser's designators see as whatever it denoted before
-(the stopgap `array-self-init`, #347). -/
-def completeFromInit (H : Hooks) (t : QualType) (init : Option Initializer) (pos : SrcPos)
-    (self : Option String := none) : ElabM QualType := do
+array of unknown size. -/
+def completeFromInit (H : Hooks) (t : QualType) (init : Option Initializer) (pos : SrcPos) :
+    ElabM QualType := do
   match t.ty, init with
   | .array e .incomplete, some i =>
-    -- The stopgaps of #347: the length is found from the designators
-    -- alone, before the initialiser is elaborated (a scan of the syntax
-    -- tree, which changes nothing else).
-    if (← rejects .nestedTagBody) || (← rejects .arraySelfInit) then
-      for (p, f) in i.initStopgapUses self do profileCheck p f
     match ← initializerLength H e i with
     | some n => completeArrayTo t n pos
     | none => return t

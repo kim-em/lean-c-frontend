@@ -142,7 +142,9 @@ Its declaration must meet these constraints:
   (`decl.constexpr-qualifier`), and its type is not variably modified
   (`decl.constexpr-variably-modified`).
 - The declaration is *underspecified* (6.7.1p12): it defines no structure,
-  union or enumeration (`decl.constexpr-tag-definition`). It may not
+  union or enumeration, and its initialiser declares none either (GCC:
+  "defined in underspecified object initializer"; statement expressions
+  and compound literals included) (`decl.constexpr-tag-definition`). It may not
   redeclare an identifier already declared in the same scope
   (`decl.constexpr-redeclared`).
 

@@ -559,22 +559,19 @@ Not yet complete, and what remains for each:
   *Elaboration profiles*, and `docs/PREPROCESSING.md`, *Library
   conformance*; tests in `tests/profile/run.sh` and
   `tests/LeanCFrontendTests/Api.lean`.
-- Stopgap profile classes for #347, `--reject=nested-tag-body`
-  (`ProfileFeature.nestedTagBody`) and `--reject=array-self-init`
-  (`ProfileFeature.arraySelfInit`), both also in `--reject=all`. The
-  first rejects, as `profile.nested-tag-body`, a tag body that the
-  elaborator still declares out of source order: in the bound of one of
-  several adjacent array dimensions, in an `aligned` attribute's arguments
-  or after one that names something, in the arguments of the atomic
-  builtins, in `__builtin_va_start`'s operands after the first, and in the
-  initialiser of an array of unknown size with an index designator. The
-  second rejects a block-scope array of unknown size whose initialiser's
-  designators name it (`static char a[] = { [sizeof a[0]] = 1 };`). The
-  positions that #344 and #353 made correct (`_Generic`,
-  `__builtin_constant_p`, `sizeof`, casts, `typeof`, compound literals)
-  are not rejected. Without the profiles nothing changes. Documented in
-  `docs/INTERFACE.md`, *Elaboration profiles*; tests in
-  `tests/profile/fail/nested-tag-body-*.c`, `array-self-init*.c` and
+- Stopgap profile class for #347, `--reject=nested-tag-body`
+  (`ProfileFeature.nestedTagBody`), also in `--reject=all`. It rejects,
+  as `profile.nested-tag-body`, a tag body that the elaborator still
+  declares out of source order: in the arguments of the atomic builtins
+  and in `__builtin_va_start`'s operands after the first. The positions
+  that #344, #353 and #347 made correct are not rejected (since #347: the
+  bounds of adjacent array dimensions, `aligned` arguments and the
+  specifiers after them, and the initialisers of arrays of unknown size).
+  `--reject=array-self-init` (`ProfileFeature.arraySelfInit`) is kept as
+  a class that parses but rejects nothing, as #347 typed the initialisers
+  it rejected correctly. Without the profile nothing changes. Documented
+  in `docs/INTERFACE.md`, *Elaboration profiles*; tests in
+  `tests/profile/fail/nested-tag-body-*.c` and
   `tests/profile/ok/nested-tag-body.c`.
 - GNU compatibility (#45):
   - `aligned` on a typedef of any complete type, and at a pointer
@@ -856,24 +853,32 @@ requirement `hardwarefloat`).
   same results, so `decide +kernel` evaluates it and `joinPath`.
 - **More declarations are in scope in source order** (#347, the same
   family as #344; in place in version 1, from the commit that fixes it).
-  The sizes of a run of array declarators are typed from the first
-  written to the last (`sizeof(char[sizeof(enum { N = 2 })][N])` is 8,
-  not 4), through parentheses, but not across a function declarator. A
-  run of attributes in declaration specifiers is processed where it ends,
-  so its arguments see the constants declared before it and not a later
-  tag's (`__attribute__((aligned(N))) enum { N = 16 }`). An array of
-  unknown size whose initialiser may declare something (a type specifier
-  or a statement expression in it) gets its length from the initialiser
-  typed in source order, its effects then undone (`initArrayLength`), so a
-  designator sees the constants earlier values declare (`{ sizeof(enum {
-  N = 2 }), [N] = 9 }` has 3 elements, not 6); and the object's own name
-  denotes it, with its incomplete type, while its length is found, at
-  block scope as at file scope (`static char a[] = { [sizeof a[0]] = 1 };`
-  with an outer `int a[4]` has 2 elements, not 5). Programs without such
-  declarations are typed as before (the staged oracles are unchanged). An
-  `aligned` attribute on a typedef that lowers the alignment of a type
-  stays unsupported (`unsupported.attribute`), where GCC lowers it. No
-  `WellTyped` or checker change.
+  The parts of a declarator (the attributes of its pointers, parentheses,
+  name and function suffixes, and its array sizes) are typed in source
+  order before its type is built, so `sizeof(char[sizeof(enum { N = 2
+  })][N])` is 8, not 4, a pointer's `aligned` argument sees the constants
+  declared before it and not a later size's, and the sizes after a
+  function declarator's parameters keep their order. A run of attributes
+  in declaration specifiers is processed where it ends
+  (`__attribute__((aligned(N))) enum { N = 16 }` uses the outer `N`). An
+  array of unknown size that a braced list completes (an object at file
+  or block scope, automatic, static or constexpr, and a compound literal)
+  is typed once, against an unbounded array, its length read from the
+  result: the list is typed in source order (`{ sizeof(enum { N = 2 }),
+  [N] = 9 }` has 3 elements, not 6), and not a second time (which was
+  exponential in nested lists). The array is in scope in its own
+  initialiser with its incomplete type (C11 6.2.1p7, 6.7.9p22), as in GCC
+  (`static char a[] = { [sizeof a[0]] = 1 };` with an outer `int a[4]` has
+  2 elements, not 5; `_Generic(&a, char (*)[3]: ...)` there selects the
+  association), and with its declared alignment. So a reference to an
+  automatic array in its own initialiser may have the array's incomplete
+  type: `WellTyped`'s `varLocal` admits that view
+  (`QualType.incompleteView`), as `varGlobal` already admitted any
+  compatible type, and the checker and its soundness proof follow. A tag
+  declared or defined in a `constexpr` object's initialiser is rejected
+  (`decl.constexpr-tag-definition`), as GCC does. An `aligned` attribute
+  on a typedef that lowers the alignment of a type stays unsupported
+  (`unsupported.attribute`, #359), where GCC lowers it.
 - **Declarations in `_Generic` and `__builtin_constant_p` stay in scope**
   (#344, a miscompile of defined C17; in place in version 1, from the
   commit that fixes it). A tag or an enumerator declared in an
@@ -920,6 +925,9 @@ requirement `hardwarefloat`).
   `--reject=array-self-init`. `--reject=all` now includes both, and a
   `match` on `ProfileFeature` needs the new cases. Nothing changes
   without the profiles.
+  Since #347, `nested-tag-body` rejects only the atomic builtins' arguments
+  and `va_start`'s later operands, and `array-self-init` rejects nothing
+  (the class still parses).
 - **`aligned` may lower an object's alignment, `mode` applies in type
   names, and `__builtin_types_compatible_p` ignores array element
   qualifiers** (#350, #351, #352; in place in AST version 1, from the

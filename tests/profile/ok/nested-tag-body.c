@@ -53,3 +53,47 @@ int visible_tags(void) {
   return _Generic(0, int: 1, default: sizeof(struct VT)) + __builtin_constant_p(sizeof(struct VT));
 }
 _Alignas(int) struct AL { int x; } al;
+/* Positions the elaborator handles in source order since #347 (each checked
+   against GCC 14): a body in one of several adjacent array dimensions, in
+   an aligned attribute's argument or after one that names something, and
+   in the initialiser of an array of unknown size with a designator
+   (through a typedef and in a compound literal); and an array of unknown
+   size whose designators name it (through parentheses, a typedef and an
+   array of function pointers), which array-self-init no longer rejects. */
+enum { N2 = 1 };
+int bound_first(void) { return sizeof(char[sizeof(enum { N2 = 2 })][N2]); }
+enum { N3 = 1 };
+int bound_second(void) { char a[N3][sizeof(enum { N3 = 3 })]; return sizeof a * 10 + N3; }
+enum { N4 = 1 };
+int bound_attributed(void) {
+  static unsigned long x = sizeof(char[sizeof(enum __attribute__((packed, unused)) { N4 = 2 })][N4]);
+  return x;
+}
+enum { N5 = 32 };
+int aligned_argument(void) { __attribute__((aligned(N5))) enum { N5 = 2 } v; return __alignof__(v) * 10 + N5; }
+enum { N6 = 8 };
+int attribute_before(void) {
+  typedef __attribute__((aligned(N6))) enum { N6 = 16 } T6;
+  struct { char c; T6 t; } s;
+  return offsetof(__typeof__(s), t);
+}
+enum { N7 = 1 };
+int init_length(void) { static int a[] = { sizeof(enum { N7 = 2 }), [N7] = 9 }; return sizeof a / sizeof a[0]; }
+enum { N8 = 3 };
+typedef int A8[];
+int typedef_init(void) { A8 a = { (enum { N8 = 2 }){0}, [N8] = 9 }; return sizeof a / sizeof a[0]; }
+enum { N9 = 1 };
+int literal_init(void) { int *p = (int[]){ (enum { N9 = 2 }){0}, 0, 0, [N9] = 9 }; return p[1] * 10 + p[2]; }
+int a10[4];
+int self_init(void) { static char a10[] = { [sizeof a10[0]] = 1 }; return sizeof a10; }
+int a11[4];
+int self_init_paren(void) { static char (a11)[] = { [sizeof a11[0]] = 1 }; return sizeof a11; }
+int a12[4];
+typedef char A12[];
+int self_init_typedef(void) { static A12 a12 = { [sizeof a12[0]] = 1 }; return sizeof a12; }
+struct { char c[16]; } fp13[4];
+void g13(void);
+int self_init_function_pointers(void) {
+  static void (*fp13[])(void) = { [sizeof fp13[0] - 1] = g13 };
+  return sizeof fp13 / sizeof fp13[0];
+}

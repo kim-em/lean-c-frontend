@@ -408,8 +408,16 @@ def profileCases : List TestCase :=
       ((Profile.parseNames "array-self-init").toOption == some [.arraySelfInit]),
     elabOk "an array of inferred length whose initialiser names another object" (env [.arraySelfInit])
       "int n = 2; int a[] = { 1, 2 }; int f(void) { int b[] = { n, sizeof a }; return b[0]; }",
-    elabFails "a tag body in an array bound under nested-tag-body" (env [.nestedTagBody])
-      "int a[sizeof(struct S { int x; })][2];" "profile.nested-tag-body",
+    elabOk "a tag body in one of several array bounds under nested-tag-body (since #347)"
+      (env [.nestedTagBody]) "int a[sizeof(struct S { int x; })][2];",
+    elabOk "a tag body in an aligned attribute's argument under nested-tag-body (since #347)"
+      (env [.nestedTagBody]) "__attribute__((aligned(sizeof(struct S { int x; })))) char c;",
+    elabFails "a tag body in an atomic builtin's argument under nested-tag-body" (env [.nestedTagBody])
+      "int x; int f(void) { return __atomic_fetch_add(&x, sizeof(struct S { int a; }), 0); }"
+      "profile.nested-tag-body",
+    elabOk "a designator naming the array under array-self-init (no longer rejected, #347)"
+      (env [.arraySelfInit])
+      "int a[4]; int f(void) { static char a[] = { [sizeof a[0]] = 1 }; return sizeof a; }",
     elabOk "a tag body in an array bound without the profile" (env [])
       "int a[sizeof(struct S { int x; })][2];",
     elabOk "a tag body in a single array bound under nested-tag-body" (env [.nestedTagBody])
@@ -436,8 +444,9 @@ def profileCases : List TestCase :=
     elabOk "va_start's second operand before C23 under nested-tag-body" (env [.nestedTagBody])
       "int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); __builtin_va_end(ap); return n; }",
     { name := "one nested-tag-body error in a system header", run := pure <|
-        let e := { envWith [("/sys/h.h", "typedef char A1[sizeof(struct A { int x; })][1];\n" ++
-            "typedef char B1[sizeof(enum { B })][2];\n")] with
+        let e := { envWith [("/sys/h.h",
+            "static inline int h1(int *x) { return __atomic_fetch_add(x, sizeof(struct A { int x; }), 0); }\n" ++
+            "static inline int h2(int *x) { return __atomic_fetch_add(x, sizeof(enum { B }), 0); }\n")] with
             profile := Profile.ofList [.nestedTagBody] }
         let n := (ids (elaborate e "#include <h.h>\n")).filter (· == "profile.nested-tag-body") |>.length
         if n == 1 then none else some s!"{n} errors" },
