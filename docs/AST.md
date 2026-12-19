@@ -1825,6 +1825,14 @@ Every `Expr` carries its node, its type (`QualType`), its value category
 (`lvalue` or `rvalue`) and its source position. Function designators are
 `lvalue`s of function type.
 
+A `var` of an automatic object has the object's type, except that in the
+initialiser of an array declared without a length, which completes the
+type, it may have the array's incomplete type (C11 6.2.1p7, 6.7.9p22;
+`QualType.incompleteView`, `WellTyped`'s `varLocal`): there `&a` is a
+pointer to an array of unknown size. A `var` of an object with static
+storage has a type compatible with the object's (so an array of unknown
+size in its own initialiser has its incomplete type there too).
+
 ### Floating constants
 
 `floatConst v`, of type `float`, `double` or `long double`, holds the

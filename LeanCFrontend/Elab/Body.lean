@@ -2739,17 +2739,29 @@ partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array Init
     fail pos "unsupported.vla" "a compound literal whose type name has variable length arrays is not supported"
   let pre ← if (← isVMM t0.ty) then boundStmts bs pos else pure #[]
   let init : Initializer := .list l items
-  let t ← completeFromInit (hooks ()) t0 (some init) pos
+  -- An array of unknown size: the list is typed once, against an unbounded
+  -- array (`unboundedFor?`), and completes it.
+  let unbounded := unboundedFor? t0 init
+  let t := t0
   if t.ty.isFunction || t.ty.isVoid then
     fail pos "expr.compound-literal-type" "compound literal of function or void type"
-  let some lay ← qualLayoutOf? t
+  -- (An array of unknown size has its element's alignment.)
+  let probe := match t.ty, unbounded with
+    | .array e _, some _ => QualType.mk (.array e (.fixed 1)) t.quals none
+    | _, _ => t
+  let some lay ← qualLayoutOf? probe
     | fail pos "expr.compound-literal-type" "compound literal has an incomplete type"
   match ← getFn with
   | some _ =>
     let name ← freshName "__compound_literal"
     modifyFn fun c => { c with usedNames := c.usedNames.insert name }
     let d ← addLocal { name, type := t, align := lay.align, loc := pos }
-    let (tree, w, m) ← elabInitializerW t init
+    let (tree, w, m) ← elabInitializerW (unbounded.getD t) init
+    let (t, d) ← if unbounded.isNone then pure (t, d) else do
+      let t ← completeArrayTo t tree.arrayLength pos
+      let some lay ← qualLayoutOf? t
+        | fail pos "expr.compound-literal-type" "compound literal has an incomplete type"
+      pure (t, ← completeLocal d t lay.align)
     -- (The list's braces, not the literal's position, which its
     -- diagnostics are at.)
     let w := w.atBraces braces.pos (spanOf braces)
@@ -2761,7 +2773,9 @@ partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array Init
     let addr := mkE (.addrOf lit) pt .rvalue pos
     return mkE (.deref (afterBounds pre addr pos) false) t .lvalue pos
   | none =>
-    let oi ← elabStaticInit t init
+    let (t, oi) ← elabStaticInitSized t init pos
+    let some lay ← qualLayoutOf? t
+      | fail pos "expr.compound-literal-type" "compound literal has an incomplete type"
     let oi := { oi with init := oi.init.atBraces braces.pos (spanOf braces) }
     let sym ← freshName "__compound_literal"
     let g : Ast.GlobalVar :=
@@ -3497,6 +3511,31 @@ partial def elabStaticInit (t : QualType) (init : Initializer) (pre : Option AEx
       return { init := w, freeFloat := free, flexCount := n }
     | .error (p, id, msg) => fail p id msg
 
+/-- `elabStaticInit` of an object of type `t`, which may be an array of
+unknown size that its braced list completes (`unboundedFor?`): the list is
+typed once, against an unbounded array, and the completed type returned
+with the initialiser; `t` itself for any other. -/
+partial def elabStaticInitSized (t : QualType) (init : Initializer) (pos : SrcPos)
+    (pre : Option AExpr := none) (flexOK : Bool := false) :
+    ElabM (QualType × TypedSource.StaticObjInit) := do
+  let some u := unboundedFor? t init | return (t, ← elabStaticInit t init pre flexOK)
+  let saved := (← get).inStaticInit
+  let savedFlex := (← get).initFlex
+  modify fun s => { s with inStaticInit := true, initFlex := none }
+  let (tree, w, m) ← try elabInitializerW u init pre
+    finally modify fun s => { s with inStaticInit := saved, initFlex := savedFlex }
+  let t ← completeArrayTo t tree.arrayLength pos
+  let s ← get
+  if denseTooLarge s t tree then
+    fail (initPos init) "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
+  match (staticWritten s m t tree w).run (#[], none) with
+  | .ok (w, overflows, free) =>
+    for p in overflows do
+      warn p "const.overflow" "integer overflow in constant expression"
+    noteSymbolFree m w
+    return (t, { init := w, freeFloat := free })
+  | .error (p, id, msg) => fail p id msg
+
 -- Declarations
 
 /-- A declaration at file or block scope. At block scope, returns the
@@ -3693,9 +3732,10 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     if let some i := init then
       if file then
         let g := (← get).globals[idx]!
-        let oi ← elabStaticInit g.type i pre (flexOK := true)
-        let ro := isReadOnlyObject (← get) g.type
-        modify fun st => { st with globals := st.globals.modify idx ({ · with readOnly := ro }),
+        let (t, oi) ← elabStaticInitSized g.type i pos pre (flexOK := true)
+        let align ← if t == g.type then pure g.align else pure (max g.align (← objectAlign t s a pos (incompleteAt := true)))
+        let ro := isReadOnlyObject (← get) t
+        modify fun st => { st with globals := st.globals.modify idx ({ · with type := t, align, readOnly := ro }),
                                    typedInits := st.typedInits.insert idx oi }
     return #[]
   -- A local explicit register variable (GCC manual, *Local Register
@@ -3752,13 +3792,18 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     pushLive un true
     return (bstmts.push (.declare d)).push (.vlaObject un t elemSize align pos)
   let bstmts ← declBounds db pos
+  -- An array of unknown size that a braced list completes (C11 6.7.9p22)
+  -- is in scope from the end of its declarator (6.2.1p7) with its
+  -- incomplete type, which it has until the end of its initialiser; the
+  -- list is typed once (`unboundedFor?`), the object then completed. A
+  -- string completes it first.
   let incompleteAt := !(← isComplete d.type.ty)
-  let t ← completeFromInit H d.type init pos (self := some name)
+  let sized := (init.bind (unboundedFor? d.type)).isSome
+  let t ← if sized then pure d.type else completeFromInit H d.type init pos
   if t.ty.isVoid then fail pos "decl.void-object" s!"variable '{name}' declared void"
-  let some lay ← layoutOf? t.ty
-    | fail pos "decl.incomplete-object" s!"storage size of '{name}' isn't known"
+  if !sized && (← layoutOf? t.ty).isNone then
+    fail pos "decl.incomplete-object" s!"storage size of '{name}' isn't known"
   let align ← objectAlign t s a pos incompleteAt
-  let _ := lay
   if s.storage == some .static then
     -- A block-scope static object is lifted to a global with a fresh name.
     let sym ← freshName name
@@ -3773,11 +3818,12 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     addSymbol sym (.global idx)
     bindOrdinary name (.global idx)
     -- Without an initialiser, it is zero.
-    let oi ← match init with
-      | some i => elabStaticInit t i pre (flexOK := true)
-      | none => pure { init := .none }
+    let (t, oi) ← match init with
+      | some i => elabStaticInitSized t i pos pre (flexOK := true)
+      | none => pure (t, { init := .none })
+    let align ← if sized then objectAlign t s a pos incompleteAt else pure align
     let ro := isReadOnlyObject (← get) t
-    modify fun st => { st with globals := st.globals.modify idx ({ · with readOnly := ro }),
+    modify fun st => { st with globals := st.globals.modify idx ({ · with type := t, align, readOnly := ro }),
                                typedInits := st.typedInits.insert idx oi }
     return #[]
   -- An automatic object. Its scope begins at the end of its declarator, so
@@ -3788,7 +3834,6 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   let d ← addLocal { name := un, source := name, type := t, align, explicitAlign := explicitAlignOf s a, loc := pos,
                      asmRegister := asmReg, notRegisterable := s.alignas.isSome }
   let vm ← isVMM t.ty
-  let bstmts := bstmts.push (.declare { d with vmScope := vm })
   if s.storage == some .register then
     modifyFn fun c => { c with registers := c.registers.insert un }
   if let some r := asmReg then
@@ -3803,12 +3848,17 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   -- without an initialiser, makes its value indeterminate (6.7.9p10), so
   -- it is an `init` statement either way, with no steps for the latter.
   match init with
-  | none => return bstmts.push (.init un #[])
+  | none => return (bstmts.push (.declare { d with vmScope := vm })).push (.init un #[])
   | some i =>
-    let (tree, w, m) ← elabInitializerW t i pre
+    let (tree, w, m) ← elabInitializerW ((unboundedFor? t i).getD t) i pre
+    let (t, d) ← if !sized then pure (t, d) else do
+      let t ← completeArrayTo t tree.arrayLength pos
+      let d ← completeLocal d t (← objectAlign t s a pos incompleteAt)
+      bindOrdinary name (.local un t)
+      pure (t, d)
     -- Each value is evaluated at its own step, in step order, one that
     -- names the object included (docs/AST.md, *Initialisers*).
-    return bstmts.push (.initObject un t (← autoInit pos t tree w m))
+    return (bstmts.push (.declare { d with vmScope := vm })).push (.initObject un t (← autoInit pos t tree w m))
 
 /-- A block-scope static object of variably modified type `t`: a global of
 type `gt` (`staticVMType?`), referred to with type `t` (`FnCtx.staticViews`),
@@ -3900,8 +3950,12 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
   -- An underspecified declaration may not redeclare (C23 6.7.1p12).
   if (← lookupOrdinaryHere name).isSome then
     fail pos "decl.constexpr-redeclared" s!"constexpr object '{name}' is already declared in this scope"
+  -- An array of unknown size that a braced list completes: the list is
+  -- typed once (`unboundedFor?`). The name is not in scope there (C23
+  -- 6.2.1p7).
   let incompleteAt := !(← isComplete t0.ty)
-  let t ← completeFromInit H t0 init pos (self := some name)
+  let sized := (unboundedFor? t0 i).isSome
+  let t ← if sized then pure t0 else completeFromInit H t0 init pos
   if t.ty.isVoid then fail pos "decl.void-object" s!"variable '{name}' declared void"
   -- No part of it is variably modified (C23 6.7.1). As GCC does, the
   -- declaration is still typed, its scope beginning below, so that a jump
@@ -3912,14 +3966,17 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
   if hasForbiddenConstexprQual (← get) t then
     fail pos "decl.constexpr-qualifier" s!"invalid qualifiers for constexpr object '{name}'"
   let t ← qualifyShared t { const := true }
-  let some lay ← layoutOf? t.ty
-    | fail pos "decl.incomplete-object" s!"storage size of '{name}' isn't known"
-  let align ← objectAlign t s a pos incompleteAt
+  if !sized && (← layoutOf? t.ty).isNone then
+    fail pos "decl.incomplete-object" s!"storage size of '{name}' isn't known"
   let a ← tlsModelCheck s a pos
+  -- (No tag is declared in it: C23 6.7.1p12, 6.7.2.3; GCC rejects them
+  -- all, in statement expressions too; `structSpec`, `enumSpec`.)
   let saved := (← get).inConstexprInit
   modify fun s => { s with inConstexprInit := true }
-  let (tree, w, m) ← try elabInitializerW t i pre
+  let (tree, w, m) ← try elabInitializerW ((unboundedFor? t i).getD t) i pre
     finally modify fun s => { s with inConstexprInit := saved }
+  let t ← if sized then completeArrayTo t tree.arrayLength pos else pure t
+  let align ← objectAlign t s a pos incompleteAt
   let st ← get
   if denseTooLarge st t tree then
     fail pos "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"

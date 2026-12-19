@@ -391,6 +391,26 @@ def gen_compound_scalar_inits(n):
     return "\n".join(out) + "\n"
 
 
+def gen_nested_array_inits(n):
+    """About n arrays of unknown size, in n / d functions each with a chain
+    d deep (d the number of bits of n, so that both grow): each array's
+    initialiser is a statement expression declaring the next, then a
+    designator. Each list is typed once, against an unbounded array, and its
+    length read from the result (`unboundedFor?`), not typed a second time
+    to size it (#347 review: 99 ms at 13 levels against under 1 ms, doubling
+    with each); it costs what arrays of fixed length do. (One function per
+    chain: a function holding all n / d chains grows by 2.6 to 3 per
+    doubling with fixed lengths too, a cost of large functions of statement
+    expressions that this shape does not measure.)"""
+    d = max(1, n.bit_length())
+    def nest(k):
+        if k == 0:
+            return "1"
+        return f"({{ int a{k}[] = {{ {nest(k - 1)}, [0] = 1 }}; a{k}[0]; }})"
+    return "".join(f"int f{i}(void) {{ int a[] = {{ {nest(d - 1)}, [0] = 1 }}; return a[0]; }}\n"
+                   for i in range(max(1, n // d)))
+
+
 def gen_deep_typedef(n):
     """One typedef of a pointer type n deep, and n objects of it: the JSON
     encoder, the elaborator and the checker find the type of each in a
@@ -1035,6 +1055,7 @@ SHAPES = [
     ("typedef-pointers", gen_typedef_pointers, [128000, 256000]),
     ("deep-typedef", gen_deep_typedef, [128000, 256000, 512000]),
     ("compound-scalar-inits", gen_compound_scalar_inits, [4000, 8000, 16000, 32000]),
+    ("nested-array-inits", gen_nested_array_inits, [4000, 8000, 16000, 32000]),
     # JSON only (the summary spells each type in full, quadratic output).
     # Their encodings take 180, 445 and 990 ms (reversed-typedef-pointers)
     # and 215, 470 and 1250 ms (typeof-derefs) at 32000, 64000 and 128000

@@ -400,6 +400,17 @@
     "member-init [json]": {
       "serialise": 0.4480143599751833
     },
+    "nested-array-inits": {
+      "check": 0.18175849140846087,
+      "elaborate": 3.934662280615361,
+      "lex": 0.9761524875082896,
+      "parse": 1.5226754912968399,
+      "preprocess": 1.5903047255106666,
+      "serialise": 0.04191699332243387
+    },
+    "nested-array-inits [json]": {
+      "serialise": 0.4341528655170451
+    },
     "nested-builtins": {
       "check": 2.0771097879827,
       "elaborate": 4.450573376418663,
@@ -1285,6 +1296,17 @@
         "parse": 2.564960085151676,
         "preprocess": 3.736455561468866,
         "serialise": 0.023956004967181123
+      },
+      "nested-array-inits": {
+        "check": 0.18175849140846087,
+        "elaborate": 3.934662280615361,
+        "lex": 0.9761524875082896,
+        "parse": 1.5226754912968399,
+        "preprocess": 1.5903047255106666,
+        "serialise": 0.04191699332243387
+      },
+      "nested-array-inits [json]": {
+        "serialise": 0.4341528655170451
       },
       "overridden-compound": {
         "check": 0.1163732371182892,

@@ -73,6 +73,14 @@ def QualType.eraseList : List QualType → List QualType
   | q :: qs => q.erase :: QualType.eraseList qs
 end
 
+/-- The type an array object of known length has in its own initialiser
+when its declarator gave no length: the same array type, of unknown size,
+which only the end of the initialiser completes (C11 6.2.1p7, 6.7.9p22).
+`none` for a type that is not an array of known length. -/
+def QualType.incompleteView : QualType → Option QualType
+  | .mk (.array e (.fixed _)) q w => some (.mk (.array e .incomplete) q w)
+  | _ => none
+
 instance : DecidableEq CType := fun a b => decidable_of_iff _ (CType.beqS_iff a b)
 instance : DecidableEq QualType := fun a b => decidable_of_iff _ (QualType.beqS_iff a b)
 instance : DecidableEq FunType := fun a b => decidable_of_iff _ (FunType.beqS_iff a b)
@@ -2816,10 +2824,13 @@ mutual
 
 /-- Well-typed expressions. -/
 inductive ExprWT : Env → Expr → Prop
-  /-- An automatic object in scope, by its unique name (6.5.1p2). -/
+  /-- An automatic object in scope, by its unique name (6.5.1p2), of its
+  type, or, for an array of unknown size in the initialiser that completes
+  it, of that incomplete type (`QualType.incompleteView`). -/
   | varLocal : Common Γ T cat → cat = .lvalue → (n ∈ Γ.scope ∨ (n, true) ∈ Γ.vmLive) →
       v ∈ Γ.vars → v.name = n →
-      T.erase = v.type.erase → ExprWT Γ (.mk (.var (.local n)) T cat loc)
+      (T.erase = v.type.erase ∨ v.type.incompleteView.map QualType.erase = some T.erase) →
+      ExprWT Γ (.mk (.var (.local n)) T cat loc)
   /-- An object with static or thread storage duration, by symbol, through
   the entry's own name (`name` none). Its type is the one declared where it is referred to, which is compatible
   with the object's final (composite) type (6.2.7p2, p4). -/
