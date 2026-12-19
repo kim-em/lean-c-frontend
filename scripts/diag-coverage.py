@@ -41,6 +41,8 @@ ALLOWLIST = {
     "pinned.equivalence": "elaborateBytes on a pinned run's recorded environment disagreeing with the run (LeanCFrontend.Pinned.checked)",
     "internal.cpp": "the built-in preprocessor failing with an exception",
     "internal.declare-object": "declareObject is only called on objects with linkage",
+    "internal.fold-written": "the error by which typing's list-order folding of a static initialiser "
+                             "gives way to the resolved one (foldWrittenFallback), always caught",
     "internal.flexible-array": "a flexible array member that is not last is rejected first (decl.flexible-not-last)",
     "internal.json-roundtrip": "the JSON encoding of an elaborated program not decoding to itself",
     "internal.typed-json-roundtrip": "the JSON encoding of a typed program not decoding to itself",
