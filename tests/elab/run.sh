@@ -27,6 +27,12 @@
 #            matches the extended regular expression on their second line,
 #            `/* gcc: REGEX */` (not compared for C23 with GCC before 13;
 #            with gcc-c, when compiling it, for warnings GCC gives only then).
+#  Every C file of the corpus (tests/**/*.c but tests/realcode), with
+#            the dialect its first line names (-std=), tests/ldbl64 with
+#            -mlong-double-64 and tests/aarch64 for aarch64-linux:
+#            --emit=locals-check reports no internal.locals (each typed
+#            function body declares every automatic object typing made, so
+#            lowering lists them all: TypedSource.checkDecls).
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -150,6 +156,23 @@ for f in "$DIR"/warn/*.c; do
   fi
   pass=$((pass+1))
 done
+# The declarations of the automatic objects, over the corpus.
+locals_check() {
+  local f=$1 std flags=()
+  std=$(head -1 "$f" | grep -o -- '-std=[a-z0-9]*' | head -1)
+  case $f in */ldbl64/*) flags+=(-mlong-double-64) ;; esac
+  case $f in */aarch64/*) flags+=(--target=aarch64-linux) ;; esac
+  case $f in */permissive/*) flags+=(-fpermissive) ;; esac
+  if out=$(cd "$(dirname "$f")" && timeout 120 "$BIN" ${std:+"$std"} "${flags[@]}" -w --emit=locals-check \
+        "$(basename "$f")" 2>&1); [ $? -gt 1 ] || echo "$out" | grep -qF '[internal.locals]'; then
+    echo "FAIL locals check ${f#"$ROOT"/}:"; echo "$out" | grep -F '[internal.locals]' | head -3
+  fi
+}
+export -f locals_check; export BIN ROOT
+lout=$(find "$ROOT/tests" -name '*.c' -not -path '*/realcode/*' | sort |
+  xargs -P "${CFRONTEND_JOBS:-8}" -I{} bash -c 'locals_check "$1"' _ {})
+nl=$(find "$ROOT/tests" -name '*.c' -not -path '*/realcode/*' | wc -l)
+if [ -n "$lout" ]; then echo "$lout"; fail=1; else echo "locals check: $nl corpus files"; fi
 rm -f "$DIR/.gccerr" "$DIR/.diff"
 echo "$pass elaborator tests passed$( [ $skipped -gt 0 ] && echo " (GCC $gccmajor: $skipped C23 ok tests skipped)")$( [ $gccsk -gt 0 ] && echo " ($gccsk not compared with GCC $gccmajor)")"
 exit $fail

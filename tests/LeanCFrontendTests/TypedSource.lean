@@ -960,6 +960,65 @@ def droppedScopes : TestCase :=
           return some s!"declared {ds.map (·.name)}"
       return none }
 
+/-- Programs whose typing drops code that makes automatic objects, or
+holds an object more than once: each drop site of typing. -/
+def dropSites : List String :=
+  [ "int f(void) { int a[sizeof (int){1}]; return sizeof a; }",
+    "int f(void) { int a[sizeof ({ int x = 1; x; })]; return sizeof a; }",
+    "int f(void) { return sizeof ({ int x; x; }); }",
+    "int f(void) { return __alignof__ ((int){1}); }",
+    "int f(void) { __typeof__ ((int){1}) x = 0; return x; }",
+    "int f(int n) { __typeof__ (({ int y = n; (int (*)[y]) 0; })) p = 0; return p == 0; }",
+    "int f(void) { return _Generic ((int){1}, int: 2, default: 3); }",
+    "int f(void) { return _Generic (0, int: 2, default: (int){3}); }",
+    "int f(void) { return __builtin_types_compatible_p (__typeof__ ((int){1}), int); }",
+    "long f(long a) { return __builtin_expect (a, (long){1}); }",
+    "int f(void) { return __builtin_constant_p ((int){1}); }",
+    "int f(void) { int *a[2] = { [0] = &(int){1}, [0] = 0 }; return a[1] == 0; }",
+    "int f(void) { int *a[5] = { [0 ... 4] = &(int){1}, [2] = 0 }; return *a[0]; }",
+    "int g(int); int f(void) { int b[6] = { [0 ... 5] = g((int){1}), [1] = 7, [3] = 8 }; return b[0]; }",
+    "int f(void) { _Atomic int x = 0; x += (int){1}; return x; }",
+    "int f(int n) { int b[n]; int (*p)[n] = &b; return ({ int k = 1; (int (*)[n]) p; }) == p; }",
+    "int f(void) { enum { A = sizeof ({ int z; z; }) }; return A; }" ]
+
+/-- Typing declares every automatic object it makes, at each drop site
+(`Options.checkLocals`, `TypedSource.checkDecls`), and the check finds an
+object whose declaration is missing. -/
+def localsChecked : TestCase :=
+  { name := "typed bodies declare every automatic object typing made (locals check)",
+    run := pure <| Id.run do
+      let opts := { env.toOptions with checkLocals := true }
+      for src in dropSites do
+        match typePreprocessed opts "<input>" (src ++ "\n") none with
+        | .error ds => return some s!"{src}: {ds.toList.map (·.render)}"
+        | .ok t =>
+          if t.diagnostics.any (·.id == "internal.locals") then
+            return some s!"{src}: {t.diagnostics.toList.map (·.render)}"
+      -- Without the declaration of `x`, the check fails.
+      let src := "int f(void) { int x = 1; int y = x; return y; }\n"
+      let t ← match typeSource env src with
+        | .error ds => return some s!"diagnostics: {ds.toList.map (·.render)}"
+        | .ok t => pure t
+      let some fb := t.program.functions.findSome? (·.body) | return some "no body"
+      let p ← match TypedSource.lower t.program with
+        | .error err => return some s!"lowering failed: {err.msg}"
+        | .ok p => pure p
+      let some ab := p.functions.findSome? (·.body) | return some "no lowered body"
+      let ls := ab.locals
+      let owners := ls.map fun _ => match fb.body with
+        | .block s _ => s
+        | _ => 0
+      if let some why := TypedSource.checkDecls ls owners fb.body then
+        return some s!"the typed body fails the check: {why}"
+      let strip : TypedSource.Stmt → TypedSource.Stmt
+        | .block s ss => .block s (ss.filter fun st => match st with
+          | .declare d => d.name != "x"
+          | _ => true)
+        | st => st
+      if (TypedSource.checkDecls ls owners (strip fb.body)).isNone then
+        return some "the check misses an undeclared object"
+      return none }
+
 /-- `elaborateFile` is typing then lowering, and its theorem holds. -/
 example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts file :=
   funext fun env => funext fun opts => funext fun file => elaborateFile_eq env opts file
@@ -968,6 +1027,7 @@ def suites : List (String × List TestCase) :=
   [("typed source tree", [parens, spans, sizeofOperands, constructs, typedefNames, roundTrip, ownFormat,
       lowers, noLoweringDiagnostics, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
       traversals, atomicSourceOperands, rmwOrderTmp, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicAccesses, atomicBuiltins,
-      sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce, declarations, sharedDeclarations, droppedScopes])]
+      sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce, declarations, sharedDeclarations, droppedScopes,
+      localsChecked])]
 
 end LeanCFrontendTests.TypedSourceTests

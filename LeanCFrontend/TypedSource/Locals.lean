@@ -236,6 +236,32 @@ def Collected.lists (c : Collected) : Array (Array String) × Array LocalDecl :=
 /-- The declarations of a function body (`Collected`). -/
 def collectBody (body : Stmt) : Collected := Stmt.collect 0 {} body
 
+/-- A test aid (`Options.checkLocals`, `--emit=locals-check`): whether the
+declarations of a function body agree with the objects typing made,
+`locals` (in the order typing made them) and `owners` (by object, the
+number of the scope whose list has it, 0 for none). `none` if they do,
+otherwise what differs: an object with no declaration (code typing drops
+without declaring what it made: lowering would leave the object out of
+the AST's lists), a declaration of no object or of another one, or an
+object listed in another scope. -/
+def checkDecls (locals : Array Ast.LocalVar) (owners : Array Nat) (body : Stmt) : Option String := Id.run do
+  let c := collectBody body
+  if c.decls.size > locals.size then
+    return some s!"{c.decls.size} declarations for {locals.size} objects"
+  for h : i in [0:locals.size] do
+    let v := locals[i]
+    match c.decls[i]?.getD none with
+    | none => return some s!"the object '{v.name}' (number {i}) is not declared"
+    | some (d, s) =>
+      if d.name != v.name then
+        return some s!"declaration {i} is of '{d.name}', not '{v.name}'"
+      if d.inBlock then
+        let o := c.owner d.name c.keeps.size s
+        let o' := owners[i]?.getD 0
+        if o != o' then
+          return some s!"the object '{v.name}' is listed in scope {o}, not {o'}"
+  return none
+
 /-- The declarations in `e`, each once, in the order typing made the
 objects. -/
 def Expr.decls (e : Expr) : Array LocalDecl :=

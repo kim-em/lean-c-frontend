@@ -4773,6 +4773,12 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
   let (id, _, top) ← closeScope [] stmts
   let body : TypedSource.Stmt := .block id (top ++ droppedDeclares (c.dropped.getD 0 #[]) top none)
   let body := if c.gotoFrees then TVLA.placeGotoFrees body else body
+  -- A test aid only (`Options.checkLocals`), while there is no error
+  -- (after which typing may drop what it made, and nothing is lowered).
+  if (← get).opts.checkLocals && !(← get).diags.any (·.severity == .error) then
+    if let some why := TypedSource.checkDecls c.locals c.owners body then
+      error f.loc.pos "internal.locals"
+        s!"internal error: the typed body of '{name}' does not declare its objects as typing made them ({why}); this is a bug in lean-cfront"
   warnJumpsPastInit f.loc.pos body
   -- The objects whose address the source takes (`LocalVar.notRegisterable`).
   let taken := (← get).addrTaken

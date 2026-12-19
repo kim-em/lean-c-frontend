@@ -146,7 +146,7 @@ def aarch64LinuxGlibc (systemIncludeDirs : Array String) (includeDirs : Array St
 (`forTarget` with no system directories): the options' target, dialect,
 profile, macros, `-include` files, `-I` directories, `-fpermissive`, `-w`,
 output limit, embedder builtins, elementwise builtins and minimal `<math.h>`. `cpp`, `hostCC`,
-`maxDiagnosticBytes` and `recordFolds` are not part of an environment. -/
+`maxDiagnosticBytes`, `recordFolds` and `checkLocals` are not part of an environment. -/
 def ofOptions (opts : Options) : Env :=
   { forTarget opts.target #[] opts.includeDirs with
     dialect := opts.dialect, profile := opts.profile, macros := opts.macros,

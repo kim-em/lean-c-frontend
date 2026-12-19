@@ -1536,7 +1536,12 @@ requirement `hardwarefloat`).
   `FunctionBody.addressTaken` (the objects lowering marks
   `notRegisterable`). Lowering builds every list in one traversal
   (`TypedSource/Locals.lean`, `collectBody`), each in the order of
-  `index`.
+  `index`. A test aid checks that typing declares every object it
+  makes, each in its scope, so that none is left out of the AST's lists:
+  `--emit=locals-check` (`Options.checkLocals`, `TypedSource.checkDecls`;
+  a mismatch is `internal.locals`, a frontend bug), which the elaborator
+  suite runs over the corpus and a unit test over each kind of code typing
+  drops. Elaboration does not run it otherwise.
 - **Initialisation steps are in initialiser-list order** (#166; a change
   of meaning in place in version 1, from the commit that fixes #166; no
   new constructor or member). The steps of a `Stmt.init` and of a
