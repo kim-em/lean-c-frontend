@@ -28,6 +28,7 @@
 # nested-tag-stopgap: tests/profile/fail/nested-tag-body-positions.c changed (a __builtin_constant_p argument); its output is main d8177860's
 # nested-tag-stopgap 8d71b58f: lvcc's #347 cases 5-7 as profile tests (outputs without the profile identical to main d8177860's)
 # nested-tag-stopgap: tests/profile/ok/nested-tag-body.c gains a _Generic with named tags; its output is main d8177860's
+# nested-tag-stopgap: the positions and ok tests changed with the narrower compound-literal rule; each output is main 03cfdea2's
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 65c8d7b6533e90406885723f346ce41f1f5c9797044d6806b2b8f06215b0b418
@@ -1715,7 +1716,7 @@ tests/profile/fail/nested-tag-body-generic-default.c b5c1e4e0ef841e2e069166bdb98
 tests/profile/fail/nested-tag-body-generic-offsetof.c 73333089698dd69a9983c12d0a17049f7d5b299086933097a9b2a086c7da4a3c host
 tests/profile/fail/nested-tag-body-generic-type.c fc6751cd2c1e36ab1ecbd0f6e90b956c89c5109788b428219ddec7b43cb58ef8
 tests/profile/fail/nested-tag-body-init-length.c 0accca88bbaf8f6eeddba3fa3087e7618fb73b4eb4853c5e4efd3d757f0013fc
-tests/profile/fail/nested-tag-body-positions.c 6535df196f806d18a15da748a2bcd71d2a1477793863b8ba5a36e01a86dba9df
+tests/profile/fail/nested-tag-body-positions.c 31794e0fca5c2208e730d34fa326cc40bc04b55df553d6c510f55620362a1158
 tests/profile/fail/nested-tag-body-typeof-compound-literal.c c0a4ee13c6826ad02f78ad16093e3e24fce6712e57cf4383691f6b5e04a82bc1
 tests/profile/fail/nonscalar-cast-to-union.c f5019d06675640696b74ad3455cebe390d950c325208741e493246f65c87a109
 tests/profile/fail/nonscalar-cast-union.c 59af77f18b9bdc09c3cd042260d2347955d1c612d9196aef5389c83f7660517b
@@ -1746,7 +1747,7 @@ tests/profile/ok/math-classify.c 69135c2c59198b1d70f353970bc432e54676e2965d401dd
 tests/profile/ok/memcpy.c 5eb6a98ab0092900183a3a56b38855da409b9aba7a31c280669221cc49b1f43d
 tests/profile/ok/mode-asm-builtins.c cf9fd050ce78385ac9ad7c61ff32ce4c32fe60cf7bd3e99038dbb6ce8cb89837
 tests/profile/ok/mode-system.c ace12d6da3efbe4d607cccbfd59876ce7f1a1fad8edae9f488c377e9f11efc69 host
-tests/profile/ok/nested-tag-body.c d9f1584b5106bd5c1b9a4cdc0d59da9b0e6cda594b85465857614d6543aa5056
+tests/profile/ok/nested-tag-body.c 77e15145c0ed989b625590bd933dfaea871891c103b5c727f717b2a41c81b4c6
 tests/profile/ok/switch-pragma.c 36f1987a2cba3f4f0922539ec4c0ebaf876f43767b36a073d4e344e689c18528
 tests/profile/ok/switch.c 0773fe800dba386649f036dc5899a4b03835377672b79b597cfa6794f951a45c
 tests/reconstruct/fidelity.c f86b3575bd5bb9c082031c6b1669cc39194ed42ce9775c3234f93b01d39d09d9
