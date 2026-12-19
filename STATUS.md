@@ -832,20 +832,23 @@ requirement `hardwarefloat`).
   the controlling and selected expressions (`_Generic(0, int: N, enum { N
   = 2 }: 3)` was 2, not 1). Typing now goes in source order: the
   controlling expression, then each association, its type name and then
-  its expression, selected or not. So the composites, enumerations,
-  objects and automatic objects those operands make are the program's, in
-  the AST and its JSON (an automatic object as one in a `sizeof` operand
-  is: listed in the function's `locals`, never initialised, with a
-  generated name of typing's own, `y.s0`); their string literals stay in
-  the typed source tree's `sourceOnly` storage, as before (unless the
-  operand made an object with static storage or a `constexpr` object,
-  whose initialiser may name them), and the program's other generated
-  names are unchanged; a second definition of such a tag
+  its expression, selected or not (a `default` before an association with
+  a type is typed as selected only when it is). So the composites,
+  enumerations, functions and automatic objects those operands make are
+  the program's, in the AST and its JSON (an automatic object as one in a
+  `sizeof` operand is: listed in the function's `locals`, never
+  initialised, with a generated name of typing's own, `y.s0`); their
+  string literals and objects with static storage (compound literals,
+  block-scope `static` and `extern` objects in statement expressions) stay
+  in the typed source tree's `sourceOnly` storage, as before, and set no
+  flag for code generation (a variable length array there does not make
+  a computed `goto` unsupported; `Elab.State.discarding`), and the
+  program's other generated names are unchanged; a second definition of such a tag
   in the same scope is now an error, as in GCC (`decl.redefinition`,
   `decl.redeclared`). Likewise, a compound literal that GCC takes as the
   braced list of an object's initialiser (`compoundAsList?`) keeps what its
-  type name declares (and when it declares nothing, it is rolled back as
-  before). Lowering drops the unevaluated operands as before.
+  type name declares, in the same way (and when it declares nothing, it
+  is rolled back as before). Lowering drops the unevaluated operands as before.
   No `WellTyped` or checker change.
 - **The AST is no longer frozen** (decision 36, which replaces the freeze
   of #39 at 884c64b): every change, including new constructors and kinds

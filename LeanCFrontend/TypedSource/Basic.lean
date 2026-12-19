@@ -880,9 +880,9 @@ def sourceIdBase : Nat := 2 ^ 32
 
 /-- What typing made while typing the expressions that are checked but not
 evaluated and that typing does not keep (`Elab.typedOnly`: the payload
-string of `__builtin_nan`; and the string literals of a generic
-selection's other associations and of the operand of
-`__builtin_constant_p`, `Elab.typedInPlace`), which are not part of the program: lowering never
+string of `__builtin_nan`; and the string literals and objects with
+static storage of a generic selection's other associations and of the
+operand of `__builtin_constant_p`, `Elab.State.discarding`), which are not part of the program: lowering never
 reads them, and the elaborated AST does not have them. The tree keeps them
 so that those expressions, kept as written, refer to entries that exist:
 the composites and enumerations (whose ids are from `sourceIdBase` on),
