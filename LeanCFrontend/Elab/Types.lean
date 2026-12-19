@@ -1165,7 +1165,7 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
           bindTag n (.composite id)
           pure id
       | none => newIncomplete
-    let (mems, specs, flexible, alignSpecs) ← whileDefining
+    let (mems, specs, flexible, alignSpecs, declRanges) ← whileDefining
       (fun s => { s with definingComposites := s.definingComposites.insert id })
       (fun s => { s with definingComposites := s.definingComposites.erase id })
       (structMembers H isUnion ms)
@@ -1217,14 +1217,16 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
           fail pos "unsupported.atomic-packed" s!"an atomic member less aligned than its type is not supported"
       let align := p.spec.effAlign (p.spec.isPacked ai.packed)
       let (alignas, gnuAligned) := alignSpecs[i]!
+      let declRange := declRanges[i]!
       if isBit then
         let (uo, us) := units[i]!
         members := members.push
-          { name, type := ty, offset := p.start / 8, align, alignas, gnuAligned,
+          { name, type := ty, offset := p.start / 8, align, alignas, gnuAligned, declRange,
             bitField := some { unitOffset := uo, unitSize := us, bitPos := p.start - 8 * uo,
                                width := p.spec.bits, signed } }
       else
-        members := members.push { name, type := ty, offset := p.start / 8, align, alignas, gnuAligned }
+        members := members.push
+          { name, type := ty, offset := p.start / 8, align, alignas, gnuAligned, declRange }
     setComposite id { tag, isUnion, members, size := res.size, align := res.align,
                       complete := true, hasFlexibleArray := flexible, packed := ai.packed,
                       defRange := some ⟨pos, close.pos⟩ }
@@ -1236,12 +1238,14 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
 
 /-- Elaborate a member list: each member's name, type, whether it is a
 bit-field and its signedness, with its layout description, whether there
-is a flexible array member, and each member's own alignment specifiers
-(`Member.alignas`, `Member.gnuAligned`; #117). -/
+is a flexible array member, each member's own alignment specifiers
+(`Member.alignas`, `Member.gnuAligned`; #117) and the range of the member
+declaration it comes from (`Member.declRange`). -/
 partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember) :
     ElabM (Array (Option String × QualType × Bool × Bool) × Array Layout.FieldSpec × Bool ×
-      Array (Option Nat × Option Nat)) := do
+      Array (Option Nat × Option Nat) × Array (Option SrcRange)) := do
   let mut out : Array (Option String × QualType × Bool × Bool) := #[]
+  let mut declRanges : Array (Option SrcRange) := #[]
   let mut specs : Array Layout.FieldSpec := #[]
   -- `_Alignas(0)` alone has no effect (C11 6.7.5p6), so it gives none.
   let mut alignSpecs : Array (Option Nat × Option Nat) := #[]
@@ -1259,6 +1263,11 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
       modify fun st => { st with pragmas := st.pragmas.push { text, loc := l.pos } }
     | .field l sp decls =>
       if let some p := flexPos then flexNotLast p
+      -- From the first specifier to the `;`, the declaration's last token,
+      -- placed through the tokens typing has (`DeclSource`), as
+      -- `declaredAt` places a scope's start.
+      let declRange : Option SrcRange :=
+        ((← get).declScopes.source.tokens[l.last]?).map fun tok => ⟨l.pos, tok.pos⟩
       let s ← elabSpecs H sp l.pos decls.isEmpty .member
       if s.storage.isSome || s.threadLocal || s.isInline || s.noreturn then
         error l.pos "decl.member-storage" "storage class or function specifier on a member"
@@ -1276,6 +1285,7 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
               error l.pos "decl.duplicate-member" s!"duplicate member '{n}'"
             names := names.insert n l.pos
           out := out.push (none, s.type, false, false)
+          declRanges := declRanges.push declRange
           -- GCC ignores the GNU attributes among the declaration specifiers
           -- of an anonymous member (`__attribute__((aligned(16))) struct {
           -- int q; };` places `q` as without it; so `packed`): there is no
@@ -1326,6 +1336,7 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
             error mpos "decl.alignas-bitfield" "_Alignas on a bit-field"
           let lay := t.intLayout k
           out := out.push (name, d.type, true, t.isSigned k)
+          declRanges := declRanges.push declRange
           alignSpecs := alignSpecs.push (none, ai.aligned)
           specs := specs.push
             { size := lay.size, natAlign := lay.align,
@@ -1347,6 +1358,7 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
             flexible := true
             flexPos := some mpos
             out := out.push (name, d.type, false, false)
+            declRanges := declRanges.push declRange
             alignSpecs := alignSpecs.push (s.alignas.filter (· != 0), ai.aligned)
             specs := specs.push { size := 0, natAlign := el.align, explicitAlign,
                                   alignGiven := s.alignas.isSome || ai.aligned.isSome,
@@ -1359,11 +1371,12 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
             checkMemberAlignas s lay.align mpos
             if !isUnion then checkFlexibleMember ty mpos
             out := out.push (name, d.type, false, false)
+            declRanges := declRanges.push declRange
             alignSpecs := alignSpecs.push (s.alignas.filter (· != 0), ai.aligned)
             specs := specs.push { size := lay.size, natAlign := lay.align, explicitAlign,
                                   alignGiven := s.alignas.isSome || ai.aligned.isSome,
                                   packed := ai.packed }
-  return (out, specs, flexible, alignSpecs)
+  return (out, specs, flexible, alignSpecs, declRanges)
 
 /-- `_Alignas` cannot reduce a member's alignment below its type's (C11
 6.7.5p4). -/

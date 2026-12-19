@@ -448,7 +448,41 @@ type, C11 6.7.5p4). An anonymous structure or union member has the
 `_Alignas` of its declaration; GNU attributes among its declaration
 specifiers (`__attribute__((aligned(16))) struct { int q; };`) are
 ignored, as GCC ignores them, both here and in the layout (those of the
-structure or union type itself are the type's). A bit-field also has a `BitFieldLayout`:
+structure or union type itself are the type's).
+
+A member also has `declRange`, optional: the range of the member
+declaration (struct-declaration, C11 6.7.2.1p1) it comes from, from its
+first declaration specifier to its `;` (`declRange.stop` is the `;`'s
+position; a leading `__extension__` is not in it). The members that the
+declarators of one declaration declare share it (`int a, b;` gives `a` and
+`b` the same range), and an anonymous structure or union member has the
+range of its own declaration. It places the structures, unions and enums
+defined in a member list: a definition inside a member's declaration, as
+`inner` in `struct outer { struct inner *p; struct inner { int a; } in; };`
+(where `in` has the range of `struct inner { int a; } in;` and `p` that of
+`struct inner *p;`), has its `defRange` inside that member's
+`declRange`. Inside is by `offset`, the byte offset in the preprocessed
+translation unit, of both ends: compare `offset`s, not files, lines and
+columns, which need not order the declarations (with the built-in
+preprocessor, the declarations of one macro invocation, such as one that
+expands to `int a; int b;`, all have the invocation's file, line and
+column at both ends; the external preprocessor gives columns in the
+expanded text). By offset, the member declarations of a list do not
+overlap, so a definition directly inside a member list is inside the
+`declRange` of the members of exactly one declaration, unless that
+declaration declares no member: a tagged definition alone (`struct inner {
+int a; };` in the list, which declares nothing, `decl.does-not-declare`)
+or a `_Static_assert` gives no member, and so no range. This holds in the
+table of one translation unit: after linking, a composite's `defRange` and
+its members' `declRange`s are those of the unit whose entry was kept, and
+the entries of a nested type and of the type around it may be kept from
+different units, whose offsets are not comparable. It is none when typing
+had no tokens to place the `;` (a syntax tree typed without them,
+`Elab.DeclSource`, as `scopeStart` of a `DeclLoc`), and for the members of
+the structures the frontend declares itself, such as `__va_list_tag`,
+which have no source. `WellTyped` and the checker do not constrain it.
+
+A bit-field also has a `BitFieldLayout`:
 
 - `unitOffset` and `unitSize`: the storage unit, in bytes. This is the
   naturally aligned unit of the declared type that contains the field, when
@@ -4508,7 +4542,8 @@ elsewhere (`FunctionDecl.type`, `call`'s `fnType`).
   the optional `"transparentUnion":true` (absent means false).
 - `Member`: `name` (string or null), `type` (type reference), `offset`,
   `bitField` (null, or `{"unitOffset","unitSize","bitPos","width",
-  "signed"}`), `align`.
+  "signed"}`), `align`, and the optional `"alignas":N`, `"gnuAligned":N`
+  and `"declRange":[P,P]` (absent means none).
 - `EnumInfo`: `tag`, `compatible` (integer kind), the optional
   `"compatibleWidth":N` (the width of a `bits` kind; absent for any other), `fixedUnderlying`,
   `enumerators` (array of `{"name":S,"value":I}`), `constantsHaveEnumType`,

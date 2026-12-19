@@ -894,6 +894,10 @@
         "gnuAligned": {
           "description": "The alignment the member's declaration specifies with GCC's aligned attribute, the largest of them (a power of 2, at most align; aligned without an argument is the target's largest alignment); absent without one. An aligned typedef in the member's type is not one (#117; docs/AST.md, The composite table).",
           "$ref": "#/$defs/nat"
+        },
+        "declRange": {
+          "description": "The member declaration it comes from, from its first specifier to its ';', shared by the members of one declaration (anonymous structure and union members have one too); optional, absent when there is none (docs/AST.md, The composite table).",
+          "$ref": "#/$defs/range"
         }
       },
       "required": [

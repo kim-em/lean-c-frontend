@@ -1520,12 +1520,13 @@ def Member.same (a b : Member) : Bool :=
     decide (a.bitField = b.bitField) &&
     decide (a.align = b.align) &&
     decide (a.alignas = b.alignas) &&
-    decide (a.gnuAligned = b.gnuAligned)
+    decide (a.gnuAligned = b.gnuAligned) &&
+    decide (a.declRange = b.declRange)
 
 theorem Member.same_sound (a b : Member) (h : Member.same a b = true) : a = b := by
   cases a; cases b
   simp only [Member.same, Bool.and_eq_true] at h
-  obtain ⟨⟨⟨⟨⟨⟨h0, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨⟨h0, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩ := h
   have e0 := of_decide_eq_true h0
   have e1 := (qtSame_iff _ _).1 h1
   have e2 := of_decide_eq_true h2
@@ -1533,7 +1534,8 @@ theorem Member.same_sound (a b : Member) (h : Member.same a b = true) : a = b :=
   have e4 := of_decide_eq_true h4
   have e5 := of_decide_eq_true h5
   have e6 := of_decide_eq_true h6
-  subst e0 e1 e2 e3 e4 e5 e6
+  have e7 := of_decide_eq_true h7
+  subst e0 e1 e2 e3 e4 e5 e6 e7
   rfl
 
 /-- Structural equality of `Composite`. -/
