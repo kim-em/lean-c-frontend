@@ -1341,16 +1341,32 @@ theorem vmDag_holds : ∀ c, TypeMemo.vmDag.holds c = !isVMTy c
   | .void | .int _ | .enum _ | .float _ | .complex _ | .composite _ | .nullptr => by
     rw [TypeMemo.DagProp.holds_eq]; simp [TypeMemo.vmDag_here, TypeMemo.vmDag_children, TypeMemo.vmHere, TypeMemo.vmChildren, isVMTy]
 
+/-- `tyDag t p`, built by a call the compiler does not inline: the fallback
+of the memo's walk (`TypeMemo.askWith`), so that this `DagProp` (a closure
+for `tyHere t p` and the structure) is built only where a type is walked.
+Built from `tyDag t p` at the lookup, it would be shared with the fields the
+shallow walk is specialised for, and built before it at every lookup, most
+of which (`int`) that walk decides. -/
+@[noinline] def tyDagSlow (t : Target) (p : Program) : TypeMemo.DagProp := tyDag t p
+
+theorem tyDagSlow_eq (t : Target) (p : Program) : tyDagSlow t p = tyDag t p := rfl
+
+/-- `TypeMemo.vmDag`, for the fallback of the memo's walk, as `tyDagSlow`. -/
+@[noinline] def vmDagSlow : TypeMemo.DagProp := TypeMemo.vmDag
+
+theorem vmDagSlow_eq : vmDagSlow = TypeMemo.vmDag := rfl
+
 /-- The nodes of the types of the typedefs and objects, decided well formed
 or not. -/
 def globalTypes (t : Target) (p : Program) : TypeMemo.Cache (tyDag t p) :=
-  p.globals.foldl (fun S g => (TypeMemo.ask _ S g.type.ty).1.2)
-    (p.typedefs.foldl (fun S td => (TypeMemo.ask _ S td.2.ty).1.2) (TypeMemo.Cache.empty _))
+  p.globals.foldl (fun S g => (TypeMemo.askWith (tyDag t p) (tyDagSlow t p) (tyDagSlow_eq t p) S g.type.ty).1.2)
+    (p.typedefs.foldl (fun S td => (TypeMemo.askWith (tyDag t p) (tyDagSlow t p) (tyDagSlow_eq t p) S td.2.ty).1.2)
+      (TypeMemo.Cache.empty _))
 
 /-- The nodes of the types of the objects, decided variably modified or
 not. -/
 def nonVMTypes (p : Program) : TypeMemo.Cache TypeMemo.vmDag :=
-  p.globals.foldl (fun S g => (TypeMemo.ask _ S g.type.ty).1.2) (TypeMemo.Cache.empty _)
+  p.globals.foldl (fun S g => (TypeMemo.askWith TypeMemo.vmDag vmDagSlow vmDagSlow_eq S g.type.ty).1.2) (TypeMemo.Cache.empty _)
 
 /-! The lookups in the memos below are defined as what they decide
 (`tyOK`, `isVMTy`), which the kernel reduces (issue #253; it cannot reduce
@@ -1363,14 +1379,14 @@ def tyOKQ {t : Target} {p : Program} (_S : TypeMemo.Cache (tyDag t p)) (q : Qual
 
 /-- `tyOKQ`, through the memo. -/
 def tyOKQFast {t : Target} {p : Program} (S : TypeMemo.Cache (tyDag t p)) (q : QualType) : Bool :=
-  (TypeMemo.ask _ S q.ty).1.1
+  (TypeMemo.askWith (tyDag t p) (tyDagSlow t p) (tyDagSlow_eq t p) S q.ty).1.1
 
 theorem tyOKQ_eq {t : Target} {p : Program} (S : TypeMemo.Cache (tyDag t p)) (q : QualType) :
     tyOKQ S q = tyOK t p q.ty := rfl
 
 @[csimp] theorem tyOKQ_eq_tyOKQFast : @tyOKQ = @tyOKQFast := by
   funext t p S q
-  rw [tyOKQ, tyOKQFast, TypeMemo.ask_eq, tyDag_holds]
+  rw [tyOKQ, tyOKQFast, TypeMemo.askWith_eq, tyDag_holds]
 
 /-- `isVMTy q.ty`, through the memo `S` in the compiled code. -/
 def isVMTyQ (_S : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) : Bool :=
@@ -1378,14 +1394,14 @@ def isVMTyQ (_S : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) : Bool :=
 
 /-- `isVMTyQ`, through the memo. -/
 def isVMTyQFast (S : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) : Bool :=
-  !(TypeMemo.ask _ S q.ty).1.1
+  !(TypeMemo.askWith TypeMemo.vmDag vmDagSlow vmDagSlow_eq S q.ty).1.1
 
 theorem isVMTyQ_eq (S : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) :
     isVMTyQ S q = isVMTy q.ty := rfl
 
 @[csimp] theorem isVMTyQ_eq_isVMTyQFast : @isVMTyQ = @isVMTyQFast := by
   funext S q
-  rw [isVMTyQ, isVMTyQFast, TypeMemo.ask_eq, vmDag_holds, Bool.not_not]
+  rw [isVMTyQ, isVMTyQFast, TypeMemo.askWith_eq, vmDag_holds, Bool.not_not]
 
 /-- `tyOK t p q.ty`, through the memos `S` and `G` without adding to them
 (`TypeMemo.peek`): for a lookup in memos kept for many lookups, which
@@ -2359,13 +2375,15 @@ def localTypes {t : Target} {p : Program} (S : TypeMemo.Cache (tyDag t p)) (vars
     TypeMemo.Cache (tyDag t p) :=
   vars.foldl (fun S v =>
     -- (A short chain is decided directly, `tyOKE`: not added.)
-    if tyOKChain t p 16 v.type.ty != .out then S else (TypeMemo.ask _ S v.type.ty).1.2) S
+    if tyOKChain t p 16 v.type.ty != .out then S
+    else (TypeMemo.askWith (tyDag t p) (tyDagSlow t p) (tyDagSlow_eq t p) S v.type.ty).1.2) S
 
 /-- The memo of `isVMTy` (`Ctx.vms`) of a function: the nodes of its
 objects' types. -/
 def localVMTypes (vars : List LocalVar) : TypeMemo.Cache TypeMemo.vmDag :=
   vars.foldl (fun S v =>
-    if isVMChain 16 v.type.ty != .out then S else (TypeMemo.ask _ S v.type.ty).1.2) (TypeMemo.Cache.empty _)
+    if isVMChain 16 v.type.ty != .out then S
+    else (TypeMemo.askWith TypeMemo.vmDag vmDagSlow vmDagSlow_eq S v.type.ty).1.2) (TypeMemo.Cache.empty _)
 
 /-- `tyOK t p c`, and the memo `S` with the nodes of `c` added in the
 compiled code (`TypeMemo.ask`, through `@[csimp]`); the kernel, which
@@ -2378,7 +2396,7 @@ def askTy (t : Target) (p : Program) (S : TypeMemo.Cache (tyDag t p)) (c : CType
 /-- `askTy`, through the memo. -/
 def askTyFast (t : Target) (p : Program) (S : TypeMemo.Cache (tyDag t p)) (c : CType) :
     TypeMemo.Res (tyDag t p) c :=
-  TypeMemo.ask (tyDag t p) S c
+  TypeMemo.askWith (tyDag t p) (tyDagSlow t p) (tyDagSlow_eq t p) S c
 
 instance (D : TypeMemo.DagProp) (c : CType) : Subsingleton (TypeMemo.Res D c) :=
   ⟨fun ⟨⟨_, S⟩, h⟩ ⟨⟨_, S'⟩, h'⟩ => by
@@ -2404,7 +2422,7 @@ def askTy2 (t : Target) (p : Program) (S _G : TypeMemo.Cache (tyDag t p)) (c : C
 /-- `askTy2`, through the memos. -/
 def askTy2Fast (t : Target) (p : Program) (S G : TypeMemo.Cache (tyDag t p)) (c : CType) :
     TypeMemo.Res (tyDag t p) c :=
-  TypeMemo.ask2 (tyDag t p) S G c
+  TypeMemo.ask2With (tyDag t p) (tyDagSlow t p) (tyDagSlow_eq t p) S G c
 
 @[simp] theorem askTy2_eq (t : Target) (p : Program) (S G : TypeMemo.Cache (tyDag t p)) (c : CType) :
     (askTy2 t p S G c).1.1 = tyOK t p c := rfl

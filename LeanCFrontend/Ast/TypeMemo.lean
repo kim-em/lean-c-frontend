@@ -323,12 +323,15 @@ fallback (`lookupF`). -/
       else walkF D hD c M G (pushEnters ((D₀).children d) (.exit d :: S)))
       (fun _ _ => Subsingleton.elim _ _)
   | .exit d :: S =>
-    let look := lookupF here children children_lt cheap leaf leaf_children chain chainChild chain_spec
-      D hD M G
-    let b := if (D₀).chain d then look ((D₀).chainChild d)
-      else (D₀).here d && ((D₀).children d).all look
+    -- (`lookupF` applied in full at a chain node, and as a predicate only
+    -- for the children's list: a partial application is a closure.)
+    let b := if (D₀).chain d then
+        lookupF here children children_lt cheap leaf leaf_children chain chainChild chain_spec D hD M G
+          ((D₀).chainChild d)
+      else (D₀).here d && ((D₀).children d).all fun e =>
+        lookupF here children children_lt cheap leaf leaf_children chain chainChild chain_spec D hD M G e
     have hb : b = (D₀).holds d := by
-      simp only [b, look]
+      simp only [b]
       split
       next hc => rw [lookupF_eq, (D₀).chain_holds hc]
       next =>
@@ -348,21 +351,39 @@ decreasing_by
 
 end Walk
 
+/-- `walkF`, for `D`, the fallback of its lookups decided by `D'`, which is
+`D`. A caller whose `D` is built from values it has at run time (`tyDag t p`)
+passes as `D'` a `D` built apart, by a function it does not inline, so that
+the `D` the fallback needs is built only when a type is walked (`askWith`),
+not shared with the fields that the shallow walk is specialised for, and so
+built before it at each lookup. -/
+@[inline] def walkWith (D D' : DagProp) (hD : D' = D) (c : CType) (M G : Memo D) (S : List Item) :
+    Res D c :=
+  walkF D.here D.children D.children_lt D.cheap D.leaf D.leaf_children D.chain D.chainChild D.chain_spec D'
+    (by subst hD; rfl) c M G S
+
 /-- `walkF`, for `D`. -/
 @[inline] def walk (D : DagProp) (c : CType) (M G : Memo D) (S : List Item) : Res D c :=
-  walkF D.here D.children D.children_lt D.cheap D.leaf D.leaf_children D.chain D.chainChild D.chain_spec D rfl
-    c M G S
+  walkWith D D rfl c M G S
+
+/-- `query`, with the fallback `D'` (`walkWith`). -/
+@[inline] def queryWith (D D' : DagProp) (hD : D' = D) (q : Cache D) (c : CType) : Res D c :=
+  Squash.lift q fun M => walkWith D D' hD c M .empty [.enter c]
 
 /-- `D.holds c`, and the memo with `c` and the nodes below it. -/
 @[inline] def query (D : DagProp) (q : Cache D) (c : CType) : Res D c :=
-  Squash.lift q fun M => walk D c M .empty [.enter c]
+  queryWith D D rfl q c
+
+/-- `query2`, with the fallback `D'` (`walkWith`). -/
+@[inline] def query2With (D D' : DagProp) (hD : D' = D) (q g : Cache D) (c : CType) : Res D c :=
+  Squash.lift q fun M => Squash.lift g fun G => walkWith D D' hD c M G [.enter c]
 
 /-- `D.holds c`, and the memo `q` with the nodes of `c` that neither `q` nor
 `g` has; `g` is only read. For a memo `q` of one part of a program (a
 function) over a memo `g` of the whole program, which adding to would copy
 (the program's typedefs, issue #245). -/
 @[inline] def query2 (D : DagProp) (q g : Cache D) (c : CType) : Res D c :=
-  Squash.lift q fun M => Squash.lift g fun G => walk D c M G [.enter c]
+  query2With D D rfl q g c
 
 theorem query2_eq (q g : Cache D) (c : CType) : (query2 D q g c).1.1 = D.holds c := (query2 D q g c).2
 
@@ -436,20 +457,36 @@ theorem DagProp.shallow_eq (D : DagProp) (n : Nat) :
     shallowF_eq D.here D.children D.children_lt D.cheap D.leaf D.leaf_children D.chain D.chainChild
       D.chain_spec n d S b h
 
+/-- `ask`, with the fallback `D'` (`walkWith`), used only when the type is
+walked. -/
+@[inline] def askWith (D D' : DagProp) (hD : D' = D) (q : Cache D) (c : CType) : Res D c :=
+  match h : D.shallow 16 [c] with
+  | some b => ⟨(b, q), by simpa using D.shallow_eq 16 [c] b h⟩
+  | none => queryWith D D' hD q c
+
+theorem askWith_eq (D' : DagProp) (hD : D' = D) (q : Cache D) (c : CType) :
+    (askWith D D' hD q c).1.1 = D.holds c := (askWith D D' hD q c).2
+
 /-- `query`, deciding a type of at most 16 nodes (most types) directly,
 without the memo. -/
 @[inline] def ask (D : DagProp) (q : Cache D) (c : CType) : Res D c :=
-  match h : D.shallow 16 [c] with
-  | some b => ⟨(b, q), by simpa using D.shallow_eq 16 [c] b h⟩
-  | none => query D q c
+  askWith D D rfl q c
 
 theorem ask_eq (q : Cache D) (c : CType) : (ask D q c).1.1 = D.holds c := (ask D q c).2
 
-/-- `query2`, deciding a type of at most 16 nodes directly, as `ask`. -/
-@[inline] def ask2 (D : DagProp) (q g : Cache D) (c : CType) : Res D c :=
+/-- `ask2`, with the fallback `D'` (`walkWith`), used only when the type is
+walked. -/
+@[inline] def ask2With (D D' : DagProp) (hD : D' = D) (q g : Cache D) (c : CType) : Res D c :=
   match h : D.shallow 16 [c] with
   | some b => ⟨(b, q), by simpa using D.shallow_eq 16 [c] b h⟩
-  | none => query2 D q g c
+  | none => query2With D D' hD q g c
+
+theorem ask2With_eq (D' : DagProp) (hD : D' = D) (q g : Cache D) (c : CType) :
+    (ask2With D D' hD q g c).1.1 = D.holds c := (ask2With D D' hD q g c).2
+
+/-- `query2`, deciding a type of at most 16 nodes directly, as `ask`. -/
+@[inline] def ask2 (D : DagProp) (q g : Cache D) (c : CType) : Res D c :=
+  ask2With D D rfl q g c
 
 theorem ask2_eq (q g : Cache D) (c : CType) : (ask2 D q g c).1.1 = D.holds c := (ask2 D q g c).2
 
