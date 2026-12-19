@@ -1366,7 +1366,17 @@ for this repository go under `tests/` (Apache-2.0).
         superlinear work every pair. Every shape has at least three
         sizes; where only two are long enough to measure, their one pair
         decides.
-      - Phases under 40 ms are not judged.
+      - So superlinear growth is caught only if every pair exceeds the
+        limit. A phase that becomes quadratic after a pair within it
+        passes, even over several doublings (factors 2, 4 and 4); a
+        slowdown at the largest size is left to the baseline check.
+      - Phases under 40 ms are not judged. A phase a shape is for (its
+        target phases, `COVERED` in `scaling.py`) must be at least 40 ms
+        at two sizes or more, or the shape fails, also when all its
+        sizes are under 40 ms.
+      - Each baseline is taken at the shape's largest size, and each
+        `measured:` line records that size: a log taken at other sizes
+        is refused when the baseline is imported.
       - A failing shape is measured again, up to 3 times, and fails only
         if every measurement fails.
     - Techniques to use where profiling justifies them:
