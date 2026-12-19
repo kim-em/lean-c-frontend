@@ -84,6 +84,12 @@ structure Scope where
   clause of the `for` statement itself. A function definition's scope is
   its body's block, from its parameters on (6.2.1p4). -/
   blockLast : Nat := 0
+  /-- The declarations with linkage this scope binds, each with its type
+  here: the composite with the visible prior declaration's type, if there
+  is one with linkage, and else its own (C11 6.2.7p4; #363, #369). A
+  block-scope `extern` declaration completes or prototypes the entity for
+  its block only. -/
+  linkedTypes : Std.HashMap String (OrdBinding × QualType) := {}
   deriving Inhabited
 
 /-- For each name, its bindings from the innermost scope outwards, each with
@@ -931,6 +937,22 @@ def linkedDecl (name : String) : ElabM (Option OrdBinding × Bool) := do
     return (some b, false)
   | some b@(.function _) => return (some b, false)
   | _ => return (st.linked[name]?, true)
+
+/-- The type of the declaration with linkage `b` that `name` denotes in
+the scope that binds it visibly (`Scope.linkedTypes`), if recorded. -/
+def visibleLinkedType? (name : String) (b : OrdBinding) : ElabM (Option QualType) := do
+  let s ← get
+  let some (d, b') := (s.ordinary[name]?.bind (·.head?)) | return none
+  if b' != b then return none
+  match (s.scopes[d]?.bind (·.linkedTypes[name]?)) with
+  | some (b'', t) => return if b'' == b then some t else none
+  | none => return none
+
+/-- Record `t` as the type of the declaration with linkage `b` of `name`
+in the innermost scope (`Scope.linkedTypes`). -/
+def setLinkedType (name : String) (b : OrdBinding) (t : QualType) : ElabM Unit :=
+  modify fun s => { s with scopes := s.scopes.modify (s.scopes.size - 1) fun sc =>
+    { sc with linkedTypes := sc.linkedTypes.insert name (b, t) } }
 
 /-- Bind `name` in the scope at `depth`. -/
 def bindOrdinaryIn (depth : Nat) (name : String) (b : OrdBinding) : ElabM Unit :=

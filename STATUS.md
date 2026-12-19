@@ -933,6 +933,16 @@ requirement `hardwarefloat`).
   unit is now rejected (`decl.linkage-conflict`, 6.2.2p7, as GCC does),
   and so is an `extern` declaration in the scope of a block-scope `static`
   object of the same name (6.7p3), which was accepted.
+- **References have the type of the identifier in their scope** (#363
+  review, #369; in place in version 1). The type of a reference to an
+  object or function with linkage (`ExprNode.var (.global ..)`) is the
+  identifier's type where it is made (C17 6.2.7p4): a block-scope
+  `extern` declaration that completes an array or gives a prototype does
+  so in its block only (`extern int a[]; void f(void) { { extern int
+  a[4]; } sizeof a; }` is an error again, as in GCC), and one whose prior
+  declaration is hidden or not visible has its own type. The entity's
+  `type` stays the composite of all its declarations. Before, every
+  reference after such a declaration had the composite type.
 - **Declarations in `_Generic` and `__builtin_constant_p` stay in scope**
   (#344, a miscompile of defined C17; in place in version 1, from the
   commit that fixes it). A tag or an enumerator declared in an

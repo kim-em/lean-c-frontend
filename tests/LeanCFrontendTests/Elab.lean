@@ -426,12 +426,24 @@ def keptConditions : List TestCase :=
        | some (.intConst 1, #[.addr "x" 0]) => true
        | _ => false) && (Check.checkWellTyped Target.x86_64_linux p).toOption.isSome)]
 
+/-- A libc builtin whose C name a local object hides calls the C
+library's function by its symbol, not the hidden function of that name
+(#363 review: GCC 14 calls `strlen`, not `mystrlen`). -/
+def hiddenBuiltinName : List TestCase :=
+  [checkEq "a builtin call whose name a local hides is to the C library's function"
+     (functionSymbols gnu17 ("typedef __SIZE_TYPE__ size_t;\n" ++
+       "static size_t strlen(const char *s) __asm__(\"mystrlen\");\n" ++
+       "static size_t strlen(const char *s) { (void)s; return 97; }\n" ++
+       "int f(const char *p) { int strlen = 0; return (int)__builtin_strlen(p) + strlen; }\n"))
+     [("f", "f", false), ("strlen", "strlen", false)]]
+
 def suites : List (String × List TestCase) :=
   [("integer constant types", intTyping), ("float literals", floats), ("float literals from source", sourceLiterals),
    ("integer conversions", wrapping),
    ("nullptr comparisons", nullptrs), ("__int128", int128), ("__int128 on aarch64", int128Aarch64),
    ("second review of milestone 3", review2), ("type identity", sameCases),
    ("scoped bindings", scopedMaps), ("names that share a symbol", asmNames),
-   ("kept conditions", keptConditions)]
+   ("kept conditions", keptConditions),
+   ("a libc builtin whose name a local hides", hiddenBuiltinName)]
 
 end LeanCFrontendTests.ElabTests

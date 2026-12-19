@@ -436,8 +436,16 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
     modify fun st =>
       { st with functions := st.functions.set! idx f', funAux := st.funAux.insert idx aux',
                 redeclarations := st.redeclarations + 1 }
+    -- Its type here: the composite with the visible declaration's, if it
+    -- has linkage, and else its own (C11 6.2.7p4).
+    let here : FunType ← if hidden then pure ft else do
+      let pv := match ← visibleLinkedType? name (.function idx) with
+        | some (.mk (.function pt) _ _) => pt
+        | _ => f.type
+      pure (respellFun (compositeFun st pv ft) (if isDefinition then ft else pv))
     if (← lookupOrdinaryHere name) != some (.function idx) then
       bindOrdinary name (.function idx)
+    setLinkedType name (.function idx) (.ofType (.function here))
     return idx
   | some (.global _) => fail pos "decl.redeclared" s!"'{name}' redeclared as a different kind of symbol"
   | _ =>
@@ -461,6 +469,7 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
         symbols := if st.symbols.contains f.symbol then st.symbols else st.symbols.insert f.symbol (.function idx),
         funAux := st.funAux.insert idx aux }
     bindOrdinary name (.function idx)
+    setLinkedType name (.function idx) (.ofType (.function ft))
     return idx
 
 /-- Whether a declaration of the object `idx` gives it the `common`
@@ -518,7 +527,10 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (
     -- type.)
     if a.aligned.isNone || (qualAlign? st t).isSome then pure (qualAlign? st t).isNone
     else
-      let ct := match ← priorLinked name with
+      -- With the entity's type, a hidden declaration's included (GCC 14
+      -- lowers `long a[2] __attribute__((aligned(4)))` to 4 after a local
+      -- `a` hides it and `extern long a[] __attribute__((aligned(4)));`).
+      let ct := match (← priorLinked name).1 with
         | some (.global idx) => match st.globals[idx]? with
           | some g => if compatibleQual st g.type t then compositeQual st g.type t else t
           | none => t
@@ -635,9 +647,16 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (
       explicitAlign := maxAlign g.explicitAlign (explicitAlignOf s a),
       tlsModel := a.tlsModel <|> g.tlsModel,
       attrs, loc, outputLoc := place.filter (· != loc), declLocs := g.declLocs.push dl, common }
+    -- Its type here: the composite with the visible declaration's, if it
+    -- has linkage, and else its own (C11 6.2.7p4).
+    let here : QualType ← if hidden then pure t else do
+      let pv := (← visibleLinkedType? name (.global idx)).getD g.type
+      pure ((compositeQual st pv t).withWritten
+        (if status == .definition then t.written else pv.written))
     modify fun st => { st with globals := st.globals.set! idx g', redeclarations := st.redeclarations + 1 }
     if (← lookupOrdinaryHere name) != some (.global idx) then
       bindOrdinary name (.global idx)
+    setLinkedType name (.global idx) here
     markAligned idx
     return idx
   | some (.function _) => fail pos "decl.redeclared" s!"'{name}' redeclared as a different kind of symbol"
@@ -675,6 +694,7 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (
         asmLabeledGlobals := if asmLabel.isSome then st.asmLabeledGlobals.insert idx
           else st.asmLabeledGlobals }
     bindOrdinary name (.global idx)
+    setLinkedType name (.global idx) t
     markAligned idx
     return idx
 

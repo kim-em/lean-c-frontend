@@ -129,11 +129,17 @@ def externFunction (name what : String) (ft : FunType) (pos : SrcPos)
   let st ← get
   let conflict {α} : ElabM α :=
     fail pos "decl.conflicting-types" s!"'{name}' is declared with a type other than {what}'s"
-  -- The program's declaration of the C name with linkage (`linkedDecl`:
-  -- a block-scope `static` object has no linkage, and one with linkage
-  -- that a local declaration hides still counts).
+  -- The program's visible declaration of the C name with linkage (a
+  -- block-scope `static` object has no linkage). One that a local
+  -- declaration hides does not count, as in GCC: the call is to the C
+  -- library's function, by its symbol (#363 review).
   let byC : Option OrdBinding ← if !byName then pure none else
-    pure (← linkedDecl name).1
+    match ← lookupOrdinary name with
+    | some b@(.global idx) =>
+      if (st.globals[idx]?.map (·.linkage)) == some .none then pure st.linked[name]? else pure (some b)
+    | some b@(.function _) => pure (some b)
+    | some _ => pure none
+    | none => pure st.linked[name]?
   let idx ← match byC with
     | some (.function idx) =>
       if !compatibleFun st st.functions[idx]!.type ft then conflict
