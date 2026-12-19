@@ -874,7 +874,7 @@ requirement `hardwarefloat`).
   truth of a pointer constant (`(_Bool)p`, `!p`, `&&`, `||`, `?:`) and
   the comparison of two, wherever a static initialiser has them: nested
   in arithmetic, in members, elements and bit-fields, in the condition of
-  a pointer constant, and in a `_Bool` object's own initialiser (#68). It
+  a pointer constant. It
   folds what the frontend knows, to GCC's values: an address in its
   object or just past its end, not of an undefined weak symbol, is not
   null; two addresses in one object compare as their offsets; the
@@ -886,9 +886,11 @@ requirement `hardwarefloat`).
   folded to 1 unchecked, #333), an ordered comparison of pointers into
   different objects, two addresses that may be equal (one just past the
   end of an object and another's start, an alias, two string literals
-  that may share storage) are `init.not-constant`. So is a `_Bool`
-  object's `(_Bool)(a - 1)` or `a + 3`, which was accepted with its
-  operand kept. The pointer arithmetic on a folded pointer's path is
+  that may share storage) are `init.not-constant`. A `_Bool` object's own
+  conversion (#68) is unchanged: it keeps its pointer, whose arithmetic is
+  the consumer's to check (`_Bool b = (_Bool)(a - 1);` is still accepted,
+  with GCC's value 1), and only an undefined weak symbol is refused. The
+  pointer arithmetic on a folded pointer's path is
   checked at each step (`Elab.ptrArith`, 6.5.6p8), and arithmetic on a
   null or integer-valued pointer must add nothing: `(int)((char *)0 + 5)`
   and `(int)((a - 1) ? (void *)1 : (void *)0)` are `init.not-constant`

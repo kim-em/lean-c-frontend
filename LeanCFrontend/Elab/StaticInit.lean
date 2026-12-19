@@ -495,6 +495,17 @@ def ptrTruthE (s : State) : PtrConst → Except String Bool
       | some why => .error why
       | none => .ok true
 
+/-- `ptrTruthE` of a pointer that the initialiser keeps: the operand of a
+`_Bool` object's own conversion (#68), whose address arithmetic stays in
+the typed initialiser for a consumer to check (as a pointer object's
+does), so that only an address that may be null (an undefined weak
+symbol's) is refused; its value in `flat` is GCC's, 1 for any address. -/
+def ptrTruthKept (s : State) : PtrConst → Except String Bool
+  | .addr sym _ =>
+    if weakUndefined s sym then .error "the address of an undefined weak symbol, which may be null"
+    else .ok true
+  | v => ptrTruthE s v
+
 /-- The value of the comparison `a op b` of two pointer constants, when the
 frontend knows it (as GCC folds it, black-box tests), or the reason it
 does not:
@@ -1360,13 +1371,14 @@ where
     | .deref p sb => re (.deref (foldPtrConds s p) sb)
     | _ => x
 
-/-- The truth value of a pointer constant converted to `_Bool`: 0 for a
-null (or zero-valued) pointer, 1 for any other value or an address,
-unless the address may be null (that of an undefined weak symbol). -/
+/-- The truth value of a pointer constant converted to `_Bool` that a
+`_Bool` object, element or bit-field keeps (`ptrTruthKept`): 0 for a null
+(or zero-valued) pointer, 1 for any other value or an address, unless the
+address may be null (that of an undefined weak symbol). -/
 def ptrTruth (s : State) (x : AExpr) : Option (Nat × Option SrcPos) :=
   match ptrConstF s x with
   | some (v, free) =>
-    match (ptrArith s x).bind fun _ => ptrTruthE s v with
+    match ptrTruthKept s v with
     | .ok b => some (if b then 1 else 0, free)
     | .error _ => none
   | none => none
@@ -1412,7 +1424,7 @@ where
       | none =>
         match ptrConst s x with
         | some v =>
-          let why := match (ptrArith s x).bind fun _ => ptrTruthE s v with
+          let why := match ptrTruthKept s v with
             | .error why => why
             | .ok _ => "a pointer whose truth is not known"
           throw (e.loc, "init.not-constant", s!"initializer element is not constant: {why}")

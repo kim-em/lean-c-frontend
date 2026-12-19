@@ -355,10 +355,18 @@ def pointerTruth : List TestCase :=
    no "#333: nested in arithmetic" "int x = (_Bool)(a - 1) + 1;",
    no "#333: in a member" "struct { int m; } t = { (_Bool)(a - 1) };",
    no "#333: in an element" "int y[2] = { 0, (_Bool)(a + 3) };",
-   no "#333: in a _Bool bit-field" "struct { _Bool b : 1; } t = { (_Bool)(a - 1) };",
+   no "#333: in an int bit-field" "struct { int b : 2; } t = { (_Bool)(a - 1) };",
+   check "#68: a _Bool bit-field's own conversion keeps its operand"
+     ((program (ptrDecls ++ "struct { _Bool b : 1; } t = { (_Bool)(a - 1) };")).any checks),
    no "#333: in a block-scope static" "int k(void) { static int y = !(a - 1); return y; }",
-   no "#333: a _Bool object's own initialiser" "_Bool b = (_Bool)(a - 1);",
-   no "#333: a _Bool object's implicit conversion" "_Bool b = &g + 2;",
+   -- A `_Bool` object's own conversion keeps its pointer (#68), whose
+   -- arithmetic is the consumer's to check.
+   check "#68: a _Bool object's own (_Bool)(a - 1) keeps its operand"
+     ((program (ptrDecls ++ "_Bool b = (_Bool)(a - 1), c = (int *)0 + 1;")).any fun p => checks p &&
+       ["b", "c"].all fun n => (match (initOf p n).map (·.typed) with
+        | some (StaticInit.scalar e) => (e.node matches .conv .toBool ..)
+        | _ => false)),
+   no "#68: a _Bool object's own conversion of a weak symbol" "_Bool b = (_Bool)&w;",
    no "#333: the condition of a pointer" "int *p = (a - 1) ? &g : 0;",
    no "#333: a function plus an offset" "int x = (_Bool)(f + 1);",
    no "#333: past the start of an incomplete array" "extern int e[]; int x = (_Bool)(e + 1);",

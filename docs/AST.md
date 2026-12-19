@@ -3158,8 +3158,8 @@ agree:
   of two (`==`, `!=`, `<`, `<=`, `>`, `>=`, on pointers or on addresses
   converted to integers of pointer width) are folded by one rule wherever
   a static initialiser has them, nested in arithmetic, in a member, element
-  or bit-field, in the condition of a pointer constant and in a `_Bool`
-  object's own initialiser (`Elab.ptrTruthE`, `Elab.ptrCompare`), to the
+  or bit-field and in the condition of a pointer constant
+  (`Elab.ptrTruthE`, `Elab.ptrCompare`), to the
   values GCC folds them to (black-box tests, GCC 14; the result of a
   nested one is an integer constant, `int x = (&g == 0) + 3;` is
   `intConst 3`). The frontend folds only what it knows. An address is
@@ -3203,7 +3203,12 @@ agree:
     value other than 0; the address of a thread-local object (6.6p9). The
     difference of two pointers (`&a[3] - a`) and an integer computed from
     addresses that cancel out (`(long)(a - 1) - (long)a`) need known
-    addresses too. Integer constant expressions (`case` labels,
+    addresses too. A `_Bool` object's, element's or bit-field's own
+    conversion `toBool p` (above) is not folded away: `p` is kept, and
+    its arithmetic is the consumer's to check, as for a pointer object,
+    so it is refused only for an address that may be null
+    (`Elab.ptrTruthKept`; `_Bool b = (_Bool)(a - 1);` holds `toBool` of
+    `a - 1`, and 1 in `flat`, GCC's value). Integer constant expressions (`case` labels,
     enumerators, array sizes, `_Static_assert`) do not fold them: they are
     not integer constant expressions (6.6p6), which GCC accepts only as an
     extension (with a `-pedantic` warning); nor does a `constexpr` object
