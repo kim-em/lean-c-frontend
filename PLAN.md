@@ -1362,9 +1362,14 @@ for this repository go under `tests/` (Apache-2.0).
         workload. Baselines are in calibration units, one set per
         processor model.
       - The doubling factor is the median, over the rounds, of the factor
-        the round measured. It is taken over each window of two
-        consecutive doublings, as their geometric mean, or over a single
-        doubling when only two sizes are long enough to measure.
+        the round measured. It is taken for each pair of adjacent sizes
+        long enough to measure, per doubling. A phase fails only if every
+        such pair exceeds 2.5, the smallest pair, the largest and those
+        in between (decision 75): a step where the input outgrows the
+        processor's caches affects only the pair that straddles it,
+        superlinear work every pair. Every shape has at least three
+        sizes; where only two are long enough to measure, their one pair
+        decides.
       - Phases under 40 ms are not judged.
       - A failing shape is measured again, up to 3 times, and fails only
         if every measurement fails.
