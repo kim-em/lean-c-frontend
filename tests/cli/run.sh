@@ -125,6 +125,12 @@ expect jump-goto 0 "jumps.c:4:3: warning: jump to label 'L' skips the initializa
 expect jump-block 0 "jumps.c:13:3: warning: jump to label 'M' skips the initialization of 'c'" - -- jumps.c
 expect jump-switch 0 "jumps.c:9:3: warning: switch jumps into the scope of 'b'" - -- jumps.c
 [ "$(grep -c 'stmt.jump-past-init' err.txt)" = 3 ] || { fail=1; echo "FAIL jump-count: expected exactly 3 warnings"; cat err.txt; }
+# A goto that leaves variable length arrays is checked too, at its own
+# position (lowering frees the arrays).
+cp "$ROOT/tests/cli/jumps_vla.c" jumps_vla.c
+expect jump-vla 0 "jumps_vla.c:4:32: warning: jump to label 'L' skips the initialization of 'x' [stmt.jump-past-init]" - -- jumps_vla.c
+expect jump-vla-next 0 "jumps_vla.c:5:12: warning: jump to label 'M' skips the initialization of 'y'" - -- jumps_vla.c
+[ "$(grep -c 'stmt.jump-past-init' err.txt)" = 3 ] || { fail=1; echo "FAIL jump-vla-count: expected exactly 3 warnings"; cat err.txt; }
 expect decl-parse 0 "" "int x;" -- --emit=parse decl.c
 # Phase timing (PLAN.md, Testing 11), used by tests/perf.
 for ph in lex parse elaborate serialise; do

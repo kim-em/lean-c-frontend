@@ -123,11 +123,10 @@ def Stmt.namesLocal (P : String → Bool) : Stmt → Bool
   | .case _ _ s | .default s | .label _ s => Stmt.namesLocal P s
   | .ret e => Expr.namesLocalO P e
   | .computedGoto e => Expr.namesLocal P e
-  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .typedef .. | .pragma _
+  | .goto _ | .break | .continue | .null | .vmStatic .. | .typedef .. | .pragma _
   | .declare _ => false
   | .vlaBound _ e _ | .vlaAlloc _ e _ | .typeofOperand _ e => Expr.namesLocal P e
   | .vlaObject _ t _ _ _ => typeNamesBound P t.ty
-  | .vlaExit _ j => Stmt.namesLocal P j
   | .asm _ ⟨outs⟩ ⟨ins⟩ => Expr.namesLocalL P outs || Expr.namesLocalL P ins
 def Stmt.namesLocalL (P : String → Bool) : List Stmt → Bool
   | [] => false
@@ -244,10 +243,9 @@ def Stmt.namesGlobal (P : String → Bool) : Stmt → Bool
   | .case _ _ s | .default s | .label _ s => Stmt.namesGlobal P s
   | .ret e => Expr.namesGlobalO P e
   | .computedGoto e => Expr.namesGlobal P e
-  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .typedef .. | .pragma _ => false
+  | .goto _ | .break | .continue | .null | .vmStatic .. | .typedef .. | .pragma _ => false
   | .vlaBound _ e _ | .vlaAlloc _ e _ | .typeofOperand _ e => Expr.namesGlobal P e
   | .vlaObject .. | .declare _ => false
-  | .vlaExit _ j => Stmt.namesGlobal P j
   | .asm _ ⟨outs⟩ ⟨ins⟩ => Expr.namesGlobalL P outs || Expr.namesGlobalL P ins
 def Stmt.namesGlobalL (P : String → Bool) : List Stmt → Bool
   | [] => false
@@ -334,7 +332,7 @@ elements). -/
       | none => acc
     st acc b
   | .switch x b => st (e acc x) b
-  | .case _ _ b | .default b | .label _ b | .vlaExit _ b => st acc b
+  | .case _ _ b | .default b | .label _ b => st acc b
   | .ret (some x) | .vlaBound _ x _ | .vlaAlloc _ x _ | .typeofOperand _ x | .computedGoto x => e acc x
   | .asm _ outs ins => ins.foldl e (outs.foldl e acc)
   | _ => acc
@@ -421,7 +419,7 @@ partial def foldSrcS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → �
       | none => acc
     st acc b
   | .switch x b => st (e acc x) b
-  | .case _ _ b | .default b | .label _ b | .vlaExit _ b => st acc b
+  | .case _ _ b | .default b | .label _ b => st acc b
   | .ret (some x) | .vlaBound _ x _ | .vlaAlloc _ x _ | .typeofOperand x _ | .computedGoto x => e acc x
   | .asm _ outs ins => ins.foldl e (outs.foldl e acc)
   | _ => acc
@@ -561,7 +559,6 @@ partial def fillS (sp : Span) : Stmt → Stmt
   | .vlaBound b e d => .vlaBound b (fillE sp e) d
   | .typeofOperand o v => .typeofOperand (fillE sp o) (fillE sp v)
   | .vlaAlloc n e al => .vlaAlloc n (fillE sp e) al
-  | .vlaExit ns j => .vlaExit ns (fillS sp j)
   | .asm a outs ins => .asm a (outs.map (fillE sp)) (ins.map (fillE sp))
   | s => s
 end

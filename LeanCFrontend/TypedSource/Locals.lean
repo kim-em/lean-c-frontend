@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.TypedSource.Basic
+import Std.Data.HashMap
 
 /-!
 # The declarations of a typed function body
@@ -55,16 +56,25 @@ structure Collected where
   /-- By scope: whether the body has the block or statement expression of
   the scope (`checkDecls`). -/
   scopes : Array Bool := #[]
+  /-- The number of variable length array objects in scope (`vlaObject`
+  and `vlaAlloc` statements of the enclosing bodies before the point
+  reached). -/
+  depth : Nat := 0
+  /-- The number of variable length array objects in scope at each label
+  (`depth` there), from which lowering frees the arrays a `goto` leaves. -/
+  labels : Std.HashMap String Nat := {}
+  /-- Whether the body allocates a variable length array. -/
+  vla : Bool := false
   deriving Inhabited
 
 /-- `c` with the declaration `d`, in scope `cur`, if no other has its
 index. -/
 def Collected.add (cur : Nat) (c : Collected) (d : LocalDecl) : Collected :=
   match c with
-  | ⟨ds, ks, sc⟩ =>
+  | ⟨ds, ks, sc, dp, ls, v⟩ =>
     if h : d.index < ds.size then
-      if ds[d.index].isSome then ⟨ds, ks, sc⟩ else ⟨ds.set d.index (some (d, cur)), ks, sc⟩
-    else ⟨(ds ++ Array.replicate (d.index - ds.size) none).push (some (d, cur)), ks, sc⟩
+      if ds[d.index].isSome then ⟨ds, ks, sc, dp, ls, v⟩ else ⟨ds.set d.index (some (d, cur)), ks, sc, dp, ls, v⟩
+    else ⟨(ds ++ Array.replicate (d.index - ds.size) none).push (some (d, cur)), ks, sc, dp, ls, v⟩
 
 /-- `Collected.add`, of a declaration if any. -/
 def Collected.addO (cur : Nat) (c : Collected) : Option LocalDecl → Collected
@@ -76,16 +86,32 @@ whose hidden bounds are `keep`. -/
 def Collected.keep (c : Collected) (s cur : Nat) (keep : List String) : Collected :=
   if keep.isEmpty then c else
   match c with
-  | ⟨ds, ks, sc⟩ =>
-    if s < ks.size then ⟨ds, ks.set! s (some (cur, keep)), sc⟩
-    else ⟨ds, (ks ++ Array.replicate (s - ks.size) none).push (some (cur, keep)), sc⟩
+  | ⟨ds, ks, sc, dp, ls, v⟩ =>
+    if s < ks.size then ⟨ds, ks.set! s (some (cur, keep)), sc, dp, ls, v⟩
+    else ⟨ds, (ks ++ Array.replicate (s - ks.size) none).push (some (cur, keep)), sc, dp, ls, v⟩
 
 /-- `c` with the block or statement expression of the scope `s`. -/
 def Collected.enter (c : Collected) (s : Nat) : Collected :=
   match c with
-  | ⟨ds, ks, sc⟩ =>
-    if s < sc.size then ⟨ds, ks, sc.set! s true⟩
-    else ⟨ds, ks, (sc ++ Array.replicate (s - sc.size) false).push true⟩
+  | ⟨ds, ks, sc, dp, ls, v⟩ =>
+    if s < sc.size then ⟨ds, ks, sc.set! s true, dp, ls, v⟩
+    else ⟨ds, ks, (sc ++ Array.replicate (s - sc.size) false).push true, dp, ls, v⟩
+
+/-- `c` with the variable length arrays in scope back to `depth`: at the
+end of a body. -/
+def Collected.leave (c : Collected) (depth : Nat) : Collected :=
+  match c with
+  | ⟨ds, ks, sc, _, ls, v⟩ => ⟨ds, ks, sc, depth, ls, v⟩
+
+/-- `c` with one more variable length array in scope. -/
+def Collected.alloc (c : Collected) : Collected :=
+  match c with
+  | ⟨ds, ks, sc, dp, ls, _⟩ => ⟨ds, ks, sc, dp + 1, ls, true⟩
+
+/-- `c` with the label `n` at the current point. -/
+def Collected.label (c : Collected) (n : String) : Collected :=
+  match c with
+  | ⟨ds, ks, sc, dp, ls, v⟩ => ⟨ds, ks, sc, dp, ls.insert n dp, v⟩
 
 mutual
 
@@ -125,11 +151,12 @@ def ExprNode.collect (cur : Nat) (ty : Ast.CType) (c : Collected) : ExprNode →
   | .compoundLit _ init d => Init.collect cur (c.addO cur d) init
   | .vmTypeName pre x => Expr.collect cur (pre.attach.foldl (fun c ⟨s, _⟩ => Stmt.collect cur c s) c) x
   | .stmtExpr s body v =>
+    let depth := c.depth
     let c := body.attach.foldl (fun c ⟨x, _⟩ => Stmt.collect s c x) (c.enter s)
     let c := match v with
       | some v => Expr.collect s c v
       | none => c
-    c.keep s cur (typeBounds ty)
+    (c.leave depth).keep s cur (typeBounds ty)
 termination_by n => sizeOf n
 
 def AtomicLowering.collect (cur : Nat) (c : Collected) : AtomicLowering → Collected
@@ -187,12 +214,15 @@ termination_by e => sizeOf e
 
 /-- `c` with the declarations in `s`, which is in the scope `cur`. -/
 def Stmt.collect (cur : Nat) (c : Collected) : Stmt → Collected
-  | .expr e | .computedGoto e | .vlaAlloc _ e _ => Expr.collect cur c e
+  | .expr e | .computedGoto e => Expr.collect cur c e
+  | .vlaAlloc _ e _ => (Expr.collect cur c e).alloc
   | .typeofOperand _ v => Expr.collect cur c v
   | .declare d => c.add cur d
   | .init _ steps => steps.attach.foldl (fun c ⟨x, _⟩ => InitStep.collect cur c x) c
   | .initObject _ _ init => Init.collect cur c init
-  | .block s body => body.attach.foldl (fun c ⟨x, _⟩ => Stmt.collect s c x) (c.enter s)
+  | .block s body =>
+    let depth := c.depth
+    (body.attach.foldl (fun c ⟨x, _⟩ => Stmt.collect s c x) (c.enter s)).leave depth
   | .seq body => body.attach.foldl (fun c ⟨x, _⟩ => Stmt.collect cur c x) c
   | .ite e a b => Stmt.collect cur (Stmt.collect cur (Expr.collect cur c e) a) b
   | .while e s | .switch e s => Stmt.collect cur (Expr.collect cur c e) s
@@ -205,14 +235,15 @@ def Stmt.collect (cur : Nat) (c : Collected) : Stmt → Collected
       | some e => Expr.collect cur c e
       | none => c
     Stmt.collect cur c s
-  | .case _ _ s | .default s | .label _ s | .vlaExit _ s => Stmt.collect cur c s
+  | .case _ _ s | .default s => Stmt.collect cur c s
+  | .label n s => Stmt.collect cur (c.label n) s
   | .ret e =>
     match e with
     | some e => Expr.collect cur c e
     | none => c
   | .vlaBound _ e d => Expr.collect cur (c.addO cur d) e
-  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .typedef .. | .pragma _
-  | .vlaObject .. => c
+  | .goto _ | .break | .continue | .null | .vmStatic .. | .typedef .. | .pragma _ => c
+  | .vlaObject .. => c.alloc
   | .asm _ outs ins =>
     ins.attach.foldl (fun c ⟨x, _⟩ => Expr.collect cur c x) (outs.attach.foldl (fun c ⟨x, _⟩ => Expr.collect cur c x) c)
 termination_by s => sizeOf s

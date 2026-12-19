@@ -825,6 +825,24 @@ requirement `hardwarefloat`).
   and changes of meaning, is now made in place in version 1, and is
   listed here with the commit it starts at. Regenerate JSON documents
   with the commit you pin (docs/AST.md, *Versioning*).
+- **Lowering frees variable length arrays and marks variably modified
+  declarations** (milestone 18; in place in typed source tree version 1,
+  from the commit that makes it; docs/AST.md, *The typed source tree*,
+  *Lowering*). The typed source tree no longer has the statements
+  `vlaFree`, `vlaExit` and `vmDecl` (in `--emit=typed-json`, the kinds
+  `vlaFree`, `vlaExit` and `vmDecl`, which the typed decoder now
+  rejects): lowering ends each body that allocates variable length arrays
+  with their `vlaFree`, wraps each `goto`, `break`, `continue` and
+  `return` that leaves their scope in its `vlaExit`, and makes a `vmDecl`
+  of the `declare` of each declared automatic object of variably
+  modified type that is not a variable length array. The AST and its
+  JSON are unchanged. One diagnostic change: a `goto` that leaves the
+  scope of variable length arrays is now checked for jumping past an
+  initialisation (`stmt.jump-past-init`), and the warnings of the `goto`s
+  after it in the function are at their own positions (before, typing
+  checked the tree after it had wrapped such a `goto` in its `vlaExit`,
+  so that it skipped it, and the later `goto`s took the positions of the
+  ones before them; `tests/cli/jumps_vla.c`).
 - **Typing gives the declarations their scopes and provenance** (#305,
   decision 71b; in place in version 1, from the commit that makes it;
   docs/AST.md, *The typed source tree*). `DeclLoc.scopeStart`,

@@ -5008,22 +5008,6 @@
           "type": "object",
           "properties": {
             "kind": {
-              "const": "vmDecl"
-            },
-            "name": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "name"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
               "const": "vmStatic"
             },
             "symbol": {
@@ -5060,48 +5044,6 @@
           ],
           "additionalProperties": false,
           "description": "Stmt.typedef: a typedef declaration at block scope, which lowering removes."
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "const": "vlaFree"
-            },
-            "names": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            }
-          },
-          "required": [
-            "kind",
-            "names"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "const": "vlaExit"
-            },
-            "names": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            },
-            "jump": {
-              "$ref": "#/$defs/stmt"
-            }
-          },
-          "required": [
-            "kind",
-            "names",
-            "jump"
-          ],
-          "additionalProperties": false
         },
         {
           "type": "object",

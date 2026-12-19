@@ -240,7 +240,6 @@ partial def stmt (f : Renaming) : TypedSource.Stmt → TypedSource.Stmt
   | .vlaBound b e d => .vlaBound b (expr f e) d
   | .typeofOperand o v => .typeofOperand (expr f o) (expr f v)
   | .vlaAlloc n e al => .vlaAlloc n (expr f e) al
-  | .vlaExit ns j => .vlaExit ns (stmt f j)
   | .vmStatic x t => .vmStatic (f.sym x) t
   | .asm a outs ins => .asm a (outs.map (expr f)) (ins.map (expr f))
   | s => s

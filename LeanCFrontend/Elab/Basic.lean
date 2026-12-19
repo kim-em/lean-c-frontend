@@ -230,24 +230,18 @@ structure FnCtx where
   /-- The variably modified declarations whose scope the current point is
   in, innermost first: the hidden bounds (`false`) and the variable length
   array objects (`true`), as `docs/AST.md` (*Variably modified types*)
-  defines the scope of each. -/
+  defines the scope of each, for the jump rules (C11 6.8.6.1p1, 6.8.4.2p2;
+  lowering frees the arrays a jump leaves). -/
   vmLive : List (String × Bool) := []
   /-- The block-scope static objects of variably modified type, by global
   index: their declared types. The global's own type has the variable
   length arrays incomplete (`staticVMType?`); a reference to the object is
   to its declared type, `*(T *)&g`. -/
   staticViews : Std.HashMap Nat QualType := {}
-  /-- `vmLive` at each enclosing loop and `switch`, innermost first: where
-  `break` (and, for loops, `continue`) jumps to. -/
-  breakLives : List (List (String × Bool)) := []
-  continueLives : List (List (String × Bool)) := []
   /-- `vmLive` at each label, and at each `goto` (in the order of
   `gotos`). -/
   labelLives : Std.HashMap String (List (String × Bool)) := {}
   gotoLives : Array (List (String × Bool)) := #[]
-  /-- Whether some `goto` leaves the scope of a variable length array, so
-  that the body's `goto`s get their frees (`Elab/VLA.lean`). -/
-  gotoFrees : Bool := false
   /-- The function's index among the translation unit's functions: its
   symbol is `linkKey true index` until the symbols are settled, for the
   label addresses (`&&label`) it takes. -/

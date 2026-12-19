@@ -184,9 +184,6 @@ partial def stmt (m : IdMap) : Stmt → Stmt
   | .typeofOperand o v => .typeofOperand (m.expr o) (m.expr v)
   | .vlaAlloc n e al => .vlaAlloc n (m.expr e) al
   | .vlaObject n t sz al loc => .vlaObject n (m.qt t) sz al loc
-  | .vlaFree ns => .vlaFree ns
-  | .vlaExit ns j => .vlaExit ns (m.stmt j)
-  | .vmDecl n => .vmDecl n
   | .vmStatic s t => .vmStatic s (m.qt t)
   | .typedef n t => .typedef n (m.qt t)
   | .asm a outs ins => .asm a (outs.map m.expr) (ins.map m.expr)

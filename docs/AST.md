@@ -4989,9 +4989,10 @@ constructors, with the same fields and meaning, and in addition:
   objects typing does not keep (a generic selection's other
   associations), is the source-only storage's (below), and its `index`
   means nothing. The statement `seq (body)` is statements in sequence
-  where one is written, in the enclosing scope (a `return` that frees
-  variable length arrays, a `#pragma` before a statement), which lowering
-  makes a block without objects;
+  where one is written, in the enclosing scope (`e; return;` for a
+  `return` of a `void` expression in a function returning `void`, a
+  `#pragma` before a statement), which lowering makes a block without
+  objects;
 - `compoundLit (name init decl)` and the statement `initObject (name type
   init)`: a compound literal, and the declaration of an automatic object
   with an initialiser, with the initialiser as written (`Init`), from
@@ -5042,7 +5043,13 @@ constructors, with the same fields and meaning, and in addition:
   fresh-name counter), and each is declared by its `vlaBound` statement
   (`decl`; `none` for a bound of a type name in a parameter's
   declarator, which a `declare` statement at the start of the body
-  declares).
+  declares). The tree has no `vlaFree`, `vlaExit` or `vmDecl` statement:
+  lowering makes them (*Lowering*). A block-scope `static` object of
+  variably modified type is declared by its `vmStatic` statement, as in
+  the AST: its global, with the type lowered, is typing's (its layout
+  and its static initialiser are typed against it), and so is the
+  reference to it as declared, `*(T *)&g`, which is what its name
+  denotes in the function.
 
 `Program.globalInits` and `sharedGlobalInits`, aligned with `globals` and
 `sharedGlobals`, keep each object's static initialiser typed, as written
@@ -5217,6 +5224,32 @@ operands it drops (a `sizeof`'s operand, a generic selection's
 controlling expression and other associations, the written operands of
 an atomic compound assignment, which its operation holds). A `declare`
 statement is removed, and a `seq` becomes a block without objects.
+
+Lowering makes the statements that end the lifetimes of variable length
+arrays and that mark the declarations of variably modified objects
+(*Variably modified types*), from the scopes of the tree: the statements
+of a body (a block's or a statement expression's) are lowered in turn,
+each in the scope the statements before it leave (`LowerCtx.after`: a
+`vlaObject` puts its array in scope), and
+
+- a body that allocates variable length arrays ends with the `vlaFree`
+  of them, innermost first (`LowerCtx.freeing`): a statement
+  expression's after its statements (typing has stored a value computed
+  in that scope in its temporary, `__stmt_expr_value`, before it), and
+  the function body's after the `return 0` that ends `main`;
+- a `goto`, `break`, `continue` or `return` that leaves the scope of
+  variable length arrays is wrapped in the `vlaExit` that frees them,
+  innermost first (`LowerCtx.exit`): those in scope where it is but not
+  where it jumps to, the label (whose number of arrays in scope the
+  traversal of the declarations records, `Collected.labels`), the end of
+  the innermost loop or `switch`, or out of the function. Typing has
+  refused every jump into the scope of a variably modified declaration,
+  so that the arrays in scope at the target are the outermost ones at
+  the jump;
+- the `declare` of an automatic object that a declaration declares (its
+  `source` name is the identifier's) of variably modified type, other
+  than a variable length array, becomes `vmDecl` (`declareAst`), where
+  its scope begins; every other `declare` is removed.
 
 Two traversals read the tree (`TypedSource/Traverse.lean`): the
 *evaluation traversal*, `foldE`, `foldI` and `foldS`, visits what

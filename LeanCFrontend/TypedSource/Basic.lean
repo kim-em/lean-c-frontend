@@ -425,9 +425,9 @@ inductive Stmt where
   tree holds more than once has its number at each copy. -/
   | block (scope : Nat) (body : Array Stmt)
   /-- Statements in sequence where one statement is written, in the
-  enclosing scope (the statements of a `return` that frees variable length
-  arrays, a `#pragma` before a statement): lowering gives a block without
-  objects. -/
+  enclosing scope (`e; return;` for a `return` of a `void` expression `e`
+  in a function returning `void`, a `#pragma` before a statement):
+  lowering gives a block without objects. -/
   | seq (body : Array Stmt)
   /-- The declaration of an automatic object (`LocalDecl`) that no node
   holds: an object declared by a declaration, a variable length array
@@ -462,6 +462,8 @@ inductive Stmt where
   in: the operand as written (typed, without lvalue conversion or decay),
   and `value`, `(void) operand`, the expression lowering evaluates. -/
   | typeofOperand (operand value : Expr)
+  /-- As `Ast.Stmt.vlaAlloc` (only in a block typing reads back from the
+  AST, `Stmt.ofAst`: typing gives `vlaObject`). -/
   | vlaAlloc (name : String) (size : Expr) (align : Nat)
   /-- The declaration of the variable length array object `name` of type
   `type` (C11 6.7.6.2p4), allocated with the alignment `align` when it is
@@ -470,9 +472,10 @@ inductive Stmt where
   *Variably modified types*), its innermost element that is not a variable
   length array having the size `elemSize`. -/
   | vlaObject (name : String) (type : QualType) (elemSize align : Nat) (loc : SrcPos)
-  | vlaFree (names : Array String)
-  | vlaExit (names : Array String) (jump : Stmt)
-  | vmDecl (name : String)
+  /-- As `Ast.Stmt.vmStatic`: the declaration of a block-scope `static`
+  object of variably modified type, whose global (`symbol`, of linkage
+  none) typing made with the type lowered (`docs/AST.md`, *Variably
+  modified types*), with the type `type` as declared. -/
   | vmStatic (symbol : String) (type : QualType)
   /-- A typedef declaration at block scope, of the name `name` for the type
   `type` (C11 6.7.8): after the statements setting its bounds, if it is

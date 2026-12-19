@@ -6,7 +6,8 @@
 typed source tree*, says (the format name, a `span` member on every
 expression, the `paren`, `sizeofExpr` and `vlaSizeofExpr` nodes, the
 initialisers as written (`init`, in `compoundLit` and `initObject`), the
-variably modified declarators as written (`vmTypeName`, `vlaObject`), the
+variably modified declarators as written (`vmTypeName`, `vlaObject`, and
+no `vlaFree`, `vlaExit` and `vmDecl` statements, which lowering makes), the
 evaluated `typeof` operands (`typeofOperand`), the generic selections
 (`generic`), builtin calls (`builtinCall`), `__builtin_offsetof` and
 `__builtin_types_compatible_p` (`offsetof`, `typesCompatible`), the compound assignments of atomic
@@ -342,6 +343,9 @@ def derive(ast):
                                               "array object, whose vlaAlloc and size lowering makes; "
                                               "elemSize is the size of its innermost element that "
                                               "is not a variable length array.")))
+    # Lowering makes the frees of variable length arrays and the vmDecl
+    # statements (docs/AST.md, The typed source tree, Lowering).
+    stmts[:] = [a for a in stmts if a["properties"]["kind"]["const"] not in ("vlaFree", "vlaExit", "vmDecl")]
     init_at = next(i for i, a in enumerate(stmts) if a["properties"]["kind"]["const"] == "init")
     init_object = obj("initObject", name={"type": "string"}, type={"$ref": "#/$defs/typeRef"}, init=ini)
     stmts.insert(init_at + 1, dict(init_object,

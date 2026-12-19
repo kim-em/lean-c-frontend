@@ -313,9 +313,6 @@ partial def wStmt : Stmt → EncM Unit
   | .vlaObject n t sz al l => do
     kindObj "vlaObject"; key "name"; wStr n; key "type"; typeRef t; key "elemSize"; wNat sz
     key "align"; wNat al; key "loc"; wPos l; close
-  | .vlaFree ns => do kindObj "vlaFree"; key "names"; wStrs ns; close
-  | .vlaExit ns j => do kindObj "vlaExit"; key "names"; wStrs ns; key "jump"; wStmt j; close
-  | .vmDecl n => do kindObj "vmDecl"; key "name"; wStr n; close
   | .vmStatic n t => do kindObj "vmStatic"; key "symbol"; wStr n; key "type"; typeRef t; close
   | .typedef n t => do kindObj "typedef"; key "name"; wStr n; key "type"; typeRef t; close
   | .asm a outs ins => do
@@ -921,12 +918,6 @@ partial def decStmt (j : Json) : DecM Stmt := do
     let fs ← fields j w #["kind", "name", "type", "elemSize", "align", "loc"]
     return .vlaObject (← fld fs "name" decStr) (← fld fs "type" decTypeRef) (← fld fs "elemSize" decNat)
       (← fld fs "align" decNat) (← fld fs "loc" decPos)
-  | "vlaFree" =>
-    let fs ← fields j w #["kind", "names"]; return .vlaFree (← fld fs "names" (decArrayOf decStr))
-  | "vlaExit" =>
-    let fs ← fields j w #["kind", "names", "jump"]
-    return .vlaExit (← fld fs "names" (decArrayOf decStr)) (← s fs "jump")
-  | "vmDecl" => let fs ← fields j w #["kind", "name"]; return .vmDecl (← fld fs "name" decStr)
   | "vmStatic" =>
     let fs ← fields j w #["kind", "symbol", "type"]
     return .vmStatic (← fld fs "symbol" decStr) (← fld fs "type" decTypeRef)
