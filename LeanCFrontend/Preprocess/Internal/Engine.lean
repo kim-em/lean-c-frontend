@@ -686,16 +686,6 @@ def realKey (path : String) : PPM ω String := do
   modify fun st => { st with cold.realPaths := st.realPaths.insert path k }
   return k
 
-/-- `dir/name`, as GCC spells it. -/
-def joinPath (dir name : String) : String :=
-  if dir.isEmpty then name else if dir.endsWith "/" then dir ++ name else dir ++ "/" ++ name
-
-/-- The directory part of a path, with its final `/` (empty for none). -/
-def dirOf (path : String) : String :=
-  match path.revFind? (· == '/') with
-  | some p => path.extract path.startPos (p.next?.getD p)
-  | none => ""
-
 /-- The paths `name` is looked for at, in order (`FileQuery.find`): itself
 when absolute; otherwise first in `dir` (with whether a file there is a
 system header), then in the search list `dirs` from `start`. Each with

@@ -8,6 +8,7 @@ import LeanCFrontend.Target
 import LeanCFrontend.Asm
 import LeanCFrontend.Diagnostic
 import LeanCFrontend.Profile
+import LeanCFrontend.MacroOption
 import LeanCFrontend.Options
 import LeanCFrontend.Preprocess.Predefined
 import LeanCFrontend.Preprocess.Headers
@@ -16,6 +17,7 @@ import LeanCFrontend.Preprocess.Internal
 import LeanCFrontend.Frontend
 import LeanCFrontend.Env
 import LeanCFrontend.Elaborate
+import LeanCFrontend.Pinned.Types
 import LeanCFrontend.Pinned
 import LeanCFrontend.Util.Sha256
 import LeanCFrontend.Emit.C
