@@ -904,12 +904,27 @@ SHAPES = [
     # The JSON encoder takes seconds on these when it walks each type
     # again; the elaborator and the checker took time quadratic in n (each
     # use of a typedef walked its chain: 4 to 5.5 times as long per
-    # doubling from 4000 to 8000, and 8 to 31 s at 32000, issue #88). At
-    # 32000 and 64000, as `declarations`: below that, the elaborator's and
-    # the checker's times grow by up to 3.7 per doubling on a loaded
-    # development host for exactly twice the instructions and cache misses
-    # (the step of the program outgrowing the caches; other shapes there
-    # too).
+    # doubling from 4000 to 8000, and 8 to 31 s at 32000, issue #88). Below
+    # 32000, the elaborator's and the checker's times grow by up to 3.7 per
+    # doubling on a loaded development host for exactly twice the
+    # instructions and cache misses (the step of the program outgrowing the
+    # caches; other shapes there too).
+    # typedef-pointers from 128000: since the checker's memos are walked
+    # without closures (issue #309) its check is in that step up to 128000.
+    # On a loaded AMD EPYC 9R14 host it grows by 2.48 to 2.81 per doubling
+    # from 32000 to 64000 (100 and 260 ms) and by 2.41 from 64000 to 128000
+    # (single rounds up to 2.91), for exactly twice the user-space
+    # instructions (5.47 to 88.0 billion for the whole run from 32000 to
+    # 512000) and cache misses growing by 2.04 to 2.11 per doubling. A
+    # knee in the caches is not what the scaling check is for, and with
+    # 64000 in the window (64000, 128000 and 256000: 2.31 to 2.45 per
+    # doubling) the shape passed by a margin of 0.05 to 0.19. From 128000
+    # to 256000 its check takes 680 to 740 and 1520 to 1680 ms (2.17 to
+    # 2.28 per doubling over three measurements) and its elaboration 1390
+    # to 1530 and 3270 to 3350 ms (2.16 to 2.26). 1.0 GB and 7.9 s per run
+    # at 256000 on the 9R14 (1.4 GB and 9.5 s with --emit=json). Only the
+    # 9R14's baseline is recorded at these sizes; the CI runners' come from
+    # the next perf-baselines dispatch.
     # deep-typedef has three sizes, as its checker phase is under MIN_MS at
     # 32000 on a fast machine (COVERED), and starts at 128000: below that its
     # elaboration grows by more than 2.5 per doubling on AMD EPYC CI runners
@@ -918,7 +933,7 @@ SHAPES = [
     # to 11.2 billion from 32000 to 512000) and cache misses growing by 2.2
     # to 2.5 per doubling: the step of the program outgrowing the caches
     # (32 MB of level 3 per core complex). At 512000 it takes 1.4 GB.
-    ("typedef-pointers", gen_typedef_pointers, [32000, 64000]),
+    ("typedef-pointers", gen_typedef_pointers, [128000, 256000]),
     ("deep-typedef", gen_deep_typedef, [128000, 256000, 512000]),
     # JSON only (the summary spells each type in full, quadratic output).
     # Their encodings take 180, 445 and 990 ms (reversed-typedef-pointers)

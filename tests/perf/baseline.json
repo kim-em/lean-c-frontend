@@ -543,15 +543,15 @@
       "serialise": 1.7516771563723965
     },
     "typedef-pointers": {
-      "check": 3.9423040410113606,
-      "elaborate": 5.36058194360938,
-      "lex": 1.2315162965295399,
-      "parse": 1.7863392888815315,
-      "preprocess": 1.9030358035896198,
-      "serialise": 0.21989019334831178
+      "check": 12.56984637904123,
+      "elaborate": 25.02709464455082,
+      "lex": 5.211130326612964,
+      "parse": 7.7615327742137845,
+      "preprocess": 6.532820582836512,
+      "serialise": 0.9279617030492676
     },
     "typedef-pointers [json]": {
-      "serialise": 3.559724924990115
+      "serialise": 14.665423954216381
     },
     "typedef-shadowing": {
       "check": 0.9723277746057373,
@@ -1091,17 +1091,6 @@
       "typedef-exprs [json]": {
         "serialise": 1.6410755372790915
       },
-      "typedef-pointers": {
-        "check": 3.4690646860162873,
-        "elaborate": 4.687572159760938,
-        "lex": 1.2315162965295399,
-        "parse": 1.7168867732315842,
-        "preprocess": 1.9030358035896198,
-        "serialise": 0.17709780387362858
-      },
-      "typedef-pointers [json]": {
-        "serialise": 2.9666778585139335
-      },
       "typedef-shadowing": {
         "check": 0.90828611898017,
         "elaborate": 2.2226859987779366,
@@ -1250,6 +1239,17 @@
       },
       "stmt-expr-vla-chain [json]": {
         "serialise": 1.3605139429848634
+      },
+      "typedef-pointers": {
+        "check": 12.56984637904123,
+        "elaborate": 25.02709464455082,
+        "lex": 5.211130326612964,
+        "parse": 7.7615327742137845,
+        "preprocess": 6.532820582836512,
+        "serialise": 0.9279617030492676
+      },
+      "typedef-pointers [json]": {
+        "serialise": 14.665423954216381
       },
       "typeof-derefs [json]": {
         "serialise": 8.452563615007836
@@ -1762,17 +1762,6 @@
       },
       "typedef-exprs [json]": {
         "serialise": 1.6472033428988573
-      },
-      "typedef-pointers": {
-        "check": 3.7750047211537505,
-        "elaborate": 5.054795201319934,
-        "lex": 1.1751697130532446,
-        "parse": 1.5371182077506436,
-        "preprocess": 1.635914562026021,
-        "serialise": 0.18246513800677858
-      },
-      "typedef-pointers [json]": {
-        "serialise": 3.3796387227330893
       },
       "typedef-shadowing": {
         "check": 0.9723277746057373,
@@ -2311,17 +2300,6 @@
       "typedef-exprs [json]": {
         "serialise": 1.7516771563723965
       },
-      "typedef-pointers": {
-        "check": 3.9423040410113606,
-        "elaborate": 5.36058194360938,
-        "lex": 1.2170026264991616,
-        "parse": 1.7860827189013007,
-        "preprocess": 1.7138856365304895,
-        "serialise": 0.21989019334831178
-      },
-      "typedef-pointers [json]": {
-        "serialise": 3.559724924990115
-      },
       "typedef-shadowing": {
         "check": 0.9338227804461439,
         "elaborate": 2.1095912146990146,
@@ -2779,17 +2757,6 @@
       "typedef-exprs [json]": {
         "serialise": 1.4723900035824375
       },
-      "typedef-pointers": {
-        "check": 2.831360631895094,
-        "elaborate": 4.375713897198803,
-        "lex": 1.0764387319530335,
-        "parse": 1.7863392888815315,
-        "preprocess": 1.8776176230622792,
-        "serialise": 0.12562225822090314
-      },
-      "typedef-pointers [json]": {
-        "serialise": 2.7560844859011473
-      },
       "typedef-shadowing": {
         "check": 0.5363590963963549,
         "elaborate": 1.7466523904989673,
@@ -3188,17 +3155,6 @@
       },
       "typedef-exprs [json]": {
         "serialise": 1.4263029906627465
-      },
-      "typedef-pointers": {
-        "check": 2.908342418621774,
-        "elaborate": 4.594638027949651,
-        "lex": 1.0132598014923473,
-        "parse": 1.6347501663669701,
-        "preprocess": 1.6149418777521345,
-        "serialise": 0.12369915188242457
-      },
-      "typedef-pointers [json]": {
-        "serialise": 2.9635694999269937
       },
       "typedef-shadowing": {
         "check": 0.7124341715864078,
@@ -3736,17 +3692,6 @@
       },
       "typedef-exprs [json]": {
         "serialise": 1.40379494279083
-      },
-      "typedef-pointers": {
-        "check": 2.157957205225677,
-        "elaborate": 3.6369288325558657,
-        "lex": 1.0948498984858113,
-        "parse": 1.3689080000310472,
-        "preprocess": 1.577855958340437,
-        "serialise": 0.11686083966562401
-      },
-      "typedef-pointers [json]": {
-        "serialise": 2.622166726475133
       },
       "typedef-shadowing": {
         "check": 0.7264957264957264,
