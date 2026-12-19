@@ -835,11 +835,12 @@ requirement `hardwarefloat`).
   that found each identifier's token again by its offset
   (`annotateScopes`, `annotateScopesTyped`, `annotateProvenance` and
   `annotateProvenanceTyped`, which are gone); `lower` copies them. The
-  AST and its JSON are unchanged, byte for byte, but in one construct the
-  passes missed: a declaration in a statement expression in an old-style
-  definition's parameter declarations (`int f(a) int a[({ static int s;
-  1; })]; { ... }`), whose `scopeStart` and `scopeEnd` were none, now has
-  them (its declarator's last token, and the statement expression's
+  AST and its JSON are unchanged, byte for byte, but for a bug fix in one
+  construct the passes missed: a declaration in a statement expression in
+  an old-style definition's parameter declarations (`int f(a) int a[({
+  static int s; 1; })]; { ... }`) wrongly had no `scopeStart` and
+  `scopeEnd`, because the passes never read those declarations; it now
+  has them (its declarator's last token, and the statement expression's
   `}`). The typed source tree's `sourceOnly` declarations, which the
   passes did not visit, now have them too (in `--emit=typed-json`).
   `Elab.typeFull`, `typeTranslationUnit`, `elaborateFull` and `elaborate`

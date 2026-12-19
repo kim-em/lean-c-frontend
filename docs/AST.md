@@ -859,9 +859,9 @@ Each `GlobalVar` records:
   neither: no declarator declares it, its binding is at file scope (as in
   GCC: later calls anywhere resolve to it), and its scope begins at the
   call. Typing gives both as it declares each declaration (*The typed
-  source tree*); they are none, as `provenance` is, only in a program
-  elaborated from a syntax tree without its tokens (`Elab.elaborate`
-  without a `DeclSource`).
+  source tree*); they are none only in a program elaborated from a
+  syntax tree without its tokens (`Elab.elaborate` without a
+  `DeclSource`; *The typed source tree* lists what each caller gives).
   The object's `loc` is among them, and so is `outputLoc`,
   except for the one position that is not a declaration of the object: a
   thread-local object (or one with a `section`) first declared at block
@@ -884,7 +884,9 @@ points (`elaborate`, `elaborateBytes`, `elaborateFile`, `include_c`, and
 `lean-cfront --emit=json`) have typing set from the preprocessor's record
 of the identifier's token as it declares it (*The typed source tree*); it
 is none only in a program elaborated from a syntax tree without its
-tokens (`Elab.elaborate` without a `DeclSource`). It describes the identifier's
+tokens or without the provenance (`Elab.elaborate` without a
+`DeclSource`, or with one whose `provenance?` is none), and in the
+outputs of `lean-cfront` that do not show it. It describes the identifier's
 *expansion site*: the identifier itself, or for one produced by macro
 replacement the outermost invocation that produced it. Its presumed file
 and line are those of `loc`. It records:
@@ -5095,14 +5097,29 @@ expressions' included, or a `for` statement, whose first clause is in
 it; the other selection and iteration statements and their
 sub-statements hold a declaration only inside one of these); and
 `provenance`, from the preprocessor's record of the identifier's token
-(*Declaration provenance*). An implicit declaration of a function has no
-scope, and its provenance is that of the call's identifier. Typing reads
-the tokens the syntax tree was parsed from, and the preprocessor's
-record, from `Elab.DeclSource` (`Frontend.declSource`: every entry point
-gives them; `lean-cfront` gives the provenance only to the outputs that
-show it, `--emit=json`, `--emit=typed-json` and their round trips); a
-tree typed without them (`Elab.typeFull` and `Elab.elaborate` with the
-default `DeclSource`) has none of the three. `lower` copies the
+(*Declaration provenance*). An implicit declaration of a function (with
+`-fpermissive`) has neither position, though its identifier is bound at
+file scope from the call on (*Objects*); its provenance is that of the
+call's identifier. Typing reads the tokens the syntax tree was parsed
+from, and the preprocessor's record, from `Elab.DeclSource`, which
+`Frontend.declSource` makes; its `provenance?` decides the provenance
+alone, so the scopes need only the tokens. Which callers give what:
+
+- every entry point of the library (`elaborate`, `elaborateBytes`,
+  `typeSource`, `typeSourceBytes`, their `IO` and `With` forms,
+  `typePreprocessed`, `elaborateFile` and `typeFile`) and `include_c`
+  give both, so their declarations have scopes and provenance;
+- `lean-cfront` on one file gives the tokens for every output, and the
+  provenance only for the outputs that show it: `--emit=json`,
+  `--emit=typed-json` and their round trips (the others, which do not
+  print it, are spared the hashing); `--run` on several files elaborates
+  each with `elaborateFile`, so with both;
+- a caller of `Elab.typeFull`, `typeTranslationUnit`, `elaborateFull` or
+  `elaborate` gives what it passes: by default nothing, so neither scopes
+  nor provenance; `declSource toks origins (provenance := false)`, the
+  scopes without provenance.
+
+`lower` copies the
 declarations as they are, so the AST's are the tree's, and no pass after
 typing reads the tokens or the syntax tree again. The JSON encoding
 writes them as the AST's does (*JSON*, `declLoc`).
