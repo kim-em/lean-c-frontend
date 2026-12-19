@@ -1258,6 +1258,9 @@ theorem BlockLocalsOK.eraseEnums {locals : Array String} (h : BlockLocalsOK Γ l
   simpa using h5
 
 @[simp] theorem GlobalVar.eraseEnums_symbol (g : GlobalVar) : (g.eraseEnums es).symbol = g.symbol := rfl
+@[simp] theorem GlobalVar.eraseEnums_type (g : GlobalVar) : (g.eraseEnums es).type = g.type.eraseEnums es := rfl
+@[simp] theorem FunctionDecl.eraseEnums_type (f : FunctionDecl) :
+    (f.eraseEnums es).type = f.type.eraseEnums es := rfl
 @[simp] theorem GlobalVar.eraseEnums_threadLocal (g : GlobalVar) :
     (g.eraseEnums es).threadLocal = g.threadLocal := rfl
 
