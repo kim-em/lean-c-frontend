@@ -1470,10 +1470,13 @@ partial def compoundAssignment (pos : SrcPos) (bop : Syntax.BinaryOp) (lhs rhs :
 constant, so it points into `t` or one past an array of it, 6.5.6p8): from
 0 to the number of elements, which only the last designator may reach (one
 past the end; a further designator would apply `*`, or `.`, to it). The
-subscripts of a flexible array member, and of a zero-length array that is
-the last member of the structure (GNU's flexible array of old), have no upper
-bound: `offsetof(struct F, fl[n])` is the size of an object with `n`
-elements. The offset must fit in `size_t`. GCC accepts every subscript
+subscripts of a flexible array member, and of a zero-length array that
+ends the type (GNU's flexible array of old: the last member of each
+structure on the way, or any alternative of a union), have no upper bound:
+`offsetof(struct F, fl[n])` is the byte offset just after `n` elements
+(which, with tail padding, can be less than `sizeof(struct F)`, so it is
+not the size of the object). The offset must fit in `size_t`, after every
+designator. GCC accepts every subscript
 (GCC 14 as a black box); one out of bounds is `expr.offsetof-bounds`. -/
 partial def offsetof (pos : SrcPos) (tn : TypeName) (path : Array Designator) : ElabM AExpr := do
   let (t, _) ← withBounds (elabTypeName (hooks ()) tn)
@@ -1481,8 +1484,9 @@ partial def offsetof (pos : SrcPos) (tn : TypeName) (path : Array Designator) : 
   let mut off : Nat := 0
   let mut ds : Array TypedSource.OffsetofDesignator := #[]
   let mut xs : Array AExpr := #[]
-  -- Whether `cur` ends the object: the type itself, or a last member of
-  -- a structure, through members that end the object too.
+  -- Whether `cur` ends the object: the type itself, or the last member of
+  -- a structure or any alternative of a union, through members that end
+  -- the object too.
   let mut last := true
   for h : k in [0:path.size] do
     match path[k] with
@@ -1497,7 +1501,9 @@ partial def offsetof (pos : SrcPos) (tn : TypeName) (path : Array Designator) : 
         if m.bitField.isSome then fail l.pos "expr.offsetof-bitfield" "offsetof of a bit-field"
         off := off + m.offset
         cur := m.type
-        last := last && !c.isUnion && i + 1 == c.members.size
+        last := last && (c.isUnion || i + 1 == c.members.size)
+      if !fitsIn (← target) (← target).sizeT off then
+        fail l.pos "expr.offsetof-bounds" s!"offsetof member '{name}' gives an offset that does not fit in size_t"
       ds := ds.push (.member name p.toArray)
     | .index l e =>
       let .array el len := cur.ty | fail l.pos "expr.offsetof" "offsetof index into a non-array type"

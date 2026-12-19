@@ -4890,8 +4890,9 @@ constructors, with the same fields and meaning, and in addition:
   `&(t.designators)`, with `static type t;`, is an address constant): from
   0 to the element count, which only the last designator may reach (one
   past the end), with no upper bound for a flexible array member or a
-  zero-length array that ends the type (GNU's flexible array); the offset
-  fits in `size_t`. GCC folds any index; the frontend rejects one out of
+  zero-length array that ends the type (GNU's flexible array: the last
+  member of each structure on the way, or any alternative of a union); the
+  offset fits in `size_t` after every designator. GCC folds any index; the frontend rejects one out of
   bounds (`expr.offsetof-bounds`, #336);
 - `typesCompatible (a b aBounds bBounds value)`:
   `__builtin_types_compatible_p` as written: its two types, the hidden
