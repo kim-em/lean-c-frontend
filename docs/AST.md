@@ -4763,7 +4763,9 @@ which gives the elaborated AST this document describes. `typeSource`,
 `typeSourceBytes`, `typePreprocessed` and the IO forms
 (`docs/INTERFACE.md`) return the tree; `lean-cfront --emit=typed-json`
 prints it. The elaborated AST, its JSON and every other output are the
-same as before the split, byte for byte.
+same as before the split, byte for byte, but for decision 56's deliberate
+change: no `__initv` temporaries, each initialiser value at its own step,
+and the later temporaries and objects numbered without them.
 
 ### Shape
 
@@ -5095,8 +5097,17 @@ replaces the operands it never reads by placeholders (so a constant does
 not cost the lowering of every subexpression again).
 `lower` reports no diagnostic about the program: every error and warning
 comes from typing, and `LowerError` (`internal.lower`, a frontend bug) is
-reserved for a tree that typing did not make. In this commit lowering
-never fails.
+reserved for a tree that typing did not make. Lowering fails only on
+such a tree, in the static initialisers: an object of the tree that has
+an `init` of its own; or an initialiser (`StaticObjInit.lower`) that
+`StaticInit.check` refuses, not shaped like its object's type (an array's
+ranges out of order or out of bounds, a structure without one
+initialiser per member, a union naming no member, a bit-field given an
+aggregate or a value that is not an integer constant, a scalar whose
+bytes are an address constant without its pointer constant), or that
+gives a flexible array member's count to an object without one. Typing
+never builds such a tree: on the corpus and the real code lowering does
+not fail.
 
 An atomic operation (`AtomicLowering`, in `builtinCall`, `atomicCompound`
 and `atomicOp`) becomes its expansion (`AtomicLowering.toAst`, with the

@@ -1492,7 +1492,21 @@ requirement `hardwarefloat`).
   theorems `elaborate_lower`, `elaborateBytes_lower`,
   `elaboratePreprocessed_lower` and `elaborateOpts_lower` (each
   elaboration's program is `lower` of its typing's tree, with its
-  diagnostics) and the defining equations `elaborate_eq` and the rest.
+  diagnostics), `elaborateBytesWith_lower`, `elaborateBytesIO_lower` and
+  `elaborateIO_lower` (the same of a run of an IO form, with the run of
+  its typing form from the same state, whose tree is the pure
+  `typePreprocessed` of the preprocessor's output), `elaborateFile_lower`,
+  `Elab.elaborate_lower`, `Elab.elaborateFull_lower`,
+  `Elab.lowerOrReport_lower`, `Pinned.checkRun_lower` and
+  `Pinned.checked_lower`, the outcomes of `finishTyped`
+  (`finishTyped_error`, `finishTyped_lowerError`, `finishTyped_checkError`,
+  `finishTyped_checked`, `finishTyped_ok`) and the defining equations
+  `elaborate_eq` and the rest. `lower` reaches no `partial def` or
+  `opaque` of the repository, so a proof can unfold it (the layout and
+  static data functions of `TypedSource/StaticData.lean` and the maps of
+  `Link.fixAtomics` are defined by well-founded recursion on the size of
+  their argument); `tests/LeanCFrontendTests/LowerTotal.lean` checks it
+  when it is compiled.
   `TypedSource.JsonCodec` and `--emit=typed-json` (`--emit=typed-json-roundtrip`)
   write the tree in the format `cfrontend/typed-source`
   (docs/typed-source.schema.json). New diagnostics: `internal.lower` and
