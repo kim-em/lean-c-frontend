@@ -69,8 +69,133 @@ def printfFormatting : List TestCase :=
      (dblT, .float 0x3FF0800000000000 false), (dblT, .float 0x3FF1800000000000 false),
      (dblT, .float 0x7FEFFFFFFFFFFFFF false)]) "0x0.0000000000001p-1022 0x1.0p+0 0x1.2p+0 0x2.0p+1023"]
 
+/-- The program of tests/emitc/progs/typedef_chains.c at depth `n`, without
+its `#include` (the unit tests do not preprocess): a chain of `n`
+typedefs, each a pointer to a function taking and returning the one
+before, so that `T{n}` is about `2^n` nodes as a tree. -/
+def chainProgram (n : Nat) : String :=
+  let r (a b : Nat) : List Nat := (List.range (b + 1 - a)).map (· + a)
+  "int printf(const char *, ...);\ntypedef int T0;\n" ++
+  String.join ((r 1 n).map fun k => s!"typedef T{k - 1} (*T{k})(T{k - 1});\n") ++
+  "static int __lcf_t1 = 1;\nstatic int inc(int x) { return x + __lcf_t1; }\n" ++
+  String.join ((r 2 n).map fun k => s!"static T{k - 1} id{k}(T{k - 1} x) \{ return x; }\n") ++
+  s!"struct S \{ T{n} top; T{n - 1} pair[2]; const T{n - 2} *ptr; };\n" ++
+  s!"static struct S s = \{ id{n}, \{ id{n - 1}, id{n - 1} }, 0 };\n" ++
+  s!"static T4 down(T{n} p, int n) \{\n  typedef int U0;\n" ++
+  String.join ((r 1 n).map fun k => s!"  typedef U{k - 1} (*U{k})(U{k - 1});\n") ++
+  s!"  U{n} u = 0;\n  (void)u;\n  T{n - 1} a[n];\n" ++
+  s!"  for (int k = 0; k < n; k++) a[k] = p(id{n - 1});\n  T{n - 1} (*vla)[n] = &a;\n" ++
+  "  return (T4)(*vla)[n - 1]" ++ String.join (((r 4 (n - 2)).reverse).map fun k => s!"(id{k})") ++
+  ";\n}\nint main(void) {\n" ++ s!"  T{n} p{n} = s.top;\n" ++
+  String.join (((r 2 (n - 1)).reverse).map fun k => s!"  T{k} p{k} = p{k + 1}(id{k});\n") ++
+  s!"  T1 p1 = p2(inc);\n  T{n - 2} c = s.pair[1](id{n - 2});\n  s.ptr = &c;\n" ++
+  "  T4 d = down(s.top, 3);\n  T3 e = d(id3);\n" ++
+  s!"  printf(\"%d %d %d %d %d\\n\", p1(41), (*s.ptr)(id{n - 3}) == id{n - 3}, e == id3,\n" ++
+  s!"         sizeof (T{n}) == sizeof (void (*)(void)), (int)((T{n - 3})0 == 0));\n" ++
+  "  return p1(0) - 1;\n}\n"
+
+/-- `chainProgram n`, elaborated, or its errors. -/
+def chainElab (n : Nat) : Except String Ast.Program :=
+  let opts : Options := { target := t }
+  let (tu, ds, sys) := Syntax.parseTextFull opts.dialect "t.c" (chainProgram n)
+  let (p, ds2) := Elab.elaborate opts sys tu
+  let ds := (ds ++ ds2).filter (·.severity == .error)
+  if ds.isEmpty then .ok p else .error s!"diagnostics: {ds.toList.map (·.message)}"
+
+/-- `src`, elaborated, or its errors. -/
+def elabText (src : String) : Except String Ast.Program :=
+  let opts : Options := { target := t }
+  let (tu, ds, sys) := Syntax.parseTextFull opts.dialect "t.c" src
+  let (p, ds2) := Elab.elaborate opts sys tu
+  let ds := (ds ++ ds2).filter (·.severity == .error)
+  if ds.isEmpty then .ok p else .error s!"diagnostics: {ds.toList.map (·.message)}"
+
+/-- Two chains of `n` typedefs of function types, declared separately (so
+that their types are equal but not the same in memory), and a call through
+a pointer of the second chain's type to a function of the first's. -/
+def twoChainsProgram (n : Nat) : String :=
+  let r (a b : Nat) : List Nat := (List.range (b + 1 - a)).map (· + a)
+  String.join (["T", "U"].map fun c =>
+    s!"typedef int {c}0;\n" ++
+      String.join ((r 1 n).map fun k => s!"typedef {c}{k - 1} (*{c}{k})({c}{k - 1});\n")) ++
+  s!"static T{n - 1} g(T{n - 1} x) \{ return x; }\n" ++
+  -- Through a union, so that the elaborator compares no types of the two
+  -- chains.
+  s!"int main(void) \{\n  union \{ T{n} t; U{n} u; } x;\n  x.t = g;\n" ++
+  s!"  return x.u((U{n - 1})0) != 0;\n}\n"
+
+/-- A chain of `n` typedefs of function pointer types, each taking a pointer
+to a struct of its own and the one before, and an object of the last: `n`
+pointer types, each its own. -/
+def structChainProgram (n : Nat) : String :=
+  "struct S0;\ntypedef void (*F0)(struct S0 *);\n" ++
+  String.join (((List.range n).drop 1).map fun k =>
+    s!"struct S{k};\ntypedef void (*F{k})(struct S{k} *, F{k - 1});\n") ++
+  s!"F{n - 1} obj;\nint main(void) \{ return 0; }\n"
+
+/-- The program's run, or why it does not exit 0. -/
+def exitsZero (p : Ast.Program) : Option String :=
+  match (Interp.run p t {}).observations.toList with
+  | [o] => if o.outcome.render == "exit 0" then none else some o.outcome.render
+  | os => some s!"observations {os.map (·.outcome.render)}"
+
+/-- The least time, in nanoseconds, of three runs of `p`. -/
+def runTime (p : Ast.Program) : IO Nat := do
+  let mut best := 0
+  for i in [0:3] do
+    let t0 ← IO.monoNanosNow
+    let r ← IO.lazyPure fun _ => exitsZero p
+    if let some e := r then throw (IO.userError e)
+    let t1 ← IO.monoNanosNow
+    best := if i == 0 then t1 - t0 else min best (t1 - t0)
+  return best
+
+/-- Types exponentially larger as trees than in memory (#298). The
+interpreter finds the pointer types within the program's types walking each
+node once (`PtrTypes`), and compares the types of a call through a pointer
+through a memo of the pairs of function types compared (`compatCM`); the
+JSON round trip compares the decoded program with the original through a
+memo of the pairs of type nodes compared (`Ast.ProgramEq`). So a chain 64
+deep runs, and round-trips, at once; and so does a call through a chain
+declared separately from the function's. The pointer types of a chain of
+`n` distinct ones are found in time linear in `n`: four times as long a
+chain takes well under 16 times as long (time quadratic or worse in `n`
+before). -/
+def sharedTypes : List TestCase :=
+  [{ name := "a chain of 64 typedefs of function types runs",
+     run := pure <|
+       match chainElab 64 with
+       | .error e => some e
+       | .ok p => match (Interp.run p t {}).observations.toList with
+         | [o] =>
+           if o.outcome.render == "exit 0" && String.fromUTF8! o.stdout == "42 1 1 1 1\n" then none
+           else some s!"{o.outcome.render}: {String.fromUTF8! o.stdout}"
+         | os => some s!"observations {os.map (·.outcome.render)}" },
+   { name := "and its JSON round trip",
+     run := pure <|
+       match chainElab 64 with
+       | .error e => some e
+       | .ok p => match Ast.JsonCodec.roundTrip p with
+         | .ok _ => none
+         | .error e => some e },
+   { name := "a call through a separately declared compatible chain of 64",
+     run := pure <|
+       match elabText (twoChainsProgram 64) with
+       | .error e => some e
+       | .ok p => exitsZero p },
+   { name := "the pointer types of a chain of 2000 distinct ones, in linear time",
+     run := do
+       match elabText (structChainProgram 500), elabText (structChainProgram 2000) with
+       | .ok a, .ok b =>
+         let ta ← runTime a
+         let tb ← runTime b
+         if tb < 16 * ta + 20000000 then return none
+         else return some s!"500 deep: {ta / 1000} us; 2000 deep: {tb / 1000} us"
+       | .error e, _ | _, .error e => return some e }]
+
+
 def suites : List (String × List TestCase) :=
   [("interpreter exploration", exploration), ("interpreter representations", representations),
-   ("interpreter printf", printfFormatting)]
+   ("interpreter printf", printfFormatting), ("interpreter on shared types", sharedTypes)]
 
 end LeanCFrontendTests.InterpTests

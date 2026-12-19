@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Ast.Program
+import LeanCFrontend.Ast.ProgramEq
 import LeanCFrontend.Ast.TypeIntern
 import LeanCFrontend.Ast.TypeMemo
 import LeanCFrontend.Util.Json
@@ -2815,14 +2816,17 @@ def firstDifference (p q : Program) : Option String :=
     arr "pragmas" p.pragmas q.pragmas <|> arr "sharedGlobals" p.sharedGlobals q.sharedGlobals <|>
     arr "sharedFunctions" p.sharedFunctions q.sharedFunctions
 
-/-- Encode `p`, decode the text, and check that the result is `p`. Returns
-the text. -/
+/-- Encode `p`, decode the text, and check that the result is `p`
+(`ProgramEq.progEq`, which implies equality, `ProgramEq.progEq_sound`, in
+time linear in the programs' sizes in memory: the decoded program shares
+no type node with `p`, and the derived `BEq` compares types as trees,
+issue #298). Returns the text. -/
 def roundTrip (p : Program) : Except String String := do
   let s := encodeString p
   match decodeString s with
   | .error e => throw s!"the encoding does not decode: {e}"
   | .ok q =>
-    if q == p then return s
+    if ProgramEq.progEq q p then return s
     throw s!"decoding the encoding gives a different program (at {(firstDifference p q).getD "?"})"
 
 end LeanCFrontend.Ast.JsonCodec

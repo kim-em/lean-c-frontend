@@ -157,6 +157,16 @@ if grep -o '"loc":\[[0-9,]*\]' "$ROOT/docs/AST.md" | grep -qvE '^"loc":\[[0-9]+,
   bad "docs/AST.md: a position in an example is not [file, line, col, offset]"
 else ok; fi
 
+# A wide, shallow program: a block of 50000 statements round-trips on a
+# small stack, its comparison (Ast.ProgramEq) looping over arrays rather
+# than recursing on their elements (issue #298).
+python3 -I -c "print('int main(void) {' + ';' * 50000 + ' return 0; }')" > "$WORK/wide.c"
+if LEAN_STACK_SIZE_KB=2048 "$BIN" --emit=json-roundtrip "$WORK/wide.c" > /dev/null 2>&1; then ok
+else bad "a block of 50000 statements: --emit=json-roundtrip with LEAN_STACK_SIZE_KB=2048"; fi
+if "$BIN" --emit=json -o "$WORK/wide.json" "$WORK/wide.c" 2> /dev/null &&
+   LEAN_STACK_SIZE_KB=2048 "$BIN" --decode-json "$WORK/wide.json" > /dev/null 2>&1; then ok
+else bad "a block of 50000 statements: --decode-json with LEAN_STACK_SIZE_KB=2048"; fi
+
 # 3. Refusals, each with its identifier (and never a crash).
 refuse() {  # refuse NAME ID FILE
   "$BIN" --decode-json "$3" > /dev/null 2> "$WORK/err"; local code=$?

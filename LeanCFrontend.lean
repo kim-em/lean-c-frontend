@@ -46,6 +46,7 @@ import LeanCFrontend.TypedSource.Lower
 import LeanCFrontend.TypedSource.Json
 import LeanCFrontend.Ast.TypeIntern
 import LeanCFrontend.Ast.TypeMemo
+import LeanCFrontend.Ast.ProgramEq
 import LeanCFrontend.Util.Json
 import LeanCFrontend.Elab.LiteralProofs
 import LeanCFrontend.Check.WellTyped
@@ -64,6 +65,7 @@ import LeanCFrontend.Float.X87
 import LeanCFrontend.Interp.Printf
 import LeanCFrontend.Interp.Touch
 import LeanCFrontend.Interp.Run
+import LeanCFrontend.Interp.PtrTypes
 import LeanCFrontend.Interp.FlatInit
 import LeanCFrontend.Interp.ConstFold
 import LeanCFrontend.Interp.ConstFoldOps
