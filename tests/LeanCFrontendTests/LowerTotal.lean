@@ -16,8 +16,9 @@ that `lower` depends on must have a definition the kernel can unfold. A
 cannot use, and an `unsafe` one has none.
 
 This module walks, when it is compiled, every constant reachable from
-`TypedSource.lower` (through the types and values of definitions, not
-through proofs) and fails to compile if one of them is `opaque`, `unsafe`
+`TypedSource.lower` in the kernel's terms (through the types and values of
+definitions and the reduction rules of recursors, not through proofs) and
+fails to compile if one of them is `opaque`, `unsafe`
 or an axiom, apart from what core itself provides:
 
 * the axioms `propext`, `Quot.sound` and `Classical.choice`;
@@ -25,10 +26,15 @@ or an axiom, apart from what core itself provides:
   `allowedCoreOpaque`, each with the reason it is reached. They are
   primitives, not partial functions: core gives no definition to unfold.
 
-(A definition of core with a faster implementation for the compiler, such
-as `Array.mapM` or `withPtrAddr`, is an ordinary definition to the kernel,
-and unfolds. The audit, `scripts/audit.sh`, refuses such implementations
-in this repository, and every axiom but the three above.)
+The check is about the kernel's definitions, which a proof unfolds, not
+about the compiled call graph, which runs: the compiler replaces some
+definitions by others, which the walk does not follow and need not be
+total or safe. Core's own replacements (`Array.mapM`, `Array.attachWith`
+and `withPtrAddr` run as unsafe implementations), the `ctorIdx` functions
+Lean generates, and this repository's `@[csimp]` lemmas (`CType.same` runs
+as `CType.sameFast`, which a lemma proves equal to it) are such
+replacements. The audit, `scripts/audit.sh`, refuses any other
+replacement in this repository, and every axiom but the three above.
 
 It also checks that the walk reports a `partial def` and an `opaque`
 reachable through a definition (`Probe` below), so that the check is not
@@ -95,7 +101,13 @@ def problems (root : Name) : CoreM (Array String) := do
       out := out.push s!"{n} {why}, reached through {" → ".intercalate (path.map toString)}"
     -- A proof is not unfolded; an opaque constant's value cannot be.
     if ci matches .thmInfo _ | .opaqueInfo _ then continue
-    let deps := ci.type.getUsedConstants ++ (ci.value?.map (·.getUsedConstants)).getD #[]
+    -- A recursor has no value, but reduces by its rules, whose right-hand
+    -- sides may use other constants (the recursors of the types it is
+    -- nested with, such as `StaticInit.rec_1`).
+    let rules := match ci with
+      | .recInfo r => r.rules.foldl (fun acc rule => acc ++ rule.rhs.getUsedConstants) #[]
+      | _ => #[]
+    let deps := ci.type.getUsedConstants ++ (ci.value?.map (·.getUsedConstants)).getD #[] ++ rules
     for d in deps do
       unless seen.contains d do
         seen := seen.insert d
