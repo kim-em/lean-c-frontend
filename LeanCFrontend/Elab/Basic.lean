@@ -635,6 +635,14 @@ def State.survivingAddrs (s0 s1 : State) : Std.HashSet String :=
   | some c => s1.addrTaken.fold (init := s0.addrTaken) fun acc n =>
       if c.usedNames.contains n then acc.insert n else acc
 
+/-- The state `s0` with the digests of the files that the later state `s1`
+computed for the declarations' provenance (`DeclScopes.digests`): a
+rollback of work that is typed again or dropped (`initArrayLength`,
+`compoundAsList?`, `asmByteImm`), whose declarations are discarded with the
+rest of it, but whose files need not be hashed again. -/
+def State.withDigestsOf (s0 s1 : State) : State :=
+  { s0 with declScopes := { s0.declScopes with digests := s1.declScopes.digests } }
+
 /-- The state `s0` with the diagnostics of the later state `s1`: a
 rollback that keeps diagnostics, for code that is checked but not part of
 the program (an unselected `_Generic` association). The record of the

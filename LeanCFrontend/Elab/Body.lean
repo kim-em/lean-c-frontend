@@ -452,7 +452,7 @@ partial def initArrayLength (elem : QualType) (init : Initializer) : ElabM (Opti
   let unbounded : QualType := .ofType (.array elem (.fixed (2 ^ 62)))
   let r ← tryCatch (some <$> elabInitializer unbounded init) fun _ => pure none
   let ok := (← get).errors == s0.errors
-  set s0
+  modify s0.withDigestsOf
   match r with
   | some (.arr es) => return if ok then some ((es.back?.map (·.2.1 + 1)).getD 0) else none
   | some .none | some (.empty _) => return if ok then some 0 else none
@@ -1700,7 +1700,7 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
       -- reported its diagnostics already, and they are not repeated.
       let s0 ← get
       let payload ← typedOnly (elabRaw args[0]!)
-      modify (·.withDiagnosticsOf s0)
+      modify fun s1 => (s1.withDiagnosticsOf s0).withDigestsOf s1
       return some (builtinCallE n #[] #[payload] (.floatConst (FloatBits.qNaN (t.floatFormat fk) false)) (.ofType (.float fk)) .rvalue pos)
     | _ => fail pos "expr.builtin-args" s!"the argument of {n} must be a string literal"
   | "__builtin_unreachable" => nargs 0; return some (mk .unreachable #[] voidT)
@@ -2831,7 +2831,7 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) : ElabM (Option Ini
   let s0 ← get
   let ct ← tryCatch (some <$> withoutInitFlex (elabTypeName (hooks ()) tn)) fun _ => pure none
   let s1 ← get
-  set s0
+  set (s0.withDigestsOf s1)
   let some ct := ct | return none
   let same := match ct.ty, t.ty with
     | .array a .incomplete, .array b _ => compatibleType s0 a.ty b.ty
@@ -4030,7 +4030,7 @@ partial def asmByteImm (pos : SrcPos) (text : String) (input : Option (Nat × Sy
   let s0 ← get
   let x? ← tryCatch (some <$> elabRaw e) fun _ => pure none
   let s1 ← get
-  set s0
+  set (s0.withDigestsOf s1)
   let fitsOf (x : AExpr) : Bool :=
     x.cat != .lvalue && x.ty.ty.isInteger && match (evalIntConstExpr s1 x.toAstConst).run false with
     | .ok (v, false) =>
