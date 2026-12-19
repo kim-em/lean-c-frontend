@@ -6,6 +6,7 @@
 # 20 entries re-recorded with main's binary at 95117f8 (#293), the header directory pinned: of decision 55's 23 entries (#219), each output differs from main's recording only by offsets after the frontend's own headers (the other 3 are unchanged): tests/elab/ok/vla.c tests/emitc/multi/vla_params/matrix.c tests/emitc/progs/knr_vm_params.c tests/emitc/progs/vla.c tests/emitc/progs/vla_bound_quotients.c tests/emitc/progs/vla_emit_forms.c tests/emitc/progs/vla_gaps.c tests/emitc/progs/vla_param_bounds.c tests/emitc/progs/vla_param_deep.c tests/emitc/progs/vla_param_typeof_general.c tests/emitc/progs/vla_param_typeof_local.c tests/emitc/progs/vla_param_typeof_order.c tests/emitc/progs/vla_param_typeof_shared.c tests/emitc/progs/vla_param_zero_split.c tests/emitc/progs/vla_params.c tests/emitc/progs/vla_review.c tests/emitc/progs/vla_volatile_typedef.c tests/interp/progs/atomic_param_bounds_lockfree.c tests/interp/progs/vla_params.c tests/interp/progs/vla_scopes.c
 # step 4 (decision 56): values evaluated at their steps, no __initv; a8f78297 (tests/emitc/progs/init_self_reference.c rewritten: its output differs from main's at 50c82456 only by the __initv values inlined at their steps and the later generated names renumbered; init_order_effects.c, init_range_order.c and order_operands.c: comments changed, output identical to main's)
 # 114 entries added (newer than the oracle) with the branch binary at a8f78297 (step 4, decision 56): each output is main's at 50c82456 but tests/interp/listorder/init_self_reference.c, new in step 4, whose output differs from main's only by the __initv values inlined at their steps and the later generated names renumbered
+# 1 entry added with the branch binary at 415905fc: tests/interp/progs/init_range_read_once.c, new in the review of step 4 (its output differs from main's at 50c82456 by step 4's __initv change and the range's reading value held in its __range temporary)
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 65c8d7b6533e90406885723f346ce41f1f5c9797044d6806b2b8f06215b0b418
@@ -1162,6 +1163,7 @@ tests/interp/progs/iconst2.c c44df612e27637d886b8f87a0270d787c3c28157edcd9c81343
 tests/interp/progs/init_list_order.c 0506b39d7f021e69743161f900327ad55074fb31af7f14b7cf0f029f7d394422 host
 tests/interp/progs/init_order_effects.c 34418d7cc3fe0115d745149e80684c92e32ea261c182c9ab5cca85cd4f619eda host
 tests/interp/progs/init_range_order.c 9cb645f97ebd49e33d7b5cb76efb26bd645da86a25b73b31c8b403118635c93c host
+tests/interp/progs/init_range_read_once.c e2f9c40d63d4c35b34c34220520068f9cbaac117b6485624dbe897daa321e0bb host
 tests/interp/progs/initialisers.c 1e2d21004be4f54fdf85e5b44f4f1418981a3c5f3a305b37db84321a8ab69b6b host
 tests/interp/progs/int128.c 64e3675f66c6b0be18bf36c14ba080ca6e253fb4728e845ba12b95dfee9cbf47 host
 tests/interp/progs/int_arith.c b920b88e07422bafe7dd1d7ecf97cdb976337149546dda6174e6efa70eb01c7c host
