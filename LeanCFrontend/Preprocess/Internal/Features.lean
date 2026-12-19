@@ -26,7 +26,7 @@ preprocessor's answers describe the host; see `docs/PREPROCESSING.md`).
   `__lean_cfront_features.h` (`Headers.features`; docs/PREPROCESSING.md,
   *Feature queries*): `__has_builtin` is 1 exactly for
   `Headers.acceptedBuiltinsFor` the target (without the libc builtins under
-  `--reject=libc-builtin`), `__has_extension` is 1 for `c_atomic` alone
+  `--reject=libc-builtin`, nor the alloca builtins under `--reject=alloca`), `__has_extension` is 1 for `c_atomic` alone
   (and for nothing under `--reject=atomics`), and `__has_feature` is 0, as
   the frontend claims no feature through it. As there, the operand is not
   macro-replaced.
@@ -50,9 +50,9 @@ def standardAttributes : List String :=
 
 /-- The builtins for which `__has_builtin` is 1 for target `t`: those of the
 external preprocessor's features header. -/
-def supportedBuiltins (t : Target) (noLibc : Bool := false) (elementwise : Bool := false) :
-    List String :=
-  Headers.acceptedBuiltinsFor t noLibc elementwise
+def supportedBuiltins (t : Target) (noLibc : Bool := false) (elementwise : Bool := false)
+    (noAlloca : Bool := false) : List String :=
+  Headers.acceptedBuiltinsFor t noLibc elementwise noAlloca
 
 /-- `__a__` is the same attribute as `a`. -/
 def normaliseAttribute (n : String) : String :=
@@ -71,9 +71,9 @@ def hasCAttribute (name : String) : Nat :=
   | [ns, a] => if ns == "gnu" || ns == "__gnu__" then hasAttribute a else 0
   | _ => 0
 
-def hasBuiltin (t : Target) (name : String) (noLibc : Bool := false) (elementwise : Bool := false) :
-    Nat :=
-  if (supportedBuiltins t noLibc elementwise).contains name then 1 else 0
+def hasBuiltin (t : Target) (name : String) (noLibc : Bool := false) (elementwise : Bool := false)
+    (noAlloca : Bool := false) : Nat :=
+  if (supportedBuiltins t noLibc elementwise noAlloca).contains name then 1 else 0
 
 /-- `__has_feature`: 0, as with the external preprocessor (the frontend
 claims no feature through it). -/

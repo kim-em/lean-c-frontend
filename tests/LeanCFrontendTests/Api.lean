@@ -366,6 +366,27 @@ def profileCases : List TestCase :=
         builtins := #[{ name := "__builtin_strlen", params := #[], result := .typed (.int .ulong) }] }
       "unsigned long f(void) { return __builtin_strlen(); }",
     rejected .memcpyNonConstant "void f(void *d, void *s, int n) { __builtin_memcpy(d, s, n); }",
+    rejected .alloca "void g(void *); void f(unsigned long n) { g(__builtin_alloca(n)); }",
+    rejected .alloca "void *f(unsigned long n) { return __builtin_alloca_with_align(n, 64); }",
+    rejected .alloca "void *f(unsigned long n) { return __builtin_alloca_with_align_and_max(n, 64, 8); }",
+    elabFails "the alloca spelling is rejected in the GNU dialects" (env [.alloca])
+      "void *alloca(unsigned long); void *f(unsigned long n) { return alloca(n); }" "profile.alloca",
+    elabFails "so are its calls through & and *" (env [.alloca])
+      "void *alloca(unsigned long); void *f(unsigned long n) { return (&alloca)(n); }" "profile.alloca",
+    elabFails "and an implicitly declared alloca with -fpermissive" { env [.alloca] with permissive := true }
+      "void *f(unsigned long n) { return alloca(n); }" "profile.alloca",
+    elabOk "an alloca of another type is an ordinary function" (env [.alloca])
+      "int alloca(int n) { return n; } int f(void) { return alloca(1); }",
+    elabOk "in the ISO dialects alloca is an ordinary function"
+      { env [.alloca] with dialect := ⟨.c17, false⟩ }
+      "void *alloca(unsigned long); void *f(unsigned long n) { return alloca(n); }",
+    elabOk "__has_builtin is 0 for the alloca builtins under the profile" (env [.alloca])
+      ("#if __has_builtin(__builtin_alloca) || __has_builtin(__builtin_alloca_with_align) || " ++
+       "__has_builtin(__builtin_alloca_with_align_and_max) || !__has_builtin(__builtin_memcpy)\n" ++
+       "#error wrong\n#endif\n"),
+    elabOk "__has_builtin is 1 for the alloca builtins otherwise" (env [])
+      ("#if !__has_builtin(__builtin_alloca) || !__has_builtin(__builtin_alloca_with_align) || " ++
+       "!__has_builtin(__builtin_alloca_with_align_and_max)\n#error wrong\n#endif\n"),
     elabFails "a statement expression in the type of a compound literal used as a list"
       (env [.stmtExpr]) "int f(void) { int x = (__typeof__(({ 1; }))){2}; return x; }" "profile.stmt-expr",
     elabFails "a bound of the --emit=c form" (env [.vla])
@@ -591,7 +612,7 @@ partial def exprF (x : Expr) : List ProfileFeature :=
       exprF a ++ exprF b
     | .cond a b c => exprF a ++ exprF b ++ exprF c
     | .call f args ft _ => exprF f ++ args.toList.flatMap exprF ++ funF ft
-    | .builtin _ args _ _ => args.toList.flatMap exprF
+    | .builtin b args _ _ => (if b matches .alloca .. then [.alloca] else []) ++ args.toList.flatMap exprF
     | .compoundLit _ init => init.toList.flatMap initF
     | _ => []
 
@@ -773,7 +794,7 @@ def completeness : TestCase :=
               problems := problems.push s!"{f}: {c} fails without [{c.diagId}]: {ds.toList.take 2 |>.map (·.render)}"
       let missing := [ProfileFeature.stmtExpr, .unstructuredSwitch, .vla, .atomics, .threadLocal,
         .complex, .int128, .asmLabel, .registerVariable, .nonscalarCast, .bitFieldType,
-        .machineConstraint, .libcBuiltin].filter
+        .machineConstraint, .libcBuiltin, .alloca].filter
         (!found.contains ·)
       if !missing.isEmpty then problems := problems.push s!"the corpus has no program with {missing}"
       if !nonUtf8Found.contains .threadLocal then

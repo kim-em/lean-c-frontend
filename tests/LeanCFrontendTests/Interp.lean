@@ -194,8 +194,28 @@ def sharedTypes : List TestCase :=
        | .error e, _ | _, .error e => return some e }]
 
 
+/-- With `-fpermissive`, an undeclared `alloca` in a GNU dialect is
+implicitly declared with the builtin's type `void *(size_t)`, as in GCC 14,
+so the first call and the later ones are all the builtin (#365): GCC's
+program (`gcc14-gcc -std=gnu17 -fpermissive`) exits 0. (Not a program of
+tests/interp/progs, whose corpus runs without `-fpermissive`.) -/
+def permissiveAlloca : List TestCase :=
+  let src := "static int f(int n) {\n" ++
+    "  char *p = alloca(n); char *q = alloca(n + 1);\n" ++
+    "  p[0] = 1; q[n] = 2; return p[0] + q[n] + (p != q);\n}\n" ++
+    "int main(void) {\n  int t = 0;\n  for (int i = 1; i <= 3; i++) t += f(i);\n" ++
+    "  char *r = alloca(2); r[1] = 7;\n  return !(t == 12 && r[1] == 7);\n}\n"
+  let opts : Options := { target := t, permissive := true }
+  let (tu, ds, sys) := Syntax.parseTextFull opts.dialect "t.c" src
+  let (p, ds2) := Elab.elaborate opts sys tu
+  let errs := (ds ++ ds2).filter (·.severity == .error)
+  [{ name := "an implicitly declared alloca with -fpermissive allocates on every call",
+     run := pure <| if !errs.isEmpty then some s!"diagnostics: {errs.toList.map (·.message)}"
+       else exitsZero p }]
+
 def suites : List (String × List TestCase) :=
   [("interpreter exploration", exploration), ("interpreter representations", representations),
-   ("interpreter printf", printfFormatting), ("interpreter on shared types", sharedTypes)]
+   ("interpreter printf", printfFormatting), ("interpreter on shared types", sharedTypes),
+   ("interpreter: alloca with -fpermissive", permissiveAlloca)]
 
 end LeanCFrontendTests.InterpTests

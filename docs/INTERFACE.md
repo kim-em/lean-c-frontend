@@ -709,7 +709,7 @@ which have no definition (`__FILE__`, `__LINE__`, `__COUNTER__`,
 `__has_feature`, `__has_extension`; a manifest's fixed `date`, `time` and
 `timestamp` give the first ones' values; the answers of `__has_builtin`
 and `__has_extension` follow the target, the `reject` list (`libc-builtin`,
-`atomics`) and `elementwiseBuiltins`, which are in the manifest and so in
+`alloca`, `atomics`) and `elementwiseBuiltins`, which are in the manifest and so in
 its digest). The command reads the manifest
 only; it binds no roots.
 
@@ -743,7 +743,7 @@ with the member, as an unknown member).
 preprocessor gives from itself, `__has_builtin`, `__has_attribute`,
 `__has_c_attribute`, `__has_feature` and `__has_extension`, are not
 macros, so not in the set; they follow from the manifest's target, its
-`reject` list (`libc-builtin`, `atomics`) and `elementwiseBuiltins`, and
+`reject` list (`libc-builtin`, `alloca`, `atomics`) and `elementwiseBuiltins`, and
 from the frontend's version. Their table (`Env.featureQueries`: one line
 per name whose answer is not 0, `__has_builtin(B) 1`,
 `__has_attribute(A) 1`, `__has_c_attribute(A) 202311`, then
@@ -1224,6 +1224,7 @@ system_header`.
 | `annex-f` | nothing in the program: the class withdraws the claim of Annex F (IEC 60559) conformance, for a consumer whose floating-point semantics differ from Annex F (for example, one for which an out-of-range conversion from a floating type to an integer type is undefined, C11 6.3.1.4p1, where F.4 makes the value unspecified and raises `FE_INVALID`). `float` and `double` keep their IEC 60559 formats, so the C23 `<float.h>` macros `FLT_IS_IEC_60559` and `DBL_IS_IEC_60559` (`__FLT_IS_IEC_60559__`, `__DBL_IS_IEC_60559__`) stay 1 | `__STDC_IEC_559__` not defined, and `__GCC_IEC_559` and `__GCC_IEC_559_COMPLEX` 0 (2 otherwise), so that glibc's `stdc-predef.h`, if a program includes it, defines neither `__STDC_IEC_559__` nor `__STDC_IEC_559_COMPLEX__` (nor C23's `__STDC_IEC_60559_BFP__` and `__STDC_IEC_60559_COMPLEX__`, which newer versions of it define on the same conditions, and which the frontend never predefines) |
 | `nested-tag-body` | a stopgap for issue #347: a structure, union or enumeration body (`struct`, `union` or `enum` with `{`), at its keyword, where the elaborator still declares its declarations out of source order: anywhere inside the arguments of the atomic builtins (`__atomic_*` and `__c11_atomic_*`, whose memory order is elaborated before the value), and the operands of `__builtin_va_start` after the first (which C23 discards with their declarations; there a tag reference without a body, which may declare the tag, is rejected too). Everything inside such a position is in it, statement expressions included. The positions that #344, #353 and #347 made correct are not rejected: `_Generic` (associations, type names and the controlling expression), `__builtin_constant_p` and the other builtins, `sizeof` and `_Alignof` operands, casts, `typeof`, compound literals, the bounds of adjacent array dimensions (`sizeof(char[sizeof(enum { N = 2 })][N])`), the arguments of the `aligned` attribute and the specifiers after it, and the initialisers of arrays of unknown size. The class is a scan of the syntax tree (`Syntax.NestedTags`, before each external declaration), so the program elaborates exactly as without it and the AST shows no trace of it. Also in system headers (where the first one is reported) | |
 | `array-self-init` | formerly a stopgap for issue #347 (a block-scope array of unknown size whose initialiser's designators name it, `static char a[] = { [sizeof a[0]] = 1 };`). Since #347 the elaborator types such an initialiser with the array in scope, with its incomplete type (C11 6.2.1p7, 6.7.9p22), so the class rejects nothing; it is kept so that `--reject=array-self-init` (and consumers' lists of classes) still parse | |
+| `alloca` | GCC's `__builtin_alloca`, `__builtin_alloca_with_align` and `__builtin_alloca_with_align_and_max` (storage that lives until the function returns, `Builtin.alloca`, docs/AST.md, *Builtins*; #365), at the call, and so glibc's `alloca` macro of `<alloca.h>` (`<stdlib.h>` includes it in the GNU dialects); in the GNU dialects also a call of `alloca` that GCC compiles as the builtin (a function `alloca` with external linkage of type `void *(size_t)`). In the ISO dialects a call of a declared `alloca` is an ordinary call and is not rejected. Also in system headers (where the first one is reported) | `__has_builtin` is 0 for the three builtins (1 otherwise), with both preprocessors, from the class alone, whatever the user's `-D` and `-U` |
 
 The macros reach both preprocessors: the built-in one defines them among
 the predefined macros, and the external one gets them on the command line
@@ -1232,8 +1233,8 @@ the predefined macros, and the external one gets them on the command line
 the host compiler keeps them under `-undef`). GCC
 itself defines none of the `__STDC_NO_*__` macros and accepts them as
 `-D` options without a warning; the user's own `-D` and `-U` still come
-after them. The answers of `__has_builtin` under `libc-builtin` and of
-`__has_extension(c_atomic)` under `atomics` follow the class itself, with
+after them. The answers of `__has_builtin` under `libc-builtin` and
+`alloca` and of `__has_extension(c_atomic)` under `atomics` follow the class itself, with
 both preprocessors (the external one gets a macro of its own after the
 user's options, which the frontend's features header reads and removes;
 docs/PREPROCESSING.md, *Feature queries*). The headers stay consistent with the macros: glibc's
@@ -1283,8 +1284,8 @@ no call written as a libc builtin (the AST has an ordinary call of the libc
 function, as for a call by its own name, so this is not visible in it); with
 `nested-tag-body`, no tag body written in the positions of its entry (not
 visible in the AST either: it records the composites and enumerations, not
-where their bodies were written); `array-self-init` guarantees nothing
-more (it rejects nothing). The
+where their bodies were written); with `alloca`, no `Builtin.alloca` node;
+`array-self-init` guarantees nothing more (it rejects nothing). The
 type a `mode` attribute gives is the AST's type, so `mode` leaves no trace
 there either. A unit test
 (`tests/LeanCFrontendTests/Api.lean`, *completeness*) checks this on the test

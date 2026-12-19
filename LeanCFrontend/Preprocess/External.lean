@@ -611,6 +611,10 @@ def cppArgs (env : CppEnv) (opts : Options) (file : String) : Array String := Id
     if on then args.push ("-D" ++ m) else args
   if !env.frontendIncludeDir.isEmpty then
     args := flag (opts.profile.rejects .libcBuiltin) Headers.noLibcBuiltinsMacro args
+  -- So do the alloca builtins, from the alloca class alone
+  -- (`InternalCpp.Config.noAllocaBuiltins`).
+  if !env.frontendIncludeDir.isEmpty then
+    args := flag (opts.profile.rejects .alloca) Headers.noAllocaMacro args
   -- So does `__has_extension(c_atomic)`, from the atomics class alone, in
   -- the same way (`InternalCpp.Config.noAtomics`).
   if !env.frontendIncludeDir.isEmpty then

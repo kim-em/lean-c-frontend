@@ -178,7 +178,9 @@ but not defined, such as `environ`, or to the opaque `FILE` object of a
 standard stream), `stream` (output to `stdin` or to a stream other than the
 standard ones), `printf-conversion` (`%n`, `L`, the wide `%lc` and `%ls`, and
 other unmodelled conversions), `vla-large` (a variable length array object
-larger than 2^28 bytes, the interpreter's limit), `stmt-expr-jump` (`return`, `break`,
+larger than 2^28 bytes, the interpreter's limit), `alloca-large` (an
+object of `__builtin_alloca` or its variants larger than the same limit),
+`stmt-expr-jump` (`return`, `break`,
 `continue` or `goto` out of a statement expression), `fenv-access`,
 `fenv-flags` and `fenv-printf` (*The floating-point environment*),
 `embedder-builtin` (a
@@ -196,7 +198,8 @@ reach the interpreter.
 - **Allocations.** Memory is a set of allocations, numbered in creation
   order and never reused: one per function, string literal, object with
   static storage duration, automatic object (each time its block is
-  entered), `malloc`/`calloc` result and temporary. Each has a size, a
+  entered), `malloc`/`calloc` result, evaluation of `__builtin_alloca`
+  (or its variants) and temporary. Each has a size, a
   kind, a liveness flag, a read-only flag and a numeric base address
   (increasing, aligned to at least 16, with a gap of at least 16 bytes
   between allocations, so one-past-the-end of one is never the start of
@@ -278,6 +281,26 @@ reach the interpreter.
   fixed lengths. Arrays whose lengths are not both constants are
   compatible (6.7.6.2p6); that their sizes agree at run time is not
   checked.
+- **`__builtin_alloca`** (`Builtin.alloca`, docs/AST.md, *Builtins*;
+  #365) and its variants create, on each evaluation, an object of the
+  size of their operand, with indeterminate bytes and no declared type
+  (its effective type is that of the last store, as for `malloc`),
+  aligned to 16 bytes or more (the alignment of
+  `__builtin_alloca_with_align`, when it is more). Like a call, the
+  evaluation of the operand is sequenced before the allocation (its
+  accesses are settled, *Sequencing*). The function's
+  activation keeps a list of them (`Frame.allocas`), and they die when it
+  returns, with its automatic objects: not at the end of a block,
+  statement expression or variable length array scope. So one in a loop
+  allocates a new object on each iteration, all of them live until the
+  return. A size of 0 gives a non-null pointer to an object of no bytes
+  (any access through it is out of bounds), distinct from every other
+  pointer. `free` of the pointer is `invalid-free`, and a use after the
+  return `dead-object`. The maximum of
+  `__builtin_alloca_with_align_and_max` is not checked (GCC does not
+  check it). An object larger than 2^28 bytes is `alloca-large`
+  (*Unsupported*). The interpreter supports neither `setjmp` nor
+  `longjmp`, so a function ends only by returning.
 - **Read-only objects.** String literals, `const` objects with static
   storage duration (`GlobalVar.readOnly`), and automatic objects of
   `const`-qualified type after their initialisation, are read-only.

@@ -161,6 +161,10 @@ structure Config where
   (`--reject=libc-builtin`), so `__has_builtin` is 0 for them, as in the
   external preprocessor's features header. -/
   noLibcBuiltins : Bool := false
+  /-- The elaboration profile rejects the alloca builtins
+  (`--reject=alloca`), so `__has_builtin` is 0 for them, as in the external
+  preprocessor's features header. -/
+  noAllocaBuiltins : Bool := false
   /-- The elaboration profile rejects atomics (`--reject=atomics`), so
   `__has_extension(c_atomic)` is 0, as in the external preprocessor's
   features header. -/

@@ -1461,6 +1461,7 @@ partial def builtinCore (m : Macro) (t : Tok) : PPM ω (Option Tok) := do
       | .hasAttribute => hasAttribute a
       | .hasCAttribute => hasCAttribute a
       | .hasBuiltin => hasBuiltin st.cfg.target a st.cfg.noLibcBuiltins st.cfg.elementwiseBuiltins
+        st.cfg.noAllocaBuiltins
       | .hasFeature => hasFeature a
       | .hasExtension => hasExtension a st.cfg.noAtomics
       | _ => 0

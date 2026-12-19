@@ -1207,6 +1207,11 @@ def wBuiltin : Builtin → EncM Unit
   | .elementwise op => do kindObj "elementwise"; key "op"; wEnum op; close
   | .toIntegral op => do kindObj "toIntegral"; key "op"; wEnum op; close
   | .copysign => kindOnly "copysign"
+  | .alloca a m => do
+    kindObj "alloca"
+    if let some a := a then key "align"; wNat a
+    if let some m := m then key "max"; wNat m
+    close
   | .embedder => kindOnly "embedder"
 
 def wRMWOp : AtomicRMWOp → EncM Unit
@@ -2050,6 +2055,11 @@ def decBuiltin (j : Json) : DecM Builtin := do
     let fs ← fields j "a builtin" #["kind", "op"]
     return .toIntegral (← fld fs "op" (decEnum "rounding to an integral value"))
   | "copysign" => plain .copysign
+  | "alloca" =>
+    let fs ← fieldsOpt j "a builtin" #["kind"] #["align", "max"]
+    let a ← fldD fs "align" none (some <$> decNat ·)
+    let m ← fldD fs "max" none (some <$> decNat ·)
+    return .alloca a m
   | k => within ".kind" (fail s!"unknown builtin \"{k}\"")
 
 def decRMWOp (j : Json) : DecM AtomicRMWOp := do

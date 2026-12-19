@@ -769,7 +769,8 @@ def acceptedBuiltins : List String :=
    "ctzll", "popcount", "popcountl", "popcountll", "fabs", "sqrt", "memcpy", "add_overflow",
    "sub_overflow", "mul_overflow", "inf", "inff", "huge_val", "huge_valf", "nan",
    "nanf", "complex", "add_overflow_p", "sub_overflow_p", "mul_overflow_p", "object_size",
-   "dynamic_object_size", "va_arg_pack", "va_arg_pack_len"].map ("__builtin_" ++ ·) ++
+   "dynamic_object_size", "va_arg_pack", "va_arg_pack_len", "alloca", "alloca_with_align",
+   "alloca_with_align_and_max"].map ("__builtin_" ++ ·) ++
   (["add", "sub", "mul"].flatMap fun o =>
     ["s", "u"].flatMap fun s => ["", "l", "ll"].map fun l => s!"__builtin_{s}{o}{l}_overflow") ++
   Ast.libcBuiltinNames.map ("__builtin_" ++ ·) ++
@@ -790,6 +791,16 @@ def libcBuiltins : List String :=
 leaves them out of `__has_builtin`, and undefines it. The profile decides,
 not `__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__`, which the user may undefine. -/
 def noLibcBuiltinsMacro : String := "__lean_cfront_no_libc_builtins"
+
+/-- The alloca builtins, which an elaboration profile may reject
+(`--reject=alloca`, #365): `__has_builtin` is then 0 for them. -/
+def allocaBuiltins : List String :=
+  ["alloca", "alloca_with_align", "alloca_with_align_and_max"].map ("__builtin_" ++ ·)
+
+/-- The macro the external preprocessor gets, after the user's `-D` and
+`-U`, when the profile rejects the alloca builtins: the features header
+then leaves them out of `__has_builtin`, and undefines it. -/
+def noAllocaMacro : String := "__lean_cfront_no_alloca"
 
 /-- The macro the external preprocessor gets, after the user's `-D` and
 `-U`, when the profile rejects atomics (`--reject=atomics`): the features
@@ -821,18 +832,22 @@ def elementwiseBuiltinsMacro : String := "__lean_cfront_elementwise_builtins"
 
 /-- The macros through which the external preprocessor's command line
 tells the features header the profile's and the options' answers
-(`noLibcBuiltinsMacro`, `noAtomicsMacro`, `elementwiseBuiltinsMacro`).
+(`noLibcBuiltinsMacro`, `noAtomicsMacro`, `elementwiseBuiltinsMacro`,
+`noAllocaMacro`).
 They are private to the frontend: the header removes them, and the
 built-in preprocessor removes a user's `-D` of them after the user's
 options, so no source sees them with either preprocessor. -/
-def privateFlags : List String := [noLibcBuiltinsMacro, noAtomicsMacro, elementwiseBuiltinsMacro]
+def privateFlags : List String :=
+  [noLibcBuiltinsMacro, noAtomicsMacro, elementwiseBuiltinsMacro, noAllocaMacro]
 
 /-- The builtins that the frontend accepts for target `t`, without the libc
-builtins when the profile rejects them (`noLibc`), and with the elementwise
-builtins when the option accepts them (`elementwise`). -/
-def acceptedBuiltinsFor (t : Target) (noLibc : Bool := false) (elementwise : Bool := false) :
-    List String :=
+builtins when the profile rejects them (`noLibc`), with the elementwise
+builtins when the option accepts them (`elementwise`), and without the
+alloca builtins when the profile rejects them (`noAlloca`). -/
+def acceptedBuiltinsFor (t : Target) (noLibc : Bool := false) (elementwise : Bool := false)
+    (noAlloca : Bool := false) : List String :=
   let bs := if noLibc then acceptedBuiltins.filter (!libcBuiltins.contains ·) else acceptedBuiltins
+  let bs := if noAlloca then bs.filter (!allocaBuiltins.contains ·) else bs
   let bs := if t.longDoubleValues then bs ++ longDoubleBuiltins else bs
   if elementwise then bs ++ elementwiseBuiltins else bs
 
@@ -877,8 +892,8 @@ def features : String :=
 #define __has_feature(X) 0
 #undef __building_module
 #define __building_module(X) 0
-" ++ String.join (acceptedBuiltins.filter (!libcBuiltins.contains ·) |>.map fun b =>
-    s!"#define __lean_cfront_has_builtin_{b} 1\n") ++
+" ++ String.join (acceptedBuiltins.filter (fun b => !libcBuiltins.contains b && !allocaBuiltins.contains b)
+    |>.map fun b => s!"#define __lean_cfront_has_builtin_{b} 1\n") ++
   "/* The libc string and memory builtins, unless the profile rejects them
    (--reject=libc-builtin): the frontend then passes " ++ noLibcBuiltinsMacro ++ "
    after the user's -D and -U options, so that the profile alone decides,
@@ -899,6 +914,14 @@ def features : String :=
 #define __lean_cfront_has_extension_c_atomic 0
 #endif
 #undef " ++ noAtomicsMacro ++ "
+" ++
+  "/* The alloca builtins, unless the profile rejects them (--reject=alloca):
+   the frontend then passes " ++ noAllocaMacro ++ " after the user's -D and
+   -U options, so that the profile alone decides, and it is removed here. */
+#ifndef " ++ noAllocaMacro ++ "
+" ++ String.join (allocaBuiltins.map fun b => s!"#define __lean_cfront_has_builtin_{b} 1\n") ++
+  "#endif
+#undef " ++ noAllocaMacro ++ "
 " ++
   "/* Clang's elementwise minimum and maximum builtins, with the option that
    accepts them (--elementwise-builtins): the frontend then passes
@@ -931,10 +954,14 @@ def headersFor (minimal : Bool) : List (String × String) :=
   else headers
 
 /-- The name of the cache subdirectory for this version and the headers
-`hs`: a different text gives a different directory. -/
+`hs`: a different text gives a different directory. The hash has 16
+hexadecimal digits, leading zeros included, so that the directory's path,
+which every offset after an include of one of the headers counts, has one
+length whatever the text (#365). -/
 def dirNameOf (hs : List (String × String)) : String :=
   let h := hash (String.join (hs.map fun (n, t) => n ++ "\x00" ++ t ++ "\x00"))
-  let hex := String.ofList (Nat.toDigits 16 h.toNat)
+  let digits := Nat.toDigits 16 h.toNat
+  let hex := String.ofList (List.replicate (16 - digits.length) '0' ++ digits)
   s!"include-{versionString}-{hex}"
 
 /-- The name of the cache subdirectory for this version and these headers:

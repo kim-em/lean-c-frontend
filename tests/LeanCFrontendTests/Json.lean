@@ -365,6 +365,20 @@ def ast : List TestCase :=
         count "\"kind\":\"vaArgPack\"}", count "\"kind\":\"vaArgPackLen\"}", count "\"dynamic\":false",
         encodeDecode fp == some fp)
       ([], 1, 1, 1, 1, 1, 0, true)),
+   -- The alloca builtins of #365: `align` and `max` only when given, and
+   -- the `alloca` spelling of the GNU dialects.
+   (let src := "void *alloca(unsigned long);\nvoid g(char *, char *, char *, char *);\n" ++
+      "void f(unsigned long n) { g(__builtin_alloca(n), __builtin_alloca_with_align(n, 64), " ++
+      "__builtin_alloca_with_align_and_max(n, 128, 4096), alloca(n)); }\n"
+    let fp := elabC src
+    let t := JsonCodec.encodeString fp
+    let count (k : String) := (t.splitOn k).length - 1
+    -- (The name `alloca`: the function's declaration and the node's spelling.)
+    checkEq "alloca: the three forms encoded and read back"
+      (errorsOf src, count "\"kind\":\"alloca\"}", count "\"kind\":\"alloca\",\"align\":64}",
+        count "\"kind\":\"alloca\",\"align\":128,\"max\":4096}", count "\"name\":\"alloca\"",
+        encodeDecode fp == some fp)
+      ([], 2, 1, 1, 2, true)),
    check "no fenvAccess member without the pragma"
      ((text.splitOn "fenvAccess").length == 1),
    check "a floating constant whose format is not its type's is not encoded"

@@ -42,7 +42,9 @@
 #            rejects their class (and the frontend's own
 #            __LEAN_C_FRONTEND_NO_LONG_DOUBLE__ for long-double, and
 #            __LEAN_C_FRONTEND_NO_LIBC_BUILTINS__ for libc-builtin, with
-#            __has_builtin 0 for the libc builtins then and 1 otherwise),
+#            __has_builtin 0 for the libc builtins then and 1 otherwise;
+#            __has_builtin is 0 for the alloca builtins exactly when alloca
+#            is rejected, whatever the user's -D and -U of the private flag),
 #            __GCC_IEC_559_COMPLEX is 0 exactly when
 #            complex types or Annex F are rejected (2 otherwise),
 #            __STDC_IEC_559__ is 1 and __GCC_IEC_559 2 unless Annex F is
@@ -74,7 +76,7 @@ ok() { pass=$((pass+1)); }
 bad() { echo "FAIL $*"; fail=1; }
 ALL="stmt-expr switch vla atomics thread-local complex int128 long-double bitint memcpy asm-label
 register-variable nonscalar-cast bit-field-type mode machine-constraint libc-builtin annex-f
-nested-tag-body array-self-init"
+nested-tag-body array-self-init alloca"
 
 nd=0
 for f in "$DIR"/fail/*.c; do
@@ -374,6 +376,19 @@ for cpp in internal external; do
   [ "$got" = "" ] && ok || bad "-U__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__ after --reject=libc-builtin [--cpp=$cpp]: got '$got'"
   got=$("$BIN" --cpp=$cpp -E "$WORK/hb.c" 2>&1 | grep -v '^#' | tr -d ' \n')
   [ "$got" = "has_strlen" ] && ok || bad "__has_builtin(__builtin_strlen) without a profile [--cpp=$cpp]: got '$got'"
+done
+# __has_builtin follows the alloca class (#365) for the three alloca
+# builtins, whatever the user's -D and -U of the private flag, with both
+# preprocessors; the flag is never in the source's macro table.
+printf '#if __has_builtin(__builtin_alloca)\nha\n#endif\n#if __has_builtin(__builtin_alloca_with_align)\nhw\n#endif\n#if __has_builtin(__builtin_alloca_with_align_and_max)\nhm\n#endif\n#ifdef __lean_cfront_no_alloca\nflag_seen\n#endif\n' > "$WORK/hal.c"
+for cpp in internal external; do
+  for opt in "" --reject=alloca --reject=all; do
+    want=hahwhm; [ -n "$opt" ] && want=""
+    for user in "" -D__lean_cfront_no_alloca -U__lean_cfront_no_alloca; do
+      got=$("$BIN" --cpp=$cpp $opt $user -E "$WORK/hal.c" 2>&1 | grep -v '^#' | tr -d ' \n')
+      [ "$got" = "$want" ] && ok || bad "__has_builtin of the alloca builtins ${opt:-without a profile} $user [--cpp=$cpp]: got '$got', expected '$want'"
+    done
+  done
 done
 # __has_extension(c_atomic) follows the atomics class alone (#330), not
 # __STDC_NO_ATOMICS__ nor the features header's macros, which the user may

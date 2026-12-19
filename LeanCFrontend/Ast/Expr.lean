@@ -357,6 +357,19 @@ inductive Builtin where
   `minimumNumber` or `maximumNumber` of them (`op`), with its exception
   (invalid, for a signalling NaN operand). -/
   | elementwise (op : MinMaxOp)
+  /-- `__builtin_alloca(n)` (`align = none`), `__builtin_alloca_with_align(n,
+  a)` (`align = some a`, `max = none`) and
+  `__builtin_alloca_with_align_and_max(n, a, m)` (`max = some m`), and in
+  the GNU dialects a call of the program's `void *alloca(size_t)` (GCC
+  manual, *Other Builtins*). The one operand `n` is a `size_t` rvalue; the
+  value, of type `void *`, points to a fresh object of `n` bytes with
+  indeterminate contents, aligned to the target's biggest alignment
+  (`Target.biggestAlignment`, 16 bytes on both targets) without `align`,
+  and to `a` bits with it (`a` a power of two from 8 to 2^31,
+  `Builtin.allocaAlignOK`). Its lifetime ends when the enclosing function
+  returns, not at the end of the enclosing block. `m` (a byte count) is a
+  hint that GCC does not check: it bounds nothing. -/
+  | alloca (align : Option Nat) (max : Option Nat)
   /-- A builtin the embedder declared (`Env.builtins`, `Program.builtins`):
   the declaration of the node's name gives its operands and result
   (`BuiltinDecl`). The frontend does not know what it computes. -/
@@ -383,7 +396,15 @@ def Builtin.defaultName : Builtin → String
   | .elementwise op => op.builtinName
   | .toIntegral op => "__builtin_" ++ op.suffix
   | .copysign => "__builtin_copysign"
+  | .alloca none _ => "__builtin_alloca"
+  | .alloca (some _) none => "__builtin_alloca_with_align"
+  | .alloca (some _) (some _) => "__builtin_alloca_with_align_and_max"
   | .embedder => ""
+
+/-- The alignment arguments (in bits) that `__builtin_alloca_with_align`
+accepts, as GCC 14 does: a power of two from 8 to 2^31. -/
+def Builtin.allocaAlignOK (a : Nat) : Bool :=
+  8 ≤ a && a ≤ 2 ^ 31 && a &&& (a - 1) == 0
 
 /-- The suffix of a `<math.h>` function of type `k`: none for `double`,
 `f` for `float`, `l` for `long double`. -/

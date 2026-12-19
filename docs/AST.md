@@ -2774,6 +2774,7 @@ the program's own (*Idempotence*).
 | `overflow op` | `__builtin_{s,u}{add,sub,mul}{,l,ll}_overflow(a, b, r)` | the fixed type (`int`, `long`, `long long` or unsigned), pointer to it | `_Bool` |
 | `overflowP op signed width` | `__builtin_{add,sub,mul}_overflow_p(a, b, c)` | promoted integers, `c` an integer | `_Bool` |
 | `objectSize type dynamic` | `__builtin_object_size(p, type)`, `__builtin_dynamic_object_size(p, type)` | `const void *`, not evaluated | `size_t` |
+| `alloca align max` | `__builtin_alloca(n)`, `__builtin_alloca_with_align(n, a)`, `__builtin_alloca_with_align_and_max(n, a, m)`; `alloca(n)` in the GNU dialects | `size_t` | `void *` |
 | `vaArgPack` | `__builtin_va_arg_pack()` | | `void` |
 | `vaArgPackLen` | `__builtin_va_arg_pack_len()` | | `int` |
 | `embedder` | an embedder's builtin, `name(args)` | as declared | as declared |
@@ -2891,6 +2892,99 @@ what a pointer variable points to), and it gives the unknown one where
 `p` has side effects. A consumer may therefore always answer "unknown",
 as the interpreter does. The call is not a constant expression (GCC's is
 not either, in an integer constant expression or a static initialiser).
+
+**`alloca align max`** (#365) is `__builtin_alloca(n)` (`align` and `max`
+`none`), `__builtin_alloca_with_align(n, a)` (`align` `some a`, `max`
+`none`) and `__builtin_alloca_with_align_and_max(n, a, m)` (both `some`),
+with GCC's prototypes `void *(size_t)`, `void *(size_t, size_t)` and
+`void *(size_t, size_t, size_t)`: the one operand is `n`, converted to
+`size_t` as for an argument, and the node's type is `void *`
+(`BuiltinOK`: an operand of type `size_t`, an unqualified `void *`
+result, `align` a power of two from 8 to 2^31 when given
+(`Builtin.allocaAlignOK`), and `max` only with `align`, a value of
+`size_t`, below 2^64 on both targets). `a` (a number of **bits**) and
+`m` (a number of bytes) are not operands: each, converted to `size_t`,
+must fold to a constant, an integer constant expression or an arithmetic
+constant expression (`expr.builtin-args` otherwise; GCC converts and
+folds, so `64.0`, `32.0 + 32.0`, `2.0 * 4` and `(1 ? 64 : k)` are
+accepted, and `(0, 64)` and a `const int` object are not; GCC also folds
+some expressions with objects, `64 + 0 * k`, which are `expr.builtin-args`
+here), `a` a power of two from 8 to 2^31 (`expr.builtin-args` otherwise,
+as in GCC 14, also for a floating `a` outside `size_t`'s range), and `m`
+any value (`-1` is `SIZE_MAX`; a floating `m` outside `size_t`'s range,
+which GCC accepts with a value of its own, is `unsupported.builtin`).
+Evaluating the node is a call: its operand's side effects are sequenced
+before the allocation and the rest of the enclosing expression
+(`n = (__builtin_alloca(n++) != 0)` is defined). Evaluating the node allocates a new object of `n`
+bytes, with indeterminate contents and no declared type (its effective
+type is that of the last store, as for `malloc`), and gives a pointer to
+its first byte, aligned to `Target.biggestAlignment` (16 on both targets)
+without `align` and to `a / 8` bytes with it. The object's lifetime
+ends when the **function** that evaluated the node returns: not at the
+end of the enclosing block or statement expression, and not when the
+block of a variable length array declared before it ends (GCC 14, as a
+black box, keeps the storage then too). A node in a loop allocates a new
+object on each evaluation, and all of them live until the return. `n`
+of 0 gives a non-null pointer to an object of no bytes; whether it
+compares equal to another object's address depends on GCC's
+optimisation level (as a black box, two `__builtin_alloca(0)` compare
+equal at `-O0` on x86-64 and not at `-O2`), so a program cannot rely on
+either. `m` is a hint that GCC 14 does not check (`n` greater than `m`
+runs as without it), and it bounds nothing here. A call that needs more
+storage than the stack has is outside the model (GCC's program crashes):
+a consumer may fail at run time. The node is not a constant expression
+(`init.not-constant` in a static initialiser, as in GCC). `free` of the
+pointer is undefined.
+
+The spelling `alloca`: glibc's `<alloca.h>` (and `<stdlib.h>` in the GNU
+dialects) defines `alloca(size)` as `__builtin_alloca (size)` when
+`__GNUC__` is defined, so a program that includes it has the builtin in
+every dialect. Without the macro, as in GCC 14:
+- a call of an undeclared `alloca` is an implicit declaration, an error
+  (`decl.implicit-function`) in every dialect;
+- with `-fpermissive` in the GNU dialects, the implicit declaration of
+  `alloca` has the builtin's type `void *(size_t)`, as in GCC (which
+  warns that it is incompatible with the builtin), so the call and every
+  later call is the node; in the ISO dialects it is `int ()`, an ordinary
+  function;
+- in the GNU dialects, GCC 14 takes a declaration of `alloca` with
+  external linkage as its builtin's when it is prototyped with one
+  integer parameter as wide as `size_t` (of either signedness, an
+  enumerated type too, not `_Bool`) and returns a pointer (`void
+  *(size_t)`, `char *(long)`), or when it is `void *()` without a
+  prototype. A call of such a function, its callee `alloca` through
+  parentheses, `*` and `&` (`(&alloca)(n)`, `(*alloca)(n)`), is the node
+  `alloca none none` with the spelling `alloca` (`--emit=c` prints it as
+  `__builtin_alloca`): the argument is converted to the parameter's type
+  and then to `size_t`, and the node's value to the declared return type
+  (`char *`). Without a prototype the call must have one integer
+  argument, converted to `size_t`; another call (two arguments, a
+  `double`) is `unsupported.builtin` (GCC compiles it as a call of an
+  external `alloca`, which glibc does not define). Any other use of the
+  name (`(0, alloca)(n)`, `fp = alloca`) is `unsupported.builtin`: GCC
+  folds some to the builtin and compiles others as references to an
+  external `alloca`, depending on the optimisation level. So is a
+  definition of `alloca` of such a type with external linkage, whose
+  calls GCC compiles as the builtin at `-O0` and as calls of the
+  definition at `-O2` (a definition without a prototype too). A
+  declaration of any other type (`void *alloca(unsigned)`, `int
+  alloca(int)`), for which GCC warns that it conflicts with the builtin,
+  is an ordinary function, defined or not, its calls ordinary calls, as
+  in GCC at every optimisation level; so is a function `alloca` with
+  internal linkage;
+- in the ISO dialects (`-std=c17`), `alloca` is an ordinary function, and
+  its call an ordinary call of the external function `alloca` (which
+  glibc does not define, so GCC's program does not link).
+
+`__builtin_alloca` and its variants name no function here: a use other
+than a call is `expr.undeclared`, as for the other builtins (GCC takes the
+address of `__builtin_alloca` as that of an external `alloca`, which glibc
+does not define). Under `--reject=alloca` each of these calls,
+the `alloca` spelling of the GNU dialects included, is `profile.alloca`,
+and `__has_builtin` is 0 for the three builtins (docs/INTERFACE.md,
+*Elaboration profiles*). The interpreter supports neither `setjmp` nor
+`longjmp`, so a function is only left by returning (or by the end of the
+program).
 
 **The `<math.h>` builtins with nodes** (#230) are `fabs`, the roundings
 to an integral value (`toIntegral op`, with `IntegralOp`: `floor`, `ceil`,
@@ -4906,7 +5000,10 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
   `clz`, `ctz` and `popcount`; `{"kind":"overflow","op":O}` with `O` one of
   `"add"`, `"sub"`, `"mul"`; `{"kind":"overflowP","op":O,"signed":B,
   "width":N}`; `{"kind":"objectSize","type":N}`, then `"dynamic":true`
-  when the flag is set (a missing member is false).
+  when the flag is set (a missing member is false);
+  `{"kind":"alloca"}` for `alloca none none`, then `"align":N` when
+  `align` is `some N` and `"max":N` when `max` is `some N` (a missing
+  member is `none`; `max` may be larger than 2^53, a decimal string then).
 
 For example, the lvalue conversion of a local `x` of type `int` (type
 reference 3, file 0, line 4, column 10, byte offset 57 in the lexed text):
