@@ -1495,10 +1495,14 @@ requirement `hardwarefloat`).
   diagnostics), `elaborateBytesWith_lower`, `elaborateBytesIO_lower` and
   `elaborateIO_lower` (the same of a run of an IO form, with the run of
   its typing form from the same state, whose tree is the pure
-  `typePreprocessed` of the preprocessor's output), `elaborateFile_lower`,
-  `Elab.elaborate_lower`, `Elab.elaborateFull_lower`,
-  `Elab.lowerOrReport_lower`, `Pinned.checkRun_lower` and
-  `Pinned.checked_lower`, the outcomes of `finishTyped`
+  `typePreprocessed` of the preprocessor's output, and that run's
+  preprocessing, digests and recorded files: `TypedRun`, `RecordedRun`),
+  `elaborateFile_lower`, `Elab.elaborate_lower`,
+  `Elab.elaborateFull_lower` and `Elab.lowerOrReport_lower` (a failure
+  carries an error; the `_ok` corollaries), `Pinned.runFrom_lower`,
+  `Pinned.checked_lower` (about the result's own typing run, besides the
+  replay), `Pinned.runInline_checkRun_lower` and
+  `Pinned.checkRun_lower`, the outcomes of `finishTyped`
   (`finishTyped_error`, `finishTyped_lowerError`, `finishTyped_checkError`,
   `finishTyped_checked`, `finishTyped_ok`) and the defining equations
   `elaborate_eq` and the rest. `lower` reaches no `partial def` or
