@@ -233,6 +233,19 @@ def bitFieldValue (v : Ast.Expr) (p : Option PtrConst) : Option Int :=
   | .conv .toBool .. => p.map (·.truth)
   | _ => none
 
+/-- The address a bit-field with the layout `bf` holds for a scalar `v`
+(with its pointer constant `p`): a pointer constant converted to an
+integer, an address or a label, in a bit-field as wide as a pointer that
+starts at a byte (typing keeps one aligned as a pointer, as GCC does). -/
+def bitFieldAddr (s : StaticCtx) (bf : Ast.BitFieldLayout) (v : Ast.Expr) (p : Option PtrConst) :
+    Option Piece :=
+  if bf.width == 8 * s.target.pointer.size && bf.bitPos % 8 == 0 then
+    match v.node, p with
+    | .conv .pointerToInt .., some (.addr sym o) => some (.addr sym o)
+    | .conv .pointerToInt .., some (.label f l) => some (.label f l)
+    | _, _ => none
+  else none
+
 def flattenInto (s : StaticCtx) (t : QualType) (off : Nat) (si : StaticInit)
     (st : FlatState) : FlatState :=
   match si with
@@ -304,6 +317,8 @@ def flattenInto (s : StaticCtx) (t : QualType) (off : Nat) (si : StaticInit)
           | some bf, .scalar _ v p =>
             if let some x := bitFieldValue v p then
               st := writeBits st (off + bf.unitOffset) bf.bitPos bf.width (toBits bf.width x)
+            else if let some q := bitFieldAddr s bf v p then
+              st := { st with pieces := st.pieces.push (off + bf.unitOffset + bf.bitPos / 8, q) }
           | some _, _ => pure ()
           | none, _ => st := flattenInto s m.type (off + m.offset) members[i] st
         return st
@@ -315,9 +330,10 @@ def flattenInto (s : StaticCtx) (t : QualType) (off : Nat) (si : StaticInit)
       | some m =>
         match m.bitField, v with
         | some bf, .scalar _ x p =>
-          match bitFieldValue x p with
-          | some y => writeBits st (off + bf.unitOffset) bf.bitPos bf.width (toBits bf.width y)
-          | none => st
+          match bitFieldValue x p, bitFieldAddr s bf x p with
+          | some y, _ => writeBits st (off + bf.unitOffset) bf.bitPos bf.width (toBits bf.width y)
+          | none, some q => { st with pieces := st.pieces.push (off + bf.unitOffset + bf.bitPos / 8, q) }
+          | none, none => st
         | _, w => flattenInto s m.type (off + m.offset) w st
       | none => st
     | _ => st
@@ -433,15 +449,15 @@ def StaticInit.check (s : StaticCtx) (t : QualType) : StaticInit → Except Stri
 termination_by si => 2 * sizeOf si
 where
   /-- The initialiser of the member `m`: of a bit-field, a value
-  `bitFieldValue` reads. -/
+  `bitFieldValue` or `bitFieldAddr` reads. -/
   member (m : Ast.Member) : StaticInit → Except String Unit
     | .zero => pure ()
     | si@(.scalar _ v p) =>
       match m.bitField with
-      | some _ =>
-        match bitFieldValue v p with
-        | some _ => pure ()
-        | none => throw s!"the bit-field '{m.name.getD ""}' has a value that is not an integer constant"
+      | some bf =>
+        match bitFieldValue v p, bitFieldAddr s bf v p with
+        | some _, _ | none, some _ => pure ()
+        | none, none => throw s!"the bit-field '{m.name.getD ""}' has a value that is not an integer constant, nor an address it can hold"
       | none => si.check s m.type
     | si =>
       match m.bitField with
