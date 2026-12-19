@@ -848,8 +848,9 @@ requirement `hardwarefloat`).
   that GCC 14 ignores no longer sets it: one after a conflicting attribute
   (`pure`, `const`, `returns_twice`, `warn_unused_result`, `malloc`,
   `alloc_size`, `alloc_align`) on the same or an earlier declaration, also
-  the attribute GCC's built-in functions of 464 library names carry
-  (`abs`, `strlen`, `malloc`, ...: `Elab/BuiltinRivals.lean`), and one in a
+  the attribute GCC's built-in functions of 464 library names and 574
+  `__builtin_` spellings carry (`abs`, `strlen`, `malloc`,
+  `__builtin_abs`, ...: `Elab/BuiltinRivals.lean`), and one in a
   position where it appertains to a type (`int (__attribute__((noreturn))
   *f(void));`, `int f(void) [[gnu::noreturn]];`). One GCC honours and the
   frontend dropped now sets it (`int *__attribute__((noreturn)) f(void);`).

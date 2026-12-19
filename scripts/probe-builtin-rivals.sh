@@ -13,6 +13,9 @@
 #    'noreturn' in declaration of a built-in function 'NAME' because it
 #    conflicts with attribute 'ATTR'" exactly for the names wanted, and
 #    names ATTR;
+#  - so does `__attribute__((noreturn)) __typeof__(__builtin_NAME)
+#    __builtin_NAME;` for the built-ins' own spellings, which are built-in
+#    functions in every dialect (a third pass, as for `abs`);
 #  - `struct Zz *NAME(struct Zz);` (a type no built-in has) makes it warn
 #    "conflicting types for built-in function 'NAME'; expected 'TYPE'",
 #    which gives the built-in's type as GCC spells it.
@@ -33,11 +36,12 @@ trap 'rm -rf "$W"' EXIT
 CC1="$("$CC" -print-prog-name=cc1)"
 strings "$CC1" | grep -oE '^__builtin_[a-z_][a-z0-9_]*$' | sed 's/^__builtin_//' | sort -u > "$W/cands"
 awk '{print "__attribute__((noreturn)) __typeof__(__builtin_" $1 ") " $1 ";"}' "$W/cands" > "$W/nr.c"
-awk '{print "struct Zz *" $1 "(struct Zz);"}' "$W/cands" > "$W/ty.c"
+awk '{print "__attribute__((noreturn)) __typeof__(__builtin_" $1 ") __builtin_" $1 ";"}' "$W/cands" > "$W/nrb.c"
+awk '{print "struct Zz *" $1 "(struct Zz);"; print "struct Zz *__builtin_" $1 "(struct Zz);"}' "$W/cands" > "$W/ty.c"
 # NAME ATTR, for dialect $1.
 # (The compiler fails, on the candidates that are not functions.)
 rivals() {
-  { LC_ALL=C "$CC" -std="$1" -fsyntax-only "$W/nr.c" 2>&1 || true; } \
+  { LC_ALL=C "$CC" -std="$1" -fsyntax-only "$W/${2:-nr}.c" 2>&1 || true; } \
     | sed -nE "s/.*ignoring attribute 'noreturn' in declaration of a built-in function '([a-z0-9_]+)' because it conflicts with attribute '([a-z_]+)'.*/\1 \2/p" \
     | sort -u
 }
@@ -49,8 +53,14 @@ types() {
 }
 for d in c99 c11 c17 c2x gnu99 gnu11 gnu17 gnu2x; do
   rivals $d > "$W/r-$d"
+  rivals $d nrb > "$W/rb-$d"
   types $d > "$W/t-$d"
 done
+for d in c11 c17 c2x gnu99 gnu11 gnu17 gnu2x; do
+  cmp -s "$W/rb-c99" "$W/rb-$d" || { echo "the __builtin_ spellings differ in $d" >&2; exit 1; }
+done
+join -t'|' <(cut -d' ' -f1 "$W/rb-c99") "$W/t-gnu17" > "$W/rbt"
+[ "$(wc -l < "$W/rbt")" = "$(wc -l < "$W/rb-c99")" ] || { echo "a __builtin_ type is missing" >&2; exit 1; }
 for d in gnu99 gnu11 gnu2x; do
   cmp -s "$W/r-gnu17" "$W/r-$d" || { echo "the GNU dialects differ ($d)" >&2; exit 1; }
 done
@@ -83,7 +93,8 @@ attribute that conflicts with GNU \`noreturn\` (\`pure\`, \`const\`,
 
 namespace LeanCFrontend.Elab
 
-/-- \`(name, attribute, type, iso)\`: the built-in function \`name\`, the
+/-- \`(name, attribute, type, iso)\`: the built-in function \`name\` (a
+library function's name, or a built-in's own \`__builtin_\` spelling), the
 attribute it has, its type as GCC spells it, and the first ISO dialect in
 which it is a built-in (\`none\`: in the GNU dialects only; it is one in
 every GNU dialect). -/
@@ -103,6 +114,10 @@ EOF
     first=0
     printf '  ("%s", "%s", "%s", %s)' "$name" "$attr" "$ty" "$iso"
   done < "$W/r-gnu17"
+  while read -r name attr; do
+    ty=$(grep "^$name|" "$W/t-gnu17" | cut -d'|' -f2)
+    printf ',\n  ("%s", "%s", "%s", some .c99)' "$name" "$attr" "$ty"
+  done < "$W/rb-c99"
   printf ']\n\nend LeanCFrontend.Elab\n'
 } > "$OUT"
-echo "wrote $OUT: $(wc -l < "$W/r-gnu17") functions"
+echo "wrote $OUT: $(wc -l < "$W/r-gnu17") library functions, $(wc -l < "$W/rb-c99") __builtin_ spellings"

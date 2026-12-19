@@ -3729,8 +3729,10 @@ pointer, the parameters, the brackets of an array or a type specifier
 appertains to a type (`int f(void) [[gnu::noreturn]];` is not
 `noreturn`; `[[noreturn]]` there gets "'noreturn' attribute ignored").
 GCC's built-in functions carry their own attributes, before any
-declaration's: the 464 functions of `Elab/BuiltinRivals.lean` (in the
-GNU dialects; fewer in the ISO ones, `strdup` from C23 only), found by
+declaration's: the 1038 functions of `Elab/BuiltinRivals.lean`, 464
+library names (in the GNU dialects; fewer in the ISO ones, `strdup` from
+C23 only) and 574 of the built-ins' own spellings (`__builtin_abs`,
+`__builtin_setjmp`, in every dialect), found by
 black-box tests of GCC 14 with `scripts/probe-builtin-rivals.sh`, which
 regenerates the table, have one that conflicts with `noreturn` (`abs` is
 `const`, `strlen` `pure`, `calloc` `malloc`), so `__attribute__((noreturn))

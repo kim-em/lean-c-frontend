@@ -3,8 +3,8 @@
    each function nr_* is noreturn and each rt_* is not, and so are the
    names below. tests/cli/run.sh checks the frontend's summary and, with
    __builtin_has_attribute, GCC. */
-/* noreturn: fabs toupper */
-/* returning: abs strlen calloc */
+/* noreturn: fabs toupper __builtin_trap __builtin_ffs */
+/* returning: abs strlen calloc __builtin_abs __builtin_strlen */
 
 /* An attribute that conflicts with noreturn, first in the list or on an
    earlier declaration, wins; noreturn first wins over it. */
@@ -62,3 +62,11 @@ float fabs(float);
 __attribute__((noreturn)) float fabs(float);
 static int toupper(int c) { return c; }
 __attribute__((noreturn)) int toupper(int);
+/* So do the built-ins' own spellings (__builtin_trap has no conflicting
+   attribute). */
+int __builtin_abs(int) __attribute__((noreturn));
+unsigned long __builtin_strlen(const char *);
+unsigned long __builtin_strlen(const char *) __attribute__((noreturn));
+void __builtin_trap(void) __attribute__((noreturn));
+long __builtin_ffs(long);
+long __builtin_ffs(long) __attribute__((noreturn));
