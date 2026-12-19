@@ -42,8 +42,13 @@
 #            in a fail/ directory: every other is checked. Excluded, with
 #            the reason for each: tests/parse/ok/c23.c (not a valid
 #            translation unit, as tests/layout/run.sh says),
-#            tests/elementwise/progs/lean_h.c (needs Lean's headers) and
-#            tests/embed/fixture (needs its include paths).
+#            tests/elementwise/progs/lean_h.c (needs Lean's headers),
+#            tests/embed/fixture (needs its include paths) and
+#            tests/aarch64/guest_preload.c (not frontend input: the
+#            LD_PRELOAD library that the cross compiler builds for the
+#            programs tests/aarch64/runguest.py runs, which needs
+#            `__attribute__((constructor))`, which the frontend does not
+#            support, docs/AST.md).
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -198,7 +203,7 @@ locals_check() {
 }
 export -f locals_check; export BIN ROOT cross
 lout=$(find "$ROOT/tests" -name '*.c' -not -path '*/realcode/*' -not -path "$ROOT/tests/embed/fixture/*" \
-         -not -path "$ROOT/tests/parse/ok/c23.c" -not -path "$ROOT/tests/elementwise/progs/lean_h.c" | sort |
+         -not -path "$ROOT/tests/aarch64/guest_preload.c" -not -path "$ROOT/tests/parse/ok/c23.c" -not -path "$ROOT/tests/elementwise/progs/lean_h.c" | sort |
   xargs -P "${CFRONTEND_JOBS:-8}" -I{} bash -c 'locals_check "$1"' _ {})
 lfail=$(echo "$lout" | grep -v '^checked$\|^rejected$\|^skipped$')
 lcount() { echo "$lout" | grep -c "^$1\$"; }
