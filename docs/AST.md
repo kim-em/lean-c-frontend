@@ -3124,9 +3124,7 @@ agree:
   `-` and `~`, a conditional with a constant condition, an address
   converted back to a pointer (`(int *)((unsigned long)&x + 4)`), the
   difference of two pointers into one object, and the truth of an
-  address (`!`, `&&`, `||`, a cast to `_Bool`, a comparison with 0, and
-  the comparison of two addresses, in one object by their offsets, of two
-  objects as different). The value is an integer (`intConst`: `(unsigned
+  address and the comparison of two (below). The value is an integer (`intConst`: `(unsigned
   long)&a[3] - (unsigned long)a`) or an address plus an offset, as
   `pointerToInt` of the pointer constant of that address (`(unsigned
   long)&x + 3` is `pointerToInt` of `(char *)&x + 3`); any other result
@@ -3155,7 +3153,49 @@ agree:
   makes weak (`extern int g; _Bool b = &g; extern int g
   __attribute__((weak));`), whose address GCC took as not null where the
   initialiser was, gives `intConst 1` instead, since the program's merged
-  declarations say it may be null;
+  declarations say it may be null. The truth of a pointer constant
+  (`(_Bool)p`, `!p`, `p && q`, `p || q`, `p ? x : y`) and the comparison
+  of two (`==`, `!=`, `<`, `<=`, `>`, `>=`, on pointers or on addresses
+  converted to integers of pointer width) are folded by one rule wherever
+  a static initialiser has them, nested in arithmetic, in a member, element
+  or bit-field, in the condition of a pointer constant and in a `_Bool`
+  object's own initialiser (`Elab.ptrTruthE`, `Elab.ptrCompare`), to the
+  values GCC folds them to (black-box tests, GCC 14; the result of a
+  nested one is an integer constant, `int x = (&g == 0) + 3;` is
+  `intConst 3`). The frontend folds only what it knows. An address is
+  *known* when it is in its object or just past its end (6.5.6p8: the
+  object's size from its type, a string literal's from its code units),
+  or is the address of a function or of an object of incomplete type
+  itself (offset 0). Then:
+  - an integer-valued pointer is true unless 0 (a null pointer), and two
+    compare equal as their values; a label's address is true and equal to
+    itself;
+  - a known address is true, unless it is that of an undefined weak
+    symbol (`weakUndefined`, which may be null: `!&w` is
+    `init.not-constant`, as GCC says), and so is unequal to a null pointer;
+  - two known addresses in one object (the same symbol, a weak one too:
+    `&w == &w`) compare as their offsets, also ordered (6.5.8p5);
+  - the known addresses of two objects or functions are unequal when they
+    are at the same offset in each (`&g + 1 != &h + 1`), unless both are
+    undefined weak symbols, either is an alias, or both are string
+    literals one of which begins with the other's code units (which may
+    share storage, 6.4.5p7: `"a" == "a"`, which GCC folds to 1, but the
+    frontend gives them two objects); at different offsets they may be
+    equal (one just past the end of an object may be the start of
+    another, 6.5.9p6: `&g + 1 == &h`), as GCC refuses them;
+  - anything else is `init.not-constant`: an address that is not known
+    (`(_Bool)(a - 1)`, `a + 3 == 0`, `(_Bool)(f + 1)`, `ext + 1` of an
+    incomplete array, which GCC folds as if C defined them); an ordered
+    comparison of pointers not into one object (`&g < &h`, `&g > (int
+    *)0`, `(int *)4 < (int *)8`; 6.5.8p5); an address against an integer
+    value other than 0; the address of a thread-local object (6.6p9). The
+    difference of two pointers (`&a[3] - a`) and an integer computed from
+    addresses that cancel out (`(long)(a - 1) - (long)a`) need known
+    addresses too. Integer constant expressions (`case` labels,
+    enumerators, array sizes, `_Static_assert`) do not fold them: they are
+    not integer constant expressions (6.6p6), which GCC accepts only as an
+    extension (with a `-pedantic` warning); nor does a `constexpr` object
+    (`decl.constexpr-value`), as GCC refuses it;
 - `flat`, a list of `DataItem`s laid out consecutively from offset 0,
   covering the object exactly: `zeros n`, `int width value` (1, 2, 4 or 8
   bytes, little-endian), `float32 bits`, `float64 bits`, `float80 bits`

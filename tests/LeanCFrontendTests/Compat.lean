@@ -16,7 +16,9 @@ Unit tests for the requests from lean-verified-c-compiler:
   statements `e; return;` in the GNU dialects, rejected in the ISO ones;
 * GNU static initialisers of flexible array members (#214): the count,
   the extent, the dialect and storage rules, and the checker's rule
-  (`FlexInitAgrees`), which rejects initialisers whose forms disagree.
+  (`FlexInitAgrees`), which rejects initialisers whose forms disagree;
+* the truth and comparisons of pointer constants in static initialisers
+  (#332, #333): their folded values, and the forms refused.
 -/
 
 namespace LeanCFrontendTests.CompatTests
@@ -291,7 +293,93 @@ def flexInit : List TestCase :=
        | .error e => e.msg.startsWith "flexCount exceeds"
        | .ok _ => false)]
 
+/-- The integer constant the scalar initialiser of global `n` is folded to. -/
+def intInit (p : Program) (n : String) : Option Int :=
+  match (initOf p n).map (·.typed) with
+  | some (StaticInit.scalar e) => match e.node with
+    | .intConst v => some v
+    | _ => none
+  | _ => none
+
+/-- The values `src` folds the globals `ns` to, when it elaborates and the
+checker accepts it. -/
+def folded (src : String) (ns : List String) : Option (List Int) :=
+  (program src).bind fun p => if checks p then ns.mapM (intInit p) else none
+
+def ptrDecls : String :=
+  "int g, h, a[2]; struct S { int m, n; } s; int f(void) { return 0; }\n" ++
+  "extern int w __attribute__((weak)), w2 __attribute__((weak)); int wd __attribute__((weak)) = 1;\n"
+
+/-- The truth and comparisons of pointer constants in static initialisers
+(#332, #333): one rule (`Elab.ptrTruthE`, `Elab.ptrCompare`) wherever they
+appear, folded where the frontend knows the value, as GCC folds it, and
+otherwise `init.not-constant`. -/
+def pointerTruth : List TestCase :=
+  let no (name src : String) := failsWith name (ptrDecls ++ src) "init.not-constant"
+  [checkEq "an address against null, nested, as GCC folds it"
+     (folded (ptrDecls ++ "int x1 = &g == 0, x2 = 0 != &g, x3 = (char *)&s.n == 0, x4 = (int)(&g != 0) + 3, " ++
+        "x5 = f == 0, x6 = &wd != 0, x7 = (1 ? &g : 0) == 0, x8 = \"abc\" != 0;")
+       ["x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8"])
+     (some [0, 1, 0, 4, 0, 1, 0, 1]),
+   checkEq "integer-valued pointers compare as values"
+     (folded (ptrDecls ++ "int x1 = (int *)0 == 0, x2 = (int *)4 == (int *)4, x3 = (int *)4 != (int *)8;")
+       ["x1", "x2", "x3"])
+     (some [1, 1, 1]),
+   checkEq "two addresses in one object compare as their offsets, just past its end included"
+     (folded (ptrDecls ++ "int x1 = &a[0] < &a[1], x2 = &a[1] == a + 1, x3 = a + 2 > a, " ++
+        "x4 = &s.n + 1 == (int *)(&s + 1), x5 = &g + 1 > &g, x6 = &w == &w, x7 = &w < &w + 1;")
+       ["x1", "x2", "x3", "x4", "x5", "x6", "x7"])
+     (some [1, 1, 1, 1, 1, 1, 1]),
+   checkEq "two objects at the same offset are unequal"
+     (folded (ptrDecls ++ "int x1 = &g == &h, x2 = &g + 1 != &h + 1, x3 = (void *)&g == (void *)f, " ++
+        "x4 = &w == &g, x5 = \"ab\" == \"abc\";")
+       ["x1", "x2", "x3", "x4", "x5"])
+     (some [0, 1, 0, 0, 0]),
+   checkEq "truth: !, &&, ||, ?: and (_Bool), nested"
+     (folded (ptrDecls ++ "int x1 = !&g, x2 = !(a + 2), x3 = &g && 1, x4 = 0 || a, x5 = &g ? 5 : 6, " ++
+        "x6 = (_Bool)(a + 2) + 1, x7 = !(int *)0, x8 = (_Bool)(int *)4;")
+       ["x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8"])
+     (some [0, 0, 1, 1, 5, 2, 1, 1]),
+   checkEq "an object's extent counts its flexible array member's elements"
+     (folded "struct F { int n; int d[]; } fl = { 1, { 2, 3 } }; int x = (_Bool)(fl.d + 2), y = &fl.d[2] > fl.d;"
+       ["x", "y"])
+     (some [1, 1]),
+   check "a _Bool object keeps its (_Bool) pointer operand (#68), checked"
+     ((program (ptrDecls ++ "_Bool b = (_Bool)(a + 2);")).any fun p => checks p &&
+       (match (initOf p "b").map (·.typed) with
+        | some (StaticInit.scalar e) => (e.node matches .conv .toBool ..)
+        | _ => false)),
+   -- #333: an address outside its object, whose truth C does not define.
+   no "#333: (_Bool)(a - 1) in an int" "int x = (_Bool)(a - 1);",
+   no "#333: nested in arithmetic" "int x = (_Bool)(a - 1) + 1;",
+   no "#333: in a member" "struct { int m; } t = { (_Bool)(a - 1) };",
+   no "#333: in an element" "int y[2] = { 0, (_Bool)(a + 3) };",
+   no "#333: in a _Bool bit-field" "struct { _Bool b : 1; } t = { (_Bool)(a - 1) };",
+   no "#333: in a block-scope static" "int k(void) { static int y = !(a - 1); return y; }",
+   no "#333: a _Bool object's own initialiser" "_Bool b = (_Bool)(a - 1);",
+   no "#333: a _Bool object's implicit conversion" "_Bool b = &g + 2;",
+   no "#333: the condition of a pointer" "int *p = (a - 1) ? &g : 0;",
+   no "#333: a function plus an offset" "int x = (_Bool)(f + 1);",
+   no "#333: past the start of an incomplete array" "extern int e[]; int x = (_Bool)(e + 1);",
+   no "an address outside its object, against null" "int x = a - 1 == 0;",
+   no "an address outside its object, ordered" "int x = a + 3 > a;",
+   no "a difference outside its object" "int x = &a[3] - a;",
+   no "past a flexible array member's elements" "struct F { int n; int d[]; } fl = { 1, { 2 } }; int x = (_Bool)(fl.d + 2);",
+   no "an integer from addresses outside their object" "long x = (long)(a - 1) - (long)a;",
+   -- #332: comparisons whose value is not known.
+   no "an undefined weak symbol against null" "int x = &w == 0;",
+   no "the truth of an undefined weak symbol" "int x = !&w;",
+   no "two undefined weak symbols" "int x = &w == &w2;",
+   no "two objects, ordered" "int x = &g < &h;",
+   no "an address and null, ordered" "int x = &g > (int *)0;",
+   no "two objects at different offsets" "int x = &g + 1 == &h;",
+   no "an object and a member at another offset" "int x = (void *)&g != (void *)&s.n;",
+   no "an alias and its target" "extern int al __attribute__((alias(\"g\"))); int x = &al == &g;",
+   no "two string literals that may share storage" "int x = \"a\" == \"a\";",
+   no "an address and an integer value" "int x = &g == (int *)4;",
+   no "a thread-local object" "_Thread_local int t; int x = &t == 0;"]
+
 def suites : List (String × List TestCase) :=
-  [("lean-verified-c-compiler requests", mathBuiltins ++ returnVoid ++ flexInit)]
+  [("lean-verified-c-compiler requests", mathBuiltins ++ returnVoid ++ flexInit ++ pointerTruth)]
 
 end LeanCFrontendTests.CompatTests

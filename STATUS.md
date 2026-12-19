@@ -866,6 +866,29 @@ requirement `hardwarefloat`).
   `(void *)0 == p`, for a function pointer `p`, converted `p` to `void *`,
   a conversion C17 does not have. The JSON changes at these conversions'
   kinds only; diagnostics are unchanged.
+- **The truth and comparisons of pointer constants in static
+  initialisers** (#332, #333; a change of meaning in place in version 1,
+  from the commit that makes it; docs/AST.md, *Static and thread
+  storage*). One rule (`Elab.ptrTruthE`, `Elab.ptrCompare`) folds the
+  truth of a pointer constant (`(_Bool)p`, `!p`, `&&`, `||`, `?:`) and
+  the comparison of two, wherever a static initialiser has them: nested
+  in arithmetic, in members, elements and bit-fields, in the condition of
+  a pointer constant, and in a `_Bool` object's own initialiser (#68). It
+  folds what the frontend knows, to GCC's values: an address in its
+  object or just past its end, not of an undefined weak symbol, is not
+  null; two addresses in one object compare as their offsets; the
+  addresses of two objects at the same offset differ. Comparisons with a
+  null pointer, of addresses in one object, of different objects
+  (`static int x = (p == 0);` with `p` an address constant) were
+  `init.not-constant` and are now folded, to an integer constant (#332).
+  An address outside its object (`int x = (_Bool)(a - 1);`, which was
+  folded to 1 unchecked, #333), an ordered comparison of pointers into
+  different objects, two addresses that may be equal (one just past the
+  end of an object and another's start, an alias, two string literals
+  that may share storage) are `init.not-constant`. So is a `_Bool`
+  object's `(_Bool)(a - 1)` or `a + 3`, which was accepted with its
+  operand kept. The checker is unchanged: what is newly folded is an
+  integer constant.
 - **Members have the range of their declaration** (decision 36; a new
   member in place in version 1, from the commit that adds it;
   docs/AST.md, *The composite table*). `Member.declRange : Option

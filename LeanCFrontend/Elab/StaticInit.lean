@@ -425,6 +425,142 @@ def weakUndefined (s : State) (sym : String) : Bool :=
   ((fi.bind (s.functions[·]?)).any fun f => f.attrs.weak && f.attrs.aliasOf.isNone &&
     (f.definition == .none || f.definition == .inlineOnly))
 
+/-! ## The truth and comparison of pointer constants -/
+
+/-- What the symbol (or key, `linkKey`) of an address is the address of,
+for folding its truth and comparisons: an object (its extent, `none`
+while its type is incomplete; whether it is an alias of another symbol), a
+function (whose only address is its own), or a string literal (its size).
+`none` for a symbol the unit does not know. -/
+inductive AddrBase where
+  | object (size : Option Nat) (alias : Bool)
+  | function (alias : Bool)
+  | string (data : Ast.StringData)
+
+def addrBase (s : State) (sym : String) : Option AddrBase :=
+  -- An object's extent: its size, and the elements a GNU static
+  -- initialiser gives its flexible array member (`flexCount`).
+  let flex (idx : Nat) (ty : CType) : Nat :=
+    match (s.typedInits[idx]?).map (·.flexCount), ty with
+    | some (k + 1), .composite c =>
+      match (s.composites[c]?).bind (·.members.back?) with
+      | some m => match m.type.ty with
+        | .array el _ => (k + 1) * (((typeLayout s el.ty).map (·.size)).getD 0)
+        | _ => 0
+      | none => 0
+    | _, _ => 0
+  let obj (idx : Nat) := (s.globals[idx]?).map fun g =>
+    AddrBase.object ((typeLayout s g.type.ty).map (·.size + flex idx g.type.ty)) g.attrs.aliasOf.isSome
+  let fn (idx : Nat) := (s.functions[idx]?).map fun f => AddrBase.function f.attrs.aliasOf.isSome
+  if sym.startsWith "\x00g" then (sym.drop 2).toNat?.bind obj
+  else if sym.startsWith "\x00f" then (sym.drop 2).toNat?.bind fn
+  else match s.symbols[sym]? with
+    | some (.global idx) => obj idx
+    | some (.function idx) => fn idx
+    | some .string =>
+      (s.strings.find? (·.symbol == sym)).map .string
+    | none => none
+
+/-- The reason an address outside its object is refused (`addrOutside?`). -/
+def outsideWhy : String :=
+  "an address outside its object (or past the start of a function or an object of incomplete type), which C does not define (6.5.6p8)"
+
+/-- Why the frontend cannot know where the address `sym + off` is, or
+`none` when it can: an address in its object or just past its end (C11
+6.5.6p8), or the address of a function or of an object of incomplete type
+itself. Any other address (`a - 1`, `&x + 2`, `f + 1`) is one whose
+computation C does not define, whatever GCC folds it to (`docs/AST.md`,
+*Static and thread storage*). -/
+def addrOutside? (s : State) (sym : String) (off : Int) : Option String :=
+  let ok := off == 0 || (0 < off && match addrBase s sym with
+    | some (.object (some n) _) => off ≤ n
+    | some (.string d) => off ≤ d.units.size * (s.target.intLayout d.elem).size
+    | _ => false)
+  if ok then none else some outsideWhy
+
+/-- The truth of a pointer constant (C11 6.3.1.2, 6.5.3.3p5, 6.5.13,
+6.5.14, 6.5.15): the one rule for the conversion of a pointer constant to
+`_Bool`, its use as a condition, and its comparison with a null pointer
+(`ptrCompare`), wherever a static initialiser has it. An integer value is
+true unless 0; the address of a label is true; an address is true, when
+the frontend knows that it is not null: it is in its object or just past
+its end (`addrOutside?`), and not that of an undefined weak symbol, which
+may be null (`weakUndefined`). Otherwise the reason it is not known. -/
+def ptrTruthE (s : State) : PtrConst → Except String Bool
+  | .int v => .ok (v != 0)
+  | .label .. => .ok true
+  | .addr sym o =>
+    if weakUndefined s sym then .error "the address of an undefined weak symbol, which may be null"
+    else match addrOutside? s sym o with
+      | some why => .error why
+      | none => .ok true
+
+/-- The value of the comparison `a op b` of two pointer constants, when the
+frontend knows it (as GCC folds it, black-box tests), or the reason it
+does not:
+- two integer values (a null pointer is 0) are equal when their values
+  are; they are not ordered (6.5.8p5: only pointers into one object are);
+- an address and a null pointer are unequal when the address is true
+  (`ptrTruthE`), and not ordered;
+- two addresses in one object (the same symbol), each in it or just past
+  its end, compare as their offsets, also ordered (6.5.8p5, 6.5.9p6);
+- the addresses of two objects or functions, each in its object or just
+  past its end, are unequal at the same offset in each, unless both may be
+  null (undefined weak symbols); not at different offsets (one just past
+  the end of an object may be the start of another, 6.5.9p6), nor when
+  either is an alias, nor for two string literals one of which begins
+  with the other's code units (which may share storage, 6.4.5p7; at
+  different offsets they are refused as for objects), and they are not
+  ordered;
+- the address of a label is equal to itself, and unequal to a null
+  pointer.
+Anything else (an address and a nonzero integer value) is not known. -/
+def ptrCompare (s : State) (op : Ast.CmpOp) (a b : PtrConst) : Except String Bool :=
+  let eqOp := op matches .eq | .ne
+  let eq (v : Bool) : Except String Bool := .ok (if op == .eq then v else !v)
+  let unordered : Except String Bool :=
+    .error "an ordered comparison of pointers that are not into the same object (6.5.8p5)"
+  let alias (sym : String) : Bool := match addrBase s sym with
+    | some (.object _ al) | some (.function al) => al
+    | _ => false
+  -- Whether two string literals may begin at the same address: when one's
+  -- code units begin the other's (6.4.5p7 lets them share storage), or
+  -- they are of different element types.
+  let mayShare (s₁ s₂ : String) : Option Bool :=
+    match addrBase s s₁, addrBase s s₂ with
+    | some (.string d₁), some (.string d₂) =>
+      let (u₁, u₂) := (d₁.units.toList, d₂.units.toList)
+      some (d₁.elem != d₂.elem || u₁.isPrefixOf u₂ || u₂.isPrefixOf u₁)
+    | _, _ => none
+  match a, b with
+  | .int x, .int y => if eqOp then eq (x == y) else unordered
+  | q, .int 0 | .int 0, q => do
+    -- (`q` is an address or a label's.)
+    let _ ← ptrTruthE s q
+    if eqOp then eq false else unordered
+  | .addr s₁ o₁, .addr s₂ o₂ =>
+    match addrOutside? s s₁ o₁ <|> addrOutside? s s₂ o₂ with
+    | some why => .error why
+    | none =>
+      if s₁ == s₂ then
+        .ok (match op with
+          | .eq => o₁ == o₂ | .ne => o₁ != o₂ | .lt => o₁ < o₂ | .gt => o₁ > o₂
+          | .le => o₁ ≤ o₂ | .ge => o₁ ≥ o₂)
+      else if !eqOp then unordered
+      else if alias s₁ || alias s₂ then
+        .error "the addresses of two symbols one of which is an alias, which may be equal"
+      else if o₁ != o₂ then
+        .error "the addresses of two objects at different offsets, which may be equal (6.5.9p6)"
+      else if weakUndefined s s₁ && weakUndefined s s₂ then
+        .error "the addresses of two undefined weak symbols, which may both be null"
+      else if mayShare s₁ s₂ == some true then
+        .error "the addresses of two string literals, which may share storage (6.4.5p7)"
+      else eq false
+  | .label f₁ l₁, .label f₂ l₂ =>
+    if eqOp && f₁ == f₂ && l₁ == l₂ then eq true
+    else .error "the addresses of two labels, which may be equal"
+  | _, _ => .error "an address compared with an integer-valued pointer, which may be equal"
+
 /-! ## Free floating results in folding -/
 
 /-- Folding (`evalArith`), recording where it first evaluates a floating
@@ -508,6 +644,12 @@ def lit (a : AddrSum) (x : AExpr) : AExpr := .mk (.intConst a.off) x.ty .rvalue 
 def isConst (w : Nat) (a : AddrSum) (c : Int) : Bool :=
   a.terms.isEmpty && a.off % ((2 ^ w : Nat) : Int) == c % ((2 ^ w : Nat) : Int)
 
+/-- Whether the addresses of `a` (its witnesses) are each in its object or
+just past its end (`addrOutside?`), so that an integer computed from them
+is one C defines. -/
+def inBounds (s : State) (a : AddrSum) : Bool :=
+  a.wits.all fun ((sym, l), _, o) => l.isSome || (addrOutside? s sym o).isNone
+
 /-- The pointer constant whose value is the address `key` plus `off`
 bytes: its witness, or, at another offset, the witness converted to `char
 *` plus the difference (`(char *)&x + 3`, as `ptrConst` reads it), an
@@ -542,13 +684,17 @@ def plain? (a : AddrSum) (t : Target) : Option (AddrKey × Int) :=
   | _ => none
 
 /-- The truth of `a`: an integer is true unless 0, and an address
-converted to an integer (`plain?`) is true, unless it may be null (that of
-an undefined weak symbol). An address plus an offset, or another sum, is
-refused, as GCC does. -/
+converted to an integer (`plain?`) has the truth of the pointer constant
+(`ptrTruthE`: true unless it may be null, that of an undefined weak
+symbol, or it is outside its object). An address plus an offset, or
+another sum, is refused, as GCC does. -/
 def truth (s : State) (a : AddrSum) : PEval Bool :=
   if a.terms.isEmpty then pure (a.off != 0)
   else match a.plain? s.target with
-    | some ((sym, l), _) => if l.isNone && weakUndefined s sym then failure else pure true
+    | some ((sym, none), o) => match ptrTruthE s (.addr sym o) with
+      | .ok v => pure v
+      | .error _ => failure
+    | some ((_, some _), _) => pure true
     | none => failure
 
 end AddrSum
@@ -579,6 +725,19 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
     | none => notC "an integer operator on floating values"
   let neg (x : FloatBits) : AEval FloatBits := do
     noteFree e.loc true [x] [x.neg]; pure x.neg
+  -- The value of a pointer constant operand (`ptrConstP`).
+  let ptrA (x : AExpr) : AEval PtrConst := do
+    match (ptrConstP s x).run (← get) with
+    | some (v, f) => set f; pure v
+    | none => notC "a pointer that is not an address constant"
+  -- The truth of a scalar operand: of a pointer constant by `ptrTruthE`,
+  -- the rule for every pointer truth in a static initialiser.
+  let truthA (x : AExpr) : AEval Bool := do
+    if x.ty.ty.isPointer || x.ty.ty matches .nullptr then
+      match ptrTruthE s (← ptrA x) with
+      | .ok v => pure v
+      | .error why => notC why
+    else pure !(← evalArith s x).isZero
   if let some f ← cfmtOf e.ty.ty then
     match e.node with
     | .complexConst re im => return .cpx re im
@@ -655,16 +814,9 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
     | some .zero, none => if e.ty.ty.isInteger then return .int 0 else notC "an object's value"
     | _, _ => notC "an object's value"
   | .conv .toBool x _ _ =>
-    -- A pointer constant converts too: null to 0, an address to 1.
+    -- A pointer constant converts too, by its truth (`ptrTruthE`).
     if x.ty.ty.isPointer || x.ty.ty matches .nullptr then
-      match (ptrConstP s x).run (← get) with
-      | some (.int v, f) => set f; return .int (if v == 0 then 0 else 1)
-      | some (.addr sym _, f) =>
-        set f
-        if weakUndefined s sym then notC "the address of an undefined weak symbol, which may be null"
-        return .int 1
-      | some (.label .., f) => set f; return .int 1
-      | none => notC "a pointer that is not an address constant"
+      return .int (if ← truthA x then 1 else 0)
     else
       let v ← evalArith s x
       if !x.ty.ty.isArithmetic then notC "a conversion from a non-arithmetic type"
@@ -705,7 +857,7 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
     | .flt b, .neg => return .flt (← neg b)
     | .flt _, .bitNot => notC "~ on a floating value"
     | .cpx .., _ => notC "a complex operand"
-  | .logNot x => return .int (if (← evalArith s x).isZero then 1 else 0)
+  | .logNot x => return .int (if ← truthA x then 0 else 1)
   | .arith op kind l r _ =>
     match ← evalArith s l, ← evalArith s r with
     -- The operator applies to the operands' values, already evaluated.
@@ -713,6 +865,13 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
     | .flt a, .flt b => return .flt (← ar op a b)
     | _, _ => notC "mixed integer and floating operands"
   | .cmp op _ l r _ =>
+    -- Pointer constants compare as `ptrCompare` says, where it knows.
+    if l.ty.ty.isPointer || l.ty.ty matches .nullptr || r.ty.ty.isPointer || r.ty.ty matches .nullptr then
+      let a ← ptrA l
+      let b ← ptrA r
+      match ptrCompare s op a b with
+      | .ok v => return .int (if v then 1 else 0)
+      | .error why => notC why
     let res : Bool ← match ← evalArith s l, ← evalArith s r with
       | .int a, .int b => pure (match op with
         | .lt => a < b | .gt => a > b | .le => a ≤ b | .ge => a ≥ b
@@ -730,12 +889,12 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
       | _, _ => notC "mixed integer and floating operands"
     return .int (if res then 1 else 0)
   | .logAnd l r =>
-    if (← evalArith s l).isZero then return .int 0
-    return .int (if (← evalArith s r).isZero then 0 else 1)
+    if !(← truthA l) then return .int 0
+    return .int (if ← truthA r then 1 else 0)
   | .logOr l r =>
-    if !(← evalArith s l).isZero then return .int 1
-    return .int (if (← evalArith s r).isZero then 0 else 1)
-  | .cond c a b => if (← evalArith s c).isZero then evalArith s b else evalArith s a
+    if ← truthA l then return .int 1
+    return .int (if ← truthA r then 1 else 0)
+  | .cond c a b => if ← truthA c then evalArith s a else evalArith s b
   | .builtin b args _ _ =>
     -- A bit builtin of a constant, where it is defined, as `evalIntConst`.
     match b.bitWidth?, args.toList with
@@ -811,10 +970,9 @@ partial def ptrConstP (s : State) (e : AExpr) : PEval PtrConst :=
   | .cond c a b => do
     let nz : Bool ←
       if c.ty.ty.isPointer || c.ty.ty matches .nullptr then do
-        match ← ptrConstP s c with
-        | .int v => pure (v != 0)
-        | .addr sym _ => if weakUndefined s sym then failure else pure true
-        | .label .. => pure true
+        match ptrTruthE s (← ptrConstP s c) with
+        | .ok v => pure v
+        | .error _ => failure
       else do
         match ((evalArith s c).run (← get)).run false with
         | .ok ((v, f), _) => set f; pure !v.isZero
@@ -911,7 +1069,9 @@ partial def addrSum (s : State) (e : AExpr) : PEval AddrSum := do
   | .ptrDiff l r sz =>
     match ← ptrConstP s l, ← ptrConstP s r with
     | .addr a o₁, .addr b o₂ =>
-      if a == b && sz != 0 && (o₁ - o₂) % (sz : Int) == 0 then res { off := (o₁ - o₂) / (sz : Int) }
+      if a == b && sz != 0 && (o₁ - o₂) % (sz : Int) == 0 &&
+          (addrOutside? s a o₁).isNone && (addrOutside? s b o₂).isNone then
+        res { off := (o₁ - o₂) / (sz : Int) }
       else failure
     | _, _ => failure
   | .arith op k l r fa =>
@@ -967,22 +1127,22 @@ partial def addrSum (s : State) (e : AExpr) : PEval AddrSum := do
       | some k => decide (t.intMin k = 0)
       | none => false
     let d := a.addScaled w b (-1)
+    let pc : AddrKey × Int → PtrConst
+      | ((sym, none), o) => .addr sym o
+      | ((f, some l), _) => .label f l
     match op, a.plain? t, b.plain? t with
-    -- Addresses in the same object compare as their offsets.
-    | _, some (ka, oa), some (kb, ob) =>
-      if ka == kb then
-        bool (match op with
-          | .eq => oa == ob | .ne => oa != ob | .lt => oa < ob | .gt => oa > ob
-          | .le => oa ≤ ob | .ge => oa ≥ ob)
-      -- The addresses of two objects differ, unless both may be null.
-      else if op matches .eq | .ne then
-        if (ka.2.isNone && weakUndefined s ka.1) || (kb.2.isNone && weakUndefined s kb.1) then failure
-        else bool (op == .ne)
-      else failure
+    -- Two addresses compare as the pointer constants do (`ptrCompare`):
+    -- in the same object as their offsets, of two objects as different
+    -- where that is known.
+    | _, some ka, some kb =>
+      match ptrCompare s op (pc ka) (pc kb) with
+      | .ok v => bool v
+      | .error _ => failure
     | _, _, _ =>
       -- A difference that is an integer (`(unsigned long)&x + 1 !=
-      -- (unsigned long)&x`).
-      if d.terms.isEmpty && (op matches .eq | .ne) then bool ((d.off != 0) == (op == .ne))
+      -- (unsigned long)&x`), of addresses C defines.
+      if d.terms.isEmpty && (op matches .eq | .ne) then
+        if a.inBounds s && b.inBounds s then bool ((d.off != 0) == (op == .ne)) else failure
       -- An address against 0: true if not null; unsigned, it is greater.
       else if b.isConst w 0 then
         match op with
@@ -1008,10 +1168,9 @@ computed from addresses: a pointer constant (as `ptrConstP`), or an
 integer (`addrSum`, `AddrSum.truth`). -/
 partial def truthP (s : State) (x : AExpr) : PEval Bool := do
   if x.ty.ty.isPointer || x.ty.ty matches .nullptr then
-    match ← ptrConstP s x with
-    | .int v => pure (v != 0)
-    | .addr sym _ => if weakUndefined s sym then failure else pure true
-    | .label .. => pure true
+    match ptrTruthE s (← ptrConstP s x) with
+    | .ok v => pure v
+    | .error _ => failure
   else
     match ((evalArith s x).run (← get)).run false with
     | .ok ((v, f), _) => set f; pure !v.isZero
@@ -1095,11 +1254,7 @@ partial def foldPtrConds (s : State) (e : AExpr) : AExpr :=
     -- conditional, and otherwise with the other arm a null pointer.
     let truth : Option Bool :=
       if c.ty.ty.isPointer || c.ty.ty matches .nullptr then
-        match ptrConst s c with
-        | some (.int v) => some (v != 0)
-        | some (.addr sym _) => if weakUndefined s sym then none else some true
-        | some (.label ..) => some true
-        | none => none
+        (ptrConst s c).bind fun v => (ptrTruthE s v).toOption
       else match (evalArithV s c).run false with
         | .ok (v, _) => some !v.isZero
         | .error _ => none
@@ -1131,9 +1286,10 @@ null (or zero-valued) pointer, 1 for any other value or an address,
 unless the address may be null (that of an undefined weak symbol). -/
 def ptrTruth (s : State) (x : AExpr) : Option (Nat × Option SrcPos) :=
   match ptrConstF s x with
-  | some (.int v, free) => some (if v == 0 then 0 else 1, free)
-  | some (.addr sym _, free) => if weakUndefined s sym then none else some (1, free)
-  | some (.label .., free) => some (1, free)
+  | some (v, free) =>
+    match ptrTruthE s v with
+    | .ok b => some (if b then 1 else 0, free)
+    | .error _ => none
   | none => none
 
 /-- The value of a folded static initialiser that is a pointer constant
@@ -1171,10 +1327,12 @@ where
         return mk (.conv .toBool (foldPtrConds s x) c false)
       | none =>
         match ptrConst s x with
-        | some (.addr ..) =>
-          throw (e.loc, "init.not-constant",
-            "initializer element is not constant: the address of an undefined weak symbol, which may be null")
-        | _ => throw (e.loc, "init.not-constant",
+        | some v =>
+          let why := match ptrTruthE s v with
+            | .error why => why
+            | .ok _ => "a pointer whose truth is not known"
+          throw (e.loc, "init.not-constant", s!"initializer element is not constant: {why}")
+        | none => throw (e.loc, "init.not-constant",
             "initializer element is not constant: a pointer that is not an address constant")
   if t.ty.nonAtomic.isArithmetic then
     match (evalArithF s e).run false with
@@ -1217,6 +1375,9 @@ where
       if let some (a, free) := (addrSum s e).run none then
         match a.terms, intKindOf? s ty.ty with
         | [], some k =>
+          -- (An integer from addresses C defines: `AddrSum.inBounds`.)
+          if !a.inBounds s then
+            throw (p, "init.not-constant", s!"initializer element is not constant: {outsideWhy}")
           noteStaticFree free
           return mk (.intConst (wrapTo s.target k a.off))
         | [(key, 1)], some _ =>
