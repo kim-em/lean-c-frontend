@@ -3093,6 +3093,16 @@ beyond), since both forms list every element. Brace elision descends through at 
 4096 levels of subobjects for one initializer (`unsupported.init-depth`
 beyond; GCC has no such limit).
 
+In GNU C, a compound literal of the type of the object (or subobject) it
+initialises is taken as the braced list it holds, as GCC does: `struct S
+s = (struct S){ 1, 2 };` has the steps of `{ 1, 2 }`, and no literal
+object. Not when the literal has a volatile part (its type, or an element
+or member type, qualified as written or through a typedef): its accesses
+are observable (C11 5.1.2.3p6), so `int x = (volatile int){ b };` is a
+`compoundLit`, whose store to the literal comes before the read of it.
+GCC (14, at -O0 too) makes neither access. In a static initialiser, which
+makes no accesses, such a literal is still the list, as in GCC.
+
 ### Static and thread storage
 
 A defined object's `GlobalInit` has two forms, which the checker verifies

@@ -151,6 +151,58 @@ want = [["s1", "s0"], ["s4", "s0", "s2", "z3", "s1"], ["s1", "s0"], ["s2", "s0",
 sys.exit(0 if got == want else print(got) or 1)' "$WORK/json-init_order-gnu17.json"; then ok
 else bad "tests/json/init_order.c: the steps are not in initialiser-list order"; fi
 
+# A compound literal with a volatile part in an automatic initialiser is a
+# compound literal object, written and then read, not the braced list it
+# holds; in a static initialiser it is still the list, with no literal
+# object (tests/emitc/progs/volatile_compound_init.c, #342). The events, in
+# evaluation order: `lit` for the literal, `wPATH` for a store to a volatile
+# part of it, and `r` for the read of it.
+VCL="$ROOT/tests/emitc/progs/volatile_compound_init.c"
+if "$BIN" --emit=json -o "$WORK/vcl.json" "$VCL" 2> /dev/null && python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+ty, comps = d["types"], d["composites"]
+def volpart(t, seen=()):
+    x = ty[t]
+    if x["quals"]["volatile"]: return True
+    if x["kind"] == "array": return volpart(x["elem"], seen)
+    if x["kind"] == "composite" and x["id"] not in seen:
+        return any(volpart(m["type"], seen + (x["id"],)) for m in comps[x["id"]]["members"])
+    return False
+def at(t, path):
+    v = False
+    for p in path:
+        x = ty[t]; v = v or x["quals"]["volatile"]
+        t = x["elem"] if x["kind"] == "array" else comps[x["id"]]["members"][p["index"]]["type"]
+    return v or volpart(t)
+def ev(x, out):
+    if isinstance(x, list):
+        for v in x: ev(v, out)
+    elif isinstance(x, dict):
+        if x.get("kind") == "compoundLit":
+            out.append("lit")
+            for s in x["init"]:
+                ev(s.get("value"), out)
+                if s["kind"] == "store" and at(x["type"], s["path"]):
+                    out.append("w" + ".".join(str(p["index"]) for p in s["path"]))
+        elif x.get("kind") == "conv" and x.get("convKind") == "lvalue":
+            ev(x["e"], out)
+            if x["e"].get("kind") == "compoundLit" and volpart(x["e"]["type"]): out.append("r")
+        else:
+            for v in x.values(): ev(v, out)
+got = {}
+for f in d["functions"]:
+    if f["body"]:
+        got[f["name"]] = out = []
+        ev(f["body"]["body"], out)
+want = {"scalar": ["lit", "w", "r"], "element": ["lit", "w", "r"], "self": ["lit", "w", "r"],
+        "typedefed": ["lit", "w", "r"], "vstruct": ["lit", "w0", "w1", "r"],
+        "member": ["lit", "w0", "r"], "main": []}
+static = [g["name"] for g in d["globals"] if g["name"].startswith("__compound_literal")]
+sys.exit(0 if got == want and not static else print(got, static) or 1)
+' "$WORK/vcl.json"; then ok
+else bad "tests/emitc/progs/volatile_compound_init.c: not the literals and volatile accesses expected"; fi
+
 # The positions in the examples of docs/AST.md have the four elements the
 # schema requires.
 if grep -o '"loc":\[[0-9,]*\]' "$ROOT/docs/AST.md" | grep -qvE '^"loc":\[[0-9]+,[0-9]+,[0-9]+,[0-9]+\]$'; then

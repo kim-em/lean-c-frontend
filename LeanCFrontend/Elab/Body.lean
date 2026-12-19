@@ -2906,7 +2906,8 @@ partial def flexibleInitError {α} (pos : SrcPos) : ElabM α := do
 
 /-- GCC lets a compound literal of the object's type initialise it as if
 it were the braced list (an extension, which makes such initialisers
-constant). Returns the list when `e` is such a literal. -/
+constant). Returns the list when `e` is such a literal, unless the literal
+has a volatile part and the initialiser is not static. -/
 partial def compoundAsList? (t : QualType) (e : Syntax.Expr) :
     ElabM (Option (QualType × Syntax.Loc × Syntax.Loc × Initializer)) := do
   let .compoundLit l tn items b := e.unparen | return none
@@ -2929,6 +2930,11 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) :
   let s1 ← get
   set (s0.withDigestsOf s1)
   let some ct := ct | return none
+  -- Not a literal with a volatile part in an initialiser run at run time:
+  -- its accesses are observable (C11 5.1.2.3p6), so it is elaborated as
+  -- itself (#342). A static initialiser makes no accesses, and is
+  -- rewritten as GCC does.
+  if !s0.inStaticInit && hasVolatilePart s0 ct then return none
   let same := match ct.ty, t.ty with
     | .array a .incomplete, .array b _ => compatibleType s0 a.ty b.ty
     | x, y => compatibleType s0 x y
