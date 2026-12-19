@@ -1091,16 +1091,22 @@ A defined function's `FunctionBody` has:
   of the object it designates (as `&` does) and sets it too, in an `asm`
   evaluated or not: one in a statement expression that is not evaluated
   (`sizeof ({ __asm__ ("" : "=m" (x)); 0; })`) leaves no trace in the
-  tree, but does in the flag (#312). An operand whose constraint allows a
-  register as well (`"rm"`, `"=rm"`, `"+rm"`) does not, even when it is in
-  memory because it is too big for a register: GCC accepts it of a
-  `register` object. An object declared `register` never has it: `&` of (a
-  part of) one is rejected (`expr.register-address`, in unevaluated
-  operands too, as GCC rejects it), and so is a memory-only `asm` operand
-  of (a part of) one, as is an alignment specifier on its
+  tree, but does in the flag (#312). A constraint that allows a register
+  as well (`"rm"`, `"=rm"`, `"+rm"`) does not set it by itself, even when
+  the operand is in memory because it is too big for a register (GCC
+  accepts such an operand of a `register` object), but evaluating the
+  operand still can: `"rm" (a)` of a local array `a` is its decay, which
+  sets it (GCC rejects that operand of a `register` array; this
+  elaborator accepts it, #319). An object declared `register` never has
+  it: `&` of (a part of) one is rejected (`expr.register-address`, in
+  unevaluated operands too, as GCC rejects it), and so is a memory-only
+  `asm` operand that designates one through member selections, the
+  real and imaginary parts and statement-expression results (but not
+  through a subscript: `"=m" (a[0])` of a `register` array `a` is
+  accepted, which GCC rejects, #319), as is an alignment specifier on its
   declaration (`decl.alignas-register`), and the decay of a `register`
-  array, which is undefined (6.3.2.1p3) and which GCC accepts, does not set
-  it. The elaborator sets it while typing, before anything is folded;
+  array, which is undefined (6.3.2.1p3) and which GCC accepts outside
+  `asm` operands, does not set it. The elaborator sets it while typing, before anything is folded;
   `--emit=c` does not print it (*Idempotence*);
 - `body`: a `block` statement. Reaching the closing brace of `main`
   returns 0 (5.1.2.2.3); this is an explicit `return 0` at the end.

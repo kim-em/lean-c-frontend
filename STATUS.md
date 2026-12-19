@@ -892,10 +892,15 @@ requirement `hardwarefloat`).
   not: one in an unevaluated statement expression (under `sizeof`,
   `_Alignof`, `typeof`, `__builtin_constant_p`, a generic selection, or
   in an integer constant expression that folds away) set nothing before.
-  Operands whose constraint allows a register too (`"rm"`, `"=rm"`) do
-  not, as GCC accepts them of a `register` object. Newly rejected, as GCC
-  rejects it: a memory-only operand that is a part of a complex `register`
-  object (`"=m" (__real__ z)`, `expr.register-address`).
+  A constraint that allows a register too (`"rm"`, `"=rm"`) does not set
+  it by itself, as GCC accepts such an operand of a `register` object,
+  but evaluating the operand still can (`"rm" (a)` of a local array `a`
+  decays it, which sets it). Newly rejected, as GCC rejects it: a
+  memory-only operand that is a part of a complex `register` object
+  (`"=m" (__real__ z)`, `expr.register-address`). Still accepted, which
+  GCC rejects (#319): a memory-only operand that is an element of a
+  `register` array (`"=m" (a[0])`), and an `asm` operand that decays a
+  `register` array (`"rm" (a)`).
 - **The minimal `<math.h>`** (#296; docs/PREPROCESSING.md, *The
   frontend's headers*). New: the setting `minimalMath` (`Options` and
   `Env.minimalMath`, the environment's JSON member `"minimalMath"`, the
