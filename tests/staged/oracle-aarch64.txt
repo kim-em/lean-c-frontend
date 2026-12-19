@@ -29,6 +29,8 @@
 # new file of #342 (volatile compound literals), recorded with the branch binary at 26a9fe0
 # #342 review fixes, recorded with the branch binary at 8678467: tests/emitc/progs/volatile_compound_init.c extended
 # #342 review fixes, recorded with the branch binary at 8678467: new files
+# #350: aligned lowers the alignment of objects, branch attr-builtins-350 binary at febc9b49, in the lcf-aarch64 container; the entry differs from main d8177860 only by the align of lit and str (int * and const char * with aligned(4)), 8 to 4, as GCC aligns them
+# #350 #351 #352: new tests, branch attr-builtins-350 binary at febc9b49, in the lcf-aarch64 container
 tests/asm/aarch64-linux/basics.c e507ce2cf65cd2a5d8545bd6670432d61a1955fdadc4abef1c03489519cd694a host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -79,8 +81,10 @@ tests/elab/fail/alignas-function.c aba5cdcc29bb84118063bebf69a91363ffec944c32d98
 tests/elab/fail/alignas-member.c 396f31c44b06bc0c34e023d3c1d39e272a0bc2837d3743a2f37273021f647974
 tests/elab/fail/alignas-register-compound-type.c 0a01b8dd8420ed8fa0532498b9a499fd3317d2716373f79def59ef6a650fc42a
 tests/elab/fail/alignas-register.c 85d5079decc097a065e447911f9e022ccf4fe5d7013b3d69a860d020f39d1e8d
+tests/elab/fail/alignas-small-aligned-attribute.c 16ca7b0f9adf9c96576796b8a84fd07aca0123a52e2b202b66614008f96576d0
 tests/elab/fail/alignas-small.c 8a67ce0a360f023b69b23a1f73c45e17932a6cf3f59d224e4c940c1809672994
 tests/elab/fail/alignas-zero-register.c c0ac303738c7f2726ffe67c8958bdcb064ac2e082f8ad45a91d01a088a62fcb2
+tests/elab/fail/aligned-lower-vla.c e278bab59a167a7e274a004967f578520c90775747e4fc7a51615f42d80891f2
 tests/elab/fail/alignof-bitfield.c e487d2ce015456376d1b2e6eec42d40e0be91d3086ef97a06acb8095c1ffc3a2
 tests/elab/fail/alignof-incomplete.c 4d4790a065af744bb579dcb27670cee4f62aa8dd62824cf46b4156c8cdf976a6
 tests/elab/fail/alignof-void-iso.c 885fdbf63276a1c28761f85fed12ddf63d761c27efb78ae1f9195624730edaa0
@@ -248,6 +252,8 @@ tests/elab/fail/attr-mode-overridden-kr-parameter.c de0ae41932919dd2b2613369f542
 tests/elab/fail/attr-mode-overridden-member.c b7c0e7356d8695cbe2e7800caa449a76dc23906f0c28fa15a2aa30917026e23b
 tests/elab/fail/attr-mode-overridden-parameter.c b64b71e85c3e09f68261de8fa27a949a7fff9f40c1e14f4acc6b8139910ecc66
 tests/elab/fail/attr-mode-overridden-specifiers.c 948303d45bdca6cd82142d475e958a8495dbb649d3940342b72db1f7d0fb2374
+tests/elab/fail/attr-mode-type-name-float.c 4f4f535bfac974a51639f60bb95270b440f5be3416d40d039584f06aaa18bbf0
+tests/elab/fail/attr-mode-type-name-vector.c a699ca32b2d4ecb0818311292b729b1f6cc01f5156860c55cd44779afe0eaf66
 tests/elab/fail/attr-no-callee-saved.c a7c66c7b25bbeb48bfae8745ba0c3f129f62bbda4a56486f9117d0890cfda582
 tests/elab/fail/attr-section-abstract-parameter.c 5063d613d9da73c53041fa226b0d035a2a4992caf112b0f378fba76b3fcdbe71
 tests/elab/fail/attr-section-block-auto.c e6c952c52a6b52a9db4d8e8265435b698816604264fb12ac0bb4ba035c8afe24
@@ -956,7 +962,7 @@ tests/emitc/multi/weak_labels/weak.c 5d3d042086ea673078c1312ea12f047192a943bd606
 tests/emitc/progs/anon_member_order.c 376c10f28ce99cf1e6f0f8943c8cd0ccd2856abe2d4122ce7d09a870ef7dff1d host
 tests/emitc/progs/anon_members.c 086d767c5a54c1d1762e98305ff4724148a624150872ff3b60f4a508ee7d4b9c host
 tests/emitc/progs/arrays.c c9da70593340c7ab264c9e409e8a4d6b926780faefcc5641368615a4aacc2ddd host
-tests/emitc/progs/asm_file_order.c 3d444e95aa87e5fd28ba1c58338f1da6ad3816165474a6edb9edd6896ede8f7d host
+tests/emitc/progs/asm_file_order.c d24709ae636ec78f357af8ae4c658499deae44d0cc4a89c06a4499f2f7b5fe0f host
 tests/emitc/progs/asm_file_order_float.c 4a5c2fa66dc3b27325100a502a94c3237ef9447bf7558dede1a2b1e599ef91dc host
 tests/emitc/progs/asm_keyword_names.c 2a6122879f4457949fbe6e119758181c816b4a99a41e0e8a59be46d7643ee786 host
 tests/emitc/progs/asm_regvars_x86.c 17ecb6618fb00fdd91bfd834894fa9f73decf5163e17481aeb8d75ef00379fc3 host
@@ -1137,6 +1143,7 @@ tests/interp/listorder/init_self_reference.c e180bf7a372a821efb720d07794e4a6ce0a
 tests/interp/listorder/issue166.c 08d70a407c39f94be034cb8cbdb6a2c5ee9eea4abbe5a5481f9f4ef9a5fbf3e6
 tests/interp/listorder/volatile_literal_override.c e1043e942ab759bc9f4bd73a64db38bebb93493e6baad87efca5413f4236c514
 tests/interp/progs/abort.c f3b7ad4354dcb25c9444843087184725d7f090e7ab15e8623af92938af2e4356 host
+tests/interp/progs/aligned_lower.c 46a3747e3c3c29cacd2ba635ac1391ca5ff3f18265bc813dd71f86da3863bceb host
 tests/interp/progs/aligned_typedef_query.c a67f42898a63c6ff44dddef909c2f0ae8429cbc07d63da4e2a9a7875de3c2435 host
 tests/interp/progs/array_params.c c8a9e671365b91c1d13fb9a07ad561c81dae477d55c76f922313af94181fc4cf host
 tests/interp/progs/atomic_bool_buffers.c 32ec4033d9ef6e5c7c91ca86c3436ff05a19be92eddf793a3a0feb51341a1dcf host
@@ -1253,6 +1260,7 @@ tests/interp/progs/math_builtins_fenv_order.c 00091b3b062f7072012dcb916e4eb81ffd
 tests/interp/progs/matrix.c 106a02e3b86ab2861c34aa547a0f5326f327ae595b92ad5f00f26bc8e8501775 host
 tests/interp/progs/minimal_math.c 2a79a6445100a13880ddac610169975b5278a4d736f8b7283ddc5f446077ea47 host
 tests/interp/progs/mode_param.c 5dd3fb43b16fb6107644a2a2f93efd0b129782c71532d865a0c3bb7ffcea6e1f host
+tests/interp/progs/mode_type_name.c a5ce51c722fb09b4b4c6ad3444f1e49c3c436cbf41a0c085281606b59d50344d host
 tests/interp/progs/nan_bytes.c 95161614d7a30a3361fdab090905198ab4b416bf0cb851cb06f7339bd651f3c3 host
 tests/interp/progs/nan_copies.c da8165235c81f06ffa9fad5459948ed3eb0cc1c93222003dac87c7f42d11ac51 host
 tests/interp/progs/nan_printf.c d82c53e7c0150f420cfe578b519a1e0a80a004972209fce9b3741a3e995758c4 host
@@ -1298,6 +1306,7 @@ tests/interp/progs/struct_bytes.c ecf72d9bb0957fc4a3ef82ec7160f399c74884d066fd91
 tests/interp/progs/structs.c 27d639736cb1f2232d2a4dafb30b64eed60580453512909c54d474571ed34ce7 host
 tests/interp/progs/subarrays.c 6af3369a1c26efa32643905f3fb7c1bbbfec5e0ce0f96fcbcb49117f3e0ab4d0 host
 tests/interp/progs/switch_odd.c 57c2fb356ddb64ef4d77ecb6bc384cea6f712095d274d10734b9e02c59db6ad9 host
+tests/interp/progs/types_compatible_arrays.c c944718fb9c137c693307759c73c9fd22e9ce0c8469a4f61ddaf8375412e9359 host
 tests/interp/progs/unions.c 3197583abfaa12d1f545ea348e05250b3c3b798a05ee42362d6747592abb3f39 host
 tests/interp/progs/unseq_bitfield_orders.c e98889881fb5e40a229a91a74c0b72b06a6112a2e83f27864216389b5be460db
 tests/interp/progs/unseq_complex_zero_large.c c2ba8c3efd0d724a780a97cd8516af30a130952cf4718bde03c26f297fd22154
@@ -1698,6 +1707,7 @@ tests/profile/fail/mode-kr-param.c f8afe58d52039cf272c8a987f42e23369e5f996988d25
 tests/profile/fail/mode-member.c b9997f956fc048dd8fe9b225185a871d8fa1b1bea590db606d8c0596cc0fd4c7
 tests/profile/fail/mode-param.c 3c9e907381607738b4b9c004266987db62f3d6b5796d44e788ca2fe8d16bedff
 tests/profile/fail/mode-same-size.c f11e716fc409c3ba55c8ba0112823e888fc969c9722de73a62e7cce301af8a64
+tests/profile/fail/mode-type-name.c 36b5c58e10ae52fa28a27f8a0eaed91a553e5863478adb5f7224065f290fdfe6
 tests/profile/fail/mode-typedef.c 671b106e4319f214164816f58ff00fc014275ccee2e8b2f6111c92a2ca89bd38
 tests/profile/fail/mode-unknown.c 4f1d4eb0cd5fefc4e8d71d670a4ef69b4627024825bb3bc2b61c61cc6eb5c2bb
 tests/profile/fail/mode.c a0bd9c9b86bea833189c7aa2d047c73213a708ccd3d822b0850d33edcf7b79d2
