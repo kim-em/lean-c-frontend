@@ -637,8 +637,8 @@ against this list, and `tests/headers/stdarg-stddef.sh` those of
 
 glibc's fortification wrappers (`<bits/string_fortified.h>`,
 `<bits/stdio2.h>`, ...) are enabled when `_FORTIFY_SOURCE` is positive
-and `__OPTIMIZE__` is positive (glibc's `<features.h>` tests
-`__OPTIMIZE__ > 0`, and warns that fortification needs `-O` otherwise). The external command passes
+and `__OPTIMIZE__` is positive (glibc's `<features.h>` warns that fortification needs `-O`, and
+leaves it off, when `!defined __OPTIMIZE__ || __OPTIMIZE__ <= 0`). The external command passes
 `-U_FORTIFY_SOURCE`, so a distribution's default never enables them, and
 the frontend does not predefine `__OPTIMIZE__` (it does not optimise).
 Both are only defaults: the user's `-D` options come after them, so
