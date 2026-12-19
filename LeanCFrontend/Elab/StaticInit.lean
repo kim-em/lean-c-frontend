@@ -933,36 +933,74 @@ def storedPointer (s : State) (v : Ast.Expr) : Option PtrConst :=
   | .conv .toBool x _ _ | .conv .pointerToInt x _ _ => ptrConst s (.ofAst x)
   | _ => ptrConst s (.ofAst v)
 
+/-- The folded scalar `v` (of the initialiser `e`) of a bit-field with the
+layout `bf` and the type `t`: an integer constant, or for a `_Bool` one a
+pointer constant converted to `_Bool`, as it is; an integer-valued pointer
+converted to an integer (`(unsigned long)(void *)5`), its value as an
+integer constant of the bit-field's type, as for an object (GCC stores its
+low bits). An address converted to an integer is refused (lowering stores
+no address in a bit-field, `TypedSource.StaticInit.check`): GCC refuses it
+too, as not computable at load time, unless the bit-field is as wide as a
+pointer and aligned as one (`struct { unsigned long b : 64; } s = {
+(unsigned long)&x };`, the address), which is `unsupported.bit-field-address`. -/
+def staticBitField (s : State) (t : QualType) (bf : Ast.BitFieldLayout) (e : AExpr) (v : Ast.Expr) :
+    StaticM Ast.Expr :=
+  match v.node with
+  | .intConst _ | .conv .toBool .. => pure v
+  | _ =>
+    match storedPointer s v, intKindOf? s t.ty.nonAtomic with
+    | some (.int n), some k =>
+      let w := 8 * s.target.pointer.size
+      let sv : Int := if n ≥ 2 ^ (w - 1) then n - (2 ^ w : Nat) else n
+      pure (.mk (.intConst (wrapTo s.target k sv)) v.ty v.cat v.loc)
+    | some (.int _), none | none, _ =>
+      throw (e.loc, "init.not-constant", "initializer element is not constant")
+    | some _, _ =>
+      if bf.width == 8 * s.target.pointer.size &&
+          (8 * bf.unitOffset + bf.bitPos) % (8 * s.target.pointer.align) == 0 then
+        throw (e.loc, "unsupported.bit-field-address",
+          "initializer element of a bit-field is an address constant, which the static data does not hold in a bit-field")
+      else throw (e.loc, "init.not-constant", "initializer element is not computable at load time")
+
 /-- Type a resolved initialiser of an object of type `t` with static
 storage as written (`TypedSource.StaticInit`), folding every scalar
-(`staticScalar`): the value of each, from which lowering makes the
+(`staticScalar`, and `staticBitField` for a bit-field, whose layout is
+`bf?`): the value of each, from which lowering makes the
 object's initialiser (`TypedSource.StaticObjInit.lower`). -/
-partial def staticTyped (s : State) (t : QualType) : ITree → StaticM TypedSource.StaticInit
+partial def staticTypedAt (s : State) (t : QualType) (bf? : Option Ast.BitFieldLayout) :
+    ITree → StaticM TypedSource.StaticInit
   | .none | .empty _ => return .zero
   | .expr e _ _ =>
     match t.ty.nonAtomic with
     | .composite _ | .array .. => throw (e.loc, "init.not-constant", "initializer element is not constant")
     | _ => do
       let v := (← staticScalar s t e).toAst s.lowerCtx
+      let v ← match bf? with
+        | some bf => staticBitField s t bf e v
+        | none => pure v
       return .scalar e v (storedPointer s v)
   | .string units _ => return .string units
   | .arr entries =>
     match arrayElem t with
-    | some (et, _) => return .array (← entries.mapM fun (lo, hi, sub) => return (lo, hi, ← staticTyped s et sub))
+    | some (et, _) => return .array (← entries.mapM fun (lo, hi, sub) => return (lo, hi, ← staticTypedAt s et none sub))
     | none => return .zero
   | .struct members =>
     match t.ty.nonAtomic with
     | .composite c =>
       let ms := (s.composites[c]?.map (·.members)).getD #[]
-      return .struct (← (members.zip ms).mapM fun (m, mem) => staticTyped s mem.type m)
+      return .struct (← (members.zip ms).mapM fun (m, mem) => staticTypedAt s mem.type mem.bitField m)
     | _ => return .zero
   | .uni idx v =>
     match t.ty.nonAtomic with
     | .composite c =>
       match s.composites[c]?.bind (·.members[idx]?) with
-      | some mem => return .union idx (← staticTyped s mem.type v)
+      | some mem => return .union idx (← staticTypedAt s mem.type mem.bitField v)
       | none => return .zero
     | _ => return .zero
+
+/-- `staticTypedAt` of an object (not a bit-field). -/
+def staticTyped (s : State) (t : QualType) (tree : ITree) : StaticM TypedSource.StaticInit :=
+  staticTypedAt s t none tree
 
 /-! ## Navigating initialised objects -/
 

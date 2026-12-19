@@ -3067,7 +3067,14 @@ agree:
   constant (a const object with a static initialiser, or a member of one)
   and a null or integer-valued pointer plus a constant. An integer object
   as wide as a pointer may hold `pointerToInt` of such a pointer constant,
-  as GCC allows. A `_Bool` object, element or bit-field initialised from a
+  as GCC allows. A bit-field holds an integer constant (an integer-valued
+  pointer converted to an integer gives its value, `(unsigned long)(void
+  *)5`), or, for a `_Bool` one, `toBool` of a pointer constant (below); an
+  address converted to an integer is refused: `init.not-constant`, as GCC
+  does, or, for a bit-field as wide as a pointer and aligned as one, whose
+  address GCC stores with a relocation (`struct { unsigned long b : 64; } s
+  = { (unsigned long)&x };`), `unsupported.bit-field-address`. A `_Bool`
+  object, element or bit-field initialised from a
   pointer constant holds `toBool` of it (`static _Bool b = &a[3];`), the
   pointer kept as for a pointer object, under the same rules (6.6p9: an
   address constant, not that of a thread-local object; 6.5.6p8: `ptrAdd`
@@ -5106,8 +5113,10 @@ initialiser per member, a union naming no member, a bit-field given an
 aggregate or a value that is not an integer constant, a scalar whose
 bytes are an address constant without its pointer constant), or that
 gives a flexible array member's count to an object without one. Typing
-never builds such a tree: on the corpus and the real code lowering does
-not fail.
+never builds such a tree: it refuses each of these initialisers with a
+source diagnostic (an address in a bit-field, for one, is
+`init.not-constant` or `unsupported.bit-field-address`), and on the corpus
+and the real code lowering does not fail.
 
 An atomic operation (`AtomicLowering`, in `builtinCall`, `atomicCompound`
 and `atomicOp`) becomes its expansion (`AtomicLowering.toAst`, with the

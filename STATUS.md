@@ -1608,6 +1608,14 @@ requirement `hardwarefloat`).
   suite runs over the corpus (each file with its suite's flags; the files
   rejected, all in fail/ directories, counted apart) and a unit test over
   each kind of code typing drops. Elaboration does not run it otherwise.
+- **An address in a bit-field of a static initialiser is refused by
+  typing** (milestone 18; a fix: typing built a tree that lowering refused,
+  `internal.lower`). An address converted to an integer initialising a
+  bit-field is `init.not-constant`, as GCC says, or, for a bit-field as
+  wide as a pointer and aligned as one, whose address GCC stores with a
+  relocation, the new `unsupported.bit-field-address`; an integer-valued
+  pointer converted to an integer (`(unsigned long)(void *)5`) initialises
+  a bit-field with its value, as GCC does (tests/staticdata/bitfield-pointer-values.c).
 - **Typed source tree: static initialisers are lowered** (milestone 18;
   in place, from the commit that adds `StaticObjInit`; the AST is
   unchanged; docs/AST.md, *The typed source tree*). The tree's objects
