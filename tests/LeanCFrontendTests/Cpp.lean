@@ -701,11 +701,79 @@ def nonUtf8 : List TestCase := [
       else none
 ]
 
+/-- The first diagnostic's start, as `file:line:col`. -/
+def firstAt (r : Result) : String :=
+  match r.diagnostics[0]?.bind (·.range) with
+  | some rg => s!"{rg.start.file}:{rg.start.line}:{rg.start.col}"
+  | none => "none"
+
+/-- The messages of the diagnostics. -/
+def messages (r : Result) : List String := r.diagnostics.toList.map (·.message)
+
+/-- The escapes of `#line` file names, as GCC 14 reads them
+(lean-c-frontend#345, and its review). -/
+def lineEscapes : List TestCase := [
+  pp "delimited escapes" "#line 1 \"a\\x{41}\\o{102}\\u{e9}\\x{0043}.c\"\n__FILE__" "\"aABéC.c\"",
+  pp "\\(, \\{, \\[ and \\% are their characters, silently"
+    "#line 1 \"a\\(\\{\\[\\%.c\"\n__FILE__" "\"a({[%.c\"",
+  custom "an unknown escape of a byte that is not printable is spelled in octal"
+    "#line 1 \"a\\é\\ b.c\"" fun r =>
+      if messages r == ["unknown escape sequence: '\\303'", "unknown escape sequence: '\\040'"]
+      then none else some s!"{messages r}",
+  custom "an empty or unterminated delimited escape is an error"
+    "#line 1 \"a\\x{}\\o{9}\\x{41.c\"" fun r =>
+      if !r.ok && ids r == ["cpp.line", "cpp.line", "cpp.line"] then none else some s!"{messages r}",
+  custom "\\o without { is an error, and a NUL" "#line 1 \"a\\ob.c\"\n#warning w" fun r =>
+    if !r.ok && ids r == ["cpp.line", "cpp.warning"] &&
+        (r.diagnostics[1]?.bind (·.range)).map (·.start.file) == some "a" then none
+    else some s!"{messages r}",
+  -- GCC rejects a bad universal character name but gives the byte 0x01, so
+  -- later diagnostics are in that file.
+  custom "a universal character name that is not valid gives the byte 0x01"
+    "#line 1 \"a\\u0041\\u12.c\"\n#warning w" fun r =>
+      if !r.ok && ids r == ["cpp.line", "cpp.line", "cpp.warning"] &&
+          (r.diagnostics[2]?.bind (·.range)).map (·.start.file) == some "a\x01\x01.c" then none
+      else some s!"{ids r} {messages r}",
+  -- Above U+10FFFF, a warning (GCC's extended UTF-8, which is not UTF-8,
+  -- so here dropped at the NUL).
+  custom "a universal character name above U+10FFFF is a warning"
+    "#line 1 \"f\\0\\U00110000.c\"\n__FILE__" fun r =>
+      if r.ok && ids r == ["cpp.line"] && texts r == ["\"f\""] then none
+      else some s!"{ids r} {messages r} {texts r}",
+  diags "above U+10FFFF, the name is not UTF-8" "#line 1 \"f\\U00110000.c\""
+    ["cpp.line", "unsupported.non-utf8"],
+  fails "a named universal character is not supported" "#line 1 \"a\\N{DIGIT ONE}.c\""
+    ["unsupported.named-escape"],
+  -- At the macro's use, in the directive's file (GCC's location), so that a
+  -- warning about a macro of a system header used in the program is given.
+  custom "at the use of a macro" "#define F \"a\\x.c\"\n#line 5 F" fun r =>
+    if firstAt r == "main.c:2:9" && (r.diagnostics[0]?.map (·.notes.isEmpty)) == some true
+    then none else some s!"{firstAt r}",
+  custom "a macro of a system header" "#include \"s.h\"\n#line 5 G" (fun r =>
+    if ids r == ["cpp.line"] && firstAt r == "main.c:2:9" then none else some s!"{ids r} {firstAt r}")
+    { files := [("s.h", "#pragma GCC system_header\n#define G \"a\\qb.c\"\n")] },
+  -- The decoded name's first byte that is not UTF-8, which is the one in the
+  -- output (the raw 0xFF is after the NUL).
+  custom "the first such byte of the decoded name" s!"#line 1 \"a\\xE9\\0{ff}.c\"" fun r =>
+    if messages r == [Str.nonUtf8Message 0xE9] then none else some s!"{messages r}",
+  -- Names that are not UTF-8 are known by their bytes: the second file is a
+  -- different one, whose `__FILE__` is UTF-8.
+  custom "names are known by their bytes"
+    "#line 1 \"a\\xE9.c\"\n#line 2 \"a\\uFFFD.c\"\n__FILE__ __FILE_NAME__" fun r =>
+      if ids r == ["unsupported.non-utf8"] && texts r == ["\"a\uFFFD.c\"", "\"a\uFFFD.c\""]
+      then none else some s!"{ids r} {texts r}",
+  custom "the base name's own bytes" "#line 1 \"\\xE9/\\u00E9.c\"\n__FILE_NAME__" fun r =>
+    if ids r == ["unsupported.non-utf8"] && texts r == ["\"é.c\""] then none
+    else some s!"{ids r} {texts r}",
+  custom "a name that ends at once is empty" "#line 5 \"\\0.c\"\n#warning w" fun r =>
+    if firstAt r == ":5:2" then none else some (firstAt r)
+]
+
 def suites : List (String × List TestCase) :=
   [("cpp: standard examples", standardExamples), ("cpp: replacement", replacement),
    ("cpp: built-in macros", builtins), ("cpp: conditionals", conditionals),
    ("cpp: phases 1-3", phases), ("cpp: inclusion", inclusion), ("cpp: limits", limits),
    ("cpp: locations", locations), ("cpp: differences", differences),
-   ("cpp: bytes that are not UTF-8", nonUtf8)]
+   ("cpp: bytes that are not UTF-8", nonUtf8), ("cpp: #line escapes", lineEscapes)]
 
 end LeanCFrontendTests.CppTests

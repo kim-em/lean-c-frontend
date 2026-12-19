@@ -264,12 +264,20 @@ done
 printf '#line 5 "d\\x41\\x0042\\103.c"\n#warning w\nint e = 1/0;\n' > le-hex.c
 printf '#line 5 "a\\n.c"\n#warning w\n' > le-nl.c
 printf '#line 5 "a\\x.c"\nint x;\n' > le-bad.c
+printf '#line 5 "a\364\217\276\200.c"\n#warning w\nint e = 1/0;\n' > le-pua.c
+printf '#line 5 "\\0.c"\n#warning w\n' > le-empty.c
 for cpp in internal external; do
   expect "line-escapes-warning-$cpp" 1 "dABC.c:5:2: warning: #warning w" - -- --cpp=$cpp le-hex.c
   expect "line-escapes-error-$cpp" 1 "dABC.c:6:10: error: division by zero" - -- --cpp=$cpp le-hex.c
   expect "line-escapes-newline-$cpp" 0 '"range":{"start":{"file":"a\n.c","line":5,"col":2}' - -- \
     --cpp=$cpp --diagnostics=json le-nl.c
   expect "line-escapes-no-hex-digit-$cpp" 1 '\x used with no following hex digits' - -- --cpp=$cpp le-bad.c
+  # A character U+10FF80 in the source is itself, not a byte (the
+  # built-in preprocessor's spelling of bytes that are not UTF-8).
+  expect "line-escapes-private-use-$cpp" 1 "$(printf 'a\364\217\276\200.c'):5:2: warning: #warning w" - -- \
+    --cpp=$cpp le-pua.c
+  expect "line-escapes-empty-name-$cpp" 0 '"range":{"start":{"file":"","line":5,"col":2}' - -- \
+    --cpp=$cpp --diagnostics=json le-empty.c
 done
 expect diag-json 1 '"id":"cpp.error"' - -- --diagnostics=json needfoo.c
 expect diag-json-loc 1 '"line":2' - -- --diagnostics=json needfoo.c
@@ -604,6 +612,11 @@ for c in clang clang-22 clang-21 clang-20 clang-19 clang-18 clang-17 clang-16 cl
   if command -v "$c" > /dev/null 2>&1; then CLANG=$c; break; fi
 done
 if [ -n "$CLANG" ]; then
+  # Clang writes a byte that is not UTF-8 in a marker's name in octal
+  # (`"f\351.c"`): refused as with GCC (lean-c-frontend#345).
+  printf '#line 5 "f\\xE9.c"\nint x;\n' > le-clang.c
+  expect clang-line-escape-not-utf8 1 "le-clang.c:1:6: error: the byte 0xE9 is not UTF-8" - -- \
+    --cpp=external --cc="$CLANG" le-clang.c
   for std in c11 c17 c23 gnu11 gnu17 gnu23; do
     expect "clang-empty-$std" 0 "" "0 external declarations" -- --cpp=external --cc="$CLANG" -std=$std empty.c
   done

@@ -396,6 +396,20 @@ def cppTests : List TestCase :=
      (ExternalCpp.joinSplitNames #["a\nb\nc.c", "x.c"]
        ["a", "b", "c.c:6:2: warning: #warning hi", "a", "x.c:1:1: error: e", "c.c:1:1: note: n"])
      ["a\nb\nc.c:6:2: warning: #warning hi", "a", "x.c:1:1: error: e", "c.c:1:1: note: n"],
+   -- Joined only when the result is a diagnostic in that file (the review
+   -- of lean-c-frontend#345): `b:more` merely starts with `b:`.
+   checkEq "split names are joined only into a located header"
+     (ExternalCpp.joinSplitNames #["a\nb", "a\nb:more\nc"] ["a", "b:more", "c:7:2: warning: w"]
+       "cc" #["a\nb", "a\nb:more\nc"])
+     ["a\nb:more\nc:7:2: warning: w"],
+   checkEq "a known empty file name is a location"
+     ((ExternalCpp.parseHostDiagnostic ":5:2: warning: w" "cc" #[""]).bind
+       (·.range.map (·.start))) (some { file := "", line := 5, col := 2 }),
+   checkEq "a marker name that an escape makes not UTF-8 (Clang's octal)"
+     ((ExternalCpp.nonUtf8Diagnostics "# 1 \"m.c\"\nint a;\n# 5 \"f\\351.c\"\nint x;\n".toUTF8).map
+       fun d => (d.message, d.range.map (·.start)))
+     #[(Str.nonUtf8Message 0xE9, some { file := "m.c", line := 2, col := 6 })],
+   checkEq "marker bytes" (ExternalCpp.lineMarkerBytes? "# 5 \"f\\351.c\"") (some (ByteArray.mk #[102, 0xE9, 46, 99])),
    checkEq "a joined line keeps its location"
      ((ExternalCpp.parseHostDiagnostic "a\n.c:6:2: warning: hi" "cc" #["a\n.c"]).bind
        (·.range.map (·.start))) (some { file := "a\n.c", line := 6, col := 2 }),
