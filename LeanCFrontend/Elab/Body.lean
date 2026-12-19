@@ -3207,7 +3207,16 @@ partial def elabInitializerW (t : QualType) (init : Initializer) (pre : Option A
   let o0 := (← get).initOverrides
   let d0 := (← get).initDisorder
   let n0 := (← get).initSymbols
-  let (tree, w) ← elabInitializer t init pre
+  -- The literals that the tree may read in more than one place are this
+  -- object's (`State.initMultiReads`): an initialiser elaborated inside
+  -- another (a compound literal's, or a declaration's in a statement
+  -- expression) is another object's, and the enclosing one's are kept for
+  -- it. (Kept for every initialiser, the set grew with the translation
+  -- unit, and a state held while it grew copied it at each insertion.)
+  let saved := (← get).initMultiReads
+  modify fun s => { s with initMultiReads := {} }
+  let (tree, w) ← try elabInitializer t init pre
+    finally modify fun s => { s with initMultiReads := saved }
   let k1 := (← get).initKey
   let o1 := (← get).initOverrides
   let d1 := (← get).initDisorder
@@ -3483,30 +3492,49 @@ partial def splitWritten (e : AExpr) (k : Nat) (r : TypedSource.Init) : TypedSou
 
 /-- `tree` with the reads of compound literals that the path `p` descends
 into split into the reads of their members (`splitLiteralRead?`), each
-split recorded for the initialiser as written (`State.initSplits`). -/
-partial def splitAlong (t : QualType) (tree : ITree) (p : List (Nat × Nat)) : ElabM ITree := do
-  let (i, hi) :: rest := p | return tree
+split recorded for the initialiser as written (`State.initSplits`); `none`
+when there is none to split, the tree then being unchanged. Each step takes
+time logarithmic in the entries of an array (`firstEntryFrom`) and
+rebuilds nothing when nothing is split, so that placing `n` items costs
+`n log n`, not `n ^ 2` (#380). -/
+partial def splitAlong (t : QualType) (tree : ITree) (p : List (Nat × Nat)) : ElabM (Option ITree) := do
+  let (i, hi) :: rest := p | return none
   match tree with
   | .expr e _ key =>
     match ← splitLiteralRead? e key with
     | some tree' =>
-      modify fun s => { s with initSplits := s.initSplits.push (e, key, splitWrittenForm e.loc tree') }
-      splitAlong t tree' p
-    | none => return tree
+      modify fun s => { s with
+        initSplits := s.initSplits.push (e, key, splitWrittenForm e.loc tree')
+        initMultiReads := match literalRead? e with
+          | some n => s.initMultiReads.insert n
+          | none => s.initMultiReads }
+      return some ((← splitAlong t tree' p).getD tree')
+    | none => return none
   | .struct ms =>
-    let some ct := childType (← get) t i | return tree
-    if h : i < ms.size then return .struct (ms.set i (← splitAlong ct ms[i] rest)) else return tree
+    let some ct := childType (← get) t i | return none
+    if h : i < ms.size then
+      let some x ← splitAlong ct ms[i] rest | return none
+      return some (.struct (ms.set i x))
+    else return none
   | .arr es =>
-    let some ct := childType (← get) t i | return tree
-    match es.findIdx? (fun (lo, hi', _) => lo == i && hi' == i && i == hi) with
-    | some j =>
-      let (lo, hi', x) := es[j]!
-      return .arr (es.set! j (lo, hi', ← splitAlong ct x rest))
-    | none => return tree
+    if i != hi then return none
+    let some ct := childType (← get) t i | return none
+    -- The entries are disjoint and in increasing order: the one that holds
+    -- element `i`, if any, is the first that ends at or after it.
+    let j := firstEntryFrom es i
+    if h : j < es.size then
+      let (lo, hi', x) := es[j]
+      if lo != i || hi' != i then return none
+      let some x' ← splitAlong ct x rest | return none
+      return some (.arr (es.set j (lo, hi', x')))
+    else return none
   | .uni j x =>
-    let some ct := childType (← get) t i | return tree
-    if j == i then return .uni j (← splitAlong ct x rest) else return tree
-  | _ => return tree
+    let some ct := childType (← get) t i | return none
+    if j == i then
+      let some x' ← splitAlong ct x rest | return none
+      return some (.uni j x')
+    else return none
+  | _ => return none
 
 /-- Initialise the subobject at `p` from one list element; an expression
 for an aggregate subobject descends into its first subobject (brace
@@ -3518,13 +3546,27 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
   let set (tree : ITree) (p : List (Nat × Nat)) (vw : ITree × TypedSource.Init) :
       ElabM (ITree × List (Nat × Nat) × ITree × TypedSource.Init) := do
     let (v, w) := vw
-    let tree ← splitAlong t tree p
+    let tree := (← splitAlong t tree p).getD tree
     match tree.setAt (← get) t p v with
     | .ok (tree', lost, gone) =>
+      -- A range's entry may be split into pieces that each hold `v`.
+      if p.any (fun (lo, hi) => lo < hi) then
+        let ls := v.literalsRead
+        if !ls.isEmpty then modify fun s => { s with initMultiReads := s.initMultiReads.insertMany ls }
       -- The read of a part of a compound literal that another read still
-      -- evaluates (`splitLiteralRead?`) loses nothing.
-      let kept := tree'.literalsRead
-      let lost := lost && !gone.all fun g => g.onlyLiteralReads && g.literalsRead.all kept.contains
+      -- evaluates (`splitLiteralRead?`) loses nothing. Only a literal that
+      -- may be read in more than one place (`State.initMultiReads`) can be
+      -- read in the tree after its read here is replaced, so that the tree
+      -- is searched only for those: searched at every override, placing
+      -- `n` items took time quadratic in `n` (#380).
+      let lost ← if !lost || !gone.all (·.onlyLiteralReads) then pure lost else do
+        let multi := (← get).initMultiReads
+        let names := gone.flatMap (·.literalsRead)
+        if names.isEmpty then pure false
+        else if !names.all multi.contains then pure true
+        else
+          let kept := tree'.literalsRead
+          pure !(names.all kept.contains)
       if lost then
         warn pos "init.override" "initialized field with side effects overwritten"
       if !gone.isEmpty then

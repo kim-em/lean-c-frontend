@@ -420,6 +420,15 @@ structure State where
   keys and their split form as written, which `initListItems` puts in place
   of them in the initialiser as written. -/
   initSplits : Array (TypedSource.Expr × Nat × TypedSource.Init) := #[]
+  /-- The compound literals that an initialiser tree may read in more than
+  one place: those whose reads `splitAlong` split, and those read by an
+  initialiser placed over a GNU range (whose entry a later designator may
+  split into pieces that each hold it). A literal not here is read by one
+  entry of the tree, which an override that replaces it entirely removes,
+  so that `placeItem` looks for its other reads in the tree only for the
+  literals here (#380). Those of the object whose initialiser is being
+  elaborated (`elabInitializerW`). -/
+  initMultiReads : Std.HashSet String := {}
   /-- The number of times an item of an initialiser list initialised a
   subobject not after the previous item's (`pathAfter`): an initialiser
   without one, nor overrides, has its explicit initialisers in layout
@@ -1081,7 +1090,10 @@ def declareDropped (ds : Array TypedSource.LocalDecl) : ElabM Unit := do
     if c.droppedIdx.contains d.index || (c.locals[d.index]?.map (·.name)) != some d.name then c else
     let o := c.owners[d.index]?.getD 0
     let (k, d) := if o != 0 && c.scopeIds.contains o then (o, d) else (0, { d with inBlock := false })
-    { c with droppedIdx := c.droppedIdx.insert d.index, dropped := c.dropped.insert k ((c.dropped.getD k #[]).push d) }
+    -- (`alter`, so that the scope's array is not shared with the map while
+    -- it is pushed to: copied, n objects dropped in one scope took time
+    -- quadratic in n, #380.)
+    { c with droppedIdx := c.droppedIdx.insert d.index, dropped := c.dropped.alter k fun ds => some ((ds.getD #[]).push d) }
 
 /-- The declarations of `ds` (`declareDropped`) that the statements `ss`
 and the value `v` do not hold, as `declare` statements. -/

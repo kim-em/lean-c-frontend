@@ -46,6 +46,7 @@
 # #365: 4 new entries re-recorded with the branch binary at 972aad29, whose header directory has a 16-digit hash (the d7194595 recording's was 15 digits, which moved the offsets after the frontend's headers by one), in the lcf-aarch64 container
 # #365 review: new tests, branch alloca-365 binary at 941e4624, in the lcf-aarch64 container
 # #365 review: changed messages of the alloca rules and new calls in tests/elab/ok/alloca.c, branch alloca-365 binary at 941e4624, in the lcf-aarch64 container
+# #380: new tests of overrides of compound literal reads, recorded with main at 9d5795b4
 tests/asm/aarch64-linux/basics.c e507ce2cf65cd2a5d8545bd6670432d61a1955fdadc4abef1c03489519cd694a host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -835,6 +836,7 @@ tests/elab/ok/extern-hidden.c 36242ed41ba08bb2f299fc4901706abbf3d57f4e6eacd4930f
 tests/elab/ok/flexible-init.c 494ffc506869c4443a5a7ffd8408743fd4c1a1976a77b12576bdae418f358d4a
 tests/elab/ok/gnu-inline-redefinition.c 739b39560799be82a32dfda9a4c2aa343da6359ab6e85ee2c2d74ec5af7788b5
 tests/elab/ok/gnu_keywords-c17.c 3ef4e566f68aa72f28511ad2df6cdd1189a06b8b56f3224c8a6b6537deba8e85
+tests/elab/ok/init-override-literal-kept.c bc7101e0f36ae8d42dc18658a96619283b7a95e451a52166bb123ef116083fff
 tests/elab/ok/initializer-nested-designator.c 7b67dc95ac352f98266c6650311b1d3653aaeaedabcf965b31d9082247783e55
 tests/elab/ok/inline-only-statics.c b5f6b9e6ccf42abacce0366a7e3784f05b06414b6ad41aa5435c9facc881f8f5
 tests/elab/ok/inline.c 931ff978dc469e0d8881e346cc579b0315e73fa45e2c5b2c9ef6803374d14019
@@ -908,6 +910,7 @@ tests/elab/warn/extern-initialized.c c2ccdc1d07341fb5fbbc683194cb441253591be248a
 tests/elab/warn/float-overflow.c c46690dd79408cf05d7018a634cc31ca50d1bed8b856b73afc97e0858f54e432
 tests/elab/warn/float-underflow.c d2ee9329f694eda74b7c08a279d2335b7b0f3a75f5bdf74cfdece4f155665775
 tests/elab/warn/implicit-function-permissive.c 47fc18dc79fa86a72627db14f80dc9e87a440cd4d6ebff6d783e16c76b8e9c2e
+tests/elab/warn/init-override-literal-side-effects.c 0e3bfa125b691be08dfda46567d7dfe4aa51b6b4091e2904bdabdee733de2663
 tests/elab/warn/init-override-side-effects.c 6b76fedf4e51caab3875b7f199c539623f67ac5a22fa49da8f5d7225c22bcbe9
 tests/elab/warn/multichar.c 7f36e16a0d0f3fe11216d06f9d7ee5ca89acd7594bbf800c17a8b3dcb37bf3fd
 tests/elab/warn/plain-complex.c da34afc0aa4e19e9d89f4f9ab788abe070ef4a32056783232867cfa515abe5cb
