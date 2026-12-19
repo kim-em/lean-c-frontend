@@ -44,6 +44,8 @@
 # lean-cfront at 87820b35: new tests of #363 and its review (block-scope extern of a hidden identifier, scoped types #369, aligned, static data identity)
 # #365: new tests, branch alloca-365 binary at d7194595, in the lcf-aarch64 container
 # #365: 4 new entries re-recorded with the branch binary at 972aad29, whose header directory has a 16-digit hash (the d7194595 recording's was 15 digits, which moved the offsets after the frontend's headers by one), in the lcf-aarch64 container
+# #365 review: new tests, branch alloca-365 binary at 941e4624, in the lcf-aarch64 container
+# #365 review: changed messages of the alloca rules and new calls in tests/elab/ok/alloca.c, branch alloca-365 binary at 941e4624, in the lcf-aarch64 container
 tests/asm/aarch64-linux/basics.c e507ce2cf65cd2a5d8545bd6670432d61a1955fdadc4abef1c03489519cd694a host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -101,18 +103,25 @@ tests/elab/fail/aligned-lower-vla.c e278bab59a167a7e274a004967f578520c90775747e4
 tests/elab/fail/alignof-bitfield.c e487d2ce015456376d1b2e6eec42d40e0be91d3086ef97a06acb8095c1ffc3a2
 tests/elab/fail/alignof-incomplete.c 4d4790a065af744bb579dcb27670cee4f62aa8dd62824cf46b4156c8cdf976a6
 tests/elab/fail/alignof-void-iso.c 885fdbf63276a1c28761f85fed12ddf63d761c27efb78ae1f9195624730edaa0
+tests/elab/fail/alloca-align-float-range.c a2f2a0ff8f2add8aae12688dce8f2c603acf99b2c9b63e11d81ff7e5e1a18d24
 tests/elab/fail/alloca-align-large.c 25d106cdcdfe0ef3690aa781ac9c97f44cb18eef3f4936c41d4222b37feecbce
 tests/elab/fail/alloca-align-power.c 46dea1e6308264bb582f089ea804fc432700c777709beb6f86e2d7d7ff2ed49c
 tests/elab/fail/alloca-align-small.c bea9f70c4114a771c19e8ad522569f3eaa9c77e805dae2a52ee4724f990e18c7
 tests/elab/fail/alloca-align-variable.c 6b80f06a3fcce2d63d5609712547829de274034f4092a00418432c41e2776570
 tests/elab/fail/alloca-args.c 440b87e15a77438387ff51f6ea4914e7a23d15fa798598cf089927d3bf99dfe8
-tests/elab/fail/alloca-definition.c 51ab8f3cf4709ba19b6fe49aa280b5267df1f47512bec0bea49b343fbf914ffc
+tests/elab/fail/alloca-definition-long.c e6acbc6b7347c57cca6bea42ba87e806cd4755b7f235129755ab4c7c1d3c68a1
+tests/elab/fail/alloca-definition.c 5c0f1079b3b2a468a6964771fcab37ff4782fd8d85fad8dbadefa921d0abf912
 tests/elab/fail/alloca-file-scope.c 7260984afd85c6a68599e269c9d148ff1b9d79a1b342fe7868e5b497686af00b
 tests/elab/fail/alloca-implicit-c17.c 27dcc6869cc7b7861e5a51ab84f430013220fb7f3bdbd286413a7b0cf152c2a9
 tests/elab/fail/alloca-implicit.c 1fe2db03f4f8108fd21a01965d80c4aec03af02cc47722db1613f4c6c9ba590e
+tests/elab/fail/alloca-krdef.c 36405a685cbcc36413b80c442d0f1abe0488c11f78613dc9ea0debbb2af644d7
+tests/elab/fail/alloca-max-float-range.c 3db48b776fc4d6aa6c6292ce0d6966bd6d8114c8fc10b80b6f3dac7a724d551e
 tests/elab/fail/alloca-max-variable.c 9573387cd3018e009b1af47a2cf7f72d5556be10e8e9faf23dd96a9a6d43a635
-tests/elab/fail/alloca-noproto-double.c 86e684863ce3c5acf83d86b5c27f2d686f89eff151f8d525fc29c5b6cb092a84
+tests/elab/fail/alloca-noproto-args.c 1369e6bee2142ee3ac16af5da65c0a49f58ca21c3da1ca1fd9efe81f0146fc2b
+tests/elab/fail/alloca-noproto-double.c 97d889168bb36db7ea2032ca284ea4dc41011732f1380393933b88889fbcbfc6
 tests/elab/fail/alloca-pointer-arg.c 7c8c5af48d75b0b4d4e9c700f52f855840dc06b116140fc361898618eba2c36c
+tests/elab/fail/alloca-use-comma.c d30fc4ab358eee4a9cb858fd8a7a29b9037a029392f16968fe460b55730f8690
+tests/elab/fail/alloca-use-pointer.c 72e4000f532aba8a40b60cb899c70c2eb68885fc9b0c825c26c83a5000ca82f2
 tests/elab/fail/array-aligned-typedef-forms.c e7c617413f5552a8da36ba7c826f47f40182b1aff00e0d172df4b846a45642e2
 tests/elab/fail/array-aligned-typedef-size.c a326a073910e098b04487a63ac1080e8f040b251d4820d8f6157ae6960cb428e
 tests/elab/fail/array-aligned-typedef.c ffe03db79573a1807abc143df0462e799dbd194d74c306161ae78b434bfee393
@@ -776,9 +785,10 @@ tests/elab/fail/weak-static-function.c 039f7734f1dd7c9ea64ba4d5e77f6cd95feeb2fa2
 tests/elab/fail/weak-static.c e181cb35e3c0c4768616127571a0d03b0b02445ca60da4c5a437e2733ff9883f
 tests/elab/fail/zero-array-iso.c 456eb7e832cb9cb2ff8dff55a6079e553ac50b84130066f4a14fc5e50a99d92b
 tests/elab/ok/alias-static.c c267e454ca6241c9db74801d579d15a6586f63c02191027ccb61c8d9ed97f288
+tests/elab/ok/alloca-conflicting.c 0230ef2ddc1bbba77f1ed8d92e381f9ed673182fe7d6f2748382fafb0dbcab48
 tests/elab/ok/alloca-ordinary.c 040c2b74187579b86168dea9320411c467ffc59f78047e15c20239e13eed7539
 tests/elab/ok/alloca-static.c fe68dd3bfa23e54322687fc7f06a80d1fde8019ded1bdcea5fe14a4704661a68
-tests/elab/ok/alloca.c d99e03f28b9535193de0c5d83c218ce15f297a9aec3fb4ce82160fedc18de8e6
+tests/elab/ok/alloca.c 416c902415cd54e85a59f5c5b7f233abc19e8d1ce2c757b3d46f60d30b175aa1
 tests/elab/ok/array-init-self.c bb5296e5d22b89e5e03e48a3a7fca4bac83feb49bb3032faa5e4736a4ac09991
 tests/elab/ok/array-objects.c 08f7a3147c305e0c1d052106856d0c8eb5b8f1b236f39eeb589feeb025526f1e
 tests/elab/ok/asm-byte-immediate.c d63dcc39b6876aa5fcb4b16377af2b51ef2d85cfa5709f284b12565181bb63ba
@@ -1195,6 +1205,10 @@ tests/interp/progs/aligned_lower_arrays.c 7d51389fb65a537e967661ca4ad297c02db774
 tests/interp/progs/aligned_typedef_query.c a67f42898a63c6ff44dddef909c2f0ae8429cbc07d63da4e2a9a7875de3c2435 host
 tests/interp/progs/alloca.c 9e5e8645175b22e9790ed361d61869baa82580c3bf08daae2684f686a9dfca49 host
 tests/interp/progs/alloca_declared.c c8c4d2d4ebc12bd769b1a7bcc82f50fe9f0a4aaac342a24b4b4605588544498d host
+tests/interp/progs/alloca_noproto.c ac2741c91ce2c1de24a4f57dcf46b8676e02c5d3ac254de8144e9e0cac882087 host
+tests/interp/progs/alloca_ordinary_def.c ada480eff98c15d1573bd5d1729cfc52b1763f348f9f1f33eb3777140efa72b2 host
+tests/interp/progs/alloca_seq.c e3c36a611a99d7486a467882d40f9ec13abf2208e1c7dedad6bc5d2640a1f726 host
+tests/interp/progs/alloca_types.c b60113ccf85dff2b02631dc5f83a37b87efa56769ff956752d33ed571cf2be8f host
 tests/interp/progs/array_params.c c8a9e671365b91c1d13fb9a07ad561c81dae477d55c76f922313af94181fc4cf host
 tests/interp/progs/atomic_bool_buffers.c 32ec4033d9ef6e5c7c91ca86c3436ff05a19be92eddf793a3a0feb51341a1dcf host
 tests/interp/progs/atomic_buffer_bytes.c 0895f7623530df0e5ec5ed95a2e3cf567fb9cc8fde0404c0e606fa5057ba61ef host
@@ -1701,6 +1715,7 @@ tests/parse/ok/pragma.c 3973a44cdb949b3a7ddf7c351e861f511a521967169db278b0a75eb1
 tests/parse/ok/regressions.c 8fbca27f11053c999729a7343f3c4059a4df9c6c6f787f5b29fd13fbefc12f60
 tests/parse/ok/statements.c 23b34cac93bd12d790fec910448409e7655d4ed6fc5a8feea31d1c62e98865aa
 tests/parse/ok/typedefs.c 81d10d7c57260c1fb4265fd89f25e15f4747f4a8d697ff2c71b4754c4079db89
+tests/profile/fail/alloca-address.c b61bd30d3651bf7898f3468fe4620589e1242c428baba65af8fecd9008e2c09e
 tests/profile/fail/alloca-declared.c 331badfc2d9113c19e41d60cf7447d414ded281df7665e5020bc75d4eb820280
 tests/profile/fail/alloca-header.c 8df155011b711032f1fa59b4959efbb00478d98ec9de71abb7ce73edec28de2e host
 tests/profile/fail/alloca-with-align.c 16346c706caeb02def28c391ab3f90318497101131d864f2817f067f86e0369a
