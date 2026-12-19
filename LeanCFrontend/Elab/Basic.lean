@@ -406,6 +406,19 @@ structure State where
   braces (`ITree.setAt`'s `gone`): an initialiser as written whose typing
   left it unchanged has no item later ones override (`InitMarks`). -/
   initOverrides : Nat := 0
+  /-- The number of times an item of an initialiser list initialised a
+  subobject not after the previous item's (`pathAfter`): an initialiser
+  without one, nor overrides, has its explicit initialisers in layout
+  order, in list order (`InitMarks`). -/
+  initDisorder : Nat := 0
+  /-- The number of expressions of initialisers (and of designators'
+  indices) that may name a symbol (`TypedSource.Expr.constantOnly`): an
+  initialiser that adds none names none (`InitMarks.symbolFree`). -/
+  initSymbols : Nat := 0
+  /-- The initialisers of objects with static storage that name no symbol
+  (`InitMarks.symbolFree`), by their first key (`TypedSource.Init.firstKey?`),
+  which renaming leaves as they are (`resolveSymbols`). -/
+  symbolFreeInits : Std.HashSet Nat := {}
   /-- Per function (by index), what its declarations so far say
   (`FunAux`). -/
   funAux : Std.HashMap Nat FunAux := {}

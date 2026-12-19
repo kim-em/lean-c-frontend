@@ -85,6 +85,8 @@ def foldWeakInit (st : State) (i : TypedSource.Init) : TypedSource.Init :=
 
 def foldWeakTruths : ElabM Unit := do
   let st : State ← get
+  -- (Without a weak symbol, there is nothing to fold.)
+  if !(st.globals.any (·.attrs.weak) || st.functions.any (·.attrs.weak)) then return
   let typedInits := st.typedInits.map fun _ (oi : TypedSource.StaticObjInit) =>
     { oi with init := foldWeakInit st oi.init }
   set { st with typedInits }

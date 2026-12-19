@@ -1091,6 +1091,51 @@ def staticRangeBounds : TestCase :=
       | _ => return some "the typed tree does not round-trip"
       return none }
 
+/-- Static initialisers that lowering lowers in one pass, and some it
+resolves (`StaticObjInit.lower`): overrides in whole and in part, ranges,
+string literals designated into, unions, bit-fields, flexible array
+members, elided braces, scalars and strings in braces, empty braces. -/
+def onePassSrcs : List String := [
+  "int a[4] = { 1, [3] = 4, [1] = 2 };\nint b[3] = { [0 ... 2] = 5, [1] = 6 };\nint c[2] = { 1, 2, [0] = 3 };\n",
+  "struct S { int a; char b[6]; double c; };\nstruct S r[4] = { [1] = { .c = 1.5, .b = \"xy\" }, [0].a = 3, [3] = { 1, \"abcdef\", 2 } };\n",
+  "struct S { int a; char b[6]; double c; };\nstruct S s = { .b = \"hello\", .b[1] = 'E' };\nstruct S t = { .b = \"hi\", .b = \"yo\" };\n",
+  "union U { int i; char c[8]; double d; };\nunion U u = { .i = 1, .d = 2.0 };\nunion U v = { .c = { 1, 2 }, .c[3] = 4 };\nunion U w = { .c = \"hey\" };\n",
+  "struct B { unsigned a : 3, b : 5; int c : 7; unsigned : 0; unsigned d : 12; _Bool e : 1; };\nstruct B x = { 5, 17, -9, 1000, 1 };\nstruct B y = { .d = 4095, .c = -1, .a = 2 };\nstruct B z = { .a = 1, .a = 2 };\n",
+  "struct F { int n; int a[]; };\nstruct F f = { 2, { 3, 4 } };\nstruct F g = { .a[4] = 5, .a = { 7 } };\nstruct F h = { .a = { 7, [1 ... 2] = 3, [1] = 4 }, .a[4] = 5, .a = { 8, [1 ... 2] = 3, [1] = 4 } };\nstruct F e = { 1, {} };\n",
+  "int i = { 3 };\nchar s[4] = { \"abc\" };\nint m[2][3] = { 1, 2, 3, 4 };\nstruct P { int x, y; } p[2] = { 1, 2, 3 };\nstruct Q { struct P p; int z; } q = { {}, 1 };\nstruct Q q2 = { .p = {}, .p.y = 2 };\n",
+  "int g;\nint *pa[3] = { &g, [2] = &g + 1 };\nlong l = (long)&g;\n_Bool t = &g;\nchar *str = \"x\";\n",
+  "struct V { int a[2]; int b; };\nstruct V v[2] = { [0 ... 1] = { { 1, 2 }, 3 }, [1].a[1] = 9 };\n__int128 big[2] = { 1, [1] = -1 };\n_Complex double z = 1.0;\nlong double ld[2] = { 1.0L };\n" ]
+
+/-- A static initialiser lowered in one pass (`Init.lowerDirect`) is the
+one resolving it gives, on `onePassSrcs` and the static data fixtures; and
+some are lowered in one pass. -/
+def staticOnePass : TestCase :=
+  { name := "a static initialiser lowered in one pass is the one resolved",
+    run := do
+      let mut srcs := (onePassSrcs.map fun s => ("<onePassSrcs>", s)).toArray
+      for e in (← System.FilePath.readDir "tests/staticdata") do
+        if e.path.extension == some "c" then srcs := srcs.push (e.path.toString, ← IO.FS.readFile e.path)
+      let mut direct := 0
+      let mut lowered := 0
+      for (file, src) in srcs do
+        let .ok t := typeSource env src | continue
+        let p := t.program
+        let S : TypedSource.StaticCtx := { target := p.target, composites := p.composites, enums := p.enums }
+        for (g, oi?) in p.globals.zip p.globalInits do
+          let some oi := oi? | continue
+          lowered := lowered + 1
+          let flex := (TypedSource.flexibleMember? p.composites g.type).map (·.2.1)
+          let S' := if oi.flexCount == 0 then S else
+            { S with composites := TypedSource.withFlexCount p.composites g.type oi.flexCount }
+          if (oi.init.lowerDirect S' g.type flex).isSome then direct := direct + 1
+          match oi.lower S g.type, oi.lower S g.type (direct := false) with
+          | .ok a, .ok b => if a != b then return some s!"{file}: '{g.name}' lowers otherwise in one pass"
+          | .error a, .error b => if a != b then return some s!"{file}: '{g.name}': {a}, resolved {b}"
+          | _, _ => return some s!"{file}: '{g.name}' lowers in one way only"
+      if lowered < 100 || direct * 2 < lowered then
+        return some s!"{direct} of {lowered} initialisers lowered in one pass"
+      return none }
+
 /-- An object of the tree with an `init` (as the AST has) is refused by the
 decoder, and by lowering, which would otherwise replace it. -/
 def treeGlobalInitNull : TestCase :=
@@ -1377,7 +1422,7 @@ example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts
 
 def suites : List (String × List TestCase) :=
   [("typed source tree", [parens, spans, sizeofOperands, constructs, typedefNames, roundTrip, ownFormat,
-      lowers, noLoweringDiagnostics, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
+      lowers, noLoweringDiagnostics, staticOnePass, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
       traversals, atomicSourceOperands, rmwOrderTmp, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicAccesses, atomicBuiltins,
       sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce, declarations, sharedDeclarations, droppedScopes,
       localsChecked, staticRangeBounds, treeGlobalInitNull, staticPointerRequired, initObjectTempsRefused,

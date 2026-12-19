@@ -1314,6 +1314,20 @@ partial def staticTypedAt (s : State) (t : QualType) (bf? : Option Ast.BitFieldL
 def staticTyped (s : State) (t : QualType) (tree : ITree) : StaticM TypedSource.StaticInit :=
   staticTypedAt s t none tree
 
+/-- The scalar `e` (of key `k`) that initialises a subobject of type `t`
+(a bit-field of the layout `bf?`) of an object with static storage, folded
+(`TypedSource.Init.scalar`), with `staticTypedAt`'s diagnostics. -/
+def staticScalarInit (s : State) (t : QualType) (bf? : Option Ast.BitFieldLayout) (e : AExpr) (k : Nat) :
+    StaticM TypedSource.Init :=
+  match t.ty.nonAtomic with
+  | .composite _ | .array .. => throw (e.loc, "init.not-constant", "initializer element is not constant")
+  | _ => do
+    let v := (← staticScalar s t e).toAst s.lowerCtx
+    let v ← match bf? with
+      | some bf => staticBitField s t bf e v
+      | none => pure v
+    return .scalar e v (storedPointer s v) k
+
 /-- The scalars of a resolved initialiser folded (`TypedSource.Init.scalar`,
 by key, from `k0`, into `vals`), as `staticTypedAt` folds them, in its
 order, with its diagnostics: what an initialiser as written records of
@@ -1321,15 +1335,7 @@ them (`staticWritten`). -/
 partial def staticValuesAt (s : State) (k0 : Nat) (t : QualType) (bf? : Option Ast.BitFieldLayout)
     (vals : Array TypedSource.Init) : ITree → StaticM (Array TypedSource.Init)
   | .none | .empty _ | .string .. => return vals
-  | .expr e _ k =>
-    match t.ty.nonAtomic with
-    | .composite _ | .array .. => throw (e.loc, "init.not-constant", "initializer element is not constant")
-    | _ => do
-      let v := (← staticScalar s t e).toAst s.lowerCtx
-      let v ← match bf? with
-        | some bf => staticBitField s t bf e v
-        | none => pure v
-      return vals.set! (k - k0) (.scalar e v (storedPointer s v) k)
+  | .expr e _ k => return vals.set! (k - k0) (← staticScalarInit s t bf? e k)
   | .arr entries =>
     match arrayElem t with
     | some (et, _) => entries.foldlM (init := vals) fun vals (_, _, sub) => staticValuesAt s k0 et none vals sub
@@ -1424,10 +1430,9 @@ partial def ITree.anySideEffects : ITree → Bool
   | .uni _ t => t.anySideEffects
   | _ => false
 
-/-- The most elements an initialised array may have: the typed form of a
-static initialiser and the steps of an automatic one list every element,
-so a larger array gets a resource-limit diagnostic instead. -/
-def maxInitElements : Nat := 2 ^ 24
+/-- The most elements an initialised array may have
+(`TypedSource.maxInitElements`). -/
+def maxInitElements : Nat := TypedSource.maxInitElements
 
 /-- Whether a tree initialises an array of more than `maxInitElements`
 elements. -/
@@ -1453,6 +1458,9 @@ partial def denseTooLarge (s : State) (t : QualType) : ITree → Bool
 
 /-- The index of the first entry whose range ends at or after `lo`. -/
 def firstEntryFrom (es : Array (Nat × Nat × ITree)) (lo : Nat) : Nat := Id.run do
+  -- (Past the last range, the common case, without the search.)
+  if let some (_, hi, _) := es.back? then
+    if hi < lo then return es.size
   let mut a := 0
   let mut b := es.size
   while a < b do
@@ -1583,6 +1591,18 @@ structure InitMarks where
   k0 : Nat
   k1 : Nat
   overrides : Bool
+  /-- Whether each item of its lists initialises a subobject after the
+  previous item's (`State.initDisorder`). -/
+  ordered : Bool := false
+  /-- Whether it names no symbol (`State.initSymbols`). -/
+  symbolFree : Bool := false
+
+/-- Whether the subobject at `q` is after the one at `p`, in layout order,
+neither containing the other. -/
+def pathAfter : List (Nat × Nat) → List (Nat × Nat) → Bool
+  | (plo, phi) :: ps, (qlo, qhi) :: qs =>
+    if qlo > phi then true else if qlo == plo && qhi == phi then pathAfter ps qs else false
+  | _, _ => false
 
 /-- `live` with the keys of the explicit initialisers of a resolved tree
 (from `k0`) set: those of the initialiser as written that later ones do
@@ -1631,6 +1651,34 @@ partial def withValues (k0 : Nat) (vals : Array TypedSource.Init) :
   | .list items => .list (items.map fun (.mk ds p x o) => .mk ds p (withValues k0 vals x) o)
   | i => i
 
+/-- The type and bit-field layout of the subobject at `path` of an object
+of type `t` (as `staticValuesAt` descends). -/
+def leafAt (s : State) (t : QualType) (path : Array (Nat × Nat)) : Option (QualType × Option Ast.BitFieldLayout) :=
+  path.foldlM (init := (t, none)) fun (t, _) (i, _) =>
+    match t.ty.nonAtomic with
+    | .array e (.fixed _) => some (e, none)
+    | .composite c => (s.composites[c]?.bind (·.members[i]?)).map fun m => (m.type, m.bitField)
+    | _ => none
+
+/-- The error by which `staticFoldWritten` gives way to `staticValuesAt`. -/
+def foldWrittenFallback : String := "internal.fold-written"
+
+/-- The initialiser as written `w` of an object with static storage (of
+type `t`, a bit-field of the layout `bf?`) none of whose items is
+overridden, with its scalars folded, in list order: as `staticValuesAt`
+folds them (in layout order, which is list order for an initialiser
+whose items are in order, `InitMarks.ordered`). -/
+partial def staticFoldWritten (s : State) (t : QualType) (bf? : Option Ast.BitFieldLayout) :
+    TypedSource.Init → StaticM TypedSource.Init
+  | .expr e k => staticScalarInit s t bf? e k
+  | .list items => return .list (← items.mapM fun it@(.mk ds p x o) =>
+      match leafAt s t p with
+      | some (st, bf) => return .mk ds p (← staticFoldWritten s st bf x) o
+      | none => return it)
+  -- (A GNU range's value read from a temporary, or steps: not these.)
+  | .rangeValue .. | .steps _ => throw (default, foldWrittenFallback, "")
+  | i => return i
+
 /-- The initialiser as written `w` of an object with static storage, from
 its resolved tree `t` (`markWritten`), with the scalars given the values
 typing folded them to (`staticValuesAt`, with its diagnostics). -/
@@ -1643,6 +1691,18 @@ def staticWritten (s : State) (m : InitMarks) (ty : QualType) (t : ITree) (w : T
     | #[x@(.scalar ..)] => return if k == k' then x else w
     | _ => return w
   | _, _ =>
+    -- (In list order, without the tree, when that is layout order.)
+    -- (In list order, without the tree, when no item is overridden: the
+    -- same result, and the same diagnostics if list order is layout
+    -- order or there are none.)
+    if !m.overrides then
+      let saved ← get
+      try
+        let w' ← staticFoldWritten s ty none w
+        let (overflows, free) ← get
+        if m.ordered || (overflows.size == saved.1.size && free == saved.2) then return w'
+        set saved
+      catch e => if m.ordered && e.2.1 != foldWrittenFallback then throw e
     let vals ← staticValuesAt s m.k0 ty none (Array.replicate (m.k1 - m.k0) .none) t
     return markWritten m t (withValues m.k0 vals w)
 

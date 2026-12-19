@@ -259,90 +259,6 @@ def Init.resolveStatic (L : InitCtx) (t : QualType) (flex : Option Nat) :
   | i => pure (.leaf i)
 termination_by i => sizeOf i
 
-/-- Whether every leaf of `i`, the items later ones override included, is
-one a resolved static initialiser holds (`StaticInit`): empty braces, a
-folded scalar or a string literal, none an expression typing did not fold
-(`Init.resolveStaticInit`). -/
-def Init.allFolded : Init → Bool
-  | .none | .empty _ | .scalar .. | .string .. => true
-  | .list items => items.attach.all fun ⟨it, h⟩ =>
-    match it, h with
-    | .mk _ _ init _, h =>
-      have : sizeOf init < sizeOf items := by
-        have := Array.sizeOf_lt_of_mem h
-        simp only [InitItem.mk.sizeOf_spec] at this
-        omega
-      init.allFolded
-  | _ => false
-termination_by i => sizeOf i
-
-/-- An uninitialised `StaticInit` of the shape of `t` (`InitCtx.empty`). -/
-def InitCtx.emptyStatic (L : InitCtx) (t : QualType) : StaticInit :=
-  match t.ty.nonAtomic with
-  | .array _ (.fixed _) => .array #[]
-  | .composite c =>
-    match L.composites[c]? with
-    | some C => if C.isUnion then .zero else .struct (Array.replicate C.members.size .zero)
-    | Option.none => .zero
-  | _ => .zero
-
-/-- `Resolved.setAt`, on a `StaticInit` (whose `zero` is both a part not
-initialised and empty braces, which a designator into them treats alike):
-the subobject at `path`, from its step `d`, of the object of type `t`
-initialised as `tree` set to `v`. -/
-def StaticInit.setAt (L : InitCtx) (t : QualType) (tree : StaticInit)
-    (path : Array (Nat × Nat)) (d : Nat) (v : StaticInit) : StaticInit :=
-  if h : d < path.size then
-    let (i, hi) := path[d]
-    match L.child t i with
-    | Option.none => tree
-    | some ct =>
-      let tree : StaticInit := match tree with
-        | .zero => L.emptyStatic t
-        | x => x
-      let tree : StaticInit := match tree, InitCtx.fixedArray t with
-        | .string units, some (et, n) =>
-          .array ((List.range (min n units.size)).toArray.map fun k =>
-            let u := L.unitValue et (units[k]?.getD 0)
-            (k, k, .scalar (.mk (.intConst u) et.unqual .rvalue default {})
-              (.mk (.intConst u) et.unqualNonAtomic .rvalue default) Option.none))
-        | x, _ => x
-      match tree with
-      | .array es => .array (updateRangeR .zero es i hi fun x => x.setAt L ct path (d + 1) v)
-      | .struct es => .struct (es.modify i fun x => x.setAt L ct path (d + 1) v)
-      | .union j cur =>
-        if j == i then .union i (cur.setAt L ct path (d + 1) v)
-        else .union i (StaticInit.zero.setAt L ct path (d + 1) v)
-      | .zero => if L.isUnion t then .union i (StaticInit.zero.setAt L ct path (d + 1) v) else .zero
-      | x => x
-  else v
-termination_by path.size - d
-
-/-- `Init.resolveStatic` then `Resolved.toStatic`, for an initialiser all
-of whose leaves are folded (`Init.allFolded`), without the intermediate
-tree: the same result, or the same error. -/
-def Init.resolveStaticInit (L : InitCtx) (t : QualType) (flex : Option Nat) :
-    Init → Except String StaticInit
-  | .list items =>
-    items.attach.foldlM (init := L.emptyStatic t) fun tree ⟨it, h⟩ =>
-      match it, h with
-      | .mk _ path init _, h => do
-        have : sizeOf init < sizeOf items := by
-          have := Array.sizeOf_lt_of_mem h
-          simp only [InitItem.mk.sizeOf_spec] at this
-          omega
-        let st ← L.pathType t path
-        let skip : Bool := match init, flex with
-          | .empty _, some m => path.size == 1 && path[0]!.1 == m
-          | _, _ => false
-        if skip then return tree
-        return tree.setAt L t path 0 (← Init.resolveStaticInit L st Option.none init)
-  | .scalar e v p _ => pure (.scalar e v p)
-  | .string us _ => pure (.string us)
-  | .none | .empty _ => pure .zero
-  | _ => throw "a part of the object is initialised by an expression typing did not fold"
-termination_by i => sizeOf i
-
 /-- The typed initialiser (`StaticInit`) of a resolved static initialiser,
 or why it is not one typing builds: a part initialised by an expression
 typing did not fold. -/
@@ -381,11 +297,37 @@ partial def Init.markOverridden (live : Nat → Bool) : Init → Init × Bool
       any := any || l
     return (.list out, any)
 
+/-- Whether `e` computes a constant from constants only (no object,
+function, string literal or label named in it). -/
+partial def Expr.constantOnly : Expr → Bool
+  | .mk n .. => match n with
+    | .intConst _ | .floatConst _ | .complexConst .. | .sizeofType .. | .alignofType .. => true
+    | .paren e _ | .conv _ e _ _ | .unary _ _ e | .logNot e => e.constantOnly
+    | .arith _ _ a b _ | .cmp _ _ a b _ | .logAnd a b | .logOr a b | .comma a b =>
+      a.constantOnly && b.constantOnly
+    | .cond c a b => c.constantOnly && a.constantOnly && b.constantOnly
+    | _ => false
+
+/-- The key of the first explicit initialiser of `i`, in list order. -/
+def Init.firstKey? : Init → Option Nat
+  | .empty k | .expr _ k | .scalar _ _ _ k | .rangeValue _ _ k | .string _ k => some k
+  | .list items =>
+    if h : 0 < items.size then
+      match items[0], Array.sizeOf_getElem items 0 h with
+      | .mk _ _ init _, h' =>
+        have : sizeOf init < sizeOf items := by simp only [InitItem.mk.sizeOf_spec] at h'; omega
+        init.firstKey?
+    else Option.none
+  | .none | .steps _ => Option.none
+termination_by i => sizeOf i
+
 /-- The functions, by symbol, whose labels the folded values of `i` take
 the address of, onto `acc`, each once (`Ast.StaticInit.labelFunctions`). -/
 def Init.labelFunctions (acc : Array String) (i : Init) : Array String :=
   Init.foldLive (fun acc i => match i with
-    | .scalar _ v _ _ => Ast.StaticInit.labelFunctions acc (.scalar v)
+    | .scalar _ v _ _ => Ast.foldE (fun a x => match x.node with
+        | .labelAddr f _ => if a.contains f then a else a.push f
+        | _ => a) (fun a _ => a) acc v
     | _ => acc) acc i
 
 /-- `f` over the folded value and pointer constant of each scalar of `i`

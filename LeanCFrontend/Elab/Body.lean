@@ -357,6 +357,23 @@ def labelledValue : Syntax.Stmt → Option (Syntax.Stmt × Syntax.Expr)
 def nextInitKey : ElabM Nat :=
   modifyGet fun s => (s.initKey, { s with initKey := s.initKey + 1 })
 
+/-- Count an expression of an initialiser (an initialiser, or a
+designator's index) that may name a symbol (`State.initSymbols`). -/
+def noteInitExpr (e : AExpr) : ElabM Unit :=
+  if e.constantOnly then pure () else modify fun s => { s with initSymbols := s.initSymbols + 1 }
+
+/-- Record that the initialiser as written `w` of an object with static
+storage names no symbol, if it does not (`State.symbolFreeInits`). -/
+def noteSymbolFree (m : InitMarks) (w : TypedSource.Init) : ElabM Unit :=
+  if m.symbolFree && w.firstKey? == some m.k0 then
+    modify fun s => { s with symbolFreeInits := s.symbolFreeInits.insert m.k0 }
+  else pure ()
+
+/-- A fresh key for the initialiser `c` (`nextInitKey`, `noteInitExpr`). -/
+def exprInitKey (c : AExpr) : ElabM Nat := do
+  noteInitExpr c
+  nextInitKey
+
 /-- The parameter index and `static` of an outermost bound named by the
 `--emit=c` convention, `__vla_bound_paramK` or `__vla_bound_paramK_static`
 (`docs/AST.md`, `--emit=c`). -/
@@ -2878,7 +2895,7 @@ partial def elabInitializer (t : QualType) (init : Initializer) (pre : Option AE
     if (aggKind (← get) t).isSome && !compatibleType (← get) v.ty.ty t.ty.nonAtomic then
       fail v.loc "init.type" s!"incompatible types when initializing type '{← showType t}' using type '{← showType v.ty}'"
     let c ← convertAssign v t.unqual "initialization"
-    let k ← nextInitKey
+    let k ← exprInitKey c
     return (.expr c v k, .expr c k)
   if let .expr e := init then
     if let some i ← compoundAsList? t e then return ← elabInitializer t i
@@ -2894,14 +2911,14 @@ partial def elabInitializer (t : QualType) (init : Initializer) (pre : Option AE
       let v ← withoutInitFlex (elabRValue e)
       if compatibleType (← get) v.ty.ty t.ty.nonAtomic then
         let c ← convertAssign v t.unqual "initialization"
-        let k ← nextInitKey
+        let k ← exprInitKey c
         return (.expr c v k, .expr c k)
       fail v.loc "init.type" s!"incompatible types when initializing type '{← showType t}' using type '{← showType v.ty}'"
     | none =>
       if !(← isComplete t.ty) then fail (exprPos e) "init.incomplete" "variable has an incomplete type"
       let v ← withoutInitFlex (elabRValue e)
       let c ← convertAssign v t.unqual "initialization"
-      let k ← nextInitKey
+      let k ← exprInitKey c
       return (.expr c v k, .expr c k)
   | .list l items =>
     if items.isEmpty then
@@ -2930,10 +2947,18 @@ partial def elabInitializer (t : QualType) (init : Initializer) (pre : Option AE
 /-- `elabInitializer`, with what its form as written needs (`InitMarks`). -/
 partial def elabInitializerW (t : QualType) (init : Initializer) (pre : Option AExpr := none) :
     ElabM (ITree × TypedSource.Init × InitMarks) := do
-  let s0 ← get
+  -- (Only the counters are read, so that the state is not shared, and
+  -- copied at each change, while the initialiser is elaborated.)
+  let k0 := (← get).initKey
+  let o0 := (← get).initOverrides
+  let d0 := (← get).initDisorder
+  let n0 := (← get).initSymbols
   let (tree, w) ← elabInitializer t init pre
-  let s1 ← get
-  return (tree, w, { k0 := s0.initKey, k1 := s1.initKey, overrides := s1.initOverrides != s0.initOverrides })
+  let k1 := (← get).initKey
+  let o1 := (← get).initOverrides
+  let d1 := (← get).initDisorder
+  let n1 := (← get).initSymbols
+  return (tree, w, { k0, k1, overrides := o1 != o0, ordered := d1 == d0, symbolFree := n1 == n0 })
 
 /-- `c` with the declarations an initialiser `ITree` holds: a read of a
 range temporary (`shareRangeValue`) holds the temporary and its value. -/
@@ -2986,6 +3011,7 @@ partial def initListItems (t : QualType) (items : Array InitItem) : ElabM (ITree
   let mut tree := emptyTree (← get) t
   let mut cursor : Option (List (Nat × Nat)) := (firstChild (← get) t).map fun i => [(i, i)]
   let mut written : Array TypedSource.InitItem := Array.mkEmpty items.size
+  let mut prev : Option (List (Nat × Nat)) := none
   for it in items do
     let .mk ds init := it
     let pos := initPos init
@@ -3008,7 +3034,11 @@ partial def initListItems (t : QualType) (items : Array InitItem) : ElabM (ITree
       | .ok (tree', _, _) => tree := tree'
       | .error msg => fail pos "unsupported.init-override" msg
       w := rangeWritten temps w
+      modify fun s => { s with initSymbols := s.initSymbols + 1 }
     written := written.push (.mk wds placed.toArray w false)
+    if let some q := prev then
+      if !pathAfter q placed then modify fun s => { s with initDisorder := s.initDisorder + 1 }
+    prev := some placed
     cursor := advance (← get) t placed
   return (tree, .list written)
 
@@ -3046,6 +3076,7 @@ partial def resolveDesignators (t : QualType) (ds : Array Designator) :
       let some (_, n) := arrayElem ct
         | fail l.pos "init.designator" "array index in a non-array initializer"
       let (x, k) ← index e
+      noteInitExpr x
       if k < 0 || k ≥ n then fail l.pos "init.designator" "array index in initializer exceeds array bounds"
       path := path.push (k.toNat, k.toNat)
       written := written.push (.index x k.toNat)
@@ -3054,6 +3085,8 @@ partial def resolveDesignators (t : QualType) (ds : Array Designator) :
         | fail l.pos "init.designator" "array index range in a non-array initializer"
       let (xa, a) ← index lo
       let (xb, b) ← index hi
+      noteInitExpr xa
+      noteInitExpr xb
       if a < 0 || b ≥ n then fail l.pos "init.designator" "array index range in initializer exceeds array bounds"
       if a > b then fail l.pos "init.designator" "empty index range in initializer"
       path := path.push (a.toNat, b.toNat)
@@ -3162,7 +3195,7 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
           | some v => pure v
           | none => withoutInitFlex (elabRValue e)
         let c ← convertAssign v st.unqual "initialization"
-        let k ← nextInitKey
+        let k ← exprInitKey c
         return ← set tree path.toList (.expr c v k, .expr c k)
       | some (.array ..) =>
         let some i := firstChild s st | fail pos "init.excess" "excess elements in initializer"
@@ -3176,7 +3209,7 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
         cached := some v
         if compatibleType (← get) v.ty.ty st.ty.nonAtomic then
           let c ← convertAssign v st.unqual "initialization"
-          let k ← nextInitKey
+          let k ← exprInitKey c
           return ← set tree path.toList (.expr c v k, .expr c k)
         let s ← get
         let some i := firstChild s st | fail pos "init.excess" "excess elements in initializer"
@@ -3231,6 +3264,7 @@ partial def elabStaticInit (t : QualType) (init : Initializer) (pre : Option AEx
       | .ok (w, overflows, free) =>
         for p in overflows do
           warn p "const.overflow" "integer overflow in constant expression"
+        noteSymbolFree m w
         return { init := w, freeFloat := free }
       | .error (p, id, msg) => fail p id msg
   -- GCC's `-pedantic` diagnoses it.
@@ -3253,6 +3287,7 @@ partial def elabStaticInit (t : QualType) (init : Initializer) (pre : Option AEx
     | .ok (w, overflows, free) =>
       for p in overflows do
         warn p "const.overflow" "integer overflow in constant expression"
+      noteSymbolFree m w
       return { init := w, freeFloat := free, flexCount := n }
     | .error (p, id, msg) => fail p id msg
 
