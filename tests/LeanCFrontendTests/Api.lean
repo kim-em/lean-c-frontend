@@ -409,17 +409,35 @@ def profileCases : List TestCase :=
     elabOk "an array of inferred length whose initialiser names another object" (env [.arraySelfInit])
       "int n = 2; int a[] = { 1, 2 }; int f(void) { int b[] = { n, sizeof a }; return b[0]; }",
     elabFails "a tag body in an array bound under nested-tag-body" (env [.nestedTagBody])
-      "int a[sizeof(struct S { int x; })];" "profile.nested-tag-body",
+      "int a[sizeof(struct S { int x; })][2];" "profile.nested-tag-body",
     elabOk "a tag body in an array bound without the profile" (env [])
+      "int a[sizeof(struct S { int x; })][2];",
+    elabOk "a tag body in a single array bound under nested-tag-body" (env [.nestedTagBody])
       "int a[sizeof(struct S { int x; })];",
     elabOk "tag bodies in declarations under nested-tag-body" (env [.nestedTagBody])
       "__attribute__((aligned(16))) struct S { enum { A } e; } s; int n = sizeof(struct S);",
     elabOk "a tag body in the argument of __builtin_expect under nested-tag-body"
       (env [.nestedTagBody])
       "int f(void) { return __builtin_expect(({ struct R { int x; } r = {1}; r.x; }), 1); }",
+    elabOk "a tag body in the operand of __builtin_add_overflow_p under nested-tag-body"
+      (env [.nestedTagBody])
+      "int f(void) { return __builtin_add_overflow_p(({ struct S { int x; } s = {1}; s.x; }), 2, 0); }",
+    elabOk "a body after an attribute the elaborator does not evaluate under nested-tag-body"
+      (env [.nestedTagBody])
+      "__attribute__((format(printf, 1, 2))) enum E { OK } log_message(const char *, ...);",
+    elabOk "a body after _Alignas under nested-tag-body" (env [.nestedTagBody])
+      "_Alignas(int) struct S { int x; } s;",
+    elabOk "a shadowing name in an array of inferred length under array-self-init"
+      (env [.arraySelfInit])
+      "int f(void) { int a[] = { ({ int a = 3; a; }) }; return sizeof a; }",
+    elabOk "a self-reference in a value, not a designator, under array-self-init"
+      (env [.arraySelfInit])
+      "int f(void) { static long a[] = { 1, sizeof a[0] }; return sizeof a; }",
+    elabOk "va_start's second operand before C23 under nested-tag-body" (env [.nestedTagBody])
+      "int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); __builtin_va_end(ap); return n; }",
     { name := "one nested-tag-body error in a system header", run := pure <|
-        let e := { envWith [("/sys/h.h", "int a = sizeof(struct A { int x; });\n" ++
-            "int b = _Generic(0, default: sizeof(enum { B }));\n")] with
+        let e := { envWith [("/sys/h.h", "typedef char A1[sizeof(struct A { int x; })][1];\n" ++
+            "typedef char B1[sizeof(enum { B })][2];\n")] with
             profile := Profile.ofList [.nestedTagBody] }
         let n := (ids (elaborate e "#include <h.h>\n")).filter (· == "profile.nested-tag-body") |>.length
         if n == 1 then none else some s!"{n} errors" },

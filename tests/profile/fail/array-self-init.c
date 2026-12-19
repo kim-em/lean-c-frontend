@@ -1,4 +1,4 @@
-/* expect: profile.array-self-init at 6:17 count 1 */
+/* expect: profile.array-self-init at 6:25 count 1 */
 /* #347 (lvcc's v1): the length of a[] is found before a is declared, so the
    initialiser's a is the outer one (GCC: 2 elements). */
 int a[4];

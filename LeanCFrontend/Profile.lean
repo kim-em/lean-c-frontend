@@ -101,22 +101,21 @@ inductive ProfileFeature where
   undefined, C11 6.3.1.4p1, rather than unspecified with `FE_INVALID`,
   F.4). -/
   | annexF
-  /-- A tag body (`struct`, `union` or `enum` with `{`) in a nested
-  position: the operands of `sizeof`, `_Alignof`, `typeof` and `_Generic`,
-  cast type names, compound-literal type names inside those positions or
-  in an array of inferred length's initialiser, the arguments of the builtins
-  that do not evaluate them (`__builtin_constant_p`, ...), array bounds, attribute arguments, and a declaration's
-  specifiers after an attribute or `_Alignas` with arguments
-  (`Syntax.ExternalDecl.nestedTagBodies`). A stopgap for #344 and #347,
-  where the declarations of such a body are rolled back or elaborated out
-  of source order. -/
+  /-- A tag body (`struct`, `union` or `enum` with `{`) that the
+  elaborator declares out of source order (#347): in the bound of one of
+  several adjacent array dimensions, in an `aligned` attribute's arguments
+  or in a declaration's specifiers after one that names something, in the
+  arguments of the atomic builtins, in the operands of `__builtin_va_start`
+  after the first (which C23 discards), and in the initialiser of an array
+  of unknown size that has an index designator (`Syntax.NestedTags`). A
+  stopgap until #347 is fixed. -/
   | nestedTagBody
-  /-- An array whose length its initialiser gives (`a[]`), whose
-  initialiser names the identifier being declared
-  (`static char a[] = { [sizeof a[0]] = 1 };`, where `a` is the array
-  being declared, in scope from the end of its declarator, C11 6.2.1p7): a
-  stopgap for #347, where the elaborator finds the length before declaring
-  the array, so the initialiser sees an outer `a`. -/
+  /-- A block-scope array of unknown size (through any declarator or
+  typedef) whose initialiser's designators name the identifier being
+  declared (`static char a[] = { [sizeof a[0]] = 1 };`, where `a` is the
+  array being declared, in scope from the end of its declarator, C11
+  6.2.1p7): a stopgap for #347, where the elaborator finds the length from
+  the designators before declaring the array, so they see an outer `a`. -/
   | arraySelfInit
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 

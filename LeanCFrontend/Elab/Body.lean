@@ -3627,7 +3627,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     pushLive un true
     return (bstmts.push (.declare d)).push (.vlaObject un t elemSize align pos)
   let bstmts ← declBounds db pos
-  let t ← completeFromInit H d.type init pos
+  let t ← completeFromInit H d.type init pos (self := some name)
   if t.ty.isVoid then fail pos "decl.void-object" s!"variable '{name}' declared void"
   let some lay ← layoutOf? t.ty
     | fail pos "decl.incomplete-object" s!"storage size of '{name}' isn't known"
@@ -3774,7 +3774,7 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
   -- An underspecified declaration may not redeclare (C23 6.7.1p12).
   if (← lookupOrdinaryHere name).isSome then
     fail pos "decl.constexpr-redeclared" s!"constexpr object '{name}' is already declared in this scope"
-  let t ← completeFromInit H t0 init pos
+  let t ← completeFromInit H t0 init pos (self := some name)
   if t.ty.isVoid then fail pos "decl.void-object" s!"variable '{name}' declared void"
   -- No part of it is variably modified (C23 6.7.1). As GCC does, the
   -- declaration is still typed, its scope beginning below, so that a jump

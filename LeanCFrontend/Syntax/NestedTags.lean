@@ -7,85 +7,67 @@ import LeanCFrontend.Syntax.Nodes
 import LeanCFrontend.Profile
 
 /-!
-# Tag bodies in nested positions
+# Tag bodies the elaborator declares out of source order
 
-The positions of the tag bodies (`struct`, `union` or `enum` with `{`) that
-the profile class `nested-tag-body` rejects (`docs/INTERFACE.md`,
-*Elaboration profiles*): a stopgap for issues #344 and #347, where the
-declarations of such a body are rolled back or elaborated out of source
-order. A body is *nested* when it is anywhere inside
+What the stopgap profile classes `nested-tag-body` and `array-self-init`
+reject (`docs/INTERFACE.md`, *Elaboration profiles*; issue #347): the
+places where the elaborator, as of #344, still declares a tag body's
+declarations (`struct`, `union` or `enum` with `{`) out of source order or
+not at all, or resolves a name before its declaration is in scope.
 
-* the operand of `sizeof` or `_Alignof`/`__alignof__` (a type name or an
-  expression), the type name of a cast, the operand
-  of `typeof` (and `typeof_unqual`, `__typeof__`) or of `_Atomic(T)`, the
-  operand of `_Alignas`;
-* a `_Generic` selection (its controlling expression, its association type
-  names and its association expressions);
-* the arguments of the builtins whose arguments are not evaluated
-  (`unevaluatedBuiltins`: `__builtin_constant_p`, `__builtin_choose_expr`,
-  `__builtin_object_size`, ...) and the operands of `__builtin_va_arg`,
-  `__builtin_offsetof` and `__builtin_types_compatible_p`;
-* an array declarator's bound;
-* an attribute's arguments;
-* the braced initialiser of an array of inferred length (`a[] = { ... }`,
-  `(int[]){ ... }`), whose length the elaborator finds first;
+A scan of the syntax tree (`ExternalDecl.stopgapUses`) finds a tag body
+anywhere inside
 
-or in a declaration's specifiers after an attribute or `_Alignas` whose
-arguments are not only literals (`typedef __attribute__((aligned(N))) enum
-{ N = 16 } T;`). A compound literal's type name is a nested position only
-inside one of these (`(__typeof__((union { int i; }){0}))`, or
-`int a[] = { (enum { N = 2 }){0}, [N] = 9 };`); elsewhere it is elaborated
-in source order, so musl's `((union { float f; uint32_t i; }){x}).i` is
-accepted. Everything inside a nested position is nested, statement
-expressions included. In a `_Generic` association's expression and the
-arguments of those builtins, whose declarations the elaborator rolls back, a named tag
-reference without a body (`struct S *`) is rejected too: it declares the
-tag when none is visible (C11 6.7.2.3p8).
+* the bound of one of several adjacent array dimensions (the dimensions of
+  `T[a][b]` are elaborated right to left:
+  `sizeof(char[sizeof(enum { N = 2 })][N])`);
+* the arguments of GCC's `aligned` attribute, the only attribute whose
+  arguments the elaborator evaluates in C scope;
+* the arguments of the `__atomic_*` and `__c11_atomic_*` builtins (the
+  memory order is elaborated before the value);
+* the operands of `__builtin_va_start` after the first, which C23 discards
+  (with their declarations; there a named tag reference is rejected too);
 
-The same walk finds what the sibling class `array-self-init` rejects: an
-array of inferred length (`a[]`) whose initialiser names the identifier
-being declared (#347). The scan is of the syntax tree alone, so it does not
-change elaboration.
+and a tag body in a declaration's specifiers after an `aligned` attribute
+whose arguments are not only literals (the attribute is resolved after the
+body: `typedef __attribute__((aligned(N))) enum { N = 16 } T;`). Everything
+inside such a position counts, statement expressions included.
+
+The elaborator finds the length of an array of unknown size from its
+initialiser before elaborating the initialiser, evaluating its designators
+alone (`Elab.completeFromInit`), whatever declarator or typedef gives the
+type. For such an initialiser with an index designator it rejects
+(`initStopgapUses`) the tag bodies in it, whose declarations the
+designators do not see, under `nested-tag-body`, and, under
+`array-self-init`, a designator that names the block-scope object being
+declared (`static char a[] = { [sizeof a[0]] = 1 };`), which the length
+pass resolves as an outer `a`. The scans change nothing else.
 -/
 
 namespace LeanCFrontend.Syntax
 
 namespace NestedTags
 
-/-- A use that a stopgap class rejects, with its class: `nestedTagBody` or
-`arraySelfInit`. -/
+/-- A use that a stopgap class rejects, with its class. -/
 abbrev Acc := Array (SrcPos × ProfileFeature)
 
-/-- Where the walk is: in a nested position (`nested`), and in one whose
-declarations the elaborator rolls back (`rollback`: a `_Generic`
-association's expression, the argument of an `unevaluatedBuiltins` call). -/
+/-- Where the walk is: in a position whose tag bodies the elaborator
+declares out of order (`nested`), and in one whose declarations it drops
+(`discarded`, where a named tag reference, which may declare the tag, is
+rejected too). -/
 structure Ctx where
   nested : Bool := false
-  rollback : Bool := false
-  /-- In the braced initialiser of an array whose length it gives, whose
-  length the elaborator finds before elaborating it (#347). -/
-  inferredInit : Bool := false
-
-/-- Whether a tag specifier is rejected here: a body in a nested position,
-and also a named reference in a position whose declarations are rolled
-back (it declares the tag when none is visible, C11 6.7.2.3p8). -/
-def Ctx.reject (n : Ctx) (tag : Option String) (body : Bool) : Bool :=
-  (n.nested && body) || (n.rollback && tag.isSome)
+  discarded : Bool := false
 
 /-- The context inside a nested position. -/
 def Ctx.nest (n : Ctx) : Ctx := { n with nested := true }
 
-/-- The context inside a position whose declarations are rolled back. -/
-def Ctx.roll (n : Ctx) : Ctx := { n with nested := true, rollback := true }
-
-/-- The context of a compound literal's type name: nested only when the
-literal is in a nested position or in the braced initialiser of an array of
-inferred length (elsewhere it is elaborated in source order). -/
-def Ctx.literalType (n : Ctx) : Ctx := if n.inferredInit then n.nest else n
+/-- Whether a tag specifier is rejected here. -/
+def Ctx.reject (n : Ctx) (tag : Option String) (body : Bool) : Bool :=
+  (n.nested && body) || (n.discarded && (body || tag.isSome))
 
 /-- Whether an expression is made of literals and operators only, so that
-its value cannot depend on the scope (an attribute argument such as
-`aligned(16)`). -/
+its value cannot depend on the scope (`aligned(16)`). -/
 partial def literalOnly : Expr → Bool
   | .int .. | .float .. | .char .. | .string .. | .bool .. | .nullptr _ => true
   | .paren _ e | .unary _ _ e | .extension _ e => literalOnly e
@@ -93,50 +75,25 @@ partial def literalOnly : Expr → Bool
   | .cond _ c t e => literalOnly c && literalOnly t && literalOnly e
   | _ => false
 
-/-- Whether an attribute has arguments that are not only literals. -/
-def attrHasNamedArgs : Attribute → Bool
-  | .mk _ _ _ args _ =>
-    match args with
-    | .none => false
-    | .exprs es => !es.all literalOnly
-    -- An unknown C23 attribute's tokens, which the elaborator ignores.
-    | .tokens _ => false
+/-- Whether an attribute is GCC's `aligned` (`__aligned__`, `gnu::aligned`),
+the only one whose arguments the elaborator evaluates in C scope
+(`Elab.processAttr`). -/
+def isAligned : Attribute → Bool
+  | .mk _ ns name _ std =>
+    (!std || ns == some "gnu" || ns == some "__gnu__") &&
+      (name == "aligned" || name == "__aligned__")
 
-/-- The builtins whose arguments are not evaluated (or only typed), so
-that they are elaborated apart from the program (`typedOnly`, #344) or
-not at all. -/
-def unevaluatedBuiltins : List String :=
-  ["__builtin_constant_p", "__builtin_choose_expr", "__builtin_object_size",
-   "__builtin_dynamic_object_size", "__builtin_classify_type", "__builtin_add_overflow_p",
-   "__builtin_sub_overflow_p", "__builtin_mul_overflow_p"]
-
-/-- The name (with its location) that a declarator declares when it
-declares an array whose length the initialiser gives (`a[]`, `a[][3]`,
-`*a[]`): the array derivation next to the name has no size. -/
-def inferredArrayName? : Declarator → Option (Loc × String)
-  | .mk _ d => go d
-where
-  go : DirectDecl → Option (Loc × String)
-    | .array _ (.name l x _) _ _ .none _ => some (l, x)
-    | .array _ d _ _ _ _ => go d
-    | _ => none
-
-/-- Whether a type name is an array of inferred length (`int[]`, `int[][2]`,
-as written), as in a compound literal whose initialiser gives its length. -/
-def inferredArrayType : TypeName → Bool
-  | .mk _ _ (.mk _ d) => go d
-where
-  go : DirectDecl → Bool
-    | .array _ .abstract _ _ .none _ => true
-    | .array _ d _ _ _ _ => go d
+/-- Whether an attribute is `aligned` with arguments that are not only
+literals. -/
+def alignedByName (a : Attribute) : Bool :=
+  isAligned a && match a with
+    | .mk _ _ _ (.exprs es) _ => !es.all literalOnly
     | _ => false
 
-/-- Whether an initialiser names the identifier `x` anywhere (in `sizeof`
-too; a member designator does not count). -/
-def mentions (x : String) (i : Initializer) : Bool :=
-  (Nodes.cInitializer #[] i).any fun
-    | (_, .expr (.ident _ y)) => y == x
-    | _ => false
+/-- Whether a call's arguments are in a nested position: those of the
+atomic builtins. -/
+def atomicCallee (name : String) : Bool :=
+  name.startsWith "__atomic_" || name.startsWith "__c11_atomic_"
 
 mutual
 
@@ -145,28 +102,31 @@ partial def cExpr (n : Ctx) (acc : Acc) (e : Expr) : Acc :=
   | .ident .. | .int .. | .float .. | .char .. | .string .. | .bool .. | .nullptr _
   | .labelAddr .. => acc
   | .paren _ e | .postInc _ e | .postDec _ e | .unary _ _ e | .extension _ e | .realImag _ _ e
-  | .member _ e _ | .arrow _ e _ => cExpr n acc e
-  | .sizeofExpr _ e | .alignofExpr _ e => cExpr n.nest acc e
+  | .member _ e _ | .arrow _ e _ | .sizeofExpr _ e | .alignofExpr _ e => cExpr n acc e
   | .generic _ c as =>
     as.foldl (fun acc (.mk _ t e) =>
-      cExpr n.roll (match t with | some t => cTypeName n.nest acc t | none => acc) e) (cExpr n.nest acc c)
+      cExpr n (match t with | some t => cTypeName n acc t | none => acc) e) (cExpr n acc c)
   | .stmtExpr _ b => cStmt n acc b
   | .index _ a i => cExpr n (cExpr n acc a) i
   | .call _ f as =>
-    let b := match f.unparen with
-      | .ident _ name => unevaluatedBuiltins.contains name
-      | _ => false
-    as.foldl (cExpr (if b then n.roll else n)) (cExpr n acc f)
-  | .compoundLit _ t is _ =>
-    let ni := if inferredArrayType t then { n with inferredInit := true } else n
-    is.foldl (cInitItem ni) (cTypeName n.literalType acc t)
-  | .sizeofType _ t | .alignofType _ _ t => cTypeName n.nest acc t
-  | .cast _ t e => cExpr n (cTypeName n.nest acc t) e
+    let callee := match f.unparen with
+      | .ident _ name => name
+      | _ => ""
+    let acc := cExpr n acc f
+    if atomicCallee callee then as.foldl (cExpr n.nest) acc
+    else if callee == "__builtin_va_start" then
+      -- (C23 discards every operand after the first.)
+      (as.toList.zipIdx.foldl (fun acc (a, i) =>
+        cExpr (if i == 0 then n else { n with discarded := true }) acc a) acc)
+    else as.foldl (cExpr n) acc
+  | .compoundLit _ t is _ => is.foldl (cInitItem n) (cTypeName n acc t)
+  | .sizeofType _ t | .alignofType _ _ t => cTypeName n acc t
+  | .cast _ t e => cExpr n (cTypeName n acc t) e
   | .binary _ _ a b | .assign _ _ a b | .comma _ a b => cExpr n (cExpr n acc a) b
   | .cond _ c t e => cExpr n (cExpr n (cExpr n acc c) t) e
-  | .vaArg _ ap t => cTypeName n.nest (cExpr n.nest acc ap) t
-  | .offsetof _ t ds => ds.foldl (cDesignator n.nest) (cTypeName n.nest acc t)
-  | .typesCompatible _ a b => cTypeName n.nest (cTypeName n.nest acc a) b
+  | .vaArg _ ap t => cTypeName n (cExpr n acc ap) t
+  | .offsetof _ t ds => ds.foldl (cDesignator n) (cTypeName n acc t)
+  | .typesCompatible _ a b => cTypeName n (cTypeName n acc a) b
 
 partial def cDesignator (n : Ctx) (acc : Acc) : Designator → Acc
   | .field .. => acc
@@ -180,11 +140,10 @@ partial def cInitializer (n : Ctx) (acc : Acc) : Initializer → Acc
   | .expr e => cExpr n acc e
   | .list _ is => is.foldl (cInitItem n) acc
 
-partial def cAttribute (n : Ctx) (acc : Acc) : Attribute → Acc
-  | .mk _ _ _ args _ =>
-    match args with
-    | .exprs es => es.foldl (cExpr n.nest) acc
-    | _ => acc
+partial def cAttribute (n : Ctx) (acc : Acc) (a : Attribute) : Acc :=
+  match a with
+  | .mk _ _ _ (.exprs es) _ => es.foldl (cExpr (if isAligned a then n.nest else n)) acc
+  | _ => acc
 
 partial def cTypeSpec (n : Ctx) (acc : Acc) (t : TypeSpec) : Acc :=
   match t with
@@ -192,19 +151,19 @@ partial def cTypeSpec (n : Ctx) (acc : Acc) (t : TypeSpec) : Acc :=
     cStructSpec n (if n.reject tag ms.isSome then acc.push (l.pos, .nestedTagBody) else acc) s
   | .enum l s@(.mk _ tag _ es _ _) =>
     cEnumSpec n (if n.reject tag es.isSome then acc.push (l.pos, .nestedTagBody) else acc) s
-  | .typeofExpr _ _ e => cExpr n.nest acc e
-  | .typeofType _ _ t | .atomic _ t => cTypeName n.nest acc t
+  | .typeofExpr _ _ e => cExpr n acc e
+  | .typeofType _ _ t | .atomic _ t => cTypeName n acc t
   | _ => acc
 
-/-- A declaration's specifiers: those after an attribute or `_Alignas` with
-arguments that are not only literals are nested. -/
+/-- A declaration's specifiers: those after an `aligned` attribute whose
+arguments are not only literals are nested. -/
 partial def cDeclSpecs (n : Ctx) (acc : Acc) (ss : Array DeclSpec) : Acc :=
   (ss.foldl (fun (acc, n) s =>
     match s with
     | .type t => (cTypeSpec n acc t, n)
-    | .attr a => (cAttribute n acc a, if attrHasNamedArgs a then n.nest else n)
-    | .alignasType _ t => (cTypeName n.nest acc t, n.nest)
-    | .alignasExpr _ e => (cExpr n.nest acc e, if literalOnly e then n else n.nest)
+    | .attr a => (cAttribute n acc a, if alignedByName a then n.nest else n)
+    | .alignasType _ t => (cTypeName n acc t, n)
+    | .alignasExpr _ e => (cExpr n acc e, n)
     | _ => (acc, n)) (acc, n)).1
 
 partial def cStructSpec (n : Ctx) (acc : Acc) : StructSpec → Acc
@@ -248,14 +207,19 @@ partial def cEnumSpec (n : Ctx) (acc : Acc) : EnumSpec → Acc
 partial def cDeclarator (n : Ctx) (acc : Acc) : Declarator → Acc
   | .mk ps d => cDirectDecl n (ps.foldl (fun acc (.mk _ _ as) => as.foldl (cAttribute n) acc) acc) d
 
-partial def cDirectDecl (n : Ctx) (acc : Acc) : DirectDecl → Acc
+/-- `inArray`: the declarator is the element of an array derivation. A
+bound is nested when its array is one of several adjacent dimensions,
+which the elaborator elaborates right to left. -/
+partial def cDirectDecl (n : Ctx) (acc : Acc) (d : DirectDecl) (inArray := false) : Acc :=
+  match d with
   | .name _ _ as => as.foldl (cAttribute n) acc
   | .abstract => acc
   | .paren _ as d => cDeclarator n (as.foldl (cAttribute n) acc) d
   | .array _ d _ _ sz as =>
-    let acc := cDirectDecl n acc d
+    let multi := inArray || d matches .array ..
+    let acc := cDirectDecl n acc d (inArray := true)
     let acc := match sz with
-      | .expr e => cExpr n.nest acc e
+      | .expr e => cExpr (if multi then n.nest else n) acc e
       | _ => acc
     as.foldl (cAttribute n) acc
   | .func _ d ps as =>
@@ -273,14 +237,9 @@ partial def cTypeName (n : Ctx) (acc : Acc) : TypeName → Acc
 
 partial def cInitDeclarator (n : Ctx) (acc : Acc) : InitDeclarator → Acc
   | .mk _ lead d _ as i =>
-    let acc := match i, inferredArrayName? d with
-      | some i, some (l, name) => if mentions name i then acc.push (l.pos, .arraySelfInit) else acc
-      | _, _ => acc
     let acc := lead.foldl (cAttribute n) acc
     let acc := as.foldl (cAttribute n) (cDeclarator n acc d)
     match i with
-    | some i@(.list ..) =>
-      cInitializer (if (inferredArrayName? d).isSome then { n with inferredInit := true } else n) acc i
     | some i => cInitializer n acc i
     | none => acc
 
@@ -335,13 +294,23 @@ partial def cStmt (n : Ctx) (acc : Acc) (s : Stmt) : Acc :=
 
 end
 
+/-- The index designators of an initialiser, at every level. -/
+partial def indexDesignators : Initializer → Array Designator
+  | .expr _ => #[]
+  | .list _ is => is.foldl (fun acc (.mk ds i) =>
+      acc ++ ds.filter (fun | .field .. => false | _ => true) ++ indexDesignators i) #[]
+
+/-- Whether an expression names the identifier `x`. -/
+def exprMentions (x : String) (e : Expr) : Bool :=
+  (Nodes.cExpr #[] e).any fun
+    | (_, .expr (.ident _ y)) => y == x
+    | _ => false
+
 end NestedTags
 
-/-- The uses in an external declaration that the stopgap classes reject
-(`NestedTags`), each with its class: the tag specifiers in nested positions
-(at their `struct`, `union` or `enum` keyword; `nestedTagBody`) and the
-arrays of inferred length whose initialiser names them (at their name;
-`arraySelfInit`). -/
+/-- The uses in an external declaration that `nested-tag-body` rejects,
+found in the syntax tree (`NestedTags`): at each tag specifier's `struct`,
+`union` or `enum` keyword. -/
 def ExternalDecl.stopgapUses : ExternalDecl → Array (SrcPos × ProfileFeature)
   | .decl d => NestedTags.cDeclaration {} #[] d
   | .func f =>
@@ -350,5 +319,30 @@ def ExternalDecl.stopgapUses : ExternalDecl → Array (SrcPos × ProfileFeature)
     let acc := f.krDecls.foldl (NestedTags.cDeclaration {}) acc
     NestedTags.cStmt {} acc f.body
   | _ => #[]
+
+/-- The uses that the stopgap classes reject in the initialiser of an array
+of unknown size, whose length the elaborator finds first from its
+designators alone (`Elab.completeFromInit`), when it has an index
+designator: under `nested-tag-body`, each tag body in it that the scan of
+the syntax tree does not already report (whose declarations the
+designators do not see); under `array-self-init`, each designator that
+names `self`, the block-scope object being declared (at the designator).
+-/
+def Initializer.initStopgapUses (i : Initializer) (self : Option String) :
+    Array (SrcPos × ProfileFeature) :=
+  let ds := NestedTags.indexDesignators i
+  if ds.isEmpty then #[] else
+  let already := (NestedTags.cInitializer {} #[] i).map (·.1)
+  let bodies := (NestedTags.cInitializer { nested := true } #[] i).filter fun (p, _) =>
+    !already.any (· == p)
+  let selfUses : Array (SrcPos × ProfileFeature) := match self with
+    | none => #[]
+    | some x => ds.filterMap fun d =>
+      let (l, es) := match d with
+        | .index l e => (l, [e])
+        | .range l lo hi => (l, [lo, hi])
+        | .field l _ => (l, [])
+      if es.any (NestedTags.exprMentions x) then some (l.pos, .arraySelfInit) else none
+  bodies ++ selfUses
 
 end LeanCFrontend.Syntax

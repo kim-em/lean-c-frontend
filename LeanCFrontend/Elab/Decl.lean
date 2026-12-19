@@ -178,7 +178,7 @@ def finish : ElabM Unit := do
 
 
 def elabTranslationUnit (tu : TranslationUnit) : ElabM Unit := do
-  let scan := (← rejects .nestedTagBody) || (← rejects .arraySelfInit)
+  let scan ← rejects .nestedTagBody
   for x in tu.decls do
     -- A scan of the syntax tree alone, so the profile does not change how
     -- the declaration is elaborated.
