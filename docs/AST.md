@@ -5256,6 +5256,86 @@ position of the definition's first token), the `int` constant 0, wrapped,
 as any `return`, in the `vlaExit` of the arrays in scope at the end of
 the body. The tree does not have it: the source does not write it.
 
+### What typing makes
+
+The tree records what the source wrote and the choices typing resolved,
+and lowering makes the rewrites (PLAN.md, *Staged elaboration*): the
+`vlaFree`, `vlaExit` and `vmDecl` statements and the `return 0` that
+ends `main` (*Lowering*), the expansions of builtin calls (`lowerBuiltin`)
+and of atomic operations (`AtomicLowering.toAst`), the `vlaAlloc` of
+each `vlaObject` and the steps of each initialiser. What typing makes
+besides is of three kinds.
+
+Choices typing resolves, which lowering reads and does not remake:
+
+- the `fenvAccess` flag of the floating operations and conversions in
+  the scope of `#pragma STDC FENV_ACCESS ON` (`TFenv.mark`, with
+  `TFenv.offSentinel` at the start of a compound statement where it is
+  off again). The flag adds no node: it is the meaning of a node the
+  source wrote, or of a conversion typing resolved, fixed by the state
+  of the pragma where the operation is written (C11 7.6.1p2), which
+  depends on the pragmas before it in the translation unit, at file
+  scope and in the enclosing compound statements, and which typing
+  tracks as it reads the tokens (`withFenvScope`), as it resolves a
+  name;
+- `AtomicLowering.native`: an atomic operation on an object that the
+  target accesses by instructions (`lockFreeType`, from the layout of
+  its type and the target's lock-free sizes), with constant orders, or
+  outside a function. Its expression is the tree's own atomic nodes
+  (`atomicLoad` and the others, with the AST's meaning) on the operands
+  as written and converted, which lowering keeps; the choice between it
+  and the `libatomic` forms, which lowering expands, is the target's,
+  as the kind of a conversion is;
+- `vmStatic` and the `*(T*)&g` view of a block-scope static object of
+  variably modified type (*Shape*), which are name resolution and
+  layout.
+
+The generated names, which stay typing's. Typing numbers what it makes
+from the translation unit's one counter (`Elab.freshName`, `.N`), which
+numbers in order the string literals (`.str.N`), compound literals,
+renamed block-scope objects (`x.N`) and block-scope static objects as
+well as the hidden objects below, so that each name typing draws
+depends on how many it drew before: in
+
+```c
+int g(int n) {
+  char *s = "ab";
+  int a[n];
+  int x = 3;
+  int b[n + x];
+  { int x = 1; int c[x]; return sizeof c + s[0]; }
+}
+```
+
+the names are `.str.0`, `__vla_bound.1`, `__vla_bound.2`, `x.3` and
+`__vla_bound.4`, and with the bounds named later the inner `x` would
+not be `x.3`. Lowering cannot draw these names
+without the tree recording each one's place in the counter (the name by
+another name) or without rewriting the types: a hidden bound's name is
+in every type that holds it (`array q (variable "__vla_bound.N")`),
+which typing compares, lays out and checks. So typing makes, with their
+names and their `LocalDecl`s (whose `index` is typing's order):
+
+- the hidden bounds `__vla_bound.N` of variably modified types, and the
+  `vlaBound` statements that set them;
+- the temporary `__stmt_expr_value.N` that holds the value of a
+  statement expression computed in the scope of variable length arrays,
+  and its initialisation;
+- the temporary `__va_list.N` that holds a `va_list` operand that is
+  not an lvalue, whose address the builtin passes;
+- the temporary `__range.N` of the value of a range designator that has
+  side effects or reads an object (`rangeValue`), which is evaluated
+  once;
+- the temporaries `__atomic_tmp.N` and `__atomic_val.N` of an atomic
+  operation, which lowering's expansion uses.
+
+What is typing's own and not in the tree: the scope markers
+`__vm_typedef.N` of variably modified typedefs that set no bound, where
+their scope begins, which typing's check of
+jumps into the scope of a variably modified declaration
+(`stmt.jump-into-vm-scope`) reads, and which take a number from the
+counter.
+
 Two traversals read the tree (`TypedSource/Traverse.lean`): the
 *evaluation traversal*, `foldE`, `foldI` and `foldS`, visits what
 lowering keeps (through parentheses, a `sizeof`'s value and not its
