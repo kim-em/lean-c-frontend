@@ -3094,9 +3094,14 @@ requirement `hardwarefloat`).
   measurement only. A shape without a baseline fails the performance
   check (in CI) when it has a phase over the floor; a phase missing from
   its shape's baseline is not compared.
-- The scaling check measures each phase's growth over two consecutive
-  doublings (the geometric mean) where three sizes are long enough to
-  measure, and over the one doubling where only two are. The
+- The scaling check measures each phase's growth at each pair of
+  adjacent sizes long enough to measure, and fails a phase only if every
+  pair exceeds 2.5 per doubling (decision 75; before, it took the
+  geometric mean over each window of two doublings). A step where the
+  program outgrows the caches affects one pair (on some CI runners two:
+  hence the sizes of `qualified-array-typedefs`, `typedef-pointers` and
+  the `emit-c-`/`decls-` shapes of `typedef-pointers` and
+  `pointer-function-chain`); every shape has at least three sizes. The
   checker on `declarations` executes exactly twice the instructions for
   twice the input, but between 4000 and 32000 declarations its time grows
   by 2.1 to 2.8 per doubling on AMD Zen 4 (2.66 from 8000 to 16000 on one
@@ -3104,7 +3109,8 @@ requirement `hardwarefloat`).
   development host): its passes over the program are bound by memory
   latency while the program outgrows the caches. Removing half of the
   passes does not change the growth. The `declarations` shape is
-  therefore measured at 32000 and 64000 declarations, where every phase
+  therefore measured at 16000, 32000 and 64000 declarations; from 32000
+  to 64000 every phase
   (the JSON encoder included) grows by 1.7 to 2.2 per doubling on a
   development host; a run there takes 3 to 10 s and at most 1.1 GB.
 - Open follow-up from the review of the checker: named pointer
