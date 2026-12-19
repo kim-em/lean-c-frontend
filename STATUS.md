@@ -837,6 +837,23 @@ requirement `hardwarefloat`).
   library that also declares `namespace LeanCFrontend`. The repository, the
   CLI (`lean-cfront`), the `CFRONTEND_*` environment variables, the cache
   directories and the JSON format tag `cfrontend/ast` keep their names.
+- **New light module `LeanCFrontend.Pinned.Types`** (#355; no change to
+  any name, the manifest, the record or the outputs). It holds
+  `Pinned.RootKind`, `Root`, `frontendRoot`, `Manifest` (with `root?`,
+  `validName`, `validate`, its JSON form and `digest`), `Event` and
+  `Record` (with their JSON forms and `firstDifference`), and
+  `InternalCpp.FileQuery`, `unknownTimestamp`, `joinPath` and `dirOf`,
+  and imports only `Target`, `Asm`, `Dialect`, `Profile`, the new
+  `LeanCFrontend.MacroOption` (where `MacroOption` now is) and the JSON
+  and SHA-256 utilities: no syntax tree, elaborator, lexer or
+  preprocessor (`tests/LeanCFrontendTests/LightPinned.lean` checks the
+  import closure). `LeanCFrontend.Pinned` and
+  `Preprocess/Internal/State.lean` import it, and `LeanCFrontend.Options`
+  imports `LeanCFrontend.MacroOption`, so existing imports keep working;
+  a consumer that needs only these types can import
+  `LeanCFrontend.Pinned.Types`. `InternalCpp.dirOf` is now defined by
+  structural recursion over the path's characters (`dirOfGo`), with the
+  same results, so `decide +kernel` evaluates it and `joinPath`.
 - **Declarations in `_Generic` and `__builtin_constant_p` stay in scope**
   (#344, a miscompile of defined C17; in place in version 1, from the
   commit that fixes it). A tag or an enumerator declared in an

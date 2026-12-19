@@ -5,6 +5,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 import LeanCFrontend.Target
 import LeanCFrontend.Dialect
 import LeanCFrontend.Profile
+import LeanCFrontend.MacroOption
 import LeanCFrontend.Ast.Expr
 
 /-!
@@ -19,14 +20,6 @@ inductive CppMode where
   | external
   /-- The built-in preprocessor (milestone 11). -/
   | internal
-  deriving DecidableEq, Repr, Inhabited, BEq
-
-/-- A `-D` or `-U` option. They are applied in command-line order. -/
-inductive MacroOption where
-  /-- `-Dname` or `-Dname=body`; the string is the option's argument. -/
-  | define (arg : String)
-  /-- `-Uname`. -/
-  | undef (name : String)
   deriving DecidableEq, Repr, Inhabited, BEq
 
 /-- The default limit on the size of the preprocessed text: 64 MiB, several
