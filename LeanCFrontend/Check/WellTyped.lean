@@ -318,12 +318,14 @@ def sizeofValue : CType → Option Nat
 
 /-- The value of `_Alignof` of a type (6.5.3.4p3): its alignment, raised by
 the alignments of aligned types (`Quals.align`) on it and on its array
-elements, or 1 for `void` and function types themselves (not as array
-elements), as GCC gives them. The alignment of an array of known, variable
+elements, or, as GCC gives them, 1 for `void` and `Target.functionAlign`
+(4 on AArch64, 1 on x86-64) for function types themselves (not as array
+elements). The alignment of an array of known, variable
 or unspecified length is its element type's. `none` for an incomplete
 type. -/
 def alignofValue : QualType → Option Nat
-  | .mk .void _ _ | .mk (.function _) _ _ => some 1
+  | .mk .void _ _ => some 1
+  | .mk (.function _) _ _ => some t.functionAlign
   | q => objAlign q
 where
   /-- The alignment of an object type, or of an array of one. -/

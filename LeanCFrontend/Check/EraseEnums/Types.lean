@@ -558,7 +558,8 @@ theorem alignofValue_objAlign_eraseEnums : ∀ q : QualType,
       | _ => simp [isArrayTy] at ha
 
 theorem alignofValue_def (q : QualType) :
-    alignofValue t p q = if q.ty = .void ∨ isFunctionTy q.ty = true then some 1 else alignofValue.objAlign t p q := by
+    alignofValue t p q = if q.ty = .void then some 1
+      else if isFunctionTy q.ty = true then some t.functionAlign else alignofValue.objAlign t p q := by
   rcases q with ⟨ty, q, w⟩
   cases ty <;> simp [alignofValue, isFunctionTy, QualType.ty]
 
