@@ -1141,7 +1141,7 @@ So the frontend never uses the native path: `@[csimp]` lemmas in
 `LeanCFrontend/Float/Host.lean`, which `LeanCFrontend/Float/CView.lean`
 imports, send every C-view operation it calls that has one (on both
 targets) to `lean-hardware-float`'s integer implementation
-(`X86Float.Fast`, `AArch64Float.FastAPI`), which reads no host state. They
+(`X86Float.Fast`, `AArch64Float.Fast`), which reads no host state. They
 are the library's own lemmas that each C-view operation is the integer
 one, so nothing proved changes. This covers the interpreter and the
 elaborator's constant folding alike; the x87 `long double`, binary128 and

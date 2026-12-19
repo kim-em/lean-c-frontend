@@ -105,21 +105,22 @@ rejects it as invalid). `isNaN` is `X86Float.C.LongDouble.isnan`
 (`x87.isNaN_eq`), stated on the operand's value so that proofs about it
 need not compare classifications. -/
 def isNaN (b : X87Bits) : Bool :=
-  (X86Float.C.LongDouble.value? b).all (Bits.isNaN (f := Format.x87))
+  (X86Float.C.LongDouble.value? (.ofBits b)).all (Bits.isNaN (f := Format.x87))
 def isSNaN (b : X87Bits) : Bool :=
-  (X86Float.C.LongDouble.value? b).all (Bits.isSNaN (f := Format.x87))
-def isInf (b : X87Bits) : Bool := X86Float.C.LongDouble.isinf b
-def isZero (b : X87Bits) : Bool := X86Float.C.LongDouble.fpclassify b == .zero
-def isFinite (b : X87Bits) : Bool := X86Float.C.LongDouble.isfinite b
+  (X86Float.C.LongDouble.value? (.ofBits b)).all (Bits.isSNaN (f := Format.x87))
+def isInf (b : X87Bits) : Bool := X86Float.C.LongDouble.isinf (.ofBits b)
+def isZero (b : X87Bits) : Bool := X86Float.C.LongDouble.fpclassify (.ofBits b) == .zero
+def isFinite (b : X87Bits) : Bool := X86Float.C.LongDouble.isfinite (.ofBits b)
 
 /-- `x + y`, `x - y`, `x * y`, `x / y`, `sqrt x` and `fma x y z` (one
 rounding), rounded. -/
-def add (x y : X87Bits) : X87Bits := X86Float.C.LongDouble.add x y
-def sub (x y : X87Bits) : X87Bits := X86Float.C.LongDouble.sub x y
-def mul (x y : X87Bits) : X87Bits := X86Float.C.LongDouble.mul x y
-def div (x y : X87Bits) : X87Bits := X86Float.C.LongDouble.div x y
-def sqrt (x : X87Bits) : X87Bits := X86Float.C.LongDouble.sqrt x
-def fma (x y z : X87Bits) : X87Bits := X86Float.C.LongDouble.fma x y z
+def add (x y : X87Bits) : X87Bits := (X86Float.C.LongDouble.add (.ofBits x) (.ofBits y)).toBits
+def sub (x y : X87Bits) : X87Bits := (X86Float.C.LongDouble.sub (.ofBits x) (.ofBits y)).toBits
+def mul (x y : X87Bits) : X87Bits := (X86Float.C.LongDouble.mul (.ofBits x) (.ofBits y)).toBits
+def div (x y : X87Bits) : X87Bits := (X86Float.C.LongDouble.div (.ofBits x) (.ofBits y)).toBits
+def sqrt (x : X87Bits) : X87Bits := (X86Float.C.LongDouble.sqrt (.ofBits x)).toBits
+def fma (x y z : X87Bits) : X87Bits :=
+  (X86Float.C.LongDouble.fma (.ofBits x) (.ofBits y) (.ofBits z)).toBits
 
 /-- The IEEE order of `x` and `y` (`unordered` if either is a NaN or
 unsupported): `fucomi`'s. -/
@@ -127,14 +128,14 @@ def cmp (x y : X87Bits) : IEEEFloat.Spec.Cmp := (X87.compare false (X87.reg x) (
 
 /-- Exact conversions from binary32 and binary64 (`fld`), and the rounded
 one from binary128. -/
-def ofBinary32 (a : BitVec 32) : X87Bits := X86Float.C.LongDouble.ofFloat a
-def ofBinary64 (a : BitVec 64) : X87Bits := X86Float.C.LongDouble.ofDouble a
+def ofBinary32 (a : BitVec 32) : X87Bits := (X86Float.C.LongDouble.ofFloat (.ofBits a)).toBits
+def ofBinary64 (a : BitVec 64) : X87Bits := (X86Float.C.LongDouble.ofDouble (.ofBits a)).toBits
 def ofBinary128 (a : BitVec 128) : X87Bits := (X87.fldFrom Format.binary128 a).1
 
 /-- Rounded conversions to binary32 and binary64 (`fstp`), and the exact
 one to binary128. -/
-def toBinary32 (b : X87Bits) : BitVec 32 := X86Float.C.LongDouble.toFloat b
-def toBinary64 (b : X87Bits) : BitVec 64 := X86Float.C.LongDouble.toDouble b
+def toBinary32 (b : X87Bits) : BitVec 32 := (X86Float.C.LongDouble.toFloat (.ofBits b)).toBits
+def toBinary64 (b : X87Bits) : BitVec 64 := (X86Float.C.LongDouble.toDouble (.ofBits b)).toBits
 def toBinary128 (b : X87Bits) : BitVec 128 := pairFst (X87.fstTo Format.binary128 .nearestEven b)
 
 /-- An integer, of any magnitude (an `__int128` too), rounded. -/
@@ -143,13 +144,13 @@ def ofInt (n : Int) : X87Bits := (X87.ofInt .nearestEven n).1
 /-- The value truncated toward zero, when that is in `[lo, hi]`; `none`
 for NaNs, infinities, unsupported encodings and values out of range: the
 library's integer implementation `X87.Ref.toInt?` of its specification
-form `X87.toInt?` (`X87.Ref.toInt?_eq`). -/
+form `X87.toInt?` (`X87.Ref.toInt?_eq_spec`). -/
 def toInt? (lo hi : Int) (b : X87Bits) : Option Int := X87.Ref.toInt? lo hi b
 
 /-- The exact value of a finite value as `(-1)^s × m × 2^e`; `none` for
 infinities, NaNs and unsupported encodings. -/
 def toSigExp? (b : X87Bits) : Option (Bool × Nat × Int) :=
-  (X86Float.C.LongDouble.value? b).bind x87SigExp
+  (X86Float.C.LongDouble.value? (.ofBits b)).bind x87SigExp
 
 /-- The rounding of the exact value `n / d` (`d > 0`), positive. -/
 def ofRatio (n d : Nat) : X87Bits :=
@@ -157,8 +158,8 @@ def ofRatio (n d : Nat) : X87Bits :=
 
 /-- A value's classification is `.nan` exactly for NaNs. -/
 theorem fpclassify_nan {f : Format} (a : Bits f) :
-    (X86Float.C.fpclassify a == .nan) = a.isNaN := by
-  unfold X86Float.C.fpclassify Bits.cls Bits.isNaN
+    (IEEEFloat.C.fpclassify a == .nan) = a.isNaN := by
+  unfold IEEEFloat.C.fpclassify Bits.cls Bits.isNaN
   generalize IEEEFloat.decode a = v
   cases v with
   | finite s be m => simp only [IEEEFloat.Value.cls, IEEEFloat.Value.isNaN]; split <;> (try split) <;> rfl
@@ -170,13 +171,15 @@ private theorem isNaN_op (o : Option (Bits Format.x87 × Bool)) :
       (X86Float.C.LongDouble.fpclassifyOp o == .nan) := by
   rcases o with _ | ⟨a, d⟩
   · exact rfl
-  · have e : X86Float.C.LongDouble.fpclassifyOp (some (a, d)) = X86Float.C.fpclassify a := rfl
+  · have e : X86Float.C.LongDouble.fpclassifyOp (some (a, d)) = IEEEFloat.C.fpclassify a := rfl
     rewrite [Option.map_some, Option.all_some, e, fpclassify_nan]; exact rfl
 
 /-- `isNaN` is the C view's `isnanl` (`X86Float.C.LongDouble.isnan`, which
 is `fpclassify b == .nan`). -/
-theorem isNaN_eq (b : X87Bits) : isNaN b = (X86Float.C.LongDouble.fpclassify b == .nan) :=
-  isNaN_op (XBits.operand b)
+theorem isNaN_eq (b : X87Bits) : isNaN b = (X86Float.C.LongDouble.fpclassify (.ofBits b) == .nan) := by
+  unfold isNaN X86Float.C.LongDouble.value? X86Float.C.LongDouble.fpclassify
+  rewrite [X87.Ext.toBits_ofBits]
+  exact isNaN_op (XBits.operand b)
 
 end x87
 
@@ -249,42 +252,57 @@ target pairs with the x87 format, `x87.toBinary128` is stated with
 
 private theorem fst_pair {α β : Type} (a : α) (b : β) : (a, b).1 = a := rfl
 
+private theorem fst_toBits32 (r : BitVec 32 × X87.Status) :
+    r.1 = (IEEEFloat.F32.ofBits r.1, r.2).1.toBits := rfl
+private theorem fst_toBits64 (r : BitVec 64 × X87.Status) :
+    r.1 = (IEEEFloat.F64.ofBits r.1, r.2).1.toBits := rfl
+
 private theorem binWith_eq (rm : RoundingMode) (op : X87Op) (x y : X87Bits) :
     x87BinWith rm op x y =
       ((X87.arithReg op.arith rm x y).1, (X87.arithReg op.arith rm x y).2.flags) := by
   unfold x87BinWith; rfl
 
 theorem x87BinWith_add (x y : X87Bits) : (x87BinWith .nearestEven .add x y).1 = x87.add x y := by
-  rewrite [binWith_eq, fst_pair, X87Op.arith, x87.add, C.LongDouble.add_eq_fadd]; exact rfl
+  rewrite [binWith_eq, fst_pair, X87Op.arith, x87.add, C.LongDouble.add_eq_fadd]
+  simp only [X87.Ext.add, X87.Ext.addWith, X87.Ext.arithWith, X87.Ext.lift_fst, X87.Ext.toBits_ofBits]
 theorem x87BinWith_sub (x y : X87Bits) : (x87BinWith .nearestEven .sub x y).1 = x87.sub x y := by
-  rewrite [binWith_eq, fst_pair, X87Op.arith, x87.sub, C.LongDouble.sub_eq_fsub]; exact rfl
+  rewrite [binWith_eq, fst_pair, X87Op.arith, x87.sub, C.LongDouble.sub_eq_fsub]
+  simp only [X87.Ext.sub, X87.Ext.subWith, X87.Ext.arithWith, X87.Ext.lift_fst, X87.Ext.toBits_ofBits]
 theorem x87BinWith_mul (x y : X87Bits) : (x87BinWith .nearestEven .mul x y).1 = x87.mul x y := by
-  rewrite [binWith_eq, fst_pair, X87Op.arith, x87.mul, C.LongDouble.mul_eq_fmul]; exact rfl
+  rewrite [binWith_eq, fst_pair, X87Op.arith, x87.mul, C.LongDouble.mul_eq_fmul]
+  simp only [X87.Ext.mul, X87.Ext.mulWith, X87.Ext.arithWith, X87.Ext.lift_fst, X87.Ext.toBits_ofBits]
 theorem x87BinWith_div (x y : X87Bits) : (x87BinWith .nearestEven .div x y).1 = x87.div x y := by
-  rewrite [binWith_eq, fst_pair, X87Op.arith, x87.div, C.LongDouble.div_eq_fdiv]; exact rfl
+  rewrite [binWith_eq, fst_pair, X87Op.arith, x87.div, C.LongDouble.div_eq_fdiv]
+  simp only [X87.Ext.div, X87.Ext.divWith, X87.Ext.arithWith, X87.Ext.lift_fst, X87.Ext.toBits_ofBits]
 
 theorem x87SqrtWith_nearest (x : X87Bits) : (x87SqrtWith .nearestEven x).1 = x87.sqrt x := by
   have e : x87SqrtWith .nearestEven x =
       ((X87.fsqrt .nearestEven x).1, (X87.fsqrt .nearestEven x).2.flags) := by
     unfold x87SqrtWith; rfl
-  rewrite [e, fst_pair, x87.sqrt, C.LongDouble.sqrt_eq_fsqrt]; exact rfl
+  rewrite [e, fst_pair, x87.sqrt, C.LongDouble.sqrt_eq_fsqrt]
+  simp only [X87.Ext.sqrt, X87.Ext.sqrtWith, X87.Ext.lift_fst, X87.Ext.toBits_ofBits]
 
 theorem x87FmaWith_nearest (x y z : X87Bits) :
     (x87FmaWith .nearestEven x y z).1 = x87.fma x y z := by
   have e : x87FmaWith .nearestEven x y z =
       ((X87.fma .nearestEven x y z).1, (X87.fma .nearestEven x y z).2.flags) := by
     unfold x87FmaWith; rfl
-  rewrite [e, fst_pair, x87.fma, C.LongDouble.fma_eq_x87]; exact rfl
+  rewrite [e, fst_pair, x87.fma, C.LongDouble.fma_eq_x87]
+  simp only [X87.Ext.fma, X87.Ext.fmaWith, X87.Ext.lift_fst, X87.Ext.toBits_ofBits]
 
 theorem x87OfBinary32With_fst (a : BitVec 32) : (x87OfBinary32With a).1 = x87.ofBinary32 a := by
   have e : x87OfBinary32With a = ((X87.fld32 a).1, (X87.fld32 a).2.flags) := by
     unfold x87OfBinary32With; rfl
-  rewrite [e, fst_pair, x87.ofBinary32, C.LongDouble.ofFloat]; exact rfl
+  rewrite [e, fst_pair, x87.ofBinary32, C.LongDouble.ofFloat, X87.Ext.ofF32, X87.Ext.ofF32With,
+    X87.Ext.lift_fst, X87.Ext.toBits_ofBits, IEEEFloat.F32.toBits_ofBits]
+  exact rfl
 
 theorem x87OfBinary64With_fst (a : BitVec 64) : (x87OfBinary64With a).1 = x87.ofBinary64 a := by
   have e : x87OfBinary64With a = ((X87.fld64 a).1, (X87.fld64 a).2.flags) := by
     unfold x87OfBinary64With; rfl
-  rewrite [e, fst_pair, x87.ofBinary64, C.LongDouble.ofDouble]; exact rfl
+  rewrite [e, fst_pair, x87.ofBinary64, C.LongDouble.ofDouble, X87.Ext.ofF64, X87.Ext.ofF64With,
+    X87.Ext.lift_fst, X87.Ext.toBits_ofBits, IEEEFloat.F64.toBits_ofBits]
+  exact rfl
 
 theorem x87OfBinary128With_nearest (a : BitVec 128) :
     (x87OfBinary128With .nearestEven a).1 = x87.ofBinary128 a := by
@@ -298,14 +316,18 @@ theorem x87ToBinary32With_nearest (b : X87Bits) :
   have e : x87ToBinary32With .nearestEven b =
       ((X87.fst32 .nearestEven b).1, (X87.fst32 .nearestEven b).2.flags) := by
     unfold x87ToBinary32With; rfl
-  rewrite [e, fst_pair, x87.toBinary32, C.LongDouble.toFloat_eq_fst32]; exact rfl
+  rewrite [e, fst_pair, x87.toBinary32, C.LongDouble.toFloat_eq_fst32, X87.Ext.toF32, X87.Ext.toF32With,
+    X87.Ext.toBits_ofBits]
+  exact fst_toBits32 _
 
 theorem x87ToBinary64With_nearest (b : X87Bits) :
     (x87ToBinary64With .nearestEven b).1 = x87.toBinary64 b := by
   have e : x87ToBinary64With .nearestEven b =
       ((X87.fst64 .nearestEven b).1, (X87.fst64 .nearestEven b).2.flags) := by
     unfold x87ToBinary64With; rfl
-  rewrite [e, fst_pair, x87.toBinary64, C.LongDouble.toDouble_eq_fst64]; exact rfl
+  rewrite [e, fst_pair, x87.toBinary64, C.LongDouble.toDouble_eq_fst64, X87.Ext.toF64, X87.Ext.toF64With,
+    X87.Ext.toBits_ofBits]
+  exact fst_toBits64 _
 
 theorem x87OfIntWith_nearest (n : Int) : (x87OfIntWith .nearestEven n).1 = x87.ofInt n := by
   have e : x87OfIntWith .nearestEven n =
