@@ -778,13 +778,18 @@ partial def generic (pos : SrcPos) (ctrl : Syntax.Expr) (assocs : Array GenericA
   -- declared in either is in scope from its declaration on (C17 6.2.1p4,
   -- p7), for the later associations and after the selection (#344). The
   -- expressions of the associations not selected are typed and checked
-  -- (6.5.1.1p3) but not evaluated: lowering drops them (`dropped`), as it
-  -- drops the operand of `sizeof`.
+  -- (6.5.1.1p3) but not evaluated: lowering drops them (`typedInPlace`),
+  -- as it drops the operand of `sizeof`.
   let mut chosen : Option Nat := none
   let mut dflt : Option Nat := none
   let mut seen : Array QualType := #[]
   let mut types : Array (Option QualType) := #[]
   let mut exprs : Array AExpr := #[]
+  -- The expressions typed as the selected one: the one whose type matches,
+  -- and the default when none before it does. (A later one may match: the
+  -- default is then dropped, `dropped`, with its string literals the
+  -- program's.)
+  let mut asSelected : Array Bool := #[]
   for h : i in [0:assocs.size] do
     let .mk l ty x := assocs[i]
     match ty with
@@ -803,8 +808,10 @@ partial def generic (pos : SrcPos) (ctrl : Syntax.Expr) (assocs : Array GenericA
         error l.pos "expr.generic-duplicate" "two associations have compatible types"
       seen := seen.push t
       types := types.push (some t)
-      if compatibleQual s ct t then chosen := some i
-    exprs := exprs.push (← elabRaw x)
+      if chosen.isNone && compatibleQual s ct t then chosen := some i
+    let sel := if ty.isSome then chosen == some i else chosen.isNone
+    asSelected := asSelected.push sel
+    exprs := exprs.push (← if sel then elabRaw x else typedInPlace (elabRaw x))
   let some sel := chosen <|> dflt
     | fail pos "expr.generic-no-match" s!"no association matches the type '{← showType ct}'"
   let some x := exprs[sel]? | fail pos "expr.generic-no-match" "no association selected"
@@ -814,7 +821,7 @@ partial def generic (pos : SrcPos) (ctrl : Syntax.Expr) (assocs : Array GenericA
   let mut others : Array AExpr := #[]
   for h : i in [0:exprs.size] do
     if i != sel then
-      dropped exprs[i]
+      if asSelected[i]?.getD false then dropped exprs[i]
       others := others.push exprs[i]
   return mkE (.generic raw x types others sel) x.ty x.cat x.loc x.span
 
@@ -845,11 +852,10 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
         -- expression; a valid one that is not constant folds to 0. GCC
         -- also counts a string literal (whose decayed address is constant).
         -- A tag or an enumerator it declares is in scope from there on
-        -- (C17 6.2.1p4, p7; #344); lowering drops the argument (`dropped`),
-        -- as it drops the operand of `sizeof`.
+        -- (C17 6.2.1p4, p7; #344); lowering drops the argument
+        -- (`typedInPlace`), as it drops the operand of `sizeof`.
         let (a, r) ← do
-          let a ← elabRValue args[0]
-          dropped a
+          let a ← typedInPlace (elabRValue args[0])
           let s1 ← get
           pure (a, match (evalIntConst s1 a.toAstConst).run false with
             | .ok _ => true
@@ -2891,10 +2897,11 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) :
   if !(← isGnu) then return none
   -- Elaborate the type name without keeping its effects; the literal is
   -- elaborated again, as an initialiser list or as itself. As a list, its
-  -- type name is not elaborated again, so its effects are kept: its
-  -- profile errors, and the tags and enumerators it declares, which are in
-  -- scope from there on (C17 6.2.1p4, p7; #344), but not the bounds of a
-  -- variably modified type (`pendingBounds`), which nothing evaluates.
+  -- type name is not elaborated again, so its profile errors are kept,
+  -- and, when it declares a tag, an enumerator or a function (implicitly),
+  -- which is in scope from there on (C17 6.2.1p4, p7; #344), every effect
+  -- but the bounds of a variably modified type (`pendingBounds`), which
+  -- nothing evaluates.
   let s0 ← get
   let ct ← tryCatch (some <$> withoutInitFlex (elabTypeName (hooks ()) tn)) fun _ => pure none
   let s1 ← get
@@ -2903,8 +2910,14 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) :
   let same := match ct.ty, t.ty with
     | .array a .incomplete, .array b _ => compatibleType s0 a.ty b.ty
     | x, y => compatibleType s0 x y
-  if same then set { s1 with pendingBounds := s0.pendingBounds }
-  -- (The literal's type as written: the tags it declares are kept.)
+  if same then
+    let declares := s1.composites.size != s0.composites.size || s1.enums.size != s0.enums.size ||
+      s1.functions.size != s0.functions.size ||
+      (s0.composites.zip s1.composites).any (fun (a, b) => a.complete != b.complete) ||
+      (s0.enums.zip s1.enums).any fun (a, b) => a.enumerators.size != b.enumerators.size
+    set (if declares then { s1 with pendingBounds := s0.pendingBounds } else s0.withErrorsOf s1)
+  -- (The literal's type as written: what it declares is kept, and when it
+  -- declares nothing, the tables it names are as before.)
   return if same then some (ct, l, b, .list l items) else none
 
 /-- Elaborate the initialiser of an object of type `t` (C11 6.7.9):

@@ -1052,11 +1052,6 @@ def notRegOf (q : Program) (fn n : String) : Option Bool :=
   ((q.functions.find? (·.name == fn)).bind (·.body)).bind fun b =>
     ((b.params.map (·.var) ++ b.locals).find? (·.source == n)).map (·.notRegisterable)
 
-/-- `notRegOf` of the last object of `fn` named `n` in the source. -/
-def lastNotRegOf (q : Program) (fn n : String) : Option Bool :=
-  ((q.functions.find? (·.name == fn)).bind (·.body)).bind fun b =>
-    (((b.params.map (·.var) ++ b.locals).filter (·.source == n)).back?).map (·.notRegisterable)
-
 def notRegisterable : List TestCase :=
   let q := elabC notRegSrc
   let on (fn n : String) := notRegOf q fn n == some true
@@ -1103,18 +1098,14 @@ def notRegisterable : List TestCase :=
         int k(void) { void (*h)(int x, char (*p)[sizeof ({ int x; &x; })]); h = 0; return h == 0; }"
       let q := elabC src
       errorsOf src == [] && notRegOf q "g" "x" == some true && notRegOf q "k" "x" == some true),
-   -- The literal's type name, typed once, is kept when the literal is
-   -- taken as a list (#344): its statement expression's `x` is an object
-   -- of the function, not typed, whose address is taken.
-   check "an address taken in a compound literal type name is not a later object's"
+   check "an address taken in a discarded compound literal type name is not a later object's"
      (let src := "int f(void) { int a = (typeof(({ int x; &x; 0; }))){0}; int x = a; return x; }"
-      let q := elabC src
-      errorsOf src == [] && notRegOf q "f" "x" == some true && lastNotRegOf q "f" "x" == some false),
+      errorsOf src == [] && notRegOf (elabC src) "f" "x" == some false),
    check "so a later explicit register variable of that name passes the checker"
      (let src := "int f(void) { int a = (typeof(({ int x; &x; 0; }))){0};
         register int x __asm__(\"r12\") = a; return x; }"
       let q := elabC src
-      errorsOf src == [] && lastNotRegOf q "f" "x" == some false &&
+      errorsOf src == [] && notRegOf q "f" "x" == some false &&
         (Check.checkWellTyped Target.x86_64_linux q).toOption.isSome),
    check "an address taken in a discarded type name of an object that remains is kept"
      (let src := "int f(void) { int c = 0; int a = (typeof(({ (void)&c; 0; }))){0}; return a + c; }"

@@ -685,6 +685,22 @@ def State.withDiagnosticsOf (s0 s1 : State) : State :=
       | none => f,
     redeclarations := s1.redeclarations }
 
+/-- The state `s0` with the errors that the later state `s1` added: a
+rollback of work that is not done again (a compound literal's type name,
+`compoundAsList?`, that declares nothing), which discards its other effects but must keep its
+errors (the rejection of a profile class, or a constraint violation in a
+statement expression that recovered, such as `expr.register-address`), the
+record of the profile errors reported, and, for the same reason, the
+addresses taken of the objects that `s0` has (`survivingAddrs`,
+`protoParams`); and the digests computed (`DeclScopes.digests`), as
+`withDiagnosticsOf` keeps them. -/
+def State.withErrorsOf (s0 s1 : State) : State :=
+  let added := (s1.diags.extract s0.diags.size s1.diags.size).filter (·.severity == .error)
+  { s0 with diags := s0.diags ++ added, errors := s0.errors + added.size,
+            profileReported := s1.profileReported, addrTaken := s0.survivingAddrs s1,
+            protoParams := s1.protoParams,
+            declScopes := { s0.declScopes with digests := s1.declScopes.digests } }
+
 /-- Run `x`; if it fails, run `recover`. Diagnostics are kept. -/
 def recovering (x : ElabM α) (recover : ElabM α) : ElabM α :=
   tryCatch x fun _ => recover
@@ -1005,6 +1021,42 @@ def droppedDeclares (ds : Array TypedSource.LocalDecl) (ss : Array TypedSource.S
 def dropped (e : TypedSource.Expr) : ElabM Unit := do
   if (← get).fn.isNone then return
   declareDropped e.decls
+
+/-- `x`'s result, an expression typed and checked in place but not
+evaluated (a generic selection's other associations, the operand of
+`__builtin_constant_p`), which lowering drops (`dropped`). Unlike
+`typedOnly`, it keeps what typing does to the state, so that a tag or an
+enumerator declared there is in scope after it (C17 6.2.1p4, p7; #344),
+and its composites, enumerations, objects and functions are the
+program's, as those of the operand of `sizeof` are. Its generated names
+are typing's own (`freshName`), so the program's other generated names are
+as without it, and its string literals, to which nothing the program keeps
+refers, are kept in the source-only storage, as `typedOnly` keeps them
+(with the string of `__func__`, which a later use makes again): unless it
+made an object with static storage or a `constexpr` object, whose
+initialiser may refer to them, when they are the program's. -/
+def typedInPlace (x : ElabM TypedSource.Expr) : ElabM TypedSource.Expr := do
+  let s ← get
+  set { s with sourceDepth := s.sourceDepth + 1 }
+  let r ← try x catch e =>
+    modify fun s1 => { s1 with sourceDepth := s.sourceDepth }
+    throw e
+  let s1 ← get
+  let n0 := s.strings.size
+  let fnSame := match s.fn, s1.fn with
+    | some c0, some c1 => c0.constants.size == c1.constants.size
+    | _, _ => true
+  if n0 < s1.strings.size && s1.globals.size == s.globals.size &&
+      s1.constants.size == s.constants.size && fnSame then
+    let moved := s1.strings.extract n0 s1.strings.size
+    set { s1 with sourceDepth := s.sourceDepth, strings := s1.strings.extract 0 n0,
+                  symbols := moved.foldl (fun m (d : StringData) => m.erase d.symbol) s1.symbols,
+                  sourceOnly := { s1.sourceOnly with strings := s1.sourceOnly.strings ++ moved },
+                  fn := s1.fn.map fun (c : FnCtx) => { c with funcName := s.fn.bind (·.funcName) } }
+  else
+    set { s1 with sourceDepth := s.sourceDepth }
+  dropped r
+  return r
 
 /-- The automatic object (by unique name) that an lvalue designates, or a
 part of which it designates: through member selections, the real and
