@@ -1222,4 +1222,202 @@ def replay (l : Loaded) (r : Record) : IO (Option String) := do
     if now != e then return some (e.change now)
   return none
 
+
+/-! ### The pinned entry points lower their typed source trees
+
+A pinned run's result (`Run.result`) is what `elaborateBytesWith` gave,
+through the run's host, in the manifest's environment, on the run's bytes
+and file name (`runFrom_result`); so on success it is the lowering of the
+tree of that run of `typeSourceBytesWith` (`runFrom_lower`, from
+`elaborateBytesWith_lower`). `run` (`include_c`, through `checked`) and
+`runInline` (`inline_c`, then `checkRun`) are such runs (`run_result`,
+`runInline_result`). Besides, `checkRun` accepts a run only when
+`elaborateBytes` on the environment the run recorded gives an equal
+elaboration (`sameElaborated`, which compares encodings: it is not proved
+to be equality, so the replay's program is its own). -/
+
+/-- `runFrom`'s result is a run of `elaborateBytesWith` through its host,
+from the state it started in. -/
+theorem runFrom_result {l : Loaded} {ref : IO.Ref RunState} {file : String} {source : ByteArray}
+    {h : Host IO.RealWorld} {w w' : ST.Internal.Void IO.RealWorld} {r : Run}
+    (hr : runFrom l ref file source h w = .ok r w') :
+    ∃ digests w₁, elaborateBytesWith h l.manifest.env source file digests w = .ok r.result w₁ ∧
+      r.file = file ∧ r.source = source := by
+  unfold runFrom at hr
+  obtain ⟨result, w₁, hres, hr⟩ := io_bind_ok hr
+  obtain ⟨st, w₂, _, hr⟩ := io_bind_ok hr
+  cases hp : l.manifest.env.predefinesDigest <;>
+  · simp only [hp, io_pure_run, EST.Out.ok.injEq] at hr
+    obtain ⟨rfl, rfl⟩ := hr
+    exact ⟨_, w₁, hres, rfl, rfl⟩
+
+/-- `run`'s run is a `runFrom` through the pinned host (`host`). -/
+theorem run_result {l : Loaded} {rel : String} {w w' : ST.Internal.Void IO.RealWorld} {r : Run}
+    (hr : run l rel w = .ok (.ok r) w') :
+    ∃ ref w₁ w₂, runFrom l ref r.file r.source (host l ref) w₁ = .ok r w₂ := by
+  unfold run at hr
+  split at hr
+  · simp [io_pure_run] at hr
+  · cases hn : normalizeRel (rel.splitOn "/") with
+    | none => simp [hn, io_pure_run] at hr
+    | some parts =>
+      simp only [hn] at hr
+      split at hr
+      · simp [io_pure_run] at hr
+      · obtain ⟨ref, w₀, _, hr⟩ := io_bind_ok hr
+        obtain ⟨pl, w₁, _, hr⟩ := io_bind_ok hr
+        split at hr
+        · obtain ⟨c, w₂, _, hr⟩ := io_bind_ok hr
+          split at hr
+          · obtain ⟨e, w₃, he, hr⟩ := io_bind_ok hr
+            cases e with
+            | error a =>
+              -- (Only the handler returns early, with an error.)
+              rw [io_tryCatch_run] at he
+              split at he
+              next b w₄ hb =>
+                obtain ⟨_, _, _, hb⟩ := io_bind_ok hb
+                cases hb
+                cases he
+              next =>
+                cases he
+                simp [EarlyReturn.runK, io_pure_run] at hr
+            | ok source =>
+              simp only [EarlyReturn.runK] at hr
+              obtain ⟨_, w₄, _, hr⟩ := io_bind_ok hr
+              obtain ⟨r₀, w₅, hrun, hr⟩ := io_bind_ok hr
+              simp only [io_pure_run, EST.Out.ok.injEq, Except.ok.injEq] at hr
+              obtain ⟨rfl, rfl⟩ := hr
+              obtain ⟨_, _, _, hf, hs⟩ := runFrom_result hrun
+              rw [hf, hs]
+              exact ⟨ref, w₄, _, hrun⟩
+          · obtain ⟨_, _, _, hr⟩ := io_bind_ok hr
+            simp [io_pure_run] at hr
+        · obtain ⟨_, _, _, hr⟩ := io_bind_ok hr
+          simp [io_pure_run] at hr
+
+/-- `runFrom` lowers its typed source tree: a successful result is the
+lowering of the tree of the run of `typeSourceBytesWith` through the host,
+from the same state (`TypedRun`), with its warnings. -/
+theorem runFrom_lower {l : Loaded} {ref : IO.Ref RunState} {file : String} {source : ByteArray}
+    {h : Host IO.RealWorld} {w w' : ST.Internal.Void IO.RealWorld} {r : Run} {e : Elaborated}
+    (hr : runFrom l ref file source h w = .ok r w') (he : r.result = .ok e) :
+    ∃ digests w₁ t, typeSourceBytesWith h l.manifest.env source file digests w = .ok (.ok t) w₁ ∧
+      TypedSource.lower t.program = .ok e.program ∧ e.diagnostics = t.diagnostics ∧
+      TypedRun h l.manifest.env source file digests w w₁ t := by
+  obtain ⟨digests, w₁, hel, _, _⟩ := runFrom_result hr
+  rw [he] at hel
+  obtain ⟨t, ht, hl, hd, hrun⟩ := elaborateBytesWith_lower hel
+  exact ⟨digests, w₁, t, ht, hl, hd, hrun⟩
+
+/-- `runInline`'s run is a `runFrom`, through some host. -/
+theorem runInline_result {l : Loaded} {file : String} {source : ByteArray}
+    {w w' : ST.Internal.Void IO.RealWorld} {r : Run}
+    (hr : runInline l file source w = .ok (.ok r) w') :
+    ∃ h ref w₁ w₂, runFrom l ref file source h w₁ = .ok r w₂ := by
+  unfold runInline at hr
+  cases hres : resolve l.manifest l.dirs file with
+  | error _ => simp [hres, io_pure_run] at hr
+  | ok pl =>
+    cases pl with
+    | frontend _ => simp [hres, io_pure_run] at hr
+    | disk _ =>
+      simp only [hres] at hr
+      obtain ⟨ref, w₀, _, hr⟩ := io_bind_ok hr
+      obtain ⟨r₀, w₁, hrun, hr⟩ := io_bind_ok hr
+      simp only [io_pure_run, EST.Out.ok.injEq, Except.ok.injEq] at hr
+      obtain ⟨rfl, rfl⟩ := hr
+      exact ⟨_, ref, w₀, w₁, hrun⟩
+
+/-- **A checked run lowers its typed source tree** (`checkRun`): a run
+that the checks accept has elaborated, and `elaborateBytes` on the
+environment it recorded, with its bytes and file name, gives an equal
+elaboration (`sameElaborated`: the same diagnostics, and programs with the
+same encoding, `sameProgram`), which is the lowering of the tree that
+`typeSourceBytes` gives on the same input, with typing's warnings
+(`elaborateBytes_lower`). -/
+theorem checkRun_lower {r : Run} {recPath update : String} {expected : Option Record}
+    {w w' : ST.Internal.Void IO.RealWorld} {e : Elaborated} {r' : Run}
+    (h : checkRun r recPath update expected w = .ok (.ok (e, r')) w') :
+    r' = r ∧ r.result = .ok e ∧
+      ∃ e' t, elaborateBytes r.env r.source r.file = .ok e' ∧ sameElaborated e' e = true ∧
+        typeSourceBytes r.env r.source r.file = .ok t ∧
+        TypedSource.lower t.program = .ok e'.program ∧ e'.diagnostics = t.diagnostics := by
+  unfold checkRun at h
+  split at h
+  · simp [io_pure_run] at h
+  · cases hpe : r.predefinesError with
+    | some _ => simp [hpe, io_pure_run] at h
+    | none =>
+      cases expected with
+      | none => simp [hpe, io_pure_run] at h
+      | some exp =>
+        cases hd : exp.firstDifference r.record with
+        | some _ => simp [hpe, hd, io_pure_run] at h
+        | none =>
+          cases hr : r.result with
+          | error _ => simp [hpe, hd, hr, io_pure_run] at h
+          | ok e₀ =>
+            cases he : elaborateBytes r.env r.source r.file with
+            | error _ => simp [hpe, hd, hr, he, io_pure_run] at h
+            | ok e' =>
+              by_cases hs : sameElaborated e' e₀ = true
+              · simp only [hpe, hd, hr, he, hs, ↓reduceIte, io_pure_run, EST.Out.ok.injEq,
+                  Except.ok.injEq, Prod.mk.injEq] at h
+                obtain ⟨⟨rfl, rfl⟩, -⟩ := h
+                obtain ⟨t, ht, hl, hdg⟩ := elaborateBytes_lower he
+                exact ⟨rfl, rfl, e', t, rfl, hs, ht, hl, hdg⟩
+              · simp [hpe, hd, hr, he, hs, io_pure_run] at h
+
+/-- **A checked elaboration lowers its typed source tree** (`checked`, the
+entry point of `include_c`; `inline_c` is `runInline_checkRun_lower`): for
+a successful run, the run of `run` from the same state gave the run `r`,
+whose result is the elaboration returned, `e`; `e` is the lowering of the
+tree of the run of `typeSourceBytesWith` through the pinned host, in the
+manifest's environment, on `r`'s bytes and file name (`TypedRun`), with
+its warnings; and, as `checkRun_lower` states, `elaborateBytes` on the
+environment `r` recorded gives an elaboration `sameElaborated` with `e`,
+the lowering of the tree that `typeSourceBytes` gives there. -/
+theorem checked_lower {l : Loaded} {rel : String} {expected : Option Record}
+    {w w' : ST.Internal.Void IO.RealWorld} {e : Elaborated} {r : Run}
+    (h : checked l rel expected w = .ok (.ok (e, r)) w') :
+    (∃ w₁, run l rel w = .ok (.ok r) w₁) ∧ r.result = .ok e ∧
+      (∃ ref digests w₁ w₂ t,
+        typeSourceBytesWith (host l ref) l.manifest.env r.source r.file digests w₁ = .ok (.ok t) w₂ ∧
+        TypedSource.lower t.program = .ok e.program ∧ e.diagnostics = t.diagnostics ∧
+        TypedRun (host l ref) l.manifest.env r.source r.file digests w₁ w₂ t) ∧
+      ∃ e' t, elaborateBytes r.env r.source r.file = .ok e' ∧ sameElaborated e' e = true ∧
+        typeSourceBytes r.env r.source r.file = .ok t ∧
+        TypedSource.lower t.program = .ok e'.program ∧ e'.diagnostics = t.diagnostics := by
+  unfold checked at h
+  obtain ⟨x, w₁, hx, h⟩ := io_bind_ok h
+  cases x with
+  | error _ => simp [io_pure_run] at h
+  | ok r₀ =>
+    obtain ⟨r₁, w₂, h1, h⟩ := io_bind_ok h
+    simp only [io_pure_run, EST.Out.ok.injEq] at h1
+    obtain ⟨rfl, rfl⟩ := h1
+    obtain ⟨rfl, hres, rest⟩ := checkRun_lower h
+    obtain ⟨ref, v₁, _, hrun⟩ := run_result hx
+    obtain ⟨digests, v₂, t, ht, hl, hd, htr⟩ := runFrom_lower hrun hres
+    exact ⟨⟨w₁, hx⟩, hres, ⟨ref, digests, v₁, v₂, t, ht, hl, hd, htr⟩, rest⟩
+
+/-- **An inline unit lowers its typed source tree** (`inline_c`:
+`runInline`, then `checkRun`): when both succeed, the elaboration returned
+is the lowering of the tree of a run of `typeSourceBytesWith` through the
+inline unit's host, in the manifest's environment, on the unit's bytes and
+name (`TypedRun`), with its warnings. -/
+theorem runInline_checkRun_lower {l : Loaded} {file : String} {source : ByteArray}
+    {recPath update : String} {expected : Option Record}
+    {w w' v v' : ST.Internal.Void IO.RealWorld} {r r' : Run} {e : Elaborated}
+    (hr : runInline l file source w = .ok (.ok r) w')
+    (hc : checkRun r recPath update expected v = .ok (.ok (e, r')) v') :
+    ∃ h digests w₁ w₂ t, typeSourceBytesWith h l.manifest.env source file digests w₁ = .ok (.ok t) w₂ ∧
+      TypedSource.lower t.program = .ok e.program ∧ e.diagnostics = t.diagnostics ∧
+      TypedRun h l.manifest.env source file digests w₁ w₂ t := by
+  obtain ⟨h, ref, w₁, _, hrun⟩ := runInline_result hr
+  obtain ⟨_, hres, _⟩ := checkRun_lower hc
+  obtain ⟨digests, w₂, t, ht, hl, hd, htr⟩ := runFrom_lower hrun hres
+  exact ⟨h, digests, w₁, w₂, t, ht, hl, hd, htr⟩
+
 end LeanCFrontend.Pinned

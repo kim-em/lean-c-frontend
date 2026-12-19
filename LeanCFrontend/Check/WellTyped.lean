@@ -3352,7 +3352,10 @@ def scalarWrites (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
 
 /-- The writes of a bit-field member's initialiser: zero, an integer
 constant of the member's type, or for a `_Bool` member a pointer constant
-converted to `_Bool` (`ptrTruth`). -/
+converted to `_Bool` (`ptrTruth`), or, for a member of an integer type of
+pointer size whose bit-field is as wide as a pointer and starts at a byte,
+an address constant (or a label's address) converted to an integer, as a
+relocation (8 bytes) at that byte. -/
 def bitFieldInit (base : Nat) (m : Member) (bf : BitFieldLayout) : StaticInit → Option (List Write)
   | .zero => some []
   | .scalar e =>
@@ -3361,6 +3364,17 @@ def bitFieldInit (base : Nat) (m : Member) (bf : BitFieldLayout) : StaticInit �
       | .intConst v => some (bitFieldWrites base bf v)
       | .conv .toBool a _ _ =>
         if m.type.ty = .int .bool then (ptrTruth t p a).map fun v => bitFieldWrites base bf v else none
+      | .conv .pointerToInt a _ _ =>
+        match intKindOf p m.type.ty with
+        | some k =>
+          if (t.intLayout k).size = t.pointer.size ∧ t.pointer.size = 8 ∧
+              bf.width = 8 * t.pointer.size ∧ bf.bitPos % 8 = 0 then
+            match ptrVal t p true addrFuel a with
+            | some (.addr s o) => some (relocAt (base + bf.unitOffset + bf.bitPos / 8) s o)
+            | some (.label f l) => some (labelAt (base + bf.unitOffset + bf.bitPos / 8) f l)
+            | _ => none
+          else none
+        | none => none
       | _ => none
     else none
   | _ => none

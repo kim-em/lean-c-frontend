@@ -32,11 +32,31 @@ structure StaticCtx where
   `layout` faster. -/
   chains : Squash Ast.TypeMemo.ChainMemo := Squash.mk .empty
 
+/-- The type below a chain of arrays (`ChainInfo.leaf`) is no larger than
+the type. -/
+theorem sizeOf_chainInfo_leaf (c : CType) : sizeOf (Ast.TypeMemo.chainInfo c).leaf ≤ sizeOf c := by
+  fun_induction Ast.TypeMemo.chainInfo c with
+  | case1 t q w len ih =>
+    simp only [Ast.TypeMemo.ChainInfo.step]
+    split <;> simp <;> omega
+  | case2 => simp
+
+/-- The type below an array of fixed length, through the memo, is smaller
+than it: `layoutWith` terminates. -/
+theorem sizeOf_chainOf_leaf_lt (chains : Squash Ast.TypeMemo.ChainMemo) (e : QualType) (n : Nat) :
+    sizeOf (Ast.TypeMemo.chainOf chains (.array e (.fixed n))).leaf < sizeOf (CType.array e (.fixed n)) := by
+  rw [Ast.TypeMemo.chainOf_eq, Ast.TypeMemo.chainInfo_array]
+  obtain ⟨t, q, w⟩ := e
+  have := sizeOf_chainInfo_leaf t
+  simp only [Ast.TypeMemo.ChainInfo.step, QualType.ty]
+  simp
+  omega
+
 /-- Size and alignment of a complete object type, or `none` for incomplete
 and function types, with the target `T`, the enumerations, the composites
 and the memo of array types `chains` (which only makes it faster):
 `StaticCtx.layout`, and `Elab.typeLayout` while typing. -/
-partial def layoutWith (T : Target) (enums : Array EnumInfo) (composites : Array Composite)
+def layoutWith (T : Target) (enums : Array EnumInfo) (composites : Array Composite)
     (chains : Squash Ast.TypeMemo.ChainMemo) : CType → Option ScalarLayout
   | .void => none
   | .int k => some (T.intLayout k)
@@ -54,8 +74,10 @@ partial def layoutWith (T : Target) (enums : Array EnumInfo) (composites : Array
   -- the alignments; through the memo of the array types formed
   -- (`Elab.State.chains`), which has them in constant time, not in time
   -- proportional to the chain (issue #239).
-  | c@(.array _ (.fixed _)) =>
+  | c@(.array e (.fixed n)) =>
+    -- (`c` itself, not a copy: the memo is keyed by the node's address.)
     let i := Ast.TypeMemo.chainOf chains c
+    have := sizeOf_chainOf_leaf_lt chains e n
     (layoutWith T enums composites chains i.leaf).map fun l => ⟨i.mult * l.size, max l.align i.align⟩
   -- A variable length array has no constant size (`vmTypeAlign?`).
   | .array _ _ => none
@@ -68,6 +90,7 @@ partial def layoutWith (T : Target) (enums : Array EnumInfo) (composites : Array
   -- layout (`makeAtomic`).
   | .atomic b 0 0 => layoutWith T enums composites chains b
   | .atomic _ size align => some ⟨size, align⟩
+termination_by c => sizeOf c
 
 /-- `layoutWith` of the context's facts. -/
 @[inline] def StaticCtx.layout (s : StaticCtx) (t : CType) : Option ScalarLayout :=
@@ -107,11 +130,18 @@ def withFlexCount (composites : Array Composite) (t : QualType) (n : Nat) : Arra
       { m with type := .mk (.array e (.fixed n)) m.type.quals m.type.written } }
   | none => composites
 
+/-- An entry of an array initialiser is smaller than it. -/
+theorem sizeOf_entry_lt {entries : Array (Nat × Nat × StaticInit)} {lo hi : Nat} {sub : StaticInit}
+    (h : (lo, hi, sub) ∈ entries) : sizeOf sub < sizeOf entries := by
+  have := Array.sizeOf_lt_of_mem h
+  simp at this
+  omega
+
 /-- The initialiser of every element and member of an object of type `t`
 (`Ast.StaticInit`): each array with every element, a character array's
 code units as far as it has room for them (the terminating null is stored
 only if there is room, 6.7.9p14), and each scalar its value. -/
-partial def StaticInit.dense (s : StaticCtx) (t : QualType) : StaticInit → Ast.StaticInit
+def StaticInit.dense (s : StaticCtx) (t : QualType) : StaticInit → Ast.StaticInit
   | .zero => .zero
   | .scalar _ v _ => .scalar v
   | .string units =>
@@ -123,7 +153,8 @@ partial def StaticInit.dense (s : StaticCtx) (t : QualType) : StaticInit → Ast
     | some (et, n) => Id.run do
       if entries.isEmpty then return .zero
       let mut out := Array.replicate n Ast.StaticInit.zero
-      for (lo, hi, sub) in entries do
+      for ⟨(lo, hi, sub), h⟩ in entries.attach do
+        have := sizeOf_entry_lt h
         let si := sub.dense s et
         for k in [lo:hi + 1] do out := out.set! k si
       return .array out
@@ -132,7 +163,9 @@ partial def StaticInit.dense (s : StaticCtx) (t : QualType) : StaticInit → Ast
     match t.ty.nonAtomic with
     | .composite c =>
       let ms := (s.composites[c]?.map (·.members)).getD #[]
-      .struct ((members.zip ms).map fun (m, mem) => m.dense s mem.type)
+      .struct ((members.attach.zip ms).map fun (⟨m, h⟩, mem) =>
+        have := Array.sizeOf_lt_of_mem h
+        m.dense s mem.type)
     | _ => .zero
   | .union idx v =>
     match t.ty.nonAtomic with
@@ -141,6 +174,7 @@ partial def StaticInit.dense (s : StaticCtx) (t : QualType) : StaticInit → Ast
       | some mem => .union idx (v.dense s mem.type)
       | none => .zero
     | _ => .zero
+termination_by si => sizeOf si
 
 /-- `f` over the value and pointer constant of each scalar of `si`, in
 order. -/
@@ -199,7 +233,20 @@ def bitFieldValue (v : Ast.Expr) (p : Option PtrConst) : Option Int :=
   | .conv .toBool .. => p.map (·.truth)
   | _ => none
 
-partial def flattenInto (s : StaticCtx) (t : QualType) (off : Nat) (si : StaticInit)
+/-- The address a bit-field with the layout `bf` holds for a scalar `v`
+(with its pointer constant `p`): a pointer constant converted to an
+integer, an address or a label, in a bit-field as wide as a pointer that
+starts at a byte (typing keeps one aligned as a pointer, as GCC does). -/
+def bitFieldAddr (s : StaticCtx) (bf : Ast.BitFieldLayout) (v : Ast.Expr) (p : Option PtrConst) :
+    Option Piece :=
+  if bf.width == 8 * s.target.pointer.size && bf.bitPos % 8 == 0 then
+    match v.node, p with
+    | .conv .pointerToInt .., some (.addr sym o) => some (.addr sym o)
+    | .conv .pointerToInt .., some (.label f l) => some (.label f l)
+    | _, _ => none
+  else none
+
+def flattenInto (s : StaticCtx) (t : QualType) (off : Nat) (si : StaticInit)
     (st : FlatState) : FlatState :=
   match si with
   | .zero => st
@@ -250,7 +297,8 @@ partial def flattenInto (s : StaticCtx) (t : QualType) (off : Nat) (si : StaticI
       let es := ((s.layout et.ty).map (·.size)).getD 0
       Id.run do
         let mut st := st
-        for (lo, hi, sub) in entries do
+        for ⟨(lo, hi, sub), h⟩ in entries.attach do
+          have := sizeOf_entry_lt h
           for i in [lo:hi + 1] do
             st := flattenInto s et (off + i * es) sub st
         return st
@@ -263,12 +311,16 @@ partial def flattenInto (s : StaticCtx) (t : QualType) (off : Nat) (si : StaticI
         let mut st := st
         for h : i in [0:min ms.size members.size] do
           let m := ms[i]!
-          match m.bitField, members[i]! with
+          have hi : i < members.size := Nat.lt_of_lt_of_le h.upper (Nat.min_le_right _ _)
+          have := Array.sizeOf_getElem members i hi
+          match m.bitField, members[i] with
           | some bf, .scalar _ v p =>
             if let some x := bitFieldValue v p then
               st := writeBits st (off + bf.unitOffset) bf.bitPos bf.width (toBits bf.width x)
+            else if let some q := bitFieldAddr s bf v p then
+              st := { st with pieces := st.pieces.push (off + bf.unitOffset + bf.bitPos / 8, q) }
           | some _, _ => pure ()
-          | none, mi => st := flattenInto s m.type (off + m.offset) mi st
+          | none, _ => st := flattenInto s m.type (off + m.offset) members[i] st
         return st
     | _ => st
   | .union idx v =>
@@ -278,12 +330,14 @@ partial def flattenInto (s : StaticCtx) (t : QualType) (off : Nat) (si : StaticI
       | some m =>
         match m.bitField, v with
         | some bf, .scalar _ x p =>
-          match bitFieldValue x p with
-          | some y => writeBits st (off + bf.unitOffset) bf.bitPos bf.width (toBits bf.width y)
-          | none => st
-        | _, _ => flattenInto s m.type (off + m.offset) v st
+          match bitFieldValue x p, bitFieldAddr s bf x p with
+          | some y, _ => writeBits st (off + bf.unitOffset) bf.bitPos bf.width (toBits bf.width y)
+          | none, some q => { st with pieces := st.pieces.push (off + bf.unitOffset + bf.bitPos / 8, q) }
+          | none, none => st
+        | _, w => flattenInto s m.type (off + m.offset) w st
       | none => st
     | _ => st
+termination_by sizeOf si
 where
   /-- Or `value` (of `width` bits) into the bytes from `base`, at bit
   `pos`, little-endian. -/
@@ -354,7 +408,7 @@ within its bounds, a structure has an initialiser per member and a union
 names one of its members, and a scalar whose bytes are a pointer constant
 has one. `dense` and `flatten` read such an initialiser alone: on any
 other, they would disagree, or write outside the object. -/
-partial def StaticInit.check (s : StaticCtx) (t : QualType) : StaticInit → Except String Unit
+def StaticInit.check (s : StaticCtx) (t : QualType) : StaticInit → Except String Unit
   | .zero => pure ()
   | .scalar _ v p => scalar t.ty v p
   | .string _ =>
@@ -365,7 +419,8 @@ partial def StaticInit.check (s : StaticCtx) (t : QualType) : StaticInit → Exc
     match arrayElem t with
     | some (et, n) => do
       let mut next := 0
-      for (lo, hi, sub) in entries do
+      for ⟨(lo, hi, sub), h⟩ in entries.attach do
+        have := sizeOf_entry_lt h
         unless next ≤ lo && lo ≤ hi && hi < n do
           throw s!"the range {lo}..{hi} of an array of {n} elements is out of bounds or out of order"
         next := hi + 1
@@ -380,6 +435,7 @@ partial def StaticInit.check (s : StaticCtx) (t : QualType) : StaticInit → Exc
       else
         members.size.forM fun i h => do
           let m := C.members[i]!
+          have := Array.sizeOf_getElem members i h
           member m members[i]
     | none => throw "a structure initialiser initialises an object that is not a structure"
   | .union idx v =>
@@ -390,22 +446,24 @@ partial def StaticInit.check (s : StaticCtx) (t : QualType) : StaticInit → Exc
         | some m => member m v
         | none => throw s!"a union initialiser names member {idx} of {C.members.size}"
     | none => throw "a union initialiser initialises an object that is not a union"
+termination_by si => 2 * sizeOf si
 where
   /-- The initialiser of the member `m`: of a bit-field, a value
-  `bitFieldValue` reads. -/
+  `bitFieldValue` or `bitFieldAddr` reads. -/
   member (m : Ast.Member) : StaticInit → Except String Unit
     | .zero => pure ()
     | si@(.scalar _ v p) =>
       match m.bitField with
-      | some _ =>
-        match bitFieldValue v p with
-        | some _ => pure ()
-        | none => throw s!"the bit-field '{m.name.getD ""}' has a value that is not an integer constant"
+      | some bf =>
+        match bitFieldValue v p, bitFieldAddr s bf v p with
+        | some _, _ | none, some _ => pure ()
+        | none, none => throw s!"the bit-field '{m.name.getD ""}' has a value that is not an integer constant, nor an address it can hold"
       | none => si.check s m.type
     | si =>
       match m.bitField with
       | some _ => throw s!"the bit-field '{m.name.getD ""}' has an aggregate initialiser"
       | none => si.check s m.type
+  termination_by si => 2 * sizeOf si + 1
   composite? (t : QualType) : Option Composite :=
     match t.ty.nonAtomic with
     | .composite c => s.composites[c]?

@@ -8,6 +8,7 @@
 # 1 entry added with the branch binary at 415905fc: tests/interp/progs/init_range_read_once.c, new in the review of step 4 (its output differs from main's at 50c82456 by step 4's __initv change and the range's reading value held in its __range temporary)
 # #312: memory-only asm operands set notRegisterable, branch fix-312 binary; each entry differs from main 2dc641ba only by added notRegisterable
 # #312: new tests (memory asm operands of register objects, rejected), branch fix-312 binary
+# lean-cfront at 3b111a2a (staged-18h), in the lcf-aarch64 container: fixtures for addresses in bit-fields and integers computed from addresses
 tests/asm/aarch64-linux/basics.c 9a25af2da2c757e52de0a541048aa7037a1c94c28e9d71a8e51c8f98b10d8373 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -37,6 +38,10 @@ tests/asm/x86_64-linux/forms.c 48cb2929e081b1bd32c6a4ef70fc61ccc86cec489c2cf2862
 tests/asm/x86_64-linux/macro.c bf1d7efb3816f3e0c5158e652847231de0878a720a0d36dab889f6a345a84341 host
 tests/cli/jumps.c 81cee1785aafcd3fc31c118b3a378e43610c341abc9c11093f3b0546d9c0ec52
 tests/cli/overflow.c 5625c81afc602e74c1e916b86bb0fa593f62b870564e9c98e0dafa79dcd70d3f
+tests/elab/fail/address-arith-bool.c f719a29e10ca12a21685b87418e91f36562dffc392185384e2ad28e6aace6ae8
+tests/elab/fail/address-arith-offset-truth.c b6cf91e3eb8f8767128cef4b841223f3be62f22afc1feb5e53b0a5f5aac8feb1
+tests/elab/fail/address-arith-scaled.c a16afe549e351389d039475072de9054965333ec1f3fd40767a54129932efe92
+tests/elab/fail/address-arith-two-objects.c 3bbb292e6cde0bc5912a00f0ed8bb4c31c56472b23600ab91aabc7c640e9b5f4
 tests/elab/fail/address-of-bitfield.c 4d27b693548d0314e19e7081a213dcf4d2958c918cea827c52755ad572d53f8b
 tests/elab/fail/alias-and-definition.c 14abef2ef00ac5e343a598252bd67886e95ae3178cafcc179de3754f99d06a6f
 tests/elab/fail/alias-cycle-function.c e0b921e16e2df685536d39360d68da8693fabd8a7fc9a78745e0e23c7f643341
@@ -247,6 +252,8 @@ tests/elab/fail/auto-type-param.c 2669d468b74d42b53be925195ca39da0c4edc48e4d9cbf
 tests/elab/fail/auto-type-specifier.c 9d7596985f8004d863b1bee4df8e55707eabee8e3f8b29ea4dafab60ad0a01be
 tests/elab/fail/auto-type-typename.c 13b4972ad75bf9e6faa85c17f93955f0d28fb0feb34ec74d5b62d6d31dbd9373
 tests/elab/fail/auto-type-uninitialized.c 88e2f1898f826a75d965dd8d9f8cbe70d815b26c5bc2147bd12a7ae346ba38ed
+tests/elab/fail/bitfield-address-narrow.c fcbc963f3e7046e4de31adc8a7433afd85c43a9f118e677a574bf19f8afa3b9a
+tests/elab/fail/bitfield-address-packed.c ce43cbdd2eac309b17b307b952df5e5cae63c5261f8ad79474e4026cb64a6287
 tests/elab/fail/bitfield-bool.c 3770d20025dce7ae0e3490a2392a63cd7dc2675a0ce9737627e3bfd04c06c0fa
 tests/elab/fail/bitfield-incomplete-enum.c fa1926d941cd2058a36a157b414d5a0e53ef9babf1f0d094f384642162de7a23
 tests/elab/fail/bitfield-negative.c 646c033d79a4f4063fb0af442ce39dc3acebc85b470040f360477fc24944af67
@@ -1664,10 +1671,13 @@ tests/profile/ok/mode-system.c 33a252dc238883581d5f87660adfbd7f3f2f39833e9678fca
 tests/profile/ok/switch-pragma.c 312ccad22f74b0791d870af18eb22ce1c3df9bffeacf1517727e745a55c8289c
 tests/profile/ok/switch.c 8a2c0d1fa416d11ff8759eb500edca1084246cec0580deb98eb91f0190eb8a31
 tests/reconstruct/fidelity.c e15b5c9ff97fc239b6993c5cda0e172df8cd47b9ec02d4312e608d1ca8d9e1a4
+tests/staticdata/address-arithmetic.c 11614d98df6f552f9b88792b86fdb4f26f092e3566c055bfe6febd3c65f0cd27
 tests/staticdata/addresses.c c8d42d2d41763d75ccc41a8c46493e1d594b02945d403def18c0bf283d7fd3e7
 tests/staticdata/aggregates.c ff68bf1336f239ed4e4f2613e78cf406bc0761510038004bf6385da85534a1c5
 tests/staticdata/asm-labels.c 2a4dad985178a9e137171cbe9bca3fa9f9ed687e1fc8d9a2d3a87c3f1e5b70fc
 tests/staticdata/atomics.c f8830c615759ea2d598146626386001fbd16e6b2814b335c4e3eefa9d31aa699
+tests/staticdata/bitfield-addresses.c 7c12a8cbd6cb9917e22acc45964559bdbeffa7c56e5936827ea4c6166cd86ecc
+tests/staticdata/bitfield-pointer-values.c 2b9f1823dd4a3126083e2ad0dabdaaeb3e4e84d3b6dc34b1ead7e77cd3320068
 tests/staticdata/common.c a1ab614fb08c1618d7a92d2b802844b971d7ec271389db625337b47847ee19ae
 tests/staticdata/complex-fold.c ef56a359b7aec49fdc8b95a3307ee5c2abd4668c21d1fc10e4afbba83ed61326
 tests/staticdata/complex-nonfinite.c 50328ec211dca364633645f441618a89a75c376b9b2462f7e84f09e21b7db296

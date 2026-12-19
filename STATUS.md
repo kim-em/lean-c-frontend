@@ -1492,7 +1492,25 @@ requirement `hardwarefloat`).
   theorems `elaborate_lower`, `elaborateBytes_lower`,
   `elaboratePreprocessed_lower` and `elaborateOpts_lower` (each
   elaboration's program is `lower` of its typing's tree, with its
-  diagnostics) and the defining equations `elaborate_eq` and the rest.
+  diagnostics), `elaborateBytesWith_lower`, `elaborateBytesIO_lower` and
+  `elaborateIO_lower` (the same of a run of an IO form, with the run of
+  its typing form from the same state, whose tree is the pure
+  `typePreprocessed` of the preprocessor's output, and that run's
+  preprocessing, digests and recorded files: `TypedRun`, `RecordedRun`),
+  `elaborateFile_lower`, `Elab.elaborate_lower`,
+  `Elab.elaborateFull_lower` and `Elab.lowerOrReport_lower` (a failure
+  carries an error; the `_ok` corollaries), `Pinned.runFrom_lower`,
+  `Pinned.checked_lower` (about the result's own typing run, besides the
+  replay), `Pinned.runInline_checkRun_lower` and
+  `Pinned.checkRun_lower`, the outcomes of `finishTyped`
+  (`finishTyped_error`, `finishTyped_lowerError`, `finishTyped_checkError`,
+  `finishTyped_checked`, `finishTyped_ok`) and the defining equations
+  `elaborate_eq` and the rest. `lower` reaches no `partial def` or
+  `opaque` of the repository, so a proof can unfold it (the layout and
+  static data functions of `TypedSource/StaticData.lean` and the maps of
+  `Link.fixAtomics` are defined by well-founded recursion on the size of
+  their argument); `tests/LeanCFrontendTests/LowerTotal.lean` checks it
+  when it is compiled.
   `TypedSource.JsonCodec` and `--emit=typed-json` (`--emit=typed-json-roundtrip`)
   write the tree in the format `cfrontend/typed-source`
   (docs/typed-source.schema.json). New diagnostics: `internal.lower` and
@@ -1594,6 +1612,29 @@ requirement `hardwarefloat`).
   suite runs over the corpus (each file with its suite's flags; the files
   rejected, all in fail/ directories, counted apart) and a unit test over
   each kind of code typing drops. Elaboration does not run it otherwise.
+- **Addresses in bit-fields of static initialisers, and integers computed
+  from addresses** (milestone 18; fixes: typing built a tree that
+  lowering refused, `internal.lower`, and refused what GCC folds). An
+  address converted to an integer initialising a bit-field of an integer
+  type of pointer size, as wide as a pointer and aligned as one, is
+  stored as GCC stores it, with a relocation (`DataItem.addr` at the
+  bit-field's byte; the checker's `bitFieldInit` accepts one starting at
+  any byte); in a narrower bit-field or one not aligned as a pointer it is
+  `init.not-constant`, as GCC refuses it. An integer-valued pointer
+  converted to an integer (`(unsigned long)(void *)5`) initialises a
+  bit-field with its value, as GCC does. The elaborator folds integers
+  computed from addresses converted to integers of pointer width as GCC
+  does (`Elab.addrSum`, docs/AST.md, *Static and thread storage*):
+  `(long)(unsigned long)&x`, `(unsigned long)&x + 3`, `(unsigned long)&a[3]
+  - (unsigned long)a`, `&a[2] - &a[0]`, `(int *)((unsigned long)&x + 4)`,
+  the truth of an address and comparisons of addresses, which were
+  `init.not-constant`. GCC folds a few more that the frontend still
+  refuses: a round trip through `__int128` (and an address in a 64-bit
+  bit-field of type `__int128`), a remainder or mask that only
+  the object's alignment decides (`(unsigned long)&x % 2`), a shift by
+  the width, and `&x + &t - &t` for a thread-local `t`
+  (tests/staticdata/bitfield-addresses.c, address-arithmetic.c and
+  bitfield-pointer-values.c, also on aarch64-linux).
 - **Typed source tree: static initialisers are lowered** (milestone 18;
   in place, from the commit that adds `StaticObjInit`; the AST is
   unchanged; docs/AST.md, *The typed source tree*). The tree's objects

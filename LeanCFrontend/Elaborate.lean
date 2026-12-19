@@ -57,6 +57,13 @@ structure Typed where
   order: every diagnostic of the elaboration but the checker's. -/
   diagnostics : Array Diagnostic := #[]
 
+/-- The internal diagnostic of a checker failure on the lowered program
+(`internal.check`): a frontend bug. -/
+def checkErrorDiagnostic (e : Check.CheckError) : Diagnostic :=
+  Diagnostic.error "internal.check"
+    s!"internal error: the elaborated program is not well typed ({e.msg}); this is a bug in lean-cfront"
+    (e.loc.map fun l => ⟨l, l⟩)
+
 /-- The elaboration that follows typing: `TypedSource.lower` and the
 checker (`Check.checkWellTyped`), on the result of a typing entry point.
 An error from typing is returned as it is; on success the warnings are
@@ -72,9 +79,7 @@ def finishTyped (r : Except (Array Diagnostic) Typed) : Except (Array Diagnostic
     | .ok p =>
       match Check.checkWellTyped t.program.target p with
       | .ok () => .ok { program := p, diagnostics := t.diagnostics }
-      | .error e => .error (t.diagnostics.push (Diagnostic.error "internal.check"
-          s!"internal error: the elaborated program is not well typed ({e.msg}); this is a bug in lean-cfront"
-          (e.loc.map fun l => ⟨l, l⟩)))
+      | .error e => .error (t.diagnostics.push (checkErrorDiagnostic e))
 
 /-- Lex, parse and type preprocessed text (`name` is the main file's
 name), after the preprocessor's diagnostics `cppDiags`. The declarations
@@ -204,7 +209,21 @@ result's program `p` satisfies `TypedSource.lower t = .ok p`, where `t` is
 the typed source tree that the corresponding typing entry point gives on
 the same input, and the warnings are typing's. Each entry point is
 `finishTyped` of its typing entry point (by definition); the theorems
-below state it, and what `finishTyped` does with each outcome. -/
+below state it, and what `finishTyped` does with each outcome:
+`elaborate_lower`, `elaborateBytes_lower`, `elaboratePreprocessed_lower`
+and `elaborateOpts_lower` for the pure forms; `elaborateBytesWith_lower`,
+`elaborateBytesIO_lower` and `elaborateIO_lower` for the IO forms, about a
+run, with what the run did (`TypedRun`, `RecordedRun`, and
+`typeSourceBytesWith_run` and `typeSourceBytesIO_run`; *The IO forms*
+below); `elaborateFile_lower`, `Elab.elaborate_lower`,
+`Elab.elaborateFull_lower` and `Elab.lowerOrReport_lower` for the
+lower-level entry points, which do not run the checker, whose failures
+always carry an error (and their corollaries `elaborateFile_lower_ok`,
+`Elab.elaborate_lower_ok`, `Elab.elaborateFull_lower_ok` and
+`Elab.lowerOrReport_ok`, for a result without one); and
+`Pinned.runFrom_lower`, `Pinned.checked_lower`,
+`Pinned.runInline_checkRun_lower` and `Pinned.checkRun_lower` for the
+pinned environments of `include_c` and `inline_c`. -/
 
 /-- An error from typing (preprocessing, parsing or typing) is returned as
 it is. -/
@@ -216,6 +235,22 @@ theorem finishTyped_lowerError (t : Typed) (e : TypedSource.LowerError)
     (h : TypedSource.lower t.program = .error e) :
     finishTyped (.ok t) = .error (t.diagnostics.push e.toDiagnostic) := by
   simp [finishTyped, h]
+
+/-- A checker failure on the lowered program is the internal diagnostic
+`internal.check` (`checkErrorDiagnostic`), after typing's warnings. -/
+theorem finishTyped_checkError (t : Typed) (p : Ast.Program) (e : Check.CheckError)
+    (hl : TypedSource.lower t.program = .ok p)
+    (hc : Check.checkWellTyped t.program.target p = .error e) :
+    finishTyped (.ok t) = .error (t.diagnostics.push (checkErrorDiagnostic e)) := by
+  simp [finishTyped, hl, hc]
+
+/-- A program that lowers and that the checker accepts is the result, with
+typing's warnings. -/
+theorem finishTyped_checked (t : Typed) (p : Ast.Program)
+    (hl : TypedSource.lower t.program = .ok p)
+    (hc : Check.checkWellTyped t.program.target p = .ok ()) :
+    finishTyped (.ok t) = .ok { program := p, diagnostics := t.diagnostics } := by
+  simp [finishTyped, hl, hc]
 
 /-- A successful elaboration's program is the lowering of the typed source
 tree, and its diagnostics are typing's warnings. -/
@@ -281,6 +316,297 @@ theorem elaboratePreprocessed_lower {opts : Options} {name text : String}
     ∃ t, typePreprocessed opts name text prov? cppDiags known = .ok t ∧
       TypedSource.lower t.program = .ok e.program ∧ e.diagnostics = t.diagnostics :=
   finishTyped_ok h
+
+/-! ### The IO forms
+
+What an IO entry point returns depends on what its actions read (the disk,
+through the preprocessor's host), which no proof can know, so its theorem
+is about a run: the action applied to a state of the world `w`, ending in
+`w'` (`IO α` is `EST IO.Error IO.RealWorld α`, a function of the state).
+When a run of an `elaborate` form succeeds, the run of its typing form from
+the same state ends in the same state, with the same environment for the
+recording forms, with a typed source tree `t` whose lowering is the
+program, with typing's warnings; and `t` is the pure typing
+(`typePreprocessed`) of what the preprocessor gave: its text, provenance
+and diagnostics, and the digests of the files it read. That the recording
+forms' `t` is also `typeSourceBytes` on the environment they return is
+tested, not proved (`docs/INTERFACE.md`, *Staged elaboration*). -/
+
+/-- A run of `f <$> x`: `x`'s, with its value mapped. -/
+theorem io_map_run {α β : Type} (f : α → β) (x : IO α) (w : ST.Internal.Void IO.RealWorld) :
+    (f <$> x) w = match x w with
+      | .ok a w' => .ok (f a) w'
+      | .error err w' => .error err w' := by
+  show EST.bind x (EST.pure ∘ f) w = _
+  simp only [EST.bind]
+  cases x w <;> rfl
+
+/-- A run of `x >>= f`: `x`'s, then `f`'s on its value. -/
+theorem io_bind_run {α β : Type} (x : IO α) (f : α → IO β) (w : ST.Internal.Void IO.RealWorld) :
+    (x >>= f) w = match x w with
+      | .ok a w' => f a w'
+      | .error err w' => .error err w' := by
+  show EST.bind x f w = _
+  simp only [EST.bind]
+  cases x w <;> rfl
+
+/-- A successful run of `x >>= f`: a successful run of `x`, then of `f` on
+its value. -/
+theorem io_bind_ok {α β : Type} {x : IO α} {f : α → IO β} {w w' : ST.Internal.Void IO.RealWorld} {b : β}
+    (h : (x >>= f) w = .ok b w') : ∃ a w₁, x w = .ok a w₁ ∧ f a w₁ = .ok b w' := by
+  rw [io_bind_run] at h
+  split at h
+  next a w₁ hx => exact ⟨a, w₁, hx, h⟩
+  next => cases h
+
+/-- A run of `try x catch e => hd e`. -/
+theorem io_tryCatch_run {α : Type} (x : IO α) (hd : IO.Error → IO α) (w : ST.Internal.Void IO.RealWorld) :
+    (tryCatch x hd : IO α) w = match x w with
+      | .ok a w' => .ok a w'
+      | .error e w' => hd e w' := by
+  show EST.tryCatch x hd w = _
+  simp only [EST.tryCatch]
+  cases x w <;> rfl
+
+/-- A run of `pure a`. -/
+theorem io_pure_run {α : Type} (a : α) (w : ST.Internal.Void IO.RealWorld) :
+    (pure a : IO α) w = .ok a w := rfl
+
+/-- What a successful run of `typeSourceBytesWith host env source file
+digests` from `w` to `w'` giving the tree `t` did: the preprocessor's run
+(`InternalCpp.runCore` through `host`) from `w` succeeded with the result
+`r`, ending in `w₁`; `digests` ran from `w₁` to `w'`, giving `known`; and
+`t` is the pure typing (`typePreprocessed`) of `r`'s text, provenance and
+diagnostics, with `known`. -/
+def TypedRun (host : InternalCpp.Host IO.RealWorld) (env : Env) (source : ByteArray) (file : String)
+    (digests : IO (String → Option String)) (w w' : ST.Internal.Void IO.RealWorld) (t : Typed) : Prop :=
+  ∃ r w₁ known,
+    InternalCpp.runCore host (env.config (track := true) (collect := false)) env.predefined env.macros
+      env.preIncludes file (some source) w = .ok r w₁ ∧
+    r.1.ok = true ∧ digests w₁ = .ok known w' ∧
+    typePreprocessed env.toOptions (displayName file) r.1.text r.1.provenance r.1.diagnostics known = .ok t
+
+/-- A successful run of `typeSourceBytesWith` is a `TypedRun`. -/
+theorem typeSourceBytesWith_run {host : InternalCpp.Host IO.RealWorld} {env : Env}
+    {source : ByteArray} {file : String} {digests : IO (String → Option String)}
+    {w w' : ST.Internal.Void IO.RealWorld} {t : Typed}
+    (h : typeSourceBytesWith host env source file digests w = .ok (.ok t) w') :
+    TypedRun host env source file digests w w' t := by
+  simp only [typeSourceBytesWith] at h
+  obtain ⟨⟨r, x⟩, w₁, hr, h⟩ := io_bind_ok h
+  by_cases hok : r.ok
+  · simp only [hok, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+    obtain ⟨known, w₂, hk, h⟩ := io_bind_ok h
+    simp only [io_pure_run, EST.Out.ok.injEq] at h
+    obtain ⟨h1, rfl⟩ := h
+    exact ⟨(r, x), w₁, known, hr, hok, hk, h1⟩
+  · simp [hok, io_pure_run] at h
+
+/-- What a successful run of `typeSourceBytesIO env source file` from `w`
+to `w'` giving the tree `t` and the environment `env'` did: it made the
+record `record` (from `w` to `w₀`); `typeSourceBytesWith` through the disk
+host recording into it (`InternalCpp.ioHost`) ran from `w₀` to `w₁` as
+`TypedRun` says; reading the record (from `w₁` to `w'`) gave `rec`; and
+`env'` is `env` with `rec`'s files added. -/
+def RecordedRun (env : Env) (source : ByteArray) (file : String) (w w' : ST.Internal.Void IO.RealWorld)
+    (t : Typed) (env' : Env) : Prop :=
+  ∃ record w₀ w₁ rec,
+    (IO.mkRef ({} : InternalCpp.Recorded) : IO _) w = .ok record w₀ ∧
+    TypedRun (InternalCpp.ioHost env.lookup (some record) (onDisk := env.onDiskIO)) env source file
+      (pure fun _ => none) w₀ w₁ t ∧
+    (record.get : IO _) w₁ = .ok rec w' ∧
+    env' = { env with files := rec.toFiles.fold (init := env.files) fun m p e => m.insert p e }
+
+/-- A successful run of `typeSourceBytesIO` is a `RecordedRun`. -/
+theorem typeSourceBytesIO_run {env env' : Env} {source : ByteArray} {file : String}
+    {w w' : ST.Internal.Void IO.RealWorld} {t : Typed}
+    (h : typeSourceBytesIO env source file w = .ok (.ok t, env') w') :
+    RecordedRun env source file w w' t env' := by
+  simp only [typeSourceBytesIO] at h
+  obtain ⟨record, w₀, h0, h⟩ := io_bind_ok h
+  obtain ⟨r, w₁, hr, h⟩ := io_bind_ok h
+  obtain ⟨rec, w₂, hg, h⟩ := io_bind_ok h
+  simp only [io_pure_run, EST.Out.ok.injEq, Prod.mk.injEq] at h
+  obtain ⟨⟨rfl, rfl⟩, rfl⟩ := h
+  exact ⟨record, w₀, w₁, rec, h0, typeSourceBytesWith_run hr, hg, rfl⟩
+
+/-- **Elaboration lowers the typed source tree** (`elaborateBytesWith`):
+for a successful run, the run of `typeSourceBytesWith` from the same state
+gives a tree `t`, the pure typing of the preprocessor's output on that run
+(`TypedRun`), whose lowering is the program, with typing's warnings. -/
+theorem elaborateBytesWith_lower {host : InternalCpp.Host IO.RealWorld} {env : Env}
+    {source : ByteArray} {file : String} {digests : IO (String → Option String)}
+    {w w' : ST.Internal.Void IO.RealWorld} {e : Elaborated}
+    (h : elaborateBytesWith host env source file digests w = .ok (.ok e) w') :
+    ∃ t, typeSourceBytesWith host env source file digests w = .ok (.ok t) w' ∧
+      TypedSource.lower t.program = .ok e.program ∧ e.diagnostics = t.diagnostics ∧
+      TypedRun host env source file digests w w' t := by
+  rw [elaborateBytesWith_eq, io_map_run] at h
+  split at h
+  next r w₁ hr =>
+    simp only [EST.Out.ok.injEq] at h
+    obtain ⟨h1, rfl⟩ := h
+    obtain ⟨t, rfl, hl, hd⟩ := finishTyped_ok h1
+    exact ⟨t, hr, hl, hd, typeSourceBytesWith_run hr⟩
+  next => simp at h
+
+/-- **Elaboration lowers the typed source tree** (`elaborateBytesIO`): for
+a successful run, the run of `typeSourceBytesIO` from the same state gives
+a tree `t` and the same environment, as `RecordedRun` says: the pure
+typing of the preprocessor's output on that run, with the files it
+recorded; the program is `t`'s lowering, with typing's warnings. -/
+theorem elaborateBytesIO_lower {env env' : Env} {source : ByteArray} {file : String}
+    {w w' : ST.Internal.Void IO.RealWorld} {e : Elaborated}
+    (h : elaborateBytesIO env source file w = .ok (.ok e, env') w') :
+    ∃ t, typeSourceBytesIO env source file w = .ok (.ok t, env') w' ∧
+      TypedSource.lower t.program = .ok e.program ∧ e.diagnostics = t.diagnostics ∧
+      RecordedRun env source file w w' t env' := by
+  rw [elaborateBytesIO_eq, io_map_run] at h
+  split at h
+  next p w₁ hp =>
+    obtain ⟨r, env₁⟩ := p
+    simp only [EST.Out.ok.injEq, Prod.mk.injEq] at h
+    obtain ⟨⟨h1, rfl⟩, rfl⟩ := h
+    obtain ⟨t, rfl, hl, hd⟩ := finishTyped_ok h1
+    exact ⟨t, hp, hl, hd, typeSourceBytesIO_run hp⟩
+  next => simp at h
+
+/-- **Elaboration lowers the typed source tree** (`elaborateIO`): as
+`elaborateBytesIO_lower`, with `typeSourceIO`, on the text's UTF-8 bytes. -/
+theorem elaborateIO_lower {env env' : Env} {source : String} {file : String}
+    {w w' : ST.Internal.Void IO.RealWorld} {e : Elaborated}
+    (h : elaborateIO env source file w = .ok (.ok e, env') w') :
+    ∃ t, typeSourceIO env source file w = .ok (.ok t, env') w' ∧
+      TypedSource.lower t.program = .ok e.program ∧ e.diagnostics = t.diagnostics ∧
+      RecordedRun env source.toUTF8 file w w' t env' :=
+  elaborateBytesIO_lower h
+
+/-- `Elab.lowerOrReport` (the lowering of `finishFile`, `Elab.elaborate`
+and `lean-cfront`'s own pipeline): its program is the tree's lowering,
+with the diagnostics given, unless lowering failed, and then its
+diagnostics have an error (typing's, or `internal.lower`). -/
+theorem Elab.lowerOrReport_lower {t : TypedSource.Program} {ds ds' : Array Diagnostic} {p : Ast.Program}
+    (h : Elab.lowerOrReport t ds = (p, ds')) :
+    (TypedSource.lower t = .ok p ∧ ds' = ds) ∨
+      ∃ e, TypedSource.lower t = .error e ∧ ds'.any (·.severity == .error) = true := by
+  simp only [Elab.lowerOrReport] at h
+  split at h
+  next q hq =>
+    simp only [Prod.mk.injEq] at h
+    exact .inl ⟨by rw [hq, h.1], h.2.symm⟩
+  next e he =>
+    refine .inr ⟨e, he, ?_⟩
+    simp only [Prod.mk.injEq] at h
+    rw [← h.2]
+    split
+    · assumption
+    · simp only [TypedSource.LowerError.toDiagnostic, Diagnostic.error, Array.any_push, Bool.or_eq_true]
+      exact .inr rfl
+
+/-- `Elab.lowerOrReport` without an error: the program is the tree's
+lowering, with the diagnostics given. -/
+theorem Elab.lowerOrReport_ok {t : TypedSource.Program} {ds ds' : Array Diagnostic} {p : Ast.Program}
+    (h : Elab.lowerOrReport t ds = (p, ds')) (hds : ds'.any (·.severity == .error) = false) :
+    TypedSource.lower t = .ok p ∧ ds' = ds := by
+  rcases Elab.lowerOrReport_lower h with h' | ⟨_, _, he⟩
+  · exact h'
+  · rw [hds] at he; cases he
+
+/-- **The file's program lowers its typed source tree** (`elaborateFile`,
+the file helper, with either preprocessor, of `lean-cfront --run` on
+several files; `lean-cfront` on one file runs the same phases itself, to
+time them, and `Elab.lowerOrReport_lower` states its lowering): for a run
+that gives a program, the run of `typeFile` from the same state gives a
+tree `t` and diagnostics, and the program is `t`'s lowering, with those
+diagnostics, unless lowering failed (`internal.lower`, a frontend bug),
+and then the diagnostics have an error. -/
+theorem elaborateFile_lower {env : ExternalCpp.CheckedEnv} {opts : Options} {file : String}
+    {w w' : ST.Internal.Void IO.RealWorld} {ds' : Array Diagnostic} {p : Ast.Program}
+    (h : elaborateFile env opts file w = .ok (ds', some p) w') :
+    ∃ ds t, typeFile env opts file w = .ok (ds, some t) w' ∧
+      ((TypedSource.lower t = .ok p ∧ ds' = ds) ∨
+        ∃ e, TypedSource.lower t = .error e ∧ ds'.any (·.severity == .error) = true) := by
+  rw [elaborateFile_eq, io_map_run] at h
+  split at h
+  next r w₁ hr =>
+    simp only [EST.Out.ok.injEq] at h
+    obtain ⟨h1, rfl⟩ := h
+    obtain ⟨ds, ot⟩ := r
+    cases ot with
+    | none => simp [finishFile] at h1
+    | some t =>
+      cases hl : Elab.lowerOrReport t ds with
+      | mk q qs =>
+        simp only [finishFile, hl, Prod.mk.injEq, Option.some.injEq] at h1
+        obtain ⟨rfl, rfl⟩ := h1
+        exact ⟨ds, t, hr, Elab.lowerOrReport_lower hl⟩
+  next => simp at h
+
+/-- `elaborateFile_lower` for a result without an error: the program is
+the lowering of the tree of the run of `typeFile` from the same state,
+with its diagnostics. -/
+theorem elaborateFile_lower_ok {env : ExternalCpp.CheckedEnv} {opts : Options} {file : String}
+    {w w' : ST.Internal.Void IO.RealWorld} {ds' : Array Diagnostic} {p : Ast.Program}
+    (h : elaborateFile env opts file w = .ok (ds', some p) w')
+    (hds : ds'.any (·.severity == .error) = false) :
+    ∃ ds t, typeFile env opts file w = .ok (ds, some t) w' ∧ TypedSource.lower t = .ok p ∧ ds' = ds := by
+  obtain ⟨ds, t, ht, h' | ⟨_, _, he⟩⟩ := elaborateFile_lower h
+  · exact ⟨ds, t, ht, h'⟩
+  · rw [hds] at he; cases he
+
+theorem Elab.elaborateFull_eq (opts : Options) (systemFiles : Std.HashSet String)
+    (tu : Syntax.TranslationUnit) :
+    ((Elab.elaborateFull opts systemFiles tu).1, (Elab.elaborateFull opts systemFiles tu).2.1) =
+      Elab.lowerOrReport (Elab.typeFull opts systemFiles tu).1 (Elab.typeFull opts systemFiles tu).2.1 := rfl
+
+theorem Elab.elaborate_eq (opts : Options) (systemFiles : Std.HashSet String)
+    (tu : Syntax.TranslationUnit) :
+    Elab.elaborate opts systemFiles tu =
+      Elab.lowerOrReport (Elab.typeTranslationUnit opts systemFiles tu).1
+        (Elab.typeTranslationUnit opts systemFiles tu).2 := rfl
+
+/-- **The elaborator's program lowers its typed source tree**
+(`Elab.elaborateFull`, on a parsed translation unit): the program is the
+lowering of the tree that `Elab.typeFull` gives, with its diagnostics,
+unless lowering failed, and then the diagnostics have an error. -/
+theorem Elab.elaborateFull_lower (opts : Options) (systemFiles : Std.HashSet String)
+    (tu : Syntax.TranslationUnit) :
+    (TypedSource.lower (Elab.typeFull opts systemFiles tu).1 = .ok (Elab.elaborateFull opts systemFiles tu).1 ∧
+      (Elab.elaborateFull opts systemFiles tu).2.1 = (Elab.typeFull opts systemFiles tu).2.1) ∨
+    ∃ e, TypedSource.lower (Elab.typeFull opts systemFiles tu).1 = .error e ∧
+      (Elab.elaborateFull opts systemFiles tu).2.1.any (·.severity == .error) = true :=
+  Elab.lowerOrReport_lower (Elab.elaborateFull_eq opts systemFiles tu).symm
+
+/-- `Elab.elaborateFull_lower` for a result without an error. -/
+theorem Elab.elaborateFull_lower_ok {opts : Options} {systemFiles : Std.HashSet String}
+    {tu : Syntax.TranslationUnit}
+    (hds : (Elab.elaborateFull opts systemFiles tu).2.1.any (·.severity == .error) = false) :
+    TypedSource.lower (Elab.typeFull opts systemFiles tu).1 = .ok (Elab.elaborateFull opts systemFiles tu).1 ∧
+      (Elab.elaborateFull opts systemFiles tu).2.1 = (Elab.typeFull opts systemFiles tu).2.1 :=
+  Elab.lowerOrReport_ok (Elab.elaborateFull_eq opts systemFiles tu).symm hds
+
+/-- **The elaborator's program lowers its typed source tree**
+(`Elab.elaborate`, on a parsed translation unit): the program is the
+lowering of the tree that `Elab.typeTranslationUnit` gives, with its
+diagnostics, unless lowering failed, and then the diagnostics have an
+error. -/
+theorem Elab.elaborate_lower (opts : Options) (systemFiles : Std.HashSet String)
+    (tu : Syntax.TranslationUnit) :
+    (TypedSource.lower (Elab.typeTranslationUnit opts systemFiles tu).1 =
+        .ok (Elab.elaborate opts systemFiles tu).1 ∧
+      (Elab.elaborate opts systemFiles tu).2 = (Elab.typeTranslationUnit opts systemFiles tu).2) ∨
+    ∃ e, TypedSource.lower (Elab.typeTranslationUnit opts systemFiles tu).1 = .error e ∧
+      (Elab.elaborate opts systemFiles tu).2.any (·.severity == .error) = true :=
+  Elab.lowerOrReport_lower (Elab.elaborate_eq opts systemFiles tu).symm
+
+/-- `Elab.elaborate_lower` for a result without an error. -/
+theorem Elab.elaborate_lower_ok {opts : Options} {systemFiles : Std.HashSet String}
+    {tu : Syntax.TranslationUnit}
+    (hds : (Elab.elaborate opts systemFiles tu).2.any (·.severity == .error) = false) :
+    TypedSource.lower (Elab.typeTranslationUnit opts systemFiles tu).1 =
+        .ok (Elab.elaborate opts systemFiles tu).1 ∧
+      (Elab.elaborate opts systemFiles tu).2 = (Elab.typeTranslationUnit opts systemFiles tu).2 :=
+  Elab.lowerOrReport_ok (Elab.elaborate_eq opts systemFiles tu).symm hds
 
 /-- The diagnostic of `elaborateOpts` for options that select the external
 preprocessor. -/

@@ -3067,7 +3067,35 @@ agree:
   constant (a const object with a static initialiser, or a member of one)
   and a null or integer-valued pointer plus a constant. An integer object
   as wide as a pointer may hold `pointerToInt` of such a pointer constant,
-  as GCC allows. A `_Bool` object, element or bit-field initialised from a
+  as GCC allows. The elaborator folds an integer computed from such
+  addresses converted to integers of pointer width as GCC does
+  (`Elab.addrSum`): conversions between integers of pointer width, `+`,
+  `-`, `*` by a constant, `/` and `%` by 1 (or -1, signed), the bitwise
+  operators with an operand that leaves the other unchanged or makes the
+  result a constant (`| 0`, `& -1`, `& 0`, `x ^ x`), shifts by 0, unary
+  `-` and `~`, a conditional with a constant condition, an address
+  converted back to a pointer (`(int *)((unsigned long)&x + 4)`), the
+  difference of two pointers into one object, and the truth of an
+  address (`!`, `&&`, `||`, a cast to `_Bool`, a comparison with 0, and
+  the comparison of two addresses, in one object by their offsets, of two
+  objects as different). The value is an integer (`intConst`: `(unsigned
+  long)&a[3] - (unsigned long)a`) or an address plus an offset, as
+  `pointerToInt` of the pointer constant of that address (`(unsigned
+  long)&x + 3` is `pointerToInt` of `(char *)&x + 3`); any other result
+  (`(unsigned long)&x * 2`, the difference of the addresses of two
+  objects, an address plus an offset of a label) is `init.not-constant`,
+  as GCC says. A bit-field holds an integer constant (an integer-valued
+  pointer converted to an integer gives its value, `(unsigned long)(void
+  *)5`), or, for a `_Bool` one, `toBool` of a pointer constant (below),
+  or, for one of an integer type of pointer size, as wide as a pointer
+  and starting at a byte, `pointerToInt` of an address constant (or of a
+  label's address), which `flat` holds as an `addr` (`labelAddr`) item at
+  that byte (`struct { unsigned long b : 64; } s = { (unsigned long)&x +
+  3 };`, as GCC stores it, with a relocation). The elaborator keeps such
+  an address only in a bit-field aligned as a pointer, as GCC does; in a
+  narrower one or one not so aligned (in a packed structure) it is
+  `init.not-constant`, as GCC refuses it. A `_Bool`
+  object, element or bit-field initialised from a
   pointer constant holds `toBool` of it (`static _Bool b = &a[3];`), the
   pointer kept as for a pointer object, under the same rules (6.6p9: an
   address constant, not that of a thread-local object; 6.5.6p8: `ptrAdd`
@@ -3089,7 +3117,8 @@ agree:
   the address of the label `label` of the function with symbol
   `function`, *Labels as values*). Padding is zero, zero values are zero runs,
   adjacent zero runs are merged, and bit-field storage is given byte by
-  byte. A 16-byte integer (`__int128`) is two 8-byte items, the less
+  byte, but for an address a bit-field holds, an `addr` or `labelAddr`
+  item. A 16-byte integer (`__int128`) is two 8-byte items, the less
   significant first. A complex value is two `float32` or `float64` items,
   the real part first;
 - `freeFloat`, optional: where the evaluation of the initialiser's source
@@ -4763,7 +4792,9 @@ which gives the elaborated AST this document describes. `typeSource`,
 `typeSourceBytes`, `typePreprocessed` and the IO forms
 (`docs/INTERFACE.md`) return the tree; `lean-cfront --emit=typed-json`
 prints it. The elaborated AST, its JSON and every other output are the
-same as before the split, byte for byte.
+same as before the split, byte for byte, but for decision 56's deliberate
+change: no `__initv` temporaries, each initialiser value at its own step,
+and the later temporaries and objects numbered without them.
 
 ### Shape
 
@@ -5095,8 +5126,20 @@ replaces the operands it never reads by placeholders (so a constant does
 not cost the lowering of every subexpression again).
 `lower` reports no diagnostic about the program: every error and warning
 comes from typing, and `LowerError` (`internal.lower`, a frontend bug) is
-reserved for a tree that typing did not make. In this commit lowering
-never fails.
+reserved for a tree that typing did not make. Lowering fails only on
+such a tree, in the static initialisers: an object of the tree that has
+an `init` of its own; or an initialiser (`StaticObjInit.lower`) that
+`StaticInit.check` refuses, not shaped like its object's type (an array's
+ranges out of order or out of bounds, a structure without one
+initialiser per member, a union naming no member, a bit-field given an
+aggregate or a value that is neither an integer constant nor an address
+it can hold, a scalar whose
+bytes are an address constant without its pointer constant), or that
+gives a flexible array member's count to an object without one. Typing
+never builds such a tree: it refuses each of these initialisers with a
+source diagnostic (an address in a bit-field narrower than a pointer,
+for one, is `init.not-constant`), and on the corpus
+and the real code lowering does not fail.
 
 An atomic operation (`AtomicLowering`, in `builtinCall`, `atomicCompound`
 and `atomicOp`) becomes its expansion (`AtomicLowering.toAst`, with the
