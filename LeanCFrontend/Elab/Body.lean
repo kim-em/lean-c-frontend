@@ -453,6 +453,55 @@ partial def typesCompatibleStrip : CType → CType
   | .array e n => .array (.mk (typesCompatibleStrip e.ty) {} none) n
   | t => t.nonAtomic
 
+/-- How GCC 14 compiles the calls of a function `alloca` with external
+linkage, of type `ft` where called, in the GNU dialects (black-box tests,
+#365): as `__builtin_alloca` when the type is prototyped with one integer
+parameter as wide as `size_t` (of any signedness, not `_Bool`) and returns
+a pointer (`builtin`), or when it is `void *()` without a prototype, for a
+call with one integer argument (`unprototyped`); for every other type, with
+GCC's warning that it conflicts with the builtin's, as calls of an ordinary
+function (`ordinary`). -/
+inductive AllocaDecl where
+  | builtin | unprototyped | ordinary
+  deriving BEq
+
+def allocaDecl (s : State) (ft : FunType) : AllocaDecl :=
+  let t := s.target
+  let .mk ret ps variadic prototyped := ft
+  if !prototyped then
+    match ret.ty with
+    | .pointer p => if p.ty == .void && p.quals == {} then .unprototyped else .ordinary
+    | _ => .ordinary
+  else match ps, ret.ty with
+    | [p], .pointer _ =>
+      let sizeLike := match intKindOf? s p.ty with
+        | some k => k != .bool && t.intWidth k == t.intWidth t.sizeT
+        | none => false
+      if !variadic && sizeLike then .builtin else .ordinary
+    | _, _ => .ordinary
+
+/-- The function `alloca` that `idx` is and its type where named, when GCC
+compiles its calls as `__builtin_alloca` (`allocaDecl`): in the GNU
+dialects, with external linkage. -/
+def allocaFunction? (idx : Nat) : ElabM (Option (AllocaDecl × FunType)) := do
+  if !(← isGnu) then return none
+  let some fd := (← get).functions[idx]? | return none
+  if fd.linkage != .external then return none
+  let ft := match (← visibleLinkedType? "alloca" (.function idx)).map (·.ty) with
+    | some (.function ft) => ft
+    | _ => fd.type
+  match allocaDecl (← get) ft with
+  | .ordinary => return none
+  | k => return some (k, ft)
+
+/-- The identifier a callee is, through parentheses, `*` and `&`: GCC
+compiles `(&alloca)(n)` and `(*alloca)(n)` as `alloca(n)`. -/
+def calleeName? : Syntax.Expr → Option (Syntax.Loc × String)
+  | .paren _ e => calleeName? e
+  | .unary _ .deref e | .unary _ .addrOf e => calleeName? e
+  | .ident l n => some (l, n)
+  | _ => none
+
 mutual
 
 partial def hooks (_ : Unit) : Hooks := { raw := elabRaw, rvalue := elabRValue, arrayLength := initArrayLength }
@@ -748,6 +797,10 @@ partial def identifier (pos : SrcPos) (n : String) : ElabM AExpr := do
       return mkE (.deref (conv .pointerToPointer a (.ofType (.pointer vt))) false) vt .lvalue pos
     return g
   | some (.function idx) =>
+    if n == "alloca" then
+      if (← allocaFunction? idx).isSome then
+        fail pos "unsupported.builtin"
+          "a use of 'alloca' other than a call (GCC compiles it as a reference to an external 'alloca', which glibc does not define, or folds it to the builtin, depending on the optimisation level)"
     match ← visibleLinkedType? n (.function idx) with
     | some t =>
       let (r, _) ← functionRef idx
@@ -864,6 +917,9 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
   -- `f(x)`, with the parentheses kept (`written`).
   let written := fn
   let fn := fn.unparen
+  -- `alloca`, through parentheses, `*` and `&` (`allocaCall`).
+  if let some (l, "alloca") := calleeName? fn then
+    if let some r ← allocaCall pos l args then return r
   -- Builtins with special typing.
   if let .ident _ n := fn then
     if let some d := (← get).opts.builtins.find? (·.name == n) then
@@ -905,8 +961,6 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
                   | _ => false)
         return builtinCallE n #[] #[a] (.intConst (if r then 1 else 0)) (intType .int) .rvalue pos
       else fail pos "expr.builtin-args" "__builtin_constant_p takes one argument"
-    | "alloca" =>
-      if let some r ← allocaCall pos args then return r
     | _ =>
       if let some r ← builtinCall pos n args then return r
   let f ← match fn with
@@ -1010,11 +1064,11 @@ partial def vaArgPackArg (args : Array Syntax.Expr) (ft : FunType) :
 /-- An implicit function declaration (C89): an error, or with
 `-fpermissive` a warning and the declaration `extern int f();`, whose
 identifier is the token `tok` (`DeclTokens`). -/
-partial def implicitDeclaration (pos : SrcPos) (tok : Nat) (n : String) : ElabM AExpr := do
+partial def implicitDeclaration (pos : SrcPos) (tok : Nat) (n : String)
+    (ft : FunType := .mk (intType .int) [] false false) : ElabM AExpr := do
   if !(← get).opts.permissive then
     fail pos "decl.implicit-function" s!"implicit declaration of function '{n}'"
   warn pos "decl.implicit-function" s!"implicit declaration of function '{n}'"
-  let ft : FunType := .mk (intType .int) [] false false
   -- A function of another name whose assembler name is `n` shares its
   -- symbol (`resolveSymbols`).
   let idx := (← get).functions.size
@@ -1743,48 +1797,57 @@ partial def embedderCall (pos : SrcPos) (d : Ast.BuiltinDecl) (args : Array Synt
 
 /-- A call `alloca(args)` that GCC compiles as `__builtin_alloca` (#365):
 in the GNU dialects, when `alloca` names a function with external linkage
-(the program's or glibc's `void *alloca(size_t)`; without a declaration
-the call is an implicit declaration, an error, as in GCC 14). Its type
-must be `void *(size_t)`, or `void *()` without a prototype called with
-one integer argument: GCC compiles the calls of other declarations as
-calls of an external `alloca`, which glibc does not define, or as the
-builtin with the declared return type, so they are not supported. In the
-ISO dialects, and when the name is another declaration's, the call is an
-ordinary call (`none`). -/
-partial def allocaCall (pos : SrcPos) (args : Array Syntax.Expr) : ElabM (Option AExpr) := do
+of a type `allocaDecl` says GCC takes as the builtin's (the program's or
+glibc's `void *alloca(size_t)`). The argument is converted to the
+parameter's type, then to `size_t`, and the result to the declared return
+type. Without a prototype, a call with other than one integer argument is
+not supported: GCC compiles it as a call of an external `alloca`, which
+glibc does not define. Without a declaration the call is an implicit
+declaration, an error, as in GCC 14; with `-fpermissive` the implicit
+declaration has the builtin's type `void *(size_t)`, as in GCC, and every
+call is the builtin. In the ISO dialects, and when the name is another
+declaration's or a function of another type (an ordinary function, as in
+GCC), the call is an ordinary call (`none`). -/
+partial def allocaCall (pos : SrcPos) (l : Syntax.Loc) (args : Array Syntax.Expr) : ElabM (Option AExpr) := do
   if !(← isGnu) then return none
-  let some (.function idx) ← lookupOrdinary "alloca" | return none
-  let some fd := (← get).functions[idx]? | return none
-  if fd.linkage != .external then return none
   let t ← target
-  let .mk ret ps variadic prototyped := fd.type
-  let retOk := match ret.ty with
-    | .pointer p => p.ty == .void && p.quals == {}
-    | _ => false
-  let unsupportedType {α} : ElabM α := do
-    fail pos "unsupported.builtin"
-      s!"a call of 'alloca' declared with type '{← showType (.ofType (.function fd.type))}' (GCC's builtin 'alloca' is 'void *(size_t)')"
-  if !retOk then unsupportedType
-  let sz ← if prototyped then
-      match ps with
-      | [p] =>
-        if variadic || p.ty != .int t.sizeT then unsupportedType
-        if args.size != 1 then
-          fail pos "expr.call-args" s!"wrong number of arguments: expected 1, got {args.size}"
-        convertArgument (← elabRValue args[0]!) p "argument 1"
-      | _ => unsupportedType
-    else
-      if args.size != 1 then unsupportedType
+  let size := intType t.sizeT
+  let voidPtr : QualType := .ofType (.pointer (.ofType .void))
+  let idx ← match ← lookupOrdinary "alloca" with
+    | some (.function idx) => pure idx
+    | none =>
+      if !(← get).opts.permissive then return none
+      let _ ← implicitDeclaration l.pos l.first "alloca" (.mk voidPtr [size] false true)
+      pure ((← get).functions.size - 1)
+    | _ => return none
+  let some (k, ft) ← allocaFunction? idx | return none
+  let .mk ret ps _ _ := ft
+  let sz ← match k, ps with
+    | .builtin, [p] =>
+      if args.size != 1 then
+        fail pos "expr.call-args" s!"wrong number of arguments: expected 1, got {args.size}"
+      let a ← convertArgument (← elabRValue args[0]!) p "argument 1"
+      if p.ty == size.ty then pure a else castTo a.loc size a
+    | _, _ =>
+      let unsupportedCall {α} : ElabM α := do
+        fail pos "unsupported.builtin"
+          s!"a call of 'alloca' declared with type '{← showType (.ofType (.function ft))}' that is not one integer argument (GCC compiles it as a call of an external 'alloca', which glibc does not define)"
+      if args.size != 1 then unsupportedCall
       let a ← elabRValue args[0]!
-      if !a.ty.ty.isInteger then unsupportedType
-      convertAssign a (intType t.sizeT) "argument 1 of alloca"
+      if !a.ty.ty.isInteger then unsupportedCall
+      convertAssign a size "argument 1 of alloca"
   profileCheck pos .alloca "alloca"
-  return some (mkE (.builtin (.alloca none none) #[sz] "alloca" false)
-    (.ofType (.pointer (.ofType .void))) .rvalue pos)
+  let e := mkE (.builtin (.alloca none none) #[sz] "alloca" false) voidPtr .rvalue pos
+  let ret := ret.unqualNonAtomic
+  if ret.ty == voidPtr.ty then return some e
+  return some (← castTo pos ret e)
 
 /-- The constant argument `i` (from 0) of the alloca builtin `n`, as GCC
-takes it: converted to the parameter's type `size_t` (a floating constant
-too: `64.0` is accepted, as in GCC), then an integer constant expression. -/
+takes it: converted to the parameter's type `size_t`, then folded, an
+integer constant expression or an arithmetic one (`evalArith`: `64.0`,
+`32.0 + 32.0` and `2.0 * 4` are accepted, as in GCC). A floating hint `max`
+outside `size_t`'s range is not supported: GCC accepts it, with a value of
+its own. -/
 partial def allocaConstArg (n : String) (i : Nat) (arg : Syntax.Expr) : ElabM Nat := do
   let t ← target
   let k ← elabRValue arg
@@ -1792,10 +1855,21 @@ partial def allocaConstArg (n : String) (i : Nat) (arg : Syntax.Expr) : ElabM Na
   let bad {α} : ElabM α :=
     fail k.loc "expr.builtin-args" s!"{what} argument to '{n}' must be a constant integer"
   if !k.ty.ty.isArithmetic then bad
-  let k ← castTo k.loc (intType t.sizeT) k (explicit := true)
-  match (evalIntConstExpr (← get) k.toAstConst).run false with
-  | .ok (v, _) => return (v % 2 ^ t.intWidth t.sizeT).toNat
-  | .error _ => bad
+  let c ← castTo k.loc (intType t.sizeT) k (explicit := true)
+  let s ← get
+  let v? := match (evalIntConstExpr s c.toAstConst).run false with
+    | .ok (v, _) => some v
+    | .error _ => match (evalArithV s c).run false with
+      | .ok (.int v, _) => some v
+      | _ => none
+  if let some v := v? then return (v % 2 ^ t.intWidth t.sizeT).toNat
+  if i == 2 then
+    if (match (evalArithV s k).run false with
+        | .ok (.flt _, _) | .ok (.cpx .., _) => true
+        | _ => false) then
+      fail k.loc "unsupported.builtin"
+        s!"a floating third argument to '{n}' whose value is outside the range of 'size_t' (GCC accepts it, with a value of its own)"
+  bad
 
 /-- The builtins of PLAN.md, *Accepted language*, other than those with
 their own syntax. Returns `none` for a name that is not a builtin. -/
@@ -5008,12 +5082,14 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   if let some tp := a.transparentUnion then
     fail tp "unsupported.attribute" "attribute 'transparent_union' is only supported on a union definition or a typedef (GCC ignores it here)"
   let idx ← declareFunction name pos (declTokens f.decl) ft s a none true
-  -- In the GNU dialects GCC compiles the calls of `alloca` as its builtin
-  -- or as calls of this definition depending on the optimisation level
-  -- (at `-O0` the builtin, at `-O2` the definition, inlined; #365).
-  if name == "alloca" && (← isGnu) && ((← get).functions[idx]?.map (·.linkage)) == some .external then
+  -- In the GNU dialects GCC compiles the calls of `alloca` of a type it
+  -- takes as its builtin's (`allocaDecl`) as the builtin or as calls of
+  -- this definition depending on the optimisation level (at `-O0` the
+  -- builtin, at `-O2` the definition, inlined; #365).
+  -- A definition of another type is an ordinary function, as in GCC.
+  if name == "alloca" && (← allocaFunction? idx).isSome then
     fail pos "unsupported.builtin"
-      "a definition of 'alloca' with external linkage in a GNU dialect (GCC compiles its calls as the builtin or as calls of the definition, depending on the optimisation level)"
+      "a definition of 'alloca' with external linkage, of a type GCC takes as its builtin's, in a GNU dialect (GCC compiles its calls as the builtin or as calls of the definition, depending on the optimisation level)"
   -- An inline definition that may be one only: `gnu_inline` with `extern`,
   -- or C99's, depending on the other declarations (`finish`).
   let inlineDef := s.isInline && ((← get).functions[idx]?.map (·.linkage)) == some .external &&

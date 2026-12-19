@@ -371,6 +371,12 @@ def profileCases : List TestCase :=
     rejected .alloca "void *f(unsigned long n) { return __builtin_alloca_with_align_and_max(n, 64, 8); }",
     elabFails "the alloca spelling is rejected in the GNU dialects" (env [.alloca])
       "void *alloca(unsigned long); void *f(unsigned long n) { return alloca(n); }" "profile.alloca",
+    elabFails "so are its calls through & and *" (env [.alloca])
+      "void *alloca(unsigned long); void *f(unsigned long n) { return (&alloca)(n); }" "profile.alloca",
+    elabFails "and an implicitly declared alloca with -fpermissive" { env [.alloca] with permissive := true }
+      "void *f(unsigned long n) { return alloca(n); }" "profile.alloca",
+    elabOk "an alloca of another type is an ordinary function" (env [.alloca])
+      "int alloca(int n) { return n; } int f(void) { return alloca(1); }",
     elabOk "in the ISO dialects alloca is an ordinary function"
       { env [.alloca] with dialect := ⟨.c17, false⟩ }
       "void *alloca(unsigned long); void *f(unsigned long n) { return alloca(n); }",

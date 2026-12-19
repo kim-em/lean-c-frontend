@@ -2863,7 +2863,7 @@ def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (n : String) (fe : Bool
         if args[2]!.effectFree then #[args[0]!, args[1]!] else args.set! 2 (overflowWitnessEffects args[2]!)
       else args
     | _ => args
-  let (vs, _, _) ← evalOperands dn loc args
+  let (vs, st, _) ← evalOperands dn loc args
   let intArg (i : Nat) : M Int := forceInt vs[i]! none loc
   match b with
   -- What an embedder's builtin does is the embedder's.
@@ -2954,6 +2954,8 @@ def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (n : String) (fe : Bool
     -- declared type, which the function's return ends (the size bound
     -- `m` is a hint, not checked: GCC does not check it either). Zero
     -- bytes give a distinct non-null pointer, as GCC's is non-null.
+    -- A call: a sequence point after its operand (C11 6.5.2.2p10).
+    settle st
     let size := (← intArg 0).toNat
     if size > vlaLimit then
       unsupported "alloca-large" loc

@@ -971,6 +971,11 @@ def dSize (c : Expr := ic 16) : Expr := e (.conv .assign c false false) dUlongT
 def dMemcpy (resT : QualType) (dst : Expr := rd (local_ "d" (ptr voidT))) (n : Expr := dSize) : Program :=
   dVoid #[.expr (e (.builtin .memcpy #[dst, rd (local_ "s" (ptr dCVoidT)), n] "__builtin_memcpy" false) resT)]
 
+/-- `__builtin_alloca_with_align_and_max(y, 64, max)`, discarded (#365). -/
+def dAlloca (max : Nat) (align : Option Nat := some 64) : Program :=
+  dVoid #[.expr (e (.builtin (.alloca align (some max)) #[rd (local_ "y" dUlongT)]
+    "__builtin_alloca_with_align_and_max" false) (ptr voidT))]
+
 def discardTests : List TestCase :=
   [pass "x; with its lvalue conversion" (dVoid #[.expr (rd dX)]),
    reject "x; as a bare lvalue" (dVoid #[.expr dX]),
@@ -1008,7 +1013,10 @@ def discardTests : List TestCase :=
    reject "__builtin_memcpy with a nullptr constant size"
      (dMemcpy (ptr voidT) (n := dSize (ic 0 (ty .nullptr)))),
    reject "__builtin_memcpy with a const int constant size"
-     (dMemcpy (ptr voidT) (n := dSize (ic 16 (.mk (.int .int) { const := true } none))))]
+     (dMemcpy (ptr voidT) (n := dSize (ic 16 (.mk (.int .int) { const := true } none)))),
+   pass "__builtin_alloca_with_align_and_max with the largest size_t maximum" (dAlloca (2 ^ 64 - 1)),
+   reject "__builtin_alloca_with_align_and_max with a maximum beyond size_t" (dAlloca (2 ^ 64)),
+   reject "an alloca node with a maximum and no alignment" (dAlloca 8 none)]
 
 /-! ## The `buffer` forms of the atomic nodes (#154) -/
 

@@ -286,7 +286,9 @@ reach the interpreter.
   size of their operand, with indeterminate bytes and no declared type
   (its effective type is that of the last store, as for `malloc`),
   aligned to 16 bytes or more (the alignment of
-  `__builtin_alloca_with_align`, when it is more). The function's
+  `__builtin_alloca_with_align`, when it is more). Like a call, the
+  evaluation of the operand is sequenced before the allocation (its
+  accesses are settled, *Sequencing*). The function's
   activation keeps a list of them (`Frame.allocas`), and they die when it
   returns, with its automatic objects: not at the end of a block,
   statement expression or variable length array scope. So one in a loop

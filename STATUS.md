@@ -1002,16 +1002,21 @@ requirement `hardwarefloat`).
   `{"kind":"alloca"}`, then `"align":N` and `"max":N` when given. The
   object it allocates has indeterminate contents and lives until the
   enclosing **function** returns, not the block (docs/AST.md,
-  *Builtins*). In the GNU dialects a call of `alloca` declared `void
-  *(size_t)` with external linkage (glibc's declaration, without its
-  macro) is the same node with the spelling `alloca` (`--emit=c` prints
-  `__builtin_alloca`); other declared types, and a definition of
-  `alloca` with external linkage, are `unsupported.builtin`. In the ISO
-  dialects `alloca` stays an ordinary function. Before this commit the
-  three builtins were `unsupported.builtin`, and a call of a declared
-  `alloca` was an ordinary call of the external `alloca` in every dialect
-  (which glibc does not define); in the GNU dialects such a call is now
-  the node, or `unsupported.builtin`. A `match` on
+  *Builtins*). In the GNU dialects a call of `alloca` declared with
+  external linkage with a type GCC 14 takes as its builtin's (`void
+  *(size_t)`, glibc's declaration without its macro; one integer
+  parameter as wide as `size_t` and a pointer result; or `void *()`), its
+  callee through parentheses, `*` and `&`, is the same node with the
+  spelling `alloca` (`--emit=c` prints `__builtin_alloca`), and so is a
+  call of an implicitly declared `alloca` with `-fpermissive`; other uses
+  of such a function, and a definition of one, are `unsupported.builtin`.
+  A function `alloca` of another type (`int alloca(int)`) is an ordinary
+  function, as in GCC. In the ISO dialects `alloca` stays an ordinary
+  function. Before this commit the three builtins were
+  `unsupported.builtin`, and a call of a declared `alloca` was an
+  ordinary call of the external `alloca` in every dialect (which glibc
+  does not define); in the GNU dialects such a call of a builtin-typed
+  `alloca` is now the node, or `unsupported.builtin`. A `match` on
   `Builtin` or `ProfileFeature` needs the new case. `--reject=alloca`
   (in `--reject=all`) rejects every such call, and `__has_builtin` is 0
   for the three builtins under it (1 otherwise, so the feature-query table

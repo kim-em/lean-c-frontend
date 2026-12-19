@@ -1,0 +1,2 @@
+function alloca: void *(unsigned int), external linkage, no definition
+function f: int (void), external linkage, external definition

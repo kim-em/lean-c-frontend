@@ -2294,7 +2294,9 @@ C11 7.16.1 for the `va_` macros), with fixed operand types:
   evaluated); a `size_t` result;
 * `alloca align max (n)`: a `size_t` operand; an unqualified `void *`
   result; `align`, when given, a power of two from 8 to 2^31
-  (`Builtin.allocaAlignOK`), and `max` given only with `align`;
+  (`Builtin.allocaAlignOK`), and `max` given only with `align`, a value
+  of `size_t` (below `2 ^ width`, so that `--emit=c` prints a constant
+  of that type);
 * `va_arg_pack_len()` in a variadic inline definition only: an `int`
   result (`va_arg_pack()` is never a node of its own: it is only the last
   argument of a call, `CallOK`);
@@ -2383,7 +2385,10 @@ def BuiltinOK (b : Builtin) (args : Array Expr) (name : String) (T : QualType) (
     n.ty.ty = .int Γ.target.sizeT ∧ T.quals = {} ∧ T.ty = .pointer (.mk .void {} none) ∧
     (match a with
      | some a => Builtin.allocaAlignOK a = true
-     | none => m = none)
+     | none => m = none) ∧
+    (match m with
+     | some m => m < 2 ^ Γ.target.intWidth Γ.target.sizeT
+     | none => True)
   | .embedder, _ =>
     match Γ.prog.builtins.find? (·.name == name) with
     | some d => embedderOK Γ d args T = true

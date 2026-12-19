@@ -60,6 +60,10 @@ ALLOWLIST = {
     "internal.parse-roundtrip": "the printed syntax tree not parsing back to itself",
     "internal.stmt": "a statement elaborated outside a function",
     "internal.vla": "a variably modified type without a size or a layout",
+    "internal.declarator": "directDecl given a DirectPre (the declarator's parts elaborated "
+                           "first, in source order, #347) of another shape than its declarator, "
+                           "or an array size expression left untyped: the pre-pass builds it "
+                           "from the same declarator",
     # Defensive checks that the checks before them make unreachable.
     "init.incomplete": "an object or compound literal of incomplete type is rejected before its "
                        "initializer is elaborated (decl.incomplete-object, decl.void-object, "
@@ -77,6 +81,11 @@ ALLOWLIST = {
     "profile.annex-f": "--reject=annex-f only withdraws the Annex F macros (__STDC_IEC_559__, "
                        "__GCC_IEC_559); no construct is rejected under it, which "
                        "tests/profile/run.sh checks with the macros",
+    "profile.array-self-init": "--reject=array-self-init rejects nothing since #347 (#371) put "
+                               "the declarations of an initialiser in scope in source order; the "
+                               "class stays so that existing profiles parse, and "
+                               "tests/LeanCFrontendTests/Api.lean checks that the cases it rejected "
+                               "elaborate under it",
     # Not reachable from text at all.
     "lex.bad-utf8": "the lexer reads a Lean String, which is always valid UTF-8",
     "unsupported.json-depth": "the parser's nesting bound keeps the JSON of every elaborated "

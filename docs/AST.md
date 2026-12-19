@@ -2901,13 +2901,21 @@ with GCC's prototypes `void *(size_t)`, `void *(size_t, size_t)` and
 `size_t` as for an argument, and the node's type is `void *`
 (`BuiltinOK`: an operand of type `size_t`, an unqualified `void *`
 result, `align` a power of two from 8 to 2^31 when given
-(`Builtin.allocaAlignOK`), and `max` only with `align`). `a` (a number
-of **bits**) and `m` (a number of bytes) are not operands: each must be
-an integer constant expression once converted to `size_t`
-(`expr.builtin-args` otherwise; GCC converts first, so `64.0` is
-accepted, and `(0, 64)` is not), `a` a power of two from 8 to 2^31
-(`expr.builtin-args` otherwise, as in GCC 14), and `m` any value
-(`-1` is `SIZE_MAX`). Evaluating the node allocates a new object of `n`
+(`Builtin.allocaAlignOK`), and `max` only with `align`, a value of
+`size_t`, below 2^64 on both targets). `a` (a number of **bits**) and
+`m` (a number of bytes) are not operands: each, converted to `size_t`,
+must fold to a constant, an integer constant expression or an arithmetic
+constant expression (`expr.builtin-args` otherwise; GCC converts and
+folds, so `64.0`, `32.0 + 32.0`, `2.0 * 4` and `(1 ? 64 : k)` are
+accepted, and `(0, 64)` and a `const int` object are not; GCC also folds
+some expressions with objects, `64 + 0 * k`, which are `expr.builtin-args`
+here), `a` a power of two from 8 to 2^31 (`expr.builtin-args` otherwise,
+as in GCC 14, also for a floating `a` outside `size_t`'s range), and `m`
+any value (`-1` is `SIZE_MAX`; a floating `m` outside `size_t`'s range,
+which GCC accepts with a value of its own, is `unsupported.builtin`).
+Evaluating the node is a call: its operand's side effects are sequenced
+before the allocation and the rest of the enclosing expression
+(`n = (__builtin_alloca(n++) != 0)` is defined). Evaluating the node allocates a new object of `n`
 bytes, with indeterminate contents and no declared type (its effective
 type is that of the last store, as for `malloc`), and gives a pointer to
 its first byte, aligned to `Target.biggestAlignment` (16 on both targets)
@@ -2934,20 +2942,36 @@ dialects) defines `alloca(size)` as `__builtin_alloca (size)` when
 every dialect. Without the macro, as in GCC 14:
 - a call of an undeclared `alloca` is an implicit declaration, an error
   (`decl.implicit-function`) in every dialect;
-- in the GNU dialects, a call `alloca(n)` (or `(alloca)(n)`) where
-  `alloca` names a function with external linkage of type `void
-  *(size_t)`, or `void *()` without a prototype called with one integer
-  argument, is the node `alloca none none` with the spelling `alloca`
-  (`--emit=c` prints it as `__builtin_alloca`); a declaration of another
-  type (`char *alloca(size_t)`, `void *alloca(unsigned)`, a call of `void
-  *alloca()` with a `double`) is `unsupported.builtin` at the call (GCC
-  compiles such calls as its builtin or as calls of an external `alloca`,
-  which glibc does not define, depending on the type), and so is a
-  definition of `alloca` with external linkage (whose calls GCC compiles
-  as the builtin at `-O0` and as calls of the definition at `-O2`). A
-  function `alloca` with internal linkage is an ordinary function, and so
-  is any use of the name other than a call (`&alloca` refers to the
-  external symbol, as in GCC);
+- with `-fpermissive` in the GNU dialects, the implicit declaration of
+  `alloca` has the builtin's type `void *(size_t)`, as in GCC (which
+  warns that it is incompatible with the builtin), so the call and every
+  later call is the node; in the ISO dialects it is `int ()`, an ordinary
+  function;
+- in the GNU dialects, GCC 14 takes a declaration of `alloca` with
+  external linkage as its builtin's when it is prototyped with one
+  integer parameter as wide as `size_t` (of either signedness, an
+  enumerated type too, not `_Bool`) and returns a pointer (`void
+  *(size_t)`, `char *(long)`), or when it is `void *()` without a
+  prototype. A call of such a function, its callee `alloca` through
+  parentheses, `*` and `&` (`(&alloca)(n)`, `(*alloca)(n)`), is the node
+  `alloca none none` with the spelling `alloca` (`--emit=c` prints it as
+  `__builtin_alloca`): the argument is converted to the parameter's type
+  and then to `size_t`, and the node's value to the declared return type
+  (`char *`). Without a prototype the call must have one integer
+  argument, converted to `size_t`; another call (two arguments, a
+  `double`) is `unsupported.builtin` (GCC compiles it as a call of an
+  external `alloca`, which glibc does not define). Any other use of the
+  name (`(0, alloca)(n)`, `fp = alloca`) is `unsupported.builtin`: GCC
+  folds some to the builtin and compiles others as references to an
+  external `alloca`, depending on the optimisation level. So is a
+  definition of `alloca` of such a type with external linkage, whose
+  calls GCC compiles as the builtin at `-O0` and as calls of the
+  definition at `-O2` (a definition without a prototype too). A
+  declaration of any other type (`void *alloca(unsigned)`, `int
+  alloca(int)`), for which GCC warns that it conflicts with the builtin,
+  is an ordinary function, defined or not, its calls ordinary calls, as
+  in GCC at every optimisation level; so is a function `alloca` with
+  internal linkage;
 - in the ISO dialects (`-std=c17`), `alloca` is an ordinary function, and
   its call an ordinary call of the external function `alloca` (which
   glibc does not define, so GCC's program does not link).
