@@ -1537,11 +1537,14 @@ requirement `hardwarefloat`).
   `notRegisterable`). Lowering builds every list in one traversal
   (`TypedSource/Locals.lean`, `collectBody`), each in the order of
   `index`. A test aid checks that typing declares every object it
-  makes, each in its scope, so that none is left out of the AST's lists:
+  makes, each in its scope, so that none is left out of the AST's lists
+  (an object is in no scope's list only when the body no longer has its
+  scope):
   `--emit=locals-check` (`Options.checkLocals`, `TypedSource.checkDecls`;
   a mismatch is `internal.locals`, a frontend bug), which the elaborator
-  suite runs over the corpus and a unit test over each kind of code typing
-  drops. Elaboration does not run it otherwise.
+  suite runs over the corpus (each file with its suite's flags; the files
+  rejected, all in fail/ directories, counted apart) and a unit test over
+  each kind of code typing drops. Elaboration does not run it otherwise.
 - **Typed source tree: static initialisers are lowered** (milestone 18;
   in place, from the commit that adds `StaticObjInit`; the AST is
   unchanged; docs/AST.md, *The typed source tree*). The tree's objects
@@ -1556,7 +1559,11 @@ requirement `hardwarefloat`).
   instead of a `StaticInit`, and a `StaticInit.scalar` has, besides the
   expression as written, the value typing folded it to (`value`, an AST
   expression) and the pointer constant the bytes hold (`pointer`,
-  `TypedSource.PtrConst`, optional in the JSON). A block-scope `static`
+  `TypedSource.PtrConst`, optional in the JSON, and required there for a
+  value that is not an arithmetic constant). Lowering refuses an
+  initialiser that does not fit its object's type (`StaticInit.check`),
+  and the decoder an object of the tree whose `init` is not `null`. A
+  block-scope `static`
   object without an initialiser has the initialiser `zero`. Typing
   still folds each scalar, once, and reports what folding finds.
 - **Initialisation steps are in initialiser-list order** (#166; a change

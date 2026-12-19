@@ -4997,15 +4997,22 @@ which the bytes hold the truth or the bits; `none` for an arithmetic
 constant)), in `TypedSource.StaticObjInit` with where the folding first
 evaluated a floating operation whose result is free (`freeFloat`) and the
 number of elements of a flexible array member it gives (`flexCount`);
-`none` for an object with no initialiser, which has no `init` (a
-block-scope `static` object without one has the initialiser `zero`).
-Typing folds each scalar once (it reports the diagnostics of the
-folding); lowering makes the object's `Ast.GlobalInit` from the tree
-(`TypedSource/StaticData.lean`, `StaticObjInit.lower`): `typed`, with every
-element of each array (`StaticInit.dense`), and `flat`, the bytes, from the
-values and the pointer constants and the program's layout facts
-(`StaticCtx`; with the flexible array member given its `flexCount`
-elements), evaluating nothing. A `constexpr` object's value, which typing
+`none` for an object with no initialiser (a block-scope `static` object
+without one has the initialiser `zero`). The tree's objects themselves
+have no `init` (`Ast.GlobalVar.init` is `none`). Typing folds each scalar
+once (it reports the diagnostics of the folding); lowering makes the
+object's `Ast.GlobalInit` from the tree (`TypedSource/StaticData.lean`,
+`StaticObjInit.lower`): `typed`, with every element of each array
+(`StaticInit.dense`), and `flat`, the bytes, from the values and the
+pointer constants and the program's layout facts (`StaticCtx`; with the
+flexible array member given its `flexCount` elements), evaluating
+nothing. It first checks that the initialiser is one typing builds for
+the object's type (`StaticInit.check`: each part of its type's shape, an
+array's ranges disjoint, in increasing order and within its bounds, a
+structure's initialiser per member, a union's member one of its own, a
+bit-field's value an integer constant, and a pointer constant for every
+scalar whose value is not an arithmetic constant), and refuses any other
+(a `LowerError`), as it does an object of the tree with an `init`. A `constexpr` object's value, which typing
 reads, is `StaticInit.dense` of its initialiser too.
 
 Typedef names are kept as the AST keeps them (`QualType.written`,
@@ -5194,8 +5201,11 @@ which `tests/json/run.sh` checks is up to date):
   `value`, `addr` with `symbol` and `offset`, or `labelAddr` with
   `function` and `label`, as the data items), `string` with `units`,
   `array` with `entries` of `lo`, `hi` and `init`, `struct` with
-  `members`, `union` with `index` and `init`); the tree's objects have no
-  `init`;
+  `members`, `union` with `index` and `init`); a scalar whose `value` is
+  not an `intConst`, `floatConst` or `complexConst` has a `pointer`, or
+  the decoder refuses it; the tree's objects have no initialiser of their
+  own: each object's `init` is `null` (written, not omitted), and the
+  decoder refuses any other;
 - `target` is the target's name (`Target.byName?`), as in the AST's; so
   `encodeChecked` refuses a tree whose target is not a built-in one, or
   differs from the built-in target of its name in some fact

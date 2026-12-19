@@ -955,6 +955,14 @@ def decPtrConst (j : Json) : DecM PtrConst := do
     return .label (← fld fs "function" decStr) (← fld fs "label" decStr)
   | k => within ".kind" (fail s!"unknown pointer constant kind \"{k}\"")
 
+/-- An object of the tree (`Ast.GlobalVar`), whose initialiser is in
+`globalInits` (`sharedGlobalInits`): its `init` is `null`. -/
+def decTreeGlobal (j : Json) : DecM Ast.GlobalVar := do
+  let g ← decGlobal j
+  if g.init.isSome then
+    within ".init" (fail "an object of the typed tree has its initialiser in globalInits; its init is null")
+  return g
+
 /-- A typed static initialiser (`wTStaticInit`). -/
 partial def decTStaticInit (j : Json) : DecM StaticInit := do
   let w := "a typed static initialiser"
@@ -962,8 +970,14 @@ partial def decTStaticInit (j : Json) : DecM StaticInit := do
   | "zero" => let _ ← fields j w #["kind"]; return .zero
   | "scalar" =>
     let fs ← fieldsOpt j w #["kind", "e", "value"] #["pointer"]
-    return .scalar (← fld fs "e" decExpr) (← fld fs "value" Ast.JsonCodec.decExpr)
-      (← fldD fs "pointer" none fun p => some <$> decPtrConst p)
+    let v ← fld fs "value" Ast.JsonCodec.decExpr
+    let p ← fldD fs "pointer" none fun p => some <$> decPtrConst p
+    -- A value that is not an arithmetic constant is an address constant,
+    -- whose bytes are its pointer constant.
+    match v.node, p with
+    | .intConst _, _ | .floatConst _, _ | .complexConst .., _ | _, some _ => pure ()
+    | _, none => fail "a scalar whose value is an address constant has no \"pointer\""
+    return .scalar (← fld fs "e" decExpr) v p
   | "string" => let fs ← fields j w #["kind", "units"]; return .string (← fld fs "units" (decArrayOf decNat))
   | "array" =>
     let fs ← fields j w #["kind", "entries"]
@@ -1062,7 +1076,7 @@ def decode (j : Json) : Except DecError Program := do
       let sourceOnly ← fldD fs "sourceOnly" {} fun j => within ".sourceOnly" do
         let fs ← fields j "the source-only storage"
           #["composites", "enums", "strings", "globals", "globalInits", "functions", "locals"]
-        let globals ← fld fs "globals" (decArrayOf decGlobal)
+        let globals ← fld fs "globals" (decArrayOf decTreeGlobal)
         let globalInits ← fld fs "globalInits" (decArrayOf decOptTStaticInit)
         if globalInits.size != globals.size then
           within ".globalInits" (fail s!"{globalInits.size} initialisers for {globals.size} objects")
@@ -1086,8 +1100,8 @@ def decode (j : Json) : Except DecError Program := do
           if !inRange id enums.size sourceOnly.enums.size then
             within s!".types[{i}].id" (fail s!"enum index {id} is out of range")
         | _ => pure ()
-      let globals ← fld fs "globals" (decArrayOf decGlobal)
-      let sharedGlobals ← fldD fs "sharedGlobals" #[] (decArrayOf decGlobal)
+      let globals ← fld fs "globals" (decArrayOf decTreeGlobal)
+      let sharedGlobals ← fldD fs "sharedGlobals" #[] (decArrayOf decTreeGlobal)
       -- One initialiser (or `null`) per object, or none at all when no
       -- object has one.
       let inits (k : String) (n : Nat) : DecM (Array (Option StaticObjInit)) := do

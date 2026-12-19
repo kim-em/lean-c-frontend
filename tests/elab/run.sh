@@ -28,11 +28,22 @@
 #            `/* gcc: REGEX */` (not compared for C23 with GCC before 13;
 #            with gcc-c, when compiling it, for warnings GCC gives only then).
 #  Every C file of the corpus (tests/**/*.c but tests/realcode), with
-#            the dialect its first line names (-std=), tests/ldbl64 with
-#            -mlong-double-64 and tests/aarch64 for aarch64-linux:
-#            --emit=locals-check reports no internal.locals (each typed
-#            function body declares every automatic object typing made, so
-#            lowering lists them all: TypedSource.checkDecls).
+#            the flags its suite gives it (the dialect its first line names,
+#            `-std=` or `/* dialects: STD ... */`; -fpermissive if that
+#            line has it, or in tests/permissive; -mlong-double-64 in
+#            tests/ldbl64; --elementwise-builtins in tests/elementwise;
+#            aarch64-linux, with the cross compiler $AARCH64_CC, default
+#            aarch64-linux-gnu-gcc, in tests/aarch64, tests/asm/aarch64-linux
+#            and tests/ldbl128, which are skipped, and counted, without
+#            one): --emit=locals-check reports no internal.locals (each
+#            typed function body declares every automatic object typing
+#            made, so lowering lists them all: TypedSource.checkDecls). A
+#            file that is rejected (exit 1) is counted apart, and must be
+#            in a fail/ directory: every other is checked. Excluded, with
+#            the reason for each: tests/parse/ok/c23.c (not a valid
+#            translation unit, as tests/layout/run.sh says),
+#            tests/elementwise/progs/lean_h.c (needs Lean's headers) and
+#            tests/embed/fixture (needs its include paths).
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -156,23 +167,43 @@ for f in "$DIR"/warn/*.c; do
   fi
   pass=$((pass+1))
 done
-# The declarations of the automatic objects, over the corpus.
+# The declarations of the automatic objects, over the corpus. Each file
+# prints one line: `checked`, `rejected`, `skipped` or a failure.
+AARCH64_CC="${AARCH64_CC:-aarch64-linux-gnu-gcc}"
+cross=""; command -v "$AARCH64_CC" > /dev/null 2>&1 && cross=$AARCH64_CC
 locals_check() {
-  local f=$1 std flags=()
-  std=$(head -1 "$f" | grep -o -- '-std=[a-z0-9]*' | head -1)
-  case $f in */ldbl64/*) flags+=(-mlong-double-64) ;; esac
-  case $f in */aarch64/*) flags+=(--target=aarch64-linux) ;; esac
+  local f=$1 first std flags=() code out
+  first=$(head -1 "$f")
+  std=$(echo "$first" | grep -o -- '-std=[a-z0-9]*' | head -1)
+  [ -z "$std" ] && std=$(sed -n 's|^/\* dialects: \([a-z0-9]*\).*\*/$|-std=\1|p' "$f" | head -1)
+  case $first in *-fpermissive*) flags+=(-fpermissive) ;; esac
   case $f in */permissive/*) flags+=(-fpermissive) ;; esac
-  if out=$(cd "$(dirname "$f")" && timeout 120 "$BIN" ${std:+"$std"} "${flags[@]}" -w --emit=locals-check \
-        "$(basename "$f")" 2>&1); [ $? -gt 1 ] || echo "$out" | grep -qF '[internal.locals]'; then
+  case $f in */ldbl64/*) flags+=(-mlong-double-64) ;; esac
+  case $f in */elementwise/*) flags+=(--elementwise-builtins) ;; esac
+  case $f in */tests/aarch64/*|*/tests/asm/aarch64-linux/*|*/tests/ldbl128/*)
+    if [ -z "$cross" ]; then echo skipped; return; fi
+    flags+=(--target=aarch64-linux --cc="$cross") ;;
+  esac
+  out=$(cd "$(dirname "$f")" && timeout 120 "$BIN" ${std:+"$std"} "${flags[@]}" -w --emit=locals-check \
+        "$(basename "$f")" 2>&1); code=$?
+  if echo "$out" | grep -qF '[internal.locals]'; then
     echo "FAIL locals check ${f#"$ROOT"/}:"; echo "$out" | grep -F '[internal.locals]' | head -3
+  elif [ $code = 0 ]; then echo checked
+  elif [ $code = 1 ] && case $f in */fail/*) true ;; *) false ;; esac; then echo rejected
+  elif [ $code = 1 ]; then
+    echo "FAIL locals check ${f#"$ROOT"/}: rejected outside a fail/ directory:"; echo "$out" | grep -F 'error' | head -3
+  else
+    echo "FAIL locals check ${f#"$ROOT"/}: exit $code:"; echo "$out" | tail -3
   fi
 }
-export -f locals_check; export BIN ROOT
-lout=$(find "$ROOT/tests" -name '*.c' -not -path '*/realcode/*' | sort |
+export -f locals_check; export BIN ROOT cross
+lout=$(find "$ROOT/tests" -name '*.c' -not -path '*/realcode/*' -not -path "$ROOT/tests/embed/fixture/*" \
+         -not -path "$ROOT/tests/parse/ok/c23.c" -not -path "$ROOT/tests/elementwise/progs/lean_h.c" | sort |
   xargs -P "${CFRONTEND_JOBS:-8}" -I{} bash -c 'locals_check "$1"' _ {})
-nl=$(find "$ROOT/tests" -name '*.c' -not -path '*/realcode/*' | wc -l)
-if [ -n "$lout" ]; then echo "$lout"; fail=1; else echo "locals check: $nl corpus files"; fi
+lfail=$(echo "$lout" | grep -v '^checked$\|^rejected$\|^skipped$')
+lcount() { echo "$lout" | grep -c "^$1\$"; }
+if [ -n "$lfail" ]; then echo "$lfail"; fail=1; fi
+echo "locals check: $(lcount checked) corpus files checked, $(lcount rejected) rejected (in fail/ directories)$( [ "$(lcount skipped)" -gt 0 ] && echo ", $(lcount skipped) for aarch64-linux skipped (no $AARCH64_CC)")"
 rm -f "$DIR/.gccerr" "$DIR/.diff"
 echo "$pass elaborator tests passed$( [ $skipped -gt 0 ] && echo " (GCC $gccmajor: $skipped C23 ok tests skipped)")$( [ $gccsk -gt 0 ] && echo " ($gccsk not compared with GCC $gccmajor)")"
 exit $fail

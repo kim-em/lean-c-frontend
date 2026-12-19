@@ -14,8 +14,8 @@ objects (`atomicCompound`), the atomic operations typing resolved, which
 lowering expands (`atomic`, in `builtinCall`, `atomicCompound` and
 `atomicOp`), block-scope typedef declarations (`typedef`), the
 optional `globalInits` and `sharedGlobalInits` (typed static initialisers),
-the optional `earlyAtomics`, the optional `sourceOnly` storage and the
-optional `typeofOperands`, of the program and of a function body, that are
+with every object's `init` `null`, the optional `earlyAtomics`, the
+optional `sourceOnly` storage and the optional `typeofOperands`, of the program and of a function body, that are
 not evaluated).
 
 Usage: typed_schema.py AST_SCHEMA OUT     write the derived schema
@@ -91,11 +91,18 @@ def derive(ast):
                         "increasing order."),
         "oneOf": [
             obj("zero"),
+            # A scalar whose value is an arithmetic constant, which its
+            # bytes hold, or any other with the pointer constant they hold.
+            {"type": "object",
+             "properties": {"kind": {"const": "scalar"}, "e": {"$ref": "#/$defs/expr"},
+                            "value": {"$ref": "#/$defs/astExpr", "properties": {
+                                "kind": {"enum": ["intConst", "floatConst", "complexConst"]}}}},
+             "required": ["kind", "e", "value"], "additionalProperties": False},
             {"type": "object",
              "properties": {"kind": {"const": "scalar"}, "e": {"$ref": "#/$defs/expr"},
                             "value": {"$ref": "#/$defs/astExpr"},
                             "pointer": {"$ref": "#/$defs/ptrConst"}},
-             "required": ["kind", "e", "value"], "additionalProperties": False},
+             "required": ["kind", "e", "value", "pointer"], "additionalProperties": False},
             copy.deepcopy(alt_of["string"]),
             obj("array", entries={"type": "array", "items": {
                 "type": "object",
@@ -117,6 +124,11 @@ def derive(ast):
         "properties": {"init": tsi, "freeFloat": copy.deepcopy(ginit["freeFloat"]),
                        "flexCount": copy.deepcopy(ginit["flexCount"])},
         "required": ["init"], "additionalProperties": False}
+    # The tree's objects have their initialisers in globalInits
+    # (sharedGlobalInits): their init is null.
+    defs["global"]["properties"]["init"] = {
+        "description": "Always null: the object's initialiser is its entry of globalInits (sharedGlobalInits).",
+        "type": "null"}
     defs["span"] = {
         "description": "The first and last token of the construct, as indices into the translation unit's tokens.",
         "type": "array", "prefixItems": [{"$ref": "#/$defs/nat"}, {"$ref": "#/$defs/nat"}],

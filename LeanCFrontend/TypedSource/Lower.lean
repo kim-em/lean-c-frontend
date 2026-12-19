@@ -28,21 +28,34 @@ structure LowerError where
   deriving Repr, Inhabited, BEq
 
 /-- The elaborated AST of a typed translation unit. -/
-def lower (t : Program) : Except LowerError Ast.Program :=
+def lower (t : Program) : Except LowerError Ast.Program := do
   let C : LowerCtx := { composites := t.composites, target := t.target }
   -- The static initialisers (`StaticObjInit.lower`).
   let S : StaticCtx := { target := t.target, composites := t.composites, enums := t.enums }
-  let inits (gs : Array Ast.GlobalVar) (is : Array (Option StaticObjInit)) : Array Ast.GlobalVar :=
-    gs.mapIdx fun i g => { g with init := (is[i]?.getD none).map (·.lower S g.type) }
+  -- The tree's objects have no `init`: their initialisers are
+  -- `globalInits` (`sharedGlobalInits`).
+  let inits (gs : Array Ast.GlobalVar) (is : Array (Option StaticObjInit)) :
+      Except LowerError (Array Ast.GlobalVar) :=
+    gs.mapIdxM fun i g => do
+      if g.init.isSome then
+        throw { msg := s!"the object '{g.name}' of the tree has an initialiser", loc := some g.loc }
+      match is[i]?.getD none with
+      | none => pure g
+      | some oi =>
+        match oi.lower S g.type with
+        | .ok gi => pure { g with init := some gi }
+        | .error why => throw { msg := s!"the initialiser of '{g.name}': {why}", loc := some g.loc }
+  let globals ← inits t.globals t.globalInits
+  let sharedGlobals ← inits t.sharedGlobals t.sharedGlobalInits
   let p : Ast.Program :=
     { target := t.target.name, composites := t.composites, enums := t.enums,
-      globals := inits t.globals t.globalInits, functions := t.functions.map (·.toAst C),
+      globals, functions := t.functions.map (·.toAst C),
       strings := t.strings, typedefs := t.typedefs, fileAsms := t.fileAsms, builtins := t.builtins,
-      pragmas := t.pragmas, sharedGlobals := inits t.sharedGlobals t.sharedGlobalInits,
+      pragmas := t.pragmas, sharedGlobals,
       sharedFunctions := t.sharedFunctions.map (·.toAst C) }
   -- The atomic types formed while their bases were incomplete get their
   -- layouts (`Link.fixAtomics`).
-  .ok (if t.earlyAtomics then Link.fixAtomics p else p)
+  return if t.earlyAtomics then Link.fixAtomics p else p
 
 /-- The internal diagnostic of a lowering failure. -/
 def LowerError.toDiagnostic (e : LowerError) : Diagnostic :=

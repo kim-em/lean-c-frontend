@@ -334,20 +334,105 @@ def StaticInit.flatten (s : StaticCtx) (t : QualType) (size : Nat) (si : StaticI
   if pos < size then out := pushZeros out (size - pos)
   return out
 
+/-- Whether `flattenInto` stores the bytes of a scalar with the value `v`
+of type `t` from the value itself: an integer constant, or a floating or
+complex constant of `t`'s format. Any other value is an address constant
+(or a pointer converted to an integer or `_Bool`), whose bytes are its
+pointer constant. -/
+def storesValue (v : Ast.Expr) (t : CType) : Bool :=
+  match v.node, t.nonAtomic with
+  | .intConst _, _ => true
+  | .floatConst _, .float _ => true
+  | .complexConst (.binary32 _) (.binary32 _), .complex _
+  | .complexConst (.binary64 _) (.binary64 _), .complex _ => true
+  | _, _ => false
+
+/-- Why `si` is not an initialiser of an object of type `t`, which typing
+builds, if it is not (`StaticObjInit.lower`): the shape of each part is
+that of its type, an array's ranges are disjoint, in increasing order and
+within its bounds, a structure has an initialiser per member and a union
+names one of its members, and a scalar whose bytes are a pointer constant
+has one. `dense` and `flatten` read such an initialiser alone: on any
+other, they would disagree, or write outside the object. -/
+partial def StaticInit.check (s : StaticCtx) (t : QualType) : StaticInit → Except String Unit
+  | .zero => pure ()
+  | .scalar _ v p => scalar t.ty v p
+  | .string _ =>
+    match arrayElem t with
+    | some _ => pure ()
+    | none => throw "a string initialises an object that is not an array"
+  | .array entries =>
+    match arrayElem t with
+    | some (et, n) => do
+      let mut next := 0
+      for (lo, hi, sub) in entries do
+        unless next ≤ lo && lo ≤ hi && hi < n do
+          throw s!"the range {lo}..{hi} of an array of {n} elements is out of bounds or out of order"
+        next := hi + 1
+        sub.check s et
+    | none => throw "an array initialiser initialises an object that is not an array"
+  | .struct members =>
+    match composite? t with
+    | some C =>
+      if C.isUnion then throw "a structure initialiser initialises a union"
+      else if members.size != C.members.size then
+        throw s!"a structure initialiser has {members.size} members, not {C.members.size}"
+      else
+        members.size.forM fun i h => do
+          let m := C.members[i]!
+          member m members[i]
+    | none => throw "a structure initialiser initialises an object that is not a structure"
+  | .union idx v =>
+    match composite? t with
+    | some C =>
+      if !C.isUnion then throw "a union initialiser initialises a structure"
+      else match C.members[idx]? with
+        | some m => member m v
+        | none => throw s!"a union initialiser names member {idx} of {C.members.size}"
+    | none => throw "a union initialiser initialises an object that is not a union"
+where
+  /-- The initialiser of the member `m`: of a bit-field, a value
+  `bitFieldValue` reads. -/
+  member (m : Ast.Member) : StaticInit → Except String Unit
+    | .zero => pure ()
+    | si@(.scalar _ v p) =>
+      match m.bitField with
+      | some _ =>
+        match bitFieldValue v p with
+        | some _ => pure ()
+        | none => throw s!"the bit-field '{m.name.getD ""}' has a value that is not an integer constant"
+      | none => si.check s m.type
+    | si =>
+      match m.bitField with
+      | some _ => throw s!"the bit-field '{m.name.getD ""}' has an aggregate initialiser"
+      | none => si.check s m.type
+  composite? (t : QualType) : Option Composite :=
+    match t.ty.nonAtomic with
+    | .composite c => s.composites[c]?
+    | _ => none
+  scalar (t : CType) (v : Ast.Expr) (p : Option PtrConst) : Except String Unit :=
+    match t.nonAtomic with
+    | .array .. | .composite _ => throw "a scalar initialises an aggregate"
+    | _ =>
+      if storesValue v t || p.isSome then pure ()
+      else throw "a scalar whose value is an address constant has no pointer constant"
+
 /-- The `Ast.GlobalInit` of an object of type `t` with the initialiser
 `oi`: as the initialiser lays it out, with a flexible array member of
 `oi.flexCount` elements, whose extent is `sizeof` the structure plus
-theirs (`Ast.GlobalInit.flexCount`). -/
-def StaticObjInit.lower (s : StaticCtx) (t : QualType) (oi : StaticObjInit) : Ast.GlobalInit :=
+theirs (`Ast.GlobalInit.flexCount`). An error says why `oi` is not an
+initialiser typing builds (`StaticInit.check`). -/
+def StaticObjInit.lower (s : StaticCtx) (t : QualType) (oi : StaticObjInit) : Except String Ast.GlobalInit := do
   let size := ((s.layout t.ty).map (·.size)).getD 0
   let n := oi.flexCount
-  let (s, size) := if n == 0 then (s, size) else
+  let (s, size) ← if n == 0 then pure (s, size) else
     match flexibleMember? s.composites t with
     | some (_, _, e) =>
-      ({ s with composites := withFlexCount s.composites t n },
+      pure ({ s with composites := withFlexCount s.composites t n },
         size + n * ((s.layout e.ty).map (·.size)).getD 0)
-    | none => (s, size)
-  { typed := oi.init.dense s t, flat := oi.init.flatten s t size, freeFloat := oi.freeFloat,
-    flexCount := n }
+    | none => throw "an object with no flexible array member has a flexible array member's count"
+  oi.init.check s t
+  return { typed := oi.init.dense s t, flat := oi.init.flatten s t size,
+           freeFloat := oi.freeFloat, flexCount := n }
 
 end LeanCFrontend.TypedSource

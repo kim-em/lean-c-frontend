@@ -1030,6 +1030,101 @@ def localsChecked : TestCase :=
         | st => st
       if (TypedSource.checkDecls ls owners (strip fb.body)).isNone then
         return some "the check misses an undeclared object"
+      -- With `x` left out of its block's list, whose block the body has,
+      -- the check fails too.
+      let unlist : TypedSource.Stmt → TypedSource.Stmt
+        | .block s ss => .block s (ss.map fun st => match st with
+          | .declare d => if d.name == "x" then .declare { d with inBlock := false } else st
+          | st => st)
+        | st => st
+      if (TypedSource.checkDecls ls owners (unlist fb.body)).isNone then
+        return some "the check misses an object left out of a surviving scope's list"
+      return none }
+
+/-- The typed source tree of `src`, with `change` made to it, encoded and
+decoded (crafted typed JSON): the decoded tree, or why it is refused. -/
+def crafted (src : String) (change : TypedSource.Program → TypedSource.Program) :
+    Except String (TypedSource.Program × Except String TypedSource.Program) := do
+  let t ← match typeSource env src with
+    | .error ds => .error s!"diagnostics: {ds.toList.map (·.render)}"
+    | .ok t => pure t
+  let p := change t.program
+  return (p, match TypedSource.JsonCodec.decodeString (TypedSource.JsonCodec.encodeString p) with
+    | .ok q => .ok q
+    | .error e => .error e.msg)
+
+/-- `f` on the initialiser of the first object of the tree that has one. -/
+def changeFirstInit (f : TypedSource.StaticInit → TypedSource.StaticInit) (p : TypedSource.Program) :
+    TypedSource.Program :=
+  match p.globalInits.findIdx? (·.isSome) with
+  | some i => { p with globalInits := p.globalInits.modify i (·.map fun oi => { oi with init := f oi.init }) }
+  | none => p
+
+/-- An array initialiser's range outside the array (`int a[2]` with an
+element 2) decodes (the decoder has no types), and lowering refuses it,
+not writing past the object. -/
+def staticRangeBounds : TestCase :=
+  { name := "lowering refuses a static initialiser's range outside its array",
+    run := pure <| Id.run do
+      let widen : TypedSource.StaticInit → TypedSource.StaticInit
+        | .array es => .array (es.map fun (lo, _, x) => (lo, 2, x))
+        | si => si
+      let reorder : TypedSource.StaticInit → TypedSource.StaticInit
+        | .array es => .array es.reverse
+        | si => si
+      for (what, f) in [("an element past the end", widen), ("ranges out of order", reorder)] do
+        match crafted "int a[2] = { 1, 2 };\n" (changeFirstInit f) with
+        | .error e => return some e
+        | .ok (_, .error e) => return some s!"{what}: the decoder refuses it ({e})"
+        | .ok (_, .ok q) =>
+          match TypedSource.lower q with
+          | .ok _ => return some s!"{what}: lowered"
+          | .error e =>
+            unless e.msg.startsWith "the initialiser of 'a'" do return some s!"{what}: {e.msg}"
+      -- The tree typing made lowers.
+      match crafted "int a[2] = { 1, 2 };\n" id with
+      | .ok (_, .ok q) => if (TypedSource.lower q).toOption.isNone then return some "the typed tree fails to lower"
+      | _ => return some "the typed tree does not round-trip"
+      return none }
+
+/-- An object of the tree with an `init` (as the AST has) is refused by the
+decoder, and by lowering, which would otherwise replace it. -/
+def treeGlobalInitNull : TestCase :=
+  { name := "an object of the typed tree with an init is refused",
+    run := pure <| Id.run do
+      let src := "int g = 7;\n"
+      let t ← match typeSource env src with
+        | .error ds => return some s!"diagnostics: {ds.toList.map (·.render)}"
+        | .ok t => pure t
+      let some gi := (TypedSource.lower t.program).toOption.bind (·.globals[0]?.bind (·.init))
+        | return some "g has no lowered initialiser"
+      let move (p : TypedSource.Program) : TypedSource.Program :=
+        { p with globals := p.globals.modify 0 ({ · with init := some gi }), globalInits := #[] }
+      match crafted src move with
+      | .error e => return some e
+      | .ok (_, .ok _) => return some "the decoder accepts an object with an init"
+      | .ok (p, .error e) =>
+        unless (e.splitOn "init is null").length > 1 do return some s!"refused for another reason: {e}"
+        if (TypedSource.lower p).toOption.isSome then return some "lowering drops the object's init"
+      return none }
+
+/-- A scalar whose value is an address constant with no pointer constant is
+refused by the decoder, and by lowering, which would otherwise store zeros. -/
+def staticPointerRequired : TestCase :=
+  { name := "a static address constant without its pointer constant is refused",
+    run := pure <| Id.run do
+      let drop : TypedSource.StaticInit → TypedSource.StaticInit
+        | .scalar e v _ => .scalar e v none
+        | si => si
+      match crafted "int x;\nint *p = &x;\n" (changeFirstInit drop) with
+      | .error e => return some e
+      | .ok (_, .ok _) => return some "the decoder accepts it"
+      | .ok (p, .error e) =>
+        unless (e.splitOn "no \"pointer\"").length > 1 do return some s!"refused for another reason: {e}"
+        match TypedSource.lower p with
+        | .ok _ => return some "lowered"
+        | .error e =>
+          unless (e.msg.splitOn "no pointer constant").length > 1 do return some s!"lowering: {e.msg}"
       return none }
 
 /-- `elaborateFile` is typing then lowering, and its theorem holds. -/
@@ -1041,6 +1136,6 @@ def suites : List (String × List TestCase) :=
       lowers, noLoweringDiagnostics, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
       traversals, atomicSourceOperands, rmwOrderTmp, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicAccesses, atomicBuiltins,
       sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce, declarations, sharedDeclarations, droppedScopes,
-      localsChecked])]
+      localsChecked, staticRangeBounds, treeGlobalInitNull, staticPointerRequired])]
 
 end LeanCFrontendTests.TypedSourceTests
