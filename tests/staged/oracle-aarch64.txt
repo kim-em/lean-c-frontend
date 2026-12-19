@@ -26,6 +26,7 @@
 # nested-tag-stopgap 1cf9f101: the nested-tag-body and array-self-init profile tests (each output is main 03cfdea2's)
 # nested-tag-stopgap 68f97fa9: two profile tests changed; each output is main e12b0f56's
 # nested-tag-stopgap 68f97fa9: the new stopgap tests of the Codex review (outputs main e12b0f56's)
+# new file of #342 (volatile compound literals), recorded with the branch binary at 26a9fe0
 tests/asm/aarch64-linux/basics.c e507ce2cf65cd2a5d8545bd6670432d61a1955fdadc4abef1c03489519cd694a host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -1089,6 +1090,7 @@ tests/emitc/progs/vla_review.c 9c3739fdfad5cd5b485e5a13f1cad11d1de873ab4ffaa2940
 tests/emitc/progs/vla_rmw_bounds.c 74c90980b1d6493303698dca806d5656ad49ed86c55363e37bb395dd2a4b5d36 host
 tests/emitc/progs/vla_static_params.c 54219d842c7fbc55c99d8771ff163c8e1b30265ad077bca5d5e5c2a5154929ee host
 tests/emitc/progs/vla_volatile_typedef.c a24b75297c1b60cab44f0bc5e7b806d725f9df16d353620a7927dc0a5a7afa33 host
+tests/emitc/progs/volatile_compound_init.c a9837cabb8e096de77605e4f8a3a17d061b93d05ef29e67144865b128e32b6a9 host
 tests/emitc/progs/wide_strings.c a0ce7546fc36f05e7294173b9705acb0048355b282e5bea8548d9211801bb41e host
 tests/emitc/progs/zero_init.c 7952a2f81edb114e2e661ba07dd023f31baf8275159959be38c5122be2b5e663 host
 tests/floatlit/oracle.c af63d163f4fe2ef3edbb943a208480c6e425af8117b028d4ad0415240ea8a52e host
