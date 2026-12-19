@@ -858,6 +858,31 @@ requirement `hardwarefloat`).
   has these members in its JSON; nothing else changes, and no diagnostic.
   No `WellTyped` or checker change (ranges are unconstrained);
   `Check.Member.same` compares it.
+- **Typed source tree: initialisers as written** (milestone 18; in place
+  in typed source tree version 1, from the commit that makes it;
+  docs/AST.md, *The typed source tree*, *Lowering*). The AST and its JSON
+  are unchanged. An initialiser of the tree, automatic (`compoundLit`,
+  `initObject`) and static (`StaticObjInit.init`, now a
+  `TypedSource.Init`) alike, is kept as written: a braced list is
+  `Init.list`, its items in order, each with its designators as written
+  (`member`, and `index` and `range` with their typed index expressions
+  and values), the subobject typing resolved it to (`path`), its
+  initialiser and whether later items override all of it
+  (`overridden`); the items later ones override are kept. A static
+  scalar is `Init.scalar` (the expression, the folded value and the
+  pointer constant), unless overridden. Lowering resolves each
+  initialiser (`TypedSource/Resolve.lean`), lowering no expression a
+  later item overrides; typing still resolves it too and reports every
+  diagnostic. Gone: the kinds `array`, `struct` and `union` of `Init`,
+  and the `StaticInit` of `StaticObjInit` (`StaticInit` is now lowering's
+  resolved form only, which `constexpr` folding also uses). In
+  `--emit=typed-json`: the initialiser kinds `scalar` (`e`, `value`,
+  `pointer` when present, `key`) and `list` (`items`, each with
+  `designators`, `path`, `init`, and `overridden` only when true), and a
+  `globalInits` entry's `init` is an initialiser object; the kinds
+  `array`, `struct`, `union` and `zero` are gone. A block-scope `static`
+  object without an initialiser has the initialiser `none` (it was
+  `zero`).
 - **Lowering ends `main` with `return 0`** (milestone 18; in place in
   typed source tree version 1, from the commit that makes it; docs/AST.md,
   *The typed source tree*, *Lowering*). The typed source tree no longer
@@ -1655,9 +1680,11 @@ requirement `hardwarefloat`).
   (`elaborateFile_eq`, `finishFile_lower`). `tests/staged/run.sh` checks
   the AST JSON, diagnostics and exit status on the corpus against hashes
   recorded from main before the split (tests/staged/oracle.txt).
-  Moved to lowering since: automatic initialisers, designated ones
-  included, are kept as written (`TypedSource.Init`, in `compoundLit` and
-  the statement `initObject`), and lowering makes their steps; variably
+  Moved to lowering since: initialisers, automatic and static, are kept
+  as written (`TypedSource.Init`, in `compoundLit`, the statement
+  `initObject` and `globalInits`: designators, braces and overridden
+  items included), and lowering resolves them and makes their steps and
+  static data; variably
   modified declarators are kept as written (a variable length array
   object as the statement `vlaObject`, whose size lowering computes, and
   the bounds of a type name with its expression, `vmTypeName`, which

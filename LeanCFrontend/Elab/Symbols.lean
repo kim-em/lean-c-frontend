@@ -132,6 +132,12 @@ def libFn (f : Renaming) (l : TypedSource.LibFn) : TypedSource.LibFn :=
   | .global s n => { l with fn := .global (f.sym s) n }
   | _ => l
 
+/-- The symbol of a pointer constant renamed (`Symbols.dataItem`). -/
+def ptrConst (f : Renaming) : TypedSource.PtrConst → TypedSource.PtrConst
+  | .addr s o => .addr (f.sym s) o
+  | .label fn l => .label (f.sym fn) l
+  | x => x
+
 mutual
 partial def expr (f : Renaming) : TypedSource.Expr → TypedSource.Expr
   | .mk n@(.var (.global s none)) ty cat loc sp =>
@@ -211,14 +217,8 @@ partial def step (f : Renaming) : TypedSource.InitStep → TypedSource.InitStep
   | .store p v => .store p (expr f v)
   | s => s
 
-partial def initT (f : Renaming) : TypedSource.Init → TypedSource.Init
-  | .expr e k => .expr (expr f e) k
-  | .rangeValue t e k => .rangeValue t (expr f e) k
-  | .steps ss => .steps (ss.map (step f))
-  | .array es => .array (es.map fun | .mk lo hi x => .mk lo hi (initT f x))
-  | .struct ms => .struct (ms.map (initT f))
-  | .union i x => .union i (initT f x)
-  | i => i
+partial def initT (f : Renaming) (i : TypedSource.Init) : TypedSource.Init :=
+  i.map (expr f) (step f) (v := fun x p => (Symbols.expr f x, p.map (ptrConst f)))
 
 partial def stmt (f : Renaming) : TypedSource.Stmt → TypedSource.Stmt
   | .expr e => .expr (expr f e)
@@ -243,22 +243,6 @@ partial def stmt (f : Renaming) : TypedSource.Stmt → TypedSource.Stmt
   | .asm a outs ins => .asm a (outs.map (expr f)) (ins.map (expr f))
   | s => s
 end
-
-/-- The symbol of a pointer constant renamed (`Symbols.dataItem`). -/
-def ptrConst (f : Renaming) : TypedSource.PtrConst → TypedSource.PtrConst
-  | .addr s o => .addr (f.sym s) o
-  | .label fn l => .label (f.sym fn) l
-  | x => x
-
-/-- `Symbols.staticInit`, on a typed initialiser: the expression as
-written, its value, and the pointer constant stored, as `Symbols.dataItem`
-renames the object's bytes. -/
-partial def staticInit (f : Renaming) : TypedSource.StaticInit → TypedSource.StaticInit
-  | .scalar e v p => .scalar (expr f e) (Symbols.expr f v) (p.map (ptrConst f))
-  | .array es => .array (es.map fun (lo, hi, x) => (lo, hi, staticInit f x))
-  | .struct ms => .struct (ms.map (staticInit f))
-  | .union i x => .union i (staticInit f x)
-  | x => x
 
 end Typed
 
@@ -528,7 +512,7 @@ def resolveSymbols : ElabM Unit := do
   let mut sharedFunctions := #[]
   -- The typed initialisers follow their objects.
   let typedInits := inits0.fold (init := ({} : Std.HashMap Nat TypedSource.StaticObjInit))
-    fun m i oi => m.insert i { oi with init := Symbols.Typed.staticInit f oi.init }
+    fun m i oi => m.insert i { oi with init := Symbols.Typed.initT f oi.init }
   let mut sharedTypedInits : Std.HashMap Nat TypedSource.StaticObjInit := {}
   let mut keptTypedInits := typedInits
   if !dropG.isEmpty then

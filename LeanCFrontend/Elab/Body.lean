@@ -439,8 +439,8 @@ partial def initArrayLength (elem : QualType) (init : Initializer) : ElabM (Opti
   let ok := (← get).errors == s0.errors
   modify s0.withDigestsOf
   match r with
-  | some (.arr es) => return if ok then some ((es.back?.map (·.2.1 + 1)).getD 0) else none
-  | some .none | some (.empty _) => return if ok then some 0 else none
+  | some (.arr es, _) => return if ok then some ((es.back?.map (·.2.1 + 1)).getD 0) else none
+  | some (.none, _) | some (.empty _, _) => return if ok then some 0 else none
   | _ => return none
 
 /-- An assignment `__vla_bound_N = e` to a `size_t` object of that name (in
@@ -2686,8 +2686,8 @@ partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array Init
     let name ← freshName "__compound_literal"
     modifyFn fun c => { c with usedNames := c.usedNames.insert name }
     let d ← addLocal { name, type := t, align := lay.align, loc := pos }
-    let tree ← elabInitializer t init
-    let lit := mkE (.compoundLit name (← autoInit pos t tree) (some d)) t .lvalue pos
+    let (tree, w, m) ← elabInitializerW t init
+    let lit := mkE (.compoundLit name (← autoInit pos t tree w m) (some d)) t .lvalue pos
     if pre.isEmpty then return lit
     -- An lvalue: the bounds are set by a statement expression before it,
     -- `*(({ pre }), &lit)`.
@@ -2868,42 +2868,55 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) : ElabM (Option Ini
   if same then set (s0.withErrorsOf s1)
   return if same then some (.list l items) else none
 
-/-- Elaborate the initialiser of an object of type `t` (C11 6.7.9). -/
+/-- Elaborate the initialiser of an object of type `t` (C11 6.7.9):
+resolved (`ITree`), and as written (`TypedSource.Init`), its items not yet
+marked `overridden` (`markWritten`). -/
 partial def elabInitializer (t : QualType) (init : Initializer) (pre : Option AExpr := none) :
-    ElabM ITree := do
+    ElabM (ITree × TypedSource.Init) := do
   -- An `__auto_type` initialiser, elaborated already (`autoTypeOf`).
   if let some v := pre then
     if (aggKind (← get) t).isSome && !compatibleType (← get) v.ty.ty t.ty.nonAtomic then
       fail v.loc "init.type" s!"incompatible types when initializing type '{← showType t}' using type '{← showType v.ty}'"
-    return .expr (← convertAssign v t.unqual "initialization") v (← nextInitKey)
+    let c ← convertAssign v t.unqual "initialization"
+    let k ← nextInitKey
+    return (.expr c v k, .expr c k)
   if let .expr e := init then
     if let some i ← compoundAsList? t e then return ← elabInitializer t i
   if let .array _ .incomplete := t.ty then flexibleInitError (initPos init)
   match init with
   | .expr e =>
-    if let some units ← stringInitFor? t e then return .string units (← nextInitKey)
+    if let some units ← stringInitFor? t e then
+      let k ← nextInitKey
+      return (.string units k, .string units k)
     match aggKind (← get) t with
     | some (.array ..) => fail (exprPos e) "init.array" "array initialized from a non-string expression"
     | some _ =>
       let v ← withoutInitFlex (elabRValue e)
       if compatibleType (← get) v.ty.ty t.ty.nonAtomic then
-        return .expr (← convertAssign v t.unqual "initialization") v (← nextInitKey)
+        let c ← convertAssign v t.unqual "initialization"
+        let k ← nextInitKey
+        return (.expr c v k, .expr c k)
       fail v.loc "init.type" s!"incompatible types when initializing type '{← showType t}' using type '{← showType v.ty}'"
     | none =>
       if !(← isComplete t.ty) then fail (exprPos e) "init.incomplete" "variable has an incomplete type"
       let v ← withoutInitFlex (elabRValue e)
-      return .expr (← convertAssign v t.unqual "initialization") v (← nextInitKey)
+      let c ← convertAssign v t.unqual "initialization"
+      let k ← nextInitKey
+      return (.expr c v k, .expr c k)
   | .list l items =>
     if items.isEmpty then
       -- (GCC's `-pedantic` accepts them under `__extension__` and in system
       -- headers too.)
       if !(← isC23) && !(← gnuOk l.pos) then
         error l.pos "init.empty" "empty initializer braces are a C23 feature"
-      return .empty (← nextInitKey)
+      let k ← nextInitKey
+      return (.empty k, .empty k)
     -- A character array from a string literal in braces (6.7.9p14).
     if h : items.size = 1 then
       if let .mk #[] (.expr e) := items[0] then
-        if let some units ← stringInitFor? t e then return .string units (← nextInitKey)
+        if let some units ← stringInitFor? t e then
+          let k ← nextInitKey
+          return (.string units k, .list #[.mk #[] #[] (.string units k) false])
     match aggKind (← get) t with
     | some _ => initList t items
     | none =>
@@ -2911,7 +2924,16 @@ partial def elabInitializer (t : QualType) (init : Initializer) (pre : Option AE
       let .mk ds i := items[0]!
       if !ds.isEmpty then fail l.pos "init.designator" "designator in a scalar initializer"
       if items.size > 1 then error l.pos "init.excess" "excess elements in scalar initializer"
-      elabInitializer t i
+      let (tree, w) ← elabInitializer t i
+      return (tree, .list #[.mk #[] #[] w false])
+
+/-- `elabInitializer`, with what its form as written needs (`InitMarks`). -/
+partial def elabInitializerW (t : QualType) (init : Initializer) (pre : Option AExpr := none) :
+    ElabM (ITree × TypedSource.Init × InitMarks) := do
+  let s0 ← get
+  let (tree, w) ← elabInitializer t init pre
+  let s1 ← get
+  return (tree, w, { k0 := s0.initKey, k1 := s1.initKey, overrides := s1.initOverrides != s0.initOverrides })
 
 /-- `c` with the declarations an initialiser `ITree` holds: a read of a
 range temporary (`shareRangeValue`) holds the temporary and its value. -/
@@ -2940,55 +2962,76 @@ designators (6.7.9p17–19) and brace elision (6.7.9p20). An initialiser
 that a later one overrides is dropped, and so are the objects made in it
 (`declareDropped`): those made while typing the outermost list that its
 tree does not hold. -/
-partial def initList (t : QualType) (items : Array InitItem) : ElabM ITree := do
+partial def initList (t : QualType) (items : Array InitItem) : ElabM (ITree × TypedSource.Init) := do
   let some c ← getFn | initListItems t items
   if c.initDepth > 0 then return ← initListItems t items
   let n0 := c.locals.size
   modifyFn fun c => { c with initDepth := 1, initGone := false }
-  let tree ← tryCatch (initListItems t items) fun e => do
+  let (tree, w) ← tryCatch (initListItems t items) fun e => do
     modifyFn fun c => { c with initDepth := 0 }
     throw e
   modifyFn fun c => { c with initDepth := 0 }
-  let some c ← getFn | return tree
+  let some c ← getFn | return (tree, w)
   if c.initGone then
     let held := tree.held c.rangeTemps {}
     declareDropped <| (Array.range (c.locals.size - n0)).filterMap fun k =>
       let i := n0 + k
       if (held.decls[i]?.getD none).isSome then none
       else c.locals[i]?.map fun v => { var := v, index := i, inBlock := (c.owners[i]?.getD 0) != 0 }
-  return tree
+  return (tree, w)
 
-/-- `initList`, its items. -/
-partial def initListItems (t : QualType) (items : Array InitItem) : ElabM ITree := do
+/-- `initList`, its items: the tree, and the list as written, each item
+with its designators and the subobject it initialises. -/
+partial def initListItems (t : QualType) (items : Array InitItem) : ElabM (ITree × TypedSource.Init) := do
   let mut tree := emptyTree (← get) t
   let mut cursor : Option (List (Nat × Nat)) := (firstChild (← get) t).map fun i => [(i, i)]
+  let mut written : Array TypedSource.InitItem := Array.mkEmpty items.size
   for it in items do
     let .mk ds init := it
     let pos := initPos init
-    let target ← if ds.isEmpty then
+    let (target, wds) ← if ds.isEmpty then
         match cursor with
-        | some p => pure p
+        | some p => pure (p, #[])
         | none => fail pos "init.excess" "excess elements in initializer"
       else resolveDesignators t ds
-    let (tree', placed, v) ← placeItem t tree target init
+    let (tree', placed, v, w) ← placeItem t tree target init
     tree := tree'
+    let mut w := w
     -- A GNU range evaluates its initialiser once, the result going to
     -- every element (GCC manual, "Designated Inits"): its expressions with
     -- side effects, or that read an object (which the range's earlier
     -- stores may write, as each step is evaluated at its place), are
     -- evaluated into temporaries, which the elements read.
     if placed.any (fun (lo, hi) => lo < hi) && v.anyNotConstant && (← getFn).isSome then
-      let shared ← shareRangeValue v
+      let (shared, temps) ← (shareRangeValue v).run {}
       match tree.setAt (← get) t placed shared with
       | .ok (tree', _, _) => tree := tree'
       | .error msg => fail pos "unsupported.init-override" msg
+      w := rangeWritten temps w
+    written := written.push (.mk wds placed.toArray w false)
     cursor := advance (← get) t placed
-  return tree
+  return (tree, .list written)
+
+/-- The initialiser as written `w` of a GNU range's value, with each
+expression that `shareRangeValue` evaluates into a temporary (by key,
+`temps`) the range value of that temporary (`Init.rangeValue`). -/
+partial def rangeWritten (temps : Std.HashMap Nat TypedSource.LocalDecl) : TypedSource.Init → TypedSource.Init
+  | i@(.expr e k) => match temps[k]? with
+    | some d => .rangeValue d e k
+    | none => i
+  | .list items => .list (items.map fun (.mk ds p x o) => .mk ds p (rangeWritten temps x) o)
+  | i => i
 
 /-- The subobject path a designator list names; a GNU range is one step
-naming several elements. -/
-partial def resolveDesignators (t : QualType) (ds : Array Designator) : ElabM (List (Nat × Nat)) := do
+naming several elements. Also the designators as written, each index
+typed. -/
+partial def resolveDesignators (t : QualType) (ds : Array Designator) :
+    ElabM (List (Nat × Nat) × Array TypedSource.Designator) := do
   let mut path : Array (Nat × Nat) := #[]
+  let mut written : Array TypedSource.Designator := Array.mkEmpty ds.size
+  let index (e : Syntax.Expr) : ElabM (AExpr × Int) := withoutInitFlex do
+    let x ← (hooks ()).rvalue e
+    return (x, ← constValue x "array index in initializer")
   for d in ds do
     let some ct := typeAt (← get) t path.toList | fail (designatorPos d) "init.designator" "invalid designator"
     match d with
@@ -2998,21 +3041,24 @@ partial def resolveDesignators (t : QualType) (ds : Array Designator) : ElabM (L
       let some steps ← findMember id name
         | fail l.pos "init.designator" s!"unknown field '{name}' specified in initializer"
       for (_, i) in steps do path := path.push (i, i)
+      written := written.push (.member name l.pos)
     | .index l e =>
       let some (_, n) := arrayElem ct
         | fail l.pos "init.designator" "array index in a non-array initializer"
-      let k ← withoutInitFlex <| constInt (hooks ()) e "array index in initializer"
+      let (x, k) ← index e
       if k < 0 || k ≥ n then fail l.pos "init.designator" "array index in initializer exceeds array bounds"
       path := path.push (k.toNat, k.toNat)
+      written := written.push (.index x k.toNat)
     | .range l lo hi =>
       let some (_, n) := arrayElem ct
         | fail l.pos "init.designator" "array index range in a non-array initializer"
-      let a ← withoutInitFlex <| constInt (hooks ()) lo "array index in initializer"
-      let b ← withoutInitFlex <| constInt (hooks ()) hi "array index in initializer"
+      let (xa, a) ← index lo
+      let (xb, b) ← index hi
       if a < 0 || b ≥ n then fail l.pos "init.designator" "array index range in initializer exceeds array bounds"
       if a > b then fail l.pos "init.designator" "empty index range in initializer"
       path := path.push (a.toNat, b.toNat)
-  return path.toList
+      written := written.push (.range xa xb a.toNat b.toNat)
+  return (path.toList, written)
 
 /-- Whether evaluating `e` reads an object (an lvalue conversion), besides
 what it computes from constants and addresses. -/
@@ -3030,10 +3076,10 @@ partial def ITree.anyNotConstant : ITree → Bool
 
 /-- The initialiser `v` with each expression that has side effects or
 reads an object (`readsObject`) replaced by a read of a fresh temporary,
-recorded in the function context with the expression it holds (see
-`assignRangeTemps`), so that a GNU range evaluates it once, at its first
-store. -/
-partial def shareRangeValue (v : ITree) : ElabM ITree := do
+recorded in the function context with the expression it holds (`ITree.held`),
+so that a GNU range evaluates it once, at its first store; and, by the key
+of each expression replaced, the temporary's declaration (`rangeWritten`). -/
+partial def shareRangeValue (v : ITree) : StateT (Std.HashMap Nat TypedSource.LocalDecl) ElabM ITree := do
   match v with
   | .expr e _ key =>
     if !hasSideEffects e && !readsObject e then return v
@@ -3042,6 +3088,7 @@ partial def shareRangeValue (v : ITree) : ElabM ITree := do
     let align := ((← layoutOf? ty.ty).map (·.align)).getD 1
     let d ← addLocal { name, type := ty, align, loc := e.loc }
     modifyFn fun c => { c with usedNames := c.usedNames.insert name, rangeTemps := c.rangeTemps.insert name (e, d) }
+    modifyThe (Std.HashMap Nat TypedSource.LocalDecl) (·.insert key d)
     let read := mkE (.conv .lvalue (mkE (.var (.local name)) ty .lvalue e.loc) false false) ty .rvalue e.loc
     return .expr read read key
   | .arr es => return .arr (← es.mapM fun (lo, hi, x) => do return (lo, hi, ← shareRangeValue x))
@@ -3049,42 +3096,50 @@ partial def shareRangeValue (v : ITree) : ElabM ITree := do
   | .uni i x => return .uni i (← shareRangeValue x)
   | .none | .empty _ | .string .. => return v
 
-/-- The initialiser as written of an automatic object or compound literal
-(`TypedSource.Init`), whose steps lowering makes: the initialiser with
-designators and brace elision resolved, a read of a range temporary
-(`shareRangeValue`) given as the range's value. -/
-partial def autoInit (pos : SrcPos) (t : QualType) (tree : ITree) : ElabM TypedSource.Init := do
+/-- The initialiser as written `w` of an automatic object or compound
+literal of type `t` (`TypedSource.Init`), whose steps lowering makes, with
+the items that later ones override entirely marked (`markWritten`, from
+the resolved tree `tree`). -/
+partial def autoInit (pos : SrcPos) (t : QualType) (tree : ITree) (w : TypedSource.Init) (m : InitMarks) :
+    ElabM TypedSource.Init := do
   let s ← get
   if denseTooLarge s t tree then
     fail pos "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
-  return tree.toInit ((s.fn.map (·.rangeTemps)).getD {})
+  return markWritten m tree w
 
 /-- Initialise the subobject at `p` from one list element; an expression
 for an aggregate subobject descends into its first subobject (brace
 elision). Returns the tree, the path actually initialised and the
-initialiser placed there. -/
+initialiser placed there, resolved and as written. -/
 partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (init : Initializer) :
-    ElabM (ITree × List (Nat × Nat) × ITree) := do
+    ElabM (ITree × List (Nat × Nat) × ITree × TypedSource.Init) := do
   let pos := initPos init
-  let set (tree : ITree) (p : List (Nat × Nat)) (v : ITree) : ElabM (ITree × List (Nat × Nat) × ITree) := do
+  let set (tree : ITree) (p : List (Nat × Nat)) (vw : ITree × TypedSource.Init) :
+      ElabM (ITree × List (Nat × Nat) × ITree × TypedSource.Init) := do
+    let (v, w) := vw
     match tree.setAt (← get) t p v with
     | .ok (tree', lost, gone) =>
       if lost then
         warn pos "init.override" "initialized field with side effects overwritten"
-      if !gone.isEmpty then modifyFn fun c => { c with initGone := true }
-      return (tree', p, v)
+      if !gone.isEmpty then
+        modifyFn fun c => { c with initGone := true }
+        modify fun s => { s with initOverrides := s.initOverrides + 1 }
+      return (tree', p, v, w)
     | .error msg => fail pos "unsupported.init-override" msg
   match init with
   | .list .. =>
     let some st := typeAt (← get) t p | fail pos "init.designator" "invalid initializer position"
-    let v ← elabInitializer st init
+    let (v, w) ← elabInitializer st init
     -- Empty braces for the whole of a flexible array member give it no
     -- elements, and GCC lets them override nothing: an earlier initialiser
     -- of the member keeps its elements, and their count.
     if v matches .empty _ then
       if let some (c, ms) := (← get).initFlex then
-        if t.ty == .composite c && p.map (·.1) == [ms.size - 1] then return (tree, p, v)
-    set tree p v
+        if t.ty == .composite c && p.map (·.1) == [ms.size - 1] then
+          -- Not placed, the braces are marked overridden (`markWritten`).
+          modify fun s => { s with initOverrides := s.initOverrides + 1 }
+          return (tree, p, v, w)
+    set tree p (v, w)
   | .expr e =>
     -- The path and the type at its end are extended step by step, so that
     -- a deep descent takes time linear in its depth.
@@ -3096,7 +3151,8 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
     for _ in [0:4096] do
       if let .array _ .incomplete := st.ty then flexibleInitError pos
       if let some units ← stringInitFor? st e then
-        return ← set tree path.toList (.string units (← nextInitKey))
+        let k ← nextInitKey
+        return ← set tree path.toList (.string units k, .string units k)
       if let some i ← compoundAsList? st e then
         return ← set tree path.toList (← elabInitializer st i)
       let s ← get
@@ -3105,7 +3161,9 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
         let v ← match cached with
           | some v => pure v
           | none => withoutInitFlex (elabRValue e)
-        return ← set tree path.toList (.expr (← convertAssign v st.unqual "initialization") v (← nextInitKey))
+        let c ← convertAssign v st.unqual "initialization"
+        let k ← nextInitKey
+        return ← set tree path.toList (.expr c v k, .expr c k)
       | some (.array ..) =>
         let some i := firstChild s st | fail pos "init.excess" "excess elements in initializer"
         let some ct := childType s st i | fail pos "init.designator" "invalid initializer position"
@@ -3117,7 +3175,9 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
           | none => withoutInitFlex (elabRValue e)
         cached := some v
         if compatibleType (← get) v.ty.ty st.ty.nonAtomic then
-          return ← set tree path.toList (.expr (← convertAssign v st.unqual "initialization") v (← nextInitKey))
+          let c ← convertAssign v st.unqual "initialization"
+          let k ← nextInitKey
+          return ← set tree path.toList (.expr c v k, .expr c k)
         let s ← get
         let some i := firstChild s st | fail pos "init.excess" "excess elements in initializer"
         let some ct := childType s st i | fail pos "init.designator" "invalid initializer position"
@@ -3152,7 +3212,7 @@ partial def elabStaticInit (t : QualType) (init : Initializer) (pre : Option AEx
   let saved := (← get).inStaticInit
   let savedFlex := (← get).initFlex
   modify fun s => { s with inStaticInit := true, initFlex := members maxInitElements }
-  let tree ← try elabInitializer t init pre
+  let (tree, w, m) ← try elabInitializerW t init pre
     finally modify fun s => { s with inStaticInit := saved, initFlex := savedFlex }
   -- The number of elements the member's initialiser gives.
   let n := match flex, tree with
@@ -3167,11 +3227,11 @@ partial def elabStaticInit (t : QualType) (init : Initializer) (pre : Option AEx
       let s ← get
       if denseTooLarge s t tree then
         fail (initPos init) "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
-      match (staticTyped s t tree).run (#[], none) with
-      | .ok (si, overflows, free) =>
+      match (staticWritten s m t tree w).run (#[], none) with
+      | .ok (w, overflows, free) =>
         for p in overflows do
           warn p "const.overflow" "integer overflow in constant expression"
-        return { init := si, freeFloat := free }
+        return { init := w, freeFloat := free }
       | .error (p, id, msg) => fail p id msg
   -- GCC's `-pedantic` diagnoses it.
   if !(← gnuOk (initPos init)) then
@@ -3189,11 +3249,11 @@ partial def elabStaticInit (t : QualType) (init : Initializer) (pre : Option AEx
       | none => s0
     if denseTooLarge s t tree then
       fail (initPos init) "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
-    match (staticTyped s t tree).run (#[], none) with
-    | .ok (si, overflows, free) =>
+    match (staticWritten s m t tree w).run (#[], none) with
+    | .ok (w, overflows, free) =>
       for p in overflows do
         warn p "const.overflow" "integer overflow in constant expression"
-      return { init := si, freeFloat := free, flexCount := n }
+      return { init := w, freeFloat := free, flexCount := n }
     | .error (p, id, msg) => fail p id msg
 
 -- Declarations
@@ -3473,7 +3533,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     -- Without an initialiser, it is zero.
     let oi ← match init with
       | some i => elabStaticInit t i pre (flexOK := true)
-      | none => pure { init := .zero }
+      | none => pure { init := .none }
     let ro := isReadOnlyObject (← get) t
     modify fun st => { st with globals := st.globals.modify idx ({ · with readOnly := ro }),
                                typedInits := st.typedInits.insert idx oi }
@@ -3503,10 +3563,10 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   match init with
   | none => return bstmts.push (.init un #[])
   | some i =>
-    let tree ← elabInitializer t i pre
+    let (tree, w, m) ← elabInitializerW t i pre
     -- Each value is evaluated at its own step, in step order, one that
     -- names the object included (docs/AST.md, *Initialisers*).
-    return bstmts.push (.initObject un t (← autoInit pos t tree))
+    return bstmts.push (.initObject un t (← autoInit pos t tree w m))
 
 /-- A block-scope static object of variably modified type `t`: a global of
 type `gt` (`staticVMType?`), referred to with type `t` (`FnCtx.staticViews`),
@@ -3534,7 +3594,7 @@ partial def staticVMObject (s : Specs) (a : AttrInfo) (name : String) (pos : Src
   -- Without an initialiser, it is zero.
   let oi ← match init with
     | some i => elabStaticInit gq i pre
-    | none => pure { init := .zero }
+    | none => pure { init := .none }
   let ro := isReadOnlyObject (← get) gq
   modify fun st => { st with globals := st.globals.modify idx ({ · with readOnly := ro }),
                              typedInits := st.typedInits.insert idx oi }
@@ -3613,7 +3673,7 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
     | fail pos "decl.incomplete-object" s!"storage size of '{name}' isn't known"
   let align ← objectAlign t s a pos
   let a ← tlsModelCheck s a pos
-  let tree ← elabInitializer t i pre
+  let (tree, w, m) ← elabInitializerW t i pre
   let st ← get
   if denseTooLarge st t tree then
     fail pos "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
@@ -3641,7 +3701,7 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
         explicitAlign := explicitAlignOf s a,
         attrs := symbolAttrs a, loc := pos, readOnly := true, declLocs := #[dl] }
     modify fun st => { st with globals := st.globals.push g, constants := st.constants.insert (linkKey false idx) si,
-                               typedInits := st.typedInits.insert idx { init := ti, freeFloat := free } }
+                               typedInits := st.typedInits.insert idx { init := staticWrittenOf m tree ti w, freeFloat := free } }
     if file then
       modify fun st => { st with linked := st.linked.insert name (.global idx) }
     bindOrdinary name (.global idx)
@@ -3657,7 +3717,7 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
   bindOrdinary name (.local un t)
   -- (As `autoObject`: the jump rules, 6.8.6.1p1.)
   if vm then pushLive un false
-  return #[.declare { d with vmScope := vm }, .initObject un t (← autoInit pos t tree)]
+  return #[.declare { d with vmScope := vm }, .initObject un t (← autoInit pos t tree w m)]
 
 -- Statements
 

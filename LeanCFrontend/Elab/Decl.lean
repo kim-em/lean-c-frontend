@@ -70,17 +70,18 @@ weak one (`extern int g; _Bool b = (_Bool)&g; extern int g
 __attribute__((weak));`): GCC folded it to 1 where the initialiser was, but
 the program, whose declarations are merged, says the address may be null.
 It is kept as that value, an integer constant (`staticScalar`). -/
-partial def foldWeakInit (st : State) : TypedSource.StaticInit → TypedSource.StaticInit
-  | .scalar x e p => match e.node with
+def foldWeakInit (st : State) (i : TypedSource.Init) : TypedSource.Init :=
+  -- (Rebuilt only when some scalar is such a conversion.)
+  let any := i.foldLive (fun acc x => acc || match x with
+    | .scalar _ (.mk (.conv .toBool ..) ..) .. => true
+    | _ => false) false
+  if !any then i else
+  i.map id id (live := true) (v := fun e p => match e.node with
     | .conv .toBool y _ _ => match ptrConst st (.ofAst y) with
       | some (.addr sym _) =>
-        if weakUndefined st sym then .scalar x (.mk (.intConst 1) e.ty .rvalue e.loc) none else .scalar x e p
-      | _ => .scalar x e p
-    | _ => .scalar x e p
-  | .array xs => .array (xs.map fun (lo, hi, y) => (lo, hi, foldWeakInit st y))
-  | .struct xs => .struct (xs.map (foldWeakInit st))
-  | .union i y => .union i (foldWeakInit st y)
-  | si => si
+        if weakUndefined st sym then (.mk (.intConst 1) e.ty .rvalue e.loc, none) else (e, p)
+      | _ => (e, p)
+    | _ => (e, p))
 
 def foldWeakTruths : ElabM Unit := do
   let st : State ← get

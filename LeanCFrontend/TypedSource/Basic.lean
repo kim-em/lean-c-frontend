@@ -107,6 +107,18 @@ structure LocalDecl where
 /-- The name of the object a declaration declares. -/
 def LocalDecl.name (d : LocalDecl) : String := d.var.name
 
+/-- The value of a pointer constant (C11 6.6p9): what an object's bytes
+hold for it (`Ast.DataItem`). -/
+inductive PtrConst where
+  /-- An integer value (0 for a null pointer). -/
+  | int (v : Int)
+  /-- The address of `symbol` plus `offset` bytes. -/
+  | addr (symbol : String) (offset : Int)
+  /-- The address of label `label` of the function whose symbol (or key,
+  `linkKey`) is `fn` (`ExprNode.labelAddr`). -/
+  | label (fn label : String)
+  deriving Repr, Inhabited, BEq
+
 mutual
 
 /-- A typed expression: its node, type, value category and position (as
@@ -357,49 +369,75 @@ inductive ExprNode where
   | atomicFence (order : MemOrder)
   | atomicSignalFence (order : MemOrder)
   deriving Repr, BEq
-/-- The initialiser of an automatic object as written (C11 6.7.9), its
-designators and brace elision resolved, as for a static one
-(`StaticInit`): the tree follows the object's type. Each explicit
-initialiser has its position in the initialiser list (`key`, increasing in
-list order), from which lowering orders the steps (`docs/AST.md`,
-*Initialisers*). -/
+/-- A designator as written (C11 6.7.9p6–7; a GNU range, GCC manual,
+*Designated Inits*), in an initialiser list's item (`InitItem`). -/
+inductive Designator where
+  /-- `.name`, at `loc`. -/
+  | member (name : String) (loc : SrcPos)
+  /-- `[e]`: the constant expression, typed, and its value. -/
+  | index (e : Expr) (value : Nat)
+  /-- `[lo ... hi]`: the constant expressions, typed, and their values. -/
+  | range (lo hi : Expr) (loValue hiValue : Nat)
+  deriving Repr, BEq
+
+/-- An initialiser as written (C11 6.7.9), of an automatic object, a
+compound literal or an object with static storage: its braced lists with
+their items in order, each with its designators and the subobject typing
+resolved it to, the items that later ones override included (6.7.9p19).
+Each explicit initialiser has its position in the initialiser list (`key`,
+increasing in list order), from which lowering orders the steps
+(`docs/AST.md`, *Initialisers*). Lowering resolves it (`TypedSource.Resolve`):
+it applies the items in order, a later one replacing what an earlier one
+gave the same subobject, and so never evaluates an overridden one. -/
 inductive Init where
-  /-- Not explicitly initialised: zero. -/
+  /-- No initialiser: zero (a block-scope `static` object without one). -/
   | none
   /-- Empty braces (C23 6.7.10p11): zero, at their place in the list. -/
   | empty (key : Nat)
   /-- A scalar, or a whole structure or union: the value, converted to the
   subobject's unqualified type. -/
   | expr (e : Expr) (key : Nat)
-  /-- The value of a GNU range designator that has side effects
-  (`[lo ... hi] = e`), evaluated once (GCC manual, *Designated Inits*) into
-  the temporary `temp`, an automatic object typing made (its declaration;
-  the declaration of one whose range later designators override entirely
-  is a `Stmt.declare` of the block), which every
-  element of the range then reads: at the first piece of the range in
-  layout order that later designators leave, the others being `expr` reads
-  of `temp`, so that `e` is stored once. -/
+  /-- In the initialiser of an object with static storage, a scalar that
+  initialises a part of the object, as `expr`, with the value typing
+  folded it to (C11 6.6), the AST's scalar (`Ast.StaticInit.scalar`): an
+  arithmetic constant, or an address constant with the conditions on its
+  path folded. `pointer` is the value of the address constant the object
+  stores (for a pointer, an integer of pointer width converted from one,
+  or a pointer converted to `_Bool`), `none` for an arithmetic constant. An
+  overridden scalar is not folded: it is an `expr`. -/
+  | scalar (e : Expr) (value : Ast.Expr) (pointer : Option PtrConst) (key : Nat)
+  /-- The value of a GNU range designator that has side effects or reads
+  an object (`[lo ... hi] = e`), evaluated once (GCC manual, *Designated
+  Inits*) into the temporary `temp`, an automatic object typing made (its
+  declaration; the declaration of one whose range later designators
+  override entirely is a `Stmt.declare` of the block), which every element
+  of the range then reads: lowering assigns it at the first piece of the
+  range in layout order that later designators leave, and reads it at the
+  others, so that `e` is stored once. -/
   | rangeValue (temp : LocalDecl) (e : Expr) (key : Nat)
   /-- A character array initialised from a string literal's code units
   (with the terminating null character, which may not fit). -/
   | string (units : Array Nat) (key : Nat)
-  /-- An array: the initialised elements, as disjoint inclusive ranges in
-  increasing order (a GNU range gives one entry for its elements). -/
-  | array (entries : Array InitEntry)
-  /-- A structure: one initialiser per member, in member order. -/
-  | struct (members : Array Init)
-  /-- A union: the member initialised, by index, and its initialiser. -/
-  | union (index : Nat) (init : Init)
+  /-- A braced list (`{ ... }`, not empty) for an aggregate, or for a
+  scalar or a character array from a string literal in braces: its items in
+  list order. -/
+  | list (items : Array InitItem)
   /-- Steps already made, which lowering keeps, in order: the initialiser
   of a compound literal of an AST expression that typing reads back
   (`Expr.ofAst`, a named constant's value). -/
   | steps (steps : Array InitStep)
   deriving Repr, BEq
 
-/-- The elements `lo` to `hi` of an array, each with the initialiser
-`init` (`Init.array`). -/
-inductive InitEntry where
-  | mk (lo hi : Nat) (init : Init)
+/-- An item of a braced list (`Init.list`): its designators as written
+(none for an item placed by the list's cursor, C11 6.7.9p17), the
+subobject typing resolved it to (`path`: from the list's object, a step
+`(lo, hi)` naming the elements `lo` to `hi` of an array, or the member `lo`
+of a structure or union, `lo = hi`; deeper than the designators where
+braces are elided, 6.7.9p20, and anonymous members are crossed), its
+initialiser, and whether later items override every part of it
+(`overridden`, 6.7.9p19), so that nothing of it is lowered. -/
+inductive InitItem where
+  | mk (designators : Array Designator) (path : Array (Nat × Nat)) (init : Init) (overridden : Bool)
   deriving Repr, BEq
 
 /-- As `Ast.InitStep`. -/
@@ -497,10 +535,55 @@ instance : Inhabited InitStep := ⟨.zero #[]⟩
 instance : Inhabited Init := ⟨.none⟩
 instance : Inhabited AtomicLowering := ⟨.native default⟩
 
+def InitItem.designators : InitItem → Array Designator | .mk ds _ _ _ => ds
+def InitItem.path : InitItem → Array (Nat × Nat) | .mk _ p _ _ => p
+def InitItem.init : InitItem → Init | .mk _ _ i _ => i
+def InitItem.overridden : InitItem → Bool | .mk _ _ _ o => o
+
 /-- Whether an initialiser is `none` (not explicitly initialised). -/
 def Init.isNone : Init → Bool
   | .none => true
   | _ => false
+
+/-- `i` with `f` applied to each of its expressions (`g` to its steps,
+`v` to each folded value and pointer constant, `d` to each range
+temporary's declaration), those of its designators and of the items later
+ones override included; with `live`, only those lowering lowers, the
+designators and the overridden items being kept as they are. -/
+partial def Init.mapM {m : Type → Type} [Monad m] (f : Expr → m Expr) (g : InitStep → m InitStep)
+    (v : Ast.Expr → Option PtrConst → m (Ast.Expr × Option PtrConst) := fun x p => pure (x, p))
+    (d : LocalDecl → LocalDecl := id) (live : Bool := false) : Init → m Init
+  | .none => pure .none
+  | .empty k => pure (.empty k)
+  | .expr e k => return .expr (← f e) k
+  | .scalar e x p k => do
+    let e ← f e
+    let (x, p) ← v x p
+    return .scalar e x p k
+  | .rangeValue t e k => return .rangeValue (d t) (← f e) k
+  | .string us k => pure (.string us k)
+  | .steps ss => return .steps (← ss.mapM g)
+  | .list items => return .list (← items.mapM fun it@(.mk ds p i o) => do
+      if live then
+        if o then return it
+        return .mk ds p (← Init.mapM f g v d live i) o
+      let ds ← ds.mapM fun
+        | .member n l => pure (.member n l)
+        | .index e k => return .index (← f e) k
+        | .range lo hi a b => return .range (← f lo) (← f hi) a b
+      return .mk ds p (← Init.mapM f g v d live i) o)
+
+/-- `Init.mapM` in `Id`. -/
+@[inline] def Init.map (f : Expr → Expr) (g : InitStep → InitStep)
+    (v : Ast.Expr → Option PtrConst → Ast.Expr × Option PtrConst := fun x p => (x, p))
+    (d : LocalDecl → LocalDecl := id) (live : Bool := false) (i : Init) : Init :=
+  Id.run (i.mapM (pure ∘ f) (pure ∘ g) (fun x p => pure (v x p)) d live)
+
+/-- Fold `f` over the leaves of `i` that lowering lowers (not those of
+the items later ones override entirely), in list order. -/
+partial def Init.foldLive {σ : Type} (f : σ → Init → σ) (acc : σ) : Init → σ
+  | .list items => items.foldl (fun acc it => if it.overridden then acc else Init.foldLive f acc it.init) acc
+  | i => f acc i
 
 /-- Whether a statement is a `vlaBound` (which lowering makes a
 `vlaBoundExpr` in a `vmTypeName`; any other, a comma operator). -/
@@ -508,9 +591,6 @@ def Stmt.isVlaBound : Stmt → Bool
   | .vlaBound .. => true
   | _ => false
 
-def InitEntry.lo : InitEntry → Nat | .mk lo _ _ => lo
-def InitEntry.hi : InitEntry → Nat | .mk _ hi _ => hi
-def InitEntry.init : InitEntry → Init | .mk _ _ i => i
 
 namespace Expr
 
@@ -672,25 +752,15 @@ def AtomicLowering.libFns : AtomicLowering → Array LibFn
   | .syncCas _ _ _ _ _ lib => (lib.map (·.1)).toArray
   | .unseq _ inner | .withPre _ inner => inner.libFns
 
-/-- The value of a pointer constant (C11 6.6p9): what an object's bytes
-hold for it (`Ast.DataItem`). -/
-inductive PtrConst where
-  /-- An integer value (0 for a null pointer). -/
-  | int (v : Int)
-  /-- The address of `symbol` plus `offset` bytes. -/
-  | addr (symbol : String) (offset : Int)
-  /-- The address of label `label` of the function whose symbol (or key,
-  `linkKey`) is `fn` (`ExprNode.labelAddr`). -/
-  | label (fn label : String)
-  deriving Repr, Inhabited, BEq
-
-/-- The initialiser of an object with static storage, typed as written
-(`Program.globalInits`): its structure is the initialiser with designators
-and brace elision resolved, and each scalar is the typed expression
-(converted to the subobject's type), with the value typing folded it to.
-Lowering makes the object's `Ast.GlobalInit` from it: the initialiser of
-every element and member (`StaticInit.dense`) and the bytes
-(`StaticInit.flatten`). -/
+/-- The initialiser of an object with static storage resolved: designators,
+brace elision and overrides applied, each scalar the typed expression
+(converted to the subobject's type) with the value typing folded it to.
+Typing builds it to fold the scalars and to give a `constexpr` object its
+value, and lowering resolves the tree's initialiser as written
+(`StaticObjInit.init`) to it (`Init.resolveStatic`), from which it makes
+the object's `Ast.GlobalInit`: the initialiser of every element and member
+(`StaticInit.dense`) and the bytes (`StaticInit.flatten`). It is not part
+of the tree. -/
 inductive StaticInit where
   /-- Not explicitly initialised, or by empty braces. -/
   | zero
@@ -715,11 +785,12 @@ inductive StaticInit where
 
 /-- The initialiser of an object with static storage (`Program.globalInits`),
 from which lowering makes its `Ast.GlobalInit`: the initialiser as written
-(`init`), where typing's folding first evaluated a floating operation whose
-result is free (`Ast.GlobalInit.freeFloat`), and the number of elements of
-a flexible array member it gives (`Ast.GlobalInit.flexCount`). -/
+(`init`, with each scalar that initialises a part of the object folded,
+`Init.scalar`), where typing's folding first evaluated a floating operation
+whose result is free (`Ast.GlobalInit.freeFloat`), and the number of
+elements of a flexible array member it gives (`Ast.GlobalInit.flexCount`). -/
 structure StaticObjInit where
-  init : StaticInit
+  init : Init
   freeFloat : Option SrcPos := none
   flexCount : Nat := 0
   deriving Repr, Inhabited, BEq

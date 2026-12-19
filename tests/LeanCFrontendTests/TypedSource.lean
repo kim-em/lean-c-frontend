@@ -518,7 +518,7 @@ def designatedInits : TestCase := asWritten "automatic initialisers are kept as 
   else if (kindObjs j "rangeValue").size != 1 then some "the range's value is not a rangeValue"
   else if (objects j).any (fun fs => field fs "kind" == some (.str "store")) then some "a step in the tree"
   else match lits[0]? >>= (field · "init") with
-    | some (.obj fs) => if field fs "kind" == some (.str "array") then none else some "the literal's init"
+    | some (.obj fs) => if field fs "kind" == some (.str "list") then none else some "the literal's init"
     | _ => some "no compound literal with an initialiser"
 
 def vlaSrc : String :=
@@ -1055,25 +1055,28 @@ def crafted (src : String) (change : TypedSource.Program → TypedSource.Program
     | .error e => .error e.msg)
 
 /-- `f` on the initialiser of the first object of the tree that has one. -/
-def changeFirstInit (f : TypedSource.StaticInit → TypedSource.StaticInit) (p : TypedSource.Program) :
+def changeFirstInit (f : TypedSource.Init → TypedSource.Init) (p : TypedSource.Program) :
     TypedSource.Program :=
   match p.globalInits.findIdx? (·.isSome) with
   | some i => { p with globalInits := p.globalInits.modify i (·.map fun oi => { oi with init := f oi.init }) }
   | none => p
 
-/-- An array initialiser's range outside the array (`int a[2]` with an
-element 2) decodes (the decoder has no types), and lowering refuses it,
-not writing past the object. -/
+/-- `f` on the first item of a list. -/
+def changeFirstItem (f : TypedSource.InitItem → TypedSource.InitItem) : TypedSource.Init → TypedSource.Init
+  | .list items => .list (items.modify 0 f)
+  | i => i
+
+/-- An item's path outside the array (`int a[2]` with an element 2), or
+naming a range past its end, decodes (the decoder has no types), and
+lowering refuses it, not writing past the object. -/
 def staticRangeBounds : TestCase :=
-  { name := "lowering refuses a static initialiser's range outside its array",
+  { name := "lowering refuses a static initialiser's item outside its array",
     run := pure <| Id.run do
-      let widen : TypedSource.StaticInit → TypedSource.StaticInit
-        | .array es => .array (es.map fun (lo, _, x) => (lo, 2, x))
-        | si => si
-      let reorder : TypedSource.StaticInit → TypedSource.StaticInit
-        | .array es => .array es.reverse
-        | si => si
-      for (what, f) in [("an element past the end", widen), ("ranges out of order", reorder)] do
+      let widen := changeFirstItem fun (.mk ds _ x o) => .mk ds #[(0, 2)] x o
+      let outside := changeFirstItem fun (.mk ds _ x o) => .mk ds #[(5, 5)] x o
+      let intoScalar := changeFirstItem fun (.mk ds _ x o) => .mk ds #[(0, 0), (0, 0)] x o
+      for (what, f) in [("a range past the end", widen), ("an element past the end", outside),
+          ("a path into a scalar", intoScalar)] do
         match crafted "int a[2] = { 1, 2 };\n" (changeFirstInit f) with
         | .error e => return some e
         | .ok (_, .error e) => return some s!"{what}: the decoder refuses it ({e})"
@@ -1131,8 +1134,8 @@ refused by the decoder, and by lowering, which would otherwise store zeros. -/
 def staticPointerRequired : TestCase :=
   { name := "a static address constant without its pointer constant is refused",
     run := pure <| Id.run do
-      let drop : TypedSource.StaticInit → TypedSource.StaticInit
-        | .scalar e v _ => .scalar e v none
+      let drop : TypedSource.Init → TypedSource.Init
+        | .scalar e v _ k => .scalar e v none k
         | si => si
       match crafted "int x;\nint *p = &x;\n" (changeFirstInit drop) with
       | .error e => return some e
@@ -1145,6 +1148,229 @@ def staticPointerRequired : TestCase :=
           unless (e.msg.splitOn "no pointer constant").length > 1 do return some s!"lowering: {e.msg}"
       return none }
 
+/-- The items of the initialiser lists of `j`, in order. -/
+def listItems (j : Json) : Array (Array (String × Json)) :=
+  (kindObjs j "list").flatMap fun fs => match field fs "items" with
+    | some (.arr xs) => xs.filterMap fun | .obj o => some o | _ => none
+    | _ => #[]
+
+/-- The kinds of an item's designators. -/
+def designatorKinds (item : Array (String × Json)) : Array Json :=
+  match field item "designators" with
+  | some (.arr ds) => ds.filterMap fun | .obj d => field d "kind" | _ => none
+  | _ => #[]
+
+/-- The number of steps of an item's path. -/
+def pathLength (item : Array (String × Json)) : Option Nat :=
+  match field item "path" with
+  | some (.arr p) => some p.size
+  | _ => none
+
+def isOverridden (item : Array (String × Json)) : Bool := field item "overridden" == some (.bool true)
+
+def writtenSrc : String :=
+    "struct P { int x, y; };\n" ++
+  "struct Q { struct P p[2]; int z; };\n" ++
+  "int g(int);\n" ++
+  "int f(int k) {\n" ++
+  "  struct Q q = { .p[1].y = g(1), 2, .z = k++, .p[1].y = 4, { 5 } };\n" ++
+  "  struct Q r = { 1, 2, 3 };\n" ++
+  "  int *c = (int[]){ [2] = g(2), [0] = k, [2] = 3 };\n" ++
+  "  return q.z + r.z + c[0];\n" ++
+  "}\n"
+
+/-- As the elaborator before the initialisers were kept as written
+(`main-226c683 --emit=decls`): the overridden calls of `g` are not
+evaluated. -/
+def writtenDecls : String :=
+    "function f external external definition : fn(int) -> int\n" ++
+  "function g external no definition : fn(int) -> int\n" ++
+  "composite C1 struct size 20 align 4\n" ++
+  "  member p offset 0 align 4 : [2]C2\n" ++
+  "  member z offset 16 align 4 : int\n" ++
+  "composite C2 struct size 8 align 4\n" ++
+  "  member x offset 0 align 4 : int\n" ++
+  "  member y offset 4 align 4 : int\n" ++
+  "body f (v1 : int)\n" ++
+  "  (zero (* (ptr+ (. v2 C1#0) 0:int)))\n" ++
+  "  (= (. (* (ptr+ (. v2 C1#0) 1:int)) C2#0) 0:int)\n" ++
+  "  (= (. (* (ptr+ (. v2 C1#0) 1:int)) C2#1) 4:int)\n" ++
+  "  (= (. v2 C1#1) 5:int)\n" ++
+  "  (= (. (* (ptr+ (. v3 C1#0) 0:int)) C2#0) 1:int)\n" ++
+  "  (= (. (* (ptr+ (. v3 C1#0) 0:int)) C2#1) 2:int)\n" ++
+  "  (= (. (* (ptr+ (. v3 C1#0) 1:int)) C2#0) 3:int)\n" ++
+  "  (= (. (* (ptr+ (. v3 C1#0) 1:int)) C2#1) 0:int)\n" ++
+  "  (= (. v3 C1#1) 0:int)\n" ++
+  "  (= v4 (* (, (, (, (= (* (ptr+ v5 0:int)) v1) (= (* (ptr+ v5 1:int)) 0:int)) (= (* (ptr+ v5 2:int)) 3:int)) (& v5))))\n" ++
+  "  return (+.s32 (+.s32 (. v2 C1#1) (. v3 C1#1)) (* (ptr+ v4 0:int)))\n" ++
+  "  locals v2 : C1 align 4, v3 : C1 align 4, v4 : *int align 8, v5 : [3]int align 4\n"
+
+/-- An automatic initialiser and a compound literal keep their designators,
+their braces (elided, around a scalar) and the items later ones override,
+which lowering resolves and does not evaluate. -/
+def writtenInits : TestCase := asWritten "automatic initialisers keep designators, braces and overridden items"
+    writtenSrc writtenDecls fun j =>
+  let items := listItems j
+  let over := items.filter isOverridden
+  let s := Json.str
+  -- `q`: `g(1)`, `2` and `k++`; the literal: `g(2)`.
+  if over.size != 4 then some s!"{over.size} overridden items, not 4"
+  else if !(over.any fun o => designatorKinds o == #[s "member", s "index", s "member"]) then
+    some "no overridden item designated .p[1].y"
+  else if !(over.any fun o => designatorKinds o == #[s "index"] && pathLength o == some 1) then
+    some "the literal's overridden [2] is not kept"
+  -- `r`'s 1: no designator, two pairs of braces elided.
+  else if !(items.any fun o => designatorKinds o == #[] && pathLength o == some 3) then
+    some "no item with elided braces"
+  -- `{ 5 }`: a list for a scalar, whose item is the scalar itself.
+  else if !(items.any fun o => pathLength o == some 0 && !isOverridden o) then some "no braced scalar"
+  else if (ofKind j "call").size != 2 then some "the overridden calls are not kept"
+  else if !(over.any fun o => match field o "init" with
+      | some (.obj i) => (objects (.obj i)).any (field · "kind" == some (.str "incDec"))
+      | _ => false) then some "the overridden k++ is not kept"
+  else none
+
+def writtenStaticSrc : String :=
+    "struct S { char c[4]; int n; };\n" ++
+  "union U { int i; float f; };\n" ++
+  "struct P { int x, y; };\n" ++
+  "struct S gs = { .c = \"abc\", .c[1] = 'x', 5 };\n" ++
+  "union U gu = { .i = 1, .f = 2 };\n" ++
+  "struct P gp[2] = { [0 ... 1] = { 1, 2 }, [1].y = 9, [0] = {} };\n" ++
+  "int f(int k) {\n" ++
+  "  struct S s = { .c = \"abc\", .c[1] = (char)k, 5 };\n" ++
+  "  union U u = { .i = k, .f = 2 };\n" ++
+  "  struct P p[2] = { [0 ... 1] = { k, 2 }, [1].y = 9, [0] = {} };\n" ++
+  "  return s.c[1] + u.i + p[1].x;\n" ++
+  "}\n"
+
+/-- (`main-226c683 --emit=decls`.) -/
+def writtenStaticDecls : String :=
+    "object gp external definition align 16 : [2]C1\n" ++
+  "  zeros 8\n" ++
+  "  int 4 1\n" ++
+  "  int 4 9\n" ++
+  "object gs external definition align 4 : C2\n" ++
+  "  int 1 97\n" ++
+  "  int 1 120\n" ++
+  "  int 1 5\n" ++
+  "  zeros 5\n" ++
+  "object gu external definition align 4 : C3\n" ++
+  "  float32 1073741824\n" ++
+  "  unions [:1]\n" ++
+  "function f external external definition : fn(int) -> int\n" ++
+  "composite C1 struct size 8 align 4\n" ++
+  "  member x offset 0 align 4 : int\n" ++
+  "  member y offset 4 align 4 : int\n" ++
+  "composite C2 struct size 8 align 4\n" ++
+  "  member c offset 0 align 1 : [4]char\n" ++
+  "  member n offset 4 align 4 : int\n" ++
+  "composite C3 union size 4 align 4\n" ++
+  "  member i offset 0 align 4 : int\n" ++
+  "  member f offset 0 align 4 : float\n" ++
+  "body f (v1 : int)\n" ++
+  "  (= (* (ptr+ (. v2 C2#0) 0:int)) 97:char)\n" ++
+  "  (= (* (ptr+ (. v2 C2#0) 3:int)) 0:char)\n" ++
+  "  (= (. v2 C2#1) 0:int)\n" ++
+  "  (= (* (ptr+ (. v2 C2#0) 1:int)) ((char) v1))\n" ++
+  "  (= (* (ptr+ (. v2 C2#0) 2:int)) 5:char)\n" ++
+  "  (= (. v3 C3#1) ((float) 2:int))\n" ++
+  "  (= (. (* (ptr+ v4 1:int)) C1#0) (= v5 v1))\n" ++
+  "  (= (. (* (ptr+ v4 1:int)) C1#1) 9:int)\n" ++
+  "  (zero (* (ptr+ v4 0:int)))\n" ++
+  "  return (+.s32 (+.s32 ((int) (* (ptr+ (. v2 C2#0) 1:int))) (. v3 C3#0)) (. (* (ptr+ v4 1:int)) C1#0))\n" ++
+  "  locals v2 : C2 align 4, v3 : C3 align 4, v4 : [2]C1 align 4, v5 : int align 4\n"
+
+/-- Static and automatic initialisers alike keep a string literal that a
+designator splits, a union member that another replaces, and a range that
+later items override in part; a static one's live scalars are folded
+(`scalar`), its overridden ones not (`expr`). -/
+def writtenStatic : TestCase := asWritten "static initialisers keep designators and overridden items"
+    writtenStaticSrc writtenStaticDecls fun j =>
+  let statics := match j with
+    | .obj fs => match field fs "globalInits" with
+      | some g => listItems g
+      | none => #[]
+    | _ => #[]
+  let initKind (o : Array (String × Json)) : Option Json := match field o "init" with
+    | some (.obj i) => field i "kind"
+    | _ => none
+  let over := statics.filter isOverridden
+  if statics.isEmpty then some "no static initialiser lists"
+  -- `.i = 1` and `[0 ... 1] = { 1, 2 }`'s `1` (whose element 0 `[0] = {}` replaces,
+  -- and element 1 `.x` keeps).
+  else if !(over.any fun o => initKind o == some (.str "expr") && designatorKinds o == #[.str "member"]) then
+    some "the overridden .i = 1 is not an unfolded expr"
+  else if over.any (initKind · == some (.str "scalar")) then some "an overridden scalar is folded"
+  else if !(statics.any fun o => designatorKinds o == #[.str "range"] && !isOverridden o) then
+    some "the range is not kept"
+  else if !(statics.any fun o => initKind o == some (.str "string") && !isOverridden o) then
+    some "the split string is not kept"
+  else if (listItems j).size ≤ statics.size then some "the automatic initialisers are not lists"
+  else none
+
+def writtenFlexSrc : String :=
+    "struct F { int n; int a[]; };\n" ++
+  "struct F f1 = { 1, .a = { 1, 2 }, .a = {} };\n" ++
+  "struct F f3 = { 2, .a = { [3] = 4 }, .a[1] = 7 };\n"
+
+/-- (`main-226c683 --emit=decls`.) -/
+def writtenFlexDecls : String :=
+    "object f1 external definition align 4 : C1\n" ++
+  "  int 4 1\n" ++
+  "  int 4 1\n" ++
+  "  int 4 2\n" ++
+  "object f3 external definition align 4 : C1\n" ++
+  "  int 4 2\n" ++
+  "  zeros 4\n" ++
+  "  int 4 7\n" ++
+  "  zeros 4\n" ++
+  "  int 4 4\n" ++
+  "composite C1 struct size 4 align 4\n" ++
+  "  member n offset 0 align 4 : int\n" ++
+  "  member a offset 4 align 4 : []int\n"
+
+/-- Empty braces for a flexible array member override nothing, and are
+kept (marked overridden); a member given elements by designators has them. -/
+def writtenFlex : TestCase := asWritten "a flexible array member's initialiser is kept as written"
+    writtenFlexSrc writtenFlexDecls fun j =>
+  let over := (listItems j).filter isOverridden
+  if !(over.any fun o => match field o "init" with
+      | some (.obj i) => field i "kind" == some (.str "empty")
+      | _ => false) then some "the flexible member's empty braces are not kept"
+  else none
+
+/-- The lowering of an initialiser as written, on crafted trees: an item a
+later one overrides is not lowered (its call is gone), whatever typing
+marked it; the steps follow the items in list order. -/
+def resolveOrder : TestCase :=
+  { name := "lowering applies the items of an initialiser in list order",
+    run := pure <| Id.run do
+      let src := "int g(int);\nint f(void) { int a[2] = { [1] = g(1), [0] = 2, [1] = 3 }; return a[1]; }\n"
+      let t ← match typeSource env src with
+        | .error ds => return some s!"diagnostics: {ds.toList.map (·.render)}"
+        | .ok t => pure t
+      let unmark : TypedSource.Init → TypedSource.Init
+        | .list items => .list (items.map fun (.mk ds p x _) => .mk ds p x false)
+        | i => i
+      let rec unmarkS : TypedSource.Stmt → TypedSource.Stmt
+        | .initObject n ty i => .initObject n ty (unmark i)
+        | .block sc body => .block sc (body.map unmarkS)
+        | st => st
+      let p := { t.program with functions := t.program.functions.map fun fd =>
+        { fd with body := fd.body.map fun b => { b with body := unmarkS b.body } } }
+      match TypedSource.lower t.program, TypedSource.lower p with
+      | .ok a, .ok b =>
+        if Ast.JsonCodec.encodeString a != Ast.JsonCodec.encodeString b then
+          return some "the overridden flag changes the lowering"
+        let got := Emit.Normal.decls t.program.target a
+        if (got.splitOn "call").length > 1 then return some s!"the overridden call is lowered:\n{got}"
+        let i0 := (got.splitOn "ptr+ v1 0:int").head!.length
+        let i1 := (got.splitOn "ptr+ v1 1:int").head!.length
+        if i0 > i1 then return some s!"the steps are not in list order:\n{got}"
+        return none
+      | _, _ => return some "does not lower" }
+
 /-- `elaborateFile` is typing then lowering, and its theorem holds. -/
 example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts file :=
   funext fun env => funext fun opts => funext fun file => elaborateFile_eq env opts file
@@ -1154,6 +1380,7 @@ def suites : List (String × List TestCase) :=
       lowers, noLoweringDiagnostics, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
       traversals, atomicSourceOperands, rmwOrderTmp, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicAccesses, atomicBuiltins,
       sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce, declarations, sharedDeclarations, droppedScopes,
-      localsChecked, staticRangeBounds, treeGlobalInitNull, staticPointerRequired, initObjectTempsRefused])]
+      localsChecked, staticRangeBounds, treeGlobalInitNull, staticPointerRequired, initObjectTempsRefused,
+      writtenInits, writtenStatic, writtenFlex, resolveOrder])]
 
 end LeanCFrontendTests.TypedSourceTests

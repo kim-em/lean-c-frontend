@@ -14,7 +14,7 @@ evaluated `typeof` operands (`typeofOperand`), the generic selections
 objects (`atomicCompound`), the atomic operations typing resolved, which
 lowering expands (`atomic`, in `builtinCall`, `atomicCompound` and
 `atomicOp`), block-scope typedef declarations (`typedef`), the
-optional `globalInits` and `sharedGlobalInits` (typed static initialisers),
+optional `globalInits` and `sharedGlobalInits` (static initialisers as written),
 with every object's `init` `null`, the optional `earlyAtomics`, the
 optional `sourceOnly` storage and the optional `typeofOperands`, of the program and of a function body, that are
 not evaluated).
@@ -80,37 +80,10 @@ def derive(ast):
     for k, a in ast_names.items():
         defs[a] = to_ast(copy.deepcopy(defs[k]))
     defs["staticInit"] = to_ast(defs["staticInit"])
-    alt_of = {a["properties"]["kind"]["const"]: a for a in defs["staticInit"]["oneOf"]}
 
     def obj(kind, **props):
         return {"type": "object", "properties": {"kind": {"const": kind}, **props},
                 "required": ["kind", *props], "additionalProperties": False}
-    tsi = {"$ref": "#/$defs/typedStaticInit"}
-    defs["typedStaticInit"] = {
-        "description": ("TypedSource.StaticInit: an initialiser of an object with static storage, "
-                        "typed as written; array entries are disjoint inclusive index ranges in "
-                        "increasing order."),
-        "oneOf": [
-            obj("zero"),
-            # A scalar whose value is an arithmetic constant, which its
-            # bytes hold, or any other with the pointer constant they hold.
-            {"type": "object",
-             "properties": {"kind": {"const": "scalar"}, "e": {"$ref": "#/$defs/expr"},
-                            "value": {"$ref": "#/$defs/astExpr", "properties": {
-                                "kind": {"enum": ["intConst", "floatConst", "complexConst"]}}}},
-             "required": ["kind", "e", "value"], "additionalProperties": False},
-            {"type": "object",
-             "properties": {"kind": {"const": "scalar"}, "e": {"$ref": "#/$defs/expr"},
-                            "value": {"$ref": "#/$defs/astExpr"},
-                            "pointer": {"$ref": "#/$defs/ptrConst"}},
-             "required": ["kind", "e", "value", "pointer"], "additionalProperties": False},
-            copy.deepcopy(alt_of["string"]),
-            obj("array", entries={"type": "array", "items": {
-                "type": "object",
-                "properties": {"lo": {"$ref": "#/$defs/nat"}, "hi": {"$ref": "#/$defs/nat"}, "init": tsi},
-                "required": ["lo", "hi", "init"], "additionalProperties": False}}),
-            obj("struct", members={"type": "array", "items": tsi}),
-            obj("union", index={"$ref": "#/$defs/nat"}, init=tsi)]}
     data_alt = {a["properties"]["kind"]["const"]: a for a in defs["dataItem"]["oneOf"]}
     defs["ptrConst"] = {
         "description": ("TypedSource.PtrConst: the pointer constant an object's bytes hold for a "
@@ -120,9 +93,9 @@ def derive(ast):
     ginit = s["$defs"]["global"]["properties"]["init"]["oneOf"][1]["properties"]
     defs["staticObjInit"] = {
         "description": ("TypedSource.StaticObjInit: the initialiser of an object with static storage, "
-                        "from which lowering makes its init."),
+                        "as written, its scalars folded, from which lowering makes its init."),
         "type": "object",
-        "properties": {"init": tsi, "freeFloat": copy.deepcopy(ginit["freeFloat"]),
+        "properties": {"init": {"$ref": "#/$defs/init"}, "freeFloat": copy.deepcopy(ginit["freeFloat"]),
                        "flexCount": copy.deepcopy(ginit["flexCount"])},
         "required": ["init"], "additionalProperties": False}
     # The tree's objects have their initialisers in globalInits
@@ -179,23 +152,49 @@ def derive(ast):
                 "required": ["kind", "type", "cat", "loc", *props], "additionalProperties": False}
     # Initialisers as written (`TypedSource.Init`), in a compound literal and
     # an `initObject` statement.
+    pos = {"$ref": "#/$defs/pos"}
+    designator = {"oneOf": [
+        obj("member", name={"type": "string"}, loc=pos),
+        obj("index", e=ex, value=nat),
+        dict(obj("range", lo=ex, hi=ex, loValue=nat, hiValue=nat),
+             description="A GNU range designator; hiValue is not below loValue.")]}
+    item = {
+        "description": ("TypedSource.InitItem: an item of a braced list, in list order: its designators "
+                        "as written, the subobject typing resolved it to (path, from the list's object: "
+                        "each step the elements lo..hi of an array, hi not below lo, or the member lo of "
+                        "a structure or union), its initialiser, and overridden, written only when true: "
+                        "later items override all of what it initialises."),
+        "type": "object",
+        "properties": {"designators": {"type": "array", "items": designator},
+                       "path": {"type": "array", "items": {
+                           "type": "object", "properties": {"lo": nat, "hi": nat},
+                           "required": ["lo", "hi"], "additionalProperties": False}},
+                       "init": ini, "overridden": {"const": True}},
+        "required": ["designators", "path", "init"], "additionalProperties": False}
     defs["init"] = {
-        "description": ("TypedSource.Init: an automatic object's initialiser as written, with "
-                        "designators and brace elision resolved; key is the initialiser's position "
-                        "in the list, and array entries are disjoint inclusive index ranges in "
-                        "increasing order."),
+        "description": ("TypedSource.Init: an initialiser as written, of an automatic object or of one "
+                        "with static storage; key is the initialiser's position in the list. In a static "
+                        "initialiser, each scalar that a later item does not override is folded (scalar)."),
         "oneOf": [
             obj("none"),
             obj("empty", key=nat),
             obj("expr", e=ex, key=nat),
+            # A scalar whose value is an arithmetic constant, which its
+            # bytes hold, or any other with the pointer constant they hold.
+            {"type": "object",
+             "properties": {"kind": {"const": "scalar"}, "e": ex,
+                            "value": {"$ref": "#/$defs/astExpr", "properties": {
+                                "kind": {"enum": ["intConst", "floatConst", "complexConst"]}}},
+                            "key": nat},
+             "required": ["kind", "e", "value", "key"], "additionalProperties": False},
+            {"type": "object",
+             "properties": {"kind": {"const": "scalar"}, "e": ex,
+                            "value": {"$ref": "#/$defs/astExpr"},
+                            "pointer": {"$ref": "#/$defs/ptrConst"}, "key": nat},
+             "required": ["kind", "e", "value", "pointer", "key"], "additionalProperties": False},
             obj("rangeValue", temp=decl, e=ex, key=nat),
             obj("string", units={"type": "array", "items": nat}, key=nat),
-            obj("array", entries={"type": "array", "items": {
-                "type": "object",
-                "properties": {"lo": nat, "hi": nat, "init": ini},
-                "required": ["lo", "hi", "init"], "additionalProperties": False}}),
-            obj("struct", members={"type": "array", "items": ini}),
-            obj("union", index=nat, init=ini),
+            obj("list", items={"type": "array", "items": item, "minItems": 1}),
             dict(obj("steps", steps={"type": "array", "items": {"$ref": "#/$defs/initStep"}}),
                  description=("Init.steps: steps already made, kept in order (a compound literal "
                               "of an AST expression typing reads back)."))]}

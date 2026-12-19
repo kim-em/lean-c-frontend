@@ -112,14 +112,13 @@ partial def hasSideEffects (e : AExpr) : Bool :=
   | .compoundLit _ init _ => initSideEffects init
 
 /-- Whether initialising from `i` may have a side effect: a value that
-has one, or the assignment of a range temporary. -/
+has one, or the assignment of a range temporary (not one of an item later
+ones override, which lowering drops). -/
 partial def initSideEffects : TypedSource.Init → Bool
-  | .expr e _ => hasSideEffects e
+  | .expr e _ | .scalar e _ _ _ => hasSideEffects e
   | .rangeValue .. => true
   | .steps ss => ss.any fun | .store _ v => hasSideEffects v | _ => false
-  | .array es => es.any (initSideEffects ·.init)
-  | .struct ms => ms.any initSideEffects
-  | .union _ x => initSideEffects x
+  | .list items => items.any fun it => !it.overridden && initSideEffects it.init
   | .none | .empty _ | .string .. => false
 
 /-- The side effects of designating the lvalue `x` without accessing it:
@@ -1315,6 +1314,40 @@ partial def staticTypedAt (s : State) (t : QualType) (bf? : Option Ast.BitFieldL
 def staticTyped (s : State) (t : QualType) (tree : ITree) : StaticM TypedSource.StaticInit :=
   staticTypedAt s t none tree
 
+/-- The scalars of a resolved initialiser folded (`TypedSource.Init.scalar`,
+by key, from `k0`, into `vals`), as `staticTypedAt` folds them, in its
+order, with its diagnostics: what an initialiser as written records of
+them (`staticWritten`). -/
+partial def staticValuesAt (s : State) (k0 : Nat) (t : QualType) (bf? : Option Ast.BitFieldLayout)
+    (vals : Array TypedSource.Init) : ITree → StaticM (Array TypedSource.Init)
+  | .none | .empty _ | .string .. => return vals
+  | .expr e _ k =>
+    match t.ty.nonAtomic with
+    | .composite _ | .array .. => throw (e.loc, "init.not-constant", "initializer element is not constant")
+    | _ => do
+      let v := (← staticScalar s t e).toAst s.lowerCtx
+      let v ← match bf? with
+        | some bf => staticBitField s t bf e v
+        | none => pure v
+      return vals.set! (k - k0) (.scalar e v (storedPointer s v) k)
+  | .arr entries =>
+    match arrayElem t with
+    | some (et, _) => entries.foldlM (init := vals) fun vals (_, _, sub) => staticValuesAt s k0 et none vals sub
+    | none => return vals
+  | .struct members =>
+    match t.ty.nonAtomic with
+    | .composite c =>
+      let ms := (s.composites[c]?.map (·.members)).getD #[]
+      (members.zip ms).foldlM (init := vals) fun vals (m, mem) => staticValuesAt s k0 mem.type mem.bitField vals m
+    | _ => return vals
+  | .uni idx v =>
+    match t.ty.nonAtomic with
+    | .composite c =>
+      match s.composites[c]?.bind (·.members[idx]?) with
+      | some mem => staticValuesAt s k0 mem.type mem.bitField vals v
+      | none => return vals
+    | _ => return vals
+
 /-! ## Navigating initialised objects -/
 
 /-- The shape of an aggregate type. -/
@@ -1483,8 +1516,10 @@ partial def ITree.setAt (s : State) (t : QualType) (tree : ITree) (path : List (
   | [] => return (v, tree.anySideEffects, if tree.isNone then #[] else #[tree])
   | (i, hi) :: rest => do
     let some ct := childType s t i | throw "designator outside the object"
-    -- (A designator into empty braces initialises the rest implicitly.)
-    let tree := if tree.isNone || tree matches .empty _ then emptyTree s t else tree
+    -- (A designator into empty braces initialises the rest implicitly:
+    -- the braces are replaced, as the initialisers `gone` reports.)
+    let emptied := if let .empty _ := tree then #[tree] else #[]
+    let tree := if tree.isNone || !emptied.isEmpty then emptyTree s t else tree
     -- A later designator into an array initialised from a string literal
     -- keeps the literal's other code units (C11 6.7.9p19). Each unit is
     -- stored as the value of the element type it represents: `"\xff"`
@@ -1497,24 +1532,26 @@ partial def ITree.setAt (s : State) (t : QualType) (tree : ITree) (path : List (
           let u : AExpr := .mk (.intConst v) et.unqual .rvalue default {}
           (k, k, ITree.expr u u key))
       | x, _ => x
-    match tree, aggKind s t with
-    | .arr es, _ =>
-      let (es', lost, gone) ← updateRange es i hi fun x => x.setAt s ct rest v
-      return (.arr es', lost, gone)
-    | .struct es, _ =>
-      let (c, lost, gone) ← es[i]!.setAt s ct rest v
-      return (.struct (es.set! i c), lost, gone)
-    | .uni j cur, _ =>
-      if j == i then
-        let (c, lost, gone) ← cur.setAt s ct rest v
-        return (.uni i c, lost, gone)
-      let (c, _) ← ITree.none.setAt s ct rest v
-      return (.uni i c, cur.anySideEffects, #[cur])
-    | .none, some (.union ..) =>
-      let (c, lost, gone) ← ITree.none.setAt s ct rest v
-      return (.uni i c, lost, gone)
-    | _, _ =>
-      throw "a designator into a subobject that was initialised as a whole is not supported"
+    let (tree, lost, gone) ← match tree, aggKind s t with
+      | .arr es, _ =>
+        let (es', lost, gone) ← updateRange es i hi fun x => x.setAt s ct rest v
+        pure (.arr es', lost, gone)
+      | .struct es, _ =>
+        let (c, lost, gone) ← es[i]!.setAt s ct rest v
+        pure (.struct (es.set! i c), lost, gone)
+      | .uni j cur, _ =>
+        if j == i then
+          let (c, lost, gone) ← cur.setAt s ct rest v
+          pure (.uni i c, lost, gone)
+        else
+          let (c, _) ← ITree.none.setAt s ct rest v
+          pure (.uni i c, cur.anySideEffects, #[cur])
+      | .none, some (.union ..) =>
+        let (c, lost, gone) ← ITree.none.setAt s ct rest v
+        pure (.uni i c, lost, gone)
+      | _, _ =>
+        throw "a designator into a subobject that was initialised as a whole is not supported"
+    return (tree, lost, if emptied.isEmpty then gone else emptied ++ gone)
 
 /-- The path of the subobject an initialiser list initialises after the
 one at `p` (C11 6.7.9p17): the next member or element of the innermost
@@ -1535,42 +1572,86 @@ partial def advance (s : State) (t : QualType) (p : List (Nat × Nat)) : Option 
         | some j => some (parent ++ [(j, j)])
         | none => advance s t parent
 
-/-! ## Automatic initialisers -/
+/-! ## Initialisers as written -/
 
-/-- The initialiser as written (`TypedSource.Init`) of a resolved
-automatic initialiser, from which lowering makes the steps: the first read
-of a range temporary in layout order (`shareRangeValue` in `Body.lean`;
-`temps` maps each to the value it holds and its declaration) is that
-range's value, which
-lowering evaluates once, there; the others stay reads of the temporary, so
-that the value is stored once however many pieces of the range later
-designators leave. (A range's elements have one key, and lowering keeps
-the steps of a key in layout order, so the first in layout order is the
-first in list order, `TypedSource.initSteps`.) -/
-partial def ITree.toInit (temps : Std.HashMap String (AExpr × TypedSource.LocalDecl)) (t : ITree) :
+/-- What typing records while it types an initialiser, for its form as
+written (`TypedSource.Init`): the keys its explicit initialisers take,
+from `k0` to before `k1` (`State.initKey`), and whether a later one
+replaced an earlier one (`State.initOverrides`), without which no item is
+overridden. -/
+structure InitMarks where
+  k0 : Nat
+  k1 : Nat
+  overrides : Bool
+
+/-- `live` with the keys of the explicit initialisers of a resolved tree
+(from `k0`) set: those of the initialiser as written that later ones do
+not override entirely (`TypedSource.Init.markOverridden`). -/
+partial def ITree.liveKeys (k0 : Nat) (live : Array Bool) : ITree → Array Bool
+  | .none => live
+  | .empty k | .expr _ _ k | .string _ k => live.set! (k - k0) true
+  | .arr es => es.foldl (fun live (_, _, x) => x.liveKeys k0 live) live
+  | .struct ms => ms.foldl (fun live x => x.liveKeys k0 live) live
+  | .uni _ x => x.liveKeys k0 live
+
+/-- The initialiser as written `w` of a resolved tree `t`, with the items
+that later ones override entirely marked (`InitItem.overridden`). -/
+def markWritten (m : InitMarks) (t : ITree) (w : TypedSource.Init) : TypedSource.Init :=
+  if !m.overrides then w else
+  let live := t.liveKeys m.k0 (Array.replicate (m.k1 - m.k0) false)
+  (w.markOverridden fun k => live[k - m.k0]?.getD false).1
+
+/-- `vals` with each scalar of a resolved static initialiser `t` folded
+(`TypedSource.Init.scalar`, by key, from `k0`), from its typed form `si`
+(`staticTyped`). -/
+partial def ITree.scalarValues (k0 : Nat) (vals : Array TypedSource.Init) :
+    ITree → TypedSource.StaticInit → Array TypedSource.Init
+  | .expr _ _ k, .scalar e v p => vals.set! (k - k0) (.scalar e v p k)
+  | .arr es, .array es' => Id.run do
+    let mut vals := vals
+    for h : i in [0:min es.size es'.size] do
+      vals := es[i]!.2.2.scalarValues k0 vals es'[i]!.2.2
+    return vals
+  | .struct ms, .struct ms' => Id.run do
+    let mut vals := vals
+    for h : i in [0:min ms.size ms'.size] do
+      vals := ms[i]!.scalarValues k0 vals ms'[i]!
+    return vals
+  | .uni _ x, .union _ y => x.scalarValues k0 vals y
+  | _, _ => vals
+
+/-- The initialiser as written `w` of an object with static storage, with
+each scalar that initialises a part of the object folded (`Init.scalar`,
+by key, from `k0`, `vals`). -/
+partial def withValues (k0 : Nat) (vals : Array TypedSource.Init) :
+    TypedSource.Init → TypedSource.Init
+  | i@(.expr _ k) => match vals.getD (k - k0) .none with
+    | x@(.scalar ..) => x
+    | _ => i
+  | .list items => .list (items.map fun (.mk ds p x o) => .mk ds p (withValues k0 vals x) o)
+  | i => i
+
+/-- The initialiser as written `w` of an object with static storage, from
+its resolved tree `t` (`markWritten`), with the scalars given the values
+typing folded them to (`staticValuesAt`, with its diagnostics). -/
+def staticWritten (s : State) (m : InitMarks) (ty : QualType) (t : ITree) (w : TypedSource.Init) :
+    StaticM TypedSource.Init := do
+  match t, w with
+  -- (A scalar, the common case.)
+  | .expr _ _ k, .expr _ k' =>
+    match ← staticValuesAt s k ty none #[.none] t with
+    | #[x@(.scalar ..)] => return if k == k' then x else w
+    | _ => return w
+  | _, _ =>
+    let vals ← staticValuesAt s m.k0 ty none (Array.replicate (m.k1 - m.k0) .none) t
+    return markWritten m t (withValues m.k0 vals w)
+
+/-- `staticWritten` from the typed form `si` of `t` (`staticTyped`), which
+has folded its scalars. -/
+def staticWrittenOf (m : InitMarks) (t : ITree) (si : TypedSource.StaticInit) (w : TypedSource.Init) :
     TypedSource.Init :=
-  (go t).run' {}
-where
-  go : ITree → StateM (Std.HashSet String) TypedSource.Init
-  | .none => pure .none
-  | .empty k => pure (.empty k)
-  | .expr e _ k => do
-    match e.node with
-    | .conv .lvalue x _ _ =>
-      match x.node with
-      | .var (.local n) =>
-        match temps[n]? with
-        | some (v, d) =>
-          if (← get).contains n then return .expr e k
-          modify (·.insert n)
-          return .rangeValue d v k
-        | Option.none => return .expr e k
-      | _ => return .expr e k
-    | _ => return .expr e k
-  | .string us k => pure (.string us k)
-  | .arr es => return .array (← es.mapM fun (lo, hi, x) => return .mk lo hi (← go x))
-  | .struct ms => return .struct (← ms.mapM go)
-  | .uni i x => return .union i (← go x)
+  let vals := t.scalarValues m.k0 (Array.replicate (m.k1 - m.k0) .none) si
+  markWritten m t (withValues m.k0 vals w)
 
 /-! ## `constexpr` objects (C23 6.7.1) -/
 

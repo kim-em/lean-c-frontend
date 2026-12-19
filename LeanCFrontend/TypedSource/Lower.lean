@@ -29,7 +29,7 @@ structure LowerError where
 
 /-- The elaborated AST of a typed translation unit. -/
 def lower (t : Program) : Except LowerError Ast.Program := do
-  let C : LowerCtx := { composites := t.composites, target := t.target }
+  let C : LowerCtx := { composites := t.composites, target := t.target, enums := t.enums }
   -- The static initialisers (`StaticObjInit.lower`).
   let S : StaticCtx := { target := t.target, composites := t.composites, enums := t.enums }
   -- The tree's objects have no `init`: their initialisers are

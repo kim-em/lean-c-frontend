@@ -2,16 +2,17 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
-import LeanCFrontend.TypedSource.Basic
+import LeanCFrontend.TypedSource.Resolve
 import LeanCFrontend.Ast.TypeMemo
 
 /-!
 # Lowering static initialisers
 
 An object with static storage keeps its initialiser in the typed source
-tree as written (`StaticInit`, in `Program.globalInits`), each scalar with
-the value typing folded it to. Lowering makes its `Ast.GlobalInit` from it
-(`StaticObjInit.lower`): the initialiser of every element and member
+tree as written (`Init`, in `Program.globalInits`), each scalar that
+initialises a part of it with the value typing folded it to. Lowering
+resolves it (`Init.resolveStatic`) and makes its `Ast.GlobalInit` from the
+result (`StaticObjInit.lower`): the initialiser of every element and member
 (`StaticInit.dense`) and the object's bytes (`StaticInit.flatten`), from
 the layout facts of the program (`StaticCtx`). It evaluates nothing: the
 values, and the pointer constants the bytes hold, are typing's. Typing uses
@@ -175,25 +176,6 @@ def StaticInit.dense (s : StaticCtx) (t : QualType) : StaticInit → Ast.StaticI
       | none => .zero
     | _ => .zero
 termination_by si => sizeOf si
-
-/-- `f` over the value and pointer constant of each scalar of `si`, in
-order. -/
-partial def StaticInit.foldScalars {α} (f : α → Ast.Expr → Option PtrConst → α) (acc : α) : StaticInit → α
-  | .scalar _ v p => f acc v p
-  | .array es => es.foldl (fun a (_, _, x) => x.foldScalars f a) acc
-  | .struct es => es.foldl (fun a x => x.foldScalars f a) acc
-  | .union _ v => v.foldScalars f acc
-  | _ => acc
-
-/-- The functions, by symbol, whose labels the values of `si` take the
-address of, onto `acc`, each once (`Ast.StaticInit.labelFunctions` of its
-`dense` form). -/
-partial def StaticInit.labelFunctions (acc : Array String) : StaticInit → Array String
-  | .scalar _ v _ => Ast.StaticInit.labelFunctions acc (.scalar v)
-  | .array es => es.foldl (fun a (_, _, x) => x.labelFunctions a) acc
-  | .struct es => es.foldl (fun a x => x.labelFunctions a) acc
-  | .union _ v => v.labelFunctions acc
-  | _ => acc
 
 /-! ## Flattening -/
 
@@ -476,12 +458,14 @@ where
       else throw "a scalar whose value is an address constant has no pointer constant"
 
 /-- The `Ast.GlobalInit` of an object of type `t` with the initialiser
-`oi`: as the initialiser lays it out, with a flexible array member of
+`oi`: as the initialiser, resolved, lays it out, with a flexible array member of
 `oi.flexCount` elements, whose extent is `sizeof` the structure plus
 theirs (`Ast.GlobalInit.flexCount`). An error says why `oi` is not an
-initialiser typing builds (`StaticInit.check`). -/
+initialiser typing builds (`Init.resolveStatic`, `Resolved.toStatic`,
+`StaticInit.check`). -/
 def StaticObjInit.lower (s : StaticCtx) (t : QualType) (oi : StaticObjInit) : Except String Ast.GlobalInit := do
   let size := ((s.layout t.ty).map (·.size)).getD 0
+  let flex := (flexibleMember? s.composites t).map (·.2.1)
   let n := oi.flexCount
   let (s, size) ← if n == 0 then pure (s, size) else
     match flexibleMember? s.composites t with
@@ -489,8 +473,12 @@ def StaticObjInit.lower (s : StaticCtx) (t : QualType) (oi : StaticObjInit) : Ex
       pure ({ s with composites := withFlexCount s.composites t n },
         size + n * ((s.layout e.ty).map (·.size)).getD 0)
     | none => throw "an object with no flexible array member has a flexible array member's count"
-  oi.init.check s t
-  return { typed := oi.init.dense s t, flat := oi.init.flatten s t size,
+  -- The initialiser as written, resolved (`Init.resolveStatic`), with
+  -- the flexible array member given its elements.
+  let L : InitCtx := { composites := s.composites, enums := s.enums, target := s.target }
+  let si ← (← oi.init.resolveStatic L t flex).toStatic
+  si.check s t
+  return { typed := si.dense s t, flat := si.flatten s t size,
            freeFloat := oi.freeFloat, flexCount := n }
 
 end LeanCFrontend.TypedSource

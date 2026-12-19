@@ -199,16 +199,17 @@ termination_by s => sizeOf s
 
 def Init.collect (cur : Nat) (c : Collected) : Init → Collected
   | .none | .empty _ | .string .. => c
-  | .expr e _ => Expr.collect cur c e
+  | .expr e _ | .scalar e _ _ _ => Expr.collect cur c e
   | .rangeValue t e _ => Expr.collect cur (c.add cur t) e
   | .steps ss => ss.attach.foldl (fun c ⟨x, _⟩ => InitStep.collect cur c x) c
-  | .array es => es.attach.foldl (fun c ⟨x, _⟩ => InitEntry.collect cur c x) c
-  | .struct ms => ms.attach.foldl (fun c ⟨x, _⟩ => Init.collect cur c x) c
-  | .union _ x => Init.collect cur c x
+  | .list items => items.attach.foldl (fun c ⟨x, _⟩ => InitItem.collect cur c x) c
 termination_by i => sizeOf i
 
-def InitEntry.collect (cur : Nat) (c : Collected) : InitEntry → Collected
-  | .mk _ _ x => Init.collect cur c x
+/-- (Not an item later ones override: typing declares what it made with a
+`declare` statement, as lowering drops it; nor its designators, constant
+expressions, `Elab.constValue`.) -/
+def InitItem.collect (cur : Nat) (c : Collected) : InitItem → Collected
+  | .mk _ _ x o => if o then c else Init.collect cur c x
 termination_by e => sizeOf e
 
 /-- `c` with the declarations in `s`, which is in the scope `cur`. -/

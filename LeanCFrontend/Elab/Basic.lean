@@ -402,6 +402,10 @@ structure State where
   /-- The next key of an initialiser (`ITree.expr`): keys increase in the
   order initialisers are elaborated, which is initialiser-list order. -/
   initKey : Nat := 0
+  /-- The number of times an initialiser replaced an earlier one, or empty
+  braces (`ITree.setAt`'s `gone`): an initialiser as written whose typing
+  left it unchanged has no item later ones override (`InitMarks`). -/
+  initOverrides : Nat := 0
   /-- Per function (by index), what its declarations so far say
   (`FunAux`). -/
   funAux : Std.HashMap Nat FunAux := {}
@@ -908,7 +912,8 @@ def bindTag (name : String) (b : TagBinding) : ElabM Unit := modify fun s =>
 
 /-- What lowering reads from the program, for the typed expressions that
 typing lowers itself (`TypedSource.Expr.toAst`): the composite table. -/
-def State.lowerCtx (s : State) : TypedSource.LowerCtx := { composites := s.composites, target := s.target }
+def State.lowerCtx (s : State) : TypedSource.LowerCtx :=
+  { composites := s.composites, target := s.target, enums := s.enums }
 
 /-- A fresh name containing a `.`, which no C identifier contains. -/
 def freshName (base : String) : ElabM String := do
@@ -1459,15 +1464,9 @@ def fitsIn (t : Target) (k : IntKind) (v : Int) : Bool :=
   t.intMin k ≤ v && v ≤ (t.intMax k : Int)
 
 /-- Convert `v` to integer kind `k` (C11 6.3.1.3): modulo 2^width for
-unsigned kinds; for signed kinds GCC also reduces modulo 2^width. -/
-def wrapTo (t : Target) (k : IntKind) (v : Int) : Int :=
-  if k == .bool then (if v == 0 then 0 else 1)
-  else
-    let w := t.intWidth k
-    let m : Int := (2 ^ w : Nat)
-    let r := v % m
-    let r := if r < 0 then r + m else r
-    if t.isSigned k && r > (t.intMax k : Int) then r - m else r
+unsigned kinds; for signed kinds GCC also reduces modulo 2^width
+(`Target.wrapInt`, which lowering uses too). -/
+@[inline] def wrapTo (t : Target) (k : IntKind) (v : Int) : Int := t.wrapInt k v
 
 /-! ## Compatibility and composite types (C11 6.2.7)
 

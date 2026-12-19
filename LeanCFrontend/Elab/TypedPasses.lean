@@ -159,14 +159,7 @@ partial def markStep : InitStep → InitStep
   | .store p v => .store p (markE v)
   | s => s
 
-partial def markInit : Init → Init
-  | .expr e k => .expr (markE e) k
-  | .rangeValue t e k => .rangeValue t (markE e) k
-  | .steps ss => .steps (ss.map markStep)
-  | .array es => .array (es.map fun | .mk lo hi x => .mk lo hi (markInit x))
-  | .struct ms => .struct (ms.map markInit)
-  | .union i x => .union i (markInit x)
-  | i => i
+partial def markInit (i : Init) : Init := i.map markE markStep
 
 /-- Set the flag on the floating-point operations of a statement, but for
 those of the compound statements in it whose state is off. -/
@@ -285,14 +278,9 @@ where
   stepM (g : Array Stmt → m (Array Stmt)) (ob : String → m Unit) : InitStep → m InitStep
     | .store p v => return .store p (← exprM g ob v)
     | s => pure s
-  initM (g : Array Stmt → m (Array Stmt)) (ob : String → m Unit) : Init → m Init
-    | .expr e k => return .expr (← exprM g ob e) k
-    | .rangeValue t e k => return .rangeValue t (← exprM g ob e) k
-    | .steps ss => return .steps (← ss.mapM (stepM g ob))
-    | .array es => return .array (← es.mapM fun | .mk lo hi x => return .mk lo hi (← initM g ob x))
-    | .struct ms => return .struct (← ms.mapM (initM g ob))
-    | .union i x => return .union i (← initM g ob x)
-    | i => pure i
+  initM (g : Array Stmt → m (Array Stmt)) (ob : String → m Unit) (i : Init) : m Init :=
+    -- (What lowering evaluates: not the items later ones override.)
+    i.mapM (exprM g ob) (stepM g ob) (live := true)
 
 /-- The bounds that statements set, in them, in the `vlaBoundExpr`s of
 their expressions and in the statement expressions inside those. -/

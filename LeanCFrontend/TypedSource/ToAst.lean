@@ -4,6 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.TypedSource.LowerAtomic
 import LeanCFrontend.TypedSource.Locals
+import LeanCFrontend.TypedSource.Resolve
 import Std.Data.HashSet
 import Std.Data.HashMap
 
@@ -38,6 +39,9 @@ initialise, and the target, for `size_t`. -/
 structure LowerCtx where
   composites : Array Ast.Composite := #[]
   target : Target := default
+  /-- The enumerations, for the values of a character array's code units
+  (`InitCtx.unitValue`). -/
+  enums : Array Ast.EnumInfo := #[]
   /-- The names of the objects of each scope of the function being
   lowered (`Collected.lists`), by `Stmt.block`'s `scope`. -/
   scopeLocals : Array (Array String) := #[]
@@ -174,7 +178,7 @@ def arrayElemOf (t : Ast.QualType) : Option (Ast.QualType × Nat) :=
   | .array e (.fixed n) => some (e, n)
   | _ => none
 
-/-- An initialisation step in layout order (`Init.toSteps`): the step, the
+/-- An initialisation step in layout order (`Resolved.toSteps`): the step, the
 key of its initialiser (`none` for a zero fill) and whether it assigns a
 range temporary (`Init.rangeValue`). -/
 abbrev RawStep := Ast.InitStep × Option Nat × Bool
@@ -191,7 +195,7 @@ the array at `path`. -/
 def zeroElements (acc : Array RawStep) (path : Array Ast.SubobjectStep) (lo hi : Nat) : Array RawStep :=
   (List.range' lo (hi - lo)).foldl (init := acc) fun acc i => acc.push (.zero (path.push (.element i)), none, false)
 
-/-- Layout-order steps (`Init.toSteps`) in initialiser-list order (C11
+/-- Layout-order steps (`Resolved.toSteps`) in initialiser-list order (C11
 6.7.9p19), the order of the AST (`docs/AST.md`, *Initialisers*): by the
 key of each explicit step's initialiser, a `zero` step immediately after
 the explicit step that precedes it in layout (first, when none does), and
@@ -222,6 +226,110 @@ def initSteps (steps : Array RawStep) : Array Ast.InitStep := Id.run do
         out := out.push (.store p v)
     | _, _ => out := out.push st
   return out
+
+/-- The initialiser `C` resolves with (`InitCtx`). -/
+def LowerCtx.initCtx (C : LowerCtx) : InitCtx :=
+  { composites := C.composites, enums := C.enums, target := C.target }
+
+/-- A leaf of an automatic initialiser being resolved (`Init.resolveAst`),
+its value lowered: empty braces, a value stored, the value of a GNU range
+assigned to its temporary `temp` (of type `ty`, at `loc`; `Init.rangeValue`),
+a string literal's code units, or steps already made. Each has its
+initialiser's key. -/
+inductive ALeaf where
+  | empty (key : Nat)
+  | store (e : Ast.Expr) (key : Nat)
+  | range (temp : String) (ty : Ast.QualType) (loc : SrcPos) (e : Ast.Expr) (key : Nat)
+  | string (units : Array Nat) (key : Nat)
+  | steps (ss : Array Ast.InitStep)
+  deriving Inhabited
+
+/-- The `LeafOps` of an automatic initialiser: a code unit of a string
+literal that a designator splits is stored as the integer constant of its
+value in the element type, with the literal's key. -/
+def ALeaf.ops : LeafOps ALeaf where
+  isEmpty := fun | .empty _ => true | _ => false
+  string? := fun | .string us k => some (us, k) | _ => none
+  unit := fun et v k => .store (.mk (.intConst v) et.unqual .rvalue default) k
+
+/-- Whether a resolved initialiser is `none` (not explicitly initialised). -/
+def Resolved.isNone {α : Type} : Resolved α → Bool
+  | .none => true
+  | _ => false
+
+mutual
+
+/-- The steps of the resolved initialiser of an object of type `t` at the
+path `path`, in layout order, each explicit one with its key and whether
+it is the assignment of a range temporary (`initSteps` puts them in list
+order): the members not explicitly initialised are zero-initialised (C11
+6.7.9p21); unnamed bit-fields are left alone (6.7.9p9), and so is a
+flexible array member not initialised. -/
+def Resolved.toSteps (C : LowerCtx) (t : Ast.QualType) (path : Array Ast.SubobjectStep) :
+    Resolved ALeaf → Array RawStep
+  | .none => #[(.zero path, Option.none, false)]
+  | .leaf (.empty key) => #[(.zero path, some key, false)]
+  | .leaf (.store e key) => #[(.store path e, some key, false)]
+  | .leaf (.range tmp ty loc e key) =>
+    -- `tmp = e`; `initSteps` keeps the first of them in list order, and
+    -- makes the others reads of `tmp`.
+    #[(.store path (.mk (.assign (.mk (.var (.local tmp)) ty .lvalue loc) e) ty .rvalue loc), some key, true)]
+  | .leaf (.string units key) =>
+    let n := (arrayElemOf t).map (·.2) |>.getD units.size
+    #[(.string path units (min n units.size), some key, false)]
+  -- (In order: one key, which `initSteps` keeps in layout order.)
+  | .leaf (.steps ss) => ss.map fun x => prefixRawStep path (x, some 0, false)
+  | .arr ⟨entries⟩ =>
+    if entries.all (·.2.2.isNone) then #[(.zero path, Option.none, false)]
+    else match arrayElemOf t with
+      | some (et, n) => Resolved.entriesSteps C et path n 0 #[] entries
+      | Option.none => #[]
+  | .struct ⟨members⟩ =>
+    if members.all (·.isNone) then #[(.zero path, Option.none, false)]
+    else match t.ty.nonAtomic with
+      | .composite c =>
+        let ms := (C.composites[c]?.map (·.members)).getD #[]
+        Resolved.membersSteps C c ms path 0 #[] members
+      | _ => #[]
+  | .uni idx v =>
+    match t.ty.nonAtomic with
+    | .composite c =>
+      match C.composites[c]?.bind (·.members[idx]?) with
+      | some m => v.toSteps C m.type (path.push (.member c idx))
+      | Option.none => #[]
+    | _ => #[]
+
+/-- `acc` followed by the steps of the entries of an array of `n` elements
+of type `et`, from the element `next` on: zero for the elements between
+the entries and after the last, and each entry's initialiser for each of
+its elements (lowered once, then placed at each element). (`acc` keeps
+this linear in the number of entries.) -/
+def Resolved.entriesSteps (C : LowerCtx) (et : Ast.QualType) (path : Array Ast.SubobjectStep) (n next : Nat)
+    (acc : Array RawStep) : List (Nat × Nat × Resolved ALeaf) → Array RawStep
+  | [] => zeroElements acc path next n
+  | (lo, hi, x) :: rest =>
+    let rel := x.toSteps C et #[]
+    let elems := (List.range' lo (hi + 1 - lo)).foldl (init := zeroElements acc path next lo) fun acc i =>
+      rel.foldl (init := acc) fun acc s => acc.push (prefixRawStep (path.push (.element i)) s)
+    Resolved.entriesSteps C et path n (hi + 1) elems rest
+
+/-- `acc` followed by the steps of the members `i` onwards of the
+structure `c` with the members `ms`. (`acc` keeps this linear in the
+number of members.) -/
+def Resolved.membersSteps (C : LowerCtx) (c : Nat) (ms : Array Ast.Member) (path : Array Ast.SubobjectStep)
+    (i : Nat) (acc : Array RawStep) : List (Resolved ALeaf) → Array RawStep
+  | [] => acc
+  | x :: rest =>
+    let here : Array RawStep := match ms[i]? with
+      | Option.none => #[]
+      | some m =>
+        if m.name.isNone && m.bitField.isSome then #[]
+        -- A flexible array member has no elements to zero (C11 6.7.2.1p18).
+        else if x.isNone && m.type.ty matches .array _ .incomplete then #[]
+        else x.toSteps C m.type (path.push (.member c i))
+    if i < ms.size then Resolved.membersSteps C c ms path (i + 1) (acc ++ here) rest else acc
+
+end
 
 /-- The statement of a position that holds one (a branch, a loop's body, a
 labelled statement): the statements lowering gives there, which are one
@@ -305,7 +413,7 @@ def ExprNode.toAst (C : LowerCtx) (ty : Ast.QualType) : ExprNode → Ast.ExprNod
   | .call fn args fnType g => .call (fn.toAst C) (args.attach.map fun ⟨x, _⟩ => (x.toAst C)) fnType g
   | .builtin b args name fenvAccess => .builtin b (args.attach.map fun ⟨x, _⟩ => (x.toAst C)) name fenvAccess
   | .vaArg ap => .vaArg (ap.toAst C)
-  | .compoundLit name init _ => .compoundLit name (initSteps (init.toSteps C ty #[]))
+  | .compoundLit name init _ => .compoundLit name (initSteps ((init.resolveAst C ty).toSteps C ty #[]))
   | .stmtExpr sc body value =>
     let (ss, C') := Stmt.bodyToAsts C body
     .stmtExpr (C.scopeLocals[sc]?.getD #[]) (C.freeing C' ss) (value.attach.map fun ⟨x, _⟩ => (x.toAst C'))
@@ -355,79 +463,30 @@ def AtomicOrder.toAst (C : LowerCtx) : AtomicOrder → LowerAtomic.Order
   | .runtime e => .inr (e.toAst C)
 termination_by x => sizeOf x
 
-/-- The steps of the initialiser of an object of type `t` at the path
-`path`, in layout order, each explicit one with its key and whether it is
-the assignment of a range temporary (`initSteps` puts them in list order):
-the members not explicitly initialised are zero-initialised (C11
-6.7.9p21); unnamed bit-fields are left alone (6.7.9p9), and so is a
-flexible array member not initialised. -/
-def Init.toSteps (C : LowerCtx) (t : Ast.QualType) (path : Array Ast.SubobjectStep) :
-    Init → Array RawStep
-  | .none => #[(.zero path, none, false)]
-  | .empty key => #[(.zero path, some key, false)]
-  | .expr e key => #[(.store path (e.toAst C), some key, false)]
-  | .rangeValue tmp e key =>
-    -- `tmp = e`; `initSteps` keeps the first of them in list order, and
-    -- makes the others reads of `tmp`.
-    let ty := e.ty.unqual
-    #[(.store path (.mk (.assign (.mk (.var (.local tmp.name)) ty .lvalue e.loc) (e.toAst C)) ty .rvalue e.loc),
-      some key, true)]
-  | .string units key =>
-    let n := (arrayElemOf t).map (·.2) |>.getD units.size
-    #[(.string path units (min n units.size), some key, false)]
-  -- (In order: one key, which `initSteps` keeps in layout order.)
-  | .steps ss => ss.attach.map fun ⟨x, _⟩ => prefixRawStep path (x.toAst C, some 0, false)
-  | .array ⟨entries⟩ =>
-    if entries.all (·.init.isNone) then #[(.zero path, none, false)]
-    else match arrayElemOf t with
-      | some (et, n) => InitEntry.toStepsL C et path n 0 #[] entries
-      | none => #[]
-  | .struct ⟨members⟩ =>
-    if members.all (·.isNone) then #[(.zero path, none, false)]
-    else match t.ty.nonAtomic with
-      | .composite c =>
-        let ms := (C.composites[c]?.map (·.members)).getD #[]
-        Init.membersSteps C c ms path 0 #[] members
-      | _ => #[]
-  | .union idx v =>
-    match t.ty.nonAtomic with
-    | .composite c =>
-      match C.composites[c]?.bind (·.members[idx]?) with
-      | some m => v.toSteps C m.type (path.push (.member c idx))
-      | none => #[]
-    | _ => #[]
-termination_by x => sizeOf x
-
-/-- `acc` followed by the steps of the entries of an array of `n` elements
-of type `et`, from the element `next` on: zero for the elements between
-the entries and after the last, and each entry's initialiser for each of
-its elements (lowered once, then placed at each element). (`acc` keeps
-this linear in the number of entries.) -/
-def InitEntry.toStepsL (C : LowerCtx) (et : Ast.QualType) (path : Array Ast.SubobjectStep) (n next : Nat)
-    (acc : Array RawStep) : List InitEntry → Array RawStep
-  | [] => zeroElements acc path next n
-  | .mk lo hi x :: rest =>
-    let rel := x.toSteps C et #[]
-    let elems := (List.range' lo (hi + 1 - lo)).foldl (init := zeroElements acc path next lo) fun acc i =>
-      rel.foldl (init := acc) fun acc s => acc.push (prefixRawStep (path.push (.element i)) s)
-    InitEntry.toStepsL C et path n (hi + 1) elems rest
-termination_by x => sizeOf x
-
-/-- `acc` followed by the steps of the members `i` onwards of the
-structure `c` with the members `ms`. (`acc` keeps this linear in the
-number of members.) -/
-def Init.membersSteps (C : LowerCtx) (c : Nat) (ms : Array Ast.Member) (path : Array Ast.SubobjectStep)
-    (i : Nat) (acc : Array RawStep) : List Init → Array RawStep
-  | [] => acc
-  | x :: rest =>
-    let here : Array RawStep := match ms[i]? with
-      | none => #[]
-      | some m =>
-        if m.name.isNone && m.bitField.isSome then #[]
-        -- A flexible array member has no elements to zero (C11 6.7.2.1p18).
-        else if x.isNone && m.type.ty matches .array _ .incomplete then #[]
-        else x.toSteps C m.type (path.push (.member c i))
-    if i < ms.size then Init.membersSteps C c ms path (i + 1) (acc ++ here) rest else acc
+/-- The initialiser as written `i` of an object of type `t`, resolved
+(`TypedSource.Resolve`), each leaf lowered: the items of each list applied
+in order to the subobjects typing resolved them to, so that what a later
+item overrides is not lowered (C11 6.7.9p19). -/
+def Init.resolveAst (C : LowerCtx) (t : Ast.QualType) : Init → Resolved ALeaf
+  | .none => .none
+  | .empty k => .leaf (.empty k)
+  | .expr e k => .leaf (.store (e.toAst C) k)
+  | .scalar e _ _ k => .leaf (.store (e.toAst C) k)
+  | .rangeValue tmp e k => .leaf (.range tmp.name e.ty.unqual e.loc (e.toAst C) k)
+  | .string us k => .leaf (.string us k)
+  | .steps ss => .leaf (.steps (ss.attach.map fun ⟨x, _⟩ => x.toAst C))
+  | .list items =>
+    let L := C.initCtx
+    items.attach.foldl (init := L.empty t) fun tree ⟨it, h⟩ =>
+      match it, h with
+      | .mk _ path init _, h =>
+        have : sizeOf init < sizeOf items := by
+          have := Array.sizeOf_lt_of_mem h
+          simp only [InitItem.mk.sizeOf_spec] at this
+          omega
+        match L.typeAt t path with
+        | some st => tree.setAt L ALeaf.ops t path 0 (Init.resolveAst C st init)
+        | none => tree
 termination_by x => sizeOf x
 
 def InitStep.toAst (C : LowerCtx) : InitStep → Ast.InitStep
@@ -444,7 +503,7 @@ def Stmt.toAsts (C : LowerCtx) : Stmt → Array Ast.Stmt
   | .init name steps => #[.init name (steps.attach.map fun ⟨x, _⟩ => (x.toAst C))]
   | .initObject name ty init =>
     -- (`init x #[]` is only ever a declaration without an initialiser.)
-    let steps := initSteps (init.toSteps C ty #[])
+    let steps := initSteps ((init.resolveAst C ty).toSteps C ty #[])
     #[.init name (if steps.isEmpty then #[.zero #[]] else steps)]
   | .block sc body =>
     let (ss, C') := Stmt.bodyToAsts C body
