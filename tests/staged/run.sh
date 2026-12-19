@@ -74,6 +74,30 @@
 #                                 the same, for the second target only
 #                                 (failing without the cross compiler the
 #                                 header records)
+#        run.sh --record-new NOTE FILE...   add entries for corpus files
+#                                 that the oracle does not record yet
+#                                 (newer than the oracle), with the built
+#                                 lean-cfront (or $LEAN_CFRONT): in
+#                                 oracle.txt and oracle-aarch64.txt, for
+#                                 each target whose corpus has the file
+#                                 (`files`, `files64`) and whose compiler
+#                                 this host has as the header records
+#                                 (each other skipped, and said so; a file
+#                                 added to neither fails). A file already
+#                                 recorded in either fails, as does one
+#                                 that is not a corpus file of the target
+#                                 (or a real-code unit): nothing is added.
+#                                 The header, the earlier `# NOTE` lines
+#                                 and every recorded entry stay as they
+#                                 are, byte for byte: the new entries are
+#                                 placed in order among them, and each
+#                                 file changed gets the line `# NOTE`, as
+#                                 with --rerecord
+#        run.sh --record-new-aarch64 NOTE FILE...
+#                                 the same, for the second target only
+#                                 (a file recorded in oracle-aarch64.txt
+#                                 fails; failing without the cross
+#                                 compiler the header records)
 #        run.sh --update-realcode-entries BIN NOTE ENTRY...
 #                                 the same as `LEAN_CFRONT=BIN run.sh
 #                                 --rerecord NOTE ENTRY...` (the real-code
@@ -87,7 +111,9 @@
 # commit that lists the files whose hashes change and why; for an AST
 # change made on purpose, only the affected entries are re-recorded (with
 # --rerecord), with the branch's binary, once each file's change is checked
-# to be exactly the intended one.
+# to be exactly the intended one. Files added to the corpus since the
+# recording are added with --record-new, once each one's output is checked
+# against main's.
 set -uo pipefail
 # One collation for sorting, recording and joining.
 export LC_ALL=C
@@ -99,6 +125,8 @@ ORACLE64="${STAGED_ORACLE64:-$ROOT/tests/staged/oracle-aarch64.txt}"
 ORACLERC="${STAGED_ORACLERC:-$ROOT/tests/staged/oracle-realcode.txt}"
 CROOT="${STAGED_CORPUS_ROOT:-$ROOT}"
 mode=check
+# (--record-new: the re-recording of entries not yet recorded.)
+RNEW=
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
 case "${1:-}" in
   --update) mode=update; BIN=$2; REV=$3 ;;
@@ -107,6 +135,8 @@ case "${1:-}" in
   --update-realcode) mode=update-realcode; BIN=$2; REV=$3 ;;
   --rerecord) mode=rerecord; RTARGETS=all; NOTE=${2:-}; RENTRIES=("${@:3}") ;;
   --rerecord-aarch64) mode=rerecord; RTARGETS=aarch64; NOTE=${2:-}; RENTRIES=("${@:3}") ;;
+  --record-new) mode=rerecord; RNEW=1; RTARGETS=all; NOTE=${2:-}; RENTRIES=("${@:3}") ;;
+  --record-new-aarch64) mode=rerecord; RNEW=1; RTARGETS=aarch64; NOTE=${2:-}; RENTRIES=("${@:3}") ;;
   --update-realcode-entries) mode=rerecord; RTARGETS=all; BIN=${2:-}; NOTE=${3:-}; RENTRIES=("${@:4}") ;;
   --fingerprints) mode=fingerprints ;;
 esac
@@ -173,6 +203,13 @@ put_entry() {
   awk -v l="$2" 'BEGIN { split(l, a, " ") } $1 == a[1] { print l; next } { print }' "$1" > "$work/o" &&
     cat "$work/o" > "$1"
 }
+# add_entries FILE NEW: the entries of NEW (not in FILE) are placed among
+# FILE's, in order (C locale, by path), after its header and note lines,
+# which stay as they are.
+add_entries() {
+  { grep '^#' "$1"; { grep -v '^#' "$1"; cat "$2"; } | sort -t ' ' -k1,1; } > "$work/o" &&
+    cat "$work/o" > "$1"
+}
 # note FILE LINE: LINE is added after FILE's recording header and the
 # earlier such lines.
 note() {
@@ -180,10 +217,14 @@ note() {
     cat "$work/o" > "$1"
 }
 if [ $mode = rerecord ]; then
+  # The option, in messages.
+  ropt=--rerecord; [ -n "$RNEW" ] && ropt=--record-new
+  [ $RTARGETS = aarch64 ] && ropt=$ropt-aarch64
+  rnone="nothing re-recorded"; [ -n "$RNEW" ] && rnone="nothing added"
   # The note and the entries, checked before anything is run: corpus files
   # (tests/..., or absolute, or ./tests/...: each once) and real-code units.
-  [ -n "$NOTE" ] || { echo "FAIL --rerecord: no note"; exit 1; }
-  [ ${#RENTRIES[@]} -gt 0 ] || { echo "FAIL --rerecord: no entries"; exit 1; }
+  [ -n "$NOTE" ] || { echo "FAIL $ropt: no note"; exit 1; }
+  [ ${#RENTRIES[@]} -gt 0 ] || { echo "FAIL $ropt: no entries"; exit 1; }
   RFILES=(); RCENTRIES=()
   declare -A rseen=()
   for e in "${RENTRIES[@]}"; do
@@ -192,12 +233,33 @@ if [ $mode = rerecord ]; then
     rseen[$e]=1
     case $e in
       tests/*)
-        [ -f "$CROOT/$e" ] || { echo "FAIL --rerecord: no file $e"; exit 1; }
+        [ -f "$CROOT/$e" ] || { echo "FAIL $ropt: no file $e"; exit 1; }
         if [ $RTARGETS = aarch64 ]; then ros=("$ORACLE64"); else ros=("$ORACLE" "$ORACLE64"); fi
-        awk -v e="$e" '!/^#/ && $1 == e { found = 1 } END { exit !found }' "${ros[@]}" 2>/dev/null ||
-          { echo "FAIL --rerecord: $e is not recorded"; exit 1; }
+        if [ -n "$RNEW" ]; then
+          # A file of the corpus (`files`; for the second target only,
+          # `files64`), recorded in no oracle concerned.
+          case $e in
+            *.c) ;;
+            *) echo "FAIL $ropt: $e is not a C file of the corpus"; exit 1 ;;
+          esac
+          case /$e in
+            */aarch64/*|*/realcode/*) echo "FAIL $ropt: $e is not in the corpus the oracle records"; exit 1 ;;
+          esac
+          case $RTARGETS,/$e in
+            aarch64,*/ldbl64/*) echo "FAIL $ropt: $e is not in the second target's corpus"; exit 1 ;;
+          esac
+          for o in "${ros[@]}"; do
+            [ -e "$o" ] || continue
+            awk -v e="$e" '!/^#/ && $1 == e { found = 1 } END { exit !found }' "$o" &&
+              { echo "FAIL $ropt: $e is already recorded in $(basename "$o")"; exit 1; }
+          done
+        else
+          awk -v e="$e" '!/^#/ && $1 == e { found = 1 } END { exit !found }' "${ros[@]}" 2>/dev/null ||
+            { echo "FAIL --rerecord: $e is not recorded"; exit 1; }
+        fi
         RFILES+=("$e") ;;
       *)
+        [ -z "$RNEW" ] || { echo "FAIL $ropt: $e is not a corpus file (tests/...)"; exit 1; }
         [ $RTARGETS = all ] || { echo "FAIL --rerecord-aarch64: $e is not a corpus file (tests/...)"; exit 1; }
         awk -v e="$e" '!/^#/ && $1 == e { found = 1 } END { exit !found }' "$ORACLERC" 2>/dev/null ||
           { echo "FAIL --rerecord: $e is not recorded"; exit 1; }
@@ -451,29 +513,53 @@ if [ $mode = rerecord ]; then
   # rerecord ORACLE FN HOW: stage the entry of each listed file that ORACLE
   # records, by FN, and the note; fails if a run failed, or gave no entry
   # of the file.
+  # With --record-new, the entries of the listed files that the target's
+  # corpus has (`files`, or `files64` for one64) are added instead, in
+  # order, and the result is checked to be the oracle as it was, with the
+  # note and those entries only.
   rerecord() {
     local oracle=$1 fn=$2 how=$3 f e s n=0
     stage "$oracle" || return 1
     s=$STAGEFILE
+    : > "$work/added"
     for f in "${RFILES[@]}"; do
-      awk -v f="$f" '!/^#/ && $1 == f { found = 1 } END { exit !found }' "$oracle" || continue
+      if [ -n "$RNEW" ]; then
+        case $fn,/$f in one64,*/ldbl64/*) continue ;; esac
+      else
+        awk -v f="$f" '!/^#/ && $1 == f { found = 1 } END { exit !found }' "$oracle" || continue
+      fi
       e=$("$fn" "$CROOT/$f")
       case $e in *" FAILED "*) echo "FAIL $how: the run of the frontend failed: $e"; return 1 ;; esac
       printf '%s\n' "$e" | grep -q -x -E "$(printf '%s' "$f" | sed 's/[][\\.*^$+?(){}|]/\\&/g') [0-9a-f]{64}( host)?" ||
         { echo "FAIL $how: no entry for $f: $e"; return 1; }
-      put_entry "$s" "$e" || return 1
+      if [ -n "$RNEW" ]; then printf '%s\n' "$e" >> "$work/added" || return 1
+      else put_entry "$s" "$e" || return 1
+      fi
       redone[$f]=1; n=$((n + 1))
     done
     [ $n = 0 ] && return 0
+    if [ -n "$RNEW" ]; then
+      cp "$s" "$work/before" || return 1
+      add_entries "$s" "$work/added" || return 1
+    fi
     note "$s" "# $NOTE" || return 1
-    rdone+=("oracle: $n entries of $(basename "$oracle") re-recorded")
+    if [ -n "$RNEW" ]; then
+      # Removing the note and the new entries gives back the oracle.
+      awk 'FILENAME == ARGV[1] { a[$0]; next } !($0 in a)' "$work/added" "$s" |
+        awk -v l="# $NOTE" '$0 == l && !done { done = 1; next } { print }' > "$work/o" &&
+        cmp -s "$work/o" "$work/before" ||
+        { echo "FAIL $how: adding the entries would change the oracle's other lines"; return 1; }
+      rdone+=("oracle: $n entries added to $(basename "$oracle")")
+    else
+      rdone+=("oracle: $n entries of $(basename "$oracle") re-recorded")
+    fi
   }
   declare -A redone=()
   if [ ${#RFILES[@]} -gt 0 ]; then
     if [ $RTARGETS = all ]; then
       recn=$(head -1 "$ORACLE" | sed -n -E 's/^# recorded by .*; (native: .+); path sha256$/\1/p')
       if [ -n "$recn" ] && [ "$recn" = "$(native)" ]; then
-        rerecord "$ORACLE" one "the default target" || { echo "FAIL --rerecord: nothing re-recorded"; exit 1; }
+        rerecord "$ORACLE" one "the default target" || { echo "FAIL $ropt: $rnone"; exit 1; }
       else
         echo "skip the default target: recorded with another host compiler (${recn:-no recording header}; this is $(native))"
       fi
@@ -487,19 +573,24 @@ if [ $mode = rerecord ]; then
       why=
     fi
     if [ -z "$why" ]; then
-      export AARCH64_CC; rerecord "$ORACLE64" one64 "aarch64-linux" || { echo "FAIL --rerecord: nothing re-recorded"; exit 1; }
+      export AARCH64_CC; rerecord "$ORACLE64" one64 "aarch64-linux" || { echo "FAIL $ropt: $rnone"; exit 1; }
     elif [ $RTARGETS = aarch64 ]; then
-      echo "FAIL --rerecord-aarch64: $why: nothing re-recorded"; exit 1
+      echo "FAIL $ropt: $why: $rnone"; exit 1
     else
       echo "skip aarch64-linux: $why"
     fi
     # Every file named is re-recorded somewhere.
     for f in "${RFILES[@]}"; do
-      [ -n "${redone[$f]:-}" ] ||
-        { echo "FAIL --rerecord: $f is recorded only with compilers this host does not have: nothing re-recorded"; exit 1; }
+      if [ -n "$RNEW" ]; then
+        [ -n "${redone[$f]:-}" ] ||
+          { echo "FAIL $ropt: $f would be recorded only with compilers this host does not have: nothing added"; exit 1; }
+      else
+        [ -n "${redone[$f]:-}" ] ||
+          { echo "FAIL --rerecord: $f is recorded only with compilers this host does not have: nothing re-recorded"; exit 1; }
+      fi
     done
   fi
-  publish || { echo "FAIL --rerecord: not published"; exit 1; }
+  publish || { echo "FAIL $ropt: not published"; exit 1; }
   printf '%s\n' "${rdone[@]}"
   exit 0
 fi
