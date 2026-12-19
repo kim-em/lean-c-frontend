@@ -186,10 +186,12 @@ structure FoldRecord where
 
 /-- Type a parsed translation unit: the typed source tree (PLAN.md,
 *Staged elaboration*), every diagnostic about the program, and what
-`Options.recordFolds` records. -/
-def typeFull (opts : Options) (systemFiles : Std.HashSet String) (tu : TranslationUnit) :
-    TypedSource.Program × Array Diagnostic × FoldRecord :=
-  let st := { initState opts systemFiles with extRegions := tu.extRegions }
+`Options.recordFolds` records. The declarations get their scopes and
+provenance from `src` (`DeclSource`: the tokens the tree was parsed
+from), as each is declared; without them, none. -/
+def typeFull (opts : Options) (systemFiles : Std.HashSet String) (tu : TranslationUnit)
+    (src : DeclSource := {}) : TypedSource.Program × Array Diagnostic × FoldRecord :=
+  let st := { initState opts systemFiles with extRegions := tu.extRegions, declSource := src }
   let st := match (elabTranslationUnit tu).run st with
     | .ok _ s => s
     | .error _ s => s
@@ -211,9 +213,9 @@ def typeFull (opts : Options) (systemFiles : Std.HashSet String) (tu : Translati
   (p, st.diags, { folds := st.folds, constants := st.constants })
 
 /-- Type a parsed translation unit (`typeFull`). -/
-def typeTranslationUnit (opts : Options) (systemFiles : Std.HashSet String) (tu : TranslationUnit) :
-    TypedSource.Program × Array Diagnostic :=
-  let (t, ds, _) := typeFull opts systemFiles tu
+def typeTranslationUnit (opts : Options) (systemFiles : Std.HashSet String) (tu : TranslationUnit)
+    (src : DeclSource := {}) : TypedSource.Program × Array Diagnostic :=
+  let (t, ds, _) := typeFull opts systemFiles tu src
   (t, ds)
 
 /-- Lower a typed translation unit, for the elaborator's own entry points:
@@ -228,16 +230,16 @@ def lowerOrReport (t : TypedSource.Program) (ds : Array Diagnostic) : Program ×
 
 /-- Elaborate a parsed translation unit: typing (`typeFull`), then
 lowering. -/
-def elaborateFull (opts : Options) (systemFiles : Std.HashSet String) (tu : TranslationUnit) :
-    Program × Array Diagnostic × FoldRecord :=
-  let (t, ds, fr) := typeFull opts systemFiles tu
+def elaborateFull (opts : Options) (systemFiles : Std.HashSet String) (tu : TranslationUnit)
+    (src : DeclSource := {}) : Program × Array Diagnostic × FoldRecord :=
+  let (t, ds, fr) := typeFull opts systemFiles tu src
   let (p, ds) := lowerOrReport t ds
   (p, ds, fr)
 
 /-- Elaborate a parsed translation unit. -/
-def elaborate (opts : Options) (systemFiles : Std.HashSet String) (tu : TranslationUnit) :
-    Program × Array Diagnostic :=
-  let (p, ds, _) := elaborateFull opts systemFiles tu
+def elaborate (opts : Options) (systemFiles : Std.HashSet String) (tu : TranslationUnit)
+    (src : DeclSource := {}) : Program × Array Diagnostic :=
+  let (p, ds, _) := elaborateFull opts systemFiles tu src
   (p, ds)
 
 end LeanCFrontend.Elab

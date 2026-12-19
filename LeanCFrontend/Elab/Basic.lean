@@ -280,6 +280,24 @@ structure ProtoParams where
   addrTaken : Std.HashSet String := {}
   deriving Inhabited
 
+/-- A declaration's provenance (`Ast.DeclProvenance`) from the token of its
+identifier, given the digests of the physical files computed so far, by
+source of bytes, with those it computed added (`Frontend.tokenProvenance`). -/
+abbrev ProvenanceOf :=
+  Std.HashMap Nat (Option String) → Syntax.Token → Ast.DeclProvenance × Std.HashMap Nat (Option String)
+
+/-- What typing reads besides the syntax tree to give each declaration of
+an object or function its scope and provenance (`Ast.DeclLoc.scopeStart`,
+`scopeEnd`, `provenance`) where it declares it (`declaredAt`): the token
+stream that the tree's locations index (`Syntax.Loc.first` and `last`,
+`Syntax.parseFull`), and, when the provenance is wanted, how to find it
+from a token. A tree typed without its tokens (the default) gives its
+declarations neither. -/
+structure DeclSource where
+  tokens : Array Syntax.Token := #[]
+  provenance? : Option ProvenanceOf := none
+  deriving Inhabited
+
 structure State where
   target : Target
   dialect : Dialect
@@ -482,6 +500,23 @@ structure State where
   (`TypeMemo.ChainMemo`, `recordArray`), for `typeLayout` and
   `checkRestrict` (issue #239). -/
   chains : Squash TypeMemo.ChainMemo := Squash.mk .empty
+  /-- The tokens and provenance the declarations' scopes and provenance
+  come from (`DeclSource`, `declaredAt`). -/
+  declSource : DeclSource := {}
+  /-- The digests of the physical files computed so far for the
+  declarations' provenance (`ProvenanceOf`), by source of bytes: each
+  source is hashed once. Kept by the rollbacks that keep diagnostics. -/
+  digests : Std.HashMap Nat (Option String) := {}
+  /-- 1 + the index of the last token of the innermost block being typed
+  (C11 6.8.2p2, 6.8.5p5: a compound statement, function bodies and the
+  bodies of statement expressions included, or a `for` statement), where
+  the scope of a block-scope declaration in it ends (`inBlock`,
+  `Ast.DeclLoc.scopeEnd`); 0 outside every block. The other blocks
+  (6.8.4p3, 6.8.5p5: the other selection and iteration statements, and
+  the sub-statements of all of them) need no entry: a declaration in one
+  is in a compound statement or a `for` statement inside it, or is the
+  first clause of the `for` statement itself. -/
+  blockLast : Nat := 0
   deriving Inhabited
 
 abbrev ElabM := EStateM Unit State
@@ -596,12 +631,15 @@ the program (an unselected `_Generic` association). The record of the
 profile errors reported (`profileReported`) is kept with them, so that a
 system header still gets one error per class, and so are the positions of
 redeclarations (`declLocs`) and the alignments they give objects and
-functions, and the addresses taken of the objects that `s0` has
-(`survivingAddrs`, and in the prototype scopes open, `protoParams`). -/
+functions, the addresses taken of the objects that `s0` has
+(`survivingAddrs`, and in the prototype scopes open, `protoParams`), and
+the digests of the files hashed for the declarations' provenance
+(`digests`), which need not be computed again. -/
 def State.withDiagnosticsOf (s0 s1 : State) : State :=
   let s := { s0 with diags := s1.diags, errors := s1.errors, profileReported := s1.profileReported,
                      -- And the addresses taken (`State.addrTaken`).
-                     addrTaken := s0.survivingAddrs s1, protoParams := s1.protoParams }
+                     addrTaken := s0.survivingAddrs s1, protoParams := s1.protoParams,
+                     digests := s1.digests }
   -- The positions of the redeclarations of objects and functions declared
   -- before (`declLocs`, every declaration) are kept too: a declaration in
   -- an unselected `_Generic` association still declares the entity.
@@ -625,12 +663,13 @@ errors (the rejection of a profile class, or a constraint violation in a
 statement expression that recovered, such as `expr.register-address`), the
 record of the profile errors reported, and, for the same reason, the
 addresses taken of the objects that `s0` has (`survivingAddrs`,
-`protoParams`). -/
+`protoParams`); and the digests computed (`digests`), as
+`withDiagnosticsOf` keeps them. -/
 def State.withErrorsOf (s0 s1 : State) : State :=
   let added := (s1.diags.extract s0.diags.size s1.diags.size).filter (·.severity == .error)
   { s0 with diags := s0.diags ++ added, errors := s0.errors + added.size,
             profileReported := s1.profileReported, addrTaken := s0.survivingAddrs s1,
-            protoParams := s1.protoParams }
+            protoParams := s1.protoParams, digests := s1.digests }
 
 /-- Run `x`; if it fails, run `recover`. Diagnostics are kept. -/
 def recovering (x : ElabM α) (recover : ElabM α) : ElabM α :=
@@ -789,6 +828,20 @@ def withScope (k : ScopeKind) (x : ElabM α) : ElabM α := do
     return r
   catch e =>
     popScopesTo (n - 1)
+    throw e
+
+/-- Run `x` inside the block whose last token is `l.last` (`State.blockLast`):
+the scopes of the block-scope declarations in it, not in a block inside
+it, end there (C11 6.2.1p4). -/
+def inBlock (l : Syntax.Loc) (x : ElabM α) : ElabM α := do
+  let saved := (← get).blockLast
+  modify fun s => { s with blockLast := l.last + 1 }
+  try
+    let r ← x
+    modify fun s => { s with blockLast := saved }
+    return r
+  catch e =>
+    modify fun s => { s with blockLast := saved }
     throw e
 
 def atFileScope : ElabM Bool := return (← get).scopes.size == 1

@@ -164,8 +164,8 @@ without the built-in preprocessor's record (as the external route's). -/
 def markerProvenance (text n : String) : List (Option DeclProvenance) :=
   let (toks, _) := Syntax.lex Dialect.default "m.c" text
   let (tu, _) := Syntax.parse Dialect.default toks
-  let (p, _) := Elab.elaborate {} (Syntax.systemFiles toks) tu
-  (declsOf (annotateProvenance toks none p) n).toList.map (·.provenance)
+  let (p, _) := Elab.elaborate {} (Syntax.systemFiles toks) tu (declSource toks none)
+  (declsOf p n).toList.map (·.provenance)
 
 def markers : List TestCase :=
   let text := "# 1 \"m.c\"\n# 1 \"same.h\" 1 3\nint a;\n# 10 \"same.h\"\nint b;\n# 20 \"same.h\" 3\nint c;\n"

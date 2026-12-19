@@ -604,14 +604,14 @@ def main (args : List String) : IO UInt32 := do
   let elabOpts := if cfg.emit == .constfoldCheck then { cfg.opts with recordFolds := true }
     else if cfg.emit == .localsCheck then { cfg.opts with checkLocals := true } else cfg.opts
   -- Only the JSON outputs show the declarations' provenance, so only they
-  -- pay for hashing the files (`annotateProvenance`).
+  -- pay for hashing the files (`declSource`).
   let withProvenance := cfg.emit == .json || cfg.emit == .jsonRoundTrip
   -- The typed source tree is written after typing: lowering and the
   -- checker do not run.
   if cfg.emit == .typedJson || cfg.emit == .typedJsonRoundTrip then
     let (t, ds) ← timedPure cfg "elaborate" fun _ =>
-      let (t, ds, _) := Elab.typeFull elabOpts sys tu
-      (annotateProvenanceTyped toks origins (annotateScopesTyped toks tu t), ds)
+      let (t, ds, _) := Elab.typeFull elabOpts sys tu (declSource toks origins)
+      (t, ds)
     let diags := frontDiags ++ TokenOrigins.annotate origins ds
     printDiagnostics cfg diags
     if diags.any (·.severity == .error) then return 1
@@ -631,9 +631,7 @@ def main (args : List String) : IO UInt32 := do
       return 1
   -- Typing, then lowering (PLAN.md, *Staged elaboration*), one phase.
   let (p, ds, folds) ← timedPure cfg "elaborate" fun _ =>
-    let (t, ds, folds) := Elab.typeFull elabOpts sys tu
-    let t := annotateScopesTyped toks tu t
-    let t := if withProvenance then annotateProvenanceTyped toks origins t else t
+    let (t, ds, folds) := Elab.typeFull elabOpts sys tu (declSource toks origins (provenance := withProvenance))
     let (p, ds) := Elab.lowerOrReport t ds
     (p, ds, folds)
   let diags := frontDiags ++ TokenOrigins.annotate origins ds

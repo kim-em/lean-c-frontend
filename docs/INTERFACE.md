@@ -282,13 +282,13 @@ is the rest: an error from typing is returned as it is; otherwise
 `lower`, whose failure is the internal diagnostic `internal.lower` (a
 frontend bug) after the warnings, then `Check.checkWellTyped`, whose
 failure is `internal.check` as before; on success the program, with
-typing's warnings. Lowering reports no diagnostic of its own. The
-declarations' provenance and scopes (`Ast.DeclLoc.provenance`,
-`scopeStart`, `scopeEnd`) are typing's last step, on the tree
-(`annotateProvenanceTyped`, `annotateScopesTyped`, from the tokens and the
-syntax tree), and `lower` copies declaration locations as they are: so
-the program the theorems below speak of is the annotated one, the program
-an entry point returns. By
+typing's warnings. Lowering reports no diagnostic of its own. Typing
+gives each declaration its provenance and scope (`Ast.DeclLoc.provenance`,
+`scopeStart`, `scopeEnd`) as it declares it, from the tokens and the
+preprocessor's record (`Elab.DeclSource`, `Frontend.declSource`; docs/AST.md,
+*The typed source tree*), and `lower` copies declaration locations as
+they are: so the program the theorems below speak of is the program an
+entry point returns. By
 definition (`elaborate_eq`, `elaborateBytes_eq`, `elaborateIO_eq`,
 `elaborateBytesIO_eq`, `elaborateBytesWith_eq`, `elaboratePreprocessed_eq`)
 each `elaborate` form is `finishTyped` of its `typeSource` form, and the

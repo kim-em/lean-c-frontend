@@ -196,6 +196,53 @@ def explicitAlignOf (s : Specs) (a : AttrInfo) : Option Nat :=
 def withAlignSpecs (dl : Ast.DeclLoc) (s : Specs) (a : AttrInfo) : Ast.DeclLoc :=
   { dl with alignas := s.alignas.filter (· != 0), gnuAligned := a.aligned }
 
+/-- Where a declaration of an object or function is in the token stream
+(`DeclSource.tokens`): the index of its identifier's token, and of the
+last token of the declarator that declares it (the whole declarator, of
+an init-declarator or of a function definition), none for an implicit
+declaration, which no declarator declares. -/
+structure DeclTokens where
+  name : Nat
+  last : Option Nat
+
+/-- The tokens of the declaration that the declarator `d` makes
+(`DeclTokens`), whose identifier is its own. -/
+partial def declTokens (d : Syntax.Declarator) : DeclTokens :=
+  { name := nameOf d, last := d.loc?.map (·.last) }
+where
+  nameOf : Syntax.Declarator → Nat
+    | .mk _ dd => go dd
+  go : Syntax.DirectDecl → Nat
+    | .name l _ _ => l.first
+    | .paren _ _ d => nameOf d
+    | .array _ i .. | .func _ i .. => go i
+    | .abstract => 0
+
+/-- `dl`, a declaration that typing makes, at the tokens `t`, with its
+scope and provenance, as typing decides them here (`DeclSource`): its
+scope begins after the last token of its declarator (C11 6.2.1p7,
+`DeclLoc.scopeStart`) and, at block scope, ends at the last token of the
+innermost block being typed (6.2.1p4, `State.blockLast`,
+`DeclLoc.scopeEnd`); an implicit declaration has neither. Its provenance
+is that of its identifier's token, when it is wanted. A token that is not
+in `DeclSource.tokens` (a tree typed without them) gives none. -/
+def declaredAt (t : DeclTokens) (dl : Ast.DeclLoc) : ElabM Ast.DeclLoc := do
+  let s ← get
+  let src := s.declSource
+  let blockLast := s.blockLast
+  let posOf (k : Nat) : Option SrcPos := src.tokens[k]?.map (·.pos)
+  let dl := if dl.implicit then dl else
+    { dl with scopeStart := t.last.bind posOf,
+              scopeEnd := if dl.scope == .block && blockLast != 0 then posOf (blockLast - 1) else none }
+  let some f := src.provenance? | return dl
+  let some tok := src.tokens[t.name]? | return dl
+  -- The digests are taken out of the state, so that `f` adds to them in
+  -- place.
+  let digests ← modifyGet fun st => (st.digests, { st with digests := {} })
+  let (pv, digests) := f digests tok
+  modify fun st => { st with digests }
+  return { dl with provenance := some pv }
+
 /-- The storage-class specifier of a declaration, as `DeclLoc` records it. -/
 def declStorage (s : Specs) : Ast.DeclStorage :=
   match s.storage with
@@ -216,8 +263,8 @@ def respellFun (t src : FunType) : FunType :=
 /-- Declare or redeclare a function. Returns its index. `written` is the
 typedef name the declarator is, for a function declared through a typedef
 of function type (`F f;`). -/
-def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a : AttrInfo)
-    (asmLabel : Option String) (isDefinition : Bool) (written : Option String := none) :
+def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunType) (s : Specs)
+    (a : AttrInfo) (asmLabel : Option String) (isDefinition : Bool) (written : Option String := none) :
     ElabM Nat := do
   let file ← atFileScope
   if !file && s.storage == some .static then
@@ -235,7 +282,7 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
     fail pos "decl.alias-definition" s!"'{name}' defined both normally and as an alias"
   let isDefinition := isDefinition || isAlias
   -- Its `aligned` attribute (none of `_Alignas`, reported above).
-  let dl : Ast.DeclLoc :=
+  let dl ← declaredAt dt
     { loc := pos, scope := if file then .file else .block,
       status := if isDefinition then .definition else .declaration, storage := declStorage s,
       gnuAligned := a.aligned, spelling := .ofFunction ft written }
@@ -392,8 +439,8 @@ def commonAfter (name : String) (pos : SrcPos) (status thisStatus : DefStatus) (
 
 /-- Declare or redeclare an object with linkage: at file scope, or `extern`
 at block scope. Returns its index in the globals. -/
-def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s : Specs) (a : AttrInfo)
-    (asmLabel : Option String) (init : Option Initializer) : ElabM Nat := do
+def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (t : QualType) (s : Specs)
+    (a : AttrInfo) (asmLabel : Option String) (init : Option Initializer) : ElabM Nat := do
   let file ← atFileScope
   if !file && s.storage != some .extern then
     fail pos "internal.declare-object" "declareObject on a block-scope object without linkage"
@@ -440,7 +487,7 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
       s!"array size missing in '{name}': a tentative definition with internal linkage must have a complete type"
   let align ← objectAlign t s a pos
   let a ← tlsModelCheck s a pos
-  let dl : Ast.DeclLoc := withAlignSpecs
+  let dl ← declaredAt dt <| withAlignSpecs
     { loc := pos, scope := if file then .file else .block, status, storage := declStorage s,
       spelling := .ofObject t } s a
   -- A libc builtin called earlier made `name` a function (`externCall`).

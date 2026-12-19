@@ -83,8 +83,8 @@ def finishTyped (r : Except (Array Diagnostic) Typed) : Except (Array Diagnostic
 
 /-- Lex, parse and type preprocessed text (`name` is the main file's
 name), after the preprocessor's diagnostics `cppDiags`. The declarations
-get their provenance (`annotateProvenanceTyped`, with the digests `known`
-of the files read, when the caller has them). -/
+get their scopes and provenance as typing declares them (`declSource`,
+with the digests `known` of the files read, when the caller has them). -/
 def typePreprocessed (opts : Options) (name text : String)
     (prov? : Option InternalCpp.Provenance) (cppDiags : Array Diagnostic := #[])
     (known : String → Option String := fun _ => none) :
@@ -95,8 +95,7 @@ def typePreprocessed (opts : Options) (name text : String)
   let (tu, parseDiags) := Syntax.parse opts.dialect toks
   let front := cppDiags ++ TokenOrigins.annotate origins (lexDiags.map (lexDiagnostic opts) ++ parseDiags)
   if front.any (·.severity == .error) then .error (shown front) else
-  let (t, ds) := Elab.typeTranslationUnit opts sys tu
-  let t := annotateScopesTyped toks tu (annotateProvenanceTyped toks origins t known)
+  let (t, ds) := Elab.typeTranslationUnit opts sys tu (declSource toks origins known)
   let diags := front ++ TokenOrigins.annotate origins ds
   if diags.any (·.severity == .error) then .error (shown diags) else
   .ok { program := t, diagnostics := shown diags }
@@ -147,7 +146,7 @@ def elaborate (env : Env) (source : String) (file : String := "<input>") :
 `host` instead of `env.files` (`env` still gives everything else). After
 preprocessing, `digests` may give the SHA-256 of the bytes `host` gave for
 each file name, which the declarations' provenance then uses instead of
-hashing them again (`annotateProvenanceTyped`). -/
+hashing them again (`declSource`). -/
 def typeSourceBytesWith (host : InternalCpp.Host IO.RealWorld) (env : Env) (source : ByteArray)
     (file : String := "<input>") (digests : IO (String → Option String) := pure fun _ => none) :
     IO (Except (Array Diagnostic) Typed) := do
