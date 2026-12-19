@@ -819,7 +819,8 @@ def ast : List TestCase :=
           encodeDecode q == some q),
    check "each member has the range of its declaration, which round-trips"
      (let src := "struct outer { struct inner *p; struct inner { int a; } in; };\n" ++
-        "struct m { int a, b; union { int u; float f; }; __extension__ struct { int x; } ; };\n"
+        "struct m { int a, b; union { int u; float f; }; __extension__ struct { int x; } ; };\n" ++
+        "struct bf { unsigned x : 3, : 0, y : 2 __attribute__((aligned(4))); _Static_assert(1, \"ok\"); char fam[]; };\n"
       match elaborate (Env.x86_64LinuxGlibc #[]) src "t.c" with
       | .error _ => false
       | .ok e =>
@@ -842,7 +843,12 @@ def ast : List TestCase :=
           -- (the second without its `__extension__`).
           ranges "m" == some [(some "a", some ((2, 12), (2, 20))), (some "b", some ((2, 12), (2, 20))),
                               (none, some ((2, 22), (2, 47))), (none, some ((2, 63), (2, 81)))] &&
-          ((JsonCodec.encodeString q).splitOn "\"declRange\"").length == 11 && encodeDecode q == some q),
+          -- Named and unnamed bit-fields of one attributed declaration share
+          -- its range; the `_Static_assert` gives none; a flexible array
+          -- member has its own.
+          ranges "bf" == some [(some "x", some ((3, 13), (3, 67))), (none, some ((3, 13), (3, 67))),
+                               (some "y", some ((3, 13), (3, 67))), (some "fam", some ((3, 94), (3, 104)))] &&
+          ((JsonCodec.encodeString q).splitOn "\"declRange\"").length == 15 && encodeDecode q == some q),
    check "a member has no range when typing has no tokens"
      ((elabC "struct s { int a; };").composites.all fun c => c.members.all (·.declRange.isNone)),
    check "typing gives the scopes from the tokens it is given, and none without them (#305)"

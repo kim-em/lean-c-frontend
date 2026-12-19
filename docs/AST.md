@@ -461,17 +461,26 @@ defined in a member list: a definition inside a member's declaration, as
 `inner` in `struct outer { struct inner *p; struct inner { int a; } in; };`
 (where `in` has the range of `struct inner { int a; } in;` and `p` that of
 `struct inner *p;`), has its `defRange` inside that member's
-`declRange`. The member declarations of a list do not overlap, so a
-definition directly inside a member list is inside the `declRange` of the
-members of exactly one declaration, unless that declaration declares no
-member: a tagged definition alone (`struct inner { int a; };` in the list,
-which declares nothing, `decl.does-not-declare`) or a `_Static_assert`
-gives no member, and so no range. It is none when typing had no tokens to place the `;` (a
-syntax tree typed without them, `Elab.DeclSource`, as `scopeStart` of a
-`DeclLoc`), and for the members of the structures the frontend declares
-itself, such as `__va_list_tag`, which have no source. `WellTyped` and the checker do
-not constrain it. After linking it is that of the unit whose entry was
-kept, as `defRange`.
+`declRange`. Inside is by `offset`, the byte offset in the preprocessed
+translation unit, of both ends: compare `offset`s, not files, lines and
+columns, which need not order the declarations (with the built-in
+preprocessor, the declarations of one macro invocation, such as one that
+expands to `int a; int b;`, all have the invocation's file, line and
+column at both ends; the external preprocessor gives columns in the
+expanded text). By offset, the member declarations of a list do not
+overlap, so a definition directly inside a member list is inside the
+`declRange` of the members of exactly one declaration, unless that
+declaration declares no member: a tagged definition alone (`struct inner {
+int a; };` in the list, which declares nothing, `decl.does-not-declare`)
+or a `_Static_assert` gives no member, and so no range. This holds in the
+table of one translation unit: after linking, a composite's `defRange` and
+its members' `declRange`s are those of the unit whose entry was kept, and
+the entries of a nested type and of the type around it may be kept from
+different units, whose offsets are not comparable. It is none when typing
+had no tokens to place the `;` (a syntax tree typed without them,
+`Elab.DeclSource`, as `scopeStart` of a `DeclLoc`), and for the members of
+the structures the frontend declares itself, such as `__va_list_tag`,
+which have no source. `WellTyped` and the checker do not constrain it.
 
 A bit-field also has a `BitFieldLayout`:
 

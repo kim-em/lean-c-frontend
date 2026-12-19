@@ -834,7 +834,9 @@ requirement `hardwarefloat`).
   declaration share it (`int a, b;`), and an anonymous structure or union
   member has its own. A structure, union or enum defined inside a member's
   declaration (`struct outer { struct inner *p; struct inner { int a; }
-  in; };`) has its `defRange` inside that member's range, so that a
+  in; };`) has its `defRange` inside that member's range, by `offset`
+  within one translation unit (not by line and column, which a macro
+  expansion can share, nor across linked units), so that a
   nested definition can be placed in the member list of the composite
   around it; a declaration that declares no member (`struct inner { int a;
   };` alone, which declares nothing) has no range. Typing sets it, from the

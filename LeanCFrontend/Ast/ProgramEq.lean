@@ -269,8 +269,8 @@ def eqLocal (m : Squash EqMemo) : (a b : LocalVar) → R (a = b)
       (by intro h; simp_all)
 
 def eqMember (m : Squash EqMemo) : (a b : Member) → R (a = b)
-  | ⟨n, t, o, bf, al, as, ga⟩, ⟨n', t', o', bf', al', as', ga'⟩ =>
-    ((R.dec (n = n' ∧ o = o' ∧ bf = bf' ∧ al = al' ∧ as = as' ∧ ga = ga') m).and (eqQ · t t')).imp
+  | ⟨n, t, o, bf, al, as, ga, dr⟩, ⟨n', t', o', bf', al', as', ga', dr'⟩ =>
+    ((R.dec (n = n' ∧ o = o' ∧ bf = bf' ∧ al = al' ∧ as = as' ∧ ga = ga' ∧ dr = dr') m).and (eqQ · t t')).imp
       (by intro h; simp_all)
 
 def eqComposite (m : Squash EqMemo) : (a b : Composite) → R (a = b)
