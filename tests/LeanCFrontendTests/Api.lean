@@ -718,6 +718,35 @@ def ioCases : List TestCase := [
       | .ok b, .ok c =>
         return if a.program == b.program && b.program == c.program then none else some "the programs differ"
       | r, _ => return some s!"pure elaboration failed: {ids r}" },
+  -- The typed source tree, not only the program: lowering drops what the
+  -- tree keeps (parentheses, spans, typedef names), so the replay of the
+  -- typing forms is checked on the tree's exact encoding and the warnings.
+  { name := "typeSourceIO, then typeSource on the environment it returns", run := do
+      let .ok env ← Env.probe {} | return some "probe failed"
+      let src := "#include <stdio.h>\n#include <stdlib.h>\ntypedef int myint;\n" ++
+        "int main(void) { myint x = (abs((-3))); printf(\"%d\\n\", (x)); return 0; }\n"
+      let (r, env') ← typeSourceIO env src "t.c"
+      let .ok a := r | return some "typeSourceIO failed"
+      if env'.files.isEmpty then return some "no files recorded"
+      let .ok env'' := env'.render >>= Env.parse | return some "the JSON form does not read back"
+      let enc (t : Typed) := TypedSource.JsonCodec.encodeString t.program
+      match typeSource env' src "t.c", typeSource env'' src "t.c" with
+      | .ok b, .ok c =>
+        return if enc a == enc b && enc b == enc c && a.diagnostics == b.diagnostics &&
+            b.diagnostics == c.diagnostics then none else some "the typed source trees differ"
+      | _, _ => return some "pure typing failed" },
+  { name := "typeSourceBytesIO with a header from the disk, then typeSourceBytes", run := withTmpDir fun dir => do
+      IO.FS.writeFile (dir / "h.h") "#define TWICE(x) ((x) + (x))\ntypedef long hl;\nstatic hl h = TWICE(2);\n"
+      let src := "#include \"h.h\"\nint f(void) { return (int)(sizeof (h)) + (TWICE(1)); }\n".toUTF8
+      let main := (dir / "m.c").toString
+      let (r, env') ← typeSourceBytesIO (Env.x86_64LinuxGlibc #[]) src main
+      let .ok a := r | return some "typeSourceBytesIO failed"
+      if !env'.files.toList.any (·.1.endsWith "/h.h") then return some "the header is not recorded"
+      let enc (t : Typed) := TypedSource.JsonCodec.encodeString t.program
+      match typeSourceBytes env' src main with
+      | .ok b => return if enc a == enc b && a.diagnostics == b.diagnostics then none
+                  else some "the typed source trees differ"
+      | .error _ => return some "pure typing failed" },
   { name := "Env.probe gives the options' search list, profile and macros", run := do
       let opts : Options := { profile := Profile.ofList [.vla], macros := #[.define "Z"], includeDirs := #["."] }
       let .ok env ← Env.probe opts | return some "probe failed"

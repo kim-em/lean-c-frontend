@@ -317,10 +317,18 @@ action applied to a state of the world `w` (`IO α` is a function from the
 state, `EST IO.Error IO.RealWorld α`), ending in `w'`. For a successful
 run, the run of the typing form from the same state ends in the same
 state, with the same recorded environment, with a tree `t` whose lowering
-is the program, with typing's warnings; and `t` is the pure typing
-(`typePreprocessed`) of what the preprocessor gave, on the recorded
-inputs: its text, provenance and diagnostics, and the digests of the
-files it read:
+is the program, with typing's warnings; and the conclusion says what that
+run did. `TypedRun host env source file digests w w' t`: the
+preprocessor's run (`InternalCpp.runCore` through `host`, with the
+environment's configuration, macros and `-include` files, on `source`)
+from `w` succeeded with a result `r`, the digests' action then gave
+`known`, ending in `w'`, and `t` is `typePreprocessed env.toOptions
+(displayName file) r.1.text r.1.provenance r.1.diagnostics known`, the
+pure typing of that run's output. `RecordedRun` adds, for the recording
+forms, the record they made, the run of `typeSourceBytesWith` through the
+disk host recording into it (`InternalCpp.ioHost`, as a `TypedRun`), the
+record read at the end, and the returned environment, `env` with the
+recorded files added:
 
 ```lean
 theorem elaborateBytesIO_lower {env env' : Env} {source : ByteArray} {file : String}
@@ -328,45 +336,92 @@ theorem elaborateBytesIO_lower {env env' : Env} {source : ByteArray} {file : Str
     (h : elaborateBytesIO env source file w = .ok (.ok e, env') w') :
     ∃ t, typeSourceBytesIO env source file w = .ok (.ok t, env') w' ∧
       TypedSource.lower t.program = .ok e.program ∧ e.diagnostics = t.diagnostics ∧
-      ∃ text prov? cppDiags known,
-        typePreprocessed env.toOptions (displayName file) text prov? cppDiags known = .ok t
+      RecordedRun env source file w w' t env'
 ```
 
 (`elaborateIO_lower` is the same with `typeSourceIO`, and
-`elaborateBytesWith_lower` with `typeSourceBytesWith`, without the
-environment). That `t` is also `typeSourceBytes` on the returned
-environment, with the same bytes and file name (the recording forms'
-contract above), is not proved: it depends on what the disk gave, and is
-tested: by the unit tests of the IO forms (`tests/LeanCFrontendTests/Api.lean`),
-and by `Pinned.checked` on every run in a pinned environment, which
-`Pinned.checked_lower` and `Pinned.checkRun_lower` state: the elaboration
-it returns is `sameElaborated` with `elaborateBytes` on the recorded
-environment, the lowering of `typeSourceBytes`'s tree. `lean-cfront
---emit=typed-json` prints the tree (`TypedSource.JsonCodec`,
+`elaborateBytesWith_lower` with `typeSourceBytesWith` and a `TypedRun`,
+without the environment; `typeSourceBytesWith_run` and
+`typeSourceBytesIO_run` give the runs of the typing forms alone). That
+`t` is also `typeSourceBytes` on the returned environment, with the same
+bytes and file name (the recording forms' contract above), is not proved:
+it depends on what the disk gave. It is tested: the unit tests of the IO
+forms (`tests/LeanCFrontendTests/Api.lean`) compare the typed source trees
+(their exact encodings, parentheses, spans and typedef names included)
+and the warnings of `typeSourceIO` and `typeSourceBytesIO` with those of
+the pure forms on the returned environment, and the programs of
+`elaborateIO` and `elaborateBytesIO` with those of `elaborate` and
+`elaborateBytes`; and `Pinned.checkRun` compares, on every run in a
+pinned environment, the elaboration with that of `elaborateBytes` on the
+recorded environment (`sameElaborated`, by their encodings).
+`lean-cfront --emit=typed-json` prints the tree (`TypedSource.JsonCodec`,
 `docs/typed-source.schema.json`).
 
-A proof can unfold `lower`: every constant it depends on has a definition
-(no `partial def` or `opaque` of this repository), which the test module
-`tests/LeanCFrontendTests/LowerTotal.lean` checks when it is compiled, by
-walking the constants that `lower` reaches. The only `opaque` constants
-reached are three primitives of core, listed there: `String.Internal.append`
-(string concatenation), `String.hash` and `System.Platform.getNumBits` (of
-the hash maps of `Link.fixAtomics`).
+**The pinned environments** (*Embedding C in Lean* below). A pinned run's
+result is what `elaborateBytesWith` gave through the run's host, in the
+manifest's environment, on the run's bytes and file name
+(`Pinned.runFrom_result`), so it is the lowering of the tree of that run
+of `typeSourceBytesWith`, a `TypedRun` (`Pinned.runFrom_lower`).
+`Pinned.checked_lower` states it for `include_c` (`Pinned.checked`: `run`,
+then `checkRun`), with the pinned host, and `Pinned.runInline_checkRun_lower`
+for `inline_c` (`Pinned.runInline`, then `Pinned.checkRun`), with the
+inline unit's host: for the program returned, `lower t.program = .ok
+e.program`. `Pinned.checkRun_lower` states the replay check besides:
+`elaborateBytes` on the recorded environment gives an elaboration `e'`
+with `sameElaborated e' e`, the lowering of `typeSourceBytes`'s tree
+there. That relates `e'` to `e` only by the comparison, which is not
+proved to be equality: `Pinned.sameProgram` compares the programs' JSON
+encodings, and that equal encodings are equal programs (the decoder
+inverts the encoder) is tested, not proved; its fallbacks and the
+diagnostics are compared with `BEq` instances that are not proved lawful.
+
+A proof can unfold `lower`: every constant it depends on, in the kernel's
+terms, has a definition (no `partial def` or `opaque` of this
+repository), which the test module `tests/LeanCFrontendTests/LowerTotal.lean`
+checks when it is compiled, by walking the constants that `lower` reaches
+through definitions and recursors' rules. That is about the kernel's
+definitions, not the code that runs, where the compiler replaces some of
+them (core's unsafe implementations, `@[csimp]` lemmas). The only `opaque`
+constants reached are three primitives of core, listed there:
+`String.Internal.append` (string concatenation), `String.hash` and
+`System.Platform.getNumBits`. The last two are reached through the hash
+maps and sets `lower` uses (whose bucket index is a `USize`): the memo of
+array chains of `layoutWith` (`TypeMemo.ChainMemo`, at the layout of any
+array of fixed length in a static initialiser), the bytes of the
+bit-fields of a static initialiser (`FlatState.bitBytes`, a `Std.HashMap`
+by offset, in `flattenInto`), the range temporaries of an automatic
+initialiser (`initSteps`) and the address-taken objects of a function
+body (`ToAst.lean`), and the maps of `Link.fixAtomics` when `earlyAtomics`
+is set. So passing the check means a proof can unfold `lower` and reason
+about these maps through their lemmas, which hold whatever the hash and
+the word size are; it does not mean the kernel can evaluate `lower` on a
+concrete program: `decide` or `rfl` gets stuck at the first lookup or
+insertion into such a map (and at any concatenation of strings, as in a
+`LowerError`'s message), which most programs reach, `earlyAtomics` or
+not.
 
 **Lower-level entry points.** `LeanCFrontend.elaborateFile` (a probed
 `ExternalCpp.CheckedEnv`, options and a file name; it runs either
 preprocessor, as `--cpp=` selects, and not the checker), which is
 `LeanCFrontend.typeFile` (preprocessing, parsing and typing, giving the
 diagnostics and the typed source tree) then `LeanCFrontend.finishFile`
-(lowering, `internal.lower` on failure), by `elaborateFile_eq`; the
-theorem `finishFile_lower` states that a program `finishFile` gives is
-`lower` of the tree, with typing's diagnostics, unless lowering failed,
-and `elaborateFile_lower` the same of a run of `elaborateFile`, with the
-run of `typeFile` from the same state; `Elab.elaborate` and
+(lowering, `internal.lower` on failure), by `elaborateFile_eq`.
+`lean-cfront --run` on several files elaborates each with it; on one file
+`lean-cfront` runs the same phases itself, to time them, and annotates
+the declarations' provenance only for the JSON outputs, so
+`elaborateFile`'s theorems do not speak of that path, whose lowering
+`Elab.lowerOrReport_lower` states. The theorem `finishFile_lower` states
+that a program `finishFile` gives is `lower` of the tree, with typing's
+diagnostics, unless lowering failed, and `elaborateFile_lower` the same of
+a run of `elaborateFile`, with the run of `typeFile` from the same state,
+adding that a lowering failure leaves an error among the diagnostics
+(typing's, or `internal.lower`); so for a result without an error,
+`elaborateFile_lower_ok` gives `lower t = .ok p`. `Elab.elaborate` and
 `Elab.elaborateFull` (on a parsed translation unit, typing then
-`Elab.lowerOrReport`), with the same statement in
-`Elab.elaborate_lower`, `Elab.elaborateFull_lower` and
-`Elab.lowerOrReport_lower`; `LeanCFrontend.parseFile`, `LeanCFrontend.preprocessFile`, and
+`Elab.lowerOrReport`) have the same statements in `Elab.elaborate_lower`,
+`Elab.elaborateFull_lower` and `Elab.lowerOrReport_lower`, and their
+error-free forms `Elab.elaborate_lower_ok`, `Elab.elaborateFull_lower_ok`
+and `Elab.lowerOrReport_ok`. Also `LeanCFrontend.parseFile`, `LeanCFrontend.preprocessFile`, and
 `InternalCpp.runPure` (the built-in preprocessor alone on an `Env`).
 
 **Bytes.** Files are bytes, and the built-in preprocessor reads them as
