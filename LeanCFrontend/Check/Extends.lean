@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Check.Parts
+import LeanCFrontend.Check.Same
 
 namespace LeanCFrontend.Check
 
@@ -586,5 +587,123 @@ theorem GlobalWT.reprog {t : Target} {p q : Program} {g : GlobalVar} (h : Global
         cases h2 : Check.funHasLabel p f l (some n)
         · simp [h2]
         · simp [h2, hS.funHasLabel h2]
+
+/-! ## Extension -/
+
+/-- `q` extends `p` (issue #273): the same type tables (composites, enums
+and embedder builtins), and symbol tables that extend `p`'s
+(`SymsExtend`). Then each function well typed in `p` is well typed in
+`q` (`FunctionWT.extend`), and so is each object if `q` adds no named
+constant (`GlobalWT.extend`, `ConstsExtend`). -/
+structure Extends (p q : Program) : Prop extends SymsExtend p q where
+  composites : q.composites = p.composites
+  enums : q.enums = p.enums
+  builtins : q.builtins = p.builtins
+
+/-- `p ≤ q`: `q` extends `p` (`Extends`). -/
+instance : LE Program := ⟨Extends⟩
+
+theorem Extends.withTypes_eq {p q : Program} (h : p ≤ q) : withTypes q p = q := by
+  have h1 := h.composites; have h2 := h.enums; have h3 := h.builtins
+  unfold withTypes
+  rw [← h1, ← h2, ← h3]
+
+/-- **Monotonicity of `WellTyped`'s judgement of functions.** -/
+theorem FunctionWT.extend {t : Target} {p q : Program} {f : FunctionDecl} (h : FunctionWT t p f)
+    (hx : p ≤ q) : FunctionWT t q f :=
+  hx.withTypes_eq ▸ FunctionWT.reprog h hx.toSymsExtend
+
+/-- **Monotonicity of `WellTyped`'s judgement of objects**, where `q` adds
+no named constant. -/
+theorem GlobalWT.extend {t : Target} {p q : Program} {g : GlobalVar} (h : GlobalWT t p g)
+    (hx : p ≤ q) (hc : ConstsExtend p q) : GlobalWT t q g :=
+  hx.withTypes_eq ▸ GlobalWT.reprog h hx.toSymsExtend hc
+
+/-! ## The check -/
+
+/-- Whether `l` is a prefix of `l'`, by `f`. -/
+def prefixBy {α : Type} (f : α → α → Bool) : List α → List α → Bool
+  | [], _ => true
+  | _ :: _, [] => false
+  | a :: as, b :: bs => f a b && prefixBy f as bs
+
+theorem prefixBy_sound {α : Type} {f : α → α → Bool} (hf : ∀ a b, f a b = true → a = b) :
+    ∀ l l' : List α, prefixBy f l l' = true → l <+: l'
+  | [], l', _ => List.nil_prefix
+  | _ :: _, [], h => absurd h Bool.false_ne_true
+  | a :: as, b :: bs, h => by
+    simp only [prefixBy, Bool.and_eq_true] at h
+    exact List.cons_prefix_cons.2 ⟨hf a b h.1, prefixBy_sound hf as bs h.2⟩
+
+/-- The check of `p ≤ q`, by reduction (`extends_of_check`). -/
+def checkExtends (p q : Program) : Bool :=
+  listSame Composite.same q.composites.toList p.composites.toList &&
+    decide (q.enums = p.enums) && decide (q.builtins = p.builtins) &&
+    prefixBy GlobalVar.same p.globals.toList q.globals.toList &&
+    prefixBy FunctionDecl.same p.functions.toList q.functions.toList &&
+    prefixBy (fun a b => decide (a = b)) p.strings.toList q.strings.toList &&
+    prefixBy GlobalVar.same p.sharedGlobals.toList q.sharedGlobals.toList &&
+    prefixBy FunctionDecl.same p.sharedFunctions.toList q.sharedFunctions.toList &&
+    (q.globals.toList.drop p.globals.size).all (fun g => !g.threadLocal && !weakGlobal g) &&
+    (q.functions.toList.drop p.functions.size).all (fun f => !weakFunction f)
+
+theorem extends_of_check {p q : Program} (h : checkExtends p q = true) : p ≤ q := by
+  simp only [checkExtends, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true, Bool.not_eq_true',
+    Bool.and_eq_true] at h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨hc, he⟩, hb⟩, hg⟩, hf⟩, hs⟩, hsg⟩, hsf⟩, hng⟩, hnf⟩ := h
+  exact { globals := prefixBy_sound GlobalVar.same_sound _ _ hg
+          functions := prefixBy_sound FunctionDecl.same_sound _ _ hf
+          strings := prefixBy_sound (fun _ _ h => of_decide_eq_true h) _ _ hs
+          sharedGlobals := prefixBy_sound GlobalVar.same_sound _ _ hsg
+          sharedFunctions := prefixBy_sound FunctionDecl.same_sound _ _ hsf
+          newGlobals := fun g hm => by simpa using hng g hm
+          newFunctions := hnf
+          composites := Array.toList_inj.1 (listSame_sound Composite.same_sound _ _ hc)
+          enums := he
+          builtins := hb }
+
+/-- The check of `ConstsExtend p q`, by reduction. -/
+def checkConstsExtend (p q : Program) : Bool :=
+  (q.globals.toList.drop p.globals.size).all fun g => !(g.type.quals.const && g.init.isSome)
+
+theorem constsExtend_of_check {p q : Program} (h : checkConstsExtend p q = true) : ConstsExtend p q :=
+  fun g hm => by
+    have := List.all_eq_true.1 h g hm
+    simp only [Bool.not_eq_true', Bool.and_eq_false_iff] at this
+    simp only [Bool.and_eq_false_iff]
+    exact this
+
+/-! ## Parts
+
+A consumer proves the parts of a header program `p` once (`GlobalsFrom t p 0`
+and so on, `Check.Parts`), and for a unit `q` with `p ≤ q`, those of `q`
+from the end of `p`'s lists; these assemble the parts of `q`. -/
+
+theorem AllFrom.extend {α : Type} {P Q : α → Prop} (hPQ : ∀ x, P x → Q x) {l l' : List α}
+    (hl : l <+: l') (hp : AllFrom P l 0) {i : Nat} (hi : l.length = i) (hq : AllFrom Q l' i) :
+    AllFrom Q l' 0 := by
+  intro x hx
+  rw [List.drop_zero, ← prefix_drop hl, List.mem_append] at hx
+  rcases hx with hx | hx
+  · exact hPQ x (hp.all x hx)
+  · exact hq x (hi ▸ hx)
+
+variable {t : Target} {p q : Program}
+
+theorem globalsFrom_extend (hx : p ≤ q) (hc : ConstsExtend p q) (hp : GlobalsFrom t p 0) {i : Nat}
+    (hi : p.globals.size = i) (hq : GlobalsFrom t q i) : GlobalsFrom t q 0 :=
+  AllFrom.extend (fun _ h => h.extend hx hc) hx.globals hp (by simpa using hi) hq
+
+theorem functionsFrom_extend (hx : p ≤ q) (hp : FunctionsFrom t p 0) {i : Nat}
+    (hi : p.functions.size = i) (hq : FunctionsFrom t q i) : FunctionsFrom t q 0 :=
+  AllFrom.extend (fun _ h => h.extend hx) hx.functions hp (by simpa using hi) hq
+
+theorem sharedGlobalsFrom_extend (hx : p ≤ q) (hc : ConstsExtend p q) (hp : SharedGlobalsFrom t p 0)
+    {i : Nat} (hi : p.sharedGlobals.size = i) (hq : SharedGlobalsFrom t q i) : SharedGlobalsFrom t q 0 :=
+  AllFrom.extend (fun _ h => h.extend hx hc) hx.sharedGlobals hp (by simpa using hi) hq
+
+theorem sharedFunctionsFrom_extend (hx : p ≤ q) (hp : SharedFunctionsFrom t p 0) {i : Nat}
+    (hi : p.sharedFunctions.size = i) (hq : SharedFunctionsFrom t q i) : SharedFunctionsFrom t q 0 :=
+  AllFrom.extend (fun _ h => h.extend hx) hx.sharedFunctions hp (by simpa using hi) hq
 
 end LeanCFrontend.Check
