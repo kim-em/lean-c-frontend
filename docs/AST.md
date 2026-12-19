@@ -4855,8 +4855,9 @@ sizes), `earlyAtomics` (lowering then applies `Link.fixAtomics`, as
 `elaborate` always did for such a unit) and `functions`, each an
 `Ast.FunctionDecl` whose body's statements are `TypedSource.Stmt`, and
 `sourceOnly` (`SourceOnly`): what typing made for the expressions it
-checks but does not evaluate and whose effects it does not keep (the
-payload string of `__builtin_nan`), which lowering never reads and the
+checks but does not evaluate and does not keep (the payload string of
+`__builtin_nan`, and the string literals of a generic selection's other
+associations and of the operand of `__builtin_constant_p`), which lowering never reads and the
 AST does not have, so that those expressions, kept as written, refer to
 entries that exist: their composites and enumerations, whose ids are
 `sourceIdBase` (2^32) and up (renumbered by `TypedSource.IdMap` when the
@@ -4994,10 +4995,15 @@ constructors, with the same fields and meaning, and in addition:
   are typed and checked (6.5.1.1p3) but not evaluated, as the operand of
   `sizeof` is: the names in them resolve as they do in place, a tag or an
   enumerator they declare is in scope from there on (C17 6.2.1p4, p7;
-  #344), and the composites, enumerations, string literals, objects and
-  functions they make are the program's (lowering drops the expressions,
-  and declares their automatic objects as it does those of code typing
-  drops, below). `Expr.node` looks through it to the
+  #344), and the composites, enumerations, objects and functions they
+  make are the program's (lowering drops the expressions, and declares
+  their automatic objects as it does those of code typing drops, below),
+  with generated names of typing's own (`base.sN`, `Elab.freshName`), so
+  the program's other generated names are as without them. Their string
+  literals, to which nothing the program keeps refers, are kept in the
+  source-only storage (`Program.sourceOnly`, below), unless they made an
+  object with static storage or a `constexpr` object, whose initialiser
+  may refer to them (`Elab.typedInPlace`). `Expr.node` looks through it to the
   selected expression, as through `paren`;
 
 - the **declarations** of the automatic objects (`LocalDecl`): the

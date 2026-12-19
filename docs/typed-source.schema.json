@@ -160,7 +160,7 @@
       "const": true
     },
     "sourceOnly": {
-      "description": "TypedSource.SourceOnly: what typing made for the expressions checked but not evaluated whose effects it does not keep (the payload string of __builtin_nan), which lowering never reads: composites and enums, whose ids are from 2^32 on, strings, objects with static storage and their initialisers, functions and automatic objects. Omitted when empty.",
+      "description": "TypedSource.SourceOnly: what typing made for the expressions checked but not evaluated that it does not keep (the payload string of __builtin_nan, and the string literals of a generic selection's other associations and of the operand of __builtin_constant_p), which lowering never reads: composites and enums, whose ids are from 2^32 on, strings, objects with static storage and their initialisers, functions and automatic objects. Omitted when empty.",
       "type": "object",
       "properties": {
         "composites": {

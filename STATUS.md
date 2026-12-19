@@ -832,16 +832,20 @@ requirement `hardwarefloat`).
   the controlling and selected expressions (`_Generic(0, int: N, enum { N
   = 2 }: 3)` was 2, not 1). Typing now goes in source order: the
   controlling expression, then each association, its type name and then
-  its expression, selected or not. So the composites, enumerations, string
-  literals, objects and automatic objects those operands make are the
-  program's, in the AST and its JSON (an automatic object as one in a
-  `sizeof` operand is: listed in the function's `locals`, never
-  initialised), and the typed source tree's `sourceOnly` storage holds
-  only `__builtin_nan`'s payload string; a second definition of such a tag
+  its expression, selected or not. So the composites, enumerations,
+  objects and automatic objects those operands make are the program's, in
+  the AST and its JSON (an automatic object as one in a `sizeof` operand
+  is: listed in the function's `locals`, never initialised, with a
+  generated name of typing's own, `y.s0`); their string literals stay in
+  the typed source tree's `sourceOnly` storage, as before (unless the
+  operand made an object with static storage or a `constexpr` object,
+  whose initialiser may name them), and the program's other generated
+  names are unchanged; a second definition of such a tag
   in the same scope is now an error, as in GCC (`decl.redefinition`,
   `decl.redeclared`). Likewise, a compound literal that GCC takes as the
   braced list of an object's initialiser (`compoundAsList?`) keeps what its
-  type name declares. Lowering drops the unevaluated operands as before.
+  type name declares (and when it declares nothing, it is rolled back as
+  before). Lowering drops the unevaluated operands as before.
   No `WellTyped` or checker change.
 - **The AST is no longer frozen** (decision 36, which replaces the freeze
   of #39 at 884c64b): every change, including new constructors and kinds
@@ -1742,9 +1746,10 @@ requirement `hardwarefloat`).
   read-modify-write typing made of it; an atomic builtin call is a
   `builtinCall` node with its name and typing's expansion. What typing
   makes for the expressions it checks but does not evaluate and whose
-  effects it does not keep (the payload string of `__builtin_nan`; a
-  generic selection's other associations and the operand of
-  `__builtin_constant_p` were too until #344) is kept in the tree's source-only storage
+  effects it does not keep (the payload string of `__builtin_nan`, and the
+  string literals of a generic selection's other associations and of the
+  operand of `__builtin_constant_p`, whose other effects are the
+  program's since #344) is kept in the tree's source-only storage
   (`Program.sourceOnly`, composite and enumeration ids from 2^32, names of
   typing's own), so the tree is self-contained and its JSON round-trips
   while the AST is unchanged; a split GNU range's value is stored once.

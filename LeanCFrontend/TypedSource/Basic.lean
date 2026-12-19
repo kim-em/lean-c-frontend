@@ -879,8 +879,10 @@ structure FunctionDecl where
 def sourceIdBase : Nat := 2 ^ 32
 
 /-- What typing made while typing the expressions that are checked but not
-evaluated and whose effects typing does not keep (`Elab.typedOnly`: the
-payload string of `__builtin_nan`), which are not part of the program: lowering never
+evaluated and that typing does not keep (`Elab.typedOnly`: the payload
+string of `__builtin_nan`; and the string literals of a generic
+selection's other associations and of the operand of
+`__builtin_constant_p`, `Elab.typedInPlace`), which are not part of the program: lowering never
 reads them, and the elaborated AST does not have them. The tree keeps them
 so that those expressions, kept as written, refer to entries that exist:
 the composites and enumerations (whose ids are from `sourceIdBase` on),
