@@ -149,7 +149,6 @@ partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
   | .generic c x ts os i => .generic (expr f c) (expr f x) ts (os.map (expr f)) i
   | .builtinCall n as un l => .builtinCall n (as.map (expr f)) (un.map (expr f))
     (match l with
-      | .expansion v => .expansion (expr f v)
       -- The function called, as a reference to it (`expr`) is renamed.
       | .libCall (.global s none) d c => .libCall ((f.retarget s).getD (.global (f.sym s) none)) d c
       | .libCall (.global s n) d c => .libCall (.global (f.sym s) n) d c

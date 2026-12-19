@@ -130,9 +130,6 @@ inductive BuiltinLowering where
   prototype, so that the arguments are passed as its parameters (the
   libc string and memory builtins and the object size checking ones). -/
   | libCall (fn : VarRef) (declared called : FunType)
-  /-- The expression typing made, `value` (`__builtin_expect` of an
-  argument whose conversion is not one node). -/
-  | expansion (value : Expr)
   /-- The atomic operation typing resolved (the atomic builtins), which
   lowering expands (`AtomicLowering`). -/
   | atomic (a : AtomicLowering)
@@ -539,7 +536,6 @@ def builtinValue (l : BuiltinLowering) (args : Array Expr) (ty : QualType) (cat 
     -- Not generated (#228): `Elab.externCall` sets the flag on the calls of
     -- the libatomic helpers it makes this way.
     .mk (.call fe args (if declared.prototyped then declared else called) false) ty cat loc span
-  | .expansion v => v
   | .atomic (.native v) => v
   -- (Not reached: `unparen` stops at an atomic operation's node.)
   | .atomic _ => .mk (.intConst 0) ty cat loc span
@@ -738,6 +734,10 @@ structure FunctionBody where
   give their types only, and lowering drops them. (A variably modified
   operand that is evaluated is the statement `typeofOperand`.) -/
   typeofOperands : Array Expr := #[]
+  /-- The position of the definition's first token (its declaration
+  specifiers): that of the `return 0` that lowering ends `main`'s body
+  with (C11 5.1.2.2.3, `FunctionBody.toAst`). -/
+  start : SrcPos := default
   deriving Repr, Inhabited, BEq
 
 /-- As `Ast.FunctionDecl`, with a typed body. -/

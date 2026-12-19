@@ -139,7 +139,6 @@ partial def wNode (n : ExprNode) : EncM Unit := do
     | .floatConst b => do kindObj "floatConst"; key "bits"; wFloatBits b; close
     | .libCall v d c => do
       kindObj "libCall"; key "fn"; wVarRef v; key "declared"; funType d; key "called"; funType c; close
-    | .expansion v => do kindObj "expansion"; key "value"; wExpr v; close
     | .atomic a => do kindObj "atomic"; key "value"; wAtomic a; close
   | .atomicCompound o l r a => do key "op"; wStr o; e "lhs" l; key "rhs"; wOpt wExpr r; key "value"; wAtomic a
   | .atomicOp a => do key "value"; wAtomic a
@@ -362,7 +361,7 @@ def wBody (b : FunctionBody) : EncM Unit := do
       if ob.static then key "static"; wBool true
       close
     close
-  key "knr"; wBool b.knr; key "body"; wStmt b.body
+  key "knr"; wBool b.knr; key "body"; wStmt b.body; key "start"; wPos b.start
   -- Optional, omitted when empty.
   if !b.addressTaken.isEmpty then key "addressTaken"; wStrs b.addressTaken
   if !b.typeofOperands.isEmpty then key "typeofOperands"; wArr b.typeofOperands wExpr
@@ -677,7 +676,6 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
       | "libCall" =>
         let fs ← fields j what #["kind", "fn", "declared", "called"]
         return .libCall (← fld fs "fn" decVarRef) (← fld fs "declared" decFunType) (← fld fs "called" decFunType)
-      | "expansion" => let fs ← fields j what #["kind", "value"]; return .expansion (← fld fs "value" decExpr)
       | "atomic" => let fs ← fields j what #["kind", "value"]; return .atomic (← fld fs "value" decAtomic)
       | k => fail s!"unknown builtin lowering kind \"{k}\""
     return .builtinCall name args un (← fld fs "lowering" lowering)
@@ -1001,9 +999,9 @@ def decOptTStaticInit (j : Json) : DecM (Option StaticObjInit) :=
   | j => some <$> decStaticObjInit j
 
 def decBody (j : Json) : DecM FunctionBody := do
-  let fs ← fieldsOpt j "a function body" #["params", "knr", "body"] #["typeofOperands", "addressTaken"]
+  let fs ← fieldsOpt j "a function body" #["params", "knr", "body", "start"] #["typeofOperands", "addressTaken"]
   return { params := ← fld fs "params" (decArrayOf decParam), knr := ← fld fs "knr" decBool,
-           body := ← fld fs "body" decStmt,
+           body := ← fld fs "body" decStmt, start := ← fld fs "start" decPos,
            addressTaken := ← fldD fs "addressTaken" #[] (decArrayOf decStr),
            typeofOperands := ← fldD fs "typeofOperands" #[] (decArrayOf decExpr) }
 

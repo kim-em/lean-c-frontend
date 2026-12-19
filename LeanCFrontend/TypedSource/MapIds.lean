@@ -83,7 +83,6 @@ partial def node (m : IdMap) : ExprNode → ExprNode
   | .generic c x ts os i => .generic (m.expr c) (m.expr x) (ts.map (·.map m.qt)) (os.map m.expr) i
   | .builtinCall n as un l => .builtinCall n (as.map m.expr) (un.map m.expr) (match l with
     | .libCall s d c => .libCall s (m.fun d) (m.fun c)
-    | .expansion v => .expansion (m.expr v)
     | .atomic a => .atomic (m.atomic a)
     | l => l)
   | .atomicCompound o l r a => .atomicCompound o (m.expr l) (r.map m.expr) (m.atomic a)

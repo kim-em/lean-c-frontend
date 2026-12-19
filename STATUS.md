@@ -825,6 +825,23 @@ requirement `hardwarefloat`).
   and changes of meaning, is now made in place in version 1, and is
   listed here with the commit it starts at. Regenerate JSON documents
   with the commit you pin (docs/AST.md, *Versioning*).
+- **Lowering ends `main` with `return 0`** (milestone 18; in place in
+  typed source tree version 1, from the commit that makes it; docs/AST.md,
+  *The typed source tree*, *Lowering*). The typed source tree no longer
+  has the `return 0` that ends the body of `main` returning `int` (C11
+  5.1.2.2.3), which the source does not write: lowering adds it. A
+  function body has the new field `start` (in `--emit=typed-json`, the
+  required member `start`, a position, after `body`), the position of the
+  definition's first token, which is that `return`'s and its constant's.
+  The AST and its JSON are unchanged.
+- **No `expansion` lowering of a builtin call** (milestone 18; in place
+  in typed source tree version 1, from the commit that makes it;
+  docs/AST.md, *The typed source tree*). `BuiltinLowering` no longer has
+  `expansion` (in `--emit=typed-json`, the `lowering` kind `expansion`,
+  which the typed decoder now rejects): typing never made it, as
+  `__builtin_expect`'s first argument converts to `long` as itself or
+  through one conversion, which are `arg`. The AST and its JSON are
+  unchanged.
 - **Lowering frees variable length arrays and marks variably modified
   declarations** (milestone 18; in place in typed source tree version 1,
   from the commit that makes it; docs/AST.md, *The typed source tree*,

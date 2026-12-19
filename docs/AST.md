@@ -4828,12 +4828,10 @@ constructors, with the same fields and meaning, and in addition:
   (`Syntax.Loc.first` and `last`; `FrontendResult.tokens`, and
   `TokenOrigins.pieces` for the source text). An expression the
   elaborator makes rather than reads (an implicit conversion, a
-  temporary of an atomic or builtin expansion, a variable length array's
+  temporary of an atomic operation, a variable length array's
   size, an `asm` immediate) has the span of the source expression, or
-  failing that the statement or declaration, it comes from. The only
-  expression with no source is the `return 0` that ends `main`, whose
-  span is `[0, 0]` (no expression is the first token of a translation
-  unit alone);
+  failing that the statement or declaration, it comes from (the
+  `return 0` that ends `main` is lowering's, not the tree's: *Lowering*);
 - `paren (e inner)`: parentheses as written, with the span from `(` to `)`.
   Its type, category and position are `e`'s. Directly nested pairs
   (`((e))`, each pair's first and last token right inside the next's) are
@@ -4886,9 +4884,7 @@ constructors, with the same fields and meaning, and in addition:
   library function `fn` (a reference to it) with the arguments, `declared` being the type
   of its declaration and `called` the builtin's prototype (through a
   pointer to `called` when `declared` has none; the call is not
-  `generated`, as it is a libc builtin's); `expansion`, the
-  expression typing made (`__builtin_expect` of an argument whose
-  conversion is not one node); and `atomic`, the atomic operation typing
+  `generated`, as it is a libc builtin's); and `atomic`, the atomic operation typing
   resolved (`AtomicLowering`, below; its calls of the libatomic helpers
   are `generated`, *Calls the lowering generates*). Lowering builds the
   expression, of the node's type, category and position, from the choice
@@ -4963,7 +4959,9 @@ constructors, with the same fields and meaning, and in addition:
   AST), nor has the `FunctionBody` a list, which has instead `addressTaken`, the objects whose
   address the source takes, by name in the order they were made, which
   lowering marks `notRegisterable` (a declaration's object has the flag
-  only from an alignment specifier). Each declaration is where typing
+  only from an alignment specifier), and `start`, the position of the
+  definition's first token, that of the `return 0` that lowering ends
+  `main`'s body with. Each declaration is where typing
   made its object: the statement `declare d`, for an object a
   declaration declares (after its bounds, before its `init` or
   `initObject`), a variable length array object (before its
@@ -5236,7 +5234,7 @@ each in the scope the statements before it leave (`LowerCtx.after`: a
   of them, innermost first (`LowerCtx.freeing`): a statement
   expression's after its statements (typing has stored a value computed
   in that scope in its temporary, `__stmt_expr_value`, before it), and
-  the function body's after the `return 0` that ends `main`;
+  the function body's after the `return 0` that ends `main` (below);
 - a `goto`, `break`, `continue` or `return` that leaves the scope of
   variable length arrays is wrapped in the `vlaExit` that frees them,
   innermost first (`LowerCtx.exit`): those in scope where it is but not
@@ -5250,6 +5248,13 @@ each in the scope the statements before it leave (`LowerCtx.after`: a
   `source` name is the identifier's) of variably modified type, other
   than a variable length array, becomes `vmDecl` (`declareAst`), where
   its scope begins; every other `declare` is removed.
+
+The body of `main`, when it returns `int`, ends with `return 0` (C11
+5.1.2.2.3: reaching its closing brace returns 0; `bodyBlockAst`): after
+the body's statements, before its `vlaFree`, at the body's `start` (the
+position of the definition's first token), the `int` constant 0, wrapped,
+as any `return`, in the `vlaExit` of the arrays in scope at the end of
+the body. The tree does not have it: the source does not write it.
 
 Two traversals read the tree (`TypedSource/Traverse.lean`): the
 *evaluation traversal*, `foldE`, `foldI` and `foldS`, visits what
@@ -5286,8 +5291,8 @@ which `tests/json/run.sh` checks is up to date):
 - the kind `builtinCall`, with members `name`, `args`, `unevaluated` and
   `lowering`, an object of `kind` `arg`, `conv` (with `convKind`,
   `fromCast` and `fenvAccess`), `intConst` (with `value`), `floatConst`
-  (with `bits`), `libCall` (with `fn`, a variable reference, `declared` and `called`),
-  `expansion` (with `value`) or `atomic` (with `value`, an atomic
+  (with `bits`), `libCall` (with `fn`, a variable reference, `declared` and `called`)
+  or `atomic` (with `value`, an atomic
   operation);
 - an atomic operation (`AtomicLowering`) is an object of `kind`
   `native` (`e`), `libCall` (`fn`, `args`), `load` (`fn`, `ptr`, `size`,
@@ -5332,8 +5337,8 @@ which `tests/json/run.sh` checks is up to date):
   `desiredTmp`, and an unsequenced operand's `tmp`); the statement
   `declare` has the member `decl`, and the statement `seq` the member
   `body`. The statement `block` and the kind `stmtExpr` have `scope`
-  (before `body`) instead of `locals`, and a function body no `locals`; it which has `addressTaken`, an array
-  of names, after `body` when not empty;
+  (before `body`) instead of `locals`, and a function body no `locals`; it has `start`, a
+  position, after `body`, then `addressTaken`, an array of names, when not empty;
 - the statement `typeofOperand` (members `operand` and `value`);
 - the statement `typedef` (members `name` and `type`);
 - `globalInits` and `sharedGlobalInits`, before `earlyAtomics`, when some

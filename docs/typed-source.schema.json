@@ -2306,22 +2306,6 @@
                   "type": "object",
                   "properties": {
                     "kind": {
-                      "const": "expansion"
-                    },
-                    "value": {
-                      "$ref": "#/$defs/expr"
-                    }
-                  },
-                  "required": [
-                    "kind",
-                    "value"
-                  ],
-                  "additionalProperties": false
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "kind": {
                       "const": "atomic"
                     },
                     "value": {
@@ -2335,7 +2319,7 @@
                   "additionalProperties": false
                 }
               ],
-              "description": "TypedSource.BuiltinLowering: what the call lowers to, as typing chose it: the first argument, or its conversion; an integer or floating constant; a call of a library function with the arguments; typing's expansion; or an atomic operation, which lowering expands."
+              "description": "TypedSource.BuiltinLowering: what the call lowers to, as typing chose it: the first argument, or its conversion; an integer or floating constant; a call of a library function with the arguments; or an atomic operation, which lowering expands."
             }
           },
           "required": [
@@ -5583,6 +5567,10 @@
         "body": {
           "$ref": "#/$defs/stmt"
         },
+        "start": {
+          "$ref": "#/$defs/pos",
+          "description": "The position of the definition's first token: that of the `return 0` that lowering ends main's body with (C11 5.1.2.2.3)."
+        },
         "typeofOperands": {
           "type": "array",
           "items": {
@@ -5601,7 +5589,8 @@
       "required": [
         "params",
         "knr",
-        "body"
+        "body",
+        "start"
       ],
       "additionalProperties": false
     },

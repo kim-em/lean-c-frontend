@@ -34,7 +34,6 @@ def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
   | .atomicCompound _ l r a => Expr.namesLocal P l || Expr.namesLocalO P r || AtomicLowering.namesLocal P a
   | .atomicOp a => AtomicLowering.namesLocal P a
   -- (The evaluated arguments, and the rest of the value.)
-  | .builtinCall _ ⟨args⟩ _ (.expansion e) => Expr.namesLocalL P args || Expr.namesLocal P e
   | .builtinCall _ ⟨args⟩ _ (.atomic a) => Expr.namesLocalL P args || AtomicLowering.namesLocal P a
   | .builtinCall _ ⟨args⟩ _ _ => Expr.namesLocalL P args
   | .vlaSizeofExpr x sz ev => (ev && Expr.namesLocal P x) || Expr.namesLocal P sz
@@ -153,7 +152,6 @@ def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
   | .atomicCompound _ l r a => Expr.namesGlobal P l || Expr.namesGlobalO P r || AtomicLowering.namesGlobal P a
   | .atomicOp a => AtomicLowering.namesGlobal P a
   -- (The evaluated arguments, and the rest of the value.)
-  | .builtinCall _ ⟨args⟩ _ (.expansion e) => Expr.namesGlobalL P args || Expr.namesGlobal P e
   | .builtinCall _ ⟨args⟩ _ (.atomic a) => Expr.namesGlobalL P args || AtomicLowering.namesGlobal P a
   -- (The library function called.)
   | .builtinCall _ ⟨args⟩ _ (.libCall (.global s _) _ _) => P s || Expr.namesGlobalL P args
@@ -266,8 +264,7 @@ evaluated. `foldSrcE` is the source traversal. -/
   let acc := f acc e
   let r := foldE f g
   match e.node with
-  | .paren x _ | .sizeofExpr _ x | .offsetof _ _ _ x | .typesCompatible _ _ _ _ x | .generic _ x _ _ _
-  | .builtinCall _ _ _ (.expansion x) => r acc x
+  | .paren x _ | .sizeofExpr _ x | .offsetof _ _ _ x | .typesCompatible _ _ _ _ x | .generic _ x _ _ _ => r acc x
   -- (An atomic operation lowering expands: its operands, and a reference
   -- to each function it calls, as the expansion's calls have.)
   | .builtinCall _ _ _ (.atomic a) | .atomicCompound _ _ _ a | .atomicOp a =>
@@ -433,7 +430,6 @@ literal: never, `fillN` fills their statements and steps). -/
 def ExprNode.operandsSpanned : ExprNode → Bool
   | .generic c x _ os _ => c.span != {} && x.span != {} && os.all (·.span != {})
   | .builtinCall _ args un l => (match l with
-      | .expansion v => v.span != {}
       | .atomic a => a.operands.all (·.span != {})
       | _ => true) &&
     args.all (·.span != {}) && un.all (·.span != {})
@@ -477,7 +473,6 @@ partial def fillN (sp : Span) : ExprNode → ExprNode
   | .generic c x ts os i => .generic (fillE sp c) (fillE sp x) ts (os.map (fillE sp)) i
   | .builtinCall n as un l => .builtinCall n (as.map (fillE sp)) (un.map (fillE sp))
     (match l with
-      | .expansion v => .expansion (fillE sp v)
       | .atomic a => .atomic (a.map (fillE sp))
       | l => l)
   | .atomicCompound o l r a => .atomicCompound o (fillE sp l) (r.map (fillE sp)) (a.map (fillE sp))

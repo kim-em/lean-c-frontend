@@ -96,7 +96,6 @@ partial def markN : ExprNode → ExprNode
   | .generic c x ts os i => .generic c (markE x) ts os i
   | .builtinCall n as un l => .builtinCall n (as.map markE) un
     (match l with
-      | .expansion v => .expansion (markE v)
       | .atomic a => .atomic (markA a)
       | l => l)
   | .atomicCompound o l r a => .atomicCompound o l r (markA a)
@@ -222,7 +221,6 @@ where
     | .generic c x ts os i => return .generic c (← exprM g ob x) ts os i
     | .builtinCall n as un l => do
       let l : TypedSource.BuiltinLowering ← match l with
-        | .expansion v => pure (.expansion (← exprM g ob v))
         | .atomic a => pure (.atomic (← a.mapM (exprM g ob)))
         | l => pure l
       return .builtinCall n (← as.mapM (exprM g ob)) un l

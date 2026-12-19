@@ -222,12 +222,11 @@ def derive(ast):
         low("floatConst", bits=copy.deepcopy(next(
             a for a in alts if a["properties"]["kind"]["const"] == "floatConst")["properties"]["bits"])),
         low("libCall", fn={"$ref": "#/$defs/varRef"}, declared=funt, called=funt),
-        low("expansion", value=ex),
         low("atomic", value={"$ref": "#/$defs/atomic"})],
         "description": ("TypedSource.BuiltinLowering: what the call lowers to, as typing chose it: "
                         "the first argument, or its conversion; an integer or floating constant; a "
-                        "call of a library function with the arguments; typing's expansion; or an "
-                        "atomic operation, which lowering expands.")}
+                        "call of a library function with the arguments; or an atomic operation, "
+                        "which lowering expands.")}
     # An atomic operation as typing resolved it (`TypedSource.AtomicLowering`).
     at = {"$ref": "#/$defs/atomic"}
     st = decl
@@ -390,6 +389,15 @@ def derive(ast):
                                                    "enclosing scope, which lowering makes a block "
                                                    "without objects.")))
     drop(defs["body"], "locals")
+    # `start` after `body`, as the encoder writes it.
+    bitems = list(defs["body"]["properties"].items())
+    bi = [k for k, _ in bitems].index("body") + 1
+    bitems.insert(bi, ("start", {"$ref": "#/$defs/pos", "description": (
+        "The position of the definition's first token: that of the `return 0` that lowering "
+        "ends main's body with (C11 5.1.2.2.3).")}))
+    defs["body"]["properties"] = dict(bitems)
+    breq = defs["body"]["required"]
+    breq.insert(breq.index("body") + 1, "start")
     defs["body"]["properties"]["addressTaken"] = {
         "type": "array", "items": {"type": "string"},
         "description": ("The automatic objects whose address the source takes, by name, which "

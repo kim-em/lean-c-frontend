@@ -102,7 +102,7 @@ def declareAst (d : LocalDecl) : Array Ast.Stmt :=
 
 /-- The AST of a builtin call with the lowered arguments `args`, of type
 `ty`, category `cat` and position `loc`, for typing's choice `l` but an
-expansion (`Expr.builtinValue`, which this lowers). -/
+atomic operation (`AtomicLowering.toAst`, which `Expr.toAst` applies). -/
 def lowerBuiltin (l : BuiltinLowering) (args : Array Ast.Expr) (ty : Ast.QualType) (cat : Ast.ValueCat)
     (loc : SrcPos) : Ast.Expr :=
   match l with
@@ -113,7 +113,7 @@ def lowerBuiltin (l : BuiltinLowering) (args : Array Ast.Expr) (ty : Ast.QualTyp
   -- A `libCall` lowering is a libc builtin's (`Elab.libCallE`), never a
   -- libatomic helper call the lowering makes (#228): not generated.
   | .libCall fn declared called => LowerAtomic.libCallAst fn declared called false args ty cat loc
-  | .expansion _ | .atomic _ => .mk (.intConst 0) ty cat loc
+  | .atomic _ => .mk (.intConst 0) ty cat loc
 
 /-- The AST of an atomic operation (`AtomicLowering`) for the node of
 type `ty` at `loc`, with `f` lowering its operands: the expansion of
@@ -249,7 +249,6 @@ def Expr.toAst (C : LowerCtx) : Expr → Ast.Expr
   | .mk (.offsetof _ _ _ v) _ _ _ _ => (v.toAst C)
   | .mk (.typesCompatible _ _ _ _ v) _ _ _ _ => (v.toAst C)
   | .mk (.generic _ x _ _ _) _ _ _ _ => (x.toAst C)
-  | .mk (.builtinCall _ _ _ (.expansion v)) _ _ _ _ => v.toAst C
   | .mk (.builtinCall _ _ _ (.atomic a)) ty _ loc _ => a.toAst C ty loc
   | .mk (.builtinCall _ as _ l) ty cat loc _ => lowerBuiltin l (as.attach.map fun ⟨x, _⟩ => x.toAst C) ty cat loc
   | .mk (.atomicCompound _ _ _ a) ty _ loc _ => a.toAst C ty loc
@@ -267,7 +266,6 @@ def ExprNode.toAst (C : LowerCtx) (ty : Ast.QualType) : ExprNode → Ast.ExprNod
   | .offsetof _ _ _ v => (v.toAst C).node
   | .typesCompatible _ _ _ _ v => (v.toAst C).node
   | .generic _ x _ _ _ => (x.toAst C).node
-  | .builtinCall _ _ _ (.expansion v) => (v.toAst C).node
   -- (`Expr.toAst` lowers it with the node's position.)
   | .builtinCall _ _ _ (.atomic a) => (a.toAst C ty default).node
   | .builtinCall _ as _ l => (lowerBuiltin l (as.attach.map fun ⟨x, _⟩ => x.toAst C) ty .rvalue default).node
@@ -595,10 +593,23 @@ def Stmt.ofAst : Ast.Stmt → Stmt
 
 end
 
+/-- The AST of the block of a function's body, `s`: for `main` (`isMain`)
+of return type `int`, its statements end with `return 0` at `start`
+(C11 5.1.2.2.3: reaching the end of `main` returns 0), before the
+`vlaFree` of its variable length arrays, which that `return` frees. -/
+def bodyBlockAst (C : LowerCtx) (isMain : Bool) (start : SrcPos) (s : Stmt) : Ast.Stmt :=
+  match isMain, s with
+  | true, .block sc ss =>
+    let (out, C') := Stmt.bodyToAsts C ss
+    let zero : Ast.Expr := .mk (.intConst 0) (.ofType (.int .int)) .rvalue start
+    .block (C.scopeLocals[sc]?.getD #[]) (C.freeing C' (out.push (C'.exit 0 (.ret (some zero)))))
+  | _, s => s.toAst C
+
 /-- The AST of a function body: its automatic objects are the declarations
 in it (`collectBody`), those whose address the source takes marked, and
-each scope's list those of the scope (`Collected.lists`). -/
-def FunctionBody.toAst (C : LowerCtx) (b : FunctionBody) : Ast.FunctionBody :=
+each scope's list those of the scope (`Collected.lists`); `isMain` for the
+body of `main` returning `int` (`bodyBlockAst`). -/
+def FunctionBody.toAst (C : LowerCtx) (b : FunctionBody) (isMain : Bool := false) : Ast.FunctionBody :=
   let c := collectBody b.body
   let labels := if c.vla then c.labels else {}
   let (scopes, decls) := c.lists
@@ -606,13 +617,13 @@ def FunctionBody.toAst (C : LowerCtx) (b : FunctionBody) : Ast.FunctionBody :=
   let mark (v : Ast.LocalVar) : Ast.LocalVar :=
     if !taken.isEmpty && taken.contains v.name then { v with notRegisterable := true } else v
   { params := b.params, locals := decls.map (mark ·.var), knr := b.knr,
-    body := b.body.toAst { C with scopeLocals := scopes, labels } }
+    body := bodyBlockAst { C with scopeLocals := scopes, labels } isMain b.start b.body }
 
 def FunctionDecl.toAst (C : LowerCtx) (f : FunctionDecl) : Ast.FunctionDecl :=
   { name := f.name, symbol := f.symbol, type := f.type, linkage := f.linkage,
     definition := f.definition, isInline := f.isInline, noreturn := f.noreturn,
     alwaysInline := f.alwaysInline, noinline := f.noinline, attrs := f.attrs,
-    body := f.body.map (·.toAst C), align := f.align, loc := f.loc, outputLoc := f.outputLoc,
+    body := f.body.map (·.toAst C (f.name == "main" && f.type.ret.ty == .int .int)), align := f.align, loc := f.loc, outputLoc := f.outputLoc,
     declLocs := f.declLocs, ownAttrs := f.ownAttrs }
 
 
@@ -631,7 +642,6 @@ partial def Expr.toAstConst : Expr → Ast.Expr
   | .mk (.offsetof _ _ _ v) _ _ _ _ => v.toAstConst
   | .mk (.typesCompatible _ _ _ _ v) _ _ _ _ => v.toAstConst
   | .mk (.generic _ x _ _ _) _ _ _ _ => x.toAstConst
-  | .mk (.builtinCall _ _ _ (.expansion v)) _ _ _ _ => v.toAstConst
   | .mk (.builtinCall _ _ _ (.atomic a)) ty _ loc _ => a.lowerWith default Expr.toAstConst ty loc
   | .mk (.builtinCall _ as _ l) ty cat loc _ => lowerBuiltin l (as.map Expr.toAstConst) ty cat loc
   | .mk (.atomicCompound _ _ _ a) ty _ loc _ => a.lowerWith default Expr.toAstConst ty loc
@@ -646,7 +656,6 @@ partial def ExprNode.toAstConst : ExprNode → Ast.ExprNode
   | .offsetof _ _ _ v => v.toAstConst.node
   | .typesCompatible _ _ _ _ v => v.toAstConst.node
   | .generic _ x _ _ _ => x.toAstConst.node
-  | .builtinCall _ _ _ (.expansion v) => v.toAstConst.node
   | .builtinCall _ _ _ (.atomic a) | .atomicCompound _ _ _ a | .atomicOp a =>
     (a.lowerWith default Expr.toAstConst default default).node
   | .builtinCall _ as _ l => (lowerBuiltin l (as.map Expr.toAstConst) default .rvalue default).node

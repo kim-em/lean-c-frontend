@@ -122,10 +122,6 @@ def builtinCallE (name : String) (args unevaluated : Array AExpr) (l : TypedSour
     (ty : QualType) (cat : ValueCat) (pos : SrcPos) : AExpr :=
   mkE (.builtinCall name args unevaluated l) ty cat pos
 
-/-- A call of the builtin `name` that lowers to typing's expansion `v`. -/
-def expansionE (name : String) (unevaluated : Array AExpr) (v : AExpr) : AExpr :=
-  builtinCallE name #[] unevaluated (.expansion v) v.ty v.cat v.loc
-
 /-- A call of the atomic builtin `name`, the operation `r` typing resolved
 (an operation lowering expands, `atomicOpE`, or a native one). -/
 def atomicCallE (name : String) (r : AExpr) : AExpr :=
@@ -135,12 +131,14 @@ def atomicCallE (name : String) (r : AExpr) : AExpr :=
 
 /-- `__builtin_expect (a, b)` (named `n`), from `convertAssign a t`'s
 result `v`: `a` itself, or one conversion of it (which changes its type),
-recorded as the choice; any other result is kept as typing's expansion. -/
+recorded as the choice. (`convertAssign` to `long` gives no other result:
+`a`, or `conv` of `a`, or a failure; were it another, the call would be
+`a`, as for `a` itself.) -/
 def expectCall (n : String) (a b v : AExpr) : AExpr :=
   if v.ty == a.ty && v.cat == a.cat then builtinCallE n #[a] #[b] (.arg none) a.ty a.cat a.loc else
   match v with
   | .mk (.conv k _ f fa) t c l _ => builtinCallE n #[a] #[b] (.arg (some (k, f, fa))) t c l
-  | _ => expansionE n #[b] v
+  | _ => builtinCallE n #[a] #[b] (.arg none) a.ty a.cat a.loc
 
 /-- A builtin `n` that is a call, with the arguments `xs`, of the library
 function `name` with the prototype `ft` (`externFunction`), at `pos`. -/
@@ -4735,9 +4733,8 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
   if c.hasVM || vmParam then
     for p in c.computedGotos do
       error p "unsupported.computed-goto" "a computed goto in a function with a variably modified declaration"
-  -- Reaching the end of `main` returns 0 (C11 5.1.2.2.3).
-  if name == "main" && ft.ret.ty == .int .int then
-    stmts := stmts.push (.ret (some (intConstE 0 .int f.loc.pos)))
+  -- (Reaching the end of `main` returns 0, C11 5.1.2.2.3: lowering ends
+  -- its body so, `TypedSource.FunctionBody.toAst`, at `start`.)
   let some c ← getFn | fail f.loc.pos "internal.body" "lost the function context"
   -- The body's block, with the objects of code typing dropped whose own
   -- scope it dropped too, which only the function's list has.
@@ -4754,7 +4751,7 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
   let taken := (← get).addrTaken
   let mark (v : Ast.LocalVar) : Ast.LocalVar :=
     if taken.contains v.name then { v with notRegisterable := true } else v
-  return { params := ps.map fun pa => { pa with var := mark pa.var }, knr, body,
+  return { params := ps.map fun pa => { pa with var := mark pa.var }, knr, body, start := f.loc.pos,
            addressTaken := (c.locals.filter (taken.contains ·.name)).map (·.name) }
 
 /-- Warn about each `goto` or `case` label that jumps into the scope of an
