@@ -1969,6 +1969,10 @@ partial def peNode (e : Expr) : M (String × Bool) := do
   | .deref x sub =>
     if let some v := staticView? e then
       if (← get).blockStatics.contains v then return (c.n.sym.getD v (mangle v), false)
+    -- `*&` of a compound literal that is printed as `*&` of it (below), as
+    -- the output elaborates: printed once, so that printing is idempotent.
+    if let .addrOf y@(.mk (.compoundLit n _) _ _ _) := x.node then
+      if c.declAtInit.contains n && hasVolatilePartIn c.p.composites y.ty then return ← pe y
     -- A subscript as written, `p[i]` (`i[p]` too).
     if sub then
       match x.node with
@@ -2029,7 +2033,12 @@ partial def peNode (e : Expr) : M (String × Bool) := do
   | .compoundLit name steps =>
     if c.declAtInit.contains name then
       if let some items := initPlan c e.ty steps true then
-        return ("(" ++ castExt c e.ty.ty ++ "(" ++ (← typeNameM e.ty) ++ ")" ++ (← initFromPlan items true) ++ ")", true)
+        let lit := "(" ++ castExt c e.ty.ty ++ "(" ++ (← typeNameM e.ty) ++ ")" ++ (← initFromPlan items true) ++ ")"
+        -- With a volatile part, as `*&` of it, which GCC does not take
+        -- as the braced list it holds when it initialises an object of
+        -- its type (#342): it would drop the literal's accesses.
+        if hasVolatilePartIn c.p.composites e.ty then return ("(*&" ++ lit ++ ")", true)
+        return (lit, true)
     -- `(*(step, ..., &name))`: the steps, then the object as an lvalue.
     let root := mkE (.var (.local name)) e.ty .lvalue
     let mut acc : Option Expr := none
@@ -2398,6 +2407,8 @@ partial def stepExprs (root : Expr) (st : InitStep) : M (Array Expr) := do
     let tgt := pathExpr c root path
     if isBitFieldE tgt || !isAggregate tgt.ty.ty then return #[assignTo tgt (zeroOf (← read).t tgt.ty)]
     let size := ((layoutOf c tgt.ty.ty).map (·.size)).getD 0
+    if volatileAtPath c.p.composites root.ty path then
+      return volatileByteStores tgt (Array.replicate size 0)
     let z ← if c.inlineOnly || c.literalStrings then do
         let z ← freshGlobal "__lcf_zeros"
         modify fun s => { s with localStatics := s.localStatics.push s!"static const unsigned char {z}[{max size 1}];" }
@@ -2409,6 +2420,8 @@ partial def stepExprs (root : Expr) (st : InitStep) : M (Array Expr) := do
     let tgt := pathExpr c root path
     let some (el, n, es) := charArrayInfo c tgt.ty | return #[]
     if n == 0 then return #[]
+    if volatileAtPath c.p.composites root.ty path then
+      return volatileByteStores tgt (stringStepBytes units count n es)
     let arrTy : QualType := .ofType (.array el.unqual (.fixed n))
     let name ← freshGlobal "__lcf_init"
     let us := units.extract 0 count

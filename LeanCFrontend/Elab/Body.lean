@@ -2907,7 +2907,7 @@ partial def flexibleInitError {α} (pos : SrcPos) : ElabM α := do
 /-- GCC lets a compound literal of the object's type initialise it as if
 it were the braced list (an extension, which makes such initialisers
 constant). Returns the list when `e` is such a literal, unless the literal
-has a volatile part and the initialiser is not static. -/
+has a volatile part and the initialiser is neither static nor `constexpr`. -/
 partial def compoundAsList? (t : QualType) (e : Syntax.Expr) :
     ElabM (Option (QualType × Syntax.Loc × Syntax.Loc × Initializer)) := do
   let .compoundLit l tn items b := e.unparen | return none
@@ -2930,14 +2930,20 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) :
   let s1 ← get
   set (s0.withDigestsOf s1)
   let some ct := ct | return none
-  -- Not a literal with a volatile part in an initialiser run at run time:
-  -- its accesses are observable (C11 5.1.2.3p6), so it is elaborated as
-  -- itself (#342). A static initialiser makes no accesses, and is
-  -- rewritten as GCC does.
-  if !s0.inStaticInit && hasVolatilePart s0 ct then return none
   let same := match ct.ty, t.ty with
     | .array a .incomplete, .array b _ => compatibleType s0 a.ty b.ty
     | x, y => compatibleType s0 x y
+  -- Not a literal with a volatile part (through `_Atomic` too) in an
+  -- initialiser run at run time: its accesses are observable (C11
+  -- 5.1.2.3p6), so it is elaborated as itself (#342). A static or
+  -- `constexpr` initialiser makes no accesses, and is rewritten as GCC
+  -- does. An array is not initialised from such a literal, as in GCC (which
+  -- never rewrites an array's automatic initialiser).
+  if same && !s0.inStaticInit && !s0.inConstexprInit &&
+      (hasVolatilePart s0 ct || hasVolatilePart s0 (.ofType ct.ty.nonAtomic)) then
+    if t.ty matches .array .. then
+      fail l.pos "init.array" "array initialized from non-constant array expression"
+    return none
   if same then
     let labels := fun (s : State) => (s.fn.map (·.labels.size)).getD 0
     let declares := s1.composites.size != s0.composites.size || s1.enums.size != s0.enums.size ||
@@ -3094,6 +3100,13 @@ partial def initListItems (t : QualType) (l : Syntax.Loc) (items : Array InitIte
     let (tree', placed, v, w) ← placeItem t tree target init
     tree := tree'
     let mut w := w
+    -- The earlier reads of compound literals that the item split
+    -- (`splitAlong`), as split.
+    let splits := (← get).initSplits
+    if !splits.isEmpty then
+      modify fun s => { s with initSplits := #[] }
+      for (e, k, r) in splits do
+        written := written.map fun (.mk ds p x o) => .mk ds p (splitWritten e k r x) o
     -- A GNU range evaluates its initialiser once, the result going to
     -- every element (GCC manual, "Designated Inits"): its expressions with
     -- side effects, or that read an object (which the range's earlier
@@ -3226,6 +3239,96 @@ partial def autoInit (pos : SrcPos) (t : QualType) (tree : ITree) (w : TypedSour
     fail pos "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
   return markWritten m tree w
 
+/-- The read `e` of a structure that is a compound literal with a volatile
+part, or a member of one (`literalRead?`), which an initialiser keeps as a
+compound literal (`compoundAsList?`), as the reads of its members, all with
+its key, so that a later designator can override one of them (C11
+6.7.9p19); lowering makes the first of them that is left evaluate the
+literal, and the others read its object (`TypedSource.initSteps`). An
+array member is read element by element. Not split when a member's read
+is not an lvalue conversion (an atomic member's). -/
+partial def splitLiteralRead? (e : AExpr) (key : Nat) : ElabM (Option ITree) := do
+  let .conv .lvalue x _ _ := e.node | return none
+  if (literalBase? x).isNone then return none
+  let .composite c := x.ty.ty | return none
+  let comp ← getComposite c
+  if comp.isUnion || !hasVolatilePart (← get) x.ty then return none
+  let mut ms := #[]
+  for h : i in [0:comp.members.size] do
+    let m := comp.members[i]
+    -- (Unnamed bit-fields are not initialised, 6.7.9p9.)
+    if m.name.isNone && m.bitField.isSome then ms := ms.push .none
+    else
+      let some l ← leaf (← memberAccess x [(c, i)] x.loc) | return none
+      ms := ms.push l
+  return some (.struct ms)
+where
+  leaf (lv : AExpr) : ElabM (Option ITree) := do
+    match lv.ty.ty with
+    | .array _ (.fixed n) =>
+      let p ← lvalueConv lv
+      let .pointer el := p.ty.ty | return none
+      let mut es := #[]
+      for k in [0:n] do
+        let sum ← ptrAddE p (intConstE k .int lv.loc) false lv.loc
+        let some l ← leaf (mkE (.deref sum true) el .lvalue lv.loc) | return none
+        es := es.push (k, k, l)
+      return some (.arr es)
+    -- (A flexible array member has no elements.)
+    | .array .. => return some .none
+    | _ =>
+      let r ← lvalueConv lv
+      if !(r.node matches .conv .lvalue ..) then return none
+      return some (.expr r r key)
+
+/-- A split read of a compound literal (`splitLiteralRead?`) as written:
+the list of the reads of its parts, at the literal's position. -/
+partial def splitWrittenForm (pos : SrcPos) : ITree → TypedSource.Init
+  | .expr e _ k => .expr e k
+  | .struct ms => .list (items ms.toList.zipIdx) pos {}
+  | .arr es => .list (es.map fun (lo, hi, x) => .mk #[] #[(lo, hi)] (splitWrittenForm pos x) .live) pos {}
+  | _ => .none
+where
+  items : List (ITree × Nat) → Array TypedSource.InitItem
+    | [] => #[]
+    | (.none, _) :: rest => items rest
+    | (x, i) :: rest => #[.mk #[] #[(i, i)] (splitWrittenForm pos x) .live] ++ items rest
+
+/-- The initialiser as written `w` with the read `e` of key `k` replaced by
+its split form `r` (`State.initSplits`). -/
+partial def splitWritten (e : AExpr) (k : Nat) (r : TypedSource.Init) : TypedSource.Init → TypedSource.Init
+  | i@(.expr x k') => if k' == k && x == e then r else i
+  | .list items l sp => .list (items.map fun (.mk ds p x o) => .mk ds p (splitWritten e k r x) o) l sp
+  | .compound ty l sp i => .compound ty l sp (splitWritten e k r i)
+  | i => i
+
+/-- `tree` with the reads of compound literals that the path `p` descends
+into split into the reads of their members (`splitLiteralRead?`), each
+split recorded for the initialiser as written (`State.initSplits`). -/
+partial def splitAlong (t : QualType) (tree : ITree) (p : List (Nat × Nat)) : ElabM ITree := do
+  let (i, hi) :: rest := p | return tree
+  match tree with
+  | .expr e _ key =>
+    match ← splitLiteralRead? e key with
+    | some tree' =>
+      modify fun s => { s with initSplits := s.initSplits.push (e, key, splitWrittenForm e.loc tree') }
+      splitAlong t tree' p
+    | none => return tree
+  | .struct ms =>
+    let some ct := childType (← get) t i | return tree
+    if h : i < ms.size then return .struct (ms.set i (← splitAlong ct ms[i] rest)) else return tree
+  | .arr es =>
+    let some ct := childType (← get) t i | return tree
+    match es.findIdx? (fun (lo, hi', _) => lo == i && hi' == i && i == hi) with
+    | some j =>
+      let (lo, hi', x) := es[j]!
+      return .arr (es.set! j (lo, hi', ← splitAlong ct x rest))
+    | none => return tree
+  | .uni j x =>
+    let some ct := childType (← get) t i | return tree
+    if j == i then return .uni j (← splitAlong ct x rest) else return tree
+  | _ => return tree
+
 /-- Initialise the subobject at `p` from one list element; an expression
 for an aggregate subobject descends into its first subobject (brace
 elision). Returns the tree, the path actually initialised and the
@@ -3236,8 +3339,13 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
   let set (tree : ITree) (p : List (Nat × Nat)) (vw : ITree × TypedSource.Init) :
       ElabM (ITree × List (Nat × Nat) × ITree × TypedSource.Init) := do
     let (v, w) := vw
+    let tree ← splitAlong t tree p
     match tree.setAt (← get) t p v with
     | .ok (tree', lost, gone) =>
+      -- The read of a part of a compound literal that another read still
+      -- evaluates (`splitLiteralRead?`) loses nothing.
+      let kept := tree'.literalsRead
+      let lost := lost && !gone.all fun g => g.onlyLiteralReads && g.literalsRead.all kept.contains
       if lost then
         warn pos "init.override" "initialized field with side effects overwritten"
       if !gone.isEmpty then
@@ -3795,7 +3903,10 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
     | fail pos "decl.incomplete-object" s!"storage size of '{name}' isn't known"
   let align ← objectAlign t s a pos
   let a ← tlsModelCheck s a pos
-  let (tree, w, m) ← elabInitializerW t i pre
+  let saved := (← get).inConstexprInit
+  modify fun s => { s with inConstexprInit := true }
+  let (tree, w, m) ← try elabInitializerW t i pre
+    finally modify fun s => { s with inConstexprInit := saved }
   let st ← get
   if denseTooLarge st t tree then
     fail pos "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
