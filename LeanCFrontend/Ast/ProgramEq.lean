@@ -72,15 +72,29 @@ end R
 def eqF (m : Squash EqMemo) (f g : FunType) : R (f = g) :=
   (eqQ m (.mk (.function f) {} none) (.mk (.function g) {} none)).imp (by intro h; simp_all)
 
-def eqList {α : Type} (f : Squash EqMemo → (a b : α) → R (a = b)) (m : Squash EqMemo) :
-    (xs ys : List α) → R (xs = ys)
-  | [], [] => ⟨true, m, fun _ => rfl⟩
-  | x :: xs, y :: ys => ((f m x y).and (eqList f · xs ys)).imp (by intro h; simp_all)
-  | [], _ :: _ | _ :: _, [] => R.no m
+/-- The elements of `xs` and `ys` from index `i` on, pairwise, in a loop
+(so that a long array, such as a block of many statements, takes no
+native stack), given that those before `i` are equal. -/
+def eqArrFrom {α : Type} (f : Squash EqMemo → (a b : α) → R (a = b)) (xs ys : Array α)
+    (hs : xs.size = ys.size) (i : Nat) (m : Squash EqMemo)
+    (acc : ∀ j, j < i → ∀ hx : j < xs.size, xs[j] = ys[j]'(hs ▸ hx)) : R (xs = ys) :=
+  if hi : i < xs.size then
+    let r := f m xs[i] ys[i]
+    if hr : r.ok = true then
+      eqArrFrom f xs ys hs (i + 1) r.m fun j hj hx =>
+        if hji : j < i then acc j hji hx
+        else by
+          have : j = i := by omega
+          subst this; exact r.sound hr
+    else R.no r.m
+  else ⟨true, m, fun _ => Array.ext hs fun j hx _ => acc j (by omega) hx⟩
+termination_by xs.size - i
 
+/-- Arrays, element by element (`eqArrFrom`). -/
 @[inline] def eqArr {α : Type} (f : Squash EqMemo → (a b : α) → R (a = b)) (m : Squash EqMemo)
     (xs ys : Array α) : R (xs = ys) :=
-  (eqList f m xs.toList ys.toList).imp Array.toList_inj.1
+  if hs : xs.size = ys.size then eqArrFrom f xs ys hs 0 m fun _ hj _ => absurd hj (Nat.not_lt_zero _)
+  else R.no m
 
 def eqOpt {α : Type} (f : Squash EqMemo → (a b : α) → R (a = b)) (m : Squash EqMemo) :
     (a b : Option α) → R (a = b)
