@@ -573,6 +573,20 @@ Not yet complete, and what remains for each:
   in `docs/INTERFACE.md`, *Elaboration profiles*; tests in
   `tests/profile/fail/nested-tag-body-*.c` and
   `tests/profile/ok/nested-tag-body.c`.
+- `__builtin_alloca`, `__builtin_alloca_with_align` and
+  `__builtin_alloca_with_align_and_max` (#365), and in the GNU dialects
+  the calls of `alloca` that GCC 14 compiles as the builtin (glibc's
+  `<alloca.h>` maps `alloca` to `__builtin_alloca`): the node
+  `Builtin.alloca align max`, with storage that lives until the function
+  returns, in the checker (`BuiltinOK`), the interpreter (`Frame.allocas`,
+  freed at the return), `--emit=c` (which prints `__builtin_alloca`) and
+  the JSON encoding; `--reject=alloca` (`ProfileFeature.alloca`, also in
+  `--reject=all`) rejects them, with `__has_builtin` 0 for the three
+  builtins. Documented in `docs/AST.md`, *Builtins*, `docs/INTERP.md`,
+  *Memory model*, and `docs/INTERFACE.md`, *Elaboration profiles*; tests in
+  `tests/interp/progs/alloca*.c`, `tests/interp/ub/alloca_*.c`,
+  `tests/elab/ok/alloca*.c`, `tests/elab/fail/alloca-*.c`,
+  `tests/profile/fail/alloca*.c` and `tests/profile/ok/alloca.c`.
 - GNU compatibility (#45):
   - `aligned` on a typedef of any complete type, and at a pointer
     declarator, as in GCC: the type keeps its size and gets the alignment
@@ -978,6 +992,30 @@ requirement `hardwarefloat`).
   and changes of meaning, is now made in place in version 1, and is
   listed here with the commit it starts at. Regenerate JSON documents
   with the commit you pin (docs/AST.md, *Versioning*).
+- **New builtin node `Builtin.alloca` and profile class `alloca`** (#365;
+  new in version 1, from the commit that adds them). `__builtin_alloca(n)`,
+  `__builtin_alloca_with_align(n, a)` and
+  `__builtin_alloca_with_align_and_max(n, a, m)` are the node `alloca align
+  max` (`none none`, `some a` and `none`, `some a` and `some m`; `a` in
+  bits, a power of two from 8 to 2^31, `m` in bytes, a hint), with the
+  one operand `n` (`size_t`) and type `void *`; JSON
+  `{"kind":"alloca"}`, then `"align":N` and `"max":N` when given. The
+  object it allocates has indeterminate contents and lives until the
+  enclosing **function** returns, not the block (docs/AST.md,
+  *Builtins*). In the GNU dialects a call of `alloca` declared `void
+  *(size_t)` with external linkage (glibc's declaration, without its
+  macro) is the same node with the spelling `alloca` (`--emit=c` prints
+  `__builtin_alloca`); other declared types, and a definition of
+  `alloca` with external linkage, are `unsupported.builtin`. In the ISO
+  dialects `alloca` stays an ordinary function. Before this commit the
+  three builtins were `unsupported.builtin`, and a call of a declared
+  `alloca` was an ordinary call of the external `alloca` in every dialect
+  (which glibc does not define); in the GNU dialects such a call is now
+  the node, or `unsupported.builtin`. A `match` on
+  `Builtin` or `ProfileFeature` needs the new case. `--reject=alloca`
+  (in `--reject=all`) rejects every such call, and `__has_builtin` is 0
+  for the three builtins under it (1 otherwise, so the feature-query table
+  and the features header, and so pinned records' query digests, change).
 - **New profile classes, `nested-tag-body` and `array-self-init`**
   (stopgaps for #347; new, from the commit that adds them). A consumer
   that cannot rely on the scope order of tag bodies in the positions the

@@ -2416,6 +2416,9 @@ partial def builtin (b : Builtin) (args : Array Expr) (n : String) : M (String Ã
   | .overflow op => call (if Ast.overflowSpellings op |>.contains n then n else b.defaultName) as
   | .overflowP .. => call b.defaultName as
   | .objectSize t _ => call b.defaultName (as ++ [toString t])
+  -- `__builtin_alloca` for the `alloca` spelling too (#365); the constant
+  -- arguments as `size_t` constants.
+  | .alloca a m => call b.defaultName (as ++ (a.toList ++ m.toList).map (s!"{Â·}UL"))
   | .vaArgPack | .vaArgPackLen => call b.defaultName []
   -- (Printed as calls of the helpers, `peNode`.)
   | .elementwise _ => call b.defaultName as

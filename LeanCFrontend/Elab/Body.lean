@@ -905,6 +905,8 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
                   | _ => false)
         return builtinCallE n #[] #[a] (.intConst (if r then 1 else 0)) (intType .int) .rvalue pos
       else fail pos "expr.builtin-args" "__builtin_constant_p takes one argument"
+    | "alloca" =>
+      if let some r ← allocaCall pos args then return r
     | _ =>
       if let some r ← builtinCall pos n args then return r
   let f ← match fn with
@@ -1739,6 +1741,62 @@ partial def embedderCall (pos : SrcPos) (d : Ast.BuiltinDecl) (args : Array Synt
   for x in xs do requireLongDouble pos x.ty.ty.nonAtomic
   return mkE (.builtin .embedder xs n false) res .rvalue pos
 
+/-- A call `alloca(args)` that GCC compiles as `__builtin_alloca` (#365):
+in the GNU dialects, when `alloca` names a function with external linkage
+(the program's or glibc's `void *alloca(size_t)`; without a declaration
+the call is an implicit declaration, an error, as in GCC 14). Its type
+must be `void *(size_t)`, or `void *()` without a prototype called with
+one integer argument: GCC compiles the calls of other declarations as
+calls of an external `alloca`, which glibc does not define, or as the
+builtin with the declared return type, so they are not supported. In the
+ISO dialects, and when the name is another declaration's, the call is an
+ordinary call (`none`). -/
+partial def allocaCall (pos : SrcPos) (args : Array Syntax.Expr) : ElabM (Option AExpr) := do
+  if !(← isGnu) then return none
+  let some (.function idx) ← lookupOrdinary "alloca" | return none
+  let some fd := (← get).functions[idx]? | return none
+  if fd.linkage != .external then return none
+  let t ← target
+  let .mk ret ps variadic prototyped := fd.type
+  let retOk := match ret.ty with
+    | .pointer p => p.ty == .void && p.quals == {}
+    | _ => false
+  let unsupportedType {α} : ElabM α := do
+    fail pos "unsupported.builtin"
+      s!"a call of 'alloca' declared with type '{← showType (.ofType (.function fd.type))}' (GCC's builtin 'alloca' is 'void *(size_t)')"
+  if !retOk then unsupportedType
+  let sz ← if prototyped then
+      match ps with
+      | [p] =>
+        if variadic || p.ty != .int t.sizeT then unsupportedType
+        if args.size != 1 then
+          fail pos "expr.call-args" s!"wrong number of arguments: expected 1, got {args.size}"
+        convertArgument (← elabRValue args[0]!) p "argument 1"
+      | _ => unsupportedType
+    else
+      if args.size != 1 then unsupportedType
+      let a ← elabRValue args[0]!
+      if !a.ty.ty.isInteger then unsupportedType
+      convertAssign a (intType t.sizeT) "argument 1 of alloca"
+  profileCheck pos .alloca "alloca"
+  return some (mkE (.builtin (.alloca none none) #[sz] "alloca" false)
+    (.ofType (.pointer (.ofType .void))) .rvalue pos)
+
+/-- The constant argument `i` (from 0) of the alloca builtin `n`, as GCC
+takes it: converted to the parameter's type `size_t` (a floating constant
+too: `64.0` is accepted, as in GCC), then an integer constant expression. -/
+partial def allocaConstArg (n : String) (i : Nat) (arg : Syntax.Expr) : ElabM Nat := do
+  let t ← target
+  let k ← elabRValue arg
+  let what := if i == 1 then "second" else "third"
+  let bad {α} : ElabM α :=
+    fail k.loc "expr.builtin-args" s!"{what} argument to '{n}' must be a constant integer"
+  if !k.ty.ty.isArithmetic then bad
+  let k ← castTo k.loc (intType t.sizeT) k (explicit := true)
+  match (evalIntConstExpr (← get) k.toAstConst).run false with
+  | .ok (v, _) => return (v % 2 ^ t.intWidth t.sizeT).toNat
+  | .error _ => bad
+
 /-- The builtins of PLAN.md, *Accepted language*, other than those with
 their own syntax. Returns `none` for a name that is not a builtin. -/
 partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
@@ -1917,6 +1975,21 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     -- With constant `a` and `b`, and a `c` without side effects, the call
     -- is an integer constant expression, which `evalIntConst` folds.
     return some (mk (.overflowP op sg w) #[a, b, c] (intType .bool))
+  | "__builtin_alloca" | "__builtin_alloca_with_align" | "__builtin_alloca_with_align_and_max" =>
+    -- GCC's `void *(size_t)`, `void *(size_t, size_t)` and `void *(size_t,
+    -- size_t, size_t)`: the size is evaluated, the others are integer
+    -- constants (#365).
+    profileCheck pos .alloca n
+    let k := if n == "__builtin_alloca" then 1 else if n == "__builtin_alloca_with_align" then 2 else 3
+    nargs k
+    let sz ← argAs 0 (intType t.sizeT)
+    let align ← if k ≥ 2 then some <$> allocaConstArg n 1 args[1]! else pure none
+    if let some a := align then
+      if !Ast.Builtin.allocaAlignOK a then
+        fail (exprPos args[1]!) "expr.builtin-args"
+          s!"second argument to '{n}' must be a constant integer power of 2 between 8 and 2147483648 bits"
+    let max ← if k ≥ 3 then some <$> allocaConstArg n 2 args[2]! else pure none
+    return some (mk (.alloca align max) #[sz] (.ofType (.pointer (.ofType .void))))
   | "__builtin_object_size" | "__builtin_dynamic_object_size" =>
     -- `size_t (const void *, int)`; the first argument is not evaluated,
     -- the second is an integer constant from 0 to 3.
@@ -4935,6 +5008,12 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   if let some tp := a.transparentUnion then
     fail tp "unsupported.attribute" "attribute 'transparent_union' is only supported on a union definition or a typedef (GCC ignores it here)"
   let idx ← declareFunction name pos (declTokens f.decl) ft s a none true
+  -- In the GNU dialects GCC compiles the calls of `alloca` as its builtin
+  -- or as calls of this definition depending on the optimisation level
+  -- (at `-O0` the builtin, at `-O2` the definition, inlined; #365).
+  if name == "alloca" && (← isGnu) && ((← get).functions[idx]?.map (·.linkage)) == some .external then
+    fail pos "unsupported.builtin"
+      "a definition of 'alloca' with external linkage in a GNU dialect (GCC compiles its calls as the builtin or as calls of the definition, depending on the optimisation level)"
   -- An inline definition that may be one only: `gnu_inline` with `extern`,
   -- or C99's, depending on the other declarations (`finish`).
   let inlineDef := s.isInline && ((← get).functions[idx]?.map (·.linkage)) == some .external &&

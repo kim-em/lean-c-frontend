@@ -2949,6 +2949,19 @@ def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (n : String) (fe : Bool
     -- The third operand gives only its type's range (`sg`, `w`).
     return .int (Builtin.overflowPValue op sg w (← intArg 0) (← intArg 1))
   | .vaArgPackLen => return .int (← get).frame.varargs.size
+  | .alloca a _ =>
+    -- A fresh object of `size` bytes with indeterminate contents and no
+    -- declared type, which the function's return ends (the size bound
+    -- `m` is a hint, not checked: GCC does not check it either). Zero
+    -- bytes give a distinct non-null pointer, as GCC's is non-null.
+    let size := (← intArg 0).toNat
+    if size > vlaLimit then
+      unsupported "alloca-large" loc
+        s!"{n} of {size} bytes is larger than the interpreter allows"
+    let align := max (← tgt).biggestAlignment ((a.getD 8) / 8)
+    let id ← newAlloc s!"{n} storage" .auto size align (Array.replicate size .undef) none
+    modify fun s => { s with frame := { s.frame with allocas := s.frame.allocas.push id } }
+    return .ptr (.addr id 0)
   | .vaArgPack => internal loc "__builtin_va_arg_pack() that is not the last argument of a call"
   | .objectSize .. => internal loc "object size builtin"
 termination_by structural dn
@@ -3060,6 +3073,8 @@ def callFunction (dn : Nat) (idx : Nat) (fnType : FunType) (args : Array (QualTy
         | _ => internal loc "break or continue outside a loop"
       let fr := (← get).frame
       for (_, id) in fr.locals.toList do killAlloc id
+      -- The storage of `__builtin_alloca` lives until the function returns.
+      for id in fr.allocas do killAlloc id
       for id in (← get).temps do killAlloc id
       let d := (← get).depth
       modify fun s => { s with

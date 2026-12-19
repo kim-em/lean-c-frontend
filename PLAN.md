@@ -510,6 +510,10 @@ GNU extensions required for glibc and common code:
     function whose definition is only for inlining (`extern inline` with
     `gnu_inline`, or a C99 inline definition without an external one), not
     in a `static` inline one (#100);
+  - `__builtin_alloca`, `__builtin_alloca_with_align` and
+    `__builtin_alloca_with_align_and_max`, and in the GNU dialects the
+    calls of `alloca` that GCC 14 compiles as the builtin: storage that
+    lives until the function returns (#365; `--reject=alloca` opts out);
   - from milestone 9, the `__atomic_*` and `__sync_*` builtins;
   - optionally, from milestone 16, Clang's
     `__builtin_elementwise_{minimum,maximum,minimumnum,maximumnum}` on

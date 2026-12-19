@@ -238,6 +238,9 @@ structure Frame where
   arrays, checked once the entry statements have set the bounds they wait
   for. -/
   staticChecks : Array StaticCheck := #[]
+  /-- The objects that `__builtin_alloca` and its variants allocated in
+  this activation (`Builtin.alloca`), whose lifetimes end when it returns. -/
+  allocas : Array AllocId := #[]
   deriving Inhabited
 
 structure Config where

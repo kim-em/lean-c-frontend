@@ -37,7 +37,7 @@ it and writes the preprocessed text. In order, the words are:
 | `-I DIR` … | the user's `-I` options, in order, each as two words, so that an empty operand is kept |
 | `-I DIR` … | the directories of `CPATH`, in order |
 | `-DNAME[=BODY]`, `-UNAME` … | the user's `-D` and `-U` options, in command-line order, after the predefined macros (so the user can override or remove any of them); an empty operand is passed as a separate word |
-| `-U__lean_cfront_no_libc_builtins`, `-U__lean_cfront_no_atomics`, `-U__lean_cfront_elementwise_builtins`, each followed by its `-D` under `--reject=libc-builtin`, under `--reject=atomics`, and with `--elementwise-builtins`, respectively | after the user's options, so that they cannot change it, and the `-D` never redefines the user's (which the host would warn about): what `__has_builtin` answers for those builtins, and `__has_extension` for `c_atomic` (see *Feature queries*). These flags are private: the features header removes them, and the built-in preprocessor removes a user's `-D` of them, so no source sees them with either preprocessor (`Headers.privateFlags`) |
+| `-U__lean_cfront_no_libc_builtins`, `-U__lean_cfront_no_alloca`, `-U__lean_cfront_no_atomics`, `-U__lean_cfront_elementwise_builtins`, each followed by its `-D` under `--reject=libc-builtin`, under `--reject=alloca`, under `--reject=atomics`, and with `--elementwise-builtins`, respectively | after the user's options, so that they cannot change it, and the `-D` never redefines the user's (which the host would warn about): what `__has_builtin` answers for those builtins, and `__has_extension` for `c_atomic` (see *Feature queries*). These flags are private: the features header removes them, and the built-in preprocessor removes a user's `-D` of them, so no source sees them with either preprocessor (`Headers.privateFlags`) |
 | `-include DIR/__lean_cfront_features.h` | the frontend's feature queries (see *Feature queries*), in the directory of its own headers |
 | `-include FILE` … | the user's `-include` options, in order |
 | `file.c` | the input; the output goes to standard output. `-` is the frontend's standard input, which is passed on to the host preprocessor; its locations are reported as `<stdin>` |
@@ -654,7 +654,9 @@ fortification builtins (`__builtin_object_size`,
 `__builtin_dynamic_object_size`, `__builtin_va_arg_pack`,
 `__builtin_va_arg_pack_len` and the checking functions
 `__builtin___memcpy_chk`, ..., `Ast.chkBuiltinNames`; see
-*Fortification*), and the `float` and `double` constants
+*Fortification*), `__builtin_alloca`, `__builtin_alloca_with_align` and
+`__builtin_alloca_with_align_and_max` (#365; glibc's `<alloca.h>` defines
+`alloca` as `__builtin_alloca`), and the `float` and `double` constants
 `__builtin_inf`, `__builtin_inff`, `__builtin_huge_val`,
 `__builtin_huge_valf`, `__builtin_nan` and `__builtin_nanf`. The constants
 are what `INFINITY`, `HUGE_VAL` and `NAN` expand to: in glibc's `<math.h>`,
@@ -756,6 +758,9 @@ redefines them, as a system header so that the host does not warn:
   undefines it, so the profile decides, whatever the user does with
   `__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__`, as in the built-in preprocessor,
   which answers from the profile (`InternalCpp.Config.noLibcBuiltins`);
+  the alloca builtins (`Headers.allocaBuiltins`) in the same way, with
+  `__lean_cfront_no_alloca` under `--reject=alloca`
+  (`InternalCpp.Config.noAllocaBuiltins`);
   Clang's elementwise builtins
   (`__builtin_elementwise_{minimum,maximum,minimumnum,maximumnum}`,
   `Headers.elementwiseBuiltins`) are defined only with the option that

@@ -1655,6 +1655,27 @@
         },
         {
           "type": "object",
+          "description": "__builtin_alloca (no align), __builtin_alloca_with_align (align, in bits), __builtin_alloca_with_align_and_max (align and max, in bytes); max only with align.",
+          "properties": {
+            "kind": {
+              "const": "alloca"
+            },
+            "align": {
+              "type": "integer",
+              "minimum": 8,
+              "maximum": 2147483648
+            },
+            "max": {
+              "$ref": "#/$defs/nat"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "properties": {
             "kind": {
               "const": "objectSize"

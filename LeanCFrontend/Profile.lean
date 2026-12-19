@@ -112,6 +112,12 @@ inductive ProfileFeature where
   initialiser with the array in scope (C11 6.2.1p7), so the class rejects
   nothing; it is kept so that `--reject=array-self-init` still parses. -/
   | arraySelfInit
+  /-- GCC's `__builtin_alloca`, `__builtin_alloca_with_align` and
+  `__builtin_alloca_with_align_and_max`, and in the GNU dialects the calls
+  of `alloca` that GCC treats as the builtin (glibc's `<alloca.h>` defines
+  `alloca` as `__builtin_alloca`): storage that lives until the function
+  returns (#365). `__has_builtin` is 0 for the three builtins. -/
+  | alloca
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 namespace ProfileFeature
@@ -120,7 +126,7 @@ namespace ProfileFeature
 def all : Array ProfileFeature :=
   #[.stmtExpr, .unstructuredSwitch, .vla, .atomics, .threadLocal, .complex, .int128, .longDouble,
     .bitInt, .memcpyNonConstant, .asmLabel, .registerVariable, .nonscalarCast, .bitFieldType,
-    .modeAttr, .machineConstraint, .libcBuiltin, .annexF, .nestedTagBody, .arraySelfInit]
+    .modeAttr, .machineConstraint, .libcBuiltin, .annexF, .nestedTagBody, .arraySelfInit, .alloca]
 
 /-- The class's name: in `--reject=`, in the JSON form of an environment,
 and in its diagnostic's identifier (`profile.NAME`). -/
@@ -145,6 +151,7 @@ def name : ProfileFeature → String
   | .annexF => "annex-f"
   | .nestedTagBody => "nested-tag-body"
   | .arraySelfInit => "array-self-init"
+  | .alloca => "alloca"
 
 instance : ToString ProfileFeature := ⟨name⟩
 
@@ -175,6 +182,7 @@ def description : ProfileFeature → String
   | .annexF => "conformance to Annex F (IEC 60559 floating-point arithmetic)"
   | .nestedTagBody => "structure, union and enumeration bodies in nested positions"
   | .arraySelfInit => "nothing (formerly arrays of inferred length whose initializer names the array)"
+  | .alloca => "__builtin_alloca and its variants"
 
 end ProfileFeature
 

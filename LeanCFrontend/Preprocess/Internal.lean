@@ -812,7 +812,8 @@ def predefinesDigest (env : Env) : Except String String :=
 preprocessor answers from itself, for this frontend, one line per name
 that is not 0, each ended by a line break: `__has_builtin(B) 1` for each
 builtin it accepts (`Headers.acceptedBuiltinsFor` the target, the
-profile's `libc-builtin` and the option `elementwiseBuiltins`), sorted;
+profile's `libc-builtin` and `alloca` and the option
+`elementwiseBuiltins`), sorted;
 `__has_attribute(A) 1` for each GNU attribute it honours and
 `__has_c_attribute(A) 202311` for each standard attribute; then
 `__has_extension(c_atomic)` with its answer, also when 0. `__has_feature`
@@ -821,7 +822,7 @@ manifest and the frontend's version; it is not a macro, so a record keeps
 its digest apart (`Pinned.Record.queries`). -/
 def featureQueriesWith (env : Env) (noAtomics : Bool) : String :=
   let bs := (InternalCpp.supportedBuiltins env.target (env.profile.rejects .libcBuiltin)
-    env.elementwiseBuiltins).toArray.qsort (· < ·)
+    env.elementwiseBuiltins (env.profile.rejects .alloca)).toArray.qsort (· < ·)
   let lines := bs.toList.map (s!"__has_builtin({·}) 1") ++
     InternalCpp.supportedGnuAttributes.map (s!"__has_attribute({·}) 1") ++
     InternalCpp.standardAttributes.map (s!"__has_c_attribute({·}) 202311") ++

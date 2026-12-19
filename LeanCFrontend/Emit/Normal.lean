@@ -52,6 +52,9 @@ The normalisation:
   the table). Tags and enumerator names are not printed. The structure
   `--emit=c` defines to spell GCC's integer types of bit-field widths
   (`__lcf_bits`, `Emit.bitsTypeName`) is not listed;
+- an alloca builtin is listed with the builtin's own spelling
+  (`Builtin.defaultName`), so the `alloca` spelling, which `--emit=c`
+  prints as `__builtin_alloca`, is `__builtin_alloca`;
 - the helpers `--emit=c` defines for Clang's elementwise builtins are not
   listed, and a call of one is listed as the builtin, with the
   `fenvAccess` flag for a `_fenv` helper (`Emit.Elementwise.raise`);
@@ -916,6 +919,8 @@ partial def px (e : Expr) : B String := do
       plain
     | _, _, _ => plain
   | .builtin b args n fe =>
+    -- `--emit=c` prints the `alloca` spelling as `__builtin_alloca` (#365).
+    let n := if b matches .alloca .. then b.defaultName else n
     return s!"(builtin {reprStr b}{fenvStr fe} {n}{String.join ((← args.toList.mapM (pf fe)).map (" " ++ ·))})"
   | .vaArg ap => return s!"(va_arg {← tyB e.ty} {← px ap})"
   | .compoundLit name steps =>
