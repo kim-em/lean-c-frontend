@@ -420,4 +420,171 @@ theorem StmtsWT.reprog {q : Program} : ∀ {Γ : Env} {ss : List Stmt}, StmtsWT 
     .vmStatic (hS.globals.subset h0) (by with_unfolding_all exact h1) (by with_unfolding_all exact h2) (by with_unfolding_all exact h3) (by with_unfolding_all exact h4) (by with_unfolding_all exact h5) (Compatible.withTypes q h6) (by with_unfolding_all exact StmtsWT.reprog h7 hS)
 end
 
+theorem or_mono {a b a' b' : Bool} (h : (a || b) = true) (ha : a = true → a' = true)
+    (hb : b = true → b' = true) : (a' || b') = true := by
+  simp only [Bool.or_eq_true] at h ⊢
+  exact h.imp ha hb
+
+mutual
+theorem Expr.takesLabel_mono {P Q : String → String → Bool} (hPQ : ∀ f l, P f l = true → Q f l = true) : ∀ e : Expr, e.takesLabel P = true → e.takesLabel Q = true
+  | .mk n _ _ _, h => ExprNode.takesLabel_mono hPQ n h
+theorem ExprNode.takesLabel_mono {P Q : String → String → Bool} (hPQ : ∀ f l, P f l = true → Q f l = true) : ∀ n : ExprNode, n.takesLabel P = true → n.takesLabel Q = true
+  | .labelAddr f l, h => hPQ f l h
+  | .var _, h | .intConst _, h | .floatConst _, h | .complexConst .., h | .stringLit _, h
+  | .sizeofType .., h | .alignofType .., h | .atomicFence _, h | .atomicSignalFence _, h => h
+  | .vlaSizeof _ e, h | .conv _ e _ _, h | .unary _ _ e, h | .logNot e, h | .deref e _, h | .addrOf e, h
+  | .member e _ _, h | .bitField e _ _, h | .complexPart _ e, h | .incDec _ _ e _ _ _, h
+  | .ptrIncDec _ _ e _, h | .vaArg e, h | .atomicLoad e _ _, h => Expr.takesLabel_mono hPQ e h
+  | .arith _ _ a b _, h | .cmp _ _ a b _, h | .ptrAdd a b _ _, h | .ptrDiff a b _, h | .logAnd a b, h
+  | .logOr a b, h | .comma a b, h | .assign a b, h | .compoundAssign _ _ a b _ _ _ _, h
+  | .ptrCompoundAssign a b _ _, h | .intPtrAddAssign a b _ _, h | .atomicStore a b _ _, h
+  | .atomicExchange a b _ _, h | .atomicRMW _ a b _ _, h | .vlaBoundExpr _ a b, h
+  | .vmPtrIncDec _ _ a b, h =>
+    or_mono h (Expr.takesLabel_mono hPQ a) (Expr.takesLabel_mono hPQ b)
+  | .cond a b c, h | .atomicCompareExchange a b c _ _ _ _ _, h | .vmPtrAdd a b c _, h
+  | .vmPtrDiff a b c, h | .vmPtrCompoundAssign a b c _, h =>
+    or_mono h (or_mono · (Expr.takesLabel_mono hPQ a) (Expr.takesLabel_mono hPQ b)) (Expr.takesLabel_mono hPQ c)
+  | .call f ⟨args⟩ _ _, h => or_mono h (Expr.takesLabel_mono hPQ f) (Expr.takesLabelL_mono hPQ args)
+  | .builtin _ ⟨args⟩ _ _, h => Expr.takesLabelL_mono hPQ args h
+  | .compoundLit _ ⟨steps⟩, h => InitStep.takesLabelL_mono hPQ steps h
+  | .stmtExpr _ ⟨body⟩ v, h => or_mono h (Stmt.takesLabelL_mono hPQ body) (Expr.takesLabelO_mono hPQ v)
+theorem Expr.takesLabelO_mono {P Q : String → String → Bool} (hPQ : ∀ f l, P f l = true → Q f l = true) : ∀ o : Option Expr, Expr.takesLabelO P o = true → Expr.takesLabelO Q o = true
+  | none, h => h
+  | some e, h => Expr.takesLabel_mono hPQ e h
+theorem Expr.takesLabelL_mono {P Q : String → String → Bool} (hPQ : ∀ f l, P f l = true → Q f l = true) : ∀ es : List Expr, Expr.takesLabelL P es = true → Expr.takesLabelL Q es = true
+  | [], h => h
+  | e :: es, h => or_mono h (Expr.takesLabel_mono hPQ e) (Expr.takesLabelL_mono hPQ es)
+theorem InitStep.takesLabelL_mono {P Q : String → String → Bool} (hPQ : ∀ f l, P f l = true → Q f l = true) :
+    ∀ ss : List InitStep, InitStep.takesLabelL P ss = true → InitStep.takesLabelL Q ss = true
+  | [], h => h
+  | .store _ v :: ss, h => or_mono h (Expr.takesLabel_mono hPQ v) (InitStep.takesLabelL_mono hPQ ss)
+  | .zero _ :: ss, h | .string .. :: ss, h => InitStep.takesLabelL_mono hPQ ss h
+theorem Stmt.takesLabel_mono {P Q : String → String → Bool} (hPQ : ∀ f l, P f l = true → Q f l = true) : ∀ s : Stmt, s.takesLabel P = true → s.takesLabel Q = true
+  | .expr e, h | .computedGoto e, h | .vlaBound _ e, h | .vlaAlloc _ e _, h => Expr.takesLabel_mono hPQ e h
+  | .init _ ⟨steps⟩, h => InitStep.takesLabelL_mono hPQ steps h
+  | .block _ ⟨body⟩, h => Stmt.takesLabelL_mono hPQ body h
+  | .ite c a b, h =>
+    or_mono h (or_mono · (Expr.takesLabel_mono hPQ c) (Stmt.takesLabel_mono hPQ a)) (Stmt.takesLabel_mono hPQ b)
+  | .while c s, h | .switch c s, h => or_mono h (Expr.takesLabel_mono hPQ c) (Stmt.takesLabel_mono hPQ s)
+  | .doWhile s c, h => or_mono h (Stmt.takesLabel_mono hPQ s) (Expr.takesLabel_mono hPQ c)
+  | .for c st s _, h =>
+    or_mono h (or_mono · (Expr.takesLabelO_mono hPQ c) (Expr.takesLabelO_mono hPQ st)) (Stmt.takesLabel_mono hPQ s)
+  | .case _ _ s, h | .default s, h | .label _ s, h | .vlaExit _ s, h => Stmt.takesLabel_mono hPQ s h
+  | .ret e, h => Expr.takesLabelO_mono hPQ e h
+  | .goto _, h | .break, h | .continue, h | .null, h | .vlaFree _, h | .vmDecl _, h | .vmStatic .., h
+  | .pragma _, h => h
+  | .asm _ ⟨outs⟩ ⟨ins⟩, h => or_mono h (Expr.takesLabelL_mono hPQ outs) (Expr.takesLabelL_mono hPQ ins)
+theorem Stmt.takesLabelL_mono {P Q : String → String → Bool} (hPQ : ∀ f l, P f l = true → Q f l = true) : ∀ ss : List Stmt, Stmt.takesLabelL P ss = true → Stmt.takesLabelL Q ss = true
+  | [], h => h
+  | s :: ss, h => or_mono h (Stmt.takesLabel_mono hPQ s) (Stmt.takesLabelL_mono hPQ ss)
+end
+
+/-! ## Functions and objects -/
+
+theorem ParamsOK.reprog {t : Target} {p : Program} (q : Program) {f : FunctionDecl} {b : FunctionBody}
+    (h : ParamsOK t p f b) : ParamsOK t (withTypes q p) f b :=
+  ⟨fun hp => ⟨(h.1 hp).1, fun pq hm => Compatible.withTypes q ((h.1 hp).2 pq hm)⟩,
+    by with_unfolding_all exact h.2⟩
+
+theorem FunctionWT.reprog {t : Target} {p q : Program} {f : FunctionDecl} (h : FunctionWT t p f)
+    (hS : SymsExtend p q) : FunctionWT t (withTypes q p) f :=
+  ⟨by with_unfolding_all exact h.type, h.bodyIsDef, fun b hb =>
+    let hb := h.body b hb
+    { namesUnique := hb.namesUnique
+      varTypes := by with_unfolding_all exact hb.varTypes
+      regVars := by with_unfolding_all exact hb.regVars
+      params := ParamsOK.reprog q hb.params
+      labelsUnique := hb.labelsUnique
+      bindersUnique := hb.bindersUnique
+      isBlock := hb.isBlock
+      forInits := hb.forInits
+      bufferForms := hb.bufferForms
+      body := by with_unfolding_all exact StmtWT.reprog hb.body hS }⟩
+
+/-- The objects `q` adds to `p`'s are not named constants (`constInit`):
+none is a `const` object with an initialiser. A static initialiser may
+read a named constant (`namedInit`), so one that `q` adds could change
+the value of an address constant of `p`'s. -/
+def ConstsExtend (p q : Program) : Prop :=
+  ∀ g ∈ q.globals.toList.drop p.globals.size, (g.type.quals.const && g.init.isSome) = false
+
+theorem SymsExtend.threadLocalSymbols {p q : Program} (hS : SymsExtend p q) :
+    threadLocalSymbols (withTypes q p) = threadLocalSymbols p := by
+  have hg := prefix_drop hS.globals
+  simp only [Check.threadLocalSymbols, withTypes_globals]
+  have hn : (q.globals.toList.drop p.globals.toList.length).filter (·.threadLocal) = [] :=
+    List.filter_eq_nil_iff.2 fun g hm => by
+      simpa using (hS.newGlobals g (by rwa [Array.length_toList] at hm)).1
+  rw [← hg, List.filter_append, List.map_append, hn]
+  simp
+
+theorem SymsExtend.weakUndefinedSymbols {p q : Program} (hS : SymsExtend p q) :
+    weakUndefinedSymbols (withTypes q p) = weakUndefinedSymbols p := by
+  have hg := prefix_drop hS.globals
+  have hf := prefix_drop hS.functions
+  simp only [Check.weakUndefinedSymbols, withTypes_globals, withTypes_functions]
+  have hn1 : (q.globals.toList.drop p.globals.toList.length).filter (fun g => g.attrs.weak &&
+      g.status == .declaration && g.attrs.aliasOf.isNone) = [] :=
+    List.filter_eq_nil_iff.2 fun g hm h' =>
+      Bool.false_ne_true ((hS.newGlobals g (by rwa [Array.length_toList] at hm)).2.symm.trans h')
+  have hn2 : (q.functions.toList.drop p.functions.toList.length).filter (fun f => f.attrs.weak &&
+      f.attrs.aliasOf.isNone && (f.definition == .none || f.definition == .inlineOnly)) = [] :=
+    List.filter_eq_nil_iff.2 fun f hm h' =>
+      Bool.false_ne_true ((hS.newFunctions f (by rwa [Array.length_toList] at hm)).symm.trans h')
+  rw [← hg, ← hf, List.filter_append, List.filter_append, List.map_append, List.map_append, hn1, hn2]
+  simp
+
+set_option smartUnfolding false in
+theorem GlobalWT.reprog {t : Target} {p q : Program} {g : GlobalVar} (h : GlobalWT t p g)
+    (hS : SymsExtend p q) (hc : ConstsExtend p q) : GlobalWT t (withTypes q p) g := by
+  have hp : ptrVal t (withTypes q p) true = ptrVal t p true :=
+    ptrVal_withTypes hS.weakUndefined fun _ => namedInit_withTypes (hS.constInit hc)
+  have e0 : ptrTruth t (withTypes q p) = ptrTruth t p := by
+    funext a; unfold ptrTruth; rw [hp]
+  have e1 : scalarWrites t (withTypes q p) = scalarWrites t p := by
+    funext T pos e; unfold scalarWrites; rw [hp, e0]; with_unfolding_all rfl
+  have e2 : bitFieldInit t (withTypes q p) = bitFieldInit t p := by
+    funext base m bf x; unfold bitFieldInit; rw [hp, e0]; with_unfolding_all rfl
+  have e3 : typedWrites._f t (withTypes q p) = typedWrites._f t p := by
+    funext a b; delta typedWrites._f; rw [e1, e2]; with_unfolding_all rfl
+  have e4 : structWrites._f t (withTypes q p) = structWrites._f t p := by
+    funext a b; delta structWrites._f; rw [e2]
+  have e5 : arrayWrites._f t (withTypes q p) = arrayWrites._f t p := by
+    funext a b; delta arrayWrites._f; with_unfolding_all rfl
+  have e6 : typedWrites t (withTypes q p) = typedWrites t p := by
+    funext a b c; delta typedWrites; rw [e3, e4, e5]
+  have hga : ∀ T gi, GlobalInitAgrees t p T gi → GlobalInitAgrees t (withTypes q p) T gi := by
+    intro T gi h
+    unfold GlobalInitAgrees InitAgrees FlexInitAgrees typedContents at h ⊢
+    rw [e6]
+    with_unfolding_all exact h
+  have htl := hS.threadLocalSymbols
+  have hwk := hS.weakUndefinedSymbols
+  refine ⟨by with_unfolding_all exact h.type, h.initIsDef, by with_unfolding_all exact h.complete,
+    fun gi hgi => ⟨hga _ _ (h.init gi hgi).1, fun e he => ?_⟩, fun gi hgi it hit => ?_,
+    fun gi hgi e he => ?_, h.tlsModel, h.common, h.notVM⟩
+  · exact ExprWT.reprog (Γ := Env.global t p) ((h.init gi hgi).2 e he) hS
+  · have := h.noThreadLocalAddr gi hgi it hit
+    unfold addrNotThreadLocal at this ⊢
+    rw [htl]
+    exact this
+  · have := h.scalarAddrs gi hgi e he
+    simp only [Bool.and_eq_true] at this ⊢
+    refine ⟨?_, ?_⟩
+    · unfold scalarAddrsOK at this ⊢
+      rw [htl, hwk, hp]
+      exact this.1
+    · unfold staticLabelsOK at this ⊢
+      simp only [Bool.not_eq_true'] at this ⊢
+      refine Bool.eq_false_iff.2 fun hx => Bool.false_ne_true (this.2.symm.trans ?_)
+      refine Expr.takesLabel_mono (Q := fun f l => !(g.linkage == .none && match g.labelOwner with
+          | some n => Check.funHasLabel p f l (some n)
+          | none => false)) (fun f l => ?_) e hx
+      cases g.labelOwner with
+      | none => simp
+      | some n =>
+        cases h2 : Check.funHasLabel p f l (some n)
+        · simp [h2]
+        · simp [h2, hS.funHasLabel h2]
+
 end LeanCFrontend.Check
