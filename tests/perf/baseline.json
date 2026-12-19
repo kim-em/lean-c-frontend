@@ -444,6 +444,14 @@
     "pointer-arrays [json]": {
       "serialise": 0.8537811015919597
     },
+    "pointer-conditions": {
+      "check": 0.0014095318765964767,
+      "elaborate": 1.2269941898169594,
+      "lex": 0.5251796656828619,
+      "parse": 0.7332477467342536,
+      "preprocess": 0.9274719748004817,
+      "serialise": 0.0004036687533914793
+    },
     "qualified-array-typedefs": {
       "check": 7.461474428343653,
       "elaborate": 14.803411688619379,

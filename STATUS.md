@@ -891,10 +891,14 @@ requirement `hardwarefloat`).
   the consumer's to check (`_Bool b = (_Bool)(a - 1);` is still accepted,
   with GCC's value 1), and only an undefined weak symbol is refused. The
   pointer arithmetic on a folded pointer's path is
-  checked at each step (`Elab.ptrArith`, 6.5.6p8), and arithmetic on a
+  checked at each step against the array it points into (a row of an
+  array of arrays, an array member, an object as an array of one;
+  `Elab.ptrEval`, 6.5.6p8), through integer round trips and in an integer
+  bit-field's value too, and arithmetic on a
   null or integer-valued pointer must add nothing: `(int)((char *)0 + 5)`
   and `(int)((a - 1) ? (void *)1 : (void *)0)` are `init.not-constant`
-  (#334). An overflow of an integer on a pointer constant's path
+  (#334), as are `int a[2][2]; int x = a[0] + 3 != 0;` and the ordered
+  comparison of elements of two rows (`a[0] < a[1]`, 6.5.8p5). An overflow of an integer on a pointer constant's path
   (`(int)(void *)(INT_MAX + 1)`) is now warned about (`const.overflow`),
   as in arithmetic. The checker is unchanged: what is newly folded is an
   integer constant.

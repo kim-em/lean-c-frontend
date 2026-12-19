@@ -274,6 +274,25 @@ def gen_late_definition(n):
     return "\n".join(out) + "\n"
 
 
+def gen_pointer_conditions(n):
+    """Static initialisers of each kind (an integer, a `_Bool` and a
+    pointer object, and an integer computed from an address) whose
+    pointer-valued conditionals nest n deep in their conditions
+    (`((&g ? &g : 0) ? &g : 0) != 0`), 16 of each. The folder evaluates
+    each step of a pointer constant once (`Elab.ptrEval`); evaluating its
+    value and the validity of its arithmetic in separate passes, each
+    evaluating the conditions again, took time exponential in n (more than
+    5 s for n = 24, the review of #332 to #334)."""
+    e = "&g"
+    for _ in range(n):
+        e = f"({e} ? &g : 0)"
+    out = ["int g;"]
+    for k in range(16):
+        out += [f"int x{k} = {e} != 0;", f"_Bool b{k} = {e};", f"int *p{k} = {e};",
+                f"int y{k} = (long){e} != 0;"]
+    return "\n".join(out) + "\n"
+
+
 def gen_composite_chains(n):
     """Pointers n deep to an enumerated type and to its compatible integer
     type, and conditionals between them: compatibility and the composite
@@ -916,8 +935,9 @@ def gen_stmt_expr_vla_chain(n):
 # with the default emit only, without a [json] variant: block-chain-params,
 # whose types block-shared-chain [json] tests the JSON encoder on,
 # global-refs and block-vla-sizeof, which test the checker, and
-# def-chain-params, sibling-typedefs, array-typedefs and late-definition, which test the
-# elaborator, separate-chains, which tests the elaborator and the checker, and
+# def-chain-params, sibling-typedefs, array-typedefs, late-definition and
+# pointer-conditions, which test the elaborator, separate-chains, which
+# tests the elaborator and the checker, and
 # function-typedefs, which tests the elaborator and the summary).
 EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "emit-c-fenv": ["--emit=c"], "block-chain-params": [], "global-refs": [],
@@ -926,7 +946,7 @@ EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "reconstruct-declarations": ["--emit=reconstruct"],
         "reconstruct-attributes": ["--emit=reconstruct"], "function-typedefs": [],
         "sibling-typedefs": [], "array-typedefs": [], "late-definition": [],
-        "separate-chains": []}
+        "separate-chains": [], "pointer-conditions": []}
 # --emit=c and --emit=decls on chains of types exponentially larger as trees
 # than in memory, and on long chains of pointers (issue #258: each type of
 # more than 256 nodes is printed by a generated name), by the shape whose
@@ -975,6 +995,8 @@ SHAPES = [
     ("typedef-chain", gen_typedef_chain, [1000, 2000, 4000, 8000]),
     ("typedef-exprs", gen_typedef_exprs, [4000, 8000, 16000, 32000]),
     ("late-definition", gen_late_definition, [8000, 16000, 32000, 64000]),
+    # Three sizes: the parser refuses nesting deeper than 1024 levels.
+    ("pointer-conditions", gen_pointer_conditions, [250, 500, 1000]),
     ("composite-chains", gen_composite_chains, [1000, 2000, 4000, 8000]),
     ("pointer-arrays", gen_pointer_arrays, [2000, 4000, 8000, 16000]),
     ("callback-params", gen_callback_params, [500, 1000, 2000, 4000]),
@@ -1183,6 +1205,7 @@ COVERED = {
     "stmt-expr-vla-chain": {"elaborate"},
     "sibling-typedefs": {"elaborate"},
     "late-definition": {"elaborate"},
+    "pointer-conditions": {"elaborate"},
     "array-typedefs": {"elaborate"},
     "qualified-array-typedefs": {"elaborate", "check"},
     "qualified-array-typedefs [json]": {"serialise"},

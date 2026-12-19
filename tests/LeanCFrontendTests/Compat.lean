@@ -302,6 +302,17 @@ def intInit (p : Program) (n : String) : Option Int :=
     | _ => none
   | _ => none
 
+/-- The integer constant the first member of the structure global `n` is
+folded to. -/
+def firstMemberInit (p : Program) (n : String) : Option Int :=
+  match (initOf p n).map (·.typed) with
+  | some (StaticInit.struct ms) => match ms[0]? with
+    | some (StaticInit.scalar e) => match e.node with
+      | .intConst v => some v
+      | _ => none
+    | _ => none
+  | _ => none
+
 /-- The values `src` folds the globals `ns` to, when it elaborates and the
 checker accepts it. -/
 def folded (src : String) (ns : List String) : Option (List Int) :=
@@ -396,7 +407,7 @@ def warnsWith (src id : String) : Bool :=
   | .error _ => false
 
 /-- Integer folds of pointer values (#334): the pointer arithmetic on the
-path of a pointer constant is checked (C11 6.5.6p8, `Elab.ptrArith`), and
+path of a pointer constant is checked (C11 6.5.6p8, `Elab.ptrEval`), and
 an overflow of an integer on it is flagged (`const.overflow`), as in
 arithmetic. -/
 def pointerArith : List TestCase :=
@@ -417,8 +428,81 @@ def pointerArith : List TestCase :=
      (folded "int a[4]; int x = (int)((char *)0 + 0), y = (_Bool)&a[4], z = (int)(void *)5;" ["x", "y", "z"])
      (some [0, 1, 5])]
 
+/-- The review of #332 to #334: one evaluation of a pointer constant
+(`Elab.ptrEval`) gives its value, the first operation on its path C does
+not define, and whether an integer on it overflowed, tracking the array
+(and aggregate) each step points into; every fold of a pointer value
+consumes it. One case for each finding. -/
+def pointerPaths : List TestCase :=
+  let no (name src : String) := failsWith name src "init.not-constant"
+  let ok (src : String) : Bool := (program src).any checks
+  [-- A step is checked against its own array: a row, or a member.
+   no "a step past the end of a row" "int a[2][2]; int x = a[0] + 3 != 0;",
+   no "a step past the end of a row, its truth" "int a[2][2]; int x = (_Bool)(a[0] + 3);",
+   no "a step past the end of an array member" "struct T { int p[2]; int q; } t; int x = t.p + 3 != 0;",
+   no "an element of a row past the end" "int a[2][2]; int x = &a[2][0] != 0;",
+   checkEq "steps in their rows, and bytes of the whole object"
+     (folded "int a[2][2]; struct T { int p[2]; int q; } t; int x = a[0] + 2 != 0, y = (char *)t.p + 12 != 0;"
+       ["x", "y"])
+     (some [1, 1]),
+   -- Ordered comparisons need a common array or aggregate (6.5.8p5).
+   no "two rows, ordered" "int a[2][2]; int x = a[0] < a[1];",
+   no "elements of two rows, ordered" "int a[2][2]; int x = &a[0][1] < &a[1][0];",
+   checkEq "ordered in one row, one array of rows, one structure, or as bytes"
+     (folded ("int a[2][2]; struct S { int m, n; } s; int x1 = a[0] + 1 < a[0] + 2, x2 = &a[0] < &a[1], " ++
+        "x3 = (char *)a[0] < (char *)a[1], x4 = a[0] == a[1], x5 = &s.m < &s.n;")
+       ["x1", "x2", "x3", "x4", "x5"])
+     (some [1, 1, 1, 0, 1]),
+   -- An integer round trip carries the path of the pointer it came from.
+   no "a round trip through an address outside its array"
+     "int a[2]; int x = (int *)((long)(a + 3) - sizeof(int)) == a + 2;",
+   checkEq "a round trip through addresses C defines"
+     (folded "int a[2]; int x = (int *)(long)a == a, y = (int *)((long)a + 4) == a + 1;" ["x", "y"])
+     (some [1, 1]),
+   -- Pointer-width integers compare, and are true, only from paths C defines.
+   no "integers from an invalid path, compared" "int a[2]; int x = (long)(a + 3 - 2) == (long)(a + 1);",
+   no "an integer from an invalid path, its truth" "int a[2]; int x = (long)(a + 3) != 0;",
+   no "an integer from an invalid path, against 0" "int a[2]; int x = (long)(a + 3) == 0;",
+   checkEq "integers from valid paths, compared"
+     (folded "int a[2]; int x = (long)(a + 2 - 1) == (long)(a + 1);" ["x"]) (some [1]),
+   -- Cancelling address terms keeps the paths of both operands.
+   no "cancelled, the invalid pointer on the right" "int a[2]; long x = (long)a - (long)(a + 3);",
+   no "cancelled, the invalid pointer on the left" "int a[2]; long x = (long)(a + 3) - (long)a;",
+   checkEq "cancelled, both valid" (folded "int a[2]; long x = (long)(a + 2) - (long)a;" ["x"]) (some [8]),
+   -- An object's own initialiser sees its flexible array member's elements.
+   checkEq "a flexible array member in its own object's initialiser"
+     ((program ("struct F { int n; int d[]; }; struct F f = { (_Bool)(f.d + 2), { 2, 3 } }; " ++
+        "struct F f2 = { (f2.d + 2) != 0, { 2, 3 } }; struct F f3 = { (char *)&f3 + 12 != 0, { 2, 3 } };")).bind
+       fun p => if checks p then ["f", "f2", "f3"].mapM (firstMemberInit p) else none)
+     (some [1, 1, 1]),
+   no "past a flexible array member's elements, in its own initialiser"
+     "struct F { int n; int d[]; }; struct F f = { (f.d + 3) != 0, { 2, 3 } };",
+   -- A bit-field that replaces the pointer by its value checks its path.
+   no "an integer bit-field from arithmetic on a null pointer"
+     "struct { unsigned long b : 3; } s = { (unsigned long)((char *)0 + 5) };",
+   check "an integer bit-field from an integer-valued pointer"
+     (ok "struct { unsigned long b : 3; } s = { (unsigned long)(void *)5 };"),
+   -- An overflow is flagged wherever it is on the path.
+   check "an overflow in the arithmetic condition of a pointer conditional"
+     (warnsWith "enum { I = 2147483647 }; int g; int x = (((void *)(I + 1) != 0) ? &g : 0) != 0;" "const.overflow"),
+   check "an overflow in an integer from a pointer"
+     (warnsWith "enum { I = 2147483647 }; int x = (long)(void *)(I + 1) != 0;" "const.overflow"),
+   check "an overflow in an index, in a difference of pointers"
+     (warnsWith "enum { I = 2147483647 }; int a[2]; long x = (a + (I + I + 2)) - a;" "const.overflow"),
+   check "an overflow in an index, in a difference of integers"
+     (warnsWith "enum { I = 2147483647 }; int a[2]; long x = (long)(a + (I + I + 2)) - (long)a;" "const.overflow"),
+   -- A complex conditional's condition is a pointer's truth too.
+   check "a pointer condition of a complex conditional"
+     (ok "int g; double _Complex x = &g ? 1.0 + 2.0i : 3.0 + 4.0i;"),
+   no "an invalid pointer condition of a complex conditional"
+     "int a[2]; double _Complex x = (a - 1) ? 1.0 + 2.0i : 3.0 + 4.0i;",
+   -- Each condition is evaluated once: 200 levels took exponential time.
+   check "pointer conditionals nested in their conditions"
+     (let e := (List.range 200).foldl (fun e _ => s!"({e} ? &g : 0)") "&g"
+      (folded s!"int g; int x = {e} != 0;" ["x"]) == some [1])]
+
 def suites : List (String × List TestCase) :=
   [("lean-verified-c-compiler requests",
-    mathBuiltins ++ returnVoid ++ flexInit ++ pointerTruth ++ pointerArith)]
+    mathBuiltins ++ returnVoid ++ flexInit ++ pointerTruth ++ pointerArith ++ pointerPaths)]
 
 end LeanCFrontendTests.CompatTests
