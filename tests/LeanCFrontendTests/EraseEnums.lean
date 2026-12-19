@@ -104,8 +104,8 @@ def common (p : Program) : Option String :=
          | _, _ => false,
        expect "the enum table" (q.enums.map (·.enumerators)) (p.enums.map (·.enumerators))]
 
-def onProg (name src : String) (std : Standard := .c17) (gnu : Bool := true)
-    (full : Bool := true) (test : Program → Option String) : TestCase :=
+def onProg (name src : String) (test : Program → Option String) (std : Standard := .c17)
+    (gnu : Bool := true) (full : Bool := true) : TestCase :=
   { name, run := pure <| match prog src std gnu with
       | .ok p => all [if full then common p else none, test p]
       | .error e => some e }
@@ -125,14 +125,14 @@ def nested : TestCase :=
            expect "arr" ((obj q "arr").map (·.type.ty)) (some (.array (.mk (.int k) {} none) (.fixed 3))),
            expect "ae" ((obj q "ae").map (·.type.ty.nonAtomic)) (some (.int k)),
            expect "the constants keep their values and type int"
-             ((intConsts q).toList.filter (·.1 == 5)).head?.map (·.2.ty) (some (.int .int))]
+             (((intConsts q).toList.filter (·.1 == 5)).head?.map (·.2.ty)) (some (CType.int .int))]
 
 def incomplete : TestCase :=
   onProg "an incomplete enumerated type stays"
     "enum H; enum H *ph; enum E { A } e; int main(void) { return ph == 0 && e == A; }"
     fun p =>
       let q := p.eraseEnums
-      match (obj p "ph").map (·.type.ty), (obj q "ph").map (·.type.ty) with
+      match ((obj p "ph").map (·.type.ty) : Option CType), ((obj q "ph").map (·.type.ty) : Option CType) with
       | some (.pointer (.mk (.enum id) _ _)), some ty' =>
         all [expect "ph" ty' (.pointer (.mk (.enum id) {} none)),
              ensure "H is incomplete" !((p.enums[id]?.map (·.complete)).getD true)]
@@ -142,20 +142,20 @@ def fixedUnderlying : TestCase :=
   onProg "a C23 fixed underlying type"
     ("enum F : unsigned char { X = 200, Y };\n" ++
      "enum F f = X; enum F *pf = &f;\n" ++
-     "int main(void) { enum F g = Y; return (g == 201) + (sizeof X == 1) + f; }\n")
+     "int main(void) { enum F g = Y, h = X; return (g == 201) + (sizeof X == 1) + f; }\n")
     (std := .c23) (gnu := false)
     fun p =>
       let q := p.eraseEnums
       all [expect "f" ((obj q "f").map (·.type.ty)) (some (.int .uchar)),
            expect "pf" ((obj q "pf").map (·.type.ty)) (some (.pointer (.mk (.int .uchar) {} none))),
-           expect "the constant X" (((intConsts q).toList.filter (·.1 == 200)).map (·.2.ty))
+           expect "the constant X" ((((intConsts q).toList.filter (·.1 == 200)).map (·.2.ty)).eraseDups)
              [.int .uchar]]
 
 def gnuOutsideInt : TestCase :=
   onProg "a GNU enumeration with values outside int"
     ("enum G { SMALL = 1, BIG = 0x100000000 };\n" ++
      "enum G g = BIG;\n" ++
-     "int main(void) { enum G h = SMALL; return (int)(g >> 32) + (int)h + (int)sizeof BIG; }\n")
+     "int main(void) { enum G h = SMALL, i = BIG; return (int)(i >> 32) + (int)(g >> 32) + (int)h + (int)sizeof BIG; }\n")
     fun p =>
       let q := p.eraseEnums
       let k := (p.enums[0]?.map (·.compatible)).getD .int
@@ -179,7 +179,8 @@ def chain : TestCase :=
       let q := p.eraseEnums
       all [ensure "the checker rejects the erased program" (Check.checkWellTyped t q).isOk,
            ensure "the erased program does not encode" (Ast.JsonCodec.encodeChecked q).toOption.isSome,
-           ensure "the erased program runs otherwise" ((Interp.run p t {}).render == (Interp.run q t {}).render)]
+           ensure "the erased program runs otherwise"
+             ((Interp.run p t {}).render == (Interp.run q t {}).render)]
 
 /-- The erased program runs as the original does. -/
 def runs : TestCase :=
