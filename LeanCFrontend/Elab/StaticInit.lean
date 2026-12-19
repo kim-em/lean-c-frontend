@@ -484,6 +484,11 @@ storage*). -/
 def outsideWhy : String :=
   "an address outside its array or object (or past the start of a function or an object of incomplete type), which C does not define (6.5.6p8)"
 
+/-- The reason a fold refuses an integer round trip at an offset
+(`PVal.rt`: `(int *)((long)a + 4) == a + 1`). -/
+def roundTripWhy : String :=
+  "a pointer converted from an address converted to an integer, at an offset from that address, which is not an address constant (6.6p9)"
+
 /-- The extent of the entity whose address `sym` is (`addrBase`): an
 object's size (with its flexible array member's elements), a string
 literal's, 0 for a function; `none` when unknown (an object of incomplete
@@ -510,7 +515,8 @@ offset; its size (`none` for an incomplete type); the array its address
 points into (`arr`: the array of an element, or the object itself as an
 array of one element, C11 6.5.6p7); the aggregate it is an element or
 member of (`agg`); and, as for a pointer (`PVal`), the first operation C
-does not define on its path, and whether an integer on it overflowed. -/
+does not define on its path, whether an integer on it overflowed, and
+whether it is reached through an integer round trip at an offset. -/
 structure LVal where
   sym : String
   off : Int
@@ -519,6 +525,7 @@ structure LVal where
   agg : Extent
   ub : Option String := none
   ovf : Bool := false
+  rt : Bool := false
 
 /-- The bytes of `l`. -/
 def LVal.range (l : LVal) : Extent := (l.off, l.size.map (l.off + ·))
@@ -532,7 +539,10 @@ two pointers are ordered (6.5.8p5); the first operation on its path that C
 does not define (`ub`: arithmetic leaving its array, on a null or
 integer-valued pointer, an lvalue just past an array's end); and whether
 an integer constant on its path overflowed (`ovf`), which the folder flags
-as for arithmetic (`const.overflow`). Every fold of a pointer value to an
+as for arithmetic (`const.overflow`); and whether it is converted from an
+address converted to an integer at an offset from that address (`rt`:
+`(int *)((long)a + 4)`, not an address constant, 6.6p9, which a pointer
+object keeps, as GCC does, but no fold knows, `ub` saying so). Every fold of a pointer value to an
 integer (its truth, comparisons, its conversion to an integer that is not
 kept, #332, #333, #334) needs `ub` to be `none`. -/
 structure PVal where
@@ -541,6 +551,7 @@ structure PVal where
   agg : Extent := (0, some 0)
   ub : Option String := none
   ovf : Bool := false
+  rt : Bool := false
   deriving Inhabited
 
 /-- The truth of a pointer constant (C11 6.3.1.2, 6.5.3.3p5, 6.5.13,
@@ -1036,7 +1047,7 @@ partial def lvalP (s : State) (e : AExpr) (bounds : Bool := true) : PEval LVal :
     let last := i + 1 == ms.size && mty.any (· matches .array ..)
     let hi := if last then b.range.2 <|> mEnd else mEnd
     let r : Extent := (mo, hi)
-    return { sym := b.sym, off := mo, size := hi.map (· - mo), arr := r, agg := b.range, ub := b.ub, ovf := b.ovf }
+    return { sym := b.sym, off := mo, size := hi.map (· - mo), arr := r, agg := b.range, ub := b.ub, ovf := b.ovf, rt := b.rt }
   | .deref p _ => do
     let pv ← ptrEval s p bounds
     let .addr sym o := pv.val | failure
@@ -1048,7 +1059,7 @@ partial def lvalP (s : State) (e : AExpr) (bounds : Bool := true) : PEval LVal :
       | none, _ => o == pv.ext.1
     let ub := pv.ub <|> (if inside then none
       else some "an lvalue outside its array or object, which C does not define (6.5.6p8)")
-    return { sym, off := o, size, arr := pv.ext, agg := pv.ext, ub, ovf := pv.ovf }
+    return { sym, off := o, size, arr := pv.ext, agg := pv.ext, ub, ovf := pv.ovf, rt := pv.rt }
   | _ => failure
 
 /-- Evaluate the address constant or integer-valued pointer constant `e`
@@ -1087,10 +1098,10 @@ partial def ptrEval (s : State) (e : AExpr) (bounds : Bool := true) : PEval PVal
     | .deref q _ => ptrEval s q bounds
     | _ => do
       let l ← lvalP s x bounds
-      return { val := .addr l.sym l.off, ext := l.arr, agg := l.agg, ub := l.ub, ovf := l.ovf }
+      return { val := .addr l.sym l.off, ext := l.arr, agg := l.agg, ub := l.ub, ovf := l.ovf, rt := l.rt }
   | .conv .arrayDecay x _ _ | .conv .functionDecay x _ _ => do
     let l ← lvalP s x bounds
-    return { val := .addr l.sym l.off, ext := l.range, agg := l.range, ub := l.ub, ovf := l.ovf }
+    return { val := .addr l.sym l.off, ext := l.range, agg := l.range, ub := l.ub, ovf := l.ovf, rt := l.rt }
   | .conv .pointerToPointer x _ _ => conv x
   -- A pointer cast that needs no conversion.
   | .conv .cast x _ _ => if e.ty.ty.isPointer then conv x else failure
@@ -1124,14 +1135,19 @@ partial def ptrEval (s : State) (e : AExpr) (bounds : Bool := true) : PEval PVal
     | .ok (v, ovf) => pure { val := .int (v % m), ovf }
     | .error _ => do
       -- An address converted to an integer and back, as GCC folds it
-      -- (`(int *)((unsigned long)&x + 4)`).
+      -- (`(int *)((unsigned long)&x + 4)`). At an offset from the address
+      -- converted (`rt`), it is not an address constant (C11 6.6p9): kept
+      -- in a pointer object, as GCC keeps it, but not known to a fold, as
+      -- GCC refuses it there.
       let a ← addrSum s x
       match a.terms with
       | [((sym, none), 1)] =>
         let o := a.signedOff s.target
         let r : Extent := (0, if bounds then objEnd s sym else none)
-        return { val := .addr sym o, ext := r, agg := r, ovf := a.ovf,
-                 ub := a.ub <|> (if r.holds o then none else some outsideWhy) }
+        let rt := (a.plain? s.target).isNone
+        return { val := .addr sym o, ext := r, agg := r, ovf := a.ovf, rt,
+                 ub := a.ub <|> (if rt then some roundTripWhy else none) <|>
+                   (if r.holds o then none else some outsideWhy) }
       | [((f, some l), 1)] =>
         if a.off == 0 then return { val := .label f l, ub := a.ub, ovf := a.ovf } else failure
       | _ => failure
@@ -1511,6 +1527,10 @@ where
       | some (pv, free) =>
         if let .error why := ptrTruthKept s pv.val then
           throw (e.loc, "init.not-constant", s!"initializer element is not constant: {why}")
+        -- (Not an integer round trip at an offset, which GCC refuses as
+        -- not computable at load time.)
+        if pv.rt then
+          throw (e.loc, "init.not-constant", s!"initializer element is not constant: {roundTripWhy}")
         noteOvf pv
         noteStaticFree free
         return mk (.conv .toBool (foldPtrConds s x) c false)

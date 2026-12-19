@@ -3178,15 +3178,20 @@ agree:
   (_Bool)(f.d + 2), { 2, 3 } };`); an element (`*p`, `p[i]`) is in
   `p`'s array and must lie in it; a pointer converted to a pointer to a
   character type or `void` from another, and one converted from an
-  integer computed from an address (`(int *)((long)a + 4)`, as GCC folds
-  it), may reach every byte of its object (6.3.2.3p7, as the interpreter
-  has it). An address is *known* when every step of pointer arithmetic
-  on its path gives an address in its array or just past its end (6.5.6p8:
-  `a + 5 - 4` is not known for `int a[4]`, nor `a[0] + 3` for `int
-  a[2][2]`, nor `(int *)((long)(a + 3) - 4)`), the address of a function
-  or of an object of incomplete type only itself (offset 0); arithmetic on
-  a null or integer-valued pointer must add nothing (`(char *)0 + 5`
-  points to no object). The same check applies
+  integer computed from an address (`(int *)(long)a`), may reach every
+  byte of its object (6.3.2.3p7, as the interpreter has it). An address
+  is *known* when every step of pointer arithmetic on its path gives an
+  address in its array or just past its end (6.5.6p8: `a + 5 - 4` is not
+  known for `int a[4]`, nor `a[0] + 3` for `int a[2][2]`, nor `(int
+  *)((long)(a + 3) - 4)`), the address of a function or of an object of
+  incomplete type only itself (offset 0); arithmetic on a null or
+  integer-valued pointer must add nothing (`(char *)0 + 5` points to no
+  object); and a pointer converted from an integer computed from an
+  address is the address converted, not at an offset from it (`(int
+  *)((long)a + 4)` is not an address constant, 6.6p9: a pointer object
+  keeps it, as GCC does, but no fold knows it, nor a `_Bool` object's own
+  conversion, which GCC refuses as not computable at load time; `(int
+  *)((long)a + 4 - 4)` is `a`). The same check applies
   when an integer-valued pointer is converted to an integer narrower than
   a pointer, which folds to an integer constant (`(int)((char *)0 + 5)`
   is `init.not-constant`, #334; one as wide as a pointer keeps

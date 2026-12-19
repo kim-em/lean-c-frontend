@@ -898,7 +898,11 @@ requirement `hardwarefloat`).
   null or integer-valued pointer must add nothing: `(int)((char *)0 + 5)`
   and `(int)((a - 1) ? (void *)1 : (void *)0)` are `init.not-constant`
   (#334), as are `int a[2][2]; int x = a[0] + 3 != 0;` and the ordered
-  comparison of elements of two rows (`a[0] < a[1]`, 6.5.8p5). An overflow of an integer on a pointer constant's path
+  comparison of elements of two rows (`a[0] < a[1]`, 6.5.8p5). A pointer
+  converted from an address converted to an integer at an offset from it
+  (`(int *)((long)a + 4)`, not an address constant, 6.6p9) is kept in a
+  pointer object, as before, but folds and a `_Bool` object's own
+  conversion refuse it, as GCC does. An overflow of an integer on a pointer constant's path
   (`(int)(void *)(INT_MAX + 1)`) is now warned about (`const.overflow`),
   as in arithmetic. The checker is unchanged: what is newly folded is an
   integer constant.

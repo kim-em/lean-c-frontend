@@ -456,9 +456,19 @@ def pointerPaths : List TestCase :=
    -- An integer round trip carries the path of the pointer it came from.
    no "a round trip through an address outside its array"
      "int a[2]; int x = (int *)((long)(a + 3) - sizeof(int)) == a + 2;",
-   checkEq "a round trip through addresses C defines"
-     (folded "int a[2]; int x = (int *)(long)a == a, y = (int *)((long)a + 4) == a + 1;" ["x", "y"])
-     (some [1, 1]),
+   checkEq "a round trip to the address converted"
+     (folded "int a[2]; int x = (int *)(long)a == a, y = (int *)(long)(a + 1) != 0, z = (int *)((long)a + 4 - 4) == a;"
+       ["x", "y", "z"])
+     (some [1, 1, 1]),
+   -- At an offset, it is not an address constant (6.6p9), as GCC refuses
+   -- it in a fold; a pointer object keeps it, as GCC does.
+   no "a round trip at an offset, compared" "int a[2]; int x = (int *)((long)a + 4) == a + 1;",
+   no "a round trip at an offset, ordered" "int a[2]; int x = (int *)((long)a + 4) > a;",
+   no "a round trip at an offset, its truth" "int a[2]; int x = (int *)((long)a + 4) ? 1 : 2;",
+   no "a round trip at an offset, a _Bool's own conversion" "int a[2]; _Bool b = (_Bool)(int *)((long)(a + 1) + 4);",
+   no "a round trip at an offset, a _Bool's implicit conversion" "int a[2]; _Bool b = (int *)((long)a + 4);",
+   check "a round trip at an offset, in a pointer object"
+     (ok "int a[2]; int *p = (int *)((long)a + 4), *q = (int *)((long)a + 4) + 1;"),
    -- Pointer-width integers compare, and are true, only from paths C defines.
    no "integers from an invalid path, compared" "int a[2]; int x = (long)(a + 3 - 2) == (long)(a + 1);",
    no "an integer from an invalid path, its truth" "int a[2]; int x = (long)(a + 3) != 0;",
