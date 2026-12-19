@@ -1106,7 +1106,14 @@ SHAPES = [
     # 128000 to 256000 by 2.17 to 2.37 on every model.
     ("typedef-pointers", gen_typedef_pointers, [64000, 128000, 256000]),
     ("deep-typedef", gen_deep_typedef, [128000, 256000, 512000]),
-    ("compound-scalar-inits", gen_compound_scalar_inits, [4000, 8000, 16000, 32000]),
+    # compound-scalar-inits: 8000 to 64000 (4000 to 32000 until perf-baselines
+    # run 50522345592, where its check, 46 and 125 ms at 16000 and 32000 on an
+    # AMD EPYC 9V45 runner, was measured at one pair only, 2.63 to 2.76 per
+    # doubling). The checker's instructions double exactly (386M, 786M,
+    # 1599M from 16000 to 64000 on an AMD EPYC 9R14 host) while its time
+    # grows by 2.99 then 2.33: the step of the caches. 0.8 GB and 3.6 s per
+    # run at 64000.
+    ("compound-scalar-inits", gen_compound_scalar_inits, [8000, 16000, 32000, 64000]),
     ("nested-array-inits", gen_nested_array_inits, [4000, 8000, 16000, 32000]),
     # JSON only (the summary spells each type in full, quadratic output).
     # Their encodings take 180, 445 and 990 ms (reversed-typedef-pointers)
@@ -1173,7 +1180,12 @@ SHAPES = [
     # the checker's time grows by 2.4 to 2.9 per doubling from 32000 on for
     # exactly twice the instructions, as on as many plain prototypes: the
     # step of the symbol tables outgrowing the caches.)
-    ("wide-prototypes", gen_wide_prototypes, [32000, 64000, 128000, 256000]),
+    # 128000 to 512000 since perf-baselines run 50522345592 (32000 to 256000
+    # before): on an AMD EPYC 9V45 runner its check took 18.0, 39.8, 89.8 and
+    # 184.4 ms, so it was measured at two sizes only. The checker's
+    # instructions double (1185M, 2379M, 4948M from 128000 to 512000 on a
+    # 9R14 host). 2.7 GB and 13 s per run at 512000.
+    ("wide-prototypes", gen_wide_prototypes, [128000, 256000, 512000]),
     # typeof-arities: JSON only (its summary prints every parameter of every
     # object's type, quadratic output). Its encoding takes 44, 91 and 186
     # ms at 16000, 32000 and 64000 on an AMD EPYC 9R14 host; with the
