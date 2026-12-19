@@ -72,6 +72,18 @@ structure Scope where
   kind : ScopeKind
   ordinaryNames : Array String := #[]
   tagNames : Array String := #[]
+  /-- 1 + the index of the last token of the innermost block that this
+  scope is in or is (C11 6.8.2p2, 6.8.5p5: a compound statement, function
+  bodies and the bodies of statement expressions included, or a `for`
+  statement), where the scope of a block-scope declaration in it ends
+  (`withScope`, `Ast.DeclLoc.scopeEnd`); 0 outside every block. A scope
+  opened without one is in the enclosing scope's block. The other blocks
+  (6.8.4p3, 6.8.5p5: the other selection and iteration statements, and
+  the sub-statements of all of them) need none: a declaration in one is
+  in a compound statement or a `for` statement inside it, or is the first
+  clause of the `for` statement itself. A function definition's scope is
+  its body's block, from its parameters on (6.2.1p4). -/
+  blockLast : Nat := 0
   deriving Inhabited
 
 /-- For each name, its bindings from the innermost scope outwards, each with
@@ -298,6 +310,18 @@ structure DeclSource where
   provenance? : Option ProvenanceOf := none
   deriving Inhabited
 
+/-- What typing keeps to give the declarations their scopes and provenance
+(`declaredAt`), one field of the state so that the state stays small (the
+block a declaration is in is its scope's, `Scope.blockLast`). -/
+structure DeclScopes where
+  /-- The tokens and provenance they come from (`DeclSource`). -/
+  source : DeclSource := {}
+  /-- The digests of the physical files computed so far for the
+  declarations' provenance (`ProvenanceOf`), by source of bytes: each
+  source is hashed once. Kept by the rollbacks that keep diagnostics. -/
+  digests : Std.HashMap Nat (Option String) := {}
+  deriving Inhabited
+
 structure State where
   target : Target
   dialect : Dialect
@@ -500,23 +524,9 @@ structure State where
   (`TypeMemo.ChainMemo`, `recordArray`), for `typeLayout` and
   `checkRestrict` (issue #239). -/
   chains : Squash TypeMemo.ChainMemo := Squash.mk .empty
-  /-- The tokens and provenance the declarations' scopes and provenance
-  come from (`DeclSource`, `declaredAt`). -/
-  declSource : DeclSource := {}
-  /-- The digests of the physical files computed so far for the
-  declarations' provenance (`ProvenanceOf`), by source of bytes: each
-  source is hashed once. Kept by the rollbacks that keep diagnostics. -/
-  digests : Std.HashMap Nat (Option String) := {}
-  /-- 1 + the index of the last token of the innermost block being typed
-  (C11 6.8.2p2, 6.8.5p5: a compound statement, function bodies and the
-  bodies of statement expressions included, or a `for` statement), where
-  the scope of a block-scope declaration in it ends (`inBlock`,
-  `Ast.DeclLoc.scopeEnd`); 0 outside every block. The other blocks
-  (6.8.4p3, 6.8.5p5: the other selection and iteration statements, and
-  the sub-statements of all of them) need no entry: a declaration in one
-  is in a compound statement or a `for` statement inside it, or is the
-  first clause of the `for` statement itself. -/
-  blockLast : Nat := 0
+  /-- What the declarations' scopes and provenance come from
+  (`DeclScopes`, `declaredAt`). -/
+  declScopes : DeclScopes := {}
   deriving Inhabited
 
 abbrev ElabM := EStateM Unit State
@@ -634,12 +644,12 @@ redeclarations (`declLocs`) and the alignments they give objects and
 functions, the addresses taken of the objects that `s0` has
 (`survivingAddrs`, and in the prototype scopes open, `protoParams`), and
 the digests of the files hashed for the declarations' provenance
-(`digests`), which need not be computed again. -/
+(`DeclScopes.digests`), which need not be computed again. -/
 def State.withDiagnosticsOf (s0 s1 : State) : State :=
   let s := { s0 with diags := s1.diags, errors := s1.errors, profileReported := s1.profileReported,
                      -- And the addresses taken (`State.addrTaken`).
                      addrTaken := s0.survivingAddrs s1, protoParams := s1.protoParams,
-                     digests := s1.digests }
+                     declScopes := { s0.declScopes with digests := s1.declScopes.digests } }
   -- The positions of the redeclarations of objects and functions declared
   -- before (`declLocs`, every declaration) are kept too: a declaration in
   -- an unselected `_Generic` association still declares the entity.
@@ -663,13 +673,14 @@ errors (the rejection of a profile class, or a constraint violation in a
 statement expression that recovered, such as `expr.register-address`), the
 record of the profile errors reported, and, for the same reason, the
 addresses taken of the objects that `s0` has (`survivingAddrs`,
-`protoParams`); and the digests computed (`digests`), as
+`protoParams`); and the digests computed (`DeclScopes.digests`), as
 `withDiagnosticsOf` keeps them. -/
 def State.withErrorsOf (s0 s1 : State) : State :=
   let added := (s1.diags.extract s0.diags.size s1.diags.size).filter (·.severity == .error)
   { s0 with diags := s0.diags ++ added, errors := s0.errors + added.size,
             profileReported := s1.profileReported, addrTaken := s0.survivingAddrs s1,
-            protoParams := s1.protoParams, digests := s1.digests }
+            protoParams := s1.protoParams,
+            declScopes := { s0.declScopes with digests := s1.declScopes.digests } }
 
 /-- Run `x`; if it fails, run `recover`. Diagnostics are kept. -/
 def recovering (x : ElabM α) (recover : ElabM α) : ElabM α :=
@@ -799,8 +810,12 @@ def c11Ok (pos : SrcPos) : ElabM Bool := do
 
 /-! ## Scopes -/
 
-def pushScope (k : ScopeKind) : ElabM Unit :=
-  modify fun s => { s with scopes := s.scopes.push { kind := k } }
+/-- Open a scope of kind `k`, in the block whose last token is `block - 1`
+(`Scope.blockLast`), or with none, in the enclosing scope's block. -/
+def pushScope (k : ScopeKind) (block : Nat := 0) : ElabM Unit :=
+  modify fun s =>
+    let blockLast := if block != 0 then block else (s.scopes.back?.map (·.blockLast)).getD 0
+    { s with scopes := s.scopes.push { kind := k, blockLast } }
 
 /-- Close scopes until `n` remain (at least file scope), removing their
 bindings. -/
@@ -819,8 +834,10 @@ def popScopesTo (n : Nat) : ElabM Unit := modify fun s => Id.run do
 def popScope : ElabM Unit := do
   popScopesTo ((← get).scopes.size - 1)
 
-def withScope (k : ScopeKind) (x : ElabM α) : ElabM α := do
-  pushScope k
+/-- Run `x` in a new scope of kind `k` (`pushScope`: in the block whose
+last token is `block - 1`, or with 0, in the enclosing scope's block). -/
+def withScope (k : ScopeKind) (x : ElabM α) (block : Nat := 0) : ElabM α := do
+  pushScope k block
   let n := (← get).scopes.size
   try
     let r ← x
@@ -828,20 +845,6 @@ def withScope (k : ScopeKind) (x : ElabM α) : ElabM α := do
     return r
   catch e =>
     popScopesTo (n - 1)
-    throw e
-
-/-- Run `x` inside the block whose last token is `l.last` (`State.blockLast`):
-the scopes of the block-scope declarations in it, not in a block inside
-it, end there (C11 6.2.1p4). -/
-def inBlock (l : Syntax.Loc) (x : ElabM α) : ElabM α := do
-  let saved := (← get).blockLast
-  modify fun s => { s with blockLast := l.last + 1 }
-  try
-    let r ← x
-    modify fun s => { s with blockLast := saved }
-    return r
-  catch e =>
-    modify fun s => { s with blockLast := saved }
     throw e
 
 def atFileScope : ElabM Bool := return (← get).scopes.size == 1

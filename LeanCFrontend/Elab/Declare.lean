@@ -222,14 +222,14 @@ where
 scope and provenance, as typing decides them here (`DeclSource`): its
 scope begins after the last token of its declarator (C11 6.2.1p7,
 `DeclLoc.scopeStart`) and, at block scope, ends at the last token of the
-innermost block being typed (6.2.1p4, `State.blockLast`,
+innermost block being typed (6.2.1p4, `Scope.blockLast`,
 `DeclLoc.scopeEnd`); an implicit declaration has neither. Its provenance
 is that of its identifier's token, when it is wanted. A token that is not
 in `DeclSource.tokens` (a tree typed without them) gives none. -/
 def declaredAt (t : DeclTokens) (dl : Ast.DeclLoc) : ElabM Ast.DeclLoc := do
   let s ← get
-  let src := s.declSource
-  let blockLast := s.blockLast
+  let src := s.declScopes.source
+  let blockLast := (s.scopes.back?.map (·.blockLast)).getD 0
   let posOf (k : Nat) : Option SrcPos := src.tokens[k]?.map (·.pos)
   let dl := if dl.implicit then dl else
     { dl with scopeStart := t.last.bind posOf,
@@ -238,9 +238,9 @@ def declaredAt (t : DeclTokens) (dl : Ast.DeclLoc) : ElabM Ast.DeclLoc := do
   let some tok := src.tokens[t.name]? | return dl
   -- The digests are taken out of the state, so that `f` adds to them in
   -- place.
-  let digests ← modifyGet fun st => (st.digests, { st with digests := {} })
+  let digests ← modifyGet fun st => (st.declScopes.digests, { st with declScopes.digests := {} })
   let (pv, digests) := f digests tok
-  modify fun st => { st with digests }
+  modify fun st => { st with declScopes.digests := digests }
   return { dl with provenance := some pv }
 
 /-- The storage-class specifier of a declaration, as `DeclLoc` records it. -/

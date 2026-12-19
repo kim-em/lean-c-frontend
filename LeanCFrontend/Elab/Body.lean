@@ -2687,14 +2687,14 @@ partial def statementExpression (pos : SrcPos) (body : Syntax.Stmt) : ElabM AExp
   let off (e : AExpr) : AExpr := match e.node with
     | .stmtExpr sc b v => .mk (.stmtExpr sc (#[TFenv.offSentinel] ++ b) v) e.ty e.cat e.loc e.span
     | _ => e
-  let r ← tryCatch (inBlock bl (withFenvScope (stmtExprBody pos items) TFenv.markE off)) fun e => do
+  let r ← tryCatch (withFenvScope (stmtExprBody pos bl items) TFenv.markE off) fun e => do
     modifyFn fun c => { c with stmtExprs := saved }
     throw e
   modifyFn fun c => { c with stmtExprs := saved }
   return r
 
-partial def stmtExprBody (pos : SrcPos) (items : Array BlockItem) : ElabM AExpr := do
-  withScope .block do
+partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockItem) : ElabM AExpr := do
+  withScope .block (block := bl.last + 1) do
     pushBlock
     let live := ((← getFn).map (·.vmLive)).getD []
     let (init, last) := if items.isEmpty then (items, none) else (items.pop, items.back?)
@@ -3776,7 +3776,7 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
     -- `c` is read before `pushBlock`, so that it is no longer shared when
     -- the context is modified (sharing would copy its arrays at each block).
     let live := c.vmLive
-    inBlock l <| withScope .block do
+    withScope .block (block := l.last + 1) do
       pushBlock
       let body ← tryCatch (blockScope (blockItems items)) fun e => do
         popBlock; throw e
@@ -3827,7 +3827,7 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
       return .doWhile b (← condition cnd)
   | .for l init cnd step body =>
     let live := c.vmLive
-    inBlock l <| withScope .block do
+    withScope .block (block := l.last + 1) do
       pushBlock
       let r ← tryCatch (do
           let (initStmts, kind) ← match init with
@@ -4529,7 +4529,8 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   -- or C99's, depending on the other declarations (`finish`).
   let inlineDef := s.isInline && ((← get).functions[idx]?.map (·.linkage)) == some .external &&
     (!a.gnuInline || s.storage == some .extern)
-  let body ← withScope .block do
+  -- The parameters' and the body's scope, the body's block (C11 6.2.1p4).
+  let body ← withScope .block (block := f.body.loc.last + 1) do
     let (ords, tags) := d.paramScope
     for (n, b) in ords do bindOrdinary n b
     for (n, b) in tags do bindTag n b
@@ -4661,7 +4662,7 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
           error f.loc.pos "decl.conflicting-types" s!"old-style definition of '{name}' does not match its prototype"
       modify fun st => { st with krDefs := st.krDefs.insert idx #[] }
   modifyFn fun c => { c with lastParam := ps.back?.map (·.var.name) }
-  let .compound bl items := f.body | fail f.loc.pos "internal.body" "function body is not a compound statement"
+  let .compound _ items := f.body | fail f.loc.pos "internal.body" "function body is not a compound statement"
   -- On entry, the size expressions of the variably modified parameters
   -- are evaluated (6.9.1p10), and must be positive (6.7.6.2p5: the
   -- parameters of a definition have block scope, 6.2.1p4). That of an
@@ -4712,7 +4713,7 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
           { p with fenvAccess := true }
         else p
   let restore : ElabM Unit := modify fun s => { s with fenvOn := on0, fenvRoundNearest := rn0 }
-  let items' ← tryCatch (inBlock bl (blockItems items)) fun e => do restore; throw e
+  let items' ← tryCatch (blockItems items) fun e => do restore; throw e
   let items' := if (← get).fenvOn then TFenv.mark items' else items'
   restore
   let mut stmts := protoDecls ++ entry ++ items'

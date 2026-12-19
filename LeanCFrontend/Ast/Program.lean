@@ -180,7 +180,7 @@ structure DeclLoc where
   is in the declaration's scope, unless an inner declaration hides it. So
   a reference after the block to an object that a block-scope `extern`
   redeclares resolves to another declaration again. Set by typing as it
-  declares it, from the block being typed (`Elab.State.blockLast`);
+  declares it, from the block being typed (`Elab.Scope.blockLast`);
   always none at file scope and for an implicit declaration of a
   function, whose binding is at file scope as in GCC (`implicit`; its
   scope begins at the call), and none where no token gave it. -/
