@@ -8,7 +8,10 @@
    - a fatal signal (abort's SIGABRT, SIGSEGV, SIGBUS, SIGFPE, SIGILL,
      SIGTRAP) is reported on stderr as `[runguest: signal N]` and the
      program exits at once, without the core dump the default action would
-     make the emulator write (and the host's core-dump pipe receive). */
+     make the emulator write (and the host's core-dump pipe receive).
+   Only GCC builds it: it is not frontend input, since the frontend does not
+   support `constructor` (docs/AST.md), and tests/elab/run.sh's locals check
+   excludes it. */
 #include <signal.h>
 #include <stdio.h>
 #include <unistd.h>
