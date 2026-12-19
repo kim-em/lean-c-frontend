@@ -288,33 +288,57 @@ variable (here : CType → Bool) (children : CType → List CType)
 /-- The `DagProp` of these fields. -/
 local notation "D₀" => DagProp.mk here children children_lt cheap leaf leaf_children chain chainChild chain_spec
 
+/-- `Memo.lookup2` for `D₀`, whose fallback (which the walk never takes)
+decides `D.holds` for a `D` equal to `D₀` passed in: the walk specialised
+for `D₀`'s fields would otherwise build `D₀` (a closure for each field that
+depends on the walk's arguments, and the structure) at every step, only to
+drop it (allocations per node walked, most of block-chain-params' check). -/
+@[inline] def lookupF (D : DagProp) (hD : D = D₀) (M G : Memo D₀) (c : CType) : Bool :=
+  if leaf c then here c
+  else withPtrAddr c (fun u => Memo.get2 (D := D) (hD ▸ M) (hD ▸ G) (key u) c)
+    fun _ _ => by rw [Memo.get2_eq, Memo.get2_eq]
+
+theorem lookupF_eq (D : DagProp) (hD : D = D₀) (M G : Memo D₀) (c : CType) :
+    lookupF here children children_lt cheap leaf leaf_children chain chainChild chain_spec D hD M G c =
+      (D₀).holds c := by
+  subst hD
+  exact M.lookup2_eq G c
+
 /-- The walk, with an explicit stack: at `enter d`, a node in the memo `M`,
 or in the memo `G`, which the walk only reads, is skipped, and otherwise its
 children are entered before its exit; at `exit d`, its children are in one
 of the memos, and `d` is decided from them and added to `M`. A `chain`
 node's one component is entered, and its result read, directly, without
-the list of its children. -/
-@[specialize] def walkF (c : CType) (M G : Memo D₀) : List Item → Res D₀ c
-  | [] => ⟨(Memo.lookup2 (D := D₀) M G c, Squash.mk M), M.lookup2_eq G c⟩
+the list of its children. `D` is `D₀`, passed as it is, for the lookups'
+fallback (`lookupF`). -/
+@[specialize] def walkF (D : DagProp) (hD : D = D₀) (c : CType) (M G : Memo D₀) :
+    List Item → Res D₀ c
+  | [] => ⟨(lookupF here children children_lt cheap leaf leaf_children chain chainChild chain_spec
+      D hD M G c, Squash.mk M), lookupF_eq _ _ _ _ _ _ _ _ _ D hD M G c⟩
   | .enter d :: S =>
-    if (D₀).leaf d then walkF c M G S
+    if (D₀).leaf d then walkF D hD c M G S
     else withPtrAddr d (fun u =>
-      if (M.1.get (key u) d).isSome || (G.1.get (key u) d).isSome then walkF c M G S
-      else if hc : (D₀).chain d then walkF c M G (.enter ((D₀).chainChild d) :: .exit d :: S)
-      else walkF c M G (pushEnters ((D₀).children d) (.exit d :: S)))
+      if (M.1.get (key u) d).isSome || (G.1.get (key u) d).isSome then walkF D hD c M G S
+      else if hc : (D₀).chain d then walkF D hD c M G (.enter ((D₀).chainChild d) :: .exit d :: S)
+      else walkF D hD c M G (pushEnters ((D₀).children d) (.exit d :: S)))
       (fun _ _ => Subsingleton.elim _ _)
   | .exit d :: S =>
-    let b := if (D₀).chain d then Memo.lookup2 (D := D₀) M G ((D₀).chainChild d)
-      else (D₀).here d && ((D₀).children d).all (Memo.lookup2 (D := D₀) M G)
+    -- (`lookupF` applied in full at a chain node, and as a predicate only
+    -- for the children's list: a partial application is a closure.)
+    let b := if (D₀).chain d then
+        lookupF here children children_lt cheap leaf leaf_children chain chainChild chain_spec D hD M G
+          ((D₀).chainChild d)
+      else (D₀).here d && ((D₀).children d).all fun e =>
+        lookupF here children children_lt cheap leaf leaf_children chain chainChild chain_spec D hD M G e
     have hb : b = (D₀).holds d := by
       simp only [b]
       split
-      next hc => rw [M.lookup2_eq G, (D₀).chain_holds hc]
+      next hc => rw [lookupF_eq, (D₀).chain_holds hc]
       next =>
         rw [(D₀).holds_eq d]
         congr 1
-        exact List.all_congr rfl fun e => M.lookup2_eq G e
-    withPtrAddr d (fun u => walkF c (Memo.set (D := D₀) M (key u) d b hb) G S)
+        exact List.all_congr rfl fun e => lookupF_eq _ _ _ _ _ _ _ _ _ D hD M G e
+    withPtrAddr d (fun u => walkF D hD c (Memo.set (D := D₀) M (key u) d b hb) G S)
       (fun _ _ => Subsingleton.elim _ _)
 termination_by S => weightSum S
 decreasing_by
@@ -327,20 +351,39 @@ decreasing_by
 
 end Walk
 
+/-- `walkF`, for `D`, the fallback of its lookups decided by `D'`, which is
+`D`. A caller whose `D` is built from values it has at run time (`tyDag t p`)
+passes as `D'` a `D` built apart, by a function it does not inline, so that
+the `D` the fallback needs is built only when a type is walked (`askWith`),
+not shared with the fields that the shallow walk is specialised for, and so
+built before it at each lookup. -/
+@[inline] def walkWith (D D' : DagProp) (hD : D' = D) (c : CType) (M G : Memo D) (S : List Item) :
+    Res D c :=
+  walkF D.here D.children D.children_lt D.cheap D.leaf D.leaf_children D.chain D.chainChild D.chain_spec D'
+    (by subst hD; rfl) c M G S
+
 /-- `walkF`, for `D`. -/
 @[inline] def walk (D : DagProp) (c : CType) (M G : Memo D) (S : List Item) : Res D c :=
-  walkF D.here D.children D.children_lt D.cheap D.leaf D.leaf_children D.chain D.chainChild D.chain_spec c M G S
+  walkWith D D rfl c M G S
+
+/-- `query`, with the fallback `D'` (`walkWith`). -/
+@[inline] def queryWith (D D' : DagProp) (hD : D' = D) (q : Cache D) (c : CType) : Res D c :=
+  Squash.lift q fun M => walkWith D D' hD c M .empty [.enter c]
 
 /-- `D.holds c`, and the memo with `c` and the nodes below it. -/
 @[inline] def query (D : DagProp) (q : Cache D) (c : CType) : Res D c :=
-  Squash.lift q fun M => walk D c M .empty [.enter c]
+  queryWith D D rfl q c
+
+/-- `query2`, with the fallback `D'` (`walkWith`). -/
+@[inline] def query2With (D D' : DagProp) (hD : D' = D) (q g : Cache D) (c : CType) : Res D c :=
+  Squash.lift q fun M => Squash.lift g fun G => walkWith D D' hD c M G [.enter c]
 
 /-- `D.holds c`, and the memo `q` with the nodes of `c` that neither `q` nor
 `g` has; `g` is only read. For a memo `q` of one part of a program (a
 function) over a memo `g` of the whole program, which adding to would copy
 (the program's typedefs, issue #245). -/
 @[inline] def query2 (D : DagProp) (q g : Cache D) (c : CType) : Res D c :=
-  Squash.lift q fun M => Squash.lift g fun G => walk D c M G [.enter c]
+  query2With D D rfl q g c
 
 theorem query2_eq (q g : Cache D) (c : CType) : (query2 D q g c).1.1 = D.holds c := (query2 D q g c).2
 
@@ -414,20 +457,36 @@ theorem DagProp.shallow_eq (D : DagProp) (n : Nat) :
     shallowF_eq D.here D.children D.children_lt D.cheap D.leaf D.leaf_children D.chain D.chainChild
       D.chain_spec n d S b h
 
+/-- `ask`, with the fallback `D'` (`walkWith`), used only when the type is
+walked. -/
+@[inline] def askWith (D D' : DagProp) (hD : D' = D) (q : Cache D) (c : CType) : Res D c :=
+  match h : D.shallow 16 [c] with
+  | some b => ⟨(b, q), by simpa using D.shallow_eq 16 [c] b h⟩
+  | none => queryWith D D' hD q c
+
+theorem askWith_eq (D' : DagProp) (hD : D' = D) (q : Cache D) (c : CType) :
+    (askWith D D' hD q c).1.1 = D.holds c := (askWith D D' hD q c).2
+
 /-- `query`, deciding a type of at most 16 nodes (most types) directly,
 without the memo. -/
 @[inline] def ask (D : DagProp) (q : Cache D) (c : CType) : Res D c :=
-  match h : D.shallow 16 [c] with
-  | some b => ⟨(b, q), by simpa using D.shallow_eq 16 [c] b h⟩
-  | none => query D q c
+  askWith D D rfl q c
 
 theorem ask_eq (q : Cache D) (c : CType) : (ask D q c).1.1 = D.holds c := (ask D q c).2
 
-/-- `query2`, deciding a type of at most 16 nodes directly, as `ask`. -/
-@[inline] def ask2 (D : DagProp) (q g : Cache D) (c : CType) : Res D c :=
+/-- `ask2`, with the fallback `D'` (`walkWith`), used only when the type is
+walked. -/
+@[inline] def ask2With (D D' : DagProp) (hD : D' = D) (q g : Cache D) (c : CType) : Res D c :=
   match h : D.shallow 16 [c] with
   | some b => ⟨(b, q), by simpa using D.shallow_eq 16 [c] b h⟩
-  | none => query2 D q g c
+  | none => query2With D D' hD q g c
+
+theorem ask2With_eq (D' : DagProp) (hD : D' = D) (q g : Cache D) (c : CType) :
+    (ask2With D D' hD q g c).1.1 = D.holds c := (ask2With D D' hD q g c).2
+
+/-- `query2`, deciding a type of at most 16 nodes directly, as `ask`. -/
+@[inline] def ask2 (D : DagProp) (q g : Cache D) (c : CType) : Res D c :=
+  ask2With D D rfl q g c
 
 theorem ask2_eq (q g : Cache D) (c : CType) : (ask2 D q g c).1.1 = D.holds c := (ask2 D q g c).2
 
