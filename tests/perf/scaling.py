@@ -875,6 +875,19 @@ def gen_split_range(n):
             f"return b[0] + b[{n - 2}]; }}\n")
 
 
+def gen_constant_p_splits(n):
+    """n small functions, each with one initialiser under
+    `__builtin_constant_p` (`discarded`) that splits the read of a compound
+    literal with a volatile part (`splitAlong`) by a later designator: the
+    sets an initialiser keeps (`State.initMultiReads`) are its own, not the
+    translation unit's, which a state held across the operand copied at each
+    insertion (#380, Codex's review: 24.8 to 29.2 G instructions at 16000)."""
+    out = ["struct S { volatile int a, b; };", "struct O { struct S s; int c; };"]
+    out += [f"int f{i}(int v) {{ return __builtin_constant_p(({{ struct O o = "
+            f"{{ .s = (struct S){{ v, {i} }}, .s.a = 3 }}; o.c; }})); }}" for i in range(n)]
+    return "\n".join(out) + "\n"
+
+
 def gen_overridden_compound(n):
     """An automatic array of n elements, each initialised first by a read
     from a compound literal of 32 x 32 elements written with two GNU ranges,
@@ -1044,6 +1057,7 @@ SHAPES = [
     ("nested-builtins", gen_nested_builtins, [500, 1000, 2000, 4000]),
     ("split-range", gen_split_range, [2000, 4000, 8000, 16000]),
     ("overridden-compound", gen_overridden_compound, [1000, 2000, 4000, 8000]),
+    ("constant-p-splits", gen_constant_p_splits, [2000, 4000, 8000, 16000]),
     ("nested-subscripts", gen_nested_subscripts, [60, 120, 240, 480]),
     ("stmt-expr-vla-chain", gen_stmt_expr_vla_chain, [60, 120, 240, 480]),
     ("case-ranges", gen_case_ranges, [5000, 10000, 20000, 40000]),
@@ -1314,6 +1328,7 @@ COVERED = {
     "sibling-typedefs": {"elaborate"},
     "late-definition": {"elaborate"},
     "pointer-conditions": {"elaborate"},
+    "constant-p-splits": {"elaborate"},
     "array-typedefs": {"elaborate"},
     "qualified-array-typedefs": {"elaborate", "check"},
     "qualified-array-typedefs [json]": {"serialise"},
