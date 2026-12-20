@@ -6079,8 +6079,9 @@ constructors, with the same fields and meaning, and in addition:
   those functions (`LibFn`: the reference, the declaration's type and the
   ABI prototype), converted the operands, computed the sizes, told
   constant orders from those computed at run time (`AtomicOrder`), and
-  declared the temporaries (`__atomic_tmp.N` and `__atomic_val.N`, each
-  a `LocalDecl`, below). `native e`: an
+  reserved the temporaries (`__atomic_tmp` and `__atomic_val`, each a
+  `LocalDecl` with its `TempId`, *What typing makes*), which lowering
+  names. `native e`: an
   operation on a lock-free object with constant orders, or outside a
   function, the tree's atomic nodes as typing made them; `libCall`: a
   call of a `libatomic` function with arguments of its parameters' types
@@ -6118,6 +6119,22 @@ constructors, with the same fields and meaning, and in addition:
   `Elab.State.discarding`). A `default` before an association with a type
   is typed as selected only when it is. `Expr.node` looks through it to the
   selected expression, as through `paren`;
+- `stmtExprValue (e temp after)`: the `value` of a statement expression
+  whose body allocates variable length arrays, which must be computed
+  before they are freed: the rvalue `e` (converted as typing chose), the
+  declaration of its temporary (`__stmt_expr_value`) and the statements
+  `after` it (the null statements, pragmas and static assertions after
+  the value's expression statement, and the declarations of objects
+  typing dropped, `Elab.closeScope`). Lowering follows the body with the
+  temporary's declaration, its `init` from `e` and `after`, and makes the
+  value the temporary's lvalue conversion, of the node's type and
+  position (`ExprNode.toAst`);
+- `vaListCopy (e temp)`: a `va_list` value that is not an lvalue
+  (`va_copy (d, get ())`) on a target whose `va_list` is a structure
+  (AArch64), whose address the builtin passes: the value and the
+  declaration of the temporary (`__va_list`) that lowering makes a
+  compound literal initialised with it. It is an lvalue of `e`'s
+  unqualified type;
 
 - the **declarations** of the automatic objects (`LocalDecl`): the
   object (`Ast.LocalVar`), its `index`, its place in the order typing
@@ -6143,12 +6160,11 @@ constructors, with the same fields and meaning, and in addition:
   made its object: the statement `declare d`, for an object a
   declaration declares (after its bounds, before its `init` or
   `initObject`), a variable length array object (before its
-  `vlaObject`), a statement expression's value temporary
-  (`__stmt_expr_value`, before its `init`) and a bound of a type name in
-  a parameter's declarator (at the start of the body); and a field of the
-  node that makes a temporary: `compoundLit`'s `decl` (a `va_list` copy,
-  `__va_list`, included), `vlaBound`'s `decl` (a hidden bound), a
-  `rangeValue`'s `temp` (`__range`) and the temporaries of an atomic
+  `vlaObject`) and a bound of a type name in a parameter's declarator
+  (at the start of the body); and a field of the node that makes an
+  object: `compoundLit`'s `decl`, and the temporaries (*What typing
+  makes*), `vlaBound`'s `decl` (a hidden bound), `stmtExprValue`'s and
+  `vaListCopy`'s `temp`, a `rangeValue`'s `temp` and those of an atomic
   operation. A declaration
   may be in the tree more than once (a value that a split GNU range
   copies, `[0 ... 4] = &(int){1}, [2] = 0`, holds its literal at each
@@ -6214,8 +6230,7 @@ constructors, with the same fields and meaning, and in addition:
   explicit zero fills (`Resolved.toSteps`), in list order (`initSteps`;
   *Initialisers*). The
   statement `init` keeps the AST's meaning, with explicit steps: a
-  declaration without an initialiser (no steps) and the objects typing
-  makes (`__stmt_expr_value`);
+  declaration without an initialiser (no steps);
 - the variably modified declarators as written (*Variably modified
   types*). A declaration's bounds are its `vlaBound` statements, each the
   promoted size expression of one of its declarator's (or specifiers')
@@ -6241,8 +6256,9 @@ constructors, with the same fields and meaning, and in addition:
   `typeofOperands` of the function body it is written in, or of the
   program when it is written outside a function body (at file scope, in
   a member or in a parameter list), in source order; lowering drops it;
-  The hidden bounds (`__vla_bound`) are named by typing (they share the
-  fresh-name counter), and each is declared by its `vlaBound` statement
+  The hidden bounds (`__vla_bound`) have the ids typing reserves and
+  lowering names (`TempId`, *What typing makes*), and each is declared
+  by its `vlaBound` statement
   (`decl`; `none` for a bound of a type name in a parameter's
   declarator, which a `declare` statement at the start of the body
   declares). The tree has no `vlaFree`, `vlaExit` or `vmDecl` statement:
@@ -6461,8 +6477,8 @@ each in the scope the statements before it leave (`LowerCtx.after`: a
 
 - a body that allocates variable length arrays ends with the `vlaFree`
   of them, innermost first (`LowerCtx.freeing`): a statement
-  expression's after its statements (typing has stored a value computed
-  in that scope in its temporary, `__stmt_expr_value`, before it), and
+  expression's after its statements (and after the store of its value
+  to its temporary, `stmtExprValue`), and
   the function body's after the `return 0` that ends `main` (below);
 - a `goto`, `break`, `continue` or `return` that leaves the scope of
   variable length arrays is wrapped in the `vlaExit` that frees them,
@@ -6528,12 +6544,12 @@ Choices typing resolves, which lowering reads and does not remake:
 - `FunctionBody.ret`, the return type the definition of `main` declares,
   which decides its `return 0`.
 
-The generated names, which stay typing's. Typing numbers what it makes
-from the translation unit's one counter (`Elab.freshName`, `.N`), which
-numbers in order the string literals (`.str.N`), compound literals,
-renamed block-scope objects (`x.N`) and block-scope static objects as
-well as the hidden objects below, so that each name typing draws
-depends on how many it drew before: in
+The generated names. Typing numbers what it makes from the translation
+unit's one counter (`Elab.freshName`, `.N`), which numbers in order the
+string literals (`.str.N`), compound literals, renamed block-scope
+objects (`x.N`) and block-scope static objects as well as the
+temporaries below, so that each name drawn depends on how many were
+drawn before: in
 
 ```c
 int g(int n) {
@@ -6546,26 +6562,55 @@ int g(int n) {
 ```
 
 the names are `.str.0`, `__vla_bound.1`, `__vla_bound.2`, `x.3` and
-`__vla_bound.4`, and with the bounds named later the inner `x` would
-not be `x.3`. Lowering cannot draw these names
-without the tree recording each one's place in the counter (the name by
-another name) or without rewriting the types: a hidden bound's name is
-in every type that holds it (`array q (variable "__vla_bound.N")`),
-which typing compares, lays out and checks. So typing makes, with their
-names and their `LocalDecl`s (whose `index` is typing's order):
+`__vla_bound.4`, and with the bounds named later the inner `x` would not
+be `x.3`. Typing names the objects the source has (literals, renamed and
+static objects). The temporaries that only lowering's expansions need,
+lowering makes and names:
 
-- the hidden bounds `__vla_bound.N` of variably modified types, and the
-  `vlaBound` statements that set them;
+- the hidden bounds `__vla_bound.N` of variably modified types (typing
+  makes the `vlaBound` statements that set them, which the source
+  writes);
 - the temporary `__stmt_expr_value.N` that holds the value of a
-  statement expression computed in the scope of variable length arrays,
-  and its initialisation;
-- the temporary `__va_list.N` that holds a `va_list` operand that is
-  not an lvalue, whose address the builtin passes;
+  statement expression computed in the scope of variable length arrays
+  (`stmtExprValue`: lowering makes its declaration and initialisation);
+- the temporary `__va_list.N` that holds a `va_list` operand that is not
+  an lvalue, whose address the builtin passes (`vaListCopy`: lowering
+  makes the compound literal);
 - the temporary `__range.N` of the value of a range designator that has
   side effects or reads an object (`rangeValue`), which is evaluated
   once;
 - the temporaries `__atomic_tmp.N` and `__atomic_val.N` of an atomic
   operation, which lowering's expansion uses.
+
+Typing reserves each one's place in the counter (`Elab.freshTemp`) where
+it would draw the name, and the tree has, wherever the AST has the
+temporary's name (its `LocalDecl`, each reference to it, and for a
+hidden bound every type that holds it, `array q (variable b)`, and the
+`vlaBound` statement that sets it), an opaque id of the temporary
+(`TypedSource.TempId`): `%`, a letter for the kind (`b`, `e`, `l`, `r`,
+`t`, `v`, in the order above, the two of an atomic operation last), and
+the place, `N` (`sN` in an expression checked but not evaluated,
+`Elab.typedOnly`), as `%b1`. No C identifier and no other generated name
+has a `%`. Typing compares, lays out and checks the types with the ids,
+as it did with the names: an id is one object wherever it is, as the name
+was. Lowering lowers a function with the ids, and then names each
+temporary in its AST, `__vla_bound.N` and the others (the kind's name and
+the place; `TypedSource.nameTemps`, `TypedSource/Temps.lean`): in the
+declarations, the lists of objects, the references, the statements and the
+types, so that the AST is the same as when typing drew the names. A
+function whose tree declares no temporary is left as it is. The types are
+renamed by a walk that keeps the sharing of the tree's types
+(`Ast.RenameBoundsMemo`, as `Ast.EraseEnumsMemo` erases enumerations): a
+type holding no id is the same node, and a node met again, the same node
+shared, is renamed once, in one cache for the program; the function's AST,
+just made, is renamed in place, and an initialiser's value with nothing
+to rename (one that the stores of a range share) is kept as it is. In a
+program with a hidden bound, the types of the static initialisers are
+renamed too (`TypedSource.nameStaticTemps`): the folded initialiser of a
+`static` object declared in such a function can keep one (`static _Bool q
+= 1 ? 0 : p;`, with `p` a pointer to a variable length array). (Issue #405 numbers the temporaries in
+lowering instead, and so changes the names.) The `index` of each
+temporary's `LocalDecl` is typing's order, as the AST's lists have it.
 
 What is typing's own and not in the tree: the scope markers
 `__vm_typedef.N` of variably modified typedefs that set no bound, where
@@ -6657,11 +6702,16 @@ which `tests/json/run.sh` checks is up to date):
 - the variably modified declarators as written: the kind `vmTypeName`
   (members `bounds`, an array of statements, and `e`), and the statement
   `vlaObject` (members `name`, `type`, `elemSize`, `align` and `loc`);
+- the kinds `stmtExprValue` and `vaListCopy`, each with members `e` and
+  `temp`, a declaration, and `stmtExprValue` with `after`, an array of
+  statements; a `stmtExprValue` is only the `value` of a `stmtExpr` (the
+  schema's `stmtExprValue`; the decoder rejects it elsewhere);
 - a declaration (`LocalDecl`) is an object with `var` (the object, in the
   AST's encoding of a local), `index` and, only when false, `inBlock`,
   and only when true, `vmScope`:
   the optional `decl` of `compoundLit` (after `init`) and of the
-  statement `vlaBound` (after `size`), the `temp` of `rangeValue`, and
+  statement `vlaBound` (after `size`), the `temp` of `rangeValue`, of
+  `stmtExprValue` and of `vaListCopy`, and
   the temporaries of an atomic operation (`tmp`, `temp`, `orderTmp`,
   `ptrTmp`, `valTmp`, `old`, `new`,
   `desiredTmp`, and an unsequenced operand's `tmp`); the statement

@@ -132,6 +132,61 @@ if $SCHEMA "$ROOT/docs/typed-source.schema.json" "$WORK/bad.typed.json" > /dev/n
   bad "the typed schema accepted an expression without a span"; else ok; fi
 if $SCHEMA "$ROOT/docs/typed-source.schema.json" "$WORK/json-sample-gnu17.json" > /dev/null 2>&1; then
   bad "the typed schema accepted an AST encoding"; else ok; fi
+# A stmtExprValue only as a statement expression's value: in parentheses,
+# it is rejected.
+python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+def wrap(x):
+    if isinstance(x, dict):
+        v = x.get("value")
+        if x.get("kind") == "stmtExpr" and isinstance(v, dict) and v.get("kind") == "stmtExprValue":
+            x["value"] = {"kind": "paren", "type": v["type"], "cat": v["cat"], "loc": v["loc"],
+                          "span": v["span"], "e": v}
+            return True
+        return any(wrap(y) for y in x.values())
+    if isinstance(x, list): return any(wrap(y) for y in x)
+    return False
+assert wrap(d["functions"])
+json.dump(d, open(sys.argv[2], "w"))' "$WORK/json-temps-gnu17.typed.json" "$WORK/bad.typed.json"
+if $SCHEMA "$ROOT/docs/typed-source.schema.json" "$WORK/bad.typed.json" > /dev/null 2>&1; then
+  bad "the typed schema accepted a stmtExprValue in parentheses"; else ok; fi
+
+# The temporaries lowering makes and names (tests/json/temps.c, docs/AST.md,
+# What typing makes): the typed tree has each by its id (`%`, the kind's
+# letter and its place in the counter of generated names) and none of
+# their names, and the AST has the names, the ids' kinds and numbers
+# (`__vla_bound.N` for `%bN`); on AArch64 (with the cross compiler, as
+# tests/elab/run.sh) a va_list copy too, which validates against the
+# typed schema.
+temps_check() {  # temps_check TYPED AST KINDS
+  python3 -I -c '
+import json, re, sys
+t, a = open(sys.argv[1]).read(), open(sys.argv[2]).read()
+base = {"b": "__vla_bound", "e": "__stmt_expr_value", "l": "__va_list", "r": "__range",
+        "t": "__atomic_tmp", "v": "__atomic_val"}
+names = re.compile(r"(%s)\.[0-9]+" % "|".join(base.values()))
+ids = set(re.findall(r"\"%([a-z])([0-9]+)\"", t))
+want = {base[k] + "." + n for k, n in ids}
+have = {m.group(0) for m in names.finditer(a)}
+ok = {k for k, _ in ids} == set(sys.argv[3]) and want == have and not names.search(t)
+sys.exit(0 if ok else 1)' "$1" "$2" "$3"
+}
+if temps_check "$WORK/json-temps-gnu17.typed.json" "$WORK/json-temps-gnu17.json" bertv; then ok
+else bad "temps.c: the typed tree's ids are not the AST's temporaries"; fi
+AARCH64_CC="${AARCH64_CC:-aarch64-linux-gnu-gcc}"
+if command -v "$AARCH64_CC" > /dev/null 2>&1; then
+  a64=(--target=aarch64-linux --cc="$AARCH64_CC" -w)
+  if "$BIN" "${a64[@]}" --emit=typed-json-roundtrip "$ROOT/tests/json/temps.c" > /dev/null \
+      && "$BIN" "${a64[@]}" --emit=typed-json -o "$WORK/temps64.typed.json" "$ROOT/tests/json/temps.c" \
+      && "$BIN" "${a64[@]}" --emit=json -o "$WORK/temps64.json" "$ROOT/tests/json/temps.c" \
+      && grep -qF '"kind":"vaListCopy"' "$WORK/temps64.typed.json" \
+      && $SCHEMA "$ROOT/docs/typed-source.schema.json" "$WORK/temps64.typed.json" > /dev/null \
+      && temps_check "$WORK/temps64.typed.json" "$WORK/temps64.json" belrtv; then ok
+  else bad "temps.c on aarch64-linux: the va_list copy"; fi
+else
+  echo "skip temps.c on aarch64-linux: no $AARCH64_CC"
+fi
 
 # Initialisation steps are in initialiser-list order (tests/json/init_order.c).
 if python3 -I -c '

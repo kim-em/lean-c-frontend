@@ -514,6 +514,8 @@ partial def valueCandidates (e : AExpr) (pos : SrcPos) : ElabM (Array Nat) := do
   -- A statement expression has its value's type.
   | .stmtExpr _ _ (some v) =>
     if v.cat == .lvalue then return #[← readAlign v.ty pos] else valueCandidates v pos
+  -- A value held in a temporary: the read of it.
+  | .stmtExprValue _ d _ => return #[← readAlign d.var.type pos]
   -- A conversion, a cast (to the type without its alignment), a comparison
   -- and the rest: the alignment of the value's type.
   | _ => return #[natural]

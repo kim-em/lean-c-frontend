@@ -262,8 +262,14 @@ between them.
   names written.
 - **Lowering** produces the elaborated AST from the typed source tree:
   initialiser steps, VLA bound statements and hidden locals, the atomic
-  and builtin expansions, the `__vla_bound` temporaries, and
-  every other rewrite the AST documents. Every error and warning that
+  and builtin expansions, and every other rewrite the AST documents. It
+  makes and names the temporaries that only its expansions need: the
+  hidden bounds of variably modified types (`__vla_bound`), the value of
+  a statement expression that frees variable length arrays, a copied
+  `va_list`, a GNU range's value and an atomic operation's temporaries.
+  The typed source tree refers to each by an opaque id, its types to a
+  hidden bound by the bound's id, and lowering renames those types
+  keeping their shared structure (docs/AST.md, *What typing makes*). Every error and warning that
   elaboration reports about the program comes from typing; lowering
   reports none. Diagnostics from preprocessing, parsing and the checker
   are unchanged, and a checker failure on lowered output is still a
@@ -1705,7 +1711,9 @@ work in other repositories, so they take priority within its plan.
     rejected or warning fixture gives the same diagnostic IDs, severities
     and locations; lowering reports no source diagnostics; and the typed
     source tree's JSON round-trips and keeps typedef names, spans and the
-    constructs as written; `TypedSource.Program` and `lower` are public
+    constructs as written, with the temporaries above (*Staged
+    elaboration*) made by lowering, which names them as typing did;
+    `TypedSource.Program` and `lower` are public
     Lean API, and a theorem states, for every elaboration entry point,
     that a successful result's program `p` satisfies `lower t = .ok p`
     for the `t` that `typeSource` gives on the same input, with the

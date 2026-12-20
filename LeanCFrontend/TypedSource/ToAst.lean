@@ -457,9 +457,26 @@ def ExprNode.toAst (C : LowerCtx) (ty : Ast.QualType) : ExprNode → Ast.ExprNod
   | .builtin b args name fenvAccess => .builtin b (args.attach.map fun ⟨x, _⟩ => (x.toAst C)) name fenvAccess
   | .vaArg ap => .vaArg (ap.toAst C)
   | .compoundLit name init _ => .compoundLit name (initSteps ((init.resolveAst C ty).toSteps C ty #[]))
+  -- The value of a statement expression held in its temporary
+  -- (`ExprNode.stmtExprValue`): the body is followed by the temporary's
+  -- declaration and initialisation and by the statements after them,
+  -- before the frees of its variable length arrays, and the value is the
+  -- temporary's read, of the node's type and position.
+  | .stmtExpr sc body (some (.mk (.stmtExprValue e d after) vty _ vloc _)) =>
+    let (ss, C') := Stmt.bodyToAsts C body
+    let ss := (ss ++ declareAst d).push (.init d.name #[.store #[] (e.toAst C')])
+    let (ss', C') := Stmt.bodyToAsts C' after
+    .stmtExpr (C.scopeLocals[sc]?.getD #[]) (C.freeing C' (ss ++ ss'))
+      (some (.mk (.conv .lvalue (.mk (.var (.local d.name)) d.var.type .lvalue vloc) false false) vty .rvalue vloc))
   | .stmtExpr sc body value =>
     let (ss, C') := Stmt.bodyToAsts C body
     .stmtExpr (C.scopeLocals[sc]?.getD #[]) (C.freeing C' ss) (value.attach.map fun ⟨x, _⟩ => (x.toAst C'))
+  -- (Only a statement expression's value, above; here, for the expressions
+  -- typing lowers itself.)
+  | .stmtExprValue e _ _ => (e.toAst C).node
+  -- The copy of a `va_list` value: the compound literal, its temporary,
+  -- initialised with it.
+  | .vaListCopy e d => .compoundLit d.name #[.store #[] (e.toAst C)]
   | .atomicLoad obj order buffer => .atomicLoad (obj.toAst C) order buffer
   | .atomicStore obj val order buffer => .atomicStore (obj.toAst C) (val.toAst C) order buffer
   | .atomicExchange obj val order buffer => .atomicExchange (obj.toAst C) (val.toAst C) order buffer
@@ -799,6 +816,8 @@ partial def ExprNode.toAstConst : ExprNode → Ast.ExprNode
   | .vaArg _ => .vaArg (default)
   | .compoundLit name _ _ => .compoundLit name #[]
   | .stmtExpr .. => .stmtExpr #[] #[] none
+  | .stmtExprValue e _ _ => e.toAstConst.node
+  | .vaListCopy _ d => .compoundLit d.name #[]
   | .atomicLoad _ order buffer => .atomicLoad (default) order buffer
   | .atomicStore _ _ order buffer => .atomicStore (default) (default) order buffer
   | .atomicExchange _ _ order buffer => .atomicExchange (default) (default) order buffer

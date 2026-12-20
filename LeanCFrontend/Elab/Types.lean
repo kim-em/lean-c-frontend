@@ -2187,12 +2187,14 @@ partial def variableBound (x : AExpr) (pos : SrcPos) : ElabM ArrayLen := do
   if (← getFn).isNone && (← currentScopeKind) != .prototype && !(← get).vmTypeName then
     fail pos "decl.vla-file-scope" "variably modified type at file scope"
   -- A size that reads a bound (a `__vla_bound` object, in the reserved
-  -- name space, of the --emit=c output) is that bound.
+  -- name space, of the --emit=c output, or a hidden bound) is that bound.
   if let .conv .lvalue y _ _ := x.node then
    if let .mk (.var (.local u)) ut _ _ _ := y.unparen then
-    if (u.startsWith "__vla_bound") && ut.ty == (← sizeTType).ty && ut.quals == Quals.none then
+    if (u.startsWith "__vla_bound" || TypedSource.TempId.kind? u == some .vlaBound) &&
+        ut.ty == (← sizeTType).ty && ut.quals == Quals.none then
       if (← getFn).isSome then return .variable u
-  let b ← freshName "__vla_bound"
+  -- A hidden bound, which lowering makes (`TypedSource.TempId`).
+  let b ← freshTemp .vlaBound
   modify fun s => { s with pendingBounds := s.pendingBounds.push (b, x, pos),
                            vmSizeExprs := s.vmSizeExprs + 1 }
   return .variable b

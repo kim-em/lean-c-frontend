@@ -336,6 +336,19 @@ def derive(ast):
                         description=("ExprNode.atomicOp: the read or the assignment of an atomic object "
                                      "that is not lock-free, as typing resolved it, which lowering "
                                      "expands.")))
+    # The temporaries typing reserved, which lowering makes (docs/AST.md,
+    # What typing makes).
+    se_at = next(i for i, a in enumerate(alts) if a["properties"]["kind"]["const"] == "stmtExpr")
+    alts.insert(se_at + 1, dict(expr_alt("stmtExprValue", e=ex, temp=decl,
+                                         after={"type": "array", "items": {"$ref": "#/$defs/stmt"}}),
+                                description=("ExprNode.stmtExprValue: the value of a statement "
+                                             "expression that lowering copies into the temporary "
+                                             "temp at the end of its body, before the statements "
+                                             "after, and reads.")))
+    alts.insert(se_at + 2, dict(expr_alt("vaListCopy", e=ex, temp=decl),
+                                description=("ExprNode.vaListCopy: a va_list rvalue whose address a "
+                                             "builtin takes, which lowering makes the compound "
+                                             "literal temp initialised with e.")))
     # The bounds of a variably modified type name, as written.
     vb_at = next(i for i, a in enumerate(alts) if a["properties"]["kind"]["const"] == "vlaBoundExpr")
     alts.insert(vb_at + 1, dict(expr_alt("vmTypeName", bounds={"type": "array", "items": {"$ref": "#/$defs/stmt"}},
@@ -434,6 +447,13 @@ def derive(ast):
         a["properties"] = dict(items)
         req = a["required"]
         req.insert(req.index("loc") + 1, "span")
+    # A stmtExprValue only as a statement expression's value, the one place
+    # lowering expands it.
+    sv_at = next(i for i, a in enumerate(alts) if a["properties"]["kind"]["const"] == "stmtExprValue")
+    defs["stmtExprValue"] = alts.pop(sv_at)
+    se = next(a for a in alts if a["properties"]["kind"]["const"] == "stmtExpr")
+    se["properties"]["value"] = {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/expr"},
+                                           {"$ref": "#/$defs/stmtExprValue"}]}
     defs["expr"]["description"] = (
         "An expression: its node's kind, its type, value category, position and span, then the "
         "node's fields. A paren node is parentheses as written; a sizeofExpr node is sizeof of an expression, with the operand as written and the value it lowers to; "

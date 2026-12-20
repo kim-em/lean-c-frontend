@@ -4144,6 +4144,9 @@
                 },
                 {
                   "$ref": "#/$defs/expr"
+                },
+                {
+                  "$ref": "#/$defs/stmtExprValue"
                 }
               ]
             }
@@ -4159,6 +4162,43 @@
             "scope"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "vaListCopy"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            },
+            "e": {
+              "$ref": "#/$defs/expr"
+            },
+            "temp": {
+              "$ref": "#/$defs/localDecl"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "span",
+            "e",
+            "temp"
+          ],
+          "additionalProperties": false,
+          "description": "ExprNode.vaListCopy: a va_list rvalue whose address a builtin takes, which lowering makes the compound literal temp initialised with e."
         },
         {
           "type": "object",
@@ -10062,6 +10102,50 @@
           "additionalProperties": false
         }
       ]
+    },
+    "stmtExprValue": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "stmtExprValue"
+        },
+        "type": {
+          "$ref": "#/$defs/typeRef"
+        },
+        "cat": {
+          "$ref": "#/$defs/valueCat"
+        },
+        "loc": {
+          "$ref": "#/$defs/pos"
+        },
+        "span": {
+          "$ref": "#/$defs/span"
+        },
+        "e": {
+          "$ref": "#/$defs/expr"
+        },
+        "temp": {
+          "$ref": "#/$defs/localDecl"
+        },
+        "after": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/stmt"
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "type",
+        "cat",
+        "loc",
+        "span",
+        "e",
+        "temp",
+        "after"
+      ],
+      "additionalProperties": false,
+      "description": "ExprNode.stmtExprValue: the value of a statement expression that lowering copies into the temporary temp at the end of its body, before the statements after, and reads."
     }
   }
 }

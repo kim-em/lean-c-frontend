@@ -59,6 +59,9 @@ def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
   | .builtin _ ⟨args⟩ _ _ => Expr.namesLocalL P args
   | .compoundLit _ init _ => Init.namesLocal P init
   | .stmtExpr _ ⟨body⟩ v => Stmt.namesLocalL P body || Expr.namesLocalO P v
+  -- (The value, and the temporary lowering reads it from.)
+  | .stmtExprValue e d ⟨after⟩ => Expr.namesLocal P e || P d.name || Stmt.namesLocalL P after
+  | .vaListCopy e _ => Expr.namesLocal P e
   | .vmTypeName ⟨pre⟩ x => Stmt.namesLocalL P pre || Expr.namesLocal P x
 /-- (`AtomicLowering`: its operands, and its temporaries.) -/
 def AtomicLowering.namesLocal (P : String → Bool) : AtomicLowering → Bool
@@ -176,6 +179,8 @@ def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
   | .builtin _ ⟨args⟩ _ _ => Expr.namesGlobalL P args
   | .compoundLit _ init _ => Init.namesGlobal P init
   | .stmtExpr _ ⟨body⟩ v => Stmt.namesGlobalL P body || Expr.namesGlobalO P v
+  | .stmtExprValue e _ ⟨after⟩ => Expr.namesGlobal P e || Stmt.namesGlobalL P after
+  | .vaListCopy e _ => Expr.namesGlobal P e
   | .vmTypeName ⟨pre⟩ x => Stmt.namesGlobalL P pre || Expr.namesGlobal P x
 /-- (`AtomicLowering`: its operands, and the functions it calls.) -/
 def AtomicLowering.namesGlobal (P : String → Bool) : AtomicLowering → Bool
@@ -284,6 +289,11 @@ evaluated. `foldSrcE` is the source traversal. -/
     match v with
     | some v => r acc v
     | none => acc
+  -- (The value, and the read of the temporary that lowering makes.)
+  | .stmtExprValue x d after =>
+    r (after.foldl (foldS f g) (r acc x)) (.mk (.conv .lvalue (.mk (.var (.local d.name)) d.var.type .lvalue e.loc {}) false false)
+      e.ty .rvalue e.loc {})
+  | .vaListCopy x _ => r acc x
   | .atomicFence _ | .atomicSignalFence _ => acc
   | .atomicLoad x _ _ => r acc x
   | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ => r (r acc a) b
@@ -373,6 +383,8 @@ partial def foldSrcE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → �
     match v with
     | some v => r acc v
     | none => acc
+  | .stmtExprValue x _ after => after.foldl (foldSrcS f g) (r acc x)
+  | .vaListCopy x _ => r acc x
   | .atomicFence _ | .atomicSignalFence _ => acc
   | .atomicLoad x _ _ => r acc x
   | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ => r (r acc a) b
@@ -451,6 +463,8 @@ def ExprNode.operandsSpanned : ExprNode → Bool
   | .builtin _ args _ _ => args.all (·.span != {})
   | .var _ | .stringLit _ | .intConst _ | .floatConst _ | .complexConst .. | .sizeofType ..
   | .alignofType .. | .labelAddr .. | .atomicFence _ | .atomicSignalFence _ => true
+  | .stmtExprValue e _ after => e.span != {} && after.isEmpty
+  | .vaListCopy e _ => e.span != {}
   | .compoundLit .. | .stmtExpr .. | .vmTypeName .. => false
 
 mutual
@@ -513,6 +527,8 @@ partial def fillN (sp : Span) : ExprNode → ExprNode
   | .vaArg e => .vaArg (fillE sp e)
   | .compoundLit n init d => .compoundLit n (fillInit sp init) d
   | .stmtExpr sc body v => .stmtExpr sc (body.map (fillS sp)) (v.map (fillE sp))
+  | .stmtExprValue e d after => .stmtExprValue (fillE sp e) d (after.map (fillS sp))
+  | .vaListCopy e d => .vaListCopy (fillE sp e) d
   | .vmTypeName pre x => .vmTypeName (pre.map (fillS sp)) (fillE sp x)
   | .atomicLoad o m bf => .atomicLoad (fillE sp o) m bf
   | .atomicStore o v m bf => .atomicStore (fillE sp o) (fillE sp v) m bf

@@ -2357,11 +2357,20 @@ requirement `hardwarefloat`).
   lowering, `atomicCompound` and the node `atomicOp`: native or through
   `libatomic`, with the functions declared, the operands converted, the
   sizes, the orders constant or computed at run time and the temporaries
-  named), and lowering makes the expansions (`TypedSource/LowerAtomic.lean`:
+  reserved), and lowering makes the expansions (`TypedSource/LowerAtomic.lean`:
   the `libatomic` calls with their temporaries, the compare-exchange
   loops and the unsequenced operands). The automatic objects are
   declarations where typing made them (`TypedSource.LocalDecl`, below),
-  from which lowering builds the AST's lists of objects. Inside
+  from which lowering builds the AST's lists of objects. The temporaries
+  that only lowering's expansions need (the hidden bounds `__vla_bound.N`,
+  `__stmt_expr_value.N`, `__va_list.N`, `__range.N`, `__atomic_tmp.N` and
+  `__atomic_val.N`) lowering makes and names (`TypedSource/Temps.lean`,
+  #404): the tree refers to each by an opaque id (`TypedSource.TempId`,
+  in its declaration, its references and, for a hidden bound, the types
+  that hold it, which lowering renames keeping their sharing), and typing
+  reserves its place in the counter of generated names, so that the AST
+  is unchanged. A statement expression's value temporary and a `va_list`
+  copy are the nodes `stmtExprValue` and `vaListCopy`. Inside
   the library, `Elab.elaborateFull` is now `Elab.typeFull` then
   `Elab.lowerOrReport`; `Elab.AExpr` is `TypedSource.Expr` (the
   elaborator's state holds typed bodies), and the `elaborate` phase of

@@ -205,6 +205,8 @@ partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
   | .vaArg e => .vaArg (expr f e)
   | .compoundLit n init d => .compoundLit n (initT f init) d
   | .stmtExpr sc body v => .stmtExpr sc (body.map (stmt f)) (v.map (expr f))
+  | .stmtExprValue e d after => .stmtExprValue (expr f e) d (after.map (stmt f))
+  | .vaListCopy e d => .vaListCopy (expr f e) d
   | .vmTypeName pre x => .vmTypeName (pre.map (stmt f)) (expr f x)
   | .atomicLoad o m bf => .atomicLoad (expr f o) m bf
   | .atomicStore o v m bf => .atomicStore (expr f o) (expr f v) m bf

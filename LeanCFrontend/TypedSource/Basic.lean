@@ -75,11 +75,90 @@ structure LibFn where
   generated : Bool
   deriving Repr, BEq, Inhabited
 
+/-- The kinds of temporary object that lowering makes and names
+(`TempId`): the hidden bound of a variable length array declarator, the
+value of a statement expression computed before its variable length arrays
+are freed, the copy of a `va_list` value, the value of a GNU range
+designator, and the two of an atomic operation. -/
+inductive TempKind where
+  | vlaBound
+  | stmtExprValue
+  | vaList
+  | range
+  | atomicTmp
+  | atomicVal
+  deriving Repr, Inhabited, BEq, DecidableEq
+
+/-- The name lowering gives a temporary of the kind, before its number
+(`TempId.name?`). -/
+def TempKind.base : TempKind → String
+  | .vlaBound => "__vla_bound"
+  | .stmtExprValue => "__stmt_expr_value"
+  | .vaList => "__va_list"
+  | .range => "__range"
+  | .atomicTmp => "__atomic_tmp"
+  | .atomicVal => "__atomic_val"
+
+/-- The letter of the kind in an id (`TempId.key`). -/
+def TempKind.code : TempKind → Char
+  | .vlaBound => 'b'
+  | .stmtExprValue => 'e'
+  | .vaList => 'l'
+  | .range => 'r'
+  | .atomicTmp => 't'
+  | .atomicVal => 'v'
+
+/-- The kind whose letter is `c` (`TempKind.code`). -/
+def TempKind.ofCode? : Char → Option TempKind
+  | 'b' => some .vlaBound
+  | 'e' => some .stmtExprValue
+  | 'l' => some .vaList
+  | 'r' => some .range
+  | 't' => some .atomicTmp
+  | 'v' => some .atomicVal
+  | _ => none
+
+/-- The id of a temporary that lowering makes (`TempKind`), which the tree
+has where the AST has the temporary's name: in the temporary's declaration
+(`LocalDecl`), in each reference to it (`Ast.VarRef.local`) and, for the
+hidden bound of a variable length array, in every type that has the bound
+(`Ast.ArrayLen.variable`), in the statement that sets it (`Stmt.vlaBound`)
+and in a parameter's `Ast.OuterBound`. It is opaque: `%`, the kind's letter
+and the place typing reserved for the temporary in the translation unit's
+one counter of generated names (`Elab.freshSlot`), where it would have
+drawn its name, so that lowering names it as typing did (`TempId.name?`,
+`TypedSource.Temps`). No C identifier and no other generated name has a
+`%`. One id is one temporary of the unit, and the same object wherever it
+is: a bound shared by the types of several declarations
+(`typedef int A[n++]; A a; A b;`) is one id. -/
+def TempId.key (k : TempKind) (slot : String) : String := "%" ++ k.code.toString ++ slot
+
+/-- Whether `s` is a place of the counter (`Elab.freshSlot`): a number,
+`N`, or `sN`. -/
+def TempId.isSlot (s : String) : Bool :=
+  let ds := if s.startsWith "s" then (s.drop 1).toString else s
+  !ds.isEmpty && ds.all Char.isDigit
+
+/-- The kind of the temporary whose id is `s` (`TempId.key`), if `s` is
+one. -/
+def TempId.kind? (s : String) : Option TempKind :=
+  if s.startsWith "%" && TempId.isSlot (s.drop 2).toString then TempKind.ofCode? ((s.drop 1).toString.front)
+  else none
+
+/-- The name lowering gives the temporary whose id is `s` (`TempId.key`):
+its kind's name and its number, `__vla_bound.3`, as typing named it before
+lowering made these temporaries; `none` if `s` is not an id. -/
+def TempId.name? (s : String) : Option String :=
+  match TempId.kind? s with
+  | some k => some (k.base ++ "." ++ (s.drop 2).toString)
+  | none => none
+
 /-- The declaration of an automatic object of a function (`Ast.LocalVar`),
 where typing made it: a `Stmt.declare` statement, or a field of the node
 that makes the object (a compound literal, a hidden bound, a temporary).
-Lowering builds the AST's lists of automatic objects from the declarations
-(`TypedSource.Locals`): `FunctionBody.locals` has every one, and the list
+A temporary that lowering makes has its id (`TempId`) as its name, which
+lowering replaces (`TypedSource.nameTemps`). Lowering builds the AST's
+lists of automatic objects from the declarations (`TypedSource.Locals`): `FunctionBody.locals` has every one, and the list
 of each block and statement expression those in its scope, each list in
 the order of `index`. -/
 structure LocalDecl where
@@ -180,8 +259,8 @@ made the choices: whether the object is accessed by instructions (a
 native node) or through the generic `libatomic` functions (which it
 declared, `LibFn`), the conversions of the operands, the sizes and the
 orders, constant or computed at run time; and it declared the
-temporaries (`__atomic_tmp.N`, `__atomic_val.N`, `LocalDecl`) lowering
-uses. In
+temporaries lowering uses (`LocalDecl`, with the ids `TempId` of
+`__atomic_tmp` and `__atomic_val`, which lowering names). In
 each the operands are typed expressions, stored once; the expansion has
 the type and position of the node that holds the choice, and is an
 rvalue. -/
@@ -374,6 +453,25 @@ inductive ExprNode where
   statements): the elaborator looks through it (`Expr.node`) and lowering
   removes it, as it does parentheses. -/
   | stmtExpr (scope : Nat) (body : Array Stmt) (value : Option Expr)
+  /-- The value of a statement expression whose body allocates variable
+  length arrays (only as its `value`), which is computed before lowering
+  frees them (`LowerCtx.freeing`): the rvalue `e`, converted as typing
+  chose (a bit-field's value to GCC's type of the field), and the
+  declaration of the temporary `temp` (`__stmt_expr_value`, `TempId`) of
+  its type that holds it, and the body's statements `after` it (the null
+  statements, pragmas and static assertions after the value's expression
+  statement, elaborated after it, and the declarations of the objects
+  typing dropped, `Elab.closeScope`). Lowering ends the body with the
+  temporary's initialisation from `e`, then `after`, and reads the
+  temporary as the value (`ExprNode.toAst`). -/
+  | stmtExprValue (e : Expr) (temp : LocalDecl) (after : Array Stmt)
+  /-- A `va_list` value that is not an lvalue (`va_copy (d, get ())`) on a
+  target whose `va_list` is a structure (AArch64), whose address the
+  builtin passes: the value `e`, and the declaration of the temporary
+  `temp` (`__va_list`, `TempId`) that lowering stores it into, a compound
+  literal initialised with it (`ExprNode.toAst`). The node is that
+  object, an lvalue of `e`'s unqualified type. -/
+  | vaListCopy (e : Expr) (temp : LocalDecl)
   | atomicLoad (obj : Expr) (order : MemOrder) (buffer : Bool)
   | atomicStore (obj val : Expr) (order : MemOrder) (buffer : Bool)
   | atomicExchange (obj val : Expr) (order : MemOrder) (buffer : Bool)
@@ -423,8 +521,8 @@ inductive Init where
   | scalar (e : Expr) (value : Ast.Expr) (pointer : Option PtrConst) (key : Nat)
   /-- The value of a GNU range designator that has side effects or reads
   an object (`[lo ... hi] = e`), evaluated once (GCC manual, *Designated
-  Inits*) into the temporary `temp`, an automatic object typing made (its
-  declaration; the declaration of one whose range later designators
+  Inits*) into the temporary `temp`, an automatic object typing declared
+  (its declaration, whose name is its id, `TempId`, `__range`; the declaration of one whose range later designators
   override entirely is a `Stmt.declare` of the block), which every element
   of the range then reads: lowering assigns it at the first piece of the
   range in layout order that later designators leave, and reads it at the
@@ -516,9 +614,12 @@ inductive Stmt where
   | «continue»
   | ret (e : Option Expr)
   | null
-  /-- As `Ast.Stmt.vlaBound`, with the declaration of the bound (`none`
-  for a bound of a parameter's type name, declared at the start of the
-  body by a `declare` statement, and for one read back from the AST). -/
+  /-- As `Ast.Stmt.vlaBound`, the bound by its id (`TempId`; by its name
+  for one the source names, a `__vla_bound_N` object of the `--emit=c`
+  output, and for one read back from the AST), with the declaration of
+  the bound (`none` for a bound of a parameter's type name, declared at
+  the start of the body by a `declare` statement, and for one read back
+  from the AST). -/
   | vlaBound (bound : String) (size : Expr) (decl : Option LocalDecl)
   /-- The evaluation of the operand of `typeof` of variably modified type
   (C23 6.7.2.5p2), among the bounds of the declaration or type name it is

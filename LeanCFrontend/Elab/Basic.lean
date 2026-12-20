@@ -1245,16 +1245,31 @@ typing lowers itself (`TypedSource.Expr.toAst`): the composite table. -/
 def State.lowerCtx (s : State) : TypedSource.LowerCtx :=
   { composites := s.composites, target := s.target, enums := s.enums }
 
-/-- A fresh name containing a `.`, which no C identifier contains. -/
-def freshName (base : String) : ElabM String := do
+/-- A fresh place in the translation unit's one counter of generated names:
+its number, `N`, or inside an expression checked but not evaluated, `sN`,
+a number of typing's own, which the rollback of `fresh` does not give
+again (`typedOnly`). -/
+def freshSlot : ElabM String := do
   let s ← get
-  -- Inside an expression checked but not evaluated, a name of typing's own,
-  -- which the rollback of `fresh` does not give again (`typedOnly`).
   if s.sourceDepth > 0 then
     set { s with sourceFresh := s.sourceFresh + 1 }
-    return s!"{base}.s{s.sourceFresh}"
+    return s!"s{s.sourceFresh}"
   set { s with fresh := s.fresh + 1 }
-  return s!"{base}.{s.fresh}"
+  return toString s.fresh
+
+/-- A fresh name containing a `.`, which no C identifier contains:
+`base.N` (`freshSlot`). -/
+def freshName (base : String) : ElabM String := do
+  return s!"{base}.{← freshSlot}"
+
+/-- The id of a fresh temporary of kind `k` that lowering makes and names
+(`TypedSource.TempId`): typing reserves its place in the counter of
+generated names (`freshSlot`), where it drew the temporary's name before
+lowering made these temporaries, so that every name typing draws after it,
+and the name lowering gives it, are as they were (issue #404; #405 numbers
+them otherwise). -/
+def freshTemp (k : TypedSource.TempKind) : ElabM String := do
+  return TypedSource.TempId.key k (← freshSlot)
 
 /-- `s`, about to change the entry of `sym` in `symbols`: inside an operand
 that `discarded` discards, with whether `symbols` had it before the
@@ -1505,6 +1520,8 @@ partial def designatedLocal? (e : AExpr) : Option String :=
   match e.node with
   | .var (.local n) => some n
   | .compoundLit n _ _ => some n
+  -- (The literal lowering makes of it.)
+  | .vaListCopy _ d => some d.name
   | .member b _ _ | .bitField b _ _ | .complexPart _ b => designatedLocal? b
   | .stmtExpr _ _ (some v) => designatedLocal? v
   -- A compound literal of variably modified type after its bounds,
