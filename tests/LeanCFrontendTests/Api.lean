@@ -301,6 +301,16 @@ def profileCases : List TestCase :=
     rejected .nonscalarCast "struct S { int a; } s;\nstruct S f(void) { return (struct S)s; }",
     rejected .bitFieldType "struct S { unsigned f : 3; } s;\nunsigned long n = sizeof ((0, s.f));",
     rejected .bitInt "_BitInt(4) x;",
+    -- #356: only the indirections whose value depends on GCC's folding.
+    rejected .alignofExpr
+      "extern long a __attribute__((aligned(16)));\nunsigned long n = __alignof__(*(long *)&a);",
+    elabFails "an alignof-expr query is unsupported without the profile" (env [])
+      "extern long a __attribute__((aligned(16)));\nunsigned long f(int i) { return __alignof__(*(&a + (i & 0))); }"
+      "unsupported.alignof-expr",
+    elabOk "__alignof__ of an indirection GCC folds is not rejected" (env [.alignofExpr])
+      ("extern long a __attribute__((aligned(16)));\n" ++
+       "_Static_assert(__alignof__(*&a) == 16 && __alignof__((&a)[0]) == 16, \"\");\n" ++
+       "_Static_assert(__alignof__(*(char *)&a) == 8, \"\");"),
     -- #114.
     rejected .modeAttr "int x __attribute__((mode(DI)));",
     rejected .modeAttr "double d __attribute__((mode(SF)));",

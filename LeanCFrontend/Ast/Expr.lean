@@ -898,11 +898,13 @@ inductive ExprNode where
   | sizeofType (operand : QualType) (value : Nat)
   /-- `_Alignof(T)` or `__alignof__` (C11 6.5.3.4p3): `value`, of the node's
   type `size_t`, is the alignment in bytes of `operand`, with that of an
-  aligned type (`Quals.align`; 1 for `void` and function types). For
-  `__alignof__ e`, `operand` is the type of `e`; when the object or member
-  `e` designates was declared with another alignment, that alignment is the
-  value and the node is an `intConst` instead. Variably modified operand
-  types are recorded with their bounds `[*]`. -/
+  aligned type (`Quals.align`; 1 for `void`, `Target.functionAlign` for
+  function types). For `__alignof__ e`, `operand` is the type of `e`; when
+  GCC gives `e` another alignment (that of the object or member it
+  designates, also through an indirection GCC folds, `*&x`, or of the
+  pointer an indirection's operand converts, `docs/AST.md`), that alignment
+  is the value and the node is an `intConst` instead. Variably modified
+  operand types are recorded with their bounds `[*]`. -/
   | alignofType (operand : QualType) (value : Nat)
   /-- `sizeof` of a variable length array type (6.5.3.4p2), computed at run
   time: `size` is the canonical expression of `operand`'s size, a `size_t`

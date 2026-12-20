@@ -76,7 +76,7 @@ ok() { pass=$((pass+1)); }
 bad() { echo "FAIL $*"; fail=1; }
 ALL="stmt-expr switch vla atomics thread-local complex int128 long-double bitint memcpy asm-label
 register-variable nonscalar-cast bit-field-type mode machine-constraint libc-builtin annex-f
-nested-tag-body array-self-init alloca"
+nested-tag-body array-self-init alloca alignof-expr"
 
 nd=0
 for f in "$DIR"/fail/*.c; do

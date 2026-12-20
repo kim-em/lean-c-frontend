@@ -380,6 +380,11 @@ def atomicAlign (t : Target) (size align : Nat) : Nat :=
 x86-64's in the NaNs it produces (`LeanCFrontend/Float/CView.lean`). -/
 def isAArch64 (t : Target) : Bool := t.arch == "aarch64"
 
+/-- The alignment GCC gives function types (`__alignof__` of a function
+designator or type, and of the target of a function pointer), as
+black-box tests of GCC find it: 1 byte on x86-64 and 4 on AArch64. -/
+def functionAlign (t : Target) : Nat := if t.isAArch64 then 4 else 1
+
 /-- LP64: `long` and pointers are 64 bits, `int` is 32. -/
 def isLP64 (t : Target) : Bool :=
   (t.intLayout .long).size == 8 && t.pointer.size == 8 && (t.intLayout .int).size == 4

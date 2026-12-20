@@ -222,9 +222,11 @@ size, as GCC does: after `typedef int T __attribute__((aligned(16)))`,
 the type's own alignment). It is kept through qualification and typedef
 names (`const T`, `typedef T T2`, `typeof`, `_Atomic T`), is part of
 `QualType.same`, and is dropped with the qualifiers: an rvalue has none
-(the value of `(T)1`, of `a + b`, of `1 ? a : b`, of `(0, a)` and of
-`a = b`; GCC keeps it for the last three, so their `__alignof__` and
-`typeof` differ from GCC's), and C23 `typeof_unqual` drops it when it drops
+(the value of `(T)1`, of `a + b`, of `1 ? a : b`, of `(0, a)`, of `a =
+b` and of a call of a function declared with the result type `T`; GCC
+keeps it for most but the first, so their `typeof` differs from GCC's,
+and `__alignof__` follows GCC or rejects the query, *Operators*,
+`alignofType`), and C23 `typeof_unqual` drops it when it drops
 a qualifier (it keeps `typeof_unqual (t)` for an unqualified `t`, as GCC
 does). Compatibility ignores it: `T *` and `int *` are compatible, and
 `_Generic` does not tell them apart. The alignment of an object, member,
@@ -2325,17 +2327,106 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   the type of `e` as written, before any conversion (an array keeps its
   array type, a string literal is `char [N]`, an lvalue keeps its
   qualifiers). The expression operand of `sizeof` is not evaluated
-  (6.5.3.4p2) and is not kept. `void` and function types give 1 (GNU).
+  (6.5.3.4p2) and is not kept. `void` gives 1 and function types GCC's
+  function alignment, 1 on x86-64 and 4 on AArch64 (GNU;
+  `Target.functionAlign`).
   The alignment includes that of aligned types (`Quals.align`) on the
   operand and its array elements. A variably modified operand type that
   is not a variable length array, whose bounds are not evaluated, is
   recorded with them `[*]` (`sizeof (int (*)[n])`, `_Alignof (int[n])`).
-  `__alignof__` of an object or member declared with an alignment that is
-  not its type's (`_Alignas`, `aligned`, which may lower it, #350,
-  `packed`, or the 16 bytes x86-64 gives an array object) is that
-  alignment, as an `intConst`; of an object whose type was incomplete
-  where it was declared, the alignment of the type it has there counts
-  too (*Objects*). Both nodes
+  `__alignof__ e` is what GCC 14 folds it to (black-box tests of GCC 14
+  on x86-64, and of GCC 15 on x86-64 and on AArch64 with the cross
+  compiler, which agree with it but where noted; #350, #356;
+  `Elab/Alignof.lean`), which for an lvalue depends on the declaration it
+  designates:
+  - an object (`x`, a parameter, a local, a block-scope `extern`): the
+    alignment its declarations so far give it (`_Alignas`, `aligned`,
+    its type's otherwise; not the 16 bytes x86-64 gives an array object).
+    An alignment above the type's stays; one that `aligned` lowers below
+    it (#350) holds while every declaration so far where the type is
+    complete has an `aligned` attribute, so that a later `extern long a;`,
+    also at block scope, gives the type's again (*Objects*). Each name
+    that shares an assembler name has its own declarations, and those in
+    system headers count as any other. Of an object whose type was
+    incomplete where it was declared, the alignment of the type it has
+    there counts too;
+  - a member (`x.m`, `p->m`, whatever `x` or `p` is, rvalues included):
+    the alignment it was placed at (`Member.align`: `aligned` raises it,
+    `packed` lowers it);
+  - an indirection `*P`, and so `P[i]` (`*(P + i)`): GCC strips from `P`
+    the conversions that keep its value (between pointer types, and
+    through integer types at least as wide as a pointer: `(T *)(long)q`,
+    not `(T *)(int)q` or a cast to a variably modified type), the pointer
+    additions whose constant offsets add up to 0 in a run of additions
+    (`P + 1 - 1`, `(P + 1)[-1]`; not to a pointer to a variable length
+    array: `(&a)[0]` is not `a`), constant additions on either side of a
+    conversion that add up to 0 (`(char *)(p + 1) - 8` is `p` converted,
+    for `long *p`, in GCC 14; GCC 15 does not merge them), `&*` (`&*Q` is
+    `Q`; an array `*Q` that decays is `Q` converted), and
+    `__builtin_expect` of an address constant (`(long) &x`). If what
+    remains is the address of an lvalue `X` (`&X`, or the array or
+    function `X` decayed) whose type is the type of `*P` (`*&x`, `(&x)[0]`,
+    `*(&x + 0)`, `*&s.m`, `*&a` for an array `a`, but not `*a`, whose type
+    is the element's), `*P` is `X` and the rule applies to `X`. Otherwise
+    the value is the larger of the alignment of the type of `*P` and that
+    of what the remaining pointer points to, which is: for the value of a
+    pointer object or of a call, or such a pointer stepped (`p + 1`,
+    `p++`), the alignment of the type it points to (1 for `void` and an
+    incomplete structure or union): `*(char *)p` is 8 for `long *p`, and
+    `*(char *)((char *)p + 1)` is 1; for the address of an object or an
+    element (`&x`, `&a[i]`), the alignment of its type (`*(char *)&g` is 8
+    for `_Alignas(32) long g`, and so is `*(&g + 1)`), and for an array or
+    a function decayed, that of its element or the function's; for an
+    array decayed plus an offset that does not fold (`a + 1`, `s.a + i`),
+    1; and 1 for a null pointer, an integer converted to a pointer, an
+    assignment, the address `(0, &x)` and `__builtin_expect` of a pointer
+    that is not an address constant;
+  - any other expression: the alignment of its type, with that of an
+    aligned type (`Quals.align`, *Aligned types*) where GCC gives the
+    value one. With `typedef long L16 __attribute__((aligned(16)))` and
+    `L16 t`: a read has the object's type as written (`(0, t)` and, for
+    `L16 *p`, `(0, *p)` are 16, but `(0, a)` is 8 for `long a
+    __attribute__((aligned(16)))`); `+`, `-` and `~` have that of the operand,
+    promoted (`-t` is 16, `-s` is 4 for a `short` typedef `S16 s`); a
+    comma expression, that of its right operand; an assignment, compound
+    assignment, increment or decrement, that of the object assigned (`t =
+    1` and `t++` are 16, `g = t` is 8 for `long g`); a shift, that of its
+    left operand, promoted; a pointer addition, that of the pointer; a
+    statement expression, that of its value; a call, the result type the
+    function was declared with; `va_arg`, the type named; the read of a
+    named constant, the object's type (but not the read of its member).
+    A builtin's value has the builtin's type (`__builtin_expect (t, 0)`
+    is 8). A cast (`(L16) g` is 8), a
+    comparison, a logical operator, a compound literal (`(L16){0}` is an
+    lvalue of an aligned type: 16) and a string literal (1) have their
+    types'.
+
+  Where the AST does not determine GCC's value, the query is rejected,
+  with `unsupported.alignof-expr` (`profile.alignof-expr` under the
+  profile, `docs/INTERFACE.md`): for an indirection whose readings give
+  different values, when `P` reaches the address of an object of the
+  type of `*P` through a cast (GCC folds `*(long *)&x` to `x` only when
+  the cast names the type with the typedef names of `x`'s declaration,
+  which the AST records only in part (*Typedef names*): 16 or 8 for `long x
+  __attribute__((aligned(16)))`), when an offset is not an integer
+  constant expression and is not the value of an object (GCC folds `i &
+  0` and `i ? 1 : 1` to constants, not `0 * i`) or two such offsets may
+  cancel (`+ i - i`), or when the remaining pointer is one the rule above
+  does not cover (a conditional expression: `*(char *)(c ? p : 0)` is 1,
+  `*(char *)(c ? p : p)` 8); for an
+  arithmetic or conditional expression with an operand that may have an
+  aligned type, whose value GCC gives that type only when it finds the
+  operands' types, after the promotions, the same type node (`t + 1`, `t
+  + u` for `L16 u` and `c ? t : t` are 16, `t + 1L`, `t + m` for an `M16
+  m` with `M16` another such typedef, and `c ? t : 1L` are 8; `j + 1` is
+  4 for an aligned `int` typedef `I16 j`, and `i + j` 16 for `int i`),
+  when the readings give different values; and for a call of a function
+  declared with an aligned result type, whose alignment the function type
+  does not keep (GCC keeps the first declaration's: `L16 f (void); long
+  f (void);` gives 16, the other order 8), or through a pointer of a
+  type compatible with such a function's. The
+  value is an `alignofType` node when it is the alignment of the
+  operand's type, otherwise an `intConst`. Both nodes
   are integer constant expressions, folded wherever one is required (array
   sizes, `case` labels, static initialisers, which hold their values).
   `sizeof` of a variable length array type is `vlaSizeof operand size`

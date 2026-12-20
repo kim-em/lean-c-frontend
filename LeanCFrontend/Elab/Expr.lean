@@ -422,6 +422,11 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
             | _ => some (.intConst 0)
           | _ => none
         if let some n := n? then
+          -- GCC gives the value of a named constant read whole the
+          -- object's type, aligned types included (not that of one of its
+          -- members, `s.m`).
+          if e.ty.quals.align > 0 && e.node matches .var _ then
+            modify fun s => { s with valueAligns := s.valueAligns.insert e.loc e.ty.quals.align }
           return mkE n vt .rvalue e.loc
       return mkE (.conv .lvalue e false false) vt .rvalue e.loc e.span
     else return e
@@ -920,7 +925,9 @@ def sizeConstE (mk : QualType → Nat → ExprNode) (t : QualType) (n : Nat) (po
 def alignOfType (t : QualType) (pos : SrcPos) : ElabM Nat := do
   match t.ty with
   | .function _ | .void =>
-    if ← gnuOk pos then return 1
+    if ← gnuOk pos then
+      let fa := (← target).functionAlign
+      return (if t.ty matches .function _ then fa else 1)
     fail pos "expr.alignof-incomplete" "_Alignof applied to an incomplete type"
   | _ =>
     -- With the alignment of an aligned typedef (`Quals.align`).

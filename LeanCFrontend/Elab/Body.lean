@@ -4,6 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Elab.StaticInit
 import LeanCFrontend.Elab.ConstantP
+import LeanCFrontend.Elab.Alignof
 import LeanCFrontend.Elab.VLA
 import LeanCFrontend.Elab.Fenv
 import LeanCFrontend.Elab.TypedPasses
@@ -664,27 +665,24 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     if isBitField x then fail l.pos "expr.alignof-bitfield" "__alignof__ applied to a bit-field"
     bitFieldTypeCheck l.pos x "the operand of _Alignof"
     -- GNU `__alignof__` of a declared object or a member is the alignment
-    -- it was declared with (`aligned`, `_Alignas`, `packed`); of any other
-    -- expression, its type's alignment.
-    let st ← get
-    let declared := match x.node with
-      | .var (.global sym _) =>
-        let byKey := (List.range st.globals.size).find? (linkKey false · == sym)
-        let i? := byKey <|> (List.range st.globals.size).find? (fun i => st.globals[i]!.symbol == sym)
-        i?.bind fun i => st.globals[i]?.map (declaredGlobalAlign st i)
-      | .var (.local n) => (st.fn.bind fun c => c.locals.find? (·.name == n)).map (·.align)
-      | .member _ cid i => (st.composites[cid]?.bind (·.members[i]?)).map (·.align)
-      | _ => none
+    -- it was declared with (`aligned`, `_Alignas`, `packed`), also through
+    -- an indirection GCC folds (`*&x`); of any other expression, the
+    -- alignment of its type, or of the pointer an indirection's operand
+    -- converts (`Elab/Alignof.lean`, #356).
+    let xt ← operandType x
+    let a ← if xt != x.ty then alignOfType xt l.pos else
+      match ← alignofCandidates x l.pos with
+      | #[a] => pure a
+      | vs =>
+        let what := if x.unparen.rawNode matches .deref .. then "this indirection depends on how GCC folds its pointer operand"
+          else "this expression depends on whether GCC gives its value an aligned type \
+            (a typedef with 'aligned') it is computed from"
+        failUnsupported l.pos .alignofExpr "unsupported.alignof-expr"
+          s!"__alignof__ of {what} (the value may be {" or ".intercalate (vs.toList.map toString)})"
     -- The alignment of the operand's type is an `alignofType` node; an
-    -- alignment the object or member was declared with that is not its
-    -- type's is only a constant.
-    match declared with
-    | some a =>
-      if qualAlign? st x.ty == some a then return ← sizeConstE .alignofType x.ty a l.pos
-      return intConstE a (← target).sizeT l.pos
-    | none =>
-      let xt ← operandType x
-      return ← sizeConstE .alignofType xt (← alignOfType xt l.pos) l.pos
+    -- alignment that is not its type's is only a constant.
+    if typeAlignOf? (← get) xt == some a then return ← sizeConstE .alignofType xt a l.pos
+    return intConstE a (← target).sizeT l.pos
   | .cast l tn x => cast l.pos tn x
   | .binary l op a b => binary l.pos op a b
   | .cond l c a b => conditional l.pos c a b
@@ -716,6 +714,9 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     -- The bounds of a pointer to a variable length array are evaluated
     -- with the `va_arg`, as with a cast.
     let pre ← if (← isVMM t.ty) then boundStmts bs l.pos else pure #[]
+    -- GCC gives the value the type named, aligned types included.
+    if t.quals.align > 0 then
+      modify fun s => { s with valueAligns := s.valueAligns.insert l.pos t.quals.align }
     return afterBounds pre (mkE (.vaArg ap) t.unqualNonAtomic .rvalue l.pos) l.pos
   | .offsetof l tn path => offsetof l.pos tn path
   | .typesCompatible l a b =>

@@ -488,6 +488,20 @@ structure State where
   `__builtin_va_arg_pack_len`, with the first use: each must end up an
   inline definition only (`finish`). -/
   vaArgPackUses : Array (String × String × SrcPos) := #[]
+  /-- The function types declared with a result of an aligned type (`L f
+  (void)` for `typedef long L __attribute__((aligned(16)))`), with that
+  alignment, which the function type does not keep (its result type is
+  unqualified) and GCC gives the value of a call (`__alignof__ (f ())`,
+  `Elab/Alignof.lean`), and the name of the function the declaration
+  declares, if it declares one (not for a typedef, a pointer or a
+  parameter). -/
+  alignedResults : Array (Ast.FunType × Nat × Option String) := #[]
+  /-- The alignment of the aligned type GCC gives a value whose node's type
+  does not keep it (`Quals.align`; an rvalue's type has none), by the
+  position of the node: a `va_arg` of an aligned type, and the read of a
+  named constant (C23 `constexpr`) declared with one, which is its value
+  (`Elab/Alignof.lean`). -/
+  valueAligns : Std.HashMap SrcPos Nat := {}
   /-- Files that the preprocessor marked as system headers; warnings in
   them are not reported. -/
   systemFiles : Std.HashSet String := {}
