@@ -884,7 +884,11 @@ requirement `hardwarefloat`).
   does not reduce in the kernel (`String.contains`, `String.splitOn` and
   subarrays are stuck there): rely on the elaboration-time check, or
   `#guard` it. The value of a unit on a header program
-  (`TailIncluded`) has the manifest too.
+  (`TailIncluded`) has the manifest too. The freeze of a manifest, which
+  freezes its target by name, is a scoped instance
+  (`Embed.ManifestFreeze`). A computable `def` of a unit whose manifest
+  has more than about 2000 `-D`/`-U` options needs `noncomputable` or a
+  larger `maxRecDepth`, as one of a large program does.
 - **A folded round trip in a static initialiser records the source's
   conversions (#451, from lvcc; new, in place in AST version 1, from the
   commit that makes it; docs/AST.md, *Conversions* and *Static and thread

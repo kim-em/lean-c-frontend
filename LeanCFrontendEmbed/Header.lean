@@ -66,6 +66,7 @@ structure TailIncluded where
   manifest : Pinned.Manifest
   source : ByteArray
 
+open ManifestFreeze in
 derive_freeze TailIncluded
 
 /-- The unit of the tail `x` on the header program `H`: its program is

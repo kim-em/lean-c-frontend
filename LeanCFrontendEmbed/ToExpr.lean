@@ -115,32 +115,16 @@ end Pinned
 
 /-! ### Manifests (#463)
 
-A manifest has `ToExpr`, so that `include_c` and `inline_c` freeze it
-(`Embed.Included.manifest`). Its target holds functions, so it has no
-derived `ToExpr`: it is frozen as the constant of `Target.all` of its
-name, the only targets a manifest can name (`Manifest.ofJson` reads them
-with `Target.byName?`). -/
-
-namespace Embed
-
-/-- The constant of each target of `Target.all`, by name: what a frozen
-manifest's target is (`targetConst?`). The test suite checks that it
-names exactly the targets of `Target.all`, each the value of its constant. -/
-def targetConsts : List (String × Name) :=
-  [("x86_64-linux", ``Target.x86_64_linux), ("aarch64-linux", ``Target.aarch64_linux),
-   ("x86_64-linux-ldbl64", ``Target.x86_64_linux_ldbl64)]
-
-/-- The constant that freezes the target named `n`, if it has one. -/
-def targetConst? (n : String) : Option Name := targetConsts.lookup n
-
-end Embed
-
-/-- A target as the constant of its name (`targetConst?`). `include_c`
-refuses a manifest whose target has none (`Embed.frozenManifest`), so the
-fallback, the constant of the default target, is never frozen. -/
-instance : ToExpr Target where
-  toExpr t := mkConst ((targetConst? t.name).getD ``Target.x86_64_linux)
-  toTypeExpr := mkConst ``Target
+`include_c` and `inline_c` freeze the manifest (`Embed.Included.manifest`).
+Its target holds functions, so it has no derived `ToExpr`: it is frozen as
+the constant of `Target.all` of its name, the only targets a manifest read
+from a file can name (`Manifest.ofJson` reads them with `Target.byName?`).
+That is right only for such a manifest, so the freeze of a target and of a
+manifest are scoped instances (`Embed.ManifestFreeze`), which only the
+values that `include_c` and `inline_c` build use (`Included`,
+`TailIncluded`), after checking the manifest (`Embed.frozenManifest`): a
+target built otherwise (`{ Target.x86_64_linux with charSigned := false }`)
+has no literal. -/
 
 deriving instance ToExpr for Standard
 deriving instance ToExpr for Dialect
@@ -151,7 +135,44 @@ deriving instance ToExpr for MacroOption
 namespace Pinned
 deriving instance ToExpr for RootKind
 deriving instance ToExpr for Root
-deriving instance ToExpr for Manifest
 end Pinned
+
+namespace Embed
+
+/-- The constant of each target of `Target.all`, by name: what a frozen
+manifest's target is (`targetConst?`). The test suite checks that it
+names exactly the targets of `Target.all`. -/
+def targetConsts : List (String × Name) :=
+  [("x86_64-linux", ``Target.x86_64_linux), ("aarch64-linux", ``Target.aarch64_linux),
+   ("x86_64-linux-ldbl64", ``Target.x86_64_linux_ldbl64)]
+
+/-- The constant that freezes the target named `n`, if it has one. -/
+def targetConst? (n : String) : Option Name := targetConsts.lookup n
+
+namespace ManifestFreeze
+
+/-- A target as the constant of its name (`targetConst?`): only for a
+manifest's target, which `Embed.frozenManifest` checks has one (so the
+fallback, the default target's constant, is never frozen). -/
+scoped instance freezeTarget : Freeze Target where
+  freeze t := pure (mkConst ((targetConst? t.name).getD ``Target.x86_64_linux))
+  type := mkConst ``Target
+
+/-- A manifest, field by field, its arrays (the `-D` and `-U` options and
+the roots) as balanced trees (`arrayLit`), so that a manifest with
+thousands of options compiles (#463). -/
+scoped instance freezeManifest : Freeze Pinned.Manifest where
+  freeze m := do
+    return mkAppN (mkConst ``Pinned.Manifest.mk)
+      #[← freeze m.target, toExpr m.dialect, toExpr m.profile,
+        arrayLit (toTypeExpr MacroOption) (m.macros.map toExpr),
+        arrayLit (toTypeExpr Pinned.Root) (m.roots.map toExpr),
+        toExpr m.source, toExpr m.date, toExpr m.time, toExpr m.timestamp,
+        toExpr m.elementwiseBuiltins, toExpr m.minimalMath, toExpr m.fcommon, toExpr m.emptyParamsAsVoid]
+  type := mkConst ``Pinned.Manifest
+
+end ManifestFreeze
+
+end Embed
 
 end LeanCFrontend

@@ -52,6 +52,10 @@ structure Included where
   again. Frozen as a byte array literal. -/
   source : ByteArray
 
+-- The manifest's freeze is scoped (`ManifestFreeze`): its target is
+-- frozen by name, right for the manifests `include_c` and `inline_c`
+-- check (`frozenManifest`), which are the values of this type.
+open ManifestFreeze in
 derive_freeze Included
 
 /-- The toolchain's sysroot, for the toolchain roots: that of the running

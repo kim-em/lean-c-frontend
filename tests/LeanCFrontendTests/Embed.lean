@@ -100,7 +100,7 @@ parses to, as `include_c` freezes it (`Embed.freezeLit`); with `digest`,
 the literal of its digest as the compiled code computes it. -/
 syntax (name := manifestLit) "manifest_lit% " (&"digest ")? str : term
 
-open Lean Elab Term in
+open Lean Elab Term Embed.ManifestFreeze in
 @[term_elab manifestLit] def elabManifestLit : TermElab := fun stx _ => do
   let some text := stx[2].isStrLit? | throwUnsupportedSyntax
   match Manifest.parse text with
@@ -122,11 +122,33 @@ open Lean Elab Command in
 
 frozen_manifest plainM := "{\"format\":\"cfrontend/manifest\",\"version\":1,\"target\":\"x86_64-linux\",\"dialect\":\"gnu17\",\"roots\":[{\"name\":\"src\",\"package\":\"src\",\"search\":false},{\"name\":\"frontend\"}],\"source\":\"src\"}"
 
--- Every member that has a default given (so none omitted from the digest),
--- strings that need escapes, the other targets and a toolchain root.
-frozen_manifest richM := "{\"format\":\"cfrontend/manifest\",\"version\":1,\"target\":\"x86_64-linux-ldbl64\",\"dialect\":\"c11\",\"reject\":[\"stmt-expr\"],\"macros\":[{\"define\":\"Q=\\\"a\\\\b\\\"\"},{\"undef\":\"__GNUC__\"}],\"roots\":[{\"name\":\"src\",\"package\":\"src\",\"search\":false},{\"name\":\"inc\",\"system\":true,\"package\":\"inc\"},{\"name\":\"m\"},{\"name\":\"frontend\"},{\"name\":\"clang\",\"system\":true,\"toolchain\":\"include/clang\"}],\"source\":\"src\",\"date\":\"\\\"Feb  2 2026\\\"\",\"time\":\"\\\"01:02:03\\\"\",\"timestamp\":\"\\\"Mon Feb  2 01:02:03 2026\\\"\",\"elementwiseBuiltins\":true,\"minimalMath\":true,\"fcommon\":true,\"emptyParamsAsVoid\":true}"
+-- Every member that has a default given but two of the four flags (so a
+-- literal with its fields swapped has another digest), strings that need
+-- escapes, the other targets and a toolchain root.
+frozen_manifest richM := "{\"format\":\"cfrontend/manifest\",\"version\":1,\"target\":\"x86_64-linux-ldbl64\",\"dialect\":\"c11\",\"reject\":[\"stmt-expr\"],\"macros\":[{\"define\":\"Q=\\\"a\\\\b\\\"\"},{\"undef\":\"__GNUC__\"}],\"roots\":[{\"name\":\"src\",\"package\":\"src\",\"search\":false},{\"name\":\"inc\",\"system\":true,\"package\":\"inc\"},{\"name\":\"m\"},{\"name\":\"frontend\"},{\"name\":\"clang\",\"system\":true,\"toolchain\":\"include/clang\"}],\"source\":\"src\",\"date\":\"\\\"Feb  2 2026\\\"\",\"time\":\"\\\"01:02:03\\\"\",\"timestamp\":\"\\\"Mon Feb  2 01:02:03 2026\\\"\",\"elementwiseBuiltins\":true,\"fcommon\":true}"
 
 frozen_manifest armM := "{\"format\":\"cfrontend/manifest\",\"version\":1,\"target\":\"aarch64-linux\",\"dialect\":\"gnu23\",\"roots\":[{\"name\":\"frontend\"},{\"name\":\"s\",\"package\":\".\"}],\"source\":\"s\"}"
+
+open Lean Elab Term Embed.ManifestFreeze in
+/-- `wide_manifest% n`: the literal of `plainM`'s manifest with `n` `-D`
+options, as `include_c` freezes it. -/
+elab "wide_manifest% " n:num : term => do
+  let .ok m := Manifest.parse manifestText | throwError "wide_manifest%: the manifest does not parse"
+  let ms := (Array.range n.getNat).map fun i => MacroOption.define s!"M{i}={i}"
+  return Embed.freezeLit { m with macros := ms }
+
+/-- A wide manifest, as a computable definition, whose literal the
+compiler compiles. Its arrays are balanced trees (`Embed.arrayLit`), as a
+program's are; an array of a few thousand constructor applications (more
+than 2000 `-D` options) needs `noncomputable def`, or a larger
+`maxRecDepth`, as a large program does (docs/INTERFACE.md). -/
+def wideM : Manifest := wide_manifest% 1000
+#guard wideM.macros.size == 1000 && wideM.macros[999]! == .define "M999=999"
+
+/-- Wider, as a noncomputable definition, which the kernel reduces. -/
+noncomputable def widerM : Manifest := wide_manifest% 4000
+example : widerM.macros.size = 4000 := by decide +kernel
+example : widerM.macros[3999]! = .define "M3999=3999" := by decide +kernel
 
 /-- Whether `validate` accepts. -/
 def valid (m : Manifest) : Bool := match m.validate with
