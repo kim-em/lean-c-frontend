@@ -27,10 +27,11 @@ lake build                 # library and the lean-cfront executable
 
 ## Lean toolchain
 
-Pinned in `lean-toolchain`, currently `leanprover/lean4:v4.38.0-rc1`, tracking every Lean release
+Pinned in `lean-toolchain`, currently `leanprover/lean4:v4.38.0-rc2`, tracking every Lean release
 candidate and stable release. This repository, lean-hardware-float, lean-verified-asm,
 lean-verified-c-compiler and Kraken share one toolchain and are bumped together (PLAN.md,
-*Ground rules*). The bumps are kept current by an AI agent, see
+*Ground rules*), one PR per repository, so another repository's `main` may briefly still pin the
+previous version. The bumps are kept current by an AI agent, see
 [kim-em/toolchain-bumps](https://github.com/kim-em/toolchain-bumps).
 
 ## Releases
