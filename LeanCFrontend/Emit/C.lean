@@ -1416,17 +1416,33 @@ def refFunction (c : Ctx) (sym : String) (name : Option String) : Option Functio
   | some n => c.p.functions.find? (·.name == n)
   | none => c.p.functions.find? (·.symbol == sym)
 
+/-- Whether a type has, through pointers, arrays and function types, an
+atomic type whose base is variably modified (`int (*_Atomic *)[*]`). -/
+partial def hasAtomicVMTree : CType → Bool
+  | .atomic b _ _ => b.isVM || hasAtomicVMTree b
+  | .pointer q => hasAtomicVMTree q.ty
+  | .array e _ => hasAtomicVMTree e.ty
+  | .function f => hasAtomicVMTree f.ret.ty || f.params.any (hasAtomicVMTree ·.ty)
+  | _ => false
+
 /-- The prototype the output declares a function with, when it is not the
-function's type in the program (a K&R or `()` definition, `printedFunType`):
-for `x`, a designator of such a function. A pointer to it is printed with a
-cast to the program's type, and a conversion of it to the pointer to the
-printed type without one, as elaborating the output and printing it again
-does. -/
+type the designator `x` of the function has where it is (a K&R or `()`
+definition, `printedFunType`; or a reference that sees an earlier `void
+f();` before the composite of a later `void f(void) {}`, C11 6.2.7p4,
+#438). A pointer to it is printed with a cast to the reference's type, and
+a conversion of it to the pointer to the printed type without one, as
+elaborating the output and printing it again does. Not when the
+reference's type has an atomic type whose base is variably modified
+(`_Atomic(int (*)[*])`), which GCC does not take in a cast (it warns `[*]`
+not in a declaration), unless that is the function's own type. -/
 def retypedFn (c : Ctx) (x : Expr) : Option FunType := do
   let .var (.global sym n) := x.node | none
   let fd ← refFunction c sym n
   let pt := printedFunType fd
-  if pt.same fd.type then none else some pt
+  let .function rt := x.ty.ty | if pt.same fd.type then none else some pt
+  if pt.same rt then none
+  else if !rt.same fd.type && hasAtomicVMTree (.function rt) then none
+  else some pt
 
 /-- The function designator `x` decays to or whose address `x` is, if its
 type is retyped (`retypedFn`). -/
@@ -1471,7 +1487,7 @@ elaborates to a call of the same type, with the same arguments, `((int
 (*)())f)(1, 2)`. In C23, where `()` is a prototype, a call without one is
 made through the prototype of its (promoted) arguments' types, which
 passes the same values. When the designator is retyped (`retypedFn`), its
-decay is printed as that cast already. -/
+decay or address is printed as that cast already. -/
 def castCallee? (c : Ctx) (fn : Expr) (args : Array Expr) (ft : FunType) : Option Expr := do
   let pt ← printedCalleeFun? c fn
   let argTys := args.map (·.ty.ty)
@@ -1481,8 +1497,7 @@ def castCallee? (c : Ctx) (fn : Expr) (args : Array Expr) (ft : FunType) : Optio
   if c23 && !ft.prototyped then
     if target.params.any (TypeNames.varBound ·.ty) || (CType.function target).same (.function pt) then none
   else if !TypeNames.calleeCast ft pt argTys then none
-  if let .conv .functionDecay g _ _ := fn.node then
-    if (retypedFn c g).isSome && !c23 then return fn
+  if (retypedFnPtr c fn).isSome && !c23 then return fn
   return .mk (.conv .pointerToPointer fn true false) (.ofType (.pointer (.ofType (.function target)))) .rvalue fn.loc
 
 /-- The arguments of a call without a prototype, as printed: when the
@@ -3151,15 +3166,6 @@ def unKeywordText (text : String) : String := Id.run do
 def knrConverted (p : Param) : Bool :=
   (!p.incoming.same p.var.type || p.var.type.ty.isVM) && !Elab.knrQualifiedArray p
 
-
-/-- Whether a type has, through pointers, arrays and function types, an
-atomic type whose base is variably modified (`int (*_Atomic *)[*]`). -/
-partial def hasAtomicVMTree : CType → Bool
-  | .atomic b _ _ => b.isVM || hasAtomicVMTree b
-  | .pointer q => hasAtomicVMTree q.ty
-  | .array e _ => hasAtomicVMTree e.ty
-  | .function f => hasAtomicVMTree f.ret.ty || f.params.any (hasAtomicVMTree ·.ty)
-  | _ => false
 
 /-- `hasAtomicVMTree`, which is false for a type without atomic and variable
 length array types: for a type of more than `TypeNames.limit` nodes as a

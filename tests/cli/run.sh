@@ -1505,6 +1505,37 @@ if [ $ok = 1 ] && command -v "${GCC:-gcc}" > /dev/null; then
   "${GCC:-gcc}" -std=gnu17 -pedantic-errors -fsyntax-only ep-out.c 2>> err.txt || ok=0
 fi
 if [ $ok = 1 ]; then pass=$((pass+1)); else fail=1; echo "FAIL --empty-params-as-void --emit=c"; cat err.txt; fi
+# The references between an earlier `void f();` and the `()` definition
+# have the `()` type, and --emit=c, which declares f with its prototype
+# before them, prints them through a cast to it (#438): the output
+# elaborates without the option, GCC accepts it, and it is a fixed point.
+printf 'void f();\nvoid (*gp)() = f;\nvoid h(void) { f(3); (&f)(4); void (*p)() = f; p(5); }\nvoid f() {}\nvoid g(void) { f(); }\n' > ep-refs.c
+ok=0
+if "$BIN" --empty-params-as-void --emit=c ep-refs.c -o ep-refs-out.c 2> err.txt &&
+    "$BIN" --emit=c ep-refs-out.c -o ep-refs-out2.c 2>> err.txt && cmp -s ep-refs-out.c ep-refs-out2.c &&
+    grep -q '((void (\*)())f)(3);' ep-refs-out.c && grep -q 'p = ((void (\*)())f);' ep-refs-out.c; then ok=1; fi
+if [ $ok = 1 ] && command -v "${GCC:-gcc}" > /dev/null; then
+  "${GCC:-gcc}" -std=gnu17 -pedantic-errors -fsyntax-only ep-refs-out.c 2>> err.txt || ok=0
+fi
+if [ $ok = 1 ]; then pass=$((pass+1)); else fail=1; echo "FAIL --empty-params-as-void --emit=c: references before the definition"; cat err.txt; cat ep-refs-out.c; fi
+# Codex review of #445/#438: --emit=decls leaves out only the conversions of
+# a function to a pointer type that adds nothing to its own (their
+# composite is the function's type): casts of `int (*f(void))[]` to `[3]`
+# and to `[4]` set different strides and are listed apart. And a reference
+# whose type has `_Atomic(int (*)[*])`, which GCC does not take in a cast,
+# is printed without one: the output compiles with -Werror.
+printf 'int (*f(void))[];\nint *a(void) { return *(((void)0, (int (*(*)(void))[3])f)() + 1); }\n' > rf-3.c
+printf 'int (*f(void))[];\nint *a(void) { return *(((void)0, (int (*(*)(void))[4])f)() + 1); }\n' > rf-4.c
+printf 'void f(int n, _Atomic(int (*)[n]) *);\nvoid g(void) { (void)&f; }\nvoid f(int n, _Atomic(int (*)[3]) *p) {}\n' > rf-atomic.c
+ok=0
+if "$BIN" --emit=decls rf-3.c > rf-3.decls 2> err.txt && "$BIN" --emit=decls rf-4.c > rf-4.decls 2>> err.txt &&
+    ! cmp -s rf-3.decls rf-4.decls &&
+    "$BIN" -std=c17 --emit=c rf-atomic.c -o rf-atomic-out.c 2>> err.txt &&
+    "$BIN" -std=c17 --emit=c rf-atomic-out.c -o rf-atomic-out2.c 2>> err.txt && cmp -s rf-atomic-out.c rf-atomic-out2.c; then ok=1; fi
+if [ $ok = 1 ] && command -v "${GCC:-gcc}" > /dev/null; then
+  "${GCC:-gcc}" -std=gnu17 -Werror -fsyntax-only rf-atomic-out.c 2>> err.txt || ok=0
+fi
+if [ $ok = 1 ]; then pass=$((pass+1)); else fail=1; echo "FAIL --emit=c/--emit=decls: conversions of function references"; cat err.txt; fi
 
 # `#pragma STDC FENV_ACCESS ON` through --emit=c (docs/AST.md, *The
 # floating-point environment*): with constant operands, which GCC folds even

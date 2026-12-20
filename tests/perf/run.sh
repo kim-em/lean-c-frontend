@@ -62,3 +62,19 @@ for i in range(200):
 open(sys.argv[1], 'w').write('int main(void) { int x = 0, y = 0;\n  %s = 1;\n  return x - 1;\n}\n' % e)" "$work/stmt-expr-lvalues.c"
 echo -n "nested lvalue statement expressions: "
 python3 -I "$ROOT/tests/perf/budget.py" 2 512 "$BIN" "$work/stmt-expr-lvalues.c"
+# --emit=c of a chain of 4000 block-scope typedefs, each a pointer to a
+# function of two of the one before, over `int (*)[n]` (tests/json/temps.c,
+# #445): the parameters' bounds are `[*]`, which a file-scope typedef may
+# spell, so each type of more than 256 nodes is printed by a generated
+# name and the output is linear in the chain. Printed in full, a type of
+# the chain doubled at each link, and 60 links did not finish in 120 s;
+# about 0.23 s and 64 MB on an AMD EPYC 9R14 host.
+python3 -I -c "
+import sys
+n = 4000
+out = ['int shared(int n) {', '  typedef int (*P0)[n];']
+out += ['  typedef void (*P%d)(P%d, P%d);' % (i, i - 1, i - 1) for i in range(1, n + 1)]
+out += ['  P%d p = (P%d)0;' % (n, n), '  return p != 0;', '}']
+open(sys.argv[1], 'w').write('\n'.join(out) + '\n')" "$work/vm-param-chain.c"
+echo -n "--emit=c of a chain over a variably modified parameter: "
+python3 -I "$ROOT/tests/perf/budget.py" 3 256 "$BIN" --emit=c -o /dev/null "$work/vm-param-chain.c"

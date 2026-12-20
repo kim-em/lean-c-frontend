@@ -4672,12 +4672,18 @@ a pointer to a function taking and returning the one before (`typedef T0
 - A type is *large* when its tree has more than 256 nodes
   (`TypeNames.limit`), counting each pointer, array, function and atomic
   node and each type without components (`int`, a composite, an enum)
-  wherever it occurs: sharing is not counted. A large type with no
-  variable length array anywhere in it (no `[n]` or `[*]` bound) is printed
-  by name. A large variably modified type is printed in full: its bounds
-  are the block-scope objects the printer recomputes them into, and it is
-  only declared where they are in scope; its large components without
-  such bounds are printed by name. A type of at most 256 nodes is never
+  wherever it occurs: sharing is not counted. A large type is printed by
+  name unless it has a `[n]` bound anywhere in it, or a `[*]` bound
+  outside the parameter types of its function types. A `[*]` in a
+  parameter type (the erased bound of a variably modified parameter,
+  `void (*)(int (*)[*])`) is in prototype scope (C11 6.7.6.2p4), where a
+  file-scope typedef may spell it, so a type with no other variable length
+  array is named: a chain of typedefs each a pointer to a function of two
+  of the one before, over `int (*)[n]`, is printed by one name a link
+  (`tests/json/temps.c`, #445). Another large variably modified type is
+  printed in full: its bounds are the block-scope objects the printer
+  recomputes them into, and it is only declared where they are in scope;
+  its large components without such bounds are printed by name. A type of at most 256 nodes is never
   printed by name, nor is any part of it, so the output for a program
   without large types is what it was before names were generated.
 - Two types get the same name exactly when they print the same: each node
@@ -4697,9 +4703,9 @@ a pointer to a function taking and returning the one before (`typedef T0
   printed from the class's structure, in which its large components are
   themselves printed by name (so each typedef's text is small, and the
   output is linear in the size of the program's types in memory, but for
-  the variably modified types above: a chain of them, each a function of
-  the one before with a `[n]` bound in each link, is printed in full, as
-  large as its tree). The
+  the variably modified types printed in full above: a chain of them,
+  each a function returning the one before, over a `[n]` bound, is
+  printed in full, as large as its tree; decision 69). The
   typedef comes before the first definition of a structure or union
   (item 3 of *Layout of the output*) that prints the class, or, if none
   does, before the function declarations (item 4), after the typedefs of
@@ -5248,6 +5254,27 @@ too.
   function after the output's declaration are checked against the
   prototype: a call with the wrong number of arguments (undefined
   behaviour, C11 6.5.2.2p6) is rejected by GCC rather than compiled.
+- A function is declared with one type, before every use: its prototype
+  (`printedFunType`) when it has one, the composite of its declarations
+  (C11 6.2.7p3). A reference to it may have another type, that of the
+  declarations it sees (6.2.7p4): a K&R or `()` definition's, or an
+  earlier `void f();` before a later `void f(void) {}` (or, with
+  `--empty-params-as-void`, `void f() {}`), where GCC 14 accepts `f(3)`,
+  undefined only if it runs (#438). The decay and the address of such a
+  reference are printed as a cast to the pointer to the reference's type,
+  `((void (*)())f)` and `((void (*)())(&f))` (`Emit.retypedFn`; not when
+  the reference's type has an atomic type with a variably modified base,
+  `_Atomic(int (*)[*])`, which GCC does not take in a cast), and a
+  call through it as a call of that, `((void (*)())f)(3)`, which the
+  prototype in scope does not check; a call whose arguments fit the
+  prototype is printed as a direct call, `f()` (`Emit.castCallee?`). A
+  conversion of such a pointer to the pointer to the declared type is not
+  printed. Elaborating the output gives each cast as a cast of the
+  pointer to the declared type, which prints as the same cast, so the
+  output is a fixed point. (The cast was chosen over printing each
+  reference at its own type, which would need the output to declare a
+  function with each of the types its declarations give it, in the order
+  of the source, where it now declares each function once.)
 
 ### Idempotence (PLAN.md, Testing 6)
 
@@ -5335,7 +5362,16 @@ normalisation:
   `()` become prototyped (with the function's prototype, when it has one,
   and otherwise the promoted parameter types); calls to them gain the
   argument conversions of the prototype, and a pointer to such a function
-  a conversion to the pointer type it had;
+  a conversion to the pointer type it had; so does a pointer to a function
+  from a reference whose type is not the one the output declares it with
+  (a reference between an earlier `void f();` and a later `void f(void)
+  {}`, which sees the `()` type, C11 6.2.7p4, or one between `int
+  f(int (*)[]);` and `int f(int (*a)[3]) {}`, #438), and the listing
+  leaves out every conversion of the decay or the address of a function
+  to the pointer to a type compatible with the function's whose composite
+  with it is the function's type (one that adds nothing to it: a cast of
+  `int (*f(void))[]` to `int (*(*)(void))[3]`, which sets the stride of
+  what `f` returns, is listed);
 - a variably modified parameter whose bounds the body uses is split into
   an incoming parameter and a local initialised from it after its bounds
   are recomputed from the incoming parameter's type (*Variably modified

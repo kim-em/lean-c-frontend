@@ -18,8 +18,13 @@ than `limit` nodes as a tree by a generated name, defined once from its
 components (`docs/AST.md`, *Generated type names*):
 
 - a type is named when its tree has more than `limit` nodes (`big`) and,
-  for `--emit=c`, it has no variable length array anywhere (`Info.vm`: such
-  a type depends on the block it is printed in, and is printed in full). A
+  for `--emit=c`, it has no variable length array that a file-scope
+  typedef cannot spell (`Info.vmScoped`: a `[n]` bound, which depends on
+  the block it is printed in, or a `[*]` outside the parameter types of
+  its function types; such a type is printed in full, and its components
+  that have none by name). A `[*]` in a parameter type (the erased bound
+  of a variably modified parameter, `void (*)(int (*)[*])`) is in
+  prototype scope, where a typedef may spell it (#445). A
   type of at most `limit` nodes is never named, nor is anything in it, so
   the output for every program without larger types is what it was before
   names were generated;
@@ -83,6 +88,14 @@ structure Info where
   /-- Whether it has a variable length array (`[n]` or `[*]`) anywhere,
   parameter types included. -/
   vm : Bool
+  /-- Whether it has a variable length array that a file-scope typedef
+  cannot spell: a `[n]` anywhere, or a `[*]` outside the parameter types
+  of its function types (where it is in prototype scope, C11 6.7.6.2p4,
+  as in `void (*)(int (*)[*])`, the type of a pointer to a function with
+  a variably modified parameter, #445). -/
+  vmScoped : Bool
+  /-- Whether it has a `[n]` bound anywhere. -/
+  vmVar : Bool
   /-- Whether it mentions `_Atomic` anywhere, parameter types included. -/
   atomic : Bool
   /-- Its class: a 128-bit hash of what the printer prints. -/
@@ -93,12 +106,16 @@ structure Info where
 /-- Whether a type is printed by name: `normal` for `--emit=decls`, where
 variable length arrays print as `[*]` and so may be named too. -/
 @[inline] def Info.named (normal : Bool) (i : Info) : Bool :=
-  i.tree > limit && (normal || !i.vm)
+  i.tree > limit && (normal || !i.vmScoped)
 
-/-- A node with the key `k1`, `k2` and the components `kids`. -/
-def node (k1 k2 : UInt64) (vmHere atHere : Bool) (kids : List Info) : Info :=
+/-- A node with the key `k1`, `k2` and the components `kids`: for a
+function type (`fnHere`), its return type, then its parameter types. -/
+def node (k1 k2 : UInt64) (vmHere varHere fnHere atHere : Bool) (kids : List Info) : Info :=
   { tree := min (limit + 1) (kids.foldl (fun a i => a + i.tree) 1)
     vm := vmHere || kids.any (·.vm)
+    vmScoped := vmHere ||
+      if fnHere then kids.head?.any (·.vmScoped) || kids.any (·.vmVar) else kids.any (·.vmScoped)
+    vmVar := varHere || kids.any (·.vmVar)
     atomic := atHere || kids.any (·.atomic)
     h1 := kids.foldl (fun h i => mixHash h i.h1) (mixHash k1 (UInt64.ofNat kids.length))
     h2 := kids.foldl (fun h i => mixHash (mixHash h 0x2545F4914F6CDD1D) i.h2) (mixHash k2 0x5851F42D4C957F2D) }
@@ -153,6 +170,16 @@ def vmHere : CType → Bool
   | .array _ (.variable _) | .array _ .unspecified => true
   | _ => false
 
+/-- Whether a node is an array with a `[n]` bound. -/
+def varHere : CType → Bool
+  | .array _ (.variable _) => true
+  | _ => false
+
+/-- Whether a node is a function type. -/
+def fnHere : CType → Bool
+  | .function _ => true
+  | _ => false
+
 /-- Whether a node is an atomic type. -/
 def atHere : CType → Bool
   | .atomic .. => true
@@ -170,14 +197,14 @@ mutual
 /-- The specification: a type met with the qualifiers `qs` (its own, and
 those of the arrays it is the element of). -/
 def infoC (m : Mode) : CType → Quals → Info
-  | .pointer p, qs => node (nodeKey m (.pointer p) qs) (nodeKey m (.pointer p) qs * 31) false false
+  | .pointer p, qs => node (nodeKey m (.pointer p) qs) (nodeKey m (.pointer p) qs * 31) false false false false
       [infoQ m p {}]
   | .array e n, qs => node (nodeKey m (.array e n) qs) (nodeKey m (.array e n) qs * 31)
-      (vmHere (.array e n)) false [infoQ m e qs]
+      (vmHere (.array e n)) (varHere (.array e n)) false false [infoQ m e qs]
   | .function f, qs => infoF m f qs
   | .atomic b s a, qs => node (nodeKey m (.atomic b s a) qs) (nodeKey m (.atomic b s a) qs * 31)
-      false true [infoC m b {}]
-  | c, qs => node (nodeKey m c qs) (nodeKey m c qs * 31) false false []
+      false false false true [infoC m b {}]
+  | c, qs => node (nodeKey m c qs) (nodeKey m c qs * 31) false false false false []
 termination_by structural c => c
 def infoQ (m : Mode) : QualType → Quals → Info
   | .mk t q _, extra => infoC m t (qv q extra)
@@ -185,7 +212,7 @@ termination_by structural q => q
 def infoF (m : Mode) : FunType → Quals → Info
   | .mk r ps v p, qs =>
     node (nodeKey m (.function (.mk r ps v p)) qs) (nodeKey m (.function (.mk r ps v p)) qs * 31)
-      false false (infoQ m r {} :: infoL m ps)
+      false false true false (infoQ m r {} :: infoL m ps)
 termination_by structural f => f
 def infoL (m : Mode) : List QualType → List Info
   | [] => []
@@ -200,18 +227,18 @@ theorem infoL_eq (m : Mode) : ∀ ps : List QualType,
 
 /-- A node from its components (`kids`): every node is one. -/
 theorem infoC_eq (m : Mode) (c : CType) (qs : Quals) :
-    infoC m c qs = node (nodeKey m c qs) (nodeKey m c qs * 31) (vmHere c)
+    infoC m c qs = node (nodeKey m c qs) (nodeKey m c qs * 31) (vmHere c) (varHere c) (fnHere c)
       (atHere c) ((kids c qs).map fun d => infoC m d.1 d.2) := by
   cases c with
-  | pointer p => obtain ⟨t, q, w⟩ := p; simp [infoC, infoQ, kids, vmHere, atHere]
+  | pointer p => obtain ⟨t, q, w⟩ := p; simp [infoC, infoQ, kids, vmHere, varHere, fnHere, atHere]
   | array e n =>
     obtain ⟨t, q, w⟩ := e
-    cases n <;> simp [infoC, infoQ, kids, vmHere, atHere]
+    cases n <;> simp [infoC, infoQ, kids, vmHere, varHere, fnHere, atHere]
   | function f =>
     obtain ⟨⟨rt, rq, rw⟩, ps, v, p⟩ := f
-    simp [infoC, infoF, infoQ, kids, vmHere, atHere, infoL_eq, Function.comp_def]
-  | atomic b s a => simp [infoC, kids, vmHere, atHere]
-  | _ => simp [infoC, kids, vmHere, atHere]
+    simp [infoC, infoF, infoQ, kids, vmHere, varHere, fnHere, atHere, infoL_eq, Function.comp_def]
+  | atomic b s a => simp [infoC, kids, vmHere, varHere, fnHere, atHere]
+  | _ => simp [infoC, kids, vmHere, varHere, fnHere, atHere]
 
 /-! ## The memo -/
 
@@ -312,7 +339,7 @@ partial def walk {m : Mode} (c0 : CType) (qs0 : Quals) (M : Memo m) :
     let ks := (kids d dq).map fun x => (M.lookup x.1 x.2).1
     have hks : ks = (kids d dq).map fun x => infoC m x.1 x.2 :=
       List.map_congr_left fun x _ => (M.lookup x.1 x.2).2
-    let i := node (nodeKey m d dq) (nodeKey m d dq * 31) (vmHere d) (atHere d) ks
+    let i := node (nodeKey m d dq) (nodeKey m d dq * 31) (vmHere d) (varHere d) (fnHere d) (atHere d) ks
     have hi : i = infoC m d dq := by rw [infoC_eq, ← hks]
     withPtrAddr d (fun u => walk c0 qs0 (M.set (key u dq) d dq i hi) S)
       (fun _ _ => Subsingleton.elim _ _)

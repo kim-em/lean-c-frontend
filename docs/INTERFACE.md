@@ -1648,7 +1648,9 @@ file-scope one), are prototyped; the calls between an earlier
 option. A prototype with parameters (`void f(int);`) conflicts with the
 definition (`decl.conflicting-types`), as it does without the option.
 `--emit=c` writes the definition as `void f(void)`, which elaborates the
-same without the option. In the C23 dialects the option
+same without the option, and the references that see an earlier `void
+f();` through a cast to its type, `((void (*)())f)(3)` (`docs/AST.md`,
+*`--emit=c`*, #438). In the C23 dialects the option
 changes nothing.
 
 **Libc builtins.** `__builtin_memset`, `__builtin_strlen` and the other
