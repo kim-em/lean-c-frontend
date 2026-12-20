@@ -66,6 +66,7 @@
 # #398: tests/elab/fail/builtin-libc-implicit-after-block.c re-recorded with block-proto-398 at 0924637d (a comment changed); tests/elab/fail/implicit-after-hidden-declaration.c removed (now tests/elab/warn/implicit-after-block-declaration.c)
 # restore of #392 and #412 (undone by #423's squash, b0aeb555): entries recorded with the restore-392-412 branch binary on 6f7c0236, as #392 and #412 recorded them
 # restore of #392 and #412 (undone by #423's squash, b0aeb555): entries recorded with the restore-392-412 branch binary on 6f7c0236, as #392 and #412 recorded them
+# restore of #392 and #412: the regression tests of the Codex review's findings, recorded with the restore-392-412 branch binary
 tests/asm/aarch64-linux/basics.c 27fef099ed62eee220b5c3fa90e96a6780a04545cd34fb2c03bc5400516339e9 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -1361,6 +1362,7 @@ tests/interp/constfold/named-constants.c 71cdf0b7cc41289a201eb5bd7809be36300a14e
 tests/interp/constfold/overflow-predicates.c f5d0505bdae47eb521f6e01539975c4538bc7eb54e00974b613acc5fea1f10a1 host
 tests/interp/constfold/sites.c 2da39a073dece4bc8e0ac514c4fa388e0b55f3ffb1763427d5211ba409e75879
 tests/interp/fenvemit/sink_assign_conv.c c4cdf6c8d91c00886b15d333936e1101445160ea81e39618b680227e808ce718 host
+tests/interp/fenvemit/stmt_expr_comma_fenv.c 2653524e334c5b41a0dd22174c8b2b1ee93c2629c482b8261d4d00771f9863bd host
 tests/interp/fenvemit/vla_bound_discarded.c a17a71fb86b4c36541fc55f871891d99c2d634211242fc4fbd47e7233c943852 host
 tests/interp/fenvemit/vla_param_bound_fenv.c ab18b3f71aecedb7514ed4c8cd760f6e6312ccbf603a9610f0365110d304d5d1 host
 tests/interp/floating/complex_auto.c 3058fff8dda00a7603f5f2a28a1b0f2d7183624885013eb6dc5c2c401a168a03
@@ -1465,6 +1467,7 @@ tests/interp/progs/enums.c 8e95e773900551653085c9b4fb7c97fc52d5e15e02c3e36409cf4
 tests/interp/progs/exit_nested.c 18848e1ceb5459fea4961073f95ee2dcd5e88b9038c01ab16d34559f80ba21f4 host
 tests/interp/progs/exit_underscore_declared.c fcfd688dc6f72a8427a13de92488a1ebe39b1d50b0afc2e72a5014641e1502ea
 tests/interp/progs/exit_underscore_flushed.c 27526f80e4107cb6df86ed48563ffa0752cf7b67303a26efbcb22532f4859151 host
+tests/interp/progs/exit_underscore_folded_use.c a60f218a115a2006aa7df9805fc0b6699ad56449ab6290a8ab2338758244070a
 tests/interp/progs/exit_underscore_negative.c deb03fb0b7852fa984a05cd15893b2a9936a183ea70978812dc9ecdfd1ff62ef host
 tests/interp/progs/extern_hidden.c 7a28385e531fff53be6a6b24c8dc25a6199c030b33d5626152612fce0d4bb1ea host
 tests/interp/progs/extern_scoped_init.c c0d5dbf3088fa41c3beee01d91c7d8bddfe6f9ae09d12fab3b165ac013bac5de host
@@ -1574,6 +1577,7 @@ tests/interp/progs/stmt_expr.c cae1dcf76b504f80a397ee92190b47e8a564f28842d469fa6
 tests/interp/progs/stmt_expr_labelled_value.c a04bfccecae2d6cc698336027e60e21f6e0ac4a20cf713f27a156f9b302e7287
 tests/interp/progs/stmt_expr_labelled_void_vla.c d3f7f76bf341fd7aef5d262b943ca31a8472c92c2c42e909ffac221900553f7d
 tests/interp/progs/stmt_expr_lvalue.c f6013db2a4c3b61301266c24606bd7ef6c0b10b65454ff1b7dc718ad3254d996 host
+tests/interp/progs/stmt_expr_lvalue_cond_conversion.c adad5344546ee6fb3c697bd1e1ef41c846525f09c600dba340378de5143386ca host
 tests/interp/progs/stmt_expr_lvalue_gcc_folds.c ff6e70386a31e2ffb7e2479f542c50eefd4c71d5899470f0b29f24614edb36e2 host
 tests/interp/progs/stmt_expr_trailing_null.c 4c1c68afb6e6e5333d29e11e6dabbc6cec2daa9c19d02152f39b3beadcc4b6ed host
 tests/interp/progs/stmt_expr_trailing_null_temporary.c 7eceb52b70c8301ea3e301ba88f8634b11fa7ca14aedd4a57f7c14c7c2a2954e
@@ -1716,6 +1720,7 @@ tests/interp/ub/efftype_decl.c c7c4f07172e637bbf4ed408af5a603c207e2eb039419dc026
 tests/interp/ub/efftype_heap.c 7544823bc6efbbf49964552049fa71a9bb023db5d2d57543ebdfe7a791e1a236 host
 tests/interp/ub/efftype_heap_struct.c 43d5c2a07d06a628b3c858e1c0445916ef85b23de38b3ff09be98eca918fcb1f host
 tests/interp/ub/efftype_pointer.c a0a847661fe79a095505afd38a8a8a7fc26009b7ba6fb80856b58d0437e7e79e
+tests/interp/ub/exit_underscore_double_arg.c 8b4a4a449d69fd196885de2c718806bf633051cedab6c67845bfe955e94dcb4a
 tests/interp/ub/fenv_off_mode.c 7fce38800a4e734b229a617ba5dd895cbc71e882a8c8391714902801f083b788 host
 tests/interp/ub/flexible_init_effective_type.c 9f3eb9e3b401d2ffdc36345eadc47612d4e875763a8dc89f2efaf91f8b3867d4
 tests/interp/ub/flexible_init_past_extent.c 59333d6dd5d53ff16657660195e22733b3c1075b53e75912f8f7c9d42808ac95
@@ -1765,6 +1770,7 @@ tests/interp/ub/ptr_arith.c 05490456d222a4f4069b0ef1bf91cfda7ee6fd249b721916af70
 tests/interp/ub/ptr_compare.c d97a581c412f0a86d0bfbf26905553a935bb90523868bed410f99e1fc77bd45d host
 tests/interp/ub/ptr_subtract.c 82fba94232826ab3258ecac1feb11e43db17eacb3cc520c25cba58bdbf57a221 host
 tests/interp/ub/ptr_subtract_freed.c 86925ccd8e3b6451d19a9d7d8daa8650c62002763afd2fc9e45026e6cfaf121c host
+tests/interp/ub/quick_exit_double_arg.c 2e5be451c11fb00e209b9802296e6ef7f9da93e6b631c5c38aba43686adef180
 tests/interp/ub/quick_exit_long_arg.c ac4080fb7bce63fbb9f027e1923fe4e2abb8463fff416d8538a9d172fce5e5ae
 tests/interp/ub/rem_zero.c 68e3e378ea8d1ab439102befad47d6d193baaf2acb1a18ce18ef00c7ce24019a host
 tests/interp/ub/shift_32.c f8328d426a0420d155df52166e89fb829c9f2d86da1685a30b9b41c6e383f354 host
