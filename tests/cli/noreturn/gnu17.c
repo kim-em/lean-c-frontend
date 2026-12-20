@@ -3,8 +3,8 @@
    each function nr_* is noreturn and each rt_* is not, and so are the
    names below. tests/cli/run.sh checks the frontend's summary and, with
    __builtin_has_attribute, GCC. */
-/* noreturn: fabs toupper __builtin_trap __builtin_ffs */
-/* returning: abs strlen calloc __builtin_abs __builtin_strlen */
+/* noreturn: fabs toupper __builtin_trap __builtin_ffs fabsl labs llabs __builtin_unreachable */
+/* returning: abs strlen calloc __builtin_abs __builtin_strlen __builtin_assume_aligned */
 
 /* An attribute that conflicts with noreturn, first in the list or on an
    earlier declaration, wins; noreturn first wins over it. */
@@ -29,6 +29,14 @@ void *nr_alloc_align_zero(long) __attribute__((alloc_align(0), noreturn));
 void dealloc(int, void *);
 void *rt_malloc_dealloc(int) __attribute__((malloc(dealloc, 2), noreturn));
 void *nr_malloc_dealloc_int(int) __attribute__((malloc(dealloc, 1), noreturn));
+/* Without a prototype, any position but 0 counts; an atomic integer
+   parameter is an integer one. */
+void *rt_alloc_size_unproto() __attribute__((alloc_size(3), noreturn));
+void *rt_alloc_align_unproto() __attribute__((alloc_align(-1), noreturn));
+void *nr_alloc_size_unproto_zero() __attribute__((alloc_size(0), noreturn));
+void *rt_alloc_size_atomic(_Atomic(int)) __attribute__((alloc_size(1), noreturn));
+void dealloc_unproto();
+void *rt_malloc_dealloc_unproto(void) __attribute__((malloc(dealloc_unproto, 2), noreturn));
 /* Across positions: the declarator's attributes first, then those after
    it, then those before it, then the specifiers', the last run first. */
 __attribute__((pure)) int __attribute__((noreturn)) nr_later_run(void);
@@ -70,3 +78,18 @@ unsigned long __builtin_strlen(const char *) __attribute__((noreturn));
 void __builtin_trap(void) __attribute__((noreturn));
 long __builtin_ffs(long);
 long __builtin_ffs(long) __attribute__((noreturn));
+/* When GCC drops a built-in's attribute after a first declaration, it
+   drops the ones that conflicted with it too, and a later noreturn
+   applies: after another type, a static declaration or a definition
+   without a prototype. */
+float fabsl(float) __attribute__((noreturn));
+float fabsl(float) __attribute__((noreturn));
+static long labs(long) __attribute__((pure, noreturn));
+static long labs(long) __attribute__((noreturn));
+long long llabs(x) long long x; { return x; }
+long long llabs(long long) __attribute__((noreturn));
+/* A variadic built-in matches a variadic declaration. */
+void *__builtin_assume_aligned(const void *, long, ...);
+void *__builtin_assume_aligned(const void *, long, ...) __attribute__((noreturn));
+/* __builtin_unreachable is const, and noreturn itself. */
+void __builtin_unreachable(void) __attribute__((noreturn));

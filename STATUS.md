@@ -859,7 +859,11 @@ requirement `hardwarefloat`).
   `unsupported.attribute`. A consumer that refused these cases can rely on
   the flag. Wrong numbers of arguments of GNU attributes, which the
   frontend accepted (`noreturn(1)`), are now errors as in GCC 14
-  (`attr.bad-argument`, #376).
+  (`attr.bad-argument`, #376), where GCC processes the attribute (not on
+  a statement, nor among the specifiers of a declaration of only a tag,
+  whose GNU attributes are now ignored silently, as GCC does), and so are
+  the C23 attribute syntax errors GCC reports on any statement
+  (`[[gnu::noreturn(1)]] return;`) and invalid `malloc` deallocators.
 - **Breaking rename (#212):** the Lake package, the library, the module
   root and the namespace are now `LeanCFrontend`, and the test library is
   `LeanCFrontendTests`. Write `import LeanCFrontend`,

@@ -1283,7 +1283,11 @@ else fail=1; echo "FAIL pragma U+0001 with generated type names"; cat -v err.txt
 # The noreturn GCC applies (#379): in each file of tests/cli/noreturn, the
 # functions nr_* and those its `noreturn:` line names are noreturn in the
 # summary, and nr_* and those its `returning:` line names are not; GCC
-# agrees (`__builtin_has_attribute`).
+# agrees (`__builtin_has_attribute`), from GCC 14, the reference compiler
+# (before it, GCC lacks some of the attributes' rules and C23 forms; the
+# comparison is skipped, and said so).
+nrmajor=$("${GCC:-gcc}" -dumpversion | cut -d. -f1)
+[ "$nrmajor" -ge 14 ] || echo "noreturn: not compared with GCC $nrmajor (before 14)"
 for nf in "$ROOT"/tests/cli/noreturn/*.c; do
   std=$(sed -n '1s|.*-std=\([a-z0-9]*\).*|\1|p' "$nf")
   ok=1; : > err.txt
@@ -1301,7 +1305,9 @@ for nf in "$ROOT"/tests/cli/noreturn/*.c; do
     printf '_Static_assert(!__builtin_has_attribute(%s, noreturn), "%s");\n' "$n" "$n" >> nr-gcc.c
   done
   gstd=$std; case $std in c23) gstd=c2x ;; gnu23) gstd=gnu2x ;; esac
-  "${GCC:-gcc}" -std="$gstd" -w -fsyntax-only nr-gcc.c 2>> err.txt || { ok=0; echo "GCC disagrees" >> err.txt; }
+  if [ "$nrmajor" -ge 14 ]; then
+    "${GCC:-gcc}" -std="$gstd" -w -fsyntax-only nr-gcc.c 2>> err.txt || { ok=0; echo "GCC disagrees" >> err.txt; }
+  fi
   if [ $ok = 1 ]; then pass=$((pass+1))
   else fail=1; echo "FAIL noreturn $(basename "$nf")"; cat err.txt; fi
 done

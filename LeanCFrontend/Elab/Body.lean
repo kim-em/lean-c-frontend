@@ -4350,7 +4350,8 @@ partial def loopBody (body : Syntax.Stmt) : ElabM TypedSource.Stmt := do
 partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
   let some c ← getFn | fail default "internal.stmt" "statement outside a function"
   match st with
-  | .labeled l name _ s =>
+  | .labeled l name as s =>
+    checkStmtAttrs as (label := true)
     if c.labels.contains name then
       error l.pos "stmt.duplicate-label" s!"duplicate label '{name}'"
     modifyFn fun c => { c with labels := c.labels.insert name l.pos, labelStmtExprs := c.labelStmtExprs.insert name c.stmtExprs,
@@ -4404,9 +4405,10 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
       let (id, _, body) ← closeScope [] body
       return .block id body
   | .expr _ as none =>
-    checkStmtAttrArities as
+    checkStmtAttrs as
     return .null
-  | .expr _ _ (some e) =>
+  | .expr _ as (some e) =>
+    checkStmtAttrs as
     -- Setting a `__vla_bound` object (in the reserved name space) of the
     -- --emit=c output sets a bound.
     if let some (u, r) ← reservedBoundAssign? e then

@@ -1,0 +1,2 @@
+object a: int, external linkage, tentative definition, align 4
+function f: int (void), external linkage, no definition

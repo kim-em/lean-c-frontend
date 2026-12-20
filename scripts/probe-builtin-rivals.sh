@@ -16,6 +16,9 @@
 #  - so does `__attribute__((noreturn)) __typeof__(__builtin_NAME)
 #    __builtin_NAME;` for the built-ins' own spellings, which are built-in
 #    functions in every dialect (a third pass, as for `abs`);
+#  - after such a declaration, `__builtin_has_attribute(NAME, noreturn)`
+#    tells the names whose built-in is `noreturn` itself, which the
+#    warning leaves `noreturn` (`__builtin_unreachable`);
 #  - `struct Zz *NAME(struct Zz);` (a type no built-in has) makes it warn
 #    "conflicting types for built-in function 'NAME'; expected 'TYPE'",
 #    which gives the built-in's type as GCC spells it.
@@ -72,6 +75,13 @@ for d in c99 c11 c17 c2x gnu99 gnu11 gnu17 gnu2x; do
   [ "$(wc -l < "$W/rt-$d")" = "$(wc -l < "$W/r-$d")" ] || { echo "a type is missing ($d)" >&2; exit 1; }
 done
 for d in c99 c11 c17 c2x gnu99 gnu11 gnu2x; do sub "$W/rt-$d" "$W/rt-gnu17"; done
+# The names of the table whose built-in is `noreturn` itself, in GNU17.
+cut -d' ' -f1 "$W/r-gnu17" "$W/rb-c99" > "$W/names"
+awk '{ b = ($1 ~ /^__builtin_/) ? $1 : "__builtin_" $1
+       print "__attribute__((noreturn)) __typeof__(" b ") " $1 "; _Static_assert(!__builtin_has_attribute(" $1 ", noreturn), \"NORETURN " $1 "\");" }' \
+  "$W/names" > "$W/has.c"
+{ LC_ALL=C "$CC" -std=gnu17 -fsyntax-only "$W/has.c" 2>&1 || true; } \
+  | sed -nE 's/.*error: static assertion failed: "NORETURN ([a-z0-9_]+)".*/\1/p' | sort -u > "$W/nr"
 {
   cat <<EOF
 /-
@@ -118,6 +128,14 @@ EOF
     ty=$(grep "^$name|" "$W/t-gnu17" | cut -d'|' -f2)
     printf ',\n  ("%s", "%s", "%s", some .c99)' "$name" "$attr" "$ty"
   done < "$W/rb-c99"
-  printf ']\n\nend LeanCFrontend.Elab\n'
+  printf ']\n\n'
+  cat <<EOF
+/-- The names of \`builtinRivalTable\` whose built-in function is
+\`noreturn\` itself, so that it stays \`noreturn\` when GCC ignores
+\`__attribute__((noreturn))\` on a declaration of it. -/
+def builtinNoreturnNames : Array String := #[$(sed 's/.*/"&"/' "$W/nr" | paste -sd, | sed 's/,/, /g')]
+
+end LeanCFrontend.Elab
+EOF
 } > "$OUT"
 echo "wrote $OUT: $(wc -l < "$W/r-gnu17") library functions, $(wc -l < "$W/rb-c99") __builtin_ spellings"

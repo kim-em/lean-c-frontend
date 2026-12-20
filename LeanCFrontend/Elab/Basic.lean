@@ -289,10 +289,11 @@ structure FunAux where
   the name (`builtinRival?`), which applies before any declaration's. -/
   builtinRival : Bool := false
   /-- The attribute of GCC's built-in function of the name, when its first
-  declaration has another type than GCC's spelling of the built-in's
-  (`gccFunSpelling`), and no GNU `noreturn`: whether GCC then keeps the
-  built-in's attributes depends on rules of its own for such types, which
-  are not modelled, so a later GNU `noreturn` is not supported. -/
+  declaration has a type that GCC's matching with the built-in's may or
+  may not accept (`Elab.builtinFirst`, `BuiltinKeep.unknown`): whether
+  GCC then keeps the built-in's attributes depends on rules of its own
+  for such types, which are not modelled, so a later GNU `noreturn` is
+  not supported. -/
   builtinUnknown : Option String := none
   deriving Inhabited
 

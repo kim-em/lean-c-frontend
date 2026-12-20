@@ -1062,4 +1062,9 @@ def builtinRivalTable : Array (String × String × String × Option Standard) :=
   ("__builtin_va_arg_pack", "pure", "int(void)", some .c99),
   ("__builtin_va_arg_pack_len", "pure", "int(void)", some .c99)]
 
+/-- The names of `builtinRivalTable` whose built-in function is
+`noreturn` itself, so that it stays `noreturn` when GCC ignores
+`__attribute__((noreturn))` on a declaration of it. -/
+def builtinNoreturnNames : Array String := #["__builtin_unreachable"]
+
 end LeanCFrontend.Elab

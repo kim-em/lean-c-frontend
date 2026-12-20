@@ -14,6 +14,15 @@ int rt_function_type(void) [[gnu::noreturn]];
 int [[gnu::noreturn]] rt_specifier_type(void);
 int *[[gnu::noreturn]] rt_pointer_type(void);
 int rt_std_type(void) [[noreturn]];
+/* Before a function suffix with C23 attributes, a GNU attribute
+   appertains to a type; not before one outside a pointer, nor before
+   the name's. */
+int *__attribute__((noreturn)) rt_pointer_suffix(void) [[gnu::unused]];
+int (__attribute__((noreturn)) rt_paren_suffix(void) [[gnu::unused]]);
+int *__attribute__((noreturn)) (rt_paren_name)(void) [[gnu::unused]];
+int *__attribute__((noreturn)) nr_name_attr [[gnu::unused]] (void);
+int (*__attribute__((noreturn)) nr_outer_suffix(void))[2] [[gnu::unused]];
+int (__attribute__((noreturn)) nr_paren_outer)(void) [[gnu::unused]];
 /* The standard noreturn applies whatever comes first. */
 [[noreturn]] int nr_std(void) __attribute__((pure));
 int nr_std_later(void) __attribute__((pure));

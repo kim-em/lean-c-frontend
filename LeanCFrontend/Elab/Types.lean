@@ -7,6 +7,7 @@ import LeanCFrontend.Elab.Literals
 import LeanCFrontend.Layout
 import LeanCFrontend.Util.Str
 import LeanCFrontend.Elab.VLA
+import LeanCFrontend.Syntax.Attr
 
 /-!
 # Elaboration of types
@@ -272,14 +273,15 @@ inductive NoreturnRivalCond where
   /-- `alloc_size` and `alloc_align`: on a function returning a pointer,
   when each argument (its value as an integer constant, `none` when it is
   not one) is the position of a parameter of an integer type other than
-  `_Bool`. -/
+  `_Bool` (`Elab.rivalApplies`: any but 0 without a prototype). -/
   | params (idx : Array (Option Int))
   /-- `malloc` with a deallocator: on a function returning a pointer,
   when the deallocator's position argument, if given (`some none` when
   it is not an integer constant), is that of one of its parameters of a
-  pointer type. `ps`: the deallocator's parameters, if it names a
-  function. (GCC rejects a deallocator that is not a function taking a
-  pointer first.) -/
+  pointer type (any but 0 without a prototype). `ps`: the deallocator's
+  parameters, `none` when it has no prototype. (GCC rejects a
+  deallocator that is not a function, and one without a position that
+  does not take a pointer first: `deallocOf`.) -/
   | dealloc (ps : Option (List QualType)) (idx : Option (Option Int))
   deriving Inhabited
 
@@ -390,12 +392,6 @@ inductive AttrSite where
   | statement
   deriving BEq, Repr
 
-/-- `__name__` is the same attribute as `name`. -/
-def normAttrName (n : String) : String :=
-  if n.length > 4 && n.startsWith "__" && n.endsWith "__" then
-    String.ofList ((n.toList.drop 2).take (n.length - 4))
-  else n
-
 /-- Attributes that change the ABI, the type system or the program's
 behaviour, so that ignoring them would silently miscompile. -/
 def rejectedAttrs : List String :=
@@ -407,121 +403,120 @@ def rejectedAttrs : List String :=
    "no_callee_saved_registers", "symver",
    "musttail", "nocf_check", "indirect_branch", "function_return", "patchable_function_entry"]
 
-/-- The numbers of arguments GCC 14 accepts for the GNU attributes it
-knows on every target (black-box tests on x86-64 and AArch64, each count
-from 0 to 6, and 12, on a function, an object and a structure: GCC
-checks the count before anything else, wherever the attribute is):
-`(name, least, most)`, `none` for no limit. GCC rejects any other count,
-with "wrong number of arguments specified for 'NAME' attribute" (#376).
-Writing no parentheses and writing empty ones are both 0 arguments. The
-target-specific attributes (`ms_abi`, `regparm`, `interrupt`, ...) are
-not here: they are rejected whatever their arguments
-(`rejectedAttrs`). -/
-def gnuAttrArities : List (String × Nat × Option Nat) :=
-  (["noreturn", "packed", "weak", "used", "unused", "always_inline", "noinline", "gnu_inline",
-    "transparent_union", "common", "nocommon", "pure", "const", "returns_twice",
-    "warn_unused_result", "cold", "hot", "may_alias", "nothrow", "leaf", "returns_nonnull",
-    "noclone", "noipa", "flatten", "artificial", "externally_visible", "no_reorder", "nonstring",
-    "designated_init", "fallthrough", "no_instrument_function", "no_sanitize_address", "noplt",
-    "retain", "no_stack_protector", "stack_protect", "uninitialized", "no_icf", "warn_unused",
-    "tainted_args", "noinit", "persistent", "no_split_stack", "no_profile_instrument_function",
-    "no_stack_limit", "expected_throw", "nocf_check"].map (·, 0, some 0)) ++
-  (["aligned", "strub", "constructor", "destructor", "weakref", "deprecated", "unavailable",
-    "sentinel", "warn_if_not_aligned", "simd"].map (·, 0, some 1)) ++
-  (["malloc", "hardbool"].map (·, 0, some 2)) ++
-  (["section", "alias", "visibility", "mode", "tls_model", "vector_size",
-    "scalar_storage_order", "ifunc", "cleanup", "copy", "alloc_align", "format_arg", "error",
-    "warning", "zero_call_used_regs", "null_terminated_string_arg", "strict_flex_array"].map
-    (·, 1, some 1)) ++
-  (["alloc_size", "assume_aligned", "patchable_function_entry"].map (·, 1, some 2)) ++
-  [("access", 1, some 3), ("format", 3, some 3), ("nonnull", 0, none)] ++
-  (["target", "target_clones", "symver", "optimize", "no_sanitize"].map (·, 1, none))
+/-- Whether the target is x86-64, whose GCC knows more attributes
+(`x86AttrArities`). -/
+def targetX86 : ElabM Bool := return (← target).arch == "x86_64"
 
 /-- The arguments of a GNU attribute (`n`, normalised) whose number GCC 14
-rejects (`gnuAttrArities`), reported as GCC reports them; `c23` for the
-`[[gnu::n]]` spelling, where GCC also rejects parentheses around nothing
-("parentheses must be omitted if attribute argument list is empty"), and
-any argument for an attribute that takes none ("'n' attribute does not
-take any arguments"). Whether it was rejected. -/
+rejects (`gnuAttrArity?`), reported as GCC reports them; `c23` for the
+`[[gnu::n]]` spelling, which GCC also checks as C23 syntax
+(`c23AttrSyntaxError?`). Whether it was rejected. -/
 def checkGnuArity (pos : SrcPos) (n : String) (args : AttrArgs) (c23 : Bool) : ElabM Bool := do
-  let some (lo, hi) := (gnuAttrArities.find? (·.1 == n)).map (·.2) | return false
+  let x86 ← targetX86
+  if c23 then
+    if let some m := c23AttrSyntaxError? (some "gnu") n args x86 then
+      error pos "attr.bad-argument" m
+      return true
+  let some (lo, hi) := gnuAttrArity? n x86 | return false
   -- (GNU attributes always have expressions as arguments.)
   let count ← match args with
     | .none => pure 0
     | .exprs es => pure es.size
     | .tokens _ => return false
-  if c23 && !(args matches .none) then
-    if hi == some 0 then
-      error pos "attr.bad-argument" s!"'{n}' attribute does not take any arguments"
-      return true
-    if count == 0 then
-      error pos "attr.bad-argument" "parentheses must be omitted if attribute argument list is empty"
-      return true
   if count < lo || hi.any (count > ·) then
     error pos "attr.bad-argument" s!"wrong number of arguments specified for '{n}' attribute"
     return true
   return false
 
 /-- The arguments of a standard attribute (`n`, normalised) that GCC 14
-rejects: any for one that takes none, and for `deprecated` and
-`nodiscard` anything but one string literal (#376). Whether it was
+rejects: its C23 syntax (`c23AttrSyntaxError?`), and for `deprecated`
+and `nodiscard` anything but one string literal (#376). Whether it was
 rejected. -/
 def checkStdArity (pos : SrcPos) (n : String) (args : AttrArgs) : ElabM Bool := do
-  if ["noreturn", "_Noreturn", "maybe_unused", "fallthrough"].contains n then
-    if !(args matches .none) then
-      error pos "attr.bad-argument" s!"'{n}' attribute does not take any arguments"
-      return true
+  if let some m := c23AttrSyntaxError? none n args (← targetX86) then
+    error pos "attr.bad-argument" m
+    return true
   if n == "deprecated" || n == "nodiscard" then
     match args with
     | .none | .exprs #[.string ..] => pure ()
-    | .exprs #[] =>
-      error pos "attr.bad-argument" "parentheses must be omitted if attribute argument list is empty"
-      return true
     | _ =>
       error pos "attr.bad-argument" s!"attribute '{n}' needs one string literal"
       return true
   return false
 
-/-- Check the numbers of arguments of the C23 attributes of a statement
-(`[[fallthrough]];`), which are otherwise ignored, as GCC 14 checks them
-(`checkStdArity`, `checkGnuArity`). (GCC only warns about
-`__attribute__((fallthrough(1)));`.) -/
-def checkStmtAttrArities (attrs : Array Syntax.Attribute) : ElabM Unit := do
+/-- Check the attributes of a statement, which are otherwise ignored, as
+GCC 14 does: the C23 syntax (`c23AttrSyntaxError?`), and the number of
+arguments of `assume`, which GCC processes on a statement (it only warns
+about `__attribute__((fallthrough(1)))`, and does not count the arguments
+of the others: `[[gnu::section]];` is accepted). With `label`, the
+attributes of a label, which GCC checks as a declaration's
+(`checkGnuArity`, `checkStdArity`: `l: __attribute__((unused(1)));` is
+rejected). -/
+def checkStmtAttrs (attrs : Array Syntax.Attribute) (label : Bool := false) : ElabM Unit := do
+  let x86 ← targetX86
   for .mk loc ns name args std in attrs do
-    if !std then continue
-    if ns == some "gnu" || ns == some "__gnu__" then
-      discard <| checkGnuArity loc.pos (normAttrName name) args true
-    else if ns.isNone then discard <| checkStdArity loc.pos (normAttrName name) args
+    let n := normAttrName name
+    let gnuNs := ns == some "gnu" || ns == some "__gnu__"
+    if label then
+      if !std || gnuNs then discard <| checkGnuArity loc.pos n args std
+      else if ns.isNone then discard <| checkStdArity loc.pos n args
+      continue
+    if std then
+      if let some m := c23AttrSyntaxError? ns name args x86 then
+        error loc.pos "attr.bad-argument" m
+        continue
+    if (!std || gnuNs) && n == "assume" then
+      let count := match args with | .exprs es => es.size | _ => 0
+      if count != 1 then
+        error loc.pos "attr.bad-argument" "wrong number of arguments specified for 'assume' attribute"
+    if !std && n == "fallthrough" && !(args matches .none) then
+      warn loc.pos "attr.ignored" "'fallthrough' attribute specified with a parameter"
 
 /-- The value of an attribute's argument as an integer constant, if it is
-one, typed without effect on the program (the state is restored). -/
+one. It is typed as GCC types it, with its effects (an undeclared name is
+an error, and an enumeration declared in it is in scope after it). -/
 def attrIntArg? (H : Hooks) (e : Syntax.Expr) : ElabM (Option Int) := do
-  let s0 ← get
-  let r ← tryCatch (do
-      let x ← H.rvalue e
-      if !x.ty.ty.isInteger then return none
-      match (evalIntConstExpr (← get) x.toAstConst).run false with
-      | .ok (v, _) => return some v
-      | .error _ => return none)
-    fun _ => pure none
-  modify s0.withDigestsOf
-  return r
+  let x ← H.rvalue e
+  if !x.ty.ty.isInteger then return none
+  match (evalIntConstExpr (← get) x.toAstConst).run false with
+  | .ok (v, _) => return some v
+  | .error _ => return none
 
-/-- The parameters of the function a `malloc` attribute's deallocator
-argument names (`f`, `(f)` or `&f`), if it names one. -/
-partial def deallocParams? (e : Syntax.Expr) : ElabM (Option (List QualType)) := do
+/-- The deallocator a `malloc` attribute's first argument names (`f`,
+`(f)`, `&f` or `*f`), as GCC 14 takes it (black-box tests): its
+parameters and whether it is variadic, `none` for one without a
+prototype. An argument that names no function is an error ("'malloc'
+attribute argument 1 does not name a function"), an undeclared name is
+one as in an expression; another form of argument, which GCC sometimes
+accepts (`free + 0`), is not supported. -/
+partial def deallocOf (H : Hooks) (pos : SrcPos) (e : Syntax.Expr) :
+    ElabM (Option (List QualType × Bool)) := do
+  let notFunction {α} : ElabM α :=
+    fail pos "attr.bad-argument" "'malloc' attribute argument 1 does not name a function"
   match e with
-  | .paren _ e' => deallocParams? e'
-  | .unary _ .addrOf e' => deallocParams? e'
+  | .paren _ e' | .unary _ .addrOf e' | .unary _ .deref e' => deallocOf H pos e'
   | .ident _ n =>
     match ← lookupOrdinary n with
     | some (.function idx) =>
-      let st ← get
-      match st.functions[idx]? with
-      | some f => let .mk _ ps _ _ := f.type; return some ps
-      | none => return none
-    | _ => return none
-  | _ => return none
+      match (← get).functions[idx]? with
+      | some f =>
+        let .mk _ ps v proto := f.type
+        return if proto then some (ps, v) else none
+      | none => notFunction
+    | some _ => notFunction
+    | none =>
+      -- GCC's built-in `__builtin_free`, which glibc's headers name.
+      if n == "__builtin_free" then
+        return some ([.mk (.pointer (.mk .void {} none)) {} none], false)
+      if n.startsWith "__builtin_" then
+        fail pos "unsupported.attribute"
+          s!"a 'malloc' attribute naming the built-in function '{n}' as its deallocator is not supported"
+      discard <| H.rvalue e
+      notFunction
+  | .int .. | .float .. | .char .. | .string .. | .bool .. | .nullptr .. => notFunction
+  | _ =>
+    fail pos "unsupported.attribute"
+      "a 'malloc' attribute whose deallocator is not written as the name of a function is not supported"
 
 /-- C23 standard attributes, which need no warning when ignored. -/
 def standardAttrs : List String :=
@@ -594,8 +589,23 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
   | "warn_unused_result" => rival .nonVoid
   | "malloc" =>
     match args with
-    | .exprs #[d] => rival (.dealloc (← deallocParams? d) none)
-    | .exprs #[d, i] => rival (.dealloc (← deallocParams? d) (some (← attrIntArg? H i)))
+    | .exprs #[d] =>
+      -- Without a position, the deallocator must take a pointer first
+      -- (GCC 14 rejects it otherwise).
+      let dp ← deallocOf H pos d
+      let bad (have_ : String) : ElabM AttrInfo := do
+        error pos "attr.bad-argument"
+          s!"'malloc' attribute argument 1 must take a pointer type as its first argument{have_}"
+        return info
+      match dp with
+      | some (p :: _, _) =>
+        if !(p.ty matches .pointer _) then return ← bad s!"; have '{← showType (.mk p.ty {} none)}'"
+      | some ([], false) => return ← bad "; have 'void'"
+      | _ => return ← bad ""
+      rival (.dealloc (dp.map (·.1)) none)
+    | .exprs #[d, i] =>
+      let dp ← deallocOf H pos d
+      rival (.dealloc (dp.map (·.1)) (some (← attrIntArg? H i)))
     | _ => rival .pointer
   | "alloc_size" | "alloc_align" =>
     let es := match args with | .exprs es => es | _ => #[]
@@ -1002,6 +1012,18 @@ where
     | .paren _ _ d => startsWithPointer d
     | _ => false
 
+/-- Whether a direct declarator has a function or array suffix with C23
+attributes, outside any pointer it derives (`f(void) [[gnu::unused]]`,
+`(f)(void) [[gnu::unused]]`, not `f [[gnu::unused]] (void)`): GNU
+attributes just before it then appertain to a type, as GCC 14 takes them
+(`int *__attribute__((noreturn)) f(void) [[gnu::unused]];` warns that
+`noreturn` does not apply to types; #379 review), as when it derives a
+pointer first (`startsWithPointer`). -/
+partial def hasSuffixAttrs : DirectDecl → Bool
+  | .paren _ _ (.mk ptrs d) => ptrs.isEmpty && hasSuffixAttrs d
+  | .array _ inner _ _ _ attrs | .func _ inner _ attrs => !attrs.isEmpty || hasSuffixAttrs inner
+  | _ => false
+
 /-- Whether a direct declarator is just a name (possibly parenthesised),
 so a derivation applied to it is the outermost one. -/
 partial def isDirectName : DirectDecl → Bool
@@ -1120,11 +1142,28 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
   -- and not those declared after it (`aligned(N)` before `enum { N = 16 }`;
   -- #347).
   let mut runInfos : Array AttrInfo := #[]
+  -- In a declaration that declares nothing but a tag (`__attribute__((x))
+  -- struct T;`), GCC 14 ignores the GNU attributes of the specifiers,
+  -- silently and without counting their arguments, once their C23 syntax
+  -- is checked (black-box tests: `__attribute__((packed)) struct S {...};`
+  -- does not pack `S`; #376 review).
+  let processRun (as : Array Syntax.Attribute) : ElabM AttrInfo := do
+    if !(declOnly && site == .decl) then return ← processAttrs H site as
+    let x86 ← targetX86
+    let mut keep := #[]
+    for a in as do
+      let .mk l ns name args std := a
+      if !std || ns == some "gnu" || ns == some "__gnu__" then
+        if std then
+          if let some m := c23AttrSyntaxError? (some "gnu") name args x86 then
+            error l.pos "attr.bad-argument" m
+      else keep := keep.push a
+    processAttrs H site keep
   for s in specs do
     if s matches .attr _ then
       if !prevAttr then runStarts := runStarts.push attrList.size
     else if prevAttr then
-      runInfos := runInfos.push (← processAttrs H site (attrList.extract (runStarts.back?.getD 0) attrList.size))
+      runInfos := runInfos.push (← processRun (attrList.extract (runStarts.back?.getD 0) attrList.size))
     prevAttr := s matches .attr _
     if let .attr (.mk l _ _ _ true) := s then
       if sawSpec then typeAttrs := typeAttrs.push l.pos
@@ -1169,7 +1208,7 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
       else alignas := some (max v.toNat (alignas.getD 0))
     | .attr a => attrList := attrList.push a
   if prevAttr then
-    runInfos := runInfos.push (← processAttrs H site (attrList.extract (runStarts.back?.getD 0) attrList.size))
+    runInfos := runInfos.push (← processRun (attrList.extract (runStarts.back?.getD 0) attrList.size))
   if constexpr then
     -- C23 6.7.1p2: only `auto` (not supported in C23's sense), `register`
     -- and `static` may accompany `constexpr`.
@@ -1916,11 +1955,12 @@ partial def declaratorWith (H : Hooks) (t : QualType) (d : Declarator) (site : A
   -- The `noreturn`-related attributes of the pointers: those in C23
   -- syntax, and those of a pointer another pointer follows, appertain to
   -- a pointer type (`startsWithPointer`), and the GNU ones of the last
-  -- pointer, when none follows, to the declared entity.
+  -- pointer, when none follows, to the declared entity, unless a suffix
+  -- with C23 attributes follows (`hasSuffixAttrs`).
   let mut onDecl := #[]
   for h : i in [0:ptrs.size] do
     let xs := (pre.1[i]?.getD {}).noreturns
-    if i + 1 == ptrs.size && !startsWithPointer.directStartsWithPointer dd then
+    if i + 1 == ptrs.size && !startsWithPointer.directStartsWithPointer dd && !hasSuffixAttrs dd then
       let (onType, gnu) := xs.partition (·.c23)
       warnTypeNoreturns onType
       onDecl := gnu
@@ -1942,7 +1982,7 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
     let t ← applyMode t ai.modes
     let r ← declaratorWith H t d site (pas, dp)
     let r := { r with attrs := r.attrs.merge { ai with modes := #[], noreturns := #[] } }
-    if startsWithPointer d then
+    if startsWithPointer d || (match d with | .mk _ dd' => hasSuffixAttrs dd') then
       warnTypeNoreturns ai.noreturns
       return r
     return r.addNoreturns ai.noreturns
