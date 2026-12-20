@@ -30,6 +30,22 @@ int constp_m1(void) { int n = 0; return sizeof(__builtin_constant_p((int (*)[++n
 int offsetof_m1(void) { int n = 0; return sizeof(__builtin_offsetof(struct S, a[sizeof(int (*)[++n]) - 6])); }
 int compound_init_m1(void) { int n = 1; typedef int (*P)[n]; return sizeof(({ P p = (int (*)[++n]){0}; p; })); }
 int stmt_expr_m1(void) { int n = 0; (void)sizeof(({ int (*q)[++n] = 0; q; })); return n; }
+/* GNU `__alignof__` of a declared object, whose alignment is its type's
+   or larger (an `alignofType` of the type with that alignment, #447), and
+   of an indirection through a cast to a variably modified type that GCC
+   gives the alignment of the pointer it converts (8). */
+extern long plain_b, aligned16_b __attribute__((aligned(16)));
+extern long *plain_p;
+int alignof_decl_m1(void) { int n = 0; return __alignof__(_Generic((int (*)[++n])0, default: plain_b)); }
+int alignof_decl_aligned_m1(void) { int n = 0; return __alignof__(_Generic((int (*)[++n])0, default: aligned16_b)); }
+int alignof_vm_cast_m1(int n) { return __alignof__(*(char *)(long (*)[n])plain_p); }
+/* A statement expression whose value is followed by a declaration that
+   makes no statement (#447). */
+int stmt_expr_trail_m1(void) { int n = 0; (void)sizeof(({ int (*q)[++n] = 0; q; typedef int T; })); return n; }
+/* A statement expression whose value folds to an lvalue past a marked
+   size expression, which the value keeps (`*(({ (void) m; }), &x)`, #447). */
+int stmt_expr_fold_m1(int x) { int n = 0; (void)({ (sizeof(int (*)[++n]), x); }); return 1 / (n + 1); }
+int stmt_expr_fold_lvalue_m1(int x) { int n = 0; ({ (_Alignof(int (*)[++n]), x); }) = 2; return x + n; }
 /* A size expression without side effects is marked too. */
 int pure_m1(int n) { (void)sizeof(int (*)[n]); return 0; }
 /* In an expression the AST keeps. */

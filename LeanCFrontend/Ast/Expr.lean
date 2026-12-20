@@ -908,7 +908,9 @@ inductive ExprNode where
   GCC gives `e` another alignment (that of the object or member it
   designates, also through an indirection GCC folds, `*&x`, or of the
   pointer an indirection's operand converts, `docs/AST.md`), that alignment
-  is the value and the node is an `intConst` instead. Variably modified
+  is the value and the node is an `intConst` instead, but with `erasedVM`
+  an `alignofType` whose `operand` is `e`'s type with that alignment
+  (`Quals.align`), so that the node keeps the marker. Variably modified
   operand types are recorded with their bounds `[*]`. `erasedVM`: as for `sizeofType` (the
   operand of `_Alignof` is never evaluated, 6.5.3.4p3). -/
   | alignofType (operand : QualType) (value : Nat) (erasedVM : Bool)

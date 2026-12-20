@@ -1748,7 +1748,8 @@ dialects, in system headers and under `__extension__` (otherwise
   continues in the current one), or in a static initialiser of the
   function (`docs/INTERP.md`, *Labels as values*). Since it may go to any label whose address is taken, a
   computed `goto` in a function with any variably modified declaration
-  (an object, typedef, type name or parameter) is refused
+  (an object, typedef, type name, parameter, or declaration without
+  declarators that sets bounds, `__typeof__ (int[n]);`) is refused
   (`unsupported.computed-goto`, recoverable: the rest of the unit is
   still checked), rather than checked against the scopes as a `goto` is
   (6.8.6.1p1): the checker requires that neither the computed `goto` nor
@@ -1928,6 +1929,12 @@ typedef `Row`) has no statement: it evaluates nothing, and the AST has no
 typedefs. The elaborator still rejects a jump into its scope
 (`stmt.jump-into-vm-scope`, 6.8.6.1p1 and 6.8.4.2p2 apply to every
 identifier of variably modified type), so no program has one.
+
+A declaration without declarators (which declares nothing) evaluates
+the size expressions its specifiers write, as in GCC 14 (`__typeof__
+(int[n++]);` increments `n`; #447): as an expression statement whose
+`vmTypeName` sets them, as a type name's are, since no identifier has the
+type (a jump past it is allowed, as in GCC).
 
 #### Size expressions the AST does not keep
 
@@ -2751,6 +2758,11 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   compiler, which agree with it but where noted; #350, #356;
   `Elab/Alignof.lean`), which for an lvalue depends on the declaration it
   designates:
+  - a function (`g`, and `*&g`, `*g`): the largest alignment its
+    declarations so far give it with `aligned` (bare `aligned`: 16), and at
+    least the target's for functions (`Target.functionAlign`: `aligned
+    (2)` gives 2 on x86-64 and 4 on AArch64; #447); `__alignof__
+    (__typeof__ (g))` is the function type's;
   - an object (`x`, a parameter, a local, a block-scope `extern`): the
     alignment its declarations so far give it (`_Alignas`, `aligned`,
     its type's otherwise; not the 16 bytes x86-64 gives an array object).
@@ -2790,8 +2802,21 @@ and such a conversion without a cast, are `unsupported.transparent-union`
     for `_Alignas(32) long g`, and so is `*(&g + 1)`), and for an array or
     a function decayed, that of its element or the function's; for an
     array decayed plus an offset that does not fold (`a + 1`, `s.a + i`),
-    1; and 1 for a null pointer, an integer converted to a pointer, an
-    assignment, the address `(0, &x)` and `__builtin_expect` of a pointer
+    1; for an assignment, the alignment of the type it points to
+    (`*(char *)(p = q)` is 8, for `long *p, *q`, as are `*(char *)(p +=
+    1)` and `*(char *)(0, p = q)`), but 1 when what it assigns is a
+    constant (`*(char *)(p = &x)`, `*(char *)(p = 0)`, `*(char *)(p =
+    (long *)16)`, for a static `x`; GCC 14 and 15, at `-O0` and `-O2`,
+    #447), and the type it points to again when it is stepped
+    (`*(char *)((p = &x) + 1)` is 8); for a comma expression, that of
+    its right operand (`*(char *)(0, p)`, `*(char *)(0, p + 1)` and
+    `*(char *)(0, p = q)` are 8), but 1 when its left operand has side
+    effects (a call, an assignment, an increment, a volatile read:
+    `*(char *)(f (), p)` and `*(char *)(p++, p)` are 1, `*(short *)(f (),
+    p)` is 2; GCC 14 and 15, at `-O0` and `-O2`, #447) or its right
+    operand is an address constant (`(0, &x)`, `(0, a)`, `(0, &x + 1)`,
+    but `*(char *)(0, &a[i] + 1)` is 8); and 1 for a null pointer, an
+    integer converted to a pointer and `__builtin_expect` of a pointer
     that is not an address constant;
   - any other expression: the alignment of its type, with that of an
     aligned type (`Quals.align`, *Aligned types*) where GCC gives the
@@ -2825,7 +2850,10 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   0` and `i ? 1 : 1` to constants, not `0 * i`) or two such offsets may
   cancel (`+ i - i`), or when the remaining pointer is one the rule above
   does not cover (a conditional expression: `*(char *)(c ? p : 0)` is 1,
-  `*(char *)(c ? p : p)` 8); for an
+  `*(char *)(c ? p : p)` 8), or is an assignment of a value the frontend
+  cannot tell GCC folds to a constant or not (`p = &x + i - i` and `p =
+  (long *) (i & 0)`, which it folds, `p = &a[i]`, which it does not, and
+  the read of a `const` object, which it folds at `-O1` and up only); for an
   arithmetic or conditional expression with an operand that may have an
   aligned type, whose value GCC gives that type only when it finds the
   operands' types, after the promotions, the same type node (`t + 1`, `t
@@ -2838,7 +2866,17 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   f (void);` gives 16, the other order 8), or through a pointer of a
   type compatible with such a function's. The
   value is an `alignofType` node when it is the alignment of the
-  operand's type, otherwise an `intConst`. Both nodes
+  operand's type, otherwise an `intConst`, but for an operand with a
+  size expression the node marks (`erasedVM`), which an `intConst` could
+  not carry: its value is then an `alignofType` node whose operand is the
+  operand's type with that alignment (`Quals.align`, as an aligned typedef
+  of the type would give it: `__alignof__ (*(char *)(long (*)[n])p)` is
+  an `alignofType` of `char` aligned to 8), and the operand is refused
+  when the alignment is less than its type's, is a function's or is that
+  of an incomplete type, a flexible array member's
+  (`unsupported.alignof-erased-vm`: `__alignof__ (_Generic ((int
+  (*)[n])0, default: s.m))` for a member `m` of a packed structure;
+  #447). Both nodes
   are integer constant expressions, folded wherever one is required (array
   sizes, `case` labels, static initialisers, which hold their values).
   `sizeof` of a variable length array type is `vlaSizeof operand size`
@@ -2857,18 +2895,31 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   C11 6.3.2.1p2–4, so a volatile object is read once, an atomic one
   loaded, and a bit-field's value promotes as the field's does). As in
   GCC 14, the value is that of the last item of the body that is not a
-  null statement, a pragma or a static assertion (`({ x;; })` is `x`'s;
+  null statement, a pragma, a static assertion or a declaration that
+  makes no statement (`({ x;; })` and `({ x; typedef int T; })` are
+  `x`'s; one that makes a statement declares an object without linkage,
+  automatic or static, a typedef name of a variably modified type, or,
+  without declarators, has specifiers that evaluate something,
+  `__typeof__ (int[n])` or `__typeof__ (a)` for a variable length array
+  `a`; a typedef name of another type, a tag, a function or an object
+  with linkage makes none; one without declarators with a `typeof` of
+  another variably modified expression, of which GCC makes a statement or
+  not by the expression's form, `__typeof__ (*p)` and `__typeof__ (&a)`,
+  is refused there, `unsupported.stmt-expr-trailing-typeof`; #447;
   a `void` one followed by such items is an expression statement, and
   the statement expression has no value, unless it may make a temporary,
   a structure or union that is not an lvalue),
   and a statement expression whose body is only that expression statement
-  (such items aside) is the lvalue GCC folds the expression to (the
+  (such items aside, and declarations that declare and evaluate nothing,
+  `({ x; int; })`) is the lvalue GCC folds the expression to (the
   expression itself if it is an lvalue, and through a cast to its own
   type, a `+` that does not promote, a comma expression whose left operand
   has no side effects, and so, in the scope of `#pragma STDC FENV_ACCESS
-  ON`, no floating-point operation, and a conditional expression with an
-  integer constant condition, through conversions to integer types, which
-  are applied: `({ (unsigned char)256 ? a : b; })` is `b`), when that lvalue is not of array or function type,
+  ON`, no floating-point operation, and a conditional expression whose
+  condition is an integer constant expression, with its conversions
+  applied: `({ (unsigned char)256 ? a : b; })` is `b`, `({ !0 ? a : b;
+  })`, `({ sizeof (int) ? a : b; })` and `({ (int)0.5 ? b : a; })` are
+  `a`, #447), when that lvalue is not of array or function type,
   not qualified or atomic (for a bit-field: the structure or union it is a
   member of; a complex object or part of one may be qualified; an `asm`
   output or memory operand may be qualified, not atomic), and the
@@ -2877,7 +2928,12 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   expression in it (`({ x; }) = 1`, `&({ x; })`, `({ s; }).a = 1`,
   `({ s.f; }) = 1`, `({ (int)x; }) = 1`): the elaborator gives the lvalue
   itself, with no `stmtExpr` node (an incomplete type is an error, as for
-  a value). `sizeof`, `typeof` and `__auto_type` of such a bit-field take
+  a value). A `sizeof` or `_Alignof` marked `erasedVM` in what is folded
+  away is kept: the lvalue is then `*(({ (void) m; }), &x)`, with a
+  statement expression for each such node `m` (`({ (sizeof (int
+  (*)[++n]), x); }) = 2` assigns `x` and does not increment `n`, as in
+  GCC; for a `register` object, which has no address, it is refused,
+  `unsupported.stmt-expr-lvalue-erased-vm`, #447). `sizeof`, `typeof` and `__auto_type` of such a bit-field take
   the field's value (*Bit-fields*), as of `(0, s.f)`, and `__alignof__` of
   such a statement expression is its type's alignment.
 - `labelAddr function label`: `&&label` (GNU; *Labels as values*).
@@ -5029,7 +5085,17 @@ too.
   local of that name and an integer `e`) is a `vlaBound`, a comma whose
   left operand is such an assignment, `(__vla_bound_N = e), rest`, is a
   `vlaBoundExpr`, and an array size that reads such a local is `variable`
-  of it, so the output elaborates to the same AST.
+  of it, so the output elaborates to the same AST (such a statement last in
+  a statement expression, before the null statement that keeps it `void`,
+  `({ f (); __vla_bound_0 = n++; ; })`, is a `vlaBound` too).
+- A `stmtExpr` whose body prints nothing before its value starts with
+  `typedef int __lcf_rvalue;`, which makes no code, so that the output does
+  not read back as an lvalue GCC folds it to (`({ p; struct Q; }).m`, whose
+  declaration prints nothing, is `({ typedef int __lcf_rvalue; p; }).m`);
+  one without a value ends with a null statement, and its last statement,
+  if it is an expression statement of a type other than `void`, is printed
+  in a block (`({ f (); static int s; })` is `({ { f(); } ; })`), so that
+  neither reads back as the value.
 - A definition's parameter with an `outerBound` is printed as the array
   declarator it was adjusted from, with the pointer's qualifiers and
   `static` in the brackets: `int a[const static 3]`; a variable bound as
@@ -6271,8 +6337,9 @@ constructors, with the same fields and meaning, and in addition:
   whose body allocates variable length arrays, which must be computed
   before they are freed: the rvalue `e` (converted as typing chose), the
   declaration of its temporary (`__stmt_expr_value`) and the statements
-  `after` it (the null statements, pragmas and static assertions after
-  the value's expression statement, and the declarations of objects
+  `after` it (the null statements, pragmas, static assertions and
+  declarations after the value's expression statement, and the
+  declarations of objects
   typing dropped, `Elab.closeScope`). Lowering follows the body with the
   temporary's declaration, its `init` from `e` and `after`, and makes the
   value the temporary's lvalue conversion, of the node's type and

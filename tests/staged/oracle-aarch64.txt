@@ -77,6 +77,8 @@
 # #439, #440, #425, #444: the 16 new tests recorded with the small-439 branch binary on 29f4961e (rebased onto 862efa5b)
 # #445: tests/json/temps.c's comment updated (--emit=c now names its types; only the source offsets change, the elaborator is unchanged), lean-cfront of the emitc-445 branch rebased on 47e24304
 # #445, #438: tests/emitc/progs/vm_param_chain.c and tests/elab/ok/emitc-unprototyped-refs.c added, recorded with the emitc-445 branch binary rebased on 47e24304 (which changes only --emit=c)
+# #447 (branch sizeof-447, binary of a18ed29c on d2e9be70): alignof_object.c's __alignof__ (*(char *)(long (*)[n])&vla32), whose value (8) is not its type's and whose operand drops a size expression, is a marked alignofType of char aligned to 8 instead of an unmarked intConst; sizeof_erased_vm.c gains six functions for #447's cases (declared-object and aligned alignment, a VM cast, a trailing declaration, and two statement expressions that fold to an lvalue past a marked sizeof/_Alignof, which the value now keeps); the new files are #447's tests
+# #447 (branch sizeof-447, binary of a18ed29c on d2e9be70): alignof_object.c's __alignof__ (*(char *)(long (*)[n])&vla32), whose value (8) is not its type's and whose operand drops a size expression, is a marked alignofType of char aligned to 8 instead of an unmarked intConst; sizeof_erased_vm.c gains six functions for #447's cases (declared-object and aligned alignment, a VM cast, a trailing declaration, and two statement expressions that fold to an lvalue past a marked sizeof/_Alignof, which the value now keeps); the new files are #447's tests
 tests/asm/aarch64-linux/basics.c cffddf2cc8f643fc5e22dbe4dcbd1b984e26dcec4a5aa3c585259a175c0f8ad5 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -135,7 +137,9 @@ tests/elab/fail/alignas-small.c 8a67ce0a360f023b69b23a1f73c45e17932a6cf3f59d224e
 tests/elab/fail/alignas-zero-register.c c0ac303738c7f2726ffe67c8958bdcb064ac2e082f8ad45a91d01a088a62fcb2
 tests/elab/fail/aligned-lower-vla.c e278bab59a167a7e274a004967f578520c90775747e4fc7a51615f42d80891f2
 tests/elab/fail/alignof-bitfield.c e487d2ce015456376d1b2e6eec42d40e0be91d3086ef97a06acb8095c1ffc3a2
+tests/elab/fail/alignof-erased-vm.c 7993801504778ea24d4354a17ff8508ecca0a5df5bc647e546e9bbdb6fb154c5
 tests/elab/fail/alignof-expr-arith.c 2ebb0b60ca3e9d6e0ef0da8173083acdcc865fc1ea519b0aea7b2f8c2a7f20a2
+tests/elab/fail/alignof-expr-assign.c fd56e2fc043bb0b9539f2ac30848557434863b64118f31836e3e4b9d768cd9b5
 tests/elab/fail/alignof-expr-call.c f0c1a6b5d9a0b3e64bd10cbe8b4f5700dbc278482702e0f1b01955893ada991d
 tests/elab/fail/alignof-expr-cancel.c 8f7db509dd406b88b5eb4ac2e8abf33882990dda61c2c2d45b7c9bc3a5c7edd6
 tests/elab/fail/alignof-expr-cast.c 23d9fe0fa3c826c3e49b324fb3c91c16b24485968bf8cd9709671efc4a283752
@@ -823,6 +827,7 @@ tests/elab/fail/stmt-expr-lvalue-comma-effect.c 7c5a02f87b2ebb69ca9ee7c6e3cd56bb
 tests/elab/fail/stmt-expr-lvalue-compound-literal-sizeof.c d6120d2def1beb4a430dd23f8698611b17b3c482903e6b10c16a9ee073cd2424
 tests/elab/fail/stmt-expr-lvalue-compound-literal.c afb90a0a416ddbe647cc8315d908cd192c40b287ede4dc5c89b3e11d7cdc0112
 tests/elab/fail/stmt-expr-lvalue-const.c aa4f179cafd8b52cf8c599df17acc3376ab26ebe3b5bd6660a87f106882dc441
+tests/elab/fail/stmt-expr-lvalue-erased-vm.c 61da3f3db041bbbcb1017a02600e6249ba7ebac2a800ea760cb3bb9646e54eac
 tests/elab/fail/stmt-expr-lvalue-incomplete.c 715125d9709ecc9d0427792741d7bdd0880b81120693249983406bcd2911e705
 tests/elab/fail/stmt-expr-lvalue-new-tag.c 6e3b779888bbcd76b9a77ffca14fd75b95e72b10a8ecb5fa8f5ba28cd5f66490
 tests/elab/fail/stmt-expr-lvalue-not-alone.c 73b2a721f6be606244aace520113a0df2eb728cbf6c3af5c1e7ca1fb3a74cb7e
@@ -830,6 +835,9 @@ tests/elab/fail/stmt-expr-lvalue-qualified-bitfield.c 2a5bea0d5738d93f32dd9ba202
 tests/elab/fail/stmt-expr-lvalue-qualified-struct.c 3c2c01c3dc67b3ff2274459a51b57fe6de25495802c5722e4478ff244bf000cc
 tests/elab/fail/stmt-expr-lvalue-register-address.c f2f18005944d0859cc841f76e0c1e9c9359211b6277a4fc24f2977c3a3d932aa
 tests/elab/fail/stmt-expr-lvalue-volatile.c 0ecb4d06f23df54f5d089be606e96ce4a43b5f8dba20c2b310d887a2f14ea846
+tests/elab/fail/stmt-expr-trailing-object.c e756ced40719c4d2d2d1874c2c3ac47127181305fed1177ff094b4abeeff9864
+tests/elab/fail/stmt-expr-trailing-tag-lvalue.c fa3ef441c684c6bc3ab755d7a0741cb97a4a28c3c66f48e21cba895f25fc2cb3
+tests/elab/fail/stmt-expr-trailing-typeof.c 0fbdc96d3ee0379803e6c77ffecfa71703d6b74cfdf9ca64e7b9c3947082459f
 tests/elab/fail/stmt-for-static.c b5e36c852457ef68d34d3fb29c2e2464fbe9a37155b38d65cf01fad267982b07
 tests/elab/fail/stmt-for-tag-only.c 2e4691a30f6d696362d1b907b931f3526e564c221c53ce2fe4ce4c7ccc8b3e9a
 tests/elab/fail/stmt-return-no-value.c 32e91a33d3cc9576b16b10d760eb1bf4b01ffda598302af0f6583e6c2a5b881b
@@ -935,6 +943,7 @@ tests/elab/fail/weak-static-function.c 039f7734f1dd7c9ea64ba4d5e77f6cd95feeb2fa2
 tests/elab/fail/weak-static.c e181cb35e3c0c4768616127571a0d03b0b02445ca60da4c5a437e2733ff9883f
 tests/elab/fail/zero-array-iso.c 456eb7e832cb9cb2ff8dff55a6079e553ac50b84130066f4a14fc5e50a99d92b
 tests/elab/ok/alias-static.c f972139a9dba56b2e71cea05e284b3f9579c9a6e1c4879e676cc93905dc79069
+tests/elab/ok/alignof-function-assign.c 119c80787b9019812c1faf2312646c206c1c960f8d9763eb1c0826f4b4ab1590
 tests/elab/ok/alignof-object.c 5f186955f9503713428029e904cacb405b590682d10459b4a24fcf20c422b0b0
 tests/elab/ok/alloca-conflicting.c 25ed49950d523249c611fb0cdca4a658d799853307f921f635fb4adec14c050f
 tests/elab/ok/alloca-ordinary.c cdc64b6f62e7360e0286b985f2de3eaf247e284fc9568f7781710a902cd8581e
@@ -1417,7 +1426,9 @@ tests/interp/progs/aligned_lower.c 7ac6b0700383b6da6f51ffbaa348efc83aae860946e2c
 tests/interp/progs/aligned_lower_access.c c409c7e1348b8ccab8e4f7df4c4b3fa49f39583804f8664568201be7601db73c host
 tests/interp/progs/aligned_lower_arrays.c e7f0e25fcddee9f14268328c8a69c7e65dae54944c9e24863d1265b58ec4d869 host
 tests/interp/progs/aligned_typedef_query.c c6f5fc35705af69f46adb289408f38a7d16ea6e02ec1fb899123ac018450608d host
-tests/interp/progs/alignof_object.c de675f3a010524e4abbbcbef24e820b9be41de2f02efa1132aea9901e248c17d host
+tests/interp/progs/alignof_comma.c b6c885370b10c14f9ac308fa081ff721a91cca295617a97c38acd3476732b501 host
+tests/interp/progs/alignof_function.c 55a22babd157ca6ae6787c0c9e8e33e710d96d3f05235ec72cd7b92206453d7f host
+tests/interp/progs/alignof_object.c 870aadf402f01343d0601461b940147de65f17bf3ea0ea03d5c8803b7a28faa9 host
 tests/interp/progs/alloca.c 706f971cb085d2d6047ed3f38cc8a3db602cac14ba9f455e8a3c88bb47673ef3 host
 tests/interp/progs/alloca_declared.c fd71b02969c66638e9967887918927a1bf48e3b2b7a47646beaa842728a93baa host
 tests/interp/progs/alloca_noproto.c 46b3f4170e82eac3fa3f6208724bf74da72b86c58049e5d1ebd4831f5a68a943 host
@@ -1606,7 +1617,9 @@ tests/interp/progs/stmt_expr_labelled_value.c c653ffcd5b6a81a83a7a796134f42ad3c5
 tests/interp/progs/stmt_expr_labelled_void_vla.c a7b784aa96e4d44e7c908e626d6b2b15258a046f419920fecdd84b620fed910b
 tests/interp/progs/stmt_expr_lvalue.c 4511cbf72d8381da51abfcadf40f2c0cc53abe87aca44ccc811c6c16019e2fce host
 tests/interp/progs/stmt_expr_lvalue_cond_conversion.c 0760ea4d13fe0080df7017aaa24e79ad4672736e527f2dacbafc8125c10e8841 host
+tests/interp/progs/stmt_expr_lvalue_fold_ice.c 13b423e249a9a6fe3974a06bc87c9cea5929af29300d46c79956bb46b502553c host
 tests/interp/progs/stmt_expr_lvalue_gcc_folds.c feda619cff963e86461a7f7f389432a71f4b5cb3cf6a78839e4f7b88a787020e host
+tests/interp/progs/stmt_expr_trailing_decl.c a37a1bb21c90d099c60b712e739152bfe5629ef0874e36693968a651a1d3549a host
 tests/interp/progs/stmt_expr_trailing_null.c 84b04097443ecaaa26513d278f3c44173807eff35aca3ee10789526c58015a1f host
 tests/interp/progs/stmt_expr_trailing_null_temporary.c 45631319f524be621db07a7c9bfc3167b83ded0a3cc5e299fea62a6fbf483229
 tests/interp/progs/stmt_expr_void_vla_forms.c 54302761a5416dc00fe9be0d2d0c0c1bbb7a6b6a5c8d86fc8241f955d42e802f
@@ -1617,6 +1630,7 @@ tests/interp/progs/struct_bytes.c d523070771521d71ed1766f2688bb798d9ac22a5f359c1
 tests/interp/progs/structs.c 8c72ba08bf9fc006196580e079e7e8a1e495117b6e3ec3104d98c034155a3351 host
 tests/interp/progs/subarrays.c a452c11f1da2af2f51da06cf5439f17472520366cf42a9da6661f12558c87d0c host
 tests/interp/progs/switch_odd.c e4134040656323a58e2fe73ff97c3641a7da7abcddff8fd573858e974f078beb host
+tests/interp/progs/typeof_vla_no_declarator.c 18d99fc6be4f947e98bec28d0d692d10d8fdce9866ed80260faaaa71a08512c3 host
 tests/interp/progs/types_compatible_arrays.c cf91c7fbe315e5dfdf5da0c1c480762fe5aeb6361aae98efec50318b168c7705 host
 tests/interp/progs/unions.c 5efe10d98f82f2d386a303a7964eb55adbdbcf58b14057a9eea61271bb07f050 host
 tests/interp/progs/unseq_bitfield_orders.c 61837af5c3ad13d47296b5a55c15e61549ff106364a4ff9fe091356739a5e6cf
@@ -1887,7 +1901,7 @@ tests/json/permissive/implicit_after_block.c 6d3aafb8595f73f08f88b55faa62ae03c6b
 tests/json/permissive/int_ptr_add.c 4231111fa238450f6c61c177a4cf56395c01131dddc0435a818524d4fe92124b
 tests/json/regvars.c eb3eceb029fdbdea5895a3ddb872ceff2a76eaf2cdd308cafcb9e6e98ec79b85
 tests/json/sample.c 1528674c3c07ed1e36cea4e8b384d4f4d46f06333c39011041d223666ec6ee0b
-tests/json/sizeof_erased_vm.c 4147945d5c75b86663e471a65ffcc5d090a29ce2d91f1dfc260aff3754413e95
+tests/json/sizeof_erased_vm.c a88c4cb782945023f6a667d491b832946f4b593221c8086574d58c0fe5d1d865
 tests/json/temps.c 65e8159bf56362693b1a445b145c8cc30c4300174141c27966024e9bd0000139
 tests/json/vla.c 7e0881da03978a8f9ab2e2ca0af5baca4b4c9611e0fa0acecaa5ead0676b9f37
 tests/layout/aggregates.c 1eb1d989421c5515a78da8655405401f31ff9364851ea0817279a5e8d027b536 host

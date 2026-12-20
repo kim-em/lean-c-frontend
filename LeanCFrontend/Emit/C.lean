@@ -2268,6 +2268,17 @@ partial def peNode (e : Expr) : M (String × Bool) := do
       if c.declAtInit.contains n || declared.contains n then continue
       if let some v := c.localVars[n]? then lines := lines.push ((← localDeclM v))
     let body := movePragmas c body
+    -- Without a value, a last expression statement of a type other than
+    -- `void` (`({ f (); static int s; })`, whose declaration prints
+    -- elsewhere) is printed in a block, `({ { f (); } ; })`: before the
+    -- trailing null statement alone, it would read back as the value.
+    let lastShown : Option Nat := if value.isSome then none else
+      (List.range body.size).reverse.find? fun i => !(body[i]! matches .vlaFree _)
+    let wrapLast : Bool := match lastShown with
+      | some i => match body[i]! with
+        | .expr e => !e.ty.ty.isVoid
+        | _ => false
+      | none => false
     let mut pending : Option Pragma := none
     for h : i in [0:body.size] do
       if let .pragma p := body[i] then
@@ -2275,12 +2286,20 @@ partial def peNode (e : Expr) : M (String × Bool) := do
           pending := some p
           continue
       let ls ← withReader (fun c => { c with oneLine := true }) (stmtLines "" body[i])
+      let ls := if wrapLast && lastShown == some i then #["{"] ++ ls ++ #["}"] else ls
       if let some p := pending then
         lines := lines.push (pragmaLine true (startsLoop ls) p)
         pending := none
       lines := lines ++ ls
     match value with
-    | some v => lines := lines.push ((← top v) ++ ";")
+    | some v =>
+      -- A statement expression of the AST is not an lvalue (lowering
+      -- gives an lvalue one as its value), but one that is only its value
+      -- may read back as the lvalue GCC folds it to (`({ p; struct Q; })`,
+      -- `({ struct Q; p; })`, whose declarations print nothing, #447): a
+      -- typedef declaration, which makes no code or type, keeps it a value.
+      if lines.isEmpty then lines := lines.push "typedef int __lcf_rvalue;"
+      lines := lines.push ((← top v) ++ ";")
     | none =>
       -- A trailing null statement keeps the value `void` (one before the
       -- `vlaFree` statements at the end, which print nothing, is the
