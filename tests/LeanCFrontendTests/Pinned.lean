@@ -211,7 +211,7 @@ def runs : List TestCase :=
      match elaborateBytes on.env on.source on.file with
      | .ok e' => return if e'.program == e.program then none else some "elaborateBytes differs"
      | .error _ => return some "elaborateBytes fails",
-   ioCheck "--empty-params-as-void in a pinned environment (#430): the definition's type, and the record's manifest" do
+   ioCheck "--empty-params-as-void in a pinned environment (#430, #460): the definition's C17 type, and the record's manifest" do
      let files := [("src/main.c", "void f();\nvoid f() {}\nvoid g(void) { f(); }\n")]
      -- (In gnu17: the manifests' gnu23 has `(void)` for `()` already.)
      let mOn ← tree files ((manifestText ",\"emptyParamsAsVoid\":true").replace "gnu23" "gnu17")
@@ -220,9 +220,10 @@ def runs : List TestCase :=
      let some off := (← run (← loadM mOff) "main.c").toOption | return some "no run"
      let .ok e := on.result | return some "not elaborated with the setting"
      let .ok e0 := off.result | return some "not elaborated without the setting"
+     -- The setting only refuses programs (#460): this one is as without it.
      let proto (p : Ast.Program) := p.functions.toList.map fun f => (f.name, f.type.prototyped)
-     if proto e.program != [("f", true), ("g", true)] then return some "with the setting"
      if proto e0.program != [("f", false), ("g", true)] then return some "without the setting"
+     if e.program != e0.program then return some "the setting changes the program"
      if on.record.manifest == off.record.manifest then return some "the records' manifests agree"
      if (on.record.firstDifference off.record).isNone then return some "the records agree"
      match elaborateBytes on.env on.source on.file with

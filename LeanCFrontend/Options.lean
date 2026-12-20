@@ -85,12 +85,14 @@ structure Options where
   if that definition had the attribute `common` (docs/INTERFACE.md,
   *Tentative definitions*). -/
   fcommon : Bool := false
-  /-- `--empty-params-as-void` (#430): a function *definition* with an
-  empty identifier list (`void f() { ... }`) has the prototyped type of
-  `void f(void)`, as in C23 (6.7.6.3p13), so that a call of it with
-  arguments is a constraint error. A declaration that is not a definition
-  keeps `()` without a prototype. No effect in the C23 dialects, where
-  `()` is `(void)` already (docs/INTERFACE.md, *Empty parameter lists*). -/
+  /-- `--empty-params-as-void` (#430, #460): it only refuses programs. A
+  call with arguments whose callee designates a function whose *definition*
+  has an empty identifier list (`void f() { ... }`, which C23 6.7.6.3p13
+  makes `(void)`) is `expr.call-args`, before or after the definition. The
+  definition keeps its C17 type, without a prototype, so a program without
+  such a call elaborates as without the option. No effect in the C23
+  dialects, where `()` is `(void)` already (docs/INTERFACE.md, *Empty
+  parameter lists*). -/
   emptyParamsAsVoid : Bool := false
 
 instance : Inhabited Options := ⟨{}⟩

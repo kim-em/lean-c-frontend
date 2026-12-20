@@ -706,17 +706,22 @@ def ast : List TestCase :=
           #[("a", false, false), ("m", false, true), ("c", true, false), ("r", false, false),
             ("s", false, false), ("t", false, false)] &&
         encodeDecode q == some q && (s.splitOn "\"nocommon\":true").length == 2),
-   -- `--empty-params-as-void` (#430): a definition's `()` is `(void)`.
-   check "with --empty-params-as-void, a definition's () is prototyped, a declaration's is not (#430)"
+   -- `--empty-params-as-void` (#430, #460): it only refuses. A definition's
+   -- `()` keeps its C17 type, without a prototype; a call with arguments of
+   -- a function so defined is `expr.call-args`, before or after the definition.
+   check "with --empty-params-as-void, a program without calls with arguments is as without it (#460)"
      (let elabE (on : Bool) (src : String) (d : Dialect := Dialect.default) : Program × Array Diagnostic :=
         let (tu, _) := Syntax.parseText d "t.c" src
         Elab.elaborate { emptyParamsAsVoid := on, dialect := d } {} tu
+      let same (src : String) (d : Dialect := Dialect.default) : Bool :=
+        let (q, ds) := elabE true src d
+        let (q0, ds0) := elabE false src d
+        q == q0 && JsonCodec.encodeString q == JsonCodec.encodeString q0 &&
+          (ds.map (·.id)) == (ds0.map (·.id)) && !ds.any (·.severity == .error)
       let proto (q : Program) (n : String) : Option Bool :=
         (q.functions.find? (·.name == n)).map (·.type.prototyped)
-      let errIds (r : Program × Array Diagnostic) : List String :=
-        (r.2.filter (·.severity == .error)).toList.map (·.id)
       -- Quake's two shapes (`R_CleanupSpan`, `R_SetupAndDrawSprite`): defined
-      -- with `()`, and called with no arguments, the callee's type prototyped.
+      -- with `()`, and called with no arguments.
       let quake := "typedef struct surf_s { struct surf_s *next; int spanstate; } surf_t;
         surf_t surfaces[4];
         void R_CleanupSpan () { surf_t *surf = surfaces[1].next;
@@ -725,52 +730,76 @@ def ast : List TestCase :=
         static int drawn;
         void R_SetupAndDrawSprite () { drawn++; }
         void R_DrawSprite (void) { R_SetupAndDrawSprite (); }"
-      let (q, ds) := elabE true quake
-      let (q0, ds0) := elabE false quake
-      let s := JsonCodec.encodeString q
-      -- A call with arguments is refused (6.5.2.2p2); without the option it is not.
-      let args := "void f() {}\nvoid g(void) { f(1); }"
-      -- A declaration that is not a definition stays `()`, and may be called
-      -- with arguments.
-      let (qd, dsd) := elabE true "void f();\nvoid g(void) { f(1, 2); }"
-      -- An earlier `()` declaration, a call through it, the definition, and a
-      -- later `()` declaration: the composite is prototyped (6.2.7p3).
-      let (qb, dsb) := elabE true "void f();\nvoid h(void) { f(3); }\nvoid f() {}\nvoid g(void) { f(); }\nvoid f();"
-      -- And a call with arguments after the later `()` declaration is refused.
-      let after := "void f();\nvoid f() {}\nvoid f();\nvoid g(void) { f(1); }"
-      -- An identifier list, and the `()` of a returned function type, are unchanged.
-      let (qr, dsr) := elabE true "int k() { return 1; }\nint (*g())() { return k; }\nint h(a) int a; { return a; }"
-      let retUnproto := match (qr.functions.find? (·.name == "g")).map (·.type.ret.ty) with
-        | some (.pointer (.mk (.function (.mk _ [] false false)) _ _)) => true
-        | _ => false
-      -- In C23 the option changes nothing.
+      -- The type-sensitive constructs: `void ()` is compatible with
+      -- `void (int)` (6.7.6.3p15), as in GCC (`-std=c17 -pedantic`: 1, 3, 3;
+      -- tests/cli/run.sh runs them).
+      let generic := "void f() {}\nint main(void) { return _Generic(&f, void (*)(int): 1, default: 0); }"
+      let btc := "void f() {}\nint main(void) { return __builtin_types_compatible_p(__typeof__(f), void (int)) + 2 * __builtin_types_compatible_p(__typeof__(&f), void (*)(int)); }"
+      let cond := "void f() {}\nvoid g(int x) { (void)x; }\nint c;\nint main(void) { return _Generic(c ? f : g, void (*)(int): 1, default: 0) + 2 * _Generic(c ? &f : (void (*)())0, void (*)(void): 1, default: 0); }"
+      -- `()` declarations around the definition, a call through a pointer
+      -- object with arguments, an identifier list, the `()` of a returned
+      -- function type, an aligned result type.
+      let around := "void f();\nvoid h(void) { f(); }\nvoid f() {}\nvoid g(void) { f(); }\nvoid f();\nvoid (*p)() = f;\nvoid u(void) { p(1); void (*q)() = &f; q(2, 3); (*q)(4); }"
+      let ret := "int k() { return 1; }\nint (*g())() { return k; }\nint h(a) int a; { return a; }\nint m(void) { return g()(1) + h(2); }"
+      -- (`__alignof__ (p(0))` is `unsupported.alignof-expr` either way.)
+      let aligned := "typedef long L __attribute__((aligned(16)));\nL f() { return 0; }\nlong g(long (*p)(int)) { return __alignof__(p(0)) + __alignof__(f()); }"
+      let (qa, dsa) := elabE true aligned
+      let (qa0, dsa0) := elabE false aligned
       let c23 : Dialect := ⟨.c23, true⟩
-      ds.isEmpty && ds0.isEmpty &&
-        proto q "R_CleanupSpan" == some true && proto q "R_SetupAndDrawSprite" == some true &&
-        proto q0 "R_CleanupSpan" == some false && proto q0 "R_SetupAndDrawSprite" == some false &&
-        (s.splitOn "\"prototyped\":false").length == 1 && encodeDecode q == some q &&
-        (Check.checkWellTyped Target.x86_64_linux q).toOption.isSome &&
-        errIds (elabE true args) == ["expr.call-args"] && errIds (elabE false args) == [] &&
-        dsd.isEmpty && proto qd "f" == some false &&
-        dsb.isEmpty && proto qb "f" == some true &&
-        (Check.checkWellTyped Target.x86_64_linux qb).toOption.isSome &&
-        errIds (elabE true after) == ["expr.call-args"] && errIds (elabE false after) == [] &&
-        dsr.isEmpty && proto qr "k" == some true && proto qr "g" == some true &&
-        proto qr "h" == some false && retUnproto &&
-        (elabE true quake c23).1 == (elabE false quake c23).1 &&
-        proto (elabE false quake c23).1 "R_CleanupSpan" == some true),
-   check "with --empty-params-as-void, a definition () after a prototype with parameters conflicts (#430)"
+      same quake && proto (elabE true quake).1 "R_CleanupSpan" == some false &&
+        same generic && same btc && same cond && same around && same ret &&
+        qa == qa0 && (dsa.map (·.id)) == (dsa0.map (·.id)) &&
+        proto (elabE true ret).1 "h" == some false &&
+        -- In C23, `()` is `(void)` with or without the option.
+        same quake c23 && proto (elabE true quake c23).1 "R_CleanupSpan" == some true),
+   check "with --empty-params-as-void, a call with arguments of a function defined with () is refused, wherever it is (#460)"
+     (let errIds (on : Bool) (src : String) (permissive := false) : List String :=
+        let (tu, _) := Syntax.parseText Dialect.default "t.c" src
+        ((Elab.elaborate { emptyParamsAsVoid := on, permissive } {} tu).2.filter (·.severity == .error)).toList.map (·.id)
+      let four := ["expr.call-args", "expr.call-args", "expr.call-args", "expr.call-args"]
+      let calls := "void h(void) { f(1); (f)(2); (&f)(3); (*f)(4); f(); }"
+      -- After the definition, and before it (through a declaration).
+      let after := "void f() {}\n" ++ calls
+      let before := "void f();\n" ++ calls ++ "\nvoid f() {}"
+      -- After a later `()` declaration; in its own body; in operands that are
+      -- not evaluated; and through an implicit declaration (with -fpermissive).
+      let later := "void f();\nvoid f() {}\nvoid f();\nvoid g(void) { f(1); }"
+      let own := "void f() { f(1); }"
+      let uneval := "int f();\nint x = sizeof f(1);\n__typeof__(f(2)) y;\nint f() { return 0; }\nint g(void) { return sizeof(f(4)) + _Generic(f(5), int: 0); }"
+      let implicit := "int g(void) { return f(1); }\nint f() { return 0; }"
+      -- The callee of `g()(1)` is not a designator; `g(1)` is.
+      let ret := "int k() { return 1; }\nint (*g())() { return k; }\nint m(void) { return g(1)() + g()(2); }"
+      -- A declaration that is not a definition, and an identifier list, are unchanged.
+      let decl := "void f();\nvoid g(void) { f(1, 2); }"
+      let knr := "int h(a) int a; { return a; }\nint g(void) { return h(1); }"
+      -- Codex review of #460: a qualified function type, whose designator's
+      -- address is converted to the unqualified pointer type (`unqualCallee`);
+      -- a prototype with parameters that GCC accepts after the definition
+      -- (`abs`, a library function's); and a `gnu_inline` definition with
+      -- `()` that a definition with an identifier list replaces (whose
+      -- calls reach the replacement, GCC: 17).
+      let qual := "typedef int F();\nconst F f;\nint f() { return 0; }\nint g(void) { return f(1) + (&f)(2) + (*f)(3); }"
+      let abs := "int abs() { return 0; }\nint abs(int);\nint g(void) { return abs(17); }"
+      let gnuInline := "extern inline __attribute__((gnu_inline)) int f() { return 0; }\nint g(void) { return f(17); }\nint f(x) int x; { return x; }\nint h(void) { return f(18); }"
+      let gnuInline2 := "extern inline __attribute__((gnu_inline)) int f(x) int x; { return x; }\nint g(void) { return f(17); }\nint f() { return 0; }"
+      errIds true after == four && errIds false after == [] &&
+        errIds true before == four && errIds false before == [] &&
+        errIds true later == ["expr.call-args"] && errIds false later == [] &&
+        errIds true own == ["expr.call-args"] && errIds false own == [] &&
+        errIds true uneval == ["expr.call-args", "expr.call-args", "expr.call-args", "expr.call-args"] &&
+        errIds false uneval == [] &&
+        errIds true implicit true == ["expr.call-args"] && errIds false implicit true == [] &&
+        errIds true ret == ["expr.call-args"] && errIds false ret == [] &&
+        errIds true decl == [] && errIds true knr == [] &&
+        errIds true qual == ["expr.call-args", "expr.call-args", "expr.call-args"] && errIds false qual == [] &&
+        errIds true abs == ["expr.call-args"] && errIds false abs == [] &&
+        errIds true gnuInline == [] && errIds false gnuInline == [] &&
+        errIds true gnuInline2 == ["expr.call-args"] && errIds false gnuInline2 == []),
+   check "with --empty-params-as-void, a definition () after a prototype with parameters conflicts, as without it (#430)"
      (let (tu, _) := Syntax.parseText Dialect.default "t.c" "void f(int);\nvoid f() {}"
       let (tu0, _) := Syntax.parseText Dialect.default "t.c" "void f(void);\nvoid f() {}"
       ((Elab.elaborate { emptyParamsAsVoid := true } {} tu).2.toList.map (·.id)).contains "decl.conflicting-types" &&
         (Elab.elaborate { emptyParamsAsVoid := true } {} tu0).2.isEmpty),
-   check "with --empty-params-as-void, an aligned result type is recorded with the prototype (#430 review)"
-     (let src (d : String) := "typedef long L __attribute__((aligned(16)));\n" ++ d ++
-        "\nlong g(long (*p)(int)) { return __alignof__(p(0)); }"
-      let errs (on : Bool) (d : String) :=
-        let (tu, _) := Syntax.parseText Dialect.default "t.c" (src d)
-        ((Elab.elaborate { emptyParamsAsVoid := on } {} tu).2.filter (·.severity == .error)).toList.map (·.id)
-      errs true "L f() { return 0; }" == [] && errs false "L f(void) { return 0; }" == []),
    errorIs "`nocommon` present but false"
      (setGlobalMember (elabC "int x __attribute__((nocommon));") "nocommon" (.bool false)) "json.decode" "only when true",
    errorIs "`nocommon` on a definition"

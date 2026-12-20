@@ -140,6 +140,13 @@ definitions: `inline` functions with external linkage are defined (6.7.4p7),
 `weak` symbols are public, and aliases name a symbol this translation unit
 defines. -/
 def finish : ElabM Unit := do
+  -- With `--empty-params-as-void` (#460), the calls with arguments of a
+  -- function whose (last) definition has an empty `()`, wherever they are
+  -- (`State.argCalls`, recorded by `callWith`).
+  let st0 ← get
+  for (n, pos, k) in st0.argCalls do
+    if st0.emptyParamDefs.contains n then
+      error pos "expr.call-args" (emptyParamsCallMessage n k)
   let st ← get
   let mut globals := st.globals
   for i in [0:globals.size] do

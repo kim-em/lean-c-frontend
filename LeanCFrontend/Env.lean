@@ -118,8 +118,9 @@ structure Env where
   /-- `-fcommon` (`Options.fcommon`): external tentative definitions are
   common symbols unless their last tentative definition has `nocommon`. -/
   fcommon : Bool := false
-  /-- `--empty-params-as-void` (`Options.emptyParamsAsVoid`): a function
-  definition with an empty identifier list is prototyped, as `(void)`. -/
+  /-- `--empty-params-as-void` (`Options.emptyParamsAsVoid`): a call with
+  arguments of a function whose definition has an empty identifier list is
+  refused; the definition's type is unchanged. -/
   emptyParamsAsVoid : Bool := false
   deriving Inhabited
 

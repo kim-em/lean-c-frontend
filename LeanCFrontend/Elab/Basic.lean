@@ -529,6 +529,20 @@ structure State where
   `__builtin_va_arg_pack_len`, with the first use: each must end up an
   inline definition only (`finish`). -/
   vaArgPackUses : Array (String × String × SrcPos) := #[]
+  /-- With `--empty-params-as-void` (`Options.emptyParamsAsVoid`, #460),
+  the functions (by name: every function has linkage, so a name with
+  linkage is one function in the translation unit) whose last definition
+  so far has an empty `()` (a `gnu_inline` definition may be replaced). Their type is C17's, without a prototype; a call
+  with arguments of one of them is refused (`expr.call-args`). -/
+  emptyParamDefs : Std.HashSet String := {}
+  /-- With `--empty-params-as-void`, the calls with arguments whose callee
+  designates a function (but those the prototype `(void)` refuses
+  already): its name, the call's position and its number of arguments.
+  `finish` refuses those of a function whose last definition has an
+  empty `()`.
+  Like the diagnostics, they are kept when the code that made them is
+  rolled back (`State.withDiagnosticsOf`, `State.withErrorsOf`). -/
+  argCalls : Array (String × SrcPos × Nat) := #[]
   /-- The function types declared with a result of an aligned type (`L f
   (void)` for `typedef long L __attribute__((aligned(16)))`), with that
   alignment, which the function type does not keep (its result type is
@@ -894,6 +908,8 @@ the digests of the files hashed for the declarations' provenance
 def State.withDiagnosticsOf (s0 s1 : State) : State :=
   let s := { s0 with diags := s1.diags, errors := s1.errors, profileReported := s1.profileReported,
                      extUses := s0.usesSince s1,
+                     -- And the calls that may be refused at the end (`argCalls`).
+                     argCalls := s1.argCalls, emptyParamDefs := s1.emptyParamDefs,
                      -- And the addresses taken (`State.addrTaken`).
                      addrTaken := s0.survivingAddrs s1, protoParams := s1.protoParams,
                      declScopes := { s0.declScopes with digests := s1.declScopes.digests } }
@@ -929,6 +945,7 @@ def State.withErrorsOf (s0 s1 : State) : State :=
   { s0 with diags := s0.diags ++ added, errors := s0.errors + added.size,
             profileReported := s1.profileReported, addrTaken := s0.survivingAddrs s1,
             protoParams := s1.protoParams, vmSizeExprs := s1.vmSizeExprs, extUses := s0.usesSince s1,
+            argCalls := s1.argCalls, emptyParamDefs := s1.emptyParamDefs,
             declScopes := { s0.declScopes with digests := s1.declScopes.digests } }
 
 /-- Run `x`; if it fails, run `recover`. Diagnostics are kept. -/
