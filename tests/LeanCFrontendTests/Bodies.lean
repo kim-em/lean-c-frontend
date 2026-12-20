@@ -1857,6 +1857,58 @@ def vaListCompositeTests : List TestCase :=
    checkEq "aarch64-linux: va_list member alignments"
      ((Elab.vaListComposite .aarch64_linux).1.members.map (·.align)) #[8, 8, 8, 4, 4]]
 
+/-- Pointers to character types of different signedness converted as if by
+assignment (#418): accepted with `conv.char-pointer-sign`, and converted by
+the node the cast to the target type gives. The two sources differ only in
+the casts, written in the second where the first has spaces, so the
+positions agree and the programs are equal. -/
+def charSignTests : List TestCase :=
+  let ok (q : Program) : Bool := (Check.checkWellTyped Target.x86_64_linux q).isOk
+  let src (cast : String → String) : String :=
+    "typedef unsigned char byte; struct S { int n; byte *p; signed char *q[1]; };\n" ++
+    s!"char buf[4]; static unsigned char *gp = {cast "unsigned char *"}buf;\n" ++
+    s!"static struct S gs = \{ 1, {cast "byte *"}&buf[1], \{ {cast "signed char *"}buf } };\n" ++
+    "int sprintf(char *, const char *, ...);\n" ++
+    s!"byte *f(char *c, byte *b, struct S *s, unsigned char *u) \{ b = {cast "byte *"}c; " ++
+    s!"sprintf({cast "char *"}u, \"%d\", 1); " ++
+    s!"struct S t = \{ 1, {cast "byte *"}c, \{ {cast "signed char *"}c } }; *s = t; " ++
+    s!"static signed char *w = {cast "signed char *"}buf; (void)w; (void)gp; (void)gs; " ++
+    s!"return {cast "byte *"}c; }"
+  let (pi, dsi) := elabC (src fun t => String.mk (List.replicate (t.length + 2) ' '))
+  let (pc, dsc) := elabC (src fun t => "(" ++ t ++ ")")
+  let casts (q : Program) := count (nodesOf q "f") fun e => e.node matches .conv .pointerToPointer _ true _
+  let out := Emit.emitC Target.x86_64_linux Dialect.default pi
+  let (p2, ds2) := elabC out
+  let (pv, dsv) := elabC
+    "int printf(const char *, ...); int g(); void f(unsigned char *u) { printf(\"%s\", u); g(u); }"
+  [checkEq "no errors" (errorIds dsi) [],
+   checkEq "one warning for each conversion" (warningIds dsi) (List.replicate 9 "conv.char-pointer-sign"),
+   checkEq "none with the casts" (warningIds dsc ++ errorIds dsc) [],
+   check "the checker accepts it" (ok pi),
+   checkEq "each conversion in the body is a pointerToPointer with fromCast" (casts pi) 5,
+   check "the function is the one with the casts" (pi.functions == pc.functions),
+   check "the static initialisers are those with the casts (address constants)"
+     (pi.globals == pc.globals),
+   check "the program is the one with the casts" (pi == pc),
+   checkEq "--emit=c: elaborates without diagnostics" (warningIds ds2 ++ errorIds ds2) [],
+   check "--emit=c: a fixed point" (Emit.emitC Target.x86_64_linux Dialect.default p2 == out),
+   checkEq "variadic and unprototyped arguments: no diagnostic" (warningIds dsv ++ errorIds dsv) [],
+   checkEq "variadic and unprototyped arguments: no conversion but the format string's"
+     (count (nodesOf pv "f") fun e => e.node matches .conv .pointerToPointer ..) 1,
+   checkEq "variadic and unprototyped arguments: no cast"
+     (count (nodesOf pv "f") fun e => e.node matches .conv .pointerToPointer _ true _) 0,
+   checkEq "_Generic matches by compatibility (C17)"
+     (errorIds (elabC "int f(char *c) { return _Generic(c, unsigned char *: 1, signed char *: 2); }").2)
+     ["expr.generic-no-match"],
+   check "redeclarations keep the C17 compatibility (composite types)"
+     ((errorIds (elabC "void h(char *); void h(unsigned char *);").2 != []) &&
+      (errorIds (elabC "extern char *x; extern signed char *x;").2 != [])),
+   checkEq "a compound assignment is not an assignment conversion"
+     (errorIds (elabC "void f(char *c, unsigned char *u) { u += c - u; }").2) ["expr.pointer-diff"],
+   checkEq "the value argument of an atomic builtin keeps the C17 rule"
+     (errorIds (elabC "void f(char *c) { _Atomic(unsigned char *) a; __c11_atomic_store(&a, c, 5); }").2)
+     ["conv.incompatible-pointer"]]
+
 def suites : List (String × List TestCase) :=
   [("initialiser-list order", initOrderTests), ("trap order", trapOrderTests),
    ("labels as values", labelTests),
@@ -1877,6 +1929,6 @@ def suites : List (String × List TestCase) :=
    ("source facts", sourceFactTests), ("declaration points", declPointTests),
    ("declaration listing", declListingTests), ("variably modified fixes", vlaFixTests),
    ("outermost parameter bounds", outerBoundTests), ("generated type names", typeNameTests),
-   ("null pointer constants", nullPointerTests)]
+   ("null pointer constants", nullPointerTests), ("character pointer signedness", charSignTests)]
 
 end LeanCFrontendTests.BodyTests

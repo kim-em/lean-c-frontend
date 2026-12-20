@@ -151,6 +151,59 @@ want = [["s1", "s0"], ["s4", "s0", "s2", "z3", "s1"], ["s1", "s0"], ["s2", "s0",
 sys.exit(0 if got == want else print(got) or 1)' "$WORK/json-init_order-gnu17.json"; then ok
 else bad "tests/json/init_order.c: the steps are not in initialiser-list order"; fi
 
+# A conversion between pointers to character types of different signedness
+# as if by assignment (tests/json/char_pointer_sign.c, #418) is the node a
+# cast gives: in the AST and the typed source tree, each function NAME_i
+# is NAME_c (the same conversions written as casts) but for positions,
+# initialiser keys and the names of generated symbols, and has such a
+# `pointerToPointer` with `fromCast` (typedef_i: with the typedef names a
+# cast would have); so are the block-scope statics `t`
+# and `w` of init_i and init_c, whose initialisers are address constants.
+if python3 -I -c '
+import json, sys
+def norm(d):
+    sym = {g["symbol"]: "global " + g["name"] for g in d["globals"]}
+    sym.update({s["symbol"]: "string " + json.dumps(s["units"]) for s in d.get("strings", [])})
+    keys = {}
+    def go(x):
+        if isinstance(x, dict):
+            out = {}
+            for k, v in x.items():
+                if k in ("loc", "span", "start"): continue
+                if k == "key": v = keys.setdefault(v, len(keys))
+                elif k == "symbol" and isinstance(v, str): v = sym.get(v, v)
+                out[k] = go(v)
+            return out
+        if isinstance(x, list): return [go(v) for v in x]
+        return x
+    return go
+def casts(x):
+    if isinstance(x, dict):
+        return (x.get("kind") == "conv" and x.get("convKind") == "pointerToPointer"
+                and x.get("fromCast", False)) + sum(casts(v) for v in x.values())
+    if isinstance(x, list): return sum(casts(v) for v in x)
+    return 0
+bad = []; seen = 0
+for path in sys.argv[1:]:
+    d = json.load(open(path))
+    fns = {f["name"]: f for f in d["functions"]}
+    for n in sorted(fns):
+        if not n.endswith("_i"): continue
+        a = norm(d)(fns[n]["body"]); b = norm(d)(fns[n[:-2] + "_c"]["body"])
+        seen += 1
+        if a != b or casts(fns[n]["body"]) == 0: bad.append((path, n))
+    # The block-scope statics of init_i and init_c, in that order.
+    for name in ("t", "w"):
+        # In the typed source tree, the initialisers are `globalInits`.
+        inits = d.get("globalInits") or [g["init"] for g in d["globals"]]
+        gs = [i for g, i in zip(d["globals"], inits) if g["name"] == name]
+        seen += 1
+        if len(gs) != 2 or norm(d)(gs[0]) != norm(d)(gs[1]) or casts(gs[0]) == 0:
+            bad.append((path, name))
+if bad or seen != 14: print(seen, bad); sys.exit(1)
+' "$WORK/json-char_pointer_sign-gnu17.json" "$WORK/json-char_pointer_sign-gnu17.typed.json"; then ok
+else bad "tests/json/char_pointer_sign.c: an implicit conversion differs from the cast"; fi
+
 # The marker of a size expression a `sizeof` or `_Alignof` drops
 # (tests/json/sizeof_erased_vm.c, #386): in the AST, each function NAME_mN
 # has exactly N `sizeofType`/`alignofType` nodes, all marked, NAME_u at

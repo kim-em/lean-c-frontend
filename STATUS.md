@@ -944,6 +944,33 @@ requirement `hardwarefloat`).
   `tests/LeanCFrontendTests/KernelHeader.lean`; `tests/embed/run.sh`,
   section 12.
 
+- **Pointers to character types of different signedness, accepted with a
+  warning (#418; the AST is unchanged; docs/AST.md, *Conversions*;
+  docs/DIALECTS.md).** For lvcc's WinQuake (`char *` assigned to a `byte
+  *`, an `unsigned char *` as `sprintf`'s first argument), a conversion as
+  if by assignment between pointers to two distinct types among `char`,
+  `signed char` and `unsigned char`, with the same `const` and `volatile`
+  qualifiers and neither `_Atomic`, which C17 6.5.16.1p1 forbids and
+  which was `conv.incompatible-pointer`, is accepted in every dialect
+  with the new warning `conv.char-pointer-sign` (GCC's -Wpointer-sign), in
+  simple assignment, fixed parameters of prototyped calls, `return` and
+  scalar initialisers (aggregate subobjects and static objects included;
+  static initialisers are still checked as constant expressions). The
+  conversion is the node the cast to the target type gives, `conv
+  pointerToPointer e` with `fromCast`, so the program is the one with the
+  cast written (typedef names included: `BP x = c;` for a pointer typedef
+  `BP` is `BP x = (BP)c;`), and `--emit=c` prints the cast; so `fromCast`
+  marks the conversion as a cast's, not as written in the source.
+  `-fpermissive` is unchanged for the conversions that stay errors.
+  `WellTyped` and the proofs are unchanged. GCC 14 also warns, where the frontend still
+  refuses, about a change of qualifiers (`char *` to `const unsigned char
+  *`, so `strlen(ubuf)`), other integer pointees (`int *` and `unsigned
+  *`) and comparisons of such pointers; `?:` of them, pointers to
+  pointers, arrays and functions, `_Generic` and composite types keep the
+  C17 rules, as in GCC. A consumer that refuses warnings sees a new
+  identifier; one that refuses `conv.incompatible-pointer` no longer sees
+  it for these programs.
+
 - **Declarations and attributes as GCC 14 treats them (#389; in place in
   AST version 1, from the commit that makes it; docs/AST.md, *Builtins*,
   *Functions*, *Attributes*).** A library function a builtin call declared
