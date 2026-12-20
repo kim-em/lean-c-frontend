@@ -184,7 +184,7 @@ def stmtExprTrailTests : List TestCase :=
   [checkEq "trailing items of a statement expression with a VLA: no errors" (errorIds d) [],
    check "a trailing pragma after the final void call" (has "g(a); _Pragma(\"lean_cfront inert GCC diagnostic push\")"),
    check "a trailing pragma after the store to the value temporary"
-     (has "+ 1); _Pragma(\"lean_cfront inert GCC diagnostic pop\") __stmt_expr_value_")]
+     (has "+ 1); _Pragma(\"lean_cfront inert GCC diagnostic pop\") ; __stmt_expr_value_")]
 
 /-- A call's argument for a parameter of an enumerated type that a later
 argument completes is converted after it, as in GCC (#176). -/
