@@ -2005,11 +2005,36 @@ def _root_.LeanCFrontend.Ast.GlobalVar.toSym (g : GlobalVar) : GlobalSym :=
 def _root_.LeanCFrontend.Ast.FunctionDecl.toSym (f : FunctionDecl) : FunctionSym :=
   ⟨f.name, f.symbol, f.type⟩
 
-/-- What a symbol names. -/
+/-- What the checker reads of a string literal (`StringData.toSym`): its
+element type and the number of its code units, not the units. -/
+structure StringSym where
+  symbol : String
+  elem : IntKind
+  size : Nat
+  deriving DecidableEq
+
+def _root_.LeanCFrontend.Ast.StringData.toSym (s : StringData) : StringSym :=
+  ⟨s.symbol, s.elem, s.units.size⟩
+
+/-- `StringTypeOK` of a string literal's summary (`StringSym.typeOK_toSym`). -/
+def StringSym.TypeOK (sd : StringSym) (T : QualType) : Prop :=
+  T.erase = (QualType.mk (.array (.mk (.int sd.elem) {} none) (.fixed sd.size)) {} none).erase ∨
+  T.erase = (QualType.mk (.array (.mk (.int sd.elem) { const := true } none) (.fixed sd.size)) {} none).erase
+
+theorem StringSym.typeOK_toSym {sd : StringData} {T : QualType} :
+    StringSym.TypeOK sd.toSym T ↔ StringTypeOK sd T := Iff.rfl
+
+instance {sd : StringSym} {T : QualType} : Decidable (StringSym.TypeOK sd T) := by
+  unfold StringSym.TypeOK; infer_instance
+
+/-- What a symbol names: a summary of its declaration (`GlobalSym`,
+`FunctionSym`, `StringSym`), so that a header program's symbol table can
+be frozen with it without copying function bodies or string contents
+(`HeaderSummary.syms`, issue #421). -/
 inductive Sym where
   | global (g : GlobalSym)
   | function (f : FunctionSym)
-  | string (s : StringData)
+  | string (s : StringSym)
   deriving DecidableEq
 
 /-- The checker's environment: the specification's `Env`, plus indexes. -/
@@ -2069,7 +2094,7 @@ def insertSyms (m : KMap Sym) (globals : List GlobalVar) (functions : List Funct
     (strings : List StringData) : KMap Sym :=
   let m := globals.foldl (fun m g => m.insert g.symbol (.global g.toSym)) m
   let m := functions.foldl (fun m f => m.insert f.symbol (.function f.toSym)) m
-  strings.foldl (fun m s => m.insert s.symbol (.string s)) m
+  strings.foldl (fun m s => m.insert s.symbol (.string s.toSym)) m
 
 /-- The other names of `globals` and `functions`, inserted into `m`. -/
 def insertShared (m : KMap Sym) (globals : List GlobalVar) (functions : List FunctionDecl) : KMap Sym :=
@@ -2222,7 +2247,7 @@ def checkExpr (C : Ctx) : Expr → Check
     common C T cat loc
     match C.syms[s]? with
     | some (.string sd) =>
-      req (decide (cat = .lvalue ∧ sd.symbol = s ∧ StringTypeOK sd T)) loc
+      req (decide (cat = .lvalue ∧ sd.symbol = s ∧ sd.TypeOK T)) loc
         (C.fnMsg s!"string literal '{s}' does not have its array type (6.4.5)")
     | _ => failAt loc (C.fnMsg s!"unknown string literal '{s}'")
   | .mk (.conv k x fc _) T cat loc => do
@@ -2782,7 +2807,7 @@ local macro "checkKRec%" r:ident : term => `(@$r
         common C T cat loc
         match C.syms[s]? with
         | some (.string sd) =>
-          req (decide (cat = .lvalue ∧ sd.symbol = s ∧ StringTypeOK sd T)) loc
+          req (decide (cat = .lvalue ∧ sd.symbol = s ∧ sd.TypeOK T)) loc
             (C.fnMsg s!"string literal '{s}' does not have its array type (6.4.5)")
         | _ => failAt loc (C.fnMsg s!"unknown string literal '{s}'")
       )

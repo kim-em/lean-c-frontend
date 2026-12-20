@@ -52,6 +52,7 @@ instance {β : Type} [Freeze β] : Freeze (HTree β) where
 
 derive_freeze Check.GlobalSym
 derive_freeze Check.FunctionSym
+derive_freeze Check.StringSym
 derive_freeze Check.Sym
 derive_freeze Check.HeaderSummary
 

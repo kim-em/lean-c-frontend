@@ -1221,9 +1221,9 @@ with the rows after them, one run after the other:
 | the unit, `fnv1a.c` (`wellTyped_extend`, its chunk included), before #424 | 0.09 s, 0.84 GB | 0.08 s, 0.84 GB |
 | the unit, `fnv1a.c` | 0.07 s, 0.84 GB | 0.08 s, 0.84 GB |
 | the unit, `xor64.c`, before #424 | 0.99 s, 0.98 GB | 1.42 s, 1.08 GB |
-| the unit, `xor64.c` | 0.14 s, 0.87 GB | 0.20 s, 0.89 GB |
+| the unit, `xor64.c` | 0.16 s, 0.87 GB | 0.20 s, 0.89 GB |
 | once: `checkHeader`, before #424 | 6.1 s, 1.8 GB | 12.0 s, 2.7 GB |
-| once: `checkHeader` | 7.4 s, 2.0 GB | 12.7 s, 2.9 GB |
+| once: `checkHeader` | 7.0 s, 2.0 GB | 12.7 s, 2.9 GB |
 | once: `H`'s `checkProgramFacts`, before #424 | 2.6 s | 4.3 s |
 | once: `H`'s `checkProgramFacts` | 2.1 s | 2.9 s |
 

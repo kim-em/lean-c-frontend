@@ -382,4 +382,9 @@ def suites : List (String × List TestCase) := [("kernel reduction (#253)", [lit
 leave free memory that the set could reuse. -/
 def memorySuites : List (String × List TestCase) := [("compiled name tables (#253)", [ksetMemory])]
 
+/-- The kernel maps' hash of the empty name (a symbol of `__asm__("")`)
+reads no byte, in the kernel and in the compiled code (#424). -/
+example : LeanCFrontend.strHashK "" = 0 := by decide +kernel
+#guard LeanCFrontend.strHashK "" = 0 && LeanCFrontend.strHashK "a" != 0
+
 end LeanCFrontendTests.KernelTests

@@ -135,11 +135,13 @@ array literal of a string literal, `Nat.add`, `Nat.mul`, `Nat.mod`), where
 a hash of every byte costs a step per byte (issue #424: a symbol table of
 1800 names cost the kernel 0.6 s, mostly in hashing). Two names with the
 same hash share a bucket, which `strEqK` tells apart: the maps are right
-whatever the hash. -/
+whatever the hash. The empty name hashes to 0, without reading a byte
+(the indices are within a name of one byte or more). -/
 def strHashK (s : String) : Nat :=
   let a := s.toByteArray
   let n := a.size
   let m (h x : Nat) : Nat := Nat.add (Nat.mul h 257) x
+  cond (Nat.beq n 0) 0 <|
   Nat.mod (m (m (m (m (m (m (m n (a.getAsNat! (Nat.sub n 1))) (a.getAsNat! (Nat.sub n 2)))
     (a.getAsNat! (Nat.sub n 3))) (a.getAsNat! (Nat.sub n 4))) (a.getAsNat! (Nat.div n 3)))
     (a.getAsNat! (Nat.div n 2))) (a.getAsNat! (Nat.div (Nat.mul n 2) 3))) hashPrime

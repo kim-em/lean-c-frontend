@@ -191,14 +191,29 @@ theorem linkageBeq_sound : ∀ {a b : Linkage}, linkageBeq a b = true → a = b 
 
 /-- The equality of two entries of a symbol table, which the kernel decides
 quickly (the names by `strEqK`, the types by `QualType.beqK` and
-`FunType.beqK`), for `checkHeader`. -/
+`FunType.beqK`), for `checkHeader`; the compiled code compares the types
+as graphs (`Sym.beqKFast`). -/
 def Sym.beqK : Sym → Sym → Bool
   | .global g, .global g' => strEqK g.name g'.name && strEqK g.symbol g'.symbol &&
       QualType.beqK g.type g'.type && linkageBeq g.linkage g'.linkage
   | .function f, .function f' => strEqK f.name f'.name && strEqK f.symbol f'.symbol &&
       FunType.beqK f.type f'.type
-  | .string s, .string s' => decide (s = s')
+  | .string s, .string s' => strEqK s.symbol s'.symbol && decide (s.elem = s'.elem) && Nat.beq s.size s'.size
   | _, _ => false
+
+/-- `Sym.beqK` for the compiled code: the types by `qtSame` and `ftSame`,
+which visit a type shared within a declaration's type once. -/
+def Sym.beqKFast : Sym → Sym → Bool
+  | .global g, .global g' => strEqK g.name g'.name && strEqK g.symbol g'.symbol &&
+      qtSame g.type g'.type && linkageBeq g.linkage g'.linkage
+  | .function f, .function f' => strEqK f.name f'.name && strEqK f.symbol f'.symbol &&
+      ftSame f.type f'.type
+  | .string s, .string s' => strEqK s.symbol s'.symbol && decide (s.elem = s'.elem) && Nat.beq s.size s'.size
+  | _, _ => false
+
+@[csimp] theorem Sym.beqK_eq_fast : @Sym.beqK = @Sym.beqKFast := by
+  funext a b
+  cases a <;> cases b <;> simp only [Sym.beqK, Sym.beqKFast, QualType.beqK_eq, FunType.beqK_eq, qtSame, ftSame]
 
 theorem Sym.beqK_sound : ∀ (a b : Sym), a.beqK b = true → a = b
   | .global ⟨n, s, t, l⟩, .global ⟨n', s', t', l'⟩, h => by
@@ -209,7 +224,10 @@ theorem Sym.beqK_sound : ∀ (a b : Sym), a.beqK b = true → a = b
     simp only [Sym.beqK, Bool.and_eq_true, FunType.beqK_eq] at h
     obtain ⟨⟨h1, h2⟩, h3⟩ := h
     rw [(strEqK_iff _ _).1 h1, (strEqK_iff _ _).1 h2, (FunType.beqS_iff _ _).1 h3]
-  | .string s, .string s', h => by simpa [Sym.beqK] using h
+  | .string ⟨n, e, z⟩, .string ⟨n', e', z'⟩, h => by
+    simp only [Sym.beqK, Bool.and_eq_true, decide_eq_true_eq] at h
+    obtain ⟨⟨h1, rfl⟩, h3⟩ := h
+    rw [(strEqK_iff _ _).1 h1, Nat.eq_of_beq_eq_true h3]
   | .global _, .function _, h | .global _, .string _, h | .function _, .global _, h
   | .function _, .string _, h | .string _, .global _, h | .string _, .function _, h => by
     simp [Sym.beqK] at h
@@ -218,7 +236,7 @@ theorem Sym.beqK_sound : ∀ (a b : Sym), a.beqK b = true → a = b
 def symTree (p : Program) : HTree Sym :=
   let t := p.globals.toList.foldl (fun t g => t.ins g.symbol (.global g.toSym)) .nil
   let t := p.functions.toList.foldl (fun t f => t.ins f.symbol (.function f.toSym)) t
-  p.strings.toList.foldl (fun t s => t.ins s.symbol (.string s)) t
+  p.strings.toList.foldl (fun t s => t.ins s.symbol (.string s.toSym)) t
 
 /-- `buildShared p`, as a search tree (`ofTree_sharedTree`). -/
 def sharedTree (p : Program) : HTree Sym :=
@@ -415,9 +433,12 @@ symbols and other names inserted, rather than built again from `H`'s
 declarations (issue #421). -/
 def tailCtx (t : Target) (S : HeaderSummary) (H : Program) (T : Tail) : Ctx :=
   let p := H.extend T
-  { programCtx t p (globalTypes t p) (nonVMTypes p) with
-    syms := insertSyms (KMap.ofTree S.syms) T.globals.toList T.functions.toList T.strings.toList
-    shared := insertShared (KMap.ofTree S.shared) T.sharedGlobals.toList T.sharedFunctions.toList }
+  -- (Field by field, not `{ programCtx .. with }`, so that the compiled
+  -- code does not build `programCtx`'s tables only to drop them.)
+  { env := Env.global t p,
+    syms := insertSyms (KMap.ofTree S.syms) T.globals.toList T.functions.toList T.strings.toList,
+    shared := insertShared (KMap.ofTree S.shared) T.sharedGlobals.toList T.sharedFunctions.toList,
+    consts := constTable p, gtys := globalTypes t p, gvms := nonVMTypes p }
 
 theorem tailCtx_valid {t : Target} {S : HeaderSummary} {H : Program} {T : Tail}
     (hS : S = HeaderSummary.of H) : (tailCtx t S H T).Valid := by

@@ -101,11 +101,12 @@ theorem foldInsert_get {β α : Type} (key : α → String) (val : α → β) :
 
 /-- `x` is what the symbol index records of the symbol `s` of one of
 `gs`, `fs` and `ss`: the summary of an object or function of that symbol
-(`GlobalVar.toSym`, `FunctionDecl.toSym`), or a string literal. -/
+(`GlobalVar.toSym`, `FunctionDecl.toSym`), or of a string literal
+(`StringData.toSym`). -/
 def SymIn (gs : List GlobalVar) (fs : List FunctionDecl) (ss : List StringData) (s : String) : Sym → Prop
   | .global σ => ∃ g ∈ gs, g.toSym = σ ∧ g.symbol = s
   | .function σ => ∃ f ∈ fs, f.toSym = σ ∧ f.symbol = s
-  | .string sd => sd ∈ ss ∧ sd.symbol = s
+  | .string σ => ∃ sd ∈ ss, sd.toSym = σ ∧ sd.symbol = s
 
 /-- What the symbol index records. -/
 def SymOK (p : Program) (s : String) : Sym → Prop :=
@@ -115,20 +116,21 @@ theorem SymIn.append {gs gs' : List GlobalVar} {fs fs' : List FunctionDecl} {ss 
     {s : String} : {x : Sym} → SymIn gs fs ss s x → SymIn (gs ++ gs') (fs ++ fs') (ss ++ ss') s x
   | .global _, ⟨g, hm, h⟩ => ⟨g, List.mem_append_left _ hm, h⟩
   | .function _, ⟨f, hm, h⟩ => ⟨f, List.mem_append_left _ hm, h⟩
-  | .string _, ⟨hm, h⟩ => ⟨List.mem_append_left _ hm, h⟩
+  | .string _, ⟨sd, hm, h⟩ => ⟨sd, List.mem_append_left _ hm, h⟩
 
 theorem SymIn.append_left {gs gs' : List GlobalVar} {fs fs' : List FunctionDecl} {ss ss' : List StringData}
     {s : String} : {x : Sym} → SymIn gs' fs' ss' s x → SymIn (gs ++ gs') (fs ++ fs') (ss ++ ss') s x
   | .global _, ⟨g, hm, h⟩ => ⟨g, List.mem_append_right _ hm, h⟩
   | .function _, ⟨f, hm, h⟩ => ⟨f, List.mem_append_right _ hm, h⟩
-  | .string _, ⟨hm, h⟩ => ⟨List.mem_append_right _ hm, h⟩
+  | .string _, ⟨sd, hm, h⟩ => ⟨sd, List.mem_append_right _ hm, h⟩
 
 theorem insertSyms_ok (m : KMap Sym) (gs : List GlobalVar) (fs : List FunctionDecl) (ss : List StringData)
     (s : String) (x : Sym) (h : (insertSyms m gs fs ss)[s]? = some x) :
     SymIn gs fs ss s x ∨ m[s]? = some x := by
   unfold insertSyms at h
-  rcases foldInsert_get (·.symbol) Sym.string _ _ s x h with ⟨sd, hm, h1, rfl⟩ | h
-  · exact .inl ⟨hm, h1⟩
+  rcases foldInsert_get (fun sd : StringData => sd.symbol) (fun sd => Sym.string sd.toSym) _ _ s x h
+    with ⟨sd, hm, h1, rfl⟩ | h
+  · exact .inl ⟨sd, hm, rfl, h1⟩
   rcases foldInsert_get (fun f : FunctionDecl => f.symbol) (fun f => Sym.function f.toSym) _ _ s x h with ⟨f, hm, h1, rfl⟩ | h
   · exact .inl ⟨f, hm, rfl, h1⟩
   rcases foldInsert_get (fun g : GlobalVar => g.symbol) (fun g => Sym.global g.toSym) _ _ s x h with ⟨g, hm, h1, rfl⟩ | h
@@ -504,7 +506,8 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
     split at h
     next sd hsd =>
       simp only [req_ok, decide_eq_true_eq] at h
-      exact .stringLit hc h.1 (hC.syms s _ hsd).1 h.2.1 h.2.2
+      obtain ⟨sd', hm, rfl, hs⟩ := hC.syms s _ hsd
+      exact .stringLit hc h.1 hm hs (StringSym.typeOK_toSym.1 h.2.2)
     · simp at h
   | C, hC, .mk (.conv k x fc _) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
