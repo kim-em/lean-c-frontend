@@ -136,7 +136,20 @@ def manifests : List TestCase :=
        !((off.toJson.render.splitOn "fcommon").length > 1) &&
        on.predefinesDigest.toOption == off.predefinesDigest.toOption),
    check "an -fcommon setting that is not a boolean is refused"
-     ((Manifest.parse (manifestText ",\"fcommon\":\"yes\"")).toOption.isNone)]
+     ((Manifest.parse (manifestText ",\"fcommon\":\"yes\"")).toOption.isNone),
+   -- `--empty-params-as-void` (#430): the same.
+   check "the --empty-params-as-void setting is part of the manifest and its digest, not of the predefined set" (Id.run do
+     let some off := (Manifest.parse manifestText).toOption | return false
+     let some on := (Manifest.parse (manifestText ",\"emptyParamsAsVoid\":true")).toOption | return false
+     let some off' := (Manifest.parse (manifestText ",\"emptyParamsAsVoid\":false")).toOption | return false
+     let rt := (Manifest.parse on.toJson.render).toOption
+     return !off.emptyParamsAsVoid && on.emptyParamsAsVoid && off'.digest == off.digest &&
+       on.digest != off.digest && (rt.map (·.digest)) == some on.digest &&
+       on.env.emptyParamsAsVoid && !off.env.emptyParamsAsVoid && on.env.toOptions.emptyParamsAsVoid &&
+       !((off.toJson.render.splitOn "emptyParamsAsVoid").length > 1) &&
+       on.predefinesDigest.toOption == off.predefinesDigest.toOption),
+   check "an --empty-params-as-void setting that is not a boolean is refused"
+     ((Manifest.parse (manifestText ",\"emptyParamsAsVoid\":\"yes\"")).toOption.isNone)]
 
 def paths : List TestCase :=
   let m := (Manifest.parse manifestText).toOption.get!
@@ -193,6 +206,23 @@ def runs : List TestCase :=
      let flags (p : Ast.Program) := p.globals.toList.map fun g => (g.name, g.common, g.nocommon)
      if flags e.program != [("n", true, false), ("m", false, true)] then return some "with the setting"
      if flags e0.program != [("n", false, false), ("m", false, true)] then return some "without the setting"
+     if on.record.manifest == off.record.manifest then return some "the records' manifests agree"
+     if (on.record.firstDifference off.record).isNone then return some "the records agree"
+     match elaborateBytes on.env on.source on.file with
+     | .ok e' => return if e'.program == e.program then none else some "elaborateBytes differs"
+     | .error _ => return some "elaborateBytes fails",
+   ioCheck "--empty-params-as-void in a pinned environment (#430): the definition's type, and the record's manifest" do
+     let files := [("src/main.c", "void f();\nvoid f() {}\nvoid g(void) { f(); }\n")]
+     -- (In gnu17: the manifests' gnu23 has `(void)` for `()` already.)
+     let mOn ← tree files ((manifestText ",\"emptyParamsAsVoid\":true").replace "gnu23" "gnu17")
+     let mOff ← tree files ((manifestText).replace "gnu23" "gnu17")
+     let some on := (← run (← loadM mOn) "main.c").toOption | return some "no run"
+     let some off := (← run (← loadM mOff) "main.c").toOption | return some "no run"
+     let .ok e := on.result | return some "not elaborated with the setting"
+     let .ok e0 := off.result | return some "not elaborated without the setting"
+     let proto (p : Ast.Program) := p.functions.toList.map fun f => (f.name, f.type.prototyped)
+     if proto e.program != [("f", true), ("g", true)] then return some "with the setting"
+     if proto e0.program != [("f", false), ("g", true)] then return some "without the setting"
      if on.record.manifest == off.record.manifest then return some "the records' manifests agree"
      if (on.record.firstDifference off.record).isNone then return some "the records agree"
      match elaborateBytes on.env on.source on.file with

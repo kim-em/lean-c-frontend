@@ -619,7 +619,7 @@ def envOf (env : ExternalCpp.CppEnv) (opts : Options) : IO Env := do
            frontendIncludeDir, date, time, permissive := opts.permissive,
            noWarnings := opts.noWarnings, maxPreprocessedBytes := opts.maxPreprocessedBytes,
            elementwiseBuiltins := opts.elementwiseBuiltins, minimalMath := opts.minimalMath,
-           fcommon := opts.fcommon }
+           fcommon := opts.fcommon, emptyParamsAsVoid := opts.emptyParamsAsVoid }
 
 /-- The predefined macros, as for the external preprocessor. -/
 def predefinedFor (opts : Options) : List MacroDef :=

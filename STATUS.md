@@ -864,6 +864,26 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **`--empty-params-as-void`, and `--capabilities` (#430; new; no change
+  to the AST or its JSON; docs/INTERFACE.md, *Empty parameter lists* and
+  *Frontend capabilities*; docs/DIALECTS.md, *Empty parameter lists*).**
+  The option (CLI `--empty-params-as-void`; `Options.emptyParamsAsVoid`,
+  `Env.emptyParamsAsVoid`, written in the environment's JSON as
+  `"emptyParamsAsVoid":true` only when on; a manifest's optional
+  `"emptyParamsAsVoid":true`, part of its digest and so of the record)
+  types a function definition with an empty identifier list, `void f()
+  { ... }`, as the prototype `void f(void)`, as C23 does, so a call of it
+  with arguments after the definition is `expr.call-args`. Declarations
+  that are not definitions keep `()` without a prototype and compose with
+  the definition as usual; in the C23 dialects the option changes nothing.
+  It is off by default, and without it nothing changes. It is advertised
+  by the frontend capability `empty-ident-list-as-void`, which the new
+  `lean-cfront --capabilities` prints (one per line;
+  `LeanCFrontend.frontendCapabilities`). The frontend capabilities are
+  not written into the AST or typed-source documents, whose
+  `"capabilities"` member is unchanged (`["sizeof-erased-vm",
+  "used-externals"]`).
+
 - **`-fcommon`, and `GlobalVar.nocommon` (#419; new, in place in AST
   version 1, from the commit that makes it; docs/INTERFACE.md, *Tentative
   definitions*; docs/AST.md, *Objects*).** The option `-fcommon` (CLI

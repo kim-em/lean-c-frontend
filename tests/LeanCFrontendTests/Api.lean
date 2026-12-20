@@ -227,6 +227,25 @@ def jsonCases : List TestCase :=
         then none else some on },
     jsonRefused "a member fcommon that is not a Boolean"
       ((text { v with fcommon := true }).replace "\"fcommon\":true" "\"fcommon\":1"),
+    jsonRoundTrip "an environment with --empty-params-as-void" { v with emptyParamsAsVoid := true },
+    { name := "--empty-params-as-void is written only when on, and reads back (#430)", run := pure <|
+        let on := text { v with emptyParamsAsVoid := true }
+        if ((text v).splitOn "emptyParamsAsVoid").length == 1 &&
+            (on.splitOn "\"emptyParamsAsVoid\":true").length == 2 &&
+            (Env.parse on).toOption.map (·.emptyParamsAsVoid) == some true &&
+            (Env.parse (text v)).toOption.map (·.emptyParamsAsVoid) == some false &&
+            (Env.ofOptions { emptyParamsAsVoid := true }).emptyParamsAsVoid &&
+            { v with emptyParamsAsVoid := true }.toOptions.emptyParamsAsVoid
+        then none else some on },
+    jsonRefused "a member emptyParamsAsVoid that is not a Boolean"
+      ((text { v with emptyParamsAsVoid := true }).replace "\"emptyParamsAsVoid\":true" "\"emptyParamsAsVoid\":1"),
+    { name := "elaborate and elaborateOpts with --empty-params-as-void (#430)", run := pure <|
+        let src := "void f() {}\nvoid g(void) { f(1); }"
+        let e := ids (elaborate { v with emptyParamsAsVoid := true } src)
+        let e0 := ids (elaborate v src)
+        let o := optsIds (elaborateOpts { emptyParamsAsVoid := true } src)
+        if e == ["expr.call-args"] && e0 == [] && o == ["expr.call-args"] then none
+        else some s!"{e}, {e0}, {o}" },
     jsonRoundTrip "an AArch64 environment" (Env.aarch64LinuxGlibc #["/usr/include"]),
     { name := "the JSON form keeps every field", run := pure <|
         match Env.parse (text env) with
