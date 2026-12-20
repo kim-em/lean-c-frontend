@@ -1,3 +1,4 @@
+/* needs-gcc: 13 emitc-needs-gcc: 13 */
 /* A null statement with a `fallthrough` or GNU `assume` attribute is a
    statement of its own in GCC 14 (#457): after the value of a statement
    expression it ends it, as an expression statement of type `void`
@@ -43,6 +44,12 @@ int main(void) {
     case 1: ({ g(2); __attribute__((assume(n++ == 0))); typedef int T3; }); break;
     }
   ({ i += 5; __attribute__((assume(i == 5))); });
+  /* A labelled expression, or one before a pragma, then the attribute
+     statement: `void` as well, and `--emit=c` keeps it so. */
+  ({ L3: g(3); __attribute__((assume(1))); });
+  ({ g(4); _Pragma("GCC diagnostic push") __attribute__((assume(1))); });
+  _Pragma("GCC diagnostic pop")
+  S(({ L4: 1L; __attribute__((assume(1))); }));
   __typeof__(({ 1L; __attribute__((fallthrough)); })) *vp = &i;
   long x = 1;
   ({ x; __attribute__((hot)); }) = 3;

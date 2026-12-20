@@ -2866,10 +2866,17 @@ and such a conversion without a cast, are `unsupported.transparent-union`
     expression whose condition has side effects and whose arms are the same
     constant (`p + (i++ ? 0 : 0)`), converted or not, or when it is a comma
     expression whose left operand has side effects (`*(char *)&(i++,
-    q)[0] + 1`); the address of an element of a pointer is the pointer
-    plus the index (`&q[i]` is `q + i`: `*(char *)&(0, a)[0]` is 1), and
-    the address of an element of an array is not (`*(char *)&a[(i++,
-    0)]` is 8). Other side effects of an offset (`p + i++`, `p + (i +=
+    q)[0] + 1`); side effects as GCC counts them here: not a call of a
+    function declared `pure` or `const`, nor a statement expression
+    without one (`(({ 0; }), p)` is 8), and a store to a bit-field is not
+    moved out (`p + (s.f = 1)` is 8). The address of an element of a
+    pointer whose index has or may have such a side effect or is a comma
+    expression, or whose pointer is a comma expression, is the pointer
+    plus the index (`*(char *)&(0, a)[0]` is 1, `*(char *)&q[(i++, 0)]`
+    1); the address of another element of a pointer (`&(p++)[i]` is 8)
+    and of an element of an array (`*(char *)&a[(i++, 0)]` is 8) is the
+    element's. A run of additions with such an offset never cancels
+    (`p + (i++, 0) + i - i` is 1). Other side effects of an offset (`p + i++`, `p + (i +=
     0)`, a call, `p + i++ * 0`) leave the addition as it is, and the
     addition keeps `*P` from being `X` (`*(&g + (i++, 0))` and `*(&g + (i,
     0))` are 8);

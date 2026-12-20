@@ -2272,14 +2272,19 @@ partial def peNode (e : Expr) : M (String × Bool) := do
     -- `void` (`({ f (); static int s; })`, whose declaration prints
     -- elsewhere) is printed in a block, `({ { f (); } ; })`: before the
     -- trailing null statement alone, it would read back as the value. So
-    -- is one before null statements (`({ f (); __attribute__((fallthrough)); })`,
+    -- is one before null statements and pragmas (`({ f (); __attribute__((fallthrough)); })`,
     -- whose attribute statement is a null statement of the AST, #457).
+    -- (Pragmas, which read back as inert items, are skipped too, and the
+    -- labels of a labelled one, which reads back as the value as well:
+    -- `({ L: f (); __attribute__((assume (1))); })`.)
     let lastShown : Option Nat := if value.isSome then none else
-      (List.range body.size).reverse.find? fun i => !(body[i]! matches .vlaFree _ | .null)
+      (List.range body.size).reverse.find? fun i => !(body[i]! matches .vlaFree _ | .null | .pragma _)
+    let rec labelledValue : Ast.Stmt → Bool
+      | .expr e => !e.ty.ty.isVoid
+      | .label _ s | .case _ _ s | .default s => labelledValue s
+      | _ => false
     let wrapLast : Bool := match lastShown with
-      | some i => match body[i]! with
-        | .expr e => !e.ty.ty.isVoid
-        | _ => false
+      | some i => labelledValue body[i]!
       | none => false
     let mut pending : Option Pragma := none
     for h : i in [0:body.size] do

@@ -193,6 +193,55 @@ partial def offsetComma (e : AExpr) : Bool :=
   | .arith _ _ a b _ | .cmp _ _ a b _ => offsetComma a || offsetComma b
   | _ => false
 
+/-- Whether the expression `e` has side effects as GCC 14 counts them for
+the comma rules of `__alignof__` (`offsetHoists`, `ptrAlignAt`), where
+`hasSideEffects` may say so for an expression GCC finds none in
+(black-box tests, Codex review of #457): a call of a function whose
+first attribute among those conflicting with `noreturn` is `pure` or
+`const` (`FunAux.noreturnFirst`, also GCC's own for a library function)
+has none, and `none` is returned for one with another such attribute,
+which a later `pure` or `const` might join; a statement expression has
+those of its expression statements and value (`({ 0; })` has none, `({
+i++; })` some; `none` for one with other statements). Otherwise as
+`hasSideEffects`. -/
+partial def gccEffects (st : State) (e : AExpr) : Option Bool :=
+  if !hasSideEffects e then some false else
+  if e.ty.quals.volatile then some true else
+  let all (xs : List AExpr) : Option Bool :=
+    let rs := xs.map (gccEffects st)
+    if rs.any (· == some true) then some true
+    else if rs.all (· == some false) then some false else none
+  match (stripParens e).unparen.rawNode with
+  | .conv .lvalue .. => some true
+  | .conv _ x _ _ _ | .unary _ _ x | .logNot x => gccEffects st x
+  | .arith _ _ a b _ | .cmp _ _ a b _ | .comma a b | .logAnd a b | .logOr a b => all [a, b]
+  | .cond c a b => all [c, a, b]
+  | .call f args _ _ =>
+    let callee : Option Bool := match (stripParens f).unparen.rawNode with
+      | .conv .functionDecay g _ _ _ => match (stripParens g).unparen.rawNode with
+        | .var (.global sym _) =>
+          let byKey := (List.range st.functions.size).find? (linkKey true · == sym)
+          let i? := byKey <|> (List.range st.functions.size).find? (st.functions[·]!.symbol == sym)
+          match i?.bind (st.funAux[·]?) |>.bind (·.noreturnFirst) with
+          | some (some r) => if r == "pure" || r == "const" then some false else none
+          | _ => some true
+        | _ => some true
+      | _ => some true
+    if callee == some true then some true else
+    match all args.toList with
+    | some false => callee
+    | r => if r == some true then some true else none
+  | .stmtExpr _ body v =>
+    let stmts : Option (List AExpr) := body.toList.foldr (init := some []) fun st acc =>
+      acc.bind fun l => match st with
+        | .expr x => some (x :: l)
+        | .null => some l
+        | _ => none
+    match stmts with
+    | some l => all (l ++ v.toList)
+    | none => none
+  | _ => some true
+
 /-- Whether GCC 14 moves a side effect of the integer offset `e` of a
 pointer addition out of the addition, as a comma expression around it,
 which makes the alignment of what the pointer points to 1, as for `(f (),
@@ -217,15 +266,22 @@ partial def offsetHoists (st : State) (e : AExpr) : Option Bool :=
   match (stripParens e).unparen.rawNode with
   | .conv .lvalue .. => some false
   | .conv _ x _ _ _ => offsetHoists st x
-  | .comma l r => if hasSideEffects l then some true else offsetHoists st r
-  | .assign _ r =>
-    if (ice r).isSome then some true
+  | .comma l r =>
+    match gccEffects st l with
+    | some true => some true
+    | some false => offsetHoists st r
+    | none => none
+  -- (A store to a bit-field is not moved out: `p + (s.f = 1)` is 8.)
+  | .assign l r =>
+    if (stripParens l).unparen.rawNode matches .bitField .. then some false
+    else if (ice r).isSome then some true
     else if (match (stripParens r).unparen.rawNode with
         | .conv _ x _ _ _ => !x.ty.ty.isInteger
         | _ => !r.ty.ty.isInteger) then none
     else some false
   | .cond c a b =>
-    if hasSideEffects c then
+    if gccEffects st c != some false then
+      if gccEffects st c == none then none else
       match ice a, ice b with
       | some u, some v => if u == v then some true else some false
       | _, _ => none
@@ -235,6 +291,20 @@ partial def offsetHoists (st : State) (e : AExpr) : Option Bool :=
   | .arith .mul .. | .arith .div .. | .arith .shl .. | .arith .bitOr .. | .unary .. | .logAnd .. =>
     some false
   | _ => none
+
+/-- Whether the address of the subscript of a pointer whose pointer operand
+is `q` (a `ptrAdd`) is taken as the pointer plus the index (#458): when the
+index has a side effect GCC moves out of the addition, or may have one
+(`offsetHoists`), or is a comma expression (`offsetComma`), or the pointer
+is a comma expression (`&(0, a)[0]` is 1). Otherwise it is the address of
+an object of the element's type, whatever the pointer (`&(p++)[i]` and
+`&(c ? p : q)[i]` are 8 for `long *p, *q`). -/
+def opensSubscript (s : State) (q : AExpr) : Bool :=
+  match (stripParens q).unparen.rawNode with
+  | .ptrAdd b i _ _ =>
+    offsetHoists s i != some false || offsetComma i ||
+      ((stripParens b).unparen.rawNode matches .comma ..)
+  | _ => false
 
 /-- Whether the subscript whose pointer operand is `q` (a `ptrAdd`) is a
 subscript of an array (`a[i]`, `s.a[i]`, `(*pa)[i]`): GCC keeps the
@@ -288,7 +358,7 @@ partial def ptrWalk (s : State) (p : AExpr) (acc : Array (PtrStep × AExpr) := #
       -- `&*Q` is `Q`.
       | .addrOf x =>
         match (stripParens x).unparen.rawNode with
-        | .deref q sub => ptrWalk s q (acc.push (.amp (sub && arraySubscript q), p))
+        | .deref q sub => ptrWalk s q (acc.push (.amp (sub && (arraySubscript q || !opensSubscript s q)), p))
         | _ => (acc, p)
       -- What remains: also an addition to a pointer to a variable length
       -- array, which GCC does not fold (`*(&a + 0)` is not `a`), and a cast to
@@ -307,15 +377,22 @@ def passes (forAlign : Bool) : PtrStep → Bool
 /-- The number of additions at the head of `l` (a run), the sum of those
 that are constants (`none` if one is not), and whether one that is not
 may be folded (by GCC, to any constant, `(i ? 1 : 1)`). -/
-def addRun : List PtrStep → Nat × Option Int × Bool
+def addRun₀ : List PtrStep → Nat × Option Int × Bool
   | .add b m h :: r =>
-    let (n, t, w) := addRun r
+    let (n, t, w) := addRun₀ r
     -- Two that are not may also cancel (`+ i - i`), but not one GCC moves
     -- a side effect out of (`offsetHoists`), which it never folds.
     let other (k : PtrStep) : Bool := k matches .add none _ (some false) | .add none _ none
     let w' := w || (b.isNone && h != some true && (m || (r.takeWhile (· matches .add ..)).any other))
     (n + 1, t.bind fun a => b.map (a + ·), w')
   | _ => (0, some 0, false)
+
+/-- `addRun₀`, but a run with an offset GCC moves a side effect out of
+(`offsetHoists`) never cancels, whatever its other offsets (`p + (i++, 0)
++ i + j` is 1): GCC makes the run a comma expression. -/
+def addRun (l : List PtrStep) : Nat × Option Int × Bool :=
+  let (n, t, w) := addRun₀ l
+  (n, t, w && !(l.take n).any (· matches .add _ _ (some true)))
 
 /-- Whether some run of additions of `l` has an offset GCC may fold
 (`addRun`). -/
@@ -573,7 +650,10 @@ partial def ptrAlignAt (steps : Array (PtrStep × AExpr)) (base : AExpr) (j : Na
     | _ => pure ()
   if hoisted != some true && reachesBase then
     if let .comma l _ := (stripParens base).unparen.rawNode then
-      if hasSideEffects l then hoisted := some true
+      match gccEffects st l with
+      | some true => hoisted := some true
+      | none => hoisted := none
+      | some false => pure ()
   match hoisted with
   | some true => return #[1]
   | none => return unsure
@@ -634,7 +714,8 @@ partial def ptrAlignAt (steps : Array (PtrStep × AExpr)) (base : AExpr) (j : Na
     -- Otherwise it is its right operand: `(0, p)` is `p`, `(0, p = q)` is
     -- `p = q`, `(0, p + 1)` is `p + 1`, `(0, (f (), p))` is `(f (), p)`.
     | .comma l r =>
-      if hasSideEffects l || assignedConstant? st r == some true then return #[1]
+      if gccEffects st l == some true || assignedConstant? st r == some true then return #[1]
+      if gccEffects st l == none then return unsure
       match (stripParens r).unparen.rawNode with
       | .conv .lvalue .. | .call .. => return #[target]
       | .assign .. | .ptrCompoundAssign .. | .vmPtrCompoundAssign .. | .comma .. =>

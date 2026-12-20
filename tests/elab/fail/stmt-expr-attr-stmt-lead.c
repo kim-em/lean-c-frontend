@@ -1,4 +1,5 @@
-/* expect: expr.not-lvalue at 6:30 */
+/* expect: expr.not-lvalue gcc13 at 7:30 */
+/* (GCC before 13 ignores `assume`: gcc13.) */
 /* An `assume` attribute statement before the value of a statement
    expression keeps it from being the lvalue of its value, as in GCC 14
    (#457; a null statement, `({ ; x; })`, does not). */

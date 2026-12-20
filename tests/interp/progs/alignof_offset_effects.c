@@ -22,6 +22,12 @@ int i, j;
 volatile int vi;
 void f(void) {}
 int g(void) { return 0; }
+int cf(void) __attribute__((const));
+int pf(void) __attribute__((pure));
+int cf(void) { return 0; }
+int pf(void) { return 0; }
+struct B { unsigned int field : 2; } sb;
+int c;
 #define P(e) printf("%-48s %zu\n", #e, __alignof__(e))
 int main(void) {
   /* The comma under the cast (#447). */
@@ -85,6 +91,21 @@ int main(void) {
   P(*(char *)(p + (i++ && 0))); P(*(char *)(p + (vi * 0))); P(*(char *)(p + 1));
   P(*(char *)(p + i)); P(*(char *)(&q[0] + 1)); P(*(char *)(*(long (*)[2])(p + 0)));
   P(*(char *)&(*(long (*)[2])(p + (i++, 0)))[0]); P(*(char *)&(*(long (*)[2])p)[(i++, 0)]);
+  /* What GCC counts as a side effect: not a call of a `const` or `pure`
+     function, nor a statement expression without one; a store to a
+     bit-field is not moved out (Codex review). */
+  P(*(char *)(p + (({ 0; }), 0))); P(*(char *)(p + (({ i++; }), 0)));
+  P(*(char *)(p + (({ i++; 0; }), 0))); P(*(char *)(p + (({ f(); }), 0)));
+  P(*(char *)(p + (cf(), 0))); P(*(char *)(p + (pf(), 0))); P(*(char *)(({ 0; }), p));
+  P(*(char *)(cf(), p)); P(*(char *)(pf(), p)); P(*(char *)(p + (sb.field = 1)));
+  P(*(char *)(p + (sb.field = 5)));
+  /* A run with a moved side effect does not cancel. */
+  P(*(char *)(p + (i++, 0) + i + j)); P(*(char *)(p + i - i + (i++, 0)));
+  /* The address of an element of a pointer whose index has no such effect
+     is the element's. */
+  P(*(char *)&(p++)[i]); P(*(char *)&(p++)[0]); P(*(char *)&(p++)[(i++, 0)]);
+  P(*(char *)&(c ? p : q)[i]); P(*(char *)&(c ? p : 0)[i]); P(*(char *)&(c ? p : q)[0]);
+  P(*(char *)&(p = q)[i]); P(*(char *)&(i ? x : y)[i]);
   printf("%d %d %ld %ld\n", i, vi, (long)(p - x), (long)(q - y));
   return 0;
 }
