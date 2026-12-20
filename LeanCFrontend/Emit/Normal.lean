@@ -743,6 +743,26 @@ def ldbl64Rounding? (c : BCtx) (x : Expr) (ty : QualType) : Option Expr :=
     | _ => none
   | _ => none
 
+/-- Whether `x` is the decay or the address of a designator of a function
+(`.var` of a global) and `t` the pointer to a function type compatible with
+the designator's that adds nothing to it: their composite (C11 6.2.7p3) is
+the designator's type, so the conversion changes no size the program may
+use (a cast of `int (*f(void))[]` to `int (*(*)(void))[3]` is kept: it
+sets the stride of the pointer `f` returns). -/
+def retypedFnConv (c : BCtx) (x : Expr) (t : CType) : Bool :=
+  let g? := match x.node with
+    | .conv .functionDecay g _ _ | .addrOf g => some g
+    | _ => none
+  match g?, t with
+  | some g, .pointer (.mk (.function cft) _ _) =>
+    match g.node, g.ty.ty with
+    | .var (.global ..), .function gft =>
+      let st := Elab.layoutState { target := c.t } c.p
+      Elab.compatibleFun st gft cft &&
+        (CType.function (Elab.compositeFun st gft cft)).same (.function gft)
+    | _, _ => false
+  | _, _ => false
+
 /-- The expression with conversions simplified (see above). -/
 partial def simp (c : BCtx) (e : Expr) : Expr :=
   match e with
@@ -761,6 +781,12 @@ partial def simp (c : BCtx) (e : Expr) : Expr :=
       | .conv .intPromotion y _ _, .int (.bits ..), t => if sameLoose x.ty.ty t then x else y
       | _, _, _ => x
     if k != .toVoid && sameLoose x.ty.ty ty.ty then x
+    -- The decay or the address of a function converted to the pointer to a
+    -- type compatible with the function's: `--emit=c` prints a reference
+    -- whose type is not the one the output declares the function with
+    -- through such a cast (`Emit.retypedFn`: `int f(int (*)[]);` before
+    -- `int f(int (*a)[3]) {}`, #438), where the program has none.
+    else if k != .toVoid && retypedFnConv c x ty.ty then x
     else if let some r := ldbl64Rounding? c x ty then r
     else match x.node, ty.ty, x.ty.ty with
       | .intConst v, .int kk, .int _ | .intConst v, .int kk, .enum _ =>

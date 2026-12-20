@@ -42,8 +42,8 @@ long h(_Atomic struct big *p, struct big x) {
 
 /* A variably modified type whose tree doubles at each of its 60 typedefs,
    as the types share their parts: its hidden bound is renamed once in each
-   node, as the AST shares them, and not in each of its 2^60 paths. (Not a
-   program for --emit=c, which writes each type in full.) */
+   node, as the AST shares them, and not in each of its 2^60 paths.
+   (--emit=c names each of its types, #445: tests/emitc/progs/vm_param_chain.c.) */
 int shared(int n) {
   typedef int (*P0)[n];
   typedef void (*P1)(P0, P0);

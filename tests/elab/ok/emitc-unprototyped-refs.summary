@@ -1,0 +1,12 @@
+object gp: void (*)(), external linkage, definition, align 8
+  data: addr f+0
+object gq: void (*)(), external linkage, definition, align 8
+  data: addr f+0
+object gr: int (*)(int (*)[]), external linkage, definition, align 8
+  data: addr g+0
+function f: void (void), external linkage, external definition
+function h: void (void), external linkage, external definition
+function same: int (void), external linkage, external definition
+function k: void (void), external linkage, external definition
+function g: int (int (*)[3]), external linkage, external definition
+function callg: int (void), external linkage, external definition

@@ -1302,9 +1302,10 @@ for this repository go under `tests/` (Apache-2.0).
      no special mode for this test.
    - The output is linear in the size of the program's types in memory,
      except for variably modified types. A type whose tree has more than
-     256 nodes and no variable length array is declared once, as a
-     generated `typedef ... __lcf_tN;`, and printed by that name; a
-     variably modified one is printed in full around the names of its
+     256 nodes and no variable length array (but for `[*]` bounds in
+     parameter types, which a file-scope typedef may spell, #445) is
+     declared once, as a generated `typedef ... __lcf_tN;`, and printed by
+     that name; another variably modified one is printed in full around the names of its
      other large components, so a chain of variably modified types (a
      `[n]` bound in every link) stays exponential in `--emit=c` (decision
      69 keeps this). The comparison lists every large type once, as
