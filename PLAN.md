@@ -1007,15 +1007,22 @@ bug.
   pointer-to-integer conversion without a cast, which it then makes
   explicit in the AST, as GCC does with `-fpermissive`; and an escape
   sequence out of range for its character type, which it then truncates
-  to the code unit's low bits, as GCC does by default (#78).
+  to the code unit's low bits, as GCC does by default (#78). One
+  constraint violation is a warning in every mode, as GCC's
+  -Wpointer-sign: a conversion as if by assignment between pointers to
+  `char`, `signed char` and `unsigned char` with the same qualifiers
+  (`conv.char-pointer-sign`, #418, approved for lvcc's WinQuake; C17
+  5.1.1.3 requires only a diagnostic), converted as the cast would
+  (docs/AST.md, *Conversions*).
 - **Recovery.** Errors are not fatal. Recover at declaration and statement
   boundaries, keeping the typedef and scope state consistent so that later
   diagnostics are genuine. Report as many as reasonable, then exit with
   status 1.
 - **Warnings.** Keep to a small, useful set: ignored attributes,
   overridden initialisers with side effects, enum values outside `int` in
-  GNU modes, jumps past an initialisation, and conversions that overflow
-  in constant expressions.
+  GNU modes, jumps past an initialisation, conversions that overflow
+  in constant expressions, and conversions between pointers to character
+  types of different signedness (`conv.char-pointer-sign`, above).
 - **Undefined behaviour.** The frontend does not diagnose runtime undefined
   behaviour. It must never miscompile code whose behaviour is defined.
 - **Machine-readable output.** `--diagnostics=json` emits each diagnostic

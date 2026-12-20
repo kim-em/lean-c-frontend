@@ -2358,7 +2358,9 @@ the same type (typedef names aside, so `(T)p` for `typedef int *T` and
 `int *p`), is an identity `conv cast` with `fromCast`, whose type is the
 cast's (with the typedef name it was written with, `QualType.written`);
 an arithmetic cast to the operand's own type is a `conv cast` too. So the
-flag, not the kind, says whether a conversion was written: a `cast` node
+flag, not the kind, says whether a conversion was written (with the one
+exception below, a conversion between pointers to character types that
+the frontend writes as the cast it stands for): a `cast` node
 without it is one the frontend inserts with the semantics of a cast (the
 conversion of an index to `ptrdiff_t` in pointer arithmetic, of the
 arguments of the atomic builtins), always between arithmetic types. `WellTyped`
@@ -2371,6 +2373,42 @@ of a cast (6.6p6): of a `cast` or `toBool` conversion with `fromCast`
 pointer constant of type `void *` to `void *` is still a null pointer
 constant, as GCC folds it. Implicit conversions to the same type are
 never nodes. Nested casts are nested nodes: `(long)(char)i` has two.
+
+Pointers to two distinct types among `char`, `signed char` and `unsigned
+char`, with the same `const` and `volatile` qualifiers and neither
+`_Atomic` (`char *` and `unsigned char *`, `const char *` and `const signed
+char *`), are not compatible, so 6.5.16.1p1 forbids converting one to the
+other as if by assignment. As GCC does (-Wpointer-sign), and as lvcc needs
+for WinQuake (#418), the frontend accepts this with a diagnostic, which is
+all C17 5.1.1.3 requires: the warning `conv.char-pointer-sign`, which names
+both types, in every dialect. This applies only where the C17 rules have
+already refused the conversion, after array decay (`unsigned char
+buf[4]; char *p = buf;`), and only in these contexts: simple assignment
+(`=`, an atomic object's included), a fixed parameter of a prototyped
+call (`sprintf(ubuf, ...)`, the libc builtins `__builtin___sprintf_chk`
+and the others whose prototypes the frontend gives, but not the atomic
+builtins or the embedder's), `return`, and the initialiser of a scalar,
+also a subobject of an aggregate or of an object with static storage,
+whose initialiser is then still checked as a constant expression
+(`init.not-constant`). The conversion is exactly the node the cast to the
+target type gives, `conv pointerToPointer e true` (with `fromCast`), so
+`b = c;` for `byte *b; char *c;` is the AST of `b = (byte *)c;`,
+`WellTyped` accepts it as it accepts the cast, and `--emit=c` prints it as
+the cast. Everything else keeps the C17 rules and its error
+(`conv.incompatible-pointer` unless said otherwise): a change of
+qualifiers (`char *` to `const unsigned char *`, so `strlen(ubuf)` too),
+other integer pointees (`int *` and `unsigned *`), pointers to pointers
+(`char **` to `unsigned char **`, and `T **` and `void **`), pointers to
+arrays and to functions, an atomic pointee, the operands of `?:`
+(6.5.15p3), of `==`, `<` and the other comparisons, and of `-`
+(`expr.pointer-diff`), compatibility (`_Generic` associations,
+redeclarations and composite types), and the value argument of an atomic
+builtin. A variadic or unprototyped argument has no parameter type and is
+not converted, so it is never diagnosed. GCC 14 warns
+(-Wpointer-sign, -Wdiscarded-qualifiers or
+-Wcompare-distinct-pointer-types) where the frontend refuses a change of
+qualifiers, other integer pointees and comparisons; `docs/DIALECTS.md`,
+*Pointers to character types of different signedness*.
 
 A null pointer constant that converts to another pointer type is always
 converted by `nullToPointer` (6.3.2.3p3), for function pointers as for

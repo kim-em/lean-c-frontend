@@ -1065,14 +1065,14 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
         deferred := deferred.push i
         out := out.push a
       else
-        out := out.push (← convertArgument a params[i]! s!"argument {i + 1}")
+        out := out.push (← convertArgument a params[i]! s!"argument {i + 1}" (charSign := true))
     else
       -- A variadic or unprototyped argument passes a value (6.5.2.2p4).
       if a.ty.ty.isVoid then
         fail (exprPos args[i]) "expr.void-argument" s!"argument {i + 1}: invalid use of a void expression"
       out := out.push (← defaultArgPromote a)
   for i in deferred do
-    out := out.set! i (← convertArgument out[i]! params[i]! s!"argument {i + 1}")
+    out := out.set! i (← convertArgument out[i]! params[i]! s!"argument {i + 1}" (charSign := true))
   requireLongDouble pos ret.ty
   -- The value of a call has the unqualified, non-atomic return type
   -- (6.5.2.2p5, 6.7.6.3p5 as GCC reads it).
@@ -1616,7 +1616,7 @@ partial def assignment (pos : SrcPos) (op : AssignOp) (a b : Syntax.Expr) : Elab
   let atomic := lhs.ty.ty.isAtomic
   match op with
   | none =>
-    let r ← convertAssign rhs lhs.ty "assignment"
+    let r ← convertAssign rhs lhs.ty "assignment" (charSign := true)
     if atomic then return ← atomicAssign lhs r pos
     return mkE (.assign lhs r) lhs.ty.unqual .rvalue pos
   | some bop =>
@@ -1975,8 +1975,8 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     if args.size != k then fail pos "expr.builtin-args" s!"{n} takes {k} argument{if k == 1 then "" else "s"}"
   let voidT : QualType := .ofType .void
   let mk (b : Ast.Builtin) (xs : Array AExpr) (ty : QualType) : AExpr := mkE (.builtin b xs n false) ty .rvalue pos
-  let argAs (i : Nat) (ty : QualType) : ElabM AExpr := do
-    convertAssign (← elabRValue args[i]!) ty s!"argument {i + 1} of {n}"
+  let argAs (i : Nat) (ty : QualType) (charSign := false) : ElabM AExpr := do
+    convertAssign (← elabRValue args[i]!) ty s!"argument {i + 1} of {n}" charSign
   let bitOp (b : Nat → Ast.Builtin) (k : IntKind) (res : Option QualType) : ElabM (Option AExpr) := do
     nargs 1
     let a ← argAs 0 (intType k)
@@ -2220,7 +2220,8 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
           fail pos "expr.builtin-args" s!"{n} takes {ps.length}{if variadic then " or more" else ""} arguments"
         let mut xs : Array AExpr := #[]
         for h : i in [0:args.size] do
-          if h' : i < ps.length then xs := xs.push (← argAs i ps[i])
+          -- A fixed parameter of the prototype (#418: `conv.char-pointer-sign`).
+          if h' : i < ps.length then xs := xs.push (← argAs i ps[i] (charSign := true))
           else
             let a ← elabRValue args[i]
             if a.ty.ty.isVoid then
@@ -2248,7 +2249,7 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
         nargs ps.length
         let mut xs : Array AExpr := #[]
         for h : i in [0:ps.length] do
-          xs := xs.push (← argAs i ps[i])
+          xs := xs.push (← argAs i ps[i] (charSign := true))
         -- GCC calls an object of that symbol; not supported.
         return some (← libCallE n (n.drop "__builtin_".length).toString ft xs pos)
     if n.startsWith "__builtin_" && (← lookupOrdinary n).isNone then
@@ -3267,7 +3268,7 @@ partial def elabInitializer (t : QualType) (init : Initializer) (pre : Option AE
     | none =>
       if !(← isComplete t.ty) then fail (exprPos e) "init.incomplete" "variable has an incomplete type"
       let v ← withoutInitFlex (elabRValue e)
-      let c ← convertAssign v t.unqual "initialization"
+      let c ← convertAssign v t.unqual "initialization" (charSign := true)
       let k ← exprInitKey c
       return (.expr c v k, .expr c k)
   | .list l items =>
@@ -3706,7 +3707,7 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
         let v ← match cached with
           | some v => pure v
           | none => withoutInitFlex (elabRValue e)
-        let c ← convertAssign v st.unqual "initialization"
+        let c ← convertAssign v st.unqual "initialization" (charSign := true)
         let k ← exprInitKey c
         return ← set tree path.toList (.expr c v k, .expr c k)
       | some (.array ..) =>
@@ -4630,7 +4631,7 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
           fail l.pos "stmt.return-value"
             "ISO C forbids 'return' with an expression, in a function returning void (a void expression requires a gnu* dialect)"
         return .seq #[.expr v, .ret none]
-      return .ret (some (← convertAssign v c.ret.unqual "return"))
+      return .ret (some (← convertAssign v c.ret.unqual "return" (charSign := true)))
   | .asm a => asmStatement a
   | .pragma l text =>
     pragma l text

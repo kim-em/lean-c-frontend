@@ -27,6 +27,34 @@ a `void` expression `e` in a function returning `void` (#231; docs/AST.md,
 `-pedantic-errors`. The tests in `tests/elab`
 check every such rejection against GCC.
 
+## Pointers to character types of different signedness
+
+In every dialect, a conversion as if by assignment between pointers to two
+distinct types among `char`, `signed char` and `unsigned char`, with the
+same `const` and `volatile` qualifiers and neither `_Atomic`, is accepted
+with the warning `conv.char-pointer-sign` (#418), as GCC accepts it with
+-Wpointer-sign (C17 6.5.16.1p1 forbids it; 5.1.1.3 requires only a
+diagnostic). It applies to simple assignment, a fixed parameter of a
+prototyped call, `return` and a scalar initialiser (also an aggregate's
+subobject, and with static storage, where the initialiser must still be
+a constant expression), and converts as the cast to the target type does
+(`docs/AST.md`, *Conversions*). GCC 14, black-box, with `-std=gnu17
+-Wall -Wextra -pedantic`, accepts more, and these stay errors here (GCC's
+`-pedantic-errors` rejects them all):
+
+| Program | GCC 14 | The frontend |
+|---|---|---|
+| `char *` to `const unsigned char *` or `volatile unsigned char *` (so `strlen(ubuf)`) | -Wpointer-sign | `conv.incompatible-pointer` |
+| `const char *` to `unsigned char *` | -Wdiscarded-qualifiers | `conv.incompatible-pointer` |
+| `int *` to `unsigned *`, `short *` to `unsigned short *` | -Wpointer-sign | `conv.incompatible-pointer` |
+| `p == q`, `p < q` for `char *p; unsigned char *q;` | -Wcompare-distinct-pointer-types | `conv.incompatible-pointer` |
+
+Like the frontend, GCC 14 rejects `char **` to `unsigned char **`,
+pointers to arrays and to functions of such types, an `_Atomic char *`,
+`c ? p : q` (6.5.15p3) and `p - q`, and passes a variadic or unprototyped
+argument without a diagnostic; and in `_Generic` neither matches a
+`char *` with an `unsigned char *` association.
+
 ## C99
 
 C99 is accepted as GCC accepts it, which is C11 with C11's additions
