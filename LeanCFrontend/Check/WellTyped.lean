@@ -5,6 +5,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 import LeanCFrontend.Ast.Program
 import LeanCFrontend.Ast.HelperSites
 import LeanCFrontend.Float.CView
+import LeanCFrontend.Util.KString
 
 /-!
 # The `WellTyped` judgement
@@ -81,9 +82,140 @@ def QualType.incompleteView : QualType → Option QualType
   | .mk (.array e (.fixed _)) q w => some (.mk (.array e .incomplete) q w)
   | _ => none
 
-instance : DecidableEq CType := fun a b => decidable_of_iff _ (CType.beqS_iff a b)
-instance : DecidableEq QualType := fun a b => decidable_of_iff _ (QualType.beqS_iff a b)
-instance : DecidableEq FunType := fun a b => decidable_of_iff _ (FunType.beqS_iff a b)
+/-! The kernel decides type equality (`DecidableEq`) through `CType.beqK`,
+`CType.beqS` written with the recursors: unfolding a structural recursion
+costs the kernel its `brecOn` table at every step, which made type equality
+a large part of deciding `checkFunction` (issue #410). The typedef names are
+compared by `strEqK`. The compiled code uses `CType.beqS` (`@[csimp]`). -/
+
+/-- `decide (q = q')`, field by field (`Quals.beqK_eq`). -/
+def Quals.beqK (q q' : Quals) : Bool :=
+  q.const == q'.const && q.volatile == q'.volatile && q.restrict == q'.restrict &&
+    Nat.beq q.align q'.align
+
+theorem Quals.beqK_eq (q q' : Quals) : Quals.beqK q q' = decide (q = q') := by
+  cases q; cases q'; apply Bool.eq_iff_iff.2; simp [Quals.beqK, Nat.beq_eq, and_assoc]
+
+/-- `decide (w = w')`, the names compared by `strEqK` (`optStrEqK_eq`). -/
+def optStrEqK : Option String → Option String → Bool
+  | none, none => true
+  | some s, some s' => strEqK s s'
+  | _, _ => false
+
+theorem optStrEqK_eq (w w' : Option String) : optStrEqK w w' = decide (w = w') := by
+  cases w <;> cases w' <;> simp only [optStrEqK] <;> first | rfl |
+    exact Bool.eq_iff_iff.2 (by simp [strEqK_iff])
+
+/-! The minor premises of `CType.beqK`, by constructor: each compares the
+constructor's fields with those of the other type, the recursive ones
+through the induction hypothesis. -/
+
+namespace BeqK
+def void : CType → Bool | .void => true | _ => false
+def int (k : IntKind) : CType → Bool | .int k' => decide (k = k') | _ => false
+def enum (k : EnumId) : CType → Bool | .enum k' => decide (k = k') | _ => false
+def float (k : FloatKind) : CType → Bool | .float k' => decide (k = k') | _ => false
+def complex (k : FloatKind) : CType → Bool | .complex k' => decide (k = k') | _ => false
+def pointer (_ : QualType) (ih : QualType → Bool) : CType → Bool
+  | .pointer b => ih b | _ => false
+def array (_ : QualType) (n : ArrayLen) (ih : QualType → Bool) : CType → Bool
+  | .array b m => ih b && decide (n = m) | _ => false
+def function (_ : FunType) (ih : FunType → Bool) : CType → Bool
+  | .function g => ih g | _ => false
+def composite (k : CompositeId) : CType → Bool | .composite k' => decide (k = k') | _ => false
+def nullptr : CType → Bool | .nullptr => true | _ => false
+def atomic (_ : CType) (s x : Nat) (ih : CType → Bool) : CType → Bool
+  | .atomic b s' y => ih b && decide (s = s') && decide (x = y) | _ => false
+def qmk (_ : CType) (q : Quals) (w : Option String) (ih : CType → Bool) : QualType → Bool
+  | .mk t' q' w' => ih t' && Quals.beqK q q' && optStrEqK w w'
+def fmk (_ : QualType) (_ : List QualType) (v p : Bool) (ihr : QualType → Bool)
+    (ihp : List QualType → Bool) : FunType → Bool
+  | .mk r' ps' v' p' => ihr r' && ihp ps' && decide (v = v') && decide (p = p')
+def nil : List QualType → Bool | [] => true | _ => false
+def cons (_ : QualType) (_ : List QualType) (ihh : QualType → Bool)
+    (iht : List QualType → Bool) : List QualType → Bool
+  | b :: bs => ihh b && iht bs | [] => false
+end BeqK
+
+/-- `CType.beqS` with the recursors (`CType.beqK_eq`). -/
+noncomputable def CType.beqK : CType → CType → Bool :=
+  @CType.rec (fun _ => CType → Bool) (fun _ => QualType → Bool) (fun _ => FunType → Bool)
+    (fun _ => List QualType → Bool) BeqK.void BeqK.int BeqK.enum BeqK.float BeqK.complex
+    BeqK.pointer BeqK.array BeqK.function BeqK.composite BeqK.nullptr BeqK.atomic BeqK.qmk
+    BeqK.fmk BeqK.nil BeqK.cons
+/-- `QualType.beqS` with the recursors (`QualType.beqK_eq`). -/
+noncomputable def QualType.beqK : QualType → QualType → Bool :=
+  @QualType.rec (fun _ => CType → Bool) (fun _ => QualType → Bool) (fun _ => FunType → Bool)
+    (fun _ => List QualType → Bool) BeqK.void BeqK.int BeqK.enum BeqK.float BeqK.complex
+    BeqK.pointer BeqK.array BeqK.function BeqK.composite BeqK.nullptr BeqK.atomic BeqK.qmk
+    BeqK.fmk BeqK.nil BeqK.cons
+/-- `FunType.beqS` with the recursors (`FunType.beqK_eq`). -/
+noncomputable def FunType.beqK : FunType → FunType → Bool :=
+  @FunType.rec (fun _ => CType → Bool) (fun _ => QualType → Bool) (fun _ => FunType → Bool)
+    (fun _ => List QualType → Bool) BeqK.void BeqK.int BeqK.enum BeqK.float BeqK.complex
+    BeqK.pointer BeqK.array BeqK.function BeqK.composite BeqK.nullptr BeqK.atomic BeqK.qmk
+    BeqK.fmk BeqK.nil BeqK.cons
+/-- `QualType.beqListS` with the recursors (`QualType.beqListK_eq`). -/
+noncomputable def QualType.beqListK : List QualType → List QualType → Bool :=
+  @CType.rec_1 (fun _ => CType → Bool) (fun _ => QualType → Bool) (fun _ => FunType → Bool)
+    (fun _ => List QualType → Bool) BeqK.void BeqK.int BeqK.enum BeqK.float BeqK.complex
+    BeqK.pointer BeqK.array BeqK.function BeqK.composite BeqK.nullptr BeqK.atomic BeqK.qmk
+    BeqK.fmk BeqK.nil BeqK.cons
+
+mutual
+theorem CType.beqK_eq : (a b : CType) → CType.beqK a b = CType.beqS a b
+  | .pointer x, b => by
+    cases b <;> simp only [CType.beqS] <;> first | rfl | exact QualType.beqK_eq x _
+  | .array x n, b => by
+    cases b <;> simp only [CType.beqS] <;> first | rfl | (rw [← QualType.beqK_eq x]; rfl)
+  | .function f, b => by
+    cases b <;> simp only [CType.beqS] <;> first | rfl | exact FunType.beqK_eq f _
+  | .atomic x s a, b => by
+    cases b <;> simp only [CType.beqS] <;> first | rfl | (rw [← CType.beqK_eq x]; rfl)
+  | .void, b | .int _, b | .enum _, b | .float _, b | .complex _, b | .composite _, b
+  | .nullptr, b => by cases b <;> simp only [CType.beqS] <;> rfl
+theorem QualType.beqK_eq : (a b : QualType) → QualType.beqK a b = QualType.beqS a b
+  | .mk t q w, .mk t' q' w' => by
+    simp only [QualType.beqS, ← CType.beqK_eq t t', ← Quals.beqK_eq, ← optStrEqK_eq]; rfl
+theorem FunType.beqK_eq : (a b : FunType) → FunType.beqK a b = FunType.beqS a b
+  | .mk r ps v p, .mk r' ps' v' p' => by
+    simp only [FunType.beqS, ← QualType.beqK_eq r r', ← QualType.beqListK_eq ps ps']; rfl
+theorem QualType.beqListK_eq : (a b : List QualType) → QualType.beqListK a b = QualType.beqListS a b
+  | [], b => by cases b <;> simp only [QualType.beqListS] <;> rfl
+  | x :: xs, b => by
+    cases b <;> simp only [QualType.beqListS] <;> first | rfl |
+      (rw [← QualType.beqK_eq x, ← QualType.beqListK_eq xs]; rfl)
+end
+
+@[csimp] theorem CType.beqK_eq_beqS : @CType.beqK = @CType.beqS := by
+  funext a b; exact CType.beqK_eq a b
+
+@[csimp] theorem QualType.beqK_eq_beqS : @QualType.beqK = @QualType.beqS := by
+  funext a b; exact QualType.beqK_eq a b
+
+@[csimp] theorem FunType.beqK_eq_beqS : @FunType.beqK = @FunType.beqS := by
+  funext a b; exact FunType.beqK_eq a b
+
+instance : DecidableEq CType := fun a b =>
+  decidable_of_iff (CType.beqK a b) (by rw [CType.beqK_eq]; exact CType.beqS_iff a b)
+instance : DecidableEq QualType := fun a b =>
+  decidable_of_iff (QualType.beqK a b) (by rw [QualType.beqK_eq]; exact QualType.beqS_iff a b)
+instance : DecidableEq FunType := fun a b =>
+  decidable_of_iff (FunType.beqK a b) (by rw [FunType.beqK_eq]; exact FunType.beqS_iff a b)
+
+/-! The `BEq` of types is `CType.beqS`, which is lawful (`CType.beqS_iff`).
+(When `DecidableEq` was decided by `CType.beqS` itself, the elaborator found
+this through `instLawfulBEq`, by unfolding.) -/
+
+instance : LawfulBEq CType where
+  eq_of_beq h := (CType.beqS_iff _ _).1 h
+  rfl := (CType.beqS_iff _ _).2 rfl
+instance : LawfulBEq QualType where
+  eq_of_beq h := (QualType.beqS_iff _ _).1 h
+  rfl := (QualType.beqS_iff _ _).2 rfl
+instance : LawfulBEq FunType where
+  eq_of_beq h := (FunType.beqS_iff _ _).1 h
+  rfl := (FunType.beqS_iff _ _).2 rfl
 
 end LeanCFrontend.Ast
 
