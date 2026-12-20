@@ -864,6 +864,36 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **Source positions are per file, and the frontend's headers are named
+  `<cfrontend-include>/NAME` (#402, #290; a deliberate change in place in
+  AST version 1, decision 36, from the commit that makes it; docs/AST.md,
+  *Source positions*).** A position's `offset` (`SrcPos.offset`, the 4th
+  element of a JSON position `[file, line, col, offset]`) was the token's
+  byte offset in the whole preprocessed translation unit; it is now the
+  token's byte offset in its own file's text: the lines that the line
+  markers assign to the file, one after another, without the line markers
+  and the blank lines. The shape of positions, and their files, lines and
+  columns (what diagnostics print), are unchanged. So a header gets the
+  same positions in every unit that includes it alike, whatever the unit's
+  name or the text before the `#include` (the case of #273: `<lean/lean.h>`
+  from `fnv.c` and `h.c`, whose programs now extend the header program,
+  `Check.checkExtends`). In one unit a file and an offset still identify a
+  token, and offsets order the positions of one file; positions of
+  different files are ordered by the new optional top-level member
+  `sections` (`Program.sections`, also in the typed source tree): the runs
+  of consecutive tokens of one file, in order, each `[file, offset of its
+  first token]`. Compare positions with `SectionIndex.key` (section, then
+  offset) where the documentation compared offsets: the order of
+  `fileAsms` and `pragmas` against the declarations, `scopeStart` and
+  `scopeEnd`, and `defRange` inside `declRange`. An offset of 0 no longer
+  marks a position that is not a token's (the first token of a file has
+  it too). The frontend's own headers are presumed to be in
+  `<cfrontend-include>` (`<cfrontend-include>/stddef.h`) with both
+  preprocessors, in line markers, `-E` output, positions and the files
+  table, instead of their cache directory under `$XDG_CACHE_HOME` or
+  `$HOME`, so no output depends on `$HOME` (#290); `--print-cpp-env`
+  still shows the real directory. Every staged oracle entry was
+  re-recorded; the differences are in positions and file names only.
 - **`--empty-params-as-void`, and `--capabilities` (#430; new; no change
   to the AST or its JSON; docs/INTERFACE.md, *Empty parameter lists* and
   *Frontend capabilities*; docs/DIALECTS.md, *Empty parameter lists*).**
@@ -968,7 +998,6 @@ requirement `hardwarefloat`).
   defines and none refers to, are now those of the names used in the
   sense of 6.9p5 (before, the entry's own), so that the check sees whether
   the use is weak.
-
 - **Units on a header program, by construction** (#409; new, from the
   commit that fixes #409; `WellTyped` and the AST are unchanged).
   `LeanCFrontend.Ast.Tail` (`Ast.Tail`, `Ast.Program.extend`) and

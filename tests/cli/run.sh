@@ -734,18 +734,23 @@ cmd=$("$BIN" --cc=./cc=local --print-cpp-command -DFOO needfoo.c)
 if (eval "$cmd") > replay.txt 2> replay-err.txt && grep -q '^# 1 "needfoo.c"' replay.txt; then
   pass=$((pass+1)); else fail=1; echo "FAIL cc-with-equals replay"; head -5 replay-err.txt; fi
 
-# The frontend's own <tgmath.h> is used, and is in --print-cpp-env.
+# The frontend's own <tgmath.h> is used, and is in --print-cpp-env. Its
+# line markers name it as in <cfrontend-include> (#290), not by the
+# directory it is cached in.
 printf '#include <tgmath.h>\n' > tg.c
 expect tgmath 0 "" - -- -E tg.c
 expect tgmath-env 0 "" "frontend-include-dir: " -- --print-cpp-env
 own=$(sed -n 's/^frontend-include-dir: //p' out.txt)
-expect tgmath-own 0 "" "# 1 \"$own/tgmath.h\"" -- -E tg.c
+vown='<cfrontend-include>'
+expect tgmath-own 0 "" "# 1 \"$vown/tgmath.h\"" -- -E tg.c
+grep -qF "$own" out.txt && { fail=1; echo "FAIL tgmath-own: the output names $own"; } || pass=$((pass+1))
 
 # Another name for that directory in C_INCLUDE_PATH or CPATH (#288): a
 # symbolic link to it, before or after its own name, a spelling with `..`,
 # and its real path when its own name goes through a symbolic link. Both
 # preprocessors still find the bundled headers there, before the host's
-# headers of the same names, under the directory's own name, so the file
+# headers of the same names, under the directory's own name (and so by
+# their presumed names, in <cfrontend-include>), so the file
 # table of --emit=json is the same as without the entry; the printed
 # command does not have the entry, and the printed environment has it as
 # written (each run filters it).
@@ -753,13 +758,13 @@ ln -s "$own" ownlink
 printf '#include <math.h>\ndouble sq(double x) { return sqrt(x); }\n' > sq.c
 for cpp in internal external; do
   "$BIN" --cpp=$cpp --emit=json sq.c > sq-$cpp.json 2>&1
-  grep -qF "\"$own/math.h\"" sq-$cpp.json || { fail=1; echo "FAIL own-alias $cpp: no $own/math.h in the file table"; }
+  grep -qF "\"$vown/math.h\"" sq-$cpp.json || { fail=1; echo "FAIL own-alias $cpp: no $vown/math.h in the file table"; }
   for v in "C_INCLUDE_PATH=$WORK/ownlink" "C_INCLUDE_PATH=$own:$WORK/ownlink" \
       "C_INCLUDE_PATH=$WORK/ownlink:$own" "C_INCLUDE_PATH=$WORK/inc/../ownlink" \
       "C_INCLUDE_PATH=$WORK/ownlink/../$(basename "$own")" "CPATH=$WORK/ownlink" \
       "C_INCLUDE_PATH=$WORK/cip:$WORK/ownlink"; do
     env "$v" "$BIN" --cpp=$cpp -E tg.c > out.txt 2> err.txt
-    if grep -qF "# 1 \"$own/tgmath.h\"" out.txt && ! grep -q ownlink out.txt && [ ! -s err.txt ]; then
+    if grep -qF "# 1 \"$vown/tgmath.h\"" out.txt && ! grep -q ownlink out.txt && [ ! -s err.txt ]; then
       pass=$((pass+1)); else fail=1; echo "FAIL own-alias $cpp $v"; head -3 err.txt; grep '^# ' out.txt | head -3; fi
     env "$v" "$BIN" --cpp=$cpp --emit=json sq.c > sq-alias.json 2>&1
     cmp -s sq-$cpp.json sq-alias.json && pass=$((pass+1)) || { fail=1; echo "FAIL own-alias-json $cpp $v"; }
@@ -785,7 +790,7 @@ for cpp in internal external; do
   (cd eqd && C_INCLUDE_PATH='=/inc' "$BIN" --cpp=$cpp --cc=./srcc w7.c > ../out.txt 2> ../err.txt)
   [ $? = 0 ] && [ ! -s err.txt ] && pass=$((pass+1)) || { fail=1; echo "FAIL eq-literal $cpp"; cat err.txt; }
   (cd eqd && C_INCLUDE_PATH='=/own' "$BIN" --cpp=$cpp --cc=./srcc -E fl.c > ../out.txt 2> ../err.txt)
-  grep -qF "# 1 \"$own/float.h\"" out.txt && ! grep -q '=/own' out.txt && pass=$((pass+1)) ||
+  grep -qF "# 1 \"$vown/float.h\"" out.txt && ! grep -q '=/own' out.txt && pass=$((pass+1)) ||
     { fail=1; echo "FAIL eq-own $cpp"; cat err.txt; grep '^# ' out.txt | head -3; }
 done
 (cd eqd && C_INCLUDE_PATH='=/inc' "$BIN" --cc=./srcc --print-cpp-command w7.c > ../out.txt 2>&1)
@@ -796,9 +801,41 @@ linked=$(sed -n 's/^frontend-include-dir: //p' out.txt)
 real=$WORK/xdgreal/${linked#"$WORK/xdglink/"}
 for cpp in internal external; do
   XDG_CACHE_HOME=$WORK/xdglink C_INCLUDE_PATH=$real "$BIN" --cpp=$cpp -E tg.c > out.txt 2> err.txt
-  if [ -n "$linked" ] && [ "$linked" != "$real" ] && grep -qF "# 1 \"$linked/tgmath.h\"" out.txt &&
-      ! grep -q xdgreal out.txt; then
+  if [ -n "$linked" ] && [ "$linked" != "$real" ] && grep -qF "# 1 \"$vown/tgmath.h\"" out.txt &&
+      ! grep -q xdgreal out.txt && ! grep -q xdglink out.txt; then
     pass=$((pass+1)); else fail=1; echo "FAIL own-real-path $cpp ($linked, $real)"; head -3 err.txt; fi
+done
+
+# No output depends on where the frontend's headers are cached (#290):
+# under $XDG_CACHE_HOME, or $HOME/.cache, of different lengths, the AST,
+# the typed source tree, the preprocessed text, the C output and the
+# diagnostics are byte for byte the same with both preprocessors, and
+# name none of those directories. (Positions count bytes of their own
+# file's text, #402, so the length of a header's path moves none.)
+mkdir -p cache-a "cache-dir-of-another-length" home-a "home-of-another-length"
+printf '#include <float.h>\n#include <stdarg.h>\n#include <stddef.h>\n#include <math.h>\n' > cachepath.c
+printf 'float m = FLT_MAX;\nint f(int n, ...) { va_list ap; va_start(ap, n); int r = va_arg(ap, int);\n' >> cachepath.c
+printf '  va_end(ap); return r + (int)sizeof(max_align_t) + isnan(1.0); }\n' >> cachepath.c
+for cpp in internal external; do
+  for mode in --emit=json --emit=typed-json -E --emit=c; do
+    k=0
+    for setting in "XDG_CACHE_HOME=$WORK/cache-a" "XDG_CACHE_HOME=$WORK/cache-dir-of-another-length" \
+        "HOME=$WORK/home-a" "HOME=$WORK/home-of-another-length"; do
+      if [ "${setting%%=*}" = HOME ]; then
+        env -u XDG_CACHE_HOME "$setting" "$BIN" --cpp=$cpp $mode --diagnostics=json cachepath.c > cp-$k.txt 2>&1
+      else
+        env "$setting" "$BIN" --cpp=$cpp $mode --diagnostics=json cachepath.c > cp-$k.txt 2>&1
+      fi
+      k=$((k+1))
+    done
+    if cmp -s cp-0.txt cp-1.txt && cmp -s cp-0.txt cp-2.txt && cmp -s cp-0.txt cp-3.txt &&
+        ! grep -qE 'cache-a|cache-dir-of|home-a|home-of' cp-0.txt cp-1.txt cp-2.txt cp-3.txt &&
+        { [ "$mode" != --emit=json ] || grep -qF "\"$vown/math.h\"" cp-0.txt; }; then
+      pass=$((pass+1))
+    else
+      fail=1; echo "FAIL cache-path-independent $cpp $mode"; diff cp-0.txt cp-1.txt | head -5; diff cp-0.txt cp-3.txt | head -5
+    fi
+  done
 done
 
 # The host's diagnostics are bounded (16 MiB by default), with -w too: a

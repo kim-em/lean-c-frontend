@@ -839,8 +839,7 @@ preprocessed for it. These headers are part of the frontend
 are written at probe time into
 `$XDG_CACHE_HOME/cfrontend/include-VERSION-HASH` (or
 `$HOME/.cache/...`), where `HASH` identifies their text (16 hexadecimal
-digits, leading zeros included, so that the path has one length whatever
-the text: offsets count it); an existing file
+digits, leading zeros included); an existing file
 with the right text is left alone. A file is written under a temporary name
 of its own (the process identifier and 64 random bits) and then renamed, so
 concurrent runs, and concurrent library calls in one process, never see a
@@ -856,12 +855,24 @@ and after it exits: an entry other than the headers, or a header with other
 bytes, is `cpp.frontend-headers` naming it, and the run's output is not
 used. So a file that another process adds after the probe is refused by
 the next run, and one present during a run by that run, unless it is
-removed again before the run ends. That remaining window is accepted: the
-directory's path is in the output (the locations of declarations in
-`<math.h>`), which must be the same for the same input, so the compiler
-cannot be given a fresh private copy per run; and a process that can add
-and remove files in the user's cache within a run can as well change the
-frontend's own files. The built-in preprocessor serves the headers from
+removed again before the run ends. That remaining window is accepted: a
+process that can add and remove files in the user's cache within a run
+can as well change the frontend's own files.
+
+Both preprocessors name the headers as if they were in
+`<cfrontend-include>` (#290), a name no file on the disk has, which the
+pure entry point's environment also uses for them (docs/INTERFACE.md,
+*The Lean API*): `<cfrontend-include>/stddef.h` in line markers, `-E`
+output, positions and the file table of `--emit=json`. The
+built-in preprocessor presumes that name for a file it reads from the
+directory (`InternalCpp.Config.frontendName`); the external one's line
+markers are rewritten so (`ExternalCpp.presumeFrontendNames`). So no output
+depends on where the headers are cached, `$XDG_CACHE_HOME` or `$HOME`
+(`tests/cli/run.sh`, `cache-path-independent`), and positions do not
+depend on the length of that path either (offsets count bytes of each
+file's own text, docs/AST.md, *Source positions*). The real path is used
+only to read the files, is what `--print-cpp-env` shows, and is what the
+external preprocessor's own diagnostics name. The built-in preprocessor serves the headers from
 memory and never reads the directory: a path in it names a bundled header
 or nothing, and a path that reaches it by another spelling or through a
 symbolic link is not read from the disk either (docs/INTERFACE.md, *The
@@ -887,11 +898,11 @@ directories, so the directories before it are searched first, and an
 A `-I` directory that is the same directory is dropped as any `-I`
 directory that is also a system directory. So the bundled headers are found exactly where they are
 without such an entry, before the host's headers of the same names, and
-named by the directory's own name: the line markers, and the file table of
-`--emit=json`, are the same. The directory's own name is the one the probe
-wrote the headers to (`$XDG_CACHE_HOME` or `$HOME` as set); it is not
-replaced by its real path, so that the names in the output do not depend on
-how the cache's parents are linked. Only what `realpath` shows is seen:
+found under the directory's own name, so named `<cfrontend-include>/NAME`:
+the line markers, and the file table of `--emit=json`, are the same. The
+directory's own name is the one the probe wrote the headers to
+(`$XDG_CACHE_HOME` or `$HOME` as set); it is not replaced by its real
+path. Only what `realpath` shows is seen:
 
 - the same directory under another mount (a bind mount) has another real
   path, and stays on the list as another directory. The built-in
