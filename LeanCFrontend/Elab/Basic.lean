@@ -414,6 +414,12 @@ structure State where
   `strings`. Several C names may share a symbol through assembler names;
   `resolveSymbols` makes them one entity at the end. -/
   symbols : Std.HashMap String SymOwner := {}
+  /-- While an operand that `discarded` discards is typed, for each symbol
+  whose entry in `symbols` the operand changed, whether `symbols` had it
+  before the operand (`noteSymbol`): what `State.discarding` asks of the
+  state before it, which `discarded` therefore does not keep (#397); `none`
+  outside every such operand. -/
+  symbolsBefore : Option (Std.HashMap String Bool) := none
   diags : Array Diagnostic := #[]
   errors : Nat := 0
   /-- The type `__builtin_va_list`. -/
@@ -1085,10 +1091,21 @@ def freshName (base : String) : ElabM String := do
   set { s with fresh := s.fresh + 1 }
   return s!"{base}.{s.fresh}"
 
+/-- `s`, about to change the entry of `sym` in `symbols`: inside an operand
+that `discarded` discards, with whether `symbols` had it before the
+operand, unless an earlier change recorded it (`State.symbolsBefore`). -/
+def State.noteSymbol (s : State) (sym : String) : State :=
+  match s.symbolsBefore with
+  | some m => if m.contains sym then s
+    else { s with symbolsBefore := some (m.insert sym (s.symbols.contains sym)) }
+  | none => s
+
 /-- Record the owner of a new symbol, unless it has one: a generated symbol
 never hides the user entity whose assembler name it is. -/
 def addSymbol (sym : String) (o : SymOwner) : ElabM Unit :=
-  modify fun s => if s.symbols.contains sym then s else { s with symbols := s.symbols.insert sym o }
+  modify fun s => if s.symbols.contains sym then s else
+    let s := s.noteSymbol sym
+    { s with symbols := s.symbols.insert sym o }
 
 /-! ## Function context -/
 
@@ -1178,6 +1195,41 @@ def dropped (e : TypedSource.Expr) : ElabM Unit := do
   if (← get).fn.isNone then return
   declareDropped e.decls
 
+/-- What `State.discarding` reads of the state before the code it
+discards. -/
+structure DiscardBase where
+  strings : Nat
+  globals : Nat
+  sourceDepth : Nat
+  /-- The size of `vaArgPackUses`, which code only pushes to. -/
+  vaArgPackUses : Nat
+  /-- The function's `FnCtx.hasVM` and `FnCtx.funcName`. -/
+  fnFlags : Option (Bool × Option String)
+  constants : Std.HashMap String StaticInit
+  /-- The symbols, or `none` where the state after records which the
+  code changed (`State.symbolsBefore`). -/
+  symbols : Option (Std.HashMap String SymOwner)
+
+/-- What `State.discarding` reads of `s`. -/
+def State.discardBase (s : State) : DiscardBase :=
+  { strings := s.strings.size, globals := s.globals.size, sourceDepth := s.sourceDepth,
+    vaArgPackUses := s.vaArgPackUses.size, fnFlags := s.fn.map fun c => (c.hasVM, c.funcName),
+    constants := s.constants, symbols := some s.symbols }
+
+/-- The record of an enclosing operand (`outer`, `State.symbolsBefore`)
+after an inner one recorded `inner`: a symbol the enclosing one changed
+before keeps its record, and another has the inner one's (the symbols
+were then as before the enclosing operand). The smaller record is added
+to the larger, so that nested operands cost time in what they record, not
+in their depth times it (the record is only looked up, never iterated). -/
+def mergeSymbolsBefore (outer inner : Option (Std.HashMap String Bool)) :
+    Option (Std.HashMap String Bool) :=
+  match outer, inner with
+  | some o, some i =>
+    if i.size ≤ o.size then some (i.fold (init := o) fun o k b => if o.contains k then o else o.insert k b)
+    else some (o.fold (init := i) fun i k b => i.insert k b)
+  | o, _ => o
+
 /-- The state `s1` that typing code that is checked but not evaluated
 (`typedInPlace`) reached from `s0`, with `fresh` names its own
 (`sourceDepth`), less what is part of the program only to be run or
@@ -1192,22 +1244,35 @@ statement expression) or they have none (a compound literal). The flags
 for code generation that the code set are those of `s0`: a variable length
 array in it (`FnCtx.hasVM`), a use of `__builtin_va_arg_pack`
 (`vaArgPackUses`), the string of `__func__` (`FnCtx.funcName`, made again
-by a later use). -/
-def State.discarding (s0 s1 : State) : State :=
-  let n0 := s0.strings.size
-  let g0 := s0.globals.size
+by a later use).
+
+`s0` is what this reads of the state before the code (`DiscardBase`): not
+the state itself, whose tables would otherwise be shared while the code
+updates them, and so copied at the first update (#397). -/
+def State.discarding (s0 : DiscardBase) (s1 : State) : State :=
+  let n0 := s0.strings
+  let g0 := s0.globals
   let movedS := s1.strings.extract n0 s1.strings.size
   let movedG := s1.globals.extract g0 s1.globals.size
-  let fn := match s0.fn, s1.fn with
-    | some c0, some c1 => some { c1 with hasVM := c0.hasVM, funcName := c0.funcName }
+  let fn := match s0.fnFlags, s1.fn with
+    | some (hasVM, funcName), some c1 => some { c1 with hasVM, funcName }
     | _, f => f
-  let s := { s1 with sourceDepth := s0.sourceDepth, vaArgPackUses := s0.vaArgPackUses, fn }
+  let vap := s1.vaArgPackUses
+  let s := { s1 with sourceDepth := s0.sourceDepth, fn,
+                     vaArgPackUses := if vap.size == s0.vaArgPackUses then vap else vap.extract 0 s0.vaArgPackUses }
   if movedS.isEmpty && movedG.isEmpty then s else
   let so := s1.sourceOnly
   let so := { so with strings := so.strings ++ movedS, globals := so.globals ++ movedG,
                       globalInits := so.globalInits ++
                         (Array.range' g0 movedG.size).map fun i => s1.typedInits[i]? }
-  let gone := (movedS.map (·.symbol) ++ movedG.map (·.symbol)).filter (!s0.symbols.contains ·)
+  -- Whether the state before had the symbol: as recorded where the code
+  -- changed its entry, and else as now.
+  let had (sym : String) : Bool := match s0.symbols with
+    | some m => m.contains sym
+    | none => match s1.symbolsBefore.bind (·[sym]?) with
+      | some b => b
+      | none => s1.symbols.contains sym
+  let gone := (movedS.map (·.symbol) ++ movedG.map (·.symbol)).filter (!had ·)
   let symbols := gone.foldl (fun m sym => m.erase sym) s1.symbols
   if movedG.isEmpty then
     { s with strings := s1.strings.extract 0 n0, symbols, sourceOnly := so }
@@ -1235,12 +1300,22 @@ automatic objects are the program's, as those of the operand of `sizeof`
 are; its generated names are typing's own (`freshName`), so the program's
 other generated names are as without it. -/
 def discarded (x : ElabM α) : ElabM α := do
+  -- Only what `State.discarding` reads of the state before (#397), with
+  -- the symbols whose entries the operand changes recorded as it changes
+  -- them (`State.symbolsBefore`), from none.
   let s ← get
-  set { s with sourceDepth := s.sourceDepth + 1 }
+  let s0 := { s.discardBase with symbols := none }
+  let outer := s.symbolsBefore
+  set { s with sourceDepth := s.sourceDepth + 1, symbolsBefore := some {} }
   let r ← try x catch e =>
-    modify fun s1 => { s1 with sourceDepth := s.sourceDepth }
+    modify fun s1 => { s1 with sourceDepth := s0.sourceDepth,
+                               symbolsBefore := mergeSymbolsBefore outer s1.symbolsBefore }
     throw e
-  modify s.discarding
+  -- (The record read from the result, so that `s1` is not kept alive
+  -- while `State.discarding` updates its tables.)
+  modify fun s1 =>
+    let s2 := State.discarding s0 s1
+    { s2 with symbolsBefore := mergeSymbolsBefore outer s2.symbolsBefore }
   return r
 
 /-- `discarded x`, an expression, which lowering drops (`dropped`). -/
@@ -2338,6 +2413,18 @@ types in memory. -/
 def sameCType (a b : CType) : Bool :=
   withPtrEq a b (fun _ => TypeMemo.typeEqDag (.ofType a) (.ofType b))
     (fun h => h ▸ TypeMemo.typeEqDag_refl _)
+
+/-- `a == b` (the typedef names included), as `sameCType`: by address
+first, then `TypeMemo.typeEqDag`. The derived `==` walks the two types as
+trees, exponentially larger than in memory for a chain of typedefs of
+function types (issue #395). -/
+def sameQualType (a b : QualType) : Bool :=
+  withPtrEq a b (fun _ => TypeMemo.typeEqDag a b) (fun h => h ▸ TypeMemo.typeEqDag_refl _)
+
+theorem sameQualType_eq (a b : QualType) : sameQualType a b = (a == b) := by
+  simp only [sameQualType, withPtrEq]
+  rw [Bool.eq_iff_iff, TypeMemo.typeEqDag_iff]
+  exact (QualType.beqS_iff a b).symm
 
 /-- Whether `adjustedNames` records the typedef `name` with the pointee `c`. -/
 def adjustedHas (m : Std.HashMap String (Array CType)) (name : String) (c : CType) : Bool :=

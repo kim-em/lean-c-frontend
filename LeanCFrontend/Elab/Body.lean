@@ -3170,7 +3170,7 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) :
       s1.functions.size != s0.functions.size || s1.tableEdits != s0.tableEdits ||
       labels s1 != labels s0
     if declares then
-      set { s0.discarding s1 with pendingBounds := s0.pendingBounds }
+      set { State.discarding s0.discardBase s1 with pendingBounds := s0.pendingBounds }
       for (_, x, _) in s1.pendingBounds.extract s0.pendingBounds.size s1.pendingBounds.size do
         dropped x
     else set (s0.withErrorsOf s1)
@@ -3990,7 +3990,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
       if file then
         let g := (← get).globals[idx]!
         let (t, oi) ← elabStaticInitSized g.type i pos pre (flexOK := true)
-        let align ← if t == g.type then pure g.align else pure (max g.align (← objectAlign t s a pos (incompleteAt := true)))
+        let align ← if sameQualType t g.type then pure g.align else pure (max g.align (← objectAlign t s a pos (incompleteAt := true)))
         let ro := isReadOnlyObject (← get) t
         modify fun st => { st with globals := st.globals.modify idx ({ · with type := t, align, readOnly := ro }),
                                    typedInits := st.typedInits.insert idx oi }
@@ -4001,7 +4001,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
           -- (The object's own type, as such, when the declaration gave the
           -- object its type here.)
           setLinkedType name (.global idx)
-            (if v == g.type || !compatibleQual st v t then t else compositeQual st v t)
+            (if sameQualType v g.type || !compatibleQual st v t then t else compositeQual st v t)
     return #[]
   -- A local explicit register variable (GCC manual, *Local Register
   -- Variables*). GCC ignores the label, with a warning, on an automatic

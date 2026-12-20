@@ -100,6 +100,7 @@ entities may share the symbol: each C name is its own entity, and
 def renameSymbol (o : SymOwner) (old new : String) : ElabM Unit := do
   if old == new then return
   modify fun st =>
+    let st := (st.noteSymbol old).noteSymbol new
     let symbols := if st.symbols[old]? == some o then st.symbols.erase old else st.symbols
     { st with symbols := if symbols.contains new then symbols else symbols.insert new o }
 
@@ -733,6 +734,7 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
         gnuInline := if s.isInline then some a.gnuInline else none,
         asmLabeled := asmLabel.isSome, noreturnFirst, builtinRival, builtinUnknown }
     modify fun st =>
+      let st := st.noteSymbol f.symbol
       { st with
         functions := st.functions.push f,
         linked := st.linked.insert name (.function idx),
@@ -957,6 +959,7 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (
         tlsModel := a.tlsModel, align, explicitAlign := explicitAlignOf s a, attrs := symbolAttrs a,
         loc := pos, outputLoc, declLocs := #[dl], common }
     modify fun st =>
+      let st := st.noteSymbol g.symbol
       { st with
         globals := st.globals.push g,
         linked := st.linked.insert name (.global idx),
