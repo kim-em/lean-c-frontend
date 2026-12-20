@@ -3407,7 +3407,7 @@ A literal longer than the array (its terminating null character aside) is
 an error, or with `-fpermissive` a warning and the literal's first code
 units, as many as the array has elements, as GCC does. -/
 partial def stringInitFor? (t : QualType) (e : Syntax.Expr) : ElabM (Option (Array Nat)) := do
-  let .string l lit := e.unparen | return none
+  let some (l, lit) := e.initString? | return none
   let .array elem len := t.ty | return none
   let some ek := intKindOf? (← get) elem.ty | return none
   let (units, sk) ← stringUnits l.pos lit
@@ -3656,8 +3656,15 @@ partial def initListItems (t : QualType) (l : Syntax.Loc) (items : Array InitIte
     -- every element (GCC manual, "Designated Inits"): its expressions with
     -- side effects, or that read an object (which the range's earlier
     -- stores may write, as each step is evaluated at its place), are
-    -- evaluated into temporaries, which the elements read.
-    if placed.any (fun (lo, hi) => lo < hi) && v.anyNotConstant && (← getFn).isSome then
+    -- evaluated into temporaries, which the elements read. Not in a static
+    -- or `constexpr` initialiser, at block scope too: its value is a
+    -- constant, computed at translation time, and evaluating it again for
+    -- each element is the same; an arm of a constant conditional that is
+    -- not taken is never evaluated (`static int a[3] = { [0 ... 2] = 1 ? 7
+    -- : f() };` and `constexpr double d[2] = { [0 ... 1] = 1 ? 2.0 : f() };`
+    -- are accepted by GCC 14, #439).
+    if placed.any (fun (lo, hi) => lo < hi) && v.anyNotConstant && (← getFn).isSome &&
+        !(← get).inStaticInit && !(← get).inConstexprInit then
       let (shared, temps) ← (shareRangeValue v).run {}
       match tree.setAt (← get) t placed shared with
       | .ok (tree', _, _) => tree := tree'

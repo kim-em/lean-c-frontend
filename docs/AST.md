@@ -587,7 +587,13 @@ A function type (`FunType`) records:
   pointers, and top-level qualifiers are removed; C11 6.7.6.3p7, p8, p15);
 - whether the function is variadic;
 - whether it is prototyped. An unprototyped type (`int f()` before C23)
-  has no parameter list. In C23, `()` means `(void)`.
+  has no parameter list. In C23, `()` means `(void)`; the only
+  unprototyped type there is `int ()`, of an implicit declaration (with
+  `-fpermissive`, as GCC 14 gives it) and what `__typeof__` makes of it,
+  which `--emit=c` prints as a typedef, `typedef __typeof__ (h)
+  __lcf_noproto;`, after an implicit declaration of a function `h` whose
+  type is compatible with it, made in `_Static_assert (sizeof (h ()),
+  "...");` at file scope (`Emit.noprotoWitness?`, #425).
 
 Sizes and alignments (both targets): `_Bool` and the character types are 1
 byte; `short` is 2; `int` is 4; `long`, `long long` and pointers are 8; the

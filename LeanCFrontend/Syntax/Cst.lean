@@ -407,6 +407,17 @@ def Expr.unparen : Expr → Expr
   | .paren _ e => e.unparen
   | e => e
 
+/-- The string literal that `e` is, inside any parentheses and GNU
+`__extension__`, for a string literal initialising a character array
+(C11 6.7.9p14). GCC 14 accepts `char s[] = __extension__ "ab";` and
+`char s[] = ("ab");` (with `-pedantic`, the parenthesised form is
+diagnosed) as string initialisers (black-box tests, #440). -/
+def Expr.initString? : Expr → Option (Loc × StrLit)
+  | .string l lit => some (l, lit)
+  | .paren _ e => e.initString?
+  | .extension _ e => e.initString?
+  | _ => none
+
 def GenericAssoc.loc : GenericAssoc → Loc
   | .mk l _ _ => l
 

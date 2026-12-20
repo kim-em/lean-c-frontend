@@ -1,0 +1,2 @@
+function f: int (void), external linkage, no definition
+function g: double (void), external linkage, external definition

@@ -1,0 +1,11 @@
+composite #1 struct P: size 8, align 4
+  a: int at byte 0
+  b: int at byte 4
+object a: int [3], none linkage, definition, align 4, symbol a.0
+  data: int4 7 int4 7 int4 7
+object ps: struct P [2], none linkage, definition, align 16, symbol ps.1
+  data: int4 2 int4 3 int4 2 int4 3
+object b: int [2][2], none linkage, definition, align 16, symbol b.2
+  data: int4 9 int4 9 int4 9 int4 9
+function f: int (void), external linkage, no definition
+function g: int *(void), external linkage, external definition

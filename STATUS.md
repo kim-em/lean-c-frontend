@@ -1078,6 +1078,22 @@ requirement `hardwarefloat`).
   (`-fpermissive`), `--emit=c` calls a function without a prototype
   through the prototype of the promoted arguments' types.
 
+- **Three initialiser and `--emit=c` fixes (#439, #440, #425; no format
+  change).** A GNU range initialiser in a block-scope `static` or
+  `constexpr` object's initialiser is a constant and no longer gets an
+  automatic temporary, so `static int a[3] = { [0 ... 2] = 1 ? 7 : f() };`
+  in a function is accepted, as GCC 14 accepts it (it was
+  `init.not-constant`). A string literal after `__extension__`, in any mix
+  with parentheses, initialises a character array, as in GCC 14 (`char
+  s[] = __extension__ "ab";` took the pointer path and was refused). In
+  C23 with `-fpermissive`, `--emit=c` prints the type `int ()` without a
+  prototype of an implicit declaration (and what `__typeof__` makes of it)
+  as a typedef of the `__typeof__` of an implicit declaration that the
+  output makes in a file-scope `sizeof`, `_Static_assert (sizeof (h ()),
+  "...")`, since C23 has no declarator for it: it printed `int h();`,
+  which is `int h(void)` in C23, so elaborating the output gave other
+  declarations. Such output, like the original, needs `-fpermissive`.
+
 - **Declarations and attributes as GCC 14 treats them (#389; in place in
   AST version 1, from the commit that makes it; docs/AST.md, *Builtins*,
   *Functions*, *Attributes*).** A library function a builtin call declared

@@ -1090,6 +1090,56 @@ if command -v "${GCC:-gcc}" > /dev/null; then
   if [ $ok = 1 ]; then pass=$((pass+1))
   else fail=1; echo "FAIL permissive round trip: GCC's results differ (output and exit status)"; fi
 fi
+# C23 with -fpermissive (#425): an implicit declaration gives h the type
+# int () without a prototype, as GCC 14 does, which C23 has no declarator
+# for (`int h();` is `int h(void)` there). The --emit=c output makes the
+# implicit declaration itself, in a `sizeof` at file scope, and names the
+# type by a typedef of its `__typeof__`: elaborating it gives the same
+# declarations (--emit=decls), it is a fixed point (permissive-c23.c),
+# and GCC compiles it in C23 with -fpermissive, the program behaving as
+# the original. In
+# permissive-c23-later.c the only function type without a prototype is
+# that of `__typeof__ (h)`, h being declared later with a prototype, and the
+# output's implicit declaration is of another function whose type is
+# compatible with int (); in C17 the output keeps `int h();`.
+printf 'int k(void) { return h(1, 2) + h(3); }\nint m(void) { h(1); __typeof__(h) *p = h; return p(1, 2) + p(); }\n' > permissive-c23.c
+cat > permissive-c23-later.c <<'EOF'
+extern int printf(const char *, ...);
+int k(void) { (void)sizeof h(1, 2); __typeof__(h) *p = h; static __typeof__(h) *const q[2] = { h, h }; return p(20, 3) + q[1](33, 9); }
+int h(int a, int b) { return a - b; }
+int main(void) { int r = k(); printf("%d\n", r); return r; }
+EOF
+for c23 in permissive-c23 permissive-c23-later; do
+  expect "$c23-emit" 0 - - -- -std=c23 -fpermissive -w --emit=c -o "$c23-out.c" "$c23.c"
+  expect "$c23-typedef" 0 - ") __lcf_noproto;" -- -std=c23 -fpermissive -w --emit=c "$c23.c"
+  expect "$c23-decls-orig" 0 - - -- -std=c23 -fpermissive -w --emit=decls -o "$c23-orig.decls" "$c23.c"
+  expect "$c23-decls-out" 0 - - -- -std=c23 -fpermissive -w --emit=decls -o "$c23-out.decls" "$c23-out.c"
+  expect "$c23-emit-again" 0 - - -- -std=c23 -fpermissive -w --emit=c -o "$c23-out2.c" "$c23-out.c"
+  if cmp -s "$c23-orig.decls" "$c23-out.decls" && grep -q 'unprototyped fn() -> int' "$c23-out.decls"; then
+    pass=$((pass+1))
+  else fail=1; echo "FAIL $c23 round trip: the declarations differ"; diff "$c23-orig.decls" "$c23-out.decls" | head -10; fi
+  # (The first line names the input file. Not for permissive-c23-later.c,
+  # whose references to h in k, of the type int () there, have the
+  # output's type of h, with its prototype, converted, as in C17.)
+  if [ "$c23" = permissive-c23 ]; then
+    if cmp -s <(tail -n +2 "$c23-out.c") <(tail -n +2 "$c23-out2.c"); then pass=$((pass+1))
+    else fail=1; echo "FAIL $c23 round trip: not a fixed point"; diff "$c23-out.c" "$c23-out2.c" | head -10; fi
+  fi
+done
+expect permissive-c23-run 41 - "observation 1: exit 41" -- -std=c23 -fpermissive -w --run permissive-c23-later.c
+expect permissive-c17-keeps-parens 0 - "int h();" -- -std=c17 -fpermissive -w --emit=c permissive-c23.c
+if command -v "${GCC:-gcc}" > /dev/null && [ "$("${GCC:-gcc}" -dumpversion | cut -d. -f1)" -ge 14 ]; then
+  ok=0
+  if "${GCC:-gcc}" -std=c2x -fpermissive -w -c permissive-c23-out.c -o permissive-c23-out.o 2> /dev/null \
+      && "${GCC:-gcc}" -std=c2x -fpermissive -w permissive-c23-later.c -o permissive-c23-orig 2> /dev/null \
+      && "${GCC:-gcc}" -std=c2x -fpermissive -w permissive-c23-later-out.c -o permissive-c23-emitted 2> /dev/null; then
+    o1=$(./permissive-c23-orig); s1=$?
+    o2=$(./permissive-c23-emitted); s2=$?
+    [ "$o1" = 41 ] && [ $s1 = 41 ] && [ "$o2" = 41 ] && [ $s2 = 41 ] && ok=1
+  fi
+  if [ $ok = 1 ]; then pass=$((pass+1))
+  else fail=1; echo "FAIL permissive C23 round trip: GCC rejects the output, or its results differ"; fi
+fi
 # -fpermissive (#78): an integer from a pointer without a cast is the
 # pointer converted as by a cast, with a warning (GCC 14 and later need
 # -fpermissive; older ones warn), and an escape out of range for its code
