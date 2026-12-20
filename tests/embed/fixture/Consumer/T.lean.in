@@ -21,6 +21,19 @@ def lit : Embed.Included := include_c "main.c" using "../c/embed.json"
 #eval show CommandElabM Unit from logInfo m!"manifest-path {lit.manifestPath}"
 example : lit.manifestPath = "c/embed.json" := by decide +kernel
 
+-- The manifest, frozen (#463): the one on the disk, valid, and its digest
+-- is the record's, which the kernel computes (a few seconds: SHA-256 of
+-- the manifest's canonical JSON).
+set_option maxHeartbeats 200000 in
+theorem lit_manifest : lit.manifest.digest = lit.record.manifest := by decide +kernel
+#eval show CommandElabM Unit from do
+  let dir := (System.FilePath.mk (← getFileName)).parent.getD "."
+  let .ok m := Pinned.Manifest.parse (← IO.FS.readFile (dir / "../c/embed.json")) | throwError "parse"
+  let ax ← liftCoreM (Lean.collectAxioms ``lit_manifest)
+  let valid := match lit.manifest.validate with | .ok _ => true | .error _ => false
+  logInfo m!"manifest-frozen {lit.manifest.toJson.render == m.toJson.render && valid &&
+    lit.manifest.digest == lit.record.manifest && ax.all (· ∈ [``propext, ``Quot.sound, ``Classical.choice])}"
+
 -- The primary file's bytes, exactly: those the record hashes, and those
 -- on the disk; the kernel reduces them too.
 #eval show CommandElabM Unit from do

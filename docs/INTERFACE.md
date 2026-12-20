@@ -895,7 +895,19 @@ through a symbolic link to it (`using "c/alias.json"`), since its package
 roots and expected records are found from the path that names it, and
 the locator would name another file (a symbolic link among the
 directories above it is fine: the system resolves it alike for all). The
-fourth field, `source : ByteArray`, is the primary file's bytes exactly as
+fourth field, `manifest : Pinned.Manifest` (#463), is the manifest
+itself, frozen as the record is (its target as the constant of its name,
+`Embed.targetConsts`): `include_c` checks that its digest is
+`record.manifest` and that it passes `Manifest.validate`
+(`Embed.frozenManifest`), so a consumer uses it (lvcc's
+`SystemFiles.intake u.manifest u.record u.elaborated.program`) without the
+file and without hashing it again. The kernel computes the digest as
+well (`Json.renderTo` and `Sha256.digest` are structural): `example :
+u.manifest.digest = u.record.manifest := by decide +kernel` takes about
+0.6 s per 64-byte block of the manifest's canonical JSON (3 s for one of
+300 bytes). `Manifest.validate` does not reduce in the kernel (it uses
+`String.contains`, `String.splitOn` and subarrays); the elaboration-time
+check stands for it. The fifth field, `source : ByteArray`, is the primary file's bytes exactly as
 elaborated (#220), whose SHA-256 is the record's first read, frozen as a
 byte array literal (for `inline_c`, the unit's bytes): a consumer that compiles the unit itself takes them
 from the constant. Its errors are the

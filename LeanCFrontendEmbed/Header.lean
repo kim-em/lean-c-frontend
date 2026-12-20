@@ -63,6 +63,7 @@ structure TailIncluded where
   diagnostics : Array Diagnostic
   record : Pinned.Record
   manifestPath : String
+  manifest : Pinned.Manifest
   source : ByteArray
 
 derive_freeze TailIncluded
@@ -73,6 +74,7 @@ def TailIncluded.toIncluded (H : Ast.Program) (x : TailIncluded) : Included wher
   elaborated := { program := H.extend x.tail, diagnostics := x.diagnostics }
   record := x.record
   manifestPath := x.manifestPath
+  manifest := x.manifest
   source := x.source
 
 /-- The header programs declared by `c_header`, by the name of their
@@ -130,7 +132,7 @@ syntax (name := includeCExtending) "include_c " str " using " str " extending " 
     unless Pinned.sameProgram (H.extend tail) u do
       throwError "include_c: internal error: the unit is not the header program '{hdr}' extended by its tail"
     let x : TailIncluded := { tail, diagnostics := v.elaborated.diagnostics, record := v.record,
-                              manifestPath := v.manifestPath, source := v.source }
+                              manifestPath := v.manifestPath, manifest := v.manifest, source := v.source }
     let hExpr := mkApp (mkConst ``Elaborated.program) (mkApp (mkConst ``Included.elaborated) (mkConst hdr))
     return mkApp2 (mkConst ``TailIncluded.toIncluded) hExpr (freezeLit x)
   | .error why =>

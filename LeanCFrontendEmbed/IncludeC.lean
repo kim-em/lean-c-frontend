@@ -25,7 +25,7 @@ open Lean Elab Term
 
 /-- What `include_c` and `inline_c` give: the checked program, with its
 warnings, the record of the pinned environment it was elaborated in, where
-the manifest is, and the primary source's bytes. -/
+the manifest is and the manifest itself, and the primary source's bytes. -/
 structure Included where
   elaborated : Elaborated
   record : Pinned.Record
@@ -36,6 +36,14 @@ structure Included where
   expected records (`Pinned.recordPath`: `c/M.records/f.c.json`) and its
   package roots, and checks every hash. -/
   manifestPath : String
+  /-- The manifest itself (#463), as elaborated: the literal of the value
+  read from the file at `manifestPath`, frozen as the record is. Its
+  digest is `record.manifest` and it passes `Manifest.validate`: both are
+  checked at elaboration (`frozenManifest`), and both reduce in the kernel
+  (`Json.render` and `Sha256` are structural), so a consumer can rely on
+  `manifest.digest = record.manifest` by `decide +kernel` without the
+  manifest file. -/
+  manifest : Pinned.Manifest
   /-- The primary source exactly as elaborated: for `include_c`, the
   primary file's bytes, whose SHA-256 is the record's first read; for
   `inline_c`, the unit's bytes as written in the Lean file. So a consumer
@@ -98,6 +106,18 @@ def manifestLocator (leanFile manifest : String) : IO (Except String String) := 
       so its location cannot be recorded relative to the package"
   return .ok (real.drop pre.length).toString
 
+/-- The manifest `m` that the value of a unit with the record `r` freezes
+(`Included.manifest`), or why it cannot be: its digest must be the one the
+record names, it must pass `Manifest.validate`, and its target must be one
+that freezes as a constant (`targetConst?`). -/
+def frozenManifest (m : Pinned.Manifest) (r : Pinned.Record) : Except String Pinned.Manifest := do
+  if m.digest != r.manifest then
+    throw s!"internal error: the manifest has the digest {m.digest}, but the record names {r.manifest}"
+  if let .error e := m.validate then throw s!"internal error: the manifest is not valid: {e}"
+  if (targetConst? m.target.name).isNone then
+    throw s!"the manifest's target '{m.target.name}' cannot be frozen (it is not among Target.all)"
+  return m
+
 /-- Elaborate the primary file `rel` with the manifest `man` (relative to
 the directory of the Lean file `leanFile`) against its expected record:
 the value, or the error text. -/
@@ -113,7 +133,10 @@ def includeIO (leanFile man rel : String) : IO (Except String Included) := do
     | .ok r => pure r
     | .error e => return .error e
   match ← Pinned.checked l rel expected with
-  | .ok (e, r) => return .ok { elaborated := e, record := r.record, manifestPath, source := r.source }
+  | .ok (e, r) =>
+    match frozenManifest l.manifest r.record with
+    | .ok manifest => return .ok { elaborated := e, record := r.record, manifestPath, manifest, source := r.source }
+    | .error e => return .error s!"{manifest}: {e}"
   | .error ds => return .error ("\n".intercalate (ds.toList.map (·.render)))
 
 /-- `include_c "f.c" using "m.json"`. -/

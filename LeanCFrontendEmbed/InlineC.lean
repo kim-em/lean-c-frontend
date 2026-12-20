@@ -191,7 +191,10 @@ def inlineIO (leanFile man unit : String) (source : ByteArray) (report : Bool) :
   match ← Pinned.checkRun r recPath s!"`lake exe lean-cfront-embed update-inline {leanFile}`" expected with
   | .error ds => return .error (.diagnostics file ds)
   | .ok (e, r) =>
-    return .ok ({ elaborated := e, record := r.record, manifestPath, source := r.source },
+    let frozen ← match frozenManifest l.manifest r.record with
+      | .ok m => pure m
+      | .error e => return .error (.text s!"{manifest}: {e}")
+    return .ok ({ elaborated := e, record := r.record, manifestPath, manifest := frozen, source := r.source },
       if report then some (recPath, r.record.render) else none)
 
 /-- The names of the inline units already elaborated in this file, which

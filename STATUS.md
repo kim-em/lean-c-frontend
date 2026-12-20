@@ -864,6 +864,27 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **The manifest in `include_c`'s value** (#463, for lvcc's
+  `SystemFiles.intake`; no change to the manifest or the record, whose
+  digests stay valid; the literal of every `include_c` and `inline_c`
+  changes). `Embed.Included` has a field `manifest : Pinned.Manifest`,
+  next to `manifestPath`: the manifest the unit was elaborated with,
+  frozen as a literal as the record is (its target as the constant of its
+  name, `Embed.targetConsts`). At elaboration `include_c` and `inline_c`
+  check (`Embed.frozenManifest`) that its digest is `record.manifest` and
+  that it passes `Manifest.validate`, so a consumer uses `u.manifest`
+  without the manifest file and without hashing it again. The kernel
+  computes the digest too: `example : u.manifest.digest = u.record.manifest
+  := by decide +kernel` holds, in about 3 s for a manifest of 300 bytes
+  (0.6 s per 64-byte block of its canonical JSON; tests/embed/run.sh,
+  tests/LeanCFrontendTests/Embed.lean). For that, `Json.renderTo` is
+  structural rather than `partial`, a string that needs escapes is folded
+  over as a list of characters, and `Sha256.digest` has no `while` loop or
+  well-founded recursion; their results are unchanged. `Manifest.validate`
+  does not reduce in the kernel (`String.contains`, `String.splitOn` and
+  subarrays are stuck there): rely on the elaboration-time check, or
+  `#guard` it. The value of a unit on a header program
+  (`TailIncluded`) has the manifest too.
 - **A folded round trip in a static initialiser records the source's
   conversions (#451, from lvcc; new, in place in AST version 1, from the
   commit that makes it; docs/AST.md, *Conversions* and *Static and thread

@@ -113,4 +113,45 @@ deriving instance ToExpr for Event
 deriving instance ToExpr for Record
 end Pinned
 
+/-! ### Manifests (#463)
+
+A manifest has `ToExpr`, so that `include_c` and `inline_c` freeze it
+(`Embed.Included.manifest`). Its target holds functions, so it has no
+derived `ToExpr`: it is frozen as the constant of `Target.all` of its
+name, the only targets a manifest can name (`Manifest.ofJson` reads them
+with `Target.byName?`). -/
+
+namespace Embed
+
+/-- The constant of each target of `Target.all`, by name: what a frozen
+manifest's target is (`targetConst?`). The test suite checks that it
+names exactly the targets of `Target.all`, each the value of its constant. -/
+def targetConsts : List (String × Name) :=
+  [("x86_64-linux", ``Target.x86_64_linux), ("aarch64-linux", ``Target.aarch64_linux),
+   ("x86_64-linux-ldbl64", ``Target.x86_64_linux_ldbl64)]
+
+/-- The constant that freezes the target named `n`, if it has one. -/
+def targetConst? (n : String) : Option Name := targetConsts.lookup n
+
+end Embed
+
+/-- A target as the constant of its name (`targetConst?`). `include_c`
+refuses a manifest whose target has none (`Embed.frozenManifest`), so the
+fallback, the constant of the default target, is never frozen. -/
+instance : ToExpr Target where
+  toExpr t := mkConst ((targetConst? t.name).getD ``Target.x86_64_linux)
+  toTypeExpr := mkConst ``Target
+
+deriving instance ToExpr for Standard
+deriving instance ToExpr for Dialect
+deriving instance ToExpr for ProfileFeature
+deriving instance ToExpr for Profile
+deriving instance ToExpr for MacroOption
+
+namespace Pinned
+deriving instance ToExpr for RootKind
+deriving instance ToExpr for Root
+deriving instance ToExpr for Manifest
+end Pinned
+
 end LeanCFrontend

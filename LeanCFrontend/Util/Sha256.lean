@@ -9,6 +9,9 @@ Released under the Apache License 2.0, see the file LICENSE.
 SHA-256 (FIPS 180-4) of a byte array, in pure Lean, so that the pure entry
 points and the IO ones (`LeanCFrontend.Pinned`) compute the same digests with
 no dependency. Used for the file hashes of a pinned environment's record.
+It has no `while` loop and no well-founded recursion, so the kernel
+computes it too: a consumer decides by kernel reduction that the manifest
+an `include_c` value freezes has the digest its record names (#463).
 -/
 
 namespace LeanCFrontend.Sha256
@@ -56,17 +59,22 @@ own (6.2.2, step 1). The words are arguments, not an array, so that the
 compiled code keeps them unboxed and allocates nothing. -/
 private def rounds (i : Nat) (a b c d e f g h : UInt32)
     (w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 : UInt32) : State :=
-  if i < 64 then
+  -- Structural recursion on the rounds left (`64 - i`), not well-founded
+  -- recursion, so that the kernel unfolds it directly (#463).
+  go (64 - i) i a b c d e f g h w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15
+where
+  go : (n i : Nat) → (a b c d e f g h : UInt32) →
+      (w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 : UInt32) → State
+  | 0, _, a, b, c, d, e, f, g, h, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ => ⟨a, b, c, d, e, f, g, h⟩
+  | n + 1, i, a, b, c, d, e, f, g, h, w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15 =>
     let S1 := rotr e 6 ^^^ rotr e 11 ^^^ rotr e 25
     let ch := (e &&& f) ^^^ (~~~e &&& g)
     let t1 := h + S1 + ch + k[i]! + w0
     let S0 := rotr a 2 ^^^ rotr a 13 ^^^ rotr a 22
     let maj := (a &&& b) ^^^ (a &&& c) ^^^ (b &&& c)
     let w16 := σ1 w14 + w9 + σ0 w1 + w0
-    rounds (i + 1) (t1 + S0 + maj) a b c (d + t1) e f g
+    go n (i + 1) (t1 + S0 + maj) a b c (d + t1) e f g
       w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16
-  else ⟨a, b, c, d, e, f, g, h⟩
-termination_by 64 - i
 
 /-- Process the 64-byte block of `m` at `off` (FIPS 180-4, 6.2.2). -/
 private def block (m : ByteArray) (off : Nat) (s : State) : State :=
@@ -88,7 +96,10 @@ def digest (msg : ByteArray) : ByteArray := Id.run do
   for i in [0:full] do
     s := block msg (64 * i) s
   let mut t := (msg.extract (64 * full) n).push 0x80
-  while t.size % 64 != 56 do t := t.push 0
+  -- The zeros that bring `t`, of `n % 64 + 1` bytes, to 56 modulo 64: a
+  -- bounded loop rather than a `while`, which the kernel cannot unfold
+  -- (#463).
+  for _ in [0:(119 - n % 64) % 64] do t := t.push 0
   let bits := n * 8
   for i in [0:8] do
     t := t.push ((bits >>> (8 * (7 - i))) % 256).toUInt8

@@ -74,3 +74,15 @@ theorem unit_functions : unit.elaborated.program.functions.map (·.name) = #["vx
 #eval show CommandElabM Unit from do
   let ax ← liftCoreM (Lean.collectAxioms ``unit_functions)
   logInfo m!"inline-kernel-decided {ax.all (· ∈ [``propext, ``Quot.sound, ``Classical.choice])}"
+
+-- The manifest, frozen (#463): `inline.json`, whose digest is the
+-- record's, by the kernel.
+set_option maxHeartbeats 200000 in
+theorem unit_manifest : unit.manifest.digest = unit.record.manifest := by decide +kernel
+
+#eval show CommandElabM Unit from do
+  let dir := (System.FilePath.mk (← getFileName)).parent.getD "."
+  let .ok m := Pinned.Manifest.parse (← IO.FS.readFile (dir / "../inline.json")) | throwError "parse"
+  let ax ← liftCoreM (Lean.collectAxioms ``unit_manifest)
+  logInfo m!"inline-manifest {unit.manifest.toJson.render == m.toJson.render && raw.manifest.digest == raw.record.manifest &&
+    ax.all (· ∈ [``propext, ``Quot.sound, ``Classical.choice])}"
