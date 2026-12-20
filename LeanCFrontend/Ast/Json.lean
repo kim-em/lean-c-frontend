@@ -2942,7 +2942,7 @@ def firstDifference (p q : Program) : Option String :=
     arr "fileAsms" p.fileAsms q.fileAsms <|> arr "builtins" p.builtins q.builtins <|>
     arr "pragmas" p.pragmas q.pragmas <|> arr "sharedGlobals" p.sharedGlobals q.sharedGlobals <|>
     arr "sharedFunctions" p.sharedFunctions q.sharedFunctions <|>
-    arr "usedExternals" p.usedExternals q.usedExternals
+    arr "usedExternals" p.usedExternals q.usedExternals <|>
     arr "sections" p.sections q.sections
 
 /-- Encode `p`, decode the text, and check that the result is `p`

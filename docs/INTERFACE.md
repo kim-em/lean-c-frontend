@@ -1157,8 +1157,7 @@ the commands in `LeanCFrontendEmbed.Header`):
   the tail. A unit that is not the header program extended is frozen
   whole, as by `include_c`, with a warning that says why (`include_c:
   the unit does not extend the header program 'hdr': ...`): it adds or
-  completes a struct, union or enum, its primary file's name differs in
-  length from the header program's, it defines or redeclares what the
+  completes a struct, union or enum, it defines or redeclares what the
   header declares, or it adds a thread-local object or an undefined weak
   object or function. Turn the warning into an error with `set_option
   warningAsError true`.
