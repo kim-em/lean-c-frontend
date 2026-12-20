@@ -231,6 +231,14 @@ def noOwnCompoundLit (e : Syntax.Expr) : Bool := Id.run do
     | _ => pure ()
   return true
 
+/-- Whether evaluating `e` may make a temporary object (C11 6.2.4p8): a
+structure or union that is not an lvalue (the value of a call,
+assignment or conditional), whose array member can be pointed to. -/
+def mayMakeTemporary (e : AExpr) : Bool :=
+  TypedSource.foldE (fun b x => b || (x.cat != .lvalue && match x.ty.ty with
+    | .composite _ | .atomic (.composite _) _ _ => true
+    | _ => false)) (fun b _ => b) false e
+
 /-- Whether a statement expression that is only its final expression
 statement `e` (null statements, pragmas and static assertions aside),
 whose value GCC folds to the lvalue `x` (`gccFoldedLvalue?`), is that
@@ -3185,10 +3193,13 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
     stmts := stmts ++ (← takePragmasSince n).map .pragma
     -- A `void` value followed by inert items (`({ (void)f(); ; })`, as
     -- `--emit=c` writes a statement expression without a value) is a
-    -- statement: its value is `void` either way.
+    -- statement: its value is `void` either way. (Not one that may make a
+    -- temporary: as the value, as in GCC, its temporaries live until the
+    -- end of the enclosing full expression, and an expression statement's
+    -- end at its end.)
     if !trail.isEmpty && cat == .rvalue then
       if let some v := value then
-        if v.ty.ty.isVoid then
+        if v.ty.ty.isVoid && !mayMakeTemporary v then
           -- (A labelled one is the labelled expression statement.)
           match (if labelled then stmts.back?.bind (relabelNull v) else none) with
           | some st => stmts := stmts.pop.push st
