@@ -325,25 +325,34 @@ integer-valued pointer constant (`ptrConst`, a C23 `constexpr` object's
 value included), `some false` for a value that is none: the read of an
 object that is not `const` (one that is GCC folds at `-O1` and up, not at
 `-O0`), a call, an assignment, an increment or decrement, a comma operator
-(`(0, &x)`), a statement expression, and the address of an automatic
-object, each converted or not; `none` when the frontend cannot tell, as
-for an operand GCC may fold to a constant (`&x + i - i`, `(long *) (i &
-0)`). -/
+(`(0, &x)`), a statement expression with statements before its value
+(one with none is its value), and the address of an automatic
+object, each converted or not, and the atomic read of an object; `none`
+when the frontend cannot tell, as for an operand GCC may fold to a
+constant (`&x + i - i`, `(long *) (i & 0)`, `q + (a - q)`). -/
 partial def assignedConstant? (st : State) (r : AExpr) : Option Bool :=
   if (ptrConst st r).isSome then some true else
   match (stripParens r).unparen.rawNode with
   | .conv .lvalue y _ _ => if y.ty.quals.const then none else some false
   | .conv .arrayDecay y _ _ | .conv .functionDecay y _ _ | .addrOf y => addressConstant? st y
   | .conv _ x _ _ => assignedConstant? st x
-  -- What is not a constant stepped (`q + 1`), and a conditional with arms
-  -- that are not.
-  | .ptrAdd q .. | .vmPtrAdd q .. => if assignedConstant? st q == some false then some false else none
+  -- What is not a constant stepped by an offset that cannot cancel it: an
+  -- integer constant expression (`q + 1`), or the value of an object
+  -- (`q + i`; but `q + (a - q)` is `a`, a constant, in GCC 14).
+  | .ptrAdd q i _ _ =>
+    let fixed := ((evalIntConstExpr st i.toAstConst).run false).toOption.isSome || offsetReadsObject i
+    if fixed && assignedConstant? st q == some false then some false else none
+  -- A conditional with arms that are not constants.
   | .cond _ a b =>
     if assignedConstant? st a == some false && assignedConstant? st b == some false then some false
     else none
+  -- A statement expression that is only its value is that value (`({ &x;
+  -- })` is a constant); one with statements before it is not (`({ 0; &x;
+  -- })`).
+  | .stmtExpr _ body (some v) => if body.isEmpty then assignedConstant? st v else some false
   | .call ..| .assign .. | .compoundAssign .. | .ptrCompoundAssign .. | .vmPtrCompoundAssign ..
-  | .intPtrAddAssign .. | .incDec .. | .ptrIncDec .. | .vmPtrIncDec .. | .comma .. | .stmtExpr ..
-  | .stmtExprValue .. => some false
+  | .intPtrAddAssign .. | .incDec .. | .ptrIncDec .. | .vmPtrIncDec .. | .comma ..
+  | .stmtExprValue .. | .atomicLoad .. | .atomicExchange .. | .atomicRMW .. | .atomicOp _ => some false
   | _ => none
 
 /-- `assignedConstant?` of the address of the lvalue `y`, when it is not

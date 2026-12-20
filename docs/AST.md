@@ -1748,7 +1748,8 @@ dialects, in system headers and under `__extension__` (otherwise
   continues in the current one), or in a static initialiser of the
   function (`docs/INTERP.md`, *Labels as values*). Since it may go to any label whose address is taken, a
   computed `goto` in a function with any variably modified declaration
-  (an object, typedef, type name or parameter) is refused
+  (an object, typedef, type name, parameter, or declaration without
+  declarators that sets bounds, `__typeof__ (int[n]);`) is refused
   (`unsupported.computed-goto`, recoverable: the rest of the unit is
   still checked), rather than checked against the scopes as a `goto` is
   (6.8.6.1p1): the checker requires that neither the computed `goto` nor
@@ -2864,7 +2865,8 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   operand's type with that alignment (`Quals.align`, as an aligned typedef
   of the type would give it: `__alignof__ (*(char *)(long (*)[n])p)` is
   an `alignofType` of `char` aligned to 8), and the operand is refused
-  when the alignment is less than its type's or is a function's
+  when the alignment is less than its type's, is a function's or is that
+  of an incomplete type, a flexible array member's
   (`unsupported.alignof-erased-vm`: `__alignof__ (_Generic ((int
   (*)[n])0, default: s.m))` for a member `m` of a packed structure;
   #447). Both nodes
@@ -2891,13 +2893,18 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   `x`'s; one that makes a statement declares an object without linkage,
   automatic or static, a typedef name of a variably modified type, or,
   without declarators, has specifiers that evaluate something,
-  `__typeof__ (int[n])`; a typedef name of another type, a tag, a
-  function or an object with linkage makes none; #447;
+  `__typeof__ (int[n])` or `__typeof__ (a)` for a variable length array
+  `a`; a typedef name of another type, a tag, a function or an object
+  with linkage makes none; one without declarators with a `typeof` of
+  another variably modified expression, of which GCC makes a statement or
+  not by the expression's form, `__typeof__ (*p)` and `__typeof__ (&a)`,
+  is refused there, `unsupported.stmt-expr-trailing-typeof`; #447;
   a `void` one followed by such items is an expression statement, and
   the statement expression has no value, unless it may make a temporary,
   a structure or union that is not an lvalue),
   and a statement expression whose body is only that expression statement
-  (such items aside) is the lvalue GCC folds the expression to (the
+  (such items aside, and declarations that declare and evaluate nothing,
+  `({ x; int; })`) is the lvalue GCC folds the expression to (the
   expression itself if it is an lvalue, and through a cast to its own
   type, a `+` that does not promote, a comma expression whose left operand
   has no side effects, and so, in the scope of `#pragma STDC FENV_ACCESS

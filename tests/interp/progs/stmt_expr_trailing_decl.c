@@ -44,5 +44,11 @@ int main(void) {
   struct P { int m; } p = { 3 };
   int pm = ({ p; struct Q; }).m;
   printf("%d\n", pm);
+  /* A declaration that declares nothing does not: the statement
+     expression is the lvalue. */
+  int z = 1;
+  ({ z; int; }) = 2;
+  ({ const long; z; }) += 3;
+  printf("%d\n", z);
   return 0;
 }

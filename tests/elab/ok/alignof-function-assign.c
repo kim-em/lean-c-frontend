@@ -40,6 +40,8 @@ A(*(char *)(p = p), 8); A(*(char *)(p = (q = 0)), 8); A(*(char *)(p = &tx), 8);
 A(*(char *)(char *)(p = q), 8); A(*(char *)(long)(p = q), 8);
 A(*(char *)(0, p = q), 8); A(*(char *)(0, p += 1), 8); A(*(char *)(i, p = q), 8);
 A(*(char *)(p = (long *)i), 8);
+_Atomic(long *) aq;
+A(*(char *)(p = aq), 8); A(*(char *)(p = q + i), 8);
 /* A constant assigned. */
 A(*(char *)(p = &x), 1); A(*(char *)(p = arr), 1); A(*(char *)(p = &arr[1]), 1);
 A(*(char *)(p = &x + 1), 1); A(*(char *)(p = (long *)16), 1); A(*(char *)(p = 0), 1);
@@ -59,5 +61,8 @@ int fn(void) {
   A(*(char *)(p = la), 8); A(*(char *)(p = &lx), 8); A(*(char *)(p = &la[1]), 8);
   A(*(char *)(p = ls.a), 8); A(*(char *)(p = &ls.a[0]), 8); A(*(char *)(p = (long *)&ls), 8);
   A(*(char *)(p = &sx), 1);
+  /* A statement expression assigned: its value, when it is only that. */
+  A(*(char *)(p = __extension__ ({ 0; &x; })), 8); A(*(char *)(p = __extension__ ({ long *r = &x; r; })), 8);
+  A(*(char *)(p = __extension__ ({ &x; })), 1);
   return 0;
 }

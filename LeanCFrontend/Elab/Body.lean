@@ -421,6 +421,23 @@ def isReservedBoundSyntax (e : Syntax.Expr) : Bool :=
     | _ => false
   | _ => false
 
+/-- The operands of the `typeof`s of expressions in the specifiers `specs`,
+also in the type names of `typeof` and `_Atomic` (not in expressions). -/
+partial def typeofOperands (specs : Array Syntax.DeclSpec) : Array Syntax.Expr :=
+  specs.foldl (init := #[]) fun acc d => match d with
+    | .type (.typeofExpr _ _ _ e) => acc.push e
+    | .type (.typeofType _ _ _ (.mk _ sp _)) | .type (.atomic _ (.mk _ sp _)) => acc ++ typeofOperands sp
+    | _ => acc
+
+/-- Whether the block item `it` is a declaration that declares nothing and
+evaluates nothing (`int;`, `[[]];`): it does not keep a statement
+expression from being the lvalue of its value, as in GCC (`({ x; int; })
+= 2`). One with a `typeof` or `_Atomic` specifier is not taken as one. -/
+def noOpDecl : Syntax.BlockItem → Bool
+  | .decl (.mk _ specs #[]) =>
+    !declaresTag specs && !specs.any (· matches .type (.typeofExpr ..) | .type (.typeofType ..) | .type (.atomic ..))
+  | _ => false
+
 /-- Whether the declaration `d`, after the value of a statement
 expression, makes a statement, which then ends the value, as in GCC
 (`stmtExprBody`; GCC 14: `({ 1L; int y; })` is `void`, `({ 1L; extern
@@ -428,13 +445,18 @@ int e; })` a `long`): when it declares an object without linkage
 (automatic, `register` or `static`), a typedef name of a variably modified
 type (`typedef int VT[n];`, `typedef VT VT2;`), or, without declarators,
 has specifiers that evaluate something (`evaluates`, from
-`elabDeclarationE`). Declarations of functions (their parameters'
+`elabDeclarationE`; `none`, where the frontend cannot tell whether GCC
+makes a statement of it, is refused). Declarations of functions (their parameters'
 bounds are never evaluated), of objects with linkage, of other typedef
 names and of tags do not. Run just after `d` is elaborated, in its
 scope. -/
-def trailEnds (d : Syntax.Declaration) (evaluates : Bool) : ElabM Bool := do
-  let .mk _ _ inits := d | return false
-  if inits.isEmpty then return evaluates
+def trailEnds (d : Syntax.Declaration) (evaluates : Option Bool) : ElabM Bool := do
+  let .mk l _ inits := d | return false
+  if inits.isEmpty then
+    let some e := evaluates
+      | fail l.pos "unsupported.stmt-expr-trailing-typeof"
+          "a declaration without declarators, with a 'typeof' of a variably modified type, after the value of a statement expression is not supported (whether it gives the statement expression a value depends on how GCC evaluates the operand)"
+    return e
   for .mk _ _ decl _ _ _ in inits do
     let some name := declaratorName decl | continue
     match ← lookupOrdinaryHere name with
@@ -833,7 +855,10 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     -- converts (`Elab/Alignof.lean`, #356). Through a statement expression
     -- that is the lvalue, GCC gives its type's alignment (#392).
     let xt ← operandType x
-    let a ← if xt != x.ty || throughStmtExpr x then alignOfType xt l.pos else
+    -- (A function designator restored to its qualified type keeps its
+    -- declarations' alignment: `const F f __attribute__ ((aligned (64)))`,
+    -- for a function type `F`, is 64.)
+    let a ← if (xt != x.ty && !(x.ty.ty matches .function _)) || throughStmtExpr x then alignOfType xt l.pos else
       match ← alignofCandidates x l.pos with
       | #[a] => pure a
       | vs =>
@@ -849,13 +874,14 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     -- an `alignofType` of the operand's type with that alignment
     -- (`Quals.align`, as an aligned typedef of it gives it), when that is
     -- its alignment (#447), and the operand is refused otherwise (a
-    -- smaller alignment, a packed member's, or a function's).
+    -- smaller alignment, a packed member's, a function's, or that of an
+    -- incomplete type, a flexible array member's).
     if typeAlignOf? (← get) xt == some a then return ← sizeConstE (.alignofType · · erased) xt a l.pos
     if erased then
       let xa := xt.withAlign a
       if typeAlignOf? (← get) xa == some a then return ← sizeConstE (.alignofType · · erased) xa a l.pos
       fail l.pos "unsupported.alignof-erased-vm"
-        s!"__alignof__ of an expression with a size expression that is not kept, whose value ({a}) is less than the alignment of its type or is a function's (the result could not record the dropped size expression)"
+        s!"__alignof__ of an expression with a size expression that is not kept, whose value ({a}) is less than the alignment of its type, a function's or that of an incomplete type (the result could not record the dropped size expression)"
     return intConstE a (← target).sizeT l.pos
   | .cast l tn x => cast l.pos tn x
   | .binary l op a b => binary l.pos op a b
@@ -3337,7 +3363,7 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
     -- `({ a[sizeof (struct { int i; })]; })` and `({ a[sizeof (struct T
     -- *)]; })`, with no `struct T` visible, are not lvalues); its value is otherwise the expression's, converted (C11
     -- 6.3.2.1p2–4).
-    let alone := init.all inert && trail.all inert
+    let alone := init.all (fun it => inert it || noOpDecl it) && trail.all (fun it => inert it || noOpDecl it)
     let mut cat : ValueCat := .rvalue
     let mut labelled := false
     let n := (← get).pragmas.size
@@ -3389,7 +3415,7 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
       | .decl d =>
         -- (As `blockItems` elaborates it.)
         let n := (← get).pragmas.size
-        let (ss, evaluates) ← recovering (elabDeclarationE d) (pure (#[], false))
+        let (ss, evaluates) ← recovering (elabDeclarationE d) (pure (#[], some false))
         trailStmts := trailStmts ++ (← takePragmasSince n).map .pragma ++ ss.map (fillTop (spanOf d.loc))
         if ← trailEnds d evaluates then ends := true
       | _ => trailStmts := trailStmts ++ (← blockItems #[it] false)
@@ -4237,19 +4263,22 @@ partial def elabDeclaration (d : Syntax.Declaration) : ElabM (Array TypedSource.
   return (← elabDeclarationE d).1
 
 /-- `elabDeclaration`, and whether `d` has no declarators and its
-specifiers evaluate something, as GCC's do (`trailEnds`): the bounds of a
-variable length array type they write (`__typeof__(int[n])`), or the
-operand of `typeof` of a variably modified type (`__typeof__(a)`, with `a`
-a variable length array; not a typedef name's, `__typeof__(VT)`, whose
-bounds are evaluated already). -/
-partial def elabDeclarationE (d : Syntax.Declaration) : ElabM (Array TypedSource.Stmt × Bool) := do
+specifiers evaluate something, as GCC 14's do (`trailEnds`): the bounds of
+a variable length array type they write (`__typeof__(int[n])`,
+`_Atomic(int (*)[n])`), or the operand of `typeof` of a variably modified
+type when it is an identifier (`__typeof__(a)`, for a variable length
+array `a` or a pointer to one, also in `__typeof__(__typeof__(a))`; not
+a typedef name, `__typeof__(VT)`, whose bounds are evaluated already).
+`none` for another operand of such a type, where the frontend cannot tell
+(GCC: `__typeof__(*p)` evaluates something, `__typeof__(&a)` does not). -/
+partial def elabDeclarationE (d : Syntax.Declaration) : ElabM (Array TypedSource.Stmt × Option Bool) := do
   let H := hooks ()
   match d with
-  | .staticAssert l c msg => staticAssert H l c msg; return (#[], false)
+  | .staticAssert l c msg => staticAssert H l c msg; return (#[], some false)
   | .mk l specs inits =>
     -- An attribute declaration with only empty specifiers (`[[]];` or
     -- `__attribute__(());`) declares nothing and needs no diagnostic.
-    if specs.isEmpty && inits.isEmpty then return (#[], false)
+    if specs.isEmpty && inits.isEmpty then return (#[], some false)
     -- The bounds of variable length array types in the specifiers
     -- (`typeof(int[n])`) are evaluated once, before the declarators'.
     let (s, sb) ← withBounds (elabSpecs H specs l.pos inits.isEmpty .decl)
@@ -4264,8 +4293,12 @@ partial def elabDeclarationE (d : Syntax.Declaration) : ElabM (Array TypedSource
       let out : Array TypedSource.Stmt := if pre.isEmpty then #[] else
         let zero := intConstE 0 .int l.pos
         #[.expr (afterBounds pre (mkE (.conv .toVoid zero false false) (.ofType .void) .rvalue l.pos) l.pos)]
-      let typeofVM ← if specs.any (· matches .type (.typeofExpr ..)) then isVMM s.type.ty else pure false
-      return (out, !out.isEmpty || typeofVM)
+      let ops := typeofOperands specs
+      let evaluates ←
+        if sb.any (!·.1.isEmpty) then pure (some true)
+        else if ops.isEmpty || !(← isVMM s.type.ty) then pure (some false)
+        else pure (if ops.all (·.unparen matches .ident ..) then some true else none)
+      return (out, evaluates)
     if s.autoType && inits.size > 1 then
       fail l.pos "decl.auto-type" "'__auto_type' may only be used with a single declarator"
     let mut out ← declBounds sb l.pos
@@ -4275,7 +4308,7 @@ partial def elabDeclarationE (d : Syntax.Declaration) : ElabM (Array TypedSource
       -- (`declOne`); an earlier typedef's type is shared with what used it.
       out := out ++ (← recovering (declOne s idecl (inits.size > 1 || !hasAnonymousComposite specs))
         (pure #[]))
-    return (out, false)
+    return (out, some false)
 
 /-- One declarator of a declaration; `shared` when the declaration has
 others, which share its specifiers' type, or when its specifiers do not

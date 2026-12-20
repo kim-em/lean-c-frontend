@@ -12,6 +12,7 @@ object lp: L32 *, external linkage, declaration, align 8
 object lq: L32 *, external linkage, declaration, align 8
 object sp: struct S *, external linkage, tentative definition, align 8
 object tx: long, external linkage, tentative definition, align 8, thread-local
+object aq: _Atomic(long *), external linkage, tentative definition, align 8
 object sx: long, none linkage, definition, align 8, symbol sx.0
   data: zeros 8
 function g: void (void), external linkage, no definition, align 32
