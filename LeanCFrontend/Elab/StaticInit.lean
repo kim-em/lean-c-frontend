@@ -710,17 +710,17 @@ of the pointer constants it is computed from (`PVal`), and of the integer
 constants: an integer computed from an address C does not define is not
 known, and an overflow on the way is flagged. `conds` holds the pointer
 conditions of the conditionals it selected an operand of (`c ? (long)&y :
-(long)&z`), in the order evaluated, each with its truth, which an address
-it is written back as is kept under (`AddrSum.keepConds`, #367). (In
-the fold of a pointer constant, the witnesses and the conditions are
-folded, `foldPtrConds.addrSumV`.) -/
+(long)&z`), in the order evaluated, each with the expression kept for it
+and its truth, which an address it is written back as is kept under
+(`AddrSum.keepConds`, #367). (In the fold of a pointer constant, the
+witnesses and the kept conditions are folded, `foldPtrConds.addrSumV`.) -/
 structure AddrSum where
   off : Int
   terms : List (AddrKey × Int) := []
   wits : List (AddrKey × AExpr × Int) := []
   ub : Option String := none
   ovf : Bool := false
-  conds : List (AExpr × Bool) := []
+  conds : List (AExpr × AExpr × Bool) := []
 
 namespace AddrSum
 
@@ -785,12 +785,13 @@ def ptrExpr (s : State) (a : AddrSum) (key : AddrKey) (off : Int) (loc : SrcPos)
 /-- The pointer constant `q` (of the address `a` is written back as) under
 the pointer conditions `a` was computed through (`conds`), outermost first:
 `c ? q : (T)0` for a true one, `c ? (T)0 : q` for a false one, so that a
-static initialiser keeps them (#367), each folded by `fold`. -/
+static initialiser keeps them (#367), each the expression kept for it
+folded by `fold`, its null pointer at the condition. -/
 def keepConds (a : AddrSum) (fold : AExpr → AExpr) (q : AExpr) : AExpr :=
-  a.conds.foldr (init := q) fun (c, t) q =>
+  a.conds.foldr (init := q) fun (c, k, t) q =>
     let zero : AExpr := .mk (.intConst 0) (.ofType (.int .int)) .rvalue c.loc c.span
     let null : AExpr := .mk (.conv .nullToPointer zero false false) q.ty .rvalue c.loc c.span
-    .mk (if t then .cond (fold c) q null else .cond (fold c) null q) q.ty .rvalue q.loc q.span
+    .mk (if t then .cond (fold k) q null else .cond (fold k) null q) q.ty .rvalue q.loc q.span
 
 /-- The address `a` is of, as a pointer constant (`(unsigned long)&s.b`,
 not `(unsigned long)&s + 4`): its key and offset, when its only term is
@@ -895,16 +896,20 @@ def ptrAddStep (s : State) (pv : PVal) (i : AExpr) (sz : Nat) (sub : Bool) : Opt
   | .label .. => none
 
 /-- How `addrSumWith` evaluates the parts of a sum: arithmetic constants
-(`evalArith`); a pointer constant converted to an integer, with the
-expression the sum keeps for it (its witness, `AddrSum.wits`); and the
-truth of a condition (`truthP`), with the expression kept for a pointer
-one (`AddrSum.conds`). `addrSum` keeps them as they are; the fold of a
-pointer constant (`foldPtrConds`), folded, from its evaluation of each
-node (#406). -/
+(`evalArith`); a pointer constant converted to an integer (`ptrEval`),
+with the expression the sum keeps for it (its witness, `AddrSum.wits`);
+the truth of the condition of a conditional (`truthP`), with the
+expression kept for a pointer one (`AddrSum.conds`); and, where nothing
+is kept, a pointer constant (`ptrVal`, of a difference) and a truth
+(`truth`, of `!`, `&&` and `||`). `addrSum` keeps the expressions as they
+are; the fold of a pointer constant (`foldPtrConds`), folded, from its
+evaluation of each node (#406). -/
 structure AddrOps where
   arith : AExpr → AEval CVal
   ptr : AExpr → PEval (PVal × AExpr)
-  truth : AExpr → PEval ((Bool × Bool) × AExpr)
+  cond : AExpr → PEval ((Bool × Bool) × AExpr)
+  ptrVal : AExpr → PEval PVal
+  truth : AExpr → PEval (Bool × Bool)
 
 /-- `ptrEval` of an integer `a` (`addrSum`) converted to a pointer: an
 address converted to an integer and back, as GCC folds it (`(int
@@ -926,9 +931,11 @@ def intToPtrStep (s : State) (bounds : Bool) (a : AddrSum) : Option PVal :=
   | _ => none
 
 /-- The value of an integer constant expression computed from address
-constants (`AddrSum`), with the first free floating operation of the
-constants it evaluates (`PEval`), its parts evaluated by `ops` (`addrSum`,
-and `foldPtrConds`, #406). A part that involves no address is folded by
+constants (`AddrSum`), its parts evaluated by `ops` (`addrSum`, and
+`foldPtrConds`, #406), with the first free floating operation of the
+constants it evaluates (`PEval`) that `ops` records (`addrSum`'s record
+each; `foldPtrConds.addrSumV`, which discards the record, not those of
+the pointer constants it folds). A part that involves no address is folded by
 `evalArith`. An address is an address constant converted to an
 integer of pointer width (`pointerToInt`), and it is carried through: a
 conversion between integers of pointer width; `+` and `-`; `*` by a
@@ -996,8 +1003,8 @@ partial def addrSumWith (s : State) (ops : AddrOps) (e : AExpr) : PEval AddrSum 
     else if !(k matches .intPromotion | .usualArith | .cast | .assign) then failure
     else if ptrWide x.ty.ty then res a else failure
   | .ptrDiff l r sz =>
-    let (pl, _) ← ops.ptr l
-    let (pr, _) ← ops.ptr r
+    let pl ← ops.ptrVal l
+    let pr ← ops.ptrVal r
     match pl.val, pr.val with
     | .addr a o₁, .addr b o₂ =>
       if a == b && sz != 0 && (o₁ - o₂) % (sz : Int) == 0 then
@@ -1042,23 +1049,23 @@ partial def addrSumWith (s : State) (ops : AddrOps) (e : AExpr) : PEval AddrSum 
     | .neg => res ({ off := 0 : AddrSum }.addScaled w a (-1))
     | .bitNot => res ({ off := -1 : AddrSum }.addScaled w a (-1))
   | .cond c x y =>
-    let ((v, o), c') ← ops.truth c
+    let ((v, o), k) ← ops.cond c
     let r ← addrSumWith s ops (if v then x else y)
     -- (A pointer condition, for the address written back: `conds`.)
-    let cs := if c.ty.ty.isPointer || c.ty.ty matches .nullptr then (c', v) :: r.conds else r.conds
+    let cs := if c.ty.ty.isPointer || c.ty.ty matches .nullptr then (c, k, v) :: r.conds else r.conds
     res { r with ovf := r.ovf || o, conds := cs }
   | .logNot x =>
-    let (v, o) ← (·.1) <$> ops.truth x
+    let (v, o) ← ops.truth x
     return { off := if v then 0 else 1, ovf := o }
   | .logAnd l r =>
-    let (v, o) ← (·.1) <$> ops.truth l
+    let (v, o) ← ops.truth l
     if !v then return { off := 0, ovf := o }
-    let (v', o') ← (·.1) <$> ops.truth r
+    let (v', o') ← ops.truth r
     return { off := if v' then 1 else 0, ovf := o || o' }
   | .logOr l r =>
-    let (v, o) ← (·.1) <$> ops.truth l
+    let (v, o) ← ops.truth l
     if v then return { off := 1, ovf := o }
-    let (v', o') ← (·.1) <$> ops.truth r
+    let (v', o') ← ops.truth r
     return { off := if v' then 1 else 0, ovf := o || o' }
   | .cmp op k l r fa =>
     if l.ty.ty.isPointer || r.ty.ty.isPointer then failure
@@ -1438,7 +1445,7 @@ constants (`AddrSum`, `addrSumWith`), with the first free floating
 operation of the constants it evaluates (`PEval`). -/
 partial def addrSum (s : State) (e : AExpr) : PEval AddrSum :=
   addrSumWith s { arith := evalArith s, ptr := fun a => return (← ptrEval s a, a),
-                  truth := fun c => return ((← truthP s c), c) } e
+                  cond := fun c => return ((← truthP s c), c), ptrVal := ptrEval s, truth := truthP s } e
 
 /-- The truth of the scalar `x` (a condition) whose value is a constant
 computed from addresses, with whether an integer on its path overflowed:
@@ -1642,33 +1649,33 @@ where
       (re (.deref p' sb), pv.map (·.bind (lvalDeref s x ·)))
     | _ => (x, Thunk.mk fun _ => (lvalP s x).run' none)
   /-- `(addrSum s x).run' none`, with the witnesses and the pointer
-  conditions it keeps folded (`AddrSum.wits`, `AddrSum.conds`), each
-  pointer constant it is computed from folded and evaluated once
-  (`foldPtrCondsV`, whose evaluation is `ptrEval`'s), as the address it
-  is converted back to is (`((int *)(long)((int *)(long)&g ? &g : 0) ? &g
-  : 0)`, #406), not evaluated by `addrSum` and then folded. -/
+  conditions it keeps folded (`AddrSum.wits`, `AddrSum.conds`): each
+  such pointer constant folded and evaluated once (`foldPtrCondsV`, whose
+  evaluation is `ptrEval`'s), as the address it is converted back to is
+  (`((int *)(long)((int *)(long)&g ? &g : 0) ? &g : 0)`, #406), not
+  evaluated by `addrSum` and then folded. What it does not keep (the
+  operands of a difference, the operands of `!`, `&&` and `||`, and a
+  condition that is not a pointer) is evaluated as `addrSum` evaluates
+  it. -/
   addrSumV (x : AExpr) (keepConds : Bool) : Option AddrSum :=
-    (addrSumWith s { arith := evalArith s, ptr := (ptrV · keepConds), truth := (truthV · keepConds) } x).run' none
+    (addrSumWith s { arith := evalArith s, ptr := (ptrV · keepConds), cond := (condV · keepConds),
+                     ptrVal := ptrEval s, truth := truthP s } x).run' none
   /-- `ptrEval s a` (`addrSum`'s), with `a` folded. -/
   ptrV (a : AExpr) (keepConds : Bool) : PEval (PVal × AExpr) :=
     let (a', pa) := foldPtrCondsV a keepConds
     match pa.get with
     | some p => pure (p, a')
     | none => failure
-  /-- `truthP s c` (`addrSum`'s), with `c` folded if it is a pointer. -/
-  truthV (c : AExpr) (keepConds : Bool) : PEval ((Bool × Bool) × AExpr) := do
+  /-- `truthP s c` (`addrSum`'s), with `c` folded if it is a pointer (the
+  condition kept, `AddrSum.conds`). -/
+  condV (c : AExpr) (keepConds : Bool) : PEval ((Bool × Bool) × AExpr) := do
     if c.ty.ty.isPointer || c.ty.ty matches .nullptr then
       let (c', pc) := foldPtrCondsV c keepConds
       let some p := pc.get | failure
       match ptrTruthE s p with
       | .ok v => pure ((v, p.ovf), c')
       | .error _ => failure
-    else
-      match ((evalArith s c).run (← get)).run false with
-      | .ok ((v, f), ovf) => set f; pure ((!v.isZero, ovf), c)
-      | _ =>
-        let a ← addrSumWith s { arith := evalArith s, ptr := (ptrV · keepConds), truth := (truthV · keepConds) } c
-        pure ((← a.truth s, a.ovf), c)
+    else return ((← truthP s c), c)
 
 /-- The truth value of a pointer constant converted to `_Bool` that a
 `_Bool` object, element or bit-field keeps (`ptrTruthKept`): 0 for a null
