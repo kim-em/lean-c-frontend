@@ -189,7 +189,7 @@ and `*(char *)(a + (0, 0))` are 1 for an array `a`, as `a + 1` is, and
 partial def offsetComma (e : AExpr) : Bool :=
   match (stripParens e).unparen.rawNode with
   | .comma .. => true
-  | .conv _ x _ _ | .unary _ _ x | .logNot x => offsetComma x
+  | .conv _ x _ _ _ | .unary _ _ x | .logNot x => offsetComma x
   | .arith _ _ a b _ | .cmp _ _ a b _ => offsetComma a || offsetComma b
   | _ => false
 
@@ -216,12 +216,12 @@ partial def offsetHoists (st : State) (e : AExpr) : Option Bool :=
   let ice (x : AExpr) : Option Int := ((evalIntConstExpr st x.toAstConst).run false).toOption.map (·.1)
   match (stripParens e).unparen.rawNode with
   | .conv .lvalue .. => some false
-  | .conv _ x _ _ => offsetHoists st x
+  | .conv _ x _ _ _ => offsetHoists st x
   | .comma l r => if hasSideEffects l then some true else offsetHoists st r
   | .assign _ r =>
     if (ice r).isSome then some true
     else if (match (stripParens r).unparen.rawNode with
-        | .conv _ x _ _ => !x.ty.ty.isInteger
+        | .conv _ x _ _ _ => !x.ty.ty.isInteger
         | _ => !r.ty.ty.isInteger) then none
     else some false
   | .cond c a b =>
@@ -611,7 +611,7 @@ partial def ptrAlignAt (steps : Array (PtrStep × AExpr)) (base : AExpr) (j : Na
     -- aligned array type (`*a` is 16 for `A16 a`, `typedef long A16[2]
     -- __attribute__ ((aligned (16)))`, as `*s.m` for a member `A16 m`,
     -- #459), not of the type of the pointer, `long *`.
-    | .conv .arrayDecay y _ _ => return #[max target (pointeeAlign st y.ty)]
+    | .conv .arrayDecay y _ _ _ => return #[max target (pointeeAlign st y.ty)]
     | .conv .lvalue .. | .call .. | .conv .functionDecay .. | .vmTypeName ..
     | .ptrIncDec .. | .vmPtrIncDec .. | .vmPtrAdd .. => return #[target]
     | .addrOf x => return #[← typeAlignment x.ty pos]
