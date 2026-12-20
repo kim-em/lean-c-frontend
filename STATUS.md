@@ -1078,8 +1078,8 @@ requirement `hardwarefloat`).
   (`-fpermissive`), `--emit=c` calls a function without a prototype
   through the prototype of the promoted arguments' types.
 
-- **Three initialiser and `--emit=c` fixes (#439, #440, #425; no format
-  change).** A GNU range initialiser in a block-scope `static` or
+- **Four initialiser and `--emit=c` fixes (#439, #440, #425, #444; no
+  format change).** A GNU range initialiser in a block-scope `static` or
   `constexpr` object's initialiser is a constant and no longer gets an
   automatic temporary, so `static int a[3] = { [0 ... 2] = 1 ? 7 : f() };`
   in a function is accepted, as GCC 14 accepts it (it was
@@ -1093,6 +1093,14 @@ requirement `hardwarefloat`).
   "...")`, since C23 has no declarator for it: it printed `int h();`,
   which is `int h(void)` in C23, so elaborating the output gave other
   declarations. Such output, like the original, needs `-fpermissive`.
+  A compound literal of array type stands for its list (GNU) when its
+  type, completed by its own initialiser, is the object's but for
+  qualifiers, those of the elements included, as in GCC 14: `(const
+  int[2]){7, 8}` now initialises a static `int a[2]` member (it was
+  refused), and `(int[]){7}` or `(const int[]){7}` no longer does (its
+  type is `int[1]`; it was accepted, GCC refuses it). An array with
+  automatic storage is not initialised from a compound literal at all
+  (`init.array`, as in GCC 14; it was accepted).
 
 - **Declarations and attributes as GCC 14 treats them (#389; in place in
   AST version 1, from the commit that makes it; docs/AST.md, *Builtins*,

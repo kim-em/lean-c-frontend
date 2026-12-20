@@ -3465,9 +3465,33 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) :
   let s1 ← get
   set (s0.withDigestsOf s1)
   let some ct := ct | return none
-  let same := match ct.ty, t.ty with
-    | .array a .incomplete, .array b _ => compatibleType s0 a.ty b.ty
-    | x, y => compatibleType s0 x y
+  -- The literal stands for a list when its type, completed by its own
+  -- initialiser (6.7.9p22), is the object's but for qualifiers, those of
+  -- elements included (GCC 14, black-box tests, #444): `(const int[]){7,
+  -- 8}` and `(const int[2]){7, 8}` initialise an `int a[2]` member, but
+  -- `(int[]){7}` and `(const int[]){7}` do not, nor `(char[]){"ab"}` a
+  -- `char a[4]` (its type is `char[3]`); they are then elaborated as
+  -- themselves (the pointer they convert to). The list is elaborated for
+  -- the object's type, its qualifiers.
+  let same ← match ct.ty, t.ty with
+    | .array a .incomplete, .array b n =>
+      if !compatibleType s0 (unqualDeep a).ty (unqualDeep b).ty then pure false
+      else match n with
+        | .fixed k => do
+          -- (Its length as `initializerLength` counts it, without effects.)
+          let s2 ← get
+          let len ← tryCatch (initializerLength (hooks ()) a (.list l items)) fun _ => pure none
+          set (s2.withDigestsOf (← get))
+          pure (len == some k)
+        | _ => pure true
+    | x@(.array ..), y@(.array ..) =>
+      pure (compatibleType s0 (unqualDeep (.ofType x)).ty (unqualDeep (.ofType y)).ty)
+    | x, y => pure (compatibleType s0 x y)
+  -- An array with automatic storage is not initialised from a compound
+  -- literal: GCC 14 refuses it, whatever the literal (black-box tests,
+  -- #444); a static or `constexpr` one is.
+  if same && !s0.inStaticInit && !s0.inConstexprInit && t.ty matches .array .. then
+    fail l.pos "init.array" "array initialized from non-constant array expression"
   -- Not a literal with a volatile part (through `_Atomic` too) in an
   -- initialiser run at run time: its accesses are observable (C11
   -- 5.1.2.3p6), so it is elaborated as itself (#342). A static or

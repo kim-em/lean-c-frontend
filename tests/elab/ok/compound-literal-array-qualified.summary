@@ -1,0 +1,29 @@
+composite #1 struct S: size 8, align 4
+  a: int [2] at byte 0
+composite #2 struct C: size 8, align 4
+  a: const int [2] at byte 0
+composite #3 struct M: size 16, align 4
+  a: int [2][2] at byte 0
+composite #4 struct A: size 8, align 4
+  a: _Atomic(int) [2] at byte 0
+object s1: struct S, external linkage, definition, align 4
+  data: int4 7 int4 8
+object s2: struct S, external linkage, definition, align 4
+  data: int4 7 zeros 4
+object s3: struct S, external linkage, definition, align 4
+  data: int4 7 int4 8
+object s4: struct S, external linkage, definition, align 4
+  data: zeros 4 int4 8
+object c1: struct C, external linkage, definition, align 4
+  data: int4 7 int4 8
+object m1: struct M, external linkage, definition, align 4
+  data: int4 7 int4 8 int4 1 int4 2
+object a1: struct A, external linkage, definition, align 4
+  data: int4 7 int4 8
+object a2: struct S, external linkage, definition, align 4
+  data: int4 7 int4 8
+object top: int [2], external linkage, definition, align 4
+  data: int4 5 int4 6
+object st: struct S, none linkage, definition, align 4, symbol st.0
+  data: int4 3 int4 4
+function f: int *(void), external linkage, external definition
