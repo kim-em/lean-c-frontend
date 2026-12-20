@@ -677,9 +677,9 @@ conditional or a comma expression (`callWith`, `--empty-params-as-void`,
 partial def designatedFunction? (f : AExpr) : Option Nat :=
   match f with
   | .mk (.paren x _) .. | .mk (.generic _ x _ _ _) .. => designatedFunction? x
-  | .mk (.conv .functionDecay x _ _) .. | .mk (.addrOf x) .. | .mk (.deref x _) .. =>
+  | .mk (.conv .functionDecay x _ _ _) .. | .mk (.addrOf x) .. | .mk (.deref x _) .. =>
     designatedFunction? x
-  | .mk (.conv .pointerToPointer x false _) .. => designatedFunction? x
+  | .mk (.conv .pointerToPointer x false _ _) .. => designatedFunction? x
   | .mk (.var (.global k _)) t .. =>
     if t.ty.isFunction && k.startsWith "\x00f" then (k.drop 2).toNat? else none
   | _ => none
