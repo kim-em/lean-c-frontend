@@ -2271,9 +2271,11 @@ partial def peNode (e : Expr) : M (String × Bool) := do
     -- Without a value, a last expression statement of a type other than
     -- `void` (`({ f (); static int s; })`, whose declaration prints
     -- elsewhere) is printed in a block, `({ { f (); } ; })`: before the
-    -- trailing null statement alone, it would read back as the value.
+    -- trailing null statement alone, it would read back as the value. So
+    -- is one before null statements (`({ f (); __attribute__((fallthrough)); })`,
+    -- whose attribute statement is a null statement of the AST, #457).
     let lastShown : Option Nat := if value.isSome then none else
-      (List.range body.size).reverse.find? fun i => !(body[i]! matches .vlaFree _)
+      (List.range body.size).reverse.find? fun i => !(body[i]! matches .vlaFree _ | .null)
     let wrapLast : Bool := match lastShown with
       | some i => match body[i]! with
         | .expr e => !e.ty.ty.isVoid

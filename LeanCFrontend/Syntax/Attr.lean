@@ -21,6 +21,23 @@ def normAttrName (n : String) : String :=
     String.ofList ((n.toList.drop 2).take (n.length - 4))
   else n
 
+/-- Whether the attributes `attrs` of a null statement make it a
+statement of its own in GCC 14 (black-box tests, #457): `fallthrough`
+(`__attribute__((fallthrough))`, `[[fallthrough]]`, `[[gnu::fallthrough]]`)
+or GNU `assume` (`__attribute__((assume(e)))`, `[[gnu::assume(e)]]`, but
+not `[[assume(e)]]`), with any others; GCC ignores the rest (`[[]]`,
+`__attribute__((hot))`, `[[maybe_unused]]`, `[[clang::fallthrough]]`).
+Such a statement after the value of a statement expression ends it, as an
+expression statement of type `void` would: `({ 1L;
+__attribute__((fallthrough)); })` is `void`, `({ 1L; [[]]; })` a
+`long`. -/
+def attrsMakeStmt (attrs : Array Attribute) : Bool :=
+  attrs.any fun a => match a with
+    | .mk _ ns name _ std =>
+    let n := normAttrName name
+    let gnuNs := ns == some "gnu" || ns == some "__gnu__"
+    (n == "fallthrough" && (!std || ns.isNone || gnuNs)) || (n == "assume" && (!std || gnuNs))
+
 /-- The numbers of arguments GCC 14 accepts for the GNU attributes it
 knows on every target: `(name, least, most)`, `none` for no limit. GCC
 rejects any other count, with "wrong number of arguments specified for

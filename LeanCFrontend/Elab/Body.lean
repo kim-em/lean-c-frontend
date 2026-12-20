@@ -3379,9 +3379,15 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
     let live := ((← getFn).map (·.vmLive)).getD []
     -- As in GCC, the value is that of the last item that is not a null
     -- statement, a pragma or a static assertion (`({ x;; })` is `x`'s):
-    -- those after it are elaborated after it.
+    -- those after it are elaborated after it. A null statement with a
+    -- `fallthrough` or GNU `assume` attribute is not one
+    -- (`Syntax.attrsMakeStmt`): GCC makes a statement of it, which, as the
+    -- last item, leaves the statement expression `void` (`({ 1L;
+    -- __attribute__((fallthrough)); })`, #457), and, before the value,
+    -- keeps it from being an lvalue.
     let inert : BlockItem → Bool
-      | .stmt (.expr _ _ none) | .stmt (.pragma ..) | .decl (.staticAssert ..) => true
+      | .stmt (.expr _ as none) => !Syntax.attrsMakeStmt as
+      | .stmt (.pragma ..) | .decl (.staticAssert ..) => true
       | _ => false
     let split (skip : BlockItem → Bool) := match (List.range items.size).reverse.find? (fun i => !skip items[i]!) with
       | some k => (items.extract 0 k, items[k]?, items.extract (k + 1) items.size)

@@ -2807,7 +2807,11 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   - a member (`x.m`, `p->m`, whatever `x` or `p` is, rvalues included):
     the alignment it was placed at (`Member.align`: `aligned` raises it,
     `packed` lowers it);
-  - an indirection `*P`, and so `P[i]` (`*(P + i)`): GCC strips from `P`
+  - a subscript of an array (`a[i]`, `(*pa)[i]`, `s.m[i]`): the alignment
+    of the element type (with `typedef long A16[2]
+    __attribute__((aligned(16)))` and `A16 *pa`, `(*pa)[0]` is 8 where
+    `**pa` is 16; `(*(char (*)[8])p)[0]` is 1 for `long *p`; #459);
+  - an indirection `*P`, and so `P[i]` (`*(P + i)`) for a pointer `P`: GCC strips from `P`
     the conversions that keep its value (between pointer types, and
     through integer types at least as wide as a pointer: `(T *)(long)q`,
     not `(T *)(int)q` or a cast to a variably modified type), the pointer
@@ -2830,9 +2834,12 @@ and such a conversion without a cast, are `unsupported.transparent-union`
     `*(char *)((char *)p + 1)` is 1; for the address of an object or an
     element (`&x`, `&a[i]`), the alignment of its type (`*(char *)&g` is 8
     for `_Alignas(32) long g`, and so is `*(&g + 1)`), and for an array or
-    a function decayed, that of its element or the function's; for an
-    array decayed plus an offset that does not fold (`a + 1`, `s.a + i`),
-    1; for an assignment, the alignment of the type it points to
+    a function decayed, that of the array's type or the function's (the
+    element's, but 16 for `*a`, `*s.m` and `*(char *)a` with `A16 a` and a
+    member `A16 m`, #459); for an
+    array decayed plus an offset that does not fold (`a + 1`, `s.a + i`, and
+    an offset that is a comma expression, which GCC never folds: `a + (i,
+    0)`, `a + (0, 0)`, #458), 1; for an assignment, the alignment of the type it points to
     (`*(char *)(p = q)` is 8, for `long *p, *q`, as are `*(char *)(p +=
     1)` and `*(char *)(0, p = q)`), but 1 when what it assigns is a
     constant (`*(char *)(p = &x)`, `*(char *)(p = 0)`, `*(char *)(p =
@@ -2847,7 +2854,25 @@ and such a conversion without a cast, are `unsupported.transparent-union`
     operand is an address constant (`(0, &x)`, `(0, a)`, `(0, &x + 1)`,
     but `*(char *)(0, &a[i] + 1)` is 8); and 1 for a null pointer, an
     integer converted to a pointer and `__builtin_expect` of a pointer
-    that is not an address constant;
+    that is not an address constant. It is 1, too, when an offset of the
+    remaining pointer (through conversions, additions, decays and `&*`,
+    but not the address of an element of an array) has a side effect GCC
+    moves out of the addition, which makes the pointer a comma expression
+    with side effects (#458): a comma expression whose left operand has
+    side effects (`*(char *)(p + (i++, 0))`, `*(char *)(p + (f (), i))`,
+    `*(char *)&q[(i++, 0)]`, `*(char *)((char *)(p + (i++, 0)) + 1)`;
+    `*(short *)(p + (i++, 0))` is 2), an assignment of an integer constant
+    expression (`p + (i = 0)`, not `p + (i = j)`) and a conditional
+    expression whose condition has side effects and whose arms are the same
+    constant (`p + (i++ ? 0 : 0)`), converted or not, or when it is a comma
+    expression whose left operand has side effects (`*(char *)&(i++,
+    q)[0] + 1`); the address of an element of a pointer is the pointer
+    plus the index (`&q[i]` is `q + i`: `*(char *)&(0, a)[0]` is 1), and
+    the address of an element of an array is not (`*(char *)&a[(i++,
+    0)]` is 8). Other side effects of an offset (`p + i++`, `p + (i +=
+    0)`, a call, `p + i++ * 0`) leave the addition as it is, and the
+    addition keeps `*P` from being `X` (`*(&g + (i++, 0))` and `*(&g + (i,
+    0))` are 8);
   - any other expression: the alignment of its type, with that of an
     aligned type (`Quals.align`, *Aligned types*) where GCC gives the
     value one. With `typedef long L16 __attribute__((aligned(16)))` and
@@ -2890,7 +2915,10 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   + u` for `L16 u` and `c ? t : t` are 16, `t + 1L`, `t + m` for an `M16
   m` with `M16` another such typedef, and `c ? t : 1L` are 8; `j + 1` is
   4 for an aligned `int` typedef `I16 j`, and `i + j` 16 for `int i`),
-  when the readings give different values; and for a call of a function
+  when the readings give different values, or an offset has side effects
+  under an operator GCC folds them through in ways the frontend does not
+  follow (`p + ((i++, 0) + 1)` and `p + (i++ & 0)` are 1, `p + (1 + (i++,
+  0))` and `p + (i++ & 1)` are 8; #458); and for a call of a function
   declared with an aligned result type, whose alignment the function type
   does not keep (GCC keeps the first declaration's: `L16 f (void); long
   f (void);` gives 16, the other order 8), or through a pointer of a
@@ -2931,7 +2959,12 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   automatic or static, a typedef name of a variably modified type, or,
   without declarators, has specifiers that evaluate something,
   `__typeof__ (int[n])` or `__typeof__ (a)` for a variable length array
-  `a`; a typedef name of another type, a tag, a function or an object
+  `a`; a null statement with a `fallthrough` attribute or a GNU `assume`
+  one, `__attribute__((fallthrough));`, `[[gnu::assume(e)]];`, is not one
+  either, and leaves a statement expression that ends with it, null
+  statements or declarations aside, `void`: `({ 1L;
+  __attribute__((fallthrough)); })` has size 1, `({ 1L; [[]]; })` and `({
+  1L; __attribute__((hot)); })` 8, #457; a typedef name of another type, a tag, a function or an object
   with linkage makes none; one without declarators with a `typeof` of
   another variably modified expression, of which GCC makes a statement or
   not by the expression's form, `__typeof__ (*p)` and `__typeof__ (&a)`,
@@ -5129,9 +5162,11 @@ too.
   `typedef int __lcf_rvalue;`, which makes no code, so that the output does
   not read back as an lvalue GCC folds it to (`({ p; struct Q; }).m`, whose
   declaration prints nothing, is `({ typedef int __lcf_rvalue; p; }).m`);
-  one without a value ends with a null statement, and its last statement,
-  if it is an expression statement of a type other than `void`, is printed
-  in a block (`({ f (); static int s; })` is `({ { f(); } ; })`), so that
+  one without a value ends with a null statement, and its last statement
+  but null statements, if it is an expression statement of a type other
+  than `void`, is printed in a block (`({ f (); static int s; })` is `({ {
+  f(); } ; })`, as is `({ f (); __attribute__((fallthrough)); })`, whose
+  attribute statement is a null statement of the AST, #457), so that
   neither reads back as the value.
 - A definition's parameter with an `outerBound` is printed as the array
   declarator it was adjusted from, with the pointer's qualifiers and
