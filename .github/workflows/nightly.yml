@@ -136,7 +136,11 @@ jobs:
         run: scripts/test.sh
 
       - name: Audit
-        run: scripts/audit.sh
+        # The full check, reusing no cached result (scripts/audit.sh), as
+        # many modules at a time as the runner has processors (at most 8).
+        env:
+          AUDIT_FULL: "1"
+        run: AUDIT_JOBS=$(nproc) scripts/audit.sh
 
   # Per-model perf baselines (tests/perf/scaling.py, "Baselines per
   # machine"; issue #242). Only on a manual dispatch with perf_baselines:

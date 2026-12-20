@@ -18,6 +18,12 @@ library, the CLI's `Main`, the tests and this audit):
   the `ctorIdx` functions that Lean itself generates for inductive types.
 
 Each module is loaded on its own, because several of them define `main`.
+
+`audit --deps MODULE...` instead prints, as JSON, what `scripts/audit-cache.py`
+needs to key a cached result: the import graph reachable from the modules
+(each module's `.olean` file, found as `importModules` finds it, and its
+imports), the allowed axioms, and the Lean version this tool was built with.
+It reads only the headers of the `.olean` files, not their environments.
 -/
 
 open Lean
@@ -51,8 +57,40 @@ def auditModule (mod : Name) : IO (Nat × Array String) := do
       if !allowedAxioms.contains ax then bad := bad.push s!"{n}: depends on axiom {ax}"
   return (names.size, bad.map (s!"{mod}: " ++ ·))
 
+/-- The import graph reachable from `roots`, for `audit --deps`: every
+module's `.olean` (as `importModules` resolves it, through `findOLean`) and
+its imports, which `importModules` takes from the same `.olean`. A module
+that cannot be read gets an `error` instead. -/
+partial def depsJson (args : List String) : IO Json := do
+  let roots := args.map String.toName
+  let mut graph : Std.HashMap Name Json := {}
+  let mut todo := roots.reverse
+  while !todo.isEmpty do
+    let mod := todo.head!
+    todo := todo.tail!
+    if graph.contains mod then continue
+    let entry ← try
+        let file ← findOLean mod
+        -- The region is never freed: the names in `imports` live in it.
+        let (data, _) ← readModuleData file
+        let imports := data.imports.map (·.module)
+        todo := imports.toList ++ todo
+        pure <| Json.mkObj [("olean", toJson file.toString),
+          ("imports", toJson (imports.map (·.toString)))]
+      catch e => pure <| Json.mkObj [("error", toJson e.toString)]
+    graph := graph.insert mod entry
+  return Json.mkObj [
+    -- Each argument, with the name of its module in `modules`.
+    ("roots", toJson (args.zip (roots.map (·.toString)))),
+    ("modules", Json.mkObj (graph.toList.map fun (n, j) => (n.toString, j))),
+    ("allowedAxioms", toJson (allowedAxioms.map (·.toString))),
+    ("lean", toJson s!"{Lean.versionString} {Lean.githash}")]
+
 def main (args : List String) : IO UInt32 := do
   initSearchPath (← findSysroot)
+  if let "--deps" :: mods := args then
+    IO.println (← depsJson mods).compress
+    return 0
   if args.isEmpty then
     IO.eprintln "usage: audit MODULE..."; return 1
   let mut total := 0

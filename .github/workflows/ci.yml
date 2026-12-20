@@ -124,4 +124,8 @@ jobs:
         run: scripts/test.sh --quick
 
       - name: Audit for forbidden constructs
-        run: scripts/audit.sh
+        # The full check, reusing no cached result (scripts/audit.sh), as
+        # many modules at a time as the runner has processors (at most 8).
+        env:
+          AUDIT_FULL: "1"
+        run: AUDIT_JOBS=$(nproc) scripts/audit.sh

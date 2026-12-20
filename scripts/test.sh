@@ -63,6 +63,7 @@ run "CI preprocessing environment" tests/cli/ci-env.sh
 run "predefined macros" tests/cli/predefined.sh
 run "CLI" tests/cli/run.sh
 run "audit needs git" tests/cli/audit-git.sh
+run "audit cache keys" tests/cli/audit-cache.sh
 run "real-code fetch retries" tests/realcode/fetch-retry.sh
 run "headers" tests/headers/run.sh
 run "headers use CC on both sides" tests/headers/cc-selection.sh
