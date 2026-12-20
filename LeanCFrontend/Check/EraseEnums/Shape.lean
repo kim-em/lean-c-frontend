@@ -79,8 +79,8 @@ variable {es : Array EnumInfo}
 @[simp] theorem ExprNode.eraseEnums_floatConst : (ExprNode.floatConst v).eraseEnums es = .floatConst v := rfl
 @[simp] theorem ExprNode.eraseEnums_complexConst : (ExprNode.complexConst re im).eraseEnums es = .complexConst re im := rfl
 @[simp] theorem ExprNode.eraseEnums_stringLit : (ExprNode.stringLit s).eraseEnums es = .stringLit s := rfl
-@[simp] theorem ExprNode.eraseEnums_sizeofType : (ExprNode.sizeofType A v).eraseEnums es = .sizeofType (A.eraseEnums es) v := rfl
-@[simp] theorem ExprNode.eraseEnums_alignofType : (ExprNode.alignofType A v).eraseEnums es = .alignofType (A.eraseEnums es) v := rfl
+@[simp] theorem ExprNode.eraseEnums_sizeofType : (ExprNode.sizeofType A v m).eraseEnums es = .sizeofType (A.eraseEnums es) v m := rfl
+@[simp] theorem ExprNode.eraseEnums_alignofType : (ExprNode.alignofType A v m).eraseEnums es = .alignofType (A.eraseEnums es) v m := rfl
 @[simp] theorem ExprNode.eraseEnums_vlaSizeof : (ExprNode.vlaSizeof A sz).eraseEnums es = .vlaSizeof (A.eraseEnums es) (Expr.eraseEnums es sz) := rfl
 @[simp] theorem ExprNode.eraseEnums_vlaBoundExpr : (ExprNode.vlaBoundExpr b sz rest).eraseEnums es = .vlaBoundExpr b (Expr.eraseEnums es sz) (Expr.eraseEnums es rest) := rfl
 @[simp] theorem ExprNode.eraseEnums_conv : (ExprNode.conv k x fc fe).eraseEnums es = .conv k (Expr.eraseEnums es x) fc fe := rfl
@@ -187,9 +187,9 @@ variable {nd : ExprNode} {st : Stmt} {si : InitStep}
   cases nd <;> simp [and_assoc, and_comm, and_left_comm]
 @[simp] theorem ExprNode.eraseEnums_eq_stringLit : nd.eraseEnums es = .stringLit s ↔ nd = .stringLit s := by
   cases nd <;> simp [and_assoc, and_comm, and_left_comm]
-@[simp] theorem ExprNode.eraseEnums_eq_sizeofType : nd.eraseEnums es = .sizeofType A v ↔ ∃ A₀, nd = .sizeofType A₀ v ∧ A₀.eraseEnums es = A := by
+@[simp] theorem ExprNode.eraseEnums_eq_sizeofType : nd.eraseEnums es = .sizeofType A v m ↔ ∃ A₀, nd = .sizeofType A₀ v m ∧ A₀.eraseEnums es = A := by
   cases nd <;> simp [and_assoc, and_comm, and_left_comm]
-@[simp] theorem ExprNode.eraseEnums_eq_alignofType : nd.eraseEnums es = .alignofType A v ↔ ∃ A₀, nd = .alignofType A₀ v ∧ A₀.eraseEnums es = A := by
+@[simp] theorem ExprNode.eraseEnums_eq_alignofType : nd.eraseEnums es = .alignofType A v m ↔ ∃ A₀, nd = .alignofType A₀ v m ∧ A₀.eraseEnums es = A := by
   cases nd <;> simp [and_assoc, and_comm, and_left_comm]
 @[simp] theorem ExprNode.eraseEnums_eq_vlaSizeof : nd.eraseEnums es = .vlaSizeof A sz ↔ ∃ A₀ sz₀, nd = .vlaSizeof A₀ sz₀ ∧ A₀.eraseEnums es = A ∧ sz₀.eraseEnums es = sz := by
   cases nd <;> simp [and_assoc, and_comm, and_left_comm]

@@ -1833,7 +1833,7 @@ partial def peNode (e : Expr) : M (String × Bool) := do
   | .labelAddr _ l => return ("&&" ++ l, false)
   -- `sizeof` and `_Alignof` of a type the output spells, else the value
   -- (`Elab.typeQuerySpelled`); `void` and function operands are GNU.
-  | .sizeofType t v | .alignofType t v =>
+  | .sizeofType t v _ | .alignofType t v _ =>
     let al := e.node matches .alignofType ..
     if Elab.typeQuerySpelled al t then
       let ext := if (t.ty matches .void | .function _) || (!c.dialect.gnu && typeNameNeedsExtension c t.ty) ||

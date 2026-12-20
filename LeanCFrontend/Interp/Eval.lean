@@ -2456,7 +2456,7 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
   let p := s.ctx.prog
   match e.node with
   | .intConst v => if e.ty.ty matches .nullptr then return .ptr .null else return .int v
-  | .sizeofType _ v | .alignofType _ v => return .int v
+  | .sizeofType _ v _ | .alignofType _ v _ => return .int v
   | .labelAddr _ l => return .ptr (.addr (← labelAlloc (← get).frame.fn l) 0)
   | .vlaSizeof _ x => evalRV dn x
   | .floatConst b => return .float b false

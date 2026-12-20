@@ -93,8 +93,8 @@ partial def node (m : IdMap) : ExprNode → ExprNode
   | .floatConst v => .floatConst v
   | .complexConst re im => .complexConst re im
   | .stringLit s => .stringLit s
-  | .sizeofType t v => .sizeofType (m.qt t) v
-  | .alignofType t v => .alignofType (m.qt t) v
+  | .sizeofType t v e => .sizeofType (m.qt t) v e
+  | .alignofType t v e => .alignofType (m.qt t) v e
   | .vlaSizeof t e => .vlaSizeof (m.qt t) (m.expr e)
   | .vlaBoundExpr b sz r => .vlaBoundExpr b (m.expr sz) (m.expr r)
   | .vmTypeName pre x => .vmTypeName (pre.map m.stmt) (m.expr x)

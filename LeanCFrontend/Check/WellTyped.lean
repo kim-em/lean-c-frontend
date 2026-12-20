@@ -1201,7 +1201,7 @@ undefined. Operands that are not evaluated (`&&`, `||`, `?:`) must have the
 form of one (`iceForm`), but are not evaluated. -/
 def iceVal : Expr → Option Int
   | .mk (.intConst v) T _ _ => if isIntegerTy p T.ty then some v else none
-  | .mk (.sizeofType _ v) T _ _ | .mk (.alignofType _ v) T _ _ =>
+  | .mk (.sizeofType _ v _) T _ _ | .mk (.alignofType _ v _) T _ _ =>
     if isIntegerTy p T.ty then some (v : Int) else none
   | .mk (.conv k x fc _) T _ _ =>
     if k = .intPromotion ∨ k = .usualArith ∨ k = .assign ∨ k = .cast ∨ k = .toBool ∨
@@ -2871,11 +2871,13 @@ inductive ExprWT : Env → Expr → Prop
       Compatible Γ.target Γ.prog T.ty (.function f.type) →
       ExprWT Γ (.mk (.var (.global s (some n))) T cat loc)
   | intConst : Common Γ T cat → IntConstOK Γ v T cat → ExprWT Γ (.mk (.intConst v) T cat loc)
-  /-- A constant `sizeof` (6.5.3.4p2). -/
-  | sizeofType : Common Γ T cat → SizeofOK Γ A v T cat → ExprWT Γ (.mk (.sizeofType A v) T cat loc)
-  /-- `_Alignof` (6.5.3.4p3). -/
+  /-- A constant `sizeof` (6.5.3.4p2), with or without the marker of an
+  erased size expression (`erasedVM`), which records only what the operand
+  as written had. -/
+  | sizeofType : Common Γ T cat → SizeofOK Γ A v T cat → ExprWT Γ (.mk (.sizeofType A v m) T cat loc)
+  /-- `_Alignof` (6.5.3.4p3), with or without the marker (as `sizeofType`). -/
   | alignofType : Common Γ T cat → AlignofOK Γ A v T cat →
-      ExprWT Γ (.mk (.alignofType A v) T cat loc)
+      ExprWT Γ (.mk (.alignofType A v m) T cat loc)
   /-- `sizeof` of a variable length array type (6.5.3.4p2). -/
   | vlaSizeof : Common Γ T cat → VlaSizeofOK Γ A sz T cat → ExprWT Γ sz →
       ExprWT Γ (.mk (.vlaSizeof A sz) T cat loc)

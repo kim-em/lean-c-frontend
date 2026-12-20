@@ -52,12 +52,12 @@ def fN (es : Array EnumInfo) (q : Cache es) : (n : ExprNode) → Res es (ExprNod
   | .floatConst v => ⟨(.floatConst v, q), rfl⟩
   | .complexConst re im => ⟨(.complexConst re im, q), rfl⟩
   | .stringLit s => ⟨(.stringLit s, q), rfl⟩
-  | .sizeofType A v =>
+  | .sizeofType A v m =>
     let r1 := fQ es q A
-    ⟨(.sizeofType (r1.1.1) v, r1.1.2), by rw [r1.2]; rfl⟩
-  | .alignofType A v =>
+    ⟨(.sizeofType (r1.1.1) v m, r1.1.2), by rw [r1.2]; rfl⟩
+  | .alignofType A v m =>
     let r1 := fQ es q A
-    ⟨(.alignofType (r1.1.1) v, r1.1.2), by rw [r1.2]; rfl⟩
+    ⟨(.alignofType (r1.1.1) v m, r1.1.2), by rw [r1.2]; rfl⟩
   | .vlaSizeof A sz =>
     let r1 := fQ es q A
     let r2 := fE es r1.1.2 sz

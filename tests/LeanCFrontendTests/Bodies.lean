@@ -501,10 +501,10 @@ def typeQueryTests : List TestCase :=
     }"
   let ns := nodesOf p "f"
   let sizeofs := ns.filterMap fun e => match e.node with
-    | .sizeofType t v => some (t.ty, v)
+    | .sizeofType t v _ => some (t.ty, v)
     | _ => none
   let aligns := ns.filterMap fun e => match e.node with
-    | .alignofType t v => some (t.ty, v)
+    | .alignofType t v _ => some (t.ty, v)
     | _ => none
   let vla := ns.filter (·.node matches .vlaSizeof ..)
   let casts := ns.filter fun e => match e.node with
@@ -536,7 +536,7 @@ def typeQueryTests : List TestCase :=
    check "a constant query reading a hidden bound is rejected"
      (let (q, _) := elabC "unsigned long f(int n) { return sizeof (int (*)[n]); }"
       ok q && !ok (mapRet (fun e => match e.node with
-        | .sizeofType _ v => (.mk (.sizeofType (.ofType (.pointer (.ofType (.array (.ofType (.int .int)) (.variable "missing"))))) v) e.ty e.cat e.loc)
+        | .sizeofType _ v m => (.mk (.sizeofType (.ofType (.pointer (.ofType (.array (.ofType (.int .int)) (.variable "missing"))))) v m) e.ty e.cat e.loc)
         | _ => e) q)),
    check "a VLA sizeof reading a bound out of scope is rejected"
      -- The bound under the pointer is not part of the size expression, so
@@ -556,10 +556,10 @@ def typeQueryTests : List TestCase :=
    check "_Alignof of an array of void is rejected"
      (let (q, _) := elabC "unsigned long f(void) { return _Alignof (char); }"
       ok q && !ok (mapRet (fun e => match e.node with
-        | .alignofType _ v => (.mk (.alignofType (.ofType (.array (.ofType .void) (.fixed 2))) v) e.ty e.cat e.loc)
+        | .alignofType _ v m => (.mk (.alignofType (.ofType (.array (.ofType .void) (.fixed 2))) v m) e.ty e.cat e.loc)
         | _ => e) q) &&
         ok (mapRet (fun e => match e.node with
-        | .alignofType _ v => (.mk (.alignofType (.ofType .void) v) e.ty e.cat e.loc)
+        | .alignofType _ v m => (.mk (.alignofType (.ofType .void) v m) e.ty e.cat e.loc)
         | _ => e) q)),
    check "integer constant expressions still fold"
      (enumC.enums.any (·.enumerators.toList.map (·.2) == [8, 4]) && ok enumC),
@@ -568,7 +568,7 @@ where
   w : Program := (elabC "unsigned long w(void) { return sizeof (int); }").1
   /-- The program with its `return sizeof` values plus one. -/
   bump (q : Program) : Program := mapRet (fun e => match e.node with
-    | .sizeofType t v => (.mk (.sizeofType t (v + 1)) e.ty e.cat e.loc)
+    | .sizeofType t v m => (.mk (.sizeofType t (v + 1) m) e.ty e.cat e.loc)
     | _ => e) q
   /-- The program with `g` applied to the value of each `return` (and to
   the operand of a conversion there, the right operand of a comma, or the

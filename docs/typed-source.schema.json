@@ -11,6 +11,16 @@
     "version": {
       "const": 1
     },
+    "capabilities": {
+      "description": "What the producer guarantees beyond the version (docs/AST.md, Versioning): sizeof-erased-vm for an elaborated program; only those its input declared for a decoded document encoded again. A consumer tests membership; a document without the member was written before it existed, and the decoder accepts one.",
+      "type": "array",
+      "items": {
+        "enum": [
+          "sizeof-erased-vm"
+        ]
+      },
+      "maxItems": 1
+    },
     "target": {
       "type": "string"
     },
@@ -235,6 +245,7 @@
   "required": [
     "format",
     "version",
+    "capabilities",
     "target",
     "files",
     "types",
@@ -2672,6 +2683,10 @@
             },
             "value": {
               "$ref": "#/$defs/nat"
+            },
+            "erasedVM": {
+              "const": true,
+              "description": "The operand as written had a size expression of a variably modified type name, or a typeof operand of variably modified type, that the AST does not keep (docs/AST.md, Variably modified types); written only when true."
             }
           },
           "required": [
@@ -2708,6 +2723,10 @@
             },
             "value": {
               "$ref": "#/$defs/nat"
+            },
+            "erasedVM": {
+              "const": true,
+              "description": "The operand as written had a size expression of a variably modified type name, or a typeof operand of variably modified type, that the AST does not keep (docs/AST.md, Variably modified types); written only when true."
             }
           },
           "required": [
@@ -6350,6 +6369,10 @@
             },
             "value": {
               "$ref": "#/$defs/nat"
+            },
+            "erasedVM": {
+              "const": true,
+              "description": "The operand as written had a size expression of a variably modified type name, or a typeof operand of variably modified type, that the AST does not keep (docs/AST.md, Variably modified types); written only when true."
             }
           },
           "required": [
@@ -6382,6 +6405,10 @@
             },
             "value": {
               "$ref": "#/$defs/nat"
+            },
+            "erasedVM": {
+              "const": true,
+              "description": "The operand as written had a size expression of a variably modified type name, or a typeof operand of variably modified type, that the AST does not keep (docs/AST.md, Variably modified types); written only when true."
             }
           },
           "required": [

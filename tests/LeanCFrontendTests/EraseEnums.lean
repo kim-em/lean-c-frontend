@@ -61,7 +61,7 @@ of `sizeof` and `_Alignof`, a call's function type, the computation types
 of compound assignments, increments and atomic read-modify-writes. -/
 def nodeTypes (x : Expr) : List QualType :=
   match x.node with
-  | .sizeofType A _ | .alignofType A _ | .vlaSizeof A _ => [A]
+  | .sizeofType A _ _ | .alignofType A _ _ | .vlaSizeof A _ => [A]
   | .compoundAssign _ _ _ _ ct _ _ _ | .incDec _ _ _ _ ct _ => [ct]
   | .call _ _ ft _ => [QualType.ofType (.function ft)]
   | .atomicRMW (.arith _ _ ct _ _ _) _ _ _ _ | .atomicRMW (.nand _ ct _ _) _ _ _ _ => [ct]

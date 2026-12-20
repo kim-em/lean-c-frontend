@@ -14,7 +14,8 @@ elaboration*) as the AST's encoding (`Ast.JsonCodec`) writes an
 tree*, and the JSON Schema `docs/typed-source.schema.json`):
 
 * the `format` member is `"cfrontend/typed-source"` (version 1, which
-  changes in place as the AST's does, decision 36);
+  changes in place as the AST's does, decision 36), followed, as in the
+  AST's, by `version` and `capabilities` (`Ast.JsonCodec.capabilities`);
 * every expression has a `span` member after `loc`, its first and last
   token (`[first, last]`), and a `paren` node has the member `e`;
 * `earlyAtomics` is written only when true.
@@ -30,7 +31,7 @@ open Std
 open LeanCFrontend.Ast hiding Expr ExprNode InitStep Stmt FunctionBody FunctionDecl Program
 open LeanCFrontend.Ast.JsonCodec hiding formatName formatVersion nodeKind wExpr wNode wInitStep wStmt
   wBody wFunction encodeStringAux decExpr decNode decInitStep decStmt decBody decFunction decode
-  decodeBytes decodeString roundTrip encodeChecked encode
+  decodeBytes decodeString roundTrip encodeChecked encode decodeBytesWithCapabilities
 open LeanCFrontend.TypedSource
 
 /-- The `format` member of an encoded typed source tree. -/
@@ -156,7 +157,10 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   | .complexConst re im => do key "re"; wFloatBits re; key "im"; wFloatBits im
   | .complexPart im x => do bool "imag" im; e "e" x
   | .stringLit s => do key "symbol"; wStr s
-  | .sizeofType t v | .alignofType t v => do key "operand"; typeRef t; nat "value" v
+  | .sizeofType t v m | .alignofType t v m => do
+    key "operand"; typeRef t; nat "value" v
+    -- Written only when set.
+    if m then bool "erasedVM" true
   | .vlaSizeof t x => do key "operand"; typeRef t; e "size" x
   | .conv k x c fe => do
     key "convKind"; wEnum k; e "e" x
@@ -390,8 +394,9 @@ def wFunction (f : FunctionDecl) : EncM Unit := do
 
 /-- The encoding of a program as text (compact, with a final newline), its
 `textDepth`, and the first floating constant whose format is not its type's
-(`EncState.badFloat`). -/
-def encodeStringAux (p : Program) : String × Nat × Option String :=
+(`EncState.badFloat`). `caps`: the capabilities the document declares, as
+for the AST's (`Ast.JsonCodec.encodeStringAux`). -/
+def encodeStringAux (p : Program) (caps : Array String := capabilities) : String × Nat × Option String :=
   let body : EncM Unit := do
     key "composites"; wArr p.composites wComposite
     key "enums"; wArr p.enums wEnumInfo
@@ -436,7 +441,8 @@ def encodeStringAux (p : Program) : String × Nat × Option String :=
     close
   let ((), st) := body.run { cold := { ldFormat := p.target.floatFormat .longDouble } }
   let head := Json.renderString
-    ("{\"format\":\"" ++ formatName ++ "\",\"version\":" ++ toString formatVersion ++ ",\"target\":")
+    ("{\"format\":\"" ++ formatName ++ "\",\"version\":" ++ toString formatVersion ++ capabilitiesText caps ++
+      ",\"target\":")
     p.target.name
   let head := Json.renderTo (head ++ ",\"files\":") (.arr (st.files.map .str))
   (head ++ ",\"types\":[" ++ st.types ++ "]" ++ st.out ++ "\n", st.deepest, st.badFloat <|> st.badWidth)
@@ -447,14 +453,14 @@ def encodeStringAux (p : Program) : String × Nat × Option String :=
 the tree's target is not a built-in target in every fact
 (`Target.sameFacts`, as `Env.toJson` checks): the target is written by
 name, and decoding gives the built-in target of that name. -/
-def encodeChecked (t : Program) : Except String String :=
+def encodeChecked (t : Program) (caps : Array String := capabilities) : Except String String :=
   match Target.byName? t.target.name with
   | none => .error s!"cannot encode the target '{t.target.name}', which is not a built-in target"
   | some b =>
   if !b.sameFacts t.target then
     .error s!"cannot encode the target '{t.target.name}', which differs from the built-in target of that name"
   else
-  let (s, d, bad) := encodeStringAux t
+  let (s, d, bad) := encodeStringAux t caps
   if let some why := bad then .error s!"cannot encode {why}" else
   let lim : Json.Limits := {}
   if d > lim.maxDepth then
@@ -502,7 +508,7 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "complexConst" => fields j "an expression" (ks #["re", "im"])
     | "complexPart" => fields j "an expression" (ks #["imag", "e"])
     | "stringLit" => fields j "an expression" (ks #["symbol"])
-    | "sizeofType" | "alignofType" => fields j "an expression" (ks #["operand", "value"])
+    | "sizeofType" | "alignofType" => fieldsOpt j "an expression" (ks #["operand", "value"]) #["erasedVM"]
     | "vlaSizeof" => fields j "an expression" (ks #["operand", "size"])
     | "conv" => fieldsOpt j "an expression" (ks #["convKind", "e"]) #["fromCast", "fenvAccess"]
     | "unary" => fields j "an expression" (ks #["op", "arithKind", "e"])
@@ -608,8 +614,10 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
   | "complexConst" => return .complexConst (← fld fs "re" (decFloatBits ty)) (← fld fs "im" (decFloatBits ty))
   | "complexPart" => return .complexPart (← bool "imag") (← e "e")
   | "stringLit" => return .stringLit (← fld fs "symbol" decStr)
-  | "sizeofType" => return .sizeofType (← fld fs "operand" decTypeRef) (← nat "value")
-  | "alignofType" => return .alignofType (← fld fs "operand" decTypeRef) (← nat "value")
+  | "sizeofType" =>
+    return .sizeofType (← fld fs "operand" decTypeRef) (← nat "value") (← fldD fs "erasedVM" false decBool)
+  | "alignofType" =>
+    return .alignofType (← fld fs "operand" decTypeRef) (← nat "value") (← fldD fs "erasedVM" false decBool)
   | "vlaSizeof" =>
     let t ← fld fs "operand" decTypeRef
     return .vlaSizeof t (← e "size")
@@ -1073,9 +1081,10 @@ def decode (j : Json) : Except DecError Program := do
   | none => throw { id := "json.version", msg := "no \"version\" member" }
   let m : DecM Program := do
     let fs ← fieldsOpt j "a program" #["format", "version", "target", "files", "types", "composites",
-      "enums", "globals", "functions", "strings", "typedefs"] #["fileAsms", "builtins", "pragmas",
-      "sharedGlobals", "sharedFunctions", "globalInits", "sharedGlobalInits", "earlyAtomics", "sourceOnly",
-      "typeofOperands"]
+      "enums", "globals", "functions", "strings", "typedefs"] #["capabilities", "fileAsms", "builtins",
+      "pragmas", "sharedGlobals", "sharedFunctions", "globalInits", "sharedGlobalInits", "earlyAtomics",
+      "sourceOnly", "typeofOperands"]
+    fldD fs "capabilities" () decCapabilities
     let targetName ← fld fs "target" decStr
     let some target := Target.byName? targetName
       | within ".target" (fail s!"unknown target \"{targetName}\"")
@@ -1150,6 +1159,13 @@ def decodeBytes (bs : ByteArray) : Except DecError Program :=
   | .ok j => decode j
 
 def decodeString (s : String) : Except DecError Program := decodeBytes s.toUTF8
+
+/-- `decodeBytes`, with the capabilities the document declares that the
+tree keeps (`Ast.JsonCodec.declaredCapabilities`), to encode it again with. -/
+def decodeBytesWithCapabilities (bs : ByteArray) : Except DecError (Program × Array String) :=
+  match Json.parseBytes bs with
+  | .error e => .error { id := "json.parse", msg := e }
+  | .ok j => return (← decode j, declaredCapabilities j)
 
 /-- Encode `t`, decode the text, and check that encoding the result gives
 the same text (a typed source tree, which holds its `Target`, has no `BEq`;

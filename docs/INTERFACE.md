@@ -42,6 +42,24 @@ encoding*).
   encoding are announced under *Notes for consumers* in `STATUS.md` before
   they land. The JSON encoding carries a format version (currently 1) and
   decoders refuse unknown versions; so does the JSON form of diagnostics.
+  Every AST and typed source tree document also carries, after `version`,
+  the producer's `capabilities` (docs/AST.md, *Versioning*), an array of
+  strings that grows without a new version: a consumer checks the raw
+  document for the one it needs before decoding, and treats a document
+  without the member as older than all of them. The decoder accepts
+  documents with and without it, and a decoded document is encoded again
+  with only the capabilities it declared (`--decode-json --emit=json`). The first capability,
+  `"sizeof-erased-vm"` (#386), says that every `sizeofType` and
+  `alignofType` node whose operand had a size expression of a variably
+  modified type name that the AST does not keep is marked (`erasedVM`,
+  `"erasedVM": true`): in `int n = 0; (void)sizeof(((int (*)[++n])0) ==
+  0); return 1/n;` and `(void)sizeof(int (*)[++n]);` the `++n`, whose
+  evaluation C17 6.7.6.2p5 leaves unspecified and which neither GCC nor
+  the AST evaluates, is gone, and the node says so (docs/AST.md,
+  *Variably modified types*). A consumer that must not depend on that
+  choice refuses a marked node, and a document without the capability.
+  The environment, diagnostics, manifest and record formats have no
+  expressions and are unchanged.
 
 ## The Lean API
 

@@ -1458,7 +1458,8 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
       if !(← isVMM x.ty.ty) || x.node matches .var _ then pure false
       else pure !VLA.nullDesignator (x.toAst (← get).lowerCtx)
     if evaluated then
-      modify fun s => { s with pendingBounds := s.pendingBounds.push ("", x, l.pos) }
+      modify fun s => { s with pendingBounds := s.pendingBounds.push ("", x, l.pos),
+                               vmSizeExprs := s.vmSizeExprs + 1 }
     else
       dropped x
       modify fun s => { s with typeofOperands := s.typeofOperands.set! slot (some x) }
@@ -2161,7 +2162,8 @@ partial def variableBound (x : AExpr) (pos : SrcPos) : ElabM ArrayLen := do
     if (u.startsWith "__vla_bound") && ut.ty == (← sizeTType).ty && ut.quals == Quals.none then
       if (← getFn).isSome then return .variable u
   let b ← freshName "__vla_bound"
-  modify fun s => { s with pendingBounds := s.pendingBounds.push (b, x, pos) }
+  modify fun s => { s with pendingBounds := s.pendingBounds.push (b, x, pos),
+                           vmSizeExprs := s.vmSizeExprs + 1 }
   return .variable b
 
 /-- Elaborate a parameter list into a function type. -/

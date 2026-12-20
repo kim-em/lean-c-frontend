@@ -1873,11 +1873,11 @@ def checkExpr (C : Ctx) : Expr → Check
     common C T cat loc
     req (decide (IntConstOK C.env v T cat)) loc
       (C.fnMsg s!"integer constant {v} is not a representable rvalue of its type (6.4.4.1)")
-  | .mk (.sizeofType A v) T cat loc => do
+  | .mk (.sizeofType A v _) T cat loc => do
     common C T cat loc
     req (decide (SizeofOK C.env A v T cat)) loc
       (C.fnMsg s!"sizeof: {v} is not the size of its operand type, or the result is not a size_t rvalue (6.5.3.4)")
-  | .mk (.alignofType A v) T cat loc => do
+  | .mk (.alignofType A v _) T cat loc => do
     common C T cat loc
     req (decide (AlignofOK C.env A v T cat)) loc
       (C.fnMsg s!"_Alignof: {v} is not the alignment of its operand type, or the result is not a size_t rvalue (6.5.3.4)")

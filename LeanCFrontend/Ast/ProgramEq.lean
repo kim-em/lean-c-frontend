@@ -125,10 +125,10 @@ partial def eqN (m : Squash EqMemo) : (a b : ExprNode) → R (a = b)
   | .floatConst v, .floatConst v' => (R.dec (v = v') m).imp (by intro h; simp_all)
   | .complexConst a b, .complexConst a' b' => (R.dec (a = a' ∧ b = b') m).imp (by intro h; simp_all)
   | .stringLit s, .stringLit s' => (R.dec (s = s') m).imp (by intro h; simp_all)
-  | .sizeofType t v, .sizeofType t' v' =>
-    ((R.dec (v = v') m).and (eqQ · t t')).imp (by intro h; simp_all)
-  | .alignofType t v, .alignofType t' v' =>
-    ((R.dec (v = v') m).and (eqQ · t t')).imp (by intro h; simp_all)
+  | .sizeofType t v e, .sizeofType t' v' e' =>
+    ((R.dec (v = v' ∧ e = e') m).and (eqQ · t t')).imp (by intro h; simp_all)
+  | .alignofType t v e, .alignofType t' v' e' =>
+    ((R.dec (v = v' ∧ e = e') m).and (eqQ · t t')).imp (by intro h; simp_all)
   | .vlaSizeof t x, .vlaSizeof t' x' =>
     ((eqQ m t t').and (eqE · x x')).imp (by intro h; simp_all)
   | .vlaBoundExpr b x r, .vlaBoundExpr b' x' r' =>

@@ -151,6 +151,61 @@ want = [["s1", "s0"], ["s4", "s0", "s2", "z3", "s1"], ["s1", "s0"], ["s2", "s0",
 sys.exit(0 if got == want else print(got) or 1)' "$WORK/json-init_order-gnu17.json"; then ok
 else bad "tests/json/init_order.c: the steps are not in initialiser-list order"; fi
 
+# The marker of a size expression a `sizeof` or `_Alignof` drops
+# (tests/json/sizeof_erased_vm.c, #386): in the AST, each function NAME_mN
+# has exactly N `sizeofType`/`alignofType` nodes, all marked, NAME_u at
+# least one and none marked, NAME_v a `vlaSizeof` and nothing marked (and
+# vla_arm_v, whose operand reads a named pointer, keeps the size
+# expression of the arm not selected, a `vlaBoundExpr`); the typed source tree has a node of the same kind, at
+# the same position, with the same marker, for each node of the AST.
+if python3 -I -c '
+import json, re, sys
+ast = json.load(open(sys.argv[1])); typed = json.load(open(sys.argv[2]))
+def nodes(x, acc):
+    if isinstance(x, dict):
+        if x.get("kind") in ("sizeofType", "alignofType", "vlaSizeof", "vlaBoundExpr"):
+            acc.append((x["kind"], tuple(x["loc"]), x.get("erasedVM", False)))
+        for v in x.values(): nodes(v, acc)
+    elif isinstance(x, list):
+        for v in x: nodes(v, acc)
+    return acc
+tnodes = {}
+for f in typed["functions"]:
+    tnodes[f["name"]] = set(nodes(f["body"], []))
+bad = []
+seen = 0
+for f in ast["functions"]:
+    n = f["name"]; ns = nodes(f["body"], [])
+    consts = [x for x in ns if x[0] in ("sizeofType", "alignofType")]
+    marked = [x for x in consts if x[2]]
+    m = re.fullmatch(r".*_m([0-9]+)", n)
+    if m:
+        ok = len(consts) == int(m.group(1)) and len(marked) == len(consts)
+    elif n.endswith("_u"):
+        ok = consts and not marked
+    elif n.endswith("_v"):
+        ok = any(x[0] == "vlaSizeof" for x in ns) and not marked and \
+             (n != "vla_arm_v" or any(x[0] == "vlaBoundExpr" for x in ns))
+    else:
+        continue
+    seen += 1
+    ok = ok and all(x in tnodes.get(n, set()) for x in consts)
+    if not ok: bad.append((n, ns))
+if bad or seen != 26: print(seen, bad); sys.exit(1)' "$WORK/json-sizeof_erased_vm-gnu17.json" \
+    "$WORK/json-sizeof_erased_vm-gnu17.typed.json"; then ok
+else bad "tests/json/sizeof_erased_vm.c: the erasedVM markers are not as expected"; fi
+
+# Every document has the capabilities, right after the version, and so
+# does one without a marked node (#386; docs/AST.md, Versioning).
+if python3 -I -c '
+import sys
+for f in sys.argv[1:]:
+    head = open(f).read(200)
+    if not (head.startswith("{\"format\":\"cfrontend/ast\",\"version\":1,\"capabilities\":[\"sizeof-erased-vm\"],")
+            or head.startswith("{\"format\":\"cfrontend/typed-source\",\"version\":1,\"capabilities\":[\"sizeof-erased-vm\"],")):
+        print(f); sys.exit(1)' "${jsons[@]}" "${tjsons[@]}" && ! grep -qF '"erasedVM"' "$WORK/json-sample-gnu17.json"; then ok
+else bad "a document without the capability sizeof-erased-vm"; fi
+
 # A conditional with a constant condition in a static initialiser keeps
 # its condition (tests/staticdata/kept-conditions.c, #367): a pointer one
 # as the pointer constant it is (its kind, and the symbols it names), an
@@ -308,6 +363,41 @@ grep -qF "unsupported format version 2; this decoder reads version 1" "$WORK/err
 edit 'd["version"] = 0' "$WORK/v0.json"; refuse "version 0" json.version "$WORK/v0.json"
 edit 'del d["version"]' "$WORK/nov.json"; refuse "no version" json.version "$WORK/nov.json"
 edit 'd["format"] = "something/else"' "$WORK/fmt.json"; refuse "other format" json.format "$WORK/fmt.json"
+# The capabilities (#386): a document of an earlier commit, without them
+# and without `erasedVM` members, decodes to the program with every marker
+# false (`--decode-json` re-encodes it as the unmarked document with
+# an empty capabilities list, claiming nothing it was not given); unknown capabilities are accepted;
+# a repeated one, or a member that is not an array of strings, is refused.
+python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+del d["capabilities"]
+def strip(x):
+    if isinstance(x, dict):
+        x.pop("erasedVM", None)
+        for v in x.values(): strip(v)
+    elif isinstance(x, list):
+        for v in x: strip(v)
+strip(d)
+json.dump(d, open(sys.argv[2], "w"))' "$WORK/json-sizeof_erased_vm-gnu17.json" "$WORK/old.json"
+if "$BIN" --decode-json --emit=json -o "$WORK/old-re.json" "$WORK/old.json" > /dev/null 2> "$WORK/err" \
+    && python3 -I -c '
+import json, sys
+a = open(sys.argv[1]).read(); b = json.load(open(sys.argv[2]))
+assert "\"erasedVM\"" not in a and a.startswith("{\"format\":\"cfrontend/ast\",\"version\":1,\"capabilities\":[],")
+a = json.loads(a); del a["capabilities"]
+assert a == b' "$WORK/old-re.json" "$WORK/old.json"; then ok
+else bad "a document without capabilities: not read as unmarked"; head -3 "$WORK/err"; fi
+edit 'd["capabilities"] = ["sizeof-erased-vm", "from-the-future"]' "$WORK/cap-new.json"
+if "$BIN" --decode-json --emit=json -o "$WORK/cap-new-re.json" "$WORK/cap-new.json" > /dev/null 2> "$WORK/err" \
+    && cmp -s "$WORK/sample.json" "$WORK/cap-new-re.json"; then ok
+else bad "an unknown capability: not accepted"; head -3 "$WORK/err"; fi
+edit 'd["capabilities"] = ["sizeof-erased-vm", "sizeof-erased-vm"]' "$WORK/cap-dup.json"
+refuse "a repeated capability" json.decode "$WORK/cap-dup.json"
+edit 'd["capabilities"] = "sizeof-erased-vm"' "$WORK/cap-str.json"
+refuse "capabilities as a string" json.decode "$WORK/cap-str.json"
+edit 'd["capabilities"] = [1]' "$WORK/cap-num.json"
+refuse "a capability that is not a string" json.decode "$WORK/cap-num.json"
 # Decoder robustness (docs/AST.md, *Versioning*): members the decoder does
 # not know are ignored, at any level, so the document decodes to the same
 # program and re-encodes to the original bytes.

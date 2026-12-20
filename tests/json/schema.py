@@ -196,6 +196,12 @@ def is_expr(v):
 MUTATIONS = [
     ("an unknown version", lambda v: isinstance(v, dict) and "version" in v,
      lambda v: v.__setitem__("version", 2)),
+    ("a document without its capabilities", lambda v: isinstance(v, dict) and "version" in v,
+     lambda v: v.pop("capabilities")),
+    ("an unknown capability", lambda v: isinstance(v, dict) and "version" in v,
+     lambda v: v.__setitem__("capabilities", ["sizeof-erased-vm", "from-the-future"])),
+    ("an erasedVM member that is false", lambda v: isinstance(v, dict) and v.get("kind") == "sizeofType",
+     lambda v: v.__setitem__("erasedVM", False)),
     ("a missing member", is_expr, lambda v: v.pop("type")),
     ("an unknown member", is_expr, lambda v: v.__setitem__("extra", 1)),
     ("an unknown value category", is_expr, lambda v: v.__setitem__("cat", "xvalue")),

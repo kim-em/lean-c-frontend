@@ -864,6 +864,28 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **A marker for a size expression `sizeof` drops, and the document's
+  capabilities (#386; new in place in AST version 1, from the commit that
+  makes it):** `sizeofType` and `alignofType` have a third field,
+  `erasedVM : Bool` (in the AST and the typed source tree), set when the
+  operand as written had a size expression of a variable length array
+  declarator, or a `typeof` operand of variably modified type, that the
+  AST does not keep: `sizeof(int (*)[++n])`, `sizeof(((int (*)[++n])0) ==
+  0)`, `_Alignof(int (*)[++n])`, and an enclosing `sizeof` of a marked
+  one (docs/AST.md, *Variably modified types*, *Size expressions the AST
+  does not keep*, which also lists where a size expression is dropped
+  with no node to mark and why C never evaluates it there). The value and
+  meaning of the node are unchanged; `WellTyped` accepts either; code
+  matching the constructors needs the extra argument. In JSON the node has
+  `"erasedVM": true` when it is set (absent otherwise), and every
+  `--emit=json` and `--emit=typed-json` document now has
+  `"capabilities":["sizeof-erased-vm"]` after `"version":1`, so that a
+  consumer can tell an unmarked node of a new document from one of an
+  older document, which may have dropped a size expression. `formatVersion`
+  stays 1; the decoder reads documents with and without the member.
+  `--emit=c` does not keep the marker, and `--decode-json --emit=json`
+  writes only the capabilities its input declared (`"capabilities":[]`
+  for an older document).
 - **`__alignof__` of an expression follows GCC 14 further** (#356; a change of
   meaning in place in AST version 1, from the commit that makes it;
   docs/AST.md, *Operators*, `alignofType`). The value of `__alignof__ e`,
