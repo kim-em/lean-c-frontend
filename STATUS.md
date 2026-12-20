@@ -864,6 +864,28 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **Declarations and attributes as GCC 14 treats them (#389; in place in
+  AST version 1, from the commit that makes it; docs/AST.md, *Builtins*,
+  *Functions*, *Attributes*).** A library function a builtin call declared
+  (`__builtin_strlen` before `size_t strlen(const char *);`, or a
+  `libatomic` helper) and its later declaration are one `FunctionDecl`
+  (they were two entities of one symbol and failed the checker); a later
+  `asm` label renames it (the call calls the label, as in GCC), a later
+  `static` declaration is `unsupported.builtin`, and an `asm` label on a
+  `libatomic` helper's name is `unsupported.libatomic-name`. An old-style
+  definition of one of GCC's built-in library functions as the first
+  declaration (`int abs() { ... }`) warns as GCC does
+  (`decl.builtin-mismatch`, new) and its parameters no longer bind the
+  later prototypes (`int abs(int);` is accepted; the function keeps the
+  definition's type). Programs GCC rejects are now rejected: C23
+  attributes after a parenthesised declarator and in the other places GCC
+  refuses (`int (g) [[gnu::unused]];`), and GNU attributes at the start of
+  a block item not followed by `;`, which now begin a declaration
+  (`__attribute__((unused(1))) f();`); x86-64-only attributes on a
+  statement get the C23 argument checks on x86-64. `void f(...)` is
+  accepted in the GNU dialects before C23 (and under `__extension__`), and
+  `__builtin_va_start(ap, 0)` no longer warns.
+
 - **A marker for a size expression `sizeof` drops, and the document's
   capabilities (#386; new in place in AST version 1, from the commit that
   makes it):** `sizeofType` and `alignofType` have a third field,

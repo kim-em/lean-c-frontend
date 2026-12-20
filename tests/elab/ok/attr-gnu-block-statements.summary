@@ -1,0 +1,2 @@
+function g: void (void), external linkage, no definition
+function h: void (int), external linkage, external definition

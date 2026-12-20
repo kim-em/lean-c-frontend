@@ -219,7 +219,7 @@ def warningIds (ds : Array Diagnostic) : List String :=
   (ds.filter (·.severity == .warning)).toList.map (·.id)
 
 def miscTests : List TestCase :=
-  let va := "void f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, 0); __builtin_va_end(ap); }"
+  let va := "void f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, 1); __builtin_va_end(ap); }"
   let (_, d23) := elabC va "c23"
   let (_, d17) := elabC va "gnu17"
   let (_, dc) := elabC "void f(int *p) { (void)(1 ? p : (void)0); (void)(1 ? (void)0 : p); }"

@@ -816,6 +816,10 @@ partial def identifier (pos : SrcPos) (n : String) : ElabM AExpr := do
       return mkE (.deref (conv .pointerToPointer a (.ofType (.pointer vt))) false) vt .lvalue pos
     return g
   | some (.function idx) =>
+    -- GCC 14 gives a use the built-in's prototype (`oldStyleBuiltin`).
+    if (← get).krBuiltinProto.contains idx then
+      fail pos "unsupported.builtin"
+        s!"a use of '{n}' after its old-style definition, which GCC 14 types with its built-in function's prototype, is not supported"
     if n == "alloca" then
       if (← allocaFunction? idx).isSome then
         fail pos "unsupported.builtin"
@@ -1104,6 +1108,24 @@ partial def implicitDeclaration (pos : SrcPos) (tok : Nat) (n : String)
   let scope : Ast.DeclScope := if ← atFileScope then .file else .block
   let dl ← declaredAt { name := tok, last := none }
     { loc := pos, scope, status := .declaration, storage := .none, implicit := true }
+  -- The function the frontend declared on first use, for a builtin's call
+  -- of the library function `n` (`externFunction`): the declaration
+  -- declares it, with its prototype, as GCC 14 gives an implicit
+  -- declaration of a built-in function the built-in's type (#389).
+  if let some (mi, _) := (← get).madeFunctions[n]? then
+    modify fun s => { s with
+      functions := s.functions.modify mi fun f => { f with declLocs := f.declLocs.push dl },
+      madeFunctions := s.madeFunctions.erase n,
+      linked := s.linked.insert n (.function mi) }
+    bindOrdinaryAtFile n (.function mi)
+    return ← lvalueConv (← functionDesignator mi pos)
+  -- After a declaration of `n` with linkage that is no longer in scope
+  -- (`extern int h(int);` in another block), GCC 14 declares that same
+  -- function, but calls it with the implicit declaration's type: not
+  -- supported.
+  if (← get).linked.contains n then
+    fail pos "unsupported.implicit-redeclaration"
+      s!"implicit declaration of '{n}' after a declaration of it that is not in scope; not supported"
   let fd : TypedSource.FunctionDecl :=
     { name := n, symbol := n, type := ft, linkage := .external, definition := .none,
       isInline := false, noreturn := false, loc := pos, declLocs := #[dl] }
@@ -1938,9 +1960,13 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     if !c.variadic then fail pos "expr.va-start" "va_start used in a function with fixed arguments"
     let ap ← vaListPtr args[0]! true
     -- C23's `va_start` ignores any argument after the first (glibc passes
-    -- 0); before C23 it names the last parameter.
+    -- 0); before C23 it names the last parameter. GCC 14 accepts a null
+    -- pointer constant there silently in every dialect, also converted
+    -- (`0`, which a function without named parameters, a GNU extension
+    -- before C23, can only pass: `int f(...)`, #389).
     if !(← isC23) then
       let last ← elabRaw args[1]!
+      if ← isZeroScalarConstant last then return some (mk .vaStart #[ap] voidT)
       match last.node, c.lastParam with
       | .var (.local x), some p => if x != p then warn last.loc "expr.va-start-last" "second argument to va_start is not the last named parameter"
       | _, _ => warn last.loc "expr.va-start-last" "second argument to va_start is not the last named parameter"
@@ -5296,7 +5322,11 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
     if let some fd := st.functions[idx]? then
       if fd.type.prototyped && !protoMatchesKr st fd.type promoted then
         error f.loc.pos "decl.conflicting-types" s!"old-style definition of '{name}' does not match its prototype"
-    modify fun st => { st with krDefs := st.krDefs.insert idx promoted }
+    -- (GCC's built-in function of the name may make it forget them.)
+    match ← oldStyleBuiltin idx name promoted names with
+    | .kept => modify fun st => { st with krDefs := st.krDefs.insert idx promoted }
+    | .forgotten => forgetKr idx
+    | .builtinProto => modify fun st => { st with krBuiltinProto := st.krBuiltinProto.insert idx }
     -- The typedef names the parameters' declarations were written with
     -- (`docs/AST.md`, *Typedef names*): on this definition's `DeclLoc`, and
     -- on the parameters of the function's type, composed with a
@@ -5335,7 +5365,10 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
       if let some fd := st.functions[idx]? then
         if fd.type.prototyped && !protoMatchesKr st fd.type #[] then
           error f.loc.pos "decl.conflicting-types" s!"old-style definition of '{name}' does not match its prototype"
-      modify fun st => { st with krDefs := st.krDefs.insert idx #[] }
+      match ← oldStyleBuiltin idx name #[] #[] with
+      | .kept => modify fun st => { st with krDefs := st.krDefs.insert idx #[] }
+      | .forgotten => forgetKr idx
+      | .builtinProto => modify fun st => { st with krBuiltinProto := st.krBuiltinProto.insert idx }
   modifyFn fun c => { c with lastParam := ps.back?.map (·.var.name) }
   let .compound _ items := f.body | fail f.loc.pos "internal.body" "function body is not a compound statement"
   -- On entry, the size expressions of the variably modified parameters

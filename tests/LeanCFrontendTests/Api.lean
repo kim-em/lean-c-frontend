@@ -76,6 +76,16 @@ def pureCases : List TestCase := [
       match elaborateOpts opts "int a[N];", optsIds (elaborateOpts opts "void f(int n) { int a[n]; }") with
       | .ok p, ["profile.vla"] => if p.target == "aarch64-linux" then none else some p.target
       | _, d => some s!"unexpected {d}" },
+  -- The C23 syntax of a statement's attributes that GCC 14 knows on x86-64
+  -- only is checked there, and not on AArch64, where GCC ignores them as
+  -- unknown (#389).
+  { name := "statement attributes known on x86-64 only are checked by target", run := pure <|
+      let src := "int g(void) {\n  [[gnu::ms_hook_prologue(1)]] return 0;\n}\n"
+      let c23 : Dialect := ⟨.c23, false⟩
+      match optsIds (elaborateOpts { dialect := c23 } src),
+          optsIds (elaborateOpts { dialect := c23, target := Target.aarch64_linux } src) with
+      | ["parse.ignored-attribute", "attr.bad-argument"], [] => none
+      | x, a => some s!"x86-64 {x}, aarch64 {a}" },
   { name := "elaborateOpts refuses the external preprocessor", run := pure <|
       match optsIds (elaborateOpts { cpp := .external } "int x;") with
       | ["cpp.external-unavailable"] => none

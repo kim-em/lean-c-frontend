@@ -526,6 +526,105 @@ where
       | none => return !proto || (!v && ps.all fun p => (param p).any promoted)
       | some (bps, bv) => return !proto && !bv && bps.all promoted
 
+/-- What becomes of the parameters of an old-style definition, for the
+later prototypes (`oldStyleBuiltin`). -/
+inductive KrParams where
+  /-- A prototype must agree with them (`State.krDefs`, C11 6.7.6.3p15). -/
+  | kept
+  /-- GCC forgets them (`State.krForgotten`). -/
+  | forgotten
+  /-- GCC checks a prototype against its built-in's prototype instead: not
+  supported (`State.krBuiltinProto`). -/
+  | builtinProto
+
+/-- A parameter type as GCC spells it in the types of its built-in
+functions (`builtinTypeTable`): `gccTypeSpelling`, and pointers to any
+type it spells (`int *`, `void **`, `char * const*`), through `fuel`
+pointers; `none` for any other. -/
+def gccParamSpelling : Nat → QualType → Option String
+  | 0, _ => none
+  | fuel + 1, t =>
+    let c := if t.quals.const then " const" else ""
+    match t.ty with
+    | .pointer p =>
+      if p.ty matches .pointer _ then (gccParamSpelling fuel p).map (· ++ "*" ++ c)
+      else (gccTypeSpelling p).map (· ++ " *" ++ c)
+    | _ => gccTypeSpelling t
+
+/-- GCC 14's handling of an old-style definition (an identifier list, or
+`()` before C23) of the function `idx`, named `name`, whose parameters
+have the promoted types `promoted`, with their names and positions
+`params` (black-box tests, #389). When `name` is GCC's built-in library
+function in the dialect (`builtinType?`), the function has external
+linkage and the definition's return type is the built-in's:
+- unless an earlier declaration has a prototype, GCC warns where the
+  parameters differ from the built-in's prototype: the promoted type of
+  each of the first ones, spelt as GCC spells it ("argument 'x' doesn't
+  match built-in prototype"; `gccParamSpelling`, but GCC's `void *` of a
+  `FILE *` parameter and the types the frontend does not spell are not
+  compared), then their number ("number of arguments doesn't match built-in
+  prototype");
+- when the definition is the function's first declaration, GCC forgets
+  its parameters: a later prototype need not agree with them (`int abs()
+  { ... }` and then `int abs(int);`), unless the built-in is one of those
+  that keep them (`builtinTypeTable`).
+For the built-ins with a prototype that keep it (`__memcpy_chk`, ...),
+and for any built-in with a prototype after earlier declarations without
+one, GCC checks the later prototypes against the built-in's prototype
+instead, which is not modelled (`KrParams.builtinProto`).
+What becomes of the definition's parameters, for the later prototypes. -/
+def oldStyleBuiltin (idx : Nat) (name : String) (promoted : Array QualType)
+    (params : Array (String × SrcPos)) : ElabM KrParams := do
+  let some fd := (← get).functions[idx]? | return .kept
+  let some (ty, keeps) := builtinType? (← dialect) name | return .kept
+  if fd.linkage != .external then return .kept
+  let some (bret, bt) := splitBuiltinType ty | return .kept
+  -- (A complete enumerated type is its compatible integer type here, as
+  -- for GCC, which compares the types.)
+  let st ← get
+  let unEnum : CType → CType := fun
+    | .enum x => match st.enums[x]? with
+      | some e => if e.complete then .int e.compatible else .enum x
+      | none => .enum x
+    | t => t
+  if gccParamSpelling 8 (.mk (unEnum fd.type.ret.ty) {} none) != some bret then return .kept
+  if !fd.type.prototyped then
+    if let some (bps, _) := bt then
+      for ((p, (n, pos)), b) in (promoted.toList.zip params.toList).zip bps do
+        let differs := match gccParamSpelling 8 (.mk (unEnum p.ty) {} none) with
+          | some sp => sp != b
+          -- A type the frontend does not spell differs from one it spells,
+          -- but `void *` also stands for GCC's `FILE *`, which a pointer to
+          -- glibc's `struct _IO_FILE` matches (by its `<stdio.h>`), and the
+          -- frontend spells no `_FloatN`, decimal or `va_list` type.
+          | none =>
+            let file := match p.ty with
+              | .pointer q => match q.ty with
+                | .composite c => (st.composites[c]?.bind (·.tag)) == some "_IO_FILE"
+                | _ => false
+              | _ => false
+            if b == "void *" then !file
+            else !(["_Float", "_Decimal", "__"].any fun w => (b.splitOn w).length > 1)
+        if differs then
+          warn pos "decl.builtin-mismatch" s!"argument '{n}' doesn't match built-in prototype"
+      if bps.length != promoted.size then
+        warn fd.loc "decl.builtin-mismatch" "number of arguments doesn't match built-in prototype"
+  -- After earlier declarations, all without a prototype (with one, the
+  -- definition must agree with it), GCC checks a later prototype against
+  -- the built-in's (`int abs(); int abs() { ... } int abs(int);` is
+  -- accepted, `int abs(void);` there rejected).
+  if fd.declLocs.size > 1 then
+    return if fd.type.prototyped || bt.isNone then .kept else .builtinProto
+  if !keeps then return .forgotten
+  return if bt.isSome then .builtinProto else .kept
+
+/-- Record that GCC forgets the parameters of the old-style definition of
+the function `idx` (`oldStyleBuiltin`, `State.krForgotten`). -/
+def forgetKr (idx : Nat) : ElabM Unit :=
+  modify fun st => match st.functions[idx]? with
+    | some fd => { st with krForgotten := st.krForgotten.insert idx fd.type }
+    | none => st
+
 /-- Whether a function is `noreturn` after a declaration of type `ft` with
 the specifiers `s` and the attributes `a` (`AttrInfo.noreturns`, in the
 order GCC applies them), and which of GNU `noreturn` and the attributes
@@ -589,6 +688,14 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
   if isAlias && isDefinition then
     fail pos "decl.alias-definition" s!"'{name}' defined both normally and as an alias"
   let isDefinition := isDefinition || isAlias
+  -- The atomic operations call the generic libatomic functions by their
+  -- own symbols (`Ast.generatedHelpers`), where GCC 14 calls the symbol
+  -- an assembler name gives the function of the name, before or after
+  -- the operation (#389).
+  if let some l := asmLabel then
+    if l != name && (libatomicType (← get) name).isSome then
+      fail pos "unsupported.libatomic-name"
+        s!"an assembler name for '{name}', the libatomic function that atomic operations call, is not supported"
   -- Its `aligned` attribute (none of `_Alignas`, reported above).
   let dl ← declaredAt dt
     { loc := pos, scope := if file then .file else .block,
@@ -622,11 +729,20 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
     -- (6.2.2p4, p5), unlike the hidden one (6.2.2p7).
     if hidden && s.storage != some .static && f.linkage == .internal then
       error pos "decl.linkage-conflict" s!"function '{name}' previously declared 'static' redeclared 'extern'"
-    if !compatibleFun st f.type ft then
-      if transparentParamsDiffer st (.function f.type) (.function ft) then
+    -- After an old-style definition whose parameters GCC forgets, the
+    -- later declarations must agree with each other (#389).
+    let forgotten := st.krForgotten[idx]?
+    let against := forgotten.getD f.type
+    if !compatibleFun st against ft then
+      if transparentParamsDiffer st (.function against) (.function ft) then
         fail pos "unsupported.transparent-union"
           s!"'{name}' is declared with a parameter of a member's type where another declaration has the transparent union, or the reverse (GCC accepts it; not supported)"
       fail pos "decl.conflicting-types" s!"conflicting types for '{name}'"
+    -- After an old-style definition of a built-in that keeps its own
+    -- prototype for the later declarations (`oldStyleBuiltin`).
+    if ft.prototyped && st.krBuiltinProto.contains idx then
+      fail pos "unsupported.builtin"
+        s!"a prototype for '{name}' after its old-style definition, which GCC 14 checks against its built-in function's prototype, is not supported"
     -- A prototype after a K&R definition must agree with its parameters.
     if let some promoted := st.krDefs[idx]? then
       if ft.prototyped && !protoMatchesKr st ft promoted then
@@ -667,8 +783,12 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
      { f with
       symbol,
       -- The typedef names are the definition's, else the first
-      -- declaration's (the first prototype's, for the parameters).
-      type := respellFun (compositeFun st f.type ft) (if isDefinition then ft else f.type),
+      -- declaration's (the first prototype's, for the parameters). (The
+      -- definition's type, after one whose parameters GCC forgets.)
+      type := match forgotten with
+        -- A definition that replaces a `gnu_inline` one has its own type.
+        | some c => if replacesInlineOnly then respellFun (compositeFun st c ft) ft else f.type
+        | none => respellFun (compositeFun st f.type ft) (if isDefinition then ft else f.type),
       isInline := f.isInline || s.isInline,
       noreturn := f.noreturn || noreturn,
       alwaysInline := f.alwaysInline || a.alwaysInline,
@@ -692,7 +812,12 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
         builtinRival := aux.builtinRival, builtinUnknown := aux.builtinUnknown }
     modify fun st =>
       { st with functions := st.functions.set! idx f', funAux := st.funAux.insert idx aux',
-                redeclarations := st.redeclarations + 1 }
+                redeclarations := st.redeclarations + 1,
+                krForgotten := match forgotten with
+                  | some c =>
+                    if replacesInlineOnly then st.krForgotten.erase idx
+                    else st.krForgotten.insert idx (compositeFun st c ft)
+                  | none => st.krForgotten }
     -- Its type here: the composite with the visible declaration's, if it
     -- has linkage, and else its own (C11 6.2.7p4).
     let here : FunType ← if hidden then pure ft else do
@@ -710,6 +835,23 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
       if !(b matches .function _) then
         fail pos "decl.redeclared" s!"'{name}' redeclared as a different kind of symbol"
     let linkage : Linkage := if s.storage == some .static then .internal else .external
+    -- A function the frontend declared on first use (`externFunction`):
+    -- this first declaration of the name by the program declares it, as
+    -- in GCC, so that the earlier calls are calls of it (#389).
+    let made := st.madeFunctions[name]?
+    if let some (mi, what, inUseId) := made then
+      -- GCC 14 calls the static function at -O0, and the library's at -O2.
+      if linkage == .internal then
+        fail pos inUseId
+          s!"'{name}' is declared 'static' after a call of the {what} function '{name}' made it a function with external linkage; not supported"
+      if let some mf := st.functions[mi]? then
+        if !compatibleFun st mf.type ft then
+          fail pos "decl.conflicting-types" s!"'{name}' is declared with a type other than {what}'s"
+      -- GCC 14 accepts an old-style definition there, whatever its
+      -- parameters (with the warnings of `oldStyleBuiltin`).
+      if isDefinition && !ft.prototyped then
+        fail pos inUseId
+          s!"an old-style definition of '{name}' after a call of the {what} function '{name}' is not supported"
     -- GCC's built-in function of the name, if it has an attribute that
     -- conflicts with GNU `noreturn`, applies it before this declaration's
     -- own; after it, the attribute stays (`kept`) or not (`builtinFirst`).
@@ -724,22 +866,37 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
           | .kept => (n, f, true, none)
           | .dropped => (n, none, false, none)
           | .unknown => (n, none, false, some r)
+    -- (The composite with the type the frontend declared, spelt as here.)
+    let type := match made.bind (st.functions[·.1]?) with
+      | some mf => respellFun (compositeFun st mf.type ft) ft
+      | none => ft
     let f : FunctionDecl :=
-      { name, symbol := asmLabel.getD name, type := ft, linkage, definition := .none,
+      { name, symbol := asmLabel.getD name, type, linkage, definition := .none,
         isInline := s.isInline, noreturn, alwaysInline := a.alwaysInline, noinline := a.noinline,
         attrs := symbolAttrs a, align := a.aligned, loc := pos, declLocs := #[dl] }
-    let idx := st.functions.size
+    let idx := match made with
+      | some (mi, _) => mi
+      | none => st.functions.size
     let aux : FunAux :=
       { externOrNonInline, defined := isDefinition, gnuDef,
         gnuInline := if s.isInline then some a.gnuInline else none,
         asmLabeled := asmLabel.isSome, noreturnFirst, builtinRival, builtinUnknown }
-    modify fun st =>
-      let st := st.noteSymbol f.symbol
-      { st with
-        functions := st.functions.push f,
-        linked := st.linked.insert name (.function idx),
-        symbols := if st.symbols.contains f.symbol then st.symbols else st.symbols.insert f.symbol (.function idx),
-        funAux := st.funAux.insert idx aux }
+    if made.isSome then
+      renameSymbol (.function idx) name f.symbol
+      modify fun st =>
+        { st with
+          functions := st.functions.set! idx f,
+          madeFunctions := st.madeFunctions.erase name,
+          linked := st.linked.insert name (.function idx),
+          funAux := st.funAux.insert idx aux }
+    else
+      modify fun st =>
+        let st := st.noteSymbol f.symbol
+        { st with
+          functions := st.functions.push f,
+          linked := st.linked.insert name (.function idx),
+          symbols := if st.symbols.contains f.symbol then st.symbols else st.symbols.insert f.symbol (.function idx),
+          funAux := st.funAux.insert idx aux }
     bindOrdinary name (.function idx)
     setLinkedType name (.function idx) (.ofType (.function ft))
     return idx

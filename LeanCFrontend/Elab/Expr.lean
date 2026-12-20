@@ -123,7 +123,11 @@ making `name` visible to the program; a symbol of an object is an error
 emits the call regardless, #64). The prototype is recorded (`State.builtinProtos`), so that a
 later declaration of `name` is checked against it. The call has the type
 `ft`, even when the program declares the function without a prototype. The
-arguments are already of the parameter types. -/
+arguments are already of the parameter types. The function is named by its
+key (`linkKey`), as the program's references are, so that the reference
+follows a later declaration that renames its symbol (`__asm__("l")`), and
+one made on first use is the one the program's first declaration of `name`
+declares (`State.madeFunctions`, #389). -/
 def externFunction (name what : String) (ft : FunType) (pos : SrcPos)
     (inUseId : String := "unsupported.libatomic-name") (byName : Bool := false) : ElabM (String × FunType) := do
   let st ← get
@@ -158,14 +162,15 @@ def externFunction (name what : String) (ft : FunType) (pos : SrcPos)
         let fd : TypedSource.FunctionDecl :=
           { name, symbol := name, type := ft, linkage := .external, definition := .none,
             isInline := false, noreturn := false, loc := pos }
-        modify fun s => { s with functions := s.functions.push fd }
+        modify fun s => { s with functions := s.functions.push fd,
+                                 madeFunctions := s.madeFunctions.insert name (idx, what, inUseId) }
         if let some aux := builtinFunAux? (← dialect) name then
           modify fun s => { s with funAux := s.funAux.insert idx aux }
         addSymbol name (.function idx)
         pure idx
   if byName then modify fun s => { s with builtinProtos := s.builtinProtos.insert name ft }
   let f := (← get).functions[idx]!
-  return (f.symbol, f.type)
+  return (linkKey true idx, f.type)
 
 /-- The type of a call of a function declared with the type `declared`
 with the prototype `ft` (`TypedSource.BuiltinLowering.libCall`): through
@@ -586,6 +591,17 @@ def isNullPointerConstant (e : AExpr) : ElabM Bool := do
   match e.node, e.ty.ty with
   | .conv .nullToPointer x _ _, .pointer p => return p.ty.isVoid && p.quals.isNone && isZero x
   | _, _ => return false
+
+/-- Whether `e` is a null pointer constant, or one converted (explicitly
+or not) to pointer and integer types: what GCC 14 accepts silently as
+`va_start`'s second argument before C23 (`0`, `(int *)0`, `(long)(int
+*)0`; #389). -/
+partial def isZeroScalarConstant (e : AExpr) : ElabM Bool := do
+  if ← isNullPointerConstant e then return true
+  let scalar (t : CType) : Bool := t.isInteger || t matches .pointer _
+  match e.node with
+  | .conv _ x _ _ => if scalar e.ty.ty && scalar x.ty.ty then isZeroScalarConstant x else return false
+  | _ => return false
 
 /-- The conversion of a null pointer constant `e` to the pointer type `t`
 (6.3.2.3p3): none when it has that type already. -/
