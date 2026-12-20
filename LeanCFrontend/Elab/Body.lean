@@ -434,6 +434,15 @@ def unstructuredLabels (body : Syntax.Stmt) : Array SrcPos :=
     | s => #[s]
   tops.foldl (fun acc s => caseLabelsIn acc (afterLabels s)) #[]
 
+/-- `s`, labels on a null statement (as `labelledValue` makes them typed),
+with the expression statement `e` for the null statement, or `none`. -/
+def relabelNull (e : TypedSource.Expr) : TypedSource.Stmt → Option TypedSource.Stmt
+  | .null => some (.expr e)
+  | .label n s => (relabelNull e s).map (.label n)
+  | .case lo hi s => (relabelNull e s).map (.case lo hi)
+  | .default s => (relabelNull e s).map .default
+  | _ => none
+
 /-- A labelled expression statement (`L: case 1: e;`, labels of every
 kind), as the same labels on a null statement and the expression `e`;
 `none` for any other statement. -/
@@ -3138,6 +3147,7 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
     -- 6.3.2.1p2–4).
     let alone := init.all inert && trail.all inert
     let mut cat : ValueCat := .rvalue
+    let mut labelled := false
     let n := (← get).pragmas.size
     match last with
     | some (.stmt (.expr _ _ (some e))) =>
@@ -3166,6 +3176,7 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
         -- an lvalue (GCC: "lvalue required" for `({ L: x; }) = 1`).
         stmts := stmts ++ (← blockItems #[.stmt labels] leading)
         value := some (← elabRValue e)
+        labelled := true
       | none => stmts := stmts ++ (← blockItems #[.stmt s] leading)
     | some it =>
       stmts := stmts ++ (← blockItems #[it] (init.all fun | .stmt (.pragma ..) => true | _ => false))
@@ -3178,7 +3189,10 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
     if !trail.isEmpty && cat == .rvalue then
       if let some v := value then
         if v.ty.ty.isVoid then
-          stmts := stmts.push (.expr v)
+          -- (A labelled one is the labelled expression statement.)
+          match (if labelled then stmts.back?.bind (relabelNull v) else none) with
+          | some st => stmts := stmts.pop.push st
+          | none => stmts := stmts.push (.expr v)
           value := none
     -- (The items after the value are placed after the statements that
     -- compute it, below.)
