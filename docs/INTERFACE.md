@@ -962,29 +962,31 @@ theorem wt : WellTyped .x86_64_linux P :=
 program of 6 functions.)
 
 Each part builds the program's symbol table again in the kernel, which
-costs about half a second for a program the size of the one below (the
-compiled code builds it once for each chunk). `tests/perf/kernel-wt.sh`
+costs about a third of a second for a program the size of the one below
+(the compiled code builds it once for each chunk; a unit on a header
+program, below, takes the header's tables frozen instead). `tests/perf/kernel-wt.sh`
 measures both entries on a unit that includes `<lean/lean.h>` (1534
 functions, 650 of them with bodies, 236 string literals) and defines
 FNV-1a, each run alone under a 32 GB cap (x86_64, a shared 192-core host;
 the wall time varies with the load, the user time less). The rows marked
-"before #410" were measured with the ones after them, one run after the
-other on the same host, and are the ones to compare them with:
+"before #424" were measured with the ones after them, one run after the
+other on the same host, and are the ones to compare them with (#410 had
+brought one `decide +kernel` from 53 s to 35 s, measured the same way):
 
 | entry | wall | user | peak RSS |
 |---|---|---|---|
 | one `decide +kernel` (`wellTyped_of_isOk`), before #269 | 149 s | 138 s | 23.6 GB |
-| one `decide +kernel` (`wellTyped_of_isOk`), before #410 | 53 s | 50 s | 7.6 GB |
-| one `decide +kernel` (`wellTyped_of_isOk`) | 35 s | 32 s | 5.0 GB |
-| in parts of 64 functions (`wellTyped_of_parts`): the largest part, before #410 | 9.4 s | 8.3 s | 1.9 GB |
-| in parts of 64 functions: the largest part | 6.8 s | 5.8 s | 1.4 GB |
-| in parts of 64 functions: the sum of the 26 modules, before #410 | 127 s | | |
-| in parts of 64 functions: the sum of the 26 modules | 96 s | | |
+| one `decide +kernel` (`wellTyped_of_isOk`), before #424 | 34 s | 32 s | 5.0 GB |
+| one `decide +kernel` (`wellTyped_of_isOk`) | 26 s | 25 s | 3.4 GB |
+| in parts of 64 functions (`wellTyped_of_parts`): the largest part, before #424 | 6.2 s | 5.4 s | 1.4 GB |
+| in parts of 64 functions: the largest part | 4.9 s | 4.2 s | 1.2 GB |
+| in parts of 64 functions: the sum of the 26 modules, before #424 | 87 s | | |
+| in parts of 64 functions: the sum of the 26 modules | 72 s | | |
 
 Each time includes starting Lean and loading the frozen unit, which the
 script elaborates beforehand (a part of 64 functions without bodies takes
 about 1.5 s). The time of one `decide +kernel` grows about
-linearly with the functions' bodies (about 2 ms a statement or expression
+linearly with the functions' bodies (about 1.5 ms a statement or expression
 node), and its memory with the time: the kernel keeps every reduction it
 caches until the declaration is checked, which is what the parts bound.
 
@@ -1127,8 +1129,10 @@ the commands in `LeanCFrontendEmbed.Header`):
   `include_c` does, as the constant `hdr`, and its summary as
   `hdr.summary` (`HeaderSummary.of`: search trees, `HTree Unit`, of the
   names of `H`'s objects, functions and string literals, of its entries'
-  names and of its other names), and records the program for `extending`
-  in the environment (so in the module's `.olean`).
+  names and of its other names; and `H`'s two symbol tables, `HTree
+  Check.Sym`, of a summary of each symbol's declaration, #421), and
+  records the program for `extending` in the environment (so in the
+  module's `.olean`).
 * `include_c "f" using "m" extending hdr` elaborates the unit, splits it
   into `hdr`'s program and a tail by compiled code (`Check.tailOf?`:
   equal target and type tables, `hdr`'s lists as prefixes of the
@@ -1154,7 +1158,8 @@ the commands in `LeanCFrontendEmbed.Header`):
 * `HeaderOK t H S`: `WellTyped t H`, `S = HeaderSummary.of H`, and that
   the objects `H`'s functions use as VM statics are `H`'s.
   `headerOK_of_parts` builds it from `checkProgramFacts t H`,
-  `checkHeader H S` (the summary, by comparing the trees) and `H`'s
+  `checkHeader H S` (the summary, by comparing the trees, the symbol
+  tables entry by entry with `Check.Sym.beqK`) and `H`'s
   parts; `headerOK_of_wellTyped` from `WellTyped`.
 * `checkTail t S H T`: the facts of `WellTyped (H.extend T)` that concern
   the tail (no tail object thread-local or weak and no tail function
@@ -1172,7 +1177,11 @@ the commands in `LeanCFrontendEmbed.Header`):
 * The tail's judgements in chunks, as in *Proofs by reduction*:
   `tailGlobalsFrom_step`/`_done` and the same for the functions and the
   other names (`checkTailGlobalsFrom t H T i n` decides the tail's
-  objects `i` to `i + n` in `H.extend T`).
+  objects `i` to `i + n` in `H.extend T`). The tail's functions are
+  checked against `H`'s symbol tables as frozen in `S`
+  (`checkTailFunctionsFrom t S H T i n`, and `TailFunctionsFrom t S H T i`
+  holds given `S = HeaderSummary.of H`, which `HeaderOK` has), with the
+  tail's symbols added: a chunk does not build `H`'s tables again.
 * `wellTyped_extend hH hT hc hg hf hsg hsf : WellTyped t (H.extend T)`.
   `wellTyped_extend_of_globals` drops `checkTailConsts` for the judgements
   of `H`'s objects and other names of objects in the unit
@@ -1196,8 +1205,11 @@ functions and 600 more declarations: 2730 functions, 1249 with bodies,
 against 1530 and 649), each with two units (`fnv1a.c`, one function, and
 `xor64.c`, one static object and two functions; the header program is
 `leanh.c`), alone under a 32 GB cap,
-kernel time (the profiler's type checking and `decide`) of the unit's
-theorem, the second of two runs:
+kernel time (the profiler's type checking and `decide`, summed over the
+theorem's declarations) of the unit's theorem, the second of two runs,
+and the run's peak RSS. The rows marked "before" are the unit frozen
+whole (#422's measurements); those marked "before #424" were measured
+with the rows after them, one run after the other:
 
 | | `<lean/lean.h>` | larger header |
 |---|---|---|
@@ -1206,15 +1218,24 @@ theorem, the second of two runs:
 | before: the unit (with its chunk, `fnv1a.c`) | about 17 s | about 34 s |
 | `checkTail` and `checkTailConsts`, `fnv1a.c` | 0.022 s | 0.023 s |
 | `checkTail` and `checkTailConsts`, `xor64.c` | 0.025 s | 0.028 s |
-| the unit, `fnv1a.c` (`wellTyped_extend`, its chunk included) | 0.85 s, 0.97 GB | 0.89 s, 0.97 GB |
-| the unit, `xor64.c` | 1.86 s, 1.1 GB | 2.75 s, 1.2 GB |
-| once: `checkHeader` | about 8 s | about 17 s |
-| once: `H`'s `checkProgramFacts` | 2.4 s | 3.8 s |
+| the unit, `fnv1a.c` (`wellTyped_extend`, its chunk included), before #424 | 0.09 s, 0.84 GB | 0.08 s, 0.84 GB |
+| the unit, `fnv1a.c` | 0.07 s, 0.84 GB | 0.08 s, 0.84 GB |
+| the unit, `xor64.c`, before #424 | 0.99 s, 0.98 GB | 1.42 s, 1.08 GB |
+| the unit, `xor64.c` | 0.14 s, 0.87 GB | 0.20 s, 0.89 GB |
+| once: `checkHeader`, before #424 | 6.1 s, 1.8 GB | 12.0 s, 2.7 GB |
+| once: `checkHeader` | 7.4 s, 2.0 GB | 12.7 s, 2.9 GB |
+| once: `H`'s `checkProgramFacts`, before #424 | 2.6 s | 4.3 s |
+| once: `H`'s `checkProgramFacts` | 2.1 s | 2.9 s |
 
 The tail's facts do not grow with the header's declarations (both
-headers have the same type tables). The chunks still grow,
-somewhat: a chunk's context has `H`'s symbol tables (`programCtx`, about
-0.6 s to build on `<lean/lean.h>`).
+headers have the same type tables). Nor, mostly, do the chunks: a chunk's
+context takes `H`'s symbol tables as frozen in the summary
+(`HeaderSummary.syms`, #421) and adds the tail's symbols, where before it
+built them in the kernel from `H` (`programCtx`): most of the time of
+`xor64.c`, whose functions name a symbol (`fnv1a.c`'s name none, and the
+kernel never builds the table for them). What is left grows with the
+depth of the frozen search trees. `checkHeader` costs a little more, as it
+compares the two tables too (entry by entry, `Check.Sym.beqK`).
 
 **Rebuilds.** Lake tracks the Lean file, not the C files. The lakefile
 pattern (a `lakefile.lean`; `tests/embed/fixture/lakefile.lean.in` is a

@@ -2668,7 +2668,6 @@ the motive of an optional expression it marks a `for` condition
 (`@[csimp]`).
 -/
 
-
 /-- A conversion into a transparent union (`checkArgs` checks its operand). -/
 def isTUnion : ConvKind → Bool
   | .toTransparentUnion => true
