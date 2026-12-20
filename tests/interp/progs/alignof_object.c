@@ -67,7 +67,7 @@ int main(void) {
   P(((char *)pt)[1]); P(*((char *)pt + 1 - 1)); P(*(char *)(long)pt);
   P((long)a16); P((0, a16)); P((struct S){0}); P("abc");
   P(f); P(*&f); P(*f);
-  P(*((char *)(pt + 1) - 16)); P(*(char *)((char *)(pt + 1) - 16)); P(*(char *)(arr16 + 1));
+  P(*(char *)(arr16 + 1));
   P(*(char *)&arr16[1]); P(*(char *)(long *)0); P(*(char *)(0, &a16)); P(*(char *)(0, pt));
   P(*(char *)__builtin_expect((long)pt, 0)); P(t16 << i); P(i << t16); P(pl + t16);
   P(__extension__ ({ t16 = 1; }));
