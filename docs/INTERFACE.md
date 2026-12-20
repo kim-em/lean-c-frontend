@@ -955,24 +955,30 @@ theorem wt : WellTyped .x86_64_linux P :=
 program of 6 functions.)
 
 Each part builds the program's symbol table again in the kernel, which
-costs a second or so for a program the size of the one below (the
+costs about half a second for a program the size of the one below (the
 compiled code builds it once for each chunk). `tests/perf/kernel-wt.sh`
 measures both entries on a unit that includes `<lean/lean.h>` (1534
 functions, 650 of them with bodies, 236 string literals) and defines
 FNV-1a, each run alone under a 32 GB cap (x86_64, a shared 192-core host;
-the wall time varies with the load, the user time less):
+the wall time varies with the load, the user time less). The rows marked
+"before #410" were measured with the ones after them, one run after the
+other on the same host, and are the ones to compare them with:
 
 | entry | wall | user | peak RSS |
 |---|---|---|---|
 | one `decide +kernel` (`wellTyped_of_isOk`), before #269 | 149 s | 138 s | 23.6 GB |
-| one `decide +kernel` (`wellTyped_of_isOk`) | 40 s | 39 s | 7.5 GB |
-| in parts of 64 functions (`wellTyped_of_parts`): the largest part | 7.0 s | 6.3 s | 1.8 GB |
-| in parts of 64 functions: the sum of the 26 modules | 94 s | | |
+| one `decide +kernel` (`wellTyped_of_isOk`), before #410 | 53 s | 50 s | 7.6 GB |
+| one `decide +kernel` (`wellTyped_of_isOk`) | 35 s | 32 s | 5.0 GB |
+| in parts of 64 functions (`wellTyped_of_parts`): the largest part, before #410 | 9.4 s | 8.3 s | 1.9 GB |
+| in parts of 64 functions: the largest part | 6.8 s | 5.8 s | 1.4 GB |
+| in parts of 64 functions: the sum of the 26 modules, before #410 | 127 s | | |
+| in parts of 64 functions: the sum of the 26 modules | 96 s | | |
 
-The time of one `decide +kernel` grows about linearly with the functions'
-bodies (about 3 ms a statement or expression node), and its memory with
-the time: the kernel keeps every reduction it caches until the
-declaration is checked, which is what the parts bound.
+Each run also elaborates the unit, about 10 s of the single entry's time
+and 1.5 s of each part's. The time of one `decide +kernel` grows about
+linearly with the functions' bodies (about 2 ms a statement or expression
+node), and its memory with the time: the kernel keeps every reduction it
+caches until the declaration is checked, which is what the parts bound.
 
 Units that include the same header can share the proof of the header's
 parts (`LeanCFrontend.Check.Extends`, #273). `p ≤ q` (`Check.Extends p q`)
