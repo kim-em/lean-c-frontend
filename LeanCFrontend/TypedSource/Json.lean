@@ -31,7 +31,7 @@ open Std
 open LeanCFrontend.Ast hiding Expr ExprNode InitStep Stmt FunctionBody FunctionDecl Program
 open LeanCFrontend.Ast.JsonCodec hiding formatName formatVersion nodeKind wExpr wNode wInitStep wStmt
   wBody wFunction encodeStringAux decExpr decNode decInitStep decStmt decBody decFunction decode
-  decodeBytes decodeString roundTrip encodeChecked encode
+  decodeBytes decodeString roundTrip encodeChecked encode decodeBytesWithCapabilities
 open LeanCFrontend.TypedSource
 
 /-- The `format` member of an encoded typed source tree. -/
@@ -394,8 +394,9 @@ def wFunction (f : FunctionDecl) : EncM Unit := do
 
 /-- The encoding of a program as text (compact, with a final newline), its
 `textDepth`, and the first floating constant whose format is not its type's
-(`EncState.badFloat`). -/
-def encodeStringAux (p : Program) : String × Nat × Option String :=
+(`EncState.badFloat`). `caps`: the capabilities the document declares, as
+for the AST's (`Ast.JsonCodec.encodeStringAux`). -/
+def encodeStringAux (p : Program) (caps : Array String := capabilities) : String × Nat × Option String :=
   let body : EncM Unit := do
     key "composites"; wArr p.composites wComposite
     key "enums"; wArr p.enums wEnumInfo
@@ -440,7 +441,7 @@ def encodeStringAux (p : Program) : String × Nat × Option String :=
     close
   let ((), st) := body.run { cold := { ldFormat := p.target.floatFormat .longDouble } }
   let head := Json.renderString
-    ("{\"format\":\"" ++ formatName ++ "\",\"version\":" ++ toString formatVersion ++ capabilitiesText ++
+    ("{\"format\":\"" ++ formatName ++ "\",\"version\":" ++ toString formatVersion ++ capabilitiesText caps ++
       ",\"target\":")
     p.target.name
   let head := Json.renderTo (head ++ ",\"files\":") (.arr (st.files.map .str))
@@ -452,14 +453,14 @@ def encodeStringAux (p : Program) : String × Nat × Option String :=
 the tree's target is not a built-in target in every fact
 (`Target.sameFacts`, as `Env.toJson` checks): the target is written by
 name, and decoding gives the built-in target of that name. -/
-def encodeChecked (t : Program) : Except String String :=
+def encodeChecked (t : Program) (caps : Array String := capabilities) : Except String String :=
   match Target.byName? t.target.name with
   | none => .error s!"cannot encode the target '{t.target.name}', which is not a built-in target"
   | some b =>
   if !b.sameFacts t.target then
     .error s!"cannot encode the target '{t.target.name}', which differs from the built-in target of that name"
   else
-  let (s, d, bad) := encodeStringAux t
+  let (s, d, bad) := encodeStringAux t caps
   if let some why := bad then .error s!"cannot encode {why}" else
   let lim : Json.Limits := {}
   if d > lim.maxDepth then
@@ -1158,6 +1159,13 @@ def decodeBytes (bs : ByteArray) : Except DecError Program :=
   | .ok j => decode j
 
 def decodeString (s : String) : Except DecError Program := decodeBytes s.toUTF8
+
+/-- `decodeBytes`, with the capabilities the document declares that the
+tree keeps (`Ast.JsonCodec.declaredCapabilities`), to encode it again with. -/
+def decodeBytesWithCapabilities (bs : ByteArray) : Except DecError (Program × Array String) :=
+  match Json.parseBytes bs with
+  | .error e => .error { id := "json.parse", msg := e }
+  | .ok j => return (← decode j, declaredCapabilities j)
 
 /-- Encode `t`, decode the text, and check that encoding the result gives
 the same text (a typed source tree, which holds its `Target`, has no `BEq`;

@@ -43,7 +43,7 @@ printf '#!/bin/sh\nexec cc -mx32 "$@"\n' > x32cc; chmod +x x32cc
 expect help 0 "" "usage: lean-cfront" -- --help
 expect version 0 "" "lean-cfront 0." -- --version
 expect empty 0 "" "0 external declarations" -- empty.c
-expect empty-json 0 "" '{"format":"cfrontend/ast","version":1,"target":"x86_64-linux",' -- --emit=json empty.c
+expect empty-json 0 "" '{"format":"cfrontend/ast","version":1,"capabilities":["sizeof-erased-vm"],"target":"x86_64-linux",' -- --emit=json empty.c
 expect empty-c 0 "" "empty translation unit" -- --emit=c empty.c
 expect output-file 0 "" - -- -o result.txt empty.c
 grep -q "0 external declarations" result.txt || { fail=1; echo "FAIL output-file content"; }

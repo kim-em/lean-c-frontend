@@ -1684,17 +1684,28 @@ in a prototype in it, or in a `typeof`, generic selection,
 the outer `sizeof` of `sizeof (sizeof (int (*)[++n]))`. The marker records
 only what the source had: `[*]`, a typedef name, a named object and a
 `typeof` of one have no size expression, and `int (*)[n]` has one whether
-or not it has side effects. It changes neither the node's value nor its
+or not it has side effects. Two forms that evaluate nothing new are not
+size expressions either: a bound written as a saved bound object of the
+`--emit=c` output (`int (*)[__vla_bound_3]`, which reads a bound already
+set, as `variableBound` recognises it), and a `typeof` operand that is
+such a designator through null pointers only (`typeof (*(0 ? p : 0))`,
+`VLA.nullDesignator`, the output's form of a bound shared with an earlier
+parameter, above), which is not evaluated even where its declaration is. It changes neither the node's value nor its
 meaning, and `WellTyped` accepts the node with it or without it.
 `alignofType` is marked the same way (`_Alignof (int (*)[++n])`,
 `__alignof__ ((int (*)[++n])0 == 0)`), although the operand of `_Alignof`
 is never evaluated (6.5.3.4p3), so nothing there is unspecified.
-`vlaSizeof` is never marked: the bounds of its operand are evaluated
-(`vlaBoundExpr`), and an operand expression that would read nothing (a
-named object or a designator through null pointers, above) but has a size
-expression, in the arm of a conditional that its constant condition does
-not select (`sizeof *(0 ? (int (*)[n++])0 : 0)`), is evaluated, so it is
-kept (the arm is still not evaluated, 6.5.15p4).
+`vlaSizeof` has no marker: the bounds of its own type name are evaluated
+(`vlaBoundExpr`), and so is its operand expression, except one that
+would read nothing (a named object or a designator through null pointers,
+above). Such an operand can have a size expression only in the arm of a
+conditional that its constant condition does not select (`sizeof *(0 ?
+(int (*)[n++])0 : 0)`), which is dropped unmarked. The arm is not
+evaluated (6.5.15p4), but its type is the conditional's: a size that
+depends on that arm's bound reads a bound that is never set (an
+indeterminate read, which the interpreter reports), where GCC evaluates
+the size expression (`sizeof *(0 ? (int (*)[++n])0 : 0)` is `4 * (n + 1)`
+in GCC 14, which increments `n`); this divergence predates the marker.
 
 Everywhere else that a size expression is dropped, no node is left to mark,
 and C specifies that it is not evaluated at run time, so no implementation
@@ -1716,8 +1727,10 @@ evaluates it there:
   variably modified (6.5.1.1p2, `expr.generic-type`);
 - `__builtin_types_compatible_p`, whose operands are type names, and the
   operand of `__builtin_constant_p`, neither of which GCC evaluates;
-- a size expression in a function declarator that is not part of a
-  definition, which is treated as `*` (6.7.6.2p5).
+- a size expression of a parameter's declarator in a function declarator
+  that is not part of a definition (function prototype scope), which is
+  treated as `*` (6.7.6.2p5); a bound outside the parameter list
+  (`typedef int (*F (void))[n++];`) is evaluated as any other.
 
 One exception: the hint of `__builtin_expect` (its second argument) is
 dropped whole (`BuiltinLowering`), with any `sizeof` in it, although GCC
@@ -1727,15 +1740,19 @@ hint leaves no node, so no marker either.
 
 Each of these inside the operand of a `sizeofType` or `alignofType` node
 still marks that node. A compound literal of variably modified type sets
-its bounds as a cast does, and one whose type name has size expressions
-but is not variably modified is not supported (`unsupported.vla`); the type
-of `__builtin_offsetof` is a structure or union, which has no variably
-modified member (`decl.vm-member`).
+its bounds as a cast does, and one of another type whose type name leaves
+a bound to set is not supported (`unsupported.vla`; one whose size
+expressions are inside a constant, `(int [sizeof (int (*)[n++])]){0}`, is
+an integer constant expression above); the type of `__builtin_offsetof`
+is a structure or union, which has no variably modified member
+(`decl.vm-member`).
 
 The JSON encoding writes `"erasedVM": true` only when it is set, and every
-document declares the capability `"sizeof-erased-vm"` (*JSON encoding*,
-*Versioning*): a document without it, from an earlier commit, may have
-dropped a size expression without marking the node. `--emit=c` does not
+document the elaborator's program is encoded to declares the capability
+`"sizeof-erased-vm"` (*JSON encoding*, *Versioning*): a document without
+it, from an earlier commit, may have dropped a size expression without
+marking the node, and a program decoded from one is encoded again without
+it. `--emit=c` does not
 carry the marker (*Idempotence*).
 
 A function type has no bounds: the variably modified parameter types of a
@@ -5172,7 +5189,14 @@ A consumer tests whether a capability is in the array, not what the whole
 array is: later commits add to it. The decoder accepts a document with or
 without the member; when present, it must be an array of distinct
 strings, and those the decoder does not know are accepted (it relies on
-none of them).
+none of them). A decoded program does not hold its capabilities: the
+encoder writes its own (`Ast.JsonCodec.capabilities`) unless given others
+(`encodeStringAux p caps`), and a program decoded from a document is
+encoded again with the capabilities it declared that this encoder has
+(`declaredCapabilities`, `decodeBytesWithCapabilities`): `--decode-json
+--emit=json` of a document without the member writes `"capabilities":[]`,
+not a guarantee the document never made, and drops a capability this
+decoder does not know, whose members it ignored.
 
 `decode` checks `format` and `version` before anything else, and refuses
 any other format (`json.format`) or version (`json.version`, "unsupported
@@ -5270,7 +5294,7 @@ decoder, may describe a different encoding.
 |---|---|
 | `format` | `"cfrontend/ast"` |
 | `version` | `1` |
-| `capabilities` | array of strings, `["sizeof-erased-vm"]` (*Versioning*); the encoder always writes it, and the decoder accepts a document without it |
+| `capabilities` | array of strings, `["sizeof-erased-vm"]` for an elaborated program (*Versioning*; fewer for a program decoded from a document that declared fewer); the encoder always writes it, and the decoder accepts a document without it |
 | `target` | the target's name, `"x86_64-linux"` |
 | `files` | array of file names |
 | `types` | array of type entries (below) |

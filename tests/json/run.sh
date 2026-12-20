@@ -155,8 +155,8 @@ else bad "tests/json/init_order.c: the steps are not in initialiser-list order";
 # (tests/json/sizeof_erased_vm.c, #386): in the AST, each function NAME_mN
 # has exactly N `sizeofType`/`alignofType` nodes, all marked, NAME_u at
 # least one and none marked, NAME_v a `vlaSizeof` and nothing marked (and
-# vla_arm_v keeps the size expression of the arm not selected, a
-# `vlaBoundExpr`); the typed source tree has a node of the same kind, at
+# vla_arm_v, whose operand reads a named pointer, keeps the size
+# expression of the arm not selected, a `vlaBoundExpr`); the typed source tree has a node of the same kind, at
 # the same position, with the same marker, for each node of the AST.
 if python3 -I -c '
 import json, re, sys
@@ -191,7 +191,7 @@ for f in ast["functions"]:
     seen += 1
     ok = ok and all(x in tnodes.get(n, set()) for x in consts)
     if not ok: bad.append((n, ns))
-if bad or seen != 25: print(seen, bad); sys.exit(1)' "$WORK/json-sizeof_erased_vm-gnu17.json" \
+if bad or seen != 26: print(seen, bad); sys.exit(1)' "$WORK/json-sizeof_erased_vm-gnu17.json" \
     "$WORK/json-sizeof_erased_vm-gnu17.typed.json"; then ok
 else bad "tests/json/sizeof_erased_vm.c: the erasedVM markers are not as expected"; fi
 
@@ -365,8 +365,8 @@ edit 'del d["version"]' "$WORK/nov.json"; refuse "no version" json.version "$WOR
 edit 'd["format"] = "something/else"' "$WORK/fmt.json"; refuse "other format" json.format "$WORK/fmt.json"
 # The capabilities (#386): a document of an earlier commit, without them
 # and without `erasedVM` members, decodes to the program with every marker
-# false (its re-encoding is the unmarked
-# document's, with the capabilities); unknown capabilities are accepted;
+# false (`--decode-json` re-encodes it as the unmarked document with
+# an empty capabilities list, claiming nothing it was not given); unknown capabilities are accepted;
 # a repeated one, or a member that is not an array of strings, is refused.
 python3 -I -c '
 import json, sys
@@ -384,7 +384,7 @@ if "$BIN" --decode-json --emit=json -o "$WORK/old-re.json" "$WORK/old.json" > /d
     && python3 -I -c '
 import json, sys
 a = open(sys.argv[1]).read(); b = json.load(open(sys.argv[2]))
-assert "\"erasedVM\"" not in a and a.startswith("{\"format\":\"cfrontend/ast\",\"version\":1,\"capabilities\":[\"sizeof-erased-vm\"],")
+assert "\"erasedVM\"" not in a and a.startswith("{\"format\":\"cfrontend/ast\",\"version\":1,\"capabilities\":[],")
 a = json.loads(a); del a["capabilities"]
 assert a == b' "$WORK/old-re.json" "$WORK/old.json"; then ok
 else bad "a document without capabilities: not read as unmarked"; head -3 "$WORK/err"; fi

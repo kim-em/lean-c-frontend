@@ -12,10 +12,14 @@
       "const": 1
     },
     "capabilities": {
-      "description": "What the producer guarantees beyond the version (docs/AST.md, Versioning): this encoder writes exactly these. A consumer tests membership; a document without the member was written before it existed, and the decoder accepts one.",
-      "const": [
-        "sizeof-erased-vm"
-      ]
+      "description": "What the producer guarantees beyond the version (docs/AST.md, Versioning): sizeof-erased-vm for an elaborated program; only those its input declared for a decoded document encoded again. A consumer tests membership; a document without the member was written before it existed, and the decoder accepts one.",
+      "type": "array",
+      "items": {
+        "enum": [
+          "sizeof-erased-vm"
+        ]
+      },
+      "maxItems": 1
     },
     "target": {
       "type": "string"

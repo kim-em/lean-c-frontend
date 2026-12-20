@@ -47,7 +47,8 @@ encoding*).
   strings that grows without a new version: a consumer checks the raw
   document for the one it needs before decoding, and treats a document
   without the member as older than all of them. The decoder accepts
-  documents with and without it. The first capability,
+  documents with and without it, and a decoded document is encoded again
+  with only the capabilities it declared (`--decode-json --emit=json`). The first capability,
   `"sizeof-erased-vm"` (#386), says that every `sizeofType` and
   `alignofType` node whose operand had a size expression of a variably
   modified type name that the AST does not keep is marked (`erasedVM`,

@@ -573,7 +573,10 @@ structure State where
   are. A `sizeof` or `_Alignof` whose operand the AST does not keep marks
   its node (`Ast.ExprNode.sizeofType`, `erasedVM`) when this count grew
   while its operand was typed: that operand had one, which is then not in
-  the AST (`Elab/Body.lean`, `sizeofValue`). -/
+  the AST (`Elab/Body.lean`, `sizeofValue`). A rollback that keeps the
+  diagnostics keeps the count too (`withErrorsOf`, `withDigestsOf`): the
+  source had what was typed, even when it is not typed again (a compound
+  literal rewritten as its initialiser list, `compoundAsList?`). -/
   vmSizeExprs : Nat := 0
   /-- The operands of `typeof` typed so far that are not evaluated, in
   source order (`TypedSource.FunctionBody.typeofOperands`,
@@ -750,7 +753,8 @@ rollback of work that is typed again or dropped (`initArrayLength`,
 `compoundAsList?`, `asmByteImm`), whose declarations are discarded with the
 rest of it, but whose files need not be hashed again. -/
 def State.withDigestsOf (s0 s1 : State) : State :=
-  { s0 with declScopes := { s0.declScopes with digests := s1.declScopes.digests } }
+  { s0 with declScopes := { s0.declScopes with digests := s1.declScopes.digests },
+            vmSizeExprs := s1.vmSizeExprs }
 
 /-- The state `s0` with the diagnostics of the later state `s1`: a
 rollback that keeps diagnostics, for code that is checked but not part of
@@ -798,7 +802,7 @@ def State.withErrorsOf (s0 s1 : State) : State :=
   let added := (s1.diags.extract s0.diags.size s1.diags.size).filter (·.severity == .error)
   { s0 with diags := s0.diags ++ added, errors := s0.errors + added.size,
             profileReported := s1.profileReported, addrTaken := s0.survivingAddrs s1,
-            protoParams := s1.protoParams,
+            protoParams := s1.protoParams, vmSizeExprs := s1.vmSizeExprs,
             declScopes := { s0.declScopes with digests := s1.declScopes.digests } }
 
 /-- Run `x`; if it fails, run `recover`. Diagnostics are kept. -/

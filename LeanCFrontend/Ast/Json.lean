@@ -83,12 +83,15 @@ without a new version. `"sizeof-erased-vm"`: every `sizeofType` and
 variable length array declarator, or a `typeof` operand of variably
 modified type, that the AST does not keep, has `erasedVM` set; a document
 without it may have such nodes unmarked. The typed source tree's encoding
-declares the same. -/
+declares the same. A program decoded from a document is encoded again with
+the capabilities that document declares (`declaredCapabilities`), which the
+program keeps, not these: `--decode-json --emit=json` of a document without
+them writes `"capabilities":[]`. -/
 def capabilities : Array String := #["sizeof-erased-vm"]
 
-/-- The `"capabilities"` member, as written after `"version"`. -/
-def capabilitiesText : String :=
-  ",\"capabilities\":[" ++ ",".intercalate (capabilities.toList.map fun c => "\"" ++ c ++ "\"") ++ "]"
+/-- The `"capabilities"` member `caps`, as written after `"version"`. -/
+def capabilitiesText (caps : Array String := capabilities) : String :=
+  ",\"capabilities\":[" ++ ",".intercalate (caps.toList.map fun c => "\"" ++ c ++ "\"") ++ "]"
 
 /-- The largest magnitude written as a JSON number. -/
 def maxSafe : Nat := 2 ^ 53 - 1
@@ -1642,8 +1645,10 @@ def wStringData (s : StringData) : EncM Unit := do
 /-- The encoding of a program as text (compact, with a final newline), its
 `textDepth`, and the first floating constant whose format is not its type's
 (`EncState.badFloat`), or else the first integer kind of a width no
-`bits` kind has (`EncState.badWidth`). -/
-def encodeStringAux (p : Program) : String × Nat × Option String :=
+`bits` kind has (`EncState.badWidth`). `caps`: the capabilities the
+document declares (`capabilities`, those of the encoder, unless `p` was
+decoded from a document that declares fewer, `declaredCapabilities`). -/
+def encodeStringAux (p : Program) (caps : Array String := capabilities) : String × Nat × Option String :=
   let body : EncM Unit := do
     key "composites"; wArr p.composites wComposite
     key "enums"; wArr p.enums wEnumInfo
@@ -1667,7 +1672,7 @@ def encodeStringAux (p : Program) : String × Nat × Option String :=
     close
   let ((), st) := body.run { cold := { ldFormat := ldFormatOf p.target } }
   let head := Json.renderString
-    ("{\"format\":\"" ++ formatName ++ "\",\"version\":" ++ toString formatVersion ++ capabilitiesText ++
+    ("{\"format\":\"" ++ formatName ++ "\",\"version\":" ++ toString formatVersion ++ capabilitiesText caps ++
       ",\"target\":")
     p.target
   let head := Json.renderTo (head ++ ",\"files\":") (.arr (st.files.map .str))
@@ -1720,8 +1725,8 @@ kind of a width no `bits` kind has (which the decoder refuses,
 arrays and objects more deeply than the decoder accepts
 (`Json.Limits.maxDepth`): then the document could not be read back.
 Otherwise `decodeString` inverts it. -/
-def encodeChecked (p : Program) : Except String String :=
-  let (s, d, bad) := encodeStringAux p
+def encodeChecked (p : Program) (caps : Array String := capabilities) : Except String String :=
+  let (s, d, bad) := encodeStringAux p caps
   if let some why := bad then .error s!"cannot encode {why}" else
   let lim : Json.Limits := {}
   if d > lim.maxDepth then
@@ -2767,9 +2772,23 @@ array of distinct strings. Those this decoder does not know are accepted
 the member is optional, as in a document written before it existed. -/
 def decCapabilities (j : Json) : DecM Unit := do
   let cs ← decArrayOf decStr j
+  let mut seen : Std.HashSet String := {}
   for h : i in [0:cs.size] do
-    if (cs.extract 0 i).contains cs[i] then
+    if seen.contains cs[i] then
       within s!"[{i}]" (fail s!"duplicate capability {Json.render (.str cs[i])}")
+    seen := seen.insert cs[i]
+
+/-- The capabilities of this encoder (`capabilities`) that the document
+`j` declares, in that order: those a program decoded from it keeps when it
+is encoded again (`encodeStringAux`). None for a document without the
+member, written before it existed, and none this decoder does not know
+(their members, which it ignores, would be lost). -/
+def declaredCapabilities (j : Json) : Array String :=
+  match j with
+  | .obj top => match top.find? (·.1 == "capabilities") with
+    | some (_, .arr cs) => capabilities.filter fun c => cs.contains (.str c)
+    | _ => #[]
+  | _ => #[]
 
 /-- Decode a program. The format and version are checked first, so a
 document of another version is refused with that reason. -/
@@ -2854,6 +2873,13 @@ def decodeBytes (bs : ByteArray) : Except DecError Program :=
   | .ok j => decode j
 
 def decodeString (s : String) : Except DecError Program := decodeBytes s.toUTF8
+
+/-- `decodeBytes`, with the capabilities the document declares that the
+program keeps (`declaredCapabilities`), to encode it again with. -/
+def decodeBytesWithCapabilities (bs : ByteArray) : Except DecError (Program × Array String) :=
+  match Json.parseBytes bs with
+  | .error e => .error { id := "json.parse", msg := e }
+  | .ok j => return (← decode j, declaredCapabilities j)
 
 /-- Where two programs differ, roughly: the first table entry, object or
 function that is not equal, for messages. -/

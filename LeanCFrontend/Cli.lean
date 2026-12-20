@@ -427,8 +427,10 @@ def decodeJsonMain (cfg : Config) : IO UInt32 := do
       acc := acc ++ chunk
     return acc
   let bytes ← try readAll catch e => return ← err "json.read" s!"{file}: {e}"
-  let p ← match Ast.JsonCodec.decodeBytes bytes with
-    | .ok p => pure p
+  -- With the capabilities the document declares (`declaredCapabilities`),
+  -- which its encoding keeps: no more than the document had.
+  let (p, caps) ← match Ast.JsonCodec.decodeBytesWithCapabilities bytes with
+    | .ok r => pure r
     | .error e => return ← err e.id s!"{file}: {e}"
   let some target := Target.byName? p.target
     | err "json.target" s!"{file}: unknown target '{p.target}'"
@@ -443,6 +445,8 @@ def decodeJsonMain (cfg : Config) : IO UInt32 := do
   let text ← match Ast.JsonCodec.roundTrip p with
     | .ok t => pure t
     | .error e => return ← err "internal.json-roundtrip" s!"{file}: {e}"
+  let text := if caps == Ast.JsonCodec.capabilities then text
+    else (Ast.JsonCodec.encodeStringAux p caps).1
   let opts := { cfg.opts with target }
   match cfg.emit with
   | .json => writeOutput cfg text

@@ -744,7 +744,7 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
 /-- `sizeof x`, for an elaborated operand `x` (`elabRawNode`); `erased`:
 `x` has a size expression of a variable length array declarator, or a
 `typeof` operand of variably modified type (`State.vmSizeExprs`), which is
-then not in the AST unless the operand is evaluated. -/
+then not in the AST when the operand is not evaluated. -/
 partial def sizeofValue (l : Syntax.Loc) (x : AExpr) (erased : Bool) : ElabM AExpr := do
   if isBitField x then fail l.pos "expr.sizeof-bitfield" "sizeof applied to a bit-field"
   bitFieldTypeCheck l.pos x "the operand of sizeof"
@@ -756,13 +756,12 @@ partial def sizeofValue (l : Syntax.Loc) (x : AExpr) (erased : Bool) : ElabM AEx
   -- (decision 55, #219; `trivialSizeofOperand`).
   -- The operand is an array (`vmSizeOf?`), whose evaluation lowering
   -- makes (`TypedSource.lowerVlaSizeof`).
-  -- An operand lowering does not evaluate it drops (`dropped`). One that
-  -- would read nothing but has a size expression (in the arm a constant
-  -- condition does not select, `*(0 ? (int (*)[n++])0 : 0)`) is evaluated,
-  -- so that no size expression is dropped from a variable length `sizeof`
-  -- (the arm is still not evaluated, 6.5.15p4).
+  -- An operand lowering does not evaluate it drops (`dropped`), a size
+  -- expression in the arm a constant condition does not select included
+  -- (`*(0 ? (int (*)[n++])0 : 0)`, unmarked: docs/AST.md, *Size
+  -- expressions the AST does not keep*).
   if let some sz ← vmSizeOf? x.ty l.pos then
-    let ev := !(trivialSizeofOperand x) || erased
+    let ev := !(trivialSizeofOperand x)
     if !ev then dropped x
     return mkE (.vlaSizeofExpr x sz ev) sz.ty .rvalue l.pos
   -- Otherwise the operand is not evaluated, and the node is marked when it

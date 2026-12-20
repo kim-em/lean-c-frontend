@@ -883,11 +883,9 @@ requirement `hardwarefloat`).
   consumer can tell an unmarked node of a new document from one of an
   older document, which may have dropped a size expression. `formatVersion`
   stays 1; the decoder reads documents with and without the member.
-  `--emit=c` does not keep the marker. The operand of a variable length
-  `sizeof` that would read nothing but has a size expression in the arm a
-  constant condition does not select (`sizeof *(0 ? (int (*)[n++])0 : 0)`)
-  is now evaluated (`(void)` before the size), so that nothing is dropped
-  from a `vlaSizeof`.
+  `--emit=c` does not keep the marker, and `--decode-json --emit=json`
+  writes only the capabilities its input declared (`"capabilities":[]`
+  for an older document).
 - **`__alignof__` of an expression follows GCC 14 further** (#356; a change of
   meaning in place in AST version 1, from the commit that makes it;
   docs/AST.md, *Operators*, `alignofType`). The value of `__alignof__ e`,

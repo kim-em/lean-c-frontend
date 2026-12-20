@@ -28,6 +28,7 @@ int proto_m1(void) { int n = 0; (void)sizeof(int (*)(int (*)[++n])); return n; }
 int literal_m1(void) { int n = 0; (void)sizeof((int (*)[++n]){0}); return n; }
 int constp_m1(void) { int n = 0; return sizeof(__builtin_constant_p((int (*)[++n])0)); }
 int offsetof_m1(void) { int n = 0; return sizeof(__builtin_offsetof(struct S, a[sizeof(int (*)[++n]) - 6])); }
+int compound_init_m1(void) { int n = 1; typedef int (*P)[n]; return sizeof(({ P p = (int (*)[++n]){0}; p; })); }
 int stmt_expr_m1(void) { int n = 0; (void)sizeof(({ int (*q)[++n] = 0; q; })); return n; }
 /* A size expression without side effects is marked too. */
 int pure_m1(int n) { (void)sizeof(int (*)[n]); return 0; }
@@ -40,7 +41,7 @@ int typedef_u(int n) { typedef int (*P)[n]; return sizeof(P); }
 int object_u(int n) { int (*p)[n] = 0; return sizeof p + sizeof(typeof(p)); }
 int fixed_u(void) { int n = 0; return sizeof(int (*)[2]) + sizeof(n) + _Alignof(int[3]); }
 /* A variable length `sizeof`: its bounds are evaluated, and so is an
-   operand that would read nothing but has a size expression (in the arm
-   a constant condition does not select). */
+   operand that reads a named pointer, with the size expression in the arm
+   its constant condition does not select. */
 int vla_v(int n) { return sizeof(int[n][sizeof(int (*)[3])]); }
-int vla_arm_v(int n) { return sizeof *(0 ? (int (*)[++n])0 : 0) + n; }
+int vla_arm_v(int n) { int (*p)[n] = 0; return sizeof *(1 ? p : (int (*)[++n])0) + n; }

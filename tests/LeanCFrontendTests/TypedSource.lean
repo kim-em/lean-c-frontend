@@ -168,7 +168,8 @@ def rmwOrderTmp : TestCase :=
 capabilities (#386): the typed source tree's encoding and the AST's both
 start with the capabilities and keep the marker; each decoder reads a
 document without them (an earlier commit's), as unmarked, and its
-re-encoding is the unmarked document with the capabilities. -/
+re-encoding with the capabilities it declared is the unmarked document
+with an empty list (and `encodeString` claims the default ones). -/
 def erasedVMMarker : TestCase :=
   { name := "the typed and AST encodings keep erasedVM, and read documents without capabilities",
     run := pure <| do
@@ -191,7 +192,19 @@ def erasedVMMarker : TestCase :=
               some "the typed tree read without the capabilities does not re-encode unmarked"
             else if Ast.JsonCodec.encodeString p' != unmarked ast then
               some "the AST read without the capabilities does not re-encode unmarked"
-            else none
+            else match TypedSource.JsonCodec.decodeBytesWithCapabilities (old typed).toUTF8,
+                Ast.JsonCodec.decodeBytesWithCapabilities (old ast).toUTF8,
+                Ast.JsonCodec.decodeBytesWithCapabilities ast.toUTF8 with
+              | .ok (t'', ct), .ok (p'', ca), .ok (_, cn) =>
+                let empty (s : String) := (old s).replace "\"version\":1" "\"version\":1,\"capabilities\":[]"
+                if !ct.isEmpty || !ca.isEmpty || cn != Ast.JsonCodec.capabilities then
+                  some "the capabilities read are not the ones declared"
+                else if (TypedSource.JsonCodec.encodeStringAux t'' ct).1 != empty typed ||
+                    (Ast.JsonCodec.encodeStringAux p'' ca).1 != empty ast then
+                  some "a document without the capabilities does not re-encode with none"
+                else none
+              | _, _, _ => some "decodeBytesWithCapabilities refuses a document"
+
           | _, _ => some "a document without the capabilities does not decode"
       | _, _ => some "does not elaborate" }
 
