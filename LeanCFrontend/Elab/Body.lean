@@ -5477,6 +5477,7 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   let s ← elabSpecs H f.specs f.loc.pos false .decl
   if s.autoType then fail f.loc.pos "decl.auto-type" "'__auto_type' in a function definition"
   modify fun st => { st with protoLocals := #[] }
+  let aligned0 := (← get).alignedResults.size
   let d ← declarator H s.type f.decl .decl
   let some (name, pos) := d.name | fail f.loc.pos "decl.no-name" "function definition without a name"
   let .function ft := d.type.ty
@@ -5489,11 +5490,17 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   -- `funParams` makes it so already). Its declarations that are not
   -- definitions keep `()` without a prototype, and compose with it
   -- (C11 6.2.7p3).
-  let (ft, d) := if (← get).opts.emptyParamsAsVoid && !ft.prototyped && d.krNames.isNone &&
-      d.params.isSome && ft.params.isEmpty && !ft.variadic then
+  let asVoid := (← get).opts.emptyParamsAsVoid && !ft.prototyped && d.krNames.isNone &&
+    d.params.isSome && ft.params.isEmpty && !ft.variadic
+  let (ft, d) := if asVoid then
       let ft' : FunType := .mk ft.ret [] false true
       (ft', { d with type := .mk (.function ft') d.type.quals d.type.written })
     else (ft, d)
+  -- (The aligned result type its own declarator recorded,
+  -- `State.alignedResults`, is that of the prototype.)
+  if asVoid then
+    modify fun st => { st with alignedResults := st.alignedResults.mapIdx fun i (g, a, n?) =>
+      if i ≥ aligned0 && n? == some name && !g.prototyped then (ft, a, n?) else (g, a, n?) }
   if s.storage == some .typedef then
     fail pos "decl.typedef-definition" "function definition declared 'typedef'"
   if s.constexpr then fail pos "decl.constexpr-function" s!"function '{name}' declared constexpr"

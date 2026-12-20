@@ -1615,8 +1615,9 @@ means the same to GCC with and without `-fcommon`.
 Before C23, a function declarator with `()` is an empty identifier list:
 the function has no prototype (C17 6.7.6.3p14), and a call of it with
 arguments is not a constraint violation, even when the function is defined
-with `()`, but undefined behaviour if it runs (6.5.2.2p6). In C23 `()` is
-`(void)` (C23 6.7.6.3p13).
+with `()`; a call whose promoted arguments do not match the parameters of
+the definition (none, for one with `()`) is undefined behaviour if it runs
+(6.5.2.2p6). In C23 `()` is `(void)` (C23 6.7.6.3p13).
 
 **`--empty-params-as-void`** (#430; `Options.emptyParamsAsVoid`,
 `Env.emptyParamsAsVoid`, the CLI's `--empty-params-as-void`, and a
@@ -1633,10 +1634,14 @@ block scope), the `()` of a function type that the definition's declarator
 returns or takes (`int (*g())() { ... }`), a type name, and a definition
 with an identifier list (`int h(a) int a; { ... }`) keep their meaning.
 The `()` declarations of the function before and after the definition are
-compatible with it (6.7.6.3p15 requires the definition to have no
-parameters, as it has), and the composite type is the prototype (6.2.7p3),
-so the function's type in the AST, and the type of the references to it
-after the definition, are prototyped; the calls between an earlier
+compatible with it (6.7.6.3p15: a prototype is compatible with a `()`
+declaration that is not a definition when it has no ellipsis and its
+parameter types survive the default argument promotions, which holds
+trivially of one with no parameters), and the composite type is the
+prototype (6.2.7p3), so the function's type in the AST, and the type of
+the references to it that see that composite (6.2.7p4: not, say, a
+block-scope `extern void f();` where an inner declaration hides the
+file-scope one), are prototyped; the calls between an earlier
 `void f();` and the definition are checked against `()`, as without the
 option. A prototype with parameters (`void f(int);`) conflicts with the
 definition (`decl.conflicting-types`), as it does without the option.

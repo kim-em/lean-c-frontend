@@ -213,8 +213,9 @@ def runs : List TestCase :=
      | .error _ => return some "elaborateBytes fails",
    ioCheck "--empty-params-as-void in a pinned environment (#430): the definition's type, and the record's manifest" do
      let files := [("src/main.c", "void f();\nvoid f() {}\nvoid g(void) { f(); }\n")]
-     let mOn ← tree files (manifestText ",\"emptyParamsAsVoid\":true")
-     let mOff ← tree files
+     -- (In gnu17: the manifests' gnu23 has `(void)` for `()` already.)
+     let mOn ← tree files ((manifestText ",\"emptyParamsAsVoid\":true").replace "gnu23" "gnu17")
+     let mOff ← tree files ((manifestText).replace "gnu23" "gnu17")
      let some on := (← run (← loadM mOn) "main.c").toOption | return some "no run"
      let some off := (← run (← loadM mOff) "main.c").toOption | return some "no run"
      let .ok e := on.result | return some "not elaborated with the setting"

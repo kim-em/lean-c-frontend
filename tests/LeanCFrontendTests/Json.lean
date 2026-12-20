@@ -736,6 +736,8 @@ def ast : List TestCase :=
       -- An earlier `()` declaration, a call through it, the definition, and a
       -- later `()` declaration: the composite is prototyped (6.2.7p3).
       let (qb, dsb) := elabE true "void f();\nvoid h(void) { f(3); }\nvoid f() {}\nvoid g(void) { f(); }\nvoid f();"
+      -- And a call with arguments after the later `()` declaration is refused.
+      let after := "void f();\nvoid f() {}\nvoid f();\nvoid g(void) { f(1); }"
       -- An identifier list, and the `()` of a returned function type, are unchanged.
       let (qr, dsr) := elabE true "int k() { return 1; }\nint (*g())() { return k; }\nint h(a) int a; { return a; }"
       let retUnproto := match (qr.functions.find? (·.name == "g")).map (·.type.ret.ty) with
@@ -752,7 +754,9 @@ def ast : List TestCase :=
         dsd.isEmpty && proto qd "f" == some false &&
         dsb.isEmpty && proto qb "f" == some true &&
         (Check.checkWellTyped Target.x86_64_linux qb).toOption.isSome &&
-        dsr.isEmpty && proto qr "k" == some true && proto qr "h" == some false && retUnproto &&
+        errIds (elabE true after) == ["expr.call-args"] && errIds (elabE false after) == [] &&
+        dsr.isEmpty && proto qr "k" == some true && proto qr "g" == some true &&
+        proto qr "h" == some false && retUnproto &&
         (elabE true quake c23).1 == (elabE false quake c23).1 &&
         proto (elabE false quake c23).1 "R_CleanupSpan" == some true),
    check "with --empty-params-as-void, a definition () after a prototype with parameters conflicts (#430)"
@@ -760,6 +764,13 @@ def ast : List TestCase :=
       let (tu0, _) := Syntax.parseText Dialect.default "t.c" "void f(void);\nvoid f() {}"
       ((Elab.elaborate { emptyParamsAsVoid := true } {} tu).2.toList.map (·.id)).contains "decl.conflicting-types" &&
         (Elab.elaborate { emptyParamsAsVoid := true } {} tu0).2.isEmpty),
+   check "with --empty-params-as-void, an aligned result type is recorded with the prototype (#430 review)"
+     (let src (d : String) := "typedef long L __attribute__((aligned(16)));\n" ++ d ++
+        "\nlong g(long (*p)(int)) { return __alignof__(p(0)); }"
+      let errs (on : Bool) (d : String) :=
+        let (tu, _) := Syntax.parseText Dialect.default "t.c" (src d)
+        ((Elab.elaborate { emptyParamsAsVoid := on } {} tu).2.filter (·.severity == .error)).toList.map (·.id)
+      errs true "L f() { return 0; }" == [] && errs false "L f(void) { return 0; }" == []),
    errorIs "`nocommon` present but false"
      (setGlobalMember (elabC "int x __attribute__((nocommon));") "nocommon" (.bool false)) "json.decode" "only when true",
    errorIs "`nocommon` on a definition"

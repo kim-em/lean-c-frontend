@@ -63,8 +63,10 @@ In C23 (`c23`, `gnu23`), `()` in a function declarator is `(void)`
 (C23 6.7.6.3p13): the function has a prototype with no parameters, and an
 identifier list is `decl.identifier-list`. Before C23, `()` is an empty
 identifier list, without a prototype (C17 6.7.6.3p14): a call with
-arguments is accepted, and is undefined behaviour only if it runs
-(6.5.2.2p6), even when it calls a definition with `()`.
+arguments is accepted, and if the arguments, after the default argument
+promotions, do not match the parameters of the definition it reaches
+(none, for a definition with `()`), it is undefined behaviour if it runs
+(6.5.2.2p6).
 
 The option `--empty-params-as-void` (#430; `Options.emptyParamsAsVoid`;
 docs/INTERFACE.md, *Empty parameter lists*), off by default, gives the
