@@ -151,7 +151,7 @@ def evalIntConstN (fuel : Nat) (s : State) (e : Expr) : CEval Int := do
   match _h : e.node with
   | .intConst v => return v
   | .sizeofType _ v _ | .alignofType _ v _ => return v
-  | .conv .lvalue x _ _ =>
+  | .conv .lvalue x _ _ _ =>
     match namedConstant s x with
     | some (.scalar v) =>
       match fuel with
@@ -159,7 +159,7 @@ def evalIntConstN (fuel : Nat) (s : State) (e : Expr) : CEval Int := do
       | fuel + 1 => evalIntConstN fuel s v
     | some .zero => if e.ty.ty.isInteger then return 0 else notC "a value of non-integer type"
     | _ => notC "an object's value"
-  | .conv kind x fc _ =>
+  | .conv kind x fc _ _ =>
     match intKindOf? s e.ty.ty with
     | some k =>
       match kind with
@@ -286,10 +286,10 @@ def checkIntConstForm (s : State) (e : Expr) : Except ConstError Unit := do
   | .intConst _ | .sizeofType .. | .alignofType .. => pure ()
   -- A named constant (C23 6.6p7): the value of a `constexpr` object, or
   -- of a member of one, is an operand like an integer constant.
-  | .conv .lvalue x _ _ =>
+  | .conv .lvalue x _ _ _ =>
     if (namedConstant s x).isSome then pure ()
     else notC "an object's value"
-  | .conv kind x fc _ =>
+  | .conv kind x fc _ _ =>
     match kind, x.node, x.ty.ty with
     | .cast, .floatConst _, .float _ | .toBool, .floatConst _, .float _ =>
       if !fc then notC "a floating constant that is not the operand of a cast"

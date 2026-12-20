@@ -71,8 +71,8 @@ theorem ExprWT.eraseEnums : ∀ {Γ : Env} {e : Expr}, ExprWT Γ e → EnumsEras
   | Γ, _, .complexConst h0 h1, H => .complexConst (Common.eraseEnums Γ H h0) (ComplexConstOK.eraseEnums h1)
   | Γ, _, .stringLit h0 h1 h2 h3 h4, H =>
     .stringLit (Common.eraseEnums Γ H h0) h1 h2 h3 (StringTypeOK.eraseEnums h4)
-  | Γ, _, .conv h0 h1 h2 h3 h4, H =>
-    .conv (Common.eraseEnums Γ H h0) h1 (ConvOK.eraseEnums Γ h2) (CastFlagOK.eraseEnums Γ h3)
+  | Γ, _, .conv h0 h1 h2 h3 h5 h4, H =>
+    .conv (Common.eraseEnums Γ H h0) h1 (ConvOK.eraseEnums Γ h2) (CastFlagOK.eraseEnums Γ h3) h5
       (ExprWT.eraseEnums h4 H)
   | Γ, _, .unary h0 h1 h2, H => .unary (Common.eraseEnums Γ H h0) (UnaryOK.eraseEnums Γ h1) (ExprWT.eraseEnums h2 H)
   | Γ, _, .logNot h0 h1 h2, H =>

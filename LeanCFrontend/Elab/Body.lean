@@ -59,7 +59,7 @@ partial def hasRuntimeComplex (e : AExpr) : Bool :=
   | .arith op _ l r _ =>
     ((op == .mul || op == .div) && e.ty.ty matches .complex _) ||
       hasRuntimeComplex l || hasRuntimeComplex r
-  | .conv _ x _ _ | .unary _ _ x | .logNot x | .complexPart _ x => hasRuntimeComplex x
+  | .conv _ x _ _ _ | .unary _ _ x | .logNot x | .complexPart _ x => hasRuntimeComplex x
   | .cmp _ _ l r _ | .logAnd l r | .logOr l r | .comma l r => hasRuntimeComplex l || hasRuntimeComplex r
   -- (As the commas and `vlaBoundExpr`s it lowers to.)
   | .vmTypeName pre x => !pre.any (·.isVlaBound) && hasRuntimeComplex x
@@ -140,7 +140,7 @@ recorded as the choice. (`convertAssign` to `long` gives no other result:
 def expectCall (n : String) (a b v : AExpr) : AExpr :=
   if v.ty == a.ty && v.cat == a.cat then builtinCallE n #[a] #[b] (.arg none) a.ty a.cat a.loc else
   match v with
-  | .mk (.conv k _ f fa) t c l _ => builtinCallE n #[a] #[b] (.arg (some (k, f, fa))) t c l
+  | .mk (.conv k _ f fa _) t c l _ => builtinCallE n #[a] #[b] (.arg (some (k, f, fa))) t c l
   | _ => builtinCallE n #[a] #[b] (.arg none) a.ty a.cat a.loc
 
 /-- A builtin `n` that is a call, with the arguments `xs`, of the library
@@ -188,9 +188,9 @@ partial def foldPure (fenv : Bool) (x : AExpr) : Bool :=
   if fenv && TFenv.floatingOp x.ty x.rawNode then false else
   match x.rawNode with
   | .intConst _ | .floatConst _ | .stringLit _ | .sizeofType .. | .alignofType .. | .var _ => true
-  | .conv .lvalue y _ _ => !y.ty.quals.volatile && foldPure fenv y
+  | .conv .lvalue y _ _ _ => !y.ty.quals.volatile && foldPure fenv y
   | .unary _ _ y | .logNot y => !(fenv && Ast.Fenv.floatingTy y.ty.ty) && foldPure fenv y
-  | .paren y _ | .conv _ y _ _ | .member y _ _ => foldPure fenv y
+  | .paren y _ | .conv _ y _ _ _ | .member y _ _ => foldPure fenv y
   | .arith _ _ a b _ | .cmp _ _ a b _ => foldPure fenv a && foldPure fenv b
   | _ => false
 
@@ -231,8 +231,8 @@ partial def gccFoldedLvalue? (s : State) (fenv : Bool) (x : AExpr) : Option AExp
   let same (y : AExpr) : Option AExpr := if CType.same y.ty.ty x.ty.ty then some y else none
   match x.rawNode with
   | .paren y _ => gccFoldedLvalue? s fenv y
-  | .conv .lvalue y _ _ => if y.cat == .lvalue && !isBitField y then same y else none
-  | .conv _ y true _ => (gccFoldedLvalue? s fenv y).bind same
+  | .conv .lvalue y _ _ _ => if y.cat == .lvalue && !isBitField y then same y else none
+  | .conv _ y true _ _ => (gccFoldedLvalue? s fenv y).bind same
   | .comma a b => if foldPure fenv a then (gccFoldedLvalue? s fenv b).bind same else none
   | .cond c t f =>
     (foldIntConst? s c).bind fun v => (gccFoldedLvalue? s fenv (if v != 0 then t else f)).bind same
@@ -331,9 +331,9 @@ partial def trivialSizeofOperand (e : AExpr) : Bool :=
   | _ => false
 partial def trivialSizeofPointer (p : AExpr) : Bool :=
   match p.node with
-  | .conv .arrayDecay x _ _ => trivialSizeofOperand x
+  | .conv .arrayDecay x _ _ _ => trivialSizeofOperand x
   | .ptrAdd a i _ _ | .vmPtrAdd a i _ _ => (i.node matches .intConst 0) && trivialSizeofPointer a
-  | .conv .nullToPointer z _ _ => (z.node matches .intConst 0)
+  | .conv .nullToPointer z _ _ _ => (z.node matches .intConst 0)
   | .cond c t e =>
     if let .intConst v := c.node then trivialSizeofPointer (if v == 0 then e else t) else false
   | _ => false
@@ -372,7 +372,7 @@ def boundStmts (bs : Array (String × AExpr × SrcPos)) (pos : SrcPos) : ElabM (
   bs.mapM fun (b, e, p) => do
     -- An operand of `typeof` evaluated for its effects.
     if b.isEmpty then
-      return .typeofOperand e (mkE (.conv .toVoid (← lvalueConv e) false false) (.ofType .void) .rvalue p e.span)
+      return .typeofOperand e (mkE (.conv .toVoid (← lvalueConv e) false false []) (.ofType .void) .rvalue p e.span)
     if proto then
       modify fun s => { s with protoLocals := s.protoLocals.push { name := b, type := st, align := al, loc := p } }
       return .vlaBound b (← promote e) none
@@ -584,8 +584,8 @@ def entrySetBounds (params : List String) (ss : Array TypedSource.Stmt) : Std.Ha
           | .var (.local n) => some n
           | _ => none
         let read : Option String := match rhs.node with
-          | .conv _ c _ _ => match c.node with
-            | .conv .lvalue v _ _ => isLocal v
+          | .conv _ c _ _ _ => match c.node with
+            | .conv .lvalue v _ _ _ => isLocal v
             | _ => none
           | _ => none
         match isLocal lhs, read with
@@ -1198,7 +1198,7 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
           pure (a, match (evalIntConst s1 a'.toAstConst).run false with
             | .ok _ => true
             | .error _ => match a.node with
-              | .conv .arrayDecay y _ _ => (y.node matches .stringLit _)
+              | .conv .arrayDecay y _ _ _ => (y.node matches .stringLit _)
               | _ =>
                 -- A floating or complex constant expression that GCC folds:
                 -- with a finite value, and no complex `*` or `/` left for
@@ -1234,9 +1234,9 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
         -- the function the declaration binds it to.
         if let some (.function idx) ← lookupOrdinary n then noteUse true idx
         match e with
-        | .mk (.conv .functionDecay d fc fa) t c pl sp =>
+        | .mk (.conv .functionDecay d fc fa rp) t c pl sp =>
           let d := parensOf written d
-          pure (.mk (.conv .functionDecay d fc fa) t c pl d.span)
+          pure (.mk (.conv .functionDecay d fc fa rp) t c pl d.span)
         | e => pure e
       | _ => elabRValue written
     | _ => elabRValue written
@@ -1649,7 +1649,7 @@ partial def syncValCasLoop (pos : SrcPos) (obj old new : AExpr) (size : Nat) : E
   let vt := obj.ty.valueType
   let (pre, refs) ← bindUnseq pos #[(objPointer obj, true), (old, true), (new, true)]
   let direct := match refs[2]!.node with
-    | .conv .lvalue x _ _ => (x.node matches .var (.local _))
+    | .conv .lvalue x _ _ _ => (x.node matches .var (.local _))
     | _ => false
   let dTmp ← if direct then pure none else some <$> reserveTemp vt pos
   let v ← reserveTemp vt pos
@@ -1734,7 +1734,7 @@ partial def castTo (pos : SrcPos) (t : QualType) (e : AExpr) (explicit : Bool :=
   let r ← castConv pos t e explicit
   if !explicit then return r
   match r with
-  | .mk (.conv k x _ fa) ty cat loc sp => return .mk (.conv k x true fa) ty cat loc sp
+  | .mk (.conv k x _ fa rp) ty cat loc sp => return .mk (.conv k x true fa rp) ty cat loc sp
   | _ => fail pos "internal.cast" "a cast expression without its conversion"
 
 /-- `castTo`, without the cast flag. -/
@@ -2848,8 +2848,8 @@ are both a variable, an array or a null pointer constant
 `c ? p++ : p`. -/
 partial def lockFreeEvaluated (p : AExpr) : Bool :=
   let simple (x : AExpr) : Bool := match x.node with
-    | .conv .lvalue y _ _ | .conv .arrayDecay y _ _ => (y.node matches .var _)
-    | .conv _ y _ _ => (y.node matches .intConst 0)
+    | .conv .lvalue y _ _ _ | .conv .arrayDecay y _ _ _ => (y.node matches .var _)
+    | .conv _ y _ _ _ => (y.node matches .intConst 0)
     | _ => false
   match p.node with
   | .comma .. => true
@@ -2857,8 +2857,8 @@ partial def lockFreeEvaluated (p : AExpr) : Bool :=
   | .builtinCall _ _ _ (.atomic a) | .atomicOp a => a.isComma
   -- (As the comma or `vlaBoundExpr` it lowers to.)
   | .vmTypeName pre _ => pre[0]?.any (!·.isVlaBound)
-  | .conv .lvalue _ _ _ => false
-  | .conv _ x _ _ => lockFreeEvaluated x
+  | .conv .lvalue _ _ _ _ => false
+  | .conv _ x _ _ _ => lockFreeEvaluated x
   | .ptrAdd x n _ _ => lockFreeEvaluated x || lockFreeEvaluated n
   | .addrOf y => match y.node with
     | .deref x false => lockFreeEvaluated x
@@ -3242,7 +3242,7 @@ partial def c11Builtin (pos : SrcPos) (n : String) (args : Array Syntax.Expr) : 
     let e ← elabRValue args[0]!
     if !e.ty.ty.isInteger then fail e.loc "atomic.operand-type" s!"argument 1 of '{n}' must be an integer"
     let e ← castTo e.loc (intType t.sizeT) e
-    let null := mkE (.conv .nullToPointer (intConstE 0 .int pos) false false) (.ofType (.pointer (.ofType .void))) .rvalue pos
+    let null := mkE (.conv .nullToPointer (intConstE 0 .int pos) false false []) (.ofType (.pointer (.ofType .void))) .rvalue pos
     match (evalIntConst (← get) e.toAstConst).run false with
     | .ok (sz, _) =>
       -- An object of a lock-free size is lock-free when aligned as its
@@ -3421,7 +3421,7 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
                    "(the result could not record the dropped size expression)")
             noteAddress x.loc x false
             let pre : Array TypedSource.Stmt := marked.map fun m =>
-              .expr (mkE (.conv .toVoid m false false) (.ofType .void) .rvalue m.loc)
+              .expr (mkE (.conv .toVoid m false false []) (.ofType .void) .rvalue m.loc)
             pure (mkE (.deref (afterBounds pre (addrOfE x) x.loc) false) x.ty .lvalue x.loc)
           -- (The expression statement of an incomplete type is an error,
           -- as in GCC, though the lvalue is not read.)
@@ -3504,7 +3504,7 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
         -- The value of an object other than the arrays is the same after
         -- they are freed.
         let plain := match v.node with
-          | .conv .lvalue y _ _ => match y.unparen with
+          | .conv .lvalue y _ _ _ => match y.unparen with
             | .mk (.var (.local x)) xt _ _ _ => !vlas.contains x && !xt.quals.volatile
             | _ => false
           | _ => false
@@ -3787,7 +3787,7 @@ partial def ITree.held (temps : Std.HashMap String (AExpr × TypedSource.LocalDe
   | .expr e src _ =>
     let c := TypedSource.Expr.collect 0 (TypedSource.Expr.collect 0 c e) src
     match e.node with
-    | .conv .lvalue x _ _ =>
+    | .conv .lvalue x _ _ _ =>
       match x.node with
       | .var (.local n) =>
         match temps[n]? with
@@ -3967,7 +3967,7 @@ partial def shareRangeValue (v : ITree) : StateT (Std.HashMap Nat TypedSource.Lo
     -- A read of an inner range's temporary (`[0 ... 1] = { [0 ... 1] = x }`)
     -- is already evaluated once: as the initialiser as written keeps it
     -- (`rangeWritten`, which leaves an `Init.rangeValue` as it is).
-    if let .conv .lvalue x _ _ := e.node then
+    if let .conv .lvalue x _ _ _ := e.node then
       if let .var (.local n) := x.node then
         if ((← getFn).map (·.rangeTemps.contains n)).getD false then return v
     let name ← freshTemp .range
@@ -3976,7 +3976,7 @@ partial def shareRangeValue (v : ITree) : StateT (Std.HashMap Nat TypedSource.Lo
     let d ← addLocal { name, type := ty, align, loc := e.loc }
     modifyFn fun c => { c with usedNames := c.usedNames.insert name, rangeTemps := c.rangeTemps.insert name (e, d) }
     modifyThe (Std.HashMap Nat TypedSource.LocalDecl) (·.insert key d)
-    let read := mkE (.conv .lvalue (mkE (.var (.local name)) ty .lvalue e.loc) false false) ty .rvalue e.loc
+    let read := mkE (.conv .lvalue (mkE (.var (.local name)) ty .lvalue e.loc) false false []) ty .rvalue e.loc
     return .expr read read key
   | .arr es => return .arr (← es.mapM fun (lo, hi, x) => do return (lo, hi, ← shareRangeValue x))
   | .struct ms => return .struct (← ms.mapM shareRangeValue)
@@ -4003,7 +4003,7 @@ literal, and the others read its object (`TypedSource.initSteps`). An
 array member is read element by element. Not split when a member's read
 is not an lvalue conversion (an atomic member's). -/
 partial def splitLiteralRead? (e : AExpr) (key : Nat) : ElabM (Option ITree) := do
-  let .conv .lvalue x _ _ := e.node | return none
+  let .conv .lvalue x _ _ _ := e.node | return none
   if (literalBase? x).isNone then return none
   let .composite c := x.ty.ty | return none
   let comp ← getComposite c
@@ -4335,7 +4335,7 @@ partial def elabDeclarationE (d : Syntax.Declaration) : ElabM (Array TypedSource
       let pre ← boundStmts sb l.pos
       let out : Array TypedSource.Stmt := if pre.isEmpty then #[] else
         let zero := intConstE 0 .int l.pos
-        #[.expr (afterBounds pre (mkE (.conv .toVoid zero false false) (.ofType .void) .rvalue l.pos) l.pos)]
+        #[.expr (afterBounds pre (mkE (.conv .toVoid zero false false []) (.ofType .void) .rvalue l.pos) l.pos)]
       let ops := typeofOperands specs
       let evaluates ←
         if sb.any (!·.1.isEmpty) then pure (some true)
@@ -5282,7 +5282,7 @@ input that is its value (`AsmPinOperand.var`). -/
 partial def asmRegVarOf (x : AExpr) : ElabM (Option (String × String)) := do
   let n? := match x.node with
     | .var (.local n) => some n
-    | .conv .lvalue y _ _ =>
+    | .conv .lvalue y _ _ _ =>
       match y.node with
       | .var (.local n) => some n
       | _ => none
@@ -5351,8 +5351,8 @@ partial def asmMemoryOperand (pos : SrcPos) (what : String) (x : AExpr) (memOnly
 an address that GCC folds, `(long)&g + 4`). -/
 partial def asmMentionsAddress (e : AExpr) : Bool :=
   match e.node with
-  | .conv .pointerToInt _ _ _ => true
-  | .conv _ x _ _ | .unary _ _ x | .logNot x => asmMentionsAddress x
+  | .conv .pointerToInt _ _ _ _ => true
+  | .conv _ x _ _ _ | .unary _ _ x | .logNot x => asmMentionsAddress x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .logAnd a b | .logOr a b | .comma a b =>
     asmMentionsAddress a || asmMentionsAddress b
   -- (As the commas and `vlaBoundExpr`s it lowers to.)
@@ -5364,7 +5364,7 @@ partial def asmMentionsAddress (e : AExpr) : Bool :=
 plus an offset. -/
 partial def asmThreadLocalAddr (s : State) (e : AExpr) : Bool :=
   match e.node with
-  | .addrOf x | .conv .arrayDecay x _ _ | .conv .pointerToPointer x _ _ | .member x _ _ => asmThreadLocalAddr s x
+  | .addrOf x | .conv .arrayDecay x _ _ _ | .conv .pointerToPointer x _ _ _ | .member x _ _ => asmThreadLocalAddr s x
   | .ptrAdd p _ _ _ => asmThreadLocalAddr s p
   | .var (.global sym _) =>
     let idx := if sym.startsWith "\x00g" then (sym.drop 2).toNat?
@@ -5397,10 +5397,10 @@ partial def asmImmediate (pos : SrcPos) (n : Nat) (symbolic : Bool) (x : AExpr) 
           fail pos "unsupported.asm-immediate" s!"asm operand {n} has an immediate-only constraint, and is the address of a thread-local object (which GCC accepts only without PIE or PIC)"
         fail pos "asm.immediate" s!"asm operand {n} has an immediate-only constraint, but is not a constant (an address constant or an integer-valued pointer constant)"
     if x.ty.ty.isInteger then
-      if let .conv .pointerToInt a c _ := x.node then
+      if let .conv .pointerToInt a c _ _ := x.node then
         if (typeLayout s x.ty.ty).map (·.size) == some t.pointer.size then
           if (ptrConst s a).any (!· matches .label ..) then
-            return .mk (.conv .pointerToInt (foldPtrConds s a (keepConds := false)) c false) x.ty x.cat x.loc x.span
+            return .mk (.conv .pointerToInt (foldPtrConds s a (keepConds := false)) c false []) x.ty x.cat x.loc x.span
   if t.asm.symbolicImm && symbolic && x.ty.ty.isInteger && asmMentionsAddress x then
     if let .error (.notConstant ..) := (evalIntConstExpr s x.toAstConst).run false then
       fail pos "unsupported.asm-immediate" s!"asm operand {n} has an immediate-only constraint, and is an integer computed from an address other than its conversion to an integer of pointer size"
@@ -5956,7 +5956,7 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
     for (b, e, bp) in bs do
       if used.contains b || b.isEmpty || outer.contains b then entry := entry ++ (← declBounds #[(b, e, bp)] bp)
       else if hasSideEffects e then
-        entry := entry.push (.expr (mkE (.conv .toVoid e false false) (.ofType .void) .rvalue bp))
+        entry := entry.push (.expr (mkE (.conv .toVoid e false false []) (.ofType .void) .rvalue bp))
   -- The bounds of type names in the parameters' size expressions that the
   -- entry evaluates (`State.protoLocals`) are locals of the body.
   let nested := TVLA.boundsIn entry

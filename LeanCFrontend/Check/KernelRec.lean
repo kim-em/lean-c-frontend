@@ -67,7 +67,7 @@ local macro "bindersKRec%" r:ident : term => `(@$r
     (fun a_operand a_value a_erasedVM => fun acc => acc)
     (fun a_operand a_size a_size_ih => fun acc => a_size_ih acc)
     (fun a_bound a_size a_rest a_size_ih a_rest_ih => fun acc => a_rest_ih (a_size_ih acc))
-    (fun a_kind a_e a_fromCast a_fenvAccess a_e_ih => fun acc => a_e_ih acc)
+    (fun a_kind a_e a_fromCast a_fenvAccess a_replaced a_e_ih => fun acc => a_e_ih acc)
     (fun a_op a_kind a_e a_e_ih => fun acc => a_e_ih acc)
     (fun a_e a_e_ih => fun acc => a_e_ih acc)
     (fun a_op a_kind a_lhs a_rhs a_fenvAccess a_lhs_ih a_rhs_ih => fun acc => a_rhs_ih (a_lhs_ih acc))
@@ -172,7 +172,7 @@ theorem bindersK_spec : ∀ s : Stmt, ∀ acc, bindersS acc s = bindersKS s acc 
     (fun a_operand a_value a_erasedVM => by intro acc; (try simp only [bindersE, bindersN, bindersI, bindersS, bindersO, bindersEs, bindersSs, bindersIs_cons, bindersIs_nil] at *) <;> (try simp only [*]) <;> rfl)
     (fun a_operand a_size a_size_ih => by intro acc; (try simp only [bindersE, bindersN, bindersI, bindersS, bindersO, bindersEs, bindersSs, bindersIs_cons, bindersIs_nil] at *) <;> (try simp only [*]) <;> rfl)
     (fun a_bound a_size a_rest a_size_ih a_rest_ih => by intro acc; (try simp only [bindersE, bindersN, bindersI, bindersS, bindersO, bindersEs, bindersSs, bindersIs_cons, bindersIs_nil] at *) <;> (try simp only [*]) <;> rfl)
-    (fun a_kind a_e a_fromCast a_fenvAccess a_e_ih => by intro acc; (try simp only [bindersE, bindersN, bindersI, bindersS, bindersO, bindersEs, bindersSs, bindersIs_cons, bindersIs_nil] at *) <;> (try simp only [*]) <;> rfl)
+    (fun a_kind a_e a_fromCast a_fenvAccess a_replaced a_e_ih => by intro acc; (try simp only [bindersE, bindersN, bindersI, bindersS, bindersO, bindersEs, bindersSs, bindersIs_cons, bindersIs_nil] at *) <;> (try simp only [*]) <;> rfl)
     (fun a_op a_kind a_e a_e_ih => by intro acc; (try simp only [bindersE, bindersN, bindersI, bindersS, bindersO, bindersEs, bindersSs, bindersIs_cons, bindersIs_nil] at *) <;> (try simp only [*]) <;> rfl)
     (fun a_e a_e_ih => by intro acc; (try simp only [bindersE, bindersN, bindersI, bindersS, bindersO, bindersEs, bindersSs, bindersIs_cons, bindersIs_nil] at *) <;> (try simp only [*]) <;> rfl)
     (fun a_op a_kind a_lhs a_rhs a_fenvAccess a_lhs_ih a_rhs_ih => by intro acc; (try simp only [bindersE, bindersN, bindersI, bindersS, bindersO, bindersEs, bindersSs, bindersIs_cons, bindersIs_nil] at *) <;> (try simp only [*]) <;> rfl)
@@ -288,7 +288,7 @@ local macro "forInitsKRec%" r:ident : term => `(@$r
     (fun a_operand a_value a_erasedVM => true)
     (fun a_operand a_size a_size_ih => a_size_ih)
     (fun a_bound a_size a_rest a_size_ih a_rest_ih => a_size_ih && a_rest_ih)
-    (fun a_kind a_e a_fromCast a_fenvAccess a_e_ih => a_e_ih)
+    (fun a_kind a_e a_fromCast a_fenvAccess a_replaced a_e_ih => a_e_ih)
     (fun a_op a_kind a_e a_e_ih => a_e_ih)
     (fun a_e a_e_ih => a_e_ih)
     (fun a_op a_kind a_lhs a_rhs a_fenvAccess a_lhs_ih a_rhs_ih => a_lhs_ih && a_rhs_ih)
@@ -393,7 +393,7 @@ theorem forInitsK_spec : ∀ s : Stmt, forInitsS s = (forInitsKS s).1 ∧ forIni
     (fun a_operand a_value a_erasedVM => by (try simp only [forInitsE, forInitsN, forInitsI, forInitsS, forInitsItem, forInitsO, forInitsEs, forInitsSs, forInitsIs_cons, forInitsIs_nil, forInitsBody_cons, forInitsBody_nil] at *) <;> (try simp only [*]) <;> first | rfl | exact ⟨rfl, rfl⟩)
     (fun a_operand a_size a_size_ih => by (try simp only [forInitsE, forInitsN, forInitsI, forInitsS, forInitsItem, forInitsO, forInitsEs, forInitsSs, forInitsIs_cons, forInitsIs_nil, forInitsBody_cons, forInitsBody_nil] at *) <;> (try simp only [*]) <;> first | rfl | exact ⟨rfl, rfl⟩)
     (fun a_bound a_size a_rest a_size_ih a_rest_ih => by (try simp only [forInitsE, forInitsN, forInitsI, forInitsS, forInitsItem, forInitsO, forInitsEs, forInitsSs, forInitsIs_cons, forInitsIs_nil, forInitsBody_cons, forInitsBody_nil] at *) <;> (try simp only [*]) <;> first | rfl | exact ⟨rfl, rfl⟩)
-    (fun a_kind a_e a_fromCast a_fenvAccess a_e_ih => by (try simp only [forInitsE, forInitsN, forInitsI, forInitsS, forInitsItem, forInitsO, forInitsEs, forInitsSs, forInitsIs_cons, forInitsIs_nil, forInitsBody_cons, forInitsBody_nil] at *) <;> (try simp only [*]) <;> first | rfl | exact ⟨rfl, rfl⟩)
+    (fun a_kind a_e a_fromCast a_fenvAccess a_replaced a_e_ih => by (try simp only [forInitsE, forInitsN, forInitsI, forInitsS, forInitsItem, forInitsO, forInitsEs, forInitsSs, forInitsIs_cons, forInitsIs_nil, forInitsBody_cons, forInitsBody_nil] at *) <;> (try simp only [*]) <;> first | rfl | exact ⟨rfl, rfl⟩)
     (fun a_op a_kind a_e a_e_ih => by (try simp only [forInitsE, forInitsN, forInitsI, forInitsS, forInitsItem, forInitsO, forInitsEs, forInitsSs, forInitsIs_cons, forInitsIs_nil, forInitsBody_cons, forInitsBody_nil] at *) <;> (try simp only [*]) <;> first | rfl | exact ⟨rfl, rfl⟩)
     (fun a_e a_e_ih => by (try simp only [forInitsE, forInitsN, forInitsI, forInitsS, forInitsItem, forInitsO, forInitsEs, forInitsSs, forInitsIs_cons, forInitsIs_nil, forInitsBody_cons, forInitsBody_nil] at *) <;> (try simp only [*]) <;> first | rfl | exact ⟨rfl, rfl⟩)
     (fun a_op a_kind a_lhs a_rhs a_fenvAccess a_lhs_ih a_rhs_ih => by (try simp only [forInitsE, forInitsN, forInitsI, forInitsS, forInitsItem, forInitsO, forInitsEs, forInitsSs, forInitsIs_cons, forInitsIs_nil, forInitsBody_cons, forInitsBody_nil] at *) <;> (try simp only [*]) <;> first | rfl | exact ⟨rfl, rfl⟩)
@@ -497,7 +497,7 @@ node: a `(void)` conversion of the assignment of a buffer form, and a
 buffer form of a store. `bufferFormsKE` falls back to `bufferFormsE` at
 them (`bufferFormsE_of_deepN`). -/
 def deepN : ExprNode → Bool
-  | .conv k e _ _ => (k matches .toVoid) && isBufAssign e
+  | .conv k e _ _ _ => (k matches .toVoid) && isBufAssign e
   | .atomicStore _ _ _ b => b
   | _ => false
 
@@ -519,7 +519,7 @@ local macro "bufferFormsKRec%" r:ident : term => `(@$r
     (fun a_operand a_value a_erasedVM => (true, false))
     (fun a_operand a_size a_size_ih => (a_size_ih, false))
     (fun a_bound a_size a_rest a_size_ih a_rest_ih => (a_size_ih && a_rest_ih, false))
-    (fun a_kind a_e a_fromCast a_fenvAccess a_e_ih => (a_e_ih, (a_kind matches .toVoid) && isBufAssign a_e))
+    (fun a_kind a_e a_fromCast a_fenvAccess a_replaced a_e_ih => (a_e_ih, (a_kind matches .toVoid) && isBufAssign a_e))
     (fun a_op a_kind a_e a_e_ih => (a_e_ih, false))
     (fun a_e a_e_ih => (a_e_ih, false))
     (fun a_op a_kind a_lhs a_rhs a_fenvAccess a_lhs_ih a_rhs_ih => (a_lhs_ih && a_rhs_ih, false))
@@ -632,7 +632,7 @@ theorem bufferFormsK_spec : ∀ s : Stmt, bufferFormsS s = bufferFormsKS s :=
     (fun a_operand a_value a_erasedVM => by (try simp only [bufferFormsN, bufferFormsI, bufferFormsS, bufferFormsO, bufferFormsEs, bufferFormsSs, bufferFormsIs_cons, bufferFormsIs_nil, deepN] at *) <;> (try simp only [*]) <;> first | rfl | exact ⟨rfl, rfl⟩)
     (fun a_operand a_size a_size_ih => by (try simp only [bufferFormsN, bufferFormsI, bufferFormsS, bufferFormsO, bufferFormsEs, bufferFormsSs, bufferFormsIs_cons, bufferFormsIs_nil, deepN] at *) <;> (try simp only [*]) <;> first | rfl | exact ⟨rfl, rfl⟩)
     (fun a_bound a_size a_rest a_size_ih a_rest_ih => by (try simp only [bufferFormsN, bufferFormsI, bufferFormsS, bufferFormsO, bufferFormsEs, bufferFormsSs, bufferFormsIs_cons, bufferFormsIs_nil, deepN] at *) <;> (try simp only [*]) <;> first | rfl | exact ⟨rfl, rfl⟩)
-    (fun a_kind a_e a_fromCast a_fenvAccess a_e_ih => by (try simp only [bufferFormsN, bufferFormsI, bufferFormsS, bufferFormsO, bufferFormsEs, bufferFormsSs, bufferFormsIs_cons, bufferFormsIs_nil, deepN] at *) <;> (try simp only [*]) <;> first | rfl | exact ⟨rfl, rfl⟩)
+    (fun a_kind a_e a_fromCast a_fenvAccess a_replaced a_e_ih => by (try simp only [bufferFormsN, bufferFormsI, bufferFormsS, bufferFormsO, bufferFormsEs, bufferFormsSs, bufferFormsIs_cons, bufferFormsIs_nil, deepN] at *) <;> (try simp only [*]) <;> first | rfl | exact ⟨rfl, rfl⟩)
     (fun a_op a_kind a_e a_e_ih => by (try simp only [bufferFormsN, bufferFormsI, bufferFormsS, bufferFormsO, bufferFormsEs, bufferFormsSs, bufferFormsIs_cons, bufferFormsIs_nil, deepN] at *) <;> (try simp only [*]) <;> first | rfl | exact ⟨rfl, rfl⟩)
     (fun a_e a_e_ih => by (try simp only [bufferFormsN, bufferFormsI, bufferFormsS, bufferFormsO, bufferFormsEs, bufferFormsSs, bufferFormsIs_cons, bufferFormsIs_nil, deepN] at *) <;> (try simp only [*]) <;> first | rfl | exact ⟨rfl, rfl⟩)
     (fun a_op a_kind a_lhs a_rhs a_fenvAccess a_lhs_ih a_rhs_ih => by (try simp only [bufferFormsN, bufferFormsI, bufferFormsS, bufferFormsO, bufferFormsEs, bufferFormsSs, bufferFormsIs_cons, bufferFormsIs_nil, deepN] at *) <;> (try simp only [*]) <;> first | rfl | exact ⟨rfl, rfl⟩)
@@ -737,7 +737,7 @@ local macro "bitFieldReadKRec%" r:ident : term => `(@$r
     (fun a_operand a_value a_erasedVM => fun _ => none)
     (fun a_operand a_size a_size_ih => fun _ => none)
     (fun a_bound a_size a_rest a_size_ih a_rest_ih => fun _ => none)
-    (fun a_kind a_e a_fromCast a_fenvAccess a_e_ih => fun _ => match a_kind with | .lvalue => bitFieldOf? Γ a_e | _ => none)
+    (fun a_kind a_e a_fromCast a_fenvAccess a_replaced a_e_ih => fun _ => match a_kind with | .lvalue => bitFieldOf? Γ a_e | _ => none)
     (fun a_op a_kind a_e a_e_ih => fun _ => none)
     (fun a_e a_e_ih => fun _ => none)
     (fun a_op a_kind a_lhs a_rhs a_fenvAccess a_lhs_ih a_rhs_ih => fun _ => none)
@@ -842,7 +842,7 @@ theorem bitFieldReadK_spec (Γ : Env) : ∀ s : Expr, bitFieldRead? Γ s = bitFi
     (fun a_operand a_value a_erasedVM => by first | trivial | rfl | (intro ty cat loc; rw [bitFieldRead?]; (try simp only [Expr.node, *]) <;> (try cases a_kind) <;> rfl) | (simp only [bitFieldReadO, *]; rfl))
     (fun a_operand a_size a_size_ih => by first | trivial | rfl | (intro ty cat loc; rw [bitFieldRead?]; (try simp only [Expr.node, *]) <;> (try cases a_kind) <;> rfl) | (simp only [bitFieldReadO, *]; rfl))
     (fun a_bound a_size a_rest a_size_ih a_rest_ih => by first | trivial | rfl | (intro ty cat loc; rw [bitFieldRead?]; (try simp only [Expr.node, *]) <;> (try cases a_kind) <;> rfl) | (simp only [bitFieldReadO, *]; rfl))
-    (fun a_kind a_e a_fromCast a_fenvAccess a_e_ih => by first | trivial | rfl | (intro ty cat loc; rw [bitFieldRead?]; (try simp only [Expr.node, *]) <;> (try cases a_kind) <;> rfl) | (simp only [bitFieldReadO, *]; rfl))
+    (fun a_kind a_e a_fromCast a_fenvAccess a_replaced a_e_ih => by first | trivial | rfl | (intro ty cat loc; rw [bitFieldRead?]; (try simp only [Expr.node, *]) <;> (try cases a_kind) <;> rfl) | (simp only [bitFieldReadO, *]; rfl))
     (fun a_op a_kind a_e a_e_ih => by first | trivial | rfl | (intro ty cat loc; rw [bitFieldRead?]; (try simp only [Expr.node, *]) <;> (try cases a_kind) <;> rfl) | (simp only [bitFieldReadO, *]; rfl))
     (fun a_e a_e_ih => by first | trivial | rfl | (intro ty cat loc; rw [bitFieldRead?]; (try simp only [Expr.node, *]) <;> (try cases a_kind) <;> rfl) | (simp only [bitFieldReadO, *]; rfl))
     (fun a_op a_kind a_lhs a_rhs a_fenvAccess a_lhs_ih a_rhs_ih => by first | trivial | rfl | (intro ty cat loc; rw [bitFieldRead?]; (try simp only [Expr.node, *]) <;> (try cases a_kind) <;> rfl) | (simp only [bitFieldReadO, *]; rfl))

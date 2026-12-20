@@ -70,7 +70,7 @@ theorem mayCall_of_form (p : Program) (P : Std.HashSet String) :
         have hmx := ih x (by simp at hs; omega) hx
         have hmy := ih y (by simp at hs; omega) hy
         simp [hmx, hmy, hz]; and_intros <;> rfl
-    case conv k x _ _ =>
+    case conv k x _ _ _ =>
       revert hf
       split
       · intro _; rw [mayCall]; rfl
@@ -107,7 +107,7 @@ theorem touchesUnion_of_form (p : Program) (cs : Array Composite) :
         have hmx := ih x (by simp at hs; omega) hx
         have hmy := ih y (by simp at hs; omega) hy
         simp [hmx, hmy, hz]
-    case conv k x _ _ =>
+    case conv k x _ _ _ =>
       revert hf
       split
       · intro _; rw [touchesUnion]; rfl
@@ -127,7 +127,7 @@ theorem touchesUnion_of_form (p : Program) (cs : Array Composite) :
 theorem armCarries_of_mayCall (e : Expr) (h : mayCall {} e = false) : armCarries e = false := by
   rcases e with ⟨node, T, cat, loc⟩
   cases node <;> simp only [armCarries, Expr.node]
-  rename_i k x fc fe
+  rename_i k x fc fe _
   rw [mayCall] at h
   simp only [Expr.node] at h
   simp [h]
@@ -163,7 +163,7 @@ theorem iceVal_form (t : Target) (p : Program) :
     case intConst => split at h <;> simp_all
     case sizeofType => split at h <;> simp_all
     case alignofType => split at h <;> simp_all
-    case conv k x _ _ =>
+    case conv k x _ _ _ =>
       rcases x with ⟨xn, X, xc, xl⟩
       split at h
       · rename_i hk
@@ -471,7 +471,7 @@ theorem iceVal_repr (Γ : Check.Env) (ht : WidthsOK Γ.target) :
         · rename_i heq; rw [heq] at hk; simp [Check.intKindOf] at hk
         · rw [hk] at hok; exact hok
       · simp at h
-    case conv T cat k x fc fe loc _ _ _ _ hx =>
+    case conv T cat k x fc rp fe loc _ _ _ _ _ hx =>
       split at h
       · split at h
         · rename_i kt hkt
@@ -1289,30 +1289,30 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
             simp [bind_apply, tick_ok s (by omega), get_apply, map_apply, Expr.node, Expr.ty, QualType.ty]
         exact ⟨he, planOK_leaf Γ _ _ rfl he hm hu⟩
       · simp at h
-    case conv T cat k x fc fe loc hc hcat hconv _hflag hx =>
-      have hsz : sz x + 1 < sz (.mk (.conv k x fc fe) T cat loc) := by simp [sz]; omega
+    case conv T cat k x fc rp fe loc hc hcat hconv _hflag _hrp hx =>
+      have hsz : sz x + 1 < sz (.mk (.conv k x fc fe rp) T cat loc) := by simp [sz]; omega
       have hxn : sz x < n := by have := hsz; simp only [sz] at this hs ⊢; omega
       split at h
       · rename_i hk6
         split at h
         · rename_i kt hkt
           have hTf : Ast.Fenv.floatingTy T.ty = false := floatingTy_of_intKindOf hkt
-          have hplan : ∀ ls, mkPlan (.mk (.conv k x fc fe) T cat loc) ls =
-              (.node (.mk (.conv k x fc fe) T cat loc) #[(mkPlan x ls).1], (mkPlan x ls).2) := by
+          have hplan : ∀ ls, mkPlan (.mk (.conv k x fc fe rp) T cat loc) ls =
+              (.node (.mk (.conv k x fc fe rp) T cat loc) #[(mkPlan x ls).1], (mkPlan x ls).2) := by
             intro ls; refine mkPlan_one ?_ ls
             rcases hk6 with rfl | rfl | rfl | rfl | rfl | rfl <;>
               simp only [combinerKids?, Expr.node, Expr.ty, hTf, Bool.and_false, Bool.false_eq_true,
                 ↓reduceIte]
           let cv : Value → M Value := fun v =>
             if runtimeFloatConv x T.ty then convertE fe x.ty.ty T.ty v loc else convert x.ty.ty T.ty v loc
-          have hred : ∀ d (s : IState), s.fuel ≠ 0 → Fuel.evalRV (d + 1) (.mk (.conv k x fc fe) T cat loc) s =
+          have hred : ∀ d (s : IState), s.fuel ≠ 0 → Fuel.evalRV (d + 1) (.mk (.conv k x fc fe rp) T cat loc) s =
               (Fuel.evalRV d x >>= cv) { s with fuel := s.fuel - 1 } := by
             intro d s hs0
             rw [Fuel.evalRV]
             rcases hk6 with rfl | rfl | rfl | rfl | rfl | rfl <;>
               simp only [bind_apply, tick_ok s hs0, get_apply, Expr.node, Expr.ty, Expr.loc] <;> rfl
           have hcomb : ∀ wx (s : IState),
-              combine (.mk (.conv k x fc fe) T cat loc) #[wx] s = cv wx s := by
+              combine (.mk (.conv k x fc fe rp) T cat loc) #[wx] s = cv wx s := by
             intro wx s; rcases hk6 with rfl | rfl | rfl | rfl | rfl | rfl <;> rfl
           have key : ∃ wx, Evals Γ x wx ∧ PlanOK Γ x wx ∧ ∀ s : IState, s.ctx.prog = Γ.prog →
               s.ctx.target = Γ.target → cv wx s = .ok (.int v) s := by
@@ -1740,7 +1740,7 @@ theorem evalIntConstN_iceVal (Γ : Check.Env) (s : Elab.State) (hs : Agrees Γ s
       split at h
       · simp at h; subst h; exact ceval_pure_ok _ _ _ _ he
       · simp at h
-    case conv T cat k x fc fe loc hc hcat hconv _hflag hx =>
+    case conv T cat k x fc rp fe loc hc hcat hconv _hflag _hrp hx =>
       have hxn : sz x < n := by simp at hs'; simp only [sz]; omega
       split at h
       · rename_i hk6

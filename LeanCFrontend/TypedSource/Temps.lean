@@ -59,7 +59,7 @@ termination_by e => sizeOf e
 
 def ExprNode.anyDecl (p : LocalDecl → Bool) : ExprNode → Bool
   | .paren e _ | .sizeofExpr _ e | .offsetof _ _ _ e | .typesCompatible _ _ _ _ e | .generic _ e _ _ _
-  | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e
+  | .vlaSizeof _ e | .conv _ e _ _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e
   | .member e _ _ | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e
   | .atomicLoad e _ _ =>
     Expr.anyDecl p e
@@ -233,7 +233,7 @@ def preN (p : Ren) : Ast.ExprNode → Ren
   | .atomicSignalFence _ => p
   | .sizeofType t _ _ | .alignofType t _ _ => p.addType t
   | .vlaSizeof t e => preE (p.addType t) e
-  | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _ | .bitField e _ _
+  | .conv _ e _ _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _ | .bitField e _ _
   | .complexPart _ e | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ => preE p e
   | .vlaBoundExpr _ a b | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _
   | .logAnd a b | .logOr a b | .comma a b | .assign a b | .ptrCompoundAssign a b _ _
@@ -309,7 +309,7 @@ def changesN (R : Ren) : Ast.ExprNode → Bool
   | .sizeofType t _ _ | .alignofType t _ _ => R.qtChanges t
   | .vlaSizeof t e => R.qtChanges t || changesE R e
   | .vlaBoundExpr b x y => Ren.renames b || changesE R x || changesE R y
-  | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _ | .bitField e _ _
+  | .conv _ e _ _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _ | .bitField e _ _
   | .complexPart _ e | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ => changesE R e
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _
   | .logAnd a b | .logOr a b | .comma a b | .assign a b | .ptrCompoundAssign a b _ _
@@ -356,7 +356,7 @@ def renN (R : Ren) : Ast.ExprNode → Ast.ExprNode
   | .alignofType t v m => .alignofType (R.qt t) v m
   | .vlaSizeof t sz => .vlaSizeof (R.qt t) (renE R sz)
   | .vlaBoundExpr b sz rest => .vlaBoundExpr (R.name b) (renE R sz) (renE R rest)
-  | .conv k x fc fe => .conv k (renE R x) fc fe
+  | .conv k x fc fe rp => .conv k (renE R x) fc fe rp
   | .unary op k x => .unary op k (renE R x)
   | .logNot x => .logNot (renE R x)
   | .arith op k a b fe => .arith op k (renE R a) (renE R b) fe

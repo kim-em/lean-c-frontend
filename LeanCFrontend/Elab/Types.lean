@@ -42,7 +42,7 @@ partial def bitFieldValue? (s : State) (e : AExpr) : Option Member :=
     | .bitField _ c i => member c i
     | _ => none
   match e.node with
-  | .conv .lvalue x _ _ => ofLvalue x
+  | .conv .lvalue x _ _ _ => ofLvalue x
   | .bitField _ c i => member c i
   | .assign l _ | .compoundAssign _ _ l .. | .incDec _ _ l .. => ofLvalue l
   | .comma _ r => bitFieldValue? s r
@@ -2188,7 +2188,7 @@ partial def variableBound (x : AExpr) (pos : SrcPos) : ElabM ArrayLen := do
     fail pos "decl.vla-file-scope" "variably modified type at file scope"
   -- A size that reads a bound (a `__vla_bound` object, in the reserved
   -- name space, of the --emit=c output, or a hidden bound) is that bound.
-  if let .conv .lvalue y _ _ := x.node then
+  if let .conv .lvalue y _ _ _ := x.node then
    if let .mk (.var (.local u)) ut _ _ _ := y.unparen then
     if (u.startsWith "__vla_bound" || TypedSource.TempId.kind? u == some .vlaBound) &&
         ut.ty == (← sizeTType).ty && ut.quals == Quals.none then

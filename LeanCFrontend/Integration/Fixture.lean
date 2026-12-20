@@ -67,11 +67,11 @@ def glob (sym : String) (t : QualType) (l : SrcPos) : Expr := lv (.var (.global 
 /-- A local object (here, only parameters). -/
 def loc (name : String) (t : QualType) (l : SrcPos) : Expr := lv (.var (.local name)) t l
 /-- Lvalue conversion: the value of an object, of the unqualified type. -/
-def load (e : Expr) : Expr := rv (.conv .lvalue e false false) e.ty.unqual e.loc
+def load (e : Expr) : Expr := rv (.conv .lvalue e false false []) e.ty.unqual e.loc
 /-- A conversion of kind `k` to `t`, at the operand's position. -/
-def conv (k : ConvKind) (t : QualType) (e : Expr) : Expr := rv (.conv k e false false) t e.loc
+def conv (k : ConvKind) (t : QualType) (e : Expr) : Expr := rv (.conv k e false false []) t e.loc
 /-- The conversion of a cast expression, of kind `k` to `t` (`fromCast`). -/
-def castE (k : ConvKind) (t : QualType) (e : Expr) : Expr := rv (.conv k e true false) t e.loc
+def castE (k : ConvKind) (t : QualType) (e : Expr) : Expr := rv (.conv k e true false []) t e.loc
 def int (v : Int) (l : SrcPos) : Expr := rv (.intConst v) intT l
 def dbl (bits : BitVec 64) (l : SrcPos) : Expr := rv (.floatConst (.binary64 bits)) doubleT l
 

@@ -55,7 +55,7 @@ def isBitField (e : AExpr) : Bool :=
 /-- The conversion `k` of `e` to `t`; `fromCast` for the conversion of a cast
 expression (`ExprNode.conv`). -/
 def conv (k : ConvKind) (e : AExpr) (t : QualType) (fromCast := false) : AExpr :=
-  mkE (.conv k e fromCast false) t .rvalue e.loc e.span
+  mkE (.conv k e fromCast false []) t .rvalue e.loc e.span
 
 /-! ## Atomic objects -/
 
@@ -90,8 +90,8 @@ partial def ptrUnderAligned (s : State) : Nat → AExpr → Bool
   | 0, _ => true
   | n + 1, e =>
     match e.node with
-    | .addrOf x | .conv .arrayDecay x _ _ => underAligned s n x
-    | .conv .pointerToPointer q _ _ | .ptrAdd q _ _ _ => ptrUnderAligned s n q
+    | .addrOf x | .conv .arrayDecay x _ _ _ => underAligned s n x
+    | .conv .pointerToPointer q _ _ _ | .ptrAdd q _ _ _ => ptrUnderAligned s n q
     | _ => false
 end
 
@@ -309,7 +309,7 @@ def OrderArg.atomic : OrderArg → TypedSource.AtomicOrder
   | .runtime e => .runtime e
 
 /-- The plain rvalue read of an lvalue of non-atomic type. -/
-def readLvalue (x : AExpr) : AExpr := mkE (.conv .lvalue x false false) (x.ty.unqual.withWritten x.ty.written) .rvalue x.loc x.span
+def readLvalue (x : AExpr) : AExpr := mkE (.conv .lvalue x false false []) (x.ty.unqual.withWritten x.ty.written) .rvalue x.loc x.span
 
 /-- The read of the temporary `d` of type `t` (`reserveTemp`). -/
 def tempRead (d : TypedSource.LocalDecl) (t : QualType) (pos : SrcPos) : AExpr :=
@@ -340,7 +340,7 @@ def unqualCallee (f : AExpr) : AExpr :=
   | .pointer p =>
     if p.quals.cvr.isNone || !p.ty.isFunction then f
     else match f.node with
-      | .conv .pointerToPointer d false false =>
+      | .conv .pointerToPointer d false false _ =>
         if d.node matches .conv .functionDecay .. then d
         else conv .pointerToPointer f (.ofType (.pointer p.unqual))
       | _ => conv .pointerToPointer f (.ofType (.pointer p.unqual))
@@ -358,9 +358,9 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
   | .array elem _ =>
     -- The decay takes the array's address (`LocalVar.notRegisterable`).
     noteAddress e.loc e true
-    return mkE (.conv .arrayDecay e false false) (.ofType (.pointer elem)) .rvalue e.loc e.span
+    return mkE (.conv .arrayDecay e false false []) (.ofType (.pointer elem)) .rvalue e.loc e.span
   | .function _ =>
-    let d := mkE (.conv .functionDecay e false false) (.ofType (.pointer e.ty.unqual)) .rvalue e.loc e.span
+    let d := mkE (.conv .functionDecay e false false []) (.ofType (.pointer e.ty.unqual)) .rvalue e.loc e.span
     -- A designator of a qualified function type (`*p`, with `p` a `const
     -- FT *`; C17 6.7.3p9 leaves it undefined) decays, as in GCC, to a
     -- pointer to that qualified type: the decay to the unqualified one,
@@ -377,7 +377,7 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
     -- the object (`TypedSource.fillE`).
     if lockFreeObj (← get) e then
       return mkE (.atomicLoad e .seqCst false) vt .rvalue e.loc e.span
-    if !(← tempsAvailable e.loc) then return mkE (.conv .lvalue e false false) vt .rvalue e.loc e.span
+    if !(← tempsAvailable e.loc) then return mkE (.conv .lvalue e false false []) vt .rvalue e.loc e.span
     let tmp ← reserveTemp vt e.loc
     let f ← libFn "__atomic_load" e.loc
     return TypedSource.fillE e.span (atomicOpE (.load f (addrOfE e) size (.const .seqCst) tmp) vt e.loc)
@@ -412,7 +412,7 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
           if let some leaves := s.fn.bind (·.freeConstants[n]?) then
             match leaves.find? (·.1 == p) with
             | some (_, .mk node _ _ loc span) => return .mk node vt .rvalue loc span
-            | none => return mkE (.conv .lvalue e false false) vt .rvalue e.loc e.span
+            | none => return mkE (.conv .lvalue e false false []) vt .rvalue e.loc e.span
         let n? : Option ExprNode := match namedConstantT s e with
           | some (.scalar (.mk n@(.intConst _) _ _ _))
           | some (.scalar (.mk n@(.floatConst _) _ _ _))
@@ -431,7 +431,7 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
           if e.ty.quals.align > 0 && e.node matches .var _ then
             modify fun s => { s with valueAligns := s.valueAligns.insert e.loc e.ty.quals.align }
           return mkE n vt .rvalue e.loc
-      return mkE (.conv .lvalue e false false) vt .rvalue e.loc e.span
+      return mkE (.conv .lvalue e false false []) vt .rvalue e.loc e.span
     else return e
 
 /-- Store the rvalue `v` (of `x`'s value type) into the atomic object `x`,
@@ -571,7 +571,7 @@ def usualArith (a b : AExpr) (pos : SrcPos) (split : Bool := false) :
 `conv cast`, `castTo`), through any number of them. -/
 partial def stripPointerIdentityCasts (e : AExpr) : AExpr :=
   match e.node with
-  | .conv .cast x _ _ => if e.ty.ty.isPointer then stripPointerIdentityCasts x else e
+  | .conv .cast x _ _ _ => if e.ty.ty.isPointer then stripPointerIdentityCasts x else e
   | _ => e
 
 /-- Whether an rvalue is a null pointer constant (C11 6.3.2.3p3). A cast of
@@ -587,7 +587,7 @@ def isNullPointerConstant (e : AExpr) : ElabM Bool := do
   if isZero e then return true
   if e.ty.ty == .nullptr then return true
   match e.node, e.ty.ty with
-  | .conv .nullToPointer x _ _, .pointer p => return p.ty.isVoid && p.quals.isNone && isZero x
+  | .conv .nullToPointer x _ _ _, .pointer p => return p.ty.isVoid && p.quals.isNone && isZero x
   | _, _ => return false
 
 /-- Whether `e` is a null pointer constant, or one converted (explicitly
@@ -598,7 +598,7 @@ partial def isZeroScalarConstant (e : AExpr) : ElabM Bool := do
   if ← isNullPointerConstant e then return true
   let scalar (t : CType) : Bool := t.isInteger || t matches .pointer _
   match e.node with
-  | .conv _ x _ _ => if scalar e.ty.ty && scalar x.ty.ty then isZeroScalarConstant x else return false
+  | .conv _ x _ _ _ => if scalar e.ty.ty && scalar x.ty.ty then isZeroScalarConstant x else return false
   | _ => return false
 
 /-- The conversion of a null pointer constant `e` to the pointer type `t`

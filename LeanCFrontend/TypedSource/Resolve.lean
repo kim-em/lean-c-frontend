@@ -314,7 +314,7 @@ function, string literal or label named in it). -/
 partial def Expr.constantOnly : Expr → Bool
   | .mk n .. => match n with
     | .intConst _ | .floatConst _ | .complexConst .. | .sizeofType .. | .alignofType .. => true
-    | .paren e _ | .conv _ e _ _ | .unary _ _ e | .logNot e => e.constantOnly
+    | .paren e _ | .conv _ e _ _ _ | .unary _ _ e | .logNot e => e.constantOnly
     | .arith _ _ a b _ | .cmp _ _ a b _ | .logAnd a b | .logOr a b | .comma a b =>
       a.constantOnly && b.constantOnly
     | .cond c a b => c.constantOnly && a.constantOnly && b.constantOnly

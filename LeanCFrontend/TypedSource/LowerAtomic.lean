@@ -30,7 +30,7 @@ def voidPtrTy : QualType := .ofType (.pointer voidTy)
 def intC (v : Int) (k : IntKind) (loc : SrcPos) : Ast.Expr := .mk (.intConst v) (intTy k) .rvalue loc
 
 /-- The conversion `k` of `e` to `t`, at `e`'s position. -/
-def conv (k : ConvKind) (e : Ast.Expr) (t : QualType) : Ast.Expr := .mk (.conv k e false false) t .rvalue e.loc
+def conv (k : ConvKind) (e : Ast.Expr) (t : QualType) : Ast.Expr := .mk (.conv k e false false []) t .rvalue e.loc
 
 /-- `conv k e t`, unless `e` has the type `t`. -/
 def convTo (k : ConvKind) (e : Ast.Expr) (t : CType) : Ast.Expr :=
@@ -38,7 +38,7 @@ def convTo (k : ConvKind) (e : Ast.Expr) (t : CType) : Ast.Expr :=
 
 /-- The plain read of an lvalue of non-atomic type. -/
 def readLvalue (x : Ast.Expr) : Ast.Expr :=
-  .mk (.conv .lvalue x false false) (x.ty.unqual.withWritten x.ty.written) .rvalue x.loc
+  .mk (.conv .lvalue x false false []) (x.ty.unqual.withWritten x.ty.written) .rvalue x.loc
 
 /-- The temporary `n` of type `t`, an lvalue. -/
 def var (n : String) (t : QualType) (loc : SrcPos) : Ast.Expr := .mk (.var (.local n)) t .lvalue loc
@@ -91,10 +91,10 @@ type is the return type of the function type it is called through;
 def libCallAst (fn : VarRef) (declared called : FunType) (generated : Bool) (args : Array Ast.Expr) (ty : QualType)
     (cat : ValueCat) (loc : SrcPos) : Ast.Expr :=
   let fty : QualType := .ofType (.function declared)
-  let fe : Ast.Expr := .mk (.conv .functionDecay (.mk (.var fn) fty .lvalue loc) false false)
+  let fe : Ast.Expr := .mk (.conv .functionDecay (.mk (.var fn) fty .lvalue loc) false false [])
     (.ofType (.pointer fty)) .rvalue loc
   let fe := if declared.prototyped then fe else
-    .mk (.conv .pointerToPointer fe true false) (.ofType (.pointer (.ofType (.function called)))) .rvalue loc
+    .mk (.conv .pointerToPointer fe true false []) (.ofType (.pointer (.ofType (.function called)))) .rvalue loc
   .mk (.call fe args (if declared.prototyped then declared else called) generated) ty cat loc
 
 /-- The call of a generic `libatomic` function. -/
@@ -236,7 +236,7 @@ def syncValLoop (tg : Target) (lf cf : LibFn) (p d : Ast.Expr) (size : Nat) (dTm
       let x := var t vt loc
       (#[.expr (.mk (.assign x d) vt .rvalue loc)], x)
     | none => (#[], match d.node with
-      | .conv .lvalue x _ _ => x
+      | .conv .lvalue x _ _ _ => x
       | _ => d)
   let v := var vN vt loc
   let seqCst := orderArg .seqCst loc

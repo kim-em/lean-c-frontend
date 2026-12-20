@@ -166,7 +166,7 @@ theorem asmPinOf_eraseEnums (x : Expr) :
   cases n <;> try rfl
   · rename_i v; cases v <;> try rfl
     simp only [asmPinOf]; exact key _
-  · rename_i k y fc fe
+  · rename_i k y fc fe _
     cases k <;> try rfl
     rcases y with ⟨ny, Ty, cy, ly⟩
     cases ny <;> try rfl

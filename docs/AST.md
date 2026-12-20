@@ -2530,6 +2530,36 @@ pointer constant of type `void *` to `void *` is still a null pointer
 constant, as GCC folds it. Implicit conversions to the same type are
 never nodes. Nested casts are nested nodes: `(long)(char)i` has two.
 
+A conversion node also has `replaced`, a list of conversion kinds, which
+is empty except on the pointer constants the frontend folds in a static
+initialiser from an address converted to an integer and back (#451,
+*Static and thread storage*). The pointer constant is a
+`pointerToPointer` conversion (with the `fromCast` of the source's
+`intToPointer`) of the address, and `replaced` lists the kinds of the
+source's conversions it stands for, in source order: the `pointerToInt`
+of the address, the conversions between integers on the path from it to
+the integer converted back (`cast`, `usualArith`, `assign`,
+`intPromotion`), then the `intToPointer`. So `static F p =
+(F)(unsigned long)impl;` is `conv pointerToPointer (conv functionDecay
+impl) true` with `replaced` `[pointerToInt, intToPointer]`; `(int
+*)(long)(unsigned long)&obj` records `[pointerToInt, cast,
+intToPointer]`, and `(int *)((long)&g + 1UL - 1)` records `[pointerToInt,
+usualArith, intToPointer]` (the conversion of `(long)&g` to `unsigned
+long` is on the path, that of `1` is not). When the address is at an
+offset from the one converted (`(int *)((long)a + 4)`), the conversion
+to `char *` and the addition under the recorded node (`(int *)((char *)a
++ 4)`) are the frontend's too, with nothing recorded; when the integer
+was computed by other arithmetic, `replaced` still lists only the
+conversions on the path of the address that remains. A consumer that
+treats the two conversions differently from one (6.3.2.3p5 and p6 are
+implementation-defined, p7 is not) reads them from `replaced`; one that
+ignores it sees the folded pointer constant, whose value is the
+address's. `WellTyped` (`ReplacedOK`, `replacedShape`) requires
+`replaced` to be empty, or to be on a `pointerToPointer` conversion in a
+static initialiser's scalar (`Env.staticInit`, which only `Env.global`
+sets) and of exactly that form. The `asm` immediates of function bodies
+fold the same round trips (`Expr.plainAddress`) without recording them.
+
 Pointers to two distinct types among `char`, `signed char` and `unsigned
 char`, with the same `const` and `volatile` qualifiers and neither
 `_Atomic` (`char *` and `unsigned char *`, `const char *` and `const signed
@@ -4056,7 +4086,11 @@ agree:
   operators with an operand that leaves the other unchanged or makes the
   result a constant (`| 0`, `& -1`, `& 0`, `x ^ x`), shifts by 0, unary
   `-` and `~`, a conditional with a constant condition, an address
-  converted back to a pointer (`(int *)((unsigned long)&x + 4)`), the
+  converted back to a pointer (`(int *)((unsigned long)&x + 4)`, whose
+  typed form is the pointer constant of the address, `(int *)((char *)&x
+  + 4)`, a `pointerToPointer` conversion whose `replaced` lists the
+  source's conversions it stands for, `[pointerToInt, intToPointer]`:
+  *Conversions*, #451; its `flat` form is the address), the
   difference of two pointers into one object, and the truth of an
   address and the comparison of two (below). The value is an integer (`intConst`: `(unsigned
   long)&a[3] - (unsigned long)a`) or an address plus an offset, as
@@ -4914,6 +4948,9 @@ too.
   `usualArith`, `assign` and so on), which then elaborate with `fromCast`.
   The normalisation of *Idempotence* (`--emit=decls`) prints neither
   conversion kinds nor the flag.
+- A folded round trip of a static initialiser is printed as the pointer
+  constant it was folded to (`(F)impl` for `(F)(unsigned long)impl`), so
+  the output's elaboration has no `replaced` record (*Conversions*).
 - Floating constants are exact hexadecimal constants (`0x1.8p+1`,
   `0x1p-3F`); a negative one is a negation, an infinity `__builtin_inf()`
   (`__builtin_inff()`, `__builtin_infl()`).
@@ -5936,7 +5973,7 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 | `sizeofType`, `alignofType` | `operand`: T; `value`: N; then `"erasedVM": true` when set (optional: absent means false; *Variably modified types*) |
 | `vlaSizeof` | `operand`: T; `size`: E |
 | `vlaBoundExpr` | `bound`: S; `size`: E; `rest`: E |
-| `conv` | `convKind`: conversion kind; `e`: E; `fromCast`: B, written only when true (a missing member is false); `fenvAccess`: B, likewise |
+| `conv` | `convKind`: conversion kind; `e`: E; `fromCast`: B, written only when true (a missing member is false); `fenvAccess`: B, likewise; `replaced`: array of conversion kinds, written only when not empty (a missing member is empty; the decoder rejects an empty array) |
 | `unary` | `op`: `"neg"` or `"bitNot"`; `arithKind`; `e` |
 | `logNot` | `e` |
 | `arith` | `op`: arithmetic operator; `arithKind`; `lhs`; `rhs`; `fenvAccess` (optional, as for `conv`) |

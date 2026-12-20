@@ -98,7 +98,7 @@ partial def node (m : IdMap) : ExprNode → ExprNode
   | .vlaSizeof t e => .vlaSizeof (m.qt t) (m.expr e)
   | .vlaBoundExpr b sz r => .vlaBoundExpr b (m.expr sz) (m.expr r)
   | .vmTypeName pre x => .vmTypeName (pre.map m.stmt) (m.expr x)
-  | .conv k e fc fa => .conv k (m.expr e) fc fa
+  | .conv k e fc fa rp => .conv k (m.expr e) fc fa rp
   | .unary op k e => .unary op k (m.expr e)
   | .logNot e => .logNot (m.expr e)
   | .arith op k a b fa => .arith op k (m.expr a) (m.expr b) fa

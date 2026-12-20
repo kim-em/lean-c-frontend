@@ -218,7 +218,7 @@ def cmp (s : State) (op : CmpOp) (ik : Option IntKind) (a b : Addr) : Option Boo
 of pointer width (`(unsigned long)&x`, not `(int)&x`). -/
 def ptrOfInt? (s : State) (e : AExpr) : Option AExpr :=
   match e.node with
-  | .conv kind x _ _ =>
+  | .conv kind x _ _ _ =>
     if kind != .toBool && x.ty.ty.isPointer &&
         (intKindOf? s e.ty.ty).any (fun k => k != .bool && (s.target.intLayout k).size == s.target.pointer.size)
     then some x else none
@@ -276,11 +276,11 @@ partial def addr (s : State) (e : AExpr) : Option Addr :=
   | .addrOf x => match x.node with
     | .deref q false => addr s q
     | _ => lval s x
-  | .conv .arrayDecay x _ _ | .conv .functionDecay x _ _ => lval s x
-  | .conv .pointerToPointer x _ _ => addr s x
-  | .conv .nullToPointer x _ _ =>
+  | .conv .arrayDecay x _ _ _ | .conv .functionDecay x _ _ _ => lval s x
+  | .conv .pointerToPointer x _ _ _ => addr s x
+  | .conv .nullToPointer x _ _ _ =>
     if hasSideEffects x then none else some { base := .int 0, off := some 0 }
-  | .conv .intToPointer x _ _ | .conv .cast x _ _ =>
+  | .conv .intToPointer x _ _ _ | .conv .cast x _ _ _ =>
     if !e.ty.ty.isPointer then none
     else if x.ty.ty.isPointer then addr s x
     else match ptrOfInt? s x with
@@ -291,7 +291,7 @@ partial def addr (s : State) (e : AExpr) : Option Addr :=
         else none
   -- A named constant: a `constexpr` pointer object or member (C23 6.6p7),
   -- which is null.
-  | .conv .lvalue x _ _ =>
+  | .conv .lvalue x _ _ _ =>
     match namedConstantT s x with
     | some (.scalar v) => addr s (.ofAst v)
     | some .zero => some { base := .int 0, off := some 0 }
@@ -374,8 +374,8 @@ partial def rewrite (s : State) (e : AExpr) : AExpr :=
     else re (.cmp op k (rewrite s l) (rewrite s r) f)
   | .logNot x =>
     if ptrish s x then bool ((truth s x).map (!·)) e.ty e else re (.logNot (rewrite s x))
-  | .conv .toBool x fc fa =>
-    if ptrish s x then bool (truth s x) e.ty e else re (.conv .toBool (rewrite s x) fc fa)
+  | .conv .toBool x fc fa rp =>
+    if ptrish s x then bool (truth s x) e.ty e else re (.conv .toBool (rewrite s x) fc fa rp)
   | .logAnd l r => re (.logAnd (cond l) (cond r))
   | .logOr l r => re (.logOr (cond l) (cond r))
   | .cond c a b => re (.cond (cond c) (rewrite s a) (rewrite s b))
@@ -395,7 +395,7 @@ partial def rewrite (s : State) (e : AExpr) : AExpr :=
       | none => nonConst e.ty e
     | _, _, _ => re (.arith op k (rewrite s l) (rewrite s r) f)
   | .unary op k x => re (.unary op k (rewrite s x))
-  | .conv kind x fc fa => re (.conv kind (rewrite s x) fc fa)
+  | .conv kind x fc fa rp => re (.conv kind (rewrite s x) fc fa rp)
   | .complexPart i x => re (.complexPart i (rewrite s x))
   -- The third operand of an overflow predicate is kept as it is: only
   -- whether it has side effects matters (`evalIntConst`).

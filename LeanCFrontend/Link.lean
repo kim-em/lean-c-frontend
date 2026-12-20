@@ -142,9 +142,9 @@ function designator is decayed rather than having its address taken. -/
 def lowerShared (isFunction : Bool) (sym : String) (own T : QualType) (loc : SrcPos) : Expr :=
   let x : Expr := .mk (.var (.global sym)) own .lvalue loc
   let addr : Expr :=
-    if isFunction then .mk (.conv .functionDecay x false false) (.ofType (.pointer own)) .rvalue loc
+    if isFunction then .mk (.conv .functionDecay x false false []) (.ofType (.pointer own)) .rvalue loc
     else .mk (.addrOf x) (.ofType (.pointer own)) .rvalue loc
-  .mk (.deref (.mk (.conv .pointerToPointer addr false false) (.ofType (.pointer T)) .rvalue loc) false) T .lvalue loc
+  .mk (.deref (.mk (.conv .pointerToPointer addr false false []) (.ofType (.pointer T)) .rvalue loc) false) T .lvalue loc
 
 mutual
 def mapE (r : Remap) : Expr → Expr
@@ -170,7 +170,7 @@ def mapN (r : Remap) (n : ExprNode) : ExprNode :=
   | .sizeofType t v m => .sizeofType (mapQT r t) v m
   | .alignofType t v m => .alignofType (mapQT r t) v m
   | .vlaSizeof t x => .vlaSizeof (mapQT r t) (mapE r x)
-  | .conv k x c fa => .conv k (mapE r x) c fa
+  | .conv k x c fa rp => .conv k (mapE r x) c fa rp
   | .unary op k x => .unary op k (mapE r x)
   | .logNot x => .logNot (mapE r x)
   | .arith op k a b fa => .arith op k (mapE r a) (mapE r b) fa

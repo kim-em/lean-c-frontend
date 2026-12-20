@@ -48,7 +48,7 @@ where
     | n@(.var _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst _ _) | n@(.stringLit _)
     | n@(.atomicFence _) | n@(.atomicSignalFence _) | n@(.sizeofType ..) | n@(.alignofType ..)
     | n@(.labelAddr ..) => pure n
-    | .conv k e c fa => return .conv k (← exprM g ob e) c fa
+    | .conv k e c fa rp => return .conv k (← exprM g ob e) c fa rp
     | .vlaSizeof t e => return .vlaSizeof t (← exprM g ob e)
     | .unary op k e => return .unary op k (← exprM g ob e)
     | .logNot e => return .logNot (← exprM g ob e)
@@ -164,7 +164,7 @@ partial def sameSize (a b : Expr) : Bool :=
   | .intConst x, .intConst y => x == y
   | .sizeofType t x _, .sizeofType t' y _ => t == t' && x == y
   | .var x, .var y => x == y
-  | .conv k x _ _, .conv k' y _ _ => k == k' && sameSize x y
+  | .conv k x _ _ _, .conv k' y _ _ _ => k == k' && sameSize x y
   | .arith op k x y _, .arith op' k' x' y' _ => op == op' && k == k' && sameSize x x' && sameSize y y'
   | _, _ => false
 
@@ -184,7 +184,7 @@ def dimQuotient (e : Expr) : Option String :=
     | _, _ => false
   let size (et : Option QualType) (x d : Expr) : Option String :=
     match x.node with
-    | .arith .mul _ (.mk (.conv .lvalue (.mk (.var (.local pb)) _ _ _) _ _) _ _ _) elem _ =>
+    | .arith .mul _ (.mk (.conv .lvalue (.mk (.var (.local pb)) _ _ _) _ _ _) _ _ _) elem _ =>
       if elemIs et elem d then some pb else none
     | _ => none
   match e.node with
@@ -207,10 +207,10 @@ partial def nullDesignator (e : Expr) : Bool :=
 where
   nullPtr (p : Expr) : Bool :=
     match p.node with
-    | .conv .arrayDecay x _ _ => nullDesignator x
+    | .conv .arrayDecay x _ _ _ => nullDesignator x
     | .ptrAdd a i _ _ | .vmPtrAdd a i _ _ => (i.node matches .intConst 0) && nullPtr a
     | .cond c _ z =>
-      (c.node matches .intConst 0) && (z.node matches .conv .nullToPointer (.mk (.intConst 0) _ _ _) _ _)
+      (c.node matches .intConst 0) && (z.node matches .conv .nullToPointer (.mk (.intConst 0) _ _ _) _ _ _)
     | _ => false
 
 end LeanCFrontend.Elab.VLA

@@ -156,7 +156,7 @@ def checker : List TestCase :=
    fails "an immediate output" (mutate p (setOut { places := [.imm] })),
    fails "no places" (mutate p (setOut { places := [] })),
    fails "an operand missing" (mutate p fun a o i => .asm a o (i.extract 0 0)),
-   fails "an rvalue output" (mutate p fun a o i => .asm a (o.map fun x => .mk (.conv .lvalue x false false) x.ty.unqual .rvalue x.loc) i),
+   fails "an rvalue output" (mutate p fun a o i => .asm a (o.map fun x => .mk (.conv .lvalue x false false []) x.ty.unqual .rvalue x.loc) i),
    fails "not volatile without outputs" (mutate p (fun a o i => .asm { a with volatile := false } o i) 1),
    fails "an unknown clobber" (mutate p fun a o i => .asm { a with clobbers := a.clobbers.push "foo" } o i),
    fails "a clobber of an operand's register"
@@ -203,7 +203,7 @@ def checker : List TestCase :=
      (mutate aiArith fun a o i => .asm { a with clobbers := a.clobbers.push "eax" } o i),
    fails "an immediate that is a pointer variable"
      (mutate sym fun a o i => .asm a o (i.map fun x => match x.node with
-       | .addrOf y => .mk (.conv .lvalue (.mk (.var (.global "gp")) x.ty .lvalue x.loc) false false) x.ty .rvalue x.loc
+       | .addrOf y => .mk (.conv .lvalue (.mk (.var (.global "gp")) x.ty .lvalue x.loc) false false []) x.ty .rvalue x.loc
        | _ => x)),
    passes "a write-only aggregate in memory" agg,
    fails "a read-write aggregate in memory" (mutate agg fun a o i => .asm { a with outputs := a.outputs.map readWrite } o i),

@@ -50,7 +50,7 @@ partial def node (f : Renaming) : ExprNode → ExprNode
   | .labelAddr fn l => .labelAddr (f.sym fn) l
   | n@(.var (.local _)) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst ..)
   | n@(.sizeofType ..) | n@(.alignofType ..) => n
-  | .conv k e c fa => .conv k (expr f e) c fa
+  | .conv k e c fa rp => .conv k (expr f e) c fa rp
   | .vlaSizeof t e => .vlaSizeof t (expr f e)
   | .unary op k e => .unary op k (expr f e)
   | .logNot e => .logNot (expr f e)
@@ -166,7 +166,7 @@ partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
   | .labelAddr fn l => .labelAddr (f.sym fn) l
   | n@(.var (.local _)) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst ..)
   | n@(.sizeofType ..) | n@(.alignofType ..) => n
-  | .conv k e c fa => .conv k (expr f e) c fa
+  | .conv k e c fa rp => .conv k (expr f e) c fa rp
   | .vlaSizeof t e => .vlaSizeof t (expr f e)
   | .unary op k e => .unary op k (expr f e)
   | .logNot e => .logNot (expr f e)

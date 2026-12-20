@@ -96,8 +96,8 @@ partial def hasSideEffects (e : AExpr) : Bool :=
   | .alignofType .. | .labelAddr .. => false
   -- Taking the address of a volatile object (or its decay) does not
   -- access it.
-  | .addrOf x | .conv .arrayDecay x _ _ | .conv .functionDecay x _ _ => designatorEffects x
-  | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .member x _ _
+  | .addrOf x | .conv .arrayDecay x _ _ _ | .conv .functionDecay x _ _ _ => designatorEffects x
+  | .conv _ x _ _ _ | .unary _ _ x | .logNot x | .deref x _ | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vlaSizeof _ x => hasSideEffects x
   -- `va_arg` advances its `va_list`.
   | .vaArg _ => true
@@ -699,6 +699,10 @@ def toCpxNote (loc : SrcPos) (fk : FloatFormat) (v : CVal) : AEval (FloatBits ×
 a label of a function (`PtrConst.label`, the function then the label). -/
 abbrev AddrKey := String × Option String
 
+/-- The conversions on the path of an address in an integer computed from
+it (`AddrSum.terms`), newest first, in chunks, the newest first. -/
+abbrev Trail := List (List ConvKind)
+
 /-- The value of an integer expression computed from address constants
 converted to integers of pointer width (`(unsigned long)&x + 3`), as GCC
 folds one: `off` plus each address of `terms` times its coefficient,
@@ -713,28 +717,52 @@ conditions of the conditionals it selected an operand of (`c ? (long)&y :
 (long)&z`), in the order evaluated, each with the expression kept for it
 and its truth, which an address it is written back as is kept under
 (`AddrSum.keepConds`, #367). (In the fold of a pointer constant, the
-witnesses and the kept conditions are folded, `foldPtrConds.addrSumV`.) -/
+witnesses and the kept conditions are folded, `foldPtrConds.addrSumV`.)
+Each term also has its trail: the kinds of the conversions on the
+source's path from the address converted (`pointerToInt`) to the sum it
+was last merged into (`addScaled`), of the operand whose term survives
+there (the left one when both have it), newest first, as chunks that
+merges share rather than copy; and `convs` holds the conversions applied
+to the whole sum since, newest first (a chunk of each of its terms'
+trails when it is merged, so that a conversion costs nothing per
+address): the conversions a pointer constant written back for the
+address replaces (`AddrSum.replaced`, #451). -/
 structure AddrSum where
   off : Int
-  terms : List (AddrKey × Int) := []
+  terms : List (AddrKey × Int × Trail) := []
   wits : List (AddrKey × AExpr × Int) := []
   ub : Option String := none
   ovf : Bool := false
   conds : List (AExpr × AExpr × Bool) := []
+  convs : List ConvKind := []
 
 namespace AddrSum
 
 /-- `a` plus `c` times `b`, modulo 2^`w`. -/
 def addScaled (w : Nat) (a b : AddrSum) (c : Int) : AddrSum :=
   let m : Int := (2 ^ w : Nat)
-  let terms := b.terms.foldl (init := a.terms) fun ts (k, x) =>
-    let y := ((ts.find? (·.1 == k)).map (·.2)).getD 0
+  -- (Each trail with its sum's pending conversions as a chunk; a term of
+  -- both keeps `a`'s.)
+  let chunk (x : AddrSum) (tr : Trail) : Trail := if x.convs.isEmpty then tr else x.convs :: tr
+  let aTerms := if a.convs.isEmpty then a.terms else a.terms.map fun (k, y, tr) => (k, y, a.convs :: tr)
+  let terms := b.terms.foldl (init := aTerms) fun ts (k, x, trb) =>
+    let (y, tr) := ((ts.find? (·.1 == k)).map fun (_, y, tr) => (y, tr)).getD (0, chunk b trb)
     let rest := ts.filter (·.1 != k)
     let z := (y + c * x) % m
-    if z == 0 then rest else rest ++ [(k, z)]
+    if z == 0 then rest else rest ++ [(k, z, tr)]
   { off := (a.off + c * b.off) % m, terms,
     wits := a.wits ++ b.wits.filter fun (k, _) => !a.wits.any (·.1 == k),
     ub := a.ub <|> b.ub, ovf := a.ovf || b.ovf, conds := a.conds ++ b.conds }
+
+/-- The kinds of the source's conversions that the pointer constant of
+the address `key` that `a` is written back as (`ptrExpr`), converted to
+a pointer, replaces, in source order: `pointerToInt` of its witness, the
+conversions between integers on the path from it to `a`, and the
+`intToPointer` of `a` (`Ast.ExprNode.conv`, `replaced`; #451). -/
+def replaced (a : AddrSum) (key : AddrKey) : List ConvKind :=
+  match a.terms.find? (·.1 == key) with
+  | some (_, _, tr) => (a.convs :: tr).flatten.reverse ++ [.intToPointer]
+  | none => []
 
 /-- `r` with the `ub` and `ovf` of the operands `xs` it is computed from. -/
 def withFlags (r : AddrSum) (xs : List AddrSum) : AddrSum :=
@@ -744,7 +772,7 @@ def withFlags (r : AddrSum) (xs : List AddrSum) : AddrSum :=
 def same (w : Nat) (a b : AddrSum) : Bool :=
   let m : Int := (2 ^ w : Nat)
   a.off % m == b.off % m && a.terms.length == b.terms.length &&
-    a.terms.all fun (k, x) => b.terms.any fun (k', y) => k == k' && x == y
+    a.terms.all fun (k, x, _) => b.terms.any fun (k', y, _) => k == k' && x == y
 
 /-- The offset of `a`, an address plus an offset modulo 2^(pointer
 width), as a signed offset (`x - 8`, as GCC writes it). -/
@@ -777,7 +805,7 @@ def ptrExpr (s : State) (a : AddrSum) (key : AddrKey) (off : Int) (loc : SrcPos)
       if !fitsIn s.target s.target.ptrdiffT d then none
       else
         let cp : QualType := .ofType (.pointer (.ofType (.int .char)))
-        let pc : AExpr := .mk (.conv .pointerToPointer p true false) cp .rvalue loc span
+        let pc : AExpr := .mk (.conv .pointerToPointer p true false []) cp .rvalue loc span
         let i : AExpr := .mk (.intConst d) (.ofType (.int s.target.ptrdiffT)) .rvalue loc span
         some (.mk (.ptrAdd pc (index i) 1 false) cp .rvalue loc span)
   | none => none
@@ -790,7 +818,7 @@ folded by `fold`, its null pointer at the condition. -/
 def keepConds (a : AddrSum) (fold : AExpr → AExpr) (q : AExpr) : AExpr :=
   a.conds.foldr (init := q) fun (c, k, t) q =>
     let zero : AExpr := .mk (.intConst 0) (.ofType (.int .int)) .rvalue c.loc c.span
-    let null : AExpr := .mk (.conv .nullToPointer zero false false) q.ty .rvalue c.loc c.span
+    let null : AExpr := .mk (.conv .nullToPointer zero false false []) q.ty .rvalue c.loc c.span
     .mk (if t then .cond (fold k) q null else .cond (fold k) null q) q.ty .rvalue q.loc q.span
 
 /-- The address `a` is of, as a pointer constant (`(unsigned long)&s.b`,
@@ -798,7 +826,7 @@ not `(unsigned long)&s + 4`): its key and offset, when its only term is
 the address of its witness, with the witness's offset. -/
 def plain? (a : AddrSum) (t : Target) : Option (AddrKey × Int) :=
   match a.terms with
-  | [(key, 1)] =>
+  | [(key, 1, _)] =>
     match a.wits.find? (·.1 == key) with
     | some (_, _, o) =>
       let m : Int := (2 ^ (8 * t.pointer.size) : Nat)
@@ -919,14 +947,14 @@ object, as GCC keeps it, but not known to a fold, as GCC refuses it
 there. -/
 def intToPtrStep (s : State) (bounds : Bool) (a : AddrSum) : Option PVal :=
   match a.terms with
-  | [((sym, none), 1)] =>
+  | [((sym, none), 1, _)] =>
     let o := a.signedOff s.target
     let r : Extent := (0, if bounds then objEnd s sym else none)
     let rt := (a.plain? s.target).isNone
     some { val := .addr sym o, ext := r, agg := r, ovf := a.ovf, rt,
            ub := a.ub <|> (if rt then some roundTripWhy else none) <|>
              (if r.holds o then none else some outsideWhy) }
-  | [((f, some l), 1)] =>
+  | [((f, some l), 1, _)] =>
     if a.off == 0 then some { val := .label f l, ub := a.ub, ovf := a.ovf } else none
   | _ => none
 
@@ -980,19 +1008,19 @@ partial def addrSumWith (s : State) (ops : AddrOps) (e : AExpr) : PEval AddrSum 
       | none => failure
     else if ptrWide e.ty.ty then pure a else failure
   match e.node with
-  | .conv .pointerToInt a _ _ =>
+  | .conv .pointerToInt a _ _ _ =>
     if !ptrWide e.ty.ty then failure
     let (p, w) ← ops.ptr a
     let fl : AddrSum := { off := 0, ub := p.ub, ovf := p.ovf }
     match p.val with
     | .int v => res { fl with off := v }
     | .addr sym o =>
-      pure { fl with off := o % m, terms := [((sym, none), 1)], wits := [((sym, none), w, o)] }
+      pure { fl with off := o % m, terms := [((sym, none), 1, [[.pointerToInt]])], wits := [((sym, none), w, o)] }
     | .label f l =>
-      pure { fl with terms := [((f, some l), 1)], wits := [((f, some l), w, 0)] }
-  | .conv k x fc fa =>
+      pure { fl with terms := [((f, some l), 1, [[.pointerToInt]])], wits := [((f, some l), w, 0)] }
+  | .conv k x fc fa rp =>
     let a ← addrSumWith s ops x
-    if a.terms.isEmpty then fold (.conv k (a.lit x) fc fa) [a]
+    if a.terms.isEmpty then fold (.conv k (a.lit x) fc fa rp) [a]
     -- An address is true, converted to `_Bool` by a cast (GCC refuses
     -- the implicit conversion, `_Bool b = (unsigned long)&x;`, as not
     -- computable at load time).
@@ -1001,7 +1029,7 @@ partial def addrSumWith (s : State) (ops : AddrOps) (e : AExpr) : PEval AddrSum 
       else if a.ub.isSome then return { off := 0, ub := a.ub, ovf := a.ovf }
       else return { off := if ← a.truth s then 1 else 0, ovf := a.ovf }
     else if !(k matches .intPromotion | .usualArith | .cast | .assign) then failure
-    else if ptrWide x.ty.ty then res a else failure
+    else if ptrWide x.ty.ty then res { a with convs := k :: a.convs } else failure
   | .ptrDiff l r sz =>
     let pl ← ops.ptrVal l
     let pr ← ops.ptrVal r
@@ -1167,12 +1195,12 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
       let (re, _) := (← evalArith s x).toCpx f
       let (im, _) := (← evalArith s y).toCpx f
       return .cpx re im
-    | .conv .lvalue x _ _ =>
+    | .conv .lvalue x _ _ _ =>
       match namedConstantT s x with
       | some (.scalar v) => return ← evalArith s (.ofAst v)
       | some .zero => return .cpx (.zero f) (.zero f)
       | _ => notC "an object's value"
-    | .conv kind x _ _ =>
+    | .conv kind x _ _ _ =>
       if !(kind matches .usualArith | .cast | .assign) then
         notC "a conversion that is not allowed in an arithmetic constant expression"
       if !x.ty.ty.isArithmetic then notC "a conversion from a non-arithmetic type"
@@ -1218,7 +1246,7 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
     match ← fmtOf e.ty.ty with
     | some _ => return .flt v
     | none => notC "a floating constant of non-floating type"
-  | .conv .lvalue x _ _ =>
+  | .conv .lvalue x _ _ _ =>
     if let .complexPart imag y := x.node then
       -- A part of a `constexpr` complex object.
       match namedConstantT s y, ← fmtOf e.ty.ty with
@@ -1234,7 +1262,7 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
     | some .zero, some f => return .flt (.zero f)
     | some .zero, none => if e.ty.ty.isInteger then return .int 0 else notC "an object's value"
     | _, _ => notC "an object's value"
-  | .conv .toBool x _ _ =>
+  | .conv .toBool x _ _ _ =>
     -- A pointer constant converts too, by its truth (`ptrTruthE`).
     if x.ty.ty.isPointer || x.ty.ty matches .nullptr then
       return .int (if ← truthA x then 1 else 0)
@@ -1242,7 +1270,7 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
       let v ← evalArith s x
       if !x.ty.ty.isArithmetic then notC "a conversion from a non-arithmetic type"
       return .int (if v.isZero then 0 else 1)
-  | .conv kind x _ _ =>
+  | .conv kind x _ _ _ =>
     if !(kind matches .intPromotion | .usualArith | .cast | .assign | .defaultArgPromotion) then
       notC "a conversion that is not allowed in an arithmetic constant expression"
     if !x.ty.ty.isArithmetic then notC "a conversion from a non-arithmetic type"
@@ -1395,14 +1423,14 @@ partial def ptrEval (s : State) (e : AExpr) (bounds : Bool := true) : PEval PVal
     match x.node with
     | .deref q _ => ptrEval s q bounds
     | _ => return (← lvalP s x bounds).addrP
-  | .conv .arrayDecay x _ _ | .conv .functionDecay x _ _ => return (← lvalP s x bounds).decayP
-  | .conv .pointerToPointer x _ _ => conv x
+  | .conv .arrayDecay x _ _ _ | .conv .functionDecay x _ _ _ => return (← lvalP s x bounds).decayP
+  | .conv .pointerToPointer x _ _ _ => conv x
   -- A pointer cast that needs no conversion.
-  | .conv .cast x _ _ => if e.ty.ty.isPointer then conv x else failure
-  | .conv .nullToPointer _ _ _ => pure { val := .int 0 }
+  | .conv .cast x _ _ _ => if e.ty.ty.isPointer then conv x else failure
+  | .conv .nullToPointer _ _ _ _ => pure { val := .int 0 }
   -- A named constant: a `constexpr` pointer object or member (C23 6.6p7),
   -- which is null.
-  | .conv .lvalue x _ _ =>
+  | .conv .lvalue x _ _ _ =>
     match namedConstantT s x with
     | some (.scalar v) => ptrEval s (.ofAst v) bounds
     | some .zero => pure { val := .int 0 }
@@ -1424,7 +1452,7 @@ partial def ptrEval (s : State) (e : AExpr) (bounds : Bool := true) : PEval PVal
   -- An integer-valued pointer is its bits: the value modulo 2^(pointer
   -- width), as GCC converts (so `(void *)((unsigned __int128)1 << 64)` is
   -- null).
-  | .conv .intToPointer x _ _ =>
+  | .conv .intToPointer x _ _ _ =>
     match (evalIntConst s x.toAstConst).run false with
     | .ok (v, ovf) => pure { val := .int (v % m), ovf }
     | .error _ => do
@@ -1532,12 +1560,12 @@ where
     let own : Thunk (Option PVal) := Thunk.mk fun _ => (ptrEval s e).run' none
     match e.node with
     -- Through the lvalue whose address it is (`&(c ? a : b)[1]`).
-    | .conv .arrayDecay x _ _ =>
+    | .conv .arrayDecay x _ _ _ =>
       let (x', l) := foldLvalueV x keepConds
-      (re (.conv .arrayDecay x' false false), l.map (·.map (·.decayP)))
-    | .conv .functionDecay x _ _ =>
+      (re (.conv .arrayDecay x' false false []), l.map (·.map (·.decayP)))
+    | .conv .functionDecay x _ _ _ =>
       let (x', l) := foldLvalueV x keepConds
-      (re (.conv .functionDecay x' false false), l.map (·.map (·.decayP)))
+      (re (.conv .functionDecay x' false false []), l.map (·.map (·.decayP)))
     | .addrOf x =>
       match x.node with
       -- (`&*q` is `q`, as `ptrEval` has it.)
@@ -1547,9 +1575,9 @@ where
       | _ =>
         let (x', l) := foldLvalueV x keepConds
         (re (.addrOf x'), l.map (·.map (·.addrP)))
-    | .conv .intToPointer x c fa =>
+    | .conv .intToPointer x c fa rp =>
       match (evalIntConst s x.toAstConst).run false with
-      | .ok _ => (re (.conv .intToPointer (int x) c fa), own)
+      | .ok _ => (re (.conv .intToPointer (int x) c fa rp), own)
       | .error _ =>
         -- An address converted to an integer and back: the pointer
         -- constant of that address (`addrSum`, `AddrSum.ptrExpr`), its
@@ -1560,36 +1588,38 @@ where
         match a? with
         | some a =>
           match a.terms with
-          | [(key, 1)] =>
+          | [(key, 1, _)] =>
             match a.ptrExpr s key (a.signedOff s.target) e.loc e.span (index := int) with
             | some q =>
+              -- (In a static initialiser, with the conversions it stands
+              -- for, #451.)
               let q := if keepConds then a.keepConds id q else q
-              (re (.conv .pointerToPointer q c false), pv)
+              (re (.conv .pointerToPointer q c false (if keepConds then a.replaced key else [])), pv)
             | none => (e, pv)
           | _ => (e, pv)
         | none => (e, pv)
-    | .conv .lvalue x _ _ =>
+    | .conv .lvalue x _ _ _ =>
       match namedConstantT s x with
       | some (.scalar v) => foldPtrCondsV (.ofAst v) keepConds
       | some .zero =>
-        (re (.conv .nullToPointer (.mk (.intConst 0) (.ofType (.int .int)) .rvalue e.loc e.span) false false), own)
+        (re (.conv .nullToPointer (.mk (.intConst 0) (.ofType (.int .int)) .rvalue e.loc e.span) false false []), own)
       | _ => (e, own)
     -- A `nullptr_t` value converted to a pointer (C23 6.3.2.4): its operand
     -- folded as a pointer constant (`(int *)(1 ? nullptr : n)` keeps the
     -- conditional, without the arm not evaluated); one that is not constant
     -- (a `nullptr_t` object read, `(int *)n`, which GCC accepts, every such
     -- value being null) is that value, `intConst 0` of type `nullptr_t`.
-    | .conv .nullToPointer x c fa =>
+    | .conv .nullToPointer x c fa rp =>
       if x.ty.ty matches .nullptr then
         let x' := foldPtrConds s x keepConds
         let x' := if ((ptrEval s x').run' none).isSome then x'
           else .mk (.intConst 0) x.ty.unqual .rvalue x.loc x.span
-        (re (.conv .nullToPointer x' c fa), own)
+        (re (.conv .nullToPointer x' c fa rp), own)
       else (e, own)
-    | .conv k x c _ =>
+    | .conv k x c _ rp =>
       if k matches .pointerToPointer || (k matches .cast && e.ty.ty.isPointer) then
         let (x', p) := foldPtrCondsV x keepConds
-        (re (.conv k x' c false), p.map (·.map (ptrConvStep s true e x)))
+        (re (.conv k x' c false (if keepConds then rp else [])), p.map (·.map (ptrConvStep s true e x)))
       else (e, own)
     | .ptrAdd p i sz sub =>
       let (p', pv) := foldPtrCondsV p keepConds
@@ -1627,7 +1657,7 @@ where
         let v := ps.map (·.map fun p => { p with ovf := p.ovf || o })
         let zero : AExpr := .mk (.intConst 0) (.ofType (.int .int)) .rvalue dead.loc dead.span
         let null : AExpr := if dead.ty.ty matches .nullptr then .mk (.intConst 0) dead.ty .rvalue dead.loc dead.span
-          else .mk (.conv .nullToPointer zero false false) dead.ty .rvalue dead.loc dead.span
+          else .mk (.conv .nullToPointer zero false false []) dead.ty .rvalue dead.loc dead.span
         if !keepConds && sel.ty.ty == e.ty.ty then (sel, v) else
         let c' : AExpr := if ptrC && keepConds then cFold ()
           else .mk (.intConst (if t then 1 else 0)) (.ofType (.int .int)) .rvalue c.loc c.span
@@ -1693,7 +1723,7 @@ def ptrTruth (s : State) (x : AExpr) : Option (Nat × Option SrcPos) :=
 converted to `_Bool` (`staticScalar`). -/
 def boolInitValue (s : State) (e : AExpr) : Option Nat :=
   match e.node with
-  | .conv .toBool x _ _ => (ptrTruth s x).map (·.1)
+  | .conv .toBool x _ _ _ => (ptrTruth s x).map (·.1)
   | _ => none
 
 
@@ -1720,7 +1750,7 @@ where
   -- (`PVal.ovf`), flagged as in arithmetic.
   let noteOvf (p : PVal) : StaticM Unit :=
     if p.ovf then modify fun (o, f) => (o.push e.loc, f) else pure ()
-  if let .conv .toBool x c _ := e.node then
+  if let .conv .toBool x c _ _ := e.node then
     if ty.ty == .int .bool && (x.ty.ty.isPointer || x.ty.ty matches .nullptr) then
       match ptrEvalF s x false with
       | some (pv, free) =>
@@ -1732,7 +1762,7 @@ where
           throw (e.loc, "init.not-constant", s!"initializer element is not constant: {roundTripWhy}")
         noteOvf pv
         noteStaticFree free
-        return mk (.conv .toBool (foldPtrConds s x) c false)
+        return mk (.conv .toBool (foldPtrConds s x) c false [])
       | none => throw (e.loc, "init.not-constant",
           "initializer element is not constant: a pointer that is not an address constant")
   if t.ty.nonAtomic.isArithmetic then
@@ -1748,12 +1778,12 @@ where
     | .error (.notConstant p why) =>
       -- `(long)&x`: an address constant converted to an integer of
       -- pointer width, as GCC accepts.
-      if let .conv .pointerToInt a c _ := e.node then
+      if let .conv .pointerToInt a c _ _ := e.node then
         let pa := ptrEvalF s a
         if (typeLayout s t.ty.nonAtomic).map (·.size) == some s.target.pointer.size then
           if let some (pv, _) := pa then
             noteOvf pv
-            return mk (.conv .pointerToInt (foldPtrConds s a) c false)
+            return mk (.conv .pointerToInt (foldPtrConds s a) c false [])
         -- An integer-valued pointer constant (`(int)(void *)0`, or the
         -- implicit conversion `-fpermissive` allows): its bits, converted
         -- to the integer type as GCC does, sign-extended to a wider one
@@ -1773,11 +1803,11 @@ where
       -- long)a`), as GCC folds it: an integer, or an address plus an
       -- offset in an integer of pointer width, `pointerToInt` of that
       -- pointer constant.
-      if let .conv k x fc fa := e.node then
+      if let .conv k x fc fa rp := e.node then
         if intKindOf? s ty.ty |>.isNone then
           if let some (a, free) := (addrSum s x).run none then
             if a.terms.isEmpty && a.ub.isNone then
-              if let .ok ((.flt v, free'), ovf) := (evalArithF s (mk (.conv k (a.lit x) fc fa))).run false then
+              if let .ok ((.flt v, free'), ovf) := (evalArithF s (mk (.conv k (a.lit x) fc fa rp))).run false then
                 if a.ovf || ovf then modify fun (o, f) => (o.push e.loc, f)
                 noteStaticFree (free <|> free')
                 return mk (.floatConst v)
@@ -1790,12 +1820,12 @@ where
           if a.ovf then modify fun (o, f) => (o.push e.loc, f)
           noteStaticFree free
           return mk (.intConst (wrapTo s.target k a.off))
-        | [(key, 1)], some _ =>
+        | [(key, 1, _)], some _ =>
           if (typeLayout s ty.ty).map (·.size) == some s.target.pointer.size then
             if let some q := a.ptrExpr s key (a.signedOff s.target) e.loc e.span then
               if a.ovf then modify fun (o, f) => (o.push e.loc, f)
               noteStaticFree free
-              return mk (.conv .pointerToInt (a.keepConds (foldPtrConds s ·) (foldPtrConds s q)) true false)
+              return mk (.conv .pointerToInt (a.keepConds (foldPtrConds s ·) (foldPtrConds s q)) true false [])
         | _, _ => pure ()
       throw (p, "init.not-constant", s!"initializer element is not constant: {why}")
     | .error (.divByZero p) => throw (p, "init.not-constant", "division by zero in a constant expression")
@@ -1813,7 +1843,7 @@ arithmetic constant. -/
 def storedPointer (s : State) (v : Ast.Expr) : Option PtrConst :=
   match v.node with
   | .intConst _ | .floatConst _ | .complexConst .. => none
-  | .conv .toBool x _ _ | .conv .pointerToInt x _ _ => ptrConst s (.ofAst x)
+  | .conv .toBool x _ _ _ | .conv .pointerToInt x _ _ _ => ptrConst s (.ofAst x)
   | _ => ptrConst s (.ofAst v)
 
 /-- The folded scalar `v` (of the initialiser `e`) of a bit-field with the
@@ -1837,7 +1867,7 @@ def staticBitField (s : State) (t : QualType) (bf : Ast.BitFieldLayout) (e : AEx
       -- Its value replaces the pointer, so it must be computed as C
       -- defines (`PVal.ub`, as `staticScalar` checks a narrower object).
       let x := match v.node with
-        | .conv .pointerToInt x _ _ => x
+        | .conv .pointerToInt x _ _ _ => x
         | _ => v
       if let some why := ((ptrEval s (.ofAst x)).run' none).bind (·.ub) then
         throw (e.loc, "init.not-constant", s!"initializer element is not constant: {why}")
@@ -2016,7 +2046,7 @@ partial def literalBase? (x : AExpr) : Option String :=
     match p.node with
     | .ptrAdd q _ _ _ =>
       match q.node with
-      | .conv .arrayDecay y _ _ => literalBase? y
+      | .conv .arrayDecay y _ _ _ => literalBase? y
       | _ => none
     | _ => none
   | _ => none
@@ -2025,7 +2055,7 @@ partial def literalBase? (x : AExpr) : Option String :=
 (`literalBase?`). -/
 def literalRead? (e : AExpr) : Option String :=
   match e.node with
-  | .conv .lvalue x _ _ => literalBase? x
+  | .conv .lvalue x _ _ _ => literalBase? x
   | _ => none
 
 /-- The compound literals that the tree's expressions read (`literalRead?`). -/

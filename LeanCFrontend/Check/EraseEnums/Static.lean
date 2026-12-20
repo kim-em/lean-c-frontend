@@ -382,7 +382,7 @@ theorem scalarAddrsOK_eraseEnums (tls weak : String → Bool) (e : Expr) :
   congr 1
   generalize e.node = nd
   cases nd
-  case conv k a fc fe => cases k <;> simp [ptrVal_eraseEnums]
+  case conv k a fc fe _ => cases k <;> simp [ptrVal_eraseEnums]
   all_goals rfl
 
 theorem staticLabelsOK_eraseEnums (g : GlobalVar) (e : Expr) :

@@ -117,8 +117,8 @@ def ExprNode.same : ExprNode → ExprNode → Bool
   | .vlaBoundExpr x0 x1 x2, b => match b with
     | .vlaBoundExpr y0 y1 y2 => decide (x0 = y0) && Expr.same x1 y1 && Expr.same x2 y2
     | _ => false
-  | .conv x0 x1 x2 x3, b => match b with
-    | .conv y0 y1 y2 y3 => decide (x0 = y0) && Expr.same x1 y1 && decide (x2 = y2) && decide (x3 = y3)
+  | .conv x0 x1 x2 x3 x4, b => match b with
+    | .conv y0 y1 y2 y3 y4 => decide (x0 = y0) && Expr.same x1 y1 && decide (x2 = y2) && decide (x3 = y3) && decide (x4 = y4)
     | _ => false
   | .unary x0 x1 x2, b => match b with
     | .unary y0 y1 y2 => decide (x0 = y0) && decide (x1 = y1) && Expr.same x2 y2
@@ -448,18 +448,19 @@ theorem ExprNode.same_sound : ∀ a b : ExprNode, ExprNode.same a b = true → a
       subst e0 e1 e2
       rfl
     · exact absurd h Bool.false_ne_true
-  | .conv x0 x1 x2 x3, b, h => by
+  | .conv x0 x1 x2 x3 x4, b, h => by
     rw [ExprNode.same.eq_def] at h
     dsimp only at h
     split at h
-    next y0 y1 y2 y3 =>
+    next y0 y1 y2 y3 y4 =>
       simp only [Bool.and_eq_true] at h
-      obtain ⟨⟨⟨h0, h1⟩, h2⟩, h3⟩ := h
+      obtain ⟨⟨⟨⟨h0, h1⟩, h2⟩, h3⟩, h4⟩ := h
       have e0 := of_decide_eq_true h0
       have e1 := Expr.same_sound _ _ h1
       have e2 := of_decide_eq_true h2
       have e3 := of_decide_eq_true h3
-      subst e0 e1 e2 e3
+      have e4 := of_decide_eq_true h4
+      subst e0 e1 e2 e3 e4
       rfl
     · exact absurd h Bool.false_ne_true
   | .unary x0 x1 x2, b, h => by

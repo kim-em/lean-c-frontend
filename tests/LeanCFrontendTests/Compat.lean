@@ -55,7 +55,7 @@ partial def returned (p : Program) (fn : String) : List Expr := Id.run do
 /-- The node under conversions. -/
 partial def strip (e : Expr) : Expr :=
   match e.node with
-  | .conv _ x _ _ => strip x
+  | .conv _ x _ _ _ => strip x
   | _ => e
 
 /-! ## #230: the `<math.h>` builtins -/

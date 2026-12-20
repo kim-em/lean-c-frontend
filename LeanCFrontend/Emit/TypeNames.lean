@@ -800,7 +800,7 @@ completes (`(void *)0 == &a` before `int a[2];`, #327). `--emit=decls`
 drops the conversion likewise (`Normal.simp`). -/
 def implicitNull (x : Ast.Expr) (other : CType) : Ast.Expr :=
   match x.node with
-  | .conv .nullToPointer y false _ => if x.ty.ty.same other then y else x
+  | .conv .nullToPointer y false _ _ => if x.ty.ty.same other then y else x
   | _ => x
 
 
@@ -854,7 +854,7 @@ def volatileByteStores (tgt : Expr) (bytes : Array Nat) : Array Expr :=
   let vuc : QualType := .mk (.int .uchar) { volatile := true } none
   let pt : QualType := .ofType (.pointer vuc)
   let addr : Expr := .mk (.addrOf tgt) (.ofType (.pointer tgt.ty)) .rvalue default
-  let p : Expr := .mk (.conv .pointerToPointer addr true false) pt .rvalue default
+  let p : Expr := .mk (.conv .pointerToPointer addr true false []) pt .rvalue default
   (bytes.zipIdx).map fun (b, k) =>
     let sum : Expr := .mk (.ptrAdd p (.mk (.intConst k) (.ofType (.int .int)) .rvalue default) 1 false) pt .rvalue default
     let lv : Expr := .mk (.deref sum false) vuc .lvalue default

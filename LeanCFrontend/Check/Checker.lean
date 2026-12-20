@@ -1348,9 +1348,9 @@ def scalarWritesC (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
     | some k, .intConst v =>
       let n := (t.intLayout k).size
       some (bytesAt pos (leBytes n (toBits (8 * n) v)) [])
-    | some k, .conv .pointerToInt a _ _ =>
+    | some k, .conv .pointerToInt a _ _ _ =>
       if (t.intLayout k).size = t.pointer.size then ptr a else none
-    | some .bool, .conv .toBool a _ _ => (ptrTruth t p a).map fun v => bytesAt pos [v] []
+    | some .bool, .conv .toBool a _ _ _ => (ptrTruth t p a).map fun v => bytesAt pos [v] []
     | _, _ => none
 
 @[csimp] theorem scalarWrites_eq_scalarWritesC : @scalarWrites = @scalarWritesC := by
@@ -2250,13 +2250,15 @@ def checkExpr (C : Ctx) : Expr → Check
       req (decide (cat = .lvalue ∧ sd.symbol = s ∧ sd.TypeOK T)) loc
         (C.fnMsg s!"string literal '{s}' does not have its array type (6.4.5)")
     | _ => failAt loc (C.fnMsg s!"unknown string literal '{s}'")
-  | .mk (.conv k x fc _) T cat loc => do
+  | .mk (.conv k x fc _ rp) T cat loc => do
     common C T cat loc
     req (decide (cat = .rvalue ∧ ConvOK C.env k x T)) loc
       (C.fnMsg s!"conversion {repr k}: the source and target types are not an allowed pair (6.3)")
     req (decide (CastFlagOK C.env k fc x T)) loc
       (C.fnMsg (if fc then s!"conversion {repr k}: not one a cast performs (6.5.4)"
         else "an identity conversion that is not a cast expression (6.5.4)"))
+    req (decide (ReplacedOK C.env k rp)) loc
+      (C.fnMsg s!"conversion {repr k}: replaces the source conversions {repr rp}, which only a pointer conversion folded in a static initialiser may (docs/AST.md)")
     checkExpr C x
   | .mk (.unary op k x) T cat loc => do
     common C T cat loc
@@ -2493,8 +2495,8 @@ conversion `CallOK` checks, its operand (`Expr.argOperand`); none for a
 `__builtin_va_arg_pack()`, which `CallOK` checks. -/
 def checkArgs (C : Ctx) : List Expr → Check
   | [] => .ok ()
-  | .mk (.conv k x fc fa) T cat loc :: es => do
-    if k = .toTransparentUnion then checkExpr C x else checkExpr C (.mk (.conv k x fc fa) T cat loc)
+  | .mk (.conv k x fc fa rp) T cat loc :: es => do
+    if k = .toTransparentUnion then checkExpr C x else checkExpr C (.mk (.conv k x fc fa rp) T cat loc)
     checkArgs C es
   | e :: es => do
     if e.isVaArgPack then pure () else checkExpr C e
@@ -2706,8 +2708,8 @@ def isVaArgPackB : Builtin → Bool
 /-- What `checkArgs` checks of one argument. -/
 def argCheck (C : Ctx) (e : Expr) : Check :=
   match e with
-  | .mk (.conv k x fc fa) T cat loc =>
-    if k = .toTransparentUnion then checkExpr C x else checkExpr C (.mk (.conv k x fc fa) T cat loc)
+  | .mk (.conv k x fc fa rp) T cat loc =>
+    if k = .toTransparentUnion then checkExpr C x else checkExpr C (.mk (.conv k x fc fa rp) T cat loc)
   | e => if e.isVaArgPack then pure () else checkExpr C e
 
 /-- What `checkStmts` checks of a statement of a body that does not end it. -/
@@ -2837,13 +2839,15 @@ local macro "checkKRec%" r:ident : term => `(@$r
           rest_ih C false
         | none => failAt loc (C.fnMsg s!"bound of an unknown object '{b}'")
       )
-    (fun k x fc _fenvAccess x_ih => fun C asArg T cat loc => cond (asArg && isTUnion k) (x_ih C false) <| do
+    (fun k x fc _fenvAccess rp x_ih => fun C asArg T cat loc => cond (asArg && isTUnion k) (x_ih C false) <| do
         common C T cat loc
         req (decide (cat = .rvalue ∧ ConvOK C.env k x T)) loc
           (C.fnMsg s!"conversion {repr k}: the source and target types are not an allowed pair (6.3)")
         req (decide (CastFlagOK C.env k fc x T)) loc
           (C.fnMsg (if fc then s!"conversion {repr k}: not one a cast performs (6.5.4)"
             else "an identity conversion that is not a cast expression (6.5.4)"))
+        req (decide (ReplacedOK C.env k rp)) loc
+          (C.fnMsg s!"conversion {repr k}: replaces the source conversions {repr rp}, which only a pointer conversion folded in a static initialiser may (docs/AST.md)")
         x_ih C false
       )
     (fun op k x x_ih => fun C asArg T cat loc => do
@@ -3405,9 +3409,9 @@ theorem checkStmtK_spec : ∀ s : Stmt,
       have h1 : ∀ C, checkExpr C (.mk (.vlaBoundExpr a_bound a_size a_rest) T cat loc) = checkKN (.vlaBoundExpr a_bound a_size a_rest) C false T cat loc := by
         intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
       exact ⟨h1, h1⟩)
-    (fun a_kind a_e a_fromCast a_fenvAccess a_e_ih => by
+    (fun a_kind a_e a_fromCast a_fenvAccess a_replaced a_e_ih => by
       intro T cat loc
-      have h1 : ∀ C, checkExpr C (.mk (.conv a_kind a_e a_fromCast a_fenvAccess) T cat loc) = checkKN (.conv a_kind a_e a_fromCast a_fenvAccess) C false T cat loc := by
+      have h1 : ∀ C, checkExpr C (.mk (.conv a_kind a_e a_fromCast a_fenvAccess a_replaced) T cat loc) = checkKN (.conv a_kind a_e a_fromCast a_fenvAccess a_replaced) C false T cat loc := by
         intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
       exact ⟨h1, fun C => by cases a_kind <;> first | exact h1 C | exact a_e_ih.1 C⟩)
     (fun a_op a_kind a_e a_e_ih => by

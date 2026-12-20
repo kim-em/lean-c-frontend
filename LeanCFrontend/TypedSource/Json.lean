@@ -163,10 +163,12 @@ partial def wNode (n : ExprNode) : EncM Unit := do
     -- Written only when set.
     if m then bool "erasedVM" true
   | .vlaSizeof t x => do key "operand"; typeRef t; e "size" x
-  | .conv k x c fe => do
+  | .conv k x c fe rp => do
     key "convKind"; wEnum k; e "e" x
     if c then bool "fromCast" true
     fenv fe
+    -- Written only when not empty.
+    if !rp.isEmpty then key "replaced"; wArr rp.toArray wEnum
   | .unary op k x => do key "op"; wEnum op; key "arithKind"; wArithKind k; e "e" x
   | .logNot x => e "e" x
   | .arith op k a b fe => do key "op"; wEnum op; key "arithKind"; wArithKind k; e "lhs" a; e "rhs" b; fenv fe
@@ -521,7 +523,7 @@ partial def decExpr (j : Json) (valueOk : Bool := false) : DecM Expr := do
     | "stringLit" => fields j "an expression" (ks #["symbol"])
     | "sizeofType" | "alignofType" => fieldsOpt j "an expression" (ks #["operand", "value"]) #["erasedVM"]
     | "vlaSizeof" => fields j "an expression" (ks #["operand", "size"])
-    | "conv" => fieldsOpt j "an expression" (ks #["convKind", "e"]) #["fromCast", "fenvAccess"]
+    | "conv" => fieldsOpt j "an expression" (ks #["convKind", "e"]) #["fromCast", "fenvAccess", "replaced"]
     | "unary" => fields j "an expression" (ks #["op", "arithKind", "e"])
     | "deref" => fieldsOpt j "an expression" (ks #["e"]) #["subscript"]
     | "logNot" | "addrOf" => fields j "an expression" (ks #["e"])
@@ -635,7 +637,12 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) (
   | "vlaSizeof" =>
     let t ← fld fs "operand" decTypeRef
     return .vlaSizeof t (← e "size")
-  | "conv" => return .conv (← conv "convKind") (← e "e") (← fldD fs "fromCast" false decBool) (← fenv)
+  | "conv" =>
+    return .conv (← conv "convKind") (← e "e") (← fldD fs "fromCast" false decBool) (← fenv)
+      (← fldD fs "replaced" [] fun v => do
+        let a ← decArrayOf (decEnum "conversion kind") v
+        if a.isEmpty then fail "'replaced' is present only when not empty"
+        pure a.toList)
   | "unary" =>
     let op ← fld fs "op" (decEnum "unary operator")
     return .unary op (← ak) (← e "e")

@@ -58,10 +58,10 @@ def Expr.directCallee? (fn : Expr) : Option String :=
     | .var (.global s _) => some s
     | _ => none
   match fn.node with
-  | .conv .functionDecay g _ _ => designator g
-  | .conv .pointerToPointer h _ _ =>
+  | .conv .functionDecay g _ _ _ => designator g
+  | .conv .pointerToPointer h _ _ _ =>
     match h.node with
-    | .conv .functionDecay g _ _ =>
+    | .conv .functionDecay g _ _ _ =>
       match g.ty.ty with
       | .function f => if f.prototyped then none else designator g
       | _ => none
