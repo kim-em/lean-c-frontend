@@ -5091,7 +5091,11 @@ too.
 - A `stmtExpr` whose body prints nothing before its value starts with
   `typedef int __lcf_rvalue;`, which makes no code, so that the output does
   not read back as an lvalue GCC folds it to (`({ p; struct Q; }).m`, whose
-  declaration prints nothing, is `({ typedef int __lcf_rvalue; p; }).m`).
+  declaration prints nothing, is `({ typedef int __lcf_rvalue; p; }).m`);
+  one without a value ends with a null statement, and its last statement,
+  if it is an expression statement of a type other than `void`, is printed
+  in a block (`({ f (); static int s; })` is `({ { f(); } ; })`), so that
+  neither reads back as the value.
 - A definition's parameter with an `outerBound` is printed as the array
   declarator it was adjusted from, with the pointer's qualifiers and
   `static` in the brackets: `int a[const static 3]`; a variable bound as
