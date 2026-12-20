@@ -3476,10 +3476,15 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) :
   -- array of `k` elements is returned with `k`: the list must initialise
   -- exactly that many (`ITree.arrayLength`), which `compoundListInit?`
   -- checks once it is elaborated, rather than counting them first, which
-  -- would elaborate nested literals twice at each level. A variably
-  -- modified literal, which C does not allow (6.5.2.5p1), is elaborated
-  -- as itself, which refuses it.
-  if ct.ty.isVM then return none
+  -- would elaborate nested literals twice at each level. A literal of
+  -- variable size (an array of variable length, or an array of them),
+  -- which C does not allow (6.5.2.5p1), is elaborated as itself, which
+  -- refuses it; one that is only variably modified, `(int (*)[n]){ p }`,
+  -- is allowed.
+  let rec varSize : CType → Bool
+    | .array e n => n matches .variable _ || varSize e.ty
+    | _ => false
+  if varSize ct.ty then return none
   let (same, need) := match ct.ty, t.ty with
     | .array a .incomplete, .array b n =>
       (compatibleType s0 (unqualDeep a).ty (unqualDeep b).ty,
