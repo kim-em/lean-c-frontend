@@ -5262,7 +5262,9 @@ too.
   `--empty-params-as-void`, `void f() {}`), where GCC 14 accepts `f(3)`,
   undefined only if it runs (#438). The decay and the address of such a
   reference are printed as a cast to the pointer to the reference's type,
-  `((void (*)())f)` and `((void (*)())(&f))` (`Emit.retypedFn`; not when
+  `((void (*)())f)` and `((void (*)())(&f))` (in C23 with `-fpermissive`,
+  `((__lcf_noproto *)h)` for a reference after an implicit declaration,
+  #425; `Emit.retypedFn`; not when
   the reference's type has an atomic type with a variably modified base,
   `_Atomic(int (*)[*])`, which GCC does not take in a cast), and a
   call through it as a call of that, `((void (*)())f)(3)`, which the

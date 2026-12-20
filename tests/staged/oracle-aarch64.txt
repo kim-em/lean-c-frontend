@@ -75,6 +75,8 @@
 # 47 entries #441 changed or added re-recorded with the #402 branch binary at 2c90a502, the same way: each output differs from main 34da5d20's only in the format of positions (0 different)
 # tests/json/temps.c (#404) re-recorded with the #402 branch binary, the same way: each output differs from main 666a8a2d's only in the format of positions (0 different)
 # #439, #440, #425, #444: the 16 new tests recorded with the small-439 branch binary on 29f4961e (rebased onto 862efa5b)
+# #445: tests/json/temps.c's comment updated (--emit=c now names its types; only the source offsets change, the elaborator is unchanged), lean-cfront of the emitc-445 branch rebased on 47e24304
+# #445, #438: tests/emitc/progs/vm_param_chain.c and tests/elab/ok/emitc-unprototyped-refs.c added, recorded with the emitc-445 branch binary rebased on 47e24304 (which changes only --emit=c)
 tests/asm/aarch64-linux/basics.c cffddf2cc8f643fc5e22dbe4dcbd1b984e26dcec4a5aa3c585259a175c0f8ad5 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -992,6 +994,7 @@ tests/elab/ok/compound-literal-array-qualified.c d5d9e45af48a3660cba7c5d8b259566
 tests/elab/ok/constant-p-addresses.c 30a88b9d96e36b0386986fa3f1a0a15783cafcc76a4c587ca2c9e9b96600a5e7
 tests/elab/ok/constant-p-nullptr.c 59a16de93853907603401dd70da0de3404c1822442463b6fdf7a5e7c1507e8e0
 tests/elab/ok/constexpr.c e0cbe968de3724a67e602c9d2727db095a8835a92441ad3eaeba86bd86dfc2ac
+tests/elab/ok/emitc-unprototyped-refs.c b6d89136fdb66cbd26ee0e2e5d1d785abfed3ebd4b63340148371ed04faa7a32
 tests/elab/ok/enum-packed.c 6c51f24fc98ea0d5e2a1d0a2cfeeef77d57d92d004368628cc5d7ee7bd903eab
 tests/elab/ok/enum-range-extension.c cc83d43dcdb2feb952225bf7086661649ea809b015aca95a8e1a495712370ee0
 tests/elab/ok/extension-empty-init-c99.c ecc8db7d9adafc360433477b95236886b55e2b447a6a332e222297de0016126b
@@ -1365,6 +1368,7 @@ tests/emitc/progs/vla_review.c 37358b1b33c8a3f72fd74d6ad83673181360bf76d619c2637
 tests/emitc/progs/vla_rmw_bounds.c ba8d5ac0b11682cba16ecb8593e56eba22ded859be6c0186d64e3b3f044ceca5 host
 tests/emitc/progs/vla_static_params.c 671f02dee956847f16a04be4d19f8d6cfcbced112b07200f98e7983de3fd8ed6 host
 tests/emitc/progs/vla_volatile_typedef.c b698540e3026c9ec15143adb30f4e56959903eb5f491b9469b3241374a5ba5c1 host
+tests/emitc/progs/vm_param_chain.c 7cc17159a0eaf8ab0e82ffd9f592fb2fb7c80bbb42bd7bf77af9bc669c23d1c2 host
 tests/emitc/progs/volatile_compound_constexpr.c 82d34c3ff9a8362148ee2e21c6c15c43c50e87459d62dd5461a05edd0e45dc29 host
 tests/emitc/progs/volatile_compound_init.c eb1191dd923ee5302db3ea330532808cfbba2283895cba5dc2e05078f8e7128f host
 tests/emitc/progs/wide_strings.c 3629ed37796eebb1d5b19017d8e5dfc90ba34c0232273985800d7b5551400dd7 host
@@ -1884,7 +1888,7 @@ tests/json/permissive/int_ptr_add.c 4231111fa238450f6c61c177a4cf56395c01131dddc0
 tests/json/regvars.c eb3eceb029fdbdea5895a3ddb872ceff2a76eaf2cdd308cafcb9e6e98ec79b85
 tests/json/sample.c 1528674c3c07ed1e36cea4e8b384d4f4d46f06333c39011041d223666ec6ee0b
 tests/json/sizeof_erased_vm.c 4147945d5c75b86663e471a65ffcc5d090a29ce2d91f1dfc260aff3754413e95
-tests/json/temps.c 359dec8aa1ea1922453b93ea2a07ecfee8c5307c7c3aebfb29ac0c1b6b55302d
+tests/json/temps.c 65e8159bf56362693b1a445b145c8cc30c4300174141c27966024e9bd0000139
 tests/json/vla.c 7e0881da03978a8f9ab2e2ca0af5baca4b4c9611e0fa0acecaa5ead0676b9f37
 tests/layout/aggregates.c 1eb1d989421c5515a78da8655405401f31ff9364851ea0817279a5e8d027b536 host
 tests/layout/aligned_scalar_typedef.c 1f4e0c123c8d81df5708b96e82d3ae67b51e6b87e94ae22efd6d8c89f5401fbd

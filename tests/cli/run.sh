@@ -1095,7 +1095,7 @@ fi
 # for (`int h();` is `int h(void)` there). The --emit=c output makes the
 # implicit declaration itself, in a `sizeof` at file scope, and names the
 # type by a typedef of its `__typeof__`: elaborating it gives the same
-# declarations (--emit=decls), it is a fixed point (permissive-c23.c),
+# declarations (--emit=decls), it is a fixed point,
 # and GCC compiles it in C23 with -fpermissive, the program behaving as
 # the original. In
 # permissive-c23-later.c the only function type without a prototype is
@@ -1118,13 +1118,12 @@ for c23 in permissive-c23 permissive-c23-later; do
   if cmp -s "$c23-orig.decls" "$c23-out.decls" && grep -q 'unprototyped fn() -> int' "$c23-out.decls"; then
     pass=$((pass+1))
   else fail=1; echo "FAIL $c23 round trip: the declarations differ"; diff "$c23-orig.decls" "$c23-out.decls" | head -10; fi
-  # (The first line names the input file. Not for permissive-c23-later.c,
-  # whose references to h in k, of the type int () there, have the
-  # output's type of h, with its prototype, converted, as in C17.)
-  if [ "$c23" = permissive-c23 ]; then
-    if cmp -s <(tail -n +2 "$c23-out.c") <(tail -n +2 "$c23-out2.c"); then pass=$((pass+1))
-    else fail=1; echo "FAIL $c23 round trip: not a fixed point"; diff "$c23-out.c" "$c23-out2.c" | head -10; fi
-  fi
+  # (The first line names the input file. In permissive-c23-later.c the
+  # references to h in k have the type int () there, which is not the
+  # output's type of h, with its prototype: they are printed through a cast
+  # to it, `((__lcf_noproto *)h)`, as in C17 `((int (*)())h)`, #438.)
+  if cmp -s <(tail -n +2 "$c23-out.c") <(tail -n +2 "$c23-out2.c"); then pass=$((pass+1))
+  else fail=1; echo "FAIL $c23 round trip: not a fixed point"; diff "$c23-out.c" "$c23-out2.c" | head -10; fi
 done
 expect permissive-c23-run 41 - "observation 1: exit 41" -- -std=c23 -fpermissive -w --run permissive-c23-later.c
 expect permissive-c17-keeps-parens 0 - "int h();" -- -std=c17 -fpermissive -w --emit=c permissive-c23.c
