@@ -709,7 +709,8 @@ def tailOf? (h u : Program) : Except String Tail := do
     sharedGlobals := ← splitPrefix "other names of objects" GlobalVar.same (named ·.name) h.sharedGlobals
       u.sharedGlobals
     sharedFunctions := ← splitPrefix "other names of functions" FunctionDecl.same (named ·.name)
-      h.sharedFunctions u.sharedFunctions }
+      h.sharedFunctions u.sharedFunctions
+    usedExternals := u.usedExternals }
   -- The conditions of `h ≤ h.extend t` (`extends_extend`) on the tail.
   if let some g := t.globals.find? (·.threadLocal) then
     throw s!"it adds the thread-local object '{g.name}', which a unit on a header program cannot (Check.extends_extend)"

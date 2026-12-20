@@ -1071,7 +1071,10 @@ which walks both). Instead, a unit can be frozen as the header program
 `H`, a constant of its own, extended by its own declarations, its *tail*:
 `H.extend T` (`Ast.Program.extend`; `Ast.Tail` has the eight lists a
 unit adds to: objects, functions, string literals, typedefs, file-scope
-`asm`s, pragmas and the other names of objects and functions). Then
+`asm`s, pragmas and the other names of objects and functions; and the
+unit's used external identifiers, `usedExternals`, which replace the
+header program's, being a sorted set rather than a list the unit adds
+to). Then
 `H ≤ H.extend T` holds by construction (`Check.extends_extend`, given
 that no tail object is thread-local or weak and no tail function weak),
 and the facts of the unit split into `H`'s, proved once, and the tail's,
