@@ -3407,7 +3407,7 @@ A literal longer than the array (its terminating null character aside) is
 an error, or with `-fpermissive` a warning and the literal's first code
 units, as many as the array has elements, as GCC does. -/
 partial def stringInitFor? (t : QualType) (e : Syntax.Expr) : ElabM (Option (Array Nat)) := do
-  let .string l lit := e.unparen | return none
+  let some (l, lit) := e.initString? | return none
   let .array elem len := t.ty | return none
   let some ek := intKindOf? (← get) elem.ty | return none
   let (units, sk) ← stringUnits l.pos lit
@@ -3444,7 +3444,7 @@ it were the braced list (an extension, which makes such initialisers
 constant). Returns the list when `e` is such a literal, unless the literal
 has a volatile part and the initialiser is neither static nor `constexpr`. -/
 partial def compoundAsList? (t : QualType) (e : Syntax.Expr) :
-    ElabM (Option (QualType × Syntax.Loc × Syntax.Loc × Initializer)) := do
+    ElabM (Option (QualType × Syntax.Loc × Syntax.Loc × Initializer × Option Nat)) := do
   let .compoundLit l tn items b := e.unparen | return none
   if !(← isGnu) then return none
   -- Elaborate the type name without keeping its effects; the literal is
@@ -3465,9 +3465,38 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) :
   let s1 ← get
   set (s0.withDigestsOf s1)
   let some ct := ct | return none
-  let same := match ct.ty, t.ty with
-    | .array a .incomplete, .array b _ => compatibleType s0 a.ty b.ty
-    | x, y => compatibleType s0 x y
+  -- The literal stands for a list when its type, completed by its own
+  -- initialiser (6.7.9p22), is the object's but for qualifiers, those of
+  -- elements included (GCC 14, black-box tests, #444): `(const int[]){7,
+  -- 8}` and `(const int[2]){7, 8}` initialise an `int a[2]` member, but
+  -- `(int[]){7}` and `(const int[]){7}` do not, nor `(char[]){"ab"}` a
+  -- `char a[4]` (its type is `char[3]`); they are then elaborated as
+  -- themselves (the pointer they convert to). The list is elaborated for
+  -- the object's type, its qualifiers. A literal of unknown bound for an
+  -- array of `k` elements is returned with `k`: the list must initialise
+  -- exactly that many (`ITree.arrayLength`), which `compoundListInit?`
+  -- checks once it is elaborated, rather than counting them first, which
+  -- would elaborate nested literals twice at each level. A literal of
+  -- variable size (an array of variable length, or an array of them),
+  -- which C does not allow (6.5.2.5p1), is elaborated as itself, which
+  -- refuses it; one that is only variably modified, `(int (*)[n]){ p }`,
+  -- is allowed.
+  let rec varSize : CType → Bool
+    | .array e n => n matches .variable _ || varSize e.ty
+    | _ => false
+  if varSize ct.ty then return none
+  let (same, need) := match ct.ty, t.ty with
+    | .array a .incomplete, .array b n =>
+      (compatibleType s0 (unqualDeep a).ty (unqualDeep b).ty,
+       match n with | .fixed k => some k | _ => none)
+    | x@(.array ..), y@(.array ..) =>
+      (compatibleType s0 (unqualDeep (.ofType x)).ty (unqualDeep (.ofType y)).ty, none)
+    | x, y => (compatibleType s0 x y, none)
+  -- An array with automatic storage is not initialised from a compound
+  -- literal: GCC 14 refuses it, whatever the literal (black-box tests,
+  -- #444); a static or `constexpr` one is.
+  if same && !s0.inStaticInit && !s0.inConstexprInit && t.ty matches .array .. then
+    fail l.pos "init.array" "array initialized from non-constant array expression"
   -- Not a literal with a volatile part (through `_Atomic` too) in an
   -- initialiser run at run time: its accesses are observable (C11
   -- 5.1.2.3p6), so it is elaborated as itself (#342). A static or
@@ -3492,7 +3521,30 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) :
     else set (s0.withErrorsOf s1)
   -- (The literal's type as written: what it declares is kept, and when it
   -- declares nothing, the tables it names are as before.)
-  return if same then some (ct, l, b, .list l items) else none
+  return if same then some (ct, l, b, .list l items, need) else none
+
+/-- The initialiser `e` of an object of type `t` that is a compound
+literal standing for its list (`compoundAsList?`), elaborated as that
+list; `none`, with nothing elaborated, when it is not one, or when the
+list of a literal of unknown bound does not initialise exactly the
+elements of the object's array (too few, or too many), or has errors
+(then the literal is elaborated as itself, as GCC 14 does, #444). -/
+partial def compoundListInit? (t : QualType) (e : Syntax.Expr) :
+    ElabM (Option (ITree × TypedSource.Init)) := do
+  let s ← get
+  let some (ct, l, b, i, need) ← compoundAsList? t e | return none
+  let some k := need | do
+    let (tree, w) ← elabInitializer t i
+    return some (tree, compoundWritten ct l b w)
+  let errs := (← get).errors
+  let r ← tryCatch (some <$> elabInitializer t i) fun _ => pure none
+  match r with
+  | some (tree, w) =>
+    if tree.arrayLength == k && (← get).errors == errs then
+      return some (tree, compoundWritten ct l b w)
+  | none => pure ()
+  set (s.withDigestsOf (← get))
+  return none
 
 /-- Elaborate the initialiser of an object of type `t` (C11 6.7.9):
 resolved (`ITree`), and as written (`TypedSource.Init`), its items not yet
@@ -3507,9 +3559,7 @@ partial def elabInitializer (t : QualType) (init : Initializer) (pre : Option AE
     let k ← exprInitKey c
     return (.expr c v k, .expr c k)
   if let .expr e := init then
-    if let some (ct, l, b, i) ← compoundAsList? t e then
-      let (tree, w) ← elabInitializer t i
-      return (tree, compoundWritten ct l b w)
+    if let some r ← compoundListInit? t e then return r
   if let .array _ .incomplete := t.ty then flexibleInitError (initPos init)
   match init with
   | .expr e =>
@@ -3656,8 +3706,18 @@ partial def initListItems (t : QualType) (l : Syntax.Loc) (items : Array InitIte
     -- every element (GCC manual, "Designated Inits"): its expressions with
     -- side effects, or that read an object (which the range's earlier
     -- stores may write, as each step is evaluated at its place), are
-    -- evaluated into temporaries, which the elements read.
-    if placed.any (fun (lo, hi) => lo < hi) && v.anyNotConstant && (← getFn).isSome then
+    -- evaluated into temporaries, which the elements read. Not in a static
+    -- initialiser, at block scope too: its value is a constant, computed
+    -- at translation time, and evaluating it again for each element is the
+    -- same; an arm of a constant conditional that is not taken is never
+    -- evaluated (`static int a[3] = { [0 ... 2] = 1 ? 7 : f() };` is
+    -- accepted by GCC 14, #439). (In a `constexpr` initialiser the
+    -- temporary is still made, which refuses such a value: GCC 14 refuses
+    -- `constexpr int a[3] = { [0 ... 2] = 1 ? 7 : f() };`, not an integer
+    -- constant expression, which `constexprProblem` does not see, though
+    -- it accepts `constexpr double` so.)
+    if placed.any (fun (lo, hi) => lo < hi) && v.anyNotConstant && (← getFn).isSome &&
+        !(← get).inStaticInit then
       let (shared, temps) ← (shareRangeValue v).run {}
       match tree.setAt (← get) t placed shared with
       | .ok (tree', _, _) => tree := tree'
@@ -3958,9 +4018,8 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
       if let some units ← stringInitFor? st e then
         let k ← nextInitKey
         return ← set tree path.toList (.string units k, .string units k)
-      if let some (ct, l, b, i) ← compoundAsList? st e then
-        let (v, w) ← elabInitializer st i
-        return ← set tree path.toList (v, compoundWritten ct l b w)
+      if let some (v, w) ← compoundListInit? st e then
+        return ← set tree path.toList (v, w)
       let s ← get
       match aggKind s st with
       | none =>
