@@ -152,6 +152,9 @@ options:
   -o FILE                 write the output to FILE (- for standard output)
   --diagnostics=text|json diagnostic format (default text)
   -fpermissive            downgrade seven common errors to warnings
+  -fcommon, -fno-common   external tentative definitions are common symbols, as
+                          GCC's -fcommon makes them (default -fno-common;
+                          docs/INTERFACE.md, Tentative definitions)
   --no-check              do not run the checker on the output
   --erase-enums           with --emit=json, --emit=data or --run: replace each
                           complete enumerated type by its compatible integer
@@ -265,6 +268,8 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
     else if a == "--diagnostics=text" then parseArgs rest { cfg with diagFormat := .text }
     else if a == "--diagnostics=json" then parseArgs rest { cfg with diagFormat := .json }
     else if a == "-fpermissive" then parseArgs rest (withOpts fun o => { o with permissive := true })
+    else if a == "-fcommon" then parseArgs rest (withOpts fun o => { o with fcommon := true })
+    else if a == "-fno-common" then parseArgs rest (withOpts fun o => { o with fcommon := false })
     else if a == "--no-check" then parseArgs rest { cfg with noCheck := true }
     else if a == "--erase-enums" then parseArgs rest { cfg with eraseEnums := true }
     else if a == "--time-phases" then parseArgs rest { cfg with timePhases := true }

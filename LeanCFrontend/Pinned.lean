@@ -55,7 +55,7 @@ def env (m : Manifest) : Env :=
   { target := m.target, dialect := m.dialect, profile := m.profile, macros := m.macros,
     searchDirs := (m.roots.filter (·.search)).map fun r => ({ path := r.name, sys := r.system } : SearchDir),
     frontendIncludeDir := frontendRoot, date := m.date, time := m.time,
-    elementwiseBuiltins := m.elementwiseBuiltins, minimalMath := m.minimalMath }
+    elementwiseBuiltins := m.elementwiseBuiltins, minimalMath := m.minimalMath, fcommon := m.fcommon }
 
 /-- The predefined-macro set the manifest elaborates under (#279,
 `Env.predefines`): one `#define` line per macro that the built-in

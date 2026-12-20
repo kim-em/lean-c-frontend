@@ -64,7 +64,8 @@ Options: `-I/-D/-U/-include`, `-E`, `-o`, `-std=c11|c17|c23|gnu11|gnu17|gnu23`,
 `--target=x86_64-linux|aarch64-linux|x86_64-linux-ldbl64`, `-mlong-double-64` (GCC's option:
 `long double` is binary64, the target `x86_64-linux-ldbl64`), `--cpp=internal|external` (default internal), `--cc=CC`,
 `--max-preprocessed-size=BYTES`,
-`--emit=json|c|summary`, `--diagnostics=text|json`, `-fpermissive`,
+`--emit=json|c|summary`, `--diagnostics=text|json`, `-fpermissive`, `-fcommon` (GCC's: external
+tentative definitions are common symbols; `docs/INTERFACE.md`, *Tentative definitions*),
 `--no-check`, `-w`, `--reject=CLASS,...` (an elaboration profile:
 `docs/INTERFACE.md`, *Elaboration profiles*) and `--elementwise-builtins`
 (Clang's `__builtin_elementwise_{minimum,maximum,minimumnum,maximumnum}`

@@ -78,6 +78,13 @@ structure Options where
   which defines only `isnan` and `signbit`, on functions that test the
   bits (`Env.minimalMath`). -/
   minimalMath : Bool := false
+  /-- `-fcommon` (GCC's; `-fno-common`, the default since GCC 10, turns it
+  off again): every external tentative definition that is not thread-local,
+  weak or in a named section, and whose last tentative definition does not
+  have the attribute `nocommon`, is a common symbol (`GlobalVar.common`), as
+  if that definition had the attribute `common` (docs/INTERFACE.md,
+  *Tentative definitions*). -/
+  fcommon : Bool := false
 
 instance : Inhabited Options := ⟨{}⟩
 

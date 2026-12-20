@@ -1599,6 +1599,7 @@ def wGlobal (g : GlobalVar) : EncM Unit := do
   if !g.declLocs.isEmpty then key "declLocs"; wArr g.declLocs wDeclLoc
   if let some n := g.explicitAlign then key "explicitAlign"; wNat n
   if g.common then key "common"; wBool true
+  if g.nocommon then key "nocommon"; wBool true
   if let some a := g.ownAttrs then key "ownAttrs"; wAttrs a
   if let some n := g.labelOwner then key "labelOwner"; wStr n
   close
@@ -2682,7 +2683,7 @@ def checkExplicitAlign (e : Option Nat) (align : Nat) : DecM Unit := do
 def decGlobal (j : Json) : DecM GlobalVar := do
   let fs ← fieldsOpt j "an object" #["name", "symbol", "type", "linkage", "status", "threadLocal",
     "tlsModel", "align", "attrs", "init", "readOnly", "loc"] #["outputLoc", "declLocs", "explicitAlign", "common",
-    "ownAttrs", "labelOwner"]
+    "nocommon", "ownAttrs", "labelOwner"]
   let g : GlobalVar :=
     { name := ← fld fs "name" decStr, symbol := ← fld fs "symbol" decStr,
       type := ← fld fs "type" decTypeRef, linkage := ← fld fs "linkage" (decEnum "linkage"),
@@ -2698,6 +2699,9 @@ def decGlobal (j : Json) : DecM GlobalVar := do
       common := ← fldD fs "common" false fun v => do
         unless ← decBool v do fail "'common' is present only when true"
         pure true,
+      nocommon := ← fldD fs "nocommon" false fun v => do
+        unless ← decBool v do fail "'nocommon' is present only when true"
+        pure true,
       ownAttrs := ← fldD fs "ownAttrs" none (some <$> decAttrs ·),
       labelOwner := ← fldD fs "labelOwner" none (some <$> decStr ·) }
   checkExplicitAlign g.explicitAlign g.align
@@ -2709,6 +2713,8 @@ def decGlobal (j : Json) : DecM GlobalVar := do
         within ".declLocs" (fail s!"a declaration specifies the alignment {n}, above the object's explicitAlign {g.explicitAlign}")
   if g.common && !(g.status == .tentative && g.linkage == .external && !g.threadLocal) then
     fail "a common object is an external tentative definition that is not thread-local"
+  if g.nocommon && !(g.status == .tentative && g.linkage == .external && !g.threadLocal && !g.common) then
+    fail "a nocommon object is an external tentative definition that is not thread-local or common"
   return g
 
 def decLocal (j : Json) : DecM LocalVar := do

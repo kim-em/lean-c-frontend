@@ -612,7 +612,7 @@ theorem GlobalWT.reprog {t : Target} {p q : Program} {g : GlobalVar} (h : Global
   have hwk := hS.weakUndefinedSymbols
   refine ⟨by with_unfolding_all exact h.type, h.initIsDef, by with_unfolding_all exact h.complete,
     fun gi hgi => ⟨hga _ _ (h.init gi hgi).1, fun e he => ?_⟩, fun gi hgi it hit => ?_,
-    fun gi hgi e he => ?_, h.tlsModel, h.common, h.notVM⟩
+    fun gi hgi e he => ?_, h.tlsModel, h.common, h.nocommon, h.notVM⟩
   · exact ExprWT.reprog (Γ := Env.global t p) ((h.init gi hgi).2 e he) hS
   · have := h.noThreadLocalAddr gi hgi it hit
     unfold addrNotThreadLocal at this ⊢

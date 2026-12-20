@@ -345,6 +345,7 @@ variable {es : Array EnumInfo}
 @[simp] theorem GlobalVar.eraseEnums_tlsModel (g : GlobalVar) : (g.eraseEnums es).tlsModel = g.tlsModel := rfl
 @[simp] theorem GlobalVar.eraseEnums_attrs (g : GlobalVar) : (g.eraseEnums es).attrs = g.attrs := rfl
 @[simp] theorem GlobalVar.eraseEnums_common (g : GlobalVar) : (g.eraseEnums es).common = g.common := rfl
+@[simp] theorem GlobalVar.eraseEnums_nocommon (g : GlobalVar) : (g.eraseEnums es).nocommon = g.nocommon := rfl
 @[simp] theorem GlobalVar.eraseEnums_labelOwner (g : GlobalVar) :
     (g.eraseEnums es).labelOwner = g.labelOwner := rfl
 @[simp] theorem GlobalVar.eraseEnums_init (g : GlobalVar) :
@@ -428,4 +429,5 @@ theorem GlobalWT.eraseEnums {g : GlobalVar} (h : GlobalWT t p g) (H : EnumsErasa
     exact h.scalarAddrs gi hgi e₀ he₀
   tlsModel := by simpa using h.tlsModel
   common := by simpa using h.common
+  nocommon := by simpa using h.nocommon
   notVM := by simpa using h.notVM

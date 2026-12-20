@@ -1025,8 +1025,9 @@ Each `GlobalVar` records:
   GCC makes a TLS common symbol) it is `unsupported.attribute`. `readOnly`
   is still the type's (`const int x __attribute__((common));`), but a
   common symbol is never in a read-only section. `nocommon` is the default
-  and has no other effect: `common` after `nocommon` on the same object, in
-  one attribute list or an earlier declaration, is ignored with a warning,
+  without `-fcommon` (below), and has no other effect than `nocommon`
+  (below): `common` after `nocommon` on the same object, in one attribute
+  list or an earlier declaration, is ignored with a warning,
   and so is `nocommon` after `common` (`attr.ignored`, as GCC); both are
   ignored with a warning on a function or a typedef. Within one
   declaration, "after" is GCC's order: the declarator's attributes and
@@ -1035,9 +1036,23 @@ Each `GlobalVar` records:
   symbol). A GNU alias of a common symbol is an error (`decl.alias-common`;
   GCC's assembler rejects it), and a common symbol that shares its symbol
   with another definition, tentative or not, through assembler names is
-  `unsupported.common-symbol` (GCC's result depends on their order). Every
-  other tentative definition is an ordinary zero-initialised definition,
-  never a common symbol;
+  `unsupported.common-symbol` (GCC's result depends on their order). With
+  the option `-fcommon` (`Options.fcommon`, docs/INTERFACE.md, *Tentative
+  definitions*), a last tentative definition without the attribute (or
+  whose `common` or `nocommon` is ignored) counts as having `common`, so
+  every such object but a thread-local one (an ordinary definition then,
+  as in GCC) is a common symbol. Every other tentative definition is an
+  ordinary zero-initialised definition, never a common symbol;
+- `nocommon`, optional (absent means false): whether the object is a
+  tentative definition that would be a common symbol under `-fcommon` but
+  for the attribute `nocommon` on its last tentative definition (not
+  ignored): the status is `tentative`, the linkage `external`, the object
+  is neither thread-local, weak nor in a named section, and it is not
+  `common`. It is recorded with or without `-fcommon`
+  (`int x __attribute__((nocommon));`, but not `int x
+  __attribute__((nocommon)); int x;`), and changes nothing in this
+  translation unit; `--emit=c` writes the attribute, so that its output
+  means the same with `-fcommon`;
 - whether it is thread-local (`_Thread_local`, `thread_local`, `__thread`;
   only at file scope, or at block scope with `static` or `extern`, C11
   6.7.1p3), and its TLS model when `tls_model` gave one (`none` means the
@@ -5077,7 +5092,9 @@ too.
   `tls_model` are printed on every declaration, `alias` on the defining
   one, and `common` on the tentative definition of a common symbol
   (`GlobalVar.common`), which is the last declaration of it the output
-  has, so GCC makes it a common symbol again; `noreturn`, `noinline` and
+  has, so GCC makes it a common symbol again, and `nocommon` there on a
+  `nocommon` object (`GlobalVar.nocommon`), so that it stays an ordinary
+  definition under GCC's `-fcommon`; `noreturn`, `noinline` and
   `always_inline` on functions. With
   file-scope `asm`, the first declaration of an object or function defined
   with a `section` is printed without it (above).
@@ -5592,11 +5609,12 @@ A `GlobalVar` and a `FunctionDecl` are objects with their fields as named
 in Lean, in order, ending with `loc`, and then the optional members
 `"outputLoc":P` and `"declLocs":[D...]` (*Objects*, *Functions*), and for
 a `GlobalVar` `"explicitAlign":N` (a power of 2, at most `align`) and
-`"common":true`, and for both `"ownAttrs":A` (the symbol attributes, as
+`"common":true` and `"nocommon":true`, and for both `"ownAttrs":A` (the symbol attributes, as
 `attrs`; *Objects*), and for a `FunctionDecl` `"typeQuals":Q` (its
 qualifiers, as a type's `quals`; *Qualified function types*): absent means
-none (or false), and the encoder omits them then. The decoder rejects `"common":false`, and `common` on an object that
-is not an external tentative definition or is thread-local. A `DeclLoc` D is
+none (or false), and the encoder omits them then. The decoder rejects `"common":false` and `"nocommon":false`, `common` on an object that
+is not an external tentative definition or is thread-local, and `nocommon` on one of those
+or on a common object. A `DeclLoc` D is
 `{"loc":P,"scope":"file"|"block","status":"definition"|"tentative"|"declaration","storage":"extern"|"static"|"none"}`,
 with `"implicit":true` after them for an implicit declaration (absent
 means false), and then the optional `"alignas":N` and `"gnuAligned":N`
@@ -5788,7 +5806,7 @@ that the indices increase and are indices of `clobbers`).
   `"localDynamic"`, `"initialExec"` or `"localExec"`), `align`, `attrs`,
   `init` (null or a `GlobalInit`), `readOnly`, `loc`, then the optional
   members above (`outputLoc`, `declLocs`, `explicitAlign`, `common`,
-  `labelOwner`).
+  `nocommon`, `labelOwner`).
 - `SymbolAttrs` (`attrs`): `sectionName`, `aliasOf` (strings or null),
   `weak`, `visibility` (null, `"default"`, `"hidden"`, `"protectedVis"` or
   `"internalVis"`), `used`.

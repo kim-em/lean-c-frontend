@@ -2910,8 +2910,11 @@ partial def globalLines (g : GlobalVar) (ty? : Option QualType := none) : M (Str
     return (fwd, some (storage ++ core ++ alias ++ init ++ ";"))
   | .tentative =>
     -- A common symbol has the attribute on its tentative definition, the
-    -- last declaration of it the output has (GCC decides by that one).
-    let alias := if g.common then attrList (attrs ++ aliasAttr g.attrs ++ ["common"]) else alias
+    -- last declaration of it the output has (GCC decides by that one), and
+    -- so has `nocommon` (`GlobalVar.nocommon`), so that the output means
+    -- the same with and without `-fcommon`.
+    let alias := if g.common then attrList (attrs ++ aliasAttr g.attrs ++ ["common"])
+      else if g.nocommon then attrList (attrs ++ aliasAttr g.attrs ++ ["nocommon"]) else alias
     return (fwd, some (storage ++ core ++ alias ++ ";"))
   | .declaration =>
     if g.attrs.aliasOf.isSome then return (fwd, some (ext ++ "extern " ++ core ++ alias ++ ";"))

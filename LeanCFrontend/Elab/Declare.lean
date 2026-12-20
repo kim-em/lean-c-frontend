@@ -906,37 +906,47 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
     setLinkedType name (.function idx) (.ofType (.function ft))
     return idx
 
-/-- Whether a declaration of the object `idx` gives it the `common`
-attribute: GCC ignores `common` (`nocommon`) after a declaration of the
-object that has `nocommon` (`common`), with a warning. -/
-def declCommon (idx : Nat) (a : AttrInfo) (pos : SrcPos) : ElabM Bool := do
+/-- The `common` (`some true`) or `nocommon` (`some false`) attribute that
+a declaration of the object `idx` gives it, if any: GCC ignores `common`
+(`nocommon`) after a declaration of the object that has `nocommon`
+(`common`), with a warning, and the declaration then has neither. -/
+def declCommon (idx : Nat) (a : AttrInfo) (pos : SrcPos) : ElabM (Option Bool) := do
   let st ← get
   match a.common with
   | some true =>
     if st.nocommonSeen.contains idx then
       warn pos "attr.ignored" "ignoring attribute 'common' because it conflicts with attribute 'nocommon'"
-      return false
+      return none
     modify fun st => { st with commonSeen := st.commonSeen.insert idx }
-    return true
+    return some true
   | some false =>
     if st.commonSeen.contains idx then
       warn pos "attr.ignored" "ignoring attribute 'nocommon' because it conflicts with attribute 'common'"
-    else modify fun st => { st with nocommonSeen := st.nocommonSeen.insert idx }
-    return false
-  | none => return false
+      return none
+    modify fun st => { st with nocommonSeen := st.nocommonSeen.insert idx }
+    return some false
+  | none => return none
 
-/-- `GlobalVar.common` after a declaration (GCC 11, 13 and 15, as a black
-box): the last tentative definition decides (`thisCommon` for this one,
-`prior` from the earlier ones); the object is a common symbol when it is
-an external tentative definition without `weak` or `section`. GCC accepts a
-thread-local common symbol, which the frontend does not support. -/
-def commonAfter (name : String) (pos : SrcPos) (status thisStatus : DefStatus) (thisCommon prior : Bool)
-    (linkage : Linkage) (threadLocal : Bool) (attrs : SymbolAttrs) : ElabM Bool := do
-  let c := if thisStatus == .tentative then thisCommon else prior
-  let c := c && status == .tentative && linkage == .external && !attrs.weak && attrs.sectionName.isNone
-  if c && threadLocal then
+/-- `GlobalVar.common` and `GlobalVar.nocommon` after a declaration (GCC 11,
+13 and 15, and GCC 14 with `-fcommon`, as a black box): the last tentative
+definition decides (`this` for this one, from `declCommon`; `prior` from
+the earlier ones), by its attribute, and without one by `-fcommon`
+(`Options.fcommon`); the object is a common symbol (or `nocommon`) only
+when it is an external tentative definition, not thread-local, without
+`weak` or `section`. GCC accepts the attribute `common` on a thread-local
+object (a TLS common symbol), which the frontend does not support; with
+`-fcommon` and no attribute, a thread-local object is an ordinary
+definition, as in GCC. -/
+def commonAfter (name : String) (pos : SrcPos) (status thisStatus : DefStatus) (this : Option Bool)
+    (prior : Bool × Bool) (linkage : Linkage) (threadLocal : Bool) (attrs : SymbolAttrs) :
+    ElabM (Bool × Bool) := do
+  let fcommon := (← get).opts.fcommon
+  let eligible := status == .tentative && linkage == .external && !attrs.weak && attrs.sectionName.isNone
+  let (c, nc) := if thisStatus == .tentative then (this.getD fcommon, this == some false) else prior
+  if eligible && threadLocal && thisStatus == .tentative && this == some true then
     fail pos "unsupported.attribute" s!"attribute 'common' on the thread-local object '{name}' is not supported"
-  return c
+  let ok := eligible && !threadLocal
+  return (c && ok, nc && ok)
 
 /-- Declare or redeclare an object with linkage: at file scope, or `extern`
 at block scope. Returns its index in the globals. -/
@@ -1067,8 +1077,8 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (
       else if status != .declaration || (symbolAttrs a).sectionName.isSome then some pos
       else none
     let attrs ← mergeSymbolAttrs pos name g.attrs (symbolAttrs a)
-    let common ← commonAfter name pos status' status (← declCommon idx a pos) g.common g.linkage
-      g.threadLocal attrs
+    let (common, nocommon) ← commonAfter name pos status' status (← declCommon idx a pos)
+      (g.common, g.nocommon) g.linkage g.threadLocal attrs
     let st ← get
     let g' : GlobalVar :=
      { g with
@@ -1080,7 +1090,8 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (
       status := status', align := max g.align align,
       explicitAlign := maxAlign g.explicitAlign (explicitAlignOf s a),
       tlsModel := a.tlsModel <|> g.tlsModel,
-      attrs, loc, outputLoc := place.filter (· != loc), declLocs := g.declLocs.push dl, common }
+      attrs, loc, outputLoc := place.filter (· != loc), declLocs := g.declLocs.push dl, common,
+      nocommon }
     -- Its type here: the composite with the visible declaration's, if it
     -- has linkage, and else its own (C11 6.2.7p4).
     let here : QualType ← if hidden then pure t else do
@@ -1114,12 +1125,12 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (
     let outputLoc := if (s.threadLocal || (symbolAttrs a).sectionName.isSome) && !file then fnLoc
       else none
     let idx := st.globals.size
-    let common ← commonAfter name pos status status (← declCommon idx a pos) false linkage
-      s.threadLocal (symbolAttrs a)
+    let (common, nocommon) ← commonAfter name pos status status (← declCommon idx a pos)
+      (false, false) linkage s.threadLocal (symbolAttrs a)
     let g : GlobalVar :=
       { name, symbol := asmLabel.getD name, type := t, linkage, status, threadLocal := s.threadLocal,
         tlsModel := a.tlsModel, align, explicitAlign := explicitAlignOf s a, attrs := symbolAttrs a,
-        loc := pos, outputLoc, declLocs := #[dl], common }
+        loc := pos, outputLoc, declLocs := #[dl], common, nocommon }
     modify fun st =>
       let st := st.noteSymbol g.symbol
       { st with

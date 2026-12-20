@@ -1488,13 +1488,14 @@ def GlobalVar.same (a b : GlobalVar) : Bool :=
     decide (a.outputLoc = b.outputLoc) &&
     decide (a.declLocs = b.declLocs) &&
     decide (a.common = b.common) &&
+    decide (a.nocommon = b.nocommon) &&
     decide (a.labelOwner = b.labelOwner) &&
     decide (a.ownAttrs = b.ownAttrs)
 
 theorem GlobalVar.same_sound (a b : GlobalVar) (h : GlobalVar.same a b = true) : a = b := by
   cases a; cases b
   simp only [GlobalVar.same, Bool.and_eq_true] at h
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h0, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, h13⟩, h14⟩, h15⟩, h16⟩, h17⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h0, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, h13⟩, h14⟩, h15⟩, h16⟩, h17⟩, h18⟩ := h
   have e0 := of_decide_eq_true h0
   have e1 := of_decide_eq_true h1
   have e2 := (qtSame_iff _ _).1 h2
@@ -1513,7 +1514,8 @@ theorem GlobalVar.same_sound (a b : GlobalVar) (h : GlobalVar.same a b = true) :
   have e15 := of_decide_eq_true h15
   have e16 := of_decide_eq_true h16
   have e17 := of_decide_eq_true h17
-  subst e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 e12 e13 e14 e15 e16 e17
+  have e18 := of_decide_eq_true h18
+  subst e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 e12 e13 e14 e15 e16 e17 e18
   rfl
 
 /-- Structural equality of `Member`. -/

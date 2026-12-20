@@ -864,6 +864,29 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **`-fcommon`, and `GlobalVar.nocommon` (#419; new, in place in AST
+  version 1, from the commit that makes it; docs/INTERFACE.md, *Tentative
+  definitions*; docs/AST.md, *Objects*).** The option `-fcommon` (CLI
+  `-fcommon`, undone by a later `-fno-common`; `Options.fcommon`,
+  `Env.fcommon`, written in the environment's JSON as `"fcommon":true`
+  only when on; a manifest's optional `"fcommon":true`, part of its digest
+  and so of the record) makes every external tentative definition a common
+  symbol (`GlobalVar.common`), as gcc14-gcc's `-fcommon` does: not an
+  initialised one (`= 0` included), nor a `static`, `weak`, `section(...)`
+  or thread-local one, nor one whose last tentative definition has
+  `nocommon`. It is off by default, and nothing changes without it. The
+  AST has a new optional field, `GlobalVar.nocommon : Bool` (JSON
+  `"nocommon":true`, absent when false; the decoder rejects
+  `"nocommon":false` and `nocommon` on an object that is not an external
+  tentative definition, or is thread-local or `common`), true when an
+  external tentative definition, neither thread-local, weak nor in a named
+  section, has `nocommon` on its last tentative definition, with or
+  without `-fcommon`. `WellTyped` and the checker require that of it
+  (`GlobalWT.nocommon`); `--emit=c` prints `nocommon` there, and
+  `--emit=summary` says `nocommon`. A consumer that ignores the field is
+  unaffected: `common` alone still decides whether an object is a common
+  symbol.
+
 - **The `va_list` composite's members are aligned as their types (#420;
   in place in AST version 1, from the commit that makes it; docs/AST.md,
   *Builtins*).** Composite 0, the structure behind `__builtin_va_list`

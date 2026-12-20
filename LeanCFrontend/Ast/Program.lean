@@ -346,11 +346,17 @@ structure GlobalVar where
   /-- Whether the object is a common symbol (GCC's `common` attribute; GCC
   manual, *Common Variable Attributes*): an external tentative definition
   (`status = .tentative`), not thread-local, weak or in a named section,
-  whose last tentative definition has the attribute. The linker merges
-  the common symbols of one name with each other, keeping the largest
-  size and alignment, and with a definition of it, which prevails. A
-  tentative definition without the attribute is an ordinary definition. -/
+  whose last tentative definition has the attribute, or, with `-fcommon`
+  (`Options.fcommon`), does not have `nocommon`. The linker merges the
+  common symbols of one name with each other, keeping the largest size and
+  alignment, and with a definition of it, which prevails. Any other
+  tentative definition is an ordinary definition. -/
   common : Bool := false
+  /-- Whether the object is an external tentative definition, not
+  thread-local, weak or in a named section, whose last tentative
+  definition has the attribute `nocommon` (not ignored): an ordinary
+  definition with and without `-fcommon`. Never with `common`. -/
+  nocommon : Bool := false
   /-- For an object whose initialiser takes the address of a label
   (`ExprNode.labelAddr`, GNU `&&L`; `docs/AST.md`, *Labels as values*): the
   C name (`FunctionDecl.name`) of the function definition whose block

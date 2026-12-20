@@ -217,6 +217,16 @@ def jsonCases : List TestCase :=
         | .ok e => if e.program.builtins == withBuiltins.builtins then none else some "not recorded"
         | .error ds => some s!"{ds.toList.map (·.render)}" },
     jsonRoundTrip "the default environment" {},
+    jsonRoundTrip "an environment with -fcommon" { v with fcommon := true },
+    { name := "-fcommon is written only when on, and reads back (#419)", run := pure <|
+        let on := text { v with fcommon := true }
+        if ((text v).splitOn "fcommon").length == 1 && (on.splitOn "\"fcommon\":true").length == 2 &&
+            (Env.parse on).toOption.map (·.fcommon) == some true &&
+            (Env.parse (text v)).toOption.map (·.fcommon) == some false &&
+            (Env.ofOptions { fcommon := true }).fcommon && { v with fcommon := true }.toOptions.fcommon
+        then none else some on },
+    jsonRefused "a member fcommon that is not a Boolean"
+      ((text { v with fcommon := true }).replace "\"fcommon\":true" "\"fcommon\":1"),
     jsonRoundTrip "an AArch64 environment" (Env.aarch64LinuxGlibc #["/usr/include"]),
     { name := "the JSON form keeps every field", run := pure <|
         match Env.parse (text env) with

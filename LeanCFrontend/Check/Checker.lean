@@ -2691,6 +2691,9 @@ def checkGlobal (C : Ctx) (tls : List String) (tlsSet weak : KSet) (tys : TypeMe
   req (!g.common || (decide (g.status = .tentative) && decide (g.linkage = .external) &&
       !g.threadLocal && !g.attrs.weak && g.attrs.sectionName.isNone)) g.loc
     s!"object '{g.name}': a common symbol that is not an external tentative definition, or is thread-local, weak or in a named section"
+  req (!g.nocommon || (!g.common && decide (g.status = .tentative) && decide (g.linkage = .external) &&
+      !g.threadLocal && !g.attrs.weak && g.attrs.sectionName.isNone)) g.loc
+    s!"object '{g.name}': nocommon on a common symbol, or on an object that is not an external tentative definition, or is thread-local, weak or in a named section"
   req (!isVMTyQ vms g.type || (decide (g.linkage = .none) && !isVLATy g.type.ty &&
       (typeBounds g.type.ty).isEmpty)) g.loc
     s!"object '{g.name}': a variably modified type with static storage or linkage (6.7.6.2p2)"

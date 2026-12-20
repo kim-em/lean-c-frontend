@@ -16,7 +16,9 @@ for std in gnu17 gnu23; do
   python3 "$DIR/crosscheck.py" "$BIN" "$std" "$DIR"/*.c || fail=1
   # The JSON encoding of every program decodes to the same program.
   for f in "$DIR"/*.c; do
-    if ! out=$("$BIN" -std="$std" -w --emit=json-roundtrip "$f" 2>&1); then
+    # (-fcommon where the first line names it, as crosscheck.py.)
+    fc=(); head -1 "$f" | grep -q -- -fcommon && fc=(-fcommon)
+    if ! out=$("$BIN" -std="$std" -w "${fc[@]}" --emit=json-roundtrip "$f" 2>&1); then
       echo "FAIL $(basename "$f") [-std=$std]: JSON round trip:"; echo "$out" | head -5; fail=1
     fi
   done
