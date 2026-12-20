@@ -393,6 +393,9 @@ def Expr.toAst (C : LowerCtx) : Expr → Ast.Expr
   | .mk (.atomicOp a) ty _ loc _ => a.toAst C ty loc
   | .mk (.vlaSizeofExpr x sz ev) ty _ loc _ => lowerVlaSizeof (x.toAst C) (sz.toAst C) ev ty loc
   | .mk (.vmTypeName pre x) _ _ loc _ => lowerBounds (pre.attach.foldl (fun acc ⟨s, _⟩ => acc ++ s.toAsts C) #[]) (x.toAst C) loc
+  -- (A statement expression that is an lvalue is the lvalue that is its
+  -- value: its body has only null statements, `ExprNode.stmtExpr`.)
+  | .mk (.stmtExpr _ _ (some v)) _ .lvalue _ _ => (v.toAst C)
   | .mk n ty cat loc _ => .mk (n.toAst C ty) ty cat loc
 termination_by x => sizeOf x
 
