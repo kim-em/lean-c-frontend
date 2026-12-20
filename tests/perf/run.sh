@@ -45,3 +45,20 @@ out.append('A%d x;' % (n - 1))
 open(sys.argv[1], 'w').write('\n'.join(out) + '\n')" "$work/empty-chain.c"
 echo -n "zero-size array chain: "
 python3 -I "$ROOT/tests/perf/budget.py" 3 256 "$BIN" "$work/empty-chain.c"
+# Statement expressions nested 200 deep, each the folded lvalue (`({ 0 ?
+# ({ ...; INNER; }) : x; })`) of the one around it, with 500 statements
+# each: whether each is an lvalue looks for compound literals in its final
+# expression outside the statement expressions in it
+# (`Elab.noOwnCompoundLit`), which must not walk their bodies. Walking
+# them, every level walked the levels below it: 3.65 s (elaboration 3.3 s
+# at 128 deep), against 0.8 s, on an AMD EPYC 9R14 host (Codex review of
+# the restore of #392 and #412).
+python3 -I -c "
+import sys
+body = ' '.join('y = y + %d;' % i for i in range(500))
+e = 'x'
+for i in range(200):
+    e = '({ 0 ? ({ %s %s; }) : x; })' % (body, e)
+open(sys.argv[1], 'w').write('int main(void) { int x = 0, y = 0;\n  %s = 1;\n  return x - 1;\n}\n' % e)" "$work/stmt-expr-lvalues.c"
+echo -n "nested lvalue statement expressions: "
+python3 -I "$ROOT/tests/perf/budget.py" 2 512 "$BIN" "$work/stmt-expr-lvalues.c"

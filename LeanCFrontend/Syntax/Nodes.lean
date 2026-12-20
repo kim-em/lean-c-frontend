@@ -41,6 +41,14 @@ namespace Nodes
 
 abbrev Acc := Array (Loc × NodeRef)
 
+section
+-- `prune`: whether the walk skips the nodes of each statement
+-- expression's body (the statement expression's own node is visited): a
+-- walk of the nodes of an expression that are not in a statement
+-- expression in it, linear in the size of the expression
+-- (`Elab.noOwnCompoundLit`).
+variable (prune : Bool)
+
 mutual
 
 partial def cExpr (acc : Acc) (e : Expr) : Acc :=
@@ -52,7 +60,7 @@ partial def cExpr (acc : Acc) (e : Expr) : Acc :=
   | .alignofExpr _ e | .extension _ e | .realImag _ _ e | .member _ e _ | .arrow _ e _ =>
     cExpr acc e
   | .generic _ c as => as.foldl cGenericAssoc (cExpr acc c)
-  | .stmtExpr _ b => cStmt acc b
+  | .stmtExpr _ b => if prune then acc else cStmt acc b
   | .index _ a i => cExpr (cExpr acc a) i
   | .call _ f as => as.foldl cExpr (cExpr acc f)
   | .compoundLit _ t is _ => is.foldl cInitItem (cTypeName acc t)
@@ -259,16 +267,17 @@ partial def cStmt (acc : Acc) (s : Stmt) (item := false) : Acc :=
   | .goto .. | .continue _ | .break _ | .pragma .. => acc
 
 end
+end
 
 def cExternalDecl (acc : Acc) (d : ExternalDecl) : Acc :=
   let acc := acc.push (d.loc, .externalDecl d)
   match d with
-  | .decl d => cDeclaration acc d
+  | .decl d => cDeclaration false acc d
   | .func f =>
-    let acc := f.specs.foldl cDeclSpec acc
-    let acc := cDeclarator acc f.decl
-    let acc := f.krDecls.foldl cDeclaration acc
-    cStmt acc f.body
+    let acc := f.specs.foldl (cDeclSpec false) acc
+    let acc := cDeclarator false acc f.decl
+    let acc := f.krDecls.foldl (cDeclaration false) acc
+    cStmt false acc f.body
   | _ => acc
 
 end Nodes

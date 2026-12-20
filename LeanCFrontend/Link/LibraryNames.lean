@@ -19,13 +19,14 @@ uses (`Link.undefinedUses`).
 
 The list was extracted from the text of Annex B: each identifier that an
 opening parenthesis follows, other than keywords and macros spelled in
-capitals.
+capitals, and `_Exit` (C11 7.22.4.5), which that rule left out.
 -/
 
 namespace LeanCFrontend.Link
 
 /-- The names of the C standard library (see the module documentation). -/
 def libraryNames : Std.HashSet String := Std.HashSet.ofList [
+  "_Exit",
   "abort", "abort_handler_s", "abs", "acos", "acosd128", "acosd32", "acosd64", "acosf", "acosh",
   "acoshd128", "acoshd32", "acoshd64", "acoshf", "acoshl", "acosl", "acospi", "acospid128",
   "acospid32", "acospid64", "acospif", "acospil", "aligned_alloc", "asctime", "asctime_s", "asin",
