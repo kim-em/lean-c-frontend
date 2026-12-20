@@ -64,6 +64,7 @@
 # the declaration and attribute tests of #389, recorded with decl-attrs-389 at 485c4895
 # #335: all entries re-recorded with the extern-use-335 branch binary at 2eb861db (Lean sources as at 51d5304b; Program.usedExternals, document capability used-externals): each output differs from main 9f3077b2's only by ,"used-externals" in the capabilities and a "usedExternals" member, checked with those removed: 0 different; tests/interp/progs/generic_discarded.c and constant_p_addresses.c also define at their end the object (missing) and function (f) they use only where no reference remains, for the link check
 # every entry re-recorded with the #420 branch binary at bf1fe962: composite 0's members aligned as their types (each output differs from main's at b0aeb555 only by the align values of the va_list composite's members, 1 before; or not at all)
+# lean-cfront built at fa92ecb7 (#418): the 17 new conv.char-pointer-sign tests
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 5a94c322b19c73060d3c041b64a4f8ffb2bdd1d1fc89c1def3e953027fe2151c
@@ -431,6 +432,17 @@ tests/elab/fail/call-too-few-args.c e6a36fc75f0db3a169198fa4c8eed5dbe2ea8fff5031
 tests/elab/fail/case-range-iso.c 646279f5cafb3c101f70d680fc96060e0d80a70d80e5fe41ce76c7ca992d4937
 tests/elab/fail/char-escape-out-of-range-u.c d3570d7d98b9324837f4af116805d7b96450ac75267451fa7613d0a243083b6a
 tests/elab/fail/char-escape-out-of-range.c b479352c54538319f81ef121675bd69ea62f7c493bbc9d8a1358cb3570350171
+tests/elab/fail/char-pointer-sign-array-pointer.c 109404ab10adddf57b8e49111e717062ea7edb15a356f39f986fa20b6376da4b
+tests/elab/fail/char-pointer-sign-atomic.c dacf69d8641652ef7cf994571ad0c566800fd6c1ebf5c6a01c5c9b12612cc055
+tests/elab/fail/char-pointer-sign-compare.c d9ff9e9b48b69d9e8f9ec13d80f90558d7c80e5496c21f662331e1b41a4f5343
+tests/elab/fail/char-pointer-sign-conditional.c e4b3f917e9a8e95ba16e5056104ab7d71b66dd4dc085e47ad05d1b89ab3fd912
+tests/elab/fail/char-pointer-sign-function-pointer.c 3f462a7f0aa4fea297cee28cb463500805ec24c0bf6b7d5eeb3770604272f1bf
+tests/elab/fail/char-pointer-sign-int-unsigned.c d95e69f2783857a40d7e6f319aeade22de6dce7817a0e72bd41c1a1fc0cb7e45
+tests/elab/fail/char-pointer-sign-pointer-pointer.c 07252f97e91b7e4ad300e001c2542cce98723b308458c63a582c85002d906984
+tests/elab/fail/char-pointer-sign-qualifiers.c ddea36374c488ed8b773db90c44ae16d0f3afa6f4c93113db763759685c37908
+tests/elab/fail/char-pointer-sign-static-aggregate.c 5dabe48c50bf40253c2604ff712c51f41f33a0755b1c07c1e52b31a4a640f109
+tests/elab/fail/char-pointer-sign-static-init.c 2c1ab1a75845a26a8c7f6ce1269157eac386121a27f4f3fc115345d2f7e9e7fc
+tests/elab/fail/char-pointer-sign-subtract.c b11214e02e02a9623d4a376059274fce8796d7c05557f63e2366727d1bf4bbf4
 tests/elab/fail/char16-escape-range.c 5d43e44889c4a5d9beed5d88027709083294ff4e9f861380f4d7caa03cd09834
 tests/elab/fail/clz-zero-case.c 4b8e9f5e23b328b5977f7c46b8c550cb531a0bddd4356c27c1d90d3450e91fb3
 tests/elab/fail/complex-atomic-incdec.c 81658e030b3d142cabe0a582a6c40df0affcee2ece840eb16138f8ac18d776b4
@@ -1008,6 +1020,10 @@ tests/elab/warn/case-empty-range-converted.c 08be5eea241ccd690823383292c5d498b87
 tests/elab/warn/case-empty-range.c f733df476e6e93611ce4bdd9bec51a3f54821db2c041ccc794cf784e0918033d
 tests/elab/warn/char-escape-out-of-range-permissive.c 486400413c115fefb230b04ede5638a3b2c9da56d8d98bf74d741348d0750af2
 tests/elab/warn/char-escape-out-of-range-u8-permissive.c 7525191759d0be1cac54d00694b11181ffd692a0bef869c1db0510a87936a03d
+tests/elab/warn/char-pointer-sign-assign.c 6239d6c2437ab7fdc04fcfda59752e201e9c5e93c99f602e39f51b70d055dd1e
+tests/elab/warn/char-pointer-sign-init.c 50f85ea6b9eb0a97182efc7941b0cf963e386f18c11113847f1e173b3de36a37
+tests/elab/warn/char-pointer-sign-return.c f0df6b288daf755ed6b35d12179c2113d2c486b10d874209b2f113939e70229f
+tests/elab/warn/char-pointer-sign-sprintf.c e216c9056d80fece33c8e5b5430c2f67aede6f2d8fa090817836abc2ae22fd11 host
 tests/elab/warn/char16-too-long.c 4d42877ec2c1f16002d567a77914d2f59038721ee2ded253b658c7af89dd9a12
 tests/elab/warn/compound-pointer-to-atomic-int-permissive.c 8360cb77aa11cf0b7d2cf0bf2fdaa93543ef52af246df97ffcd6944a9d5eb41b
 tests/elab/warn/compound-pointer-to-atomic-int128-permissive.c 1d19391ee92b80f1248ec1d0c20b50e68ea66e06c61cc62cc0f2d7d9e4559c5f
@@ -1380,6 +1396,7 @@ tests/interp/progs/builtins.c 419fc27cd21987db5f1d5470ff7c64146fea74d25d54ff7600
 tests/interp/progs/call_interleave.c 1bba149c6aa3973206ddc07fde972d6da26e1ce81dd62becfb9af30caf5442eb host
 tests/interp/progs/case_range_convert.c cb2c56bd2fa419df53b4af8dcb2d20cb704c77deece037ffb289400a123b2b33
 tests/interp/progs/char_copy_indeterminate.c 88a2cfef37a218b379229a14f76c4003726602458727c3a44b73fa9d9f520304 host
+tests/interp/progs/char_pointer_sign.c 5c0057dd9f48a4287325be5314e8fefad4f96e7f5969705ac15f6913e71b3797 host
 tests/interp/progs/compat_one_prototype.c a2e081ee3e52fa0795750dd2e850db7cefa8d8a6d802e8bfed4306193843e47b host
 tests/interp/progs/complex_basic.c 500446d47c34cfd9c75d0b74a80d5671e2ce0926c8cecba080829437070d45c1 host
 tests/interp/progs/complex_constant_p.c 44b0a48c6066d7acd416d4b40247ec2322745ecce174ae1bcf831e9f6fde9326 host
@@ -1769,6 +1786,7 @@ tests/interp/unsupported/vla_large.c 7f9bdfb24b53361f7ea62c55e3e0c240f4701e87250
 tests/json/align.c 540955569f215253932400d265fea1f696e387c85ebe8c8849a781582795e1c0
 tests/json/atomics.c 7ba1e60af5b53332f3e9fa709dc7349cf7bd295f90dfbc129791e1e9b554ee14 host
 tests/json/bits_enum.c d884bb9b0c1196a6dd78f14d5ed1bf86c52e1e94ce8d418b591c0cc4bdb0ff83
+tests/json/char_pointer_sign.c 355030339833ca5e46e0c8f607f52dd5d500fc0c9f4c6c9d4060a98b439aba6b host
 tests/json/init_order.c cbb57121260efda7bacd9f19db54817bd224ee6483972881c6ad50ff9dd258b2
 tests/json/permissive/int_ptr_add.c 4231111fa238450f6c61c177a4cf56395c01131dddc0435a818524d4fe92124b
 tests/json/regvars.c 40b197201e8750d6d6608b3ae25b6ea9af3fde19b355781df54ebdf7981b6fe4
