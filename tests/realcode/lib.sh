@@ -258,35 +258,19 @@ staged_skipped() {
   [ -n "${STAGED_HASHES:-}" ] && ! staged_wanted "$1"
 }
 
-# staged_hash LABEL DIR STD FILE FLAG...: the staged elaboration oracle's
-# line for a unit (STAGED_HASHES). A run of the frontend that does not end
-# as the frontend ends (0, or 1 with its diagnostics: not a failure to
-# launch it, a timeout, a crash, an uncaught exception or a panic, as
-# tests/staged/run.sh's `frontend_ok`) gives no line, says so, and fails.
+# staged_hash LABEL DIR STD FLAG... -- FILE...: the staged elaboration
+# oracle's lines for units (STAGED_HASHES), JOBS at a time, by
+# staged_hash.py, so that each unit starts only `timeout` and the frontend.
+# A run of the frontend that does not end as the frontend ends (0, or 1
+# with its diagnostics: not a failure to launch it, a timeout, a crash, an
+# uncaught exception or a panic, as tests/staged/run.sh's `frontend_ok`)
+# gives no line, says so, and fails.
 staged_hash() {
-  local label=$1 dir=$2 std=$3 f=$4; shift 4
-  local h o st
-  local w
-  # The temporary directory as a literal in a sed regular expression.
-  w=$(printf '%s' "$STAGED_WORK" | sed 's/[][\\.*^$#+?(){}|]/\\&/g')
-  # The directory of the frontend's own headers (as tests/staged/run.sh).
-  local hc
-  hc=$(printf '%s' "${XDG_CACHE_HOME:-${HOME:-}/.cache}" | sed 's/[][\\.*^$#+?(){}|]/\\&/g')
-  [ -d "$dir" ] || { echo "FAIL $label/$f: no directory $dir" >&2; return 1; }
-  o=$(mktemp) || return 1
-  (cd "$dir" && exec timeout 600 "$BIN" --cc="$GCC" -std="$std" "$@" --cpp=internal --emit=json --diagnostics=json "$f") \
-    > "$o" 2>&1
-  st=$?
-  if ! { case $st in 0|1) true ;; *) false ;; esac && ! grep -q -E '^(uncaught exception: |PANIC at |INTERNAL PANIC)' "$o"; }; then
-    echo "FAIL $label/$f: the run of the frontend failed (exit $st): $(head -c 200 "$o")" >&2; rm -f "$o"; return 1
-  fi
-  h=$({ cat "$o"; echo "exit $st"; } |
-      sed -E -e "s#$w/src\.[A-Za-z0-9]{6}/#@SRC@/#g" -e "s#$w/#@WORK@/#g" -e "s#$hc/cfrontend/include-[^/\"]*#@HDRCACHE@#g" |
-      sha256sum | cut -c1-64) || { rm -f "$o"; return 1; }
-  rm -f "$o"
-  echo "$label/$f $h"
+  local label=$1 dir=$2 std=$3; shift 3
+  local flags=()
+  while [ "$1" != "--" ]; do flags+=("$1"); shift; done; shift
+  printf '%s\0' "$@" | STAGED_WORK="$work" python3 -I "$ROOT/tests/realcode/staged_hash.py" "$label" "$dir" "$std" "$JOBS" "${flags[@]}"
 }
-export -f staged_hash
 
 # staged_hash_excluded LABEL DIR STD FLAGS... -- FILES...: the staged
 # oracle's lines for a project's excluded files (STAGED_HASHES), which
@@ -297,8 +281,7 @@ staged_hash_excluded() {
   while [ "$1" != "--" ]; do flags+=("$1"); shift; done; shift
   staged_wanted "$label" || return 0
   [ $# -gt 0 ] || { echo "FAIL $label: no excluded files"; fail=1; return; }
-  export STAGED_WORK="$work"
-  printf '%s\0' "$@" | xargs -0 -I{} -P "$JOBS" bash -c 'staged_hash "$@"' _ "$label" "$dir" "$std" {} "${flags[@]}" \
+  staged_hash "$label" "$dir" "$std" "${flags[@]}" -- "$@" \
     >> "$STAGED_HASHES" || { echo "FAIL $label: hashing the excluded files"; fail=1; }
 }
 
@@ -318,8 +301,7 @@ units() {
     if [ ! -d "$dir" ] || [ $# -eq 0 ]; then
       echo "FAIL $label: no translation units found in $dir"; fail=1; return
     fi
-    export STAGED_WORK="$work"
-    printf '%s\0' "$@" | xargs -0 -I{} -P "$JOBS" bash -c 'staged_hash "$@"' _ "$label" "$dir" "$std" {} "${flags[@]}" \
+    staged_hash "$label" "$dir" "$std" "${flags[@]}" -- "$@" \
       >> "$STAGED_HASHES" || { echo "FAIL $label: hashing the units"; fail=1; }
     return
   fi
