@@ -1080,7 +1080,7 @@ a later token to the presumed position of an earlier one does not put it
 in the earlier one's region. -/
 def _root_.LeanCFrontend.SrcPos.within (x : Ast.SectionIndex) (p a b : SrcPos) : Bool :=
   if a.file == p.file && p.file == b.file then a.offset ≤ p.offset && p.offset ≤ b.offset
-  else x.key a ≤ x.key p && x.key p ≤ x.key b
+  else x.le a p && x.le p b
 
 /-- Whether a GNU extension that ISO C makes a constraint violation (a GCC
 pedantic error) is accepted at `pos`: in a GNU dialect, under

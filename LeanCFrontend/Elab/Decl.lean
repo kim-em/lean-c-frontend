@@ -246,7 +246,8 @@ provenance from `src` (`DeclSource`: the tokens the tree was parsed
 from), as each is declared; without them, none. -/
 def typeFull (opts : Options) (systemFiles : Std.HashSet String) (tu : TranslationUnit)
     (src : DeclSource := {}) : TypedSource.Program × Array Diagnostic × FoldRecord :=
-  let sections := Syntax.sectionsOf src.tokens
+  -- The parser's, or for a tree built otherwise, those of the tokens.
+  let sections := if tu.sections.isEmpty then Syntax.sectionsOf src.tokens else tu.sections
   let st : State := { initState opts systemFiles with
     extRegions := tu.extRegions, declScopes := { source := src }, order := Ast.SectionIndex.of sections }
   let st := match (elabTranslationUnit tu).run st with

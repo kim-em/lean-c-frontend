@@ -150,12 +150,16 @@ the order of the unit, each its file and the offset of its first token.
 A position is in the last section of its file that starts at or before its
 offset (the file's first, for one before it), and positions compare by
 section, then offset (`SectionIndex.key`); for tokens that is their order
-in the preprocessed unit. In one file, offsets alone compare. A program
-elaborated without its tokens has no sections, and its positions compare by
-offset alone. The sections are the only part of a program that depends on
-the rest of the unit: `WellTyped` and the checker do not read them, and
-`Check.Extends` does not compare them. After linking (`Link.link`) a
-program has none: its positions come from several units.
+in the preprocessed unit. In one file, offsets alone compare. The parser
+records the sections of the tokens it parses (`TranslationUnit.sections`),
+so the elaborator orders positions by them however it is called. Each
+file's sections start at strictly increasing offsets, and two consecutive
+sections are of two files (the decoders reject others). A program without
+sections orders only the positions of one file. The sections are the only
+part of a program that depends on the rest of the unit: `WellTyped` and the
+checker do not read them, and `Check.Extends` does not compare them.
+Linking (`Link.link`) keeps the sections of a single unit; a program
+linked from several has none, its positions coming from several units.
 
 ### Pragmas
 
@@ -5642,7 +5646,7 @@ decoder, may describe a different encoding.
 | `sharedGlobals` | array of `GlobalVar`, the other C identifiers of the objects' symbols (*Objects*); optional: absent means none, and the encoder omits it when there are none |
 | `sharedFunctions` | array of `FunctionDecl`, the other C identifiers of the functions' symbols (*Functions*); optional, as `sharedGlobals` |
 | `usedExternals` | array of strings, strictly increasing (each once, sorted by code point; the decoder refuses another order), the external symbols the unit uses (*Used external identifiers*); optional: absent means none, and the encoder omits it when there are none |
-| `sections` | array of `[F,N]`, the sections (*Source positions*): `F` an index into `files`, `N` the offset of the section's first token; optional: absent means none, and the encoder omits it when there are none |
+| `sections` | array of `[F,N]`, the sections (*Source positions*): `F` an index into `files`, `N` the offset of the section's first token; each file's starts increase strictly and two consecutive sections are of two files (the decoder rejects others); optional: absent means none, and the encoder omits it when there are none |
 
 ### Types
 
@@ -5734,7 +5738,8 @@ rejects a line or column 0 in either, either on an implicit declaration, a
 `scopeEnd` at file scope, a `scopeStart` before the identifier, and a
 `scopeEnd` not after the identifier and `scopeStart`, in the order of the
 unit (*Source positions*: by offset in one file, else by the document's
-`sections`); a document written before them decodes as declarations
+`sections`, not checked for two files that it has no sections of); a
+document written before them decodes as declarations
 without them. The decoder rejects a `sha256` that is
 not 64 lower-case hexadecimal digits, and one with the origin `marker`. The decoder
 rejects an empty `spelling`, a `params` whose elements are all `null`, and an implicit declaration that is not a

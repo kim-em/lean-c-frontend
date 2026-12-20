@@ -2660,9 +2660,11 @@ def decDeclLoc (j : Json) : DecM DeclLoc := do
   if d.implicit && (d.scopeStart.isSome || d.scopeEnd.isSome) then
     fail "an implicit declaration has no scope start or end (scopeStart, scopeEnd)"
   -- In the order of the unit (`SectionIndex.key`; in one file, by offset).
+  -- Positions of two files that the sections do not order, as after
+  -- linking, are not checked.
   let x := (← read).order
-  let le (a b : SrcPos) : Bool := if a.file == b.file then a.offset ≤ b.offset else x.key a ≤ x.key b
-  let lt (a b : SrcPos) : Bool := if a.file == b.file then a.offset < b.offset else x.key a < x.key b
+  let le (a b : SrcPos) : Bool := !x.ordered a b || x.le a b
+  let lt (a b : SrcPos) : Bool := !x.ordered a b || x.lt a b
   if let some st := d.scopeStart then
     unless le d.loc st do
       fail "a declaration's declarator ends (scopeStart) before its identifier"
@@ -2859,6 +2861,7 @@ def decode (j : Json) : Except DecError Program := do
     let files ← fld fs "files" (decArrayOf decStr)
     let sections ← withReader (fun c => { c with files }) <|
       fldD fs "sections" #[] (decArrayOf decSection)
+    if let some e := sectionsError? sections then fail s!"sections: {e}"
     let order := SectionIndex.of sections
     let entries ← fld fs "types" decArr
     -- Each entry may refer only to the entries before it.

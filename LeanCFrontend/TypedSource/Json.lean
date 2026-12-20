@@ -1112,6 +1112,7 @@ def decode (j : Json) : Except DecError Program := do
     let files ← fld fs "files" (decArrayOf decStr)
     let sections ← withReader (fun c => { c with files }) <|
       fldD fs "sections" #[] (decArrayOf decSection)
+    if let some e := Ast.sectionsError? sections then fail s!"sections: {e}"
     let order := Ast.SectionIndex.of sections
     let entries ← fld fs "types" decArr
     -- Each entry may refer only to the entries before it.

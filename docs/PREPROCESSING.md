@@ -866,7 +866,10 @@ pure entry point's environment also uses for them (docs/INTERFACE.md,
 output, positions and the file table of `--emit=json`. The
 built-in preprocessor presumes that name for a file it reads from the
 directory (`InternalCpp.Config.frontendName`); the external one's line
-markers are rewritten so (`ExternalCpp.presumeFrontendNames`). So no output
+markers are rewritten so (`ExternalCpp.presumeFrontendNames`): a marker
+whose file, its escapes decoded, is in a directory with the real path of
+the headers' (GCC may spell it otherwise than the command line, taking out
+`.` and repeated slashes, or not). So no output
 depends on where the headers are cached, `$XDG_CACHE_HOME` or `$HOME`
 (`tests/cli/run.sh`, `cache-path-independent`), and positions do not
 depend on the length of that path either (offsets count bytes of each

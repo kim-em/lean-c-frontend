@@ -149,6 +149,17 @@ def lexerTests : List TestCase :=
         "int c;\n# 2 \"m.c\" 2\n\nint d;\n")).1.toList.filterMap fun t =>
         if let .ident n := t.kind then some (n, t.pos.file, t.pos.offset) else none)
      [("a", "m.c", 4), ("b", "h.h", 4), ("c", "h.h", 11), ("d", "m.c", 11)],
+   -- Blank lines in a comment, and a last line of white space, are not
+   -- in the file's text either (#402 review).
+   checkEq "blank lines in a comment"
+     (let off (src : String) := ((lex Dialect.default "m.c" src).1.toList.filterMap fun t =>
+        if let .ident n := t.kind then some (n, t.pos.offset) else none)
+      (off "/* c\n\n  \n*/\nint a;\n", off "/* c\n*/\nint a;\n"))
+     ([("a", 12)], [("a", 12)]),
+   checkEq "a last line of white space"
+     (let eof (src : String) := ((lex Dialect.default "m.c" src).1.back?).map (·.pos.offset)
+      (eof "int a;\n  ", eof "int a;\n", eof "int a;\n\n\t"))
+     (some 7, some 7, some 7),
    checkEq "sections"
      (Syntax.sectionsOf (lex Dialect.default "m.c" ("# 1 \"m.c\"\nint a;\n# 1 \"h.h\" 1\nint b;\n" ++
         "# 2 \"m.c\" 2\nint d;\n")).1).toList

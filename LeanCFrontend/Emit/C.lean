@@ -1099,7 +1099,7 @@ def fenvProgram (p : Program) : Bool :=
 translation unit (`SectionIndex.key` of `ord`), in increasing order:
 whether each starts the scope of `FE_TONEAREST` (`roundNearestAt`).
 Computed once for the program. -/
-def roundTransitions (ord : SectionIndex) (pragmas : Array Pragma) : Array (Nat × Bool) :=
+def roundTransitions (ord : SectionIndex) (pragmas : Array Pragma) : Array (UnitPlace × Bool) :=
   (pragmas.filterMap fun p => match Pragma.words p.text with
     | ["STDC", "FENV_ROUND", "FE_TONEAREST"] => some (ord.key p.loc, true)
     | ["STDC", "FENV_ROUND", "FE_DYNAMIC"] => some (ord.key p.loc, false)
@@ -1109,7 +1109,7 @@ def roundTransitions (ord : SectionIndex) (pragmas : Array Pragma) : Array (Nat 
 `#pragma STDC FENV_ROUND FE_TONEAREST`, not ended by a later `FENV_ROUND
 FE_DYNAMIC`: the last of the transitions (`roundTransitions`) before it,
 found by bisection. -/
-def roundNearestAt (ts : Array (Nat × Bool)) (off : Nat) : Bool := Id.run do
+def roundNearestAt (ts : Array (UnitPlace × Bool)) (off : UnitPlace) : Bool := Id.run do
   -- The number of transitions before `off`: `lo`, with `ts[i].1 < off`
   -- for `i < lo` and not for `i ≥ hi`.
   let mut lo := 0
@@ -4774,7 +4774,7 @@ def fileScopeOrder (p : Program) (nStrings nHoisted : Nat) (strSyms : Std.HashMa
   -- (index into `objects`), 2 the declaration that positions a function
   -- defined later (index into `defs`), 3 a function definition. An object
   -- at the place of a function definition is output before it.
-  let mut items : Array (Nat × Nat × Nat) := #[]
+  let mut items : Array (UnitPlace × Nat × Nat) := #[]
   for h : k in [0:p.fileAsms.size] do items := items.push (ord.key p.fileAsms[k].loc, 0, k)
   -- The pragmas, by position, as the `asm` are (their lines follow those
   -- of the `asm` in `asms`).
@@ -4785,7 +4785,7 @@ def fileScopeOrder (p : Program) (nStrings nHoisted : Nat) (strSyms : Std.HashMa
       items := items.push (ord.key (g.outputLoc.getD g.loc), 1, j)
   for h : k in [0:defs.size] do
     let f? := p.functions[defs[k].1]?
-    items := items.push (((f?).map (ord.key ·.loc)).getD 0, 3, k)
+    items := items.push (((f?).map (ord.key ·.loc)).getD {}, 3, k)
     if let some l := f?.bind (·.outputLoc) then
       if (fnPlacing[k]?).join.isSome then items := items.push (ord.key l, 2, k)
   -- By merge sort (`ArraySort.mergeSortBy`): the items are pushed as
@@ -5129,7 +5129,7 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
     let mut out : Array String := #[]
     for h : k in [0:defs.size] do
       let (i, ls) := defs[k]
-      let off := ((p.functions[i]?).map (ord.key ·.loc)).getD 0
+      let off := ((p.functions[i]?).map (ord.key ·.loc)).getD {}
       while h : j < pragmas.size do
         if ord.key pragmas[j].loc < off then
           if k == 0 then top := top.push (pragmaLine false false pragmas[j])

@@ -106,7 +106,8 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
       || [ -s "$WORK/err.txt" ]; then
     echo "FAIL [$std] preprocessing the <tgmath.h> test:"; head -5 "$WORK/err.txt"; fail=1; continue
   fi
-  if ! grep -q "^# 1 \"$dir/tgmath.h\"" "$WORK/t.i"; then
+  # The frontend names its own headers as in <cfrontend-include> (#290).
+  if ! grep -qF "# 1 \"<cfrontend-include>/tgmath.h\"" "$WORK/t.i"; then
     echo "FAIL [$std] the frontend did not use its own <tgmath.h>"; fail=1
   fi
   if ! env -u CPATH -u C_INCLUDE_PATH "$CC" -std=$hoststd -isystem "$dir" -O0 -fno-builtin -w \

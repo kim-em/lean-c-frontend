@@ -2337,8 +2337,8 @@ def parseFull (d : Dialect) (toks : Array Token) (x86 : Bool := false) :
   let (out, lifted, orig, liftedAt) := liftPragmas toks
   let s0 : PState := { toks := out, cold := { dialect := d, x86, lifted, orig, liftedAt } }
   match translationUnit.run s0 with
-  | .ok tu s => ({ tu with extRegions := s.extRegions }, s.diags, toks)
-  | .error e s => ({ decls := #[] }, s.diags.push e.diag, toks)
+  | .ok tu s => ({ tu with extRegions := s.extRegions, sections := sectionsOf toks }, s.diags, toks)
+  | .error e s => ({ decls := #[], sections := sectionsOf toks }, s.diags.push e.diag, toks)
 
 /-- The contexts that `parseLogged` records: the name log, and each
 token's context (`Context.pack`; 0 for a token never consumed). -/
@@ -2377,9 +2377,9 @@ def parseLogged (d : Dialect) (toks : Array Token) (x86 : Bool := false) :
   let s0 : PState := { toks := out, cold := { dialect := d, x86, lifted, orig, liftedAt, log := true,
                                                 ctxAt := Array.replicate toks.size 0 } }
   match translationUnit.run s0 with
-  | .ok tu s => ({ tu with extRegions := s.extRegions }, s.diags, toks,
+  | .ok tu s => ({ tu with extRegions := s.extRegions, sections := sectionsOf toks }, s.diags, toks,
                  { nameLog := s.nameLog, ctxAt := s.ctxAt, specifiers := sortSpecifiers s.specifiers })
-  | .error e s => ({ decls := #[] }, s.diags.push e.diag, toks,
+  | .error e s => ({ decls := #[], sections := sectionsOf toks }, s.diags.push e.diag, toks,
                     { nameLog := s.nameLog, ctxAt := s.ctxAt, specifiers := sortSpecifiers s.specifiers })
 
 /-- The grammar entry points that the reconstruction test re-parses a

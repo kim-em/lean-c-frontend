@@ -810,30 +810,53 @@ done
 # under $XDG_CACHE_HOME, or $HOME/.cache, of different lengths, the AST,
 # the typed source tree, the preprocessed text, the C output and the
 # diagnostics are byte for byte the same with both preprocessors, and
-# name none of those directories. (Positions count bytes of their own
-# file's text, #402, so the length of a header's path moves none.)
-mkdir -p cache-a "cache-dir-of-another-length" home-a "home-of-another-length"
+# name none of those directories, also one with a quote, a backslash, `.`
+# and repeated slashes, which GCC escapes and may normalize. (Positions count bytes of their own
+# file's text, #402, so the length of a header's path moves none.) Each
+# run must succeed with output, and the diagnostics of a unit with an
+# error in one of the frontend's headers name it as presumed.
+mkdir -p cache-a "cache-dir-of-another-length" home-a "home-of-another-length" 'cache-q"x\y'
 printf '#include <float.h>\n#include <stdarg.h>\n#include <stddef.h>\n#include <math.h>\n' > cachepath.c
 printf 'float m = FLT_MAX;\nint f(int n, ...) { va_list ap; va_start(ap, n); int r = va_arg(ap, int);\n' >> cachepath.c
 printf '  va_end(ap); return r + (int)sizeof(max_align_t) + isnan(1.0); }\n' >> cachepath.c
+printf '#define nullptr_t int\n#include <stddef.h>\n' > cachediag.c
 for cpp in internal external; do
-  for mode in --emit=json --emit=typed-json -E --emit=c; do
-    k=0
+  for mode in --emit=json --emit=typed-json -E --emit=c diag diag-json; do
+    k=0; codes=""
     for setting in "XDG_CACHE_HOME=$WORK/cache-a" "XDG_CACHE_HOME=$WORK/cache-dir-of-another-length" \
-        "HOME=$WORK/home-a" "HOME=$WORK/home-of-another-length"; do
+        "HOME=$WORK/home-a" "HOME=$WORK/home-of-another-length" \
+        "XDG_CACHE_HOME=$WORK/./cache-q\"x\\y//"; do
+      case $mode in
+        diag) args=(-std=c23 cachediag.c); want=1 ;;
+        diag-json) args=(-std=c23 --diagnostics=json cachediag.c); want=1 ;;
+        *) args=($mode --diagnostics=json cachepath.c); want=0 ;;
+      esac
       if [ "${setting%%=*}" = HOME ]; then
-        env -u XDG_CACHE_HOME "$setting" "$BIN" --cpp=$cpp $mode --diagnostics=json cachepath.c > cp-$k.txt 2>&1
+        env -u XDG_CACHE_HOME "$setting" "$BIN" --cpp=$cpp "${args[@]}" > cp-$k.txt 2>&1
       else
-        env "$setting" "$BIN" --cpp=$cpp $mode --diagnostics=json cachepath.c > cp-$k.txt 2>&1
+        env "$setting" "$BIN" --cpp=$cpp "${args[@]}" > cp-$k.txt 2>&1
       fi
+      codes="$codes$?"
       k=$((k+1))
     done
-    if cmp -s cp-0.txt cp-1.txt && cmp -s cp-0.txt cp-2.txt && cmp -s cp-0.txt cp-3.txt &&
-        ! grep -qE 'cache-a|cache-dir-of|home-a|home-of' cp-0.txt cp-1.txt cp-2.txt cp-3.txt &&
-        { [ "$mode" != --emit=json ] || grep -qF "\"$vown/math.h\"" cp-0.txt; }; then
+    case $mode in
+      --emit=json) needle="\"$vown/math.h\"" ;;
+      --emit=typed-json) needle='"format":"cfrontend/typed-source"' ;;
+      -E) needle="# 1 \"$vown/math.h\"" ;;
+      --emit=c) needle='int f(int n, ...)' ;;
+      diag) needle="$vown/stddef.h:29:1: error: two or more data types in declaration specifiers [decl.invalid-type-spec]" ;;
+      diag-json) needle="\"file\":\"$vown/stddef.h\",\"line\":29,\"col\":1" ;;
+    esac
+    if [ "$codes" = "$want$want$want$want$want" ] && [ -s cp-0.txt ] &&
+        cmp -s cp-0.txt cp-1.txt && cmp -s cp-0.txt cp-2.txt && cmp -s cp-0.txt cp-3.txt &&
+        cmp -s cp-0.txt cp-4.txt &&
+        ! grep -qE 'cache-a|cache-dir-of|home-a|home-of|cache-q' cp-0.txt cp-1.txt cp-2.txt cp-3.txt cp-4.txt &&
+        grep -qF "$needle" cp-0.txt; then
       pass=$((pass+1))
     else
-      fail=1; echo "FAIL cache-path-independent $cpp $mode"; diff cp-0.txt cp-1.txt | head -5; diff cp-0.txt cp-3.txt | head -5
+      fail=1; echo "FAIL cache-path-independent $cpp $mode (exit statuses $codes)"
+      diff cp-0.txt cp-1.txt | head -5; diff cp-0.txt cp-3.txt | head -5; diff cp-0.txt cp-4.txt | head -5
+      grep -cF "$needle" cp-0.txt
     fi
   done
 done

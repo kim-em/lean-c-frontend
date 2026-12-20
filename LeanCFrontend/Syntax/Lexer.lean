@@ -524,13 +524,22 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
     if b == 47 && get (i + 1) == 42 then
       let mut j := i + 2
       let mut closed := false
+      -- Whether the comment's current line has more than white space: a
+      -- blank line in it is not part of the file's text either.
+      let mut lineContent := true
       while j + 1 < n + 1 && !closed do
         if j + 1 < n && get j == 42 && get (j + 1) == 47 then
           closed := true
           j := j + 2
         else
           if get j == 10 then
+            if !lineContent then
+              base := base + (j + 1 - st.lineStart)
+              bases := bases.push (j + 1, base)
+            lineContent := false
             st := { st with line := st.line + 1, lineStart := j + 1 }
+          else if !isHSpace (get j) then
+            lineContent := true
           j := j + 1
       if !closed then st := err st "lex.unterminated-comment" "unterminated comment"
       i := j
@@ -728,6 +737,10 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
       st := err st "lex.stray-character" s!"stray {shown} in program"
       i := i + 1
   if !outs.isEmpty then st := { st with tokens := withCols cols outs st.tokens }
+  -- A last line of white space alone, without a newline, is blank too.
+  if !content && st.lineStart < i then
+    base := base + (i - st.lineStart)
+    bases := bases.push (i, base)
   let eofPos : SrcPos := { file := st.file, line := max st.line 1, col := i - st.lineStart + 1, offset := i }
   let toks := st.tokens.push { kind := .eof, pos := eofPos, sysHeader := st.sysHeader, sysFile := st.sysFile }
   return toFileOffsets bases toks st.diags

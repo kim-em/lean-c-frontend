@@ -148,7 +148,7 @@
       "minItems": 1
     },
     "sections": {
-      "description": "The order of the translation unit's positions (Program.sections, #402; docs/AST.md, Source positions): its runs of consecutive tokens of one presumed file, in order, each as [file index, offset of its first token]. A position is in the last section of its file that starts at or before its offset; positions of different files are ordered by their sections, those of one file by their offsets. Optional, absent when there are none (a program elaborated without its tokens), when positions are ordered by offset alone.",
+      "description": "The order of the translation unit's positions (Program.sections, #402; docs/AST.md, Source positions): its runs of consecutive tokens of one presumed file, in order, each as [file index, offset of its first token]. A position is in the last section of its file that starts at or before its offset; positions of different files are ordered by their sections, those of one file by their offsets. Each file's sections start at strictly increasing offsets, and two consecutive sections are of two files (the decoder checks this). Optional, absent when there are none (a program linked from several units), when only the positions of one file are ordered.",
       "type": "array",
       "items": {
         "type": "array",
