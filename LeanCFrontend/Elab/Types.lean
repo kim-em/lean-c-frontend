@@ -930,12 +930,14 @@ one as the unqualified pointer to the unqualified function type (its own
 qualifiers go too): the type GCC gives the C23 `typeof` and
 `typeof_unqual` (not `__typeof__`) and the controlling expression of
 `_Generic` (black-box tests of GCC 14; #384). `const FT * const p` gives
-`FT *`. Any other type is unchanged, also a pointer to a pointer to a
-qualified function type. -/
+`FT *`, and so does an atomic one, `_Atomic(const FT *) p` (not atomic;
+`_Atomic(FT *)` stays atomic). Any other type is unchanged, also a pointer
+to a pointer to a qualified function type. -/
 def dropFnQuals (t : QualType) : QualType :=
+  let qualFn (p : QualType) : Bool := p.ty.isFunction && !p.quals.cvr.isNone
   match t.ty with
   | .function _ => if t.quals.cvr.isNone then t else t.unqual
-  | .pointer p => if p.ty.isFunction && !p.quals.cvr.isNone then .ofType (.pointer p.unqual) else t
+  | .pointer p | .atomic (.pointer p) _ _ => if qualFn p then .ofType (.pointer p.unqual) else t
   | _ => t
 
 /-! ## Declaration specifiers -/

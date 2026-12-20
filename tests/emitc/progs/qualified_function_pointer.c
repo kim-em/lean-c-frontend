@@ -1,3 +1,4 @@
+/* emitc-allow: conv.qualified-function-pointer */
 /* The --emit=c round trip of qualified function types (#384), which no
    declarator spells: the output prints them as qualified `__typeof__` of
    the unqualified function type (`const __typeof__(int (int)) *p`), so

@@ -3937,8 +3937,14 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     -- (`State.fnQuals`, #384).
     let q := d.type.quals.cvr
     if !q.isNone then
+      let st0 ← get
       let k := linkKey true idx
-      modify fun st => { st with fnQuals := st.fnQuals.insert k ((st.fnQuals[k]?.getD {}).union q) }
+      let old := st0.fnQuals[k]?.getD {}
+      let new := old.union q
+      -- (A change counts as a table edit, for a probe to tell that it
+      -- declared something, `compoundAsList?`.)
+      if new != old then
+        modify fun st => { st with fnQuals := st.fnQuals.insert k new, tableEdits := st.tableEdits + 1 }
     return #[]
   | _ =>
   if s.isInline || s.noreturn then

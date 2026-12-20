@@ -1,3 +1,6 @@
+composite #1 union <anonymous>: size 8, align 8, transparent
+  cp: const CFT * at byte 0
+  p: FT * at byte 0
 object pc: const CFT *, external linkage, tentative definition, align 8
 object pv: volatile VFT *, external linkage, tentative definition, align 8
 object pu: FT *, external linkage, definition, align 8
@@ -5,3 +8,5 @@ object pu: FT *, external linkage, definition, align 8
 function f: int (int), external linkage, external definition
 function g: int (const CFT *, int), external linkage, external definition
 function h: int (int), external linkage, external definition
+function take: void (U), external linkage, no definition
+function give: void (FT *), external linkage, external definition

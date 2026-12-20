@@ -441,8 +441,10 @@ structure State where
   adjustedNames : Std.HashMap String (Array CType) := {}
   fresh : Nat := 0
   /-- How many times an entry of the composite or enum table has been
-  replaced (`setComposite`, `setEnum`): a tag defined or completed, for
-  a probe to tell whether it declared anything (`compoundAsList?`). -/
+  replaced (`setComposite`, `setEnum`), or the qualifiers of a function
+  merged (`fnQuals`): a tag defined or completed, or a function
+  redeclared with a qualified function type, for a probe to tell whether
+  it declared anything (`compoundAsList?`). -/
   tableEdits : Nat := 0
   /-- How many expressions checked but not evaluated (`typedOnly`) are
   being typed: inside one, generated names are typing's own
@@ -765,6 +767,11 @@ def State.withDiagnosticsOf (s0 s1 : State) : State :=
     functions := s0.functions.mapIdx fun i f => match s1.functions[i]? with
       | some f1 => { f with declLocs := f1.declLocs, align := f1.align }
       | none => f,
+    -- And the qualifiers a redeclaration with a qualified function type
+    -- gives a function (`fnQuals`; GCC applies them too).
+    -- (Those of the functions `s0` has: the key `linkKey true i`.)
+    fnQuals := s1.fnQuals.filter fun k _ =>
+      k.startsWith "\x00f" && ((String.ofList (k.toList.drop 2)).toNat?).any (· < s0.functions.size),
     redeclarations := s1.redeclarations }
 
 /-- The state `s0` with the errors that the later state `s1` added: a

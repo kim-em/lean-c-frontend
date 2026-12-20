@@ -705,10 +705,12 @@ GCC 13 and 15, and GCC's manual), with the type of the values it receives
 (`transparentMemberType`): the first member whose type is compatible with
 the argument's; or a pointer member, for a pointer argument, when either
 pointee is `void` or the pointees are compatible, and the member's pointee
-has all the qualifiers of the argument's; or the first pointer member, for
-a null pointer constant (`null`). A pointer member that would need its
-qualifiers dropped is taken only if no member fits better, and is then
-marked marginal (`true`; `convertAssign` reports it, as GCC warns). -/
+has all the qualifiers of the argument's (between function types, none
+that the argument's lacks, #384); or the first pointer member, for a null
+pointer constant (`null`). A pointer member that would need its
+qualifiers dropped (between function types, added) is taken only if no
+member fits better, and is then marked marginal (`true`; `convertAssign`
+reports it, as GCC warns). -/
 def transparentChoice (s : State) (c : Composite) (argTy : CType) (null : Bool) :
     Option (Member × CType × Bool) := Id.run do
   let mut marginal : Option (Member × CType × Bool) := none
@@ -718,7 +720,12 @@ def transparentChoice (s : State) (c : Composite) (argTy : CType) (null : Bool) 
     let .pointer l := mt | continue
     if let .pointer r := argTy then
       if l.ty.isVoid || r.ty.isVoid || compatibleType s l.ty r.ty then
-        if l.quals.includes r.quals then return some (m, mt, false)
+        -- Between function types, a member that adds no qualifier to the
+        -- argument's (`convertAssign`, #384).
+        let fits := if l.ty.isFunction && r.ty.isFunction then
+            (!l.quals.const || r.quals.const) && (!l.quals.volatile || r.quals.volatile)
+          else l.quals.includes r.quals
+        if fits then return some (m, mt, false)
         if marginal.isNone then marginal := some (m, mt, true)
     if null then return some (m, mt, false)
   return marginal

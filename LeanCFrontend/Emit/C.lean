@@ -1850,6 +1850,15 @@ partial def peNode (e : Expr) : M (String × Bool) := do
     return (s!"__builtin_complex({(floatStr re).1}, {(floatStr im).1})", false)
   | .complexPart im x => wrap ((if im then "__imag__ " else "__real__ ") ++ (← pe x).1)
   | .conv k x fromCast _ =>
+    -- The decay of a designator of a qualified function type (`*p`, with
+    -- `p` a `const FT *`) to the pointer to that type (`Elab.qualFnDecay`):
+    -- what the decay of the designator printed gives, so printed as it, not
+    -- as a cast, which elaborating the output would keep and print again
+    -- with the decay's own conversion (#384).
+    if let (.pointerToPointer, .conv .functionDecay d _ _, .pointer pt) := (k, x.node, e.ty.ty) then
+      if !fromCast && (retypedFn c x).isNone && pt.ty.same d.ty.ty &&
+          pt.quals.const == d.ty.quals.const && pt.quals.volatile == d.ty.quals.volatile then
+        return ← pe x
     match k with
     | .arrayDecay =>
       -- A `const` string (`__func__`) printed as a literal in an inline
