@@ -3371,22 +3371,34 @@ requirement `hardwarefloat`).
   `sqlite3.c` takes 25% more instructions to elaborate and check than the
   original (16.0 against 12.8 billion), the largest difference in parsing
   (its explicit casts and parentheses).
+- A shape of `OPT_IN` in `tests/perf/scaling.py` is measured only when
+  named (`--shape=NAME`): a reproducer of a known superlinear cost,
+  without a baseline until its fix (`constant-p-splits`, #397).
 - The `measured:` line, and so the baseline, records every phase, also
   those under the 40 ms floor; the floor applies to the current
   measurement only. A shape without a baseline fails the performance
   check (in CI) when it has a phase over the floor; a phase missing from
   its shape's baseline is not compared.
-- The scaling check measures each phase's growth over two consecutive
-  doublings (the geometric mean) where three sizes are long enough to
-  measure, and over the one doubling where only two are. The
-  checker on `declarations` executes exactly twice the instructions for
+- The scaling check measures each phase's growth at each pair of
+  adjacent sizes long enough to measure, and fails a phase only if every
+  pair exceeds 2.5 per doubling (decision 75; before, it took the
+  geometric mean over each window of two doublings). A step where the
+  program outgrows the caches affects one pair (on some CI runners two:
+  hence the sizes of `qualified-array-typedefs`, `typedef-pointers`,
+  `array-typedefs`, `late-definition` and the `emit-c-`/`decls-` shapes
+  of `typedef-pointers` and `pointer-function-chain`); every shape has at least three sizes, and
+  the phases a shape is for (`COVERED`) must be measurable at three
+  (perf-baselines run 50488425876 resized 18 shapes for this, each with
+  exactly twice the instructions per doubling). The checker on
+  `declarations` executes exactly twice the instructions for
   twice the input, but between 4000 and 32000 declarations its time grows
   by 2.1 to 2.8 per doubling on AMD Zen 4 (2.66 from 8000 to 16000 on one
   CI runner type; 2.0 to 2.1 per doubling from 32000 to 128000 on a
   development host): its passes over the program are bound by memory
   latency while the program outgrows the caches. Removing half of the
   passes does not change the growth. The `declarations` shape is
-  therefore measured at 32000 and 64000 declarations, where every phase
+  therefore measured at 16000, 32000 and 64000 declarations; from 32000
+  to 64000 every phase
   (the JSON encoder included) grows by 1.7 to 2.2 per doubling on a
   development host; a run there takes 3 to 10 s and at most 1.1 GB.
 - Open follow-up from the review of the checker: named pointer

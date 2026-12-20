@@ -1362,10 +1362,31 @@ for this repository go under `tests/` (Apache-2.0).
         workload. Baselines are in calibration units, one set per
         processor model.
       - The doubling factor is the median, over the rounds, of the factor
-        the round measured. It is taken over each window of two
-        consecutive doublings, as their geometric mean, or over a single
-        doubling when only two sizes are long enough to measure.
-      - Phases under 40 ms are not judged.
+        the round measured. It is taken for each pair of adjacent sizes
+        long enough to measure, per doubling. A phase fails only if every
+        such pair exceeds 2.5, the smallest pair, the largest and those
+        in between (decision 75): a step where the input outgrows the
+        processor's caches affects the pairs that straddle it,
+        superlinear work every pair. That step usually spans one pair,
+        but it spans two on some runners, so three sizes are not always
+        enough: a shape must reach past the step, with a pair beyond it,
+        on every runner model. Its sizes are chosen from CI logs and
+        from instruction counts, which double across a step. Every shape
+        has at least three sizes; where only two are long enough to
+        measure, their one pair decides.
+      - So superlinear growth is caught only if every pair exceeds the
+        limit. A phase that becomes quadratic after a pair within it
+        passes, even over several doublings (factors 2, 4 and 4); a
+        slowdown at the largest size is left to the baseline check.
+      - Phases under 40 ms are not judged. A phase a shape is for (its
+        target phases, `COVERED` in `scaling.py`) must be at least 40 ms
+        at three sizes or more, so that it is judged on two pairs at
+        least, or the shape fails, also when all its sizes are under
+        40 ms. Other phases long enough at only two sizes are judged on
+        their one pair.
+      - Each baseline is taken at the shape's largest size, and each
+        `measured:` line records that size: a log taken at other sizes
+        is refused when the baseline is imported.
       - A failing shape is measured again, up to 3 times, and fails only
         if every measurement fails.
     - Techniques to use where profiling justifies them:
