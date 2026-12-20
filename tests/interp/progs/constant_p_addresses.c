@@ -65,3 +65,7 @@ int main(void) {
   printf("%d %d %d %lu %lu\n", st.n, p == &y, p == &x2, u[0], u[1]);
   return 0;
 }
+
+/* f is used (C11 6.9p5) where no reference to it remains: defined for
+   the link check (#335). */
+void f(void) { }

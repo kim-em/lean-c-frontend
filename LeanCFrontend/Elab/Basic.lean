@@ -74,9 +74,6 @@ structure Scope where
   kind : ScopeKind
   ordinaryNames : Array String := #[]
   tagNames : Array String := #[]
-  /-- How many structure, union and enumerated types were declared in this
-  scope (`newComposite`, `newEnum`), with a tag or not. -/
-  typesDeclared : Nat := 0
   /-- 1 + the index of the last token of the innermost block that this
   scope is in or is (C11 6.8.2p2, 6.8.5p5: a compound statement, function
   bodies and the bodies of statement expressions included, or a `for`
@@ -465,10 +462,6 @@ structure State where
   being typed: inside one, generated names are typing's own
   (`sourceFresh`), and what it makes goes to `sourceOnly`. -/
   sourceDepth : Nat := 0
-  /-- Whether the statement expression about to be elaborated is an `asm`
-  output or memory operand (through parentheses), whose lvalue GCC takes
-  as the operand even when it is qualified (`Elab.stmtExprKeepsLvalue`). -/
-  asmStmtExprOperand : Bool := false
   /-- The counter of the generated names inside `typedOnly`, which a
   rollback keeps. -/
   sourceFresh : Nat := 0
@@ -626,6 +619,22 @@ structure State where
   source had what was typed, even when it is not typed again (a compound
   literal rewritten as its initialiser list, `compoundAsList?`). -/
   vmSizeExprs : Nat := 0
+  /-- The objects and functions that the identifiers typed so far denote,
+  where they are used in the sense of C11 6.9p5 (`noteUse`): by key
+  (`linkKey`), or by C name and symbol for an entity with external linkage
+  that a rollback discarded (`discardedUse`, `State.usesSince`). An operand that 6.9p5 exempts
+  (the operand of `sizeof` or `_Alignof` whose result is an integer
+  constant, of a `typeof` whose result is not variably modified, and in
+  C23 a generic selection's controlling expression and other associations)
+  takes back what it added (`Elab/Body.lean`, `exemptUses`). Every other
+  rollback keeps it: an identifier is used where it is written, whether or
+  not what was typed is kept. At the end of the translation unit the keys
+  of the entities with external linkage become `usedExternals`
+  (`resolveSymbols`). -/
+  extUses : Std.HashSet String := {}
+  /-- The external symbols the unit uses (`Ast.Program.usedExternals`),
+  sorted: set at the end of the translation unit (`resolveSymbols`). -/
+  usedExternals : Array String := #[]
   /-- The operands of `typeof` typed so far that are not evaluated, in
   source order (`TypedSource.FunctionBody.typeofOperands`,
   `TypedSource.Program.typeofOperands`): each entry is reserved before its
@@ -795,6 +804,50 @@ def State.survivingAddrs (s0 s1 : State) : Std.HashSet String :=
   | some c => s1.addrTaken.fold (init := s0.addrTaken) fun acc n =>
       if c.usedNames.contains n then acc.insert n else acc
 
+/-- A use (`State.extUses`) of an entity with external linkage that a
+rollback discarded, by its C name and its symbol (`State.usesSince`). -/
+def discardedUse (name sym : String) : String := s!"\x01{name}\x00{sym}"
+
+/-- The uses `u` (`State.extUses`) added to `init`, for a rollback from
+`s1` that discards the objects from index `g0` on (and the functions from
+`f0` on, if given), as `State.usesSince` keeps them. -/
+def State.keepUses (s1 : State) (g0 : Nat) (f0 : Option Nat) (u init : Std.HashSet String) :
+    Std.HashSet String :=
+  let gone (ext weak : Bool) (name sym : String) (acc : Std.HashSet String) :=
+    if ext && !weak then acc.insert (discardedUse name sym) else acc
+  u.fold (init := init) fun acc k =>
+    if acc.contains k then acc else
+    if !k.startsWith "\x00" then acc.insert k else
+    match (k.drop 2).toNat? with
+    | none => acc.insert k
+    | some i =>
+      if k.startsWith "\x00f" then
+        if f0.all (i < ·) then acc.insert k else
+        match s1.functions[i]? with
+        | some f => gone (f.linkage == .external) f.attrs.weak f.name f.symbol acc
+        | none => acc
+      else
+        if i < g0 then acc.insert k else
+        match s1.globals[i]? with
+        | some g => gone (g.linkage == .external) g.attrs.weak g.name g.symbol acc
+        | none => acc
+
+/-- The uses (`State.extUses`) of the later state `s1`, for a rollback to
+`s0` that discards the objects (and, unless `keepFunctions`, the
+functions) that `s1` added: a use of one of those with external linkage is
+kept by its C name and its symbol (`discardedUse`), as the identifier was
+used all the same, and a later declaration of the name with linkage
+denotes the same entity (C11 6.2.2p4); a weak one is dropped, as a weak
+symbol may stay undefined; another is kept by its key. (`s1` has every use
+of `s0`: only an exempt operand takes uses back, `exemptUses`, and only
+those added within it.) -/
+def State.usesSince (s0 s1 : State) (keepFunctions : Bool := false) : Std.HashSet String :=
+  if s1.extUses.size == s0.extUses.size then s0.extUses else
+  -- Nothing discarded: every key still names its entity.
+  if s1.globals.size ≤ s0.globals.size && (keepFunctions || s1.functions.size ≤ s0.functions.size) then
+    s1.extUses else
+  s1.keepUses s0.globals.size (if keepFunctions then none else some s0.functions.size) s1.extUses s0.extUses
+
 /-- The state `s0` with the digests of the files that the later state `s1`
 computed for the declarations' provenance (`DeclScopes.digests`): a
 rollback of work that is typed again or dropped (`initArrayLength`,
@@ -802,7 +855,7 @@ rollback of work that is typed again or dropped (`initArrayLength`,
 rest of it, but whose files need not be hashed again. -/
 def State.withDigestsOf (s0 s1 : State) : State :=
   { s0 with declScopes := { s0.declScopes with digests := s1.declScopes.digests },
-            vmSizeExprs := s1.vmSizeExprs }
+            vmSizeExprs := s1.vmSizeExprs, extUses := s0.usesSince s1 }
 
 /-- The state `s0` with the diagnostics of the later state `s1`: a
 rollback that keeps diagnostics, for code that is checked but not part of
@@ -816,6 +869,7 @@ the digests of the files hashed for the declarations' provenance
 (`DeclScopes.digests`), which need not be computed again. -/
 def State.withDiagnosticsOf (s0 s1 : State) : State :=
   let s := { s0 with diags := s1.diags, errors := s1.errors, profileReported := s1.profileReported,
+                     extUses := s0.usesSince s1,
                      -- And the addresses taken (`State.addrTaken`).
                      addrTaken := s0.survivingAddrs s1, protoParams := s1.protoParams,
                      declScopes := { s0.declScopes with digests := s1.declScopes.digests } }
@@ -850,7 +904,7 @@ def State.withErrorsOf (s0 s1 : State) : State :=
   let added := (s1.diags.extract s0.diags.size s1.diags.size).filter (·.severity == .error)
   { s0 with diags := s0.diags ++ added, errors := s0.errors + added.size,
             profileReported := s1.profileReported, addrTaken := s0.survivingAddrs s1,
-            protoParams := s1.protoParams, vmSizeExprs := s1.vmSizeExprs,
+            protoParams := s1.protoParams, vmSizeExprs := s1.vmSizeExprs, extUses := s0.usesSince s1,
             declScopes := { s0.declScopes with digests := s1.declScopes.digests } }
 
 /-- Run `x`; if it fails, run `recover`. Diagnostics are kept. -/
@@ -961,6 +1015,44 @@ def target : ElabM Target := return (← get).target
 def dialect : ElabM Dialect := return (← get).dialect
 def isC23 : ElabM Bool := return (← get).dialect.std == .c23
 def isGnu : ElabM Bool := return (← get).dialect.gnu
+
+/-- Record that an identifier denoting global `idx` (or function `idx`) is
+used (`State.extUses`). Whether it has external linkage is decided at the
+end of the translation unit, from its final declaration. -/
+def noteUse (isFunction : Bool) (idx : Nat) : ElabM Unit := do
+  let k := s!"\x00{if isFunction then "f" else "g"}{idx}"
+  -- (Unchanged when already there: a set a snapshot shares is then not
+  -- copied.)
+  modify fun s => if s.extUses.contains k then s else { s with extUses := s.extUses.insert k }
+
+/-- Add the uses `u` (`State.extUses`). -/
+def mergeUses (u : Std.HashSet String) : ElabM Unit :=
+  if u.isEmpty then pure () else
+  modify fun s => { s with extUses := u.fold (·.insert ·) s.extUses }
+
+/-- `x`, and the uses (`State.extUses`) it recorded, which are not added:
+`x` runs with none recorded, so that what it records is its own, however
+many were recorded before (none is copied). When `x` throws, they are added
+before the error goes on. -/
+def usesRegion (x : ElabM α) : ElabM (α × Std.HashSet String) := do
+  let u0 := (← get).extUses
+  modify fun s => { s with extUses := {} }
+  let r ← tryCatch x fun e => do
+    let u := (← get).extUses
+    modify fun s => { s with extUses := u0 }
+    mergeUses u
+    throw e
+  let u := (← get).extUses
+  modify fun s => { s with extUses := u0 }
+  return (r, u)
+
+/-- `x`, and whether to take back the uses (`State.extUses`) it recorded,
+decided from its result by `exempt`: an operand that C11 6.9p5 (C23
+6.9.1p5) does not count as a use. Uses recorded before `x` are kept. -/
+def exemptUses (x : ElabM α) (exempt : α → ElabM Bool) : ElabM α := do
+  let (r, u) ← usesRegion x
+  if !(← exempt r) then mergeUses u
+  return r
 
 /-- Whether the token at `p` lies in the region of tokens from `a` to `b`,
 by their offsets in the text the lexer read, so by token occurrence: a
@@ -1345,19 +1437,26 @@ def discarded (x : ElabM α) : ElabM α := do
   -- Only what `State.discarding` reads of the state before (#397), with
   -- the symbols whose entries the operand changes recorded as it changes
   -- them (`State.symbolsBefore`), from none.
+  -- The uses (`State.extUses`) the operand records are its own, from none
+  -- (`usesRegion`), so that those of the objects it declares, which are
+  -- discarded, are kept by name (`State.keepUses`) without going through
+  -- the uses before it.
   let s ← get
   let s0 := { s.discardBase with symbols := none }
   let outer := s.symbolsBefore
-  set { s with sourceDepth := s.sourceDepth + 1, symbolsBefore := some {} }
+  let u0 := s.extUses
+  set { s with sourceDepth := s.sourceDepth + 1, symbolsBefore := some {}, extUses := {} }
   let r ← try x catch e =>
     modify fun s1 => { s1 with sourceDepth := s0.sourceDepth,
-                               symbolsBefore := mergeSymbolsBefore outer s1.symbolsBefore }
+                               symbolsBefore := mergeSymbolsBefore outer s1.symbolsBefore,
+                               extUses := s1.extUses.fold (·.insert ·) u0 }
     throw e
   -- (The record read from the result, so that `s1` is not kept alive
   -- while `State.discarding` updates its tables.)
   modify fun s1 =>
-    let s2 := State.discarding s0 s1
-    { s2 with symbolsBefore := mergeSymbolsBefore outer s2.symbolsBefore }
+    let u := s1.keepUses s0.globals none s1.extUses u0
+    let s2 := State.discarding s0 { s1 with extUses := {} }
+    { s2 with symbolsBefore := mergeSymbolsBefore outer s2.symbolsBefore, extUses := u }
   return r
 
 /-- `discarded x`, an expression, which lowering drops (`dropped`). -/
@@ -1439,15 +1538,8 @@ def setComposite (id : CompositeId) (c : Composite) : ElabM Unit :=
     let keep := fun (old : Composite) => { c with fileScope := old.fileScope, inFunction := old.inFunction }
     { s with composites := s.composites.modify id keep, tableEdits := s.tableEdits + 1 }
 
-/-- Count a structure, union or enumerated type declared in the innermost
-scope (`Scope.typesDeclared`). -/
-def noteTypeDeclared : ElabM Unit := modify fun s =>
-  if s.scopes.isEmpty then s else
-  { s with scopes := s.scopes.modify (s.scopes.size - 1) fun sc => { sc with typesDeclared := sc.typesDeclared + 1 } }
-
 def newComposite (c : Composite) : ElabM CompositeId := do
   let c := { c with fileScope := ← atFileScope, inFunction := ← inFunctionScope }
-  noteTypeDeclared
   -- `modifyGet`, so that the state is not shared while the array grows.
   modifyGet fun s => (s.composites.size, { s with composites := s.composites.push c })
 
@@ -1461,7 +1553,6 @@ def setEnum (id : EnumId) (e : EnumInfo) : ElabM Unit :=
 
 def newEnum (e : EnumInfo) : ElabM EnumId := do
   let e := { e with fileScope := ← atFileScope, inFunction := ← inFunctionScope }
-  noteTypeDeclared
   -- `modifyGet`, so that the state is not shared while the array grows.
   modifyGet fun s => (s.enums.size, { s with enums := s.enums.push e })
 

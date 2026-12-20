@@ -50,24 +50,6 @@ partial def bitFieldValue? (s : State) (e : AExpr) : Option Member :=
   | .stmtExpr _ _ (some v) => bitFieldValue? s v
   | _ => none
 
-/-- Whether `e` is, through parentheses and generic selections, a statement
-expression that is an lvalue (`Elab.stmtExprKeepsLvalue`): GCC takes its
-alignment (`__alignof__`) as its type's, not the alignment its object was
-declared with, and a bit-field there as the field's value (black-box
-tests of GCC 14). -/
-def throughStmtExpr : AExpr → Bool
-  | .mk (.stmtExpr ..) _ c _ _ => c == .lvalue
-  | .mk (.paren x _) _ _ _ _ | .mk (.generic _ x _ _ _) _ _ _ _ => throughStmtExpr x
-  | _ => false
-
-/-- Whether `e` is a bit-field lvalue other than through a statement
-expression that is one (`({ s.f; })`, `throughStmtExpr`), which `sizeof`,
-`__alignof__`, `typeof` and `__auto_type` take as the value of the
-bit-field, as GCC does (black-box tests of GCC 14: `sizeof ({ s.f; })` is
-the size of GCC's type of the field, as `sizeof ((0, s.f))` is). -/
-def isBitFieldOperand (e : AExpr) : Bool :=
-  (e.node matches .bitField ..) && !throughStmtExpr e
-
 /-- The type a bit-field's value promotes to (C11 6.3.1.1p2, as GCC applies
 it to bit-fields of every integer type): `int` when `int` can represent
 every value of the field, as restricted by its width, and `unsigned int`
@@ -1451,6 +1433,10 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
     | some (.typedef t) => return t.withWritten (some n)
     | _ => fail l.pos "decl.unknown-type" s!"unknown type name '{n}'"
   | .typeofExpr l unqual std e =>
+    -- The operand is not a use (C11 6.9p5) unless the result is variably
+    -- modified: C23 6.9.1p5's exemption, for GNU `__typeof__` too in every
+    -- dialect (decision 78).
+    exemptUses (exempt := fun t => return !(← isVMM t.ty)) do
     -- The operand's entry, reserved before the operands inside it
     -- (`State.typeofOperands`).
     -- (Through `modifyGet`: a state read for the size would be held while
@@ -1460,7 +1446,7 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
       (s.typeofOperands.size, { s with typeofOperands := s.typeofOperands.push none })
     let x ← H.raw e
     -- C23 6.7.2.5p2; GCC rejects it in every dialect.
-    if isBitFieldOperand x then fail x.loc "expr.typeof-bitfield" "typeof applied to a bit-field"
+    if x.node matches .bitField .. then fail x.loc "expr.typeof-bitfield" "typeof applied to a bit-field"
     bitFieldTypeCheck l.pos x "the operand of typeof"
     -- An operand of variably modified type is evaluated (C23 6.7.2.5p2),
     -- with the bounds of the declaration: a pending bound without a name
@@ -1485,6 +1471,7 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
     let t := if unqual then unqualDeep xt else xt.withWritten none
     return if std then dropFnQuals t else t
   | .typeofType _ unqual std tn =>
+    exemptUses (exempt := fun t => return !(← isVMM t.ty)) do
     let t ← elabTypeName H tn
     let t := if unqual then unqualDeep t else t
     return if std then dropFnQuals t else t

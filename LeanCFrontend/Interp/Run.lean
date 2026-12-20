@@ -185,9 +185,6 @@ def setup : M Unit := do
                 { a with tags := declTags p t pt (.array e (.fixed gi.flexCount)) m.offset a.tags } }
     if g.status != .declaration || !(← get).symbols.contains g.symbol then
       modify fun s => { s with symbols := s.symbols.insert g.symbol id }
-      -- The object `curStdout` reads.
-      if stream then
-        modify fun s => { s with libcObjs := s.libcObjs.insert s!"var:{g.symbol}" id }
   -- Aliases.
   for g in p.globals do
     if let some target := g.attrs.aliasOf then

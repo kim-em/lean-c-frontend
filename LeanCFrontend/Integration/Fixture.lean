@@ -127,9 +127,9 @@ def vaListTag : Composite :=
     size := 24, align := 8, complete := true, hasFlexibleArray := false, packed := false }
 
 def program (globals : Array GlobalVar) (functions : Array FunctionDecl)
-    (strings : Array StringData := #[]) : Program :=
+    (strings : Array StringData := #[]) (usedExternals : Array String := #[]) : Program :=
   { target := "x86_64-linux", composites := #[vaListTag], enums := #[], globals, functions,
-    strings }
+    strings, usedExternals }
 
 /-- `int (int, int)` -/
 def addType : FunType := .mk intT [intT, intT] false true
@@ -170,6 +170,7 @@ def unitA : Program :=
       -- elaborator adds that `return 0`, at the definition's start.
       defFn "main" mainType #[] #[.ret (some mainResult), .ret (some (int 0 (a 3 1 39)))]
         (a 3 5 43)]
+    (usedExternals := #["add", "counter"])
 
 def unitB : Program :=
   program
@@ -282,6 +283,7 @@ def unitA : Program :=
         #[.expr hitsPlus2, .expr ticksUpdate, .expr putsGreeting, .ret (some mainResult),
           .ret (some (int 0 (a 9 1 190)))]
         (a 9 5 194)]
+    (usedExternals := #["add", "counter", "greeting", "half", "hits", "puts", "third", "ticks"])
 
 /-- The string literal `"hello from b.c"`, as the anonymous read-only array
 `.str.0` (a name no C identifier can have). -/
@@ -373,6 +375,7 @@ def unitA : Program :=
             (int 0 (a 2 42 59)) (int 1 (a 2 46 63))) intT (a 2 40 57))),
           .ret (some (int 0 (a 2 1 18)))]
         (a 2 5 22)]
+    (usedExternals := #["total"])
 
 /-- The canonical size of `v`: its length times the element size, in
 `size_t`. -/
@@ -455,6 +458,7 @@ def unitA : Program :=
             (int 0 (a 2 43 58)) (int 1 (a 2 47 62))) intT (a 2 41 56))),
           .ret (some (int 0 (a 2 1 16)))]
         (a 2 5 20)]
+    (usedExternals := #["twice"])
 
 /-- The `asm` statement: one output in a general register, written, and
 one input in a general register; not volatile (it has an output and is

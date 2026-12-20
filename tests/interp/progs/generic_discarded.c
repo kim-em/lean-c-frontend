@@ -1,8 +1,10 @@
 /* What typing makes for code that is checked but not evaluated (a generic
    selection's other associations, the operand of __builtin_constant_p, the
    type name of a compound literal taken as a braced list) is not part of the
-   program: its objects with static storage are not defined (missing is
-   never defined, and the program links), its strings are not the program's,
+   program: its objects with static storage are not defined (nothing refers
+   to missing, which GCC links without; its definition at the end is there
+   because C11 6.9p5 counts the uses in that code all the same, and the
+   frontend's link check requires it, #335), its strings are not the program's,
    and the flags it would set for code generation are not set (#344
    review). Its declarations stay in scope. */
 #include <stdio.h>
@@ -47,3 +49,6 @@ int main(void) {
          unselected_extern(), bound_locals(), pack(4));
   return 0;
 }
+
+/* (Defined only for the link check, #335.) */
+int missing;

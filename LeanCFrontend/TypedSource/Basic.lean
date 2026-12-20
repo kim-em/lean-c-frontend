@@ -369,10 +369,7 @@ inductive ExprNode where
   its own, the scope `scope` of its function (`Stmt.block`), whose objects
   are the declarations in it (`LocalDecl`), but for the hidden bounds of
   its value's variably modified type, which are read after it and are in
-  the enclosing scope's list. An lvalue when, as in GCC, it is the lvalue
-  that is its value (`Elab.stmtExprKeepsLvalue`: its body has only null
-  statements): the elaborator looks through it (`Expr.node`) and lowering
-  removes it, as it does parentheses. -/
+  the enclosing scope's list. -/
   | stmtExpr (scope : Nat) (body : Array Stmt) (value : Option Expr)
   | atomicLoad (obj : Expr) (order : MemOrder) (buffer : Bool)
   | atomicStore (obj val : Expr) (order : MemOrder) (buffer : Bool)
@@ -664,9 +661,8 @@ def builtinValue (l : BuiltinLowering) (args : Array Expr) (ty : QualType) (cat 
 /-- The expression inside any parentheses, the value of a `sizeof`
 expression, of `__builtin_offsetof` and of `__builtin_types_compatible_p`,
 the selected association of a generic selection, what a builtin call
-lowers to (`builtinValue`), the expression of a native atomic
-operation and the value of a statement expression that is an lvalue
-(`ExprNode.stmtExpr`): what the elaborator sees (`node`). An atomic operation that
+lowers to (`builtinValue`) and the expression of a native atomic
+operation: what the elaborator sees (`node`). An atomic operation that
 lowering expands is its own node. -/
 def unparen : Expr → Expr
   | .mk (.paren x _) _ _ _ _ => x.unparen
@@ -680,7 +676,6 @@ def unparen : Expr → Expr
   | e@(.mk (.builtinCall _ _ _ (.atomic _)) _ _ _ _) => e
   | .mk (.builtinCall _ as _ l) t c loc s => builtinValue l as t c loc s
   | .mk (.atomicCompound _ _ _ (.native v)) _ _ _ _ => v.unparen
-  | .mk (.stmtExpr _ _ (some v)) _ .lvalue _ _ => v.unparen
   | e => e
 termination_by e => sizeOf e
 decreasing_by
@@ -695,7 +690,7 @@ lvalue, a function designator and a null pointer constant). -/
 @[inline] def node (e : Expr) : ExprNode :=
   match e.rawNode with
   | .paren .. | .sizeofExpr .. | .offsetof .. | .typesCompatible .. | .generic .. | .builtinCall ..
-  | .atomicCompound .. | .stmtExpr .. => e.unparen.rawNode
+  | .atomicCompound .. => e.unparen.rawNode
   | n => n
 
 /-- `e` with the span `s`. -/
@@ -949,6 +944,9 @@ structure Program where
   scope, in members, in parameter lists) that are not evaluated, typed, in
   source order (as `FunctionBody.typeofOperands`). -/
   typeofOperands : Array Expr := #[]
+  /-- The external symbols the unit uses (`Ast.Program.usedExternals`),
+  which lowering copies. -/
+  usedExternals : Array String := #[]
   deriving Inhabited
 
 end LeanCFrontend.TypedSource

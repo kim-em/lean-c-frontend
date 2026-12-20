@@ -47,6 +47,14 @@ their objects:
   units refer to its definition. Objects and functions share one
   namespace: two strong definitions of one symbol (two objects, two
   functions, or one of each) are an error (`link.error`, exit status 1).
+  So is a use (C11 6.9p5, `Program.usedExternals`) of a symbol that no
+  unit defines and that the linked program's AST does not refer to,
+  unless it is weak, declared in system-header context or a name of the C
+  standard library (the C library's): `extern int
+  missing; int x = 0 && &missing;` with no definition of `missing`
+  (`Link.checkUses`; docs/AST.md, *Used external identifiers*). GCC links
+  such a program; the frontend is stricter. The check runs with one file
+  too.
   Otherwise the strong definition prevails, or the first weak one. A GNU
   alias denotes the definition of its own unit, even when that definition
   is weak and another unit's overrides it (it is kept, renamed
@@ -107,7 +115,7 @@ OUTCOME is one of:
 
 | outcome | meaning |
 |---|---|
-| `exit N` | normal termination with status N (0–255): `main` returned or `exit`, `_Exit` or `quick_exit` was called. The status is the value modulo 256, as the host sees it |
+| `exit N` | normal termination with status N (0–255): `main` returned or `exit` was called. The status is the value modulo 256, as the host sees it |
 | `abort` | abnormal termination: `abort()` or `__builtin_trap()`. What the program wrote to stdout before is shown, but a real process may lose its buffered output |
 | `ub REASON FILE:LINE:COL -- MESSAGE` | undefined behaviour was reached (see below). The stdout is what was written before it; it is not an observation of the program, since undefined behaviour permits anything |
 | `unsupported WHAT FILE:LINE:COL -- MESSAGE` | the program did something the interpreter does not model |
@@ -176,9 +184,8 @@ another function: *Labels as values*).
 nor in the libc model), `external-object` (an access to an object declared
 but not defined, such as `environ`, or to the opaque `FILE` object of a
 standard stream), `stream` (output to `stdin` or to a stream other than the
-standard ones), `exit-unflushed` (`_Exit` or `quick_exit` with output
-written to stdout since its last flush: *libc*), `printf-conversion`
-(`%n`, `L`, the wide `%lc` and `%ls`, and other unmodelled conversions), `vla-large` (a variable length array object
+standard ones), `printf-conversion` (`%n`, `L`, the wide `%lc` and `%ls`, and
+other unmodelled conversions), `vla-large` (a variable length array object
 larger than 2^28 bytes, the interpreter's limit), `alloca-large` (an
 object of `__builtin_alloca` or its variants larger than the same limit),
 `stmt-expr-jump` (`return`, `break`,
@@ -874,10 +881,6 @@ documented (or observable) choices where C leaves one:
   `vprintf`/`vfprintf`, the `va_list` has consumed the arguments the
   format used, as with glibc (C11 makes its value indeterminate).
 - `puts` (returns the number of bytes written), `putchar`.
-- `printf`, `vprintf`, `puts` and `putchar` write to the stream the
-  program's `stdout` points to when they are called (glibc's `stdout` is an
-  object, which a program may assign `stderr` to, or another stream):
-  `stderr` is not observed, and another stream is as for `fprintf`.
 - `malloc`, `calloc` (never fail below 2^40 bytes; `malloc(0)` returns a
   unique pointer to zero bytes), `free` (`ub invalid-free` for a pointer
   that is not the start of a `malloc`ed block, `ub double-free`).
@@ -939,18 +942,6 @@ documented (or observable) choices where C leaves one:
   `__strncat_chk`, `__printf_chk`, `__fprintf_chk`, `__vprintf_chk` and
   `__vfprintf_chk`. The `sprintf` family is not modelled.
 - `abort` (outcome `abort`), `exit` (outcome `exit N`).
-- `_Exit` and `quick_exit` (outcome `exit N`, the status modulo 256, as for
-  `exit`). `atexit` and `at_quick_exit` are not modelled, so no handlers
-  run and `quick_exit` is `_Exit`. Unlike `exit`, `_Exit` does not flush
-  stdout (glibc's does not), and the interpreter writes stdout at once: a
-  call with output written to stdout since the last `fflush(stdout)` or
-  `fflush(NULL)` (or since the start of the run, if there was none) is
-  `unsupported exit-unflushed`, since whether a real run shows that output
-  depends on how stdout is buffered. `fflush(stderr)` and `fflush(stdin)`
-  do not count. For `exit`, `_Exit` and `quick_exit` called without a
-  prototype, an argument count other than one, or an argument whose
-  promoted type is neither `int` nor an `unsigned int` that `int` can
-  represent, is `ub incompatible-call` (C11 6.5.2.2p6).
 - `main` is called with no arguments, or with `argc = 1` and
   `argv = { "a.out", NULL }`.
 

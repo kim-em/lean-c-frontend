@@ -310,10 +310,6 @@ structure IState where
   depth : Nat := 0
   fuel : Nat
   out : ByteArray := .empty
-  /-- The size of `out` at the last `fflush(stdout)` or `fflush(NULL)` (0
-  before the first): whatever `out` has beyond it would still be in a real
-  run's stdout buffer, which `_Exit` and `quick_exit` do not flush. -/
-  flushedOut : Nat := 0
   log : Array Access := #[]
   vaLists : Array VaState := #[]
   /-- The choices to replay (exploration), then the choices made. -/
@@ -322,8 +318,7 @@ structure IState where
   rng : Nat := 0
   temps : Array AllocId := #[]
   /-- Objects of the libc model, created when first needed: the ctype
-  tables and the standard streams; and, as `var:NAME`, the program's
-  objects `stdin`, `stdout` and `stderr` that point to them. -/
+  tables and the standard streams. -/
   libcObjs : Std.HashMap String AllocId := {}
   /-- Where the run first executed a floating operation with a free result
   (`FloatBits.isFree`: more than one result permitted), counting the

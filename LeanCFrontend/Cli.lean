@@ -642,8 +642,10 @@ def main (args : List String) : IO UInt32 := do
   let elabOpts := if cfg.emit == .constfoldCheck then { cfg.opts with recordFolds := true }
     else if cfg.emit == .localsCheck then { cfg.opts with checkLocals := true } else cfg.opts
   -- Only the JSON outputs show the declarations' provenance, so only they
-  -- pay for hashing the files (`declSource`).
-  let withProvenance := cfg.emit == .json || cfg.emit == .jsonRoundTrip
+  -- pay for hashing the files (`declSource`), and the run, whose link
+  -- check takes the declarations in system-header context to be the C
+  -- library's (`Link.checkUses`).
+  let withProvenance := cfg.emit == .json || cfg.emit == .jsonRoundTrip || cfg.emit == .run
   -- The typed source tree is written after typing: lowering and the
   -- checker do not run.
   if cfg.emit == .typedJson || cfg.emit == .typedJsonRoundTrip then
@@ -731,7 +733,12 @@ def main (args : List String) : IO UInt32 := do
   match cfg.emit with
   | .summary => writeOutput cfg (Elab.summary cfg.opts (displayName file) tu.decls.size p); return 0
   | .layout => writeOutput cfg (Elab.layout cfg.opts p); return 0
-  | .run => writeRun cfg (Interp.run p cfg.opts.target cfg.interp)
+  | .run =>
+    -- The program is the whole program: its uses are checked as a link's
+    -- (`Link.checkUses`).
+    if let .error e := Link.checkUses #[p] then
+      printDiagnostics cfg #[Diagnostic.error "link.error" e]; return 1
+    writeRun cfg (Interp.run p cfg.opts.target cfg.interp)
   | .localsCheck => writeOutput cfg s!"locals check ok: {p.functions.size} functions\n"; return 0
   | .constfoldCheck =>
     let r := Interp.checkConstFold cfg.opts p folds

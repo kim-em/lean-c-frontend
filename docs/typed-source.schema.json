@@ -12,14 +12,15 @@
       "const": 1
     },
     "capabilities": {
-      "description": "What the producer guarantees beyond the version (docs/AST.md, Versioning): sizeof-erased-vm for an elaborated program; only those its input declared for a decoded document encoded again. A consumer tests membership; a document without the member was written before it existed, and the decoder accepts one.",
+      "description": "What the producer guarantees beyond the version (docs/AST.md, Versioning): sizeof-erased-vm and used-externals for an elaborated program; only those its input declared for a decoded document encoded again. A consumer tests membership; a document without the member was written before it existed, and the decoder accepts one.",
       "type": "array",
       "items": {
         "enum": [
-          "sizeof-erased-vm"
+          "sizeof-erased-vm",
+          "used-externals"
         ]
       },
-      "maxItems": 1
+      "maxItems": 2
     },
     "target": {
       "type": "string"
@@ -137,6 +138,14 @@
       "items": {
         "$ref": "#/$defs/function"
       }
+    },
+    "usedExternals": {
+      "description": "The symbols of the objects and functions with external linkage that the unit uses in the sense of C11 6.9p5 (C23 6.9.1p5, per dialect), whether or not the AST keeps the reference, each once, sorted by code point (Program.usedExternals; docs/AST.md, Used external identifiers); optional, absent when there are none.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1
     },
     "globalInits": {
       "type": "array",

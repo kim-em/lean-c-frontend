@@ -438,6 +438,8 @@ def encodeStringAux (p : Program) (caps : Array String := capabilities) : String
       key "locals"; wArr so.locals wLocal
       close
     if p.earlyAtomics then key "earlyAtomics"; wBool true
+    -- Optional too, omitted when empty: the external symbols used.
+    if !p.usedExternals.isEmpty then key "usedExternals"; wArr p.usedExternals wStr
     close
   let ((), st) := body.run { cold := { ldFormat := p.target.floatFormat .longDouble } }
   let head := Json.renderString
@@ -1083,7 +1085,7 @@ def decode (j : Json) : Except DecError Program := do
     let fs ← fieldsOpt j "a program" #["format", "version", "target", "files", "types", "composites",
       "enums", "globals", "functions", "strings", "typedefs"] #["capabilities", "fileAsms", "builtins",
       "pragmas", "sharedGlobals", "sharedFunctions", "globalInits", "sharedGlobalInits", "earlyAtomics",
-      "sourceOnly", "typeofOperands"]
+      "sourceOnly", "typeofOperands", "usedExternals"]
     fldD fs "capabilities" () decCapabilities
     let targetName ← fld fs "target" decStr
     let some target := Target.byName? targetName
@@ -1148,7 +1150,8 @@ def decode (j : Json) : Except DecError Program := do
                globalInits := ← inits "globalInits" globals.size,
                sharedGlobalInits := ← inits "sharedGlobalInits" sharedGlobals.size,
                earlyAtomics := ← fldD fs "earlyAtomics" false decBool, sourceOnly,
-               typeofOperands := ← fldD fs "typeofOperands" #[] (decArrayOf decExpr) }
+               typeofOperands := ← fldD fs "typeofOperands" #[] (decArrayOf decExpr),
+               usedExternals := ← fldD fs "usedExternals" #[] decUsedExternals }
   m { types := #[], files := #[] }
 
 
