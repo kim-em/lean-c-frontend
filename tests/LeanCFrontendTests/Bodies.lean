@@ -1830,6 +1830,33 @@ def nullPointerTests : List TestCase :=
     "extern int a[]; int f(void) { return (void *)0 == &a; } int g(int c) { return (c ? &a : (void *)0) != 0; } int a[2];"
     ["return ((void *)0) == (&a);", ": ((void *)0)) != 0;"]
 
+/-- The composite behind `__builtin_va_list` (`Elab.vaListComposite`, entry
+0 of every composite table) is the composite of the written-out structure,
+apart from the tag (#420): on x86-64 System V's `__va_list_tag`, on AArch64
+AAPCS64's `__va_list`. The members are compared exactly, `align` included,
+but for `declRange`, the source range of the written-out declaration. -/
+def vaListCompositeTests : List TestCase :=
+  let case (tg : Target) (src : String) : List TestCase :=
+    let (p, ds) := elabC src "gnu17" tg
+    let (c, _) := Elab.vaListComposite tg
+    let w? := p.composites[1]?
+    let ms := (w?.map (·.members.map ({ · with declRange := none }))).getD #[]
+    [checkEq s!"{tg.name}: the written-out va_list structure: no errors" (errorIds ds) [],
+     checkEq s!"{tg.name}: va_list members as written out" c.members ms,
+     checkEq s!"{tg.name}: va_list member alignments" (c.members.map (·.align))
+       (ms.map (·.align)),
+     checkEq s!"{tg.name}: va_list composite as written out, apart from the tag"
+       (some { c with tag := none })
+       (w?.map ({ · with tag := none, members := ms, defRange := none }))]
+  case .x86_64_linux
+    "struct s { unsigned gp_offset, fp_offset; void *overflow_arg_area, *reg_save_area; };" ++
+  case .aarch64_linux
+    "struct s { void *__stack, *__gr_top, *__vr_top; int __gr_offs, __vr_offs; };" ++
+  [checkEq "x86-64: va_list member alignments" ((Elab.vaListComposite .x86_64_linux).1.members.map (·.align))
+     #[4, 4, 8, 8],
+   checkEq "aarch64-linux: va_list member alignments"
+     ((Elab.vaListComposite .aarch64_linux).1.members.map (·.align)) #[8, 8, 8, 4, 4]]
+
 def suites : List (String × List TestCase) :=
   [("initialiser-list order", initOrderTests), ("trap order", trapOrderTests),
    ("labels as values", labelTests),
@@ -1841,6 +1868,7 @@ def suites : List (String × List TestCase) :=
    ("named constants", constexprTests), ("constexpr bit-fields", constexprBitFieldTests),
    ("integer types of widths in the checker", bitsCheckTests), ("bit-field promotion", bitFieldTests),
    ("parameter types", paramTests), ("va_list operands", vaListTests),
+   ("the va_list composite", vaListCompositeTests),
    ("variably modified statics", vmStaticTests), ("file-scope asm", fileAsmTests),
    ("type queries and identity casts", typeQueryTests), ("VLA pointer updates", vmPtrUpdateTests), ("embedder builtins", builtinTests),
    ("cast expressions", castFlagTests), ("--emit=c typeof fallbacks", typeofFallbackTests),

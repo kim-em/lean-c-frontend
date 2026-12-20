@@ -120,10 +120,10 @@ structure, which every program carries (`docs/AST.md`, *Builtins*). -/
 def vaListTag : Composite :=
   { tag := some "__va_list_tag", isUnion := false,
     members := #[
-      { name := some "gp_offset", type := q (.int .uint), offset := 0 },
-      { name := some "fp_offset", type := q (.int .uint), offset := 4 },
-      { name := some "overflow_arg_area", type := ptrT (q .void), offset := 8 },
-      { name := some "reg_save_area", type := ptrT (q .void), offset := 16 }],
+      { name := some "gp_offset", type := q (.int .uint), offset := 0, align := 4 },
+      { name := some "fp_offset", type := q (.int .uint), offset := 4, align := 4 },
+      { name := some "overflow_arg_area", type := ptrT (q .void), offset := 8, align := 8 },
+      { name := some "reg_save_area", type := ptrT (q .void), offset := 16, align := 8 }],
     size := 24, align := 8, complete := true, hasFlexibleArray := false, packed := false }
 
 def program (globals : Array GlobalVar) (functions : Array FunctionDecl)

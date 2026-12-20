@@ -864,6 +864,20 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **The `va_list` composite's members are aligned as their types (#420;
+  in place in AST version 1, from the commit that makes it; docs/AST.md,
+  *Builtins*).** Composite 0, the structure behind `__builtin_va_list`
+  (`__va_list_tag` on x86-64, `__va_list` on AArch64), gave every member
+  `align` 1; each member's `align` is now its type's alignment, as for a
+  member of the same structure written out: 4, 4, 8, 8 on x86-64
+  (`gp_offset`, `fp_offset`, `overflow_arg_area`, `reg_save_area`) and 8,
+  8, 8, 4, 4 on AArch64 (`__stack`, `__gr_top`, `__vr_top`, `__gr_offs`,
+  `__vr_offs`). Nothing else in the composite changes (offsets, size and
+  alignment were already right), but composite 0 is in every program, so
+  every JSON document changes in those values. A consumer that checks
+  `Member.align` against the member's type (rejecting a `va_list` object
+  before) now accepts it.
+
 - **The external identifiers a unit uses, and a link check of them (#335,
   decision 78; new in place in AST version 1, from the commit that makes
   it):** `Program` (and `TypedSource.Program`) has a new field,
@@ -929,6 +943,7 @@ requirement `hardwarefloat`).
   the number of the header's declarations. docs/INTERFACE.md, *Units on a header program*;
   `tests/LeanCFrontendTests/KernelHeader.lean`; `tests/embed/run.sh`,
   section 12.
+
 - **Declarations and attributes as GCC 14 treats them (#389; in place in
   AST version 1, from the commit that makes it; docs/AST.md, *Builtins*,
   *Functions*, *Attributes*).** A library function a builtin call declared
