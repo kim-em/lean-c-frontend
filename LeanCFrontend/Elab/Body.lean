@@ -3172,7 +3172,17 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
     | none => pure ()
     -- The pragmas in the value's type names are statements before it.
     stmts := stmts ++ (← takePragmasSince n).map .pragma
-    stmts := stmts ++ (← blockItems trail false)
+    -- A `void` value followed by inert items (`({ (void)f(); ; })`, as
+    -- `--emit=c` writes a statement expression without a value) is a
+    -- statement: its value is `void` either way.
+    if !trail.isEmpty && cat == .rvalue then
+      if let some v := value then
+        if v.ty.ty.isVoid then
+          stmts := stmts.push (.expr v)
+          value := none
+    -- (The items after the value are placed after the statements that
+    -- compute it, below.)
+    let trailStmts ← blockItems trail false
     -- The variable length arrays of the body are freed at its end (by
     -- lowering, `TypedSource.LowerCtx.freeing`), after the value is
     -- computed: into a temporary of the statement expression, when there is
@@ -3199,7 +3209,7 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
           | _ => false
         if plain then
           value := some v
-          let (id, _, out) ← closeScope (vmBounds v.ty.ty) stmts value
+          let (id, _, out) ← closeScope (vmBounds v.ty.ty) (stmts ++ trailStmts) value
           return mkE (.stmtExpr id out value) v.ty.unqual cat pos
         -- The value of a bit-field is kept with GCC's type of the field
         -- (`bitFieldOwnType`), which promotes as the field's value does.
@@ -3229,7 +3239,7 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
           let parent := c.scopeIds[c.scopeIds.size - 2]?.getD 0
           modifyFn fun c => { c with dropped := (c.dropped.erase id).alter parent fun o => some (o.getD #[] ++ ds) }
     let ty := (value.map fun v => if cat == .lvalue then v.ty else v.ty.unqual).getD (.ofType .void)
-    let (id, _, out) ← closeScope (vmBounds ty.ty ++ keepAll) stmts value
+    let (id, _, out) ← closeScope (vmBounds ty.ty ++ keepAll) (stmts ++ trailStmts) value
     return mkE (.stmtExpr id out value) ty cat pos
 
 -- Initialisers
