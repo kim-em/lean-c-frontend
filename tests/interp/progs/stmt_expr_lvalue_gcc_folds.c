@@ -36,7 +36,8 @@ int main(void) {
   ({ __real__ vz; }) = 3.0;
   printf("%g %g\n", __real__ *pz, __imag__ vz);
   _Alignas(64) int al = 0;
-  printf("%zu %zu %zu %zu\n", __alignof__(({ al; })), __alignof__(al), __alignof__(({ pk.i; })), __alignof__(pk.i));
+  printf("%zu %zu %zu %zu %zu %zu\n", __alignof__(({ al; })), __alignof__(al), __alignof__(({ pk.i; })), __alignof__(pk.i),
+         __alignof__(*&({ al; })), __alignof__(*&al));
   int a[8] = {0};
   void *vp = a;
   ({ a[sizeof((int (*)[n++])vp) - sizeof(vp)]; }) = 2;
