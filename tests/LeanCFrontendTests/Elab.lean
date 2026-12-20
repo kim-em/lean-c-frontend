@@ -414,6 +414,16 @@ def keptConditions : List TestCase :=
    checkEq "a block-scope static keeps its condition"
      ((condOf (typedScalar (fp ++ "F g(void) { static F b = (void *)f ? f : 0; return b; }") "b")).map namedSyms)
      (some #["f"]),
+   -- (Its truth is computed from its operands' evaluations, which the
+   -- fold shares, #396.)
+   checkEq "a condition under a conversion and arithmetic keeps its own condition"
+     ((condOf (typedScalar (fp ++ "int *p = (char *)(&obj ? &obj : 0) + 1 ? &obj : 0;") "p")).map fun c =>
+       match c.node with
+       | .ptrAdd (.mk (.conv .pointerToPointer (.mk (.cond (.mk (.addrOf _) ..) _ _) ..) ..) ..) .. => true
+       | _ => false) (some true),
+   checkEq "a condition that leaves its object through a char * conversion is not constant"
+     (errorIds c17 "int a[2], obj; int *p = ((char *)(a + 2) + 1 ? &obj : 0) ? &obj : 0;")
+     ["init.not-constant"],
    checkEq "an arithmetic condition is its value"
      ((condOf (typedScalar (fp ++ "int *p = !f ? 0 : &obj;") "p")).map (·.node matches .intConst 0))
      (some true),

@@ -814,6 +814,78 @@ def truth (s : State) (a : AddrSum) : PEval Bool :=
 
 end AddrSum
 
+/-! The steps of `lvalP` and `ptrEval` at one node, given the evaluation of
+its operand: shared with `foldPtrCondsV`, which evaluates each node of a
+pointer constant once while it folds it (#396). -/
+
+/-- `lvalP` of the member `i` of the composite `c`, of the lvalue `b`. -/
+def lvalMember (s : State) (b : LVal) (c i : Nat) : LVal :=
+  let ms := (s.composites[c]?.map (·.members)).getD #[]
+  let mo := b.off + memberOffset s c i
+  let mty := (ms[i]?).map (·.type.ty)
+  let mEnd : Option Int := ((mty.bind (typeLayout s ·)).map (·.size)).map (mo + ·)
+  let last := i + 1 == ms.size && mty.any (· matches .array ..)
+  let hi := if last then b.range.2 <|> mEnd else mEnd
+  let r : Extent := (mo, hi)
+  { sym := b.sym, off := mo, size := hi.map (· - mo), arr := r, agg := b.range, ub := b.ub, ovf := b.ovf, rt := b.rt }
+
+/-- `lvalP` of the lvalue `e`, `*p` with `p` evaluated to `pv`. -/
+def lvalDeref (s : State) (e : AExpr) (pv : PVal) : Option LVal :=
+  match pv.val with
+  | .addr sym o =>
+    let size : Option Int :=
+      if e.ty.ty matches .function .. then some 0 else (typeLayout s e.ty.ty).map (·.size)
+    let inside := pv.ext.1 ≤ o && match pv.ext.2, size with
+      | some h, some n => o + n ≤ h
+      | some h, none => o ≤ h
+      | none, _ => o == pv.ext.1
+    let ub := pv.ub <|> (if inside then none
+      else some "an lvalue outside its array or object, which C does not define (6.5.6p8)")
+    some { sym, off := o, size, arr := pv.ext, agg := pv.ext, ub, ovf := pv.ovf, rt := pv.rt }
+  | _ => none
+
+/-- `ptrEval` of the address of the lvalue `l` (`&x`). -/
+def LVal.addrP (l : LVal) : PVal :=
+  { val := .addr l.sym l.off, ext := l.arr, agg := l.agg, ub := l.ub, ovf := l.ovf, rt := l.rt }
+
+/-- `ptrEval` of the array or function `l` decayed to a pointer. -/
+def LVal.decayP (l : LVal) : PVal :=
+  { val := .addr l.sym l.off, ext := l.range, agg := l.range, ub := l.ub, ovf := l.ovf, rt := l.rt }
+
+/-- `ptrEval` of the pointer conversion `e` of `x`, evaluated to `p`:
+converted to a pointer to a character type or `void` from another, it may
+reach every byte of its object (6.3.2.3p7). -/
+def ptrConvStep (s : State) (bounds : Bool) (e x : AExpr) (p : PVal) : PVal :=
+  let charOrVoid (t : CType) : Bool :=
+    t == .void || (intKindOf? s t).any fun k => k == .char || k == .schar || k == .uchar
+  let pointee (t : CType) : Option CType := match t with
+    | .pointer q => some q.ty
+    | _ => none
+  if (pointee e.ty.ty).any charOrVoid && !(pointee x.ty.ty).any charOrVoid then
+    match p.val with
+    | .addr sym _ => let r : Extent := (0, if bounds then objEnd s sym else none); { p with ext := r, agg := r }
+    | _ => p
+  else p
+
+/-- `ptrEval` of `p + i` (`p - i` with `sub`) scaled by `sz`, with `p`
+evaluated to `pv`: arithmetic must give an address in its array or just
+past its end (6.5.6p8), and on a null or integer-valued pointer must add
+nothing. -/
+def ptrAddStep (s : State) (pv : PVal) (i : AExpr) (sz : Nat) (sub : Bool) : Option PVal := do
+  let m : Int := (2 ^ (8 * s.target.pointer.size) : Nat)
+  let .ok (k, ovf) := (evalIntConst s i.toAstConst).run false | none
+  let d : Int := if sub then -(k * sz) else k * sz
+  let ovf' := pv.ovf || ovf
+  match pv.val with
+  | .addr sym o =>
+    let ub := pv.ub <|> (if pv.ext.holds (o + d) then none else some outsideWhy)
+    return { pv with val := .addr sym (o + d), ovf := ovf', ub }
+  | .int v =>
+    let ub := pv.ub <|> (if d == 0 then none
+      else some "arithmetic on a null or integer-valued pointer, which points to no object (6.5.6p8)")
+    return { pv with val := .int ((v + d) % m), ovf := ovf', ub }
+  | .label .. => none
+
 mutual
 /-- Fold an arithmetic constant expression (C11 6.6p8): integer, floating
 and character constants, `sizeof` and `_Alignof` results, and casts between
@@ -1061,26 +1133,11 @@ partial def lvalP (s : State) (e : AExpr) (bounds : Bool := true) : PEval LVal :
   | .stringLit sym => pure (self sym)
   | .member x c i => do
     let b ← lvalP s x bounds
-    let ms := (s.composites[c]?.map (·.members)).getD #[]
-    let mo := b.off + memberOffset s c i
-    let mty := (ms[i]?).map (·.type.ty)
-    let mEnd : Option Int := ((mty.bind (typeLayout s ·)).map (·.size)).map (mo + ·)
-    let last := i + 1 == ms.size && mty.any (· matches .array ..)
-    let hi := if last then b.range.2 <|> mEnd else mEnd
-    let r : Extent := (mo, hi)
-    return { sym := b.sym, off := mo, size := hi.map (· - mo), arr := r, agg := b.range, ub := b.ub, ovf := b.ovf, rt := b.rt }
+    return lvalMember s b c i
   | .deref p _ => do
     let pv ← ptrEval s p bounds
-    let .addr sym o := pv.val | failure
-    let size : Option Int :=
-      if e.ty.ty matches .function .. then some 0 else (typeLayout s e.ty.ty).map (·.size)
-    let inside := pv.ext.1 ≤ o && match pv.ext.2, size with
-      | some h, some n => o + n ≤ h
-      | some h, none => o ≤ h
-      | none, _ => o == pv.ext.1
-    let ub := pv.ub <|> (if inside then none
-      else some "an lvalue outside its array or object, which C does not define (6.5.6p8)")
-    return { sym, off := o, size, arr := pv.ext, agg := pv.ext, ub, ovf := pv.ovf, rt := pv.rt }
+    let some l := lvalDeref s e pv | failure
+    return l
   | _ => failure
 
 /-- Evaluate the address constant or integer-valued pointer constant `e`
@@ -1099,30 +1156,16 @@ pointer kept as it is, whose arithmetic is the consumer's to check). -/
 partial def ptrEval (s : State) (e : AExpr) (bounds : Bool := true) : PEval PVal :=
   let w := 8 * s.target.pointer.size
   let m : Int := (2 ^ w : Nat)
-  let whole (p : PVal) : PVal := match p.val with
-    | .addr sym _ => let r : Extent := (0, if bounds then objEnd s sym else none); { p with ext := r, agg := r }
-    | _ => p
-  let charOrVoid (t : CType) : Bool :=
-    t == .void || (intKindOf? s t).any fun k => k == .char || k == .schar || k == .uchar
-  let pointee (t : CType) : Option CType := match t with
-    | .pointer q => some q.ty
-    | _ => none
   let conv (x : AExpr) : PEval PVal := do
-    let p ← ptrEval s x bounds
-    if (pointee e.ty.ty).any charOrVoid && !(pointee x.ty.ty).any charOrVoid then return whole p
-    return p
+    return ptrConvStep s bounds e x (← ptrEval s x bounds)
   match e.node with
   -- `&*q` is `q`, not dereferenced (C11 6.5.3.2p3), also when it is an
   -- integer value (`&*(int *)0`).
   | .addrOf x =>
     match x.node with
     | .deref q _ => ptrEval s q bounds
-    | _ => do
-      let l ← lvalP s x bounds
-      return { val := .addr l.sym l.off, ext := l.arr, agg := l.agg, ub := l.ub, ovf := l.ovf, rt := l.rt }
-  | .conv .arrayDecay x _ _ | .conv .functionDecay x _ _ => do
-    let l ← lvalP s x bounds
-    return { val := .addr l.sym l.off, ext := l.range, agg := l.range, ub := l.ub, ovf := l.ovf, rt := l.rt }
+    | _ => return (← lvalP s x bounds).addrP
+  | .conv .arrayDecay x _ _ | .conv .functionDecay x _ _ => return (← lvalP s x bounds).decayP
   | .conv .pointerToPointer x _ _ => conv x
   -- A pointer cast that needs no conversion.
   | .conv .cast x _ _ => if e.ty.ty.isPointer then conv x else failure
@@ -1174,18 +1217,8 @@ partial def ptrEval (s : State) (e : AExpr) (bounds : Bool := true) : PEval PVal
       | _ => failure
   | .ptrAdd p i sz sub => do
     let pv ← ptrEval s p bounds
-    let .ok (k, ovf) := (evalIntConst s i.toAstConst).run false | failure
-    let d : Int := if sub then -(k * sz) else k * sz
-    let ovf' := pv.ovf || ovf
-    match pv.val with
-    | .addr sym o =>
-      let ub := pv.ub <|> (if pv.ext.holds (o + d) then none else some outsideWhy)
-      return { pv with val := .addr sym (o + d), ovf := ovf', ub }
-    | .int v =>
-      let ub := pv.ub <|> (if d == 0 then none
-        else some "arithmetic on a null or integer-valued pointer, which points to no object (6.5.6p8)")
-      return { pv with val := .int ((v + d) % m), ovf := ovf', ub }
-    | .label .. => failure
+    let some q := ptrAddStep s pv i sz sub | failure
+    return q
   | .intConst v => if e.ty.ty matches .nullptr then pure { val := .int v } else failure
   | .labelAddr f l => pure { val := .label f l }
   | _ => failure
@@ -1439,94 +1472,138 @@ selected arm alone, `Expr.plainAddress`), a pointer condition is folded to
 1 or 0 too, and a conditional whose selected arm has its type is that
 arm. -/
 partial def foldPtrConds (s : State) (e : AExpr) (keepConds : Bool := true) : AExpr :=
-  let re (n : ExprNode) : AExpr := .mk n e.ty e.cat e.loc e.span
-  let int (x : AExpr) : AExpr := match (evalIntConst s x.toAstConst).run false with
-    | .ok (v, _) => .mk (.intConst v) x.ty.unqual .rvalue x.loc x.span
-    | .error _ => x
-  match e.node with
-  -- Through the lvalue whose address it is (`&(c ? a : b)[1]`).
-  | .conv .arrayDecay x _ _ => re (.conv .arrayDecay (foldLvalue x) false false)
-  | .conv .functionDecay x _ _ => re (.conv .functionDecay (foldLvalue x) false false)
-  | .addrOf x => re (.addrOf (foldLvalue x))
-  | .conv .intToPointer x c fa =>
-    match (evalIntConst s x.toAstConst).run false with
-    | .ok _ => re (.conv .intToPointer (int x) c fa)
-    | .error _ =>
-      -- An address converted to an integer and back: the pointer
-      -- constant of that address (`addrSum`, `AddrSum.ptrExpr`).
-      match (addrSum s x).run' none with
-      | some a =>
-        match a.terms with
-        | [(key, 1)] =>
-          match a.ptrExpr s key (a.signedOff s.target) e.loc e.span with
-          | some q =>
-            let q := foldPtrConds s q keepConds
-            let q := if keepConds then a.keepConds (foldPtrConds s · keepConds) q else q
-            re (.conv .pointerToPointer q c false)
-          | none => e
-        | _ => e
-      | none => e
-  | .conv .lvalue x _ _ =>
-    match namedConstantT s x with
-    | some (.scalar v) => foldPtrConds s (.ofAst v) keepConds
-    | some .zero => re (.conv .nullToPointer (.mk (.intConst 0) (.ofType (.int .int)) .rvalue e.loc e.span) false false)
-    | _ => e
-  -- A `nullptr_t` value converted to a pointer (C23 6.3.2.4): its operand
-  -- folded as a pointer constant (`(int *)(1 ? nullptr : n)` keeps the
-  -- conditional, without the arm not evaluated); one that is not constant
-  -- (a `nullptr_t` object read, `(int *)n`, which GCC accepts, every such
-  -- value being null) is that value, `intConst 0` of type `nullptr_t`.
-  | .conv .nullToPointer x c fa =>
-    if x.ty.ty matches .nullptr then
-      let x' := foldPtrConds s x keepConds
-      let x' := if ((ptrEval s x').run' none).isSome then x'
-        else .mk (.intConst 0) x.ty.unqual .rvalue x.loc x.span
-      re (.conv .nullToPointer x' c fa)
-    else e
-  | .conv k x c _ =>
-    if k matches .pointerToPointer || (k matches .cast && e.ty.ty.isPointer) then
-      re (.conv k (foldPtrConds s x keepConds) c false)
-    else e
-  | .ptrAdd p i sz sub => re (.ptrAdd (foldPtrConds s p keepConds) (int i) sz sub)
-  | .cond c a b =>
-    -- A constant condition: the conditional stays, with its condition
-    -- (evaluated, 6.5.15p4) and the selected arm, and a null pointer of
-    -- its type for the other arm, which is not evaluated (it need not be
-    -- constant, nor refer to no automatic object: `1 ? &g : p`). A
-    -- pointer condition is kept as the pointer constant it is, its own
-    -- conditions folded (`&f ? f : 0`, `(F)1 ? f : 0`: a consumer walking
-    -- the initialiser sees it, #367); an arithmetic one, as the integer
-    -- constant 1 or 0 (its value: arithmetic in a static initialiser is
-    -- folded, `1.0i ? &a : &b`).
-    let ptrC := c.ty.ty.isPointer || c.ty.ty matches .nullptr
-    let truth : Option Bool :=
-      if ptrC then
-        ((ptrEval s c).run' none).bind fun v => (ptrTruthE s v).toOption
-      else match (evalArithV s c).run false with
-        | .ok (v, _) => some !v.isZero
-        | .error _ => none
-    match truth with
-    | some t =>
-      let (sel, dead) := if t then (a, b) else (b, a)
-      let sel := foldPtrConds s sel keepConds
-      let zero : AExpr := .mk (.intConst 0) (.ofType (.int .int)) .rvalue dead.loc dead.span
-      let null : AExpr := if dead.ty.ty matches .nullptr then .mk (.intConst 0) dead.ty .rvalue dead.loc dead.span
-        else .mk (.conv .nullToPointer zero false false) dead.ty .rvalue dead.loc dead.span
-      if !keepConds && sel.ty.ty == e.ty.ty then sel else
-      let c' : AExpr := if ptrC && keepConds then foldPtrConds s c
-        else .mk (.intConst (if t then 1 else 0)) (.ofType (.int .int)) .rvalue c.loc c.span
-      re (if t then .cond c' sel null else .cond c' null sel)
-    | none => re (.cond (foldPtrConds s c keepConds) (foldPtrConds s a keepConds) (foldPtrConds s b keepConds))
-  | _ => e
+  (foldPtrCondsV e keepConds).1
 where
+  /-- `foldPtrConds`, with the evaluation of `e` as it is (not folded),
+  `(ptrEval s e).run' none`, as a thunk: the truth of a pointer condition
+  is that of its evaluation, which is computed from those of its operands,
+  so that each node of a pointer constant is evaluated once however deep
+  its conditions nest in the conditions of others (`((&g ? &g : 0) ? &g :
+  0) ? &g : 0`, #396), not once for each conditional it is under. An
+  evaluation that is not a step of its operands' (`lvalP` of a symbol, an
+  integer converted to a pointer) is `ptrEval`'s own. -/
+  foldPtrCondsV (e : AExpr) (keepConds : Bool) : AExpr × Thunk (Option PVal) :=
+    let re (n : ExprNode) : AExpr := .mk n e.ty e.cat e.loc e.span
+    let int (x : AExpr) : AExpr := match (evalIntConst s x.toAstConst).run false with
+      | .ok (v, _) => .mk (.intConst v) x.ty.unqual .rvalue x.loc x.span
+      | .error _ => x
+    -- `ptrEval` of `e`, when needed.
+    let own : Thunk (Option PVal) := Thunk.mk fun _ => (ptrEval s e).run' none
+    match e.node with
+    -- Through the lvalue whose address it is (`&(c ? a : b)[1]`).
+    | .conv .arrayDecay x _ _ =>
+      let (x', l) := foldLvalueV x keepConds
+      (re (.conv .arrayDecay x' false false), l.map (·.map (·.decayP)))
+    | .conv .functionDecay x _ _ =>
+      let (x', l) := foldLvalueV x keepConds
+      (re (.conv .functionDecay x' false false), l.map (·.map (·.decayP)))
+    | .addrOf x =>
+      match x.node with
+      -- (`&*q` is `q`, as `ptrEval` has it.)
+      | .deref q sb =>
+        let (q', pq) := foldPtrCondsV q keepConds
+        (re (.addrOf (.mk (.deref q' sb) x.ty x.cat x.loc x.span)), pq)
+      | _ =>
+        let (x', l) := foldLvalueV x keepConds
+        (re (.addrOf x'), l.map (·.map (·.addrP)))
+    | .conv .intToPointer x c fa =>
+      match (evalIntConst s x.toAstConst).run false with
+      | .ok _ => (re (.conv .intToPointer (int x) c fa), own)
+      | .error _ =>
+        -- An address converted to an integer and back: the pointer
+        -- constant of that address (`addrSum`, `AddrSum.ptrExpr`).
+        match (addrSum s x).run' none with
+        | some a =>
+          match a.terms with
+          | [(key, 1)] =>
+            match a.ptrExpr s key (a.signedOff s.target) e.loc e.span with
+            | some q =>
+              let q := foldPtrConds s q keepConds
+              let q := if keepConds then a.keepConds (foldPtrConds s · keepConds) q else q
+              (re (.conv .pointerToPointer q c false), own)
+            | none => (e, own)
+          | _ => (e, own)
+        | none => (e, own)
+    | .conv .lvalue x _ _ =>
+      match namedConstantT s x with
+      | some (.scalar v) => foldPtrCondsV (.ofAst v) keepConds
+      | some .zero =>
+        (re (.conv .nullToPointer (.mk (.intConst 0) (.ofType (.int .int)) .rvalue e.loc e.span) false false), own)
+      | _ => (e, own)
+    -- A `nullptr_t` value converted to a pointer (C23 6.3.2.4): its operand
+    -- folded as a pointer constant (`(int *)(1 ? nullptr : n)` keeps the
+    -- conditional, without the arm not evaluated); one that is not constant
+    -- (a `nullptr_t` object read, `(int *)n`, which GCC accepts, every such
+    -- value being null) is that value, `intConst 0` of type `nullptr_t`.
+    | .conv .nullToPointer x c fa =>
+      if x.ty.ty matches .nullptr then
+        let x' := foldPtrConds s x keepConds
+        let x' := if ((ptrEval s x').run' none).isSome then x'
+          else .mk (.intConst 0) x.ty.unqual .rvalue x.loc x.span
+        (re (.conv .nullToPointer x' c fa), own)
+      else (e, own)
+    | .conv k x c _ =>
+      if k matches .pointerToPointer || (k matches .cast && e.ty.ty.isPointer) then
+        let (x', p) := foldPtrCondsV x keepConds
+        (re (.conv k x' c false), p.map (·.map (ptrConvStep s true e x)))
+      else (e, own)
+    | .ptrAdd p i sz sub =>
+      let (p', pv) := foldPtrCondsV p keepConds
+      (re (.ptrAdd p' (int i) sz sub), pv.map (·.bind (ptrAddStep s · i sz sub)))
+    | .cond c a b =>
+      -- A constant condition: the conditional stays, with its condition
+      -- (evaluated, 6.5.15p4) and the selected arm, and a null pointer of
+      -- its type for the other arm, which is not evaluated (it need not be
+      -- constant, nor refer to no automatic object: `1 ? &g : p`). A
+      -- pointer condition is kept as the pointer constant it is, its own
+      -- conditions folded (`&f ? f : 0`, `(F)1 ? f : 0`: a consumer walking
+      -- the initialiser sees it, #367); an arithmetic one, as the integer
+      -- constant 1 or 0 (its value: arithmetic in a static initialiser is
+      -- folded, `1.0i ? &a : &b`).
+      let ptrC := c.ty.ty.isPointer || c.ty.ty matches .nullptr
+      -- The condition folded (a pointer one that is kept; another is folded
+      -- only when its truth is not known), and its truth, with whether an
+      -- integer on its path overflowed (`ptrEval`'s). Without `keepConds`
+      -- a known condition is dropped, so it is only evaluated, once, its
+      -- conditions not folded.
+      let ptrTruthOvf (v : PVal) : Option (Bool × Bool) := (ptrTruthE s v).toOption.map (·, v.ovf)
+      let (cF, truth) : Option AExpr × Option (Bool × Bool) :=
+        if ptrC && keepConds then
+          let (c', pc) := foldPtrCondsV c keepConds
+          (some c', pc.get.bind ptrTruthOvf)
+        else if ptrC then (none, ((ptrEval s c).run' none).bind ptrTruthOvf)
+        else match (evalArithV s c).run false with
+          | .ok (v, ovf) => (none, some (!v.isZero, ovf))
+          | .error _ => (none, none)
+      let cFold : Unit → AExpr := fun _ => cF.getD (foldPtrConds s c keepConds)
+      match truth with
+      | some (t, o) =>
+        let (sel, dead) := if t then (a, b) else (b, a)
+        let (sel, ps) := foldPtrCondsV sel keepConds
+        let v := ps.map (·.map fun p => { p with ovf := p.ovf || o })
+        let zero : AExpr := .mk (.intConst 0) (.ofType (.int .int)) .rvalue dead.loc dead.span
+        let null : AExpr := if dead.ty.ty matches .nullptr then .mk (.intConst 0) dead.ty .rvalue dead.loc dead.span
+          else .mk (.conv .nullToPointer zero false false) dead.ty .rvalue dead.loc dead.span
+        if !keepConds && sel.ty.ty == e.ty.ty then (sel, v) else
+        let c' : AExpr := if ptrC && keepConds then cFold ()
+          else .mk (.intConst (if t then 1 else 0)) (.ofType (.int .int)) .rvalue c.loc c.span
+        (re (if t then .cond c' sel null else .cond c' null sel), v)
+      | none =>
+        (re (.cond (cFold ()) (foldPtrConds s a keepConds) (foldPtrConds s b keepConds)), Thunk.pure none)
+    | _ => (e, own)
   /-- The lvalue `x` (`lvalueAddr`) with the conditions of the pointer
-  constants it is reached through folded. -/
-  foldLvalue (x : AExpr) : AExpr :=
+  constants it is reached through folded, and `(lvalP s x).run' none` (as
+  `foldPtrCondsV`). -/
+  foldLvalueV (x : AExpr) (keepConds : Bool) : AExpr × Thunk (Option LVal) :=
     let re (n : ExprNode) : AExpr := .mk n x.ty x.cat x.loc x.span
     match x.node with
-    | .member y c i => re (.member (foldLvalue y) c i)
-    | .deref p sb => re (.deref (foldPtrConds s p keepConds) sb)
-    | _ => x
+    | .member y c i =>
+      let (y', l) := foldLvalueV y keepConds
+      (re (.member y' c i), l.map (·.map (lvalMember s · c i)))
+    | .deref p sb =>
+      let (p', pv) := foldPtrCondsV p keepConds
+      (re (.deref p' sb), pv.map (·.bind (lvalDeref s x ·)))
+    | _ => (x, Thunk.mk fun _ => (lvalP s x).run' none)
 
 /-- The truth value of a pointer constant converted to `_Bool` that a
 `_Bool` object, element or bit-field keeps (`ptrTruthKept`): 0 for a null
