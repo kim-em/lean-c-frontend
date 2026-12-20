@@ -197,8 +197,9 @@ gp_offset; unsigned fp_offset; void *overflow_arg_area; void
 `__builtin_va_list` is `struct __va_list_tag [1]`. On AArch64 it is the
 AAPCS64 structure `struct __va_list { void *__stack; void *__gr_top; void
 *__vr_top; int __gr_offs; int __vr_offs; }` (32 bytes, alignment 8), and
-`__builtin_va_list` is that structure itself, not an array. User code
-cannot name either tag.
+`__builtin_va_list` is that structure itself, not an array. Each member
+has the alignment it has in the written-out structure (`Member.align`).
+User code cannot name either tag.
 
 ## Targets
 

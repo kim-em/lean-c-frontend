@@ -22,7 +22,8 @@ open LeanCFrontend.TypedSource (FunctionDecl)
 
 /-! ## The initial state -/
 
-/-- The composite behind `__builtin_va_list`, laid out like any other. -/
+/-- The composite behind `__builtin_va_list`, laid out like any other, its
+members as those of the written-out structure. -/
 def vaListComposite (t : Target) : Composite × Bool :=
   let ptr : QualType := .ofType (.pointer (.ofType .void))
   let (tag, fields) : String × List (String × QualType) := match t.vaList with
@@ -42,8 +43,12 @@ def vaListComposite (t : Target) : Composite × Bool :=
     | .sysv => .sysv
     | .aapcs64 => .aapcs64
   let res := Layout.layout { isUnion := false, packed := false, fields := specs, abi }
+  -- Each member's alignment is as for a member of a written-out structure
+  -- (`Member.align`, as `Elab/Types.lean` sets it): its type's, the
+  -- structure not being packed (#420).
   let members := (fields.zip res.placements).toArray.map fun ((n, q), p) =>
-    ({ name := some n, type := q, offset := p.start / 8 } : Member)
+    ({ name := some n, type := q, offset := p.start / 8,
+       align := p.spec.effAlign (p.spec.isPacked false) } : Member)
   ({ tag := some tag, isUnion := false, members, size := res.size, align := res.align,
      complete := true, hasFlexibleArray := false, packed := false },
    t.vaList == .sysvX86_64)
