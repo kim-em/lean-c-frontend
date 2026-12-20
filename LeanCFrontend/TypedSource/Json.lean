@@ -14,7 +14,8 @@ elaboration*) as the AST's encoding (`Ast.JsonCodec`) writes an
 tree*, and the JSON Schema `docs/typed-source.schema.json`):
 
 * the `format` member is `"cfrontend/typed-source"` (version 1, which
-  changes in place as the AST's does, decision 36);
+  changes in place as the AST's does, decision 36), followed, as in the
+  AST's, by `version` and `capabilities` (`Ast.JsonCodec.capabilities`);
 * every expression has a `span` member after `loc`, its first and last
   token (`[first, last]`), and a `paren` node has the member `e`;
 * `earlyAtomics` is written only when true.
@@ -156,7 +157,10 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   | .complexConst re im => do key "re"; wFloatBits re; key "im"; wFloatBits im
   | .complexPart im x => do bool "imag" im; e "e" x
   | .stringLit s => do key "symbol"; wStr s
-  | .sizeofType t v | .alignofType t v => do key "operand"; typeRef t; nat "value" v
+  | .sizeofType t v m | .alignofType t v m => do
+    key "operand"; typeRef t; nat "value" v
+    -- Written only when set.
+    if m then bool "erasedVM" true
   | .vlaSizeof t x => do key "operand"; typeRef t; e "size" x
   | .conv k x c fe => do
     key "convKind"; wEnum k; e "e" x
@@ -436,7 +440,8 @@ def encodeStringAux (p : Program) : String × Nat × Option String :=
     close
   let ((), st) := body.run { cold := { ldFormat := p.target.floatFormat .longDouble } }
   let head := Json.renderString
-    ("{\"format\":\"" ++ formatName ++ "\",\"version\":" ++ toString formatVersion ++ ",\"target\":")
+    ("{\"format\":\"" ++ formatName ++ "\",\"version\":" ++ toString formatVersion ++ capabilitiesText ++
+      ",\"target\":")
     p.target.name
   let head := Json.renderTo (head ++ ",\"files\":") (.arr (st.files.map .str))
   (head ++ ",\"types\":[" ++ st.types ++ "]" ++ st.out ++ "\n", st.deepest, st.badFloat <|> st.badWidth)
@@ -502,7 +507,7 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "complexConst" => fields j "an expression" (ks #["re", "im"])
     | "complexPart" => fields j "an expression" (ks #["imag", "e"])
     | "stringLit" => fields j "an expression" (ks #["symbol"])
-    | "sizeofType" | "alignofType" => fields j "an expression" (ks #["operand", "value"])
+    | "sizeofType" | "alignofType" => fieldsOpt j "an expression" (ks #["operand", "value"]) #["erasedVM"]
     | "vlaSizeof" => fields j "an expression" (ks #["operand", "size"])
     | "conv" => fieldsOpt j "an expression" (ks #["convKind", "e"]) #["fromCast", "fenvAccess"]
     | "unary" => fields j "an expression" (ks #["op", "arithKind", "e"])
@@ -608,8 +613,10 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
   | "complexConst" => return .complexConst (← fld fs "re" (decFloatBits ty)) (← fld fs "im" (decFloatBits ty))
   | "complexPart" => return .complexPart (← bool "imag") (← e "e")
   | "stringLit" => return .stringLit (← fld fs "symbol" decStr)
-  | "sizeofType" => return .sizeofType (← fld fs "operand" decTypeRef) (← nat "value")
-  | "alignofType" => return .alignofType (← fld fs "operand" decTypeRef) (← nat "value")
+  | "sizeofType" =>
+    return .sizeofType (← fld fs "operand" decTypeRef) (← nat "value") (← fldD fs "erasedVM" false decBool)
+  | "alignofType" =>
+    return .alignofType (← fld fs "operand" decTypeRef) (← nat "value") (← fldD fs "erasedVM" false decBool)
   | "vlaSizeof" =>
     let t ← fld fs "operand" decTypeRef
     return .vlaSizeof t (← e "size")
@@ -1073,9 +1080,10 @@ def decode (j : Json) : Except DecError Program := do
   | none => throw { id := "json.version", msg := "no \"version\" member" }
   let m : DecM Program := do
     let fs ← fieldsOpt j "a program" #["format", "version", "target", "files", "types", "composites",
-      "enums", "globals", "functions", "strings", "typedefs"] #["fileAsms", "builtins", "pragmas",
-      "sharedGlobals", "sharedFunctions", "globalInits", "sharedGlobalInits", "earlyAtomics", "sourceOnly",
-      "typeofOperands"]
+      "enums", "globals", "functions", "strings", "typedefs"] #["capabilities", "fileAsms", "builtins",
+      "pragmas", "sharedGlobals", "sharedFunctions", "globalInits", "sharedGlobalInits", "earlyAtomics",
+      "sourceOnly", "typeofOperands"]
+    fldD fs "capabilities" () decCapabilities
     let targetName ← fld fs "target" decStr
     let some target := Target.byName? targetName
       | within ".target" (fail s!"unknown target \"{targetName}\"")

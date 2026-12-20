@@ -907,7 +907,7 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
     | _ => notC "an expression that is not an arithmetic constant"
   match e.node with
   | .intConst v => return .int v
-  | .sizeofType _ v | .alignofType _ v => return .int v
+  | .sizeofType _ v _ | .alignofType _ v _ => return .int v
   | .complexPart imag x =>
     match ← evalArith s x with
     | .cpx re im => return .flt (if imag then im else re)

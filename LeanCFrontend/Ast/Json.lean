@@ -34,6 +34,12 @@ The main points:
   in place, so a document should be read by a decoder of the commit that
   wrote it. The decoder ignores the members it does not know, and
   refuses unknown kinds and constructors.
+* The third member, `"capabilities"`, lists what the producer guarantees
+  beyond the version (`capabilities`; docs/AST.md, *Versioning*):
+  `"sizeof-erased-vm"`, every `sizeofType` and `alignofType` node whose
+  operand had a size expression that the AST does not keep is marked
+  (`erasedVM`). The encoder always writes it; the decoder accepts a
+  document without it (one written before it existed).
 * Every structure is an object whose keys are its Lean field names, in
   declaration order. A value of an inductive type whose constructors all
   lack arguments is a string, the constructor name; a value of any other
@@ -68,6 +74,21 @@ open Std
 def formatName : String := "cfrontend/ast"
 /-- The version of the encoding this module writes and reads. -/
 def formatVersion : Nat := 1
+
+/-- The capabilities the encoder declares in every document, its
+`"capabilities"` member (docs/AST.md, *Versioning*): guarantees of the
+producer that a consumer can check on the raw document before decoding it,
+without a new version. `"sizeof-erased-vm"`: every `sizeofType` and
+`alignofType` node whose operand as written had a size expression of a
+variable length array declarator, or a `typeof` operand of variably
+modified type, that the AST does not keep, has `erasedVM` set; a document
+without it may have such nodes unmarked. The typed source tree's encoding
+declares the same. -/
+def capabilities : Array String := #["sizeof-erased-vm"]
+
+/-- The `"capabilities"` member, as written after `"version"`. -/
+def capabilitiesText : String :=
+  ",\"capabilities\":[" ++ ",".intercalate (capabilities.toList.map fun c => "\"" ++ c ++ "\"") ++ "]"
 
 /-- The largest magnitude written as a JSON number. -/
 def maxSafe : Nat := 2 ^ 53 - 1
@@ -1363,7 +1384,10 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   | .complexConst re im => do key "re"; wFloatBits re; key "im"; wFloatBits im
   | .complexPart im x => do bool "imag" im; e "e" x
   | .stringLit s => do key "symbol"; wStr s
-  | .sizeofType t v | .alignofType t v => do key "operand"; typeRef t; nat "value" v
+  | .sizeofType t v m | .alignofType t v m => do
+    key "operand"; typeRef t; nat "value" v
+    -- Written only when set.
+    if m then bool "erasedVM" true
   | .vlaSizeof t x => do key "operand"; typeRef t; e "size" x
   | .conv k x c fe => do
     key "convKind"; wEnum k; e "e" x
@@ -1643,7 +1667,8 @@ def encodeStringAux (p : Program) : String × Nat × Option String :=
     close
   let ((), st) := body.run { cold := { ldFormat := ldFormatOf p.target } }
   let head := Json.renderString
-    ("{\"format\":\"" ++ formatName ++ "\",\"version\":" ++ toString formatVersion ++ ",\"target\":")
+    ("{\"format\":\"" ++ formatName ++ "\",\"version\":" ++ toString formatVersion ++ capabilitiesText ++
+      ",\"target\":")
     p.target
   let head := Json.renderTo (head ++ ",\"files\":") (.arr (st.files.map .str))
   (head ++ ",\"types\":[" ++ st.types ++ "]" ++ st.out ++ "\n", st.deepest, st.badFloat <|> st.badWidth)
@@ -2176,7 +2201,7 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "complexConst" => fields j "an expression" (ks #["re", "im"])
     | "complexPart" => fields j "an expression" (ks #["imag", "e"])
     | "stringLit" => fields j "an expression" (ks #["symbol"])
-    | "sizeofType" | "alignofType" => fields j "an expression" (ks #["operand", "value"])
+    | "sizeofType" | "alignofType" => fieldsOpt j "an expression" (ks #["operand", "value"]) #["erasedVM"]
     | "vlaSizeof" => fields j "an expression" (ks #["operand", "size"])
     | "conv" => fieldsOpt j "an expression" (ks #["convKind", "e"]) #["fromCast", "fenvAccess"]
     | "unary" => fields j "an expression" (ks #["op", "arithKind", "e"])
@@ -2238,8 +2263,10 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
   | "complexConst" => return .complexConst (← fld fs "re" (decFloatBits ty)) (← fld fs "im" (decFloatBits ty))
   | "complexPart" => return .complexPart (← bool "imag") (← e "e")
   | "stringLit" => return .stringLit (← fld fs "symbol" decStr)
-  | "sizeofType" => return .sizeofType (← fld fs "operand" decTypeRef) (← nat "value")
-  | "alignofType" => return .alignofType (← fld fs "operand" decTypeRef) (← nat "value")
+  | "sizeofType" =>
+    return .sizeofType (← fld fs "operand" decTypeRef) (← nat "value") (← fldD fs "erasedVM" false decBool)
+  | "alignofType" =>
+    return .alignofType (← fld fs "operand" decTypeRef) (← nat "value") (← fldD fs "erasedVM" false decBool)
   | "vlaSizeof" =>
     let t ← fld fs "operand" decTypeRef
     return .vlaSizeof t (← e "size")
@@ -2734,6 +2761,16 @@ def decStringData (j : Json) : DecM StringData := do
   return { symbol := ← fld fs "symbol" decStr, elem := ← decIntKind fs "elem" "elemWidth",
            units := ← fld fs "units" (decArrayOf decNat), func := ← fldD fs "func" false decBool }
 
+/-- Check the `"capabilities"` member of a document (`capabilities`): an
+array of distinct strings. Those this decoder does not know are accepted
+(each is a guarantee of the producer that the decoder does not rely on);
+the member is optional, as in a document written before it existed. -/
+def decCapabilities (j : Json) : DecM Unit := do
+  let cs ← decArrayOf decStr j
+  for h : i in [0:cs.size] do
+    if (cs.extract 0 i).contains cs[i] then
+      within s!"[{i}]" (fail s!"duplicate capability {Json.render (.str cs[i])}")
+
 /-- Decode a program. The format and version are checked first, so a
 document of another version is refused with that reason. -/
 def decode (j : Json) : Except DecError Program := do
@@ -2756,8 +2793,9 @@ def decode (j : Json) : Except DecError Program := do
   | none => throw { id := "json.version", msg := "no \"version\" member" }
   let m : DecM Program := do
     let fs ← fieldsOpt j "a program" #["format", "version", "target", "files", "types", "composites",
-      "enums", "globals", "functions", "strings", "typedefs"] #["fileAsms", "builtins", "pragmas",
-      "sharedGlobals", "sharedFunctions"]
+      "enums", "globals", "functions", "strings", "typedefs"] #["capabilities", "fileAsms", "builtins",
+      "pragmas", "sharedGlobals", "sharedFunctions"]
+    fldD fs "capabilities" () decCapabilities
     let target ← fld fs "target" decStr
     let files ← fld fs "files" (decArrayOf decStr)
     let entries ← fld fs "types" decArr

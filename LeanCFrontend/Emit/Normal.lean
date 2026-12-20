@@ -702,7 +702,7 @@ def ldbl64Rounding? (c : BCtx) (x : Expr) (ty : QualType) : Option Expr :=
 partial def simp (c : BCtx) (e : Expr) : Expr :=
   match e with
   -- A constant `sizeof` or `_Alignof` that `--emit=c` prints as its value.
-  | .mk (.sizeofType t v) ty cat loc | .mk (.alignofType t v) ty cat loc =>
+  | .mk (.sizeofType t v _) ty cat loc | .mk (.alignofType t v _) ty cat loc =>
     if Elab.typeQuerySpelled (e.node matches .alignofType ..) t then e
     else .mk (.intConst v) ty cat loc
   -- `--emit=c` prints a `vlaSizeof` as its size expression.
@@ -853,8 +853,8 @@ partial def px (e : Expr) : B String := do
     | some k => px k
     | none => return "@" ++ target c.ext c.strs s
   | .intConst v => return s!"{v}:{← tyB e.ty}"
-  | .sizeofType t v => return s!"(sizeof {← liftN (ty t)} {v})"
-  | .alignofType t v => return s!"(alignof {← liftN (ty t)} {v})"
+  | .sizeofType t v _ => return s!"(sizeof {← liftN (ty t)} {v})"
+  | .alignofType t v _ => return s!"(alignof {← liftN (ty t)} {v})"
   | .vlaSizeof t sz => return s!"(vla-sizeof {← liftN (ty t)} {← px sz})"
   | .floatConst b => return s!"f{b.toNat}:{← tyB e.ty}"
   | .complexConst re im => return s!"c{re.toNat},{im.toNat}:{← tyB e.ty}"
@@ -1117,7 +1117,7 @@ partial def pureSame (a b : Expr) : Bool :=
   | .vlaSizeof _ x, _ => pureSame x b
   | _, .vlaSizeof _ y => pureSame a y
   | .intConst x, .intConst y => x == y
-  | .sizeofType t x, .sizeofType t' y | .alignofType t x, .alignofType t' y => t == t' && x == y
+  | .sizeofType t x _, .sizeofType t' y _ | .alignofType t x _, .alignofType t' y _ => t == t' && x == y
   | .var x, .var y => x == y
   | .conv k x _ _, .conv k' y _ _ => k == k' && pureSame x y
   | .arith op k x y _, .arith op' k' x' y' _ => op == op' && k == k' && pureSame x x' && pureSame y y'
@@ -1133,7 +1133,7 @@ def recomputedBound (w : String) (e : Expr) : Bool :=
     | _ => x
   let constant (x : Expr) : Option Int := match (stripConvs x).node with
     | .intConst v => some v
-    | .sizeofType _ v => some v
+    | .sizeofType _ v _ => some v
     | _ => none
   match (stripConvs e).node with
   | .arith .div _ n b' _ =>

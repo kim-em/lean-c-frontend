@@ -447,13 +447,13 @@ theorem iceVal_repr (Γ : Check.Env) (ht : WidthsOK Γ.target) :
             · simp at h
           · simp at h
         · simp at h
-    case sizeofType T cat A v' loc hc hok =>
+    case sizeofType T cat A v' _ loc hc hok =>
       split at h
       · simp at h; subst h
         obtain ⟨-, hT, -, -, -, hr⟩ := hok
         exact ⟨_, by simp [hT, Check.intKindOf], hr⟩
       · simp at h
-    case alignofType T cat A v' loc hc hok =>
+    case alignofType T cat A v' _ loc hc hok =>
       split at h
       · simp at h; subst h
         obtain ⟨-, hT, -, -, -, hr⟩ := hok
@@ -1248,24 +1248,24 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
           · simp at h
         · simp at h
       · simp at h
-    case sizeofType T cat A v' loc hc hok =>
+    case sizeofType T cat A v' m loc hc hok =>
       split at h
       · simp at h; subst h
-        have he : Evals Γ (.mk (.sizeofType A v') T cat loc) (.int v') := by
+        have he : Evals Γ (.mk (.sizeofType A v' m) T cat loc) (.int v') := by
           intro dn s _ _ hdn hf
-          have := sz_pos (.mk (.sizeofType A v') T cat loc)
+          have := sz_pos (.mk (.sizeofType A v' m) T cat loc)
           obtain ⟨d, rfl⟩ : ∃ d, dn = d + 1 := ⟨dn - 1, by omega⟩
           refine ⟨1, by omega, ?_⟩
           rw [Fuel.evalRV]
           simp [bind_apply, tick_ok s (by omega), get_apply, map_apply, Expr.node, Expr.ty, QualType.ty]
         exact ⟨he, planOK_leaf Γ _ _ rfl he hm hu⟩
       · simp at h
-    case alignofType T cat A v' loc hc hok =>
+    case alignofType T cat A v' m loc hc hok =>
       split at h
       · simp at h; subst h
-        have he : Evals Γ (.mk (.alignofType A v') T cat loc) (.int v') := by
+        have he : Evals Γ (.mk (.alignofType A v' m) T cat loc) (.int v') := by
           intro dn s _ _ hdn hf
-          have := sz_pos (.mk (.alignofType A v') T cat loc)
+          have := sz_pos (.mk (.alignofType A v' m) T cat loc)
           obtain ⟨d, rfl⟩ : ∃ d, dn = d + 1 := ⟨dn - 1, by omega⟩
           refine ⟨1, by omega, ?_⟩
           rw [Fuel.evalRV]
@@ -1732,11 +1732,11 @@ theorem evalIntConstN_iceVal (Γ : Check.Env) (s : Elab.State) (hs : Agrees Γ s
       split at h
       · simp at h; subst h; exact ceval_pure_ok _ _ _ _ he
       · simp at h
-    case sizeofType T cat A v' loc hc hok =>
+    case sizeofType T cat A v' _ loc hc hok =>
       split at h
       · simp at h; subst h; exact ceval_pure_ok _ _ _ _ he
       · simp at h
-    case alignofType T cat A v' loc hc hok =>
+    case alignofType T cat A v' _ loc hc hok =>
       split at h
       · simp at h; subst h; exact ceval_pure_ok _ _ _ _ he
       · simp at h

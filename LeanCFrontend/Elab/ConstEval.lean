@@ -150,7 +150,7 @@ def evalIntConstN (fuel : Nat) (s : State) (e : Expr) : CEval Int := do
   let notC {α} (why : String) : CEval α := throw (.notConstant e.loc why)
   match _h : e.node with
   | .intConst v => return v
-  | .sizeofType _ v | .alignofType _ v => return v
+  | .sizeofType _ v _ | .alignofType _ v _ => return v
   | .conv .lvalue x _ _ =>
     match namedConstant s x with
     | some (.scalar v) =>

@@ -567,6 +567,14 @@ structure State where
   declaration, type name or parameter list that contains the declarators
   takes them (`Elab/Body.lean`, `takeBounds`). -/
   pendingBounds : Array (String × TypedSource.Expr × SrcPos) := #[]
+  /-- The number of size expressions of variable length array declarators,
+  and of `typeof` operands of variably modified type that are evaluated,
+  typed so far (each time one is pushed to `pendingBounds`), wherever they
+  are. A `sizeof` or `_Alignof` whose operand the AST does not keep marks
+  its node (`Ast.ExprNode.sizeofType`, `erasedVM`) when this count grew
+  while its operand was typed: that operand had one, which is then not in
+  the AST (`Elab/Body.lean`, `sizeofValue`). -/
+  vmSizeExprs : Nat := 0
   /-- The operands of `typeof` typed so far that are not evaluated, in
   source order (`TypedSource.FunctionBody.typeofOperands`,
   `TypedSource.Program.typeofOperands`): each entry is reserved before its

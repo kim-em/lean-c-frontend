@@ -894,8 +894,13 @@ inductive ExprNode where
   not kept: an array operand keeps its array type and an lvalue its
   qualifiers, since no conversion applies to the operand. A variably
   modified operand type that is not a variable length array (a pointer to
-  one) is recorded with its bounds `[*]`. -/
-  | sizeofType (operand : QualType) (value : Nat)
+  one) is recorded with its bounds `[*]`. `erasedVM`: the operand as
+  written had a size expression of a variable length array declarator, or
+  a `typeof` operand of variably modified type, that the AST does not keep
+  (`sizeof (int (*)[++n])`, `sizeof ((int (*)[++n])0 == 0)`; whether it is
+  evaluated is unspecified, C17 6.7.6.2p5, and it is not: `docs/AST.md`,
+  *Variably modified types*). -/
+  | sizeofType (operand : QualType) (value : Nat) (erasedVM : Bool)
   /-- `_Alignof(T)` or `__alignof__` (C11 6.5.3.4p3): `value`, of the node's
   type `size_t`, is the alignment in bytes of `operand`, with that of an
   aligned type (`Quals.align`; 1 for `void`, `Target.functionAlign` for
@@ -904,8 +909,9 @@ inductive ExprNode where
   designates, also through an indirection GCC folds, `*&x`, or of the
   pointer an indirection's operand converts, `docs/AST.md`), that alignment
   is the value and the node is an `intConst` instead. Variably modified
-  operand types are recorded with their bounds `[*]`. -/
-  | alignofType (operand : QualType) (value : Nat)
+  operand types are recorded with their bounds `[*]`. `erasedVM`: as for `sizeofType` (the
+  operand of `_Alignof` is never evaluated, 6.5.3.4p3). -/
+  | alignofType (operand : QualType) (value : Nat) (erasedVM : Bool)
   /-- `sizeof` of a variable length array type (6.5.3.4p2), computed at run
   time: `size` is the canonical expression of `operand`'s size, a `size_t`
   rvalue that reads the saved bounds (`docs/AST.md`, *Variably modified

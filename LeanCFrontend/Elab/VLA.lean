@@ -162,7 +162,7 @@ where
 partial def sameSize (a b : Expr) : Bool :=
   a.ty == b.ty && match a.node, b.node with
   | .intConst x, .intConst y => x == y
-  | .sizeofType t x, .sizeofType t' y => t == t' && x == y
+  | .sizeofType t x _, .sizeofType t' y _ => t == t' && x == y
   | .var x, .var y => x == y
   | .conv k x _ _, .conv k' y _ _ => k == k' && sameSize x y
   | .arith op k x y _, .arith op' k' x' y' _ => op == op' && k == k' && sameSize x x' && sameSize y y'
@@ -179,7 +179,7 @@ def dimQuotient (e : Expr) : Option String :=
   -- (`et`: the element type, from the dividend's operand, when known.)
   let elemIs (et : Option QualType) (elem d : Expr) : Bool :=
     match elem.node, d.node with
-    | .intConst v, .sizeofType t w => v == (w : Int) && (et.map (·.ty.same t.ty)).getD true
+    | .intConst v, .sizeofType t w _ => v == (w : Int) && (et.map (·.ty.same t.ty)).getD true
     | _, .vlaSizeof t s => sameSize elem s && (et.map (·.ty.same t.ty)).getD true
     | _, _ => false
   let size (et : Option QualType) (x d : Expr) : Option String :=

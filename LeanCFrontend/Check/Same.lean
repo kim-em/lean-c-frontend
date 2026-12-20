@@ -105,11 +105,11 @@ def ExprNode.same : ExprNode → ExprNode → Bool
   | .stringLit x0, b => match b with
     | .stringLit y0 => decide (x0 = y0)
     | _ => false
-  | .sizeofType x0 x1, b => match b with
-    | .sizeofType y0 y1 => qtSame x0 y0 && decide (x1 = y1)
+  | .sizeofType x0 x1 x2, b => match b with
+    | .sizeofType y0 y1 y2 => qtSame x0 y0 && decide (x1 = y1) && decide (x2 = y2)
     | _ => false
-  | .alignofType x0 x1, b => match b with
-    | .alignofType y0 y1 => qtSame x0 y0 && decide (x1 = y1)
+  | .alignofType x0 x1 x2, b => match b with
+    | .alignofType y0 y1 y2 => qtSame x0 y0 && decide (x1 = y1) && decide (x2 = y2)
     | _ => false
   | .vlaSizeof x0 x1, b => match b with
     | .vlaSizeof y0 y1 => qtSame x0 y0 && Expr.same x1 y1
@@ -397,28 +397,30 @@ theorem ExprNode.same_sound : ∀ a b : ExprNode, ExprNode.same a b = true → a
       subst e0
       rfl
     · exact absurd h Bool.false_ne_true
-  | .sizeofType x0 x1, b, h => by
+  | .sizeofType x0 x1 x2, b, h => by
     rw [ExprNode.same.eq_def] at h
     dsimp only at h
     split at h
-    next y0 y1 =>
+    next y0 y1 y2 =>
       simp only [Bool.and_eq_true] at h
-      obtain ⟨h0, h1⟩ := h
+      obtain ⟨⟨h0, h1⟩, h2⟩ := h
       have e0 := (qtSame_iff _ _).1 h0
       have e1 := of_decide_eq_true h1
-      subst e0 e1
+      have e2 := of_decide_eq_true h2
+      subst e0 e1 e2
       rfl
     · exact absurd h Bool.false_ne_true
-  | .alignofType x0 x1, b, h => by
+  | .alignofType x0 x1 x2, b, h => by
     rw [ExprNode.same.eq_def] at h
     dsimp only at h
     split at h
-    next y0 y1 =>
+    next y0 y1 y2 =>
       simp only [Bool.and_eq_true] at h
-      obtain ⟨h0, h1⟩ := h
+      obtain ⟨⟨h0, h1⟩, h2⟩ := h
       have e0 := (qtSame_iff _ _).1 h0
       have e1 := of_decide_eq_true h1
-      subst e0 e1
+      have e2 := of_decide_eq_true h2
+      subst e0 e1 e2
       rfl
     · exact absurd h Bool.false_ne_true
   | .vlaSizeof x0 x1, b, h => by

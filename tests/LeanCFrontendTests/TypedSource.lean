@@ -164,6 +164,37 @@ def rmwOrderTmp : TestCase :=
           else none
         | ps => some s!"{ps.length - 1} orderTmp members" }
 
+/-- The marker of a size expression that `sizeof` drops, and the
+capabilities (#386): the typed source tree's encoding and the AST's both
+start with the capabilities and keep the marker; each decoder reads a
+document without them (an earlier commit's), as unmarked, and its
+re-encoding is the unmarked document with the capabilities. -/
+def erasedVMMarker : TestCase :=
+  { name := "the typed and AST encodings keep erasedVM, and read documents without capabilities",
+    run := pure <| do
+      let src := "int f(void) { int n = 0; (void)sizeof(int (*)[++n]); return n; }\n"
+      let caps := ",\"capabilities\":[\"sizeof-erased-vm\"]"
+      let old (s : String) := (s.replace caps "").replace ",\"erasedVM\":true" ""
+      match typeSource env src, elaborate env src with
+      | .ok t, .ok e =>
+        let typed := TypedSource.JsonCodec.encodeString t.program
+        let ast := Ast.JsonCodec.encodeString e.program
+        if (typed.splitOn caps).length != 2 || (ast.splitOn caps).length != 2 then
+          some "an encoding without the capabilities"
+        else if (typed.splitOn "\"erasedVM\":true").length != 2 ||
+            (ast.splitOn "\"erasedVM\":true").length != 2 then
+          some "an encoding without exactly one marked node"
+        else match TypedSource.JsonCodec.decodeString (old typed), Ast.JsonCodec.decodeString (old ast) with
+          | .ok t', .ok p' =>
+            let unmarked (s : String) := (old s).replace "\"version\":1" ("\"version\":1" ++ caps)
+            if TypedSource.JsonCodec.encodeString t' != unmarked typed then
+              some "the typed tree read without the capabilities does not re-encode unmarked"
+            else if Ast.JsonCodec.encodeString p' != unmarked ast then
+              some "the AST read without the capabilities does not re-encode unmarked"
+            else none
+          | _, _ => some "a document without the capabilities does not decode"
+      | _, _ => some "does not elaborate" }
+
 /-- `lower (typeSource ...)` is `elaborate`'s program (the theorem
 `elaborate_lower`, exercised), compared by its JSON. -/
 def lowers : TestCase :=
@@ -1599,6 +1630,6 @@ def suites : List (String × List TestCase) :=
       traversals, atomicSourceOperands, rmwOrderTmp, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicAccesses, atomicBuiltins,
       sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce, declarations, sharedDeclarations, droppedScopes,
       localsChecked, staticRangeBounds, treeGlobalInitNull, staticPointerRequired, initObjectTempsRefused,
-      writtenInits, writtenStatic, writtenFlex, writtenBraces, flexReplay, resolveOrder])]
+      writtenInits, writtenStatic, writtenFlex, writtenBraces, flexReplay, resolveOrder, erasedVMMarker])]
 
 end LeanCFrontendTests.TypedSourceTests

@@ -1662,6 +1662,82 @@ typedefs. The elaborator still rejects a jump into its scope
 (`stmt.jump-into-vm-scope`, 6.8.6.1p1 and 6.8.4.2p2 apply to every
 identifier of variably modified type), so no program has one.
 
+#### Size expressions the AST does not keep
+
+A type name in an operand that is not evaluated can still have size
+expressions: `sizeof (int (*)[++n])`, `sizeof ((int (*)[++n])0 == 0)`,
+`_Alignof (int (*)[n])`. Where a size expression is part of the operand
+of a `sizeof` whose result it does not change, whether it is evaluated is
+unspecified (C17 6.7.6.2p5); GCC (11 and 14, as a black box, at `-O0`
+and `-O2`) does not evaluate it, and neither does the AST, which drops the
+operand of a `sizeofType` node, size expression and all. So that a
+consumer of a decoded or serialised AST can tell that it did, the node has
+`erasedVM` set when the operand as written had, anywhere in it, a size
+expression of a variable length array declarator, or a `typeof` operand of
+variably modified type (which is evaluated where its declaration is, C23
+6.7.2.5p2, above): in the operand's own type name, or in a cast, compound
+literal, `va_arg`, statement expression or nested `sizeof` in the operand,
+in a prototype in it, or in a `typeof`, generic selection,
+`__builtin_types_compatible_p`, `__builtin_constant_p` or
+`__builtin_offsetof` in it. The scalar result `sizeof ((int (*)[++n])0 ==
+0)` and the pointer result `sizeof (int (*)[++n])` are both marked, as is
+the outer `sizeof` of `sizeof (sizeof (int (*)[++n]))`. The marker records
+only what the source had: `[*]`, a typedef name, a named object and a
+`typeof` of one have no size expression, and `int (*)[n]` has one whether
+or not it has side effects. It changes neither the node's value nor its
+meaning, and `WellTyped` accepts the node with it or without it.
+`alignofType` is marked the same way (`_Alignof (int (*)[++n])`,
+`__alignof__ ((int (*)[++n])0 == 0)`), although the operand of `_Alignof`
+is never evaluated (6.5.3.4p3), so nothing there is unspecified.
+`vlaSizeof` is never marked: the bounds of its operand are evaluated
+(`vlaBoundExpr`), and an operand expression that would read nothing (a
+named object or a designator through null pointers, above) but has a size
+expression, in the arm of a conditional that its constant condition does
+not select (`sizeof *(0 ? (int (*)[n++])0 : 0)`), is evaluated, so it is
+kept (the arm is still not evaluated, 6.5.15p4).
+
+Everywhere else that a size expression is dropped, no node is left to mark,
+and C specifies that it is not evaluated at run time, so no implementation
+evaluates it there:
+
+- in an integer constant expression the AST folds (an array size, the
+  fixed dimension of a variable length array type, `int [n][sizeof (int
+  (*)[m++])]`, included; a `case` label; an enumerator; a bit-field width;
+  `_Static_assert`; an `offsetof` index) and in a static initialiser,
+  which are computed during translation (6.6) and whose `sizeof` operands
+  are not evaluated (6.5.3.4p2); a cast there evaluates no bounds either
+  (above);
+- the operand of `__alignof__` of an object declared with another alignment,
+  an `intConst` (*Operators*), and `_Alignas (T)`, which is `_Alignas
+  (_Alignof (T))` (6.7.5p3): `_Alignof` evaluates nothing;
+- an operand of `typeof` that is not variably modified (C23 6.7.2.5p2);
+- a generic selection's controlling expression and its associations that
+  are not selected (6.5.1.1p3); an association's type name cannot be
+  variably modified (6.5.1.1p2, `expr.generic-type`);
+- `__builtin_types_compatible_p`, whose operands are type names, and the
+  operand of `__builtin_constant_p`, neither of which GCC evaluates;
+- a size expression in a function declarator that is not part of a
+  definition, which is treated as `*` (6.7.6.2p5).
+
+One exception: the hint of `__builtin_expect` (its second argument) is
+dropped whole (`BuiltinLowering`), with any `sizeof` in it, although GCC
+evaluates it (`__builtin_expect (x, m++)` increments `m` in GCC 14): a
+hint with side effects is not as GCC compiles it, and a `sizeof` in the
+hint leaves no node, so no marker either.
+
+Each of these inside the operand of a `sizeofType` or `alignofType` node
+still marks that node. A compound literal of variably modified type sets
+its bounds as a cast does, and one whose type name has size expressions
+but is not variably modified is not supported (`unsupported.vla`); the type
+of `__builtin_offsetof` is a structure or union, which has no variably
+modified member (`decl.vm-member`).
+
+The JSON encoding writes `"erasedVM": true` only when it is set, and every
+document declares the capability `"sizeof-erased-vm"` (*JSON encoding*,
+*Versioning*): a document without it, from an earlier commit, may have
+dropped a size expression without marking the node. `--emit=c` does not
+carry the marker (*Idempotence*).
+
 A function type has no bounds: the variably modified parameter types of a
 prototype or definition are recorded in the `FunctionDecl.type` with every
 bound replaced by `unspecified` (`[*]`, 6.7.6.2p4 and 6.7.6.3p12), and the
@@ -2334,6 +2410,11 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   operand and its array elements. A variably modified operand type that
   is not a variable length array, whose bounds are not evaluated, is
   recorded with them `[*]` (`sizeof (int (*)[n])`, `_Alignof (int[n])`).
+  `erasedVM` (`sizeofType operand value erasedVM`, and the same for
+  `alignofType`) is set when the operand as written had a size expression
+  that the AST does not keep (`sizeof (int (*)[++n])`, *Variably modified
+  types*, *Size expressions the AST does not keep*); it does not change
+  the value.
   `__alignof__ e` is what GCC 14 folds it to (black-box tests of GCC 14
   on x86-64, and of GCC 15 on x86-64 and on AArch64 with the cross
   compiler, which agree with it but where noted; #350, #356;
@@ -4339,7 +4420,9 @@ too.
   variables); a constant one whose operand type has a `[*]` bound, which a type
   name cannot have there, or, for `_Alignof`, an alignment of an aligned
   type on it or on its array elements, which the output does not spell
-  (`Elab.typeQuerySpelled`), is its value. An identity `conv cast` is a
+  (`Elab.typeQuerySpelled`), is its value. The output has no size
+  expression for an `erasedVM` node (*Variably modified types*), so it
+  elaborates to an unmarked one. An identity `conv cast` is a
   cast like any other.
 - An object with an explicit alignment (`explicitAlign`) is declared with
   `__attribute__((aligned(N)))` of its alignment (`align`), not of the
@@ -4833,7 +4916,8 @@ normalisation:
   initialisers move to the start of their block, where each is an `init`
   with no steps;
 - a constant `sizeof` or `_Alignof` that the printer writes as its value
-  (*Expressions* above) becomes that integer constant;
+  (*Expressions* above) becomes that integer constant, and one with
+  `erasedVM` loses the marker;
 - `notRegisterable` is kept where the output takes the object's address
   (by `&`, an array's decay or a memory-only `asm` operand),
   and is otherwise unset: the printer does not write what the tree does
@@ -5053,7 +5137,7 @@ trip, and writes its summary (or, with `--emit=json`, its encoding again).
 The document is an object whose first members are
 
 ```json
-{"format":"cfrontend/ast","version":1, ...}
+{"format":"cfrontend/ast","version":1,"capabilities":["sizeof-erased-vm"], ...}
 ```
 
 This document describes version 1. **Version 1 is not frozen**
@@ -5070,6 +5154,25 @@ consumers*): the `version` member does not tell documents of different
 commits apart. The version is raised (to 2) once a consumer needs
 documents of different commits to stay compatible, and the rules for
 reading older documents are set then.
+
+`capabilities` lists guarantees of the producer that a consumer can
+check on the raw document, before decoding it, without a new version: a
+change that a consumer must be able to rely on, and could not tell from
+the members alone, adds one (`Ast.JsonCodec.capabilities`). The encoder
+writes the member in every document, from the commit that introduced it
+on (#386); a document without it was written before. The capabilities:
+
+- `"sizeof-erased-vm"`: every `sizeofType` and `alignofType` node whose
+  operand as written had a size expression that the AST does not keep has
+  `"erasedVM": true` (*Variably modified types*, *Size expressions the AST
+  does not keep*). In a document without the capability, a node without
+  the member may have dropped one.
+
+A consumer tests whether a capability is in the array, not what the whole
+array is: later commits add to it. The decoder accepts a document with or
+without the member; when present, it must be an array of distinct
+strings, and those the decoder does not know are accepted (it relies on
+none of them).
 
 `decode` checks `format` and `version` before anything else, and refuses
 any other format (`json.format`) or version (`json.version`, "unsupported
@@ -5167,6 +5270,7 @@ decoder, may describe a different encoding.
 |---|---|
 | `format` | `"cfrontend/ast"` |
 | `version` | `1` |
+| `capabilities` | array of strings, `["sizeof-erased-vm"]` (*Versioning*); the encoder always writes it, and the decoder accepts a document without it |
 | `target` | the target's name, `"x86_64-linux"` |
 | `files` | array of file names |
 | `types` | array of type entries (below) |
@@ -5298,7 +5402,7 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 | `floatConst` | `bits`: bit pattern |
 | `complexConst` | `re`, `im`: bit patterns of the parts |
 | `stringLit` | `symbol`: S |
-| `sizeofType`, `alignofType` | `operand`: T; `value`: N |
+| `sizeofType`, `alignofType` | `operand`: T; `value`: N; then `"erasedVM": true` when set (optional: absent means false; *Variably modified types*) |
 | `vlaSizeof` | `operand`: T; `size`: E |
 | `vlaBoundExpr` | `bound`: S; `size`: E; `rest`: E |
 | `conv` | `convKind`: conversion kind; `e`: E; `fromCast`: B, written only when true (a missing member is false); `fenvAccess`: B, likewise |
@@ -6169,7 +6273,10 @@ which `tests/json/run.sh` checks is up to date):
 
 - `format` is `"cfrontend/typed-source"` (version 1, not frozen, as the
   AST's), and an AST decoder refuses the document, as the typed decoder
-  refuses an AST document (`json.format`);
+  refuses an AST document (`json.format`); `capabilities` follows
+  `version`, with the AST's capabilities, which hold of the tree's
+  `sizeofType` and `alignofType` nodes (those of a `sizeofExpr`'s `value`
+  included) as of the AST's;
 - every expression has `span`, `[first, last]`, after `loc`
   (indices below 2^32);
 - the kinds `paren` (member `e`; a run of directly nested pairs is

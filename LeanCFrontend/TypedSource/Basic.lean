@@ -314,8 +314,8 @@ inductive ExprNode where
   | floatConst (v : FloatBits)
   | complexConst (re im : FloatBits)
   | stringLit (symbol : String)
-  | sizeofType (operand : QualType) (value : Nat)
-  | alignofType (operand : QualType) (value : Nat)
+  | sizeofType (operand : QualType) (value : Nat) (erasedVM : Bool)
+  | alignofType (operand : QualType) (value : Nat) (erasedVM : Bool)
   | vlaSizeof (operand : QualType) (size : Expr)
   | vlaBoundExpr (bound : String) (size rest : Expr)
   /-- An expression `e` of a type name of variably modified type (a cast,

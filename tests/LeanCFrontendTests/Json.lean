@@ -427,8 +427,8 @@ def ast : List TestCase :=
    check "decode (encode p) = p on an empty program" (encodeDecode (elabC "") == some (elabC "")),
    check "the encoding is deterministic" (JsonCodec.encodeString (elabC sample) == text),
    check "the text is compact with a final newline" (text.endsWith "}\n" && !(text.splitOn "\n ").length > 1),
-   checkEq "format and version come first" (enc.render.take 50).toString
-     "{\"format\":\"cfrontend/ast\",\"version\":1,\"target\":\"x8",
+   checkEq "format, version and capabilities come first" (enc.render.take 86).toString
+     "{\"format\":\"cfrontend/ast\",\"version\":1,\"capabilities\":[\"sizeof-erased-vm\"],\"target\":\"x8",
    check "2^64 - 1 is a string" ((text.splitOn "\"value\":\"18446744073709551615\"").length > 1),
    check "-2^63 is a string" ((text.splitOn "\"value\":\"-9223372036854775808\"").length > 1),
    check "4000000000 is a number" ((text.splitOn "\"value\":4000000000").length > 1),

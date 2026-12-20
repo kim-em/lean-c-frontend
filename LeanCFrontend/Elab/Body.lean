@@ -642,24 +642,34 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
   | .compoundLit l tn items b => compoundLiteral l tn items b
   | .unary l op x => unary l.pos op x
   | .sizeofExpr l x =>
+    let n0 := (← get).vmSizeExprs
     let x ← elabRaw x
     -- The operand is kept as written (`TypedSource.ExprNode.sizeofExpr`
     -- and `vlaSizeofExpr`), with what lowering makes of it.
-    sizeofValue l x
+    sizeofValue l x ((← get).vmSizeExprs != n0)
   | .sizeofType l tn =>
+    let n0 := (← get).vmSizeExprs
     let (t, bs) ← withBounds (vmTypeName (elabTypeName (hooks ()) tn))
     -- The size expressions of a variable length array type name are
     -- evaluated (6.5.3.4p2); of another type, whether they are is
-    -- unspecified (6.7.6.2p5), and they are not.
+    -- unspecified (6.7.6.2p5), and they are not: the node is marked when
+    -- the type name had one, anywhere (`State.vmSizeExprs`).
     if let some sz ← vmSizeOf? t l.pos then
       return afterBounds (← boundStmts bs l.pos) (mkE (.vlaSizeof t sz) sz.ty .rvalue l.pos) l.pos
+    let erased := (← get).vmSizeExprs != n0
     let n ← sizeOfType t l.pos "sizeof"
-    return ← sizeConstE .sizeofType t n l.pos
+    return ← sizeConstE (.sizeofType · · erased) t n l.pos
   | .alignofType l _ tn =>
+    let n0 := (← get).vmSizeExprs
     let (t, _) ← withBounds (vmTypeName (elabTypeName (hooks ()) tn))
-    return ← sizeConstE .alignofType t (← alignOfType t l.pos) l.pos
+    -- Nothing in the type name is evaluated (6.5.3.4p3): the node is marked
+    -- as `sizeof`'s is.
+    let erased := (← get).vmSizeExprs != n0
+    return ← sizeConstE (.alignofType · · erased) t (← alignOfType t l.pos) l.pos
   | .alignofExpr l x =>
+    let n0 := (← get).vmSizeExprs
     let x ← elabRaw x
+    let erased := (← get).vmSizeExprs != n0
     -- The operand gives its alignment only (`dropped`).
     dropped x
     if isBitField x then fail l.pos "expr.alignof-bitfield" "__alignof__ applied to a bit-field"
@@ -681,7 +691,7 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
           s!"__alignof__ of {what} (the value may be {" or ".intercalate (vs.toList.map toString)})"
     -- The alignment of the operand's type is an `alignofType` node; an
     -- alignment that is not its type's is only a constant.
-    if typeAlignOf? (← get) xt == some a then return ← sizeConstE .alignofType xt a l.pos
+    if typeAlignOf? (← get) xt == some a then return ← sizeConstE (.alignofType · · erased) xt a l.pos
     return intConstE a (← target).sizeT l.pos
   | .cast l tn x => cast l.pos tn x
   | .binary l op a b => binary l.pos op a b
@@ -731,9 +741,11 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
   | .extension _ x => elabRaw x
   | .realImag l imag x => complexPart l.pos imag x
 
-/-- `sizeof x`, for an elaborated operand `x`
-(`elabRawNode`). -/
-partial def sizeofValue (l : Syntax.Loc) (x : AExpr) : ElabM AExpr := do
+/-- `sizeof x`, for an elaborated operand `x` (`elabRawNode`); `erased`:
+`x` has a size expression of a variable length array declarator, or a
+`typeof` operand of variably modified type (`State.vmSizeExprs`), which is
+then not in the AST unless the operand is evaluated. -/
+partial def sizeofValue (l : Syntax.Loc) (x : AExpr) (erased : Bool) : ElabM AExpr := do
   if isBitField x then fail l.pos "expr.sizeof-bitfield" "sizeof applied to a bit-field"
   bitFieldTypeCheck l.pos x "the operand of sizeof"
   -- The operand of variable length array type is evaluated (6.5.3.4p2):
@@ -744,14 +756,20 @@ partial def sizeofValue (l : Syntax.Loc) (x : AExpr) : ElabM AExpr := do
   -- (decision 55, #219; `trivialSizeofOperand`).
   -- The operand is an array (`vmSizeOf?`), whose evaluation lowering
   -- makes (`TypedSource.lowerVlaSizeof`).
-  -- An operand lowering does not evaluate it drops (`dropped`).
+  -- An operand lowering does not evaluate it drops (`dropped`). One that
+  -- would read nothing but has a size expression (in the arm a constant
+  -- condition does not select, `*(0 ? (int (*)[n++])0 : 0)`) is evaluated,
+  -- so that no size expression is dropped from a variable length `sizeof`
+  -- (the arm is still not evaluated, 6.5.15p4).
   if let some sz ← vmSizeOf? x.ty l.pos then
-    let ev := !(trivialSizeofOperand x)
+    let ev := !(trivialSizeofOperand x) || erased
     if !ev then dropped x
     return mkE (.vlaSizeofExpr x sz ev) sz.ty .rvalue l.pos
+  -- Otherwise the operand is not evaluated, and the node is marked when it
+  -- had a size expression (C17 6.7.6.2p5 leaves its evaluation unspecified).
   let xt ← operandType x
   let n ← sizeOfType xt l.pos "sizeof"
-  let r ← sizeConstE .sizeofType xt n l.pos
+  let r ← sizeConstE (.sizeofType · · erased) xt n l.pos
   dropped x
   return mkE (.sizeofExpr x r) r.ty r.cat r.loc
 

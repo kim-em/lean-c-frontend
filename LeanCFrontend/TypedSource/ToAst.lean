@@ -417,8 +417,8 @@ def ExprNode.toAst (C : LowerCtx) (ty : Ast.QualType) : ExprNode → Ast.ExprNod
   | .floatConst v => .floatConst v
   | .complexConst re im => .complexConst re im
   | .stringLit symbol => .stringLit symbol
-  | .sizeofType operand value => .sizeofType operand value
-  | .alignofType operand value => .alignofType operand value
+  | .sizeofType operand value m => .sizeofType operand value m
+  | .alignofType operand value m => .alignofType operand value m
   | .vlaSizeof operand size => .vlaSizeof operand (size.toAst C)
   | .vlaBoundExpr bound size rest => .vlaBoundExpr bound (size.toAst C) (rest.toAst C)
   -- (`Expr.toAst` lowers it with the node's position.)
@@ -607,8 +607,8 @@ def ExprNode.ofAst : Ast.ExprNode → ExprNode
   | .floatConst v => .floatConst v
   | .complexConst re im => .complexConst re im
   | .stringLit symbol => .stringLit symbol
-  | .sizeofType operand value => .sizeofType operand value
-  | .alignofType operand value => .alignofType operand value
+  | .sizeofType operand value m => .sizeofType operand value m
+  | .alignofType operand value m => .alignofType operand value m
   | .vlaSizeof operand size => .vlaSizeof operand (Expr.ofAst size)
   | .vlaBoundExpr bound size rest => .vlaBoundExpr bound (Expr.ofAst size) (Expr.ofAst rest)
   | .conv kind e fromCast fenvAccess => .conv kind (Expr.ofAst e) fromCast fenvAccess
@@ -759,8 +759,8 @@ partial def ExprNode.toAstConst : ExprNode → Ast.ExprNode
   | .floatConst v => .floatConst v
   | .complexConst re im => .complexConst re im
   | .stringLit symbol => .stringLit symbol
-  | .sizeofType operand value => .sizeofType operand value
-  | .alignofType operand value => .alignofType operand value
+  | .sizeofType operand value m => .sizeofType operand value m
+  | .alignofType operand value m => .alignofType operand value m
   | .vlaSizeof operand size => .vlaSizeof operand (size.toAstConst)
   | .vlaBoundExpr bound size rest => .vlaBoundExpr bound (size.toAstConst) (rest.toAstConst)
   | .vmTypeName pre x => (lowerBounds (pre.foldl (fun acc s => acc ++ s.toAsts {}) #[]) x.toAstConst x.loc).node
