@@ -78,6 +78,7 @@
 # 6 entries #419 changed or added re-recorded with the #402 branch binary at 191af62e, the same way: each output differs from main f72c4885's only in the format of positions (0 different)
 # 22 entries #398 changed or added re-recorded with the #402 branch binary at e92d3a78, the same way: each output differs from main ede3781a's only in the format of positions (0 different)
 # 47 entries #441 changed or added re-recorded with the #402 branch binary at 2c90a502, the same way: each output differs from main 34da5d20's only in the format of positions (0 different)
+# tests/json/temps.c (#404) re-recorded with the #402 branch binary, the same way: each output differs from main 666a8a2d's only in the format of positions (0 different)
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 96946b6b28455a98359f13be99e9b8135d2c06081bb59b609a96d0ce9373cc1c
@@ -1871,7 +1872,7 @@ tests/json/permissive/int_ptr_add.c 4231111fa238450f6c61c177a4cf56395c01131dddc0
 tests/json/regvars.c 4a971e00d480e6c62c00863708071cd5286dc4309ee0b42a92fe0ad15abb03d3
 tests/json/sample.c 245e2655b49af40a9fc083b1bb823bae4f6aff7328acb182f90fdcadd2fa08d9
 tests/json/sizeof_erased_vm.c 9feb4781297e8a9ed0eaa5fd46805cdce175c300b789683d3d88ae29a08aaa2b
-tests/json/temps.c 6590320b26f0d884e11e28b2972b3ceffba48a4ad3c9eecd6d065960c23acb82
+tests/json/temps.c bb65f097c740b53f1ecb9d60515fa93604a6efdf5d94d9624a1b8b7391f4ec50
 tests/json/vla.c c169b766289ff53c2436b3a6534b2d63cff7969af503649839bb330947eee10c
 tests/layout/aggregates.c df9c3adb7d519f849410cfec9647e9978c4616bf0758b9239d4f95a5d1639696 host
 tests/layout/aligned_scalar_typedef.c 145789cb48f7be88152c55d5535298344015333f74f43dacf3522935aad4e36e
