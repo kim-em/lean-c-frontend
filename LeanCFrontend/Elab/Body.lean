@@ -9,6 +9,7 @@ import LeanCFrontend.Elab.VLA
 import LeanCFrontend.Elab.Fenv
 import LeanCFrontend.Elab.TypedPasses
 import LeanCFrontend.Syntax.Print
+import LeanCFrontend.Syntax.Nodes
 
 /-!
 # Elaboration of expressions, initialisers, declarations and statements
@@ -173,6 +174,31 @@ def spanOf (l : Syntax.Loc) : TypedSource.Span := .ofPair l.first l.last
 of its list `w`. -/
 def compoundWritten (ct : QualType) (l b : Syntax.Loc) (w : TypedSource.Init) : TypedSource.Init :=
   .compound ct l.pos (spanOf l) (w.atBraces b.pos (spanOf b))
+
+/-- Whether a statement expression that is only its final expression
+statement `e` (null statements aside), elaborated as the lvalue `x`, is
+that lvalue, as GCC makes it (black-box tests of GCC 14: `({ x; }) = 1`,
+`&({ x; })` and `({ s; }).a = 1` are accepted): when `x` is not of array
+or function type (its value decays), its type is not qualified or atomic
+(for a bit-field, the type of the structure or union it is a member of:
+GCC ignores the qualifiers of the member's own declaration), and `e` has
+no compound literal, even an unevaluated one, other than in a statement
+expression in it. Otherwise its value is the lvalue's (C11 6.3.2.1p2–3):
+qualifiers dropped, an atomic object loaded, a volatile one read once, a
+bit-field's value promoting as the field's does. Lowering makes the
+lvalue the expression itself (`TypedSource.Expr.toAst`), and the
+elaborator looks through it (`TypedSource.Expr.node`). -/
+def stmtExprKeepsLvalue (e : Syntax.Expr) (x : AExpr) : Bool :=
+  let q := match x.node with
+    | .bitField b _ _ => b.ty
+    | _ => x.ty
+  let ns := Syntax.Nodes.cExpr #[] e
+  let inner := ns.filterMap fun | (l, .expr (.stmtExpr ..)) => some l | _ => none
+  let compoundLit := ns.any fun
+    | (l, .expr (.compoundLit ..)) => !inner.any fun r => r.first ≤ l.first && l.last ≤ r.last
+    | _ => false
+  x.cat == .lvalue && !x.ty.ty.isArray && !x.ty.ty.isFunction && !q.quals.const &&
+    !q.quals.volatile && !q.quals.restrict && !q.ty.isAtomic && !compoundLit
 
 /-- The expression inside the parentheses directly around `e`, and how
 many pairs they are, after `n`. -/
@@ -672,7 +698,7 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     let erased := (← get).vmSizeExprs != n0
     -- The operand gives its alignment only (`dropped`).
     dropped x
-    if isBitField x then fail l.pos "expr.alignof-bitfield" "__alignof__ applied to a bit-field"
+    if isBitFieldOperand x then fail l.pos "expr.alignof-bitfield" "__alignof__ applied to a bit-field"
     bitFieldTypeCheck l.pos x "the operand of _Alignof"
     -- GNU `__alignof__` of a declared object or a member is the alignment
     -- it was declared with (`aligned`, `_Alignas`, `packed`), also through
@@ -746,7 +772,7 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
 `typeof` operand of variably modified type (`State.vmSizeExprs`), which is
 then not in the AST when the operand is not evaluated. -/
 partial def sizeofValue (l : Syntax.Loc) (x : AExpr) (erased : Bool) : ElabM AExpr := do
-  if isBitField x then fail l.pos "expr.sizeof-bitfield" "sizeof applied to a bit-field"
+  if isBitFieldOperand x then fail l.pos "expr.sizeof-bitfield" "sizeof applied to a bit-field"
   bitFieldTypeCheck l.pos x "the operand of sizeof"
   -- The operand of variable length array type is evaluated (6.5.3.4p2):
   -- its value is not needed, but its evaluation may have side effects or
@@ -3016,7 +3042,7 @@ partial def statementExpression (pos : SrcPos) (body : Syntax.Stmt) : ElabM AExp
   let .compound bl items := body | fail pos "expr.stmt-expr" "malformed statement expression"
   let saved := (← getFn).map (·.stmtExprs) |>.getD []
   modifyFn fun c => { c with stmtExprs := c.nextStmtExpr :: c.stmtExprs, nextStmtExpr := c.nextStmtExpr + 1 }
-  let off (e : AExpr) : AExpr := match e.node with
+  let off (e : AExpr) : AExpr := match e.rawNode with
     | .stmtExpr sc b v => .mk (.stmtExpr sc (#[TFenv.offSentinel] ++ b) v) e.ty e.cat e.loc e.span
     | _ => e
   let r ← tryCatch (withFenvScope (stmtExprBody pos bl items) TFenv.markE off) fun e => do
@@ -3033,18 +3059,16 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
     let mut stmts ← blockItems init
     let mut value : Option AExpr := none
     -- As in GCC, a statement expression that is only its final expression
-    -- (null statements aside) keeps that expression's value category: an
-    -- lvalue not of array or function type stays an lvalue.
+    -- (null statements aside) keeps that expression's value category when
+    -- that is an lvalue (`stmtExprKeepsLvalue`); its value is otherwise
+    -- the lvalue's, converted (C11 6.3.2.1p2–4).
     let alone := init.all fun | .stmt (.expr _ _ none) => true | _ => false
     let mut cat : ValueCat := .rvalue
     let n := (← get).pragmas.size
     match last with
     | some (.stmt (.expr _ _ (some e))) =>
       let raw ← elabRaw e
-      -- (A bit-field is left as an rvalue, so that every bit-field lvalue
-      -- is a `bitField` node.)
-      if alone && raw.cat == .lvalue && !raw.ty.ty.isArray && !raw.ty.ty.isFunction &&
-          !isBitField raw then
+      if alone && stmtExprKeepsLvalue e raw && (← get).pragmas.size == n then
         value := some raw
         cat := .lvalue
       else value := some (← lvalueConv raw)
@@ -3106,8 +3130,21 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
         let tmp := mkE (.var (.local tmpName)) vt .lvalue pos
         stmts := (stmts.push (.declare d)).push (.init tmpName #[.store #[] v])
         value := some (readLvalue tmp)
+    -- A statement expression that is an lvalue is the lvalue itself after
+    -- lowering: the objects typing made for its value (the bounds of a
+    -- variably modified type name in it) are the enclosing block's, as
+    -- they are for the expression outside a statement expression. (One
+    -- with objects of an operand that is not evaluated is its value.)
+    let mut keepAll : List String := []
+    if cat == .lvalue then
+      if let some c ← getFn then
+        if (c.dropped.getD (c.scopeIds.back?.getD 0) #[]).isEmpty then
+          keepAll := ((c.blocks.back?.getD #[]).map (·.name)).toList
+        else
+          value ← value.mapM lvalueConv
+          cat := .rvalue
     let ty := (value.map fun v => if cat == .lvalue then v.ty else v.ty.unqual).getD (.ofType .void)
-    let (id, _, out) ← closeScope (vmBounds ty.ty) stmts value
+    let (id, _, out) ← closeScope (vmBounds ty.ty ++ keepAll) stmts value
     return mkE (.stmtExpr id out value) ty cat pos
 
 -- Initialisers
@@ -4200,7 +4237,7 @@ partial def autoTypeOf (s : Specs) (decl : Declarator) (d : Declared) (init : Op
   let some (.expr e) := init
     | fail pos "decl.auto-type" "'__auto_type' requires an initialized data declaration"
   let x ← elabRaw e
-  if isBitField x then fail pos "decl.auto-type" "'__auto_type' used with a bit-field initializer"
+  if isBitFieldOperand x then fail pos "decl.auto-type" "'__auto_type' used with a bit-field initializer"
   let v ← lvalueConv x
   bitFieldTypeCheck pos v "the initializer of __auto_type"
   let t ← operandType v

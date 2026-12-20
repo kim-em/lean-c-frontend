@@ -972,6 +972,18 @@ requirement `hardwarefloat`).
   `"typeQuals"`, optional, absent when none; `type` stays the unqualified
   function type), so that a consumer can refuse such a function. A
   consumer that ignores the field reads such a program as before.
+- **Statement expressions that are lvalues (#392; the AST is unchanged):**
+  `({ x; })`, `({ *p; })` and every other statement expression whose last
+  expression statement is an lvalue used to fail the checker
+  (`internal.check`). As in GCC 14, such a statement expression whose body
+  is only that statement (null statements aside), whose lvalue is not of
+  array or function type, not qualified or atomic (for a bit-field: its
+  structure or union) and has no compound literal is now that lvalue
+  (`({ x; }) = 1`, `&({ x; })`, `({ s.f; }) = 1`): the AST has the lvalue
+  itself, with no `stmtExpr` node. Every other's value is the lvalue's
+  (decayed, unqualified, a volatile object read once, an atomic one
+  loaded, a bit-field's value promoting as the field's), so a `stmtExpr`
+  is always an rvalue, as `StmtExprValueOK` requires (docs/AST.md).
 - **Breaking rename (#212):** the Lake package, the library, the module
   root and the namespace are now `LeanCFrontend`, and the test library is
   `LeanCFrontendTests`. Write `import LeanCFrontend`,
@@ -3317,7 +3329,7 @@ requirement `hardwarefloat`).
   rejected (`unsupported.init-size`); `--emit=data` gives each object's
   defined-bit mask (an initialised object of more than 2^24 bytes, whose
   mask it does not build, is refused: `unsupported.data-size`, #262); a statement expression that is only an lvalue is an
-  lvalue. A typedef with `aligned` that shares its anonymous structure with
+  lvalue (as GCC 14 decides, since #392). A typedef with `aligned` that shares its anonymous structure with
   other declarators is rejected (`unsupported.attribute`; accepted since
   #45).
 - `tests/perf` measures the preprocessing phase (the built-in
