@@ -50,19 +50,23 @@ partial def bitFieldValue? (s : State) (e : AExpr) : Option Member :=
   | .stmtExpr _ _ (some v) => bitFieldValue? s v
   | _ => none
 
-/-- Whether `e` is a bit-field lvalue, other than through parentheses or a
-generic selection around a statement expression that is one (`({ s.f; })`, `Elab.stmtExprKeepsLvalue`), which
-`sizeof`, `__alignof__`, `typeof` and `__auto_type` take as the value of
-the bit-field, as GCC does (black-box tests of GCC 14: `sizeof ({ s.f;
-})` is the size of GCC's type of the field, as `sizeof ((0, s.f))` is). -/
+/-- Whether `e` is, through parentheses and generic selections, a statement
+expression that is an lvalue (`Elab.stmtExprKeepsLvalue`): GCC takes its
+alignment (`__alignof__`) as its type's, not the alignment its object was
+declared with, and a bit-field there as the field's value (black-box
+tests of GCC 14). -/
+def throughStmtExpr : AExpr → Bool
+  | .mk (.stmtExpr ..) _ c _ _ => c == .lvalue
+  | .mk (.paren x _) _ _ _ _ | .mk (.generic _ x _ _ _) _ _ _ _ => throughStmtExpr x
+  | _ => false
+
+/-- Whether `e` is a bit-field lvalue other than through a statement
+expression that is one (`({ s.f; })`, `throughStmtExpr`), which `sizeof`,
+`__alignof__`, `typeof` and `__auto_type` take as the value of the
+bit-field, as GCC does (black-box tests of GCC 14: `sizeof ({ s.f; })` is
+the size of GCC's type of the field, as `sizeof ((0, s.f))` is). -/
 def isBitFieldOperand (e : AExpr) : Bool :=
   (e.node matches .bitField ..) && !throughStmtExpr e
-where
-  throughStmtExpr (e : AExpr) : Bool :=
-    match e with
-    | .mk (.stmtExpr ..) _ c _ _ => c == .lvalue
-    | .mk (.paren x _) _ _ _ _ | .mk (.generic _ x _ _ _) _ _ _ _ => throughStmtExpr x
-    | _ => false
 
 /-- The type a bit-field's value promotes to (C11 6.3.1.1p2, as GCC applies
 it to bit-fields of every integer type): `int` when `int` can represent

@@ -74,6 +74,9 @@ structure Scope where
   kind : ScopeKind
   ordinaryNames : Array String := #[]
   tagNames : Array String := #[]
+  /-- How many structure, union and enumerated types were declared in this
+  scope (`newComposite`, `newEnum`), with a tag or not. -/
+  typesDeclared : Nat := 0
   /-- 1 + the index of the last token of the innermost block that this
   scope is in or is (C11 6.8.2p2, 6.8.5p5: a compound statement, function
   bodies and the bodies of statement expressions included, or a `for`
@@ -462,6 +465,10 @@ structure State where
   being typed: inside one, generated names are typing's own
   (`sourceFresh`), and what it makes goes to `sourceOnly`. -/
   sourceDepth : Nat := 0
+  /-- Whether the statement expression about to be elaborated is an `asm`
+  output or memory operand (through parentheses), whose lvalue GCC takes
+  as the operand even when it is qualified (`Elab.stmtExprKeepsLvalue`). -/
+  asmStmtExprOperand : Bool := false
   /-- The counter of the generated names inside `typedOnly`, which a
   rollback keeps. -/
   sourceFresh : Nat := 0
@@ -1432,8 +1439,15 @@ def setComposite (id : CompositeId) (c : Composite) : ElabM Unit :=
     let keep := fun (old : Composite) => { c with fileScope := old.fileScope, inFunction := old.inFunction }
     { s with composites := s.composites.modify id keep, tableEdits := s.tableEdits + 1 }
 
+/-- Count a structure, union or enumerated type declared in the innermost
+scope (`Scope.typesDeclared`). -/
+def noteTypeDeclared : ElabM Unit := modify fun s =>
+  if s.scopes.isEmpty then s else
+  { s with scopes := s.scopes.modify (s.scopes.size - 1) fun sc => { sc with typesDeclared := sc.typesDeclared + 1 } }
+
 def newComposite (c : Composite) : ElabM CompositeId := do
   let c := { c with fileScope := ← atFileScope, inFunction := ← inFunctionScope }
+  noteTypeDeclared
   -- `modifyGet`, so that the state is not shared while the array grows.
   modifyGet fun s => (s.composites.size, { s with composites := s.composites.push c })
 
@@ -1447,6 +1461,7 @@ def setEnum (id : EnumId) (e : EnumInfo) : ElabM Unit :=
 
 def newEnum (e : EnumInfo) : ElabM EnumId := do
   let e := { e with fileScope := ← atFileScope, inFunction := ← inFunctionScope }
+  noteTypeDeclared
   -- `modifyGet`, so that the state is not shared while the array grows.
   modifyGet fun s => (s.enums.size, { s with enums := s.enums.push e })
 

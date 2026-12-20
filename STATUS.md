@@ -976,14 +976,20 @@ requirement `hardwarefloat`).
   `({ x; })`, `({ *p; })` and every other statement expression whose last
   expression statement is an lvalue used to fail the checker
   (`internal.check`). As in GCC 14, such a statement expression whose body
-  is only that statement (null statements aside), whose lvalue is not of
-  array or function type, not qualified or atomic (for a bit-field: its
-  structure or union) and has no compound literal is now that lvalue
-  (`({ x; }) = 1`, `&({ x; })`, `({ s.f; }) = 1`): the AST has the lvalue
-  itself, with no `stmtExpr` node. Every other's value is the lvalue's
-  (decayed, unqualified, a volatile object read once, an atomic one
-  loaded, a bit-field's value promoting as the field's), so a `stmtExpr`
-  is always an rvalue, as `StmtExprValueOK` requires (docs/AST.md).
+  is only that statement (null statements, pragmas and static assertions
+  aside), whose lvalue (after GCC's folding of same-type casts, `+`,
+  side-effect-free commas and constant conditions) is not of array or
+  function type, not qualified or atomic (but for complex objects and
+  `asm` operands) and has no compound literal or type declaration, is now
+  that lvalue (`({ x; }) = 1`, `&({ x; })`, `({ s.f; }) = 1`): the AST has
+  the lvalue itself, with no `stmtExpr` node. Every other's value is the
+  lvalue's (decayed, unqualified, a volatile object read once, an atomic
+  one loaded, a bit-field's value promoting as the field's), so a
+  `stmtExpr` is always an rvalue, as `StmtExprValueOK` requires
+  (docs/AST.md). The value of a statement expression whose last
+  expression statement is followed by null statements, pragmas or static
+  assertions (`({ x;; })`), which was `void`, is that statement's, as in
+  GCC.
 - **Breaking rename (#212):** the Lake package, the library, the module
   root and the namespace are now `LeanCFrontend`, and the test library is
   `LeanCFrontendTests`. Write `import LeanCFrontend`,

@@ -175,30 +175,88 @@ of its list `w`. -/
 def compoundWritten (ct : QualType) (l b : Syntax.Loc) (w : TypedSource.Init) : TypedSource.Init :=
   .compound ct l.pos (spanOf l) (w.atBraces b.pos (spanOf b))
 
+/-- Whether `x` has no side effects, for GCC's folding of a comma
+expression (`gccFoldedLvalue?`): constants, objects (their designation
+and the read of a non-volatile one) and the operators on such operands
+that write nothing. Conservative: anything else counts as a side effect. -/
+partial def foldPure (x : AExpr) : Bool :=
+  match x.rawNode with
+  | .intConst _ | .floatConst _ | .stringLit _ | .sizeofType .. | .alignofType .. | .var _ => true
+  | .conv .lvalue y _ _ => !y.ty.quals.volatile && foldPure y
+  | .paren y _ | .conv _ y _ _ | .unary _ _ y | .logNot y | .member y _ _ => foldPure y
+  | .arith _ _ a b _ | .cmp _ _ a b _ => foldPure a && foldPure b
+  | _ => false
+
+/-- The value of an integer constant, through parentheses and conversions. -/
+partial def foldIntConst? (x : AExpr) : Option Int :=
+  match x.rawNode with
+  | .intConst v => some v
+  | .paren y _ | .conv _ y _ _ => foldIntConst? y
+  | _ => none
+
+/-- The lvalue that GCC 14 folds the final expression `x` of a statement
+expression to, before it decides whether the statement expression is
+that lvalue (`stmtExprKeepsLvalue`; black-box tests: `({ (int)x; }) = 1`,
+`({ +x; }) = 1`, `({ (0, x); }) = 1` and `({ 1 ? x : 2; }) = 1` assign
+`x`; `({ (long)x; })`, `({ (f(), x); })` and `({ n ? x : 2; })` are not
+lvalues): `x` itself if it is an lvalue, and the lvalue of a cast to its
+own type, of a `+` that does not promote it, of a comma expression whose
+left operand has no side effects (`foldPure`) and of a conditional
+expression whose condition is an integer constant, when that lvalue has
+the expression's type. Not a bit-field's value, nor an atomic object's
+(whose value's type is not the object's). -/
+partial def gccFoldedLvalue? (x : AExpr) : Option AExpr :=
+  if x.cat == .lvalue then some x else
+  let same (y : AExpr) : Option AExpr := if CType.same y.ty.ty x.ty.ty then some y else none
+  match x.rawNode with
+  | .paren y _ => gccFoldedLvalue? y
+  | .conv .lvalue y _ _ => if y.cat == .lvalue && !isBitField y then same y else none
+  | .conv _ y true _ => (gccFoldedLvalue? y).bind same
+  | .comma a b => if foldPure a then (gccFoldedLvalue? b).bind same else none
+  | .cond c t f => (foldIntConst? c).bind fun v => (gccFoldedLvalue? (if v != 0 then t else f)).bind same
+  | _ => none
+
+/-- Whether the compound literals of `e`, other than those in a statement
+expression in it, are none (a linear walk of its nodes, which skips the
+nodes of each statement expression). -/
+def noOwnCompoundLit (e : Syntax.Expr) : Bool := Id.run do
+  let mut skip : Option Nat := none
+  for (l, n) in Syntax.Nodes.cExpr #[] e do
+    if let some s := skip then
+      if l.first ≤ s then continue
+      skip := none
+    match n with
+    | .expr (.stmtExpr ..) => skip := some l.last
+    | .expr (.compoundLit ..) => return false
+    | _ => pure ()
+  return true
+
 /-- Whether a statement expression that is only its final expression
-statement `e` (null statements aside), elaborated as the lvalue `x`, is
-that lvalue, as GCC makes it (black-box tests of GCC 14: `({ x; }) = 1`,
+statement `e` (null statements, pragmas and static assertions aside),
+whose value GCC folds to the lvalue `x` (`gccFoldedLvalue?`), is that
+lvalue, as GCC makes it (black-box tests of GCC 14: `({ x; }) = 1`,
 `&({ x; })` and `({ s; }).a = 1` are accepted): when `x` is not of array
 or function type (its value decays), its type is not qualified or atomic
 (for a bit-field, the type of the structure or union it is a member of:
-GCC ignores the qualifiers of the member's own declaration), and `e` has
-no compound literal, even an unevaluated one, other than in a statement
-expression in it. Otherwise its value is the lvalue's (C11 6.3.2.1p2–3):
-qualifiers dropped, an atomic object loaded, a volatile one read once, a
-bit-field's value promoting as the field's does. Lowering makes the
-lvalue the expression itself (`TypedSource.Expr.toAst`), and the
-elaborator looks through it (`TypedSource.Expr.node`). -/
-def stmtExprKeepsLvalue (e : Syntax.Expr) (x : AExpr) : Bool :=
+GCC ignores the qualifiers of the member's own declaration; a complex
+object or part of one may be qualified, not atomic; and an `asm` output
+or memory operand, `asm`, may be qualified), and `e` has no compound
+literal, even an unevaluated one, other than in a statement expression in
+it (`noOwnCompoundLit`). (Nor may `e` declare a type or an enumeration
+constant: `stmtExprBody` checks the scope.) Otherwise its value is the
+lvalue's (C11 6.3.2.1p2–3): qualifiers dropped, an atomic object loaded,
+a volatile one read once, a bit-field's value promoting as the field's
+does. Lowering makes the lvalue the expression itself
+(`TypedSource.Expr.toAst`), and the elaborator looks through it
+(`TypedSource.Expr.node`). -/
+def stmtExprKeepsLvalue (e : Syntax.Expr) (x : AExpr) (asm : Bool) : Bool :=
   let q := match x.node with
     | .bitField b _ _ => b.ty
     | _ => x.ty
-  let ns := Syntax.Nodes.cExpr #[] e
-  let inner := ns.filterMap fun | (l, .expr (.stmtExpr ..)) => some l | _ => none
-  let compoundLit := ns.any fun
-    | (l, .expr (.compoundLit ..)) => !inner.any fun r => r.first ≤ l.first && l.last ≤ r.last
-    | _ => false
-  x.cat == .lvalue && !x.ty.ty.isArray && !x.ty.ty.isFunction && !q.quals.const &&
-    !q.quals.volatile && !q.quals.restrict && !q.ty.isAtomic && !compoundLit
+  let complex := (x.node matches .complexPart ..) || (q.ty matches .complex _)
+  let unqualified := asm || complex || (!q.quals.const && !q.quals.volatile && !q.quals.restrict)
+  x.cat == .lvalue && !x.ty.ty.isArray && !x.ty.ty.isFunction && unqualified && !q.ty.isAtomic &&
+    noOwnCompoundLit e
 
 /-- The expression inside the parentheses directly around `e`, and how
 many pairs they are, after `n`. -/
@@ -704,9 +762,10 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     -- it was declared with (`aligned`, `_Alignas`, `packed`), also through
     -- an indirection GCC folds (`*&x`); of any other expression, the
     -- alignment of its type, or of the pointer an indirection's operand
-    -- converts (`Elab/Alignof.lean`, #356).
+    -- converts (`Elab/Alignof.lean`, #356). Through a statement expression
+    -- that is the lvalue, GCC gives its type's alignment (#392).
     let xt ← operandType x
-    let a ← if xt != x.ty then alignOfType xt l.pos else
+    let a ← if xt != x.ty || throughStmtExpr x then alignOfType xt l.pos else
       match ← alignofCandidates x l.pos with
       | #[a] => pure a
       | vs =>
@@ -3045,33 +3104,57 @@ partial def statementExpression (pos : SrcPos) (body : Syntax.Stmt) : ElabM AExp
   let off (e : AExpr) : AExpr := match e.rawNode with
     | .stmtExpr sc b v => .mk (.stmtExpr sc (#[TFenv.offSentinel] ++ b) v) e.ty e.cat e.loc e.span
     | _ => e
-  let r ← tryCatch (withFenvScope (stmtExprBody pos bl items) TFenv.markE off) fun e => do
+  let asm := (← get).asmStmtExprOperand
+  modify fun s => { s with asmStmtExprOperand := false }
+  let r ← tryCatch (withFenvScope (stmtExprBody pos bl items asm) TFenv.markE off) fun e => do
     modifyFn fun c => { c with stmtExprs := saved }
     throw e
   modifyFn fun c => { c with stmtExprs := saved }
   return r
 
-partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockItem) : ElabM AExpr := do
+partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockItem) (asm : Bool := false) :
+    ElabM AExpr := do
   withScope .block (block := bl.last + 1) do
     pushBlock
     let live := ((← getFn).map (·.vmLive)).getD []
-    let (init, last) := if items.isEmpty then (items, none) else (items.pop, items.back?)
+    -- As in GCC, the value is that of the last item that is not a null
+    -- statement, a pragma or a static assertion (`({ x;; })` is `x`'s):
+    -- those after it are elaborated after it.
+    let inert : BlockItem → Bool
+      | .stmt (.expr _ _ none) | .stmt (.pragma ..) | .decl (.staticAssert ..) => true
+      | _ => false
+    let (init, last, trail) := match (List.range items.size).reverse.find? (fun i => !inert items[i]!) with
+      | some k => (items.extract 0 k, items[k]?, items.extract (k + 1) items.size)
+      | none => if items.isEmpty then (items, none, #[]) else (items.pop, items.back?, #[])
     let mut stmts ← blockItems init
     let mut value : Option AExpr := none
     -- As in GCC, a statement expression that is only its final expression
-    -- (null statements aside) keeps that expression's value category when
-    -- that is an lvalue (`stmtExprKeepsLvalue`); its value is otherwise
-    -- the lvalue's, converted (C11 6.3.2.1p2–4).
-    let alone := init.all fun | .stmt (.expr _ _ none) => true | _ => false
+    -- statement (inert items aside) is the lvalue GCC folds that
+    -- expression to, if it is one, under `stmtExprKeepsLvalue`'s
+    -- conditions, and if the expression declares no structure, union or
+    -- enumerated type or enumeration constant in its scope (GCC:
+    -- `({ a[sizeof (struct { int i; })]; })` and `({ a[sizeof (struct T
+    -- *)]; })`, with no `struct T` visible, are not lvalues); its value is otherwise the expression's, converted (C11
+    -- 6.3.2.1p2–4).
+    let alone := init.all inert && trail.all inert
     let mut cat : ValueCat := .rvalue
     let n := (← get).pragmas.size
     match last with
     | some (.stmt (.expr _ _ (some e))) =>
       let raw ← elabRaw e
-      if alone && stmtExprKeepsLvalue e raw && (← get).pragmas.size == n then
-        value := some raw
-        cat := .lvalue
-      else value := some (← lvalueConv raw)
+      let declares := (← get).scopes.back?.any fun sc =>
+        !sc.tagNames.isEmpty || !sc.ordinaryNames.isEmpty || sc.typesDeclared > 0
+      match (if alone && !declares then gccFoldedLvalue? raw else none) with
+      | some x =>
+        if stmtExprKeepsLvalue e x asm then
+          -- (The expression statement of an incomplete type is an error,
+          -- as in GCC, though the lvalue is not read.)
+          if !x.ty.ty.isVoid && !(← isComplete x.ty.ty) then
+            fail x.loc "expr.incomplete" s!"use of a value of incomplete type '{← showType x.ty}'"
+          value := some x
+          cat := .lvalue
+        else value := some (← lvalueConv raw)
+      | none => value := some (← lvalueConv raw)
     | some (.stmt s) =>
       let leading := init.all fun | .stmt (.pragma ..) => true | _ => false
       match labelledValue s with
@@ -3089,6 +3172,7 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
     | none => pure ()
     -- The pragmas in the value's type names are statements before it.
     stmts := stmts ++ (← takePragmasSince n).map .pragma
+    stmts := stmts ++ (← blockItems trail false)
     -- The variable length arrays of the body are freed at its end (by
     -- lowering, `TypedSource.LowerCtx.freeing`), after the value is
     -- computed: into a temporary of the statement expression, when there is
@@ -3132,17 +3216,18 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
         value := some (readLvalue tmp)
     -- A statement expression that is an lvalue is the lvalue itself after
     -- lowering: the objects typing made for its value (the bounds of a
-    -- variably modified type name in it) are the enclosing block's, as
-    -- they are for the expression outside a statement expression. (One
-    -- with objects of an operand that is not evaluated is its value.)
+    -- variably modified type name in it, also in an operand that is not
+    -- evaluated) are the enclosing block's, as they are for the
+    -- expression outside a statement expression.
     let mut keepAll : List String := []
     if cat == .lvalue then
       if let some c ← getFn then
-        if (c.dropped.getD (c.scopeIds.back?.getD 0) #[]).isEmpty then
-          keepAll := ((c.blocks.back?.getD #[]).map (·.name)).toList
-        else
-          value ← value.mapM lvalueConv
-          cat := .rvalue
+        keepAll := ((c.blocks.back?.getD #[]).map (·.name)).toList
+        let id := c.scopeIds.back?.getD 0
+        let ds := c.dropped.getD id #[]
+        if !ds.isEmpty then
+          let parent := c.scopeIds[c.scopeIds.size - 2]?.getD 0
+          modifyFn fun c => { c with dropped := (c.dropped.erase id).alter parent fun o => some (o.getD #[] ++ ds) }
     let ty := (value.map fun v => if cat == .lvalue then v.ty else v.ty.unqual).getD (.ofType .void)
     let (id, _, out) ← closeScope (vmBounds ty.ty ++ keepAll) stmts value
     return mkE (.stmtExpr id out value) ty cat pos
@@ -4819,6 +4904,23 @@ partial def asmConstWithin (q : Ast.QualType) : ElabM Bool := do
   | .composite id => hasConstMember id
   | _ => return false
 
+/-- An `asm` operand that may be in memory, `e`, elaborated as `elabRaw`
+does: a statement expression (through parentheses and `__extension__`)
+whose final expression is a qualified, non-atomic lvalue is that lvalue,
+as in GCC 14 (black-box tests: `"+m" (({ v; }))` writes a `volatile int
+v`, and a `const` one is a read-only output; `stmtExprKeepsLvalue`). -/
+partial def asmOperandRaw (e : Syntax.Expr) : ElabM AExpr := do
+  let rec isStmtExpr : Syntax.Expr → Bool
+    | .paren _ x | .extension _ x => isStmtExpr x
+    | .stmtExpr .. => true
+    | _ => false
+  if isStmtExpr e then modify fun s => { s with asmStmtExprOperand := true }
+  let x ← tryCatch (elabRaw e) fun err => do
+    modify fun s => { s with asmStmtExprOperand := false }
+    throw err
+  modify fun s => { s with asmStmtExprOperand := false }
+  return x
+
 /-- Check an operand in memory (`asmMemOperand` of `LeanCFrontend.Check`): an
 lvalue designating an object, not a bit-field, not atomic, and not declared
 `register`. If its constraint allows only memory (`memOnly`), the operand
@@ -4930,7 +5032,7 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM TypedSource.Stmt := do
       | .ok r => pure r
       | .error e => asmConstraintError opos "output" written e
     asmPlacesOnTarget opos text c
-    let x ← elabRaw e
+    let x ← asmOperandRaw e
     -- A write-only aggregate that no register can hold (`asmMemAggregate`)
     -- is in memory even where the constraint allows a register. (GCC
     -- rejects a read-write one through a pointer, `"+rm"(*p)`, and accepts
@@ -4987,11 +5089,11 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM TypedSource.Stmt := do
       | none =>
         asmPlacesOnTarget ipos text c
         if c.hasMem && !c.hasReg then
-          let x ← elabRaw e
+          let x ← asmOperandRaw e
           asmMemoryOperand ipos s!"memory input {n}" x true
           pure x
         else
-          let raw ← elabRaw e
+          let raw ← asmOperandRaw e
           if c.hasMem && raw.cat == .lvalue && !raw.ty.ty.isArray && !raw.ty.ty.isFunction &&
               !isBitField raw && !(← asmRegType raw.ty.ty) then
             -- Too big for a register, so in memory (an array would be

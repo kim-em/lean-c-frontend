@@ -2583,15 +2583,25 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   statement, or `void`; always an rvalue: an lvalue's value, converted,
   C11 6.3.2.1p2–4, so a volatile object is read once, an atomic one
   loaded, and a bit-field's value promotes as the field's does). As in
-  GCC 14, a statement expression whose body is only that statement (null
-  statements aside), whose lvalue is not of array or function type, not
-  qualified or atomic (for a bit-field: the structure or union it is a
-  member of) and has no compound literal (even one that is not evaluated,
-  other than in a statement expression in it), is that lvalue
-  (`({ x; }) = 1`, `&({ x; })`, `({ s; }).a = 1`, `({ s.f; }) = 1`): the
-  elaborator gives the lvalue itself, with no `stmtExpr` node. `sizeof`,
-  `__alignof__`, `typeof` and `__auto_type` of such a bit-field take the
-  field's value (*Bit-fields*), as of `(0, s.f)`.
+  GCC 14, the value is that of the last item of the body that is not a
+  null statement, a pragma or a static assertion (`({ x;; })` is `x`'s),
+  and a statement expression whose body is only that expression statement
+  (such items aside) is the lvalue GCC folds the expression to (the
+  expression itself if it is an lvalue, and through a cast to its own
+  type, a `+` that does not promote, a comma expression whose left operand
+  has no side effects and a conditional expression with an integer
+  constant condition), when that lvalue is not of array or function type,
+  not qualified or atomic (for a bit-field: the structure or union it is a
+  member of; a complex object or part of one may be qualified; an `asm`
+  output or memory operand may be qualified, not atomic), and the
+  expression has no compound literal (even one that is not evaluated) and
+  declares no type or enumeration constant, other than in a statement
+  expression in it (`({ x; }) = 1`, `&({ x; })`, `({ s; }).a = 1`,
+  `({ s.f; }) = 1`, `({ (int)x; }) = 1`): the elaborator gives the lvalue
+  itself, with no `stmtExpr` node (an incomplete type is an error, as for
+  a value). `sizeof`, `typeof` and `__auto_type` of such a bit-field take
+  the field's value (*Bit-fields*), as of `(0, s.f)`, and `__alignof__` of
+  such a statement expression is its type's alignment.
 - `labelAddr function label`: `&&label` (GNU; *Labels as values*).
 
 ### Complex arithmetic
