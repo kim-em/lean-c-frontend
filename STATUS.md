@@ -864,6 +864,28 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **Units on a header program, by construction** (#409; new, from the
+  commit that fixes #409; `WellTyped` and the AST are unchanged).
+  `LeanCFrontend.Ast.Tail` (`Ast.Tail`, `Ast.Program.extend`) and
+  `LeanCFrontend.Check.Header` (both imported by `LeanCFrontend`):
+  `HeaderOK t H S` (proved once, `headerOK_of_parts`), `checkTail`,
+  `checkTailConsts`, the tail's chunks (`tailGlobalsFrom_step` and so
+  on) and `wellTyped_extend` (`wellTyped_extend_of_globals` without
+  `checkTailConsts`) give `WellTyped t (H.extend T)` from facts about the
+  tail and lookups in `H`'s summary, never walking `H`; `extends_extend`
+  is `H ≤ H.extend T`. `LeanCFrontendEmbed.Header` (imported by
+  `LeanCFrontendEmbed`): the command `c_header hdr := include_c "f" using
+  "m"` (the constants `hdr` and `hdr.summary`, noncomputable) and the
+  term `include_c "f" using "m" extending hdr` (the value
+  `Embed.TailIncluded.toIncluded hdr.elaborated.program x`, only the tail
+  in its literal; a unit that does not extend the header program is
+  frozen whole, with a warning that says why). Until #402 the unit's
+  primary file name must have the same length as the header program's.
+  On the FNV-1a unit on `<lean/lean.h>` the unit's kernel time is 0.85 s
+  (was about 17 s), and its facts other than its chunks 0.02 s whatever
+  the header's size. docs/INTERFACE.md, *Units on a header program*;
+  `tests/LeanCFrontendTests/KernelHeader.lean`; `tests/embed/run.sh`,
+  section 12.
 - **Declarations and attributes as GCC 14 treats them (#389; in place in
   AST version 1, from the commit that makes it; docs/AST.md, *Builtins*,
   *Functions*, *Attributes*).** A library function a builtin call declared
@@ -885,7 +907,6 @@ requirement `hardwarefloat`).
   statement get the C23 argument checks on x86-64. `void f(...)` is
   accepted in the GNU dialects before C23 (and under `__extension__`), and
   `__builtin_va_start(ap, 0)` no longer warns.
-
 - **A marker for a size expression `sizeof` drops, and the document's
   capabilities (#386; new in place in AST version 1, from the commit that
   makes it):** `sizeofType` and `alignofType` have a third field,

@@ -109,13 +109,26 @@
 #     there is one (also the machine root `arch`), compiles the unit, and
 #     its preprocessed text has no FENV pragma and no __builtin_inf, and has
 #     the minimal isnan.
+# 12. units on a header program (#409), in Consumer/OnHeader.lean: `c_header`
+#     freezes the header program hdr_p.c (which only includes pair.h of the
+#     root inc) and its summary, and `include_c … extending` freezes the
+#     units use_1.c and use_2.c (primary file names of the header program's
+#     length, until #402) as the header program's program extended by their
+#     tails, in literals smaller than the header program's; bad_s.c (which
+#     adds a struct) and bad_d.c (which defines the header's `ext`) are
+#     frozen whole, each with a warning that says why, and the units on the
+#     header program have none; every literal decodes to elaborateBytes on
+#     the same input; the kernel proves HeaderOK of the header program once
+#     and WellTyped of each unit from it, the unit's tail facts and its own
+#     chunks (Check.wellTyped_extend), with no axiom beyond the standard
+#     ones; and the literals are the same in both checkouts.
 # Every check runs: the suite fails unless all $EXPECTED pass.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 FIX="$ROOT/tests/embed/fixture"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-fail=0; pass=0; EXPECTED=97
+fail=0; pass=0; EXPECTED=105
 export CFRONTEND_ROOTS=
 ok() { pass=$((pass+1)); }
 bad() { echo "FAIL $*"; fail=1; }
@@ -840,6 +853,40 @@ if [ -x "$CLANG" ]; then
   else bad "the pinned Clang on lean.h with the set and the minimal math.h: $(grep -v Wgcc-install-dir "$WORK/lh-clang.log" | head -5; grep -c 'FENV\|__builtin_inf' "$WORK/lh.i") $(grep -c __lean_cfront_isnan "$WORK/lh.i")"; fi
 else bad "no Clang in the Lean toolchain ($CLANG)"; fi
 cd "$ROOT" || exit 1
+
+# 12. Units on a header program (#409), in both checkouts.
+for d in "$A" "$B"; do
+  printf '%s\n' '#pragma once' 'struct pair { int a, b; };' 'enum mode { M0, M1 = 4 };' 'static int hits;' \
+    'static inline int sum(struct pair p) { hits++; return p.a + p.b; }' \
+    'static inline const char *name(void) { return "pair"; }' 'int ext(int);' > "$d/c/inc/pair.h"
+  printf '#include <pair.h>\n' > "$d/c/src/hdr_p.c"
+  printf '#include <pair.h>\nint f(int x) { struct pair q = { x, 1 }; return sum(q) + ext(x); }\n' > "$d/c/src/use_1.c"
+  printf '#include <pair.h>\nstatic int calls;\nint g(void) { calls++; return name()[0] + M1 + ext(2); }\n' \
+    > "$d/c/src/use_2.c"
+  printf '#include <pair.h>\nstruct other { int z; };\nint k(struct other *o) { return o->z + ext(o->z); }\n' \
+    > "$d/c/src/bad_s.c"
+  printf '#include <pair.h>\nint ext(int x) { return x; }\n' > "$d/c/src/bad_d.c"
+  cp "$FIX/Consumer/OnHeader.lean.in" "$d/Consumer/OnHeader.lean"
+  (cd "$d" && "$EXE" update --sysroot "$SYSROOT" c/embed.json hdr_p.c use_1.c use_2.c bad_s.c bad_d.c \
+    > "$WORK/ohu.log" 2>&1) || { bad "update of the units on a header program in $d"; head -5 "$WORK/ohu.log"; }
+done
+lean_inl "$A" "$WORK/oha.log" Consumer/OnHeader.lean || { bad "lean on Consumer/OnHeader.lean"; tail -20 "$WORK/oha.log"; }
+lean_inl "$B" "$WORK/ohb.log" Consumer/OnHeader.lean || { bad "lean on Consumer/OnHeader.lean in b"; tail -20 "$WORK/ohb.log"; }
+grep -q "onhdr-shapes true" "$WORK/oha.log" && ok ||
+  bad "the units on the header program are not frozen as its program extended by their tails, or the others not whole"
+grep -q "onhdr-decoded-equals true" "$WORK/oha.log" && ok || bad "a literal on the header program differs from elaborateBytes"
+grep -q "onhdr-kernel-decided true" "$WORK/oha.log" && ok ||
+  bad "the kernel's HeaderOK or the units' WellTyped failed, or used another axiom"
+# The warnings of the units that do not extend the header program, at
+# their include_c, each saying why; none for the units on it.
+grep -A3 "OnHeader.lean:20:.*warning" "$WORK/oha.log" | grep -q "does not extend the header program 'hdrP': it adds a struct" && ok ||
+  bad "no warning that bad_s.c adds a struct: $(grep -A2 'OnHeader.lean:20' "$WORK/oha.log" | head -3)"
+grep -A3 "OnHeader.lean:21:.*warning" "$WORK/oha.log" | grep -q "functions ('ext') is not the unit's: the unit defines or" && ok ||
+  bad "no warning that bad_d.c defines ext: $(grep -A2 'OnHeader.lean:21' "$WORK/oha.log" | head -3)"
+[ "$(grep -c "OnHeader.lean:1[89]:.*warning" "$WORK/oha.log")" = 0 ] && ok || bad "a unit on the header program has a warning"
+da=$(grep "onhdr-digest" "$WORK/oha.log"); db=$(grep "onhdr-digest" "$WORK/ohb.log")
+[ "$(echo "$da" | wc -l)" = 4 ] && [ "$da" = "$db" ] && ok || bad "the literals on the header program differ between the checkouts"
+grep -q "onhdr-decoded-equals true" "$WORK/ohb.log" && ok || bad "a literal on the header program differs from elaborateBytes in b"
 
 if [ $fail = 0 ] && [ "$pass" -ne "$EXPECTED" ]; then
   bad "$pass checks passed, of $EXPECTED"
