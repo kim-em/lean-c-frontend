@@ -57,6 +57,7 @@
 # #386 after rebase on 4d73712a (#394): tests/interp/progs/alignof_object.c re-recorded with the sizeof-vm-marker-386 branch binary (Lean sources as at 68565c29): its output is main 4d73712a's but for the capabilities member, in the lcf-aarch64 container
 # 3 entries re-recorded with decl-attrs-389 at 485c4895 (#389): tests/cli/noreturn/gnu17.c (llabs keeps its old-style definition's type, int (), as GCC 14 forgets its parameters), tests/interp/progs/libc_builtin_asm_name.c (the __builtin_strlen call references strlen, the program's declaration, by name), tests/parse/fail/variadic-c17.c (void f(...) is now accepted in gnu17, the dialect the oracle runs, as a GNU extension, as GCC 14 accepts it; it was an error)
 # the declaration and attribute tests of #389, recorded with decl-attrs-389 at 485c4895
+# #412: _Exit and quick_exit tests
 tests/asm/aarch64-linux/basics.c 5248ebe57a65b11937f7875ed4ccc47ed949bfa863fade9229be409a5db5564b host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -1394,6 +1395,9 @@ tests/interp/progs/efftype_heap_struct.c d26730f7b0c91129d4d002da05dbb8c4348f8aa
 tests/interp/progs/efftype_pointer_ok.c 36554c7ac77ac88cbd7e397e3615448161e7cc8b78799c61d8acd334430e5929 host
 tests/interp/progs/enums.c 6b9f7f3c0f4c5dd3a29d56df30d34419c1575cecf917904d4773696bfc244259 host
 tests/interp/progs/exit_nested.c 9718fc8f89bc9485676758b9cf7cb7c5562e4d767a08b9fced5454675465e829 host
+tests/interp/progs/exit_underscore_declared.c f84589cf82b4b6d5235da158e8916828d096d26006b7d1915910c10459ce3c60
+tests/interp/progs/exit_underscore_flushed.c cc5c5486a24d869d3988ff7bdb14dd651722e6f6cd439f71bcc37ed6b5a149a2 host
+tests/interp/progs/exit_underscore_negative.c 8e20c74973720646be18e67f58c07bc313bd50f18590d4324989b6717b39b454 host
 tests/interp/progs/extern_hidden.c fd1b4f0562d90cf10c49adea5cf42e9c749a757e54cd7260e4f6855abff8a97f host
 tests/interp/progs/extern_scoped_init.c c9cb5ac3a3bbdad264a1532924da6e1f56653f739c10821597e2d5fbdd5a6b34 host
 tests/interp/progs/extern_scoped_types.c d2cc1b24c59e0b8dbab2b18f49605a5cdb90dd24e5507ac1ae363e917e8631fa host
@@ -1480,6 +1484,8 @@ tests/interp/progs/qualified_function_decl.c 1b2ce327a5a9b186cf64c67111b94ca4300
 tests/interp/progs/qualified_function_pointer.c 4c124454e83f188013efb2c1a00340d1bbbcdc8d947a096880ac91591ddd6381 host
 tests/interp/progs/qualified_function_redecl.c 5aa99eb5255c3b4150116c714f91fde9c502c938a4fff3b4a321b1f3d25b2283 host
 tests/interp/progs/qualified_function_typeof_c23.c 73c7f4880f5d02fcb28a85adcc2063ba4ed587f56b12c60594d9d91092c94527 host
+tests/interp/progs/quick_exit.c ca601012fae16ae8d672432dcb560b3c1e94ddedb620e94c506ac9f58d53f440 host
+tests/interp/progs/quick_exit_flushed.c 196dcd59fb3f9a9429a8fe34391f983483e9659eafe52514fb020eff1c5b07b1 host
 tests/interp/progs/recursion.c e6a9e6cc909a34da92e0cb52b0ac14d28056151025eed39abfbba44aae31af4b host
 tests/interp/progs/return_void_expression.c aadbd5acdd468eaf333f35edea40a4294d8769d68b8f40ddb11cee921bb540f2 host
 tests/interp/progs/ring_buffer.c 2b4456fdd05b31cd35dd29b5e8fbe2c0fad5a2a8ff46d27edeadc9a30be83d0e host
@@ -1495,6 +1501,7 @@ tests/interp/progs/state_machine.c b1aece20a9dd3cbd7b46615959b8ad98c37a9b60cc53c
 tests/interp/progs/static_array_ok.c d72471ee30893a9cc1053b3d6d6ad5670df1c56f18c6aff75644b0c815427b88 host
 tests/interp/progs/static_locals.c ac72557522c40d4db1bb4b7f5a1ab00cf6272153c7fa2e6f605f2b006601eb7e host
 tests/interp/progs/static_pointer_truth.c f1965f1c37dd2754e93e173c7403035230e4779b9cbd9260087e1ff633a7e4b4 host
+tests/interp/progs/stdout_reassigned_exit.c 0485e4258a0af19d59f2acb5ebc9db9da9ac83df295ec02e76616c03bed81ed9 host
 tests/interp/progs/stmt_expr.c 9a6bcd852bf4d5a8c07a5bcf6cbd08727a89e59d52cff0b868c58bf88850ca14 host
 tests/interp/progs/stmt_expr_labelled_value.c dc620ecfb9bc41f7323f98d5474f46e3de650a8d49aff18c6ea25f7c274dda82
 tests/interp/progs/stmt_expr_labelled_void_vla.c 3ff061be0ebaeab01efaf60dbf0f63a9610c9419ba523304cc85cdf1966b5630
@@ -1683,6 +1690,7 @@ tests/interp/ub/ptr_arith.c b1daf1c2cb1d6222f401bb7b88917a855b5ee34047572497749b
 tests/interp/ub/ptr_compare.c 18d8b47b8f699c102269e0565ab147d31d44828c9b121a864f52f4f0e362b01b host
 tests/interp/ub/ptr_subtract.c c41fabedf10704327b138064b4b860ec94a92888dff58721b76cbdc9e1786a1b host
 tests/interp/ub/ptr_subtract_freed.c f38fa488d1042ec9207c54ccfe9410778fb0223806f5b8a55bafd4c9b4d0a884 host
+tests/interp/ub/quick_exit_long_arg.c 2b2c3919d5af417a96947a9071b55ffc7f36a3163ec23d6c5f85e864bc2d52ef
 tests/interp/ub/rem_zero.c 68e347d5e379f0d6098cfb9963ec7783633fb6ccc63c4823a13a2d39b666f20a host
 tests/interp/ub/shift_32.c ff8cbc76238337f36ae40aa1ee6ed5d24494698eb21f3b8d1dd64435b6b895ad host
 tests/interp/ub/shift_neg.c 59fee6a828faacd83ea9c841ce74e07147bda7a368e26828ad5f4f7b7641f64f host
@@ -1747,6 +1755,7 @@ tests/interp/ub/vla_zero.c 35dbfbd53678665bbde763c4c7ec57a223e8dd2fa26b6cce8788b
 tests/interp/unsupported/alloca_large.c 3dfd1068065fa4732611f54201aa897ac06cddc5df3be8692aec0842501206dd
 tests/interp/unsupported/asm.c 2d034c2e4e9bbe4a33b2409fda3b591f16fe1792129f2217eea0bc757dc1fe53 host
 tests/interp/unsupported/atoi.c c55d9d0dcb6c7077c89262d9bfe5be19b5cba961eeb5740e857b2a2215e82faa host
+tests/interp/unsupported/exit_unflushed.c 4b2c87586a68a41b5135f7fd2cf775f648a897204cb1dad45f34b75302bc1b76 host
 tests/interp/unsupported/extern_fn_ptr.c d5e96b7d33bfe229b118de4c0165acee36ffea5a9449e186d06e56b997fd8b22 host
 tests/interp/unsupported/extern_object.c a6aa7bb0ade5010ff4438f914ef2c48e456993407a887532e3fd8a3cc77e4450
 tests/interp/unsupported/extern_strlen.c 6e1fae32f0155ba716d2a4f42cb898eb3e84008e04d9d1ccdd08a7be4e965b00 host
@@ -1757,6 +1766,7 @@ tests/interp/unsupported/file_object.c 3bcae48f25273cbcebeba9486f3dbe2e057735d89
 tests/interp/unsupported/getenv.c 62016bda7c0e2699f611d9a9fe57629fc0a9792ff47ff1ca1c8ff2e6e6442c15 host
 tests/interp/unsupported/math_builtins_inexact.c a98f1c6533f7a23af9f703622b1a13c6aa5532de5c76ec933d618dd1fdaf0e95 host
 tests/interp/unsupported/printf_wide.c 9c82c304fcf7e1541c97e2ba288924fcd959f501d1cdcc5d077a9a2e0b7592db host
+tests/interp/unsupported/quick_exit_unflushed.c 3365c7b283f6e9e54f2ce8ed0611b553af1abc2b0684c630d08eab592775148d host
 tests/interp/unsupported/undefined_fn.c b42dc72372e1297793082256464016736b8db5827a53d920569cf7efc18d7744
 tests/interp/unsupported/vla_large.c 4e580b46a00b9e297bd5277a7ccbb366d4697d46000282c845e6c8146a926933 host
 tests/json/align.c 834bbb09863812086b5b9ff6f3fa10c3b2423d1f719c6c5866778fe5888f3606
