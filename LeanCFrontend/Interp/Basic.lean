@@ -310,6 +310,10 @@ structure IState where
   depth : Nat := 0
   fuel : Nat
   out : ByteArray := .empty
+  /-- The size of `out` at the last `fflush(stdout)` or `fflush(NULL)` (0
+  before the first): whatever `out` has beyond it would still be in a real
+  run's stdout buffer, which `_Exit` and `quick_exit` do not flush. -/
+  flushedOut : Nat := 0
   log : Array Access := #[]
   vaLists : Array VaState := #[]
   /-- The choices to replay (exploration), then the choices made. -/

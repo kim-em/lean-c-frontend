@@ -746,8 +746,11 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
     return .int (if size == 0 then 0 else n)
   | "fflush" =>
     let f ← argPtr 0
-    if f != .null && (← whichStream f).isNone then
+    let which ← whichStream f
+    if f != .null && which.isNone then
       unsupported "stream" loc "fflush of a stream other than stdin, stdout and stderr"
+    if f == .null || which == some "stdout" then
+      modify fun s => { s with flushedOut := s.out.size }
     return .int 0
   | "__ctype_b_loc" => ctypeLoc "b"
   | "__ctype_toupper_loc" => ctypeLoc "toupper"
@@ -968,6 +971,19 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
     | _ => internal loc s!"{name} of a value that is not complex"
   | "abort" => throw (.abort "abort() called")
   | "exit" => throw (.exit (toBits 8 (← argInt 0)))
+  -- C11 7.22.4.5 and 7.22.4.7: termination without the `atexit` handlers
+  -- (which are not modelled), and for `quick_exit` after the `at_quick_exit`
+  -- handlers (not modelled either, so there are none). Unlike `exit`, neither
+  -- need flush the streams (glibc does not), and the interpreter writes stdout
+  -- at once: output written since the last flush would be observed though a
+  -- real run may lose it in its buffer.
+  | "_Exit" | "quick_exit" =>
+    let status := toBits 8 (← argInt 0)
+    let s ← get
+    if s.out.size > s.flushedOut then
+      unsupported "exit-unflushed" loc s!"{name} with output written to stdout since its last \
+        flush: {name} does not flush stdout, so whether that output appears depends on its buffering"
+    throw (.exit status)
   | _ => unsupported "external-call" loc s!"call to '{name}', which is neither defined in this translation unit nor modelled"
 
 /-- glibc's checking functions (`__memcpy_chk`, ...), which `_FORTIFY_SOURCE`
