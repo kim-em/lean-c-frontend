@@ -531,15 +531,15 @@ structure State where
   vaArgPackUses : Array (String × String × SrcPos) := #[]
   /-- With `--empty-params-as-void` (`Options.emptyParamsAsVoid`, #460),
   the functions (by name: every function has linkage, so a name with
-  linkage is one function in the translation unit) whose definition has
-  an empty `()`, so far. Their type is C17's, without a prototype; a call
+  linkage is one function in the translation unit) whose last definition
+  so far has an empty `()` (a `gnu_inline` definition may be replaced). Their type is C17's, without a prototype; a call
   with arguments of one of them is refused (`expr.call-args`). -/
   emptyParamDefs : Std.HashSet String := {}
   /-- With `--empty-params-as-void`, the calls with arguments whose callee
-  designates a function without a prototype not yet known to be one of
-  `emptyParamDefs`: its name, the call's position and its number of
-  arguments. `finish` refuses
-  those of a function whose definition turns out to have an empty `()`.
+  designates a function (but those the prototype `(void)` refuses
+  already): its name, the call's position and its number of arguments.
+  `finish` refuses those of a function whose last definition has an
+  empty `()`.
   Like the diagnostics, they are kept when the code that made them is
   rolled back (`State.withDiagnosticsOf`, `State.withErrorsOf`). -/
   argCalls : Array (String × SrcPos × Nat) := #[]

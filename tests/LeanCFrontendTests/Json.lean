@@ -772,6 +772,16 @@ def ast : List TestCase :=
       -- A declaration that is not a definition, and an identifier list, are unchanged.
       let decl := "void f();\nvoid g(void) { f(1, 2); }"
       let knr := "int h(a) int a; { return a; }\nint g(void) { return h(1); }"
+      -- Codex review of #460: a qualified function type, whose designator's
+      -- address is converted to the unqualified pointer type (`unqualCallee`);
+      -- a prototype with parameters that GCC accepts after the definition
+      -- (`abs`, a library function's); and a `gnu_inline` definition with
+      -- `()` that a definition with an identifier list replaces (whose
+      -- calls reach the replacement, GCC: 17).
+      let qual := "typedef int F();\nconst F f;\nint f() { return 0; }\nint g(void) { return f(1) + (&f)(2) + (*f)(3); }"
+      let abs := "int abs() { return 0; }\nint abs(int);\nint g(void) { return abs(17); }"
+      let gnuInline := "extern inline __attribute__((gnu_inline)) int f() { return 0; }\nint g(void) { return f(17); }\nint f(x) int x; { return x; }\nint h(void) { return f(18); }"
+      let gnuInline2 := "extern inline __attribute__((gnu_inline)) int f(x) int x; { return x; }\nint g(void) { return f(17); }\nint f() { return 0; }"
       errIds true after == four && errIds false after == [] &&
         errIds true before == four && errIds false before == [] &&
         errIds true later == ["expr.call-args"] && errIds false later == [] &&
@@ -780,7 +790,11 @@ def ast : List TestCase :=
         errIds false uneval == [] &&
         errIds true implicit true == ["expr.call-args"] && errIds false implicit true == [] &&
         errIds true ret == ["expr.call-args"] && errIds false ret == [] &&
-        errIds true decl == [] && errIds true knr == []),
+        errIds true decl == [] && errIds true knr == [] &&
+        errIds true qual == ["expr.call-args", "expr.call-args", "expr.call-args"] && errIds false qual == [] &&
+        errIds true abs == ["expr.call-args"] && errIds false abs == [] &&
+        errIds true gnuInline == [] && errIds false gnuInline == [] &&
+        errIds true gnuInline2 == ["expr.call-args"] && errIds false gnuInline2 == []),
    check "with --empty-params-as-void, a definition () after a prototype with parameters conflicts, as without it (#430)"
      (let (tu, _) := Syntax.parseText Dialect.default "t.c" "void f(int);\nvoid f() {}"
       let (tu0, _) := Syntax.parseText Dialect.default "t.c" "void f(void);\nvoid f() {}"

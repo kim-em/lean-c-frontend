@@ -668,14 +668,18 @@ def allocaFunction? (idx : Nat) : ElabM (Option (AllocaDecl × FunType)) := do
 
 /-- The function (by index) that the elaborated callee `f` designates,
 through parentheses, a generic selection, the decay of a function
-designator, `&` and `*` (`f`, `(f)`, `(&f)`, `(*f)`, `(**&f)`); none for a
-callee that is not one, such as a pointer object, a cast, a conditional or
-a comma expression (`callWith`, `--empty-params-as-void`, #460). -/
+designator, `&` and `*` (`f`, `(f)`, `(&f)`, `(*f)`, `(**&f)`), and the
+implicit conversion of a pointer to a qualified function type to the
+unqualified one (`unqualCallee`, `qualFnDecay`: `const F f;`, `(&f)(1)`);
+none for a callee that is not one, such as a pointer object, a cast, a
+conditional or a comma expression (`callWith`, `--empty-params-as-void`,
+#460). -/
 partial def designatedFunction? (f : AExpr) : Option Nat :=
   match f with
   | .mk (.paren x _) .. | .mk (.generic _ x _ _ _) .. => designatedFunction? x
   | .mk (.conv .functionDecay x _ _) .. | .mk (.addrOf x) .. | .mk (.deref x _) .. =>
     designatedFunction? x
+  | .mk (.conv .pointerToPointer x false _) .. => designatedFunction? x
   | .mk (.var (.global k _)) t .. =>
     if t.ty.isFunction && k.startsWith "\x00f" then (k.drop 2).toNat? else none
   | _ => none
@@ -1279,14 +1283,17 @@ partial def callWith (pos : SrcPos) (f : AExpr) (args : Array Syntax.Expr) : Ela
   let mut out : Array AExpr := #[]
   let params := ft.params.toArray
   -- `--empty-params-as-void` (#460): a call with arguments of a function
-  -- whose definition has an empty `()` is refused, wherever it is.
-  if !ft.prototyped && !args.isEmpty && (← get).opts.emptyParamsAsVoid then
+  -- whose definition has an empty `()` is refused, wherever it is, and
+  -- whatever declaration it sees (GCC accepts `int abs() { ... } int
+  -- abs(int);`, after which `abs(1)` sees a prototype). Which definition
+  -- that is is known at the end (a `gnu_inline` one may be replaced), so
+  -- every such call is recorded and `finish` decides; but not one that the
+  -- prototype `(void)` refuses below already.
+  if !args.isEmpty && (← get).opts.emptyParamsAsVoid &&
+      !(ft.prototyped && ft.params.isEmpty && !ft.variadic) then
     if let some idx := designatedFunction? f then
       if let some fd := (← get).functions[idx]? then
-        if (← get).emptyParamDefs.contains fd.name then
-          error pos "expr.call-args" (emptyParamsCallMessage fd.name args.size)
-        else
-          modify fun st => { st with argCalls := st.argCalls.push (fd.name, pos, args.size) }
+        modify fun st => { st with argCalls := st.argCalls.push (fd.name, pos, args.size) }
   -- A last argument `__builtin_va_arg_pack()` passes the variadic arguments
   -- of the enclosing function's call.
   let (args, pack) ← vaArgPackArg args ft
@@ -5761,12 +5768,14 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   -- `funParams` makes it so already). The type stays C17's, without a
   -- prototype, so that every type-sensitive construct (compatibility,
   -- composites, `_Generic`) means what it means without the option: the
-  -- option only refuses programs. The calls already made are refused at
-  -- the end (`State.argCalls`, `finish`); those in its body and after it
-  -- in `callWith`.
-  if (← get).opts.emptyParamsAsVoid && !ft.prototyped && d.krNames.isNone &&
-      d.params.isSome && ft.params.isEmpty && !ft.variadic then
-    modify fun st => { st with emptyParamDefs := st.emptyParamDefs.insert name }
+  -- option only refuses programs. The calls are refused at the end
+  -- (`State.argCalls`, `finish`), by the last definition: one that
+  -- replaces a `gnu_inline` definition with `()` and has parameters (or an
+  -- identifier list) clears the mark, as its calls reach it in GCC.
+  if (← get).opts.emptyParamsAsVoid then
+    let empty := !ft.prototyped && d.krNames.isNone && d.params.isSome && ft.params.isEmpty && !ft.variadic
+    modify fun st => { st with emptyParamDefs :=
+      if empty then st.emptyParamDefs.insert name else st.emptyParamDefs.erase name }
   if s.storage == some .typedef then
     fail pos "decl.typedef-definition" "function definition declared 'typedef'"
   if s.constexpr then fail pos "decl.constexpr-function" s!"function '{name}' declared constexpr"

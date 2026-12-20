@@ -1636,8 +1636,12 @@ parameter list (`void f() { ... }`: an empty identifier list, as C23
 (through an earlier `void f();` or an implicit declaration, refused at the
 end of the translation unit), in its body, after it, and in operands that
 are not evaluated (`sizeof`, `typeof`, a `_Generic` controlling
-expression). The callee designates the function through parentheses, a
-generic selection, `&` and `*`: `f(1)`, `(f)(1)`, `(&f)(1)` and `(*f)(1)`
+expression), and whatever declaration the call sees (GCC accepts `int
+abs() { ... } int abs(int);`, after which `abs(1)` is refused all the
+same). When a `gnu_inline` definition is replaced, the last definition
+counts. The callee designates the function through parentheses, a
+generic selection, `&` and `*` (and the implicit conversion of a pointer
+to a qualified function type): `f(1)`, `(f)(1)`, `(&f)(1)` and `(*f)(1)`
 are refused. A call through a pointer object (`void (*p)() = f; p(1);`),
 a cast, a conditional or a comma expression is not traced, and is
 accepted, exactly as without the option; so is a call with no arguments.
