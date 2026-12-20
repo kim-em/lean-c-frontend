@@ -5398,9 +5398,11 @@ too.
   (`printedFunType`) when it has one, the composite of its declarations
   (C11 6.2.7p3). A reference to it may have another type, that of the
   declarations it sees (6.2.7p4): a K&R or `()` definition's, or an
-  earlier `void f();` before a later `void f(void) {}` (or, with
-  `--empty-params-as-void`, `void f() {}`), where GCC 14 accepts `f(3)`,
-  undefined only if it runs (#438). The decay and the address of such a
+  earlier `void f();` before a later `void f(void) {}`, where GCC 14
+  accepts `f(3)`, undefined only if it runs (#438). (`--empty-params-as-void`
+  does not change the AST type of a `void f() {}` definition, which stays
+  `()` without a prototype; it only refuses the calls of `f` with
+  arguments, docs/INTERFACE.md, *Empty parameter lists*, #460.) The decay and the address of such a
   reference are printed as a cast to the pointer to the reference's type,
   `((void (*)())f)` and `((void (*)())(&f))` (in C23 with `-fpermissive`,
   `((__lcf_noproto *)h)` for a reference after an implicit declaration,

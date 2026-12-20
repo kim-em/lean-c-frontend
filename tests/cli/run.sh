@@ -1447,10 +1447,12 @@ if command -v "${GCC:-gcc}" > /dev/null; then
   else fail=1; echo "FAIL nocommon --emit=c: not printed, or not kept by GCC -fcommon"; cat err.txt; cat fc-nc-out.c; fi
 fi
 
-# --empty-params-as-void (#430; docs/INTERFACE.md, *Empty parameter
-# lists*): a function definition with an empty identifier list is
-# prototyped, as `(void)`, as in C23; a declaration that is not a
-# definition keeps `()`. Advertised by the capability
+# --empty-params-as-void (#430, #460; docs/INTERFACE.md, *Empty parameter
+# lists*): it only refuses. A function definition with an empty identifier
+# list keeps its C17 type, without a prototype, and a call with arguments
+# whose callee designates it (`f(1)`, `(f)(1)`, `(&f)(1)`, `(*f)(1)`),
+# before or after the definition, is expr.call-args; a call through a
+# pointer object is not. Advertised by the capability
 # empty-ident-list-as-void (--capabilities).
 expect "--capabilities" 0 "" "empty-ident-list-as-void" -- --capabilities
 cat > ep-quake.c <<'EOF2'
@@ -1471,46 +1473,66 @@ void R_SetupAndDrawSprite ()
 void R_DrawSprite (void) { R_SetupAndDrawSprite (); }
 int main (void) { surfaces[1].next = &surfaces[1]; R_ScanEdges (); R_DrawSprite (); return drawn + 6; }
 EOF2
-printf 'void f() {}\nvoid g(void) { f(1); }\n' > ep-args.c
+# The type-sensitive constructs (#460): `void ()` is compatible with
+# `void (int)` (C17 6.7.6.3p15), so these return what they return without
+# the option, as GCC's -std=c17 -pedantic builds return (checked below).
+printf 'void f() {}\nint main(void) { return _Generic(&f, void (*)(int): 1, default: 0); }\n' > ep-generic.c
+printf 'void f() {}\nint main(void) { return __builtin_types_compatible_p(__typeof__(f), void (int)) + 2 * __builtin_types_compatible_p(__typeof__(&f), void (*)(int)); }\n' > ep-btc.c
+printf 'void f() {}\nvoid g(int x) { (void)x; }\nint c;\nint main(void) { return _Generic(c ? f : g, void (*)(int): 1, default: 0) + 2 * _Generic(c ? &f : (void (*)())0, void (*)(void): 1, default: 0); }\n' > ep-cond.c
+printf 'void f() {}\nvoid g(void) { f(1); (f)(2); (&f)(3); (*f)(4); }\n' > ep-args.c
+printf 'void f();\nvoid g(void) { f(1); (f)(2); (&f)(3); (*f)(4); }\nvoid f() {}\n' > ep-args-before.c
 printf 'void f();\nvoid g(void) { f(1, 2); }\n' > ep-decl.c
-printf 'void f();\nvoid h(void) { f(3); }\nvoid f() {}\nvoid g(void) { f(); }\nvoid f();\n' > ep-before.c
-expect "--empty-params-as-void: R_CleanupSpan" 0 "" "function R_CleanupSpan: void (void)," -- --empty-params-as-void ep-quake.c
-expect "--empty-params-as-void: R_SetupAndDrawSprite" 0 "" "function R_SetupAndDrawSprite: void (void)," -- --empty-params-as-void ep-quake.c
-expect "--empty-params-as-void: callees prototyped" 0 "" - -- --empty-params-as-void --emit=json -o ep-quake.json ep-quake.c
-if grep -q '"prototyped":true' ep-quake.json && ! grep -q '"prototyped":false' ep-quake.json; then pass=$((pass+1))
-else fail=1; echo "FAIL --empty-params-as-void: an unprototyped function type in the JSON"; fi
+printf 'void f();\nvoid h(void) { f(); }\nvoid f() {}\nvoid g(void) { f(); }\nvoid f();\n' > ep-around.c
+printf 'void f() {}\nvoid (*p)() = f;\nvoid h(void) { p(1); void (*q)() = &f; q(2, 3); (*q)(4); }\nint main(void) { return 5; }\n' > ep-ptr.c
+expect "--empty-params-as-void: R_CleanupSpan keeps ()" 0 "" "function R_CleanupSpan: void ()," -- --empty-params-as-void ep-quake.c
 expect "--empty-params-as-void: --run" 7 "" "observation 1: exit 7" -- --empty-params-as-void --run ep-quake.c
-expect "--empty-params-as-void off: R_CleanupSpan" 0 "" "function R_CleanupSpan: void ()," -- ep-quake.c
-expect "--empty-params-as-void: a call with arguments" 1 "[expr.call-args]" - -- --empty-params-as-void ep-args.c
-expect "--empty-params-as-void off: a call with arguments" 0 "" "function f: void ()," -- ep-args.c
+expect "--empty-params-as-void: _Generic" 1 "" "observation 1: exit 1" -- --empty-params-as-void --run ep-generic.c
+expect "--empty-params-as-void: __builtin_types_compatible_p" 3 "" "observation 1: exit 3" -- --empty-params-as-void --run ep-btc.c
+expect "--empty-params-as-void: ?: composite" 3 "" "observation 1: exit 3" -- --empty-params-as-void --run ep-cond.c
+expect "--empty-params-as-void: a call through a pointer object" 5 "" "observation 1: exit 5" -- --empty-params-as-void --run ep-ptr.c
+expect "--empty-params-as-void: calls with arguments after the definition" 1 "[expr.call-args]" - -- --empty-params-as-void ep-args.c
+if [ "$(grep -c 'expr.call-args' err.txt)" = 4 ] && grep -q '^ep-args.c:2:43: .*\[expr.call-args\]' err.txt; then pass=$((pass+1))
+else fail=1; echo "FAIL --empty-params-as-void: not four calls refused after the definition"; cat err.txt; fi
+expect "--empty-params-as-void: calls with arguments before the definition" 1 "[expr.call-args]" - -- --empty-params-as-void ep-args-before.c
+if [ "$(grep -c 'expr.call-args' err.txt)" = 4 ] && grep -q '^ep-args-before.c:2:17: .*\[expr.call-args\]' err.txt; then pass=$((pass+1))
+else fail=1; echo "FAIL --empty-params-as-void: not four calls refused before the definition"; cat err.txt; fi
+expect "--empty-params-as-void off: calls with arguments" 0 "" "function f: void ()," -- ep-args.c
+expect "--empty-params-as-void off: calls with arguments before" 0 "" "function f: void ()," -- ep-args-before.c
 expect "--empty-params-as-void: a declaration keeps ()" 0 "" "function f: void (), external linkage, no definition" -- --empty-params-as-void ep-decl.c
-expect "--empty-params-as-void: () declarations around the definition" 0 "" "function f: void (void), external linkage, external definition" -- --empty-params-as-void ep-before.c
-expect "--empty-params-as-void off: () declarations around the definition" 0 "" "function f: void (), external linkage, external definition" -- ep-before.c
-# In C23 the option changes nothing.
+# Without calls with arguments, the output is byte-identical to that without
+# the option, in every dialect (in C23 `()` is `(void)` either way, where
+# the calls with arguments of ep-cond.c, ep-ptr.c and ep-decl.c are errors).
 ok=1
-for std in c23 gnu23; do
-  "$BIN" -std=$std --emit=json ep-quake.c > ep-c23-off.json 2> err.txt &&
-    "$BIN" -std=$std --empty-params-as-void --emit=json ep-quake.c > ep-c23-on.json 2>> err.txt &&
-    cmp -s ep-c23-off.json ep-c23-on.json || ok=0
+for f in ep-quake.c ep-generic.c ep-btc.c ep-cond.c ep-around.c ep-ptr.c ep-decl.c; do
+  stds="c17 gnu17"
+  case $f in ep-cond.c|ep-ptr.c|ep-decl.c) ;; *) stds="$stds c23 gnu23" ;; esac
+  for std in $stds; do
+    for emit in json c; do
+      "$BIN" -std=$std --emit=$emit "$f" > ep-off.out 2> err.txt &&
+        "$BIN" -std=$std --empty-params-as-void --emit=$emit "$f" > ep-on.out 2>> err.txt &&
+        cmp -s ep-off.out ep-on.out || { ok=0; echo "  differs: $f -std=$std --emit=$emit"; }
+    done
+  done
 done
-if [ $ok = 1 ]; then pass=$((pass+1)); else fail=1; echo "FAIL --empty-params-as-void changes a C23 program"; cat err.txt; fi
-# --emit=c writes the definitions as `(void)`, a fixed point, which GCC
-# accepts in C17 as it is.
-ok=0
-if "$BIN" --empty-params-as-void --emit=c ep-quake.c -o ep-out.c 2> err.txt &&
-    "$BIN" --emit=c ep-out.c -o ep-out2.c 2>> err.txt && cmp -s ep-out.c ep-out2.c &&
-    grep -q 'void R_CleanupSpan(void) {' ep-out.c; then ok=1; fi
-if [ $ok = 1 ] && command -v "${GCC:-gcc}" > /dev/null; then
-  "${GCC:-gcc}" -std=gnu17 -pedantic-errors -fsyntax-only ep-out.c 2>> err.txt || ok=0
+if [ $ok = 1 ]; then pass=$((pass+1)); else fail=1; echo "FAIL --empty-params-as-void changes a program"; cat err.txt; fi
+if command -v "${GCC:-gcc}" > /dev/null; then
+  # GCC's -std=c17 -pedantic agrees (#460).
+  ok=1
+  for x in generic:1 btc:3 cond:3 ptr:5; do
+    "${GCC:-gcc}" -std=c17 -pedantic -o ep-gcc.bin "ep-${x%%:*}.c" 2>> err.txt || ok=0
+    ./ep-gcc.bin; [ $? = "${x##*:}" ] || { ok=0; echo "  GCC: ep-${x%%:*}.c"; }
+  done
+  if [ $ok = 1 ]; then pass=$((pass+1)); else fail=1; echo "FAIL --empty-params-as-void: GCC disagrees"; cat err.txt; fi
 fi
-if [ $ok = 1 ]; then pass=$((pass+1)); else fail=1; echo "FAIL --empty-params-as-void --emit=c"; cat err.txt; fi
-# The references between an earlier `void f();` and the `()` definition
+# The references between an earlier `void f();` and a `(void)` definition
 # have the `()` type, and --emit=c, which declares f with its prototype
 # before them, prints them through a cast to it (#438): the output
-# elaborates without the option, GCC accepts it, and it is a fixed point.
-printf 'void f();\nvoid (*gp)() = f;\nvoid h(void) { f(3); (&f)(4); void (*p)() = f; p(5); }\nvoid f() {}\nvoid g(void) { f(); }\n' > ep-refs.c
+# elaborates, GCC accepts it, and it is a fixed point. (With a `()`
+# definition and --empty-params-as-void, the calls with arguments are
+# refused, #460: ep-args-before.c above.)
+printf 'void f();\nvoid (*gp)() = f;\nvoid h(void) { f(3); (&f)(4); void (*p)() = f; p(5); }\nvoid f(void) {}\nvoid g(void) { f(); }\n' > ep-refs.c
 ok=0
-if "$BIN" --empty-params-as-void --emit=c ep-refs.c -o ep-refs-out.c 2> err.txt &&
+if "$BIN" --emit=c ep-refs.c -o ep-refs-out.c 2> err.txt &&
     "$BIN" --emit=c ep-refs-out.c -o ep-refs-out2.c 2>> err.txt && cmp -s ep-refs-out.c ep-refs-out2.c &&
     grep -q '((void (\*)())f)(3);' ep-refs-out.c && grep -q 'p = ((void (\*)())f);' ep-refs-out.c; then ok=1; fi
 if [ $ok = 1 ] && command -v "${GCC:-gcc}" > /dev/null; then

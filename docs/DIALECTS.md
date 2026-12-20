@@ -68,14 +68,17 @@ promotions, do not match the parameters of the definition it reaches
 (none, for a definition with `()`), it is undefined behaviour if it runs
 (6.5.2.2p6).
 
-The option `--empty-params-as-void` (#430; `Options.emptyParamsAsVoid`;
-docs/INTERFACE.md, *Empty parameter lists*), off by default, gives the
-C23 meaning to the `()` of a function *definition* in the earlier
-dialects: `void f() { ... }` is typed as `void f(void) { ... }`, so a
-later call with arguments is `expr.call-args`. A declaration that is not a
-definition (`void f();`) keeps `()` without a prototype, and composes with
-the definition's prototype as usual (C17 6.2.7p3). In C23 the option
-changes nothing.
+The option `--empty-params-as-void` (#430, #460; `Options.emptyParamsAsVoid`;
+docs/INTERFACE.md, *Empty parameter lists*), off by default, only refuses
+programs, in the dialects before C23: a call with arguments whose callee
+designates a function whose definition has `()` (`void f() { ... }`), as
+`f(1)`, `(f)(1)`, `(&f)(1)` or `(*f)(1)`, before or after the definition,
+is `expr.call-args`, as it is in C23. The definition keeps its C17 type,
+without a prototype, so every construct that compares function types
+(`_Generic`, `__builtin_types_compatible_p`, composite types) means what it
+means without the option, and a program without such a call elaborates to
+the same AST. A call through a pointer object is not traced and is
+accepted. In C23 the option changes nothing.
 
 ## C99
 

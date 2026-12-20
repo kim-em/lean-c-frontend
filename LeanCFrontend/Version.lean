@@ -21,7 +21,9 @@ consumer may test for before relying on them (`lean-cfront --capabilities`
 prints them, one per line; docs/INTERFACE.md, *Frontend capabilities*).
 They are not the AST document's `"capabilities"` (`Ast.JsonCodec.capabilities`),
 which are guarantees of each encoded program. `"empty-ident-list-as-void"`:
-the option `--empty-params-as-void` (`Options.emptyParamsAsVoid`, #430). -/
+the option `--empty-params-as-void` (`Options.emptyParamsAsVoid`, #430),
+which since #460 only refuses the calls with arguments of a function
+defined with `()`, and no longer gives the definition a prototype. -/
 def frontendCapabilities : Array String := #["empty-ident-list-as-void"]
 
 /-- Optional language features that this build of the frontend implements.

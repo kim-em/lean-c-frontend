@@ -666,6 +666,26 @@ def allocaFunction? (idx : Nat) : ElabM (Option (AllocaDecl × FunType)) := do
   | .ordinary => return none
   | k => return some (k, ft)
 
+/-- The function (by index) that the elaborated callee `f` designates,
+through parentheses, a generic selection, the decay of a function
+designator, `&` and `*` (`f`, `(f)`, `(&f)`, `(*f)`, `(**&f)`); none for a
+callee that is not one, such as a pointer object, a cast, a conditional or
+a comma expression (`callWith`, `--empty-params-as-void`, #460). -/
+partial def designatedFunction? (f : AExpr) : Option Nat :=
+  match f with
+  | .mk (.paren x _) .. | .mk (.generic _ x _ _ _) .. => designatedFunction? x
+  | .mk (.conv .functionDecay x _ _) .. | .mk (.addrOf x) .. | .mk (.deref x _) .. =>
+    designatedFunction? x
+  | .mk (.var (.global k _)) t .. =>
+    if t.ty.isFunction && k.startsWith "\x00f" then (k.drop 2).toNat? else none
+  | _ => none
+
+/-- The message of `expr.call-args` for a call with `n` arguments of the
+function `name`, whose definition has an empty `()`, with
+`--empty-params-as-void` (#460). -/
+def emptyParamsCallMessage (name : String) (n : Nat) : String :=
+  s!"too many arguments to function '{name}': expected 0, got {n} (its definition has an empty parameter list, which --empty-params-as-void takes as (void), as C23 does)"
+
 /-- The identifier a callee is, through parentheses, `*` and `&`: GCC
 compiles `(&alloca)(n)` and `(*alloca)(n)` as `alloca(n)`. -/
 def calleeName? : Syntax.Expr → Option (Syntax.Loc × String)
@@ -1258,6 +1278,15 @@ partial def callWith (pos : SrcPos) (f : AExpr) (args : Array Syntax.Expr) : Ela
     fail pos "expr.incomplete" "calling a function with an incomplete return type"
   let mut out : Array AExpr := #[]
   let params := ft.params.toArray
+  -- `--empty-params-as-void` (#460): a call with arguments of a function
+  -- whose definition has an empty `()` is refused, wherever it is.
+  if !ft.prototyped && !args.isEmpty && (← get).opts.emptyParamsAsVoid then
+    if let some idx := designatedFunction? f then
+      if let some fd := (← get).functions[idx]? then
+        if (← get).emptyParamDefs.contains fd.name then
+          error pos "expr.call-args" (emptyParamsCallMessage fd.name args.size)
+        else
+          modify fun st => { st with argCalls := st.argCalls.push (fd.name, pos, args.size) }
   -- A last argument `__builtin_va_arg_pack()` passes the variadic arguments
   -- of the enclosing function's call.
   let (args, pack) ← vaArgPackArg args ft
@@ -5719,30 +5748,25 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   let s ← elabSpecs H f.specs f.loc.pos false .decl
   if s.autoType then fail f.loc.pos "decl.auto-type" "'__auto_type' in a function definition"
   modify fun st => { st with protoLocals := #[] }
-  let aligned0 := (← get).alignedResults.size
   let d ← declarator H s.type f.decl .decl
   let some (name, pos) := d.name | fail f.loc.pos "decl.no-name" "function definition without a name"
   let .function ft := d.type.ty
     | fail pos "decl.not-function" s!"'{name}' is defined like a function but is not one"
   if d.params.isNone && d.krNames.isNone then
     fail pos "decl.function-typedef" "function definition declared through a typedef"
-  -- `--empty-params-as-void` (#430): the definition's own empty identifier
-  -- list (`void f() { ... }`, not an identifier list and not a `()` of its
-  -- return type) is the prototype `(void)`, as in C23 6.7.6.3p13 (where
-  -- `funParams` makes it so already). Its declarations that are not
-  -- definitions keep `()` without a prototype, and compose with it
-  -- (C11 6.2.7p3).
-  let asVoid := (← get).opts.emptyParamsAsVoid && !ft.prototyped && d.krNames.isNone &&
-    d.params.isSome && ft.params.isEmpty && !ft.variadic
-  let (ft, d) := if asVoid then
-      let ft' : FunType := .mk ft.ret [] false true
-      (ft', { d with type := .mk (.function ft') d.type.quals d.type.written })
-    else (ft, d)
-  -- (The aligned result type its own declarator recorded,
-  -- `State.alignedResults`, is that of the prototype.)
-  if asVoid then
-    modify fun st => { st with alignedResults := st.alignedResults.mapIdx fun i (g, a, n?) =>
-      if i ≥ aligned0 && n? == some name && !g.prototyped then (ft, a, n?) else (g, a, n?) }
+  -- `--empty-params-as-void` (#430, #460): the definition's own empty
+  -- identifier list (`void f() { ... }`, not an identifier list and not a
+  -- `()` of its return type) refuses the calls of `name` with arguments
+  -- (`expr.call-args`), as C23 6.7.6.3p13 makes it `(void)` (where
+  -- `funParams` makes it so already). The type stays C17's, without a
+  -- prototype, so that every type-sensitive construct (compatibility,
+  -- composites, `_Generic`) means what it means without the option: the
+  -- option only refuses programs. The calls already made are refused at
+  -- the end (`State.argCalls`, `finish`); those in its body and after it
+  -- in `callWith`.
+  if (← get).opts.emptyParamsAsVoid && !ft.prototyped && d.krNames.isNone &&
+      d.params.isSome && ft.params.isEmpty && !ft.variadic then
+    modify fun st => { st with emptyParamDefs := st.emptyParamDefs.insert name }
   if s.storage == some .typedef then
     fail pos "decl.typedef-definition" "function definition declared 'typedef'"
   if s.constexpr then fail pos "decl.constexpr-function" s!"function '{name}' declared constexpr"

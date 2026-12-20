@@ -158,9 +158,10 @@ options:
   -fcommon, -fno-common   external tentative definitions are common symbols, as
                           GCC's -fcommon makes them (default -fno-common;
                           docs/INTERFACE.md, Tentative definitions)
-  --empty-params-as-void  a function definition with an empty identifier list,
-                          void f() { ... }, is prototyped as void f(void), as in
-                          C23 (docs/INTERFACE.md, Empty parameter lists)
+  --empty-params-as-void  refuse a call with arguments of a function defined with
+                          an empty identifier list, void f() { ... }, as C23's
+                          (void) would; the definition's type is unchanged
+                          (docs/INTERFACE.md, Empty parameter lists)
   --no-check              do not run the checker on the output
   --erase-enums           with --emit=json, --emit=data or --run: replace each
                           complete enumerated type by its compatible integer

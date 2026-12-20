@@ -139,8 +139,9 @@ structure Manifest where
   symbols. A setting of the elaboration, so part of the manifest's digest,
   which the record keeps. -/
   fcommon : Bool := false
-  /-- `--empty-params-as-void` (`Env.emptyParamsAsVoid`): a function
-  definition with an empty identifier list is prototyped. A setting of the
+  /-- `--empty-params-as-void` (`Env.emptyParamsAsVoid`): a call with
+  arguments of a function whose definition has an empty identifier list is
+  refused. A setting of the
   elaboration, so part of the manifest's digest, which the record keeps. -/
   emptyParamsAsVoid : Bool := false
   deriving Inhabited

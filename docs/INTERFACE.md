@@ -73,7 +73,9 @@ encoding*).
   document capabilities above they are not written into any document: a
   document says what holds of its program, whatever the options were. The
   first, `empty-ident-list-as-void` (#430), is the option
-  `--empty-params-as-void` (*Empty parameter lists* below).
+  `--empty-params-as-void` (*Empty parameter lists* below), which since
+  #460 only refuses programs (the calls with arguments of a function
+  defined with `()`), and no longer gives the definition a prototype.
 
 ## The Lean API
 
@@ -147,7 +149,7 @@ determines the result:
 | `date`, `time` | `__DATE__` and `__TIME__`, quotes included (default `"Jan  1 1970"` and `"00:00:00"`) |
 | `permissive`, `noWarnings` | `-fpermissive` and `-w` |
 | `fcommon` | `-fcommon` (default false, GCC's `-fno-common`): external tentative definitions are common symbols (*Tentative definitions* below) |
-| `emptyParamsAsVoid` | `--empty-params-as-void` (default false): a function definition with an empty identifier list is prototyped, as `(void)` (*Empty parameter lists* below) |
+| `emptyParamsAsVoid` | `--empty-params-as-void` (default false): a call with arguments of a function whose definition has an empty identifier list is refused; the definition's type is unchanged (*Empty parameter lists* below) |
 | `maxPreprocessedBytes` | the largest preprocessed text (`cpp.output-limit`) |
 | `builtins` | the embedder's builtins (*Embedder builtins* below) |
 | `elementwiseBuiltins` | `--elementwise-builtins`: Clang's elementwise minimum and maximum builtins are accepted, and `__has_builtin` is 1 for them (docs/AST.md, *Builtins*) |
@@ -1621,36 +1623,39 @@ with `()`; a call whose promoted arguments do not match the parameters of
 the definition (none, for one with `()`) is undefined behaviour if it runs
 (6.5.2.2p6). In C23 `()` is `(void)` (C23 6.7.6.3p13).
 
-**`--empty-params-as-void`** (#430; `Options.emptyParamsAsVoid`,
+**`--empty-params-as-void`** (#430, #460; `Options.emptyParamsAsVoid`,
 `Env.emptyParamsAsVoid`, the CLI's `--empty-params-as-void`, and a
-manifest's `"emptyParamsAsVoid":true`; off by default, which keeps C17's
-meaning; advertised by the frontend capability `empty-ident-list-as-void`,
-*How the core consumes the frontend* above). A function *definition*
-whose own declarator has `()` (`void f() { ... }`) has the type of `void
-f(void)`, a prototype with no parameters, as in C23, so a call of it with
-arguments after the definition is the constraint error `expr.call-args`
-(6.5.2.2p2), which only refuses programs, whose behaviour C17 leaves
-undefined if the call runs. Only the definition's own parameter list
-changes: a declaration that is not a definition (`void f();`, at file or
-block scope), the `()` of a function type that the definition's declarator
-returns or takes (`int (*g())() { ... }`), a type name, and a definition
-with an identifier list (`int h(a) int a; { ... }`) keep their meaning.
-The `()` declarations of the function before and after the definition are
-compatible with it (6.7.6.3p15: a prototype is compatible with a `()`
-declaration that is not a definition when it has no ellipsis and its
-parameter types survive the default argument promotions, which holds
-trivially of one with no parameters), and the composite type is the
-prototype (6.2.7p3), so the function's type in the AST, and the type of
-the references to it that see that composite (6.2.7p4: not, say, a
-block-scope `extern void f();` where an inner declaration hides the
-file-scope one), are prototyped; the calls between an earlier
-`void f();` and the definition are checked against `()`, as without the
-option. A prototype with parameters (`void f(int);`) conflicts with the
-definition (`decl.conflicting-types`), as it does without the option.
-`--emit=c` writes the definition as `void f(void)`, which elaborates the
-same without the option, and the references that see an earlier `void
-f();` through a cast to its type, `((void (*)())f)(3)` (`docs/AST.md`,
-*`--emit=c`*, #438). In the C23 dialects the option
+manifest's `"emptyParamsAsVoid":true`; off by default; advertised by the
+frontend capability `empty-ident-list-as-void`, *How the core consumes the
+frontend* above). The option only refuses programs: it never changes which
+other program is accepted, nor what an accepted one means. A call with one
+or more arguments is the error `expr.call-args` when its callee designates
+a function whose definition in the translation unit has `()` as its own
+parameter list (`void f() { ... }`: an empty identifier list, as C23
+6.7.6.3p13 makes `(void)`), wherever the call is: before the definition
+(through an earlier `void f();` or an implicit declaration, refused at the
+end of the translation unit), in its body, after it, and in operands that
+are not evaluated (`sizeof`, `typeof`, a `_Generic` controlling
+expression). The callee designates the function through parentheses, a
+generic selection, `&` and `*`: `f(1)`, `(f)(1)`, `(&f)(1)` and `(*f)(1)`
+are refused. A call through a pointer object (`void (*p)() = f; p(1);`),
+a cast, a conditional or a comma expression is not traced, and is
+accepted, exactly as without the option; so is a call with no arguments.
+In C17 these calls are undefined behaviour if they run (6.5.2.2p6), so
+refusing them changes no defined behaviour. The definition's type is not
+changed: it stays C17's `()`, without a prototype, in the AST and in
+typing, so compatibility, composite types, `_Generic`,
+`__builtin_types_compatible_p`, `typeof` and the conditional operator
+behave exactly as without the option (`_Generic(&f, void (*)(int): 1,
+default: 0)` is 1, as with GCC, since `void ()` is compatible with
+`void (int)`, 6.7.6.3p15). A program without such a call has the same
+AST, diagnostics and `--emit=c` output, byte for byte, with and without
+the option. The ABI is unchanged too (no parameters either way). A
+declaration that is not a definition (`void f();`), the `()` of a
+function type that the definition's declarator returns or takes (`int
+(*g())() { ... }`: `g()(1)` is accepted, `g(1)` is not), a type name, and
+a definition with an identifier list (`int h(a) int a; { ... }`) refuse
+nothing. In the C23 dialects `()` is `(void)` anyway, and the option
 changes nothing.
 
 **Libc builtins.** `__builtin_memset`, `__builtin_strlen` and the other

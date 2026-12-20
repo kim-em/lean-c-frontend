@@ -894,6 +894,27 @@ requirement `hardwarefloat`).
   Staged oracle entries changed only for the corpus programs with such an
   initialiser (re-recorded); `asm` immediates, which fold the same round
   trips, record nothing.
+- **`--empty-params-as-void` only refuses (#460; a change of the option's
+  meaning, and of what the capability `empty-ident-list-as-void`
+  announces, which keeps its name; no change to the AST or its JSON
+  format; docs/INTERFACE.md and docs/DIALECTS.md, *Empty parameter
+  lists*).** The option no longer gives a definition `void f() { ... }`
+  the prototype `void f(void)`: the definition, and every reference to
+  it, keeps its C17 type `()`, without a prototype (`"prototyped":false`),
+  in the AST and in typing, so `_Generic`, `__builtin_types_compatible_p`,
+  `typeof`, composite types and compatibility mean what they mean without
+  the option (`_Generic(&f, void (*)(int): 1, default: 0)` is 1, as with
+  GCC; under #430 it was 0). Instead, a call with one or more arguments
+  whose callee designates such a function (`f(1)`, `(f)(1)`, `(&f)(1)`,
+  `(*f)(1)`) is `expr.call-args` wherever it is, before the definition as
+  well as after it (under #430 a call before it, through an earlier
+  `void f();`, was accepted). A call through a pointer object, a cast, a
+  conditional or a comma expression is not traced and is accepted, as
+  without the option. A program the option accepts has the same AST,
+  diagnostics and `--emit=c` output, byte for byte, as without it;
+  `--emit=c` therefore writes the definition as `void f()` again. The
+  option's other settings (CLI, `Options`, `Env`, manifests, records) are
+  unchanged.
 - **Source positions are per file, and the frontend's headers are named
   `<cfrontend-include>/NAME` (#402, #290; a deliberate change in place in
   AST version 1, decision 36, from the commit that makes it; docs/AST.md,
@@ -934,7 +955,9 @@ requirement `hardwarefloat`).
   `"emptyParamsAsVoid":true`, part of its digest and so of the record)
   types a function definition with an empty identifier list, `void f()
   { ... }`, as the prototype `void f(void)`, as C23 does, so a call of it
-  with arguments after the definition is `expr.call-args`. Declarations
+  with arguments after the definition is `expr.call-args`. (Superseded by
+  #460, above: the option now only refuses the calls with arguments, and
+  the definition keeps its C17 type.) Declarations
   that are not definitions keep `()` without a prototype and compose with
   the definition as usual; in the C23 dialects the option changes nothing.
   It is off by default, and without it nothing changes. It is advertised
