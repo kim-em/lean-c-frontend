@@ -1108,7 +1108,27 @@ Each `GlobalVar` records:
   with another definition, tentative or not, through assembler names is
   `unsupported.common-symbol` (GCC's result depends on their order), as
   is one that another declaration of its symbol makes weak (GCC's
-  assembler rejects it). With
+  assembler rejects it). The value is settled in three steps:
+  - **Eligibility, per declaration.** While a declaration is elaborated,
+    `common` is set from that object's own declarations by the rule above.
+    `weak` and `section` count only as far as those declarations give them.
+  - **Merging by symbol.** Once the whole unit is elaborated, symbol
+    resolution (`Elab/Symbols.lean`, `resolveSymbols`) merges the attributes
+    of every declaration of the symbol into `attrs`, including those of
+    other names for it given by `__asm__` labels. If that makes a common
+    object weak or puts it in a section, the program is refused
+    (`unsupported.common-symbol`); the merged attributes are not stored on
+    it. A `nocommon` object that becomes weak or sectioned loses
+    `nocommon`. Stopping after elaboration but before resolution can
+    therefore leave `common` together with a merged `weak`. The frontend
+    never produces such an AST.
+  - **The invariant.** Every AST the frontend produces satisfies `GlobalWT`
+    (Check/WellTyped.lean): `common` implies `tentative` status,
+    `external` linkage, not thread-local, `attrs.weak` false and no
+    `attrs.sectionName`. `nocommon` implies the same and `common` false.
+    A consumer can rely on these for any checked program.
+
+  With
   the option `-fcommon` (`Options.fcommon`, docs/INTERFACE.md, *Tentative
   definitions*), a last tentative definition without the attribute (or
   whose `common` or `nocommon` is ignored) counts as having `common`, so
