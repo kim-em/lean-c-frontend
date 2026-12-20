@@ -178,20 +178,34 @@ def compoundWritten (ct : QualType) (l b : Syntax.Loc) (w : TypedSource.Init) : 
 /-- Whether `x` has no side effects, for GCC's folding of a comma
 expression (`gccFoldedLvalue?`): constants, objects (their designation
 and the read of a non-volatile one) and the operators on such operands
-that write nothing. Conservative: anything else counts as a side effect. -/
-partial def foldPure (x : AExpr) : Bool :=
+that write nothing. In the scope of `#pragma STDC FENV_ACCESS ON`
+(`fenv`), not a floating-point operation (`TFenv.floatingOp`), nor `!` or
+a unary operator on a floating operand: they may raise floating-point
+exceptions, which the program may test (GCC ignores the pragma; here the
+operation is kept, and the statement expression is not an lvalue).
+Conservative: anything else counts as a side effect. -/
+partial def foldPure (fenv : Bool) (x : AExpr) : Bool :=
+  if fenv && TFenv.floatingOp x.ty x.rawNode then false else
   match x.rawNode with
   | .intConst _ | .floatConst _ | .stringLit _ | .sizeofType .. | .alignofType .. | .var _ => true
-  | .conv .lvalue y _ _ => !y.ty.quals.volatile && foldPure y
-  | .paren y _ | .conv _ y _ _ | .unary _ _ y | .logNot y | .member y _ _ => foldPure y
-  | .arith _ _ a b _ | .cmp _ _ a b _ => foldPure a && foldPure b
+  | .conv .lvalue y _ _ => !y.ty.quals.volatile && foldPure fenv y
+  | .unary _ _ y | .logNot y => !(fenv && Ast.Fenv.floatingTy y.ty.ty) && foldPure fenv y
+  | .paren y _ | .conv _ y _ _ | .member y _ _ => foldPure fenv y
+  | .arith _ _ a b _ | .cmp _ _ a b _ => foldPure fenv a && foldPure fenv b
   | _ => false
 
-/-- The value of an integer constant, through parentheses and conversions. -/
-partial def foldIntConst? (x : AExpr) : Option Int :=
+/-- The value of an integer constant, through parentheses and the
+conversions to integer types (each applied: `(unsigned char)256` is 0,
+`(_Bool)2` is 1); `none` through any other conversion. -/
+partial def foldIntConst? (s : State) (x : AExpr) : Option Int :=
   match x.rawNode with
   | .intConst v => some v
-  | .paren y _ | .conv _ y _ _ => foldIntConst? y
+  | .paren y _ => foldIntConst? s y
+  | .conv _ y _ _ =>
+    if !y.ty.ty.isInteger then none else
+    match intKindOf? s x.ty.ty with
+    | some k => (foldIntConst? s y).map (wrapTo s.target k)
+    | none => none
   | _ => none
 
 /-- The lvalue that GCC 14 folds the final expression `x` of a statement
@@ -201,35 +215,29 @@ that lvalue (`stmtExprKeepsLvalue`; black-box tests: `({ (int)x; }) = 1`,
 `x`; `({ (long)x; })`, `({ (f(), x); })` and `({ n ? x : 2; })` are not
 lvalues): `x` itself if it is an lvalue, and the lvalue of a cast to its
 own type, of a `+` that does not promote it, of a comma expression whose
-left operand has no side effects (`foldPure`) and of a conditional
-expression whose condition is an integer constant, when that lvalue has
-the expression's type. Not a bit-field's value, nor an atomic object's
-(whose value's type is not the object's). -/
-partial def gccFoldedLvalue? (x : AExpr) : Option AExpr :=
+left operand has no side effects (`foldPure`, `fenv` the state of
+`#pragma STDC FENV_ACCESS`) and of a conditional expression whose
+condition is an integer constant (`foldIntConst?`; GCC 14: `({
+(unsigned char)256 ? a : b; }) = 1` assigns `b`), when that lvalue has the
+expression's type. Not a bit-field's value, nor an atomic object's (whose
+value's type is not the object's). -/
+partial def gccFoldedLvalue? (s : State) (fenv : Bool) (x : AExpr) : Option AExpr :=
   if x.cat == .lvalue then some x else
   let same (y : AExpr) : Option AExpr := if CType.same y.ty.ty x.ty.ty then some y else none
   match x.rawNode with
-  | .paren y _ => gccFoldedLvalue? y
+  | .paren y _ => gccFoldedLvalue? s fenv y
   | .conv .lvalue y _ _ => if y.cat == .lvalue && !isBitField y then same y else none
-  | .conv _ y true _ => (gccFoldedLvalue? y).bind same
-  | .comma a b => if foldPure a then (gccFoldedLvalue? b).bind same else none
-  | .cond c t f => (foldIntConst? c).bind fun v => (gccFoldedLvalue? (if v != 0 then t else f)).bind same
+  | .conv _ y true _ => (gccFoldedLvalue? s fenv y).bind same
+  | .comma a b => if foldPure fenv a then (gccFoldedLvalue? s fenv b).bind same else none
+  | .cond c t f =>
+    (foldIntConst? s c).bind fun v => (gccFoldedLvalue? s fenv (if v != 0 then t else f)).bind same
   | _ => none
 
 /-- Whether the compound literals of `e`, other than those in a statement
-expression in it, are none (a linear walk of its nodes, which skips the
-nodes of each statement expression). -/
-def noOwnCompoundLit (e : Syntax.Expr) : Bool := Id.run do
-  let mut skip : Option Nat := none
-  for (l, n) in Syntax.Nodes.cExpr #[] e do
-    if let some s := skip then
-      if l.first ≤ s then continue
-      skip := none
-    match n with
-    | .expr (.stmtExpr ..) => skip := some l.last
-    | .expr (.compoundLit ..) => return false
-    | _ => pure ()
-  return true
+expression in it, are none (a walk of its nodes that does not enter the
+statement expressions: linear in the size of `e`). -/
+def noOwnCompoundLit (e : Syntax.Expr) : Bool :=
+  !(Syntax.Nodes.cExpr true #[] e).any fun (_, n) => n matches .expr (.compoundLit ..)
 
 /-- Whether evaluating `e` may make a temporary object (C11 6.2.4p8): a
 structure or union that is not an lvalue (the value of a call,
@@ -3275,9 +3283,14 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
       let raw ← elabRaw e
       let declares := (← get).scopes.back?.any fun sc =>
         !sc.tagNames.isEmpty || !sc.ordinaryNames.isEmpty || sc.typesDeclared > 0
-      match (if alone && !declares then gccFoldedLvalue? raw else none) with
+      let st ← get
+      match (if alone && !declares then gccFoldedLvalue? st st.fenvOn raw else none) with
       | some x =>
         if stmtExprKeepsLvalue e x asm then
+          -- The rest of `raw` is dropped: the objects declared in the
+          -- operands folded away are declared all the same (`dropped`;
+          -- those `x` holds are not, `declareDropped`).
+          dropped raw
           -- (The expression statement of an incomplete type is an error,
           -- as in GCC, though the lvalue is not read.)
           if !x.ty.ty.isVoid && !(← isComplete x.ty.ty) then

@@ -2759,8 +2759,10 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   (such items aside) is the lvalue GCC folds the expression to (the
   expression itself if it is an lvalue, and through a cast to its own
   type, a `+` that does not promote, a comma expression whose left operand
-  has no side effects and a conditional expression with an integer
-  constant condition), when that lvalue is not of array or function type,
+  has no side effects, and so, in the scope of `#pragma STDC FENV_ACCESS
+  ON`, no floating-point operation, and a conditional expression with an
+  integer constant condition, through conversions to integer types, which
+  are applied: `({ (unsigned char)256 ? a : b; })` is `b`), when that lvalue is not of array or function type,
   not qualified or atomic (for a bit-field: the structure or union it is a
   member of; a complex object or part of one may be qualified; an `asm`
   output or memory operand may be qualified, not atomic), and the

@@ -717,12 +717,14 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
   -- that fits `int` (C11 6.5.2.2p6).
   let exitStatus : M Nat := do
     if args.size != 1 then ub "incompatible-call" loc s!"{name} called with {args.size} arguments"
+    -- (The type first: the value of an argument of another type, such as
+    -- a `double`, is not an integer.)
+    let k := intKindOf? (← prog) (args[0]!.1.ty)
+    if !(k matches some .int | some .uint) then
+      ub "incompatible-call" loc s!"{name} called with an argument whose type is not int"
     let v ← argInt 0
-    match intKindOf? (← prog) (args[0]!.1.ty) with
-    | some .int => pure ()
-    | some .uint => if v ≥ 2 ^ 31 then
-        ub "incompatible-call" loc s!"{name} called with an unsigned int argument that int cannot represent"
-    | _ => ub "incompatible-call" loc s!"{name} called with an argument whose type is not int"
+    if k == some .uint && v ≥ 2 ^ 31 then
+      ub "incompatible-call" loc s!"{name} called with an unsigned int argument that int cannot represent"
     return toBits 8 v
   match name with
   | "fesetround" | "fegetround" | "feclearexcept" | "feraiseexcept" | "fetestexcept" =>
