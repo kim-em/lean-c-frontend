@@ -298,9 +298,9 @@ def eqBody (m : Squash EqMemo) : (a b : FunctionBody) → R (a = b)
       (eqS · b b')).imp (by intro h; simp_all)
 
 def eqFunction (m : Squash EqMemo) : (a b : FunctionDecl) → R (a = b)
-  | ⟨n, s, t, lk, d, il, nr, ai, ni, atr, b, al, l, ol, dl, oa⟩,
-    ⟨n', s', t', lk', d', il', nr', ai', ni', atr', b', al', l', ol', dl', oa'⟩ =>
-    (((R.dec (n = n' ∧ s = s' ∧ lk = lk' ∧ d = d' ∧ il = il' ∧ nr = nr' ∧ ai = ai' ∧ ni = ni' ∧ atr = atr' ∧ al = al' ∧ l = l' ∧ ol = ol' ∧ dl = dl' ∧ oa = oa') m).and
+  | ⟨n, s, t, lk, d, il, nr, ai, ni, atr, b, al, l, ol, dl, oa, tq⟩,
+    ⟨n', s', t', lk', d', il', nr', ai', ni', atr', b', al', l', ol', dl', oa', tq'⟩ =>
+    (((R.dec (n = n' ∧ s = s' ∧ lk = lk' ∧ d = d' ∧ il = il' ∧ nr = nr' ∧ ai = ai' ∧ ni = ni' ∧ atr = atr' ∧ al = al' ∧ l = l' ∧ ol = ol' ∧ dl = dl' ∧ oa = oa' ∧ tq = tq') m).and
       (eqF · t t')).and (eqOpt eqBody · b b')).imp (by intro h; simp_all)
 
 def eqTypedef (m : Squash EqMemo) : (a b : String × QualType) → R (a = b)

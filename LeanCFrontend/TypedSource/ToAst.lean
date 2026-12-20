@@ -718,7 +718,7 @@ def FunctionDecl.toAst (C : LowerCtx) (f : FunctionDecl) : Ast.FunctionDecl :=
     definition := f.definition, isInline := f.isInline, noreturn := f.noreturn,
     alwaysInline := f.alwaysInline, noinline := f.noinline, attrs := f.attrs,
     body := f.body.map (fun b => b.toAst C (f.name == "main" && b.ret.ty == .int .int)), align := f.align, loc := f.loc, outputLoc := f.outputLoc,
-    declLocs := f.declLocs, ownAttrs := f.ownAttrs }
+    declLocs := f.declLocs, ownAttrs := f.ownAttrs, typeQuals := f.typeQuals }
 
 
 /-! The lowering that the constant evaluator sees (`Elab.evalIntConst`,

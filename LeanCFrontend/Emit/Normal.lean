@@ -431,7 +431,10 @@ def functionLine (ext : Std.HashMap String String) (f : FunctionDecl) : N String
     (if f.noinline then " noinline" else "") ++
     (match f.align with
      | some a => s!" align {a}"
-     | none => "")
+     | none => "") ++
+    -- The qualifiers of the function type it is declared with (#384).
+    (if f.typeQuals.const then " type-const" else "") ++
+    (if f.typeQuals.volatile then " type-volatile" else "")
   return s!"function {symName ext f.symbol} {link} {defn}{flags}{symAttrs f.attrs} : {← funTy (listedType f)}"
 
 def compLines (c : Composite) : N (Array String) := do

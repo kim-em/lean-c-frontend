@@ -5699,6 +5699,10 @@
         "ownAttrs": {
           "description": "The symbol attributes of this C identifier's own declarations, when they are not attrs, the symbol's (an entry whose symbol other names share, sharedFunctions; docs/AST.md, Functions); optional, absent then.",
           "$ref": "#/$defs/attrs"
+        },
+        "typeQuals": {
+          "description": "The qualifiers (const, volatile) of the function type the function is declared with, merged over its declarations (const FT f;, which C17 6.7.3p9 leaves undefined and GCC reads as __attribute__((const)), volatile as noreturn; docs/AST.md, Qualified function types); type is the unqualified type; optional, absent when it has none.",
+          "$ref": "#/$defs/quals"
         }
       },
       "required": [

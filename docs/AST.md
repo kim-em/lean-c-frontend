@@ -302,6 +302,92 @@ is ill-formed (`Check.tyOK`).
 
 Qualifiers on an array type are kept on its element type (C11 6.7.3p9).
 
+**Qualified function types.** A function type may carry `const` and
+`volatile` (`QualType.quals` of a `function` type), written through a
+typedef or `__typeof__` (`typedef int FT(int); const FT *p;`). C17
+6.7.3p9 makes such a type undefined; GCC accepts it (with `-pedantic`,
+"ISO C forbids qualified function types") and reads `const` as
+`__attribute__((const))` and `volatile` as `__attribute__((noreturn))`.
+The frontend types these programs as GCC 14 does (black-box tests at -O0
+and -O2, on x86-64 and on AArch64, in every dialect; #384):
+
+- The qualifiers are part of the type: `const FT *` and `FT *` are
+  different types, not compatible (`__builtin_types_compatible_p` is 0,
+  and redeclaring an object or parameter with the other is
+  `decl.conflicting-types`); `const FT` and `FT` are compatible, as other
+  types differing only in their qualifiers are.
+- A designator of a qualified function type (`*p`) has it, and decays to
+  the pointer to it: the decay (`functionDecay`, to the pointer to the
+  unqualified type, which `ConvOK` requires) is converted
+  (`pointerToPointer`) to the pointer to the qualified type.
+- A function declared with a qualified function type (`const FT f;`,
+  `extern const FT f; int f(int x) { ... }`) records the qualifiers, those
+  of all its declarations merged, as GCC merges them (one declaration
+  `const`, another unqualified or `volatile`: both, in either order,
+  before or after the definition, also those of a declaration in a block
+  or in an operand not evaluated), in `FunctionDecl.typeQuals`, so that a
+  consumer sees them and can refuse them: `FunctionDecl.type` is the
+  unqualified type, and so is the type of its designator (`varFunction`
+  requires none); as in GCC, its decay and its address (`&f`) point to the
+  qualified type (converted, `pointerToPointer`, as above), and
+  `__typeof__(f)` is the qualified type. Its decay converts silently to a
+  pointer to the unqualified type (`int (*p)(int) = f;`).
+- A call through a pointer to a qualified function type is a call through
+  the pointer to the unqualified one: the callee is converted
+  (`pointerToPointer`) to it, or, for a designator's decay, is the decay
+  itself (`CallOK` requires the pointer to the unqualified type). The
+  qualifiers do not change the call: it is the ordinary call, which is
+  what GCC does when the callee keeps the attributes' promises. GCC's
+  code for one that does not is not modelled: through a `const` pointer,
+  GCC drops a call whose value is not used even at -O0, and at -O1 and
+  above merges equal calls; through a `volatile` one, GCC does not return
+  from the call (the program crashes or runs on into other code, even at
+  -O0). The frontend makes the call and returns from it (as it does for a
+  `_Noreturn` function that returns).
+- Between pointers to function types, the conversion as if by assignment
+  (6.5.16.1, also of an argument and a return value) may drop the
+  function type's qualifiers silently; one that adds a qualifier is GCC's
+  warning (-Wdiscarded-qualifiers, "makes '__attribute__((const))'
+  qualified function pointer from unqualified"),
+  `conv.qualified-function-pointer`. Only the function type's own
+  qualifiers: a `const FT **` does not convert to an `FT **`
+  (`conv.incompatible-pointer`). Between `void *` and a function pointer
+  (a GNU extension), GCC compares no qualifiers, so neither does the
+  frontend (`const void *` converts to `FT *`, and `const FT *` to
+  `void *`, silently).
+- The second and third operands of `?:`, pointers to compatible function
+  types, give the pointer to the function type with the qualifiers both
+  have (`c ? pc : pu` is an `FT *`), not, as for other pointees, those of
+  either. A function pointer and `void *` give, as for an object pointer,
+  `void *` with the qualifiers of both (`const void *`).
+- The controlling expression of `_Generic` and the C23 `typeof` and
+  `typeof_unqual` (but not `__typeof__`, nor `typeof` in the GNU dialects
+  before C23, where it is `__typeof__`) give a qualified function type
+  without its qualifiers, and a pointer to one as the unqualified pointer
+  to the unqualified type: `typeof` of a `const FT *const` is an `FT *`,
+  and `_Generic(pc, FT *: 1, const FT *: 2)` is 1. A pointer to a pointer
+  to one keeps them.
+- `--emit=c` prints a qualified function type as the qualified
+  `__typeof__` of the unqualified type (`const __typeof__(int (int)) *p`),
+  in every dialect, so that the output has the original's types and GCC
+  reads the same attributes; `--emit=decls` prints the qualifiers on the
+  function type (`*const fn(int) -> int`). A function with `typeQuals`
+  is declared with them, `const __typeof__(int (int)) f;` (its definition
+  is printed as written, unqualified: GCC merges the two), and the
+  conversion of its decay or address to the pointer to the qualified type
+  is printed as the decay or address (as is that of a qualified
+  designator `*p`), so that the output is a fixed point; `--emit=decls`
+  and `--emit=summary` list them (`type-const`, `const
+  __typeof__(int (int))`).
+- GCC with `-pedantic` (an error with `-pedantic-errors`) reports "ISO C
+  forbids qualified function types" at each declaration or use of such a
+  type (in every dialect), and `-pedantic-errors` makes the
+  -Wdiscarded-qualifiers warning above an error too. The frontend has no
+  pedantic mode and gives no such diagnostic; its warning is GCC's
+  default one.
+- `restrict` (`decl.restrict`) and `_Atomic` (`decl.atomic-function`) on
+  a function type are errors, also through `__typeof__`, as in GCC.
+
 **Atomic types.** `_Atomic` is not a qualifier in this AST: both
 `_Atomic(T)` and the `_Atomic` qualifier give `atomic base size align`,
 where `base` is the unqualified non-atomic type, and the other qualifiers
@@ -1081,7 +1167,9 @@ Each `FunctionDecl` records the name, the symbol, the composite type, the
 linkage, `inline`, `_Noreturn`, `always_inline` and `noinline` (passed on as
 hints), the symbol attributes, and the alignment from an `aligned`
 attribute (`align`, none without one; `_Alignas` cannot apply to a
-function). As for objects, each C identifier is one entity: `functions`
+function), and the qualifiers of a qualified function type it is
+declared with (`typeQuals`, `const FT f;`, merged over its declarations;
+*Qualified function types*). As for objects, each C identifier is one entity: `functions`
 has one entry per symbol, the entity that defines it (an external or
 internal definition, or else an inline definition), or else the first
 declared, with the symbol's attributes (`attrs`, and its own as
@@ -4063,9 +4151,9 @@ a pointer to a function taking and returning the one before (`typedef T0
   flags (an atomic type with the same size and alignment, a type without
   components the same type), and components that print the same. The
   typedef name a type was written with and the alignments of aligned
-  typedefs are not part of it, the qualifiers of an array are those of its
-  elements, and a function type's qualifiers (which C cannot spell) are
-  not. A 128-bit hash of what is printed (`TypeNames.Info.classHex`)
+  typedefs are not part of it, and the qualifiers of an array are those of
+  its elements; a function type's qualifiers are part of it (*Qualified
+  function types*). A 128-bit hash of what is printed (`TypeNames.Info.classHex`)
   finds the candidates, and a type is given the name of one only after
   checking that the two print the same (`TypeNames.samePrint`, through a
   memo of the pairs of nodes compared, so in time linear in their size
@@ -5070,8 +5158,9 @@ in Lean, in order, ending with `loc`, and then the optional members
 `"outputLoc":P` and `"declLocs":[D...]` (*Objects*, *Functions*), and for
 a `GlobalVar` `"explicitAlign":N` (a power of 2, at most `align`) and
 `"common":true`, and for both `"ownAttrs":A` (the symbol attributes, as
-`attrs`; *Objects*): absent means none (or false), and the encoder omits
-them then. The decoder rejects `"common":false`, and `common` on an object that
+`attrs`; *Objects*), and for a `FunctionDecl` `"typeQuals":Q` (its
+qualifiers, as a type's `quals`; *Qualified function types*): absent means
+none (or false), and the encoder omits them then. The decoder rejects `"common":false`, and `common` on an object that
 is not an external tentative definition or is thread-local. A `DeclLoc` D is
 `{"loc":P,"scope":"file"|"block","status":"definition"|"tentative"|"declaration","storage":"extern"|"static"|"none"}`,
 with `"implicit":true` after them for an implicit declaration (absent

@@ -70,11 +70,11 @@ def keywordTable (d : Dialect) : HashMap String Keyword := Id.run do
     for (s, k) in [("alignas", Keyword.alignas), ("alignof", .alignof), ("bool", .bool),
         ("constexpr", .constexpr), ("false", .false), ("nullptr", .nullptr),
         ("static_assert", .staticAssert), ("thread_local", .threadLocal), ("true", .true),
-        ("typeof", .typeof), ("typeof_unqual", .typeofUnqual)] do
+        ("typeof", .typeofStd), ("typeof_unqual", .typeofUnqual)] do
       m := m.insert s k
   if d.gnu then
     m := m.insert "asm" .asm
-    m := m.insert "typeof" .typeof
+    if d.std != .c23 then m := m.insert "typeof" .typeof
   return m
 
 /-- The keywords that C11 added (C11 6.4.1). -/

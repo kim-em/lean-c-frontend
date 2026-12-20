@@ -315,6 +315,34 @@ def tempRead (d : TypedSource.LocalDecl) (t : QualType) (pos : SrcPos) : AExpr :
 /-- `&x`, for an lvalue `x`. -/
 def addrOfE (x : AExpr) : AExpr := mkE (.addrOf x) (.ofType (.pointer x.ty)) .rvalue x.loc
 
+/-- The decay `d` of a function designator of type `t`, as GCC types it:
+for a qualified function type (`const` or `volatile`, which GCC reads as
+`__attribute__((const))` and `__attribute__((noreturn))`), the decay to
+the pointer to the unqualified type (which `functionDecay` gives),
+converted (`pointerToPointer`) to the pointer to the qualified one. -/
+def qualFnDecay (d : AExpr) (t : QualType) : AExpr :=
+  let qs : Quals := { const := t.quals.const, volatile := t.quals.volatile }
+  if qs.isNone then d
+  else
+    let pt : CType := .pointer (t.withQuals qs)
+    if d.ty.ty.same pt then d else conv .pointerToPointer d (.ofType pt)
+
+/-- The callee `f` of a call (a pointer to a function), as a pointer to
+the unqualified function type: `qualFnDecay`'s conversion undone, or a
+pointer to a qualified function type (`const FT *p`, `p(1)`) converted to
+it, as GCC calls through it (the qualifiers are attributes, which do not
+change the call). -/
+def unqualCallee (f : AExpr) : AExpr :=
+  match f.ty.ty with
+  | .pointer p =>
+    if p.quals.cvr.isNone || !p.ty.isFunction then f
+    else match f.node with
+      | .conv .pointerToPointer d false false =>
+        if d.node matches .conv .functionDecay .. then d
+        else conv .pointerToPointer f (.ofType (.pointer p.unqual))
+      | _ => conv .pointerToPointer f (.ofType (.pointer p.unqual))
+  | _ => f
+
 /-- Lvalue conversion and decay (C11 6.3.2.1). The lvalue conversion of
 an atomic object is an atomic load, sequentially consistent (6.3.2.1p2,
 7.17.7.2); of a lock-free one, an `atomicLoad` node, and otherwise a call
@@ -329,7 +357,12 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
     noteAddress e.loc e true
     return mkE (.conv .arrayDecay e false false) (.ofType (.pointer elem)) .rvalue e.loc e.span
   | .function _ =>
-    return mkE (.conv .functionDecay e false false) (.ofType (.pointer e.ty.unqual)) .rvalue e.loc e.span
+    let d := mkE (.conv .functionDecay e false false) (.ofType (.pointer e.ty.unqual)) .rvalue e.loc e.span
+    -- A designator of a qualified function type (`*p`, with `p` a `const
+    -- FT *`; C17 6.7.3p9 leaves it undefined) decays, as in GCC, to a
+    -- pointer to that qualified type: the decay to the unqualified one,
+    -- converted (`qualFnDecay`; docs/AST.md, *Qualified function types*).
+    return qualFnDecay d (fnDesignatorType (← get) e)
   | .atomic base _ _ =>
     if e.cat != .lvalue then return e
     let some lay ← layoutOf? e.ty.ty
@@ -614,6 +647,21 @@ def convertAssign (e : AExpr) (target : QualType) (what : String) : ElabM AExpr 
           s!"{what} converts between function types that differ in a parameter of a transparent union type and one of a member's type (GCC treats them as compatible; not supported)"
       permissiveError pos "conv.incompatible-pointer"
         s!"incompatible pointer types in {what}: '{← showType e.ty}' to '{← showType target}'"
+    else if p.ty.isFunction && q.ty.isFunction then
+      -- Qualifiers of a function type (C17 6.7.3p9 leaves them undefined)
+      -- are, to GCC, attributes the function has (`const`, and `volatile`
+      -- for `noreturn`): dropping them is silent, and adding them is
+      -- GCC's warning (-Wdiscarded-qualifiers) that the conversion makes
+      -- a qualified function pointer from an unqualified one (#384).
+      let added := (if p.quals.const && !q.quals.const then ["'const' (__attribute__((const)))"] else []) ++
+        (if p.quals.volatile && !q.quals.volatile then ["'volatile' (__attribute__((noreturn)))"] else [])
+      if !added.isEmpty then
+        warn pos "conv.qualified-function-pointer"
+          s!"{what} makes a pointer to a function type qualified {" and ".intercalate added} from a pointer to one not so qualified"
+    else if gnuFn then
+      -- Between `void *` and a function pointer, GCC compares no
+      -- qualifiers (`const void *` to `FT *`, `const FT *` to `void *`).
+      pure ()
     else if !p.quals.includes q.quals then
       error pos "conv.discards-qualifiers" s!"{what} discards qualifiers from the pointed-to type"
     if et.same tt then return e
@@ -657,10 +705,12 @@ GCC 13 and 15, and GCC's manual), with the type of the values it receives
 (`transparentMemberType`): the first member whose type is compatible with
 the argument's; or a pointer member, for a pointer argument, when either
 pointee is `void` or the pointees are compatible, and the member's pointee
-has all the qualifiers of the argument's; or the first pointer member, for
-a null pointer constant (`null`). A pointer member that would need its
-qualifiers dropped is taken only if no member fits better, and is then
-marked marginal (`true`; `convertAssign` reports it, as GCC warns). -/
+has all the qualifiers of the argument's (between function types, none
+that the argument's lacks, #384); or the first pointer member, for a null
+pointer constant (`null`). A pointer member that would need its
+qualifiers dropped (between function types, added) is taken only if no
+member fits better, and is then marked marginal (`true`; `convertAssign`
+reports it, as GCC warns). -/
 def transparentChoice (s : State) (c : Composite) (argTy : CType) (null : Bool) :
     Option (Member × CType × Bool) := Id.run do
   let mut marginal : Option (Member × CType × Bool) := none
@@ -670,7 +720,12 @@ def transparentChoice (s : State) (c : Composite) (argTy : CType) (null : Bool) 
     let .pointer l := mt | continue
     if let .pointer r := argTy then
       if l.ty.isVoid || r.ty.isVoid || compatibleType s l.ty r.ty then
-        if l.quals.includes r.quals then return some (m, mt, false)
+        -- Between function types, a member that adds no qualifier to the
+        -- argument's (`convertAssign`, #384).
+        let fits := if l.ty.isFunction && r.ty.isFunction then
+            (!l.quals.const || r.quals.const) && (!l.quals.volatile || r.quals.volatile)
+          else l.quals.includes r.quals
+        if fits then return some (m, mt, false)
         if marginal.isNone then marginal := some (m, mt, true)
     if null then return some (m, mt, false)
   return marginal

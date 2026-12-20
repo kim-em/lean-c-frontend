@@ -872,6 +872,8 @@ structure FunctionDecl where
   outputLoc : Option SrcPos := none
   declLocs : Array Ast.DeclLoc := #[]
   ownAttrs : Option Ast.SymbolAttrs := none
+  /-- As `Ast.FunctionDecl.typeQuals`. -/
+  typeQuals : Ast.Quals := {}
   deriving Repr, Inhabited, BEq
 
 /-- The first id of a composite or enumeration of the source-only storage

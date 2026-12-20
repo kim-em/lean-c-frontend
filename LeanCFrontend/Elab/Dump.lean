@@ -220,7 +220,7 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
     out := out ++ s!"string {st.symbol}: {st.units.size} units of {ty (.ofType (.int st.elem))}" ++
       (if st.func then " (__func__)" else "") ++ "\n"
   let functionLine (kw : String) (f : FunctionDecl) : String :=
-    s!"{kw} {f.name}: {ty (.ofType (.function f.type))}, {linkageName f.linkage} linkage, {funDefName f.definition}" ++
+    s!"{kw} {f.name}: {ty (.mk (.function f.type) { const := f.typeQuals.const, volatile := f.typeQuals.volatile } none)}, {linkageName f.linkage} linkage, {funDefName f.definition}" ++
       (if f.isInline then ", inline" else "") ++ (if f.noreturn then ", noreturn" else "") ++
       (if f.symbol != f.name then s!", symbol {f.symbol}" else "") ++
       (match f.align with | some a => s!", align {a}" | none => "") ++

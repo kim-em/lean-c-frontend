@@ -76,8 +76,8 @@ partial def eAttribute : Attribute → Attribute
 partial def eTypeSpec : TypeSpec → TypeSpec
   | .struct l s => .struct l (eStructSpec s)
   | .enum l s => .enum l (eEnumSpec s)
-  | .typeofExpr l u e => .typeofExpr l u (eExpr e)
-  | .typeofType l u t => .typeofType l u (eTypeName t)
+  | .typeofExpr l u d e => .typeofExpr l u d (eExpr e)
+  | .typeofType l u d t => .typeofType l u d (eTypeName t)
   | .atomic l t => .atomic l (eTypeName t)
   | t => t
 

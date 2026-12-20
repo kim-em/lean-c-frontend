@@ -112,24 +112,23 @@ array it is the element of (`extra`). -/
 @[inline] def qv (q extra : Quals) : Quals := (q.union extra).cvr
 
 /-- What a type is printed for: `--emit=c`; `--emit=decls`, which prints
-the qualifiers of a function type and every variable length array bound as
-`*`; and `--emit=decls`'s sorting keys (`Emit.Normal.shallowKey`), which are
+every variable length array bound as `*`; and `--emit=decls`'s sorting keys (`Emit.Normal.shallowKey`), which are
 `decls` without the numbers of the composites and enums (those of the
 program's tables, which elaborating `--emit=c`'s output may renumber). -/
 inductive Mode where
   | c | decls | key
   deriving DecidableEq, Inhabited
 
-/-- Whether variable length array bounds print as `*` and function types
-with their qualifiers. -/
+/-- Whether variable length array bounds print as `*`. -/
 @[inline] def Mode.normal : Mode → Bool
   | .c => false
   | _ => true
 
 /-- The key of a node, without its components: what the printer prints at
-it. `--emit=c` (`m` false) prints no qualifiers on a function type, and
-variable length array bounds by name; `--emit=decls` prints the qualifiers
-of a function type, and every variable length array bound as `*`. -/
+it. `--emit=c` (`m` false) prints variable length array bounds by name,
+`--emit=decls` every one as `*`. Both print the qualifiers of a function
+type (`--emit=c` as those of a `__typeof__` of the unqualified type,
+#384). -/
 def nodeKey (m : Mode) : CType → Quals → UInt64
   | .void, q => mixHash 1 (qbits q)
   | .int k, q => mixHash (mixHash 2 (hash k)) (qbits q)
@@ -144,7 +143,7 @@ def nodeKey (m : Mode) : CType → Quals → UInt64
       | .variable b => if m.normal then 3 else mixHash 4 (hash b)
       | .unspecified => 3)
   | .function (.mk _ _ v p), q =>
-    mixHash (mixHash (mixHash 8 (hash v)) (hash p)) (if m.normal then qbits q else 0)
+    mixHash (mixHash (mixHash 8 (hash v)) (hash p)) (qbits q)
   | .composite i, q => mixHash (mixHash 9 (if m = .key then 0 else hash i)) (qbits q)
   | .nullptr, q => mixHash 10 (qbits q)
   | .atomic _ s a, q => mixHash (mixHash (mixHash 11 (hash s)) (hash a)) (qbits q)
@@ -361,7 +360,7 @@ def peQ (normal : Bool) : QualType → Quals → QualType → Quals → Bool
 termination_by structural a => a
 def peF (normal : Bool) : FunType → Quals → FunType → Quals → Bool
   | .mk r ps v p, qa, .mk r' ps' v' p', qb =>
-    v == v' && p == p' && (!normal || qbits qa == qbits qb) && peQ normal r {} r' {} && peL normal ps ps'
+    v == v' && p == p' && qbits qa == qbits qb && peQ normal r {} r' {} && peL normal ps ps'
 termination_by structural f => f
 def peL (normal : Bool) : List QualType → List QualType → Bool
   | [], [] => true
@@ -392,7 +391,7 @@ def localEq (normal : Bool) : CType → Quals → CType → Quals → Bool
   | .pointer _, qa, .pointer _, qb => qbits qa == qbits qb
   | .array _ n, _, .array _ n', _ => lenEq normal n n'
   | .function (.mk _ _ v p), qa, .function (.mk _ _ v' p'), qb =>
-    v == v' && p == p' && (!normal || qbits qa == qbits qb)
+    v == v' && p == p' && qbits qa == qbits qb
   | .atomic _ s a, qa, .atomic _ s' a', qb => s == s' && a == a' && qbits qa == qbits qb
   | a, qa, b, qb => leaf a && CType.same a b && qbits qa == qbits qb
 

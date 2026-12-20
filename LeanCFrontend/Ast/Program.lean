@@ -450,6 +450,14 @@ structure FunctionDecl where
   /-- As `GlobalVar.ownAttrs`: this C identifier's own symbol attributes,
   when they are not `attrs`, the symbol's (`Program.sharedFunctions`). -/
   ownAttrs : Option SymbolAttrs := none
+  /-- The qualifiers (`const`, `volatile`) of the function type the function
+  is declared with, merged over its declarations (`const FT f;`, with `FT`
+  a typedef of a function type, or `const __typeof__(g) f;`): C17 6.7.3p9
+  leaves such a type undefined; GCC reads `const` as
+  `__attribute__((const))` and `volatile` as `__attribute__((noreturn))`.
+  `type` is the unqualified function type (docs/AST.md, *Qualified
+  function types*; #384). -/
+  typeQuals : Quals := {}
   deriving Repr, Inhabited, BEq
 
 /-- An anonymous read-only array object holding a string literal. -/

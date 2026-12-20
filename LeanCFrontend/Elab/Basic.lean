@@ -433,8 +433,10 @@ structure State where
   adjustedNames : Std.HashMap String (Array CType) := {}
   fresh : Nat := 0
   /-- How many times an entry of the composite or enum table has been
-  replaced (`setComposite`, `setEnum`): a tag defined or completed, for
-  a probe to tell whether it declared anything (`compoundAsList?`). -/
+  replaced (`setComposite`, `setEnum`), or the qualifiers of a function
+  merged (`FunctionDecl.typeQuals`): a tag defined or completed, or a function
+  redeclared with a qualified function type, for a probe to tell whether
+  it declared anything (`compoundAsList?`). -/
   tableEdits : Nat := 0
   /-- How many expressions checked but not evaluated (`typedOnly`) are
   being typed: inside one, generated names are typing's own
@@ -755,7 +757,9 @@ def State.withDiagnosticsOf (s0 s1 : State) : State :=
     -- And a function's alignment from an `aligned` attribute there (GCC
     -- applies it too, `.align 32`), with the declarations that give it.
     functions := s0.functions.mapIdx fun i f => match s1.functions[i]? with
-      | some f1 => { f with declLocs := f1.declLocs, align := f1.align }
+      -- And the qualifiers a redeclaration with a qualified function type
+      -- gives it (`FunctionDecl.typeQuals`; GCC applies them too).
+      | some f1 => { f with declLocs := f1.declLocs, align := f1.align, typeQuals := f1.typeQuals }
       | none => f,
     redeclarations := s1.redeclarations }
 
@@ -2389,7 +2393,10 @@ where
         let len := match n with
           | .fixed k => toString k | .incomplete => "" | .variable _ | .unspecified => "*"
         go e (i ++ "[" ++ len ++ "]") false
+      -- A qualified function type, which no declarator spells: its
+      -- qualifiers applied to `__typeof__` of the unqualified type.
       | .function f =>
+        if !qs.isEmpty then withInner (qs ++ " __typeof__(" ++ go q.unqual "" false ++ ")") inner else
         let i := if innerIsPtr then "(" ++ inner ++ ")" else inner
         let ps := if !f.prototyped then "" else
           if f.params.isEmpty && !f.variadic then "void" else

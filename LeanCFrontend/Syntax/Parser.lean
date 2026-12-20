@@ -616,7 +616,7 @@ def startsDeclSpec (t : TokKind) : P Bool := do
     | .void | .char | .short | .int | .long | .float | .double | .signed | .unsigned
     | .bool | .complex | .imaginary | .struct | .union | .enum | .const | .volatile
     | .restrict | .atomic | .inline | .noreturn | .alignas | .attribute | .typeof
-    | .typeofUnqual | .builtinVaList | .int128 | .int128T | .uint128T | .bitInt | .decimalFloat
+    | .typeofStd | .typeofUnqual | .builtinVaList | .int128 | .int128T | .uint128T | .bitInt | .decimalFloat
     | .autoType => true
     | _ => false
   | .ident n => isTypedefName n
@@ -629,7 +629,7 @@ def startsTypeName (t : TokKind) : P Bool := do
     return match k with
     | .void | .char | .short | .int | .long | .float | .double | .signed | .unsigned
     | .bool | .complex | .imaginary | .struct | .union | .enum | .const | .volatile
-    | .restrict | .atomic | .alignas | .attribute | .typeof | .typeofUnqual
+    | .restrict | .atomic | .alignas | .attribute | .typeof | .typeofStd | .typeofUnqual
     | .builtinVaList | .int128 | .int128T | .uint128T | .bitInt | .decimalFloat | .autoType => true
     | _ => false
   | .ident n => isTypedefName n
@@ -1414,19 +1414,20 @@ partial def declSpecs (allowStorage : Bool) : P (Array DeclSpec) := do
         advance
         let es ← enumSpec l
         specs := specs.push (.type (.enum (← fin l) es)); sawType := true
-      | .typeof | .typeofUnqual =>
+      | .typeof | .typeofStd | .typeofUnqual =>
         let l ← loc
         advance
         let unqual := k == .typeofUnqual
+        let std := k != .typeof
         expectPunct .lparen "after 'typeof'"
         if (← startsTypeName (← peek)) then
           let ty ← typeName
           expectPunct .rparen
-          specs := specs.push (.type (.typeofType (← fin l) unqual ty))
+          specs := specs.push (.type (.typeofType (← fin l) unqual std ty))
         else
           let e ← nest expr
           expectPunct .rparen
-          specs := specs.push (.type (.typeofExpr (← fin l) unqual e))
+          specs := specs.push (.type (.typeofExpr (← fin l) unqual std e))
         sawType := true
       | .atomic =>
         let l ← loc
