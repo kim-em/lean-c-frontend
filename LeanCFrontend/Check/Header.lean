@@ -82,33 +82,51 @@ theorem find_foldl (l : List String) (t : HTree Unit) (k : String) :
   rw [find_foldl]
   by_cases h : k ∈ l <;> simp [h]
 
-/-- The equality of two buckets, by `strEqK`. -/
-def bucketBeq : List (String × Unit) → List (String × Unit) → Bool
+/-- The equality of two buckets: the names by `strEqK`, the values by
+`eqv`. -/
+def bucketBeq {β : Type} (eqv : β → β → Bool) : List (String × β) → List (String × β) → Bool
   | [], [] => true
-  | (a, _) :: l, (b, _) :: l' => strEqK a b && bucketBeq l l'
+  | (a, x) :: l, (b, y) :: l' => strEqK a b && eqv x y && bucketBeq eqv l l'
   | _, _ => false
 
-theorem bucketBeq_sound : ∀ {l l' : List (String × Unit)}, bucketBeq l l' = true → l = l'
+theorem bucketBeq_sound {β : Type} {eqv : β → β → Bool} (he : ∀ x y, eqv x y = true → x = y) :
+    ∀ {l l' : List (String × β)}, bucketBeq eqv l l' = true → l = l'
   | [], [], _ => rfl
-  | (a, ()) :: l, (b, ()) :: l', h => by
+  | (a, x) :: l, (b, y) :: l', h => by
     simp only [bucketBeq, Bool.and_eq_true] at h
-    rw [(strEqK_iff a b).1 h.1, bucketBeq_sound h.2]
+    rw [(strEqK_iff a b).1 h.1.1, he x y h.1.2, bucketBeq_sound he h.2]
   | [], _ :: _, h | _ :: _, [], h => by simp [bucketBeq] at h
 
 /-- The equality of two trees, which the kernel decides quickly: the
-hashes by `Nat.beq`, the names by `strEqK`. -/
-def beq : HTree Unit → HTree Unit → Bool
+hashes by `Nat.beq`, the names by `strEqK`, the values by `eqv`. -/
+def beqWith {β : Type} (eqv : β → β → Bool) : HTree β → HTree β → Bool
   | .nil, .nil => true
-  | .node h b lo hi, .node h' b' lo' hi' => Nat.beq h h' && bucketBeq b b' && beq lo lo' && beq hi hi'
+  | .node h b lo hi, .node h' b' lo' hi' =>
+    Nat.beq h h' && bucketBeq eqv b b' && beqWith eqv lo lo' && beqWith eqv hi hi'
   | _, _ => false
 
-theorem beq_sound : ∀ {a b : HTree Unit}, beq a b = true → a = b
+theorem beqWith_sound {β : Type} {eqv : β → β → Bool} (he : ∀ x y, eqv x y = true → x = y) :
+    ∀ {a b : HTree β}, beqWith eqv a b = true → a = b
   | .nil, .nil, _ => rfl
   | .node h b lo hi, .node h' b' lo' hi', e => by
-    simp only [beq, Bool.and_eq_true] at e
+    simp only [beqWith, Bool.and_eq_true] at e
     obtain ⟨⟨⟨e1, e2⟩, e3⟩, e4⟩ := e
-    rw [Nat.eq_of_beq_eq_true e1, bucketBeq_sound e2, beq_sound e3, beq_sound e4]
-  | .nil, .node .., e | .node .., .nil, e => by simp [beq] at e
+    rw [Nat.eq_of_beq_eq_true e1, bucketBeq_sound he e2, beqWith_sound he e3, beqWith_sound he e4]
+  | .nil, .node .., e | .node .., .nil, e => by simp [beqWith] at e
+
+/-- The equality of two sets of names. -/
+def beq (a b : HTree Unit) : Bool := beqWith (fun _ _ => true) a b
+
+theorem beq_sound {a b : HTree Unit} (h : beq a b = true) : a = b :=
+  beqWith_sound (fun _ _ _ => rfl) h
+
+/-- The map of a search tree. -/
+theorem ofTree_foldl {β α : Type} (key : α → String) (val : α → β) :
+    ∀ (l : List α) (t : HTree β),
+      KMap.ofTree (l.foldl (fun t a => t.ins (key a) (val a)) t) =
+        l.foldl (fun m a => m.insert (key a) (val a)) (KMap.ofTree t)
+  | [], _ => rfl
+  | a :: l, t => ofTree_foldl key val l (t.ins (key a) (val a))
 
 end HTree
 
@@ -156,6 +174,62 @@ structure HeaderSummary where
   entryNames : HTree Unit
   /-- `sharedNames`. -/
   sharedNames : HTree Unit
+  /-- The symbol table (`buildSyms`), as a search tree (`symTree`): the
+  units' functions are checked with it and the tail's symbols, so that a
+  unit does not build the header's table again (issue #421). -/
+  syms : HTree Sym
+  /-- The table of the other names (`buildShared`, `sharedTree`). -/
+  shared : HTree Sym
+
+/-- The equality of linkages. -/
+def linkageBeq : Linkage → Linkage → Bool
+  | .external, .external | .internal, .internal | .none, .none => true
+  | _, _ => false
+
+theorem linkageBeq_sound : ∀ {a b : Linkage}, linkageBeq a b = true → a = b := by
+  intro a b h; cases a <;> cases b <;> first | rfl | simp [linkageBeq] at h
+
+/-- The equality of two entries of a symbol table, which the kernel decides
+quickly (the names by `strEqK`, the types by `QualType.beqK` and
+`FunType.beqK`), for `checkHeader`. -/
+def Sym.beqK : Sym → Sym → Bool
+  | .global g, .global g' => strEqK g.name g'.name && strEqK g.symbol g'.symbol &&
+      QualType.beqK g.type g'.type && linkageBeq g.linkage g'.linkage
+  | .function f, .function f' => strEqK f.name f'.name && strEqK f.symbol f'.symbol &&
+      FunType.beqK f.type f'.type
+  | .string s, .string s' => decide (s = s')
+  | _, _ => false
+
+theorem Sym.beqK_sound : ∀ (a b : Sym), a.beqK b = true → a = b
+  | .global ⟨n, s, t, l⟩, .global ⟨n', s', t', l'⟩, h => by
+    simp only [Sym.beqK, Bool.and_eq_true, QualType.beqK_eq] at h
+    obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := h
+    rw [(strEqK_iff _ _).1 h1, (strEqK_iff _ _).1 h2, (QualType.beqS_iff _ _).1 h3, linkageBeq_sound h4]
+  | .function ⟨n, s, t⟩, .function ⟨n', s', t'⟩, h => by
+    simp only [Sym.beqK, Bool.and_eq_true, FunType.beqK_eq] at h
+    obtain ⟨⟨h1, h2⟩, h3⟩ := h
+    rw [(strEqK_iff _ _).1 h1, (strEqK_iff _ _).1 h2, (FunType.beqS_iff _ _).1 h3]
+  | .string s, .string s', h => by simpa [Sym.beqK] using h
+  | .global _, .function _, h | .global _, .string _, h | .function _, .global _, h
+  | .function _, .string _, h | .string _, .global _, h | .string _, .function _, h => by
+    simp [Sym.beqK] at h
+
+/-- `buildSyms p`, as a search tree (`ofTree_symTree`). -/
+def symTree (p : Program) : HTree Sym :=
+  let t := p.globals.toList.foldl (fun t g => t.ins g.symbol (.global g.toSym)) .nil
+  let t := p.functions.toList.foldl (fun t f => t.ins f.symbol (.function f.toSym)) t
+  p.strings.toList.foldl (fun t s => t.ins s.symbol (.string s)) t
+
+/-- `buildShared p`, as a search tree (`ofTree_sharedTree`). -/
+def sharedTree (p : Program) : HTree Sym :=
+  let t := p.sharedGlobals.toList.foldl (fun t g => t.ins g.name (.global g.toSym)) .nil
+  p.sharedFunctions.toList.foldl (fun t f => t.ins f.name (.function f.toSym)) t
+
+theorem ofTree_symTree (p : Program) : KMap.ofTree (symTree p) = buildSyms p := by
+  simp only [symTree, buildSyms, insertSyms, HTree.ofTree_foldl]; rfl
+
+theorem ofTree_sharedTree (p : Program) : KMap.ofTree (sharedTree p) = buildShared p := by
+  simp only [sharedTree, buildShared, insertShared, HTree.ofTree_foldl]; rfl
 
 /-- The summary of `p`. -/
 def HeaderSummary.of (p : Program) : HeaderSummary where
@@ -164,6 +238,8 @@ def HeaderSummary.of (p : Program) : HeaderSummary where
   strings := .ofList (p.strings.toList.map (·.symbol))
   entryNames := .ofList (Check.entryNames p)
   sharedNames := .ofList (Check.sharedNames p)
+  syms := symTree p
+  shared := sharedTree p
 
 /-- `S` is the summary of `p`, and the symbols `p`'s `vmStatic`
 statements declare are of `p`'s objects. -/
@@ -171,6 +247,7 @@ def checkHeader (p : Program) (S : HeaderSummary) : Bool :=
   let S' := HeaderSummary.of p
   S.globals.beq S'.globals && S.functions.beq S'.functions && S.strings.beq S'.strings &&
     S.entryNames.beq S'.entryNames && S.sharedNames.beq S'.sharedNames &&
+    S.syms.beqWith Sym.beqK S'.syms && S.shared.beqWith Sym.beqK S'.shared &&
     ((p.functions.toList ++ p.sharedFunctions.toList).foldl vmStaticsF []).all S.globals.mem
 
 /-- What a unit on the header program `H` needs of it: `WellTyped t H`,
@@ -184,11 +261,12 @@ structure HeaderOK (t : Target) (H : Program) (S : HeaderSummary) : Prop where
 theorem headerOK_of_wellTyped {t : Target} {H : Program} {S : HeaderSummary} (hW : WellTyped t H)
     (h : checkHeader H S = true) : HeaderOK t H S := by
   simp only [checkHeader, Bool.and_eq_true, List.all_eq_true] at h
-  obtain ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h7⟩, h8⟩, h6⟩ := h
   have hS : S = HeaderSummary.of H := by
-    obtain ⟨a, b, c, d, e⟩ := S
-    simp only [HeaderSummary.of] at h1 h2 h3 h4 h5 ⊢
-    rw [HTree.beq_sound h1, HTree.beq_sound h2, HTree.beq_sound h3, HTree.beq_sound h4, HTree.beq_sound h5]
+    obtain ⟨a, b, c, d, e, f, g⟩ := S
+    simp only [HeaderSummary.of] at h1 h2 h3 h4 h5 h7 h8 ⊢
+    rw [HTree.beq_sound h1, HTree.beq_sound h2, HTree.beq_sound h3, HTree.beq_sound h4, HTree.beq_sound h5,
+      HTree.beqWith_sound Sym.beqK_sound h7, HTree.beqWith_sound Sym.beqK_sound h8]
   refine ⟨hW, hS, fun s hs => ?_⟩
   have := h6 s (programVMStatics_eq H ▸ hs)
   rw [hS] at this
@@ -317,59 +395,101 @@ theorem constsExtend_extend {H : Program} {T : Tail} (h : checkTailConsts T = tr
 abbrev TailGlobalsFrom (t : Target) (H : Program) (T : Tail) (i : Nat) : Prop :=
   AllFrom (GlobalWT t (H.extend T)) T.globals.toList i
 
-abbrev TailFunctionsFrom (t : Target) (H : Program) (T : Tail) (i : Nat) : Prop :=
-  AllFrom (FunctionWT t (H.extend T)) T.functions.toList i
+/-- The tail's functions from `i` on are well typed in the unit, given
+that `S` is the summary of `H` (which `HeaderOK` gives): they are checked
+with `S`'s symbol tables (`checkTailFunctionsFrom`). -/
+abbrev TailFunctionsFrom (t : Target) (S : HeaderSummary) (H : Program) (T : Tail) (i : Nat) : Prop :=
+  S = HeaderSummary.of H → AllFrom (FunctionWT t (H.extend T)) T.functions.toList i
 
 abbrev TailSharedGlobalsFrom (t : Target) (H : Program) (T : Tail) (i : Nat) : Prop :=
   AllFrom (GlobalWT t (H.extend T)) T.sharedGlobals.toList i
 
-abbrev TailSharedFunctionsFrom (t : Target) (H : Program) (T : Tail) (i : Nat) : Prop :=
-  AllFrom (FunctionWT t (H.extend T)) T.sharedFunctions.toList i
+abbrev TailSharedFunctionsFrom (t : Target) (S : HeaderSummary) (H : Program) (T : Tail) (i : Nat) :
+    Prop :=
+  S = HeaderSummary.of H → AllFrom (FunctionWT t (H.extend T)) T.sharedFunctions.toList i
+
+/-- The context of the tail's functions in the unit `H.extend T`: the
+unit's (`programCtx`), but for the symbol tables, which are `S`'s, frozen
+with `H` (`HeaderSummary.syms`, `HeaderSummary.shared`), with the tail's
+symbols and other names inserted, rather than built again from `H`'s
+declarations (issue #421). -/
+def tailCtx (t : Target) (S : HeaderSummary) (H : Program) (T : Tail) : Ctx :=
+  let p := H.extend T
+  { programCtx t p (globalTypes t p) (nonVMTypes p) with
+    syms := insertSyms (KMap.ofTree S.syms) T.globals.toList T.functions.toList T.strings.toList
+    shared := insertShared (KMap.ofTree S.shared) T.sharedGlobals.toList T.sharedFunctions.toList }
+
+theorem tailCtx_valid {t : Target} {S : HeaderSummary} {H : Program} {T : Tail}
+    (hS : S = HeaderSummary.of H) : (tailCtx t S H T).Valid := by
+  subst hS
+  have hV := programCtx_valid t (H.extend T) (globalTypes t (H.extend T)) (nonVMTypes (H.extend T))
+  refine ⟨fun s x h => ?_, fun n x h => ?_, hV.vars, hV.scope, hV.blockSet, hV.labels, hV.labelsNodup,
+    hV.consts, hV.labelLive⟩
+  · rcases insertSyms_ok _ _ _ _ s x h with h | h
+    · exact h.append_left
+    · rw [HeaderSummary.of, ofTree_symTree] at h
+      exact (buildSyms_ok H s x h).append
+  · rcases insertShared_ok _ _ _ n x h with h | h
+    · exact h.append_left
+    · rw [HeaderSummary.of, ofTree_sharedTree] at h
+      exact (buildShared_ok H n x h).append
+
+/-- `checkFunctionPart` of the unit on `xs`, in `tailCtx`, built once. -/
+def checkTailFunctionsIn (t : Target) (S : HeaderSummary) (H : Program) (T : Tail)
+    (xs : List FunctionDecl) : Bool :=
+  let C := tailCtx t S H T
+  xs.all fun f => (checkFunction C f).isOk
+
+theorem tailFunction_sound {t : Target} {S : HeaderSummary} {H : Program} {T : Tail} {f : FunctionDecl}
+    (hS : S = HeaderSummary.of H) (h : (checkFunction (tailCtx t S H T) f).isOk = true) :
+    FunctionWT t (H.extend T) f :=
+  checkFunction_sound (tailCtx_valid hS) f (isOk_eq_ok h)
 
 /-- The check of the tail's objects `i` to `i + n - 1`, in the unit. -/
 def checkTailGlobalsFrom (t : Target) (H : Program) (T : Tail) (i n : Nat) : Bool :=
   checkGlobalsIn t (H.extend T) (chunk T.globals.toList i n)
 
-def checkTailFunctionsFrom (t : Target) (H : Program) (T : Tail) (i n : Nat) : Bool :=
-  checkFunctionsIn t (H.extend T) (chunk T.functions.toList i n)
+def checkTailFunctionsFrom (t : Target) (S : HeaderSummary) (H : Program) (T : Tail) (i n : Nat) : Bool :=
+  checkTailFunctionsIn t S H T (chunk T.functions.toList i n)
 
 def checkTailSharedGlobalsFrom (t : Target) (H : Program) (T : Tail) (i n : Nat) : Bool :=
   checkGlobalsIn t (H.extend T) (chunk T.sharedGlobals.toList i n)
 
-def checkTailSharedFunctionsFrom (t : Target) (H : Program) (T : Tail) (i n : Nat) : Bool :=
-  checkFunctionsIn t (H.extend T) (chunk T.sharedFunctions.toList i n)
+def checkTailSharedFunctionsFrom (t : Target) (S : HeaderSummary) (H : Program) (T : Tail) (i n : Nat) :
+    Bool :=
+  checkTailFunctionsIn t S H T (chunk T.sharedFunctions.toList i n)
 
 section
-variable {t : Target} {H : Program} {T : Tail} {i n : Nat}
+variable {t : Target} {S : HeaderSummary} {H : Program} {T : Tail} {i n : Nat}
 
 theorem tailGlobalsFrom_done (h : T.globals.size ≤ i) : TailGlobalsFrom t H T i :=
   AllFrom.done (by simpa using h)
 
-theorem tailFunctionsFrom_done (h : T.functions.size ≤ i) : TailFunctionsFrom t H T i :=
-  AllFrom.done (by simpa using h)
+theorem tailFunctionsFrom_done (h : T.functions.size ≤ i) : TailFunctionsFrom t S H T i :=
+  fun _ => AllFrom.done (by simpa using h)
 
 theorem tailSharedGlobalsFrom_done (h : T.sharedGlobals.size ≤ i) : TailSharedGlobalsFrom t H T i :=
   AllFrom.done (by simpa using h)
 
 theorem tailSharedFunctionsFrom_done (h : T.sharedFunctions.size ≤ i) :
-    TailSharedFunctionsFrom t H T i :=
-  AllFrom.done (by simpa using h)
+    TailSharedFunctionsFrom t S H T i :=
+  fun _ => AllFrom.done (by simpa using h)
 
 theorem tailGlobalsFrom_step (h : checkTailGlobalsFrom t H T i n = true)
     (h' : TailGlobalsFrom t H T (i + n)) : TailGlobalsFrom t H T i :=
   AllFrom.step (fun _ => globalPart_sound) h h'
 
-theorem tailFunctionsFrom_step (h : checkTailFunctionsFrom t H T i n = true)
-    (h' : TailFunctionsFrom t H T (i + n)) : TailFunctionsFrom t H T i :=
-  AllFrom.step (fun _ => functionPart_sound) h h'
+theorem tailFunctionsFrom_step (h : checkTailFunctionsFrom t S H T i n = true)
+    (h' : TailFunctionsFrom t S H T (i + n)) : TailFunctionsFrom t S H T i :=
+  fun hS => AllFrom.step (fun _ => tailFunction_sound hS) h (h' hS)
 
 theorem tailSharedGlobalsFrom_step (h : checkTailSharedGlobalsFrom t H T i n = true)
     (h' : TailSharedGlobalsFrom t H T (i + n)) : TailSharedGlobalsFrom t H T i :=
   AllFrom.step (fun _ => globalPart_sound) h h'
 
-theorem tailSharedFunctionsFrom_step (h : checkTailSharedFunctionsFrom t H T i n = true)
-    (h' : TailSharedFunctionsFrom t H T (i + n)) : TailSharedFunctionsFrom t H T i :=
-  AllFrom.step (fun _ => functionPart_sound) h h'
+theorem tailSharedFunctionsFrom_step (h : checkTailSharedFunctionsFrom t S H T i n = true)
+    (h' : TailSharedFunctionsFrom t S H T (i + n)) : TailSharedFunctionsFrom t S H T i :=
+  fun hS => AllFrom.step (fun _ => tailFunction_sound hS) h (h' hS)
 
 /-- `H`'s objects from `i` on are well typed in the unit: for a tail that
 adds a named constant, where they do not carry over (`ConstsExtend`). -/
@@ -529,8 +649,8 @@ theorem wellTyped_extend_of_globals {t : Target} {H : Program} {S : HeaderSummar
     (hH : HeaderOK t H S) (hT : checkTail t S H T = true)
     (hgH : ∀ g ∈ H.globals.toList, GlobalWT t (H.extend T) g)
     (hsgH : ∀ g ∈ H.sharedGlobals.toList, GlobalWT t (H.extend T) g)
-    (hg : TailGlobalsFrom t H T 0) (hf : TailFunctionsFrom t H T 0)
-    (hsg : TailSharedGlobalsFrom t H T 0) (hsf : TailSharedFunctionsFrom t H T 0) :
+    (hg : TailGlobalsFrom t H T 0) (hf : TailFunctionsFrom t S H T 0)
+    (hsg : TailSharedGlobalsFrom t H T 0) (hsf : TailSharedFunctionsFrom t S H T 0) :
     WellTyped t (H.extend T) := by
   obtain ⟨hW, rfl, hV⟩ := hH
   simp only [checkTail, tyOKQ, Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true', Bool.or_eq_true,
@@ -579,7 +699,7 @@ theorem wellTyped_extend_of_globals {t : Target} {H : Program} {S : HeaderSummar
   · rw [Program.extend_functions, List.mem_append] at hm
     rcases hm with hm | hm
     · exact (hW.functions f hm).extend hx
-    · exact hf f (by simpa using hm)
+    · exact hf rfl f (by simpa using hm)
   · rw [Program.extend_sharedGlobals, List.mem_append] at hm
     rcases hm with hm | hm
     · exact hsgH g hm
@@ -587,7 +707,7 @@ theorem wellTyped_extend_of_globals {t : Target} {H : Program} {S : HeaderSummar
   · rw [Program.extend_sharedFunctions, List.mem_append] at hm
     rcases hm with hm | hm
     · exact (hW.sharedFunctions f hm).extend hx
-    · exact hsf f (by simpa using hm)
+    · exact hsf rfl f (by simpa using hm)
   · rw [Program.extend_sharedGlobals, List.mem_append] at hm
     simp only [sharedGlobalOK, any_extend_globals, Bool.and_eq_true, Bool.or_eq_true, nameUnused_iff,
       entryNames_extend, not_or]
@@ -644,8 +764,8 @@ program, the tail's facts (`checkTail`) and the judgements of the tail's
 objects and functions: the unit pays only for its own declarations. -/
 theorem wellTyped_extend {t : Target} {H : Program} {S : HeaderSummary} {T : Tail}
     (hH : HeaderOK t H S) (hT : checkTail t S H T = true) (hc : checkTailConsts T = true)
-    (hg : TailGlobalsFrom t H T 0) (hf : TailFunctionsFrom t H T 0)
-    (hsg : TailSharedGlobalsFrom t H T 0) (hsf : TailSharedFunctionsFrom t H T 0) :
+    (hg : TailGlobalsFrom t H T 0) (hf : TailFunctionsFrom t S H T 0)
+    (hsg : TailSharedGlobalsFrom t H T 0) (hsf : TailSharedFunctionsFrom t S H T 0) :
     WellTyped t (H.extend T) := by
   have hT' := hT
   simp only [checkTail, Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true'] at hT'

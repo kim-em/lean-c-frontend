@@ -479,7 +479,7 @@ structure StringData where
   `static const char __func__[] = "name";`, one per function that uses
   it. Every `stringLit` of this symbol is a use of `__func__`. -/
   func : Bool := false
-  deriving Repr, Inhabited, BEq
+  deriving Repr, Inhabited, BEq, DecidableEq
 
 /-- A file-scope basic `asm` (GNU extension): assembler text emitted at
 file scope, passed through as written. -/

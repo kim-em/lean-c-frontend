@@ -125,13 +125,15 @@ noncomputable def lookupKR (k : String) (l : List (String × β)) : Option β :=
 noncomputable def findAtR (h r : Nat) (k : String) (t : HTree β) : Option β :=
   HTree.rec (motive := fun _ => Nat → Option β) (fun _ => none)
     (fun h' b _ _ rlo rhi r =>
-      cond (Nat.beq h h') (lookupKR k b) (cond (Nat.beq (r % 2) 0) (rlo (r / 2)) (rhi (r / 2)))) t r
+      cond (Nat.beq h h') (lookupKR k b)
+        (cond (Nat.beq (Nat.mod r 2) 0) (rlo (Nat.div r 2)) (rhi (Nat.div r 2)))) t r
 
 noncomputable def insertAtR (h r : Nat) (k : String) (v : β) (t : HTree β) : HTree β :=
   HTree.rec (motive := fun _ => Nat → HTree β) (fun _ => node h [(k, v)] nil nil)
     (fun h' b lo hi rlo rhi r =>
       cond (Nat.beq h h') (node h' ((k, v) :: b) lo hi)
-        (cond (Nat.beq (r % 2) 0) (node h' b (rlo (r / 2)) hi) (node h' b lo (rhi (r / 2))))) t r
+        (cond (Nat.beq (Nat.mod r 2) 0) (node h' b (rlo (Nat.div r 2)) hi)
+          (node h' b lo (rhi (Nat.div r 2))))) t r
 
 @[csimp] theorem lookupKR_eq : @lookupKR = @lookupK := by
   funext β k l
@@ -287,6 +289,12 @@ instance : GetElem? (KMap β) String β (fun m k => (m.get? k).isSome) where
   getElem? m k := m.get? k
 
 theorem getElem?_eq (m : KMap β) (k : String) : m[k]? = m.get? k := rfl
+
+/-- The map of the search tree `t` (one frozen with a program, for
+instance `Check.HeaderSummary.syms`). -/
+def ofTree (t : HTree β) : KMap β := Quot.mk _ (.search t)
+
+@[simp] theorem getElem?_ofTree (t : HTree β) (k : String) : (ofTree t)[k]? = t.find k := rfl
 
 @[simp] theorem get?_empty (k : String) : (∅ : KMap β).get? k = none := HTree.find_nil k
 

@@ -99,36 +99,83 @@ theorem foldInsert_get {β α : Type} (key : α → String) (val : α → β) :
         exact .inl ⟨x, List.mem_cons_self .., he, h⟩
       · exact .inr h
 
+/-- `x` is what the symbol index records of the symbol `s` of one of
+`gs`, `fs` and `ss`: the summary of an object or function of that symbol
+(`GlobalVar.toSym`, `FunctionDecl.toSym`), or a string literal. -/
+def SymIn (gs : List GlobalVar) (fs : List FunctionDecl) (ss : List StringData) (s : String) : Sym → Prop
+  | .global σ => ∃ g ∈ gs, g.toSym = σ ∧ g.symbol = s
+  | .function σ => ∃ f ∈ fs, f.toSym = σ ∧ f.symbol = s
+  | .string sd => sd ∈ ss ∧ sd.symbol = s
+
 /-- What the symbol index records. -/
-def SymOK (p : Program) (s : String) : Sym → Prop
-  | .global g => g ∈ p.globals.toList ∧ g.symbol = s
-  | .function f => f ∈ p.functions.toList ∧ f.symbol = s
-  | .string sd => sd ∈ p.strings.toList ∧ sd.symbol = s
+def SymOK (p : Program) (s : String) : Sym → Prop :=
+  SymIn p.globals.toList p.functions.toList p.strings.toList s
+
+theorem SymIn.append {gs gs' : List GlobalVar} {fs fs' : List FunctionDecl} {ss ss' : List StringData}
+    {s : String} : {x : Sym} → SymIn gs fs ss s x → SymIn (gs ++ gs') (fs ++ fs') (ss ++ ss') s x
+  | .global _, ⟨g, hm, h⟩ => ⟨g, List.mem_append_left _ hm, h⟩
+  | .function _, ⟨f, hm, h⟩ => ⟨f, List.mem_append_left _ hm, h⟩
+  | .string _, ⟨hm, h⟩ => ⟨List.mem_append_left _ hm, h⟩
+
+theorem SymIn.append_left {gs gs' : List GlobalVar} {fs fs' : List FunctionDecl} {ss ss' : List StringData}
+    {s : String} : {x : Sym} → SymIn gs' fs' ss' s x → SymIn (gs ++ gs') (fs ++ fs') (ss ++ ss') s x
+  | .global _, ⟨g, hm, h⟩ => ⟨g, List.mem_append_right _ hm, h⟩
+  | .function _, ⟨f, hm, h⟩ => ⟨f, List.mem_append_right _ hm, h⟩
+  | .string _, ⟨hm, h⟩ => ⟨List.mem_append_right _ hm, h⟩
+
+theorem insertSyms_ok (m : KMap Sym) (gs : List GlobalVar) (fs : List FunctionDecl) (ss : List StringData)
+    (s : String) (x : Sym) (h : (insertSyms m gs fs ss)[s]? = some x) :
+    SymIn gs fs ss s x ∨ m[s]? = some x := by
+  unfold insertSyms at h
+  rcases foldInsert_get (·.symbol) Sym.string _ _ s x h with ⟨sd, hm, h1, rfl⟩ | h
+  · exact .inl ⟨hm, h1⟩
+  rcases foldInsert_get (fun f : FunctionDecl => f.symbol) (fun f => Sym.function f.toSym) _ _ s x h with ⟨f, hm, h1, rfl⟩ | h
+  · exact .inl ⟨f, hm, rfl, h1⟩
+  rcases foldInsert_get (fun g : GlobalVar => g.symbol) (fun g => Sym.global g.toSym) _ _ s x h with ⟨g, hm, h1, rfl⟩ | h
+  · exact .inl ⟨g, hm, rfl, h1⟩
+  · exact .inr h
 
 theorem buildSyms_ok (p : Program) (s : String) (x : Sym) (h : (buildSyms p)[s]? = some x) :
     SymOK p s x := by
-  unfold buildSyms at h
-  rcases foldInsert_get (·.symbol) Sym.string _ _ s x h with ⟨sd, hm, h1, rfl⟩ | h
-  · exact ⟨hm, h1⟩
-  rcases foldInsert_get (·.symbol) Sym.function _ _ s x h with ⟨f, hm, h1, rfl⟩ | h
-  · exact ⟨hm, h1⟩
-  rcases foldInsert_get (·.symbol) Sym.global _ _ s x h with ⟨g, hm, h1, rfl⟩ | h
-  · exact ⟨hm, h1⟩
+  rcases insertSyms_ok _ _ _ _ s x h with h | h
+  · exact h
   · simp at h
 
-/-- What the index of the other names of the symbols records. -/
-def SharedOK (p : Program) (n : String) : Sym → Prop
-  | .global g => g ∈ p.sharedGlobals.toList ∧ g.name = n
-  | .function f => f ∈ p.sharedFunctions.toList ∧ f.name = n
+/-- `x` is what the index of the other names records of the name `n` of
+one of `gs` and `fs`. -/
+def SharedIn (gs : List GlobalVar) (fs : List FunctionDecl) (n : String) : Sym → Prop
+  | .global σ => ∃ g ∈ gs, g.toSym = σ ∧ g.name = n
+  | .function σ => ∃ f ∈ fs, f.toSym = σ ∧ f.name = n
   | .string _ => False
+
+/-- What the index of the other names of the symbols records. -/
+def SharedOK (p : Program) (n : String) : Sym → Prop :=
+  SharedIn p.sharedGlobals.toList p.sharedFunctions.toList n
+
+theorem SharedIn.append {gs gs' : List GlobalVar} {fs fs' : List FunctionDecl} {n : String} :
+    {x : Sym} → SharedIn gs fs n x → SharedIn (gs ++ gs') (fs ++ fs') n x
+  | .global _, ⟨g, hm, h⟩ => ⟨g, List.mem_append_left _ hm, h⟩
+  | .function _, ⟨f, hm, h⟩ => ⟨f, List.mem_append_left _ hm, h⟩
+
+theorem SharedIn.append_left {gs gs' : List GlobalVar} {fs fs' : List FunctionDecl} {n : String} :
+    {x : Sym} → SharedIn gs' fs' n x → SharedIn (gs ++ gs') (fs ++ fs') n x
+  | .global _, ⟨g, hm, h⟩ => ⟨g, List.mem_append_right _ hm, h⟩
+  | .function _, ⟨f, hm, h⟩ => ⟨f, List.mem_append_right _ hm, h⟩
+
+theorem insertShared_ok (m : KMap Sym) (gs : List GlobalVar) (fs : List FunctionDecl)
+    (n : String) (x : Sym) (h : (insertShared m gs fs)[n]? = some x) :
+    SharedIn gs fs n x ∨ m[n]? = some x := by
+  unfold insertShared at h
+  rcases foldInsert_get (fun f : FunctionDecl => f.name) (fun f => Sym.function f.toSym) _ _ n x h with ⟨f, hm, h1, rfl⟩ | h
+  · exact .inl ⟨f, hm, rfl, h1⟩
+  rcases foldInsert_get (fun g : GlobalVar => g.name) (fun g => Sym.global g.toSym) _ _ n x h with ⟨g, hm, h1, rfl⟩ | h
+  · exact .inl ⟨g, hm, rfl, h1⟩
+  · exact .inr h
 
 theorem buildShared_ok (p : Program) (n : String) (x : Sym) (h : (buildShared p)[n]? = some x) :
     SharedOK p n x := by
-  unfold buildShared at h
-  rcases foldInsert_get (·.name) Sym.function _ _ n x h with ⟨f, hm, h1, rfl⟩ | h
-  · exact ⟨hm, h1⟩
-  rcases foldInsert_get (·.name) Sym.global _ _ n x h with ⟨g, hm, h1, rfl⟩ | h
-  · exact ⟨hm, h1⟩
+  rcases insertShared_ok _ _ _ n x h with h | h
+  · exact h
   · simp at h
 
 theorem buildVars_ok (vs : List LocalVar) (n : String) (v : LocalVar)
@@ -406,12 +453,12 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
     split at h
     next g hg =>
       simp only [req_ok, Bool.and_eq_true, decide_eq_true_eq] at h
-      exact .varGlobal hc h.1.1 (hC.syms s _ hg).1 h.1.2.1 h.1.2.2
-        (compatB_sound _ _ _ _ h.2)
+      obtain ⟨g', hm, rfl, -⟩ := hC.syms s _ hg
+      exact .varGlobal hc h.1.1 hm h.1.2.1 h.1.2.2 (compatB_sound _ _ _ _ h.2)
     next f hf =>
       simp only [req_ok, Bool.and_eq_true, decide_eq_true_eq] at h
-      exact .varFunction hc h.1.1 (hC.syms s _ hf).1 h.1.2.1 h.1.2.2
-        (compatB_sound _ _ _ _ h.2)
+      obtain ⟨f', hm, rfl, -⟩ := hC.syms s _ hf
+      exact .varFunction hc h.1.1 hm h.1.2.1 h.1.2.2 (compatB_sound _ _ _ _ h.2)
     · simp at h
   | C, hC, .mk (.var (.global s (some n))) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
@@ -419,15 +466,15 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
     split at h
     next g o hg ho =>
       simp only [req_ok, Bool.and_eq_true, decide_eq_true_eq] at h
-      have hs := hC.shared n _ hg
-      have hO := hC.syms s _ ho
-      exact .varSharedGlobal hc h.1.1 hs.1 h.1.2.1 h.1.2.2.1 ⟨o, hO.1, hO.2⟩ h.1.2.2.2
+      obtain ⟨g', hm, rfl, -⟩ := hC.shared n _ hg
+      obtain ⟨o', ho', -, hos⟩ := hC.syms s _ ho
+      exact .varSharedGlobal hc h.1.1 hm h.1.2.1 h.1.2.2.1 ⟨o', ho', hos⟩ h.1.2.2.2
         (compatB_sound _ _ _ _ h.2)
     next f o hf ho =>
       simp only [req_ok, Bool.and_eq_true, decide_eq_true_eq] at h
-      have hs := hC.shared n _ hf
-      have hO := hC.syms s _ ho
-      exact .varSharedFunction hc h.1.1 hs.1 h.1.2.1 h.1.2.2.1 ⟨o, hO.1, hO.2⟩ h.1.2.2.2
+      obtain ⟨f', hm, rfl, -⟩ := hC.shared n _ hf
+      obtain ⟨o', ho', -, hos⟩ := hC.syms s _ ho
+      exact .varSharedFunction hc h.1.1 hm h.1.2.1 h.1.2.2.1 ⟨o', ho', hos⟩ h.1.2.2.2
         (compatB_sound _ _ _ _ h.2)
     · simp at h
   | C, hC, .mk (.intConst v) T cat loc, h => by
@@ -898,7 +945,8 @@ theorem checkStmts_sound : ∀ (C : Ctx), C.Valid → ∀ (loc : SrcPos) (ss : L
         next g hg =>
           simp only [req_ok, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at h1
           obtain ⟨⟨⟨⟨⟨hs, hl⟩, hvm⟩, hnv⟩, hbs⟩, hc⟩ := h1
-          exact .vmStatic (hC.syms x _ hg).1 hs hl hvm hnv hbs
+          obtain ⟨g', hm, rfl, -⟩ := hC.syms x _ hg
+          exact .vmStatic hm hs hl hvm hnv hbs
             (compatB_sound C.env.target C.env.prog _ _ hc) ih
         · simp at h1
       | _ => exact .cons (checkStmt_sound C hC loc _ h1) ih
@@ -1593,7 +1641,7 @@ theorem checkGlobal_sound {C : Ctx} (hC : C.Valid) (hE : C.env = Env.global C.en
 theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
     (h : checkFunction C f = .ok ()) : FunctionWT C.env.target C.env.prog f := by
   simp only [checkFunction, bind_ok, req_ok, Bool.or_eq_true, Bool.not_eq_true',
-    decide_eq_true_eq, askTy2_eq, tyOKE_eq, forInitsK_eq, bufferFormsK_eq, bodyBindersK_eq] at h
+    decide_eq_true_eq, askTy2_eq, tyOKE_eq, forInitsK_eq, bufferFormsK_eq, bodyBindersK_eq, checkStmtK_eq] at h
   obtain ⟨h1, h2, h3⟩ := h
   refine ⟨h1, fun hs => ?_, fun b hb => ?_⟩
   · rcases h2 with h2 | h2

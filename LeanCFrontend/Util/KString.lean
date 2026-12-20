@@ -13,7 +13,8 @@ gives, natively; the `Nat` operations on the bytes are GMP's. The
 (about a millisecond to compare two names of 25 bytes, and `Std.TreeSet`
 of 2000 names exhausts 32 GB). So the checker's string comparisons in the
 kernel go through the bytes by index, as one number per string (`strKey`,
-which the kernel computes once per string literal; `strEqK`, `strHashK`),
+which the kernel computes once per string literal; `strEqK`; and a hash
+of a few of its bytes, `strHashK`),
 and the compiled code uses the native ones through `@[csimp]` (issue
 #269).
 -/
@@ -38,8 +39,12 @@ first lowest, above a leading 1 (so that it determines them,
 `keyFrom_eq`). -/
 def keyFrom (a : ByteArray) (n i : Nat) : Nat :=
   -- (`Nat.rec` itself: the kernel reduces it in a fifth of the time of
-  -- the structural recursion the equation compiler gives.)
-  Nat.rec (motive := fun _ => Nat → Nat) (fun _ => 1) (fun _ ih i => ih (i + 1) * 256 + a.getAsNat! i) n i
+  -- the structural recursion the equation compiler gives; and `Nat.add`
+  -- and `Nat.mul` themselves, which the kernel computes, rather than `+`
+  -- and `*`, which it first unfolds through their instances: half the
+  -- work per byte, issue #424.)
+  Nat.rec (motive := fun _ => Nat → Nat) (fun _ => 1)
+    (fun _ ih i => Nat.add (Nat.mul (ih (Nat.add i 1)) 256) (a.getAsNat! i)) n i
 
 /-- A list of numbers in base 256, the first lowest, above a leading 1. -/
 def keyL : List Nat → Nat
@@ -121,30 +126,22 @@ def strEqKFast (s t : String) : Bool := s == t
 /-- The prime below 2^32 that `strHashK` reduces by. -/
 def hashPrime : Nat := 4294967291
 
-/-- `keyFrom a n i % hashPrime` (`hashFrom_eq`), reduced at each byte, so
-that the number stays below 2^40 however long the string. -/
-def hashFrom (a : ByteArray) (n i : Nat) : Nat :=
-  Nat.rec (motive := fun _ => Nat → Nat) (fun _ => 1)
-    (fun _ ih i => (ih (i + 1) * 256 + a.getAsNat! i) % hashPrime) n i
-
-theorem hashFrom_eq (a : ByteArray) : ∀ n i, hashFrom a n i = keyFrom a n i % hashPrime
-  | 0, _ => rfl
-  | n + 1, i => by
-    show (hashFrom a n (i + 1) * 256 + a.getAsNat! i) % hashPrime =
-      (keyFrom a n (i + 1) * 256 + a.getAsNat! i) % hashPrime
-    rw [hashFrom_eq a n (i + 1), Nat.add_mod, Nat.mul_mod, Nat.mod_mod, ← Nat.mul_mod, ← Nat.add_mod]
-
-/-- A hash of `s` for the kernel's maps (`KMap`): `strKey s` modulo a
-prime near 2^32 (`strHashK_eq`), which mixes every byte. For a name of up
-to 32 bytes, from `strKey s` itself, which the kernel builds once for the
-comparisons and keeps; for a longer one, by `hashFrom`, without building
-the number of all its bytes, whose cost grows with the square of the
-length. -/
+/-- A hash of `s` for the kernel's maps (`KMap`): its length in bytes and
+seven of its bytes (the last four, and those a third, a half and two thirds
+of the way along), modulo a prime near 2^32. The kernel computes it in a
+fixed number of steps whatever the length, each a `Nat` operation it
+computes natively (`ByteArray.size` and `ByteArray.getAsNat!` of the byte
+array literal of a string literal, `Nat.add`, `Nat.mul`, `Nat.mod`), where
+a hash of every byte costs a step per byte (issue #424: a symbol table of
+1800 names cost the kernel 0.6 s, mostly in hashing). Two names with the
+same hash share a bucket, which `strEqK` tells apart: the maps are right
+whatever the hash. -/
 def strHashK (s : String) : Nat :=
   let a := s.toByteArray
-  if a.size ≤ 32 then keyFrom a a.size 0 % hashPrime else hashFrom a a.size 0
-
-theorem strHashK_eq (s : String) : strHashK s = strKey s % hashPrime := by
-  simp only [strHashK, strKey]; split <;> simp [hashFrom_eq]
+  let n := a.size
+  let m (h x : Nat) : Nat := Nat.add (Nat.mul h 257) x
+  Nat.mod (m (m (m (m (m (m (m n (a.getAsNat! (Nat.sub n 1))) (a.getAsNat! (Nat.sub n 2)))
+    (a.getAsNat! (Nat.sub n 3))) (a.getAsNat! (Nat.sub n 4))) (a.getAsNat! (Nat.div n 3)))
+    (a.getAsNat! (Nat.div n 2))) (a.getAsNat! (Nat.div (Nat.mul n 2) 3))) hashPrime
 
 end LeanCFrontend
