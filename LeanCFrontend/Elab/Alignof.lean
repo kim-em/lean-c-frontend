@@ -199,8 +199,9 @@ which makes the alignment of what the pointer points to 1, as for `(f (),
 p)` (black-box tests, #458; `ptrAlignAt`): `some true` for a comma
 expression whose left operand has side effects (`p + (i++, 0)`, `p + (f (),
 i)`; or whose right operand is one, `(0, (i++, 0))`), an assignment of an
-integer constant expression (`p + (i = 0)`, `p + (i = 3.0)`; not `p + (i =
-j)`), and a conditional whose condition has side effects and whose arms are
+integer constant expression (`p + (i = 0)`; not `p + (i = j)`; `none` for
+another value of a type other than an integer type, `p + (i = 3.0)`,
+which GCC moves out), and a conditional whose condition has side effects and whose arms are
 the same integer constant (`p + (i++ ? 0 : 0)`), each converted or not;
 `some false` for an offset without side effects, the value of an object
 (`vi`, a volatile one), an increment, a compound assignment, a call, a
