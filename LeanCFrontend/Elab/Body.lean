@@ -1978,12 +1978,12 @@ partial def vaListPtr (ap : Syntax.Expr) (modifies : Bool) : ElabM AExpr := do
       fail raw.loc "expr.va-list-rvalue" "this va_list operand must be an lvalue, not a value"
     if (← getFn).isNone then
       fail raw.loc "unsupported.va-list-rvalue" "a va_list value outside a function is not supported"
-    let name ← freshName "__va_list"
+    -- The temporary, which lowering makes (`TypedSource.ExprNode.vaListCopy`).
+    let name ← freshTemp .vaList
     let ty := raw.ty.unqual
     let align := ((← layoutOf? ty.ty).map (·.align)).getD 1
-    modifyFn fun c => { c with usedNames := c.usedNames.insert name }
     let d ← addLocal { name, type := ty, align, loc := raw.loc }
-    return ptrTo (mkE (.compoundLit name (.expr raw 0) (some d)) ty .lvalue raw.loc)
+    return ptrTo (mkE (.vaListCopy raw d) ty .lvalue raw.loc)
 
 /-- A call of the embedder builtin `d` (`Env.builtins`): each argument is
 converted to its parameter's type (`typed`, as by assignment), must be a
@@ -3368,13 +3368,19 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
         let (v, vt) ← match (bitFieldValue? s v).bind (bitFieldOwnType s) with
           | some ot => pure (if v.ty.ty == ot then v else conv .assign v (.ofType ot), QualType.ofType ot)
           | none => pure (v, v.ty.unqual)
-        let tmpName ← freshName "__stmt_expr_value"
-        modifyFn fun c => { c with usedNames := c.usedNames.insert tmpName }
+        -- Held in a temporary, which lowering makes and initialises at
+        -- the end of the body (`TypedSource.ExprNode.stmtExprValue`).
+        let tmpName ← freshTemp .stmtExprValue
         let al := (typeAlign? (← get) vt.ty).getD 1
         let d ← addLocal { name := tmpName, type := vt, align := al, loc := pos }
-        let tmp := mkE (.var (.local tmpName)) vt .lvalue pos
-        stmts := (stmts.push (.declare d)).push (.init tmpName #[.store #[] v])
-        value := some (readLvalue tmp)
+        -- The items after the value, and the declarations of the objects
+        -- typing dropped (`closeScope`), are after its initialisation
+        -- (`after`).
+        let val := mkE (.stmtExprValue v d #[]) (vt.unqual.withWritten vt.written) .rvalue pos
+        let ty := val.ty.unqual
+        let (id, _, out) ← closeScope (vmBounds ty.ty) (stmts ++ trailStmts) (some val)
+        let val := mkE (.stmtExprValue v d (out.extract stmts.size out.size)) val.ty .rvalue pos
+        return mkE (.stmtExpr id (out.extract 0 stmts.size) (some val)) ty .rvalue pos
     -- A statement expression that is an lvalue is the lvalue itself after
     -- lowering: the objects typing made for its value (the bounds of a
     -- variably modified type name in it, also in an operand that is not
@@ -3754,7 +3760,7 @@ partial def shareRangeValue (v : ITree) : StateT (Std.HashMap Nat TypedSource.Lo
     if let .conv .lvalue x _ _ := e.node then
       if let .var (.local n) := x.node then
         if ((← getFn).map (·.rangeTemps.contains n)).getD false then return v
-    let name ← freshName "__range"
+    let name ← freshTemp .range
     let ty := e.ty.unqual
     let align := ((← layoutOf? ty.ty).map (·.align)).getD 1
     let d ← addLocal { name, type := ty, align, loc := e.loc }

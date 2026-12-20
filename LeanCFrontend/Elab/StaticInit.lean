@@ -117,6 +117,10 @@ partial def hasSideEffects (e : AExpr) : Bool :=
   | .atomicLoad .. | .atomicStore .. | .atomicExchange .. | .atomicRMW .. | .atomicCompareExchange ..
   | .atomicFence _ | .atomicSignalFence _ => true
   | .compoundLit _ init _ => initSideEffects init
+  -- (As the literal lowering makes of it.)
+  | .vaListCopy x _ => hasSideEffects x
+  -- (In a statement expression, which has them.)
+  | .stmtExprValue x _ _ => hasSideEffects x
 
 /-- Whether initialising from `i` may have a side effect: a value that
 has one, or the assignment of a range temporary (not one of an item later
@@ -1937,6 +1941,8 @@ after lowering). -/
 partial def literalBase? (x : AExpr) : Option String :=
   match x.node with
   | .compoundLit n _ _ => some n
+  -- (The literal lowering makes of it.)
+  | .vaListCopy _ d => some d.name
   | .member y _ _ | .bitField y _ _ | .paren y _ => literalBase? y
   | .deref p true =>
     match p.node with

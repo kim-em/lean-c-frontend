@@ -67,6 +67,7 @@
 # restore of #392 and #412 (undone by #423's squash, b0aeb555): entries recorded with the restore-392-412 branch binary on 6f7c0236, as #392 and #412 recorded them
 # restore of #392 and #412 (undone by #423's squash, b0aeb555): entries recorded with the restore-392-412 branch binary on 6f7c0236, as #392 and #412 recorded them
 # restore of #392 and #412: the regression tests of the Codex review's findings, recorded with the restore-392-412 branch binary
+# #404: tests/json/temps.c added, recorded with the origin/main 3399233e binary (before #404)
 tests/asm/aarch64-linux/basics.c 27fef099ed62eee220b5c3fa90e96a6780a04545cd34fb2c03bc5400516339e9 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -1860,6 +1861,7 @@ tests/json/permissive/int_ptr_add.c 4231111fa238450f6c61c177a4cf56395c01131dddc0
 tests/json/regvars.c eb3eceb029fdbdea5895a3ddb872ceff2a76eaf2cdd308cafcb9e6e98ec79b85
 tests/json/sample.c 2d6322ac0069c5d975137200163c00fffc6ba91e496eeeb34a158007376eeb9c
 tests/json/sizeof_erased_vm.c b03dc7bf519333415f8ba230eba7758d4c2d02673423e9175da0824d63af4bc0
+tests/json/temps.c 7592dcf35d58e9b8d22b3937fca047b3a6e27dd44691076bd38a2abba6faba5c
 tests/json/vla.c eb9048ecd7bcca9d0777784e132d9891fa050f00f5f2a7b0a6411b4ee774911a
 tests/layout/aggregates.c 98f43bf42dd1e4dbe767926e1aafd155ff45da7aa1ffde1855a18989cd4df994 host
 tests/layout/aligned_scalar_typedef.c c5823fab76b64ca541ed253e99d0d40af155523c8215b63d966a5d530fe43ce2

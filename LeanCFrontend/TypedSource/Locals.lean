@@ -152,6 +152,9 @@ def ExprNode.collect (cur : Nat) (ty : Ast.CType) (c : Collected) : ExprNode →
   | .call f args _ _ => args.attach.foldl (fun c ⟨x, _⟩ => Expr.collect cur c x) (Expr.collect cur c f)
   | .builtin _ args _ _ => args.attach.foldl (fun c ⟨x, _⟩ => Expr.collect cur c x) c
   | .compoundLit _ init d => Init.collect cur (c.addO cur d) init
+  | .stmtExprValue e d after =>
+    after.attach.foldl (fun c ⟨s, _⟩ => Stmt.collect cur c s) (Expr.collect cur (c.add cur d) e)
+  | .vaListCopy e d => Expr.collect cur (c.add cur d) e
   | .vmTypeName pre x => Expr.collect cur (pre.attach.foldl (fun c ⟨s, _⟩ => Stmt.collect cur c s) c) x
   | .stmtExpr s body v =>
     let depth := c.depth

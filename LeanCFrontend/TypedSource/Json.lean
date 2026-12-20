@@ -71,6 +71,7 @@ def nodeKind : ExprNode → String
   | .vmTypeName .. => "vmTypeName"
   | .call .. => "call" | .builtin .. => "builtin"
   | .vaArg .. => "vaArg" | .compoundLit .. => "compoundLit" | .stmtExpr .. => "stmtExpr"
+  | .stmtExprValue .. => "stmtExprValue" | .vaListCopy .. => "vaListCopy"
   | .atomicLoad .. => "atomicLoad" | .atomicStore .. => "atomicStore"
   | .atomicExchange .. => "atomicExchange" | .atomicRMW .. => "atomicRMW"
   | .atomicCompareExchange .. => "atomicCompareExchange" | .atomicFence .. => "atomicFence"
@@ -204,6 +205,8 @@ partial def wNode (n : ExprNode) : EncM Unit := do
     -- Optional, omitted when absent.
     if let some d := d then key "decl"; wDecl d
   | .stmtExpr sc body v => do key "scope"; wNat sc; key "body"; wArr body wStmt; key "value"; wOpt wExpr v
+  | .stmtExprValue x d after => do e "e" x; key "temp"; wDecl d; key "after"; wArr after wStmt
+  | .vaListCopy x d => do e "e" x; key "temp"; wDecl d
   | .atomicLoad x o bf => do e "obj" x; key "order"; wEnum o; buffer bf
   | .atomicStore x v o bf | .atomicExchange x v o bf => do
     e "obj" x; e "val" v; key "order"; wEnum o; buffer bf
@@ -495,7 +498,7 @@ def decPtrConst (j : Json) : DecM PtrConst := do
   | k => within ".kind" (fail s!"unknown pointer constant kind \"{k}\"")
 
 mutual
-partial def decExpr (j : Json) : DecM Expr := do
+partial def decExpr (j : Json) (valueOk : Bool := false) : DecM Expr := do
   let k ← kindOf j "an expression"
   let ks (extra : Array String) := #["kind", "type", "cat", "loc", "span"] ++ extra
   let fs ← match k with
@@ -546,6 +549,8 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "vaArg" => fields j "an expression" (ks #["ap"])
     | "compoundLit" => fieldsOpt j "an expression" (ks #["name", "init"]) #["decl"]
     | "stmtExpr" => fields j "an expression" (ks #["body", "value"])
+    | "stmtExprValue" => fields j "an expression" (ks #["e", "temp", "after"])
+    | "vaListCopy" => fields j "an expression" (ks #["e", "temp"])
     | "atomicLoad" => fieldsOpt j "an expression" (ks #["obj", "order"]) #["buffer"]
     | "atomicStore" | "atomicExchange" => fieldsOpt j "an expression" (ks #["obj", "val", "order"]) #["buffer"]
     | "atomicRMW" => fields j "an expression" (ks #["op", "obj", "val", "fetchOld", "order"])
@@ -557,12 +562,13 @@ partial def decExpr (j : Json) : DecM Expr := do
   let cat ← fld fs "cat" (decEnum "value category")
   let loc ← fld fs "loc" decPos
   let span ← fld fs "span" decSpan
-  let node ← decNode k fs ty
+  let node ← decNode k fs ty valueOk
   return .mk node ty cat loc span
 
 /-- The node of an expression of kind `k` and type `ty`, from its members
 `fs`. -/
-partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) : DecM ExprNode := do
+partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) (valueOk : Bool := false) :
+    DecM ExprNode := do
   let e (key : String) : DecM Expr := fld fs key decExpr
   let nat (key : String) : DecM Nat := fld fs key decNat
   let bool (key : String) : DecM Bool := fld fs key decBool
@@ -754,10 +760,16 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
       (← fldD fs "buffer" false decBool) (← fldD fs "writeBack" false decBool)
   | "atomicFence" => return .atomicFence (← ord "order")
   | "atomicSignalFence" => return .atomicSignalFence (← ord "order")
+  | "stmtExprValue" =>
+    -- (Only as a statement expression's value, the one place lowering
+    -- expands it.)
+    if !valueOk then within ".kind" (fail "a stmtExprValue that is not a statement expression's value")
+    return .stmtExprValue (← e "e") (← fld fs "temp" decDecl) (← fld fs "after" (decArrayOf decStmt))
+  | "vaListCopy" => return .vaListCopy (← e "e") (← fld fs "temp" decDecl)
   | _ =>
     let sc ← fld fs "scope" decNat
     let body ← fld fs "body" (decArrayOf decStmt)
-    return .stmtExpr sc body (← fld fs "value" (decOpt decExpr))
+    return .stmtExpr sc body (← fld fs "value" (decOpt (decExpr (valueOk := true))))
 
 /-- An atomic operation as typing resolved it (`wAtomic`). -/
 partial def decAtomic (j : Json) : DecM AtomicLowering := do

@@ -130,6 +130,8 @@ partial def node (m : IdMap) : ExprNode → ExprNode
   | .vaArg e => .vaArg (m.expr e)
   | .compoundLit n i d => .compoundLit n (m.init i) (d.map m.localDecl)
   | .stmtExpr sc body v => .stmtExpr sc (body.map m.stmt) (v.map m.expr)
+  | .stmtExprValue e d after => .stmtExprValue (m.expr e) (m.localDecl d) (after.map m.stmt)
+  | .vaListCopy e d => .vaListCopy (m.expr e) (m.localDecl d)
   | .atomicLoad o ord buf => .atomicLoad (m.expr o) ord buf
   | .atomicStore o v ord buf => .atomicStore (m.expr o) (m.expr v) ord buf
   | .atomicExchange o v ord buf => .atomicExchange (m.expr o) (m.expr v) ord buf

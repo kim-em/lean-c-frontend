@@ -797,6 +797,56 @@ def builtinFloatFormat : TestCase :=
           some "a binary32 constant of type double is encoded"
         else none }
 
+/-- The decoder takes a `stmtExprValue` only as a statement expression's
+value, the one place lowering expands it (its temporary's initialisation
+and `after`), as the schema does. -/
+def stmtExprValuePlace : TestCase :=
+  { name := "the typed JSON decodes a stmtExprValue only as a statement expression's value",
+    run := pure <| match typeSource env "int f(int n) { return n; }\n" with
+      | .error _ => some "does not type"
+      | .ok t =>
+        let p := t.program
+        let int : Ast.QualType := .ofType (.int .int)
+        let v : TypedSource.Expr :=
+          .mk (.stmtExprValue (.mk (.intConst 1) int .rvalue default {}) default #[]) int .rvalue default {}
+        let withValue (x : TypedSource.Expr) : TypedSource.Program :=
+          { p with functions := p.functions.map fun fd => { fd with body := fd.body.map fun fb =>
+              { fb with body := .block 1 #[.ret (some (.mk (.stmtExpr 2 #[] (some x)) int .rvalue default {}))] } } }
+        let decodes (q : TypedSource.Program) : Bool :=
+          (TypedSource.JsonCodec.decodeString (TypedSource.JsonCodec.encodeString q)).toOption.isSome
+        if !decodes (withValue v) then some "the value is refused"
+        else if decodes (withValue (.mk (.paren v 1) int .rvalue default {})) then
+          some "a stmtExprValue in parentheses is decoded"
+        else none }
+
+/-- A temporary's id (`TempId.key`) is `%`, its kind's letter and a place of
+the counter (`N` or `sN`); no other name is one. -/
+def tempIds : TestCase :=
+  { name := "a temporary's id is its kind's letter and a place of the counter",
+    run := pure <|
+      if TypedSource.TempId.name? "%b3" != some "__vla_bound.3" then some "%b3"
+      else if TypedSource.TempId.name? "%es12" != some "__stmt_expr_value.s12" then some "%es12"
+      else if ["%buffer", "%b", "%bs", "%b3x", "b3", "%x3"].any (TypedSource.TempId.kind? · |>.isSome) then
+        some "a name that is not an id is one"
+      else none }
+
+/-- Lowering names the hidden bounds in the types of a static
+initialiser too: the folded initialiser of a `static` object keeps the
+type of a pointer to a variable length array (which the checker refuses,
+but lowering gives the AST of the names, as typing did when it named
+them). -/
+def staticTemps : TestCase :=
+  { name := "lowering names the hidden bounds in a static initialiser's types",
+    run := pure <| match typeSource env "int f(int n) { int (*p)[n]; static _Bool q = 1 ? 0 : p; return q; }\n" with
+      | .error _ => some "does not type"
+      | .ok t => match TypedSource.lower t.program with
+        | .error _ => some "does not lower"
+        | .ok p =>
+          let s := Ast.JsonCodec.encodeString p
+          if (s.splitOn "%b").length > 1 then some "an id is left"
+          else if (s.splitOn "__vla_bound.").length < 2 then some "no hidden bound"
+          else none }
+
 def atomicCompoundSrc : String :=
   "_Atomic int a; _Atomic long double d; int f(int n) { a += n; d *= 2; return a++; }\n"
 
@@ -955,7 +1005,8 @@ def declarations : TestCase :=
         | .ok t => pure t
       let some fb := t.program.functions.findSome? (·.body) | return some "no body"
       let ds := (TypedSource.collectBody fb.body).lists.2
-      let names := ds.map (·.name)
+      -- (A temporary's declaration has its id, which lowering names.)
+      let names := ds.map fun d => (TypedSource.TempId.name? d.name).getD d.name
       let orphan (s : TypedSource.Stmt) : Option String := match s with
         | .declare d => if d.var.source.isEmpty then some d.name else none
         | _ => none
@@ -1640,7 +1691,7 @@ example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts
 def suites : List (String × List TestCase) :=
   [("typed source tree", [parens, spans, sizeofOperands, constructs, typedefNames, roundTrip, ownFormat,
       lowers, noLoweringDiagnostics, staticOnePass, overriddenNotLowered, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
-      traversals, atomicSourceOperands, rmwOrderTmp, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicAccesses, atomicBuiltins,
+      traversals, atomicSourceOperands, rmwOrderTmp, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, stmtExprValuePlace, tempIds, staticTemps, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicAccesses, atomicBuiltins,
       sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce, declarations, sharedDeclarations, droppedScopes,
       localsChecked, staticRangeBounds, treeGlobalInitNull, staticPointerRequired, initObjectTempsRefused,
       writtenInits, writtenStatic, writtenFlex, writtenBraces, flexReplay, resolveOrder, erasedVMMarker])]

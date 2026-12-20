@@ -140,6 +140,8 @@ partial def markN : ExprNode → ExprNode
   | .stmtExpr sc body v =>
     if body[0]?.any isOffSentinel then .stmtExpr sc (body.extract 1 body.size) v
     else .stmtExpr sc (body.map markS) (v.map markE)
+  | .stmtExprValue e d after => .stmtExprValue (markE e) d (after.map markS)
+  | .vaListCopy e d => .vaListCopy (markE e) d
   | .atomicLoad o mo bf => .atomicLoad (markE o) mo bf
   | .atomicStore o v mo bf => .atomicStore (markE o) (markE v) mo bf
   | .atomicExchange o v mo bf => .atomicExchange (markE o) (markE v) mo bf
@@ -269,6 +271,13 @@ where
     | .compoundLit n init d => return .compoundLit n (← initM g ob init) d
     | .stmtExpr sc body v =>
       return .stmtExpr sc (← g body) (← v.mapM (exprM g ob))
+    -- (Of the body: lowering ends it with the temporary's initialisation.)
+    | .stmtExprValue e d after => do
+      let e ← match ← g #[.init d.name #[.store #[] e]] with
+        | #[.init _ #[.store _ e']] => pure e'
+        | _ => pure e
+      return .stmtExprValue e d (← g after)
+    | .vaListCopy e d => return .vaListCopy (← exprM g ob e) d
     | .atomicLoad o mo bf => return .atomicLoad (← exprM g ob o) mo bf
     | .atomicStore o v mo bf => return .atomicStore (← exprM g ob o) (← exprM g ob v) mo bf
     | .atomicExchange o v mo bf => return .atomicExchange (← exprM g ob o) (← exprM g ob v) mo bf

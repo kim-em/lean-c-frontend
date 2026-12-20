@@ -240,8 +240,7 @@ the value a generic `libatomic` function reads or writes
 function must exist. -/
 def reserveTemp (t : QualType) (pos : SrcPos) : ElabM TypedSource.LocalDecl := do
   let some lay ← qualLayoutOf? t | fail pos "expr.incomplete" "atomic access to an object of incomplete type"
-  let name ← freshName "__atomic_tmp"
-  modifyFn fun c => { c with usedNames := c.usedNames.insert name }
+  let name ← freshTemp .atomicTmp
   addLocal { name, type := t, align := lay.align, loc := pos }
 
 /-- The declaration of a fresh automatic object initialised with the rvalue `v`,
@@ -252,8 +251,7 @@ operation are (C11 6.5.2.2p10, 6.5.16p3). -/
 def reserveVal (v : AExpr) (pos : SrcPos) : ElabM TypedSource.LocalDecl := do
   let t := v.ty
   let some lay ← qualLayoutOf? t | fail pos "expr.incomplete" "atomic access to an object of incomplete type"
-  let name ← freshName "__atomic_val"
-  modifyFn fun c => { c with usedNames := c.usedNames.insert name }
+  let name ← freshTemp .atomicVal
   addLocal { name, type := t, align := lay.align, loc := pos }
 
 /-- `(void *)&x`, for an lvalue `x`. -/
