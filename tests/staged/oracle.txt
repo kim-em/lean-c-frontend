@@ -86,6 +86,7 @@
 # #447 (branch sizeof-447, binary of a18ed29c on d2e9be70): alignof_object.c's __alignof__ (*(char *)(long (*)[n])&vla32), whose value (8) is not its type's and whose operand drops a size expression, is a marked alignofType of char aligned to 8 instead of an unmarked intConst; sizeof_erased_vm.c gains six functions for #447's cases (declared-object and aligned alignment, a VM cast, a trailing declaration, and two statement expressions that fold to an lvalue past a marked sizeof/_Alignof, which the value now keeps); the new files are #447's tests
 # 3 entries re-recorded with the keepconv-451 branch binary on 0c6ed637 (#451): a folded pointer-integer round trip in a static initialiser records the source's conversions (each file's output differs from the recorded one only by added "replaced" members of pointerToPointer conversions)
 # new entries (#451 tests) recorded with the keepconv-451 branch binary on 0c6ed637
+# branch stmtexpr-attr-457: new corpus files for #457, #458, #459
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 96946b6b28455a98359f13be99e9b8135d2c06081bb59b609a96d0ce9373cc1c
@@ -153,6 +154,7 @@ tests/elab/fail/alignof-expr-cast.c 23d9fe0fa3c826c3e49b324fb3c91c16b24485968bf8
 tests/elab/fail/alignof-expr-cond-ptr.c ed86e533601717260c6e8aa50869178a16d36437fbed56991dce2dcfe9f47bc2
 tests/elab/fail/alignof-expr-cond.c 04612110a21e430b47e8fc45b394a6f76e1ac662d5eedb31400db12c96a0265b
 tests/elab/fail/alignof-expr-member-cast.c 30600fc56e52718ac1c89250af5682c556fb6f47694e571b412a94ac0fb715be
+tests/elab/fail/alignof-expr-offset-effect.c c178c2376267159d1bee604b6d523247cfd618d66bf2141f5208b41ba0e3471a
 tests/elab/fail/alignof-expr-offset.c 23b33790b50244af6838700f12faacc3bd81e29d4c92922b799323a2084be419
 tests/elab/fail/alignof-incomplete.c 4d4790a065af744bb579dcb27670cee4f62aa8dd62824cf46b4156c8cdf976a6
 tests/elab/fail/alignof-void-iso.c 885fdbf63276a1c28761f85fed12ddf63d761c27efb78ae1f9195624730edaa0
@@ -819,6 +821,8 @@ tests/elab/fail/stmt-duplicate-case-wide-range.c 536f3216673d3e119845c715ddba7c9
 tests/elab/fail/stmt-duplicate-case.c c288b23efbf6bea7224e22877aeffc474c11fc6f4f33a6fab2de07c4e299119a
 tests/elab/fail/stmt-duplicate-default.c 31fe46f6da0498a28b9148bc9cfecca214b8571c84a11ae8acee5345c39c0133
 tests/elab/fail/stmt-duplicate-label.c 473b70c09036287c691c16079b5698f0ba55c1d3a5088253e75f050757f6e1f8
+tests/elab/fail/stmt-expr-attr-stmt-lead.c dd34171ba52c98c80b8a2c02772366516ba3cd7c886b1fce25b37597d4b899ee
+tests/elab/fail/stmt-expr-attr-stmt-lvalue.c 4c8b81e6cb11acd8e68e840c2bb6fe6966c058bf29fd216e8b389a7e3a33d058
 tests/elab/fail/stmt-expr-case-into.c 121c17c93337852a117d7448753b9197ba016cc68857dcc38968cc95e7e479fe
 tests/elab/fail/stmt-expr-case-range-empty-into.c 4e1db9c4e44b43cfb0a0bc1882a96e5582745cb65f42c010c81e24f3088d2408
 tests/elab/fail/stmt-expr-file-scope.c 7765b0f7c9bbc932a80a590e2f3ce18818a806e0aaa0ff72843d99f2573ed962
@@ -1434,9 +1438,11 @@ tests/interp/progs/aligned_lower.c 28a2c3ce2bbe39ae96f77e55c6bcf833a1cbda0564880
 tests/interp/progs/aligned_lower_access.c 2dc8674823b43adac6cc71530f2f1a479087fd8ad4d264ecb70aefc1e1a46ece host
 tests/interp/progs/aligned_lower_arrays.c 932abdf132efaced8dd2d39b0261a6404570a64509520789fd792a82d5deb023 host
 tests/interp/progs/aligned_typedef_query.c 69adaa1265b51286b6c9ae7427cc0086656ccedcd0acd65a12e6c19ca099fc85 host
+tests/interp/progs/alignof_array_decay.c 1a47d5ae2a40e2139ad93ea4087b690a4ae4532fdbaecdc46ee7908a55033653 host
 tests/interp/progs/alignof_comma.c 509fd50bec18bbb6b6aafe2485a2f910a830ecf3588a245aadb81709e0125933 host
 tests/interp/progs/alignof_function.c 40a4a55f45fc154b731af31a44ed4d078895703e62c13ead12abd518ee696760 host
 tests/interp/progs/alignof_object.c 530ce000a60e7bbaf00c7e237da13302b69478c68c7fac96890216ace5787a8c host
+tests/interp/progs/alignof_offset_effects.c d79b5abe7b3d367d623f431c69692950fb2873d1c173b679bf6c5fb91d9fe243 host
 tests/interp/progs/alloca.c 3126377010e678c55965398aa71c935493ae261b46e3ab35acb5dc27fc0381cd host
 tests/interp/progs/alloca_declared.c dccecc6780f25cad5ee22f093a2039acb4d29fa0af710a275aeba8e08662ecd9 host
 tests/interp/progs/alloca_noproto.c 6144f720823b738a9b522cc56636372217d292c866644d382f3c6d3c6d708fb5 host
@@ -1622,6 +1628,8 @@ tests/interp/progs/static_pointer_truth.c 2d4de16757b5106cf0cf27d1dcfc460950c9dc
 tests/interp/progs/static_round_trip_record.c 9025ecc5d58cb9da78c9ff56d592b1433f95b0cd6fce04e33707562836bda25c host
 tests/interp/progs/stdout_reassigned_exit.c 7fa4f01ea66ae2112b03f0b717cc76ef64aeea58911803547cbc0b2999ac5258 host
 tests/interp/progs/stmt_expr.c cbaa7b3f6ece702bfb4a98118c83d04c888ccbbb1f3812f15e0e224bf9695583 host
+tests/interp/progs/stmt_expr_attr_stmt.c bbd72c8e813e199c7a621713b4bbb1e718478cd3069cca0f4bba05187b0d5b55 host
+tests/interp/progs/stmt_expr_attr_stmt_c23.c 07c58b2ee88714414be2a709cd739c5539783e75fe1a3e59928f8bc805187fe6 host
 tests/interp/progs/stmt_expr_labelled_value.c d196da4fa2603a3d15dc854b181b062983d0c1c06098274c452ed9b4e8814b0f
 tests/interp/progs/stmt_expr_labelled_void_vla.c fb23ecbed8bfa7580f36ead3a57accacd4f7b66423d87d9f708e6d79958504f7
 tests/interp/progs/stmt_expr_lvalue.c 8df73ebcec66d6d360510a968bd91a9af906f607b411d5095c00013d4be50b65 host
