@@ -45,14 +45,14 @@ testing and for the backend.
     when milestone 4 starts, put a temporary implementation behind a
     single module with the same interface, then switch over.
   - **Toolchain: the one pinned in `lean-toolchain`, currently
-    `leanprover/lean4:v4.38.0-rc1`.** All four repositories
+    `leanprover/lean4:v4.38.0-rc2`.** All four repositories
     (`lean-c-frontend`, `lean-verified-asm`, `lean-hardware-float`,
     `lean-verified-c-compiler`) and Kraken use this same toolchain, so
     everything builds in one process. The bumps are made by the agent in
     `kim-em/toolchain-bumps`.
     - Take Kraken from the toolchain-bump branch of `kim-em/kraken` for
-      the current toolchain (`bump/<version>`; for v4.38.0-rc1, which has
-      no such branch, the `integration` branch at `35c1bf141`). Switch
+      the current toolchain (`bump/<version>`; for v4.38.0-rc2, which has
+      no such branch, the `prep/v4.38.0-rc2` branch at `385120a3`). Switch
       back to upstream `main` only once it is on the current toolchain
       and has every change the consumers need (for example the
       `.MRS` and `.TPIDR_EL0` support that `lean-verified-asm` uses).
