@@ -50,6 +50,7 @@
 # #382: new tests (__builtin_constant_p of addresses), branch constp-382 binary at b4c6eff0
 # #379/#376: new tests, branch gnu-attrs-379 binary at 27a73d1d
 # Recorded new entries for the #384 qualified-function-type tests with lean-cfront built at 5b67325d; each output checked against main's (09605eb1)
+# the alignof tests of #356, recorded with alignof-356 at c4bde6ac
 tests/asm/aarch64-linux/basics.c e507ce2cf65cd2a5d8545bd6670432d61a1955fdadc4abef1c03489519cd694a host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -108,6 +109,14 @@ tests/elab/fail/alignas-small.c 8a67ce0a360f023b69b23a1f73c45e17932a6cf3f59d224e
 tests/elab/fail/alignas-zero-register.c c0ac303738c7f2726ffe67c8958bdcb064ac2e082f8ad45a91d01a088a62fcb2
 tests/elab/fail/aligned-lower-vla.c e278bab59a167a7e274a004967f578520c90775747e4fc7a51615f42d80891f2
 tests/elab/fail/alignof-bitfield.c e487d2ce015456376d1b2e6eec42d40e0be91d3086ef97a06acb8095c1ffc3a2
+tests/elab/fail/alignof-expr-arith.c 2ebb0b60ca3e9d6e0ef0da8173083acdcc865fc1ea519b0aea7b2f8c2a7f20a2
+tests/elab/fail/alignof-expr-call.c f0c1a6b5d9a0b3e64bd10cbe8b4f5700dbc278482702e0f1b01955893ada991d
+tests/elab/fail/alignof-expr-cancel.c 8f7db509dd406b88b5eb4ac2e8abf33882990dda61c2c2d45b7c9bc3a5c7edd6
+tests/elab/fail/alignof-expr-cast.c 23d9fe0fa3c826c3e49b324fb3c91c16b24485968bf8cd9709671efc4a283752
+tests/elab/fail/alignof-expr-cond-ptr.c ed86e533601717260c6e8aa50869178a16d36437fbed56991dce2dcfe9f47bc2
+tests/elab/fail/alignof-expr-cond.c 04612110a21e430b47e8fc45b394a6f76e1ac662d5eedb31400db12c96a0265b
+tests/elab/fail/alignof-expr-member-cast.c 30600fc56e52718ac1c89250af5682c556fb6f47694e571b412a94ac0fb715be
+tests/elab/fail/alignof-expr-offset.c 23b33790b50244af6838700f12faacc3bd81e29d4c92922b799323a2084be419
 tests/elab/fail/alignof-incomplete.c 4d4790a065af744bb579dcb27670cee4f62aa8dd62824cf46b4156c8cdf976a6
 tests/elab/fail/alignof-void-iso.c 885fdbf63276a1c28761f85fed12ddf63d761c27efb78ae1f9195624730edaa0
 tests/elab/fail/alloca-align-float-range.c a2f2a0ff8f2add8aae12688dce8f2c603acf99b2c9b63e11d81ff7e5e1a18d24
@@ -824,6 +833,7 @@ tests/elab/fail/weak-static-function.c 039f7734f1dd7c9ea64ba4d5e77f6cd95feeb2fa2
 tests/elab/fail/weak-static.c e181cb35e3c0c4768616127571a0d03b0b02445ca60da4c5a437e2733ff9883f
 tests/elab/fail/zero-array-iso.c 456eb7e832cb9cb2ff8dff55a6079e553ac50b84130066f4a14fc5e50a99d92b
 tests/elab/ok/alias-static.c c267e454ca6241c9db74801d579d15a6586f63c02191027ccb61c8d9ed97f288
+tests/elab/ok/alignof-object.c 31f223cf0a31e5d7665851f30a70f1c34adf051bf6a781517a7f7eadcf7fbe0d
 tests/elab/ok/alloca-conflicting.c 0230ef2ddc1bbba77f1ed8d92e381f9ed673182fe7d6f2748382fafb0dbcab48
 tests/elab/ok/alloca-ordinary.c 040c2b74187579b86168dea9320411c467ffc59f78047e15c20239e13eed7539
 tests/elab/ok/alloca-static.c fe68dd3bfa23e54322687fc7f06a80d1fde8019ded1bdcea5fe14a4704661a68
@@ -1267,6 +1277,7 @@ tests/interp/progs/aligned_lower.c 46a3747e3c3c29cacd2ba635ac1391ca5ff3f18265bc8
 tests/interp/progs/aligned_lower_access.c 856876cb2a8bce3937490a260ace8579e554a1b4820821b9019670c4181b57be host
 tests/interp/progs/aligned_lower_arrays.c 7d51389fb65a537e967661ca4ad297c02db7741ffec45ab5a0f5125edb29f183 host
 tests/interp/progs/aligned_typedef_query.c a67f42898a63c6ff44dddef909c2f0ae8429cbc07d63da4e2a9a7875de3c2435 host
+tests/interp/progs/alignof_object.c 3ad5508b7a89eb9ccb7175329e14e5aecbb725fb90ef3f648c4b361e751d4373 host
 tests/interp/progs/alloca.c 9e5e8645175b22e9790ed361d61869baa82580c3bf08daae2684f686a9dfca49 host
 tests/interp/progs/alloca_declared.c c8c4d2d4ebc12bd769b1a7bcc82f50fe9f0a4aaac342a24b4b4605588544498d host
 tests/interp/progs/alloca_noproto.c ac2741c91ce2c1de24a4f57dcf46b8676e02c5d3ac254de8144e9e0cac882087 host
@@ -1785,6 +1796,8 @@ tests/parse/ok/pragma.c 3973a44cdb949b3a7ddf7c351e861f511a521967169db278b0a75eb1
 tests/parse/ok/regressions.c 8fbca27f11053c999729a7343f3c4059a4df9c6c6f787f5b29fd13fbefc12f60
 tests/parse/ok/statements.c 23b34cac93bd12d790fec910448409e7655d4ed6fc5a8feea31d1c62e98865aa
 tests/parse/ok/typedefs.c 81d10d7c57260c1fb4265fd89f25e15f4747f4a8d697ff2c71b4754c4079db89
+tests/profile/fail/alignof-expr-value.c da38bd089deb3693edd9cae98213278526daea90b6b48f929589bd0bf9cd2540
+tests/profile/fail/alignof-expr.c b72991180c58ecc62195b0e37e4230c0219c7dbb0822049678fadb3a79006b55
 tests/profile/fail/alloca-address.c b61bd30d3651bf7898f3468fe4620589e1242c428baba65af8fecd9008e2c09e
 tests/profile/fail/alloca-declared.c 331badfc2d9113c19e41d60cf7447d414ded281df7665e5020bc75d4eb820280
 tests/profile/fail/alloca-header.c 8df155011b711032f1fa59b4959efbb00478d98ec9de71abb7ce73edec28de2e host
