@@ -78,3 +78,41 @@ out += ['  P%d p = (P%d)0;' % (n, n), '  return p != 0;', '}']
 open(sys.argv[1], 'w').write('\n'.join(out) + '\n')" "$work/vm-param-chain.c"
 echo -n "--emit=c of a chain over a variably modified parameter: "
 python3 -I "$ROOT/tests/perf/budget.py" 3 256 "$BIN" --emit=c -o /dev/null "$work/vm-param-chain.c"
+# Static initialisers whose pointer conditionals nest 200 deep in their
+# conditions, each converting a pointer to an integer and back
+# (`((int *)(long)X ? &g : 0)`), 4 of each kind: the fold evaluates each
+# node once, also through the integer (`foldPtrConds.addrSumV`), and the
+# constant evaluator does not lower the pointer constant an address
+# converted to an integer is of (`TypedSource.Expr.toAstConst`). Folding
+# each round trip with `addrSum` and then again took time cubic in the
+# depth: 6.3 s against 0.12 s on an AMD EPYC 9R14 host (elaborate
+# instructions 1582M, 9612M, 65401M at 50, 100, 200 deep, against 64M,
+# 126M, 249M; issue #406).
+python3 -I -c "
+import sys
+e = '&g'
+for _ in range(200):
+    e = '((int*)(long)%s ? &g : 0)' % e
+out = ['int g;']
+for k in range(4):
+    out += ['int x%d = %s != 0;' % (k, e), '_Bool b%d = %s;' % (k, e), 'int *p%d = %s;' % (k, e),
+            'long y%d = (long)%s;' % (k, e)]
+open(sys.argv[1], 'w').write('\n'.join(out) + '\n')" "$work/round-trip-conditions.c"
+echo -n "nested round-trip pointer conditions: "
+python3 -I "$ROOT/tests/perf/budget.py" 1 256 "$BIN" "$work/round-trip-conditions.c"
+# 16000 functions, each with a `static` object declared in the operand of
+# `__builtin_constant_p`, which `State.discarding` moves to the source-only
+# storage: it erases the object's entries from the tables by index and the
+# names linked to it (`State.linkedObjects`), not by filtering every table
+# of the translation unit, and the uses `discarded` keeps are computed
+# before it, so that no table is shared while it updates them: 9.5 s
+# against 0.94 s on an AMD EPYC 9R14 host (elaborate instructions 1157M,
+# 4130M, 15531M from 2000 to 8000 functions, against 228M, 457M, 914M;
+# issue #408).
+python3 -I -c "
+import sys
+n = 16000
+out = ['int f%d(void) { return __builtin_constant_p(({ static int s; s; })); }' % i for i in range(n)]
+open(sys.argv[1], 'w').write('\n'.join(out) + '\n')" "$work/discarded-statics.c"
+echo -n "statics in discarded operands: "
+python3 -I "$ROOT/tests/perf/budget.py" 3 512 "$BIN" "$work/discarded-statics.c"
