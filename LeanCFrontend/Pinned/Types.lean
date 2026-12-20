@@ -139,6 +139,10 @@ structure Manifest where
   symbols. A setting of the elaboration, so part of the manifest's digest,
   which the record keeps. -/
   fcommon : Bool := false
+  /-- `--empty-params-as-void` (`Env.emptyParamsAsVoid`): a function
+  definition with an empty identifier list is prototyped. A setting of the
+  elaboration, so part of the manifest's digest, which the record keeps. -/
+  emptyParamsAsVoid : Bool := false
   deriving Inhabited
 
 namespace Manifest
@@ -201,7 +205,8 @@ def toJson (m : Manifest) : Json :=
     (if m.timestamp == (default : Manifest).timestamp then #[] else #[("timestamp", .str m.timestamp)]) ++
     (if m.elementwiseBuiltins then #[("elementwiseBuiltins", .bool true)] else #[]) ++
     (if m.minimalMath then #[("minimalMath", .bool true)] else #[]) ++
-    (if m.fcommon then #[("fcommon", .bool true)] else #[]))
+    (if m.fcommon then #[("fcommon", .bool true)] else #[]) ++
+    (if m.emptyParamsAsVoid then #[("emptyParamsAsVoid", .bool true)] else #[]))
 
 /-- The SHA-256 of the canonical form, which the record keeps. -/
 def digest (m : Manifest) : String := Sha256.hexDigest m.toJson.render.toUTF8
@@ -246,7 +251,8 @@ def rootOfJson (j : Json) : Except String Root := do
 Unknown members and other versions are refused. -/
 def ofJson (j : Json) : Except String Manifest := do
   onlyMembers "a manifest" ["format", "version", "target", "dialect", "reject", "macros", "roots",
-    "source", "date", "time", "timestamp", "elementwiseBuiltins", "minimalMath", "fcommon"] j
+    "source", "date", "time", "timestamp", "elementwiseBuiltins", "minimalMath", "fcommon",
+    "emptyParamsAsVoid"] j
   if (← str? j "format") != some jsonFormat then throw s!"not a '{jsonFormat}' document"
   match (j.get? "version").bind Json.int? with
   | some v => if v != jsonVersion then throw s!"unsupported manifest version {v} (expected {jsonVersion})"
@@ -274,7 +280,8 @@ def ofJson (j : Json) : Except String Manifest := do
       timestamp := (← str? j "timestamp").getD d.timestamp,
       elementwiseBuiltins := (← bool? j "elementwiseBuiltins").getD false,
       minimalMath := (← bool? j "minimalMath").getD false,
-      fcommon := (← bool? j "fcommon").getD false }
+      fcommon := (← bool? j "fcommon").getD false,
+      emptyParamsAsVoid := (← bool? j "emptyParamsAsVoid").getD false }
   m.validate
   return m
 

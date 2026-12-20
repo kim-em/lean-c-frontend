@@ -76,6 +76,9 @@ inductive Action where
   | decodeJson
   | help
   | version
+  /-- Print the frontend's capabilities (`frontendCapabilities`), one per
+  line (`--capabilities`). -/
+  | capabilities
   deriving DecidableEq, Repr, Inhabited
 
 structure Config where
@@ -155,6 +158,9 @@ options:
   -fcommon, -fno-common   external tentative definitions are common symbols, as
                           GCC's -fcommon makes them (default -fno-common;
                           docs/INTERFACE.md, Tentative definitions)
+  --empty-params-as-void  a function definition with an empty identifier list,
+                          void f() { ... }, is prototyped as void f(void), as in
+                          C23 (docs/INTERFACE.md, Empty parameter lists)
   --no-check              do not run the checker on the output
   --erase-enums           with --emit=json, --emit=data or --run: replace each
                           complete enumerated type by its compatible integer
@@ -177,6 +183,7 @@ options:
                           (docs/PREPROCESSING.md, The frontend's headers)
   --print-cpp-command     print the external preprocessor command and exit
   --print-cpp-env         print the probed preprocessing environment and exit
+  --capabilities          print the frontend's capabilities, one per line, and exit
   --version, --help
 "
 
@@ -205,6 +212,7 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
     let value (pre : String) : String := (Str.drop a pre.length)
     if a == "--help" || a == "-h" then parseArgs rest { cfg with action := .help }
     else if a == "--version" then parseArgs rest { cfg with action := .version }
+    else if a == "--capabilities" then parseArgs rest { cfg with action := .capabilities }
     else if a == "-E" then parseArgs rest { cfg with action := .preprocess }
     else if a == "--print-cpp-command" then parseArgs rest { cfg with action := .printCppCommand }
     else if a == "--print-cpp-env" then parseArgs rest { cfg with action := .printCppEnv }
@@ -270,6 +278,8 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
     else if a == "-fpermissive" then parseArgs rest (withOpts fun o => { o with permissive := true })
     else if a == "-fcommon" then parseArgs rest (withOpts fun o => { o with fcommon := true })
     else if a == "-fno-common" then parseArgs rest (withOpts fun o => { o with fcommon := false })
+    else if a == "--empty-params-as-void" then
+      parseArgs rest (withOpts fun o => { o with emptyParamsAsVoid := true })
     else if a == "--no-check" then parseArgs rest { cfg with noCheck := true }
     else if a == "--erase-enums" then parseArgs rest { cfg with eraseEnums := true }
     else if a == "--time-phases" then parseArgs rest { cfg with timePhases := true }
@@ -550,13 +560,15 @@ def main (args : List String) : IO UInt32 := do
     let r ← timedPure { cfg with timePhases := true } "calibrate" fun _ => calibration n
     IO.println s!"calibration {n}: {r}"
     return 0
-  if cfg.eraseEnums && !(cfg.action == .help || cfg.action == .version) &&
+  if cfg.eraseEnums && !(cfg.action == .help || cfg.action == .version || cfg.action == .capabilities) &&
       !(cfg.action == .run && (cfg.emit == .json || cfg.emit == .data || cfg.emit == .run)) then
     stderr.putStrLn "lean-cfront: error: --erase-enums applies to --emit=json, --emit=data and --run only"
     return 1
   match cfg.action with
   | .help => IO.print usage; return 0
   | .version => IO.println s!"lean-cfront {versionString}"; return 0
+  | .capabilities => for c in frontendCapabilities do IO.println c
+                     return 0
   | .decodeJson =>
     -- As for C input, the output may not overwrite the input.
     if let (#[file], some out) := (cfg.files, cfg.output) then

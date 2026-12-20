@@ -16,6 +16,14 @@ def versionString : String :=
   let (a, b, c) := version
   s!"{a}.{b}.{c}"
 
+/-- The frontend's capabilities: names for options and behaviours a
+consumer may test for before relying on them (`lean-cfront --capabilities`
+prints them, one per line; docs/INTERFACE.md, *Frontend capabilities*).
+They are not the AST document's `"capabilities"` (`Ast.JsonCodec.capabilities`),
+which are guarantees of each encoded program. `"empty-ident-list-as-void"`:
+the option `--empty-params-as-void` (`Options.emptyParamsAsVoid`, #430). -/
+def frontendCapabilities : Array String := #["empty-ident-list-as-void"]
+
 /-- Optional language features that this build of the frontend implements.
 Each one controls a `__STDC_NO_*__` macro. -/
 structure Features where

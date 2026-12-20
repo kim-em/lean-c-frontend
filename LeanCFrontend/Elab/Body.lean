@@ -5483,6 +5483,17 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
     | fail pos "decl.not-function" s!"'{name}' is defined like a function but is not one"
   if d.params.isNone && d.krNames.isNone then
     fail pos "decl.function-typedef" "function definition declared through a typedef"
+  -- `--empty-params-as-void` (#430): the definition's own empty identifier
+  -- list (`void f() { ... }`, not an identifier list and not a `()` of its
+  -- return type) is the prototype `(void)`, as in C23 6.7.6.3p13 (where
+  -- `funParams` makes it so already). Its declarations that are not
+  -- definitions keep `()` without a prototype, and compose with it
+  -- (C11 6.2.7p3).
+  let (ft, d) := if (← get).opts.emptyParamsAsVoid && !ft.prototyped && d.krNames.isNone &&
+      d.params.isSome && ft.params.isEmpty && !ft.variadic then
+      let ft' : FunType := .mk ft.ret [] false true
+      (ft', { d with type := .mk (.function ft') d.type.quals d.type.written })
+    else (ft, d)
   if s.storage == some .typedef then
     fail pos "decl.typedef-definition" "function definition declared 'typedef'"
   if s.constexpr then fail pos "decl.constexpr-function" s!"function '{name}' declared constexpr"

@@ -542,6 +542,10 @@ def cliTests : List TestCase :=
    check "-fcommon" ((p ["-fcommon"]).toOption.map (·.opts.fcommon) == some true),
    check "-fno-common after -fcommon" ((p ["-fcommon", "-fno-common"]).toOption.map (·.opts.fcommon) == some false),
    check "-fcommon after -fno-common" ((p ["-fno-common", "-fcommon"]).toOption.map (·.opts.fcommon) == some true),
+   check "--empty-params-as-void is off by default" ((p []).toOption.map (·.opts.emptyParamsAsVoid) == some false),
+   check "--empty-params-as-void" ((p ["--empty-params-as-void"]).toOption.map (·.opts.emptyParamsAsVoid) == some true),
+   check "--capabilities" ((p ["--capabilities"]).toOption.map (·.action == .capabilities) == some true),
+   check "the capability empty-ident-list-as-void" (frontendCapabilities.contains "empty-ident-list-as-void"),
    check "target" ((p ["--target=x86_64-linux"]).toOption.isSome),
    check "bad target" ((p ["--target=vax"]).toOption.isNone)]
 

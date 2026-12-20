@@ -66,6 +66,14 @@ encoding*).
   needs.
   The environment, diagnostics, manifest and record formats have no
   expressions and are unchanged.
+- **Frontend capabilities.** The options and behaviours that a consumer
+  may test for before relying on them are listed by `lean-cfront
+  --capabilities`, one per line (`LeanCFrontend.frontendCapabilities`).
+  They are properties of the frontend, not of a program, so unlike the
+  document capabilities above they are not written into any document: a
+  document says what holds of its program, whatever the options were. The
+  first, `empty-ident-list-as-void` (#430), is the option
+  `--empty-params-as-void` (*Empty parameter lists* below).
 
 ## The Lean API
 
@@ -117,7 +125,7 @@ preprocessor included.
 `elaborateOpts opts source` is the `Options`-based form: `elaborate` in the
 environment `Env.ofOptions opts` (the options' target, dialect, profile,
 macros, `-include` files, `-I` directories as user directories,
-`-fpermissive`, `-w`, `-fcommon` and output limit; no system directories and no files,
+`-fpermissive`, `-w`, `-fcommon`, `--empty-params-as-void` and output limit; no system directories and no files,
 so only the frontend's own headers can be included), giving the program
 alone. Options that select the external preprocessor (`cpp := .external`)
 give the single error `cpp.external-unavailable`, since running a host
@@ -139,6 +147,7 @@ determines the result:
 | `date`, `time` | `__DATE__` and `__TIME__`, quotes included (default `"Jan  1 1970"` and `"00:00:00"`) |
 | `permissive`, `noWarnings` | `-fpermissive` and `-w` |
 | `fcommon` | `-fcommon` (default false, GCC's `-fno-common`): external tentative definitions are common symbols (*Tentative definitions* below) |
+| `emptyParamsAsVoid` | `--empty-params-as-void` (default false): a function definition with an empty identifier list is prototyped, as `(void)` (*Empty parameter lists* below) |
 | `maxPreprocessedBytes` | the largest preprocessed text (`cpp.output-limit`) |
 | `builtins` | the embedder's builtins (*Embedder builtins* below) |
 | `elementwiseBuiltins` | `--elementwise-builtins`: Clang's elementwise minimum and maximum builtins are accepted, and `__has_builtin` is 1 for them (docs/AST.md, *Builtins*) |
@@ -253,7 +262,7 @@ be reproduced elsewhere: `{"format":"cfrontend/env","version":1,
 "frontendIncludeDir":S,"date":S,"time":S,"permissive":B,"noWarnings":B,
 "maxPreprocessedBytes":N,"files":[{"path":S,("text":S|"hex":S|"readable":false),
 "realPath":S?,"timestamp":S?}...],"builtins":[{"name":S,"params":[P...],"result":R,"variadic":true?}...],
-"elementwiseBuiltins":B,"minimalMath":B,"fcommon":true?}`,
+"elementwiseBuiltins":B,"minimalMath":B,"fcommon":true?,"emptyParamsAsVoid":true?}`,
 where a builtin's parameter `P` is `"scalar"`, `"common"` or `{"type":S}`,
 and its result `R` `"common"` or `{"type":S}`, `S` the type's C spelling
 (`const char * const *`: qualifiers and a base type, then `*`s each
@@ -261,8 +270,9 @@ followed by the qualifiers of the pointer it forms). Every member is
 required except the optional `realPath` and `timestamp` of a file,
 a builtin's `variadic` (absent, false; written only when true),
 `elementwiseBuiltins` and `minimalMath` (absent, false; they are always written),
-`fcommon` (absent, false; written only when true, so that the documents
-without `-fcommon` are unchanged) and
+`fcommon` and `emptyParamsAsVoid` (absent, false; each written only when
+true, so that the documents without `-fcommon` and `--empty-params-as-void`
+are unchanged) and
 `builtins` (absent, none; it is always written); unknown members (of the
 environment, of a search directory and of a file), an unknown target,
 dialect or feature class, and another `version` are refused. A file that
@@ -588,7 +598,10 @@ predefined-macro set, and the record's digest of it, change with it. The
 optional member `"fcommon":true` (default false; written only when true)
 sets `Env.fcommon`, so `-fcommon` (*Tentative definitions* below): part of
 the manifest and its digest, so of the record, but not of the predefined
-macros (GCC defines none for it).
+macros (GCC defines none for it). The optional member
+`"emptyParamsAsVoid":true` (the same) sets `Env.emptyParamsAsVoid`, so
+`--empty-params-as-void` (*Empty parameter lists* below), with the same
+effect on the digest and the record, and none on the predefined macros.
 
 **Logical paths.** Elaboration in a pinned environment sees logical paths
 only: a root's name, `/`, and a path in the root (`inc/a.h`). The
@@ -1596,6 +1609,40 @@ n;` then link into one object (`lean-cfront -fcommon --run a.c b.c`), as
 with GCC's `-fcommon`. `--emit=c` writes `common` on each common symbol's
 tentative definition and `nocommon` on each `nocommon` one, so its output
 means the same to GCC with and without `-fcommon`.
+
+## Empty parameter lists
+
+Before C23, a function declarator with `()` is an empty identifier list:
+the function has no prototype (C17 6.7.6.3p14), and a call of it with
+arguments is not a constraint violation, even when the function is defined
+with `()`, but undefined behaviour if it runs (6.5.2.2p6). In C23 `()` is
+`(void)` (C23 6.7.6.3p13).
+
+**`--empty-params-as-void`** (#430; `Options.emptyParamsAsVoid`,
+`Env.emptyParamsAsVoid`, the CLI's `--empty-params-as-void`, and a
+manifest's `"emptyParamsAsVoid":true`; off by default, which keeps C17's
+meaning; advertised by the frontend capability `empty-ident-list-as-void`,
+*How the core consumes the frontend* above). A function *definition*
+whose own declarator has `()` (`void f() { ... }`) has the type of `void
+f(void)`, a prototype with no parameters, as in C23, so a call of it with
+arguments after the definition is the constraint error `expr.call-args`
+(6.5.2.2p2), which only refuses programs, whose behaviour C17 leaves
+undefined if the call runs. Only the definition's own parameter list
+changes: a declaration that is not a definition (`void f();`, at file or
+block scope), the `()` of a function type that the definition's declarator
+returns or takes (`int (*g())() { ... }`), a type name, and a definition
+with an identifier list (`int h(a) int a; { ... }`) keep their meaning.
+The `()` declarations of the function before and after the definition are
+compatible with it (6.7.6.3p15 requires the definition to have no
+parameters, as it has), and the composite type is the prototype (6.2.7p3),
+so the function's type in the AST, and the type of the references to it
+after the definition, are prototyped; the calls between an earlier
+`void f();` and the definition are checked against `()`, as without the
+option. A prototype with parameters (`void f(int);`) conflicts with the
+definition (`decl.conflicting-types`), as it does without the option.
+`--emit=c` writes the definition as `void f(void)`, which elaborates the
+same without the option. In the C23 dialects the option
+changes nothing.
 
 **Libc builtins.** `__builtin_memset`, `__builtin_strlen` and the other
 libc string and memory builtins (`docs/AST.md`, *Builtins*) are ordinary

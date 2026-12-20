@@ -1266,6 +1266,64 @@ if command -v "${GCC:-gcc}" > /dev/null; then
   else fail=1; echo "FAIL nocommon --emit=c: not printed, or not kept by GCC -fcommon"; cat err.txt; cat fc-nc-out.c; fi
 fi
 
+# --empty-params-as-void (#430; docs/INTERFACE.md, *Empty parameter
+# lists*): a function definition with an empty identifier list is
+# prototyped, as `(void)`, as in C23; a declaration that is not a
+# definition keeps `()`. Advertised by the capability
+# empty-ident-list-as-void (--capabilities).
+expect "--capabilities" 0 "" "empty-ident-list-as-void" -- --capabilities
+cat > ep-quake.c <<'EOF2'
+typedef struct surf_s { struct surf_s *next; int spanstate; } surf_t;
+surf_t surfaces[4];
+void R_CleanupSpan ()
+{
+	surf_t	*surf;
+	surf = surfaces[1].next;
+	do { surf->spanstate = 0; surf = surf->next; } while (surf != &surfaces[1]);
+}
+void R_ScanEdges (void) { R_CleanupSpan (); }
+static int drawn;
+void R_SetupAndDrawSprite ()
+{
+	drawn++;
+}
+void R_DrawSprite (void) { R_SetupAndDrawSprite (); }
+int main (void) { surfaces[1].next = &surfaces[1]; R_ScanEdges (); R_DrawSprite (); return drawn + 6; }
+EOF2
+printf 'void f() {}\nvoid g(void) { f(1); }\n' > ep-args.c
+printf 'void f();\nvoid g(void) { f(1, 2); }\n' > ep-decl.c
+printf 'void f();\nvoid h(void) { f(3); }\nvoid f() {}\nvoid g(void) { f(); }\nvoid f();\n' > ep-before.c
+expect "--empty-params-as-void: R_CleanupSpan" 0 "" "function R_CleanupSpan: void (void)," -- --empty-params-as-void ep-quake.c
+expect "--empty-params-as-void: R_SetupAndDrawSprite" 0 "" "function R_SetupAndDrawSprite: void (void)," -- --empty-params-as-void ep-quake.c
+expect "--empty-params-as-void: callees prototyped" 0 "" - -- --empty-params-as-void --emit=json -o ep-quake.json ep-quake.c
+if grep -q '"prototyped":true' ep-quake.json && ! grep -q '"prototyped":false' ep-quake.json; then pass=$((pass+1))
+else fail=1; echo "FAIL --empty-params-as-void: an unprototyped function type in the JSON"; fi
+expect "--empty-params-as-void: --run" 7 "" "observation 1: exit 7" -- --empty-params-as-void --run ep-quake.c
+expect "--empty-params-as-void off: R_CleanupSpan" 0 "" "function R_CleanupSpan: void ()," -- ep-quake.c
+expect "--empty-params-as-void: a call with arguments" 1 "[expr.call-args]" - -- --empty-params-as-void ep-args.c
+expect "--empty-params-as-void off: a call with arguments" 0 "" "function f: void ()," -- ep-args.c
+expect "--empty-params-as-void: a declaration keeps ()" 0 "" "function f: void (), external linkage, no definition" -- --empty-params-as-void ep-decl.c
+expect "--empty-params-as-void: () declarations around the definition" 0 "" "function f: void (void), external linkage, external definition" -- --empty-params-as-void ep-before.c
+expect "--empty-params-as-void off: () declarations around the definition" 0 "" "function f: void (), external linkage, external definition" -- ep-before.c
+# In C23 the option changes nothing.
+ok=1
+for std in c23 gnu23; do
+  "$BIN" -std=$std --emit=json ep-quake.c > ep-c23-off.json 2> err.txt &&
+    "$BIN" -std=$std --empty-params-as-void --emit=json ep-quake.c > ep-c23-on.json 2>> err.txt &&
+    cmp -s ep-c23-off.json ep-c23-on.json || ok=0
+done
+if [ $ok = 1 ]; then pass=$((pass+1)); else fail=1; echo "FAIL --empty-params-as-void changes a C23 program"; cat err.txt; fi
+# --emit=c writes the definitions as `(void)`, a fixed point, which GCC
+# accepts in C17 as it is.
+ok=0
+if "$BIN" --empty-params-as-void --emit=c ep-quake.c -o ep-out.c 2> err.txt &&
+    "$BIN" --emit=c ep-out.c -o ep-out2.c 2>> err.txt && cmp -s ep-out.c ep-out2.c &&
+    grep -q 'void R_CleanupSpan(void) {' ep-out.c; then ok=1; fi
+if [ $ok = 1 ] && command -v "${GCC:-gcc}" > /dev/null; then
+  "${GCC:-gcc}" -std=gnu17 -pedantic-errors -fsyntax-only ep-out.c 2>> err.txt || ok=0
+fi
+if [ $ok = 1 ]; then pass=$((pass+1)); else fail=1; echo "FAIL --empty-params-as-void --emit=c"; cat err.txt; fi
+
 # `#pragma STDC FENV_ACCESS ON` through --emit=c (docs/AST.md, *The
 # floating-point environment*): with constant operands, which GCC folds even
 # with -frounding-math, the output (its constants read from volatile

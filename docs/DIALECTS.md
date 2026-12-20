@@ -57,6 +57,24 @@ pointers to arrays and to functions of such types, an `_Atomic char *`,
 argument without a diagnostic; and in `_Generic` neither matches a
 `char *` with an `unsigned char *` association.
 
+## Empty parameter lists
+
+In C23 (`c23`, `gnu23`), `()` in a function declarator is `(void)`
+(C23 6.7.6.3p13): the function has a prototype with no parameters, and an
+identifier list is `decl.identifier-list`. Before C23, `()` is an empty
+identifier list, without a prototype (C17 6.7.6.3p14): a call with
+arguments is accepted, and is undefined behaviour only if it runs
+(6.5.2.2p6), even when it calls a definition with `()`.
+
+The option `--empty-params-as-void` (#430; `Options.emptyParamsAsVoid`;
+docs/INTERFACE.md, *Empty parameter lists*), off by default, gives the
+C23 meaning to the `()` of a function *definition* in the earlier
+dialects: `void f() { ... }` is typed as `void f(void) { ... }`, so a
+later call with arguments is `expr.call-args`. A declaration that is not a
+definition (`void f();`) keeps `()` without a prototype, and composes with
+the definition's prototype as usual (C17 6.2.7p3). In C23 the option
+changes nothing.
+
 ## C99
 
 C99 is accepted as GCC accepts it, which is C11 with C11's additions
