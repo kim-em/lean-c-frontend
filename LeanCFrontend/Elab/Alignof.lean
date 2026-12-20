@@ -94,8 +94,11 @@ partial def pointeeAlign (s : State) (q : QualType) : Nat :=
 
 /-- The alignment the object or member `x` designates was declared with,
 when `x` is a declared object or a member (the cases of the rule above that
-do not depend on `x`'s type). -/
+do not depend on `x`'s type). Not through a statement expression that is
+the lvalue (`throughStmtExpr`), whose alignment GCC takes as its type's
+(#392). -/
 def declaredAlign? (st : State) (x : AExpr) : Option Nat :=
+  if throughStmtExpr x then none else
   match x.node with
   | .var (.global sym _) =>
     let byKey := (List.range st.globals.size).find? (linkKey false · == sym)
@@ -305,6 +308,8 @@ docstring), for the expression `x` (an rvalue by `valueCandidates`), without the
 when the frontend can tell, otherwise each value a reading gives. -/
 partial def alignofCandidates (x : AExpr) (pos : SrcPos) : ElabM (Array Nat) := do
   if x.cat == .rvalue then return ← valueCandidates x pos
+  -- A statement expression that is the lvalue: its type's (#392).
+  if throughStmtExpr x then return #[← typeAlignment x.ty pos]
   let x := x.unparen
   let st ← get
   if let some a := declaredAlign? st x then return #[a]

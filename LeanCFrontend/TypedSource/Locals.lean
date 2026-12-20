@@ -117,6 +117,10 @@ mutual
 
 /-- `c` with the declarations in `e`, which is in the scope `cur`. -/
 def Expr.collect (cur : Nat) (c : Collected) : Expr → Collected
+  -- A statement expression that is an lvalue is its value (its body has
+  -- only null statements, `ExprNode.stmtExpr`), whose objects are the
+  -- enclosing scope's, as typing moves them (`Elab.stmtExprBody`).
+  | .mk (.stmtExpr _ _ (some v)) _ .lvalue _ _ => Expr.collect cur c v
   | .mk n ty _ _ _ => ExprNode.collect cur ty.ty c n
 termination_by e => sizeOf e
 

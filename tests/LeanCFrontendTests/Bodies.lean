@@ -167,6 +167,25 @@ def stmtExprTests : List TestCase :=
            | _ => false
        | _ => false)]
 
+/-- The items after the value of a statement expression with a variable
+length array (null statements, pragmas, static assertions: its value is
+the last other item, as in GCC) are after the statements that compute
+it in `--emit=c` (#392, Codex review of the commit
+that placed them). -/
+def stmtExprTrailTests : List TestCase :=
+  let src := "void g(int *a);\n" ++
+    "int f(int n) { int r = 0; ({ int a[n]; g(a);\n#pragma GCC diagnostic push\n}); " ++
+    "int q = ({ int a[n]; a[0] = r; a[0] + 1;\n#pragma GCC diagnostic pop\n; }); return q; }"
+  let (p, d) := elabC src
+  let o := Emit.emitC Target.x86_64_linux Dialect.default p
+  let has (s : String) : Bool := (o.splitOn s).length > 1
+  -- (tests/emitc/progs/stmt_expr_trailing_pragma.c checks that the output
+  -- is a fixed point.)
+  [checkEq "trailing items of a statement expression with a VLA: no errors" (errorIds d) [],
+   check "a trailing pragma after the final void call" (has "g(a); _Pragma(\"lean_cfront inert GCC diagnostic push\")"),
+   check "a trailing pragma after the store to the value temporary"
+     (has "+ 1); _Pragma(\"lean_cfront inert GCC diagnostic pop\") ; __stmt_expr_value_")]
+
 /-- A call's argument for a parameter of an enumerated type that a later
 argument completes is converted after it, as in GCC (#176). -/
 def enumArgTests : List TestCase :=
@@ -1834,7 +1853,7 @@ def suites : List (String × List TestCase) :=
   [("initialiser-list order", initOrderTests), ("trap order", trapOrderTests),
    ("labels as values", labelTests),
    ("GNU range initialisers", rangeTests), ("compound assignment", compoundTests),
-   ("case ranges", caseRangeTests), ("statement expressions", stmtExprTests),
+   ("case ranges", caseRangeTests), ("statement expressions", stmtExprTests), ("statement expression trailing items", stmtExprTrailTests),
    ("enum arguments", enumArgTests),
    ("array bounds from initialisers", boundTests), ("__func__", funcTests),
    ("symbols", symbolTests), ("miscellaneous", miscTests), ("sparse initialisers", sparseTests),
