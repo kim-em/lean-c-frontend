@@ -51,6 +51,7 @@
 # #379/#376: new tests, branch gnu-attrs-379 binary at 27a73d1d
 # Recorded new entries for the #384 qualified-function-type tests with lean-cfront built at 5b67325d; each output checked against main's (09605eb1)
 # the alignof tests of #356, recorded with alignof-356 at c4bde6ac
+# Two GCC-version-dependent cross-cast __alignof__ lines removed from the program (GCC 15 differs from GCC 14)
 tests/asm/aarch64-linux/basics.c e507ce2cf65cd2a5d8545bd6670432d61a1955fdadc4abef1c03489519cd694a host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -1277,7 +1278,7 @@ tests/interp/progs/aligned_lower.c 46a3747e3c3c29cacd2ba635ac1391ca5ff3f18265bc8
 tests/interp/progs/aligned_lower_access.c 856876cb2a8bce3937490a260ace8579e554a1b4820821b9019670c4181b57be host
 tests/interp/progs/aligned_lower_arrays.c 7d51389fb65a537e967661ca4ad297c02db7741ffec45ab5a0f5125edb29f183 host
 tests/interp/progs/aligned_typedef_query.c a67f42898a63c6ff44dddef909c2f0ae8429cbc07d63da4e2a9a7875de3c2435 host
-tests/interp/progs/alignof_object.c 3ad5508b7a89eb9ccb7175329e14e5aecbb725fb90ef3f648c4b361e751d4373 host
+tests/interp/progs/alignof_object.c b7ba4d65da501aa8c4a10c28d7de050a515d3f107daf284bbfd6b2e6d45ec1eb host
 tests/interp/progs/alloca.c 9e5e8645175b22e9790ed361d61869baa82580c3bf08daae2684f686a9dfca49 host
 tests/interp/progs/alloca_declared.c c8c4d2d4ebc12bd769b1a7bcc82f50fe9f0a4aaac342a24b4b4605588544498d host
 tests/interp/progs/alloca_noproto.c ac2741c91ce2c1de24a4f57dcf46b8676e02c5d3ac254de8144e9e0cac882087 host
