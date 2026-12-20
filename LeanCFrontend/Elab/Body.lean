@@ -3170,7 +3170,7 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) :
       s1.functions.size != s0.functions.size || s1.tableEdits != s0.tableEdits ||
       labels s1 != labels s0
     if declares then
-      set { s0.discarding s1 with pendingBounds := s0.pendingBounds }
+      set { State.discarding s0.discardBase s1 with pendingBounds := s0.pendingBounds }
       for (_, x, _) in s1.pendingBounds.extract s0.pendingBounds.size s1.pendingBounds.size do
         dropped x
     else set (s0.withErrorsOf s1)
