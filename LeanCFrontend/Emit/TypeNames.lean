@@ -698,6 +698,59 @@ def sameNoAlignQFast (a b : QualType) : Bool := (naQM default a b).1.2
 @[csimp] theorem sameNoAlignQ_eq_fast : @sameNoAlignQ = @sameNoAlignQFast := by
   funext a b; exact (naQM default a b).2.symm
 
+/-- The class of a scalar type for a cast (C11 6.5.4p2, p4): an integer
+(enumerated types included), a real or complex floating type, or a
+pointer; `none` for any other. -/
+def castClass : CType → Option Nat
+  | .int _ | .enum _ => some 0
+  | .float _ | .complex _ => some 1
+  | .pointer _ => some 2
+  | _ => none
+
+/-- Whether a cast converts a value of type `a` to the type `q`: `a` is
+`q`, or both are scalar and the cast is not between a pointer and a
+floating type (C11 6.5.4p2, p4). -/
+def castConverts (a q : CType) : Bool :=
+  a.same q || match castClass a, castClass q with
+    | some x, some y => !(x == 1 && y == 2) && !(x == 2 && y == 1)
+    | _, _ => false
+
+/-- Whether a call without a prototype, of the (promoted) arguments
+`args`, of a function the output declares with the prototype `pt`, is
+printed as a call of it with each argument converted to its parameter's
+type (`Emit.callArgs`), or else through a cast of the function to the
+pointer to the call's type, `((int (*)())f)(1, 2)` (`Emit.castCallee`):
+when `pt` is not variadic, the call has as many arguments as it has
+parameters, and a cast converts each to its parameter's type (#398: the
+prototype may be one of a declaration no longer in scope, or of a later
+one, and the call `f(1, 2)` or `f(1.0)` not one it allows). -/
+def argsFitPrototype (pt : FunType) (args : Array CType) : Bool :=
+  !pt.prototyped || pt.variadic ||
+    (pt.params.length == args.size && (args.toList.zip pt.params).all fun (a, q) => castConverts a q.valueType.ty)
+
+/-- Whether `t` is variably modified (`CType.isVM`), with the `[*]` bounds
+of a parameter's type counted as variable (C11 6.7.6p3). -/
+partial def varBound : CType → Bool
+  | .array e n => (n matches .variable _ | .unspecified) || varBound e.ty
+  | .pointer q => varBound q.ty
+  | .function f => varBound f.ret.ty
+  | .atomic b _ _ => varBound b
+  | _ => false
+
+/-- Whether a direct call of type `ft` (the callee's type where the call
+is, C11 6.2.7p4) of a function the output declares with the type `pt`,
+with the (promoted) arguments `args`, is printed through a cast of the
+function to the pointer to `ft` (`Emit.castCallee?`, #398): with a
+prototype, when `ft` is not `pt` (`pt` may have a declaration's prototype
+that is not in scope there, `extern int f(int (*)[3]);` in another block,
+or a later declaration's), unless a parameter has a variably modified
+type, which a cast cannot write; without one, when the arguments do not
+fit `pt` (`argsFitPrototype`). -/
+def calleeCast (ft pt : FunType) (args : Array CType) : Bool :=
+  if ft.prototyped then
+    !(CType.function ft).same (.function pt) && !ft.params.any (varBound ·.ty) && !varBound ft.ret.ty
+  else !argsFitPrototype pt args
+
 end LeanCFrontend.Emit.TypeNames
 
 namespace LeanCFrontend.Emit

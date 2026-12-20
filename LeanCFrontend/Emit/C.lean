@@ -1396,6 +1396,8 @@ def callArgs (c : Ctx) (fn : Expr) (args : Array Expr) (ft : FunType) : Array Ex
   let some fd := refFunction c sym n | return args
   let pt := printedFunType fd
   if !pt.prototyped || pt.variadic || pt.params.length != args.size then return args
+  -- (Not when a cast cannot convert them: `castCallee?`.)
+  if !TypeNames.argsFitPrototype pt (args.map (·.ty.ty)) then return args
   -- (To the value type of an atomic parameter: a cast to an atomic type is
   -- one to its non-atomic type, and the call converts it on.)
   return (args.zip pt.params.toArray).map fun (a, q) =>
@@ -1420,6 +1422,23 @@ def retypedFnPtr (c : Ctx) (x : Expr) : Option FunType :=
   match x.node with
   | .conv .functionDecay f _ _ | .addrOf f => retypedFn c f
   | _ => none
+
+/-- The callee printed for a call (of type `ft`) of a function `fn`
+decays from, when the output declares the function with another type
+than `ft` (`TypeNames.calleeCast`: a call `f(1, 2)` or `f(1.0)` without a
+prototype that the arguments do not fit, after `int f();`, where the
+prototype is that of a declaration no longer in scope, `extern int f(char
+*);` in another block, or of a later one; or a call with a prototype
+other than the declared one; #398): the designator converted to the
+pointer to `ft`, which elaborates to a call of the same type, with the
+same arguments, `((int (*)())f)(1, 2)`. When the designator is retyped
+(`retypedFn`), its decay is printed as that cast already. -/
+def castCallee? (c : Ctx) (fn : Expr) (args : Array Expr) (ft : FunType) : Option Expr := do
+  let .conv .functionDecay g@(.mk (.var (.global sym n)) _ _ _) _ _ := fn.node | none
+  let fd ← refFunction c sym n
+  if !TypeNames.calleeCast ft (printedFunType fd) (args.map (·.ty.ty)) then none
+  if (retypedFn c g).isSome then return fn
+  return .mk (.conv .pointerToPointer fn true false) (.ofType (.pointer (.ofType (.function ft)))) .rvalue fn.loc
 
 def visibilityName : Visibility → String
   | .default => "default" | .hidden => "hidden" | .protectedVis => "protected"
@@ -2063,10 +2082,12 @@ partial def peNode (e : Expr) : M (String × Bool) := do
   -- (docs/AST.md, *Calls the lowering generates*).
   | .call f args ft _ =>
     let as ← (callArgs c f args ft).toList.mapM fun a => return (← pe a).1
-    -- A direct call names the function, whatever its printed type.
-    let callee ← match f.node with
-      | .conv .functionDecay g _ _ => pe g
-      | _ => pe f
+    -- A direct call names the function, whatever its printed type, unless
+    -- its arguments do not fit that type (`castCallee?`).
+    let callee ← match castCallee? c f args ft, f.node with
+      | some f', _ => pe f'
+      | none, .conv .functionDecay g _ _ => pe g
+      | none, _ => pe f
     wrap (callee.1 ++ "(" ++ ", ".intercalate as ++ ")")
   -- An elementwise builtin: a call of its helper (`_fenv` with the flag),
   -- whose definition the output prints (`Emit.Elementwise`).

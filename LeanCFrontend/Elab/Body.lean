@@ -967,7 +967,7 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
   let fn := fn.unparen
   -- `alloca`, through parentheses, `*` and `&` (`allocaCall`).
   if let some (l, "alloca") := calleeName? fn then
-    if let some r ← allocaCall pos l args then return r
+    if let some r ← allocaCall pos l args (written matches .ident ..) then return r
   -- Builtins with special typing.
   if let .ident _ n := fn then
     if let some d := (← get).opts.builtins.find? (·.name == n) then
@@ -1015,17 +1015,28 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
       else fail pos "expr.builtin-args" "__builtin_constant_p takes one argument"
     | _ =>
       if let some r ← builtinCall pos n args then return r
-  let f ← match fn with
+  -- An undeclared identifier as the callee, not parenthesised: GCC 14
+  -- makes an implicit declaration of `h(1)` only, as C90 6.3.2.2 does for
+  -- an expression that "consists solely of an identifier"; `(h)(1)` is
+  -- `expr.undeclared` (black-box tests, #398).
+  let f ← match written with
     | .ident l n =>
       match ← lookupOrdinary n with
       | none =>
-        -- The implicit declaration's designator, with the parentheses
-        -- written around the name.
-        let idx := (← get).functions.size
+        -- An object with linkage whose declaration is no longer in scope
+        -- (`extern int (*h)(int);` in another block, C11 6.2.1p4): GCC 14
+        -- calls through it, with its type, without a diagnostic (black-box
+        -- tests, #398), and only so: `h` is undeclared elsewhere.
+        if let some (.global idx) := (← get).linked[n]? then
+          let (r, ty) ← globalRef idx
+          -- (Used, C11 6.9p5, as in `identifier`.)
+          noteUse false idx
+          return ← callWith pos (← lvalueConv (parensOf written (mkE (.var r) ty .lvalue l.pos))) args
+        -- The implicit declaration's designator, with the name's span.
         let e ← implicitDeclaration l.pos l.first n
         -- The identifier is used (C11 6.9p5) as any other (`identifier`):
-        -- the function the declaration adds.
-        noteUse true idx
+        -- the function the declaration binds it to.
+        if let some (.function idx) ← lookupOrdinary n then noteUse true idx
         match e with
         | .mk (.conv .functionDecay d fc fa) t c pl sp =>
           let d := parensOf written d
@@ -1033,6 +1044,11 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
         | e => pure e
       | _ => elabRValue written
     | _ => elabRValue written
+  callWith pos f args
+
+/-- The call of the elaborated callee `f` with the arguments `args`
+(`call`). -/
+partial def callWith (pos : SrcPos) (f : AExpr) (args : Array Syntax.Expr) : ElabM AExpr := do
   -- Through a pointer to a qualified function type, the call is through
   -- the pointer to the unqualified one (`unqualCallee`, #384).
   let f := unqualCallee f
@@ -1147,13 +1163,47 @@ partial def implicitDeclaration (pos : SrcPos) (tok : Nat) (n : String)
       linked := s.linked.insert n (.function mi) }
     bindOrdinaryAtFile n (.function mi)
     return ← lvalueConv (← functionDesignator mi pos)
-  -- After a declaration of `n` with linkage that is no longer in scope
-  -- (`extern int h(int);` in another block), GCC 14 declares that same
-  -- function, but calls it with the implicit declaration's type: not
-  -- supported.
-  if (← get).linked.contains n then
+  -- After a declaration of the function `n` with linkage that is no
+  -- longer in scope (`extern int h(int);` in another block, C11 6.2.1p4),
+  -- the implicit declaration is another declaration of that function
+  -- (6.2.2p4), as in GCC 14 (black-box tests, #398): one of a type
+  -- incompatible with its type (`double h(int)`, `int h(char)`) is an
+  -- error, as in GCC; a compatible one gives it no prototype where it is
+  -- visible, since no earlier declaration of it is visible (6.2.7p4), so
+  -- the call and the later ones in its scope are without the prototype
+  -- (`h(1, 2)`). A built-in library function of GCC's, to which GCC gives
+  -- the built-in's type (#413), is not supported (nor a function with
+  -- internal linkage, which cannot be out of scope: a file-scope
+  -- declaration declares it).
+  match (← get).linked[n]? with
+  | some (.function idx) =>
+    let st ← get
+    let f := st.functions[idx]!
+    if (builtinType? (← dialect) n).isSome || f.linkage != .external then
+      fail pos "unsupported.implicit-redeclaration"
+        s!"implicit declaration of '{n}' after a declaration of it that is not in scope, which GCC 14 types as its built-in function; not supported"
+    -- (After an old-style definition whose parameters GCC forgets, the
+    -- composite of the later declarations, as `declareFunction` checks.)
+    let forgotten := st.krForgotten[idx]?
+    if !compatibleFun st (forgotten.getD f.type) ft then
+      fail pos "decl.conflicting-types" s!"incompatible implicit declaration of function '{n}'"
+    modify fun s => { s with
+      functions := s.functions.modify idx fun f =>
+        { f with type := respellFun (compositeFun st f.type ft) f.type, declLocs := f.declLocs.push dl },
+      krForgotten := match forgotten with
+        | some c => s.krForgotten.insert idx (compositeFun st c ft)
+        | none => s.krForgotten,
+      redeclarations := s.redeclarations + 1 }
+    bindOrdinaryAtFile n (.function idx)
+    setLinkedTypeIn 0 n (.function idx) (.ofType (.function ft))
+    let (r, _) ← functionRef idx
+    return ← lvalueConv (mkE (.var r) (.ofType (.function ft)) .lvalue pos)
+  -- (A call of an object declared so is not an implicit declaration,
+  -- `call`; `alloca` that names one is not supported.)
+  | some _ =>
     fail pos "unsupported.implicit-redeclaration"
-      s!"implicit declaration of '{n}' after a declaration of it that is not in scope; not supported"
+      s!"implicit declaration of '{n}' after a declaration of an object '{n}' that is not in scope; not supported"
+  | none => pure ()
   let fd : TypedSource.FunctionDecl :=
     { name := n, symbol := n, type := ft, linkage := .external, definition := .none,
       isInline := false, noreturn := false, loc := pos, declLocs := #[dl] }
@@ -1894,12 +1944,13 @@ parameter's type, then to `size_t`, and the result to the declared return
 type. Without a prototype, a call with other than one integer argument is
 not supported: GCC compiles it as a call of an external `alloca`, which
 glibc does not define. Without a declaration the call is an implicit
-declaration, an error, as in GCC 14; with `-fpermissive` the implicit
+declaration (of `alloca` written alone, `bare`, `call`), an error, as in GCC 14; with `-fpermissive` the implicit
 declaration has the builtin's type `void *(size_t)`, as in GCC, and every
 call is the builtin. In the ISO dialects, and when the name is another
 declaration's or a function of another type (an ordinary function, as in
 GCC), the call is an ordinary call (`none`). -/
-partial def allocaCall (pos : SrcPos) (l : Syntax.Loc) (args : Array Syntax.Expr) : ElabM (Option AExpr) := do
+partial def allocaCall (pos : SrcPos) (l : Syntax.Loc) (args : Array Syntax.Expr) (bare : Bool) :
+    ElabM (Option AExpr) := do
   if !(← isGnu) then return none
   let t ← target
   let size := intType t.sizeT
@@ -1907,9 +1958,12 @@ partial def allocaCall (pos : SrcPos) (l : Syntax.Loc) (args : Array Syntax.Expr
   let idx ← match ← lookupOrdinary "alloca" with
     | some (.function idx) => pure idx
     | none =>
-      if !(← get).opts.permissive then return none
+      -- (Only for the callee `alloca` as written, `call`.)
+      if !(← get).opts.permissive || !bare then return none
       let _ ← implicitDeclaration l.pos l.first "alloca" (.mk voidPtr [size] false true)
-      pure ((← get).functions.size - 1)
+      -- (The function it declares, which it binds at file scope.)
+      let some (.function idx) ← lookupOrdinary "alloca" | return none
+      pure idx
     | _ => return none
   let some (k, ft) ← allocaFunction? idx | return none
   let .mk ret ps _ _ := ft

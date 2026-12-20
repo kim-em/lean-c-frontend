@@ -1165,10 +1165,15 @@ def visibleLinkedType? (name : String) (b : OrdBinding) : ElabM (Option QualType
   | none => return none
 
 /-- Record `t` as the type of the declaration with linkage `b` of `name`
-in the innermost scope (`Scope.linkedTypes`). -/
-def setLinkedType (name : String) (b : OrdBinding) (t : QualType) : ElabM Unit :=
-  modify fun s => { s with scopes := s.scopes.modify (s.scopes.size - 1) fun sc =>
+in the scope at `depth` (`Scope.linkedTypes`). -/
+def setLinkedTypeIn (depth : Nat) (name : String) (b : OrdBinding) (t : QualType) : ElabM Unit :=
+  modify fun s => { s with scopes := s.scopes.modify depth fun sc =>
     { sc with linkedTypes := sc.linkedTypes.insert name (b, t) } }
+
+/-- Record `t` as the type of the declaration with linkage `b` of `name`
+in the innermost scope (`Scope.linkedTypes`). -/
+def setLinkedType (name : String) (b : OrdBinding) (t : QualType) : ElabM Unit := do
+  setLinkedTypeIn ((← get).scopes.size - 1) name b t
 
 /-- Bind `name` in the scope at `depth`. -/
 def bindOrdinaryIn (depth : Nat) (name : String) (b : OrdBinding) : ElabM Unit :=

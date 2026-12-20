@@ -551,9 +551,34 @@ def callArgs (p : Program) (fn : Expr) (args : Array Expr) (ft : FunType) : Arra
   let some fd := fd? | return args
   let pt := listedType fd
   if !pt.prototyped || pt.variadic || pt.params.length != args.size then return args
+  -- (Not when a cast cannot convert them: the output calls it through a
+  -- cast, `printerCallee`.)
+  if !TypeNames.argsFitPrototype pt (args.map (·.ty.ty)) then return args
   return (args.zip pt.params.toArray).map fun (a, q) =>
     let q := q.valueType
     if a.ty.ty.same q.ty then a else .mk (.conv .cast a true false) q .rvalue a.loc
+
+/-- The callee of a call (of type `ft`) as listed: the function a direct
+call names, or that the output calls through a cast to the pointer to
+`ft` because it lists the function with another type
+(`TypeNames.calleeCast`, `Emit.castCallee?`, #398): `((int (*)())f)(1,
+2)` is listed as the call `f(1, 2)` is. -/
+def printerCallee (p : Program) (fn : Expr) (args : Array Expr) (ft : FunType) : Expr :=
+  match fn.node with
+  | .conv .functionDecay g _ _ => g
+  | .conv .pointerToPointer d true _ =>
+    match d.node, fn.ty.ty with
+    | .conv .functionDecay g@(.mk (.var (.global sym n)) _ _ _) _ _, .pointer (.mk (.function cft) _ _) =>
+      let fd? : Option FunctionDecl := match n with
+        | some n => p.sharedFunctions.find? (·.name == n)
+        | none => p.functions.find? (·.symbol == sym)
+      match fd? with
+      | some fd =>
+        if (CType.function cft).same (.function ft) &&
+            TypeNames.calleeCast ft (listedType fd) (args.map (·.ty.ty)) then g else fn
+      | none => fn
+    | _, _ => fn
+  | _ => fn
 
 def isMainRet (f : FunctionDecl) (s : Stmt) : Bool :=
   f.name == "main" && f.type.ret.ty == .int .int &&
@@ -898,9 +923,7 @@ partial def px (e : Expr) : B String := do
   -- *Calls the lowering generates*).
   | .call f args ft _ =>
     let args := callArgs c.p f args ft
-    let f' := match f.node with
-      | .conv .functionDecay g _ _ => g
-      | _ => f
+    let f' := printerCallee c.p f args ft
     return s!"(call {← px f'}{String.join ((← args.toList.mapM px).map (" " ++ ·))})"
   | .builtin .memcpy #[dst, src, n] _ _ =>
     -- The output's zeroing and string copies: of the whole destination,
