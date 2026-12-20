@@ -1108,7 +1108,44 @@ Each `GlobalVar` records:
   with another definition, tentative or not, through assembler names is
   `unsupported.common-symbol` (GCC's result depends on their order), as
   is one that another declaration of its symbol makes weak (GCC's
-  assembler rejects it). With
+  assembler rejects it). The value is settled in three steps:
+  - **Eligibility, per declaration.** While a declaration is elaborated,
+    `common` is set from that object's own declarations by the rule above,
+    with `weak` and `section` counted only as far as those declarations
+    give them. Each `__asm__` name of a symbol is its own entry at this
+    point: in `int c __attribute__((common)); extern int wc __asm__("c")
+    __attribute__((weak));`, `c` is common and not weak, and `wc` is weak
+    and not common.
+  - **Resolution by symbol.** Symbol resolution (`Elab/Symbols.lean`,
+    `resolveSymbols`, `symbolAttrsOf`) then computes each symbol's
+    attributes on its owner. It does not merge every declaration's
+    attributes:
+    - For a defined symbol (a common tentative definition counts as
+      defined), the owner keeps its own attributes. It gains `weak` only
+      if another name that is weak is referenced; `section` is never taken
+      from another name.
+    - For a symbol without a definition, the attributes of the referenced
+      names are combined. If none is referenced, those of the used names
+      are; failing that, the owner's own.
+
+    If the result makes a common object weak or puts it in a section, the
+    program is refused (`unsupported.common-symbol`, as for `return wc;`
+    in the example above), and that result is not written to the object.
+    A `nocommon` object that becomes weak or sectioned loses `nocommon`.
+    So no stage of elaboration stores `common` together with `weak`.
+  - **The invariant.** A program that passes the checker satisfies
+    `GlobalWT` (Check/WellTyped.lean):
+    - `common` implies `tentative` status, `external` linkage, not
+      thread-local, `attrs.weak` false and no `attrs.sectionName`;
+    - `nocommon` implies the same, and `common` false.
+
+    The public `LeanCFrontend.elaborate` and the CLI check before
+    returning a program, so their results satisfy it. An AST returned with
+    errors by the low-level `Elab.elaborate` need not. Neither need one
+    decoded and re-emitted with `--decode-json --no-check`: the JSON
+    decoder does not check this combination.
+
+  With
   the option `-fcommon` (`Options.fcommon`, docs/INTERFACE.md, *Tentative
   definitions*), a last tentative definition without the attribute (or
   whose `common` or `nocommon` is ignored) counts as having `common`, so
