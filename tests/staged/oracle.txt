@@ -52,6 +52,7 @@
 # #365 review: new tests, branch alloca-365 binary at 941e4624
 # #365 review: changed messages of the alloca rules and new calls in tests/elab/ok/alloca.c, branch alloca-365 binary at 941e4624
 # #380: new tests of overrides of compound literal reads, recorded with main at 9d5795b4
+# #382: new tests (__builtin_constant_p of addresses), branch constp-382 binary at b4c6eff0
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 65c8d7b6533e90406885723f346ce41f1f5c9797044d6806b2b8f06215b0b418
@@ -832,6 +833,8 @@ tests/elab/ok/complex-long-double-part.c 327e3701f4c0763ab3db7492e0ba5aa7091a585
 tests/elab/ok/complex-parts.c 027c6a13b7b837bf732e6010cc6eb1a60c2bd9d39bbd28033e23d4404b67e687
 tests/elab/ok/complex.c ae0ff3952fc42d1a8571840cc4a5e0c939ac7778af2f44e59993fc8225f158b1 host
 tests/elab/ok/composite.c 83249e8b5289014b293bb7634abff15a08d431ad87300b8ead4f94ab09a97f08
+tests/elab/ok/constant-p-addresses.c 29e75a0bdacc067153dbfee578acffdfcf56d9f25e74fa51e02ea4a25f97d4bf
+tests/elab/ok/constant-p-nullptr.c d894e7172824a09a74fdf3f2cae39ec29359e5db66357da5df99adf2f945115f
 tests/elab/ok/constexpr.c bd6a3d9179806c38435a88821baba49a044a02f028d74b78e71f61f08a5b10cc
 tests/elab/ok/enum-packed.c ae81fa9d107f6d5175a6ea47e1cb319786b6d9972c8ad75eaa87831f26d8e441
 tests/elab/ok/enum-range-extension.c dd4c49af6005c46da4c96c1772822e0de8a49c8356f42aff9b864a0bb6e855c7
@@ -1270,6 +1273,7 @@ tests/interp/progs/complex_long_double_parts.c 6462dfba85e9690de3932bfa0147aee65
 tests/interp/progs/complex_muldiv.c 07caa9c73ba85b2fed5c266629700fab06fe139ac837fca4e9e44750ea40cf9e host
 tests/interp/progs/complex_nan_sign.c 0411deba9462e30c90fc4675c44d00535fce3213ebfc5fc310525334a82cdc79 host
 tests/interp/progs/compound_lit.c 8f230169906e3a39359725eb933ba494046ea0dce86c546ebfc62096333f6ad9 host
+tests/interp/progs/constant_p_addresses.c d97458fd223d0f3c1ace38e7e244fc16d496f387569645febd1cfd7f8b8c83a3 host
 tests/interp/progs/conversions.c ef25c701346ffa49e77fd6287c680af61b2681dc91029295ad46425e8fc40c10 host
 tests/interp/progs/dead_ptr_defined.c e0b09b69ec356124475696208ba5a937ccc6bf56fa2ab5a9846ef40468705c00 host
 tests/interp/progs/dead_ptr_order_init.c f153835364ab136098373a96b32d7b0b1a3c18ea022382e5457fa53e512ea4b6 host
