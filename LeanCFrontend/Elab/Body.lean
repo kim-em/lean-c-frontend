@@ -859,7 +859,9 @@ partial def generic (pos : SrcPos) (ctrl : Syntax.Expr) (assocs : Array GenericA
   let s0 ← get
   let ct : QualType := match (bitFieldValue? s0 raw).bind (bitFieldOwnType s0) with
     | some t => QualType.ofType t
-    | none => c.ty.unqual
+    -- A pointer to a qualified function type as the pointer to the
+    -- unqualified one, as in GCC (`dropFnQuals`, #384).
+    | none => dropFnQuals c.ty.unqual
   -- Each association in source order, its type name and then its
   -- expression, whether or not it is selected: a tag or an enumerator
   -- declared in either is in scope from its declaration on (C17 6.2.1p4,
@@ -981,6 +983,9 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
         | e => pure e
       | _ => elabRValue written
     | _ => elabRValue written
+  -- Through a pointer to a qualified function type, the call is through
+  -- the pointer to the unqualified one (`unqualCallee`, #384).
+  let f := unqualCallee f
   let ft ← match f.ty.ty with
     | .pointer p => match p.ty with
       | .function ft => pure ft
@@ -1332,7 +1337,11 @@ partial def unary (pos : SrcPos) (op : UnaryOp) (x : Syntax.Expr) : ElabM AExpr 
     -- Not of (a part of) a `register` object, and otherwise recorded, in
     -- an operand evaluated or not (`LocalVar.notRegisterable`).
     noteAddress pos e false
-    return mkE (.addrOf e) (.ofType (.pointer e.ty)) .rvalue pos
+    let a := mkE (.addrOf e) (.ofType (.pointer e.ty)) .rvalue pos
+    -- The address of a function declared with a qualified function type
+    -- points to that type, as in GCC (`fnDesignatorType`, #384).
+    if e.ty.ty.isFunction then return qualFnDecay a (fnDesignatorType (← get) e)
+    return a
   | .deref =>
     let e ← elabRValue x
     let .pointer pt := e.ty.ty | fail pos "expr.deref" "invalid type argument of unary '*'"
@@ -1494,7 +1503,14 @@ partial def conditional (pos : SrcPos) (c a b : Syntax.Expr) : ElabM AExpr := do
       -- _Atomic struct S *` formed after `S` was completed and `pe` an
       -- `_Atomic struct S *` formed before, points to the 8-aligned
       -- `volatile` one.
-      let pt := qualify (compositeQual s (p.withQuals {}) (q.withQuals {})) (p.quals.union q.quals)
+      -- Two pointers to qualified function types point to the type with
+      -- the qualifiers both have, as in GCC (to which they are attributes
+      -- of the function, #384): `c ? pc : pu`, with `pc` a `const FT *`
+      -- and `pu` an `FT *`, is an `FT *`.
+      let qs := if p.ty.isFunction then
+          { const := p.quals.const && q.quals.const, volatile := p.quals.volatile && q.quals.volatile }
+        else p.quals.union q.quals
+      let pt := qualify (compositeQual s (p.withQuals {}) (q.withQuals {})) qs
       let pt ← if pt.ty matches .atomic (.composite _) .. then
           atomicVariant (pt.withWritten none) true pos
         else pure pt
@@ -3915,7 +3931,14 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     if s.constexpr then fail pos "decl.constexpr-function" s!"function '{name}' declared constexpr"
     if init.isSome then fail pos "decl.function-init" s!"function '{name}' is initialized like a variable"
     if asmLabel.isSome then asmLabelCheck pos
-    let _ ← declareFunction name pos (declTokens decl) ft s a (asmName asmLabel) false d.type.written
+    let idx ← declareFunction name pos (declTokens decl) ft s a (asmName asmLabel) false d.type.written
+    -- Declared with a qualified function type (`const FT f;`): the
+    -- qualifiers, merged with those of its other declarations
+    -- (`State.fnQuals`, #384).
+    let q := d.type.quals.cvr
+    if !q.isNone then
+      let k := linkKey true idx
+      modify fun st => { st with fnQuals := st.fnQuals.insert k ((st.fnQuals[k]?.getD {}).union q) }
     return #[]
   | _ =>
   if s.isInline || s.noreturn then

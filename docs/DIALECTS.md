@@ -110,7 +110,7 @@ The acceptance tests are `tests/elab/ok/c23.c` and
 | `nullptr` and `nullptr_t` (`typeof(nullptr)`, and `<stddef.h>` on every host: where the host's header has no `nullptr_t`, as with GCC 11 and Clang 15, the frontend's `<stddef.h>` declares it) | |
 | `va_start(ap, ...)` (glibc's `<stdarg.h>`: `__builtin_va_start(ap, 0)`) | arguments after the `va_list` are ignored, with no warning |
 | `[[deprecated]]`, `[[fallthrough]]`, `[[maybe_unused]]`, `[[nodiscard]]`, `[[noreturn]]`, `[[unsequenced]]`, `[[reproducible]]`, and `[[gnu::...]]` | `gnu::` attributes go through the GNU attribute handling |
-| `typeof`, `typeof_unqual` | `typeof` is also a GNU keyword |
+| `typeof`, `typeof_unqual` | `typeof` is also a GNU keyword, `__typeof__` before C23; in `c23` and `gnu23`, as in GCC, `typeof` and `typeof_unqual` (not `__typeof__`) drop the qualifiers of a qualified function type and of a pointer to one (docs/AST.md, *Qualified function types*) |
 | binary constants, digit separators, `u8` character constants | binary constants are also GNU |
 | `= {}` | also GNU |
 | unnamed parameters in function definitions | |

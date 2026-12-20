@@ -98,8 +98,8 @@ partial def cTypeSpec (acc : Acc) (t : TypeSpec) : Acc :=
   match t with
   | .struct _ s => cStructSpec acc s
   | .enum _ s => cEnumSpec acc s
-  | .typeofExpr _ _ e => cExpr acc e
-  | .typeofType _ _ t | .atomic _ t => cTypeName acc t
+  | .typeofExpr _ _ _ e => cExpr acc e
+  | .typeofType _ _ _ t | .atomic _ t => cTypeName acc t
   | _ => acc
 
 partial def cDeclSpec (acc : Acc) (s : DeclSpec) : Acc :=

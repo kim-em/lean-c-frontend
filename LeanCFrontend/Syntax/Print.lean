@@ -128,6 +128,12 @@ def tokKind : TokKind → String
 
 def joinSep (sep : String) (xs : Array String) : String := sep.intercalate xs.toList
 
+/-- The opening of a `typeof` specifier: `__typeof__(`, or the C23
+spelling (`std`, which only the C23 dialects lex) `typeof(` or
+`typeof_unqual(`. -/
+def typeofWord (unqual std : Bool) : String :=
+  if unqual then "typeof_unqual(" else if std then "typeof(" else "__typeof__("
+
 mutual
 
 /-- The precedence level of an expression's top production: 15 for primary
@@ -308,8 +314,8 @@ partial def typeSpec : TypeSpec → String
   | .struct _ s => structSpec s
   | .enum _ e => enumSpec e
   | .typedefName _ n => n
-  | .typeofExpr _ u e => (if u then "typeof_unqual(" else "__typeof__(") ++ expr e ++ ")"
-  | .typeofType _ u t => (if u then "typeof_unqual(" else "__typeof__(") ++ typeName t ++ ")"
+  | .typeofExpr _ u d e => typeofWord u d ++ expr e ++ ")"
+  | .typeofType _ u d t => typeofWord u d ++ typeName t ++ ")"
   | .atomic _ t => "_Atomic(" ++ typeName t ++ ")"
 
 partial def declSpec : DeclSpec → String

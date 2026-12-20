@@ -372,6 +372,14 @@ structure State where
   tags : ScopedMap TagBinding := {}
   globals : Array GlobalVar := #[]
   functions : Array TypedSource.FunctionDecl := #[]
+  /-- The qualifiers of the functions declared with a qualified function
+  type (`const FT f;`, with `FT` a typedef of a function type; C17 6.7.3p9
+  leaves it undefined), by the key of their designators (`linkKey`): the
+  union of those of every declaration, as GCC merges them (to GCC, `const`
+  is `__attribute__((const))` and `volatile` `__attribute__((noreturn))`).
+  The designator has the unqualified type; its decay and its address have
+  the qualified one (`fnDesignatorType`, #384). -/
+  fnQuals : Std.HashMap String Quals := {}
   strings : Array StringData := #[]
   /-- The other names of the symbols of `globals` and `functions`
   (`Program.sharedGlobals`, `Program.sharedFunctions`), set by
@@ -2389,7 +2397,10 @@ where
         let len := match n with
           | .fixed k => toString k | .incomplete => "" | .variable _ | .unspecified => "*"
         go e (i ++ "[" ++ len ++ "]") false
+      -- A qualified function type, which no declarator spells: its
+      -- qualifiers applied to `__typeof__` of the unqualified type.
       | .function f =>
+        if !qs.isEmpty then withInner (qs ++ " __typeof__(" ++ go q.unqual "" false ++ ")") inner else
         let i := if innerIsPtr then "(" ++ inner ++ ")" else inner
         let ps := if !f.prototyped then "" else
           if f.params.isEmpty && !f.variadic then "void" else

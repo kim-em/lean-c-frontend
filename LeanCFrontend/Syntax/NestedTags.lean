@@ -116,8 +116,8 @@ partial def cTypeSpec (n : Ctx) (acc : Acc) (t : TypeSpec) : Acc :=
     cStructSpec n (if n.reject tag ms.isSome then acc.push (l.pos, .nestedTagBody) else acc) s
   | .enum l s@(.mk _ tag _ es _ _) =>
     cEnumSpec n (if n.reject tag es.isSome then acc.push (l.pos, .nestedTagBody) else acc) s
-  | .typeofExpr _ _ e => cExpr n acc e
-  | .typeofType _ _ t | .atomic _ t => cTypeName n acc t
+  | .typeofExpr _ _ _ e => cExpr n acc e
+  | .typeofType _ _ _ t | .atomic _ t => cTypeName n acc t
   | _ => acc
 
 /-- A declaration's specifiers. -/

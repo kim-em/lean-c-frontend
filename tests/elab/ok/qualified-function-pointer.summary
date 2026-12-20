@@ -1,0 +1,7 @@
+object pc: const CFT *, external linkage, tentative definition, align 8
+object pv: volatile VFT *, external linkage, tentative definition, align 8
+object pu: FT *, external linkage, definition, align 8
+  data: addr f+0
+function f: int (int), external linkage, external definition
+function g: int (const CFT *, int), external linkage, external definition
+function h: int (int), external linkage, external definition

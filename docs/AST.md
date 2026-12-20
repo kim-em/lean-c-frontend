@@ -302,6 +302,76 @@ is ill-formed (`Check.tyOK`).
 
 Qualifiers on an array type are kept on its element type (C11 6.7.3p9).
 
+**Qualified function types.** A function type may carry `const` and
+`volatile` (`QualType.quals` of a `function` type), written through a
+typedef or `__typeof__` (`typedef int FT(int); const FT *p;`). C17
+6.7.3p9 makes such a type undefined; GCC accepts it (with `-pedantic`,
+"ISO C forbids qualified function types") and reads `const` as
+`__attribute__((const))` and `volatile` as `__attribute__((noreturn))`.
+The frontend types these programs as GCC 14 does (black-box tests at -O0
+and -O2, on x86-64 and on AArch64, in every dialect; #384):
+
+- The qualifiers are part of the type: `const FT *` and `FT *` are
+  different types, not compatible (`__builtin_types_compatible_p` is 0,
+  and redeclaring an object or parameter with the other is
+  `decl.conflicting-types`); `const FT` and `FT` are compatible, as other
+  types differing only in their qualifiers are.
+- A designator of a qualified function type (`*p`) has it, and decays to
+  the pointer to it: the decay (`functionDecay`, to the pointer to the
+  unqualified type, which `ConvOK` requires) is converted
+  (`pointerToPointer`) to the pointer to the qualified type. A function
+  declared with a qualified function type (`const FT f;`) keeps the
+  unqualified type, in its declaration (`FunctionDecl.type` has no
+  qualifiers) and in its designator (`varFunction` requires none), but,
+  as in GCC, its decay and its address (`&f`) point to the qualified
+  type, with the qualifiers of all its declarations, and `__typeof__(f)`
+  is the qualified type.
+- A call through a pointer to a qualified function type is a call through
+  the pointer to the unqualified one: the callee is converted
+  (`pointerToPointer`) to it, or, for a designator's decay, is the decay
+  itself (`CallOK` requires the pointer to the unqualified type). The
+  qualifiers do not change the call: it is the ordinary call, which is
+  what GCC does when the callee keeps the attributes' promises. GCC's
+  code for one that does not is not modelled: through a `const` pointer,
+  GCC drops a call whose value is not used even at -O0, and at -O1 and
+  above merges equal calls; through a `volatile` one, GCC does not return
+  from the call (the program crashes or runs on into other code, even at
+  -O0). The frontend makes the call and returns from it (as it does for a
+  `_Noreturn` function that returns).
+- Between pointers to function types, the conversion as if by assignment
+  (6.5.16.1, also of an argument and a return value) may drop the
+  function type's qualifiers silently; one that adds a qualifier is GCC's
+  warning (-Wdiscarded-qualifiers, "makes '__attribute__((const))'
+  qualified function pointer from unqualified"),
+  `conv.qualified-function-pointer`. Only the function type's own
+  qualifiers: a `const FT **` does not convert to an `FT **`
+  (`conv.incompatible-pointer`). Between `void *` and a function pointer
+  (a GNU extension), GCC compares no qualifiers, so neither does the
+  frontend (`const void *` converts to `FT *`, and `const FT *` to
+  `void *`, silently).
+- The second and third operands of `?:`, pointers to compatible function
+  types, give the pointer to the function type with the qualifiers both
+  have (`c ? pc : pu` is an `FT *`), not, as for other pointees, those of
+  either. A function pointer and `void *` give, as for an object pointer,
+  `void *` with the qualifiers of both (`const void *`).
+- The controlling expression of `_Generic` and the C23 `typeof` and
+  `typeof_unqual` (but not `__typeof__`, nor `typeof` in the GNU dialects
+  before C23, where it is `__typeof__`) give a qualified function type
+  without its qualifiers, and a pointer to one as the unqualified pointer
+  to the unqualified type: `typeof` of a `const FT *const` is an `FT *`,
+  and `_Generic(pc, FT *: 1, const FT *: 2)` is 1. A pointer to a pointer
+  to one keeps them.
+- `--emit=c` prints a qualified function type as the qualified
+  `__typeof__` of the unqualified type (`const __typeof__(int (int)) *p`),
+  in every dialect, so that the output has the original's types and GCC
+  reads the same attributes; `--emit=decls` prints the qualifiers on the
+  function type (`*const fn(int) -> int`). A function's own qualifiers,
+  which the program does not record, are not printed: its declaration in
+  the output is that of the unqualified type, and the conversions of its
+  decay and address are printed as casts.
+- `restrict` (`decl.restrict`) and `_Atomic` (`decl.atomic-function`) on
+  a function type are errors, also through `__typeof__`, as in GCC.
+
 **Atomic types.** `_Atomic` is not a qualifier in this AST: both
 `_Atomic(T)` and the `_Atomic` qualifier give `atomic base size align`,
 where `base` is the unqualified non-atomic type, and the other qualifiers
@@ -4063,9 +4133,9 @@ a pointer to a function taking and returning the one before (`typedef T0
   flags (an atomic type with the same size and alignment, a type without
   components the same type), and components that print the same. The
   typedef name a type was written with and the alignments of aligned
-  typedefs are not part of it, the qualifiers of an array are those of its
-  elements, and a function type's qualifiers (which C cannot spell) are
-  not. A 128-bit hash of what is printed (`TypeNames.Info.classHex`)
+  typedefs are not part of it, and the qualifiers of an array are those of
+  its elements; a function type's qualifiers are part of it (*Qualified
+  function types*). A 128-bit hash of what is printed (`TypeNames.Info.classHex`)
   finds the candidates, and a type is given the name of one only after
   checking that the two print the same (`TypeNames.samePrint`, through a
   memo of the pairs of nodes compared, so in time linear in their size

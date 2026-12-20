@@ -118,6 +118,11 @@ def lexerTests : List TestCase :=
    checkEq "gnu keyword" (one "__attribute__") (some (.kw .attribute)),
    checkEq "typeof is gnu-only before c23" (one "typeof" c17) (some (.ident "typeof")),
    checkEq "typeof in gnu17" (one "typeof") (some (.kw .typeof)),
+   -- C23 `typeof` is lexed apart from `__typeof__`, which GCC types
+   -- differently for a qualified function type (#384), also in gnu23.
+   checkEq "typeof in c23" (one "typeof" c23) (some (.kw .typeofStd)),
+   checkEq "typeof in gnu23" (one "typeof" ⟨.c23, true⟩) (some (.kw .typeofStd)),
+   checkEq "__typeof__ in gnu23" (one "__typeof__" ⟨.c23, true⟩) (some (.kw .typeof)),
    checkEq "bool in c23" (one "bool" c23) (some (.kw .bool)),
    checkEq "bool in c17" (one "bool" c17) (some (.ident "bool")),
    checkEq "asm in c11" (one "asm" ⟨.c11, false⟩) (some (.ident "asm")),

@@ -87,14 +87,27 @@ def bitFieldOwnType (s : State) (m : Member) : Option CType := do
   | some k => return .int k
   | none => return .int (.bits bf.signed bf.width)
 
+/-- The type of an expression `e`, with the qualifiers of a function
+declared with a qualified function type when `e` designates it
+(`State.fnQuals`): the type GCC gives the designator, whose decay and
+address point to it (#384). -/
+def fnDesignatorType (s : State) (e : AExpr) : QualType :=
+  match e.node, e.ty.ty with
+  | .var (.global k), .function _ => match s.fnQuals[k]? with
+    | some q => e.ty.addQuals q
+    | none => e.ty
+  | _, _ => e.ty
+
 /-- The type the operand `e` of `typeof`, `sizeof`, `__alignof__` or
 `__auto_type` has, as GCC types it: for the value of a bit-field, GCC's
-type of the field (`bitFieldOwnType`). -/
+type of the field (`bitFieldOwnType`); for a function declared with a
+qualified function type, the qualified type (`fnDesignatorType`). -/
 def operandType (e : AExpr) : ElabM QualType := do
   let s ← get
   match (bitFieldValue? s e).bind (bitFieldOwnType s) with
   | some t => return QualType.ofType t
-  | none => return e.ty
+  | none => return fnDesignatorType s e
+
 
 /-- Whether the operand `e` of `sizeof`, `_Alignof`, `typeof`,
 `__auto_type` or `_Generic` has, as those operators see it (`operandType`),
@@ -912,6 +925,19 @@ where
     | .atomic .. => true
     | _ => !t.quals.isNone
 
+/-- A qualified function type without its qualifiers, and a pointer to
+one as the unqualified pointer to the unqualified function type (its own
+qualifiers go too): the type GCC gives the C23 `typeof` and
+`typeof_unqual` (not `__typeof__`) and the controlling expression of
+`_Generic` (black-box tests of GCC 14; #384). `const FT * const p` gives
+`FT *`. Any other type is unchanged, also a pointer to a pointer to a
+qualified function type. -/
+def dropFnQuals (t : QualType) : QualType :=
+  match t.ty with
+  | .function _ => if t.quals.cvr.isNone then t else t.unqual
+  | .pointer p => if p.ty.isFunction && !p.quals.cvr.isNone then .ofType (.pointer p.unqual) else t
+  | _ => t
+
 /-! ## Declaration specifiers -/
 
 /-- Elaborated declaration specifiers. -/
@@ -1390,7 +1416,7 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
     match ← lookupOrdinary n with
     | some (.typedef t) => return t.withWritten (some n)
     | _ => fail l.pos "decl.unknown-type" s!"unknown type name '{n}'"
-  | .typeofExpr l unqual e =>
+  | .typeofExpr l unqual std e =>
     -- The operand's entry, reserved before the operands inside it
     -- (`State.typeofOperands`).
     -- (Through `modifyGet`: a state read for the size would be held while
@@ -1421,10 +1447,12 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
       dropped x
       modify fun s => { s with typeofOperands := s.typeofOperands.set! slot (some x) }
     let xt ← operandType x
-    return if unqual then unqualDeep xt else xt.withWritten none
-  | .typeofType _ unqual tn =>
+    let t := if unqual then unqualDeep xt else xt.withWritten none
+    return if std then dropFnQuals t else t
+  | .typeofType _ unqual std tn =>
     let t ← elabTypeName H tn
-    return if unqual then unqualDeep t else t
+    let t := if unqual then unqualDeep t else t
+    return if std then dropFnQuals t else t
   | .atomic l tn =>
     let t ← elabTypeName H tn
     if !t.quals.isNone || t.ty.isAtomic then

@@ -166,9 +166,12 @@ inductive TypeSpec where
   | struct (loc : Loc) (spec : StructSpec)
   | enum (loc : Loc) (spec : EnumSpec)
   | typedefName (loc : Loc) (name : String)
-  /-- `typeof(expr)`; `unqual` for `typeof_unqual`. -/
-  | typeofExpr (loc : Loc) (unqual : Bool) (e : Expr)
-  | typeofType (loc : Loc) (unqual : Bool) (ty : TypeName)
+  /-- `typeof(expr)`; `unqual` for `typeof_unqual`; `std` for the C23
+  spellings `typeof` and `typeof_unqual`, not GCC's `__typeof__` (nor
+  `typeof` in the GNU dialects before C23), which GCC types apart for a
+  qualified function type (#384). -/
+  | typeofExpr (loc : Loc) (unqual : Bool) (std : Bool) (e : Expr)
+  | typeofType (loc : Loc) (unqual : Bool) (std : Bool) (ty : TypeName)
   /-- `_Atomic(T)`. -/
   | atomic (loc : Loc) (ty : TypeName)
 
@@ -501,8 +504,8 @@ def Attribute.wrapper? (toks : Array Token) : Attribute → Option Loc
     return none
 
 def TypeSpec.loc : TypeSpec → Loc
-  | .base l _ | .struct l _ | .enum l _ | .typedefName l _ | .typeofExpr l _ _
-  | .typeofType l _ _ | .atomic l _ => l
+  | .base l _ | .struct l _ | .enum l _ | .typedefName l _ | .typeofExpr l _ _ _
+  | .typeofType l _ _ _ | .atomic l _ => l
 
 def DeclSpec.loc : DeclSpec → Loc
   | .storage l _ | .qual l _ | .func l _ | .alignasType l _ | .alignasExpr l _ => l

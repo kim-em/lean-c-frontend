@@ -47,8 +47,11 @@ inductive Keyword where
   | threadLocal
   -- C23
   | constexpr | false | nullptr | true
-  /-- `typeof` (C23 and GNU dialects), `__typeof__`, `__typeof`. -/
+  /-- `typeof` (GNU dialects before C23), `__typeof__`, `__typeof`. -/
   | typeof
+  /-- `typeof` in the C23 dialects, which GCC types apart from
+  `__typeof__`: it drops the qualifiers of a function type (#384). -/
+  | typeofStd
   /-- `typeof_unqual` (C23). -/
   | typeofUnqual
   -- GNU
@@ -100,7 +103,7 @@ def Keyword.spelling : Keyword → String
   | .complex => "_Complex" | .generic => "_Generic" | .imaginary => "_Imaginary"
   | .noreturn => "_Noreturn" | .staticAssert => "_Static_assert"
   | .threadLocal => "_Thread_local" | .constexpr => "constexpr" | .false => "false"
-  | .nullptr => "nullptr" | .true => "true" | .typeof => "__typeof__"
+  | .nullptr => "nullptr" | .true => "true" | .typeof => "__typeof__" | .typeofStd => "typeof"
   | .typeofUnqual => "typeof_unqual" | .attribute => "__attribute__"
   | .extension => "__extension__" | .asm => "__asm__" | .builtinVaArg => "__builtin_va_arg"
   | .builtinOffsetof => "__builtin_offsetof" | .builtinVaList => "__builtin_va_list"

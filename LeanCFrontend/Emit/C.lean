@@ -373,7 +373,13 @@ where
         | .variable b => c.locals.getD b (mangle b)
         | .unspecified => "*"
       go (e.addQuals q.quals) (i ++ "[" ++ len ++ "]") false
+    -- A qualified function type, which no declarator spells: its
+    -- qualifiers applied to `__typeof__` of the unqualified type (#384).
     | .function f =>
+      if !qs.isEmpty then
+        let b := qs ++ " __typeof__(" ++ go q.unqual "" false ++ ")"
+        if inner.isEmpty then b else b ++ " " ++ inner
+      else
       let i := if ptr then "(" ++ inner ++ ")" else inner
       let ps :=
         if !f.prototyped then ""
@@ -476,6 +482,9 @@ where
         | .unspecified => "*"
       go c (e.addQuals q.quals) (i ++ "[" ++ len ++ "]") false false
     | .function f =>
+      if !qs.isEmpty then
+        let b := qs ++ " __typeof__(" ++ (← go c q.unqual "" false false) ++ ")"
+        return if inner.isEmpty then b else b ++ " " ++ inner
       let i := if ptr then "(" ++ inner ++ ")" else inner
       let ps ←
         if !f.prototyped then pure ""
