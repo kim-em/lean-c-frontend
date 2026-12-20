@@ -28,23 +28,24 @@ A `Program` (`Ast/Program.lean`) has:
 - `fileAsms`: the file-scope basic `asm` statements (GNU), in source order,
   each its assembler text (`template`) and position (*Inline assembly*).
   Their order relative to the function definitions and the objects is
-  that of the positions' offsets (`loc.offset`, the byte offset in the
-  preprocessed translation unit): a defined function's `loc` is its
+  that of the positions in the translation unit (*Source positions*
+  below: by `sections`, then offset): a defined function's `loc` is its
   definition's, and where GCC outputs an object or function among them is
   `outputLoc`, when present, else `loc` (*Objects*, *Functions*);
 - `builtins`: the embedder's builtins the program was elaborated with
   (`Env.builtins`), which its `embedder` builtin nodes name (*Builtins*);
 - `pragmas`: the pragmas outside function bodies (*Pragmas* below), in
   source order. Their positions place them among the declarations as for
-  `fileAsms`: by `loc.offset` against the positions of the objects,
-  functions (`loc`, `declLocs`) and composites (`defRange`);
+  `fileAsms`: in the order of the unit, against the positions of the
+  objects, functions (`loc`, `declLocs`) and composites (`defRange`);
 - `sharedGlobals` and `sharedFunctions`: the other C identifiers of the
   objects and functions of `globals` and `functions`, which share their
   symbols through `__asm__` labels (*Objects*, *Functions*), in the order of
   their first declarations;
 - `usedExternals`: the symbols of the objects and functions with external
   linkage that the unit uses in the sense of C11 6.9p5, each once, sorted
-  (*Used external identifiers* below).
+  (*Used external identifiers* below);
+- `sections`: the order of the unit's positions (*Source positions*).
 
 ### Used external identifiers
 
@@ -117,6 +118,65 @@ own reads `usedExternals` (and the references the AST keeps, for the
 functions of the previous paragraph). `--emit=c` does not reproduce the
 uses the AST does not keep, so the output's own `usedExternals` may be
 fewer.
+
+### Source positions
+
+A position (`SrcPos`) is a presumed file, line and column, as the line
+markers give them (what diagnostics print), and an `offset`: the token's
+byte offset in its file's text (#402). A file's text is the lines of the
+preprocessed translation unit that the line markers assign to it, one
+after another, without the line markers themselves and without the blank
+lines (those of nothing but white space). So the offset does not depend on
+what precedes the file in the unit, on the length of other files' names or
+on the blank lines a preprocessor writes to keep the line numbers (which
+depend on what it wrote before): a header that is preprocessed alike in two
+units gives its declarations, composites and every other position the same
+positions in both, so that a unit's program extends the header's
+(`Check.Extends`, docs/INTERFACE.md, *Proofs by reduction*) whatever the
+unit's name or the text before the `#include`. The same holds for the
+main file after different headers: a multi-line `#define`, which one unit's
+preprocessed text gives as blank lines and another's as a line marker, is
+in neither's text (`tests/cli/run.sh`, `multi-line-define-positions`;
+`KernelExtends.multiLineDefine`).
+
+The offset is a byte offset in the file's preprocessed text, not in its
+source file: the preprocessor has removed comments, directives and line
+splices (a backslash-newline counts no bytes) and expanded macros, as it
+writes the text. It is not a source byte offset because the external
+preprocessor gives none: its line markers give presumed lines (which
+`#line` changes), and its columns are those of its output. What it gives is
+deterministic in the file's text and the macros in force, which is what a
+header's identity needs. A file's source bytes are located by its presumed
+line and column (the built-in preprocessor's columns count the source's
+bytes on the physical line, after a splice from its start).
+
+A file entered several
+times (a header without a guard, or `#line` naming a file again) continues
+its text where it stopped, so in one unit a file and an offset identify a
+token, and the offsets of one file are in the order of its tokens. An
+offset is 0 also for a position that is not a token's.
+
+The frontend's own headers are presumed to be in `<cfrontend-include>`
+(`<cfrontend-include>/stddef.h`; #290), with both preprocessors, wherever
+they are cached (`$XDG_CACHE_HOME`, `$HOME`): no position, file name or
+offset depends on the cache's path.
+
+Positions of different files are ordered by `sections` (`Program.sections`,
+`SectionIndex`): the runs of consecutive tokens of one presumed file, in
+the order of the unit, each its file and the offset of its first token.
+A position is in the last section of its file that starts at or before its
+offset (the file's first, for one before it), and positions compare by
+section, then offset (`SectionIndex.key`); for tokens that is their order
+in the preprocessed unit. In one file, offsets alone compare. The parser
+records the sections of the tokens it parses (`TranslationUnit.sections`),
+so the elaborator orders positions by them however it is called. Each
+file's sections start at strictly increasing offsets, and two consecutive
+sections are of two files (the decoders reject others). A program without
+sections orders only the positions of one file. The sections are the only
+part of a program that depends on the rest of the unit: `WellTyped` and the
+checker do not read them, and `Check.Extends` does not compare them.
+Linking (`Link.link`) keeps the sections of a single unit; a program
+linked from several has none, its positions coming from several units.
 
 ### Pragmas
 
@@ -625,9 +685,9 @@ defined in a member list: a definition inside a member's declaration, as
 `inner` in `struct outer { struct inner *p; struct inner { int a; } in; };`
 (where `in` has the range of `struct inner { int a; } in;` and `p` that of
 `struct inner *p;`), has its `defRange` inside that member's
-`declRange`. Inside is by `offset`, the byte offset in the preprocessed
-translation unit, of both ends: compare `offset`s, not files, lines and
-columns, which need not order the declarations (with the built-in
+`declRange`. Inside is in the order of the unit (*Source positions*: by
+`offset` in one file, else by `sections`), of both ends: compare positions
+so, not by lines and columns, which need not order the declarations (with the built-in
 preprocessor, the declarations of one macro invocation, such as one that
 expands to `int a; int b;`, all have the invocation's file, line and
 column at both ends; the external preprocessor gives columns in the
@@ -640,7 +700,7 @@ or a `_Static_assert` gives no member, and so no range. This holds in the
 table of one translation unit: after linking, a composite's `defRange` and
 its members' `declRange`s are those of the unit whose entry was kept, and
 the entries of a nested type and of the type around it may be kept from
-different units, whose offsets are not comparable. It is none when typing
+different units, whose positions are not comparable. It is none when typing
 had no tokens to place the `;` (a syntax tree typed without them,
 `Elab.DeclSource`, as `scopeStart` of a `DeclLoc`), and for the members of
 the structures the frontend declares itself, such as `__va_list_tag`,
@@ -1180,8 +1240,9 @@ Each `GlobalVar` records:
   block that contains the identifier, the `}` of a compound statement (a
   function body or a statement expression's included), or the last token
   of a selection or iteration statement or of one of their sub-statements
-  (6.8.4p3, 6.8.5p5). A reference whose `loc.offset` is above
-  `scopeStart.offset` and (at block scope) at most `scopeEnd.offset` is in
+  (6.8.4p3, 6.8.5p5). A reference whose `loc` is after `scopeStart` and
+  (at block scope) not after `scopeEnd`, in the order of the unit
+  (*Source positions*: by offset in one file, else by `sections`), is in
   the declaration's scope, unless an inner declaration hides it; so after
   `{ extern _Alignas(8) int x; ... }`, a reference to `x` resolves to the
   file-scope declarations again. An implicit declaration of a function has
@@ -5571,7 +5632,8 @@ decoder, may describe a different encoding.
   `SrcPos` is written as the array `[file, line, col, offset]`, where
   `file` is an index into `files`. As in `SrcPos`, lines and columns are
   1-based, column 0 means unknown, and `offset` is the token's byte offset
-  in the lexed text (0 for a position that is not a token's).
+  in its file's text (*Source positions*; 0 also for a position that is
+  not a token's).
 - The tables `types` and `files` list entries in order of first use: the
   encoder writes the document in order, and adds a type (or file) to its
   table when it first writes a reference to it, after the type's own
@@ -5601,6 +5663,7 @@ decoder, may describe a different encoding.
 | `sharedGlobals` | array of `GlobalVar`, the other C identifiers of the objects' symbols (*Objects*); optional: absent means none, and the encoder omits it when there are none |
 | `sharedFunctions` | array of `FunctionDecl`, the other C identifiers of the functions' symbols (*Functions*); optional, as `sharedGlobals` |
 | `usedExternals` | array of strings, strictly increasing (each once, sorted by code point; the decoder refuses another order), the external symbols the unit uses (*Used external identifiers*); optional: absent means none, and the encoder omits it when there are none |
+| `sections` | array of `[F,N]`, the sections (*Source positions*): `F` an index into `files`, `N` the offset of the section's first token; each file's starts increase strictly and two consecutive sections are of two files (the decoder rejects others); optional: absent means none, and the encoder omits it when there are none |
 
 ### Types
 
@@ -5689,9 +5752,11 @@ whole is omitted when it is none, and a document written before it decodes
 as declarations without provenance. Then the optional `"scopeStart":P` and
 `"scopeEnd":P` (#117; *Objects*), each omitted when none; the decoder
 rejects a line or column 0 in either, either on an implicit declaration, a
-`scopeEnd` at file scope, a `scopeStart` whose offset is below the
-identifier's, and a `scopeEnd` whose offset is not above the identifier's
-and `scopeStart`'s; a document written before them decodes as declarations
+`scopeEnd` at file scope, a `scopeStart` before the identifier, and a
+`scopeEnd` not after the identifier and `scopeStart`, in the order of the
+unit (*Source positions*: by offset in one file, else by the document's
+`sections`, not checked for two files that it has no sections of); a
+document written before them decodes as declarations
 without them. The decoder rejects a `sha256` that is
 not 64 lower-case hexadecimal digits, and one with the origin `marker`. The decoder
 rejects an empty `spelling`, a `params` whose elements are all `null`, and an implicit declaration that is not a
@@ -5793,7 +5858,7 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
   member is `none`; `max` may be larger than 2^53, a decimal string then).
 
 For example, the lvalue conversion of a local `x` of type `int` (type
-reference 3, file 0, line 4, column 10, byte offset 57 in the lexed text):
+reference 3, file 0, line 4, column 10, byte offset 57 in file 0's text):
 
 ```json
 {"kind":"conv","type":3,"cat":"rvalue","loc":[0,4,10,57],"convKind":"lvalue",
@@ -6744,7 +6809,9 @@ which `tests/json/run.sh` checks is up to date):
   empty: an object of `composites`, `enums`, `strings`, `globals`,
   `globalInits` (aligned with `globals`), `functions` and `locals`, in the
   AST's encodings; a type entry may name a composite or enumeration from
-  2^32 on, the source-only one of that index less 2^32.
+  2^32 on, the source-only one of that index less 2^32;
+- `sections`, last, when not empty: the order of the positions, as the
+  AST's (*Source positions*; lowering copies it).
 
 `TypedSource.JsonCodec.encodeString`, `encodeChecked`, `decodeString`
 and `roundTrip` (`TypedSource/Json.lean`) are the codec;

@@ -1053,6 +1053,8 @@ structure Program where
   /-- The external symbols the unit uses (`Ast.Program.usedExternals`),
   which lowering copies. -/
   usedExternals : Array String := #[]
+  /-- The order of the translation unit's positions (`Ast.Program.sections`). -/
+  sections : Array (String × Nat) := #[]
   deriving Inhabited
 
 end LeanCFrontend.TypedSource

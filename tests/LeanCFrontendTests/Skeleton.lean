@@ -714,10 +714,16 @@ def headerCacheAliases : TestCase :=
           let at? (needle : String) : Option Nat :=
             let parts := r.text.splitOn needle
             if parts.length == 2 then some parts.head!.length else none
+          -- Found under `own`, a bundled header is presumed to be in
+          -- `Headers.presumedDir` (#290); under another spelling it would
+          -- keep that spelling.
+          let shown := Headers.presumedDir
           for h in ["tgmath.h", "float.h"] do
-            if (at? s!"# 1 \"{own}/{h}\"").isNone then
+            if (at? s!"# 1 \"{shown}/{h}\"").isNone then
               return some s!"{label}: the bundled {h} is not found once under '{own}'"
-          let bundled := (at? s!"# 1 \"{own}/float.h\"").get!
+          if (r.text.splitOn s!"\"{own}/").length > 1 then
+            return some s!"{label}: a line marker names the directory '{own}' of the bundled headers"
+          let bundled := (at? s!"# 1 \"{shown}/float.h\"").get!
           let some hostAt := at? "host_float" | return some s!"{label}: host_float is not found once"
           unless bundled < hostAt do return some s!"{label}: the host's float.h comes before the bundled one"
           match first with

@@ -286,17 +286,16 @@ if [ $mode = rerecord ]; then
 fi
 export BIN
 # The directory of the frontend's own headers (`Headers.directory`: under
-# $XDG_CACHE_HOME, or $HOME/.cache) is in the output twice over: by its
-# path, which the files table gives for each of them that it includes, and
-# by its length, which moves every offset after an include of one
-# (`loc.offset` counts the preprocessed translation unit, line markers
-# included), even where no path is given. So every mode sets
-# XDG_CACHE_HOME (and so the directory) to a private directory made for
-# the run, /tmp/cfrontend-staged.XXXXXXXXXX (`mktemp -d`, so its path has
-# one length on every host, for every user), removed at the end, and the
-# path is replaced with `@HDRCACHE@` before hashing: the hashes do not
-# depend on $HOME, or on the user. Recording also runs with a second one
-# of another length (STAGED_ALT), to find the entries that depend on it.
+# $XDG_CACHE_HOME, or $HOME/.cache) is in no output: the headers are named
+# `<cfrontend-include>/NAME` (#290), and offsets count bytes of each file's
+# own text (#402), not of the unit, so the directory's length moves none.
+# To be safe, every mode still sets XDG_CACHE_HOME (and so the directory)
+# to a private directory made for the run,
+# /tmp/cfrontend-staged.XXXXXXXXXX (`mktemp -d`, so its path has one length
+# on every host, for every user), removed at the end, and the path, if it
+# appeared, is replaced with `@HDRCACHE@` before hashing: the hashes do
+# not depend on $HOME, or on the user. Recording also runs with a second
+# one of another length (STAGED_ALT), to find any entry that depends on it.
 # (The real code's downloads stay where tests/realcode/lib.sh keeps them.)
 export CFRONTEND_REALCODE_CACHE="${CFRONTEND_REALCODE_CACHE:-${XDG_CACHE_HOME:-${HOME:-}/.cache}/cfrontend/realcode}"
 XDG_CACHE_HOME=$(mktemp -d /tmp/cfrontend-staged.XXXXXXXXXX) || { echo "FAIL: no header directory"; exit 1; }
@@ -345,7 +344,7 @@ one() {
   h=$(sha256sum < "$o" | cut -c1-64)
   # When recording (STAGED_FLAGCHECK), the evidence that the entry depends
   # on a header of the host: its preprocessed text names one, by its
-  # absolute path, in a line marker (the frontend's own are @HDRCACHE@).
+  # absolute path, in a line marker (the frontend's own are <cfrontend-include>/NAME).
   # That covers a header the output does not name, because it declares
   # nothing there (<stdbool.h>), or that one of the frontend's own headers
   # includes (their <stdarg.h> does the compiler's), whose path's length

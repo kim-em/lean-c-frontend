@@ -476,8 +476,8 @@ def checkExternal (d : Dialect) (tu : TranslationUnit) (toks : Array Token) (plo
     pragmas := pragmas.push np
     if t.kind matches .pragma _ then np := np + 1
     if t.kind == .eof then continue
-    if t.stop ≤ t.pos.offset || t.pos.offset < prev || t.stop > bs.size then
-      r := r.fail s!"{t.pos}: token {i}'s range {t.pos.offset} to {t.stop} is not after the previous token's"
+    if t.stop ≤ t.start || t.start < prev || t.stop > bs.size then
+      r := r.fail s!"{t.pos}: token {i}'s range {t.start} to {t.stop} is not after the previous token's"
     prev := t.stop
   pragmas := pragmas.push np
   let (r0, nodes) := nodesWithParts r tu toks plog
@@ -498,7 +498,7 @@ def checkExternal (d : Dialect) (tu : TranslationUnit) (toks : Array Token) (plo
     if ctxN == 0 then r := r.fail s!"{where_ l n}: its first token was not consumed"; continue
     let ctx := Context.unpack ctxN
     names := names.upTo plog.nameLog ctx.names
-    let a := t.pos.offset
+    let a := t.start
     let b := toks[l.last]!.stop
     let slice := String.fromUTF8? (bs.extract a b) |>.getD ""
     let (ts, lds) := Syntax.lex d t.pos.file slice

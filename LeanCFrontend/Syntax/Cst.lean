@@ -373,6 +373,11 @@ structure TranslationUnit where
   /-- The source regions written under `__extension__` (first and last
   token), where GNU extensions are accepted in every dialect. -/
   extRegions : Array (SrcPos × SrcPos) := #[]
+  /-- The order of the unit's positions across files (`sectionsOf` of the
+  tokens it was parsed from; `Ast.Program.sections`), so that the
+  elaborator compares positions of different files, as for `extRegions`,
+  also without the tokens (#402). -/
+  sections : Array (String × Nat) := #[]
   deriving BEq
 
 /-! ## Spans

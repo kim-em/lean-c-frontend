@@ -1018,6 +1018,42 @@ def ast : List TestCase :=
         "\"storage\":\"none\"}" "\"storage\":\"none\",\"scopeEnd\":[0,1,1,0]}") with
       | .error e => ((toString e).splitOn "no scope end").length > 1
       | .ok _ => false),
+   -- #402: positions of two files are ordered by the program's sections.
+   check "a scope that ends in another file decodes, with sections or none (#402 review)"
+     (let src := "# 1 \"m.c\"\nint f(void) {\n  { extern int x;\n# 1 \"h.h\" 1\n  x = 1; }\n  return 0;\n}\n"
+      let (toks, _) := Syntax.lex Dialect.default "m.c" src
+      let (tu, _) := Syntax.parse Dialect.default toks
+      let q := (Elab.elaborate {} {} tu (declSource toks none (provenance := false))).1
+      let xEnd := (q.globals.find? (·.name == "x")).bind fun g =>
+        g.declLocs.findSome? fun d => d.scopeEnd.map fun e => (d.loc.file, e.file, decide (e.offset < d.loc.offset))
+      -- The scope end, in h.h, has a smaller offset than x's identifier.
+      xEnd == some ("m.c", "h.h", true) && q.sections.size == 2 && encodeDecode q == some q &&
+        -- As after linking several units: no sections, no order to check.
+        encodeDecode { q with sections := #[] } == some { q with sections := #[] }),
+   check "sections not in order, or two consecutive of one file, are rejected (#402 review)"
+     (let q := elabC "int a;"
+      let refused (secs : Array (String × Nat)) :=
+        match JsonCodec.decodeString (JsonCodec.encodeString { q with sections := secs }) with
+        | .error e => ((toString e).splitOn "sections:").length > 1
+        | .ok _ => false
+      q.sections == #[("t.c", 0)] && refused #[("t.c", 0), ("t.c", 5)] &&
+        refused #[("t.c", 5), ("u.c", 0), ("t.c", 3)] && refused #[("t.c", 5), ("u.c", 0), ("t.c", 5)] &&
+        encodeDecode { q with sections := #[("t.c", 0), ("u.c", 0), ("t.c", 9)] } ==
+          some { q with sections := #[("t.c", 0), ("u.c", 0), ("t.c", 9)] }),
+   check "places in the unit compare by section, then offset, at any offset (#402 review)"
+     (let x := Ast.SectionIndex.of #[("a", 0), ("b", 0), ("a", 2 ^ 50)]
+      let p (f : String) (o : Nat) : SrcPos := { file := f, line := 1, col := 1, offset := o }
+      x.lt (p "a" (2 ^ 48 + 28)) (p "b" 10) && !x.lt (p "b" 10) (p "a" (2 ^ 48 + 28)) &&
+        x.lt (p "b" 10) (p "a" (2 ^ 50 + 1)) && x.ordered (p "a" 0) (p "b" 0) &&
+        !x.ordered (p "a" 0) (p "c" 0) && x.ordered (p "c" 0) (p "c" 1)),
+   check "the elaborator orders positions of two files without the tokens (#402 review)"
+     (let d : Dialect := ⟨.c17, false⟩
+      let src := "# 1 \"m.c\"\n__extension__ int x =\n# 1 \"h.h\" 1\nsizeof(void);\n"
+      let (toks, _) := Syntax.lex d "m.c" src
+      let (tu, _) := Syntax.parse d toks
+      let errs (src : Elab.DeclSource) :=
+        ((Elab.elaborate { dialect := d } {} tu src).2.filter (·.severity == .error)).size
+      tu.sections.size == 2 && errs {} == 0 && errs (declSource toks none (provenance := false)) == 0),
    -- #114: an asm operand's constraint as written, when it is not the rendering.
    check "an asm constraint as written, when the elaborator changed it (#114)"
      (let q := elabC "void f(unsigned short p, int r) { __asm__ volatile (\"\" : : \"Nd\"(p), \"Nd\"(0x80), \"ri\"(1));\n__asm__ (\"\" : \"=ri\"(r) : \"0\"(r)); }"

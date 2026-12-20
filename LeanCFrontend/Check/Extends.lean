@@ -23,10 +23,10 @@ A unit that includes a header extends the *header program* (a unit that
 only includes the header) when the two elaborated programs have equal
 type tables and the header's declarations are unchanged prefixes of the
 unit's, their recorded positions included. A position's `offset` counts
-bytes of the preprocessed translation unit, which starts with a line
-marker naming the primary file; one way to keep the positions is to
-include the header before any declaration, from a primary file whose name
-has the same length (docs/INTERFACE.md, *Proofs by reduction*). The
+bytes of its own file's text (#402), so the header's positions do not
+depend on the unit's name or on the text before the `#include`; the unit
+includes the header before any declaration of its own (docs/INTERFACE.md,
+*Proofs by reduction*). The
 parts of the header program (`Check.Parts`) are proved once, and
 `wellTyped_of_extends` assembles `WellTyped` of each unit from them,
 `p ≤ q`, and the parts of the unit after the end of the header's lists.

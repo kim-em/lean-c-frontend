@@ -195,11 +195,11 @@ def compareFile (checked : ExternalCpp.CheckedEnv) (opts : Options) (file : Stri
           but lexes at {l.pos.file}:{l.pos.line}"
       -- Its value: the text has its spelling at the lexed token's offset,
       -- not running into the next token, and the kinds agree.
-      let off := l.pos.offset
+      let off := l.start
       let stop := off + a.text.utf8ByteSize
       let spelled := String.Pos.Raw.extract int.text ⟨off⟩ ⟨stop⟩ == a.text
       let bounded := match lexed[k+1]? with
-        | some n => n.pos.offset ≥ stop
+        | some n => n.start ≥ stop
         | none => true
       if !spelled || !bounded || !sameKind a.kind l.kind then
         return .error s!"token interface: token {k} is '{a.text}' ({repr a.kind}), but the text \

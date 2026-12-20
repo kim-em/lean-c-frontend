@@ -114,8 +114,8 @@
 #     only includes pair.h of the root inc) and its summary, and the kernel
 #     proves its HeaderOK there; in Consumer/OnHeader.lean, which imports
 #     it (so from its .olean), `include_c … extending` freezes the units
-#     use_1.c and use_2.c (primary file names of the header program's
-#     length, until #402) as the header program's program extended by their
+#     use_1.c and use_2.c (positions count bytes of each file's own text,
+#     #402, so any primary file name does) as the header program's program extended by their
 #     tails, in literals smaller than the header program's; bad_s.c (which
 #     adds a struct), bad_d.c (which defines the header's `ext`), bad_t.c
 #     (a thread-local object) and bad_w.c (an undefined weak function) are

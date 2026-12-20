@@ -443,6 +443,12 @@ def encodeStringAux (p : Program) (caps : Array String := capabilities) : String
     if p.earlyAtomics then key "earlyAtomics"; wBool true
     -- Optional too, omitted when empty: the external symbols used.
     if !p.usedExternals.isEmpty then key "usedExternals"; wArr p.usedExternals wStr
+    -- Optional too, omitted when empty: the order of the positions of
+    -- different files (`Ast.Program.sections`).
+    if !p.sections.isEmpty then
+      key "sections"; wArr p.sections fun (f, o) => do
+        let i ← fileId f
+        opened; raw "["; wNat i; raw ","; wNat o; closed; raw "]"
     close
   let ((), st) := body.run { cold := { ldFormat := p.target.floatFormat .longDouble } }
   let head := Json.renderString
@@ -1097,20 +1103,24 @@ def decode (j : Json) : Except DecError Program := do
     let fs ← fieldsOpt j "a program" #["format", "version", "target", "files", "types", "composites",
       "enums", "globals", "functions", "strings", "typedefs"] #["capabilities", "fileAsms", "builtins",
       "pragmas", "sharedGlobals", "sharedFunctions", "globalInits", "sharedGlobalInits", "earlyAtomics",
-      "sourceOnly", "typeofOperands", "usedExternals"]
+      "sourceOnly", "typeofOperands", "usedExternals", "sections"]
     fldD fs "capabilities" () decCapabilities
     let targetName ← fld fs "target" decStr
     let some target := Target.byName? targetName
       | within ".target" (fail s!"unknown target \"{targetName}\"")
     let ld := target.floatFormat .longDouble
     let files ← fld fs "files" (decArrayOf decStr)
+    let sections ← withReader (fun c => { c with files }) <|
+      fldD fs "sections" #[] (decArrayOf decSection)
+    if let some e := Ast.sectionsError? sections then fail s!"sections: {e}"
+    let order := Ast.SectionIndex.of sections
     let entries ← fld fs "types" decArr
     -- Each entry may refer only to the entries before it.
     let mut types : Array QualType := Array.mkEmpty entries.size
     for h : i in [0:entries.size] do
       let q ← within s!".types[{i}]" fun _ => decTypeEntry entries[i] { types, files, ldFormat := ld }
       types := types.push q
-    withReader (fun _ => { types, files, ldFormat := ld }) do
+    withReader (fun _ => { types, files, ldFormat := ld, order }) do
       let composites ← fld fs "composites" (decArrayOf decComposite)
       let enums ← fld fs "enums" (decArrayOf decEnumInfo)
       let sourceOnly ← fldD fs "sourceOnly" {} fun j => within ".sourceOnly" do
@@ -1163,7 +1173,7 @@ def decode (j : Json) : Except DecError Program := do
                sharedGlobalInits := ← inits "sharedGlobalInits" sharedGlobals.size,
                earlyAtomics := ← fldD fs "earlyAtomics" false decBool, sourceOnly,
                typeofOperands := ← fldD fs "typeofOperands" #[] (decArrayOf decExpr),
-               usedExternals := ← fldD fs "usedExternals" #[] decUsedExternals }
+               usedExternals := ← fldD fs "usedExternals" #[] decUsedExternals, sections }
   m { types := #[], files := #[] }
 
 

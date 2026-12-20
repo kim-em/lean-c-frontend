@@ -176,6 +176,15 @@ structure Config where
   read before (`#pragma once`), as the external preprocessor, which has
   read it through `-include`, skips it. -/
   featuresKey : String := ""
+  /-- The directory of the frontend's own headers (`Env.frontendIncludeDir`),
+  and the name it has in presumed file names (#290): a file read from
+  `frontendDir/NAME` is presumed to be `frontendName/NAME`, so that line
+  markers, positions and diagnostics do not depend on where the headers
+  are cached (`$HOME`). The path read stays the real one (`FileState.path`,
+  and the physical file of the spelling ranges, `FileState.ofid`). Empty:
+  no renaming. -/
+  frontendDir : String := ""
+  frontendName : String := ""
   /-- Clang's elementwise minimum and maximum builtins are accepted
   (`Env.elementwiseBuiltins`), so `__has_builtin` is 1 for them
   (`Headers.elementwiseBuiltins`), as in the external preprocessor's

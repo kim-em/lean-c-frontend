@@ -36,10 +36,13 @@ structure Tail where
   not a list the header program's continue, so it replaces theirs (the
   uses of the header's own code are among the unit's). -/
   usedExternals : Array String := #[]
+  /-- The order of the unit's positions (`Program.sections`, #402): the
+  unit's own, which replaces the header program's. -/
+  sections : Array (String × Nat) := #[]
   deriving Repr, Inhabited, BEq
 
 /-- The program `p` followed by the tail `t`: `p`'s target, type tables and
-embedder builtins, and each of `p`'s lists followed by `t`'s, and `t`'s uses (`Tail.usedExternals`). (The arrays
+embedder builtins, and each of `p`'s lists followed by `t`'s, and `t`'s uses and sections (`Tail.usedExternals`, `Tail.sections`). (The arrays
 are built from their lists, which the kernel reduces to `p`'s list
 followed by `t`'s without walking either.) -/
 def Program.extend (p : Program) (t : Tail) : Program :=
@@ -52,7 +55,8 @@ def Program.extend (p : Program) (t : Tail) : Program :=
     pragmas := ⟨p.pragmas.toList ++ t.pragmas.toList⟩
     sharedGlobals := ⟨p.sharedGlobals.toList ++ t.sharedGlobals.toList⟩
     sharedFunctions := ⟨p.sharedFunctions.toList ++ t.sharedFunctions.toList⟩
-    usedExternals := t.usedExternals }
+    usedExternals := t.usedExternals
+    sections := t.sections }
 
 @[simp] theorem Program.extend_target (p : Program) (t : Tail) : (p.extend t).target = p.target := rfl
 @[simp] theorem Program.extend_composites (p : Program) (t : Tail) :

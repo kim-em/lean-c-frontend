@@ -131,6 +131,10 @@ def program (globals : Array GlobalVar) (functions : Array FunctionDecl)
   { target := "x86_64-linux", composites := #[vaListTag], enums := #[], globals, functions,
     strings, usedExternals }
 
+/-- The program `p` of the unit `file`: one section, the whole file
+(`Program.sections`, #402). -/
+def inFile (file : String) (p : Program) : Program := { p with sections := #[(file, 0)] }
+
 /-- `int (int, int)` -/
 def addType : FunType := .mk intT [intT, intT] false true
 /-- `int (void)` -/
@@ -162,7 +166,7 @@ def mainResult : Expr :=
   rv (.cond (rv (.cmp .eq (.signed 32) sum (int 42 (a 3 44 82)) false) intT (a 3 41 79))
     (int 0 (a 3 49 87)) (int 1 (a 3 53 91))) intT (a 3 47 85)
 
-def unitA : Program :=
+def unitA : Program := inFile "a.c" <|
   program
     #[externObj "counter" intT 4 (a 1 12 11)]
     #[externFn "add" addType (a 2 5 24),
@@ -172,7 +176,7 @@ def unitA : Program :=
         (a 3 5 43)]
     (usedExternals := #["add", "counter"])
 
-def unitB : Program :=
+def unitB : Program := inFile "b.c" <|
   program
     #[{ asDefined (externObj "counter" intT 4 (b 1 5 4)) with
         init := some { typed := .scalar (int 40 (b 1 15 14)), flat := #[.int 4 40] } }]
@@ -269,7 +273,7 @@ def mainResult : Expr :=
   rv (.cond (and_ (and_ (and_ c1 c2 (a 13 37 299)) c3 (a 13 57 319)) c4 (a 13 70 332))
     (int 0 (a 13 86 348)) (int 1 (a 13 90 352))) intT (a 13 84 346)
 
-def unitA : Program :=
+def unitA : Program := inFile "a.c" <|
   program
     #[externObj "counter" intT 4 (a 2 12 35),
       externObj "ticks" intT 4 (a 3 26 69) (threadLocal := true),
@@ -292,7 +296,7 @@ def greetingText : StringData :=
 
 def strArrayT : QualType := q (.array charT (.fixed 15))
 
-def unitB : Program :=
+def unitB : Program := inFile "b.c" <|
   let defn (g : GlobalVar) (typed : StaticInit) (flat : Array DataItem) : GlobalVar :=
     { asDefined g with init := some { typed, flat } }
   program
@@ -365,7 +369,7 @@ def sizeT : QualType := q (.int .ulong)
 def bound : String := "__vla_bound.0"
 def vlaT : QualType := q (.array intT (.variable bound))
 
-def unitA : Program :=
+def unitA : Program := inFile "a.c" <|
   program #[]
     #[externFn "total" totalType (a 1 5 4),
       defFn "main" mainType #[]
@@ -389,7 +393,7 @@ def elem (i : Expr) (vAt at_ : SrcPos) : Expr :=
 
 def nAt (l : SrcPos) : Expr := load (loc "n" intT l)
 
-def unitB : Program :=
+def unitB : Program := inFile "b.c" <|
   let total := defFn "total" totalType #[param "n" intT 4 (b 1 15 14)]
     #[.vlaBound bound (nAt (b 2 9 27)),
       .vlaAlloc "v" (vSize (b 2 7 25)) 4,
@@ -448,7 +452,7 @@ def b := pos "b.c"
 /-- `int (int)` -/
 def twiceType : FunType := .mk intT [intT] false true
 
-def unitA : Program :=
+def unitA : Program := inFile "a.c" <|
   program #[]
     #[externFn "twice" twiceType (a 1 5 4),
       defFn "main" mainType #[]
@@ -469,7 +473,7 @@ def asmInfo : AsmInfo :=
     inputs := #[{ constraint := { places := [.reg .r] } }],
     loc := b 3 3 30 }
 
-def unitB : Program :=
+def unitB : Program := inFile "b.c" <|
   let twice := defFn "twice" twiceType #[param "x" intT 4 (b 1 15 14)]
     #[.init "r" #[],
       .asm asmInfo #[loc "r" intT (b 3 37 64)] #[load (loc "x" intT (b 3 46 73))],

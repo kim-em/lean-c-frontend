@@ -140,8 +140,30 @@ def lexerTests : List TestCase :=
    checkEq "pragma" (kinds Dialect.default "#pragma once\nx") [.pragma "once", .ident "x"],
    checkEq "stray" (errId "`") (some "lex.stray-character"),
    checkEq "line marker positions"
-     (((lex Dialect.default "t.c" "# 7 \"f.h\" 1 3\n  x\n").1[0]?).map fun t => (t.pos, t.sysHeader))
-     (some (⟨"f.h", 7, 3, 16⟩, true)),
+     (((lex Dialect.default "t.c" "# 7 \"f.h\" 1 3\n  x\n").1[0]?).map fun t => (t.pos, t.start, t.sysHeader))
+     (some (⟨"f.h", 7, 3, 2⟩, 16, true)),
+   -- Offsets in the files' texts (#402): without the line markers and the
+   -- blank lines, each file's text continuing where it stopped.
+   checkEq "offsets in the files' texts"
+     ((lex Dialect.default "m.c" ("# 1 \"m.c\"\nint a;\n# 1 \"h.h\" 1\n\n  \nint b;\n# 5 \"h.h\"\n" ++
+        "int c;\n# 2 \"m.c\" 2\n\nint d;\n")).1.toList.filterMap fun t =>
+        if let .ident n := t.kind then some (n, t.pos.file, t.pos.offset) else none)
+     [("a", "m.c", 4), ("b", "h.h", 4), ("c", "h.h", 11), ("d", "m.c", 11)],
+   -- Blank lines in a comment, and a last line of white space, are not
+   -- in the file's text either (#402 review).
+   checkEq "blank lines in a comment"
+     (let off (src : String) := ((lex Dialect.default "m.c" src).1.toList.filterMap fun t =>
+        if let .ident n := t.kind then some (n, t.pos.offset) else none)
+      (off "/* c\n\n  \n*/\nint a;\n", off "/* c\n*/\nint a;\n"))
+     ([("a", 12)], [("a", 12)]),
+   checkEq "a last line of white space"
+     (let eof (src : String) := ((lex Dialect.default "m.c" src).1.back?).map (·.pos.offset)
+      (eof "int a;\n  ", eof "int a;\n", eof "int a;\n\n\t"))
+     (some 7, some 7, some 7),
+   checkEq "sections"
+     (Syntax.sectionsOf (lex Dialect.default "m.c" ("# 1 \"m.c\"\nint a;\n# 1 \"h.h\" 1\nint b;\n" ++
+        "# 2 \"m.c\" 2\nint d;\n")).1).toList
+     [("m.c", 0), ("h.h", 0), ("m.c", 7)],
    -- The program's file uses a system header's macro (its tokens marked
    -- system); the header expands a predefined macro (its tokens not).
    checkEq "system files"

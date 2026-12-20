@@ -786,7 +786,10 @@ def link (units : Array Program) : Except String Program := do
   let used := units.foldl (fun acc p => p.usedExternals.foldl (·.insert ·) acc) ({} : Std.HashSet String)
   let linked : Program :=
     { target := first.target, composites := comps, enums, globals := gs, functions := fs,
-      strings, typedefs, fileAsms, builtins, pragmas, usedExternals := used.toArray.qsort (· < ·) }
+      strings, typedefs, fileAsms, builtins, pragmas, usedExternals := used.toArray.qsort (· < ·),
+      -- A program of one unit keeps its order (`Program.sections`); one
+      -- of several has none, its positions coming from several units.
+      sections := if units.size == 1 then first.sections else #[] }
   -- The link check of the uses, against the references that survive the
   -- choice of the definitions.
   checkUsesWith units (astRefs linked)

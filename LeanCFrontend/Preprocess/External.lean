@@ -8,6 +8,7 @@ import LeanCFrontend.Preprocess.Predefined
 import LeanCFrontend.Preprocess.Headers
 import LeanCFrontend.Util.Str
 import Std.Data.HashSet
+import Std.Data.HashMap
 
 /-!
 # The external preprocessor
@@ -1184,6 +1185,92 @@ def frontendHeadersCheck (dir : String) (minimal : Bool := false) : IO (Option D
   if dir.isEmpty then return none
   return (← Headers.validate dir minimal).map (Diagnostic.error "cpp.frontend-headers")
 
+/-- The file name that the quoted operand `raw` of a line marker spells,
+without its quotes: GCC writes `\\` and `\"` for a backslash and a quote,
+and an octal escape `\ooo` for other bytes (decoded here as GCC's own
+`# line` does, C11 6.4.4.4). -/
+def decodeMarkerName (raw : String) : String := Id.run do
+  let bs := raw.toUTF8
+  let mut out := ByteArray.empty
+  let mut i := 0
+  for _ in [0:bs.size] do
+    if i ≥ bs.size then break
+    let b := bs[i]!
+    if b == 92 && i + 1 < bs.size then
+      let c := bs[i + 1]!
+      if c ≥ 48 && c ≤ 55 then
+        let mut v : Nat := 0
+        let mut j := i + 1
+        for _ in [0:3] do
+          if j < bs.size && bs[j]! ≥ 48 && bs[j]! ≤ 55 then
+            v := v * 8 + (bs[j]! - 48).toNat; j := j + 1
+        out := out.push v.toUInt8; i := j
+      else
+        out := out.push c; i := i + 2
+    else
+      out := out.push b; i := i + 1
+  return (String.fromUTF8? out).getD raw
+
+/-- The quoted operand of the line marker `l` (`# N "name" flags`), as
+written, and the rest of the line after its closing quote. -/
+def markerOperand? (l : String) : Option (String × String × String) := do
+  _ ← lineMarkerLine? l
+  let digits := ((l.drop 2).takeWhile Char.isDigit).toString
+  let head := "# " ++ digits ++ " \""
+  if !l.startsWith head then none
+  let body := (l.drop head.length).toString
+  let cs := body.toList
+  -- The closing quote: the first `"` that no backslash escapes.
+  let rec close : List Char → Nat → Option Nat
+    | [], _ => none
+    | '\\' :: _ :: r, n => close r (n + 2)
+    | '"' :: _, n => some n
+    | _ :: r, n => close r (n + 1)
+  let n ← close cs 0
+  return (head, String.ofList (cs.take n), String.ofList (cs.drop n))
+
+/-- The preprocessed text `text` with the frontend's own headers, found in
+`dir`, named as in `Headers.presumedDir` in its line markers (#290), as the
+built-in preprocessor names them (`InternalCpp.Config.frontendName`): a
+marker `# N "dir/stdarg.h" ...` becomes `# N "<cfrontend-include>/stdarg.h"
+...`. A marker names a header there when the directory of the file it
+names, decoded (`decodeMarkerName`), has the real path of `dir`
+(`IO.FS.realPath`): the compiler may spell the directory otherwise than the
+command line did, with escapes, and with `.`, `..` and repeated slashes
+taken out or kept. Other lines are kept as they are. -/
+def presumeFrontendNames (dir text : String) : IO String := do
+  let name := Headers.presumedDir
+  if dir.isEmpty || dir == name then return text
+  let real ← try IO.FS.realPath dir catch _ => pure dir
+  let mut own : Std.HashMap String Bool := {}
+  let mut out := ""
+  let mut changed := false
+  let mut first := true
+  for line in text.split '\n' do
+    if !first then out := out.push '\n'
+    first := false
+    let l := line.toString
+    if l.startsWith "# " then
+      if let some (head, raw, rest) := markerOperand? l then
+        -- `/` is never escaped: the operand's directory is all before its last one.
+        let parts := raw.splitOn "/"
+        if parts.length ≥ 2 then
+          let rawDir := "/".intercalate parts.dropLast
+          let base := parts.getLast!
+          let d := decodeMarkerName (if rawDir.isEmpty then "/" else rawDir)
+          let isOwn ← match own.get? d with
+            | some b => pure b
+            | none => do
+              let b ← try pure ((← IO.FS.realPath d) == real) catch _ => pure false
+              own := own.insert d b
+              pure b
+          if isOwn then
+            out := out ++ head ++ name ++ "/" ++ base ++ rest
+            changed := true
+            continue
+    out := out ++ l
+  return if changed then out else text
+
 /-- Run the external preprocessor on `file`; `-` is the frontend's standard
 input. The environment must have been checked for the target of `opts`,
 and probed for its host compiler and dialect (`CheckedEnv.mismatch?`). -/
@@ -1266,6 +1353,8 @@ def run (checked : CheckedEnv) (opts : Options) (file : String) : IO Result := d
       diags := diags.push (Diagnostic.error Str.nonUtf8Id
         "the output of the external preprocessor is not UTF-8")
     let ok := ok && out.stdoutBytes.isNone && !escapedBad
-    return { text := if ok then out.stdout else "", diagnostics := diags, ok }
+    let text ← if ok then presumeFrontendNames env.frontendIncludeDir out.stdout else pure ""
+    return { text,
+             diagnostics := diags, ok }
 
 end LeanCFrontend.ExternalCpp

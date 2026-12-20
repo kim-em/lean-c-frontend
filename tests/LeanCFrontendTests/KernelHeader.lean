@@ -141,17 +141,19 @@ def tails : TestCase :=
         | _, _, _ => some "tailOf? accepts unit3 or unit5, or refuses unit1"
       | _, _, _, _ => some "elaboration failed" }
 
-/-- A unit named `u1.c` does not extend the header program of `<input>`
-(positions count bytes from the line marker naming the primary file), and
-the reason says so. -/
+/-- A unit named `u1.c`, a primary file name of another length than the
+header program's `<input>`, extends the header program: positions count
+bytes of each file's own text (#402), so the header's are the same in
+both. Before #402 they counted from the unit's start, and `tailOf?`
+refused the unit. -/
 def positionsReason : TestCase :=
-  { name := "tailOf? names the primary file's length when positions differ"
+  { name := "tailOf? splits a unit whose primary file's name has another length (#402)"
     run := pure <|
       match elabPair hdrSrc, (·.program) <$> elaborate pairEnv unit1Src (file := "u1.c") with
       | .ok h, .ok a =>
         match tailOf? h a with
-        | .ok _ => some "the unit named u1.c extends the header program"
-        | .error w => if (w.splitOn "same length").length > 1 then none else some s!"reason: {w}"
+        | .ok t => if Pinned.sameProgram (h.extend t) a then none else some "the header program extended is not the unit"
+        | .error w => some s!"the unit named u1.c does not extend the header program: {w}"
       | _, _ => some "elaboration failed" }
 
 /-- A unit that adds a thread-local object or an undefined weak symbol does

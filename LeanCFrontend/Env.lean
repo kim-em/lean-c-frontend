@@ -64,7 +64,7 @@ abbrev FileMap := Std.HashMap String FileEntry
 /-- The directory under which the frontend's own headers are found in an
 environment built without probing a host compiler. No file on the disk has
 this name. -/
-def defaultFrontendIncludeDir : String := "<cfrontend-include>"
+def defaultFrontendIncludeDir : String := Headers.presumedDir
 
 /-- Everything that determines the result of elaborating a source text,
 apart from the text itself. -/
@@ -266,6 +266,7 @@ def config (env : Env) (track collect : Bool) (limits : InternalCpp.Limits := {}
     noAtomics := env.profile.rejects .atomics,
     featuresKey := if env.frontendIncludeDir.isEmpty then ""
       else InternalCpp.joinPath env.frontendIncludeDir Headers.featuresName,
+    frontendDir := env.frontendIncludeDir, frontendName := Headers.presumedDir,
     elementwiseBuiltins := env.elementwiseBuiltins,
     limits := { limits with maxOutputBytes := env.maxPreprocessedBytes } }
 

@@ -801,9 +801,8 @@ theorem wellTyped_extend {t : Target} {H : Program} {S : HeaderSummary} {T : Tai
 /-- Why a declaration of the header program may differ in a unit that
 does extend it in the source. -/
 def positionsHint : String :=
-  "or the recorded positions differ (until issue #402, a position counts bytes from the start of the \
-    unit, which names its primary file: the unit's primary file must have a name of the same length as \
-    the header program's)"
+  "or the recorded positions differ (a position counts bytes of its own file's text, #402, so the header \
+    was preprocessed otherwise in the unit, as under other macros)"
 
 /-- `u`'s entries after those of `h` in one of the lists, when `h`'s are a
 prefix of `u`'s by `same` (which implies equality); otherwise why not. -/
@@ -851,7 +850,8 @@ def tailOf? (h u : Program) : Except String Tail := do
       u.sharedGlobals
     sharedFunctions := ← splitPrefix "other names of functions" FunctionDecl.same (named ·.name)
       h.sharedFunctions u.sharedFunctions
-    usedExternals := u.usedExternals }
+    usedExternals := u.usedExternals
+    sections := u.sections }
   -- The conditions of `h ≤ h.extend t` (`extends_extend`) on the tail.
   if let some g := t.globals.find? (·.threadLocal) then
     throw s!"it adds the thread-local object '{g.name}', which a unit on a header program cannot (Check.extends_extend)"
