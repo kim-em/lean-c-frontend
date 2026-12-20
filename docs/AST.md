@@ -2584,7 +2584,10 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   C11 6.3.2.1p2–4, so a volatile object is read once, an atomic one
   loaded, and a bit-field's value promotes as the field's does). As in
   GCC 14, the value is that of the last item of the body that is not a
-  null statement, a pragma or a static assertion (`({ x;; })` is `x`'s),
+  null statement, a pragma or a static assertion (`({ x;; })` is `x`'s;
+  a `void` one followed by such items is an expression statement, and
+  the statement expression has no value, unless it may make a temporary,
+  a structure or union that is not an lvalue),
   and a statement expression whose body is only that expression statement
   (such items aside) is the lvalue GCC folds the expression to (the
   expression itself if it is an lvalue, and through a cast to its own

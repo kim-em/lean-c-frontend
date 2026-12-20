@@ -989,7 +989,11 @@ requirement `hardwarefloat`).
   (docs/AST.md). The value of a statement expression whose last
   expression statement is followed by null statements, pragmas or static
   assertions (`({ x;; })`), which was `void`, is that statement's, as in
-  GCC.
+  GCC. A `void` one (`({ (void)f();; })`, as `--emit=c` writes a statement
+  expression without a value) is an expression statement and the
+  statement expression has no value, unless it may make a temporary (a
+  structure or union rvalue), which then lives until the end of the
+  enclosing full expression, as in GCC.
 - **Breaking rename (#212):** the Lake package, the library, the module
   root and the namespace are now `LeanCFrontend`, and the test library is
   `LeanCFrontendTests`. Write `import LeanCFrontend`,
