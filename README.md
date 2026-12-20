@@ -96,7 +96,13 @@ scripts/test.sh --allow-skips  # the full suite on a machine without every prere
 scripts/test.sh --list     # the groups of the full tier (with --quick, of the quick one)
 tests/perf/run.sh          # just the performance and scaling tests
 scripts/audit.sh           # no sorry, axiom, @[extern] or @[implemented_by]
+AUDIT_FULL=1 scripts/audit.sh  # the same, reusing no cached module result
 ```
+
+The audit reuses, from `.lake/audit-cache/`, the result of every module
+whose `.olean` files, transitive imports, toolchain and audit tool are
+unchanged since its last check, so its output is that of a full run;
+CI runs the full check.
 
 Per-push CI (`.github/workflows/ci.yml`) runs the build, the audit and the
 quick tier, and stays fast. The nightly workflow (`nightly.yml`) runs the

@@ -120,10 +120,11 @@ def lookup(cache, keys_file, out_dir):
 
 
 def cacheable(out, rc):
-    """A completed run: the tool's summary line last, and an exit status that
-    agrees with its problem count (a crash or a kill is never cached)."""
-    lines = out.splitlines()
-    s = SUMMARY.match(lines[-1]) if lines else None
+    """A completed run: exactly one summary line, as the tool prints it, and
+    an exit status that agrees with its problem count (a crash or a kill is
+    never cached)."""
+    lines = [l for l in out.splitlines() if l.startswith("audit: checked ")]
+    s = SUMMARY.match(lines[0]) if len(lines) == 1 else None
     return s is not None and rc == (0 if s.group(2) == "0" else 1)
 
 
