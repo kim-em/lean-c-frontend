@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Elab.StaticInit
+import LeanCFrontend.Elab.ConstantP
 import LeanCFrontend.Elab.VLA
 import LeanCFrontend.Elab.Fenv
 import LeanCFrontend.Elab.TypedPasses
@@ -943,11 +944,15 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
         -- also counts a string literal (whose decayed address is constant).
         -- A tag or an enumerator it declares is in scope from there on
         -- (C17 6.2.1p4, p7; #344); lowering drops the argument
-        -- (`typedInPlace`), as it drops the operand of `sizeof`.
+        -- (`typedInPlace`), as it drops the operand of `sizeof`. The
+        -- truths and comparisons of addresses in it are constant only
+        -- where GCC 14 folds them there (`ConstantP.rewrite`, #382), not
+        -- as a static initialiser folds them.
         let (a, r) ← do
           let a ← typedInPlace (elabRValue args[0])
           let s1 ← get
-          pure (a, match (evalIntConst s1 a.toAstConst).run false with
+          let a' := ConstantP.rewrite s1 a
+          pure (a, match (evalIntConst s1 a'.toAstConst).run false with
             | .ok _ => true
             | .error _ => match a.node with
               | .conv .arrayDecay y _ _ => (y.node matches .stringLit _)
@@ -955,7 +960,7 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
                 -- A floating or complex constant expression that GCC folds:
                 -- with a finite value, and no complex `*` or `/` left for
                 -- run time (black-box tests).
-                !hasRuntimeComplex a && match (evalArithV s1 a).run false with
+                !hasRuntimeComplex a && match (evalArithV s1 a').run false with
                   | .ok (.flt b, false) => b.isFinite
                   | .ok (.cpx re im, false) => re.isFinite && im.isFinite
                   | _ => false)

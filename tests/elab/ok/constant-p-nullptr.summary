@@ -1,0 +1,6 @@
+object x: int, external linkage, tentative definition, align 4
+object y: int, external linkage, tentative definition, align 4
+object cp0: int *const, internal linkage, definition, align 8, read-only
+  data: zeros 8
+function get: nullptr_t (void), external linkage, no definition
+function f: int (void), external linkage, external definition
