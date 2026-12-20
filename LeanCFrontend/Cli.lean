@@ -597,7 +597,7 @@ def main (args : List String) : IO UInt32 := do
     let some (text, prov?) := r? | printDiagnostics cfg diags; return 1
     let (toks, lexDiags, origins) ← timedPure cfg "lex" fun _ =>
       lexPreprocessed cfg.opts.dialect (displayName file) text prov?
-    let (tu, pds, toks, plog) ← timedPure cfg "parse" fun _ => Syntax.parseLogged cfg.opts.dialect toks
+    let (tu, pds, toks, plog) ← timedPure cfg "parse" fun _ => Syntax.parseLogged cfg.opts.dialect toks (cfg.opts.target.arch == "x86_64")
     let ds := diags ++ TokenOrigins.annotate origins (lexDiags.map (lexDiagnostic cfg.opts) ++ pds)
     printDiagnostics cfg ds
     if ds.any (·.severity == .error) then return 1
@@ -634,7 +634,7 @@ def main (args : List String) : IO UInt32 := do
   let (toks, lexDiags, origins) ← timedPure cfg "lex" fun _ =>
     lexPreprocessed cfg.opts.dialect (displayName file) text prov?
   let sys := Syntax.systemFiles toks
-  let (tu, parseDiags) ← timedPure cfg "parse" fun _ => Syntax.parse cfg.opts.dialect toks
+  let (tu, parseDiags) ← timedPure cfg "parse" fun _ => Syntax.parse cfg.opts.dialect toks (cfg.opts.target.arch == "x86_64")
   let frontDiags := cppDiags ++ TokenOrigins.annotate origins
     (lexDiags.map (lexDiagnostic cfg.opts) ++ parseDiags)
   if frontDiags.any (·.severity == .error) then

@@ -557,7 +557,8 @@ def reviewTests : List TestCase :=
      (recon "#define F(x) 1\nint g(void) { return F\n#undef F\n#define F 3\n; }\n") none,
    -- Block items re-parse as block items.
    checkEq "an attributed label statement re-parses as a block item"
-     (recon "void f(void) { __attribute__((unused)) label: ; }\n") none,
+     -- (C23 attributes: GNU ones there begin a declaration, as in GCC 14; #389.)
+     (recon "void f(void) { [[gnu::unused]] label: ; }\n" (d := c23gnu)) none,
    -- Pragmas lifted out of attribute specifiers.
    checkEq "a _Pragma inside an attribute's arguments or its specifier"
      (recon "int __attribute__((aligned _Pragma(\"foo\") (8))) v;\nint __attribute__( _Pragma(\"foo\") (aligned(8))) w;\n"

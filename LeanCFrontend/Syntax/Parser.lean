@@ -140,6 +140,10 @@ fields (the compiled code touches every field of a structure it rebuilds).
 `PState` reads them through functions of the same names. -/
 structure PCold where
   dialect : Dialect
+  /-- The target is x86-64, for the C23 syntax checks of the attributes
+  GCC 14 knows there only (`x86AttrArities`) on statements, whose
+  attributes the parser drops (#389). -/
+  x86 : Bool := false
   /-- Pragmas lifted out of the token stream (see `liftPragmas`), each with
   the index of the token that followed it, in order. -/
   lifted : Array (Nat × SrcPos × String) := #[]
@@ -194,6 +198,7 @@ structure PState where
 
 -- The fields of `PState.cold`, read as fields of `PState`.
 @[inline] def PState.dialect (s : PState) : Dialect := s.cold.dialect
+@[inline] def PState.x86 (s : PState) : Bool := s.cold.x86
 @[inline] def PState.lifted (s : PState) : Array (Nat × SrcPos × String) := s.cold.lifted
 @[inline] def PState.orig (s : PState) : Array Nat := s.cold.orig
 @[inline] def PState.liftedAt (s : PState) : Array Nat := s.cold.liftedAt
@@ -1287,7 +1292,8 @@ partial def structMember : P StructMember := do
       let dl ← loc
       let d ← if (← isPunct .colon) then pure none else some <$> declarator false
       let w ← if (← tryPunct .colon) then some <$> constExpr else pure none
-      let a ← attributes
+      -- GNU attributes only, as after an init-declarator (#389).
+      let a ← attributes (gnuOnly := true)
       decls := decls.push (.mk (← fin dl) d w a)
       if !(← tryPunct .comma) then break
   expectPunct .semi "after member declaration"
@@ -1559,7 +1565,9 @@ partial def directDeclarator (abstractOk : Bool) : P (DirectDecl × Option Param
       if abstractOk && (← parenStartsParams) then pure (.abstract, none)
       else
         advance
-        let as ← attributes
+        -- GNU attributes only: C23 ones cannot follow the `(` (GCC 14
+        -- rejects `int ([[gnu::unused]] g);`, #389).
+        let as ← attributes (gnuOnly := true)
         let (inner, scope) ← declaratorScope abstractOk
         expectPunct .rparen "to close the declarator"
         pure (.paren (← fin l) as inner, scope)
@@ -1610,10 +1618,13 @@ partial def directDeclarator (abstractOk : Bool) : P (DirectDecl × Option Param
 partial def params : P Params := do
   if (← isPunct .rparen) then return .empty
   if (← isPunct .ellipsis) then
-    advance
-    if (← dialect).std != .c23 then
+    -- Before C23 a GNU extension, which GCC 14 accepts in every dialect
+    -- (`-pedantic` warns): an error in the ISO dialects, as
+    -- `-pedantic-errors` makes it (#389).
+    if (← dialect).std != .c23 && !(← gnuAllowed) then
       report (← loc) "parse.variadic-without-named"
-        "a variadic function needs a named parameter before '...' (before C23)"
+        "a variadic function needs a named parameter before '...' (before C23; a GNU extension)"
+    advance
     return .prototype #[] true
   -- A K&R identifier list.
   if let .ident n := ← peek then
@@ -1712,7 +1723,11 @@ partial def initDeclarators (specs : Array DeclSpec) (first : Declarator) (first
   let mut lead : Array Attribute := #[]
   repeat
     let lbl ← asmLabel
-    let as ← attributes
+    -- GNU attributes only: C23 ones appertain to a declarator's name or
+    -- suffix (`directDeclarator`) and cannot follow the whole declarator,
+    -- as after a parenthesised one (GCC 14 rejects `int (g) [[gnu::unused]];`,
+    -- #389).
+    let as ← attributes (gnuOnly := true)
     declareDeclarator specs d
     let init ← if (← tryPunct .assign) then some <$> initializer else pure none
     out := out.push (.mk (← fin l) lead d lbl as init)
@@ -1721,7 +1736,8 @@ partial def initDeclarators (specs : Array DeclSpec) (first : Declarator) (first
     -- Attributes before a later declarator apply to it (GCC); they are kept
     -- where they were written, as their arguments can declare names that
     -- the declarator sees.
-    lead ← attributes
+    -- (GNU ones only, as after it: GCC 14 rejects `int a, [[gnu::unused]] b;`.)
+    lead ← attributes (gnuOnly := true)
     d ← declarator false
   expectPunct .semi "after declaration"
   return out
@@ -1871,6 +1887,12 @@ partial def blockItem : P BlockItem := do
     -- could see bindings that their own arguments introduced.
     let start ← loc
     let as ← attributes
+    -- A GNU attribute makes the block item a declaration, as in GCC 14,
+    -- whatever follows but a `;` (an attribute statement): its attributes
+    -- are declaration specifiers, and without a type specifier the
+    -- declaration has implicit `int` (`__attribute__((unused)) f();`, #389).
+    if (t == .kw .attribute || as.any (fun | .mk _ _ _ _ std => !std)) && !(← isPunct .semi) then
+      return .decl (← declaration as start)
     let isLabel ← do
       if let .ident _ := ← peek then pure ((← peekAt 1) == .punct .colon) else pure false
     if !isLabel && (← startsDeclSpec (← peek)) then
@@ -1891,7 +1913,8 @@ partial def extensionStartsDecl : P Bool := do
 /-- The statement after attributes `as`, which start at `start`: a null
 statement, an expression statement or a labeled statement keeps them (and
 starts at `start`); on other statements they are ignored with a warning, as
-GCC does. -/
+GCC does. (In a block, GNU attributes not followed by `;` begin a
+declaration instead, `blockItem`; #389.) -/
 partial def attributedStatement (as : Array Attribute) (start : Loc) : P Stmt := do
   let l ← loc
   if (← tryPunct .semi) then return .expr { (← fin l) with first := start.first } as none
@@ -1908,11 +1931,11 @@ partial def attributedStatement (as : Array Attribute) (start : Loc) : P Stmt :=
     if !as.isEmpty then
       warn l "parse.ignored-attribute" "attributes at the beginning of this statement are ignored"
     -- GCC 14 checks their C23 syntax all the same (`[[gnu::noreturn(1)]]
-    -- return;` is an error; #376 review). (The attributes GCC knows on
-    -- x86-64 only, `x86AttrArities`, are not checked here.)
+    -- return;` is an error; #376 review), those GCC knows on x86-64 only
+    -- (`x86AttrArities`) on that target (#389).
     for .mk al ns name args std in as do
       if std then
-        if let some m := c23AttrSyntaxError? ns name args false then
+        if let some m := c23AttrSyntaxError? ns name args (← get).x86 then
           report al "attr.bad-argument" m
     return st
 
@@ -2292,8 +2315,9 @@ def liftPragmas (toks : Array Token) :
 /-- Parse a token stream. A stream that does not end in `.eof` (only the
 lexer guarantees one) gets an end-of-file token after its last token. Also
 returns the tokens that the tree's locations index (`Loc.first`,
-`Loc.last`): the stream, with that end-of-file token. -/
-def parseFull (d : Dialect) (toks : Array Token) :
+`Loc.last`): the stream, with that end-of-file token. `x86`: the target is
+x86-64 (`PCold.x86`). -/
+def parseFull (d : Dialect) (toks : Array Token) (x86 : Bool := false) :
     TranslationUnit × Array Diagnostic × Array Token :=
   let toks := match toks.back? with
     | some t =>
@@ -2301,7 +2325,7 @@ def parseFull (d : Dialect) (toks : Array Token) :
       else toks.push { t with kind := .eof, gnuOnly := none, stop := 0, pp := 0 }
     | none => #[{ kind := .eof, pos := { file := "<empty>", line := 1, col := 1 } }]
   let (out, lifted, orig, liftedAt) := liftPragmas toks
-  let s0 : PState := { toks := out, cold := { dialect := d, lifted, orig, liftedAt } }
+  let s0 : PState := { toks := out, cold := { dialect := d, x86, lifted, orig, liftedAt } }
   match translationUnit.run s0 with
   | .ok tu s => ({ tu with extRegions := s.extRegions }, s.diags, toks)
   | .error e s => ({ decls := #[] }, s.diags.push e.diag, toks)
@@ -2332,7 +2356,7 @@ def sortSpecifiers (ls : Array Loc) : Array Loc :=
 /-- `parseFull`, also recording the context of every token (`ParseLog`),
 for the reconstruction test: the bindings of names when it was consumed,
 replayed from the name log, the open scopes and `__extension__`. -/
-def parseLogged (d : Dialect) (toks : Array Token) :
+def parseLogged (d : Dialect) (toks : Array Token) (x86 : Bool := false) :
     TranslationUnit × Array Diagnostic × Array Token × ParseLog :=
   let toks := match toks.back? with
     | some t =>
@@ -2340,7 +2364,7 @@ def parseLogged (d : Dialect) (toks : Array Token) :
       else toks.push { t with kind := .eof, gnuOnly := none, stop := 0, pp := 0 }
     | none => #[{ kind := .eof, pos := { file := "<empty>", line := 1, col := 1 } }]
   let (out, lifted, orig, liftedAt) := liftPragmas toks
-  let s0 : PState := { toks := out, cold := { dialect := d, lifted, orig, liftedAt, log := true,
+  let s0 : PState := { toks := out, cold := { dialect := d, x86, lifted, orig, liftedAt, log := true,
                                                 ctxAt := Array.replicate toks.size 0 } }
   match translationUnit.run s0 with
   | .ok tu s => ({ tu with extRegions := s.extRegions }, s.diags, toks,
@@ -2377,7 +2401,9 @@ def reparse (d : Dialect) (toks : Array Token) (entry : Entry) (top : HashMap St
     | some t => if t.kind == .eof then toks else toks.push { t with kind := .eof, stop := 0, pp := 0 }
     | none => #[{ kind := .eof, pos := { file := "<empty>", line := 1, col := 1 } }]
   -- The context's bindings are read, not written (`Names.base`): the
-  -- caller keeps them for the next node.
+  -- caller keeps them for the next node. (Without the target, the
+  -- x86-64-only attribute checks, `PCold.x86`, are not made: they can only
+  -- reject.)
   let s0 : PState := { toks, cold := { dialect := d }, names := { base := top }, scopeNames := Array.replicate (max scopes 1) #[],
                        ext }
   let go : P Reparsed := do
@@ -2399,24 +2425,24 @@ def reparse (d : Dialect) (toks : Array Token) (entry : Entry) (top : HashMap St
   | .error e _ => .error e.diag
 
 /-- Parse a token stream (`parseFull` without the tokens). -/
-def parse (d : Dialect) (toks : Array Token) : TranslationUnit × Array Diagnostic :=
-  let (tu, ds, _) := parseFull d toks
+def parse (d : Dialect) (toks : Array Token) (x86 : Bool := false) : TranslationUnit × Array Diagnostic :=
+  let (tu, ds, _) := parseFull d toks x86
   (tu, ds)
 
 /-- Lex and parse preprocessed text. Also returns the files that line
 markers flagged as system headers. -/
-def parseTextFull (d : Dialect) (file text : String) :
+def parseTextFull (d : Dialect) (file text : String) (x86 : Bool := false) :
     TranslationUnit × Array Diagnostic × Std.HashSet String :=
   let (toks, lexDiags) := lex d file text
   let ds := lexDiags.map fun ld =>
     Diagnostic.error ld.id ld.message (some ⟨ld.pos, ld.pos⟩)
   let sys := systemFiles toks
-  let (tu, pds) := parse d toks
+  let (tu, pds) := parse d toks x86
   (tu, ds ++ pds, sys)
 
 /-- Lex and parse preprocessed text. -/
-def parseText (d : Dialect) (file text : String) : TranslationUnit × Array Diagnostic :=
-  let (tu, ds, _) := parseTextFull d file text
+def parseText (d : Dialect) (file text : String) (x86 : Bool := false) : TranslationUnit × Array Diagnostic :=
+  let (tu, ds, _) := parseTextFull d file text x86
   (tu, ds)
 
 end LeanCFrontend.Syntax

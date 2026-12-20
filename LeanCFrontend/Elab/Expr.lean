@@ -123,7 +123,11 @@ making `name` visible to the program; a symbol of an object is an error
 emits the call regardless, #64). The prototype is recorded (`State.builtinProtos`), so that a
 later declaration of `name` is checked against it. The call has the type
 `ft`, even when the program declares the function without a prototype. The
-arguments are already of the parameter types. -/
+arguments are already of the parameter types. The function is named by its
+key (`linkKey`), as the program's references are, so that the reference
+follows a later declaration that renames its symbol (`__asm__("l")`), and
+one made on first use is the one the program's first declaration of `name`
+declares (`State.madeFunctions`, #389). -/
 def externFunction (name what : String) (ft : FunType) (pos : SrcPos)
     (inUseId : String := "unsupported.libatomic-name") (byName : Bool := false) : ElabM (String × FunType) := do
   let st ← get
@@ -158,14 +162,15 @@ def externFunction (name what : String) (ft : FunType) (pos : SrcPos)
         let fd : TypedSource.FunctionDecl :=
           { name, symbol := name, type := ft, linkage := .external, definition := .none,
             isInline := false, noreturn := false, loc := pos }
-        modify fun s => { s with functions := s.functions.push fd }
+        modify fun s => { s with functions := s.functions.push fd,
+                                 madeFunctions := s.madeFunctions.insert name (idx, what, inUseId) }
         if let some aux := builtinFunAux? (← dialect) name then
           modify fun s => { s with funAux := s.funAux.insert idx aux }
         addSymbol name (.function idx)
         pure idx
   if byName then modify fun s => { s with builtinProtos := s.builtinProtos.insert name ft }
   let f := (← get).functions[idx]!
-  return (f.symbol, f.type)
+  return (linkKey true idx, f.type)
 
 /-- The type of a call of a function declared with the type `declared`
 with the prototype `ft` (`TypedSource.BuiltinLowering.libCall`): through

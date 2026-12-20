@@ -15,6 +15,7 @@ import LeanCFrontend.TypedSource.Traverse
 import LeanCFrontend.TypedSource.MapIds
 import LeanCFrontend.TypedSource.StaticData
 import LeanCFrontend.Elab.BuiltinRivals
+import LeanCFrontend.Elab.BuiltinTypes
 
 /-!
 # The elaboration monad
@@ -310,6 +311,19 @@ def builtinRival? (d : Dialect) (name : String) : Option (String × String) :=
     if d.gnu || iso.any (fun s => compare s d.std != .gt) then some (a, t) else none
   | none => none
 
+/-- `builtinTypeTable` by name. -/
+def builtinTypeMap : Std.HashMap String (String × Option Standard × Bool) :=
+  builtinTypeTable.foldl (fun m (n, t, d, k) => m.insert n (t, d, k)) {}
+
+/-- The type, as GCC spells it, of GCC 14's built-in library function
+`name` in dialect `d`, and whether an old-style definition of it keeps its
+parameters for the later declarations (`builtinTypeTable`). -/
+def builtinType? (d : Dialect) (name : String) : Option (String × Bool) :=
+  match builtinTypeMap[name]? with
+  | some (t, iso, k) =>
+    if d.gnu || iso.any (fun s => compare s d.std != .gt) then some (t, k) else none
+  | none => none
+
 /-- The record of a function `name` that the frontend declares itself, as
 GCC's built-in function of the name, when that has an attribute
 conflicting with GNU `noreturn` (`builtinRival?`): an implicit declaration
@@ -529,6 +543,19 @@ structure State where
   before C23) (by index), the promoted types of its parameters, against
   which a prototype is checked (C11 6.7.6.3p15). -/
   krDefs : Std.HashMap Nat (Array QualType) := {}
+  /-- The functions defined old-style whose parameters GCC forgets, as the
+  first declaration of one of its built-in library functions
+  (`oldStyleBuiltin`, #389), by index: the composite of the types of the
+  definition and the later declarations, which those must be compatible
+  with. The function keeps the definition's type (without a prototype),
+  which its parameters agree with (6.9.1), and the references made after a
+  prototype have that prototype's composite (C11 6.2.7p4). -/
+  krForgotten : Std.HashMap Nat FunType := {}
+  /-- The functions defined old-style, as the first declaration of one of
+  GCC's built-in library functions with a prototype that GCC keeps for the
+  later declarations (`oldStyleBuiltin`, #389), by index: a later
+  prototype is not supported. -/
+  krBuiltinProto : Std.HashSet Nat := {}
   /-- The structures, unions and enums whose definitions are being
   elaborated (their member or enumerator lists are open), so that a nested
   definition of the same tag is rejected rather than taken for a
@@ -560,6 +587,14 @@ structure State where
   /-- The prototypes of the libc builtins called so far, by C name: a
   declaration of the name must be compatible with it (`externCall`). -/
   builtinProtos : Std.HashMap String Ast.FunType := {}
+  /-- The functions the frontend declared on first use (`externFunction`),
+  by C name, which no declaration of the program has declared since: the
+  index into `functions`, what calls it and the identifier of the
+  refusals of its use (`externFunction`'s `what` and `inUseId`). The
+  program's first declaration of the name declares that function
+  (`declareFunction`), as in GCC, where the call and the declaration name
+  one function (#389). -/
+  madeFunctions : Std.HashMap String (Nat × String × String) := {}
   /-- The objects (by index into `globals`) that some declaration gave the
   `common` attribute, and those it gave `nocommon`, each when it was not
   ignored for conflicting with the other (`declCommon`). -/

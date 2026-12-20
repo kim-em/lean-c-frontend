@@ -92,7 +92,7 @@ def typePreprocessed (opts : Options) (name text : String)
   let shown (ds : Array Diagnostic) := if opts.noWarnings then withoutWarnings ds else ds
   let (toks, lexDiags, origins) := lexPreprocessed opts.dialect name text prov?
   let sys := Syntax.systemFiles toks
-  let (tu, parseDiags) := Syntax.parse opts.dialect toks
+  let (tu, parseDiags) := Syntax.parse opts.dialect toks (opts.target.arch == "x86_64")
   let front := cppDiags ++ TokenOrigins.annotate origins (lexDiags.map (lexDiagnostic opts) ++ parseDiags)
   if front.any (·.severity == .error) then .error (shown front) else
   let (t, ds) := Elab.typeTranslationUnit opts sys tu (declSource toks origins known)

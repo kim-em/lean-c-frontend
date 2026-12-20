@@ -1,0 +1,3 @@
+function abs: int (), external linkage, external definition
+function exit: void (), external linkage, external definition
+function f: int (void), external linkage, external definition

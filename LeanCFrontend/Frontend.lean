@@ -559,7 +559,7 @@ where
     let (toks, lexDiags, origins) := lexPreprocessed opts.dialect (displayName file) text prov?
     let ds := lexDiags.map (lexDiagnostic opts)
     let sys := Syntax.systemFiles toks
-    let (tu, pds, toks) := Syntax.parseFull opts.dialect toks
+    let (tu, pds, toks) := Syntax.parseFull opts.dialect toks (opts.target.arch == "x86_64")
     return ({ diagnostics := diags ++ TokenOrigins.annotate origins (ds ++ pds), tu := some tu,
               systemFiles := sys, tokens := toks, origins }, origins)
 
