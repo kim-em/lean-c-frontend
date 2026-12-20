@@ -196,15 +196,16 @@ if bad or seen != 26: print(seen, bad); sys.exit(1)' "$WORK/json-sizeof_erased_v
 else bad "tests/json/sizeof_erased_vm.c: the erasedVM markers are not as expected"; fi
 
 # Every document has the capabilities, right after the version, and so
-# does one without a marked node (#386; docs/AST.md, Versioning).
+# does one without a marked node (#386, #335; docs/AST.md, Versioning).
 if python3 -I -c '
 import sys
 for f in sys.argv[1:]:
     head = open(f).read(200)
-    if not (head.startswith("{\"format\":\"cfrontend/ast\",\"version\":1,\"capabilities\":[\"sizeof-erased-vm\"],")
-            or head.startswith("{\"format\":\"cfrontend/typed-source\",\"version\":1,\"capabilities\":[\"sizeof-erased-vm\"],")):
+    caps = "\"capabilities\":[\"sizeof-erased-vm\",\"used-externals\"],"
+    if not (head.startswith("{\"format\":\"cfrontend/ast\",\"version\":1," + caps)
+            or head.startswith("{\"format\":\"cfrontend/typed-source\",\"version\":1," + caps)):
         print(f); sys.exit(1)' "${jsons[@]}" "${tjsons[@]}" && ! grep -qF '"erasedVM"' "$WORK/json-sample-gnu17.json"; then ok
-else bad "a document without the capability sizeof-erased-vm"; fi
+else bad "a document without the capabilities sizeof-erased-vm and used-externals"; fi
 
 # A conditional with a constant condition in a static initialiser keeps
 # its condition (tests/staticdata/kept-conditions.c, #367): a pointer one
@@ -388,7 +389,7 @@ assert "\"erasedVM\"" not in a and a.startswith("{\"format\":\"cfrontend/ast\",\
 a = json.loads(a); del a["capabilities"]
 assert a == b' "$WORK/old-re.json" "$WORK/old.json"; then ok
 else bad "a document without capabilities: not read as unmarked"; head -3 "$WORK/err"; fi
-edit 'd["capabilities"] = ["sizeof-erased-vm", "from-the-future"]' "$WORK/cap-new.json"
+edit 'd["capabilities"] = ["sizeof-erased-vm", "used-externals", "from-the-future"]' "$WORK/cap-new.json"
 if "$BIN" --decode-json --emit=json -o "$WORK/cap-new-re.json" "$WORK/cap-new.json" > /dev/null 2> "$WORK/err" \
     && cmp -s "$WORK/sample.json" "$WORK/cap-new-re.json"; then ok
 else bad "an unknown capability: not accepted"; head -3 "$WORK/err"; fi
@@ -398,6 +399,11 @@ edit 'd["capabilities"] = "sizeof-erased-vm"' "$WORK/cap-str.json"
 refuse "capabilities as a string" json.decode "$WORK/cap-str.json"
 edit 'd["capabilities"] = [1]' "$WORK/cap-num.json"
 refuse "a capability that is not a string" json.decode "$WORK/cap-num.json"
+# The used external symbols (#335) are sorted, each once.
+edit 'd["usedExternals"] = list(reversed(d["usedExternals"]))' "$WORK/used-order.json"
+refuse "usedExternals out of order" json.decode "$WORK/used-order.json"
+edit 'd["usedExternals"] = d["usedExternals"][:1] * 2' "$WORK/used-dup.json"
+refuse "a repeated used external" json.decode "$WORK/used-dup.json"
 # Decoder robustness (docs/AST.md, *Versioning*): members the decoder does
 # not know are ignored, at any level, so the document decodes to the same
 # program and re-encodes to the original bytes.

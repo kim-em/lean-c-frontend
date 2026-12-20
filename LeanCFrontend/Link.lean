@@ -4,6 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Ast.Program
 import LeanCFrontend.Check.WellTyped
+import LeanCFrontend.Link.LibraryNames
 import Std.Data.HashMap
 import Std.Data.HashSet
 
@@ -35,6 +36,16 @@ compiler core links objects itself.
   `SYMBOL@N`, when an alias of its unit targets it. An inline definition
   (`inlineOnly`) is dropped when another unit has an external definition,
   so a call uses the external one (C11 6.7.4p7 lets a call use either).
+- An external symbol a unit uses (C11 6.9p5, `Program.usedExternals`)
+  that the AST no longer refers to (constant folding, or an operand typed
+  but not evaluated, dropped the reference) must be defined by some unit,
+  unless it is weak or the C library's (declared in system-header
+  context, or a name of the standard library, `libraryNames`), or the
+  using unit defines it through an assembler name: otherwise the link is an
+  error, `undefined reference` (`checkUses`; after the choice of the
+  definitions, whose references are the ones that remain). GCC links such
+  programs, its output having no reference left; the frontend is stricter on purpose (decision 78). The linked
+  program's `usedExternals` are those of every unit.
 - The other names of each unit's symbols (`Program.sharedGlobals`,
   `Program.sharedFunctions`) are dropped: a reference through one
   (`VarRef.global s (some n)`) becomes one to the symbol's entry, `*(T
@@ -500,6 +511,89 @@ def linkTables (units : Array Program) :
   let emaps := eslots.map (·.map fun s => s.id?.getD 0)
   return (cmaps, emaps, csrc, esrc)
 
+/-! ## The link check of the uses (C11 6.9p5) -/
+
+/-- The symbols the AST of `p` refers to: the global references of its
+function bodies (inline definitions of other names included) and the
+addresses of its flattened initialisers. -/
+def astRefs (p : Program) : Std.HashSet String := Id.run do
+  let ofE (acc : Std.HashSet String) (e : Expr) : Std.HashSet String :=
+    match e.node with
+    | .var (.global s _) => acc.insert s
+    | _ => acc
+  let mut acc : Std.HashSet String := {}
+  for f in p.functions ++ p.sharedFunctions do
+    if let some b := f.body then acc := foldS ofE (fun a _ => a) acc b.body
+  for g in p.globals do
+    if let some gi := g.init then
+      for it in gi.flat do
+        if let .addr s _ := it then acc := acc.insert s
+  return acc
+
+/-- Whether a declaration is the C library's, as the program sees it: one
+written in system-header context (`DeclProvenance.system`), or one the
+frontend made itself, which no declaration of the program wrote (a
+function a builtin calls). -/
+def systemDeclared (ds : Array DeclLoc) : Bool :=
+  ds.isEmpty || ds.any fun d => d.provenance.any (·.system)
+
+/-- The symbols that a unit uses (`Program.usedExternals`) and that the
+link leaves undefined with nothing to resolve them: no unit defines the
+symbol (strongly or weakly; an inline definition is not an external one,
+C11 6.7.4p7), and the using unit defines nothing of that symbol (a use
+through an assembler name, `extern int v __asm__("actual")`, of the unit's
+`static int actual`); the linked program's AST does not refer to it
+(`refs`, the `astRefs` of the program as linked, the overridden weak
+definitions gone and the internal symbols renamed: the linker and the run
+see those references, as an object file has them, and resolve them against
+the C library); it is not a weak symbol (which may stay undefined; the
+weakness of the symbol's own entry, `Program.globals` and
+`Program.functions`, not of another spelling of it); no unit declares it in
+system-header context (`systemDeclared`: the C library's); and it is not a
+name of the C standard library (`libraryNames`: a program may declare a
+library function without its header, C11 7.1.4p2, and the implementation
+defines it). These are the uses that constant folding and the operands
+typed but not evaluated removed from the AST (`extern int missing; int x =
+0 && &missing;`): C11 6.9p5 requires a definition all the same, which GCC
+does not check, as its output has no reference left. In order of the
+units, then of the symbols. -/
+def undefinedUses (units : Array Program) (refs : Std.HashSet String) : Array String := Id.run do
+  let mut provided : Std.HashSet String := {}
+  for p in units do
+    for g in p.globals do
+      if g.linkage == .external && (g.status != .declaration || g.common || g.attrs.weak ||
+          systemDeclared g.declLocs) then
+        provided := provided.insert g.symbol
+    for g in p.sharedGlobals do
+      if g.linkage == .external && (g.status != .declaration || g.common || systemDeclared g.declLocs) then
+        provided := provided.insert g.symbol
+    for f in p.functions do
+      if f.linkage == .external && (strongFunction f || f.attrs.weak || systemDeclared f.declLocs) then
+        provided := provided.insert f.symbol
+    for f in p.sharedFunctions do
+      if f.linkage == .external && (strongFunction f || systemDeclared f.declLocs) then
+        provided := provided.insert f.symbol
+  let mut seen : Std.HashSet String := {}
+  let mut out : Array String := #[]
+  for p in units do
+    if p.usedExternals.all (fun s => provided.contains s || libraryNames.contains s) then continue
+    -- What the unit defines itself, with any linkage.
+    let own : Std.HashSet String :=
+      (p.globals.filter (·.status != .declaration)).foldl (fun acc g => acc.insert g.symbol)
+        ((p.functions.filter fun f => f.body.isSome && (f.linkage != .external || strongFunction f)).foldl (fun acc f => acc.insert f.symbol) {})
+    for s in p.usedExternals do
+      if provided.contains s || libraryNames.contains s || own.contains s || refs.contains s ||
+          seen.contains s then continue
+      seen := seen.insert s; out := out.push s
+  return out
+
+/-- The error for the first undefined use (`undefinedUses`), if any. -/
+def checkUsesWith (units : Array Program) (refs : Std.HashSet String) : Except String Unit :=
+  match (undefinedUses units refs)[0]? with
+  | some s => throw s!"undefined reference to '{s}': it is used (C11 6.9p5) but defined nowhere \
+      (the AST keeps no reference to it, as GCC's output keeps none, and GCC links the program)"
+  | none => pure ()
+
 /-- A definition the linker sees, of an object or a function. -/
 structure Def where
   unit : Nat
@@ -688,7 +782,20 @@ def link (units : Array Program) : Except String Program := do
         fdeclared := fdeclared.insert f.symbol
     else if !fdeclared.contains f.symbol then
       fdeclared := fdeclared.insert f.symbol; fs := fs.push f
-  return { target := first.target, composites := comps, enums, globals := gs, functions := fs,
-           strings, typedefs, fileAsms, builtins, pragmas }
+  -- The uses of every unit, each once, sorted.
+  let used := units.foldl (fun acc p => p.usedExternals.foldl (·.insert ·) acc) ({} : Std.HashSet String)
+  let linked : Program :=
+    { target := first.target, composites := comps, enums, globals := gs, functions := fs,
+      strings, typedefs, fileAsms, builtins, pragmas, usedExternals := used.toArray.qsort (· < ·) }
+  -- The link check of the uses, against the references that survive the
+  -- choice of the definitions.
+  checkUsesWith units (astRefs linked)
+  return linked
+
+/-- The link check of the uses (C11 6.9p5; `undefinedUses`): of one unit,
+against its own references; of several, as `link` makes it. -/
+def checkUses (units : Array Program) : Except String Unit :=
+  if units.size ≤ 1 then checkUsesWith units ((units[0]?.map astRefs).getD {})
+  else (link units).map fun _ => ()
 
 end LeanCFrontend.Link

@@ -864,6 +864,47 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **The external identifiers a unit uses, and a link check of them (#335,
+  decision 78; new in place in AST version 1, from the commit that makes
+  it):** `Program` (and `TypedSource.Program`) has a new field,
+  `usedExternals : Array String`, the symbols (after `__asm__` labels) of
+  every object and function with external linkage that the unit uses in
+  the sense of C11 6.9p5, each once, sorted by code point, whether or not
+  the AST keeps the reference. Constant folding drops some
+  (`extern int missing; int x = 0 && &missing;`, `1 ? 7 : !&missing`,
+  `1 || &missing`, `0 ? missing : 0`), and so do the operands typed but
+  not evaluated: a generic selection's controlling expression and other
+  associations, `__builtin_constant_p`'s operand, the bounds in
+  `__builtin_types_compatible_p`'s types. The rule follows the dialect:
+  C11's in `c11`, `c17`, `gnu11` and `gnu17` (only an operand of
+  `sizeof`, `_Alignof` or `__alignof__` with an integer constant result is
+  exempt); C23 6.9.1p5's in `c23` and `gnu23`, which also exempts a
+  non-variably-modified `typeof` operand, the controlling expression and
+  the unselected associations; GNU `__typeof__` has the `typeof`
+  exemption in every dialect (docs/AST.md, *Used external identifiers*).
+  In JSON it is the program member `"usedExternals"` (absent when empty;
+  the decoder refuses a list out of order or with a repeat), and every
+  `--emit=json` and `--emit=typed-json` document has the capability
+  `"used-externals"`: `"capabilities":["sizeof-erased-vm","used-externals"]`.
+  `Link.link`, and `lean-cfront --run` with one file or several, now run a
+  link check (`Link.checkUses`): a symbol some unit uses that no unit
+  defines (an inline definition does not count), that the linked
+  program's AST does not refer to, that is not weak, that no unit declares
+  in system-header context and that is not a C standard library name
+  (`Link.libraryNames`, from C23 Annex B) is an error, `link.error` `undefined reference to 'missing'`. GCC 14
+  links all of these programs (its output keeps no reference); the
+  frontend is deliberately stricter. A consumer with its own link check
+  (lean-verified-c-compiler's, lvcc#807) can read the field instead of
+  walking the AST; it does not list the functions the frontend calls on
+  the program's behalf (`libatomic`, the libc functions of builtins)
+  unless the program names them. `--run` with one file now records the
+  declarations' provenance, which the check reads. `--emit=c` does not
+  reproduce the uses the AST does not keep. The attributes (`attrs`) of a
+  symbol that several C names share through `__asm__` labels, that none
+  defines and none refers to, are now those of the names used in the
+  sense of 6.9p5 (before, the entry's own), so that the check sees whether
+  the use is weak.
+
 - **Units on a header program, by construction** (#409; new, from the
   commit that fixes #409; `WellTyped` and the AST are unchanged).
   `LeanCFrontend.Ast.Tail` (`Ast.Tail`, `Ast.Program.extend`) and
@@ -995,28 +1036,6 @@ requirement `hardwarefloat`).
   `"typeQuals"`, optional, absent when none; `type` stays the unqualified
   function type), so that a consumer can refuse such a function. A
   consumer that ignores the field reads such a program as before.
-- **Statement expressions that are lvalues (#392; the AST is unchanged):**
-  `({ x; })`, `({ *p; })` and every other statement expression whose last
-  expression statement is an lvalue used to fail the checker
-  (`internal.check`). As in GCC 14, such a statement expression whose body
-  is only that statement (null statements, pragmas and static assertions
-  aside), whose lvalue (after GCC's folding of same-type casts, `+`,
-  side-effect-free commas and constant conditions) is not of array or
-  function type, not qualified or atomic (but for complex objects and
-  `asm` operands) and has no compound literal or type declaration, is now
-  that lvalue (`({ x; }) = 1`, `&({ x; })`, `({ s.f; }) = 1`): the AST has
-  the lvalue itself, with no `stmtExpr` node. Every other's value is the
-  lvalue's (decayed, unqualified, a volatile object read once, an atomic
-  one loaded, a bit-field's value promoting as the field's), so a
-  `stmtExpr` is always an rvalue, as `StmtExprValueOK` requires
-  (docs/AST.md). The value of a statement expression whose last
-  expression statement is followed by null statements, pragmas or static
-  assertions (`({ x;; })`), which was `void`, is that statement's, as in
-  GCC. A `void` one (`({ (void)f();; })`, as `--emit=c` writes a statement
-  expression without a value) is an expression statement and the
-  statement expression has no value, unless it may make a temporary (a
-  structure or union rvalue), which then lives until the end of the
-  enclosing full expression, as in GCC.
 - **Breaking rename (#212):** the Lake package, the library, the module
   root and the namespace are now `LeanCFrontend`, and the test library is
   `LeanCFrontendTests`. Write `import LeanCFrontend`,
@@ -3362,7 +3381,7 @@ requirement `hardwarefloat`).
   rejected (`unsupported.init-size`); `--emit=data` gives each object's
   defined-bit mask (an initialised object of more than 2^24 bytes, whose
   mask it does not build, is refused: `unsupported.data-size`, #262); a statement expression that is only an lvalue is an
-  lvalue (as GCC 14 decides, since #392). A typedef with `aligned` that shares its anonymous structure with
+  lvalue. A typedef with `aligned` that shares its anonymous structure with
   other declarators is rejected (`unsupported.attribute`; accepted since
   #45).
 - `tests/perf` measures the preprocessing phase (the built-in

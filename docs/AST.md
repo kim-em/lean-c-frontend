@@ -41,7 +41,82 @@ A `Program` (`Ast/Program.lean`) has:
 - `sharedGlobals` and `sharedFunctions`: the other C identifiers of the
   objects and functions of `globals` and `functions`, which share their
   symbols through `__asm__` labels (*Objects*, *Functions*), in the order of
-  their first declarations.
+  their first declarations;
+- `usedExternals`: the symbols of the objects and functions with external
+  linkage that the unit uses in the sense of C11 6.9p5, each once, sorted
+  (*Used external identifiers* below).
+
+### Used external identifiers
+
+C11 6.9p5 (C17 6.9p5, C23 6.9.1p5) requires exactly one external
+definition, somewhere in the program, of every identifier with external
+linkage that is *used in an expression*, other than in an operand the
+paragraph exempts. The AST does not keep every such use: constant folding
+drops some references (`extern int missing; int x = 0 && &missing;` is
+the data item 0), and so do the operands that are typed but not
+evaluated. `usedExternals` lists them all, by symbol (after `__asm__`
+labels), whether or not the AST keeps the reference, so that a link check
+can require their definitions (#335, decision 78). What counts as a use
+depends on the dialect:
+
+- in `c11`, `c17`, `gnu11` and `gnu17`, C11's rule: every identifier in
+  an expression is a use, except in the operand of `sizeof`, `_Alignof`
+  or GNU `__alignof__` whose result is an integer constant (not of a
+  variable length array). So a generic selection's controlling expression
+  and its other associations, the operand of `__builtin_constant_p`, the
+  size expressions in the types of `__builtin_types_compatible_p`, the
+  arms a constant condition does not select (`1 ? 7 : !&x`, `0 ? x : 0`)
+  and the operands `&&` and `||` do not evaluate are all uses;
+- in `c23` and `gnu23`, C23 6.9.1p5's rule, which also exempts the
+  operand of a `typeof` or `typeof_unqual` whose result is not variably
+  modified, a generic selection's controlling expression, and the
+  expression of each association but the selected one;
+- GNU `__typeof__` (and `typeof` in the GNU dialects before C23) has
+  C23's `typeof` exemption in every dialect: its operand is a use only
+  when the result is variably modified.
+
+An identifier is a use wherever it is written in such an operand: in a
+static initialiser, a function body, an enumerator's value or any other
+constant expression, a statement expression inside an operand. A block-
+scope `extern` declaration's object is listed (it has external linkage);
+objects and functions with internal linkage, and block-scope objects with
+none, are not (C11 6.9p3 is a constraint within the unit, which the
+frontend checks where it does). Functions that the frontend calls on the
+program's behalf, which no identifier of the program names (the
+`libatomic` functions of *Atomic operations*, the C library functions of
+the builtins of *Calls the lowering generates*), are not listed unless the
+program names them too. The call of an undeclared function that
+`-fpermissive` declares implicitly is a use of it. A block-scope `extern`
+declaration inside an operand that is typed but not kept (a statement
+expression in the operand of `__builtin_constant_p`) denotes the entity
+that its name has linkage to at the end of the unit (C11 6.2.2p4), and is
+listed by that entity's symbol; with none, by its own symbol, unless it is
+weak.
+
+The link check (`Link.checkUses`; `Link.link`, and `lean-cfront --run`,
+with one file or several, `docs/INTERP.md`) rejects a use that nothing
+resolves: a symbol some unit uses that no unit defines (strongly, weakly
+or as a common symbol; an inline definition is not an external one, C11
+6.7.4p7), and that the using unit does not define under another name (an
+`__asm__` label naming its `static` object); that the linked program's
+AST does not refer to (function bodies, flattened initialisers, after the
+choice of definitions, so not the body of a weak definition another unit
+overrides, and not another unit's object with internal linkage: those
+references reach the linker, as an object file's do, and the C library
+may define them); that is not weak (the symbol's attributes, `attrs`: a
+weak name of the symbol that nothing uses does not make it weak); that no
+unit declares in system-header context (`DeclProvenance.system`), which is
+taken to be the C library's declaration; and that is not a name of the C
+standard library (C23 Annex B, `Link.libraryNames`): a program may declare
+a library function itself, without its header (C11 7.1.4p2). The error is `link.error`,
+`undefined reference to 'missing'`. GCC 14 compiles and links every such
+program, in every dialect, at `-O0` and `-O2`: its output keeps no
+reference to the symbol. The frontend is deliberately stricter, as C
+requires the definition all the same. A consumer with a link check of its
+own reads `usedExternals` (and the references the AST keeps, for the
+functions of the previous paragraph). `--emit=c` does not reproduce the
+uses the AST does not keep, so the output's own `usedExternals` may be
+fewer.
 
 ### Pragmas
 
@@ -912,8 +987,11 @@ Each `GlobalVar` records:
   visibility and `used` attributes of the other names have no effect on
   the definition. When no entity defines the symbol, its attributes are
   those of the names that are referenced, combined (`weak` and `used`
-  when one has them, the first section and visibility), or the entry's
-  own when none is. GCC also drops a reference in code it removes at
+  when one has them, the first section and visibility); when none is,
+  those of the names used in the sense of C11 6.9p5 (*Used external
+  identifiers*: GCC outputs nothing of the symbol then, but the link check
+  reads whether it is weak), combined in the same way; or the entry's own
+  when none is used either. GCC also drops a reference in code it removes at
   `-O0` as unreachable (`if (0) return wx;`), where the frontend counts it.
   When the symbol's attributes are not the entry's own, those are
   `ownAttrs` (optional; absent when they are the same);
@@ -2580,31 +2658,9 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   compound literal: the automatic object `name` of the enclosing block,
   initialised each time the literal is evaluated; an lvalue),
   `stmtExpr locals body value` (GNU; the value of the last expression
-  statement, or `void`; always an rvalue: an lvalue's value, converted,
-  C11 6.3.2.1p2–4, so a volatile object is read once, an atomic one
-  loaded, and a bit-field's value promotes as the field's does). As in
-  GCC 14, the value is that of the last item of the body that is not a
-  null statement, a pragma or a static assertion (`({ x;; })` is `x`'s;
-  a `void` one followed by such items is an expression statement, and
-  the statement expression has no value, unless it may make a temporary,
-  a structure or union that is not an lvalue),
-  and a statement expression whose body is only that expression statement
-  (such items aside) is the lvalue GCC folds the expression to (the
-  expression itself if it is an lvalue, and through a cast to its own
-  type, a `+` that does not promote, a comma expression whose left operand
-  has no side effects and a conditional expression with an integer
-  constant condition), when that lvalue is not of array or function type,
-  not qualified or atomic (for a bit-field: the structure or union it is a
-  member of; a complex object or part of one may be qualified; an `asm`
-  output or memory operand may be qualified, not atomic), and the
-  expression has no compound literal (even one that is not evaluated) and
-  declares no type or enumeration constant, other than in a statement
-  expression in it (`({ x; }) = 1`, `&({ x; })`, `({ s; }).a = 1`,
-  `({ s.f; }) = 1`, `({ (int)x; }) = 1`): the elaborator gives the lvalue
-  itself, with no `stmtExpr` node (an incomplete type is an error, as for
-  a value). `sizeof`, `typeof` and `__auto_type` of such a bit-field take
-  the field's value (*Bit-fields*), as of `(0, s.f)`, and `__alignof__` of
-  such a statement expression is its type's alignment.
+  statement, or `void`; as in GCC, an lvalue when the body is only that
+  expression, which is an lvalue not of array, function or bit-field
+  type).
 - `labelAddr function label`: `&&label` (GNU; *Labels as values*).
 
 ### Complex arithmetic
@@ -5261,7 +5317,7 @@ trip, and writes its summary (or, with `--emit=json`, its encoding again).
 The document is an object whose first members are
 
 ```json
-{"format":"cfrontend/ast","version":1,"capabilities":["sizeof-erased-vm"], ...}
+{"format":"cfrontend/ast","version":1,"capabilities":["sizeof-erased-vm","used-externals"], ...}
 ```
 
 This document describes version 1. **Version 1 is not frozen**
@@ -5291,6 +5347,10 @@ on (#386); a document without it was written before. The capabilities:
   `"erasedVM": true` (*Variably modified types*, *Size expressions the AST
   does not keep*). In a document without the capability, a node without
   the member may have dropped one.
+- `"used-externals"`: the `usedExternals` member lists every external
+  symbol the unit uses (*Used external identifiers*), and its absence
+  means there are none. In a document without the capability, the member
+  may be absent or list fewer.
 
 A consumer tests whether a capability is in the array, not what the whole
 array is: later commits add to it. The decoder accepts a document with or
@@ -5401,7 +5461,7 @@ decoder, may describe a different encoding.
 |---|---|
 | `format` | `"cfrontend/ast"` |
 | `version` | `1` |
-| `capabilities` | array of strings, `["sizeof-erased-vm"]` for an elaborated program (*Versioning*; fewer for a program decoded from a document that declared fewer); the encoder always writes it, and the decoder accepts a document without it |
+| `capabilities` | array of strings, `["sizeof-erased-vm","used-externals"]` for an elaborated program (*Versioning*; fewer for a program decoded from a document that declared fewer); the encoder always writes it, and the decoder accepts a document without it |
 | `target` | the target's name, `"x86_64-linux"` |
 | `files` | array of file names |
 | `types` | array of type entries (below) |
@@ -5416,6 +5476,7 @@ decoder, may describe a different encoding.
 | `pragmas` | array of `{"text":S,"loc":P}`, the pragmas outside function bodies (*Pragmas*); optional: absent means none, and the encoder omits it when there are none |
 | `sharedGlobals` | array of `GlobalVar`, the other C identifiers of the objects' symbols (*Objects*); optional: absent means none, and the encoder omits it when there are none |
 | `sharedFunctions` | array of `FunctionDecl`, the other C identifiers of the functions' symbols (*Functions*); optional, as `sharedGlobals` |
+| `usedExternals` | array of strings, strictly increasing (each once, sorted by code point; the decoder refuses another order), the external symbols the unit uses (*Used external identifiers*); optional: absent means none, and the encoder omits it when there are none |
 
 ### Types
 
@@ -6152,10 +6213,12 @@ alone, so the scopes need only the tokens. Which callers give what:
   `typePreprocessed`, `elaborateFile` and `typeFile`) and `include_c`
   give both, so their declarations have scopes and provenance;
 - `lean-cfront` on one file gives the tokens for every output, and the
-  provenance only for the outputs that show it: `--emit=json`,
-  `--emit=typed-json` and their round trips (the others, which do not
-  print it, are spared the hashing); `--run` on several files elaborates
-  each with `elaborateFile`, so with both;
+  provenance only for the outputs that show it, `--emit=json`,
+  `--emit=typed-json` and their round trips, and for `--run`, whose link
+  check takes a declaration in system-header context to be the C
+  library's (`Link.checkUses`; the others, which do not need it, are
+  spared the hashing); `--run` on several files elaborates each with
+  `elaborateFile`, so with both;
 - a caller of `Elab.typeFull`, `typeTranslationUnit`, `elaborateFull` or
   `elaborate` gives what it passes: by default nothing, so neither scopes
   nor provenance; `declSource toks origins (provenance := false)`, the

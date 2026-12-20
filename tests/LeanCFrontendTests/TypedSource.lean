@@ -174,7 +174,7 @@ def erasedVMMarker : TestCase :=
   { name := "the typed and AST encodings keep erasedVM, and read documents without capabilities",
     run := pure <| do
       let src := "int f(void) { int n = 0; (void)sizeof(int (*)[++n]); return n; }\n"
-      let caps := ",\"capabilities\":[\"sizeof-erased-vm\"]"
+      let caps := ",\"capabilities\":[\"sizeof-erased-vm\",\"used-externals\"]"
       let old (s : String) := (s.replace caps "").replace ",\"erasedVM\":true" ""
       match typeSource env src, elaborate env src with
       | .ok t, .ok e =>

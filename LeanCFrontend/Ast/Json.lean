@@ -86,8 +86,11 @@ without it may have such nodes unmarked. The typed source tree's encoding
 declares the same. A program decoded from a document is encoded again with
 the capabilities that document declares (`declaredCapabilities`), which the
 program keeps, not these: `--decode-json --emit=json` of a document without
-them writes `"capabilities":[]`. -/
-def capabilities : Array String := #["sizeof-erased-vm"]
+them writes `"capabilities":[]`. `"used-externals"`: the program's
+`usedExternals` member lists every external symbol the unit uses in the
+sense of C11 6.9p5 (`Program.usedExternals`), and its absence means there
+are none; a document without the capability may omit some, or all. -/
+def capabilities : Array String := #["sizeof-erased-vm", "used-externals"]
 
 /-- The `"capabilities"` member `caps`, as written after `"version"`. -/
 def capabilitiesText (caps : Array String := capabilities) : String :=
@@ -1669,6 +1672,8 @@ def encodeStringAux (p : Program) (caps : Array String := capabilities) : String
     -- Optional too, omitted when empty: the other names of the symbols.
     if !p.sharedGlobals.isEmpty then key "sharedGlobals"; wArr p.sharedGlobals wGlobal
     if !p.sharedFunctions.isEmpty then key "sharedFunctions"; wArr p.sharedFunctions wFunction
+    -- Optional too, omitted when empty: the external symbols used.
+    if !p.usedExternals.isEmpty then key "usedExternals"; wArr p.usedExternals wStr
     close
   let ((), st) := body.run { cold := { ldFormat := ldFormatOf p.target } }
   let head := Json.renderString
@@ -2790,6 +2795,15 @@ def declaredCapabilities (j : Json) : Array String :=
     | _ => #[]
   | _ => #[]
 
+/-- The `usedExternals` member: strings, strictly increasing (each once,
+sorted by code point, `Program.usedExternals`). -/
+def decUsedExternals (j : Json) : DecM (Array String) := do
+  let us ← decArrayOf decStr j
+  for h : i in [1:us.size] do
+    if !(us[i - 1]! < us[i]) then
+      within s!"[{i}]" (fail s!"{Json.render (.str us[i])} is not after {Json.render (.str us[i - 1]!)}: the symbols are sorted, each once")
+  return us
+
 /-- Decode a program. The format and version are checked first, so a
 document of another version is refused with that reason. -/
 def decode (j : Json) : Except DecError Program := do
@@ -2813,7 +2827,7 @@ def decode (j : Json) : Except DecError Program := do
   let m : DecM Program := do
     let fs ← fieldsOpt j "a program" #["format", "version", "target", "files", "types", "composites",
       "enums", "globals", "functions", "strings", "typedefs"] #["capabilities", "fileAsms", "builtins",
-      "pragmas", "sharedGlobals", "sharedFunctions"]
+      "pragmas", "sharedGlobals", "sharedFunctions", "usedExternals"]
     fldD fs "capabilities" () decCapabilities
     let target ← fld fs "target" decStr
     let files ← fld fs "files" (decArrayOf decStr)
@@ -2862,7 +2876,8 @@ def decode (j : Json) : Except DecError Program := do
                  match builtinOfJson v (ignoreUnknown := true) with | .ok d => pure d | .error e => fail e),
                pragmas := ← fldD fs "pragmas" #[] (decArrayOf decPragma),
                sharedGlobals := ← fldD fs "sharedGlobals" #[] (decArrayOf decGlobal),
-               sharedFunctions := ← fldD fs "sharedFunctions" #[] (decArrayOf decFunction) }
+               sharedFunctions := ← fldD fs "sharedFunctions" #[] (decArrayOf decFunction),
+               usedExternals := ← fldD fs "usedExternals" #[] decUsedExternals }
   m { types := #[], files := #[] }
 
 /-- Parse and decode a document. A syntax error has the identifier
@@ -2893,7 +2908,8 @@ def firstDifference (p q : Program) : Option String :=
     arr "strings" p.strings q.strings <|> arr "typedefs" p.typedefs q.typedefs <|>
     arr "fileAsms" p.fileAsms q.fileAsms <|> arr "builtins" p.builtins q.builtins <|>
     arr "pragmas" p.pragmas q.pragmas <|> arr "sharedGlobals" p.sharedGlobals q.sharedGlobals <|>
-    arr "sharedFunctions" p.sharedFunctions q.sharedFunctions
+    arr "sharedFunctions" p.sharedFunctions q.sharedFunctions <|>
+    arr "usedExternals" p.usedExternals q.usedExternals
 
 /-- Encode `p`, decode the text, and check that the result is `p`
 (`ProgramEq.progEq`, which implies equality, `ProgramEq.progEq_sound`, in

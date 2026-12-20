@@ -590,19 +590,6 @@ def emitTo (f : Ptr) (bs : ByteArray) (fn : String) (loc : SrcPos) : M Unit := d
     if f == .null then ub "null-dereference" loc s!"{fn} with a null stream"
     unsupported "stream" loc s!"{fn} to a stream other than stdout and stderr"
 
-/-- The stream the program's `stdout` points to now, to which `printf`,
-`vprintf`, `puts` and `putchar` write (C11 7.21.6.3p2, 7.21.7.9p2: they
-write to `stdout`; glibc's `stdout` is an object, so a program that declares
-it can assign another stream to it). Without that declaration, or with a
-`stdout` the program defines, which is not glibc's, it is the stdout
-stream. -/
-def curStdout (loc : SrcPos) : M Ptr := do
-  let s ← get
-  if let some id := s.libcObjs["var:stdout"]? then
-    if s.symbols["stdout"]? == some id then
-      return ← decodePtr ((← getAlloc id).bytes.extract 0 8) loc
-  streamPtr "stdout"
-
 /-- The length of the wide string at `p` (`wchar_t` is a 4-byte `int`). -/
 def wcsLen (p : Ptr) (loc : SrcPos) (what : String) : M Nat := do
   let (id, o) ← checkAccess p 4 4 false loc
@@ -711,19 +698,6 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
   let argPtr (i : Nat) : M Ptr := do asPtr (← arg i) loc
   let argInt (i : Nat) : M Int := do forceInt (← arg i) none loc
   let argSize (i : Nat) : M Nat := do return toBits 64 (← argInt i)
-  -- The status of `exit`, `_Exit` and `quick_exit` (`void (int)`), modulo
-  -- 256 as the host sees it. Without a prototype the call must pass one
-  -- argument whose promoted type is `int`, or `unsigned int` with a value
-  -- that fits `int` (C11 6.5.2.2p6).
-  let exitStatus : M Nat := do
-    if args.size != 1 then ub "incompatible-call" loc s!"{name} called with {args.size} arguments"
-    let v ← argInt 0
-    match intKindOf? (← prog) (args[0]!.1.ty) with
-    | some .int => pure ()
-    | some .uint => if v ≥ 2 ^ 31 then
-        ub "incompatible-call" loc s!"{name} called with an unsigned int argument that int cannot represent"
-    | _ => ub "incompatible-call" loc s!"{name} called with an argument whose type is not int"
-    return toBits 8 v
   match name with
   | "fesetround" | "fegetround" | "feclearexcept" | "feraiseexcept" | "fetestexcept" =>
     fenvCall name args loc
@@ -731,7 +705,7 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
     floatOutputMode args loc
     let fmt ← cString (← argPtr 0) loc "printf"
     let (bs, _) ← printfBytes fmt (args.extract 1 args.size) loc
-    emitTo (← curStdout loc) bs "printf" loc
+    emit bs
     return .int bs.size
   | "fprintf" =>
     floatOutputMode args loc
@@ -754,7 +728,7 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
     -- Like glibc, the va_list has consumed the arguments (C11 7.21.6.8p2
     -- makes its value indeterminate).
     modify fun s => { s with vaLists := s.vaLists.modify h fun st => { st with pos := st.pos + used } }
-    emitTo (← if name == "vprintf" then curStdout loc else argPtr 0) bs name loc
+    if name == "vprintf" then emit bs else emitTo (← argPtr 0) bs name loc
     return .int bs.size
   | "fputs" =>
     let bs ← cString (← argPtr 0) loc "fputs"
@@ -772,11 +746,8 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
     return .int (if size == 0 then 0 else n)
   | "fflush" =>
     let f ← argPtr 0
-    let which ← whichStream f
-    if f != .null && which.isNone then
+    if f != .null && (← whichStream f).isNone then
       unsupported "stream" loc "fflush of a stream other than stdin, stdout and stderr"
-    if f == .null || which == some "stdout" then
-      modify fun s => { s with flushedOut := s.out.size }
     return .int 0
   | "__ctype_b_loc" => ctypeLoc "b"
   | "__ctype_toupper_loc" => ctypeLoc "toupper"
@@ -798,11 +769,11 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
   | "wcslen" => return .int (← wcsLen (← argPtr 0) loc "wcslen")
   | "puts" =>
     let bs ← cString (← argPtr 0) loc "puts"
-    emitTo (← curStdout loc) (bs.push 10) "puts" loc
+    emit (bs.push 10)
     return .int (bs.size + 1)
   | "putchar" =>
     let c := toBits 8 (← argInt 0)
-    emitTo (← curStdout loc) (ByteArray.empty.push (UInt8.ofNat c)) "putchar" loc
+    emit (ByteArray.empty.push (UInt8.ofNat c))
     return .int c
   | "malloc" | "calloc" =>
     let n ← if name == "malloc" then argSize 0 else do
@@ -996,20 +967,7 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
       return .complex re im.neg fr fi
     | _ => internal loc s!"{name} of a value that is not complex"
   | "abort" => throw (.abort "abort() called")
-  | "exit" => throw (.exit (← exitStatus))
-  -- C11 7.22.4.5 and 7.22.4.7: termination without the `atexit` handlers
-  -- (which are not modelled), and for `quick_exit` after the `at_quick_exit`
-  -- handlers (not modelled either, so there are none). Unlike `exit`, neither
-  -- need flush the streams (glibc does not), and the interpreter writes stdout
-  -- at once: output written since the last flush would be observed though a
-  -- real run may lose it in its buffer.
-  | "_Exit" | "quick_exit" =>
-    let status ← exitStatus
-    let s ← get
-    if s.out.size > s.flushedOut then
-      unsupported "exit-unflushed" loc s!"{name} with output written to stdout since its last \
-        flush: {name} does not flush stdout, so whether that output appears depends on its buffering"
-    throw (.exit status)
+  | "exit" => throw (.exit (toBits 8 (← argInt 0)))
   | _ => unsupported "external-call" loc s!"call to '{name}', which is neither defined in this translation unit nor modelled"
 
 /-- glibc's checking functions (`__memcpy_chk`, ...), which `_FORTIFY_SOURCE`

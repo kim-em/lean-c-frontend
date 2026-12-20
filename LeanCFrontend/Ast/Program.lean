@@ -526,6 +526,25 @@ structure Program where
   6.7.4p7), while the entry of `functions` is the symbol's external
   definition. -/
   sharedFunctions : Array FunctionDecl := #[]
+  /-- The symbol of every object and function with external linkage that
+  the unit uses in the sense of C11 6.9p5 (C23 6.9.1p5), each once, sorted
+  (by code point): what the program must define exactly once somewhere
+  (`docs/AST.md`, *Used external identifiers*). A use is the identifier
+  in an expression, whether or not the AST keeps the reference: constant
+  folding drops some (`0 && &x` in a static initialiser), and so do the
+  operands that are typed but not evaluated (a generic selection's
+  controlling expression and other associations, the operand of
+  `__builtin_constant_p`, the types of `__builtin_types_compatible_p`).
+  Not uses: what is part of the operand of `sizeof` or `_Alignof` (and
+  GNU `__alignof__`) whose result is an integer constant, or of `typeof`
+  (and GNU `__typeof__`, in every dialect) whose result is not variably
+  modified; and in C23 (`c23`, `gnu23`), what is part of a generic
+  selection's controlling expression or of the expression of one of its
+  associations other than the selected one (not its type name). Functions the frontend calls on the program's
+  behalf, which no identifier names (the `libatomic` functions, the C
+  library functions of builtins), are not listed unless the program
+  names them too. The link check reads it (`Link.checkUses`). -/
+  usedExternals : Array String := #[]
   deriving Repr, Inhabited, BEq
 
 end LeanCFrontend.Ast

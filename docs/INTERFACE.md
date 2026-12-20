@@ -57,7 +57,13 @@ encoding*).
   evaluation C17 6.7.6.2p5 leaves unspecified and which neither GCC nor
   the AST evaluates, is gone, and the node says so (docs/AST.md,
   *Variably modified types*). A consumer that must not depend on that
-  choice refuses a marked node, and a document without the capability.
+  choice refuses a marked node, and a document without the capability. The
+  second, `"used-externals"` (#335), says that the program's
+  `usedExternals` member lists every external symbol the unit uses in the
+  sense of C11 6.9p5 (C23 6.9.1p5 in the C23 dialects), including those
+  whose references constant folding or an unevaluated operand removed from
+  the AST (docs/AST.md, *Used external identifiers*), which a link check
+  needs.
   The environment, diagnostics, manifest and record formats have no
   expressions and are unchanged.
 

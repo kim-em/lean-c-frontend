@@ -43,7 +43,7 @@ printf '#!/bin/sh\nexec cc -mx32 "$@"\n' > x32cc; chmod +x x32cc
 expect help 0 "" "usage: lean-cfront" -- --help
 expect version 0 "" "lean-cfront 0." -- --version
 expect empty 0 "" "0 external declarations" -- empty.c
-expect empty-json 0 "" '{"format":"cfrontend/ast","version":1,"capabilities":["sizeof-erased-vm"],"target":"x86_64-linux",' -- --emit=json empty.c
+expect empty-json 0 "" '{"format":"cfrontend/ast","version":1,"capabilities":["sizeof-erased-vm","used-externals"],"target":"x86_64-linux",' -- --emit=json empty.c
 expect empty-c 0 "" "empty translation unit" -- --emit=c empty.c
 expect output-file 0 "" - -- -o result.txt empty.c
 grep -q "0 external declarations" result.txt || { fail=1; echo "FAIL output-file content"; }
@@ -908,6 +908,20 @@ printf 'int clash = 4;\n' > tu_obj.c
 printf 'int clash(void) { return 1; }\nint main(void) { return 0; }\n' > tu_fn.c
 expect run-link-object-function 1 "multiple definition of 'clash'" - -- --run tu_obj.c tu_fn.c
 expect run-link-function-object 1 "multiple definition of 'clash'" - -- --run tu_fn.c tu_obj.c
+# A use (C11 6.9p5) of an undefined external that folding drops from the
+# AST is an undefined reference, alone and linked, in every dialect (GCC
+# links it; docs/AST.md, *Used external identifiers*); with a definition,
+# or as C23's exempt controlling expression, the program runs.
+printf 'extern int missing;\nint x = 0 && &missing;\nint main(void) { return x; }\n' > use_fold.c
+printf 'extern int missing;\nint main(void) { return _Generic(missing, int: 0); }\n' > use_generic.c
+printf 'int missing = 1;\n' > use_def.c
+for std in c11 c17 gnu11 gnu17 c23 gnu23; do
+  expect run-use-folded-$std 1 "undefined reference to 'missing'" - -- -std=$std --run use_fold.c
+done
+expect run-use-folded-linked 1 "undefined reference to 'missing'" - -- --run use_fold.c tu_obj.c
+expect run-use-folded-defined 0 "" "observation 1: exit 0" -- --run use_fold.c use_def.c
+expect run-use-generic-c17 1 "undefined reference to 'missing'" - -- -std=c17 --run use_generic.c
+expect run-use-generic-c23 0 "" "observation 1: exit 0" -- -std=c23 --run use_generic.c
 # --erase-enums (docs/AST.md, *Erasing enumerated types*): the erased
 # program, checked, for --emit=json, --emit=data and --run, linked units
 # included; an enumerated type with underlying type bool stays, so that

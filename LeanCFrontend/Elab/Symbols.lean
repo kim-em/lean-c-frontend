@@ -326,13 +326,19 @@ weak once `wx` is referenced (`sizeof wx` is not a reference); a
 `section`, visibility or `used` of the other names has no effect. When
 none defines it, they are those of the names that are referenced,
 combined (`weak` and `used` when one has it, the first visibility and
-section), or the owner's when none is. -/
+section); when none is, those of the names that are used in the sense of
+C11 6.9p5 (`usedName`: GCC outputs no reference then, but the link check
+of the uses reads whether the symbol is weak, `Link.undefinedUses`), so
+that a weak name nothing uses does not make the symbol weak; or the
+owner's when none is used either. -/
 def symbolAttrsOf (owner : Nat) (defined : Bool) (own : Nat → SymbolAttrs) (members : Array Nat)
-    (referenced : Nat → Bool) : SymbolAttrs :=
+    (referenced : Nat → Bool) (usedName : Nat → Bool := fun _ => false) : SymbolAttrs :=
   let used := members.filter referenced
   if defined then
     { own owner with weak := (own owner).weak || used.any (own · |>.weak) }
-  else if used.isEmpty then own owner
+  else
+  let used := if used.isEmpty then members.filter usedName else used
+  if used.isEmpty then own owner
   else
     let as := used.map own
     { sectionName := as.findSome? (·.sectionName), aliasOf := (own owner).aliasOf,
@@ -400,6 +406,9 @@ def resolveSymbols : ElabM Unit := do
       | some k => if freeKeys.contains k then acc.insert i else acc
       | Option.none => acc
   let refs := referencedKeys (← get).typedInits functions free
+  -- The C names used in the sense of C11 6.9p5 (`State.extUses`), for the
+  -- attributes of a symbol that none of its names refers to.
+  let uses := (← get).extUses
   -- Non-owner entity (by key) ↦ its owner's index and type.
   let mut ownerOf : Std.HashMap String (Nat × String) := {}
   let mut dropG : Std.HashSet Nat := {}
@@ -450,7 +459,7 @@ def resolveSymbols : ElabM Unit := do
     let ownA (i : Nat) : SymbolAttrs :=
       if isF then (functions[i]?.map (·.attrs)).getD {} else (globals[i]?.map (·.attrs)).getD {}
     let attrs := symbolAttrsOf owner (!emitting.isEmpty || (!isF && !defs.isEmpty)) ownA grp.members
-      (fun i => refs.contains (linkKey isF i))
+      (fun i => refs.contains (linkKey isF i)) (fun i => uses.contains (linkKey isF i))
     let mine := ownA owner
     let ownAttrs := if attrs == mine then none else some mine
     if isF then functions := functions.modify owner fun o => { o with attrs, ownAttrs }
@@ -499,6 +508,27 @@ def resolveSymbols : ElabM Unit := do
     let isF := s.startsWith "\x00f"
     some (.global (sym (linkKey isF o)) (some name))
   let f : Symbols.Renaming := { sym, retarget }
+  -- The external symbols the identifiers used denote (`State.extUses`;
+  -- `Ast.Program.usedExternals`), each once, sorted.
+  let linked := (← get).linked
+  let usedExternals : Array String :=
+    let ofKey (k : String) : Option String :=
+      let ext : Bool := match (k.drop 2).toNat? with
+        | some i => if k.startsWith "\x00f" then (functions[i]?.map (·.linkage == .external)).getD false
+                    else (globals[i]?.map (·.linkage == .external)).getD false
+        | none => false
+      if ext then some (sym k) else none
+    let syms := (← get).extUses.fold (init := ({} : Std.HashSet String)) fun acc k =>
+      if k.startsWith "\x00" then (ofKey k).elim acc acc.insert else
+      -- A discarded entity's (`discardedUse`): the entity its name has
+      -- linkage to at the end, if one does (C11 6.2.2p4); else its symbol.
+      match (k.drop 1).toString.splitOn "\x00" with
+      | [name, s] => match linked[name]? with
+        | some (.global i) => if i < globals.size then (ofKey (linkKey false i)).elim acc acc.insert else acc.insert s
+        | some (.function i) => if i < functions.size then (ofKey (linkKey true i)).elim acc acc.insert else acc.insert s
+        | _ => acc.insert s
+      | _ => acc.insert k
+    syms.toArray.qsort (· < ·)
   -- Generated block-scope objects keep a `.var (.global symbol)` reference
   -- only through their key, so renaming the object is enough for them.
   -- An object whose initialiser takes the address of a label (a
@@ -547,6 +577,6 @@ def resolveSymbols : ElabM Unit := do
     functions := (functions.zipIdx.filter fun (_, i) => !dropF.contains i).map (·.1)
   let typeofOperands := (← get).typeofOperands.map (·.map (Symbols.Typed.expr f))
   set { (← get) with globals, functions, strings, fresh, folds, constants, sharedGlobals, sharedFunctions,
-                     typedInits := keptTypedInits, sharedTypedInits, typeofOperands }
+                     typedInits := keptTypedInits, sharedTypedInits, typeofOperands, usedExternals }
 
 end LeanCFrontend.Elab
