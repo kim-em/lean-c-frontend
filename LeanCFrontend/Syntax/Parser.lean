@@ -4,6 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import Std.Data.HashSet
 import LeanCFrontend.Syntax.Cst
+import LeanCFrontend.Syntax.Attr
 import LeanCFrontend.Syntax.Lexer
 import LeanCFrontend.Dialect
 import LeanCFrontend.Util.Sort
@@ -776,7 +777,7 @@ partial def stdAttrSpec : P (Array Attribute) := do
         -- Standard attributes with string arguments, and `gnu::` attributes,
         -- take expressions; anything else is kept as tokens.
         let known := ns == some "gnu" || ns == some "__gnu__" ||
-          (ns.isNone && (name == "deprecated" || name == "nodiscard"))
+          (ns.isNone && (normAttrName name == "deprecated" || normAttrName name == "nodiscard"))
         let a ← if known then do
             let es ← if (← isPunct .rparen) then pure #[] else nest exprList
             pure (AttrArgs.exprs es)
@@ -1905,6 +1906,13 @@ partial def attributedStatement (as : Array Attribute) (start : Loc) : P Stmt :=
   | st =>
     if !as.isEmpty then
       warn l "parse.ignored-attribute" "attributes at the beginning of this statement are ignored"
+    -- GCC 14 checks their C23 syntax all the same (`[[gnu::noreturn(1)]]
+    -- return;` is an error; #376 review). (The attributes GCC knows on
+    -- x86-64 only, `x86AttrArities`, are not checked here.)
+    for .mk al ns name args std in as do
+      if std then
+        if let some m := c23AttrSyntaxError? ns name args false then
+          report al "attr.bad-argument" m
     return st
 
 /-- Skip to the end of the current statement after an error: past the next

@@ -841,6 +841,29 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **`FunctionDecl.noreturn` is the `noreturn` GCC applies** (#379; a
+  change of meaning in place in AST version 1, from the commit that makes
+  it; docs/AST.md, *Attributes*). It used to be set by every `_Noreturn`,
+  `[[noreturn]]` and GNU `noreturn` the elaborator saw. A GNU `noreturn`
+  that GCC 14 ignores no longer sets it: one after a conflicting attribute
+  (`pure`, `const`, `returns_twice`, `warn_unused_result`, `malloc`,
+  `alloc_size`, `alloc_align`) on the same or an earlier declaration, also
+  the attribute GCC's built-in functions of 464 library names and 574
+  `__builtin_` spellings carry (`abs`, `strlen`, `malloc`,
+  `__builtin_abs`, ...: `Elab/BuiltinRivals.lean`), and one in a
+  position where it appertains to a type (`int (__attribute__((noreturn))
+  *f(void));`, `int f(void) [[gnu::noreturn]];`). One GCC honours and the
+  frontend dropped now sets it (`int *__attribute__((noreturn)) f(void);`).
+  A GNU `noreturn` on a built-in function first declared with a type whose
+  matching with the built-in's GCC may or may not accept is
+  `unsupported.attribute`. A consumer that refused these cases can rely on
+  the flag. Wrong numbers of arguments of GNU attributes, which the
+  frontend accepted (`noreturn(1)`), are now errors as in GCC 14
+  (`attr.bad-argument`, #376), where GCC processes the attribute (not on
+  a statement, nor among the specifiers of a declaration of only a tag,
+  whose GNU attributes are now ignored silently, as GCC does), and so are
+  the C23 attribute syntax errors GCC reports on any statement
+  (`[[gnu::noreturn(1)]] return;`) and invalid `malloc` deallocators.
 - **Breaking rename (#212):** the Lake package, the library, the module
   root and the namespace are now `LeanCFrontend`, and the test library is
   `LeanCFrontendTests`. Write `import LeanCFrontend`,
