@@ -65,6 +65,8 @@
 # #335: all entries re-recorded with the extern-use-335 branch binary at 2eb861db (Lean sources as at 51d5304b; Program.usedExternals, document capability used-externals): each output differs from main 9f3077b2's only by ,"used-externals" in the capabilities and a "usedExternals" member, checked with those removed: 0 different; tests/interp/progs/generic_discarded.c and constant_p_addresses.c also define at their end the object (missing) and function (f) they use only where no reference remains, for the link check
 # every entry re-recorded with the #420 branch binary at bf1fe962: composite 0's members aligned as their types (each output differs from main's at b0aeb555 only by the align values of the va_list composite's members, 1 before; or not at all)
 # lean-cfront built at fa92ecb7 (#418): the 17 new conv.char-pointer-sign tests
+# #419: -fcommon and GlobalVar.nocommon (binary of the branch rebased on 231ccef8)
+# #419: -fcommon and GlobalVar.nocommon (binary of the branch rebased on 231ccef8)
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 5a94c322b19c73060d3c041b64a4f8ffb2bdd1d1fc89c1def3e953027fe2151c
@@ -315,6 +317,7 @@ tests/elab/fail/attr-common-alias.c 327523458202a2ccf8b07cedf95595abd46bd9ade2d1
 tests/elab/fail/attr-common-argument.c c2567ca1ee5bba0c054de9ce3cfa15d3bba623154c17cf0a0ecd82146c3f846c
 tests/elab/fail/attr-common-asm-shared.c e99b3316fc3cc322f3db7410484d7788f762ee17a2b4dbe03ba6d148559f1e45
 tests/elab/fail/attr-common-thread-local.c 09034a5c761ae9191859fbe53dadcf8d3124900d20a30ef7d8b816afba58b7d3
+tests/elab/fail/attr-common-weak-asm.c 06c2dcbe81796b6dddcdac5a597d143efe8b59713bc1f09a67d995a461557af1
 tests/elab/fail/attr-deprecated-empty.c 469c480b5664e2d5c67bca6e461bc5b22d23ebc337f71d7cfd1a971065d27469
 tests/elab/fail/attr-deprecated-not-string.c 19c6ac58232515f145b59c573b6135b774bae3439ef9d12ab6af57a0a9d0e5a5
 tests/elab/fail/attr-fallthrough-argument.c 561c50e358416f05febfe37c720b5752c49425640ad6245fad493f2a14ef32bd
@@ -907,11 +910,12 @@ tests/elab/ok/atomic-rmw-libatomic.c e914357699fc3c6b12f07971fe38758a4ea53763e61
 tests/elab/ok/atomic.c c009d73325e9b1d7a9ea833064b52a53b0e801304ce4e3f27557a18bec198cd6
 tests/elab/ok/attr-after-parameter.c c862ca15a5d66e61dae0eb7198673135fddc854766f75d75247b1d44a59878b4
 tests/elab/ok/attr-c23-declarator-places.c 806e207d5f7c15a73170b6e9e3daae90aa37e5882a77402cb5d2ccb57f9f5a89
-tests/elab/ok/attr-common.c 4e63aca921d3065a68d5011242ba50f061ad9ef64d0b00d91f41878c6a5c7ec7
+tests/elab/ok/attr-common.c 833e3fb40c7322fb54f6a7051496cdcbc9ba61507929d0dd762be827469bb586
 tests/elab/ok/attr-gnu-block-statements.c ff7bac9185b0af104bfeac99a85607836977117f9c6123a48bae8f87ebeed4cd
 tests/elab/ok/attr-mode-float.c 8bf950b3c1cb932c8fdb3364d3c06e4e2546610aec46d5a1ce05a1ff92e7c551
 tests/elab/ok/attr-mode-precedence-c23.c ce3616f86dbe630a83b1ae509bd41234692f285a4e6a2ab3c355d94983a6a1b2
 tests/elab/ok/attr-mode-precedence.c 4d0962264a6297f50df7bd8209370b6c85445bcc7511190d46661c13b0aa0279
+tests/elab/ok/attr-nocommon-weak-asm.c 0085e8ff7ae8698b5aba84229cf35428c070dd6f1a77f180380ecee49cb80cd5
 tests/elab/ok/attr-noreturn-c23.c 54355bca278931aab635144e220ff4febd3acf5bed2274fcf3d1ca39701c4d58
 tests/elab/ok/attr-noreturn-declarator.c 5efe09b494d2d387c0227e06d008a9d48dc20964ad5da9f29723b367ab80a6a5
 tests/elab/ok/attr-std-underscored-arguments.c 53112ffed2c038cc6a1f4fa1fffdbdffb0b30584d762c189618b08cd99ae80b5
@@ -1184,7 +1188,7 @@ tests/emitc/progs/c23_kept_nullptr_conditions.c 742a1896cf9d20c814078b0810757770
 tests/emitc/progs/c23_varargs.c 4860ff669e601a0487f1b0e2b428f58b6906583c77a5b58372e903c76178c7d3 host
 tests/emitc/progs/c99_zero_statics.c 3d57165d5d7aada495b0d55c7ad7c1b46568ec5f8808319edd77a61a681d2c50 host
 tests/emitc/progs/char_ops.c 8b0c9a6667cf467cdbfc1bb76cc44c26e4b90f2790fa50d834e1839577b04188 host
-tests/emitc/progs/common_symbols.c 983034ce3af7a25633043e78e382e73b04dacf524b298d6e5fdc5d616becd513 host
+tests/emitc/progs/common_symbols.c f586fa3af6514ca285387b29a6ba6e0507fee4158d0459ed2f89a433385a1b68 host
 tests/emitc/progs/complex.c f608ca61af4f0057724b3580dfcc783ae64c631e178820a430f4c1c7d7777f27 host
 tests/emitc/progs/compound_literals.c 9b043148c7dc7daf2e1b78f0aed76ee5282646de008fc592b67c0206044b90d6 host
 tests/emitc/progs/cond_compound_literals.c 800bdd96c6fd8a0ba486e44ceb49edcc13c05dd9904bad8451623eff0654bd5b host
@@ -2008,11 +2012,12 @@ tests/staticdata/asm-labels.c 883e223cf51fe8d383b6a858fe1960a3af80de3ac0a20eff4f
 tests/staticdata/atomics.c 25b6b300422e4b8e607e870c8ebd5bc4d4334e09ca5666f31ac92898c9319d03
 tests/staticdata/bitfield-addresses.c a6937b95eea967f4b56f877cd079b2589b76f09e54af3ef93dc49ff786335d34
 tests/staticdata/bitfield-pointer-values.c b7352050771704c206245408f5e4b8ee5f3db83b3f9d4da443bfa52a372feae7
-tests/staticdata/common.c 56432927cc04f75f68b5e1d9ff0d008bbd10b86cc2895c13274f6e0a5be01f08
+tests/staticdata/common.c f38173fd9a6467bc953eb755e49a048c3ba30fe91897373dd10c8447807a1f67
 tests/staticdata/complex-fold.c 02cfa1c7c8b551c0392a54a478013f7a377042a2238cd7ffb89b836d4846d24d
 tests/staticdata/complex-nonfinite.c 85a2b87a61acbf2e2129714932b1142bfa8fb036f691148c1e5dce8b58a31c6a
 tests/staticdata/complex-opposed-inf.c 3f2da87c76b17ea629cdeb20db99aeb40c44a762ac9dcddd5b43c1896cc83a9e
 tests/staticdata/complex.c af98aee95d247674125dbba85d5e5ced15cc4c3d38e05bf862475cc145fd1acd
+tests/staticdata/fcommon.c 461f5655ad7578f4d3042aeb91b161ccdd166a1544c13264624d9a2148884420
 tests/staticdata/flexible-init.c 99b5684f3417a43606088e8b9f93609a386b388e4d8dfa0791013c545730739f host
 tests/staticdata/float-casts.c 8dc07bd8f96b6902877e4aebe601fe465cbe460d45492c7ba8f2588af0660e85
 tests/staticdata/gnu.c db2a0ffc5830955bd1685afdcf57b68b493acad6353ad3ca7179b72b78663d03

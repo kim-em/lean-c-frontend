@@ -538,6 +538,10 @@ def cliTests : List TestCase :=
    check "missing argument" (p ["-o"]).toOption.isNone,
    check "emit json" ((p ["--emit=json"]).toOption.map (·.emit == .json) == some true),
    check "permissive" ((p ["-fpermissive"]).toOption.map (·.opts.permissive) == some true),
+   check "-fcommon is off by default" ((p []).toOption.map (·.opts.fcommon) == some false),
+   check "-fcommon" ((p ["-fcommon"]).toOption.map (·.opts.fcommon) == some true),
+   check "-fno-common after -fcommon" ((p ["-fcommon", "-fno-common"]).toOption.map (·.opts.fcommon) == some false),
+   check "-fcommon after -fno-common" ((p ["-fno-common", "-fcommon"]).toOption.map (·.opts.fcommon) == some true),
    check "target" ((p ["--target=x86_64-linux"]).toOption.isSome),
    check "bad target" ((p ["--target=vax"]).toOption.isNone)]
 

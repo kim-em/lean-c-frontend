@@ -283,9 +283,9 @@ def eqGlobalInit (m : Squash EqMemo) : (a b : GlobalInit) → R (a = b)
     ((R.dec (fl = fl' ∧ ff = ff' ∧ fc = fc') m).and (eqSI · t t')).imp (by intro h; simp_all)
 
 def eqGlobal (m : Squash EqMemo) : (a b : GlobalVar) → R (a = b)
-  | ⟨n, s, t, lk, st, tl, tm, al, ea, atr, i, ro, l, ol, dl, c, lo, oa⟩,
-    ⟨n', s', t', lk', st', tl', tm', al', ea', atr', i', ro', l', ol', dl', c', lo', oa'⟩ =>
-    (((R.dec (n = n' ∧ s = s' ∧ lk = lk' ∧ st = st' ∧ tl = tl' ∧ tm = tm' ∧ al = al' ∧ ea = ea' ∧ atr = atr' ∧ ro = ro' ∧ l = l' ∧ ol = ol' ∧ dl = dl' ∧ c = c' ∧ lo = lo' ∧ oa = oa') m).and
+  | ⟨n, s, t, lk, st, tl, tm, al, ea, atr, i, ro, l, ol, dl, c, nc, lo, oa⟩,
+    ⟨n', s', t', lk', st', tl', tm', al', ea', atr', i', ro', l', ol', dl', c', nc', lo', oa'⟩ =>
+    (((R.dec (n = n' ∧ s = s' ∧ lk = lk' ∧ st = st' ∧ tl = tl' ∧ tm = tm' ∧ al = al' ∧ ea = ea' ∧ atr = atr' ∧ ro = ro' ∧ l = l' ∧ ol = ol' ∧ dl = dl' ∧ c = c' ∧ nc = nc' ∧ lo = lo' ∧ oa = oa') m).and
       (eqQ · t t')).and (eqOpt eqGlobalInit · i i')).imp (by intro h; simp_all)
 
 def eqParam (m : Squash EqMemo) : (a b : Param) → R (a = b)

@@ -117,7 +117,7 @@ preprocessor included.
 `elaborateOpts opts source` is the `Options`-based form: `elaborate` in the
 environment `Env.ofOptions opts` (the options' target, dialect, profile,
 macros, `-include` files, `-I` directories as user directories,
-`-fpermissive`, `-w` and output limit; no system directories and no files,
+`-fpermissive`, `-w`, `-fcommon` and output limit; no system directories and no files,
 so only the frontend's own headers can be included), giving the program
 alone. Options that select the external preprocessor (`cpp := .external`)
 give the single error `cpp.external-unavailable`, since running a host
@@ -138,6 +138,7 @@ determines the result:
 | `files` | the other files: a map from path to `FileEntry` (the contents, an optional canonical name and `__TIMESTAMP__`, and `readable`: a file with `readable := false` exists, so `__has_include` finds it, but cannot be read, so `#include` does not) |
 | `date`, `time` | `__DATE__` and `__TIME__`, quotes included (default `"Jan  1 1970"` and `"00:00:00"`) |
 | `permissive`, `noWarnings` | `-fpermissive` and `-w` |
+| `fcommon` | `-fcommon` (default false, GCC's `-fno-common`): external tentative definitions are common symbols (*Tentative definitions* below) |
 | `maxPreprocessedBytes` | the largest preprocessed text (`cpp.output-limit`) |
 | `builtins` | the embedder's builtins (*Embedder builtins* below) |
 | `elementwiseBuiltins` | `--elementwise-builtins`: Clang's elementwise minimum and maximum builtins are accepted, and `__has_builtin` is 1 for them (docs/AST.md, *Builtins*) |
@@ -252,14 +253,16 @@ be reproduced elsewhere: `{"format":"cfrontend/env","version":1,
 "frontendIncludeDir":S,"date":S,"time":S,"permissive":B,"noWarnings":B,
 "maxPreprocessedBytes":N,"files":[{"path":S,("text":S|"hex":S|"readable":false),
 "realPath":S?,"timestamp":S?}...],"builtins":[{"name":S,"params":[P...],"result":R,"variadic":true?}...],
-"elementwiseBuiltins":B,"minimalMath":B}`,
+"elementwiseBuiltins":B,"minimalMath":B,"fcommon":true?}`,
 where a builtin's parameter `P` is `"scalar"`, `"common"` or `{"type":S}`,
 and its result `R` `"common"` or `{"type":S}`, `S` the type's C spelling
 (`const char * const *`: qualifiers and a base type, then `*`s each
 followed by the qualifiers of the pointer it forms). Every member is
 required except the optional `realPath` and `timestamp` of a file,
 a builtin's `variadic` (absent, false; written only when true),
-`elementwiseBuiltins` and `minimalMath` (absent, false; they are always written) and
+`elementwiseBuiltins` and `minimalMath` (absent, false; they are always written),
+`fcommon` (absent, false; written only when true, so that the documents
+without `-fcommon` are unchanged) and
 `builtins` (absent, none; it is always written); unknown members (of the
 environment, of a search directory and of a file), an unknown target,
 dialect or feature class, and another `version` are refused. A file that
@@ -581,7 +584,11 @@ other macros (docs/PREPROCESSING.md, *The frontend's headers*), whose
 SHA-256 a record's read of `frontend/math.h` has (`lean-cfront-embed
 headers --minimal-math --out DIR` writes the root's files). It also
 predefines `__LEAN_C_FRONTEND_MINIMAL_MATH__` (1), so the manifest's
-predefined-macro set, and the record's digest of it, change with it.
+predefined-macro set, and the record's digest of it, change with it. The
+optional member `"fcommon":true` (default false; written only when true)
+sets `Env.fcommon`, so `-fcommon` (*Tentative definitions* below): part of
+the manifest and its digest, so of the record, but not of the predefined
+macros (GCC defines none for it).
 
 **Logical paths.** Elaboration in a pinned environment sees logical paths
 only: a root's name, `/`, and a path in the root (`inc/a.h`). The
@@ -1486,7 +1493,7 @@ the macros under both preprocessors.
 | Symbol names | frontend | Every global carries its final symbol name: the C identifier, or the `__asm__("name")` label when one is given. No prefix is added (`__USER_LABEL_PREFIX__` is empty on both targets). The core emits exactly this name. |
 | Fresh identifiers | frontend | Block-scope statics, string literals and file-scope compound literals become globals with fresh names. The frontend chooses each fresh name so that it differs from every symbol name in the translation unit: every C identifier with linkage, every other fresh name, and every assembler label given with `__asm__("name")` (which may contain any character, including `.`). The elaborator guarantees this, so the core never has to rename a global. Local variables have names unique within their function. The core may rename locals freely but must not rename globals. |
 | Linkage | frontend | Each global records external, internal or no linkage, as finally determined by C11 6.2.2 after all redeclarations. |
-| Definition status | frontend | Each global is a definition, a declaration only, or a merged tentative definition (C11 6.9.2), which the core emits as a zero-initialised definition, and as a common symbol only when it is marked `common` (GCC's `common` attribute; see *Tentative definitions* below). Each function records whether this translation unit provides an external definition, an inline definition only (C11 6.7.4p7: no symbol is emitted for it), or an internal definition. |
+| Definition status | frontend | Each global is a definition, a declaration only, or a merged tentative definition (C11 6.9.2), which the core emits as a zero-initialised definition, and as a common symbol only when it is marked `common` (GCC's `common` attribute, or the option `-fcommon`; see *Tentative definitions* below). Each function records whether this translation unit provides an external definition, an inline definition only (C11 6.7.4p7: no symbol is emitted for it), or an internal definition. |
 | Visibility, weak, alias, section, used | frontend | From `__attribute__`: `visibility`, `weak`, `alias("target")`, `section("name")` and `used`. The core turns them into symbol attributes and directives. |
 | Thread-local storage | frontend records, core chooses the default | Thread storage duration, and the TLS model only when the source requests one (`__attribute__((tls_model("...")))`); otherwise the model is recorded as unspecified. The frontend never fills in a default: the right one depends on code-generation options that belong to the core (an external TLS reference is global-dynamic under PIC but initial-exec without it, for example), so the core chooses the model for every object without a requested one. Every declaration of an object agrees on its thread storage duration. The core places initialised thread-local objects in `.tdata` and zero ones in `.tbss`. |
 | Alignment | frontend | Every global records its alignment in bytes, including the effect of `_Alignas` and `aligned`, and the ABI's minimum for an array object of 16 bytes or more (16 on x86-64, none on AArch64, `Target.arrayObjectAlign`). |
@@ -1514,9 +1521,9 @@ the unit has no other definition of that identifier (C11 6.9.2p2). C11
 6.9p5 allows at most one external definition of an identifier in the whole
 program. Two translation units that each contain `int n;` therefore have
 undefined behaviour in ISO C. The frontend merges the tentative definitions
-*within* a translation unit into one definition, and the core emits it as
-an ordinary zero-initialised definition in `.bss`, never as a common
-symbol. Such a program then fails to link with a duplicate-symbol error.
+*within* a translation unit into one definition, and by default (without
+`-fcommon`, below) the core emits it as an ordinary zero-initialised
+definition in `.bss`, never as a common symbol. Such a program then fails to link with a duplicate-symbol error.
 This is also GCC's behaviour since GCC 10, which defaults to
 `-fno-common`. The cross-translation-unit tests cover tentative definitions
 merged within one file, with `extern` declarations of the object in the
@@ -1530,11 +1537,44 @@ common symbol (`.comm name, size, align`, with the object's `align`), and
 the linker merges it as GCC's objects are merged: several common symbols
 of one name are one object of the largest size and alignment, a strong
 definition of the name prevails over them, and they prevail over weak
-definitions. A tentative definition without the attribute (or with
-`nocommon`) stays an ordinary definition, and a `common` object with an
+definitions. Without `-fcommon` (below), a tentative definition without
+the attribute (or with `nocommon`) stays an ordinary definition, and a `common` object with an
 initialiser is an ordinary definition. `--emit=c` writes the attribute,
 and the interpreter's linker (`lean-cfront --run a.c b.c`) merges common
 symbols the same way.
+
+**`-fcommon`** (#419; `Options.fcommon`, `Env.fcommon`, the CLI's
+`-fcommon`, undone by a later `-fno-common`, and a manifest's
+`"fcommon":true`; off by default, which keeps everything above). It is
+GCC's `-fcommon` (the default before GCC 10, which some programs still
+need, as Quake does): every external tentative definition is a common
+symbol (`GlobalVar.common`), as if its last tentative definition had the
+attribute `common`, with the same exceptions, as gcc14-gcc `-fcommon`
+makes them (as a black box: `tests/staticdata/fcommon.c`, compared with
+it). Common: `int n;`, `const int c;` (not in a read-only section),
+`_Alignas`, `aligned`, a visibility, `used`, an array of unknown size
+(completed to one element, with the warning), a later-completed array or
+structure, a tentative definition before or after an `extern` declaration
+of it (at file or block scope), and a last tentative definition whose own
+`common` or `nocommon` GCC ignores (after the other on an earlier
+declaration). Not common: a definition with an initialiser (`= 0`
+included) or after one, `static` and block-scope `static` objects, `weak`
+(at any declaration), `section(...)` (at any declaration), a thread-local
+object (an ordinary `.tbss` definition, where the attribute `common` on
+it is still `unsupported.attribute`), and an object whose last tentative
+definition has `nocommon` (`GlobalVar.nocommon`; an earlier one, or an
+`extern` declaration, does not count). An alias of a common symbol is then
+`decl.alias-common`, as GCC's assembler rejects it, so a tentative
+definition that an alias targets needs `nocommon` (or an initialiser); two
+tentative definitions that are one symbol through assembler names, and a
+common symbol that another declaration of its symbol makes weak, are
+`unsupported.common-symbol`; and `retain` and `noinit` on an object
+(which the frontend otherwise ignores, with a warning, and to which GCC
+gives a section of its own) are `unsupported.attribute`. Two translation units that each have `int
+n;` then link into one object (`lean-cfront -fcommon --run a.c b.c`), as
+with GCC's `-fcommon`. `--emit=c` writes `common` on each common symbol's
+tentative definition and `nocommon` on each `nocommon` one, so its output
+means the same to GCC with and without `-fcommon`.
 
 **Libc builtins.** `__builtin_memset`, `__builtin_strlen` and the other
 libc string and memory builtins (`docs/AST.md`, *Builtins*) are ordinary

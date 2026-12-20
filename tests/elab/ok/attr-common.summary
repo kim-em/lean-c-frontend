@@ -8,7 +8,7 @@ object c_extern_after: int, external linkage, tentative definition, align 4, com
 object c_spelled: int, external linkage, tentative definition, align 4, common
 object c_reset: int, external linkage, tentative definition, align 4
 object plain: int, external linkage, tentative definition, align 4
-object not_common: int, external linkage, tentative definition, align 4
+object not_common: int, external linkage, tentative definition, align 4, nocommon
 object c_init: int, external linkage, definition, align 4
   data: int4 3
 object c_static: int, internal linkage, tentative definition, align 4

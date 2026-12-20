@@ -1204,6 +1204,68 @@ for std in gnu17 c99 c11; do
   else fail=1; echo "FAIL zero-initialised external definitions ($std): not strong definitions under -fcommon"; cat err.txt; fi
 done
 
+# -fcommon (#419; docs/INTERFACE.md, *Tentative definitions*): two units
+# that each define `int n;` link, as with GCC's -fcommon, and are a
+# duplicate definition without it, as with GCC's default -fno-common.
+printf 'int n;\nint get(void);\nint main(void) { n = 7; return get(); }\n' > fc-a.c
+printf 'int n;\nint get(void) { return n; }\n' > fc-b.c
+expect "-fcommon: two tentative definitions of n link" 7 "" "observation 1: exit 7" -- -fcommon --run fc-a.c fc-b.c
+expect "-fno-common: two tentative definitions of n do not link" 1 "[link.error]" - -- --run fc-a.c fc-b.c
+expect "-fno-common after -fcommon" 1 "[link.error]" - -- -fcommon -fno-common --run fc-a.c fc-b.c
+# `retain` and `noinit`, which GCC's -fcommon gives a section of their own
+# (an ordinary definition), are not supported with -fcommon (#419 review),
+# and are still ignored, with a warning, without it.
+printf 'int r __attribute__((retain));\n' > fc-retain.c
+printf 'extern int r __attribute__((noinit));\nint r;\n' > fc-noinit.c
+expect "-fcommon: retain on an object" 1 "[unsupported.attribute]" - -- -fcommon fc-retain.c
+expect "-fcommon: noinit on an object" 1 "[unsupported.attribute]" - -- -fcommon fc-noinit.c
+expect "-fno-common: retain ignored" 0 "[attr.ignored]" - -- fc-retain.c
+# An alias of a tentative definition: an error with -fcommon, as GCC's
+# assembler gives, unless the definition has nocommon.
+printf 'int x;\nextern int y __attribute__((alias("x")));\n' > fc-alias.c
+printf 'int x __attribute__((nocommon));\nextern int y __attribute__((alias("x")));\n' > fc-alias-nc.c
+expect "-fcommon: an alias of a common symbol" 1 "[decl.alias-common]" - -- -fcommon fc-alias.c
+expect "-fcommon: an alias of a nocommon definition" 0 "" - -- -fcommon fc-alias-nc.c
+expect "-fno-common: an alias of a tentative definition" 0 "" - -- fc-alias.c
+if command -v "${GCC:-gcc}" > /dev/null; then
+  if "${GCC:-gcc}" -fcommon fc-a.c fc-b.c -o fc-ab 2> err.txt && { ./fc-ab; [ $? = 7 ]; } &&
+      ! "${GCC:-gcc}" -fno-common fc-a.c fc-b.c -o fc-ab2 2> /dev/null; then pass=$((pass+1))
+  else fail=1; echo "FAIL -fcommon: GCC does not link the two units with -fcommon only"; cat err.txt; fi
+  # The --emit=c output under -fcommon has the frontend's common symbols
+  # (and `nocommon` on the others it records), so compiled by GCC with
+  # -fcommon or without it, it has the symbols, of the same types, that
+  # GCC's -fcommon gives the original (tests/staticdata/fcommon.c, which
+  # tests/staticdata/run.sh compares in full); and it is a fixed point.
+  # (The global symbols: GCC names block-scope statics as it likes.)
+  fcsyms() { "${NM:-nm}" "$1" | awk 'NF == 3 && $2 ~ /^[A-Z]$/ { print $2, $3 }' | sort; }
+  FC="$ROOT/tests/staticdata/fcommon.c"
+  ok=0
+  if "$BIN" -w -fcommon --emit=c "$FC" -o fc-out.c 2> err.txt &&
+      "$BIN" -w -fcommon --emit=c fc-out.c -o fc-out2.c 2>> err.txt && cmp -s fc-out.c fc-out2.c &&
+      "${GCC:-gcc}" -std=gnu17 -w -fcommon -c "$FC" -o fc-orig.o 2>> err.txt &&
+      "${GCC:-gcc}" -std=gnu17 -w -fcommon -c fc-out.c -o fc-out-c.o 2>> err.txt &&
+      "${GCC:-gcc}" -std=gnu17 -w -fno-common -c fc-out.c -o fc-out-nc.o 2>> err.txt; then
+    fcsyms fc-orig.o > fc-orig.syms; fcsyms fc-out-c.o > fc-out-c.syms; fcsyms fc-out-nc.o > fc-out-nc.syms
+    grep -q '^C plain$' fc-orig.syms && grep -q '^B nocommon_one$' fc-orig.syms &&
+      cmp -s fc-orig.syms fc-out-c.syms && cmp -s fc-orig.syms fc-out-nc.syms && ok=1
+  fi
+  if [ $ok = 1 ]; then pass=$((pass+1))
+  else fail=1; echo "FAIL -fcommon --emit=c: the symbols differ from GCC -fcommon's"; cat err.txt
+    diff fc-orig.syms fc-out-c.syms | head -5; diff fc-orig.syms fc-out-nc.syms | head -5; fi
+  # Without -fcommon, `nocommon` is printed too, so that GCC's -fcommon
+  # leaves the definition strong, and a plain tentative definition is not
+  # given `common`.
+  printf 'int m __attribute__((nocommon));\nint p;\n' > fc-nc.c
+  ok=0
+  if "$BIN" --emit=c fc-nc.c -o fc-nc-out.c 2> err.txt && grep -q 'int m __attribute__((nocommon));' fc-nc-out.c &&
+      ! grep -q 'common))' <(grep -v nocommon fc-nc-out.c) &&
+      "${GCC:-gcc}" -std=gnu17 -fcommon -c fc-nc-out.c -o fc-nc.o 2>> err.txt; then
+    [ "$(fcsyms fc-nc.o | tr '\n' ' ')" = "B m C p " ] && ok=1
+  fi
+  if [ $ok = 1 ]; then pass=$((pass+1))
+  else fail=1; echo "FAIL nocommon --emit=c: not printed, or not kept by GCC -fcommon"; cat err.txt; cat fc-nc-out.c; fi
+fi
+
 # `#pragma STDC FENV_ACCESS ON` through --emit=c (docs/AST.md, *The
 # floating-point environment*): with constant operands, which GCC folds even
 # with -frounding-math, the output (its constants read from volatile

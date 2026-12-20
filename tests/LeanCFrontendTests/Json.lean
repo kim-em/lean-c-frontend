@@ -684,6 +684,34 @@ def ast : List TestCase :=
       (q.globals.map fun g => (g.name, g.common)) == #[("c", true), ("d", false), ("e", false)] &&
         encodeDecode q == some q && (s.splitOn "\"common\":true").length == 2 &&
         (s.splitOn "\"common\"").length == 2),
+   check "with -fcommon, every external tentative definition is a common symbol but those GCC excludes (#419)"
+     (let src := "int a; const int b; _Alignas(16) int c; __attribute__((visibility(\"hidden\"))) int d;
+        int e[]; extern int f; int f; int g = 0; int h = 1; static int i; __attribute__((weak)) int j;
+        __attribute__((section(\".s\"))) int k; __thread int l; int m __attribute__((nocommon));
+        int n; int n __attribute__((nocommon)); int o __attribute__((nocommon)); int o;
+        int *use(void) { return &i; }"
+      let (tu, _) := Syntax.parseText Dialect.default "t.c" src
+      let q := (Elab.elaborate { fcommon := true } {} tu).1
+      let commons := (q.globals.filter (·.common)).map (·.name)
+      let nocommons := (q.globals.filter (·.nocommon)).map (·.name)
+      commons == #["a", "b", "c", "d", "e", "f", "o"] && nocommons == #["m", "n"] &&
+        encodeDecode q == some q),
+   check "without -fcommon, only the attribute makes a common symbol, and nocommon is recorded (#419)"
+     (let q := elabC "int a; int m __attribute__((nocommon)); int c __attribute__((common));
+        int r __attribute__((common)); int r __attribute__((nocommon));
+        static int s __attribute__((nocommon)); int t __attribute__((nocommon)) = 1;
+        int *use(void) { return &s; }"
+      let s := JsonCodec.encodeString q
+      (q.globals.map fun g => (g.name, g.common, g.nocommon)) ==
+          #[("a", false, false), ("m", false, true), ("c", true, false), ("r", false, false),
+            ("s", false, false), ("t", false, false)] &&
+        encodeDecode q == some q && (s.splitOn "\"nocommon\":true").length == 2),
+   errorIs "`nocommon` present but false"
+     (setGlobalMember (elabC "int x __attribute__((nocommon));") "nocommon" (.bool false)) "json.decode" "only when true",
+   errorIs "`nocommon` on a definition"
+     (setGlobalMember (elabC "int x = 1;") "nocommon" (.bool true)) "json.decode" "nocommon object",
+   errorIs "`nocommon` on a common symbol"
+     (setGlobalMember (elabC "int x __attribute__((common));") "nocommon" (.bool true)) "json.decode" "nocommon object",
    errorIs "`common` present but false"
      (setGlobalMember (elabC "int x __attribute__((common));") "common" (.bool false)) "json.decode" "only when true",
    errorIs "`common` on a definition"

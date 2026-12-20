@@ -123,7 +123,20 @@ def manifests : List TestCase :=
        lOn.filter (!lOff.contains ·) == ["#define __LEAN_C_FRONTEND_MINIMAL_MATH__ 1"] &&
        lOff.all lOn.contains && on.predefinesDigest.toOption != off.predefinesDigest.toOption),
    check "a minimal math.h setting that is not a boolean is refused"
-     ((Manifest.parse (manifestText ",\"minimalMath\":\"yes\"")).toOption.isNone)]
+     ((Manifest.parse (manifestText ",\"minimalMath\":\"yes\"")).toOption.isNone),
+   -- `-fcommon` (#419): the same, and the predefined set does not change.
+   check "the -fcommon setting is part of the manifest and its digest, not of the predefined set" (Id.run do
+     let some off := (Manifest.parse manifestText).toOption | return false
+     let some on := (Manifest.parse (manifestText ",\"fcommon\":true")).toOption | return false
+     let some off' := (Manifest.parse (manifestText ",\"fcommon\":false")).toOption | return false
+     let rt := (Manifest.parse on.toJson.render).toOption
+     return !off.fcommon && on.fcommon && off'.digest == off.digest &&
+       on.digest != off.digest && (rt.map (·.digest)) == some on.digest &&
+       on.env.fcommon && !off.env.fcommon && on.env.toOptions.fcommon &&
+       !((off.toJson.render.splitOn "fcommon").length > 1) &&
+       on.predefinesDigest.toOption == off.predefinesDigest.toOption),
+   check "an -fcommon setting that is not a boolean is refused"
+     ((Manifest.parse (manifestText ",\"fcommon\":\"yes\"")).toOption.isNone)]
 
 def paths : List TestCase :=
   let m := (Manifest.parse manifestText).toOption.get!
@@ -169,6 +182,22 @@ def runs : List TestCase :=
      if on.record.predefines == off.record.predefines then return some "the records' predefined sets agree"
      if (on.record.firstDifference off.record).isNone then return some "the records agree"
      return none,
+   ioCheck "-fcommon in a pinned environment (#419): common symbols, and the record's manifest" do
+     let files := [("src/main.c", "int n;\nint m __attribute__((nocommon));\n")]
+     let mOn ← tree files (manifestText ",\"fcommon\":true")
+     let mOff ← tree files
+     let some on := (← run (← loadM mOn) "main.c").toOption | return some "no run"
+     let some off := (← run (← loadM mOff) "main.c").toOption | return some "no run"
+     let .ok e := on.result | return some "not elaborated with the setting"
+     let .ok e0 := off.result | return some "not elaborated without the setting"
+     let flags (p : Ast.Program) := p.globals.toList.map fun g => (g.name, g.common, g.nocommon)
+     if flags e.program != [("n", true, false), ("m", false, true)] then return some "with the setting"
+     if flags e0.program != [("n", false, false), ("m", false, true)] then return some "without the setting"
+     if on.record.manifest == off.record.manifest then return some "the records' manifests agree"
+     if (on.record.firstDifference off.record).isNone then return some "the records agree"
+     match elaborateBytes on.env on.source on.file with
+     | .ok e' => return if e'.program == e.program then none else some "elaborateBytes differs"
+     | .error _ => return some "elaborateBytes fails",
    ioCheck "logical paths, the record, and the equivalence with elaborateBytes" do
      let m ← tree mainFiles
      let l ← loadM m

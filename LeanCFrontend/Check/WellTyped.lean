@@ -3854,6 +3854,11 @@ structure GlobalWT (t : Target) (p : Program) (g : GlobalVar) : Prop where
   thread-local nor weak, and not in a named section. -/
   common : g.common = true → g.status = .tentative ∧ g.linkage = .external ∧
     g.threadLocal = false ∧ g.attrs.weak = false ∧ g.attrs.sectionName = none
+  /-- `nocommon` is recorded only on an external tentative definition that
+  is not a common symbol, neither thread-local nor weak, and not in a named
+  section. -/
+  nocommon : g.nocommon = true → g.common = false ∧ g.status = .tentative ∧ g.linkage = .external ∧
+    g.threadLocal = false ∧ g.attrs.weak = false ∧ g.attrs.sectionName = none
   /-- No object with static storage duration or linkage has a variably
   modified type (6.7.6.2p2), except a lifted block-scope `static` object
   (of no linkage), whose type may have variable length arrays of

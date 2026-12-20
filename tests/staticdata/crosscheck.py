@@ -17,6 +17,9 @@ with GCC and compare, per symbol:
     the target must be inside the function (GCC's own offset of the label
     is not compared).
 
+A file whose first line names -fcommon is compiled with -fcommon by both
+(#419); every other with GCC's -fno-common, the frontend's default.
+
 Whole sections are never compared. Usage:
   crosscheck.py LEAN_CFRONT STD FILE...
 
@@ -61,8 +64,18 @@ def run(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
 
 
+def fcommon(path):
+    """Whether the file's first line names -fcommon (#419): then both the
+    frontend and GCC are given it, and otherwise GCC -fno-common, its
+    default since GCC 10, as the frontend's."""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return "-fcommon" in f.readline()
+
+
 def frontend_data(binary, std, path):
     topts = [f"--target={TARGET}", f"--cc={GCC}"] if TARGET else []
+    if fcommon(path):
+        topts.append("-fcommon")
     # Warnings are not failures: GCC gives the same ones (target.c's
     # multi-character constant).
     r = run([binary] + topts + [f"-std={std}", "-w", "--emit=data", path])
@@ -262,7 +275,8 @@ def check_file(binary, std, path):
     objects, strings = frontend_data(binary, std, path)
     with tempfile.TemporaryDirectory() as tmp:
         obj = os.path.join(tmp, "t.o")
-        r = run([GCC, f"-std={gccstd(std)}", "-O0", "-fno-common", "-w", "-c", path, "-o", obj])
+        common = "-fcommon" if fcommon(path) else "-fno-common"
+        r = run([GCC, f"-std={gccstd(std)}", "-O0", common, "-w", "-c", path, "-o", obj])
         if r.returncode != 0:
             return [f"GCC failed:\n{r.stderr}"]
         sections, secinfo, symbols, relocs = elf(obj)

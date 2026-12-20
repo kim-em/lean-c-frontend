@@ -197,6 +197,7 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
       (if g.readOnly then ", read-only" else "") ++
       (if g.threadLocal then ", thread-local" else "") ++
       (if g.common then ", common" else "") ++
+      (if g.nocommon then ", nocommon" else "") ++
       (match g.tlsModel with | some m => s!", tls model {tlsModelName m}" | none => "") ++
       (if g.attrs.weak then ", weak" else "") ++
       (match g.init with

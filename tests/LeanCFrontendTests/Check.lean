@@ -855,7 +855,17 @@ def commonTests : List TestCase :=
    reject "a thread-local common symbol" (withGlobals #[{ commonG with threadLocal := true }]),
    reject "a weak common symbol" (withGlobals #[{ commonG with attrs := { weak := true } }]),
    reject "a common symbol in a section"
-     (withGlobals #[{ commonG with attrs := { sectionName := some ".data.c" } }])]
+     (withGlobals #[{ commonG with attrs := { sectionName := some ".data.c" } }]),
+   pass "a nocommon tentative definition" (withGlobals #[{ commonG with common := false, nocommon := true }]),
+   reject "a common symbol marked nocommon" (withGlobals #[{ commonG with nocommon := true }]),
+   reject "a nocommon definition with an initialiser"
+     (withGlobals #[{ gvar "c" intT (some (gi (.scalar (ic 1)) #[.int 4 1])) with nocommon := true }]),
+   reject "a nocommon object of internal linkage"
+     (withGlobals #[{ commonG with common := false, nocommon := true, linkage := .internal }]),
+   reject "a thread-local nocommon object"
+     (withGlobals #[{ commonG with common := false, nocommon := true, threadLocal := true }]),
+   reject "a weak nocommon object"
+     (withGlobals #[{ commonG with common := false, nocommon := true, attrs := { weak := true } }])]
 
 /-! ## Transparent unions -/
 
