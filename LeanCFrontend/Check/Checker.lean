@@ -747,20 +747,27 @@ instance instDecidableConvOKSpec : Decidable (ConvOK Γ k x T) := by
 
 /-- Decide `ConvOK` (`convOKK_iff`): `ConvPairOK` and `IntPromotionOK`
 through their deciders, completeness through `isCompleteObjK`, type
-identity through `eqEraseK`. -/
+identity through `eqEraseK`; the other kinds (array and function decay,
+null pointer constants, default argument promotions, `void`) through
+`instDecidableConvOKSpec`. -/
 def convOKK (Γ : Env) (k : ConvKind) (x : Expr) (T : QualType) : Bool :=
-  decide (T.quals = {}) &&
   match k with
   | .lvalue =>
-    decide (x.cat = .lvalue) && !isArrayTy x.ty.ty && eqEraseK T.ty x.ty.ty &&
-      (decide (x.ty.ty = .void) || isCompleteObjK Γ.target Γ.prog x.ty.ty)
-  | .intPromotion => decide (x.cat = .rvalue) && decide (IntPromotionOK Γ x T.ty)
+    decide (T.quals = {}) && decide (x.cat = .lvalue) && !isArrayTy x.ty.ty &&
+      eqEraseK T.ty x.ty.ty && (decide (x.ty.ty = .void) || isCompleteObjK Γ.target Γ.prog x.ty.ty)
+  | .intPromotion =>
+    decide (T.quals = {}) && decide (x.cat = .rvalue) && decide (IntPromotionOK Γ x T.ty)
   | .usualArith | .assign | .cast | .toBool =>
-    decide (x.cat = .rvalue) && convPairK Γ k x.ty.ty T.ty
-  | .nullToPointer => decide (ConvOK Γ .nullToPointer x T)
-  | .pointerToInt => decide (x.cat = .rvalue) && isPointerTy x.ty.ty && isIntegerTy Γ.prog T.ty
-  | .intToPointer => decide (x.cat = .rvalue) && isIntegerTy Γ.prog x.ty.ty && isPointerTy T.ty
-  | .pointerToPointer => decide (x.cat = .rvalue) && isPointerTy x.ty.ty && isPointerTy T.ty
+    decide (T.quals = {}) && decide (x.cat = .rvalue) && convPairK Γ k x.ty.ty T.ty
+  | .pointerToInt =>
+    decide (T.quals = {}) && decide (x.cat = .rvalue) && isPointerTy x.ty.ty &&
+      isIntegerTy Γ.prog T.ty
+  | .intToPointer =>
+    decide (T.quals = {}) && decide (x.cat = .rvalue) && isIntegerTy Γ.prog x.ty.ty &&
+      isPointerTy T.ty
+  | .pointerToPointer =>
+    decide (T.quals = {}) && decide (x.cat = .rvalue) && isPointerTy x.ty.ty && isPointerTy T.ty
+  -- (The other kinds by `ConvOK`'s own decider, qualifiers included.)
   | k => decide (ConvOK Γ k x T)
 
 theorem convOKK_iff : convOKK Γ k x T = true ↔ ConvOK Γ k x T := by

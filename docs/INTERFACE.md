@@ -974,8 +974,9 @@ other on the same host, and are the ones to compare them with:
 | in parts of 64 functions: the sum of the 26 modules, before #410 | 127 s | | |
 | in parts of 64 functions: the sum of the 26 modules | 96 s | | |
 
-Each run also elaborates the unit, about 10 s of the single entry's time
-and 1.5 s of each part's. The time of one `decide +kernel` grows about
+Each time includes starting Lean and loading the frozen unit, which the
+script elaborates beforehand (a part of 64 functions without bodies takes
+about 1.5 s). The time of one `decide +kernel` grows about
 linearly with the functions' bodies (about 2 ms a statement or expression
 node), and its memory with the time: the kernel keeps every reduction it
 caches until the declaration is checked, which is what the parts bound.
