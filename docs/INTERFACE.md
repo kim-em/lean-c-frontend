@@ -1052,10 +1052,146 @@ under a 32 GB cap (user time and peak RSS of each `lean` run),
 unit's `checkProgramFacts` 2.9 s and 1.2 GB, and its one chunk of
 functions 1.5 s and 1.0 GB: about 18 s for the unit, once `H`'s parts
 are proved, against the 94 s (wall) of the 26 modules of all its parts.
+Freezing the unit on the header program (*Units on a header program*,
+below) leaves about 1 s, and no `checkExtends`.
 A false property and one that does not reduce give the same error (the
 kernel's "application type mismatch", or `decide`'s "failed to reduce"),
 so evaluate it (`#eval`) first. `tests/LeanCFrontendTests/Kernel.lean`
 and `tests/embed/run.sh` have examples.
+
+**Units on a header program** (#409). Freezing each unit whole leaves
+the kernel to compare it with the header program (`checkExtends` above,
+which walks both). Instead, a unit can be frozen as the header program
+`H`, a constant of its own, extended by its own declarations, its *tail*:
+`H.extend T` (`Ast.Program.extend`; `Ast.Tail` has the eight lists a
+unit adds to: objects, functions, string literals, typedefs, file-scope
+`asm`s, pragmas and the other names of objects and functions). Then
+`H ≤ H.extend T` holds by construction (`Check.extends_extend`, given
+that no tail object is thread-local or weak and no tail function weak),
+and the facts of the unit split into `H`'s, proved once, and the tail's,
+decided over the tail alone:
+
+```lean
+import LeanCFrontendEmbed
+import LeanCFrontend.Check.Header
+open LeanCFrontend LeanCFrontend.Check
+
+-- Once: the header program (a primary file that only includes the
+-- header). `hdr : Embed.Included` and `hdr.summary : HeaderSummary`,
+-- both noncomputable.
+c_header hdr := include_c "hdr.c" using "../c/m.json"
+
+theorem hdr_ok : HeaderOK .x86_64_linux hdr.elaborated.program hdr.summary :=
+  headerOK_of_parts (by decide +kernel) (by decide +kernel)
+    (globalsFrom_done (by decide +kernel))
+    (functionsFrom_step (n := 64) (by decide +kernel) (functionsFrom_done (by decide +kernel)))
+    (sharedGlobalsFrom_done (by decide +kernel)) (sharedFunctionsFrom_done (by decide +kernel))
+
+-- Each unit: its value is `TailIncluded.toIncluded hdr.elaborated.program x`,
+-- whose program is `hdr.elaborated.program.extend x.tail`.
+noncomputable def fnv : Embed.Included := include_c "fnv.c" using "../c/m.json" extending hdr
+
+theorem fnv_wt : WellTyped .x86_64_linux fnv.elaborated.program :=
+  wellTyped_extend hdr_ok (by decide +kernel) (by decide +kernel)
+    (tailGlobalsFrom_done (by decide +kernel))
+    (tailFunctionsFrom_step (n := 64) (by decide +kernel) (tailFunctionsFrom_done (by decide +kernel)))
+    (tailSharedGlobalsFrom_done (by decide +kernel)) (tailSharedFunctionsFrom_done (by decide +kernel))
+```
+
+The pieces (`LeanCFrontend.Check.Header`, imported by `LeanCFrontend`;
+the commands in `LeanCFrontendEmbed.Header`):
+* `c_header hdr := include_c "f" using "m"` freezes the header program as
+  `include_c` does, as the constant `hdr`, and its summary as
+  `hdr.summary` (`HeaderSummary.of`: search trees, `HTree Unit`, of the
+  names of `H`'s objects, functions and string literals, of its entries'
+  names and of its other names), and records the program for `extending`
+  in the environment (so in the module's `.olean`).
+* `include_c "f" using "m" extending hdr` elaborates the unit, splits it
+  into `hdr`'s program and a tail by compiled code (`Check.tailOf?`:
+  equal target and type tables, `hdr`'s lists as prefixes of the
+  unit's, each declaration compared by `same`), checks that `H.extend
+  tail` is the elaborated unit (`Pinned.sameProgram`), and freezes only
+  the tail. A unit that is not the header program extended is frozen
+  whole, as by `include_c`, with a warning that says why (`include_c:
+  the unit does not extend the header program 'hdr': ...`): it adds or
+  completes a struct, union or enum, its primary file's name differs in
+  length from the header program's, it defines or redeclares what the
+  header declares, or it adds a thread-local object or an undefined weak
+  object or function. Turn the warning into an error with `set_option
+  warningAsError true`.
+
+  The split is stricter than `checkExtends` above: `U` must be exactly
+  `H.extend T`, so `H`'s target, and each of its eight lists (the
+  typedefs, file-scope `asm`s and pragmas too, which `checkExtends` does
+  not compare) must be prefixes of `U`'s. A unit for which `checkExtends
+  H U` holds but which is not `H` extended (one that drops or changes a
+  header typedef, say) is frozen whole, and its proofs can still go
+  through `wellTyped_of_extends`. The other way round, every unit on the
+  header program has `H ≤ U` (`extends_extend`).
+* `HeaderOK t H S`: `WellTyped t H`, `S = HeaderSummary.of H`, and that
+  the objects `H`'s functions use as VM statics are `H`'s.
+  `headerOK_of_parts` builds it from `checkProgramFacts t H`,
+  `checkHeader H S` (the summary, by comparing the trees) and `H`'s
+  parts; `headerOK_of_wellTyped` from `WellTyped`.
+* `checkTail t S H T`: the facts of `WellTyped (H.extend T)` that concern
+  the tail (no tail object thread-local or weak and no tail function
+  weak; the tail's symbols and other names distinct and none of them
+  `H`'s, looked up in `S`; its string literals, typedefs, file-scope
+  `asm`s and other names well formed, the last naming an entry of the
+  tail's or one of `S`'s; its VM statics none of `H`'s objects), decided
+  over `T` and `S`: it never walks `H`'s objects, functions, string
+  literals or other names. It reads `H`'s type tables (composites and
+  enums) for the tail's typedefs (`tyOK`: an index within the tables;
+  the layout of an `_Atomic` type), which grow with the header's types,
+  not with its declarations. `checkTailConsts T`: no tail
+  object is `const` with an initialiser (else use
+  `wellTyped_extend_of_globals`, below).
+* The tail's judgements in chunks, as in *Proofs by reduction*:
+  `tailGlobalsFrom_step`/`_done` and the same for the functions and the
+  other names (`checkTailGlobalsFrom t H T i n` decides the tail's
+  objects `i` to `i + n` in `H.extend T`).
+* `wellTyped_extend hH hT hc hg hf hsg hsf : WellTyped t (H.extend T)`.
+  `wellTyped_extend_of_globals` drops `checkTailConsts` for the judgements
+  of `H`'s objects and other names of objects in the unit
+  (`headerGlobalsFrom_step`/`_done`, `headerSharedGlobalsFrom_step`/`_done`),
+  re-proved there: a tail `const` object with an initialiser may be read
+  by an address constant of `H`'s.
+
+The header program and `hdr_ok` are best in a module of their own, which
+the units' modules import: the program is recorded for `extending` in
+the module's `.olean`. `tests/LeanCFrontendTests/KernelHeader.lean`
+proves three units on a header program and has units `tailOf?` refuses
+and tails `checkTail` refuses; `tests/embed/run.sh`, section 12, has the
+commands with the header in an imported module, the warnings, each
+value as emitted against `include_c`'s, and two checkouts with equal
+literals.
+
+What is left per unit is the tail's facts and the tail's chunks. On the
+FNV-1a unit on `<lean/lean.h>` and, to see how they grow with the
+header, on a larger header (`<lean/lean.h>` and 600 more `static inline`
+functions and 600 more declarations: 2730 functions, 1249 with bodies,
+against 1530 and 649), each with two units (`fnv1a.c`, one function, and
+`xor64.c`, one static object and two functions; the header program is
+`leanh.c`), alone under a 32 GB cap,
+kernel time (the profiler's type checking and `decide`) of the unit's
+theorem, the second of two runs:
+
+| | `<lean/lean.h>` | larger header |
+|---|---|---|
+| before: `checkExtends` | 13.1 s, 2.4 GB | 28.3 s, 4.3 GB |
+| before: the unit's `checkProgramFacts` | 2.9 s | 4.1 s |
+| before: the unit (with its chunk, `fnv1a.c`) | about 17 s | about 34 s |
+| `checkTail` and `checkTailConsts`, `fnv1a.c` | 0.022 s | 0.023 s |
+| `checkTail` and `checkTailConsts`, `xor64.c` | 0.025 s | 0.028 s |
+| the unit, `fnv1a.c` (`wellTyped_extend`, its chunk included) | 0.85 s, 0.97 GB | 0.89 s, 0.97 GB |
+| the unit, `xor64.c` | 1.86 s, 1.1 GB | 2.75 s, 1.2 GB |
+| once: `checkHeader` | about 8 s | about 17 s |
+| once: `H`'s `checkProgramFacts` | 2.4 s | 3.8 s |
+
+The tail's facts do not grow with the header's declarations (both
+headers have the same type tables). The chunks still grow,
+somewhat: a chunk's context has `H`'s symbol tables (`programCtx`, about
+0.6 s to build on `<lean/lean.h>`).
 
 **Rebuilds.** Lake tracks the Lean file, not the C files. The lakefile
 pattern (a `lakefile.lean`; `tests/embed/fixture/lakefile.lean.in` is a
