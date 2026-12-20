@@ -961,6 +961,10 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (
   | _ => pure ()
   if t.ty.isVoid && (init.isSome || s.storage != some .extern) then
     fail pos "decl.void-object" s!"variable '{name}' declared void"
+  if (← get).opts.fcommon then
+    if let some (n, p) := a.ownSection then
+      fail p "unsupported.attribute"
+        s!"attribute '{n}' on the object '{name}' is not supported with -fcommon (GCC then gives it a section of its own)"
   -- Whether the type is incomplete at this declaration, before its
   -- initialiser completes it: the composite type with an earlier
   -- declaration's, which may give the bound (`extern long a[2]; long a[];`;

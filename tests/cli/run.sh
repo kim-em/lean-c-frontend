@@ -1212,6 +1212,21 @@ printf 'int n;\nint get(void) { return n; }\n' > fc-b.c
 expect "-fcommon: two tentative definitions of n link" 7 "" "observation 1: exit 7" -- -fcommon --run fc-a.c fc-b.c
 expect "-fno-common: two tentative definitions of n do not link" 1 "[link.error]" - -- --run fc-a.c fc-b.c
 expect "-fno-common after -fcommon" 1 "[link.error]" - -- -fcommon -fno-common --run fc-a.c fc-b.c
+# `retain` and `noinit`, which GCC's -fcommon gives a section of their own
+# (an ordinary definition), are not supported with -fcommon (#419 review),
+# and are still ignored, with a warning, without it.
+printf 'int r __attribute__((retain));\n' > fc-retain.c
+printf 'extern int r __attribute__((noinit));\nint r;\n' > fc-noinit.c
+expect "-fcommon: retain on an object" 1 "[unsupported.attribute]" - -- -fcommon fc-retain.c
+expect "-fcommon: noinit on an object" 1 "[unsupported.attribute]" - -- -fcommon fc-noinit.c
+expect "-fno-common: retain ignored" 0 "[attr.ignored]" - -- fc-retain.c
+# An alias of a tentative definition: an error with -fcommon, as GCC's
+# assembler gives, unless the definition has nocommon.
+printf 'int x;\nextern int y __attribute__((alias("x")));\n' > fc-alias.c
+printf 'int x __attribute__((nocommon));\nextern int y __attribute__((alias("x")));\n' > fc-alias-nc.c
+expect "-fcommon: an alias of a common symbol" 1 "[decl.alias-common]" - -- -fcommon fc-alias.c
+expect "-fcommon: an alias of a nocommon definition" 0 "" - -- -fcommon fc-alias-nc.c
+expect "-fno-common: an alias of a tentative definition" 0 "" - -- fc-alias.c
 if command -v "${GCC:-gcc}" > /dev/null; then
   if "${GCC:-gcc}" -fcommon fc-a.c fc-b.c -o fc-ab 2> err.txt && { ./fc-ab; [ $? = 7 ]; } &&
       ! "${GCC:-gcc}" -fno-common fc-a.c fc-b.c -o fc-ab2 2> /dev/null; then pass=$((pass+1))

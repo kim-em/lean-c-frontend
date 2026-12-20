@@ -1036,7 +1036,9 @@ Each `GlobalVar` records:
   symbol). A GNU alias of a common symbol is an error (`decl.alias-common`;
   GCC's assembler rejects it), and a common symbol that shares its symbol
   with another definition, tentative or not, through assembler names is
-  `unsupported.common-symbol` (GCC's result depends on their order). With
+  `unsupported.common-symbol` (GCC's result depends on their order), as
+  is one that another declaration of its symbol makes weak (GCC's
+  assembler rejects it). With
   the option `-fcommon` (`Options.fcommon`, docs/INTERFACE.md, *Tentative
   definitions*), a last tentative definition without the attribute (or
   whose `common` or `nocommon` is ignored) counts as having `common`, so
@@ -1047,8 +1049,9 @@ Each `GlobalVar` records:
   tentative definition that would be a common symbol under `-fcommon` but
   for the attribute `nocommon` on its last tentative definition (not
   ignored): the status is `tentative`, the linkage `external`, the object
-  is neither thread-local, weak nor in a named section, and it is not
-  `common`. It is recorded with or without `-fcommon`
+  is neither thread-local, weak nor in a named section (by its symbol's
+  attributes, which another name of the symbol may make weak), and it is
+  not `common`. It is recorded with or without `-fcommon`
   (`int x __attribute__((nocommon));`, but not `int x
   __attribute__((nocommon)); int x;`), and changes nothing in this
   translation unit; `--emit=c` writes the attribute, so that its output

@@ -359,6 +359,11 @@ structure AttrInfo where
   common : Option Bool := none
   /-- `transparent_union`, where it was written. -/
   transparentUnion : Option SrcPos := none
+  /-- The first `retain` or `noinit`, with where it was written: ignored
+  (with a warning), but not supported on an object under `-fcommon`, where
+  GCC makes such a tentative definition an ordinary one in a section of its
+  own rather than a common symbol (`Options.fcommon`). -/
+  ownSection : Option (String × SrcPos) := none
   deriving Inhabited
 
 def AttrInfo.merge (a b : AttrInfo) : AttrInfo where
@@ -382,6 +387,7 @@ def AttrInfo.merge (a b : AttrInfo) : AttrInfo where
   typeModes := a.typeModes ++ b.typeModes
   common := a.common <|> b.common
   transparentUnion := a.transparentUnion <|> b.transparentUnion
+  ownSection := a.ownSection <|> b.ownSection
 
 /-- Whether the attributes have a `noreturn` (GNU or standard). -/
 def AttrInfo.noreturn (a : AttrInfo) : Bool :=
@@ -704,6 +710,8 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
     return { info with tlsModel := some m }
   | _ =>
     warn pos "attr.ignored" s!"attribute '{n}' ignored"
+    if n == "retain" || n == "noinit" then
+      return { info with ownSection := info.ownSection <|> some (n, pos) }
     return info
 
 def processAttrs (H : Hooks) (site : AttrSite) (attrs : Array Syntax.Attribute)

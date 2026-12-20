@@ -1563,10 +1563,14 @@ included) or after one, `static` and block-scope `static` objects, `weak`
 object (an ordinary `.tbss` definition, where the attribute `common` on
 it is still `unsupported.attribute`), and an object whose last tentative
 definition has `nocommon` (`GlobalVar.nocommon`; an earlier one, or an
-`extern` declaration, does not count). An alias of a tentative definition
-is then `decl.alias-common`, as GCC's assembler rejects it, and two
-tentative definitions that are one symbol through assembler names are
-`unsupported.common-symbol`. Two translation units that each have `int
+`extern` declaration, does not count). An alias of a common symbol is then
+`decl.alias-common`, as GCC's assembler rejects it, so a tentative
+definition that an alias targets needs `nocommon` (or an initialiser); two
+tentative definitions that are one symbol through assembler names, and a
+common symbol that another declaration of its symbol makes weak, are
+`unsupported.common-symbol`; and `retain` and `noinit` on an object
+(which the frontend otherwise ignores, with a warning, and to which GCC
+gives a section of its own) are `unsupported.attribute`. Two translation units that each have `int
 n;` then link into one object (`lean-cfront -fcommon --run a.c b.c`), as
 with GCC's `-fcommon`. `--emit=c` writes `common` on each common symbol's
 tentative definition and `nocommon` on each `nocommon` one, so its output

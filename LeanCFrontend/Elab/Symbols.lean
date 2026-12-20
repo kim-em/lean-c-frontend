@@ -463,7 +463,19 @@ def resolveSymbols : ElabM Unit := do
     let mine := ownA owner
     let ownAttrs := if attrs == mine then none else some mine
     if isF then functions := functions.modify owner fun o => { o with attrs, ownAttrs }
-    else globals := globals.modify owner fun o => { o with attrs, ownAttrs }
+    else
+      -- A weak or sectioned symbol is not a common one (`GlobalVar.common`,
+      -- `GlobalVar.nocommon`), whichever of its names made it so: a common
+      -- symbol made weak by another name is rejected (GCC's assembler
+      -- rejects it), and `nocommon` is dropped (the symbol is weak, or in
+      -- its section, with or without `-fcommon`).
+      let some o := globals[owner]? | continue
+      if (attrs.weak || attrs.sectionName.isSome) && o.common then
+        error o.loc "unsupported.common-symbol"
+          s!"the common symbol '{o.name}' is made weak or given a section by another declaration of its symbol '{sym}' (assembler names make them one symbol); not supported"
+        continue
+      let nocommon := o.nocommon && !attrs.weak && attrs.sectionName.isNone
+      globals := globals.set! owner { o with attrs, ownAttrs, nocommon }
   -- The symbols the program's own declarations define or refer to.
   let mut user : Std.HashSet String := {}
   for g in globals do
