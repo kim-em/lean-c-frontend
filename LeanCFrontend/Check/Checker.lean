@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Check.WellTyped
+import LeanCFrontend.Check.KernelRec
 import LeanCFrontend.Ast.TypeIntern
 import LeanCFrontend.Ast.TypeMemo
 import Std.Data.HashMap
@@ -72,10 +73,41 @@ theorem getD_table (f : Nat → Int) (n : Nat) (d : Int) (hd : d = f n) :
   simp only [maxVal, maxValC, pow2m1Table]
   rw [getD_table (fun i => (2 : Int) ^ i - 1) _ _ rfl, getD_table (fun i => (2 : Int) ^ i - 1) _ _ rfl]
 
+/-! The kernel cannot use the tables: it builds `Array.range 130` by
+pushes, each of which copies the list so far, and maps over it, so the first
+`Representable` it decides in a declaration costs it most of a second
+(issue #410). `minValK` and `maxValK` compute the bounds as `Nat` powers of
+two, which the kernel computes natively (GMP), and the compiled code reads
+them from the tables (`@[csimp]`). -/
+
+/-- `minVal`, the power a `Nat` one (`minValK_eq`). -/
+def minValK (t : Target) (k : IntKind) : Int :=
+  if k = .bool then 0 else if t.isSigned k then -(((2 ^ (t.intWidth k - 1) : Nat) : Int)) else 0
+
+/-- `maxVal`, the powers `Nat` ones (`maxValK_eq`). -/
+def maxValK (t : Target) (k : IntKind) : Int :=
+  if k = .bool then 1
+  else if t.isSigned k then (((2 ^ (t.intWidth k - 1) - 1 : Nat)) : Int)
+  else (((2 ^ t.intWidth k - 1 : Nat)) : Int)
+
+theorem minValK_eq (t : Target) (k : IntKind) : minValK t k = minVal t k := by
+  simp only [minValK, minVal, Int.natCast_pow, Int.cast_ofNat_Int]
+
+theorem maxValK_eq (t : Target) (k : IntKind) : maxValK t k = maxVal t k := by
+  have h : ∀ n : Nat, (((2 ^ n - 1 : Nat)) : Int) = (2 : Int) ^ n - 1 := fun n => by
+    rw [Int.ofNat_sub (Nat.one_le_two_pow), Int.natCast_pow]; rfl
+  simp only [maxValK, maxVal, h]
+
+@[csimp] theorem minValK_eq_minValC : @minValK = @minValC := by
+  funext t k; rw [minValK_eq, minVal_eq_minValC]
+
+@[csimp] theorem maxValK_eq_maxValC : @maxValK = @maxValC := by
+  funext t k; rw [maxValK_eq, maxVal_eq_maxValC]
+
 instance (priority := high) instDecidableRepresentableC {t : Target} {k : IntKind} {v : Int} :
     Decidable (Representable t k v) :=
-  decidable_of_iff (minValC t k ≤ v ∧ v ≤ maxValC t k) (by
-    rw [Representable, minVal_eq_minValC, maxVal_eq_maxValC])
+  decidable_of_iff (minValK t k ≤ v ∧ v ≤ maxValK t k) (by
+    rw [Representable, minValK_eq, maxValK_eq])
 
 def fitsAllC (t : Target) (a b : IntKind) : Bool :=
   decide (minValC t b ≤ minValC t a ∧ maxValC t a ≤ maxValC t b)
@@ -88,6 +120,25 @@ def promoteKindC (t : Target) (k : IntKind) : IntKind :=
 
 @[csimp] theorem promoteKind_eq_promoteKindC : @promoteKind = @promoteKindC := by
   funext t k; simp only [promoteKind, promoteKindC, fitsAll_eq_fitsAllC]
+
+/-- `fitsAll` for the kernel: the bounds as `Nat` powers (`minValK`,
+`maxValK`) rather than `Int` ones, which the kernel computes by repeated
+multiplication (issue #410). -/
+def fitsAllK (t : Target) (a b : IntKind) : Bool :=
+  decide (minValK t b ≤ minValK t a ∧ maxValK t a ≤ maxValK t b)
+
+theorem fitsAllK_eq (t : Target) (a b : IntKind) : fitsAllK t a b = fitsAll t a b :=
+  Bool.eq_iff_iff.2 (by simp [fitsAllK, fitsAll, minValK_eq, maxValK_eq])
+
+/-- `promoteKind` for the kernel, through `fitsAllK` (`promoteKindK_eq`). -/
+def promoteKindK (t : Target) (k : IntKind) : IntKind :=
+  if k.rank < IntKind.int.rank then (if fitsAllK t k .int then .int else .uint) else k
+
+theorem promoteKindK_eq (t : Target) (k : IntKind) : promoteKindK t k = promoteKind t k := by
+  simp only [promoteKindK, promoteKind, fitsAllK_eq]
+
+@[csimp] theorem promoteKindK_eq_C : @promoteKindK = @promoteKindC := by
+  funext t k; rw [promoteKindK_eq, promoteKind_eq_promoteKindC]
 
 /-! ## Type identity without building erased types
 
@@ -185,22 +236,87 @@ def eqEraseQFast (a b : QualType) : Bool := QualType.same a b
 @[csimp] theorem eqEraseQ_eq_fast : @eqEraseQ = @eqEraseQFast := by
   funext a b; exact eqEraseQ_eq_same a b
 
+/-! The kernel decides `a.erase = b.erase` through `eqEraseK`, `eqEraseC`
+written with the recursors (the cost of structural recursion to the kernel:
+`CType.beqK`, issue #410). It is `CType.beqK` but for the typedef names,
+which it ignores. -/
+
+/-- The `QualType.mk` case of `eqEraseK`: the typedef names are ignored. -/
+def eqEraseKQmk (_ : CType) (q : Quals) (_ : Option String) (ih : CType → Bool) :
+    QualType → Bool
+  | .mk t' q' _ => ih t' && Quals.beqK q q'
+
+/-- `eqEraseC` with the recursors (`eqEraseK_eq`). -/
+noncomputable def eqEraseK : CType → CType → Bool :=
+  @CType.rec (fun _ => CType → Bool) (fun _ => QualType → Bool) (fun _ => FunType → Bool)
+    (fun _ => List QualType → Bool) BeqK.void BeqK.int BeqK.enum BeqK.float BeqK.complex
+    BeqK.pointer BeqK.array BeqK.function BeqK.composite BeqK.nullptr BeqK.atomic eqEraseKQmk
+    BeqK.fmk BeqK.nil BeqK.cons
+/-- `eqEraseQ` with the recursors (`eqEraseKQ_eq`). -/
+noncomputable def eqEraseKQ : QualType → QualType → Bool :=
+  @QualType.rec (fun _ => CType → Bool) (fun _ => QualType → Bool) (fun _ => FunType → Bool)
+    (fun _ => List QualType → Bool) BeqK.void BeqK.int BeqK.enum BeqK.float BeqK.complex
+    BeqK.pointer BeqK.array BeqK.function BeqK.composite BeqK.nullptr BeqK.atomic eqEraseKQmk
+    BeqK.fmk BeqK.nil BeqK.cons
+/-- `eqEraseF` with the recursors (`eqEraseKF_eq`). -/
+noncomputable def eqEraseKF : FunType → FunType → Bool :=
+  @FunType.rec (fun _ => CType → Bool) (fun _ => QualType → Bool) (fun _ => FunType → Bool)
+    (fun _ => List QualType → Bool) BeqK.void BeqK.int BeqK.enum BeqK.float BeqK.complex
+    BeqK.pointer BeqK.array BeqK.function BeqK.composite BeqK.nullptr BeqK.atomic eqEraseKQmk
+    BeqK.fmk BeqK.nil BeqK.cons
+/-- `eqEraseL` with the recursors (`eqEraseKL_eq`). -/
+noncomputable def eqEraseKL : List QualType → List QualType → Bool :=
+  @CType.rec_1 (fun _ => CType → Bool) (fun _ => QualType → Bool) (fun _ => FunType → Bool)
+    (fun _ => List QualType → Bool) BeqK.void BeqK.int BeqK.enum BeqK.float BeqK.complex
+    BeqK.pointer BeqK.array BeqK.function BeqK.composite BeqK.nullptr BeqK.atomic eqEraseKQmk
+    BeqK.fmk BeqK.nil BeqK.cons
+
+mutual
+theorem eqEraseK_eq : (a b : CType) → eqEraseK a b = eqEraseC a b
+  | .pointer x, b => by
+    cases b <;> simp only [eqEraseC, CType.beqS] <;> first | rfl | exact eqEraseKQ_eq x _
+  | .array x n, b => by
+    cases b <;> simp only [eqEraseC, CType.beqS] <;> first | rfl | (rw [← eqEraseKQ_eq x]; rfl)
+  | .function f, b => by
+    cases b <;> simp only [eqEraseC, CType.beqS] <;> first | rfl | exact eqEraseKF_eq f _
+  | .atomic x s a, b => by
+    cases b <;> simp only [eqEraseC, CType.beqS] <;> first | rfl | (rw [← eqEraseK_eq x]; rfl)
+  | .void, b | .int _, b | .enum _, b | .float _, b | .complex _, b | .composite _, b
+  | .nullptr, b => by cases b <;> simp only [eqEraseC, CType.beqS] <;> rfl
+theorem eqEraseKQ_eq : (a b : QualType) → eqEraseKQ a b = eqEraseQ a b
+  | .mk t q w, .mk t' q' w' => by
+    simp only [eqEraseQ, ← eqEraseK_eq t t', ← Quals.beqK_eq]; rfl
+theorem eqEraseKF_eq : (a b : FunType) → eqEraseKF a b = eqEraseF a b
+  | .mk r ps v p, .mk r' ps' v' p' => by
+    simp only [eqEraseF, ← eqEraseKQ_eq r r', ← eqEraseKL_eq ps ps']; rfl
+theorem eqEraseKL_eq : (a b : List QualType) → eqEraseKL a b = eqEraseL a b
+  | [], b => by cases b <;> simp only [eqEraseL] <;> rfl
+  | x :: xs, b => by
+    cases b <;> simp only [eqEraseL] <;> first | rfl |
+      (rw [← eqEraseKQ_eq x, ← eqEraseKL_eq xs]; rfl)
+end
+
+@[csimp] theorem eqEraseK_eq_fast : @eqEraseK = @eqEraseCFast := by
+  funext a b; rw [eqEraseK_eq, eqEraseC_eq_fast]
+@[csimp] theorem eqEraseKQ_eq_fast : @eqEraseKQ = @eqEraseQFast := by
+  funext a b; rw [eqEraseKQ_eq, eqEraseQ_eq_fast]
+
 /-- `isDefaultPromoted`, comparing in place: the promoted type of a type
 the promotions leave unchanged is the type itself, so the shortcut finds
 it at once. -/
 def isDefaultPromotedC (t : Target) (p : Program) (ty : CType) : Bool :=
-  eqEraseC (defaultPromote t p ty) ty
+  eqEraseK (defaultPromote t p ty) ty
 
 @[csimp] theorem isDefaultPromoted_eq_C : @isDefaultPromoted = @isDefaultPromotedC := by
   funext t p ty
-  simp only [isDefaultPromoted, isDefaultPromotedC]
+  simp only [isDefaultPromoted, isDefaultPromotedC, eqEraseK_eq]
   exact Bool.eq_iff_iff.2 (by simp [eqEraseC_iff])
 
 instance (priority := high) instDecidableEqEraseC (a b : CType) : Decidable (a.erase = b.erase) :=
-  decidable_of_iff _ (eqEraseC_iff a b)
+  decidable_of_iff (eqEraseK a b) (by rw [eqEraseK_eq]; exact eqEraseC_iff a b)
 instance (priority := high) instDecidableEqEraseQ (a b : QualType) :
     Decidable (a.erase = b.erase) :=
-  decidable_of_iff _ (eqEraseQ_iff a b)
+  decidable_of_iff (eqEraseKQ a b) (by rw [eqEraseKQ_eq]; exact eqEraseQ_iff a b)
 
 /-! ## Allocation-free forms of type queries
 
@@ -245,6 +361,37 @@ theorem isCompleteObj_eq_C (t : Target) (p : Program) :
 
 @[csimp] theorem isCompleteObj_eq_isCompleteObjC : @isCompleteObj = @isCompleteObjC := by
   funext t p ty; exact isCompleteObj_eq_C t p ty
+
+/-- `isCompleteObjC` with the recursor, for the kernel (`isCompleteObjK_eq`). -/
+noncomputable def isCompleteObjK (t : Target) (p : Program) : CType → Bool :=
+  @CType.rec (fun _ => Bool) (fun _ => Bool) (fun _ => Unit) (fun _ => Unit)
+    false (fun _ => true)
+    (fun id => match p.enums[id]? with
+      | some e => e.complete
+      | none => false)
+    (fun _ => true) (fun _ => true) (fun _ _ => true)
+    (fun _ n ih => match n with
+      | .fixed _ => ih
+      | _ => false)
+    (fun _ _ => false)
+    (fun id => match p.composites[id]? with
+      | some c => c.complete
+      | none => false)
+    true (fun b sz al _ => (sizeOfTy t p (.atomic b sz al)).isSome) (fun _ _ _ ih => ih)
+    (fun _ _ _ _ _ _ => ()) () (fun _ _ _ _ => ())
+
+theorem isCompleteObjK_eq (t : Target) (p : Program) :
+    ∀ ty, isCompleteObjK t p ty = isCompleteObj t p ty
+  | .array (.mk e q w) n => by
+    rw [isCompleteObj_eq_C]
+    cases n <;> unfold isCompleteObjC <;>
+      (try rw [← isCompleteObj_eq_C, ← isCompleteObjK_eq t p e]) <;> rfl
+  | .void | .function _ | .int _ | .float _ | .complex _ | .pointer _ | .nullptr | .enum _
+  | .composite _ | .atomic .. => by
+    rw [isCompleteObj_eq_C]; unfold isCompleteObjC; rfl
+
+@[csimp] theorem isCompleteObjK_eq_C : @isCompleteObjK = @isCompleteObjC := by
+  funext t p ty; rw [isCompleteObjK_eq, isCompleteObj_eq_isCompleteObjC]
 
 /-- `IntConstOK`'s condition on the type, without `intKindOf`. -/
 def intConstB (t : Target) (p : Program) (v : Int) : CType → Bool
@@ -516,7 +663,41 @@ instance (priority := high) instDecidableMemberWFC {t : Target} {p : Program} {C
 section
 variable {Γ : Env}
 
-instance : Decidable (Common Γ T cat) := by unfold Common; infer_instance
+/-! `NoPendingPromotion` and `IntPromotionOK` through `bitFieldReadK`,
+`bitFieldRead?` with the recursors rather than well-founded recursion,
+which the kernel reduces many times more slowly (issue #410). -/
+
+/-- Decide `NoPendingPromotion` (`noPendingK_iff`). -/
+def noPendingK (Γ : Env) (x : Expr) : Bool :=
+  match bitFieldReadK Γ x with
+  | some bf =>
+    match bitFieldPromotion? Γ bf with
+    | some k => decide (x.ty.ty = .int k)
+    | none => true
+  | none => true
+
+theorem noPendingK_iff : noPendingK Γ x = true ↔ NoPendingPromotion Γ x := by
+  simp only [noPendingK, NoPendingPromotion, bitFieldReadK_eq]
+  split <;> (try split) <;> simp_all
+
+instance (priority := high) instDecidableNoPendingPromotionK :
+    Decidable (NoPendingPromotion Γ x) :=
+  decidable_of_iff _ noPendingK_iff
+
+/-- Decide `Common` (`commonK_iff`): `tyOK` and `typeBounds` with the
+recursors, and the bounds looked up by `strEqK`. -/
+def commonK (Γ : Env) (T : QualType) (cat : ValueCat) : Bool :=
+  tyOKK Γ.target Γ.prog T.ty &&
+    decide (cat = .rvalue → (T.ty = .float .longDouble → Γ.target.longDoubleValues = true) ∧
+      T.ty ≠ .complex .longDouble ∧ T.ty.isAtomic = false) &&
+    (typeBoundsK T.ty).all fun b => Γ.scope.any (strEqK b)
+
+theorem commonK_iff : commonK Γ T cat = true ↔ Common Γ T cat := by
+  simp only [commonK, Common, tyOKK_eq, typeBoundsK_eq, Bool.and_eq_true, decide_eq_true_eq,
+    List.all_eq_true, List.any_eq_true, strEqK_iff, exists_eq_right', and_assoc]
+
+instance (priority := high) instDecidableCommonK : Decidable (Common Γ T cat) :=
+  decidable_of_iff _ commonK_iff
 instance : Decidable (IntConstOK Γ v T cat) := decidable_of_iff _ intConstOK_iff.symm
 instance : Decidable (SizeofOK Γ A v T cat) := by unfold SizeofOK; infer_instance
 instance : Decidable (AlignofOK Γ A v T cat) := by unfold AlignofOK; infer_instance
@@ -527,12 +708,67 @@ instance : Decidable (ComplexConstOK re im T cat) := by
   unfold ComplexConstOK; repeat' (first | infer_instance | split)
 instance : Decidable (ComplexPartOK x T cat) := by
   unfold ComplexPartOK; repeat' (first | infer_instance | split)
-instance : Decidable (ConvPairOK Γ k s d) := by
-  unfold ConvPairOK; repeat' (first | infer_instance | split)
-instance : Decidable (IntPromotionOK Γ x T) := by
-  unfold IntPromotionOK; repeat' (first | infer_instance | split)
-instance : Decidable (ConvOK Γ k x T) := by
+/-- Decide `ConvPairOK` (`convPairK_iff`), the integer promotions through
+`promoteKindK` and type identity through `eqEraseK`. -/
+def convPairK (Γ : Env) (k : ConvKind) (src dst : CType) : Bool :=
+  match k with
+  | .intPromotion =>
+    match intKindOf Γ.prog src with
+    | some s => decide (dst = .int (promoteKindK Γ.target s))
+    | none => false
+  | .usualArith =>
+    isArithTy Γ.target Γ.prog src && isArithTy Γ.target Γ.prog dst &&
+      (!isComplexTy src || isComplexTy dst) &&
+      decide (commonReal Γ.target Γ.prog (corrReal src) (corrReal dst) = some (corrReal dst))
+  | .assign => isArithTy Γ.target Γ.prog src && isArithTy Γ.target Γ.prog dst
+  | .cast =>
+    (isArithTy Γ.target Γ.prog src && isArithTy Γ.target Γ.prog dst) ||
+      (eqEraseK src dst && (isPointerTy src || isCompositeTy src))
+  | .toBool => isScalarTy Γ.target Γ.prog src && decide (dst = .int .bool)
+  | _ => false
+
+theorem convPairK_iff : convPairK Γ k s d = true ↔ ConvPairOK Γ k s d := by
+  cases k <;> simp only [convPairK, ConvPairOK] <;> try split
+  all_goals simp_all [promoteKindK_eq, eqEraseK_eq, eqEraseC_iff, Decidable.imp_iff_not_or,
+    Bool.or_eq_true, Bool.and_eq_true, and_assoc]
+
+instance (priority := high) instDecidableConvPairOKK : Decidable (ConvPairOK Γ k s d) :=
+  decidable_of_iff _ convPairK_iff
+instance : Decidable (IntPromotionOK Γ x T) :=
+  match h : (bitFieldReadK Γ x).bind (bitFieldPromotion? Γ) with
+  | some k => decidable_of_iff (T = .int k) (by
+      rw [IntPromotionOK, ← bitFieldReadK_eq, h])
+  | none => decidable_of_iff (ConvPairOK Γ .intPromotion x.ty.ty T) (by
+      rw [IntPromotionOK, ← bitFieldReadK_eq, h])
+/-- `ConvOK` decided by cases, for the kinds `convOKK` does not decide
+itself. -/
+instance instDecidableConvOKSpec : Decidable (ConvOK Γ k x T) := by
   unfold ConvOK; repeat' (first | infer_instance | split)
+
+/-- Decide `ConvOK` (`convOKK_iff`): `ConvPairOK` and `IntPromotionOK`
+through their deciders, completeness through `isCompleteObjK`, type
+identity through `eqEraseK`. -/
+def convOKK (Γ : Env) (k : ConvKind) (x : Expr) (T : QualType) : Bool :=
+  decide (T.quals = {}) &&
+  match k with
+  | .lvalue =>
+    decide (x.cat = .lvalue) && !isArrayTy x.ty.ty && eqEraseK T.ty x.ty.ty &&
+      (decide (x.ty.ty = .void) || isCompleteObjK Γ.target Γ.prog x.ty.ty)
+  | .intPromotion => decide (x.cat = .rvalue) && decide (IntPromotionOK Γ x T.ty)
+  | .usualArith | .assign | .cast | .toBool =>
+    decide (x.cat = .rvalue) && convPairK Γ k x.ty.ty T.ty
+  | .nullToPointer => decide (ConvOK Γ .nullToPointer x T)
+  | .pointerToInt => decide (x.cat = .rvalue) && isPointerTy x.ty.ty && isIntegerTy Γ.prog T.ty
+  | .intToPointer => decide (x.cat = .rvalue) && isIntegerTy Γ.prog x.ty.ty && isPointerTy T.ty
+  | .pointerToPointer => decide (x.cat = .rvalue) && isPointerTy x.ty.ty && isPointerTy T.ty
+  | k => decide (ConvOK Γ k x T)
+
+theorem convOKK_iff : convOKK Γ k x T = true ↔ ConvOK Γ k x T := by
+  cases k <;> simp only [convOKK, Bool.and_eq_true, decide_eq_true_eq] <;>
+    simp_all [ConvOK, isCompleteObjK_eq, eqEraseK_eq, eqEraseC_iff, convPairK_iff, and_assoc]
+
+instance (priority := high) instDecidableConvOKK : Decidable (ConvOK Γ k x T) :=
+  decidable_of_iff _ convOKK_iff
 
 instance : Decidable (CastFlagOK Γ k fc x T) := by
   unfold CastFlagOK; repeat' (first | infer_instance | split)
@@ -745,7 +981,7 @@ def compatB (t : Target) (p : Program) : CType → CType → Bool
     | false, false => true
     | true, false => !v && ps.all fun q => decide (SelfPromoting t p q.ty)
     | false, true => !v' && qs.all fun q => decide (SelfPromoting t p q.ty)
-  | a, b => eqEraseC a b
+  | a, b => eqEraseK a b
 
 /-- Decide `ParamsCompatible`. -/
 def compatParamsB (t : Target) (p : Program) : List QualType → List QualType → Bool
@@ -757,7 +993,7 @@ end
 mutual
 theorem compatB_refl (t : Target) (p : Program) : ∀ a : CType, compatB t p a a = true
   | .void | .int _ | .enum _ | .float _ | .complex _ | .composite _ | .nullptr => by
-    simp [compatB, eqEraseC_refl]
+    simp [compatB, eqEraseK_eq, eqEraseC_refl]
   | .pointer (.mk x _ _) => by simp [compatB, compatB_refl t p x]
   | .array (.mk x _ _) _ => by simp [compatB, compatB_refl t p x]
   | .atomic x _ _ => by simp [compatB, compatB_refl t p x]
@@ -1807,9 +2043,11 @@ theorem common_eq_commonFast_apply (C : Ctx) (T : QualType) (cat : ValueCat) (lo
         T.ty ≠ .complex .longDouble ∧ T.ty.isAtomic = false)) &&
       (!isVMTyE C.vms C.gvms T || decide (∀ b ∈ typeBounds T.ty, b ∈ C.env.scope))) := by
     rw [tyOKE_eq, isVMTyE_eq]
+    apply Bool.eq_iff_iff.2
+    rw [decide_eq_true_iff]
     cases hv : isVMTy T.ty
-    · simp [Common, typeBounds_of_not_vm _ hv]
-    · simp [Common, Bool.and_assoc]
+    · simp [Common, typeBounds_of_not_vm _ hv, Decidable.imp_iff_not_or]
+    · simp [Common, Decidable.imp_iff_not_or, and_assoc]
   simp only [common, commonFast, hb]
 
 @[csimp] theorem common_eq_commonFast : @common = @commonFast := by
@@ -2596,11 +2834,11 @@ def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
     req (paramsOKB t p tys f b) f.loc
       s!"function '{f.name}': the parameters do not agree with the function type (6.9.1)"
     req (isBlockStmt b.body) f.loc s!"function '{f.name}': the body is not a block"
-    req (forInitsS b.body) f.loc
+    req (forInitsK b.body) f.loc
       s!"function '{f.name}': a for statement with a first clause that does not end its block, or a malformed first clause"
-    req (bufferFormsS b.body) f.loc
+    req (bufferFormsK b.body) f.loc
       s!"function '{f.name}': a buffer form of an atomic operation whose result is used other than as a copy to its buffer"
-    let bb := bodyBinders b.body
+    let bb := bodyBindersK b.body
     req (insertFresh {} bb.1).isSome f.loc
       s!"function '{f.name}': a local bound by two blocks or statement expressions"
     req (insertFresh {} bb.2).isSome f.loc

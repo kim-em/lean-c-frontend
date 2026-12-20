@@ -297,7 +297,7 @@ theorem compatB_sound_aux (t : Target) (p : Program) : ∀ (n : Nat),
           exact .funProtoOld hq hr h
         · obtain ⟨rfl, h⟩ := h
           exact .funProto hq hr (ih.2 ps qs (by simp at hn; omega) h)
-      · exact .same ((eqEraseC_iff _ _).1 h)
+      · exact .same ((eqEraseC_iff _ _).1 (eqEraseK_eq _ _ ▸ h))
     · match ps, qs, h with
       | [], [], _ => exact .nil
       | .mk a aq aw :: as, .mk b bq bw :: bs, h =>
@@ -1590,7 +1590,7 @@ theorem checkGlobal_sound {C : Ctx} (hC : C.Valid) (hE : C.env = Env.global C.en
 theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
     (h : checkFunction C f = .ok ()) : FunctionWT C.env.target C.env.prog f := by
   simp only [checkFunction, bind_ok, req_ok, Bool.or_eq_true, Bool.not_eq_true',
-    decide_eq_true_eq, askTy2_eq, tyOKE_eq] at h
+    decide_eq_true_eq, askTy2_eq, tyOKE_eq, forInitsK_eq, bufferFormsK_eq, bodyBindersK_eq] at h
   obtain ⟨h1, h2, h3⟩ := h
   refine ⟨h1, fun hs => ?_, fun b hb => ?_⟩
   · rcases h2 with h2 | h2

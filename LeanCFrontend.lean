@@ -54,6 +54,7 @@ import LeanCFrontend.Ast.EraseEnums
 import LeanCFrontend.Util.Json
 import LeanCFrontend.Elab.LiteralProofs
 import LeanCFrontend.Check.WellTyped
+import LeanCFrontend.Check.KernelRec
 import LeanCFrontend.Check.Checker
 import LeanCFrontend.Check.Soundness
 import LeanCFrontend.Check.Parts
