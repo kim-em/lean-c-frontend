@@ -501,6 +501,14 @@ def replacedConversions : List TestCase :=
      (top "static int *x = (int *)((long)&g + 1UL - 1);" "x") (some (.pointerToPointer, [.pointerToInt, .usualArith, .intToPointer])),
    -- (The folded address at an offset: `(char *)a + 4`, the conversion to
    -- `char *` and the addition synthesised, without a record.)
+   -- (The trail is that of the address whose term survives, not of one
+   -- multiplied by 0 or cancelled out, Codex review of #451.)
+   checkEq "a term multiplied by 0 gives no conversions to the record"
+     (top "static int *z = (int *)(0UL * (unsigned long)(long)&g + (unsigned long)&g);" "z")
+     (some (.pointerToPointer, pi)),
+   checkEq "a cancelled term gives no conversions to the record"
+     (top "static int *z = (int *)((long)(unsigned long)&g - (long)&g + (unsigned long)(long)&obj);" "z")
+     (some (.pointerToPointer, [.pointerToInt, .cast, .intToPointer])),
    checkEq "(int *)((long)a + 4): the outer conversion records the round trip"
      (rec1 "static int *s = (int *)((long)a + 4);" "s") (some #[(.pointerToPointer, pi)]),
    checkEq "(int *)((long)a + 4) is a + 4 bytes"
@@ -537,6 +545,17 @@ def replacedConversions : List TestCase :=
    check "the checker refuses a record on a conversion of another kind"
      (let p := progOf (pre ++ "static long n = (long)&g;")
       checks p && !checks (withReplaced p "n" pi)),
+   check "the decoder refuses an empty record"
+     (let j := JsonCodec.encodeString (progOf (pre ++ "static void *s = (void *)&obj;"))
+      let bad := j.replace "\"convKind\":\"pointerToPointer\"" "\"convKind\":\"pointerToPointer\",\"replaced\":[]"
+      bad != j && (JsonCodec.decodeString j).toOption.isSome && (JsonCodec.decodeString bad).toOption.isNone),
+   check "the checker refuses a record on a transparent union argument"
+     (let p := progOf "typedef union { int *ip; long *lp; } U __attribute__((transparent_union)); void take(U u); int g; void f(void) { take(&g); }"
+      let j := JsonCodec.encodeString p
+      let bad := j.replace "\"convKind\":\"toTransparentUnion\"" "\"convKind\":\"toTransparentUnion\",\"replaced\":[\"pointerToInt\",\"intToPointer\"]"
+      checks p && bad != j && match JsonCodec.decodeString bad with
+        | .ok p' => !checks p'
+        | .error _ => false),
    check "the checker refuses a record outside a static initialiser"
      (let p := progOf (pre ++ "int *f(void) { return (int *)&obj; }")
       let mark (fb : FunctionBody) : FunctionBody := match fb.body with

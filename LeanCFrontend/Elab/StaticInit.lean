@@ -699,6 +699,10 @@ def toCpxNote (loc : SrcPos) (fk : FloatFormat) (v : CVal) : AEval (FloatBits ×
 a label of a function (`PtrConst.label`, the function then the label). -/
 abbrev AddrKey := String × Option String
 
+/-- The conversions on the path of an address in an integer computed from
+it (`AddrSum.terms`), newest first, in chunks, the newest first. -/
+abbrev Trail := List (List ConvKind)
+
 /-- The value of an integer expression computed from address constants
 converted to integers of pointer width (`(unsigned long)&x + 3`), as GCC
 folds one: `off` plus each address of `terms` times its coefficient,
@@ -714,16 +718,19 @@ conditions of the conditionals it selected an operand of (`c ? (long)&y :
 and its truth, which an address it is written back as is kept under
 (`AddrSum.keepConds`, #367). (In the fold of a pointer constant, the
 witnesses and the kept conditions are folded, `foldPtrConds.addrSumV`.)
-Each witness also has the kinds of the conversions on the source's path
-from it (`pointerToInt` of it) to the sum it was merged into, newest
-first, and `convs` those applied to the whole sum since, newest first
-(added to its witnesses' when it is merged, `addScaled`, so that a
-conversion costs nothing per witness): the conversions a pointer constant
-written back for it replaces (`AddrSum.replaced`, #451). -/
+Each term also has its trail: the kinds of the conversions on the
+source's path from the address converted (`pointerToInt`) to the sum it
+was last merged into (`addScaled`), of the operand whose term survives
+there (the left one when both have it), newest first, as chunks that
+merges share rather than copy; and `convs` holds the conversions applied
+to the whole sum since, newest first (a chunk of each of its terms'
+trails when it is merged, so that a conversion costs nothing per
+address): the conversions a pointer constant written back for the
+address replaces (`AddrSum.replaced`, #451). -/
 structure AddrSum where
   off : Int
-  terms : List (AddrKey × Int) := []
-  wits : List (AddrKey × AExpr × Int × List ConvKind) := []
+  terms : List (AddrKey × Int × Trail) := []
+  wits : List (AddrKey × AExpr × Int) := []
   ub : Option String := none
   ovf : Bool := false
   conds : List (AExpr × AExpr × Bool) := []
@@ -734,15 +741,17 @@ namespace AddrSum
 /-- `a` plus `c` times `b`, modulo 2^`w`. -/
 def addScaled (w : Nat) (a b : AddrSum) (c : Int) : AddrSum :=
   let m : Int := (2 ^ w : Nat)
-  let terms := b.terms.foldl (init := a.terms) fun ts (k, x) =>
-    let y := ((ts.find? (·.1 == k)).map (·.2)).getD 0
+  -- (Each trail with its sum's pending conversions as a chunk; a term of
+  -- both keeps `a`'s.)
+  let chunk (x : AddrSum) (tr : Trail) : Trail := if x.convs.isEmpty then tr else x.convs :: tr
+  let aTerms := if a.convs.isEmpty then a.terms else a.terms.map fun (k, y, tr) => (k, y, a.convs :: tr)
+  let terms := b.terms.foldl (init := aTerms) fun ts (k, x, trb) =>
+    let (y, tr) := ((ts.find? (·.1 == k)).map fun (_, y, tr) => (y, tr)).getD (0, chunk b trb)
     let rest := ts.filter (·.1 != k)
     let z := (y + c * x) % m
-    if z == 0 then rest else rest ++ [(k, z)]
-  let absorb (x : AddrSum) : List (AddrKey × AExpr × Int × List ConvKind) :=
-    if x.convs.isEmpty then x.wits else x.wits.map fun (k, p, o, cs) => (k, p, o, x.convs ++ cs)
+    if z == 0 then rest else rest ++ [(k, z, tr)]
   { off := (a.off + c * b.off) % m, terms,
-    wits := absorb a ++ (absorb b).filter fun (k, _) => !a.wits.any (·.1 == k),
+    wits := a.wits ++ b.wits.filter fun (k, _) => !a.wits.any (·.1 == k),
     ub := a.ub <|> b.ub, ovf := a.ovf || b.ovf, conds := a.conds ++ b.conds }
 
 /-- The kinds of the source's conversions that the pointer constant of
@@ -751,8 +760,8 @@ a pointer, replaces, in source order: `pointerToInt` of its witness, the
 conversions between integers on the path from it to `a`, and the
 `intToPointer` of `a` (`Ast.ExprNode.conv`, `replaced`; #451). -/
 def replaced (a : AddrSum) (key : AddrKey) : List ConvKind :=
-  match a.wits.find? (·.1 == key) with
-  | some (_, _, _, cs) => (a.convs ++ cs).reverse ++ [.intToPointer]
+  match a.terms.find? (·.1 == key) with
+  | some (_, _, tr) => (a.convs :: tr).flatten.reverse ++ [.intToPointer]
   | none => []
 
 /-- `r` with the `ub` and `ovf` of the operands `xs` it is computed from. -/
@@ -763,7 +772,7 @@ def withFlags (r : AddrSum) (xs : List AddrSum) : AddrSum :=
 def same (w : Nat) (a b : AddrSum) : Bool :=
   let m : Int := (2 ^ w : Nat)
   a.off % m == b.off % m && a.terms.length == b.terms.length &&
-    a.terms.all fun (k, x) => b.terms.any fun (k', y) => k == k' && x == y
+    a.terms.all fun (k, x, _) => b.terms.any fun (k', y, _) => k == k' && x == y
 
 /-- The offset of `a`, an address plus an offset modulo 2^(pointer
 width), as a signed offset (`x - 8`, as GCC writes it). -/
@@ -788,7 +797,7 @@ where the witness is, `foldPtrConds`). A label has no offset
 def ptrExpr (s : State) (a : AddrSum) (key : AddrKey) (off : Int) (loc : SrcPos) (span : TypedSource.Span)
     (index : AExpr → AExpr := id) : Option AExpr :=
   match a.wits.find? (·.1 == key) with
-  | some (_, p, o, _) =>
+  | some (_, p, o) =>
     if off == o then some p
     else if key.2.isSome then none
     else
@@ -817,9 +826,9 @@ not `(unsigned long)&s + 4`): its key and offset, when its only term is
 the address of its witness, with the witness's offset. -/
 def plain? (a : AddrSum) (t : Target) : Option (AddrKey × Int) :=
   match a.terms with
-  | [(key, 1)] =>
+  | [(key, 1, _)] =>
     match a.wits.find? (·.1 == key) with
-    | some (_, _, o, _) =>
+    | some (_, _, o) =>
       let m : Int := (2 ^ (8 * t.pointer.size) : Nat)
       if a.off % m == o % m then some (key, o) else none
     | none => none
@@ -938,14 +947,14 @@ object, as GCC keeps it, but not known to a fold, as GCC refuses it
 there. -/
 def intToPtrStep (s : State) (bounds : Bool) (a : AddrSum) : Option PVal :=
   match a.terms with
-  | [((sym, none), 1)] =>
+  | [((sym, none), 1, _)] =>
     let o := a.signedOff s.target
     let r : Extent := (0, if bounds then objEnd s sym else none)
     let rt := (a.plain? s.target).isNone
     some { val := .addr sym o, ext := r, agg := r, ovf := a.ovf, rt,
            ub := a.ub <|> (if rt then some roundTripWhy else none) <|>
              (if r.holds o then none else some outsideWhy) }
-  | [((f, some l), 1)] =>
+  | [((f, some l), 1, _)] =>
     if a.off == 0 then some { val := .label f l, ub := a.ub, ovf := a.ovf } else none
   | _ => none
 
@@ -1006,9 +1015,9 @@ partial def addrSumWith (s : State) (ops : AddrOps) (e : AExpr) : PEval AddrSum 
     match p.val with
     | .int v => res { fl with off := v }
     | .addr sym o =>
-      pure { fl with off := o % m, terms := [((sym, none), 1)], wits := [((sym, none), w, o, [.pointerToInt])] }
+      pure { fl with off := o % m, terms := [((sym, none), 1, [[.pointerToInt]])], wits := [((sym, none), w, o)] }
     | .label f l =>
-      pure { fl with terms := [((f, some l), 1)], wits := [((f, some l), w, 0, [.pointerToInt])] }
+      pure { fl with terms := [((f, some l), 1, [[.pointerToInt]])], wits := [((f, some l), w, 0)] }
   | .conv k x fc fa rp =>
     let a ← addrSumWith s ops x
     if a.terms.isEmpty then fold (.conv k (a.lit x) fc fa rp) [a]
@@ -1579,7 +1588,7 @@ where
         match a? with
         | some a =>
           match a.terms with
-          | [(key, 1)] =>
+          | [(key, 1, _)] =>
             match a.ptrExpr s key (a.signedOff s.target) e.loc e.span (index := int) with
             | some q =>
               -- (In a static initialiser, with the conversions it stands
@@ -1811,7 +1820,7 @@ where
           if a.ovf then modify fun (o, f) => (o.push e.loc, f)
           noteStaticFree free
           return mk (.intConst (wrapTo s.target k a.off))
-        | [(key, 1)], some _ =>
+        | [(key, 1, _)], some _ =>
           if (typeLayout s ty.ty).map (·.size) == some s.target.pointer.size then
             if let some q := a.ptrExpr s key (a.signedOff s.target) e.loc e.span then
               if a.ovf then modify fun (o, f) => (o.push e.loc, f)

@@ -2269,13 +2269,13 @@ transparent union (`ConvKind.toTransparentUnion`, GCC's
 `transparent_union`; docs/AST.md, *Transparent unions*), which only a
 fixed argument of a prototyped call is: the parameter's (non-atomic) type
 is a complete transparent union, the node is an rvalue of its unqualified
-type and not a cast, and the operand is an rvalue of the type of one of
-the union's members (`transparentMemberTy`). Any other argument
-satisfies it. -/
+type and not a cast, replacing no source conversions (`ReplacedOK`), and
+the operand is an rvalue of the type of one of the union's members
+(`transparentMemberTy`). Any other argument satisfies it. -/
 def TransparentArgOK (a : Expr) (P : QualType) : Prop :=
   match a.node with
-  | .conv .toTransparentUnion x fc _ _ =>
-    fc = false ∧ Common Γ a.ty a.cat ∧ a.cat = .rvalue ∧ a.ty.quals = {} ∧ x.cat = .rvalue ∧
+  | .conv .toTransparentUnion x fc _ rp =>
+    fc = false ∧ rp = [] ∧ Common Γ a.ty a.cat ∧ a.cat = .rvalue ∧ a.ty.quals = {} ∧ x.cat = .rvalue ∧
     a.ty.ty.erase = P.ty.nonAtomic.erase ∧
     match a.ty.ty with
     | .composite c =>

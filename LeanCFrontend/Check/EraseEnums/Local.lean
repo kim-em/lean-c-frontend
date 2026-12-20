@@ -741,10 +741,10 @@ theorem TransparentArgOK.eraseEnums (H : EnumsErasable Γ.prog) {a : Expr} {P : 
     case toTransparentUnion =>
       unfold TransparentArgOK at h ⊢
       simp only [Expr.eraseEnums_mk, ExprNode.eraseEnums_conv, Expr.mk_node, Expr.mk_ty, Expr.mk_cat] at h ⊢
-      obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
+      obtain ⟨h1, hr, h2, h3, h4, h5, h6, h7⟩ := h
       have h2' := Common.eraseEnums Γ H h2
       ee_simp
-      refine ⟨h1, h2', h3, h4, h5, by rw [h6], ?_⟩
+      refine ⟨h1, hr, h2', h3, h4, h5, by rw [h6], ?_⟩
       generalize T.ty = X at h7 ⊢
       cases X
       case composite ci =>

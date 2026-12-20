@@ -2130,7 +2130,7 @@
               "items": {
                 "$ref": "#/$defs/convKind"
               },
-              "minItems": 2,
+              "minItems": 1,
               "description": "The kinds of the source's conversions that a pointerToPointer conversion of a static initialiser, folded from an address converted to an integer and back, stands for, in source order: pointerToInt, conversions between integers, then intToPointer (docs/AST.md, Conversions); written only when not empty."
             }
           },

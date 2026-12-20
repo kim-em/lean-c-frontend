@@ -100,6 +100,25 @@ for k in range(4):
 open(sys.argv[1], 'w').write('\n'.join(out) + '\n')" "$work/round-trip-conditions.c"
 echo -n "nested round-trip pointer conditions: "
 python3 -I "$ROOT/tests/perf/budget.py" 1 256 "$BIN" "$work/round-trip-conditions.c"
+# A sum of 4096 addresses converted to integers, under 600 conversions
+# between integers, converted back to a pointer once 4095 of the addresses
+# cancel out: the conversions an address passes through are recorded
+# (`AddrSum.replaced`, #451) as chunks its trail shares with the others',
+# not copied into each (copied, the peak was 124 MB against 72 MB, about
+# that of main without the record, on an AMD EPYC 9R14 host; 1.4 s).
+python3 -I -c "
+import sys
+def bal(xs):
+    if len(xs) == 1: return xs[0]
+    m = len(xs) // 2
+    return '(%s + %s)' % (bal(xs[:m]), bal(xs[m:]))
+n = 4096
+out = ['int g%d;' % i for i in range(n)]
+s = '(long)(unsigned long)' * 300 + bal(['(long)&g%d' % i for i in range(n)])
+out.append('int *p = (int *)((%s) - %s);' % (s, bal(['(long)&g%d' % i for i in range(1, n)])))
+open(sys.argv[1], 'w').write('\n'.join(out) + '\n')" "$work/round-trip-trail.c"
+echo -n "a round trip's conversions around a wide sum: "
+python3 -I "$ROOT/tests/perf/budget.py" 4 112 "$BIN" "$work/round-trip-trail.c"
 # 16000 functions, each with a `static` object declared in the operand of
 # `__builtin_constant_p`, which `State.discarding` moves to the source-only
 # storage: it erases the object's entries from the tables by index and the
