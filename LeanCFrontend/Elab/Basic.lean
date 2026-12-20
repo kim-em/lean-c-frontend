@@ -372,14 +372,6 @@ structure State where
   tags : ScopedMap TagBinding := {}
   globals : Array GlobalVar := #[]
   functions : Array TypedSource.FunctionDecl := #[]
-  /-- The qualifiers of the functions declared with a qualified function
-  type (`const FT f;`, with `FT` a typedef of a function type; C17 6.7.3p9
-  leaves it undefined), by the key of their designators (`linkKey`): the
-  union of those of every declaration, as GCC merges them (to GCC, `const`
-  is `__attribute__((const))` and `volatile` `__attribute__((noreturn))`).
-  The designator has the unqualified type; its decay and its address have
-  the qualified one (`fnDesignatorType`, #384). -/
-  fnQuals : Std.HashMap String Quals := {}
   strings : Array StringData := #[]
   /-- The other names of the symbols of `globals` and `functions`
   (`Program.sharedGlobals`, `Program.sharedFunctions`), set by
@@ -442,7 +434,7 @@ structure State where
   fresh : Nat := 0
   /-- How many times an entry of the composite or enum table has been
   replaced (`setComposite`, `setEnum`), or the qualifiers of a function
-  merged (`fnQuals`): a tag defined or completed, or a function
+  merged (`FunctionDecl.typeQuals`): a tag defined or completed, or a function
   redeclared with a qualified function type, for a probe to tell whether
   it declared anything (`compoundAsList?`). -/
   tableEdits : Nat := 0
@@ -765,13 +757,10 @@ def State.withDiagnosticsOf (s0 s1 : State) : State :=
     -- And a function's alignment from an `aligned` attribute there (GCC
     -- applies it too, `.align 32`), with the declarations that give it.
     functions := s0.functions.mapIdx fun i f => match s1.functions[i]? with
-      | some f1 => { f with declLocs := f1.declLocs, align := f1.align }
+      -- And the qualifiers a redeclaration with a qualified function type
+      -- gives it (`FunctionDecl.typeQuals`; GCC applies them too).
+      | some f1 => { f with declLocs := f1.declLocs, align := f1.align, typeQuals := f1.typeQuals }
       | none => f,
-    -- And the qualifiers a redeclaration with a qualified function type
-    -- gives a function (`fnQuals`; GCC applies them too).
-    -- (Those of the functions `s0` has: the key `linkKey true i`.)
-    fnQuals := s1.fnQuals.filter fun k _ =>
-      k.startsWith "\x00f" && ((String.ofList (k.toList.drop 2)).toNat?).any (· < s0.functions.size),
     redeclarations := s1.redeclarations }
 
 /-- The state `s0` with the errors that the later state `s1` added: a

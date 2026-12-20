@@ -6,7 +6,10 @@
    conditional of two of them (the qualifiers both have), comparisons,
    casts, _Generic (the controlling pointer's function qualifiers go), a
    parameter, and a transparent union whose first member's pointee would
-   add `const` to the argument's, so that GCC takes the second, silently. */
+   add `const` to the argument's, so that GCC takes the second, silently;
+   and a function declared with a qualified function type and defined
+   without it (the summary lists the merged qualifiers), whose decay a
+   pointer to the unqualified type takes silently. */
 typedef int FT(int);
 __extension__ typedef const FT CFT;
 __extension__ typedef volatile FT VFT;
@@ -26,3 +29,7 @@ __extension__ int h(int c) {
 __extension__ typedef union { CFT *cp; FT *p; } __attribute__((transparent_union)) U;
 __extension__ void take(U u);
 __extension__ void give(FT *x) { __extension__ take(x); }
+__extension__ extern const FT k;
+int k(int x) { return x; }
+__extension__ volatile FT k;
+int usek(void) { int (*q)(int) = k; return q(0); }

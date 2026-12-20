@@ -1423,12 +1423,13 @@ def FunctionDecl.same (a b : FunctionDecl) : Bool :=
     decide (a.loc = b.loc) &&
     decide (a.outputLoc = b.outputLoc) &&
     decide (a.declLocs = b.declLocs) &&
-    decide (a.ownAttrs = b.ownAttrs)
+    decide (a.ownAttrs = b.ownAttrs) &&
+    decide (a.typeQuals = b.typeQuals)
 
 theorem FunctionDecl.same_sound (a b : FunctionDecl) (h : FunctionDecl.same a b = true) : a = b := by
   cases a; cases b
   simp only [FunctionDecl.same, Bool.and_eq_true] at h
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h0, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, h13⟩, h14⟩, h15⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h0, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, h13⟩, h14⟩, h15⟩, h16⟩ := h
   have e0 := of_decide_eq_true h0
   have e1 := of_decide_eq_true h1
   have e2 := (ftSame_iff _ _).1 h2
@@ -1445,7 +1446,8 @@ theorem FunctionDecl.same_sound (a b : FunctionDecl) (h : FunctionDecl.same a b 
   have e13 := of_decide_eq_true h13
   have e14 := of_decide_eq_true h14
   have e15 := of_decide_eq_true h15
-  subst e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 e12 e13 e14 e15
+  have e16 := of_decide_eq_true h16
+  subst e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 e12 e13 e14 e15 e16
   rfl
 
 /-- Structural equality of `GlobalInit`. -/

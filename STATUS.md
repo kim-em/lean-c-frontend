@@ -864,7 +864,7 @@ requirement `hardwarefloat`).
   whose GNU attributes are now ignored silently, as GCC does), and so are
   the C23 attribute syntax errors GCC reports on any statement
   (`[[gnu::noreturn(1)]] return;`) and invalid `malloc` deallocators.
-- **Qualified function types (#384; the AST is unchanged):** a call
+- **Qualified function types (#384; `FunctionDecl.typeQuals` is new):** a call
   through a pointer to a qualified function type (`typedef int FT(int);
   const FT *p; p(1)`, which C17 6.7.3p9 leaves undefined and GCC reads as
   `__attribute__((const))`, `volatile` as `noreturn`) used to fail the
@@ -879,7 +879,13 @@ requirement `hardwarefloat`).
   silent, adding them warns (`conv.qualified-function-pointer`), `?:`
   keeps the qualifiers both operands have, and `_Generic` and C23
   `typeof` drop them; `--emit=c` prints such a type as
-  `const __typeof__(int (int))`.
+  `const __typeof__(int (int))`. A function declared with a qualified
+  function type (`extern const FT f; int f(int x) { ... }`), whose
+  qualifiers the elaborator used to drop, records them, merged over its
+  declarations, in the new field `FunctionDecl.typeQuals` (JSON
+  `"typeQuals"`, optional, absent when none; `type` stays the unqualified
+  function type), so that a consumer can refuse such a function. A
+  consumer that ignores the field reads such a program as before.
 - **Breaking rename (#212):** the Lake package, the library, the module
   root and the namespace are now `LeanCFrontend`, and the test library is
   `LeanCFrontendTests`. Write `import LeanCFrontend`,

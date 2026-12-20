@@ -1850,15 +1850,25 @@ partial def peNode (e : Expr) : M (String × Bool) := do
     return (s!"__builtin_complex({(floatStr re).1}, {(floatStr im).1})", false)
   | .complexPart im x => wrap ((if im then "__imag__ " else "__real__ ") ++ (← pe x).1)
   | .conv k x fromCast _ =>
-    -- The decay of a designator of a qualified function type (`*p`, with
-    -- `p` a `const FT *`) to the pointer to that type (`Elab.qualFnDecay`):
-    -- what the decay of the designator printed gives, so printed as it, not
-    -- as a cast, which elaborating the output would keep and print again
-    -- with the decay's own conversion (#384).
-    if let (.pointerToPointer, .conv .functionDecay d _ _, .pointer pt) := (k, x.node, e.ty.ty) then
-      if !fromCast && (retypedFn c x).isNone && pt.ty.same d.ty.ty &&
-          pt.quals.const == d.ty.quals.const && pt.quals.volatile == d.ty.quals.volatile then
-        return ← pe x
+    -- The decay or the address of a designator of a qualified function
+    -- type (`*p`, with `p` a `const FT *`, or a function declared `const
+    -- FT f;`, `FunctionDecl.typeQuals`) converted to the pointer to that
+    -- type (`Elab.qualFnDecay`): what the decay or address of the
+    -- designator printed gives, so printed as it, not as a cast, which
+    -- elaborating the output would keep and print again with the
+    -- conversion of its own (#384).
+    if let (.pointerToPointer, .pointer pt) := (k, e.ty.ty) then
+      let d? := match x.node with
+        | .conv .functionDecay d _ _ | .addrOf d => some d
+        | _ => none
+      if let some d := d? then
+        let dq := match d.node with
+          | .var (.global sym n) => ((refFunction c sym n).map (fun (fd : FunctionDecl) => fd.typeQuals)).getD d.ty.quals
+          | _ => d.ty.quals
+        if !fromCast && (retypedFn c d).isNone && pt.ty.same d.ty.ty &&
+            pt.quals.const == (d.ty.quals.const || dq.const) &&
+            pt.quals.volatile == (d.ty.quals.volatile || dq.volatile) then
+          return ← pe x
     match k with
     | .arrayDecay =>
       -- A `const` string (`__func__`) printed as a literal in an inline
@@ -3136,7 +3146,10 @@ def functionDeclLine (f : FunctionDecl) (unproto : Bool := false) : M String := 
      | none => []) ++ symAttrs f.attrs ++ aliasAttr f.attrs
   let ext := if needsC11Extension c (.function (printedFunType f)) then "__extension__ " else ""
   let ft := if unproto then .mk f.type.ret [] false false else printedFunType f
-  return ext ++ storage ++ inl ++ (← tyDeclM (.ofType (.function ft)) cname) ++
+  -- A function declared with a qualified function type (`const FT f;`) is
+  -- declared with it, `const __typeof__(int (int)) f;` (#384).
+  let fq : Quals := { const := f.typeQuals.const, volatile := f.typeQuals.volatile }
+  return ext ++ storage ++ inl ++ (← tyDeclM (.mk (.function ft) fq none) cname) ++
     asmLabel f.name f.symbol ++ attrList attrs ++ ";"
 
 /-- The value of bound `b` of the type `t` of object `x`, as C computes

@@ -1606,6 +1606,7 @@ def wFunction (f : FunctionDecl) : EncM Unit := do
   if let some l := f.outputLoc then key "outputLoc"; wPos l
   if !f.declLocs.isEmpty then key "declLocs"; wArr f.declLocs wDeclLoc
   if let some a := f.ownAttrs then key "ownAttrs"; wAttrs a
+  if !f.typeQuals.isNone then key "typeQuals"; wQuals f.typeQuals
   close
 
 def wStringData (s : StringData) : EncM Unit := do
@@ -2707,7 +2708,7 @@ def decBody (j : Json) : DecM FunctionBody := do
 def decFunction (j : Json) : DecM FunctionDecl := do
   let fs ← fieldsOpt j "a function" #["name", "symbol", "type", "linkage", "definition", "isInline",
     "noreturn", "alwaysInline", "noinline", "attrs", "align", "body", "loc"] #["outputLoc", "declLocs",
-    "ownAttrs"]
+    "ownAttrs", "typeQuals"]
   let f : FunctionDecl :=
     { name := ← fld fs "name" decStr, symbol := ← fld fs "symbol" decStr,
       type := ← fld fs "type" decFunType, linkage := ← fld fs "linkage" (decEnum "linkage"),
@@ -2719,7 +2720,8 @@ def decFunction (j : Json) : DecM FunctionDecl := do
       body := ← fld fs "body" (decOpt decBody), loc := ← fld fs "loc" decPos,
       outputLoc := ← fldD fs "outputLoc" none (some <$> decPos ·),
       declLocs := ← fldD fs "declLocs" #[] (decArrayOf decDeclLoc),
-      ownAttrs := ← fldD fs "ownAttrs" none (some <$> decAttrs ·) }
+      ownAttrs := ← fldD fs "ownAttrs" none (some <$> decAttrs ·),
+      typeQuals := ← fldD fs "typeQuals" {} decQuals }
   within ".declLocs" (checkFunctionDecls f.declLocs)
   return f
 

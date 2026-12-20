@@ -10,3 +10,5 @@ function g: int (const CFT *, int), external linkage, external definition
 function h: int (int), external linkage, external definition
 function take: void (U), external linkage, no definition
 function give: void (FT *), external linkage, external definition
+function k: const volatile __typeof__(int (int)), external linkage, external definition
+function usek: int (void), external linkage, external definition

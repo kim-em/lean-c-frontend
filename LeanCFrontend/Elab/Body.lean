@@ -3934,17 +3934,17 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     let idx ← declareFunction name pos (declTokens decl) ft s a (asmName asmLabel) false d.type.written
     -- Declared with a qualified function type (`const FT f;`): the
     -- qualifiers, merged with those of its other declarations
-    -- (`State.fnQuals`, #384).
-    let q := d.type.quals.cvr
+    -- (`FunctionDecl.typeQuals`, #384).
+    let q : Quals := { const := d.type.quals.const, volatile := d.type.quals.volatile }
     if !q.isNone then
       let st0 ← get
-      let k := linkKey true idx
-      let old := st0.fnQuals[k]?.getD {}
-      let new := old.union q
-      -- (A change counts as a table edit, for a probe to tell that it
-      -- declared something, `compoundAsList?`.)
-      if new != old then
-        modify fun st => { st with fnQuals := st.fnQuals.insert k new, tableEdits := st.tableEdits + 1 }
+      if let some f := st0.functions[idx]? then
+        let new := f.typeQuals.union q
+        -- (A change counts as a table edit, for a probe to tell that it
+        -- declared something, `compoundAsList?`.)
+        if new != f.typeQuals then
+          modify fun st => { st with functions := st.functions.set! idx { f with typeQuals := new },
+                                     tableEdits := st.tableEdits + 1 }
     return #[]
   | _ =>
   if s.isInline || s.noreturn then

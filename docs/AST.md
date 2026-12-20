@@ -319,13 +319,19 @@ and -O2, on x86-64 and on AArch64, in every dialect; #384):
 - A designator of a qualified function type (`*p`) has it, and decays to
   the pointer to it: the decay (`functionDecay`, to the pointer to the
   unqualified type, which `ConvOK` requires) is converted
-  (`pointerToPointer`) to the pointer to the qualified type. A function
-  declared with a qualified function type (`const FT f;`) keeps the
-  unqualified type, in its declaration (`FunctionDecl.type` has no
-  qualifiers) and in its designator (`varFunction` requires none), but,
-  as in GCC, its decay and its address (`&f`) point to the qualified
-  type, with the qualifiers of all its declarations, and `__typeof__(f)`
-  is the qualified type.
+  (`pointerToPointer`) to the pointer to the qualified type.
+- A function declared with a qualified function type (`const FT f;`,
+  `extern const FT f; int f(int x) { ... }`) records the qualifiers, those
+  of all its declarations merged, as GCC merges them (one declaration
+  `const`, another unqualified or `volatile`: both, in either order,
+  before or after the definition, also those of a declaration in a block
+  or in an operand not evaluated), in `FunctionDecl.typeQuals`, so that a
+  consumer sees them and can refuse them: `FunctionDecl.type` is the
+  unqualified type, and so is the type of its designator (`varFunction`
+  requires none); as in GCC, its decay and its address (`&f`) point to the
+  qualified type (converted, `pointerToPointer`, as above), and
+  `__typeof__(f)` is the qualified type. Its decay converts silently to a
+  pointer to the unqualified type (`int (*p)(int) = f;`).
 - A call through a pointer to a qualified function type is a call through
   the pointer to the unqualified one: the callee is converted
   (`pointerToPointer`) to it, or, for a designator's decay, is the decay
@@ -365,10 +371,20 @@ and -O2, on x86-64 and on AArch64, in every dialect; #384):
   `__typeof__` of the unqualified type (`const __typeof__(int (int)) *p`),
   in every dialect, so that the output has the original's types and GCC
   reads the same attributes; `--emit=decls` prints the qualifiers on the
-  function type (`*const fn(int) -> int`). A function's own qualifiers,
-  which the program does not record, are not printed: its declaration in
-  the output is that of the unqualified type, and the conversions of its
-  decay and address are printed as casts.
+  function type (`*const fn(int) -> int`). A function with `typeQuals`
+  is declared with them, `const __typeof__(int (int)) f;` (its definition
+  is printed as written, unqualified: GCC merges the two), and the
+  conversion of its decay or address to the pointer to the qualified type
+  is printed as the decay or address (as is that of a qualified
+  designator `*p`), so that the output is a fixed point; `--emit=decls`
+  and `--emit=summary` list them (`type-const`, `const
+  __typeof__(int (int))`).
+- GCC with `-pedantic` (an error with `-pedantic-errors`) reports "ISO C
+  forbids qualified function types" at each declaration or use of such a
+  type (in every dialect), and `-pedantic-errors` makes the
+  -Wdiscarded-qualifiers warning above an error too. The frontend has no
+  pedantic mode and gives no such diagnostic; its warning is GCC's
+  default one.
 - `restrict` (`decl.restrict`) and `_Atomic` (`decl.atomic-function`) on
   a function type are errors, also through `__typeof__`, as in GCC.
 
@@ -1151,7 +1167,9 @@ Each `FunctionDecl` records the name, the symbol, the composite type, the
 linkage, `inline`, `_Noreturn`, `always_inline` and `noinline` (passed on as
 hints), the symbol attributes, and the alignment from an `aligned`
 attribute (`align`, none without one; `_Alignas` cannot apply to a
-function). As for objects, each C identifier is one entity: `functions`
+function), and the qualifiers of a qualified function type it is
+declared with (`typeQuals`, `const FT f;`, merged over its declarations;
+*Qualified function types*). As for objects, each C identifier is one entity: `functions`
 has one entry per symbol, the entity that defines it (an external or
 internal definition, or else an inline definition), or else the first
 declared, with the symbol's attributes (`attrs`, and its own as
@@ -5140,8 +5158,9 @@ in Lean, in order, ending with `loc`, and then the optional members
 `"outputLoc":P` and `"declLocs":[D...]` (*Objects*, *Functions*), and for
 a `GlobalVar` `"explicitAlign":N` (a power of 2, at most `align`) and
 `"common":true`, and for both `"ownAttrs":A` (the symbol attributes, as
-`attrs`; *Objects*): absent means none (or false), and the encoder omits
-them then. The decoder rejects `"common":false`, and `common` on an object that
+`attrs`; *Objects*), and for a `FunctionDecl` `"typeQuals":Q` (its
+qualifiers, as a type's `quals`; *Qualified function types*): absent means
+none (or false), and the encoder omits them then. The decoder rejects `"common":false`, and `common` on an object that
 is not an external tentative definition or is thread-local. A `DeclLoc` D is
 `{"loc":P,"scope":"file"|"block","status":"definition"|"tentative"|"declaration","storage":"extern"|"static"|"none"}`,
 with `"implicit":true` after them for an implicit declaration (absent

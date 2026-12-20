@@ -87,14 +87,21 @@ def bitFieldOwnType (s : State) (m : Member) : Option CType := do
   | some k => return .int k
   | none => return .int (.bits bf.signed bf.width)
 
+/-- The index of the function whose designators name the key `k`
+(`linkKey true i`, `\x00f` and the index). -/
+def fnKeyIdx? (k : String) : Option Nat :=
+  if k.startsWith "\x00f" then (String.ofList (k.toList.drop 2)).toNat? else none
+
 /-- The type of an expression `e`, with the qualifiers of a function
 declared with a qualified function type when `e` designates it
-(`State.fnQuals`): the type GCC gives the designator, whose decay and
-address point to it (#384). -/
+(`FunctionDecl.typeQuals`): the type GCC gives the designator, whose
+decay and address point to it (#384). The designator itself has the
+unqualified type (`varFunction`). -/
 def fnDesignatorType (s : State) (e : AExpr) : QualType :=
   match e.node, e.ty.ty with
-  | .var (.global k), .function _ => match s.fnQuals[k]? with
-    | some q => e.ty.addQuals q
+  | .var (.global k), .function _ =>
+    match (fnKeyIdx? k).bind (s.functions[·]?) with
+    | some f => if f.typeQuals.isNone then e.ty else e.ty.addQuals f.typeQuals
     | none => e.ty
   | _, _ => e.ty
 
