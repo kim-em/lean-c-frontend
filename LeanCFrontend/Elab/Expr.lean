@@ -592,6 +592,17 @@ def isNullPointerConstant (e : AExpr) : ElabM Bool := do
   | .conv .nullToPointer x _ _, .pointer p => return p.ty.isVoid && p.quals.isNone && isZero x
   | _, _ => return false
 
+/-- Whether `e` is a null pointer constant, or one converted (explicitly
+or not) to pointer and integer types: what GCC 14 accepts silently as
+`va_start`'s second argument before C23 (`0`, `(int *)0`, `(long)(int
+*)0`; #389). -/
+partial def isZeroScalarConstant (e : AExpr) : ElabM Bool := do
+  if ← isNullPointerConstant e then return true
+  let scalar (t : CType) : Bool := t.isInteger || t matches .pointer _
+  match e.node with
+  | .conv _ x _ _ => if scalar e.ty.ty && scalar x.ty.ty then isZeroScalarConstant x else return false
+  | _ => return false
+
 /-- The conversion of a null pointer constant `e` to the pointer type `t`
 (6.3.2.3p3): none when it has that type already. -/
 def nullTo (e : AExpr) (t : QualType) : AExpr :=

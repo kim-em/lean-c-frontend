@@ -1886,12 +1886,22 @@ partial def blockItem : P BlockItem := do
     -- They are read once and handed to the declaration: re-reading them
     -- could see bindings that their own arguments introduced.
     let start ← loc
-    let as ← attributes
-    -- A GNU attribute makes the block item a declaration, as in GCC 14,
-    -- whatever follows but a `;` (an attribute statement): its attributes
-    -- are declaration specifiers, and without a type specifier the
-    -- declaration has implicit `int` (`__attribute__((unused)) f();`, #389).
-    if (t == .kw .attribute || as.any (fun | .mk _ _ _ _ std => !std)) && !(← isPunct .semi) then
+    -- (As `attributes`, noting whether there is a GNU specifier, even an
+    -- empty one, `__attribute__(())`.)
+    let mut as := #[]
+    let mut gnu := false
+    repeat
+      if (← isKw .attribute) then
+        gnu := true
+        as := as ++ (← attributes (gnuOnly := true))
+      else if (← atStdAttr) then as := as ++ (← stdAttrSpec)
+      else break
+    -- A GNU attribute specifier makes the block item a declaration, as in
+    -- GCC 14, whatever follows but a `;` (an attribute statement): its
+    -- attributes are declaration specifiers, and without a type specifier
+    -- the declaration has implicit `int` (`__attribute__((unused)) f();`,
+    -- #389).
+    if gnu && !(← isPunct .semi) then
       return .decl (← declaration as start)
     let isLabel ← do
       if let .ident _ := ← peek then pure ((← peekAt 1) == .punct .colon) else pure false

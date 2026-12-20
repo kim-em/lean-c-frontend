@@ -1,3 +1,4 @@
+/* needs-gcc: 14 emitc-needs-gcc: 14 */
 /* A variadic function without a named parameter, a GNU extension before
    C23 (#389): its arguments are read with va_arg, after
    __builtin_va_start(ap, 0), which GCC 14 accepts silently. */

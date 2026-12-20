@@ -579,17 +579,32 @@ def oldStyleBuiltin (idx : Nat) (name : String) (promoted : Array QualType)
   let some (ty, keeps) := builtinType? (← dialect) name | return .kept
   if fd.linkage != .external then return .kept
   let some (bret, bt) := splitBuiltinType ty | return .kept
-  if gccParamSpelling 8 (.mk fd.type.ret.ty {} none) != some bret then return .kept
+  -- (A complete enumerated type is its compatible integer type here, as
+  -- for GCC, which compares the types.)
+  let st ← get
+  let unEnum : CType → CType := fun
+    | .enum x => match st.enums[x]? with
+      | some e => if e.complete then .int e.compatible else .enum x
+      | none => .enum x
+    | t => t
+  if gccParamSpelling 8 (.mk (unEnum fd.type.ret.ty) {} none) != some bret then return .kept
   if !fd.type.prototyped then
     if let some (bps, _) := bt then
       for ((p, (n, pos)), b) in (promoted.toList.zip params.toList).zip bps do
-        let differs := match gccParamSpelling 8 (.mk p.ty {} none) with
+        let differs := match gccParamSpelling 8 (.mk (unEnum p.ty) {} none) with
           | some sp => sp != b
           -- A type the frontend does not spell differs from one it spells,
-          -- but `void *` also stands for GCC's `FILE *` (which `struct
-          -- _IO_FILE *` matches), and the frontend spells no `_FloatN`,
-          -- decimal or `va_list` type.
-          | none => b != "void *" && !(["_Float", "_Decimal", "__"].any fun w => (b.splitOn w).length > 1)
+          -- but `void *` also stands for GCC's `FILE *`, which a pointer to
+          -- glibc's `struct _IO_FILE` matches (by its `<stdio.h>`), and the
+          -- frontend spells no `_FloatN`, decimal or `va_list` type.
+          | none =>
+            let file := match p.ty with
+              | .pointer q => match q.ty with
+                | .composite c => (st.composites[c]?.bind (·.tag)) == some "_IO_FILE"
+                | _ => false
+              | _ => false
+            if b == "void *" then !file
+            else !(["_Float", "_Decimal", "__"].any fun w => (b.splitOn w).length > 1)
         if differs then
           warn pos "decl.builtin-mismatch" s!"argument '{n}' doesn't match built-in prototype"
       if bps.length != promoted.size then
@@ -770,8 +785,10 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
       -- The typedef names are the definition's, else the first
       -- declaration's (the first prototype's, for the parameters). (The
       -- definition's type, after one whose parameters GCC forgets.)
-      type := if forgotten.isSome then f.type
-        else respellFun (compositeFun st f.type ft) (if isDefinition then ft else f.type),
+      type := match forgotten with
+        -- A definition that replaces a `gnu_inline` one has its own type.
+        | some c => if replacesInlineOnly then respellFun (compositeFun st c ft) ft else f.type
+        | none => respellFun (compositeFun st f.type ft) (if isDefinition then ft else f.type),
       isInline := f.isInline || s.isInline,
       noreturn := f.noreturn || noreturn,
       alwaysInline := f.alwaysInline || a.alwaysInline,
@@ -797,7 +814,9 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
       { st with functions := st.functions.set! idx f', funAux := st.funAux.insert idx aux',
                 redeclarations := st.redeclarations + 1,
                 krForgotten := match forgotten with
-                  | some c => st.krForgotten.insert idx (compositeFun st c ft)
+                  | some c =>
+                    if replacesInlineOnly then st.krForgotten.erase idx
+                    else st.krForgotten.insert idx (compositeFun st c ft)
                   | none => st.krForgotten }
     -- Its type here: the composite with the visible declaration's, if it
     -- has linkage, and else its own (C11 6.2.7p4).
@@ -828,6 +847,11 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
       if let some mf := st.functions[mi]? then
         if !compatibleFun st mf.type ft then
           fail pos "decl.conflicting-types" s!"'{name}' is declared with a type other than {what}'s"
+      -- GCC 14 accepts an old-style definition there, whatever its
+      -- parameters (with the warnings of `oldStyleBuiltin`).
+      if isDefinition && !ft.prototyped then
+        fail pos inUseId
+          s!"an old-style definition of '{name}' after a call of the {what} function '{name}' is not supported"
     -- GCC's built-in function of the name, if it has an attribute that
     -- conflicts with GNU `noreturn`, applies it before this declaration's
     -- own; after it, the attribute stays (`kept`) or not (`builtinFirst`).

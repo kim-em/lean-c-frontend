@@ -597,7 +597,8 @@ for f in "$ROOT"/tests/elab/fail/*.c; do
   first=$(head -1 "$f")
   id=$(echo "$first" | sed -n 's|.*expect: \([a-z0-9.-]*\).*|\1|p')
   std=$(echo "$first" | sed -n 's|.*-std=\([a-z0-9]*\).*|\1|p'); std=${std:-gnu17}
-  "$BIN" -std="$std" --diagnostics=json "$f" > /dev/null 2> "$WORK/diag-$nd.jsonl"; code=$?
+  perm=(); case $first in *" -fpermissive"*) perm=(-fpermissive) ;; esac
+  "$BIN" -std="$std" "${perm[@]}" --diagnostics=json "$f" > /dev/null 2> "$WORK/diag-$nd.jsonl"; code=$?
   if [ $code != 1 ]; then
     bad "$(basename "$f"): exit $code with --diagnostics=json, expected 1"
   elif ! python3 -I -c "import json,sys; sys.exit(0 if any(json.loads(l)['id'] == sys.argv[2] for l in open(sys.argv[1])) else 1)" \

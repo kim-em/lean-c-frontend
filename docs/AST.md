@@ -1214,7 +1214,11 @@ then those `F`'s type was written with), and `provenance`, as for objects
 definition's names, or else the first declaration's (*Types*); an implicit declaration, which
 writes none, is a `declaration` with no storage-class specifier and
 `implicit` true, at block scope, or at file scope for a call in a type at
-file scope (`__typeof__(f()) x;`, with `-fpermissive`). After linking, an
+file scope (`__typeof__(f()) x;`, with `-fpermissive`). An implicit
+declaration of a function whose earlier declaration with linkage is no
+longer in scope (`extern int h(int);` in another block) is not supported
+(`unsupported.implicit-redeclaration`: GCC calls that function with the
+implicit declaration's type). After linking, an
 entity's positions are those of the unit whose entry was kept. It also records what this translation
 unit provides (C11 6.7.4p7):
 
@@ -1273,13 +1277,15 @@ For 24 of them (the `__*_chk` functions, `__clear_cache`, the
 more: the table's last field) GCC does not forget the parameters. Those
 whose built-in has no prototype (`isinf`) get the usual check of a later
 prototype (6.7.6.3p15); for the others GCC checks a later prototype
-against the built-in's prototype instead, which is not modelled: a
-prototype after such a definition is not supported (`unsupported.builtin`).
+against the built-in's prototype instead, and types a use of the function
+with it, which is not modelled: a prototype after such a definition, and a
+use of the function, are not supported (`unsupported.builtin`).
 GCC also checks a later prototype against the built-in's when the
 old-style definition follows earlier declarations of the function, all
 without a prototype (after the same warnings; `int abs(); int abs() {
 ... } int abs(int);` is accepted, and rejected with `int abs(void);`), so
-a prototype after such a definition is not supported either. A
+a prototype after such a definition, or a use of the function, is not
+supported either. A
 `static` definition, one with another result type, or one after an
 earlier declaration with a prototype keeps its parameters as for any
 function.
@@ -3204,7 +3210,8 @@ __builtin_strlen(p); } size_t strlen(const char *);` has one function
 `strlen`, and a later `__asm__` label renames its symbol, which the call
 then calls (as GCC does, at `-O0` and `-O2`). A later `static` declaration
 of `F` is not supported (`unsupported.builtin`: GCC calls the `static`
-function at `-O0` and the external one at `-O2`). Every declaration of `F`, before the call or after it, must give
+function at `-O0` and the external one at `-O2`), nor is a later
+old-style definition (which GCC accepts whatever its parameters). Every declaration of `F`, before the call or after it, must give
 it a type compatible with the prototype (`decl.conflicting-types`; GCC
 only warns), and an object named `F` with linkage, before or after, is an
 error (`unsupported.builtin` before it, `decl.conflicting-types` after);
@@ -4135,9 +4142,10 @@ attribute statement, and after a label's `:` they are the label's. C23
 attributes alone begin a statement or a declaration as the tokens after
 them do.
 
-A C23 attribute in a declarator appertains to the identifier before it or
-to the array or function suffix before it; GCC 14 rejects one anywhere
-else in a declarator, and so does the frontend (`parse.expected`, #389):
+A C23 attribute in a declarator appertains to the identifier before it,
+to the array or function suffix before it, or to the pointer of the `*`
+before it (`int *[[gnu::unused]] p;`); GCC 14 rejects one anywhere else
+in a declarator, and so does the frontend (`parse.expected`, #389):
 after a parenthesised declarator (`int (g) [[gnu::unused]];`, also for a
 member or a local), right after the `(` of one (`int ([[gnu::unused]]
 g);`), after the GNU attributes or `asm` label of an init-declarator, and

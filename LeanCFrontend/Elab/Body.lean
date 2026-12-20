@@ -816,6 +816,10 @@ partial def identifier (pos : SrcPos) (n : String) : ElabM AExpr := do
       return mkE (.deref (conv .pointerToPointer a (.ofType (.pointer vt))) false) vt .lvalue pos
     return g
   | some (.function idx) =>
+    -- GCC 14 gives a use the built-in's prototype (`oldStyleBuiltin`).
+    if (← get).krBuiltinProto.contains idx then
+      fail pos "unsupported.builtin"
+        s!"a use of '{n}' after its old-style definition, which GCC 14 types with its built-in function's prototype, is not supported"
     if n == "alloca" then
       if (← allocaFunction? idx).isSome then
         fail pos "unsupported.builtin"
@@ -1115,6 +1119,13 @@ partial def implicitDeclaration (pos : SrcPos) (tok : Nat) (n : String)
       linked := s.linked.insert n (.function mi) }
     bindOrdinaryAtFile n (.function mi)
     return ← lvalueConv (← functionDesignator mi pos)
+  -- After a declaration of `n` with linkage that is no longer in scope
+  -- (`extern int h(int);` in another block), GCC 14 declares that same
+  -- function, but calls it with the implicit declaration's type: not
+  -- supported.
+  if (← get).linked.contains n then
+    fail pos "unsupported.implicit-redeclaration"
+      s!"implicit declaration of '{n}' after a declaration of it that is not in scope; not supported"
   let fd : TypedSource.FunctionDecl :=
     { name := n, symbol := n, type := ft, linkage := .external, definition := .none,
       isInline := false, noreturn := false, loc := pos, declLocs := #[dl] }
@@ -1950,12 +1961,12 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     let ap ← vaListPtr args[0]! true
     -- C23's `va_start` ignores any argument after the first (glibc passes
     -- 0); before C23 it names the last parameter. GCC 14 accepts a null
-    -- pointer constant there silently in every dialect (`0`, which a
-    -- function without named parameters, a GNU extension before C23,
-    -- can only pass: `int f(...)`, #389).
+    -- pointer constant there silently in every dialect, also converted
+    -- (`0`, which a function without named parameters, a GNU extension
+    -- before C23, can only pass: `int f(...)`, #389).
     if !(← isC23) then
       let last ← elabRaw args[1]!
-      if ← isNullPointerConstant last then return some (mk .vaStart #[ap] voidT)
+      if ← isZeroScalarConstant last then return some (mk .vaStart #[ap] voidT)
       match last.node, c.lastParam with
       | .var (.local x), some p => if x != p then warn last.loc "expr.va-start-last" "second argument to va_start is not the last named parameter"
       | _, _ => warn last.loc "expr.va-start-last" "second argument to va_start is not the last named parameter"
