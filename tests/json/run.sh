@@ -156,7 +156,8 @@ else bad "tests/json/init_order.c: the steps are not in initialiser-list order";
 # cast gives: in the AST and the typed source tree, each function NAME_i
 # is NAME_c (the same conversions written as casts) but for positions,
 # initialiser keys and the names of generated symbols, and has such a
-# `pointerToPointer` with `fromCast`; so are the block-scope statics `t`
+# `pointerToPointer` with `fromCast` (typedef_i: with the typedef names a
+# cast would have); so are the block-scope statics `t`
 # and `w` of init_i and init_c, whose initialisers are address constants.
 if python3 -I -c '
 import json, sys
@@ -199,7 +200,7 @@ for path in sys.argv[1:]:
         seen += 1
         if len(gs) != 2 or norm(d)(gs[0]) != norm(d)(gs[1]) or casts(gs[0]) == 0:
             bad.append((path, name))
-if bad or seen != 12: print(seen, bad); sys.exit(1)
+if bad or seen != 14: print(seen, bad); sys.exit(1)
 ' "$WORK/json-char_pointer_sign-gnu17.json" "$WORK/json-char_pointer_sign-gnu17.typed.json"; then ok
 else bad "tests/json/char_pointer_sign.c: an implicit conversion differs from the cast"; fi
 

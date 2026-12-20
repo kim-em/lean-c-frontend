@@ -958,9 +958,11 @@ requirement `hardwarefloat`).
   static initialisers are still checked as constant expressions). The
   conversion is the node the cast to the target type gives, `conv
   pointerToPointer e` with `fromCast`, so the program is the one with the
-  cast written, and `--emit=c` prints the cast; it is the one conversion
-  with `fromCast` that the source does not write. `WellTyped` and the
-  proofs are unchanged. GCC 14 also warns, where the frontend still
+  cast written (typedef names included: `BP x = c;` for a pointer typedef
+  `BP` is `BP x = (BP)c;`), and `--emit=c` prints the cast; so `fromCast`
+  marks the conversion as a cast's, not as written in the source.
+  `-fpermissive` is unchanged for the conversions that stay errors.
+  `WellTyped` and the proofs are unchanged. GCC 14 also warns, where the frontend still
   refuses, about a change of qualifiers (`char *` to `const unsigned char
   *`, so `strlen(ubuf)`), other integer pointees (`int *` and `unsigned
   *`) and comparisons of such pointers; `?:` of them, pointers to

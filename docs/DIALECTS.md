@@ -40,7 +40,9 @@ subobject, and with static storage, where the initialiser must still be
 a constant expression), and converts as the cast to the target type does
 (`docs/AST.md`, *Conversions*). GCC 14, black-box, with `-std=gnu17
 -Wall -Wextra -pedantic`, accepts more, and these stay errors here (GCC's
-`-pedantic-errors` rejects them all):
+`-pedantic-errors` rejects them all; `-fpermissive` makes the first three,
+conversions as if by assignment, warnings, as it did before, but not the
+comparisons):
 
 | Program | GCC 14 | The frontend |
 |---|---|---|

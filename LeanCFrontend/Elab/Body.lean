@@ -3268,7 +3268,7 @@ partial def elabInitializer (t : QualType) (init : Initializer) (pre : Option AE
     | none =>
       if !(← isComplete t.ty) then fail (exprPos e) "init.incomplete" "variable has an incomplete type"
       let v ← withoutInitFlex (elabRValue e)
-      let c ← convertAssign v t.unqual "initialization" (charSign := true)
+      let c ← convertAssign v t.unqual "initialization" (charSign := true) (castWritten := t.written)
       let k ← exprInitKey c
       return (.expr c v k, .expr c k)
   | .list l items =>
@@ -3707,7 +3707,7 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
         let v ← match cached with
           | some v => pure v
           | none => withoutInitFlex (elabRValue e)
-        let c ← convertAssign v st.unqual "initialization" (charSign := true)
+        let c ← convertAssign v st.unqual "initialization" (charSign := true) (castWritten := st.written)
         let k ← exprInitKey c
         return ← set tree path.toList (.expr c v k, .expr c k)
       | some (.array ..) =>
@@ -4631,7 +4631,7 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
           fail l.pos "stmt.return-value"
             "ISO C forbids 'return' with an expression, in a function returning void (a void expression requires a gnu* dialect)"
         return .seq #[.expr v, .ret none]
-      return .ret (some (← convertAssign v c.ret.unqual "return" (charSign := true)))
+      return .ret (some (← convertAssign v c.ret.unqual "return" (charSign := true) (castWritten := c.ret.written)))
   | .asm a => asmStatement a
   | .pragma l text =>
     pragma l text

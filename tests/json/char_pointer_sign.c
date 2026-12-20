@@ -20,6 +20,28 @@ void sprintf_c(int n) { unsigned char cmd[64]; sprintf((char *)cmd, "%d", n); }
 byte *return_i(char *c) { return c; }
 byte *return_c(char *c) { return (byte *)c; }
 
+/* Typedef names: the cast to a pointer typedef keeps its name (`(BP)c`),
+   in an initialiser (also of a member), a return and an argument; a
+   parameter declared with an array typedef, adjusted to a pointer, takes
+   the cast to the pointer type (`(A)c` is no cast). */
+typedef unsigned char *BP;
+typedef unsigned char A[4];
+struct T { BP p; };
+void take_bp(BP);
+void take_a(A);
+BP typedef_i(char *c) {
+  BP x = c; const BP y = c; struct T t = { c }; BP z; z = c;
+  take_bp(c); take_a(c);
+  (void)x; (void)y; (void)t; (void)z;
+  return c;
+}
+BP typedef_c(char *c) {
+  BP x = (BP)c; const BP y = (BP)c; struct T t = { (BP)c }; BP z; z = (BP)c;
+  take_bp((BP)c); take_a((unsigned char *)c);
+  (void)x; (void)y; (void)t; (void)z;
+  return (BP)c;
+}
+
 void init_i(char *c) {
   unsigned char *u = c;
   struct S s = { 2, c, { c, buf } };

@@ -638,9 +638,14 @@ reporting constraint violations. `what` names the context. With
 types that 6.5.16.1p1 refuses (`char *` to `unsigned char *`, with the same
 qualifiers) are accepted with the warning `conv.char-pointer-sign`, as
 GCC's -Wpointer-sign, and converted as by a cast: the node is the
-`pointerToPointer` conversion with `fromCast` that `(T *)e` gives (#418). -/
-def convertAssign (e : AExpr) (target : QualType) (what : String) (charSign : Bool := false) :
-    ElabM AExpr := do
+`pointerToPointer` conversion with `fromCast` that `(T *)e` gives (#418),
+to the target type with the typedef name `castWritten` (the target's as
+written, which callers that pass the unqualified target give apart) when
+it names a typedef of the target's pointer type, as a cast to that name
+gives, and otherwise none (a parameter declared with an array or function
+typedef, adjusted to a pointer, has no such cast). -/
+def convertAssign (e : AExpr) (target : QualType) (what : String) (charSign : Bool := false)
+    (castWritten : Option String := target.written) : ElabM AExpr := do
   let s ← get
   -- The value stored in an atomic object has its non-atomic type.
   let target := if target.ty.isAtomic then target.valueType else target
@@ -683,7 +688,13 @@ def convertAssign (e : AExpr) (target : QualType) (what : String) (charSign : Bo
       if charSign && charPointeeSignMismatch p q then
         warn pos "conv.char-pointer-sign"
           s!"pointer targets in {what} from '{← showType e.ty}' to '{← showType target}' differ in signedness"
-        return conv .pointerToPointer e t (fromCast := true)
+        let written ← match castWritten with
+          | some n => do
+            match ← lookupOrdinary n with
+            | some (.typedef w) => pure (if w.ty.same tt then some n else none)
+            | _ => pure none
+          | none => pure none
+        return conv .pointerToPointer e (t.withWritten written) (fromCast := true)
       if transparentParamsDiffer s p.ty q.ty then
         fail pos "unsupported.transparent-union"
           s!"{what} converts between function types that differ in a parameter of a transparent union type and one of a member's type (GCC treats them as compatible; not supported)"

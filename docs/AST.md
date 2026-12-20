@@ -2358,9 +2358,11 @@ the same type (typedef names aside, so `(T)p` for `typedef int *T` and
 `int *p`), is an identity `conv cast` with `fromCast`, whose type is the
 cast's (with the typedef name it was written with, `QualType.written`);
 an arithmetic cast to the operand's own type is a `conv cast` too. So the
-flag, not the kind, says whether a conversion was written (with the one
-exception below, a conversion between pointers to character types that
-the frontend writes as the cast it stands for): a `cast` node
+flag, not the kind, says whether a conversion has a cast's semantics; it
+is not proof that the source wrote one (the frontend inserts a few with
+the flag: the conversion between pointers to character types below, and
+the conversion of the callee of a libc builtin call through an
+unprototyped declaration): a `cast` node
 without it is one the frontend inserts with the semantics of a cast (the
 conversion of an index to `ptrdiff_t` in pointer arithmetic, of the
 arguments of the atomic builtins), always between arithmetic types. `WellTyped`
@@ -2394,8 +2396,15 @@ whose initialiser is then still checked as a constant expression
 target type gives, `conv pointerToPointer e true` (with `fromCast`), so
 `b = c;` for `byte *b; char *c;` is the AST of `b = (byte *)c;`,
 `WellTyped` accepts it as it accepts the cast, and `--emit=c` prints it as
-the cast. Everything else keeps the C17 rules and its error
-(`conv.incompatible-pointer` unless said otherwise): a change of
+the cast, with the typedef name a cast to it would have: that of a pointer
+typedef the target is declared with (`BP x = c;` for `typedef unsigned
+char *BP;` is `BP x = (BP)c;`), but none for a parameter declared with an
+array or function typedef and adjusted to a pointer (`(unsigned char *)c`
+for `typedef unsigned char A[4]; void take(A);`). Everything else keeps
+the C17 rules and its error (`conv.incompatible-pointer` unless said
+otherwise; with `-fpermissive`, as before, a warning for the conversions
+as if by assignment, which then convert by `pointerToPointer` without
+`fromCast`, but still an error for `?:`, the comparisons and `-`): a change of
 qualifiers (`char *` to `const unsigned char *`, so `strlen(ubuf)` too),
 other integer pointees (`int *` and `unsigned *`), pointers to pointers
 (`char **` to `unsigned char **`, and `T **` and `void **`), pointers to
