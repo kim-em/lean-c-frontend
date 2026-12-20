@@ -37,7 +37,7 @@ bad() { echo "FAIL $1"; shift; for l in "$@"; do echo "  $l"; done; failed=$((fa
 # The stub frontend: the file as its output (exit 1, with a diagnostic
 # naming an absolute path, for a file that says DIAG); with -E, line
 # markers, one for a host header for a file that says HOSTHDR. STUB_MODE
-# makes it fail (as does a file that says CRASH); STUB_XDG_LOG records the header directory it is given.
+# makes it fail (as does a file named crash.c); STUB_XDG_LOG records the header directory it is given.
 mkdir -p "$T/bin" "$T/corpus/tests/sub" "$T/o" "$T/o64"
 cat > "$T/bin/cf" <<'EOF'
 #!/usr/bin/env bash
@@ -49,7 +49,7 @@ case ${STUB_MODE:-good} in
   exit2) exit 2 ;;
   exception) echo "uncaught exception: boom"; exit 1 ;;
 esac
-grep -q CRASH "$f" 2>/dev/null && kill -SEGV $$
+[ "${f##*/}" = crash.c ] && kill -SEGV $$
 if [ $E = 1 ]; then
   echo "# 1 \"$f\""
   if grep -q HOSTHDR "$f"; then echo "# 1 \"/usr/include/fake.h\" 1 3"; fi
@@ -262,16 +262,22 @@ else bad "a Clang host compiler is fingerprinted by its version" "$(cat "$T/out"
   # the batch, names itself, and the others are hashed.
   l=$(staged_hash L "$T/corpus/tests" gnu17 -- a.c B.c sub/d.c | sort | cut -d' ' -f1 | paste -sd ' ' -) &&
     [ "$l" = "L/B.c L/a.c L/sub/d.c" ] || exit 6
-  mkdir -p "$work/c"; echo 'int c; /* CRASH */' > "$work/c/c.c"; cp "$T/corpus/tests/a.c" "$work/c/a.c"
-  l=$(staged_hash L "$work/c" gnu17 -- a.c c.c 2> "$work/c/err") && exit 7
-  [[ $l =~ ^L/a\.c\ [0-9a-f]{64}$ ]] && grep -q '^FAIL L/c\.c: the run of the frontend failed (exit 139): ' "$work/c/err" || exit 8
+  mkdir -p "$work/c"; echo 'int c;' > "$work/c/crash.c"; cp "$T/corpus/tests/a.c" "$work/c/a.c"
+  l=$(staged_hash L "$work/c" gnu17 -- a.c crash.c 2> "$work/c/err") && exit 7
+  [[ $l =~ ^L/a\.c\ [0-9a-f]{64}$ ]] && grep -q '^FAIL L/crash\.c: the run of the frontend failed (exit 139): ' "$work/c/err" || exit 8
+  # A panic after a NUL byte is a failed run too (grep's lines of binary
+  # output end at NUL bytes).
+  printf 'int p;\0PANIC at x\n' > "$work/c/p.c"
+  l=$(staged_hash L "$work/c" gnu17 -- p.c 2>/dev/null) && exit 10
   # The hashed bytes are what the shell pipeline of sed and sha256sum
   # hashed: the unpacked sources, the rest of the temporary directory and
-  # the header directory replaced, line by line, and `exit N` appended.
+  # the header directory replaced, line by line, and `exit N` appended
+  # (here to a last line without a newline, which the last replacement
+  # then takes in).
   local_hc=${XDG_CACHE_HOME:-${HOME:-}/.cache}
   s="$work/src.Ab3dE9"; mkdir -p "$s"
-  { echo "int x; /* DIAG $s/p.h $work/q.h $work/src.toolong/r.h $local_hc/cfrontend/include-1.2/x.h \"$local_hc/cfrontend/include-z\" */"
-    printf 'a\0b %s/cfrontend/include-1\n%s/src.Ab3dE9/\n[*]{1}.h' "$local_hc" "$work"; } > "$s/u.c"
+  { echo "int x; /* $s/p.h $work/q.h $work/src.toolong/r.h $local_hc/cfrontend/include-1.2/x.h \"$local_hc/cfrontend/include-z\" */"
+    printf 'a\0b %s/cfrontend/include-1\n%s/src.Ab3dE9/\n[*]{1}.h %s/cfrontend/include-2' "$local_hc" "$work" "$local_hc"; } > "$s/u.c"
   esc() { printf '%s' "$1" | sed 's/[][\\.*^$#+?(){}|]/\\&/g'; }
   w=$(esc "$work"); hc=$(esc "$local_hc")
   want=$({ cd "$s" && "$BIN" --cc=gcc -std=gnu17 --cpp=internal --emit=json --diagnostics=json u.c; echo "exit $?"; } 2>&1 |
