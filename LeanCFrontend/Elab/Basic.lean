@@ -1201,7 +1201,8 @@ structure DiscardBase where
   strings : Nat
   globals : Nat
   sourceDepth : Nat
-  vaArgPackUses : Array (String × String × SrcPos)
+  /-- The size of `vaArgPackUses`, which code only pushes to. -/
+  vaArgPackUses : Nat
   /-- The function's `FnCtx.hasVM` and `FnCtx.funcName`. -/
   fnFlags : Option (Bool × Option String)
   constants : Std.HashMap String StaticInit
@@ -1212,17 +1213,21 @@ structure DiscardBase where
 /-- What `State.discarding` reads of `s`. -/
 def State.discardBase (s : State) : DiscardBase :=
   { strings := s.strings.size, globals := s.globals.size, sourceDepth := s.sourceDepth,
-    vaArgPackUses := s.vaArgPackUses, fnFlags := s.fn.map fun c => (c.hasVM, c.funcName),
+    vaArgPackUses := s.vaArgPackUses.size, fnFlags := s.fn.map fun c => (c.hasVM, c.funcName),
     constants := s.constants, symbols := some s.symbols }
 
 /-- The record of an enclosing operand (`outer`, `State.symbolsBefore`)
 after an inner one recorded `inner`: a symbol the enclosing one changed
 before keeps its record, and another has the inner one's (the symbols
-were then as before the enclosing operand). -/
+were then as before the enclosing operand). The smaller record is added
+to the larger, so that nested operands cost time in what they record, not
+in their depth times it (the record is only looked up, never iterated). -/
 def mergeSymbolsBefore (outer inner : Option (Std.HashMap String Bool)) :
     Option (Std.HashMap String Bool) :=
   match outer, inner with
-  | some o, some i => some (i.fold (init := o) fun o k b => if o.contains k then o else o.insert k b)
+  | some o, some i =>
+    if i.size ≤ o.size then some (i.fold (init := o) fun o k b => if o.contains k then o else o.insert k b)
+    else some (o.fold (init := i) fun i k b => i.insert k b)
   | o, _ => o
 
 /-- The state `s1` that typing code that is checked but not evaluated
@@ -1252,7 +1257,9 @@ def State.discarding (s0 : DiscardBase) (s1 : State) : State :=
   let fn := match s0.fnFlags, s1.fn with
     | some (hasVM, funcName), some c1 => some { c1 with hasVM, funcName }
     | _, f => f
-  let s := { s1 with sourceDepth := s0.sourceDepth, vaArgPackUses := s0.vaArgPackUses, fn }
+  let vap := s1.vaArgPackUses
+  let s := { s1 with sourceDepth := s0.sourceDepth, fn,
+                     vaArgPackUses := if vap.size == s0.vaArgPackUses then vap else vap.extract 0 s0.vaArgPackUses }
   if movedS.isEmpty && movedG.isEmpty then s else
   let so := s1.sourceOnly
   let so := { so with strings := so.strings ++ movedS, globals := so.globals ++ movedG,
@@ -1304,9 +1311,11 @@ def discarded (x : ElabM α) : ElabM α := do
     modify fun s1 => { s1 with sourceDepth := s0.sourceDepth,
                                symbolsBefore := mergeSymbolsBefore outer s1.symbolsBefore }
     throw e
+  -- (The record read from the result, so that `s1` is not kept alive
+  -- while `State.discarding` updates its tables.)
   modify fun s1 =>
     let s2 := State.discarding s0 s1
-    { s2 with symbolsBefore := mergeSymbolsBefore outer s1.symbolsBefore }
+    { s2 with symbolsBefore := mergeSymbolsBefore outer s2.symbolsBefore }
   return r
 
 /-- `discarded x`, an expression, which lowering drops (`dropped`). -/
