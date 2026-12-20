@@ -679,6 +679,9 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
     (a : AttrInfo) (asmLabel : Option String) (isDefinition : Bool) (written : Option String := none) :
     ElabM Nat := do
   let file ← atFileScope
+  -- (The latest declaration of `name` with linkage is this one, not an
+  -- implicit one: `State.implicitLast`.)
+  modify fun st => { st with implicitLast := st.implicitLast.erase name }
   if !file && s.storage == some .static then
     error pos "decl.block-static-function" s!"invalid storage class for function '{name}'"
   if s.storage == some .register || s.storage == some .auto || s.threadLocal then
@@ -955,6 +958,8 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (
   let file ← atFileScope
   if !file && s.storage != some .extern then
     fail pos "internal.declare-object" "declareObject on a block-scope object without linkage"
+  -- (As in `declareFunction`: `State.implicitLast`.)
+  modify fun st => { st with implicitLast := st.implicitLast.erase name }
   match s.storage with
   | some .register | some .auto =>
     fail pos "decl.file-scope-storage" s!"file-scope declaration of '{name}' specifies '{if s.storage == some .auto then "auto" else "register"}'"

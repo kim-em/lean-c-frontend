@@ -1020,7 +1020,13 @@ requirement `hardwarefloat`).
   call through it, as GCC 14 compiles it without a diagnostic; it was
   `decl.implicit-function`. A parenthesised undeclared callee, `(g)(1)`,
   is `expr.undeclared`, as in GCC 14; with `-fpermissive` it was an
-  implicit declaration.
+  implicit declaration. An implicit declaration now declares the name in
+  its block only, as GCC 14 does (it was bound at file scope, so a
+  block-scope prototype after it could leak into later calls, and `&h`
+  after the block was accepted); a later call of `h` written alone
+  declares it again there, without a warning, as GCC 14 does. In C23
+  (`-fpermissive`), `--emit=c` calls a function without a prototype
+  through the prototype of the promoted arguments' types.
 
 - **Declarations and attributes as GCC 14 treats them (#389; in place in
   AST version 1, from the commit that makes it; docs/AST.md, *Builtins*,

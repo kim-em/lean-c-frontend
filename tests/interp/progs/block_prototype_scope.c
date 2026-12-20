@@ -29,6 +29,22 @@ int use_fp(void) { return fp(41); }
 static int inc(int x) { return x + 1; }
 int (*fp)(int) = inc;
 
+/* The same without a prototype, given one after the call: the output
+   calls through a cast to the call's type. */
+void gp_decl(void) { extern int (*gp)(); }
+int use_gp(int n) { return n > 100 ? gp(n, n) : gp(n); }
+int (*gp)(int) = inc;
+
+/* A qualified function type (a GNU extension), whose return type's bound
+   only the block gives. */
+typedef int (*A(void))[];
+typedef int (*B(void))[3];
+static int arr3[3] = { 5, 6, 7 };
+void qf_decl(void) { extern const B qf; }
+const A qf;
+int use_qf(void) { return (*qf())[2]; }
+int (*qf(void))[3] { return &arr3; }
+
 int main(void) {
   char c = 7;
   int x[5] = { 1, 2, 3, 4, 5 };
@@ -36,6 +52,6 @@ int main(void) {
   g_proto();
   k_proto();
   fp_decl();
-  printf("%d %d %d %d\n", f(&c), use_g(5), k(&x), use_fp());
+  printf("%d %d %d %d %d %d\n", f(&c), use_g(5), k(&x), use_fp(), use_gp(9), use_qf());
   return 0;
 }

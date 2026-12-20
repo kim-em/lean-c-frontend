@@ -1315,7 +1315,14 @@ writes none, is a `declaration` with no storage-class specifier and
 `implicit` true, at block scope, or at file scope for a call in a type at
 file scope (`__typeof__(f()) x;`, with `-fpermissive`). An implicit
 declaration is made for a callee written as an identifier alone, `h(1)`,
-not `(h)(1)`, which is `expr.undeclared`, as in GCC 14 (C90 6.3.2.2). An
+not `(h)(1)`, which is `expr.undeclared`, as in GCC 14 (C90 6.3.2.2). It
+declares `h` in the innermost block only, as GCC 14 does: after the block,
+`(h)(1)` and `&h` are `expr.undeclared`. A later call of `h` written alone
+where no declaration of it is visible, when the latest declaration of `h`
+with linkage is an implicit one, declares `h` again in its own block,
+with that declaration's type and without a diagnostic or a `DeclLoc` (GCC
+14 warns once); after a later declaration of `h` with linkage, it is an
+implicit declaration again (#398). An
 implicit declaration of a function whose earlier declaration with linkage
 is no longer in scope (`extern int h(char *);` in another block, C11
 6.2.1p4) is a declaration of that function (6.2.2p4), as in GCC 14
@@ -5335,13 +5342,15 @@ static data, and every function body, under the normalisation above:
   the output declares it), and a call
   without a prototype to a function the output declares with one gets the
   conversions of its arguments to the parameter types, when a cast converts
-  each of them and there are as many as parameters; a direct call that the
-  output makes through a cast of the function to the pointer to the call's
-  type, because it declares the function with another type
-  (`Emit.castCallee?`: a call without a prototype whose arguments do not
-  fit the declared one, `((int (*)())f)(1, 2)`, or a call with a prototype
-  other than the declared one, which may be that of a declaration no
-  longer in scope, #398), is listed as the direct call; `main`'s final
+  each of them, there are as many as parameters and the return types are
+  the same (also for a call through the function's address or an object
+  with linkage); a call that the output makes through a cast of the callee
+  to the pointer to the call's type, because it declares the function (or
+  the object) with another type, a compatible one (`Emit.castCallee?`: a
+  call without a prototype whose arguments or return type do not fit the
+  declared one, `((int (*)())f)(1, 2)`, or a call of another type than
+  the declared one, which may be that of a declaration no longer in scope,
+  #398), is listed as the call without the cast; `main`'s final
   `return 0` is not listed (the output omits it, and elaborating the output
   adds it back);
 - a split variably modified parameter (a local declared on entry with
