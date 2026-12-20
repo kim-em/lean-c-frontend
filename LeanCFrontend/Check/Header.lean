@@ -239,6 +239,14 @@ theorem freshFrom_spec {inH : String → Bool} {l : List String} (h : freshFrom 
   obtain ⟨s', hs'⟩ := Option.isSome_iff_exists.1 h.1
   exact ⟨(insertFresh_spec _ _ _ hs').1, h.2⟩
 
+/-- The nodes of the types of the tail's typedefs, decided well formed or
+not (as `globalTypes` for a program: a chain of typedefs that share their
+components is decided once per node in the compiled code). The kernel
+never reduces it: `tyOKQ` is `tyOK` whatever the memo. -/
+def tailTypes (t : Target) (H : Program) (T : Tail) : TypeMemo.Cache (tyDag t H) :=
+  T.typedefs.foldl (fun S td => (TypeMemo.askWith (tyDag t H) (tyDagSlow t H) (tyDagSlow_eq t H) S td.2.ty).1.2)
+    (TypeMemo.Cache.empty _)
+
 /-- **The tail's facts**: the facts of `WellTyped t (H.extend T)` about the
 program as a whole that concern the tail, and its cross-facts against the
 header program, decided over the tail and the header's summary `S` only
@@ -259,7 +267,7 @@ def checkTail (t : Target) (S : HeaderSummary) (H : Program) (T : Tail) : Bool :
     (T.functions.toList.any (·.symbol == f.symbol) || S.functions.mem f.symbol) &&
       (f.definition == .none || f.definition == .inlineOnly) && !S.entryNames.mem f.name &&
       T.nameUnused f.name) &&
-  T.typedefs.toList.all (fun td => tyOK t H td.2.ty) &&
+  (let S := tailTypes t H T; T.typedefs.toList.all (fun td => tyOKQ S td.2)) &&
   T.vmStatics.all (fun s => !S.globals.mem s) &&
   T.globals.toList.all (fun g => !isVMTy g.type.ty || T.vmStatics.count g.symbol == 1) &&
   T.fileAsms.toList.all (fun a => asmBytesOK a.template a.bytes)
@@ -525,7 +533,7 @@ theorem wellTyped_extend_of_globals {t : Target} {H : Program} {S : HeaderSummar
     (hsg : TailSharedGlobalsFrom t H T 0) (hsf : TailSharedFunctionsFrom t H T 0) :
     WellTyped t (H.extend T) := by
   obtain ⟨hW, rfl, hV⟩ := hH
-  simp only [checkTail, Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true', Bool.or_eq_true,
+  simp only [checkTail, tyOKQ, Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true', Bool.or_eq_true,
     beq_iff_eq] at hT
   obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hTg, hTf⟩, hsym⟩, hstr⟩, hsn⟩, hen⟩, hsgo⟩, hsfo⟩, htd⟩, hvs⟩, hvg⟩, hfa⟩ := hT
   have hx : H ≤ H.extend T := extends_extend (fun g hm => hTg g hm) (fun f hm => hTf f hm)
@@ -671,9 +679,10 @@ def splitPrefix {α : Type} (what : String) (same : α → α → Bool) (name : 
 /-- **The tail of `u` on the header program `h`**: `t` such that `u` is
 `h.extend t`, when the two have the same target, type tables and
 embedder builtins and `h`'s lists are prefixes of `u`'s (the declarations
-compared by `same`); otherwise why `u` does not extend `h` (it adds or
-completes a struct, union or enum, or defines or redeclares what the
-header declares). The embedder freezes `u` as `h.extend t` only when this
+compared by `same`), and the tail adds no thread-local object and no
+undefined weak symbol (the conditions of `extends_extend`); otherwise why
+not (it adds or completes a struct, union or enum, defines or redeclares
+what the header declares, or adds a thread-local or weak symbol). The embedder freezes `u` as `h.extend t` only when this
 gives a tail (and checks the result against `u`). -/
 def tailOf? (h u : Program) : Except String Tail := do
   unless h.target == u.target do
@@ -689,7 +698,7 @@ def tailOf? (h u : Program) : Except String Tail := do
   unless decide (u.builtins.toList = h.builtins.toList) do
     throw "its embedder builtins are not the header program's"
   let named (n : String) : String := s!" ('{n}')"
-  return {
+  let t : Tail := {
     globals := ← splitPrefix "objects" GlobalVar.same (named ·.name) h.globals u.globals
     functions := ← splitPrefix "functions" FunctionDecl.same (named ·.name) h.functions u.functions
     strings := ← splitPrefix "string literals" (fun a b => decide (a = b)) (named ·.symbol) h.strings u.strings
@@ -701,6 +710,14 @@ def tailOf? (h u : Program) : Except String Tail := do
       u.sharedGlobals
     sharedFunctions := ← splitPrefix "other names of functions" FunctionDecl.same (named ·.name)
       h.sharedFunctions u.sharedFunctions }
+  -- The conditions of `h ≤ h.extend t` (`extends_extend`) on the tail.
+  if let some g := t.globals.find? (·.threadLocal) then
+    throw s!"it adds the thread-local object '{g.name}', which a unit on a header program cannot (Check.extends_extend)"
+  if let some g := t.globals.find? weakGlobal then
+    throw s!"it adds the undefined weak object '{g.name}', which a unit on a header program cannot (Check.extends_extend)"
+  if let some f := t.functions.find? weakFunction then
+    throw s!"it adds the undefined weak function '{f.name}', which a unit on a header program cannot (Check.extends_extend)"
+  return t
 
 end Check
 

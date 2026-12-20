@@ -154,7 +154,45 @@ def positionsReason : TestCase :=
         | .error w => if (w.splitOn "same length").length > 1 then none else some s!"reason: {w}"
       | _, _ => some "elaboration failed" }
 
+/-- A unit that adds a thread-local object or an undefined weak symbol does
+not extend the header program (`Extends.newGlobals`, `Extends.newFunctions`),
+although its declarations follow the header's: `tailOf?` refuses it, and
+says why. -/
+def unsharable : TestCase :=
+  { name := "tailOf? refuses thread-local and undefined weak additions"
+    run := pure <|
+      let units := [("#include \"pair.h\"\n_Thread_local int tl;\nint t(void) { return tl; }\n",
+          "thread-local object 'tl'"),
+        ("#include \"pair.h\"\n__attribute__((weak)) extern int wo;\nint t(void) { return wo; }\n",
+          "undefined weak object 'wo'"),
+        ("#include \"pair.h\"\n__attribute__((weak)) int wk(int);\nint t(void) { return wk(1); }\n",
+          "undefined weak function 'wk'")]
+      match elabPair hdrSrc with
+      | .error _ => some "the header program does not elaborate"
+      | .ok h => units.findSome? fun (src, why) =>
+        match elabPair src with
+        | .error ds => some s!"does not elaborate: {src}: {ds.toList.map (·.render)}"
+        | .ok u => match tailOf? h u with
+          | .ok _ => some s!"tailOf? accepts {src}"
+          | .error w => if (w.splitOn why).length > 1 then none else some s!"reason for {src}: {w}" }
+
+/-- A tail with a chain of 48 typedefs, each a function pointer type that
+takes and returns the one before (`typedef T0 (*T1)(T0, T0);`), whose
+types share their components: the compiled `checkTail` accepts it,
+deciding the typedefs' types through the memo `tailTypes`, once per node,
+as `checkProgramFacts` does (`globalTypes`). -/
+def sharedTypedefs : TestCase :=
+  { name := "the compiled checkTail decides shared typedef types once per node"
+    run := pure <|
+      let chain := (List.range 48).foldl (fun acc i => acc ++ s!"typedef T{i} (*T{i+1})(T{i}, T{i});\n") ""
+      match elabPair hdrSrc, elabPair ("#include \"pair.h\"\ntypedef int T0;\n" ++ chain) with
+      | .ok h, .ok u =>
+        match tailOf? h u with
+        | .ok t => if checkTail .x86_64_linux (HeaderSummary.of h) h t then none else some "checkTail refuses the tail"
+        | .error w => some s!"tailOf? refuses the unit: {w}"
+      | _, _ => some "elaboration failed" }
+
 def suites : List (String × List TestCase) :=
-  [("units on a header program by construction (#409)", [tails, positionsReason])]
+  [("units on a header program by construction (#409)", [tails, positionsReason, unsharable, sharedTypedefs])]
 
 end LeanCFrontendTests.KernelHeaderTests

@@ -2,23 +2,24 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
-import LeanCFrontendEmbed
-import LeanCFrontend.Check.Header
+import Consumer.OnHeaderHdr
 
-/-! tests/embed/run.sh, section 12 (#409): units on a header program. The
-header program `hdr_p.c` only includes `pair.h`; `use_1.c` and `use_2.c`
-include it and add declarations of their own; `bad_s.c` adds a struct and
-`bad_d.c` defines the header's `ext`, so neither extends the header
-program. Run with `lake lean`. -/
+/-! tests/embed/run.sh, section 12 (#409): units on the header program
+`hdrP` of `Consumer.OnHeaderHdr` (imported, so from its `.olean`).
+`use_1.c` and `use_2.c` include `pair.h` and add declarations of their
+own; `bad_s.c` adds a struct, `bad_d.c` defines the header's `ext`,
+`bad_t.c` adds a thread-local object and `bad_w.c` an undefined weak
+function, so none of those extends the header program. Run with
+`lake lean`. -/
 
 open Lean Elab Command LeanCFrontend LeanCFrontend.Check
-
-c_header hdrP := include_c "hdr_p.c" using "../c/embed.json"
 
 noncomputable def use1 : Embed.Included := include_c "use_1.c" using "../c/embed.json" extending hdrP
 noncomputable def use2 : Embed.Included := include_c "use_2.c" using "../c/embed.json" extending hdrP
 noncomputable def badS : Embed.Included := include_c "bad_s.c" using "../c/embed.json" extending hdrP
 noncomputable def badD : Embed.Included := include_c "bad_d.c" using "../c/embed.json" extending hdrP
+noncomputable def badT : Embed.Included := include_c "bad_t.c" using "../c/embed.json" extending hdrP
+noncomputable def badW : Embed.Included := include_c "bad_w.c" using "../c/embed.json" extending hdrP
 
 /-- The head constant of a definition's value, under its `let`s. -/
 def headOf (n : Name) : CommandElabM Name := do
@@ -36,44 +37,43 @@ def headOf (n : Name) : CommandElabM Name := do
   let size (n : Name) : Nat := (toString (env.find? n).get!.value!).length
   let tails := (← headOf ``use1) == ``Embed.TailIncluded.toIncluded &&
     (← headOf ``use2) == ``Embed.TailIncluded.toIncluded
-  let whole := (← headOf ``badS) == ``Embed.Included.mk && (← headOf ``badD) == ``Embed.Included.mk
+  let whole ← [``badS, ``badD, ``badT, ``badW].allM fun n => return (← headOf n) == ``Embed.Included.mk
   logInfo m!"onhdr-shapes {tails && whole && size ``use1 < size ``hdrP}"
   for n in [``hdrP, ``hdrP.summary, ``use1, ``use2] do
     logInfo m!"onhdr-digest {n} {Sha256.hexDigest (toString (env.find? n).get!.value!).toUTF8}"
 
--- Lean's `value_of% n` is the value of the definition `n`, a frozen
--- literal, which `#eval` compiles (the definitions are noncomputable).
-
-/-- `tail_of% n`: the tail's literal in the value of a unit on a header
-program (`TailIncluded.toIncluded H x`: `x`). -/
-elab "tail_of% " id:ident : term => do
+/-- `unit_value% n`: the value of the definition `n` as emitted, with the
+header program's constant `hdrP` replaced by its value, so that `#eval`
+compiles it (the definitions are noncomputable). -/
+elab "unit_value% " id:ident : term => do
   let n ← realizeGlobalConstNoOverloadWithInfo id
-  return ((← getEnv).find? n).get!.value!.appArg!
+  let env ← getEnv
+  let h := (env.find? ``hdrP).get!.value!
+  return (env.find? n).get!.value!.replace fun e => if e.isConstOf ``hdrP then some h else none
 
--- Each literal decodes to `elaborateBytes` on the same input (the units on
--- the header program as its program extended by their tails).
+-- Each value as emitted (for the units on the header program,
+-- `TailIncluded.toIncluded` applied to the header's program and the tail)
+-- is what `include_c` without `extending` freezes (`Embed.includeIO`), its
+-- program `elaborateBytes` on the same input.
 #eval show CommandElabM Unit from do
   let dir := (System.FilePath.mk (← getFileName)).parent.getD "."
   let .ok l ← Pinned.load (dir / "../c/embed.json").toString (some (← Embed.sysroot)) | throwError "load"
-  let H := (value_of% hdrP).elaborated.program
   let mut ok := true
-  for (f, p) in [("hdr_p.c", H), ("use_1.c", H.extend (tail_of% use1).tail),
-      ("use_2.c", H.extend (tail_of% use2).tail), ("bad_s.c", (value_of% badS).elaborated.program),
-      ("bad_d.c", (value_of% badD).elaborated.program)] do
+  for (f, v) in [("hdr_p.c", unit_value% hdrP), ("use_1.c", unit_value% use1), ("use_2.c", unit_value% use2),
+      ("bad_s.c", unit_value% badS), ("bad_d.c", unit_value% badD), ("bad_t.c", unit_value% badT),
+      ("bad_w.c", unit_value% badW)] do
     let .ok r ← Pinned.run l f | throwError "run {f}"
     match elaborateBytes r.env r.source r.file with
-    | .ok e => ok := ok && Pinned.sameProgram e.program p
+    | .ok e => ok := ok && Pinned.sameProgram e.program v.elaborated.program
     | .error _ => ok := false
+    let .ok w ← Embed.includeIO (← getFileName) "../c/embed.json" f | throwError "includeIO {f}"
+    ok := ok && Pinned.sameProgram w.elaborated.program v.elaborated.program &&
+      w.elaborated.diagnostics == v.elaborated.diagnostics && w.record == v.record &&
+      w.manifestPath == v.manifestPath && w.source.data == v.source.data
   logInfo m!"onhdr-decoded-equals {ok}"
 
-/-! The header program's parts, once, and each unit's, by the kernel. -/
-
-set_option maxHeartbeats 4000 in
-theorem hdrP_ok : HeaderOK .x86_64_linux hdrP.elaborated.program hdrP.summary :=
-  headerOK_of_parts (by decide +kernel) (by decide +kernel)
-    (globalsFrom_step (n := 64) (by decide +kernel) (globalsFrom_done (by decide +kernel)))
-    (functionsFrom_step (n := 64) (by decide +kernel) (functionsFrom_done (by decide +kernel)))
-    (sharedGlobalsFrom_done (by decide +kernel)) (sharedFunctionsFrom_done (by decide +kernel))
+/-! Each unit's parts, by the kernel, from the header program's, proved
+once in `Consumer.OnHeaderHdr`. -/
 
 set_option maxHeartbeats 2000 in
 theorem use1_wellTyped : WellTyped .x86_64_linux use1.elaborated.program :=

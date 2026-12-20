@@ -872,18 +872,20 @@ requirement `hardwarefloat`).
   `checkTailConsts`, the tail's chunks (`tailGlobalsFrom_step` and so
   on) and `wellTyped_extend` (`wellTyped_extend_of_globals` without
   `checkTailConsts`) give `WellTyped t (H.extend T)` from facts about the
-  tail and lookups in `H`'s summary, never walking `H`; `extends_extend`
+  tail and lookups in `H`'s summary, never walking `H`'s declarations
+  (the tail's typedefs read its type tables); `extends_extend`
   is `H ≤ H.extend T`. `LeanCFrontendEmbed.Header` (imported by
   `LeanCFrontendEmbed`): the command `c_header hdr := include_c "f" using
   "m"` (the constants `hdr` and `hdr.summary`, noncomputable) and the
   term `include_c "f" using "m" extending hdr` (the value
   `Embed.TailIncluded.toIncluded hdr.elaborated.program x`, only the tail
-  in its literal; a unit that does not extend the header program is
-  frozen whole, with a warning that says why). Until #402 the unit's
+  in its literal; a unit that is not the header program extended, which
+  is stricter than `checkExtends`, or that adds a thread-local or
+  undefined weak symbol is frozen whole, with a warning that says why). Until #402 the unit's
   primary file name must have the same length as the header program's.
   On the FNV-1a unit on `<lean/lean.h>` the unit's kernel time is 0.85 s
   (was about 17 s), and its facts other than its chunks 0.02 s whatever
-  the header's size. docs/INTERFACE.md, *Units on a header program*;
+  the number of the header's declarations. docs/INTERFACE.md, *Units on a header program*;
   `tests/LeanCFrontendTests/KernelHeader.lean`; `tests/embed/run.sh`,
   section 12.
 - **Declarations and attributes as GCC 14 treats them (#389; in place in

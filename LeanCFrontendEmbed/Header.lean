@@ -21,8 +21,9 @@ whose program is `hdr`'s extended by the unit's own declarations as
 tail in its literal. The tail is found by compiled code at elaboration
 time (`Check.tailOf?`) and the result checked against the elaborated
 unit (`Pinned.sameProgram`); a unit that does not extend the header
-program (it adds or completes a struct, union or enum, or defines or
-redeclares what the header declares) is frozen whole, as by `include_c`,
+program (it adds or completes a struct, union or enum, defines or
+redeclares what the header declares, or adds a thread-local or undefined
+weak symbol) is frozen whole, as by `include_c`,
 with a warning that says why. See `docs/INTERFACE.md`, *Units on a header
 program*.
 -/

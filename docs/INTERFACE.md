@@ -1111,13 +1111,23 @@ the commands in `LeanCFrontendEmbed.Header`):
   equal target and type tables, `hdr`'s lists as prefixes of the
   unit's, each declaration compared by `same`), checks that `H.extend
   tail` is the elaborated unit (`Pinned.sameProgram`), and freezes only
-  the tail. A unit that does not extend the header program is frozen
+  the tail. A unit that is not the header program extended is frozen
   whole, as by `include_c`, with a warning that says why (`include_c:
   the unit does not extend the header program 'hdr': ...`): it adds or
   completes a struct, union or enum, its primary file's name differs in
-  length from the header program's, or it defines or redeclares what the
-  header declares. The conditions are those of `checkExtends` above.
-  Turn the warning into an error with `set_option warningAsError true`.
+  length from the header program's, it defines or redeclares what the
+  header declares, or it adds a thread-local object or an undefined weak
+  object or function. Turn the warning into an error with `set_option
+  warningAsError true`.
+
+  The split is stricter than `checkExtends` above: `U` must be exactly
+  `H.extend T`, so `H`'s target, and each of its eight lists (the
+  typedefs, file-scope `asm`s and pragmas too, which `checkExtends` does
+  not compare) must be prefixes of `U`'s. A unit for which `checkExtends
+  H U` holds but which is not `H` extended (one that drops or changes a
+  header typedef, say) is frozen whole, and its proofs can still go
+  through `wellTyped_of_extends`. The other way round, every unit on the
+  header program has `H ≤ U` (`extends_extend`).
 * `HeaderOK t H S`: `WellTyped t H`, `S = HeaderSummary.of H`, and that
   the objects `H`'s functions use as VM statics are `H`'s.
   `headerOK_of_parts` builds it from `checkProgramFacts t H`,
@@ -1129,7 +1139,11 @@ the commands in `LeanCFrontendEmbed.Header`):
   `H`'s, looked up in `S`; its string literals, typedefs, file-scope
   `asm`s and other names well formed, the last naming an entry of the
   tail's or one of `S`'s; its VM statics none of `H`'s objects), decided
-  over `T` and `S`: it never walks `H`. `checkTailConsts T`: no tail
+  over `T` and `S`: it never walks `H`'s objects, functions, string
+  literals or other names. It reads `H`'s type tables (composites and
+  enums) for the tail's typedefs (`tyOK`: an index within the tables;
+  the layout of an `_Atomic` type), which grow with the header's types,
+  not with its declarations. `checkTailConsts T`: no tail
   object is `const` with an initialiser (else use
   `wellTyped_extend_of_globals`, below).
 * The tail's judgements in chunks, as in *Proofs by reduction*:
@@ -1143,10 +1157,14 @@ the commands in `LeanCFrontendEmbed.Header`):
   re-proved there: a tail `const` object with an initialiser may be read
   by an address constant of `H`'s.
 
-`tests/LeanCFrontendTests/KernelHeader.lean` proves three units on a
-header program and has tails that `checkTail` refuses;
-`tests/embed/run.sh`, section 12, has the commands, the warnings, and
-two checkouts with equal literals.
+The header program and `hdr_ok` are best in a module of their own, which
+the units' modules import: the program is recorded for `extending` in
+the module's `.olean`. `tests/LeanCFrontendTests/KernelHeader.lean`
+proves three units on a header program and has units `tailOf?` refuses
+and tails `checkTail` refuses; `tests/embed/run.sh`, section 12, has the
+commands with the header in an imported module, the warnings, each
+value as emitted against `include_c`'s, and two checkouts with equal
+literals.
 
 What is left per unit is the tail's facts and the tail's chunks. On the
 FNV-1a unit on `<lean/lean.h>` and, to see how they grow with the
@@ -1170,7 +1188,8 @@ theorem, the second of two runs:
 | once: `checkHeader` | about 8 s | about 17 s |
 | once: `H`'s `checkProgramFacts` | 2.4 s | 3.8 s |
 
-The tail's facts do not grow with the header. The chunks still do,
+The tail's facts do not grow with the header's declarations (both
+headers have the same type tables). The chunks still grow,
 somewhat: a chunk's context has `H`'s symbol tables (`programCtx`, about
 0.6 s to build on `<lean/lean.h>`).
 
