@@ -861,6 +861,39 @@ for cpp in internal external; do
   done
 done
 
+# The main file's positions are the same after a large header and a small
+# one (#402), with both preprocessors: the same text, with a #define of
+# seven lines (six line splices), which one unit's preprocessed text gives
+# as blank lines and another's as a line marker, then declarations. Every
+# position of m.c in the AST (file, line, column and offset) is compared.
+mkdir -p mld-s mld-l
+for d in s l; do
+  if [ $d = s ]; then printf '#include <stdint.h>\n'; else printf '#include <stdlib.h>\n'; fi > mld-$d/m.c
+  printf '#define SWAP(a, b) \\\n  do { \\\n    int t = (a); \\\n    (a) = (b); \\\n    (b) = t; \\\n  } while (0) \\\n  /* end */\n' >> mld-$d/m.c
+  printf 'int after1;\nstatic void sw(int *p, int *q) { SWAP(*p, *q); }\nint after2 = 3;\n' >> mld-$d/m.c
+  printf 'int use(int x, int y) { sw(&x, &y); return x - y + after1 + after2; }\n' >> mld-$d/m.c
+done
+mldpos() {  # mldpos JSON: every position of m.c in the document, in order
+  python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1])); f = d["files"]; out = []
+def walk(x):
+    if isinstance(x, list):
+        if len(x) == 4 and all(type(v) is int for v in x) and 0 <= x[0] < len(f) and f[x[0]] == "m.c":
+            out.append(x[1:]); return
+        for v in x: walk(v)
+    elif isinstance(x, dict):
+        for v in x.values(): walk(v)
+walk({k: v for k, v in d.items() if k not in ("files", "sections", "types")})
+print(len(out), out)' "$1"
+}
+for cpp in internal external; do
+  (cd mld-s && "$BIN" --cpp=$cpp --emit=json m.c > ../mld-s.json) && (cd mld-l && "$BIN" --cpp=$cpp --emit=json m.c > ../mld-l.json)
+  ps=$(mldpos mld-s.json); pl=$(mldpos mld-l.json)
+  if [ -n "$ps" ] && [ "${ps%% *}" -ge 20 ] && [ "$ps" = "$pl" ]; then pass=$((pass+1)); else
+    fail=1; echo "FAIL multi-line-define-positions $cpp"; echo "  $ps" | cut -c1-300; echo "  $pl" | cut -c1-300; fi
+done
+
 # The host's diagnostics are bounded (16 MiB by default), with -w too: a
 # flood of warnings stops the host preprocessor with cpp.diagnostic-limit,
 # however small the preprocessed text.

@@ -882,7 +882,8 @@ requirement `hardwarefloat`).
   different files are ordered by the new optional top-level member
   `sections` (`Program.sections`, also in the typed source tree): the runs
   of consecutive tokens of one file, in order, each `[file, offset of its
-  first token]`. Compare positions with `SectionIndex.key` (section, then
+  first token]` (a program linked from several units has none, and orders
+  only the positions of one file). Compare positions with `SectionIndex.key` (section, then
   offset) where the documentation compared offsets: the order of
   `fileAsms` and `pragmas` against the declarations, `scopeStart` and
   `scopeEnd`, and `defRange` inside `declRange`. An offset of 0 no longer

@@ -133,7 +133,24 @@ depend on what it wrote before): a header that is preprocessed alike in two
 units gives its declarations, composites and every other position the same
 positions in both, so that a unit's program extends the header's
 (`Check.Extends`, docs/INTERFACE.md, *Proofs by reduction*) whatever the
-unit's name or the text before the `#include`. A file entered several
+unit's name or the text before the `#include`. The same holds for the
+main file after different headers: a multi-line `#define`, which one unit's
+preprocessed text gives as blank lines and another's as a line marker, is
+in neither's text (`tests/cli/run.sh`, `multi-line-define-positions`;
+`KernelExtends.multiLineDefine`).
+
+The offset is a byte offset in the file's preprocessed text, not in its
+source file: the preprocessor has removed comments, directives and line
+splices (a backslash-newline counts no bytes) and expanded macros, as it
+writes the text. It is not a source byte offset because the external
+preprocessor gives none: its line markers give presumed lines (which
+`#line` changes), and its columns are those of its output. What it gives is
+deterministic in the file's text and the macros in force, which is what a
+header's identity needs. A file's source bytes are located by its presumed
+line and column (the built-in preprocessor's columns count the source's
+bytes on the physical line, after a splice from its start).
+
+A file entered several
 times (a header without a guard, or `#line` naming a file again) continues
 its text where it stopped, so in one unit a file and an offset identify a
 token, and the offsets of one file are in the order of its tokens. An

@@ -295,7 +295,51 @@ int hh(void) { return h(2); }
       if !checkExtends H G then return some "h.c does not extend the header program"
       return none }
 
+/-- The same main file after a large header and a small one (a downstream
+report on #402): its text has a `#define` of seven lines, six of them
+ending in a line splice, which one unit's preprocessed text gives as blank
+lines and another's as a line marker, so that unit-wide offsets drifted
+by seven bytes across it. Positions count the bytes of each file's text,
+without the line markers and the blank lines, so every declaration of the
+main file has the same position, offset included, in both units. -/
+def multiLineDefine : TestCase :=
+  { name := "a main file's positions after a multi-line #define, after a large and a small header (#402)", run := do
+      let out ← IO.Process.output { cmd := "lean", args := #["--print-prefix"] }
+      if out.exitCode != 0 then return some "lean --print-prefix failed"
+      let inc := (System.FilePath.mk out.stdout.trimAscii.toString / "include").toString
+      let .ok env ← Env.probe { includeDirs := #[inc] } | return some "probe failed"
+      let body := "#define SWAP(a, b) \\
+  do { \\
+    int t = (a); \\
+    (a) = (b); \\
+    (b) = t; \\
+  } while (0) \\
+  /* end */
+int after1;
+static void sw(int *p, int *q) { SWAP(*p, *q); }
+int after2 = 3;
+int use(int x, int y) { sw(&x, &y); return x - y + after1 + after2; }
+"
+      let el (hdr : String) : IO (Option Program) := do
+        match (← elaborateIO env (s!"#include {hdr}\n" ++ body) "m.c").1 with
+        | .ok r => return some r.program
+        | .error _ => return none
+      let some S ← el "<stdint.h>" | return some "the unit with <stdint.h> failed"
+      let some L ← el "<lean/lean.h>" | return some "the unit with <lean/lean.h> failed"
+      -- Without the declarations' provenance: the digests of the two
+      -- main files differ, in their first lines.
+      let bare (ds : Array DeclLoc) := ds.map ({ · with provenance := none })
+      let fns (p : Program) := (p.functions.filter fun f => f.loc.file == "m.c").map fun f =>
+        { f with declLocs := bare f.declLocs }
+      let objs (p : Program) := (p.globals.filter fun g => g.loc.file == "m.c").map fun g =>
+        { g with declLocs := bare g.declLocs }
+      if (fns S).size != 2 || (objs S).size != 2 then
+        return some s!"{(fns S).size} functions and {(objs S).size} objects of m.c, not 2 and 2"
+      if !(fns S == fns L) then return some "the functions of m.c differ"
+      if !(objs S == objs L) then return some "the objects of m.c differ"
+      return none }
+
 def suites : List (String × List TestCase) :=
-  [("shared headers by reduction (#273)", [literalsEvaluate, positionsAgree, leanHeader])]
+  [("shared headers by reduction (#273)", [literalsEvaluate, positionsAgree, leanHeader, multiLineDefine])]
 
 end LeanCFrontendTests.KernelExtendsTests
