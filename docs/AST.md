@@ -1273,8 +1273,8 @@ declaration:
   remains undefined, 6.5.2.2p6).
 
 For 24 of them (the `__*_chk` functions, `__clear_cache`, the
-`__gcc_nested_func_ptr_*` functions, `isinf`, `isnan`, `signbit` and a few
-more: the table's last field) GCC does not forget the parameters. Those
+`__gcc_nested_func_ptr_*` functions, `isinf`, `isnan` and `signbit`: the
+table's last field) GCC does not forget the parameters. Those
 whose built-in has no prototype (`isinf`) get the usual check of a later
 prototype (6.7.6.3p15); for the others GCC checks a later prototype
 against the built-in's prototype instead, and types a use of the function
