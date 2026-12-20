@@ -2339,6 +2339,18 @@ def sameCType (a b : CType) : Bool :=
   withPtrEq a b (fun _ => TypeMemo.typeEqDag (.ofType a) (.ofType b))
     (fun h => h ▸ TypeMemo.typeEqDag_refl _)
 
+/-- `a == b` (the typedef names included), as `sameCType`: by address
+first, then `TypeMemo.typeEqDag`. The derived `==` walks the two types as
+trees, exponentially larger than in memory for a chain of typedefs of
+function types (issue #395). -/
+def sameQualType (a b : QualType) : Bool :=
+  withPtrEq a b (fun _ => TypeMemo.typeEqDag a b) (fun h => h ▸ TypeMemo.typeEqDag_refl _)
+
+theorem sameQualType_eq (a b : QualType) : sameQualType a b = (a == b) := by
+  simp only [sameQualType, withPtrEq]
+  rw [Bool.eq_iff_iff, TypeMemo.typeEqDag_iff]
+  exact (QualType.beqS_iff a b).symm
+
 /-- Whether `adjustedNames` records the typedef `name` with the pointee `c`. -/
 def adjustedHas (m : Std.HashMap String (Array CType)) (name : String) (c : CType) : Bool :=
   match m.get? name with
