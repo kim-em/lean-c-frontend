@@ -3371,6 +3371,9 @@ requirement `hardwarefloat`).
   `sqlite3.c` takes 25% more instructions to elaborate and check than the
   original (16.0 against 12.8 billion), the largest difference in parsing
   (its explicit casts and parentheses).
+- A shape of `OPT_IN` in `tests/perf/scaling.py` is measured only when
+  named (`--shape=NAME`): a reproducer of a known superlinear cost,
+  without a baseline until its fix (`constant-p-splits`, #397).
 - The `measured:` line, and so the baseline, records every phase, also
   those under the 40 ms floor; the floor applies to the current
   measurement only. A shape without a baseline fails the performance
@@ -3381,9 +3384,9 @@ requirement `hardwarefloat`).
   pair exceeds 2.5 per doubling (decision 75; before, it took the
   geometric mean over each window of two doublings). A step where the
   program outgrows the caches affects one pair (on some CI runners two:
-  hence the sizes of `qualified-array-typedefs`, `typedef-pointers` and
-  the `emit-c-`/`decls-` shapes of `typedef-pointers` and
-  `pointer-function-chain`); every shape has at least three sizes, and
+  hence the sizes of `qualified-array-typedefs`, `typedef-pointers`,
+  `array-typedefs`, `late-definition` and the `emit-c-`/`decls-` shapes
+  of `typedef-pointers` and `pointer-function-chain`); every shape has at least three sizes, and
   the phases a shape is for (`COVERED`) must be measurable at three
   (perf-baselines run 50488425876 resized 18 shapes for this, each with
   exactly twice the instructions per doubling). The checker on

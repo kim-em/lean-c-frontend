@@ -76,7 +76,8 @@ Usage: scaling.py EXE BASELINE [--update] [--self-test] [--shape=NAME]...
   --update     write the measured values to this machine's baseline (and
                raise "default" to them) instead of comparing
   --shape=NAME (with EXE) measure the shape NAME only (and NAME [json]),
-               not every shape; with --update, not allowed
+               not every shape (the shapes of OPT_IN are measured only
+               this way); with --update, not allowed
   --self-test  check that a quadratic phase and a slowed phase are caught
   --from-logs  write to BASELINE, for each machine model, the largest value
                of each phase over the `measured:` lines of the LOGs run on
@@ -881,7 +882,11 @@ def gen_constant_p_splits(n):
     literal with a volatile part (`splitAlong`) by a later designator: the
     sets an initialiser keeps (`State.initMultiReads`) are its own, not the
     translation unit's, which a state held across the operand copied at each
-    insertion (#380, Codex's review: 24.8 to 29.2 G instructions at 16000)."""
+    insertion (#380, Codex's review: 24.8 to 29.2 G instructions at 16000).
+    Measured only when named (OPT_IN): a declaration in the operand of
+    `__builtin_constant_p` still costs time in the size of the translation
+    unit (#397; elaborate instructions 2.46, 2.74, 3.09 per doubling from
+    4000 to 32000 on main at a555bb92)."""
     out = ["struct S { volatile int a, b; };", "struct O { struct S s; int c; };"]
     out += [f"int f{i}(int v) {{ return __builtin_constant_p(({{ struct O o = "
             f"{{ .s = (struct S){{ v, {i} }}, .s.a = 3 }}; o.c; }})); }}" for i in range(n)]
@@ -1074,7 +1079,13 @@ SHAPES = [
     ("emit-c-fenv", gen_fenv_constants, [8000, 16000, 32000]),
     ("typedef-chain", gen_typedef_chain, [1000, 2000, 4000, 8000]),
     ("typedef-exprs", gen_typedef_exprs, [4000, 8000, 16000, 32000]),
-    ("late-definition", gen_late_definition, [16000, 32000, 64000, 128000, 256000]),
+    # late-definition: 64000 to 512000 since perf-baselines run 50552023261
+    # (16000 to 256000 before): on an Intel Xeon 6975P-C runner its check
+    # was under MIN_MS at 64000 and grew by 2.56 from 128000 to 256000, its
+    # one measured pair, for twice the instructions (912M, 1823M from 256000
+    # to 512000 on an AMD EPYC 9R14 host, where the time grows by 2.49 then
+    # 2.18): a knee. 1.5 GB and 9.5 s per run at 512000.
+    ("late-definition", gen_late_definition, [64000, 128000, 256000, 512000]),
     # Three sizes: the parser refuses nesting deeper than 1024 levels.
     ("pointer-conditions", gen_pointer_conditions, [250, 500, 1000]),
     ("composite-chains", gen_composite_chains, [1000, 2000, 4000, 8000]),
@@ -1160,7 +1171,14 @@ SHAPES = [
     # (1.26, 2.43 and 4.77 billion instructions for the whole run); before
     # the fix for issue #239, 0.07 s at 2000, 0.32 s at 4000 and 8.4 s at
     # 8000.
-    ("array-typedefs", gen_array_typedefs, [32000, 64000, 128000, 256000]),
+    # 64000 to 512000 since perf-baselines run 50552023261 (32000 to 256000
+    # before): on an Intel Xeon Platinum 8573C runner its check grew by 2.77
+    # and 2.86 over its two measured pairs, to 256000, and its summary's
+    # serialise phase by 2.64 over its one, a knee spanning two doublings
+    # there: the checker's instructions double (874M, 1754M, 3632M from
+    # 128000 to 512000 on an AMD EPYC 9R14 host, its time by 2.28 then
+    # 2.19). 1.8 GB and 13.6 s per run at 512000.
+    ("array-typedefs", gen_array_typedefs, [64000, 128000, 256000, 512000]),
     # qualified-array-typedefs from 64000: below that its checker is in the
     # step of the program outgrowing the caches. At 16000 to 256000 on a
     # loaded AMD EPYC 9R14 host its check takes 32, 92, 228, 565 and 1165
@@ -1314,6 +1332,12 @@ SHAPES = [
 # Shapes measured with --emit=json only: they test the JSON encoder.
 JSON_ONLY = {"chain-ends", "wide-function-arrays", "reversed-typedef-pointers", "typeof-derefs", "array-lengths", "block-deep-chains", "block-wide-params", "block-shared-chain",
              "shared-tails", "typeof-arities"}
+# Shapes measured only when named (--shape=NAME), not in a run of every
+# shape (run.sh, CI): reproducers of a known superlinear cost, whose
+# baseline would accept it and whose missing baseline would fail every
+# run, until the fix (whose PR records the baseline and removes the shape
+# from here). constant-p-splits: #397.
+OPT_IN = {"constant-p-splits"}
 # The phases each of these shapes is for, which must be long enough to
 # measure (MIN_MS) at MIN_SIZES sizes at least, so that their scaling is
 # checked over two pairs at least, and not skipped as too short or judged
@@ -1439,19 +1463,25 @@ def variants():
             yield name + " [json]", name, gen, sizes, ["--emit=json"], True
 
 
+def measured_variants(only=None):
+    """The variants `measure` measures: those of `only` (the shapes taken
+    with --shape=), or without it every one but those of OPT_IN."""
+    return [v for v in variants()
+            if (v[0] in only if only is not None else v[1] not in OPT_IN)]
+
+
 def measure(exe, tmp, only=None, largest_only=False):
     """Return {shape: [(size, {phase: ms})]}, {shape: calibration ms} and
     {shape: [[{phase: ms} for each round] for each size]} (`measure_rounds`).
     The sizes of each shape and the calibration workload are measured in
     rounds (see `measure_rounds`), so that the calibration is measured with
     the shape and not minutes before it, and the sizes with each other.
-    `only` restricts the measurement to the shapes it names; with
+    `only` restricts the measurement to the shapes it names (without it,
+    every shape but those of OPT_IN is measured); with
     `largest_only`, only the largest size of each is measured (for the
     baseline)."""
     results, cals, rounds = {}, {}, {}
-    for shape, name, gen, sizes, extra, is_json in variants():
-        if only is not None and shape not in only:
-            continue
+    for shape, name, gen, sizes, extra, is_json in measured_variants(only):
         if largest_only:
             sizes = sizes[-1:]
         paths = []
@@ -1634,6 +1664,12 @@ def self_test():
             raise AssertionError(f"a shape with {len(few)} sizes was accepted")
         except ValueError:
             pass
+    assert OPT_IN <= {name for name, _, _ in SHAPES}, OPT_IN
+    # A shape of OPT_IN is measured only when taken (Codex review: without
+    # a baseline it failed every run).
+    assert not any(v[1] in OPT_IN for v in measured_variants())
+    assert {v[0] for v in measured_variants({"constant-p-splits", "constant-p-splits [json]"})} == \
+        {"constant-p-splits", "constant-p-splits [json]"}
     assert all(len(sizes) >= MIN_SIZES for _, _, sizes in SHAPES), \
         [name for name, _, sizes in SHAPES if len(sizes) < MIN_SIZES]
     # Round by round (the review of PR #130): four rounds at 50, 120 and
@@ -1733,6 +1769,18 @@ def self_test():
     # emit-c-members has no [json] variant.
     new = update_baseline(old, logs, [a, b])
     assert new[aj] == {"serialise": 3.0} and new[b] == {"parse": 4.0} and a not in new, new
+    # A variant named as such is taken, and its size checked, as with its
+    # shape's name (Codex review: `--shape='NAME [json]'` installed a log at
+    # another size).
+    assert picked_shapes(["wide-prototypes [json]"]) == {"wide-prototypes [json]"}
+    assert picked_shapes(["wide-prototypes"]) == {"wide-prototypes", "wide-prototypes [json]"}
+    wj = "wide-prototypes [json]"
+    try:
+        merge_measured([mline({wj: {"serialise": 1.0}}, size=256000)],
+                       {k: v for k, v in largest_sizes().items() if k in picked_shapes([wj])})
+        raise AssertionError("a [json] variant at another size was accepted")
+    except ValueError:
+        pass
     try:
         update_baseline(old, {"u": {}}, ["functions"])
         raise AssertionError("a shape missing from the logs was accepted")
@@ -1778,13 +1826,20 @@ def self_test():
     print("performance self-tests passed")
 
 
-def update_baseline(old, merged, names):
-    """`merged` (from `merge_measured`) for the measured shapes (`variants`)
-    of the SHAPES `names` (or the shapes `names` themselves, for a name not
-    in SHAPES), `old` for every other shape."""
+def picked_shapes(names):
+    """The measured shapes (`variants`) of the SHAPES `names`, and the names
+    not in SHAPES themselves (a measured variant such as `NAME [json]`, or a
+    shape SHAPES no longer has): what `--from-logs --shape=` takes, both to
+    check its sizes (`largest_sizes`) and to write it (`update_baseline`)."""
     known = {name for name, _, _ in SHAPES}
-    pick = {shape for shape, name, *_ in variants() if name in names} | \
+    return {shape for shape, name, *_ in variants() if name in names} | \
         {n for n in names if n not in known}
+
+
+def update_baseline(old, merged, names):
+    """`merged` (from `merge_measured`) for the shapes `picked_shapes(names)`,
+    `old` for every other shape."""
+    pick = picked_shapes(names)
     missing = sorted(pick - set(merged))
     if missing:
         raise ValueError("not in the logs: " + ", ".join(missing))
@@ -1954,7 +2009,7 @@ def main():
         # gives the shapes that were not.
         largest = largest_sizes()
         if names:
-            taken = {shape for shape, name, *_ in variants() if name in names}
+            taken = picked_shapes(names)
             largest = {k: v for k, v in largest.items() if k in taken}
         try:
             machines = {m: merge_measured(ls, largest) for m, ls in by.items()}

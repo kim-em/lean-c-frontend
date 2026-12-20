@@ -14,14 +14,6 @@
     "array-lengths [json]": {
       "serialise": 0.7971946921493956
     },
-    "array-typedefs": {
-      "check": 6.261689918290122,
-      "elaborate": 16.29358379940537,
-      "lex": 4.299735525148866,
-      "parse": 5.883077680468467,
-      "preprocess": 6.135665176148259,
-      "serialise": 2.29402041707383
-    },
     "block-chain-params": {
       "check": 2.6899113254511513,
       "elaborate": 21.529426457273093,
@@ -359,14 +351,6 @@
     "jumps [json]": {
       "serialise": 0.589375527263126
     },
-    "late-definition": {
-      "check": 3.0216735106643786,
-      "elaborate": 17.25291125275803,
-      "lex": 1.7969625687696025,
-      "parse": 3.1514464329492524,
-      "preprocess": 3.2787690314220925,
-      "serialise": 0.6705966669021975
-    },
     "macro-argument": {
       "check": 0.08070935934228395,
       "elaborate": 0.1762175085983149,
@@ -660,14 +644,6 @@
       },
       "array-lengths [json]": {
         "serialise": 0.7486879224308779
-      },
-      "array-typedefs": {
-        "check": 4.096485204954138,
-        "elaborate": 13.683066020624967,
-        "lex": 4.273546406177125,
-        "parse": 5.883077680468467,
-        "preprocess": 6.135665176148259,
-        "serialise": 1.4540148727781521
       },
       "block-chain-params": {
         "check": 2.6377550366124214,
@@ -994,14 +970,6 @@
       },
       "jumps [json]": {
         "serialise": 0.589375527263126
-      },
-      "late-definition": {
-        "check": 2.1882873155432154,
-        "elaborate": 12.328731554321557,
-        "lex": 1.7969625687696025,
-        "parse": 3.139876903142209,
-        "preprocess": 3.2787690314220925,
-        "serialise": 0.5328165972543575
       },
       "macro-argument": {
         "check": 0.0795200286397402,
@@ -1372,14 +1340,6 @@
       "array-lengths [json]": {
         "serialise": 0.757108832970902
       },
-      "array-typedefs": {
-        "check": 6.261689918290122,
-        "elaborate": 16.29358379940537,
-        "lex": 3.594132690188577,
-        "parse": 5.2850281722352745,
-        "preprocess": 4.941805102189326,
-        "serialise": 2.29402041707383
-      },
       "block-chain-params": {
         "check": 2.1198334914111077,
         "elaborate": 21.174359785014225,
@@ -1717,14 +1677,6 @@
       "jumps [json]": {
         "serialise": 0.5110721730461315
       },
-      "late-definition": {
-        "check": 2.710549426145942,
-        "elaborate": 16.096076392744305,
-        "lex": 1.5512935689987584,
-        "parse": 2.8046271715101905,
-        "preprocess": 2.708187388333148,
-        "serialise": 0.6705966669021975
-      },
       "macro-argument": {
         "check": 0.07092177759509899,
         "elaborate": 0.14738263703355745,
@@ -2017,14 +1969,6 @@
       },
       "array-lengths [json]": {
         "serialise": 0.7971946921493956
-      },
-      "array-typedefs": {
-        "check": 5.500658069974773,
-        "elaborate": 15.771577663752693,
-        "lex": 4.299735525148866,
-        "parse": 5.321297352084125,
-        "preprocess": 5.343559531830217,
-        "serialise": 1.9263192068921828
       },
       "block-chain-params": {
         "check": 2.6899113254511513,
@@ -2363,14 +2307,6 @@
       "jumps [json]": {
         "serialise": 0.5654102681021091
       },
-      "late-definition": {
-        "check": 3.0216735106643786,
-        "elaborate": 17.25291125275803,
-        "lex": 1.7369683133120866,
-        "parse": 3.1514464329492524,
-        "preprocess": 2.78696261682243,
-        "serialise": 0.6296339563862928
-      },
       "macro-argument": {
         "check": 0.07869235350074634,
         "elaborate": 0.16730729074021083,
@@ -2663,14 +2599,6 @@
       },
       "array-lengths [json]": {
         "serialise": 0.5949058944363671
-      },
-      "array-typedefs": {
-        "check": 3.0809215412882294,
-        "elaborate": 10.78159653900783,
-        "lex": 4.1436650551856244,
-        "parse": 4.5987086433588305,
-        "preprocess": 5.844261867841181,
-        "serialise": 0.9679441237408948
       },
       "block-chain-params": {
         "check": 2.261475602126994,
@@ -3008,14 +2936,6 @@
       },
       "jumps [json]": {
         "serialise": 0.49713933352828243
-      },
-      "late-definition": {
-        "check": 1.2612830463412574,
-        "elaborate": 11.019143639046524,
-        "lex": 1.7638214473761191,
-        "parse": 2.5588642524230196,
-        "preprocess": 2.8972288851186647,
-        "serialise": 0.3428043968616133
       },
       "macro-argument": {
         "check": 0.08070935934228395,
@@ -3637,14 +3557,6 @@
       "array-lengths [json]": {
         "serialise": 0.5780505426885203
       },
-      "array-typedefs": {
-        "check": 3.338810193858914,
-        "elaborate": 11.728832691840367,
-        "lex": 3.8092061426544483,
-        "parse": 4.624377777951978,
-        "preprocess": 5.218583175899724,
-        "serialise": 1.12514992121787
-      },
       "block-chain-params": {
         "check": 2.3522652342430725,
         "elaborate": 18.560743981086862,
@@ -3981,14 +3893,6 @@
       },
       "jumps [json]": {
         "serialise": 0.4699976034444288
-      },
-      "late-definition": {
-        "check": 1.6216203735771513,
-        "elaborate": 11.766656661510163,
-        "lex": 1.631063702061832,
-        "parse": 2.5128643223815352,
-        "preprocess": 2.5188597200095435,
-        "serialise": 0.31278428112950524
       },
       "macro-argument": {
         "check": 0.07133496040870459,

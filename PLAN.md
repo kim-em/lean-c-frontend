@@ -1366,10 +1366,14 @@ for this repository go under `tests/` (Apache-2.0).
         long enough to measure, per doubling. A phase fails only if every
         such pair exceeds 2.5, the smallest pair, the largest and those
         in between (decision 75): a step where the input outgrows the
-        processor's caches affects only the pair that straddles it,
-        superlinear work every pair. Every shape has at least three
-        sizes; where only two are long enough to measure, their one pair
-        decides.
+        processor's caches affects the pairs that straddle it,
+        superlinear work every pair. That step usually spans one pair,
+        but it spans two on some runners, so three sizes are not always
+        enough: a shape must reach past the step, with a pair beyond it,
+        on every runner model. Its sizes are chosen from CI logs and
+        from instruction counts, which double across a step. Every shape
+        has at least three sizes; where only two are long enough to
+        measure, their one pair decides.
       - So superlinear growth is caught only if every pair exceeds the
         limit. A phase that becomes quadratic after a pair within it
         passes, even over several doublings (factors 2, 4 and 4); a
