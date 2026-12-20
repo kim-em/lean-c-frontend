@@ -62,6 +62,8 @@
 # lean-cfront built at fa92ecb7 (#418): the 17 new conv.char-pointer-sign tests
 # #419: -fcommon and GlobalVar.nocommon (binary of the branch rebased on 231ccef8)
 # #419: -fcommon and GlobalVar.nocommon (binary of the branch rebased on 231ccef8)
+# the block-scope and implicit declaration tests of #398, recorded with block-proto-398 at 0924637d
+# #398: tests/elab/fail/builtin-libc-implicit-after-block.c re-recorded with block-proto-398 at 0924637d (a comment changed); tests/elab/fail/implicit-after-hidden-declaration.c removed (now tests/elab/warn/implicit-after-block-declaration.c)
 tests/asm/aarch64-linux/basics.c 27fef099ed62eee220b5c3fa90e96a6780a04545cd34fb2c03bc5400516339e9 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -388,6 +390,13 @@ tests/elab/fail/bitfield-type.c 7fde655e9b179a821d8fb06e70888043f6b28ab1276a2e2c
 tests/elab/fail/bitfield-width.c 57c0e994e2fb0ec8aa53542038bda6f9f85df91b756d31256e5ff1287dd4282b
 tests/elab/fail/bitfield-zero-named.c 2b0265e5649293244822a7db4a7ae9e2282294e6bfccaef675fef4a913df000c
 tests/elab/fail/block-extern-init.c 9e81d429297c96b51d339b4f2b6042fa1331f3e40ff99c1ed699c2980a2f2cd4
+tests/elab/fail/block-object-not-function.c 40e710fc08b990a3b0e5529bec46e6c5f2e9600ba761cad64a30944af0c8f381
+tests/elab/fail/block-object-paren-callee.c 8dbbac023e72e23455e6b3506fb05944fb7bea5094cc86e0ec84aefcd2d0fab6
+tests/elab/fail/block-object-sizeof.c 65786e1d7c4406b9b482392696131906f7c1eb40cb852c11cfb60fc9936820a2
+tests/elab/fail/block-prototype-call-args.c b87a9d93ae763ebeeca1373b1030ad4cb7c06270fb4a92968cfd338dcce0eacb
+tests/elab/fail/block-prototype-later-conflict.c 2de6e0d32f05b081bd784581b3fe809276ab3b1e1b4f07b16df27c93bf2543f0
+tests/elab/fail/block-prototype-other-block.c e9e7b5d2a0f7042f6122eabc947b35a7ec80a40c690b3a5df26d1c9ce0ef00b4
+tests/elab/fail/block-prototype-return-incomplete.c fd4700a4ea596702054ec4e216f92a37a633201b5afe1281fafc961203a4cc94
 tests/elab/fail/block-static-function.c 150dd0b64b24c0b1a83ed9cb5f3e4898f35265dac08c77fdf5fe923656d079e2
 tests/elab/fail/builtin-constant-p-undeclared.c 860d1ade77966d75b9d15e07a48890e7f3f45b6d1b255e207adebb3e0afe3a63
 tests/elab/fail/builtin-expect-struct.c 3d2f15feec6fce7856d1d57709b2c2f2ea3cfe35d110cec529d4a764da9c717c
@@ -395,7 +404,7 @@ tests/elab/fail/builtin-libc-arg-type.c 9d4d02a3a9df08ecfac60c80ed41a6c1f4699c02
 tests/elab/fail/builtin-libc-args.c 07cfa1d8ca9001ae47c57058dc4ed3b9a3cd0244a9f209591e125899915138af
 tests/elab/fail/builtin-libc-conflicting-after.c e931079f43b45e25942a744ee4e1c1ef4fe9e183e3e56ae4f952049645528bdc
 tests/elab/fail/builtin-libc-conflicting.c 039575e576188bb039d909916ef28c0873b49167d426d9e8fbf6412bf3e8af63
-tests/elab/fail/builtin-libc-implicit-after-block.c aab189dc39e2defc1f1016fac35a344b2ccfc7511ce0ee88972a62d2306686f0
+tests/elab/fail/builtin-libc-implicit-after-block.c 8c883e92ab9d12e1b722f244fb5efa1b8eb230bf8aa2f1caae2f1d8a0ad58492
 tests/elab/fail/builtin-libc-object-after.c d924262a0d803390c1dd32bcc425ceb5f1baf64e7519b8c702977333b4b10218
 tests/elab/fail/builtin-libc-object.c adf9354acde59430df7afa8b2956c83ca43338fa5044681a6d5e7760e7837dfe
 tests/elab/fail/builtin-libc-old-style-after.c 4e2cb7888c716b22a4ab8fcc3808aa51fb4877d70c444c2722a751331c8d2a40
@@ -610,9 +619,15 @@ tests/elab/fail/gnu-inline-twice.c 964e3ce26b843d5cbf1374ec8e3fba4cddcb46b2acc66
 tests/elab/fail/identifier-list-c23.c 7e6371349783ffd5dce0fac7f0bccce0a43ec72cd677214847396f93cb4a01b2
 tests/elab/fail/identifier-list-declaration.c b28159f9393d725ee3bc2b11562b0246c9e7e3e2f5cd28068343ee48fdc4d33c
 tests/elab/fail/identifier-list-nested.c 0f812a956dd3723171e6e6dccf13829d287be3c0ef65a127766faa3b477bfc06
-tests/elab/fail/implicit-after-hidden-declaration.c 9ec99f8a28e1b11840f30baaf06aa865219a2d8eb9579d302e926fab8d5954e0
+tests/elab/fail/implicit-after-block-builtin.c fd648b186abc156dff7e8134ab6d8a9db55f16545b4f606a12eda5eec99f9908
+tests/elab/fail/implicit-after-block-conflict.c 88b56d98fa568b2ce1a60724e7c3bd7e8f0e414dae61c781bd45d16f40ac5eea
 tests/elab/fail/implicit-function.c 7a7c91d6b49a697bcfe9be4393799869dde7ccd8aa11454aa4afe571379e21bc
+tests/elab/fail/implicit-incompatible-after-block-char.c 2c4b3b5ed68f9467be00f5d7e59c2c0b1f13eb94bce31d19a2de2cb2a75796ec
+tests/elab/fail/implicit-incompatible-after-block.c e8288d904d8728be3ae14d82c8461bb0bc60af685a90d2a245443ba846da5dee
 tests/elab/fail/implicit-int.c 01d7e8607831309d1d4a71571bd07e4e7e6fe1586fff2ce7ed258a0a2f023958
+tests/elab/fail/implicit-paren-callee.c e86903bd4de6761f250c26f365c795d6e78ec32527de79a514b33dee5ebdc8eb
+tests/elab/fail/implicit-scope-block.c 5462a2f79319bf70c3cc8f0688b233c567844687680561aa70bd56610d0eb588
+tests/elab/fail/implicit-scope-function.c a2600047d32e907c2059321981521830932b1c4d78678905cdd9556acba83c30
 tests/elab/fail/incomplete-def.c cf4c36c9bc08037fec09e291b363df58c73e8a260f50d1d9a71be0ef7cb15489
 tests/elab/fail/incomplete-member.c 492ca0e595cf9e008cf876f22925ebcbaf8dbad24f60f0e53092d69aa2e21376
 tests/elab/fail/incomplete-object.c 917fda6649fc7c3bb1623f33a0a7b12491e692041fcfb653c4abc825a703ffc8
@@ -920,6 +935,8 @@ tests/elab/ok/auto-type.c c92ecadc2cd6bd1e13cfcb0da3b2b23620612c04ed306cbaa8bcad
 tests/elab/ok/bitfield-packed-volatile.c 8faaadd4dbdf6ead8476f6ddba8eaeaa3bb053794d899a5676f209c1a999701e
 tests/elab/ok/bitfield-promotion.c 1c699b521833c811e8a536dbd285ae30b5e45c1f1cc321356501d8f3993701b1
 tests/elab/ok/bitfield-wide.c c0b6330593aaa8076aa676b024482e931d994c93462a11d2a8f22aab0a70ff1a
+tests/elab/ok/block-object-call.c ba716396dae2daf4f391317e61cb8b69b0ddb21f9154ea6ead7ef59a3acc3cda
+tests/elab/ok/block-prototype-scope.c 27365a643c669f8ba3f030eb559d57e0ec67bf496b18cec4ca700d23df873472
 tests/elab/ok/builtin-inf.c 9d3857aeb362bb5f897926023108b1102dd21c3a7653367f2744f9800d52262c
 tests/elab/ok/builtin-libc-declared-after.c 516b9cc30359815d5a1a88e29a72dd67502f0514f7b270cf1fb5a583c4ed0d54
 tests/elab/ok/builtin-old-style-enum.c e9fd6a4db4e6fd728b692025c7765bb038cb626a48992a16f4aa7dba7530232f
@@ -1044,7 +1061,10 @@ tests/elab/warn/enum-range-gnu.c adf1ec4b86c82daf0bc8438c2401385e0643f3cd0382428
 tests/elab/warn/extern-initialized.c 2c5adfd0454890b9d940b5d75b6e15e910612d83d364440cc8658e668ae94d1d
 tests/elab/warn/float-overflow.c 790fdcad7d57030a2b635bea4034b613b90935e155d258cfbf81a436e81c4925
 tests/elab/warn/float-underflow.c f6c685957dd74bdd469aa12b9cd007575d41bc81057c30cb631efa080ae180b2
+tests/elab/warn/implicit-after-block-declaration.c 68126c866b39e63f5926464232a4d46e18f50732d506f5f8fec16e6cf798d538
+tests/elab/warn/implicit-again-after-block.c dbe0948328523d325688bd1a17290b191094fc7e4cfc4461d101756810d6909a
 tests/elab/warn/implicit-function-permissive.c 47fc18dc79fa86a72627db14f80dc9e87a440cd4d6ebff6d783e16c76b8e9c2e
+tests/elab/warn/implicit-redeclared-in-scope.c 977b079814f9434b0f88188d2228eb6fcfe43b961d07d0a09e3d4a8b4bbbb312
 tests/elab/warn/init-override-literal-side-effects.c bc8ff33b2c8a0983bb1228d933447b8579785a64955a1503571e9012493633de
 tests/elab/warn/init-override-side-effects.c ad4b25136b85ca33d20589260de38c6d1bc60b445bbf9ced7b707dfb9c4122d4
 tests/elab/warn/multichar.c d954285365532af628b7ec574b2d86d49d59c6a1870ce23eb63204a4eee60d44
@@ -1380,6 +1400,7 @@ tests/interp/progs/bitfield_typeof_c23.c 86123c83e99896a3347b0c17c2516a588eea83c
 tests/interp/progs/bitfield_unseq.c aed1cbd21d587ea0f80f3cc557de9dbf9b5b838005a0b5909928bf5c0d583a3a host
 tests/interp/progs/bitfield_value_types.c 7ac542dc5163cec59c22fe12059a05a5540b91e557203914c669b84bbaa21fb4 host
 tests/interp/progs/bitfields.c fc1766ee88fe8fab2ebc22005782db21b109575258d75d469891e9630773397c host
+tests/interp/progs/block_prototype_scope.c 265b0ddcad81f02e6bd415745346943d77bcfcd63ddc21daab1302f6bfc71b94 host
 tests/interp/progs/bool_static_addresses.c e239b2844686df0e6861783f0cee0e3138e43f87250010a10c53b93e6463383b host
 tests/interp/progs/bools.c ff76759848be0578d75b53b9bbcb86a9f3bff6ab1b3dddfbf27dba1d17be0d99 host
 tests/interp/progs/braced_string_init.c b33eade5979c419706d832dbc1ab1eaf918aaf75a3e1412d8e89f680f7ad584f host
@@ -1787,6 +1808,7 @@ tests/json/atomics.c cb80af95d126040598d277561da8503cbc7cb6bbe418f831c75884829ae
 tests/json/bits_enum.c 5f72c1087c373b78c1e8bc4788c9f5b01481997075a5b82d618aadfeb7093dde
 tests/json/char_pointer_sign.c e421897d86bcc4d7cb430f91bc61e5f5ebdefdaf61915d0770e18a7f96c72c08 host
 tests/json/init_order.c f8f717e7263ac17888d71cb247392cc95c91c93ee0315e811235c80b5e0caa60
+tests/json/permissive/implicit_after_block.c 6d3aafb8595f73f08f88b55faa62ae03c6b927c09639ac85a1de248f6adedfc4
 tests/json/permissive/int_ptr_add.c 4231111fa238450f6c61c177a4cf56395c01131dddc0435a818524d4fe92124b
 tests/json/regvars.c eb3eceb029fdbdea5895a3ddb872ceff2a76eaf2cdd308cafcb9e6e98ec79b85
 tests/json/sample.c 2d6322ac0069c5d975137200163c00fffc6ba91e496eeeb34a158007376eeb9c
