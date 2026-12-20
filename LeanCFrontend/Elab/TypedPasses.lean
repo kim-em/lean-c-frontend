@@ -53,7 +53,7 @@ def isOffSentinel : Stmt → Bool
 /-- The node with the flag set, if it is a floating-point operation
 (`docs/AST.md`, *The floating-point environment*). -/
 def flagNode (ty : QualType) : ExprNode → ExprNode
-  | .conv k x c fe => .conv k x c (fe || floatingConvT k x ty.ty)
+  | .conv k x c fe rp => .conv k x c (fe || floatingConvT k x ty.ty) rp
   | .arith op k a b fe => .arith op k a b (fe || floatingArith k)
   | .cmp op k a b fe => .cmp op k a b (fe || floatingCmp k)
   | .compoundAssign op k a b ct tc fc fe => .compoundAssign op k a b ct tc fc (fe || floatingArith k)
@@ -67,7 +67,7 @@ def flagNode (ty : QualType) : ExprNode → ExprNode
 operation (`flagged (flagNode ty n)` is `flagged n || floatingOp ty n`),
 answered without building the node. -/
 def floatingOp (ty : QualType) : ExprNode → Bool
-  | .conv k x _ _ => floatingConvT k x ty.ty
+  | .conv k x _ _ _ => floatingConvT k x ty.ty
   | .arith _ k _ _ _ | .compoundAssign _ k _ _ _ _ _ _ | .incDec _ _ _ k _ _
   | .atomicRMW (.arith _ k _ _ _ _) .. => floatingArith k
   | .cmp _ k _ _ _ => floatingCmp k
@@ -104,7 +104,7 @@ partial def markN : ExprNode → ExprNode
   | n@(.var _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst _ _) | n@(.stringLit _)
   | n@(.atomicFence _) | n@(.atomicSignalFence _) | n@(.sizeofType ..) | n@(.alignofType ..)
   | n@(.labelAddr ..) => n
-  | .conv k e c fe => .conv k (markE e) c fe
+  | .conv k e c fe rp => .conv k (markE e) c fe rp
   | .vlaSizeof t e => .vlaSizeof t (markE e)
   | .unary op k e => .unary op k (markE e)
   | .logNot e => .logNot (markE e)
@@ -227,7 +227,7 @@ where
     | n@(.var _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst _ _) | n@(.stringLit _)
     | n@(.atomicFence _) | n@(.atomicSignalFence _) | n@(.sizeofType ..) | n@(.alignofType ..)
     | n@(.labelAddr ..) => pure n
-    | .conv k e c fa => return .conv k (← exprM g ob e) c fa
+    | .conv k e c fa rp => return .conv k (← exprM g ob e) c fa rp
     | .vlaSizeof t e => return .vlaSizeof t (← exprM g ob e)
     | .unary op k e => return .unary op k (← exprM g ob e)
     | .logNot e => return .logNot (← exprM g ob e)

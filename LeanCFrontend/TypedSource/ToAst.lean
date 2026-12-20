@@ -29,9 +29,9 @@ def lowerVlaSizeof (x sz : Ast.Expr) (evaluate : Bool) (ty : Ast.QualType) (loc 
   let s : Ast.Expr := .mk (.vlaSizeof x.ty sz) ty .rvalue loc
   if !evaluate then s else
   let d : Ast.Expr := match x.ty.ty with
-    | .array elem _ => .mk (.conv .arrayDecay x false false) (.ofType (.pointer elem)) .rvalue x.loc
+    | .array elem _ => .mk (.conv .arrayDecay x false false []) (.ofType (.pointer elem)) .rvalue x.loc
     | _ => x
-  .mk (.comma (.mk (.conv .toVoid d false false) (.ofType .void) .rvalue loc) s) ty .rvalue loc
+  .mk (.comma (.mk (.conv .toVoid d false false []) (.ofType .void) .rvalue loc) s) ty .rvalue loc
 
 /-- What lowering reads from the program beside the node it lowers: the
 composite table, for the members of the structures that initialisers
@@ -101,7 +101,7 @@ def lowerBuiltin (l : BuiltinLowering) (args : Array Ast.Expr) (ty : Ast.QualTyp
     (loc : SrcPos) : Ast.Expr :=
   match l with
   | .arg none => args[0]?.getD (.mk (.intConst 0) ty cat loc)
-  | .arg (some (k, f, fa)) => .mk (.conv k (args[0]?.getD (.mk (.intConst 0) ty cat loc)) f fa) ty cat loc
+  | .arg (some (k, f, fa)) => .mk (.conv k (args[0]?.getD (.mk (.intConst 0) ty cat loc)) f fa []) ty cat loc
   | .intConst v => .mk (.intConst v) ty cat loc
   | .floatConst b => .mk (.floatConst b) ty cat loc
   -- A `libCall` lowering is a libc builtin's (`Elab.libCallE`), never a
@@ -164,7 +164,7 @@ def vlaSizeAst (tg : Target) (elemSize : Nat) (loc : SrcPos) : Ast.CType → Ast
   | .array (.mk e _ _) n =>
     let st : Ast.QualType := .ofType (.int tg.sizeT)
     let len : Ast.Expr := match n with
-      | .variable b => .mk (.conv .lvalue (.mk (.var (.local b)) st .lvalue loc) false false) st .rvalue loc
+      | .variable b => .mk (.conv .lvalue (.mk (.var (.local b)) st .lvalue loc) false false []) st .rvalue loc
       | .fixed k => .mk (.intConst k) st .rvalue loc
       -- (Not in a declaration: `[*]` is only in a prototype.)
       | _ => .mk (.intConst 0) st .rvalue loc
@@ -201,19 +201,19 @@ accesses and subscripts of it: the split read of a literal
 def literalBaseAst? : Ast.Expr → Option String
   | .mk (.compoundLit n _) .. => some n
   | .mk (.member y _ _) .. | .mk (.bitField y _ _) .. => literalBaseAst? y
-  | .mk (.deref (.mk (.ptrAdd (.mk (.conv .arrayDecay y _ _) ..) _ _ _) ..) _) .. => literalBaseAst? y
+  | .mk (.deref (.mk (.ptrAdd (.mk (.conv .arrayDecay y _ _ _) ..) _ _ _) ..) _) .. => literalBaseAst? y
   | _ => none
 
 /-- The compound literal whose part (or whole) the value `v` reads. -/
 def literalReadAst? : Ast.Expr → Option String
-  | .mk (.conv .lvalue x _ _) .. => literalBaseAst? x
+  | .mk (.conv .lvalue x _ _ _) .. => literalBaseAst? x
   | _ => none
 
 /-- The read `v` of a part of a compound literal (`literalReadAst?`), from
 the literal's object rather than the literal. -/
 def literalAsObjectAst : Ast.Expr → Ast.Expr
   | .mk (.compoundLit n _) ty _ loc => .mk (.var (.local n)) ty .lvalue loc
-  | .mk (.conv k y a b) ty c loc => .mk (.conv k (literalAsObjectAst y) a b) ty c loc
+  | .mk (.conv k y a b rp) ty c loc => .mk (.conv k (literalAsObjectAst y) a b rp) ty c loc
   | .mk (.member y ci i) ty c loc => .mk (.member (literalAsObjectAst y) ci i) ty c loc
   | .mk (.bitField y ci i) ty c loc => .mk (.bitField (literalAsObjectAst y) ci i) ty c loc
   | .mk (.deref p sub) ty c loc => .mk (.deref (literalAsObjectAst p) sub) ty c loc
@@ -251,7 +251,7 @@ def initSteps (steps : Array RawStep) : Array Ast.InitStep := Id.run do
   for (_, st, r) in sorted do
     match r, st with
     | true, .store p v@(.mk (.assign x@(.mk (.var (.local tmp)) ..) _) ty _ loc) =>
-      if assigned.contains tmp then out := out.push (.store p (.mk (.conv .lvalue x false false) ty .rvalue loc))
+      if assigned.contains tmp then out := out.push (.store p (.mk (.conv .lvalue x false false []) ty .rvalue loc))
       else
         assigned := assigned.insert tmp
         out := out.push (.store p v)
@@ -426,7 +426,7 @@ def ExprNode.toAst (C : LowerCtx) (ty : Ast.QualType) : ExprNode → Ast.ExprNod
   | .vlaBoundExpr bound size rest => .vlaBoundExpr bound (size.toAst C) (rest.toAst C)
   -- (`Expr.toAst` lowers it with the node's position.)
   | .vmTypeName pre x => (lowerBounds (pre.attach.foldl (fun acc ⟨s, _⟩ => acc ++ s.toAsts C) #[]) (x.toAst C) x.loc).node
-  | .conv kind e fromCast fenvAccess => .conv kind (e.toAst C) fromCast fenvAccess
+  | .conv kind e fromCast fenvAccess rp => .conv kind (e.toAst C) fromCast fenvAccess rp
   | .unary op kind e => .unary op kind (e.toAst C)
   | .logNot e => .logNot (e.toAst C)
   | .arith op kind lhs rhs fenvAccess => .arith op kind (lhs.toAst C) (rhs.toAst C) fenvAccess
@@ -467,7 +467,7 @@ def ExprNode.toAst (C : LowerCtx) (ty : Ast.QualType) : ExprNode → Ast.ExprNod
     let ss := (ss ++ declareAst d).push (.init d.name #[.store #[] (e.toAst C')])
     let (ss', C') := Stmt.bodyToAsts C' after
     .stmtExpr (C.scopeLocals[sc]?.getD #[]) (C.freeing C' (ss ++ ss'))
-      (some (.mk (.conv .lvalue (.mk (.var (.local d.name)) d.var.type .lvalue vloc) false false) vty .rvalue vloc))
+      (some (.mk (.conv .lvalue (.mk (.var (.local d.name)) d.var.type .lvalue vloc) false false []) vty .rvalue vloc))
   | .stmtExpr sc body value =>
     let (ss, C') := Stmt.bodyToAsts C body
     .stmtExpr (C.scopeLocals[sc]?.getD #[]) (C.freeing C' ss) (value.attach.map fun ⟨x, _⟩ => (x.toAst C'))
@@ -631,7 +631,7 @@ def ExprNode.ofAst : Ast.ExprNode → ExprNode
   | .alignofType operand value m => .alignofType operand value m
   | .vlaSizeof operand size => .vlaSizeof operand (Expr.ofAst size)
   | .vlaBoundExpr bound size rest => .vlaBoundExpr bound (Expr.ofAst size) (Expr.ofAst rest)
-  | .conv kind e fromCast fenvAccess => .conv kind (Expr.ofAst e) fromCast fenvAccess
+  | .conv kind e fromCast fenvAccess rp => .conv kind (Expr.ofAst e) fromCast fenvAccess rp
   | .unary op kind e => .unary op kind (Expr.ofAst e)
   | .logNot e => .logNot (Expr.ofAst e)
   | .arith op kind lhs rhs fenvAccess => .arith op kind (Expr.ofAst lhs) (Expr.ofAst rhs) fenvAccess
@@ -789,10 +789,10 @@ partial def ExprNode.toAstConst : ExprNode → Ast.ExprNode
   -- `intToPointer`, ...), with a default operand: an address converted to
   -- an integer is not lowered with the pointer constant it converts, which
   -- may nest more of them (#406).
-  | .conv kind e fromCast fenvAccess =>
+  | .conv kind e fromCast fenvAccess replaced =>
     if kind matches .lvalue | .intPromotion | .usualArith | .cast | .assign | .defaultArgPromotion | .toBool then
-      .conv kind (e.toAstConst) fromCast fenvAccess
-    else .conv kind default fromCast fenvAccess
+      .conv kind (e.toAstConst) fromCast fenvAccess replaced
+    else .conv kind default fromCast fenvAccess replaced
   | .unary op kind e => .unary op kind (e.toAstConst)
   | .logNot e => .logNot (e.toAstConst)
   | .arith op kind lhs rhs fenvAccess => .arith op kind (lhs.toAstConst) (rhs.toAstConst) fenvAccess

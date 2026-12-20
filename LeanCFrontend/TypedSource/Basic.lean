@@ -406,7 +406,8 @@ inductive ExprNode where
   bound a `vlaBoundExpr` and each evaluation `(({ (void) y; })), rest`
   around `e` (`docs/AST.md`, *Variably modified types*). -/
   | vmTypeName (bounds : Array Stmt) (e : Expr)
-  | conv (kind : ConvKind) (e : Expr) (fromCast : Bool) (fenvAccess : Bool)
+  /-- A conversion, as `Ast.ExprNode.conv` (`replaced`, there). -/
+  | conv (kind : ConvKind) (e : Expr) (fromCast : Bool) (fenvAccess : Bool) (replaced : List ConvKind)
   | unary (op : UnaryArith) (kind : ArithKind) (e : Expr)
   | logNot (e : Expr)
   | arith (op : ArithOp) (kind : ArithKind) (lhs rhs : Expr) (fenvAccess : Bool)
@@ -746,15 +747,15 @@ def builtinValue (l : BuiltinLowering) (args : Array Expr) (ty : QualType) (cat 
   match l with
   | .arg none => args[0]?.getD (.mk (.intConst 0) ty cat loc span)
   | .arg (some (k, f, fa)) =>
-    .mk (.conv k (args[0]?.getD (.mk (.intConst 0) ty cat loc span)) f fa) ty cat loc span
+    .mk (.conv k (args[0]?.getD (.mk (.intConst 0) ty cat loc span)) f fa []) ty cat loc span
   | .intConst v => .mk (.intConst v) ty cat loc span
   | .floatConst b => .mk (.floatConst b) ty cat loc span
   | .libCall fn declared called =>
     let fty : QualType := .ofType (.function declared)
-    let fe : Expr := .mk (.conv .functionDecay (.mk (.var fn) fty .lvalue loc {}) false false)
+    let fe : Expr := .mk (.conv .functionDecay (.mk (.var fn) fty .lvalue loc {}) false false [])
       (.ofType (.pointer fty)) .rvalue loc {}
     let fe := if declared.prototyped then fe else
-      .mk (.conv .pointerToPointer fe true false) (.ofType (.pointer (.ofType (.function called)))) .rvalue loc {}
+      .mk (.conv .pointerToPointer fe true false []) (.ofType (.pointer (.ofType (.function called)))) .rvalue loc {}
     -- Not generated (#228): `Elab.externCall` sets the flag on the calls of
     -- the libatomic helpers it makes this way.
     .mk (.call fe args (if declared.prototyped then declared else called) false) ty cat loc span

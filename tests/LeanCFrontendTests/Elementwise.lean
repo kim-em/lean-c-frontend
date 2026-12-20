@@ -64,7 +64,7 @@ partial def returned (p : Program) (fn : String) : List Expr := Id.run do
 /-- The node of a returned expression, under conversions. -/
 partial def strip (e : Expr) : Expr :=
   match e.node with
-  | .conv _ x _ _ => strip x
+  | .conv _ x _ _ _ => strip x
   | _ => e
 
 def isNode (op : MinMaxOp) (k : FloatKind) (fe : Bool) (e : Expr) : Bool :=
@@ -258,13 +258,13 @@ def checking : List TestCase :=
   let ld : QualType := .ofType (.float .longDouble)
   let widen := mutateBuiltins p fun e => match e.node with
     | .builtin b args n fe =>
-      some (.mk (.builtin b (args.map fun a => .mk (.conv .usualArith a false false) ld .rvalue a.loc) n fe)
+      some (.mk (.builtin b (args.map fun a => .mk (.conv .usualArith a false false []) ld .rvalue a.loc) n fe)
         ld .rvalue e.loc)
     | _ => none
   -- Operands of different types.
   let mixed := mutateBuiltins p fun e => match e.node with
     | .builtin b args n fe =>
-      some (.mk (.builtin b (args.modify 1 fun a => .mk (.conv .usualArith a false false)
+      some (.mk (.builtin b (args.modify 1 fun a => .mk (.conv .usualArith a false false [])
         (.ofType (.float .float)) .rvalue a.loc) n fe) e.ty .rvalue e.loc)
     | _ => none
   [check "the checker accepts the discarded builtin" (Check.checkWellTyped Target.x86_64_linux p matches .ok ()),

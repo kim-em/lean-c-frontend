@@ -133,8 +133,8 @@ partial def eqN (m : Squash EqMemo) : (a b : ExprNode) → R (a = b)
     ((eqQ m t t').and (eqE · x x')).imp (by intro h; simp_all)
   | .vlaBoundExpr b x r, .vlaBoundExpr b' x' r' =>
     (((R.dec (b = b') m).and (eqE · x x')).and (eqE · r r')).imp (by intro h; simp_all)
-  | .conv k x c f, .conv k' x' c' f' =>
-    ((R.dec (k = k' ∧ c = c' ∧ f = f') m).and (eqE · x x')).imp (by intro h; simp_all)
+  | .conv k x c f r, .conv k' x' c' f' r' =>
+    ((R.dec (k = k' ∧ c = c' ∧ f = f' ∧ r = r') m).and (eqE · x x')).imp (by intro h; simp_all)
   | .unary op k x, .unary op' k' x' =>
     ((R.dec (op = op' ∧ k = k') m).and (eqE · x x')).imp (by intro h; simp_all)
   | .logNot x, .logNot x' => (eqE m x x').imp (by intro h; simp_all)

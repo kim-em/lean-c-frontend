@@ -320,8 +320,8 @@ theorem ExprWT.reprog {q : Program} : ∀ {Γ : Env} {e : Expr}, ExprWT Γ e →
     .complexConst (by with_unfolding_all exact h0) (by with_unfolding_all exact h1)
   | _, _, .stringLit h0 h1 h2 h3 h4, hS =>
     .stringLit (by with_unfolding_all exact h0) (by with_unfolding_all exact h1) (hS.strings.subset h2) (by with_unfolding_all exact h3) (by with_unfolding_all exact h4)
-  | _, _, .conv h0 h1 h2 h3 h4, hS =>
-    .conv (by with_unfolding_all exact h0) (by with_unfolding_all exact h1) (by with_unfolding_all exact h2) (by with_unfolding_all exact h3) (by with_unfolding_all exact ExprWT.reprog h4 hS)
+  | _, _, .conv h0 h1 h2 h3 h5 h4, hS =>
+    .conv (by with_unfolding_all exact h0) (by with_unfolding_all exact h1) (by with_unfolding_all exact h2) (by with_unfolding_all exact h3) (by with_unfolding_all exact h5) (by with_unfolding_all exact ExprWT.reprog h4 hS)
   | _, _, .unary h0 h1 h2, hS =>
     .unary (by with_unfolding_all exact h0) (by with_unfolding_all exact h1) (by with_unfolding_all exact ExprWT.reprog h2 hS)
   | _, _, .logNot h0 h1 h2, hS =>
@@ -482,7 +482,7 @@ theorem ExprNode.takesLabel_mono {P Q : String → String → Bool} (hPQ : ∀ f
   | .labelAddr f l, h => hPQ f l h
   | .var _, h | .intConst _, h | .floatConst _, h | .complexConst .., h | .stringLit _, h
   | .sizeofType .., h | .alignofType .., h | .atomicFence _, h | .atomicSignalFence _, h => h
-  | .vlaSizeof _ e, h | .conv _ e _ _, h | .unary _ _ e, h | .logNot e, h | .deref e _, h | .addrOf e, h
+  | .vlaSizeof _ e, h | .conv _ e _ _ _, h | .unary _ _ e, h | .logNot e, h | .deref e _, h | .addrOf e, h
   | .member e _ _, h | .bitField e _ _, h | .complexPart _ e, h | .incDec _ _ e _ _ _, h
   | .ptrIncDec _ _ e _, h | .vaArg e, h | .atomicLoad e _ _, h => Expr.takesLabel_mono hPQ e h
   | .arith _ _ a b _, h | .cmp _ _ a b _, h | .ptrAdd a b _ _, h | .ptrDiff a b _, h | .logAnd a b, h

@@ -77,7 +77,7 @@ def ExprNode.eraseEnums (es : Array EnumInfo) : ExprNode → ExprNode
   | .alignofType A v m => .alignofType (A.eraseEnums es) v m
   | .vlaSizeof A sz => .vlaSizeof (A.eraseEnums es) (Expr.eraseEnums es sz)
   | .vlaBoundExpr b sz rest => .vlaBoundExpr b (Expr.eraseEnums es sz) (Expr.eraseEnums es rest)
-  | .conv k x fc fe => .conv k (Expr.eraseEnums es x) fc fe
+  | .conv k x fc fe rp => .conv k (Expr.eraseEnums es x) fc fe rp
   | .unary op k x => .unary op k (Expr.eraseEnums es x)
   | .logNot x => .logNot (Expr.eraseEnums es x)
   | .arith op k a b fe => .arith op k (Expr.eraseEnums es a) (Expr.eraseEnums es b) fe

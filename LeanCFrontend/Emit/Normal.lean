@@ -280,7 +280,7 @@ expression (`Elab.Fenv.pureConst`), or a read of the `__lcf_fenv` object
 `--emit=c` prints for one, is its value. -/
 def fenvOperand (p : Program) (t : Target) (x : Expr) : Expr :=
   let y := match x.node with
-    | .conv .lvalue (.mk (.var (.global s _)) _ _ _) _ _ => (fenvConstOf p s).getD x
+    | .conv .lvalue (.mk (.var (.global s _)) _ _ _) _ _ _ => (fenvConstOf p s).getD x
     | _ => x
   if !Elab.Fenv.pureConst y then x else
   let ty := x.ty.unqual
@@ -543,15 +543,15 @@ def unKwRefs (t : String) : String := Id.run do
 as listed (`Emit.printedCalleeFun?`, with `listedType`). -/
 partial def listedCalleeFun? (p : Program) (fn : Expr) : Option FunType :=
   match fn.node with
-  | .conv .functionDecay g _ _ | .addrOf g => designated g
-  | .conv .lvalue (.mk (.var (.global sym n)) _ _ _) _ _ =>
+  | .conv .functionDecay g _ _ _ | .addrOf g => designated g
+  | .conv .lvalue (.mk (.var (.global sym n)) _ _ _) _ _ _ =>
     let g? : Option GlobalVar := match n with
       | some nm => p.sharedGlobals.find? (·.name == nm)
       | none => p.globals.find? (·.symbol == sym)
     match (g?.map (·.type.ty) : Option CType) with
     | some (.pointer (.mk (.function pt) _ _)) => some pt
     | _ => none
-  | .conv .pointerToPointer d false _ => listedCalleeFun? p d
+  | .conv .pointerToPointer d false _ _ => listedCalleeFun? p d
   | _ => none
 where
   designated (g : Expr) : Option FunType :=
@@ -575,7 +575,7 @@ def callArgs (p : Program) (fn : Expr) (args : Array Expr) (ft : FunType) : Arra
   if TypeNames.calleeCast ft pt (args.map (·.ty.ty)) then return args
   return (args.zip pt.params.toArray).map fun (a, q) =>
     let q := q.valueType
-    if a.ty.ty.same q.ty then a else .mk (.conv .cast a true false) q .rvalue a.loc
+    if a.ty.ty.same q.ty then a else .mk (.conv .cast a true false []) q .rvalue a.loc
 
 /-- The callee of a call (of type `ft`) as listed: the function a direct
 call names, or the callee that the output calls through a cast to the
@@ -586,12 +586,12 @@ one (`TypeNames.calleeCast`, `Emit.castCallee?`, #398): `((int (*)())f)(1,
 add, stays. -/
 def printerCallee (t : Target) (p : Program) (fn : Expr) (args : Array Expr) (ft : FunType) : Expr :=
   let direct (d : Expr) : Expr := match d.node with
-    | .conv .functionDecay g _ _ => g
-    | .conv .pointerToPointer (.mk (.conv .functionDecay g _ _) _ _ _) false _ => g
+    | .conv .functionDecay g _ _ _ => g
+    | .conv .pointerToPointer (.mk (.conv .functionDecay g _ _ _) _ _ _) false _ _ => g
     | _ => d
   match fn.node, fn.ty.ty with
-  | .conv .functionDecay g _ _, _ => g
-  | .conv .pointerToPointer d true _, .pointer (.mk (.function cft) _ _) =>
+  | .conv .functionDecay g _ _ _, _ => g
+  | .conv .pointerToPointer d true _ _, .pointer (.mk (.function cft) _ _) =>
     match listedCalleeFun? p d with
     | some lt =>
       let st := Elab.layoutState { target := t } p
@@ -722,7 +722,7 @@ volatile access to `v`: how `--emit=c` reads a split volatile parameter in
 the declarators of later parameters. -/
 def volatileView? (e : Expr) : Option String :=
   match e.node with
-  | .deref (.mk (.conv _ (.mk (.addrOf (.mk (.var (.local n)) vt _ _)) _ _ _) _ _) _ _ _) _ =>
+  | .deref (.mk (.conv _ (.mk (.addrOf (.mk (.var (.local n)) vt _ _)) _ _ _) _ _ _) _ _ _) _ =>
     if e.ty.quals.volatile && !vt.quals.volatile && e.ty.ty == vt.ty then some n else none
   | _ => none
 
@@ -736,7 +736,7 @@ def ldbl64Rounding? (c : BCtx) (x : Expr) (ty : QualType) : Option Expr :=
   match x.node with
   | .builtin (.toIntegral op) #[a] _ fe =>
     match a.node with
-    | .conv _ y _ _ =>
+    | .conv _ y _ _ _ =>
       if y.ty.ty == .float .longDouble then
         some (.mk (.builtin (.toIntegral op) #[y] ((Builtin.toIntegral op).defaultName ++ "l") fe) ty.unqual .rvalue x.loc)
       else none
@@ -751,7 +751,7 @@ use (a cast of `int (*f(void))[]` to `int (*(*)(void))[3]` is kept: it
 sets the stride of the pointer `f` returns). -/
 def retypedFnConv (c : BCtx) (x : Expr) (t : CType) : Bool :=
   let g? := match x.node with
-    | .conv .functionDecay g _ _ | .addrOf g => some g
+    | .conv .functionDecay g _ _ _ | .addrOf g => some g
     | _ => none
   match g?, t with
   | some g, .pointer (.mk (.function cft) _ _) =>
@@ -772,13 +772,13 @@ partial def simp (c : BCtx) (e : Expr) : Expr :=
     else .mk (.intConst v) ty cat loc
   -- `--emit=c` prints a `vlaSizeof` as its size expression.
   | .mk (.vlaSizeof _ sz) _ _ _ => simp c sz
-  | .mk (.conv k x fc fa) ty cat loc =>
+  | .mk (.conv k x fc fa rp) ty cat loc =>
     let x := simp c x
     -- A bit-field's value promoted to GCC's type of its width
     -- (`IntKind.bits`), then converted to another type: `--emit=c` prints
     -- the promotion implicitly, so the cast applies to the value itself.
     let x := match x.node, x.ty.ty, ty.ty with
-      | .conv .intPromotion y _ _, .int (.bits ..), t => if sameLoose x.ty.ty t then x else y
+      | .conv .intPromotion y _ _ _, .int (.bits ..), t => if sameLoose x.ty.ty t then x else y
       | _, _, _ => x
     if k != .toVoid && sameLoose x.ty.ty ty.ty then x
     -- The decay or the address of a function converted to the pointer to a
@@ -796,9 +796,9 @@ partial def simp (c : BCtx) (e : Expr) : Expr :=
         .mk (.intConst (Elab.wrapTo c.t kk v)) ty.unqual .rvalue loc
       -- A string literal's array, decayed and converted to a pointer to
       -- its element type with added qualifiers (`__func__` is `const`).
-      | .conv .arrayDecay a _ _, .pointer q, .pointer q' =>
-        if isStringArray c a && q.ty.same q'.ty then x else .mk (.conv k x fc fa) ty cat loc
-      | _, _, _ => .mk (.conv k x fc fa) ty cat loc
+      | .conv .arrayDecay a _ _ _, .pointer q, .pointer q' =>
+        if isStringArray c a && q.ty.same q'.ty then x else .mk (.conv k x fc fa rp) ty cat loc
+      | _, _, _ => .mk (.conv k x fc fa rp) ty cat loc
   | .mk (.unary .neg kind x) ty cat loc =>
     let x := simp c x
     match x.node, ty.ty with
@@ -885,7 +885,7 @@ def pathLv (p : Program) (root : Expr) (path : Array SubobjectStep) : Expr := Id
       let el := match e.ty.ty with
         | .array el _ => el
         | _ => default
-      let ptr := Expr.mk (.conv .arrayDecay e false false) (.ofType (.pointer el)) .rvalue default
+      let ptr := Expr.mk (.conv .arrayDecay e false false []) (.ofType (.pointer el)) .rvalue default
       e := .mk (.deref (.mk (.ptrAdd ptr (.mk (.intConst i) (.ofType (.int .int)) .rvalue default) 0 false)
         (.ofType (.pointer el)) .rvalue default) false) el .lvalue default
   return e
@@ -894,13 +894,13 @@ def pathLv (p : Program) (root : Expr) (path : Array SubobjectStep) : Expr := Id
 decayed array `x`. -/
 partial def stripConvs (e : Expr) : Expr :=
   match e.node with
-  | .conv _ x _ _ => stripConvs x
+  | .conv _ x _ _ _ => stripConvs x
   | _ => e
 
 partial def pointee? (e : Expr) : Option Expr :=
   match e.node with
-  | .conv .arrayDecay x _ _ => some x
-  | .conv _ x _ _ => pointee? x
+  | .conv .arrayDecay x _ _ _ => some x
+  | .conv _ x _ _ _ => pointee? x
   | .addrOf x => some x
   | _ => none
 
@@ -930,9 +930,9 @@ partial def px (e : Expr) : B String := do
   | .floatConst b => return s!"f{b.toNat}:{← tyB e.ty}"
   | .complexConst re im => return s!"c{re.toNat},{im.toNat}:{← tyB e.ty}"
   | .stringLit s => return "@" ++ target c.ext c.strs s
-  | .conv .lvalue x _ _ | .conv .arrayDecay x _ _ | .conv .functionDecay x _ _ => px x
-  | .conv .toTransparentUnion x _ _ => return s!"((transparent {← tyB e.ty}) {← px x})"
-  | .conv _ x _ fe => return s!"(({← tyB e.ty}){fenvStr fe} {← pf fe x})"
+  | .conv .lvalue x _ _ _ | .conv .arrayDecay x _ _ _ | .conv .functionDecay x _ _ _ => px x
+  | .conv .toTransparentUnion x _ _ _ => return s!"((transparent {← tyB e.ty}) {← px x})"
+  | .conv _ x _ fe _ => return s!"(({← tyB e.ty}){fenvStr fe} {← pf fe x})"
   | .unary op k x => return s!"({if op == .neg then "neg" else "~"}.{arithKindStr k} {← px x})"
   | .logNot x => return s!"(! {← px x})"
   | .arith op k a b fe => return s!"({arithOpName op}.{arithKindStr k}{fenvStr fe} {← pf fe a} {← pf fe b})"
@@ -1040,7 +1040,7 @@ partial def stepStrs (root : Expr) (st : InitStep) : B (Array String) := do
     if isScalarTy t.ty || (lv.node matches .bitField ..) then
       let z : Expr := match t.ty with
         | .float fk => .mk (.floatConst (FloatBits.zero (c.t.floatFormat fk))) t.unqual .rvalue default
-        | .pointer _ => .mk (.conv .nullToPointer (.mk (.intConst 0) (.ofType (.int .int)) .rvalue default) false false) t.unqual .rvalue default
+        | .pointer _ => .mk (.conv .nullToPointer (.mk (.intConst 0) (.ofType (.int .int)) .rvalue default) false false []) t.unqual .rvalue default
         | _ => .mk (.intConst 0) t.unqual .rvalue default
       return #[s!"(= {← px lv} {← px z})"]
     -- With a volatile part, as the output's byte stores (`volatileByteStores`).
@@ -1188,7 +1188,7 @@ partial def pureSame (a b : Expr) : Bool :=
   | .intConst x, .intConst y => x == y
   | .sizeofType t x _, .sizeofType t' y _ | .alignofType t x _, .alignofType t' y _ => t == t' && x == y
   | .var x, .var y => x == y
-  | .conv k x _ _, .conv k' y _ _ => k == k' && pureSame x y
+  | .conv k x _ _ _, .conv k' y _ _ _ => k == k' && pureSame x y
   | .arith op k x y _, .arith op' k' x' y' _ => op == op' && k == k' && pureSame x x' && pureSame y y'
   | _, _ => false
 
@@ -1359,9 +1359,9 @@ def bodyLines (f : FunctionDecl) (b : FunctionBody) : B (Array String) := do
       -- them.)
       let inV : Expr := .mk (.var (.local inName)) inc .lvalue default
       let rd : Expr := if inc.ty.isAtomic then .mk (.atomicLoad inV .seqCst false) inc.valueType .rvalue default
-        else .mk (.conv .lvalue inV false false) inc.unqual .rvalue default
+        else .mk (.conv .lvalue inV false false []) inc.unqual .rvalue default
       let tgt := if prm.var.type.ty.isAtomic then prm.var.type.valueType else prm.var.type.unqual
-      let x : Expr := .mk (.conv .cast rd true prm.fenvAccess) tgt .rvalue default
+      let x : Expr := .mk (.conv .cast rd true prm.fenvAccess []) tgt .rvalue default
       entry := entry.push (.init prm.var.name #[.store #[] x])
       entryLocals := entryLocals.push prm.var.name
     else

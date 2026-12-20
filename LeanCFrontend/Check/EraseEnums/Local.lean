@@ -38,7 +38,7 @@ theorem bitFieldRead?_eraseEnums (x : Expr) :
   rcases x with ⟨n, T, c, loc⟩
   rw [bitFieldRead?, bitFieldRead?]
   cases n
-  case conv k y fc fe => cases k <;> simp [bitFieldOf?_eraseEnums]
+  case conv k y fc fe _ => cases k <;> simp [bitFieldOf?_eraseEnums]
   case bitField y ci i =>
     have := bitFieldOf?_eraseEnums Γ (.mk (.bitField y ci i) T c loc)
     simp only [Expr.eraseEnums_mk, ExprNode.eraseEnums_bitField] at this
@@ -736,7 +736,7 @@ theorem TransparentArgOK.eraseEnums (H : EnumsErasable Γ.prog) {a : Expr} {P : 
     TransparentArgOK Γ.eraseEnums (a.eraseEnums Γ.prog.enums) (P.eraseEnums Γ.prog.enums) := by
   rcases a with ⟨nd, T, c, l⟩
   cases nd
-  case conv k x fc fe =>
+  case conv k x fc fe _ =>
     cases k
     case toTransparentUnion =>
       unfold TransparentArgOK at h ⊢
@@ -932,7 +932,7 @@ theorem MemcpyConstSizeOK.eraseEnums {n : Expr} (h : MemcpyConstSizeOK Γ n) :
   unfold MemcpyConstSizeOK at h ⊢
   rcases n with ⟨nd, T, c, l⟩
   cases nd
-  case conv k x fc fe =>
+  case conv k x fc fe _ =>
     rcases x with ⟨nx, X, cx, lx⟩
     cases nx
     case intConst v => simpa [intKindOf_pe, isIntegerTy_pe] using h
@@ -1075,7 +1075,7 @@ theorem bufferOperandB_eraseEnums (v : Expr) :
     bufferOperandB Γ.eraseEnums (v.eraseEnums Γ.prog.enums) = bufferOperandB Γ v := by
   rcases v with ⟨nd, T, c, l⟩
   cases nd
-  case conv k x fc fe =>
+  case conv k x fc fe _ =>
     cases k <;> simp [bufferOperandB, isBitFieldB_eraseEnums, isRegVarExpr_eraseEnums]
   all_goals simp [bufferOperandB]
 
@@ -1305,7 +1305,7 @@ theorem asmSymbolicImm_def (x : Expr) :
     asmSymbolicImm Γ x = (Γ.target.asm.symbolicImm &&
       if isPointerTy x.ty.ty then asmSymbolicOK Γ x
       else match x.node with
-        | .conv .pointerToInt y _ _ =>
+        | .conv .pointerToInt y _ _ _ =>
           isIntegerTy Γ.prog x.ty.ty && sizeOfTy Γ.target Γ.prog x.ty.ty == some Γ.target.pointer.size &&
             asmSymbolicOK Γ y
         | _ => false) := by

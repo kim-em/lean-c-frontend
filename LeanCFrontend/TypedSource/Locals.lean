@@ -127,7 +127,7 @@ termination_by e => sizeOf e
 /-- `Expr.collect` of a node of type `ty`. -/
 def ExprNode.collect (cur : Nat) (ty : Ast.CType) (c : Collected) : ExprNode → Collected
   | .paren e _ | .sizeofExpr _ e | .offsetof _ _ _ e | .typesCompatible _ _ _ _ e | .generic _ e _ _ _
-  | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e
+  | .vlaSizeof _ e | .conv _ e _ _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e
   | .member e _ _ | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e
   | .atomicLoad e _ _ =>
     Expr.collect cur c e

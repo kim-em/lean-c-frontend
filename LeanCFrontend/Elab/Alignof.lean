@@ -162,9 +162,9 @@ integer conversions and unary arithmetic applied: GCC does not fold it to
 a constant. -/
 partial def offsetReadsObject (e : AExpr) : Bool :=
   match e.unparen.rawNode with
-  | .conv .lvalue _ _ _ => true
-  | .conv .intPromotion x _ _ | .conv .usualArith x _ _ | .conv .cast x _ _
-  | .conv .assign x _ _ | .unary _ _ x => x.ty.ty.isInteger && offsetReadsObject x
+  | .conv .lvalue _ _ _ _ => true
+  | .conv .intPromotion x _ _ _ | .conv .usualArith x _ _ _ | .conv .cast x _ _ _
+  | .conv .assign x _ _ _ | .unary _ _ x => x.ty.ty.isInteger && offsetReadsObject x
   | _ => false
 
 /-- `e` without its parentheses and `_Generic` selections, which GCC looks
@@ -194,7 +194,7 @@ partial def ptrWalk (s : State) (p : AExpr) (acc : Array (PtrStep × AExpr) := #
   | _ =>
       let p := p.unparen
       match p.rawNode with
-      | .conv kind x _ _ =>
+      | .conv kind x _ _ _ =>
         if nopPtrConv s kind x p.ty then ptrWalk s x (acc.push (.conv, p))
         -- `X` decayed, with `X` an indirection `*Q`, is `Q` converted.
         else if kind == .arrayDecay then
@@ -333,9 +333,9 @@ constant (`&x + i - i`, `(long *) (i & 0)`, `q + (a - q)`). -/
 partial def assignedConstant? (st : State) (r : AExpr) : Option Bool :=
   if (ptrConst st r).isSome then some true else
   match (stripParens r).unparen.rawNode with
-  | .conv .lvalue y _ _ => if y.ty.quals.const then none else some false
-  | .conv .arrayDecay y _ _ | .conv .functionDecay y _ _ | .addrOf y => addressConstant? st y
-  | .conv _ x _ _ => assignedConstant? st x
+  | .conv .lvalue y _ _ _ => if y.ty.quals.const then none else some false
+  | .conv .arrayDecay y _ _ _ | .conv .functionDecay y _ _ _ | .addrOf y => addressConstant? st y
+  | .conv _ x _ _ _ => assignedConstant? st x
   -- What is not a constant stepped by an offset that cannot cancel it: an
   -- integer constant expression (`q + 1`), or the value of an object
   -- (`q + i`; but `q + (a - q)` is `a`, a constant, in GCC 14).
@@ -408,7 +408,7 @@ partial def derefCandidates (p : AExpr) (ety : QualType) (pos : SrcPos) : ElabM 
     if j == steps.size then
       let target? : Option AExpr := match (stripParens base).unparen.rawNode with
         | .addrOf y => some y
-        | .conv .arrayDecay y _ _ | .conv .functionDecay y _ _ => some y
+        | .conv .arrayDecay y _ _ _ | .conv .functionDecay y _ _ _ => some y
         | _ => none
       if let some y := target? then
         if QualType.same ety y.ty then
@@ -503,7 +503,7 @@ partial def ptrAlignAt (steps : Array (PtrStep × AExpr)) (base : AExpr) (j : Na
         | none => unsure
     | .ptrCompoundAssign .. | .vmPtrCompoundAssign .. => return #[target]
     | .intConst _ => return #[1]
-    | .conv _ x _ _ => return (if x.ty.ty.isPointer then unsure else #[1])
+    | .conv _ x _ _ _ => return (if x.ty.ty.isPointer then unsure else #[1])
     -- A comma expression whose left operand has side effects (a call, an
     -- assignment, an increment, a volatile read) is 1 (GCC 14 and 15, at
     -- `-O0` and `-O2`: `*(char *)(f (), p)` is 1, `*(short *)(f (), p)`
@@ -565,7 +565,7 @@ partial def valueCandidates (e : AExpr) (pos : SrcPos) : ElabM (Array Nat) := do
   match e.rawNode with
   -- A read has the object's type, as written (`(0, t)` keeps the
   -- alignment of `L16 t`, not that of an object declared with `aligned`).
-  | .conv .lvalue y _ _ | .atomicLoad y .. | .atomicStore y .. | .atomicExchange y ..
+  | .conv .lvalue y _ _ _ | .atomicLoad y .. | .atomicStore y .. | .atomicExchange y ..
   | .atomicRMW _ y .. => return #[← readAlign y.ty pos]
   | .atomicOp a => return #[← match atomicObjType? a with
     | some q => readAlign q pos
@@ -591,7 +591,7 @@ partial def valueCandidates (e : AExpr) (pos : SrcPos) : ElabM (Array Nat) := do
     -- A function named in the call has its own declarations; one called
     -- through a pointer may be any of a compatible type.
     let name? : Option String := match (stripParens f).unparen.rawNode with
-      | .conv .functionDecay g _ _ => match (stripParens g).unparen.rawNode with
+      | .conv .functionDecay g _ _ _ => match (stripParens g).unparen.rawNode with
         | .var (.global sym n?) =>
           let byKey := (List.range st.functions.size).find? (linkKey true · == sym)
           let i? := byKey <|> (List.range st.functions.size).find? (st.functions[·]!.symbol == sym)

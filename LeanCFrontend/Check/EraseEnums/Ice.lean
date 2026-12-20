@@ -30,7 +30,7 @@ theorem iceForm_eraseEnums (e : Expr) : iceForm p.eraseEnums (e.eraseEnums p.enu
     (motive_9 := fun l => ∀ x ∈ l, iceForm p.eraseEnums (x.eraseEnums p.enums) = iceForm p x)
     (motive_10 := fun _ => True) (motive_11 := fun _ => True)
   case conv =>
-    intro k x fc fe ih T c l
+    intro k x fc fe _ ih T c l
     rcases x with ⟨nx, X, cx, lx⟩
     cases nx <;> simp_all [iceForm, isIntegerTy_pe]
   case builtin =>
@@ -66,7 +66,7 @@ theorem iceVal_eraseEnums (e : Expr) : iceVal t p.eraseEnums (e.eraseEnums p.enu
     (motive_9 := fun l => ∀ x ∈ l, iceVal t p.eraseEnums (x.eraseEnums p.enums) = iceVal t p x)
     (motive_10 := fun _ => True) (motive_11 := fun _ => True)
   case conv =>
-    intro k x fc fe ih T c l
+    intro k x fc fe _ ih T c l
     rcases x with ⟨nx, X, cx, lx⟩
     cases nx
     case floatConst =>
@@ -223,7 +223,7 @@ theorem lvalAddr_ptrVal_eraseEnums (ld : Bool) : ∀ n : Nat,
         all_goals
           simp only [Expr.eraseEnums_mk] at h1
           simp_all [ptrVal]
-      case conv k y fc fe =>
+      case conv k y fc fe _ =>
         cases k <;> simp [ptrVal, ih.1 y, ih.2 y, isNullPtrConst_eraseEnums, iceVal_eraseEnums,
           namedInit_eraseEnums]
         rcases namedInit p y with _ | ⟨_ | _ | _ | _ | _ | _⟩ <;> simp [StaticInit.eraseEnums, ih.2]
@@ -257,7 +257,7 @@ theorem underAligned_eraseEnums : ∀ n : Nat,
       all_goals simp [underAligned, ih.1, ih.2]
     · rcases x with ⟨nd, T, c, l⟩
       cases nd
-      case conv k y fc fe => cases k <;> simp [ptrUnderAligned, ih.1, ih.2]
+      case conv k y fc fe _ => cases k <;> simp [ptrUnderAligned, ih.1, ih.2]
       case var v => cases v <;> simp [ptrUnderAligned]
       all_goals simp [ptrUnderAligned, ih.1, ih.2]
 

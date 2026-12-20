@@ -864,6 +864,36 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **A folded round trip in a static initialiser records the source's
+  conversions (#451, from lvcc; new, in place in AST version 1, from the
+  commit that makes it; docs/AST.md, *Conversions* and *Static and thread
+  storage*).** A static initialiser that converts an address to an
+  integer and back (`static F p = (F)(unsigned long)impl;`, `(void
+  *)(unsigned long)impl`, `(F)(unsigned long)&obj`, `(int *)((long)a +
+  4)`) is still folded, in `GlobalInit.typed`, to the pointer constant of
+  the address, a `pointerToPointer` conversion (`(F)impl`, `(int *)((char
+  *)a + 4)`), but that conversion now says which of the source's
+  conversions it stands for: the conversion node has a new field,
+  `ExprNode.conv`'s `replaced : List ConvKind` (also in the typed source
+  tree; JSON `"replaced":["pointerToInt","intToPointer"]`, written only
+  when not empty; the decoder rejects an empty array), in source order:
+  `pointerToInt`, the conversions between integers on the way (`(int
+  *)(long)(unsigned long)&obj` gives `[pointerToInt, cast,
+  intToPointer]`), then `intToPointer`. Every other conversion has it
+  empty, so their JSON is unchanged. `WellTyped` and the checker accept a
+  record only on a `pointerToPointer` conversion of a static initialiser
+  (`Env.staticInit`, set by `Env.global`) and only of that form
+  (`ReplacedOK`, a tightening); what a pointer constant evaluates to
+  (`ptrVal`) and the flattened initialiser are unchanged. A consumer
+  that refuses implementation-defined pointer-integer conversions
+  (6.3.2.3p5, p6) can now give the source's reason for these
+  initialisers, and refuse `(G)(unsigned long)impl` between different
+  function pointer types as it refuses it on an automatic object; one
+  that ignores the field sees the same AST as before. `--emit=c` prints
+  the folded pointer constant, as before, so its output has no record.
+  Staged oracle entries changed only for the corpus programs with such an
+  initialiser (re-recorded); `asm` immediates, which fold the same round
+  trips, record nothing.
 - **Source positions are per file, and the frontend's headers are named
   `<cfrontend-include>/NAME` (#402, #290; a deliberate change in place in
   AST version 1, decision 36, from the commit that makes it; docs/AST.md,

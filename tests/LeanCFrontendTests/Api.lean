@@ -609,7 +609,7 @@ variably modified type name (`(({ (void) y; })), x`, `Elab/Body.lean`,
 `afterBounds` and `boundStmts`) is part of the lowering of variable length
 arrays, not a statement expression of the source. -/
 def boundsOnly (body : Array Stmt) (v : Option Expr) : Bool :=
-  v.isNone && body.all fun s => s matches .expr (.mk (.conv .toVoid _ _ _) _ _ _)
+  v.isNone && body.all fun s => s matches .expr (.mk (.conv .toVoid _ _ _ _) _ _ _)
 
 /-- A `stmtExpr` that is the compare-exchange loop of a read-modify-write
 of an atomic object that is not lock-free (a `libatomic` call, then
@@ -620,7 +620,7 @@ part of the lowering of atomics, not a statement expression of the
 source. -/
 def casLoopOnly (body : Array Stmt) : Bool :=
   let callOf (g : String) (x : Expr) : Bool := match x.node with
-    | .call (.mk (.conv .functionDecay (.mk (.var (.global f _)) _ _ _) _ _) _ _ _) _ _ _ => f == g
+    | .call (.mk (.conv .functionDecay (.mk (.var (.global f _)) _ _ _) _ _ _) _ _ _) _ _ _ => f == g
     | _ => false
   let loadAt (i : Nat) : Bool := match body[i]? with
     | some (.expr x) => callOf "__atomic_load" x
@@ -642,7 +642,7 @@ mutual
 partial def exprF (x : Expr) : List ProfileFeature :=
   typeF x.ty.ty ++ match x.node with
     | .complexConst .. => [.complex]
-    | .conv .cast a true _ => (if x.ty.ty matches .composite _ then [.nonscalarCast] else []) ++ exprF a
+    | .conv .cast a true _ _ => (if x.ty.ty matches .composite _ then [.nonscalarCast] else []) ++ exprF a
     | .stmtExpr _ body v =>
       (if boundsOnly body v then [] else if casLoopOnly body then [.atomics] else [.stmtExpr]) ++
         body.toList.flatMap stmtF ++ v.toList.flatMap exprF
@@ -654,7 +654,7 @@ partial def exprF (x : Expr) : List ProfileFeature :=
     | .vmPtrDiff a b c => .vla :: exprF a ++ exprF b ++ exprF c
     | .vmPtrCompoundAssign a b c _ => .vla :: exprF a ++ exprF b ++ exprF c
     | .vmPtrIncDec _ _ a b | .vlaBoundExpr _ a b => .vla :: exprF a ++ exprF b
-    | .conv _ a _ _ | .unary _ _ a | .logNot a | .deref a _ | .addrOf a | .member a _ _ | .bitField a _ _
+    | .conv _ a _ _ _ | .unary _ _ a | .logNot a | .deref a _ | .addrOf a | .member a _ _ | .bitField a _ _
     | .complexPart _ a | .vaArg a | .incDec _ _ a _ _ _ | .ptrIncDec _ _ a _ => exprF a
     | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
     | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ =>

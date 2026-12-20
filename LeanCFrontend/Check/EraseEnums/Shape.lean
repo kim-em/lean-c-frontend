@@ -83,7 +83,7 @@ variable {es : Array EnumInfo}
 @[simp] theorem ExprNode.eraseEnums_alignofType : (ExprNode.alignofType A v m).eraseEnums es = .alignofType (A.eraseEnums es) v m := rfl
 @[simp] theorem ExprNode.eraseEnums_vlaSizeof : (ExprNode.vlaSizeof A sz).eraseEnums es = .vlaSizeof (A.eraseEnums es) (Expr.eraseEnums es sz) := rfl
 @[simp] theorem ExprNode.eraseEnums_vlaBoundExpr : (ExprNode.vlaBoundExpr b sz rest).eraseEnums es = .vlaBoundExpr b (Expr.eraseEnums es sz) (Expr.eraseEnums es rest) := rfl
-@[simp] theorem ExprNode.eraseEnums_conv : (ExprNode.conv k x fc fe).eraseEnums es = .conv k (Expr.eraseEnums es x) fc fe := rfl
+@[simp] theorem ExprNode.eraseEnums_conv : (ExprNode.conv k x fc fe rp).eraseEnums es = .conv k (Expr.eraseEnums es x) fc fe rp := rfl
 @[simp] theorem ExprNode.eraseEnums_unary : (ExprNode.unary op k x).eraseEnums es = .unary op k (Expr.eraseEnums es x) := rfl
 @[simp] theorem ExprNode.eraseEnums_logNot : (ExprNode.logNot x).eraseEnums es = .logNot (Expr.eraseEnums es x) := rfl
 @[simp] theorem ExprNode.eraseEnums_arith : (ExprNode.arith op k a b fe).eraseEnums es = .arith op k (Expr.eraseEnums es a) (Expr.eraseEnums es b) fe := rfl
@@ -195,7 +195,7 @@ variable {nd : ExprNode} {st : Stmt} {si : InitStep}
   cases nd <;> simp [and_assoc, and_comm, and_left_comm]
 @[simp] theorem ExprNode.eraseEnums_eq_vlaBoundExpr : nd.eraseEnums es = .vlaBoundExpr b sz rest ↔ ∃ sz₀ rest₀, nd = .vlaBoundExpr b sz₀ rest₀ ∧ sz₀.eraseEnums es = sz ∧ rest₀.eraseEnums es = rest := by
   cases nd <;> simp [and_assoc, and_comm, and_left_comm]
-@[simp] theorem ExprNode.eraseEnums_eq_conv : nd.eraseEnums es = .conv k x fc fe ↔ ∃ x₀, nd = .conv k x₀ fc fe ∧ x₀.eraseEnums es = x := by
+@[simp] theorem ExprNode.eraseEnums_eq_conv : nd.eraseEnums es = .conv k x fc fe rp ↔ ∃ x₀, nd = .conv k x₀ fc fe rp ∧ x₀.eraseEnums es = x := by
   cases nd <;> simp [and_assoc, and_comm, and_left_comm]
 @[simp] theorem ExprNode.eraseEnums_eq_unary : nd.eraseEnums es = .unary op k x ↔ ∃ x₀, nd = .unary op k x₀ ∧ x₀.eraseEnums es = x := by
   cases nd <;> simp [and_assoc, and_comm, and_left_comm]
@@ -790,17 +790,17 @@ theorem entryStmtAvail_eraseEnums (params declared : List String) (s : Stmt) :
     rcases e with ⟨n, T, c, l⟩
     cases n
     all_goals try rfl
-    case conv k x fc fe => cases k <;> rfl
+    case conv k x fc fe _ => cases k <;> rfl
     rename_i a b
     rcases a with ⟨na, Ta, ca, la⟩
     cases na <;> try rfl
     rename_i v; cases v <;> try rfl
     rcases b with ⟨nb, Tb, cb, lb⟩
     cases nb <;> try rfl
-    rename_i k y fc fe
+    rename_i k y fc fe _
     rcases y with ⟨ny, Ty, cy, ly⟩
     cases ny <;> try rfl
-    rename_i k2 z fc2 fe2
+    rename_i k2 z fc2 fe2 _
     cases k2 <;> try rfl
     rcases z with ⟨nz, Tz, cz, lz⟩
     cases nz <;> try rfl
@@ -832,14 +832,14 @@ theorem isRealToComplexUsual_eraseEnums (x : Expr) :
     isRealToComplexUsual (x.eraseEnums es) = isRealToComplexUsual x := by
   rcases x with ⟨n, T, c, l⟩
   cases n <;> try rfl
-  rename_i k y fc fe
+  rename_i k y fc fe _
   cases k <;> try rfl
   simp [isRealToComplexUsual, isComplexTy_eraseEnums]
 
 theorem directCallee?_eraseEnums (fn : Expr) : (fn.eraseEnums es).directCallee? = fn.directCallee? := by
   rcases fn with ⟨n, T, c, l⟩
   cases n <;> try rfl
-  case conv k h fc fe =>
+  case conv k h fc fe _ =>
   cases k <;> try rfl
   case functionDecay =>
     rcases h with ⟨nh, Th, ch, lh⟩
@@ -847,7 +847,7 @@ theorem directCallee?_eraseEnums (fn : Expr) : (fn.eraseEnums es).directCallee? 
   case pointerToPointer =>
     rcases h with ⟨nh, Th, ch, lh⟩
     cases nh <;> try rfl
-    rename_i k2 g fc2 fe2
+    rename_i k2 g fc2 fe2 _
     cases k2 <;> try rfl
     rcases g with ⟨ng, ⟨tyg, qg, wg⟩, cg, lg⟩
     cases tyg <;> try rfl

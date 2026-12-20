@@ -671,7 +671,7 @@ def inf : FloatBits := FloatBits.inf .binary64 false
 `double`. -/
 def gVar : Expr := e (.var (.global "g")) dzT .lvalue
 def yVar : Expr := e (.var (.global "y")) dT .lvalue
-def rd (x : Expr) : Expr := e (.conv .lvalue x false false) x.ty.unqual
+def rd (x : Expr) : Expr := e (.conv .lvalue x false false []) x.ty.unqual
 
 def state (t : Target) : IState :=
   { ctx := mkCtx default t, cfg := {}, fuel := 10000 }
@@ -713,16 +713,16 @@ def interpTests : List TestCase :=
      (.ok (.complex inf inf false false)),
    checkEq "-(1 - 0i)" (ev (e (.unary .neg .complexDouble (cc (d 1) negZero)) dzT))
      (.ok (.complex (d (-1)) 0 false false)),
-   checkEq "(_Bool)(0 + nan i)" (ev (e (.conv .toBool (cc 0 nan) false false) boolT)) (.ok (.int 1)),
-   checkEq "(_Bool)(-0 + 0i)" (ev (e (.conv .toBool (cc negZero 0) false false) boolT)) (.ok (.int 0)),
+   checkEq "(_Bool)(0 + nan i)" (ev (e (.conv .toBool (cc 0 nan) false false []) boolT)) (.ok (.int 1)),
+   checkEq "(_Bool)(-0 + 0i)" (ev (e (.conv .toBool (cc negZero 0) false false []) boolT)) (.ok (.int 0)),
    checkEq "!(0 + 1i)" (ev (e (.logNot (cc 0 (d 1))) intT)) (.ok (.int 0)),
-   checkEq "(int)(-2.5 + 7i)" (ev (e (.conv .cast (cc 0xc004000000000000 (d 7)) false false) intT)) (.ok (.int (-2))),
+   checkEq "(int)(-2.5 + 7i)" (ev (e (.conv .cast (cc 0xc004000000000000 (d 7)) false false []) intT)) (.ok (.int (-2))),
    check "(int)(1e300 + 0i) overflows"
-     (match ev (e (.conv .cast (cc 0x7e37e43c8800759c 0) false false) intT) with
+     (match ev (e (.conv .cast (cc 0x7e37e43c8800759c 0) false false []) intT) with
       | .error m => m.startsWith "ub float-to-int-overflow" | _ => false),
-   checkEq "(double _Complex)3" (ev (e (.conv .cast (e (.intConst 3) intT) false false) dzT)) (.ok (.complex (d 3) 0 false false)),
-   checkEq "(double)(2 + 3i)" (ev (e (.conv .cast (cc (d 2) (d 3)) false false) dT)) (.ok (.float (d 2) false)),
-   checkEq "(float _Complex)(1 + 2i)" (ev (e (.conv .cast (cc (d 1) (d 2)) false false) fzT))
+   checkEq "(double _Complex)3" (ev (e (.conv .cast (e (.intConst 3) intT) false false []) dzT)) (.ok (.complex (d 3) 0 false false)),
+   checkEq "(double)(2 + 3i)" (ev (e (.conv .cast (cc (d 2) (d 3)) false false []) dT)) (.ok (.float (d 2) false)),
+   checkEq "(float _Complex)(1 + 2i)" (ev (e (.conv .cast (cc (d 1) (d 2)) false false []) fzT))
      (.ok (.complex (FloatBits.ofInt .binary32 1) (FloatBits.ofInt .binary32 2) false false)),
    checkEq "-0 + 0i == 0 - 0i" (ev (e (.cmp .eq .complexDouble (cc negZero 0) (cc 0 negZero) false) intT))
      (.ok (.int 1)),

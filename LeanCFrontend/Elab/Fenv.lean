@@ -43,7 +43,7 @@ def isOffSentinel : Stmt → Bool
 /-- The node with the flag set, if it is a floating-point operation
 (`docs/AST.md`, *The floating-point environment*). -/
 def flagNode (ty : QualType) : ExprNode → ExprNode
-  | .conv k x c fe => .conv k x c (fe || floatingConv k x ty.ty)
+  | .conv k x c fe rp => .conv k x c (fe || floatingConv k x ty.ty) rp
   | .arith op k a b fe => .arith op k a b (fe || floatingArith k)
   | .cmp op k a b fe => .cmp op k a b (fe || floatingCmp k)
   | .compoundAssign op k a b ct tc fc fe => .compoundAssign op k a b ct tc fc (fe || floatingArith k)
@@ -57,7 +57,7 @@ def flagNode (ty : QualType) : ExprNode → ExprNode
 operation (`flagged (flagNode ty n)` is `flagged n || floatingOp ty n`),
 answered without building the node. -/
 def floatingOp (ty : QualType) : ExprNode → Bool
-  | .conv k x _ _ => floatingConv k x ty.ty
+  | .conv k x _ _ _ => floatingConv k x ty.ty
   | .arith _ k _ _ _ | .compoundAssign _ k _ _ _ _ _ _ | .incDec _ _ _ k _ _
   | .atomicRMW (.arith _ k _ _ _ _) .. => floatingArith k
   | .cmp _ k _ _ _ => floatingCmp k
@@ -74,7 +74,7 @@ partial def markN : ExprNode → ExprNode
   | n@(.var _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst _ _) | n@(.stringLit _)
   | n@(.atomicFence _) | n@(.atomicSignalFence _) | n@(.sizeofType ..) | n@(.alignofType ..)
   | n@(.labelAddr ..) => n
-  | .conv k e c fe => .conv k (markE e) c fe
+  | .conv k e c fe rp => .conv k (markE e) c fe rp
   | .vlaSizeof t e => .vlaSizeof t (markE e)
   | .unary op k e => .unary op k (markE e)
   | .logNot e => .logNot (markE e)
@@ -149,7 +149,7 @@ def mark (ss : Array Stmt) : Array Stmt := ss.map markS
 
 /-- Whether a node carries the `fenvAccess` flag. -/
 def flagged : ExprNode → Bool
-  | .conv _ _ _ fe | .arith _ _ _ _ fe | .cmp _ _ _ _ fe | .compoundAssign _ _ _ _ _ _ _ fe
+  | .conv _ _ _ fe _ | .arith _ _ _ _ fe | .cmp _ _ _ _ fe | .compoundAssign _ _ _ _ _ _ _ fe
   | .incDec _ _ _ _ _ fe | .builtin _ _ _ fe | .atomicRMW (.arith _ _ _ _ _ fe) .. => fe
   | _ => false
 
@@ -177,7 +177,7 @@ where
     | .intConst _ | .floatConst _ | .complexConst .. | .sizeofType .. | .alignofType .. => true
     | .unary _ _ x | .logNot x => go x
     | .arith _ _ a b fe | .cmp _ _ a b fe => !fe && go a && go b
-    | .conv k x _ fe =>
+    | .conv k x _ fe _ =>
       !fe && !(k matches .lvalue | .arrayDecay | .functionDecay | .toVoid) && go x
     | .logAnd a b | .logOr a b => go a && go b
     | .cond c a b => go c && go a && go b
@@ -191,10 +191,10 @@ def sinkPrefix : String := "__lcf_fenv_r"
 name; its declaration is `init n #[]`). -/
 def sinkOf? : ExprNode → Option Expr
   | .stmtExpr #[n] #[.init d #[], .expr (.mk (.assign (.mk (.var (.local m)) _ _ _) x) _ _ _)]
-      (some (.mk (.conv .lvalue (.mk (.var (.local k)) _ _ _) _ _) _ _ _)) =>
+      (some (.mk (.conv .lvalue (.mk (.var (.local k)) _ _ _) _ _ _) _ _ _)) =>
     if n == d && n == m && m == k && n.startsWith sinkPrefix then
       match x.node with
-      | .conv .assign y _ _ => some y
+      | .conv .assign y _ _ _ => some y
       | _ => some x
     else none
   | _ => none
@@ -224,7 +224,7 @@ def declSinkOf? (slot : String → Bool) : ExprNode → Option Expr
   | .assign (.mk (.var (.global s _)) _ _ _) x =>
     if s.startsWith declSinkPrefix && slot s then
       match x.node with
-      | .conv .assign y _ _ => some y
+      | .conv .assign y _ _ _ => some y
       | _ => some x
     else none
   | _ => none
@@ -236,7 +236,7 @@ shape, it can be the function's only operation with the flag). -/
 def sinkConvFlagged : ExprNode → Bool
   | .stmtExpr _ #[_, .expr (.mk (.assign _ x) _ _ _)] _ =>
     match x.node with
-    | .conv .assign _ _ fe => fe
+    | .conv .assign _ _ fe _ => fe
     | _ => false
   | _ => false
 
@@ -261,7 +261,7 @@ partial def evE (deep : Bool) (e : Expr) (acc : Evidence) : Evidence :=
   match e.node with
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType ..
   | .labelAddr .. | .atomicFence _ | .atomicSignalFence _ => acc
-  | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
+  | .vlaSizeof _ x | .conv _ x _ _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _
   | .atomicLoad x _ _ => evE deep x acc
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b

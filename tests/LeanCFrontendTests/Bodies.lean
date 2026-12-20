@@ -31,7 +31,7 @@ mutual
 /-- Every expression node in an expression, outermost first. -/
 partial def exprNodes (e : Expr) : Array Expr :=
   #[e] ++ match e.node with
-  | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
+  | .conv _ x _ _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ => exprNodes x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _
@@ -498,7 +498,7 @@ def vmPtrUpdateTests : List TestCase :=
 where
   mapRet (g : Expr → Expr) (q : Program) : Program :=
     let atV (e : Expr) : Expr := match e with
-      | .mk (.conv k x c fe) ty cat loc => .mk (.conv k (g x) c fe) ty cat loc
+      | .mk (.conv k x c fe _) ty cat loc => .mk (.conv k (g x) c fe []) ty cat loc
       | _ => g e
     let rec go : Stmt → Stmt
       | .block ls ss => .block ls (ss.map go)
@@ -527,7 +527,7 @@ def typeQueryTests : List TestCase :=
     | _ => none
   let vla := ns.filter (·.node matches .vlaSizeof ..)
   let casts := ns.filter fun e => match e.node with
-    | .conv .cast x _ _ => e.ty.ty.same x.ty.ty
+    | .conv .cast x _ _ _ => e.ty.ty.same x.ty.ty
     | _ => false
   let (z, _) := elabC "int g(int *p) { return (void *)0 == (void *)(void *)0 && p != (void *)(void *)0; }"
   let (enumC, _) := elabC "enum E { A = sizeof (long), B = _Alignof (int) }; int a[sizeof (short)];"
@@ -594,7 +594,7 @@ where
   operand of the bounds a type name sets). -/
   mapRet (g : Expr → Expr) (q : Program) : Program :=
     let rec atV (e : Expr) : Expr := match e with
-      | .mk (.conv k x c _) ty cat loc => .mk (.conv k (g x) c false) ty cat loc
+      | .mk (.conv k x c _ _) ty cat loc => .mk (.conv k (g x) c false []) ty cat loc
       | .mk (.comma x y) ty cat loc => .mk (.comma x (g y)) ty cat loc
       | .mk (.vlaBoundExpr b x r) ty cat loc => .mk (.vlaBoundExpr b x (atV r)) ty cat loc
       | _ => g e
@@ -636,8 +636,8 @@ def builtinTests : List TestCase :=
   -- The program with the builtin returned (or converted there) renamed.
   let rename (nm : String) (q : Program) : Program :=
     let fix (e : Expr) : Expr := match e with
-      | .mk (.conv k (.mk (.builtin bb xs _ fe) T c l) fc fa) T' c' l' =>
-        .mk (.conv k (.mk (.builtin bb xs nm fe) T c l) fc fa) T' c' l'
+      | .mk (.conv k (.mk (.builtin bb xs _ fe) T c l) fc fa _) T' c' l' =>
+        .mk (.conv k (.mk (.builtin bb xs nm fe) T c l) fc fa []) T' c' l'
       | .mk (.builtin bb xs _ fe) T c l => .mk (.builtin bb xs nm fe) T c l
       | e => e
     let rec go : Stmt → Stmt
@@ -732,8 +732,8 @@ def builtinTests : List TestCase :=
 by `g` (for the checker's must-fail tests). -/
 def mapAssignConv (g : ConvKind → Bool → Option Bool) (q : Program) : Program :=
   mapBodies q fun
-    | .expr (.mk (.assign l (.mk (.conv k x c _) rt rc rl)) t cat loc) =>
-      #[.expr (.mk (.assign l (.mk (.conv k x ((g k c).getD c) false) rt rc rl)) t cat loc)]
+    | .expr (.mk (.assign l (.mk (.conv k x c _ _) rt rc rl)) t cat loc) =>
+      #[.expr (.mk (.assign l (.mk (.conv k x ((g k c).getD c) false []) rt rc rl)) t cat loc)]
     | s => #[s]
 
 /-- Variadic embedder builtins (`BuiltinDecl.variadic`, #77). -/
@@ -756,7 +756,7 @@ def variadicBuiltinTests : List TestCase :=
   let unpromote (q : Program) : Program := mapBodies q fun
     | .expr (.mk (.builtin .embedder args n _) t c l) =>
       #[.expr (.mk (.builtin .embedder (args.map fun a => match a.node with
-        | .conv .defaultArgPromotion x _ _ => x
+        | .conv .defaultArgPromotion x _ _ _ => x
         | _ => a) n false) t c l)]
     | s => #[s]
   let rt (q : Program) : Bool := (JsonCodec.roundTrip q).toOption.isSome
@@ -897,11 +897,11 @@ def castFlagTests : List TestCase :=
   let (p, ds) := elabC src
   let ns := nodesOf p "f"
   let flagged := ns.filterMap fun e => match e.node with
-    | .conv k _ true _ => some k
+    | .conv k _ true _ _ => some k
     | _ => none
-  let unflaggedPtr := count ns fun e => e.node matches .conv .pointerToPointer _ false _
+  let unflaggedPtr := count ns fun e => e.node matches .conv .pointerToPointer _ false _ _
   let castKinds (q : Program) : Array ConvKind := (nodesOf q "f").filterMap fun e => match e.node with
-    | .conv k _ true _ => some k
+    | .conv k _ true _ _ => some k
     | _ => none
   let out := Emit.emitC Target.x86_64_linux Dialect.default p
   let (p2, ds2) := elabC out
@@ -919,7 +919,7 @@ def castFlagTests : List TestCase :=
    checkEq "the implicit conversion of q = vp is not flagged" unflaggedPtr 1,
    check "no implicit conversion is flagged"
      (ns.all fun e => match e.node with
-       | .conv .lvalue _ c _ | .conv .arrayDecay _ c _ | .conv .functionDecay _ c _ | .conv .assign _ c _ => !c
+       | .conv .lvalue _ c _ _ | .conv .arrayDecay _ c _ _ | .conv .functionDecay _ c _ _ | .conv .assign _ c _ _ => !c
        | _ => true),
    check "the JSON round trip keeps the flags" ((JsonCodec.roundTrip p).toOption.isSome),
    check "fromCast is written only when true"
@@ -933,8 +933,8 @@ def castFlagTests : List TestCase :=
      (errorIds ds2 == [] && flagged.all fun k => (castKinds p2).contains k) s!"{out}",
    check "a flagged lvalue conversion is rejected (must fail)"
      (!ok (mapBodies p fun
-        | .expr (.mk (.assign l (.mk (.conv .lvalue x _ _) rt rc rl)) t cat loc) =>
-          #[.expr (.mk (.assign l (.mk (.conv .lvalue x true false) rt rc rl)) t cat loc)]
+        | .expr (.mk (.assign l (.mk (.conv .lvalue x _ _ _) rt rc rl)) t cat loc) =>
+          #[.expr (.mk (.assign l (.mk (.conv .lvalue x true false []) rt rc rl)) t cat loc)]
         | s => #[s])),
    check "a flagged assign conversion is rejected (must fail)"
      (!ok (mapAssignConv (fun k _ => if k == .assign then some true else none) p)),
@@ -945,8 +945,8 @@ def castFlagTests : List TestCase :=
    check "a floating operand of an integer constant needs a cast (review of #86)"
      (let (z, dz) := elabC "int *f(void) { return (int)0.5; }"
       let unflag (q : Program) : Program := mapBodies q fun
-        | .ret (some (.mk (.conv k (.mk (.conv k' x _ _) t' c' l') c0 _) t c l)) =>
-          #[.ret (some (.mk (.conv k (.mk (.conv k' x false false) t' c' l') c0 false) t c l))]
+        | .ret (some (.mk (.conv k (.mk (.conv k' x _ _ _) t' c' l') c0 _ _) t c l)) =>
+          #[.ret (some (.mk (.conv k (.mk (.conv k' x false false []) t' c' l') c0 false []) t c l))]
         | s => #[s]
       errorIds dz == [] && ok z && !ok (unflag z) &&
         errorIds (elabC "int a[(int)1.5]; _Static_assert((_Bool)0.5, \"\");").2 == []),
@@ -995,7 +995,7 @@ def sourceFactTests : List TestCase :=
       let rec go (e : Expr) : Expr := match e with
         | .mk (.deref x _) t c l => .mk (.deref (go x) flag) t c l
         | .mk (.arith op k a b fe) t c l => .mk (.arith op k (go a) (go b) fe) t c l
-        | .mk (.conv k x f fe) t c l => .mk (.conv k (go x) f fe) t c l
+        | .mk (.conv k x f fe _) t c l => .mk (.conv k (go x) f fe []) t c l
         | .mk (.member x i j) t c l => .mk (.member (go x) i j) t c l
         | e => e
       #[.ret (some (go e))]
@@ -1211,7 +1211,7 @@ def transparentTests : List TestCase :=
     "void f(int k, char *cp) { iv((void *)&k); iv(&k); iv(cp); iv(0); bx((unsigned char)1); bx(s.u8);" ++
     " bx(3); tb(__atomic_test_and_set(&flag, 5)); }")
   let ops := (nodesOf p "f").filterMap fun e => match e.node with
-    | .conv .toTransparentUnion x _ _ => some x
+    | .conv .toTransparentUnion x _ _ _ => some x
     | _ => none
   let intP : CType := .pointer (.ofType (.int .int))
   let voidP : CType := .pointer (.ofType .void)
@@ -1776,9 +1776,9 @@ def nullPointerTests : List TestCase :=
   -- `nullToPointer` of `(void *)0` at `t`, with the cast flag `c`.
   let nullAt (t : CType) (c : Bool) (e : Expr) : Bool :=
     match e.node with
-    | .conv .nullToPointer x c' _ =>
+    | .conv .nullToPointer x c' _ _ =>
       c' == c && e.ty.ty.same t && x.ty.ty.same (.pointer (.ofType .void)) &&
-        (x.node matches .conv .nullToPointer (.mk (.intConst 0) ..) true _)
+        (x.node matches .conv .nullToPointer (.mk (.intConst 0) ..) true _ _)
     | _ => false
   -- The value of a named pointer, not converted.
   let read (t : CType) (e : Expr) : Bool := (e.node matches .conv .lvalue ..) && e.ty.ty.same t
@@ -1814,7 +1814,7 @@ def nullPointerTests : List TestCase :=
      (cond "h1" (read cvoidP) (nullAt cvoidP false)),
    check "(const void *)(void *)0" (ret "h2" (nullAt cvoidP true)),
    check "vp == (void *)0 converts nothing"
-     (cmp "h3" (read (.pointer (.ofType .void))) (fun e => e.node matches .conv .nullToPointer (.mk (.intConst 0) ..) true _)),
+     (cmp "h3" (read (.pointer (.ofType .void))) (fun e => e.node matches .conv .nullToPointer (.mk (.intConst 0) ..) true _ _)),
    check "(void *)0 == cvp" (cmp "h4" (nullAt cvoidP false) (read cvoidP)),
    check "const void *q = (void *)0"
      (match ((initOf pr "h5" "q")[0]? : Option InitStep) with
@@ -1895,7 +1895,7 @@ def charSignTests : List TestCase :=
     s!"return {cast "byte *"}c; }"
   let (pi, dsi) := elabC (src fun t => String.mk (List.replicate (t.length + 2) ' '))
   let (pc, dsc) := elabC (src fun t => "(" ++ t ++ ")")
-  let casts (q : Program) := count (nodesOf q "f") fun e => e.node matches .conv .pointerToPointer _ true _
+  let casts (q : Program) := count (nodesOf q "f") fun e => e.node matches .conv .pointerToPointer _ true _ _
   let out := Emit.emitC Target.x86_64_linux Dialect.default pi
   let (p2, ds2) := elabC out
   let (pv, dsv) := elabC
@@ -1915,7 +1915,7 @@ def charSignTests : List TestCase :=
    checkEq "variadic and unprototyped arguments: no conversion but the format string's"
      (count (nodesOf pv "f") fun e => e.node matches .conv .pointerToPointer ..) 1,
    checkEq "variadic and unprototyped arguments: no cast"
-     (count (nodesOf pv "f") fun e => e.node matches .conv .pointerToPointer _ true _) 0,
+     (count (nodesOf pv "f") fun e => e.node matches .conv .pointerToPointer _ true _ _) 0,
    checkEq "_Generic matches by compatibility (C17)"
      (errorIds (elabC "int f(char *c) { return _Generic(c, unsigned char *: 1, signed char *: 2); }").2)
      ["expr.generic-no-match"],

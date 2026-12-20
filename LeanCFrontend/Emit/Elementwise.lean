@@ -89,7 +89,7 @@ def isHelper (f : FunctionDecl) : Bool := (helperDef? f).isSome
 one. -/
 def calledHelper? (fn : Expr) : Option Helper :=
   match fn.node with
-  | .conv .functionDecay (.mk (.var (.global s none)) _ _ _) _ _ => helperOf? s
+  | .conv .functionDecay (.mk (.var (.global s none)) _ _ _) _ _ _ => helperOf? s
   | _ => none
 
 /-- The program with the calls of the helpers it defines as the

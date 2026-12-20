@@ -66,9 +66,9 @@ def fN (es : Array EnumInfo) (q : Cache es) : (n : ExprNode) → Res es (ExprNod
     let r1 := fE es q sz
     let r2 := fE es r1.1.2 rest
     ⟨(.vlaBoundExpr b (r1.1.1) (r2.1.1), r2.1.2), by rw [r1.2, r2.2]; rfl⟩
-  | .conv k x fc fe =>
+  | .conv k x fc fe rp =>
     let r1 := fE es q x
-    ⟨(.conv k (r1.1.1) fc fe, r1.1.2), by rw [r1.2]; rfl⟩
+    ⟨(.conv k (r1.1.1) fc fe rp, r1.1.2), by rw [r1.2]; rfl⟩
   | .unary op k x =>
     let r1 := fE es q x
     ⟨(.unary op k (r1.1.1), r1.1.2), by rw [r1.2]; rfl⟩

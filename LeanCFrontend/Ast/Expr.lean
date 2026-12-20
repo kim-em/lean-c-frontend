@@ -941,8 +941,14 @@ inductive ExprNode where
   operand (lvalue conversion, decay) and every implicit conversion have it
   false. `fenvAccess`: the conversion is a floating-point operation in the
   scope of `#pragma STDC FENV_ACCESS ON` (`docs/AST.md`, *The floating-point
-  environment*), as for `arith`. -/
-  | conv (kind : ConvKind) (e : Expr) (fromCast : Bool) (fenvAccess : Bool)
+  environment*), as for `arith`. `replaced`: empty, except on a
+  `pointerToPointer` conversion of a static initialiser that the frontend
+  folded from an address converted to an integer and back
+  (`(F)(unsigned long)impl`, `(int *)((long)a + 4)`), where it lists the
+  kinds of the source's conversions this one stands for, in source order:
+  `pointerToInt`, the conversions between integers on the way, then
+  `intToPointer` (`docs/AST.md`, *Static and thread storage*). -/
+  | conv (kind : ConvKind) (e : Expr) (fromCast : Bool) (fenvAccess : Bool) (replaced : List ConvKind)
   /-- `-e` or `~e` in `kind`. A negation is exact and raises no floating-point
   exception, so it is never in FENV_ACCESS scope. -/
   | unary (op : UnaryArith) (kind : ArithKind) (e : Expr)
@@ -1248,14 +1254,14 @@ theorem sizeOf_node_lt (e : Expr) : sizeOf e.node < sizeOf e := by
 /-- Whether a call argument is converted into a transparent union
 (`ConvKind.toTransparentUnion`). -/
 def isTransparentArg : Expr → Bool
-  | .mk (.conv .toTransparentUnion _ _ _) _ _ _ => true
+  | .mk (.conv .toTransparentUnion _ _ _ _) _ _ _ => true
   | _ => false
 
 /-- What a call argument passes: for one converted into a transparent union
 (`ConvKind.toTransparentUnion`), the operand of the conversion, which is
 part of the call; otherwise the argument. -/
 def argOperand : Expr → Expr
-  | .mk (.conv .toTransparentUnion x _ _) _ _ _ => x
+  | .mk (.conv .toTransparentUnion x _ _ _) _ _ _ => x
   | a => a
 
 /-- Whether a call argument is `__builtin_va_arg_pack()` (`Builtin.vaArgPack`),
@@ -1282,7 +1288,7 @@ def effectFree (e : Expr) : Bool :=
   match _h : e.node with
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. | .labelAddr .. => true
-  | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
+  | .conv _ x _ _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x => effectFree x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b => effectFree a && effectFree b
@@ -1309,7 +1315,7 @@ also allows registers, which the clobbers take (`"ai"(&g)` with `eax`
 clobbered), but computes `&a[1]` printed as `&*(a + 1)` into a register. -/
 def plainAddress : Expr → Bool
   | .mk (.ptrAdd ..) _ _ _ => false
-  | .mk (.conv _ x _ _) _ _ _ | .mk (.addrOf x) _ _ _ | .mk (.deref x _) _ _ _
+  | .mk (.conv _ x _ _ _) _ _ _ | .mk (.addrOf x) _ _ _ | .mk (.deref x _) _ _ _
   | .mk (.member x _ _) _ _ _ | .mk (.complexPart _ x) _ _ _ => plainAddress x
   | .mk (.cond c a b) _ _ _ => plainAddress c && plainAddress a && plainAddress b
   | _ => true
@@ -1324,7 +1330,7 @@ def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
   | .var (.local n) => P n
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. | .labelAddr .. => false
-  | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
+  | .vlaSizeof _ e | .conv _ e _ _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
   | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
     Expr.namesLocal P e
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
@@ -1383,7 +1389,7 @@ def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
   | .var (.global n _) => P n
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. | .labelAddr .. => false
-  | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
+  | .vlaSizeof _ e | .conv _ e _ _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
   | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
     Expr.namesGlobal P e
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
@@ -1441,7 +1447,7 @@ def ExprNode.takesLabel (P : String → String → Bool) : ExprNode → Bool
   | .labelAddr f l => P f l
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => false
-  | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
+  | .vlaSizeof _ e | .conv _ e _ _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
   | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
     Expr.takesLabel P e
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
@@ -1501,7 +1507,7 @@ outermost first. -/
   match e.node with
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. | .labelAddr .. => acc
-  | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
+  | .vlaSizeof _ x | .conv _ x _ _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ => r acc x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _

@@ -509,9 +509,9 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
       obtain ⟨sd', hm, rfl, hs⟩ := hC.syms s _ hsd
       exact .stringLit hc h.1 hm hs (StringSym.typeOK_toSym.1 h.2.2)
     · simp at h
-  | C, hC, .mk (.conv k x fc _) T cat loc, h => by
+  | C, hC, .mk (.conv k x fc _ rp) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
-    exact .conv h.1 h.2.1.1 h.2.1.2 h.2.2.1 (checkExpr_sound C hC x h.2.2.2)
+    exact .conv h.1 h.2.1.1 h.2.1.2 h.2.2.1 h.2.2.2.1 (checkExpr_sound C hC x h.2.2.2.2)
   | C, hC, .mk (.unary op k x) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
     exact .unary h.1 h.2.1 (checkExpr_sound C hC x h.2.2)
@@ -725,7 +725,7 @@ theorem checkArgs_sound : ∀ (C : Ctx), C.Valid → ∀ (es : List Expr), check
   | C, hC, .mk n T cat loc :: es, h => by
     intro a ha
     cases n
-    case conv k x fc fe =>
+    case conv k x fc fe rp =>
       by_cases hk : k = .toTransparentUnion
       · subst hk
         simp only [checkArgs, ite_true, bind_ok] at h
@@ -734,7 +734,7 @@ theorem checkArgs_sound : ∀ (C : Ctx), C.Valid → ∀ (es : List Expr), check
         · exact checkArgs_sound C hC es h.2 a ha
       · simp only [checkArgs, hk, ite_false, bind_ok] at h
         rcases List.mem_cons.1 ha with rfl | ha
-        · have : (Expr.mk (.conv k x fc fe) T cat loc).argOperand = .mk (.conv k x fc fe) T cat loc := by
+        · have : (Expr.mk (.conv k x fc fe rp) T cat loc).argOperand = .mk (.conv k x fc fe rp) T cat loc := by
             cases k <;> simp_all [Expr.argOperand]
           rw [this]; exact fun _ => checkExpr_sound C hC _ h.1
         · exact checkArgs_sound C hC es h.2 a ha

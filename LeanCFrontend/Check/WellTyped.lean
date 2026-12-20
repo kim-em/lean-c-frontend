@@ -490,7 +490,7 @@ def vlaSizeB : CType → Expr → Bool
   | .array (.mk el _ _) n, .mk (.arith .mul (.unsigned w) len esz _) T .rvalue _ =>
     w == t.intWidth t.sizeT && T.ty == .int t.sizeT &&
     (match n, len with
-     | .variable b, .mk (.conv .lvalue (.mk (.var (.local b')) T' .lvalue _) _ _) T'' .rvalue _ =>
+     | .variable b, .mk (.conv .lvalue (.mk (.var (.local b')) T' .lvalue _) _ _ _) T'' .rvalue _ =>
        b == b' && T'.ty == .int t.sizeT && T''.ty == .int t.sizeT
      | .fixed k, .mk (.intConst k') T' .rvalue _ => k == k' && T'.ty == .int t.sizeT
      | _, _ => false) &&
@@ -801,9 +801,13 @@ structure Env where
   those whose address `&&label` takes (`ExprNode.labelAddr`) and a computed
   goto may go to. Statement expressions do not change it. -/
   fnLabels : List (String × Live) := []
+  /-- Whether the expressions judged are the scalars of a static
+  initialiser (`Env.global`), the only place a conversion records the
+  source's conversions it replaces (`ReplacedOK`). -/
+  staticInit : Bool := false
 
 /-- The environment of a static initialiser: no automatic objects. -/
-def Env.global (t : Target) (p : Program) : Env := { target := t, prog := p }
+def Env.global (t : Target) (p : Program) : Env := { target := t, prog := p, staticInit := true }
 
 /-! ## Labels and `case` labels -/
 
@@ -837,7 +841,7 @@ def bindersE (acc : List String × List String) : Expr → List String × List S
 def bindersN (acc : List String × List String) : ExprNode → List String × List String
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. | .labelAddr .. => acc
-  | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
+  | .vlaSizeof _ e | .conv _ e _ _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
   | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
     bindersE acc e
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
@@ -898,7 +902,7 @@ def vmStaticsE (acc : List String) : Expr → List String
 def vmStaticsN (acc : List String) : ExprNode → List String
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. | .labelAddr .. => acc
-  | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
+  | .vlaSizeof _ e | .conv _ e _ _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
   | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
     vmStaticsE acc e
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
@@ -1012,7 +1016,7 @@ def forInitsE : Expr → Bool
 def forInitsN : ExprNode → Bool
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. | .labelAddr .. => true
-  | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
+  | .vlaSizeof _ e | .conv _ e _ _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
   | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
     forInitsE e
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
@@ -1073,9 +1077,9 @@ or exchange is the right operand of an assignment to the result buffer,
 whose value is discarded, `(void)(*r = node)`; a store has type `void`.
 Their results are used nowhere else. -/
 def bufferFormsE : Expr → Bool
-  | .mk (.conv .toVoid (.mk (.assign rd (.mk (.atomicLoad x _ true) _ _ _)) _ _ _) _ _) _ _ _ =>
+  | .mk (.conv .toVoid (.mk (.assign rd (.mk (.atomicLoad x _ true) _ _ _)) _ _ _) _ _ _) _ _ _ =>
     bufferFormsE rd && bufferFormsE x
-  | .mk (.conv .toVoid (.mk (.assign rd (.mk (.atomicExchange x v _ true) _ _ _)) _ _ _) _ _) _ _ _ =>
+  | .mk (.conv .toVoid (.mk (.assign rd (.mk (.atomicExchange x v _ true) _ _ _)) _ _ _) _ _ _) _ _ _ =>
     bufferFormsE rd && bufferFormsE x && bufferFormsE v
   | .mk (.atomicStore x v _ true) T _ _ => (T.ty matches .void) && bufferFormsE x && bufferFormsE v
   | .mk n _ _ _ => bufferFormsN n
@@ -1084,7 +1088,7 @@ def bufferFormsN : ExprNode → Bool
   | .alignofType .. | .labelAddr .. => true
   | .atomicLoad e _ b => !b && bufferFormsE e
   | .atomicExchange a v _ b => !b && bufferFormsE a && bufferFormsE v
-  | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
+  | .vlaSizeof _ e | .conv _ e _ _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
   | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e =>
     bufferFormsE e
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
@@ -1300,7 +1304,7 @@ object. An evaluated comma has no value (`iceVal`). -/
 def iceForm : Expr → Bool
   | .mk (.intConst _) T _ _ | .mk (.sizeofType ..) T _ _ | .mk (.alignofType ..) T _ _ =>
     isIntegerTy p T.ty
-  | .mk (.conv k x fc _) T _ _ =>
+  | .mk (.conv k x fc _ _) T _ _ =>
     iceConvKind k && isIntegerTy p T.ty &&
       match x with
       | .mk (.floatConst _) X _ _ =>
@@ -1335,7 +1339,7 @@ def iceVal : Expr → Option Int
   | .mk (.intConst v) T _ _ => if isIntegerTy p T.ty then some v else none
   | .mk (.sizeofType _ v _) T _ _ | .mk (.alignofType _ v _) T _ _ =>
     if isIntegerTy p T.ty then some (v : Int) else none
-  | .mk (.conv k x fc _) T _ _ =>
+  | .mk (.conv k x fc _ _) T _ _ =>
     if k = .intPromotion ∨ k = .usualArith ∨ k = .assign ∨ k = .cast ∨ k = .toBool ∨
         k = .defaultArgPromotion then
       match intKindOf p T.ty with
@@ -1414,9 +1418,9 @@ def isNullPtrConst (x : Expr) : Bool :=
   (x.ty.ty = .nullptr ||
    (isIntegerTy p x.ty.ty && iceVal t p x = some 0) ||
    match x with
-   | .mk (.conv .nullToPointer y _ _) T _ _ =>
+   | .mk (.conv .nullToPointer y _ _ _) T _ _ =>
      T.ty.erase = .pointer (.mk .void {} none) && isIntegerTy p y.ty.ty && iceVal t p y = some 0
-   | .mk (.conv .cast y _ _) T _ _ =>
+   | .mk (.conv .cast y _ _ _) T _ _ =>
      T.ty.erase = .pointer (.mk .void {} none) && y.ty.ty.erase = T.ty.erase && isNullPtrConst y
    | _ => false)
 termination_by sizeOf x
@@ -1529,14 +1533,14 @@ def ptrVal (ld : Bool) : Nat → Expr → Option PtrVal
   -- `&*q` is `q`, which is not dereferenced (6.5.3.2p3), also when it is
   -- an integer value.
   | n + 1, .mk (.addrOf (.mk (.deref q _) _ _ _)) _ _ _ => ptrVal ld n q
-  | n + 1, .mk (.conv .arrayDecay x _ _) _ _ _ | n + 1, .mk (.conv .functionDecay x _ _) _ _ _
+  | n + 1, .mk (.conv .arrayDecay x _ _ _) _ _ _ | n + 1, .mk (.conv .functionDecay x _ _ _) _ _ _
   | n + 1, .mk (.addrOf x) _ _ _ => (lvalAddr ld n x).map fun (s, o) => .addr s o
-  | n + 1, .mk (.conv .pointerToPointer x _ _) _ _ _ => ptrVal ld n x
-  | n + 1, .mk (.conv .cast x _ _) T _ _ => if isPointerTy T.ty then ptrVal ld n x else none
-  | _ + 1, .mk (.conv .nullToPointer x _ _) _ _ _ => if isNullPtrConst t p x then some (.int 0) else none
-  | _ + 1, .mk (.conv .intToPointer x _ _) _ _ _ =>
+  | n + 1, .mk (.conv .pointerToPointer x _ _ _) _ _ _ => ptrVal ld n x
+  | n + 1, .mk (.conv .cast x _ _ _) T _ _ => if isPointerTy T.ty then ptrVal ld n x else none
+  | _ + 1, .mk (.conv .nullToPointer x _ _ _) _ _ _ => if isNullPtrConst t p x then some (.int 0) else none
+  | _ + 1, .mk (.conv .intToPointer x _ _ _) _ _ _ =>
     (iceVal t p x).map fun v => .int (toBits (8 * t.pointer.size) v)
-  | n + 1, .mk (.conv .lvalue x _ _) _ _ _ =>
+  | n + 1, .mk (.conv .lvalue x _ _ _) _ _ _ =>
     if !ld then none else
     match namedInit p x with
     | some (.scalar v) => ptrVal ld n v
@@ -1683,7 +1687,7 @@ bit-field, and a comma or statement expression whose value is one of
 these. -/
 def bitFieldRead? (x : Expr) : Option Member :=
   match _h : x.node with
-  | .conv .lvalue l _ _ => bitFieldOf? Γ l
+  | .conv .lvalue l _ _ _ => bitFieldOf? Γ l
   | .bitField .. => if x.cat = .rvalue then bitFieldOf? Γ x else none
   | .assign l _ | .compoundAssign _ _ l .. | .incDec _ _ l .. => bitFieldOf? Γ l
   | .comma _ r => bitFieldRead? r
@@ -1800,6 +1804,35 @@ def CastFlagOK (k : ConvKind) (fromCast : Bool) (x : Expr) (T : QualType) : Prop
   if fromCast then k.castable = true
   else k = .cast → isArithTy Γ.target Γ.prog x.ty.ty = true ∧ isArithTy Γ.target Γ.prog T.ty = true
 
+/-- The kinds of the conversions between integers that an address
+converted to an integer passes through on its way back to a pointer, in
+an address the frontend folds (`Elab.addrSumWith`). -/
+def _root_.LeanCFrontend.Ast.ConvKind.isIntConv : ConvKind → Bool
+  | .intPromotion | .usualArith | .cast | .assign => true
+  | _ => false
+
+/-- The source conversions a folded pointer constant may replace
+(`ExprNode.conv`, `replaced`): `pointerToInt`, conversions between
+integers (`ConvKind.isIntConv`), then `intToPointer`. -/
+def replacedShape : List ConvKind → Bool
+  | .pointerToInt :: rest => go rest
+  | _ => false
+where
+  go : List ConvKind → Bool
+    | [.intToPointer] => true
+    | k :: rest => k.isIntConv && go rest
+    | [] => false
+
+/-- The record of the source conversions a conversion replaces
+(`ExprNode.conv`, `replaced`, #451): none, or, on a `pointerToPointer`
+conversion in a static initialiser (`Env.staticInit`), the address
+converted to an integer and back that it was folded from
+(`replacedShape`). -/
+def ReplacedOK (k : ConvKind) (rp : List ConvKind) : Prop :=
+  rp = [] ∨ (k = .pointerToPointer ∧ Γ.staticInit = true ∧ replacedShape rp = true)
+
+instance : Decidable (ReplacedOK Γ k rp) := by unfold ReplacedOK; infer_instance
+
 /-- The floating kind of the parts of a complex arithmetic. -/
 def _root_.LeanCFrontend.Ast.ArithKind.complexOf? : ArithKind → Option FloatKind
   | .complexFloat => some .float
@@ -1824,7 +1857,7 @@ G.5.1: a real operand takes part as a real value, without a zero imaginary
 part), so this is not one; an explicit cast is. -/
 def isRealToComplexUsual (x : Expr) : Bool :=
   match x.node with
-  | .conv .usualArith y _ _ => !isComplexTy y.ty.ty && isComplexTy x.ty.ty
+  | .conv .usualArith y _ _ _ => !isComplexTy y.ty.ty && isComplexTy x.ty.ty
   | _ => false
 
 /-- Unary `-` and `~` (6.5.3.3): on a promoted arithmetic rvalue (an integer
@@ -2241,7 +2274,7 @@ the union's members (`transparentMemberTy`). Any other argument
 satisfies it. -/
 def TransparentArgOK (a : Expr) (P : QualType) : Prop :=
   match a.node with
-  | .conv .toTransparentUnion x fc _ =>
+  | .conv .toTransparentUnion x fc _ _ =>
     fc = false ∧ Common Γ a.ty a.cat ∧ a.cat = .rvalue ∧ a.ty.quals = {} ∧ x.cat = .rvalue ∧
     a.ty.ty.erase = P.ty.nonAtomic.erase ∧
     match a.ty.ty with
@@ -2390,7 +2423,7 @@ a source literal (C17 6.4.4.1p5, 6.4.4.4p10), a C23 enumeration constant
 `ConvOK`'s. -/
 def MemcpyConstSizeOK (n : Expr) : Prop :=
   match n.node with
-  | .conv _ x _ _ =>
+  | .conv _ x _ _ _ =>
     match x.node with
     | .intConst _ => x.ty.quals = {} ∧ isIntegerTy Γ.prog x.ty.ty = true
     | _ => True
@@ -2582,8 +2615,8 @@ def underAligned (t : Target) (p : Program) : Nat → Expr → Bool
 decay, pointer conversion and pointer arithmetic. -/
 def ptrUnderAligned (t : Target) (p : Program) : Nat → Expr → Bool
   | 0, _ => true
-  | n + 1, .mk (.addrOf x) _ _ _ | n + 1, .mk (.conv .arrayDecay x _ _) _ _ _ => underAligned t p n x
-  | n + 1, .mk (.conv .pointerToPointer q _ _) _ _ _ | n + 1, .mk (.ptrAdd q _ _ _) _ _ _ =>
+  | n + 1, .mk (.addrOf x) _ _ _ | n + 1, .mk (.conv .arrayDecay x _ _ _) _ _ _ => underAligned t p n x
+  | n + 1, .mk (.conv .pointerToPointer q _ _ _) _ _ _ | n + 1, .mk (.ptrAdd q _ _ _) _ _ _ =>
     ptrUnderAligned t p n q
   | _ + 1, _ => false
 end
@@ -2622,7 +2655,7 @@ bit-field, nor an explicit register variable, whose address the generic
 builtin takes), whose bytes the operation copies. -/
 def bufferOperandB (v : Expr) : Bool :=
   match v.node with
-  | .conv .lvalue x _ _ => !x.isBitFieldB && !isRegVarExpr Γ x
+  | .conv .lvalue x _ _ _ => !x.isBitFieldB && !isRegVarExpr Γ x
   | _ => false
 
 /-- An atomic store of an rvalue of the object's non-atomic type, with a
@@ -2796,7 +2829,7 @@ input that is its value (`AsmPinOperand.var`). -/
 def asmPinOf (x : Expr) : Option (String × String) :=
   let n? := match x.node with
     | .var (.local n) => some n
-    | .conv .lvalue y _ _ =>
+    | .conv .lvalue y _ _ _ =>
       match y.node with
       | .var (.local n) => some n
       | _ => none
@@ -2876,7 +2909,7 @@ def asmSymbolicImm (x : Expr) : Bool :=
   Γ.target.asm.symbolicImm &&
   match x.ty.ty, x.node with
   | .pointer _, _ => ok x
-  | _, .conv .pointerToInt y _ _ =>
+  | _, .conv .pointerToInt y _ _ _ =>
     isIntegerTy Γ.prog x.ty.ty && sizeOfTy Γ.target Γ.prog x.ty.ty == some Γ.target.pointer.size && ok y
   | _, _ => false
 
@@ -3021,8 +3054,8 @@ inductive ExprWT : Env → Expr → Prop
   of that type with `const` elements (`__func__`, see `StringTypeOK`). -/
   | stringLit : Common Γ T cat → cat = .lvalue → sd ∈ Γ.prog.strings.toList → sd.symbol = s →
       StringTypeOK sd T → ExprWT Γ (.mk (.stringLit s) T cat loc)
-  | conv : Common Γ T cat → cat = .rvalue → ConvOK Γ k x T → CastFlagOK Γ k fc x T → ExprWT Γ x →
-      ExprWT Γ (.mk (.conv k x fc fe) T cat loc)
+  | conv : Common Γ T cat → cat = .rvalue → ConvOK Γ k x T → CastFlagOK Γ k fc x T → ReplacedOK Γ k rp →
+      ExprWT Γ x → ExprWT Γ (.mk (.conv k x fc fe rp) T cat loc)
   | unary : Common Γ T cat → UnaryOK Γ op k x T cat → ExprWT Γ x →
       ExprWT Γ (.mk (.unary op k x) T cat loc)
   | logNot : Common Γ T cat → LogNotOK Γ x T cat → ExprWT Γ x →
@@ -3481,9 +3514,9 @@ def scalarWrites (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
     | some k, .intConst v =>
       let n := (t.intLayout k).size
       some (bytesAt pos (leBytes n (toBits (8 * n) v)) [])
-    | some k, .conv .pointerToInt a _ _ =>
+    | some k, .conv .pointerToInt a _ _ _ =>
       if (t.intLayout k).size = t.pointer.size then ptr a else none
-    | some .bool, .conv .toBool a _ _ => (ptrTruth t p a).map fun v => bytesAt pos [v] []
+    | some .bool, .conv .toBool a _ _ _ => (ptrTruth t p a).map fun v => bytesAt pos [v] []
     | _, _ => none
 
 /-- The writes of a bit-field member's initialiser: zero, an integer
@@ -3498,9 +3531,9 @@ def bitFieldInit (base : Nat) (m : Member) (bf : BitFieldLayout) : StaticInit �
     if e.ty.ty.erase = m.type.ty.erase then
       match e.node with
       | .intConst v => some (bitFieldWrites base bf v)
-      | .conv .toBool a _ _ =>
+      | .conv .toBool a _ _ _ =>
         if m.type.ty = .int .bool then (ptrTruth t p a).map fun v => bitFieldWrites base bf v else none
-      | .conv .pointerToInt a _ _ =>
+      | .conv .pointerToInt a _ _ _ =>
         match intKindOf p m.type.ty with
         | some k =>
           if (t.intLayout k).size = t.pointer.size ∧ t.pointer.size = 8 ∧
@@ -3801,7 +3834,7 @@ it converts to `_Bool` is not the address of an undefined weak symbol
 def scalarAddrsOK (t : Target) (p : Program) (tls weak : String → Bool) (e : Expr) : Bool :=
   !(e.namesGlobal tls) &&
   match e.node with
-  | .conv .toBool a _ _ =>
+  | .conv .toBool a _ _ _ =>
     match ptrVal t p true addrFuel a with
     | some (.addr s _) => !(weak s)
     | _ => true
@@ -3893,7 +3926,7 @@ def entryInfoN (acc : List String × List String) : ExprNode → List String × 
   | .var (.local x) => (x :: acc.1, acc.2)
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. | .labelAddr .. => acc
-  | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
+  | .vlaSizeof _ e | .conv _ e _ _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
   | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
     entryInfoE acc e
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
@@ -3957,7 +3990,7 @@ def entryStmtAvail (params declared : List String) : Stmt → Option (List Strin
   | .vlaBound .. => some []
   | .expr (.mk (.conv .toVoid ..) _ _ _) => some []
   | .expr (.mk (.assign (.mk (.var (.local x)) _ _ _)
-      (.mk (.conv _ (.mk (.conv .lvalue (.mk (.var (.local y)) _ _ _) _ _) _ _ _) _ _) _ _ _)) _ _ _) =>
+      (.mk (.conv _ (.mk (.conv .lvalue (.mk (.var (.local y)) _ _ _) _ _ _) _ _ _) _ _ _) _ _ _)) _ _ _) =>
     if declared.contains x && params.contains y then some [x] else none
   | .init _ ⟨[]⟩ | .vmDecl _ => some []
   | _ => none

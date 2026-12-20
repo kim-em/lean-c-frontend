@@ -128,7 +128,7 @@ def getMember (c : CompositeId) (i : Nat) (loc : SrcPos) : M (Composite × Membe
 /-- The callee symbol of a direct call. -/
 def directCallee? (fn : Expr) : Option String :=
   match fn.node with
-  | .conv .functionDecay x _ _ => match x.node with
+  | .conv .functionDecay x _ _ _ => match x.node with
     | .var (.global s _) => some s
     | _ => none
   | _ => none
@@ -146,10 +146,10 @@ def freeArg? (ctx : Ctx) (fn : Expr) (args : Array Expr) : Option (Expr × Bool)
     guard ((ctx.prog.functions[idx]?.bind (·.body)).isNone)
   let #[a] := args | none
   let (a, converted) := match a.node with
-    | .conv .pointerToPointer y _ _ => (y, true)
+    | .conv .pointerToPointer y _ _ _ => (y, true)
     | _ => (a, false)
   let x ← match a.node with
-    | .conv .lvalue x _ _ => some x
+    | .conv .lvalue x _ _ _ => some x
     | .atomicLoad x _ false => some x
     | _ => none
   guard (x.ty.ty.nonAtomic matches .pointer _)
@@ -162,7 +162,7 @@ whole operand. -/
 def overflowWitnessEffects (c : Expr) : Expr :=
   match c with
   | .mk (.comma l r) _ _ _ => if r.effectFree then l else c
-  | .mk (.conv .lvalue (.mk (.deref p _) X _ _) _ _) _ _ _ => if X.quals.volatile then c else p
+  | .mk (.conv .lvalue (.mk (.deref p _) X _ _) _ _ _) _ _ _ => if X.quals.volatile then c else p
   | _ => c
 
 mutual
@@ -183,7 +183,7 @@ def mayCall (pure : Std.HashSet String) (ex : Expr) : Bool :=
     (!(b matches .objectSize ..) && args.attach.any fun ⟨x, _⟩ =>
       !((b matches .overflowP ..) && x.effectFree) && mayCall pure x)
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. | .labelAddr .. => false
-  | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
+  | .vlaSizeof _ x | .conv _ x _ _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ =>
     mayCall pure x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
@@ -233,7 +233,7 @@ def touchesUnion (comps : Array Composite) (ex : Expr) : Bool :=
   | .stmtExpr .. => false
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType ..
   | .labelAddr .. => false
-  | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x
+  | .vlaSizeof _ x | .conv _ x _ _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x
   | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ =>
     touchesUnion comps x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
@@ -267,7 +267,7 @@ mutual
 function (or of a subobject of one). -/
 partial def localAddr (pure : Std.HashSet String) (e : Expr) : Bool :=
   match e.node with
-  | .conv .arrayDecay x _ _ | .addrOf x => localPath pure x
+  | .conv .arrayDecay x _ _ _ | .addrOf x => localPath pure x
   | .ptrAdd p i _ _ => localAddr pure p && exprPure pure i
   | _ => false
 
@@ -297,7 +297,7 @@ partial def exprPure (pure : Std.HashSet String) (e : Expr) : Bool :=
       | .vaArgPackLen => true
       | _ => false) && args.all (exprPure pure)
   | .vaArg _ => false
-  | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .addrOf x | .member x _ _
+  | .vlaSizeof _ x | .conv _ x _ _ _ | .unary _ _ x | .logNot x | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ => exprPure pure x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _
@@ -356,7 +356,7 @@ partial def exprsOfExpr (e : Expr) (acc : Array Expr) : Array Expr :=
   let acc := acc.push e
   match e.node with
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. | .labelAddr .. => acc
-  | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
+  | .vlaSizeof _ x | .conv _ x _ _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ =>
     exprsOfExpr x acc
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
@@ -418,7 +418,7 @@ def addressTaken (body : Stmt) : Std.HashSet String := Id.run do
   let mut set : Std.HashSet String := {}
   for e in exprsOfStmt body #[] do
     match e.node with
-    | .addrOf x | .conv .arrayDecay x _ _ =>
+    | .addrOf x | .conv .arrayDecay x _ _ _ =>
       if let some n := localBase? x then set := set.insert n
     | _ => pure ()
   return set
@@ -433,7 +433,7 @@ def trivialExpr (private_ : Std.HashSet String) (e : Expr) : Bool :=
   | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. | .var _ => true
   -- (Every label's address is made at setup, `Run.setup`.)
   | .labelAddr .. => true
-  | .conv .lvalue x _ _ =>
+  | .conv .lvalue x _ _ _ =>
     -- A read of an automatic object whose address is never taken: no call
     -- can change it, and a conflicting access by another operand is
     -- reported whatever the order. (Of pointer type too: a call can free
@@ -446,7 +446,7 @@ def trivialExpr (private_ : Std.HashSet String) (e : Expr) : Bool :=
       | none => false) && trivialExpr private_ x
   -- Not a floating conversion with the `fenvAccess` flag, which reads the
   -- rounding mode and sets flags.
-  | .conv k x _ fe => !fe && (k == .arrayDecay || k == .functionDecay || k == .nullToPointer ||
+  | .conv k x _ fe _ => !fe && (k == .arrayDecay || k == .functionDecay || k == .nullToPointer ||
       k == .intPromotion || k == .cast || k == .usualArith || k == .assign ||
       k == .defaultArgPromotion || k == .pointerToPointer) && trivialExpr private_ x
   | .addrOf x | .member x _ _ | .bitField x _ _ | .complexPart _ x | .deref x _ => trivialExpr private_ x
@@ -482,7 +482,7 @@ partial def hasEffect (ro : Std.HashSet String) (e : Expr) : Bool :=
       | .vaArgPackLen => false
       | _ => true) || args.any (hasEffect ro)
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. | .labelAddr .. => false
-  | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
+  | .vlaSizeof _ x | .conv _ x _ _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x => hasEffect ro x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b => hasEffect ro a || hasEffect ro b
@@ -536,7 +536,7 @@ partial def exprReadOnly (pure ro : Std.HashSet String) (e : Expr) : Bool :=
       | .vaArgPackLen => true
       | _ => false) && args.all ex
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. | .labelAddr .. => true
-  | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
+  | .vlaSizeof _ x | .conv _ x _ _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x => ex x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b => ex a && ex b
@@ -582,7 +582,7 @@ def floatOpNode (e : Expr) : Bool :=
   match e.node with
   | .arith _ k _ _ _ | .compoundAssign _ k _ _ _ _ _ _ | .incDec _ _ _ k _ _ => Ast.Fenv.floatingArith k
   | .cmp _ k _ _ _ => Ast.Fenv.floatingCmp k
-  | .conv k x _ _ => !(k matches .lvalue | .arrayDecay | .functionDecay | .toVoid) && runtimeFloatConv x e.ty.ty
+  | .conv k x _ _ _ => !(k matches .lvalue | .arrayDecay | .functionDecay | .toVoid) && runtimeFloatConv x e.ty.ty
   | .builtin b _ _ _ => b.floatingOp
   | .atomicRMW (.arith _ k ..) .. => Ast.Fenv.floatingArith k
   | _ => false
@@ -609,7 +609,7 @@ def usesFenv (p : Program) : Bool :=
   p.functions.any (fenvFunctions.contains ·.symbol) ||
   p.functions.any fun fd => match fd.body with
     | some b => (exprsOfStmt b.body #[]).any fun e => match e.node with
-      | .conv _ _ _ true | .arith _ _ _ _ true | .cmp _ _ _ _ true | .compoundAssign _ _ _ _ _ _ _ true
+      | .conv _ _ _ true _ | .arith _ _ _ _ true | .cmp _ _ _ _ true | .compoundAssign _ _ _ _ _ _ _ true
       | .incDec _ _ _ _ _ true | .builtin _ _ _ true => true
       | _ => false
     | none => false
@@ -635,10 +635,10 @@ where
     | _ => none
   go (e : Expr) (acc : Array String) : Option (Array String) := match e.node with
     | .intConst _ | .floatConst _ | .complexConst .. | .sizeofType .. | .alignofType .. => some acc
-    | .conv .lvalue x _ _ | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ => (root x).map acc.push
+    | .conv .lvalue x _ _ _ | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ => (root x).map acc.push
     | .assign x r | .compoundAssign _ _ x r _ _ _ _ | .ptrCompoundAssign x r _ _
     | .intPtrAddAssign x r _ _ => do go r (acc.push (← root x))
-    | .conv _ x _ _ | .unary _ _ x | .logNot x => go x acc
+    | .conv _ x _ _ _ | .unary _ _ x | .logNot x => go x acc
     | .arith _ _ a b _ | .cmp _ _ a b _ | .logAnd a b | .logOr a b | .comma a b
     | .ptrAdd a b _ _ | .ptrDiff a b _ => do go b (← go a acc)
     | .cond c a b => do go b (← go a (← go c acc))
@@ -957,7 +957,7 @@ def carriesMissing (k : ConvKind) (fromCast : Bool) : Bool :=
 its value can be missing (`condConv`). -/
 def armCarries (a : Expr) : Bool :=
   match a.node with
-  | .conv k x fc _ => carriesMissing k fc && mayCall {} x
+  | .conv k x fc _ _ => carriesMissing k fc && mayCall {} x
   | _ => false
 
 /-- Convert `v` from type `src` to type `dst` (C11 6.3). A floating
@@ -1612,7 +1612,7 @@ def combinerKids? (e : Expr) : Option (Array Expr) :=
   | .vmPtrAdd a b c _ | .vmPtrDiff a b c => some #[a, b, c]
   | .unary _ _ x | .logNot x => some #[x]
   | .builtin b args _ _ => if plannedBuiltin b args.size then some args else none
-  | .conv k x _ _ =>
+  | .conv k x _ _ _ =>
     match k with
     | .lvalue | .arrayDecay | .functionDecay | .toVoid | .nullToPointer => none
     | _ => some #[x]
@@ -1626,7 +1626,7 @@ theorem sizeOf_lt_of_combinerKids {e : Expr} {kids : Array Expr} {k : Expr}
   cases nd <;> (try simp at h)
   all_goals first
     | (subst h; simp at hk; simp at hn; (try rcases hk with rfl | rfl | rfl) <;> omega)
-    | (rename_i ck _ _ _; cases ck <;> simp at h <;>
+    | (rename_i ck _ _ _ _; cases ck <;> simp at h <;>
         (subst h; simp at hk; simp at hn; subst hk; omega))
     | (obtain ⟨-, rfl⟩ := h; simp at hk; simp at hn; subst hk; omega)
     | (obtain ⟨-, rfl⟩ := h
@@ -1654,7 +1654,7 @@ siblings' leaves, which may change the mode or test the flags, is a
 choice (`evalInterleaved`). -/
 def envEvent (used : Bool) (e : Expr) : Bool :=
   floatOpNode e && (used || match e.node with
-    | .arith _ _ _ _ fe | .cmp _ _ _ _ fe | .conv _ _ _ fe | .builtin _ _ _ fe => fe
+    | .arith _ _ _ _ fe | .cmp _ _ _ _ fe | .conv _ _ _ fe _ | .builtin _ _ _ fe => fe
     | _ => false)
 
 /-- Whether combining at the node `e` uses a pointer value, checking that
@@ -1666,7 +1666,7 @@ choice too (`evalInterleaved`), as for an `envEvent`: in
 def ptrEvent (e : Expr) : Bool :=
   match e.node with
   | .cmp _ .pointer _ _ _ | .ptrAdd .. | .ptrDiff .. | .vmPtrAdd .. | .vmPtrDiff .. => true
-  | .logNot x | .conv _ x _ _ => (x.ty.ty matches .pointer _)
+  | .logNot x | .conv _ x _ _ _ => (x.ty.ty matches .pointer _)
   | _ => false
 
 /-- An `envEvent` or a `ptrEvent`: a node whose place among the calls of
@@ -1685,7 +1685,7 @@ partial def Plan.makesPtr : Plan → Bool
   | .leaf _ => false
   | .node e kids =>
     (match e.node with
-      | .conv _ x _ _ => (e.ty.ty matches .pointer _) && !(x.ty.ty matches .pointer _)
+      | .conv _ x _ _ _ => (e.ty.ty matches .pointer _) && !(x.ty.ty matches .pointer _)
       | _ => false) || kids.any Plan.makesPtr
 
 /-- The leaves (by index) of a plan, appended to `acc`. -/
@@ -1990,9 +1990,9 @@ array `a` in a packed structure). -/
 partial def derefAlign (p : Expr) (ty : CType) : M Nat := do
   let natural ← typeAlign ty
   let arr? : Option Expr := match p.node with
-    | .conv .arrayDecay y _ _ => some y
+    | .conv .arrayDecay y _ _ _ => some y
     | .ptrAdd q _ _ _ => match q.node with
-      | .conv .arrayDecay y _ _ => some y
+      | .conv .arrayDecay y _ _ _ => some y
       | _ => none
     | _ => none
   match arr? with
@@ -2076,8 +2076,8 @@ def combine (e : Expr) (vs : Array Value) : M Value := do
   | .builtin (.elementwise op) _ n fe => elementwise op n fe vs[0]! vs[1]! loc
   | .builtin (.toIntegral op) _ _ fe => toIntegral op fe vs[0]! loc
   | .logNot x => return .int (if (← truthOfE x.ty.ty vs[0]! loc) then 0 else 1)
-  | .conv .toTransparentUnion x _ _ => toTransparent x.ty.ty e.ty.ty vs[0]! loc
-  | .conv _ x _ fe =>
+  | .conv .toTransparentUnion x _ _ _ => toTransparent x.ty.ty e.ty.ty vs[0]! loc
+  | .conv _ x _ fe _ =>
     if runtimeFloatConv x e.ty.ty then convertE fe x.ty.ty e.ty.ty vs[0]! loc
     else convert x.ty.ty e.ty.ty vs[0]! loc
   | _ => internal loc "combining the operands of a node that is not a value combinator"
@@ -2291,7 +2291,7 @@ def condConv (dn : Nat) (a : Expr) : M Value := do
   let dn + 1 := dn | outOfDepth
   tick
   match a.node with
-  | .conv _ x _ fe =>
+  | .conv _ x _ fe _ =>
     let v ← if armCarries x then condConv dn x else evalRV dn x
     -- A pointer to a dead object passes as a missing value does: only a
     -- use of the conditional's result uses it.
@@ -2468,7 +2468,7 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
       return if imag then .float im fi else .float re fr
   | .var _ | .stringLit _ | .deref .. | .member .. | .bitField .. | .compoundLit .. =>
     lvalueConv dn e
-  | .conv k x _ fe =>
+  | .conv k x _ fe _ =>
     match k with
     | .lvalue => lvalueConv dn x
     | .arrayDecay | .functionDecay =>
@@ -2725,7 +2725,7 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
   | .atomicStore obj v _ buf =>
     let (rs, a, b) ← unseq loc #[obj, v] #[do return { lv := ← evalLV dn obj }, do
         match buf, v.node with
-        | true, .conv .lvalue l _ _ => return { v := ← readBytesLV (← evalLV dn l) loc }
+        | true, .conv .lvalue l _ _ _ => return { v := ← readBytesLV (← evalLV dn l) loc }
         | _, _ => return { v := ← evalRV dn v }]
     let some lv := rs[0]!.lv | internal loc "atomic store"
     let r ← store lv rs[1]!.v (a, b) loc
@@ -2735,7 +2735,7 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
         let lv ← evalLV dn obj
         return { lv := lv, v := ← if buf then readBytesLV lv loc else readLV lv loc }, do
         match buf, v.node with
-        | true, .conv .lvalue l _ _ => return { v := ← readBytesLV (← evalLV dn l) loc }
+        | true, .conv .lvalue l _ _ _ => return { v := ← readBytesLV (← evalLV dn l) loc }
         | _, _ => return { v := ← evalRV dn v }] (readsFirst := true)
     let some lv := rs[0]!.lv | internal loc "atomic exchange"
     let _ ← store lv rs[1]!.v (a, b) loc
@@ -2788,7 +2788,7 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     let (rs, a, b) ← unseq loc #[obj, ex, d] #[do return { lv := ← evalLV dn obj },
         do return { lv := ← evalLV dn ex }, do
         match buf, d.node with
-        | true, .conv .lvalue l _ _ => return { v := ← readBytesLV (← evalLV dn l) loc }
+        | true, .conv .lvalue l _ _ _ => return { v := ← readBytesLV (← evalLV dn l) loc }
         | _, _ => return { v := ← evalRV dn d }]
     let (some lv, some elv) := (rs[0]!.lv, rs[1]!.lv) | internal loc "atomic compare-exchange"
     -- The desired value is used whether or not it is stored (C11 6.9.1p12).
