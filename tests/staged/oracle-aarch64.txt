@@ -74,6 +74,7 @@
 # 22 entries #398 changed or added re-recorded with the #402 branch binary at e92d3a78, the same way: each output differs from main ede3781a's only in the format of positions (0 different)
 # 47 entries #441 changed or added re-recorded with the #402 branch binary at 2c90a502, the same way: each output differs from main 34da5d20's only in the format of positions (0 different)
 # tests/json/temps.c (#404) re-recorded with the #402 branch binary, the same way: each output differs from main 666a8a2d's only in the format of positions (0 different)
+# #439, #440, #425, #444: the 16 new tests recorded with the small-439 branch binary on 29f4961e (rebased onto 862efa5b)
 tests/asm/aarch64-linux/basics.c cffddf2cc8f643fc5e22dbe4dcbd1b984e26dcec4a5aa3c585259a175c0f8ad5 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -485,6 +486,13 @@ tests/elab/fail/complex-real-pointer.c bb27200ade5c39cb1a5c88324e2c67fe2f375b515
 tests/elab/fail/complex-register-part.c 8ebe5bba02e72686dc0fbf8a1bee960d57f43dfd687cc9e6f2477fcdd1ea9686
 tests/elab/fail/complex-rem.c e5ac2c50458b1564f1a58adbbfd908f2cfe4a6ac57fc45fa501e32d9780650b4
 tests/elab/fail/compound-int-minus-pointer-permissive.c 9af00ae653adf9e58840f5e6188a7392382088a40aaead02f194344a406bb770
+tests/elab/fail/compound-literal-array-automatic-top.c 6838e4fd854885eeae708d5b9a9c8b4465d5946de8ee7c1bc8c5db4c17483bb0
+tests/elab/fail/compound-literal-array-automatic.c cc949339e1177c1db6d9835b2bc557bcde594b2db7270bfe4fcb4e3dd0841c7a
+tests/elab/fail/compound-literal-array-long.c ee551f048444c5b303973543468bded474fb7426b2438aff1c28f7972432d33d
+tests/elab/fail/compound-literal-array-short-unqualified.c 4fb30305723ac9c7ac5c77f54e9227c1279f52e3d0b28f01a46ce8caa2a3aa62
+tests/elab/fail/compound-literal-array-short.c 7cd19444b59dc3a9ed75e0b679cc8b61951146a4035de131aaf5f794a2421642
+tests/elab/fail/compound-literal-array-string-length.c 388a71b2300e152eb1a2c472f0b58a8dc6eb97792762c7d8fcfb7436f54e4ddf
+tests/elab/fail/compound-literal-array-vla.c 51fd2cbc050ec4eed765f22162ae207b28dd3f1a116b4219e80fdcd54b6f5f22
 tests/elab/fail/compound-literal-void.c a1857e0f5cbb67f4eafd4abe1249883117f1fa1e0c91ae3ff134f9a4157b6ec8
 tests/elab/fail/compound-pointer-to-int-vla.c 44ec3ce9d1b33a2f94520cfb41544fe4058b3619f9d1b6890cc4de57a9566f5c
 tests/elab/fail/compound-pointer-to-int.c 240c70632394892368c5aede8f2383ea649796d55203f8d6fd00ca6d6358f6a9
@@ -656,7 +664,10 @@ tests/elab/fail/init-incompatible-struct.c bcc23b9d6cda1e2e3291b533a7fbbf5408cf9
 tests/elab/fail/init-not-constant-local-addr.c 33596a1ab2386cccee32518d35c1b7d369abcf265170a255b654e57e992d5263
 tests/elab/fail/init-not-constant.c 7fd34824e25bfb46a801110968828af005cfe5904d6587bb6f6992355c41c0dc
 tests/elab/fail/init-override-whole-subobject.c ad22c43c10a4093cb3d5d4effc0d6c1b3f060bf032f7851c4a6f8cc86aaad041
+tests/elab/fail/init-range-constexpr-int.c f2c4448ec98352531d45fbff2e583e5046a49abda78e02ce8da91481f6dea64f
 tests/elab/fail/init-range-iso.c bd9939417fc6a6034ec50211f42fd98d1738baad717da449b355b99a9c9edbd3
+tests/elab/fail/init-range-static-block-call.c 6b30024474991cd0f76bd4e7c3f94bb710e5b1e805494775d5cb43c48c010430
+tests/elab/fail/init-range-static-block-read.c 6ad76c1bb885a04fcdb3f1c70f90055b4fb461f369e6bbd37f58218e80c66b66
 tests/elab/fail/init-scalar-excess.c 6246c6e39c73abbef6f2487d4ebd6d413b4062274027cc3b55e23870f3f1f620
 tests/elab/fail/init-string-too-long.c 20af4b059e7e55fe559e458cad63fd40bf077b8bc4ad038f83c9fdb21b59aa6f
 tests/elab/fail/init-string-type.c 5b8cee9270daada88de25d6d5614149e0d7d7d00c79ed87fbb051abb8c101604
@@ -977,6 +988,7 @@ tests/elab/ok/complex-long-double-part.c a961a2334022a73ca5e694fc7038baea8095c54
 tests/elab/ok/complex-parts.c e9b6339f8dd267877c8b0a0ae7fffaa61667dbd33057ad5d4aaca475a23bac77
 tests/elab/ok/complex.c 34de4b30460cd79335eb25f0805bf3217e9fc70061a5d62e5e16e9ced5e3a1e0 host
 tests/elab/ok/composite.c 3ab1633532339ca85b2931cdd194d67ec402cc4742ceb4a3acb74913e05485d9
+tests/elab/ok/compound-literal-array-qualified.c d5d9e45af48a3660cba7c5d8b259566c2599dcebf17122915fb611d95db30be5
 tests/elab/ok/constant-p-addresses.c 30a88b9d96e36b0386986fa3f1a0a15783cafcc76a4c587ca2c9e9b96600a5e7
 tests/elab/ok/constant-p-nullptr.c 59a16de93853907603401dd70da0de3404c1822442463b6fdf7a5e7c1507e8e0
 tests/elab/ok/constexpr.c e0cbe968de3724a67e602c9d2727db095a8835a92441ad3eaeba86bd86dfc2ac
@@ -989,6 +1001,8 @@ tests/elab/ok/flexible-init.c 12f108c76451d78539d4a485958ab3d19891bde4a53a591f18
 tests/elab/ok/gnu-inline-redefinition.c b4164ffb6ce5d6098ae114b5aa2945e5bf660a6512baf7ef79c3c09c2d365290
 tests/elab/ok/gnu_keywords-c17.c b050f3fda9986c6b4fcdab3d374d5c4c34d59474d475a27e40b81cae050742dd
 tests/elab/ok/init-override-literal-kept.c fd5e0a7e1916456ed21e5839e643d279e4dd73f0def09775dcfc63f319ef4dbc
+tests/elab/ok/init-range-static-block.c 4b00e60c5c3d5729a885a8708ecb5e47e2d132a8ba7c8c1ce195307f1473c92e
+tests/elab/ok/init-string-extension.c 51c0c07bd55e133df330eb269bb01c1871009d54d694032f7667c7d8f563a329
 tests/elab/ok/initializer-nested-designator.c 894bcfd10dc7118849a47ff53e4fae1f54274339c36fa327d6df7859262539a4
 tests/elab/ok/inline-only-statics.c 1369ea4c08b2ecce0fb6fa6ca59dfe8b1efb0ce45e8725eed300d39dcbc5c7e4
 tests/elab/ok/inline.c df15fb20f50701f19de5e4442c153ee5cf577df62214e843c02a6bbcbf0c4692
@@ -1462,6 +1476,7 @@ tests/interp/progs/complex_long_double_parts.c e623bbcd861666c4e1889b988ccb13b03
 tests/interp/progs/complex_muldiv.c bf76ed8f7406d5240ac5f1cd41a4058ab0314a2e1a5990e010eac326199f2063 host
 tests/interp/progs/complex_nan_sign.c dd665e4153937ebb88eb08a48b0aa09781ff05f6377fd8413af4a2db861c2a3b host
 tests/interp/progs/compound_lit.c 15ac170cc9b0e04e925f8997f5ca00b196971c5f3af105141d552a34257297f1 host
+tests/interp/progs/compound_literal_array_qualified.c a59c37827549d17a3fe852dc4f0c8e942d811b90e16aa66980229491fc18ef27 host
 tests/interp/progs/constant_p_addresses.c dc0fab5b8ba66559d8b862817db809cdc21a4a9cf99ac5a38721e6632ab0a648 host
 tests/interp/progs/conversions.c 342aac90bccfdcfb507aa2f3fc180176ac67d3d8f002837c4bf6fed2088a9f26 host
 tests/interp/progs/dead_ptr_defined.c 1ef96ebbbfcfd2e898312dbeecb8d005bb54275e5017d78b634fed77530309d3 host
@@ -1508,6 +1523,8 @@ tests/interp/progs/init_order_effects.c 42b04d8e1c5a2408a5f98a01660462d75a4e32c8
 tests/interp/progs/init_range_nested.c 53bbd8ac936e3ab31190d80606981ae685d9d52c92c588c7de064563e17a8239 host
 tests/interp/progs/init_range_order.c b5688c1a414ab7b3e52e5214a7eefe3af33740e8180e6ffc8158cdecbc0719d8 host
 tests/interp/progs/init_range_read_once.c 2d23b7a0a9299a9e7b5914105fff8af34d7afa464fdb27938d805286a56a16d5 host
+tests/interp/progs/init_range_static_block.c db6aeb5be07765e13a260e7e997e4fd288ef109be6a99bcc7156daf8aeca6261 host
+tests/interp/progs/init_string_extension.c 4ac23740df99cec6217e7508f16a169817cd84e4709d62ea3e0c089123259f4c host
 tests/interp/progs/initialisers.c 6a142ee2e4cc076b7b840355c357505422b0ff2708e59514eba06a161d25f8cb host
 tests/interp/progs/int128.c 84b8d9444d41084dd169d5e800212c32c862aec09d64a4b5212a5a62dbf16ea6 host
 tests/interp/progs/int_arith.c 792a4de404e9f4ce585b68ee6abcde38483c6121d5f0eec4233eafbdfbc281c7 host
