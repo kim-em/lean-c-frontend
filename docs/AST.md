@@ -2334,10 +2334,11 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   operand and its array elements. A variably modified operand type that
   is not a variable length array, whose bounds are not evaluated, is
   recorded with them `[*]` (`sizeof (int (*)[n])`, `_Alignof (int[n])`).
-  `__alignof__ e` is what GCC 14 folds it to (black-box tests on x86-64,
-  and on AArch64 with the cross compiler, GCC 15, where the two agree;
-  #350, #356; `Elab/Alignof.lean`), which for an lvalue depends on the
-  declaration it designates:
+  `__alignof__ e` is what GCC 14 folds it to (black-box tests of GCC 14
+  on x86-64, and of GCC 15 on x86-64 and on AArch64 with the cross
+  compiler, which agree with it but where noted; #350, #356;
+  `Elab/Alignof.lean`), which for an lvalue depends on the declaration it
+  designates:
   - an object (`x`, a parameter, a local, a block-scope `extern`): the
     alignment its declarations so far give it (`_Alignas`, `aligned`,
     its type's otherwise; not the 16 bytes x86-64 gives an array object).
@@ -2357,16 +2358,29 @@ and such a conversion without a cast, are `unsupported.transparent-union`
     through integer types at least as wide as a pointer: `(T *)(long)q`,
     not `(T *)(int)q` or a cast to a variably modified type), the pointer
     additions whose constant offsets add up to 0 in a run of additions
-    (`P + 1 - 1`, `(P + 1)[-1]`), and `&*` (`&*Q` is `Q`; an array `*Q`
-    that decays is `Q` converted). If what remains is the address of an
-    lvalue `X` (`&X`, or the array or function `X` decayed) whose type is
-    the type of `*P` (`*&x`, `(&x)[0]`, `*(&x + 0)`, `*&s.m`, `*&a` for an
-    array `a`, but not `*a`, whose type is the element's), `*P` is `X` and
-    the rule applies to `X`. Otherwise the value is the larger of the
-    alignment of the type of `*P` and of the type the remaining pointer
-    points to (1 for `void` and an incomplete structure or union):
-    `*(char *)p` is 8 for `long *p`, `*(char *)&g` is 8 for `_Alignas(32)
-    long g` (the pointer `&g` points to a `long`), and so is `*(&g + 1)`;
+    (`P + 1 - 1`, `(P + 1)[-1]`; not to a pointer to a variable length
+    array: `(&a)[0]` is not `a`), constant additions on either side of a
+    conversion that add up to 0 (`(char *)(p + 1) - 8` is `p` converted,
+    for `long *p`, in GCC 14; GCC 15 does not merge them), `&*` (`&*Q` is
+    `Q`; an array `*Q` that decays is `Q` converted), and
+    `__builtin_expect` of an address constant (`(long) &x`). If what
+    remains is the address of an lvalue `X` (`&X`, or the array or
+    function `X` decayed) whose type is the type of `*P` (`*&x`, `(&x)[0]`,
+    `*(&x + 0)`, `*&s.m`, `*&a` for an array `a`, but not `*a`, whose type
+    is the element's), `*P` is `X` and the rule applies to `X`. Otherwise
+    the value is the larger of the alignment of the type of `*P` and that
+    of what the remaining pointer points to, which is: for the value of a
+    pointer object or of a call, or such a pointer stepped (`p + 1`,
+    `p++`), the alignment of the type it points to (1 for `void` and an
+    incomplete structure or union): `*(char *)p` is 8 for `long *p`, and
+    `*(char *)((char *)p + 1)` is 1; for the address of an object or an
+    element (`&x`, `&a[i]`), the alignment of its type (`*(char *)&g` is 8
+    for `_Alignas(32) long g`, and so is `*(&g + 1)`), and for an array or
+    a function decayed, that of its element or the function's; for an
+    array decayed plus an offset that does not fold (`a + 1`, `s.a + i`),
+    1; and 1 for a null pointer, an integer converted to a pointer, an
+    assignment, the address `(0, &x)` and `__builtin_expect` of a pointer
+    that is not an address constant;
   - any other expression: the alignment of its type, with that of an
     aligned type (`Quals.align`, *Aligned types*) where GCC gives the
     value one. With `typedef long L16 __attribute__((aligned(16)))` and
@@ -2376,8 +2390,13 @@ and such a conversion without a cast, are `unsupported.transparent-union`
     promoted (`-t` is 16, `-s` is 4 for a `short` typedef `S16 s`); a
     comma expression, that of its right operand; an assignment, compound
     assignment, increment or decrement, that of the object assigned (`t =
-    1` and `t++` are 16, `g = t` is 8 for `long g`); a call, the result
-    type the function was declared with. A cast (`(L16) g` is 8), a
+    1` and `t++` are 16, `g = t` is 8 for `long g`); a shift, that of its
+    left operand, promoted; a pointer addition, that of the pointer; a
+    statement expression, that of its value; a call, the result type the
+    function was declared with; `va_arg`, the type named; the read of a
+    named constant, the object's type (but not the read of its member).
+    A builtin's value has the builtin's type (`__builtin_expect (t, 0)`
+    is 8). A cast (`(L16) g` is 8), a
     comparison, a logical operator, a compound literal (`(L16){0}` is an
     lvalue of an aligned type: 16) and a string literal (1) have their
     types'.
@@ -2391,9 +2410,10 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   which the AST records only in part (*Typedef names*): 16 or 8 for `long x
   __attribute__((aligned(16)))`), when an offset is not an integer
   constant expression and is not the value of an object (GCC folds `i &
-  0` to 0, not `0 * i`) or two such offsets may cancel (`+ i - i`), or
-  when constant offsets on either side of a conversion may merge (GCC 14
-  folds `(char *)(p + 1) - 8` to `p` converted, GCC 15 does not); for an
+  0` and `i ? 1 : 1` to constants, not `0 * i`) or two such offsets may
+  cancel (`+ i - i`), or when the remaining pointer is one the rule above
+  does not cover (a conditional expression: `*(char *)(c ? p : 0)` is 1,
+  `*(char *)(c ? p : p)` 8); for an
   arithmetic or conditional expression with an operand that may have an
   aligned type, whose value GCC gives that type only when it finds the
   operands' types, after the promotions, the same type node (`t + 1`, `t
@@ -2401,10 +2421,10 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   m` with `M16` another such typedef, and `c ? t : 1L` are 8; `j + 1` is
   4 for an aligned `int` typedef `I16 j`, and `i + j` 16 for `int i`),
   when the readings give different values; and for a call of a function
-  whose type is compatible with a function type declared with an aligned
-  result type, whose alignment the function type does not keep (GCC
-  keeps the first declaration's: `L16 f (void); long f (void);` gives
-  16, the other order 8). The
+  declared with an aligned result type, whose alignment the function type
+  does not keep (GCC keeps the first declaration's: `L16 f (void); long
+  f (void);` gives 16, the other order 8), or through a pointer of a
+  type compatible with such a function's. The
   value is an `alignofType` node when it is the alignment of the
   operand's type, otherwise an `intConst`. Both nodes
   are integer constant expressions, folded wherever one is required (array

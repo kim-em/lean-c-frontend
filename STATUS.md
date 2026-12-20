@@ -593,14 +593,15 @@ Not yet complete, and what remains for each:
   with the object's redeclarations, assembler names, system-header and
   block-scope declarations as for `x` itself; an indirection that does
   not fold gives the larger of its type's alignment and that of the
-  pointer its operand converts (`*(char *)p` is 8 for `long *p`); GCC's
+  pointer its operand converts points to (`*(char *)p` is 8 for `long
+  *p`, `*(char *)(a + 1)` is 1 for an array `a`); GCC's
   function alignment, 4 on AArch64, for function types and designators;
   and of an rvalue, the alignment of an aligned type GCC gives it (`(0,
   t)`, `-t`, `t = 1`, `t++` are 16 for `L16 t` of an aligned typedef
   `L16`). Where GCC's folding depends on what the AST does not record (the
   typedef names of a cast to the object's own type, `*(long *)&x`) or the
-  frontend does not follow (offsets that are not constants, constant
-  offsets on either side of a conversion; whether GCC gives an
+  frontend does not follow (offsets that are not constants, pointers
+  whose target GCC's rule does not settle; whether GCC gives an
   arithmetic or conditional expression an operand's aligned type, or a
   call the aligned result type of a function compatible with its own),
   and the readings differ, the query is rejected, `unsupported.alignof-expr` (class `alignof-expr`,
@@ -870,12 +871,14 @@ requirement `hardwarefloat`).
   through the indirections GCC folds: `__alignof__(*&a)` for `extern long
   a __attribute__((aligned(4)))` is 4, as `__alignof__(a)` is (it was 8),
   and through casts and pointer additions GCC strips (`*(char *)p` is 8
-  for `long *p`; it was 1). Function types and designators have GCC's
+  for `long *p`; it was 1), and an indirection that does not fold has
+  the alignment of what its pointer points to as GCC finds it. Function types and designators have GCC's
   function alignment, 4 on AArch64 (`Target.functionAlign`; it was 1), in
   `alignofType` nodes too, and the checker's `alignofValue` agrees. An
   rvalue has the alignment of an aligned type GCC gives its value: `(0,
   t)`, `-t`, `t = 1` and `t++` are 16 for `L16 t`, with `typedef long L16
-  __attribute__((aligned(16)))` (they were 8). A
+  __attribute__((aligned(16)))` (they were 8), and so does a `va_arg` of
+  an aligned type. A
   query whose value depends on GCC's folding in ways the AST does not
   record is rejected, `unsupported.alignof-expr`, and the new profile
   class `alignof-expr` (in `--reject=all`) gives those

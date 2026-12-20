@@ -422,6 +422,11 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
             | _ => some (.intConst 0)
           | _ => none
         if let some n := n? then
+          -- GCC gives the value of a named constant read whole the
+          -- object's type, aligned types included (not that of one of its
+          -- members, `s.m`).
+          if e.ty.quals.align > 0 && e.node matches .var _ then
+            modify fun s => { s with valueAligns := s.valueAligns.insert e.loc e.ty.quals.align }
           return mkE n vt .rvalue e.loc
       return mkE (.conv .lvalue e false false) vt .rvalue e.loc e.span
     else return e

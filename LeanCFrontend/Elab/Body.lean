@@ -714,6 +714,9 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     -- The bounds of a pointer to a variable length array are evaluated
     -- with the `va_arg`, as with a cast.
     let pre ← if (← isVMM t.ty) then boundStmts bs l.pos else pure #[]
+    -- GCC gives the value the type named, aligned types included.
+    if t.quals.align > 0 then
+      modify fun s => { s with valueAligns := s.valueAligns.insert l.pos t.quals.align }
     return afterBounds pre (mkE (.vaArg ap) t.unqualNonAtomic .rvalue l.pos) l.pos
   | .offsetof l tn path => offsetof l.pos tn path
   | .typesCompatible l a b =>

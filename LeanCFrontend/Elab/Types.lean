@@ -1066,6 +1066,13 @@ partial def isDirectName : DirectDecl → Bool
   | .paren _ _ (.mk ptrs d) => ptrs.isEmpty && isDirectName d
   | _ => false
 
+/-- The identifier a direct declarator declares, when it is one
+(`isDirectName`, not abstract). -/
+partial def directName? : DirectDecl → Option String
+  | .name _ n _ => some n
+  | .paren _ _ (.mk ptrs d) => if ptrs.isEmpty then directName? d else none
+  | _ => none
+
 /-- Adjust a parameter type (C11 6.7.6.3p7–8). The adjusted type keeps the
 typedef name the parameter was written with (`typedef int A[4]; void f(A
 a);` gives `a` the type `int *` written `A`; `docs/AST.md`, *Typedef
@@ -2121,7 +2128,8 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
     let ret := t.unqual.withWritten t.written
     let (ft, infos, kr, scope) ← funParams H ret ps pos
     if t.quals.align > 0 then
-      modify fun s => { s with alignedResults := s.alignedResults.push (ft, t.quals.align) }
+      let n? := if site == .decl then directName? inner else none
+      modify fun s => { s with alignedResults := s.alignedResults.push (ft, t.quals.align, n?) }
     -- C11 6.7.6.3p3: an identifier list only in the declarator of a
     -- function definition, so never in a nested function declarator.
     if let some ns := kr then

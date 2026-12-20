@@ -48,6 +48,7 @@ string .str.1: 4 units of char
 string .str.2: 4 units of char
 function f: int (void), external linkage, no definition
 function h: long (void), external linkage, no definition
+function fl: L16 (void), external linkage, no definition
 function g: void (int), external linkage, external definition
   variable length arrays: vla32: long [*]
 shared object x2: long, external linkage, declaration, align 8, symbol lcf_sym1

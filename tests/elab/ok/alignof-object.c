@@ -50,14 +50,24 @@ A(*((char *)pt + 1), 1); A(*(char *)((char *)pt + 1 - 1), 16);
 A(*(char *)(long)pt, 16); A(*(char *)(int)(long)pt, 1); A(*(long *)(int)(long)&a16, 8);
 A(*(char *)vp, 1); A(*(long *)vp, 8);
 A((&a16)[idx], 8); A(*(&a16 + idx), 8); A(*(char *)((L16 *)pl + 0), 8);
+/* What the pointer is: an element's address has the element's alignment,
+   an array decayed plus an offset 1, a null pointer, an integer
+   converted, an assignment and __builtin_expect of a pointer value 1. */
+A(*(char *)(arr16 + 1), 1); A(*(char *)(arr16 + idx), 1); A(*(char *)&arr16[1], 8);
+A(*(char *)(&arr16[0] + 1), 8); A(*(char *)(s16.arr + 1), 1); A(*(char *)s16.arr, 4);
+A(*(char *)(&*arr16 + 1), 1); A(*(char *)(&a16 + 1), 8); A(*(char *)(long *)cp, 1);
+A(*(char *)(long *)0, 1); A(*(char *)(long *)idx, 1); A(*(char *)(pl = 0), 1);
+A(*(char *)(0, &a16), 1); A(*(char *)(0, pt), 16); A(*(char *)(pt++), 16);
+A(*(char *)__builtin_expect((long)pt, 0), 1); A(*(char *)__builtin_expect((long)&a16, 0), 8);
+A(*(1 ? &a16 : 0), 8); A(*(0, &a16), 8);
 /* Expressions that are not lvalues: the type. */
 A((long)a16, 8); A((0, a16), 8); A(a16 = 1, 8); A((struct S){0}, 8); A("abc", 1); A(*"abc", 1);
 /* Function designators: GCC's function alignment. */
 int f(void);
 #ifdef __aarch64__
-A(f, 4); A(*f, 4); A(*&f, 4); A(*(char *)&f, 4);
+A(f, 4); A(*f, 4); A(*&f, 4);
 #else
-A(f, 1); A(*f, 1); A(*&f, 1); A(*(char *)&f, 1);
+A(f, 1); A(*f, 1); A(*&f, 1);
 #endif
 /* Redeclarations: what the declarations so far give, also through *&. */
 extern long r1;
@@ -91,6 +101,11 @@ A(t16 = 1, 16); A(t16 += 1, 16); A(t16++, 16); A(--t16, 16); A(s16v++, 16);
 A(g8 = t16, 8); A(g8 += t16, 8); A(a16 = 1, 8);
 A((L16)g8, 8); A((L16)t16, 8); A(t16 == 1, 4); A(!t16, 4); A(t16 && 1, 4);
 A(t16 + 1.0, 8); A(s16v + 1, 4); A(h(), 8); A(idx + 1, 4);
+/* A shift has its left operand's type, a pointer addition the pointer's;
+   a call the result type its function was declared with. */
+A(t16 << idx, 16); A(t16 >> 1, 16); A(idx << t16, 4); A(pl + t16, 8);
+L16 fl(void);
+A(h(), 8); A((0, h()), 8);
 /* Block scope: locals, statics and extern declarations; a block-scope
    declaration without aligned gives the type's alignment in its scope. */
 void g(int n) {
@@ -104,5 +119,10 @@ void g(int n) {
   A(*&vla32, 32); A(vla32[0], 8);
   /* A cast to a variably modified type is not stripped. */
   A(*(char *)(long (*)[n])pt, 8); A(*(char *)(long (*)[n])&vla32, 8);
+  /* An addition to a pointer to a variable length array does not fold. */
+  A((&vla32)[0], 8); A(*(&vla32 + 0), 8);
+  /* A statement expression has the type of its value. */
+  A(__extension__ ({ t16 = 1; }), 16); A(__extension__ ({ t16; }), 16);
+  A(__extension__ ({ g8; }), 8);
   (void)l4; (void)lc;
 }
