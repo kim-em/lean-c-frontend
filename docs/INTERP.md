@@ -874,6 +874,10 @@ documented (or observable) choices where C leaves one:
   `vprintf`/`vfprintf`, the `va_list` has consumed the arguments the
   format used, as with glibc (C11 makes its value indeterminate).
 - `puts` (returns the number of bytes written), `putchar`.
+- `printf`, `vprintf`, `puts` and `putchar` write to the stream the
+  program's `stdout` points to when they are called (glibc's `stdout` is an
+  object, which a program may assign `stderr` to, or another stream):
+  `stderr` is not observed, and another stream is as for `fprintf`.
 - `malloc`, `calloc` (never fail below 2^40 bytes; `malloc(0)` returns a
   unique pointer to zero bytes), `free` (`ub invalid-free` for a pointer
   that is not the start of a `malloc`ed block, `ub double-free`).
@@ -943,7 +947,10 @@ documented (or observable) choices where C leaves one:
   `fflush(NULL)` (or since the start of the run, if there was none) is
   `unsupported exit-unflushed`, since whether a real run shows that output
   depends on how stdout is buffered. `fflush(stderr)` and `fflush(stdin)`
-  do not count.
+  do not count. For `exit`, `_Exit` and `quick_exit` called without a
+  prototype, an argument count other than one, or an argument whose
+  promoted type is neither `int` nor an `unsigned int` that `int` can
+  represent, is `ub incompatible-call` (C11 6.5.2.2p6).
 - `main` is called with no arguments, or with `argc = 1` and
   `argv = { "a.out", NULL }`.
 

@@ -322,7 +322,8 @@ structure IState where
   rng : Nat := 0
   temps : Array AllocId := #[]
   /-- Objects of the libc model, created when first needed: the ctype
-  tables and the standard streams. -/
+  tables and the standard streams; and, as `var:NAME`, the program's
+  objects `stdin`, `stdout` and `stderr` that point to them. -/
   libcObjs : Std.HashMap String AllocId := {}
   /-- Where the run first executed a floating operation with a free result
   (`FloatBits.isFree`: more than one result permitted), counting the
