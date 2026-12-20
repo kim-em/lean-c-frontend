@@ -54,6 +54,7 @@
 # #380: new tests of overrides of compound literal reads, recorded with main at 9d5795b4
 # #382: new tests (__builtin_constant_p of addresses), branch constp-382 binary at b4c6eff0
 # #379/#376: new tests, branch gnu-attrs-379 binary at 27a73d1d
+# Recorded new entries for the #384 qualified-function-type tests with lean-cfront built at 5b67325d; each output checked against main's (09605eb1)
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 65c8d7b6533e90406885723f346ce41f1f5c9797044d6806b2b8f06215b0b418
@@ -250,6 +251,7 @@ tests/elab/fail/atomic-const-object.c 1f47971783e91fd812d17091158a40364b65e2a351
 tests/elab/fail/atomic-constexpr.c 560381078a660292d0afa6b6fb1e508095854e53b106f82f45f0ba471b6c91d4
 tests/elab/fail/atomic-failure-acquire-after-consume.c 8d54807a343dfbed025f03686f1cf7e5445cd8fc32022591eee5cc71aa7cb22b
 tests/elab/fail/atomic-fence-order.c 55af214cd7c02315b32f4142610418d8be565a6597207a1c2f95226871e934fd
+tests/elab/fail/atomic-function-typeof.c 20b23157932a21164b2015f74d96afcb82d2e1a804ebb987042928813d0e73ca
 tests/elab/fail/atomic-function.c 73d21200bb723528c663af094db18937c468d84b5bf3d4f7f90ca86573061192
 tests/elab/fail/atomic-hle.c d09252be5c015a66a2f3d7e334943a09d4c930be905e50a5070d9fe560f1df98
 tests/elab/fail/atomic-incompatible-pointer.c 34ba47c722382560fddad74a8ae3e354e9c75c7df1b7ed18ffc5d785921cb8be
@@ -679,6 +681,10 @@ tests/elab/fail/pragma-pack.c 000444424f8b951a9824ec60fe8c7e5241d72ad121ae496036
 tests/elab/fail/pragma-scalar-storage-order.c c10c466c37afcb48eb096fef3817c15d0d9f22b185d610d8bb5b8f0355edff64
 tests/elab/fail/pragma-stdc-malformed.c 7c3195d9c7d13923e60b1bbf1d3435e081ad56dbca97f6f39e946a9fbb86e44a
 tests/elab/fail/pragma-weak.c 44a7fdbadf711e2c4742e2e8430b08ef2c674cc31c2d4413c3accd31e8a03497
+tests/elab/fail/qualified-function-generic.c 67288214189d4cc94c7be83653103f8b823cf5d31ae88358673da637c7001f76
+tests/elab/fail/qualified-function-pointer-nested.c 82dd7a7aa65709066ce75f8f358e71996b93a5320164bd47a23825870e228fdb
+tests/elab/fail/qualified-function-pointer-redecl.c b41e4debe9ce0de9f8220d99764085bc1762f2d69379448d92abbec1580eb471
+tests/elab/fail/qualified-function-typeof-c23.c e5680b50d18dd3321718924ed1f0540d614f16b90c4cf3cf43e6a42510adb469
 tests/elab/fail/redeclared-kind.c 4311c4f1c839f642602a560cd0de1005b2282e5f693f28b644355d2c7d1a4a07
 tests/elab/fail/redefinition-function.c 40986ccb057cbef20b7cc52cb6844f3127e83062778c10e5f2154b7072ffb1dd
 tests/elab/fail/redefinition-object.c e853bf454851cafaaa1ed5c6e295b19a760b568aeac3f22b83b054bb010792c8
@@ -694,6 +700,7 @@ tests/elab/fail/register-param-address.c d8d9dadd8ee5a6e867fc2e08017e31c735305ae
 tests/elab/fail/register-param-prototype-address.c 5f3d94ad23159b6fb70b8a7183dc9ec844d1ddc85aad9c4fb08a637072dd97ad
 tests/elab/fail/register-sizeof-address.c 25b55bb46583921549715bbdea239d2c1e4a81ab9b4296c274aefc9901bf6d7f
 tests/elab/fail/restrict-array-typedef.c fb26f4b2f03e174bcef1327142caffe93eabf45fcbedff58d8de75c844657e14
+tests/elab/fail/restrict-function-typeof.c f955a4830a64c02148fa157b2e5138d1991ffa1e07c2dec6994e4c9336476e4e
 tests/elab/fail/restrict-int.c a6e012d281a86dc055d77f02e3e5dac103f478275cc72e9dcc8e31ee5119b1c4
 tests/elab/fail/return-void-expression-c17.c 19fb3f188b94c9329571f3709b5adce5f63bc539343afec27611f6d4efffce69
 tests/elab/fail/sizeof-bitfield.c 9d04e4177eb1922a7141ff2a046a1f5b05ba71228589549f70c388d7c01c3834
@@ -899,6 +906,7 @@ tests/elab/ok/non-utf8-not-output.c 016320bdd3e8f99fadba2016b744a44f1723f2531998
 tests/elab/ok/offsetof-bounds.c 6a754f792bcc31f09b785b7a44a5efba90781b3d94d6928985eccf94839bfa68 host
 tests/elab/ok/pragma-fenv-access.c 305a1783dd65c60c5118c2a328f66fa13d30311f3f819404ef47a03db9c2b16b
 tests/elab/ok/pragma-stdc.c 2c9237f4c2f99220e13862d87fc6f0fb61140a4b020cba7034f1030c1d183736
+tests/elab/ok/qualified-function-pointer.c 742c02e35cbaeff12b342749aef31b7fcbf60ba2f6f36be2d091fbebde8d8c5c
 tests/elab/ok/return-void-expression.c d0490d5be10ac7d7bbe50605ddd38fac51f9d66bbebed85657423b8f7ffbf7d9
 tests/elab/ok/review-c17.c 0f628b721465c86b5ad63369110e4a3fbc68f024f1c82dd58b671200f8d6ea8a
 tests/elab/ok/review-gnu17.c fcaeaf13e14a169611314ed69373f1fe2f59c9e372aaf42985b9f0b6891306c5
@@ -970,6 +978,9 @@ tests/elab/warn/multichar.c e6d11b598b856a3d57d70f63da20db01a788e7488ab30f11b27f
 tests/elab/warn/plain-complex.c 1983cae0b45d912ea239c19a7559a090baed811270530699f432bcdc7fda6c78
 tests/elab/warn/pointer-to-int-permissive.c c8a095d636271ffa0487b74561e8d779558bacf210a8adfd4a06bf17e5fcd716
 tests/elab/warn/pragma-unknown.c c958d99e3a28da54faee0e469e78749ab4f8fe53c375af8f68a89b86e844148a
+tests/elab/warn/qualified-function-pointer-const.c 9aa86e90b92cb4634a904e30e686ffbca9d95395ca0978e2e82150ad41792861
+tests/elab/warn/qualified-function-pointer-return.c 7d896f4b2e73c1ab6704ba131b41ba53d3c8d8fb5d713f13eaf4a64d7fe8960d
+tests/elab/warn/qualified-function-pointer-volatile.c fcc99af7c95d45188cb134e8eef94b2bf2b80cfd5e54ff441764fb0e03ffc301
 tests/elab/warn/string-escape-out-of-range-permissive.c 526c70d34e5a61732dee1a81234ff1dde7192bf9c231a7d4958b7c21d3ab21d9
 tests/elab/warn/tentative-array.c cc6d4d721bffc5c3d5e6ffe893ec751e59d4def9845cbf7f69f6bdbf6a4097bf
 tests/elab/warn/warning-after-system-macro.c 199e44ad89ecbcc0b871cf8c4d40b1adb5524742bd072074c18fbd6fa2a7f1d3 host
@@ -1149,6 +1160,7 @@ tests/emitc/progs/packed_aligned.c f0d09116dce791c496303fc72e824fba235bc0f86f584
 tests/emitc/progs/param_attrs.c 797f0f8c7c105e19217b8dec8aeefdc8b969a0f146dc6093baa2ea5699226307 host
 tests/emitc/progs/pointer_conv_cond.c 4312c5b4c3240aca3c82b024a8739ff341adbf1310b059d3d4e1fc8dd22a8b3e host
 tests/emitc/progs/pointers.c 6e98f2f21dc1585089ab88028bac66c90864e04554f3878d1c61dd495f195159 host
+tests/emitc/progs/qualified_function_pointer.c edc35356b912f3118c1891f96813c9576eedd8916f0c12274c31c684f57357ec host
 tests/emitc/progs/qualifiers.c 35e935f65c4227ab04fa11c56bd2b71a8ac697568885b81d9826d1f26e6e66c1 host
 tests/emitc/progs/recursion.c 57c3ece0c95281a3c52273a9196a936c9f05308fa7e4bc732d1b0b6b1024ed36 host
 tests/emitc/progs/register_volatile.c 8c01a39c3259235988ff1a4c4f6e4536359b866e162c55cf635345a99aa4984c host
@@ -1411,6 +1423,10 @@ tests/interp/progs/printf_prec_array.c 8f741103592ab20c09335cf3d934c84f80d496499
 tests/interp/progs/promotions.c 4ea25b914d97f0ff0c4bad31ab4bdd3db576be3059275cc72cf7a7050b536e12 host
 tests/interp/progs/ptr_bytes.c fa216d412ffff11e9c90dc3d0f05b600c6f5c77dd453f36a3693352f6e232849 host
 tests/interp/progs/ptr_frag_string.c 33fe5d642f588a84266aef05da23312979878e6ff2e4db8d3c8bd6fc9db1777b host
+tests/interp/progs/qualified_function_decl.c 60b8df5c7e7b5b7d094694cb45ff229feea14b55e3597f59c66fe78f4a3a50ae host
+tests/interp/progs/qualified_function_pointer.c 78cad83dd73f09ea3641294e47b590882e99f523b0d368983dc615e3c55c7395 host
+tests/interp/progs/qualified_function_redecl.c 35eed89039b2e04f66715c8757d4a01355ce14e6b32470b5608db7f84a30aa44 host
+tests/interp/progs/qualified_function_typeof_c23.c b83bb41d5188e0b94be433a477122d1c878753d34d1580c76658d530ee84b85b host
 tests/interp/progs/recursion.c 79319c76258678fa04eafc7e314c782fcba3b77b77a02561fd656cebbc8dbe2f host
 tests/interp/progs/return_void_expression.c 1c63f4f4110b1d83c1d09bcbe640fdbca4bbb96dee15b3e9109eb2b94a6dd2e9 host
 tests/interp/progs/ring_buffer.c c541132e880e920b621be61000420be9861a3ee0bba7725791bb9310746ff3a0 host
