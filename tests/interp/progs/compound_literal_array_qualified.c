@@ -13,10 +13,14 @@ struct S s4 = { (int[]){[1] = 8} };
 struct C c1 = { (int[]){1, 2} };
 struct M m1 = { (const int[][2]){{3, 4}, {9, 10}} };
 int top[2] = (const int[]){11, 12};
+/* A literal of type void *[1] for a void *[2] member is itself: the
+   member's first element points to it. */
+struct V { void *a[2]; } pv = { (void *[]){0} };
 int main(void) {
   static struct S st = { (const int[]){13, 14} };
   st.a[0]++;
   printf("%d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", s1.a[0], s1.a[1], s2.a[0], s2.a[1],
          s3.a[1], s4.a[0], s4.a[1], c1.a[1], m1.a[0][1], m1.a[1][1], top[0], top[1], st.a[0], st.a[1]);
+  printf("%d %d\n", pv.a[0] != 0, pv.a[1] == 0);
   return s1.a[1] + m1.a[1][1];
 }

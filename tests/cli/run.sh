@@ -1140,6 +1140,45 @@ if command -v "${GCC:-gcc}" > /dev/null && [ "$("${GCC:-gcc}" -dumpversion | cut
   if [ $ok = 1 ]; then pass=$((pass+1))
   else fail=1; echo "FAIL permissive C23 round trip: GCC rejects the output, or its results differ"; fi
 fi
+# The witness of the typedef (#425 review): not a function GCC knows as a
+# built-in (`__builtin_clz ()` would call the built-in); and when a member
+# of a composite printed before the functions needs the typedef, the
+# implicitly declared function's declaration comes with it, so the output
+# is a fixed point. Without any function that can be the witness (h has an
+# `__asm__` label, s is static), the output implicitly declares one of its
+# own: it compiles and behaves as the original.
+printf 'int __builtin_clz(unsigned);\nint k(void) { (void)sizeof h(1); __typeof__(h) *p = 0; return p != 0; }\nint h(int a) { return a; }\n' > permissive-c23-builtin.c
+printf 'static void f(void) { (void)sizeof h(1); struct T { __typeof__(h) *fp; } t = { 0 }; (void)t; }\nvoid g(void) { f(); }\n' > permissive-c23-member.c
+for c23 in permissive-c23-builtin permissive-c23-member; do
+  expect "$c23-emit" 0 - - -- -std=c23 -fpermissive -w --emit=c -o "$c23-out.c" "$c23.c"
+  expect "$c23-decls-orig" 0 - - -- -std=c23 -fpermissive -w --emit=decls -o "$c23-orig.decls" "$c23.c"
+  expect "$c23-decls-out" 0 - - -- -std=c23 -fpermissive -w --emit=decls -o "$c23-out.decls" "$c23-out.c"
+  expect "$c23-emit-again" 0 - - -- -std=c23 -fpermissive -w --emit=c -o "$c23-out2.c" "$c23-out.c"
+  if cmp -s "$c23-orig.decls" "$c23-out.decls" && ! grep -q '__builtin_clz ()' "$c23-out.c" \
+      && cmp -s <(tail -n +2 "$c23-out.c") <(tail -n +2 "$c23-out2.c"); then pass=$((pass+1))
+  else fail=1; echo "FAIL $c23 round trip: declarations, witness or fixed point"; diff "$c23-out.c" "$c23-out2.c" | head -10; fi
+done
+cat > permissive-c23-own.c <<'EOF'
+extern int printf(const char *, ...);
+static int r;
+static void s(void) { (void)sizeof h(1); __typeof__(h) *p = h; r = p(41); }
+int h(int a) __asm__("hh");
+int h(int a) { return a + 1; }
+int main(void) { s(); printf("%d\n", r); return 0; }
+EOF
+expect permissive-c23-own-emit 0 - - -- -std=c23 -fpermissive -w --emit=c -o permissive-c23-own-out.c permissive-c23-own.c
+expect permissive-c23-own-reelab 0 - "observation 1: exit 0" -- -std=c23 -fpermissive -w --run permissive-c23-own-out.c
+if grep -q '^_Static_assert (sizeof (__lcf_noproto_fn ())' permissive-c23-own-out.c; then pass=$((pass+1))
+else fail=1; echo "FAIL permissive-c23-own: the output does not declare its own witness"; fi
+if command -v "${GCC:-gcc}" > /dev/null && [ "$("${GCC:-gcc}" -dumpversion | cut -d. -f1)" -ge 14 ]; then
+  for c23 in permissive-c23-builtin permissive-c23-member; do
+    if "${GCC:-gcc}" -std=c2x -fpermissive -w -c "$c23-out.c" -o "$c23-out.o" 2> /dev/null; then pass=$((pass+1))
+    else fail=1; echo "FAIL $c23: GCC rejects the output"; fi
+  done
+  if "${GCC:-gcc}" -std=c2x -fpermissive -w permissive-c23-own-out.c -o permissive-c23-own-emitted 2> /dev/null \
+      && [ "$(./permissive-c23-own-emitted)" = 42 ]; then pass=$((pass+1))
+  else fail=1; echo "FAIL permissive-c23-own: GCC rejects the output, or it does not print 42"; fi
+fi
 # -fpermissive (#78): an integer from a pointer without a cast is the
 # pointer converted as by a cast, with a warning (GCC 14 and later need
 # -fpermissive; older ones warn), and an escape out of range for its code

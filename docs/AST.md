@@ -593,7 +593,9 @@ A function type (`FunType`) records:
   which `--emit=c` prints as a typedef, `typedef __typeof__ (h)
   __lcf_noproto;`, after an implicit declaration of a function `h` whose
   type is compatible with it, made in `_Static_assert (sizeof (h ()),
-  "...");` at file scope (`Emit.noprotoWitness?`, #425).
+  "...");` at file scope (`Emit.noprotoWitness?`, #425); without such a
+  function, of one of its own, `__lcf_noproto_fn`, which elaborating the
+  output lists as one more declaration.
 
 Sizes and alignments (both targets): `_Bool` and the character types are 1
 byte; `short` is 2; `int` is 4; `long`, `long long` and pointers are 8; the

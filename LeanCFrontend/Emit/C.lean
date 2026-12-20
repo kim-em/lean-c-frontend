@@ -110,6 +110,9 @@ structure Names where
   /-- The typedef for the function type without a prototype `int ()` in
   C23 (`Ctx.noproto`). -/
   noprotoTag : String := "__lcf_noproto"
+  /-- The function the output implicitly declares for that typedef when no
+  function of the program can be (`noprotoWitness?`). -/
+  noprotoFn : String := "__lcf_noproto_fn"
   /-- The tag of the structure whose bit-fields spell GCC's integer types
   of their widths (`bitsTypeName`). -/
   bitsTag : String := "__lcf_bits"
@@ -152,9 +155,9 @@ structure Ctx where
   `__typeof__ (D)` for a designator `D` of an earlier parameter's
   dimension (`sharedDesignator`), so that the type shares its bound. -/
   typeofs : List (CType × String) := []
-  /-- In C23, whether a function type without a prototype is printed as
-  the typedef `Names.noprotoTag` (`noprotoWitness?`, #425): C23 has no
-  declarator for one, `()` being a prototype. -/
+  /-- Whether a function type without a prototype is printed as the
+  typedef `Names.noprotoTag` (`noprotoWitness?`, #425): in C23, which has
+  no declarator for one, `()` being a prototype. -/
   noproto : Bool := false
   /-- Printing a size expression in a parameter declarator, where the
   body's locals cannot be named: the bounds that a type name in it sets
@@ -4468,6 +4471,9 @@ def computeNames (t : Target) (p : Program) : Names := Id.run do
   let noprotoTag := pick [all] "__lcf_noproto"
   file := file.insert noprotoTag
   all := all.insert noprotoTag
+  let noprotoFn := pick [all] "__lcf_noproto_fn"
+  file := file.insert noprotoFn
+  all := all.insert noprotoFn
   -- A reference by symbol prints the name of the first declaration with
   -- that symbol (two names with one `__asm__` label denote one object).
   let mut sym : Std.HashMap String String := {}
@@ -4602,7 +4608,7 @@ def computeNames (t : Target) (p : Program) : Names := Id.run do
     fnLocals := fnLocals.push m
   let bitsTag := pick [origTags, assigned] "__lcf_bits"
   return { compTag, compTypedef, compAtomic, inlineComp, enumTag, enumerators, sym, fnLocals, vaTag,
-           noprotoTag, bitsTag, used := all }
+           noprotoTag, noprotoFn, bitsTag, used := all }
 
 /-! ## The program -/
 
@@ -4994,7 +5000,8 @@ C23 is that one, or what `__typeof__` makes of it. The output makes such
 an implicit declaration, at file scope, in a `sizeof` that evaluates
 nothing, and names the type by a typedef of its `__typeof__`
 (`noprotoDefs`), which elaborates to the type again; its declarators then
-print that typedef (`Ctx.noproto`). With its index in `Program.functions`.
+print that typedef (`Ctx.noproto`). The witness is given by its index in
+`Program.functions`.
 
 The witness is a function the output declares with external linkage and
 its own name (no `__asm__` label, which a later declaration could not
@@ -5005,19 +5012,21 @@ compose with the implicit one as in the original: first one without a
 prototype (an implicit declaration of the original), else (only a type
 made by `__typeof__` of a function declared later with a prototype, whose
 type is then compatible) any such function that is not inline, nor
-`main`. None
-before C23, where `()` prints the type. Without a witness the type is
-printed as `()`, as before. -/
-def noprotoWitness? (d : Dialect) (p : Program) : Option (Nat × String) :=
-  if d.std != .c23 then none else
+`main`, nor one GCC knows as a built-in function (`__builtin_clz ()` is a
+call of the built-in, not an implicit declaration; `abs ()` would be one
+of the built-in's type). With none of these (`none`), the output
+implicitly declares a function of its own, `Names.noprotoFn`, which it
+does not otherwise use: it compiles, and behaves, as the original, but
+elaborating it gives one more declaration. -/
+def noprotoWitness? (d : Dialect) (p : Program) : Option Nat :=
   let ok (f : FunctionDecl) : Bool :=
     f.linkage == .external && f.name == f.symbol && isIdent f.name && f.name != "main" &&
       f.type.ret.ty matches .int .int && !f.type.variadic && f.type.params.all (promotionFixed ·.ty)
-  let find (q : FunctionDecl → Bool) : Option (Nat × String) :=
-    (p.functions.findIdx? q).map fun i => (i, p.functions[i]!.name)
-  match find (fun f => ok f && !f.type.prototyped) with
+  match p.functions.findIdx? (fun f => ok f && !f.type.prototyped) with
   | some w => some w
-  | none => find fun f => ok f && !f.isInline && f.definition != .inlineOnly
+  | none => p.functions.findIdx? fun f =>
+      ok f && !f.isInline && f.definition != .inlineOnly && !f.name.startsWith "__" &&
+        (Elab.builtinType? d f.name).isNone && (Elab.builtinRival? d f.name).isNone
 
 /-- Whether a line of the output prints the function type without a
 prototype (`noprotoToken`). -/
@@ -5102,9 +5111,10 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
         if 0 < lo then m := m.insert g.symbol fns[lo - 1]!
     return m
   let fenv := fenvProgram p
-  let witness := noprotoWitness? d p
+  let c23 := d.std == .c23
+  let witness := if c23 then noprotoWitness? d p else none
   let ctx : Ctx := { t := t, dialect := d, p := p, st := st, n := names, staticOwner, labelOwner,
-                     literalStrings := !p.fileAsms.isEmpty, fenvFn := fenv, noproto := witness.isSome }
+                     literalStrings := !p.fileAsms.isEmpty, fenvFn := fenv, noproto := c23 }
   let run {α} (x : M α) (s : EState) : α × EState := (x.run ctx).run s
   let s0 : EState := { used := names.used }
   -- Function definitions first, since they create objects.
@@ -5279,13 +5289,29 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
   -- its typedef just before the witness's first declaration, so that
   -- elaborating the output declares the functions in the same order (and
   -- printing it again gives it again), when nothing before that line
-  -- prints the type; otherwise after the prelude.
-  if let some (wi, w) := witness then
+  -- prints the type; otherwise after the prelude, followed by the
+  -- witness's declaration when it is one without a prototype (`__lcf_noproto
+  -- h;`, which names no other type), moved there for the same reason (a
+  -- member of a composite with the type, printed before the functions).
+  if c23 then
     if let some first := out.findIdx? (hasNoprotoToken ·) then
-      let pos := match out.findIdx? (· == fdecls[wi]!) with
-        | some k => if k ≤ first then k else afterVa
-        | none => afterVa
-      out := out.extract 0 pos ++ noprotoDefs w names.noprotoTag ++ out.extract pos out.size
+      match witness with
+      | some wi =>
+        let f := p.functions[wi]!
+        let line := fdecls[wi]!
+        match out.findIdx? (· == line) with
+        | some k =>
+          if k ≤ first then
+            out := out.extract 0 k ++ noprotoDefs f.name names.noprotoTag ++ out.extract k out.size
+          else if !f.type.prototyped && !asmMode then
+            out := out.extract 0 afterVa ++ noprotoDefs f.name names.noprotoTag ++ #[line] ++
+              out.extract afterVa k ++ out.extract (k + 1) out.size
+          else
+            out := out.extract 0 afterVa ++ noprotoDefs f.name names.noprotoTag ++ out.extract afterVa out.size
+        | none =>
+          out := out.extract 0 afterVa ++ noprotoDefs f.name names.noprotoTag ++ out.extract afterVa out.size
+      | none =>
+        out := out.extract 0 afterVa ++ noprotoDefs names.noprotoFn names.noprotoTag ++ out.extract afterVa out.size
   let typeNames := typeNames.insert noprotoClass names.noprotoTag
   -- The placeholders of the types printed by name, and the doubled
   -- `U+0001` of the pragmas' text (`typeToken`).

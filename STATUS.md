@@ -1079,11 +1079,12 @@ requirement `hardwarefloat`).
   through the prototype of the promoted arguments' types.
 
 - **Four initialiser and `--emit=c` fixes (#439, #440, #425, #444; no
-  format change).** A GNU range initialiser in a block-scope `static` or
-  `constexpr` object's initialiser is a constant and no longer gets an
-  automatic temporary, so `static int a[3] = { [0 ... 2] = 1 ? 7 : f() };`
-  in a function is accepted, as GCC 14 accepts it (it was
-  `init.not-constant`). A string literal after `__extension__`, in any mix
+  format change).** A GNU range initialiser in a block-scope `static`
+  object's initialiser is a constant and no longer gets an automatic
+  temporary, so `static int a[3] = { [0 ... 2] = 1 ? 7 : f() };` in a
+  function is accepted, as GCC 14 accepts it (it was `init.not-constant`;
+  a `constexpr` one still gets it, so `constexpr double` so is still
+  refused, which GCC accepts). A string literal after `__extension__`, in any mix
   with parentheses, initialises a character array, as in GCC 14 (`char
   s[] = __extension__ "ab";` took the pointer path and was refused). In
   C23 with `-fpermissive`, `--emit=c` prints the type `int ()` without a
@@ -1093,6 +1094,11 @@ requirement `hardwarefloat`).
   "...")`, since C23 has no declarator for it: it printed `int h();`,
   which is `int h(void)` in C23, so elaborating the output gave other
   declarations. Such output, like the original, needs `-fpermissive`.
+  The implicitly declared function is one of the program's, compatible
+  with `int ()`; when none can be (all have an `__asm__` label, internal
+  linkage, or are GCC's built-in functions), the output declares one of
+  its own, `__lcf_noproto_fn`, which elaborating it lists as one more
+  declaration.
   A compound literal of array type stands for its list (GNU) when its
   type, completed by its own initialiser, is the object's but for
   qualifiers, those of the elements included, as in GCC 14: `(const
@@ -1100,7 +1106,8 @@ requirement `hardwarefloat`).
   refused), and `(int[]){7}` or `(const int[]){7}` no longer does (its
   type is `int[1]`; it was accepted, GCC refuses it). An array with
   automatic storage is not initialised from a compound literal at all
-  (`init.array`, as in GCC 14; it was accepted).
+  (`init.array`, as in GCC 14; it was accepted), and a variably modified
+  literal is not rewritten as its list (`expr.compound-literal-vla`).
 
 - **Declarations and attributes as GCC 14 treats them (#389; in place in
   AST version 1, from the commit that makes it; docs/AST.md, *Builtins*,
