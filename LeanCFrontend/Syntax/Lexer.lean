@@ -26,7 +26,10 @@ GNU spellings outside the GNU dialects (binary constants before C23, the
 allowed depends on `__extension__`, which only the parser sees.
 
 Columns are 1-based byte columns in the preprocessed text, and each token
-has its byte range in it (`SrcPos.offset` and `Token.stop`).
+has its byte range in it (`Token.start` and `Token.stop`). Its offset in
+its file's text (`SrcPos.offset`, #402) counts the bytes of the lines that
+the line markers assign to its presumed file, before it, without the line
+markers and the blank lines (`lex`).
 -/
 
 namespace LeanCFrontend.Syntax
@@ -359,7 +362,19 @@ at exactly that place (the same offset and length) is that output token: it
 gets its column and `Token.pp` `k + 1`. Any other token, such as one the
 lexer reads differently from the preprocessor (`1é`, a pp-number that is no
 constant), keeps its column in the text and has no provenance; see
-`Frontend.lexPreprocessed`. -/
+`Frontend.lexPreprocessed`.
+
+Each token's `SrcPos.offset` is its offset in its presumed file's text
+(#402): the lines of `src` that the line markers assign to that file, one
+after another, without the line markers themselves and without the blank
+lines (those with nothing but white space). So the text before a header,
+the names of other files and the blank lines that a preprocessor writes to
+keep the line numbers (which depend on what it wrote before) do not move a
+header's offsets. The lexer counts as it goes: `base` is subtracted from a
+byte's place in `src` to give its offset in its file, and changes only at
+the end of a blank line or of a line marker (`bases` records the changes,
+from which `toFileOffsets` gives each token and diagnostic its offset at
+the end). -/
 def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #[]) :
     Array Token × Array LexDiag := Id.run do
   let bs := src.toUTF8
@@ -370,6 +385,14 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
     { file, line := 1, lineStart := 0, sysHeader := false, tokens := #[], diags := #[] }
   let mut i := 0
   let mut atLineStart := true
+  -- The offsets in the files' texts: `base`, and its changes `(from, base)`
+  -- in increasing order of `from`; the bytes of each presumed file's text
+  -- before its current line, when another file is being read (`counted`);
+  -- whether the current line has more than white space (`content`).
+  let mut base := 0
+  let mut bases : Array (Nat × Nat) := #[(0, 0)]
+  let mut counted : Std.HashMap String Nat := {}
+  let mut content := false
   -- `fuel` bounds the loop: every iteration consumes at least one byte.
   for _ in [0:n+1] do
     if i ≥ n then break
@@ -381,6 +404,11 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
     let err (st : LexState) (id msg : String) : LexState :=
       { st with diags := st.diags.push { pos, id, message := msg } }
     if b == 10 then
+      -- A blank line is not part of its file's text.
+      if !content then
+        base := base + (i + 1 - st.lineStart)
+        bases := bases.push (i + 1, base)
+      content := false
       i := i + 1
       st := { st with line := st.line + 1, lineStart := i }
       atLineStart := true
@@ -388,6 +416,7 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
     if isHSpace b then
       i := i + 1
       continue
+    content := true
     -- Directive lines: line markers, `#pragma`, `#ident`. The preprocessor
     -- writes these at column 1; a `#` elsewhere (for example one produced
     -- by macro expansion after leading spaces) is an ordinary punctuator.
@@ -416,6 +445,7 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
           i := if e < n then e + 1 else e
           st := { st with line := st.line + 1, lineStart := i }
           atLineStart := true
+          content := false
           continue
         while p < e && isHSpace (get p) do p := p + 1
         let mut fname := st.file
@@ -460,9 +490,16 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
         -- the other kind) changes only the tokens' own flag.
         let sysFile := if flags.contains "1" || flags.contains "2" || fname != st.file then sys
           else st.sysFile
+        -- The marker is not part of any file's text: the text of the file
+        -- it names continues after it, from where that file's text stopped.
+        let me := if e < n then e + 1 else e
+        counted := counted.insert st.file (i - base)
+        base := me - (counted.getD fname 0)
+        bases := bases.push (me, base)
+        content := false
         st := { st with file := fname, line := num, sysHeader := sys, sysFile }
         -- The marker's own newline does not advance the line.
-        i := if e < n then e + 1 else e
+        i := me
         st := { st with lineStart := i }
         atLineStart := true
         continue
@@ -691,10 +728,38 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
       st := err st "lex.stray-character" s!"stray {shown} in program"
       i := i + 1
   if !outs.isEmpty then st := { st with tokens := withCols cols outs st.tokens }
-  let eofPos : SrcPos := { file := st.file, line := max st.line 1, col := i - st.lineStart + 1 }
+  let eofPos : SrcPos := { file := st.file, line := max st.line 1, col := i - st.lineStart + 1, offset := i }
   let toks := st.tokens.push { kind := .eof, pos := eofPos, sysHeader := st.sysHeader, sysFile := st.sysFile }
-  return (toks, st.diags)
+  return toFileOffsets bases toks st.diags
 where
+  /-- The base in force at the byte `u` of the text: that of the last
+  change (`from`, base) with `from ≤ u`, by bisection (`bases` is in
+  increasing order of `from` and starts at 0). -/
+  baseAt (bases : Array (Nat × Nat)) (u : Nat) : Nat := Id.run do
+    let mut lo := 0
+    let mut hi := bases.size
+    for _ in [0:bases.size.log2 + 2] do
+      if lo + 1 < hi then
+        let mid := (lo + hi) / 2
+        if (bases[mid]?.map (·.1)).getD 0 ≤ u then lo := mid else hi := mid
+    return (bases[lo]?.map (·.2)).getD 0
+  /-- Give the tokens and diagnostics, lexed with `SrcPos.offset` their
+  place in the text, their offsets in their files' texts, and the tokens
+  that place as `Token.start`. The tokens are in text order, so one pass
+  over the changes of base serves them all. -/
+  toFileOffsets (bases : Array (Nat × Nat)) (toks : Array Token) (diags : Array LexDiag) :
+      Array Token × Array LexDiag := Id.run do
+    let mut toks := toks
+    let mut k := 0
+    for j in [0:toks.size] do
+      let t := toks[j]!
+      let u := t.pos.offset
+      while k + 1 < bases.size && (bases[k + 1]?.map (·.1)).getD 0 ≤ u do k := k + 1
+      let b := (bases[k]?.map (·.2)).getD 0
+      toks := toks.set! j default
+      toks := toks.set! j { t with start := u, pos := { t.pos with offset := u - b } }
+    let diags := diags.map fun d => { d with pos := { d.pos with offset := d.pos.offset - baseAt bases d.pos.offset } }
+    return (toks, diags)
   /-- Join the tokens to the preprocessor's output tokens by their place in
   the text (both are in text order): correct the column of each token that
   is an output token, and set its `Token.pp`. -/

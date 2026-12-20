@@ -1184,6 +1184,33 @@ def frontendHeadersCheck (dir : String) (minimal : Bool := false) : IO (Option D
   if dir.isEmpty then return none
   return (← Headers.validate dir minimal).map (Diagnostic.error "cpp.frontend-headers")
 
+/-- The preprocessed text `text` with the frontend's own headers, found in
+`dir`, named as in `Headers.presumedDir` in its line markers (#290), as the
+built-in preprocessor names them (`InternalCpp.Config.frontendName`): a
+marker `# N "dir/stdarg.h" ...` becomes `# N "<cfrontend-include>/stdarg.h"
+...`. Other lines are kept as they are. -/
+def presumeFrontendNames (dir text : String) : String := Id.run do
+  let name := Headers.presumedDir
+  if dir.isEmpty || dir == name then return text
+  let pre := if dir.endsWith "/" then dir else dir ++ "/"
+  let needle := "\"" ++ pre
+  -- Most texts include none of the headers by this spelling.
+  if (text.splitOn needle).length ≤ 1 then return text
+  let mut out := ""
+  let mut first := true
+  for line in text.split '\n' do
+    if !first then out := out.push '\n'
+    first := false
+    let l := line.toString
+    if l.startsWith "# " && (lineMarkerLine? l).isSome then
+      let digits := ((l.drop 2).takeWhile Char.isDigit).toString
+      let head := "# " ++ digits ++ " " ++ needle
+      if l.startsWith head then
+        out := out ++ "# " ++ digits ++ " \"" ++ name ++ "/" ++ (l.drop head.length).toString
+        continue
+    out := out ++ l
+  return out
+
 /-- Run the external preprocessor on `file`; `-` is the frontend's standard
 input. The environment must have been checked for the target of `opts`,
 and probed for its host compiler and dialect (`CheckedEnv.mismatch?`). -/
@@ -1266,6 +1293,7 @@ def run (checked : CheckedEnv) (opts : Options) (file : String) : IO Result := d
       diags := diags.push (Diagnostic.error Str.nonUtf8Id
         "the output of the external preprocessor is not UTF-8")
     let ok := ok && out.stdoutBytes.isNone && !escapedBad
-    return { text := if ok then out.stdout else "", diagnostics := diags, ok }
+    return { text := if ok then presumeFrontendNames (literalDir env.frontendIncludeDir) out.stdout else "",
+             diagnostics := diags, ok }
 
 end LeanCFrontend.ExternalCpp

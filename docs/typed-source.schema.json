@@ -147,6 +147,25 @@
       },
       "minItems": 1
     },
+    "sections": {
+      "description": "The order of the translation unit's positions (Program.sections, #402; docs/AST.md, Source positions): its runs of consecutive tokens of one presumed file, in order, each as [file index, offset of its first token]. A position is in the last section of its file that starts at or before its offset; positions of different files are ordered by their sections, those of one file by their offsets. Optional, absent when there are none (a program elaborated without its tokens), when positions are ordered by offset alone.",
+      "type": "array",
+      "items": {
+        "type": "array",
+        "prefixItems": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          {
+            "$ref": "#/$defs/nat"
+          }
+        ],
+        "minItems": 2,
+        "maxItems": 2
+      }
+    },
     "globalInits": {
       "type": "array",
       "items": {
@@ -383,11 +402,11 @@
           "additionalProperties": false
         },
         "scopeStart": {
-          "description": "The position of the last token of the declarator that declares the identifier (that of an init-declarator or a function definition): its scope begins just after it (C11 6.2.1p7; #117; docs/AST.md, Objects). Absent for an implicit declaration and where no token gave it; its offset is at least the identifier's. Typing sets it as it declares the declaration (docs/AST.md, The typed source tree).",
+          "description": "The position of the last token of the declarator that declares the identifier (that of an init-declarator or a function definition): its scope begins just after it (C11 6.2.1p7; #117; docs/AST.md, Objects). Absent for an implicit declaration and where no token gave it; it is not before the identifier's position, in the order of the unit (by offset in one file, else by section). Typing sets it as it declares the declaration (docs/AST.md, The typed source tree).",
           "$ref": "#/$defs/pos"
         },
         "scopeEnd": {
-          "description": "For a block-scope declaration, the position of the last token of the innermost block that contains its identifier, where the identifier's scope ends (C11 6.2.1p4; #117; docs/AST.md, Objects): the closing brace of a compound statement, or the last token of a selection or iteration statement or of one of their sub-statements. Absent at file scope, for an implicit declaration (bound at file scope) and where no token gave it; its offset is above the identifier's and scopeStart's. Typing sets it as it declares the declaration, from the block being typed (docs/AST.md, The typed source tree).",
+          "description": "For a block-scope declaration, the position of the last token of the innermost block that contains its identifier, where the identifier's scope ends (C11 6.2.1p4; #117; docs/AST.md, Objects): the closing brace of a compound statement, or the last token of a selection or iteration statement or of one of their sub-statements. Absent at file scope, for an implicit declaration (bound at file scope) and where no token gave it; it is after the identifier's position and scopeStart, in the order of the unit (by offset in one file, else by section). Typing sets it as it declares the declaration, from the block being typed (docs/AST.md, The typed source tree).",
           "$ref": "#/$defs/pos"
         },
         "provenance": {
@@ -445,7 +464,7 @@
       "additionalProperties": false
     },
     "pos": {
-      "description": "A source position: [file index, line, column, byte offset of the token in the lexed text (0 for a position that is not a token's)].",
+      "description": "A source position: [file index, line, column, offset]. The offset is the token's byte offset in its file's text (#402): the lines of the preprocessed translation unit that the line markers assign to the file, one after another, without the line markers and the blank lines. So a header's positions do not depend on what precedes it in the unit. In one unit, the file and the offset identify a token; the offsets order the positions of one file, and the program's sections (sections) those of different files. 0 also for a position that is not a token's.",
       "type": "array",
       "prefixItems": [
         {

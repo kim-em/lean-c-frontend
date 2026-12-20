@@ -33,7 +33,7 @@ def slice (s : String) (a b : Nat) : String :=
 def textRanges : List TestCase :=
   let src := "int  x = (12) +y;\n# 7 \"h.c\"\nchar *s = \"a\\n\";\n"
   let (toks, _) := lex Dialect.default "t.c" src
-  let spelled := (toks.filter (·.kind != .eof)).toList.map fun t => slice src t.pos.offset t.stop
+  let spelled := (toks.filter (·.kind != .eof)).toList.map fun t => slice src t.start t.stop
   [checkEq "each token's range in the lexed text is its spelling" spelled
     ["int", "x", "=", "(", "12", ")", "+", "y", ";", "char", "*", "s", "=", "\"a\\n\"", ";"]]
 
@@ -455,7 +455,7 @@ def pragmaTests : List TestCase :=
         ("_Pragma(\"pack(push, 2)\")", "pragma", some ("_Pragma", "_Pragma(\"pack(push, 2)\")")),
         ("_Pragma(\"pack(pop)\")", "pragma", some ("P", "P"))],
      checkEq "a pragma's expansion record does not give diagnostics notes"
-       (prags.toList.map fun t => q.origins.byOffset.contains t.pos.offset) [false, false, false],
+       (prags.toList.map fun t => q.origins.byPos.contains (t.pos.file, t.pos.offset)) [false, false, false],
      checkEq "the reconstruction test passes with pragmas" (recon src) none]
 
 /-- A direct `__LINE__` has a record that diagnostics do not see. -/

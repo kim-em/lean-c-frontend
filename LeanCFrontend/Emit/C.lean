@@ -1095,16 +1095,17 @@ def fenvProgram (p : Program) : Bool :=
     (f.body.map fun b => Elab.Fenv.anyFlagged #[b.body] || b.params.any (·.fenvAccess)).getD false
 
 /-- The file-scope `#pragma STDC FENV_ROUND` changes between the default
-(dynamic) mode and `FE_TONEAREST`, by offset (as `SrcPos.offset`), in
-increasing order: whether each starts the scope of `FE_TONEAREST`
-(`roundNearestAt`). Computed once for the program. -/
-def roundTransitions (pragmas : Array Pragma) : Array (Nat × Bool) :=
+(dynamic) mode and `FE_TONEAREST`, by their places in the order of the
+translation unit (`SectionIndex.key` of `ord`), in increasing order:
+whether each starts the scope of `FE_TONEAREST` (`roundNearestAt`).
+Computed once for the program. -/
+def roundTransitions (ord : SectionIndex) (pragmas : Array Pragma) : Array (Nat × Bool) :=
   (pragmas.filterMap fun p => match Pragma.words p.text with
-    | ["STDC", "FENV_ROUND", "FE_TONEAREST"] => some (p.loc.offset, true)
-    | ["STDC", "FENV_ROUND", "FE_DYNAMIC"] => some (p.loc.offset, false)
+    | ["STDC", "FENV_ROUND", "FE_TONEAREST"] => some (ord.key p.loc, true)
+    | ["STDC", "FENV_ROUND", "FE_DYNAMIC"] => some (ord.key p.loc, false)
     | _ => none).qsort (·.1 < ·.1)
 
-/-- Whether a position (an offset) is in the scope of a file-scope
+/-- Whether a position (its place, `SectionIndex.key`) is in the scope of a file-scope
 `#pragma STDC FENV_ROUND FE_TONEAREST`, not ended by a later `FENV_ROUND
 FE_DYNAMIC`: the last of the transitions (`roundTransitions`) before it,
 found by bisection. -/
@@ -4737,6 +4738,7 @@ def fileScopeOrder (p : Program) (nStrings nHoisted : Nat) (strSyms : Std.HashMa
     (fnPlacing : Array (Option String)) (fnHoisted : Array (Array Nat)) (asms : Array String)
     (pragmas : Array Pragma := #[]) :
     Array String := Id.run do
+  let ord := p.sectionIndex
   let internal (j : Nat) : Bool := (objects[j]?.map (·.linkage != .external)).getD false
   let fwd (j : Nat) : String := ((lines[j]?).map (·.1)).getD ""
   let defLine (j : Nat) : Option String := (lines[j]?).bind (·.2)
@@ -4767,24 +4769,25 @@ def fileScopeOrder (p : Program) (nStrings nHoisted : Nat) (strSyms : Std.HashMa
   -- The objects printed in functions, by symbol.
   let inner : Std.HashMap String GlobalVar :=
     p.globals.foldl (fun m g => if idx.contains g.symbol then m else m.insert g.symbol g) {}
-  -- Items: (offset, kind, index); kind 0 a file-scope asm, 1 an object
+  -- Items: (place, kind, index), the place in the order of the unit
+  -- (`SectionIndex.key`); kind 0 a file-scope asm, 1 an object
   -- (index into `objects`), 2 the declaration that positions a function
   -- defined later (index into `defs`), 3 a function definition. An object
-  -- at the offset of a function definition is output before it.
+  -- at the place of a function definition is output before it.
   let mut items : Array (Nat × Nat × Nat) := #[]
-  for h : k in [0:p.fileAsms.size] do items := items.push (p.fileAsms[k].loc.offset, 0, k)
+  for h : k in [0:p.fileAsms.size] do items := items.push (ord.key p.fileAsms[k].loc, 0, k)
   -- The pragmas, by position, as the `asm` are (their lines follow those
   -- of the `asm` in `asms`).
-  for h : k in [0:pragmas.size] do items := items.push (pragmas[k].loc.offset, 0, p.fileAsms.size + k)
+  for h : k in [0:pragmas.size] do items := items.push (ord.key pragmas[k].loc, 0, p.fileAsms.size + k)
   for h : j in [nHoisted:objects.size] do
     let g := objects[j]
     if internal j || g.status != .declaration then
-      items := items.push ((g.outputLoc.getD g.loc).offset, 1, j)
+      items := items.push (ord.key (g.outputLoc.getD g.loc), 1, j)
   for h : k in [0:defs.size] do
     let f? := p.functions[defs[k].1]?
-    items := items.push (((f?).map (·.loc.offset)).getD 0, 3, k)
+    items := items.push (((f?).map (ord.key ·.loc)).getD 0, 3, k)
     if let some l := f?.bind (·.outputLoc) then
-      if (fnPlacing[k]?).join.isSome then items := items.push (l.offset, 2, k)
+      if (fnPlacing[k]?).join.isSome then items := items.push (ord.key l, 2, k)
   -- By merge sort (`ArraySort.mergeSortBy`): the items are pushed as
   -- sorted runs, on which `Array.qsort` is quadratic. No two compare equal.
   items := ArraySort.mergeSortBy (fun (a, ka, ia) (b, kb, ib) =>
@@ -4956,6 +4959,8 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
   -- (A program elaborated from the output: its helpers' calls as the
   -- builtins, `Elementwise.raise`.)
   let p := renameLibatomic (Elementwise.raise p)
+  -- The order of the unit's positions (`Program.sections`).
+  let ord := p.sectionIndex
   -- The other names of the symbols are declared after the entries, each
   -- with its own type and attributes and the `__asm__` label of the
   -- symbol; an inline definition among them is printed as the others are.
@@ -4998,22 +5003,23 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
     return m
   -- With file-scope asm, the function each lifted block-scope static is
   -- in (file-scope compound literals, `__compound_literal.N`, are in
-  -- none): the definition with the greatest offset not after its own.
+  -- none): the definition with the greatest place (`SectionIndex.key`) not
+  -- after its own.
   let staticOwner : Std.HashMap String Nat := Id.run do
     if p.fileAsms.isEmpty then return {}
     let fns := ((Array.range p.functions.size).filter (p.functions[·]!.body.isSome)).qsort fun i j =>
-      p.functions[i]!.loc.offset < p.functions[j]!.loc.offset
+      ord.key p.functions[i]!.loc < ord.key p.functions[j]!.loc
     let mut m := {}
     for g in p.globals do
       if g.linkage == .none && !g.symbol.startsWith "__compound_literal." && !labelOwner.contains g.symbol then
-        -- The last definition at or before the offset (binary search).
-        let o := g.loc.offset
+        -- The last definition at or before the place (binary search).
+        let o := ord.key g.loc
         let mut lo := 0
         let mut hi := fns.size
         for _ in [0:64] do
           if lo < hi then
             let mid := (lo + hi) / 2
-            if p.functions[fns[mid]!]!.loc.offset ≤ o then lo := mid + 1 else hi := mid
+            if ord.key p.functions[fns[mid]!]!.loc ≤ o then lo := mid + 1 else hi := mid
         if 0 < lo then m := m.insert g.symbol fns[lo - 1]!
     return m
   let fenv := fenvProgram p
@@ -5031,7 +5037,7 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
   -- (where its value is used), which kept the array shared while the
   -- definition pushed to it, and copied it at every push (quadratic in the
   -- definitions that create objects, issue #202).
-  let rounding := roundTransitions p.pragmas
+  let rounding := roundTransitions ord p.pragmas
   let ((defs, made, extras), s1) := run (do
       let mut out : Array (Nat × Array String) := #[]
       let mut made : Array (Array Nat × Bool) := #[]
@@ -5039,7 +5045,7 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
       for i in order do
         let f := p.functions[i]!
         if let some b := f.body then
-          let rn := roundNearestAt rounding f.loc.offset
+          let rn := roundNearestAt rounding (ord.key f.loc)
           out := out.push (i, ← withReader ({ · with fileRoundNearest := rn }) (functionDef i f b))
           let (es, z) ← modifyGet fun s => ((s.extras, s.zeroUses), { s with extras := #[], zeroUses := 0 })
           made := made.push ((Array.range es.size).map (extras.size + ·), z != 0)
@@ -5123,9 +5129,9 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
     let mut out : Array String := #[]
     for h : k in [0:defs.size] do
       let (i, ls) := defs[k]
-      let off := ((p.functions[i]?).map (·.loc.offset)).getD 0
+      let off := ((p.functions[i]?).map (ord.key ·.loc)).getD 0
       while h : j < pragmas.size do
-        if pragmas[j].loc.offset < off then
+        if ord.key pragmas[j].loc < off then
           if k == 0 then top := top.push (pragmaLine false false pragmas[j])
           else out := out.push (pragmaLine false false pragmas[j])
           j := j + 1

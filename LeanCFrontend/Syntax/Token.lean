@@ -242,8 +242,12 @@ structure Token where
   GNU syntax is allowed where the token is consumed, under `__extension__`
   or in a system header. The lexer cannot tell, so the parser reports it. -/
   gnuOnly : Option (String × String) := none
+  /-- The byte offset of the token in the text the lexer read (the
+  preprocessed translation unit), where `pos.offset` is its offset in its
+  file's text (`SrcPos.offset`). -/
+  start : Nat := 0
   /-- The byte offset just after the token in the text the lexer read
-  (`pos.offset` is where it starts): with `--cpp=external`, the token's
+  (`start` is where it starts): with `--cpp=external`, the token's
   range in the preprocessed text. 0 for the end-of-file token. -/
   stop : Nat := 0
   /-- With the built-in preprocessor: 1 + the index of the preprocessor's
@@ -264,5 +268,16 @@ program's, even as its last tokens, still is. (`#pragma GCC system_header`
 in a header that is not one marks only the tokens after it, `sysHeader`.) -/
 def systemFiles (toks : Array Token) : Std.HashSet String :=
   toks.foldl (fun acc t => if t.sysFile then acc.insert t.pos.file else acc) {}
+
+/-- The sections of a lexed translation unit (`Ast.Program.sections`,
+#402): its runs of consecutive tokens of one presumed file, in order, each
+as its file and the offset of its first token (`SrcPos.offset`). The
+end-of-file token is in none. -/
+def sectionsOf (toks : Array Token) : Array (String × Nat) :=
+  toks.foldl (init := #[]) fun acc t =>
+    if t.kind == .eof then acc
+    else match acc.back? with
+      | some (f, _) => if f == t.pos.file then acc else acc.push (t.pos.file, t.pos.offset)
+      | none => acc.push (t.pos.file, t.pos.offset)
 
 end LeanCFrontend.Syntax

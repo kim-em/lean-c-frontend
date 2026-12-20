@@ -618,6 +618,9 @@ structure State where
   nocommonSeen : Std.HashSet Nat := {}
   /-- The source regions written under `__extension__`. -/
   extRegions : Array (SrcPos × SrcPos) := #[]
+  /-- The order of the translation unit's positions (`Ast.Program.sections`),
+  from the tokens of `DeclSource`, for `SrcPos.within`. -/
+  order : Ast.SectionIndex := {}
   /-- The size expressions of the variable length array declarators
   elaborated so far whose hidden bounds are not yet set by a statement:
   each bound's name, its (rvalue) size expression and position. The
@@ -1071,11 +1074,13 @@ def exemptUses (x : ElabM α) (exempt : α → ElabM Bool) : ElabM α := do
   return r
 
 /-- Whether the token at `p` lies in the region of tokens from `a` to `b`,
-by their offsets in the text the lexer read, so by token occurrence: a
-`#line` that maps a later token to the presumed position of an earlier one
-does not put it in the earlier one's region. -/
-def _root_.LeanCFrontend.SrcPos.within (p a b : SrcPos) : Bool :=
-  a.offset ≤ p.offset && p.offset ≤ b.offset
+in the order of the translation unit (`Ast.SectionIndex.key`: in one file,
+by their offsets in its text), so by token occurrence: a `#line` that maps
+a later token to the presumed position of an earlier one does not put it
+in the earlier one's region. -/
+def _root_.LeanCFrontend.SrcPos.within (x : Ast.SectionIndex) (p a b : SrcPos) : Bool :=
+  if a.file == p.file && p.file == b.file then a.offset ≤ p.offset && p.offset ≤ b.offset
+  else x.key a ≤ x.key p && x.key p ≤ x.key b
 
 /-- Whether a GNU extension that ISO C makes a constraint violation (a GCC
 pedantic error) is accepted at `pos`: in a GNU dialect, under
@@ -1083,7 +1088,7 @@ pedantic error) is accepted at `pos`: in a GNU dialect, under
 def gnuOk (pos : SrcPos) : ElabM Bool := do
   let s ← get
   return s.dialect.gnu || s.systemFiles.contains pos.file ||
-    s.extRegions.any fun (a, b) => pos.within a b
+    s.extRegions.any fun (a, b) => pos.within s.order a b
 
 /-- Whether a C11 feature that GCC accepts in C99 as an extension (an
 anonymous structure or union member, the redefinition of a typedef; C11

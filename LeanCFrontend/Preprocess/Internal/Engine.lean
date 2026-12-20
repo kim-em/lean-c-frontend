@@ -2138,7 +2138,16 @@ partial def includeDirective (rest : Array Tok) (d : Tok) (next once : Bool) : P
 
 partial def pushFile (path key : String) (bytes : ByteArray) (sys : Bool) (idx : Option Nat)
     (kind : FileKind) : PPM ω Unit := do
-  let fid ← internName path
+  -- The presumed name: one of the frontend's own headers is presumed to be
+  -- in `Config.frontendName`, not where it is cached (#290).
+  let cfg := (← get).cfg
+  let dir := cfg.frontendDir
+  let pre := if dir.endsWith "/" then dir else dir ++ "/"
+  let shown := if dir.isEmpty || cfg.frontendName.isEmpty || dir == cfg.frontendName ||
+      !path.startsWith pre then path
+    else joinPath cfg.frontendName (path.drop pre.length).toString
+  let fid ← internName shown
+  let ofid ← internName path
   let src := Src.ofBytes bytes (← get).cfg.trigraphs
   let inst := (← get).nextInst
   -- The file's bytes, keyed by the path the host read them from (the
@@ -2152,12 +2161,12 @@ partial def pushFile (path key : String) (bytes : ByteArray) (sys : Bool) (idx :
       (i, { st with tr.trackSources := st.trackSources.push (path, some bytes),
                     tr.trackSourceIds := st.trackSourceIds.insert path i })
   set st
-  let f : FileState := { src, lp := { pos := 0, line := 1 }, fid, ofid := fid, path, key, sys,
+  let f : FileState := { src, lp := { pos := 0, line := 1 }, fid, ofid, path, key, sys,
                          dirIdx := idx, kind, source, inst }
   modify fun st => { st with files := st.files.push f, line := #[], lineIdx := 0,
                              w := st.w.enter st.names fid sys, tr.nextInst := inst + 1,
                              tr.trackIncls := if st.cfg.track then
-                               st.trackIncls.push (st.trackOuts.size, fid + 1, inst) else st.trackIncls }
+                               st.trackIncls.push (st.trackOuts.size, ofid + 1, inst) else st.trackIncls }
   checkOutput none
 
 /-- `#embed` (C23 6.10.4): the bytes of the resource as a comma-separated

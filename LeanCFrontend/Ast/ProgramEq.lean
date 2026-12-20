@@ -307,8 +307,8 @@ def eqTypedef (m : Squash EqMemo) : (a b : String × QualType) → R (a = b)
   | (n, t), (n', t') => ((R.dec (n = n') m).and (eqQ · t t')).imp (by intro h; simp_all)
 
 def eqProgram (m : Squash EqMemo) : (a b : Program) → R (a = b)
-  | ⟨t, cs, es, gs, fs, ss, tds, as, bs, ps, sg, sf, ue⟩, ⟨t', cs', es', gs', fs', ss', tds', as', bs', ps', sg', sf', ue'⟩ =>
-    (((((((R.dec (t = t' ∧ es = es' ∧ ss = ss' ∧ as = as' ∧ bs = bs' ∧ ps = ps' ∧ ue = ue') m).and
+  | ⟨t, cs, es, gs, fs, ss, tds, as, bs, ps, sg, sf, ue, sc⟩, ⟨t', cs', es', gs', fs', ss', tds', as', bs', ps', sg', sf', ue', sc'⟩ =>
+    (((((((R.dec (t = t' ∧ es = es' ∧ ss = ss' ∧ as = as' ∧ bs = bs' ∧ ps = ps' ∧ ue = ue' ∧ sc = sc') m).and
       (eqArr eqComposite · cs cs')).and (eqArr eqTypedef · tds tds')).and
       (eqArr eqGlobal · gs gs')).and (eqArr eqGlobal · sg sg')).and
       (eqArr eqFunction · fs fs')).and (eqArr eqFunction · sf sf')).imp (by intro h; simp_all)

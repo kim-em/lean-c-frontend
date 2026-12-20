@@ -246,7 +246,9 @@ provenance from `src` (`DeclSource`: the tokens the tree was parsed
 from), as each is declared; without them, none. -/
 def typeFull (opts : Options) (systemFiles : Std.HashSet String) (tu : TranslationUnit)
     (src : DeclSource := {}) : TypedSource.Program × Array Diagnostic × FoldRecord :=
-  let st := { initState opts systemFiles with extRegions := tu.extRegions, declScopes := { source := src } }
+  let sections := Syntax.sectionsOf src.tokens
+  let st : State := { initState opts systemFiles with
+    extRegions := tu.extRegions, declScopes := { source := src }, order := Ast.SectionIndex.of sections }
   let st := match (elabTranslationUnit tu).run st with
     | .ok _ s => s
     | .error _ s => s
@@ -264,7 +266,8 @@ def typeFull (opts : Options) (systemFiles : Std.HashSet String) (tu : Translati
       globalInits := (Array.range st.globals.size).map (st.typedInits[·]?),
       sharedGlobalInits := (Array.range st.sharedGlobals.size).map (st.sharedTypedInits[·]?),
       earlyAtomics := !st.earlyAtomics.isEmpty, sourceOnly := st.sourceOnly,
-      typeofOperands := st.typeofOperands.filterMap id, usedExternals := st.usedExternals }
+      typeofOperands := st.typeofOperands.filterMap id, usedExternals := st.usedExternals,
+      sections }
   (p, st.diags, { folds := st.folds, constants := st.constants })
 
 /-- Type a parsed translation unit (`typeFull`). -/

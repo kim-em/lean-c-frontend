@@ -1924,7 +1924,7 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
               -- with a warning.
               let st ← get
               let quiet := st.systemFiles.contains l.pos.file ||
-                st.extRegions.any fun (a, b) => l.pos.within a b
+                st.extRegions.any fun (a, b) => l.pos.within st.order a b
               if quiet then pure ()
               else if st.dialect.gnu then
                 warn l.pos "enum.value-out-of-range" s!"enumerator value for '{name}' is outside the range of int"

@@ -1675,6 +1675,12 @@ def encodeStringAux (p : Program) (caps : Array String := capabilities) : String
     if !p.sharedFunctions.isEmpty then key "sharedFunctions"; wArr p.sharedFunctions wFunction
     -- Optional too, omitted when empty: the external symbols used.
     if !p.usedExternals.isEmpty then key "usedExternals"; wArr p.usedExternals wStr
+    -- Optional too, omitted when empty (#402): the order of the positions
+    -- of different files, each section as `[file, offset]`.
+    if !p.sections.isEmpty then
+      key "sections"; wArr p.sections fun (f, o) => do
+        let i ← fileId f
+        opened; raw "["; wNat i; raw ","; wNat o; closed; raw "]"
     close
   let ((), st) := body.run { cold := { ldFormat := ldFormatOf p.target } }
   let head := Json.renderString
@@ -1765,6 +1771,9 @@ structure DecCtx where
   ldFormat : FloatFormat := .binary64
   /-- The largest object size of the program's target (`objectMaxOf`). -/
   objectMax : Nat := 2 ^ 63 - 1
+  /-- The order of the program's positions (`Program.sections`), for the
+  checks of the declarations' scopes. -/
+  order : SectionIndex := {}
 
 abbrev DecM := ReaderT DecCtx (Except DecError)
 
@@ -1934,6 +1943,13 @@ def decPos (j : Json) : DecM SrcPos := do
   let some file := (← read).files[fi]? | within "[0]" (fail s!"file index {fi} is out of range")
   return { file, line := ← within "[1]" (decNat l), col := ← within "[2]" (decNat c),
            offset := ← within "[3]" (decNat o) }
+
+/-- A section (`Program.sections`): `[file, offset]`. -/
+def decSection (j : Json) : DecM (String × Nat) := do
+  let #[f, o] ← decArr j | fail "expected a section [file, offset]"
+  let fi ← within "[0]" (decNat f)
+  let some file := (← read).files[fi]? | within "[0]" (fail s!"file index {fi} is out of range")
+  return (file, ← within "[1]" (decNat o))
 
 def decRange (j : Json) : DecM SrcRange := do
   let #[a, b] ← decArr j | fail "expected a range [start, stop]"
@@ -2643,11 +2659,15 @@ def decDeclLoc (j : Json) : DecM DeclLoc := do
     fail "a file-scope declaration has no scope end (scopeEnd)"
   if d.implicit && (d.scopeStart.isSome || d.scopeEnd.isSome) then
     fail "an implicit declaration has no scope start or end (scopeStart, scopeEnd)"
+  -- In the order of the unit (`SectionIndex.key`; in one file, by offset).
+  let x := (← read).order
+  let le (a b : SrcPos) : Bool := if a.file == b.file then a.offset ≤ b.offset else x.key a ≤ x.key b
+  let lt (a b : SrcPos) : Bool := if a.file == b.file then a.offset < b.offset else x.key a < x.key b
   if let some st := d.scopeStart then
-    unless d.loc.offset ≤ st.offset do
+    unless le d.loc st do
       fail "a declaration's declarator ends (scopeStart) before its identifier"
   if let some e := d.scopeEnd then
-    unless d.loc.offset < e.offset && d.scopeStart.all (·.offset < e.offset) do
+    unless lt d.loc e && d.scopeStart.all (lt · e) do
       fail "a declaration's scope ends (scopeEnd) before its identifier or its declarator"
   if d.implicit && (d.status, d.storage) != (.declaration, .none) then
     fail "an implicit declaration is a declaration without a storage-class specifier"
@@ -2833,17 +2853,20 @@ def decode (j : Json) : Except DecError Program := do
   let m : DecM Program := do
     let fs ← fieldsOpt j "a program" #["format", "version", "target", "files", "types", "composites",
       "enums", "globals", "functions", "strings", "typedefs"] #["capabilities", "fileAsms", "builtins",
-      "pragmas", "sharedGlobals", "sharedFunctions", "usedExternals"]
+      "pragmas", "sharedGlobals", "sharedFunctions", "usedExternals", "sections"]
     fldD fs "capabilities" () decCapabilities
     let target ← fld fs "target" decStr
     let files ← fld fs "files" (decArrayOf decStr)
+    let sections ← withReader (fun c => { c with files }) <|
+      fldD fs "sections" #[] (decArrayOf decSection)
+    let order := SectionIndex.of sections
     let entries ← fld fs "types" decArr
     -- Each entry may refer only to the entries before it.
     let mut types : Array QualType := Array.mkEmpty entries.size
     for h : i in [0:entries.size] do
       let q ← within s!".types[{i}]" fun _ => decTypeEntry entries[i] { types, files, ldFormat := ldFormatOf target, objectMax := objectMaxOf target }
       types := types.push q
-    withReader (fun _ => { types, files, ldFormat := ldFormatOf target, objectMax := objectMaxOf target }) do
+    withReader (fun _ => { types, files, ldFormat := ldFormatOf target, objectMax := objectMaxOf target, order }) do
       let composites ← fld fs "composites" (decArrayOf decComposite)
       let enums ← fld fs "enums" (decArrayOf decEnumInfo)
       -- Every composite and enum a type entry names exists, whether or
@@ -2883,7 +2906,8 @@ def decode (j : Json) : Except DecError Program := do
                pragmas := ← fldD fs "pragmas" #[] (decArrayOf decPragma),
                sharedGlobals := ← fldD fs "sharedGlobals" #[] (decArrayOf decGlobal),
                sharedFunctions := ← fldD fs "sharedFunctions" #[] (decArrayOf decFunction),
-               usedExternals := ← fldD fs "usedExternals" #[] decUsedExternals }
+               usedExternals := ← fldD fs "usedExternals" #[] decUsedExternals,
+               sections }
   m { types := #[], files := #[] }
 
 /-- Parse and decode a document. A syntax error has the identifier
@@ -2916,6 +2940,7 @@ def firstDifference (p q : Program) : Option String :=
     arr "pragmas" p.pragmas q.pragmas <|> arr "sharedGlobals" p.sharedGlobals q.sharedGlobals <|>
     arr "sharedFunctions" p.sharedFunctions q.sharedFunctions <|>
     arr "usedExternals" p.usedExternals q.usedExternals
+    arr "sections" p.sections q.sections
 
 /-- Encode `p`, decode the text, and check that the result is `p`
 (`ProgramEq.progEq`, which implies equality, `ProgramEq.progEq_sound`, in

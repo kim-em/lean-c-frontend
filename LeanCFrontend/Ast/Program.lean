@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Ast.Expr
+import Std.Data.HashMap
 
 /-!
 # Programs of the elaborated AST
@@ -176,8 +177,10 @@ structure DeclLoc where
   block that contains the identifier (6.8.2p2, 6.8.4p3, 6.8.5p5), the `}`
   of a compound statement, or the last token of a selection or iteration
   statement or of one of their sub-statements. A reference (an expression)
-  whose `loc.offset` is above `scopeStart.offset` and at most this one's
-  is in the declaration's scope, unless an inner declaration hides it. So
+  whose `loc` is after `scopeStart` and not after this one, in the order
+  of the translation unit (`SectionIndex.key`, which compares offsets in
+  one file), is in the declaration's scope, unless an inner declaration
+  hides it. So
   a reference after the block to an object that a block-scope `extern`
   redeclares resolves to another declaration again. Set by typing as it
   declares it, from the block being typed (`Elab.Scope.blockLast`);
@@ -551,6 +554,59 @@ structure Program where
   library functions of builtins), are not listed unless the program
   names them too. The link check reads it (`Link.checkUses`). -/
   usedExternals : Array String := #[]
+  /-- The order of the translation unit's positions (#402): its runs of
+  consecutive tokens of one presumed file, in order, each as the file and
+  the offset (`SrcPos.offset`) of its first token. A position's offset
+  counts bytes of its file's text only, so it orders the positions of one
+  file; positions of different files are ordered by their sections
+  (`SectionIndex.key`). Lexing gives them (`Syntax.sectionsOf`); a program
+  elaborated without its tokens has none, and its positions are then
+  ordered by offset alone. Nothing else depends on them: `WellTyped` and
+  the checker do not read them, and a program extends another
+  (`Check.Extends`) whatever their sections. -/
+  sections : Array (String × Nat) := #[]
   deriving Repr, Inhabited, BEq
+
+/-- The sections of a program (`Program.sections`) by file, to order its
+positions: for each file, its sections' first offsets and indices, in
+order. -/
+structure SectionIndex where
+  byFile : Std.HashMap String (Array (Nat × Nat)) := {}
+  deriving Inhabited
+
+/-- The index of the sections `secs`. -/
+def SectionIndex.of (secs : Array (String × Nat)) : SectionIndex := Id.run do
+  let mut m : Std.HashMap String (Array (Nat × Nat)) := {}
+  for h : k in [0:secs.size] do
+    let (f, o) := secs[k]
+    let a := (m.get? f).getD #[]
+    m := m.erase f
+    m := m.insert f (a.push (o, k))
+  return { byFile := m }
+
+/-- The section of the position `p`: the last section of its file that
+starts at or before its offset (or the file's first section, for an
+offset before it); 0 when its file has none. -/
+def SectionIndex.section (x : SectionIndex) (p : SrcPos) : Nat := Id.run do
+  let some a := x.byFile.get? p.file | return 0
+  -- The number of sections of the file that start at or before the offset:
+  -- `lo`, with `a[i].1 ≤ p.offset` for `i < lo` and not for `i ≥ hi`.
+  let mut lo := 0
+  let mut hi := a.size
+  for _ in [0:a.size.log2 + 2] do
+    if lo < hi then
+      let mid := (lo + hi) / 2
+      if (a[mid]?.map (·.1)).getD 0 ≤ p.offset then lo := mid + 1 else hi := mid
+  return (a[lo - 1]?.map (·.2)).getD ((a[0]?.map (·.2)).getD 0)
+
+/-- The place of the position `p` in the order of the translation unit:
+its section (`SectionIndex.section`), then its offset, as one number. The
+positions of one file compare as their offsets; those of tokens compare
+as the tokens' places in the preprocessed unit. -/
+def SectionIndex.key (x : SectionIndex) (p : SrcPos) : Nat :=
+  x.section p * 2 ^ 48 + p.offset
+
+/-- The index of the program's sections (`Program.sections`). -/
+def Program.sectionIndex (p : Program) : SectionIndex := .of p.sections
 
 end LeanCFrontend.Ast

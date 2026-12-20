@@ -941,6 +941,13 @@ def features : String :=
   "#endif
 "
 
+/-- The directory the frontend's own headers are presumed to be in (#290):
+the name of `<stdarg.h>` in line markers, positions and the AST's files
+table is `<cfrontend-include>/stdarg.h`, wherever the headers are cached
+(`directory`), so that no output depends on `$HOME` or `$XDG_CACHE_HOME`.
+No file on the disk has this name. -/
+def presumedDir : String := "<cfrontend-include>"
+
 /-- The headers, as `(file name, text)` pairs. -/
 def headers : List (String × String) :=
   [("complex.h", complex), ("float.h", float), ("limits.h", limits), ("math.h", math), ("stdarg.h", stdarg),

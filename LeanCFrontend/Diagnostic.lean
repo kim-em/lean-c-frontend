@@ -25,10 +25,16 @@ structure SrcPos where
   file : String
   line : Nat
   col : Nat
-  /-- The byte offset of the token in the text the lexer read (the
-  preprocessed translation unit), which identifies the token occurrence
-  even when `#line` gives two tokens the same presumed position; 0 for a
-  position that is not a token's. -/
+  /-- The token's byte offset in its file's text (#402): in the lines of
+  the text the lexer read (the preprocessed translation unit) that the
+  line markers assign to `file`, without the line markers and the blank
+  lines, one after another. So it does not depend on what comes before
+  the file in the unit, or on the names of other files: a header's
+  tokens have the same offsets in every unit that includes it alike. In
+  one unit, `file` and `offset` identify the token occurrence, even when
+  `#line` gives two tokens the same presumed position, and order the
+  tokens of one file; `Ast.Program.sections` orders the tokens of
+  different files. 0 also for a position that is not a token's. -/
   offset : Nat := 0
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 

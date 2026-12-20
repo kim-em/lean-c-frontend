@@ -87,7 +87,7 @@ def lower (t : Program) : Except LowerError Ast.Program := do
     { target := t.target.name, composites := t.composites, enums := t.enums,
       globals, functions, strings := t.strings, typedefs := t.typedefs, fileAsms := t.fileAsms,
       builtins := t.builtins, pragmas := t.pragmas, sharedGlobals, sharedFunctions,
-      usedExternals := t.usedExternals }
+      usedExternals := t.usedExternals, sections := t.sections }
   -- The atomic types formed while their bases were incomplete get their
   -- layouts (`Link.fixAtomics`).
   return if t.earlyAtomics then Link.fixAtomics p else p
