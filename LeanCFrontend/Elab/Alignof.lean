@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
-import LeanCFrontend.Elab.Declare
+import LeanCFrontend.Elab.StaticInit
 
 /-!
 # GNU `__alignof__` of an expression
@@ -13,7 +13,9 @@ type (#350, #356). The rule, found by black-box tests of GCC (docs/AST.md,
 *Operators*, `alignofType`):
 
 - a declared object (`x`): the alignment its declarations give it there
-  (`declaredGlobalAlign`, `LocalVar.align`);
+  (`declaredGlobalAlign`, `LocalVar.align`); a function, the largest
+  `aligned` its declarations give it there, and at least the target's
+  alignment of functions (`Ast.Function.align`);
 - a member (`x.m`, `p->m`, whatever `x` and `p` are): the alignment the
   member was placed at (`Member.align`);
 - an indirection `*P` (also `P[i]`, which is `*(P + i)`): GCC strips from
@@ -101,6 +103,17 @@ def declaredAlign? (st : State) (x : AExpr) : Option Nat :=
   if throughStmtExpr x then none else
   match x.node with
   | .var (.global sym _) =>
+    -- A function: the largest alignment its declarations so far give it
+    -- with `aligned`, but never less than the target's for functions
+    -- (GCC 14 on x86-64, GCC 15 on AArch64: `__alignof__ (g)` is 32 after
+    -- `void g (void) __attribute__ ((aligned (32)));`, and with
+    -- `aligned (2)` 2 on x86-64 and 4 on AArch64; `__alignof__
+    -- (__typeof__ (g))` is the type's).
+    if x.ty.ty matches .function _ then
+      let byKey := (List.range st.functions.size).find? (linkKey true · == sym)
+      let i? := byKey <|> (List.range st.functions.size).find? (fun i => st.functions[i]!.symbol == sym)
+      i?.bind fun i => st.functions[i]?.map fun f => max st.target.functionAlign (f.align.getD 1)
+    else
     let byKey := (List.range st.globals.size).find? (linkKey false · == sym)
     let i? := byKey <|> (List.range st.globals.size).find? (fun i => st.globals[i]!.symbol == sym)
     i?.bind fun i => st.globals[i]?.map (declaredGlobalAlign st i)
@@ -303,6 +316,58 @@ def readAlign (q : QualType) (pos : SrcPos) : ElabM Nat :=
 
 mutual
 
+/-- Whether GCC 14 folds the value `r` assigned to a pointer (`p = r`) to
+a constant, which makes the alignment of what the assignment's value points
+to 1 (black-box tests, at `-O0` and `-O2`: `*(char *)(p = q)` is 8 for
+`long *p, *q`, `*(char *)(p = &x)`, `*(char *)(p = 0)` and `*(char *)(p =
+(long *)16)` are 1): `some true` for an address constant or an
+integer-valued pointer constant (`ptrConst`, a C23 `constexpr` object's
+value included), `some false` for a value that is none: the read of an
+object that is not `const` (one that is GCC folds at `-O1` and up, not at
+`-O0`), a call, an assignment, an increment or decrement, a comma operator
+(`(0, &x)`), a statement expression, and the address of an automatic
+object, each converted or not; `none` when the frontend cannot tell, as
+for an operand GCC may fold to a constant (`&x + i - i`, `(long *) (i &
+0)`). -/
+partial def assignedConstant? (st : State) (r : AExpr) : Option Bool :=
+  if (ptrConst st r).isSome then some true else
+  match (stripParens r).unparen.rawNode with
+  | .conv .lvalue y _ _ => if y.ty.quals.const then none else some false
+  | .conv .arrayDecay y _ _ | .conv .functionDecay y _ _ | .addrOf y => addressConstant? st y
+  | .conv _ x _ _ => assignedConstant? st x
+  -- What is not a constant stepped (`q + 1`), and a conditional with arms
+  -- that are not.
+  | .ptrAdd q .. | .vmPtrAdd q .. => if assignedConstant? st q == some false then some false else none
+  | .cond _ a b =>
+    if assignedConstant? st a == some false && assignedConstant? st b == some false then some false
+    else none
+  | .call ..| .assign .. | .compoundAssign .. | .ptrCompoundAssign .. | .vmPtrCompoundAssign ..
+  | .intPtrAddAssign .. | .incDec .. | .ptrIncDec .. | .vmPtrIncDec .. | .comma .. | .stmtExpr ..
+  | .stmtExprValue .. => some false
+  | _ => none
+
+/-- `assignedConstant?` of the address of the lvalue `y`, when it is not
+an address constant (`ptrConst`): not one when `y` is an automatic object,
+a thread-local one (C11 6.6p9), or what a pointer that is not a constant
+designates (`&*q`, `&q[1]`, `&q->m`), or a member or element of one of
+these; `none` otherwise (`&a[i]`). -/
+partial def addressConstant? (st : State) (y : AExpr) : Option Bool :=
+  match (stripParens y).unparen.rawNode with
+  | .var (.local _) => some false
+  | .var (.global sym _) =>
+    let idx := if sym.startsWith "\x00g" then (sym.drop 2).toNat?
+      else match st.symbols[sym]? with
+        | some (.global idx) => some idx
+        | _ => none
+    if ((idx.bind (st.globals[·]?)).map (·.threadLocal)).getD false then some false else none
+  | .member x .. => addressConstant? st x
+  | .deref p _ => if assignedConstant? st p == some false then some false else none
+  | _ => none
+
+end
+
+mutual
+
 /-- The values GCC may give `__alignof__ x` (the rule of the module
 docstring), for the expression `x` (an rvalue by `valueCandidates`), without the bit-field rules: one value
 when the frontend can tell, otherwise each value a reading gives. -/
@@ -372,8 +437,11 @@ value it may be (1, or the alignment of the target of the pointer's type):
   decayed, that of its element or the function's;
 - an array decayed plus an offset that does not fold (`a + 1`, `s.a + i`):
   1;
-- a null pointer, an integer converted, an assignment, `__builtin_expect`
-  of a value that is not an address constant: 1. -/
+- an assignment, a compound assignment: the alignment of the target of
+  its type (`*(char *)(p = q)` and `*(char *)(p += 1)` are 8), but 1 for
+  an assignment of a constant (`assignedConstant?`: `p = &x`, `p = 0`);
+- a null pointer, an integer converted, `__builtin_expect` of a value that
+  is not an address constant: 1. -/
 partial def ptrAlignAt (steps : Array (PtrStep × AExpr)) (base : AExpr) (j : Nat) (pos : SrcPos) :
     ElabM (Array Nat) := do
   let st ← get
@@ -400,6 +468,9 @@ partial def ptrAlignAt (steps : Array (PtrStep × AExpr)) (base : AExpr) (j : Na
         match (stripParens base).unparen.rawNode with
         | .conv .arrayDecay .. => return #[1]
         | .conv .lvalue .. | .call .. | .addrOf _ | .conv .functionDecay .. => return #[target]
+        -- An assignment stepped, whatever it assigns (`(p = &x) + 1` is 8
+        -- for `long *p`).
+        | .assign .. | .ptrCompoundAssign .. | .vmPtrCompoundAssign .. => return #[target]
         | _ => return unsure
     | _ => return unsure
   else
@@ -411,12 +482,22 @@ partial def ptrAlignAt (steps : Array (PtrStep × AExpr)) (base : AExpr) (j : Na
     | .conv .lvalue .. | .call .. | .conv .arrayDecay .. | .conv .functionDecay .. | .vmTypeName ..
     | .ptrIncDec .. | .vmPtrIncDec .. | .vmPtrAdd .. => return #[target]
     | .addrOf x => return #[← typeAlignment x.ty pos]
-    | .intConst _ | .assign .. | .ptrCompoundAssign .. | .vmPtrCompoundAssign .. => return #[1]
+    -- An assignment: as the object assigned, unless what it assigns is a
+    -- constant (`assignedConstant?`); a compound assignment, as the
+    -- object assigned (`*(char *)(p += 1)` is 8).
+    | .assign _ r =>
+      return match assignedConstant? st r with
+        | some true => #[1]
+        | some false => #[target]
+        | none => unsure
+    | .ptrCompoundAssign .. | .vmPtrCompoundAssign .. => return #[target]
+    | .intConst _ => return #[1]
     | .conv _ x _ _ => return (if x.ty.ty.isPointer then unsure else #[1])
-    -- `(0, p)` is `p`; `(0, &x)` is 1.
+    -- `(0, p)` is `p`; `(0, &x)` is 1; `(0, p = q)` is `p = q`.
     | .comma _ r =>
       match (stripParens r).unparen.rawNode with
       | .conv .lvalue .. | .call .. => return #[target]
+      | .assign .. | .ptrCompoundAssign .. | .vmPtrCompoundAssign .. => ptrAlignAt #[] r 0 pos
       | .addrOf _ => return #[1]
       | _ => return unsure
     | .cond _ a b =>

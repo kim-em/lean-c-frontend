@@ -299,7 +299,7 @@ for f in ast["functions"]:
     seen += 1
     ok = ok and all(x in tnodes.get(n, set()) for x in consts)
     if not ok: bad.append((n, ns))
-if bad or seen != 26: print(seen, bad); sys.exit(1)' "$WORK/json-sizeof_erased_vm-gnu17.json" \
+if bad or seen != 30: print(seen, bad); sys.exit(1)' "$WORK/json-sizeof_erased_vm-gnu17.json" \
     "$WORK/json-sizeof_erased_vm-gnu17.typed.json"; then ok
 else bad "tests/json/sizeof_erased_vm.c: the erasedVM markers are not as expected"; fi
 

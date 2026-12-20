@@ -411,6 +411,40 @@ where
     | .paren _ _ d => declaratorName d
     | .array _ d _ _ _ _ | .func _ d _ _ => go d
 
+/-- Whether `e` sets a bound of the `--emit=c` naming convention, as
+`reservedBoundAssign?` may take it, judged by its syntax only:
+`__vla_bound... = x`. -/
+def isReservedBoundSyntax (e : Syntax.Expr) : Bool :=
+  match e.unparen with
+  | .assign _ none lhs _ => match lhs.unparen with
+    | .ident _ nm => nm.startsWith "__vla_bound"
+    | _ => false
+  | _ => false
+
+/-- Whether the declaration `d`, after the value of a statement
+expression, makes a statement, which then ends the value, as in GCC
+(`stmtExprBody`; GCC 14: `({ 1L; int y; })` is `void`, `({ 1L; extern
+int e; })` a `long`): when it declares an object without linkage
+(automatic, `register` or `static`), a typedef name of a variably modified
+type (`typedef int VT[n];`, `typedef VT VT2;`), or, without declarators,
+has specifiers that evaluate something (`evaluates`, from
+`elabDeclarationE`). Declarations of functions (their parameters'
+bounds are never evaluated), of objects with linkage, of other typedef
+names and of tags do not. Run just after `d` is elaborated, in its
+scope. -/
+def trailEnds (d : Syntax.Declaration) (evaluates : Bool) : ElabM Bool := do
+  let .mk _ _ inits := d | return false
+  if inits.isEmpty then return evaluates
+  for .mk _ _ decl _ _ _ in inits do
+    let some name := declaratorName decl | continue
+    match ← lookupOrdinaryHere name with
+    | some (.local ..) => return true
+    | some (.global i) =>
+      if ((← get).globals[i]?.map (·.linkage)) == some .none then return true
+    | some (.typedef t) => if ← isVMM t.ty then return true
+    | _ => pure ()
+  return false
+
 /-- A statement without the labels (and `#pragma` lines) in front of it. -/
 partial def afterLabels : Syntax.Stmt → Syntax.Stmt
   | .labeled _ _ _ s | .case _ _ s | .caseRange _ _ _ s | .default _ s | .withPragma _ _ s =>
@@ -809,8 +843,19 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
         failUnsupported l.pos .alignofExpr "unsupported.alignof-expr"
           s!"__alignof__ of {what} (the value may be {" or ".intercalate (vs.toList.map toString)})"
     -- The alignment of the operand's type is an `alignofType` node; an
-    -- alignment that is not its type's is only a constant.
+    -- alignment that is not its type's is only a constant. But a constant
+    -- cannot carry the marker of a size expression the AST drops
+    -- (`erasedVM`, the `sizeof-erased-vm` capability): the node is then
+    -- an `alignofType` of the operand's type with that alignment
+    -- (`Quals.align`, as an aligned typedef of it gives it), when that is
+    -- its alignment (#447), and the operand is refused otherwise (a
+    -- smaller alignment, a packed member's, or a function's).
     if typeAlignOf? (← get) xt == some a then return ← sizeConstE (.alignofType · · erased) xt a l.pos
+    if erased then
+      let xa := xt.withAlign a
+      if typeAlignOf? (← get) xa == some a then return ← sizeConstE (.alignofType · · erased) xa a l.pos
+      fail l.pos "unsupported.alignof-erased-vm"
+        s!"__alignof__ of an expression with a size expression that is not kept, whose value ({a}) is less than the alignment of its type or is a function's (the result could not record the dropped size expression)"
     return intConstE a (← target).sizeT l.pos
   | .cast l tn x => cast l.pos tn x
   | .binary l op a b => binary l.pos op a b
@@ -3261,9 +3306,27 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
     let inert : BlockItem → Bool
       | .stmt (.expr _ _ none) | .stmt (.pragma ..) | .decl (.staticAssert ..) => true
       | _ => false
-    let (init, last, trail) := match (List.range items.size).reverse.find? (fun i => !inert items[i]!) with
+    let split (skip : BlockItem → Bool) := match (List.range items.size).reverse.find? (fun i => !skip items[i]!) with
       | some k => (items.extract 0 k, items[k]?, items.extract (k + 1) items.size)
       | none => if items.isEmpty then (items, none, #[]) else (items.pop, items.back?, #[])
+    -- GCC skips the declarations after the value too, but those that
+    -- make a statement (`trailEnds`): `({ 1L; typedef int T; })` is a
+    -- `long`, `({ 1L; int y; })` is `void`. Which they are is known only
+    -- once they are elaborated, so they are taken as after the value if
+    -- it is an expression statement, labelled or not (but a bound of the
+    -- `--emit=c` naming convention, `reservedBoundAssign?`), and the value
+    -- is made a statement below if one of them makes a statement.
+    let declItem : BlockItem → Bool
+      | .decl (.mk ..) => true
+      | _ => false
+    let (init, last, trail) :=
+      let p := split fun it => inert it || declItem it
+      let isValue := match p.2.1 with
+        | some (.stmt s) => match labelledValue s with
+          | some (_, e) => !isReservedBoundSyntax e
+          | none => false
+        | _ => false
+      if isValue && p.2.2.any declItem then p else split inert
     let mut stmts ← blockItems init
     let mut value : Option AExpr := none
     -- As in GCC, a statement expression that is only its final expression
@@ -3317,23 +3380,41 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
     | none => pure ()
     -- The pragmas in the value's type names are statements before it.
     stmts := stmts ++ (← takePragmasSince n).map .pragma
+    -- (The items after the value are placed after the statements that
+    -- compute it, below.)
+    let mut trailStmts := #[]
+    let mut ends := false
+    for it in trail do
+      match it with
+      | .decl d =>
+        -- (As `blockItems` elaborates it.)
+        let n := (← get).pragmas.size
+        let (ss, evaluates) ← recovering (elabDeclarationE d) (pure (#[], false))
+        trailStmts := trailStmts ++ (← takePragmasSince n).map .pragma ++ ss.map (fillTop (spanOf d.loc))
+        if ← trailEnds d evaluates then ends := true
+      | _ => trailStmts := trailStmts ++ (← blockItems #[it] false)
     -- A `void` value followed by inert items (`({ (void)f(); ; })`, as
     -- `--emit=c` writes a statement expression without a value) is a
     -- statement: its value is `void` either way. (Not one that may make a
     -- temporary: as the value, as in GCC, its temporaries live until the
     -- end of the enclosing full expression, and an expression statement's
-    -- end at its end.)
+    -- end at its end.) So is a value followed by a declaration that makes
+    -- a statement (`trailEnds`), as in GCC, whose value is then `void`,
+    -- and whose expression statement it then is (its temporaries
+    -- included).
     if !trail.isEmpty && cat == .rvalue then
       if let some v := value then
-        if v.ty.ty.isVoid && !mayMakeTemporary v then
+        -- (The attributes of the expression statement, which the value
+        -- does not have, are then checked.)
+        if ends then
+          if let some (.stmt s) := last then
+            if let .expr _ as (some _) := afterLabels s then checkStmtAttrs as
+        if ends || (v.ty.ty.isVoid && !mayMakeTemporary v) then
           -- (A labelled one is the labelled expression statement.)
           match (if labelled then stmts.back?.bind (relabelNull v) else none) with
           | some st => stmts := stmts.pop.push st
           | none => stmts := stmts.push (.expr v)
           value := none
-    -- (The items after the value are placed after the statements that
-    -- compute it, below.)
-    let trailStmts ← blockItems trail false
     -- The variable length arrays of the body are freed at its end (by
     -- lowering, `TypedSource.LowerCtx.freeing`), after the value is
     -- computed: into a temporary of the statement expression, when there is
@@ -4152,21 +4233,39 @@ partial def elabStaticInitSized (t : QualType) (init : Initializer) (pos : SrcPo
 
 /-- A declaration at file or block scope. At block scope, returns the
 initialisation statements of the automatic objects it declares. -/
-partial def elabDeclaration (d : Syntax.Declaration) : ElabM (Array TypedSource.Stmt) := do
+partial def elabDeclaration (d : Syntax.Declaration) : ElabM (Array TypedSource.Stmt) :=
+  return (← elabDeclarationE d).1
+
+/-- `elabDeclaration`, and whether `d` has no declarators and its
+specifiers evaluate something, as GCC's do (`trailEnds`): the bounds of a
+variable length array type they write (`__typeof__(int[n])`), or the
+operand of `typeof` of a variably modified type (`__typeof__(a)`, with `a`
+a variable length array; not a typedef name's, `__typeof__(VT)`, whose
+bounds are evaluated already). -/
+partial def elabDeclarationE (d : Syntax.Declaration) : ElabM (Array TypedSource.Stmt × Bool) := do
   let H := hooks ()
   match d with
-  | .staticAssert l c msg => staticAssert H l c msg; return #[]
+  | .staticAssert l c msg => staticAssert H l c msg; return (#[], false)
   | .mk l specs inits =>
     -- An attribute declaration with only empty specifiers (`[[]];` or
     -- `__attribute__(());`) declares nothing and needs no diagnostic.
-    if specs.isEmpty && inits.isEmpty then return #[]
+    if specs.isEmpty && inits.isEmpty then return (#[], false)
     -- The bounds of variable length array types in the specifiers
     -- (`typeof(int[n])`) are evaluated once, before the declarators'.
     let (s, sb) ← withBounds (elabSpecs H specs l.pos inits.isEmpty .decl)
     if inits.isEmpty then
       if !declaresTag specs then
         warn l.pos "decl.does-not-declare" "declaration does not declare anything"
-      return #[]
+      -- They are evaluated without a declarator too, as in GCC
+      -- (`__typeof__(int[n++]);` increments `n`): in an expression
+      -- statement, as a type name's are, since no identifier has the
+      -- type (a jump past the declaration is allowed, as in GCC).
+      let pre ← boundStmts sb l.pos
+      let out : Array TypedSource.Stmt := if pre.isEmpty then #[] else
+        let zero := intConstE 0 .int l.pos
+        #[.expr (afterBounds pre (mkE (.conv .toVoid zero false false) (.ofType .void) .rvalue l.pos) l.pos)]
+      let typeofVM ← if specs.any (· matches .type (.typeofExpr ..)) then isVMM s.type.ty else pure false
+      return (out, !out.isEmpty || typeofVM)
     if s.autoType && inits.size > 1 then
       fail l.pos "decl.auto-type" "'__auto_type' may only be used with a single declarator"
     let mut out ← declBounds sb l.pos
@@ -4176,7 +4275,7 @@ partial def elabDeclaration (d : Syntax.Declaration) : ElabM (Array TypedSource.
       -- (`declOne`); an earlier typedef's type is shared with what used it.
       out := out ++ (← recovering (declOne s idecl (inits.size > 1 || !hasAnonymousComposite specs))
         (pure #[]))
-    return out
+    return (out, false)
 
 /-- One declarator of a declaration; `shared` when the declaration has
 others, which share its specifiers' type, or when its specifiers do not
