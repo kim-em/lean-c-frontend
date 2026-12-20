@@ -24,12 +24,6 @@ namespace LeanCFrontend.Elab
 
 open Ast
 
-/-- The key by which references name global `idx` (or function `idx`)
-until the end of the translation unit. It starts with a NUL character,
-which no symbol contains. -/
-def linkKey (isFunction : Bool) (idx : Nat) : String :=
-  s!"\x00{if isFunction then "f" else "g"}{idx}"
-
 namespace Symbols
 
 /-- How references are renamed: `sym` gives the final symbol of a symbol or

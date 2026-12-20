@@ -112,7 +112,9 @@ def renameSymbol (o : SymOwner) (old new : String) : ElabM Unit := do
 /-- Record `name` as having linkage to `b`, for a declaration found
 through its symbol. -/
 def linkName (name : String) (b : OrdBinding) : ElabM Unit :=
-  modify fun st => if st.linked.contains name then st else { st with linked := st.linked.insert name b }
+  modify fun st => if st.linked.contains name then st else
+    let st := if b matches .global _ then st.noteLinked name else st
+    { st with linked := st.linked.insert name b }
 
 /-- The number of elements an initialiser gives an array of unknown size. -/
 partial def initializerLength (H : Hooks) (elem : QualType) (init : Initializer) : ElabM (Option Nat) := do
@@ -1141,7 +1143,7 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (
         tlsModel := a.tlsModel, align, explicitAlign := explicitAlignOf s a, attrs := symbolAttrs a,
         loc := pos, outputLoc, declLocs := #[dl], common, nocommon }
     modify fun st =>
-      let st := st.noteSymbol g.symbol
+      let st := (st.noteSymbol g.symbol).noteLinked name
       { st with
         globals := st.globals.push g,
         linked := st.linked.insert name (.global idx),

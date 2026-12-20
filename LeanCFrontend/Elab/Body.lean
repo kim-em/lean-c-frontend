@@ -4646,7 +4646,9 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
     modify fun st => { st with globals := st.globals.push g, constants := st.constants.insert (linkKey false idx) si,
                                typedInits := st.typedInits.insert idx { init := staticWrittenOf m tree ti w, freeFloat := free } }
     if file then
-      modify fun st => { st with linked := st.linked.insert name (.global idx) }
+      modify fun st =>
+        let st := st.noteLinked name
+        { st with linked := st.linked.insert name (.global idx) }
     bindOrdinary name (.global idx)
     return #[]
   let un ← uniqueLocal name

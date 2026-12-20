@@ -446,6 +446,11 @@ structure State where
   state before it, which `discarded` therefore does not keep (#397); `none`
   outside every such operand. -/
   symbolsBefore : Option (Std.HashMap String Bool) := none
+  /-- While an operand that `discarded` discards is typed, the names whose
+  entry in `linked` the operand set to an object (`noteLinked`): those
+  `State.discarding` may erase, so that it need not go through every name
+  of the translation unit (#408); `none` outside every such operand. -/
+  linkedObjects : Option (Array String) := none
   diags : Array Diagnostic := #[]
   errors : Nat := 0
   /-- The type `__builtin_va_list`. -/
@@ -1285,6 +1290,14 @@ def State.noteSymbol (s : State) (sym : String) : State :=
     else { s with symbolsBefore := some (m.insert sym (s.symbols.contains sym)) }
   | none => s
 
+/-- `s`, about to set the entry of `name` in `linked` to an object: inside
+an operand that `discarded` discards, with `name` recorded
+(`State.linkedObjects`). -/
+def State.noteLinked (s : State) (name : String) : State :=
+  match s.linkedObjects with
+  | some ns => { s with linkedObjects := some (ns.push name) }
+  | none => s
+
 /-- Record the owner of a new symbol, unless it has one: a generated symbol
 never hides the user entity whose assembler name it is. -/
 def addSymbol (sym : String) (o : SymOwner) : ElabM Unit :=
@@ -1390,7 +1403,6 @@ structure DiscardBase where
   vaArgPackUses : Nat
   /-- The function's `FnCtx.hasVM` and `FnCtx.funcName`. -/
   fnFlags : Option (Bool × Option String)
-  constants : Std.HashMap String StaticInit
   /-- The symbols, or `none` where the state after records which the
   code changed (`State.symbolsBefore`). -/
   symbols : Option (Std.HashMap String SymOwner)
@@ -1399,7 +1411,7 @@ structure DiscardBase where
 def State.discardBase (s : State) : DiscardBase :=
   { strings := s.strings.size, globals := s.globals.size, sourceDepth := s.sourceDepth,
     vaArgPackUses := s.vaArgPackUses.size, fnFlags := s.fn.map fun c => (c.hasVM, c.funcName),
-    constants := s.constants, symbols := some s.symbols }
+    symbols := some s.symbols }
 
 /-- The record of an enclosing operand (`outer`, `State.symbolsBefore`)
 after an inner one recorded `inner`: a symbol the enclosing one changed
@@ -1414,6 +1426,34 @@ def mergeSymbolsBefore (outer inner : Option (Std.HashMap String Bool)) :
     if i.size ≤ o.size then some (i.fold (init := o) fun o k b => if o.contains k then o else o.insert k b)
     else some (o.fold (init := i) fun i k b => i.insert k b)
   | o, _ => o
+
+/-- The record of an enclosing operand (`outer`, `State.linkedObjects`)
+after an inner one recorded `inner`: both, the smaller added to the larger
+(as `mergeSymbolsBefore`). -/
+def mergeLinkedObjects (outer inner : Option (Array String)) : Option (Array String) :=
+  match outer, inner with
+  | some o, some i => some (if i.size ≤ o.size then o ++ i else i ++ o)
+  | o, _ => o
+
+/-- The key by which references name global `idx` (or function `idx`)
+until the end of the translation unit. It starts with a NUL character,
+which no symbol contains. -/
+def linkKey (isFunction : Bool) (idx : Nat) : String :=
+  s!"\x00{if isFunction then "f" else "g"}{idx}"
+
+/-- `m` without the keys `lo` to `hi`. -/
+def eraseKeys {β} (m : Std.HashMap Nat β) (lo hi : Nat) : Std.HashMap Nat β := Id.run do
+  let mut m := m
+  for i in [lo:hi+1] do
+    m := m.erase i
+  return m
+
+/-- `m` without the elements `lo` to `hi`. -/
+def eraseElems (m : Std.HashSet Nat) (lo hi : Nat) : Std.HashSet Nat := Id.run do
+  let mut m := m
+  for i in [lo:hi+1] do
+    m := m.erase i
+  return m
 
 /-- The state `s1` that typing code that is checked but not evaluated
 (`typedInPlace`) reached from `s0`, with `fresh` names its own
@@ -1437,44 +1477,81 @@ updates them, and so copied at the first update (#397). -/
 def State.discarding (s0 : DiscardBase) (s1 : State) : State :=
   let n0 := s0.strings
   let g0 := s0.globals
-  let movedS := s1.strings.extract n0 s1.strings.size
-  let movedG := s1.globals.extract g0 s1.globals.size
-  let fn := match s0.fnFlags, s1.fn with
+  let flags (fn : Option FnCtx) : Option FnCtx := match s0.fnFlags, fn with
     | some (hasVM, funcName), some c1 => some { c1 with hasVM, funcName }
     | _, f => f
-  let vap := s1.vaArgPackUses
-  let s := { s1 with sourceDepth := s0.sourceDepth, fn,
-                     vaArgPackUses := if vap.size == s0.vaArgPackUses then vap else vap.extract 0 s0.vaArgPackUses }
-  if movedS.isEmpty && movedG.isEmpty then s else
+  let vapBefore (vap : Array (String × String × SrcPos)) : Array (String × String × SrcPos) :=
+    if vap.size == s0.vaArgPackUses then vap else vap.shrink s0.vaArgPackUses
+  if s1.strings.size ≤ n0 && s1.globals.size ≤ g0 then
+    { s1 with sourceDepth := s0.sourceDepth, fn := flags s1.fn, vaArgPackUses := vapBefore s1.vaArgPackUses }
+  else
+  -- The tables this changes, taken out of `s1`, so that each is changed in
+  -- place: only where the code changed it, not copied (#408).
+  let strings := s1.strings
+  let globals := s1.globals
+  let symbols := s1.symbols
   let so := s1.sourceOnly
-  let so := { so with strings := so.strings ++ movedS, globals := so.globals ++ movedG,
-                      globalInits := so.globalInits ++
-                        (Array.range' g0 movedG.size).map fun i => s1.typedInits[i]? }
+  let typedInits := s1.typedInits
+  let linked := s1.linked
+  let linkedObjects := s1.linkedObjects
+  let constants := s1.constants
+  let asmLabeled := s1.asmLabeledGlobals
+  let commonSeen := s1.commonSeen
+  let nocommonSeen := s1.nocommonSeen
+  let fn := s1.fn
+  let vap := s1.vaArgPackUses
+  let s := { s1 with sourceDepth := s0.sourceDepth, strings := #[], globals := #[], symbols := {},
+                     sourceOnly := {}, typedInits := {}, linked := {}, linkedObjects := none, constants := {},
+                     asmLabeledGlobals := {}, commonSeen := {}, nocommonSeen := {}, fn := none,
+                     vaArgPackUses := #[] }
+  let movedS := strings.extract n0 strings.size
+  let movedG := globals.extract g0 globals.size
+  let (soStrings, soGlobals, soInits) := (so.strings, so.globals, so.globalInits)
+  let so := { so with strings := #[], globals := #[], globalInits := #[] }
+  let so := { so with strings := soStrings ++ movedS, globals := soGlobals ++ movedG,
+                      globalInits := soInits ++ (Array.range' g0 movedG.size).map fun i => typedInits[i]? }
   -- Whether the state before had the symbol: as recorded where the code
   -- changed its entry, and else as now.
   let had (sym : String) : Bool := match s0.symbols with
     | some m => m.contains sym
-    | none => match s1.symbolsBefore.bind (·[sym]?) with
+    | none => match s.symbolsBefore.bind (·[sym]?) with
       | some b => b
-      | none => s1.symbols.contains sym
+      | none => symbols.contains sym
   let gone := (movedS.map (·.symbol) ++ movedG.map (·.symbol)).filter (!had ·)
-  let symbols := gone.foldl (fun m sym => m.erase sym) s1.symbols
+  let symbols := gone.foldl (fun m sym => m.erase sym) symbols
+  let strings := strings.shrink n0
   if movedG.isEmpty then
-    { s with strings := s1.strings.extract 0 n0, symbols, sourceOnly := so }
+    { s with strings, globals, symbols, sourceOnly := so, fn := flags fn, vaArgPackUses := vapBefore vap, typedInits,
+             linked, linkedObjects, constants, asmLabeledGlobals := asmLabeled, commonSeen, nocommonSeen }
   else
     -- What refers to the objects by index: as in `s0`, for those that
-    -- remain (whose entries the code may have changed, `declLocs`).
-    let fn := fn.map fun c => { c with staticViews := c.staticViews.filter fun k _ => k < g0 }
-    { s with strings := s1.strings.extract 0 n0, globals := s1.globals.extract 0 g0, symbols,
-             sourceOnly := so, fn,
-             typedInits := s1.typedInits.filter fun k _ => k < g0,
-             linked := s1.linked.filter fun _ b => match b with
-               | .global i => i < g0
-               | _ => true,
-             constants := s0.constants,
-             asmLabeledGlobals := s1.asmLabeledGlobals.filter (· < g0),
-             commonSeen := s1.commonSeen.filter (· < g0),
-             nocommonSeen := s1.nocommonSeen.filter (· < g0) }
+    -- remain (whose entries the code may have changed, `declLocs`). Each
+    -- table has entries for objects up to `globals.size` at most (one
+    -- just being declared, `declCommon`), only those after `g0` made by
+    -- the code, which it erases.
+    let hi := globals.size
+    let fn := (flags fn).map fun c =>
+      let views := c.staticViews
+      let c := { c with staticViews := {} }
+      { c with staticViews := eraseKeys views g0 hi }
+    -- The names the code linked to an object, where it recorded them
+    -- (`State.linkedObjects`), as the names that may name a discarded one;
+    -- and else every name.
+    let notMoved (b : OrdBinding) : Bool := match b with
+      | .global i => i < g0
+      | _ => true
+    let (linked, linkedObjects) := match linkedObjects with
+      | some ns =>
+        let linked := ns.foldl (init := linked) fun (m : Std.HashMap String OrdBinding) n =>
+          if (m[n]?).all notMoved then m else m.erase n
+        (linked, some (ns.filter linked.contains))
+      | none => (linked.filter fun _ b => notMoved b, none)
+    let constants := (Array.range' g0 (hi + 1 - g0)).foldl (init := constants)
+      fun (m : Std.HashMap String StaticInit) i => m.erase (linkKey false i)
+    { s with strings, globals := globals.shrink g0, symbols, sourceOnly := so, fn, vaArgPackUses := vapBefore vap,
+             typedInits := eraseKeys typedInits g0 hi, linked, linkedObjects, constants,
+             asmLabeledGlobals := eraseElems asmLabeled g0 hi, commonSeen := eraseElems commonSeen g0 hi,
+             nocommonSeen := eraseElems nocommonSeen g0 hi }
 
 /-- `x`'s result, typed and checked in place but not evaluated (a generic
 selection's other associations, the operand of `__builtin_constant_p`, a
@@ -1492,22 +1569,28 @@ def discarded (x : ElabM α) : ElabM α := do
   -- (`usesRegion`), so that those of the objects it declares, which are
   -- discarded, are kept by name (`State.keepUses`) without going through
   -- the uses before it.
+  -- So are the names it links to objects (`State.linkedObjects`, #408).
   let s ← get
   let s0 := { s.discardBase with symbols := none }
   let outer := s.symbolsBefore
+  let outerLinked := s.linkedObjects
   let u0 := s.extUses
-  set { s with sourceDepth := s.sourceDepth + 1, symbolsBefore := some {}, extUses := {} }
+  set { s with sourceDepth := s.sourceDepth + 1, symbolsBefore := some {}, linkedObjects := some #[], extUses := {} }
   let r ← try x catch e =>
     modify fun s1 => { s1 with sourceDepth := s0.sourceDepth,
                                symbolsBefore := mergeSymbolsBefore outer s1.symbolsBefore,
+                               linkedObjects := mergeLinkedObjects outerLinked s1.linkedObjects,
                                extUses := s1.extUses.fold (·.insert ·) u0 }
     throw e
   -- (The record read from the result, so that `s1` is not kept alive
-  -- while `State.discarding` updates its tables.)
+  -- while `State.discarding` updates its tables; and the uses kept given
+  -- to it, which it leaves as they are, so that they are computed from
+  -- `s1` before it, not with `s1` kept alive until after it, #408.)
   modify fun s1 =>
     let u := s1.keepUses s0.globals none s1.extUses u0
-    let s2 := State.discarding s0 { s1 with extUses := {} }
-    { s2 with symbolsBefore := mergeSymbolsBefore outer s2.symbolsBefore, extUses := u }
+    let s2 := State.discarding s0 { s1 with extUses := u }
+    { s2 with symbolsBefore := mergeSymbolsBefore outer s2.symbolsBefore,
+              linkedObjects := mergeLinkedObjects outerLinked s2.linkedObjects }
   return r
 
 /-- `discarded x`, an expression, which lowering drops (`dropped`). -/

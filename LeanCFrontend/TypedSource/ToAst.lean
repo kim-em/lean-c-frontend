@@ -743,11 +743,12 @@ def FunctionDecl.toAst (C : LowerCtx) (f : FunctionDecl) : Ast.FunctionDecl :=
 
 /-! The lowering that the constant evaluator sees (`Elab.evalIntConst`,
 `Elab.namedConstant`), in time proportional to the part of the expression
-that it inspects: a node it evaluates through (conversions, operators,
-conditionals, member paths) is lowered with its operands; a builtin call
-with its arguments, in full; any other node with its constructor and
-fields, but with default operands, since the evaluator rejects it by its
-constructor alone. -/
+that it inspects: a node it evaluates through (conversions of the kinds it
+evaluates, operators, conditionals, member paths) is lowered with its
+operands; a builtin call with its arguments, in full; any other node
+(another conversion too) with its constructor and fields, but with default
+operands, since the evaluator (and `Elab.checkIntConstForm`) rejects it by
+its constructor (and kind) alone. -/
 
 mutual
 partial def Expr.toAstConst : Expr → Ast.Expr
@@ -784,7 +785,14 @@ partial def ExprNode.toAstConst : ExprNode → Ast.ExprNode
   | .vlaSizeof operand size => .vlaSizeof operand (size.toAstConst)
   | .vlaBoundExpr bound size rest => .vlaBoundExpr bound (size.toAstConst) (rest.toAstConst)
   | .vmTypeName pre x => (lowerBounds (pre.foldl (fun acc s => acc ++ s.toAsts {}) #[]) x.toAstConst x.loc).node
-  | .conv kind e fromCast fenvAccess => .conv kind (e.toAstConst) fromCast fenvAccess
+  -- A conversion the evaluator rejects by its kind (`pointerToInt`,
+  -- `intToPointer`, ...), with a default operand: an address converted to
+  -- an integer is not lowered with the pointer constant it converts, which
+  -- may nest more of them (#406).
+  | .conv kind e fromCast fenvAccess =>
+    if kind matches .lvalue | .intPromotion | .usualArith | .cast | .assign | .defaultArgPromotion | .toBool then
+      .conv kind (e.toAstConst) fromCast fenvAccess
+    else .conv kind default fromCast fenvAccess
   | .unary op kind e => .unary op kind (e.toAstConst)
   | .logNot e => .logNot (e.toAstConst)
   | .arith op kind lhs rhs fenvAccess => .arith op kind (lhs.toAstConst) (rhs.toAstConst) fenvAccess
