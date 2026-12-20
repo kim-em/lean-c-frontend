@@ -49,10 +49,13 @@ testing and for the backend.
     (`lean-c-frontend`, `lean-verified-asm`, `lean-hardware-float`,
     `lean-verified-c-compiler`) and Kraken use this same toolchain, so
     everything builds in one process. The bumps are made by the agent in
-    `kim-em/toolchain-bumps`.
+    `kim-em/toolchain-bumps`, one PR per repository, so for a short time
+    some repositories' `main` may still pin the previous version.
     - Take Kraken from the toolchain-bump branch of `kim-em/kraken` for
       the current toolchain (`bump/<version>`; for v4.38.0-rc2, which has
-      no such branch, the `prep/v4.38.0-rc2` branch at `385120a3`). Switch
+      no such branch, the `prep/v4.38.0-rc2` branch at `385120a3`, which
+      is `lean-verified-asm`'s pin; each consumer's lakefile records the
+      Kraken commit it actually builds against). Switch
       back to upstream `main` only once it is on the current toolchain
       and has every change the consumers need (for example the
       `.MRS` and `.TPIDR_EL0` support that `lean-verified-asm` uses).
