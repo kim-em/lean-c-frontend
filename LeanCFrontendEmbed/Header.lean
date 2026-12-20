@@ -34,21 +34,26 @@ open Lean Elab Term Command
 
 derive_freeze Ast.Tail
 
-/-- The literal of a search tree of names. -/
-partial def freezeHTree : HTree Unit → Lean.Expr
-  | .nil => mkApp (mkConst ``HTree.nil) (mkConst ``Unit)
-  | .node h b lo hi =>
-    let pair := mkApp2 (mkConst ``Prod [Level.zero, Level.zero]) (mkConst ``String) (mkConst ``Unit)
-    let entry (k : String) : Lean.Expr :=
-      mkApp4 (mkConst ``Prod.mk [Level.zero, Level.zero]) (mkConst ``String) (mkConst ``Unit) (toExpr k)
-        (mkConst ``Unit.unit)
-    mkApp5 (mkConst ``HTree.node) (mkConst ``Unit) (toExpr h) (listLit pair (b.map (entry ·.1)))
-      (freezeHTree lo) (freezeHTree hi)
+/-- The literal of a search tree (of names, or of a symbol table). -/
+partial def freezeHTree {β : Type} [Freeze β] : HTree β → FreezeM Lean.Expr
+  | .nil => pure (mkApp (mkConst ``HTree.nil) (Freeze.type β))
+  | .node h b lo hi => do
+    let pair := mkApp2 (mkConst ``Prod [Level.zero, Level.zero]) (mkConst ``String) (Freeze.type β)
+    let entry (k : String) (v : β) : FreezeM Lean.Expr := do
+      return mkApp4 (mkConst ``Prod.mk [Level.zero, Level.zero]) (mkConst ``String) (Freeze.type β) (toExpr k)
+        (← freeze v)
+    let es ← b.mapM fun (k, v) => entry k v
+    return mkApp5 (mkConst ``HTree.node) (Freeze.type β) (toExpr h) (listLit pair es)
+      (← freezeHTree lo) (← freezeHTree hi)
 
-instance : Freeze (HTree Unit) where
-  freeze t := pure (freezeHTree t)
-  type := mkApp (mkConst ``HTree) (mkConst ``Unit)
+instance {β : Type} [Freeze β] : Freeze (HTree β) where
+  freeze := freezeHTree
+  type := mkApp (mkConst ``HTree) (Freeze.type β)
 
+derive_freeze Check.GlobalSym
+derive_freeze Check.FunctionSym
+derive_freeze Check.StringSym
+derive_freeze Check.Sym
 derive_freeze Check.HeaderSummary
 
 /-- A unit on a header program, but for the header program: its tail, and
