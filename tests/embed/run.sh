@@ -21,8 +21,10 @@
 #     (the lakefile's check runs in the consumer's directory); a file of
 #     shared types (chains of typedefs 2^40 nodes deep as trees) freezes
 #     to a literal of linear size, each distinct type once; the literal
-#     has the manifest's locator relative to the package root (#247) and
-#     the primary file's bytes, those the record hashes;
+#     has the manifest's locator relative to the package root (#247),
+#     the manifest itself, valid, whose digest the kernel proves to be the
+#     record's (#463), and the primary file's bytes, those the record
+#     hashes;
 #  3. a changed byte of a header, changed line endings, and a file added
 #     earlier in the search list are each reported with that file's name,
 #     on the build after the change and on a second incremental build;
@@ -76,7 +78,8 @@
 #     the Lean file's directory, and a raw string literal) are the same in
 #     both checkouts, have their logical names in __FILE__ and the record
 #     (which has no read of the unit) and their bytes as written, decode to elaborateBytes on the same
-#     input, and the kernel decides a property of one; a changed header is
+#     input, and the kernel decides a property of one and that the frozen
+#     manifest's digest is the record's (#463); a changed header is
 #     a drift, on two builds, and an edit of the unit that observes the
 #     same files is not; a C error is reported at its place in the Lean
 #     file, by update-inline (writing no record) and by the build, in both
@@ -124,7 +127,8 @@
 #     without `extending` freezes, its program elaborateBytes on the same
 #     input; the kernel proves WellTyped of each unit from the header's
 #     HeaderOK, the unit's tail facts and its own chunks
-#     (Check.wellTyped_extend), with no axiom beyond the standard ones; and
+#     (Check.wellTyped_extend), and that a unit's frozen manifest (#463)
+#     has the record's digest, with no axiom beyond the standard ones; and
 #     the literals are the same in both checkouts.
 # Every check runs: the suite fails unless all $EXPECTED pass.
 set -uo pipefail
@@ -132,7 +136,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 FIX="$ROOT/tests/embed/fixture"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-fail=0; pass=0; EXPECTED=107
+fail=0; pass=0; EXPECTED=109
 export CFRONTEND_ROOTS=
 ok() { pass=$((pass+1)); }
 bad() { echo "FAIL $*"; fail=1; }
@@ -247,6 +251,10 @@ grep -q "decoded-equals true" "$WORK/b2.log" && ok || bad "the decoded literal d
 # The manifest's locator (#247), relative to each checkout's package root.
 grep -q "manifest-path c/embed.json" "$WORK/a2.log" && grep -q "manifest-path c/embed.json" "$WORK/b2.log" && ok ||
   bad "the literal's manifest locator is not c/embed.json in both checkouts"
+# The frozen manifest (#463): the one on the disk, valid, with the
+# record's digest, which the kernel computes.
+grep -q "manifest-frozen true" "$WORK/a2.log" && grep -q "manifest-frozen true" "$WORK/b2.log" && ok ||
+  bad "the literal's frozen manifest is not the manifest, or its digest is not the record's (by the kernel)"
 # Shared types: each distinct type once in the literal (2 x 40 typedefs of
 # chains 2^40 nodes deep as trees): a few hundred thousand characters.
 # (lean on the module: a build that restores it from the artifact cache
@@ -597,7 +605,7 @@ idig() { grep "inline-digest" "$1" | sed 's/.*inline-digest //' | sort; }
 [ "$(idig "$WORK/i4.log" | wc -l)" = 2 ] && [ "$(idig "$WORK/i4.log")" = "$(idig "$WORK/i5.log")" ] && ok ||
   bad "the inline units' literals of the two checkouts differ"
 grep -q "inline-main Consumer/Inline.unit.c Consumer/Inline.raw.c" "$WORK/i4.log" && ok || bad "the inline units' logical names"
-for k in file quoted stdint no-primary-read source decoded-equals kernel-decided; do
+for k in file quoted stdint no-primary-read source decoded-equals kernel-decided manifest; do
   grep -q "inline-$k true" "$WORK/i4.log" && ok || bad "inline-$k: $(grep "inline-$k" "$WORK/i4.log")"
 done
 cd "$A" || exit 1

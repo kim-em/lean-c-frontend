@@ -51,12 +51,14 @@ def plainFrom (s : String) (i : Nat) : Bool :=
   else true
 termination_by s.utf8ByteSize - i
 
-/-- Append `s` as a JSON string literal. -/
+/-- Append `s` as a JSON string literal. A string that needs escapes is
+folded over as a list of characters (`String.toList`), which the kernel
+reduces, unlike `String.foldl` (#463: a manifest's `-D` with a quote). -/
 def renderString (out : String) (s : String) : String :=
   if plainFrom s 0 then out.push '"' ++ s |>.push '"'
   else
     let plain (c : Char) := c.toNat ≥ 0x20 && c != '"' && c != '\\'
-    let o := s.foldl (init := out.push '"') fun o c =>
+    let o := s.toList.foldl (init := out.push '"') fun o c =>
       if plain c then o.push c
       else match c with
         | '"' => o ++ "\\\""
@@ -78,26 +80,36 @@ def pushNat (out : String) (n : Nat) : String :=
 def pushInt (out : String) (v : Int) : String :=
   if v < 0 then pushNat (out.push '-') v.natAbs else pushNat out v.natAbs
 
+mutual
 /-- Append the compact rendering of `j`. The recursion depth is the
-nesting depth of `j`. -/
-partial def renderTo (out : String) : Json → String
+nesting depth of `j`. It is structural (not `partial`), so that the
+kernel computes it: a manifest's digest (`Pinned.Manifest.digest`) is the
+SHA-256 of its rendering, and a consumer of `include_c` decides by kernel
+reduction that the frozen manifest has the record's digest (#463). -/
+def renderTo (out : String) : Json → String
   | .null => out ++ "null"
   | .bool b => out ++ (if b then "true" else "false")
   | .num m e => if e == 0 then pushInt out m else pushInt (pushInt out m |>.push 'e') e
   | .str s => renderString out s
-  | .arr xs => Id.run do
-    let mut o := out.push '['
-    for h : i in [0:xs.size] do
-      if i > 0 then o := o.push ','
-      o := renderTo o xs[i]
-    return o.push ']'
-  | .obj fs => Id.run do
-    let mut o := out.push '{'
-    for h : i in [0:fs.size] do
-      if i > 0 then o := o.push ','
-      o := renderString o fs[i].1
-      o := renderTo (o.push ':') fs[i].2
-    return o.push '}'
+  | .arr ⟨xs⟩ => (renderElems (out.push '[') true xs).push ']'
+  | .obj ⟨fs⟩ => (renderMembers (out.push '{') true fs).push '}'
+termination_by structural j => j
+
+/-- Append the elements `xs` of an array, separated by commas (with a
+comma before the first unless `first`). -/
+def renderElems (out : String) (first : Bool) : List Json → String
+  | [] => out
+  | x :: xs => renderElems (renderTo (if first then out else out.push ',') x) false xs
+termination_by structural xs => xs
+
+/-- Append the members `fs` of an object, separated by commas (with a
+comma before the first unless `first`). -/
+def renderMembers (out : String) (first : Bool) : List (String × Json) → String
+  | [] => out
+  | (k, v) :: fs =>
+    renderMembers (renderTo (renderString (if first then out else out.push ',') k |>.push ':') v) false fs
+termination_by structural fs => fs
+end
 
 /-- The compact rendering of `j`. -/
 def render (j : Json) : String := renderTo "" j
