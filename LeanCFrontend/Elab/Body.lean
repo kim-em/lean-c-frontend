@@ -194,19 +194,23 @@ partial def foldPure (fenv : Bool) (x : AExpr) : Bool :=
   | .arith _ _ a b _ | .cmp _ _ a b _ => foldPure fenv a && foldPure fenv b
   | _ => false
 
-/-- The value of an integer constant, through parentheses and the
-conversions to integer types (each applied: `(unsigned char)256` is 0,
-`(_Bool)2` is 1); `none` through any other conversion. -/
-partial def foldIntConst? (s : State) (x : AExpr) : Option Int :=
-  match x.rawNode with
-  | .intConst v => some v
-  | .paren y _ => foldIntConst? s y
-  | .conv _ y _ _ =>
-    if !y.ty.ty.isInteger then none else
-    match intKindOf? s x.ty.ty with
-    | some k => (foldIntConst? s y).map (wrapTo s.target k)
-    | none => none
-  | _ => none
+/-- The value of `x` if it is an integer constant expression
+(`evalIntConstExpr`, which applies each conversion to an integer type:
+`(unsigned char)256` is 0, `(_Bool)2` is 1, `(int)0.5` is 0; GCC 14 also
+folds `(1 + 1)`, `!0`, `1 == 1`, `0 || 0` and `sizeof(int)`); `none`
+otherwise, and for an operand that is not of integer type. -/
+def foldIntConst? (s : State) (x : AExpr) : Option Int :=
+  if !x.ty.ty.isInteger then none else
+  match (evalIntConstExpr s x.toAstConst).run false with
+  | .ok (v, _) => some v
+  | .error _ => none
+
+/-- The `sizeof` and `_Alignof` nodes of `e` marked as having dropped a
+size expression (`erasedVM`), in evaluation order. -/
+def erasedVMNodes (e : AExpr) : Array AExpr :=
+  TypedSource.foldE (fun acc x => match x.node with
+    | .sizeofType _ _ true | .alignofType _ _ true => acc.push x
+    | _ => acc) (fun acc _ => acc) #[] e
 
 /-- The lvalue that GCC 14 folds the final expression `x` of a statement
 expression to, before it decides whether the statement expression is
@@ -217,8 +221,9 @@ lvalues): `x` itself if it is an lvalue, and the lvalue of a cast to its
 own type, of a `+` that does not promote it, of a comma expression whose
 left operand has no side effects (`foldPure`, `fenv` the state of
 `#pragma STDC FENV_ACCESS`) and of a conditional expression whose
-condition is an integer constant (`foldIntConst?`; GCC 14: `({
-(unsigned char)256 ? a : b; }) = 1` assigns `b`), when that lvalue has the
+condition is an integer constant expression (`foldIntConst?`; GCC 14:
+`({ (unsigned char)256 ? a : b; }) = 1` assigns `b`, `({ !0 ? a : b; })
+= 1` assigns `a`), when that lvalue has the
 expression's type. Not a bit-field's value, nor an atomic object's (whose
 value's type is not the object's). -/
 partial def gccFoldedLvalue? (s : State) (fenv : Bool) (x : AExpr) : Option AExpr :=
@@ -3380,6 +3385,26 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
           -- operands folded away are declared all the same (`dropped`;
           -- those `x` holds are not, `declareDropped`).
           dropped raw
+          -- A `sizeof` or `_Alignof` marked as having dropped a size
+          -- expression (`erasedVM`) in what is folded away stays in the
+          -- document: the value is then `*(({ (void) m; }), &x)` for
+          -- each such `m`, as for a compound literal after its bounds
+          -- (`m` has no effect: `({ (sizeof (int (*)[++n]), x); }) = 1`
+          -- does not increment `n`, as in GCC).
+          let marked := erasedVMNodes raw
+          let x ← if marked.size == (erasedVMNodes x).size then pure x else do
+            let s ← get
+            if let some n := designatedLocal? x then
+              if (s.fn.map (·.registers.contains n)).getD false
+                  || s.protoParams.any (·.registers.contains n) then
+                fail x.loc "unsupported.stmt-expr-lvalue-erased-vm"
+                  ("a statement expression whose value is a 'register' object, after a 'sizeof' or " ++
+                   "'_Alignof' of a variably modified type that is not evaluated, is not supported " ++
+                   "(the result could not record the dropped size expression)")
+            noteAddress x.loc x false
+            let pre : Array TypedSource.Stmt := marked.map fun m =>
+              .expr (mkE (.conv .toVoid m false false) (.ofType .void) .rvalue m.loc)
+            pure (mkE (.deref (afterBounds pre (addrOfE x) x.loc) false) x.ty .lvalue x.loc)
           -- (The expression statement of an incomplete type is an error,
           -- as in GCC, though the lvalue is not read.)
           if !x.ty.ty.isVoid && !(← isComplete x.ty.ty) then

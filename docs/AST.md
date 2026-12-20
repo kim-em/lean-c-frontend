@@ -2808,9 +2808,16 @@ and such a conversion without a cast, are `unsupported.transparent-union`
     constant (`*(char *)(p = &x)`, `*(char *)(p = 0)`, `*(char *)(p =
     (long *)16)`, for a static `x`; GCC 14 and 15, at `-O0` and `-O2`,
     #447), and the type it points to again when it is stepped
-    (`*(char *)((p = &x) + 1)` is 8); and 1 for a null pointer, an integer
-    converted to a pointer, the address `(0, &x)` and `__builtin_expect`
-    of a pointer that is not an address constant;
+    (`*(char *)((p = &x) + 1)` is 8); for a comma expression, that of
+    its right operand (`*(char *)(0, p)`, `*(char *)(0, p + 1)` and
+    `*(char *)(0, p = q)` are 8), but 1 when its left operand has side
+    effects (a call, an assignment, an increment, a volatile read:
+    `*(char *)(f (), p)` and `*(char *)(p++, p)` are 1, `*(short *)(f (),
+    p)` is 2; GCC 14 and 15, at `-O0` and `-O2`, #447) or its right
+    operand is an address constant (`(0, &x)`, `(0, a)`, `(0, &x + 1)`,
+    but `*(char *)(0, &a[i] + 1)` is 8); and 1 for a null pointer, an
+    integer converted to a pointer and `__builtin_expect` of a pointer
+    that is not an address constant;
   - any other expression: the alignment of its type, with that of an
     aligned type (`Quals.align`, *Aligned types*) where GCC gives the
     value one. With `typedef long L16 __attribute__((aligned(16)))` and
@@ -2908,9 +2915,11 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   expression itself if it is an lvalue, and through a cast to its own
   type, a `+` that does not promote, a comma expression whose left operand
   has no side effects, and so, in the scope of `#pragma STDC FENV_ACCESS
-  ON`, no floating-point operation, and a conditional expression with an
-  integer constant condition, through conversions to integer types, which
-  are applied: `({ (unsigned char)256 ? a : b; })` is `b`), when that lvalue is not of array or function type,
+  ON`, no floating-point operation, and a conditional expression whose
+  condition is an integer constant expression, with its conversions
+  applied: `({ (unsigned char)256 ? a : b; })` is `b`, `({ !0 ? a : b;
+  })`, `({ sizeof (int) ? a : b; })` and `({ (int)0.5 ? b : a; })` are
+  `a`, #447), when that lvalue is not of array or function type,
   not qualified or atomic (for a bit-field: the structure or union it is a
   member of; a complex object or part of one may be qualified; an `asm`
   output or memory operand may be qualified, not atomic), and the
@@ -2919,7 +2928,12 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   expression in it (`({ x; }) = 1`, `&({ x; })`, `({ s; }).a = 1`,
   `({ s.f; }) = 1`, `({ (int)x; }) = 1`): the elaborator gives the lvalue
   itself, with no `stmtExpr` node (an incomplete type is an error, as for
-  a value). `sizeof`, `typeof` and `__auto_type` of such a bit-field take
+  a value). A `sizeof` or `_Alignof` marked `erasedVM` in what is folded
+  away is kept: the lvalue is then `*(({ (void) m; }), &x)`, with a
+  statement expression for each such node `m` (`({ (sizeof (int
+  (*)[++n]), x); }) = 2` assigns `x` and does not increment `n`, as in
+  GCC; for a `register` object, which has no address, it is refused,
+  `unsupported.stmt-expr-lvalue-erased-vm`, #447). `sizeof`, `typeof` and `__auto_type` of such a bit-field take
   the field's value (*Bit-fields*), as of `(0, s.f)`, and `__alignof__` of
   such a statement expression is its type's alignment.
 - `labelAddr function label`: `&&label` (GNU; *Labels as values*).

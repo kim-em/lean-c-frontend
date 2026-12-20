@@ -449,8 +449,10 @@ value it may be (1, or the alignment of the target of the pointer's type):
 - an assignment, a compound assignment: the alignment of the target of
   its type (`*(char *)(p = q)` and `*(char *)(p += 1)` are 8), but 1 for
   an assignment of a constant (`assignedConstant?`: `p = &x`, `p = 0`);
-- a null pointer, an integer converted, `__builtin_expect` of a value that
-  is not an address constant: 1. -/
+- a comma expression whose left operand has side effects or whose right
+  operand is an address constant, a null
+  pointer, an integer converted, `__builtin_expect` of a value that is not
+  an address constant: 1. -/
 partial def ptrAlignAt (steps : Array (PtrStep × AExpr)) (base : AExpr) (j : Nat) (pos : SrcPos) :
     ElabM (Array Nat) := do
   let st ← get
@@ -502,11 +504,20 @@ partial def ptrAlignAt (steps : Array (PtrStep × AExpr)) (base : AExpr) (j : Na
     | .ptrCompoundAssign .. | .vmPtrCompoundAssign .. => return #[target]
     | .intConst _ => return #[1]
     | .conv _ x _ _ => return (if x.ty.ty.isPointer then unsure else #[1])
-    -- `(0, p)` is `p`; `(0, &x)` is 1; `(0, p = q)` is `p = q`.
-    | .comma _ r =>
+    -- A comma expression whose left operand has side effects (a call, an
+    -- assignment, an increment, a volatile read) is 1 (GCC 14 and 15, at
+    -- `-O0` and `-O2`: `*(char *)(f (), p)` is 1, `*(short *)(f (), p)`
+    -- 2), and so is one whose right operand is an address constant
+    -- (`(0, &x)`, `(0, a)`, `(0, &x + 1)`; but `(0, &a[i] + 1)` is 8).
+    -- Otherwise it is its right operand: `(0, p)` is `p`, `(0, p = q)` is
+    -- `p = q`, `(0, p + 1)` is `p + 1`, `(0, (f (), p))` is `(f (), p)`.
+    | .comma l r =>
+      if hasSideEffects l || assignedConstant? st r == some true then return #[1]
       match (stripParens r).unparen.rawNode with
       | .conv .lvalue .. | .call .. => return #[target]
-      | .assign .. | .ptrCompoundAssign .. | .vmPtrCompoundAssign .. => ptrAlignAt #[] r 0 pos
+      | .assign .. | .ptrCompoundAssign .. | .vmPtrCompoundAssign .. | .comma .. =>
+        ptrAlignAt #[] r 0 pos
+      | .ptrAdd .. => ptrAlign r pos
       | .addrOf _ => return #[1]
       | _ => return unsure
     | .cond _ a b =>
