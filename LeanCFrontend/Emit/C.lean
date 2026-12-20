@@ -2280,7 +2280,14 @@ partial def peNode (e : Expr) : M (String × Bool) := do
         pending := none
       lines := lines ++ ls
     match value with
-    | some v => lines := lines.push ((← top v) ++ ";")
+    | some v =>
+      -- A statement expression of the AST is not an lvalue (lowering
+      -- gives an lvalue one as its value), but one that is only its value
+      -- may read back as the lvalue GCC folds it to (`({ p; struct Q; })`,
+      -- `({ struct Q; p; })`, whose declarations print nothing, #447): a
+      -- typedef declaration, which makes no code or type, keeps it a value.
+      if lines.isEmpty then lines := lines.push "typedef int __lcf_rvalue;"
+      lines := lines.push ((← top v) ++ ";")
     | none =>
       -- A trailing null statement keeps the value `void` (one before the
       -- `vlaFree` statements at the end, which print nothing, is the

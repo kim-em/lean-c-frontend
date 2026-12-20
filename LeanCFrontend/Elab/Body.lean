@@ -674,6 +674,16 @@ def calleeName? : Syntax.Expr → Option (Syntax.Loc × String)
   | .ident l n => some (l, n)
   | _ => none
 
+/-- Whether `e` assigns to what `reservedBoundAssign?` takes as a hidden
+bound (an assignment to a `size_t` object of a `__vla_bound` name), judged
+without elaborating the operand assigned. -/
+def reservedBoundTarget (e : Syntax.Expr) : ElabM Bool := do
+  let .assign _ none lhs _ := e.unparen | return false
+  let .ident _ nm := lhs.unparen | return false
+  if !nm.startsWith "__vla_bound" then return false
+  let some (.local _ ut) ← lookupOrdinary nm | return false
+  return ut.ty == (← sizeTType).ty && ut.quals == Quals.none
+
 mutual
 
 partial def hooks (_ : Unit) : Hooks := { raw := elabRaw, rvalue := elabRValue, arrayLength := initArrayLength }
@@ -3373,7 +3383,15 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
     let mut labelled := false
     let n := (← get).pragmas.size
     match last with
-    | some (.stmt (.expr _ _ (some e))) =>
+    -- A bound of the `--emit=c` naming convention followed by inert items
+    -- (`({ f (); __vla_bound_0 = n++; ; })`, as `--emit=c` writes a
+    -- statement expression without a value whose last statement sets a
+    -- bound, `({ f (); typedef int T[n++]; })`) is that statement
+    -- (`reservedBoundAssign?`), as in a block.
+    | some it@(.stmt (.expr _ _ (some e))) =>
+      if !trail.isEmpty && (← reservedBoundTarget e) then
+        stmts := stmts ++ (← blockItems #[it] false)
+      else
       let raw ← elabRaw e
       let declares := (← get).scopes.back?.any fun sc =>
         !sc.tagNames.isEmpty || !sc.ordinaryNames.isEmpty || sc.typesDeclared > 0

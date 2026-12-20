@@ -5085,7 +5085,13 @@ too.
   local of that name and an integer `e`) is a `vlaBound`, a comma whose
   left operand is such an assignment, `(__vla_bound_N = e), rest`, is a
   `vlaBoundExpr`, and an array size that reads such a local is `variable`
-  of it, so the output elaborates to the same AST.
+  of it, so the output elaborates to the same AST (such a statement last in
+  a statement expression, before the null statement that keeps it `void`,
+  `({ f (); __vla_bound_0 = n++; ; })`, is a `vlaBound` too).
+- A `stmtExpr` whose body prints nothing before its value starts with
+  `typedef int __lcf_rvalue;`, which makes no code, so that the output does
+  not read back as an lvalue GCC folds it to (`({ p; struct Q; }).m`, whose
+  declaration prints nothing, is `({ typedef int __lcf_rvalue; p; }).m`).
 - A definition's parameter with an `outerBound` is printed as the array
   declarator it was adjusted from, with the pointer's qualifiers and
   `static` in the brackets: `int a[const static 3]`; a variable bound as
