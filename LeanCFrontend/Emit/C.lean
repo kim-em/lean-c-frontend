@@ -1384,24 +1384,6 @@ def refFunction (c : Ctx) (sym : String) (name : Option String) : Option Functio
   | some n => c.p.functions.find? (·.name == n)
   | none => c.p.functions.find? (·.symbol == sym)
 
-/-- The arguments of a call without a prototype, as printed: when the
-callee is a function the output declares with a prototype (a K&R or `()`
-definition, or a later prototype), an argument whose type is not the
-parameter's is converted to it explicitly (C11 6.5.2.2p6 allows, say, a
-`signed char *` argument for a `const unsigned char *` parameter, which a
-prototype does not). Elaborating the output gives these conversions. -/
-def callArgs (c : Ctx) (fn : Expr) (args : Array Expr) (ft : FunType) : Array Expr := Id.run do
-  if ft.prototyped then return args
-  let .conv .functionDecay (.mk (.var (.global sym n)) _ _ _) _ _ := fn.node | return args
-  let some fd := refFunction c sym n | return args
-  let pt := printedFunType fd
-  if !pt.prototyped || pt.variadic || pt.params.length != args.size then return args
-  -- (To the value type of an atomic parameter: a cast to an atomic type is
-  -- one to its non-atomic type, and the call converts it on.)
-  return (args.zip pt.params.toArray).map fun (a, q) =>
-    let q := q.valueType
-    if a.ty.ty.same q.ty then a else .mk (.conv .cast a true false) q .rvalue a.loc
-
 /-- The prototype the output declares a function with, when it is not the
 function's type in the program (a K&R or `()` definition, `printedFunType`):
 for `x`, a designator of such a function. A pointer to it is printed with a
@@ -1420,6 +1402,74 @@ def retypedFnPtr (c : Ctx) (x : Expr) : Option FunType :=
   match x.node with
   | .conv .functionDecay f _ _ | .addrOf f => retypedFn c f
   | _ => none
+
+/-- The type of the function that the callee `fn` of a call designates or
+points to in the output, when that is a declaration's type, which may not
+be the type `fn` has in the program (#398): the function's declared type
+(`printedFunType`) for its decay or address (also through `*`, and
+`qualFnDecay`'s conversion), and the pointee of the declared type of an
+object with linkage. -/
+partial def printedCalleeFun? (c : Ctx) (fn : Expr) : Option FunType :=
+  match fn.node with
+  | .conv .functionDecay g _ _ | .addrOf g => designated g
+  | .conv .lvalue (.mk (.var (.global sym n)) _ _ _) _ _ =>
+    let g? : Option GlobalVar := match n with
+      | some nm => c.p.sharedGlobals.find? (·.name == nm)
+      | none => c.p.globals.find? (·.symbol == sym)
+    match (g?.map (·.type.ty) : Option CType) with
+    | some (.pointer (.mk (.function pt) _ _)) => some pt
+    | _ => none
+  | .conv .pointerToPointer d false _ => printedCalleeFun? c d
+  | _ => none
+where
+  designated (g : Expr) : Option FunType :=
+    match g.node with
+    | .var (.global sym n) => (refFunction c sym n).map printedFunType
+    | .deref x _ => printedCalleeFun? c x
+    | _ => none
+
+/-- The callee printed for a call (of type `ft`) whose callee `fn` the
+output declares with another type than `ft` (`printedCalleeFun?`,
+`TypeNames.calleeCast`: a call `f(1, 2)` or `f(1.0)` without a prototype
+that the arguments do not fit, after `int f();`, where the prototype is
+that of a declaration no longer in scope, `extern int f(char *);` in
+another block, or of a later one; or a call of another type than the
+declared one; #398): `fn` converted to the pointer to `ft`, which
+elaborates to a call of the same type, with the same arguments, `((int
+(*)())f)(1, 2)`. In C23, where `()` is a prototype, a call without one is
+made through the prototype of its (promoted) arguments' types, which
+passes the same values. When the designator is retyped (`retypedFn`), its
+decay is printed as that cast already. -/
+def castCallee? (c : Ctx) (fn : Expr) (args : Array Expr) (ft : FunType) : Option Expr := do
+  let pt ← printedCalleeFun? c fn
+  let argTys := args.map (·.ty.ty)
+  let c23 := c.dialect.std == .c23
+  let target : FunType :=
+    if c23 && !ft.prototyped then .mk ft.ret (argTys.toList.map .ofType) false true else ft
+  if c23 && !ft.prototyped then
+    if target.params.any (TypeNames.varBound ·.ty) || (CType.function target).same (.function pt) then none
+  else if !TypeNames.calleeCast ft pt argTys then none
+  if let .conv .functionDecay g _ _ := fn.node then
+    if (retypedFn c g).isSome && !c23 then return fn
+  return .mk (.conv .pointerToPointer fn true false) (.ofType (.pointer (.ofType (.function target)))) .rvalue fn.loc
+
+/-- The arguments of a call without a prototype, as printed: when the
+callee is a function (or a pointer to one, `printedCalleeFun?`) the output declares with a prototype (a K&R or `()`
+definition, or a later prototype), an argument whose type is not the
+parameter's is converted to it explicitly (C11 6.5.2.2p6 allows, say, a
+`signed char *` argument for a `const unsigned char *` parameter, which a
+prototype does not). Elaborating the output gives these conversions. -/
+def callArgs (c : Ctx) (fn : Expr) (args : Array Expr) (ft : FunType) : Array Expr := Id.run do
+  if ft.prototyped then return args
+  let some pt := printedCalleeFun? c fn | return args
+  if !pt.prototyped || pt.variadic || pt.params.length != args.size then return args
+  -- (Not when the call is made through a cast: `castCallee?`.)
+  if (castCallee? c fn args ft).isSome then return args
+  -- (To the value type of an atomic parameter: a cast to an atomic type is
+  -- one to its non-atomic type, and the call converts it on.)
+  return (args.zip pt.params.toArray).map fun (a, q) =>
+    let q := q.valueType
+    if a.ty.ty.same q.ty then a else .mk (.conv .cast a true false) q .rvalue a.loc
 
 def visibilityName : Visibility → String
   | .default => "default" | .hidden => "hidden" | .protectedVis => "protected"
@@ -2063,10 +2113,12 @@ partial def peNode (e : Expr) : M (String × Bool) := do
   -- (docs/AST.md, *Calls the lowering generates*).
   | .call f args ft _ =>
     let as ← (callArgs c f args ft).toList.mapM fun a => return (← pe a).1
-    -- A direct call names the function, whatever its printed type.
-    let callee ← match f.node with
-      | .conv .functionDecay g _ _ => pe g
-      | _ => pe f
+    -- A direct call names the function, whatever its printed type, unless
+    -- its arguments do not fit that type (`castCallee?`).
+    let callee ← match castCallee? c f args ft, f.node with
+      | some f', _ => pe f'
+      | none, .conv .functionDecay g _ _ => pe g
+      | none, _ => pe f
     wrap (callee.1 ++ "(" ++ ", ".intercalate as ++ ")")
   -- An elementwise builtin: a call of its helper (`_fenv` with the flag),
   -- whose definition the output prints (`Emit.Elementwise`).

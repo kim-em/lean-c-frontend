@@ -943,7 +943,9 @@ Each `GlobalVar` records:
   else its own), compatible with the entity's `type`, the composite of all
   its declarations. So a block-scope `extern int a[4];` completes `a` in
   its block only, and one whose prior declaration a local hides has its
-  own type (#363, #369). A reference
+  own type (#363, #369). (A call `h(1)` through an object `h` whose
+  declarations are all out of scope, which GCC 14 makes, has the entity's
+  `type`: *Functions*, #398.) A reference
   records the C identifier it was made through: `var (global s none)`
   through the entry's own name, and `var (global s (some n))` through the
   other name `n`, with the type it was made with, compatible with `n`'s
@@ -1312,10 +1314,31 @@ definition's names, or else the first declaration's (*Types*); an implicit decla
 writes none, is a `declaration` with no storage-class specifier and
 `implicit` true, at block scope, or at file scope for a call in a type at
 file scope (`__typeof__(f()) x;`, with `-fpermissive`). An implicit
-declaration of a function whose earlier declaration with linkage is no
-longer in scope (`extern int h(int);` in another block) is not supported
-(`unsupported.implicit-redeclaration`: GCC calls that function with the
-implicit declaration's type). After linking, an
+declaration is made for a callee written as an identifier alone, `h(1)`,
+not `(h)(1)`, which is `expr.undeclared`, as in GCC 14 (C90 6.3.2.2). It
+declares `h` in the innermost block only, as GCC 14 does: after the block,
+`(h)(1)` and `&h` are `expr.undeclared`. A later call of `h` written alone
+where no declaration of it is visible, when the latest declaration of `h`
+with linkage is an implicit one, declares `h` again in its own block,
+with that declaration's type and without a diagnostic or a `DeclLoc` (GCC
+14 warns once); after a later declaration of `h` with linkage, it is an
+implicit declaration again (#398). An
+implicit declaration of a function whose earlier declaration with linkage
+is no longer in scope (`extern int h(char *);` in another block, C11
+6.2.1p4) is a declaration of that function (6.2.2p4), as in GCC 14
+(black-box tests, #398): one of a type incompatible with its type (`double
+h(int)`, `int h(char)`) is `decl.conflicting-types`, with `-fpermissive`
+too; otherwise its type, `int ()`, is the function's type where it is
+visible (6.2.7p4: no earlier declaration of it is), so that the call and
+the later ones have no prototype (`h(1, 2)`), and the function's `type`
+keeps the block's prototype. Of one of GCC's built-in library functions
+(`abs`), to which GCC gives the built-in's type, it is not supported
+(`unsupported.implicit-redeclaration`). A call `h(...)` whose callee,
+written alone, is undeclared but names an object with linkage whose
+declaration is no longer in scope (`extern int (*h)(int);` in another
+block) is a call through that object, with its `type`, without a
+diagnostic, as GCC 14 compiles it (an object of a type other than a
+pointer to a function is `expr.call`); elsewhere `h` is undeclared. After linking, an
 entity's positions are those of the unit whose entry was kept. It also records what this translation
 unit provides (C11 6.7.4p7):
 
@@ -5318,7 +5341,16 @@ static data, and every function body, under the normalisation above:
   whose type differs only by those, and which is listed with them, as
   the output declares it), and a call
   without a prototype to a function the output declares with one gets the
-  conversions of its arguments to the parameter types; `main`'s final
+  conversions of its arguments to the parameter types, when a cast converts
+  each of them, there are as many as parameters and the return types are
+  the same (also for a call through the function's address or an object
+  with linkage); a call that the output makes through a cast of the callee
+  to the pointer to the call's type, because it declares the function (or
+  the object) with another type, a compatible one (`Emit.castCallee?`: a
+  call without a prototype whose arguments or return type do not fit the
+  declared one, `((int (*)())f)(1, 2)`, or a call of another type than
+  the declared one, which may be that of a declaration no longer in scope,
+  #398), is listed as the call without the cast; `main`'s final
   `return 0` is not listed (the output omits it, and elaborating the output
   adds it back);
 - a split variably modified parameter (a local declared on entry with

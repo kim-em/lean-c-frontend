@@ -409,6 +409,15 @@ structure State where
   /-- Every identifier with external or internal linkage declared so far,
   including at block scope (C11 6.2.2p4 refers to these). -/
   linked : Std.HashMap String OrdBinding := {}
+  /-- The identifiers whose latest declaration with linkage is an implicit
+  declaration of a function (`implicitDeclaration`), with its type. Each
+  is bound in the block it is made in only (`implicitDepth`), but a later
+  call of the identifier, written alone, where no declaration of it is
+  visible, declares it again in that scope, with that type and without a
+  warning, as GCC 14 does (black-box tests, #398); a later declaration of
+  it with linkage (`declareFunction`, `declareObject`) ends this, so a
+  call after that is an implicit declaration again. -/
+  implicitLast : Std.HashMap String FunType := {}
   /-- The structures and unions that `_Atomic` was applied to while they
   were incomplete (`atomicVariant`): those atomic types have the base's
   layout, recorded as size and alignment 0 until the end of the
@@ -1165,10 +1174,25 @@ def visibleLinkedType? (name : String) (b : OrdBinding) : ElabM (Option QualType
   | none => return none
 
 /-- Record `t` as the type of the declaration with linkage `b` of `name`
-in the innermost scope (`Scope.linkedTypes`). -/
-def setLinkedType (name : String) (b : OrdBinding) (t : QualType) : ElabM Unit :=
-  modify fun s => { s with scopes := s.scopes.modify (s.scopes.size - 1) fun sc =>
+in the scope at `depth` (`Scope.linkedTypes`). -/
+def setLinkedTypeIn (depth : Nat) (name : String) (b : OrdBinding) (t : QualType) : ElabM Unit :=
+  modify fun s => { s with scopes := s.scopes.modify depth fun sc =>
     { sc with linkedTypes := sc.linkedTypes.insert name (b, t) } }
+
+/-- Record `t` as the type of the declaration with linkage `b` of `name`
+in the innermost scope (`Scope.linkedTypes`). -/
+def setLinkedType (name : String) (b : OrdBinding) (t : QualType) : ElabM Unit := do
+  setLinkedTypeIn ((← get).scopes.size - 1) name b t
+
+/-- The depth of the scope an implicit declaration binds its identifier
+in (`State.implicitLast`): the innermost one that is not a function
+prototype scope (a block, or the file scope for a call in a type there,
+`__typeof__(f()) x;`). -/
+def implicitDepth : ElabM Nat := do
+  let s ← get
+  let mut d := s.scopes.size - 1
+  while d > 0 && (s.scopes[d]?.map (·.kind)) == some .prototype do d := d - 1
+  return d
 
 /-- Bind `name` in the scope at `depth`. -/
 def bindOrdinaryIn (depth : Nat) (name : String) (b : OrdBinding) : ElabM Unit :=

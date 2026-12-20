@@ -539,21 +539,66 @@ def unKwRefs (t : String) : String := Id.run do
       if String.ofList (cs.extract i (i + 9)).toList == "__lcf_kw_" then i := i + 9
   return out
 
+/-- The type of the function the callee `fn` designates or points to,
+as listed (`Emit.printedCalleeFun?`, with `listedType`). -/
+partial def listedCalleeFun? (p : Program) (fn : Expr) : Option FunType :=
+  match fn.node with
+  | .conv .functionDecay g _ _ | .addrOf g => designated g
+  | .conv .lvalue (.mk (.var (.global sym n)) _ _ _) _ _ =>
+    let g? : Option GlobalVar := match n with
+      | some nm => p.sharedGlobals.find? (·.name == nm)
+      | none => p.globals.find? (·.symbol == sym)
+    match (g?.map (·.type.ty) : Option CType) with
+    | some (.pointer (.mk (.function pt) _ _)) => some pt
+    | _ => none
+  | .conv .pointerToPointer d false _ => listedCalleeFun? p d
+  | _ => none
+where
+  designated (g : Expr) : Option FunType :=
+    match g.node with
+    | .var (.global sym n) =>
+      let fd? : Option FunctionDecl := match n with
+        | some n => p.sharedFunctions.find? (·.name == n)
+        | none => p.functions.find? (·.symbol == sym)
+      fd?.map listedType
+    | .deref x _ => listedCalleeFun? p x
+    | _ => none
+
 /-- The prototype a call without one is checked against in the output
 (`Emit.printedFunType`): a function's listed type, when it has a prototype
 there. -/
 def callArgs (p : Program) (fn : Expr) (args : Array Expr) (ft : FunType) : Array Expr := Id.run do
   if ft.prototyped then return args
-  let .conv .functionDecay (.mk (.var (.global sym n)) _ _ _) _ _ := fn.node | return args
-  let fd? : Option FunctionDecl := match n with
-    | some n => p.sharedFunctions.find? (·.name == n)
-    | none => p.functions.find? (·.symbol == sym)
-  let some fd := fd? | return args
-  let pt := listedType fd
+  let some pt := listedCalleeFun? p fn | return args
   if !pt.prototyped || pt.variadic || pt.params.length != args.size then return args
+  -- (Not when the output calls it through a cast, `printerCallee`.)
+  if TypeNames.calleeCast ft pt (args.map (·.ty.ty)) then return args
   return (args.zip pt.params.toArray).map fun (a, q) =>
     let q := q.valueType
     if a.ty.ty.same q.ty then a else .mk (.conv .cast a true false) q .rvalue a.loc
+
+/-- The callee of a call (of type `ft`) as listed: the function a direct
+call names, or the callee that the output calls through a cast to the
+pointer to `ft` because it declares it with another type, a compatible
+one (`TypeNames.calleeCast`, `Emit.castCallee?`, #398): `((int (*)())f)(1,
+2)` is listed as the call `f(1, 2)` is. A cast to an incompatible type
+(`((void (*)(int))f)(n)` of `int f(int)`), which the output does not
+add, stays. -/
+def printerCallee (t : Target) (p : Program) (fn : Expr) (args : Array Expr) (ft : FunType) : Expr :=
+  let direct (d : Expr) : Expr := match d.node with
+    | .conv .functionDecay g _ _ => g
+    | .conv .pointerToPointer (.mk (.conv .functionDecay g _ _) _ _ _) false _ => g
+    | _ => d
+  match fn.node, fn.ty.ty with
+  | .conv .functionDecay g _ _, _ => g
+  | .conv .pointerToPointer d true _, .pointer (.mk (.function cft) _ _) =>
+    match listedCalleeFun? p d with
+    | some lt =>
+      let st := Elab.layoutState { target := t } p
+      if (CType.function cft).same (.function ft) && Elab.compatibleFun st lt cft &&
+          TypeNames.calleeCast ft lt (args.map (·.ty.ty)) then direct d else fn
+    | none => fn
+  | _, _ => fn
 
 def isMainRet (f : FunctionDecl) (s : Stmt) : Bool :=
   f.name == "main" && f.type.ret.ty == .int .int &&
@@ -898,9 +943,7 @@ partial def px (e : Expr) : B String := do
   -- *Calls the lowering generates*).
   | .call f args ft _ =>
     let args := callArgs c.p f args ft
-    let f' := match f.node with
-      | .conv .functionDecay g _ _ => g
-      | _ => f
+    let f' := printerCallee c.t c.p f args ft
     return s!"(call {← px f'}{String.join ((← args.toList.mapM px).map (" " ++ ·))})"
   | .builtin .memcpy #[dst, src, n] _ _ =>
     -- The output's zeroing and string copies: of the whole destination,

@@ -1001,6 +1001,33 @@ requirement `hardwarefloat`).
   identifier; one that refuses `conv.incompatible-pointer` no longer sees
   it for these programs.
 
+- **Block-scope declarations out of scope (#398, from lvcc; no format
+  change, docs/AST.md, *Functions*).** A block-scope prototype stays out
+  of later calls, which have the type visible where they are (#363, #369
+  already typed them so; the program of #398 is accepted, as GCC 14
+  accepts it): a test is added for each case, and the `--emit=c` output
+  now calls a function through a cast to the call's type when it declares
+  the function with another type (`((int (*)())f)(1, 2)` after `int f();`
+  and `extern int f(int);` in a block, or after a later `int f(int);`),
+  where it did not compile. With `-fpermissive`, an implicit declaration
+  after such a declaration (`extern int h(char *);` in another block,
+  then `h(1)`) declares that function, of type `int ()` where it is
+  visible, as in GCC 14, or is `decl.conflicting-types` for an
+  incompatible one (`double h(int)`); it was
+  `unsupported.implicit-redeclaration`, which remains for GCC's built-in
+  library functions (#413). A call `h(1)` of an object with linkage
+  declared only in a block that has ended (`extern int (*h)(int);`) is a
+  call through it, as GCC 14 compiles it without a diagnostic; it was
+  `decl.implicit-function`. A parenthesised undeclared callee, `(g)(1)`,
+  is `expr.undeclared`, as in GCC 14; with `-fpermissive` it was an
+  implicit declaration. An implicit declaration now declares the name in
+  its block only, as GCC 14 does (it was bound at file scope, so a
+  block-scope prototype after it could leak into later calls, and `&h`
+  after the block was accepted); a later call of `h` written alone
+  declares it again there, without a warning, as GCC 14 does. In C23
+  (`-fpermissive`), `--emit=c` calls a function without a prototype
+  through the prototype of the promoted arguments' types.
+
 - **Declarations and attributes as GCC 14 treats them (#389; in place in
   AST version 1, from the commit that makes it; docs/AST.md, *Builtins*,
   *Functions*, *Attributes*).** A library function a builtin call declared
