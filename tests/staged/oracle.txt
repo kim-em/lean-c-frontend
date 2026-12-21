@@ -90,6 +90,9 @@
 # branch stmtexpr-attr-457: Codex review fixes and new cases (#457, #458)
 # #447 review (branch review-447-additions, binary of 4e6e859a on b431c5fc): erasedVM lvalue folds are kept as values (lvalue uses refused), GCC's side effects of comma operands in __alignof__, additions over pointer casts refused; the new files are the review's tests
 # #447 review (branch review-447-additions, binary of 4e6e859a on b431c5fc): erasedVM lvalue folds are kept as values (lvalue uses refused), GCC's side effects of comma operands in __alignof__, additions over pointer casts refused; the new files are the review's tests
+# #473 (branch werror-473, binary of b93d8502 on 04bd13ea): a GNU deprecated attribute is no longer ignored with attr.ignored (warn.deprecated at its uses instead)
+# #473 (branch werror-473, binary of b93d8502 on 04bd13ea): new tests of warn.deprecated
+# #473 (branch werror-473, binary of b5414db4 on 04bd13ea): tests/elab/fail/permissive-pointer-conditional.c moved to tests/elab/warn/ (-fpermissive now makes a conditional pointer mismatch a warning, as GCC 14), its entry under the old name removed
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 96946b6b28455a98359f13be99e9b8135d2c06081bb59b609a96d0ce9373cc1c
@@ -774,7 +777,6 @@ tests/elab/fail/param-duplicate.c be9a81a6205b1919ac6858ae4323f4be5e93f3158baead
 tests/elab/fail/param-redefinition.c 8e0cf836ebe7329ee9cfe26f9ea9f33a107e5242abced9598f8741dfc6de7233
 tests/elab/fail/param-storage.c b933435331736c0bc53cf28e7f94e910875f15e5f5b46f3b86d9689a5c98791a
 tests/elab/fail/permissive-pointer-comparison.c 55fd27a241c35cf7913e5e4f975a0f13673816573d346075f48e71f91cad32dc
-tests/elab/fail/permissive-pointer-conditional.c 725edaf28a495bbe52f7f4ad6c4740cf020b932af2c8c88d0ac40da9d24065cd
 tests/elab/fail/pointer-diff-incompatible.c e8c81cb090986df8aec861700ad15d6b50cd7d0bec95c9393f6a25a3517ecdfa
 tests/elab/fail/pointer-diff-incomplete.c 7ba4ab65866086ed8fb3d354a9578f156dc8a108ad0daf186234a7a529d45932
 tests/elab/fail/pointer-to-int-argument.c 53f556585b40f9330a5c3060f23ff911f1e8098b576452c4d7a33a3731a64ee5
@@ -1134,6 +1136,14 @@ tests/elab/warn/cpp-pragma-once-main.c 65ecf0edf04af008593368f92488fd2335c1a11a1
 tests/elab/warn/cpp-pragma-system-header-main.c a6047c3082084c2040bce77b7870332c8971a19374e1b5da7be405db638b15d1
 tests/elab/warn/cpp-undef-builtin.c 11fdccc34f1084c0aad6899e7d98a83d88d513a50f61c57cb431432a0e7b55f7
 tests/elab/warn/decimal-unsigned.c a5a77235f93d5df0a6a9d1908e3b147e7894ee3d6be1f50d662ba6536cb3a32e
+tests/elab/warn/deprecated-c23.c 5e4c60643eedd69a34ba46bb08430b1f157390d399b0a4f8b17168dc51ddb3b8
+tests/elab/warn/deprecated-enumerator.c 768bbc95ee9750e30760f834d7645d9f8e6fbfb77d3e2117083a7d60d2eb447c
+tests/elab/warn/deprecated-function.c cf79dc1736b495078a04092412853bc3026002d97b4c1081e14cae7767584093
+tests/elab/warn/deprecated-ignored.c 9bb73edac3b7d4c285e3c761166afdedd4923de384728d3bb4efcecddfc38be7
+tests/elab/warn/deprecated-member.c eb59754c7ee77bcbe5433c8d5d1ba3b23da8e8539e3d9eba08b3fdb94f71b0d7
+tests/elab/warn/deprecated-tag.c e68ee6085f7d05f2fd7473af661d74dc6afbde5071bd8fd5f3e8b0460dd2686b
+tests/elab/warn/deprecated-typedef.c 1213848d2a223b6c8261370412bd808423275ce024dedd1fad46df2ada8c6060
+tests/elab/warn/deprecated-variable.c 069f765773d595b7f808c4d83bca1a4f9c698ad5f7761608edec8a8cece55056
 tests/elab/warn/does-not-declare.c 326a125f8b66a5038b38c20d506db4cb084e6c13842538d71277f244bcc99330
 tests/elab/warn/enum-range-gnu.c c739b9cda1c3ae32eaa24771892dc0b9876db58e10d084ce4f1fd1c35b8ea625
 tests/elab/warn/extern-initialized.c 75355bb18855e1c215e6a37ce0851413938851a73b56548349233d6bfbd23674
@@ -1146,6 +1156,7 @@ tests/elab/warn/implicit-redeclared-in-scope.c 977b079814f9434b0f88188d2228eb6fc
 tests/elab/warn/init-override-literal-side-effects.c ef3b84f53da5a775818653dc70a6be09679e7db4638907ced5560de6abc17d4c
 tests/elab/warn/init-override-side-effects.c 2ed1c9894794baad605f3530137087d79bc62ce4b93b823d9503ed4e76fe1f82
 tests/elab/warn/multichar.c 9ba760987b10a0eaad5a96c128d261a762cf9d1839abdfe7666e3088a481e835
+tests/elab/warn/permissive-pointer-conditional.c be25a02372e8a2a3388309daf90850e68e811513a61a21ce3f7a6bbe36293765
 tests/elab/warn/plain-complex.c a614de27469c3fc3511e26db2ea496520ffc0b354623d9de4522160214d4832c
 tests/elab/warn/pointer-to-int-permissive.c c8a095d636271ffa0487b74561e8d779558bacf210a8adfd4a06bf17e5fcd716
 tests/elab/warn/pragma-unknown.c 0807350e23269ff5e6fcd28a3488f9c88e576a86877b0ecf07b03f6cd3818162
@@ -2018,7 +2029,7 @@ tests/parse/fail/u8-char-c17.c 78156e5c481bde12c812e8f153a4920ba27e1d603f5ee5da0
 tests/parse/fail/unterminated.c 04181942e6c7258258fb514ac574f1f2fb439d3316ce758741cc81851f6961e2
 tests/parse/fail/variadic-c17.c d40a288fe1f36ea80151dac661faca79904b88cbce2d5f3093aeeef9b983afa9
 tests/parse/ok/aggregates.c c69743688b4ae58597c8a36b78531930fa03adf2e228594c4cf95553037762d1
-tests/parse/ok/c23-attributes.c 776bcfa6fb2c3ead04d545fb4d8868cc6b1aea5ec33912dfe9703f525ff0864d
+tests/parse/ok/c23-attributes.c c3701d816ae90ca37e4c04d65e825765b9ccc75056823104b0afda5bfe0e3590
 tests/parse/ok/c23.c 2f5f89c38c815f483f703609fa0cd67020b03db58653e2859172ea1ee9ac8924
 tests/parse/ok/declarators.c 0cc0cb63e16af4ba0aabcb8b1333a0acdac8c448856e80348ef4f41d68a21a2e
 tests/parse/ok/expressions.c f8aecca1bfb8c1e068c1a8ecbc52923a783babf0b2da7f35b15179e84696ad5c

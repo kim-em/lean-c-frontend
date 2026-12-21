@@ -546,6 +546,22 @@ def cliTests : List TestCase :=
    check "--empty-params-as-void" ((p ["--empty-params-as-void"]).toOption.map (·.opts.emptyParamsAsVoid) == some true),
    check "--capabilities" ((p ["--capabilities"]).toOption.map (·.action == .capabilities) == some true),
    check "the capability empty-ident-list-as-void" (frontendCapabilities.contains "empty-ident-list-as-void"),
+   check "the capability warning-options" (frontendCapabilities.contains "warning-options"),
+   check "--warning-names" ((p ["--warning-names"]).toOption.map (·.action == .warningNames) == some true),
+   check "warning options, in order (#473)"
+     ((p ["-Werror=int-conversion", "-Wno-error=pointer-sign", "-Wall", "-Wno-foo", "-Werror", "-pedantic-errors"]).toOption.map (·.opts.warnings) ==
+       some #[.error "int-conversion", .noError "pointer-sign", .enable "all", .disable "foo", .allErrors, .pedanticErrors]),
+   check "-Wl, is not a warning option" ((p ["-Wl,foo"]).toOption.isNone),
+   check "the state of a warning (#473)"
+     (let st := warningState #[.error "int-conversion", .disable "int-conversion", .enable "int-conversion"] .intConversion
+      st.enabled && st.asError == some true),
+   check "-Wno-error=NAME does not enable NAME"
+     (let st := warningState #[.disable "pointer-sign", .noError "pointer-sign"] .pointerSign
+      !st.enabled && st.asError == some false),
+   check "-w suppresses only what is not an error both ways"
+     (({ asError := some true } : WarningState).outcome false true == none &&
+      ({ asError := some true } : WarningState).outcome true true == some true &&
+      ({ asError := some false } : WarningState).outcome true true == none),
    check "target" ((p ["--target=x86_64-linux"]).toOption.isSome),
    check "bad target" ((p ["--target=vax"]).toOption.isNone)]
 

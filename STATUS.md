@@ -864,6 +864,44 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **Warning options, and the warning `warn.deprecated` (#473; new; on by
+  default; the capability `warning-options`; docs/INTERFACE.md, *Warning
+  options*).** The CLI takes `-Werror=NAME`, `-Wno-error=NAME`, `-WNAME`
+  and `-Wno-NAME` (`Options.warnings`, `Env.warnings`, and a manifest's
+  and record's `"warnings"`, an array of the options as written, present
+  only when there are some, so existing manifests, records and their
+  digests are unchanged), processed in order as GCC 14 processes them,
+  for the names `lean-cfront --warning-names` lists with the diagnostics
+  each controls: `implicit-function-declaration`, `implicit-int`,
+  `int-conversion`, `incompatible-pointer-types` (GCC 14's default errors,
+  which `-fpermissive` makes warnings, as before), `pointer-sign` and
+  `deprecated-declarations`. GCC's other names are refused
+  (`option.unsupported-warning`) where they could make GCC reject a
+  program the frontend accepts (`-Werror=format`, bare `-Werror`,
+  `-pedantic-errors`, `-Wno-return-mismatch`, `-Wsystem-headers`, ...),
+  and accepted and ignored otherwise (`-Wall`, `-Wno-error=format`);
+  names GCC does not know are errors, as in GCC
+  (`option.unknown-warning`). New, on by default: `warn.deprecated`, at
+  each use of an entity declared `deprecated` (GNU or C23 attribute), as
+  GCC 14's -Wdeprecated-declarations warns (also in unevaluated operands,
+  and once per declarator for a deprecated typedef name or tag). It
+  replaces the warning `attr.ignored` ("attribute 'deprecated' ignored")
+  that a GNU `deprecated` gave, except on a pointer declarator, where it
+  stays (and is `unsupported.attribute` with
+  `-Werror=deprecated-declarations`); a C23 `[[deprecated]]` that GCC
+  ignores now has GCC's warning "'deprecated' attribute ignored"
+  (`attr.ignored`), and `deprecated(1)` is `attr.bad-argument`. A
+  consumer that treats warnings as failures sees the new warnings on
+  programs that use deprecated declarations (glibc deprecates a few
+  functions). `#pragma GCC diagnostic error "-WNAME"` for a listed name is
+  refused (`unsupported.pragma`); the other `#pragma GCC diagnostic`
+  forms change nothing, as before. One change of `-fpermissive`: a
+  conditional with operands of incompatible pointer types (`c ? ip :
+  dp`), an error in every mode before, is now GCC 14's default error
+  -Wincompatible-pointer-types, which `-fpermissive` makes a warning (the
+  result is a `void *`, as before). The CLI reports refused warning
+  options before reading any input, `-E` included. The diagnostics of
+  programs that use none of this are unchanged.
 - **The manifest in `include_c`'s value** (#463, for lvcc's
   `SystemFiles.intake`; no change to the manifest or the record, whose
   digests stay valid; the literal of every `include_c` and `inline_c`

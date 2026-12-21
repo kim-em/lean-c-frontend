@@ -246,6 +246,30 @@ def jsonCases : List TestCase :=
         let o := optsIds (elaborateOpts { emptyParamsAsVoid := true } src)
         if e == ["expr.call-args"] && e0 == [] && o == ["expr.call-args"] then none
         else some s!"{e}, {e0}, {o}" },
+    jsonRoundTrip "an environment with warning options"
+      { v with warnings := #[.error "int-conversion", .disable "pointer-sign", .noError "implicit-int"] },
+    { name := "the warning options are written only when given, in order, and read back (#473)", run := pure <|
+        let ws : Array WarningOption := #[.error "int-conversion", .disable "pointer-sign", .enable "all"]
+        let on := text { v with warnings := ws }
+        if ((text v).splitOn "warnings").length == 1 &&
+            (on.splitOn "\"warnings\":[\"-Werror=int-conversion\",\"-Wno-pointer-sign\",\"-Wall\"]").length == 2 &&
+            (Env.parse on).toOption.map (·.warnings) == some ws &&
+            (Env.ofOptions { warnings := ws }).warnings == ws && { v with warnings := ws }.toOptions.warnings == ws
+        then none else some on },
+    jsonRefused "a warning option that is not a string"
+      ((text { v with warnings := #[.error "int-conversion"] }).replace "\"-Werror=int-conversion\"" "1"),
+    jsonRefused "a warning option that is not one"
+      ((text { v with warnings := #[.error "int-conversion"] }).replace "\"-Werror=int-conversion\"" "\"-O2\""),
+    { name := "elaborate and elaborateOpts with warning options (#473)", run := pure <|
+        let src := "__attribute__((deprecated)) int v;\nint *p = 1;\nint g(void) { return v; }"
+        let e0 := ids (elaborate v src)
+        let e := ids (elaborate { v with warnings := #[.error "deprecated-declarations", .noError "int-conversion"] } src)
+        let o := optsIds (elaborateOpts { warnings := #[.error "deprecated-declarations", .noError "int-conversion"] } src)
+        let r := optsIds (elaborateOpts { warnings := #[.error "foo", .error "format"] } src)
+        if e0 == ["conv.int-to-pointer", "warn.deprecated"] && e == ["conv.int-to-pointer", "warn.deprecated"] &&
+            o == ["conv.int-to-pointer", "warn.deprecated"] &&
+            r == ["option.unknown-warning", "option.unsupported-warning"] then none
+        else some s!"{e0}, {e}, {o}, {r}" },
     jsonRoundTrip "an AArch64 environment" (Env.aarch64LinuxGlibc #["/usr/include"]),
     { name := "the JSON form keeps every field", run := pure <|
         match Env.parse (text env) with

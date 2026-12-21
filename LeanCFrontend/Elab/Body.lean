@@ -833,6 +833,7 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
       fail l.pos "expr.incomplete" "member access in an incomplete type"
     let some path ← findMember id field
       | fail l.pos "expr.member" s!"no member named '{field}'"
+    if let some (cid, _) := path.getLast? then checkDeprecatedMember cid field l.pos
     memberAccess o path l.pos
   | .arrow l ptr field =>
     let p ← elabRValue ptr
@@ -845,6 +846,7 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
       fail l.pos "expr.incomplete" "member access in an incomplete type"
     let some path ← findMember id field
       | fail l.pos "expr.member" s!"no member named '{field}'"
+    if let some (cid, _) := path.getLast? then checkDeprecatedMember cid field l.pos
     memberAccess (mkE (.deref p false) pt .lvalue l.pos) path l.pos
   | .postInc l x => incDec l.pos false true x
   | .postDec l x => incDec l.pos false false x
@@ -1035,6 +1037,8 @@ partial def complexPart (pos : SrcPos) (imag : Bool) (x : Syntax.Expr) : ElabM A
     return mkE (.comma (conv .toVoid v (.ofType .void)) zero) v.ty.unqual .rvalue pos
 
 partial def identifier (pos : SrcPos) (n : String) : ElabM AExpr := do
+  -- Every use of a deprecated entity, evaluated or not (GCC 14).
+  checkDeprecatedUse n pos
   match ← lookupOrdinary n with
   | some (.enumConst v ty) => return mkE (.intConst v) ty .rvalue pos
   | some (.local name ty) => return mkE (.var (.local name)) ty .lvalue pos
@@ -1192,7 +1196,10 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
   let fn := fn.unparen
   -- `alloca`, through parentheses, `*` and `&` (`allocaCall`).
   if let some (l, "alloca") := calleeName? fn then
-    if let some r ← allocaCall pos l args (written matches .ident ..) then return r
+    if let some r ← allocaCall pos l args (written matches .ident ..) then
+      -- (A use of `alloca` as `identifier`'s are, if it is declared.)
+      checkDeprecatedUse "alloca" l.pos
+      return r
   -- Builtins with special typing.
   if let .ident _ n := fn then
     if let some d := (← get).opts.builtins.find? (·.name == n) then
@@ -1239,7 +1246,10 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
         return builtinCallE n #[] #[a] (.intConst (if r then 1 else 0)) (intType .int) .rvalue pos
       else fail pos "expr.builtin-args" "__builtin_constant_p takes one argument"
     | _ =>
-      if let some r ← builtinCall pos n args then return r
+      if let some r ← builtinCall pos n args then
+        -- (A use of a declaration of the builtin's name, if there is one.)
+        checkDeprecatedUse n pos
+        return r
   -- An undeclared identifier as the callee, not parenthesised: GCC 14
   -- makes an implicit declaration of `h(1)` only, as C90 6.3.2.2 does for
   -- an expression that "consists solely of an identifier"; `(h)(1)` is
@@ -1254,9 +1264,15 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
         -- tests, #398), and only so: `h` is undeclared elsewhere.
         if let some (.global idx) := (← get).linked[n]? then
           let (r, ty) ← globalRef idx
-          -- (Used, C11 6.9p5, as in `identifier`.)
+          -- (Used, C11 6.9p5, as in `identifier`; deprecated as declared.)
           noteUse false idx
+          if let some info := (← get).deprecations.globals[idx]? then warnDeprecated l.pos info
           return ← callWith pos (← lvalueConv (parensOf written (mkE (.var r) ty .lvalue l.pos))) args
+        -- A function that a declaration no longer in scope made deprecated
+        -- (`extern void h(void) __attribute__((deprecated));` in another
+        -- block) is still deprecated (GCC 14).
+        if let some (.function idx) := (← get).linked[n]? then
+          if let some info := (← get).deprecations.functions[idx]? then warnDeprecated l.pos info
         -- The implicit declaration's designator, with the name's span.
         let e ← implicitCallee l.pos l.first n
         -- The identifier is used (C11 6.9p5) as any other (`identifier`):
@@ -1407,9 +1423,11 @@ identifier is the token `tok` (`DeclTokens`), in the innermost block
 (`bindImplicit`). -/
 partial def implicitDeclaration (pos : SrcPos) (tok : Nat) (n : String)
     (ft : FunType := .mk (intType .int) [] false false) : ElabM AExpr := do
-  if !(← get).opts.permissive then
-    fail pos "decl.implicit-function" s!"implicit declaration of function '{n}'"
-  warn pos "decl.implicit-function" s!"implicit declaration of function '{n}'"
+  -- An error, or with `-fpermissive` or the warning options that make
+  -- GCC accept it (`permerror`) a warning or nothing.
+  if ← permerror .implicitFunctionDeclaration pos "decl.implicit-function"
+      s!"implicit declaration of function '{n}'" then
+    throw ()
   -- A function of another name whose assembler name is `n` shares its
   -- symbol (`resolveSymbols`).
   let idx := (← get).functions.size
@@ -1911,16 +1929,30 @@ partial def conditional (pos : SrcPos) (c a b : Syntax.Expr) : ElabM AExpr := do
     if voidAndObject p q || (voidAndFunction p q && (← gnuOk pos)) then
       let t := QualType.ofType (.pointer (qualify (.ofType .void) (p.quals.union q.quals)))
       return mk (convTo .pointerToPointer a t.ty) (convTo .pointerToPointer b t.ty) t
-    error pos "conv.incompatible-pointer" "pointer type mismatch in conditional expression"
-    let t := QualType.ofType (.pointer (qualify (.ofType .void) (p.quals.union q.quals)))
+    -- GCC 14's default error -Wincompatible-pointer-types, which
+    -- -fpermissive makes a warning (#473), except between `void *` and a
+    -- function pointer (ISO C; GCC's -Wpedantic), an error in every mode.
+    if voidAndFunction p q then
+      error pos "conv.incompatible-pointer" "pointer type mismatch in conditional expression"
+    else
+      discard <| permerror .incompatiblePointerTypes pos "conv.incompatible-pointer"
+        "pointer type mismatch in conditional expression"
+    -- Accepted, it has type `void *`, without the operands' qualifiers, as
+    -- in GCC 14 (`_Generic(1 ? (const int *)0 : (volatile long *)0, void
+    -- *: 1)` is 1; black-box tests).
+    let t := QualType.ofType (.pointer (.ofType .void))
     return mk (convTo .pointerToPointer a t.ty) (convTo .pointerToPointer b t.ty) t
-  | .pointer _, _ =>
+  | .pointer _, ob =>
     if ← isNullPointerConstant b then return mk a (conv .nullToPointer b a.ty.unqual) a.ty.unqual
-    permissiveError pos "conv.int-to-pointer" "pointer/integer type mismatch in conditional expression"
+    -- Only with an integer: another operand is a type mismatch whatever
+    -- the options (GCC 14).
+    if !ob.isInteger then fail pos "expr.cond" "type mismatch in conditional expression"
+    discard <| permerror .intConversion pos "conv.int-to-pointer" "pointer/integer type mismatch in conditional expression"
     return mk a (conv .intToPointer b a.ty.unqual) a.ty.unqual
-  | _, .pointer _ =>
+  | oa, .pointer _ =>
     if ← isNullPointerConstant a then return mk (conv .nullToPointer a b.ty.unqual) b b.ty.unqual
-    permissiveError pos "conv.int-to-pointer" "pointer/integer type mismatch in conditional expression"
+    if !oa.isInteger then fail pos "expr.cond" "type mismatch in conditional expression"
+    discard <| permerror .intConversion pos "conv.int-to-pointer" "pointer/integer type mismatch in conditional expression"
     return mk (conv .intToPointer a b.ty.unqual) b b.ty.unqual
   | _, _ => fail pos "expr.cond" "type mismatch in conditional expression"
 
@@ -1968,7 +2000,13 @@ partial def compoundAssignment (pos : SrcPos) (bop : Syntax.BinaryOp) (lhs rhs :
     -- It is one read-modify-write, `intPtrAddAssign` (or `atomicRMW` with
     -- `intPtrAdd`): the pointer plus the integer, converted back.
     if o == .add && lt.isInteger && rhs.ty.ty.isPointer then
-      permissiveError pos "conv.pointer-to-int" "compound assignment makes an integer from a pointer without a cast"
+      -- GCC's -Wint-conversion, but for a `_Bool` (which GCC accepts) or an
+      -- enumerated object (which it rejects in every mode).
+      if (match lt with | .int k => k != .bool | _ => false : Bool) then
+        discard <| permerror .intConversion pos "conv.pointer-to-int"
+          "compound assignment makes an integer from a pointer without a cast"
+      else
+        permissiveError pos "conv.pointer-to-int" "compound assignment makes an integer from a pointer without a cast"
       if let .pointer q := rhs.ty.ty then
         if q.ty.isVLA then
           fail pos "unsupported.int-plus-vla-pointer"
@@ -2037,6 +2075,7 @@ partial def offsetof (pos : SrcPos) (tn : TypeName) (path : Array Designator) : 
         | fail l.pos "expr.offsetof" "offsetof member designator into a non-structure type"
       if !(← getComposite id).complete then fail l.pos "expr.incomplete" "offsetof in an incomplete type"
       let some p ← findMember id name | fail l.pos "expr.member" s!"no member named '{name}'"
+      if let some (cid, _) := p.getLast? then checkDeprecatedMember cid name l.pos
       for (cid, i) in p do
         let c ← getComposite cid
         let m := c.members[i]!
@@ -2226,7 +2265,7 @@ partial def allocaCall (pos : SrcPos) (l : Syntax.Loc) (args : Array Syntax.Expr
       -- (Only for the callee `alloca` as written, `call`; an object
       -- `alloca` declared in a block that has ended is called through, as
       -- `call` does.)
-      if !(← get).opts.permissive || !bare then return none
+      if (← permerrorIsError .implicitFunctionDeclaration l.pos) || !bare then return none
       if (← get).linked["alloca"]? matches some (.global _) then return none
       let _ ← implicitCallee l.pos l.first "alloca" (.mk voidPtr [size] false true)
       -- (The function it declares, which it binds in this block.)
@@ -4413,6 +4452,10 @@ partial def elabDeclarationE (d : Syntax.Declaration) : ElabM (Array TypedSource
       -- (`declOne`); an earlier typedef's type is shared with what used it.
       out := out ++ (← recovering (declOne s idecl (inits.size > 1 || !hasAnonymousComposite specs))
         (pure #[]))
+      -- A redeclaration that bound nothing new (`State.pendingDeprecation`).
+      if let some (n, p, dep) := (← get).pendingDeprecation then
+        modify fun st => { st with pendingDeprecation := none }
+        noteDeclaration n p dep
     return (out, some false)
 
 /-- One declarator of a declaration; `shared` when the declaration has
@@ -4456,6 +4499,17 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   let d := { d with type := ← applyMode d.type (declModes s.attrs d.attrs a0 la) }
   let some (name, pos) := d.name
     | fail l.pos "decl.no-name" "declaration without a name"
+  -- The declarator is a use of a deprecated typedef name or tag in the
+  -- specifiers, unless the declaration is deprecated itself by an
+  -- attribute among the specifiers, before the declarator or after it
+  -- (GCC 14; not by a C23 one after the identifier). What it declares is
+  -- deprecated from where its name is bound (`State.pendingDeprecation`).
+  let isDeprecatedAttr (x : Syntax.Attribute) : Bool :=
+    let .mk _ ns n _ std := x
+    normAttrName n == "deprecated" && (!std || ns.isNone || ns == some "gnu" || ns == some "__gnu__")
+  if s.attrs.deprecated.isNone && la.deprecated.isNone && !attrs0.any isDeprecatedAttr then
+    warnSpecDeprecated s pos
+  modify fun st => { st with pendingDeprecation := some (name, pos, a.deprecated.map (·.1)) }
   -- `common` and `nocommon` apply to objects only (GCC warns, and ignores
   -- them, on a typedef or a function).
   if let some c := a.common then
@@ -5723,7 +5777,7 @@ initialiser is an error. Per parameter: its declared type, whether it is
 array declarator, 6.7.6.3p7) and whether those brackets have `static`. -/
 partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (String × SrcPos)) :
     ElabM (Std.HashMap String (QualType × Bool × QualType × Bool) × Array (String × AExpr × SrcPos) ×
-      Std.HashMap String (Array String)) := do
+      Std.HashMap String (Array String) × Std.HashMap String (Option String)) := do
   let H := hooks ()
   withScope .block do
     let mut out : Std.HashMap String (QualType × Bool × QualType × Bool) := {}
@@ -5731,6 +5785,8 @@ partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (Stri
     let mut bounds : Array (String × AExpr × SrcPos) := #[]
     -- Those each parameter's declaration sets (`ownBounds`).
     let mut own : Std.HashMap String (Array String) := {}
+    -- The parameters declared `deprecated`, with the message if any.
+    let mut deps : Std.HashMap String (Option String) := {}
     -- (A set, so that n declarations take linear time, #206.)
     let nameSet : Std.HashSet String := names.foldl (·.insert ·.1) {}
     for d in decls do
@@ -5759,6 +5815,7 @@ partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (Stri
           let la ← processAttrs H .param lead { s.attrs.merge dd.attrs with modes := #[] }
           let ta ← processAttrs H .param attrs { la with modes := #[] }
           rejectSection ta dd.name
+          warnSpecDeprecated s ((dd.name.map (·.2)).getD il.pos)
           warnIgnoredParamAttrs ta dd.type ((dd.name.map (·.2)).getD il.pos)
           let dd := { dd with type := ← applyMode dd.type (declModes s.attrs dd.attrs ta la) }
           let some (n, p) := dd.name | error il.pos "decl.no-name" "parameter declaration without a name"; continue
@@ -5775,15 +5832,20 @@ partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (Stri
             bindOrdinary n (.local n adj)
             out := out.insert n (dd.type, s.storage == some .register, adj, dd.arrayStatic)
             own := own.insert n (ownBounds (sb ++ db))
-    return (out, bounds, own)
+            if let some (msg, _) := ta.deprecated then
+              deps := deps.insert n msg
+              -- (For the later declarations of the list, as in a prototype.)
+              noteDeclaration n p (some msg)
+    return (out, bounds, own, deps)
 
 /-- A function definition (C11 6.9.1). -/
 partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   let H := hooks ()
   let s ← elabSpecs H f.specs f.loc.pos false .decl
   if s.autoType then fail f.loc.pos "decl.auto-type" "'__auto_type' in a function definition"
-  modify fun st => { st with protoLocals := #[] }
+  modify fun st => { st with protoLocals := #[], paramScopeDeps := #[] }
   let d ← declarator H s.type f.decl .decl
+  let deps0 := (← get).paramScopeDeps
   let some (name, pos) := d.name | fail f.loc.pos "decl.no-name" "function definition without a name"
   let .function ft := d.type.ty
     | fail pos "decl.not-function" s!"'{name}' is defined like a function but is not one"
@@ -5840,6 +5902,11 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   if let some tp := a.transparentUnion then
     fail tp "unsupported.attribute" "attribute 'transparent_union' is only supported on a union definition or a typedef (GCC ignores it here)"
   let idx ← declareFunction name pos (declTokens f.decl) ft s a none true
+  -- A definition is a use of a deprecated typedef name or tag in its
+  -- specifiers, deprecated itself or not (GCC 14); it is deprecated from
+  -- here, its body included.
+  warnSpecDeprecated s pos
+  noteDeclaration name pos (a.deprecated.map (·.1))
   -- In the GNU dialects GCC compiles the calls of `alloca` of a type it
   -- takes as its builtin's (`allocaDecl`) as the builtin or as calls of
   -- this definition depending on the optimisation level (at `-O0` the
@@ -5856,6 +5923,12 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   let body ← withScope .block (block := f.body.loc.last + 1) do
     let (ords, tags) := d.paramScope
     for (n, b) in ords do bindOrdinary n b
+    -- With the deprecations of the enumeration constants among them.
+    let depth := (← get).scopes.size - 1
+    for (n, info) in deps0 do
+      if ords.any (·.1 == n) then
+        modify fun st => { st with deprecations := { st.deprecations with
+          byScope := st.deprecations.byScope.insert (n, depth) info } }
     for (n, b) in tags do bindTag n b
     let fc : FnCtx := { name, ret := ft.ret, variadic := ft.variadic, inlineDef, blocks := #[#[]], scopeIds := #[1], nextScope := 2, index := idx }
     -- The body's own unevaluated `typeof` operands go with it.
@@ -5892,7 +5965,7 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
       if !(← getFn).any (·.usedNames.contains n) then
         modifyFn fun c => { c with usedNames := c.usedNames.insert n }
         reserved := reserved.insert n
-    let (declared, kb, own) ← krParamTypes f.krDecls names
+    let (declared, kb, own, deps) ← krParamTypes f.krDecls names
     -- (A type that is not variably modified has no bounds, #206.)
     let used ← declared.toList.mapM fun (_, (_, _, t, _)) => do
       return if (← isVMM t.ty) then vmBounds t.ty else []
@@ -5901,7 +5974,7 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
       let (ty, reg) ← match declared[n]? with
         | some (_, reg, adj, _) => pure (adj, reg)
         | none =>
-          permissiveError p "decl.implicit-int" s!"type of '{n}' defaults to 'int'"
+          discard <| permerror .implicitInt p "decl.implicit-int" s!"type of '{n}' defaults to 'int'"
           pure (intType .int, false)
       -- The default argument promotions; an enumerated type promotes as
       -- its compatible integer type. An atomic type promotes as its base,
@@ -5926,6 +5999,7 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
       reserved := reserved.erase n
       if (← lookupOrdinaryHere n).isSome then error p "decl.param-duplicate" s!"redefinition of parameter '{n}'"
       bindOrdinary n (.local un ty)
+      if let some msg := deps[n]? then noteDeclaration n p (some msg)
       if reg then
         -- (A later declaration of the list may have taken its address.)
         if (← get).addrTaken.contains un then
@@ -5971,6 +6045,7 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
       if let some n := p.name then
         if (← lookupOrdinaryHere n).isSome then error p.pos "decl.param-duplicate" s!"redefinition of parameter '{n}'"
         bindOrdinary n (.local un p.adjusted)
+        if p.deprecated.isSome then noteDeclaration n p.pos p.deprecated
       if p.register then modifyFn fun c => { c with registers := c.registers.insert un }
       ps := ps.push { var := { name := un, source := p.name.getD "", type := p.adjusted,
                                align := max (← layoutAlign p.adjusted)

@@ -250,14 +250,21 @@ structure FoldRecord where
 *Staged elaboration*), every diagnostic about the program, and what
 `Options.recordFolds` records. The declarations get their scopes and
 provenance from `src` (`DeclSource`: the tokens the tree was parsed
-from), as each is declared; without them, none. -/
+from), as each is declared; without them, none. Warning options that the
+frontend refuses (`WarningOption.refusal`) are the only diagnostics, and
+nothing is elaborated. -/
 def typeFull (opts : Options) (systemFiles : Std.HashSet String) (tu : TranslationUnit)
     (src : DeclSource := {}) : TypedSource.Program × Array Diagnostic × FoldRecord :=
   -- The parser's, or for a tree built otherwise, those of the tokens.
   let sections := if tu.sections.isEmpty then Syntax.sectionsOf src.tokens else tu.sections
   let st : State := { initState opts systemFiles with
     extRegions := tu.extRegions, declScopes := { source := src }, order := Ast.SectionIndex.of sections }
-  let st := match (elabTranslationUnit tu).run st with
+  -- The warning options the frontend refuses (#473) are errors before any
+  -- declaration is elaborated, and none is.
+  let refused := warningRefusals opts.warnings
+  let st := if !refused.isEmpty then
+      { st with diags := refused.map (fun (id, m) => Diagnostic.error id m), errors := refused.size }
+    else match (elabTranslationUnit tu).run st with
     | .ok _ s => s
     | .error _ s => s
   let typedefs := st.ordinary.toArray.filterMap fun (n, _) =>

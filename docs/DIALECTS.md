@@ -57,6 +57,16 @@ pointers to arrays and to functions of such types, an `_Atomic char *`,
 argument without a diagnostic; and in `_Generic` neither matches a
 `char *` with an `unsigned char *` association.
 
+The warning options (#473; docs/INTERFACE.md, *Warning options*) treat
+these diagnostics as GCC's warnings: `-Wno-pointer-sign` silences
+`conv.char-pointer-sign` and `-Werror=pointer-sign` makes it an error;
+`-Wno-error=incompatible-pointer-types` makes the `conv.incompatible-pointer`
+errors of the table warnings (GCC 14's default error
+-Wincompatible-pointer-types), except for those of the last row (GCC's
+-Wcompare-distinct-pointer-types, a warning the frontend does not give),
+and `-Werror=pointer-sign` keeps those of the rows GCC diagnoses with
+-Wpointer-sign errors.
+
 ## Empty parameter lists
 
 In C23 (`c23`, `gnu23`), `()` in a function declarator is `(void)`

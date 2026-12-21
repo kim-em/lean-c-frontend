@@ -23,8 +23,11 @@ They are not the AST document's `"capabilities"` (`Ast.JsonCodec.capabilities`),
 which are guarantees of each encoded program. `"empty-ident-list-as-void"`:
 the option `--empty-params-as-void` (`Options.emptyParamsAsVoid`, #430),
 which since #460 only refuses the calls with arguments of a function
-defined with `()`, and no longer gives the definition a prototype. -/
-def frontendCapabilities : Array String := #["empty-ident-list-as-void"]
+defined with `()`, and no longer gives the definition a prototype.
+`"warning-options"`: GCC's `-Werror=NAME`, `-Wno-error=NAME`, `-WNAME` and
+`-Wno-NAME` (`Options.warnings`, #473), for the names `--warning-names`
+lists. -/
+def frontendCapabilities : Array String := #["empty-ident-list-as-void", "warning-options"]
 
 /-- Optional language features that this build of the frontend implements.
 Each one controls a `__STDC_NO_*__` macro. -/

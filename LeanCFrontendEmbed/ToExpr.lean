@@ -131,6 +131,7 @@ deriving instance ToExpr for Dialect
 deriving instance ToExpr for ProfileFeature
 deriving instance ToExpr for Profile
 deriving instance ToExpr for MacroOption
+deriving instance ToExpr for WarningOption
 
 namespace Pinned
 deriving instance ToExpr for RootKind
@@ -168,7 +169,8 @@ scoped instance freezeManifest : Freeze Pinned.Manifest where
         arrayLit (toTypeExpr MacroOption) (m.macros.map toExpr),
         arrayLit (toTypeExpr Pinned.Root) (m.roots.map toExpr),
         toExpr m.source, toExpr m.date, toExpr m.time, toExpr m.timestamp,
-        toExpr m.elementwiseBuiltins, toExpr m.minimalMath, toExpr m.fcommon, toExpr m.emptyParamsAsVoid]
+        toExpr m.elementwiseBuiltins, toExpr m.minimalMath, toExpr m.fcommon, toExpr m.emptyParamsAsVoid,
+        arrayLit (toTypeExpr WarningOption) (m.warnings.map toExpr)]
   type := mkConst ``Pinned.Manifest
 
 end ManifestFreeze

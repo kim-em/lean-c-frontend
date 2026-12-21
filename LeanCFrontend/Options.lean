@@ -7,6 +7,7 @@ import LeanCFrontend.Dialect
 import LeanCFrontend.Profile
 import LeanCFrontend.MacroOption
 import LeanCFrontend.Ast.Expr
+import LeanCFrontend.Warnings
 
 /-!
 # Options
@@ -94,7 +95,20 @@ structure Options where
   dialects, where `()` is `(void)` already (docs/INTERFACE.md, *Empty
   parameter lists*). -/
   emptyParamsAsVoid : Bool := false
+  /-- The warning options (#473): `-WNAME`, `-Wno-NAME`, `-Werror=NAME`,
+  `-Wno-error=NAME`, `-Werror`, `-Wno-error` and `-pedantic-errors`, in the
+  order given, which GCC's meaning depends on (`warningState`). Elaboration
+  refuses the options it cannot carry out (`WarningOption.refusal`:
+  `option.unknown-warning`, `option.unsupported-warning`); the others give
+  the diagnostics of the supported names (`WarningName`) GCC 14's kinds
+  (docs/INTERFACE.md, *Warning options*). -/
+  warnings : Array WarningOption := #[]
 
 instance : Inhabited Options := ⟨{}⟩
+
+/-- The state of the supported warning `n` under the options
+(`warningState`). -/
+def Options.warningState (o : Options) (n : WarningName) : WarningState :=
+  LeanCFrontend.warningState o.warnings n
 
 end LeanCFrontend

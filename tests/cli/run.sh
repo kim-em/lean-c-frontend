@@ -1680,5 +1680,151 @@ for nf in "$ROOT"/tests/cli/noreturn/*.c; do
   else fail=1; echo "FAIL noreturn $(basename "$nf")"; cat err.txt; fi
 done
 
+# Warning options (#473; docs/INTERFACE.md, *Warning options*): -Werror=NAME,
+# -Wno-error=NAME, -WNAME and -Wno-NAME, processed in order as GCC 14
+# processes them (black-box tests of gcc14-gcc; the exit statuses below,
+# but those of the refusals, are GCC 14's for the same programs and
+# options), for the warning names
+# --warning-names lists; GCC's other names are refused
+# (option.unsupported-warning), names GCC does not know are errors as in GCC
+# (option.unknown-warning).
+# wexpect <name> <exit> <stderr: "" none, ID one of whose diagnostics, or -> <file> options...
+wexpect() {
+  local name=$1 code=$2 err=$3 file=$4; shift 4
+  expect "warning options: $name" "$code" "$err" - -- "$@" "$file"
+}
+printf 'int *p = 5;\n' > w-ic.c
+printf 'int *q; long n = 0; void f(void) { n = q; }\n' > w-ic2.c
+printf 'int g(void) { return h(); }\n' > w-ifd.c
+printf 'static x = 1;\n' > w-ii.c
+printf 'int *p; double *d; void f(void) { d = p; }\n' > w-ipt.c
+printf 'void f(unsigned char *);\nvoid g(char *p) { unsigned char *q = p; f(p); }\n' > w-ps.c
+printf 'int *p; unsigned *q; void f(void) { q = p; }\n' > w-ps2.c
+cat > w-dep.c <<'EOF2'
+typedef int T __attribute__((deprecated("use int")));
+struct __attribute__((deprecated)) S { int a; int b __attribute__((deprecated)); };
+enum { OLD __attribute__((deprecated)) = 1, NEW };
+__attribute__((deprecated)) int v;
+int f(void) __attribute__((deprecated));
+T t;
+int g(struct S *s) { return v + f() + s->b + OLD + (int)sizeof v; }
+EOF2
+# The default errors, with and without -fpermissive, and the order of the
+# options: -Werror=NAME enables NAME, -Wno-NAME keeps the classification,
+# the last of -Werror=NAME and -Wno-error=NAME wins, either overrides
+# -fpermissive in any order.
+wexpect "int-conversion" 1 "[conv.int-to-pointer]" w-ic.c
+wexpect "pointer to long" 1 "[conv.pointer-to-int]" w-ic2.c
+wexpect "-fpermissive" 0 "warning: " w-ic.c -fpermissive
+wexpect "-fpermissive -Werror=" 1 "error: " w-ic.c -fpermissive -Werror=int-conversion
+wexpect "-Werror= -fpermissive" 1 "error: " w-ic.c -Werror=int-conversion -fpermissive
+wexpect "-Wno-error= -fpermissive" 0 "warning: " w-ic.c -Wno-error=int-conversion
+wexpect "-Wno-error= then -fpermissive" 0 "warning: " w-ic.c -Wno-error=int-conversion -fpermissive
+wexpect "-Wno-NAME" 0 "" w-ic.c -Wno-int-conversion
+wexpect "-Wno-NAME -Werror=NAME" 1 "error: " w-ic.c -Wno-int-conversion -Werror=int-conversion
+wexpect "-Werror=NAME -Wno-NAME" 0 "" w-ic.c -Werror=int-conversion -Wno-int-conversion
+wexpect "-Werror=NAME -Wno-NAME -WNAME" 1 "error: " w-ic.c -fpermissive -Werror=int-conversion -Wno-int-conversion -Wint-conversion
+wexpect "-Werror=NAME -Wno-error=NAME" 0 "warning: " w-ic.c -Werror=int-conversion -Wno-error=int-conversion
+wexpect "-Wno-error=NAME -Werror=NAME" 1 "error: " w-ic.c -fpermissive -Wno-error=int-conversion -Werror=int-conversion
+wexpect "-Wno-error=NAME does not enable" 0 "" w-ic.c -Wno-int-conversion -Wno-error=int-conversion
+wexpect "-Wno-NAME -WNAME" 1 "error: " w-ic.c -Wno-int-conversion -Wint-conversion
+# -w suppresses warnings, not errors: a default error stays one unless
+# -fpermissive or -Wno-error=NAME makes it a warning.
+wexpect "-w" 1 "error: " w-ic.c -w
+wexpect "-w -fpermissive" 0 "" w-ic.c -w -fpermissive
+wexpect "-w -fpermissive -Werror=" 0 "" w-ic.c -w -fpermissive -Werror=int-conversion
+wexpect "-w -Wno-error=" 0 "" w-ic.c -w -Wno-error=int-conversion
+wexpect "-w -Werror=pointer-sign" 0 "" w-ps.c -w -Werror=pointer-sign
+wexpect "-w -Werror=deprecated-declarations" 0 "" w-dep.c -w -Werror=deprecated-declarations
+wexpect "implicit-function-declaration" 1 "[decl.implicit-function]" w-ifd.c
+wexpect "implicit-function-declaration -fpermissive" 0 "warning: " w-ifd.c -fpermissive
+wexpect "-Wno-implicit-function-declaration -fpermissive" 0 "" w-ifd.c -Wno-implicit-function-declaration -fpermissive
+wexpect "-Wno-error=implicit-function-declaration" 0 "warning: " w-ifd.c -Wno-error=implicit-function-declaration
+wexpect "-Werror-implicit-function-declaration" 1 "error: " w-ifd.c -fpermissive -Werror-implicit-function-declaration
+wexpect "implicit-int" 1 "[decl.implicit-int]" w-ii.c
+wexpect "-Wno-error=implicit-int" 0 "warning: " w-ii.c -Wno-error=implicit-int
+wexpect "-fpermissive -Werror=implicit-int" 1 "error: " w-ii.c -fpermissive -Werror=implicit-int
+wexpect "incompatible-pointer-types" 1 "[conv.incompatible-pointer]" w-ipt.c
+wexpect "-Wno-error=incompatible-pointer-types" 0 "warning: " w-ipt.c -Wno-error=incompatible-pointer-types
+wexpect "-Wno-incompatible-pointer-types" 0 "" w-ipt.c -Wno-incompatible-pointer-types
+# pointer-sign: the frontend warns by default (GCC 14 does not, without
+# -Wall or -Wpedantic); -Werror=pointer-sign makes it an error, also for a
+# conversion between pointers to integer types of different signedness,
+# which the frontend rejects by default where GCC 14 accepts it silently.
+wexpect "pointer-sign" 0 "[conv.char-pointer-sign]" w-ps.c
+wexpect "-Werror=pointer-sign" 1 "error: " w-ps.c -Werror=pointer-sign
+wexpect "-Werror=pointer-sign -Wno-error=pointer-sign" 0 "warning: " w-ps.c -Werror=pointer-sign -Wno-error=pointer-sign
+wexpect "-Wno-pointer-sign" 0 "" w-ps.c -Wno-pointer-sign
+wexpect "int * to unsigned * -Werror=pointer-sign" 1 "error: " w-ps2.c -Wno-error=incompatible-pointer-types -Werror=pointer-sign
+# deprecated-declarations: a warning by default, at each use.
+wexpect "deprecated-declarations" 0 "[warn.deprecated]" w-dep.c
+[ "$("$BIN" w-dep.c 2>&1 | grep -c 'warning: .*\[warn.deprecated\]')" = 7 ] && pass=$((pass+1)) \
+  || { fail=1; echo "FAIL warning options: deprecated-declarations: not GCC 14's 7 warnings"; "$BIN" w-dep.c; }
+wexpect "-Werror=deprecated-declarations" 1 "error: 'v' is deprecated [warn.deprecated]" w-dep.c -Werror=deprecated-declarations
+wexpect "-Wno-deprecated-declarations" 0 "" w-dep.c -Wno-deprecated-declarations
+wexpect "-Wno-deprecated-declarations -Werror=" 1 "error: " w-dep.c -Wno-deprecated-declarations -Werror=deprecated-declarations
+# A deprecated pointer declarator, which the frontend does not model, is
+# not supported where its use would be an error; nor is #pragma GCC
+# diagnostic error for a listed name.
+printf 'int * __attribute__((deprecated)) p;\n__typeof__(p) q;\n' > w-dep-ptr.c
+wexpect "deprecated pointer" 0 "[attr.ignored]" w-dep-ptr.c
+wexpect "deprecated pointer -Werror=" 1 "[unsupported.attribute]" w-dep-ptr.c -Werror=deprecated-declarations
+printf '#pragma GCC diagnostic error "-Wdeprecated-declarations"\nint x;\n' > w-pragma.c
+wexpect "#pragma GCC diagnostic error" 1 "[unsupported.pragma]" w-pragma.c
+printf '#pragma GCC diagnostic error "-Wpadded"\n#pragma GCC diagnostic ignored "-Wint-conversion"\nint x;\n' > w-pragma2.c
+wexpect "other #pragma GCC diagnostic" 0 "" w-pragma2.c
+# Refusals: GCC's other warning names, with -Werror=, or with -W when they
+# take a value the frontend cannot check; names GCC does not know.
+wexpect "-Werror=foo" 1 "[option.unknown-warning]" decl.c -Werror=foo
+wexpect "-Wno-error=foo" 1 "[option.unknown-warning]" decl.c -Wno-error=foo
+wexpect "-Wfoo" 1 "[option.unknown-warning]" decl.c -Wfoo
+wexpect "-Wno-foo" 0 "" decl.c -Wno-foo
+wexpect "-Werror=" 1 "[option.unknown-warning]" decl.c -Werror=
+wexpect "clang's -Werror=unknown-warning-option" 1 "[option.unknown-warning]" decl.c -Werror=unknown-warning-option
+wexpect "-Werror=format" 1 "[option.unsupported-warning]" decl.c -Werror=format
+wexpect "-Werror=format=2" 1 "[option.unsupported-warning]" decl.c -Werror=format=2
+wexpect "-Werror" 1 "[option.unsupported-warning]" decl.c -Werror
+wexpect "-pedantic-errors" 1 "[option.unsupported-warning]" decl.c -pedantic-errors
+wexpect "-Wno-error" 0 "" decl.c -Wno-error
+wexpect "-Werror=abi-tag (C++ only)" 0 "" decl.c -Werror=abi-tag
+wexpect "-Wall -Wextra -W" 0 "" decl.c -Wall -Wextra -W
+wexpect "-Wformat=2" 0 "" decl.c -Wformat=2
+wexpect "-Wformat=9" 1 "[option.unknown-warning]" decl.c -Wformat=9
+wexpect "-Wlarger-than=1kB" 1 "[option.unsupported-warning]" decl.c -Wlarger-than=1kB
+wexpect "-Wno-all" 1 "[option.unsupported-warning]" decl.c -Wno-all
+wexpect "-Wno-return-mismatch" 1 "[option.unsupported-warning]" decl.c -Wno-return-mismatch
+wexpect "-Wsystem-headers" 1 "[option.unsupported-warning]" decl.c -Wsystem-headers
+wexpect "-Wno-error=format=" 0 "" decl.c -Wno-error=format=
+# The cases of the Codex review of #473, each with GCC 14's exit status.
+printf 'int *p; double *d; void f(int c) { (void)(c ? p : d); }\n' > w-cond.c
+wexpect "conditional pointer mismatch" 1 "[conv.incompatible-pointer]" w-cond.c
+wexpect "conditional pointer mismatch -fpermissive" 0 "warning: " w-cond.c -fpermissive
+wexpect "conditional pointer mismatch -fpermissive -w -Werror=" 0 "" w-cond.c -fpermissive -w -Werror=incompatible-pointer-types
+printf 'float f; int *p; void g(int c) { (void)(c ? f : p); }\n' > w-cond-float.c
+wexpect "conditional float and pointer -Wno-int-conversion" 1 "[expr.cond]" w-cond-float.c -Wno-int-conversion
+printf '_Atomic(int) *a; _Atomic(unsigned) *b; void h(void) { b = a; }\n' > w-ps-atomic.c
+wexpect "atomic int * to atomic unsigned * -Werror=pointer-sign" 1 "error: " w-ps-atomic.c -Wno-incompatible-pointer-types -Werror=pointer-sign
+printf 'int f1(int x __attribute__((deprecated))) { return x; }\nint f2(void) { int x = 2; return x; }\n' > w-dep-local.c
+[ "$("$BIN" w-dep-local.c 2>&1 | grep -c 'warn.deprecated')" = 1 ] && pass=$((pass+1)) \
+  || { fail=1; echo "FAIL warning options: a deprecated parameter's name in a later function"; "$BIN" w-dep-local.c; }
+printf 'void f(int n __attribute__((deprecated)), int a[n]);\n' > w-dep-bound.c
+wexpect "deprecated parameter in a later bound" 1 "[warn.deprecated]" w-dep-bound.c -Werror=deprecated-declarations
+printf 'int f(enum { E __attribute__((deprecated)) = 1 } a) { return E + a; }\n' > w-dep-penum.c
+wexpect "deprecated enumerator of a parameter list in the body" 1 "[warn.deprecated]" w-dep-penum.c -Werror=deprecated-declarations
+printf 'void *alloca(__SIZE_TYPE__) __attribute__((deprecated));\nvoid g(void) { char *p = alloca(1); (void)p; }\n' > w-dep-alloca.c
+wexpect "deprecated alloca" 1 "[warn.deprecated]" w-dep-alloca.c -Werror=deprecated-declarations
+printf 'struct S { struct __attribute__((deprecated)) { int x; }; int y; };\n' > w-dep-anon.c
+wexpect "deprecated anonymous member type" 1 "[warn.deprecated]" w-dep-anon.c -Werror=deprecated-declarations
+wexpect "deprecated pointer -w -Werror=" 0 "" w-dep-ptr.c -w -Werror=deprecated-declarations
+printf '#pragma GCC diagnostic error "-Wdeprecated-" "declarations"\nint x;\n' > w-pragma3.c
+wexpect "#pragma GCC diagnostic error, adjacent strings" 1 "[unsupported.pragma]" w-pragma3.c
+wexpect "-Wno-" 1 "[option.unknown-warning]" decl.c -Wno-
+printf '#warning hi\n' > w-cpp.c
+wexpect "-E -Werror=cpp" 1 "[option.unsupported-warning]" w-cpp.c -E -Werror=cpp
+wexpect "-E -Werror=unknown-warning-option" 1 "[option.unknown-warning]" decl.c -E -Werror=unknown-warning-option
+expect "--warning-names" 0 "" "pointer-sign conv.char-pointer-sign conv.incompatible-pointer" -- --warning-names
+expect "--warning-names: deprecated-declarations" 0 "" "deprecated-declarations warn.deprecated" -- --warning-names
+expect "--capabilities: warning-options" 0 "" "warning-options" -- --capabilities
+
 echo "$pass CLI checks passed"
 exit $fail

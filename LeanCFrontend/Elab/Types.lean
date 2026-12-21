@@ -240,6 +240,24 @@ def elabPragma (pos : SrcPos) (text : String) (place : PragmaPlace := .other) : 
   | "weak" :: _ => error pos "unsupported.pragma" "#pragma weak is not supported"
   | "redefine_extname" :: _ => error pos "unsupported.pragma" "#pragma redefine_extname is not supported"
   | "GCC" :: "visibility" :: _ => error pos "unsupported.pragma" "#pragma GCC visibility is not supported"
+  -- `#pragma GCC diagnostic error` for a warning the frontend diagnoses
+  -- (`WarningName`, #473) would make its diagnostics errors from there,
+  -- which the frontend does not model: not supported, rather than
+  -- accepting a program GCC rejects. (The other `GCC diagnostic` pragmas
+  -- can only make GCC accept more, or warn less.)
+  | "GCC" :: "diagnostic" :: "error" :: rest =>
+    -- The option, in one string literal or several adjacent ones, which
+    -- GCC concatenates (`"-Wdeprecated-" "declarations"`).
+    let text := String.intercalate " " rest
+    let pieces := (text.splitOn "\"").toArray
+    let opt := if pieces.size ≥ 3 then
+        String.join ((List.range pieces.size).filterMap fun i =>
+          if i % 2 == 1 then pieces[i]? else none)
+      else text.trimAscii.toString
+    if opt.startsWith "-W" then
+      if let some w := WarningName.ofGccName? (opt.drop 2).toString then
+        error pos "unsupported.pragma"
+          s!"#pragma GCC diagnostic error \"-W{w.gccName}\" is not supported (it would make the frontend's diagnostics of -W{w.gccName} errors from here; use -Werror={w.gccName})"
   | "GCC" :: w :: _ =>
     if ["diagnostic", "system_header", "poison", "warning", "error", "push_options",
         "pop_options", "optimize", "unroll", "ivdep", "novector"].contains w then pure ()
@@ -382,7 +400,17 @@ structure AttrInfo where
   GCC makes such a tentative definition an ordinary one in a section of its
   own rather than a common symbol (`Options.fcommon`). -/
   ownSection : Option (String × SrcPos) := none
+  /-- A `deprecated` attribute (GNU or C23; #473), with its message if one
+  had one, and where the last was written: the message is the last one
+  given (GCC 14 keeps it when a later `deprecated` has none). -/
+  deprecated : Option (Option String × SrcPos) := none
   deriving Inhabited
+
+/-- Two `deprecated` attributes, `b` after `a` (`AttrInfo.deprecated`). -/
+def mergeDeprecated : Option (Option String × SrcPos) → Option (Option String × SrcPos) →
+    Option (Option String × SrcPos)
+  | some (ma, _), some (mb, pb) => some (mb <|> ma, pb)
+  | a, b => b <|> a
 
 def AttrInfo.merge (a b : AttrInfo) : AttrInfo where
   aligned := match a.aligned, b.aligned with
@@ -406,6 +434,7 @@ def AttrInfo.merge (a b : AttrInfo) : AttrInfo where
   common := a.common <|> b.common
   transparentUnion := a.transparentUnion <|> b.transparentUnion
   ownSection := a.ownSection <|> b.ownSection
+  deprecated := mergeDeprecated a.deprecated b.deprecated
 
 /-- Whether the attributes have a `noreturn` (GNU or standard). -/
 def AttrInfo.noreturn (a : AttrInfo) : Bool :=
@@ -589,6 +618,15 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
       if ← checkStdArity pos sn args then return info
       if sn == "noreturn" || sn == "_Noreturn" then
         return { info with noreturns := info.noreturns.push ⟨.std sn, pos, true⟩ }
+      if sn == "deprecated" then
+        -- GCC 14 ignores it on a pointer or array declarator, with a
+        -- warning, and on a statement.
+        if site == .pointer then
+          warn pos "attr.ignored" "'deprecated' attribute ignored"
+          return info
+        if site == .statement then return info
+        let msg := match args with | .exprs #[e] => strOfExpr? e | _ => none
+        return { info with deprecated := mergeDeprecated info.deprecated (some (msg, pos)) }
       return info
     warn pos "attr.ignored" s!"attribute '{(ns.map (· ++ "::")).getD ""}{name}' ignored"
     return info
@@ -715,6 +753,30 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
     if site != .composite && site != .decl then
       fail pos "unsupported.attribute" "attribute 'transparent_union' is only supported on a union definition or a typedef"
     return { info with transparentUnion := some pos }
+  | "deprecated" =>
+    -- Without an argument, or with a string literal, its message (GCC 14
+    -- rejects anything else; `checkGnuArity` counts the arguments).
+    let msg ← match args with
+      | .none | .exprs #[] => pure none
+      | .exprs #[e] => match strOfExpr? e with
+        | some m => pure (some m)
+        | none => fail pos "attr.bad-argument" "deprecated message is not a string"
+      | _ => fail pos "attr.bad-argument" "wrong number of arguments specified for 'deprecated' attribute"
+    match site with
+    | .statement =>
+      warn pos "attr.ignored" s!"attribute '{n}' ignored"
+      return info
+    | .pointer =>
+      -- On a pointer declarator GCC 14 makes the pointer type deprecated,
+      -- which this frontend does not model: ignored, with a warning, and
+      -- not supported where a use of the type would be an error.
+      let st := (← get).opts.warningState .deprecatedDeclarations
+      if st.enabled && st.asError == some true && !(← get).opts.noWarnings then
+        fail pos "unsupported.attribute"
+          "attribute 'deprecated' on a pointer declarator is not supported with -Werror=deprecated-declarations"
+      warn pos "attr.ignored" s!"attribute '{n}' ignored"
+      return info
+    | _ => return { info with deprecated := mergeDeprecated info.deprecated (some (msg, pos)) }
   | "always_inline" => return { info with alwaysInline := true }
   | "noinline" => return { info with noinline := true }
   | "gnu_inline" => return { info with gnuInline := true }
@@ -731,6 +793,19 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
     if n == "retain" || n == "noinit" then
       return { info with ownSection := info.ownSection <|> some (n, pos) }
     return info
+
+/-- The attributes after a structure, union or enumeration's closing brace,
+without the C23 `deprecated` ones, which GCC 14 ignores there with a
+warning. -/
+def dropStdDeprecated (attrs : Array Syntax.Attribute) : ElabM (Array Syntax.Attribute) := do
+  let mut out := #[]
+  for a in attrs do
+    let .mk loc ns name args std := a
+    if std && ns.isNone && normAttrName name == "deprecated" then
+      if !(← checkStdArity loc.pos "deprecated" args) then
+        warn loc.pos "attr.ignored" "'deprecated' attribute ignored"
+    else out := out.push a
+  return out
 
 def processAttrs (H : Hooks) (site : AttrSite) (attrs : Array Syntax.Attribute)
     (info : AttrInfo := {}) : ElabM AttrInfo :=
@@ -994,7 +1069,17 @@ structure Specs where
   alignas : Option Nat := none
   attrs : AttrInfo := {}
   pos : SrcPos
+  /-- What makes each declarator of the declaration a use of a deprecated
+  entity, as GCC 14 has it (#473): a typedef name that is deprecated, or
+  else the structure, union or enumeration the specifiers give, if its tag
+  is (`warnSpecDeprecated`). -/
+  typeDeprecated : Option DeprecatedInfo := none
   deriving Inhabited
+
+/-- Warn about the declarator at `pos` of a declaration with the specifiers
+`s`, as a use of what they name, if it is deprecated (`Specs.typeDeprecated`). -/
+def warnSpecDeprecated (s : Specs) (pos : SrcPos) : ElabM Unit := do
+  if let some info := s.typeDeprecated then warnDeprecated pos info
 
 /-- Parameter information from a function declarator. -/
 structure ParamInfo where
@@ -1020,6 +1105,9 @@ structure ParamInfo where
   /-- Whether a later parameter's declarator takes its address
   (`LocalVar.notRegisterable`, `ProtoParams`). -/
   addrTaken : Bool := false
+  /-- Declared `deprecated`, with the message if any (#473): in a
+  definition, its uses in the body are diagnosed. -/
+  deprecated : Option (Option String) := none
   deriving Inhabited
 
 /-- The result of applying a declarator to a type. -/
@@ -1324,6 +1412,14 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
           pure { ai with sectionName := none, sectionPos := none }
         else pure ai
       | none => pure ai
+    -- So does a C23 `deprecated` there, which GCC 14 ignores.
+    let ai ← match ai.deprecated with
+      | some (_, dp) =>
+        if typeAttrs.contains dp then
+          warn dp "attr.ignored" "'deprecated' attribute ignored"
+          pure { ai with deprecated := none }
+        else pure ai
+      | none => pure ai
     if firstAligned.isNone then firstAligned := ai.lastAligned
     modes := ai.modes ++ modes
     attrs0 := attrs0.merge ai
@@ -1364,7 +1460,25 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
   -- review). `declModes` applies the others after.
   let ty ← applyMode ty attrs.typeModes
   let attrs := { attrs with typeModes := #[] }
-  return { storage, threadLocal, constexpr, isInline, noreturn, type := ty, autoType, alignas, attrs, pos }
+  -- A typedef name is a use of the typedef only, the type it names is not
+  -- (GCC 14: no warning for `TS t;` after `typedef struct S TS;` with `S`
+  -- deprecated); a structure, union or enumeration specifier or `typeof`
+  -- is a use of the type's tag.
+  let typedefName := specs.findSome? fun
+    | .type (.typedefName l n) => some (n, l.pos)
+    | _ => none
+  let typeDeprecated ← match typedefName with
+    | some (n, _) =>
+      match ← lookupOrdinaryDepth n with
+      | some (depth, b@(.typedef _)) => ordinaryDeprecation? n depth b
+      | _ => pure none
+    | none =>
+      if other.isEmpty then pure none
+      else match base.ty with
+        | .atomic b _ _ => typeDeprecation? b
+        | b => typeDeprecation? b
+  return { storage, threadLocal, constexpr, isInline, noreturn, type := ty, autoType, alignas, attrs, pos,
+           typeDeprecated }
 
 /-- The type denoted by a list of type specifiers (C11 6.7.2p2). -/
 partial def baseType (bases : Array (BaseTypeSpec × SrcPos)) (other : Array QualType)
@@ -1374,7 +1488,7 @@ partial def baseType (bases : Array (BaseTypeSpec × SrcPos)) (other : Array Qua
   if h : other.size = 1 then
     return other[0]
   if bases.isEmpty then
-    permissiveError pos "decl.implicit-int" "type specifier missing (implicit int is not allowed)"
+    discard <| permerror .implicitInt pos "decl.implicit-int" "type specifier missing (implicit int is not allowed)"
     return intType .int
   let count (b : BaseTypeSpec) := (bases.filter (·.1 == b)).size
   -- `_Complex` (C11 6.7.2p2) with `float`, `double` or `long double`; alone,
@@ -1562,11 +1676,24 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
           bindTag n (.composite id)
           pure id
       | none => newIncomplete
+    let pending0 := (← get).pendingMemberDeps
     let (mems, specs, flexible, alignSpecs, declRanges) ← whileDefining
-      (fun s => { s with definingComposites := s.definingComposites.insert id })
+      (fun s => { s with definingComposites := s.definingComposites.insert id,
+                         pendingMemberDeps := #[] })
       (fun s => { s with definingComposites := s.definingComposites.erase id })
       (structMembers H isUnion ms)
-    let ai ← processAttrs H .composite trailing ai
+    let memberDeps := (← get).pendingMemberDeps
+    modify fun s => { s with pendingMemberDeps := pending0 }
+    let ai ← processAttrs H .composite (← dropStdDeprecated trailing) ai
+    -- The deprecated members, and the type, deprecated by this definition
+    -- or not (GCC 14 takes neither from a declaration without the members).
+    modify fun s =>
+      let ds := s.deprecations
+      let members := memberDeps.foldl (fun m (n, i) => m.insert (id, n) i) ds.members
+      let composites := match ai.deprecated with
+        | some (msg, _) => ds.composites.insert id { name := tag.getD "", msg, declared := some pos }
+        | none => ds.composites.erase id
+      { s with deprecations := { ds with members, composites } }
     if mems.isEmpty && !(← gnuOk pos) then
       error pos "decl.empty-struct" s!"{kw} has no members"
     -- Only unnamed bit-fields: no named member, which is undefined (C11
@@ -1674,6 +1801,8 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
             error l.pos "dialect.c11-anonymous-member"
               "ISO C99 does not support anonymous structures and unions (they require -std=c11, a GNU dialect or '__extension__')"
           let some lay ← layoutOf? s.type.ty | fail l.pos "decl.incomplete-member" "incomplete member"
+          -- (A use of a deprecated type, as a declarator's, GCC 14.)
+          warnSpecDeprecated s l.pos
           checkMemberAlignas s lay.align l.pos
           if !isUnion then checkFlexibleMember s.type.ty l.pos
           -- Names of the anonymous member's members join this one's.
@@ -1708,6 +1837,10 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
         let d := { d with type := ← applyMode d.type (declModes s.attrs d.attrs ai) }
         let explicitAlign := max (s.alignas.getD 1) (ai.aligned.getD 1)
         let mpos := (d.name.map (·.2)).getD dl.pos
+        warnSpecDeprecated s mpos
+        if let (some (n, p), some (msg, _)) := (d.name, ai.deprecated) then
+          modify fun st => { st with pendingMemberDeps :=
+            st.pendingMemberDeps.push (n, { name := n, msg, declared := some p }) }
         -- C11 6.7.2.1p9: a member has no variably modified type.
         if (← isVMM d.type.ty) then
           fail mpos "decl.vm-member" s!"member '{(d.name.map (·.1)).getD ""}' has a variably modified type"
@@ -1886,7 +2019,7 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
     let c23 ← isC23
     for en in list do
       let .mk l name eattrs value := en
-      let _ ← processAttrs H .enumerator eattrs
+      let eai ← processAttrs H .enumerator eattrs
       let (v, vk) ← match value with
         | some e =>
           let x ← H.rvalue e
@@ -1938,10 +2071,17 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
       else
         bindOrdinary name (.enumConst v ty)
         bound := bound.push name
+        if let some (msg, _) := eai.deprecated then noteDeclaration name l.pos (some msg)
       values := values.push (name, v)
       prev := some (v, (intKindOf? (← get) ty.ty).getD vk)
     -- Attributes after the closing brace see the constants.
-    let ai ← processAttrs H .enum trailing ai0
+    let ai ← processAttrs H .enum (← dropStdDeprecated trailing) ai0
+    -- The type, deprecated by this definition or not (as `structSpec`).
+    modify fun s =>
+      let ds := s.deprecations
+      { s with deprecations := { ds with enums := match ai.deprecated with
+        | some (msg, _) => ds.enums.insert id { name := tag.getD "", msg, declared := some pos }
+        | none => ds.enums.erase id } }
     if ai.packed && fixed.isSome then
       fail pos "unsupported.attribute" "attribute 'packed' on an enum with a fixed underlying type is not supported"
     -- The compatible type: as GCC chooses it (see docs/AST.md); for a
@@ -1988,7 +2128,8 @@ partial def directPre (H : Hooks) (site : AttrSite) : DirectDecl → ElabM Direc
   | .name _ _ attrs => return .name (← processAttrs H site attrs)
   | .abstract => return .abstract
   | .paren _ attrs d => do
-    let ai ← processAttrs H site attrs
+    -- A `deprecated` attribute here has no effect GCC 14 shows.
+    let ai := { (← processAttrs H site attrs) with deprecated := none }
     let (pas, dp) ← declaratorPre H site d
     return .paren ai pas dp
   | .array _ inner _ _ size attrs => do
@@ -1999,7 +2140,11 @@ partial def directPre (H : Hooks) (site : AttrSite) : DirectDecl → ElabM Direc
     return .array ip x (← processAttrs H .pointer attrs)
   | .func _ inner _ attrs => do
     let ip ← directPre H site inner
-    return .func ip (← processAttrs H .decl attrs)
+    -- A C23 `deprecated` here appertains to the function type, on which
+    -- GCC 14 ignores it, with a warning.
+    let ai ← processAttrs H .decl attrs
+    if let some (_, p) := ai.deprecated then warn p "attr.ignored" "'deprecated' attribute ignored"
+    return .func ip { ai with deprecated := none }
 
 /-- Apply a declarator to a type, its parts typed first in source order
 (`declaratorPre`). -/
@@ -2249,6 +2394,7 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
         rejectSection ta d.name
         let d := { d with attrs := { ta with modes := declModes s.attrs d.attrs ta } }
         let dpos := (d.name.map (·.2)).getD l.pos
+        warnSpecDeprecated s dpos
         warnIgnoredParamAttrs ta d.type dpos
         if d.type.ty.isVoid then
           if n == 1 && d.name.isNone && !variadic && d.type.quals.isNone && d.type.written.isNone then
@@ -2273,6 +2419,9 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
           -- Later parameters see the adjusted type (C11 6.7.6.3p7): in
           -- `int a[], int b[sizeof a]`, `sizeof a` is the size of a pointer.
           bindOrdinary nm (.local nm adj)
+          -- Deprecated for the later parameters' declarators too (GCC 14:
+          -- `int n __attribute__((deprecated)), int a[n]`).
+          if let some (msg, _) := ta.deprecated then noteDeclaration nm p (some msg)
           modify fun st => { st with protoParams := match st.protoParams with
             | pp :: rest =>
               { pp with declared := pp.declared.insert nm,
@@ -2281,7 +2430,7 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
             | [] => [] }
         infos := infos.push { name := d.name.map (·.1), declared := d.type, adjusted := adj, pos := dpos,
                               register := s.storage == some .register, bounds, stars,
-                              outerStatic := d.arrayStatic }
+                              outerStatic := d.arrayStatic, deprecated := ta.deprecated.map (·.1) }
       -- A variably modified parameter's type in the function type has
       -- unspecified bounds (6.7.6.3p12): callers do not see the bounds.
       -- Any other parameter's type is kept as it is, shared with the
@@ -2293,6 +2442,10 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
       let ft : FunType := .mk ret ps variadic true
       let (ords, tags) ← innermostBindings
       let ords := ords.filter fun | (_, .local ..) => false | _ => true
+      let st ← get
+      let depth := st.scopes.size - 1
+      let deps := ords.filterMap fun (n, _) => (st.deprecations.byScope[(n, depth)]?).map (n, ·)
+      modify fun st => { st with paramScopeDeps := deps }
       return (ft, infos, none, (ords, tags))) fun e => do let _ ← popProto; throw e
     let pp ← popProto
     let (ft, infos, kr, binds) := r
@@ -2304,6 +2457,7 @@ partial def elabTypeName (H : Hooks) (tn : TypeName) : ElabM QualType := do
   if s.autoType then fail l.pos "decl.auto-type" "'__auto_type' in a type name"
   if s.storage.isSome || s.threadLocal || s.constexpr then
     error l.pos "decl.typename-storage" "storage class in a type name"
+  warnSpecDeprecated s l.pos
   let d ← declarator H s.type decl .decl
   if let some ns := d.krNames then
     if !ns.isEmpty then
