@@ -7688,9 +7688,11 @@ inside an expression must be a written name of the types the node with
 the expression's span holds, and one written in a declaration a written
 name of the type (or of the spelling, `DeclLoc.spelling`) of the entity
 the tree has at the position of that declarator's identifier (for a
-parameter of a prototype, the enclosing declarator's entity); a
-declarator with no entity at its position (a typedef's, a member's) is
-checked against all the tree's typedef names, and counted as left out.
+parameter of a prototype, the enclosing declarator's entity), and one
+written in a member declaration a written name of the types of the
+members it declares (found by `Member.declRange`); a declarator with no
+entity at its position (a typedef's) is checked against all the tree's
+typedef names, and counted as left out.
 The callee of a builtin call must be the builtin's node (its parentheses
 `calleeWrappers`); an attribute's arguments are checked where typing
 keeps them (a standard `deprecated` or `nodiscard` message, a GNU

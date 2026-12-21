@@ -196,6 +196,10 @@ structure Index where
   tags : Std.HashMap Nat (Array String) := {}
   written : Std.HashMap Nat (Array String) := {}
   atPos : Std.HashMap SrcPos (Array String) := {}
+  /-- The typedef names of the types of the members of each member
+  declaration, by the position its specifiers start at
+  (`Ast.Member.declRange`). -/
+  members : Std.HashMap SrcPos (Array String) := {}
   /-- The typedef names of the declared type of each block-scope static
   object of variably modified type (`Stmt.vmStatic`), by its symbol: its
   global has the type lowered. -/
@@ -310,7 +314,13 @@ def ofProgram (t : Program) : Index := Id.run do
   let mut ix : Index := {}
   for (_, q) in t.typedefs do ix := ix.addType q
   for c in t.composites ++ t.sourceOnly.composites do
-    for m in c.members do ix := ix.addType m.type
+    for m in c.members do
+      ix := ix.addType m.type
+      if let some r := m.declRange then
+        let ns := writtenNames #[] m.type
+        ix := { ix with members := ix.members.alter r.start fun
+                  | some xs => some (xs ++ ns)
+                  | none => some ns }
   for i in t.globalInits ++ t.sharedGlobalInits ++ t.sourceOnly.globalInits do ix := ix.staticInit i
   for d in t.functions ++ t.sharedFunctions ++ t.sourceOnly.functions ++ t.replacedFunctions do
     ix := ix.function d
@@ -582,13 +592,18 @@ partial def typeSpec (ts : Syntax.TypeSpec) : M Unit := do
     if let some ms := members then
       for m in ms do
         match m with
-        | .field _ specs ds =>
-          specs' specs (ds.filterMap fun (.mk _ d _ _) => d)
-          for d in ds do
-            let .mk _ decl w as := d
-            if let some decl := decl then declarator decl
-            if let some w := w then expr w
-            for a in as do attr a
+        | .field l specs ds =>
+          -- (Checked against the types of the declaration's members, when
+          -- the tree has them at its position; otherwise against all the
+          -- tree's typedef names, not an enclosing entity's.)
+          let ms := (← read).ix.members[l.pos]?
+          withReader (fun c => { c with inType := ms }) do
+            specs' specs (ds.filterMap fun (.mk _ d _ _) => d)
+            for d in ds do
+              let .mk _ decl w as := d
+              if let some decl := decl then declarator decl
+              if let some w := w then expr w
+              for a in as do attr a
         | .staticAssert _ c msg => staticAssert c msg
         | .pragma .. => pure ()
     for a in trailing do attr a
@@ -641,7 +656,8 @@ partial def stmtAttr (a : Syntax.Attribute) : M Unit := do
   | .none => pure ()
 
 /-- The declarator `d` of an entity: those of its parameters are walked
-with the entity's typedef names (`Ctx.inType`), when it has a position. -/
+with the entity's typedef names (`Ctx.inType`), when it has a position
+(otherwise with the enclosing entity's). -/
 partial def entityDeclarator (d : Syntax.Declarator) : M Unit := do
   let ix := (← read).ix
   match (declName? d).bind fun l => ix.atPos[l.pos]? with
@@ -675,7 +691,9 @@ partial def directDecl (dd : Syntax.DirectDecl) : M Unit := do
       for p in params do
         let .mk _ specs decl pas := p
         specs' specs #[decl]
-        declarator decl
+        -- (A parameter of a definition is an entity: the prototypes in
+        -- its declarator are checked against its own type's names.)
+        entityDeclarator decl
         for a in pas do attr a
     | .identList _ | .empty => pure ()
     for a in as do attr a

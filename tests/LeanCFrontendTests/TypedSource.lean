@@ -2547,20 +2547,27 @@ def coverageGaps (cstSrc treeSrc : String) : Except String (Array String) := do
 /-- The check passes on a tree of its own source, and finds what a tree of
 another source of the same tokens' shape does not keep (#514): a
 parenthesis typed as a call, a unary `+` as a `-`, a cast as a call, and
-a typedef name written in a declaration or a type name that the tree's
-types do not record. -/
+a typedef name written in a declaration, a member declaration or a type
+name that the tree's types do not record. -/
 def coverageSound : TestCase :=
   { name := "#514: the coverage check finds a construct the tree does not keep", run := pure <| Id.run do
-      let own := "int f(int x) { return (x) + +x + (int)x; }\n"
-      match coverageGaps own own with
-      | .error e => return some e
-      | .ok gs => if !gs.isEmpty then return some s!"its own tree: {gs}"
+      -- (The second: a parameter's prototype, checked against the
+      -- parameter's type, not the function's composite, from sqlite3.c.)
+      let replaced := "typedef int A; typedef A B; void f(void (*x)(A));\nvoid f(void (*x)(B)) { }\n"
+      for own in #["int f(int x) { return (x) + +x + (int)x; }\n", replaced] do
+        match coverageGaps own own with
+        | .error e => return some e
+        | .ok gs => if !gs.isEmpty then return some s!"its own tree: {gs}"
       let cases := #[("int f(int x) { return (x); }\n", "int f(int x) { return f(x); }\n", "parentheses"),
                      ("int f(int x) { return +x; }\n", "int f(int x) { return -x; }\n", "unary +"),
                      ("int f(int x) { return (int)x; }\n", "int f(int x) { return f  (x); }\n", "cast"),
                      ("typedef int T; T   x;\n", "typedef int T; int x;\n", "typedef name 'T'"),
                      ("typedef int T; int n = sizeof(int (*)(T));\n",
-                      "typedef int T; int n = sizeof(int (*)(int));\n", "typedef name 'T'")]
+                      "typedef int T; int n = sizeof(int (*)(int));\n", "typedef name 'T'"),
+                     (replaced, "typedef int A; typedef A B; void f(void (*x)(A));\nvoid f(void (*x)(A)) { }\n",
+                      "typedef name 'B'"),
+                     ("typedef int A; typedef A B; struct s { B m; };\n",
+                      "typedef int A; typedef A B; struct s { A m; };\n", "typedef name 'B'")]
       for (a, b, k) in cases do
         match coverageGaps a b with
         | .error e => return some e
