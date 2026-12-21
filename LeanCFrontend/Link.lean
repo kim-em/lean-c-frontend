@@ -63,17 +63,20 @@ compiler core links objects itself.
   transparent when any unit's is. Enumerations likewise, by tag,
   type and enumerators. A forward declaration (an incomplete tagged
   structure or union, `enum E;` or C23 `enum E : T;`) is bound to the
-  definition of its tag, when there is one. Otherwise the forward
-  declarations of a tag share one incomplete entry, whatever the order of
-  the units. When several units define a structure or union tag
-  differently, that entry is marked `Composite.linkedForward`: it is
-  compatible with each of the definitions (C11 6.2.7p1: an incomplete type
-  of one unit is compatible with the completion of its tag in each other
-  unit, and compatibility across units is not transitive), so that each
-  declaration and call of the forward declaration's unit is compared, as C
-  requires, with the definitions of the unit it reaches, and two
-  definitions that differ stay incompatible (`Program.linkedTagCompat`,
-  `Check.Compatible.linkedTag`). When several units define an enum tag
+  definition of its tag, when there is one (for a structure or union, in
+  another unit: a unit's own definition of the tag is another type, as one
+  of prototype scope is). Otherwise the forward declarations of a tag share
+  one incomplete entry, whatever the order of the units. When other units
+  define a structure or union tag differently, the entry lists those
+  definitions (`Composite.linkedForward`; the forward declarations with
+  the same ones share it): it is compatible with each of them (C11
+  6.2.7p1: an incomplete type of one unit is compatible with the
+  completion of its tag in each other unit, and compatibility across units
+  is not transitive), so that each declaration and call of the forward
+  declaration's unit is compared, as C requires, with the definitions of
+  the unit it reaches, and two definitions that differ stay incompatible
+  (`Program.linkedTagCompat`, `Check.Compatible.linkedTag`). When several
+  units define an enum tag
   differently, its forward declaration is bound to the one its
   declarations connect it to (an external symbol declared in both units,
   whose types have the forward declaration and the definition at the same
@@ -384,7 +387,7 @@ each of its entries, and the linked entries with the unit and entry each
 is copied from (see the module documentation). -/
 def linkTables (units : Array Program) :
     Except String (Array (Array Nat) × Array (Array Nat) × Array (Nat × Nat) × Array (Nat × Nat) ×
-      Std.HashSet Nat) := do
+      Std.HashMap Nat (Array Nat)) := do
   -- Composites. Entry 0 is the `va_list` structure of every unit.
   let mut cslots : Array (Array Slot) := #[]
   let mut csrc : Array (Nat × Nat) := #[(0, 0)]
@@ -456,13 +459,28 @@ def linkTables (units : Array Program) :
   let mut candE : Std.HashMap String (Array Nat) := {}
   for g in [0:esrc.size] do
     if let some t := tagOfE g then candE := candE.insert t (((candE[t]?).getD #[]).push g)
+  -- The units that provide each complete entry (the one it is copied from,
+  -- and those whose equal definitions share it).
+  let mut providers : Std.HashMap Nat (Std.HashSet Nat) := {}
+  for h : u in [0:units.size] do
+    for h' : i in [0:units[u].composites.size] do
+      let c := units[u].composites[i]
+      if c.complete && !c.inFunction && c.tag.isSome then
+        if let some g := cslots[u]![i]!.id? then
+          providers := providers.insert g (((providers[g]?).getD {}).insert u)
+  -- A structure or union forward declaration: the completions of its tag in
+  -- other units (C11 6.2.7p1, across units; a unit's own completion is
+  -- another type, as a tag of prototype scope is). With one, it is bound
+  -- to it; with several, it is an entry compatible with each
+  -- (`Composite.linkedForward`), shared by the forward declarations that
+  -- have the same ones, below; with none, an entry shared by the others.
+  let otherCompletions (u : Nat) (t : String) : Array Nat :=
+    ((candC[t]?).getD #[]).filter fun g => ((providers[g]?).getD {}).toList.any (· != u)
   for u in [0:units.size] do
     for i in [0:cslots[u]!.size] do
       if cslots[u]![i]! == .pending then
         if let some t := pendTagC u i then
-          if let some #[g] := candC[t]? then cslots := cslots.modify u (·.set! i (.shared g))
-    -- (A tag several units complete differently: its forward declarations
-    -- are one entry, compatible with each completion, below.)
+          if let #[g] := otherCompletions u t then cslots := cslots.modify u (·.set! i (.shared g))
     for i in [0:eslots[u]!.size] do
       if eslots[u]![i]! == .pending then
         if let some t := pendTagE u i then
@@ -491,22 +509,25 @@ def linkTables (units : Array Program) :
                   if tagOfE g == pendTagE u i && (tagOfE g).isSome then
                     eslots := eslots.modify u (·.set! i (.shared g)); changed := true
               | _, _ => pure ()
-  -- What remains: one shared incomplete entry per tag, whatever the order;
-  -- for a tag that several units complete differently, it is compatible
-  -- with each completion (`Composite.linkedForward`).
+  -- What remains: one shared incomplete entry per tag and set of the
+  -- completions it is compatible with (`Composite.linkedForward`: those of
+  -- other units, when there are several), whatever the order.
   let mut fwdC : Std.HashMap String Nat := {}
   let mut fwdE : Std.HashMap String Nat := {}
-  let mut several : Std.HashSet Nat := {}
+  let mut several : Std.HashMap Nat (Array Nat) := {}
   for u in [0:units.size] do
     for i in [0:cslots[u]!.size] do
       if cslots[u]![i]! == .pending then
         let t := (pendTagC u i).getD ""
-        match fwdC[t]? with
+        let others := otherCompletions u t
+        let others := if others.size ≥ 2 then others.qsort (· < ·) else #[]
+        let key := s!"{t}|{others}"
+        match fwdC[key]? with
         | some g => cslots := cslots.modify u (·.set! i (.shared g))
         | none =>
           let g := csrc.size
-          csrc := csrc.push (u, i); fwdC := fwdC.insert t g
-          if ((candC[t]?).getD #[]).size ≥ 2 then several := several.insert g
+          csrc := csrc.push (u, i); fwdC := fwdC.insert key g
+          if !others.isEmpty then several := several.insert g others
           cslots := cslots.modify u (·.set! i (.fresh g))
     for i in [0:eslots[u]!.size] do
       if eslots[u]![i]! == .pending then
@@ -664,7 +685,7 @@ def link (units : Array Program) : Except String Program := do
     { c with members := c.members.map (fun m => { m with type := mapQT (remap u) m.type }),
              transparentUnion := c.transparentUnion || transparent.contains g,
              mayAlias := c.mayAlias || mayAlias.contains g,
-             linkedForward := several.contains g }
+             linkedForward := (several[g]?).getD #[] }
   let enums : Array EnumInfo := esrc.map fun (u, i) => units[u]!.enums[i]!
   let mut globals : Array (Nat × GlobalVar) := #[]
   let mut functions : Array (Nat × FunctionDecl) := #[]

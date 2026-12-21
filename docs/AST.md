@@ -660,7 +660,7 @@ alignment 0; at the end of the translation unit (and, for a structure
 another unit completes, when the units are linked) they become those of
 `S`. A type whose base is never completed keeps 0 (it is incomplete, as
 its base is), as does one of a structure that several other units
-complete differently (its base is the linked entry `linkedForward`, *The
+complete differently (its base is a linked entry with `linkedForward`, *The
 composite table*, compatible with each completion, and so is its atomic
 version with theirs). `_Atomic` of an incomplete enumeration (a GNU forward
 declaration) is rejected (`unsupported.atomic-incomplete`). An object of
@@ -765,17 +765,21 @@ Each entry (`Composite`) has:
 - `mayAlias` (default false): GCC's `may_alias` on the definition
   (*Types*, *May-alias types*). Linking refuses units that define it with
   and without the attribute;
-- `linkedForward` (default false; set by linking only, `Link.link`): an
-  incomplete tagged entry of a linked program that stands for the forward
-  declarations of the units that do not define the tag, when several
-  other units define it differently. It is compatible with each complete
-  entry of the same kind and tag that is not local to a function
+- `linkedForward` (default empty; set by linking only, `Link.link`): for
+  an incomplete tagged entry of a linked program that stands for forward
+  declarations of the tag, when other units define it differently, the
+  entries of those definitions: complete, not local to a function, of the
+  same kind and tag, and none of the forward declarations' own units (a
+  unit's own definition of the tag is another type, as one of prototype
+  scope is). The entry is compatible with each of them
   (`Program.linkedTagCompat`; `Compatible.linkedTag` and, of their atomic
   versions whatever their sizes, `Compatible.atomicLinkedTag`), as C11
   6.2.7p1 makes the incomplete type of one translation unit compatible
   with the completion of its tag in each other unit; the completions stay
   incompatible with each other (compatibility across units is not
-  transitive). The table of one translation unit has none.
+  transitive). A pointer type derived from such an entry has the generic
+  pointer tag in the interpreter's effective types (docs/INTERP.md). The
+  table of one translation unit has none.
 
 Each `Member` has a name (none for unnamed bit-fields and anonymous
 members), a type, a byte offset and an alignment (`align`): the alignment
@@ -6286,9 +6290,11 @@ elsewhere (`FunctionDecl.type`, `call`'s `fnType`).
 - `Composite`: `tag` (string or null), `isUnion`, `members`, `size`,
   `align`, `complete`, `hasFlexibleArray`, `packed`, `fileScope`,
   `inFunction`, the optional `"defRange":[P,P]` (absent means none),
-  the optional `"transparentUnion":true`, `"mayAlias":true` (*May-alias
-  types*) and `"linkedForward":true` (absent means false; the decoder
-  rejects `linkedForward` on a complete or untagged entry).
+  the optional `"transparentUnion":true` and `"mayAlias":true` (absent
+  means false; *May-alias types*), and the optional
+  `"linkedForward":[N...]` (absent means empty; the decoder rejects it on a
+  complete or untagged entry, and an entry it names that is not a
+  completion of the tag).
 - `Member`: `name` (string or null), `type` (type reference), `offset`,
   `bitField` (null, or `{"unitOffset","unitSize","bitPos","width",
   "signed"}`), `align`, and the optional `"alignas":N`, `"gnuAligned":N`

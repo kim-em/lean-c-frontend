@@ -183,7 +183,7 @@ def linkedParamMetadata : TestCase :=
         | .ok p => if md p == md a then none else some s!"linked metadata {md p}" }
 
 /-- A forward declaration linked with two different completions of its tag
-(#474): one incomplete entry marked `linkedForward`, compatible with each
+(#474): one incomplete entry listing them (`linkedForward`), compatible with each
 completion (and so are their atomic versions, whatever the sizes), the two
 completions incompatible with each other; the linked program passes the
 checker, and its JSON encoding round-trips. -/
@@ -203,7 +203,7 @@ _Atomic struct H *h(void) { return 0; }
         | .error e => some s!"link: {e}"
         | .ok p =>
           let ids := (List.range p.composites.size).filter fun i => p.composites[i]!.tag == some "H"
-          let fwd := ids.filter fun i => p.composites[i]!.linkedForward
+          let fwd := ids.filter fun i => !p.composites[i]!.linkedForward.isEmpty
           let full := ids.filter fun i => p.composites[i]!.complete
           let t := Target.x86_64_linux
           match fwd, full with
@@ -213,7 +213,7 @@ _Atomic struct H *h(void) { return 0; }
             else if compatB t p (.composite y) (.composite z) then some "the two completions are compatible"
             else if !compatB t p (.atomic (.composite x) 0 0) (.atomic (.composite z) 8 8) then
               some "the atomic versions are not compatible"
-            else if p.linkedTagCompat y z || a.composites.any (·.linkedForward) then
+            else if p.linkedTagCompat y z || a.composites.any (!·.linkedForward.isEmpty) then
               some "linkedTagCompat holds outside a linked forward declaration"
             else match checkWellTyped t p with
               | .error err => some s!"checker: {err}"

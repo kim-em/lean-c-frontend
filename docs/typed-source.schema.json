@@ -1104,8 +1104,11 @@
           "type": "boolean"
         },
         "linkedForward": {
-          "description": "Set by linking only: an incomplete tagged entry standing for the forward declarations of units linked with several different completions of the tag, compatible with each (docs/AST.md, The composite table); optional, absent when false.",
-          "type": "boolean"
+          "description": "Set by linking only: of an incomplete tagged entry standing for forward declarations of units linked with several different completions of the tag in other units, the entries of those completions, each compatible with it (docs/AST.md, The composite table); optional, absent when empty.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nat"
+          }
         }
       },
       "required": [

@@ -565,10 +565,14 @@ edit 'd["types"].insert(0, {"kind": "pointer", "pointee": 0, "quals": {"const": 
   "$WORK/fwd.json"; refuse "forward type reference" json.decode "$WORK/fwd.json"
 edit 'd["target"] = "vax-vms"' "$WORK/target.json"; refuse "unknown target" json.target "$WORK/target.json"
 # Linking's entry of forward declarations (`linkedForward`, #474) is
-# incomplete and tagged: the decoder refuses the mark on a complete entry.
-edit 'c = next(c for c in d["composites"] if c["complete"]); c["linkedForward"] = True' "$WORK/linkedfwd.json"
+# incomplete and tagged, and lists completions of its tag: the decoder
+# refuses the list on a complete entry, and an entry that is not one.
+edit 'c = next(c for c in d["composites"] if c["complete"]); c["linkedForward"] = [0]' "$WORK/linkedfwd.json"
 refuse "linkedForward on a complete composite" json.decode "$WORK/linkedfwd.json"
-grep -qF "a composite marked linkedForward is complete or untagged" "$WORK/err" || bad "linkedForward: unclear message"
+grep -qF "a composite with linkedForward entries is complete or untagged" "$WORK/err" || bad "linkedForward: unclear message"
+edit 'd["composites"].append(dict(d["composites"][1], tag="__lcf_t474", complete=False, members=[], linkedForward=[0]))' "$WORK/linkedfwd2.json"
+refuse "linkedForward naming another tag's entry" json.decode "$WORK/linkedfwd2.json"
+grep -qF "is not a completion of the composite's tag" "$WORK/err" || bad "linkedForward target: unclear message"
 printf '{"format": "cfrontend/ast", "version": 1, ' > "$WORK/trunc.json"; refuse "truncated" json.parse "$WORK/trunc.json"
 printf '\xff\xfe' > "$WORK/binary.json"; refuse "binary" json.parse "$WORK/binary.json"
 python3 -c "import sys; sys.stdout.write('[' * 1000000)" > "$WORK/deep.json"; refuse "a million brackets" json.parse "$WORK/deep.json"

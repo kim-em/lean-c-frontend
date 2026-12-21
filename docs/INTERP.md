@@ -75,13 +75,16 @@ their objects:
   types and calls through function types compare as within one unit. A
   forward declaration (`struct S;`, `enum E;`, C23 `enum E : T;`) is the
   definition of its tag, when one unit defines it or all define it alike.
-  When units define a structure or union tag differently, the forward
-  declarations of the other units are one incomplete entry
-  (`Composite.linkedForward`) that is compatible with each of the
-  definitions (C11 6.2.7p1: compatibility across units is not
-  transitive): a call is compared with the definition it reaches pairwise,
-  as C requires, so a unit that only declares `struct H` may call
-  functions of two units that complete it differently. For an enum tag,
+  When other units define a structure or union tag differently, the
+  forward declarations are an incomplete entry
+  (`Composite.linkedForward`) that is compatible with each of those
+  definitions, not with its own units' (C11 6.2.7p1: compatibility across
+  units is not transitive): a call is compared with the definition it
+  reaches pairwise, as C requires, so a unit that only declares `struct H`
+  may call functions of two units that complete it differently, and a
+  pointer type derived from that entry has the generic pointer effective
+  type, which an object of a pointer type derived from either definition
+  may be read through (C11 6.5p7). For an enum tag,
   the forward declaration is the definition that the declarations of a
   shared external object or function connect it to, whatever the order of
   the files. Types that are not compatible stay distinct: an access or
