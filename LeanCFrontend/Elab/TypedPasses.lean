@@ -98,6 +98,8 @@ partial def markN : ExprNode → ExprNode
   | .sizeofExpr o v => .sizeofExpr o (markE v)
   | .offsetof t ds xs v => .offsetof t ds xs (markE v)
   | .typesCompatible a b ab bb v => .typesCompatible a b ab bb (markE v)
+  | .alignofExpr o v => .alignofExpr o (markE v)
+  | .unevaluatedBounds bs x => .unevaluatedBounds bs (markE x)
   | .generic c x ts os i => .generic c (markE x) ts os i
   | .builtinCall n as un l => .builtinCall n (as.map markE) un
     (match l with
@@ -218,6 +220,8 @@ where
     | .sizeofExpr o v => return .sizeofExpr o (← exprM g ob v)
     | .offsetof t ds xs v => return .offsetof t ds xs (← exprM g ob v)
     | .typesCompatible a b ab bb v => return .typesCompatible a b ab bb (← exprM g ob v)
+    | .alignofExpr o v => return .alignofExpr o (← exprM g ob v)
+    | .unevaluatedBounds bs x => return .unevaluatedBounds bs (← exprM g ob x)
     | .generic c x ts os i => return .generic c (← exprM g ob x) ts os i
     | .builtinCall n as un l => do
       let l : TypedSource.BuiltinLowering ← match l with

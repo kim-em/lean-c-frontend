@@ -103,6 +103,7 @@
 # #491: 14 entries re-recorded with main's binary at 194d8913 (in the lcf-aarch64 container), now run with the dialect and flags their own suites give them (STAGED_FLAG_TABLE in run.sh): --elementwise-builtins for tests/elementwise/progs (lean_h.c unchanged: the Lean toolchain's headers are given on the default target only), -fpermissive for tests/json/permissive, --minimal-math for minimal_math.c and minimal_math_nan.c, -fcommon for tests/staticdata/fcommon.c, and the dialect of the dialects: line for tests/layout/anonymous_member_attrs_c23.c (gnu23) and enums_c23.c (c23) (tests/profile/ok's --reject=all is for the default target only). The 10 that predate the split give a7f1831's output with the same flags but for the changes documented since (#281, #386, #335, #420, #402) and decision 77d's renaming of generated names (tests/staged/bijection.py): 0 unexplained. The other 4 (newer than a7f1831, or flags it lacks) give the result their suites expect
 # #498: tests/elab/ok/enum-const-paren.c and tests/json/const_exprs.c, new in #498, added with main's binary at 194d8913 (which includes #498), in the lcf-aarch64 container
 # #502: tests/embed/fixture/c/src/main.c and chains.c re-recorded with main's binary at 194d8913 (in the lcf-aarch64 container), now run as tests/embed/run.sh elaborates them, in their manifest's pinned environment (the manifest rule of STAGED_FLAG_TABLE: in tests/embed/fixture/c, as src/NAME.c, in gnu17, with -Iinc2 -Iinc), so main.c finds its headers (it was cpp.include-not-found) and both have their logical names (src/main.c, inc/a.h). Each output equals a7f1831's with the same flags but for #386 (capabilities), #420 (the align of the va_list composite's members), #402 (positions, sections) and decision 77d's renaming (tests/staged/bijection.py): 0 unexplained
+# #503: tests/json/as_written.c, new in #503, added with main's binary at 4bc7ef66 (the branch's gives the same output), in the lcf-aarch64 container
 tests/asm/aarch64-linux/basics.c 38e2816aeb0fa9f5bf0cdfbf167c7e722646b94e27540f857ab3318f055a95f3 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -2049,6 +2050,7 @@ tests/interp/unsupported/quick_exit_unflushed.c 43a6ef215e207a606e0fa27d9b73c9a9
 tests/interp/unsupported/undefined_fn.c c21edde48a48055d16279b5c7f7d567edd490964b47c0815e6c63f71000a1458
 tests/interp/unsupported/vla_large.c 61f92dffe9a493437b574d13975907af8eed778c1a900b1e6596b0be023fdb2b host
 tests/json/align.c 834bbb09863812086b5b9ff6f3fa10c3b2423d1f719c6c5866778fe5888f3606
+tests/json/as_written.c 98bf06f9d685e1dd47bc77350ec632c016ca94a49dc7f02261e677da7802df75
 tests/json/atomics.c 51d0efc87b1e52ebdd404a94d1da478d7a9d2b108940bb3b9ae55a84f2b4564e host
 tests/json/bits_enum.c 776ba22c4dec26a21d86a7f94fa107cf10cc53245109bd425b70b26726572460
 tests/json/char_pointer_sign.c b5656566a6098640817ec7fc0ce71b84e22d4534cd554ba1cf9d8d1181f43654 host

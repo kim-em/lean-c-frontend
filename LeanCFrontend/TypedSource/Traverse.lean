@@ -28,7 +28,8 @@ mutual
 def Expr.namesLocal (P : String → Bool) : Expr → Bool
   | .mk n _ _ _ _ => ExprNode.namesLocal P n
 def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
-  | .paren e _ | .sizeofExpr _ e | .offsetof _ _ _ e | .typesCompatible _ _ _ _ e | .generic _ e _ _ _ =>
+  | .paren e _ | .sizeofExpr _ e | .offsetof _ _ _ e | .typesCompatible _ _ _ _ e | .generic _ e _ _ _
+  | .alignofExpr _ e | .unevaluatedBounds _ e =>
     Expr.namesLocal P e
   -- (The object, the operand and the operation.)
   | .atomicCompound _ l r a => Expr.namesLocal P l || Expr.namesLocalO P r || AtomicLowering.namesLocal P a
@@ -146,7 +147,8 @@ compound literals included). -/
 def Expr.namesGlobal (P : String → Bool) : Expr → Bool
   | .mk n _ _ _ _ => ExprNode.namesGlobal P n
 def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
-  | .paren e _ | .sizeofExpr _ e | .offsetof _ _ _ e | .typesCompatible _ _ _ _ e | .generic _ e _ _ _ =>
+  | .paren e _ | .sizeofExpr _ e | .offsetof _ _ _ e | .typesCompatible _ _ _ _ e | .generic _ e _ _ _
+  | .alignofExpr _ e | .unevaluatedBounds _ e =>
     Expr.namesGlobal P e
   -- (The object, the operand and the operation.)
   | .atomicCompound _ l r a => Expr.namesGlobal P l || Expr.namesGlobalO P r || AtomicLowering.namesGlobal P a
@@ -263,7 +265,8 @@ evaluated. `foldSrcE` is the source traversal. -/
   let acc := f acc e
   let r := foldE f g
   match e.node with
-  | .paren x _ | .sizeofExpr _ x | .offsetof _ _ _ x | .typesCompatible _ _ _ _ x | .generic _ x _ _ _ => r acc x
+  | .paren x _ | .sizeofExpr _ x | .offsetof _ _ _ x | .typesCompatible _ _ _ _ x | .generic _ x _ _ _
+  | .alignofExpr _ x | .unevaluatedBounds _ x => r acc x
   -- (An atomic operation lowering expands: its operands, and a reference
   -- to each function it calls, as the expansion's calls have.)
   | .builtinCall _ _ _ (.atomic a) | .atomicCompound _ _ _ a | .atomicOp a =>
@@ -343,16 +346,22 @@ mutual
 /-- Fold `f` over every expression and `g` over every statement in `e` as
 written, outermost first: the source traversal, for readers of the
 source (spans, typedef names). Each `paren` node (a run of parentheses) and the expression in it
-are visited, and the operand of `sizeof` (`sizeofExpr`, `vlaSizeofExpr`),
-but not the value or size that typing computed for it. `foldE` is the
-evaluation traversal. -/
+are visited, and the operand of `sizeof` (`sizeofExpr`, `vlaSizeofExpr`)
+and of `__alignof__` (`alignofExpr`), but not the value or size that
+typing computed for it; and a type name's bounds that are not evaluated
+(`unevaluatedBounds`), which `Expr.rawNode` looks through, so the node
+itself is matched (`Expr.ownNode`). `foldE` is the evaluation traversal. -/
 partial def foldSrcE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (e : Expr) : σ :=
   let acc := f acc e
   let r := foldSrcE f g
-  match e.rawNode with
-  | .paren x _ | .sizeofExpr x _ | .vlaSizeofExpr x _ _ => r acc x
+  match e.ownNode with
+  | .paren x _ | .sizeofExpr x _ | .vlaSizeofExpr x _ _ | .alignofExpr x _ => r acc x
   | .offsetof _ _ xs _ => xs.foldl r acc
   | .typesCompatible _ _ ab bb _ => bb.foldl (fun acc (_, x) => r acc x) (ab.foldl (fun acc (_, x) => r acc x) acc)
+  -- (The bounds as written, then the expression they are written in: the
+  -- `sizeof` or `_Alignof`, a leaf, or the cast, whose operand follows
+  -- its type name.)
+  | .unevaluatedBounds bs x => r (bs.foldl (fun acc (_, y) => r acc y) acc) x
   | .generic c x _ os i => (os.extract i os.size).foldl r (r ((os.extract 0 i).foldl r (r acc c)) x)
   -- An atomic builtin has its operands in the operation typing resolved
   -- alone (its `args` are empty, `Elab.atomicCallE`), as an `atomicOp`
@@ -448,6 +457,8 @@ def ExprNode.operandsSpanned : ExprNode → Bool
   | .atomicOp a => a.operands.all (·.span != {})
   | .offsetof _ _ xs v => v.span != {} && xs.all (·.span != {})
   | .typesCompatible _ _ ab bb v => v.span != {} && ab.all (·.2.span != {}) && bb.all (·.2.span != {})
+  | .unevaluatedBounds bs e => e.span != {} && bs.all (·.2.span != {})
+  | .alignofExpr a b => a.span != {} && b.span != {}
   | .atomicCompound _ l rhs a => a.operands.all (·.span != {}) && l.span != {} && rhs.all (·.span != {})
   | .paren e _ | .conv _ e _ _ _ | .vlaSizeof _ e | .unary _ _ e | .logNot e | .deref e _ | .addrOf e
   | .member e _ _ | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _
@@ -484,6 +495,8 @@ partial def fillN (sp : Span) : ExprNode → ExprNode
   | .offsetof t ds xs v => .offsetof t ds (xs.map (fillE sp)) (fillE sp v)
   | .typesCompatible a b ab bb v =>
     .typesCompatible a b (ab.map fun (n, x) => (n, fillE sp x)) (bb.map fun (n, x) => (n, fillE sp x)) (fillE sp v)
+  | .alignofExpr o v => .alignofExpr (fillE sp o) (fillE sp v)
+  | .unevaluatedBounds bs x => .unevaluatedBounds (bs.map fun (n, y) => (n, fillE sp y)) (fillE sp x)
   | .generic c x ts os i => .generic (fillE sp c) (fillE sp x) ts (os.map (fillE sp)) i
   | .builtinCall n as un l => .builtinCall n (as.map (fillE sp)) (un.map (fillE sp))
     (match l with

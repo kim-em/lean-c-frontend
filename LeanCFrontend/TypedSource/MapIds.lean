@@ -83,6 +83,8 @@ partial def node (m : IdMap) : ExprNode → ExprNode
       | .index i => .index i) (xs.map m.expr) (m.expr v)
   | .typesCompatible a b ab bb v =>
     .typesCompatible (m.qt a) (m.qt b) (ab.map fun (n, x) => (n, m.expr x)) (bb.map fun (n, x) => (n, m.expr x)) (m.expr v)
+  | .alignofExpr o v => .alignofExpr (m.expr o) (m.expr v)
+  | .unevaluatedBounds bs x => .unevaluatedBounds (bs.map fun (n, y) => (n, m.expr y)) (m.expr x)
   | .generic c x ts os i => .generic (m.expr c) (m.expr x) (ts.map (·.map m.qt)) (os.map m.expr) i
   | .builtinCall n as un l => .builtinCall n (as.map m.expr) (un.map m.expr) (match l with
     | .libCall s d c => .libCall s (m.fun d) (m.fun c)

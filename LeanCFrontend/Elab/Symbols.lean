@@ -150,6 +150,8 @@ partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
   | .offsetof t ds xs v => .offsetof t ds (xs.map (expr f)) (expr f v)
   | .typesCompatible a b ab bb v =>
     .typesCompatible a b (ab.map fun (n, x) => (n, expr f x)) (bb.map fun (n, x) => (n, expr f x)) (expr f v)
+  | .alignofExpr o v => .alignofExpr (expr f o) (expr f v)
+  | .unevaluatedBounds bs x => .unevaluatedBounds (bs.map fun (n, y) => (n, expr f y)) (expr f x)
   | .generic c x ts os i => .generic (expr f c) (expr f x) ts (os.map (expr f)) i
   | .builtinCall n as un l => .builtinCall n (as.map (expr f)) (un.map (expr f))
     (match l with

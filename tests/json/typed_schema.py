@@ -10,7 +10,8 @@ variably modified declarators as written (`vmTypeName`, `vlaObject`, and
 no `vlaFree`, `vlaExit` and `vmDecl` statements, which lowering makes), the
 evaluated `typeof` operands (`typeofOperand`), the generic selections
 (`generic`), builtin calls (`builtinCall`), `__builtin_offsetof` and
-`__builtin_types_compatible_p` (`offsetof`, `typesCompatible`), the compound assignments of atomic
+`__builtin_types_compatible_p` (`offsetof`, `typesCompatible`), GNU `__alignof__` of an expression
+(`alignofExpr`), the type names' bounds that are not evaluated (`unevaluatedBounds`), the compound assignments of atomic
 objects (`atomicCompound`), the atomic operations typing resolved, which
 lowering expands (`atomic`, in `builtinCall`, `atomicCompound` and
 `atomicOp`), block-scope typedef declarations (`typedef`), the
@@ -217,7 +218,10 @@ def derive(ast):
                             "pointer": {"$ref": "#/$defs/ptrConst"}, "key": nat},
              "required": ["kind", "e", "value", "pointer", "key"], "additionalProperties": False},
             obj("rangeValue", temp=decl, e=ex, key=nat),
-            obj("string", units={"type": "array", "items": nat}, key=nat),
+            dict(obj("string", e=ex, units={"type": "array", "items": nat}, key=nat),
+                 description=("Init.string: a character array from a string literal, the literal as "
+                              "written (with its parentheses; its string is in sourceOnly) and its "
+                              "code units, which lowering stores.")),
             dict(obj("list", loc=pos, span=span, items={"type": "array", "items": item, "minItems": 1}),
                  description="A braced list: its position and span (its braces'), and its items."),
             dict(obj("compound", type={"$ref": "#/$defs/typeRef"}, loc=pos, span=span,
@@ -345,13 +349,22 @@ def derive(ast):
                                      "written, its two types, the hidden bounds of each (name and "
                                      "size expression, not evaluated) and the int constant 1 or 0, which "
                                      "lowering gives.")))
+    alts.insert(6, dict(expr_alt("alignofExpr", operand=ex, value=ex),
+                        description=("ExprNode.alignofExpr: GNU __alignof__ of an expression as "
+                                     "written, the operand (not evaluated) and the alignment, which "
+                                     "lowering gives.")))
+    alts.insert(7, dict(expr_alt("unevaluatedBounds", bounds=tc_bounds, e=ex),
+                        description=("ExprNode.unevaluatedBounds: the hidden bounds of a type name "
+                                     "that are not evaluated (name and size expression), in sizeof, "
+                                     "_Alignof or a cast in a static initialiser, and the expression "
+                                     "they are written in, which lowering gives.")))
     # A compound assignment, increment or decrement of an atomic object.
-    alts.insert(7, dict(expr_alt("atomicCompound", op={"type": "string"}, lhs=ex,
+    alts.insert(9, dict(expr_alt("atomicCompound", op={"type": "string"}, lhs=ex,
                                  rhs={"oneOf": [{"type": "null"}, ex]}, value=at),
                         description=("ExprNode.atomicCompound: a compound assignment, increment or "
                                      "decrement of an atomic object as written, with the atomic "
                                      "read-modify-write typing resolved, which lowering expands.")))
-    alts.insert(8, dict(expr_alt("atomicOp", value=at),
+    alts.insert(10, dict(expr_alt("atomicOp", value=at),
                         description=("ExprNode.atomicOp: the read or the assignment of an atomic object "
                                      "that is not lock-free, as typing resolved it, which lowering "
                                      "expands.")))

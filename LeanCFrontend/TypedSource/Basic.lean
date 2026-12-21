@@ -368,6 +368,22 @@ inductive ExprNode where
   `value`, the result, the `int` constant 1 or 0, whose type, category and
   position the node has. Lowering gives `value`. -/
   | typesCompatible (a b : QualType) (aBounds bBounds : Array (String × Expr)) (value : Expr)
+  /-- GNU `__alignof__ e` of an expression as written: the operand
+  `operand`, typed and not evaluated, and `value`, the alignment typing
+  gave it (an `alignofType` node, or an integer constant of type `size_t`),
+  whose type, category and position the node has. Lowering, `Expr.node`
+  and `Expr.rawNode` see `value` (#503). -/
+  | alignofExpr (operand value : Expr)
+  /-- A type name's variable length array bounds as written that are not
+  evaluated (C11 6.7.6.2p5 leaves that unspecified, and they are not), in
+  `sizeof` or `_Alignof` of a type that is not a variable length array
+  (`sizeof (int (*)[++n])`) or a cast in a static initialiser: each
+  bound's name and its size expression, typed and not evaluated (an empty
+  name for the operand of a `typeof` of variably modified type, as
+  `typesCompatible`'s), and the expression `e` they are written in, whose
+  type, category and position the node has. Lowering, `Expr.node` and
+  `Expr.rawNode` see `e` (#503). -/
+  | unevaluatedBounds (bounds : Array (String × Expr)) (e : Expr)
   /-- A generic selection (C11 6.5.1.1) as written: the controlling
   expression (typed, without lvalue conversion, not evaluated), the
   selected association's expression `selected`, whose type, category and
@@ -550,9 +566,12 @@ inductive Init where
   range in layout order that later designators leave, and reads it at the
   others, so that `e` is stored once. -/
   | rangeValue (temp : LocalDecl) (e : Expr) (key : Nat)
-  /-- A character array initialised from a string literal's code units
-  (with the terminating null character, which may not fit). -/
-  | string (units : Array Nat) (key : Nat)
+  /-- A character array initialised from a string literal: the literal as
+  written (`e`, with any parentheses around it, `char s[] = (("abc"));`,
+  typed and not evaluated: its string is in the source-only storage,
+  `SourceOnly.strings`, #503), and its code units (with the terminating
+  null character, which may not fit), which lowering stores. -/
+  | string (e : Expr) (units : Array Nat) (key : Nat)
   /-- A braced list (`{ ... }`, not empty) for an aggregate, or for a
   scalar or a character array from a string literal in braces: its items in
   list order, and the position and span of the braces. -/
@@ -709,7 +728,8 @@ partial def Init.mapM {m : Type → Type} [Monad m] (f : Expr → m Expr) (g : I
     let (x, p) ← v x p
     return .scalar e x p k
   | .rangeValue t e k => return .rangeValue (d t) (← f e) k
-  | .string us k => pure (.string us k)
+  -- (The literal as written is not lowered: only the code units are.)
+  | .string e us k => return .string (← if live then pure e else f e) us k
   | .steps ss => return .steps (← ss.mapM g)
   | .list items l s => return .list (← items.mapM fun it@(.mk ds p i o) => do
       if live then
@@ -754,10 +774,23 @@ namespace Expr
 
 /-- The node, as written: a `paren` node is its own. An enumeration
 constant is the node of its value (`intConst`), as the elaborator reads it
-(its name is only for the readers of the tree, #487). -/
+(its name is only for the readers of the tree, #487), and `__alignof__` of
+an expression and an expression with unevaluated bounds (`alignofExpr`,
+`unevaluatedBounds`) are the node of the expression typing made for them
+(#503). `ownNode` is the node itself. -/
 def rawNode : Expr → ExprNode
   | .mk (.enumConst _ v) _ _ _ _ => .intConst v
+  -- (The value of `__alignof__ e` and an expression with unevaluated
+  -- bounds, as the elaborator made them before the tree kept them, #503:
+  -- an `alignofType` node or a constant, and a `sizeofType`,
+  -- `alignofType` or `conv` node, none of them one this maps.)
+  | .mk (.alignofExpr _ (.mk n _ _ _ _)) _ _ _ _ | .mk (.unevaluatedBounds _ (.mk n _ _ _ _)) _ _ _ _ => n
   | .mk n _ _ _ _ => n
+/-- The node itself, as typing made it: unlike `rawNode`, an enumeration
+constant's, `__alignof__`'s of an expression and that of an expression
+with unevaluated bounds (`alignofExpr`, `unevaluatedBounds`), for the
+readers of the tree as written. -/
+def ownNode : Expr → ExprNode | .mk n _ _ _ _ => n
 def ty : Expr → QualType | .mk _ t _ _ _ => t
 def cat : Expr → ValueCat | .mk _ _ c _ _ => c
 def loc : Expr → SrcPos | .mk _ _ _ l _ => l
@@ -794,7 +827,8 @@ def builtinValue (l : BuiltinLowering) (args : Array Expr) (ty : QualType) (cat 
   | .atomic _ => .mk (.intConst 0) ty cat loc span
 
 /-- The expression inside any parentheses, the value of a `sizeof`
-expression, of `__builtin_offsetof` and of `__builtin_types_compatible_p`,
+expression, of `__alignof__` of an expression, of `__builtin_offsetof` and
+of `__builtin_types_compatible_p`, an expression with unevaluated bounds,
 the selected association of a generic selection, what a builtin call
 lowers to (`builtinValue`), the expression of a native atomic
 operation and the value of a statement expression that is an lvalue
@@ -805,6 +839,8 @@ def unparen : Expr → Expr
   | .mk (.sizeofExpr _ v) _ _ _ _ => v.unparen
   | .mk (.offsetof _ _ _ v) _ _ _ _ => v.unparen
   | .mk (.typesCompatible _ _ _ _ v) _ _ _ _ => v.unparen
+  | .mk (.alignofExpr _ v) _ _ _ _ => v.unparen
+  | .mk (.unevaluatedBounds _ v) _ _ _ _ => v.unparen
   | .mk (.generic _ x _ _ _) _ _ _ _ => x.unparen
   | e@(.mk (.builtinCall _ as _ (.arg none)) _ _ _ _) =>
     if h : 0 < as.size then as[0].unparen else e

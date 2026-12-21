@@ -864,6 +864,32 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **The typed source tree keeps unevaluated bounds, `__alignof__`
+  operands and string initialisers as written** (#503, milestone 18; in
+  place in typed source tree version 1, from the commit that makes it;
+  docs/AST.md, *The typed source tree*). The size expressions of a type
+  name that are not evaluated, which the tree dropped, are kept, typed,
+  with their spans, in the new node `unevaluatedBounds` (`bounds`, each
+  with `bound` and `size` as `typesCompatible`'s, and `e`, the expression
+  they are written in, which lowering gives): in `sizeof` of a type that
+  is not a variable length array (`sizeof (int (*)[++n])`), in
+  `_Alignof`, and in a cast to a variably modified type in a static
+  initialiser. GNU `__alignof__` of an expression keeps its operand, in
+  the new node `alignofExpr` (`operand`, `value`), as `sizeofExpr` does.
+  The initialiser `string` of a character array has a new required member
+  `e`, before `units`: the string literal as written, with its
+  parentheses and spans (`char s[] = (("abc"));`), typed, whose string is
+  in `sourceOnly.strings` (a generated name `.str.OWNER.sN`); the program's
+  `strings` are as before. And the conversion of a cast to a variably
+  modified type (inside `vmTypeName` or `unevaluatedBounds`) has the
+  cast's span; it had its operand's. Lowering drops all of it: the AST,
+  its JSON and every other output are unchanged. `Expr.rawNode` and
+  `Expr.node` see through the two new nodes (to `e` and `value`);
+  `Expr.ownNode` is the node itself. Not kept yet: the bounds of a
+  parameter's declarator in a prototype that is not a definition's, the
+  type name of `_Alignas (type)`, and the operands of
+  `__atomic_always_lock_free` and `__atomic_is_lock_free` when they fold
+  to a constant.
 - **The typed source tree keeps integer constant expressions as written**
   (#487, milestone 18; in place in typed source tree version 1, from the
   commit that makes it; docs/AST.md, *The typed source tree*). Each

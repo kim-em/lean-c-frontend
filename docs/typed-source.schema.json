@@ -2264,6 +2264,96 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "alignofExpr"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            },
+            "operand": {
+              "$ref": "#/$defs/expr"
+            },
+            "value": {
+              "$ref": "#/$defs/expr"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "span",
+            "operand",
+            "value"
+          ],
+          "additionalProperties": false,
+          "description": "ExprNode.alignofExpr: GNU __alignof__ of an expression as written, the operand (not evaluated) and the alignment, which lowering gives."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "unevaluatedBounds"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            },
+            "bounds": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "bound": {
+                    "type": "string"
+                  },
+                  "size": {
+                    "$ref": "#/$defs/expr"
+                  }
+                },
+                "required": [
+                  "bound",
+                  "size"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "e": {
+              "$ref": "#/$defs/expr"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "span",
+            "bounds",
+            "e"
+          ],
+          "additionalProperties": false,
+          "description": "ExprNode.unevaluatedBounds: the hidden bounds of a type name that are not evaluated (name and size expression), in sizeof, _Alignof or a cast in a static initialiser, and the expression they are written in, which lowering gives."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "builtinCall"
             },
             "type": {
@@ -8985,6 +9075,9 @@
             "kind": {
               "const": "string"
             },
+            "e": {
+              "$ref": "#/$defs/expr"
+            },
             "units": {
               "type": "array",
               "items": {
@@ -8997,10 +9090,12 @@
           },
           "required": [
             "kind",
+            "e",
             "units",
             "key"
           ],
-          "additionalProperties": false
+          "additionalProperties": false,
+          "description": "Init.string: a character array from a string literal, the literal as written (with its parentheses; its string is in sourceOnly) and its code units, which lowering stores."
         },
         {
           "type": "object",
