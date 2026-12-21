@@ -33,7 +33,9 @@ type (#350, #356). The rule, found by black-box tests of GCC (docs/AST.md,
   the rule applies to `X`. Otherwise the value is the larger of the
   alignment of `*P`'s type and of what the pointer that remains points to
   (`ptrAlignAt`: `*(char *)p`, for `long *p`, is 8; `*(char *)(a + 1)`,
-  for an array `a`, is 1);
+  for an array `a`, is 1), where GCC moves conversions over an addition to
+  a pointer converted into it (`convOverAdd`: `*(char *)(long *)((char *)p
+  + 8)` is 8, `*(char *)(int *)((char *)p + 8)` 1, #462);
 - any other expression (an rvalue, a compound or string literal): the
   alignment of its type, with the alignment of an aligned type
   (`Quals.align`) that GCC keeps on a value (`valueCandidates`): a read
@@ -451,7 +453,11 @@ partial def mergeRuns (wild forAlign : Bool) (l : List PtrStep) (i : Nat) (t : I
     | some u =>
       let t' := t + u
       if offsetZero (some t') then .inl (i + convs + n)
-      else mergeRuns wild forAlign (rest.drop n) (i + convs + n) t' (i + convs)
+      -- (A run whose offsets add up to 0 is gone before GCC merges: the
+      -- merged addition keeps the type of the one above it, `*(char *)
+      -- ((char *)(p + 0) + 1)` is 1 for `long *p`, #462.)
+      else mergeRuns wild forAlign (rest.drop n) (i + convs + n) t'
+        (if offsetZero (some u) then start else i + convs)
     | none => .inr start
   | _ => .inr start
 
@@ -508,6 +514,378 @@ def addOverConv (l : List (PtrStep × AExpr)) : Bool :=
   (run.dropWhile (!·.1 matches .add ..)).any fun (k, p) => k matches .conv && match p.rawNode with
     | .conv _ x _ _ _ => !CType.same x.ty.ty p.ty.ty
     | _ => true
+
+/-- Whether the step `k` of a walk is the address of a subscript of a
+pointer, `&q[i]`, which GCC takes as `q + i`. -/
+def ptrSubStep (k : PtrStep × AExpr) : Bool :=
+  k.1 matches .amp true && match (stripParens k.2).unparen.rawNode with
+    | .addrOf x => match (stripParens x).unparen.rawNode with
+      | .deref q true => !arraySubscript q
+      | _ => false
+    | _ => false
+
+/-- Whether the steps `l` (from where a walk stops) have, in a chain of
+additions, addresses of subscripts of pointers, conversions, decays and
+`&*`, a conversion to another type or a decay with an addition both above
+and below it, which GCC merges across it (`*((short *)(p + i) + 1)` is 8
+for `long *p`, #462), by rules the frontend follows only for constant
+offsets (`mergeRuns`). -/
+def convBetweenAdds (l : List (PtrStep × AExpr)) : Bool :=
+  let chain := l.takeWhile fun k => k.1 matches .add .. | .conv | .decay | .amp false || ptrSubStep k
+  let isAdd (k : PtrStep × AExpr) : Bool := k.1 matches .add .. || ptrSubStep k
+  let isConv (k : PtrStep × AExpr) : Bool := k.1 matches .decay || (k.1 matches .conv && match k.2.rawNode with
+    | .conv _ x _ _ _ => !CType.same x.ty.ty k.2.ty.ty
+    | _ => true)
+  let rest := chain.dropWhile (!isAdd ·)
+  let rest := rest.dropWhile (!isConv ·)
+  !rest.isEmpty && rest.any isAdd
+
+/-- Whether the step `k` is a conversion to another type (`CType.same`) or
+a decay. -/
+def realConvStep (k : PtrStep × AExpr) : Bool :=
+  k.1 matches .decay || (k.1 matches .conv && match k.2.rawNode with
+    | .conv _ x _ _ _ => !CType.same x.ty.ty k.2.ty.ty
+    | _ => true)
+
+/-- Whether a walk has the address of a subscript of a pointer (`&q[i]`,
+which GCC takes as `q + i`, but the walk as the address of an element) in
+a run of additions (with `&*` and casts to the same type) whose offsets
+add up to 0, or may (`addRun`), next to a conversion GCC then folds with
+what is on its other side: one below the run (`*(char *)&((char *)pa)[-1]
++ 1` is 8 for `long (*pa)[2]`), or one above it with an addition above
+it (`((short *)(&p[1] - 1))[4]` is 2 for `long *p`), #462; below one at
+the index `j`, where the walk stops, `convOverAdd` follows. -/
+def subRunCancels (steps : Array (PtrStep × AExpr)) (base : AExpr) (j : Nat) : Bool := Id.run do
+  let l := steps.toList
+  let inRun (k : PtrStep × AExpr) : Bool :=
+    k.1 matches .add .. | .amp false || ptrSubStep k || (k.1 matches .conv && !realConvStep k)
+  for h : s in [0:l.length] do
+    if !ptrSubStep l[s] then continue
+    -- The run around it.
+    let mut lo := s
+    while lo > 0 && inRun l[lo - 1]! do lo := lo - 1
+    let mut hi := s
+    while hi + 1 < l.length && inRun l[hi + 1]! do hi := hi + 1
+    let run := ((l.drop lo).take (hi + 1 - lo)).map (·.1)
+    let adds := run.filter (· matches .add ..)
+    let (_, t, w) := addRun adds
+    if !(offsetZero t || w) then continue
+    let below : Bool := match l[hi + 1]? with
+      | some k => realConvStep k
+      | none => (stripParens base).unparen.rawNode matches .conv .arrayDecay .. ||
+        match (stripParens base).unparen.rawNode with
+        | .conv .lvalue y _ _ _ => !y.ty.quals.isNone
+        | _ => false
+    let above : Bool := lo > 0 && realConvStep l[lo - 1]! &&
+      ((l.take (lo - 1)).reverse.takeWhile (fun k => inRun k || realConvStep k)).any (·.1 matches .add ..)
+    -- (One where the walk stops, `convOverAdd` follows below it.)
+    if (below && s != j) || above then return true
+  return false
+
+/-- Whether a typedef name (`QualType.written`) appears anywhere in `q`. -/
+partial def anyWritten (q : QualType) : Bool :=
+  q.written.isSome || match q.ty with
+    | .pointer t | .array t _ => anyWritten t
+    | .function (.mk r ps _ _) => anyWritten r || ps.any anyWritten
+    | _ => false
+
+/-- Whether the types `a` and `b`, which are the same type (`CType.same`),
+are the same type for GCC, which tells typedef names apart at every level
+(`L *` and `long *` differ, for `typedef long L`): `some false` where a
+level has a typedef name in one and not the other, or two different ones;
+`none` where both have the same name (a typedef of that name in another
+scope is another type) or a function type has one; otherwise `some true`. -/
+partial def namesAgree (a b : QualType) : Option Bool :=
+  match a.written, b.written with
+  | some x, some y => if x == y then none else some false
+  | none, none =>
+    match a.ty, b.ty with
+    | .pointer x, .pointer y | .array x _, .array y _ => namesAgree x y
+    | .function _, .function _ => if anyWritten a || anyWritten b then none else some true
+    | .atomic .., _ | _, .atomic .. => none
+    | _, _ => some true
+  | _, _ => some false
+
+/-- Whether GCC 14 takes the pointer type `c` (the type of a conversion) as
+the type `ty` of the pointer `Y` a converted addition steps, in moving the
+conversion into the addition (`convOverAdd`), as black-box tests of GCC 14
+find it (#462): `(long *)((char *)p + 8)` is `p + 1` for `long *p`, not for
+`L *p` or `long *restrict p` (`typedef long L`), nor `(L *)` for `long *p`
+(but `(LP)`, for `typedef long *LP`, is, and `(LP)` is not for `LP p`): the
+type of `Y` must have no qualifier and no typedef name at the top, and be
+`c` with the typedef names below the top. `none` where the frontend cannot
+tell: a typedef name at the top of `ty` (which the parameter adjustment
+gives a pointer GCC does not name, `A a` for an array type `A`), the same
+typedef name in both, an atomic type, and every case after a `typeof` of
+an expression has been typed (`State.typeofExprSeen`), whose type drops the
+name at the top. -/
+def gccSameType? (st : State) (c ty : QualType) : Option Bool :=
+  if !c.ty.isPointer then some false
+  else if ty.ty.isAtomic then none
+  else if !CType.same c.ty ty.ty then some false
+  else if !ty.quals.isNone || ty.quals.align != 0 then some false
+  else if st.typeofExprSeen || ty.written.isSome then none
+  else match c.ty, ty.ty with
+    | .pointer x, .pointer y => namesAgree x y
+    | _, _ => none
+
+/-- The pointer `Y` a converted addition steps (`convOverAdd`), at the
+bottom of a walk (`ptrWalk`): its type as GCC has it, and the alignment
+of what it points to; `none` for a pointer whose type the frontend cannot
+tell so. The value of an object, its declared type (with its qualifiers
+and typedef name: `long *restrict p` is not a `long *` there); a call, its
+result type; `&x`, a pointer to `x`'s type; an array `a` decayed, which
+GCC takes as `&a` converted, a pointer to the array's type
+(`(long (*)[4])((char *)a + 8)` is `&a + 8` for `long a[4]`); an
+assignment, a compound assignment, an increment or a decrement of an
+unqualified object, its declared type (`*(char *)(long *)((char *)(p = q)
++ 8)` is 8), with 1 for an assignment of a constant (`isConst`, as
+`assignedConstant?`: `*(char *)(long *)((char *)(p = a) + 8)` is 1; but
+not converted, the caller refuses it, `*(char *)((long *)(p = &x) - 4)` is
+8), and none where the frontend cannot tell whether it is one, `p = a + i -
+i`). -/
+def convAddBase? (st : State) (isConst : AExpr → Option Bool) (base : AExpr) : Option (QualType × Nat) :=
+  let b := (stripParens base).unparen
+  let ofType (t : QualType) : Option (QualType × Nat) := match t.ty with
+    | .pointer q => some (t, pointeeAlign st q)
+    | _ => none
+  let unqual (l : AExpr) : Bool := l.ty.quals.isNone && l.ty.quals.align == 0
+  match b.rawNode with
+  | .conv .lvalue y _ _ _ =>
+    match (stripParens y).unparen.rawNode with
+    | .var _ | .member .. | .deref .. => ofType y.ty
+    | _ => none
+  -- (The declared result type, with its typedef name, which the call's
+  -- type drops: `*(char *)(long *)((char *)f () + 1)` is 1 for `LP f
+  -- (void)`, `typedef long *LP`.)
+  | .call _ _ (.mk ret ..) _ =>
+    if b.ty.quals.isNone && b.ty.quals.align == 0 && CType.same ret.ty b.ty.ty then
+      ofType (.mk ret.ty {} ret.written)
+    else none
+  | .addrOf _ => ofType b.ty
+  | .conv .arrayDecay y _ _ _ =>
+    match (stripParens y).unparen.rawNode with
+    | .var _ | .member .. => some (.mk (.pointer y.ty) {} none, pointeeAlign st y.ty)
+    | _ => none
+  | .assign l r =>
+    if !unqual l then none else match isConst r with
+      | some c => (ofType l.ty).map fun (t, v) => (t, if c then 1 else v)
+      | none => none
+  | .ptrCompoundAssign l .. | .ptrIncDec _ _ l _ => if unqual l then ofType l.ty else none
+  | _ => none
+
+/-- Every alignment GCC may give what the pointer whose walk is `steps` and
+`base` points to, in a fold the frontend does not follow: 1, and that of
+the target of each pointer type along the walk (`unsure`, widened). -/
+partial def walkAligns (st : State) (steps : Array (PtrStep × AExpr)) (base : AExpr) : Array Nat := Id.run do
+  let mut out : Array Nat := #[1]
+  let push (out : Array Nat) (v : Nat) : Array Nat := if out.contains v then out else out.push v
+  for (_, e) in steps do
+    if let .pointer t := e.ty.ty then out := push out (pointeeAlign st t)
+  if let .pointer t := base.ty.ty then out := push out (pointeeAlign st t)
+  let b := (stripParens base).unparen
+  match b.rawNode with
+  | .conv .lvalue y _ _ _ =>
+    if let .pointer t := y.ty.ty then out := push out (pointeeAlign st t)
+  | .conv .arrayDecay y _ _ _ => out := push out (pointeeAlign st y.ty)
+  -- (A comma expression's right operand, which GCC may look into.)
+  | .comma _ r =>
+    let (rs, rb) := ptrWalk st r
+    for v in walkAligns st rs rb do out := push out v
+  | _ => pure ()
+  return out
+
+/-- Whether `a` is the address of a subscript of a pointer (`&Q[i]`, not of
+an array) whose pointer `Q`'s walk (`ptrWalk`) ends at a comma expression
+whose right operand is an addition or an address, of another type
+(`(char *)(0, p + 1)`, `(char *)(0, &p[1])` for `long *p`) but not an
+address constant (`isConst`: `(char *)(0, &x)` is 1), which GCC moves the
+conversions into (#462). -/
+def subOfCommaAdd (st : State) (isConst : AExpr → Bool) (a : AExpr) : Bool :=
+  let addOrAddr (r : AExpr) : Bool :=
+    match (stripParens r).unparen.rawNode with
+    | .ptrAdd .. | .addrOf _ => true
+    | _ => false
+  let ofBase (b : AExpr) : Bool :=
+    let c := (ptrWalk st b).2.unparen
+    match c.rawNode with
+    | .comma _ r => !CType.same b.ty.ty c.ty.ty && addOrAddr r && !isConst r
+    | _ => false
+  match (stripParens a).unparen.rawNode with
+  | .addrOf x =>
+    match (stripParens x).unparen.rawNode with
+    | .deref q _ =>
+      match (stripParens q).unparen.rawNode with
+      | .ptrAdd b .. => !arraySubscript q && ofBase b
+      | _ => false
+    | _ => false
+  | _ => false
+
+/-- Whether the steps `steps` of a walk that ends at an assignment end with
+an addition to it, and a conversion GCC does not strip (to another pointer
+type) lies between two additions that are not 0, which GCC merges across
+it (`mergeRuns`, #462). -/
+def mergedOverAssign (steps : Array (PtrStep × AExpr)) : Bool := Id.run do
+  let some (.add .., _) := steps.back? | return false
+  let nonzero (k : PtrStep) : Bool := match k with
+    | .add b _ _ => !offsetZero b
+    | _ => false
+  let realConv (e : AExpr) : Bool := match e.unparen.rawNode with
+    | .conv _ x _ _ _ => !CType.same e.ty.ty x.ty.ty
+    | _ => false
+  let l := steps.toList
+  for h : k in [0:l.length] do
+    if l[k]!.1 matches .conv && realConv l[k]!.2 then
+      if (l.take k).any (nonzero ·.1) && (l.drop (k + 1)).any (nonzero ·.1) then return true
+  return false
+
+/-- GCC 14's folding of conversions over a pointer addition whose pointer is
+itself converted (black-box tests of GCC 14 at `-O0` and `-O2`, #462), for
+the alignment of what the pointer points to: the run of additions at the
+index `start` of `steps` (an addition, or the address of a subscript of a
+pointer, `&q[i]`, which is `q + i`), with the conversions `upper` above it
+(their types, from the bottom up). GCC moves each conversion over the
+addition into it, onto the pointer `Y` the conversions below the run
+convert (the decay of an array `*Q` is `Q` converted, and an array `a`
+decayed is `&a` converted), until one converts to the type of `Y`
+(`gccSameType?`), where the addition becomes one to `Y`: the alignment of
+what `Y` points to (`*(char *)(long *)((char *)p + 8)` is 8 for `long *p`,
+as `*(char *)(long *)(short *)((char *)p + 8)` and `*(char *)(void *)(long
+*)((char *)p + i)` are). Otherwise the addition has the type of the
+topmost conversion, whose target's alignment it gives
+(`*(char *)(int *)((char *)p + 8)` is 1). A run whose offsets add up to 0
+is `Y` (`*(char *)(int *)&((char *)p)[0]` is 8); with `zero`, a run that
+may be folded to one (`addRun`) is either. `none` when the run's pointer is
+not converted, which the caller follows as before; every value
+(`walkAligns`) when what is below the conversions is not a pointer whose
+type the frontend knows (`convAddBase?`; another addition, `(char *)(p +
+i) + 1`, which GCC merges, or `&a[1]`). -/
+def convOverAdd (st : State) (isConst : AExpr → Option Bool) (steps : Array (PtrStep × AExpr)) (base : AExpr)
+    (upper : List QualType) (start : Nat) (zero : Bool) : Option (Array Nat) := Id.run do
+  let wide := walkAligns st steps base
+  -- The run: additions, and the addresses of subscripts of pointers
+  -- (`&q[i]`, `q + i`) and `&*` between them.
+  let ptrSub := ptrSubStep
+  let l := steps.toList.drop start
+  let run := l.takeWhile fun k => k.1 matches .add .. | .amp false || ptrSub k
+  -- (Without the `&*` at its end, which belong below it.)
+  let run := (run.reverse.dropWhile (·.1 matches .amp false)).reverse
+  let n := run.length
+  let kinds := (run.filter (·.1 matches .add ..)).map (·.1)
+  if kinds.isEmpty then return none
+  -- Below it: conversions, decays, `&*`, and additions of 0, which GCC
+  -- drops (`(char *)(pa + 0) + 8`).
+  let lower := (l.drop n).takeWhile fun k => k.1 matches .conv | .decay | .amp false | .add (some 0) _ (some false)
+  let atBase := start + n + lower.length == steps.size
+  -- GCC converts an array decayed (`&a`), and the value of a qualified
+  -- pointer object to the unqualified type: `*(char *)(rp + 1)` is 1 for
+  -- `long *restrict rp`, as `*(char *)(lcp + 1)` for `long *const lcp`
+  -- (but `*(char *)&rp[1]` is 8: a subscript does not convert it, and a
+  -- run with one is not followed).
+  let b := (stripParens base).unparen
+  let qualRead := lower.all (·.1 matches .amp false | .add ..) && match b.rawNode with
+    | .conv .lvalue y _ _ _ => !y.ty.quals.isNone
+    | _ => false
+  let viaSub := match start, steps[start - 1]? with
+    | 0, _ => false
+    | _, some k => ptrSub k
+    | _, none => false
+  -- (A run that cancels, with subscripts in it, which the caller has not
+  -- passed: what is above it is not followed, `((int *)(&p[1] - 1))[1]`
+  -- is 4 for `long *p`.)
+  if offsetZero (addRun kinds).2.1 && !zero then return some wide
+  if qualRead && (viaSub || run.any ptrSub) then
+    return if viaSub && n == 1 then none else some wide
+  let implicit := atBase && (qualRead || b.rawNode matches .conv .arrayDecay ..)
+  if !(implicit || lower.any (·.1 matches .conv | .decay)) then return none
+  if !atBase then return some wide
+  let some (ty, val) := convAddBase? st isConst base | return some wide
+  -- Whether the conversions below convert `Y` to another type for GCC, as
+  -- GCC folds them into one: none that ends at `Y`'s type (`(long *)p`, or
+  -- `(long *)(char *)p`, for `long *p`, is `p`), and where the frontend
+  -- cannot tell (`(L *)p`), every value.
+  let real : Option Bool := match lower.head? with
+    | none => some true
+    | some (_, e) =>
+      if !CType.same e.ty.ty ty.ty then some true
+      else match gccSameType? st e.ty ty with
+        | some true => some false
+        | _ => none
+  match real with
+  | none => return some wide
+  -- An addition to `Y` itself; but not to an assignment of a constant,
+  -- `*(char *)((long *)(p = &x) - 4)` is 8 where `*(char *)(p = &x)` is 1.
+  | some false =>
+    return some (match b.rawNode with
+      | .assign _ r => if isConst r != some false then wide else #[val]
+      | _ => #[val])
+  | some true => pure ()
+  let (_, t, w) := addRun kinds
+  let mut out : Array Nat := #[]
+  let push (out : Array Nat) (v : Nat) : Array Nat := if out.contains v then out else out.push v
+  if !offsetZero t then
+    match upper with
+    | [] =>
+      -- No conversion over the addition: it keeps its type.
+      let addTy : Option CType := steps[start]?.map (·.2.ty.ty)
+      match addTy with
+      | some (CType.pointer q) => out := push out (pointeeAlign st q)
+      | _ => return some wide
+    | _ =>
+      let topTy : Option CType := (upper.reverse.find? (·.ty.isPointer)).map (·.ty)
+      let top : Nat := match topTy with
+        | some (CType.pointer q) => pointeeAlign st q
+        | _ => 1
+      let rs := upper.map (gccSameType? st · ty)
+      if rs.any (· == some true) then out := push out val
+      else if rs.any (·.isNone) then
+        out := push out val
+        out := push out top
+      else out := push out top
+  if zero && (offsetZero t || w) then out := push out val
+  return some out
+
+/-- Whether the integer expression `e` is an integer constant expression
+once a comma expression in it is taken as its right operand, where GCC 14
+moves the comma expression out of an offset (`ptrAlignAt`): a comma
+expression whose right operand is one (`(i, 0)`, `(i, (j, 0))`), converted
+to an integer type or not (`(long) (i, 1)`), or such a one plus or minus an
+integer constant expression (`(i, 0) + 1`). Not otherwise (black-box tests
+of GCC 14, #462: `*(char *)(long *)(&x + O)` is 1 for a static `long x`
+with `O` `(i, 0) + 1`, `(long) (i, 1) + 1` or `(i, 1) - 1`, but 8 with
+`1 + (i, 0)`, `(i, 1) * 1`, `-(i, 1)`, `~(i, 1)`, `(long) ((i, 1) + 1)` or
+`(i, 1) + 1 + 1`). -/
+partial def iceModuloCommas (st : State) (e : AExpr) : Bool :=
+  let ice (e : AExpr) : Bool := ((evalIntConstExpr st e.toAstConst).run false).toOption.isSome
+  let rec commaICE (e : AExpr) : Bool := match (stripParens e).unparen.rawNode with
+    | .comma _ r => ice r || commaICE r
+    | .conv _ x _ _ _ => x.ty.ty.isInteger && commaICE x
+    | _ => false
+  let sum (e : AExpr) : Bool := match (stripParens e).unparen.rawNode with
+    | .arith .add _ a b _ | .arith .sub _ a b _ => commaICE a && ice b
+    | _ => false
+  ice e || commaICE e || sum e || match (stripParens e).unparen.rawNode with
+    -- (The offset's own conversion, which no cast wrote.)
+    | .conv _ x false _ _ => x.ty.ty.isInteger && sum x
+    | _ => false
+
+/-- Whether, above the run of additions at the index `j` of `steps` (with
+constant offsets), a constant addition across a conversion makes the sum
+0 with additions still above it (`ptrAlignAt`). -/
+def mergeCancels (steps : Array (PtrStep × AExpr)) (j : Nat) : Bool := Id.run do
+  let (_, t, _) := addRun ((steps.toList.drop j).map (·.1))
+  let some t := t | return false
+  let mut acc := t
+  let mut k := j
+  while k > 0 do
+    k := k - 1
+    match steps[k]!.1 with
+    | .conv | .decay | .amp false => pure ()
+    | .add (some b) _ _ =>
+      acc := acc + b
+      if offsetZero (some acc) && (steps.toList.take k).any (·.1 matches .add ..) then return true
+    | _ => return false
+  return false
 
 mutual
 
@@ -666,8 +1044,14 @@ value it may be (1, or the alignment of the target of the pointer's type):
   expression whose left operand has side effects (`&(i++, q)[0] + 1`): 1,
   as GCC makes it such a comma expression (#458; but `&a[(i++, 0)]` is
   the address of an element);
-- an addition to a pointer converted to another pointer type
-  (`addOverConv`): each value. -/
+- conversions over an addition to a pointer converted, which GCC moves
+  into the addition (`convOverAdd`, #462), also above a comma expression
+  without side effects, onto its right operand; an addition to a pointer
+  converted from another addition (`convBetweenAdds`), an offset that is a
+  comma expression without side effects, and constant additions that
+  cancel part of the way across a conversion (`mergeCancels`), which GCC
+  folds by rules the frontend follows only in part: each value
+  (`walkAligns`), but where noted. -/
 partial def ptrAlignAt (steps : Array (PtrStep × AExpr)) (base : AExpr) (j : Nat) (pos : SrcPos) :
     ElabM (Array Nat) := do
   let st ← get
@@ -702,17 +1086,83 @@ partial def ptrAlignAt (steps : Array (PtrStep × AExpr)) (base : AExpr) (j : Na
   | some true => return #[1]
   | none => return unsure
   | some false => pure ()
+  -- An offset that is a comma expression without side effects, which GCC
+  -- moves out of the addition (`p + (i, 0)` is `(i, p + 0)`, #462): as
+  -- before (an offset that does not fold) where that gives what GCC does,
+  -- for the value of an object or of a call stepped with no conversion
+  -- below; 1 for an address constant stepped by constants (`*(char *)(&x
+  -- + (i, 0))` is 1 for a static `x`, as `*(char *)(a + (i, 1))` for a
+  -- static array); otherwise every value (`*(char *)(la + (i, 0))` is 8
+  -- for an automatic array `la`).
+  let region := (steps.toList.drop j).takeWhile (fun k => !(k.1 matches .amp true) || ptrSubStep k)
+  let offsetOf (e : AExpr) : Option AExpr := match (stripParens e).unparen.rawNode with
+    | .ptrAdd _ i _ _ => some i
+    | _ => none
+  let commaAdd (k : PtrStep × AExpr) : Bool := k.1 matches .add .. && (offsetOf k.2).any offsetComma
+  if region.any commaAdd then
+    let atBase := j + region.length == steps.size
+    let b := (stripParens base).unparen
+    -- (A cast to the same type for GCC is none, `gccSameType?`.)
+    let noConv := region.all fun (k, e) => !(k matches .decay) && (!(k matches .conv) || match e.rawNode with
+      | .conv _ x _ _ _ =>
+        let xt := match (stripParens x).unparen.rawNode with
+          | .conv .lvalue y _ _ _ => y.ty
+          | _ => x.ty
+        CType.same x.ty.ty e.ty.ty && gccSameType? st e.ty xt == some true
+      | _ => false)
+    -- (Two such offsets make a comma expression in another, which GCC
+    -- does not look through: `*(int *)(p + (i, 0) + (i, 0))` is 4.)
+    let plain := atBase && noConv && (steps.toList.filter commaAdd).length == 1 && match b.rawNode with
+      | .conv .lvalue y _ _ _ => y.ty.quals.isNone
+      | .call .. => true
+      | _ => false
+    let constOffsets := region.all fun (k, e) => !(k matches .add ..) || (offsetOf e).any (iceModuloCommas st)
+    if !plain then
+      if atBase && noConv && (ptrConst st base).isSome && constOffsets then return #[1]
+      return walkAligns st steps base
+  -- A constant addition merged across a conversion into the run at `j`
+  -- (`mergeRuns`) after a part of it cancelled what is below: GCC merges
+  -- the additions from the bottom up, and what is left above the
+  -- conversion stays there (`*(char *)((const long *)(p - 1) + 1 - 8)` is
+  -- 1 for `long *p`, #462): every value.
+  if mergeCancels steps j then return walkAligns st steps base
+  let isConst (r : AExpr) : Option Bool := assignedConstant? st r
+  if subRunCancels steps base j then return walkAligns st steps base
+  -- The types of the conversions above `j`, from the bottom up, without
+  -- the additions merged into the run at `j` (`mergeRuns`), which GCC
+  -- folds into it.
+  let upper : List QualType :=
+    ((steps.toList.take j).filter (·.1 matches .conv | .decay)).reverse.map (·.2.ty)
   if h : j < steps.size then
     match steps[j].1 with
     | .amp _ =>
       match (stripParens e).unparen.rawNode with
       | .addrOf x =>
         -- (Not of an addition to a pointer converted: `&((short *)p)[4]`
-        -- is 1 and `&((short *)p)[0]` 8 in GCC 14 for `long *p`.)
-        if addOverConv (belowE j) then return unsure
+        -- is 1 and `&((short *)p)[0]` 8 in GCC 14 for `long *p`.) The
+        -- address of a subscript of a pointer, `&q[i]`, is `q + i`, with
+        -- the conversions above it (`convOverAdd`).
+        let ptrSub := match (stripParens x).unparen.rawNode with
+          | .deref q true => !arraySubscript q
+          | _ => false
+        if ptrSub then
+          if let some vs := convOverAdd st isConst steps base upper (j + 1) true then return vs
+        if addOverConv (belowE j) || convBetweenAdds (steps.toList.drop j) then
+          return walkAligns st steps base
         return #[← typeAlignment x.ty pos]
       | _ => return unsure
     | .add .. =>
+      -- A conversion over an addition to a pointer converted (#462).
+      if !upper.isEmpty then
+        if let some vs := convOverAdd st isConst steps base upper j false then return vs
+      -- An addition to a pointer converted from an addition, which GCC
+      -- merges (`*((short *)(p + i) + 1)` is 8 for `long *p`): every value.
+      if convBetweenAdds (steps.toList.drop j) then return walkAligns st steps base
+      if addOverConv (steps.toList.drop j) then
+        let below := (steps.toList.drop j).map (·.1)
+        let n := (below.takeWhile (· matches .add ..)).length
+        let lowerN := ((below.drop n).takeWhile (· matches .conv | .decay | .amp false)).length
+        if j + n + lowerN != steps.size then return walkAligns st steps base
       -- What the addition is to: a decayed array gives 1, other pointers
       -- the alignment of the target of the addition's type, but for an
       -- addition to a pointer converted to another pointer type, which
@@ -721,9 +1171,16 @@ partial def ptrAlignAt (steps : Array (PtrStep × AExpr)) (base : AExpr) (j : Na
       -- 1` is 8).
       let converted := addOverConv (steps.toList.drop j)
       let ofTarget : Array Nat := if converted then unsure else #[target]
-      match (below j).find? (fun k => !(k matches .add .. | .conv | .amp false)) with
-      | some PtrStep.decay => return #[1]
-      | some (PtrStep.amp true) => return ofTarget
+      match (belowE j).find? (fun k => !(k.1 matches .add .. | .conv | .amp false)) with
+      | some (PtrStep.decay, _) => return #[1]
+      | some (PtrStep.amp true, a) =>
+        -- (Not the address of a subscript of a pointer converted from a
+        -- comma expression whose right operand is an addition or an
+        -- address, which GCC moves the conversion into, folding on below
+        -- it: `*((char *)&((char *)(0, p + 1))[0] + 1)` is 8 for `long
+        -- *p`, #462. Every value.)
+        let viaComma := subOfCommaAdd st (fun r => assignedConstant? st r == some true) a
+        return if viaComma then walkAligns st steps base else ofTarget
       | some _ => return unsure
       | none =>
         match (stripParens base).unparen.rawNode with
@@ -732,7 +1189,10 @@ partial def ptrAlignAt (steps : Array (PtrStep × AExpr)) (base : AExpr) (j : Na
         -- An assignment stepped, whatever it assigns (`(p = &x) + 1` is 8
         -- for `long *p`).
         | .assign .. | .ptrCompoundAssign .. | .vmPtrCompoundAssign .. => return ofTarget
-        | _ => return unsure
+        -- (Converted, what is below may be followed by GCC: `*(short *)
+        -- ((short *)(0, q + i) - 1)` is 8 for `long *q`, #462.)
+        | .comma .. => return walkAligns st steps base
+        | _ => return if converted then walkAligns st steps base else unsure
     | _ => return unsure
   else
     match (stripParens e).rawNode with
@@ -755,6 +1215,11 @@ partial def ptrAlignAt (steps : Array (PtrStep × AExpr)) (base : AExpr) (j : Na
     -- constant (`assignedConstant?`); a compound assignment, as the
     -- object assigned (`*(char *)(p += 1)` is 8).
     | .assign _ r =>
+      -- (Not after an addition to it that GCC merges with one across a
+      -- conversion, which cancel: `*(char *)((char *)((p = &x) + 1) - 8)`
+      -- is 8 for `long *p`, but `*(char *)((p = &x) + 1 - 1)` is 1, #462.
+      -- Every value.)
+      if assignedConstant? st r == some true && mergedOverAssign steps then return unsure
       return match assignedConstant? st r with
         | some true => #[1]
         | some false => #[target]
@@ -782,6 +1247,41 @@ partial def ptrAlignAt (steps : Array (PtrStep × AExpr)) (base : AExpr) (j : Na
       let stmtExprRhs := (stripParens r).unparen.rawNode matches .stmtExpr ..
       if effects == some true || (!stmtExprRhs && assignedConstant? st r == some true) then
         return #[1]
+      -- Otherwise, with a left operand without side effects, GCC moves the
+      -- conversions above the comma onto its right operand, whose walk
+      -- goes on below them (#462): `*(char *)(long *)(0, (char *)p + 8)`
+      -- and `*(char *)(long *)(0, (char *)p)` are 8 for `long *p`, as are
+      -- `*(char *)(0, &p[1])` (the address of a subscript of a pointer is
+      -- the pointer stepped) and `*(char *)(long *)(0, &((char *)p)[0])`;
+      -- `*(char *)(0, &((char *)p)[8])` is 1. Conversions to the comma's
+      -- own type are none, and leave the comma expression on top, which
+      -- gives the target of its type (`*(char *)(0, &((char *)p)[0])` and
+      -- `*(char *)(0, (char *)(p + 1) + 1)` are 1).
+      let realUp : List (Option Bool) := upper.map fun c =>
+        if !CType.same c.ty e.ty.ty then some true
+        else if gccSameType? st c e.ty == some true then some false else none
+      if effects == some false && !upper.isEmpty then
+        let (rs, rb) := ptrWalk st r steps
+        if !realUp.any (· == some true) then
+          return if realUp.any (·.isNone) then walkAligns st rs rb else #[target]
+        -- (A comma expression there is not followed: `*(short *)(0, (0,
+        -- p))` is 2, `*(char *)(long *)(0, (0, (char *)p + 8))` 8.)
+        if let .comma l' _ := (stripParens rb).unparen.rawNode then
+          return if gccEffects st l' == some true then #[1] else walkAligns st rs rb
+        -- (Nor through one an offset makes, `*(int *)(0, p + (i, 0))` is 4.)
+        if (rs.toList.drop steps.size).any fun (k, e) => k matches .add .. && match (stripParens e).unparen.rawNode with
+            | .ptrAdd _ o _ _ => offsetComma o
+            | _ => false then
+          return walkAligns st rs rb
+        let rk := rs.map (·.1)
+        -- (A right operand that may be an address constant may be 1.)
+        let mayConst := !stmtExprRhs && (assignedConstant? st r).isNone &&
+          (!((stripParens r).unparen.rawNode matches .ptrAdd ..) || addRun' rk.toList)
+        let mut vs : Array Nat := if mayConst then #[1] else #[]
+        for wild in (if (addRun' rk.toList) then [false, true] else [false]) do
+          for v in ← ptrAlignAt rs rb (ptrStop rk wild true) pos do
+            if !vs.contains v then vs := vs.push v
+        return vs
       let rhs ← match (stripParens r).unparen.rawNode with
         | .conv .lvalue .. | .call .. | .stmtExpr .. => pure #[target]
         | .assign .. | .ptrCompoundAssign .. | .vmPtrCompoundAssign .. | .comma .. =>

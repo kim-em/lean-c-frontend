@@ -1609,6 +1609,7 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
       dropped x
       modify fun s => { s with typeofOperands := s.typeofOperands.set! slot (some x) }
     let xt ← operandType x
+    modify fun s => { s with typeofExprSeen := true }
     let t := if unqual then unqualDeep xt else xt.withWritten none
     return if std then dropFnQuals t else t
   | .typeofType _ unqual std tn =>
