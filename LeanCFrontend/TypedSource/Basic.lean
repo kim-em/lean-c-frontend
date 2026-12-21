@@ -958,6 +958,57 @@ structure StaticObjInit where
   flexCount : Nat := 0
   deriving Repr, Inhabited, BEq
 
+/-- Where an integer constant expression that the tree keeps as written
+(`ConstExpr`) is: a place whose value the AST holds folded, in its tables,
+its types or its statements. -/
+inductive ConstSite where
+  /-- The value of the enumerator `name` of the enumeration `enum`
+  (`Ast.EnumInfo.enumerators`). -/
+  | enumerator (enum : Ast.EnumId) (name : String)
+  /-- The length of an array declarator of fixed length
+  (`Ast.ArrayLen.fixed`), in any declarator or type name: of an object, a
+  member, a parameter, a typedef, a cast or `sizeof`. -/
+  | arrayBound
+  /-- The width of a bit-field, of the member `member` (`none` for an
+  unnamed one). -/
+  | bitWidth (member : Option String)
+  /-- The operand of `_Alignas` (`alignas`). -/
+  | alignas
+  /-- The argument of GNU `__attribute__ ((aligned (e)))`. -/
+  | aligned
+  /-- The condition of `_Static_assert` (`static_assert`). -/
+  | staticAssert
+  /-- The value of a `case` label (`Stmt.case`). -/
+  | caseLabel
+  /-- The low end of a GNU case range, `case lo ... hi:`. -/
+  | caseLow
+  /-- The high end of a GNU case range. -/
+  | caseHigh
+  deriving Repr, Inhabited, BEq, DecidableEq
+
+/-- An integer constant expression as written, typed (not evaluated), with
+its span, beside the value typing folded it to (C11 6.6p6), which is what
+the AST holds and lowering uses: the expression gives its value only, and
+lowering drops it. `value` is the expression's own value, before any
+conversion its place makes (a `case` label's is converted to the promoted
+type of the controlling expression, `Stmt.case`). -/
+structure ConstExpr where
+  site : ConstSite
+  expr : Expr
+  value : Int
+  deriving Repr, Inhabited, BEq
+
+/-- The constant expressions `cs` in source order: by the first token of
+their spans, an expression before those inside it, and otherwise in the
+order typing made them. -/
+def ConstExpr.sourceOrder (cs : Array ConstExpr) : Array ConstExpr :=
+  let key (c : ConstExpr) : Span := match c.expr with | .mk _ _ _ _ sp => sp
+  let lt (a b : ConstExpr × Nat) : Bool :=
+    let (sa, sb) := (key a.1, key b.1)
+    sa.first < sb.first || (sa.first == sb.first &&
+      (sa.last > sb.last || (sa.last == sb.last && a.2 < b.2)))
+  (cs.zipIdx.qsort lt).map (·.1)
+
 /-- As `Ast.FunctionBody`, with a typed body, whose declarations
 (`LocalDecl`) give the automatic objects (`Ast.FunctionBody.locals`). -/
 structure FunctionBody where
@@ -974,6 +1025,10 @@ structure FunctionBody where
   give their types only, and lowering drops them. (A variably modified
   operand that is evaluated is the statement `typeofOperand`.) -/
   typeofOperands : Array Expr := #[]
+  /-- The integer constant expressions written in the definition's body
+  (as `typeofOperands`) whose values the AST holds folded (`ConstExpr`),
+  in source order (`ConstExpr.sourceOrder`). Lowering drops them. -/
+  constExprs : Array ConstExpr := #[]
   /-- The position of the definition's first token (its declaration
   specifiers): that of the `return 0` that lowering ends `main`'s body
   with (C11 5.1.2.2.3, `FunctionBody.toAst`). -/
@@ -1075,6 +1130,10 @@ structure Program where
   scope, in members, in parameter lists) that are not evaluated, typed, in
   source order (as `FunctionBody.typeofOperands`). -/
   typeofOperands : Array Expr := #[]
+  /-- The integer constant expressions written outside function bodies
+  whose values the AST holds folded (`ConstExpr`), in source order (as
+  `FunctionBody.constExprs`). -/
+  constExprs : Array ConstExpr := #[]
   /-- The external symbols the unit uses (`Ast.Program.usedExternals`),
   which lowering copies. -/
   usedExternals : Array String := #[]

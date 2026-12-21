@@ -552,7 +552,8 @@ def resolveSymbols : ElabM Unit := do
   functions := functions.map fun fd =>
     { fd with body := fd.body.map fun b =>
         { b with body := Symbols.Typed.stmt f b.body,
-                 typeofOperands := b.typeofOperands.map (Symbols.Typed.expr f) } }
+                 typeofOperands := b.typeofOperands.map (Symbols.Typed.expr f),
+                 constExprs := b.constExprs.map fun c => { c with expr := Symbols.Typed.expr f c.expr } } }
   -- What `elaborateFull` reports (`FoldRecord`) refers to the final
   -- symbols too.
   let folds := folds.map fun (e, v) => (Symbols.expr f e, v)
@@ -583,7 +584,8 @@ def resolveSymbols : ElabM Unit := do
     sharedFunctions := (functions.zipIdx.filter fun (_, i) => dropF.contains i).map (·.1)
     functions := (functions.zipIdx.filter fun (_, i) => !dropF.contains i).map (·.1)
   let typeofOperands := (← get).typeofOperands.map (·.map (Symbols.Typed.expr f))
+  let constExprs := (← get).constExprs.map fun c => { c with expr := Symbols.Typed.expr f c.expr }
   set { (← get) with globals, functions, strings, folds, constants, sharedGlobals, sharedFunctions,
-                     typedInits := keptTypedInits, sharedTypedInits, typeofOperands, usedExternals }
+                     typedInits := keptTypedInits, sharedTypedInits, typeofOperands, constExprs, usedExternals }
 
 end LeanCFrontend.Elab

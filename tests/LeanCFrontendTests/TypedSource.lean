@@ -1771,6 +1771,150 @@ def resolveOrder : TestCase :=
         return none
       | _, _ => return some "does not lower" }
 
+/-! ### Integer constant expressions as written (#487) -/
+
+/-- The kept constant expressions (`constExprs`) of the program, then of
+each function body: the site's kind, the expression's kind and span, and
+the value. -/
+def constExprsOf (j : Json) : Array (String × String × Option (Int × Int) × Option Int) :=
+  let entries (v : Option Json) : Array (Array (String × Json)) := match v with
+    | some (.arr xs) => xs.filterMap fun (x : Json) => match x with | .obj o => some o | _ => none
+    | _ => #[]
+  let top := match j with | .obj fs => fs | _ => #[]
+  let bodies := (match field top "functions" with
+    | some (.arr fs) => fs
+    | _ => #[]).filterMap fun (f : Json) => match f with
+      | .obj o => match field o "body" with
+        | some (.obj b) => some (field b "constExprs")
+        | _ => none
+      | _ => none
+  (#[field top "constExprs"] ++ bodies).flatMap entries |>.map fun c =>
+    let e := match field c "e" with | some (.obj o) => o | _ => #[]
+    let str (v : Option Json) := match v with | some (.str k) => k | _ => "?"
+    (str (field c "kind"), str (field e "kind"), spanOf e, (field c "value").bind Json.int?)
+
+/-- The `sizeofExpr` nodes of the tree, in source order: each one's span
+and its operand's kind and span. -/
+def sizeofsIn (j : Json) : Array ((Option (Int × Int)) × String × Option (Int × Int)) :=
+  let all := (ofKind j "sizeofExpr").map fun fs => match field fs "operand" with
+    | some (.obj o) => (spanOf fs, match field o "kind" with | some (.str k) => k | _ => "?", spanOf o)
+    | _ => (spanOf fs, "?", none)
+  all.qsort fun a b => ((a.1.map (·.1)).getD 0) < ((b.1.map (·.1)).getD 0)
+
+/-- On `src`: `test` of the typed JSON, which round-trips, and lowering
+gives `elaborate`'s program, byte for byte in the AST's JSON. -/
+def keptLowered (name src : String) (test : Json → Option String) : TestCase :=
+  { name, run := pure <| match typedJson src with
+      | .error e => some e
+      | .ok j => match test j with
+        | some e => some e
+        | none => match typeSource env src, elaborate env src with
+          | .ok t, .ok e => match TypedSource.JsonCodec.roundTrip t.program, TypedSource.lower t.program with
+            | .error err, _ => some s!"round trip: {err}"
+            | _, .error err => some s!"lowering failed: {err.msg}"
+            | .ok _, .ok p =>
+              if Ast.JsonCodec.encodeString p != Ast.JsonCodec.encodeString e.program then
+                some "lowering is not the elaborated program"
+              else none
+          | _, _ => some "does not elaborate" }
+
+/-- The repro of #487: an enumerator's value and an array's bound keep
+their `sizeof`, with its operand and span, beside the folded value. -/
+def constExprRepro : TestCase := keptLowered "#487: a sizeof in an enumerator value and an array bound is kept"
+    "enum { N = sizeof(1 + 2) }; int a[sizeof(3 + 4)];\n" fun j =>
+  -- enum0 {1 N2 =3 sizeof4 (5 1 6 +7 2 8 )9 }10 ;11 int12 a13 [14 sizeof15 (16 3 17 +18 4 19 )20 ]21 ;22
+  let want := #[("enumerator", "sizeofExpr", some (4, 9), some 4), ("arrayBound", "sizeofExpr", some (15, 20), some 4)]
+  let got := constExprsOf j
+  let named := (objects j).any fun fs => field fs "kind" == some (.str "enumerator") &&
+    field fs "name" == some (.str "N") && field fs "enum" == some (.num 0)
+  if got != want then some s!"kept {got}"
+  else if !named then some "the enumerator entry does not name N of enum 0"
+  else if sizeofsIn j != #[(some (4, 9), "paren", some (5, 9)), (some (15, 20), "paren", some (16, 20))] then
+    some s!"the sizeof nodes {sizeofsIn j}"
+  else none
+
+def constSitesSrc : String :=
+  "char c;\n" ++
+  "enum E { A = sizeof c };\n" ++
+  "typedef int T[sizeof (c) + 1];\n" ++
+  "struct S { int f : sizeof c; _Alignas (sizeof (int) * sizeof c) int g; };\n" ++
+  "_Static_assert (sizeof c == 1, \"c\");\n" ++
+  "int a[sizeof c] __attribute__ ((aligned (sizeof c * 8)));\n" ++
+  "int h (int n) { switch (n) { case sizeof c: return 1; " ++
+  "case sizeof (c) + 1 ... 3 * sizeof c: return 2; } return 0; }\n"
+
+/-- Every place whose integer constant expression the AST holds folded
+keeps it as written, with its span and its `sizeof` operand. -/
+def constExprSites : TestCase := keptLowered "integer constant expressions are kept as written at every place"
+    constSitesSrc fun j =>
+  let want := #[
+    ("enumerator", "sizeofExpr", some (8, 9), some 1), ("arrayBound", "arith", some (16, 21), some 2),
+    ("bitWidth", "sizeofExpr", some (30, 31), some 1), ("alignas", "arith", some (35, 41), some 4),
+    ("staticAssert", "cmp", some (50, 53), some 1), ("arrayBound", "sizeofExpr", some (61, 62), some 1),
+    ("aligned", "arith", some (69, 72), some 8), ("caseLabel", "sizeofExpr", some (90, 91), some 1),
+    ("caseLow", "arith", some (97, 102), some 2), ("caseHigh", "arith", some (104, 107), some 3)]
+  let sizeofs := #[(some (8, 9), "var", some (9, 9)), (some (16, 19), "paren", some (17, 19)),
+    (some (30, 31), "var", some (31, 31)), (some (40, 41), "var", some (41, 41)),
+    (some (50, 51), "var", some (51, 51)), (some (61, 62), "var", some (62, 62)),
+    (some (69, 70), "var", some (70, 70)), (some (90, 91), "var", some (91, 91)),
+    (some (97, 100), "paren", some (98, 100)), (some (106, 107), "var", some (107, 107))]
+  let got := constExprsOf j
+  let member := (objects j).any fun fs => field fs "kind" == some (.str "bitWidth") && field fs "member" == some (.str "f")
+  if got != want then some s!"kept {got}"
+  else if !member then some "the bit-field entry does not name f"
+  else if sizeofsIn j != sizeofs then some s!"the sizeof nodes {sizeofsIn j}"
+  else none
+
+/-- A builtin whose signature has GCC's type of a width (`IntKind.bits`)
+has GCC's name for it in the JSON encodings, which read it back (#487); one
+of a width no bit-field type has is refused, not written as a type the
+decoder refuses. -/
+def bitsBuiltins : List TestCase :=
+  let b : Ast.BuiltinDecl := { name := "__my_bits", params := #[.typed (.int (.bits false 40)),
+    .typed (.pointer (.int (.bits true 5)) { const := true })], result := .typed (.int (.bits true 9)) }
+  let withB : Env := { env with builtins := #[b] }
+  let bad : Env := { env with builtins := #[{ b with result := .typed (.int (.bits true 32)) }] }
+  let src := "int x;\n"
+  [ { name := "a builtin of a bits type: the typed JSON round-trips", run := pure <|
+        match typeSource withB src with
+        | .error ds => some s!"diagnostics: {ds.toList.map (·.render)}"
+        | .ok t => match TypedSource.JsonCodec.roundTrip t.program with
+          | .error e => some e
+          | .ok s =>
+            if (s.splitOn "{\"type\":\"<unnamed-unsigned:40>\"}").length != 2 then some s
+            else if (s.splitOn "{\"type\":\"const <unnamed-signed:5> *\"}").length != 2 then some s
+            else match TypedSource.JsonCodec.decodeString s with
+              | .ok u => if u.builtins == #[b] then none else some "the builtins read back differ"
+              | .error e => some s!"{e.msg}" },
+    { name := "a builtin of a bits type: the AST's JSON round-trips", run := pure <|
+        match elaborate withB src with
+        | .error ds => some s!"diagnostics: {ds.toList.map (·.render)}"
+        | .ok e => match Ast.JsonCodec.roundTrip e.program with
+          | .error e => some e
+          | .ok _ => none },
+    { name := "a builtin of a bits type: the environment's JSON round-trips", run := pure <|
+        match withB.toJson with
+        | .error e => some e
+        | .ok j => match Env.ofJson j with
+          | .ok e => if e.builtins == #[b] then none else some "the builtins read back differ"
+          | .error e => some e },
+    { name := "a builtin of a bits type of a width no bit-field has is not encoded", run := pure <|
+        match typeSource bad src, elaborate bad src, bad.toJson with
+        | .ok t, .ok e, .error _ =>
+          match TypedSource.JsonCodec.encodeChecked t.program, Ast.JsonCodec.encodeChecked e.program with
+          | .error m1, .error m2 =>
+            if m1.startsWith Ast.JsonCodec.badWidthPrefix && m2.startsWith Ast.JsonCodec.badWidthPrefix then none
+            else some s!"{m1} / {m2}"
+          | _, _ => some "encoded"
+        | _, _, _ => some "does not elaborate, or the environment is written" },
+    { name := "GCC's name of a bits type parses only for a bit-field width", run := pure <|
+        let ok := ["<unnamed-signed:40>", "unsigned char *", "const <unnamed-unsigned:1> * const *"]
+        let bad := ["<unnamed-signed:32>", "<unnamed-signed:0>", "<unnamed-signed:128>", "<unnamed-signed:040>",
+          "<unnamed-signed:>", "<unnamed-long:5>"]
+        if !ok.all (fun s => (Ast.BuiltinType.parse? s).map Ast.BuiltinType.spelling == some s) then some "a spelling does not read back"
+        else if bad.any (Ast.BuiltinType.parse? · |>.isSome) then some "a bad spelling reads"
+        else none } ]
+
 /-- `elaborateFile` is typing then lowering, and its theorem holds. -/
 example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts file :=
   funext fun env => funext fun opts => funext fun file => elaborateFile_eq env opts file
@@ -1781,6 +1925,7 @@ def suites : List (String × List TestCase) :=
       traversals, atomicSourceOperands, rmwOrderTmp, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, stmtExprValuePlace, tempIds, namesPerOwner, namesPerOwnerOccurrence, staticTemps, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicAccesses, atomicBuiltins,
       sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce, declarations, sharedDeclarations, droppedScopes,
       localsChecked, staticRangeBounds, treeGlobalInitNull, staticPointerRequired, initObjectTempsRefused,
-      writtenInits, writtenStatic, writtenFlex, writtenBraces, flexReplay, resolveOrder, erasedVMMarker])]
+      writtenInits, writtenStatic, writtenFlex, writtenBraces, flexReplay, resolveOrder, erasedVMMarker,
+      constExprRepro, constExprSites] ++ bitsBuiltins)]
 
 end LeanCFrontendTests.TypedSourceTests

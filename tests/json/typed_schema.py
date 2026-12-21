@@ -17,7 +17,7 @@ lowering expands (`atomic`, in `builtinCall`, `atomicCompound` and
 optional `globalInits` and `sharedGlobalInits` (static initialisers as written),
 with every object's `init` `null`, the optional `earlyAtomics`, the
 optional `sourceOnly` storage and the optional `typeofOperands`, of the program and of a function body, that are
-not evaluated).
+not evaluated, and `constExprs`, the integer constant expressions as written whose values the AST holds folded).
 
 Usage: typed_schema.py AST_SCHEMA OUT     write the derived schema
        typed_schema.py --check AST_SCHEMA TYPED_SCHEMA
@@ -459,6 +459,28 @@ def derive(ast):
     se = next(a for a in alts if a["properties"]["kind"]["const"] == "stmtExpr")
     se["properties"]["value"] = {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/expr"},
                                            {"$ref": "#/$defs/stmtExprValue"}]}
+    # The integer constant expressions as written (`TypedSource.ConstExpr`).
+    const_props = {"e": ex, "value": {"$ref": "#/$defs/int"}}
+    str_or_null = {"oneOf": [{"type": "string"}, {"type": "null"}]}
+    defs["constExpr"] = {
+        "description": ("TypedSource.ConstExpr: an integer constant expression as written, typed and not "
+                        "evaluated, with its span, beside the value typing folded it to (value, before any "
+                        "conversion its place makes), which the AST holds and lowering uses; lowering drops "
+                        "the expression. kind is its place: the value of the enumerator name of the enum "
+                        "enum, the length of an array declarator of fixed length, the width of the "
+                        "bit-field member (null for an unnamed one), the operand of _Alignas or of the "
+                        "aligned attribute, the condition of _Static_assert, or a case label's value or a "
+                        "GNU case range's low or high end."),
+        "oneOf": [obj("enumerator", enum=nat, name={"type": "string"}, **const_props),
+                  obj("bitWidth", member=str_or_null, **const_props),
+                  *[obj(k, **const_props) for k in
+                    ["arrayBound", "alignas", "aligned", "staticAssert", "caseLabel", "caseLow", "caseHigh"]]]}
+    s["properties"]["constExprs"] = dict(arr("constExpr"), description=(
+        "The integer constant expressions written outside function bodies whose values the AST holds "
+        "folded, as written, in source order. Omitted when empty."))
+    defs["body"]["properties"]["constExprs"] = dict(arr("constExpr"), description=(
+        "The integer constant expressions written in the body whose values the AST holds folded, as "
+        "written, in source order. Omitted when empty."))
     defs["expr"]["description"] = (
         "An expression: its node's kind, its type, value category, position and span, then the "
         "node's fields. A paren node is parentheses as written; a sizeofExpr node is sizeof of an expression, with the operand as written and the value it lowers to; "

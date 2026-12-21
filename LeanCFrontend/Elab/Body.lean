@@ -5197,7 +5197,7 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
                                labelLives := c.labelLives.insert name c.vmLive }
     return .label name (← elabStmt s)
   | .case l e s =>
-    let v ← constInt (hooks ()) e "case label"
+    let v ← keptConstInt (hooks ()) .caseLabel e "case label"
     let v ← addCase l.pos v v
     caseLabelAt l.pos
     return .case v v (← elabStmt s)
@@ -5206,8 +5206,8 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
     -- expression, as a single label's value is (C11 6.8.4.2p5), before the
     -- range is tested for emptiness: for an `unsigned int` controlling
     -- expression, `4294967296UL ... 1` is `0 ... 1`, as in GCC.
-    let a ← wrapCase (← constInt (hooks ()) lo "case label")
-    let b ← wrapCase (← constInt (hooks ()) hi "case label")
+    let a ← wrapCase (← keptConstInt (hooks ()) .caseLow lo "case label")
+    let b ← wrapCase (← keptConstInt (hooks ()) .caseHigh hi "case label")
     if a > b then
       -- The label is no switch target, but its statement can still be
       -- reached by falling through or through another label.
@@ -6083,15 +6083,19 @@ partial def functionDefinition (f : Syntax.FunctionDef) : ElabM Unit := do
           byScope := st.deprecations.byScope.insert (n, depth) info } }
     for (n, b) in tags do bindTag n b
     let fc : FnCtx := { name, ret := ft.ret, variadic := ft.variadic, inlineDef, blocks := #[#[]], scopeIds := #[1], nextScope := 2, index := idx }
-    -- The body's own unevaluated `typeof` operands go with it.
+    -- The body's own unevaluated `typeof` operands and constant
+    -- expressions go with it.
     let typeofs0 := (← get).typeofOperands
-    modify fun st => { st with fn := some fc, typeofOperands := #[], addrTaken := {} }
+    let consts0 := (← get).constExprs
+    modify fun st => { st with fn := some fc, typeofOperands := #[], constExprs := #[], addrTaken := {} }
     let r ← tryCatch (functionBody idx name ft d f) fun e => do
-      modify fun st => { st with fn := none, typeofOperands := typeofs0 }
+      modify fun st => { st with fn := none, typeofOperands := typeofs0, constExprs := consts0 }
       throw e
     let typeofs := (← get).typeofOperands
-    modify fun st => { st with fn := none, typeofOperands := typeofs0 }
-    pure { r with typeofOperands := typeofs.filterMap id }
+    let consts := (← get).constExprs
+    modify fun st => { st with fn := none, typeofOperands := typeofs0, constExprs := consts0 }
+    pure { r with typeofOperands := typeofs.filterMap id,
+                  constExprs := TypedSource.ConstExpr.sourceOrder consts }
   modify fun st => { st with functions := st.functions.modify idx ({ · with body := some body }) }
 
 partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declared) (f : Syntax.FunctionDef) :

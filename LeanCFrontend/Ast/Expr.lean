@@ -595,13 +595,34 @@ private def qualWords (q : BuiltinQuals) : List String :=
   (if q.const then ["const"] else []) ++ (if q.volatile then ["volatile"] else []) ++
     (if q.restrict then ["restrict"] else [])
 
+/-- The spelling of GCC's integer type of a width (`IntKind.bits`), which C
+does not name: GCC's own name for it in diagnostics, `<unnamed-signed:40>`
+or `<unnamed-unsigned:5>`. -/
+def bitsName (signed : Bool) (w : Nat) : String :=
+  s!"<unnamed-{if signed then "signed" else "unsigned"}:{w}>"
+
+/-- The base type a word of a spelling names: one of `baseNames`, or GCC's
+type of a width (`bitsName`) that `IntKind.bitsWidthOK` allows. -/
+def ofBaseName? (w : String) : Option BuiltinType :=
+  match baseNames.find? (·.1 == w) with
+  | some (_, b) => some b
+  | none =>
+    let bits (pre : String) (signed : Bool) : Option BuiltinType := do
+      guard (w.startsWith pre && w.endsWith ">")
+      let n ← ((w.drop pre.length).dropEnd 1).toString.toNat?
+      guard (IntKind.bitsWidthOK n && bitsName signed n == w)
+      return .int (.bits signed n)
+    bits "<unnamed-signed:" true <|> bits "<unnamed-unsigned:" false
+
 /-- The C spelling, with qualifiers before the base type and after each
-`*`: `const char *`, `int * const *`. -/
+`*`: `const char *`, `int * const *`; GCC's type of a width has GCC's name
+for it (`bitsName`). -/
 def spelling (t : BuiltinType) : String :=
   go t {}
 where
   go : BuiltinType → BuiltinQuals → String
     | .pointer p qp, q => " ".intercalate ([go p qp, "*"] ++ qualWords q)
+    | .int (.bits sg w), q => " ".intercalate (qualWords q ++ [bitsName sg w])
     | b, q => " ".intercalate (qualWords q ++ [(baseNames.find? (·.2 == b)).map (·.1) |>.getD "?"])
 
 /-- Read a spelling (`spelling`): qualifiers and one of the base type
@@ -616,7 +637,7 @@ def parse? (s : String) : Option BuiltinType := do
     else { q with restrict := true }
   let (head, rest) := words.span (· ≠ "*")
   let q0 := (head.filter isQual).foldl addQual {}
-  let base ← (baseNames.find? (·.1 == " ".intercalate (head.filter (!isQual ·)))).map (·.2)
+  let base ← ofBaseName? (" ".intercalate (head.filter (!isQual ·)))
   let mut t := base
   let mut q := q0
   let mut rest := rest

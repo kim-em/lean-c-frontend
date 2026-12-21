@@ -186,11 +186,20 @@ end
 
 def staticObjInit (m : IdMap) (oi : StaticObjInit) : StaticObjInit := { oi with init := m.init oi.init }
 
+/-- A kept constant expression (`ConstExpr`), with the enumeration of an
+enumerator's value mapped too. -/
+def constExpr (m : IdMap) (c : ConstExpr) : ConstExpr :=
+  { c with expr := m.expr c.expr,
+           site := match c.site with
+             | .enumerator id n => .enumerator (m.enum id) n
+             | s => s }
+
 def functionDecl (m : IdMap) (f : FunctionDecl) : FunctionDecl :=
   { f with type := m.fun f.type,
            body := f.body.map fun b =>
              { b with body := m.stmt b.body, ret := m.qt b.ret,
-                      typeofOperands := b.typeofOperands.map m.expr } }
+                      typeofOperands := b.typeofOperands.map m.expr,
+                      constExprs := b.constExprs.map m.constExpr } }
 
 /-- The source-only storage `so` with every entry mapped. -/
 def sourceOnly (m : IdMap) (so : SourceOnly) : SourceOnly :=

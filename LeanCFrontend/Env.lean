@@ -315,12 +315,17 @@ otherwise; a file that is not `readable` has `"readable": false` and no
 contents. The target is written by name, so only the built-in targets
 (`Target.all`) can be written: an environment whose target is not one of
 them in every fact (`Target.sameFacts`), even under a built-in name, is
-refused. -/
+refused, as is a builtin whose signature has an integer type of a width no
+bit-field type has (`Ast.JsonCodec.builtinBadWidth?`), which
+`Ast.BuiltinType.parse?` would not read back. -/
 def toJson (env : Env) : Except String Json := do
   match Target.byName? env.target.name with
   | some t => unless t.sameFacts env.target do
       throw s!"the target '{env.target.name}' differs from the built-in target of that name; only built-in targets can be written"
   | none => throw s!"the target '{env.target.name}' is not a built-in target; only built-in targets can be written"
+  for d in env.builtins do
+    if let some n := Ast.JsonCodec.builtinBadWidth? d then
+      throw s!"the builtin '{d.name}' has an integer type of {n} bits, a width no bit-field type has"
   let str (s : String) := Json.str s
   let arr (xs : Array String) := Json.arr (xs.map str)
   let macros := env.macros.map fun
