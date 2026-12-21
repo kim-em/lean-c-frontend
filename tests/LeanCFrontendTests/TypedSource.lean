@@ -1094,6 +1094,9 @@ def dropSites : List String :=
     "int f(void) { return _Generic (0, int: 2, default: (int){3}); }",
     "int f(void) { return __builtin_types_compatible_p (__typeof__ ((int){1}), int); }",
     "long f(long a) { return __builtin_expect (a, (long){1}); }",
+    -- An evaluated hint, and a dropped one in a sequenced call (#400).
+    "long k; long f(long a) { return __builtin_expect (a, (k++, (long){1})); }",
+    "long f(long a) { return __builtin_expect (a++, (long){1}) + __builtin_expect ((long){a}, a++); }",
     "int f(void) { return __builtin_constant_p ((int){1}); }",
     "int f(void) { int *a[2] = { [0] = &(int){1}, [0] = 0 }; return a[1] == 0; }",
     "int f(void) { int *a[5] = { [0 ... 4] = &(int){1}, [2] = 0 }; return *a[0]; }",

@@ -136,12 +136,63 @@ def atomicCallE (name : String) (r : AExpr) : AExpr :=
 result `v`: `a` itself, or one conversion of it (which changes its type),
 recorded as the choice. (`convertAssign` to `long` gives no other result:
 `a`, or `conv` of `a`, or a failure; were it another, the call would be
-`a`, as for `a` itself.) -/
-def expectCall (n : String) (a b v : AExpr) : AExpr :=
-  if v.ty == a.ty && v.cat == a.cat then builtinCallE n #[a] #[b] (.arg none) a.ty a.cat a.loc else
+`a`, as for `a` itself.) With `hint`, the hint `b`, converted to `long`
+(`bv`), is evaluated before `a`, and the call keeps its sequence points
+(`BuiltinLowering.sequencedArg`); with `seq` alone, the hint is dropped
+but the sequence points are kept; otherwise the call is `a`. -/
+def expectCall (n : String) (a b bv v : AExpr) (seq hint : Bool) : AExpr :=
+  let (as, un) := if hint then (#[a, bv], #[]) else (#[a], #[b])
+  let mk (c : Option (Ast.ConvKind × Bool × Bool)) : TypedSource.BuiltinLowering :=
+    if seq || hint then .sequencedArg c else .arg c
+  if v.ty == a.ty && v.cat == a.cat then builtinCallE n as un (mk none) a.ty .rvalue a.loc else
   match v with
-  | .mk (.conv k _ f fa _) t c l _ => builtinCallE n #[a] #[b] (.arg (some (k, f, fa))) t c l
-  | _ => builtinCallE n #[a] #[b] (.arg none) a.ty a.cat a.loc
+  | .mk (.conv k _ f fa _) t c l _ => builtinCallE n as un (mk (some (k, f, fa))) t (if seq || hint then .rvalue else c) l
+  | _ => builtinCallE n as un (mk none) a.ty .rvalue a.loc
+
+/-- Whether GCC (14, as a black box, at `-O0` to `-O3`) never folds the
+value `e` of `__builtin_expect (e, c)` to a constant, so that it evaluates
+the hint `c`: GCC drops the hint, side effects and all, when it folds `e`
+(`__builtin_expect (1, k++)`, `(j * 0, ...)`, `abs (-3)`, a `const` object
+with optimisation), and evaluates it otherwise. Conservatively, `e` is a
+read of an object whose type is not `const`, an assignment, an increment
+or a decrement, a call of a function that is not one of GCC's built-in
+functions (`builtinRivalTable`, a `__builtin_` name) with such arguments
+only, or one through such a read, or a conversion, negation, complement,
+`!` or comma of one; not a builtin call that the AST has as another node,
+which `Expr.node` would look through (GCC folds `__builtin_expect
+(__builtin_expect (j, 0), k++)` and leaves `k`). -/
+partial def expectOpaque (e : AExpr) : Bool :=
+  if viaBuiltin e then false else
+  match e.node with
+  | .assign .. | .compoundAssign .. | .ptrCompoundAssign .. | .intPtrAddAssign .. | .incDec ..
+  | .ptrIncDec .. => true
+  | .conv .lvalue x _ _ _ => !x.ty.quals.const
+  | .conv .arrayDecay .. | .conv .functionDecay .. | .conv .nullToPointer .. | .conv .toVoid .. => false
+  | .conv _ x _ _ _ | .unary _ _ x | .logNot x | .comma _ x => expectOpaque x
+  | .call f args _ _ =>
+    match f.node with
+    | .conv .functionDecay g _ _ _ =>
+      match g.node with
+      | .var (.global sym nm) =>
+        let builtin (s : String) := s.startsWith "__" || builtinRivalMap.contains s
+        !builtin sym && !(nm.any builtin) && args.all expectOpaque
+      | _ => false
+    | _ => expectOpaque f
+  | _ => false
+where
+  /-- Whether `e`, through parentheses and the selected association of a
+  generic selection, is a builtin call. -/
+  viaBuiltin (e : AExpr) : Bool :=
+    match e.rawNode with
+    | .paren x _ | .generic _ x _ _ _ => viaBuiltin x
+    | .builtinCall .. => true
+    | _ => false
+
+/-- Whether `e` has a `__builtin_constant_p` call, whose value GCC folds
+at one optimisation level and not at another. -/
+def hasConstantP (e : AExpr) : Bool :=
+  TypedSource.foldSrcE (fun acc x => acc || x.rawNode matches .builtinCall "__builtin_constant_p" ..)
+    (fun acc _ => acc) false e
 
 /-- A builtin `n` that is a call, with the arguments `xs`, of the library
 function `name` with the prototype `ft` (`externFunction`), at `pos`. -/
@@ -997,6 +1048,7 @@ partial def sizeofValue (l : Syntax.Loc) (x : AExpr) (erased : Bool) : ElabM AEx
   -- (`*(0 ? (int (*)[n++])0 : 0)`, unmarked: docs/AST.md, *Size
   -- expressions the AST does not keep*).
   if let some sz ← vmSizeOf? x.ty l.pos then
+    refuseUnsetBound x l.pos "sizeof" fun b => sz.namesLocal (· == b)
     let ev := !(trivialSizeofOperand x)
     if !ev then dropped x
     return mkE (.vlaSizeofExpr x sz ev) sz.ty .rvalue l.pos
@@ -1208,13 +1260,35 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
     | "__builtin_expect" =>
       if h : args.size = 2 then
         -- `long __builtin_expect(long, long)`: the value of the first
-        -- argument, converted to `long`; the hint is dropped.
+        -- argument, converted to `long` (#400). GCC evaluates the hint
+        -- first, then the value, with a call's sequence points, unless it
+        -- folds the value to a constant, when it drops the hint
+        -- (`expectOpaque`). Without side effects the call is the value; a
+        -- hint without side effects is dropped; one with side effects is
+        -- kept where GCC keeps it, and refused where GCC may drop it.
         let a ← elabRValue args[0]
         let b ← elabRValue args[1]
-        let _ ← convertAssign b (intType .long) "argument 2 of __builtin_expect"
-        -- (Lowering drops the expected value, `dropped`.)
-        dropped b
-        return expectCall n a b (← convertAssign a (intType .long) "argument 1 of __builtin_expect")
+        let bv ← convertAssign b (intType .long) "argument 2 of __builtin_expect"
+        let v ← convertAssign a (intType .long) "argument 1 of __builtin_expect"
+        let hint := hasSideEffects b
+        -- (Only computed when it matters: nested calls cost what they are
+        -- written as.)
+        let ice := hint && !hasConstantP v && (evalIntConstExpr (← get) v.toAstConst).run false matches .ok _
+        if hint && !ice && !expectOpaque v then
+          fail pos "unsupported.builtin-expect"
+            "__builtin_expect with a hint that has side effects, of a value GCC may fold to a constant (and then not evaluate the hint), is not supported"
+        let hint := hint && !ice
+        -- A value whose side effects a constant leaves unevaluated (`0 &&
+        -- k++`, which GCC folds) needs no sequence points: the call stays
+        -- a constant.
+        let seq := !hint && hasSideEffects a &&
+          !((evalIntConst (← get) v.toAstConst).run false matches .ok _)
+        -- The sequenced call is a statement expression in the AST.
+        if hint || seq then
+          profileCheck pos .stmtExpr "a __builtin_expect whose operands have side effects (a statement expression in the AST)"
+        -- (Lowering drops an expected value it does not evaluate, `dropped`.)
+        if !hint then dropped b
+        return expectCall n a b bv v seq hint
       else fail pos "expr.builtin-args" "__builtin_expect takes two arguments"
     | "__builtin_constant_p" =>
       if h : args.size = 1 then

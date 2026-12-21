@@ -144,6 +144,9 @@ partial def wNode (n : ExprNode) : EncM Unit := do
     | .arg none => do kindObj "arg"; close
     | .arg (some (k, c, fe)) => do
       kindObj "conv"; key "convKind"; wEnum k; key "fromCast"; wBool c; key "fenvAccess"; wBool fe; close
+    | .sequencedArg none => do kindObj "sequencedArg"; close
+    | .sequencedArg (some (k, c, fe)) => do
+      kindObj "sequencedConv"; key "convKind"; wEnum k; key "fromCast"; wBool c; key "fenvAccess"; wBool fe; close
     | .intConst v => do kindObj "intConst"; key "value"; wInt v; close
     | .floatConst b => do kindObj "floatConst"; key "bits"; wFloatBits b; close
     | .libCall v d c => do
@@ -719,6 +722,11 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) (
       | "conv" =>
         let fs ← fields j what #["kind", "convKind", "fromCast", "fenvAccess"]
         return .arg (some (← fld fs "convKind" (decEnum "conversion kind"), ← fld fs "fromCast" decBool,
+          ← fld fs "fenvAccess" decBool))
+      | "sequencedArg" => let _ ← fields j what #["kind"]; return .sequencedArg none
+      | "sequencedConv" =>
+        let fs ← fields j what #["kind", "convKind", "fromCast", "fenvAccess"]
+        return .sequencedArg (some (← fld fs "convKind" (decEnum "conversion kind"), ← fld fs "fromCast" decBool,
           ← fld fs "fenvAccess" decBool))
       | "intConst" => let fs ← fields j what #["kind", "value"]; return .intConst (← fld fs "value" decInt)
       | "floatConst" =>

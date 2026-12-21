@@ -2313,6 +2313,42 @@
                   "type": "object",
                   "properties": {
                     "kind": {
+                      "const": "sequencedArg"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "sequencedConv"
+                    },
+                    "convKind": {
+                      "$ref": "#/$defs/convKind"
+                    },
+                    "fromCast": {
+                      "type": "boolean"
+                    },
+                    "fenvAccess": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "convKind",
+                    "fromCast",
+                    "fenvAccess"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
                       "const": "intConst"
                     },
                     "value": {
@@ -2383,7 +2419,7 @@
                   "additionalProperties": false
                 }
               ],
-              "description": "TypedSource.BuiltinLowering: what the call lowers to, as typing chose it: the first argument, or its conversion; an integer or floating constant; a call of a library function with the arguments; or an atomic operation, which lowering expands."
+              "description": "TypedSource.BuiltinLowering: what the call lowers to, as typing chose it: the first argument, or its conversion; the same as the value of a statement expression that evaluates the other arguments first (sequencedArg, sequencedConv); an integer or floating constant; a call of a library function with the arguments; or an atomic operation, which lowering expands."
             }
           },
           "required": [

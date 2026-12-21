@@ -102,6 +102,17 @@ def lowerBuiltin (l : BuiltinLowering) (args : Array Ast.Expr) (ty : Ast.QualTyp
   match l with
   | .arg none => args[0]?.getD (.mk (.intConst 0) ty cat loc)
   | .arg (some (k, f, fa)) => .mk (.conv k (args[0]?.getD (.mk (.intConst 0) ty cat loc)) f fa []) ty cat loc
+  | .sequencedArg c =>
+    let a := args[0]?.getD (.mk (.intConst 0) ty cat loc)
+    let v : Ast.Expr := match c with
+      | none => a
+      | some (k, f, fa) => .mk (.conv k a f fa []) ty cat loc
+    -- `({ (void) b; a; })`: the other arguments, then the first, the value
+    -- (a full expression, so that its side effects are complete before the
+    -- value is used, as a call's would be).
+    let pre := (args.extract 1 args.size).map fun b =>
+      Ast.Stmt.expr (.mk (.conv .toVoid b false false []) (.ofType .void) .rvalue b.loc)
+    .mk (.stmtExpr #[] pre (some v)) ty .rvalue loc
   | .intConst v => .mk (.intConst v) ty cat loc
   | .floatConst b => .mk (.floatConst b) ty cat loc
   -- A `libCall` lowering is a libc builtin's (`Elab.libCallE`), never a

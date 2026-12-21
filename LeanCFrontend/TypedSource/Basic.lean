@@ -227,6 +227,14 @@ inductive BuiltinLowering where
   conversion `conv kind` to the node's type (`__builtin_expect`, to
   `long`). -/
   | arg (conv : Option (ConvKind × Bool × Bool))
+  /-- The first argument, converted as for `arg`, as the value of a
+  statement expression with no objects of its own, after the evaluation of
+  the other arguments, in order: `({ (void) b; a; })`, with the
+  sequence points of a call around `a` (`__builtin_expect (a, b)` whose
+  operands have side effects, whose hint `b`, when it has some, GCC
+  evaluates first; `docs/AST.md`, *Builtins*). The node is that
+  statement expression: `Expr.node` does not look through it. -/
+  | sequencedArg (conv : Option (ConvKind × Bool × Bool))
   /-- The integer constant `value` (`__builtin_constant_p`). -/
   | intConst (value : Int)
   /-- The floating constant `bits` (`__builtin_inf`, `__builtin_nan` and
@@ -748,6 +756,11 @@ def builtinValue (l : BuiltinLowering) (args : Array Expr) (ty : QualType) (cat 
   | .arg none => args[0]?.getD (.mk (.intConst 0) ty cat loc span)
   | .arg (some (k, f, fa)) =>
     .mk (.conv k (args[0]?.getD (.mk (.intConst 0) ty cat loc span)) f fa []) ty cat loc span
+  -- (Not reached from `unparen`, which stops at the node: the value
+  -- without its statement expression.)
+  | .sequencedArg none => args[0]?.getD (.mk (.intConst 0) ty cat loc span)
+  | .sequencedArg (some (k, f, fa)) =>
+    .mk (.conv k (args[0]?.getD (.mk (.intConst 0) ty cat loc span)) f fa []) ty cat loc span
   | .intConst v => .mk (.intConst v) ty cat loc span
   | .floatConst b => .mk (.floatConst b) ty cat loc span
   | .libCall fn declared called =>
@@ -779,6 +792,7 @@ def unparen : Expr → Expr
   | e@(.mk (.builtinCall _ as _ (.arg none)) _ _ _ _) =>
     if h : 0 < as.size then as[0].unparen else e
   | .mk (.builtinCall _ _ _ (.atomic (.native v))) _ _ _ _ => v.unparen
+  | e@(.mk (.builtinCall _ _ _ (.sequencedArg _)) _ _ _ _) => e
   | e@(.mk (.builtinCall _ _ _ (.atomic _)) _ _ _ _) => e
   | .mk (.builtinCall _ as _ l) t c loc s => builtinValue l as t c loc s
   | .mk (.atomicCompound _ _ _ (.native v)) _ _ _ _ => v.unparen

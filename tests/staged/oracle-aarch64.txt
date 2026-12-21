@@ -88,6 +88,7 @@
 # #473 (branch werror-473, binary of b93d8502 on 04bd13ea): a GNU deprecated attribute is no longer ignored with attr.ignored (warn.deprecated at its uses instead)
 # #473 (branch werror-473, binary of b93d8502 on 04bd13ea): new tests of warn.deprecated
 # #473 (branch werror-473, binary of b5414db4 on 04bd13ea): tests/elab/fail/permissive-pointer-conditional.c moved to tests/elab/warn/ (-fpermissive now makes a conditional pointer mismatch a warning, as GCC 14), its entry under the old name removed
+# the eleven new tests of #400, recorded with the #400 branch binary at 3975b9a9
 tests/asm/aarch64-linux/basics.c cffddf2cc8f643fc5e22dbe4dcbd1b984e26dcec4a5aa3c585259a175c0f8ad5 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -429,6 +430,12 @@ tests/elab/fail/block-prototype-other-block.c e9e7b5d2a0f7042f6122eabc947b35a7ec
 tests/elab/fail/block-prototype-return-incomplete.c fd4700a4ea596702054ec4e216f92a37a633201b5afe1281fafc961203a4cc94
 tests/elab/fail/block-static-function.c 150dd0b64b24c0b1a83ed9cb5f3e4898f35265dac08c77fdf5fe923656d079e2
 tests/elab/fail/builtin-constant-p-undeclared.c 860d1ade77966d75b9d15e07a48890e7f3f45b6d1b255e207adebb3e0afe3a63
+tests/elab/fail/builtin-expect-const-object.c fceb696cc0543a390a3e379adf8ba5096d133f80724a60f0d2e5c83da5b8f945
+tests/elab/fail/builtin-expect-constant-p.c 772c974d63a37e04c0b189c09fc7ebfbd2284adb7387180aed9c55e863d9fc9e
+tests/elab/fail/builtin-expect-folded-value.c 240728d66378de5608cf570368ad3ff82a0cb97feaf4c19237e72b02cc5adf9a
+tests/elab/fail/builtin-expect-library-call.c fde95ba4f8cf085efa27dc7255a82d5eea832c8b4187fe725f4ec16a7b0cf9aa
+tests/elab/fail/builtin-expect-nested-plain.c c32c76dea351c90c4c505e424481b5e9b549dc05d534450a763f6ceee1920acc
+tests/elab/fail/builtin-expect-nested.c 11f1e2655d1cbafc6be0f01b6662c07426242a869d36ffeff3fc37eaf3cfb656
 tests/elab/fail/builtin-expect-struct.c 3d2f15feec6fce7856d1d57709b2c2f2ea3cfe35d110cec529d4a764da9c717c
 tests/elab/fail/builtin-libc-arg-type.c 9d4d02a3a9df08ecfac60c80ed41a6c1f4699c023349ca03a928309c459c61bc
 tests/elab/fail/builtin-libc-args.c 07cfa1d8ca9001ae47c57058dc4ed3b9a3cd0244a9f209591e125899915138af
@@ -928,6 +935,8 @@ tests/elab/fail/va-start-fixed.c 5ca6c8090a76a56271babae844f31843e736d07e0f2027c
 tests/elab/fail/vla-case-into.c 64f346cb61e8967afd60b229584820329ff0902c69c40072ee1e5e23ceef185c
 tests/elab/fail/vla-case-range-empty-into.c 14d362bd39eae9b13670c03f270781d3c379da3a77fef849c2854d25ecab85aa
 tests/elab/fail/vla-compound-literal.c 865ac2cab17e9a83ef9dfb02b301e570d10e16900b19fc84d2eee5210135ef15
+tests/elab/fail/vla-dead-arm-sizeof.c 4eef7f233593451d5a5a14fa90c3269fd73833c963cbfde6e3990bbc0cf96c47
+tests/elab/fail/vla-dead-arm-typeof.c 18e87d144d7eb1b7033b80cb252e77f1a576e49678e0abbc8faf3885a0f9647c
 tests/elab/fail/vla-file-scope-pointer.c 38be29e74e92c0bd3ecb763d2d8bff5281b4489637e374ae397f2c1995fd8dae
 tests/elab/fail/vla-file-scope-sizeof.c 75615d7a1b0aa85e8e527000c8e109c83765f4a0114f9b9052a55d142634b4cc
 tests/elab/fail/vla-goto-into.c a548ae3f38339419b0534bf9fccd6d5f0a741d73663919ae0a556f9032395f39
@@ -1281,6 +1290,7 @@ tests/emitc/progs/bitfield_wide.c 36b8ecc9b518dd942f10e5685126dbf3921e07f9de360a
 tests/emitc/progs/bitfield_width_types.c c843e32cdb26ea7012fe7d7d8d998026c0c62d08f9f4bf0453fb604c91cc3a07 host
 tests/emitc/progs/bitfields.c 57429ee85960078bde512af3b53a0c9f62891758909e68702da370100a66ef62 host
 tests/emitc/progs/block_statics.c 7060b244483954373563ee15630b1bd09f9178b1f8f8817cd73ca9044769cd13 host
+tests/emitc/progs/builtin_expect_sequenced.c e7c783f90374cf4f4d623d801a1a8878de10ab222d8324e89679683a6577a65a host
 tests/emitc/progs/builtins.c fa64f231ec10c5ec4c5a31add128aeeed47fb9ef56d2d282418ef5b341387ad3 host
 tests/emitc/progs/c23_constexpr_ptr.c 49caeab2c68a218f2f356a93f38d80ed49c69708c678704d872d829a59acba8d host
 tests/emitc/progs/c23_features.c 1e13aef893964c5a61fb527dcf07d83ce3c003c6c3f8b355e231ad8d5e4055fb host
@@ -1503,6 +1513,7 @@ tests/interp/progs/braced_string_init.c bd040b8644d6cbbb8403955239d41819979328d6
 tests/interp/progs/builtin_bits_overflow.c 3e3fd3037686c65275bfc450481e4cf7f06cb917ea8dfd44977b5c45c24f7a8e host
 tests/interp/progs/builtin_chk_abort.c 6e8e1911e941d5888d1a99f71bd5181f9d594b52b79573b7b91e5035f5383c76 host
 tests/interp/progs/builtin_dynamic_object_size.c 4b5529322b9850a73a688e824b1e6cd157d0e3f39b548283f855fb42c167dbe9 host
+tests/interp/progs/builtin_expect_hint.c 71bc265a5e117340ac9fd5aec1a08e1089fdd99439d618cf258aad0f89652678 host
 tests/interp/progs/builtin_libc_defined_after.c 9bb442663434079e93d1df8ef69bc199912ca9496cebaafd6c6996b920793e4e host
 tests/interp/progs/builtin_object_size.c 8cc99be3b681cc9e66aae7cbef893b47fa967cccbfbfdd612bff4cd31a6539de host
 tests/interp/progs/builtin_overflow_p_operand.c 228826be4749f114eefb48b4940d73b69efa5d8bb33e33c27e9da0eeb786c6e8 host
@@ -1908,6 +1919,7 @@ tests/interp/ub/vla_param_bound_rows.c 05504c9ff1ff19d5b6fddc1d30e55f900c51cc6f4
 tests/interp/ub/vla_param_bound_zero.c a5fbf566d9201dfd6e49ecfbca49b8a799401b8d6ca4f4b589b5f0a6b8b41a15
 tests/interp/ub/vla_param_static_quotient.c 7e417eff561f78efb0e24fc221571e7dd7beb0da6be21516983976a82b7ae429
 tests/interp/ub/vla_param_zero_quotient.c cdbd0445d1564bccb5f89c85cee655fa10c49accc2e1481e5022c4a41263f728
+tests/interp/ub/vla_runtime_arm_bound.c 56c251864681a20b36482222b60dff24106b1e5c371fd44a625d61c7f3fbc244
 tests/interp/ub/vla_sizeof_oob.c c56fb23677375c2bcefa9e62725c62529aa4ba4c9b27f2a6380c5bf32017a372
 tests/interp/ub/vla_sizeof_uninit_pointer.c e074431fe992652d719878403dcbe28643560a1d4d9bc671d30c63bddc080d5e host
 tests/interp/ub/vla_sizeof_uninit_pointer_init.c 7469e2907661f0581c051bdc92fbe03099da99cc65a3d7fc0089c554bd0ecb17 host
