@@ -1445,7 +1445,11 @@ for this repository go under `tests/` (Apache-2.0).
     hashes the AST JSON, the JSON diagnostics and the exit status of
     `--emit=json --diagnostics=json --cpp=internal` and compares them with
     hashes recorded by a binary built before the split. It does this:
-    - on every C file of the corpus, for the default target;
+    - on every C file of the corpus, for the default target, each with
+      the dialect and the frontend flags its own suite gives it (a table
+      in `run.sh`: `-fpermissive`, `--elementwise-builtins`, `-fcommon`,
+      `--minimal-math`, `--reject=all` and the others, read as the suite
+      reads them; not the target, `--cc`, `--cpp` or `-w`);
     - on the same files, but the x86-64 `-mlong-double-64` fixtures, for
       `--target=aarch64-linux`, with the cross compiler (whose version
       the file records);

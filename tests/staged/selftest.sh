@@ -25,6 +25,11 @@
 #    suite reads them: -fpermissive from the `expect:` line of
 #    tests/elab/fail and tests/elab/warn only, on both targets, in the
 #    check and in a recording's every run (#488).
+#  - And with the dialect and flags its suite gives it otherwise (#491):
+#    each rule of STAGED_FLAG_TABLE (always, native, line1, lines2, the Lean
+#    toolchain's include directory on the default target only, named
+#    @LEANINC@ in what is hashed, and a failed run without one) and the
+#    `dialects:` line.
 #  - The real code's hashing (tests/realcode/lib.sh) fails on a failed run,
 #    hashes the other units, and hashes the bytes the shell pipeline did.
 #  - With STAGED_DUMP, both keep the bytes they hash (for
@@ -53,6 +58,7 @@ f="${@: -1}"; E=0
 for a; do [ "$a" = -E ] && E=1; done
 [ -n "${STUB_XDG_LOG:-}" ] && echo "$XDG_CACHE_HOME $(stat -c %a "$XDG_CACHE_HOME")" >> "$STUB_XDG_LOG"
 [ -n "${STUB_ARGS_LOG:-}" ] && printf '%s\t%s\t%s\n' "$PWD/$f" "$XDG_CACHE_HOME" "$*" >> "$STUB_ARGS_LOG"
+[ -n "${STUB_ECHO_ARGS:-}" ] && [ $E = 0 ] && echo "args: $*"
 case ${STUB_MODE:-good} in
   segv) kill -SEGV $$ ;;
   exit2) exit 2 ;;
@@ -314,9 +320,26 @@ echo '/* expect: w.x -fpermissive */' > "$F/elab/warn/p.c"
 echo '/* expect: w.x -std=c17 */' > "$F/elab/warn/q.c"
 echo '/* expect: e.x gcc=-fpermissive */' > "$F/elab/fail/g.c"
 echo '/* expect: parse.x -fpermissive */' > "$F/parse/fail/p.c"
+# (#491) The flags the suites give outside `expect:` lines.
+mkdir -p "$F/json/permissive" "$F/staticdata" "$F/interp/progs" "$F/emitc/progs" "$F/profile/ok" \
+  "$F/profile/fail" "$F/elementwise/progs" "$F/layout" "$T/lean1/lean" "$T/lean22/lean"
+echo 'int j;' > "$F/json/permissive/j.c"
+echo '/* -fcommon */' > "$F/staticdata/c.c"
+echo '/* -fno-common */' > "$F/staticdata/n.c"
+printf '/* x */\n/* --minimal-math */\n' > "$F/interp/progs/m.c"
+printf '/* x */\n/* y */\n/* --minimal-math */\n' > "$F/interp/progs/m3.c"
+echo '/* lean-cfront: -std=gnu17 --minimal-math */' > "$F/emitc/progs/m.c"
+echo 'int o;' > "$F/profile/ok/o.c"
+echo '/* expect: profile.vla */' > "$F/profile/fail/v.c"
+echo 'int e;' > "$F/elementwise/progs/e.c"
+echo '#include <lean/lean.h>' > "$F/elementwise/progs/l.c"
+printf '/* x */\n/* dialects: c23 gnu23 */\n' > "$F/layout/c23.c"
+printf '/* x */\n/* dialects: gnu11 gnu17 */\n' > "$F/layout/g.c"
+: > "$T/lean1/lean/lean.h"; : > "$T/lean22/lean/lean.h"
+export STAGED_LEAN_INCLUDE="$T/lean1"
 fl() {
   STAGED_CORPUS_ROOT="$T/fcorpus" STAGED_ORACLE="$T/fo/oracle.txt" STAGED_ORACLE64="$T/fo64/oracle-aarch64.txt" \
-    AARCH64_CC="$T/bin/xcc" STUB_ARGS_LOG="$T/args" run "$@"
+    AARCH64_CC="${FL_CC:-$T/bin/xcc}" STUB_ARGS_LOG="$T/args" run "$@"
 }
 # runs FILE [TARGET]: the arguments of each run of FILE (by its path under
 # the corpus), for the default target, or with TARGET `aarch64` the
@@ -338,13 +361,30 @@ flagged() {
     *) ! grep -v -F -e "$2" <<< "$l" | grep -q . ;;
   esac
 }
+# exactly FILE ARGS [TARGET]: every run of FILE (but -E) had exactly the
+# arguments ARGS before --cpp=internal.
+exactly() {
+  local l; l=$(runs "$1" "${3:-}" | grep -v -e ' -E ')
+  [ -n "$l" ] && ! grep -v -x -F -e "$2 --cpp=internal --emit=json --diagnostics=json ${1##*/}" <<< "$l" | grep -q .
+}
 flagok() {
-  local t
+  local t a
   for t in "" aarch64; do
+    a=; [ "$t" = aarch64 ] && a=" --target=aarch64-linux --cc=$T/bin/xcc"
     flagged elab/fail/p.c '-std=c23 -fpermissive ' $t && flagged elab/warn/p.c '-std=gnu17 -fpermissive ' $t &&
       flagged elab/warn/q.c '!-fpermissive' $t && flagged parse/fail/p.c '!-fpermissive' $t &&
-      flagged elab/fail/g.c '!-fpermissive' $t && flagged elab/warn/q.c '-std=c17 ' $t || return 1
+      flagged elab/fail/g.c '!-fpermissive' $t && flagged elab/warn/q.c '-std=c17 ' $t &&
+      exactly json/permissive/j.c "-std=gnu17 -fpermissive$a" $t &&
+      exactly staticdata/c.c "-std=gnu17 -fcommon$a" $t && exactly staticdata/n.c "-std=gnu17$a" $t &&
+      exactly interp/progs/m.c "-std=gnu17 --minimal-math$a" $t && exactly interp/progs/m3.c "-std=gnu17$a" $t &&
+      exactly emitc/progs/m.c "-std=gnu17 --minimal-math$a" $t &&
+      exactly profile/fail/v.c "-std=gnu17$a" $t &&
+      exactly elementwise/progs/e.c "-std=gnu17 --elementwise-builtins$a" $t &&
+      exactly layout/c23.c "-std=c23$a" $t && exactly layout/g.c "-std=gnu17$a" $t || return 1
   done
+  exactly profile/ok/o.c "-std=gnu17 --reject=all" && exactly profile/ok/o.c "-std=gnu17 --target=aarch64-linux --cc=$T/bin/xcc" aarch64 &&
+    exactly elementwise/progs/l.c "-std=gnu17 --elementwise-builtins -I$T/lean1" &&
+    exactly elementwise/progs/l.c "-std=gnu17 --elementwise-builtins --target=aarch64-linux --cc=$T/bin/xcc" aarch64
 }
 # recflagok: in a recording, the -E run and the run with the second header
 # directory had the flags too, on both targets.
@@ -364,9 +404,25 @@ if [ $r1 = 0 ] && [ $rc = 0 ] && flagok && recflagok; then
 else bad "a recording runs each file with the flags its first line declares" "$(cat "$T/out")" "$(cat "$T/args")"; fi
 : > "$T/args"
 LEAN_CFRONT="$T/bin/cf" fl
-if [ $rc = 0 ] && has "5 files compared, 0 different" && flagok; then
+if [ $rc = 0 ] && has "17 files compared, 0 different" && flagok; then
   ok "the check runs each file with the flags its first line declares"
 else bad "the check runs each file with the flags its first line declares" "$(cat "$T/out")" "$(cat "$T/args")"; fi
+# The Lean toolchain's include directory is named @LEANINC@ in what is
+# hashed: with another (of another length) the hashes are the same, and
+# they change with the arguments the stub echoes; without one, the run of
+# the file that includes <lean/lean.h> fails.
+lhash() { awk '$1 == "tests/elementwise/progs/l.c" { print $2 }' "$1"; }
+cp "$T/fo/oracle.txt" "$T/fo.plain"
+STUB_ECHO_ARGS=1 fl --update "$T/bin/cf" 0000000; r1=$rc; cp "$T/fo/oracle.txt" "$T/fo.echo"
+STUB_ECHO_ARGS=1 STAGED_LEAN_INCLUDE="$T/lean22" LEAN_CFRONT="$T/bin/cf" FL_CC=/nonexistent/xcc fl
+if [ $r1 = 0 ] && [ $rc = 0 ] && has "17 files compared, 0 different" &&
+   [ -n "$(lhash "$T/fo.echo")" ] && [ "$(lhash "$T/fo.echo")" != "$(lhash "$T/fo.plain")" ]; then
+  ok "the Lean toolchain's include directory is not in the hash"
+else bad "the Lean toolchain's include directory is not in the hash" "$(cat "$T/out")"; fi
+STAGED_LEAN_INCLUDE="$T/nolean" LEAN_CFRONT="$T/bin/cf" FL_CC=/nonexistent/xcc fl
+if [ $rc != 0 ] && has "tests/elementwise/progs/l.c FAILED exit ? (no Lean toolchain"; then
+  ok "without the Lean toolchain's headers, the run of a file that includes them fails"
+else bad "without the Lean toolchain's headers, the run of a file that includes them fails" "$(cat "$T/out")"; fi
 
 # STAGED_DUMP (tests/staged/bijection.sh): the check keeps each output it
 # hashes, by entry (`/` as `%2F`, `%` as `%25`), and the kept bytes are

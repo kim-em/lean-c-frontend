@@ -2,7 +2,7 @@
 # The pre-split oracle of staged elaboration (PLAN.md, milestone 18 and
 # Testing): the AST JSON, the diagnostics (as JSON) and the exit status of
 # `--emit=json --diagnostics=json`, with the built-in preprocessor (and the
-# flags each file's first line declares, as its suite reads them: `one`),
+# dialect and flags each file's suite gives it: STAGED_FLAG_TABLE, `one`),
 # must hash to what the elaborator before the split gave:
 #  - on every C file of the corpus (tests/**/*.c but tests/aarch64 and
 #    tests/realcode), for the default target, as recorded in
@@ -310,6 +310,16 @@ hdrcache() {
   sed -E -e "s#$base/cfrontend/include-[^/\"]*#@HDRCACHE@#g"
 }
 export -f hdrcache
+# leanpath DIR: DIR, the Lean toolchain's include directory (the `lean`
+# rule of STAGED_FLAG_TABLE), replaced with `@LEANINC@`; with no DIR, the
+# text as it is.
+leanpath() {
+  if [ -z "$1" ]; then cat; return; fi
+  local l
+  l=$(printf '%s' "$1" | sed 's/[][\\.*^$#+?(){}|]/\\&/g')
+  sed -E -e "s#$l#@LEANINC@#g"
+}
+export -f leanpath
 # frontend_ok STATUS OUTPUT: the run ended as the frontend ends (0, or 1
 # with its diagnostics), not with a failure to launch it (126, 127), a
 # timeout (124), a crash or a kill (a signal, 128 and above), nor an
@@ -319,31 +329,106 @@ frontend_ok() {
   ! grep -q -E '^(uncaught exception: |PANIC at |INTERNAL PANIC)' "$2"
 }
 export -f frontend_ok
+# The frontend flags each corpus file is run with: those its owning suite
+# gives lean-cfront, other than the target, the host compiler (--cc), the
+# preprocessor (--cpp) and -w (which only removes warnings: the oracle
+# keeps them). One rule a line, `PATTERN WHEN FLAG SUITE`: a file whose
+# path (from the corpus root) matches PATTERN, a shell pattern (`*` takes
+# `/` too), is given FLAG when WHEN holds, read as SUITE, the suite that
+# gives the flag, reads it:
+#  always  for every file the pattern matches, on both targets (as #488
+#          gave -fpermissive to tests/elab, which tests/aarch64/run.sh does
+#          not run either);
+#  native  the same, on the default target only: tests/profile/run.sh runs
+#          its ok/*.c on x86-64 only, and on aarch64-linux --reject=all
+#          refuses headers.c (the __int128 of <signal.h>), whose entry
+#          there then holds an error and not the headers' AST;
+#  word1   FLAG is a word of its own on the file's first line (the
+#          `expect:` line of tests/elab/fail and warn: gcc=-fpermissive is
+#          GCC's alone);
+#  line1   FLAG is in the first line's text;
+#  lines2  FLAG is in the text of the first two lines;
+#  lean    the file includes <lean/lean.h>, and the target is the default
+#          one (tests/elementwise/run.sh runs such a program only on the
+#          host): FLAG is -I@LEANINC@, the include directory of the Lean
+#          toolchain the repository pins (`lean --print-prefix` in the
+#          repository's root, or $STAGED_LEAN_INCLUDE; without one the run
+#          fails), named @LEANINC@ in the output before hashing, so the
+#          hash does not depend on where the toolchain is installed.
+# Every suite whose corpus the oracle covers was read for the flags it
+# gives (#488, #491); the others give none but the dialect (read below)
+# and the four the first sentence leaves out. Not covered:
+# tests/embed/fixture, which its suite elaborates through
+# lean-cfront-embed with its manifest's include roots, not lean-cfront's
+# flags (tests/elab/run.sh's locals check leaves it out too).
+STAGED_FLAG_TABLE='
+tests/elab/fail/*.c        word1  -fpermissive            tests/elab/run.sh
+tests/elab/warn/*.c        word1  -fpermissive            tests/elab/run.sh
+tests/json/permissive/*.c  always -fpermissive            tests/json/run.sh
+tests/ldbl64/*.c           always -mlong-double-64        tests/ldbl64/run.sh
+tests/elementwise/progs/*.c always --elementwise-builtins tests/elementwise/run.sh
+tests/elementwise/progs/*.c lean  -I@LEANINC@             tests/elementwise/run.sh
+tests/profile/ok/*.c       native --reject=all            tests/profile/run.sh
+tests/staticdata/*.c       line1  -fcommon                tests/staticdata/run.sh
+tests/emitc/progs/*.c      lines2 --no-check              tests/interp/run.sh
+tests/emitc/progs/*.c      lines2 --minimal-math          tests/interp/run.sh
+tests/interp/progs/*.c     lines2 --no-check              tests/interp/run.sh
+tests/interp/progs/*.c     lines2 --minimal-math          tests/interp/run.sh
+tests/interp/ub/*.c        lines2 --no-check              tests/interp/run.sh
+tests/interp/ub/*.c        lines2 --minimal-math          tests/interp/run.sh
+tests/interp/unsupported/*.c lines2 --no-check            tests/interp/run.sh
+tests/interp/unsupported/*.c lines2 --minimal-math        tests/interp/run.sh
+'
+export STAGED_FLAG_TABLE
 # one FILE [FLAG...]: the line `PATH HASH` (with ` host` when recording
 # and the entry depends on a header of the host), or `PATH FAILED exit N`
 # when a run of the frontend failed (`frontend_ok`).
-# Each file is run with the flags its first line declares, read as the
-# suite that owns it reads them: the dialect (-std=STD, default gnu17);
-# in tests/elab/fail and tests/elab/warn, -fpermissive when that line,
-# `/* expect: ID ... */`, has it as a word of its own (tests/elab/run.sh,
-# which passes it to lean-cfront; gcc=-fpermissive is GCC's alone; #488:
-# before, the oracle ran them without it). No other
-# corpus's `expect:` line declares a flag lean-cfront is given (those of
-# tests/parse, tests/profile, tests/asm, tests/ldbl64 and tests/ldbl128
-# name a diagnostic and, at most, the dialect; `gcc=FLAG` is GCC's).
-# And -mlong-double-64 in tests/ldbl64, whose fixtures are for it.
+# Each file is run with the dialect its suite gives it: -std=STD on its
+# first line; else, from a `/* dialects: STD... */` line (tests/json,
+# tests/layout, which run the file in each), gnu17 if it is one of them,
+# or the first; else gnu17. And with the flags of STAGED_FLAG_TABLE.
+# (#488: before, the oracle ran every file without -fpermissive; #491,
+# without the others but -mlong-double-64, and in gnu17 where the
+# dialects line has no gnu17.)
 one() {
-  local f=$1 first std flags=(); shift
-  first=$(head -1 "$f")
+  local f=$1 first first2 std flags=() key pat when flag suite x64=1 leaninc=""; shift
+  key=${f#"$CROOT"/}
+  case " $* " in *" --target="*) x64= ;; esac
+  first=$(head -1 "$f"); first2=$(head -2 "$f")
   std=$(printf '%s\n' "$first" | grep -o -- '-std=[a-z0-9]*' | head -1 | sed 's/-std=//')
-  case ${f#"$CROOT"/} in
-    tests/elab/fail/*|tests/elab/warn/*)
-      case " $first " in *" -fpermissive "*) flags+=(-fpermissive) ;; esac ;;
-  esac
-  case $f in */ldbl64/*) flags+=(-mlong-double-64) ;; esac
+  if [ -z "$std" ]; then
+    local ds
+    ds=$(sed -n 's|^/\* dialects: \([a-z0-9 ]*[a-z0-9]\) *\*/$|\1|p' "$f" | head -1)
+    case " $ds " in "  ") ;; *" gnu17 "*) std=gnu17 ;; *) std=${ds%% *} ;; esac
+  fi
   local o d b h host="" st
+  failed() { echo "$key FAILED exit $st"; [ -z "${o:-}" ] || rm -f "$o" "$o.raw"; }
+  while read -r pat when flag suite; do
+    case $pat in ''|'#'*) continue ;; esac
+    # shellcheck disable=SC2254
+    case $key in $pat) ;; *) continue ;; esac
+    case $when in
+      always) ;;
+      native) [ -n "$x64" ] || continue ;;
+      word1) case " $first " in *" $flag "*) ;; *) continue ;; esac ;;
+      line1) case $first in *"$flag"*) ;; *) continue ;; esac ;;
+      lines2) case $first2 in *"$flag"*) ;; *) continue ;; esac ;;
+      lean)
+        [ -n "$x64" ] && grep -q '<lean/lean.h>' "$f" || continue
+        leaninc=${STAGED_LEAN_INCLUDE:-}
+        if [ -z "$leaninc" ]; then
+          leaninc=$(cd "$ROOT" && lean --print-prefix 2>/dev/null) && [ -n "$leaninc" ] && leaninc=$leaninc/include ||
+            leaninc=
+        fi
+        [ -n "$leaninc" ] && [ -f "$leaninc/lean/lean.h" ] ||
+          { st="? (no Lean toolchain's lean/lean.h: lean --print-prefix, or STAGED_LEAN_INCLUDE, for $suite)"; failed; return 0; }
+        flag=${flag//@LEANINC@/$leaninc} ;;
+      *) st="? (rule $when of STAGED_FLAG_TABLE unknown)"; failed; return 0 ;;
+    esac
+    flags+=("$flag")
+  done <<< "$STAGED_FLAG_TABLE"
   d=$(dirname "$f"); b=$(basename "$f")
-  o=$(mktemp) || { echo "${f#"$CROOT"/} FAILED mktemp"; return 0; }
+  o=$(mktemp) || { echo "$key FAILED mktemp"; return 0; }
   # run1 [-E] FLAG...: the output in $o.raw, normalised (with the exit
   # status, `exit N`) in $o, the status in st.
   run1() {
@@ -352,9 +437,8 @@ one() {
     (cd "$d" && exec timeout 120 "$BIN" -std="${std:-gnu17}" "${flags[@]}" "$@" --cpp=internal "${e[@]}" "$b") \
       > "$o.raw" 2>&1
     st=$?
-    { cat "$o.raw"; [ "${e[0]}" = -E ] || echo "exit $st"; } | hdrcache > "$o"
+    { cat "$o.raw"; [ "${e[0]}" = -E ] || echo "exit $st"; } | hdrcache | leanpath "$leaninc" > "$o"
   }
-  failed() { echo "${f#"$CROOT"/} FAILED exit $st"; rm -f "$o" "$o.raw"; }
   run1 "$@"
   frontend_ok "$st" "$o.raw" || { failed; return 0; }
   h=$(sha256sum < "$o" | cut -c1-64)
