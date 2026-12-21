@@ -1064,6 +1064,13 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (
          else s!"non-thread-local declaration of '{name}' follows thread-local declaration")
     if g.status == .definition && status == .definition then
       fail pos "decl.redefinition" s!"redefinition of '{name}'"
+    -- GCC 14 gives the object the composite type, `may_alias` when either
+    -- declaration's is (`Quals.withMayAliasOf`); at the top of the type,
+    -- that would change the type of the uses typed before, which the AST
+    -- records with the object's type: not supported.
+    if t.quals.mayAlias && !g.type.quals.mayAlias then
+      fail pos "unsupported.attribute"
+        s!"a redeclaration of '{name}' that makes its type 'may_alias' is not supported"
     let symbol ← match asmLabel with
       | some l =>
         if st.asmLabeledGlobals.contains idx && l != g.symbol then

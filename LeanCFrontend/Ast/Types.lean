@@ -107,23 +107,47 @@ than that. It is kept through qualification and typedef names, dropped
 with the qualifiers (lvalue conversion, casts), and ignored by
 compatibility (`T *` and `int *` are compatible). The size never changes.
 Every object, member and composite records the alignment it gets from it
-(`docs/AST.md`, *Aligned types*). -/
+(`docs/AST.md`, *Aligned types*).
+
+`mayAlias` is not a C qualifier either: GNU `__attribute__((may_alias))`
+on a typedef or a declaration of a scalar, pointer or `void` type (or at
+a pointer declarator), which GCC exempts from the aliasing rules of C11
+6.5p7: an access through an lvalue of such a type may access an object
+of any type, as a character type's may (`docs/AST.md`, *May-alias
+types*). Like `align`, it is kept through qualification and typedef
+names, is part of `QualType.same`, and is ignored by compatibility
+(`Quals.cvr` drops it): `D *` and `double *` are compatible for `typedef
+double D __attribute__((may_alias))`; an rvalue has none. A structure or
+union defined with the attribute records it in the composite table
+(`Composite.mayAlias`) instead. -/
 structure Quals where
   const : Bool := false
   volatile : Bool := false
   restrict : Bool := false
   align : Nat := 0
+  mayAlias : Bool := false
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 namespace Quals
 def none : Quals := {}
 /-- The qualifiers of `a` and of `b`, with the alignment of `a` (the type
-being qualified). -/
+being qualified), and `mayAlias` when either has it (GCC keeps the
+attribute of either type in a composite type). -/
 def union (a b : Quals) : Quals :=
   { const := a.const || b.const, volatile := a.volatile || b.volatile,
-    restrict := a.restrict || b.restrict, align := a.align }
-/-- The C qualifiers alone, without an alignment. -/
-def cvr (q : Quals) : Quals := { q with align := 0 }
+    restrict := a.restrict || b.restrict, align := a.align, mayAlias := a.mayAlias || b.mayAlias }
+/-- The C qualifiers alone, without an alignment or `mayAlias`. -/
+def cvr (q : Quals) : Quals := { q with align := 0, mayAlias := false }
+/-- `q`, `mayAlias` when `q` or `q'` is: the qualifiers of the composite
+type of a type with `q` and one with `q'` (GCC 14 keeps `may_alias` from
+either declaration: after `extern double x; extern D x;`, `x` is
+`may_alias`). -/
+def withMayAliasOf (q q' : Quals) : Quals := { q with mayAlias := q.mayAlias || q'.mayAlias }
+@[simp] theorem withMayAliasOf_self (q : Quals) : q.withMayAliasOf q = q := by
+  cases q; simp [withMayAliasOf]
+/-- What `--emit=c` prints of the qualifiers: the C ones and `mayAlias`,
+without an alignment (`Emit.TypeNames`). -/
+def printed (q : Quals) : Quals := { q with align := 0 }
 /-- `a` has all the qualifiers of `b` (C11 6.5.16.1p1). -/
 def includes (a b : Quals) : Bool :=
   (a.const || !b.const) && (a.volatile || !b.volatile) && (a.restrict || !b.restrict)
@@ -284,6 +308,19 @@ partial def CType.dropAlign : CType → CType
 /-- `CType.dropAlign`, and the type's own alignment. -/
 partial def QualType.dropAlign (q : QualType) : QualType :=
   .mk q.ty.dropAlign { q.quals with align := 0 } q.written
+end
+
+mutual
+/-- A type without `may_alias` (`Quals.mayAlias`) in it, at any depth. -/
+partial def CType.dropMayAlias : CType → CType
+  | .pointer q => .pointer q.dropMayAlias
+  | .array q n => .array q.dropMayAlias n
+  | .function (.mk r ps v p) => .function (.mk r.dropMayAlias (ps.map (·.dropMayAlias)) v p)
+  | .atomic b sz al => .atomic b.dropMayAlias sz al
+  | t => t
+/-- `CType.dropMayAlias`, and the type's own `may_alias`. -/
+partial def QualType.dropMayAlias (q : QualType) : QualType :=
+  .mk q.ty.dropMayAlias { q.quals with mayAlias := false } q.written
 end
 
 namespace CType
@@ -812,6 +849,10 @@ structure Composite where
   member's type (`ConvKind.toTransparentUnion`), and is passed as the
   first member. -/
   transparentUnion : Bool := false
+  /-- GCC's `may_alias` on the definition (docs/AST.md, *May-alias
+  types*): an access through an lvalue of this type, or of a member of
+  one, may access an object of any type (C11 6.5p7 does not apply). -/
+  mayAlias : Bool := false
   deriving Repr, Inhabited, BEq
 
 /-- An entry of the enum table. -/

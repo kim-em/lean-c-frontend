@@ -41,6 +41,11 @@ structure LVal where
   /-- Whether the lvalue written designates a part of a complex object
   (`isPartLv`, `TouchKind.part`). -/
   part : Bool := false
+  /-- Whether it is a member of a `may_alias` structure or union
+  (`Composite.mayAlias`), at any depth: GCC exempts an access through it
+  from the effective-type rule, as one through an lvalue of a `may_alias`
+  type (`Quals.mayAlias`; docs/INTERP.md). -/
+  mayAlias : Bool := false
   deriving Inhabited
 
 /-- The result of one operand evaluation. -/
@@ -732,7 +737,10 @@ def unseq (loc : SrcPos) (es : Array Expr) (thunks : Array (M Ev)) (readsFirst :
 /-- The effective-type rule (C11 6.5p7), in its basic form: an object whose
 bytes have the effective type tag `T` may be accessed by an lvalue of a type
 with the same tag (signedness and qualifiers aside) or of character type. -/
-def effCheck (id : AllocId) (off n : Nat) (ty : CType) (loc : SrcPos) : M Unit := do
+def effCheck (id : AllocId) (off n : Nat) (ty : CType) (loc : SrcPos) (mayAlias : Bool := false) :
+    M Unit := do
+  -- GCC's `may_alias` exempts the access, as a character type's is.
+  if mayAlias then return
   let s ← get
   let tag := scalarTag s.ctx.prog s.ctx.ptrTags ty
   if tag == Tag.char || tag == Tag.any then return
@@ -742,6 +750,11 @@ def effCheck (id : AllocId) (off n : Nat) (ty : CType) (loc : SrcPos) : M Unit :
     let tg := a.tags[i]!
     if tg != Tag.none && tg != Tag.any && !Tag.allows tg tag then
       ub "effective-type" loc s!"access to an object of effective type {name tg} in '{a.name}' through an lvalue of {name tag}"
+
+/-- Whether an access through `lv` is exempt from the effective-type rule
+as GCC exempts it: its type is `may_alias` (`Quals.mayAlias`), or it is a
+member of a `may_alias` structure or union (`LVal.mayAlias`). -/
+def lvMayAlias (lv : LVal) : Bool := lv.ty.quals.mayAlias || lv.mayAlias
 
 /-- The complex type of the elements of `t`, a complex type or an array
 (of arrays) of one (`cplxElemSize` of the compiler's semantics). -/
@@ -857,7 +870,7 @@ def readLV (lv : LVal) (loc : SrcPos) (freedOk : Bool := false) : M Value := do
     | _ =>
       let (id, o) ← checkAccess lv.ptr n lv.align false loc (lvForm lv ty)
       refinePart lv ty id o n
-      if isScalar ty then effCheck id o n ty loc
+      if isScalar ty then effCheck id o n ty loc (lvMayAlias lv)
       let v ← decode ty (← readBytes id o n) loc
       -- The lvalue conversion of a pointer object that holds a pointer to
       -- a dead object reads an indeterminate value (C17 6.2.4p2).
@@ -888,10 +901,12 @@ def writeLV (lv : LVal) (v : Value) (loc : SrcPos) (init : Bool := false)
     let a ← getAlloc id
     if a.readOnly && !init then ub "modify-const" loc s!"write to the read-only object '{a.name}'"
     if isScalar ty then
-      if a.declared then effCheck id o n ty loc
+      if a.declared then effCheck id o n ty loc (lvMayAlias lv)
       else
         let s ← get
-        let tag := scalarTag s.ctx.prog s.ctx.ptrTags ty
+        -- A store through a `may_alias` lvalue gives the bytes no effective
+        -- type, as a character type's does.
+        let tag := if lvMayAlias lv then Tag.char else scalarTag s.ctx.prog s.ctx.ptrTags ty
         -- A store to a part of a complex object in allocated storage
         -- gives the object its effective type (`__real__ *p = x`), and
         -- one through a real lvalue keeps it.
@@ -2261,11 +2276,13 @@ def evalLV (dn : Nat) (e : Expr) : M LVal := do
       | _, _ => pure none
     -- A member is as aligned as its placement (`Member.align`, reduced for
     -- a packed member) within its containing object.
-    return { ptr, ty := e.ty, align := min (min base.align m.align) ma, ext, repr, part }
+    return { ptr, ty := e.ty, align := min (min base.align m.align) ma, ext, repr, part,
+             mayAlias := base.mayAlias || comp.mayAlias }
   | .bitField x c i =>
     let base ← objectOf dn x
-    let (_, m) ← getMember c i loc
-    return { ptr := base.ptr, ty := e.ty, align := 1, bf := m.bitField, repr, part }
+    let (comp, m) ← getMember c i loc
+    return { ptr := base.ptr, ty := e.ty, align := 1, bf := m.bitField, repr, part,
+             mayAlias := base.mayAlias || comp.mayAlias }
   | .complexPart imag x =>
     -- The part object: offset 0 (real) or `sizeof (R)` (imaginary) of the
     -- complex object, of the real type.

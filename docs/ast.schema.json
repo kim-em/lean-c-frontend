@@ -500,6 +500,10 @@
         "align": {
           "type": "integer",
           "minimum": 2
+        },
+        "mayAlias": {
+          "description": "GCC's may_alias on the type (docs/AST.md, May-alias types); optional, present only when true.",
+          "const": true
         }
       },
       "required": [
@@ -990,6 +994,10 @@
         },
         "transparentUnion": {
           "description": "GCC's transparent_union: a union whose first member is of integer or pointer type and of the union's size (docs/AST.md, Transparent unions); optional, absent when false.",
+          "type": "boolean"
+        },
+        "mayAlias": {
+          "description": "GCC's may_alias on the definition (docs/AST.md, May-alias types); optional, absent when false.",
           "type": "boolean"
         }
       },

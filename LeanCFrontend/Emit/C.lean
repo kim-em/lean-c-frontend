@@ -314,6 +314,28 @@ def qualWords (q : Quals) : List String :=
   (if q.const then ["const"] else []) ++ (if q.volatile then ["volatile"] else []) ++
     (if q.restrict then ["restrict"] else [])
 
+/-- `may_alias`, as `--emit=c` prints it. -/
+def mayAliasAttr : String := "__attribute__((may_alias))"
+
+/-- The qualifiers of a pointer type, `may_alias` among them: at a pointer
+declarator the attribute applies to that pointer type (`* const
+__attribute__((may_alias)) p`). -/
+def ptrQualWords (q : Quals) : List String :=
+  qualWords q ++ (if q.mayAlias then [mayAliasAttr] else [])
+
+/-- The declaration of `inner` (an abstract declarator when empty) with
+the specifiers `b` of a type that is not a pointer, an array nor a
+function type, `may_alias` when `ma` (`Quals.mayAlias`): after the
+specifiers when there is no declarator, where it applies to the type
+(`double __attribute__((may_alias))`), and otherwise at the start of the
+parenthesised declarator, where it applies to the type the declarator
+derives from (`double (__attribute__((may_alias)) *p)`; GCC 14, and
+`Elab.directDecl`). -/
+def withSpecs (b inner : String) (ma : Bool) : String :=
+  if !ma then (if inner.isEmpty then b else b ++ " " ++ inner)
+  else if inner.isEmpty then b ++ " " ++ mayAliasAttr
+  else b ++ " (" ++ mayAliasAttr ++ " " ++ inner ++ ")"
+
 def intKindName : IntKind → String := Elab.intKindSpelling
 
 def intSuffix : IntKind → String
@@ -396,13 +418,15 @@ partial def tyDecl (c : Ctx) (q : QualType) (inner : String) : String :=
 where
   go (q : QualType) (inner : String) (ptr : Bool) : String :=
     let qs := " ".intercalate (qualWords q.quals)
+    let ma := q.quals.mayAlias
     match (c.typeofs.find? (·.1.same q.ty)).map (·.2) with
     | some n =>
       let b := (if qs.isEmpty then "" else qs ++ " ") ++ n
-      if inner.isEmpty then b else b ++ " " ++ inner
+      withSpecs b inner ma
     | none =>
     match q.ty with
     | .pointer p =>
+      let qs := " ".intercalate (ptrQualWords q.quals)
       let star := if qs.isEmpty then "*" else "*" ++ qs ++ (if inner.isEmpty then "" else " ")
       go p (star ++ inner) true
     | .array e n =>
@@ -446,10 +470,10 @@ where
           let rs := " ".intercalate (qualWords { q.quals with const := false, volatile := false })
           (if rs.isEmpty then "" else rs ++ " ") ++ n
         | none => (if qs.isEmpty then "" else qs ++ " ") ++ "_Atomic(" ++ go (.ofType b) "" false ++ ")"
-      if inner.isEmpty then b else b ++ " " ++ inner
+      withSpecs b inner ma
     | t =>
       let b := (if qs.isEmpty then "" else qs ++ " ") ++ baseName c t
-      if inner.isEmpty then b else b ++ " " ++ inner
+      withSpecs b inner ma
 
 def typeName (c : Ctx) (q : QualType) : String := tyDecl c q ""
 
@@ -506,14 +530,15 @@ where
     | some _ => return tyDecl.go c q inner ptr
     | none =>
     if !root then
-      let i ← typeInfo q.ty q.quals.cvr
+      let i ← typeInfo q.ty q.quals.printed
       if i.tree ≤ TypeNames.limit then return tyDecl.go c q inner ptr
       if i.named false then
-        let b := typeToken (← classOf i.classHex q.ty q.quals.cvr)
+        let b := typeToken (← classOf i.classHex q.ty q.quals.printed)
         return if inner.isEmpty then b else b ++ " " ++ inner
     let qs := " ".intercalate (qualWords q.quals)
     match q.ty with
     | .pointer p =>
+      let qs := " ".intercalate (ptrQualWords q.quals)
       let star := if qs.isEmpty then "*" else "*" ++ qs ++ (if inner.isEmpty then "" else " ")
       go c p (star ++ inner) true false
     | .array e n =>
@@ -547,7 +572,7 @@ where
       | .pointer _ =>
         let t ← go c (.ofType b) "" false false
         let b := (if qs.isEmpty then "" else qs ++ " ") ++ "_Atomic(" ++ t ++ ")"
-        return if inner.isEmpty then b else b ++ " " ++ inner
+        return withSpecs b inner q.quals.mayAlias
       | _ => return tyDecl.go c q inner ptr
     | _ => return tyDecl.go c q inner ptr
 
@@ -1013,7 +1038,7 @@ def extFor (c : Ctx) (t : CType) : String :=
 def extForM (t : QualType) : M String := do
   let c ← read
   if c.dialect.gnu then return ""
-  return if needsExtension c t.ty || (← spellsExtension t.ty t.quals.cvr false) then "__extension__ " else ""
+  return if needsExtension c t.ty || (← spellsExtension t.ty t.quals.printed false) then "__extension__ " else ""
 
 /-- `__extension__ ` before an expression that spells the type `t` (a cast,
 a compound literal, `__builtin_va_arg`), when `t` mentions `_Atomic` in
@@ -3775,7 +3800,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
           -- a`, #227: printed so, when its pointer is not qualified.)
           let outerSite := !declLater p && refs.all (· < q) && match p.outerBound, p.var.type, x.ty.ty with
             | some { len := .variable bn, static := false }, .mk (.pointer e) pq _, .array e' (.variable bn') =>
-              bn == bn' && pq.cvr == Quals.none && e.ty.same e'.ty && e.quals.cvr == e'.quals.cvr &&
+              bn == bn' && pq.printed == Quals.none && e.ty.same e'.ty && e.quals.printed == e'.quals.printed &&
                 (Elab.VLA.boundsIn #[.expr x]).contains bn
             | _, _, _ => false
           -- (Nor, for the outermost bound, one the rest of the body refers
@@ -4318,7 +4343,8 @@ def compAttrs (c : Ctx) (comp : Composite) : String × Array MemberAttrs :=
   -- The alignment of a typedef-aligned composite goes on the typedef.
   let ca := if typedefAligned comp then 1 else ca
   let as := (if comp.packed then ["packed"] else []) ++ (if ca > 1 then [s!"aligned({ca})"] else []) ++
-    (if comp.transparentUnion then ["transparent_union"] else [])
+    (if comp.transparentUnion then ["transparent_union"] else []) ++
+    (if comp.mayAlias then ["may_alias"] else [])
   (if as.isEmpty then "" else "__attribute__((" ++ ", ".intercalate as ++ ")) ", attrs)
 
 /-- The lines of the body of a composite: `{`, members, `}`. -/
@@ -4370,7 +4396,7 @@ partial def typedefRefsBig (c : Ctx) (t : QualType) : Array CompositeId := Id.ru
   let mut S : Squash (TypeNames.Memo .c) := default
   let mut P : Squash (TypeNames.PMemo false) := default
   let mut seen : Std.HashMap String (Array (CType × Quals)) := {}
-  let mut stack : List (CType × Quals) := [(t.ty, t.quals.cvr)]
+  let mut stack : List (CType × Quals) := [(t.ty, t.quals.printed)]
   let mut out := #[]
   while true do
     match stack with

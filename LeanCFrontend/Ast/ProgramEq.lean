@@ -274,8 +274,8 @@ def eqMember (m : Squash EqMemo) : (a b : Member) → R (a = b)
       (by intro h; simp_all)
 
 def eqComposite (m : Squash EqMemo) : (a b : Composite) → R (a = b)
-  | ⟨t, u, ms, s, al, c, f, p, fs, inf, dr, tu⟩, ⟨t', u', ms', s', al', c', f', p', fs', inf', dr', tu'⟩ =>
-    ((R.dec (t = t' ∧ u = u' ∧ s = s' ∧ al = al' ∧ c = c' ∧ f = f' ∧ p = p' ∧ fs = fs' ∧ inf = inf' ∧ dr = dr' ∧ tu = tu') m).and
+  | ⟨t, u, ms, s, al, c, f, p, fs, inf, dr, tu, ma⟩, ⟨t', u', ms', s', al', c', f', p', fs', inf', dr', tu', ma'⟩ =>
+    ((R.dec (t = t' ∧ u = u' ∧ s = s' ∧ al = al' ∧ c = c' ∧ f = f' ∧ p = p' ∧ fs = fs' ∧ inf = inf' ∧ dr = dr' ∧ tu = tu' ∧ ma = ma') m).and
       (eqArr eqMember · ms ms')).imp (by intro h; simp_all)
 
 def eqGlobalInit (m : Squash EqMemo) : (a b : GlobalInit) → R (a = b)

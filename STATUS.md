@@ -864,6 +864,36 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **GCC's `may_alias` is kept on types (#480; AST change, decision 36;
+  docs/AST.md, *May-alias types*).** `__attribute__((may_alias))` and
+  `__may_alias__`, ignored with a warning (`attr.ignored`) before, now
+  give the type `Quals.mayAlias` (a new field, default false), and a
+  structure or union defined with it `Composite.mayAlias` (new, default
+  false), placed as GCC 14 places it: typedefs (the x86 intrinsic
+  headers' `__m128i_u` included), declarations, members, parameters,
+  pointer declarators, parenthesised declarators, type names, C23
+  `[[gnu::may_alias]]`. It is part of `QualType.same` and the checker's
+  type identity, and compatibility ignores it; it survives typedefs,
+  qualification, `typeof` of lvalues, `_Atomic` and composite types; an
+  rvalue has none, as before. JSON: `"mayAlias":true` on a type's
+  `quals` and on a composite, absent when false (older documents decode
+  unchanged; the decoder refuses `"mayAlias":false` in `quals`); both
+  schemas have it. `--emit=c` prints it back (a fixed point), `--emit=decls`
+  as `may_alias`, the interpreter exempts its accesses from the
+  effective-type check, and linking keeps a composite may-alias if any
+  unit's is. New refusals: on an array type or an enumeration's
+  definition, and a redeclaration that adds it to an object's type
+  (`unsupported.attribute`); `typeof`/`__auto_type` of an rvalue GCC would
+  give a may-alias type (new identifier `unsupported.may-alias-rvalue`).
+  Still `attr.ignored`: on a reference to a structure, union or enum, on
+  a typedef or declaration of one (with GCC's warning "ignoring
+  attributes applied to '...' after definition"), on a function type, an
+  enumerator or a statement. A consumer that models TBAA must now treat
+  may-alias lvalues as character-typed; one that compares `Quals` with
+  `==` sees `D` and `double` as different types, as with `align`. The
+  built-in preprocessor's `__has_attribute(may_alias)` is now 1, as GCC's,
+  so the feature-query table changes and records made before this change
+  are a drift (`pinned.drift`, docs/INTERFACE.md, *The feature queries*).
 - **Generated names are numbered within their owner and role** (#405,
   decision 77d; in place in AST version 1, from the commit that makes it;
   docs/AST.md, *What typing makes*, the generated names). The translation

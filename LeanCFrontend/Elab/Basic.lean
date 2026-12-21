@@ -660,6 +660,22 @@ structure State where
   (`Elab/Alignof.lean`, `gccSameType?`). Kept through rollbacks
   (`withDiagnosticsOf`). -/
   typeofExprSeen : Bool := false
+  /-- What `typeof` and `__auto_type` of an expression that is not an
+  lvalue need to tell whether GCC gives its type `may_alias`, which the
+  types of rvalues do not record (`Quals.mayAlias`; `Elab.operandMayAlias`):
+  whether a type has been given the attribute (`applyMayAlias`); the
+  typedef names declared with a `may_alias` type, which an rvalue's type
+  may keep (`QualType.written`); and the positions of the casts to a
+  `may_alias` type (and of `va_arg` of one). Kept through rollbacks
+  (`withDiagnosticsOf`). -/
+  mayAliasSeen : Bool := false
+  mayAliasTypedefs : Std.HashSet String := {}
+  mayAliasRvals : Std.HashSet SrcPos := {}
+  /-- Whether a function type has been formed whose result type, as
+  declared, is `may_alias` (which the function type does not keep, its
+  result type being unqualified): GCC gives a call's value the type as
+  declared (`Elab.operandMayAlias`). -/
+  mayAliasResults : Bool := false
   /-- Files that the preprocessor marked as system headers; warnings in
   them are not reported. -/
   systemFiles : Std.HashSet String := {}
@@ -1147,7 +1163,10 @@ def State.withDiagnosticsOf (s0 s1 : State) : State :=
                      -- And the addresses taken (`State.addrTaken`).
                      addrTaken := s0.survivingAddrs s1, protoParams := s1.protoParams,
                      declScopes := { s0.declScopes with digests := s1.declScopes.digests },
-                     typeofExprSeen := s0.typeofExprSeen || s1.typeofExprSeen }
+                     typeofExprSeen := s0.typeofExprSeen || s1.typeofExprSeen,
+                     mayAliasSeen := s0.mayAliasSeen || s1.mayAliasSeen,
+                     mayAliasTypedefs := s1.mayAliasTypedefs, mayAliasRvals := s1.mayAliasRvals,
+                     mayAliasResults := s0.mayAliasResults || s1.mayAliasResults }
   -- The positions of the redeclarations of objects and functions declared
   -- before (`declLocs`, every declaration) are kept too: a declaration in
   -- code that is checked but not part of the program still declares the entity.
@@ -2753,7 +2772,7 @@ termination_by structural a
 def compSpecQ (a b : QualType) : QualType :=
   if eqQ a b then a else
   match a, b with
-  | .mk t q w, .mk t' _ w' => .mk (compSpecC t t') q (w <|> w')
+  | .mk t q w, .mk t' q' w' => .mk (compSpecC t t') (q.withMayAliasOf q') (w <|> w')
 termination_by structural a
 def compSpecF : FunType → FunType → FunType
   | .mk r ps v p, .mk r' ps' v' p' =>
@@ -2820,8 +2839,9 @@ types `x`. -/
         simp only [e, hx, compPair, Bool.and_eq_true, decide_eq_true_eq, QualType.ty] at he
         simp [compSpecQ, eqQ, he, ha]⟩
     else
-      let n : QualType := .mk x.1 q (w <|> w')
-      let r := if hw : (w <|> w') = w then keepC x.1 t a n (by intro h; rw [ha]; simp [n, h, hw])
+      let n : QualType := .mk x.1 (q.withMayAliasOf q') (w <|> w')
+      let r := if hw : (w <|> w') = w ∧ q.withMayAliasOf q' = q then
+          keepC x.1 t a n (by intro h; rw [ha]; simp [n, h, hw.1, hw.2])
         else n
       have hr : r = n := by simp only [r]; split <;> simp [keepC_eq]
       ⟨(r, false), by

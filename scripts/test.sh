@@ -82,6 +82,7 @@ run "elaboration profiles" tests/profile/run.sh
 full "reconstruction (source fidelity)" tests/reconstruct/run.sh
 full "--emit=c round trips" tests/emitc/run.sh
 run "--emit=c under the sanitizers" tests/emitc/ubsan.sh
+run "may_alias through --emit=c against GCC's alias analysis" tests/emitc/may-alias.sh
 run "interpreter" tests/interp/run.sh
 run "host floating-point environment" tests/interp/host-fenv.sh
 run "exact operations on NaNs against GCC" tests/interp/exact-nan.sh

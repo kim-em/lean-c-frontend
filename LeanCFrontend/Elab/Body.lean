@@ -1014,6 +1014,9 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     -- GCC gives the value the type named, aligned types included.
     if t.quals.align > 0 then
       modify fun s => { s with valueAligns := s.valueAligns.insert l.pos t.quals.align }
+    -- And `may_alias` (`State.mayAliasRvals`).
+    if t.quals.mayAlias then
+      modify fun s => { s with mayAliasRvals := s.mayAliasRvals.insert l.pos }
     return afterBounds pre (mkE (.vaArg ap) t.unqualNonAtomic .rvalue l.pos) l.pos
   | .offsetof l tn path => offsetof l.pos tn path
   | .typesCompatible l a b =>
@@ -1868,15 +1871,20 @@ partial def cast (pos : SrcPos) (tn : TypeName) (x : Syntax.Expr) : ElabM AExpr 
   -- (`staticVMType?`) and has the same pointer value.
   let inStatic := (← get).inStaticInit
   let (t, bs) ← withBounds ((if inStatic then vmTypeName else id) (elabTypeName (hooks ()) tn))
+  -- A cast to a `may_alias` type, whose value's type does not record it
+  -- (`State.mayAliasRvals`).
+  let noteMA (r : AExpr) : ElabM AExpr := do
+    if t.quals.mayAlias then modify fun s => { s with mayAliasRvals := s.mayAliasRvals.insert r.loc }
+    return r
   if (← isVMM t.ty) && inStatic then
     match staticVMType? t.ty with
-    | some t' => return ← castTo pos (.mk t' t.quals none) (← elabRValue x) true
+    | some t' => return ← noteMA (← castTo pos (.mk t' t.quals none) (← elabRValue x) true)
     -- Otherwise (`int (*)[2][n]`), to the type with every bound `[*]`.
-    | none => return ← castTo pos (.mk (eraseBoundsT t.ty) t.quals none) (← elabRValue x) true
+    | none => return ← noteMA (← castTo pos (.mk (eraseBoundsT t.ty) t.quals none) (← elabRValue x) true)
   -- The bounds of a variably modified type name are evaluated with the
   -- cast (6.7.6.2p5), before its operand (the order is unspecified).
   let pre ← if (← isVMM t.ty) then boundStmts bs pos else pure #[]
-  return afterBounds pre (← castTo pos t (← elabRValue x) true) pos
+  return afterBounds pre (← noteMA (← castTo pos t (← elabRValue x) true)) pos
 
 /-- Convert an rvalue as a cast to `t` does (C11 6.5.4). With `explicit`
 (a cast expression), the conversion is one node, marked `fromCast`, and a
@@ -4599,6 +4607,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   -- then the specifiers' (so the first of these with an `aligned` wins).
   let a := { a with lastAligned := s.attrs.lastAligned <|> la.lastAligned <|> a.lastAligned }
   let d := { d with type := ← applyMode d.type (declModes s.attrs d.attrs a0 la) }
+  let d := { d with type := ← applyMayAlias d.type (declMayAlias s.attrs d.attrs a0 la) }
   let some (name, pos) := d.name
     | fail l.pos "decl.no-name" "declaration without a name"
   -- The declarator is a use of a deprecated typedef name or tag in the
@@ -4680,7 +4689,11 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
       -- alignments of aligned typedefs (at any depth). The name keeps its
       -- type, with the larger of the two alignments at the top (a plain
       -- redefinition keeps an aligned typedef's alignment; GCC 11).
-      if !old.dropAlign.same d.type.dropAlign then
+      -- So does it one that differs only in `may_alias` (at any depth); the
+      -- name keeps its first type (GCC 14: after `typedef double D;
+      -- typedef double D __attribute__((may_alias));`, `D` is not
+      -- `may_alias`, and the other way round it is).
+      if !old.dropAlign.dropMayAlias.same d.type.dropAlign.dropMayAlias then
         fail pos "decl.typedef-redefinition" s!"conflicting types for typedef '{name}'"
       if d.type.quals.align > old.quals.align then
         bindOrdinary name (.typedef (old.withAlign d.type.quals.align))
@@ -4696,6 +4709,10 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     | some _ => fail pos "decl.redeclared" s!"'{name}' redeclared as a different kind of symbol"
     | none => bindOrdinary name (.typedef (d.type.withWritten (some name)))
     modify fun st => { st with adjustedNames := withAdjusted st.adjustedNames name d.type }
+    if d.type.quals.mayAlias then
+      -- (Also when a redefinition keeps the name's first type: the name
+      -- is then only refused in more `typeof` operands than it need be.)
+      modify fun st => { st with mayAliasTypedefs := st.mayAliasTypedefs.insert name }
     -- A variably modified typedef's bounds are evaluated here, once
     -- (6.7.8p3).
     let out ← declBounds db pos
@@ -4948,6 +4965,8 @@ partial def autoTypeOf (s : Specs) (decl : Declarator) (d : Declared) (init : Op
   let t ← operandType v
   if t.ty.isVoid then fail pos "decl.void-object" "variable declared void"
   let base := t.unqual.withWritten t.written
+  -- GCC keeps `may_alias` (`__auto_type v = d;` for `D d`; `operandMayAlias`).
+  let base := if ← operandMayAlias x pos "__auto_type" then base.withQuals { mayAlias := true } else base
   let base ← match s.autoAtomic with
     | some p => makeAtomic base p
     | none => pure base
@@ -5920,6 +5939,7 @@ partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (Stri
           warnSpecDeprecated s ((dd.name.map (·.2)).getD il.pos)
           warnIgnoredParamAttrs ta dd.type ((dd.name.map (·.2)).getD il.pos)
           let dd := { dd with type := ← applyMode dd.type (declModes s.attrs dd.attrs ta la) }
+          let dd := { dd with type := ← applyMayAlias dd.type (declMayAlias s.attrs dd.attrs ta la) }
           let some (n, p) := dd.name | error il.pos "decl.no-name" "parameter declaration without a name"; continue
           if init.isSome then error p "decl.param-init" s!"parameter '{n}' is initialized"
           if !nameSet.contains n then
@@ -6014,6 +6034,7 @@ partial def functionDefinition (f : Syntax.FunctionDef) : ElabM Unit := do
   -- `mode` applies to the function, as on its declarations (GCC rejects a
   -- floating mode there).
   let _ ← applyMode (.ofType (.function ft)) (declModes s.attrs d.attrs)
+  let _ ← applyMayAlias (.ofType (.function ft)) (declMayAlias s.attrs d.attrs)
   if let some tp := a.transparentUnion then
     fail tp "unsupported.attribute" "attribute 'transparent_union' is only supported on a union definition or a typedef (GCC ignores it here)"
   let idx ← declareFunction name pos (declTokens f.decl) ft s a none true

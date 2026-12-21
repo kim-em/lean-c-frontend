@@ -631,15 +631,21 @@ def link (units : Array Program) : Except String Program := do
     { comp := cmaps[u]!, enum := emaps[u]!, sym := syms[u]!, atomicLayout := fun id => (layouts[id]?).join,
       owners }
   -- A union is transparent when it is in any unit.
+  -- So is a structure or union `may_alias` (as an access through it may
+  -- access any object in the unit that defines it so).
   let mut transparent : Std.HashSet Nat := {}
+  let mut mayAlias : Std.HashSet Nat := {}
   for h : u in [0:units.size] do
     for h : i in [0:units[u].composites.size] do
       if units[u].composites[i].transparentUnion then
         if let some g := cmaps[u]![i]? then transparent := transparent.insert g
+      if units[u].composites[i].mayAlias then
+        if let some g := cmaps[u]![i]? then mayAlias := mayAlias.insert g
   let comps : Array Composite := (csrc.zipIdx).map fun ((u, i), g) =>
     let c := units[u]!.composites[i]!
     { c with members := c.members.map (fun m => { m with type := mapQT (remap u) m.type }),
-             transparentUnion := c.transparentUnion || transparent.contains g }
+             transparentUnion := c.transparentUnion || transparent.contains g,
+             mayAlias := c.mayAlias || mayAlias.contains g }
   let enums : Array EnumInfo := esrc.map fun (u, i) => units[u]!.enums[i]!
   let mut globals : Array (Nat × GlobalVar) := #[]
   let mut functions : Array (Nat × FunctionDecl) := #[]
