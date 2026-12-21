@@ -8,8 +8,10 @@
    AST lists each object, never initialised, all the same, as it lists
    those of a `sizeof` operand (`sizeof ((int){n})`) and of
    `__builtin_types_compatible_p` (docs/AST.md, What typing makes), which
-   `--emit=locals-check` checks (tests/elab/run.sh). A variable
-   length array type name's bound is evaluated, its literal made (vla). */
+   `--emit=locals-check` checks (tests/elab/run.sh); so are the objects a
+   statement expression that is itself dropped declares (dropped_scope). A
+   variable length array type name's bound is evaluated, its literal made
+   (vla). */
 #include <stdio.h>
 static int cnt;
 static int g(int n) { cnt++; return n; }
@@ -51,6 +53,13 @@ static int proto_both(int n) { return sizeof(int (*(*)(int (*)[(int){n}]))[(int)
 static int proto_member(int n) { struct s { void (*fp)(int (*)[(int){n}]); }; return sizeof(struct s); }
 static int proto_compat(int n) { return __builtin_types_compatible_p(void (*)(int (*)[(int){n}]), int); }
 static int proto_generic(int n) { return _Generic(0, void (*)(int (*)[(int){n}]): 1, default: 2); }
+static int vm_literal(int n) { return sizeof(int (*)[!!(int (*)[n]){0} + 1]); }
+static int vm_literal_alignas(int n) { _Alignas(int (*)[!!(int (*)[n]){0} + 1]) int x = 1; return x; }
+static int vm_literal_proto(int n) { int (*fp)(int a[!!(int (*)[n]){0} + 1]) = 0; return fp == 0; }
+static int dropped_scope(int n) { return sizeof(({ sizeof((int){n}); })); }
+static int dropped_scope_bound(int n) { return sizeof(int (*)[({ sizeof(int (*)[(int){n}]); })]); }
+static int dropped_scope_generic(int n) { return _Generic(({ sizeof((int){n}); }), default: 1); }
+static int dropped_scopes(int n) { return sizeof(({ int y = sizeof((int){n}); ({ int z = sizeof((int){y}); z; }); })); }
 static int vla(int n) { cnt = 0; int r = sizeof(int [(int){g(n)}]); return r + cnt; }
 int main(void) {
   printf("%d %d %d %d %d %d\n", issue(3), probe(3), address(3), align_type(3), gnu_align(3), two(3));
@@ -59,6 +68,7 @@ int main(void) {
   printf("%d %d %d %d %d %d\n", nested_sizeof(3), constant(3), generic(3), compat(3), typeof_sizeof(3), both(3));
   printf("%d %d %d %d %d %d\n", case_body(3), static_cast(3), alignas_type(3), alignas_vla(3), proto_ptr(3), proto_param(3));
   printf("%d %d %d %d %d %d\n", proto_addr(3), block_decl(3), proto_typedef(3), proto_sizeof(3), proto_both(3), proto_member(3));
-  printf("%d %d %d\n", proto_compat(3), proto_generic(3), vla(3));
+  printf("%d %d %d %d %d %d\n", proto_compat(3), proto_generic(3), vm_literal(3), vm_literal_alignas(3), vm_literal_proto(3), dropped_scope(3));
+  printf("%d %d %d %d\n", dropped_scope_bound(3), dropped_scope_generic(3), dropped_scopes(3), vla(3));
   return 0;
 }

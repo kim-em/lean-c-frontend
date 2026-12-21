@@ -5154,8 +5154,13 @@ partial def closeScope (keep : List String) (ss : Array TypedSource.Stmt) (v : O
   let id := c.scopeIds.back?.getD 0
   let decls := c.blocks.back?.getD #[]
   let ds := c.dropped.getD id #[]
+  -- The objects declared here are no longer pending (`droppedIdx`): when
+  -- this scope is in code typing drops too (`sizeof (({ sizeof ((int){n});
+  -- }))`), dropping it declares them again, at the body's end, as the
+  -- objects declared in it (#509).
   modifyFn fun c => { c with blocks := c.blocks.pop, scopeIds := c.scopeIds.pop,
-                             dropped := if ds.isEmpty then c.dropped else c.dropped.erase id }
+                             dropped := if ds.isEmpty then c.dropped else c.dropped.erase id,
+                             droppedIdx := ds.foldl (fun s d => s.erase d.index) c.droppedIdx }
   let ss := ss ++ droppedDeclares ds ss v
   if !keep.isEmpty then
     let kept := decls.filter (keep.contains ·.name)

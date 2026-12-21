@@ -878,9 +878,12 @@ requirement `hardwarefloat`).
   (*)[(int){n}])`), of a cast in a static initialiser, of `_Alignas
   (type)`, and in a parameter's declarator in a prototype that is not a
   definition's (`int (*fp)(int (*)[(int){n}]);`, `void h(int
-  a[(int){n}]);`, `sizeof (void (*)(int, int[(int){n}]))`). Before, the
-  AST left them out, though typing had made them (numbered them), which
-  `--emit=locals-check` reported as `internal.locals`. GCC evaluates none
+  a[(int){n}]);`, `sizeof (void (*)(int, int[(int){n}]))`); and the
+  objects of code that is not evaluated inside a statement expression
+  that is itself not evaluated (`sizeof (({ sizeof ((int){n}); }))`, in
+  the function's `locals` only). Before, the AST left them out, though
+  typing had made them (numbered them), which `--emit=locals-check`
+  reported as `internal.locals`. GCC evaluates none
   of these size expressions (black-box tests, no literal is made), and
   neither does the AST: only the lists change, and `--emit=c` declares
   the objects. No corpus file nor real-code unit has such a construct

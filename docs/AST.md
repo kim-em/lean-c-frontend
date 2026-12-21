@@ -6869,8 +6869,10 @@ constructors, with the same fields and meaning, and in addition:
   designator overrides, a range temporary whose range is overridden
   entirely) is declared by a `declare` statement at the end of the scope
   it was made in, as the AST lists it there; when that scope is in the
-  dropped code too (`int a[sizeof ({ int x; x; })];`), at the end of the
-  body, with `inBlock` false, as only the function's `locals` lists it.
+  dropped code too (`int a[sizeof ({ int x; x; })];`, and `sizeof (({
+  sizeof ((int){n}); }))`, whose literal the inner `sizeof` drops, #509),
+  at the end of the body, with `inBlock` false, as only the function's
+  `locals` lists it.
   One made in an expression that is checked but not evaluated, whose
   objects typing does not keep (`Elab.typedOnly`), is the source-only
   storage's (below), and its `index` means nothing. The statement `seq (body)` is statements in sequence

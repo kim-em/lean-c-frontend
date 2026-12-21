@@ -1206,7 +1206,14 @@ def dropSites : List String :=
     "int f(int n) { _Alignas (int (*)[(int){n}]) int x = 1; return x; }",
     "int f(int n) { int (*fp)(int (*)[(int){n}]) = 0; return fp == 0; }",
     "int f(int n) { void h(int a[(int){n}]); return 1; }",
-    "int f(int n) { return sizeof (int (*(*)(int (*)[(int){n}]))[(int){n}]); }" ]
+    "int f(int n) { return sizeof (int (*(*)(int (*)[(int){n}]))[(int){n}]); }",
+    -- A compound literal of variably modified type in such a bound, and
+    -- the objects a scope that is dropped in turn declares (#509).
+    "int f(int n) { return sizeof (int (*)[!!(int (*)[n]){0} + 1]); }",
+    "int f(int n) { return sizeof (({ sizeof ((int){n}); })); }",
+    "int f(int n) { return sizeof (int (*)[({ sizeof (int (*)[(int){n}]); })]); }",
+    "int f(int n) { return _Generic (({ sizeof ((int){n}); }), default: 1); }",
+    "int f(int n) { return sizeof (({ int y = sizeof ((int){n}); ({ int z = sizeof ((int){y}); z; }); })); }" ]
 
 /-- Typing declares every automatic object it makes, at each drop site
 (`Options.checkLocals`, `TypedSource.checkDecls`), and the check finds an
