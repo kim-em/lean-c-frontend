@@ -532,16 +532,24 @@ structure State where
   scopes of declarations, which the AST does not keep. -/
   fileLocalNames : Std.HashMap String Nat := {}
   /-- The function definition being elaborated, from its declarator on:
-  its name, which owns the strings, lifted objects and compound literals
-  made in it (`freshOwned`), and its place among the unit's definitions
-  (from 1; `freshTemp`). -/
+  the owner it is of the strings, lifted objects and compound literals
+  made in it (`freshOwned`, `State.owner`), and its place among the unit's
+  definitions (from 1; `freshTemp`). -/
   definition : Option (String × Nat) := none
   /-- The number of function definitions begun. -/
   definitions : Nat := 0
-  /-- Outside a function definition, the file-scope declarator being
-  elaborated (`declOne`), or else the first of its declaration, which owns
-  the strings and compound literals made there (`freshOwned`). -/
+  /-- Outside a function definition, the owner (`State.owner`) that the
+  file-scope declarator being elaborated is (`declOne`), or else the
+  first of its declaration, of the strings and compound literals made
+  there (`freshOwned`). -/
   declOwner : Option String := none
+  /-- Whether `declOwner` is already the first declarator's, which the
+  declaration's specifiers were elaborated with, for `declOne` not to
+  count that declarator again. -/
+  declOwnerFirst : Bool := false
+  /-- For each name and kind of owner (`State.owner`), how many
+  definitions, or declarations, of the name have begun. -/
+  ownerUses : Std.HashMap String Nat := {}
   /-- For each owner (`definition`, `declOwner`, or none) and role (the
   base, and whether in code checked but not evaluated), the next number of
   the generated symbols it owns (`freshOwned`). -/
@@ -1559,8 +1567,23 @@ automatic object of the role `base`: `base.N` (`freshLocalSlot`). -/
 def freshName (base : String) : ElabM String := do
   return s!"{base}.{← freshLocalSlot base}"
 
+/-- The owner that a function definition or a file-scope declarator of
+`name` is, of the generated symbols made in it (`freshOwned`), and the
+state with it counted: the `k`th definition of `name` (a function
+definition, or a declarator with an initializer) is `name`, and
+`name.defk` from the second on (a `gnu_inline` definition and the
+function's later one); the `k`th other declarator of `name` (a prototype,
+an `extern` declaration, a tentative definition) is `name.declk`. So
+adding a string to one of them changes the symbols of no other, and the
+owners of two differ (the part after the name has no digit first). -/
+def State.owner (st : State) (name : String) (definition : Bool) : String × State :=
+  let (k, m) := drawName st.ownerUses (name ++ (if definition then "\x00def" else "\x00decl"))
+  let o := if definition then (if k == 0 then name else s!"{name}.def{k}") else s!"{name}.decl{k}"
+  (o, { st with ownerUses := m })
+
 /-- The owner of the generated symbols made here (`freshOwned`): the
-function definition being elaborated, or else the file-scope declarator. -/
+function definition being elaborated, or else the file-scope declarator
+(`State.owner`). -/
 def nameOwner : ElabM (Option String) := do
   let s ← get
   return ((s.definition.map (·.1)).filter (!·.isEmpty)).orElse fun _ => s.declOwner
@@ -1571,8 +1594,10 @@ literal (`__compound_literal`), the role `base`: qualified by its owner
 (`nameOwner`), the function definition or the file-scope declaration it
 is made in, and numbered within the owner and the role (issue #405),
 `base.owner.N` (`base.owner.sN` inside an expression checked but not
-evaluated, `typedOnly`), or `base.N` without an owner. Neither part has a
-`.`, so two of these differ, and no C identifier has one; a symbol of the
+evaluated, `typedOnly`), or `base.N` without an owner. The base has no
+`.`, nor the owner's name, and the number and the owner's kind
+(`State.owner`) are told apart, so two of these differ, and no C
+identifier has a `.`; a symbol of the
 program that has the name all the same (an `asm` label) is resolved at
 the end of the unit (`Symbols`). -/
 def freshOwned (base : String) : ElabM String := do

@@ -35,8 +35,10 @@ What is compared:
     in each namespace, the pairs (old key, new key) met, at its definitions
     and at every reference, must form a bijection (each old key always
     becomes the same new key, and no two old keys become one), and a key
-    that changes must be a generated one in both (it has a `.`, which no C
-    identifier has) -- the names that the source gives stay as they are;
+    that changes must be a generated one in both -- a symbol of a string or
+    of an object of no linkage (an `asm` label, dotted or not, is the
+    source's), an automatic object's name with a `.`, which no C
+    identifier has -- the names that the source gives stay as they are;
   - the types, interned in each document's `types` table (an index for
     every type), are compared as the types they denote, wherever a type is
     referred to: two indices are the same type if the entries have the
@@ -113,16 +115,33 @@ def generated(k):
     return "." in k
 
 
-class Bijection:
-    """The pairs of keys of one namespace met so far."""
+def generated_symbols(doc):
+    """The symbols of a document that the frontend generates: those of its
+    strings and of its objects of no linkage (lifted block-scope statics and
+    file-scope compound literals, which no `asm` label names). Every other
+    symbol (a function's, an object's of linkage, a used external) is the
+    source's, its name or its `asm` label, dotted or not."""
+    syms = {st.get("symbol") for st in doc.get("strings", []) if isinstance(st, dict)}
+    syms |= {g.get("symbol") for g in doc.get("globals", []) if isinstance(g, dict) and g.get("linkage") == "none"}
+    return syms
 
-    def __init__(self, name):
+
+class Bijection:
+    """The pairs of keys of one namespace met so far; `gen` (for the
+    symbols) the old and the new document's generated keys, or else a key
+    is generated if it has a `.`."""
+
+    def __init__(self, name, gen=None):
         self.name = name
         self.fwd = {}
         self.bwd = {}
+        self.gen = gen
+
+    def is_generated(self, k, side):
+        return k in self.gen[side] if self.gen is not None else generated(k)
 
     def pair(self, o, n, path):
-        if o != n and not (generated(o) and generated(n)):
+        if o != n and not (self.is_generated(o, 0) and self.is_generated(n, 1)):
             raise Mismatch(f"{path}: {o!r} became {n!r} ({self.name}), and only generated keys may change")
         m = self.fwd.get(o)
         if m is None:
@@ -224,7 +243,7 @@ class Doc:
         self.S = schema
         self.old = old
         self.new = new
-        self.G = Bijection("symbols")
+        self.G = Bijection("symbols", (generated_symbols(old), generated_symbols(new)))
         self.L = {}
         self.ot = old.get("types", [])
         self.nt = new.get("types", [])
@@ -441,7 +460,9 @@ def main(argv):
             print(f"  only in one: {nm}")
         for nm, e in failures:
             print(f"FAIL {nm}: {e}")
-        return 0 if not failures and not only else 1
+        if total == 0:
+            print("FAIL: no pair compared")
+        return 0 if not failures and not only and total > 0 else 1
     if len(argv) == 2:
         try:
             st = compare(schema, argv[0], argv[1])
@@ -474,8 +495,10 @@ def self_test(schema):
     except Mismatch as e:
         print(f"FAIL the renaming is rejected: {e}")
         ok = False
-    for what, src, dst in sample["corruptions"]:
-        bad = new.replace(src.encode(), dst.encode(), 1)
+    for c in sample["corruptions"]:
+        # (A fourth field "all": every occurrence replaced, else the first.)
+        what, src, dst = c[:3]
+        bad = new.replace(src.encode(), dst.encode(), -1 if c[3:] == ["all"] else 1)
         if bad == new:
             print(f"FAIL corruption {what!r} changes nothing")
             ok = False

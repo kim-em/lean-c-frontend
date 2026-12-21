@@ -883,7 +883,10 @@ requirement `hardwarefloat`).
   the file-scope declarator, and numbered within it: `.str.main.0`,
   `count.f.0` (a `static int count;` in `f`), `__compound_literal.p.0`
   (in `int *p = (int[]){1};`); `base.N` in a declaration without a
-  declarator. In code checked but not evaluated the numbers are `sN`.
+  declarator. Each definition and declaration of a name owns its own:
+  a function's later definition (after a `gnu_inline` one) is `f.def1`
+  (`.str.f.def1.0`), a declaration that is not a definition `f.decl0`
+  (a string in a prototype's array size). In code checked but not evaluated the numbers are `sN`.
   A generated symbol that an `asm` label of the program has gets the
   first suffix `.K` that no symbol has (the unit's counter before). Every
   generated key is opaque within its namespace (the symbols, or one

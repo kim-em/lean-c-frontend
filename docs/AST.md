@@ -7077,8 +7077,16 @@ same owner and role, never on the rest of the unit:
   the file-scope declarator (`char *p = "c";`), and numbered within it and
   the role: `.str.g.0`, `y.g.0`, `__compound_literal.p.0`
   (`Elab.freshOwned`; `base.N` for one in a declaration without a
-  declarator). Neither the base nor the owner has a `.`, so two of these
-  differ; one that a symbol of the program has all the same (an `asm`
+  declarator). Each definition and each other declaration of a name is
+  an owner of its own (`Elab.State.owner`): the first definition of `g`
+  (a function definition, or a declarator with an initializer) is `g`,
+  a later one (a `gnu_inline` definition's out-of-line definition)
+  `g.def1`, `g.def2`, ..., and the declarations that are not
+  definitions `g.decl0`, `g.decl1`, ... (a string in a prototype's array
+  size is `.str.g.decl0.0`), so that a string added to one leaves the
+  others' names as they were. Neither the base nor the owner's name has a
+  `.`, and the owner's kind and the number are told apart, so two of
+  these differ; one that a symbol of the program has all the same (an `asm`
   label) gets a suffix of its own at the end of the unit, the first `.K`
   no symbol has (`Elab/Symbols.lean`);
 - in code checked but not evaluated, the numbers are `sN`, of their own

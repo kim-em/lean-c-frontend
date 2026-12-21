@@ -296,21 +296,32 @@ if [ $r = 0 ]; then ok "the real code's hashing fails on a failed run, and hashe
 else bad "the real code's hashing fails on a failed run, and hashes the others" "case $r"; fi
 
 # STAGED_DUMP (tests/staged/bijection.sh): the check keeps each output it
-# hashes, by entry, and the kept bytes are those hashed; so does the real
-# code's hashing.
+# hashes, by entry (`/` as `%2F`, `%` as `%25`), and the kept bytes are
+# those hashed; so does the real code's hashing.
 mkdir -p "$T/dump"
 STAGED_DUMP="$T/dump" LEAN_CFRONT="$T/bin/cf" run
 k=$(ls "$T/dump" | tr '\n' ' ')
-h=$(sha256sum < "$T/dump/tests%sub%d.c" | cut -c1-64)
-if [ "$k" = "tests%B.c tests%a.c tests%sub%_u.c tests%sub%d.c " ] && grep -q "^tests/sub/d.c $h\$" "$T/good"; then
+h=$(sha256sum < "$T/dump/tests%2Fsub%2Fd.c" | cut -c1-64)
+if [ "$k" = "tests%2FB.c tests%2Fa.c tests%2Fsub%2F_u.c tests%2Fsub%2Fd.c " ] && grep -q "^tests/sub/d.c $h\$" "$T/good"; then
   ok "STAGED_DUMP keeps the outputs the check hashes"
 else bad "STAGED_DUMP keeps the outputs the check hashes" "kept: $k" "$(cat "$T/out")"; fi
 mkdir -p "$T/dumprc"
 l=$(cd "$T" && export BIN="$T/bin/cf" GCC=/nonexistent/gcc STAGED_WORK="$T" STAGED_DUMP="$T/dumprc" &&
   printf 'a.c\0' | python3 -I "$HERE/../realcode/staged_hash.py" L "$T/corpus/tests" gnu17 1)
-if [ -n "$l" ] && [ "$l" = "L/a.c $(sha256sum < "$T/dumprc/L%a.c" | cut -c1-64)" ]; then
+if [ -n "$l" ] && [ "$l" = "L/a.c $(sha256sum < "$T/dumprc/L%2Fa.c" | cut -c1-64)" ]; then
   ok "STAGED_DUMP keeps the bytes the real code's hashing hashes"
 else bad "STAGED_DUMP keeps the bytes the real code's hashing hashes" "$l" "$(ls "$T/dumprc")"; fi
+# tests/staged/bijection.sh (Codex review of #405): with a binary given
+# relative to the current directory, every pair compared; a capture in
+# which runs of the frontend fail (in both runs alike) fails, not passes.
+cp "$T/good" "$STAGED_ORACLE"
+bij() { (cd "$T" && bash "$HERE/bijection.sh" "$@") > "$T/out" 2>&1; rc=$?; }
+bij bin/cf bin/cf "$T/bij1"
+if [ $rc = 0 ] && has "bijection: 4 pairs: 4 byte-identical"; then ok "bijection.sh compares every pair, with relative binaries"
+else bad "bijection.sh compares every pair, with relative binaries" "$(cat "$T/out")"; fi
+STUB_MODE=segv bij bin/cf bin/cf "$T/bij2"
+if [ $rc != 0 ] && has "did not hash every entry"; then ok "bijection.sh fails when the runs do not hash every entry"
+else bad "bijection.sh fails when the runs do not hash every entry" "$(cat "$T/out")"; fi
 # The bijection checker (issue #405) accepts a renaming of generated keys
 # and rejects each corruption of it (tests/staged/bijection.py).
 if python3 -I "$HERE/bijection.py" --self-test > "$T/bij" 2>&1 && ! grep -q '^FAIL' "$T/bij"; then

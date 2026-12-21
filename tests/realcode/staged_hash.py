@@ -126,9 +126,11 @@ def main():
             o.seek(0)
             h = hashlib.sha256()
             # (With STAGED_DUMP, a directory, the bytes hashed are kept there
-            # too, named by the entry with each `/` a `%`, for
+            # too, named by the entry with each `%` `%25` and then each `/`
+            # `%2F`, which is reversible, as tests/staged/run.sh, for
             # tests/staged/bijection.sh.)
-            keep = open(os.path.join(dump, name.replace(b"/", b"%")), "wb") if dump else None
+            keep = (open(os.path.join(dump, name.replace(b"%", b"%25").replace(b"/", b"%2F")), "wb")
+                    if dump else None)
             try:
                 for line in o:
                     if failed_line(line):

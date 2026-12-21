@@ -878,6 +878,42 @@ def namesPerOwner : TestCase :=
         else none
       | _, _, _, _, _, _, _, _ => some "does not elaborate" }
 
+/-- The symbols of `src`'s strings owned by exactly `owner` (`.str.owner.N`;
+`Elab.State.owner`), in order. -/
+def ownerStrings (src owner : String) : Except String (Array String) :=
+  match typeSource env src with
+  | .error ds => .error s!"diagnostics: {ds.toList.map (·.render)}"
+  | .ok t => match TypedSource.lower t.program with
+    | .error _ => .error "does not lower"
+    | .ok p =>
+      let pre := s!".str.{owner}."
+      .ok ((p.strings.map (·.symbol)).filter fun sym =>
+        sym.startsWith pre && !((sym.drop pre.length).toString.contains '.'))
+
+/-- Issue #405 (Codex review): each definition and each declaration of a
+name is an owner of its own (`Elab.State.owner`), so adding a string to
+a `gnu_inline` definition leaves the function's later definition's
+strings as they were, and a string in a prototype leaves the definition's
+(with the owner the name alone, both moved). -/
+def namesPerOwnerOccurrence : TestCase :=
+  { name := "each definition and declaration of a name owns its own generated names",
+    run := pure <|
+      let rest := "int f(void) { return \"b\"[0] + \"c\"[0]; }\n" ++
+        "int g(char (*q)[sizeof \"xy\"]) { return sizeof \"zz\" + (*q)[0]; }\n"
+      let src0 := "extern inline __attribute__((gnu_inline)) int f(void) { return \"a\"[0]; }\n" ++
+        "int g(char (*q)[sizeof \"xy\"]);\n" ++ rest
+      let src1 := "extern inline __attribute__((gnu_inline)) int f(void) { return \"x\"[0] + \"a\"[0]; }\n" ++
+        "int g(char (*q)[sizeof \"xy\" + sizeof \"\" - 1]);\n" ++ rest
+      match ownerStrings src0 "f.def1", ownerStrings src1 "f.def1", ownerStrings src0 "g", ownerStrings src1 "g",
+          ownerStrings src0 "f", ownerStrings src1 "f" with
+      | .ok d0, .ok d1, .ok g0, .ok g1, .ok f0, .ok f1 =>
+        if d0 != #[".str.f.def1.0", ".str.f.def1.1"] || d1 != d0 then some s!"f's second definition's strings: {d0}, {d1}"
+        else if g0 != #[".str.g.0", ".str.g.1"] || g1 != g0 then some s!"g's definition's strings: {g0}, {g1}"
+        else if f0 != #[".str.f.0"] || f1 != #[".str.f.0", ".str.f.1"] then some s!"f's first definition's strings: {f0}, {f1}"
+        else none
+      | a, b, c, d, e, f =>
+        some s!"does not elaborate: {[a, b, c, d, e, f].filterMap fun | .error m => some m | .ok _ => none}" }
+
 /-- Lowering names the hidden bounds in the types of a static
 initialiser too: the folded initialiser of a `static` object keeps the
 type of a pointer to a variable length array (which the checker refuses,
@@ -1742,7 +1778,7 @@ example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts
 def suites : List (String × List TestCase) :=
   [("typed source tree", [parens, spans, sizeofOperands, constructs, typedefNames, roundTrip, ownFormat,
       lowers, noLoweringDiagnostics, staticOnePass, overriddenNotLowered, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
-      traversals, atomicSourceOperands, rmwOrderTmp, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, stmtExprValuePlace, tempIds, namesPerOwner, staticTemps, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicAccesses, atomicBuiltins,
+      traversals, atomicSourceOperands, rmwOrderTmp, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, stmtExprValuePlace, tempIds, namesPerOwner, namesPerOwnerOccurrence, staticTemps, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicAccesses, atomicBuiltins,
       sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce, declarations, sharedDeclarations, droppedScopes,
       localsChecked, staticRangeBounds, treeGlobalInitNull, staticPointerRequired, initObjectTempsRefused,
       writtenInits, writtenStatic, writtenFlex, writtenBraces, flexReplay, resolveOrder, erasedVMMarker])]

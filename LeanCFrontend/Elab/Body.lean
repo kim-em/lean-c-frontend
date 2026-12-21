@@ -4559,9 +4559,13 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   let H := hooks ()
   let .mk l lead decl asmLabel attrs0 init := idecl
   -- Outside a function definition, the declarator owns the symbols
-  -- generated in it (`State.declOwner`).
+  -- generated in it (`State.declOwner`, `State.owner`; the first of its
+  -- declaration is already the owner, `elabExternal`).
   if (← get).definition.isNone then
-    if let some n := declaratorName decl then modify fun st => { st with declOwner := some n }
+    if let some n := declaratorName decl then
+      modify fun st =>
+        if st.declOwnerFirst then { st with declOwnerFirst := false }
+        else let (o, st) := st.owner n init.isSome; { st with declOwner := some o }
   -- Attributes before the declarator apply to the declared entity, as
   -- those after it do (GCC manual, "Attribute Syntax"). Each is processed
   -- in source order, as what it declares is visible to what follows.
@@ -5941,8 +5945,11 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   -- The definition's generated names are its own, from its declarator on
   -- (`State.definition`, `freshLocalSlot`, `freshOwned`; issue #405).
   let enter (st : State) : State :=
+    let (o, st) := match declaratorName f.decl with
+      | some n => st.owner n true
+      | none => ("", st)
     { st with definitions := st.definitions + 1, localNames := {},
-              definition := some ((declaratorName f.decl).getD "", st.definitions + 1) }
+              definition := some (o, st.definitions + 1) }
   let leave (st : State) : State := { st with definition := none, localNames := {} }
   whileDefining enter leave (functionDefinition f)
 
