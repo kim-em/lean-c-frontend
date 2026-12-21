@@ -406,6 +406,15 @@ pointer types, the rest share a tag that agrees with every pointer tag.
   Any other scalar access (read, or store into a declared object) is
   `ub effective-type` unless every byte's tag is none, any, or that of the
   lvalue's type.
+- An access through an lvalue of a may-alias type (GCC's `may_alias`,
+  `Quals.mayAlias`, `docs/AST.md`, *May-alias types*; #480), or through
+  a member of a structure or union defined `may_alias`
+  (`Composite.mayAlias`), a part of one or an element of an array member
+  (`p->a[0]`, `__real__ p->z`; not through a pointer stored elsewhere),
+  is allowed as one of character type is; a store through one into
+  allocated storage clears the tags of its bytes, as a character store
+  does, and so does a store of a whole may-alias structure or union or
+  through a part of a may-alias complex lvalue.
 
 A complex object has the representation of an array of two elements of
 its corresponding real type (6.2.5p13), but not its type: its bytes carry

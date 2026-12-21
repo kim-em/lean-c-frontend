@@ -120,13 +120,14 @@ def node (k1 k2 : UInt64) (vmHere varHere fnHere atHere : Bool) (kids : List Inf
     h1 := kids.foldl (fun h i => mixHash h i.h1) (mixHash k1 (UInt64.ofNat kids.length))
     h2 := kids.foldl (fun h i => mixHash (mixHash h 0x2545F4914F6CDD1D) i.h2) (mixHash k2 0x5851F42D4C957F2D) }
 
-/-- The C qualifiers as bits. -/
+/-- The C qualifiers and `mayAlias` as bits. -/
 @[inline] def qbits (q : Quals) : UInt64 :=
-  (if q.const then 1 else 0) + (if q.volatile then 2 else 0) + (if q.restrict then 4 else 0)
+  (if q.const then 1 else 0) + (if q.volatile then 2 else 0) + (if q.restrict then 4 else 0) +
+    (if q.mayAlias then 8 else 0)
 
 /-- The qualifiers a component is printed with: its own, and those of the
 array it is the element of (`extra`). -/
-@[inline] def qv (q extra : Quals) : Quals := (q.union extra).cvr
+@[inline] def qv (q extra : Quals) : Quals := (q.union extra).printed
 
 /-- What a type is printed for: `--emit=c`; `--emit=decls`, which prints
 every variable length array bound as `*`; and `--emit=decls`'s sorting keys (`Emit.Normal.shallowKey`), which are
@@ -608,7 +609,7 @@ def naC : CType → CType → Bool
   | a, b => CType.same a b
 termination_by structural t => t
 def naQ : QualType → QualType → Bool
-  | .mk t q _, .mk t' q' _ => naC t t' && q.cvr == q'.cvr
+  | .mk t q _, .mk t' q' _ => naC t t' && q.printed == q'.printed
 termination_by structural a => a
 def naF : FunType → FunType → Bool
   | .mk r ps v p, .mk r' ps' v' p' => naQ r r' && naL ps ps' && v == v' && p == p'
@@ -672,7 +673,7 @@ partial def naCM (S : Squash (PairMemo naC)) (a b : CType) : NaRes (naC a b) :=
 partial def naQM' (part : Bool) (S : Squash (PairMemo naC)) (a b : QualType) : NaRes (naQ a b) :=
   match a, b with
   | .mk t q _, .mk t' q' _ =>
-    if h : (q.cvr == q'.cvr) = true then
+    if h : (q.printed == q'.printed) = true then
       let r := if part then PairMemo.part (fun _ => true) naC_refl S t t'
           (fun _ => ⟨naC t t', rfl⟩) fun S => naCM S t t'
         else naCM S t t'

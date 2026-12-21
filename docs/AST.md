@@ -310,8 +310,8 @@ values are still rejected. There is no AArch64 form: GCC has no
 ## Types
 
 `QualType` is an unqualified type (`CType`), plus qualifiers (`const`,
-`volatile`, `restrict`, and the alignment of an aligned typedef, below),
-plus the typedef name the type was written with.
+`volatile`, `restrict`, the alignment of an aligned typedef and GCC's
+`may_alias`, below), plus the typedef name the type was written with.
 Typedefs are always fully expanded, and the typedef name never takes part
 in type identity: two types are the same type (`QualType.same`) exactly
 when they agree apart from it.
@@ -395,6 +395,99 @@ the type's own (GCC allows lowering it on a typedef), and an alignment on
 a typedef of an incomplete or variably modified type. An untagged structure
 or union that only the aligned typedef declares gets the alignment in the
 composite table instead (*Attributes*).
+
+**May-alias types** (#480). GNU `__attribute__((may_alias))` (also spelt
+`__may_alias__`, and C23 `[[gnu::may_alias]]`) exempts the accesses
+through an lvalue of the type from the aliasing rules of C11 6.5p7, as
+GCC does: such an access may access an object of any type, as one
+through a character type may. The x86 intrinsic headers' unaligned
+vector types (`__m128i_u`) and many libraries' `typedef uint32_t
+__attribute__((may_alias)) u32_alias` rely on it. The qualifiers record
+it (`Quals.mayAlias`) on a scalar, pointer or `void` type; a structure
+or union defined with it records it in the composite table instead
+(`Composite.mayAlias`, *The composite table*). Where it applies follows
+GCC 14 (checked black-box, by whether GCC at `-O2` lets the access alias
+an object of another type):
+
+- on a typedef, in any position, the typedef's type
+  (`typedef double D __attribute__((may_alias))`,
+  `typedef __attribute__((may_alias)) double D`); in the specifiers, or
+  before or after a declarator, the declared type of each declarator it
+  applies to (`typedef double __attribute__((may_alias)) *P, Q;` makes
+  both the pointer type `P` and `Q` may-alias, as GCC does); the same on
+  the declaration of an object or a member, whose type then has it, and
+  of a parameter, whose type after the adjustment has it (`double a[2]
+  __attribute__((may_alias))` is a may-alias `double *`, and so is the
+  pointer a parameter of function type becomes);
+- at a pointer declarator (`double *__attribute__((may_alias)) p`), that
+  pointer type; at the start of a parenthesised declarator (`double
+  (__attribute__((may_alias)) *p)`), and in C23 after the type
+  specifiers (`double [[gnu::may_alias]] *p`), the type the declarator
+  derives from (here the pointee);
+- in a type name (of a cast, `sizeof`, `typeof`, ...), the whole type;
+- on the definition of a structure or union (`struct
+  __attribute__((may_alias)) S { ... }`, or after the closing brace),
+  the composite: the accesses of the structure or union, and those of
+  its members, may alias, also through a pointer to it formed before the
+  definition. On a reference to a structure, union or enumeration
+  (`struct __attribute__((may_alias)) S *p` for a declared `S`) it is
+  ignored with a warning (`attr.ignored`, where GCC ignores it silently);
+  on a typedef or declaration of a structure, union or enumerated type
+  (`typedef struct S T __attribute__((may_alias))`) it is ignored with
+  GCC's warning ("ignoring attributes applied to 'struct S' after
+  definition"), and on a function type with a warning (`attr.ignored`;
+  GCC ignores it silently). On an enumerator or a statement it
+  is ignored with a warning (`attr.ignored`).
+
+It is kept through qualification and typedef names (`const D`,
+`typedef D E`), `typeof` of a type or of an lvalue (`typeof (d)`, also
+`typeof_unqual`), `_Atomic D` and `_Atomic (D)`, `__auto_type` from an
+lvalue, members and parameters, and the composite type of two
+declarations (`extern D *p; extern double *p;` keeps `*p` may-alias; GCC
+keeps it from either). It is part of `QualType.same`,
+and compatibility ignores it, as GCC's does: `D *` and `double *` are
+compatible, `_Generic` does not tell them apart, and
+`__builtin_types_compatible_p` is 1. A typedef may be redefined with a
+type that differs from the first only by `may_alias`, at any depth (GCC
+accepts it): the name keeps its first type. Like the alignment, it is
+dropped with the qualifiers, so an rvalue has none: lvalue conversion,
+the result of an operator or a call, and the value of a cast to a
+may-alias type have an unqualified type, with no `may_alias`. `typeof`
+and `__auto_type` of an rvalue give it where GCC 14 does
+(`Elab.rvalueMayAlias`): GCC keeps the variant of the type the value was
+read, cast, assigned or declared with along the expression, so for `D d`
+and `double x`, `(D) x`, `+d`, `-d`, `(0, d)`, `d = e`, `d += e`, `d++`,
+`++d` and `c ? d : d` are may-alias, and `(double) d`, `c ? d : x`, `!d`
+and `&d` (a pointer to a may-alias `double`) are not.
+
+Not supported (`unsupported.attribute`): `may_alias` on an array type
+(`typedef int A[4] __attribute__((may_alias))`, and on an array
+declarator), and on the definition of an enumeration (GCC applies them
+in ways the AST does not represent: on an array, to its elements only
+in part; on an enumeration, not through the pointers formed before the
+definition); and a redeclaration of an object that adds it to the
+object's or function's type at any depth (`extern double x;` then
+`extern D x;`, `extern double *p;` then `extern D *p;`, and `double *f
+(void);` then `D *f (void);`), since GCC honours it for the uses before
+the redeclaration, which the AST has typed with the earlier type. Not
+supported (`unsupported.may-alias-rvalue`): `typeof` or `__auto_type` of
+an rvalue where the frontend does not know whether GCC gives it a
+may-alias type: arithmetic on a may-alias value (GCC gives `d + d` none,
+but `l + 1` the may-alias `long` for a may-alias `long l`), a conversion
+that changes the type of one (the promotion in `-s` for a may-alias
+`short s`), a call whose result type is that of a function declared with
+a may-alias result (which the function type does not record), and any
+other expression that involves a may-alias type in a way not listed
+above.
+
+The interpreter honours it: an access through a may-alias lvalue, or
+through a member of a may-alias structure or union, is exempt from the
+effective-type check, and a store through one to allocated storage
+gives it no effective type (`docs/INTERP.md`, *Effective types*).
+Linking units where a structure or union is may-alias in one and defined
+without it in another is not supported (`link.error`): the linked
+composite table has one entry for it.
+`--emit=c` prints it back (*`--emit=c`*, *Types and layout*).
 
 `CType` is one of:
 
@@ -666,6 +759,9 @@ Each entry (`Composite`) has:
   that of the unit whose entry was kept;
 - `transparentUnion` (default false): GCC's `transparent_union`
   (*Transparent unions*, below).
+- `mayAlias` (default false): GCC's `may_alias` on the definition
+  (*Types*, *May-alias types*). Linking refuses units that define it with
+  and without the attribute.
 
 Each `Member` has a name (none for unnamed bit-fields and anonymous
 members), a type, a byte offset and an alignment (`align`): the alignment
@@ -4646,6 +4742,9 @@ These attributes are honoured:
 - `common` and `nocommon`, on objects (*Objects*, `GlobalVar.common`);
 - `transparent_union`, on a union's definition or glibc's typedef of an
   untagged union (*Transparent unions*).
+- `may_alias`, on typedefs, declarations, pointer declarators, type
+  names and structure or union definitions (*Types*, *May-alias types*;
+  #480), where it was ignored with a warning before.
 
 `FunctionDecl.noreturn` records the `noreturn` that GCC 14 applies
 (black-box tests with `__builtin_has_attribute`, the warnings and the
@@ -5026,6 +5125,19 @@ typedef names (its own, *Generated type names*, have no alignment), so the
 alignment of an aligned type (*Types*) is not in the types it prints: the
 objects and members of such a type get it with `aligned`, as above, and
 the layouts are those of the original.
+
+`may_alias` (*May-alias types*) is printed where the type has it, so the
+output's accesses alias as the original's do in GCC: at a pointer level
+after the `*` with the qualifiers (`double *__attribute__((may_alias))
+p`); on a base type (a scalar, `void`, an atomic type, a composite or
+enum named by its tag) in a parenthesised declarator, `double
+(__attribute__((may_alias)) d)` and `double (__attribute__((may_alias))
+*p)` for a pointer to it, and after the specifiers in a type name with no
+declarator (`(double __attribute__((may_alias)) *)` is printed
+`(double (__attribute__((may_alias)) *))`). A composite defined with it
+is printed `struct __attribute__((may_alias)) S { ... }`. The output is a
+fixed point of `--emit=c` with it, and `tests/emitc/may-alias.sh` checks
+the output against GCC's own alias analysis.
 
 ### Generated type names
 
@@ -6113,7 +6225,9 @@ A type entry is a `QualType`: the members of its `CType` (a `kind` and that
 constructor's fields), then `quals`, an object `{"const":B,"volatile":B,
 "restrict":B}`, with a fourth member `"align":N` when the type has the
 alignment N of an aligned typedef (*Types*; N a power of 2, at least 2;
-absent for none, so older documents decode unchanged), then `written`,
+absent for none, so older documents decode unchanged) and a member
+`"mayAlias":true` when it is a may-alias type (*May-alias types*; absent
+for false, and the decoder refuses `false`), then `written`,
 the typedef name or `null` (*Types*, *Typedef names*).
 
 | `kind` | other members of the `CType` |
@@ -6158,7 +6272,8 @@ elsewhere (`FunctionDecl.type`, `call`'s `fnType`).
 - `Composite`: `tag` (string or null), `isUnion`, `members`, `size`,
   `align`, `complete`, `hasFlexibleArray`, `packed`, `fileScope`,
   `inFunction`, the optional `"defRange":[P,P]` (absent means none) and
-  the optional `"transparentUnion":true` (absent means false).
+  the optional `"transparentUnion":true` and `"mayAlias":true` (absent
+  means false; *May-alias types*).
 - `Member`: `name` (string or null), `type` (type reference), `offset`,
   `bitField` (null, or `{"unitOffset","unitSize","bitPos","width",
   "signed"}`), `align`, and the optional `"alignas":N`, `"gnuAligned":N`

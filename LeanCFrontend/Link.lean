@@ -631,15 +631,29 @@ def link (units : Array Program) : Except String Program := do
     { comp := cmaps[u]!, enum := emaps[u]!, sym := syms[u]!, atomicLayout := fun id => (layouts[id]?).join,
       owners }
   -- A union is transparent when it is in any unit.
+  -- A structure or union `may_alias` in one unit and defined without it in
+  -- another is not supported: the linked entry is one, and an access
+  -- through it in the unit without the attribute is not exempt (#480).
   let mut transparent : Std.HashSet Nat := {}
+  let mut mayAlias : Std.HashSet Nat := {}
+  let mut plain : Std.HashSet Nat := {}
   for h : u in [0:units.size] do
     for h : i in [0:units[u].composites.size] do
-      if units[u].composites[i].transparentUnion then
+      let c := units[u].composites[i]
+      if c.transparentUnion then
         if let some g := cmaps[u]![i]? then transparent := transparent.insert g
+      if let some g := cmaps[u]![i]? then
+        if c.mayAlias then mayAlias := mayAlias.insert g
+        else if c.complete then plain := plain.insert g
+  for g in mayAlias do
+    if plain.contains g then
+      let tag := (csrc[g]?.bind fun (u, i) => (units[u]!.composites[i]!.tag)).getD "<anonymous>"
+      throw s!"the structure or union '{tag}' is 'may_alias' in one unit and not in another (not supported)"
   let comps : Array Composite := (csrc.zipIdx).map fun ((u, i), g) =>
     let c := units[u]!.composites[i]!
     { c with members := c.members.map (fun m => { m with type := mapQT (remap u) m.type }),
-             transparentUnion := c.transparentUnion || transparent.contains g }
+             transparentUnion := c.transparentUnion || transparent.contains g,
+             mayAlias := c.mayAlias || mayAlias.contains g }
   let enums : Array EnumInfo := esrc.map fun (u, i) => units[u]!.enums[i]!
   let mut globals : Array (Nat × GlobalVar) := #[]
   let mut functions : Array (Nat × FunctionDecl) := #[]

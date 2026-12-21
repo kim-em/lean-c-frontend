@@ -134,6 +134,83 @@ def operandType (e : AExpr) : ElabM QualType := do
   | none => return fnDesignatorType s e
 
 
+/-- Whether GCC gives the value of the rvalue `e` a `may_alias` type
+(`Quals.mayAlias` at its top), which the type of an rvalue does not
+record: `some b` where the frontend knows GCC 14's answer `b`, `none`
+where it does not. GCC keeps the variant of the type that the value was
+read, cast, assigned or declared with, along the expression's spine
+(black-box tests of GCC 14, with `D d`, `D f (void)` for `typedef double
+D __attribute__((may_alias))`, and `double x`; docs/AST.md, *May-alias
+types*):
+- a cast to a may-alias type (`(D) x`, `(D) 1`) or a `va_arg` of one
+  (`State.mayAliasRvals`): yes; another cast (`(double) d`): no;
+- an lvalue read (lvalue conversion, and the other conversions that keep
+  the type): its type's; one that changes it, of a may-alias value (the
+  promotion in `-s` for a may-alias `short s`): not known;
+- `+d`, `-d`, `~l`: the operand's; `(0, d)`: the right operand's; `d = e`,
+  `d += e`, `d++`, `++d`: the left operand's; `c ? a : b`: yes when both
+  arms are, no when one is not (`c ? d : x`: no); a call: yes when the
+  function's declared result is (`f ()`), which the function type does
+  not record, so not known when a function type with a may-alias result
+  of the call's type has been formed (`State.mayAliasResults`), and no
+  otherwise; the association a `_Generic` selects: its own;
+- `!d`, comparisons, `&&`, `||` and `&d` (whose pointee keeps it): no;
+- arithmetic and pointer arithmetic with an operand that is: not known
+  (GCC gives `d + d` none but `l + 1` the may-alias `long`); without one:
+  no;
+- any other expression: not known if it may involve a may-alias type (by
+  its nodes' types, typedef names, `State.mayAliasTypedefs`, and the casts
+  and `va_arg`s recorded), otherwise no. -/
+partial def rvalueMayAlias (s : State) (e : AExpr) : Option Bool :=
+  if s.mayAliasRvals.contains e.loc then some true
+  else if e.cat == .lvalue then some e.ty.quals.mayAlias
+  else match e.rawNode with
+  | .paren x _ => rvalueMayAlias s x
+  | .conv _ x fromCast .. =>
+    if fromCast then some false
+    else match rvalueMayAlias s x with
+      | some true => if x.ty.ty.same e.ty.ty then some true else none
+      | r => r
+  | .unary _ _ x => rvalueMayAlias s x
+  | .comma _ r => rvalueMayAlias s r
+  | .cond _ t f =>
+    match rvalueMayAlias s t, rvalueMayAlias s f with
+    | some true, some true => some true
+    | some false, _ | _, some false => some false
+    | _, _ => none
+  | .assign l .. | .compoundAssign _ _ l .. | .ptrCompoundAssign l .. | .intPtrAddAssign l ..
+  | .incDec _ _ l .. | .ptrIncDec _ _ l .. | .vmPtrCompoundAssign l .. | .vmPtrIncDec _ _ l .. =>
+    some l.ty.quals.mayAlias
+  | .call _ _ (.mk r _ _ _) .. => if s.mayAliasResults.any (·.same r.ty) then none else some false
+  | .generic _ sel .. => rvalueMayAlias s sel
+  | .logNot _ | .cmp .. | .logAnd .. | .logOr .. | .addrOf _ | .intConst _ | .floatConst _
+  | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. | .labelAddr .. =>
+    some false
+  | .arith _ _ a b .. | .ptrAdd a b .. | .ptrDiff a b .. | .vmPtrAdd a b .. | .vmPtrDiff a b .. =>
+    match rvalueMayAlias s a, rvalueMayAlias s b with
+    | some false, some false => some false
+    | _, _ => none
+  | _ =>
+    let risky := TypedSource.foldSrcE (fun acc e => acc || e.ty.quals.mayAlias ||
+        e.ty.written.any s.mayAliasTypedefs.contains || s.mayAliasRvals.contains e.loc)
+      (fun acc _ => acc) false e
+    if risky then none else some false
+
+/-- Whether GCC gives the type of the operand `x` of `typeof` or
+`__auto_type` the `may_alias` attribute at its top (`Quals.mayAlias`;
+docs/AST.md, *May-alias types*): an lvalue has its type's; an rvalue has
+what `rvalueMayAlias` gives, and where that is not known, the operand is
+not supported (`unsupported.may-alias-rvalue`). -/
+def operandMayAlias (x : AExpr) (pos : SrcPos) (what : String) : ElabM Bool := do
+  if x.cat == .lvalue then return x.ty.quals.mayAlias
+  let s ← get
+  if !s.mayAliasSeen then return false
+  match rvalueMayAlias s x with
+  | some b => return b
+  | none =>
+    fail pos "unsupported.may-alias-rvalue"
+      s!"{what} of an expression that is not an lvalue and may have a 'may_alias' type is not supported"
+
 /-- Whether the operand `e` of `sizeof`, `_Alignof`, `typeof`,
 `__auto_type` or `_Generic` has, as those operators see it (`operandType`),
 one of GCC's types of bit-field widths (`ProfileFeature.bitFieldType`): its
@@ -404,6 +481,11 @@ structure AttrInfo where
   had one, and where the last was written: the message is the last one
   given (GCC 14 keeps it when a later `deprecated` has none). -/
   deprecated : Option (Option String × SrcPos) := none
+  /-- A `may_alias` attribute, where the first was written (docs/AST.md,
+  *May-alias types*): on a declaration (or a type name, or a pointer
+  declarator), it applies to the declared type (`applyMayAlias`); on a
+  structure or union, to its definition (`Composite.mayAlias`). -/
+  mayAlias : Option SrcPos := none
   deriving Inhabited
 
 /-- Two `deprecated` attributes, `b` after `a` (`AttrInfo.deprecated`). -/
@@ -435,6 +517,7 @@ def AttrInfo.merge (a b : AttrInfo) : AttrInfo where
   transparentUnion := a.transparentUnion <|> b.transparentUnion
   ownSection := a.ownSection <|> b.ownSection
   deprecated := mergeDeprecated a.deprecated b.deprecated
+  mayAlias := a.mayAlias <|> b.mayAlias
 
 /-- Whether the attributes have a `noreturn` (GNU or standard). -/
 def AttrInfo.noreturn (a : AttrInfo) : Bool :=
@@ -777,6 +860,12 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
       warn pos "attr.ignored" s!"attribute '{n}' ignored"
       return info
     | _ => return { info with deprecated := mergeDeprecated info.deprecated (some (msg, pos)) }
+  | "may_alias" =>
+    -- GCC 14 ignores it on a statement and an enumerator, silently.
+    if site == .statement || site == .enumerator then
+      warn pos "attr.ignored" s!"attribute '{n}' ignored"
+      return info
+    return { info with mayAlias := info.mayAlias <|> some pos }
   | "always_inline" => return { info with alwaysInline := true }
   | "noinline" => return { info with noinline := true }
   | "gnu_inline" => return { info with gnuInline := true }
@@ -881,6 +970,42 @@ def applyMode (t : QualType) (modes : Array (MachineMode × String × SrcPos)) :
   if !(← inSystemHeader pos) then profileCheck pos .modeAttr s!"attribute 'mode({name})'"
   return r
 
+/-- The first `may_alias` among the attributes of a declaration (or a type
+name), each of which applies to the declared type, wherever written: in
+the specifiers (every declarator's), before the declarator, at its
+identifier or after it (GCC 14, black-box tests: `typedef double
+__attribute__((may_alias)) *P, Q;` gives both `P` and `Q` the attribute,
+on the pointer type for `P`). -/
+def declMayAlias (specs decl : AttrInfo) (after : AttrInfo := {}) (lead : AttrInfo := {}) :
+    Option SrcPos :=
+  decl.mayAlias <|> after.mayAlias <|> lead.mayAlias <|> specs.mayAlias
+
+/-- Apply a `may_alias` attribute written at `pos` to the type `t`
+(`Quals.mayAlias`; docs/AST.md, *May-alias types*), as GCC 14 applies it
+(black-box tests): to a scalar, pointer or `void` type, atomic or not, it
+gives the flag; on a structure, union or enumerated type, which only its
+definition can make `may_alias`, GCC ignores it, with a warning ("ignoring
+attributes applied to 'struct S' after definition"), as this does. On an
+array type, GCC applies it to the array without its elements, and honours
+it for some accesses to an element and not others (`(*p)[0]` for `A *p`,
+not `(*q)[0][0]` for an array `B` of `A`, nor `s->m[0]` for a member `m`
+of type `A`): not supported. On a function type, which GCC accepts
+silently, it changes no access (no lvalue has a function type), and is
+ignored, with a warning. -/
+def applyMayAlias (t : QualType) (pos : Option SrcPos) : ElabM QualType := do
+  let some p := pos | return t
+  match t.ty.nonAtomic with
+  | .composite _ | .enum _ =>
+    warn p "attr.ignored" s!"ignoring attributes applied to '{← showType t.unqual}' after definition"
+    return t
+  | .array .. => fail p "unsupported.attribute" "attribute 'may_alias' on an array type is not supported"
+  | .function _ =>
+    warn p "attr.ignored" "attribute 'may_alias' ignored on a function type"
+    return t
+  | _ =>
+    modify fun s => { s with mayAliasSeen := true }
+    return t.withQuals { t.quals with mayAlias := true }
+
 /-- GCC rejects a `section` attribute on a parameter or a member. -/
 def rejectSection (a : AttrInfo) (name : Option (String × SrcPos)) : ElabM Unit := do
   if let (some _, some pos) := (a.sectionName, a.sectionPos) then
@@ -920,7 +1045,7 @@ def quals (qs : Array TypeQual) : Quals × Bool := Id.run do
 /-- Qualify a type. Qualifiers on an array type apply to its elements
 (C11 6.7.3p9); the typedef name the array type was written with is kept. -/
 partial def qualify (t : QualType) (q : Quals) : QualType :=
-  if q.isNone then t
+  if q.isNone && !q.mayAlias then t
   else match t.ty with
     | .array e n => .mk (.array (qualify e q) n) { align := t.quals.align } t.written
     | _ => t.addQuals q
@@ -935,9 +1060,9 @@ typedefs each qualifying the one before shares its element types rather
 than copying the chain at each level (quadratic in its length, issue
 #260). -/
 def qualifyShared (t : QualType) (q : Quals) : ElabM QualType := do
-  if q.isNone then return t
+  if q.isNone && !q.mayAlias then return t
   if let .array .. := t.ty then
-    if t.quals.isNone then
+    if t.quals.isNone && !q.mayAlias then
       let i := Ast.TypeMemo.chainOf (← get).chains t.ty
       if !i.innerQuals && i.elemQuals.includes q then return t
   return qualify t q
@@ -1023,8 +1148,10 @@ partial def unqualDeep (t : QualType) : QualType :=
   | .array e n =>
     -- The array type's alignment stays if no element is qualified.
     .mk (.array (unqualDeep e) n) { align := if qualifiedDeep e then 0 else t.quals.align } none
-  | .atomic .. => t.unqualNonAtomic
-  | _ => if t.quals.isNone then t else t.unqualNonAtomic
+  -- `may_alias` stays (GCC 14: `typeof_unqual (const D)` and
+  -- `typeof_unqual (_Atomic D)` are `may_alias`).
+  | .atomic .. => t.unqualNonAtomic.withQuals { mayAlias := t.quals.mayAlias }
+  | _ => if t.quals.isNone then t else t.unqualNonAtomic.withQuals { mayAlias := t.quals.mayAlias }
 where
   /-- Whether `typeof_unqual` removes something from `t`. -/
   qualifiedDeep (t : QualType) : Bool :=
@@ -1401,7 +1528,18 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
   let mut attrs0 : AttrInfo := {}
   let mut firstAligned : Option Nat := none
   let mut modes := #[]
+  -- A C23 `may_alias` after the type specifiers appertains to the type
+  -- they specify, as a `mode` there does (GCC 14: `double
+  -- [[gnu::may_alias]] *p` is a pointer to a `may_alias` `double`).
+  let mut typeMayAlias : Option SrcPos := none
   for ai in runInfos do
+    let ai ← match ai.mayAlias with
+      | some p =>
+        if typeAttrs.contains p then
+          typeMayAlias := typeMayAlias <|> some p
+          pure { ai with mayAlias := none }
+        else pure ai
+      | none => pure ai
     -- A C23 `section` attribute after the type specifiers appertains to the
     -- type, which it does not apply to: GCC ignores it with a warning, on a
     -- typedef as on an object (#140 review).
@@ -1441,6 +1579,8 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
                              typeModes := modes.filter (typeAttrs.contains ·.2.2),
                              noreturns := gnuNr ++ c23Nr }
   if autoType then
+    if let some p := typeMayAlias then
+      fail p "unsupported.attribute" "attribute 'may_alias' after '__auto_type' is not supported"
     -- The qualifiers apply to the inferred type (`autoTypeOf`).
     return { storage, threadLocal, constexpr, isInline, noreturn, type := intType .int, autoType,
              autoQuals := q, autoAtomic := atomicQual, alignas, attrs, pos }
@@ -1459,6 +1599,7 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
   -- `signed char [2]`, `int [[gnu::mode(QI)]] *` a `signed char *`; #351
   -- review). `declModes` applies the others after.
   let ty ← applyMode ty attrs.typeModes
+  let ty ← applyMayAlias ty typeMayAlias
   let attrs := { attrs with typeModes := #[] }
   -- A typedef name is a use of the typedef only, the type it names is not
   -- (GCC 14: no warning for `TS t;` after `typedef struct S TS;` with `S`
@@ -1609,6 +1750,9 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
       dropped x
       modify fun s => { s with typeofOperands := s.typeofOperands.set! slot (some x) }
     let xt ← operandType x
+    -- GCC's `may_alias` at the top of the operand's type, which the type
+    -- of an rvalue does not record (`operandMayAlias`).
+    let xt := if ← operandMayAlias x l.pos "typeof" then xt.withQuals { xt.quals with mayAlias := true } else xt
     modify fun s => { s with typeofExprSeen := true }
     let t := if unqual then unqualDeep xt else xt.withWritten none
     return if std then dropFnQuals t else t
@@ -1621,7 +1765,8 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
     let t ← elabTypeName H tn
     if !t.quals.isNone || t.ty.isAtomic then
       fail l.pos "decl.atomic-qualified" "'_Atomic(T)' applied to a qualified type"
-    makeAtomic t.unqual l.pos (record := true)
+    -- `may_alias` stays (GCC 14: `_Atomic(D) *` points to a `may_alias` type).
+    makeAtomic (t.unqual.withQuals { mayAlias := t.quals.mayAlias }) l.pos (record := true)
 
 -- ### Structures and unions
 
@@ -1650,6 +1795,11 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
   | none =>
     if let some p := ai.transparentUnion then
       fail p "unsupported.attribute" "attribute 'transparent_union' is only supported on a union definition"
+    -- GCC 14 ignores `may_alias` on a structure or union that is not
+    -- being defined, silently (black-box tests: `struct
+    -- __attribute__((may_alias)) S *p;` before or after the definition
+    -- of `S` changes nothing).
+    if let some p := ai.mayAlias then warn p "attr.ignored" "attribute 'may_alias' ignored"
     let some n := tag | fail pos "decl.invalid-type-spec" s!"{kw} without a tag or members"
     let found ← if declOnly then lookupTagHere n else lookupTag n
     match found with
@@ -1755,7 +1905,7 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
           { name, type := ty, offset := p.start / 8, align, alignas, gnuAligned, declRange }
     setComposite id { tag, isUnion, members, size := res.size, align := res.align,
                       complete := true, hasFlexibleArray := flexible, packed := ai.packed,
-                      defRange := some ⟨pos, close.pos⟩ }
+                      defRange := some ⟨pos, close.pos⟩, mayAlias := ai.mayAlias.isSome }
     noteFlexContaining id
     noteAtomicContaining id
     if let some p := ai.transparentUnion then makeTransparent id p
@@ -1837,6 +1987,7 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
         let ai ← processAttrs H .member dattrs { s.attrs.merge d.attrs with modes := #[] }
         rejectSection ai d.name
         let d := { d with type := ← applyMode d.type (declModes s.attrs d.attrs ai) }
+        let d := { d with type := ← applyMayAlias d.type (declMayAlias s.attrs d.attrs ai) }
         let explicitAlign := max (s.alignas.getD 1) (ai.aligned.getD 1)
         let mpos := (d.name.map (·.2)).getD dl.pos
         warnSpecDeprecated s mpos
@@ -1944,6 +2095,16 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
     ElabM CType := do
   let .mk attrs tag underlying enumerators trailing close := spec
   let ai0 ← processAttrs H .enum attrs
+  -- `may_alias` on an enumeration's definition: GCC 14 gives it to the
+  -- type, but not to a pointer to the type formed before the definition
+  -- (`enum E *p;` before `enum __attribute__((may_alias)) E { ... }`),
+  -- which an entry of the enum table cannot tell apart, and erasing the
+  -- enumerated types would have to move it: not supported. On a reference
+  -- to an enumeration GCC ignores it, silently.
+  if let some p := ai0.mayAlias then
+    if enumerators.isSome then
+      fail p "unsupported.attribute" "attribute 'may_alias' on an enumeration is not supported"
+    warn p "attr.ignored" "attribute 'may_alias' ignored"
   let t ← target
   let fixed ← match underlying with
     | none => pure none
@@ -2078,6 +2239,8 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
       prev := some (v, (intKindOf? (← get) ty.ty).getD vk)
     -- Attributes after the closing brace see the constants.
     let ai ← processAttrs H .enum (← dropStdDeprecated trailing) ai0
+    if let some p := ai.mayAlias then
+      fail p "unsupported.attribute" "attribute 'may_alias' on an enumeration is not supported"
     -- The type, deprecated by this definition or not (as `structSpec`).
     modify fun s =>
       let ds := s.deprecations
@@ -2146,7 +2309,8 @@ partial def directPre (H : Hooks) (site : AttrSite) : DirectDecl → ElabM Direc
     -- GCC 14 ignores it, with a warning.
     let ai ← processAttrs H .decl attrs
     if let some (_, p) := ai.deprecated then warn p "attr.ignored" "'deprecated' attribute ignored"
-    return .func ip { ai with deprecated := none }
+    if let some p := ai.mayAlias then warn p "attr.ignored" "attribute 'may_alias' ignored on a function type"
+    return .func ip { ai with deprecated := none, mayAlias := none }
 
 /-- Apply a declarator to a type, its parts typed first in source order
 (`declaratorPre`). -/
@@ -2175,6 +2339,9 @@ partial def declaratorWith (H : Hooks) (t : QualType) (d : Declarator) (site : A
         fail l.pos "unsupported.attribute"
           s!"attribute 'aligned' lowering the alignment of a pointer to {al} is not supported"
       if al > natural then t := t.withAlign al
+    -- So does `may_alias` (GCC 14: `double *__attribute__((may_alias)) p`
+    -- is a `may_alias` pointer to `double`).
+    t ← applyMayAlias t pa.mayAlias
   -- The `noreturn`-related attributes of the pointers: those in C23
   -- syntax, and those of a pointer another pointer follows, appertain to
   -- a pointer type (`startsWithPointer`), and the GNU ones of the last
@@ -2203,8 +2370,11 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
     -- *p)` is a `signed char *`, and `sizeof(int (__attribute__((mode(QI)))
     -- [2]))` is 2; #351 review).
     let t ← applyMode t ai.modes
+    -- So does a `may_alias` there (GCC 14: `double (__attribute__((may_alias))
+    -- *p)` is a pointer to a `may_alias` `double`, which `--emit=c` prints).
+    let t ← applyMayAlias t ai.mayAlias
     let r ← declaratorWith H t d site (pas, dp)
-    let r := { r with attrs := r.attrs.merge { ai with modes := #[], noreturns := #[] } }
+    let r := { r with attrs := r.attrs.merge { ai with modes := #[], noreturns := #[], mayAlias := none } }
     if startsWithPointer d || (match d with | .mk _ dd' => hasSuffixAttrs dd') then
       warnTypeNoreturns ai.noreturns
       return r
@@ -2214,6 +2384,8 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
     warnTypeNoreturns arrAttrs.noreturns
     if arrAttrs.aligned.isSome then
       fail l.pos "unsupported.attribute" "attribute 'aligned' is not supported here"
+    if let some p := arrAttrs.mayAlias then
+      fail p "unsupported.attribute" "attribute 'may_alias' on an array type is not supported"
     let pos := l.pos
     match t.ty with
     | .function _ => fail pos "decl.array-of-functions" "declaration of an array of functions"
@@ -2305,6 +2477,9 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
     | .array .. => fail pos "decl.function-returning-array" "function cannot return an array"
     | _ => pure ()
     let ret := t.unqual.withWritten t.written
+    if t.quals.mayAlias then
+      modify fun s => if s.mayAliasResults.any (·.same t.ty) then s
+        else { s with mayAliasResults := s.mayAliasResults.push t.ty }
     let (ft, infos, kr, scope) ← funParams H ret ps pos
     if t.quals.align > 0 then
       let n? := if site == .decl then directName? inner else none
@@ -2410,11 +2585,18 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
         -- `mode` gives the parameter its type before the adjustment, as in
         -- GCC (`double x __attribute__((mode(SF)))` is a `float`).
         let d := { d with type := ← applyMode d.type d.attrs.modes }
+        -- `may_alias` applies to the parameter's type after the adjustment,
+        -- as in GCC 14 (`double a[2] __attribute__((may_alias))` is a
+        -- may-alias `double *`, and so is the pointer a function
+        -- parameter's type becomes).
+        let adjusts := d.type.ty matches .array .. | .function _
+        let d ← if adjusts then pure d else do pure { d with type := ← applyMayAlias d.type d.attrs.mayAlias }
         let adj := adjustParam d.type d.arrayQuals
         -- `_Atomic` in the brackets makes the adjusted pointer atomic.
         let adj ← match d.arrayAtomic with
           | some p => makeAtomic adj p
           | none => pure adj
+        let adj ← if adjusts then applyMayAlias adj d.attrs.mayAlias else pure adj
         if let some (nm, p) := d.name then
           if (← lookupOrdinaryHere nm).isSome then
             error p "decl.redeclared" s!"redefinition of parameter '{nm}'"
@@ -2465,8 +2647,10 @@ partial def elabTypeName (H : Hooks) (tn : TypeName) : ElabM QualType := do
     if !ns.isEmpty then
       error l.pos "decl.identifier-list" "parameter names (without types) in a type name"
   -- `mode` applies in a type name as in a declaration (#351):
-  -- `sizeof(int __attribute__((mode(QI))))` is 1.
-  applyMode d.type (declModes s.attrs d.attrs)
+  -- `sizeof(int __attribute__((mode(QI))))` is 1. So does `may_alias`
+  -- (GCC 14: `(double __attribute__((may_alias)) *) p` is a `may_alias`
+  -- pointer to `double`).
+  applyMayAlias (← applyMode d.type (declModes s.attrs d.attrs)) (declMayAlias s.attrs d.attrs)
 
 end
 

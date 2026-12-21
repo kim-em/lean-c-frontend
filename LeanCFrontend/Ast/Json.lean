@@ -310,7 +310,8 @@ def encInt (v : Int) : Json := if v.natAbs ≤ maxSafe then .num v else .str (to
 /-- The qualifiers of a type. -/
 def encQuals (q : Quals) : Json :=
   .obj (#[("const", .bool q.const), ("volatile", .bool q.volatile), ("restrict", .bool q.restrict)] ++
-    (if q.align == 0 then #[] else #[("align", .num q.align)]))
+    (if q.align == 0 then #[] else #[("align", .num q.align)]) ++
+    (if q.mayAlias then #[("mayAlias", .bool true)] else #[]))
 
 /-- The length of the chain of pointer and array types that starts at a
 type, and a hash of the first levels of the type it ends at. Types with
@@ -733,6 +734,7 @@ def wQuals (q : Quals) : EncM Unit := do
   openObj "const"; wBool q.const; key "volatile"; wBool q.volatile
   key "restrict"; wBool q.restrict
   if q.align != 0 then key "align"; wNat q.align
+  if q.mayAlias then key "mayAlias"; wBool true
   close
 
 /-- The index of file `f`, adding it when it is new. -/
@@ -921,7 +923,7 @@ and a key is below `2 ^ 62` (a scalar `Nat`). -/
 @[inline] def packedKey (tag : Nat) (q : QualType) (n kid : Nat) : Option PackedKey :=
   match q with
   | .mk _ qs none =>
-    if qs.align == 0 && n < packedBound && kid < packedBound then
+    if qs.align == 0 && !qs.mayAlias && n < packedBound && kid < packedBound then
       let qb := (if qs.const then 1 else 0) + (if qs.volatile then 2 else 0) + (if qs.restrict then 4 else 0)
       some (kid + packedBound * (n + packedBound * (qb + 8 * tag)))
     else none
@@ -1514,6 +1516,7 @@ def wComposite (c : Composite) : EncM Unit := do
   -- Optional, omitted when absent.
   if let some r := c.defRange then key "defRange"; wRange r
   if c.transparentUnion then key "transparentUnion"; wBool true
+  if c.mayAlias then key "mayAlias"; wBool true
   close
 
 def wEnumInfo (e : EnumInfo) : EncM Unit := do
@@ -1958,15 +1961,19 @@ def decRange (j : Json) : DecM SrcRange := do
   return { start := ← within "[0]" (decPos a), stop := ← within "[1]" (decPos b) }
 
 def decQuals (j : Json) : DecM Quals := do
-  let fs ← fieldsOpt j "qualifiers" #["const", "volatile", "restrict"] #["align"]
+  let fs ← fieldsOpt j "qualifiers" #["const", "volatile", "restrict"] #["align", "mayAlias"]
   -- An alignment is present only when it is not the type's own (0), and is
   -- a power of 2.
   let align ← fldD fs "align" 0 fun v => do
     let n ← decNat v
     unless n ≥ 2 && n &&& (n - 1) == 0 do fail "an alignment must be a power of 2, at least 2"
     pure n
+  -- `mayAlias` is present only when it holds.
+  let mayAlias ← fldD fs "mayAlias" false fun v => do
+    unless (← decBool v) do fail "'mayAlias' is present only when true"
+    pure true
   return { const := ← fld fs "const" decBool, volatile := ← fld fs "volatile" decBool,
-           restrict := ← fld fs "restrict" decBool, align }
+           restrict := ← fld fs "restrict" decBool, align, mayAlias }
 
 def decFunType (j : Json) : DecM FunType := do
   let fs ← fields j "a function type" #["ret", "params", "variadic", "prototyped"]
@@ -2530,7 +2537,7 @@ def decMember (j : Json) : DecM Member := do
 
 def decComposite (j : Json) : DecM Composite := do
   let fs ← fieldsOpt j "a composite" #["tag", "isUnion", "members", "size", "align", "complete",
-    "hasFlexibleArray", "packed", "fileScope", "inFunction"] #["defRange", "transparentUnion"]
+    "hasFlexibleArray", "packed", "fileScope", "inFunction"] #["defRange", "transparentUnion", "mayAlias"]
   return { tag := ← fld fs "tag" (decOpt decStr), isUnion := ← fld fs "isUnion" decBool,
            members := ← fld fs "members" (decArrayOf decMember), size := ← fld fs "size" decNat,
            align := ← fld fs "align" decNat, complete := ← fld fs "complete" decBool,
@@ -2539,7 +2546,8 @@ def decComposite (j : Json) : DecM Composite := do
            fileScope := ← fld fs "fileScope" decBool,
            inFunction := ← fld fs "inFunction" decBool,
            defRange := ← fldD fs "defRange" none (some <$> decRange ·),
-           transparentUnion := ← fldD fs "transparentUnion" false decBool }
+           transparentUnion := ← fldD fs "transparentUnion" false decBool,
+           mayAlias := ← fldD fs "mayAlias" false decBool }
 
 def decEnumerator (j : Json) : DecM (String × Int) := do
   let fs ← fields j "an enumerator" #["name", "value"]

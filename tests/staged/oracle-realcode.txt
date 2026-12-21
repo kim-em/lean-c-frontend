@@ -12,6 +12,7 @@
 # #473 (branch werror-473, binary of d0a0a2e6 on 04bd13ea): Valkey's fmacros.h (sprintf, strcpy, strcat) and server.h (calloc, free, malloc, realloc) declare functions __attribute__((deprecated)), no longer ignored with attr.ignored: the 90 entries that changed differ by those warnings only; no unit uses them after the declarations, so no warn.deprecated, as GCC 14 gives none
 # #400 (binary of origin/main 650ee909): 66 real-code units whose output #400 changed (__builtin_expect lowering) but whose entries it did not re-record
 # #405 (branch names-405, binary of 673ea09b on 650ee909): generated names numbered per owner and role (decision 77d); each re-recorded output equals 650ee909's up to a renaming of generated keys (tests/staged/bijection.py)
+# 13 entries re-recorded with the #480 branch binary at 3c30cdda: GCC's may_alias kept on types (musl's __may_alias__ word types: Quals.mayAlias in the AST, and no attr.ignored warning): musl-generic/src/string/memcpy.c musl-generic/src/string/memmove.c musl-generic/src/string/memset.c musl/src/malloc/calloc.c musl/src/malloc/libc_calloc.c musl/src/multibyte/mbsrtowcs.c musl/src/string/memccpy.c musl/src/string/memchr.c musl/src/string/stpcpy.c musl/src/string/stpncpy.c musl/src/string/strchrnul.c musl/src/string/strlcpy.c musl/src/string/strlen.c
 Lua/lapi.c 5b9aa561cdc9531aa0592ca11eafca217f754bac7e32c0c030139ab84d858d50
 Lua/lauxlib.c c500adab2ed3c604c768f42014ec5dc113f7bead19fb562e90a5d5ac3a890758
 Lua/lbaselib.c 9f157b7579396eeb31f4952d1deed061321feeaac2f0092b1a310ed602f2be87
@@ -388,9 +389,9 @@ musl-generic/src/setjmp/longjmp.c bd94456b5976dd535a498ca5140850649a774c6ce317b0
 musl-generic/src/setjmp/setjmp.c bd94456b5976dd535a498ca5140850649a774c6ce317b0544c583f7ae516ea21
 musl-generic/src/signal/restore.c 22af6c96cc6b73097fa26c28c8bc2685fbbd861d3b0cd70251d05333941f3f37
 musl-generic/src/signal/sigsetjmp.c bd94456b5976dd535a498ca5140850649a774c6ce317b0544c583f7ae516ea21
-musl-generic/src/string/memcpy.c 1ab08381e29530ce02f3ef63910633b6bd98db6a915d10738c51c7080117bffb
-musl-generic/src/string/memmove.c 33e717b3b3dda4cdfb4e834fe4d77a735dfcde628f6c320b825dfee3ef9caf86
-musl-generic/src/string/memset.c e27951de7be309819e4c33322d9165979340c9fa0df6a35b54d67a2d61e19309
+musl-generic/src/string/memcpy.c ffdc001ffe43ee01b61bef2870a641c558cf6cc09f9051ab547ffaa61544f67a
+musl-generic/src/string/memmove.c 4fd139422d779e62bb7acb38ff2667078906d127c36c96d49485efb628ef0277
+musl-generic/src/string/memset.c 9e5f6053742f7657a002986448110cb27ad4fd5eee5cd0f14ef28b57b00c16cf
 musl-generic/src/thread/__set_thread_area.c 85b182c83d7fad661a69bb7112d2c7bdaffe6dd469831c666ca721909d3d50de
 musl-generic/src/thread/__unmapself.c e0ab47e67ae35af8a2e1037e14b44664b1b2d80464abc5dd60858c2a0c8b5713
 musl-generic/src/thread/clone.c 3672d945f51582b3922fe3d4567c6abf8f9d3e062f44fa0296df5077e0926f4b
@@ -675,9 +676,9 @@ musl/src/locale/textdomain.c 75d1f6e79e4a555b3be90d81f2c5f853348193b97549072428f
 musl/src/locale/uselocale.c a649c18478135ab9f084bbaead262a6908b8e2d078a5115f71018919e62b6b8a
 musl/src/locale/wcscoll.c 66cf5452eb00b9edbc57de34ffe722cfa749ee1d79846514b511b0d5443160c6
 musl/src/locale/wcsxfrm.c 524fb23f6729223766a9ec2e2d19c992c4ebb6f7e378365062cbe8daf50a0017
-musl/src/malloc/calloc.c fb67c663a341174fcc1e79bd56174f50cbc1687ae70071b43c391d8160ee90f0
+musl/src/malloc/calloc.c 2ce2d172de8218ebde82458805c0c595db50935022d5cc28247ce1d6f4d130e4
 musl/src/malloc/free.c 9c09fc781704fb4400ff0d90b348317778101ba7bb222dd229e171d9089802c1
-musl/src/malloc/libc_calloc.c 7ff706a0667fab520ca53881a3808c92b581c09be57c5a97959429b085345682
+musl/src/malloc/libc_calloc.c 81e8caf5994dcff8e52d57d453b7ec9f3c32e136d2009cf65beb9a5737b6288b
 musl/src/malloc/lite_malloc.c 45ee8c675604cedf8bdb783baa07815399366470f3b4430940f5ba922f8e2a9a
 musl/src/malloc/mallocng/aligned_alloc.c dd0d2c103c6f09a2a95030725fec6187ec72b79a63cac51d3319f174b6967837
 musl/src/malloc/mallocng/donate.c e68d10713657361c2744986c4fb8eec872afd203a25198aa69753ae1ade174a9
@@ -971,7 +972,7 @@ musl/src/multibyte/mbrtoc32.c ab118c005424e9165f750cb0cd14b7852cebaee3e37428fe96
 musl/src/multibyte/mbrtowc.c 8808e8e91a964b77b5748f40ea237fc034df17180733249cc9b5a2dff3c7d89c
 musl/src/multibyte/mbsinit.c 986dd5b54ce1eea3bd60655866e8d39bbb23e81e636dfe223124fb5726e1b7d3
 musl/src/multibyte/mbsnrtowcs.c 91dadb39846c79502cf585b1b565d8fb2e3c747102dc6cf76e776ad3124272fc
-musl/src/multibyte/mbsrtowcs.c 14bb68701fd1334428844e2c133a1628804327f4e24aa0fbd76195bfeb774c5d
+musl/src/multibyte/mbsrtowcs.c 0bea45c6887209e7e272d5f2ca02f2267e3f1c0984e381aa5505777dd6f721fe
 musl/src/multibyte/mbstowcs.c 1611e1ea59cdbf69f325b09fee3fadac4a84ee0c8cdc2c172951ddbb000ac4a2
 musl/src/multibyte/mbtowc.c 4a2b0c50f357e0376d322227dfdaad4af0d2bcbbc452a895ef47c6e1cf918977
 musl/src/multibyte/wcrtomb.c 0fa59f9d12c626021bee228979469168235b1c70e5dee30e244e55c3960a8525
@@ -1348,28 +1349,28 @@ musl/src/string/bcopy.c 016f3a03af59d5126b1e187234646041bc62b8d781c64d4e753e3310
 musl/src/string/bzero.c 90952433937c4d770dc57ed5204039ee68a59f64c06c60095813129b004b395d
 musl/src/string/explicit_bzero.c 2241251de0d4d31efaf802ccb7d922f7787ed20dcf14974efa04be2a9929fb4e
 musl/src/string/index.c a686acd219d74a65303958400d3ee05b4ca506bfc6c92dd4209cd23ea31166a2
-musl/src/string/memccpy.c 10d3913de43f25832e329d4b95e81d7b68fc71f0a12431363aae1b22a44776b3
-musl/src/string/memchr.c 7fc4865ed6283a9bf16ca21a50178f5b477da0ea382ded4e08cb28b28ae8439f
+musl/src/string/memccpy.c 1582ffcca43f7a35e5d657d0925c447ca6c9a7266a6f9275533629a271774aad
+musl/src/string/memchr.c 11949f0dd4b6dc172e4ac8d6fb3d554e2a9aa7b221ed58ff87506f1f8e29a7aa
 musl/src/string/memcmp.c 9bc1dcb738fde6d23f521184efe359b622eb374aad24a8225ab2a0e1e4067c63
 musl/src/string/memmem.c 72bc1eede48c387af30b286b802b33c0d9782117a569bf9533ebb9c91bec21e5
 musl/src/string/mempcpy.c 00dc707626b95848ef7d5731e09eb90feadeef826f0dcdf784e1249cdf0eef22
 musl/src/string/memrchr.c d1fd71adc1a4e055e8f164edd02ba84f5b58c72bc15c814234e1df2f9b36947c
 musl/src/string/rindex.c 697f64f47152cd36abbc7db2924a486b1c33053e1ccaa06d18840b30124c4917
-musl/src/string/stpcpy.c 08d37f6a9eed6952965215124adc90a0aea0306e4154ee82efa14f9ed4d2a544
-musl/src/string/stpncpy.c 9fd24976202a3916447eae223967d15fef2f3bed5a5047af2149274c829b8172
+musl/src/string/stpcpy.c c90fe5ed7efc943d67d392e44f60e417c08ba1487ce5cf563446923ab3f0b4f9
+musl/src/string/stpncpy.c d527073c32a65cdafeeccbcd24745a63fbf51800adc9b997069e682542e54f93
 musl/src/string/strcasecmp.c 043104cdfc91c65787fe1d23f7aa7bd4d85344daef429518167e91182d63e14b
 musl/src/string/strcasestr.c fb61154cc39a869989a13517d97e0c934c714cd6a104b58d4c3ab8288108217a
 musl/src/string/strcat.c 1dcd7c7d72b3844299c2d656774dbe523ca5ef38e2b319a8a426ec1e357a02ee
 musl/src/string/strchr.c f21c72cb850fb4c7077fe85a33b9cb8c625d1c6e5ab9eb903c7bd4f1d0f638b5
-musl/src/string/strchrnul.c 13b1f2b47cc22090392d6ec72aa813184d533447c18d0ebb5bb5247ddafadffe
+musl/src/string/strchrnul.c a2d24b9f7bcc4527f1c83d07ae410226024f67237283eb64f00479f3d393dc5c
 musl/src/string/strcmp.c 47b0f4ead738f35fd7e8d018821e2fc657d38a3ef61cdc36f3881e834d893477
 musl/src/string/strcpy.c 1c14768fe1a86cb328ab26bd51ca5f98482b0173ee53410073e82bbfa5f1ed82
 musl/src/string/strcspn.c c6450223ccda9940812ac6a9a26065bd9c7b28870a771c736b0b8d806101fa2b
 musl/src/string/strdup.c 9c0f35d1e70e47e9d3f91012c8cfd0510bbcfaccd0e7c562de133722ee09fdeb
 musl/src/string/strerror_r.c 891aead2407ceec313633530e96369c2ed08257012d15381b701ba80c1f5339c
 musl/src/string/strlcat.c d768e217b1dee2e8eaf48ba4676fe29919d2fccd7ebeb1f74ea2dc7a92db9925
-musl/src/string/strlcpy.c afa00787efddbacd20838c1e7ff508d291c975764b1d89cc94860fa8e0111618
-musl/src/string/strlen.c 76ac3f9fcdeed23af3d9f822fcf099c341701765fd207ee903088410ccca337a
+musl/src/string/strlcpy.c 99d6f20571aade7aadd3e0e2fa0e0f8b41b66b635ac8b58786f06c39df76c6cb
+musl/src/string/strlen.c 513a0502570b4fcd5efe88b92f55824c1b767098f62cd72340fd367d756d10ab
 musl/src/string/strncasecmp.c 482cd95cd4a9c3a73c52a9e5684cc404724cb2f6a157eb905dabc11e4b321305
 musl/src/string/strncat.c 43aee057a8d412cfa67810b82aab00562484ea537fda76a055ba0a23b2db21ab
 musl/src/string/strncmp.c 8961889577d16af47688ee1fdbba9e1c5d58c6cfcb33fcc952b7c03bfe6245e2

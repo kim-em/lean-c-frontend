@@ -133,7 +133,7 @@ def enumRef (id : Nat) : N String := do
 
 def qualStr (q : Quals) : String :=
   (if q.const then "const " else "") ++ (if q.volatile then "volatile " else "") ++
-    (if q.restrict then "restrict " else "")
+    (if q.restrict then "restrict " else "") ++ (if q.mayAlias then "may_alias " else "")
 
 /-- The `TypeNames.Info` of `t` met with the qualifiers `qs`, through the
 memo `St.tmemo`. -/
@@ -173,7 +173,7 @@ partial def tyBig (q : QualType) (extra : Quals) (root : Bool) : N String := do
   let qs := q.quals.union extra
   if !root then
     let keyMode ← modifyGet fun s => (s.keyMode, s)
-    let i ← if keyMode then keyInfo q.ty qs.cvr else typeInfo q.ty qs.cvr
+    let i ← if keyMode then keyInfo q.ty qs.printed else typeInfo q.ty qs.printed
     if i.tree ≤ TypeNames.limit then return ← tyS q extra
     if i.named true then
       let hex := i.classHex
@@ -181,7 +181,7 @@ partial def tyBig (q : QualType) (extra : Quals) (root : Bool) : N String := do
       let ks ← modifyGet fun s => (s.tnums.getD hex #[], s)
       for k in ks do
         if let some (t', qs') ← modifyGet (fun s => (s.treps[k - 1]?, s)) then
-          if ← samePrint t' qs' q.ty qs.cvr then return s!"T{k}"
+          if ← samePrint t' qs' q.ty qs.printed then return s!"T{k}"
       -- (Its definition is printed later, `decls`: a chain of such types
       -- may be as deep as the program's types.)
       -- (Each table is taken out of the state before it is extended, so
@@ -189,7 +189,7 @@ partial def tyBig (q : QualType) (extra : Quals) (root : Bool) : N String := do
       let (nums, defs, reps) ← modifyGet fun s =>
         ((s.tnums, s.tdefs, s.treps), { s with tnums := {}, tdefs := #[], treps := #[] })
       let k := defs.size + 1
-      modify fun s => { s with tnums := nums.insert hex (ks.push k), tdefs := defs.push "", treps := reps.push (q.ty, qs.cvr) }
+      modify fun s => { s with tnums := nums.insert hex (ks.push k), tdefs := defs.push "", treps := reps.push (q.ty, qs.printed) }
       return s!"T{k}"
   match q.ty with
   | .array e n =>
@@ -461,7 +461,7 @@ def functionLine (ext : Std.HashMap String String) (f : FunctionDecl) : N String
 
 def compLines (c : Composite) : N (Array String) := do
   let kw := if c.isUnion then "union" else "struct"
-  let mut out := #[s!"{kw} size {c.size} align {c.align}{if c.packed then " packed" else ""}{if c.transparentUnion then " transparent" else ""}{if c.complete then "" else " incomplete"}"]
+  let mut out := #[s!"{kw} size {c.size} align {c.align}{if c.packed then " packed" else ""}{if c.transparentUnion then " transparent" else ""}{if c.mayAlias then " may_alias" else ""}{if c.complete then "" else " incomplete"}"]
   for m in c.members do
     let bf := match m.bitField with
       | some b => s!" bit-field unit {b.unitOffset} {b.unitSize} bit {b.bitPos} width {b.width} signed {b.signed}"
@@ -488,7 +488,7 @@ def shallowKey (c : Composite) (K : Squash (TypeNames.Memo .key)) : String × Sq
       let (t, st) := (ty m.type).run { keyMode := true, kmemo := K }
       K := st.kmemo
       ms := ms.push s!"{m.name} {m.offset} {m.bitField.map (·.bitPos)} {t}"
-    return (s!"{c.isUnion} {c.size} {c.align} {c.packed} {c.transparentUnion} " ++ " ".intercalate ms.toList, K)
+    return (s!"{c.isUnion} {c.size} {c.align} {c.packed} {c.transparentUnion} {c.mayAlias} " ++ " ".intercalate ms.toList, K)
 
 /-! ## Function bodies
 
@@ -636,7 +636,7 @@ def sameLoose (a b : CType) : Bool :=
   -- shared types.)
   match a, b with
   | .pointer (.mk (.function (.mk r ps v p)) q _), .pointer (.mk (.function (.mk r' ps' v' p')) q' _) =>
-    q.cvr == q'.cvr && TypeNames.sameNoAlignQ r r' && (!p || !p' ||
+    q.printed == q'.printed && TypeNames.sameNoAlignQ r r' && (!p || !p' ||
       (ps.length == ps'.length && (ps.zip ps').all (fun (x, y) => TypeNames.sameNoAlignQ x y) && v == v'))
   | a, b => TypeNames.sameNoAlign a b
 

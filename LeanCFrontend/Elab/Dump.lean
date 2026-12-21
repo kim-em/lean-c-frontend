@@ -178,7 +178,7 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
       continue
     out := out ++ s!"composite #{i} {kw} {c.tag.getD "<anonymous>"}: size {c.size}, align {c.align}" ++
       (if c.packed then ", packed" else "") ++ (if c.transparentUnion then ", transparent" else "") ++
-        (if c.hasFlexibleArray then ", flexible array member" else "") ++ "\n"
+        (if c.mayAlias then ", may_alias" else "") ++ (if c.hasFlexibleArray then ", flexible array member" else "") ++ "\n"
     for m in c.members do
       let n := m.name.getD "<anonymous>"
       match m.bitField with

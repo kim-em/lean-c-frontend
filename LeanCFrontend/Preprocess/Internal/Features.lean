@@ -41,7 +41,8 @@ namespace LeanCFrontend.InternalCpp
 /-- The GNU attributes that the elaborator honours. -/
 def supportedGnuAttributes : List String :=
   ["aligned", "packed", "noreturn", "section", "alias", "weak", "visibility", "used", "unused",
-   "mode", "always_inline", "noinline", "gnu_inline", "tls_model", "transparent_union"]
+   "mode", "always_inline", "noinline", "gnu_inline", "tls_model", "transparent_union",
+   "may_alias"]
 
 /-- The standard attributes (C23 6.7.12), accepted without a warning. -/
 def standardAttributes : List String :=

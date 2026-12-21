@@ -517,6 +517,21 @@ edit 'd["capabilities"] = "sizeof-erased-vm"' "$WORK/cap-str.json"
 refuse "capabilities as a string" json.decode "$WORK/cap-str.json"
 edit 'd["capabilities"] = [1]' "$WORK/cap-num.json"
 refuse "a capability that is not a string" json.decode "$WORK/cap-num.json"
+# `mayAlias` (#480) on qualifiers is present only when it holds.
+python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1])); n = [0]
+def flip(x):
+    if isinstance(x, dict):
+        if x.get("mayAlias") is True and "const" in x and n[0] == 0: x["mayAlias"] = False; n[0] = 1
+        for v in x.values(): flip(v)
+    elif isinstance(x, list):
+        for v in x: flip(v)
+flip(d); assert n[0] == 1
+json.dump(d, open(sys.argv[2], "w"))' "$WORK/json-may_alias-gnu17.json" "$WORK/ma-false.json" \
+  || bad "may_alias.c: no mayAlias member"
+refuse "mayAlias false" json.decode "$WORK/ma-false.json"
+grep -qF "'mayAlias' is present only when true" "$WORK/err" || bad "mayAlias false: unclear message"
 # The used external symbols (#335) are sorted, each once.
 edit 'd["usedExternals"] = list(reversed(d["usedExternals"]))' "$WORK/used-order.json"
 refuse "usedExternals out of order" json.decode "$WORK/used-order.json"

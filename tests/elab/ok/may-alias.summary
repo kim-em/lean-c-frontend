@@ -1,0 +1,22 @@
+composite #1 struct S: size 16, align 8, may_alias
+  a: int at byte 0
+  d: double at byte 8
+composite #2 struct S2: size 4, align 4, may_alias
+  a: int at byte 0
+composite #3 union U: size 4, align 4, may_alias
+  i: int at byte 0
+  f: float at byte 0
+composite #4 struct M: size 16, align 8
+  m: D at byte 0
+  n: double at byte 8
+object gd: D, external linkage, tentative definition, align 8
+object x2: double, external linkage, tentative definition, align 8
+object gp: double *, external linkage, tentative definition, align 8
+object gq: double *, external linkage, tentative definition, align 8
+object ge: D, external linkage, declaration, align 8
+object gr: D *, external linkage, declaration, align 8
+object tg: double, external linkage, tentative definition, align 8
+object pd: D *, external linkage, tentative definition, align 8
+object pp: double *, external linkage, tentative definition, align 8
+object c: int, external linkage, tentative definition, align 4
+function f: void (D, PD, DP, struct S *), external linkage, external definition

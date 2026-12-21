@@ -91,7 +91,7 @@ compared by `strEqK`. The compiled code uses `CType.beqS` (`@[csimp]`). -/
 /-- `decide (q = q')`, field by field (`Quals.beqK_eq`). -/
 def Quals.beqK (q q' : Quals) : Bool :=
   q.const == q'.const && q.volatile == q'.volatile && q.restrict == q'.restrict &&
-    Nat.beq q.align q'.align
+    Nat.beq q.align q'.align && q.mayAlias == q'.mayAlias
 
 theorem Quals.beqK_eq (q q' : Quals) : Quals.beqK q q' = decide (q = q') := by
   cases q; cases q'; apply Bool.eq_iff_iff.2; simp [Quals.beqK, Nat.beq_eq, and_assoc]
