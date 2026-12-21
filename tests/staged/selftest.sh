@@ -41,6 +41,21 @@
 #    files), of a project already recorded or a new one, keeping every
 #    other line, and refuses, changing nothing, a unit already recorded,
 #    one its runner does not hash, the second target, and another host.
+#  - (#501) Each other configuration of a file (STAGED_CONFIGS, a stub of
+#    tests/staged/configs.py) is the entry PATH@OPTS: recorded and checked
+#    once, where the target has it (one equal to the base or an earlier
+#    one is that entry), with its own `host` flag, and a difference fails
+#    the check; --rerecord of PATH@OPTS re-records it alone, of PATH all
+#    the file's entries; --record-new adds PATH@OPTS where the target has
+#    it, a new file in all its configurations, and refuses (changing
+#    nothing) one recorded, one no target has, and one of a file not
+#    recorded; --list lists them without a run; a failed configurations
+#    script, or no Lean toolchain for -I@LEANINC@, fails the run; the
+#    toolchain's directory is not in the hash; STAGED_DUMP keeps them (a
+#    name cut at 200 bytes); a manifest's file runs them from its own
+#    directory; configs.py's rules for tests/profile and
+#    tests/interp/multi; the real code's entries LABEL/FILE@OPTS; and the
+#    caller's STAGED_CONFIG and STAGED_LIST change nothing.
 #  - With STAGED_DUMP, both keep the bytes they hash (for
 #    tests/staged/bijection.sh), and the bijection checker
 #    (tests/staged/bijection.py) passes its self-test.
@@ -84,6 +99,9 @@ case ${STUB_MODE:-good} in
 esac
 [ "${f##*/}" = crash.c ] && kill -SEGV $$
 if [ $E = 1 ]; then
+  # (As lean-cfront, refusing --erase-enums with -E; with STUB_NO_E, -E.)
+  for a; do [ "$a" = --erase-enums ] && { echo "error: --erase-enums applies to --emit=json"; exit 1; }; done
+  [ -n "${STUB_NO_E:-}" ] && { echo "error: no -E"; exit 1; }
   echo "# 1 \"$f\""
   if grep -q HOSTHDR "$f"; then echo "# 1 \"/usr/include/fake.h\" 1 3"; fi
   exit 0
@@ -130,7 +148,7 @@ if grep -q '^tests/sub/d.c ' "$STAGED_ORACLE"; then ok "a run that ends with dia
 else bad "a run that ends with diagnostics (exit 1) is recorded"; fi
 cp "$STAGED_ORACLE" "$T/good"
 LEAN_CFRONT="$T/bin/cf" run
-if [ $rc = 0 ] && has "4 files compared, 0 different"; then ok "the check passes on its own recording"
+if [ $rc = 0 ] && has "4 entries compared (4 files, 0 other configurations), 0 different"; then ok "the check passes on its own recording"
 else bad "the check passes on its own recording" "$(cat "$T/out")"; fi
 
 # The same oracle as recorded on another host.
@@ -146,14 +164,14 @@ for m in missing segv exit2 exception; do
 done
 other
 LEAN_CFRONT="$T/bin/cf" run
-if [ $rc = 0 ] && has "host-independent files: 3 files compared, 0 different"; then
+if [ $rc = 0 ] && has "host-independent files: 3 entries compared (3 files, 0 other configurations), 0 different"; then
   ok "on another host, the entries without host are compared"
 else bad "on another host, the entries without host are compared" "$(cat "$T/out")"; fi
 # No `host` entry at all: every entry is compared, and a change is found.
 grep -v '^tests/sub/_u.c ' "$STAGED_ORACLE" | sed 's/^\(tests\/a.c \)[0-9a-f]*/\1'"$(printf '0%.0s' {1..64})"'/' > "$T/x"
 cp "$T/x" "$STAGED_ORACLE"
 LEAN_CFRONT="$T/bin/cf" run
-if [ $rc != 0 ] && has "differs from the pre-split elaborator's on:" && has "3 files compared, 1 different"; then
+if [ $rc != 0 ] && has "differs from the pre-split elaborator's on:" && has "3 entries compared (3 files, 0 other configurations), 1 different"; then
   ok "with no host entries, every entry is compared"
 else bad "with no host entries, every entry is compared" "$(cat "$T/out")"; fi
 
@@ -162,7 +180,7 @@ cp "$T/good" "$STAGED_ORACLE"
 for l in en_US.utf8 de_DE.utf8; do
   locale -a 2>/dev/null | grep -qx "$l" || { echo "skip the locale $l: not installed"; continue; }
   LC_ALL=$l LANG=$l LEAN_CFRONT="$T/bin/cf" bash "$RUN" > "$T/out" 2>&1; rc=$?
-  if [ $rc = 0 ] && has "4 files compared, 0 different"; then ok "the check sorts and joins in the C locale ($l)"
+  if [ $rc = 0 ] && has "4 entries compared (4 files, 0 other configurations), 0 different"; then ok "the check sorts and joins in the C locale ($l)"
   else bad "the check sorts and joins in the C locale ($l)" "$(cat "$T/out")"; fi
 done
 
@@ -220,7 +238,7 @@ if [ $rc = 0 ] && grep -v -x -e '# test' -e 'tests/sub/new.c [0-9a-f]*' -e 'test
   ok "--record-new adds the new files in order and keeps every other line"
 else bad "--record-new adds the new files in order and keeps every other line" "$(cat "$T/out")" "$(cat "$STAGED_ORACLE")"; fi
 LEAN_CFRONT="$T/bin/cf" run
-if [ $rc = 0 ] && has "6 files compared, 0 different, 0 newer"; then ok "the check passes after --record-new"
+if [ $rc = 0 ] && has "6 entries compared (6 files, 0 other configurations), 0 different, 0 newer"; then ok "the check passes after --record-new"
 else bad "the check passes after --record-new" "$(cat "$T/out")"; fi
 # A note the oracle has already, before a later one (#502, the Codex
 # review): the check that nothing else changed removes the line added.
@@ -381,7 +399,7 @@ manifest
 echo 'int m;' > "$F/embed/fixture/c/src/m.c"
 export STAGED_LEAN_INCLUDE="$T/lean1"
 fl() {
-  STAGED_CORPUS_ROOT="$T/fcorpus" STAGED_ORACLE="$T/fo/oracle.txt" STAGED_ORACLE64="$T/fo64/oracle-aarch64.txt" \
+  STAGED_CONFIGS="${FL_CONFIGS:-}" STAGED_CORPUS_ROOT="$T/fcorpus" STAGED_ORACLE="$T/fo/oracle.txt" STAGED_ORACLE64="$T/fo64/oracle-aarch64.txt" \
     AARCH64_CC="${FL_CC:-$T/bin/xcc}" STUB_ARGS_LOG="$T/args" run "$@"
 }
 # runs FILE [TARGET]: the arguments of each run of FILE (by its path under
@@ -457,7 +475,7 @@ if [ $r1 = 0 ] && [ $rc = 0 ] && flagok && recflagok; then
 else bad "a recording runs each file with the flags its first line declares" "$(cat "$T/out")" "$(cat "$T/args")"; fi
 : > "$T/args"
 LEAN_CFRONT="$T/bin/cf" fl
-if [ $rc = 0 ] && has "19 files compared, 0 different" && flagok; then
+if [ $rc = 0 ] && has "19 entries compared (19 files, 0 other configurations), 0 different" && flagok; then
   ok "the check runs each file with the flags its first line declares"
 else bad "the check runs each file with the flags its first line declares" "$(cat "$T/out")" "$(cat "$T/args")"; fi
 # The Lean toolchain's include directory is given through a link of one
@@ -470,7 +488,7 @@ cp "$T/fo/oracle.txt" "$T/fo.plain"
 STUB_ECHO_ARGS=1 fl --update "$T/bin/cf" 0000000; r1=$rc; cp "$T/fo/oracle.txt" "$T/fo.echo"
 STUB_ECHO_ARGS=1 STAGED_LEAN_INCLUDE="$T/lean22" LEAN_CFRONT="$T/bin/cf" FL_CC=/nonexistent/xcc fl
 ldirs=$(awk -F '\t' '{ print $3 }' "$T/args" | grep -o -E -e '-I/tmp/cfrontend-staged-lean\.[A-Za-z0-9]{10}' | sed 's/^-I//' | sort -u)
-if [ $r1 = 0 ] && [ $rc = 0 ] && has "19 files compared, 0 different" && [ -n "$ldirs" ] &&
+if [ $r1 = 0 ] && [ $rc = 0 ] && has "19 entries compared (19 files, 0 other configurations), 0 different" && [ -n "$ldirs" ] &&
    ! for l in $ldirs; do [ -e "$l" ] && echo "$l"; done | grep -q . &&
    [ -n "$(lhash "$T/fo.echo")" ] && [ "$(lhash "$T/fo.echo")" != "$(lhash "$T/fo.plain")" ]; then
   ok "the Lean toolchain's include directory is not in the hash"
@@ -515,9 +533,9 @@ else bad "the manifest rule refuses a manifest it cannot give as flags" "$(cat "
 # echoes them, and its outputs were recorded without them) and a corpus
 # root relative to the current directory, the check passes as before.
 : > "$T/args"
-(cd "$T" && STUB_ECHO_ARGS=1 STAGED_LEAN_INCLUDE="$T/lean22" CPATH="$T/xinc" C_INCLUDE_PATH="$T/xinc" STAGED_CORPUS_ROOT=fcorpus STAGED_ORACLE="$T/fo/oracle.txt" STAGED_ORACLE64="$T/fo64/oracle-aarch64.txt" \
+(cd "$T" && STAGED_CONFIGS= STUB_ECHO_ARGS=1 STAGED_LEAN_INCLUDE="$T/lean22" CPATH="$T/xinc" C_INCLUDE_PATH="$T/xinc" STAGED_CORPUS_ROOT=fcorpus STAGED_ORACLE="$T/fo/oracle.txt" STAGED_ORACLE64="$T/fo64/oracle-aarch64.txt" \
    AARCH64_CC=/nonexistent/xcc STUB_ARGS_LOG="$T/args" LEAN_CFRONT="$T/bin/cf" bash "$RUN") > "$T/out" 2>&1; rc=$?
-if [ $rc = 0 ] && has "staged elaboration oracle: 19 files compared, 0 different" && inmanifest ""; then
+if [ $rc = 0 ] && has "staged elaboration oracle: 19 entries compared (19 files, 0 other configurations), 0 different" && inmanifest ""; then
   ok "the check passes with CPATH set and a relative corpus root"
 else bad "the check passes with CPATH set and a relative corpus root" "$(cat "$T/out")"; fi
 # tests/embed/fixture's own manifest gives its search list's package roots.
@@ -548,13 +566,13 @@ grep -v -e '^P/b\.c ' -e '^Q/' -e '^M/' "$RCO" > "$T/rco.o" && cp "$T/rco.o" "$R
 rc2 --record-new "the note" P/b.c Q/x.c; r1=$rc
 want=$( { head -1 "$T/rco.before"; echo "# the note"
           { tail -n +2 "$T/rco.before"; for e in P/b.c Q/x.c; do echo "$e $(printf '%s' "$e" | sha256sum | cut -c1-64)"; done; } | sort; } )
-if [ $r1 = 0 ] && [ "$(cat "$RCO")" = "$want" ] && rc2 --realcode && [ $rc = 0 ] && has "3 files compared, 0 different, 1 newer"; then
+if [ $r1 = 0 ] && [ "$(cat "$RCO")" = "$want" ] && rc2 --realcode && [ $rc = 0 ] && has "3 entries compared (3 files, 0 other configurations), 0 different, 1 newer"; then
   ok "--record-new adds real-code units, of a recorded project and of a new one, keeping the other lines"
 else bad "--record-new adds real-code units, of a recorded project and of a new one, keeping the other lines" "$(cat "$T/out")" "$(cat "$RCO")"; fi
 # Again with the same note, which is then not the last note line.
 awk '!/^#/ && !d { print "# later note"; d = 1 } { print }' "$RCO" > "$T/rco.l" && cp "$T/rco.l" "$RCO"
 rc2 --record-new "the note" M/m.c; r1=$rc
-if [ $r1 = 0 ] && [ "$(grep -c -x -e '# the note' "$RCO")" = 2 ] && rc2 --realcode && [ $rc = 0 ] && has "4 files compared, 0 different, 0 newer"; then
+if [ $r1 = 0 ] && [ "$(grep -c -x -e '# the note' "$RCO")" = 2 ] && rc2 --realcode && [ $rc = 0 ] && has "4 entries compared (4 files, 0 other configurations), 0 different, 0 newer"; then
   ok "--record-new adds real-code units with a note the oracle has already"
 else bad "--record-new adds real-code units with a note the oracle has already" "$(cat "$T/out")" "$(cat "$RCO")"; fi
 # Its refusals change nothing.
@@ -567,6 +585,205 @@ for c in "P/a.c:is already recorded" "P/zz.c:no unit P/zz.c" "aarch64:P/c.c:is n
 done
 if [ $r1 = 0 ]; then ok "--record-new refuses a recorded unit, one not hashed, the second target and another host, changing nothing"
 else bad "--record-new refuses a recorded unit, one not hashed, the second target and another host, changing nothing"; fi
+
+# Other configurations (#501): each a file's entry `PATH@OPTS`, from the
+# configurations script (STAGED_CONFIGS, here a stub: tests/a.c in three,
+# one its base, one twice, and one with a comma in a flag; tests/d.c and
+# tests/l.c, by the Lean toolchain's directory, in one on the default
+# target only; tests/long.c in one whose name is too long for a file).
+V="$T/vcorpus/tests"; mkdir -p "$V/sub" "$T/vo" "$T/vo64" "$T/vdump"
+echo 'int a;' > "$V/a.c"; echo 'int u; /* HOSTHDR */' > "$V/sub/_u.c"; echo 'int d; /* DIAG */' > "$V/d.c"
+echo 'int l;' > "$V/l.c"; echo 'int long_;' > "$V/long.c"
+cat > "$T/bin/cfgs.py" <<'EOF2'
+import os, sys
+croot, target, key = sys.argv[1:4]
+if os.environ.get("CFGS_FAIL") and key == "tests/a.c":
+    sys.exit("boom")
+native = target == "x86_64-linux"
+c = {"tests/a.c": ["gnu17", "gnu17\t--reject=x,y", "c11", "c11"],
+     "tests/sub/_u.c": ["c11", "gnu17\t--erase-enums"],
+     "tests/d.c": ["gnu17\t--native"] if native else [],
+     "tests/l.c": ["gnu17\t-I@LEANINC@"] if native else [],
+     "tests/n.c": ["c11"],
+     "tests/long.c": ["gnu17\t--" + "x" * 200],
+     "tests/embed/fixture/c/src/m.c": ["c11"]}.get(key, [])
+for l in c:
+    print(l)
+EOF2
+vrun() {
+  STAGED_CONFIGS="$T/bin/cfgs.py" STAGED_CORPUS_ROOT="$T/vcorpus" STAGED_ORACLE="$T/vo/oracle.txt" \
+    STAGED_ORACLE64="$T/vo64/oracle-aarch64.txt" AARCH64_CC="${V_CC:-$T/bin/xcc}" STUB_ARGS_LOG="$T/args" LEAN_CFRONT="$T/bin/cf" run "$@"
+}
+VO="$T/vo/oracle.txt"; VO64="$T/vo64/oracle-aarch64.txt"
+keys() { grep -v '^#' "$1" | cut -d' ' -f1 | paste -sd ' ' -; }
+lx='tests/long.c@-std=gnu17,--'$(printf 'x%.0s' {1..200})
+want="tests/a.c tests/a.c@-std=c11 tests/a.c@-std=gnu17,--reject=x,y tests/d.c tests/d.c@-std=gnu17,--native tests/l.c tests/l.c@-std=gnu17,-I@LEANINC@ tests/long.c $lx tests/sub/_u.c tests/sub/_u.c@-std=c11 tests/sub/_u.c@-std=gnu17,--erase-enums"
+want64="tests/a.c tests/a.c@-std=c11 tests/a.c@-std=gnu17,--reject=x,y tests/d.c tests/l.c tests/long.c $lx tests/sub/_u.c tests/sub/_u.c@-std=c11 tests/sub/_u.c@-std=gnu17,--erase-enums"
+# vruns FILE ARGS [aarch64]: the number of runs (but -E) of FILE with
+# exactly the arguments ARGS before --cpp=internal.
+vruns() {
+  local a=; [ "${3:-}" = aarch64 ] && a=" --target=aarch64-linux --cc=$T/bin/xcc"
+  awk -F '\t' -v p="$V/$1" -v w="$2$a --cpp=internal --emit=json --diagnostics=json ${1##*/}" '$1 == p && $3 == w { n++ } END { print n + 0 }' "$T/args"
+}
+: > "$T/args"
+vrun --update "$T/bin/cf" 0000000; r1=$rc
+vrun --update-aarch64 "$T/bin/cf" 0000000
+if [ $r1 = 0 ] && [ $rc = 0 ] && [ "$(keys "$VO")" = "$want" ] && [ "$(keys "$VO64")" = "$want64" ] &&
+   grep -q '^tests/sub/_u.c@-std=c11 [0-9a-f]* host$' "$VO" && grep -q '^tests/sub/_u.c@-std=gnu17,--erase-enums [0-9a-f]* host$' "$VO64" && grep -q '^tests/d.c@-std=gnu17,--native [0-9a-f]*$' "$VO" &&
+   [ "$(vruns a.c '-std=gnu17 --reject=x,y')" = 2 ] && [ "$(vruns a.c -std=c11 aarch64)" = 2 ]; then
+  ok "a recording records each other configuration as PATH@OPTS, once, on the targets that have it, with its own host flag"
+else bad "a recording records each other configuration as PATH@OPTS, once, on the targets that have it, with its own host flag" "$(cat "$T/out")" "$(keys "$VO")" "$(keys "$VO64")"; fi
+# A file that elaborates but whose -E run is refused is no evidence: the
+# recording fails, changing nothing.
+cp "$VO" "$T/v.b"
+STUB_NO_E=1 vrun --update "$T/bin/cf" 0000000
+if [ $rc != 0 ] && has "tests/a.c FAILED exit ? (the -E run exits 1: error: no -E" && cmp -s "$VO" "$T/v.b"; then
+  ok "a recording whose -E run is refused fails"
+else bad "a recording whose -E run is refused fails" "$(cat "$T/out")"; fi
+cp "$VO" "$T/vgood"; cp "$VO64" "$T/vgood64"
+: > "$T/args"
+vrun
+if [ $rc = 0 ] && has "staged elaboration oracle: 12 entries compared (5 files, 7 other configurations), 0 different, 0 newer" &&
+   has "staged elaboration oracle, aarch64-linux: 10 entries compared (5 files, 5 other configurations), 0 different, 0 newer" &&
+   [ "$(vruns a.c -std=c11)" = 1 ] && [ "$(vruns a.c -std=gnu17)" = 1 ] && [ "$(vruns a.c '-std=gnu17 --reject=x,y' aarch64)" = 1 ] &&
+   [ "$(vruns d.c '-std=gnu17 --native' aarch64)" = 0 ]; then
+  ok "the check runs and compares each other configuration once"
+else bad "the check runs and compares each other configuration once" "$(cat "$T/out")"; fi
+# A difference in another configuration fails the check; --rerecord of
+# PATH@OPTS re-records that entry alone, of PATH the file's every entry.
+z=$(printf '0%.0s' {1..64})
+vbreak() { local k; cp "$T/vgood" "$VO"; for k; do sed -i "s|^$k [0-9a-f]*|$k $z|" "$VO"; done; }
+vbreak 'tests/a.c@-std=c11'
+vrun
+if [ $rc != 0 ] && has "differs from the pre-split elaborator's on:" && grep -q -x 'tests/a.c@-std=c11' "$T/out" &&
+   has "12 entries compared (5 files, 7 other configurations), 1 different"; then
+  ok "a difference in another configuration fails the check"
+else bad "a difference in another configuration fails the check" "$(cat "$T/out")"; fi
+vbreak 'tests/a.c@-std=c11' 'tests/a.c@-std=gnu17,--reject=x,y'
+vrun --rerecord test 'tests/a.c@-std=c11'
+if [ $rc = 0 ] && has "oracle: 1 entries of oracle.txt re-recorded" && grep -v -x '# test' "$VO" | grep -q "^tests/a.c@-std=gnu17,--reject=x,y $z" &&
+   [ "$(grep -v -x '# test' "$VO" | grep -v '^tests/a.c@-std=gnu17,--reject=x,y ')" = "$(grep -v '^tests/a.c@-std=gnu17,--reject=x,y ' "$T/vgood")" ] &&
+   [ "$(grep -v -x '# test' "$VO64")" = "$(cat "$T/vgood64")" ]; then
+  ok "--rerecord of PATH@OPTS re-records that entry alone"
+else bad "--rerecord of PATH@OPTS re-records that entry alone" "$(cat "$T/out")" "$(cat "$VO")"; fi
+vbreak 'tests/a.c@-std=c11' 'tests/a.c@-std=gnu17,--reject=x,y' 'tests/a.c'
+cp "$T/vgood64" "$VO64"
+vrun --rerecord test tests/sub/../a.c 'tests/a.c@-std=c11'
+if [ $rc = 0 ] && has "oracle: 3 entries of oracle.txt re-recorded" && has "oracle: 3 entries of oracle-aarch64.txt re-recorded" &&
+   [ "$(grep -v -x '# test' "$VO")" = "$(cat "$T/vgood")" ]; then
+  ok "--rerecord of PATH re-records its entry and its other configurations', each once"
+else bad "--rerecord of PATH re-records its entry and its other configurations', each once" "$(cat "$T/out")" "$(cat "$VO")"; fi
+# --record-new of PATH@OPTS adds that entry where the target has it; it
+# refuses (changing nothing) one recorded, a file recorded in some
+# configuration named by its path, a configuration no target has, and one
+# of a file not recorded; and adds a new file in all its configurations.
+r1=0
+grep -v -e '^tests/a.c@-std=c11 ' -e '^tests/d.c@' "$T/vgood" > "$VO"; grep -v -e '^tests/a.c@-std=c11 ' "$T/vgood64" > "$VO64"
+cp "$VO" "$T/v.b"; cp "$VO64" "$T/v.b64"
+echo 'int n;' > "$V/n.c"
+for c in "tests/a.c:already recorded" "tests/sub/_u.c@-std=c11:already recorded" "tests/a.c@-std=gnu99:a configuration of no target" \
+         "tests/n.c@-std=c11:tests/n.c is not recorded: add it by its path"; do
+  vrun --record-new n "${c%%:*}"
+  { [ $rc != 0 ] && has "${c#*:}" && cmp -s "$VO" "$T/v.b" && cmp -s "$VO64" "$T/v.b64"; } || { r1=1; echo "  $c: $(cat "$T/out")"; }
+done
+if [ $r1 = 0 ]; then ok "--record-new refuses a recorded entry, a configuration no target has, and one of a file not recorded"
+else bad "--record-new refuses a recorded entry, a configuration no target has, and one of a file not recorded"; fi
+vrun --record-new test 'tests/a.c@-std=c11' 'tests/d.c@-std=gnu17,--native'
+if [ $rc = 0 ] && has "oracle: 2 entries added to oracle.txt" && has "oracle: 1 entries added to oracle-aarch64.txt" &&
+   [ "$(grep -v -x '# test' "$VO")" = "$(cat "$T/vgood")" ] && [ "$(grep -v -x '# test' "$VO64")" = "$(cat "$T/vgood64")" ]; then
+  ok "--record-new of PATH@OPTS adds the entry where the target has it"
+else bad "--record-new of PATH@OPTS adds the entry where the target has it" "$(cat "$T/out")" "$(cat "$VO")"; fi
+cp "$T/vgood" "$VO"; cp "$T/vgood64" "$VO64"
+vrun --record-new test tests/n.c
+if [ $rc = 0 ] && grep -q '^tests/n.c@-std=c11 ' "$VO" && grep -q '^tests/n.c@-std=c11 ' "$VO64" &&
+   [ "$(grep -v -x -e '# test' -e 'tests/n.c [0-9a-f]*' -e 'tests/n.c@-std=c11 [0-9a-f]*' "$VO")" = "$(cat "$T/vgood")" ]; then
+  ok "--record-new of a new file adds it in all its configurations"
+else bad "--record-new of a new file adds it in all its configurations" "$(cat "$T/out")" "$(cat "$VO")"; fi
+rm -f "$V/n.c"; cp "$T/vgood" "$VO"; cp "$T/vgood64" "$VO64"
+# --list: every entry and its options, without a run.
+: > "$T/args"
+vrun --list
+if [ $rc = 0 ] && [ ! -s "$T/args" ] && grep -q -x -F "tests/a.c@-std=gnu17,--reject=x,y	-std=gnu17 --reject=x,y" "$T/out" &&
+   grep -q -x -F "aarch64-linux tests/a.c@-std=c11	-std=c11" "$T/out" && ! grep -q '^aarch64-linux tests/d.c@' "$T/out" &&
+   [ "$(grep -c . "$T/out")" = 22 ]; then
+  ok "--list prints every entry and its options without a run"
+else bad "--list prints every entry and its options without a run" "$(cat "$T/out")"; fi
+# A failure of the configurations script fails the file's run.
+CFGS_FAIL=1 vrun
+if [ $rc != 0 ] && has "tests/a.c FAILED exit ? (tests/staged/configs.py: boom)"; then ok "a failed configurations script fails the run"
+else bad "a failed configurations script fails the run" "$(cat "$T/out")"; fi
+# -I@LEANINC@ in another configuration is the `lean` rule's directory,
+# named @LEANINC@ in what is hashed; without one the run fails.
+lvh() { awk '$1 == "tests/l.c@-std=gnu17,-I@LEANINC@" { print $2 }' "$1"; }
+STUB_ECHO_ARGS=1 vrun --update "$T/bin/cf" 0000000; r1=$rc; cp "$VO" "$T/v.echo"
+STUB_ECHO_ARGS=1 STAGED_LEAN_INCLUDE="$T/lean22" V_CC=/nonexistent/xcc vrun
+if [ $r1 = 0 ] && [ $rc = 0 ] && has "12 entries compared (5 files, 7 other configurations), 0 different" &&
+   [ -n "$(lvh "$T/v.echo")" ] && [ "$(lvh "$T/v.echo")" != "$(lvh "$T/vgood")" ]; then
+  ok "the Lean toolchain's directory in another configuration is not in the hash"
+else bad "the Lean toolchain's directory in another configuration is not in the hash" "$(cat "$T/out")"; fi
+cp "$T/vgood" "$VO"
+STAGED_LEAN_INCLUDE="$T/nolean" vrun
+if [ $rc != 0 ] && has "tests/l.c@-std=gnu17,-I@LEANINC@ FAILED exit ? (no Lean toolchain"; then
+  ok "without the Lean toolchain's headers, the other configuration that names them fails"
+else bad "without the Lean toolchain's headers, the other configuration that names them fails" "$(cat "$T/out")"; fi
+# STAGED_DUMP keeps another configuration's output by its key; a name
+# longer than 200 bytes is cut and ends with the key's digest.
+STAGED_DUMP="$T/vdump" vrun
+ln=$(ls "$T/vdump" | grep '^tests%2Flong\.c@')
+lh=$(printf '%s' "${lx//\//%2F}" | sha256sum | cut -c1-16)
+if [ $rc = 0 ] && [ -e "$T/vdump/tests%2Fa.c@-std=gnu17,--reject=x,y" ] && [ -e "$T/vdump/aarch64-linux%2Ftests%2Fa.c@-std=c11" ] &&
+   [ ${#ln} = 200 ] && [ "${ln: -17}" = "#$lh" ] &&
+   grep -q "^$lx $(sha256sum < "$T/vdump/$ln" | cut -c1-64)\$" "$VO"; then
+  ok "STAGED_DUMP keeps another configuration's output, under a name cut to 200 bytes"
+else bad "STAGED_DUMP keeps another configuration's output, under a name cut to 200 bytes" "$(ls "$T/vdump")" "$(cat "$T/out")"; fi
+# Another configuration of a file the `manifest` rule runs from its
+# manifest's directory is run from the file's own, by its name.
+: > "$T/args"
+# (The outputs were last recorded with the stub echoing its arguments.)
+FL_CONFIGS="$T/bin/cfgs.py" STUB_ECHO_ARGS=1 STAGED_LEAN_INCLUDE="$T/lean22" LEAN_CFRONT="$T/bin/cf" FL_CC=/nonexistent/xcc fl
+mruns() { awk -F '\t' -v p="$F/embed/fixture/c/src/m.c" -v w="$1 --cpp=internal --emit=json --diagnostics=json $2" '$1 == p && $3 == w { n++ } END { print n + 0 }' "$T/args"; }
+if [ $rc = 0 ] && has "1 newer" && [ "$(mruns '-std=gnu11 -Iinc2 -Iinc' src/m.c)" = 1 ] && [ "$(mruns -std=c11 m.c)" = 1 ]; then
+  ok "another configuration of a manifest's file runs in the file's directory"
+else bad "another configuration of a manifest's file runs in the file's directory" "$(cat "$T/out")"; fi
+# The rules of tests/staged/configs.py: a rejected fixture of
+# tests/profile/fail under its class, all classes, none, and the others;
+# tests/profile/ok's ldbl64 run on the default target only; a unit of
+# tests/interp/multi with and without --erase-enums, but with expect-ub.
+cfg() { python3 -I "$HERE/configs.py" "$1" "$2" "$3" | tr '\t' ' ' | paste -sd '|' -; }
+C="$T/ccorpus"; mkdir -p "$C/tests/profile/fail" "$C/tests/profile/ok" "$C/tests/interp/multi/p" "$C/tests/interp/multi/u"
+echo '/* expect: profile.vla at 1:1 */' > "$C/tests/profile/fail/v.c"
+echo 'int o;' > "$C/tests/profile/ok/o.c"
+echo 'int p;' > "$C/tests/interp/multi/p/a.c"; echo 'int u;' > "$C/tests/interp/multi/u/a.c"; echo 'x' > "$C/tests/interp/multi/u/expect-ub"
+pf=$(cfg "$C" x86_64-linux tests/profile/fail/v.c); pf64=$(cfg "$C" aarch64-linux tests/profile/fail/v.c)
+po=$(cfg "$C" x86_64-linux tests/profile/ok/o.c); po64=$(cfg "$C" aarch64-linux tests/profile/ok/o.c)
+if [[ $pf == "gnu17 --reject=vla|gnu17 --reject=all|gnu17|gnu17 --reject="* ]] && [ "$pf" = "$pf64" ] &&
+   [[ ${pf##*|} != *vla* ]] && [[ ${pf##*|} == *atomics* ]] &&
+   [[ $po == *"--target=x86_64-linux-ldbl64 --reject=all"* ]] && [[ $po64 != *ldbl64* ]] &&
+   [ "$(cfg "$C" x86_64-linux tests/interp/multi/p/a.c)" = "gnu17|gnu17 --erase-enums" ] &&
+   [ "$(cfg "$C" aarch64-linux tests/interp/multi/u/a.c)" = "gnu17" ]; then
+  ok "configs.py gives profile/fail's classes, profile/ok's native runs and interp/multi's erasure"
+else bad "configs.py gives profile/fail's classes, profile/ok's native runs and interp/multi's erasure" "$pf" "$po" "$po64"; fi
+# The real code's other configurations (tests/realcode/lib.sh,
+# staged_hash_config): the entry LABEL/FILE@OPTS, of the run with those
+# options, added to STAGED_HASHES; and run.sh ignores the caller's
+# STAGED_CONFIG and STAGED_LIST.
+(
+  export CFRONTEND_REALCODE_CACHE="$T/rc" STAGED_WORK="$T/corpus" GCC=gcc
+  # shellcheck source=../realcode/lib.sh
+  source "$HERE/../realcode/lib.sh"
+  BIN="$T/bin/cf"
+  b=$(staged_hash L "$T/corpus/tests" gnu17 -- a.c | cut -d' ' -f2)
+  l=$(STAGED_CONFIG=1 staged_hash L "$T/corpus/tests" gnu17 --reject=x,y -DZ= -- a.c) && [ "$l" = "L/a.c@-std=gnu17,--reject=x,y,-DZ= $b" ] || exit 1
+  STAGED_HASHES="$work/h"; : > "$STAGED_HASHES"
+  staged_hash_config L "$T/corpus/tests" c11 -- a.c && [ "$(cut -d' ' -f1 "$STAGED_HASHES")" = "L/a.c@-std=c11" ] || exit 2
+  exit 0
+)
+r=$?
+cp "$T/good" "$STAGED_ORACLE"
+STAGED_CONFIG=1 STAGED_LIST=1 LEAN_CFRONT="$T/bin/cf" run
+if [ $r = 0 ] && [ $rc = 0 ] && has "4 entries compared (4 files, 0 other configurations), 0 different"; then
+  ok "the real code's other configurations are entries LABEL/FILE@OPTS; the caller's STAGED_CONFIG and STAGED_LIST do nothing"
+else bad "the real code's other configurations are entries LABEL/FILE@OPTS; the caller's STAGED_CONFIG and STAGED_LIST do nothing" "case $r" "$(cat "$T/out")"; fi
 
 # STAGED_DUMP (tests/staged/bijection.sh): the check keeps each output it
 # hashes, by entry (`/` as `%2F`, `%` as `%25`), and the kept bytes are

@@ -1452,12 +1452,28 @@ for this repository go under `tests/` (Apache-2.0).
       reads them, and for the primary files of `tests/embed/fixture`,
       the dialect and include roots of their manifest, with its logical
       paths; not the target, `--cc`, `--cpp` or `-w`);
-    - on the same files, but the x86-64 `-mlong-double-64` fixtures, for
-      `--target=aarch64-linux`, with the cross compiler (whose version
-      the file records);
+    - and each file again in every other configuration (dialect and
+      flags) that some suite or Lean test elaborates it in, as its own
+      entry, `PATH@OPTS` (`tests/staged/configs.py` gives them, by the
+      suites' rules): among them `tests/profile/fail` with the
+      `--reject=CLASS` of its `expect:` line, `--reject=all` and every
+      other class rejected, so each rejected fixture's diagnostics, their
+      IDs, severities and locations, are hashed; `--erase-enums` for
+      `tests/eraseenums` and `tests/interp/multi`; the other dialects of
+      `tests/layout`, `tests/json` and `tests/staticdata`; the runs
+      without a flag the owning suite gives; and, on the default target,
+      `--target=x86_64-linux-ldbl64` where the profile and ldbl64 suites
+      use it;
+    - on the same files and configurations, but the x86-64
+      `-mlong-double-64` fixtures and the configurations only the default
+      target has, for `--target=aarch64-linux`, with the cross compiler
+      (whose version the file records);
     - with `--realcode`, on every translation unit of the real code, each
-      with its project's flags, and on the projects' excluded files. Every
-      project must hash all its units, or the run fails.
+      with its project's flags, and on the projects' excluded files, and
+      `sqlite3.c` again in the two other configurations of
+      `tests/realcode/run.sh` (`--reject=atomics`, with and without
+      `-DSQLITE_MEMORY_BARRIER=`). Every project must hash all its units,
+      or the run fails.
 
     The hashes depend on the compiler's and the host's system headers,
     and on the directory of the frontend's own headers: its path is in
@@ -1484,7 +1500,8 @@ for this repository go under `tests/` (Apache-2.0).
     `tests/staged/selftest.sh` and `tests/staged/rerecord.sh` check the
     script's properties with stub binaries. A deliberate change of output
     re-records the hashes, all of them with `--update` or only the
-    affected entries (corpus files and real-code units alike) with
+    affected entries (corpus files, with all their configurations, or one
+    configuration, and real-code units alike) with
     `--rerecord NOTE ENTRY...` (each oracle that records an entry, where
     this host has the compiler it was recorded with; `--rerecord-aarch64`
     for the second target alone), which adds the line `# NOTE` to each

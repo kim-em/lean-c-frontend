@@ -8,7 +8,8 @@ runs, in DIR,
   timeout 600 $BIN --cc=$GCC -std=STD FLAG... --cpp=internal --emit=json --diagnostics=json FILE
 
 with standard output and standard error together, and prints `LABEL/FILE
-SHA256`: the SHA-256 of that output followed by `exit N` (N the exit
+SHA256` (`LABEL/FILE@-std=STD,FLAG,...` with STAGED_CONFIG=1, for a
+configuration other than the project's, #501): the SHA-256 of that output followed by `exit N` (N the exit
 status) and a newline, with, on each line, the directory a source archive
 is unpacked into (`STAGED_WORK/src.XXXXXX/`) replaced with `@SRC@/`, the
 rest of the temporary directory (`STAGED_WORK/`) with `@WORK@/`, and the
@@ -97,8 +98,14 @@ def main():
             + head + b"\n")
         return False
 
+    # (With STAGED_CONFIG=1, an entry of another configuration of the units,
+    # #501: `LABEL/FILE@-std=STD,FLAG,...`, the options as given, joined by
+    # commas, as tests/staged/run.sh names a corpus file's.)
+    suffix = (b"@" + b",".join([b"-std=" + std] + [os.fsencode(a) for a in flags])
+              if os.environ.get("STAGED_CONFIG") == "1" else b"")
+
     def one(f):
-        name = label + b"/" + f
+        name = label + b"/" + f + suffix
         if not os.path.isdir(d):
             say(sys.stderr, b"FAIL " + name + b": no directory " + d + b"\n")
             return False

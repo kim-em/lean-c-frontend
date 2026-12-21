@@ -132,6 +132,12 @@ elif fetch sqlite-amalgamation-3470200.zip https://www.sqlite.org/2024/sqlite-am
   src=$(unpack "$CACHE/sqlite-amalgamation-3470200.zip") || { echo "FAIL extracting SQLite"; fail=1; }
   d="$src/sqlite-amalgamation-3470200"; o="$work/sqlite"
   units SQLite "$d" "$o" gnu17 lib -- sqlite3.c shell.c
+  # The staged oracle hashes sqlite3.c in the two other configurations
+  # this script elaborates it in (below), as entries of their own (#501).
+  if [ -n "${STAGED_HASHES:-}" ]; then
+    staged_hash_config SQLite "$d" gnu17 --reject=atomics -- sqlite3.c
+    staged_hash_config SQLite "$d" gnu17 --reject=atomics -DSQLITE_MEMORY_BARRIER= -- sqlite3.c
+  fi
   if [ $units_ok = 1 ]; then
     sok=1
     for b in "$o" "$o/ref"; do
