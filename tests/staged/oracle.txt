@@ -112,6 +112,7 @@
 # #503: tests/json/as_written.c, new in #503, added with main's binary at 4bc7ef66 (the branch's gives the same output)
 # #509: tests/interp/progs/unevaluated_bound_objects.c, new in #509, added with the branch's binary (on b93fd1e9; main's lists none of the objects of its unevaluated size expressions, which is #509)
 # #509 (#510 item 1): tests/json/sizeof_erased_vm.c re-recorded with the branch's binary (on b93fd1e9): the compound literal of variably modified type in the operand of literal_m1's sizeof, (int (*)[++n]){0}, which typing drops, is now in the function's locals only (inBlock false), no longer in its block's list; the output equals main's otherwise
+# #508: tests/json/as_written_more.c and as_written_c23.c, new in #508, added with main's binary at 5dc9320b (the branch's gives the same output)
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 96946b6b28455a98359f13be99e9b8135d2c06081bb59b609a96d0ce9373cc1c
@@ -2060,6 +2061,8 @@ tests/interp/unsupported/undefined_fn.c cd68100c05424d12d3e878ba00398335e60b3fa1
 tests/interp/unsupported/vla_large.c 027f2c204a3765da6cf3fe5781fbd8040acfa723e757ff9c08efba3f480503d8 host
 tests/json/align.c b26d8d109288424e8248303b74c7349dea18789449a4921b6b46d2b9478a7dbb
 tests/json/as_written.c 2de986c3e9ef894a9d6b2b9c25f1144b47e1d15162ebed5a69dbe910d0915496
+tests/json/as_written_c23.c 88f191a0aaa36394292837efa848458a4fb61c19164a5953c4d245b4e5e111b9
+tests/json/as_written_more.c be523b9597cedffa47722f4a2eb3b6782eab9a4386caa784bc9639683fd3afaa
 tests/json/atomics.c 1b321fce066bca1f28c504f64c0f0192a82c26df0f7b65d14861eb2fc02c6ba8 host
 tests/json/bits_enum.c b157c404bfef9f69122a630e797e75375a72c941fae6fef85e6c1b06fe47d5be
 tests/json/char_pointer_sign.c 468e49dc41d1734a7c083589e5385c494ed4a18b261641bb6440427d0ee63411 host
