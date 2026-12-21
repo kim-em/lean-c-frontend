@@ -72,6 +72,7 @@ for a; do [ "$a" = -E ] && E=1; done
 # in the AST.)
 if [ -n "${STUB_ECHO_ARGS:-}" ] && [ $E = 0 ]; then
   echo "args: $*"
+  echo "cpath: ${CPATH-unset} ${C_INCLUDE_PATH-unset}"
   for a; do
     case $a in -I*) echo "ilen: ${#a} \"units\":[$(printf '%s' "${a#-I}" | od -An -v -tu1 | tr -s ' \n' '  ' | sed 's/^ //; s/ $//; s/ /,/g'),0]" ;; esac
   done
@@ -94,7 +95,9 @@ EOF
 # A cross compiler, and a Clang `cc`.
 cat > "$T/bin/xcc" <<'EOF'
 #!/usr/bin/env bash
-case $1 in -dumpfullversion) echo 1.0 ;; --version) echo "xcc 1.0" ;; *) exit 1 ;; esac
+case $1 in -dumpfullversion) echo 1.0 ;; --version) echo "xcc 1.0" ;;
+  -xc) printf '#include <...> search starts here:\n %s\nEnd of search list.\n' "${XCC_INC:-/nonexistent/xinc}" >&2 ;;
+  *) exit 1 ;; esac
 EOF
 mkdir -p "$T/clang"
 cat > "$T/clang/cc" <<'EOF'
@@ -206,8 +209,8 @@ LEAN_CFRONT="$T/bin/cf" run --record-new test tests/sub/new.c tests/a.c
 if [ $rc != 0 ] && cmp -s "$T/good" "$STAGED_ORACLE"; then ok "--record-new with a recorded file among new ones changes nothing"
 else bad "--record-new with a recorded file among new ones changes nothing" "$(cat "$T/out")"; fi
 LEAN_CFRONT="$T/bin/cf" run --record-new test Lua/lvm.c
-if [ $rc != 0 ] && cmp -s "$T/good" "$STAGED_ORACLE"; then ok "--record-new refuses a real-code unit"
-else bad "--record-new refuses a real-code unit" "$(cat "$T/out")"; fi
+if [ $rc != 0 ] && cmp -s "$T/good" "$STAGED_ORACLE"; then ok "--record-new of a real-code unit without a real-code oracle changes nothing"
+else bad "--record-new of a real-code unit without a real-code oracle changes nothing" "$(cat "$T/out")"; fi
 STUB_MODE=segv LEAN_CFRONT="$T/bin/cf" run --record-new test tests/sub/new.c
 if [ $rc != 0 ] && cmp -s "$T/good" "$STAGED_ORACLE"; then ok "--record-new with a failed run changes nothing"
 else bad "--record-new with a failed run changes nothing" "$(cat "$T/out")"; fi
@@ -219,7 +222,17 @@ else bad "--record-new adds the new files in order and keeps every other line" "
 LEAN_CFRONT="$T/bin/cf" run
 if [ $rc = 0 ] && has "6 files compared, 0 different, 0 newer"; then ok "the check passes after --record-new"
 else bad "the check passes after --record-new" "$(cat "$T/out")"; fi
-rm -f "$T/corpus/tests/sub/new.c" "$T/corpus/tests/aaa.c"
+# A note the oracle has already, before a later one (#502, the Codex
+# review): the check that nothing else changed removes the line added.
+awk '!/^#/ && !d { print "# later note"; d = 1 } { print }' "$STAGED_ORACLE" > "$T/o.l" && cp "$T/o.l" "$STAGED_ORACLE"
+cp "$STAGED_ORACLE" "$T/o.before"
+echo 'int n2;' > "$T/corpus/tests/sub/new2.c"
+LEAN_CFRONT="$T/bin/cf" run --record-new test tests/sub/new2.c
+if [ $rc = 0 ] && [ "$(grep -c -x -e '# test' "$STAGED_ORACLE")" = 2 ] &&
+   grep -v -x -e 'tests/sub/new2.c [0-9a-f]*' "$STAGED_ORACLE" | awk '$0 == "# test" && ++k == 2 { next } { print }' | cmp -s - "$T/o.before"; then
+  ok "--record-new with a note the oracle has already"
+else bad "--record-new with a note the oracle has already" "$(cat "$T/out")" "$(cat "$STAGED_ORACLE")"; fi
+rm -f "$T/corpus/tests/sub/new.c" "$T/corpus/tests/aaa.c" "$T/corpus/tests/sub/new2.c"
 
 # Two oracle files: both published, or neither.
 export AARCH64_CC="$T/bin/xcc"
@@ -474,17 +487,42 @@ mrefused() {
   LEAN_CFRONT="$T/bin/cf" FL_CC=/nonexistent/xcc fl
   [ $rc != 0 ] && has "tests/embed/fixture/c/src/m.c FAILED exit ? (the manifest tests/embed/fixture/c/embed.json, for tests/embed/run.sh: manifest_flags.py: $1"
 }
-r1=0
-manifest '"reject":["vla"],'; mrefused "$F/embed/fixture/c/embed.json has members this rule does not give as flags: reject" || r1=1
-manifest "" '{"name":"usr","system":true},'; mrefused "the root usr of $F/embed/fixture/c/embed.json is a machine root" || r1=1
-manifest; echo '#include <lean/lean.h>' > "$F/embed/fixture/c/src/m.c"
-mrefused "src/m.c names a header of the toolchain root lean" || r1=1
+r1=0; mf="$F/embed/fixture/c/embed.json"
+manifest '"reject":["vla"],'; mrefused "$mf has members this rule does not give as flags: reject" || r1=1
+manifest "" '{"name":"usr","system":true},'; mrefused "the root usr of $mf is a machine root" || r1=1
+manifest "" '{"name":"late","package":"late"},'; mrefused "the root late of $mf comes after frontend" || r1=1
+sed -i 's/{"name":"inc","package":"inc"}/{"name":"inc","package":"inc","system":true}/' "$mf"
+mrefused "the root inc of $mf is a system root" || r1=1
+manifest
+# A header name of the toolchain root (also in __has_include, also from a
+# header of a package root), or of the host compiler's search list only
+# (here the cross compiler's, on the second target), or given by a macro.
+echo '#if __has_include("lean/lean.h")' > "$F/embed/fixture/c/src/m.c"
+mrefused "the header name lean/lean.h is a file of /tmp/cfrontend-staged-lean." || r1=1
+echo 'int m;' > "$F/embed/fixture/c/src/m.c"; mkdir -p "$F/embed/fixture/c/inc"
+echo '#include <lean/lean.h>' > "$F/embed/fixture/c/inc/h.h"
+mrefused "the header name lean/lean.h is a file of /tmp/cfrontend-staged-lean." || r1=1
+rm -f "$F/embed/fixture/c/inc/h.h"
+mkdir -p "$T/xinc"; : > "$T/xinc/xonly.h"; echo '#include "xonly.h"' > "$F/embed/fixture/c/src/m.c"
+XCC_INC="$T/xinc" LEAN_CFRONT="$T/bin/cf" fl
+{ [ $rc != 0 ] && has "aarch64-linux" && grep -q -F "m.c FAILED exit ? (the manifest tests/embed/fixture/c/embed.json, for tests/embed/run.sh: manifest_flags.py: the header name xonly.h is a file of $T/xinc" "$T/out"; } || r1=1
+echo '#include HDR' > "$F/embed/fixture/c/src/m.c"
+mrefused "src/m.c names a header by a macro" || r1=1
 echo 'int m;' > "$F/embed/fixture/c/src/m.c"
 if [ $r1 = 0 ]; then ok "the manifest rule refuses a manifest it cannot give as flags"
 else bad "the manifest rule refuses a manifest it cannot give as flags" "$(cat "$T/out")"; fi
+# With CPATH and C_INCLUDE_PATH set (lean-cfront reads them; the stub
+# echoes them, and its outputs were recorded without them) and a corpus
+# root relative to the current directory, the check passes as before.
+: > "$T/args"
+(cd "$T" && STUB_ECHO_ARGS=1 STAGED_LEAN_INCLUDE="$T/lean22" CPATH="$T/xinc" C_INCLUDE_PATH="$T/xinc" STAGED_CORPUS_ROOT=fcorpus STAGED_ORACLE="$T/fo/oracle.txt" STAGED_ORACLE64="$T/fo64/oracle-aarch64.txt" \
+   AARCH64_CC=/nonexistent/xcc STUB_ARGS_LOG="$T/args" LEAN_CFRONT="$T/bin/cf" bash "$RUN") > "$T/out" 2>&1; rc=$?
+if [ $rc = 0 ] && has "staged elaboration oracle: 19 files compared, 0 different" && inmanifest ""; then
+  ok "the check passes with CPATH set and a relative corpus root"
+else bad "the check passes with CPATH set and a relative corpus root" "$(cat "$T/out")"; fi
 # tests/embed/fixture's own manifest gives its search list's package roots.
 fx="$HERE/../embed/fixture/c"
-if [ "$(cd "$fx" && python3 -I "$HERE/manifest_flags.py" "$fx/embed.json" src/main.c | paste -sd ' ' -)" = "gnu17 src/main.c -Iinc2 -Iinc" ]; then
+if [ "$(cd "$fx" && python3 -I "$HERE/manifest_flags.py" "$fx/embed.json" src/main.c "$T/bin/xcc" "$T/lean1" | paste -sd ' ' -)" = "gnu17 src/main.c -Iinc2 -Iinc" ]; then
   ok "tests/embed/fixture's manifest gives its package roots as -I flags"
 else bad "tests/embed/fixture's manifest gives its package roots as -I flags"; fi
 
@@ -506,13 +544,19 @@ echo 'STUB_NAME=valkey.sh . "$(dirname "$0")/stub.sh"' > "$T/rctree/tests/realco
 RCO="$T/rco/oracle-realcode.txt"; mkdir -p "$T/rco"
 rc2() { STAGED_ORACLERC="$RCO" GCC="${RC_GCC:-$T/bin/xcc}" LEAN_CFRONT="$T/bin/cf" bash "$R2" "$@" > "$T/out" 2>&1; rc=$?; }
 rc2 --update-realcode "$T/bin/cf" 0000000
-grep -v -e '^P/b\.c ' -e '^Q/' "$RCO" > "$T/rco.o" && cp "$T/rco.o" "$RCO" && cp "$RCO" "$T/rco.before"
+grep -v -e '^P/b\.c ' -e '^Q/' -e '^M/' "$RCO" > "$T/rco.o" && cp "$T/rco.o" "$RCO" && cp "$RCO" "$T/rco.before"
 rc2 --record-new "the note" P/b.c Q/x.c; r1=$rc
 want=$( { head -1 "$T/rco.before"; echo "# the note"
           { tail -n +2 "$T/rco.before"; for e in P/b.c Q/x.c; do echo "$e $(printf '%s' "$e" | sha256sum | cut -c1-64)"; done; } | sort; } )
-if [ $r1 = 0 ] && [ "$(cat "$RCO")" = "$want" ] && rc2 --realcode && [ $rc = 0 ] && has "4 files compared, 0 different, 0 newer"; then
+if [ $r1 = 0 ] && [ "$(cat "$RCO")" = "$want" ] && rc2 --realcode && [ $rc = 0 ] && has "3 files compared, 0 different, 1 newer"; then
   ok "--record-new adds real-code units, of a recorded project and of a new one, keeping the other lines"
 else bad "--record-new adds real-code units, of a recorded project and of a new one, keeping the other lines" "$(cat "$T/out")" "$(cat "$RCO")"; fi
+# Again with the same note, which is then not the last note line.
+awk '!/^#/ && !d { print "# later note"; d = 1 } { print }' "$RCO" > "$T/rco.l" && cp "$T/rco.l" "$RCO"
+rc2 --record-new "the note" M/m.c; r1=$rc
+if [ $r1 = 0 ] && [ "$(grep -c -x -e '# the note' "$RCO")" = 2 ] && rc2 --realcode && [ $rc = 0 ] && has "4 files compared, 0 different, 0 newer"; then
+  ok "--record-new adds real-code units with a note the oracle has already"
+else bad "--record-new adds real-code units with a note the oracle has already" "$(cat "$T/out")" "$(cat "$RCO")"; fi
 # Its refusals change nothing.
 r1=0; cp "$RCO" "$T/rco.before"
 for c in "P/a.c:is already recorded" "P/zz.c:no unit P/zz.c" "aarch64:P/c.c:is not a corpus file" "host:P/c.c:recorded on another host"; do

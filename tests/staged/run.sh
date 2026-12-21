@@ -228,6 +228,13 @@ note() {
   awk -v l="$2" 'NR > 1 && !done && !/^#/ { print l; done = 1 } { print } END { if (!done) print l }' "$1" > "$work/o" &&
     cat "$work/o" > "$1"
 }
+# unnote FILE LINE: FILE without the line `note` added, the last of its
+# leading `#` lines, which must be LINE (an earlier note may have the same
+# text); fails otherwise.
+unnote() {
+  awk -v l="$2" 'NR == FNR { if (!stop && /^#/) n = FNR; else stop = 1; next }
+    FNR == n { if ($0 != l) bad = 1; next } { print } END { exit bad || !n }' "$1" "$1"
+}
 # The corpus files the oracle records (by absolute path).
 files() {
   find "$CROOT/tests" -name '*.c' -not -path '*/aarch64/*' -not -path '*/realcode/*' | sort
@@ -342,6 +349,10 @@ case $mode in realcode|update-realcode|fingerprints) ;; *)
   fi ;;
 esac
 export STAGED_LEANINC
+# The include-path variables, which lean-cfront reads (CPATH as -I
+# directories, C_INCLUDE_PATH as system ones), are in no suite's
+# configuration the oracle records: unset for every run (#502).
+unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH
 hdrcache() {
   local base=${XDG_CACHE_HOME:-${HOME:-}/.cache}
   base=$(printf '%s' "$base" | sed 's/[][\\.*^$#+?(){}|]/\\&/g')
@@ -410,14 +421,17 @@ export -f frontend_ok
 #          file and its headers have the logical names the pinned
 #          environment gives them (src/main.c, inc/a.h: __FILE__ and the
 #          source locations); the root `frontend` is lean-cfront's own
-#          headers, and the toolchain root `lean`, after it on the search
-#          list, is left out (no fixture file names a header of it). Not
-#          what the manifest's target, x86_64-linux, makes it: the second
-#          target runs the file too, with the same flags. What remains of
-#          the pinned environment is not lean-cfront's: lean-cfront then
-#          searches the host compiler's headers, which the manifest has
-#          not (the one angled include that misses, `<absent.h>`, misses
-#          there too), and has no record.
+#          headers. The tails of the two search lists differ: the
+#          manifest's toolchain root `lean` (the Lean toolchain's
+#          include directory, which the rule needs, as `lean` does), and
+#          lean-cfront's host compiler's search list (that of --cc, cc
+#          or $AARCH64_CC); so the rule refuses the manifest unless no
+#          header name that the file or a file of a package root spells
+#          (`<absent.h>` too, which main.c's __has_include looks for and
+#          misses) is a file of either, and unless its package roots all
+#          come before `frontend`, as user roots. Not what the manifest's
+#          target, x86_64-linux, makes it: the second target runs the file
+#          too, with the same flags. lean-cfront makes no record.
 # Every suite whose corpus the oracle covers was read for the flags it
 # gives (#488, #491, #502); the others give none but the dialect (read
 # below) and the four the first sentence leaves out. And where a suite
@@ -488,11 +502,16 @@ one() {
         flag=${flag//@LEANINC@/$leaninc} ;;
       manifest)
         # (The manifest's dialect, the file's path from the manifest's
-        # directory, and the -I flags of its roots: manifest_flags.py.)
-        local mf=$CROOT/$flag mo mflags=()
-        md=$(dirname "$mf")
-        mo=$(cd "$md" && python3 -I "$ROOT/tests/staged/manifest_flags.py" "$mf" \
-               "$(realpath -m -s --relative-to="$md" "$f")" 2>&1) ||
+        # directory, and the -I flags of its roots: manifest_flags.py, given
+        # the host compiler and the Lean toolchain's headers, if any, to
+        # check that the search lists agree. Paths resolved first: the
+        # corpus root may be relative.)
+        local mf mo mrel mcc=cc a mflags=()
+        mf=$(realpath -m -s "$CROOT/$flag") && md=$(dirname "$mf") &&
+          mrel=$(realpath -m -s --relative-to="$md" "$f") ||
+          { st="? (the manifest $flag, for $suite: cannot resolve its path)"; failed; return 0; }
+        for a; do case $a in --cc=*) mcc=${a#--cc=} ;; esac; done
+        mo=$(cd "$md" && python3 -I "$ROOT/tests/staged/manifest_flags.py" "$mf" "$mrel" "$mcc" "$STAGED_LEANINC" 2>&1) ||
           { st="? (the manifest $flag, for $suite: $(printf '%s' "$mo" | tail -1))"; failed; return 0; }
         { read -r std; read -r mb; mapfile -t mflags; } <<< "$mo"
         flags+=("${mflags[@]}")
@@ -660,8 +679,8 @@ if [ $mode = realcode ] || [ $mode = update-realcode ] || { [ $mode = rerecord ]
       # kept as they were, as for the corpus, below.)
       for e in "${RCENTRIES[@]}"; do awk -v e="$e" '$1 == e' "$work/now"; done > "$work/rcadded" &&
         cp "$s" "$work/rcbefore" && add_entries "$s" "$work/rcadded" && note "$s" "# $NOTE" &&
-        awk 'FILENAME == ARGV[1] { a[$0]; next } !($0 in a)' "$work/rcadded" "$s" |
-          awk -v l="# $NOTE" '$0 == l && !done { done = 1; next } { print }' > "$work/o" &&
+        awk 'FILENAME == ARGV[1] { a[$0]; next } !($0 in a)' "$work/rcadded" "$s" > "$work/o1" &&
+        unnote "$work/o1" "# $NOTE" > "$work/o" &&
         cmp -s "$work/o" "$work/rcbefore" ||
         { echo "FAIL real code: adding the entries would change the oracle's other lines: nothing added"; exit 1; }
       rdone+=("oracle: ${#RCENTRIES[@]} entries added to $(basename "$ORACLERC")")
@@ -752,8 +771,8 @@ if [ $mode = rerecord ]; then
     note "$s" "# $NOTE" || return 1
     if [ -n "$RNEW" ]; then
       # Removing the note and the new entries gives back the oracle.
-      awk 'FILENAME == ARGV[1] { a[$0]; next } !($0 in a)' "$work/added" "$s" |
-        awk -v l="# $NOTE" '$0 == l && !done { done = 1; next } { print }' > "$work/o" &&
+      awk 'FILENAME == ARGV[1] { a[$0]; next } !($0 in a)' "$work/added" "$s" > "$work/o1" &&
+        unnote "$work/o1" "# $NOTE" > "$work/o" &&
         cmp -s "$work/o" "$work/before" ||
         { echo "FAIL $how: adding the entries would change the oracle's other lines"; return 1; }
       rdone+=("oracle: $n entries added to $(basename "$oracle")")
