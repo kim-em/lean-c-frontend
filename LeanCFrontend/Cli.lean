@@ -301,7 +301,7 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
       | some n => parseArgs rest { cfg with calibrate := some n }
       | none => .error s!"invalid calibration size in '{a}'"
     else if a == "-w" then parseArgs rest (withOpts fun o => { o with noWarnings := true })
-    -- Checked when the program is elaborated (`WarningOption.refusal`).
+    -- Checked before any input is read (`main`, `WarningOption.refusal`).
     else if let some w := WarningOption.parse? a then
       parseArgs rest (withOpts fun o => { o with warnings := o.warnings.push w })
     else if a == "--elementwise-builtins" then
@@ -595,6 +595,14 @@ def main (args : List String) : IO UInt32 := do
         return 1
     return ← decodeJsonMain cfg
   | _ => pure ()
+  -- The warning options the frontend refuses (`WarningOption.refusal`), in
+  -- every mode that reads C, preprocessing only included, before anything
+  -- is read, as GCC checks its options first. (Elaboration through the
+  -- API checks them too.)
+  let refused := warningRefusals cfg.opts.warnings
+  if !refused.isEmpty then
+    printDiagnostics cfg (refused.map fun (id, msg) => Diagnostic.error id msg)
+    return 1
   -- Probe failures are diagnostics like any other, in the selected format.
   let probeEnv : IO (Option ExternalCpp.CheckedEnv) := do
     match ← ExternalCpp.probeChecked cfg.opts with

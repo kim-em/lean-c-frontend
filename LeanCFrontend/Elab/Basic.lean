@@ -795,6 +795,10 @@ structure State where
   ordinary declaration being elaborated, until it binds the name
   (`bindOrdinaryIn`) or ends. -/
   pendingDeprecation : Option (String × SrcPos × Option (Option String)) := none
+  /-- The deprecated enumeration constants of the parameter list typed
+  last (`funParams`): a function definition's body sees them again, with
+  their deprecation (`elabFunctionDef`). -/
+  paramScopeDeps : Array (String × DeprecatedInfo) := #[]
   deriving Inhabited
 
 /-- `noteDeclaration`, for the entity `b` that `name` is bound to at `depth`. -/
@@ -1316,8 +1320,14 @@ def popScopesTo (n : Nat) : ElabM Unit := modify fun s => Id.run do
     let sc := s.scopes.back!
     s := { s with scopes := s.scopes.pop }
     for name in sc.ordinaryNames do
+      -- The deprecations of what the scope bound go with it: a local's
+      -- unique name is unique within a function only (`uniqueLocal`).
+      let ds := s.deprecations
+      let locals := match s.ordinary.findAt? d name with
+        | some (.local u _) => ds.locals.erase u
+        | _ => ds.locals
       s := { s with ordinary := s.ordinary.unbind d name,
-                    deprecations := { s.deprecations with byScope := s.deprecations.byScope.erase (name, d) } }
+                    deprecations := { ds with byScope := ds.byScope.erase (name, d), locals } }
     for name in sc.tagNames do
       s := { s with tags := s.tags.unbind d name }
   return s

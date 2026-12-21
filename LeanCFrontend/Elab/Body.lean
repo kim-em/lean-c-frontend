@@ -1196,7 +1196,10 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
   let fn := fn.unparen
   -- `alloca`, through parentheses, `*` and `&` (`allocaCall`).
   if let some (l, "alloca") := calleeName? fn then
-    if let some r ← allocaCall pos l args (written matches .ident ..) then return r
+    if let some r ← allocaCall pos l args (written matches .ident ..) then
+      -- (A use of `alloca` as `identifier`'s are, if it is declared.)
+      checkDeprecatedUse "alloca" l.pos
+      return r
   -- Builtins with special typing.
   if let .ident _ n := fn then
     if let some d := (← get).opts.builtins.find? (·.name == n) then
@@ -1243,7 +1246,10 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
         return builtinCallE n #[] #[a] (.intConst (if r then 1 else 0)) (intType .int) .rvalue pos
       else fail pos "expr.builtin-args" "__builtin_constant_p takes one argument"
     | _ =>
-      if let some r ← builtinCall pos n args then return r
+      if let some r ← builtinCall pos n args then
+        -- (A use of a declaration of the builtin's name, if there is one.)
+        checkDeprecatedUse n pos
+        return r
   -- An undeclared identifier as the callee, not parenthesised: GCC 14
   -- makes an implicit declaration of `h(1)` only, as C90 6.3.2.2 does for
   -- an expression that "consists solely of an identifier"; `(h)(1)` is
@@ -1923,22 +1929,29 @@ partial def conditional (pos : SrcPos) (c a b : Syntax.Expr) : ElabM AExpr := do
     if voidAndObject p q || (voidAndFunction p q && (← gnuOk pos)) then
       let t := QualType.ofType (.pointer (qualify (.ofType .void) (p.quals.union q.quals)))
       return mk (convTo .pointerToPointer a t.ty) (convTo .pointerToPointer b t.ty) t
-    -- An error in every mode, but GCC's -Wincompatible-pointer-types
-    -- controls it (#473), except between `void *` and a function pointer
-    -- (ISO C; GCC's -Wpedantic).
+    -- GCC 14's default error -Wincompatible-pointer-types, which
+    -- -fpermissive makes a warning (#473), except between `void *` and a
+    -- function pointer (ISO C; GCC's -Wpedantic), an error in every mode.
     if voidAndFunction p q then
       error pos "conv.incompatible-pointer" "pointer type mismatch in conditional expression"
     else
-      discard <| namedDiag .incompatiblePointerTypes true pos "conv.incompatible-pointer"
+      discard <| permerror .incompatiblePointerTypes pos "conv.incompatible-pointer"
         "pointer type mismatch in conditional expression"
-    let t := QualType.ofType (.pointer (qualify (.ofType .void) (p.quals.union q.quals)))
+    -- Accepted, it has type `void *`, without the operands' qualifiers, as
+    -- in GCC 14 (`_Generic(1 ? (const int *)0 : (volatile long *)0, void
+    -- *: 1)` is 1; black-box tests).
+    let t := QualType.ofType (.pointer (.ofType .void))
     return mk (convTo .pointerToPointer a t.ty) (convTo .pointerToPointer b t.ty) t
-  | .pointer _, _ =>
+  | .pointer _, ob =>
     if ← isNullPointerConstant b then return mk a (conv .nullToPointer b a.ty.unqual) a.ty.unqual
+    -- Only with an integer: another operand is a type mismatch whatever
+    -- the options (GCC 14).
+    if !ob.isInteger then fail pos "expr.cond" "type mismatch in conditional expression"
     discard <| permerror .intConversion pos "conv.int-to-pointer" "pointer/integer type mismatch in conditional expression"
     return mk a (conv .intToPointer b a.ty.unqual) a.ty.unqual
-  | _, .pointer _ =>
+  | oa, .pointer _ =>
     if ← isNullPointerConstant a then return mk (conv .nullToPointer a b.ty.unqual) b b.ty.unqual
+    if !oa.isInteger then fail pos "expr.cond" "type mismatch in conditional expression"
     discard <| permerror .intConversion pos "conv.int-to-pointer" "pointer/integer type mismatch in conditional expression"
     return mk (conv .intToPointer a b.ty.unqual) b b.ty.unqual
   | _, _ => fail pos "expr.cond" "type mismatch in conditional expression"
@@ -5819,7 +5832,10 @@ partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (Stri
             bindOrdinary n (.local n adj)
             out := out.insert n (dd.type, s.storage == some .register, adj, dd.arrayStatic)
             own := own.insert n (ownBounds (sb ++ db))
-            if let some (msg, _) := ta.deprecated then deps := deps.insert n msg
+            if let some (msg, _) := ta.deprecated then
+              deps := deps.insert n msg
+              -- (For the later declarations of the list, as in a prototype.)
+              noteDeclaration n p (some msg)
     return (out, bounds, own, deps)
 
 /-- A function definition (C11 6.9.1). -/
@@ -5827,8 +5843,9 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   let H := hooks ()
   let s ← elabSpecs H f.specs f.loc.pos false .decl
   if s.autoType then fail f.loc.pos "decl.auto-type" "'__auto_type' in a function definition"
-  modify fun st => { st with protoLocals := #[] }
+  modify fun st => { st with protoLocals := #[], paramScopeDeps := #[] }
   let d ← declarator H s.type f.decl .decl
+  let deps0 := (← get).paramScopeDeps
   let some (name, pos) := d.name | fail f.loc.pos "decl.no-name" "function definition without a name"
   let .function ft := d.type.ty
     | fail pos "decl.not-function" s!"'{name}' is defined like a function but is not one"
@@ -5906,6 +5923,12 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   let body ← withScope .block (block := f.body.loc.last + 1) do
     let (ords, tags) := d.paramScope
     for (n, b) in ords do bindOrdinary n b
+    -- With the deprecations of the enumeration constants among them.
+    let depth := (← get).scopes.size - 1
+    for (n, info) in deps0 do
+      if ords.any (·.1 == n) then
+        modify fun st => { st with deprecations := { st.deprecations with
+          byScope := st.deprecations.byScope.insert (n, depth) info } }
     for (n, b) in tags do bindTag n b
     let fc : FnCtx := { name, ret := ft.ret, variadic := ft.variadic, inlineDef, blocks := #[#[]], scopeIds := #[1], nextScope := 2, index := idx }
     -- The body's own unevaluated `typeof` operands go with it.

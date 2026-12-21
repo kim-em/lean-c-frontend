@@ -1718,8 +1718,8 @@ nothing, `-w -Werror=int-conversion` is an error, and `-w -fpermissive
 | `implicit-function-declaration` | `decl.implicit-function` | the implicit declaration of a called function (an error by default) |
 | `implicit-int` | `decl.implicit-int` | a declaration without a type specifier, and a K&R parameter without a declaration (an error by default) |
 | `int-conversion` | `conv.int-to-pointer`, `conv.pointer-to-int` | assignment, initialisation, argument passing and `return` between a pointer and an integer of a type other than `_Bool` or an enumerated type, a conditional with a pointer operand and an integer one, and `+=`-style compound assignment of a pointer to such an integer (an error by default) |
-| `incompatible-pointer-types` | `conv.incompatible-pointer` | assignment-like conversions and conditionals between incompatible pointer types, but between `void *` and a pointer to a function in ISO C, which GCC diagnoses under `-Wpedantic` and the frontend rejects whatever the options (an error by default) |
-| `pointer-sign` | `conv.char-pointer-sign`, `conv.incompatible-pointer` | conversions between pointers to character types of different signedness (a warning by default), and between pointers to other integer types that differ only in signedness (`int *` to `unsigned *`), the latter also controlled by `incompatible-pointer-types` (an error if either makes it one) |
+| `incompatible-pointer-types` | `conv.incompatible-pointer` | assignment-like conversions and conditionals between incompatible pointer types (a conditional's result then has type `void *`, qualified with both operands' qualifiers), but between `void *` and a pointer to a function in ISO C, which GCC diagnoses under `-Wpedantic` and the frontend rejects whatever the options (an error by default) |
+| `pointer-sign` | `conv.char-pointer-sign`, `conv.incompatible-pointer` | conversions between pointers to character types of different signedness (a warning by default), and between pointers to other integer types, atomic or not, that differ only in signedness (`int *` to `unsigned *`, `_Atomic int *` to `_Atomic unsigned *`), the latter also controlled by `incompatible-pointer-types` (an error if either makes it one) |
 | `deprecated-declarations` | `warn.deprecated` | the uses of deprecated entities (below; a warning by default) |
 
 The four default errors behave as GCC 14's, with and without
@@ -1733,9 +1733,9 @@ between pointers to integer types that differ only in signedness, which
 GCC 14 accepts silently; it rejects some implicit declarations GCC accepts
 (an unknown `__builtin_*` name, `unsupported.builtin`). `#pragma GCC
 diagnostic` does not change the frontend's diagnostics; `#pragma GCC
-diagnostic error "-WNAME"` for a supported name is refused
-(`unsupported.pragma`), since it would make GCC reject what the frontend
-accepts. GCC's umbrella options do not change these names in the
+diagnostic error "-WNAME"` for a supported name (also spelt as adjacent
+string literals) is refused (`unsupported.pragma`), since it would make
+GCC reject what the frontend accepts. GCC's umbrella options do not change these names in the
 frontend, as they do not in GCC (`-Wall` and `-Wpedantic` only enable
 `pointer-sign`, a warning), except `-Wno-all` and `-Wno-implicit`, which
 are refused (below).
@@ -1818,9 +1818,10 @@ the names marked as for other languages are not C's).
   the frontend reports none. `-Wfoo` for a name GCC does not know is an
   error (`option.unknown-warning`).
 
-The refusals are errors before anything is elaborated (the translation
-unit is preprocessed first), and the options are given the same way
-through the CLI, `Options` and `Env`. `-Wa,`, `-Wl,` and `-Wp,` are not
+The CLI reports the refusals before it reads any input, in every mode
+that reads C (`-E` included), as GCC checks its options first; through
+`Options` and `Env` they are errors of the elaboration, before anything
+is elaborated. `-Wa,`, `-Wl,` and `-Wp,` are not
 warning options (the CLI rejects them as unknown options).
 
 ## Integration fixture

@@ -645,8 +645,11 @@ def signOnlyPointees (p q : QualType) : Bool :=
     | .llong | .ullong => some 4
     | .int128 | .uint128 => some 5
     | _ => none
+  let same (a b : IntKind) := a != b && (family a).isSome && family a == family b
   match p.ty, q.ty with
-  | .int a, .int b => a != b && (family a).isSome && family a == family b && p.quals.includes q.quals
+  | .int a, .int b => same a b && p.quals.includes q.quals
+  -- Also atomic ones (GCC 14: `_Atomic int *` to `_Atomic unsigned *`).
+  | .atomic (.int a) _ _, .atomic (.int b) _ _ => same a b && p.quals.includes q.quals
   | _, _ => false
 
 /-- Convert an rvalue as if by assignment to `target` (C11 6.5.16.1),

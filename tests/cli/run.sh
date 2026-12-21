@@ -1795,6 +1795,33 @@ wexpect "-Wno-all" 1 "[option.unsupported-warning]" decl.c -Wno-all
 wexpect "-Wno-return-mismatch" 1 "[option.unsupported-warning]" decl.c -Wno-return-mismatch
 wexpect "-Wsystem-headers" 1 "[option.unsupported-warning]" decl.c -Wsystem-headers
 wexpect "-Wno-error=format=" 0 "" decl.c -Wno-error=format=
+# The cases of the Codex review of #473, each with GCC 14's exit status.
+printf 'int *p; double *d; void f(int c) { (void)(c ? p : d); }\n' > w-cond.c
+wexpect "conditional pointer mismatch" 1 "[conv.incompatible-pointer]" w-cond.c
+wexpect "conditional pointer mismatch -fpermissive" 0 "warning: " w-cond.c -fpermissive
+wexpect "conditional pointer mismatch -fpermissive -w -Werror=" 0 "" w-cond.c -fpermissive -w -Werror=incompatible-pointer-types
+printf 'float f; int *p; void g(int c) { (void)(c ? f : p); }\n' > w-cond-float.c
+wexpect "conditional float and pointer -Wno-int-conversion" 1 "[expr.cond]" w-cond-float.c -Wno-int-conversion
+printf '_Atomic(int) *a; _Atomic(unsigned) *b; void h(void) { b = a; }\n' > w-ps-atomic.c
+wexpect "atomic int * to atomic unsigned * -Werror=pointer-sign" 1 "error: " w-ps-atomic.c -Wno-incompatible-pointer-types -Werror=pointer-sign
+printf 'int f1(int x __attribute__((deprecated))) { return x; }\nint f2(void) { int x = 2; return x; }\n' > w-dep-local.c
+[ "$("$BIN" w-dep-local.c 2>&1 | grep -c 'warn.deprecated')" = 1 ] && pass=$((pass+1)) \
+  || { fail=1; echo "FAIL warning options: a deprecated parameter's name in a later function"; "$BIN" w-dep-local.c; }
+printf 'void f(int n __attribute__((deprecated)), int a[n]);\n' > w-dep-bound.c
+wexpect "deprecated parameter in a later bound" 1 "[warn.deprecated]" w-dep-bound.c -Werror=deprecated-declarations
+printf 'int f(enum { E __attribute__((deprecated)) = 1 } a) { return E + a; }\n' > w-dep-penum.c
+wexpect "deprecated enumerator of a parameter list in the body" 1 "[warn.deprecated]" w-dep-penum.c -Werror=deprecated-declarations
+printf 'void *alloca(__SIZE_TYPE__) __attribute__((deprecated));\nvoid g(void) { char *p = alloca(1); (void)p; }\n' > w-dep-alloca.c
+wexpect "deprecated alloca" 1 "[warn.deprecated]" w-dep-alloca.c -Werror=deprecated-declarations
+printf 'struct S { struct __attribute__((deprecated)) { int x; }; int y; };\n' > w-dep-anon.c
+wexpect "deprecated anonymous member type" 1 "[warn.deprecated]" w-dep-anon.c -Werror=deprecated-declarations
+wexpect "deprecated pointer -w -Werror=" 0 "" w-dep-ptr.c -w -Werror=deprecated-declarations
+printf '#pragma GCC diagnostic error "-Wdeprecated-" "declarations"\nint x;\n' > w-pragma3.c
+wexpect "#pragma GCC diagnostic error, adjacent strings" 1 "[unsupported.pragma]" w-pragma3.c
+wexpect "-Wno-" 1 "[option.unknown-warning]" decl.c -Wno-
+printf '#warning hi\n' > w-cpp.c
+wexpect "-E -Werror=cpp" 1 "[option.unsupported-warning]" w-cpp.c -E -Werror=cpp
+wexpect "-E -Werror=unknown-warning-option" 1 "[option.unknown-warning]" decl.c -E -Werror=unknown-warning-option
 expect "--warning-names" 0 "" "pointer-sign conv.char-pointer-sign conv.incompatible-pointer" -- --warning-names
 expect "--warning-names: deprecated-declarations" 0 "" "deprecated-declarations warn.deprecated" -- --warning-names
 expect "--capabilities: warning-options" 0 "" "warning-options" -- --capabilities

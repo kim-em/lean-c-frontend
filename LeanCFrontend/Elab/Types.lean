@@ -246,9 +246,14 @@ def elabPragma (pos : SrcPos) (text : String) (place : PragmaPlace := .other) : 
   -- accepting a program GCC rejects. (The other `GCC diagnostic` pragmas
   -- can only make GCC accept more, or warn less.)
   | "GCC" :: "diagnostic" :: "error" :: rest =>
-    let opt := (String.intercalate " " rest).trimAscii.toString
-    let opt := if opt.startsWith "\"" && opt.endsWith "\"" && opt.length ≥ 2 then
-      ((opt.drop 1).dropEnd 1).toString else opt
+    -- The option, in one string literal or several adjacent ones, which
+    -- GCC concatenates (`"-Wdeprecated-" "declarations"`).
+    let text := String.intercalate " " rest
+    let pieces := (text.splitOn "\"").toArray
+    let opt := if pieces.size ≥ 3 then
+        String.join ((List.range pieces.size).filterMap fun i =>
+          if i % 2 == 1 then pieces[i]? else none)
+      else text.trimAscii.toString
     if opt.startsWith "-W" then
       if let some w := WarningName.ofGccName? (opt.drop 2).toString then
         error pos "unsupported.pragma"
@@ -766,7 +771,7 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
       -- which this frontend does not model: ignored, with a warning, and
       -- not supported where a use of the type would be an error.
       let st := (← get).opts.warningState .deprecatedDeclarations
-      if st.enabled && st.asError == some true then
+      if st.enabled && st.asError == some true && !(← get).opts.noWarnings then
         fail pos "unsupported.attribute"
           "attribute 'deprecated' on a pointer declarator is not supported with -Werror=deprecated-declarations"
       warn pos "attr.ignored" s!"attribute '{n}' ignored"
@@ -1796,6 +1801,8 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
             error l.pos "dialect.c11-anonymous-member"
               "ISO C99 does not support anonymous structures and unions (they require -std=c11, a GNU dialect or '__extension__')"
           let some lay ← layoutOf? s.type.ty | fail l.pos "decl.incomplete-member" "incomplete member"
+          -- (A use of a deprecated type, as a declarator's, GCC 14.)
+          warnSpecDeprecated s l.pos
           checkMemberAlignas s lay.align l.pos
           if !isUnion then checkFlexibleMember s.type.ty l.pos
           -- Names of the anonymous member's members join this one's.
@@ -2412,6 +2419,9 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
           -- Later parameters see the adjusted type (C11 6.7.6.3p7): in
           -- `int a[], int b[sizeof a]`, `sizeof a` is the size of a pointer.
           bindOrdinary nm (.local nm adj)
+          -- Deprecated for the later parameters' declarators too (GCC 14:
+          -- `int n __attribute__((deprecated)), int a[n]`).
+          if let some (msg, _) := ta.deprecated then noteDeclaration nm p (some msg)
           modify fun st => { st with protoParams := match st.protoParams with
             | pp :: rest =>
               { pp with declared := pp.declared.insert nm,
@@ -2432,6 +2442,10 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
       let ft : FunType := .mk ret ps variadic true
       let (ords, tags) ← innermostBindings
       let ords := ords.filter fun | (_, .local ..) => false | _ => true
+      let st ← get
+      let depth := st.scopes.size - 1
+      let deps := ords.filterMap fun (n, _) => (st.deprecations.byScope[(n, depth)]?).map (n, ·)
+      modify fun st => { st with paramScopeDeps := deps }
       return (ft, infos, none, (ords, tags))) fun e => do let _ ← popProto; throw e
     let pp ← popProto
     let (ft, infos, kr, binds) := r

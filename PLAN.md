@@ -1009,7 +1009,7 @@ bug.
   `file:line:col` and a short message, as do all the unsupported features
   above. This includes implicit function declarations, implicit `int`,
   integer-to-pointer conversion without a cast, and incompatible pointer
-  assignment. `-fpermissive` downgrades exactly those four to warnings,
+  assignment (and conditionals with such operands, #473). `-fpermissive` downgrades exactly those four to warnings,
   and treats an implicit function declaration as a C89-style `int f()`;
   it also downgrades a string literal too long for the character array it
   initialises, which it then truncates, as GCC does by default (#45);

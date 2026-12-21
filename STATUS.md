@@ -895,8 +895,13 @@ requirement `hardwarefloat`).
   programs that use deprecated declarations (glibc deprecates a few
   functions). `#pragma GCC diagnostic error "-WNAME"` for a listed name is
   refused (`unsupported.pragma`); the other `#pragma GCC diagnostic`
-  forms change nothing, as before. The diagnostics of programs that use
-  none of this are unchanged.
+  forms change nothing, as before. One change of `-fpermissive`: a
+  conditional with operands of incompatible pointer types (`c ? ip :
+  dp`), an error in every mode before, is now GCC 14's default error
+  -Wincompatible-pointer-types, which `-fpermissive` makes a warning (the
+  result is a `void *`, as before). The CLI reports refused warning
+  options before reading any input, `-E` included. The diagnostics of
+  programs that use none of this are unchanged.
 - **The manifest in `include_c`'s value** (#463, for lvcc's
   `SystemFiles.intake`; no change to the manifest or the record, whose
   digests stay valid; the literal of every `include_c` and `inline_c`

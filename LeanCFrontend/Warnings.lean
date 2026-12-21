@@ -262,7 +262,8 @@ def WarningOption.refusal (o : WarningOption) : Option (String × String) :=
       | some _ => none
       | none => if (gccValueWarning? n).isSome then none else noOption n
   | .disable n =>
-    if (WarningName.ofGccName? n).isSome then none
+    if n.isEmpty then unrecognized
+    else if (WarningName.ofGccName? n).isSome then none
     else if refusedDisable.contains n then
       if refusedNoError.contains n then
         unsupported s!"'{o}' is not supported: GCC 14 makes -W{n} an error by default, which the frontend cannot disable"
