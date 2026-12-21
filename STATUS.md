@@ -864,6 +864,37 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **The objects made in size expressions that are not evaluated are
+  listed** (#509; the AST changes in place, decision 36; docs/AST.md,
+  *Function bodies* and *What typing makes*). A compound literal, the
+  object declared in a statement expression or the hidden bound of a
+  variable length array type name inside a size expression that is not
+  evaluated is now one of the function's `locals` (and of its block's or
+  statement expression's list), never initialised nor used, as the objects
+  of other code that is not evaluated were already (`sizeof ((int){n})`,
+  `__builtin_types_compatible_p (int (*)[(int){n}], int *)`, a generic
+  selection's controlling expression): in the type name of `sizeof` or
+  `_Alignof` of a type that is not a variable length array (`sizeof (int
+  (*)[(int){n}])`), of a cast in a static initialiser, of `_Alignas
+  (type)`, and in a parameter's declarator in a prototype that is not a
+  definition's (`int (*fp)(int (*)[(int){n}]);`, `void h(int
+  a[(int){n}]);`, `sizeof (void (*)(int, int[(int){n}]))`); and the
+  objects of code that is not evaluated inside a statement expression
+  that is itself not evaluated (`sizeof (({ sizeof ((int){n}); }))`, in
+  the function's `locals` only). Before, the AST left them out, though
+  typing had made them (numbered them), which `--emit=locals-check`
+  reported as `internal.locals`. Such an object of variably modified type
+  (a compound literal `(int (*)[n]){0}` there, and as before in the
+  operand of `sizeof` or `_Generic`, `sizeof ((int (*)[n]){0})`) is now in
+  the function's `locals` only, with `inBlock` false, as the objects of a
+  dropped statement expression are: it was in its block's list, whose
+  `--emit=c` declaration read bounds never set, and which, after a `case`
+  label, jumped into the scope of a variably modified identifier (#510,
+  item 1). GCC evaluates none
+  of these size expressions (black-box tests, no literal is made), and
+  neither does the AST: only the lists change, and `--emit=c` declares
+  the objects. No corpus file nor real-code unit has such a construct
+  (the staged oracles are unchanged).
 - **The typed source tree keeps unevaluated bounds, `__alignof__`
   operands and string initialisers as written** (#503, milestone 18; in
   place in typed source tree version 1, from the commit that makes it;

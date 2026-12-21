@@ -1189,7 +1189,36 @@ def dropSites : List String :=
     "int f(int n) { int b[n]; int (*p)[n] = &b; return ({ int k = 1; (int (*)[n]) p; }) == p; }",
     "int f(void) { enum { A = sizeof ({ int z; z; }) }; return A; }",
     -- A GNU range whose value holds one (Codex review of 30fab01b, 2).
-    "int x; int f(void) { int a[2][3] = { [0 ... 1] = { [2] = 0, [0 ... 1] = x, [2] = 1 } }; return a[1][1]; }" ]
+    "int x; int f(void) { int a[2][3] = { [0 ... 1] = { [2] = 0, [0 ... 1] = x, [2] = 1 } }; return a[1][1]; }",
+    -- Bounds that are not evaluated, kept as written (`unevaluatedBounds`,
+    -- #509): a compound literal, a statement expression's object and a
+    -- hidden bound in them.
+    "int f(int n) { return sizeof (int (*)[(int){n}]); }",
+    "int f(int n) { return _Alignof (int (*)[(int){n}]); }",
+    "int f(int n) { return __alignof__ (int (*)[(int){n}]); }",
+    "int f(int n) { return sizeof (int (*)[({ int x = n; x; })]); }",
+    "int f(int n) { return sizeof (int (*)[sizeof (int[n])]); }",
+    "int f(int n) { for (int i = sizeof (int (*)[(int){n}]); i; ) return i; return 0; }",
+    "int f(int n) { return ({ sizeof (int (*)[(int){n}]); }); }",
+    "int f(int n) { static int (*p)[1] = (int (*)[(int){n}])0; return p == 0; }",
+    -- `_Alignas` of a type name, and a prototype that is not a
+    -- definition's (#509).
+    "int f(int n) { _Alignas (int (*)[(int){n}]) int x = 1; return x; }",
+    "int f(int n) { int (*fp)(int (*)[(int){n}]) = 0; return fp == 0; }",
+    "int f(int n) { void h(int a[(int){n}]); return 1; }",
+    "int f(int n) { return sizeof (int (*(*)(int (*)[(int){n}]))[(int){n}]); }",
+    -- A compound literal of variably modified type in such a bound, and
+    -- the objects a scope that is dropped in turn declares (#509).
+    "int f(int n) { return sizeof (int (*)[!!(int (*)[n]){0} + 1]); }",
+    "int f(int n) { return sizeof (({ sizeof ((int){n}); })); }",
+    "int f(int n) { return sizeof (int (*)[({ sizeof (int (*)[(int){n}]); })]); }",
+    "int f(int n) { return _Generic (({ sizeof ((int){n}); }), default: 1); }",
+    "int f(int n) { return sizeof (({ int y = sizeof ((int){n}); ({ int z = sizeof ((int){y}); z; }); })); }",
+    -- Dropped objects of variably modified type, in the function's list
+    -- only (#509, #510).
+    "int f(int n) { switch (n) { case 1: return sizeof (int (*)[!!(int (*)[n]){0} + 1]); } return 0; }",
+    "int f(int n) { switch (n) { case 1: return sizeof ((int (*)[n]){0}); } return 0; }",
+    "int f(int n) { { return _Generic ((int (*)[n]){0}, default: 1); } }" ]
 
 /-- Typing declares every automatic object it makes, at each drop site
 (`Options.checkLocals`, `TypedSource.checkDecls`), and the check finds an

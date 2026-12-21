@@ -219,10 +219,16 @@ def withBounds (x : ElabM α) : ElabM (α × Array (String × AExpr × SrcPos)) 
 
 /-- `e` with the bounds `bs` (`withBounds`) of a type name written in it
 that are not evaluated, as written (`TypedSource.ExprNode.unevaluatedBounds`,
-#503): lowering drops them, as before. -/
-def keepBounds (bs : Array (String × AExpr × SrcPos)) (e : AExpr) : AExpr :=
-  if bs.isEmpty then e else
-  .mk (.unevaluatedBounds (bs.map fun (n, x, _) => (n, x)) e) e.ty e.cat e.loc e.span
+#503): lowering drops them, as before, and the objects typing made in them
+(compound literals, the objects of statement expressions, hidden bounds of
+type names inside) are declared all the same (`dropped`), as those of any
+other operand typing drops (`sizeof (int (*)[(int){n}])` lists the
+literal, as `sizeof ((int){n})` and `__builtin_types_compatible_p` do,
+#509). -/
+def keepBounds (bs : Array (String × AExpr × SrcPos)) (e : AExpr) : ElabM AExpr := do
+  if bs.isEmpty then return e
+  for (_, x, _) in bs do dropped x
+  return .mk (.unevaluatedBounds (bs.map fun (n, x, _) => (n, x)) e) e.ty e.cat e.loc e.span
 
 /-- The span of the tokens of `l`. -/
 def spanOf (l : Syntax.Loc) : TypedSource.Span := .ofPair l.first l.last
@@ -932,7 +938,7 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     let erased := (← get).vmSizeExprs != n0
     let n ← sizeOfType t l.pos "sizeof"
     -- (The size expressions are kept as written, not evaluated, #503.)
-    return keepBounds bs (← sizeConstE (.sizeofType · · erased) t n l.pos)
+    keepBounds bs (← sizeConstE (.sizeofType · · erased) t n l.pos)
   | .alignofType l _ tn =>
     -- The result is an integer constant: nothing in the type name is a
     -- use (C11 6.9p5).
@@ -943,7 +949,7 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     -- as `sizeof`'s is, and the size expressions are kept as written
     -- (#503).
     let erased := (← get).vmSizeExprs != n0
-    return keepBounds bs (← sizeConstE (.alignofType · · erased) t (← alignOfType t l.pos) l.pos)
+    keepBounds bs (← sizeConstE (.alignofType · · erased) t (← alignOfType t l.pos) l.pos)
   | .alignofExpr l x =>
     -- GNU `__alignof__` of an expression: an integer constant too.
     exemptUses (exempt := fun _ => return true) do
@@ -1894,9 +1900,9 @@ partial def cast (pos : SrcPos) (tn : TypeName) (x : Syntax.Expr) : ElabM AExpr 
   -- (The bounds, not evaluated, are kept as written, #503.)
   if (← isVMM t.ty) && inStatic then
     match staticVMType? t.ty with
-    | some t' => return keepBounds bs (inside (← noteMA (← castTo pos (.mk t' t.quals none) (← elabRValue x) true)))
+    | some t' => return ← keepBounds bs (inside (← noteMA (← castTo pos (.mk t' t.quals none) (← elabRValue x) true)))
     -- Otherwise (`int (*)[2][n]`), to the type with every bound `[*]`.
-    | none => return keepBounds bs (inside (← noteMA (← castTo pos (.mk (eraseBoundsT t.ty) t.quals none) (← elabRValue x) true)))
+    | none => return ← keepBounds bs (inside (← noteMA (← castTo pos (.mk (eraseBoundsT t.ty) t.quals none) (← elabRValue x) true)))
   -- The bounds of a variably modified type name are evaluated with the
   -- cast (6.7.6.2p5), before its operand (the order is unspecified).
   let pre ← if (← isVMM t.ty) then boundStmts bs pos else pure #[]
@@ -5148,9 +5154,30 @@ partial def closeScope (keep : List String) (ss : Array TypedSource.Stmt) (v : O
   let id := c.scopeIds.back?.getD 0
   let decls := c.blocks.back?.getD #[]
   let ds := c.dropped.getD id #[]
+  -- The objects declared here are no longer pending (`droppedIdx`): when
+  -- this scope is in code typing drops too (`sizeof (({ sizeof ((int){n});
+  -- }))`), dropping it declares them again, at the body's end, as the
+  -- objects declared in it (#509).
   modifyFn fun c => { c with blocks := c.blocks.pop, scopeIds := c.scopeIds.pop,
-                             dropped := if ds.isEmpty then c.dropped else c.dropped.erase id }
-  let ss := ss ++ droppedDeclares ds ss v
+                             dropped := if ds.isEmpty then c.dropped else c.dropped.erase id,
+                             droppedIdx := ds.foldl (fun s d => s.erase d.index) c.droppedIdx }
+  -- An object of variably modified type that typing dropped (`sizeof
+  -- ((int (*)[n]){0})`, `sizeof (int (*)[!!(int (*)[n]){0} + 1])`) is in
+  -- the function's list only (`LocalDecl.inBlock`), as an object of a
+  -- dropped scope is: its bounds are never set, and a block that listed it
+  -- would begin the scope of a variably modified identifier, which a jump
+  -- into the block (a `case` label) must not pass (C11 6.8.6.1p1), nor
+  -- would `--emit=c` declare it without reading its unset bounds (#509).
+  let dds := (droppedDeclares ds ss v).map fun st => match st with
+    | .declare d => if (TypedSource.typeBounds d.var.type.ty).isEmpty then st else .declare { d with inBlock := false }
+    | st => st
+  let vmIdx := dds.filterMap fun st => match st with
+    | .declare d => if d.inBlock then none else some d.index
+    | _ => none
+  if !vmIdx.isEmpty then
+    modifyFn fun c => { c with owners := vmIdx.foldl (fun o i => if i < o.size then o.set! i 0 else o) c.owners }
+  let decls := decls.filter fun x => !vmIdx.contains x.index
+  let ss := ss ++ dds
   if !keep.isEmpty then
     let kept := decls.filter (keep.contains ·.name)
     if !kept.isEmpty then
@@ -6377,7 +6404,10 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
   -- A test aid only (`Options.checkLocals`), while there is no error
   -- (after which typing may drop what it made, and nothing is lowered).
   if (← get).opts.checkLocals && !(← get).diags.any (·.severity == .error) then
-    if let some why := TypedSource.checkDecls c.locals c.owners body then
+    -- (The owners after `closeScope`, which moves a dropped object of
+    -- variably modified type to the function's list only.)
+    let owners := ((← getFn).map (·.owners)).getD c.owners
+    if let some why := TypedSource.checkDecls c.locals owners body then
       error f.loc.pos "internal.locals"
         s!"internal error: the typed body of '{name}' does not declare its objects as typing made them ({why}); this is a bug in lean-cfront"
   warnJumpsPastInit f.loc.pos body
