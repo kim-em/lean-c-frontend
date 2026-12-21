@@ -100,6 +100,7 @@
 # lean-cfront at 3d0b0750 (#477): tests for the Codex review
 # #405 (branch names-405, binary of 673ea09b on 650ee909): generated names numbered per owner and role (decision 77d); each re-recorded output equals 650ee909's up to a renaming of generated keys (tests/staged/bijection.py)
 # #405 (branch names-405, binary of 673ea09b on 650ee909): generated names numbered per owner and role (decision 77d): new test (an asm label takes an owned string's symbol)
+# #488: the 29 entries of tests/elab/fail and tests/elab/warn whose expect: line declares -fpermissive re-recorded with it (run.sh passes it now, as tests/elab/run.sh does), with main's binary at 531bac29. The 12 that predate the split give a7f1831's output with the flag but for the changes documented since (#281's generated libatomic calls, #386's and #335's capabilities and usedExternals, #420's va_list member alignment, #402's position format), checked with those removed: 0 different; the 17 newer ones give the diagnostic and exit status their expect: line names
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 96946b6b28455a98359f13be99e9b8135d2c06081bb59b609a96d0ce9373cc1c
@@ -468,7 +469,7 @@ tests/elab/fail/builtin-libc-arg-type.c 9d4d02a3a9df08ecfac60c80ed41a6c1f4699c02
 tests/elab/fail/builtin-libc-args.c 07cfa1d8ca9001ae47c57058dc4ed3b9a3cd0244a9f209591e125899915138af
 tests/elab/fail/builtin-libc-conflicting-after.c e931079f43b45e25942a744ee4e1c1ef4fe9e183e3e56ae4f952049645528bdc
 tests/elab/fail/builtin-libc-conflicting.c 039575e576188bb039d909916ef28c0873b49167d426d9e8fbf6412bf3e8af63
-tests/elab/fail/builtin-libc-implicit-after-block.c 8c883e92ab9d12e1b722f244fb5efa1b8eb230bf8aa2f1caae2f1d8a0ad58492
+tests/elab/fail/builtin-libc-implicit-after-block.c 9809efbcc46c9ca66a6292de9e753c9277a2078563723c8e7cabff2acf0075ea
 tests/elab/fail/builtin-libc-object-after.c d924262a0d803390c1dd32bcc425ceb5f1baf64e7519b8c702977333b4b10218
 tests/elab/fail/builtin-libc-object.c adf9354acde59430df7afa8b2956c83ca43338fa5044681a6d5e7760e7837dfe
 tests/elab/fail/builtin-libc-old-style-after.c 4e2cb7888c716b22a4ab8fcc3808aa51fb4877d70c444c2722a751331c8d2a40
@@ -562,7 +563,7 @@ tests/elab/fail/compound-literal-array-short.c 7cd19444b59dc3a9ed75e0b679cc8b619
 tests/elab/fail/compound-literal-array-string-length.c 388a71b2300e152eb1a2c472f0b58a8dc6eb97792762c7d8fcfb7436f54e4ddf
 tests/elab/fail/compound-literal-array-vla.c 51fd2cbc050ec4eed765f22162ae207b28dd3f1a116b4219e80fdcd54b6f5f22
 tests/elab/fail/compound-literal-void.c a1857e0f5cbb67f4eafd4abe1249883117f1fa1e0c91ae3ff134f9a4157b6ec8
-tests/elab/fail/compound-pointer-to-int-vla.c 44ec3ce9d1b33a2f94520cfb41544fe4058b3619f9d1b6890cc4de57a9566f5c
+tests/elab/fail/compound-pointer-to-int-vla.c 2ad17ba9ed6dbb1c122ee5ef60cbe529cbed3645b515536ed436a75e7ade4e70
 tests/elab/fail/compound-pointer-to-int.c 240c70632394892368c5aede8f2383ea649796d55203f8d6fd00ca6d6358f6a9
 tests/elab/fail/computed-goto-non-pointer.c d410e1c7630f287a844a1a9c0fccd5fecac4f86a37c8cfb0af5752d86c9f1c0c
 tests/elab/fail/computed-goto-vla.c a517f50b09ce4aedb2fded3e2973c9b56480eb712ac338ff9a7d428115abcb2e
@@ -705,15 +706,15 @@ tests/elab/fail/gnu-inline-twice.c 964e3ce26b843d5cbf1374ec8e3fba4cddcb46b2acc66
 tests/elab/fail/identifier-list-c23.c 7e6371349783ffd5dce0fac7f0bccce0a43ec72cd677214847396f93cb4a01b2
 tests/elab/fail/identifier-list-declaration.c b28159f9393d725ee3bc2b11562b0246c9e7e3e2f5cd28068343ee48fdc4d33c
 tests/elab/fail/identifier-list-nested.c 0f812a956dd3723171e6e6dccf13829d287be3c0ef65a127766faa3b477bfc06
-tests/elab/fail/implicit-after-block-builtin.c fd648b186abc156dff7e8134ab6d8a9db55f16545b4f606a12eda5eec99f9908
-tests/elab/fail/implicit-after-block-conflict.c 88b56d98fa568b2ce1a60724e7c3bd7e8f0e414dae61c781bd45d16f40ac5eea
+tests/elab/fail/implicit-after-block-builtin.c f94cfa08b09962ca73a45e7a8c81c4b8847161311d144a5c597bd8a4ac46b92b
+tests/elab/fail/implicit-after-block-conflict.c 7984d6b3845a06da7a46759319ad65a6d2e695899efced7ad2645949dcd73f33
 tests/elab/fail/implicit-function.c 7a7c91d6b49a697bcfe9be4393799869dde7ccd8aa11454aa4afe571379e21bc
-tests/elab/fail/implicit-incompatible-after-block-char.c 2c4b3b5ed68f9467be00f5d7e59c2c0b1f13eb94bce31d19a2de2cb2a75796ec
-tests/elab/fail/implicit-incompatible-after-block.c e8288d904d8728be3ae14d82c8461bb0bc60af685a90d2a245443ba846da5dee
+tests/elab/fail/implicit-incompatible-after-block-char.c 3ad16e8b27c9401990d479965365963f7b132c9e88d69ec1da0446322227b382
+tests/elab/fail/implicit-incompatible-after-block.c 2f6094af5de5971c2333a70d553bbb389d2d5848f92cd6549383d072258e036d
 tests/elab/fail/implicit-int.c 01d7e8607831309d1d4a71571bd07e4e7e6fe1586fff2ce7ed258a0a2f023958
 tests/elab/fail/implicit-paren-callee.c e86903bd4de6761f250c26f365c795d6e78ec32527de79a514b33dee5ebdc8eb
-tests/elab/fail/implicit-scope-block.c 5462a2f79319bf70c3cc8f0688b233c567844687680561aa70bd56610d0eb588
-tests/elab/fail/implicit-scope-function.c a2600047d32e907c2059321981521830932b1c4d78678905cdd9556acba83c30
+tests/elab/fail/implicit-scope-block.c 5563620fbb78ad9bb760aa101b1e4910255c6824bc0e64f8f6d026224bdf740d
+tests/elab/fail/implicit-scope-function.c aed975803db24dae6bcb02a2b5f11741d236d8d053cfb654bdc03e580af417e7
 tests/elab/fail/incomplete-def.c cf4c36c9bc08037fec09e291b363df58c73e8a260f50d1d9a71be0ef7cb15489
 tests/elab/fail/incomplete-member.c 492ca0e595cf9e008cf876f22925ebcbaf8dbad24f60f0e53092d69aa2e21376
 tests/elab/fail/incomplete-object.c 917fda6649fc7c3bb1623f33a0a7b12491e692041fcfb653c4abc825a703ffc8
@@ -1128,15 +1129,15 @@ tests/elab/ok/vla.c 737c62f3253d028b0fba1f3a82afcc5f04c5d229895f6fc4f63f547917ed
 tests/elab/ok/vla_file_scope.c 378231a85d3716c72cf951c46e1a4d25cddb7a19dae1633811b769d1760f6c3a
 tests/elab/ok/vla_gaps.c e3d0e8ca0941968e514330300361ea0b9bc799a3419f7e7eccf4d858f3f8a169
 tests/elab/ok/vm-typedef-alias-jumps.c ea7e2db77ec98d22b14c819706f566cf8a99b3e8962355f54167f021d04634b5
-tests/elab/warn/asm-escape-out-of-range-permissive.c 0b9c540382fc4d39c8c44afedc867188f10893705b9cf426f732f6b529eb97ae
+tests/elab/warn/asm-escape-out-of-range-permissive.c 99575398474a3eef577c48e7ded881b5d59e8a6eb4e6105b636486be8abc3d29
 tests/elab/warn/atomic-clear-consume.c e11b1740e9599dab16669db78e23ba8821f9ee7e7d7d0941563d2fac8f3c9112 host
 tests/elab/warn/attr-common-conflict.c 50cfd3343f4cf0c9535c8364a08eacee541375cc838590bc1f7e8362454ac65e
 tests/elab/warn/attr-common-function.c d80395a0670739a26a0a4a367abbded3dedc471e992823ea3ba0671377742801
 tests/elab/warn/attr-common-split.c 1e1e4e09d8f77711ea842b73594e20468eaf1d7561ae7f6e21db82d8cbe10ca9
 tests/elab/warn/attr-common-typedef.c 0c07674a2452e26eaa0e9633d746d41cb3f4e151a578e01aa1b325b123cbd8f4
 tests/elab/warn/attr-fallthrough-gnu-argument.c ddaf068380c4c6767be5190fb210de5884452579a4ac4a56e6217d61bb1bf890
-tests/elab/warn/attr-gnu-block-implicit-int.c a4d04f9ba093c8620cd3441f52d05ae9bcee08dc929723dc1637dd6b739dc8ba
-tests/elab/warn/attr-gnu-empty-after-c23.c 8a9f0805de48f0d3dedfbc7713ece75cc00b618f3f1c814dd6bb8fa415296a7e
+tests/elab/warn/attr-gnu-block-implicit-int.c ffbcd1059c2fec334110dfd55114c47d607c180d2a8a8d67b8334836c3798a04
+tests/elab/warn/attr-gnu-empty-after-c23.c 6f10f987ec2bb896c7b9950daeb758ee43524bb28a8f7509d008eec314bcd842
 tests/elab/warn/attr-ignored-after-parameter.c 729398a2888bc405e38a6119c73eb44421f555adb64a7cdd6aa4167bd57a8858
 tests/elab/warn/attr-ignored-on-parameter.c 45370492dbc9a9b7bcd13f388fd3e38f5d3b520b86b7eaa62e6558be96521d4a
 tests/elab/warn/attr-nocommon-conflict.c 29dab0e4cf1cd1fdd89c73f7661e961cbb11303761ac8f77ef6f7b21323805f9
@@ -1152,7 +1153,7 @@ tests/elab/warn/attr-noreturn-type-suffix.c 583e525482e7f7107008b4412c3b2b7d3085
 tests/elab/warn/attr-noreturn-type.c 7dc818c6065ec2bd0ae8cd9214f832438764e519c3b0f6fad21d18dc1d98ee72
 tests/elab/warn/attr-section-c23-type.c 4aba65837f9e8a232fd2279f560879f96f6aa71ed70db31d2ef57d6d73cb4e0a
 tests/elab/warn/attribute-on-statement.c f80dc151c785e9aa71385a58f80a4bb3eead7a5341623b3f2e3c7fe521a3aeb7
-tests/elab/warn/builtin-libc-implicit-after.c 57129ae5532858551c57cf495c1480694c6b49d5451f747d57adb30f22fad54a
+tests/elab/warn/builtin-libc-implicit-after.c e1f818faae37465332accdab7eb1b81863386c25c7f7a4a8fff8d0ef33d01dd7
 tests/elab/warn/builtin-old-style-argument-type.c 9a18a055ada74dd5f3231db95b26d201cfb32eb1dd0994a05237a74c63b67f8e
 tests/elab/warn/builtin-old-style-arguments.c f214376fbf7d465ac213a5528a8f63a5c685bbba92a184fc572d0578fdbd0aac
 tests/elab/warn/builtin-old-style-declared.c 77699d72d9b8d2a1507f73c3456c421ae07f0a91239f584a9e1ac62e9e7bf5eb
@@ -1160,16 +1161,16 @@ tests/elab/warn/builtin-old-style-gnu-inline.c 5d8873f7ff4bba90d7cb7254d367d2444
 tests/elab/warn/builtin-old-style-struct-pointer.c 665eeac0f32d29c970c78b4de67404c08745b4cabd693d98acf7337557ccd47b
 tests/elab/warn/case-empty-range-converted.c df556bf0f53d211425a38dc79570da4d2dd608923460a99a52e0f7541d224f28
 tests/elab/warn/case-empty-range.c 5cb4351f48cbbe57ccb34c373f4a02fd875283cc99e2caf284d170d55ce05613
-tests/elab/warn/char-escape-out-of-range-permissive.c 486400413c115fefb230b04ede5638a3b2c9da56d8d98bf74d741348d0750af2
-tests/elab/warn/char-escape-out-of-range-u8-permissive.c 7525191759d0be1cac54d00694b11181ffd692a0bef869c1db0510a87936a03d
+tests/elab/warn/char-escape-out-of-range-permissive.c 08d2d36bed2d05ee3eeea86e76cf69e9cf01dff270761903438c8425af5ab00c
+tests/elab/warn/char-escape-out-of-range-u8-permissive.c f006a6977531bf7c843bd7de4fc0977d6efed28ebd8ac8fa2de49b69928104e8
 tests/elab/warn/char-pointer-sign-assign.c 24a2af0e4e120068ae6280d64f4e29c03eb14c9f6edb28ac8fd732e3f4340b03
 tests/elab/warn/char-pointer-sign-init.c e21d2659edbd49a9c5217612a00da8249ae4744a53f2fdaf6f736cd941316a38
 tests/elab/warn/char-pointer-sign-return.c becf361c7a68137e329a4d991c95d37d9c08d221b051b7f34b6fa3b347bfbe79
 tests/elab/warn/char-pointer-sign-sprintf.c 40b56cf508f7225594585e2954915af5b25c02cae19fdc3fb5d8a0de4686bb11 host
 tests/elab/warn/char16-too-long.c 40fbed1d7d3a7157fe91264c4ca3cfd245e5d4b0a23758fa2e71ecd0658a19ea
-tests/elab/warn/compound-pointer-to-atomic-int-permissive.c 8360cb77aa11cf0b7d2cf0bf2fdaa93543ef52af246df97ffcd6944a9d5eb41b
-tests/elab/warn/compound-pointer-to-atomic-int128-permissive.c 1d19391ee92b80f1248ec1d0c20b50e68ea66e06c61cc62cc0f2d7d9e4559c5f
-tests/elab/warn/compound-pointer-to-int-permissive.c 0f9f32ce46fdcb936fe886c0764a0bf52171d55d7ac8c7433ec597a3da12ab8e
+tests/elab/warn/compound-pointer-to-atomic-int-permissive.c 4e8938003d6e1482088fd797a881aa93e216789d2b1cd719ae22d338bea98378
+tests/elab/warn/compound-pointer-to-atomic-int128-permissive.c ce5b50e31e90f722861b49e771d7f09a7b205a288dda823556bd816eed397340
+tests/elab/warn/compound-pointer-to-int-permissive.c ee5f67114349739a884b4a55b7e62e7b378b60c45c282fb3fe438da48d11fa60
 tests/elab/warn/cpp-extra-tokens.c 1e5b55becec6e104115c88c9727536ebbca21387fa5d77ca6073f39d3c7adbf9
 tests/elab/warn/cpp-if-char-too-long.c b514c7969d4b674bb51f35bf7b10820f7cc3678ff555b60727b95a535a5ec253
 tests/elab/warn/cpp-if-escape.c b70057a434d8f2bc21ed7ce19e2822b18bcabbef8c1a2c2bf01e181cc1401ce2
@@ -1195,22 +1196,22 @@ tests/elab/warn/enum-range-gnu.c c739b9cda1c3ae32eaa24771892dc0b9876db58e10d084c
 tests/elab/warn/extern-initialized.c 75355bb18855e1c215e6a37ce0851413938851a73b56548349233d6bfbd23674
 tests/elab/warn/float-overflow.c 62f8d92553b69d72771e4f393c686fe2be0418d80aea9fc164eaedf68a7d9e2a
 tests/elab/warn/float-underflow.c 65a86bd21259b7f2db74856b85502c8714b0997824a3ee35b3ac1b921708873f
-tests/elab/warn/implicit-after-block-declaration.c 68126c866b39e63f5926464232a4d46e18f50732d506f5f8fec16e6cf798d538
-tests/elab/warn/implicit-again-after-block.c dbe0948328523d325688bd1a17290b191094fc7e4cfc4461d101756810d6909a
-tests/elab/warn/implicit-function-permissive.c 47fc18dc79fa86a72627db14f80dc9e87a440cd4d6ebff6d783e16c76b8e9c2e
-tests/elab/warn/implicit-redeclared-in-scope.c 977b079814f9434b0f88188d2228eb6fcfe43b961d07d0a09e3d4a8b4bbbb312
+tests/elab/warn/implicit-after-block-declaration.c 2f7f86c231cafe267596ec9576ab56e366ed876ab911084d9893302556fd8d38
+tests/elab/warn/implicit-again-after-block.c 90dc7cf67efd7bda060278619221345ac0aff1e89b4e39be113f9e61260eb7fe
+tests/elab/warn/implicit-function-permissive.c 028dd9ce6a91ace46ae59e58c47d7cb82284d421b9879c3998b74a124ae79aac
+tests/elab/warn/implicit-redeclared-in-scope.c fb2a919b206bbd3abd7157f50013f2fb16a8f9d04579aaa69c53e9945d5d90ed
 tests/elab/warn/init-override-literal-side-effects.c ef3b84f53da5a775818653dc70a6be09679e7db4638907ced5560de6abc17d4c
 tests/elab/warn/init-override-side-effects.c 2ed1c9894794baad605f3530137087d79bc62ce4b93b823d9503ed4e76fe1f82
 tests/elab/warn/multichar.c 9ba760987b10a0eaad5a96c128d261a762cf9d1839abdfe7666e3088a481e835
-tests/elab/warn/permissive-pointer-conditional.c be25a02372e8a2a3388309daf90850e68e811513a61a21ce3f7a6bbe36293765
+tests/elab/warn/permissive-pointer-conditional.c f57e5b96817d9579489e9ca2576ccda335b89b82dc7757a214703d54b186adf3
 tests/elab/warn/plain-complex.c a614de27469c3fc3511e26db2ea496520ffc0b354623d9de4522160214d4832c
-tests/elab/warn/pointer-to-int-permissive.c c8a095d636271ffa0487b74561e8d779558bacf210a8adfd4a06bf17e5fcd716
+tests/elab/warn/pointer-to-int-permissive.c 68b11daa0c69e0d5e7b4435785ac39d59322a02254ac8ebe1a0b9eba387864a8
 tests/elab/warn/pragma-unknown.c 0807350e23269ff5e6fcd28a3488f9c88e576a86877b0ecf07b03f6cd3818162
 tests/elab/warn/qualified-function-pointer-const.c 299af0408f0a2c113c7feef836264114f01df13c077ca6cd33c4480a802f451e
 tests/elab/warn/qualified-function-pointer-return.c ded53c8c66ea329d5a93889d53e6ce99042f1f3756c6427de8367e9be3b60aae
 tests/elab/warn/qualified-function-pointer-volatile.c 0362fbc02f0bc9677498b5934cf895963d90ec792c9aa3a1955aebcf876f3187
-tests/elab/warn/stmt-expr-lvalue-pointer-to-int.c 28d1a02dc792265e6f5720921b3433f6561206219520742621fe9d6de03ed181
-tests/elab/warn/string-escape-out-of-range-permissive.c 526c70d34e5a61732dee1a81234ff1dde7192bf9c231a7d4958b7c21d3ab21d9
+tests/elab/warn/stmt-expr-lvalue-pointer-to-int.c 98cd930a7d897b59e786f0ee926b3af329e4203df4432f4ea56c17bf66959986
+tests/elab/warn/string-escape-out-of-range-permissive.c c7c5b1702a6991dca882b0df4cd2dd1e387b04afaff7c466ed4e4a9957096958
 tests/elab/warn/tentative-array.c 3eb4add4b26d4893c2c41d9d46f6384fefb7871662fb0e3ac7cf740872346d0f
 tests/elab/warn/warning-after-system-macro.c 5f82b57314030940990322e785dc1130c9d162cf140842f66331de109ed03c27 host
 tests/elementwise/progs/flags.c 37c15ffac6605f33ae6ef2be321a8290d669041e46a063b600d4871bcbe6148b host

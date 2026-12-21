@@ -721,7 +721,7 @@ for f in "$ROOT"/tests/elab/fail/*.c; do
   first=$(head -1 "$f")
   id=$(echo "$first" | sed -n 's|.*expect: \([a-z0-9.-]*\).*|\1|p')
   std=$(echo "$first" | sed -n 's|.*-std=\([a-z0-9]*\).*|\1|p'); std=${std:-gnu17}
-  perm=(); case $first in *" -fpermissive"*) perm=(-fpermissive) ;; esac
+  perm=(); case " $first " in *" -fpermissive "*) perm=(-fpermissive) ;; esac
   "$BIN" -std="$std" "${perm[@]}" --diagnostics=json "$f" > /dev/null 2> "$WORK/diag-$nd.jsonl"; code=$?
   if [ $code != 1 ]; then
     bad "$(basename "$f"): exit $code with --diagnostics=json, expected 1"
