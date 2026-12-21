@@ -2831,7 +2831,13 @@ and such a conversion without a cast, are `unsupported.transparent-union`
     pointer object or of a call, or such a pointer stepped (`p + 1`,
     `p++`), the alignment of the type it points to (1 for `void` and an
     incomplete structure or union): `*(char *)p` is 8 for `long *p`, and
-    `*(char *)((char *)p + 1)` is 1; for the address of an object or an
+    `*(char *)((char *)p + 1)` is 1, but an addition to a pointer
+    converted to another pointer type is refused, below (`(short *)p +
+    4`, `&((short *)p)[4]`: GCC 14 gives 1 for these, but 8 for `(short
+    *)(p + i) + 1`, by folding rules not modelled; #447); for a statement
+    expression that is not an lvalue, the alignment of the type its value
+    points to (`*(char *)({ (short *)p; })` is 2, `*(char *)({ &x; })`
+    8); for the address of an object or an
     element (`&x`, `&a[i]`), the alignment of its type (`*(char *)&g` is 8
     for `_Alignas(32) long g`, and so is `*(&g + 1)`), and for an array or
     a function decayed, that of the array's type or the function's (the
@@ -2847,12 +2853,25 @@ and such a conversion without a cast, are `unsupported.transparent-union`
     #447), and the type it points to again when it is stepped
     (`*(char *)((p = &x) + 1)` is 8); for a comma expression, that of
     its right operand (`*(char *)(0, p)`, `*(char *)(0, p + 1)` and
-    `*(char *)(0, p = q)` are 8), but 1 when its left operand has side
-    effects (a call, an assignment, an increment, a volatile read:
-    `*(char *)(f (), p)` and `*(char *)(p++, p)` are 1, `*(short *)(f (),
-    p)` is 2; GCC 14 and 15, at `-O0` and `-O2`, #447) or its right
-    operand is an address constant (`(0, &x)`, `(0, a)`, `(0, &x + 1)`,
-    but `*(char *)(0, &a[i] + 1)` is 8); and 1 for a null pointer, an
+    `*(char *)(0, p = q)` are 8, and a statement expression there is
+    as above, `*(char *)(0, ({ &x; }))` is 8), but 1 when GCC takes its
+    left operand as having side effects (a call of a function that is
+    not `const` or `pure`, an assignment, an increment, a volatile read,
+    a statement expression with a statement besides its value or such a
+    value: `*(char *)(f (), p)`, `*(char *)(p++, p)` and `*(char *)(({ 0;
+    0; }), p)` are 1, `*(short *)(f (), p)` is 2; GCC 14 and 15, at
+    `-O0` and `-O2`, #447) or its right operand is an address constant
+    (`(0, &x)`, `(0, a)`, `(0, &x + 1)`, but `*(char *)(0, &a[i] + 1)` is
+    8). A call of a function whose first attribute conflicting with
+    `noreturn` is `pure` or `const` has no side effects of its own
+    (`(abs (i), p)` is 8). A left operand that GCC may take either way is
+    refused when the value depends on it; a statement expression that is
+    only its value has the value's side effects when its source has
+    nothing else but null statements (`({ 0; })` is 8), and is refused
+    when it has other items, which the tree may not show (a declaration
+    gives it side effects, `({ typedef int T; 0; })` and `({ static int s;
+    0; })` are 1, but a static assertion, a pragma or `int;` does not, 8);
+    and 1 for a null pointer, an
     integer converted to a pointer and `__builtin_expect` of a pointer
     that is not an address constant. It is 1, too, when an offset of the
     remaining pointer (through conversions, additions, decays and `&*`,
@@ -2868,7 +2887,8 @@ and such a conversion without a cast, are `unsupported.transparent-union`
     expression whose left operand has side effects (`*(char *)&(i++,
     q)[0] + 1`); side effects as GCC counts them here: not a call of a
     function declared `pure` or `const`, nor a statement expression
-    without one (`(({ 0; }), p)` is 8), and a store to a bit-field is not
+    that is only an expression without one (`(({ 0; }), p)` is 8; not
+    `({ static int s; 0; })`, above), and a store to a bit-field is not
     moved out (`p + (s.f = 1)` is 8). The address of an element of a
     pointer whose index has or may have such a side effect or is a comma
     expression, or whose pointer is a comma expression, is the pointer
@@ -2989,7 +3009,9 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   condition is an integer constant expression, with its conversions
   applied: `({ (unsigned char)256 ? a : b; })` is `b`, `({ !0 ? a : b;
   })`, `({ sizeof (int) ? a : b; })` and `({ (int)0.5 ? b : a; })` are
-  `a`, #447), when that lvalue is not of array or function type,
+  `a`, #447; not one whose evaluation overflows, `(2147483647 + 1) ? a :
+  b`, which is evaluated at run time, where the overflow is undefined),
+  when that lvalue is not of array or function type,
   not qualified or atomic (for a bit-field: the structure or union it is a
   member of; a complex object or part of one may be qualified; an `asm`
   output or memory operand may be qualified, not atomic), and the
@@ -2998,12 +3020,19 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   expression in it (`({ x; }) = 1`, `&({ x; })`, `({ s; }).a = 1`,
   `({ s.f; }) = 1`, `({ (int)x; }) = 1`): the elaborator gives the lvalue
   itself, with no `stmtExpr` node (an incomplete type is an error, as for
-  a value). A `sizeof` or `_Alignof` marked `erasedVM` in what is folded
-  away is kept: the lvalue is then `*(({ (void) m; }), &x)`, with a
-  statement expression for each such node `m` (`({ (sizeof (int
-  (*)[++n]), x); }) = 2` assigns `x` and does not increment `n`, as in
-  GCC; for a `register` object, which has no address, it is refused,
-  `unsupported.stmt-expr-lvalue-erased-vm`, #447). `sizeof`, `typeof` and `__auto_type` of such a bit-field take
+  a value). When a `sizeof` or `_Alignof` marked `erasedVM` would be
+  folded away (*Variably modified types*), the statement expression is
+  instead kept as a value, which keeps the marked node (`({ (sizeof (int
+  (*)[++n]), x); })` reads `x` and does not increment `n`, as in GCC),
+  and so is one that is such a statement expression folded (`({ (0, ({
+  (sizeof (int (*)[++n]), x); })); })`): a use of it that needs the
+  lvalue (an assignment, an increment or decrement, `&`, an `asm` output
+  or memory input, through members and `__real__` and `__imag__`) is
+  refused, `unsupported.stmt-expr-lvalue-erased-vm`, as is one of a
+  structure or union type, whatever its use (a value's array member
+  would be a temporary's); in a static initialiser, which keeps no
+  marker, it is the lvalue (`static int *p = &({ (sizeof (int
+  (*)[++n]), g); });` is `&g`; #447). `sizeof`, `typeof` and `__auto_type` of such a bit-field take
   the field's value (*Bit-fields*), as of `(0, s.f)`, and `__alignof__` of
   such a statement expression is its type's alignment.
 - `labelAddr function label`: `&&label` (GNU; *Labels as values*).
@@ -5164,16 +5193,23 @@ too.
   `vlaBoundExpr`, and an array size that reads such a local is `variable`
   of it, so the output elaborates to the same AST (such a statement last in
   a statement expression, before the null statement that keeps it `void`,
-  `({ f (); __vla_bound_0 = n++; ; })`, is a `vlaBound` too).
-- A `stmtExpr` whose body prints nothing before its value starts with
-  `typedef int __lcf_rvalue;`, which makes no code, so that the output does
-  not read back as an lvalue GCC folds it to (`({ p; struct Q; }).m`, whose
-  declaration prints nothing, is `({ typedef int __lcf_rvalue; p; }).m`);
-  one without a value ends with a null statement, and its last statement
-  but null statements, if it is an expression statement of a type other
-  than `void`, is printed in a block (`({ f (); static int s; })` is `({ {
-  f(); } ; })`, as is `({ f (); __attribute__((fallthrough)); })`, whose
-  attribute statement is a null statement of the AST, #457), so that
+  `({ f (); __vla_bound_0 = n++; ; })`, is a `vlaBound` too, but one
+  that assigns a value other than an integer is the statement
+  expression's value: `({ __vla_bound_0 = 1.5; ; })` is an `unsigned
+  long`).
+- A `stmtExpr` whose body prints nothing before its value but null
+  statements and pragmas has `typedef int __lcf_rvalue;` before the
+  value, which makes no code, so that the output does not read back as
+  an lvalue GCC folds it to (`({ p; struct Q; }).m`, whose declaration
+  prints nothing, is `({ typedef int __lcf_rvalue; p; }).m`; the name is
+  one no identifier of the program has, `__lcf_rvalue_1` if one is
+  `__lcf_rvalue`); one without a value ends with a null statement, and
+  its last statement but null statements and pragmas, if it is an
+  expression statement of a type other than `void`, labelled or not, is
+  printed in a block (`({ f (); static int s; ; })` is `({ { f(); } ;
+  })`, as is `({ f (); __attribute__((fallthrough)); })`, whose attribute
+  statement is a null statement of the AST, #457, and `({ L: f (); static
+  int s; })` is `({ { L: f(); } ; })`), so that
   neither reads back as the value.
 - A definition's parameter with an `outerBound` is printed as the array
   declarator it was adjusted from, with the pointer's qualifiers and

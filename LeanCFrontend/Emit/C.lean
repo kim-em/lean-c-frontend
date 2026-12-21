@@ -255,6 +255,9 @@ structure EState where
   /-- Per base of `freshGlobal`, the suffix after that of the last name it
   made from it: the candidates before are all in `used`. -/
   nextFresh : Std.HashMap String Nat := {}
+  /-- The typedef name that keeps a statement expression a value
+  (`rvalueTypedef`), once made. -/
+  rvalueName : Option String := none
   /-- The memo of the types printed by name (`TypeNames.query`). -/
   tmemo : Squash (TypeNames.Memo .c) := default
   /-- The memo of the pairs of types compared (`TypeNames.samePrint`). -/
@@ -291,6 +294,15 @@ def freshGlobal (base : String) : M String := do
   let s ← get
   let (n, k) := pickFrom s.used base (s.nextFresh.getD base 0)
   set { s with used := s.used.insert n, nextFresh := s.nextFresh.insert base (k + 1) }
+  return n
+
+/-- The typedef name a statement expression that is only its value
+declares, so that it does not read back as an lvalue (`peNode`): a name no
+identifier of the program has, the same for all. -/
+def rvalueTypedef : M String := do
+  if let some n := (← get).rvalueName then return n
+  let n ← freshGlobal "__lcf_rvalue"
+  modify fun s => { s with rvalueName := some n }
   return n
 
 /-! ## Types -/
@@ -2264,9 +2276,14 @@ partial def peNode (e : Expr) : M (String × Bool) := do
     let declared := body.foldl (fun acc s => match vmDeclOf s with
       | some n => acc.insert n
       | none => acc) ({} : Std.HashSet String)
+    -- Whether all the lines so far are items that reading the output back
+    -- passes over to find the value (null statements and pragmas).
+    let mut inertOnly := true
     for n in locals do
       if c.declAtInit.contains n || declared.contains n then continue
-      if let some v := c.localVars[n]? then lines := lines.push ((← localDeclM v))
+      if let some v := c.localVars[n]? then
+        lines := lines.push ((← localDeclM v))
+        inertOnly := false
     let body := movePragmas c body
     -- Without a value, a last expression statement of a type other than
     -- `void` (`({ f (); static int s; })`, whose declaration prints
@@ -2292,20 +2309,25 @@ partial def peNode (e : Expr) : M (String × Bool) := do
         if Pragma.emitKind p.text == .loop && i + 1 < body.size then
           pending := some p
           continue
-      let ls ← withReader (fun c => { c with oneLine := true }) (stmtLines "" body[i])
-      let ls := if wrapLast && lastShown == some i then #["{"] ++ ls ++ #["}"] else ls
+      let wrap := wrapLast && lastShown == some i
+      let ls ← withReader (fun c => { c with oneLine := true })
+        (stmtLines "" (if wrap then .block #[] #[body[i]] else body[i]))
       if let some p := pending then
         lines := lines.push (pragmaLine true (startsLoop ls) p)
         pending := none
+      if !(body[i] matches .null | .pragma _ | .vlaFree _) then inertOnly := false
       lines := lines ++ ls
     match value with
     | some v =>
       -- A statement expression of the AST is not an lvalue (lowering
       -- gives an lvalue one as its value), but one that is only its value
-      -- may read back as the lvalue GCC folds it to (`({ p; struct Q; })`,
-      -- `({ struct Q; p; })`, whose declarations print nothing, #447): a
-      -- typedef declaration, which makes no code or type, keeps it a value.
-      if lines.isEmpty then lines := lines.push "typedef int __lcf_rvalue;"
+      -- (null statements and pragmas aside) may read back as the lvalue
+      -- GCC folds it to (`({ p; struct Q; })`, `({ ; struct Q; p; })`,
+      -- whose declarations print nothing, #447): a typedef declaration,
+      -- which makes no code or type, keeps it a value. (Its name is one
+      -- no identifier of the program has, `freshGlobal`.)
+      if inertOnly then
+        lines := lines.push ("typedef int " ++ (← rvalueTypedef) ++ ";")
       lines := lines.push ((← top v) ++ ";")
     | none =>
       -- A trailing null statement keeps the value `void` (one before the

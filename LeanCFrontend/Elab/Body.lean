@@ -202,8 +202,10 @@ otherwise, and for an operand that is not of integer type. -/
 def foldIntConst? (s : State) (x : AExpr) : Option Int :=
   if !x.ty.ty.isInteger then none else
   match (evalIntConstExpr s x.toAstConst).run false with
-  | .ok (v, _) => some v
-  | .error _ => none
+  -- (Not one that overflows, `(2147483647 + 1) ? a : b`, whose evaluation
+  -- is undefined, C11 6.5p5: left for run time, which reports it.)
+  | .ok (v, false) => some v
+  | .ok (_, true) | .error _ => none
 
 /-- The `sizeof` and `_Alignof` nodes of `e` marked as having dropped a
 size expression (`erasedVM`), in evaluation order. -/
@@ -228,6 +230,9 @@ expression's type. Not a bit-field's value, nor an atomic object's (whose
 value's type is not the object's). -/
 partial def gccFoldedLvalue? (s : State) (fenv : Bool) (x : AExpr) : Option AExpr :=
   if x.cat == .lvalue then some x else
+  -- (A statement expression that is such an lvalue, but kept as a value
+  -- for an `erasedVM` marker, `State.erasedVMLvalues`: as that lvalue.)
+  if x.rawNode matches .stmtExpr .. && s.erasedVMLvalues.contains x.loc then some x else
   let same (y : AExpr) : Option AExpr := if CType.same y.ty.ty x.ty.ty then some y else none
   match x.rawNode with
   | .paren y _ => gccFoldedLvalue? s fenv y
@@ -1710,6 +1715,7 @@ partial def unary (pos : SrcPos) (op : UnaryOp) (x : Syntax.Expr) : ElabM AExpr 
   | .addrOf =>
     let e ← elabRaw x
     if isBitField e then fail pos "expr.addr-bitfield" "cannot take the address of a bit-field"
+    erasedVMLvalueUse e "unary '&' operand"
     if e.cat != .lvalue then fail pos "expr.not-lvalue" "lvalue required as unary '&' operand"
     -- Not of (a part of) a `register` object, and otherwise recorded, in
     -- an operand evaluated or not (`LocalVar.notRegisterable`).
@@ -3374,6 +3380,10 @@ partial def statementExpression (pos : SrcPos) (body : Syntax.Stmt) : ElabM AExp
 
 partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockItem) (asm : Bool := false) :
     ElabM AExpr := do
+  -- (One whose items are, but one, null statements without attributes:
+  -- GCC takes its side effects as that item's, `State.aloneStmtExprs`.)
+  if (items.filter fun | .stmt (.expr _ as none) => !as.isEmpty | _ => true).size ≤ 1 then
+    modify fun s => { s with aloneStmtExprs := s.aloneStmtExprs.insert pos }
   withScope .block (block := bl.last + 1) do
     pushBlock
     let live := ((← getFn).map (·.vmLive)).getD []
@@ -3432,7 +3442,15 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
     -- (`reservedBoundAssign?`), as in a block.
     | some it@(.stmt (.expr _ _ (some e))) =>
       if !trail.isEmpty && (← reservedBoundTarget e) then
-        stmts := stmts ++ (← blockItems #[it] false)
+        -- (Not when the value assigned is not an integer, which sets no
+        -- bound: `({ __vla_bound_0 = 1.5; ; })` is that assignment's
+        -- value, which is not an lvalue.)
+        let ss ← blockItems #[it] false
+        match ss.back? with
+        | some (.expr v) =>
+          stmts := stmts ++ ss.pop
+          value := some v
+        | _ => stmts := stmts ++ ss
       else
       let raw ← elabRaw e
       let declares := (← get).scopes.back?.any fun sc =>
@@ -3440,31 +3458,33 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
       let st ← get
       match (if alone && !declares then gccFoldedLvalue? st st.fenvOn raw else none) with
       | some x =>
-        if stmtExprKeepsLvalue e x asm then
+        -- `x` is a statement expression kept as a value below (in `raw`).
+        let keptValue := x.cat != .lvalue
+        if (keptValue && noOwnCompoundLit e) || stmtExprKeepsLvalue e x asm then
+          -- A `sizeof` or `_Alignof` marked as having dropped a size
+          -- expression (`erasedVM`) in what would be folded away stays in
+          -- the document: the statement expression is then a value, as
+          -- if it were not an lvalue, and a use of it that needs the
+          -- lvalue is refused (`erasedVMLvalueUse`; `({ (sizeof (int
+          -- (*)[++n]), x); })` reads `x` and does not increment `n`, as in
+          -- GCC); but in a static initialiser, which keeps no marker
+          -- (docs/AST.md, *Variably modified types*), it is folded. One of
+          -- a structure or union type, whose array members a value would
+          -- give as those of a temporary, is refused.
+          let dropsMarker := keptValue ||
+            (!st.inStaticInit && (erasedVMNodes raw).size != (erasedVMNodes x).size)
+          if dropsMarker then
+            if x.ty.ty.nonAtomic matches .composite _ then
+              fail x.loc "unsupported.stmt-expr-lvalue-erased-vm"
+                ("a statement expression that GCC folds to the lvalue of a structure or union, past a " ++
+                 "'sizeof' or '_Alignof' of a variably modified type that is not evaluated, is not supported")
+            modify fun s => { s with erasedVMLvalues := s.erasedVMLvalues.insert pos }
+            value := some (← lvalueConv raw)
+          else
           -- The rest of `raw` is dropped: the objects declared in the
           -- operands folded away are declared all the same (`dropped`;
           -- those `x` holds are not, `declareDropped`).
           dropped raw
-          -- A `sizeof` or `_Alignof` marked as having dropped a size
-          -- expression (`erasedVM`) in what is folded away stays in the
-          -- document: the value is then `*(({ (void) m; }), &x)` for
-          -- each such `m`, as for a compound literal after its bounds
-          -- (`m` has no effect: `({ (sizeof (int (*)[++n]), x); }) = 1`
-          -- does not increment `n`, as in GCC).
-          let marked := erasedVMNodes raw
-          let x ← if marked.size == (erasedVMNodes x).size then pure x else do
-            let s ← get
-            if let some n := designatedLocal? x then
-              if (s.fn.map (·.registers.contains n)).getD false
-                  || s.protoParams.any (·.registers.contains n) then
-                fail x.loc "unsupported.stmt-expr-lvalue-erased-vm"
-                  ("a statement expression whose value is a 'register' object, after a 'sizeof' or " ++
-                   "'_Alignof' of a variably modified type that is not evaluated, is not supported " ++
-                   "(the result could not record the dropped size expression)")
-            noteAddress x.loc x false
-            let pre : Array TypedSource.Stmt := marked.map fun m =>
-              .expr (mkE (.conv .toVoid m false false []) (.ofType .void) .rvalue m.loc)
-            pure (mkE (.deref (afterBounds pre (addrOfE x) x.loc) false) x.ty .lvalue x.loc)
           -- (The expression statement of an incomplete type is an error,
           -- as in GCC, though the lvalue is not read.)
           if !x.ty.ty.isVoid && !(← isComplete x.ty.ty) then
@@ -5379,6 +5399,7 @@ variable requested"), and accepts one whose constraint allows a register,
 rejects, above). -/
 partial def asmMemoryOperand (pos : SrcPos) (what : String) (x : AExpr) (memOnly : Bool) :
     ElabM Unit := do
+  erasedVMLvalueUse x what
   if x.cat != .lvalue || x.ty.ty.isFunction then
     fail pos "asm.memory-input" s!"{what} is in memory, but is not directly addressable (not an lvalue)"
   if isBitField x then
@@ -5489,6 +5510,7 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM TypedSource.Stmt := do
     else
       -- In memory only: the object itself, an array or of incomplete type
       -- included.
+      erasedVMLvalueUse x s!"asm output {k}"
       if x.cat != .lvalue || x.ty.ty.isFunction then
         fail opos "expr.not-lvalue" s!"lvalue required as asm output {k}"
       if ← asmConstWithin x.ty then

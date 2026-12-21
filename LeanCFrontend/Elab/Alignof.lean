@@ -193,6 +193,13 @@ partial def offsetComma (e : AExpr) : Bool :=
   | .arith _ _ a b _ | .cmp _ _ a b _ => offsetComma a || offsetComma b
   | _ => false
 
+/-- Whether `s` is a null statement, a pragma or the declaration of an
+object no node holds, or a sequence of these. -/
+partial def inertStmt : TypedSource.Stmt → Bool
+  | .null | .pragma _ | .declare _ => true
+  | .seq ss => ss.all inertStmt
+  | _ => false
+
 /-- Whether the expression `e` has side effects as GCC 14 counts them for
 the comma rules of `__alignof__` (`offsetHoists`, `ptrAlignAt`), where
 `hasSideEffects` may say so for an expression GCC finds none in
@@ -200,9 +207,10 @@ the comma rules of `__alignof__` (`offsetHoists`, `ptrAlignAt`), where
 first attribute among those conflicting with `noreturn` is `pure` or
 `const` (`FunAux.noreturnFirst`, also GCC's own for a library function)
 has none, and `none` is returned for one with another such attribute,
-which a later `pure` or `const` might join; a statement expression has
-those of its expression statements and value (`({ 0; })` has none, `({
-i++; })` some; `none` for one with other statements). Otherwise as
+which a later `pure` or `const` might join; a statement expression with a
+statement besides its value has some, and one that is only its value has
+those of the value (`({ 0; })` has none, `({ i++; })` some; `none` when
+its source has items the tree does not show, see below). Otherwise as
 `hasSideEffects`. -/
 partial def gccEffects (st : State) (e : AExpr) : Option Bool :=
   if !hasSideEffects e then some false else
@@ -231,15 +239,34 @@ partial def gccEffects (st : State) (e : AExpr) : Option Bool :=
     match all args.toList with
     | some false => callee
     | r => if r == some true then some true else none
+  -- A statement expression: one with a statement besides its value, or
+  -- with no value and two statements, has side effects for GCC (`({ 0;
+  -- 0; })`, `({ int t = 0; t; })`, `({ L: 0; })`, `({ h (); 0; })` are 1);
+  -- one that is only its value or statement has those of that
+  -- expression, when its source has nothing else, null statements aside
+  -- (`State.aloneStmtExprs`: `({ 0; })` has none), and `none` when it has
+  -- other items, which the tree may not show: a declaration gives it side
+  -- effects (`({ typedef int T; 0; })`, `({ static int s; 0; })` are 1),
+  -- but a static assertion, a pragma or `int;` does not (8; #447
+  -- review). (Null statements,
+  -- pragmas and the declarations of objects no node holds, which typing
+  -- may make for what the value does not evaluate, `({ sizeof ((int){1});
+  -- })`, are not statements here.)
   | .stmtExpr _ body v =>
-    let stmts : Option (List AExpr) := body.toList.foldr (init := some []) fun st acc =>
-      acc.bind fun l => match st with
-        | .expr x => some (x :: l)
-        | .null => some l
-        | _ => none
-    match stmts with
-    | some l => all (l ++ v.toList)
-    | none => none
+    let alone := st.aloneStmtExprs.contains (stripParens e).unparen.loc
+    let real : Array TypedSource.Stmt := body.filter (!inertStmt ·)
+    let only (y : AExpr) : Option Bool :=
+      match gccEffects st y with
+      | some true => some true
+      | r => if alone then r else none
+    match v with
+    | some v => if !real.isEmpty then some true else only v
+    | none =>
+      if real.size ≥ 2 then some true else
+      match real[0]? with
+      | some (TypedSource.Stmt.expr y) => only y
+      | some _ => some true
+      | none => none
   | _ => some true
 
 /-- Whether GCC 14 moves a side effect of the integer offset `e` of a
@@ -471,6 +498,17 @@ its type without `_Atomic`, with the alignment of an aligned type. -/
 def readAlign (q : QualType) (pos : SrcPos) : ElabM Nat :=
   alignOfType (.mk q.ty.nonAtomic { align := q.quals.align } none) pos
 
+/-- Whether the steps `l` of a pointer's walk (`ptrWalk`), as far as an
+addition's alignment looks through them (additions, conversions and
+`&*`), have an addition with a conversion to another type below it (not a
+cast to the pointer's own type: `(long *)p + 1` is `p + 1` in GCC 14 for
+`long *p`, but `(const long *)p + 1` is not). -/
+def addOverConv (l : List (PtrStep × AExpr)) : Bool :=
+  let run := l.takeWhile (·.1 matches .add .. | .conv | .amp false)
+  (run.dropWhile (!·.1 matches .add ..)).any fun (k, p) => k matches .conv && match p.rawNode with
+    | .conv _ x _ _ _ => !CType.same x.ty.ty p.ty.ty
+    | _ => true
+
 mutual
 
 /-- Whether GCC 14 folds the value `r` assigned to a pointer (`p = r`) to
@@ -615,8 +653,10 @@ value it may be (1, or the alignment of the target of the pointer's type):
 - an assignment, a compound assignment: the alignment of the target of
   its type (`*(char *)(p = q)` and `*(char *)(p += 1)` are 8), but 1 for
   an assignment of a constant (`assignedConstant?`: `p = &x`, `p = 0`);
-- a comma expression whose left operand has side effects or whose right
-  operand is an address constant, a null
+- a statement expression that is not an lvalue: the alignment of the
+  target of its type (`*(char *)({ (short *)p; })` is 2);
+- a comma expression whose left operand GCC takes as having side effects
+  (`gccEffects`) or whose right operand is an address constant, a null
   pointer, an integer converted, `__builtin_expect` of a value that is not
   an address constant: 1;
 - a pointer whose walk below `j` (through conversions, decays, additions
@@ -625,10 +665,14 @@ value it may be (1, or the alignment of the target of the pointer's type):
   `&q[i = 0]`, `(char *)(p + (f (), 0)) + 1`), or ends at a comma
   expression whose left operand has side effects (`&(i++, q)[0] + 1`): 1,
   as GCC makes it such a comma expression (#458; but `&a[(i++, 0)]` is
-  the address of an element). -/
+  the address of an element);
+- an addition to a pointer converted to another pointer type
+  (`addOverConv`): each value. -/
 partial def ptrAlignAt (steps : Array (PtrStep × AExpr)) (base : AExpr) (j : Nat) (pos : SrcPos) :
     ElabM (Array Nat) := do
   let st ← get
+  let belowE (j : Nat) : List (PtrStep × AExpr) := steps.toList.drop (j + 1)
+  let below (j : Nat) : List PtrStep := (belowE j).map (·.1)
   let e : AExpr := if h : j < steps.size then steps[j].2 else base
   let target : Nat := match e.ty.ty with
     | .pointer t => pointeeAlign st t
@@ -662,23 +706,32 @@ partial def ptrAlignAt (steps : Array (PtrStep × AExpr)) (base : AExpr) (j : Na
     match steps[j].1 with
     | .amp _ =>
       match (stripParens e).unparen.rawNode with
-      | .addrOf x => return #[← typeAlignment x.ty pos]
+      | .addrOf x =>
+        -- (Not of an addition to a pointer converted: `&((short *)p)[4]`
+        -- is 1 and `&((short *)p)[0]` 8 in GCC 14 for `long *p`.)
+        if addOverConv (belowE j) then return unsure
+        return #[← typeAlignment x.ty pos]
       | _ => return unsure
     | .add .. =>
       -- What the addition is to: a decayed array gives 1, other pointers
-      -- the alignment of the target of the addition's type.
-      let below : List PtrStep := (steps.toList.drop (j + 1)).map (·.1)
-      match below.find? (fun k => !(k matches .add .. | .conv | .amp false)) with
+      -- the alignment of the target of the addition's type, but for an
+      -- addition to a pointer converted to another pointer type, which
+      -- GCC folds by rules not modelled here (`(short *)p + 4` and `(const
+      -- long *)p + 1` are 1 in GCC 14 for `long *p`, `(short *)(p + i) +
+      -- 1` is 8).
+      let converted := addOverConv (steps.toList.drop j)
+      let ofTarget : Array Nat := if converted then unsure else #[target]
+      match (below j).find? (fun k => !(k matches .add .. | .conv | .amp false)) with
       | some PtrStep.decay => return #[1]
-      | some (PtrStep.amp true) => return #[target]
+      | some (PtrStep.amp true) => return ofTarget
       | some _ => return unsure
       | none =>
         match (stripParens base).unparen.rawNode with
         | .conv .arrayDecay .. => return #[1]
-        | .conv .lvalue .. | .call .. | .addrOf _ | .conv .functionDecay .. => return #[target]
+        | .conv .lvalue .. | .call .. | .addrOf _ | .conv .functionDecay .. => return ofTarget
         -- An assignment stepped, whatever it assigns (`(p = &x) + 1` is 8
         -- for `long *p`).
-        | .assign .. | .ptrCompoundAssign .. | .vmPtrCompoundAssign .. => return #[target]
+        | .assign .. | .ptrCompoundAssign .. | .vmPtrCompoundAssign .. => return ofTarget
         | _ => return unsure
     | _ => return unsure
   else
@@ -694,6 +747,9 @@ partial def ptrAlignAt (steps : Array (PtrStep × AExpr)) (base : AExpr) (j : Na
     | .conv .arrayDecay y _ _ _ => return #[max target (pointeeAlign st y.ty)]
     | .conv .lvalue .. | .call .. | .conv .functionDecay .. | .vmTypeName ..
     | .ptrIncDec .. | .vmPtrIncDec .. | .vmPtrAdd .. => return #[target]
+    -- A statement expression's value, as that of a call (`({ (short *)p;
+    -- })` is 2 in GCC 14, `({ &x; })` 8 for `long x`).
+    | .stmtExpr .. => return #[target]
     | .addrOf x => return #[← typeAlignment x.ty pos]
     -- An assignment: as the object assigned, unless what it assigns is a
     -- constant (`assignedConstant?`); a compound assignment, as the
@@ -706,23 +762,36 @@ partial def ptrAlignAt (steps : Array (PtrStep × AExpr)) (base : AExpr) (j : Na
     | .ptrCompoundAssign .. | .vmPtrCompoundAssign .. => return #[target]
     | .intConst _ => return #[1]
     | .conv _ x _ _ _ => return (if x.ty.ty.isPointer then unsure else #[1])
-    -- A comma expression whose left operand has side effects (a call, an
-    -- assignment, an increment, a volatile read) is 1 (GCC 14 and 15, at
-    -- `-O0` and `-O2`: `*(char *)(f (), p)` is 1, `*(short *)(f (), p)`
-    -- 2), and so is one whose right operand is an address constant
-    -- (`(0, &x)`, `(0, a)`, `(0, &x + 1)`; but `(0, &a[i] + 1)` is 8).
+    -- A comma expression whose left operand GCC takes as having side
+    -- effects (`gccEffects`: a call of a function that is not `const`
+    -- or `pure`, an assignment, an increment, a volatile read) is 1 (GCC
+    -- 14 and 15, at `-O0` and `-O2`: `*(char *)(f (), p)` is 1, `*(short
+    -- *)(f (), p)` 2), and so is one whose right operand is an address
+    -- constant (`(0, &x)`, `(0, a)`, `(0, &x + 1)`; but `(0, &a[i] + 1)`
+    -- is 8). One whose left operand the frontend cannot classify so is
+    -- either (`(({ 0; }), p)` is 8 in GCC 14, `(({ static int s; 0; }),
+    -- p)` 1).
     -- Otherwise it is its right operand: `(0, p)` is `p`, `(0, p = q)` is
     -- `p = q`, `(0, p + 1)` is `p + 1`, `(0, (f (), p))` is `(f (), p)`.
     | .comma l r =>
-      if gccEffects st l == some true || assignedConstant? st r == some true then return #[1]
-      if gccEffects st l == none then return unsure
-      match (stripParens r).unparen.rawNode with
-      | .conv .lvalue .. | .call .. => return #[target]
-      | .assign .. | .ptrCompoundAssign .. | .vmPtrCompoundAssign .. | .comma .. =>
-        ptrAlignAt #[] r 0 pos
-      | .ptrAdd .. => ptrAlign r pos
-      | .addrOf _ => return #[1]
-      | _ => return unsure
+      let effects := gccEffects st l
+      -- (A statement expression is not taken as its value there: `(0, ({
+      -- &x; }))` is 8 for `long x`, `(0, ({ (short *)p; }))` 2, as for
+      -- what an indirection of a value would give, `(0, ({ 0; (char *)p;
+      -- }))` 1.)
+      let stmtExprRhs := (stripParens r).unparen.rawNode matches .stmtExpr ..
+      if effects == some true || (!stmtExprRhs && assignedConstant? st r == some true) then
+        return #[1]
+      let rhs ← match (stripParens r).unparen.rawNode with
+        | .conv .lvalue .. | .call .. | .stmtExpr .. => pure #[target]
+        | .assign .. | .ptrCompoundAssign .. | .vmPtrCompoundAssign .. | .comma .. =>
+          ptrAlignAt #[] r 0 pos
+        | .ptrAdd .. => ptrAlign r pos
+        | .addrOf _ => pure #[1]
+        | _ => pure unsure
+      -- (With a left operand that may have side effects or not: 1, or the
+      -- right operand's.)
+      return if effects.isNone && !rhs.contains 1 then #[1] ++ rhs else rhs
     | .cond _ a b =>
       let mut out := unsure
       for v in (← ptrAlign a pos) ++ (← ptrAlign b pos) do
