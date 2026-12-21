@@ -38,6 +38,18 @@
 #                   `/* expect-exit: N */`; the interpreter must find one
 #                   complete observation, `exit N`, and the --emit=c output,
 #                   compiled by GCC, must give it.
+#  multi/NAME/      one program of several translation units, its files
+#                   (`*.c`, in the order of their names) linked
+#                   (`lean-cfront --run FILES`). With a file `expect-ub`,
+#                   whose first line is a REASON: every observation is
+#                   `ub REASON`. Otherwise defined: GCC -O0's stdout and
+#                   exit status, of the units linked, must be among the
+#                   interpreter's observations, as for progs, also with
+#                   `--erase-enums` (which checks the linked program,
+#                   Check.WellTyped); and each unit's --emit=c output, the
+#                   outputs linked by GCC, must behave as the originals and
+#                   be permitted by the interpreter, unless the directory
+#                   has a file `emit-c-skip`, which says why not.
 #  tests/emitc/progs/*.c, when that directory exists, are run like progs.
 # Programs of the emit-c corpus that have undefined behaviour are listed in
 # KNOWN_UB below with the reason; for them every observation must be that ub.
@@ -194,6 +206,64 @@ for f in "$DIR"/ub/*.c; do
   else echo "FAIL ub/$(basename "$f"): $detail"; head -3 "$TMP/run.err"; fail=1; fi
 done
 
+mpass=0; mtotal=0
+for d in "$DIR"/multi/*/; do
+  [ -d "$d" ] || continue
+  n=multi/$(basename "$d")
+  mtotal=$((mtotal+1))
+  files=("$d"*.c)
+  if [ -e "$d/expect-ub" ]; then
+    reason=$(head -1 "$d/expect-ub")
+    timeout 120 "$BIN" -w --run "${files[@]}" > "$TMP/run.out" 2> "$TMP/run.err"; rc=$?
+    if ! head -c 5 "$TMP/run.out" | grep -q '^run: '; then
+      echo "FAIL $n: $(noreport "$TMP/run.err" $rc)"; fail=1; continue
+    fi
+    if detail=$("${CMP[@]}" ub "$TMP/run.out" "$reason"); then mpass=$((mpass+1))
+    else echo "FAIL $n: $detail"; head -3 "$TMP/run.err"; fail=1; fi
+    continue
+  fi
+  if ! "$GCC" -O0 -std=gnu17 -w -o "$TMP/prog" "${files[@]}" -lm -latomic 2> "$TMP/gccerr"; then
+    echo "FAIL $n: gcc rejects it:"; head -5 "$TMP/gccerr"; fail=1; continue
+  fi
+  status=$("${RUNPROG[@]}" "$TMP/prog" "$TMP/gcc.out")
+  ok=1
+  for mode in plain erase; do
+    flags=(); [ $mode = erase ] && flags=(--erase-enums)
+    timeout 120 "$BIN" -w --run "${flags[@]}" "${files[@]}" > "$TMP/run.out" 2> "$TMP/run.err"; rc=$?
+    if ! head -c 5 "$TMP/run.out" | grep -q '^run: '; then
+      echo "FAIL $n ($mode): $(noreport "$TMP/run.err" $rc)"; ok=0; break
+    fi
+    if ! detail=$("${CMP[@]}" prog "$TMP/run.out" "$TMP/gcc.out" "$status"); then
+      echo "FAIL $n ($mode): $detail"; ok=0; break
+    fi
+  done
+  [ $ok = 1 ] || { fail=1; continue; }
+  if [ -e "$d/emit-c-skip" ]; then mpass=$((mpass+1)); continue; fi
+  # The --emit=c outputs of the units, linked.
+  outs=()
+  for f in "${files[@]}"; do
+    b=$(basename "$f" .c)
+    if ! "$BIN" -w --emit=c "$f" > "$TMP/$b.e.c" 2> "$TMP/e.err"; then
+      echo "FAIL $n: --emit=c of $b.c failed:"; head -5 "$TMP/e.err"; ok=0; break
+    fi
+    outs+=("$TMP/$b.e.c")
+  done
+  [ $ok = 1 ] || { fail=1; continue; }
+  if ! "$GCC" -O0 -std=gnu17 -w -o "$TMP/eprog" "${outs[@]}" -lm -latomic 2> "$TMP/gccerr"; then
+    echo "FAIL $n: gcc rejects the --emit=c outputs:"; head -5 "$TMP/gccerr"; fail=1; continue
+  fi
+  estatus=$("${RUNPROG[@]}" "$TMP/eprog" "$TMP/e.out")
+  if [ "$estatus" != "$status" ] || ! cmp -s "$TMP/gcc.out" "$TMP/e.out"; then
+    echo "FAIL $n: the linked --emit=c outputs give $estatus, the originals $status (or stdout differs)"; fail=1; continue
+  fi
+  timeout 120 "$BIN" -w --run "${outs[@]}" > "$TMP/run.out" 2> "$TMP/run.err"; rc=$?
+  if ! head -c 5 "$TMP/run.out" | grep -q '^run: '; then
+    echo "FAIL $n (outputs): $(noreport "$TMP/run.err" $rc)"; fail=1; continue
+  fi
+  if detail=$("${CMP[@]}" prog "$TMP/run.out" "$TMP/e.out" "$estatus"); then mpass=$((mpass+1))
+  else echo "FAIL $n (outputs): $detail"; fail=1; fi
+done
+
 for f in "$DIR"/unsupported/*.c; do
   [ -e "$f" ] || continue
   ntotal=$((ntotal+1))
@@ -267,5 +337,5 @@ if [ "$folded" -eq 0 ]; then
 fi
 c23note=""; [ "$c23skipped" -gt 0 ] && c23note=", $c23skipped C23 programs skipped (gcc $gccmajor < 13)"
 [ "$oldskipped" -gt 0 ] && c23note="$c23note, $oldskipped programs skipped (gcc $gccmajor too old: needs-gcc)"
-echo "interpreter: $ppass/$ptotal programs agree with gcc ($skipped skipped, out of fuel$c23note), $epass/$etotal --emit=c round trips agree, $upass/$utotal ub tests, $npass/$ntotal unsupported tests, $fpass/$ftotal floating tests, $gpass/$gtotal FENV_ACCESS and list-order --emit=c tests, $cpass/$ctotal constant-folding fixtures, constfold: $folded checked"
+echo "interpreter: $ppass/$ptotal programs agree with gcc ($skipped skipped, out of fuel$c23note), $epass/$etotal --emit=c round trips agree, $upass/$utotal ub tests, $mpass/$mtotal multi-unit programs, $npass/$ntotal unsupported tests, $fpass/$ftotal floating tests, $gpass/$gtotal FENV_ACCESS and list-order --emit=c tests, $cpass/$ctotal constant-folding fixtures, constfold: $folded checked"
 exit $fail

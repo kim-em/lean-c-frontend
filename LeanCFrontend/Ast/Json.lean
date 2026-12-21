@@ -1517,6 +1517,7 @@ def wComposite (c : Composite) : EncM Unit := do
   if let some r := c.defRange then key "defRange"; wRange r
   if c.transparentUnion then key "transparentUnion"; wBool true
   if c.mayAlias then key "mayAlias"; wBool true
+  if !c.linkedForward.isEmpty then key "linkedForward"; wArr c.linkedForward wNat
   close
 
 def wEnumInfo (e : EnumInfo) : EncM Unit := do
@@ -2537,8 +2538,9 @@ def decMember (j : Json) : DecM Member := do
 
 def decComposite (j : Json) : DecM Composite := do
   let fs ← fieldsOpt j "a composite" #["tag", "isUnion", "members", "size", "align", "complete",
-    "hasFlexibleArray", "packed", "fileScope", "inFunction"] #["defRange", "transparentUnion", "mayAlias"]
-  return { tag := ← fld fs "tag" (decOpt decStr), isUnion := ← fld fs "isUnion" decBool,
+    "hasFlexibleArray", "packed", "fileScope", "inFunction"] #["defRange", "transparentUnion", "mayAlias", "linkedForward"]
+  let c : Composite :=
+         { tag := ← fld fs "tag" (decOpt decStr), isUnion := ← fld fs "isUnion" decBool,
            members := ← fld fs "members" (decArrayOf decMember), size := ← fld fs "size" decNat,
            align := ← fld fs "align" decNat, complete := ← fld fs "complete" decBool,
            hasFlexibleArray := ← fld fs "hasFlexibleArray" decBool,
@@ -2547,7 +2549,12 @@ def decComposite (j : Json) : DecM Composite := do
            inFunction := ← fld fs "inFunction" decBool,
            defRange := ← fldD fs "defRange" none (some <$> decRange ·),
            transparentUnion := ← fldD fs "transparentUnion" false decBool,
-           mayAlias := ← fldD fs "mayAlias" false decBool }
+           mayAlias := ← fldD fs "mayAlias" false decBool,
+           linkedForward := ← fldD fs "linkedForward" #[] (decArrayOf decNat) }
+  -- Linking's entry of forward declarations is incomplete and tagged.
+  if !c.linkedForward.isEmpty && (c.complete || c.tag.isNone) then
+    fail "a composite with linkedForward entries is complete or untagged"
+  return c
 
 def decEnumerator (j : Json) : DecM (String × Int) := do
   let fs ← fields j "an enumerator" #["name", "value"]
@@ -2898,6 +2905,17 @@ def decode (j : Json) : Except DecError Program := do
           if id ≥ enums.size then
             within s!".types[{i}].id" (fail s!"enum index {id} is out of range")
         | _ => pure ()
+      -- The completions of a linked forward declaration (`linkedForward`)
+      -- are other entries, complete, not local to a function, of its kind
+      -- and tag.
+      for h : i in [0:composites.size] do
+        let c := composites[i]
+        for j in c.linkedForward do
+          let ok := match composites[j]? with
+            | some d => j != i && d.complete && !d.inFunction && d.isUnion == c.isUnion && d.tag == c.tag
+            | none => false
+          if !ok then
+            within s!".composites[{i}].linkedForward" (fail s!"entry {j} is not a completion of the composite's tag")
       -- C11 6.7.5p4: a member's `_Alignas` does not reduce the alignment of
       -- its type (of its element type, for a flexible array member), on a
       -- target the decoder knows (the checker refuses the others).

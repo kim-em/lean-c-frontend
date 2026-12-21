@@ -1011,8 +1011,9 @@ mutual
 /-- Decide `Compatible` (sound: `compatB_sound`): two types with
 components are compatible when their components are (which two types of
 the same erasure are, `Compatible.same`), and two without when they have
-the same erasure or are an enumerated type and its compatible integer
-type. -/
+the same erasure, are an enumerated type and its compatible integer
+type, or are the entries of a linked program's structure or union that
+separate units declare (`Compatible.linkedTag`). -/
 def compatB (t : Target) (p : Program) : CType → CType → Bool
   | .enum e, .int k => decide (intKindOf p (.enum e) = some k)
   | .int k, .enum e => decide (intKindOf p (.enum e) = some k)
@@ -1020,7 +1021,7 @@ def compatB (t : Target) (p : Program) : CType → CType → Bool
   | .array (.mk x xq _) n, .array (.mk y yq _) m =>
     decide (xq.cvr = yq.cvr) && compatB t p x y &&
       decide (n = m ∨ n = .incomplete ∨ m = .incomplete ∨ n.nonConst ∨ m.nonConst)
-  | .atomic x xs _, .atomic y ys _ => decide (xs = ys) && compatB t p x y
+  | .atomic x xs _, .atomic y ys _ => decide (xs = ys) && compatB t p x y || p.linkedTagCompatTy x y
   | .function (.mk (.mk r rq _) ps v pr), .function (.mk (.mk r' rq' _) qs v' pr') =>
     decide (rq.cvr = rq'.cvr) && compatB t p r r' &&
     match pr, pr' with
@@ -1028,7 +1029,7 @@ def compatB (t : Target) (p : Program) : CType → CType → Bool
     | false, false => true
     | true, false => !v && ps.all fun q => decide (SelfPromoting t p q.ty)
     | false, true => !v' && qs.all fun q => decide (SelfPromoting t p q.ty)
-  | a, b => eqEraseK a b
+  | a, b => eqEraseK a b || p.linkedTagCompatTy a b
 
 /-- Decide `ParamsCompatible`. -/
 def compatParamsB (t : Target) (p : Program) : List QualType → List QualType → Bool
@@ -1081,8 +1082,8 @@ partial def compatBM (t : Target) (p : Program) (S : Squash (PairMemo (compatB t
     | .atomic x xs xa, .atomic y ys ya =>
       if h : xs = ys then
         let r := compatBM t p S x y
-        ⟨r.1, by simp [compatB, r.2, h]⟩
-      else ⟨(S, false), by simp [compatB, h]⟩
+        ⟨(r.1.1, r.1.2 || p.linkedTagCompatTy x y), by simp [compatB, r.2, h]⟩
+      else ⟨(S, p.linkedTagCompatTy x y), by simp [compatB, h]⟩
     | .function (.mk (.mk r rq rw) ps v pr), .function (.mk (.mk r' rq' rw') qs v' pr') =>
       if h : rq.cvr = rq'.cvr then
         let rr := compatBPart t p S r r'
@@ -1150,7 +1151,8 @@ def compatBP (t : Target) (p : Program) (a b : CType) : { r : Bool // r = compat
         decide (n = m ∨ n = .incomplete ∨ m = .incomplete ∨ n.nonConst ∨ m.nonConst), by
         simp [compatB, (compatBP t p x y).2]⟩
     | .atomic x xs _, .atomic y ys _ =>
-      ⟨decide (xs = ys) && (compatBP t p x y).1, by simp [compatB, (compatBP t p x y).2]⟩
+      ⟨decide (xs = ys) && (compatBP t p x y).1 || p.linkedTagCompatTy x y, by
+        simp [compatB, (compatBP t p x y).2]⟩
     | .function (.mk (.mk r rq _) ps v pr), .function (.mk (.mk r' rq' _) qs v' pr') =>
       ⟨decide (rq.cvr = rq'.cvr) && (compatBP t p r r').1 &&
         (match pr, pr' with

@@ -1559,12 +1559,13 @@ def Composite.same (a b : Composite) : Bool :=
     decide (a.inFunction = b.inFunction) &&
     decide (a.defRange = b.defRange) &&
     decide (a.transparentUnion = b.transparentUnion) &&
-    decide (a.mayAlias = b.mayAlias)
+    decide (a.mayAlias = b.mayAlias) &&
+    decide (a.linkedForward = b.linkedForward)
 
 theorem Composite.same_sound (a b : Composite) (h : Composite.same a b = true) : a = b := by
   cases a; cases b
   simp only [Composite.same, Bool.and_eq_true] at h
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h0, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h0, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, h13⟩ := h
   have e0 := of_decide_eq_true h0
   have e1 := of_decide_eq_true h1
   have e2 := (fun h => Array.toList_inj.1 (listSame_sound Member.same_sound _ _ h)) h2
@@ -1578,7 +1579,8 @@ theorem Composite.same_sound (a b : Composite) (h : Composite.same a b = true) :
   have e10 := of_decide_eq_true h10
   have e11 := of_decide_eq_true h11
   have e12 := of_decide_eq_true h12
-  subst e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 e12
+  have e13 := of_decide_eq_true h13
+  subst e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 e12 e13
   rfl
 
 end LeanCFrontend.Check

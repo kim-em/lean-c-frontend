@@ -182,6 +182,44 @@ def linkedParamMetadata : TestCase :=
         | .error e => some s!"link: {e}"
         | .ok p => if md p == md a then none else some s!"linked metadata {md p}" }
 
+/-- A forward declaration linked with two different completions of its tag
+(#474): one incomplete entry listing them (`linkedForward`), compatible with each
+completion (and so are their atomic versions, whatever the sizes), the two
+completions incompatible with each other; the linked program passes the
+checker, and its JSON encoding round-trips. -/
+def linkedForwardTwoCompletions : TestCase :=
+  { name := "a forward declaration linked with two completions is compatible with each, not they with each other",
+    run := pure <|
+      let (a, da) := elabSrc "struct H; int f(struct H *); int g(struct H *); _Atomic struct H *h(void);
+int main(void) { return f(0) + g(0) + (h() == 0); }
+"
+      let (b, db) := elabSrc "struct H { int a; }; int f(struct H *p) { return p ? p->a : 2; }
+"
+      let (c, dc) := elabSrc "struct H { long b; }; int g(struct H *p) { return p ? (int)p->b : 3; }
+_Atomic struct H *h(void) { return 0; }
+"
+      if !(da ++ db ++ dc).isEmpty then some s!"diagnostics: {(da ++ db ++ dc).toList.map (·.message)}"
+      else match Link.link #[a, b, c] with
+        | .error e => some s!"link: {e}"
+        | .ok p =>
+          let ids := (List.range p.composites.size).filter fun i => p.composites[i]!.tag == some "H"
+          let fwd := ids.filter fun i => !p.composites[i]!.linkedForward.isEmpty
+          let full := ids.filter fun i => p.composites[i]!.complete
+          let t := Target.x86_64_linux
+          match fwd, full with
+          | [x], [y, z] =>
+            if !(compatB t p (.composite x) (.composite y) && compatB t p (.composite z) (.composite x)) then
+              some "the forward declaration is not compatible with each completion"
+            else if compatB t p (.composite y) (.composite z) then some "the two completions are compatible"
+            else if !compatB t p (.atomic (.composite x) 0 0) (.atomic (.composite z) 8 8) then
+              some "the atomic versions are not compatible"
+            else if p.linkedTagCompat y z || a.composites.any (!·.linkedForward.isEmpty) then
+              some "linkedTagCompat holds outside a linked forward declaration"
+            else match checkWellTyped t p with
+              | .error err => some s!"checker: {err}"
+              | .ok () => if (JsonCodec.roundTrip p).toOption.isSome then none else some "the JSON round trip fails"
+          | _, _ => some s!"expected one forward entry and two completions of H, got {fwd} and {full}" }
+
 /-- Atomic versions of one structure laid out before and after its
 completion (alignments 4 and 8) are compatible, as in GCC: assignments,
 calls, comparisons and `?:` between them elaborate and pass the checker,
@@ -586,7 +624,7 @@ def elabTests : List TestCase :=
    shape "a va_arg order is evaluated (it has side effects)"
      "int x; int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __atomic_fetch_add(&x, 1, __builtin_va_arg(ap, int)); }" "f"
      (· matches .vaArg _) (fun _ => true),
-   linkedAtomicLayout, linkedParamMetadata,
+   linkedAtomicLayout, linkedParamMetadata, linkedForwardTwoCompletions,
    atomicVariantsCompatible,
    scaledAddressLoop,
    crossUnitAtomicCall,

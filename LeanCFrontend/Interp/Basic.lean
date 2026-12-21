@@ -478,6 +478,16 @@ corresponding real type, which reaches its parts (C11 6.2.5p13). -/
 def allows (obj acc : UInt8) : Bool := agree obj acc || partOf obj == acc && obj != acc
 end Tag
 
+/-- Whether a type is, or is derived (by pointers, arrays and `_Atomic`)
+from, a linked program's entry of forward declarations compatible with
+several completions of its tag (`Composite.linkedForward`). -/
+partial def reachesLinkedForward (p : Program) : CType → Bool
+  | .pointer q => reachesLinkedForward p q.ty
+  | .array e _ => reachesLinkedForward p e.ty
+  | .atomic b _ _ => reachesLinkedForward p b
+  | .composite id => (p.composites[id]?).any (!·.linkedForward.isEmpty)
+  | _ => false
+
 /-- The effective-type tag of a scalar type. A complex object's bytes have
 the complex type's tag: an lvalue of the corresponding real type may reach
 them (its parts, `Tag.allows`), but a complex lvalue may not reach an
@@ -491,7 +501,11 @@ def scalarTag (p : Program) (pt : PtrTags) : CType → UInt8
   | .complex .longDouble => Tag.complexLongDouble
   | .complex _ => Tag.complex64
   | .nullptr => Tag.ptr
-  | ty@(.pointer _) => (pt[typeKey p ty]?).getD Tag.ptr
+  -- A pointer type derived from an entry compatible with several
+  -- completions (`reachesLinkedForward`) is compatible with the pointer
+  -- types derived from each, which are not with each other: the generic
+  -- tag, which agrees with every pointer tag (C11 6.5p7, 6.2.7p1).
+  | ty@(.pointer _) => if reachesLinkedForward p ty then Tag.ptr else (pt[typeKey p ty]?).getD Tag.ptr
   | ty => match intKindOf? p ty with
     | some k => match k with
       | .char | .schar | .uchar => Tag.char

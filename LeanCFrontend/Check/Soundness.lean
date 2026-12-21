@@ -310,6 +310,11 @@ theorem vmPointeeSizeB_sound {Γ : Env} {sz : Expr} {ty : CType} (h : vmPointeeS
   cases ty <;> simp [vmPointeeSizeB] at h
   exact ⟨_, rfl, h.1, h.2⟩
 
+theorem linkedTagCompatTy_spec {p : Program} {a b : CType} (h : p.linkedTagCompatTy a b = true) :
+    ∃ i j, a = .composite i ∧ b = .composite j ∧ p.linkedTagCompat i j = true := by
+  cases a <;> cases b <;> simp only [Program.linkedTagCompatTy, Bool.false_eq_true] at h
+  exact ⟨_, _, rfl, rfl, h⟩
+
 theorem compatB_sound_aux (t : Target) (p : Program) : ∀ (n : Nat),
     (∀ (a b : CType), sizeOf a < n → compatB t p a b = true → Compatible t p a b) ∧
     (∀ (ps qs : List QualType), sizeOf ps < n → compatParamsB t p ps qs = true →
@@ -330,9 +335,12 @@ theorem compatB_sound_aux (t : Target) (p : Program) : ∀ (n : Nat),
         simp only [Bool.and_eq_true, decide_eq_true_eq] at h
         exact .array h.1.1 (ih.1 x y (by simp at hn; omega) h.1.2) h.2
       · rename_i x xs _ y ys _
-        simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-        obtain ⟨rfl, h⟩ := h
-        exact .atomic (ih.1 x y (by simp at hn; omega) h)
+        rcases Bool.or_eq_true_iff.1 h with h1 | h1
+        · simp only [Bool.and_eq_true, decide_eq_true_eq] at h1
+          obtain ⟨rfl, h2⟩ := h1
+          exact .atomic (ih.1 x y (by simp at hn; omega) h2)
+        · obtain ⟨i, j, rfl, rfl, h2⟩ := linkedTagCompatTy_spec h1
+          exact .atomicLinkedTag h2
       · rename_i r rq _ ps v pr r' rq' _ qs v' pr'
         simp only [Bool.and_eq_true, decide_eq_true_eq] at h
         obtain ⟨⟨hq, hr⟩, h⟩ := h
@@ -346,7 +354,10 @@ theorem compatB_sound_aux (t : Target) (p : Program) : ∀ (n : Nat),
           exact .funProtoOld hq hr h
         · obtain ⟨rfl, h⟩ := h
           exact .funProto hq hr (ih.2 ps qs (by simp at hn; omega) h)
-      · exact .same ((eqEraseC_iff _ _).1 (eqEraseK_eq _ _ ▸ h))
+      · rcases Bool.or_eq_true_iff.1 h with h1 | h1
+        · exact .same ((eqEraseC_iff _ _).1 (eqEraseK_eq _ _ ▸ h1))
+        · obtain ⟨i, j, rfl, rfl, h2⟩ := linkedTagCompatTy_spec h1
+          exact .linkedTag h2
     · match ps, qs, h with
       | [], [], _ => exact .nil
       | .mk a aq aw :: as, .mk b bq bw :: bs, h =>
